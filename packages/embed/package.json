@@ -9,7 +9,9 @@
     "@asset-studio/viewer-vdtm": "workspace:*",
     "@asset-studio/viewer-mesh": "workspace:*",
     "@asset-studio/viewer-splat": "workspace:*",
-    "@asset-studio/viewer-media": "workspace:*"
+    "@asset-studio/viewer-media": "workspace:*",
+    "@asset-studio/parahuman": "workspace:*",
+    "@asset-studio/editors": "workspace:*"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

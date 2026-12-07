@@ -1,0 +1,1407 @@
+import {
+  AnimationClip,
+  BufferAttribute,
+  BufferGeometry,
+  DoubleSide,
+  Euler,
+  Group,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  Quaternion,
+  QuaternionKeyframeTrack,
+  SkinnedMesh,
+  SphereGeometry,
+  Vector3,
+  type Bone,
+} from 'three';
+import type { Anatomy, LandmarkAnchor } from '../anatomy';
+import { makeMaterials, makePalette, type HumanMaterials } from '../palette';
+import type { HumanParams, LandmarkId } from '../params';
+import { FINGERS, FINGER_SEGMENTS, SIDES, fingerBone, type BoneId, type FingerId, type Side } from '../rig/bones';
+import { IDENTITY_BIND_MATRIX, type BuiltSkeleton } from '../rig/skeleton';
+import type { HandCurlControl } from '../rig/hand-curl';
+import type { Surfaces, SurfaceMode, HumanQuality } from '../surfaces';
+import { buildWig, type WigSurface } from '../mesh/wig';
+import type { CapturedOutfit, CapturedPart } from '../capture';
+import { buildMannequinSurfaces } from '../mesh/mannequin';
+import { loadMpfbMesh } from './pack-reader';
+import { buildMpfbLodSkinGeometry } from './lod';
+import { buildMpfbHair, buildSkullSampler, type HairMeshData, type SkullSampler } from './hair';
+import { BodyField } from './drape';
+import { evaluateMpfbMorph } from './morph';
+import { transferGarmentWeights } from './garments';
+import type { DrapedGarmentResult, PatternBootStyle, PatternBottomStyle, PatternTunicStyle } from './pattern-garments';
+import {
+  drapeFullWardrobe,
+  hasDetailMorphOverrides,
+  stripDetailMorphOverrides,
+  transferWardrobeToMorph,
+} from './wardrobe-patterns';
+import {
+  BONE_ID_TO_MPFB,
+  applyTwistAndHelperSolve,
+  buildLiveMpfbRig,
+  fitMpfbSkeleton,
+  getMpfbBoneModelRotation,
+  refitLiveMpfbRig,
+  resetLiveMpfbRig,
+  setMpfbBoneModelRotation,
+  type FittedMpfbSkeleton,
+  type LiveMpfbRig,
+} from './rig';
+import type { EditLine, MorphEvaluation } from './types';
+
+const DEG = Math.PI / 180;
+
+/** Patch a Three.js MeshStandardMaterial to accumulate 8-bone skinning (JOINTS_1 / WEIGHTS_1). */
+export function enable8WeightSkinning(material: MeshStandardMaterial): void {
+  material.customProgramCacheKey = () => 'mpfb-skin8-v1';
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <skinning_pars_vertex>',
+        `#include <skinning_pars_vertex>
+        #ifdef USE_SKINNING
+          attribute vec4 JOINTS_1;
+          attribute vec4 WEIGHTS_1;
+        #endif`,
+      )
+      .replace(
+        '#include <skinbase_vertex>',
+        `#include <skinbase_vertex>
+        #ifdef USE_SKINNING
+          mat4 boneMatX2 = getBoneMatrix( JOINTS_1.x );
+          mat4 boneMatY2 = getBoneMatrix( JOINTS_1.y );
+          mat4 boneMatZ2 = getBoneMatrix( JOINTS_1.z );
+          mat4 boneMatW2 = getBoneMatrix( JOINTS_1.w );
+        #endif`,
+      )
+      .replace(
+        '#include <skinnormal_vertex>',
+        `#ifdef USE_SKINNING
+          mat4 skinMatrix = mat4( 0.0 );
+          skinMatrix += skinWeight.x * boneMatX;
+          skinMatrix += skinWeight.y * boneMatY;
+          skinMatrix += skinWeight.z * boneMatZ;
+          skinMatrix += skinWeight.w * boneMatW;
+          skinMatrix += WEIGHTS_1.x * boneMatX2;
+          skinMatrix += WEIGHTS_1.y * boneMatY2;
+          skinMatrix += WEIGHTS_1.z * boneMatZ2;
+          skinMatrix += WEIGHTS_1.w * boneMatW2;
+          skinMatrix = bindMatrixInverse * skinMatrix * bindMatrix;
+          objectNormal = vec4( skinMatrix * vec4( objectNormal, 0.0 ) ).xyz;
+          #ifdef USE_TANGENT
+            objectTangent = vec4( skinMatrix * vec4( objectTangent, 0.0 ) ).xyz;
+          #endif
+        #endif`,
+      )
+      .replace(
+        '#include <skinning_vertex>',
+        `#ifdef USE_SKINNING
+          vec4 skinVertex = bindMatrix * vec4( transformed, 1.0 );
+          vec4 skinned = vec4( 0.0 );
+          skinned += boneMatX * skinVertex * skinWeight.x;
+          skinned += boneMatY * skinVertex * skinWeight.y;
+          skinned += boneMatZ * skinVertex * skinWeight.z;
+          skinned += boneMatW * skinVertex * skinWeight.w;
+          skinned += boneMatX2 * skinVertex * WEIGHTS_1.x;
+          skinned += boneMatY2 * skinVertex * WEIGHTS_1.y;
+          skinned += boneMatZ2 * skinVertex * WEIGHTS_1.z;
+          skinned += boneMatW2 * skinVertex * WEIGHTS_1.w;
+          transformed = ( bindMatrixInverse * skinned ).xyz;
+        #endif`,
+      );
+  };
+}
+
+/** Hand curl controller adapted for the 123-bone MPFB rig. */
+class MpfbHandCurlControl {
+  private curl: number | null = 0;
+  readonly side: Side;
+  private rig: LiveMpfbRig;
+  private fingerFlexAxes: Map<string, Vector3> = new Map();
+  private adductAxis = new Vector3(0, 0, 1);
+
+  constructor(side: Side, rig: LiveMpfbRig) {
+    this.side = side;
+    this.rig = rig;
+    this.computeFlexAxes();
+  }
+
+  get value(): number | null {
+    return this.curl;
+  }
+
+  get fistWeight(): number {
+    return Math.max(0, Math.min(1, this.curl ?? 0));
+  }
+
+  private computeFlexAxes(): void {
+    this.fingerFlexAxes.clear();
+    const s = this.side === 'L' ? 'l' : 'r';
+    const handCol = this.rig.restWorldCol.get(`hand_${s}`);
+    const idxCol = this.rig.restWorldCol.get(`index_01_${s}`);
+    const pnkCol = this.rig.restWorldCol.get(`pinky_01_${s}`);
+    if (!handCol || !idxCol || !pnkCol) return;
+    const H = new Vector3(handCol[12], handCol[13], handCol[14]);
+    const I = new Vector3(idxCol[12], idxCol[13], idxCol[14]);
+    const K = new Vector3(pnkCol[12], pnkCol[13], pnkCol[14]);
+    // Strictly (index-hand) x (pinky-hand): positive rotation about adductAxis always moves index/thumb toward pinky.
+    this.adductAxis.crossVectors(I.clone().sub(H), K.clone().sub(H)).normalize();
+    // Palm normal points inward toward the curled fingers
+    const palm = this.adductAxis.clone();
+    if (this.side === 'R') palm.negate();
+    // Verify palm points roughly toward -X (L) / +X (R) or +Z (front)
+    const inward = new Vector3(this.side === 'L' ? -1 : 1, -0.3, 0.4).normalize();
+    if (palm.dot(inward) < 0) palm.negate();
+
+    for (const f of FINGERS) {
+      for (let segIdx = 0; segIdx < 3; segIdx++) {
+        const seg = FINGER_SEGMENTS[segIdx];
+        const bName = `${f}_${seg}_${s}`;
+        const curCol = this.rig.restWorldCol.get(bName);
+        if (!curCol) continue;
+        const nextName = segIdx < 2 ? `${f}_${FINGER_SEGMENTS[segIdx + 1]}_${s}` : null;
+        const prevName = segIdx > 0 ? `${f}_${FINGER_SEGMENTS[segIdx - 1]}_${s}` : `hand_${s}`;
+        const curP = new Vector3(curCol[12], curCol[13], curCol[14]);
+        let along: Vector3;
+        if (nextName && this.rig.restWorldCol.has(nextName)) {
+          const nc = this.rig.restWorldCol.get(nextName)!;
+          along = new Vector3(nc[12], nc[13], nc[14]).sub(curP).normalize();
+        } else {
+          const pc = this.rig.restWorldCol.get(prevName)!;
+          along = curP.clone().sub(new Vector3(pc[12], pc[13], pc[14])).normalize();
+        }
+        // Flexion axis = along x palm (curls tip toward palm)
+        const flexAxis = new Vector3().crossVectors(along, palm).normalize();
+        if (f === 'thumb') {
+          // Thumb curls across the palm
+          flexAxis.copy(along).cross(new Vector3(this.side === 'L' ? -0.6 : 0.6, -0.4, 0.7).normalize()).normalize();
+        }
+        this.fingerFlexAxes.set(bName, flexAxis);
+      }
+    }
+  }
+
+  private angleFor(finger: FingerId, seg: number, curl: number): number {
+    if (finger === 'thumb') {
+      const maxDeg = [38, 42, 48][seg];
+      return maxDeg * curl * DEG;
+    }
+    const stagger = { index: 0.94, middle: 1.0, ring: 1.05, pinky: 1.08 }[finger];
+    const maxDeg = [78, 92, 62][seg];
+    return Math.min(1.05, curl * stagger) * maxDeg * DEG;
+  }
+
+  set(value: number, spread = 1): void {
+    const c = Math.max(0, Math.min(1, value));
+    const sp = Math.max(0, Math.min(1, spread));
+    const closeAmt = 1 - sp;
+    this.curl = c;
+    const s = this.side === 'L' ? 'l' : 'r';
+    const adductDeg: Record<FingerId, number> = {
+      thumb: 16,
+      index: 6.5,
+      middle: 0,
+      ring: -5.5,
+      pinky: -12.5,
+    };
+    for (const f of FINGERS) {
+      for (let segIdx = 0; segIdx < 3; segIdx++) {
+        const bName = `${f}_${FINGER_SEGMENTS[segIdx]}_${s}`;
+        const axis = this.fingerFlexAxes.get(bName);
+        if (!axis) continue;
+        const angle = this.angleFor(f, segIdx, c);
+        const qModel = new Quaternion().setFromAxisAngle(axis, angle);
+        if (segIdx === 0 && closeAmt > 1e-4 && adductDeg[f] !== 0) {
+          const qAdduct = new Quaternion().setFromAxisAngle(this.adductAxis, adductDeg[f] * closeAmt * DEG);
+          qModel.premultiply(qAdduct);
+        }
+        setMpfbBoneModelRotation(this.rig, bName, qModel);
+      }
+    }
+    this.rig.rootBone.updateMatrixWorld(true);
+  }
+
+  fitContacts(): void {
+    this.computeFlexAxes();
+  }
+
+  toClip(): AnimationClip {
+    const s = this.side === 'L' ? 'l' : 'r';
+    const times = [0, 0.5, 1];
+    const tracks: QuaternionKeyframeTrack[] = [];
+    for (const f of FINGERS) {
+      for (let segIdx = 0; segIdx < 3; segIdx++) {
+        const bName = `${f}_${FINGER_SEGMENTS[segIdx]}_${s}`;
+        const axis = this.fingerFlexAxes.get(bName);
+        const lRest = this.rig.restLocalQuat.get(bName);
+        const wRest = this.rig.restWorldQuat.get(bName);
+        if (!axis || !lRest || !wRest) continue;
+        const vals: number[] = [];
+        for (const t of times) {
+          const qModel = new Quaternion().setFromAxisAngle(axis, this.angleFor(f, segIdx, t));
+          const qDeltaLocal = wRest.clone().invert().multiply(qModel).multiply(wRest);
+          const qLocal = lRest.clone().multiply(qDeltaLocal);
+          vals.push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
+        }
+        tracks.push(new QuaternionKeyframeTrack(`${bName}.quaternion`, times, vals));
+      }
+    }
+    return new AnimationClip(`hand.close.${this.side}`, 1, tracks);
+  }
+}
+
+export interface MpfbBuildBundle {
+  morph: MorphEvaluation;
+  fitted: FittedMpfbSkeleton;
+  liveRig: LiveMpfbRig;
+  skeleton: BuiltSkeleton;
+  anatomy: Anatomy;
+  surfaces: Surfaces;
+  editLine: EditLine;
+}
+
+function breastInfluenceFor(params: HumanParams): number {
+  const fem = 1 - Math.min(1, Math.max(0, params['body.gender']));
+  const bust = Math.min(1, Math.max(0, params['body.chestShape']));
+  const femaleFactor = Math.max(fem, bust > 0.25 ? Math.min(1, (bust - 0.25) / 0.45) : 0);
+  if (femaleFactor <= 0.05) return 0;
+  return Math.min(1, femaleFactor * (0.25 + 0.75 * bust));
+}
+
+function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRig: LiveMpfbRig): Anatomy {
+  const joints = new Map<BoneId, Vector3>();
+  const parents = new Map<BoneId, BoneId | null>();
+  const mpfbToBoneId = new Map<string, BoneId>();
+  for (const [bid, mName] of Object.entries(BONE_ID_TO_MPFB) as [BoneId, string][]) {
+    mpfbToBoneId.set(mName, bid);
+  }
+
+  for (const [bid, mName] of Object.entries(BONE_ID_TO_MPFB) as [BoneId, string][]) {
+    const col = liveRig.restWorldCol.get(mName);
+    joints.set(bid, col ? new Vector3(col[12], col[13], col[14]) : new Vector3());
+    // Walk up MPFB parent chain until we find a mapped BoneId (or null for root)
+    const idx = liveRig.indexByName.get(mName);
+    let parentBid: BoneId | null = null;
+    if (idx !== undefined) {
+      let p = liveRig.fitted.bones[idx].parent;
+      while (p >= 0) {
+        const pName = liveRig.fitted.bones[p].name;
+        const found = mpfbToBoneId.get(pName);
+        if (found) {
+          parentBid = found;
+          break;
+        }
+        p = liveRig.fitted.bones[p].parent;
+      }
+    }
+    parents.set(bid, parentBid);
+  }
+
+  const lm = morph.landmarks;
+  const landmarks = new Map<LandmarkId, LandmarkAnchor>();
+  const addLm = (id: LandmarkId, bone: BoneId, worldPos: [number, number, number]) => {
+    const bonePos = joints.get(bone) ?? new Vector3();
+    const boneQuat = liveRig.restWorldQuat.get(BONE_ID_TO_MPFB[bone]) ?? new Quaternion();
+    const offset = new Vector3(...worldPos).sub(bonePos).applyQuaternion(boneQuat.clone().invert());
+    landmarks.set(id, { bone, offset });
+  };
+  addLm('crown', 'head', lm.crown);
+  addLm('head.center', 'head', lm.head);
+  addLm('head.L', 'head', [lm.head[0] + 0.08, lm.head[1] + 0.05, lm.head[2]]);
+  addLm('head.R', 'head', [lm.head[0] - 0.08, lm.head[1] + 0.05, lm.head[2]]);
+  addLm('jaw.L', 'head', [lm.jaw[0] + 0.05, lm.jaw[1] + 0.02, lm.jaw[2]]);
+  addLm('jaw.R', 'head', [lm.jaw[0] - 0.05, lm.jaw[1] + 0.02, lm.jaw[2]]);
+  addLm('eye.L', 'head', morph.eyeL.center);
+  addLm('eye.R', 'head', morph.eyeR.center);
+  addLm('nose.tip', 'head', [0, (morph.eyeL.center[1] + lm.jaw[1]) * 0.52, Math.max(morph.eyeL.center[2], morph.eyeR.center[2]) + 0.03]);
+  addLm('neck', 'neck', lm.neck);
+  addLm('shoulder.L', 'upperarm.L', lm.shoulderL);
+  addLm('shoulder.R', 'upperarm.R', lm.shoulderR);
+  addLm('chest.front', 'chest', [0, lm.chest[1], lm.chest[2] + 0.11]);
+  const waistY = (lm.pelvis[1] + lm.chest[1]) * 0.5;
+  addLm('waist.L', 'spine', [0.14, waistY, lm.spine[2]]);
+  addLm('waist.R', 'spine', [-0.14, waistY, lm.spine[2]]);
+  addLm('hip.L', 'hips', lm.hipL);
+  addLm('hip.R', 'hips', lm.hipR);
+  addLm('belly.front', 'spine', [0, waistY - 0.04, lm.spine[2] + 0.12]);
+  const mid = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
+    (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5,
+  ];
+  addLm('bicep.L', 'upperarm.L', mid(lm.shoulderL, lm.elbowL));
+  addLm('bicep.R', 'upperarm.R', mid(lm.shoulderR, lm.elbowR));
+  addLm('forearm.L', 'forearm.L', mid(lm.elbowL, lm.wristL));
+  addLm('forearm.R', 'forearm.R', mid(lm.elbowR, lm.wristR));
+  addLm('wrist.L', 'hand.L', lm.wristL);
+  addLm('wrist.R', 'hand.R', lm.wristR);
+  addLm('hand.L', 'hand.L', lm.wristL);
+  addLm('hand.R', 'hand.R', lm.wristR);
+  addLm('thigh.L', 'thigh.L', mid(lm.hipL, lm.kneeL));
+  addLm('thigh.R', 'thigh.R', mid(lm.hipR, lm.kneeR));
+  addLm('knee.L', 'shin.L', lm.kneeL);
+  addLm('knee.R', 'shin.R', lm.kneeR);
+  addLm('calf.L', 'shin.L', mid(lm.kneeL, lm.ankleL));
+  addLm('calf.R', 'shin.R', mid(lm.kneeR, lm.ankleR));
+  addLm('ankle.L', 'foot.L', lm.ankleL);
+  addLm('ankle.R', 'foot.R', lm.ankleR);
+  addLm('heel.L', 'foot.L', [lm.ankleL[0], 0.02, lm.ankleL[2] - 0.04]);
+  addLm('heel.R', 'foot.R', [lm.ankleR[0], 0.02, lm.ankleR[2] - 0.04]);
+  addLm('toe.L', 'toe.L', lm.toeL);
+  addLm('toe.R', 'toe.R', lm.toeR);
+
+  const headPos = joints.get('head')!;
+  const crownY = lm.crown[1];
+  const headH = Math.max(0.18, (crownY - lm.jaw[1]) * 1.1);
+  const makeHandStub = (side: Side) => {
+    const w = joints.get(`hand.${side}`)!;
+    const mid1 = joints.get(`middle.01.${side}`)!;
+    const dir = mid1.clone().sub(w).normalize();
+    const palmNormal = new Vector3(side === 'L' ? -0.6 : 0.6, -0.3, 0.7).normalize();
+    const widthAxis = new Vector3().crossVectors(dir, palmNormal).normalize();
+    return {
+      direction: dir,
+      palmNormal,
+      widthAxis,
+      palmLength: Math.max(0.07, mid1.distanceTo(w)),
+    };
+  };
+  const makeFootStub = (side: Side) => {
+    const a = joints.get(`foot.${side}`)!;
+    const t = joints.get(`toe.${side}`)!;
+    return {
+      ankle: a.clone(),
+      heel: new Vector3(a.x, 0, a.z - 0.05),
+      toeTip: new Vector3(t.x, 0, t.z + 0.05),
+    };
+  };
+  const neckBaseY = lm.neck[1] - 0.04;
+  const hipY = (lm.hipL[1] + lm.hipR[1]) * 0.5;
+  const ankleY = (joints.get('foot.L')!.y + joints.get('foot.R')!.y) * 0.5;
+  const eyeWorldY = (morph.eyeL.center[1] + morph.eyeR.center[1]) * 0.5;
+  const headHalfWidth = headH * 0.36;
+  const headHalfDepth = headH * 0.44;
+  const headCenter = new Vector3(0, eyeWorldY + headH * 0.06, headPos.z + headH * 0.03);
+  const browY = eyeWorldY + headH * 0.11;
+  let lazySkull: SkullSampler | null = null;
+  const getSkull = () => (lazySkull ??= buildSkullSampler(morph));
+  const sectionAt = (t: number) => {
+    const sk = getSkull();
+    const clampedT = Math.max(0, Math.min(1, t));
+    // Map t=0 (crown) -> el = +pi/2, t=1 (chin) -> el = -0.44*pi
+    const el = Math.PI * 0.5 - clampedT * Math.PI * 0.94;
+    const y = sk.cy + Math.sin(el) * sk.radiusAt(0, el);
+    return {
+      y,
+      centerZ: sk.cz,
+      halfWidth: sk.headW,
+      frontDepth: sk.headD,
+      backDepth: sk.headD,
+      exponent: 2,
+      outline: (angle: number) => {
+        const s = sk.surface(angle, el, 0);
+        return { x: s.p[0], y: s.p[1] - y, z: s.p[2] - sk.cz };
+      },
+    };
+  };
+  // Return an Anatomy-compatible view carrying exact MPFB joints, landmarks, and head center
+  return {
+    params,
+    height: morph.heightM,
+    headUnit: headH,
+    crownY,
+    headBoneY: headPos.y,
+    waistY,
+    neckBaseY,
+    hipY,
+    ankleY,
+    joints,
+    parents,
+    landmarks,
+    hands: { L: makeHandStub('L'), R: makeHandStub('R') },
+    feet: { L: makeFootStub('L'), R: makeFootStub('R') },
+    head: {
+      center: headCenter,
+      boneOrigin: headPos.clone(),
+      crownY,
+      browY,
+      halfWidth: headHalfWidth,
+      halfDepth: headHalfDepth,
+      width: headHalfWidth * 2,
+      height: headH,
+      depth: headHalfDepth * 2,
+      jawWidth: headH * 0.5,
+      chinLength: headH * 0.16,
+      eyeY: morph.eyeL.center[1] - headPos.y,
+      eyeX: Math.abs(morph.eyeL.center[0]),
+      eyeZ: morph.eyeL.center[2] - headPos.z,
+      eyeRadius: morph.eyeL.radius,
+      noseY: morph.eyeL.center[1] - headPos.y - headH * 0.16,
+      mouthY: morph.eyeL.center[1] - headPos.y - headH * 0.3,
+      sectionAt,
+      faceZAt: (_t: number, x: number) => {
+        const sk = getSkull();
+        return sk.cz + Math.sqrt(Math.max(0, sk.headD * sk.headD - x * x));
+      },
+    },
+  } as unknown as Anatomy;
+}
+
+function buildMpfbBuiltSkeleton(liveRig: LiveMpfbRig): BuiltSkeleton {
+  const bones = new Map<BoneId, Bone>();
+  const boneIndex = new Map<BoneId, number>();
+  const restPositions = new Map<BoneId, { x: number; y: number; z: number }>();
+
+  for (const [bid, mName] of Object.entries(BONE_ID_TO_MPFB) as [BoneId, string][]) {
+    const bone = liveRig.bonesByName.get(mName);
+    const idx = liveRig.indexByName.get(mName);
+    const col = liveRig.restWorldCol.get(mName);
+    if (bone && idx !== undefined && col) {
+      bones.set(bid, bone);
+      boneIndex.set(bid, idx);
+      restPositions.set(bid, { x: col[12], y: col[13], z: col[14] });
+    }
+  }
+
+  const handControls = {
+    L: new MpfbHandCurlControl('L', liveRig) as unknown as HandCurlControl,
+    R: new MpfbHandCurlControl('R', liveRig) as unknown as HandCurlControl,
+  };
+
+  return {
+    rootBone: liveRig.rootBone,
+    bones,
+    skeleton: liveRig.skeleton,
+    boneIndex,
+    restPositions,
+    handControls,
+    mpfbRig: liveRig,
+  };
+}
+
+function buildMpfbEyes(
+  morph: MorphEvaluation,
+  liveRig: LiveMpfbRig,
+  materials: HumanMaterials,
+  quality: HumanQuality = 'medium',
+): { group: Group; leftIris: Mesh; rightIris: Mesh } {
+  const group = new Group();
+  group.name = 'mpfb-eyes';
+  const headCol = liveRig.restWorldCol.get('head')!;
+  const headWorld = new Matrix4().fromArray(headCol);
+  const headInv = headWorld.clone().invert();
+  const seg = quality === 'low' ? { s: [12, 8], i: [10, 8], p: [8, 6] }
+    : quality === 'high' ? { s: [28, 18], i: [20, 14], p: [16, 12] }
+    : { s: [20, 14], i: [16, 12], p: [12, 10] };
+
+  const makeEye = (side: 'L' | 'R', placement: { center: [number, number, number]; radius: number }) => {
+    const eyeGroup = new Group();
+    eyeGroup.name = `eye.${side}`;
+    // Transform world eye center into head-bone local coordinates
+    const localCenter = new Vector3(...placement.center).applyMatrix4(headInv);
+    eyeGroup.position.copy(localCenter);
+    // Orient eye forward (+Z world) inside head local frame
+    const headQ = liveRig.restWorldQuat.get('head') ?? new Quaternion();
+    eyeGroup.quaternion.copy(headQ).invert();
+
+    const r = placement.radius * 0.96;
+    const sclera = new Mesh(new SphereGeometry(r, seg.s[0], seg.s[1]), materials.sclera);
+    sclera.name = `sclera.${side}`;
+    eyeGroup.add(sclera);
+
+    const iris = new Mesh(new SphereGeometry(r * 0.48, seg.i[0], seg.i[1]), materials.iris);
+    iris.name = `iris.${side}`;
+    iris.scale.set(1, 1, 0.38);
+    iris.position.z = r * 0.88;
+    eyeGroup.add(iris);
+
+    const pupil = new Mesh(new SphereGeometry(r * 0.23, seg.p[0], seg.p[1]), materials.pupil);
+    pupil.name = `pupil.${side}`;
+    pupil.scale.set(1, 1, 0.38);
+    pupil.position.z = r * 0.96;
+    eyeGroup.add(pupil);
+    group.add(eyeGroup);
+    return iris;
+  };
+
+  const leftIris = makeEye('L', morph.eyeL);
+  const rightIris = makeEye('R', morph.eyeR);
+  return { group, leftIris, rightIris };
+}
+
+const cachedRegionTris = new Map<string, Uint32Array>();
+function getMpfbRegionTriangles(allowed: readonly number[]): Uint32Array {
+  const key = allowed.join(',');
+  const existing = cachedRegionTris.get(key);
+  if (existing) return existing;
+  const mesh = loadMpfbMesh();
+  const out: number[] = [];
+  for (let t = 0; t < mesh.skinTri.length; t += 3) {
+    const a = mesh.skinTri[t], b = mesh.skinTri[t + 1], c = mesh.skinTri[t + 2];
+    if (allowed.includes(mesh.regions[a]) && allowed.includes(mesh.regions[b]) && allowed.includes(mesh.regions[c])) {
+      out.push(a, b, c);
+    }
+  }
+  const arr = new Uint32Array(out);
+  cachedRegionTris.set(key, arr);
+  return arr;
+}
+
+function recomputeSmoothNormals(positions: Float32Array, indices: Uint32Array): Float32Array {
+  const n = new Float32Array(positions.length);
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] * 3;
+    const b = indices[t + 1] * 3;
+    const c = indices[t + 2] * 3;
+    const abx = positions[b] - positions[a];
+    const aby = positions[b + 1] - positions[a + 1];
+    const abz = positions[b + 2] - positions[a + 2];
+    const acx = positions[c] - positions[a];
+    const acy = positions[c + 1] - positions[a + 1];
+    const acz = positions[c + 2] - positions[a + 2];
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    n[a] += nx; n[a + 1] += ny; n[a + 2] += nz;
+    n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
+    n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
+  }
+  for (let i = 0; i < n.length; i += 3) {
+    const l = Math.hypot(n[i], n[i + 1], n[i + 2]);
+    if (l > 1e-8) {
+      n[i] /= l;
+      n[i + 1] /= l;
+      n[i + 2] /= l;
+    } else {
+      n[i] = 0;
+      n[i + 1] = 1;
+      n[i + 2] = 0;
+    }
+  }
+  return n;
+}
+
+const HORIZONTAL_BIAS_GARMENTS = new Set(['cloak', 'robe', 'skirt', 'tabard', 'tunic']);
+
+function applyGarmentResidual(
+  garment: DrapedGarmentResult,
+  residual: CapturedPart,
+  ease: number,
+  drapedField?: BodyField,
+): { positions: Float32Array; normals: Float32Array } {
+  const nv = garment.positions.length / 3;
+  const positions = Float32Array.from(garment.positions);
+  const srcNormals = garment.normals;
+  const yDamp = HORIZONTAL_BIAS_GARMENTS.has(garment.kind) ? 0.15 : 1.0;
+  const isFootwear = garment.kind === 'boots' || garment.kind === 'sneakers';
+  let floorMinY = 0;
+  if (isFootwear) {
+    let minY = Infinity;
+    for (let v = 0; v < nv; v++) {
+      const y = garment.positions[v * 3 + 1];
+      if (y < minY) minY = y;
+    }
+    floorMinY = Number.isFinite(minY) ? Math.max(0, minY) : 0;
+  }
+  let anyInward = false;
+  for (let v = 0; v < nv; v++) {
+    const cov = Math.max(0, Math.min(1, residual.cover[v] ?? 0));
+    const h = residual.heights[v] ?? 0;
+    if (cov <= 1e-4 || Math.abs(h) <= 1e-5) continue;
+    const d = Math.max(-0.025, Math.min(0.26, h)) * cov;
+    if (d < 0) anyInward = true;
+    const o = v * 3;
+    let nx = srcNormals[o];
+    let ny = srcNormals[o + 1] * yDamp;
+    let nz = srcNormals[o + 2];
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-6) {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    }
+    positions[o] += nx * d;
+    positions[o + 1] += ny * d;
+    positions[o + 2] += nz * d;
+    if (isFootwear && positions[o + 1] < floorMinY) {
+      positions[o + 1] = floorMinY;
+    }
+  }
+  if (anyInward && drapedField && garment.kind !== 'belt') {
+    drapedField.pushOut(positions, Math.max(0.0025, ease * 0.5));
+  }
+  const normals = recomputeSmoothNormals(positions, garment.indices);
+  return { positions, normals };
+}
+
+function buildCapturedSkinShellMesh(
+  skinGeom: BufferGeometry,
+  residual: CapturedPart,
+  ease: number,
+  liveRig: LiveMpfbRig,
+  material: MeshStandardMaterial,
+  settings: { castShadow: boolean; receiveShadow: boolean },
+): SkinnedMesh | null {
+  const posAttr = skinGeom.getAttribute('position') as BufferAttribute;
+  const normAttr = skinGeom.getAttribute('normal') as BufferAttribute;
+  const uvAttr = skinGeom.getAttribute('uv') as BufferAttribute | undefined;
+  const idx0Attr = skinGeom.getAttribute('skinIndex') as BufferAttribute;
+  const w0Attr = skinGeom.getAttribute('skinWeight') as BufferAttribute;
+  const idx1Attr = skinGeom.getAttribute('JOINTS_1') as BufferAttribute | undefined;
+  const w1Attr = skinGeom.getAttribute('WEIGHTS_1') as BufferAttribute | undefined;
+  const index = skinGeom.getIndex();
+  if (!posAttr || !normAttr || !index || posAttr.count !== residual.vertices) return null;
+
+  const keptTris: number[] = [];
+  const remap = new Int32Array(posAttr.count).fill(-1);
+  const keptVerts: number[] = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const a = index.getX(t);
+    const b = index.getX(t + 1);
+    const c = index.getX(t + 2);
+    const ca = residual.cover[a] ?? -1;
+    const cb = residual.cover[b] ?? -1;
+    const cc = residual.cover[c] ?? -1;
+    if ((ca + cb + cc) / 3 <= 0.05) continue;
+    for (const v of [a, b, c]) {
+      if (remap[v] < 0) {
+        remap[v] = keptVerts.length;
+        keptVerts.push(v);
+      }
+      keptTris.push(remap[v]);
+    }
+  }
+  if (!keptTris.length) return null;
+
+  const nv = keptVerts.length;
+  const positions = new Float32Array(nv * 3);
+  const uvs = new Float32Array(nv * 2);
+  const sIdx0 = new Uint16Array(nv * 4);
+  const sW0 = new Float32Array(nv * 4);
+  const sIdx1 = new Uint16Array(nv * 4);
+  const sW1 = new Float32Array(nv * 4);
+
+  for (let i = 0; i < nv; i++) {
+    const v = keptVerts[i];
+    const cov = Math.max(0, Math.min(1, residual.cover[v] ?? 0));
+    const rawH = Math.max(ease, residual.heights[v] ?? ease);
+    const offset = cov > 0 ? Math.max(ease * 0.65, rawH * cov) : ease * 0.55;
+    positions[i * 3] = posAttr.getX(v) + normAttr.getX(v) * offset;
+    positions[i * 3 + 1] = posAttr.getY(v) + normAttr.getY(v) * offset;
+    positions[i * 3 + 2] = posAttr.getZ(v) + normAttr.getZ(v) * offset;
+    if (uvAttr) {
+      uvs[i * 2] = uvAttr.getX(v);
+      uvs[i * 2 + 1] = uvAttr.getY(v);
+    }
+    for (let k = 0; k < 4; k++) {
+      sIdx0[i * 4 + k] = idx0Attr.getComponent(v, k);
+      sW0[i * 4 + k] = w0Attr.getComponent(v, k);
+      if (idx1Attr && w1Attr) {
+        sIdx1[i * 4 + k] = idx1Attr.getComponent(v, k);
+        sW1[i * 4 + k] = w1Attr.getComponent(v, k);
+      }
+    }
+  }
+
+  const triIndices = Uint32Array.from(keptTris);
+  const normals = recomputeSmoothNormals(positions, triIndices);
+  const geom = new BufferGeometry();
+  geom.setAttribute('position', new BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new BufferAttribute(uvs, 2));
+  geom.setIndex(new BufferAttribute(triIndices, 1));
+  geom.setAttribute('skinIndex', new BufferAttribute(sIdx0, 4));
+  geom.setAttribute('skinWeight', new BufferAttribute(sW0, 4));
+  geom.setAttribute('JOINTS_1', new BufferAttribute(sIdx1, 4));
+  geom.setAttribute('WEIGHTS_1', new BufferAttribute(sW1, 4));
+  geom.computeBoundingSphere();
+  geom.computeBoundingBox();
+
+  const sk = new SkinnedMesh(geom, material);
+  sk.name = 'garment.captured';
+  sk.userData.part = 'top';
+  sk.userData.capturedResidual = true;
+  sk.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
+  sk.frustumCulled = false;
+  sk.castShadow = settings.castShadow;
+  sk.receiveShadow = settings.receiveShadow;
+  return sk;
+}
+
+function buildDrapedGarmentMesh(
+  garment: DrapedGarmentResult,
+  morph: MorphEvaluation,
+  fitted: FittedMpfbSkeleton,
+  liveRig: LiveMpfbRig,
+  material: MeshStandardMaterial,
+  settings: { castShadow: boolean; receiveShadow: boolean },
+  residual?: { part: CapturedPart; ease: number; drapedField?: BodyField; outfitQuality?: HumanQuality; meshQuality?: HumanQuality },
+): SkinnedMesh {
+  const mesh = loadMpfbMesh();
+  const nv = garment.positions.length / 3;
+  let transferredIdx: Uint16Array;
+  let transferredW: Float32Array;
+
+  if (garment.weightMode === 'rigid' && garment.rigidBones && garment.rigidBones.length) {
+    transferredIdx = new Uint16Array(nv * 4);
+    transferredW = new Float32Array(nv * 4);
+    const resolved: Array<{ bi: number; w: number }> = [];
+    let wSum = 0;
+    for (const rb of garment.rigidBones) {
+      const bi = liveRig.indexByName.get(rb.bone);
+      if (bi !== undefined && rb.weight > 0) {
+        resolved.push({ bi, w: rb.weight });
+        wSum += rb.weight;
+      }
+    }
+    if (!resolved.length) resolved.push({ bi: 0, w: 1 }), (wSum = 1);
+    for (let v = 0; v < nv; v++) {
+      for (let k = 0; k < Math.min(4, resolved.length); k++) {
+        transferredIdx[v * 4 + k] = resolved[k].bi;
+        transferredW[v * 4 + k] = resolved[k].w / wSum;
+      }
+    }
+  } else if (garment.weightMode === 'legSplit' && garment.legSide && garment.legSide.length === nv) {
+    transferredIdx = new Uint16Array(nv * 4);
+    transferredW = new Float32Array(nv * 4);
+    const isBoots = garment.kind === 'boots' || garment.kind === 'sneakers';
+    const buckets: { flag: number; tris: Uint32Array; smooth: number }[] = [
+      { flag: 1, tris: getMpfbRegionTriangles(isBoots ? [7, 9] : [7, 0]), smooth: isBoots ? 4 : 5 },
+      { flag: -1, tris: getMpfbRegionTriangles(isBoots ? [8, 10] : [8, 0]), smooth: isBoots ? 4 : 5 },
+      { flag: 0, tris: getMpfbRegionTriangles([0, 7, 8]), smooth: 6 },
+    ];
+    for (const bucket of buckets) {
+      const verts: number[] = [];
+      for (let v = 0; v < nv; v++) if (garment.legSide[v] === bucket.flag) verts.push(v);
+      if (!verts.length) continue;
+      const subP = new Float32Array(verts.length * 3);
+      for (let i = 0; i < verts.length; i++) {
+        const v = verts[i];
+        subP[i * 3] = garment.positions[v * 3];
+        subP[i * 3 + 1] = garment.positions[v * 3 + 1];
+        subP[i * 3 + 2] = garment.positions[v * 3 + 2];
+      }
+      const subRes = transferGarmentWeights(
+        { P: morph.skinPositions, T: bucket.tris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
+        subP,
+        undefined,
+        { smoothRounds: bucket.smooth },
+      );
+      for (let i = 0; i < verts.length; i++) {
+        const v = verts[i];
+        for (let k = 0; k < 4; k++) {
+          transferredIdx[v * 4 + k] = subRes.idx[i * 4 + k];
+          transferredW[v * 4 + k] = subRes.w[i * 4 + k];
+        }
+      }
+    }
+  } else {
+    // Cloaks, tabards, and belts skin strictly to torso/pelvis bones so tails/belts never split between legs;
+    // Tops exclude hands (5,6), head (1,2), and feet (9,10) so wrist cuffs never bind to fingers and collars never bind to the jaw.
+    const torsoOnly = garment.weightMode === 'torso' || garment.kind === 'cloak' || garment.kind === 'tabard' || garment.kind === 'belt';
+    const isTop =
+      garment.kind === 'tunic' ||
+      garment.kind === 'robe' ||
+      garment.kind === 'shirt' ||
+      garment.kind === 'longsleeve' ||
+      garment.kind === 'tee' ||
+      garment.kind === 'tank' ||
+      garment.kind === 'jerkin';
+    const sourceTris = torsoOnly
+      ? getMpfbRegionTriangles([0])
+      : isTop
+        ? getMpfbRegionTriangles([0, 3, 4, 7, 8])
+        : mesh.skinTri;
+    const transferred = transferGarmentWeights(
+      { P: morph.skinPositions, T: sourceTris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
+      garment.positions,
+      garment.indices,
+      { smoothRounds: torsoOnly ? 10 : 6 },
+    );
+    transferredIdx = transferred.idx;
+    transferredW = transferred.w;
+  }
+
+  const idx1 = new Uint16Array(nv * 4);
+  const w1 = new Float32Array(nv * 4);
+
+  let residualMismatch: { garment: string; residualVertices: number; meshVertices: number; outfitQuality?: HumanQuality; meshQuality?: HumanQuality } | null = null;
+  if (residual && residual.part.vertices !== nv) {
+    residualMismatch = {
+      garment: garment.name,
+      residualVertices: residual.part.vertices,
+      meshVertices: nv,
+      outfitQuality: residual.outfitQuality,
+      meshQuality: residual.meshQuality,
+    };
+    const qNote =
+      residual.outfitQuality && residual.meshQuality && residual.outfitQuality !== residual.meshQuality
+        ? ` (outfit quality "${residual.outfitQuality}" != build quality "${residual.meshQuality}")`
+        : '';
+    console.warn(
+      `[parahuman] Skipped captured cloth residual on ${garment.name}: residual has ${residual.part.vertices} vertices, ` +
+      `mesh has ${nv} vertices${qNote}. Carve the outfit at the same quality and garment configuration.`,
+    );
+  }
+  const displaced =
+    residual && residual.part.vertices === nv
+      ? applyGarmentResidual(garment, residual.part, residual.ease, residual.drapedField)
+      : null;
+
+  const geom = new BufferGeometry();
+  geom.setAttribute('position', new BufferAttribute(displaced ? displaced.positions : Float32Array.from(garment.positions), 3));
+  geom.setAttribute('normal', new BufferAttribute(displaced ? displaced.normals : Float32Array.from(garment.normals), 3));
+  geom.setAttribute('uv', new BufferAttribute(Float32Array.from(garment.uvs), 2));
+  geom.setIndex(new BufferAttribute(Uint32Array.from(garment.indices), 1));
+  geom.setAttribute('skinIndex', new BufferAttribute(transferredIdx, 4));
+  geom.setAttribute('skinWeight', new BufferAttribute(transferredW, 4));
+  geom.setAttribute('JOINTS_1', new BufferAttribute(idx1, 4));
+  geom.setAttribute('WEIGHTS_1', new BufferAttribute(w1, 4));
+  geom.computeBoundingSphere();
+  geom.computeBoundingBox();
+
+  const sk = new SkinnedMesh(geom, material);
+  sk.name = garment.name;
+  sk.userData.part = garment.kind;
+  sk.userData.garmentStats = garment.stats;
+  if (displaced) sk.userData.capturedResidual = true;
+  if (residualMismatch) sk.userData.outfitResidualMismatch = residualMismatch;
+  sk.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
+  sk.frustumCulled = false;
+  sk.castShadow = settings.castShadow;
+  sk.receiveShadow = settings.receiveShadow;
+  return sk;
+}
+
+function buildHairSkinnedMesh(
+  part: HairMeshData,
+  liveRig: LiveMpfbRig,
+  material: MeshStandardMaterial,
+  settings: { castShadow: boolean; receiveShadow: boolean },
+): SkinnedMesh {
+  const nv = part.positions.length / 3;
+  const headIdx = liveRig.indexByName.get('head') ?? 0;
+  const neckIdx = liveRig.indexByName.get('neck_01') ?? headIdx;
+  const chestIdx = liveRig.indexByName.get('spine_03') ?? neckIdx;
+
+  const idx0 = new Uint16Array(nv * 4);
+  const w0 = new Float32Array(nv * 4);
+  const idx1 = new Uint16Array(nv * 4);
+  const w1 = new Float32Array(nv * 4);
+
+  for (let v = 0; v < nv; v++) {
+    const tb = part.torsoBlend[v];
+    if (tb <= 1e-4) {
+      idx0[v * 4] = headIdx;
+      w0[v * 4] = 1;
+    } else {
+      const wChest = tb * tb;
+      const wNeck = tb * (1 - tb) * 1.4;
+      const wHead = Math.max(0.05, 1 - wChest - wNeck);
+      const inv = 1 / (wHead + wNeck + wChest);
+      idx0[v * 4] = headIdx;
+      w0[v * 4] = wHead * inv;
+      idx0[v * 4 + 1] = neckIdx;
+      w0[v * 4 + 1] = wNeck * inv;
+      idx0[v * 4 + 2] = chestIdx;
+      w0[v * 4 + 2] = wChest * inv;
+    }
+  }
+
+  const geom = new BufferGeometry();
+  geom.setAttribute('position', new BufferAttribute(part.positions, 3));
+  geom.setAttribute('normal', new BufferAttribute(part.normals, 3));
+  geom.setAttribute('uv', new BufferAttribute(part.uvs, 2));
+  geom.setAttribute('color', new BufferAttribute(part.colors, 3));
+  geom.setIndex(new BufferAttribute(part.indices, 1));
+  geom.setAttribute('skinIndex', new BufferAttribute(idx0, 4));
+  geom.setAttribute('skinWeight', new BufferAttribute(w0, 4));
+  geom.setAttribute('JOINTS_1', new BufferAttribute(idx1, 4));
+  geom.setAttribute('WEIGHTS_1', new BufferAttribute(w1, 4));
+  geom.computeBoundingSphere();
+  geom.computeBoundingBox();
+
+  const sk = new SkinnedMesh(geom, material);
+  sk.name = part.name;
+  sk.userData.part = 'hair';
+  sk.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
+  sk.frustumCulled = false;
+  sk.castShadow = settings.castShadow;
+  sk.receiveShadow = settings.receiveShadow;
+  return sk;
+}
+
+export function buildMpfbSurfaces(
+  morph: MorphEvaluation,
+  fitted: FittedMpfbSkeleton,
+  liveRig: LiveMpfbRig,
+  params: HumanParams,
+  mode: SurfaceMode,
+  settings: { textures: boolean; seed: number; castShadow: boolean; receiveShadow: boolean },
+  anatomy: Anatomy,
+  wig?: WigSurface,
+  drapedGarments: DrapedGarmentResult[] = [],
+  quality: HumanQuality = 'medium',
+  drapedField?: BodyField,
+  outfit?: CapturedOutfit,
+): Surfaces {
+  const blockout = mode === 'blockout';
+  const palette = makePalette(params);
+  const materials = makeMaterials(palette, settings.seed, settings.textures && !blockout);
+  for (const m of [materials.skin, materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent]) {
+    m.vertexColors = false;
+  }
+  for (const m of [materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent, materials.hair, materials.brow, materials.facialHair]) {
+    m.side = DoubleSide;
+  }
+  if (blockout) {
+    materials.skin.color.set('#c4b9ad');
+    materials.sclera.color.set('#c6beb3');
+    materials.iris.color.set('#6a645d');
+    materials.pupil.color.set('#3f3c38');
+    materials.top.color.set('#8c96a2');
+    materials.cloak.color.set('#7a5b58');
+    materials.armor.color.set('#969ea8');
+    materials.armor.metalness = 0.25;
+    materials.bottom.color.set('#6b7078');
+    materials.shoe.color.set('#5a4e46');
+    materials.accent.color.set('#967c56');
+    for (const m of [
+      materials.skin, materials.sclera, materials.iris, materials.pupil,
+      materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent,
+    ]) {
+      m.roughness = 0.86;
+    }
+  } else {
+    materials.skin.roughness = 0.66;
+    materials.hair.roughness = 0.56;
+    materials.brow.roughness = 0.64;
+    materials.facialHair.roughness = 0.64;
+    if (params['style.facialHair'] === 'stubble') {
+      materials.facialHair.color.copy(palette.stubbleTint);
+      materials.facialHair.roughness = 0.78;
+    }
+    materials.top.roughness = 0.88;
+    materials.cloak.roughness = 0.92;
+    materials.armor.roughness = 0.32;
+    materials.armor.metalness = 0.74;
+    materials.bottom.roughness = 0.90;
+    materials.shoe.roughness = 0.62;
+    materials.accent.roughness = 0.56;
+  }
+  enable8WeightSkinning(materials.skin);
+  enable8WeightSkinning(materials.hair);
+  enable8WeightSkinning(materials.brow);
+  enable8WeightSkinning(materials.facialHair);
+  enable8WeightSkinning(materials.top);
+  enable8WeightSkinning(materials.cloak);
+  enable8WeightSkinning(materials.armor);
+  enable8WeightSkinning(materials.bottom);
+  enable8WeightSkinning(materials.shoe);
+  enable8WeightSkinning(materials.accent);
+
+  const body = new Group();
+  body.name = 'body';
+  const headDetails = new Group();
+  headDetails.name = 'head-details';
+
+  const skinGeom = buildMpfbLodSkinGeometry(morph, fitted, params, quality);
+  const skinMesh = new SkinnedMesh(skinGeom, materials.skin);
+  skinMesh.name = 'body.skin';
+  skinMesh.userData.part = 'skin';
+  skinMesh.userData.kernel = 'mpfb-morph-v1';
+  skinMesh.userData.quality = quality;
+  skinMesh.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
+  skinMesh.frustumCulled = false;
+  skinMesh.castShadow = settings.castShadow;
+  skinMesh.receiveShadow = settings.receiveShadow;
+  body.add(skinMesh);
+
+  const eyes = buildMpfbEyes(morph, liveRig, materials, quality);
+  headDetails.add(eyes.group);
+
+  const meshes: Record<string, Mesh> = { 'body.skin': skinMesh };
+
+  const materialFor = (kind: DrapedGarmentResult['kind']): MeshStandardMaterial => {
+    if (kind === 'armor') return materials.armor;
+    if (kind === 'cloak' || kind === 'tabard') return materials.cloak;
+    if (kind === 'trousers' || kind === 'breeches' || kind === 'jeans' || kind === 'shorts' || kind === 'skirt') return materials.bottom;
+    if (kind === 'boots' || kind === 'sneakers') return materials.shoe;
+    if (kind === 'belt') return materials.accent;
+    return materials.top;
+  };
+
+  for (const g of drapedGarments) {
+    const resPart = outfit?.garmentResiduals?.[g.name];
+    const gMesh = buildDrapedGarmentMesh(
+      g,
+      morph,
+      fitted,
+      liveRig,
+      materialFor(g.kind),
+      settings,
+      resPart ? { part: resPart, ease: outfit!.ease, drapedField, outfitQuality: outfit!.quality, meshQuality: quality } : undefined,
+    );
+    body.add(gMesh);
+    meshes[g.name] = gMesh;
+  }
+
+  if (outfit?.garmentResiduals) {
+    const builtNames = new Set(drapedGarments.map((g) => g.name));
+    for (const [name, part] of Object.entries(outfit.garmentResiduals)) {
+      if (name === 'body.skin' || builtNames.has(name)) continue;
+      if (part.heights.some((h) => Math.abs(h) > 1e-4)) {
+        console.warn(
+          `[parahuman] Captured cloth residual for "${name}" (${part.vertices} vertices) has no matching garment mesh on this figure.`,
+        );
+      }
+    }
+  }
+
+  const skinResidual = outfit?.garmentResiduals?.['body.skin'] ?? outfit?.parts?.['body.skin'];
+  if (skinResidual && outfit) {
+    const skinVertCount = (skinGeom.getAttribute('position') as BufferAttribute | undefined)?.count ?? 0;
+    if (skinResidual.vertices !== skinVertCount) {
+      const qNote = outfit.quality !== quality ? ` (outfit quality "${outfit.quality}" != build quality "${quality}")` : '';
+      console.warn(
+        `[parahuman] Skipped captured skin residual on body.skin: residual has ${skinResidual.vertices} vertices, ` +
+        `mesh has ${skinVertCount} vertices${qNote}.`,
+      );
+      skinMesh.userData.outfitResidualMismatch = {
+        garment: 'body.skin',
+        residualVertices: skinResidual.vertices,
+        meshVertices: skinVertCount,
+        outfitQuality: outfit.quality,
+        meshQuality: quality,
+      };
+    }
+    const capturedShell = buildCapturedSkinShellMesh(
+      skinGeom,
+      skinResidual,
+      outfit.ease,
+      liveRig,
+      materials.top,
+      settings,
+    );
+    if (capturedShell) {
+      body.add(capturedShell);
+      meshes[capturedShell.name] = capturedShell;
+    }
+  }
+
+  if (!blockout) {
+    if (wig) {
+      const hairGroup = new Group();
+      hairGroup.name = 'hair';
+      const headQ = liveRig.restWorldQuat.get('head');
+      if (headQ) hairGroup.quaternion.copy(headQ).invert();
+      const wigMesh = buildWig(anatomy, wig, materials.hair);
+      hairGroup.add(wigMesh);
+      headDetails.add(hairGroup);
+      meshes.hair = wigMesh;
+      // Still keep sculpted eyebrows and facial hair when wearing a custom wig.
+      const browBundle = buildMpfbHair(morph, { ...params, 'style.hairStyle': 'bald' }, quality, drapedField);
+      for (const part of browBundle.parts) {
+        if (part.materialKind === 'hair') continue;
+        const mat = part.materialKind === 'brow' ? materials.brow : part.materialKind === 'facialHair' ? materials.facialHair : materials.accent;
+        const sk = buildHairSkinnedMesh(part, liveRig, mat, settings);
+        body.add(sk);
+        meshes[part.name] = sk;
+      }
+    } else {
+      const hairBundle = buildMpfbHair(morph, params, quality, drapedField);
+      for (const part of hairBundle.parts) {
+        const mat =
+          part.materialKind === 'brow'
+            ? materials.brow
+            : part.materialKind === 'facialHair'
+              ? materials.facialHair
+              : part.materialKind === 'accent'
+                ? materials.accent
+                : materials.hair;
+        const sk = buildHairSkinnedMesh(part, liveRig, mat, settings);
+        body.add(sk);
+        meshes[part.name] = sk;
+        if (part.name === 'hair.main') meshes.hair = sk;
+      }
+    }
+  }
+
+  for (const g of [body, headDetails]) {
+    g.traverse((o) => {
+      if (o instanceof Mesh) {
+        o.castShadow = settings.castShadow;
+        o.receiveShadow = settings.receiveShadow;
+      }
+    });
+  }
+
+  return {
+    body,
+    headDetails,
+    face: {
+      group: eyes.group,
+      leftIris: eyes.leftIris,
+      rightIris: eyes.rightIris,
+    } as unknown as Surfaces['face'],
+    meshes,
+    materials,
+    palette,
+    seams: [],
+  };
+}
+
+function resolveDrapedGarments(
+  morph: MorphEvaluation,
+  params: HumanParams,
+  quality: HumanQuality = 'medium',
+  maxStep?: number,
+  needsField = false,
+): { garments: DrapedGarmentResult[]; field?: BodyField } {
+  if (maxStep !== undefined && maxStep < 7) return { garments: [] };
+  const top = params['outfit.top'];
+  const topStyle: PatternTunicStyle | 'none' =
+    top === 'tunic' ||
+    top === 'robe' ||
+    top === 'shirt' ||
+    top === 'longsleeve' ||
+    top === 'tee' ||
+    top === 'tank' ||
+    top === 'jerkin'
+      ? top
+      : 'none';
+  const bottom = params['outfit.bottom'];
+  const bottomStyle: PatternBottomStyle | 'none' =
+    bottom === 'trousers' ||
+    bottom === 'breeches' ||
+    bottom === 'jeans' ||
+    bottom === 'shorts' ||
+    bottom === 'skirt'
+      ? bottom
+      : 'none';
+  const cloakStyle = params['outfit.cloak'] ?? 'none';
+  const armorStyle = params['outfit.armor'] ?? 'none';
+  const beltStyle = params['outfit.belt'] ?? 'none';
+  const shoes = params['outfit.shoes'];
+  const bootStyle: PatternBootStyle =
+    shoes === 'riding-boots' || shoes === 'boots' || shoes === 'sneakers' ? shoes : 'none';
+
+  if (topStyle === 'none' && bottomStyle === 'none' && cloakStyle === 'none' && armorStyle === 'none' && bootStyle === 'none') {
+    return { garments: [] };
+  }
+  const mesh = loadMpfbMesh();
+  const wardrobeReq = {
+    bottomStyle,
+    topStyle,
+    cloakStyle,
+    armorStyle,
+    beltStyle,
+    bootStyle,
+    fit: params['outfit.fit'],
+    fullness: params['outfit.fullness'],
+    hemLength: params['outfit.hemLength'],
+    sleeveLength: params['outfit.sleeveLength'],
+    neckDepth: params['outfit.neckDepth'],
+    hemFlare: params['outfit.hemFlare'],
+    bootHeight: params['outfit.bootHeight'],
+    bootCuffHeight: params['outfit.bootCuffHeight'],
+    bootFlare: params['outfit.bootFlare'],
+    quality,
+    runCoverage: quality !== 'low',
+  };
+
+  let garments: DrapedGarmentResult[];
+  let field: BodyField | undefined;
+  if (hasDetailMorphOverrides(params)) {
+    const baseMorph = evaluateMpfbMorph(stripDetailMorphOverrides(params), { maxStep });
+    const baseBundle = drapeFullWardrobe(baseMorph, mesh.skinTri, wardrobeReq);
+    garments = transferWardrobeToMorph(baseBundle, baseMorph, morph, mesh.skinTri, mesh.regions);
+    field = needsField ? new BodyField(morph.skinPositions, mesh.skinTri, 0.018, 0.14) : undefined;
+  } else {
+    const bundle = drapeFullWardrobe(morph, mesh.skinTri, wardrobeReq);
+    garments = bundle.garments;
+    field = bundle.field;
+  }
+
+  if (maxStep !== undefined) {
+    const keep = Math.max(0, maxStep - 6);
+    if (keep < garments.length) return { garments: garments.slice(0, keep), field };
+  }
+  return { garments, field };
+}
+
+function buildMpfbEditLine(
+  morph: MorphEvaluation,
+  fitted: FittedMpfbSkeleton,
+  breastInf: number,
+  drapedGarments: DrapedGarmentResult[],
+): EditLine {
+  const baseBounds = morph.editLine.steps[morph.editLine.steps.length - 1].bounds;
+  const rigStep = {
+    index: morph.editLine.steps.length,
+    stage: 'rigFit' as const,
+    label: `123-bone rig fit (121 game + breast_l/r, ${fitted.knucklesMoved.length} knuckles adjusted)`,
+    params: {
+      bones: fitted.bones.length,
+      scale: Number(fitted.scale.toFixed(4)),
+      breastInfluence: Number(breastInf.toFixed(3)),
+    },
+    targetsApplied: [],
+    maxDisplacementMm: 0,
+    bounds: baseBounds,
+  };
+  const garmentSteps = drapedGarments.map((g, i) => ({
+    index: morph.editLine.steps.length + 1 + i,
+    stage: 'garment' as const,
+    label: `Pattern drape: ${g.kind} (${g.stats.verts}v, strain95 ${(g.stats.strain95 * 100).toFixed(1)}%, ${g.stats.drapeMs}ms)`,
+    params: {
+      garment: g.name,
+      verts: g.stats.verts,
+      tris: g.stats.tris,
+      strain95Pct: Number((g.stats.strain95 * 100).toFixed(2)),
+      insideVerts: g.stats.insideCount,
+      selfCrossings: g.stats.selfCrossings,
+      ...(g.stats.coverage
+        ? {
+            coveredShare: g.stats.coverage.coveredShare,
+            meanClearanceMm: g.stats.coverage.meanClearanceMm,
+            holes: g.stats.coverage.holeCount,
+          }
+        : {}),
+    },
+    targetsApplied: [],
+    maxDisplacementMm: 0,
+    bounds: baseBounds,
+  }));
+
+  const steps = [...morph.editLine.steps, rigStep, ...garmentSteps];
+  return {
+    kernel: 'mpfb-morph-v1',
+    totalSteps: Math.max(7, steps.length),
+    evaluatedSteps: steps.length,
+    steps,
+  };
+}
+
+/** Full initial build of an MPFB morph-kernel human (morphology + 123-bone rig + surfaces). */
+export function buildMpfbHuman(
+  params: HumanParams,
+  mode: SurfaceMode,
+  settings: { textures: boolean; seed: number; castShadow: boolean; receiveShadow: boolean },
+  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality } = {},
+): MpfbBuildBundle {
+  const quality: HumanQuality = options.quality ?? 'medium';
+  const morph = evaluateMpfbMorph(params, { maxStep: options.maxStep });
+  const breastInf = breastInfluenceFor(params);
+  const fitted = fitMpfbSkeleton(morph.skinPositions, breastInf);
+  const liveRig = buildLiveMpfbRig(fitted, morph.heightM);
+  const skeleton = buildMpfbBuiltSkeleton(liveRig);
+  const anatomy = buildAnatomyAdapter(params, morph, liveRig);
+  const isGuide = mode === 'mannequin' || mode === 'stick';
+  const { garments: drapedGarments, field: drapedField } = isGuide
+    ? { garments: [] as DrapedGarmentResult[], field: undefined }
+    : resolveDrapedGarments(morph, params, quality, options.maxStep, Boolean(options.outfit));
+  const surfaces = isGuide
+    ? buildMannequinSurfaces(anatomy, skeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
+    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit);
+  const editLine = buildMpfbEditLine(morph, fitted, breastInf, drapedGarments);
+
+  return { morph, fitted, liveRig, skeleton, anatomy, surfaces, editLine };
+}
+
+/** Rebuild an existing MPFB human in-place on parameter change, keeping the persistent 123-bone skeleton & pose. */
+export function rebuildMpfbHuman(
+  liveRig: LiveMpfbRig,
+  existingSkeleton: BuiltSkeleton,
+  params: HumanParams,
+  mode: SurfaceMode,
+  settings: { textures: boolean; seed: number; castShadow: boolean; receiveShadow: boolean },
+  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality } = {},
+): Omit<MpfbBuildBundle, 'liveRig' | 'skeleton'> & { skeleton: BuiltSkeleton } {
+  const quality: HumanQuality = options.quality ?? 'medium';
+  const morph = evaluateMpfbMorph(params, { maxStep: options.maxStep });
+  const breastInf = breastInfluenceFor(params);
+  const fitted = fitMpfbSkeleton(morph.skinPositions, breastInf);
+  refitLiveMpfbRig(liveRig, fitted, morph.heightM);
+
+  // Sync rest positions on the BuiltSkeleton view
+  for (const [bid, mName] of Object.entries(BONE_ID_TO_MPFB) as [BoneId, string][]) {
+    const col = liveRig.restWorldCol.get(mName);
+    const rp = existingSkeleton.restPositions.get(bid);
+    if (col && rp) {
+      rp.x = col[12];
+      rp.y = col[13];
+      rp.z = col[14];
+    }
+  }
+  for (const side of SIDES) {
+    existingSkeleton.handControls[side].fitContacts(undefined as never, undefined as never);
+  }
+
+  const anatomy = buildAnatomyAdapter(params, morph, liveRig);
+  const isGuide = mode === 'mannequin' || mode === 'stick';
+  const { garments: drapedGarments, field: drapedField } = isGuide
+    ? { garments: [] as DrapedGarmentResult[], field: undefined }
+    : resolveDrapedGarments(morph, params, quality, options.maxStep, Boolean(options.outfit));
+  const surfaces = isGuide
+    ? buildMannequinSurfaces(anatomy, existingSkeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
+    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit);
+  const editLine = buildMpfbEditLine(morph, fitted, breastInf, drapedGarments);
+
+  return { morph, fitted, skeleton: existingSkeleton, anatomy, surfaces, editLine };
+}
+
+/** Apply Euler degrees in model-space to a public BoneId on the 123-bone MPFB rig. */
+export function setMpfbPublicBoneEuler(liveRig: LiveMpfbRig, boneId: BoneId, eulerDeg: [number, number, number]): void {
+  const mName = BONE_ID_TO_MPFB[boneId];
+  if (!mName) return;
+  const q = new Quaternion().setFromEuler(new Euler(eulerDeg[0] * DEG, eulerDeg[1] * DEG, eulerDeg[2] * DEG, 'XYZ'));
+  setMpfbBoneModelRotation(liveRig, mName, q);
+}
+
+/** Read model-space Euler degrees for a public BoneId on the 123-bone MPFB rig. */
+export function getMpfbPublicBoneEuler(liveRig: LiveMpfbRig, boneId: BoneId): [number, number, number] {
+  const mName = BONE_ID_TO_MPFB[boneId];
+  if (!mName) return [0, 0, 0];
+  const q = getMpfbBoneModelRotation(liveRig, mName);
+  const e = new Euler().setFromQuaternion(q, 'XYZ');
+  const r = 180 / Math.PI;
+  return [e.x * r, e.y * r, e.z * r];
+}
+
+const _skin8V = new Vector3();
+const _skin8Out = new Vector3();
+const _skin8Tmp = new Vector3();
+
+/** Compute CPU-skinned vertex position using all 8 bone influences for accurate diagnostics & grounding. */
+export function getSkinnedVertex8(mesh: SkinnedMesh, vertexIndex: number, target = new Vector3()): Vector3 {
+  const geom = mesh.geometry;
+  const pos = geom.getAttribute('position');
+  const si0 = geom.getAttribute('skinIndex');
+  const sw0 = geom.getAttribute('skinWeight');
+  const si1 = geom.getAttribute('JOINTS_1');
+  const sw1 = geom.getAttribute('WEIGHTS_1');
+  _skin8V.set(pos.getX(vertexIndex), pos.getY(vertexIndex), pos.getZ(vertexIndex));
+  _skin8V.applyMatrix4(mesh.bindMatrix);
+  _skin8Out.set(0, 0, 0);
+  const { bones, boneInverses } = mesh.skeleton;
+  const accum = (bi: number, wt: number) => {
+    if (wt <= 0) return;
+    _skin8Tmp.copy(_skin8V).applyMatrix4(boneInverses[bi]).applyMatrix4(bones[bi].matrixWorld);
+    _skin8Out.addScaledVector(_skin8Tmp, wt);
+  };
+  accum(si0.getX(vertexIndex), sw0.getX(vertexIndex));
+  accum(si0.getY(vertexIndex), sw0.getY(vertexIndex));
+  accum(si0.getZ(vertexIndex), sw0.getZ(vertexIndex));
+  accum(si0.getW(vertexIndex), sw0.getW(vertexIndex));
+  if (si1 && sw1) {
+    accum(si1.getX(vertexIndex), sw1.getX(vertexIndex));
+    accum(si1.getY(vertexIndex), sw1.getY(vertexIndex));
+    accum(si1.getZ(vertexIndex), sw1.getZ(vertexIndex));
+    accum(si1.getW(vertexIndex), sw1.getW(vertexIndex));
+  }
+  return target.copy(_skin8Out).applyMatrix4(mesh.bindMatrixInverse);
+}
+
+export { applyTwistAndHelperSolve, resetLiveMpfbRig, fingerBone };

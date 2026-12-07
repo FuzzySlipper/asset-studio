@@ -1,0 +1,31 @@
+{
+  "name": "@asset-studio/parahuman",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./orbit": {
+      "types": "./dist/orbit/index.d.ts",
+      "import": "./dist/orbit/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    }
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "three": "0.185.1"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pack-data": "node scripts/pack-mpfb-data.mjs"
+  }
+}

@@ -1,0 +1,250 @@
+import {
+  Color,
+  DataTexture,
+  DoubleSide,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  MeshStandardMaterial,
+  RepeatWrapping,
+  RGBAFormat,
+  SRGBColorSpace,
+} from 'three';
+import type { HumanParams } from './params';
+
+export interface Palette {
+  skin: Color;
+  skinBase: Color;
+  lips: Color;
+  lipsDark: Color;
+  skinShadow: Color;
+  nails: Color;
+  hair: Color;
+  hairLight: Color;
+  hairDark: Color;
+  brows: Color;
+  eye: Color;
+  sclera: Color;
+  pupil: Color;
+  stubbleTint: Color;
+  top: Color;
+  cloak: Color;
+  armor: Color;
+  bottom: Color;
+  shoe: Color;
+  accent: Color;
+  white: Color;
+}
+
+const WHITE = new Color('#ffffff');
+const BLACK = new Color('#0a0a0a');
+
+function mix(a: Color, b: Color, t: number): Color {
+  return a.clone().lerp(b, t);
+}
+
+export function makePalette(params: HumanParams): Palette {
+  const skin = new Color(params['style.skinTone']);
+  const hair = new Color(params['style.hairColor']);
+  const eye = new Color(params['style.eyeColor']);
+  const lips = mix(skin, new Color('#8d4747'), 0.36);
+  const lipsDark = mix(lips, new Color('#4d1c20'), 0.42);
+  const stubble = mix(skin, hair, 0.55);
+  return {
+    skin,
+    skinBase: skin.clone(),
+    lips,
+    lipsDark,
+    skinShadow: mix(skin, new Color('#4a2c22'), 0.46),
+    nails: mix(skin, WHITE, 0.28),
+    hair,
+    hairLight: mix(hair, WHITE, 0.24),
+    hairDark: mix(hair, BLACK, 0.32),
+    brows: mix(hair, BLACK, 0.18),
+    eye,
+    sclera: new Color('#f0eae1'),
+    pupil: new Color('#12100e'),
+    stubbleTint: stubble,
+    top: new Color(params['outfit.topColor']),
+    cloak: new Color(params['outfit.cloakColor']),
+    armor: new Color(params['outfit.armorColor']),
+    bottom: new Color(params['outfit.bottomColor']),
+    shoe: new Color(params['outfit.shoeColor']),
+    accent: new Color(params['outfit.accentColor']),
+    white: WHITE.clone(),
+  };
+}
+
+/** Convert a target albedo into a multiplicative vertex tint relative to a base. */
+export function tintRatio(base: Color, target: Color): [number, number, number] {
+  return [
+    Math.min(1.6, target.r / Math.max(0.001, base.r)),
+    Math.min(1.6, target.g / Math.max(0.001, base.g)),
+    Math.min(1.6, target.b / Math.max(0.001, base.b)),
+  ];
+}
+
+/** Deterministic grayscale noise tile, used as a subtle albedo map (never a normal map). */
+export function makeNoiseTexture(
+  seed: number,
+  kind: 'skin' | 'cloth' | 'hair' | 'shoe',
+  size = 64,
+): DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  let state = (seed * 2654435761) >>> 0;
+  const rand = (): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  const smooth = (x: number, y: number): number => {
+    // Cheap value noise: four hashed corners with smoothstep interpolation.
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const xf = x - xi;
+    const yf = y - yi;
+    const hash = (a: number, b: number): number => {
+      let h = Math.imul(a + seed * 31, 374761393) + Math.imul(b + seed * 17, 668265263);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const u = xf * xf * (3 - 2 * xf);
+    const v = yf * yf * (3 - 2 * yf);
+    const a = hash(xi, yi);
+    const b = hash(xi + 1, yi);
+    const c = hash(xi, yi + 1);
+    const d = hash(xi + 1, yi + 1);
+    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+  };
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      let value = 1;
+      if (kind === 'skin') {
+        value = 0.965 + smooth(x / 7, y / 7) * 0.035 + (rand() - 0.5) * 0.018;
+      } else if (kind === 'cloth') {
+        const weave = 0.965
+          + 0.018 * Math.sin((x / size) * Math.PI * 56)
+          + 0.012 * Math.sin((y / size) * Math.PI * 44);
+        value = weave + (smooth(x / 5, y / 5) - 0.5) * 0.04 + (rand() - 0.5) * 0.012;
+      } else if (kind === 'shoe') {
+        const grain = (Math.sin((x / size) * Math.PI * 30) * 0.5 + 0.5) * 0.02;
+        value = 0.95 + grain + (rand() - 0.5) * 0.03;
+      } else {
+        const flow = 0.9 + 0.08 * Math.sin((x / size) * Math.PI * 12 + smooth(x / 11, y / 3) * 5);
+        value = flow + (rand() - 0.5) * 0.025;
+      }
+      const channel = Math.max(0, Math.min(255, Math.round(value * 255)));
+      const offset = (y * size + x) * 4;
+      data[offset] = channel;
+      data[offset + 1] = channel;
+      data[offset + 2] = channel;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new DataTexture(data, size, size, RGBAFormat);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.colorSpace = SRGBColorSpace;
+  texture.repeat.set(kind === 'cloth' ? 5 : kind === 'hair' ? 6 : 3, kind === 'cloth' ? 7 : 4);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+export interface HumanMaterials {
+  skin: MeshStandardMaterial;
+  hair: MeshStandardMaterial;
+  lips: MeshStandardMaterial;
+  lipsDark: MeshStandardMaterial;
+  skinShadow: MeshStandardMaterial;
+  nails: MeshStandardMaterial;
+  sclera: MeshStandardMaterial;
+  iris: MeshStandardMaterial;
+  pupil: MeshStandardMaterial;
+  brow: MeshStandardMaterial;
+  top: MeshStandardMaterial;
+  cloak: MeshStandardMaterial;
+  armor: MeshStandardMaterial;
+  bottom: MeshStandardMaterial;
+  shoe: MeshStandardMaterial;
+  sole: MeshStandardMaterial;
+  accent: MeshStandardMaterial;
+  facialHair: MeshStandardMaterial;
+  dispose: () => void;
+}
+
+export function makeMaterials(
+  palette: Palette,
+  seed: number,
+  useTextures: boolean,
+): HumanMaterials {
+  const textures = useTextures
+    ? {
+        skin: makeNoiseTexture(seed + 1, 'skin'),
+        cloth: makeNoiseTexture(seed + 2, 'cloth'),
+        hair: makeNoiseTexture(seed + 3, 'hair'),
+        shoe: makeNoiseTexture(seed + 4, 'shoe'),
+      }
+    : null;
+
+  const standard = (color: Color, roughness: number, metalness = 0): MeshStandardMaterial =>
+    new MeshStandardMaterial({ color, roughness, metalness, vertexColors: true });
+
+  const skin = standard(palette.skin, 0.72);
+  if (textures) skin.map = textures.skin;
+  skin.envMapIntensity = 0.35;
+
+  const hair = standard(palette.hair, 0.62);
+  if (textures) hair.map = textures.hair;
+  hair.envMapIntensity = 0.3;
+  hair.side = DoubleSide;
+
+  const lips = standard(palette.lips, 0.5);
+  lips.envMapIntensity = 0.25;
+
+  const lipsDark = standard(palette.lipsDark, 0.55);
+  const skinShadow = standard(palette.skinShadow, 0.76);
+
+  const nails = standard(palette.nails, 0.42);
+  nails.envMapIntensity = 0.3;
+
+  const sclera = standard(palette.sclera, 0.24);
+  sclera.vertexColors = false;
+  const iris = standard(palette.eye, 0.2);
+  iris.vertexColors = false;
+  iris.envMapIntensity = 0.5;
+  const pupil = standard(palette.pupil, 0.18);
+  pupil.vertexColors = false;
+
+  const brow = standard(palette.brows, 0.6);
+  const top = standard(palette.top, 0.88);
+  if (textures) top.map = textures.cloth;
+  top.side = DoubleSide;
+  const cloak = standard(palette.cloak, 0.90);
+  if (textures) cloak.map = textures.cloth;
+  cloak.side = DoubleSide;
+  const armor = standard(palette.armor, 0.34, 0.72);
+  armor.vertexColors = false;
+  armor.envMapIntensity = 0.9;
+  const bottom = standard(palette.bottom, 0.9);
+  if (textures) bottom.map = textures.cloth;
+  bottom.side = DoubleSide;
+  const shoe = standard(palette.shoe, 0.78);
+  if (textures) shoe.map = textures.shoe;
+  const sole = standard(palette.accent, 0.86);
+  const accent = standard(palette.accent, 0.82);
+  const facialHair = standard(palette.brows, 0.62);
+  if (textures) facialHair.map = textures.hair;
+
+  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair];
+  return {
+    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair,
+    dispose: () => {
+      all.forEach((material) => material.dispose());
+      textures?.skin.dispose();
+      textures?.cloth.dispose();
+      textures?.hair.dispose();
+      textures?.shoe.dispose();
+    },
+  };
+}

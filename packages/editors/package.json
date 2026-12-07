@@ -1,0 +1,25 @@
+{
+  "name": "@asset-studio/editors",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./src/styles.css"
+  },
+  "dependencies": {
+    "@asset-studio/core": "workspace:*",
+    "@asset-studio/viewer-core": "workspace:*",
+    "@asset-studio/parahuman": "workspace:*",
+    "three": "0.185.1"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

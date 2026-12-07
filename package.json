@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:packages": "pnpm --filter './packages/*' --filter '!@asset-studio/embed' build",
+    "build:packages": "pnpm --filter './packages/*' --filter '!@asset-studio/embed' build && pnpm --filter './apps/*' build",
     "build:embed": "pnpm --filter @asset-studio/embed build",
     "build": "pnpm build:packages && pnpm build:embed",
     "typecheck": "pnpm -r typecheck",

@@ -42,6 +42,13 @@ const BUNDLES = [
     cssSources: [path.join(repoRoot, 'packages/viewer-media/src/styles.css')],
   },
   {
+    id: 'character-editor',
+    entry: path.join(pkgRoot, 'src', 'character-editor.ts'),
+    outJs: 'character-editor.bundle.mjs',
+    outCss: 'character-editor.css',
+    cssSources: [path.join(repoRoot, 'packages/editors/src/styles.css')],
+  },
+  {
     id: 'all',
     entry: path.join(pkgRoot, 'src', 'all-viewers.ts'),
     outJs: 'all-viewers.bundle.mjs',

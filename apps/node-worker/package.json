@@ -1,0 +1,17 @@
+{
+  "name": "@asset-studio/node-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "dependencies": {
+    "@asset-studio/core": "workspace:*",
+    "@asset-studio/parahuman": "workspace:*",
+    "@asset-studio/proc-mesh": "workspace:*",
+    "three": "0.185.1"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

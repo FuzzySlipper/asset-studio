@@ -10,6 +10,9 @@ export default defineConfig({
       '@asset-studio/viewer-mesh': path.resolve(__dirname, 'packages/viewer-mesh/src/index.ts'),
       '@asset-studio/viewer-splat': path.resolve(__dirname, 'packages/viewer-splat/src/index.ts'),
       '@asset-studio/viewer-media': path.resolve(__dirname, 'packages/viewer-media/src/index.ts'),
+      '@asset-studio/parahuman': path.resolve(__dirname, 'packages/parahuman/src/index.ts'),
+      '@asset-studio/proc-mesh': path.resolve(__dirname, 'packages/proc-mesh/src/index.ts'),
+      '@asset-studio/editors': path.resolve(__dirname, 'packages/editors/src/index.ts'),
     },
   },
   test: {

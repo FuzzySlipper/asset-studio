@@ -1,0 +1,322 @@
+import { Group, Mesh, Object3D, Vector3, type AnimationClip } from 'three';
+import type { Anatomy } from './anatomy';
+import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
+import { disposeSurfaces } from './surfaces';
+import { makePalette, type HumanMaterials, type Palette } from './palette';
+import {
+  createDefaultParams,
+  MATERIAL_ONLY_PARAMS,
+  resolveParams,
+  type HumanParams,
+  type LandmarkId,
+  type ParamId,
+} from './params';
+import type { BoneId, Side } from './rig/bones';
+import type { BuiltSkeleton } from './rig/skeleton';
+import { applyPose, capturePose, groundSoles, resetPose, type CapturedPose, type PoseName, type PoseSpec } from './pose';
+import { exportGLB } from './export';
+import { readWigSurface, type WigSurface } from './mesh/wig';
+import { readCapturedOutfit, type CapturedOutfit } from './capture';
+import { PORTRAIT_STANCE, type PortraitStance } from './rig/portrait';
+import {
+  applyTwistAndHelperSolve,
+  buildMpfbHuman,
+  getMpfbPublicBoneEuler,
+  rebuildMpfbHuman,
+  setMpfbPublicBoneEuler,
+} from './kernel/builder';
+import type { EditLine } from './kernel/types';
+
+export type { HumanQuality, SurfaceMode } from './surfaces';
+export const MPFB_RIG_PROFILE = 'parahuman-mpfb-123-v1' as const;
+
+export interface HumanOptions {
+  wig?: WigSurface;
+  outfit?: CapturedOutfit;
+  params?: Partial<HumanParams>;
+  quality?: HumanQuality;
+  surfaceMode?: SurfaceMode;
+  textures?: boolean;
+  seed?: number;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  editLineStep?: number;
+}
+
+export interface LandmarkInfo {
+  id: LandmarkId;
+  bone: BoneId;
+  label: string;
+}
+
+export interface HumanModel {
+  readonly root: Group;
+  readonly params: HumanParams;
+  readonly skeleton: BuiltSkeleton;
+  readonly materials: HumanMaterials;
+  readonly palette: Palette;
+  readonly anatomy: Anatomy;
+  readonly meshes: Readonly<Record<string, Mesh>>;
+  readonly face: FaceBuild;
+  readonly sockets: Readonly<Record<string, Object3D>>;
+  readonly landmarks: readonly LandmarkInfo[];
+  readonly quality: HumanQuality;
+  readonly surfaceMode: SurfaceMode;
+  readonly wig?: WigSurface;
+  readonly outfit?: CapturedOutfit;
+  readonly portraitStance?: PortraitStance;
+  readonly rigProfile: typeof MPFB_RIG_PROFILE;
+  readonly seams: readonly BodySeam[];
+  readonly editLine?: EditLine;
+  readonly editLineStep: number | null;
+  setEditLineStep(step: number | null): void;
+  setSurfaceMode(mode: SurfaceMode): void;
+  setWig(wig: WigSurface | null): void;
+  setOutfit(outfit: CapturedOutfit | null): void;
+  set<K extends ParamId>(id: K, value: HumanParams[K]): void;
+  update(patch: Partial<HumanParams>): void;
+  setQuality(quality: HumanQuality): void;
+  setPose(name: PoseName | PoseSpec): void;
+  setBoneRotation(bone: BoneId, eulerDegrees: [number, number, number]): void;
+  getBoneRotation(bone: BoneId): [number, number, number];
+  setHandCurl(side: Side, value: number): void;
+  getHandCurl(side: Side): number | null;
+  getHandCurlClip(side: Side): AnimationClip;
+  getPose(): CapturedPose;
+  resetPose(): void;
+  exportGLB(): Promise<ArrayBuffer>;
+  getLandmarkWorld(id: LandmarkId, target?: Vector3): Vector3;
+  serialize(): HumanParams;
+  dispose(): void;
+}
+
+/**
+ * Create a deterministic MPFB2 123-bone parametric human model.
+ * Call `await initMpfbPacksFromUrl(...)` (browser) or `await initMpfbPacksFromDir()` (Node) first.
+ */
+export function createHuman(options: HumanOptions = {}): HumanModel {
+  const settings = {
+    seed: options.seed ?? 1,
+    textures: options.textures ?? true,
+    castShadow: options.castShadow ?? true,
+    receiveShadow: options.receiveShadow ?? true,
+  };
+  const defaults = createDefaultParams();
+  let params = resolveParams(defaults, { ...options.params, 'frame.basis': 'mpfb' });
+  let quality: HumanQuality = options.quality ?? 'medium';
+  let mode: SurfaceMode = options.surfaceMode ?? 'styled';
+  let wig = options.wig && readWigSurface(options.wig);
+  let outfit = options.outfit && readCapturedOutfit(options.outfit);
+  let editLineStep: number | null = options.editLineStep ?? null;
+
+  const built = buildMpfbHuman(params, mode, settings, {
+    maxStep: editLineStep ?? undefined,
+    wig,
+    outfit,
+    quality,
+  });
+  let anatomy: Anatomy = built.anatomy;
+  const skeleton: BuiltSkeleton = built.skeleton;
+  let surfaces: Surfaces = built.surfaces;
+  let editLine: EditLine | undefined = built.editLine;
+
+  const root = new Group();
+  root.name = 'Parahuman';
+  root.userData.rigProfile = MPFB_RIG_PROFILE;
+  root.add(skeleton.rootBone);
+
+  const sockets: Record<string, Object3D> = {};
+  const addSocket = (id: string, bone: BoneId, x: number, y: number, z: number) => {
+    const socket = new Object3D();
+    socket.name = 'socket.' + id;
+    socket.position.set(x, y, z);
+    skeleton.bones.get(bone)?.add(socket);
+    sockets[id] = socket;
+  };
+  for (const side of ['L', 'R'] as const) {
+    addSocket('hand.' + side, `hand.${side}`, side === 'L' ? 0.02 : -0.02, 0.03, 0.03);
+  }
+  addSocket('head', 'head', 0, 0.08, 0.01);
+  addSocket('chest', 'chest', 0, 0.03, 0.05);
+
+  const landmarks: LandmarkInfo[] = [...anatomy.landmarks].map(([id, anchor]) => ({
+    id,
+    bone: anchor.bone,
+    label: id.replace(/\./g, ' '),
+  }));
+
+  let disposed = false;
+  let seated = false;
+  let portrait: PoseSpec | undefined;
+  let portraitSample: number[] = [];
+
+  const sampleLocalPose = () =>
+    skeleton.skeleton.bones
+      .flatMap((b) => b.quaternion.toArray())
+      .concat(skeleton.rootBone.position.toArray());
+  const stillPortrait = () =>
+    Boolean(portrait && sampleLocalPose().every((v, i) => Math.abs(v - portraitSample[i]) < 1e-8));
+
+  function attach() {
+    root.add(surfaces.body);
+    skeleton.bones.get('head')?.add(surfaces.headDetails);
+    root.updateMatrixWorld(true);
+  }
+  attach();
+
+  function rebuild(
+    nextParams: HumanParams,
+    nextQuality: HumanQuality,
+    nextMode: SurfaceMode,
+    nextWig: WigSurface | null = wig ?? null,
+    nextOutfit: CapturedOutfit | null = outfit ?? null,
+    nextEditLineStep: number | null = editLineStep,
+  ) {
+    const refitPortrait = stillPortrait();
+    const rebuilt = rebuildMpfbHuman(skeleton.mpfbRig!, skeleton, nextParams, nextMode, settings, {
+      maxStep: nextEditLineStep ?? undefined,
+      wig: nextWig ?? undefined,
+      outfit: nextOutfit ?? undefined,
+      quality: nextQuality,
+    });
+    disposeSurfaces(surfaces);
+    surfaces = rebuilt.surfaces;
+    anatomy = rebuilt.anatomy;
+    editLine = rebuilt.editLine;
+    params = nextParams;
+    quality = nextQuality;
+    mode = nextMode;
+    wig = nextWig ?? undefined;
+    outfit = nextOutfit ?? undefined;
+    editLineStep = nextEditLineStep;
+    attach();
+    if (seated) groundSoles(root, skeleton);
+    if (refitPortrait && portrait) {
+      applyPose(root, skeleton, portrait);
+      portraitSample = sampleLocalPose();
+    } else {
+      portrait = undefined;
+    }
+  }
+
+  const api: HumanModel = {
+    root,
+    sockets,
+    get skeleton() { return skeleton; },
+    get landmarks() { return landmarks; },
+    rigProfile: MPFB_RIG_PROFILE,
+    get params() { return { ...params }; },
+    get materials() { return surfaces.materials; },
+    get palette() { return surfaces.palette; },
+    get anatomy() { return anatomy; },
+    get meshes() { return surfaces.meshes; },
+    get face() { return surfaces.face; },
+    get seams() { return surfaces.seams; },
+    get quality() { return quality; },
+    get surfaceMode() { return mode; },
+    get wig() { return wig; },
+    get outfit() { return outfit; },
+    get editLine() { return editLine; },
+    get editLineStep() { return editLineStep; },
+    get portraitStance() {
+      return stillPortrait() ? { ...PORTRAIT_STANCE, ...portrait?.portrait } : undefined;
+    },
+    setEditLineStep(step) {
+      const normalized = step === null ? null : Math.max(0, Math.min(20, Math.round(step)));
+      if (normalized !== editLineStep) rebuild(params, quality, mode, wig ?? null, outfit ?? null, normalized);
+    },
+    set(id, value) {
+      api.update({ [id]: value } as Partial<HumanParams>);
+    },
+    update(patch) {
+      const next = resolveParams(params, { ...patch, 'frame.basis': 'mpfb' });
+      const changed = (Object.keys(patch) as ParamId[]).filter((id) => params[id] !== next[id]);
+      if (!changed.length) return;
+      if (changed.every((id) => MATERIAL_ONLY_PARAMS.has(id))) {
+        params = next;
+        anatomy.params = next;
+        const palette = makePalette(params);
+        surfaces.palette = palette;
+        if (mode === 'styled') {
+          const m = surfaces.materials;
+          m.iris.color.copy(palette.eye);
+          m.top.color.copy(palette.top);
+          m.cloak.color.copy(palette.cloak);
+          m.armor.color.copy(palette.armor);
+          m.bottom.color.copy(palette.bottom);
+          m.shoe.color.copy(palette.shoe);
+          m.accent.color.copy(palette.accent);
+          m.sole.color.copy(palette.accent);
+        }
+      } else {
+        rebuild(next, quality, mode);
+      }
+    },
+    setQuality(next) { if (next !== quality) rebuild(params, next, mode); },
+    setSurfaceMode(next) { if (next !== mode) rebuild(params, quality, next); },
+    setWig(next) {
+      if ((next ?? undefined) !== wig) rebuild(params, quality, mode, next && readWigSurface(next));
+    },
+    setOutfit(next) {
+      if ((next ?? undefined) !== outfit) rebuild(params, quality, mode, wig ?? null, next && readCapturedOutfit(next));
+    },
+    setPose(pose) {
+      applyPose(root, skeleton, pose);
+      seated = pose === 'sit';
+      portrait =
+        pose === 'portrait'
+          ? { portrait: {} }
+          : typeof pose === 'object' && pose.portrait
+            ? structuredClone(pose)
+            : undefined;
+      if (portrait) portraitSample = sampleLocalPose();
+    },
+    setHandCurl(side, value) {
+      const track = stillPortrait();
+      skeleton.handControls[side].set(value);
+      if (skeleton.mpfbRig) applyTwistAndHelperSolve(skeleton.mpfbRig);
+      root.updateMatrixWorld(true);
+      if (track && portrait) {
+        portrait.handCurl = { ...portrait.handCurl, [side]: value };
+        portraitSample = sampleLocalPose();
+      } else {
+        portrait = undefined;
+      }
+    },
+    getHandCurl(side) { return skeleton.handControls[side].value; },
+    getHandCurlClip(side) { return skeleton.handControls[side].toClip(); },
+    setBoneRotation(bone, rotation) {
+      setMpfbPublicBoneEuler(skeleton.mpfbRig!, bone, rotation);
+      applyTwistAndHelperSolve(skeleton.mpfbRig!);
+      seated = false;
+      portrait = undefined;
+      root.updateMatrixWorld(true);
+    },
+    getBoneRotation(bone) { return getMpfbPublicBoneEuler(skeleton.mpfbRig!, bone); },
+    getPose() { return capturePose(skeleton); },
+    resetPose() {
+      seated = false;
+      portrait = undefined;
+      resetPose(skeleton);
+      root.updateMatrixWorld(true);
+    },
+    exportGLB() {
+      return exportGLB(root, { animations: [api.getHandCurlClip('L'), api.getHandCurlClip('R')] });
+    },
+    getLandmarkWorld(id, target = new Vector3()) {
+      const anchor = anatomy.landmarks.get(id);
+      if (!anchor) throw new Error(`unknown landmark ${id}`);
+      return skeleton.bones.get(anchor.bone)!.localToWorld(target.copy(anchor.offset));
+    },
+    serialize() { return { ...params }; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      disposeSurfaces(surfaces);
+      skeleton.skeleton.dispose();
+      root.removeFromParent();
+    },
+  };
+
+  return api;
+}

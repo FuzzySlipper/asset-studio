@@ -24,13 +24,49 @@ importers:
         specifier: ^3.1.1
         version: 3.2.7(@types/node@22.20.7)
 
+  apps/node-worker:
+    dependencies:
+      '@asset-studio/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@asset-studio/parahuman':
+        specifier: workspace:*
+        version: link:../../packages/parahuman
+      '@asset-studio/proc-mesh':
+        specifier: workspace:*
+        version: link:../../packages/proc-mesh
+      three:
+        specifier: 0.185.1
+        version: 0.185.1
+
   packages/core: {}
+
+  packages/editors:
+    dependencies:
+      '@asset-studio/core':
+        specifier: workspace:*
+        version: link:../core
+      '@asset-studio/parahuman':
+        specifier: workspace:*
+        version: link:../parahuman
+      '@asset-studio/viewer-core':
+        specifier: workspace:*
+        version: link:../viewer-core
+      three:
+        specifier: 0.185.1
+        version: 0.185.1
 
   packages/embed:
     dependencies:
       '@asset-studio/core':
         specifier: workspace:*
         version: link:../core
+      '@asset-studio/editors':
+        specifier: workspace:*
+        version: link:../editors
+      '@asset-studio/parahuman':
+        specifier: workspace:*
+        version: link:../parahuman
       '@asset-studio/viewer-core':
         specifier: workspace:*
         version: link:../viewer-core
@@ -46,6 +82,21 @@ importers:
       '@asset-studio/viewer-vdtm':
         specifier: workspace:*
         version: link:../viewer-vdtm
+
+  packages/parahuman:
+    dependencies:
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
+      three:
+        specifier: 0.185.1
+        version: 0.185.1
+
+  packages/proc-mesh:
+    dependencies:
+      three:
+        specifier: 0.185.1
+        version: 0.185.1
 
   packages/viewer-core:
     dependencies:
