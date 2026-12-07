@@ -491,6 +491,9 @@ func splitFlagsAndPositionals(args []string, takesValue map[string]bool) ([]stri
 }
 
 func findRepoRoot() string {
+	if env := strings.TrimSpace(os.Getenv("ASSET_STUDIO_ROOT")); env != "" {
+		return env
+	}
 	if wd, err := os.Getwd(); err == nil {
 		cur := wd
 		for {
