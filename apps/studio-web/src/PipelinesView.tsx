@@ -46,6 +46,7 @@ export function PipelinesView({
   };
 
   useEffect(() => {
+    setSelectedDir('');
     void loadWorkspace();
   }, [projectId]);
 
@@ -64,7 +65,6 @@ export function PipelinesView({
       .catch(() => setManifest(null));
   }, [projectId, selectedDir]);
 
-  // Live SSE EventSource subscription for the active job (zero polling)
   useEffect(() => {
     esRef.current?.close();
     esRef.current = null;
@@ -130,30 +130,47 @@ export function PipelinesView({
   return (
     <section class="as-page">
       <div class="as-row-head">
-        <h2>Pipelines, Lineage DAG & Live SSE Jobs</h2>
+        <h2>Pipelines, Lineage DAG &amp; Live SSE Jobs</h2>
         <button type="button" class="as-btn" onClick={() => void loadWorkspace()}>
-          Rescan Workspace
+          ↻ Rescan Workspace
         </button>
       </div>
 
-      <div class="as-cards">
+      <div class="as-gallery compact">
         {assets.length === 0 ? (
           <div class="as-muted">No pipeline workspaces detected in this project yet.</div>
         ) : (
           assets.map((a) => (
             <div
               key={a.dir}
-              class="as-card"
-              style={selectedDir === a.dir ? 'border-color:#3b82f6' : undefined}
+              class={`as-asset-card ${selectedDir === a.dir ? 'pin-marked' : ''} ${a.stale_count > 0 ? 'pin-stale' : ''}`}
               onClick={() => setSelectedDir(a.dir)}
             >
-              <div class="as-card-top">
-                <span class="as-kind-chip">{a.kind}</span>
-                {a.stale_count > 0 && <span class="as-stale-chip">{a.stale_count} stale</span>}
+              <div class="as-card-stage">
+                <div class="as-stage-badges">
+                  <span class="as-chip as-chip-gold">{a.kind}</span>
+                  {a.stale_count > 0 && <span class="as-chip as-chip-warn">{a.stale_count} stale</span>}
+                </div>
+                {a.thumbnail_path ? (
+                  <img
+                    src={`${apiBase(projectId)}/media/source/puppets/${a.thumbnail_path}`}
+                    alt={a.name}
+                    loading="lazy"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = 'none';
+                    }}
+                  />
+                ) : (
+                  <div class="as-stage-glyph">
+                    🎭<span>{a.tracks.join('+')}</span>
+                  </div>
+                )}
               </div>
-              <div class="as-card-title">{a.name}</div>
-              <div class="as-muted">
-                done: {a.stage_counts?.done ?? 0} · {a.tracks.join(', ')}
+              <div class="as-card-body">
+                <div class="as-card-title">{a.name}</div>
+                <div class="as-card-meta">
+                  done: {a.stage_counts?.done ?? 0} · {a.tracks.join(', ')}
+                </div>
               </div>
             </div>
           ))
@@ -161,14 +178,14 @@ export function PipelinesView({
       </div>
 
       {manifest && (
-        <div class="as-detail-side">
+        <div class="as-panel">
           <div class="as-row-head">
             <h3>
-              Lineage DAG: {manifest.name} ({manifest.kind})
+              Lineage DAG: {manifest.name} <span class="as-pill as-pill-gold">{manifest.kind}</span>
             </h3>
             <button
               type="button"
-              class="as-btn"
+              class="as-btn as-btn-primary"
               onClick={async () => {
                 await apiJson(`${apiBase(projectId)}/pipeline/adopt`, {
                   method: 'POST',
@@ -194,7 +211,7 @@ export function PipelinesView({
                   onClick={() => void runStage(s.id)}
                 >
                   <span>{s.label}</span>
-                  <span class="as-muted">{st?.stale ? 'stale' : st?.status ?? 'pending'}</span>
+                  <span class="as-muted as-mono">{st?.stale ? 'stale' : st?.status ?? 'pending'}</span>
                 </button>
               );
             })}
@@ -202,7 +219,7 @@ export function PipelinesView({
         </div>
       )}
 
-      <div class="as-detail-side">
+      <div class="as-panel">
         <div class="as-row-head">
           <h3>Live SSE Job Runner ({jobs.length})</h3>
           {activeJobId && jobStatus === 'running' && (
@@ -213,7 +230,7 @@ export function PipelinesView({
         </div>
         {activeJobId && (
           <>
-            <div class="as-muted">
+            <div class="as-muted as-mono">
               Job {activeJobId} · {jobStatus} ({Math.round(jobProgress * 100)}%)
             </div>
             <div class="as-progress-bar">
@@ -226,26 +243,26 @@ export function PipelinesView({
           {jobs.slice(0, 8).map((j) => (
             <div key={j.id} class="as-list-row" style="cursor:pointer" onClick={() => setActiveJobId(j.id)}>
               <div>
-                <strong>{j.label}</strong> <span class="as-kind-chip">{j.status}</span>{' '}
+                <strong>{j.label}</strong> <span class="as-pill as-pill-muted">{j.status}</span>{' '}
                 <span class="as-muted">
                   {j.assetId} · {j.host}
                 </span>
               </div>
-              <span class="as-muted">{j.id}</span>
+              <span class="as-muted as-mono">{j.id}</span>
             </div>
           ))}
         </div>
       </div>
 
-      <div class="as-detail-side">
+      <div class="as-panel">
         <div class="as-row-head">
-          <h3>Bound 3DGS Splat Catalog & Repair Tools ({visibleTools.length})</h3>
+          <h3>Bound 3DGS Splat Catalog &amp; Repair Tools ({visibleTools.length})</h3>
           <div class="as-btn-row">
             {(['all', 'normal', 'optional', 'check', 'fix'] as const).map((k) => (
               <button
                 key={k}
                 type="button"
-                class={`as-btn ${splatFilter === k ? 'active' : ''}`}
+                class={`as-pill-btn ${splatFilter === k ? 'active' : ''}`}
                 onClick={() => setSplatFilter(k)}
               >
                 {k}
@@ -257,7 +274,7 @@ export function PipelinesView({
           {visibleTools.map((t) => (
             <div key={t.id} class="as-list-row">
               <div>
-                <strong>{t.id}</strong> <span class="as-kind-chip">{t.kind}</span>{' '}
+                <strong>{t.id}</strong> <span class="as-pill as-pill-gold">{t.kind}</span>{' '}
                 <span class="as-muted">[{t.applies_to} · {t.host}]</span> — {t.summary}
               </div>
               <code class="as-muted">{t.script}</code>

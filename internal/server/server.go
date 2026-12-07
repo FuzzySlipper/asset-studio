@@ -287,11 +287,18 @@ func (s *Server) handleCatalog(rt *ProjectRuntime, w http.ResponseWriter, _ *htt
 	for _, rev := range reviews {
 		reviewMap[rev.AssetID] = rev
 	}
+	var styleDoc any
+	if rt.Config.Style != "" {
+		if raw, readErr := os.ReadFile(rt.Config.ResolvePath(rt.Config.Style)); readErr == nil {
+			_ = json.Unmarshal(raw, &styleDoc)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"catalog": snap,
-		"reviews": reviewMap,
-		"plugins": rt.Config.Plugins,
-		"style":   rt.Config.Style,
+		"catalog":  snap,
+		"reviews":  reviewMap,
+		"plugins":  rt.Config.Plugins,
+		"style":    rt.Config.Style,
+		"styleDoc": styleDoc,
 	})
 }
 

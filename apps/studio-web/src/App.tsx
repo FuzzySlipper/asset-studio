@@ -6,6 +6,7 @@ import {
   apiJson,
   mediaUrl,
   type AnnotationItem,
+  type AssetFile,
   type AssetRecord,
   type CatalogPayload,
   type ConceptApproval,
@@ -13,20 +14,14 @@ import {
   type ProjectsResponse,
   type ReviewItem,
 } from './api.js';
+import {
+  pushRoute,
+  readRouteFromURL,
+  type NavTab,
+  type ReviewFilter,
+  type RouteState,
+} from './history.js';
 import { PipelinesView } from './PipelinesView.js';
-
-type NavTab =
-  | 'overview'
-  | 'catalog'
-  | 'pipelines'
-  | 'concepts'
-  | 'reviews'
-  | 'provenance'
-  | 'editor-parahuman'
-  | 'editor-mannequin'
-  | 'editor-prefab'
-  | 'editor-attachment'
-  | 'editor-fx';
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -34,14 +29,39 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function kindGlyph(kind: string): string {
+  switch (kind) {
+    case 'vdtm': return '🎭';
+    case 'splat': return '✦';
+    case 'mesh': return '🧊';
+    case 'audio': return '🔊';
+    case 'video': return '🎬';
+    case 'definition': return '⚙';
+    case 'image': return '🖼';
+    default: return '📦';
+  }
+}
+
+function recordThumbUrl(projectId: string, rec: AssetRecord): string {
+  const f = rec.thumbnailFile ?? (rec.primaryFile?.kind === 'image' ? rec.primaryFile : undefined);
+  return f ? mediaUrl(projectId, f) : '';
+}
+
+function reviewCardClass(rev?: ReviewItem): string {
+  if (!rev) return '';
+  const cls: string[] = [];
+  if (rev.stale) cls.push('pin-stale');
+  else if (rev.rating === 'good' || rev.status === 'approved') cls.push('pin-approved');
+  else if (rev.rating === 'bad' || rev.status === 'needs-fix') cls.push('pin-needs-fix');
+  if (rev.marked) cls.push('pin-marked');
+  return cls.join(' ');
+}
+
 export function App() {
   const [projectsMeta, setProjectsMeta] = useState<ProjectsResponse | null>(null);
-  const [projectId, setProjectId] = useState<string>('');
-  const [tab, setTab] = useState<NavTab>('overview');
-  const [activeCategory, setActiveCategory] = useState<string>('all');
-  const [search, setSearch] = useState<string>('');
-  const [onlyMarked, setOnlyMarked] = useState<boolean>(false);
-  const [selectedAsset, setSelectedAsset] = useState<AssetRecord | null>(null);
+  const [route, setRoute] = useState<RouteState>(() => readRouteFromURL());
+  const [compactGrid, setCompactGrid] = useState<boolean>(false);
+  const [pixelated, setPixelated] = useState<boolean>(false);
 
   const [data, setData] = useState<CatalogPayload | null>(null);
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
@@ -51,23 +71,50 @@ export function App() {
   });
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2800);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2600);
   };
 
+  // Navigate helper that keeps browser Back/Forward history in sync
+  const navigate = (patch: Partial<RouteState>, opts?: { replace?: boolean }) => {
+    setRoute((prev) => {
+      const next: RouteState = { ...prev, ...patch };
+      pushRoute(next, opts?.replace ?? false);
+      return next;
+    });
+  };
+
+  // Listen to browser Back / Forward buttons
+  useEffect(() => {
+    const onPopState = () => {
+      setRoute(readRouteFromURL(projectsMeta?.defaultProject ?? ''));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [projectsMeta?.defaultProject]);
+
+  // Initial projects load + normalize URL with default project if omitted
   useEffect(() => {
     void apiJson<ProjectsResponse>('/api/v1/projects')
       .then((res) => {
         setProjectsMeta(res);
-        setProjectId(res.defaultProject);
+        setRoute((prev) => {
+          const valid = res.projects.some((p) => p.id === prev.project);
+          const pid = valid ? prev.project : res.defaultProject;
+          const next = { ...prev, project: pid };
+          pushRoute(next, true);
+          return next;
+        });
       })
       .catch((e) => setError(String(e)));
   }, []);
 
   const reloadProject = async (pid: string) => {
     if (!pid) return;
+    setLoading(true);
     setError(null);
     try {
       const [cat, anns, conc] = await Promise.all([
@@ -78,32 +125,109 @@ export function App() {
       setData(cat);
       setAnnotations(anns.annotations ?? []);
       setConcepts(conc);
+      if (cat.styleDoc?.sampling === 'nearest') {
+        setPixelated(true);
+      } else if (cat.styleDoc?.sampling === 'linear') {
+        setPixelated(false);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (!projectId) return;
-    setSelectedAsset(null);
-    void reloadProject(projectId);
-  }, [projectId]);
+    if (!route.project) return;
+    void reloadProject(route.project);
+  }, [route.project]);
+
+  const records = data?.catalog.records ?? [];
+  const reviews = data?.reviews ?? {};
+
+  // Precompute first thumbnails per category for sidebar icons and Overview mosaics
+  const categoryThumbs = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const r of records) {
+      const url = recordThumbUrl(route.project, r);
+      if (!url) continue;
+      const arr = map.get(r.category) ?? [];
+      if (arr.length < 4) {
+        arr.push(url);
+        map.set(r.category, arr);
+      }
+    }
+    return map;
+  }, [records, route.project]);
 
   const filteredRecords = useMemo(() => {
-    const recs = data?.catalog.records ?? [];
-    const q = search.trim().toLowerCase();
-    return recs.filter((r) => {
-      if (activeCategory !== 'all' && r.category !== activeCategory) return false;
-      if (onlyMarked && !data?.reviews[r.id]?.marked) return false;
-      if (q && !r.id.toLowerCase().includes(q) && !r.name.toLowerCase().includes(q)) return false;
+    const q = route.search.trim().toLowerCase();
+    return records.filter((r) => {
+      if (route.category !== 'all' && r.category !== route.category) return false;
+      const rev = reviews[r.id];
+      switch (route.reviewFilter) {
+        case 'approved':
+          if (rev?.rating !== 'good' && rev?.status !== 'approved') return false;
+          break;
+        case 'needs-fix':
+          if (rev?.rating !== 'bad' && rev?.status !== 'needs-fix') return false;
+          break;
+        case 'unreviewed':
+          if (rev?.rating) return false;
+          break;
+        case 'marked':
+          if (!rev?.marked) return false;
+          break;
+        case 'stale':
+          if (!rev?.stale) return false;
+          break;
+      }
+      if (q && !r.id.toLowerCase().includes(q) && !r.name.toLowerCase().includes(q) && !r.kind.toLowerCase().includes(q)) {
+        return false;
+      }
       return true;
     });
-  }, [data, activeCategory, search, onlyMarked]);
+  }, [records, reviews, route.category, route.reviewFilter, route.search]);
+
+  const selectedAsset = useMemo(
+    () => (route.assetId ? records.find((r) => r.id === route.assetId) ?? null : null),
+    [records, route.assetId],
+  );
+
+  const siblingRecords = useMemo(() => {
+    if (!selectedAsset) return [];
+    const list = filteredRecords.some((r) => r.id === selectedAsset.id)
+      ? filteredRecords
+      : records.filter((r) => r.category === selectedAsset.category);
+    return list;
+  }, [selectedAsset, filteredRecords, records]);
+
+  // Keyboard navigation in detail view: Esc -> back to gallery, Left/Right -> prev/next asset
+  useEffect(() => {
+    if (!selectedAsset) return;
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape') {
+        navigate({ assetId: '' });
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        const idx = siblingRecords.findIndex((r) => r.id === selectedAsset.id);
+        if (idx < 0) return;
+        const nextIdx = e.key === 'ArrowRight' ? idx + 1 : idx - 1;
+        if (nextIdx >= 0 && nextIdx < siblingRecords.length) {
+          e.preventDefault();
+          navigate({ assetId: siblingRecords[nextIdx].id });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedAsset, siblingRecords]);
 
   const updateReview = async (rec: AssetRecord, patch: Partial<ReviewItem>) => {
-    const existing = data?.reviews[rec.id];
+    const existing = reviews[rec.id];
     try {
-      const saved = await apiJson<ReviewItem>(`${apiBase(projectId)}/reviews`, {
+      const saved = await apiJson<ReviewItem>(`${apiBase(route.project)}/reviews`, {
         method: 'PUT',
         body: JSON.stringify({
           scope: rec.category,
@@ -123,270 +247,525 @@ export function App() {
     }
   };
 
-  const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === projectId);
+  const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
+  const openAnnCount = annotations.filter((a) => a.status === 'open').length;
+  const approvedCount = Object.values(reviews).filter((r) => r.rating === 'good' || r.status === 'approved').length;
+  const needsFixCount = Object.values(reviews).filter((r) => r.rating === 'bad' || r.status === 'needs-fix').length;
+  const staleCount = Object.values(reviews).filter((r) => r.stale).length;
+  const samplingClass = pixelated ? 'sampling-nearest' : 'sampling-linear';
+
+  const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'catalog', label: 'Art & Assets', badge: records.length },
+    { id: 'pipelines', label: 'Pipelines' },
+    { id: 'concepts', label: 'Concepts', badge: concepts.candidates.length },
+    { id: 'reviews', label: 'Review Queue', badge: openAnnCount, badgeTone: openAnnCount > 0 ? 'as-badge-warn' : 'as-badge-ok' },
+    { id: 'provenance', label: 'Provenance' },
+  ];
 
   return (
     <div class="as-app">
       <header class="as-topbar">
-        <div class="as-brand">Asset Studio</div>
-        {projectsMeta && projectsMeta.projects.length > 1 ? (
-          <select
-            class="as-select"
-            value={projectId}
-            onChange={(e) => setProjectId((e.target as HTMLSelectElement).value)}
-            aria-label="Project Switcher"
+        <div class="as-brand-group">
+          <div class="as-nav-arrows">
+            <button type="button" class="as-icon-btn" title="Back (Browser History)" onClick={() => window.history.back()}>
+              ‹
+            </button>
+            <button type="button" class="as-icon-btn" title="Forward (Browser History)" onClick={() => window.history.forward()}>
+              ›
+            </button>
+          </div>
+          <button
+            type="button"
+            class="as-brand-mark"
+            title="Asset Studio Home"
+            onClick={() => navigate({ tab: 'overview', category: 'all', assetId: '' })}
           >
-            {projectsMeta.projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} ({p.id})
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span class="as-pill">{activeProjectSummary?.title || projectId || 'Loading…'}</span>
-        )}
-        <input
-          class="as-search"
-          type="search"
-          placeholder="Search assets…"
-          value={search}
-          onInput={(e) => {
-            setSearch((e.target as HTMLInputElement).value);
-            if (tab !== 'catalog') setTab('catalog');
-          }}
-        />
-        <button type="button" class="as-btn" onClick={() => void reloadProject(projectId)}>
-          Refresh
-        </button>
+            AS
+          </button>
+          <div class="as-brand-meta">
+            <div class="as-brand-title-row">
+              <h1 class="as-brand-title">{activeProjectSummary?.title || 'Asset Studio'}</h1>
+              {projectsMeta?.hubMode && <span class="as-pill as-pill-gold">Hub</span>}
+            </div>
+            <div class="as-brand-sub">{activeProjectSummary?.rootDir || 'Loading…'}</div>
+          </div>
+        </div>
+
+        <nav class="as-tabs" role="tablist">
+          {topTabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              class={`as-tab ${!selectedAsset && route.tab === t.id ? 'active' : ''}`}
+              onClick={() => navigate({ tab: t.id, assetId: '' })}
+            >
+              <span>{t.label}</span>
+              {t.badge !== undefined && <span class={`as-badge ${t.badgeTone ?? ''}`}>{t.badge}</span>}
+            </button>
+          ))}
+        </nav>
+
+        <div class="as-topbar-actions">
+          <input
+            class="as-search"
+            type="search"
+            placeholder="Search assets…"
+            value={route.search}
+            onInput={(e) => {
+              const q = (e.target as HTMLInputElement).value;
+              navigate({ search: q, tab: q ? 'catalog' : route.tab, assetId: '' }, { replace: true });
+            }}
+          />
+          {projectsMeta && projectsMeta.projects.length > 1 && (
+            <select
+              class="as-select"
+              value={route.project}
+              onChange={(e) =>
+                navigate({
+                  project: (e.target as HTMLSelectElement).value,
+                  tab: 'overview',
+                  category: 'all',
+                  assetId: '',
+                  search: '',
+                })
+              }
+              aria-label="Project Switcher"
+            >
+              {projectsMeta.projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" class="as-btn as-btn-primary" onClick={() => void reloadProject(route.project)}>
+            {loading ? '…' : '↻ Reload'}
+          </button>
+        </div>
       </header>
 
       <div class="as-body">
-        <nav class="as-sidebar">
-          <div class="as-nav-section">Workspace</div>
-          <button type="button" class={`as-nav-item ${tab === 'overview' ? 'active' : ''}`} onClick={() => { setTab('overview'); setSelectedAsset(null); }}>
-            Overview
+        <aside class="as-sidebar">
+          <div class="as-nav-section">Asset Categories</div>
+          <button
+            type="button"
+            class={`as-nav-item ${route.tab === 'catalog' && route.category === 'all' && !selectedAsset ? 'active' : ''}`}
+            onClick={() => navigate({ tab: 'catalog', category: 'all', assetId: '' })}
+          >
+            <span class="as-nav-left">
+              <span class="as-nav-thumb">🗂</span>
+              <span class="as-nav-label">All Assets</span>
+            </span>
+            <span class="as-badge">{records.length}</span>
           </button>
-          <button type="button" class={`as-nav-item ${tab === 'catalog' && activeCategory === 'all' ? 'active' : ''}`} onClick={() => { setTab('catalog'); setActiveCategory('all'); setSelectedAsset(null); }}>
-            All Assets ({data?.catalog.records.length ?? 0})
-          </button>
-          {(data?.catalog.categories ?? []).map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              class={`as-nav-item as-nav-sub ${tab === 'catalog' && activeCategory === cat.id ? 'active' : ''}`}
-              onClick={() => {
-                setTab('catalog');
-                setActiveCategory(cat.id);
-                setSelectedAsset(null);
-              }}
-            >
-              <span>{cat.label}</span>
-              <span class="as-badge">{cat.count}</span>
-            </button>
-          ))}
 
-          <div class="as-nav-section">Curation & Pipelines</div>
-          <button type="button" class={`as-nav-item ${tab === 'pipelines' ? 'active' : ''}`} onClick={() => { setTab('pipelines'); setSelectedAsset(null); }}>
-            Pipelines & Live Jobs
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'concepts' ? 'active' : ''}`} onClick={() => { setTab('concepts'); setSelectedAsset(null); }}>
-            Concepts ({concepts.candidates.length})
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'reviews' ? 'active' : ''}`} onClick={() => { setTab('reviews'); setSelectedAsset(null); }}>
-            Review Queue ({annotations.filter((a) => a.status === 'open').length})
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'provenance' ? 'active' : ''}`} onClick={() => { setTab('provenance'); setSelectedAsset(null); }}>
-            Provenance Audit
-          </button>
+          {(data?.catalog.categories ?? []).map((cat) => {
+            const thumb = categoryThumbs.get(cat.id)?.[0];
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                class={`as-nav-item ${route.tab === 'catalog' && route.category === cat.id && !selectedAsset ? 'active' : ''}`}
+                onClick={() => navigate({ tab: 'catalog', category: cat.id, assetId: '' })}
+              >
+                <span class="as-nav-left">
+                  <span class="as-nav-thumb">
+                    {thumb ? <img src={thumb} alt="" class={samplingClass} loading="lazy" /> : '📦'}
+                  </span>
+                  <span class="as-nav-label">{cat.label}</span>
+                </span>
+                <span class="as-badge">{cat.count}</span>
+              </button>
+            );
+          })}
 
           <div class="as-nav-section">Universal Editors</div>
-          <button type="button" class={`as-nav-item ${tab === 'editor-parahuman' ? 'active' : ''}`} onClick={() => { setTab('editor-parahuman'); setSelectedAsset(null); }}>
-            Parahuman (MPFB2)
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'editor-mannequin' ? 'active' : ''}`} onClick={() => { setTab('editor-mannequin'); setSelectedAsset(null); }}>
-            3D Mannequin
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'editor-prefab' ? 'active' : ''}`} onClick={() => { setTab('editor-prefab'); setSelectedAsset(null); }}>
-            Prefab Studio
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'editor-attachment' ? 'active' : ''}`} onClick={() => { setTab('editor-attachment'); setSelectedAsset(null); }}>
-            Socket Attachments
-          </button>
-          <button type="button" class={`as-nav-item ${tab === 'editor-fx' ? 'active' : ''}`} onClick={() => { setTab('editor-fx'); setSelectedAsset(null); }}>
-            FX Studio
-          </button>
-        </nav>
+          {(
+            [
+              ['editor-parahuman', '🧍', 'Parahuman (MPFB2)'],
+              ['editor-mannequin', '🦴', '3D Mannequin'],
+              ['editor-prefab', '🏛', 'Prefab Studio'],
+              ['editor-attachment', '⚔', 'Socket Attachments'],
+              ['editor-fx', '✨', 'FX Studio'],
+            ] as const
+          ).map(([id, icon, label]) => (
+            <button
+              key={id}
+              type="button"
+              class={`as-nav-item ${!selectedAsset && route.tab === id ? 'active' : ''}`}
+              onClick={() => navigate({ tab: id, assetId: '' })}
+            >
+              <span class="as-nav-left">
+                <span class="as-nav-thumb">{icon}</span>
+                <span class="as-nav-label">{label}</span>
+              </span>
+            </button>
+          ))}
+        </aside>
 
         <main class="as-main">
           {error && <div class="as-error">{error}</div>}
 
           {selectedAsset ? (
             <AssetDetailView
-              projectId={projectId}
+              projectId={route.project}
+              projectTitle={activeProjectSummary?.title || route.project}
               record={selectedAsset}
-              review={data?.reviews[selectedAsset.id]}
+              siblings={siblingRecords}
+              review={reviews[selectedAsset.id]}
+              allReviews={reviews}
               annotations={annotations.filter((a) => a.assetId === selectedAsset.id)}
-              onBack={() => setSelectedAsset(null)}
+              samplingClass={samplingClass}
+              onBack={() => navigate({ tab: 'catalog', assetId: '' })}
+              onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
+              onSelectAsset={(id) => navigate({ assetId: id })}
               onUpdateReview={(patch) => void updateReview(selectedAsset, patch)}
-              onAnnotated={() => void reloadProject(projectId)}
+              onAnnotated={() => void reloadProject(route.project)}
               onToast={showToast}
             />
-          ) : tab === 'overview' ? (
+          ) : route.tab === 'overview' ? (
             <section class="as-page">
-              <h2>{data?.catalog.title || 'Project Overview'}</h2>
+              <div class="as-row-head">
+                <div>
+                  <h2 style="margin:0">{data?.catalog.title || 'Project Overview'}</h2>
+                  {data?.styleDoc?.description && <div class="as-muted">{data.styleDoc.description}</div>}
+                </div>
+                <button
+                  type="button"
+                  class="as-btn as-btn-primary"
+                  onClick={() => navigate({ tab: 'catalog', category: 'all', assetId: '' })}
+                >
+                  Browse All {records.length} Assets →
+                </button>
+              </div>
+
               <div class="as-stats-grid">
                 <div class="as-stat-card">
-                  <div class="as-stat-val">{data?.catalog.records.length ?? 0}</div>
+                  <div class="as-stat-val">{records.length}</div>
                   <div class="as-stat-lbl">Cataloged Assets</div>
                 </div>
                 <div class="as-stat-card">
-                  <div class="as-stat-val">{Object.values(data?.reviews ?? {}).filter((r) => r.marked).length}</div>
-                  <div class="as-stat-lbl">Marked Items</div>
+                  <div class="as-stat-val" style="color:var(--teal)">{approvedCount}</div>
+                  <div class="as-stat-lbl">Approved</div>
                 </div>
                 <div class="as-stat-card">
-                  <div class="as-stat-val">{annotations.filter((a) => a.status === 'open').length}</div>
+                  <div class="as-stat-val" style="color:var(--red)">{needsFixCount}</div>
+                  <div class="as-stat-lbl">Needs Fix</div>
+                </div>
+                <div class="as-stat-card">
+                  <div class="as-stat-val" style="color:var(--amber)">{staleCount}</div>
+                  <div class="as-stat-lbl">Needs Re-Review</div>
+                </div>
+                <div class="as-stat-card">
+                  <div class="as-stat-val" style="color:var(--gold)">{openAnnCount}</div>
                   <div class="as-stat-lbl">Open Annotations</div>
                 </div>
-                <div class="as-stat-card">
-                  <div class="as-stat-val">{data?.catalog.provenance.danglingPaths.length ?? 0}</div>
-                  <div class="as-stat-lbl">Dangling Provenance</div>
-                </div>
               </div>
-              <div class="as-cards">
-                {(data?.catalog.categories ?? []).map((c) => (
-                  <div
-                    key={c.id}
-                    class="as-card"
-                    onClick={() => {
-                      setActiveCategory(c.id);
-                      setTab('catalog');
-                    }}
-                  >
-                    <strong>{c.label}</strong>
-                    <div class="as-muted">
-                      {c.count} assets · {formatBytes(c.totalBytes)}
+
+              {data?.styleDoc && (
+                <div class="as-style-card">
+                  <div class="as-row-head">
+                    <strong>Style Profile: {data.styleDoc.title || data.styleDoc.id}</strong>
+                    <div class="as-toolbar-group">
+                      {data.styleDoc.sampling && <span class="as-pill as-pill-muted">sampling: {data.styleDoc.sampling}</span>}
+                      {data.styleDoc.lighting?.mood && <span class="as-pill as-pill-gold">{data.styleDoc.lighting.mood}</span>}
                     </div>
                   </div>
-                ))}
-              </div>
-            </section>
-          ) : tab === 'catalog' ? (
-            <section class="as-page">
-              <div class="as-row-head">
-                <h2>{activeCategory === 'all' ? 'All Assets' : activeCategory}</h2>
-                <label class="as-check">
-                  <input type="checkbox" checked={onlyMarked} onChange={(e) => setOnlyMarked((e.target as HTMLInputElement).checked)} />
-                  Marked only
-                </label>
-              </div>
-              <div class="as-cards">
-                {filteredRecords.slice(0, 120).map((rec) => {
-                  const rev = data?.reviews[rec.id];
-                  return (
-                    <div key={rec.id} class="as-card" onClick={() => setSelectedAsset(rec)}>
-                      <div class="as-card-top">
-                        <span class="as-kind-chip">{rec.kind}</span>
-                        {rev?.stale && <span class="as-stale-chip">Needs re-review</span>}
-                        {rev?.rating && <span class={`as-rate-chip rate-${rev.rating}`}>{rev.rating}</span>}
-                      </div>
-                      <div class="as-card-title">{rec.name}</div>
-                      <div class="as-muted">
-                        {rec.id} · {formatBytes(rec.totalBytes)}
-                      </div>
+                  {data.styleDoc.palette?.colors && (
+                    <div class="as-swatches">
+                      {Object.entries(data.styleDoc.palette.colors).map(([name, hex]) => (
+                        <span key={name} class="as-swatch">
+                          <span class="as-swatch-dot" style={`background:${hex}`} />
+                          <span>{name}</span>
+                        </span>
+                      ))}
                     </div>
-                  );
-                })}
+                  )}
+                </div>
+              )}
+
+              <div>
+                <h3 style="margin:0 0 10px">Categories</h3>
+                <div class="as-cat-grid">
+                  {(data?.catalog.categories ?? []).map((c) => {
+                    const thumbs = categoryThumbs.get(c.id) ?? [];
+                    return (
+                      <div
+                        key={c.id}
+                        class="as-cat-card"
+                        onClick={() => navigate({ tab: 'catalog', category: c.id, assetId: '' })}
+                      >
+                        <div class={`as-cat-mosaic ${thumbs.length <= 1 ? 'single' : ''}`}>
+                          {thumbs.length > 0 ? (
+                            thumbs.map((url, idx) => (
+                              <div key={idx} class="as-cat-mosaic-cell">
+                                <img src={url} alt="" class={samplingClass} loading="lazy" />
+                              </div>
+                            ))
+                          ) : (
+                            <div class="as-cat-mosaic-cell">
+                              <span style="font-size:28px;opacity:0.5">📦</span>
+                            </div>
+                          )}
+                        </div>
+                        <div class="as-cat-card-body">
+                          <div>
+                            <strong>{c.label}</strong>
+                            <div class="as-muted as-mono">{formatBytes(c.totalBytes)}</div>
+                          </div>
+                          <span class="as-pill as-pill-gold">{c.count}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </section>
-          ) : tab === 'pipelines' ? (
-            <PipelinesView projectId={projectId} onToast={showToast} />
-          ) : tab === 'concepts' ? (
+          ) : route.tab === 'catalog' ? (
+            <>
+              <div class="as-toolbar">
+                <div class="as-toolbar-group">
+                  <button
+                    type="button"
+                    class={`as-pill-btn ${route.category === 'all' ? 'active' : ''}`}
+                    onClick={() => navigate({ category: 'all' })}
+                  >
+                    All ({records.length})
+                  </button>
+                  {(data?.catalog.categories ?? []).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      class={`as-pill-btn ${route.category === cat.id ? 'active' : ''}`}
+                      onClick={() => navigate({ category: cat.id })}
+                    >
+                      {cat.label} ({cat.count})
+                    </button>
+                  ))}
+                </div>
+                <div class="as-toolbar-group">
+                  <select
+                    class="as-select"
+                    value={route.reviewFilter}
+                    onChange={(e) => navigate({ reviewFilter: (e.target as HTMLSelectElement).value as ReviewFilter })}
+                    aria-label="Review status filter"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="unreviewed">Unreviewed</option>
+                    <option value="approved">Approved</option>
+                    <option value="needs-fix">Needs Fix</option>
+                    <option value="marked">Marked ★</option>
+                    <option value="stale">Stale (Re-review)</option>
+                  </select>
+                  <button
+                    type="button"
+                    class={`as-btn as-btn-sm ${pixelated ? 'active' : ''}`}
+                    onClick={() => setPixelated((v) => !v)}
+                    title="Toggle crisp pixel-art rendering"
+                  >
+                    {pixelated ? 'Pixel Crisp' : 'Smooth'}
+                  </button>
+                  <button
+                    type="button"
+                    class={`as-btn as-btn-sm ${compactGrid ? 'active' : ''}`}
+                    onClick={() => setCompactGrid((v) => !v)}
+                  >
+                    {compactGrid ? 'Compact' : 'Comfort'}
+                  </button>
+                </div>
+              </div>
+
+              <section class="as-page">
+                <div class="as-muted as-mono">
+                  Showing {filteredRecords.length} of {records.length} assets
+                  {route.search ? ` matching "${route.search}"` : ''}
+                </div>
+                <div class={`as-gallery ${compactGrid ? 'compact' : ''}`}>
+                  {filteredRecords.slice(0, 240).map((rec) => {
+                    const rev = reviews[rec.id];
+                    const thumb = recordThumbUrl(route.project, rec);
+                    return (
+                      <div
+                        key={rec.id}
+                        class={`as-asset-card ${reviewCardClass(rev)}`}
+                        onClick={() => navigate({ tab: 'catalog', assetId: rec.id })}
+                      >
+                        <div class="as-card-stage">
+                          <div class="as-stage-badges">
+                            <span class="as-chip">{rec.kind}</span>
+                            <div style="display:flex;gap:4px">
+                              {rec.runtimeFiles.length > 1 && <span class="as-chip">{rec.runtimeFiles.length}f</span>}
+                              {rev?.stale && <span class="as-chip as-chip-warn">stale</span>}
+                              {!rev?.stale && rev?.rating === 'good' && <span class="as-chip as-chip-ok">good</span>}
+                              {!rev?.stale && rev?.rating === 'bad' && <span class="as-chip as-chip-err">fix</span>}
+                            </div>
+                          </div>
+                          {thumb ? (
+                            <img src={thumb} alt={rec.name} class={samplingClass} loading="lazy" />
+                          ) : (
+                            <div class="as-stage-glyph">
+                              {kindGlyph(rec.kind)}
+                              <span>{rec.kind}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div class="as-card-body">
+                          <div class="as-card-title" title={rec.name}>
+                            {rec.name}
+                          </div>
+                          <div class="as-card-meta">
+                            {rec.category} · {formatBytes(rec.totalBytes)}
+                          </div>
+                          {rev?.note && <div class="as-card-note">“{rev.note}”</div>}
+                        </div>
+
+                        <div class="as-card-foot" onClick={(e) => e.stopPropagation()}>
+                          <div class="as-qpin-group">
+                            <button
+                              type="button"
+                              class={`as-qpin ${rev?.rating === 'good' ? 'on-good' : ''}`}
+                              title="Approve (Good)"
+                              onClick={() => void updateReview(rec, { rating: 'good', status: 'approved' })}
+                            >
+                              ✓
+                            </button>
+                            <button
+                              type="button"
+                              class={`as-qpin ${rev?.rating === 'maybe' ? 'on-maybe' : ''}`}
+                              title="Maybe / Question"
+                              onClick={() => void updateReview(rec, { rating: 'maybe', status: 'in-review' })}
+                            >
+                              ?
+                            </button>
+                            <button
+                              type="button"
+                              class={`as-qpin ${rev?.rating === 'bad' ? 'on-bad' : ''}`}
+                              title="Needs Fix"
+                              onClick={() => void updateReview(rec, { rating: 'bad', status: 'needs-fix' })}
+                            >
+                              !
+                            </button>
+                            <button
+                              type="button"
+                              class={`as-qpin ${rev?.marked ? 'on-mark' : ''}`}
+                              title="Toggle Mark"
+                              onClick={() => void updateReview(rec, { marked: !rev?.marked })}
+                            >
+                              ★
+                            </button>
+                          </div>
+                          <span class="as-muted as-mono">{rec.contentHash.slice(0, 7)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          ) : route.tab === 'pipelines' ? (
+            <PipelinesView projectId={route.project} onToast={showToast} />
+          ) : route.tab === 'concepts' ? (
             <ConceptsView
-              projectId={projectId}
+              projectId={route.project}
               candidates={concepts.candidates}
               approvals={concepts.approvals}
-              onRefresh={() => void reloadProject(projectId)}
+              onRefresh={() => void reloadProject(route.project)}
               onToast={showToast}
             />
-          ) : tab === 'reviews' ? (
+          ) : route.tab === 'reviews' ? (
             <section class="as-page">
               <div class="as-row-head">
-                <h2>Unified Review Queue & Annotations</h2>
-                <a class="as-btn" href={`${apiBase(projectId)}/reviews/ledger`} target="_blank" rel="noreferrer">
+                <h2>Unified Review Queue &amp; Annotations</h2>
+                <a class="as-btn as-btn-primary" href={`${apiBase(route.project)}/reviews/ledger`} target="_blank" rel="noreferrer">
                   Export JSON Ledger
                 </a>
               </div>
-              <h3>Open Annotations ({annotations.filter((a) => a.status === 'open').length})</h3>
-              <div class="as-list">
-                {annotations.map((ann) => (
-                  <div key={ann.id} class="as-list-row">
-                    <div>
-                      <strong>{ann.assetId}</strong> <span class="as-kind-chip">{ann.tag}</span> · {ann.note}
-                    </div>
-                    {ann.status === 'open' ? (
-                      <button
-                        type="button"
-                        class="as-btn"
-                        onClick={async () => {
-                          await apiJson(`${apiBase(projectId)}/annotations/${encodeURIComponent(ann.id)}/resolve`, { method: 'POST' });
-                          await reloadProject(projectId);
-                        }}
-                      >
-                        Resolve
-                      </button>
-                    ) : (
-                      <span class="as-muted">resolved</span>
-                    )}
-                  </div>
-                ))}
+              <div class="as-panel">
+                <h3>Open Annotations ({openAnnCount})</h3>
+                <div class="as-list">
+                  {annotations.length === 0 ? (
+                    <div class="as-muted">No annotations recorded yet.</div>
+                  ) : (
+                    annotations.map((ann) => (
+                      <div key={ann.id} class="as-list-row">
+                        <div>
+                          <button
+                            type="button"
+                            class="as-crumb-btn"
+                            onClick={() => navigate({ tab: 'catalog', assetId: ann.assetId })}
+                          >
+                            {ann.assetId}
+                          </button>{' '}
+                          <span class="as-pill as-pill-gold">{ann.tag}</span> · {ann.note}
+                        </div>
+                        {ann.status === 'open' ? (
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm"
+                            onClick={async () => {
+                              await apiJson(`${apiBase(route.project)}/annotations/${encodeURIComponent(ann.id)}/resolve`, {
+                                method: 'POST',
+                              });
+                              await reloadProject(route.project);
+                            }}
+                          >
+                            Resolve
+                          </button>
+                        ) : (
+                          <span class="as-pill as-pill-ok">resolved</span>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </section>
-          ) : tab === 'provenance' ? (
+          ) : route.tab === 'provenance' ? (
             <section class="as-page">
-              <h2>Provenance & Coverage Audit</h2>
-              <p class="as-muted">
-                Source manifests: {data?.catalog.provenance.sourceFiles.length ?? 0} · Dangling paths:{' '}
-                {data?.catalog.provenance.danglingPaths.length ?? 0} · Unclaimed runtime files:{' '}
-                {data?.catalog.unclaimedFiles?.length ?? 0}
-              </p>
+              <h2>Provenance &amp; Coverage Audit</h2>
+              <div class="as-stats-grid">
+                <div class="as-stat-card">
+                  <div class="as-stat-val">{data?.catalog.provenance.sourceFiles.length ?? 0}</div>
+                  <div class="as-stat-lbl">Source Manifests</div>
+                </div>
+                <div class="as-stat-card">
+                  <div class="as-stat-val">{data?.catalog.provenance.danglingPaths.length ?? 0}</div>
+                  <div class="as-stat-lbl">Dangling Paths</div>
+                </div>
+                <div class="as-stat-card">
+                  <div class="as-stat-val">{data?.catalog.unclaimedFiles?.length ?? 0}</div>
+                  <div class="as-stat-lbl">Unclaimed Files</div>
+                </div>
+              </div>
               {(data?.catalog.provenance.danglingPaths ?? []).length > 0 && (
-                <>
+                <div class="as-panel">
                   <h3>Dangling Paths</h3>
-                  <ul>
+                  <div class="as-list">
                     {data!.catalog.provenance.danglingPaths.map((p) => (
-                      <li key={p}>
+                      <div key={p} class="as-list-row">
                         <code>{p}</code>
-                      </li>
+                      </div>
                     ))}
-                  </ul>
-                </>
-              )}
-              {(data?.catalog.unclaimedFiles ?? []).length > 0 && (
-                <>
-                  <h3>Unclaimed Runtime Files</h3>
-                  <ul>
-                    {data!.catalog.unclaimedFiles!.map((p) => (
-                      <li key={p}>
-                        <code>{p}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </>
+                  </div>
+                </div>
               )}
             </section>
-          ) : tab === 'editor-parahuman' ? (
+          ) : route.tab === 'editor-parahuman' ? (
             <div class="as-editor-fill">
               <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
             </div>
-          ) : tab === 'editor-mannequin' ? (
+          ) : route.tab === 'editor-mannequin' ? (
             <div class="as-editor-fill">
               <as-mannequin-editor></as-mannequin-editor>
             </div>
-          ) : tab === 'editor-prefab' ? (
+          ) : route.tab === 'editor-prefab' ? (
             <div class="as-editor-fill">
               <as-prefab-editor></as-prefab-editor>
             </div>
-          ) : tab === 'editor-attachment' ? (
+          ) : route.tab === 'editor-attachment' ? (
             <div class="as-editor-fill">
               <as-attachment-editor></as-attachment-editor>
             </div>
@@ -405,27 +784,53 @@ export function App() {
 
 function AssetDetailView({
   projectId,
+  projectTitle,
   record,
+  siblings,
   review,
+  allReviews,
   annotations,
+  samplingClass,
   onBack,
+  onSelectCategory,
+  onSelectAsset,
   onUpdateReview,
   onAnnotated,
   onToast,
 }: {
   projectId: string;
+  projectTitle: string;
   record: AssetRecord;
+  siblings: AssetRecord[];
   review?: ReviewItem;
+  allReviews: Record<string, ReviewItem>;
   annotations: AnnotationItem[];
+  samplingClass: string;
   onBack: () => void;
+  onSelectCategory: (cat: string) => void;
+  onSelectAsset: (id: string) => void;
   onUpdateReview: (patch: Partial<ReviewItem>) => void;
   onAnnotated: () => void;
   onToast: (msg: string) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState(review?.note ?? '');
-  const primary = record.primaryFile;
-  const primaryUrl = primary ? mediaUrl(projectId, primary) : '';
+  const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
+
+  useEffect(() => {
+    setNote(review?.note ?? '');
+    setActiveFile(record.primaryFile);
+  }, [record.id, review?.note]);
+
+  const currentFile = activeFile ?? record.primaryFile;
+  const currentUrl = currentFile ? mediaUrl(projectId, currentFile) : '';
+  const currentKind = currentFile?.kind ?? record.kind;
+
+  const idx = siblings.findIndex((r) => r.id === record.id);
+  const prevAsset = idx > 0 ? siblings[idx - 1] : null;
+  const nextAsset = idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
+
+  const allPairedFiles = [...record.runtimeFiles, ...(record.authoringFiles ?? [])];
 
   const startAnnotate = () => {
     if (!stageRef.current) return;
@@ -443,44 +848,105 @@ function AssetDetailView({
   };
 
   return (
-    <section class="as-page">
-      <div class="as-row-head">
-        <button type="button" class="as-btn" onClick={onBack}>
-          ← Back
-        </button>
-        <h2>{record.name}</h2>
-        <span class="as-kind-chip">{record.kind}</span>
-        <span class="as-muted">SHA: {record.contentHash}</span>
-        <span style="flex:1" />
-        <button type="button" class="as-btn" onClick={startAnnotate}>
-          Mark Defect / Note
-        </button>
+    <div class="as-detail-shell">
+      <div class="as-toolbar">
+        <div class="as-toolbar-group">
+          <button type="button" class="as-btn as-btn-sm" onClick={onBack}>
+            ← Gallery
+          </button>
+          <div class="as-breadcrumbs">
+            <button type="button" class="as-crumb-btn" onClick={() => onSelectCategory('all')}>
+              {projectTitle}
+            </button>
+            <span>/</span>
+            <button type="button" class="as-crumb-btn" onClick={() => onSelectCategory(record.category)}>
+              {record.category}
+            </button>
+            <span>/</span>
+            <span class="as-crumb-current">{record.name}</span>
+          </div>
+          <span class="as-pill as-pill-gold">{currentKind}</span>
+          <span class="as-pill as-pill-muted">{record.contentHash.slice(0, 10)}</span>
+        </div>
+
+        <div class="as-toolbar-group">
+          <button
+            type="button"
+            class="as-btn as-btn-sm"
+            disabled={!prevAsset}
+            onClick={() => prevAsset && onSelectAsset(prevAsset.id)}
+          >
+            ← Prev
+          </button>
+          <span class="as-muted as-mono">
+            {idx >= 0 ? `${idx + 1} / ${siblings.length}` : ''}
+          </span>
+          <button
+            type="button"
+            class="as-btn as-btn-sm"
+            disabled={!nextAsset}
+            onClick={() => nextAsset && onSelectAsset(nextAsset.id)}
+          >
+            Next →
+          </button>
+          <button type="button" class="as-btn as-btn-primary as-btn-sm" onClick={startAnnotate}>
+            + Mark Defect
+          </button>
+        </div>
       </div>
 
-      <div class="as-detail-grid">
-        <div class="as-stage-box" ref={stageRef}>
-          {record.kind === 'vdtm' && primaryUrl ? (
-            <as-vdtm-viewer src={primaryUrl}></as-vdtm-viewer>
-          ) : record.kind === 'splat' && primaryUrl ? (
-            <as-splat-viewer manifest={primaryUrl} title={record.name}></as-splat-viewer>
-          ) : record.kind === 'mesh' && primaryUrl ? (
-            <as-mesh-viewer src={primaryUrl}></as-mesh-viewer>
-          ) : record.kind === 'image' && primaryUrl ? (
-            <as-image-compare src={primaryUrl} label={record.name}></as-image-compare>
-          ) : record.kind === 'audio' && primaryUrl ? (
-            <as-audio-bank src={primaryUrl} label={record.name}></as-audio-bank>
-          ) : record.kind === 'video' && primaryUrl ? (
-            <video src={primaryUrl} controls style="max-width:100%;max-height:100%" />
+      <div class="as-detail-body">
+        <aside class="as-filmstrip">
+          {siblings.map((sib) => {
+            const thumb = recordThumbUrl(projectId, sib);
+            const srev = allReviews[sib.id];
+            return (
+              <button
+                key={sib.id}
+                type="button"
+                class={`as-film-item ${sib.id === record.id ? 'active' : ''}`}
+                onClick={() => onSelectAsset(sib.id)}
+              >
+                <span class="as-film-thumb">
+                  {thumb ? <img src={thumb} alt="" class={samplingClass} loading="lazy" /> : kindGlyph(sib.kind)}
+                </span>
+                <span style="min-width:0;flex:1">
+                  <div class="as-film-name">{sib.name}</div>
+                  <div class="as-muted as-mono" style="font-size:10px">
+                    {srev?.stale ? '⚠ stale' : srev?.rating || sib.kind}
+                  </div>
+                </span>
+              </button>
+            );
+          })}
+        </aside>
+
+        <div class="as-stage-wrap" ref={stageRef}>
+          {currentKind === 'vdtm' && currentUrl ? (
+            <as-vdtm-viewer src={currentUrl}></as-vdtm-viewer>
+          ) : currentKind === 'splat' && currentUrl ? (
+            <as-splat-viewer manifest={currentUrl} title={record.name}></as-splat-viewer>
+          ) : currentKind === 'mesh' && currentUrl ? (
+            <as-mesh-viewer src={currentUrl}></as-mesh-viewer>
+          ) : currentKind === 'image' && currentUrl ? (
+            <as-image-compare src={currentUrl} label={currentFile?.path ?? record.name}></as-image-compare>
+          ) : currentKind === 'audio' && currentUrl ? (
+            <as-audio-bank src={currentUrl} label={record.name}></as-audio-bank>
+          ) : currentKind === 'video' && currentUrl ? (
+            <video src={currentUrl} controls style="max-width:100%;max-height:100%" />
           ) : (
-            <div class="as-muted">No preview available for {record.kind}</div>
+            <div class="as-stage-glyph">
+              {kindGlyph(currentKind)}
+              <span>{currentFile?.path ?? 'No interactive preview'}</span>
+            </div>
           )}
         </div>
 
-        <aside class="as-detail-side">
-          <h3>Review</h3>
+        <aside class="as-inspector">
+          <h3>Review Status</h3>
           {review?.stale && (
             <div class="as-stale-banner">
-              Asset bytes changed — needs re-review (previous: {review.previousRating || 'none'})
+              Asset bytes changed — needs re-review (was: {review.previousRating || 'unrated'})
             </div>
           )}
           <div class="as-btn-row">
@@ -489,9 +955,14 @@ function AssetDetailView({
                 key={r}
                 type="button"
                 class={`as-btn ${review?.rating === r ? 'active' : ''}`}
-                onClick={() => onUpdateReview({ rating: r, status: r === 'good' ? 'approved' : r === 'bad' ? 'needs-fix' : 'in-review' })}
+                onClick={() =>
+                  onUpdateReview({
+                    rating: r,
+                    status: r === 'good' ? 'approved' : r === 'bad' ? 'needs-fix' : 'in-review',
+                  })
+                }
               >
-                {r}
+                {r === 'good' ? '✓ Good' : r === 'maybe' ? '? Maybe' : '! Fix'}
               </button>
             ))}
             <button
@@ -507,36 +978,57 @@ function AssetDetailView({
             rows={3}
             value={note}
             onInput={(e) => setNote((e.target as HTMLTextAreaElement).value)}
-            placeholder="Review note…"
+            placeholder="Review notes or fix instructions…"
           />
-          <button type="button" class="as-btn active" onClick={() => onUpdateReview({ note })}>
+          <button type="button" class="as-btn as-btn-primary" onClick={() => onUpdateReview({ note })}>
             Save Note
           </button>
 
-          <h3>Files ({record.runtimeFiles.length})</h3>
-          <ul class="as-file-list">
-            {record.runtimeFiles.map((f) => (
-              <li key={f.path}>
-                <code>{f.path}</code> <span class="as-muted">({formatBytes(f.bytes)})</span>
-              </li>
-            ))}
-          </ul>
+          <h3>Paired Files ({allPairedFiles.length})</h3>
+          <div class="as-paired-grid">
+            {allPairedFiles.slice(0, 16).map((f) => {
+              const url = mediaUrl(projectId, f);
+              const isSelected = currentFile?.path === f.path;
+              const base = f.path.split('/').pop() ?? f.path;
+              return (
+                <button
+                  key={f.path}
+                  type="button"
+                  class={`as-paired-tile ${isSelected ? 'active' : ''}`}
+                  title={f.path}
+                  onClick={() => setActiveFile(f)}
+                >
+                  <div class="as-paired-thumb">
+                    {f.kind === 'image' ? (
+                      <img src={url} alt={base} class={samplingClass} loading="lazy" />
+                    ) : (
+                      <span>{kindGlyph(f.kind)}</span>
+                    )}
+                  </div>
+                  <div class="as-card-meta" style="font-size:10px">{base}</div>
+                </button>
+              );
+            })}
+          </div>
 
           {annotations.length > 0 && (
             <>
               <h3>Annotations ({annotations.length})</h3>
-              <ul class="as-file-list">
+              <div class="as-list">
                 {annotations.map((a) => (
-                  <li key={a.id}>
-                    <strong>[{a.tag}]</strong> {a.note} <span class="as-muted">({a.status})</span>
-                  </li>
+                  <div key={a.id} class="as-list-row" style="padding:6px 8px;font-size:11.5px">
+                    <span>
+                      <strong>[{a.tag}]</strong> {a.note}
+                    </span>
+                    <span class="as-muted">{a.status}</span>
+                  </div>
                 ))}
-              </ul>
+              </div>
             </>
           )}
         </aside>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -596,47 +1088,53 @@ function ConceptsView({
 
   return (
     <section class="as-page">
-      <h2>Immutable Concept Art & 4-View Approvals</h2>
+      <h2>Immutable Concept Art &amp; 4-View Approvals</h2>
       <div class="as-concept-form">
         <input class="as-select" value={subject} onInput={(e) => setSubject((e.target as HTMLInputElement).value)} placeholder="Subject ID" />
         <input class="as-select" value={batch} onInput={(e) => setBatch((e.target as HTMLInputElement).value)} placeholder="Batch" />
         <input class="as-select" value={seed} onInput={(e) => setSeed((e.target as HTMLInputElement).value)} placeholder="Seed (auto from Comfy PNG)" />
         <input type="file" accept="image/png,image/webp" onChange={(e) => void onFilePick((e.target as HTMLInputElement).files?.[0] ?? null)} />
         <input class="as-select" style="grid-column:1/-1" value={prompt} onInput={(e) => setPrompt((e.target as HTMLInputElement).value)} placeholder="Prompt (auto-extracted from ComfyUI PNG tEXt/iTXt)" />
-        <button type="button" class="as-btn active" onClick={() => void submit()}>
+        <button type="button" class="as-btn as-btn-primary" onClick={() => void submit()}>
           Submit Immutable Candidate
         </button>
       </div>
 
-      <div class="as-cards">
+      <div class="as-gallery">
         {candidates.map((c) => {
           const approvedViews = approvals.filter((a) => a.candidateId === c.id).map((a) => a.view);
           return (
-            <div key={c.id} class="as-card">
-              <img class="as-concept-thumb" src={`${apiBase(projectId)}/concept-images/${c.file}`} alt={c.name} />
-              <strong>
-                {c.subject} / {c.name}
-              </strong>
-              <div class="as-muted">
-                Seed: {String(c.details.seed ?? '—')} {approvedViews.length ? `· ✓ ${approvedViews.join(', ')}` : ''}
+            <div key={c.id} class={`as-asset-card ${approvedViews.length > 0 ? 'pin-approved' : ''}`}>
+              <div class="as-card-stage">
+                <img src={`${apiBase(projectId)}/concept-images/${c.file}`} alt={c.name} loading="lazy" />
               </div>
-              <div class="as-btn-row">
-                {(['front', 'left', 'right', 'back'] as const).map((view) => (
-                  <button
-                    key={view}
-                    type="button"
-                    class={`as-btn ${approvedViews.includes(view) ? 'active' : ''}`}
-                    onClick={async () => {
-                      await apiJson(`${apiBase(projectId)}/concepts/approve`, {
-                        method: 'POST',
-                        body: JSON.stringify({ subject: c.subject, view, candidateId: c.id }),
-                      });
-                      onRefresh();
-                    }}
-                  >
-                    {view}
-                  </button>
-                ))}
+              <div class="as-card-body">
+                <div class="as-card-title">
+                  {c.subject} / {c.name}
+                </div>
+                <div class="as-card-meta">
+                  Seed: {String(c.details.seed ?? '—')} {approvedViews.length ? `· ✓ ${approvedViews.join(', ')}` : ''}
+                </div>
+              </div>
+              <div class="as-card-foot">
+                <div class="as-btn-row">
+                  {(['front', 'left', 'right', 'back'] as const).map((view) => (
+                    <button
+                      key={view}
+                      type="button"
+                      class={`as-btn as-btn-sm ${approvedViews.includes(view) ? 'active' : ''}`}
+                      onClick={async () => {
+                        await apiJson(`${apiBase(projectId)}/concepts/approve`, {
+                          method: 'POST',
+                          body: JSON.stringify({ subject: c.subject, view, candidateId: c.id }),
+                        });
+                        onRefresh();
+                      }}
+                    >
+                      {view}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           );

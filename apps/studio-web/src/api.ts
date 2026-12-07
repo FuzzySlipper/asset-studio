@@ -28,6 +28,7 @@ export interface AssetRecord {
   kind: string;
   name: string;
   primaryFile?: AssetFile;
+  thumbnailFile?: AssetFile;
   runtimeFiles: AssetFile[];
   authoringFiles?: AssetFile[];
   contentHash: string;
@@ -56,6 +57,21 @@ export interface ReviewItem {
   updatedAt: string;
 }
 
+export interface StyleDocument {
+  id?: string;
+  title?: string;
+  description?: string;
+  sampling?: string;
+  palette?: {
+    colors?: Record<string, string>;
+    ramps?: Record<string, string[]>;
+  };
+  lighting?: {
+    mood?: string;
+    temperature?: string;
+  };
+}
+
 export interface CatalogPayload {
   catalog: {
     project: string;
@@ -71,6 +87,7 @@ export interface CatalogPayload {
   };
   reviews: Record<string, ReviewItem>;
   style?: string;
+  styleDoc?: StyleDocument;
 }
 
 export interface AnnotationItem {
@@ -118,6 +135,8 @@ export interface PipelineAssetSummary {
   dir: string;
   tracks: string[];
   has_manifest: boolean;
+  thumbnail_path?: string;
+  rvdtm_path?: string;
   stage_counts: Record<string, number>;
   stale_count: number;
   updated_at?: string;

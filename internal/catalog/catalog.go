@@ -32,6 +32,7 @@ type AssetRecord struct {
 	Kind           string      `json:"kind"`
 	Name           string      `json:"name"`
 	PrimaryFile    *AssetFile  `json:"primaryFile,omitempty"`
+	ThumbnailFile  *AssetFile  `json:"thumbnailFile,omitempty"`
 	RuntimeFiles   []AssetFile `json:"runtimeFiles"`
 	AuthoringFiles []AssetFile `json:"authoringFiles,omitempty"`
 	ContentHash    string      `json:"contentHash"`
@@ -241,7 +242,7 @@ func (idx *Indexer) scanCategoryRule(
 		relToCat, _ := filepath.Rel(rtDir, p)
 		relToCat = filepath.ToSlash(relToCat)
 		parts := strings.Split(relToCat, "/")
-		key := strings.TrimSuffix(parts[0], filepath.Ext(parts[0]))
+		key := logicalAssetKey(parts[0])
 		grouped[key] = append(grouped[key], af)
 		return nil
 	})
@@ -267,7 +268,7 @@ func (idx *Indexer) scanCategoryRule(
 				}
 				relToAuth, _ := filepath.Rel(authDir, p)
 				parts := strings.Split(filepath.ToSlash(relToAuth), "/")
-				key := strings.TrimSuffix(parts[0], filepath.Ext(parts[0]))
+				key := logicalAssetKey(parts[0])
 				authGrouped[key] = append(authGrouped[key], af)
 				return nil
 			})
@@ -337,6 +338,7 @@ func buildRecord(
 	sort.Slice(authoringFiles, func(i, j int) bool { return authoringFiles[i].Path < authoringFiles[j].Path })
 
 	primary := pickPrimary(runtimeFiles)
+	thumb := pickThumbnail(primary, runtimeFiles, authoringFiles)
 	kind := "other"
 	if primary != nil {
 		kind = primary.Kind
@@ -365,12 +367,85 @@ func buildRecord(
 		Kind:           kind,
 		Name:           name,
 		PrimaryFile:    primary,
+		ThumbnailFile:  thumb,
 		RuntimeFiles:   runtimeFiles,
 		AuthoringFiles: authoringFiles,
 		ContentHash:    hex.EncodeToString(h.Sum(nil))[:16],
 		TotalBytes:     totalBytes,
 		ProvenanceRefs: provRefs,
 	}
+}
+
+func logicalAssetKey(firstSegment string) string {
+	lower := strings.ToLower(firstSegment)
+	for _, suf := range []string{
+		".vdtm_fallback.png",
+		".vdtm_color.png",
+		".vdtm_depth.png",
+		".vdtm_face.png",
+		".vdtm.glb",
+		".vdtm",
+		".prop-mesh.json",
+		".sources.json",
+	} {
+		if strings.HasSuffix(lower, suf) {
+			return firstSegment[:len(firstSegment)-len(suf)]
+		}
+	}
+	return strings.TrimSuffix(firstSegment, filepath.Ext(firstSegment))
+}
+
+func pickThumbnail(primary *AssetFile, runtimeFiles, authoringFiles []AssetFile) *AssetFile {
+	if primary != nil && primary.Kind == "image" {
+		cp := *primary
+		return &cp
+	}
+	scoreImage := func(f AssetFile, isAuthoring bool) int {
+		if f.Kind != "image" {
+			return -1
+		}
+		base := strings.ToLower(filepath.Base(f.Path))
+		if strings.Contains(base, "depth") || strings.Contains(base, "mask") || strings.Contains(base, "normal") || strings.Contains(base, "rough") {
+			return 5
+		}
+		switch base {
+		case "source.png", "front.png", "reference.png", "cutout.png", "preview.png", "thumb.png", "thumbnail.png":
+			return 100
+		}
+		if strings.HasSuffix(base, "_front.png") || strings.Contains(base, "portrait") || strings.Contains(base, "approved") {
+			return 90
+		}
+		if strings.HasSuffix(base, ".vdtm_fallback.png") {
+			return 80
+		}
+		if strings.HasSuffix(base, ".vdtm_color.png") {
+			return 75
+		}
+		if strings.Contains(base, "sheet") || strings.Contains(base, "contact") {
+			return 60
+		}
+		if !isAuthoring {
+			return 70
+		}
+		return 40
+	}
+	var best *AssetFile
+	bestScore := -1
+	for _, f := range runtimeFiles {
+		if sc := scoreImage(f, false); sc > bestScore {
+			bestScore = sc
+			cp := f
+			best = &cp
+		}
+	}
+	for _, f := range authoringFiles {
+		if sc := scoreImage(f, true); sc > bestScore {
+			bestScore = sc
+			cp := f
+			best = &cp
+		}
+	}
+	return best
 }
 
 func pickPrimary(files []AssetFile) *AssetFile {

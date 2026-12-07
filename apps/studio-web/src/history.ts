@@ -1,0 +1,80 @@
+export type NavTab =
+  | 'overview'
+  | 'catalog'
+  | 'pipelines'
+  | 'concepts'
+  | 'reviews'
+  | 'provenance'
+  | 'editor-parahuman'
+  | 'editor-mannequin'
+  | 'editor-prefab'
+  | 'editor-attachment'
+  | 'editor-fx';
+
+const VALID_TABS = new Set<string>([
+  'overview',
+  'catalog',
+  'pipelines',
+  'concepts',
+  'reviews',
+  'provenance',
+  'editor-parahuman',
+  'editor-mannequin',
+  'editor-prefab',
+  'editor-attachment',
+  'editor-fx',
+]);
+
+export type ReviewFilter = 'all' | 'approved' | 'needs-fix' | 'unreviewed' | 'marked' | 'stale';
+
+export interface RouteState {
+  project: string;
+  tab: NavTab;
+  category: string;
+  assetId: string;
+  search: string;
+  reviewFilter: ReviewFilter;
+}
+
+export function readRouteFromURL(fallbackProject = ''): RouteState {
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get('tab') ?? 'overview';
+  const tab: NavTab = VALID_TABS.has(rawTab) ? (rawTab as NavTab) : 'overview';
+  const rawFilter = params.get('filter') ?? 'all';
+  const validFilters: ReviewFilter[] = ['all', 'approved', 'needs-fix', 'unreviewed', 'marked', 'stale'];
+  const reviewFilter: ReviewFilter = validFilters.includes(rawFilter as ReviewFilter)
+    ? (rawFilter as ReviewFilter)
+    : 'all';
+
+  return {
+    project: params.get('p') ?? fallbackProject,
+    tab,
+    category: params.get('cat') ?? 'all',
+    assetId: params.get('asset') ?? '',
+    search: params.get('q') ?? '',
+    reviewFilter,
+  };
+}
+
+export function buildRouteURL(state: RouteState): string {
+  const params = new URLSearchParams();
+  if (state.project) params.set('p', state.project);
+  if (state.tab && state.tab !== 'overview') params.set('tab', state.tab);
+  if (state.category && state.category !== 'all') params.set('cat', state.category);
+  if (state.assetId) params.set('asset', state.assetId);
+  if (state.search.trim()) params.set('q', state.search.trim());
+  if (state.reviewFilter && state.reviewFilter !== 'all') params.set('filter', state.reviewFilter);
+  const qs = params.toString();
+  return qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+}
+
+export function pushRoute(state: RouteState, replace = false): void {
+  const url = buildRouteURL(state);
+  const current = window.location.pathname + window.location.search;
+  if (url === current) return;
+  if (replace) {
+    window.history.replaceState(state, '', url);
+  } else {
+    window.history.pushState(state, '', url);
+  }
+}
