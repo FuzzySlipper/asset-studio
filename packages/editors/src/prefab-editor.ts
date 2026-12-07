@@ -20,7 +20,7 @@ export interface PrefabStateSpec {
   tint?: string;
   fx?: string[];
   light?: PrefabLightSpec;
-  sound?: Record<string, unknown>;
+  sound?: string | Record<string, unknown>;
   label?: string;
   hidden?: boolean;
   when?: string;
@@ -37,8 +37,11 @@ export interface PrefabSpec {
   sprite?: string;
   fx?: string[];
   light?: PrefabLightSpec;
+  event?: string;
+  interact?: boolean;
   default_state?: string;
   states?: PrefabStateSpec[];
+  [key: string]: unknown;
 }
 
 export const DEFAULT_PREFAB_SPEC: PrefabSpec = {
@@ -51,8 +54,8 @@ export const DEFAULT_PREFAB_SPEC: PrefabSpec = {
   states: [
     {
       id: 'lit',
-      label: 'Warm Hands',
-      fx: ['embers'],
+      label: 'Snuff Brazier',
+      fx: ['catacomb_embers'],
       light: { color: '#ff9e42', intensity: 2.2, range: 4.5, offset: [0, 0.9, 0], flicker_speed: 6.0, flicker_amount: 0.2 },
     },
     {
@@ -65,7 +68,7 @@ export const DEFAULT_PREFAB_SPEC: PrefabSpec = {
 
 export interface PrefabEditorOptions {
   value?: PrefabSpec;
-  resolveAssetUrl?: (relPath: string) => string;
+  resolveAssetUrl?: (refOrPath: string) => string | null;
   onChange?: (spec: PrefabSpec) => void;
   onSave?: (spec: PrefabSpec) => void | Promise<void>;
 }
@@ -74,24 +77,31 @@ export interface PrefabEditorHandle {
   getValue(): PrefabSpec;
   setValue(spec: PrefabSpec): void;
   setActiveState(stateId: string): void;
+  setResolveAssetUrl(resolver: ((refOrPath: string) => string | null) | undefined): void;
   dispose(): void;
+}
+
+function escapeAttr(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /**
  * Controlled universal Stateful Prop Prefab Editor (canonical `asset-studio/prefab/1`).
- * Previews `.glb` meshes or placeholder geometry illuminated by real-time flickering lights
- * across named states (`lit`/`unlit`, `open`/`closed`, etc.).
+ * Previews `.glb` meshes OR billboard sprite sheets illuminated by real-time flickering lights
+ * across named states (`lit`/`unlit`, `dormant`/`blessed`, `open`/`closed`, etc.).
  */
 export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorOptions = {}): PrefabEditorHandle {
   let spec: PrefabSpec = structuredClone(options.value ?? DEFAULT_PREFAB_SPEC);
   let activeStateId = spec.default_state ?? spec.states?.[0]?.id ?? '';
+  let resolveAssetUrl = options.resolveAssetUrl;
 
   container.innerHTML = `
     <div class="as-ed-shell">
       <div class="as-ed-toolbar">
-        <strong class="as-ed-title">Prefab Editor</strong>
+        <strong class="as-ed-title">Stateful Prefab Composer</strong>
         <select class="as-ed-select" data-role="state" aria-label="Active state"></select>
         <button type="button" class="as-ed-btn" data-act="add-state">+ State</button>
+        <button type="button" class="as-ed-btn" data-act="del-state">Remove State</button>
         <span class="as-ed-spacer"></span>
         <button type="button" class="as-ed-btn active" data-act="save">Save Prefab</button>
       </div>
@@ -139,15 +149,27 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
   pointLight.add(lightBulb);
   scene.add(pointLight);
 
+  // Subtle FX anchor halo marker when active state binds fx[]
+  const fxHalo = new THREE.Mesh(
+    new THREE.RingGeometry(0.16, 0.22, 24),
+    new THREE.MeshBasicMaterial({ color: 0xe4a94c, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }),
+  );
+  fxHalo.rotation.x = -Math.PI / 2;
+  fxHalo.position.y = 0.02;
+  fxHalo.visible = false;
+  scene.add(fxHalo);
+
   const camera = new THREE.PerspectiveCamera(36, w0 / h0, 0.05, 60);
-  camera.position.set(1.6, 1.4, 2.2);
+  camera.position.set(1.5, 1.3, 2.2);
   const orbit = new OrbitControls(camera, renderer.domElement);
-  orbit.target.set(0, 0.65, 0);
+  orbit.target.set(0, 0.55, 0);
   orbit.enableDamping = true;
   orbit.update();
 
   const gltfLoader = new GLTFLoader();
+  const textureLoader = new THREE.TextureLoader();
   let currentLight: PrefabLightSpec | null = null;
+  let refreshNonce = 0;
 
   const getActiveState = (): PrefabStateSpec | undefined =>
     spec.states?.find((s) => s.id === activeStateId) ?? spec.states?.[0];
@@ -156,45 +178,6 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
     const copy = structuredClone(spec);
     options.onChange?.(copy);
     dispatchStudioEvent(container, 'as:change', copy);
-  };
-
-  const refreshScene = async () => {
-    propGroup.clear();
-    const st = getActiveState();
-    const sc = spec.scale ?? 1;
-    propGroup.scale.set(sc, sc, sc);
-    const meshRel = st?.mesh || spec.mesh;
-    if (st?.hidden) {
-      currentLight = null;
-      pointLight.intensity = 0;
-      lightBulb.visible = false;
-      return;
-    }
-
-    if (meshRel) {
-      try {
-        const url = options.resolveAssetUrl ? options.resolveAssetUrl(meshRel) : meshRel;
-        const gltf = await gltfLoader.loadAsync(url);
-        propGroup.add(gltf.scene);
-      } catch {
-        addPlaceholder();
-      }
-    } else {
-      addPlaceholder();
-    }
-
-    currentLight = st?.light ?? spec.light ?? null;
-    if (currentLight) {
-      pointLight.color.set(currentLight.color || '#ff9e42');
-      pointLight.distance = currentLight.range ?? 4.5;
-      const off = currentLight.offset ?? [0, 0.85, 0];
-      pointLight.position.set(off[0], off[1], off[2]);
-      (lightBulb.material as THREE.MeshBasicMaterial).color.set(currentLight.color || '#ff9e42');
-      lightBulb.visible = true;
-    } else {
-      pointLight.intensity = 0;
-      lightBulb.visible = false;
-    }
   };
 
   const addPlaceholder = () => {
@@ -211,53 +194,204 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
     propGroup.add(base, bowl);
   };
 
+  const refreshScene = async () => {
+    const myNonce = ++refreshNonce;
+    propGroup.clear();
+    const st = getActiveState();
+    const sc = spec.scale ?? 1;
+    const off = spec.offset ?? [0, 0, 0];
+    propGroup.scale.set(sc, sc, sc);
+    propGroup.position.set(off[0], off[1], off[2]);
+
+    const fxList = st?.fx ?? spec.fx ?? [];
+    fxHalo.visible = fxList.length > 0 && !st?.hidden;
+
+    if (st?.hidden) {
+      currentLight = null;
+      pointLight.intensity = 0;
+      lightBulb.visible = false;
+      return;
+    }
+
+    const meshRel = st?.mesh || spec.mesh;
+    const spriteRef = st?.sprite || spec.sprite;
+
+    let loadedVisual = false;
+    if (meshRel) {
+      try {
+        const url = resolveAssetUrl ? resolveAssetUrl(meshRel) : meshRel;
+        if (url) {
+          const gltf = await gltfLoader.loadAsync(url);
+          if (myNonce !== refreshNonce) return;
+          propGroup.add(gltf.scene);
+          loadedVisual = true;
+        }
+      } catch {
+        // Fall through to sprite or placeholder
+      }
+    }
+
+    if (!loadedVisual && spriteRef) {
+      try {
+        const url = resolveAssetUrl ? resolveAssetUrl(spriteRef) : spriteRef;
+        if (url) {
+          const tex = await textureLoader.loadAsync(url);
+          if (myNonce !== refreshNonce) {
+            tex.dispose();
+            return;
+          }
+          tex.colorSpace = THREE.SRGBColorSpace;
+          const img = tex.image as { width?: number; height?: number } | undefined;
+          const aspect = img?.width && img?.height ? img.width / img.height : 1;
+          const h = 0.85;
+          const w = h * aspect;
+          const mat = new THREE.MeshStandardMaterial({
+            map: tex,
+            transparent: true,
+            alphaTest: 0.15,
+            roughness: 0.85,
+            side: THREE.DoubleSide,
+            color: st?.tint ? new THREE.Color(st.tint) : new THREE.Color(0xffffff),
+          });
+          const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+          plane.position.y = h * 0.5;
+          propGroup.add(plane);
+          loadedVisual = true;
+        }
+      } catch {
+        // Fall back to placeholder geometry
+      }
+    }
+
+    if (!loadedVisual) {
+      addPlaceholder();
+    }
+
+    currentLight = st?.light ?? spec.light ?? null;
+    if (currentLight) {
+      pointLight.color.set(currentLight.color || '#ff9e42');
+      pointLight.distance = currentLight.range ?? 4.5;
+      const loff = currentLight.offset ?? [0, 0.85, 0];
+      pointLight.position.set(loff[0], loff[1], loff[2]);
+      (lightBulb.material as THREE.MeshBasicMaterial).color.set(currentLight.color || '#ff9e42');
+      lightBulb.visible = true;
+    } else {
+      pointLight.intensity = 0;
+      lightBulb.visible = false;
+    }
+  };
+
   const renderControls = () => {
     stateSelect.innerHTML = '';
     for (const s of spec.states ?? []) {
       const opt = document.createElement('option');
       opt.value = s.id;
-      opt.textContent = s.id;
+      opt.textContent = s.id === spec.default_state ? `${s.id} (default)` : s.id;
       stateSelect.appendChild(opt);
     }
     stateSelect.value = activeStateId;
 
     const st = getActiveState();
     const light = st?.light ?? spec.light;
+    const fxCsv = (st?.fx ?? spec.fx ?? []).join(', ');
+    const soundStr = typeof st?.sound === 'string'
+      ? st.sound
+      : st?.sound && typeof st.sound === 'object' && 'asset' in st.sound
+        ? String((st.sound as Record<string, unknown>).asset ?? '')
+        : '';
+
     controlsEl.innerHTML = `
-      <label class="as-ed-row"><span class="as-ed-label">Prefab ID</span><input class="as-ed-select" data-f="id" value="${spec.id}" /></label>
-      <label class="as-ed-row"><span class="as-ed-label">Name</span><input class="as-ed-select" data-f="name" value="${spec.name ?? ''}" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Prefab ID</span><input class="as-ed-select" data-f="id" value="${escapeAttr(spec.id)}" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Name</span><input class="as-ed-select" data-f="name" value="${escapeAttr(spec.name ?? '')}" /></label>
       <label class="as-ed-row"><span class="as-ed-label">Anchor</span>
         <select class="as-ed-select" data-f="anchor">
-          <option value="floor" ${spec.anchor === 'floor' ? 'selected' : ''}>floor</option>
+          <option value="floor" ${spec.anchor === 'floor' || !spec.anchor ? 'selected' : ''}>floor</option>
           <option value="wall" ${spec.anchor === 'wall' ? 'selected' : ''}>wall</option>
           <option value="ceiling" ${spec.anchor === 'ceiling' ? 'selected' : ''}>ceiling</option>
         </select>
       </label>
-      <label class="as-ed-row"><span class="as-ed-label">Scale</span><input class="as-ed-select" data-f="scale" type="number" step="0.05" value="${spec.scale ?? 1}" /></label>
-      <label class="as-ed-row"><span class="as-ed-label">Mesh (.glb path)</span><input class="as-ed-select" data-f="mesh" value="${st?.mesh ?? spec.mesh ?? ''}" placeholder="props/brazier.glb" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Default State</span><input class="as-ed-select" data-f="default_state" value="${escapeAttr(spec.default_state ?? '')}" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Scale</span><input class="as-ed-select" data-f="scale" type="number" step="0.05" min="0.05" value="${spec.scale ?? 1}" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Event ID</span><input class="as-ed-select" data-f="event" value="${escapeAttr(spec.event ?? '')}" placeholder="optional trigger event" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Interactable</span><input type="checkbox" data-f="interact" ${spec.interact ? 'checked' : ''} /></label>
       <hr style="border:0;border-top:1px solid #2d3748;margin:4px 0" />
-      <strong style="font-size:12px">State "${st?.id ?? 'default'}" Light</strong>
+      <strong style="font-size:12px">State "${escapeAttr(st?.id ?? 'default')}"</strong>
+      ${st ? `
+        <label class="as-ed-row"><span class="as-ed-label">State ID</span><input class="as-ed-select" data-s="id" value="${escapeAttr(st.id)}" /></label>
+        <label class="as-ed-row"><span class="as-ed-label">Guard (when)</span><input class="as-ed-select" data-s="when" value="${escapeAttr(st.when ?? '')}" placeholder="campaign.var.brazier_lit" /></label>
+        <label class="as-ed-row"><span class="as-ed-label">Label</span><input class="as-ed-select" data-s="label" value="${escapeAttr(st.label ?? '')}" placeholder="Light Brazier" /></label>
+        <label class="as-ed-row"><span class="as-ed-label">Hidden</span><input type="checkbox" data-s="hidden" ${st.hidden ? 'checked' : ''} /></label>
+      ` : ''}
+      <label class="as-ed-row"><span class="as-ed-label">Sprite Asset</span><input class="as-ed-select" data-s="sprite" value="${escapeAttr(st?.sprite ?? spec.sprite ?? '')}" placeholder="brazier_lit or prefabs/brazier_lit.png" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Mesh (.glb)</span><input class="as-ed-select" data-s="mesh" value="${escapeAttr(st?.mesh ?? spec.mesh ?? '')}" placeholder="props/brazier.glb" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Animation</span><input class="as-ed-select" data-s="animation" value="${escapeAttr(st?.animation ?? '')}" placeholder="idle" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Tint</span><input class="as-ed-select" data-s="tint" value="${escapeAttr(st?.tint ?? '')}" placeholder="#ffffff" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">FX IDs (csv)</span><input class="as-ed-select" data-s="fx" value="${escapeAttr(fxCsv)}" placeholder="catacomb_embers" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Ambient Sound</span><input class="as-ed-select" data-s="sound" value="${escapeAttr(soundStr)}" placeholder="optional sound id" /></label>
+      <hr style="border:0;border-top:1px solid #2d3748;margin:4px 0" />
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <strong style="font-size:12px">State Light</strong>
+        ${light ? `<button type="button" class="as-ed-btn" data-act="clear-light">Clear</button>` : ''}
+      </div>
       <label class="as-ed-row"><span class="as-ed-label">Light Color</span><input type="color" data-l="color" value="${light?.color ?? '#ff9e42'}" /></label>
       <label class="as-ed-row"><span class="as-ed-label">Intensity</span><input class="as-ed-select" data-l="intensity" type="number" step="0.1" min="0" value="${light?.intensity ?? 0}" /></label>
       <label class="as-ed-row"><span class="as-ed-label">Range (m)</span><input class="as-ed-select" data-l="range" type="number" step="0.2" min="0.5" value="${light?.range ?? 4.5}" /></label>
       <label class="as-ed-row"><span class="as-ed-label">Flicker Hz</span><input class="as-ed-select" data-l="flicker_speed" type="number" step="0.5" min="0" value="${light?.flicker_speed ?? 0}" /></label>
-      <label class="as-ed-row"><span class="as-ed-label">Flicker Amount (0..1)</span><input class="as-ed-select" data-l="flicker_amount" type="number" step="0.05" min="0" max="1" value="${light?.flicker_amount ?? 0}" /></label>
+      <label class="as-ed-row"><span class="as-ed-label">Flicker (0..1)</span><input class="as-ed-select" data-l="flicker_amount" type="number" step="0.05" min="0" max="1" value="${light?.flicker_amount ?? 0}" /></label>
     `;
 
     controlsEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-f]').forEach((el) => {
       el.addEventListener('change', () => {
         const f = el.dataset.f!;
-        if (f === 'id') spec.id = el.value;
+        if (f === 'id') spec.id = el.value.trim();
         else if (f === 'name') spec.name = el.value;
         else if (f === 'anchor') spec.anchor = el.value as PrefabSpec['anchor'];
+        else if (f === 'default_state') spec.default_state = el.value.trim() || undefined;
         else if (f === 'scale') spec.scale = Math.max(0.05, Number(el.value) || 1);
-        else if (f === 'mesh') {
-          if (st) st.mesh = el.value || undefined;
-          else spec.mesh = el.value || undefined;
+        else if (f === 'event') spec.event = el.value.trim() || undefined;
+        else if (f === 'interact') spec.interact = (el as HTMLInputElement).checked;
+        void refreshScene();
+        notifyChange();
+      });
+    });
+
+    controlsEl.querySelectorAll<HTMLInputElement>('[data-s]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const k = el.dataset.s!;
+        const target = st ?? spec;
+        if (k === 'id' && st) {
+          const nextId = el.value.trim();
+          if (nextId) {
+            if (spec.default_state === st.id) spec.default_state = nextId;
+            st.id = nextId;
+            activeStateId = nextId;
+            renderControls();
+          }
+        } else if (k === 'when' && st) st.when = el.value.trim() || undefined;
+        else if (k === 'label' && st) st.label = el.value.trim() || undefined;
+        else if (k === 'hidden' && st) st.hidden = el.checked;
+        else if (k === 'sprite') target.sprite = el.value.trim() || undefined;
+        else if (k === 'mesh') target.mesh = el.value.trim() || undefined;
+        else if (k === 'animation' && st) st.animation = el.value.trim() || undefined;
+        else if (k === 'tint' && st) st.tint = el.value.trim() || undefined;
+        else if (k === 'fx') {
+          const list = el.value.split(',').map((s) => s.trim()).filter(Boolean);
+          target.fx = list;
+        } else if (k === 'sound' && st) {
+          const s = el.value.trim();
+          st.sound = s || undefined;
         }
         void refreshScene();
         notifyChange();
       });
+    });
+
+    controlsEl.querySelector('[data-act="clear-light"]')?.addEventListener('click', () => {
+      const target = st ?? spec;
+      delete target.light;
+      renderControls();
+      void refreshScene();
+      notifyChange();
     });
 
     controlsEl.querySelectorAll<HTMLInputElement>('[data-l]').forEach((el) => {
@@ -287,8 +421,20 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
   container.querySelector('[data-act="add-state"]')?.addEventListener('click', () => {
     spec.states = spec.states ?? [];
     const nextId = `state_${spec.states.length + 1}`;
-    spec.states.push({ id: nextId, label: nextId });
+    spec.states.push({ id: nextId, label: nextId, fx: [] });
     activeStateId = nextId;
+    renderControls();
+    void refreshScene();
+    notifyChange();
+  });
+
+  container.querySelector('[data-act="del-state"]')?.addEventListener('click', () => {
+    if (!spec.states || spec.states.length <= 1) return;
+    spec.states = spec.states.filter((s) => s.id !== activeStateId);
+    activeStateId = spec.states[0]?.id ?? '';
+    if (spec.default_state && !spec.states.some((s) => s.id === spec.default_state)) {
+      spec.default_state = activeStateId;
+    }
     renderControls();
     void refreshScene();
     notifyChange();
@@ -327,6 +473,10 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
       const wave = spd > 0 ? Math.sin(t * spd * Math.PI * 2) * 0.6 + Math.sin(t * spd * 13.7) * 0.4 : 0;
       pointLight.intensity = Math.max(0, base * (1 + wave * amt));
     }
+    if (fxHalo.visible) {
+      const pulse = 1 + Math.sin(t * 3.5) * 0.08;
+      fxHalo.scale.set(pulse, pulse, 1);
+    }
     orbit.update();
     renderer.render(scene, camera);
   };
@@ -345,6 +495,10 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
       renderControls();
       void refreshScene();
     },
+    setResolveAssetUrl(resolver) {
+      resolveAssetUrl = resolver;
+      void refreshScene();
+    },
     dispose() {
       disposed = true;
       cancelAnimationFrame(rafId);
@@ -355,7 +509,9 @@ export function mountPrefabEditor(container: HTMLElement, options: PrefabEditorO
   };
 }
 
-export class AsPrefabEditorElement extends HTMLElement {
+const BaseHTMLElement = (typeof HTMLElement !== 'undefined' ? HTMLElement : class {}) as typeof HTMLElement;
+
+export class AsPrefabEditorElement extends BaseHTMLElement {
   private handle: PrefabEditorHandle | null = null;
   get editor(): PrefabEditorHandle | null { return this.handle; }
   connectedCallback(): void {

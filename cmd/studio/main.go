@@ -60,6 +60,8 @@ func main() {
 		err = runGLB(args)
 	case "imgops":
 		err = runImgOps(args)
+	case "fx":
+		err = runFx(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -93,6 +95,7 @@ Commands:
   vdtm           Inspect .rvdtm v1 binary containers (--json)
   glb            Inspect binary glTF 2.0 (.glb) meshes, skins, and clips (--json)
   imgops         Native Go 2D image ops: cutout, tight-union sheet, montage, batch-expand
+  fx             Author, validate, flag, pick drafts, and rebuild source/fx/* workspaces (--json)
   version        Print studio CLI version`)
 }
 

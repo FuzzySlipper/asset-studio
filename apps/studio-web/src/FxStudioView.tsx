@@ -51,7 +51,11 @@ interface FxWorkspaceSummary {
   name: string;
   moduleId: string;
   targetFile: string;
+  hasExport?: boolean;
+  isDirty?: boolean;
   openFlags?: number;
+  draftCount?: number;
+  selectedDraft?: string | null;
   source: 'workspace' | 'pack';
   packPath?: string;
 }
@@ -59,9 +63,22 @@ interface FxWorkspaceSummary {
 interface FxDraft {
   id: string;
   file?: string;
-  prompt?: string;
+  label?: string;
+  round?: number;
   seed?: number;
+  prompt?: string;
+  verdict?: string;
+  note?: string;
   picked?: boolean;
+}
+
+interface FxGenerationLog {
+  format?: number;
+  fx_id?: string;
+  fxId?: string;
+  kind?: string;
+  selected?: string | null;
+  drafts: FxDraft[];
 }
 
 interface FxFlag {
@@ -75,9 +92,10 @@ interface FxFlag {
 interface FxWorkspaceDetail {
   summary: FxWorkspaceSummary;
   fx: FxRecipe;
+  generation?: FxGenerationLog | null;
   drafts?: FxDraft[];
   flags?: FxFlag[];
-  validation?: { ok?: boolean; issues?: string[] };
+  validation?: { ok?: boolean; diagnostics?: Array<{ rule: string; path: string; message: string }>; advisories?: Array<{ rule: string; message: string }> };
 }
 
 const FLAG_TAGS = ['too-noisy', 'style-drift', 'bad-timing', 'regen-flipbook', 'color-off', 'scale-off'];
@@ -200,13 +218,14 @@ function makeTemplateFx(id: string, template: string): FxRecipe {
 
 export function FxStudioView({
   projectId,
-  hasTalesPlugin,
+  liveStagePluginId,
   onToast,
 }: {
   projectId: string;
-  hasTalesPlugin: boolean;
+  liveStagePluginId: string;
   onToast: (msg: string) => void;
 }) {
+  const hasEnginePlugin = Boolean(liveStagePluginId);
   const [items, setItems] = useState<FxWorkspaceSummary[]>([]);
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [detail, setDetail] = useState<FxWorkspaceDetail | null>(null);
@@ -239,38 +258,62 @@ export function FxStudioView({
   const saveTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const burstTriggerRef = useRef<number>(0);
+  const stepTriggerRef = useRef<number>(0);
 
-  const fxApi = (path: string) => `${apiBase(projectId)}/ext/rusty-tales${path}`;
+  // Native Asset Studio Go API for project-agnostic source/fx/<id>/ workspaces (works in EVERY repo!).
+  const studioFxApi = (path: string) => `${apiBase(projectId)}/fx${path}`;
+  // Optional Engine live-stage plugin proxy (discovered by plugin slot, never hardcoded to rusty-tales).
+  const engineApi = (path: string) => `${apiBase(projectId)}/ext/${encodeURIComponent(liveStagePluginId)}${path}`;
+
+  const pushToLiveEngine = async (recipe: FxRecipe, item?: FxWorkspaceSummary | null, autoStart = false) => {
+    if (!hasEnginePlugin) return;
+    try {
+      const res = await apiJson<{ ok?: boolean; session?: { url?: string }; error?: string }>(engineApi('/api/fx/preview'), {
+        method: 'POST',
+        body: JSON.stringify({
+          id: item?.id ?? recipe.id,
+          module: item?.moduleId ?? projectId,
+          fx: recipe,
+          stage,
+          bloomIntensity,
+          bloomThreshold,
+          autoStart,
+        }),
+      });
+      if (res.session?.url) {
+        setEngineUrl(res.session.url);
+        setViewportMode('engine');
+        setEngineStatus('engine live');
+      }
+    } catch (e) {
+      if (autoStart) {
+        setEngineStatus('engine idle');
+        onToast(`Engine preview unavailable: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  };
 
   const loadAllFx = async () => {
     const discovered: FxWorkspaceSummary[] = [];
     const seen = new Set<string>();
     const assetMap: Record<string, string> = {};
 
-    // 1. Try Tales FX workspace endpoint via plugin proxy first
-    if (hasTalesPlugin) {
-      try {
-        const res = await apiJson<{ workspaces?: Array<{ id: string; name?: string; moduleId?: string; targetFile?: string; openFlags?: number }> }>(
-          fxApi('/api/fx/list'),
-        );
-        for (const w of res.workspaces ?? []) {
-          const key = `ws:${w.id}`;
-          seen.add(w.id);
-          discovered.push({
-            id: w.id,
-            name: w.name || w.id,
-            moduleId: w.moduleId || projectId,
-            targetFile: w.targetFile || 'fx.json',
-            openFlags: w.openFlags ?? 0,
-            source: 'workspace',
-          });
-          if (!selectedKey && discovered.length === 1) {
-            setSelectedKey(key);
-          }
-        }
-      } catch {
-        // Tales Workbench offline; fall back seamlessly to direct pack files
+    // 1. Load source/fx/* workspaces directly from Asset Studio's native Go API (works in any repo!)
+    try {
+      const res = await apiJson<{ workspaces?: Array<FxWorkspaceSummary> }>(studioFxApi('/list'));
+      for (const w of res.workspaces ?? []) {
+        seen.add(w.id);
+        discovered.push({
+          ...w,
+          name: w.name || w.id,
+          moduleId: w.moduleId || projectId,
+          targetFile: w.targetFile || 'fx.json',
+          openFlags: w.openFlags ?? 0,
+          source: 'workspace',
+        });
       }
+    } catch {
+      // Native workspace listing unavailable; continue to pack scan
     }
 
     // 2. Also scan fx.json, combat_fx.json, attachments.json directly from project packs
@@ -302,9 +345,12 @@ export function FxStudioView({
 
     setPackAssets(assetMap);
     setItems(discovered);
-    if (!selectedKey && discovered.length > 0) {
-      setSelectedKey(`${discovered[0].source === 'workspace' ? 'ws' : 'pack'}:${discovered[0].id}`);
-    }
+    setSelectedKey((prev) => {
+      if (prev && discovered.some((d) => `${d.source === 'workspace' ? 'ws' : 'pack'}:${d.id}` === prev)) {
+        return prev;
+      }
+      return discovered.length > 0 ? `${discovered[0].source === 'workspace' ? 'ws' : 'pack'}:${discovered[0].id}` : '';
+    });
   };
 
   useEffect(() => {
@@ -312,27 +358,29 @@ export function FxStudioView({
     setDetail(null);
     setFx(null);
     void loadAllFx();
-  }, [projectId, hasTalesPlugin]);
+  }, [projectId, liveStagePluginId]);
 
   const activeItem = useMemo(
     () => items.find((it) => `${it.source === 'workspace' ? 'ws' : 'pack'}:${it.id}` === selectedKey) ?? null,
     [items, selectedKey],
   );
 
-  // Load selected FX detail
+  // Load selected FX detail and hot-swap live Engine preview when active
   useEffect(() => {
     if (!activeItem) return;
     setLayerIdx(0);
-    setSaveState('saved');
+    setSaveState(activeItem.isDirty ? 'dirty' : 'saved');
     if (activeItem.source === 'workspace') {
-      void apiJson<{ detail?: FxWorkspaceDetail }>(
-        fxApi(`/api/fx/show?id=${encodeURIComponent(activeItem.id)}&module=${encodeURIComponent(activeItem.moduleId)}`),
-      )
+      void apiJson<{ detail?: FxWorkspaceDetail }>(studioFxApi(`/show?id=${encodeURIComponent(activeItem.id)}`))
         .then((res) => {
           if (res.detail) {
             setDetail(res.detail);
             setFx(res.detail.fx);
             setRawJsonText(JSON.stringify(res.detail.fx, null, 2));
+            setSaveState(res.detail.summary.isDirty ? 'dirty' : 'saved');
+            if (viewportMode === 'engine') {
+              void pushToLiveEngine(res.detail.fx, activeItem, false);
+            }
           }
         })
         .catch((e) => onToast(`Load FX failed: ${String(e)}`));
@@ -341,9 +389,12 @@ export function FxStudioView({
         .then((res) => {
           const found = (res.data ?? []).find((x) => x.type === 'fx' && x.id === activeItem.id);
           if (found) {
-            setDetail({ summary: activeItem, fx: found, flags: [], drafts: [] });
+            setDetail({ summary: activeItem, fx: found, flags: [], generation: null });
             setFx(found);
             setRawJsonText(JSON.stringify(found, null, 2));
+            if (viewportMode === 'engine') {
+              void pushToLiveEngine(found, activeItem, false);
+            }
           }
         })
         .catch((e) => onToast(`Load pack FX failed: ${String(e)}`));
@@ -364,6 +415,7 @@ export function FxStudioView({
     let elapsed = 0;
     let accum = 0;
     let lastBurstSeen = burstTriggerRef.current;
+    let lastStepSeen = stepTriggerRef.current;
 
     const spawn = (li: number, p: ParticleLayer) => {
       const lmin = p.lifetime?.[0] ?? 0.5;
@@ -431,8 +483,12 @@ export function FxStudioView({
     };
 
     const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - lastT) / 1000) * timeScale;
+      let dt = Math.min(0.05, (now - lastT) / 1000) * timeScale;
       lastT = now;
+      if (stepTriggerRef.current !== lastStepSeen) {
+        lastStepSeen = stepTriggerRef.current;
+        dt = 1 / 30;
+      }
       elapsed += dt;
 
       if (burstTriggerRef.current !== lastBurstSeen) {
@@ -557,19 +613,16 @@ export function FxStudioView({
     setSaveState('saving…');
     try {
       if (activeItem.source === 'workspace') {
-        const res = await apiJson<{ detail?: FxWorkspaceDetail }>(fxApi('/api/fx/save'), {
+        const res = await apiJson<{ detail?: FxWorkspaceDetail }>(studioFxApi('/save'), {
           method: 'POST',
-          body: JSON.stringify({
-            id: activeItem.id,
-            module: activeItem.moduleId,
-            fx: nextFx,
-            stage,
-            bloomIntensity,
-            bloomThreshold,
-            pushPreview: viewportMode === 'engine',
-          }),
+          body: JSON.stringify({ id: activeItem.id, fx: nextFx }),
         });
-        if (res.detail) setDetail(res.detail);
+        if (res.detail) {
+          setDetail(res.detail);
+          setSaveState(res.detail.summary.isDirty ? 'saved · dirty' : 'synced');
+        } else {
+          setSaveState('saved');
+        }
       } else if (activeItem.packPath) {
         const pack = await apiJson<{ data?: Array<Record<string, unknown>> }>(
           `${apiBase(projectId)}/packs?path=${encodeURIComponent(activeItem.packPath)}`,
@@ -582,8 +635,11 @@ export function FxStudioView({
           method: 'PUT',
           body: JSON.stringify(arr),
         });
+        setSaveState('saved');
       }
-      setSaveState('saved');
+      if (viewportMode === 'engine' && hasEnginePlugin) {
+        await pushToLiveEngine(nextFx, activeItem, false);
+      }
     } catch (e) {
       setSaveState('error');
       onToast(`Save FX failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -598,41 +654,20 @@ export function FxStudioView({
     setRawJsonText(JSON.stringify(copy, null, 2));
     setSaveState('dirty');
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => void persistFx(copy), 350);
+    saveTimerRef.current = window.setTimeout(() => void persistFx(copy), 220);
   };
 
   const startEnginePreview = async () => {
-    if (!activeItem || !fx) return;
+    if (!activeItem || !fx || !hasEnginePlugin) return;
     setEngineStatus('starting…');
-    try {
-      const res = await apiJson<{ ok: boolean; session?: { url?: string }; error?: string }>(fxApi('/api/fx/preview'), {
-        method: 'POST',
-        body: JSON.stringify({
-          id: activeItem.id,
-          module: activeItem.moduleId,
-          fx,
-          stage,
-          bloomIntensity,
-          bloomThreshold,
-          autoStart: true,
-        }),
-      });
-      if (res.session?.url) {
-        setEngineUrl(res.session.url);
-        setViewportMode('engine');
-        setEngineStatus('engine live');
-        onToast('Engine FX preview connected');
-      }
-    } catch (e) {
-      setEngineStatus('engine idle');
-      onToast(`Engine preview unavailable: ${e instanceof Error ? e.message : String(e)}`);
-    }
+    await pushToLiveEngine(fx, activeItem, true);
+    onToast('Engine FX preview connected');
   };
 
   const sendEngineCmd = async (endpoint: string, body: Record<string, unknown> = {}) => {
-    if (viewportMode !== 'engine' || !hasTalesPlugin) return;
+    if (viewportMode !== 'engine' || !hasEnginePlugin) return;
     try {
-      await apiJson(fxApi(endpoint), { method: 'POST', body: JSON.stringify(body) });
+      await apiJson(engineApi(endpoint), { method: 'POST', body: JSON.stringify(body) });
     } catch {
       // Ignore if engine session idle
     }
@@ -643,30 +678,17 @@ export function FxStudioView({
     const id = newId.trim();
     if (!id) return;
     try {
-      if (hasTalesPlugin) {
-        await apiJson(fxApi('/api/fx/new'), {
-          method: 'POST',
-          body: JSON.stringify({ id, template: newTemplate, module: projectId, targetFile: newTarget }),
-        });
-      } else {
-        const packPath = newTarget || 'fx.json';
-        let arr: unknown[] = [];
-        try {
-          const existing = await apiJson<{ data?: unknown[] }>(`${apiBase(projectId)}/packs?path=${encodeURIComponent(packPath)}`);
-          if (Array.isArray(existing.data)) arr = existing.data;
-        } catch {
-          arr = [];
-        }
-        arr.push(makeTemplateFx(id, newTemplate));
-        await apiJson(`${apiBase(projectId)}/packs?path=${encodeURIComponent(packPath)}`, {
-          method: 'PUT',
-          body: JSON.stringify(arr),
-        });
-      }
+      const res = await apiJson<{ detail?: FxWorkspaceDetail }>(studioFxApi('/new'), {
+        method: 'POST',
+        body: JSON.stringify({ id, template: newTemplate, targetFile: newTarget || 'fx.json' }),
+      });
       setShowNew(false);
       setNewId('');
-      onToast(`Created FX "${id}"`);
+      onToast(`Created FX workspace "${id}"`);
       await loadAllFx();
+      if (res.detail) {
+        setSelectedKey(`ws:${res.detail.summary.id}`);
+      }
     } catch (err) {
       onToast(`Create FX failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -676,11 +698,17 @@ export function FxStudioView({
     if (!activeItem || !fx) return;
     try {
       if (activeItem.source === 'workspace') {
-        await apiJson(fxApi('/api/fx/export'), {
-          method: 'POST',
-          body: JSON.stringify({ id: activeItem.id, module: activeItem.moduleId, targetFile: activeItem.targetFile }),
-        });
-        onToast(`Exported ${activeItem.id} → ${activeItem.targetFile}`);
+        const res = await apiJson<{ detail?: FxWorkspaceDetail; exported?: { targetFile: string; sourceHash: string } }>(
+          studioFxApi('/export'),
+          {
+            method: 'POST',
+            body: JSON.stringify({ id: activeItem.id, targetFile: activeItem.targetFile }),
+          },
+        );
+        if (res.detail) setDetail(res.detail);
+        setSaveState('synced');
+        onToast(`Exported ${activeItem.id} → ${res.exported?.targetFile ?? activeItem.targetFile}`);
+        await loadAllFx();
       } else {
         await persistFx(fx);
         onToast(`Saved ${activeItem.id} in ${activeItem.targetFile}`);
@@ -695,9 +723,9 @@ export function FxStudioView({
     if (!activeItem || !flagNote.trim()) return;
     try {
       if (activeItem.source === 'workspace') {
-        const res = await apiJson<{ detail?: FxWorkspaceDetail }>(fxApi('/api/fx/flags'), {
+        const res = await apiJson<{ detail?: FxWorkspaceDetail }>(studioFxApi('/flags'), {
           method: 'POST',
-          body: JSON.stringify({ id: activeItem.id, module: activeItem.moduleId, action: 'add', tag: flagTag, note: flagNote }),
+          body: JSON.stringify({ id: activeItem.id, action: 'add', tag: flagTag, note: flagNote }),
         });
         if (res.detail) setDetail(res.detail);
       } else {
@@ -708,10 +736,14 @@ export function FxStudioView({
       }
       setFlagNote('');
       onToast('Flag recorded for agent');
+      await loadAllFx();
     } catch (err) {
       onToast(`Flag failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
+
+  const draftsList: FxDraft[] = detail?.generation?.drafts ?? detail?.drafts ?? [];
+  const selectedDraftId = detail?.generation?.selected ?? null;
 
   const activeLayer = fx?.particles?.[layerIdx];
   const activeLight = fx?.lights?.[0];
@@ -761,7 +793,14 @@ export function FxStudioView({
               {lbl}
             </button>
           ))}
-          <button type="button" class="as-btn as-btn-sm" onClick={() => void sendEngineCmd('/api/fx/step', { frames: 1 })}>
+          <button
+            type="button"
+            class="as-btn as-btn-sm"
+            onClick={() => {
+              stepTriggerRef.current += 1;
+              void sendEngineCmd('/api/fx/step', { frames: 1 });
+            }}
+          >
             ⏭ Step
           </button>
           <button
@@ -852,11 +891,11 @@ export function FxStudioView({
                 >
                   Instant Preview
                 </button>
-                {hasTalesPlugin && (
+                {hasEnginePlugin && (
                   <button
                     type="button"
                     class={`as-btn as-btn-sm ${viewportMode === 'engine' ? 'active' : ''}`}
-                    onClick={() => (engineUrl ? setViewportMode('engine') : void startEnginePreview())}
+                    onClick={() => (engineUrl ? (setViewportMode('engine'), fx && void pushToLiveEngine(fx, activeItem, false)) : void startEnginePreview())}
                   >
                     ▶ Live Rusty Engine Preview
                   </button>
@@ -900,38 +939,50 @@ export function FxStudioView({
             )}
 
             {/* Generated Drafts (generation.json) */}
-            {detail?.drafts && detail.drafts.length > 0 && (
+            {draftsList.length > 0 && (
               <div class="as-panel">
-                <h3 style="margin:0;font-size:12px">Generated Drafts (generation.json)</h3>
+                <div class="as-row-head">
+                  <h3 style="margin:0;font-size:12px">Generated Drafts (generation.json)</h3>
+                  <span class="as-muted as-mono" style="font-size:11px">
+                    {detail?.generation?.kind || 'flipbook'} · {draftsList.length} candidates · picked: {selectedDraftId || 'none'}
+                  </span>
+                </div>
                 <div class="as-gallery compact">
-                  {detail.drafts.map((dr) => (
-                    <div key={dr.id} class={`as-asset-card ${dr.picked ? 'pin-approved' : ''}`}>
-                      <div class="as-card-stage" style="height:100px">
-                        {dr.file && (
-                          <img
-                            src={fxApi(`/api/fx/file?id=${encodeURIComponent(activeItem!.id)}&module=${encodeURIComponent(activeItem!.moduleId)}&path=${encodeURIComponent(dr.file)}`)}
-                            alt={dr.id}
-                          />
-                        )}
+                  {draftsList.map((dr) => {
+                    const isPicked = dr.id === selectedDraftId || dr.verdict === 'picked' || Boolean(dr.picked);
+                    return (
+                      <div key={dr.id} class={`as-asset-card ${isPicked ? 'pin-approved' : ''}`}>
+                        <div class="as-card-stage" style="height:100px">
+                          {dr.file && activeItem && (
+                            <img
+                              src={studioFxApi(`/file?id=${encodeURIComponent(activeItem.id)}&file=${encodeURIComponent(dr.file)}`)}
+                              alt={dr.label || dr.id}
+                            />
+                          )}
+                        </div>
+                        <div class="as-card-foot">
+                          <span class="as-muted as-mono">
+                            {dr.label || dr.id}
+                            {dr.seed ? ` · #${dr.seed}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            class={`as-btn as-btn-sm ${isPicked ? 'as-btn-primary' : ''}`}
+                            onClick={async () => {
+                              const res = await apiJson<{ detail?: FxWorkspaceDetail }>(studioFxApi('/draft-pick'), {
+                                method: 'POST',
+                                body: JSON.stringify({ id: activeItem!.id, draftId: dr.id }),
+                              });
+                              if (res.detail) setDetail(res.detail);
+                              onToast(`Picked draft ${dr.id}`);
+                            }}
+                          >
+                            {isPicked ? '✓ Picked' : 'Pick'}
+                          </button>
+                        </div>
                       </div>
-                      <div class="as-card-foot">
-                        <span class="as-muted as-mono">{dr.id}</span>
-                        <button
-                          type="button"
-                          class="as-btn as-btn-sm as-btn-primary"
-                          onClick={async () => {
-                            await apiJson(fxApi('/api/fx/draft-pick'), {
-                              method: 'POST',
-                              body: JSON.stringify({ id: activeItem!.id, module: activeItem!.moduleId, draftId: dr.id }),
-                            });
-                            onToast(`Picked draft ${dr.id}`);
-                          }}
-                        >
-                          {dr.picked ? '✓ Picked' : 'Pick'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -971,11 +1022,12 @@ export function FxStudioView({
                           type="button"
                           class="as-btn as-btn-sm"
                           onClick={async () => {
-                            const res = await apiJson<{ detail?: FxWorkspaceDetail }>(fxApi('/api/fx/flags'), {
+                            const res = await apiJson<{ detail?: FxWorkspaceDetail }>(studioFxApi('/flags'), {
                               method: 'POST',
-                              body: JSON.stringify({ id: activeItem!.id, module: activeItem!.moduleId, action: 'resolve', flagId: f.id }),
+                              body: JSON.stringify({ id: activeItem!.id, action: 'resolve', flagId: f.id }),
                             });
                             if (res.detail) setDetail(res.detail);
+                            await loadAllFx();
                           }}
                         >
                           Resolve

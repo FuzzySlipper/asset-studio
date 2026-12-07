@@ -1,6 +1,7 @@
 package packstore
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -71,6 +72,7 @@ func (s *Store) ReadJSON(relPath string, out any) error {
 	if err != nil {
 		return err
 	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	return json.Unmarshal(raw, out)
 }
 

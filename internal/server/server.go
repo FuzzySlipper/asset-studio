@@ -18,6 +18,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
+	"github.com/FuzzySlipper/asset-studio/internal/fxworkspace"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
@@ -214,6 +215,9 @@ func (s *Server) handleProjectAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) {
 	if s.dispatchPipelineAndJobRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchFxRoutes(rt, sub, w, r) {
 		return
 	}
 	switch {
@@ -472,7 +476,9 @@ func (s *Server) handleWritePack(rt *ProjectRuntime, w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	if err := rt.PackStore.WriteJSON(rel, doc, nil); err != nil {
+	if err := rt.PackStore.WriteJSON(rel, doc, func(v any) error {
+		return fxworkspace.ValidateDocument(rel, v)
+	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

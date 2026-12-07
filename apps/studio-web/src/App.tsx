@@ -268,7 +268,10 @@ export function App() {
     { id: 'reviews', label: 'Review Queue', badge: openAnnCount, badgeTone: openAnnCount > 0 ? 'as-badge-warn' : 'as-badge-ok' },
     { id: 'provenance', label: 'Provenance' },
   ];
-  const hasTalesPlugin = Boolean(activeProjectSummary?.plugins?.some((p) => p.id === 'rusty-tales'));
+  const liveStagePlugin = activeProjectSummary?.plugins?.find(
+    (p) => p.slots?.includes('live-stage') || p.slots?.includes('fx-preview') || p.id === 'rusty-tales',
+  );
+  const liveStagePluginId = liveStagePlugin?.id ?? '';
 
   return (
     <div class="as-app">
@@ -773,7 +776,7 @@ export function App() {
           ) : route.tab === 'editor-attachment' ? (
             <AttachmentStudioView projectId={route.project} onToast={showToast} />
           ) : (
-            <FxStudioView projectId={route.project} hasTalesPlugin={hasTalesPlugin} onToast={showToast} />
+            <FxStudioView projectId={route.project} liveStagePluginId={liveStagePluginId} onToast={showToast} />
           )}
         </main>
       </div>

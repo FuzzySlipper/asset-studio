@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { AsPrefabEditorElement, PrefabSpec } from '@asset-studio/editors';
 import { apiBase, apiJson } from './api.js';
 
-interface PrefabEntry {
-  type?: string;
+interface PropSheetEntry {
+  type: 'asset';
   id: string;
   media?: string;
   sampling?: 'linear' | 'nearest';
@@ -16,6 +17,8 @@ interface PrefabEntry {
   [key: string]: unknown;
 }
 
+type PackEntry = Record<string, unknown> & { type?: string; id?: string };
+
 export function PrefabStudioView({
   projectId,
   onToast,
@@ -23,43 +26,94 @@ export function PrefabStudioView({
   projectId: string;
   onToast: (msg: string) => void;
 }) {
-  const [entries, setEntries] = useState<PrefabEntry[]>([]);
-  const [selectedId, setSelectedId] = useState<string>('');
-  const [mode, setMode] = useState<'pack' | 'composer'>('pack');
+  const [allEntries, setAllEntries] = useState<PackEntry[]>([]);
+  const [selectedPrefabId, setSelectedPrefabId] = useState<string>('');
+  const [selectedSheetId, setSelectedSheetId] = useState<string>('');
+  const [mode, setMode] = useState<'prefabs' | 'sheets'>('prefabs');
   const [saving, setSaving] = useState<boolean>(false);
+
+  const editorHostRef = useRef<AsPrefabEditorElement | null>(null);
+
+  const prefabs = useMemo(
+    () => allEntries.filter((e): e is PrefabSpec => e.type === 'prefab' && typeof e.id === 'string'),
+    [allEntries],
+  );
+  const sheets = useMemo(
+    () => allEntries.filter((e): e is PropSheetEntry => e.type === 'asset' && typeof e.id === 'string' && typeof e.file === 'string'),
+    [allEntries],
+  );
+
+  const sheetFileMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of sheets) {
+      map[s.id] = s.file;
+    }
+    return map;
+  }, [sheets]);
+
+  const resolveAssetUrl = useMemo(() => {
+    return (refOrPath: string): string | null => {
+      const trimmed = refOrPath.trim();
+      if (!trimmed) return null;
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+        return trimmed;
+      }
+      // Strip optional "module:" qualifier and check logical sheet IDs first
+      const shortId = trimmed.includes(':') ? trimmed.split(':').pop()! : trimmed;
+      if (sheetFileMap[shortId]) {
+        return `${apiBase(projectId)}/media/runtime/${sheetFileMap[shortId]}`;
+      }
+      return `${apiBase(projectId)}/media/runtime/${trimmed}`;
+    };
+  }, [projectId, sheetFileMap]);
 
   const load = async () => {
     try {
-      const res = await apiJson<{ data?: PrefabEntry[] }>(`${apiBase(projectId)}/packs?path=prefabs.json`);
+      const res = await apiJson<{ data?: PackEntry[] }>(`${apiBase(projectId)}/packs?path=prefabs.json`);
       const list = Array.isArray(res.data) ? res.data : [];
-      setEntries(list);
-      if (list.length > 0 && !list.some((e) => e.id === selectedId)) {
-        setSelectedId(list[0].id);
+      setAllEntries(list);
+
+      const loadedPrefabs = list.filter((e) => e.type === 'prefab' && typeof e.id === 'string');
+      const loadedSheets = list.filter((e) => e.type === 'asset' && typeof e.id === 'string' && typeof e.file === 'string');
+
+      if (loadedPrefabs.length > 0) {
+        setSelectedPrefabId((prev) => (loadedPrefabs.some((p) => p.id === prev) ? prev : String(loadedPrefabs[0].id)));
+        setMode('prefabs');
+      } else {
+        setSelectedPrefabId('');
+        if (loadedSheets.length > 0) {
+          setMode('sheets');
+        }
+      }
+
+      if (loadedSheets.length > 0) {
+        setSelectedSheetId((prev) => (loadedSheets.some((s) => s.id === prev) ? prev : String(loadedSheets[0].id)));
+      } else {
+        setSelectedSheetId('');
       }
     } catch {
-      setEntries([]);
+      setAllEntries([]);
     }
   };
 
   useEffect(() => {
-    setSelectedId('');
+    setSelectedPrefabId('');
+    setSelectedSheetId('');
     void load();
   }, [projectId]);
 
-  const active = entries.find((e) => e.id === selectedId) ?? null;
+  const activePrefab = prefabs.find((p) => p.id === selectedPrefabId) ?? null;
+  const activeSheet = sheets.find((s) => s.id === selectedSheetId) ?? null;
 
-  const updateActive = (patch: Partial<PrefabEntry>) => {
-    setEntries((prev) => prev.map((e) => (e.id === selectedId ? { ...e, ...patch } : e)));
-  };
-
-  const savePack = async () => {
+  const persistEntries = async (nextEntries: PackEntry[], label = 'Saved prefabs.json') => {
     setSaving(true);
     try {
       await apiJson(`${apiBase(projectId)}/packs?path=prefabs.json`, {
         method: 'PUT',
-        body: JSON.stringify(entries),
+        body: JSON.stringify(nextEntries),
       });
-      onToast('Saved prefabs.json');
+      setAllEntries(nextEntries);
+      onToast(label);
     } catch (e) {
       onToast(`Save failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -67,9 +121,85 @@ export function PrefabStudioView({
     }
   };
 
-  const addPrefab = () => {
-    const id = `prefab_${entries.length + 1}`;
-    const next: PrefabEntry = {
+  // Sync <as-prefab-editor> value, asset resolver, and as:change / as:save listeners
+  useEffect(() => {
+    const el = editorHostRef.current;
+    if (!el || mode !== 'prefabs' || !activePrefab) return;
+
+    const applyToEditor = () => {
+      if (!el.editor) return;
+      el.editor.setResolveAssetUrl(resolveAssetUrl);
+      el.editor.setValue(activePrefab);
+    };
+    applyToEditor();
+    const raf = requestAnimationFrame(applyToEditor);
+
+    const onChange = (ev: Event) => {
+      const updated = (ev as CustomEvent<PrefabSpec>).detail;
+      if (!updated) return;
+      setAllEntries((prev) => prev.map((entry) => (entry.type === 'prefab' && entry.id === selectedPrefabId ? updated : entry)));
+      if (updated.id && updated.id !== selectedPrefabId) {
+        setSelectedPrefabId(updated.id);
+      }
+    };
+
+    const onSave = (ev: Event) => {
+      const updated = (ev as CustomEvent<PrefabSpec>).detail;
+      if (!updated) return;
+      const next = allEntries.map((entry) => (entry.type === 'prefab' && entry.id === selectedPrefabId ? updated : entry));
+      void persistEntries(next, `Saved stateful prefab "${updated.id}"`);
+    };
+
+    el.addEventListener('as:change', onChange);
+    el.addEventListener('as:save', onSave);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener('as:change', onChange);
+      el.removeEventListener('as:save', onSave);
+    };
+  }, [mode, activePrefab?.id, resolveAssetUrl, allEntries]);
+
+  const updateActiveSheet = (patch: Partial<PropSheetEntry>) => {
+    setAllEntries((prev) =>
+      prev.map((e) => (e.type === 'asset' && e.id === selectedSheetId ? { ...e, ...patch } : e)),
+    );
+  };
+
+  const addStatefulPrefab = () => {
+    const id = `prefab_${prefabs.length + 1}`;
+    const firstSheet = sheets[0]?.id;
+    const secondSheet = sheets[1]?.id;
+    const next: PrefabSpec = {
+      type: 'prefab',
+      id,
+      name: `New Prefab ${prefabs.length + 1}`,
+      anchor: 'floor',
+      scale: 1.0,
+      default_state: 'lit',
+      states: [
+        {
+          id: 'lit',
+          label: 'Extinguish',
+          sprite: secondSheet || firstSheet,
+          fx: [],
+          light: { color: '#ff9e42', intensity: 2.0, range: 4.5, offset: [0, 0.72, 0], flicker_speed: 5.5, flicker_amount: 0.18 },
+        },
+        {
+          id: 'unlit',
+          label: 'Ignite',
+          sprite: firstSheet,
+          fx: [],
+        },
+      ],
+    };
+    setAllEntries((prev) => [...prev, next]);
+    setSelectedPrefabId(id);
+    setMode('prefabs');
+  };
+
+  const addPropSheet = () => {
+    const id = `prop_sheet_${sheets.length + 1}`;
+    const next: PropSheetEntry = {
       type: 'asset',
       id,
       media: 'sheet',
@@ -82,57 +212,102 @@ export function PrefabStudioView({
       height: 0.75,
       animations: { idle: { frames: [0], fps: 1, loop: true } },
     };
-    setEntries((prev) => [...prev, next]);
-    setSelectedId(id);
+    setAllEntries((prev) => [...prev, next]);
+    setSelectedSheetId(id);
+    setMode('sheets');
   };
 
-  // Detect paired states (e.g. brazier_unlit <-> brazier_lit, shrine_dormant <-> shrine_blessed)
-  const stem = active?.id.split('_')[0] ?? '';
-  const stateSiblings = stem ? entries.filter((e) => e.id.startsWith(stem + '_')) : [];
+  // Detect paired sprite states (e.g. brazier_unlit <-> brazier_lit, shrine_dormant <-> shrine_blessed)
+  const stem = activeSheet?.id.split('_')[0] ?? '';
+  const stateSiblings = stem ? sheets.filter((e) => e.id.startsWith(stem + '_')) : [];
 
-  const imgUrl = active ? `${apiBase(projectId)}/media/runtime/${active.file}` : '';
-  const fw = active?.frame_size?.[0] ?? 128;
-  const fh = active?.frame_size?.[1] ?? 128;
-  const ax = active?.anchor?.[0] ?? Math.round(fw / 2);
-  const ay = active?.anchor?.[1] ?? fh - 3;
+  const imgUrl = activeSheet ? `${apiBase(projectId)}/media/runtime/${activeSheet.file}` : '';
+  const fw = activeSheet?.frame_size?.[0] ?? 128;
+  const fh = activeSheet?.frame_size?.[1] ?? 128;
+  const ax = activeSheet?.anchor?.[0] ?? Math.round(fw / 2);
+  const ay = activeSheet?.anchor?.[1] ?? fh - 3;
 
   return (
     <div class="as-detail-shell">
       <div class="as-toolbar">
         <div class="as-toolbar-group">
           <strong>🏛 Prefab Studio</strong>
-          <span class="as-pill as-pill-gold">{entries.length} prefabs</span>
-          <button type="button" class={`as-btn as-btn-sm ${mode === 'pack' ? 'active' : ''}`} onClick={() => setMode('pack')}>
-            Module prefabs.json
+          <button type="button" class={`as-btn as-btn-sm ${mode === 'prefabs' ? 'active' : ''}`} onClick={() => setMode('prefabs')}>
+            Stateful Prefabs ({prefabs.length})
           </button>
-          <button type="button" class={`as-btn as-btn-sm ${mode === 'composer' ? 'active' : ''}`} onClick={() => setMode('composer')}>
-            Multi-State Composer
+          <button type="button" class={`as-btn as-btn-sm ${mode === 'sheets' ? 'active' : ''}`} onClick={() => setMode('sheets')}>
+            Prop Sprite Sheets ({sheets.length})
           </button>
         </div>
         <div class="as-toolbar-group">
-          <button type="button" class="as-btn as-btn-sm" onClick={addPrefab}>+ New Prefab</button>
-          <button type="button" class="as-btn as-btn-sm as-btn-primary" disabled={saving} onClick={() => void savePack()}>
+          <button type="button" class="as-btn as-btn-sm" onClick={addStatefulPrefab}>+ New Stateful Prefab</button>
+          <button type="button" class="as-btn as-btn-sm" onClick={addPropSheet}>+ New Prop Sheet</button>
+          <button type="button" class="as-btn as-btn-sm as-btn-primary" disabled={saving} onClick={() => void persistEntries(allEntries)}>
             {saving ? 'Saving…' : 'Save prefabs.json'}
           </button>
         </div>
       </div>
 
-      {mode === 'composer' ? (
-        <div class="as-editor-fill">
-          <as-prefab-editor></as-prefab-editor>
+      {mode === 'prefabs' ? (
+        <div class="as-detail-body" style="grid-template-columns:220px minmax(0,1fr)">
+          <aside class="as-filmstrip">
+            {prefabs.length === 0 ? (
+              <div class="as-muted" style="padding:10px;display:flex;flex-direction:column;gap:8px">
+                <span>No <code>type: &quot;prefab&quot;</code> definitions in this project&apos;s <code>prefabs.json</code> yet.</span>
+                {sheets.length > 0 && (
+                  <span>
+                    Found {sheets.length} prop sprite sheets — click <strong>+ New Stateful Prefab</strong> to compose states, lights, and FX over them.
+                  </span>
+                )}
+              </div>
+            ) : (
+              prefabs.map((p) => {
+                const previewSprite = p.states?.[0]?.sprite || p.sprite;
+                const thumbUrl = previewSprite ? resolveAssetUrl(previewSprite) : null;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    class={`as-film-item ${p.id === selectedPrefabId ? 'active' : ''}`}
+                    onClick={() => setSelectedPrefabId(p.id)}
+                  >
+                    <span class="as-film-thumb">
+                      {thumbUrl ? <img src={thumbUrl} alt={p.id} /> : '🏛'}
+                    </span>
+                    <span style="min-width:0;flex:1">
+                      <div class="as-film-name">{p.name || p.id}</div>
+                      <div class="as-muted as-mono" style="font-size:10px">
+                        {p.states?.length ?? 0} states · {p.anchor ?? 'floor'}
+                      </div>
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </aside>
+
+          <div class="as-editor-fill">
+            {activePrefab ? (
+              <as-prefab-editor ref={editorHostRef}></as-prefab-editor>
+            ) : (
+              <div class="as-muted" style="padding:24px">
+                Select a stateful prefab or click <strong>+ New Stateful Prefab</strong> to launch the 3D Multi-State Composer.
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div class="as-detail-body">
           <aside class="as-filmstrip">
-            {entries.length === 0 ? (
-              <div class="as-muted" style="padding:10px">No prefabs.json entries found in this project yet.</div>
+            {sheets.length === 0 ? (
+              <div class="as-muted" style="padding:10px">No prop sprite sheets found in prefabs.json yet.</div>
             ) : (
-              entries.map((e) => (
+              sheets.map((e) => (
                 <button
                   key={e.id}
                   type="button"
-                  class={`as-film-item ${e.id === selectedId ? 'active' : ''}`}
-                  onClick={() => setSelectedId(e.id)}
+                  class={`as-film-item ${e.id === selectedSheetId ? 'active' : ''}`}
+                  onClick={() => setSelectedSheetId(e.id)}
                 >
                   <span class="as-film-thumb">
                     <img src={`${apiBase(projectId)}/media/runtime/${e.file}`} alt={e.id} class={e.sampling === 'nearest' ? 'sampling-nearest' : 'sampling-linear'} />
@@ -147,17 +322,17 @@ export function PrefabStudioView({
           </aside>
 
           <div class="as-stage-wrap" style="flex-direction:column;gap:14px;padding:18px">
-            {active ? (
+            {activeSheet ? (
               <>
                 {stateSiblings.length > 1 && (
                   <div class="as-btn-row">
-                    <span class="as-muted">State toggle:</span>
+                    <span class="as-muted">Paired sheets:</span>
                     {stateSiblings.map((s) => (
                       <button
                         key={s.id}
                         type="button"
-                        class={`as-btn as-btn-sm ${s.id === active.id ? 'active' : ''}`}
-                        onClick={() => setSelectedId(s.id)}
+                        class={`as-btn as-btn-sm ${s.id === activeSheet.id ? 'active' : ''}`}
+                        onClick={() => setSelectedSheetId(s.id)}
                       >
                         {s.id}
                       </button>
@@ -171,13 +346,13 @@ export function PrefabStudioView({
                     const rect = (ev.currentTarget as HTMLDivElement).getBoundingClientRect();
                     const nx = Math.round(((ev.clientX - rect.left) / rect.width) * fw);
                     const ny = Math.round(((ev.clientY - rect.top) / rect.height) * fh);
-                    updateActive({ anchor: [Math.max(0, Math.min(fw, nx)), Math.max(0, Math.min(fh, ny))] });
+                    updateActiveSheet({ anchor: [Math.max(0, Math.min(fw, nx)), Math.max(0, Math.min(fh, ny))] });
                   }}
                 >
                   <img
                     src={imgUrl}
-                    alt={active.id}
-                    class={active.sampling === 'nearest' ? 'sampling-nearest' : 'sampling-linear'}
+                    alt={activeSheet.id}
+                    class={activeSheet.sampling === 'nearest' ? 'sampling-nearest' : 'sampling-linear'}
                     style="width:100%;height:100%;object-fit:contain;pointer-events:none"
                   />
                   <div
@@ -187,36 +362,36 @@ export function PrefabStudioView({
                   />
                 </div>
                 <div class="as-muted as-mono">
-                  World Height: {active.height ?? 0.7}m · Anchor: [{ax}, {ay}] / {fw}×{fh}px · Click sprite to nudge anchor
+                  World Height: {activeSheet.height ?? 0.7}m · Anchor: [{ax}, {ay}] / {fw}×{fh}px · Click sprite to nudge anchor
                 </div>
               </>
             ) : (
-              <div class="as-muted">Select or create a prefab on the left.</div>
+              <div class="as-muted">Select or create a prop sprite sheet on the left.</div>
             )}
           </div>
 
           <aside class="as-inspector">
-            <h3>Prefab Definition</h3>
-            {active && (
+            <h3>Prop Sprite Sheet</h3>
+            {activeSheet && (
               <>
                 <label class="as-fx-row">
                   <span>ID</span>
-                  <input class="as-select" value={active.id} onInput={(e) => updateActive({ id: (e.target as HTMLInputElement).value })} />
+                  <input class="as-select" value={activeSheet.id} onInput={(e) => updateActiveSheet({ id: (e.target as HTMLInputElement).value })} />
                 </label>
                 <label class="as-fx-row">
                   <span>File</span>
-                  <input class="as-select" value={active.file} onInput={(e) => updateActive({ file: (e.target as HTMLInputElement).value })} />
+                  <input class="as-select" value={activeSheet.file} onInput={(e) => updateActiveSheet({ file: (e.target as HTMLInputElement).value })} />
                 </label>
                 <label class="as-fx-row">
                   <span>Sampling</span>
-                  <select class="as-select" value={active.sampling ?? 'linear'} onChange={(e) => updateActive({ sampling: (e.target as HTMLSelectElement).value as 'linear' | 'nearest' })}>
+                  <select class="as-select" value={activeSheet.sampling ?? 'linear'} onChange={(e) => updateActiveSheet({ sampling: (e.target as HTMLSelectElement).value as 'linear' | 'nearest' })}>
                     <option value="linear">linear</option>
                     <option value="nearest">nearest (pixel)</option>
                   </select>
                 </label>
                 <label class="as-fx-row">
                   <span>Faces</span>
-                  <select class="as-select" value={active.faces ?? 'right'} onChange={(e) => updateActive({ faces: (e.target as HTMLSelectElement).value as 'left' | 'right' })}>
+                  <select class="as-select" value={activeSheet.faces ?? 'right'} onChange={(e) => updateActiveSheet({ faces: (e.target as HTMLSelectElement).value as 'left' | 'right' })}>
                     <option value="right">right</option>
                     <option value="left">left</option>
                   </select>
@@ -224,16 +399,16 @@ export function PrefabStudioView({
                 <label class="as-fx-range">
                   <span>Height (m)</span>
                   <input
-                    type="range" min={0.2} max={2.5} step={0.02} value={active.height ?? 0.7}
-                    onInput={(e) => updateActive({ height: Number(Number((e.target as HTMLInputElement).value).toFixed(2)) })}
+                    type="range" min={0.2} max={2.5} step={0.02} value={activeSheet.height ?? 0.7}
+                    onInput={(e) => updateActiveSheet({ height: Number(Number((e.target as HTMLInputElement).value).toFixed(2)) })}
                   />
-                  <span class="as-mono">{(active.height ?? 0.7).toFixed(2)}m</span>
+                  <span class="as-mono">{(activeSheet.height ?? 0.7).toFixed(2)}m</span>
                 </label>
                 <label class="as-fx-range">
                   <span>Anchor X</span>
                   <input
                     type="range" min={0} max={fw} step={1} value={ax}
-                    onInput={(e) => updateActive({ anchor: [Number((e.target as HTMLInputElement).value), ay] })}
+                    onInput={(e) => updateActiveSheet({ anchor: [Number((e.target as HTMLInputElement).value), ay] })}
                   />
                   <span class="as-mono">{ax}</span>
                 </label>
@@ -241,11 +416,11 @@ export function PrefabStudioView({
                   <span>Anchor Y</span>
                   <input
                     type="range" min={0} max={fh} step={1} value={ay}
-                    onInput={(e) => updateActive({ anchor: [ax, Number((e.target as HTMLInputElement).value)] })}
+                    onInput={(e) => updateActiveSheet({ anchor: [ax, Number((e.target as HTMLInputElement).value)] })}
                   />
                   <span class="as-mono">{ay}</span>
                 </label>
-                <pre class="as-log-box" style="max-height:180px">{JSON.stringify(active, null, 2)}</pre>
+                <pre class="as-log-box" style="max-height:180px">{JSON.stringify(activeSheet, null, 2)}</pre>
               </>
             )}
           </aside>
