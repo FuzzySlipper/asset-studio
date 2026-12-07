@@ -4,6 +4,8 @@ dist/
 bin/
 target/
 .pnpm-store/
+internal/server/webdist/app.js
+internal/server/webdist/app.css
 
 # Excluded from git per repo policy: examples, workspaces, and binary assets/packs
 examples/

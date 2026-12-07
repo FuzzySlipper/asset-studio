@@ -1,0 +1,20 @@
+{
+  "name": "@asset-studio/studio-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@asset-studio/core": "workspace:*",
+    "@asset-studio/viewer-core": "workspace:*",
+    "@asset-studio/viewer-vdtm": "workspace:*",
+    "@asset-studio/viewer-mesh": "workspace:*",
+    "@asset-studio/viewer-splat": "workspace:*",
+    "@asset-studio/viewer-media": "workspace:*",
+    "@asset-studio/editors": "workspace:*",
+    "preact": "10.26.4"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

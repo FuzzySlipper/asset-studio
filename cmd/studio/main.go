@@ -5,13 +5,21 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/FuzzySlipper/asset-studio/internal/catalog"
+	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/embedsync"
+	"github.com/FuzzySlipper/asset-studio/internal/feed"
+	"github.com/FuzzySlipper/asset-studio/internal/server"
+	"github.com/FuzzySlipper/asset-studio/internal/store"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
@@ -30,6 +38,14 @@ func main() {
 	switch cmd {
 	case "version", "--version", "-v":
 		err = runVersion(args)
+	case "serve":
+		err = runServe(args)
+	case "catalog":
+		err = runCatalog(args)
+	case "review":
+		err = runReview(args)
+	case "feed":
+		err = runFeed(args)
 	case "export-embed":
 		err = runExportEmbed(args)
 	case "parahuman":
@@ -56,12 +72,13 @@ Usage:
   studio <command> [flags]
 
 Commands:
-  version        Print studio CLI version
+  serve          Start the dual-mode Asset Studio HTTP server (single project or --hub)
+  catalog        Inspect project catalog, coverage audit, and provenance (--json)
+  review         Query, update, or export-ledger on project SQLite reviews (--json)
+  feed           Publish proof images/videos to an Asset Workbench Feed (/feed)
   export-embed   Sync standalone zero-server Web Component bundles to a consumer directory
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
-                   (presets | inspect | export-vdtm)
-
-Run "studio <command> --help" for command flags.`)
+  version        Print studio CLI version`)
 }
 
 func runVersion(args []string) error {
@@ -72,6 +89,209 @@ func runVersion(args []string) error {
 		return writeJSON(map[string]any{"name": "asset-studio", "version": version})
 	}
 	fmt.Printf("asset-studio %s\n", version)
+	return nil
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	host := fs.String("host", "127.0.0.1", "Bind host (use 0.0.0.0 for LAN)")
+	port := fs.Int("port", 7860, "HTTP port")
+	hubFile := fs.String("hub", "", "Multi-project hub.json file")
+	devWeb := fs.String("dev-web", "", "Optional directory override instead of embedded Studio web UI")
+	packsDir := fs.String("parahuman-packs", "", "Path to MPFB2 .aspack directory")
+
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--host": true, "-host": true,
+		"--port": true, "-port": true,
+		"--hub": true, "-hub": true,
+		"--dev-web": true, "-dev-web": true,
+		"--parahuman-packs": true, "-parahuman-packs": true,
+	})
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	posArgs = append(posArgs, fs.Args()...)
+
+	var projects []*config.ProjectConfig
+	var err error
+	hubMode := false
+	if *hubFile != "" {
+		projects, err = config.LoadHub(*hubFile)
+		hubMode = true
+	} else {
+		dir := "."
+		if len(posArgs) > 0 {
+			dir = posArgs[0]
+		}
+		var proj *config.ProjectConfig
+		proj, err = config.LoadProject(dir)
+		if err == nil {
+			projects = []*config.ProjectConfig{proj}
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	pDir := *packsDir
+	if pDir == "" {
+		cand := filepath.Join(findRepoRoot(), "packages", "parahuman-data", "packs")
+		if info, statErr := os.Stat(cand); statErr == nil && info.IsDir() {
+			pDir = cand
+		}
+	}
+
+	srv, err := server.New(server.Options{
+		Projects:       projects,
+		DevWebDir:      *devWeb,
+		ParahumanPacks: pDir,
+		HubMode:        hubMode,
+	})
+	if err != nil {
+		return err
+	}
+	defer srv.Close()
+
+	addr := fmt.Sprintf("%s:%d", *host, *port)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(ctx)
+	}()
+
+	names := make([]string, len(projects))
+	for i, p := range projects {
+		names[i] = p.Project
+	}
+	fmt.Printf("Asset Studio listening on http://%s (projects: %s)\n", addr, strings.Join(names, ", "))
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func runCatalog(args []string) error {
+	fs := flag.NewFlagSet("catalog", flag.ExitOnError)
+	projectDir := fs.String("project", ".", "Project directory")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{"--project": true, "-project": true})
+	_ = fs.Parse(flagArgs)
+	if len(posArgs) > 0 && *projectDir == "." {
+		*projectDir = posArgs[0]
+	}
+
+	cfg, err := config.LoadProject(*projectDir)
+	if err != nil {
+		return err
+	}
+	snap, err := catalog.NewIndexer(cfg).Build()
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(snap)
+	}
+	fmt.Printf("Project: %s (%d records across %d categories)\n", snap.Project, len(snap.Records), len(snap.Categories))
+	for _, c := range snap.Categories {
+		fmt.Printf("  %-18s %4d items  %8.1f KB\n", c.ID, c.Count, float64(c.TotalBytes)/1024.0)
+	}
+	if len(snap.UnclaimedFiles) > 0 {
+		fmt.Printf("Unclaimed runtime files: %d\n", len(snap.UnclaimedFiles))
+	}
+	if len(snap.Provenance.DanglingPaths) > 0 {
+		fmt.Printf("Dangling provenance paths: %d\n", len(snap.Provenance.DanglingPaths))
+	}
+	return nil
+}
+
+func runReview(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: studio review <list|export-ledger> [--project DIR] [--scope SCOPE] [--json]")
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("review "+sub, flag.ExitOnError)
+	projectDir := fs.String("project", ".", "Project directory")
+	scope := fs.String("scope", "", "Optional scope/category filter")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(args[1:])
+
+	cfg, err := config.LoadProject(*projectDir)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(cfg.ResolvePath(cfg.Stores.SQLite), cfg.ResolvePath(cfg.Stores.ConceptImages))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+
+	switch sub {
+	case "list":
+		revs, err := st.ListReviews(*scope, nil)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{"reviews": revs})
+		}
+		for _, r := range revs {
+			fmt.Printf("%-28s %-10s %-6s %s\n", r.AssetID, r.Status, r.Rating, r.Note)
+		}
+		return nil
+	case "export-ledger":
+		ledger, err := st.ExportLedger(*scope)
+		if err != nil {
+			return err
+		}
+		return writeJSON(ledger)
+	default:
+		return fmt.Errorf("unknown review subcommand %q (expected list|export-ledger)", sub)
+	}
+}
+
+func runFeed(args []string) error {
+	if len(args) < 1 || args[0] != "publish" {
+		return fmt.Errorf("usage: studio feed publish --url URL --title TITLE [--note NOTE] [--mode single|side_by_side|swipe] <files...>")
+	}
+	fs := flag.NewFlagSet("feed publish", flag.ExitOnError)
+	feedURL := fs.String("url", os.Getenv("ASSET_STUDIO_FEED_URL"), "Feed URL (e.g. http://192.168.1.10:8960/feed)")
+	title := fs.String("title", "Asset Proof", "Drop title")
+	note := fs.String("note", "", "Optional note")
+	mode := fs.String("mode", "single", "View mode (single|side_by_side|swipe)")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+
+	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{
+		"--url": true, "-url": true,
+		"--title": true, "-title": true,
+		"--note": true, "-note": true,
+		"--mode": true, "-mode": true,
+	})
+	_ = fs.Parse(flagArgs)
+	posArgs = append(posArgs, fs.Args()...)
+
+	resp, err := feed.Publish(context.Background(), feed.PublishRequest{
+		FeedURL: *feedURL,
+		Title:   *title,
+		Note:    *note,
+		Mode:    *mode,
+		Files:   posArgs,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(resp)
+	}
+	fmt.Printf("Published %d file(s) to %s (HTTP %d)\n", len(posArgs), *feedURL, resp.Status)
 	return nil
 }
 

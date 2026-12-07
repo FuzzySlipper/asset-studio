@@ -1,0 +1,123 @@
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  rootDir: string;
+  style?: string;
+  hasFeed: boolean;
+  plugins?: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
+}
+
+export interface ProjectsResponse {
+  hubMode: boolean;
+  defaultProject: string;
+  projects: ProjectSummary[];
+}
+
+export interface AssetFile {
+  path: string;
+  mount: string;
+  mountPath: string;
+  kind: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface AssetRecord {
+  id: string;
+  category: string;
+  kind: string;
+  name: string;
+  primaryFile?: AssetFile;
+  runtimeFiles: AssetFile[];
+  authoringFiles?: AssetFile[];
+  contentHash: string;
+  totalBytes: number;
+  provenanceRefs?: string[];
+}
+
+export interface CategorySummary {
+  id: string;
+  label: string;
+  count: number;
+  totalBytes: number;
+  unprovenanced: number;
+}
+
+export interface ReviewItem {
+  scope: string;
+  assetId: string;
+  status: string;
+  rating?: string;
+  previousRating?: string;
+  marked: boolean;
+  note: string;
+  contentHash: string;
+  stale: boolean;
+  updatedAt: string;
+}
+
+export interface CatalogPayload {
+  catalog: {
+    project: string;
+    title: string;
+    categories: CategorySummary[];
+    records: AssetRecord[];
+    unclaimedFiles?: string[];
+    provenance: {
+      sourceFiles: string[];
+      danglingPaths: string[];
+      unprovenanced: string[];
+    };
+  };
+  reviews: Record<string, ReviewItem>;
+  style?: string;
+}
+
+export interface AnnotationItem {
+  id: string;
+  assetId: string;
+  stage?: string;
+  kind: string;
+  tag: string;
+  note: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+}
+
+export interface ConceptCandidate {
+  id: number;
+  subject: string;
+  batch: string;
+  name: string;
+  file: string;
+  sha256: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ConceptApproval {
+  subject: string;
+  view: string;
+  candidateId: number;
+  approvedAt: string;
+}
+
+export function apiBase(projectId: string): string {
+  return `/api/v1/p/${encodeURIComponent(projectId)}`;
+}
+
+export function mediaUrl(projectId: string, file: AssetFile): string {
+  return `${apiBase(projectId)}/media/${encodeURIComponent(file.mount)}/${file.mountPath}`;
+}
+
+export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}

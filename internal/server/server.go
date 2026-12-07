@@ -1,0 +1,583 @@
+package server
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/catalog"
+	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/feed"
+	"github.com/FuzzySlipper/asset-studio/internal/packstore"
+	"github.com/FuzzySlipper/asset-studio/internal/plugins"
+	"github.com/FuzzySlipper/asset-studio/internal/store"
+)
+
+func init() {
+	_ = mime.AddExtensionType(".glb", "model/gltf-binary")
+	_ = mime.AddExtensionType(".gltf", "model/gltf+json")
+	_ = mime.AddExtensionType(".rvdtm", "application/octet-stream")
+	_ = mime.AddExtensionType(".vdtm", "application/json")
+	_ = mime.AddExtensionType(".vsplat", "application/octet-stream")
+	_ = mime.AddExtensionType(".spz", "application/octet-stream")
+	_ = mime.AddExtensionType(".aspack", "application/octet-stream")
+	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".woff2", "font/woff2")
+}
+
+// ProjectRuntime bundles the live services for one registered project.
+type ProjectRuntime struct {
+	Config    *config.ProjectConfig
+	Indexer   *catalog.Indexer
+	Store     *store.Store
+	PackStore *packstore.Store
+	Plugins   *plugins.Manager
+}
+
+// Options configures the dual-mode Asset Studio HTTP server.
+type Options struct {
+	Projects        []*config.ProjectConfig
+	DevWebDir       string // Optional disk override instead of //go:embed webdist
+	ParahumanPacks  string // Optional path to packages/parahuman-data/packs
+	HubMode         bool
+}
+
+// Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
+type Server struct {
+	projects       map[string]*ProjectRuntime
+	projectOrder   []string
+	defaultProject string
+	hubMode        bool
+	devWebDir      string
+	parahumanPacks string
+	startedAt      time.Time
+	mux            *http.ServeMux
+}
+
+// New initializes all project stores, catalog indexers, plugin proxies, and HTTP routes.
+func New(opts Options) (*Server, error) {
+	if len(opts.Projects) == 0 {
+		return nil, errors.New("at least one project config is required")
+	}
+	s := &Server{
+		projects:       make(map[string]*ProjectRuntime, len(opts.Projects)),
+		projectOrder:   make([]string, 0, len(opts.Projects)),
+		defaultProject: opts.Projects[0].Project,
+		hubMode:        opts.HubMode || len(opts.Projects) > 1,
+		devWebDir:      opts.DevWebDir,
+		parahumanPacks: opts.ParahumanPacks,
+		startedAt:      time.Now().UTC(),
+		mux:            http.NewServeMux(),
+	}
+
+	for _, cfg := range opts.Projects {
+		st, err := store.Open(cfg.ResolvePath(cfg.Stores.SQLite), cfg.ResolvePath(cfg.Stores.ConceptImages))
+		if err != nil {
+			s.Close()
+			return nil, fmt.Errorf("open store for project %q: %w", cfg.Project, err)
+		}
+		rt := &ProjectRuntime{
+			Config:    cfg,
+			Indexer:   catalog.NewIndexer(cfg),
+			Store:     st,
+			PackStore: packstore.New(cfg.RootDir),
+			Plugins:   plugins.NewManager(cfg.RootDir, cfg.Plugins),
+		}
+		s.projects[cfg.Project] = rt
+		s.projectOrder = append(s.projectOrder, cfg.Project)
+	}
+
+	s.registerRoutes()
+	return s, nil
+}
+
+// Handler returns the root http.Handler.
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+// Close shuts down all SQLite stores and plugin sidecars cleanly.
+func (s *Server) Close() {
+	for _, rt := range s.projects {
+		if rt.Plugins != nil {
+			rt.Plugins.Close()
+		}
+		if rt.Store != nil {
+			_ = rt.Store.Close()
+		}
+	}
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("/health", s.handleHealth)
+	s.mux.HandleFunc("/api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
+	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
+	s.mux.HandleFunc("/api/v1/p/", s.handleProjectAPI)
+	s.mux.HandleFunc("/api/v1/", s.handleDefaultProjectAPI)
+	s.mux.HandleFunc("/media/", s.handleDefaultMedia)
+	s.mux.HandleFunc("/", s.handleWeb)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"hubMode":        s.hubMode,
+		"defaultProject": s.defaultProject,
+		"projects":       s.projectOrder,
+		"uptimeSec":      int(time.Since(s.startedAt).Seconds()),
+	})
+}
+
+func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
+	list := make([]map[string]any, 0, len(s.projectOrder))
+	for _, id := range s.projectOrder {
+		rt := s.projects[id]
+		list = append(list, map[string]any{
+			"id":      rt.Config.Project,
+			"title":   rt.Config.Title,
+			"rootDir": rt.Config.RootDir,
+			"style":   rt.Config.Style,
+			"plugins": rt.Config.Plugins,
+			"hasFeed": rt.Config.Feed != nil && rt.Config.Feed.URL != "",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hubMode":        s.hubMode,
+		"defaultProject": s.defaultProject,
+		"projects":       list,
+	})
+}
+
+func (s *Server) handleParahumanPack(w http.ResponseWriter, r *http.Request) {
+	if s.parahumanPacks == "" {
+		http.Error(w, "parahuman packs directory not configured", http.StatusNotFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/packs/")
+	serveConfinedFile(w, r, s.parahumanPacks, rel)
+}
+
+func (s *Server) handleDefaultMedia(w http.ResponseWriter, r *http.Request) {
+	rt := s.projects[s.defaultProject]
+	rest := strings.TrimPrefix(r.URL.Path, "/media/")
+	s.serveProjectMedia(rt, rest, w, r)
+}
+
+func (s *Server) handleDefaultProjectAPI(w http.ResponseWriter, r *http.Request) {
+	rt := s.projects[s.defaultProject]
+	sub := strings.TrimPrefix(r.URL.Path, "/api/v1/")
+	s.dispatchProjectAPI(rt, sub, w, r)
+}
+
+func (s *Server) handleProjectAPI(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/p/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) < 2 || parts[0] == "" {
+		writeError(w, http.StatusNotFound, "missing project route")
+		return
+	}
+	rt, ok := s.projects[parts[0]]
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown project %q", parts[0]))
+		return
+	}
+	s.dispatchProjectAPI(rt, parts[1], w, r)
+}
+
+func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) {
+	switch {
+	case sub == "catalog" && r.Method == http.MethodGet:
+		s.handleCatalog(rt, w, r)
+	case sub == "reviews" && r.Method == http.MethodGet:
+		s.handleListReviews(rt, w, r)
+	case sub == "reviews" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		s.handleUpsertReview(rt, w, r)
+	case sub == "reviews/clear-marks" && r.Method == http.MethodPost:
+		s.handleClearMarks(rt, w, r)
+	case sub == "reviews/ledger" && r.Method == http.MethodGet:
+		s.handleExportLedger(rt, w, r)
+	case sub == "annotations" && r.Method == http.MethodGet:
+		s.handleListAnnotations(rt, w, r)
+	case sub == "annotations" && r.Method == http.MethodPost:
+		s.handleAddAnnotation(rt, w, r)
+	case strings.HasPrefix(sub, "annotations/") && strings.HasSuffix(sub, "/resolve") && r.Method == http.MethodPost:
+		id := strings.TrimSuffix(strings.TrimPrefix(sub, "annotations/"), "/resolve")
+		if err := rt.Store.ResolveAnnotation(id); err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	case sub == "concepts" && r.Method == http.MethodGet:
+		s.handleListConcepts(rt, w, r)
+	case sub == "concepts" && r.Method == http.MethodPost:
+		s.handleSubmitConcept(rt, w, r)
+	case sub == "concepts/approve" && r.Method == http.MethodPost:
+		s.handleApproveConcept(rt, w, r)
+	case sub == "packs" && r.Method == http.MethodGet:
+		s.handleReadPack(rt, w, r)
+	case sub == "packs" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		s.handleWritePack(rt, w, r)
+	case sub == "feed/publish" && r.Method == http.MethodPost:
+		s.handleFeedPublish(rt, w, r)
+	case strings.HasPrefix(sub, "media/"):
+		s.serveProjectMedia(rt, strings.TrimPrefix(sub, "media/"), w, r)
+	case strings.HasPrefix(sub, "concept-images/"):
+		rel := strings.TrimPrefix(sub, "concept-images/")
+		serveConfinedFile(w, r, rt.Config.ResolvePath(rt.Config.Stores.ConceptImages), rel)
+	case strings.HasPrefix(sub, "ext/"):
+		extRest := strings.TrimPrefix(sub, "ext/")
+		parts := strings.SplitN(extRest, "/", 2)
+		subPath := "/"
+		if len(parts) == 2 {
+			subPath = "/" + parts[1]
+		}
+		rt.Plugins.ServePlugin(parts[0], subPath, w, r)
+	default:
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown route %s %s", r.Method, sub))
+	}
+}
+
+func (s *Server) handleCatalog(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
+	snap, err := rt.Indexer.Build()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	liveHashes := make(map[string]string, len(snap.Records))
+	for _, rec := range snap.Records {
+		liveHashes[rec.ID] = rec.ContentHash
+	}
+	reviews, err := rt.Store.ListReviews("", liveHashes)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	reviewMap := make(map[string]store.Review, len(reviews))
+	for _, rev := range reviews {
+		reviewMap[rev.AssetID] = rev
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"catalog": snap,
+		"reviews": reviewMap,
+		"plugins": rt.Config.Plugins,
+		"style":   rt.Config.Style,
+	})
+}
+
+func (s *Server) handleListReviews(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	reviews, err := rt.Store.ListReviews(scope, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reviews": reviews})
+}
+
+func (s *Server) handleUpsertReview(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var patch store.ReviewPatch
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&patch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	rev, err := rt.Store.UpsertReview(patch)
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rev)
+}
+
+func (s *Server) handleClearMarks(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+	n, err := rt.Store.ClearMarks(body.Scope)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": n})
+}
+
+func (s *Server) handleExportLedger(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	ledger, err := rt.Store.ExportLedger(scope)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ledger)
+}
+
+func (s *Server) handleListAnnotations(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	assetID := r.URL.Query().Get("assetId")
+	status := r.URL.Query().Get("status")
+	list, err := rt.Store.ListAnnotations(assetID, status)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"annotations": list})
+}
+
+func (s *Server) handleAddAnnotation(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var ann store.Annotation
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&ann); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	saved, err := rt.Store.AddAnnotation(ann)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, saved)
+}
+
+func (s *Server) handleListConcepts(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	subject := r.URL.Query().Get("subject")
+	cands, approvals, err := rt.Store.ListConcepts(subject)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"candidates": cands,
+		"approvals":  approvals,
+	})
+}
+
+func (s *Server) handleSubmitConcept(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Subject     string         `json:"subject"`
+		Batch       string         `json:"batch"`
+		Name        string         `json:"name"`
+		Ext         string         `json:"ext"`
+		ImageBase64 string         `json:"imageBase64"`
+		Details     map[string]any `json:"details"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 24<<20)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	imgBytes, err := base64.StdEncoding.DecodeString(body.ImageBase64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid imageBase64: "+err.Error())
+		return
+	}
+	cand, err := rt.Store.SubmitConcept(body.Subject, body.Batch, body.Name, body.Ext, imgBytes, body.Details)
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, cand)
+}
+
+func (s *Server) handleApproveConcept(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Subject     string `json:"subject"`
+		View        string `json:"view"`
+		CandidateID int64  `json:"candidateId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	app, err := rt.Store.ApproveConcept(body.Subject, body.View, body.CandidateID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleReadPack(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	if rel == "" {
+		writeError(w, http.StatusBadRequest, "query param path is required")
+		return
+	}
+	var doc any
+	if err := rt.PackStore.ReadJSON(rel, &doc); err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "data": doc})
+}
+
+func (s *Server) handleWritePack(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	if rel == "" {
+		writeError(w, http.StatusBadRequest, "query param path is required")
+		return
+	}
+	var doc any
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&doc); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if err := rt.PackStore.WriteJSON(rel, doc, nil); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel})
+}
+
+func (s *Server) handleFeedPublish(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title string   `json:"title"`
+		Note  string   `json:"note"`
+		Mode  string   `json:"mode"`
+		Files []string `json:"files"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	feedURL := ""
+	if rt.Config.Feed != nil {
+		feedURL = rt.Config.Feed.URL
+	}
+	if feedURL == "" {
+		writeError(w, http.StatusBadRequest, "feed.url is not configured in asset-studio.json")
+		return
+	}
+	resolved := make([]string, 0, len(body.Files))
+	for _, f := range body.Files {
+		resolved = append(resolved, rt.Config.ResolvePath(f))
+	}
+	resp, err := feed.Publish(r.Context(), feed.PublishRequest{
+		FeedURL: feedURL,
+		Title:   body.Title,
+		Note:    body.Note,
+		Mode:    body.Mode,
+		Files:   resolved,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) serveProjectMedia(rt *ProjectRuntime, rest string, w http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) < 2 || parts[0] == "" {
+		http.Error(w, "missing mount path", http.StatusNotFound)
+		return
+	}
+	mc, ok := rt.Config.Mounts[parts[0]]
+	if !ok {
+		mounts := make([]string, 0, len(rt.Config.Mounts))
+		for k := range rt.Config.Mounts {
+			mounts = append(mounts, k)
+		}
+		sort.Strings(mounts)
+		http.Error(w, fmt.Sprintf("unknown mount %q (available: %s)", parts[0], strings.Join(mounts, ", ")), http.StatusNotFound)
+		return
+	}
+	serveConfinedFile(w, r, rt.Config.ResolvePath(mc.Path), parts[1])
+}
+
+func serveConfinedFile(w http.ResponseWriter, r *http.Request, rootDir, rel string) {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		http.Error(w, "invalid mount root", http.StatusInternalServerError)
+		return
+	}
+	target := filepath.Join(absRoot, filepath.Clean("/"+rel))
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+	relCheck, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || strings.HasPrefix(relCheck, "..") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	// Transparent pre-gzipped tile/file pass-through (e.g. .json.gz / .i16.gz)
+	if strings.HasSuffix(strings.ToLower(absTarget), ".gz") && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		if info, statErr := os.Stat(absTarget); statErr == nil && !info.IsDir() {
+			inner := strings.TrimSuffix(absTarget, ".gz")
+			if ct := mime.TypeByExtension(filepath.Ext(inner)); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			http.ServeFile(w, r, absTarget)
+			return
+		}
+	}
+
+	info, err := os.Stat(absTarget)
+	if err != nil || info.IsDir() {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	http.ServeFile(w, r, absTarget)
+}
+
+func (s *Server) handleWeb(w http.ResponseWriter, r *http.Request) {
+	var fsys fs.FS
+	if s.devWebDir != "" {
+		fsys = os.DirFS(s.devWebDir)
+	} else {
+		fsys = getEmbeddedWebFS()
+	}
+
+	clean := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
+	if clean == "" {
+		clean = "index.html"
+	}
+	if f, err := fsys.Open(clean); err == nil {
+		_ = f.Close()
+		http.FileServer(http.FS(fsys)).ServeHTTP(w, r)
+		return
+	}
+	// SPA fallback to index.html
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = "/"
+	http.FileServer(http.FS(fsys)).ServeHTTP(w, r2)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}

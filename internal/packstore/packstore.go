@@ -1,0 +1,133 @@
+package packstore
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+// Validator validates a decoded JSON document before atomic commit.
+type Validator func(doc any) error
+
+// Store provides per-file locked, schema-validated, atomic canonical JSON persistence
+// for git-tracked definition files (prefabs.json, attachments.json, fx.json, style.json, etc.).
+type Store struct {
+	rootDir string
+
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func New(rootDir string) *Store {
+	abs, _ := filepath.Abs(rootDir)
+	return &Store{
+		rootDir: abs,
+		locks:   make(map[string]*sync.Mutex),
+	}
+}
+
+func (s *Store) lockFor(absPath string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.locks[absPath]
+	if !ok {
+		m = &sync.Mutex{}
+		s.locks[absPath] = m
+	}
+	return m
+}
+
+func (s *Store) resolveConfined(relPath string) (string, error) {
+	cleaned := filepath.Clean(relPath)
+	full := cleaned
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(s.rootDir, cleaned)
+	}
+	abs, err := filepath.Abs(full)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(s.rootDir, abs)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("path %q escapes root %s", relPath, s.rootDir)
+	}
+	return abs, nil
+}
+
+// ReadJSON reads and decodes a JSON file confined within rootDir.
+func (s *Store) ReadJSON(relPath string, out any) error {
+	abs, err := s.resolveConfined(relPath)
+	if err != nil {
+		return err
+	}
+	l := s.lockFor(abs)
+	l.Lock()
+	defer l.Unlock()
+
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// WriteJSON validates (if validator != nil) and atomically writes canonical 2-space JSON with fsync.
+func (s *Store) WriteJSON(relPath string, doc any, validate Validator) error {
+	if validate != nil {
+		if err := validate(doc); err != nil {
+			return err
+		}
+	}
+	abs, err := s.resolveConfined(relPath)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+
+	l := s.lockFor(abs)
+	l.Lock()
+	defer l.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(abs), ".as-pack-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, abs); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
