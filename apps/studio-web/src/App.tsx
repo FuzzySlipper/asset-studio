@@ -22,6 +22,9 @@ import {
   type RouteState,
 } from './history.js';
 import { PipelinesView } from './PipelinesView.js';
+import { FxStudioView } from './FxStudioView.js';
+import { PrefabStudioView } from './PrefabStudioView.js';
+import { AttachmentStudioView } from './AttachmentStudioView.js';
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -258,10 +261,14 @@ export function App() {
     { id: 'overview', label: 'Overview' },
     { id: 'catalog', label: 'Art & Assets', badge: records.length },
     { id: 'pipelines', label: 'Pipelines' },
+    { id: 'editor-fx', label: '✨ FX Studio' },
+    { id: 'editor-prefab', label: 'Prefabs' },
+    { id: 'editor-attachment', label: 'Attachments' },
     { id: 'concepts', label: 'Concepts', badge: concepts.candidates.length },
     { id: 'reviews', label: 'Review Queue', badge: openAnnCount, badgeTone: openAnnCount > 0 ? 'as-badge-warn' : 'as-badge-ok' },
     { id: 'provenance', label: 'Provenance' },
   ];
+  const hasTalesPlugin = Boolean(activeProjectSummary?.plugins?.some((p) => p.id === 'rusty-tales'));
 
   return (
     <div class="as-app">
@@ -762,17 +769,11 @@ export function App() {
               <as-mannequin-editor></as-mannequin-editor>
             </div>
           ) : route.tab === 'editor-prefab' ? (
-            <div class="as-editor-fill">
-              <as-prefab-editor></as-prefab-editor>
-            </div>
+            <PrefabStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-attachment' ? (
-            <div class="as-editor-fill">
-              <as-attachment-editor></as-attachment-editor>
-            </div>
+            <AttachmentStudioView projectId={route.project} onToast={showToast} />
           ) : (
-            <div class="as-editor-fill">
-              <as-fx-editor></as-fx-editor>
-            </div>
+            <FxStudioView projectId={route.project} hasTalesPlugin={hasTalesPlugin} onToast={showToast} />
           )}
         </main>
       </div>
@@ -816,10 +817,14 @@ function AssetDetailView({
   const stageRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState(review?.note ?? '');
   const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
+  const [pairedQuery, setPairedQuery] = useState('');
+  const [pairedLimit, setPairedLimit] = useState(40);
 
   useEffect(() => {
     setNote(review?.note ?? '');
     setActiveFile(record.primaryFile);
+    setPairedQuery('');
+    setPairedLimit(40);
   }, [record.id, review?.note]);
 
   const currentFile = activeFile ?? record.primaryFile;
@@ -830,7 +835,29 @@ function AssetDetailView({
   const prevAsset = idx > 0 ? siblings[idx - 1] : null;
   const nextAsset = idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
 
-  const allPairedFiles = [...record.runtimeFiles, ...(record.authoringFiles ?? [])];
+  const sortedPairedFiles = useMemo(() => {
+    const score = (f: AssetFile): number => {
+      const base = (f.path.split('/').pop() ?? '').toLowerCase();
+      if (f.path === record.primaryFile?.path) return 0;
+      if (f.kind === 'vdtm' || f.kind === 'splat') return 1;
+      if (f.kind === 'mesh') return 2;
+      if (['source.png', 'source_rgba.png', 'front.png', 'mannequin.png', 'mannequin_depth.png', 'generation.json', 'pipeline.json'].includes(base)) return 3;
+      if (base.includes('vdtm_color') || base.includes('vdtm_face') || base.includes('vdtm_fallback') || base.includes('sheet')) return 4;
+      if (base.includes('reference') || base.includes('label_overlay') || base.includes('frames')) return 5;
+      if (/^f\d+\.png$/i.test(base) || f.path.includes('/frames/') || f.path.includes('/bank/')) return 50;
+      return 15;
+    };
+    const all = [...record.runtimeFiles, ...(record.authoringFiles ?? [])];
+    const dedup = new Map<string, AssetFile>();
+    for (const f of all) dedup.set(f.path, f);
+    return Array.from(dedup.values()).sort((a, b) => score(a) - score(b) || a.path.localeCompare(b.path));
+  }, [record]);
+
+  const filteredPairedFiles = useMemo(() => {
+    const q = pairedQuery.trim().toLowerCase();
+    if (!q) return sortedPairedFiles;
+    return sortedPairedFiles.filter((f) => f.path.toLowerCase().includes(q) || f.kind.toLowerCase().includes(q));
+  }, [sortedPairedFiles, pairedQuery]);
 
   const startAnnotate = () => {
     if (!stageRef.current) return;
@@ -984,17 +1011,32 @@ function AssetDetailView({
             Save Note
           </button>
 
-          <h3>Paired Files ({allPairedFiles.length})</h3>
-          <div class="as-paired-grid">
-            {allPairedFiles.slice(0, 16).map((f) => {
+          <h3>Paired Files ({sortedPairedFiles.length})</h3>
+          {sortedPairedFiles.length > 12 && (
+            <input
+              class="as-search"
+              style="width:100%"
+              type="search"
+              placeholder={`Filter ${sortedPairedFiles.length} files…`}
+              value={pairedQuery}
+              onInput={(e) => {
+                setPairedQuery((e.target as HTMLInputElement).value);
+                setPairedLimit(40);
+              }}
+            />
+          )}
+          <div class="as-paired-list">
+            {filteredPairedFiles.slice(0, pairedLimit).map((f) => {
               const url = mediaUrl(projectId, f);
               const isSelected = currentFile?.path === f.path;
-              const base = f.path.split('/').pop() ?? f.path;
+              const parts = f.path.split('/');
+              const base = parts.pop() ?? f.path;
+              const parent = parts.slice(-2).join('/');
               return (
                 <button
                   key={f.path}
                   type="button"
-                  class={`as-paired-tile ${isSelected ? 'active' : ''}`}
+                  class={`as-paired-row ${isSelected ? 'active' : ''}`}
                   title={f.path}
                   onClick={() => setActiveFile(f)}
                 >
@@ -1005,10 +1047,25 @@ function AssetDetailView({
                       <span>{kindGlyph(f.kind)}</span>
                     )}
                   </div>
-                  <div class="as-card-meta" style="font-size:10px">{base}</div>
+                  <div class="as-paired-info">
+                    <div class="as-paired-name">{base}</div>
+                    <div class="as-paired-sub">
+                      {parent ? `${parent} · ` : ''}
+                      {formatBytes(f.bytes)}
+                    </div>
+                  </div>
                 </button>
               );
             })}
+            {filteredPairedFiles.length > pairedLimit && (
+              <button
+                type="button"
+                class="as-btn as-btn-sm"
+                onClick={() => setPairedLimit((n) => n + 60)}
+              >
+                Show more ({filteredPairedFiles.length - pairedLimit} remaining)
+              </button>
+            )}
           </div>
 
           {annotations.length > 0 && (

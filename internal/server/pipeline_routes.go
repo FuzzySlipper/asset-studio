@@ -46,6 +46,63 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"manifest": m, "stages": pipeline.StagesForTracks(m.Tracks)})
 		return true
+	case sub == "pipeline/file" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		dir, err := s.resolveProjectAssetDir(rt, r.URL.Query().Get("dir"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		rel := r.URL.Query().Get("path")
+		if strings.TrimSpace(rel) == "" {
+			writeError(w, http.StatusBadRequest, "query param path is required")
+			return true
+		}
+		serveConfinedFile(w, r, dir, rel)
+		return true
+	case sub == "pipeline/concept" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+		var body struct {
+			Dir            string   `json:"dir"`
+			Prompt         string   `json:"prompt"`
+			NegativePrompt string   `json:"negative_prompt"`
+			Style          string   `json:"style"`
+			Rig            string   `json:"rig"`
+			Seed           *int64   `json:"seed"`
+			Cloth          []string `json:"cloth"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return true
+		}
+		dir, err := s.resolveProjectAssetDir(rt, body.Dir)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		m, err := pipeline.Load(dir)
+		if err != nil {
+			m, err = pipeline.Adopt(dir)
+			if err != nil {
+				writeError(w, http.StatusNotFound, err.Error())
+				return true
+			}
+		}
+		m.Concept.Prompt = body.Prompt
+		m.Concept.NegativePrompt = body.NegativePrompt
+		m.Concept.Style = body.Style
+		m.Concept.Rig = body.Rig
+		m.Concept.Seed = body.Seed
+		m.Concept.Cloth = body.Cloth
+		if st := m.Stages["concept"]; st != nil {
+			st.Status = pipeline.StatusDone
+			st.FinishedAt = pipeline.NowISO()
+		}
+		pipeline.RefreshStaleness(dir, m)
+		if err := pipeline.Save(dir, m); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"manifest": m})
+		return true
 	case sub == "pipeline/adopt" && r.Method == http.MethodPost:
 		var body struct {
 			Dir string `json:"dir"`

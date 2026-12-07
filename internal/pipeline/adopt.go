@@ -342,8 +342,12 @@ func adoptVDTM(absDir string, m *Manifest) {
 		}
 	}
 	if st := m.Stages["reference"]; st != nil {
-		for _, c := range []string{"source.png", "reference.png", "cutout.png"} {
-			if art, ok := makeArtifact(absDir, strings.TrimSuffix(c, ".png"), "Reference "+c, c, ArtifactImage); ok {
+		for _, c := range []string{"source.png", "source_rgba.png", "reference.png", "reference_check.png", "cutout.png"} {
+			kind := ArtifactImage
+			if c == "reference_check.png" {
+				kind = ArtifactContactSheet
+			}
+			if art, ok := makeArtifact(absDir, strings.TrimSuffix(c, ".png"), "Reference "+c, c, kind); ok {
 				appendUniqueArtifact(st, art)
 				st.Status = StatusDone
 				if mt := fileMtimeISO(filepath.Join(absDir, c)); mt > st.FinishedAt {
@@ -351,15 +355,42 @@ func adoptVDTM(absDir string, m *Manifest) {
 				}
 			}
 		}
+		if entries, err := os.ReadDir(filepath.Join(absDir, "candidates")); err == nil {
+			added := 0
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".png") {
+					continue
+				}
+				rel := filepath.ToSlash(filepath.Join("candidates", e.Name()))
+				if art, ok := makeArtifact(absDir, "cand_"+strings.TrimSuffix(e.Name(), ".png"), "Draft "+e.Name(), rel, ArtifactImage); ok {
+					appendUniqueArtifact(st, art)
+					st.Status = StatusDone
+					added++
+					if added >= 8 {
+						break
+					}
+				}
+			}
+		}
 	}
 	if st := m.Stages["mannequin"]; st != nil {
-		if art, ok := makeArtifact(absDir, "mannequin_json", "3D Mannequin JSON", "orbit/guide/mannequin.json", ArtifactJSON); ok {
-			appendUniqueArtifact(st, art)
-			st.Status = StatusDone
-			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/guide/mannequin.json"))
-		}
-		if art, ok := makeArtifact(absDir, "mannequin_check", "Mannequin Gate Sheet", "orbit/guide/mannequin_check.png", ArtifactContactSheet); ok {
-			appendUniqueArtifact(st, art)
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"mannequin_json", "3D Mannequin JSON", "orbit/guide/mannequin.json", ArtifactJSON},
+			{"mannequin_check", "Mannequin Gate Sheet", "orbit/guide/mannequin_check.png", ArtifactContactSheet},
+			{"mannequin_png", "Mannequin Shaded", "mannequin.png", ArtifactImage},
+			{"mannequin_depth", "Mannequin Depth", "mannequin_depth.png", ArtifactImage},
+			{"pose_json", "Pose Spec (pose.json)", "pose.json", ArtifactJSON},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
 		}
 	}
 	if st := m.Stages["orbit-guide"]; st != nil {
@@ -384,11 +415,20 @@ func adoptVDTM(absDir string, m *Manifest) {
 		}
 	}
 	if st := m.Stages["rig"]; st != nil {
-		for _, c := range []string{"orbit/vdtm/rig.json", "orbit/vdtm/rig_weights.npz"} {
-			if art, ok := makeArtifact(absDir, filepath.Base(c), "Rig "+filepath.Base(c), c, ArtifactFile); ok {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"rig_json", "Rig Summary", "orbit/vdtm/rig.json", ArtifactJSON},
+			{"fitted_joints", "Fitted Joints", "orbit/vdtm/fitted_joints.json", ArtifactJSON},
+			{"rig_weights", "Laplacian Skin Weights", "orbit/vdtm/rig_weights.npz", ArtifactFile},
+			{"label_overlay", "Part Label Overlay", "label_overlay.png", ArtifactImage},
+			{"audit_json", "Rig Audit Report", "audit.json", ArtifactReport},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
 				appendUniqueArtifact(st, art)
 				st.Status = StatusDone
-				if mt := fileMtimeISO(filepath.Join(absDir, c)); mt > st.FinishedAt {
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
 					st.FinishedAt = mt
 				}
 			}
@@ -403,14 +443,20 @@ func adoptVDTM(absDir string, m *Manifest) {
 				break
 			}
 		}
+		if art, ok := makeArtifact(absDir, "vdtm_frames", "VDTM Preview Strip", "vdtm_frames.png", ArtifactContactSheet); ok {
+			appendUniqueArtifact(st, art)
+		}
 	}
 	if st := m.Stages["vdtm-export"]; st != nil {
-		for _, c := range []string{"build/engine/character.vdtm", "export/character.vdtm"} {
-			if art, ok := makeArtifact(absDir, "engine_vdtm", "Engine VDTM Descriptor", c, ArtifactJSON); ok {
+		matches, _ := filepath.Glob(filepath.Join(absDir, "export", "*.vdtm"))
+		matches2, _ := filepath.Glob(filepath.Join(absDir, "build", "engine", "*.vdtm"))
+		allExp := append(matches, matches2...)
+		for _, abs := range allExp {
+			rel, _ := filepath.Rel(absDir, abs)
+			if art, ok := makeArtifact(absDir, "engine_vdtm", "Engine VDTM ("+filepath.Base(abs)+")", filepath.ToSlash(rel), ArtifactRvdtm); ok {
 				appendUniqueArtifact(st, art)
 				st.Status = StatusDone
-				st.FinishedAt = fileMtimeISO(filepath.Join(absDir, c))
-				break
+				st.FinishedAt = fileMtimeISO(abs)
 			}
 		}
 	}

@@ -142,12 +142,52 @@ export interface PipelineAssetSummary {
   updated_at?: string;
 }
 
+export interface PipelineArtifact {
+  key: string;
+  label: string;
+  path: string;
+  kind: string;
+  sha256?: string;
+  bytes?: number;
+  exists: boolean;
+}
+
+export interface PipelineRunRecord {
+  run_id: string;
+  started_at: string;
+  finished_at?: string;
+  duration_s?: number;
+  status: string;
+  host?: string;
+  command?: string[];
+  error?: string;
+}
+
 export interface PipelineStageState {
   status: string;
   stale?: boolean;
   stale_why?: string;
+  host?: string;
   duration_s?: number;
+  command?: string[];
+  args?: Record<string, unknown>;
+  input_hash?: string;
+  outputs?: PipelineArtifact[];
+  metrics?: Record<string, unknown>;
+  gate?: string;
   error?: string;
+  history?: PipelineRunRecord[];
+}
+
+export interface PipelineConcept {
+  prompt?: string;
+  negative_prompt?: string;
+  style?: string;
+  template?: string;
+  rig?: string;
+  seed?: number;
+  model?: string;
+  cloth?: string[];
 }
 
 export interface PipelineManifest {
@@ -155,6 +195,8 @@ export interface PipelineManifest {
   name: string;
   kind: string;
   tracks: string[];
+  concept?: PipelineConcept;
+  recipe?: Record<string, unknown>;
   stages: Record<string, PipelineStageState>;
 }
 

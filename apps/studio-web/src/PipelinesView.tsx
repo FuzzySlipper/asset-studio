@@ -1,13 +1,54 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   apiBase,
   apiJson,
   type JobRecord,
+  type PipelineArtifact,
   type PipelineAssetSummary,
   type PipelineManifest,
   type PipelineStageDef,
+  type PipelineStageState,
   type SplatToolSpec,
 } from './api.js';
+
+function fmtBytes(n?: number): string {
+  const b = Number(n ?? 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function fmtSecs(s?: number): string {
+  if (!s) return '—';
+  return s < 60 ? `${s.toFixed(1)}s` : `${(s / 60).toFixed(1)}m`;
+}
+
+function stageStatusClass(st?: PipelineStageState): string {
+  if (!st) return 'st-pending';
+  if (st.status === 'running') return 'st-running';
+  if (st.status === 'failed') return 'st-failed';
+  if (st.stale || st.status === 'warn' || st.gate === 'warn') return 'st-stale';
+  if (st.status === 'done') return 'st-done';
+  return 'st-pending';
+}
+
+function stageHeadlineMetric(id: string, st?: PipelineStageState): string {
+  if (!st) return 'pending';
+  if (st.error) return st.error.slice(0, 42);
+  if (st.stale) return `STALE: ${st.stale_why || 'upstream changed'}`;
+  const m = st.metrics ?? {};
+  if (id === 'concept') return String(st.args?.style || (st.outputs?.length ? 'prompt ready' : 'pending'));
+  if (id === 'reference') return st.outputs?.length ? `${st.outputs.length} imgs` : 'pending';
+  if (id === 'vdtm-pack' && m.walk_stretch_pct != null) return `walk ${m.walk_stretch_pct}%`;
+  if (id === 'splat-bake' && m.heldout_psnr != null) return `${Number(m.heldout_psnr).toFixed(2)} dB`;
+  if (st.outputs?.length) return `${st.outputs.length} file${st.outputs.length === 1 ? '' : 's'}`;
+  return st.status || 'pending';
+}
+
+function stripAssetPrefix(assetDir: string, thumbPath: string): string {
+  const prefix = assetDir.replace(/\/+$/, '') + '/';
+  return thumbPath.startsWith(prefix) ? thumbPath.slice(prefix.length) : thumbPath;
+}
 
 export function PipelinesView({
   projectId,
@@ -17,18 +58,40 @@ export function PipelinesView({
   onToast: (msg: string) => void;
 }) {
   const [assets, setAssets] = useState<PipelineAssetSummary[]>([]);
+  const [filterTrack, setFilterTrack] = useState<'all' | 'vdtm' | 'splat'>('all');
+  const [search, setSearch] = useState<string>('');
   const [selectedDir, setSelectedDir] = useState<string>('');
   const [manifest, setManifest] = useState<PipelineManifest | null>(null);
   const [stages, setStages] = useState<PipelineStageDef[]>([]);
-  const [splatTools, setSplatTools] = useState<SplatToolSpec[]>([]);
-  const [splatFilter, setSplatFilter] = useState<'all' | 'normal' | 'optional' | 'check' | 'fix'>('all');
+  const [selectedStageId, setSelectedStageId] = useState<string>('');
+  const [useParahuman, setUseParahuman] = useState<boolean>(false);
 
+  // Concept inline editor fields
+  const [editPrompt, setEditPrompt] = useState<string>('');
+  const [editNegPrompt, setEditNegPrompt] = useState<string>('');
+  const [editStyle, setEditStyle] = useState<string>('');
+  const [editRig, setEditRig] = useState<string>('');
+  const [editSeed, setEditSeed] = useState<string>('');
+
+  // Artifact JSON & lightbox previews
+  const [jsonPreviews, setJsonPreviews] = useState<Record<string, string>>({});
+  const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
+
+  // Splat tools + Live SSE jobs
+  const [splatTools, setSplatTools] = useState<SplatToolSpec[]>([]);
+  const [splatFilter, setSplatFilter] = useState<'normal' | 'optional' | 'check' | 'fix'>('normal');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [activeJobId, setActiveJobId] = useState<string>('');
+  const [showLog, setShowLog] = useState<boolean>(false);
   const [jobLogs, setJobLogs] = useState<string[]>([]);
   const [jobProgress, setJobProgress] = useState<number>(0);
   const [jobStatus, setJobStatus] = useState<string>('');
   const esRef = useRef<EventSource | null>(null);
+
+  const fileUrl = (dir: string, relPath: string, sha?: string) => {
+    const base = `${apiBase(projectId)}/pipeline/file?dir=${encodeURIComponent(dir)}&path=${encodeURIComponent(relPath)}`;
+    return sha ? `${base}&h=${encodeURIComponent(sha)}` : base;
+  };
 
   const loadWorkspace = async () => {
     if (!projectId) return;
@@ -37,34 +100,52 @@ export function PipelinesView({
       apiJson<{ tools: SplatToolSpec[] }>(`${apiBase(projectId)}/splat/catalog`),
       apiJson<{ jobs: JobRecord[] }>(`${apiBase(projectId)}/jobs`),
     ]);
-    setAssets(ws.assets ?? []);
+    const list = ws.assets ?? [];
+    setAssets(list);
     setSplatTools(tools.tools ?? []);
     setJobs(jobRes.jobs ?? []);
-    if (!selectedDir && ws.assets?.length) {
-      setSelectedDir(ws.assets[0].dir);
+    if (list.length > 0 && (!selectedDir || !list.some((a) => a.dir === selectedDir))) {
+      setSelectedDir(list[0].dir);
     }
   };
 
   useEffect(() => {
     setSelectedDir('');
+    setManifest(null);
     void loadWorkspace();
   }, [projectId]);
 
-  useEffect(() => {
-    if (!projectId || !selectedDir) {
+  const loadManifest = async (dir: string) => {
+    if (!projectId || !dir) return;
+    try {
+      const res = await apiJson<{ manifest: PipelineManifest; stages: PipelineStageDef[] }>(
+        `${apiBase(projectId)}/pipeline/manifest?dir=${encodeURIComponent(dir)}`,
+      );
+      setManifest(res.manifest);
+      const stgs = res.stages ?? [];
+      setStages(stgs);
+      setEditPrompt(res.manifest.concept?.prompt ?? '');
+      setEditNegPrompt(res.manifest.concept?.negative_prompt ?? '');
+      setEditStyle(res.manifest.concept?.style ?? '');
+      setEditRig(res.manifest.concept?.rig ?? '');
+      setEditSeed(res.manifest.concept?.seed != null ? String(res.manifest.concept.seed) : '');
+      setSelectedStageId((prev) => {
+        if (prev && stgs.some((s) => s.id === prev)) return prev;
+        const flagged = stgs.find((s) => res.manifest.stages?.[s.id]?.stale || res.manifest.stages?.[s.id]?.status === 'failed');
+        const lastDone = [...stgs].reverse().find((s) => res.manifest.stages?.[s.id]?.status === 'done');
+        return (flagged ?? lastDone ?? stgs[0])?.id ?? '';
+      });
+    } catch {
       setManifest(null);
-      return;
     }
-    void apiJson<{ manifest: PipelineManifest; stages: PipelineStageDef[] }>(
-      `${apiBase(projectId)}/pipeline/manifest?dir=${encodeURIComponent(selectedDir)}`,
-    )
-      .then((res) => {
-        setManifest(res.manifest);
-        setStages(res.stages ?? []);
-      })
-      .catch(() => setManifest(null));
+  };
+
+  useEffect(() => {
+    setJsonPreviews({});
+    if (selectedDir) void loadManifest(selectedDir);
   }, [projectId, selectedDir]);
 
+  // Live SSE EventSource stream for active job
   useEffect(() => {
     esRef.current?.close();
     esRef.current = null;
@@ -75,7 +156,6 @@ export function PipelinesView({
 
     const es = new EventSource(`${apiBase(projectId)}/jobs/${encodeURIComponent(activeJobId)}/events`);
     esRef.current = es;
-
     es.addEventListener('status', (e) => {
       const ev = JSON.parse((e as MessageEvent).data) as { status?: string };
       if (ev.status) setJobStatus(ev.status);
@@ -96,14 +176,25 @@ export function PipelinesView({
       if (ev.error) setJobLogs((prev) => [...prev, `ERROR: ${ev.error}`]);
       es.close();
       void loadWorkspace();
+      if (selectedDir) void loadManifest(selectedDir);
     });
-    es.onerror = () => {
-      es.close();
-    };
-    return () => {
-      es.close();
-    };
+    es.onerror = () => es.close();
+    return () => es.close();
   }, [projectId, activeJobId]);
+
+  const filteredAssets = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return assets.filter((a) => {
+      if (filterTrack === 'vdtm' && !a.tracks.includes('vdtm')) return false;
+      if (filterTrack === 'splat' && !a.tracks.includes('splat')) return false;
+      if (q && !a.id.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [assets, filterTrack, search]);
+
+  const selIdx = stages.findIndex((s) => s.id === selectedStageId);
+  const selDef = selIdx >= 0 ? stages[selIdx] : null;
+  const selState = selDef && manifest ? manifest.stages?.[selDef.id] : undefined;
 
   const runStage = async (stageId: string) => {
     if (!selectedDir) return;
@@ -114,174 +205,575 @@ export function PipelinesView({
       });
       setJobs((prev) => [rec, ...prev]);
       setActiveJobId(rec.id);
+      setShowLog(true);
       onToast(`Started stage ${stageId}`);
     } catch (e) {
       onToast(`Error: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
-  const cancelJob = async (jobId: string) => {
-    await apiJson(`${apiBase(projectId)}/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
-    onToast(`Cancel requested for ${jobId}`);
+  const saveConcept = async () => {
+    if (!selectedDir) return;
+    try {
+      const seedVal = editSeed.trim() === '' ? null : Number(editSeed);
+      const res = await apiJson<{ manifest: PipelineManifest }>(`${apiBase(projectId)}/pipeline/concept`, {
+        method: 'POST',
+        body: JSON.stringify({
+          dir: selectedDir,
+          prompt: editPrompt,
+          negative_prompt: editNegPrompt,
+          style: editStyle,
+          rig: editRig,
+          seed: seedVal,
+        }),
+      });
+      setManifest(res.manifest);
+      onToast('Saved concept provenance to pipeline.json');
+    } catch (e) {
+      onToast(`Save concept failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
-  const visibleTools = splatTools.filter((t) => splatFilter === 'all' || t.kind === splatFilter);
+  const toggleJsonPreview = async (art: PipelineArtifact) => {
+    const url = fileUrl(selectedDir, art.path, art.sha256);
+    if (jsonPreviews[art.path] !== undefined) {
+      setJsonPreviews((prev) => {
+        const next = { ...prev };
+        delete next[art.path];
+        return next;
+      });
+      return;
+    }
+    try {
+      const txt = await fetch(url).then((r) => r.text());
+      setJsonPreviews((prev) => ({ ...prev, [art.path]: txt.slice(0, 12000) }));
+    } catch {
+      onToast('Could not read file');
+    }
+  };
+
+  // Find key artifacts across manifest for inline stage editors
+  const findFirstArtifact = (stageIds: string[], predicate: (a: PipelineArtifact) => boolean): PipelineArtifact | undefined => {
+    for (const sid of stageIds) {
+      for (const a of manifest?.stages?.[sid]?.outputs ?? []) {
+        if (a.exists && predicate(a)) return a;
+      }
+    }
+    return undefined;
+  };
+
+  const proxyGlbArt = findFirstArtifact(['proxy-mesh', 'parahuman-proxy', 'rig'], (a) => /\.glb$/i.test(a.path));
+  const vdtmArt = findFirstArtifact(['vdtm-export', 'vdtm-pack'], (a) => /\.(rvdtm|vdtm)$/i.test(a.path));
+  const splatArt = findFirstArtifact(['splat-export', 'splat-bake'], (a) => a.kind === 'splat');
+
+  const isSplatAsset = manifest?.tracks?.includes('splat') || manifest?.kind?.includes('splat');
+  const visibleSplatTools = splatTools.filter((t) => t.kind === splatFilter);
 
   return (
-    <section class="as-page">
-      <div class="as-row-head">
-        <h2>Pipelines, Lineage DAG &amp; Live SSE Jobs</h2>
-        <button type="button" class="as-btn" onClick={() => void loadWorkspace()}>
-          ↻ Rescan Workspace
-        </button>
+    <div class="as-detail-shell">
+      <div class="as-toolbar">
+        <div class="as-toolbar-group">
+          <strong>Pipeline Lineage &amp; Stage Editors</strong>
+          <span class="as-pill as-pill-gold">{assets.length} workspaces</span>
+          {(['all', 'vdtm', 'splat'] as const).map((t) => (
+            <button key={t} type="button" class={`as-pill-btn ${filterTrack === t ? 'active' : ''}`} onClick={() => setFilterTrack(t)}>
+              {t.toUpperCase()}
+            </button>
+          ))}
+        </div>
+        <div class="as-toolbar-group">
+          <input
+            class="as-search"
+            type="search"
+            placeholder="Filter characters…"
+            value={search}
+            onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+          />
+          <button type="button" class="as-btn as-btn-sm" onClick={() => void loadWorkspace()}>
+            ↻ Rescan
+          </button>
+        </div>
       </div>
 
-      <div class="as-gallery compact">
-        {assets.length === 0 ? (
-          <div class="as-muted">No pipeline workspaces detected in this project yet.</div>
-        ) : (
-          assets.map((a) => (
-            <div
-              key={a.dir}
-              class={`as-asset-card ${selectedDir === a.dir ? 'pin-marked' : ''} ${a.stale_count > 0 ? 'pin-stale' : ''}`}
-              onClick={() => setSelectedDir(a.dir)}
-            >
-              <div class="as-card-stage">
-                <div class="as-stage-badges">
-                  <span class="as-chip as-chip-gold">{a.kind}</span>
-                  {a.stale_count > 0 && <span class="as-chip as-chip-warn">{a.stale_count} stale</span>}
+      <div class="as-pipeline-split">
+        {/* LEFT SIDEBAR: CHARACTER LIST */}
+        <aside class="as-filmstrip">
+          {filteredAssets.length === 0 ? (
+            <div class="as-muted" style="padding:10px">No pipeline workspaces detected in this project.</div>
+          ) : (
+            filteredAssets.map((a) => {
+              const done = a.stage_counts?.done ?? 0;
+              const total = Object.values(a.stage_counts ?? {}).reduce((acc, x) => acc + Number(x || 0), 0) || 1;
+              const pct = Math.round((done / total) * 100);
+              const relThumb = a.thumbnail_path ? stripAssetPrefix(a.dir, a.thumbnail_path) : '';
+              return (
+                <button
+                  key={a.dir}
+                  type="button"
+                  class={`as-film-item ${selectedDir === a.dir ? 'active' : ''}`}
+                  onClick={() => setSelectedDir(a.dir)}
+                >
+                  <span class="as-film-thumb">
+                    {relThumb ? (
+                      <img src={fileUrl(a.dir, relThumb)} alt={a.name} loading="lazy" />
+                    ) : (
+                      '🎭'
+                    )}
+                  </span>
+                  <span style="min-width:0;flex:1">
+                    <div class="as-film-name">{a.name}</div>
+                    <div class="as-muted as-mono" style="font-size:10px">
+                      {a.kind.replace('character-', '')}
+                      {a.stale_count > 0 ? ` · ⚠${a.stale_count}` : ` · ${done}/${total}`}
+                    </div>
+                    <div class="as-progress-bar" style="margin-top:3px;height:4px">
+                      <div class="as-progress-fill" style={`width:${pct}%`} />
+                    </div>
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </aside>
+
+        {/* MAIN PIPELINE CANVAS */}
+        <div class="as-pipeline-main">
+          {!manifest ? (
+            <div class="as-muted" style="padding:28px">
+              Select a character or asset workspace on the left to inspect its 13-stage lineage, inline editors, artifacts, and live jobs.
+            </div>
+          ) : (
+            <>
+              {/* Character Provenance Header */}
+              <div class="as-panel">
+                <div class="as-row-head">
+                  <div>
+                    <h2 style="margin:0">
+                      {manifest.name || manifest.id}{' '}
+                      <span class="as-muted as-mono" style="font-size:12px">({manifest.id})</span>
+                    </h2>
+                    <div class="as-btn-row" style="margin-top:6px">
+                      <span class="as-pill as-pill-gold">{manifest.kind}</span>
+                      {manifest.concept?.rig && <span class="as-pill as-pill-muted">rig: {manifest.concept.rig}</span>}
+                      {manifest.concept?.style && <span class="as-pill as-pill-muted">style: {manifest.concept.style}</span>}
+                      {manifest.concept?.seed != null && <span class="as-pill as-pill-muted">seed: {manifest.concept.seed}</span>}
+                      {manifest.concept?.cloth?.length ? (
+                        <span class="as-pill as-pill-muted">cloth: {manifest.concept.cloth.join(', ')}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div class="as-btn-row">
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${useParahuman ? 'active' : ''}`}
+                      onClick={() => setUseParahuman((v) => !v)}
+                      title="Use MPFB2 Parahuman editor inside Mannequin & Proxy Mesh stages"
+                    >
+                      Parahuman (MPFB2): {useParahuman ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm as-btn-primary"
+                      onClick={async () => {
+                        await apiJson(`${apiBase(projectId)}/pipeline/adopt`, {
+                          method: 'POST',
+                          body: JSON.stringify({ dir: selectedDir }),
+                        });
+                        onToast('Rescanned disk & updated pipeline.json');
+                        await loadManifest(selectedDir);
+                        await loadWorkspace();
+                      }}
+                    >
+                      ↻ Rescan / Adopt
+                    </button>
+                  </div>
                 </div>
-                {a.thumbnail_path ? (
-                  <img
-                    src={`${apiBase(projectId)}/media/source/puppets/${a.thumbnail_path}`}
-                    alt={a.name}
-                    loading="lazy"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).style.display = 'none';
-                    }}
-                  />
-                ) : (
-                  <div class="as-stage-glyph">
-                    🎭<span>{a.tracks.join('+')}</span>
+                {manifest.concept?.prompt && (
+                  <div class="as-prompt-box">
+                    <span class="as-prompt-lbl">PROMPT</span>
+                    <span>{manifest.concept.prompt}</span>
                   </div>
                 )}
               </div>
-              <div class="as-card-body">
-                <div class="as-card-title">{a.name}</div>
-                <div class="as-card-meta">
-                  done: {a.stage_counts?.done ?? 0} · {a.tracks.join(', ')}
+
+              {/* Horizontal 13-Stage Pipeline Strip with Arrows */}
+              <div class="as-lin-strip-wrap">
+                <div class="as-lin-strip">
+                  {stages.map((s, i) => {
+                    const st = manifest.stages?.[s.id];
+                    const cls = stageStatusClass(st);
+                    return (
+                      <div key={s.id} style="display:inline-flex;align-items:center;gap:6px">
+                        {i > 0 && <span class="as-lin-arrow">→</span>}
+                        <button
+                          type="button"
+                          class={`as-lin-node ${cls} ${selectedStageId === s.id ? 'selected' : ''}`}
+                          onClick={() => setSelectedStageId(s.id)}
+                        >
+                          <div class="as-lin-node-top">
+                            <span>{s.label}</span>
+                            {s.track !== 'shared' && <span class="as-chip">{s.track}</span>}
+                          </div>
+                          <div class="as-lin-node-mid">
+                            <span class={`as-pill ${cls === 'st-done' ? 'as-pill-ok' : cls === 'st-failed' ? 'as-pill-err' : cls === 'st-stale' ? 'as-pill-warn' : 'as-pill-muted'}`}>
+                              {st?.stale ? 'stale' : st?.status || 'pending'}
+                            </span>
+                            {st?.gate && <span class={`as-pill ${st.gate === 'pass' ? 'as-pill-ok' : 'as-pill-warn'}`}>{st.gate}</span>}
+                          </div>
+                          <div class="as-muted as-mono" style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                            {stageHeadlineMetric(s.id, st)}
+                          </div>
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-            </div>
-          ))
-        )}
+
+              {/* Selected Stage Detail & Inline Editor */}
+              {selDef && (
+                <div class="as-panel">
+                  <div class="as-row-head">
+                    <div>
+                      <h3 style="margin:0">
+                        {selDef.label}{' '}
+                        <span class={`as-pill ${stageStatusClass(selState) === 'st-done' ? 'as-pill-ok' : stageStatusClass(selState) === 'st-stale' ? 'as-pill-warn' : 'as-pill-muted'}`}>
+                          {selState?.stale ? 'stale' : selState?.status ?? 'pending'}
+                        </span>
+                      </h3>
+                      <div class="as-muted">{selDef.summary}</div>
+                    </div>
+                    <div class="as-btn-row">
+                      <button
+                        type="button"
+                        class="as-btn as-btn-sm"
+                        disabled={selIdx <= 0}
+                        onClick={() => selIdx > 0 && setSelectedStageId(stages[selIdx - 1].id)}
+                      >
+                        ← Prev
+                      </button>
+                      <button
+                        type="button"
+                        class="as-btn as-btn-sm"
+                        disabled={selIdx < 0 || selIdx >= stages.length - 1}
+                        onClick={() => selIdx < stages.length - 1 && setSelectedStageId(stages[selIdx + 1].id)}
+                      >
+                        Next →
+                      </button>
+                      <button type="button" class="as-btn as-btn-sm as-btn-primary" onClick={() => void runStage(selDef.id)}>
+                        ▶ Run Stage
+                      </button>
+                      <button type="button" class="as-btn as-btn-sm" onClick={() => setShowLog((v) => !v)}>
+                        {showLog ? 'Hide Log' : 'Live Log'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {selState?.stale && <div class="as-stale-banner">Stale: {selState.stale_why}</div>}
+                  {selState?.error && <div class="as-error" style="margin:0">Error: {selState.error}</div>}
+
+                  <div class="as-cmd-bar">
+                    <span class="as-muted as-mono">CLI</span>
+                    <code style="font-size:11.5px">
+                      {selState?.command?.length
+                        ? selState.command.join(' ')
+                        : `studio pipeline status ${manifest.id} # stage: ${selDef.id}`}
+                    </code>
+                    <span class="as-muted as-mono" style="margin-left:auto">
+                      {selState?.host ? `${selState.host} · ` : ''}
+                      {selState?.duration_s ? `${fmtSecs(selState.duration_s)} · ` : ''}
+                      {selState?.input_hash ? `in#${selState.input_hash.slice(0, 8)}` : ''}
+                    </span>
+                  </div>
+
+                  {showLog && (
+                    <div>
+                      {activeJobId && (
+                        <div class="as-row-head" style="margin-bottom:6px">
+                          <span class="as-muted as-mono">
+                            Job {activeJobId} · {jobStatus} ({Math.round(jobProgress * 100)}%)
+                          </span>
+                          {jobStatus === 'running' && (
+                            <button
+                              type="button"
+                              class="as-btn as-btn-sm"
+                              onClick={async () => {
+                                await apiJson(`${apiBase(projectId)}/jobs/${encodeURIComponent(activeJobId)}/cancel`, { method: 'POST' });
+                                onToast('Cancel requested');
+                              }}
+                            >
+                              Stop Job
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      <pre class="as-log-box">{jobLogs.join('\n') || '(no live log output yet — run a stage to stream via SSE)'}</pre>
+                    </div>
+                  )}
+
+                  {/* === INLINE STAGE EDITORS === */}
+
+                  {selDef.id === 'concept' && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <strong>Concept &amp; Provenance Editor</strong>
+                        <button type="button" class="as-btn as-btn-sm as-btn-primary" onClick={() => void saveConcept()}>
+                          Save Concept
+                        </button>
+                      </div>
+                      <textarea
+                        class="as-textarea"
+                        rows={3}
+                        value={editPrompt}
+                        onInput={(e) => setEditPrompt((e.target as HTMLTextAreaElement).value)}
+                        placeholder="Character concept prompt…"
+                      />
+                      <div class="as-concept-form" style="padding:0;border:none;background:transparent">
+                        <input class="as-select" value={editStyle} onInput={(e) => setEditStyle((e.target as HTMLInputElement).value)} placeholder="Style ID" />
+                        <input class="as-select" value={editRig} onInput={(e) => setEditRig((e.target as HTMLInputElement).value)} placeholder="Rig kind (humanoid/quadruped)" />
+                        <input class="as-select" value={editSeed} onInput={(e) => setEditSeed((e.target as HTMLInputElement).value)} placeholder="Seed" />
+                        <input class="as-select" value={editNegPrompt} onInput={(e) => setEditNegPrompt((e.target as HTMLInputElement).value)} placeholder="Negative prompt" />
+                      </div>
+                    </div>
+                  )}
+
+                  {selDef.id === 'mannequin' && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <strong>{useParahuman ? 'MPFB2 Parahuman Pose & Body Guide' : 'Interactive 3D Mannequin & Framing Editor'}</strong>
+                        <button type="button" class="as-btn as-btn-sm" onClick={() => setUseParahuman((v) => !v)}>
+                          Switch to {useParahuman ? 'Stick Mannequin' : 'MPFB2 Parahuman'}
+                        </button>
+                      </div>
+                      <div class="as-inline-editor-frame">
+                        {useParahuman ? (
+                          <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
+                        ) : (
+                          <as-mannequin-editor></as-mannequin-editor>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {(selDef.id === 'proxy-mesh' || selDef.id === 'parahuman-proxy') && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <strong>{useParahuman ? 'MPFB2 Styled Proxy Mesh & Sliders' : '3D Proxy Mesh Inspector'}</strong>
+                        <button type="button" class="as-btn as-btn-sm" onClick={() => setUseParahuman((v) => !v)}>
+                          {useParahuman ? 'Inspect Saved proxy.glb' : 'Edit in MPFB2 Parahuman'}
+                        </button>
+                      </div>
+                      <div class="as-inline-editor-frame">
+                        {useParahuman ? (
+                          <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
+                        ) : proxyGlbArt ? (
+                          <as-mesh-viewer src={fileUrl(selectedDir, proxyGlbArt.path, proxyGlbArt.sha256)}></as-mesh-viewer>
+                        ) : (
+                          <div class="as-muted" style="padding:24px">No proxy.glb produced yet — switch to MPFB2 Parahuman or run proxy-mesh stage.</div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {selDef.id === 'rig' && proxyGlbArt && (
+                    <div class="as-stage-editor-box">
+                      <strong>3D Rig &amp; Skeleton Check ({proxyGlbArt.path})</strong>
+                      <div class="as-inline-editor-frame">
+                        <as-mesh-viewer src={fileUrl(selectedDir, proxyGlbArt.path, proxyGlbArt.sha256)}></as-mesh-viewer>
+                      </div>
+                    </div>
+                  )}
+
+                  {(selDef.id === 'vdtm-pack' || selDef.id === 'vdtm-export') && vdtmArt && (
+                    <div class="as-stage-editor-box">
+                      <strong>Live Bone-Local VDTM 3D Orbit Viewer ({vdtmArt.path})</strong>
+                      <div class="as-inline-editor-frame">
+                        <as-vdtm-viewer src={fileUrl(selectedDir, vdtmArt.path, vdtmArt.sha256)}></as-vdtm-viewer>
+                      </div>
+                    </div>
+                  )}
+
+                  {(selDef.id === 'splat-bake' || selDef.id === 'splat-export') && splatArt && (
+                    <div class="as-stage-editor-box">
+                      <strong>Bound 3DGS Splat Viewer ({splatArt.path})</strong>
+                      <div class="as-inline-editor-frame">
+                        <as-splat-viewer manifest={fileUrl(selectedDir, splatArt.path, splatArt.sha256)} title={manifest.name}></as-splat-viewer>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Arguments & Metrics */}
+                  <div class="as-meta-cols">
+                    <div class="as-panel" style="background:var(--surface-2)">
+                      <h4 style="margin:0;font-size:11.5px;color:var(--text-muted)">ARGUMENTS / CONFIG</h4>
+                      {Object.keys(selState?.args ?? {}).length > 0 ? (
+                        <div class="as-kv-grid">
+                          {Object.entries(selState!.args!).map(([k, v]) => (
+                            <div key={k} class="as-kv">
+                              <span class="as-muted">{k}</span>
+                              <code class="as-mono">{typeof v === 'object' ? JSON.stringify(v) : String(v)}</code>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span class="as-muted">Default stage parameters</span>
+                      )}
+                    </div>
+                    <div class="as-panel" style="background:var(--surface-2)">
+                      <h4 style="margin:0;font-size:11.5px;color:var(--text-muted)">QUALITY &amp; STAGE METRICS</h4>
+                      {Object.keys(selState?.metrics ?? {}).length > 0 ? (
+                        <div class="as-kv-grid">
+                          {Object.entries(selState!.metrics!).map(([k, v]) => (
+                            <div key={k} class="as-kv">
+                              <span class="as-muted">{k}</span>
+                              <code class="as-mono">{typeof v === 'object' ? JSON.stringify(v) : String(v)}</code>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <span class="as-muted">No metrics recorded yet</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Produced Artifacts Grid */}
+                  <div>
+                    <h4 style="margin:4px 0 8px;font-size:12px;color:var(--text-dim)">
+                      Produced Artifacts ({selState?.outputs?.length ?? 0})
+                    </h4>
+                    {(selState?.outputs?.length ?? 0) === 0 ? (
+                      <div class="as-muted">No output artifacts recorded yet for this stage.</div>
+                    ) : (
+                      <div class="as-gallery compact">
+                        {selState!.outputs!.map((art) => {
+                          const url = fileUrl(selectedDir, art.path, art.sha256);
+                          const isVisual = art.kind === 'image' || art.kind === 'contact_sheet';
+                          const isTextual = art.kind === 'json' || art.kind === 'report' || art.kind === 'text';
+                          return (
+                            <div key={art.path} class="as-asset-card" style={jsonPreviews[art.path] ? 'grid-column:1/-1' : undefined}>
+                              {isVisual ? (
+                                <div class="as-card-stage" onClick={() => setLightbox({ url, label: art.label })}>
+                                  <div class="as-stage-badges">
+                                    <span class="as-chip">{art.kind}</span>
+                                    <span class="as-chip">{fmtBytes(art.bytes)}</span>
+                                  </div>
+                                  <img src={url} alt={art.label} loading="lazy" />
+                                </div>
+                              ) : art.kind === 'video' ? (
+                                <div class="as-card-stage">
+                                  <video src={url} controls muted loop playsInline style="max-width:100%;max-height:100%" />
+                                </div>
+                              ) : null}
+                              <div class="as-card-body">
+                                <div class="as-card-title">{art.label}</div>
+                                <div class="as-card-meta">{art.path}</div>
+                                {jsonPreviews[art.path] && (
+                                  <pre class="as-log-box" style="margin-top:6px;max-height:220px">{jsonPreviews[art.path]}</pre>
+                                )}
+                              </div>
+                              <div class="as-card-foot">
+                                <span class="as-muted as-mono">{fmtBytes(art.bytes)}</span>
+                                <div class="as-btn-row">
+                                  {isTextual && (
+                                    <button type="button" class="as-btn as-btn-sm" onClick={() => void toggleJsonPreview(art)}>
+                                      {jsonPreviews[art.path] ? 'Hide' : 'Inspect'}
+                                    </button>
+                                  )}
+                                  <a class="as-btn as-btn-sm" href={url} target="_blank" rel="noreferrer">Raw</a>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Run History */}
+                  {(selState?.history?.length ?? 0) > 0 && (
+                    <div>
+                      <h4 style="margin:4px 0 8px;font-size:12px;color:var(--text-dim)">Run History</h4>
+                      <div class="as-list">
+                        {[...selState!.history!].reverse().map((h) => (
+                          <div key={h.run_id} class="as-list-row">
+                            <span>
+                              <span class="as-pill as-pill-muted">{h.status}</span>{' '}
+                              <code class="as-mono">{h.run_id}</code> · {fmtSecs(h.duration_s)} · {h.host || 'local'}
+                            </span>
+                            <code class="as-muted">{(h.command ?? []).join(' ')}</code>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Bound 3DGS Splat Toolbox (shown for splat/hybrid assets or via toggle) */}
+              {(isSplatAsset || jobs.length > 0) && (
+                <div class="as-panel">
+                  <div class="as-row-head">
+                    <h3 style="margin:0;font-size:13px">Bound 3DGS Splat Catalog &amp; 15 Repair Tools</h3>
+                    <div class="as-btn-row">
+                      {(['normal', 'optional', 'check', 'fix'] as const).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          class={`as-pill-btn ${splatFilter === k ? 'active' : ''}`}
+                          onClick={() => setSplatFilter(k)}
+                        >
+                          {k} ({splatTools.filter((t) => t.kind === k).length})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div class="as-list">
+                    {visibleSplatTools.map((t) => (
+                      <div key={t.id} class="as-list-row">
+                        <div>
+                          <strong>{t.id}</strong> <span class="as-pill as-pill-gold">{t.applies_to}</span>{' '}
+                          <span class="as-muted">[{t.host}]</span> — {t.summary}
+                        </div>
+                        <button
+                          type="button"
+                          class="as-btn as-btn-sm"
+                          onClick={async () => {
+                            const res = await apiJson<JobRecord & { native?: boolean }>(`${apiBase(projectId)}/splat/run`, {
+                              method: 'POST',
+                              body: JSON.stringify({ dir: selectedDir, toolId: t.id }),
+                            });
+                            if (res.id) {
+                              setActiveJobId(res.id);
+                              setShowLog(true);
+                              onToast(`Started splat tool ${t.id}`);
+                            } else {
+                              onToast(`Tool ${t.id} inspected natively`);
+                            }
+                          }}
+                        >
+                          Run
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
-      {manifest && (
-        <div class="as-panel">
-          <div class="as-row-head">
-            <h3>
-              Lineage DAG: {manifest.name} <span class="as-pill as-pill-gold">{manifest.kind}</span>
-            </h3>
-            <button
-              type="button"
-              class="as-btn as-btn-primary"
-              onClick={async () => {
-                await apiJson(`${apiBase(projectId)}/pipeline/adopt`, {
-                  method: 'POST',
-                  body: JSON.stringify({ dir: selectedDir }),
-                });
-                onToast('Adopted & refreshed pipeline.json');
-                void loadWorkspace();
-              }}
-            >
-              Adopt / Refresh Manifest
-            </button>
-          </div>
-          <div class="as-stage-strip">
-            {stages.map((s) => {
-              const st = manifest.stages?.[s.id];
-              const cls = `as-stage-pill st-${st?.status ?? 'pending'} ${st?.stale ? 'st-stale' : ''}`;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  class={cls}
-                  title={st?.stale ? `Stale: ${st.stale_why}` : s.summary}
-                  onClick={() => void runStage(s.id)}
-                >
-                  <span>{s.label}</span>
-                  <span class="as-muted as-mono">{st?.stale ? 'stale' : st?.status ?? 'pending'}</span>
-                </button>
-              );
-            })}
+      {lightbox && (
+        <div class="as-lightbox" onClick={() => setLightbox(null)}>
+          <div class="as-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <div class="as-row-head">
+              <strong>{lightbox.label}</strong>
+              <button type="button" class="as-btn as-btn-sm" onClick={() => setLightbox(null)}>Close</button>
+            </div>
+            <img src={lightbox.url} alt={lightbox.label} />
           </div>
         </div>
       )}
-
-      <div class="as-panel">
-        <div class="as-row-head">
-          <h3>Live SSE Job Runner ({jobs.length})</h3>
-          {activeJobId && jobStatus === 'running' && (
-            <button type="button" class="as-btn" onClick={() => void cancelJob(activeJobId)}>
-              Cancel Active Job
-            </button>
-          )}
-        </div>
-        {activeJobId && (
-          <>
-            <div class="as-muted as-mono">
-              Job {activeJobId} · {jobStatus} ({Math.round(jobProgress * 100)}%)
-            </div>
-            <div class="as-progress-bar">
-              <div class="as-progress-fill" style={`width:${Math.round(jobProgress * 100)}%`} />
-            </div>
-            <pre class="as-log-box">{jobLogs.join('\n') || 'Waiting for SSE events…'}</pre>
-          </>
-        )}
-        <div class="as-list">
-          {jobs.slice(0, 8).map((j) => (
-            <div key={j.id} class="as-list-row" style="cursor:pointer" onClick={() => setActiveJobId(j.id)}>
-              <div>
-                <strong>{j.label}</strong> <span class="as-pill as-pill-muted">{j.status}</span>{' '}
-                <span class="as-muted">
-                  {j.assetId} · {j.host}
-                </span>
-              </div>
-              <span class="as-muted as-mono">{j.id}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div class="as-panel">
-        <div class="as-row-head">
-          <h3>Bound 3DGS Splat Catalog &amp; Repair Tools ({visibleTools.length})</h3>
-          <div class="as-btn-row">
-            {(['all', 'normal', 'optional', 'check', 'fix'] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                class={`as-pill-btn ${splatFilter === k ? 'active' : ''}`}
-                onClick={() => setSplatFilter(k)}
-              >
-                {k}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div class="as-list">
-          {visibleTools.map((t) => (
-            <div key={t.id} class="as-list-row">
-              <div>
-                <strong>{t.id}</strong> <span class="as-pill as-pill-gold">{t.kind}</span>{' '}
-                <span class="as-muted">[{t.applies_to} · {t.host}]</span> — {t.summary}
-              </div>
-              <code class="as-muted">{t.script}</code>
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
+    </div>
   );
 }
