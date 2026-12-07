@@ -1,0 +1,19 @@
+import { defineConfig } from 'vitest/config';
+import path from 'node:path';
+
+export default defineConfig({
+  resolve: {
+    alias: {
+      '@asset-studio/core': path.resolve(__dirname, 'packages/core/src/index.ts'),
+      '@asset-studio/viewer-core': path.resolve(__dirname, 'packages/viewer-core/src/index.ts'),
+      '@asset-studio/viewer-vdtm': path.resolve(__dirname, 'packages/viewer-vdtm/src/index.ts'),
+      '@asset-studio/viewer-mesh': path.resolve(__dirname, 'packages/viewer-mesh/src/index.ts'),
+      '@asset-studio/viewer-splat': path.resolve(__dirname, 'packages/viewer-splat/src/index.ts'),
+      '@asset-studio/viewer-media': path.resolve(__dirname, 'packages/viewer-media/src/index.ts'),
+    },
+  },
+  test: {
+    include: ['packages/*/test/**/*.test.ts'],
+    environment: 'node',
+  },
+});

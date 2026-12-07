@@ -1,0 +1,130 @@
+import { build } from 'esbuild';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const pkgRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(pkgRoot, '../..');
+const outDir = path.join(repoRoot, 'dist', 'embed');
+
+fs.mkdirSync(outDir, { recursive: true });
+
+const BUNDLES = [
+  {
+    id: 'vdtm',
+    entry: path.join(pkgRoot, 'src', 'vdtm-viewer.ts'),
+    outJs: 'vdtm-viewer.bundle.mjs',
+    outCss: 'vdtm-viewer.css',
+    cssSources: [path.join(repoRoot, 'packages/viewer-vdtm/src/styles.css')],
+  },
+  {
+    id: 'mesh',
+    entry: path.join(pkgRoot, 'src', 'mesh-viewer.ts'),
+    outJs: 'mesh-viewer.bundle.mjs',
+    outCss: 'mesh-viewer.css',
+    cssSources: [path.join(repoRoot, 'packages/viewer-mesh/src/styles.css')],
+  },
+  {
+    id: 'splat',
+    entry: path.join(pkgRoot, 'src', 'splat-viewer.ts'),
+    outJs: 'splat-viewer.bundle.mjs',
+    outCss: 'splat-viewer.css',
+    cssSources: [path.join(repoRoot, 'packages/viewer-splat/src/styles.css')],
+  },
+  {
+    id: 'media',
+    entry: path.join(pkgRoot, 'src', 'media-viewer.ts'),
+    outJs: 'media-viewer.bundle.mjs',
+    outCss: 'media-viewer.css',
+    cssSources: [path.join(repoRoot, 'packages/viewer-media/src/styles.css')],
+  },
+  {
+    id: 'all',
+    entry: path.join(pkgRoot, 'src', 'all-viewers.ts'),
+    outJs: 'all-viewers.bundle.mjs',
+    outCss: 'all-viewers.css',
+    cssSources: [
+      path.join(repoRoot, 'packages/viewer-vdtm/src/styles.css'),
+      path.join(repoRoot, 'packages/viewer-mesh/src/styles.css'),
+      path.join(repoRoot, 'packages/viewer-splat/src/styles.css'),
+      path.join(repoRoot, 'packages/viewer-media/src/styles.css'),
+    ],
+  },
+];
+
+function sha256File(filePath) {
+  const data = fs.readFileSync(filePath);
+  return {
+    bytes: data.byteLength,
+    sha256: crypto.createHash('sha256').update(data).digest('hex'),
+  };
+}
+
+function readGitMeta() {
+  try {
+    const commit = execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const dirty =
+      execFileSync('git', ['status', '--porcelain'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim().length > 0;
+    return { commit: commit || null, dirty };
+  } catch {
+    return { commit: null, dirty: true };
+  }
+}
+
+const manifestBundles = {};
+
+for (const bundle of BUNDLES) {
+  const jsPath = path.join(outDir, bundle.outJs);
+  await build({
+    entryPoints: [bundle.entry],
+    outfile: jsPath,
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: true,
+    sourcemap: true,
+    logLevel: 'info',
+  });
+
+  const cssPath = path.join(outDir, bundle.outCss);
+  const combinedCss = bundle.cssSources
+    .map((p) => `/* ${path.relative(repoRoot, p)} */\n${fs.readFileSync(p, 'utf8')}`)
+    .join('\n\n');
+  fs.writeFileSync(cssPath, combinedCss, 'utf8');
+
+  const jsMeta = sha256File(jsPath);
+  const cssMeta = sha256File(cssPath);
+  manifestBundles[bundle.id] = {
+    js: bundle.outJs,
+    jsBytes: jsMeta.bytes,
+    jsSha256: jsMeta.sha256,
+    css: bundle.outCss,
+    cssBytes: cssMeta.bytes,
+    cssSha256: cssMeta.sha256,
+  };
+  console.log(
+    `[embed] ${bundle.id.padEnd(6)} -> ${bundle.outJs} (${(jsMeta.bytes / 1024).toFixed(1)} KB) + ${bundle.outCss} (${(cssMeta.bytes / 1024).toFixed(1)} KB)`,
+  );
+}
+
+const manifest = {
+  schema: 'asset-studio-embed/1',
+  builtAt: new Date().toISOString(),
+  source: readGitMeta(),
+  bundles: manifestBundles,
+};
+
+fs.writeFileSync(path.join(outDir, 'embed-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+console.log(`[embed] wrote ${path.relative(repoRoot, path.join(outDir, 'embed-manifest.json'))}`);

@@ -1,0 +1,199 @@
+.as-media-host {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.as-media-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: #12161d;
+  color: #e2e8f0;
+  font-family: system-ui, -apple-system, sans-serif;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.as-media-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #1a202c;
+  border-bottom: 1px solid #2d3748;
+  font-size: 12px;
+}
+
+.as-media-btn,
+.as-media-select,
+.as-media-input,
+.as-media-num {
+  background: #252f3f;
+  color: #e2e8f0;
+  border: 1px solid #374151;
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.as-media-btn {
+  cursor: pointer;
+}
+
+.as-media-btn.active {
+  background: #2563eb;
+  border-color: #3b82f6;
+}
+
+.as-media-num {
+  width: 52px;
+}
+
+.as-media-spacer {
+  flex: 1;
+}
+
+.as-media-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.as-media-stage {
+  position: relative;
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 8px;
+}
+
+.as-checker {
+  background-image:
+    linear-gradient(45deg, #1a202c 25%, transparent 25%),
+    linear-gradient(-45deg, #1a202c 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1a202c 75%),
+    linear-gradient(-45deg, transparent 75%, #1a202c 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.as-img {
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+.as-pixelated {
+  image-rendering: pixelated;
+}
+
+.as-sbs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+}
+
+.as-sbs-pane {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.as-sbs-pane figcaption {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.as-swipe-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.as-swipe-top {
+  position: absolute;
+  inset: 0;
+}
+
+.as-swipe-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #38bdf8;
+  pointer-events: none;
+}
+
+.as-swipe-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  margin: 0;
+}
+
+.as-audio-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px;
+}
+
+.as-annotator-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: rgba(15, 23, 42, 0.18);
+  cursor: crosshair;
+}
+
+.as-annotator-box {
+  position: absolute;
+  border: 2px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  pointer-events: none;
+}
+
+.as-annotator-panel {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: min(340px, calc(100% - 20px));
+  background: #111827;
+  border: 1px solid #374151;
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: default;
+}
+
+.as-annotator-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.as-annotator-row {
+  display: flex;
+  gap: 6px;
+}
+
+.as-annotator-row input {
+  flex: 1;
+}

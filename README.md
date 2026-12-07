@@ -1,0 +1,34 @@
+# Asset Studio
+
+Modular, multi-project asset viewing, parametric authoring, CMS/review, and pipeline orchestration workbench built on **TypeScript + Go** (with optional Rust `crates/rvdtm` GPU batch baking and quarantined stateless `workers/py/` compute kernels).
+
+## Workspace Layout
+
+- `packages/` — Independently importable TypeScript packages (`@asset-studio/*`):
+  - `core` — Universal schemas, `.rvdtm` / `rvdtm-engine-v1` / `.glb` parsers, ComfyUI PNG metadata extractor.
+  - `viewer-core` — Unified `ViewportHandle`, in-process `CameraSync`, persistent WebGL pool, 2D overlay helpers.
+  - `viewer-vdtm` — Zero-dependency WebGL2 Bone-Local VDTM + Face Fusion viewer (`.rvdtm` & `rvdtm-engine-v1`).
+  - `viewer-mesh` — Three.js GLB viewer with persistent renderer, `AnimationMixer` clips, custom mesh loader hook, and 3D Socket Nudge Gizmo.
+  - `viewer-splat` — PlayCanvas + `@viggle/splat-engine` + `spz-js` splat character viewer with bones overlay, cloth layers, matte core, finish shader, and callback-driven defect annotator.
+  - `viewer-media` — 2D image compare/swipe, sprite player, 3×3 tileset & 2×2 wall-set seam testers, Web Audio sound-bank auditioner, video player, and spatial `<as-review-annotator>`.
+  - `embed` — Dual-target esbuild pipeline emitting gitignored zero-importmap Web Component bundles (`dist/embed/*.bundle.mjs` + `*.css`).
+- `cmd/studio` & `internal/` — Single static Go CLI & server (`studio`).
+- `docs/` — Architecture notes and design records.
+
+## Quick Start
+
+```bash
+pnpm install
+pnpm test
+pnpm build
+go test ./...
+go build -o bin/studio ./cmd/studio
+```
+
+### Export Zero-Server Web Component Bundles
+
+Sync self-contained bundles (zero Node/bundler or server needed) into any external project:
+
+```bash
+./bin/studio export-embed /path/to/consumer/vendor/asset-studio --only vdtm,mesh,media
+```

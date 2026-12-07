@@ -1,0 +1,42 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+bin/
+target/
+.pnpm-store/
+
+# Excluded from git per repo policy: examples, workspaces, and binary assets/packs
+examples/
+assets/
+workspace/
+packages/parahuman-data/packs/
+*.aspack
+*.glb
+*.gltf
+*.rvdtm
+*.vsplat
+*.spz
+*.ply
+*.mp4
+*.webm
+*.wav
+*.ogg
+
+# Local SQLite stores & runtime scratch
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.runtime/
+.cache/
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.log

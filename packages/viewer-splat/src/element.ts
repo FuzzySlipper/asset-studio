@@ -1,0 +1,193 @@
+import { dispatchStudioEvent } from '@asset-studio/viewer-core';
+import { mountSplatViewer, type SplatViewerHandle } from './viewer.js';
+
+/**
+ * Self-contained `<as-splat-viewer>` Custom Element (zero server, zero importmaps).
+ * Attributes: `manifest` (or `src`), `splat-url`, `clip`, `variant`, `bones`, `title`, `asset-id`.
+ */
+export class AsSplatViewerElement extends HTMLElement {
+  static get observedAttributes(): string[] {
+    return ['manifest', 'src', 'splat-url', 'clip', 'variant', 'bones', 'title'];
+  }
+
+  private handle: SplatViewerHandle | null = null;
+  private stageEl: HTMLDivElement | null = null;
+  private clipEl: HTMLSelectElement | null = null;
+  private variantEl: HTMLSelectElement | null = null;
+  private statusEl: HTMLSpanElement | null = null;
+  private playing = true;
+  private showBones = false;
+  private annotator: { dispose(): void } | null = null;
+
+  get viewport(): SplatViewerHandle | null {
+    return this.handle;
+  }
+
+  connectedCallback(): void {
+    if (this.stageEl) return;
+    this.classList.add('as-splat-host');
+    const title = this.getAttribute('title') || 'Splat Viewer';
+    this.showBones = this.hasAttribute('bones') && this.getAttribute('bones') !== 'false';
+
+    this.innerHTML = `
+      <div class="sv-shell">
+        <div class="sv-toolbar">
+          <span class="sv-title" data-role="title">${title}</span>
+          <select class="sv-select" data-role="clip" aria-label="Clip"></select>
+          <select class="sv-select hidden" data-role="variant" aria-label="Variant"></select>
+          <button class="sv-btn" data-act="play" type="button">Pause</button>
+          <button class="sv-btn" data-act="fit" type="button">Fit</button>
+          <button class="sv-btn ${this.showBones ? 'active' : ''}" data-act="bones" type="button">Bones</button>
+          <button class="sv-btn" data-act="mark" type="button">Mark Defect</button>
+          <span class="sv-spacer"></span>
+          <span data-role="status" style="color:#94a3b8;">Loading…</span>
+        </div>
+        <div class="sv-stage" data-role="stage"></div>
+      </div>
+    `;
+
+    this.stageEl = this.querySelector('[data-role="stage"]');
+    this.clipEl = this.querySelector('[data-role="clip"]');
+    this.variantEl = this.querySelector('[data-role="variant"]');
+    this.statusEl = this.querySelector('[data-role="status"]');
+
+    this.mountInner();
+
+    const playBtn = this.querySelector<HTMLButtonElement>('[data-act="play"]');
+    const bonesBtn = this.querySelector<HTMLButtonElement>('[data-act="bones"]');
+    const markBtn = this.querySelector<HTMLButtonElement>('[data-act="mark"]');
+
+    this.clipEl?.addEventListener('change', () => {
+      const clip = this.clipEl!.value;
+      this.handle?.setClip?.(clip);
+      dispatchStudioEvent(this, 'as:clip-change', { clip });
+    });
+    this.variantEl?.addEventListener('change', () => {
+      void this.handle?.setVariant(this.variantEl!.value || null);
+    });
+    playBtn?.addEventListener('click', () => {
+      this.playing = !this.playing;
+      this.handle?.setPlaying?.(this.playing);
+      playBtn.textContent = this.playing ? 'Pause' : 'Play';
+    });
+    this.querySelector('[data-act="fit"]')?.addEventListener('click', () => this.handle?.fit());
+    bonesBtn?.addEventListener('click', () => {
+      this.showBones = !this.showBones;
+      bonesBtn.classList.toggle('active', this.showBones);
+      this.handle?.setShowBones(this.showBones);
+    });
+    markBtn?.addEventListener('click', () => {
+      if (this.annotator) {
+        this.annotator.dispose();
+        this.annotator = null;
+        markBtn.classList.remove('active');
+        return;
+      }
+      markBtn.classList.add('active');
+      this.annotator =
+        this.handle?.openAnnotator({
+          onClose: () => {
+            this.annotator = null;
+            markBtn.classList.remove('active');
+          },
+          onSaved: () => {
+            this.annotator = null;
+            markBtn.classList.remove('active');
+          },
+        }) ?? null;
+    });
+  }
+
+  private mountInner(): void {
+    if (!this.stageEl) return;
+    this.handle?.dispose();
+    const manifestUrl = this.getAttribute('manifest') || this.getAttribute('src') || undefined;
+    const splatUrl = this.getAttribute('splat-url') || undefined;
+    if (!manifestUrl && !splatUrl) {
+      if (this.statusEl) this.statusEl.textContent = 'Set manifest="..." or splat-url="..."';
+      return;
+    }
+
+    this.handle = mountSplatViewer(this.stageEl, {
+      manifestUrl,
+      splatUrl,
+      clip: this.getAttribute('clip') || undefined,
+      variant: this.getAttribute('variant') || undefined,
+      showBones: this.showBones,
+      assetMeta: {
+        id: this.getAttribute('asset-id') || 'character',
+        title: this.getAttribute('title') || undefined,
+      },
+      onDefectSubmit: (ticket) => {
+        dispatchStudioEvent(this, 'as:defect-mark', ticket);
+      },
+      onReady: (info) => {
+        if (this.clipEl) {
+          this.clipEl.innerHTML = '';
+          for (const [id, lbl] of [
+            ['rest', 'Rest'],
+            ...info.clips.map((c) => [c.id, c.label || c.id] as [string, string]),
+          ]) {
+            const opt = document.createElement('option');
+            opt.value = id;
+            opt.textContent = lbl;
+            this.clipEl.appendChild(opt);
+          }
+          if (info.clips.length && !this.getAttribute('clip')) {
+            this.handle?.setClip?.(info.clips[0].id);
+          }
+        }
+        if (this.variantEl) {
+          if (info.variants.length) {
+            this.variantEl.classList.remove('hidden');
+            this.variantEl.innerHTML = '<option value="">Default</option>';
+            for (const v of info.variants) {
+              const opt = document.createElement('option');
+              opt.value = v;
+              opt.textContent = v;
+              this.variantEl.appendChild(opt);
+            }
+          } else {
+            this.variantEl.classList.add('hidden');
+          }
+        }
+        if (this.statusEl) this.statusEl.textContent = `Ready · ${info.joints} bones`;
+        dispatchStudioEvent(this, 'as:ready', info);
+      },
+      onError: (err) => {
+        if (this.statusEl) this.statusEl.textContent = `Error: ${err.message}`;
+        dispatchStudioEvent(this, 'as:error', { message: err.message });
+      },
+    });
+  }
+
+  attributeChangedCallback(name: string, oldVal: string | null, newVal: string | null): void {
+    if (oldVal === newVal || !this.stageEl) return;
+    if (name === 'manifest' || name === 'src' || name === 'splat-url') {
+      this.mountInner();
+    } else if (name === 'clip' && newVal) {
+      this.handle?.setClip?.(newVal);
+    } else if (name === 'variant') {
+      void this.handle?.setVariant(newVal || null);
+    } else if (name === 'bones') {
+      this.showBones = newVal !== null && newVal !== 'false';
+      this.handle?.setShowBones(this.showBones);
+    } else if (name === 'title') {
+      const el = this.querySelector('[data-role="title"]');
+      if (el) el.textContent = newVal || 'Splat Viewer';
+    }
+  }
+
+  disconnectedCallback(): void {
+    this.annotator?.dispose();
+    this.annotator = null;
+    this.handle?.dispose();
+    this.handle = null;
+  }
+}
+
+export function defineSplatViewerElement(tagName = 'as-splat-viewer'): void {
+  if (typeof customElements !== 'undefined' && !customElements.get(tagName)) {
+    customElements.define(tagName, AsSplatViewerElement);
+  }
+}
