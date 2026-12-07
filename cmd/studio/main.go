@@ -50,6 +50,16 @@ func main() {
 		err = runExportEmbed(args)
 	case "parahuman":
 		err = runParahuman(args)
+	case "pipeline":
+		err = runPipeline(args)
+	case "splat":
+		err = runSplat(args)
+	case "vdtm":
+		err = runVDTM(args)
+	case "glb":
+		err = runGLB(args)
+	case "imgops":
+		err = runImgOps(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -78,6 +88,11 @@ Commands:
   feed           Publish proof images/videos to an Asset Workbench Feed (/feed)
   export-embed   Sync standalone zero-server Web Component bundles to a consumer directory
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
+  pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
+  splat          Inspect bound 3DGS splat catalog, status, and repair tool plans (--json)
+  vdtm           Inspect .rvdtm v1 binary containers (--json)
+  glb            Inspect binary glTF 2.0 (.glb) meshes, skins, and clips (--json)
+  imgops         Native Go 2D image ops: cutout, tight-union sheet, montage, batch-expand
   version        Print studio CLI version`)
 }
 
@@ -143,6 +158,7 @@ func runServe(args []string) error {
 
 	srv, err := server.New(server.Options{
 		Projects:       projects,
+		RepoRoot:       findRepoRoot(),
 		DevWebDir:      *devWeb,
 		ParahumanPacks: pDir,
 		HubMode:        hubMode,

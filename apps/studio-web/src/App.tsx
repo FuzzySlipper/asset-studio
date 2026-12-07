@@ -13,10 +13,12 @@ import {
   type ProjectsResponse,
   type ReviewItem,
 } from './api.js';
+import { PipelinesView } from './PipelinesView.js';
 
 type NavTab =
   | 'overview'
   | 'catalog'
+  | 'pipelines'
   | 'concepts'
   | 'reviews'
   | 'provenance'
@@ -183,7 +185,10 @@ export function App() {
             </button>
           ))}
 
-          <div class="as-nav-section">Curation</div>
+          <div class="as-nav-section">Curation & Pipelines</div>
+          <button type="button" class={`as-nav-item ${tab === 'pipelines' ? 'active' : ''}`} onClick={() => { setTab('pipelines'); setSelectedAsset(null); }}>
+            Pipelines & Live Jobs
+          </button>
           <button type="button" class={`as-nav-item ${tab === 'concepts' ? 'active' : ''}`} onClick={() => { setTab('concepts'); setSelectedAsset(null); }}>
             Concepts ({concepts.candidates.length})
           </button>
@@ -293,6 +298,8 @@ export function App() {
                 })}
               </div>
             </section>
+          ) : tab === 'pipelines' ? (
+            <PipelinesView projectId={projectId} onToast={showToast} />
           ) : tab === 'concepts' ? (
             <ConceptsView
               projectId={projectId}

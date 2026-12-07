@@ -102,6 +102,69 @@ export interface ConceptApproval {
   approvedAt: string;
 }
 
+export interface PipelineStageDef {
+  id: string;
+  order: number;
+  label: string;
+  track: string;
+  summary: string;
+  depends_on?: string[];
+}
+
+export interface PipelineAssetSummary {
+  id: string;
+  name: string;
+  kind: string;
+  dir: string;
+  tracks: string[];
+  has_manifest: boolean;
+  stage_counts: Record<string, number>;
+  stale_count: number;
+  updated_at?: string;
+}
+
+export interface PipelineStageState {
+  status: string;
+  stale?: boolean;
+  stale_why?: string;
+  duration_s?: number;
+  error?: string;
+}
+
+export interface PipelineManifest {
+  id: string;
+  name: string;
+  kind: string;
+  tracks: string[];
+  stages: Record<string, PipelineStageState>;
+}
+
+export interface SplatToolSpec {
+  id: string;
+  order: number;
+  kind: 'normal' | 'optional' | 'check' | 'fix';
+  label: string;
+  applies_to: string;
+  host: string;
+  stage_map: string;
+  script: string;
+  summary: string;
+  when_to_use?: string;
+}
+
+export interface JobRecord {
+  id: string;
+  project: string;
+  assetId?: string;
+  stage?: string;
+  label: string;
+  host: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'canceled';
+  progress: number;
+  error?: string;
+  createdAt: string;
+}
+
 export function apiBase(projectId: string): string {
   return `/api/v1/p/${encodeURIComponent(projectId)}`;
 }

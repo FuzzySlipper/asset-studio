@@ -18,7 +18,9 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
+	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/plugins"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 )
@@ -46,10 +48,11 @@ type ProjectRuntime struct {
 
 // Options configures the dual-mode Asset Studio HTTP server.
 type Options struct {
-	Projects        []*config.ProjectConfig
-	DevWebDir       string // Optional disk override instead of //go:embed webdist
-	ParahumanPacks  string // Optional path to packages/parahuman-data/packs
-	HubMode         bool
+	Projects       []*config.ProjectConfig
+	RepoRoot       string // Asset Studio repo root (for node-worker / workers/py resolution)
+	DevWebDir      string // Optional disk override instead of //go:embed webdist
+	ParahumanPacks string // Optional path to packages/parahuman-data/packs
+	HubMode        bool
 }
 
 // Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
@@ -58,24 +61,35 @@ type Server struct {
 	projectOrder   []string
 	defaultProject string
 	hubMode        bool
+	repoRoot       string
 	devWebDir      string
 	parahumanPacks string
+	scheduler      *jobs.Scheduler
+	pipelines      *pipelines.Runner
 	startedAt      time.Time
 	mux            *http.ServeMux
 }
 
-// New initializes all project stores, catalog indexers, plugin proxies, and HTTP routes.
+// New initializes all project stores, catalog indexers, plugin proxies, job scheduler, and HTTP routes.
 func New(opts Options) (*Server, error) {
 	if len(opts.Projects) == 0 {
 		return nil, errors.New("at least one project config is required")
 	}
+	repoRoot := opts.RepoRoot
+	if repoRoot == "" {
+		repoRoot = "."
+	}
+	sched := jobs.NewScheduler(2)
 	s := &Server{
 		projects:       make(map[string]*ProjectRuntime, len(opts.Projects)),
 		projectOrder:   make([]string, 0, len(opts.Projects)),
 		defaultProject: opts.Projects[0].Project,
 		hubMode:        opts.HubMode || len(opts.Projects) > 1,
+		repoRoot:       repoRoot,
 		devWebDir:      opts.DevWebDir,
 		parahumanPacks: opts.ParahumanPacks,
+		scheduler:      sched,
+		pipelines:      pipelines.NewRunner(repoRoot, sched),
 		startedAt:      time.Now().UTC(),
 		mux:            http.NewServeMux(),
 	}
@@ -106,8 +120,11 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
-// Close shuts down all SQLite stores and plugin sidecars cleanly.
+// Close shuts down all SQLite stores, plugin sidecars, and background jobs cleanly.
 func (s *Server) Close() {
+	if s.scheduler != nil {
+		s.scheduler.Close()
+	}
 	for _, rt := range s.projects {
 		if rt.Plugins != nil {
 			rt.Plugins.Close()
@@ -196,6 +213,9 @@ func (s *Server) handleProjectAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) {
+	if s.dispatchPipelineAndJobRoutes(rt, sub, w, r) {
+		return
+	}
 	switch {
 	case sub == "catalog" && r.Method == http.MethodGet:
 		s.handleCatalog(rt, w, r)

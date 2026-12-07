@@ -1,0 +1,23 @@
+[package]
+name = "vdtm-bake-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Optional native wgpu Bone-Local VDTM (.rvdtm) inspector, renderer, sprite-sheet baker, and batch runner for asset-studio"
+
+[[bin]]
+name = "vdtm-bake"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+image.workspace = true
+rvdtm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true

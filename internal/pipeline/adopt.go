@@ -1,0 +1,600 @@
+package pipeline
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const timeRFC3339 = "2006-01-02T15:04:05Z"
+
+func readJSONMap(path string) (map[string]any, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func strVal(m map[string]any, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func floatVal(m map[string]any, key string) (float64, bool) {
+	if m == nil {
+		return 0, false
+	}
+	v, ok := m[key]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+func int64Val(m map[string]any, key string) (int64, bool) {
+	f, ok := floatVal(m, key)
+	if !ok {
+		return 0, false
+	}
+	return int64(f), true
+}
+
+func fileMtimeISO(absPath string) string {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return ""
+	}
+	return info.ModTime().UTC().Format(timeRFC3339)
+}
+
+func firstExisting(assetDir string, candidates ...string) string {
+	for _, c := range candidates {
+		if _, err := os.Stat(ResolveArtifactPath(assetDir, c)); err == nil {
+			return c
+		}
+	}
+	return ""
+}
+
+func makeArtifact(assetDir, key, label, relOrAbs string, kind ArtifactKind) (Artifact, bool) {
+	abs := ResolveArtifactPath(assetDir, relOrAbs)
+	dg, sz, exists := FileDigest(abs)
+	if !exists {
+		return Artifact{}, false
+	}
+	rel := relOrAbs
+	if filepath.IsAbs(relOrAbs) {
+		if r, err := filepath.Rel(assetDir, relOrAbs); err == nil && !strings.HasPrefix(r, "..") {
+			rel = filepath.ToSlash(r)
+		}
+	} else {
+		rel = filepath.ToSlash(relOrAbs)
+	}
+	return Artifact{
+		Key:    key,
+		Label:  label,
+		Path:   rel,
+		Kind:   kind,
+		SHA256: dg,
+		Bytes:  sz,
+		Exists: true,
+	}, true
+}
+
+func appendUniqueArtifact(st *StageState, art Artifact) {
+	for _, existing := range st.Outputs {
+		if existing.Path == art.Path {
+			return
+		}
+	}
+	st.Outputs = append(st.Outputs, art)
+}
+
+func daggerRunID(id string) string {
+	if strings.HasPrefix(id, "npc-") {
+		return strings.TrimPrefix(id, "npc-")
+	}
+	if strings.HasPrefix(id, "creature-") {
+		return "c" + strings.TrimPrefix(id, "creature-")
+	}
+	return id
+}
+
+// Adopt inspects an asset directory on disk and synthesizes (or refreshes)
+// a unified `pipeline.json` without modifying or duplicating existing files.
+func Adopt(assetDir string) (*Manifest, error) {
+	absDir, err := filepath.Abs(assetDir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absDir)
+	if err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("asset directory does not exist: %s", absDir)
+	}
+
+	existing, _ := Load(absDir)
+	now := NowISO()
+	m := &Manifest{
+		SchemaVersion: SchemaVersion,
+		ID:            filepath.Base(absDir),
+		Name:          filepath.Base(absDir),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Recipe:        map[string]any{},
+		Stages:        map[string]*StageState{},
+	}
+	if existing != nil {
+		if existing.CreatedAt != "" {
+			m.CreatedAt = existing.CreatedAt
+		}
+		if existing.Name != "" {
+			m.Name = existing.Name
+		}
+		if existing.ID != "" {
+			m.ID = existing.ID
+		}
+		for k, v := range existing.Recipe {
+			m.Recipe[k] = v
+		}
+	}
+
+	// Detect non-character asset pipelines first if explicitly marked.
+	if _, hasBatch := readJSONMap(filepath.Join(absDir, "batch-spec.json")); hasBatch {
+		m.Kind = KindArt2DBatch
+		m.Tracks = []Track{TrackArt2D}
+		initStages(m, existing)
+		adoptArt2DBatch(absDir, m)
+		RefreshStaleness(absDir, m)
+		return m, nil
+	}
+	if _, hasProp := readJSONMap(filepath.Join(absDir, "prop.json")); hasProp {
+		m.Kind = KindProp3D
+		m.Tracks = []Track{TrackProp3D}
+		initStages(m, existing)
+		adoptProp3D(absDir, m)
+		RefreshStaleness(absDir, m)
+		return m, nil
+	}
+	if _, hasSound := readJSONMap(filepath.Join(absDir, "sound_bank.json")); hasSound {
+		m.Kind = KindAudioPack
+		m.Tracks = []Track{TrackAudio}
+		initStages(m, existing)
+		adoptAudioPack(absDir, m)
+		RefreshStaleness(absDir, m)
+		return m, nil
+	}
+
+	// Character pipelines: VDTM, Splat, Parahuman, or Hybrid.
+	hasSplat := false
+	hasVDTM := false
+	hasParahuman := firstExisting(absDir, "parahuman.json") != ""
+
+	npcDoc, hasDaggerNpc := readJSONMap(filepath.Join(absDir, "00-brief", "npc.json"))
+	daggerCharDoc, hasDaggerChar := readJSONMap(filepath.Join(absDir, "character.json"))
+	isDaggerSplat := hasDaggerNpc || (hasDaggerChar && strVal(daggerCharDoc, "recipe") == "bound-scaffold") ||
+		firstExisting(absDir, "02-guide/scaffold/scaffold.glb", "09-game/bound/final", "09-game/bound/playable/character.json") != ""
+	if isDaggerSplat || firstExisting(absDir, "splat_pipeline.json") != "" {
+		hasSplat = true
+	}
+	if firstExisting(absDir,
+		"orbit/vdtm/proxy.glb",
+		"orbit/bank/manifest.json",
+		"orbit/guide/guide.json",
+		"build/vdtm.rvdtm",
+		"orbit/vdtm/vdtm.rvdtm",
+		"generation.json",
+	) != "" {
+		hasVDTM = true
+	}
+	if !hasVDTM && !hasSplat && !hasParahuman {
+		hasVDTM = true
+	}
+
+	tracks := []Track{}
+	if hasParahuman {
+		tracks = append(tracks, TrackParahuman)
+	}
+	if hasVDTM || hasSplat {
+		tracks = append(tracks, TrackShared)
+	}
+	if hasVDTM {
+		tracks = append(tracks, TrackVDTM)
+	}
+	if hasSplat {
+		tracks = append(tracks, TrackSplat)
+	}
+	m.Tracks = tracks
+	switch {
+	case hasVDTM && hasSplat:
+		m.Kind = KindCharacterHybrid
+	case hasSplat:
+		m.Kind = KindCharacterSplat
+	case hasParahuman && !hasVDTM:
+		m.Kind = KindCharacterParahuman
+	default:
+		m.Kind = KindCharacterVDTM
+	}
+
+	initStages(m, existing)
+
+	if hasParahuman {
+		adoptParahuman(absDir, m)
+	}
+	if hasVDTM {
+		adoptVDTM(absDir, m)
+	}
+	if isDaggerSplat {
+		adoptDaggerSplat(absDir, npcDoc, daggerCharDoc, m)
+	}
+
+	// Preserve existing input hashes & compute fresh ones for completed stages without one.
+	for _, def := range StagesForTracks(m.Tracks) {
+		st := m.Stages[def.ID]
+		if existing != nil {
+			if prev, ok := existing.Stages[def.ID]; ok {
+				if len(st.History) == 0 {
+					st.History = prev.History
+				}
+				if st.InputHash == "" {
+					st.InputHash = prev.InputHash
+				}
+				if st.Notes == "" {
+					st.Notes = prev.Notes
+				}
+			}
+		}
+		if (st.Status == StatusDone || st.Status == StatusWarn) && st.InputHash == "" {
+			st.InputHash = ComputeStageInputHash(m, def.ID)
+		}
+	}
+
+	RefreshStaleness(absDir, m)
+	return m, nil
+}
+
+func initStages(m *Manifest, existing *Manifest) {
+	for _, def := range StagesForTracks(m.Tracks) {
+		st := &StageState{
+			Status:  StatusPending,
+			Args:    map[string]any{},
+			Metrics: map[string]any{},
+		}
+		if existing != nil {
+			if prev, ok := existing.Stages[def.ID]; ok {
+				st.History = prev.History
+				st.Notes = prev.Notes
+			}
+		}
+		m.Stages[def.ID] = st
+	}
+}
+
+func adoptParahuman(absDir string, m *Manifest) {
+	pSt := m.Stages["parahuman-params"]
+	if pSt != nil {
+		if art, ok := makeArtifact(absDir, "parahuman_json", "Parahuman Recipe (parahuman.json)", "parahuman.json", ArtifactJSON); ok {
+			appendUniqueArtifact(pSt, art)
+			pSt.Status = StatusDone
+			pSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "parahuman.json"))
+		}
+	}
+	xSt := m.Stages["parahuman-proxy"]
+	if xSt != nil {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"proxy_glb", "Parahuman Proxy GLB", "orbit/vdtm/proxy.glb", ArtifactMesh},
+			{"parts_json", "Parametric Parts Manifest", "orbit/vdtm/parametric_parts.json", ArtifactJSON},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(xSt, art)
+				xSt.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > xSt.FinishedAt {
+					xSt.FinishedAt = mt
+				}
+			}
+		}
+	}
+}
+
+func adoptVDTM(absDir string, m *Manifest) {
+	if genDoc, ok := readJSONMap(filepath.Join(absDir, "generation.json")); ok {
+		if p := strVal(genDoc, "prompt"); p != "" {
+			m.Concept.Prompt = p
+		}
+		if s := strVal(genDoc, "style"); s != "" {
+			m.Concept.Style = s
+		}
+		if seed, ok := int64Val(genDoc, "seed"); ok {
+			m.Concept.Seed = &seed
+		}
+		if st := m.Stages["concept"]; st != nil {
+			if art, ok := makeArtifact(absDir, "generation_json", "Generation Metadata", "generation.json", ArtifactJSON); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "generation.json"))
+			}
+		}
+	}
+	if st := m.Stages["reference"]; st != nil {
+		for _, c := range []string{"source.png", "reference.png", "cutout.png"} {
+			if art, ok := makeArtifact(absDir, strings.TrimSuffix(c, ".png"), "Reference "+c, c, ArtifactImage); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, c)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+	if st := m.Stages["mannequin"]; st != nil {
+		if art, ok := makeArtifact(absDir, "mannequin_json", "3D Mannequin JSON", "orbit/guide/mannequin.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/guide/mannequin.json"))
+		}
+		if art, ok := makeArtifact(absDir, "mannequin_check", "Mannequin Gate Sheet", "orbit/guide/mannequin_check.png", ArtifactContactSheet); ok {
+			appendUniqueArtifact(st, art)
+		}
+	}
+	if st := m.Stages["orbit-guide"]; st != nil {
+		if art, ok := makeArtifact(absDir, "guide_json", "Orbit Guide Manifest", "orbit/guide/guide.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/guide/guide.json"))
+		}
+	}
+	if st := m.Stages["orbit-bank"]; st != nil {
+		if art, ok := makeArtifact(absDir, "bank_manifest", "Orbit Bank Manifest", "orbit/bank/manifest.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/bank/manifest.json"))
+		}
+	}
+	if st := m.Stages["proxy-mesh"]; st != nil {
+		if art, ok := makeArtifact(absDir, "proxy_glb", "Proxy Mesh (.glb)", "orbit/vdtm/proxy.glb", ArtifactMesh); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/vdtm/proxy.glb"))
+		}
+	}
+	if st := m.Stages["rig"]; st != nil {
+		for _, c := range []string{"orbit/vdtm/rig.json", "orbit/vdtm/rig_weights.npz"} {
+			if art, ok := makeArtifact(absDir, filepath.Base(c), "Rig "+filepath.Base(c), c, ArtifactFile); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, c)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+	if st := m.Stages["vdtm-pack"]; st != nil {
+		for _, c := range []string{"build/vdtm.rvdtm", "orbit/vdtm/vdtm.rvdtm"} {
+			if art, ok := makeArtifact(absDir, "vdtm_rvdtm", "VDTM Container (.rvdtm)", c, ArtifactRvdtm); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				st.FinishedAt = fileMtimeISO(filepath.Join(absDir, c))
+				break
+			}
+		}
+	}
+	if st := m.Stages["vdtm-export"]; st != nil {
+		for _, c := range []string{"build/engine/character.vdtm", "export/character.vdtm"} {
+			if art, ok := makeArtifact(absDir, "engine_vdtm", "Engine VDTM Descriptor", c, ArtifactJSON); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				st.FinishedAt = fileMtimeISO(filepath.Join(absDir, c))
+				break
+			}
+		}
+	}
+	if st := m.Stages["vdtm-texture"]; st != nil {
+		if art, ok := makeArtifact(absDir, "baked_glb", "Baked Texture GLB", "orbit/vdtm/baked.glb", ArtifactMesh); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/vdtm/baked.glb"))
+		}
+	}
+}
+
+func adoptDaggerSplat(absDir string, npcDoc, charDoc map[string]any, m *Manifest) {
+	m.Recipe["layout"] = "rusty-dagger"
+	if charDoc != nil {
+		if n := strVal(charDoc, "name"); n != "" {
+			m.Name = n
+		}
+	}
+	rid := daggerRunID(m.ID)
+	sizeStr := "1920"
+	if npcDoc != nil {
+		if n := strVal(npcDoc, "name"); n != "" && (m.Name == "" || m.Name == m.ID) {
+			m.Name = n
+		}
+		if sz, ok := int64Val(npcDoc, "size"); ok && sz > 0 {
+			sizeStr = fmt.Sprintf("%d", sz)
+		}
+		if cr := strVal(npcDoc, "creature"); cr != "" {
+			m.Recipe["class"] = "creature:" + cr
+			m.Concept.Rig = cr
+		} else if w, ok := npcDoc["walker"].(bool); ok && w {
+			m.Recipe["class"] = "walker"
+		} else {
+			m.Recipe["class"] = "static"
+		}
+	}
+	if st := m.Stages["concept"]; st != nil {
+		if art, ok := makeArtifact(absDir, "npc_json", "NPC Brief Config", "00-brief/npc.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "00-brief/npc.json"))
+		}
+		if raw, err := os.ReadFile(filepath.Join(absDir, "00-brief/orbit.txt")); err == nil && m.Concept.Prompt == "" {
+			m.Concept.Prompt = strings.TrimSpace(string(raw))
+		}
+	}
+	if st := m.Stages["reference"]; st != nil {
+		for _, p := range []string{"01-concept/approved/front.png", "01-concept/approved/back.png", "02-guide/wip/clay/front.png"} {
+			if art, ok := makeArtifact(absDir, strings.ReplaceAll(filepath.Base(p), ".", "_"), p, p, ArtifactImage); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, p)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+	if st := m.Stages["proxy-mesh"]; st != nil {
+		if art, ok := makeArtifact(absDir, "clay_mesh_glb", "Clay Proxy Mesh", "02-guide/wip/mesh-clay/model.glb", ArtifactMesh); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "02-guide/wip/mesh-clay/model.glb"))
+		}
+	}
+	if st := m.Stages["rig"]; st != nil {
+		if art, ok := makeArtifact(absDir, "scaffold_glb", "Rigged Scaffold (.glb)", "02-guide/scaffold/scaffold.glb", ArtifactMesh); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "02-guide/scaffold/scaffold.glb"))
+		}
+	}
+	if st := m.Stages["orbit-bank"]; st != nil {
+		clipRel := fmt.Sprintf("work/%s/A/guided/stick-%s/review.mp4", rid, sizeStr)
+		if art, ok := makeArtifact(absDir, "orbit_clip_mp4", "H3 Orbit Clip", clipRel, ArtifactVideo); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, clipRel))
+		}
+	}
+	if st := m.Stages["splat-prep"]; st != nil {
+		p := fmt.Sprintf("work/%s/A/bake/r1-data/views.json", rid)
+		if art, ok := makeArtifact(absDir, "r1_views", "Solv3R Views", p, ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, p))
+		}
+	}
+	if st := m.Stages["splat-bake"]; st != nil {
+		p := fmt.Sprintf("work/%s/A/bound/bound-cleaned/splat.npz", rid)
+		if art, ok := makeArtifact(absDir, "bound_splat", "Bound Splat (.npz)", p, ArtifactSplat); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, p))
+		}
+	}
+	if st := m.Stages["splat-export"]; st != nil {
+		for _, p := range []string{
+			"09-game/bound/playable/character.json",
+			fmt.Sprintf("09-game/bound/final/%s.glb", m.ID),
+		} {
+			if art, ok := makeArtifact(absDir, filepath.Base(p), p, p, ArtifactSplat); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, p)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+}
+
+func adoptArt2DBatch(absDir string, m *Manifest) {
+	if st := m.Stages["batch-spec"]; st != nil {
+		if art, ok := makeArtifact(absDir, "batch_spec", "Batch Spec (batch-spec.json)", "batch-spec.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "batch-spec.json"))
+		}
+	}
+	if st := m.Stages["batch-generate"]; st != nil {
+		if art, ok := makeArtifact(absDir, "raw_dir", "Raw Candidates", "raw", ArtifactDir); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "raw"))
+		}
+	}
+	if st := m.Stages["batch-postprocess"]; st != nil {
+		if art, ok := makeArtifact(absDir, "processed_dir", "Cutout & Graded Frames", "processed", ArtifactDir); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "processed"))
+		}
+	}
+	if st := m.Stages["batch-sheet"]; st != nil {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"sheet_png", "Packed Sprite Sheet", "sheet.png", ArtifactImage},
+			{"sheet_json", "Sprite Sheet Atlas JSON", "sheet.json", ArtifactJSON},
+			{"contact_sheet", "Contact Sheet Montage", "contact_sheet.png", ArtifactContactSheet},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+}
+
+func adoptProp3D(absDir string, m *Manifest) {
+	if st := m.Stages["prop-concept"]; st != nil {
+		if art, ok := makeArtifact(absDir, "prop_json", "Prop Spec", "prop.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "prop.json"))
+		}
+	}
+	if st := m.Stages["prop-mesh"]; st != nil {
+		if art, ok := makeArtifact(absDir, "prop_mesh", "Prop Mesh (.glb)", "mesh.glb", ArtifactMesh); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "mesh.glb"))
+		}
+	}
+	if st := m.Stages["prop-bake"]; st != nil {
+		if art, ok := makeArtifact(absDir, "prop_final", "Final Prop GLB", "final.glb", ArtifactMesh); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "final.glb"))
+		}
+	}
+}
+
+func adoptAudioPack(absDir string, m *Manifest) {
+	if st := m.Stages["audio-pack"]; st != nil {
+		if art, ok := makeArtifact(absDir, "sound_bank", "Sound Bank Manifest", "sound_bank.json", ArtifactJSON); ok {
+			appendUniqueArtifact(st, art)
+			st.Status = StatusDone
+			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "sound_bank.json"))
+		}
+	}
+}

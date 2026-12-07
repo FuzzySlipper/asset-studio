@@ -1,0 +1,587 @@
+package pipeline
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+const (
+	SchemaVersion = 2
+	ManifestFile  = "pipeline.json"
+)
+
+// Track classifies which pipeline branch a stage belongs to.
+type Track string
+
+const (
+	TrackShared    Track = "shared"
+	TrackVDTM      Track = "vdtm"
+	TrackSplat     Track = "splat"
+	TrackParahuman Track = "parahuman"
+	TrackProp3D    Track = "prop3d"
+	TrackArt2D     Track = "art2d"
+	TrackSurface   Track = "surface"
+	TrackAudio     Track = "audio"
+)
+
+// AssetKind classifies the top-level pipeline recipe for an asset directory.
+const (
+	KindCharacterVDTM      = "character-vdtm"
+	KindCharacterSplat     = "character-splat"
+	KindCharacterHybrid    = "character-hybrid"
+	KindCharacterParahuman = "character-parahuman"
+	KindProp3D             = "prop-3d"
+	KindArt2DBatch         = "art-2d-batch"
+	KindTextureSurface     = "texture-surface"
+	KindAudioPack          = "audio-pack"
+)
+
+// StageStatus is the execution state of one stage in pipeline.json.
+type StageStatus string
+
+const (
+	StatusPending StageStatus = "pending"
+	StatusRunning StageStatus = "running"
+	StatusDone    StageStatus = "done"
+	StatusWarn    StageStatus = "warn"
+	StatusFailed  StageStatus = "failed"
+	StatusSkipped StageStatus = "skipped"
+)
+
+// ArtifactKind tells the Studio Lineage UI how to preview a raw output file.
+type ArtifactKind string
+
+const (
+	ArtifactImage        ArtifactKind = "image"
+	ArtifactContactSheet ArtifactKind = "contact_sheet"
+	ArtifactVideo        ArtifactKind = "video"
+	ArtifactMesh         ArtifactKind = "mesh"
+	ArtifactRvdtm        ArtifactKind = "rvdtm"
+	ArtifactSplat        ArtifactKind = "splat"
+	ArtifactAudio        ArtifactKind = "audio"
+	ArtifactReport       ArtifactKind = "report"
+	ArtifactJSON         ArtifactKind = "json"
+	ArtifactText         ArtifactKind = "text"
+	ArtifactDir          ArtifactKind = "dir"
+	ArtifactFile         ArtifactKind = "file"
+)
+
+// StageDef describes a structured stage in the universal pipeline DAG.
+type StageDef struct {
+	ID          string   `json:"id"`
+	Order       int      `json:"order"`
+	Label       string   `json:"label"`
+	Track       Track    `json:"track"`
+	Summary     string   `json:"summary"`
+	DependsOn   []string `json:"depends_on"`
+	DefaultArgs []string `json:"default_args,omitempty"`
+}
+
+// Artifact records one concrete input or output file produced by a stage.
+type Artifact struct {
+	Key    string       `json:"key"`
+	Label  string       `json:"label"`
+	Path   string       `json:"path"` // relative to asset dir when inside it, or absolute
+	Kind   ArtifactKind `json:"kind"`
+	SHA256 string       `json:"sha256,omitempty"`
+	Bytes  int64        `json:"bytes,omitempty"`
+	Exists bool         `json:"exists"`
+}
+
+// RunRecord captures one historical invocation of a stage so regressions are traceable.
+type RunRecord struct {
+	RunID      string         `json:"run_id"`
+	StartedAt  string         `json:"started_at"`
+	FinishedAt string         `json:"finished_at,omitempty"`
+	DurationS  float64        `json:"duration_s,omitempty"`
+	Status     StageStatus    `json:"status"`
+	Host       string         `json:"host,omitempty"`
+	Command    []string       `json:"command,omitempty"`
+	Args       map[string]any `json:"args,omitempty"`
+	LogPath    string         `json:"log_path,omitempty"`
+	Metrics    map[string]any `json:"metrics,omitempty"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// StageState is the persisted state of one stage for one asset.
+type StageState struct {
+	Status     StageStatus    `json:"status"`
+	Stale      bool           `json:"stale,omitempty"`
+	StaleWhy   string         `json:"stale_why,omitempty"`
+	Host       string         `json:"host,omitempty"`
+	StartedAt  string         `json:"started_at,omitempty"`
+	FinishedAt string         `json:"finished_at,omitempty"`
+	DurationS  float64        `json:"duration_s,omitempty"`
+	Command    []string       `json:"command,omitempty"`
+	Args       map[string]any `json:"args,omitempty"`
+	InputHash  string         `json:"input_hash,omitempty"`
+	Inputs     []Artifact     `json:"inputs,omitempty"`
+	Outputs    []Artifact     `json:"outputs,omitempty"`
+	Metrics    map[string]any `json:"metrics,omitempty"`
+	Gate       string         `json:"gate,omitempty"` // pass | warn | fail | ""
+	LogPath    string         `json:"log_path,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Notes      string         `json:"notes,omitempty"`
+	History    []RunRecord    `json:"history,omitempty"`
+}
+
+// ConceptSpec captures the top-of-funnel prompt, style, template, and seed provenance.
+type ConceptSpec struct {
+	Prompt         string   `json:"prompt,omitempty"`
+	NegativePrompt string   `json:"negative_prompt,omitempty"`
+	Style          string   `json:"style,omitempty"`
+	Template       string   `json:"template,omitempty"`
+	Rig            string   `json:"rig,omitempty"`
+	Seed           *int64   `json:"seed,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Cloth          []string `json:"cloth,omitempty"`
+}
+
+// Manifest is the unified per-asset `pipeline.json` shared across character, prop, 2D batch, surface, and audio pipelines.
+type Manifest struct {
+	SchemaVersion int                    `json:"schema_version"`
+	Kind          string                 `json:"kind"`
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name,omitempty"`
+	Tracks        []Track                `json:"tracks"`
+	CreatedAt     string                 `json:"created_at"`
+	UpdatedAt     string                 `json:"updated_at"`
+	Concept       ConceptSpec            `json:"concept"`
+	Recipe        map[string]any         `json:"recipe,omitempty"`
+	Stages        map[string]*StageState `json:"stages"`
+}
+
+// CanonicalStages defines the structured stage DAG across all supported asset tracks.
+var CanonicalStages = []StageDef{
+	// --- Character Shared Track ---
+	{
+		ID:        "concept",
+		Order:     1,
+		Label:     "1. Concept",
+		Track:     TrackShared,
+		Summary:   "Prompt, style, template, rig kind, and seed provenance",
+		DependsOn: nil,
+	},
+	{
+		ID:        "reference",
+		Order:     2,
+		Label:     "2. Reference",
+		Track:     TrackShared,
+		Summary:   "Generated draft candidates, chosen source painting, and alpha cutout",
+		DependsOn: []string{"concept"},
+	},
+	{
+		ID:        "mannequin",
+		Order:     3,
+		Label:     "3. Mannequin",
+		Track:     TrackShared,
+		Summary:   "Editable 3D stick-figure mannequin pose, proportions, blockout primitives, and orbit camera framing",
+		DependsOn: []string{"reference"},
+	},
+	{
+		ID:        "orbit-guide",
+		Order:     4,
+		Label:     "4. Orbit Guide",
+		Track:     TrackShared,
+		Summary:   "3D mannequin guide cameras, depth pass, and shaded reference turntable",
+		DependsOn: []string{"mannequin"},
+	},
+	{
+		ID:        "orbit-bank",
+		Order:     5,
+		Label:     "5. Orbit Bank",
+		Track:     TrackShared,
+		Summary:   "Multi-view orbit renders, chroma cutouts, and cross-view agreement checks",
+		DependsOn: []string{"orbit-guide"},
+	},
+	{
+		ID:        "proxy-mesh",
+		Order:     6,
+		Label:     "6. Proxy Mesh",
+		Track:     TrackShared,
+		Summary:   "Multi-view 3D mesh reconstruction, remesh, silhouette alignment, and perforation check",
+		DependsOn: []string{"orbit-bank"},
+	},
+	{
+		ID:        "rig",
+		Order:     7,
+		Label:     "7. Rig & Cloth",
+		Track:     TrackShared,
+		Summary:   "Skeleton fit, Laplacian skinning weights, pre-bake gate, and optional cloth/hair masks",
+		DependsOn: []string{"proxy-mesh"},
+	},
+
+	// --- Character VDTM Track ---
+	{
+		ID:        "vdtm-pack",
+		Order:     8,
+		Label:     "8a. VDTM Pack",
+		Track:     TrackVDTM,
+		Summary:   "Portable .rvdtm binary container and CPU/GPU quality report",
+		DependsOn: []string{"rig"},
+	},
+	{
+		ID:        "vdtm-export",
+		Order:     9,
+		Label:     "9a. VDTM Export",
+		Track:     TrackVDTM,
+		Summary:   "Engine-native .vdtm descriptor, GPU-skinned .vdtm.glb, and color/depth/fallback atlases",
+		DependsOn: []string{"vdtm-pack"},
+	},
+	{
+		ID:        "vdtm-texture",
+		Order:     10,
+		Label:     "8c. Baked Texture",
+		Track:     TrackVDTM,
+		Summary:   "Orbit paintings baked into a single UV texture on the proxy with error comparison",
+		DependsOn: []string{"rig"},
+	},
+
+	// --- Character Bound 3DGS Splat Track ---
+	{
+		ID:        "splat-prep",
+		Order:     11,
+		Label:     "8b. Splat Prep",
+		Track:     TrackSplat,
+		Summary:   "Interior RGB edge-inpaint, Solv3R cameras, harmonic point init, and shell envelope",
+		DependsOn: []string{"rig"},
+	},
+	{
+		ID:        "splat-bake",
+		Order:     12,
+		Label:     "9b. Splat Bake",
+		Track:     TrackSplat,
+		Summary:   "Bound 3DGS GPU training (splat.npz + held-out PSNR score + runtime distillation)",
+		DependsOn: []string{"splat-prep"},
+	},
+	{
+		ID:        "splat-export",
+		Order:     13,
+		Label:     "10b. Splat Export",
+		Track:     TrackSplat,
+		Summary:   "Bound animation clips, playable .vsplat/.spz bundle, and Engine GLB",
+		DependsOn: []string{"splat-bake"},
+	},
+
+	// --- Parahuman (MPFB2) Direct Track ---
+	{
+		ID:        "parahuman-params",
+		Order:     20,
+		Label:     "1p. Parahuman Recipe",
+		Track:     TrackParahuman,
+		Summary:   "MPFB2 123-bone parametric preset, macro/detail sliders, wardrobe, hair, and pose",
+		DependsOn: nil,
+	},
+	{
+		ID:        "parahuman-proxy",
+		Order:     21,
+		Label:     "2p. Parahuman Proxy",
+		Track:     TrackParahuman,
+		Summary:   "Warm Node worker export of skinned proxy.glb + parametric_parts.json",
+		DependsOn: []string{"parahuman-params"},
+	},
+
+	// --- 3D Prop Track ---
+	{
+		ID:        "prop-concept",
+		Order:     30,
+		Label:     "1. Prop Concept",
+		Track:     TrackProp3D,
+		Summary:   "Prop concept paintings or multi-view references",
+		DependsOn: nil,
+	},
+	{
+		ID:        "prop-mesh",
+		Order:     31,
+		Label:     "2. Prop Mesh",
+		Track:     TrackProp3D,
+		Summary:   "Meshy/Tripo/proc-mesh 3D reconstruction, remesh, and winding verification",
+		DependsOn: []string{"prop-concept"},
+	},
+	{
+		ID:        "prop-bake",
+		Order:     32,
+		Label:     "3. Prop Export",
+		Track:     TrackProp3D,
+		Summary:   "UV/PBR texture bake, socket metadata, and final Engine GLB",
+		DependsOn: []string{"prop-mesh"},
+	},
+
+	// --- 2D Art Batch Track ---
+	{
+		ID:        "batch-spec",
+		Order:     40,
+		Label:     "1. Batch Spec",
+		Track:     TrackArt2D,
+		Summary:   "Declarative batch-spec/1 prompt, style, palette, and seed matrix",
+		DependsOn: nil,
+	},
+	{
+		ID:        "batch-generate",
+		Order:     41,
+		Label:     "2. Generate Candidates",
+		Track:     TrackArt2D,
+		Summary:   "Native Go ComfyUI batch generation with Comfy PNG metadata provenance",
+		DependsOn: []string{"batch-spec"},
+	},
+	{
+		ID:        "batch-postprocess",
+		Order:     42,
+		Label:     "3. Cutout & Grade",
+		Track:     TrackArt2D,
+		Summary:   "Deterministic flood cutout, despeckle, pixel_reduce, and OKLab palette grading",
+		DependsOn: []string{"batch-generate"},
+	},
+	{
+		ID:        "batch-sheet",
+		Order:     43,
+		Label:     "4. Pack Sheet & Montage",
+		Track:     TrackArt2D,
+		Summary:   "Tight-union sprite sheet packing, contact sheet montage, and ledger update",
+		DependsOn: []string{"batch-postprocess"},
+	},
+
+	// --- Seamless Texture Surface Track ---
+	{
+		ID:        "surface-generate",
+		Order:     50,
+		Label:     "1. Surface Albedo",
+		Track:     TrackSurface,
+		Summary:   "Tileable albedo generation and seam audit",
+		DependsOn: nil,
+	},
+	{
+		ID:        "surface-pbr",
+		Order:     51,
+		Label:     "2. PBR Maps",
+		Track:     TrackSurface,
+		Summary:   "Normal, roughness, height, and AO map derivation",
+		DependsOn: []string{"surface-generate"},
+	},
+
+	// --- Audio Bank Track ---
+	{
+		ID:        "audio-generate",
+		Order:     60,
+		Label:     "1. Audio Variants",
+		Track:     TrackAudio,
+		Summary:   "Source SFX/foley variant clips and loudness normalization",
+		DependsOn: nil,
+	},
+	{
+		ID:        "audio-pack",
+		Order:     61,
+		Label:     "2. Sound Bank Pack",
+		Track:     TrackAudio,
+		Summary:   "Canonical sound_bank.json manifest with pitch/volume ranges and preview metadata",
+		DependsOn: []string{"audio-generate"},
+	},
+}
+
+// StageByID returns the canonical StageDef for an ID.
+func StageByID(id string) (StageDef, bool) {
+	for _, s := range CanonicalStages {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return StageDef{}, false
+}
+
+// StagesForTracks returns the ordered canonical stages belonging to any of the enabled tracks.
+// If any character track (vdtm/splat) is present, TrackShared is implicitly enabled.
+func StagesForTracks(tracks []Track) []StageDef {
+	enabled := map[Track]bool{}
+	for _, t := range tracks {
+		enabled[t] = true
+		if t == TrackVDTM || t == TrackSplat {
+			enabled[TrackShared] = true
+		}
+	}
+	if len(enabled) == 0 {
+		enabled[TrackShared] = true
+	}
+	out := make([]StageDef, 0, len(CanonicalStages))
+	for _, s := range CanonicalStages {
+		if enabled[s.Track] {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
+	return out
+}
+
+// DownstreamStages returns all stages in the given tracks that transitively depend on startID (including startID).
+func DownstreamStages(startID string, tracks []Track) []string {
+	stages := StagesForTracks(tracks)
+	reachable := map[string]bool{startID: true}
+	changed := true
+	for changed {
+		changed = false
+		for _, s := range stages {
+			if reachable[s.ID] {
+				continue
+			}
+			for _, dep := range s.DependsOn {
+				if reachable[dep] {
+					reachable[s.ID] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	var out []string
+	for _, s := range stages {
+		if reachable[s.ID] {
+			out = append(out, s.ID)
+		}
+	}
+	return out
+}
+
+// NowISO returns an RFC3339 UTC timestamp.
+func NowISO() string {
+	return time.Now().UTC().Format(time.RFC3339)
+}
+
+// FileDigest returns the truncated SHA-256 hex digest (16 chars) and byte size for a file.
+// For directories it hashes the sorted list of direct child names and sizes.
+func FileDigest(absPath string) (string, int64, bool) {
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", 0, false
+	}
+	h := sha256.New()
+	if info.IsDir() {
+		entries, err := os.ReadDir(absPath)
+		if err != nil {
+			return "", 0, true
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		var total int64
+		for _, e := range entries {
+			ei, err := e.Info()
+			if err != nil {
+				continue
+			}
+			total += ei.Size()
+			_, _ = io.WriteString(h, fmt.Sprintf("%s:%d\x00", e.Name(), ei.Size()))
+		}
+		return hex.EncodeToString(h.Sum(nil))[:16], total, true
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		return "", info.Size(), true
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = io.WriteString(h, fmt.Sprintf("%d:", info.Size()))
+	_, _ = io.CopyN(h, f, 256*1024)
+	return hex.EncodeToString(h.Sum(nil))[:16], info.Size(), true
+}
+
+// ComputeStageInputHash hashes all upstream dependency output hashes.
+func ComputeStageInputHash(m *Manifest, stageID string) string {
+	def, ok := StageByID(stageID)
+	if !ok {
+		return ""
+	}
+	h := sha256.New()
+	for _, depID := range def.DependsOn {
+		dep, ok := m.Stages[depID]
+		if !ok {
+			continue
+		}
+		_, _ = io.WriteString(h, depID+"="+string(dep.Status)+":")
+		for _, out := range dep.Outputs {
+			_, _ = io.WriteString(h, out.Key+"="+out.Path+"@"+out.SHA256+";")
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// RefreshStaleness inspects artifact existence/hashes on disk and marks stages stale when
+// an upstream stage finished later or changed outputs since this stage ran.
+func RefreshStaleness(assetDir string, m *Manifest) {
+	if m.Stages == nil {
+		m.Stages = map[string]*StageState{}
+	}
+	stages := StagesForTracks(m.Tracks)
+	for _, def := range stages {
+		st, ok := m.Stages[def.ID]
+		if !ok {
+			st = &StageState{Status: StatusPending}
+			m.Stages[def.ID] = st
+		}
+		for i := range st.Outputs {
+			abs := ResolveArtifactPath(assetDir, st.Outputs[i].Path)
+			dg, sz, exists := FileDigest(abs)
+			st.Outputs[i].Exists = exists
+			if exists {
+				st.Outputs[i].Bytes = sz
+				if st.Outputs[i].SHA256 == "" {
+					st.Outputs[i].SHA256 = dg
+				}
+			}
+		}
+	}
+	isDaggerLayout := m.Recipe != nil && m.Recipe["layout"] == "rusty-dagger"
+	for _, def := range stages {
+		st := m.Stages[def.ID]
+		st.Stale = false
+		st.StaleWhy = ""
+		if st.Status != StatusDone && st.Status != StatusWarn {
+			continue
+		}
+		for _, out := range st.Outputs {
+			if !out.Exists {
+				st.Stale = true
+				st.StaleWhy = "missing output: " + out.Path
+				break
+			}
+		}
+		if st.Stale {
+			continue
+		}
+		for _, depID := range def.DependsOn {
+			if isDaggerLayout && def.ID == "proxy-mesh" && depID == "orbit-bank" {
+				continue
+			}
+			dep, ok := m.Stages[depID]
+			if !ok {
+				continue
+			}
+			if dep.Stale {
+				st.Stale = true
+				st.StaleWhy = "upstream stage '" + depID + "' is stale"
+				break
+			}
+			if st.FinishedAt != "" && dep.FinishedAt != "" && dep.FinishedAt > st.FinishedAt {
+				st.Stale = true
+				st.StaleWhy = "upstream stage '" + depID + "' ran more recently"
+				break
+			}
+		}
+		if !st.Stale && st.InputHash != "" {
+			cur := ComputeStageInputHash(m, def.ID)
+			if cur != "" && cur != st.InputHash {
+				st.Stale = true
+				st.StaleWhy = "upstream outputs changed since last run"
+			}
+		}
+	}
+}
+
+// ResolveArtifactPath resolves a relative artifact path against assetDir, leaving absolute paths untouched.
+func ResolveArtifactPath(assetDir, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(assetDir, p)
+}
