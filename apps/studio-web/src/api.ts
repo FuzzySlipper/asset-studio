@@ -1,10 +1,19 @@
+export interface PluginSummary {
+  id: string;
+  label: string;
+  tabLabel?: string;
+  icon?: string;
+  uiModule?: string;
+  slots?: string[];
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
   rootDir: string;
   style?: string;
   hasFeed: boolean;
-  plugins?: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
+  plugins?: PluginSummary[];
 }
 
 export interface ProjectsResponse {

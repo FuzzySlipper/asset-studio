@@ -13,7 +13,8 @@ export type NavTab =
   | 'editor-fx'
   | 'editor-style'
   | 'editor-soundbank'
-  | 'editor-vignette';
+  | 'editor-vignette'
+  | `plugin:${string}`;
 
 const VALID_TABS = new Set<string>([
   'overview',
@@ -47,7 +48,10 @@ export interface RouteState {
 export function readRouteFromURL(fallbackProject = ''): RouteState {
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get('tab') ?? 'overview';
-  const tab: NavTab = VALID_TABS.has(rawTab) ? (rawTab as NavTab) : 'overview';
+  const tab: NavTab =
+    VALID_TABS.has(rawTab) || (rawTab.startsWith('plugin:') && rawTab.length > 'plugin:'.length)
+      ? (rawTab as NavTab)
+      : 'overview';
   const rawFilter = params.get('filter') ?? 'all';
   const validFilters: ReviewFilter[] = ['all', 'approved', 'needs-fix', 'unreviewed', 'marked', 'stale'];
   const reviewFilter: ReviewFilter = validFilters.includes(rawFilter as ReviewFilter)

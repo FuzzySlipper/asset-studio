@@ -65,6 +65,8 @@ type PluginProxyConfig struct {
 type PluginConfig struct {
 	ID       string             `json:"id"`
 	Label    string             `json:"label"`
+	TabLabel string             `json:"tabLabel,omitempty"`
+	Icon     string             `json:"icon,omitempty"`
 	UIModule string             `json:"uiModule,omitempty"`
 	Slots    []string           `json:"slots,omitempty"`
 	APIProxy *PluginProxyConfig `json:"apiProxy,omitempty"`
@@ -96,12 +98,13 @@ type HubProjectEntry struct {
 
 // HubScanDir configures automatic discovery of project/module subdirectories under Path.
 type HubScanDir struct {
-	Path                string   `json:"path"`
-	TitlePrefix         string   `json:"titlePrefix,omitempty"`
-	Kinds               []string `json:"kinds,omitempty"`
-	IncludeMediaModules bool     `json:"includeMediaModules,omitempty"`
-	FeedURL             string   `json:"feedUrl,omitempty"`
-	StoreDir            string   `json:"storeDir,omitempty"`
+	Path                string         `json:"path"`
+	TitlePrefix         string         `json:"titlePrefix,omitempty"`
+	Kinds               []string       `json:"kinds,omitempty"`
+	IncludeMediaModules bool           `json:"includeMediaModules,omitempty"`
+	FeedURL             string         `json:"feedUrl,omitempty"`
+	StoreDir            string         `json:"storeDir,omitempty"`
+	DefaultPlugins      []PluginConfig `json:"defaultPlugins,omitempty"`
 }
 
 // HubConfig defines multiple projects served under one `studio serve --hub` instance.
@@ -351,6 +354,37 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 				projStore := filepath.Join(storeRoot, proj.Project)
 				proj.Stores.SQLite = filepath.Join(projStore, "studio.sqlite3")
 				proj.Stores.ConceptImages = filepath.Join(projStore, "concept-images")
+			}
+			// Attach defaultPlugins from scanDir (expanding {id}) if not already declared on the project.
+			for _, dp := range scan.DefaultPlugins {
+				already := false
+				for _, ep := range proj.Plugins {
+					if ep.ID == dp.ID {
+						already = true
+						break
+					}
+				}
+				if already {
+					continue
+				}
+				cloned := dp
+				cloned.UIModule = strings.ReplaceAll(dp.UIModule, "{id}", proj.Project)
+				if dp.Slots != nil {
+					cloned.Slots = append([]string(nil), dp.Slots...)
+				}
+				if dp.APIProxy != nil {
+					cp := *dp.APIProxy
+					cp.TargetURL = strings.ReplaceAll(cp.TargetURL, "{id}", proj.Project)
+					cp.Prefix = strings.ReplaceAll(cp.Prefix, "{id}", proj.Project)
+					if dp.APIProxy.Command != nil {
+						cp.Command = make([]string, len(dp.APIProxy.Command))
+						for i, arg := range dp.APIProxy.Command {
+							cp.Command[i] = strings.ReplaceAll(arg, "{id}", proj.Project)
+						}
+					}
+					cloned.APIProxy = &cp
+				}
+				proj.Plugins = append(proj.Plugins, cloned)
 			}
 			seen[proj.Project] = true
 			out = append(out, proj)

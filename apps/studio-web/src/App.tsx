@@ -30,6 +30,7 @@ import { AttachmentStudioView } from './AttachmentStudioView.js';
 import { StyleStudioView } from './StyleStudioView.js';
 import { SoundBankStudioView } from './SoundBankStudioView.js';
 import { VignetteStudioView } from './VignetteStudioView.js';
+import { PluginTabView } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
@@ -333,6 +334,9 @@ export function App() {
   const staleCount = Object.values(reviews).filter((r) => r.stale).length;
   const samplingClass = pixelated ? 'sampling-nearest' : 'sampling-linear';
 
+  const tabPlugins = (activeProjectSummary?.plugins ?? []).filter(
+    (p) => Boolean(p.uiModule) && (!p.slots || p.slots.some((s) => s === 'tab' || s === 'playtest' || s === 'page')),
+  );
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     { id: 'overview', label: 'Overview' },
     { id: 'catalog', label: 'Art & Assets', badge: records.length },
@@ -340,6 +344,10 @@ export function App() {
     { id: 'editor-fx', label: '✨ FX Studio' },
     { id: 'editor-prefab', label: 'Prefabs' },
     { id: 'editor-attachment', label: 'Attachments' },
+    ...tabPlugins.map((p) => ({
+      id: `plugin:${p.id}` as NavTab,
+      label: `${p.icon ? `${p.icon} ` : '🧩 '}${p.tabLabel || p.label}`,
+    })),
     { id: 'concepts', label: 'Concepts', badge: concepts.candidates.length },
     { id: 'reviews', label: 'Review Queue', badge: totalOpenQueue, badgeTone: totalOpenQueue > 0 ? 'as-badge-warn' : 'as-badge-ok' },
     { id: 'provenance', label: 'Provenance' },
@@ -493,6 +501,28 @@ export function App() {
               </span>
             </button>
           ))}
+
+          {tabPlugins.length > 0 && (
+            <>
+              <div class="as-nav-section">Project Plugins</div>
+              {tabPlugins.map((p) => {
+                const tabId = `plugin:${p.id}` as NavTab;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    class={`as-nav-item ${!selectedAsset && route.tab === tabId ? 'active' : ''}`}
+                    onClick={() => navigate({ tab: tabId, assetId: '' })}
+                  >
+                    <span class="as-nav-left">
+                      <span class="as-nav-thumb">{p.icon || '🧩'}</span>
+                      <span class="as-nav-label">{p.tabLabel || p.label}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
         </aside>
 
         <main class="as-main">
@@ -996,6 +1026,12 @@ export function App() {
             <PrefabStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-attachment' ? (
             <AttachmentStudioView projectId={route.project} records={records} onToast={showToast} />
+          ) : route.tab.startsWith('plugin:') ? (
+            <PluginTabView
+              projectId={route.project}
+              plugin={activeProjectSummary?.plugins?.find((p) => `plugin:${p.id}` === route.tab)}
+              onToast={showToast}
+            />
           ) : (
             <FxStudioView projectId={route.project} liveStagePluginId={liveStagePluginId} onToast={showToast} />
           )}

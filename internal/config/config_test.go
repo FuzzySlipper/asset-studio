@@ -72,7 +72,16 @@ func TestLoadHubScanDirsAndStoreDir(t *testing.T) {
 			"kinds": ["assets"],
 			"includeMediaModules": true,
 			"feedUrl": "http://127.0.0.1:8960/feed",
-			"storeDir": "` + filepath.ToSlash(storeRoot) + `"
+			"storeDir": "` + filepath.ToSlash(storeRoot) + `",
+			"defaultPlugins": [{
+				"id": "rusty-tales",
+				"label": "Rusty Tales Playtest",
+				"tabLabel": "Playtest",
+				"icon": "🎮",
+				"uiModule": "plugin/playtest.mjs",
+				"slots": ["tab", "playtest"],
+				"apiProxy": { "prefix": "/ext/rusty-tales", "targetUrl": "http://127.0.0.1:4173/m/{id}" }
+			}]
 		}]
 	}`
 	if err := os.WriteFile(hubPath, []byte(hubJSON), 0o644); err != nil {
@@ -91,6 +100,9 @@ func TestLoadHubScanDirsAndStoreDir(t *testing.T) {
 	}
 	if projects[1].Project != "xeen-art" || projects[1].Title != "Classic Tales — World of Xeen Art" {
 		t.Fatalf("unexpected scanned art project: %+v", projects[1])
+	}
+	if len(projects[1].Plugins) != 1 || projects[1].Plugins[0].APIProxy == nil || projects[1].Plugins[0].APIProxy.TargetURL != "http://127.0.0.1:4173/m/xeen-art" {
+		t.Fatalf("expected expanded defaultPlugin for xeen-art, got %+v", projects[1].Plugins)
 	}
 	wantSQLite := filepath.Join(storeRoot, "xeen-art", "studio.sqlite3")
 	if projects[1].Stores.SQLite != wantSQLite {
