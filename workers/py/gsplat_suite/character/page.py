@@ -205,7 +205,9 @@ def ready(root, ms):
             gj = fin / f"{m['id']}.glb.json"
             gr = json.loads(gj.read_text()) if gj.exists() else {}
             if gr.get('static'):   # a static NPC: not a walker; ID-idle.glb and ID-look.glb are its clips
-                out[-1].update({'static': True, 'clips': {c: f"{m['id']}/09-game/bound/final/{m['id']}-{c}.glb" for c in ('idle', 'look')}})
+                cj = fin / f"{m['id']}-clips.json"   # static_clips.py's report names the clips it wrote (idle, look; cast for npc-123)
+                cs = list(json.loads(cj.read_text())['clips']) if cj.exists() else ['idle', 'look']
+                out[-1].update({'static': True, 'clips': {c: f"{m['id']}/09-game/bound/final/{m['id']}-{c}.glb" for c in cs}})
             elif gr.get('rig') == 'creature':   # a non-humanoid creature on its own skeleton (creature_to_glb.py): its clip packs, not Mixamo's
                 out[-1].update({'creature_rig': True, 'clips': {c: f"{m['id']}/09-game/bound/final/{r['file']}" for c, r in gr.get('clips', {}).items()}})
         else:

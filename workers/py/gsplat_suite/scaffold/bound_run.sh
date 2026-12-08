@@ -230,15 +230,16 @@ idle)
   # a static NPC (static_rig.py's short rig, no legs to retarget onto): static_idle.py's procedural idle and look clips on the
   # full bake and size NAME (default 16k-face-share-cleaned), rendered as clips does -> bound/idle/renders (IDLE_ARGS: --turn ...)
   NAME=${1:-16k-face-share-cleaned}; O=$BD/idle; mkdir -p $O; src_of "$NAME"
+  SCL=${STATIC_CLIPS:-idle look}   # npc.json "static_clips" (static-npc preview): e.g. "idle look cast" for npc-123's raised-arms rig
   BIND=$SRC/binding.npz; [ -f $BIND ] || BIND=$BD/binding.npz
   M=$(python3 -c "import json;print(1/json.load(open('$TR'))['scale'])")
   python3 $T/clip_compare.py prep $O/data --metres $M --views front,quarter,side,back-quarter,close,face \
     --bound bound400k=$SRC/splat.npz:$BIND:$SC:$TR --bound body=$BD/sizes/$NAME/splat.npz:$BD/sizes/$NAME/binding.npz:$SC:$TR > $O/prep.log 2>&1 \
-    && python3 $T/static_idle.py $O/data $SC $TR ${IDLE_ARGS:-} >> $O/prep.log 2>&1 || { tail -n 5 $O/prep.log; exit 2; }
+    && python3 $T/static_idle.py $O/data $SC $TR $(for c in $SCL; do echo --clip $c; done) ${IDLE_ARGS:-} >> $O/prep.log 2>&1 || { tail -n 5 $O/prep.log; exit 2; }
   cat > $O/render.sh <<EOF
 #!/bin/bash
 py=$GPY; cd idle-bound || exit 1
-for c in idle look; do for t in bound400k body; do \$py ../render_posed.py data/\$t.npz data/\$t-binding.npz data/poses-\$t-\$c.npz renders/\$t/\$c --jpg || exit 1; done; done
+for c in $SCL; do for t in bound400k body; do \$py ../render_posed.py data/\$t.npz data/\$t-binding.npz data/poses-\$t-\$c.npz renders/\$t/\$c --jpg || exit 1; done; done
 ls renders/*/* | wc -l
 EOF
   rm -rf "${O:?}/idle-bound"; mkdir -p $O/idle-bound; cp -r $O/data $O/idle-bound/data; cp $O/render.sh $O/idle-bound/; cp $T/render_posed.py $O/render_posed.py

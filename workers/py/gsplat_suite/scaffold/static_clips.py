@@ -11,7 +11,8 @@ bind rest), a skin over them and one animation named CLIP, no mesh; and OUT_DIR/
 The motion is static_idle.py's, frame for frame (breathing, the sway about the floor under the hips, the head drifting, the look
 round): each chain joint's world change is taken as it is. The hands move with Hips there, so a staff held in them stays on its
 shaft; here each hand hangs off its arm, so the clip bends each arm (two bones, the elbow bending the way it does at rest; the
-shoulder rides Spine2) to put the hand where Hips takes it, and gives the hand the rotation Hips gives it (hand_error_mm: the miss). The legs follow Hips. Every joint has a rotation channel; only
+shoulder rides Spine2) to put the hand where Hips takes it, and gives the hand the rotation Hips gives it (hand_error_mm: the miss). A rig with its own
+weighted arms (raised_arms_rig.py, npc-123; the cast clip) needs no solve: its arm joints take static_idle.py's change as they are. The legs follow Hips. Every joint has a rotation channel; only
 Hips has translation (its sway about the floor), fit k = 1 and A = 0: the clip is in this character's own metres, not X Bot's.
 """
 import argparse
@@ -73,11 +74,16 @@ def clip_worlds(names, par, W, D, sidx):
     ix = {n: i for i, n in enumerate(names)}; nf = len(D)
     out = np.tile(np.eye(4), (nf, len(names), 1, 1)); miss = []
     follow = {n: n for n in CHAIN}
+    armed = all(f'{s}{b}' in sidx for s in ('Left', 'Right') for b in ('Arm', 'ForeArm', 'Hand'))
     for s in ('Left', 'Right'):
         follow.update({f'{s}UpLeg': 'Hips', f'{s}Leg': 'Hips', f'{s}Foot': 'Hips', f'{s}ToeBase': 'Hips', f'{s}Shoulder': 'Spine2'})
+        if armed:   # the rig's own weighted arms (raised_arms_rig.py): each joint takes its static_idle.py change as it is
+            follow.update({f'{s}{b}': f'{s}{b}' for b in ('Arm', 'ForeArm', 'Hand')})
     for f in range(nf):
         for n, src in follow.items():
             out[f, ix[n]] = D[f, sidx[src]] @ W[ix[n]]
+        if armed:
+            miss += [0.0, 0.0]; continue
         for s in ('Left', 'Right'):
             sh, arm, fore, hand = (ix[f'{s}{b}'] for b in ('Shoulder', 'Arm', 'ForeArm', 'Hand'))
             Dh = D[f, sidx[f'{s}Hand']]
@@ -156,6 +162,7 @@ def main():
     ap.add_argument('character'); ap.add_argument('scaffold'); ap.add_argument('out', type=Path); ap.add_argument('id')
     ap.add_argument('--clip', action='append', choices=sorted(static_idle.LENGTH)); ap.add_argument('--fps', type=int, default=30)
     ap.add_argument('--turn', type=float, default=20.0); ap.add_argument('--turn-back', type=float, default=15.0)
+    ap.add_argument('--cast', type=float, default=25.0, help="degrees the cast clip swings a raised-arms rig's arms")
     a = ap.parse_args()
     doc = read_glb(a.character)
     if not doc['asset'].get('extras', {}).get('static'):
@@ -168,7 +175,7 @@ def main():
         raise SystemExit(f'{a.scaffold}: joints {err * 1000:.2f} mm from the GLB\'s: not the rig it was written from')
     a.out.mkdir(parents=True, exist_ok=True); rep = {'character': a.character, 'scaffold': a.scaffold, 'fps': a.fps, 'clips': {}}
     for clip in a.clip or ['idle', 'look']:
-        D, _ = static_idle.poses(rig, clip, SimpleNamespace(fps=a.fps, turn=a.turn, turn_back=a.turn_back))
+        D, _ = static_idle.poses(rig, clip, SimpleNamespace(fps=a.fps, turn=a.turn, turn_back=a.turn_back, cast=a.cast))
         worlds, miss = clip_worlds(names, par, W, D, sidx)
         out = a.out / f'{a.id}-{clip}.glb'
         size = write_pack(out, clip, names, par, W, nodes, worlds, a.fps)

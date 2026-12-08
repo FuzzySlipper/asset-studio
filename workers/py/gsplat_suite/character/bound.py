@@ -341,6 +341,8 @@ def run_of(cid):
         if cfg.get('walker'):
             RUNS[cid] = walker_npc(cid, cfg, k); return RUNS[cid]
         r = static_npc(cid, str(dc.char_dir(cid) / 'work'), k, f"the stick-guided {cfg.get('size', 1920)} px clip (static-npc)")
+        if cfg.get('static_clips'):   # npc.json "static_clips": static_idle.py's clips to make, e.g. idle, look and cast (npc-123's raised arms)
+            r['clips'] = {c: (f'static_idle.py {c}', None) for c in cfg['static_clips']}
         names = [f'{n // 1000}k-face-share-cleaned' for n in cfg.get('sizes', [32000])]
         r['sizes'] = {n: (f'{k}/bound/sizes/{n}', f"bound {n.split('-')[0]}, a quarter of the seed on the face, cleaned") for n in names}
         for n in cfg.get('sizes', [32000]):   # static-npc graft: the free r1 fit grafted on the face and hands (Patch shipped npc-023 so, 2026-11-23)
@@ -597,7 +599,7 @@ def glb(cid):
     static = rep.get('static')
     if static:   # a static NPC (short chain): its own idle and look as clip packs, no Mixamo fit (2026-11-22)
         c = subprocess.run(['python3', str(dc.REPO / 'workers/py/gsplat_suite/scaffold/static_clips.py'), str(out), str(fin / json.load(open(fin / 'character.json'))['rig']),
-                            str(fin), cid], capture_output=True, text=True)
+                            str(fin), cid] + sum((['--clip', c] for c in run_of(cid)['clips']), []), capture_output=True, text=True)
         if c.returncode:
             raise SystemExit(f'{cid}: static_clips failed\n{c.stderr[-1500:]}')
     else:

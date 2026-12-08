@@ -573,7 +573,8 @@ def step_preview(n, a):
         raise SystemExit(f'{n.id} is a walker: the walk step renders its clips')
     n.need(n.k / 'bound/bound-cleaned/splat.npz', step='bound')
     size = f"{(a.sizes and int(a.sizes.split(',')[0]) or n.cfg['sizes'][0]) // 1000}k-face-share-cleaned"
-    sh(['workers/py/gsplat_suite/scaffold/bound_run.sh', n.work, f'{n.rid}-A', 'idle', size], env={**n.env, **n.gpu_env})
+    clips = {'STATIC_CLIPS': ' '.join(n.cfg['static_clips'])} if n.cfg.get('static_clips') else {}   # npc.json "static_clips": ["idle", "look", "cast"] (npc-123)
+    sh(['workers/py/gsplat_suite/scaffold/bound_run.sh', n.work, f'{n.rid}-A', 'idle', size], env={**n.env, **n.gpu_env, **clips})
 
 
 def walk_names(n, sizes=None):

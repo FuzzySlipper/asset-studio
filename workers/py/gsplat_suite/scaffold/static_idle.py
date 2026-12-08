@@ -11,9 +11,14 @@ are made here, straight onto the chain Hips, Spine, Spine1, Spine2, Neck, Head (
         ), the head drifting 3 deg in yaw and 1 deg in pitch, and one small head tilt at 5.5 s
   look  10 s: the same breathing and sway under a look round - the head turns --turn degrees to his left (Neck 40%, Head 60%),
         holds, turns --turn-back degrees to his right, holds and comes back
+  cast  4 s, for a rig with weighted raised arms (asset-pipeline tools/splat-static-arms/raised_arms_rig.py, npc-123's staff held
+        level overhead): the breathing and sway, and both arms (with the forearms, hands and the staff on them) swing together
+        about the line through the shoulders - down and forward --cast degrees, a beat, then thrust back up past the rest a
+        little, and hold; the head lifts a touch with the thrust
 
 LeftHand and RightHand move with Hips, not with the spine: hands clasped on a staff (021) keep the staff head, weighted to
-the hands, on the shaft, weighted to Hips. Every motion repeats in the clip's length and the last frame is the first, so the
+the hands, on the shaft, weighted to Hips. A rig with its own arm joints (LeftArm..) keeps each hand on its forearm instead,
+and its arms swing about the shoulders' midpoint (one pivot, so the two hands stay the same distance apart on the staff). Every motion repeats in the clip's length and the last frame is the first, so the
 clips loop. Joint rotations are in the rest frame's axes (the figure faces +z, his left is +x) about each joint's rest place.
 
 PREP_DIR is a clip_compare.py prep folder run with --bound figures on this scaffold (prep with no --clip): each figure gets
@@ -33,7 +38,8 @@ from clip_compare import SIZE, cameras   # noqa: E402
 from retarget_clip import load_rig        # noqa: E402
 
 CHAIN = ('Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head')
-LENGTH = {'idle': 8.0, 'look': 10.0}
+LENGTH = {'idle': 8.0, 'look': 10.0, 'cast': 4.0}
+ARMS = ('LeftArm', 'RightArm')
 
 
 def keys(t, points):
@@ -61,11 +67,15 @@ def motion(clip, t, a):
         rot['Head'][:, 1] += 3.0 * np.sin(w + 1.0)
         rot['Head'][:, 0] += 1.0 * np.sin(3 * w + 0.4)
         rot['Head'][:, 2] += keys(t, [(0, 0), (5.3, 0), (5.7, 2.5), (6.6, 2.5), (7.3, 0), (L, 0)])
-    else:
+    elif clip == 'look':
         yaw = keys(t, [(0, 0), (0.6, 0), (2.2, a.turn), (4.4, a.turn), (6.4, -a.turn_back), (8.4, -a.turn_back), (9.8, 0), (L, 0)])
         rot['Neck'][:, 1] += 0.4 * yaw
         rot['Head'][:, 1] += 0.6 * yaw
         rot['Head'][:, 0] += keys(t, [(0, 0), (2.2, 2.0), (4.4, 2.0), (6.4, 1.0), (8.4, 1.0), (9.8, 0), (L, 0)])   # glances down a touch
+    if clip == 'cast':   # one pitch for both arms (positive tips them forward and down); the head looks up with the thrust
+        c = getattr(a, 'cast', 25.0)
+        rot['arms'] = keys(t, [(0, 0), (0.4, 0), (1.5, c), (1.9, c), (2.35, -0.12 * c), (2.7, -0.12 * c), (3.4, 0), (L, 0)])
+        rot['Head'][:, 0] += keys(t, [(0, 0), (1.5, 2.0), (1.9, 2.0), (2.35, -3.0), (2.9, -3.0), (3.6, 0), (L, 0)])
     return rot
 
 
@@ -96,13 +106,19 @@ def poses(rig, clip, a):
     D = np.tile(np.eye(4), (nf, len(names), 1, 1))
     hips = idx['Hips']
     floor = np.array([pb[hips, 0], rig['ground'], pb[hips, 2]])
+    armed = all(n in idx for n in ARMS)
+    if 'arms' in rot and not armed:
+        raise SystemExit(f'static_idle.py: {clip} swings the arms, and the rig has no LeftArm/RightArm (raised_arms_rig.py makes them)')
+    mid = (pb[idx['LeftArm']] + pb[idx['RightArm']]) / 2 if armed else None
     for f in range(nf):
         for j in order:
             n = names[j]
             R = Rot.from_euler('xyz', np.radians(rot[n][f])).as_matrix() if n in rot else np.eye(3)
             if j == hips:
                 D[f, j] = about(floor, R)
-            elif n in ('LeftHand', 'RightHand'):
+            elif n in ARMS and 'arms' in rot:
+                D[f, j] = D[f, parents[j]] @ about(mid, Rot.from_euler('x', np.radians(rot['arms'][f])).as_matrix())
+            elif n in ('LeftHand', 'RightHand') and not armed:
                 D[f, j] = D[f, hips]
             else:
                 D[f, j] = (D[f, parents[j]] if parents[j] >= 0 else np.eye(4)) @ about(pb[j], R)
@@ -119,6 +135,7 @@ def main():
     ap.add_argument('--fps', type=int, default=30)
     ap.add_argument('--turn', type=float, default=20.0, help='degrees the look turns to his left')
     ap.add_argument('--turn-back', type=float, default=15.0, help='degrees it then turns to his right')
+    ap.add_argument('--cast', type=float, default=25.0, help='degrees the cast swings the raised arms down and forward')
     a = ap.parse_args()
     report = json.loads((a.prep / 'prep.json').read_text())
     scale = report['metres_per_bake_unit'] * json.loads(a.transform.read_text())['scale']
