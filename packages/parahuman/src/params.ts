@@ -95,6 +95,14 @@ export interface HumanParams {
   'frame.legLength': number;
   'frame.torsoLength': number;
   'frame.armLength': number;
+  'frame.neckLength': number;
+  'frame.upperTorsoLength': number;
+  'frame.lowerTorsoLength': number;
+  'frame.pelvisHeight': number;
+  'frame.upperArmLength': number;
+  'frame.forearmLength': number;
+  'frame.thighLength': number;
+  'frame.shinLength': number;
 
   'body.archetype': ArchetypeId;
   'body.gender': number;
@@ -123,6 +131,32 @@ export interface HumanParams {
   'body.legGirth': number;
   'body.neckGirth': number;
   'body.shoulderSlope': number;
+  'body.waistHeight': number;
+  'body.neckWidth': number;
+  'body.neckDepth': number;
+  'body.nape': number;
+  'body.wristGirth': number;
+  'body.thighGirth': number;
+  'body.kneeGirth': number;
+  'body.calfGirth': number;
+  'body.ankleGirth': number;
+  'body.legValgus': number;
+  'body.armFat': number;
+  'body.legFat': number;
+  'body.pectorals': number;
+  'body.lats': number;
+  'body.deltoids': number;
+  'body.upperArmMuscle': number;
+  'body.forearmMuscle': number;
+  'body.thighMuscle': number;
+  'body.calfMuscle': number;
+  'body.stomachTone': number;
+  'body.handSize': number;
+  'body.fingerLength': number;
+  'body.fingerGirth': number;
+  'body.footSize': number;
+  'body.footWidth': number;
+  'body.footLength': number;
 
   'head.width': number;
   'head.height': number;
@@ -141,6 +175,17 @@ export interface HumanParams {
   'head.lipThickness': number;
   'head.earSize': number;
   'head.earPointed': number;
+  'head.backDepth': number;
+  'head.fullness': number;
+  'head.maturity': number;
+  'head.doubleChin': number;
+  'head.shapeRound': number;
+  'head.shapeOval': number;
+  'head.shapeSquare': number;
+  'head.shapeRectangular': number;
+  'head.shapeTriangular': number;
+  'head.shapeInvertedTriangular': number;
+  'head.shapeDiamond': number;
 
   'style.skinTone': string;
   'style.hairColor': string;
@@ -292,6 +337,38 @@ export const PARAMS: readonly ParamDef[] = [
     'Upper arm and forearm length together.',
     'Elbow, wrist and finger root placement.',
     { display: 'percent' }),
+  n('frame.neckLength', 'Neck length', 'frame', 'Proportions', 1, 0.85, 1.15, 0.005,
+    'Length of the neck between the collar and the skull.',
+    'Head height above the shoulders, collar opening and hair drop.',
+    { display: 'percent' }),
+  n('frame.upperTorsoLength', 'Upper torso length', 'frame', 'Proportions', 1, 0.9, 1.1, 0.005,
+    'Nape-to-waist distance: the ribcage part of the torso.',
+    'Shoulder and bust height above the waist; arms and head ride with it.',
+    { display: 'percent' }),
+  n('frame.lowerTorsoLength', 'Lower torso length', 'frame', 'Proportions', 1, 0.9, 1.1, 0.005,
+    'Waist-to-hip distance: the belly and pelvis part of the torso.',
+    'Waist height above the hips and the rise of trousers.',
+    { display: 'percent' }),
+  n('frame.pelvisHeight', 'Pelvis height', 'frame', 'Proportions', 1, 0.9, 1.1, 0.005,
+    'Vertical size of the pelvis block.',
+    'Hip crest and crotch height, and the leg roots.',
+    { display: 'percent' }),
+  n('frame.upperArmLength', 'Upper arm length', 'frame', 'Proportions', 1, 0.88, 1.12, 0.005,
+    'Shoulder-to-elbow length, on top of Arm length.',
+    'Elbow placement; the forearm and hand ride with it.',
+    { display: 'percent' }),
+  n('frame.forearmLength', 'Forearm length', 'frame', 'Proportions', 1, 0.88, 1.12, 0.005,
+    'Elbow-to-wrist length, on top of Arm length.',
+    'Wrist placement; the hand rides with it.',
+    { display: 'percent' }),
+  n('frame.thighLength', 'Thigh length', 'frame', 'Proportions', 1, 0.88, 1.12, 0.005,
+    'Hip-to-knee length, on top of Leg length.',
+    'Knee height; the shin and foot ride with it.',
+    { display: 'percent' }),
+  n('frame.shinLength', 'Shin length', 'frame', 'Proportions', 1, 0.88, 1.12, 0.005,
+    'Knee-to-ankle length, on top of Leg length.',
+    'Ankle height; the foot rides with it.',
+    { display: 'percent' }),
 
   // ── Body ───────────────────────────────────────────────────────────────────
   {
@@ -439,6 +516,118 @@ export const PARAMS: readonly ParamDef[] = [
     'Square shoulders at zero, sloping trapezius at one.',
     'Clavicle line, trapezius ramp and the shirt shoulder seam.',
     { display: 'percent' }),
+  n('body.waistHeight', 'Waist height', 'body', 'Torso', 0.5, 0, 1, 0.01,
+    'Where the narrowest point sits between ribcage and hips: low at 0%, the base at 50%, high at 100%.',
+    'Waist line, hip flare start and where a belt sits.',
+    { display: 'percent' }),
+
+  // ── Neck ─────────────────────────────────────────────────────────────────
+  n('body.neckWidth', 'Neck width', 'body', 'Neck', 1, 0.85, 1.15, 0.005,
+    'Side-to-side width of the neck, independent of its girth.',
+    'Front silhouette of the neck and the collar opening.',
+    { display: 'percent' }),
+  n('body.neckDepth', 'Neck depth', 'body', 'Neck', 1, 0.85, 1.15, 0.005,
+    'Front-to-back depth of the neck.',
+    'Side silhouette of the neck and throat.',
+    { display: 'percent' }),
+  n('body.nape', 'Nape', 'body', 'Neck', 0.5, 0, 1, 0.01,
+    'Mass at the back of the neck: lean at 0%, the base at 50%, thick at 100%.',
+    'Back-of-neck profile where it meets the trapezius.',
+    { display: 'percent' }),
+
+  // ── Limb segments ────────────────────────────────────────────────────────
+  n('body.wristGirth', 'Wrist girth', 'body', 'Limbs', 1, 0.85, 1.15, 0.005,
+    'Thickness at the wrist.',
+    'Forearm taper and cuff fit.',
+    { display: 'percent' }),
+  n('body.thighGirth', 'Thigh girth', 'body', 'Limbs', 1, 0.85, 1.15, 0.005,
+    'Thickness of the thigh, on top of Leg girth.',
+    'Upper-leg silhouette and trouser seat.',
+    { display: 'percent' }),
+  n('body.kneeGirth', 'Knee girth', 'body', 'Limbs', 1, 0.85, 1.15, 0.005,
+    'Thickness at the knee.',
+    'Thigh-to-calf transition.',
+    { display: 'percent' }),
+  n('body.calfGirth', 'Calf girth', 'body', 'Limbs', 1, 0.85, 1.15, 0.005,
+    'Thickness of the calf, on top of Leg girth.',
+    'Lower-leg silhouette and boot shaft fit.',
+    { display: 'percent' }),
+  n('body.ankleGirth', 'Ankle girth', 'body', 'Limbs', 1, 0.85, 1.15, 0.005,
+    'Thickness at the ankle.',
+    'Calf taper and boot ankle fit.',
+    { display: 'percent' }),
+  n('body.legValgus', 'Knee alignment', 'body', 'Limbs', 0.5, 0, 1, 0.01,
+    'Bow-legged at 0%, the base at 50%, knock-kneed at 100%.',
+    'Knee spacing and the line of the legs from the front.',
+    { display: 'percent' }),
+  n('body.armFat', 'Arm softness', 'body', 'Limbs', 0.5, 0, 1, 0.01,
+    'Soft tissue on the upper arm and forearm: lean at 0%, the base at 50%, full at 100%.',
+    'Underside of the upper arm and forearm fullness.',
+    { display: 'percent' }),
+  n('body.legFat', 'Leg softness', 'body', 'Limbs', 0.5, 0, 1, 0.01,
+    'Soft tissue on the thigh and lower leg: lean at 0%, the base at 50%, full at 100%.',
+    'Inner and outer thigh fullness and the lower-leg line.',
+    { display: 'percent' }),
+
+  // ── Muscle by region ─────────────────────────────────────────────────────
+  n('body.pectorals', 'Pectorals', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Chest muscle mass: flat at 0%, the base at 50%, built at 100%. Adds to Heroic musculature.',
+    'Pectoral shelf and upper-chest depth.',
+    { display: 'percent' }),
+  n('body.lats', 'Lats', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Back width under the armpits: narrow at 0%, the base at 50%, flared at 100%. Adds to Heroic musculature.',
+    'Latissimus flare and the V of the back.',
+    { display: 'percent' }),
+  n('body.deltoids', 'Deltoids', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Shoulder cap mass: slight at 0%, the base at 50%, rounded at 100%. Adds to Heroic musculature.',
+    'Shoulder caps and the outer silhouette at the arm root.',
+    { display: 'percent' }),
+  n('body.upperArmMuscle', 'Upper arm muscle', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Bicep and tricep mass: slight at 0%, the base at 50%, built at 100%. Adds to Heroic musculature.',
+    'Upper-arm swell.',
+    { display: 'percent' }),
+  n('body.forearmMuscle', 'Forearm muscle', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Forearm mass: slight at 0%, the base at 50%, built at 100%. Adds to Heroic musculature.',
+    'Forearm swell below the elbow.',
+    { display: 'percent' }),
+  n('body.thighMuscle', 'Thigh muscle', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Quadricep and hamstring mass: slight at 0%, the base at 50%, built at 100%. Adds to Heroic musculature.',
+    'Thigh swell.',
+    { display: 'percent' }),
+  n('body.calfMuscle', 'Calf muscle', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Calf mass: slight at 0%, the base at 50%, built at 100%.',
+    'Calf swell below the knee.',
+    { display: 'percent' }),
+  n('body.stomachTone', 'Stomach tone', 'body', 'Muscle', 0.5, 0, 1, 0.01,
+    'Soft at 0%, the base at 50%, toned at 100%. Adds to Heroic musculature and Hourglass.',
+    'Abdomen surface between ribcage and pelvis.',
+    { display: 'percent' }),
+
+  // ── Hands & feet ─────────────────────────────────────────────────────────
+  n('body.handSize', 'Hand size', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
+    'Overall size of the hands, scaled from the wrist.',
+    'Palm, fingers and thumb together.',
+    { display: 'percent' }),
+  n('body.fingerLength', 'Finger length', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
+    'Length of the fingers relative to the palm.',
+    'Fingers and thumb.',
+    { display: 'percent' }),
+  n('body.fingerGirth', 'Finger girth', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
+    'Thickness of the fingers.',
+    'Fingers and thumb.',
+    { display: 'percent' }),
+  n('body.footSize', 'Foot size', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
+    'Overall size of the feet.',
+    'Heel, arch and toes together, and shoe fit.',
+    { display: 'percent' }),
+  n('body.footWidth', 'Foot width', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
+    'Width across the ball of the foot.',
+    'Forefoot and toe box.',
+    { display: 'percent' }),
+  n('body.footLength', 'Foot length', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
+    'Heel-to-toe length.',
+    'Sole length and shoe fit.',
+    { display: 'percent' }),
 
   // ── Head ───────────────────────────────────────────────────────────────────
   n('head.width', 'Head width', 'head', 'Skull', 1, 0.9, 1.1, 0.005,
@@ -520,6 +709,52 @@ export const PARAMS: readonly ParamDef[] = [
   n('head.earPointed', 'Pointed ears', 'head', 'Features', 0, 0, 1, 0.01,
     'Elven / fae pointed ear tips (MPFB kernel).',
     'Upper ear helix taper into a fantasy point.',
+    { display: 'percent' }),
+  n('head.backDepth', 'Back of head', 'head', 'Skull', 1, 0.9, 1.1, 0.005,
+    'Depth of the skull behind the ears.',
+    'Occiput profile and how hair sits at the back.',
+    { display: 'percent' }),
+  n('head.fullness', 'Face fullness', 'head', 'Skull', 0.5, 0, 1, 0.01,
+    'Soft tissue on the face: gaunt at 0%, the base at 50%, full at 100%.',
+    'Cheeks, jowls and under-jaw.',
+    { display: 'percent' }),
+  n('head.maturity', 'Face maturity', 'head', 'Skull', 0.5, 0, 1, 0.01,
+    'Facial proportions from younger (0%) through the base (50%) to older (100%), independent of body age.',
+    'Relative size of the cranium, jaw and features.',
+    { display: 'percent' }),
+  n('head.doubleChin', 'Under-chin', 'head', 'Skull', 0.5, 0, 1, 0.01,
+    'Fullness under the jaw: taut at 0%, the base at 50%, a double chin at 100%.',
+    'Throat line from chin to neck.',
+    { display: 'percent' }),
+
+  // ── Head shape ───────────────────────────────────────────────────────────
+  n('head.shapeRound', 'Round', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward a round face.',
+    'Skull width, cheeks and jaw outline.',
+    { display: 'percent' }),
+  n('head.shapeOval', 'Oval', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward an oval face.',
+    'Skull height, cheeks and jaw outline.',
+    { display: 'percent' }),
+  n('head.shapeSquare', 'Square', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward a square face.',
+    'Jaw corners and temples.',
+    { display: 'percent' }),
+  n('head.shapeRectangular', 'Rectangular', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward a long rectangular face.',
+    'Jaw corners, temples and face length.',
+    { display: 'percent' }),
+  n('head.shapeTriangular', 'Triangular', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward a wide jaw under a narrow forehead.',
+    'Jaw width against forehead width.',
+    { display: 'percent' }),
+  n('head.shapeInvertedTriangular', 'Inverted triangular', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward a wide forehead over a narrow jaw.',
+    'Forehead width against jaw width.',
+    { display: 'percent' }),
+  n('head.shapeDiamond', 'Diamond', 'head', 'Head shape', 0, 0, 1, 0.01,
+    'Blends the head outline toward wide cheekbones with a narrow forehead and jaw.',
+    'Cheekbone width against forehead and jaw.',
     { display: 'percent' }),
 
   // ── Skin & hair ────────────────────────────────────────────────────────────

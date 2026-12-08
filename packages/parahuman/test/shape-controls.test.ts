@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createDefaultParams, type HumanParams } from '../src/index.js';
+import { createDefaultParams, PARAMS, type HumanParams } from '../src/index.js';
 import { evaluateMpfbMorph } from '../src/kernel/morph.js';
 import { loadMpfbMesh } from '../src/kernel/pack-reader.js';
 import { headScaleMask } from '../src/kernel/sculpt.js';
@@ -17,6 +17,40 @@ function details(patch: Partial<HumanParams> = {}): Map<string, number> {
 describe('parahuman body-shape sliders', () => {
   beforeAll(async () => {
     await initMpfbPacksFromDir();
+  });
+
+  it('moves the mesh at both ends of every frame, body and head slider', () => {
+    const base = evaluate().skinPositions;
+    const moved = (patch: Partial<HumanParams>): number => {
+      const P = evaluate(patch).skinPositions;
+      let max = 0;
+      for (let i = 0; i < P.length; i += 3) {
+        max = Math.max(max, Math.hypot(P[i] - base[i], P[i + 1] - base[i + 1], P[i + 2] - base[i + 2]));
+      }
+      return max;
+    };
+    const dead: string[] = [];
+    for (const def of PARAMS) {
+      if (def.kind !== 'range' || !/^(frame|body|head)\./.test(def.id)) continue;
+      const ends = def.default === def.min ? [def.max] : [def.min, def.max];
+      for (const value of ends) {
+        // A missing pack target or an unread slider shows up as no movement at all.
+        if (moved({ [def.id]: value }) < 0.0005) dead.push(`${def.id}=${value}`);
+      }
+    }
+    expect(dead).toEqual([]);
+  });
+
+  it('keeps the base mesh when every by-region slider is at its default', () => {
+    const applied = [...details().keys()];
+    expect(applied.sort()).toEqual(['torso.belly.incr', 'torso.glutes.incr']);
+  });
+
+  it('adds region muscle sliders on top of heroic musculature', () => {
+    expect(details({ 'body.heroicMuscle': 1 }).get('torso.pectorals.incr')).toBeCloseTo(0.65, 4);
+    expect(details({ 'body.heroicMuscle': 1, 'body.pectorals': 0.75 }).get('torso.pectorals.incr')).toBeCloseTo(1.15, 4);
+    expect(details({ 'body.pectorals': 0 }).get('torso.pectorals.decr')).toBeCloseTo(1, 4);
+    expect(details({ 'body.heroicMuscle': 1, 'body.hourglass': 1 }).get('torso.stomachTone.incr')).toBeCloseTo(0.9, 4);
   });
 
   it('leaves the face on the base mesh at default chin, nose tip and eye tilt', () => {

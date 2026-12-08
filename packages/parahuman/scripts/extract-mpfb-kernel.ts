@@ -7,9 +7,10 @@
  * ship, and under what ids, is decided by `detailSpecs` below.
  *
  * Usage (Node 23.6+ runs the TypeScript directly):
- *   node scripts/extract-mpfb-kernel.ts --mpfb <mpfb2/src/mpfb/data> --meshtailor <dir> [--out <json-dir>]
+ *   node scripts/extract-mpfb-kernel.ts --mpfb <mpfb2/src/mpfb/data> [--meshtailor <dir>] [--out <json-dir>]
  *
- * `--mpfb` and `--meshtailor` fall back to MPFB2_DATA_DIR and MESHTAILOR_DIR.
+ * `--mpfb` falls back to MPFB2_DATA_DIR. `--meshtailor` falls back to MESHTAILOR_DIR,
+ * then to `packages/parahuman-data/sources/meshtailor`.
  * `--out` defaults to `.mpfb-json/` in this package (gitignored).
  */
 import { gunzipSync, unzlibSync, zlibSync } from 'fflate';
@@ -294,8 +295,8 @@ function argValue(flag: string, fallback: string): string {
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
 }
 
-function requiredDir(flag: string, envName: string, what: string): string {
-  const value = argValue(flag, process.env[envName] ?? '');
+function requiredDir(flag: string, envName: string, what: string, fallback = ''): string {
+  const value = argValue(flag, process.env[envName] ?? fallback);
   if (!value) {
     console.error(`Missing ${what}: pass ${flag} <dir> or set ${envName}.`);
     process.exit(1);
@@ -309,10 +310,16 @@ function requiredDir(flag: string, envName: string, what: string): string {
 }
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const sourcesRoot = resolve(packageRoot, '..', 'parahuman-data', 'sources');
 
 function main() {
   const mpfbRoot = requiredDir('--mpfb', 'MPFB2_DATA_DIR', 'MPFB2 data directory (mpfb2/src/mpfb/data)');
-  const mtRoot = requiredDir('--meshtailor', 'MESHTAILOR_DIR', 'MeshTailor directory (game_skeleton.js, skeleton_rules.json)');
+  const mtRoot = requiredDir(
+    '--meshtailor',
+    'MESHTAILOR_DIR',
+    'MeshTailor directory (game_skeleton.js, skeleton_rules.json)',
+    join(sourcesRoot, 'meshtailor'),
+  );
   const outDir = resolve(argValue('--out', join(packageRoot, '.mpfb-json')));
   mkdirSync(outDir, { recursive: true });
 
@@ -432,6 +439,18 @@ function main() {
     }
   }
 
+  // Spec helpers: `{s}` in a stem expands to the l- and r- files, which are merged into one target.
+  const sides = (stems: string[]): string[] =>
+    stems.flatMap((stem) => ['l', 'r'].map((s) => `${stem.replace('{s}', s)}.target.gz`));
+  const single = (id: string, stem: string): Array<[string, string[]]> => [
+    [`${id}.decr`, [`${stem}-decr.target.gz`]],
+    [`${id}.incr`, [`${stem}-incr.target.gz`]],
+  ];
+  const bilateral = (id: string, stem: string): Array<[string, string[]]> => [
+    [`${id}.decr`, sides([`${stem}-decr`])],
+    [`${id}.incr`, sides([`${stem}-incr`])],
+  ];
+
   // Curated local anatomical & facial detail targets (pairs merged when bilateral l-/r-)
   const detailSpecs: Array<[string, string[]]> = [
     // Local breast shaping
@@ -534,6 +553,53 @@ function main() {
     ['head.earSize.decr', ['ears/l-ear-scale-decr.target.gz', 'ears/r-ear-scale-decr.target.gz']],
     ['head.earSize.incr', ['ears/l-ear-scale-incr.target.gz', 'ears/r-ear-scale-incr.target.gz']],
     ['head.earPointed', ['ears/l-ear-shape-pointed.target.gz', 'ears/r-ear-shape-pointed.target.gz']],
+
+    // Hands, feet, neck, head shape, and limbs and torso by segment
+    ...bilateral('hand.scale', 'hands/{s}-hand-scale'),
+    ...bilateral('hand.fingerLength', 'hands/{s}-hand-fingers-length'),
+    ...bilateral('hand.fingerGirth', 'hands/{s}-hand-fingers-diameter'),
+    ...single('arm.wristGirth', 'hands/measure-wrist-circ'),
+    ...bilateral('foot.scale', 'feet/{s}-foot-scale'),
+    ...bilateral('foot.width', 'feet/{s}-foot-scale-horiz'),
+    ...bilateral('foot.length', 'feet/{s}-foot-scale-depth'),
+    ...single('leg.ankleGirth', 'feet/measure-ankle-circ'),
+
+    ...single('neck.length', 'neck/neck-scale-vert'),
+    ...single('neck.width', 'neck/neck-scale-horiz'),
+    ...single('neck.depth', 'neck/neck-scale-depth'),
+    ...single('neck.nape', 'neck/neck-back-scale-depth'),
+    ...single('neck.doubleChin', 'neck/neck-double'),
+
+    ['head.shape.round', ['head/head-round.target.gz']],
+    ['head.shape.square', ['head/head-square.target.gz']],
+    ['head.shape.oval', ['head/head-oval.target.gz']],
+    ['head.shape.rectangular', ['head/head-rectangular.target.gz']],
+    ['head.shape.triangular', ['head/head-triangular.target.gz']],
+    ['head.shape.invertedTriangular', ['head/head-invertedtriangular.target.gz']],
+    ['head.shape.diamond', ['head/head-diamond.target.gz']],
+    ...single('head.fat', 'head/head-fat'),
+    ...single('head.age', 'head/head-age'),
+    ...single('head.backDepth', 'head/head-back-scale-depth'),
+
+    ...single('arm.upperLength', 'arms/measure-upperarm-length'),
+    ...single('arm.lowerLength', 'arms/measure-lowerarm-length'),
+    ...bilateral('arm.upperFat', 'arms/{s}-upperarm-fat'),
+    ...bilateral('arm.lowerFat', 'arms/{s}-lowerarm-fat'),
+
+    ...single('leg.upperLength', 'legs/upperlegs-height'),
+    ...single('leg.lowerLength', 'legs/lowerlegs-height'),
+    ...single('leg.thighGirth', 'legs/measure-thigh-circ'),
+    ...single('leg.calfGirth', 'legs/measure-calf-circ'),
+    ...single('leg.kneeGirth', 'legs/measure-knee-circ'),
+    ...bilateral('leg.valgus', 'legs/{s}-leg-valgus'),
+    ...bilateral('leg.upperFat', 'legs/{s}-upperleg-fat'),
+    ...bilateral('leg.lowerFat', 'legs/{s}-lowerleg-fat'),
+
+    ...single('torso.upperLength', 'torso/measure-napetowaist-dist'),
+    ...single('torso.lowerLength', 'torso/measure-waisttohip-dist'),
+    ...single('torso.pelvisHeight', 'hip/hip-scale-vert'),
+    ['torso.waistHeight.down', ['hip/hip-waist-down.target.gz']],
+    ['torso.waistHeight.up', ['hip/hip-waist-up.target.gz']],
   ];
 
   for (const [id, files] of detailSpecs) {

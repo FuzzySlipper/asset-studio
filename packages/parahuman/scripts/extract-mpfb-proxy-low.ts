@@ -6,9 +6,10 @@
  * whose `mpfb-mesh.json` it reads for the region mask, so run that one first.
  *
  * Usage (Node 23.6+ runs the TypeScript directly):
- *   node scripts/extract-mpfb-proxy-low.ts --mpfb <mpfb2/src/mpfb/data> --proxies <dir-with-male1591-and-female1605> [--out <json-dir>]
+ *   node scripts/extract-mpfb-proxy-low.ts --mpfb <mpfb2/src/mpfb/data> [--proxies <dir-with-male1591-and-female1605>] [--out <json-dir>]
  *
- * `--mpfb` and `--proxies` fall back to MPFB2_DATA_DIR and MH_PROXYMESHES_DIR.
+ * `--mpfb` falls back to MPFB2_DATA_DIR. `--proxies` falls back to MH_PROXYMESHES_DIR,
+ * then to `packages/parahuman-data/sources/proxymeshes`.
  * `--out` defaults to `.mpfb-json/` in this package (gitignored).
  */
 import { unzlibSync, zlibSync } from 'fflate';
@@ -369,8 +370,8 @@ function main(): void {
     return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
   };
 
-  const requiredDir = (flag: string, envName: string, what: string): string => {
-    const value = getArg(flag, process.env[envName] ?? '');
+  const requiredDir = (flag: string, envName: string, what: string, fallback = ''): string => {
+    const value = getArg(flag, process.env[envName] ?? fallback);
     if (!value) {
       console.error(`Missing ${what}: pass ${flag} <dir> or set ${envName}.`);
       process.exit(1);
@@ -385,7 +386,12 @@ function main(): void {
 
   const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const mpfbRoot = requiredDir('--mpfb', 'MPFB2_DATA_DIR', 'MPFB2 data directory (mpfb2/src/mpfb/data)');
-  const proxiesDir = requiredDir('--proxies', 'MH_PROXYMESHES_DIR', 'MakeHuman proxymeshes directory');
+  const proxiesDir = requiredDir(
+    '--proxies',
+    'MH_PROXYMESHES_DIR',
+    'MakeHuman proxymeshes directory',
+    resolve(packageRoot, '..', 'parahuman-data', 'sources', 'proxymeshes'),
+  );
   const basePath = join(mpfbRoot, '3dobjs', 'base.obj');
   const jsonDir = resolve(getArg('--out', join(packageRoot, '.mpfb-json')));
   const outPath = join(jsonDir, 'mpfb-proxy-low.json');

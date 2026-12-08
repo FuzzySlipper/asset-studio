@@ -240,32 +240,63 @@ function pushBipolar(out: TargetWeight[], decrId: string, incrId: string, signed
   else if (s > 1e-4) out.push({ id: incrId, weight: s });
 }
 
+type HeadShapeParam =
+  | 'head.shapeRound'
+  | 'head.shapeOval'
+  | 'head.shapeSquare'
+  | 'head.shapeRectangular'
+  | 'head.shapeTriangular'
+  | 'head.shapeInvertedTriangular'
+  | 'head.shapeDiamond';
+
+const HEAD_SHAPE_TARGETS: ReadonlyArray<readonly [HeadShapeParam, string]> = [
+  ['head.shapeRound', 'head.shape.round'],
+  ['head.shapeOval', 'head.shape.oval'],
+  ['head.shapeSquare', 'head.shape.square'],
+  ['head.shapeRectangular', 'head.shape.rectangular'],
+  ['head.shapeTriangular', 'head.shape.triangular'],
+  ['head.shapeInvertedTriangular', 'head.shape.invertedTriangular'],
+  ['head.shapeDiamond', 'head.shape.diamond'],
+];
+
+/** Sliders that run 0..1 with the base mesh at 50%. */
+type CentredParam =
+  | 'body.waistHeight' | 'body.nape' | 'body.legValgus' | 'body.armFat' | 'body.legFat'
+  | 'body.pectorals' | 'body.lats' | 'body.deltoids' | 'body.upperArmMuscle' | 'body.forearmMuscle'
+  | 'body.thighMuscle' | 'body.calfMuscle' | 'body.stomachTone'
+  | 'head.fullness' | 'head.maturity' | 'head.doubleChin';
+
 function buildDetailStack(params: HumanParams): TargetWeight[] {
   const out: TargetWeight[] = [];
   const heroic = clamp01(params['body.heroicMuscle']);
   const hourglass = clamp01(params['body.hourglass']);
+  const centred = (id: CentredParam): number => (clamp01(params[id]) - 0.5) * 2;
 
   // Body & heroic sculpt drivers
   pushBipolar(out, 'torso.shoulderWidth.decr', 'torso.shoulderWidth.incr', (params['body.shoulderWidth'] - 1) / 0.18 + heroic * 0.45);
   pushBipolar(out, 'torso.chestWidth.decr', 'torso.chestWidth.incr', (params['body.chestWidth'] - 1) / 0.15 + heroic * 0.30);
   pushBipolar(out, 'torso.chestDepth.decr', 'torso.chestDepth.incr', (params['body.chestDepth'] - 1) / 0.15 + heroic * 0.25);
-  if (heroic > 1e-4) {
-    out.push({ id: 'torso.pectorals.incr', weight: heroic * 0.65 });
-    out.push({ id: 'torso.lats.incr', weight: heroic * 0.60 });
-    out.push({ id: 'torso.vShape.incr', weight: heroic * 0.55 });
-    out.push({ id: 'arm.deltoid.incr', weight: heroic * 0.70 });
-    out.push({ id: 'arm.upperMuscle.incr', weight: heroic * 0.55 });
-    out.push({ id: 'arm.lowerMuscle.incr', weight: heroic * 0.40 });
-    out.push({ id: 'leg.upperMuscle.incr', weight: heroic * 0.45 });
-    out.push({ id: 'torso.stomachTone.incr', weight: heroic * 0.60 });
-  }
+  // Muscle by region: each slider is centred on the base, and heroic musculature adds on top.
+  pushBipolar(out, 'torso.pectorals.decr', 'torso.pectorals.incr', centred('body.pectorals') + heroic * 0.65);
+  pushBipolar(out, 'torso.lats.decr', 'torso.lats.incr', centred('body.lats') + heroic * 0.60);
+  if (heroic > 1e-4) out.push({ id: 'torso.vShape.incr', weight: heroic * 0.55 });
+  pushBipolar(out, 'arm.deltoid.decr', 'arm.deltoid.incr', centred('body.deltoids') + heroic * 0.70);
+  pushBipolar(out, 'arm.upperMuscle.decr', 'arm.upperMuscle.incr', centred('body.upperArmMuscle') + heroic * 0.55);
+  pushBipolar(out, 'arm.lowerMuscle.decr', 'arm.lowerMuscle.incr', centred('body.forearmMuscle') + heroic * 0.40);
+  pushBipolar(out, 'leg.upperMuscle.decr', 'leg.upperMuscle.incr', centred('body.thighMuscle') + heroic * 0.45);
+  pushBipolar(out, 'leg.lowerMuscle.decr', 'leg.lowerMuscle.incr', centred('body.calfMuscle'));
+  pushBipolar(
+    out,
+    'torso.stomachTone.decr',
+    'torso.stomachTone.incr',
+    centred('body.stomachTone') + heroic * 0.60 + hourglass * 0.30,
+  );
   pushBipolar(out, 'torso.waistWidth.decr', 'torso.waistWidth.incr', (params['body.waistWidth'] - 1) / 0.18 - hourglass * 0.45 - heroic * 0.15);
   pushBipolar(out, 'torso.hipWidth.decr', 'torso.hipWidth.incr', (params['body.hipWidth'] - 1) / 0.18 + hourglass * 0.38);
   pushBipolar(out, 'torso.hipDepth.decr', 'torso.hipDepth.incr', (params['body.hipDepth'] - 1) / 0.15);
   if (hourglass > 1e-4) {
     out.push({ id: 'torso.hipCirc.incr', weight: hourglass * 0.25 });
     out.push({ id: 'torso.glutes.incr', weight: hourglass * 0.35 });
-    out.push({ id: 'torso.stomachTone.incr', weight: hourglass * 0.30 });
   }
   pushBipolar(out, 'torso.belly.decr', 'torso.belly.incr', params['body.belly'] * 0.85);
   pushBipolar(out, 'torso.glutes.decr', 'torso.glutes.incr', (params['body.glutes'] - 0.35) * 1.1);
@@ -275,6 +306,41 @@ function buildDetailStack(params: HumanParams): TargetWeight[] {
   pushBipolar(out, 'torso.length.decr', 'torso.length.incr', (params['frame.torsoLength'] - 1) / 0.1);
   pushBipolar(out, 'arm.length.decr', 'arm.length.incr', (params['frame.armLength'] - 1) / 0.12);
   pushBipolar(out, 'leg.length.decr', 'leg.length.incr', (params['frame.legLength'] - 1) / 0.12);
+
+  // Proportions by segment
+  pushBipolar(out, 'neck.length.decr', 'neck.length.incr', (params['frame.neckLength'] - 1) / 0.15);
+  pushBipolar(out, 'torso.upperLength.decr', 'torso.upperLength.incr', (params['frame.upperTorsoLength'] - 1) / 0.1);
+  pushBipolar(out, 'torso.lowerLength.decr', 'torso.lowerLength.incr', (params['frame.lowerTorsoLength'] - 1) / 0.1);
+  pushBipolar(out, 'torso.pelvisHeight.decr', 'torso.pelvisHeight.incr', (params['frame.pelvisHeight'] - 1) / 0.1);
+  pushBipolar(out, 'arm.upperLength.decr', 'arm.upperLength.incr', (params['frame.upperArmLength'] - 1) / 0.12);
+  pushBipolar(out, 'arm.lowerLength.decr', 'arm.lowerLength.incr', (params['frame.forearmLength'] - 1) / 0.12);
+  pushBipolar(out, 'leg.upperLength.decr', 'leg.upperLength.incr', (params['frame.thighLength'] - 1) / 0.12);
+  pushBipolar(out, 'leg.lowerLength.decr', 'leg.lowerLength.incr', (params['frame.shinLength'] - 1) / 0.12);
+  pushBipolar(out, 'torso.waistHeight.down', 'torso.waistHeight.up', centred('body.waistHeight'));
+
+  // Neck, limb segments, hands and feet
+  pushBipolar(out, 'neck.width.decr', 'neck.width.incr', (params['body.neckWidth'] - 1) / 0.15);
+  pushBipolar(out, 'neck.depth.decr', 'neck.depth.incr', (params['body.neckDepth'] - 1) / 0.15);
+  pushBipolar(out, 'neck.nape.decr', 'neck.nape.incr', centred('body.nape'));
+  pushBipolar(out, 'arm.wristGirth.decr', 'arm.wristGirth.incr', (params['body.wristGirth'] - 1) / 0.15);
+  pushBipolar(out, 'leg.thighGirth.decr', 'leg.thighGirth.incr', (params['body.thighGirth'] - 1) / 0.15);
+  pushBipolar(out, 'leg.kneeGirth.decr', 'leg.kneeGirth.incr', (params['body.kneeGirth'] - 1) / 0.15);
+  pushBipolar(out, 'leg.calfGirth.decr', 'leg.calfGirth.incr', (params['body.calfGirth'] - 1) / 0.15);
+  pushBipolar(out, 'leg.ankleGirth.decr', 'leg.ankleGirth.incr', (params['body.ankleGirth'] - 1) / 0.15);
+  pushBipolar(out, 'leg.valgus.decr', 'leg.valgus.incr', centred('body.legValgus'));
+  const armFat = centred('body.armFat');
+  pushBipolar(out, 'arm.upperFat.decr', 'arm.upperFat.incr', armFat);
+  pushBipolar(out, 'arm.lowerFat.decr', 'arm.lowerFat.incr', armFat);
+  const legFat = centred('body.legFat');
+  pushBipolar(out, 'leg.upperFat.decr', 'leg.upperFat.incr', legFat);
+  pushBipolar(out, 'leg.lowerFat.decr', 'leg.lowerFat.incr', legFat);
+  // Hand and foot size reach past the authored range (to the 1.25 cap) at the slider ends.
+  pushBipolar(out, 'hand.scale.decr', 'hand.scale.incr', (params['body.handSize'] - 1) / 0.12);
+  pushBipolar(out, 'hand.fingerLength.decr', 'hand.fingerLength.incr', (params['body.fingerLength'] - 1) / 0.15);
+  pushBipolar(out, 'hand.fingerGirth.decr', 'hand.fingerGirth.incr', (params['body.fingerGirth'] - 1) / 0.15);
+  pushBipolar(out, 'foot.scale.decr', 'foot.scale.incr', (params['body.footSize'] - 1) / 0.12);
+  pushBipolar(out, 'foot.width.decr', 'foot.width.incr', (params['body.footWidth'] - 1) / 0.15);
+  pushBipolar(out, 'foot.length.decr', 'foot.length.incr', (params['body.footLength'] - 1) / 0.15);
 
   // Extra rounded fullness for heroic feminine bust (> 0.55) without conical tipping
   const bust = clamp01(params['body.chestShape']);
@@ -321,6 +387,14 @@ function buildDetailStack(params: HumanParams): TargetWeight[] {
   pushBipolar(out, 'head.earSize.decr', 'head.earSize.incr', (params['head.earSize'] - 1) / 0.25);
   if (params['head.earPointed'] > 1e-4) {
     out.push({ id: 'head.earPointed', weight: clamp01(params['head.earPointed']) });
+  }
+  pushBipolar(out, 'head.backDepth.decr', 'head.backDepth.incr', (params['head.backDepth'] - 1) / 0.1);
+  pushBipolar(out, 'head.fat.decr', 'head.fat.incr', centred('head.fullness'));
+  pushBipolar(out, 'head.age.decr', 'head.age.incr', centred('head.maturity'));
+  pushBipolar(out, 'neck.doubleChin.decr', 'neck.doubleChin.incr', centred('head.doubleChin'));
+  for (const [param, target] of HEAD_SHAPE_TARGETS) {
+    const weight = clamp01(params[param]);
+    if (weight > 1e-4) out.push({ id: target, weight });
   }
 
   return out;
