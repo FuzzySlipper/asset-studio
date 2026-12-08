@@ -882,13 +882,20 @@ def bake_stage3_textured_glb(
     tex_size: int = 2048,
     orm_size: int = 1024,
     delight_strength: float = 0.78,
+    splat_reconcile: bool = False,
+    layer_isolated: bool = False,
+    seethrough_dirs: dict[int, Path] | None = None,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     vdtm_dir = asset_dir / "orbit" / "vdtm"
+    target_dir = out_dir if out_dir is not None else vdtm_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
     proxy_path = vdtm_dir / "proxy.glb"
     parts_path = vdtm_dir / "parametric_parts.json"
     guide_path = asset_dir / "orbit" / "guide" / "guide.json"
     bank_path = asset_dir / "orbit" / "bank" / "manifest.json"
+    splat_dir = asset_dir / "orbit" / "splat"
 
     for req in (proxy_path, parts_path, guide_path, bank_path):
         if not req.is_file():
@@ -916,9 +923,55 @@ def bake_stage3_textured_glb(
             tri_part_idx[ts : ts + tc] = pid
 
     world_pos, world_nrm, part_map, valid = rasterize_uv_gbuffer(pos, norm, uv, faces, tri_part_idx, size=tex_size)
-    lin_raw, seen_mask = accumulate_multiview_albedo(
-        world_pos, world_nrm, valid, guide, bank, guide_path.parent, bank_path.parent
-    )
+    reconcile_meta: dict[str, Any] | None = None
+    if layer_isolated:
+        from layer_uv_bake import accumulate_layer_isolated_albedo
+
+        st_map = dict(seethrough_dirs or {})
+        st_default_root = asset_dir / "orbit" / "seethrough"
+        if not st_map and st_default_root.is_dir():
+            for sub in sorted(st_default_root.iterdir()):
+                if sub.is_dir() and sub.name.startswith("v"):
+                    try:
+                        vi = int(sub.name[1:])
+                        st_map[vi] = sub
+                    except ValueError:
+                        pass
+        lin_raw, seen_mask, reconcile_meta = accumulate_layer_isolated_albedo(
+            pos=pos,
+            faces=faces,
+            world_pos=world_pos,
+            world_nrm=world_nrm,
+            part_map=part_map,
+            valid=valid,
+            part_ranges=part_ranges,
+            joints=parts_doc.get("joints", {}),
+            guide=guide,
+            bank=bank,
+            bank_dir=bank_path.parent,
+            seethrough_dirs_by_view=st_map,
+            bilinear_sample_fn=_bilinear_sample,
+        )
+    elif splat_reconcile and (splat_dir / "splat_baked.npz").is_file():
+        from splat_uv_reconcile import accumulate_splat_reconciled_albedo
+
+        lin_raw, seen_mask, reconcile_meta = accumulate_splat_reconciled_albedo(
+            world_pos=world_pos,
+            world_nrm=world_nrm,
+            part_map=part_map,
+            valid=valid,
+            guide=guide,
+            bank=bank,
+            guide_dir=guide_path.parent,
+            bank_dir=bank_path.parent,
+            splat_dir=splat_dir,
+            clean_view_fn=_clean_view_for_bake,
+            bilinear_sample_fn=_bilinear_sample,
+        )
+    else:
+        lin_raw, seen_mask = accumulate_multiview_albedo(
+            world_pos, world_nrm, valid, guide, bank, guide_path.parent, bank_path.parent
+        )
 
     valid_count = max(int(valid.sum()), 1)
     seen_ratio = float(seen_mask.sum()) / float(valid_count)
@@ -933,10 +986,10 @@ def bake_stage3_textured_glb(
     albedo_srgb_u8 = np.clip(np.rint(linear_to_srgb(albedo_dil) * 255.0), 0, 255).astype(np.uint8)
     orm_u8 = build_orm_atlas(part_map, valid, ao_map, part_ranges, out_size=orm_size)
 
-    tex_path = vdtm_dir / "texture.png"
-    orm_path = vdtm_dir / "orm.png"
-    glb_path = vdtm_dir / "textured.glb"
-    proof_path = vdtm_dir / "texture_proof.png"
+    tex_path = target_dir / "texture.png"
+    orm_path = target_dir / "orm.png"
+    glb_path = target_dir / "textured.glb"
+    proof_path = target_dir / "texture_proof.png"
 
     albedo_bio = io.BytesIO()
     Image.fromarray(albedo_srgb_u8, mode="RGB").save(albedo_bio, format="PNG", optimize=True)
@@ -951,14 +1004,20 @@ def bake_stage3_textured_glb(
     glb_bytes = assemble_textured_glb(proxy_path, albedo_png_bytes, orm_png_bytes, glb_path, parts_doc)
 
     elapsed = time.perf_counter() - t0
+    if reconcile_meta and reconcile_meta.get("mode") == "layer-isolated-airbrush":
+        tag = "Stage 3 Layer-Isolated Airbrush GLB"
+    elif reconcile_meta:
+        tag = "Stage 3+ Splat-Reconciled GLB"
+    else:
+        tag = "Stage 3 Baked PBR GLB"
     stats_line = (
-        f"Stage 3 Baked PBR GLB | {tex_size}px atlas | seen={seen_ratio * 100:.1f}% | "
+        f"{tag} | {tex_size}px atlas | seen={seen_ratio * 100:.1f}% | "
         f"delight SH1=({delight_meta['sh1_x']:+.2f},{delight_meta['sh1_y']:+.2f},{delight_meta['sh1_z']:+.2f}) | "
         f"glb={glb_bytes / (1024 * 1024):.2f}MB | {elapsed:.1f}s"
     )
     render_texture_proof(pos, norm, uv, faces, albedo_srgb_u8, proof_path, stats_line, parts_doc.get("joints"))
 
-    return {
+    res: dict[str, Any] = {
         "ok": True,
         "textured_glb": str(glb_path),
         "texture_png": str(tex_path),
@@ -972,6 +1031,9 @@ def bake_stage3_textured_glb(
         "clips": ["idle", "walk", "jog"],
         "elapsed_s": round(elapsed, 2),
     }
+    if reconcile_meta is not None:
+        res["reconcile"] = reconcile_meta
+    return res
 
 
 def main() -> None:
@@ -979,9 +1041,13 @@ def main() -> None:
     p.add_argument("--in", dest="in_path", help="Legacy standalone mode: input RGBA UV atlas PNG to dilate")
     p.add_argument("--out", dest="out_path", help="Legacy standalone mode: output dilated PNG")
     p.add_argument("--asset-dir", help="Asset directory containing orbit/vdtm/proxy.glb + orbit/guide + orbit/bank")
+    p.add_argument("--out-dir", help="Optional output directory override (defaults to <asset-dir>/orbit/vdtm)")
     p.add_argument("--size", type=int, default=2048, help="Albedo UV atlas resolution (default 2048)")
     p.add_argument("--orm-size", type=int, default=1024, help="ORM PBR map resolution (default 1024)")
     p.add_argument("--delight", type=float, default=0.78, help="SH1 directional delighting strength [0..1]")
+    p.add_argument("--splat-reconcile", action="store_true", help="Enable Stage 3+ 3DGS-reconciled UV baking")
+    p.add_argument("--layer-isolated", action="store_true", help="Enable layer-isolated airbrush stencil + SeeThrough UV baking")
+    p.add_argument("--seethrough-root", help="Directory containing v000/, v002/, ... SeeThrough decomposed layer folders")
     p.add_argument("--radius", type=int, default=32, help="Legacy dilation radius")
     args = p.parse_args()
 
@@ -997,11 +1063,30 @@ def main() -> None:
         return
 
     asset_dir = Path(args.asset_dir) if args.asset_dir else Path(".")
+    st_dirs: dict[int, Path] | None = None
+    if args.seethrough_root:
+        st_dirs = {}
+        root = Path(args.seethrough_root)
+        if root.is_dir():
+            for sub in sorted(root.iterdir()):
+                if sub.is_dir():
+                    name = sub.name
+                    if name.startswith("seethrough_v"):
+                        name = name[len("seethrough_"):]
+                    if name.startswith("v"):
+                        try:
+                            st_dirs[int(name[1:])] = sub
+                        except ValueError:
+                            pass
     res = bake_stage3_textured_glb(
         asset_dir=asset_dir,
         tex_size=args.size,
         orm_size=args.orm_size,
         delight_strength=args.delight,
+        splat_reconcile=args.splat_reconcile,
+        layer_isolated=args.layer_isolated,
+        seethrough_dirs=st_dirs,
+        out_dir=Path(args.out_dir) if args.out_dir else None,
     )
     print(json.dumps(res))
 

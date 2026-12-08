@@ -9,6 +9,8 @@ internal/server/webdist/app.css
 internal/server/webdist/*-worker.js
 
 # Excluded from git per repo policy: examples, workspaces, and binary assets/packs
+.claude/
+.codex/
 examples/
 assets/
 workspace/
