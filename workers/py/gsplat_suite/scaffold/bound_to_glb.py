@@ -78,9 +78,10 @@ def bound_skin(v, rig, reference):
         for m, b in (('Spine', 'Spine'), ('Spine1', 'Spine1'), ('Spine2', 'Spine2'), ('Neck', 'Neck' if 'Neck' in P else 'neck')):
             MAP[m] = [b]
         MAP['Head'] = ['Head'] + [b for b in names if b in ('head_end', 'headfront', 'HeadTop_End')]
-    static = 'LeftHand' in P and 'LeftArm' not in P and 'LeftUpLeg' not in P
-    if static:   # static_rig.py's short chain (a static NPC): the arms and legs placed, with no weight
-        P.update(static_limbs(P))
+    static = 'LeftHand' in P and 'LeftUpLeg' not in P
+    if static:   # static_rig.py's short chain (a static NPC): the arms and legs placed, with no weight. A static with weighted
+        # arms (asset-pipeline raised_arms_rig.py, npc-123's staff overhead) keeps its own arm joints; only the rest are filled in
+        P.update({k: p for k, p in static_limbs(P).items() if k not in P})
     missing = [b for bs in MAP.values() for b in bs[:1] if b not in P]
     if missing:
         raise SystemExit(f'{rig}: no {", ".join(missing)}')
@@ -151,8 +152,10 @@ def main():
               + (f', {len(skin["extra_joints"]) - len(skin["skirt_joints"])} breast bones under Spine2 after them' if len(skin['extra_joints']) > len(skin['skirt_joints']) else '') + ')',
               'splats': int(v['n']), 'spec': 'asset-pipeline #10813 / rusty-engine #10805'}
     if skin['static']:
-        extras['from_rig'] = (f'static NPC short chain ({len(skin["scaffold_joints"])} joints: Hips..Head and the hands); the arm and leg joints '
-                              'are placed but carry no weight. Play its own clips (ID-idle.glb, ID-look.glb, static_clips.py), not the Mixamo walks and idles')
+        armed = 'LeftArm' in skin['scaffold_joints']
+        extras['from_rig'] = (f'static NPC short chain ({len(skin["scaffold_joints"])} joints: Hips..Head'
+                              + (', the arms and the hands); the leg joints' if armed else ' and the hands); the arm and leg joints')
+                              + ' are placed but carry no weight. Play its own clips (ID-idle.glb, ID-look.glb, static_clips.py), not the Mixamo walks and idles')
         extras['static'] = True
     if skin['skirt_joints'] and a.skirt:
         C = json.loads(a.skirt.read_text())
