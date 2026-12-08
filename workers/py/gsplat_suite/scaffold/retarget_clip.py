@@ -32,6 +32,10 @@ from scipy.spatial.transform import Rotation as Rot
 
 import os
 REPO = Path(os.environ.get("ASSET_STUDIO_ROOT") or Path(__file__).resolve().parents[4]).resolve()
+# X Bot's bind dump lives with the characters (rusty-dagger local/art/.../dagger-characters/batches), not in asset-studio:
+# DAGGER_CHAR_ROOT (static-npc sets it) finds it there; the asset-studio path stays the fallback (npc-123, 2026-12-08)
+XBOT_BIND = next((p for p in ([Path(os.environ["DAGGER_CHAR_ROOT"]) / "batches/xbot-bind.json"] if os.environ.get("DAGGER_CHAR_ROOT") else [])
+                  if p.exists()), REPO / "local/art/generated/people/dagger-characters/batches/xbot-bind.json")
 CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NC = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 MESHY = {"Spine02": "Spine", "Spine01": "Spine1", "Spine": "Spine2", "neck": "Neck"}
@@ -180,7 +184,7 @@ def main():
     ap.add_argument("out", type=Path)
     ap.add_argument("--scale", type=float, default=1.0, help="multiply the rig's positions (to share another figure's units)")
     ap.add_argument("--frames", type=int, help="keep the first N frames")
-    ap.add_argument("--xbot-bind", type=Path, default=REPO / "local/art/generated/people/dagger-characters/batches/xbot-bind.json",
+    ap.add_argument("--xbot-bind", type=Path, default=XBOT_BIND,
                     help="fbx_bind_dump.mjs of X Bot.fbx")
     a = ap.parse_args()
     rig, clip = load_rig(a.rig, a.scale), json.loads(a.clip.read_text())

@@ -32,7 +32,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
 sys.path.insert(0, str(Path(__file__).parent))
-from retarget_clip import load_rig, retarget, REPO   # noqa: E402
+from retarget_clip import load_rig, retarget, REPO, XBOT_BIND   # noqa: E402
 
 VIEWS = {"front": (0, 0.92, 4.1), "quarter": (35, 0.92, 4.1), "side": (90, 0.92, 4.1), "back-quarter": (145, 0.92, 4.1), "close": (30, 1.33, 2.0),
          "hands": (35, 0.78, 2.1), "face": (25, 1.55, 1.0)}
@@ -160,7 +160,7 @@ def main():
     p.add_argument("--metres", type=float, required=True)
     p.add_argument("--free", action="append", default=[]); p.add_argument("--bound", action="append", default=[]); p.add_argument("--clip", action="append", default=[])   # none: figures only (static_idle.py adds procedural clips)
     p.add_argument("--views", default=",".join(VIEWS))
-    p.add_argument("--xbot-bind", type=Path, default=REPO / "local/art/generated/people/dagger-characters/batches/xbot-bind.json")
+    p.add_argument("--xbot-bind", type=Path, default=XBOT_BIND)
     v = sub.add_parser("videos")
     v.add_argument("out", type=Path); v.add_argument("renders", type=Path)
     v.add_argument("--name", required=True); v.add_argument("--grid", required=True); v.add_argument("--panel", type=int, default=SIZE)
