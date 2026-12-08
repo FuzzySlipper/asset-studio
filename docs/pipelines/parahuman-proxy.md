@@ -32,5 +32,7 @@ sudo systemctl restart asset-studio-hub.service
 
 ## Dev Log
 
+- 2026-12-08: parametric_parts.json part ranges now record uvSource (the part's UV bounds before atlas packing) beside uvRect, so a texture laid out in the part's own UVs can be placed in its tile exactly. skin-base needs it for dressed or low-quality exports; whole medium-quality skins from older exports still work.
+- 2026-12-07: Lean presets (mpfb-rogue, mpfb-wayfarer, mpfb-merc) now carry body.armGirth 1.05 and body.armFat 0.6. Bare upper arm / forearm / wrist girth 22.1 / 20.9 / 13.2 cm -> 26.3 / 22.4 / 14.1 cm at 1.68 m; thigh unchanged at 50.3 cm. mpfb-merc bracer gap p95 30.4 -> 31.2 mm, so that test limit went from 31 to 32 mm. Proxies already exported from these presets keep their old arms until re-exported.
 - 2026-12-07: Rebuilt all 3 Parahuman MPFB2 `.aspack` packs (`targets-detail.aspack` 603 KB with 46 new sliders / 72 extra targets), rebuilt `pnpm build` + `bin/studio`, and restarted `asset-studio-hub.service`.
 - 2026-12-07: Fixed walk clip forearm axial roll in `workers/py/vdtm_math/standard_clips.py`.

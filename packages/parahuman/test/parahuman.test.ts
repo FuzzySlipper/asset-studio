@@ -215,8 +215,10 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     for (const bname of ['armor.bracer.L', 'armor.bracer.R']) {
       const g = measureArmorGapMm(bname);
       expect(g.p50, `${bname} p50=${g.p50.toFixed(1)}mm`).toBeLessThan(22);
-      // Measured p95 is 29.9 mm (L) and 30.4 mm (R) on the default face.
-      expect(g.p95, `${bname} p95=${g.p95.toFixed(1)}mm`).toBeLessThan(31);
+      // Measured p95 is 31.1 mm (L) and 31.2 mm (R) on the default face. It was 29.9 / 30.4 mm before the
+      // lean presets' arms were filled out (armGirth 1.05, armFat 0.6): the bracer stands off a thicker forearm
+      // by about a millimetre more.
+      expect(g.p95, `${bname} p95=${g.p95.toFixed(1)}mm`).toBeLessThan(32);
     }
 
     // Boot cuff triangles must have outward-facing winding (majority of cuff face normals point radially away from ankle axis)

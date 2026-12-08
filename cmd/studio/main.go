@@ -57,6 +57,8 @@ func main() {
 		err = runParahuman(args)
 	case "pipeline":
 		err = runPipeline(args)
+	case "texture":
+		err = runTexture(args)
 	case "splat":
 		err = runSplat(args)
 	case "vdtm":
@@ -108,6 +110,7 @@ Commands:
   export-embed   Sync standalone zero-server Web Component bundles to a consumer directory
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
+  texture        View-space texture editing & non-destructive replayable edit stack (--json)
   splat          Inspect bound 3DGS splat catalog, status, and repair tool plans (--json)
   vdtm           Inspect .rvdtm v1 binary containers (--json)
   glb            Inspect binary glTF 2.0 (.glb) meshes, skins, and clips (--json)

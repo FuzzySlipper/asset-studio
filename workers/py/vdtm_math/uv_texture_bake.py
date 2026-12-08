@@ -26,7 +26,7 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw
-from scipy.ndimage import binary_erosion, distance_transform_edt, gaussian_filter, maximum_filter
+from scipy.ndimage import binary_dilation, binary_erosion, binary_fill_holes, distance_transform_edt, gaussian_filter, maximum_filter
 
 from orbit_guide import load_glb_full, make_ortho_camera
 from standard_clips import DEFAULT_BONES, DEFAULT_PARENTS, retarget_standard_clips
@@ -209,6 +209,106 @@ def _bilinear_sample(img: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarra
     return (c00 * (1.0 - tx) + c10 * tx) * (1.0 - ty) + (c01 * (1.0 - tx) + c11 * tx) * ty
 
 
+def _solve_overlap_view_gains(
+    P_sub: np.ndarray,
+    N_sub: np.ndarray,
+    is_ear_sub: np.ndarray | None,
+    loaded_views: list[dict[str, Any]],
+    depth_tol: float = 0.022,
+) -> dict[int, np.ndarray]:
+    """Solve per-view RGB multiplicative gain (anchored to yaw≈0 front view = 1.0) on overlapping 3D texels."""
+    n_views = len(loaded_views)
+    if n_views <= 1 or len(P_sub) == 0:
+        return {v["fi"]: np.ones(3, dtype=np.float32) for v in loaded_views}
+
+    S = len(P_sub)
+    samples = np.zeros((n_views, S, 3), dtype=np.float32)
+    valid_v = np.zeros((n_views, S), dtype=bool)
+    anchor_idx = 0
+    best_yaw = 999.0
+
+    for vi, vd in enumerate(loaded_views):
+        yaw = abs(((float(vd["yaw"]) + 180.0) % 360.0) - 180.0)
+        if yaw < best_yaw:
+            best_yaw = yaw
+            anchor_idx = vi
+
+        facing = N_sub @ vd["v_dir"]
+        keep = facing > 0.35
+        if not np.any(keep):
+            continue
+        idx_k = np.nonzero(keep)[0]
+        Pk = P_sub[idx_k]
+        u_full = ((Pk @ vd["right"]) - vd["loc_r"]) / vd["ortho"] + 0.5
+        v_full = 0.5 - ((Pk @ vd["up"]) - vd["loc_u"]) / vd["ortho"]
+        in_b = (u_full >= 0.005) & (u_full <= 0.995) & (v_full >= 0.005) & (v_full <= 0.995)
+        if not np.any(in_b):
+            continue
+        idx_k, Pk, u_full, v_full = idx_k[in_b], Pk[in_b], u_full[in_b], v_full[in_b]
+
+        dh, dw = vd["z_map"].shape
+        dx = np.clip(np.rint(u_full * (dw - 1.0)).astype(np.int32), 0, dw - 1)
+        dy = np.clip(np.rint(v_full * (dh - 1.0)).astype(np.int32), 0, dh - 1)
+        z_proj = (Pk @ vd["v_dir"]) - vd["tgt_v"]
+        z_ref = vd["z_map"][dy, dx]
+        z_nb = vd["z_max3"][dy, dx]
+        unocc = (z_ref > -1e5) & (z_proj >= z_ref - depth_tol) & ((z_nb - z_proj) <= 0.055)
+        if not np.any(unocc):
+            continue
+        idx_k, u_full, v_full = idx_k[unocc], u_full[unocc], v_full[unocc]
+
+        warp = vd["warp"]
+        if warp is not None and warp.active:
+            u_s, v_s = u_full.copy(), v_full.copy()
+            hm = (u_full > 0.30) & (u_full < 0.70) & (v_full < 0.32)
+            if np.any(hm):
+                u_s[hm], v_s[hm] = warp.warp_uv(u_full[hm], v_full[hm], max_shift_px=20.0)
+        else:
+            u_s, v_s = u_full, v_full
+
+        vh, vw = vd["lin_img"].shape[:2]
+        vx = np.clip(np.rint(u_s * (vw - 1.0)).astype(np.int32), 0, vw - 1)
+        vy = np.clip(np.rint(v_s * (vh - 1.0)).astype(np.int32), 0, vh - 1)
+        ok = vd["solid_mask"][vy, vx] & (vd["dist_in"][vy, vx] > 5.0)
+        if is_ear_sub is not None and vd["ear_exclude"] is not None:
+            ok &= (~is_ear_sub[idx_k]) & (~vd["ear_exclude"][vy, vx])
+        if not np.any(ok):
+            continue
+        idx_k, u_s, v_s = idx_k[ok], u_s[ok], v_s[ok]
+        rgb = _bilinear_sample(vd["lin_img"], u_s, v_s).astype(np.float32)
+        non_dark = rgb.min(axis=1) > 0.03
+        idx_k, rgb = idx_k[non_dark], rgb[non_dark]
+        samples[vi, idx_k] = rgb
+        valid_v[vi, idx_k] = True
+
+    # Build tiny regularized least-squares system per RGB channel: log(g_i) - log(g_j) ≈ median(log(rgb_j / rgb_i))
+    gains = np.ones((n_views, 3), dtype=np.float64)
+    for ch in range(3):
+        A = np.eye(n_views, dtype=np.float64) * 0.08
+        b = np.zeros(n_views, dtype=np.float64)
+        # Strong anchor on front view (log_g[anchor_idx] = 0)
+        A[anchor_idx, anchor_idx] += 100.0
+        for i in range(n_views):
+            for j in range(i + 1, n_views):
+                both = valid_v[i] & valid_v[j]
+                cnt = int(both.sum())
+                if cnt < 60:
+                    continue
+                ratio = np.clip(samples[j, both, ch] / np.maximum(samples[i, both, ch], 1e-4), 0.5, 2.0)
+                delta = float(np.median(np.log(ratio)))
+                w_pair = min(cnt / 400.0, 2.5)
+                A[i, i] += w_pair
+                A[j, j] += w_pair
+                A[i, j] -= w_pair
+                A[j, i] -= w_pair
+                b[i] += w_pair * delta
+                b[j] -= w_pair * delta
+        log_g = np.linalg.solve(A, b)
+        gains[:, ch] = np.clip(np.exp(log_g), 0.84, 1.20)
+
+    return {loaded_views[i]["fi"]: gains[i].astype(np.float32) for i in range(n_views)}
+
+
 def accumulate_multiview_albedo(
     world_pos: np.ndarray,
     world_nrm: np.ndarray,
@@ -218,8 +318,17 @@ def accumulate_multiview_albedo(
     guide_dir: Path,
     bank_dir: Path,
     depth_tol: float = 0.022,
+    erode_px: int = 2,
+    landmark_warps: dict[int, Any] | None = None,
+    ear_texel_mask: np.ndarray | None = None,
+    ear_masks_2d: dict[int, np.ndarray] | None = None,
+    calibrate_views: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Project all valid UV texels into all calibrated orbit views and blend linear RGB.
+    """Project all valid UV texels into all calibrated orbit views and smoothly blend calibrated linear RGB.
+
+    When `ear_texel_mask` and `ear_masks_2d` are provided, enforces a two-way airbrush ear stencil:
+      - Non-ear skull/cheek texels reject any 2D pixel inside dilated SAM 3.1 ear masks (zero ghost ear on skull).
+      - 3D ear texels only sample inside SAM 3.1 ear masks on ear-visible views (isolated ear paint).
 
     Returns:
       lin_atlas: (H, W, 3) float32 accumulated linear albedo (0 where unseen)
@@ -229,18 +338,18 @@ def accumulate_multiview_albedo(
     P = world_pos[ys, xs]  # (M, 3)
     N = world_nrm[ys, xs]  # (M, 3)
     M = len(P)
+    is_ear_all = ear_texel_mask[ys, xs] if (ear_texel_mask is not None and ear_masks_2d) else None
 
-    best1_rgb = np.zeros((M, 3), dtype=np.float32)
-    best1_w = np.zeros((M,), dtype=np.float64)
-    best2_rgb = np.zeros((M, 3), dtype=np.float32)
-    best2_w = np.zeros((M,), dtype=np.float64)
+    sum_rgb = np.zeros((M, 3), dtype=np.float64)
+    sum_w = np.zeros((M,), dtype=np.float64)
+    ear_blocked = np.zeros((M,), dtype=bool)
 
     cams_by_frame = {int(c["frame"]): c for c in guide["cameras"]}
     z_min = float(guide["z_min"])
     z_max = float(guide["z_max"])
     z_span = max(z_max - z_min, 1e-4)
 
-    chunk = 262144
+    loaded_views: list[dict[str, Any]] = []
     for bv in bank["views"]:
         fi = int(bv["frame"])
         cam = cams_by_frame.get(fi)
@@ -253,12 +362,8 @@ def accumulate_multiview_albedo(
             continue
 
         rgba = np.asarray(Image.open(v_path).convert("RGBA"), dtype=np.uint8)
-        lin_img, solid_mask, dist_in = _clean_view_for_bake(rgba, erode_px=2)
+        lin_img, solid_mask, dist_in = _clean_view_for_bake(rgba, erode_px=erode_px)
         d16 = np.asarray(Image.open(d_path), dtype=np.uint16)
-        dh, dw = d16.shape[0], d16.shape[1]
-        vh, vw = rgba.shape[0], rgba.shape[1]
-
-        # Rest depth map in world z_proj units; maximum_filter catches foreground occluder silhouettes (1px guard)
         z_map = np.where(d16 > 0, z_min + (d16.astype(np.float32) / 65535.0) * z_span, -1e6)
         z_max3 = maximum_filter(z_map, size=3)
 
@@ -267,13 +372,62 @@ def accumulate_multiview_albedo(
         v_dir = np.asarray(cam["v_to_cam"], dtype=np.float32)
         loc = np.asarray(cam["location"], dtype=np.float32)
         tgt = np.asarray(cam["target"], dtype=np.float32)
-        ortho = float(cam["ortho_scale"])
-        yaw = float(cam.get("yaw_deg", 0.0))
-        front_boost = 1.35 if (abs(yaw) < 1.0 or abs(yaw - 360.0) < 1.0) else 1.0
 
-        loc_r = float(loc @ right)
-        loc_u = float(loc @ up)
-        tgt_v = float(tgt @ v_dir)
+        em_raw = ear_masks_2d.get(fi) if ear_masks_2d else None
+        ear_excl = binary_dilation(em_raw, iterations=6) if em_raw is not None else None
+        # Erode 1px on ear include so the 2D dark outline outside the ear silhouette never paints onto the ear rim
+        ear_incl = binary_erosion(em_raw, iterations=1) if em_raw is not None else None
+        if ear_incl is not None and not np.any(ear_incl):
+            ear_incl = em_raw
+
+        loaded_views.append({
+            "fi": fi,
+            "yaw": float(cam.get("yaw_deg", 0.0)),
+            "lin_img": lin_img,
+            "solid_mask": solid_mask,
+            "dist_in": dist_in,
+            "z_map": z_map,
+            "z_max3": z_max3,
+            "right": right,
+            "up": up,
+            "v_dir": v_dir,
+            "loc_r": float(loc @ right),
+            "loc_u": float(loc @ up),
+            "tgt_v": float(tgt @ v_dir),
+            "ortho": float(cam["ortho_scale"]),
+            "warp": landmark_warps.get(fi) if landmark_warps else None,
+            "ear_exclude": ear_excl,
+            "ear_include": ear_incl,
+        })
+
+    if calibrate_views and len(loaded_views) > 1:
+        step = max(1, M // 32000)
+        sub_ear = is_ear_all[::step] if is_ear_all is not None else None
+        view_gains = _solve_overlap_view_gains(P[::step], N[::step], sub_ear, loaded_views, depth_tol=depth_tol)
+    else:
+        view_gains = {vd["fi"]: np.ones(3, dtype=np.float32) for vd in loaded_views}
+
+    chunk = 262144
+    for vd in loaded_views:
+        fi = vd["fi"]
+        lin_img = vd["lin_img"]
+        solid_mask = vd["solid_mask"]
+        dist_in = vd["dist_in"]
+        z_map = vd["z_map"]
+        z_max3 = vd["z_max3"]
+        dh, dw = z_map.shape
+        vh, vw = lin_img.shape[:2]
+        right, up, v_dir = vd["right"], vd["up"], vd["v_dir"]
+        loc_r, loc_u, tgt_v, ortho = vd["loc_r"], vd["loc_u"], vd["tgt_v"], vd["ortho"]
+        yaw = vd["yaw"]
+        warp = vd["warp"]
+        ear_excl = vd["ear_exclude"]
+        ear_incl = vd["ear_include"]
+        gain = view_gains[fi]
+        front_boost = 1.45 if (abs(yaw) < 1.0 or abs(yaw - 360.0) < 1.0) else 1.0
+        # Avoid edge-on front view overriding side views on 3D ears
+        yaw_s = ((yaw + 180.0) % 360.0) - 180.0
+        ear_view_ok = (ear_incl is not None) and (abs(yaw_s) >= 20.0)
 
         for start in range(0, M, chunk):
             end = min(start + chunk, M)
@@ -281,7 +435,7 @@ def accumulate_multiview_albedo(
             Nc = N[start:end]
 
             facing = Nc @ v_dir
-            keep = facing > 0.18
+            keep = facing > 0.16
             if not np.any(keep):
                 continue
 
@@ -317,56 +471,65 @@ def accumulate_multiview_albedo(
             u_full = u_full[unocc]
             v_full = v_full[unocc]
 
-            vx = np.clip(np.rint(u_full * (vw - 1.0)).astype(np.int32), 0, vw - 1)
-            vy = np.clip(np.rint(v_full * (vh - 1.0)).astype(np.int32), 0, vh - 1)
+            if warp is not None and warp.active:
+                u_s = u_full.copy()
+                v_s = v_full.copy()
+                hm = (u_full > 0.30) & (u_full < 0.70) & (v_full < 0.32)
+                if np.any(hm):
+                    u_s[hm], v_s[hm] = warp.warp_uv(u_full[hm], v_full[hm], max_shift_px=20.0)
+            else:
+                u_s, v_s = u_full, v_full
+
+            vx = np.clip(np.rint(u_s * (vw - 1.0)).astype(np.int32), 0, vw - 1)
+            vy = np.clip(np.rint(v_s * (vh - 1.0)).astype(np.int32), 0, vh - 1)
             in_sil = solid_mask[vy, vx]
+
+            # Two-way isolated ear airbrush stencil:
+            # 1) Non-ear skull/cheek skin NEVER samples inside 2D SAM ear mask (eliminates ghost ear on skull).
+            #    Also track skull texels whose primary side view (fk > 0.45) was blocked by the 2D ear so they
+            #    do not fall back to dark grazing front/back rim pixels — harmonic skull fill blends them cleanly!
+            # 2) 3D ear mesh ONLY samples inside 2D SAM ear mask on non-grazing ear-visible views.
+            if is_ear_all is not None:
+                ear_k = is_ear_all[start + idx_k]
+                if ear_excl is not None:
+                    hit_ear = (~ear_k) & ear_excl[vy, vx]
+                    if np.any(hit_ear):
+                        blk = hit_ear & (fk > 0.45)
+                        if np.any(blk):
+                            ear_blocked[start + idx_k[blk]] = True
+                    in_sil = in_sil & (~hit_ear)
+                if ear_view_ok and ear_incl is not None:
+                    in_sil = in_sil & ((~ear_k) | ear_incl[vy, vx])
+                else:
+                    in_sil = in_sil & (~ear_k)
+
             if not np.any(in_sil):
                 continue
 
             idx_k = idx_k[in_sil]
             fk = fk[in_sil]
-            u_full = u_full[in_sil]
-            v_full = v_full[in_sil]
+            u_s = u_s[in_sil]
+            v_s = v_s[in_sil]
             vx = vx[in_sil]
             vy = vy[in_sil]
 
-            # Downweight grazing silhouette edge pixels (within 3px of cutout rim) so interior views win cleanly.
-            # Top-2 sharp-cone selection (facing^12) prevents 5-6 view averaging blur across slight per-angle drift.
-            edge_w = np.clip((dist_in[vy, vx] - 1.0) / 3.0, 0.04, 1.0)
-            w = (fk.astype(np.float64) ** 12) * edge_w.astype(np.float64) * front_boost
-            rgb_s = _bilinear_sample(lin_img, u_full, v_full).astype(np.float32)
+            # Smooth C-infinity view blending (no discontinuous cutoff steps on nose/lips/jaw/neck)
+            edge_w = np.clip((dist_in[vy, vx] - 1.0) / 8.0, 0.0, 1.0) ** 2
+            w = (fk.astype(np.float64) ** 7.0) * edge_w.astype(np.float64) * front_boost
+            rgb_s = _bilinear_sample(lin_img, u_s, v_s).astype(np.float64) * gain[None, :].astype(np.float64)
 
             gi = start + idx_k
-            gt1 = w > best1_w[gi]
-            if np.any(gt1):
-                g1 = gi[gt1]
-                best2_w[g1] = best1_w[g1]
-                best2_rgb[g1] = best1_rgb[g1]
-                best1_w[g1] = w[gt1]
-                best1_rgb[g1] = rgb_s[gt1]
-            rem = ~gt1
-            if np.any(rem):
-                gr = gi[rem]
-                wr = w[rem]
-                gt2 = wr > best2_w[gr]
-                if np.any(gt2):
-                    g2 = gr[gt2]
-                    best2_w[g2] = wr[gt2]
-                    best2_rgb[g2] = rgb_s[rem][gt2]
+            sum_w[gi] += w
+            sum_rgb[gi] += rgb_s * w[:, None]
 
     H, W = valid.shape
     lin_atlas = np.zeros((H, W, 3), dtype=np.float32)
     seen_mask = np.zeros((H, W), dtype=bool)
-    has = best1_w > 1e-12
+    # Clear skull texels whose primary side view was blocked by the 2D ear stencil so harmonic skull fill
+    # smoothly interpolates clean skull skin instead of dark grazing rim pixels from front/back views.
+    has = (sum_w > 1e-10) & (~ear_blocked)
     if np.any(has):
-        w1 = best1_w[has]
-        # Only blend the 2nd-best view when it is genuinely competitive (within 4x of best1), keeping head-on features crisp
-        w2 = np.where(best2_w[has] >= 0.25 * w1, best2_w[has], 0.0)
-        wsum = np.maximum(w1 + w2, 1e-12)
-        avg = (
-            (w1[:, None] * best1_rgb[has].astype(np.float64) + w2[:, None] * best2_rgb[has].astype(np.float64))
-            / wsum[:, None]
-        ).astype(np.float32)
+        avg = (sum_rgb[has] / sum_w[has, None]).astype(np.float32)
         lin_atlas[ys[has], xs[has]] = avg
         seen_mask[ys[has], xs[has]] = True
     return lin_atlas, seen_mask
@@ -381,41 +544,72 @@ def inpaint_unseen_per_part(
     part_map: np.ndarray,
     part_ranges: list[dict[str, Any]],
     vertex_colors: np.ndarray,
+    ear_texel_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fill unseen texels strictly from their own part's nearest seen texels (zero cross-part bleed).
+    """Fill unseen texels strictly from their own part using EDT init + harmonic Laplace diffusion.
 
-    Returns:
-      filled_lin: (H, W, 3) float32 linear albedo with all valid texels populated
-      ao_map:     (H, W) float32 subtle geometric cavity AO (1.0 exposed, ~0.72 unseen crevice)
+    When `ear_texel_mask` is supplied, splits 3D ear texels into their own isolated inpaint zone
+    so skull crevices behind the ear never pull donor pixels from the ear (and vice versa).
     """
     out = lin_atlas.copy()
     ao_map = np.ones(valid.shape, dtype=np.float32)
     unseen_valid = valid & (~seen_mask)
-    ao_map[unseen_valid] = 0.72
+    ao_map[unseen_valid] = 0.76
 
+    # Build per-zone masks (isolating 3D ears from skull skin when ear_texel_mask is active)
+    zones: list[tuple[np.ndarray, dict[str, Any]]] = []
     for pid, pr in enumerate(part_ranges):
         p_valid = part_map == pid
         if not np.any(p_valid):
             continue
+        if ear_texel_mask is not None and pr.get("name") == "body.skin":
+            skin_no_ear = p_valid & (~ear_texel_mask)
+            skin_ear = p_valid & ear_texel_mask
+            if np.any(skin_no_ear):
+                zones.append((skin_no_ear, pr))
+            if np.any(skin_ear):
+                zones.append((skin_ear, pr))
+        else:
+            zones.append((p_valid, pr))
+
+    for p_valid, pr in zones:
         p_unseen = p_valid & (~seen_mask)
         if not np.any(p_unseen):
             continue
         p_seen = p_valid & seen_mask
         if np.any(p_seen):
-            # Restrict EDT to the part's tight bounding box for speed (< 15ms per part!)
             ry, rx = np.nonzero(p_valid)
-            y0, y1 = int(ry.min()), int(ry.max()) + 1
-            x0, x1 = int(rx.min()), int(rx.max()) + 1
+            y0, y1 = max(0, int(ry.min()) - 1), min(valid.shape[0], int(ry.max()) + 2)
+            x0, x1 = max(0, int(rx.min()) - 1), min(valid.shape[1], int(rx.max()) + 2)
+            sub_valid = p_valid[y0:y1, x0:x1]
             sub_seen = p_seen[y0:y1, x0:x1]
             sub_unseen = p_unseen[y0:y1, x0:x1]
             dist, idx = distance_transform_edt(~sub_seen, return_indices=True)
             sub_out = out[y0:y1, x0:x1]
-            donor_rgb = sub_out[idx[0][sub_unseen], idx[1][sub_unseen]]
-            # Subtle cavity darkening proportional to distance into unseen fold (armpits, inner armor walls)
-            shade = np.clip(1.0 - 0.18 * np.minimum(dist[sub_unseen] / 18.0, 1.0), 0.76, 1.0)[:, None]
-            sub_out[sub_unseen] = donor_rgb * shade.astype(np.float32)
+            # Multi-scale harmonic Laplace fill: fast coarse pass eliminates wide hole seams, fine pass sharpens boundary
+            work = sub_out.copy()
+            work[sub_unseen] = sub_out[idx[0][sub_unseen], idx[1][sub_unseen]]
+            # Coarse Gaussian pre-smooth blended into interior of wide holes (dist > 4px)
+            blur_wide = np.stack([gaussian_filter(work[:, :, c], sigma=12.0) for c in range(3)], axis=-1)
+            w_wide = np.clip((dist[sub_unseen] - 2.0) / 10.0, 0.0, 1.0)[:, None].astype(np.float32)
+            work[sub_unseen] = work[sub_unseen] * (1.0 - w_wide) + blur_wide[sub_unseen] * w_wide
+            uy, ux = np.nonzero(sub_unseen)
+            sh_h, sh_w = sub_valid.shape
+            for _ in range(80):
+                acc = np.zeros((len(uy), 3), dtype=np.float32)
+                cnt = np.zeros((len(uy), 1), dtype=np.float32)
+                for dy_n, dx_n in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    ny = np.clip(uy + dy_n, 0, sh_h - 1)
+                    nx = np.clip(ux + dx_n, 0, sh_w - 1)
+                    ok_n = sub_valid[ny, nx]
+                    acc[ok_n] += work[ny[ok_n], nx[ok_n]]
+                    cnt[ok_n] += 1.0
+                has_n = cnt[:, 0] > 0
+                work[uy[has_n], ux[has_n]] = acc[has_n] / cnt[has_n]
+            # Only gently darken truly deep unseen crevices (dist > 24px, e.g. armpits); keep ear-stencil skull clean
+            shade = np.clip(1.0 - 0.12 * np.clip((dist[sub_unseen] - 24.0) / 30.0, 0.0, 1.0), 0.88, 1.0)[:, None]
+            sub_out[sub_unseen] = work[sub_unseen] * shade.astype(np.float32)
         else:
-            # Fallback to part's proxy vertex color darkened for hidden interior cap/pocket
             vs, vc = int(pr["vertStart"]), int(pr["vertCount"])
             mean_col = vertex_colors[vs : vs + vc].mean(axis=0) if vc > 0 else np.array([0.25, 0.25, 0.25])
             out[p_unseen] = srgb_to_linear(mean_col).astype(np.float32) * 0.65
@@ -581,6 +775,7 @@ def assemble_textured_glb(
     orm_png_bytes: bytes,
     out_glb_path: Path,
     parts_doc: dict[str, Any],
+    keep_faces: np.ndarray | None = None,
 ) -> int:
     """Clone `proxy.glb` skeleton/skinning, strip COLOR_0, embed albedo+ORM PBR material and idle/walk clips."""
     raw = proxy_glb_path.read_bytes()
@@ -663,11 +858,29 @@ def assemble_textured_glb(
         }
     ]
 
-    # Strip COLOR_0 on every mesh primitive so dark mannequin vertex colors never darken baseColorTexture
-    for mesh in doc.get("meshes", []):
-        for prim in mesh.get("primitives", []):
+    # Strip COLOR_0 on every mesh primitive so dark mannequin vertex colors never darken baseColorTexture.
+    # If `keep_faces` is supplied (e.g. --drop-parts hair.eyebrows), rewrite primitive indices cleanly.
+    filtered_idx_acc: int | None = None
+    if keep_faces is not None and len(keep_faces) > 0:
+        flat_idx = np.ascontiguousarray(keep_faces.reshape(-1), dtype=np.uint32)
+        bv_idx = append_bv(flat_idx.tobytes(), target=34963)  # ELEMENT_ARRAY_BUFFER
+        acc_list = doc.setdefault("accessors", [])
+        acc_list.append({
+            "bufferView": bv_idx,
+            "componentType": 5125,  # UNSIGNED_INT
+            "count": int(len(flat_idx)),
+            "type": "SCALAR",
+            "min": [int(flat_idx.min())],
+            "max": [int(flat_idx.max())],
+        })
+        filtered_idx_acc = len(acc_list) - 1
+
+    for mi, mesh in enumerate(doc.get("meshes", [])):
+        for pi, prim in enumerate(mesh.get("primitives", [])):
             prim.get("attributes", {}).pop("COLOR_0", None)
             prim["material"] = 0
+            if filtered_idx_acc is not None and mi == 0 and pi == 0:
+                prim["indices"] = filtered_idx_acc
 
     # Embed procedural idle & walk glTF 2.0 skeletal animations if skin joints are present
     skins = doc.get("skins", [])
@@ -885,6 +1098,15 @@ def bake_stage3_textured_glb(
     splat_reconcile: bool = False,
     layer_isolated: bool = False,
     seethrough_dirs: dict[int, Path] | None = None,
+    landmark_anchor: bool = False,
+    landmark_masks_dir: Path | None = None,
+    landmark_crop: tuple[int, int, int, int] = (384, 16, 640, 272),
+    isolate_ears: bool = True,
+    drop_parts: list[str] | None = None,
+    facepaint_image: Path | None = None,
+    facepaint_masks_dir: Path | None = None,
+    skip_edits: bool = False,
+    erode_px: int = 2,
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
@@ -923,6 +1145,46 @@ def bake_stage3_textured_glb(
             tri_part_idx[ts : ts + tc] = pid
 
     world_pos, world_nrm, part_map, valid = rasterize_uv_gbuffer(pos, norm, uv, faces, tri_part_idx, size=tex_size)
+
+    landmark_warps: dict[int, Any] | None = None
+    landmark_meta: dict[str, Any] | None = None
+    ear_texel_mask: np.ndarray | None = None
+    ear_masks_2d: dict[int, np.ndarray] | None = None
+    lm_dir = landmark_masks_dir
+    if lm_dir is None and landmark_anchor:
+        cand = asset_dir / "orbit" / "landmarks"
+        if cand.is_dir():
+            lm_dir = cand
+    if lm_dir is not None and lm_dir.is_dir():
+        from landmark_anchor import (
+            extract_parahuman_ear_tris,
+            load_view_ear_masks,
+            load_view_landmark_warps,
+        )
+
+        landmark_warps, landmark_meta = load_view_landmark_warps(
+            masks_dir=lm_dir,
+            pos=pos,
+            parts_doc=parts_doc,
+            guide=guide,
+            bank=bank,
+            crop_box=landmark_crop,
+        )
+        if isolate_ears:
+            ear_masks_2d = load_view_ear_masks(lm_dir, guide, bank, crop_box=landmark_crop)
+            ear_tris = extract_parahuman_ear_tris(pos, faces, parts_doc)
+            if ear_masks_2d and np.any(ear_tris):
+                ear_faces = faces[ear_tris]
+                _, _, _, ear_valid = rasterize_uv_gbuffer(
+                    pos, norm, uv, ear_faces, np.zeros(len(ear_faces), dtype=np.int32), size=tex_size
+                )
+                ear_texel_mask = binary_fill_holes(ear_valid) & valid
+                landmark_meta["ear_isolation"] = {
+                    "ear_tris": int(ear_tris.sum()),
+                    "ear_texels": int(ear_texel_mask.sum()),
+                    "ear_mask_views": len(ear_masks_2d),
+                }
+
     reconcile_meta: dict[str, Any] | None = None
     if layer_isolated:
         from layer_uv_bake import accumulate_layer_isolated_albedo
@@ -970,17 +1232,82 @@ def bake_stage3_textured_glb(
         )
     else:
         lin_raw, seen_mask = accumulate_multiview_albedo(
-            world_pos, world_nrm, valid, guide, bank, guide_path.parent, bank_path.parent
+            world_pos,
+            world_nrm,
+            valid,
+            guide,
+            bank,
+            guide_path.parent,
+            bank_path.parent,
+            erode_px=erode_px,
+            landmark_warps=landmark_warps,
+            ear_texel_mask=ear_texel_mask,
+            ear_masks_2d=ear_masks_2d,
         )
 
     valid_count = max(int(valid.sum()), 1)
     seen_ratio = float(seen_mask.sum()) / float(valid_count)
     atlas_fill = float(valid.mean())
 
-    lin_filled, ao_map = inpaint_unseen_per_part(lin_raw, seen_mask, valid, part_map, part_ranges, col)
+    lin_filled, ao_map = inpaint_unseen_per_part(
+        lin_raw, seen_mask, valid, part_map, part_ranges, col, ear_texel_mask=ear_texel_mask
+    )
+    # Soft 3px feather strictly along the ear-to-skull UV attachment seam so the isolated ear blends seamlessly
+    if ear_texel_mask is not None and np.any(ear_texel_mask):
+        ear_edge = ear_texel_mask ^ binary_erosion(ear_texel_mask, iterations=1)
+        seam_band = binary_dilation(ear_edge, iterations=3) & valid
+        if np.any(seam_band):
+            sm_dist = distance_transform_edt(~ear_edge)
+            w_seam = np.clip(1.0 - sm_dist[seam_band] / 4.0, 0.0, 1.0)[:, None].astype(np.float32) * 0.75
+            blurred = np.stack([gaussian_filter(lin_filled[:, :, c], sigma=2.2) for c in range(3)], axis=-1)
+            lin_filled[seam_band] = lin_filled[seam_band] * (1.0 - w_seam) + blurred[seam_band] * w_seam
     lin_delighted, delight_meta = delight_sh1_per_part(
         lin_filled, world_nrm, seen_mask, valid, part_map, strength=delight_strength
     )
+
+    facepaint_meta: dict[str, Any] | None = None
+    if facepaint_image is not None and facepaint_image.is_file():
+        fp_masks = facepaint_masks_dir if facepaint_masks_dir is not None else facepaint_image.parent
+        from landmark_anchor import composite_facepaint_onto_atlas
+
+        lin_delighted, facepaint_meta = composite_facepaint_onto_atlas(
+            lin_atlas=lin_delighted,
+            world_pos=world_pos,
+            world_nrm=world_nrm,
+            valid=valid,
+            pos=pos,
+            parts_doc=parts_doc,
+            guide=guide,
+            guide_dir=guide_path.parent,
+            facepaint_image=facepaint_image,
+            facepaint_masks_dir=fp_masks,
+            srgb_to_linear_fn=srgb_to_linear,
+            bilinear_sample_fn=_bilinear_sample,
+        )
+
+    # Save pristine pre-edit base atlas so `studio texture edits apply/pop/toggle` stay non-destructive
+    base_dil = dilate_rgb_with_mask(lin_delighted, valid, max_radius=40)
+    base_srgb_u8 = np.clip(np.rint(linear_to_srgb(base_dil) * 255.0), 0, 255).astype(np.uint8)
+    base_tex_path = target_dir / "texture_base.png"
+    Image.fromarray(base_srgb_u8, mode="RGB").save(base_tex_path, format="PNG", optimize=True)
+
+    # Replay non-destructive `texture_edits.json` edit stack automatically on regeneration
+    edits_meta: dict[str, Any] | None = None
+    if not skip_edits and (target_dir / "texture_edits.json").is_file():
+        from texture_edits import apply_texture_edits
+
+        lin_delighted, edits_meta = apply_texture_edits(
+            lin_atlas=lin_delighted,
+            world_pos=world_pos,
+            world_nrm=world_nrm,
+            part_map=part_map,
+            valid=valid,
+            pos=pos,
+            faces=faces,
+            uv=uv,
+            parts_doc=parts_doc,
+            vdtm_dir=target_dir,
+        )
 
     albedo_dil = dilate_rgb_with_mask(lin_delighted, valid, max_radius=40)
     albedo_srgb_u8 = np.clip(np.rint(linear_to_srgb(albedo_dil) * 255.0), 0, 255).astype(np.uint8)
@@ -1001,13 +1328,38 @@ def bake_stage3_textured_glb(
     orm_png_bytes = orm_bio.getvalue()
     orm_path.write_bytes(orm_png_bytes)
 
-    glb_bytes = assemble_textured_glb(proxy_path, albedo_png_bytes, orm_png_bytes, glb_path, parts_doc)
+    # Optionally strip floating mesh cards (e.g. hair.eyebrows) from the output GLB & proof while preserving proxy.glb
+    drop_set = {s.strip() for s in (drop_parts or []) if s.strip()}
+    export_faces = faces
+    dropped_names: list[str] = []
+    if drop_set:
+        keep_tri = np.ones(len(faces), dtype=bool)
+        for pr in part_ranges:
+            pname = str(pr.get("name", ""))
+            if pname in drop_set:
+                ts, tc = int(pr["triStart"]), int(pr["triCount"])
+                if tc > 0:
+                    keep_tri[ts : ts + tc] = False
+                    dropped_names.append(pname)
+        if dropped_names:
+            export_faces = faces[keep_tri]
+
+    glb_bytes = assemble_textured_glb(
+        proxy_path,
+        albedo_png_bytes,
+        orm_png_bytes,
+        glb_path,
+        parts_doc,
+        keep_faces=export_faces if dropped_names else None,
+    )
 
     elapsed = time.perf_counter() - t0
     if reconcile_meta and reconcile_meta.get("mode") == "layer-isolated-airbrush":
         tag = "Stage 3 Layer-Isolated Airbrush GLB"
     elif reconcile_meta:
         tag = "Stage 3+ Splat-Reconciled GLB"
+    elif landmark_meta and landmark_meta.get("views_warped", 0) > 0:
+        tag = f"Stage 3 Landmark-Anchored GLB (TPS {landmark_meta['views_warped']}v)"
     else:
         tag = "Stage 3 Baked PBR GLB"
     stats_line = (
@@ -1015,7 +1367,7 @@ def bake_stage3_textured_glb(
         f"delight SH1=({delight_meta['sh1_x']:+.2f},{delight_meta['sh1_y']:+.2f},{delight_meta['sh1_z']:+.2f}) | "
         f"glb={glb_bytes / (1024 * 1024):.2f}MB | {elapsed:.1f}s"
     )
-    render_texture_proof(pos, norm, uv, faces, albedo_srgb_u8, proof_path, stats_line, parts_doc.get("joints"))
+    render_texture_proof(pos, norm, uv, export_faces, albedo_srgb_u8, proof_path, stats_line, parts_doc.get("joints"))
 
     res: dict[str, Any] = {
         "ok": True,
@@ -1031,8 +1383,16 @@ def bake_stage3_textured_glb(
         "clips": ["idle", "walk", "jog"],
         "elapsed_s": round(elapsed, 2),
     }
+    if dropped_names:
+        res["dropped_parts"] = dropped_names
     if reconcile_meta is not None:
         res["reconcile"] = reconcile_meta
+    if landmark_meta is not None:
+        res["landmarks"] = landmark_meta
+    if facepaint_meta is not None:
+        res["facepaint"] = facepaint_meta
+    if edits_meta is not None:
+        res["edits"] = edits_meta
     return res
 
 
@@ -1045,9 +1405,18 @@ def main() -> None:
     p.add_argument("--size", type=int, default=2048, help="Albedo UV atlas resolution (default 2048)")
     p.add_argument("--orm-size", type=int, default=1024, help="ORM PBR map resolution (default 1024)")
     p.add_argument("--delight", type=float, default=0.78, help="SH1 directional delighting strength [0..1]")
+    p.add_argument("--erode-px", type=int, default=2, help="Silhouette rim erosion pixels before sampling (default 2; use 4 for video turnarounds)")
     p.add_argument("--splat-reconcile", action="store_true", help="Enable Stage 3+ 3DGS-reconciled UV baking")
     p.add_argument("--layer-isolated", action="store_true", help="Enable layer-isolated airbrush stencil + SeeThrough UV baking")
     p.add_argument("--seethrough-root", help="Directory containing v000/, v002/, ... SeeThrough decomposed layer folders")
+    p.add_argument("--landmark-anchor", action="store_true", help="Enable SAM 3.1 + Parahuman 3D TPS landmark locking (reads <asset-dir>/orbit/landmarks by default)")
+    p.add_argument("--landmark-masks-dir", help="Directory containing v{vi:03d}_{eyes,eyebrows,nose,mouth,ears}.png SAM 3.1 masks")
+    p.add_argument("--landmark-crop", default="384,16,640,272", help="Head crop box x0,y0,x1,y1 on 1024px views used for SAM 3.1 masks")
+    p.add_argument("--no-isolate-ears", action="store_true", help="Disable two-way 3D<->2D SAM 3.1 ear airbrush stencil when landmark anchoring")
+    p.add_argument("--drop-parts", default="", help="Comma-separated mesh part names to strip from output GLB (e.g. hair.eyebrows)")
+    p.add_argument("--facepaint-image", help="Optional arbitrary front face-paint portrait PNG to transfer via Similarity-TPS")
+    p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
+    p.add_argument("--skip-edits", action="store_true", help="Skip replaying orbit/vdtm/texture_edits.json after baking")
     p.add_argument("--radius", type=int, default=32, help="Legacy dilation radius")
     args = p.parse_args()
 
@@ -1078,6 +1447,9 @@ def main() -> None:
                             st_dirs[int(name[1:])] = sub
                         except ValueError:
                             pass
+    crop_parts = [int(v.strip()) for v in args.landmark_crop.split(",")]
+    crop_box = (crop_parts[0], crop_parts[1], crop_parts[2], crop_parts[3]) if len(crop_parts) == 4 else (384, 16, 640, 272)
+    drop_list = [s.strip() for s in args.drop_parts.split(",") if s.strip()]
     res = bake_stage3_textured_glb(
         asset_dir=asset_dir,
         tex_size=args.size,
@@ -1086,6 +1458,15 @@ def main() -> None:
         splat_reconcile=args.splat_reconcile,
         layer_isolated=args.layer_isolated,
         seethrough_dirs=st_dirs,
+        landmark_anchor=args.landmark_anchor or bool(args.landmark_masks_dir),
+        landmark_masks_dir=Path(args.landmark_masks_dir) if args.landmark_masks_dir else None,
+        landmark_crop=crop_box,
+        isolate_ears=not args.no_isolate_ears,
+        drop_parts=drop_list,
+        facepaint_image=Path(args.facepaint_image) if args.facepaint_image else None,
+        facepaint_masks_dir=Path(args.facepaint_masks_dir) if args.facepaint_masks_dir else None,
+        skip_edits=args.skip_edits,
+        erode_px=args.erode_px,
         out_dir=Path(args.out_dir) if args.out_dir else None,
     )
     print(json.dumps(res))

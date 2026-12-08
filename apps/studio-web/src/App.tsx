@@ -1198,7 +1198,11 @@ function AssetDetailView({
 
   const handleApplyReviewSmooth = async () => {
     const vp = meshElRef.current?.viewport;
-    const maskDataUrl = vp?.exportPaintMaskPng();
+    if (!vp?.hasPaintChannel('smooth')) {
+      onToast('Paint Smooth (Blue) strokes first — Red marks stay untouched');
+      return;
+    }
+    const maskDataUrl = vp.exportPaintMaskPng();
     if (!maskDataUrl) {
       onToast('Brush Smooth (Blue) areas first');
       return;
@@ -1212,18 +1216,32 @@ function AssetDetailView({
           glb: currentFile?.path ?? '',
           maskDataUrl,
           note: note || 'Orbit review smooth',
-          marks: vp?.getPaintMarks() ?? [],
+          marks: vp.getPaintMarks(),
           strength: 0.85,
           radius: 6.0,
         }),
       });
-      vp?.clearPaintMask();
+      // Consume ONLY Blue smooth strokes; preserve Red (Fix) and Green (Protect) marks on screen & disk
+      vp.clearPaintChannel('smooth');
+      const remainingMask = vp.exportPaintMaskPng();
+      if (remainingMask) {
+        await apiJson(`${apiBase(projectId)}/texture/review`, {
+          method: 'POST',
+          body: JSON.stringify({
+            asset: record.id,
+            glb: currentFile?.path ?? '',
+            maskDataUrl: remainingMask,
+            note,
+            marks: vp.getPaintMarks(),
+          }),
+        }).catch(() => undefined);
+      }
       setMeshRev((r) => r + 1);
       const rev = await apiJson<{ ops?: Array<{ id: string; type: string; enabled?: boolean; note?: string }> }>(
         `${apiBase(projectId)}/texture/review?asset=${encodeURIComponent(record.id)}`,
       ).catch(() => ({ ops: [] }));
       setEditOps(rev.ops ?? []);
-      onToast(`Applied smooth & recorded to texture_edits.json (${res.edits?.total ?? rev.ops?.length ?? 1} ops)`);
+      onToast(`Applied Blue smooth & kept Red/Green marks (${res.edits?.total ?? rev.ops?.length ?? 1} ops)`);
     } catch (e) {
       onToast(`Apply smooth failed: ${String(e)}`);
     } finally {

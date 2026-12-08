@@ -14,6 +14,10 @@
       "types": "./dist/orbit/index.d.ts",
       "import": "./dist/orbit/index.js"
     },
+    "./skin": {
+      "types": "./dist/skin/index.d.ts",
+      "import": "./dist/skin/index.js"
+    },
     "./node": {
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"

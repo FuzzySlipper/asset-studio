@@ -16,6 +16,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/proxyfit"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/skinbase"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
@@ -299,6 +300,69 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 			LogDir:  logDir,
 			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
 				return proxyfit.Run(ctx, cfg, emit.Progress)
+			},
+			OnComplete: onDone,
+		})
+
+	case "skin-base":
+		cfg := skinbase.Config{RepoRoot: r.RepoRoot, AssetDir: absAsset, Seed: 1}
+		for i := 0; i < len(req.ExtraArgs); i++ {
+			arg := req.ExtraArgs[i]
+			if i+1 >= len(req.ExtraArgs) {
+				return jobs.JobRecord{}, fmt.Errorf("skin-base: %s needs a value (expected --seed N, --size N, --underwear briefs|briefs+top|none, --tone art|style, --lines FILE|none, --style FILE, --lift-lines FILE)", arg)
+			}
+			val := req.ExtraArgs[i+1]
+			i++
+			switch arg {
+			case "--seed", "--size":
+				n, err := strconv.Atoi(val)
+				if err != nil || n < 0 {
+					return jobs.JobRecord{}, fmt.Errorf("skin-base: %s needs a whole number, got %q", arg, val)
+				}
+				if arg == "--seed" {
+					cfg.Seed = n
+				} else {
+					cfg.Size = n
+				}
+			case "--underwear":
+				if !skinbase.ValidUnderwear(val) {
+					return jobs.JobRecord{}, fmt.Errorf("skin-base: unknown underwear %q (expected briefs, briefs+top or none)", val)
+				}
+				cfg.Underwear = val
+			case "--tone":
+				if !skinbase.ValidTone(val) {
+					return jobs.JobRecord{}, fmt.Errorf("skin-base: unknown tone source %q (expected art or style)", val)
+				}
+				cfg.Tone = val
+			case "--lines":
+				cfg.Lines = val
+			case "--style":
+				cfg.Style = val
+			case "--lift-lines":
+				cfg.LiftLines = val
+			default:
+				return jobs.JobRecord{}, fmt.Errorf("skin-base: unknown argument %q (expected --seed N, --size N, --underwear briefs|briefs+top|none, --tone art|style, --lines FILE|none, --style FILE, --lift-lines FILE)", arg)
+			}
+		}
+		// File arguments are resolved here, against the caller's directory, not the worker's.
+		for _, f := range []*string{&cfg.Lines, &cfg.Style, &cfg.LiftLines} {
+			if *f != "" && *f != "none" {
+				abs, err := filepath.Abs(*f)
+				if err != nil {
+					return jobs.JobRecord{}, err
+				}
+				*f = abs
+			}
+		}
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "local",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return skinbase.Run(ctx, cfg, emit.Progress)
 			},
 			OnComplete: onDone,
 		})

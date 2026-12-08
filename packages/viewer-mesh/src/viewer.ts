@@ -122,6 +122,15 @@ export interface AttachmentVisualSpec {
   pivot?: [number, number];
 }
 
+export type ReviewPaintMode = 'off' | 'smooth' | 'fix' | 'protect' | 'erase';
+
+export interface ReviewPaintMark {
+  kind: 'smooth' | 'fix' | 'protect';
+  point: [number, number, number];
+  uv: [number, number];
+  camera: CameraState;
+}
+
 export interface MeshViewerHandle extends ViewportHandle {
   load(src: string, format?: string): Promise<void>;
   setWireframe(enabled: boolean): void;
@@ -133,6 +142,15 @@ export interface MeshViewerHandle extends ViewportHandle {
   setSocketGizmoMode(mode: 'translate' | 'rotate' | 'scale' | 'off'): void;
   getSocketTransform(): SocketTransform | null;
   setAttachmentVisual(visual: AttachmentVisualSpec | null): Promise<void>;
+  setPaintMode(mode: ReviewPaintMode): void;
+  setBrushRadius(radiusPx: number): void;
+  clearPaintMask(): void;
+  clearPaintChannel(kind: 'smooth' | 'fix' | 'protect'): void;
+  hasPaintChannel(kind: 'smooth' | 'fix' | 'protect'): boolean;
+  undoPaintStroke(): void;
+  loadPaintMask(srcUrl: string): Promise<void>;
+  exportPaintMaskPng(): string | null;
+  getPaintMarks(): ReviewPaintMark[];
 }
 
 function disposeObject3D(obj: THREE.Object3D): void {
@@ -589,6 +607,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
         return;
       }
 
+      clearPaintOverlayMeshes();
       if (currentRoot) {
         scene.remove(currentRoot);
         disposeObject3D(currentRoot);
@@ -626,6 +645,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       mixer = animations.length ? new THREE.AnimationMixer(currentRoot) : null;
       activeClip = '';
       scene.add(currentRoot);
+      attachPaintOverlayToRoot(currentRoot);
 
       if (wireframe) applyWireframe(true);
 
@@ -702,6 +722,198 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
   });
   resizeObserver.observe(container);
 
+  // ── 3D Orbit Review-Mask Brush (zero-server UV overlay: Blue=Smooth, Red=Fix, Green=Protect) ──
+  const PAINT_SIZE = 1024;
+  let paintMode: ReviewPaintMode = 'off';
+  let brushRadiusPx = 18;
+  let paintCanvas: HTMLCanvasElement | null = null;
+  let paintCtx: CanvasRenderingContext2D | null = null;
+  let paintTex: THREE.CanvasTexture | null = null;
+  let paintOverlayMat: THREE.MeshBasicMaterial | null = null;
+  const paintOverlayMeshes: THREE.Mesh[] = [];
+  const paintUndoStack: ImageData[] = [];
+  let paintMarks: ReviewPaintMark[] = [];
+  let isPainting = false;
+  let lastPaintUv: THREE.Vector2 | null = null;
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
+
+  function ensurePaintCanvas(): CanvasRenderingContext2D | null {
+    if (paintCtx) return paintCtx;
+    paintCanvas = document.createElement('canvas');
+    paintCanvas.width = PAINT_SIZE;
+    paintCanvas.height = PAINT_SIZE;
+    paintCtx = paintCanvas.getContext('2d', { willReadFrequently: true });
+    if (!paintCtx) return null;
+    paintTex = new THREE.CanvasTexture(paintCanvas);
+    paintTex.flipY = false; // Match glTF UV convention (V=0 at top)
+    paintTex.colorSpace = THREE.SRGBColorSpace;
+    paintOverlayMat = new THREE.MeshBasicMaterial({
+      map: paintTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    return paintCtx;
+  }
+
+  function clearPaintOverlayMeshes(): void {
+    for (const om of paintOverlayMeshes) {
+      om.parent?.remove(om);
+    }
+    paintOverlayMeshes.length = 0;
+  }
+
+  function attachPaintOverlayToRoot(root: THREE.Object3D): void {
+    clearPaintOverlayMeshes();
+    const ctx = ensurePaintCanvas();
+    if (!ctx || !paintOverlayMat) return;
+    const sources: THREE.Mesh[] = [];
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.geometry?.getAttribute('uv') && obj.material !== paintOverlayMat) {
+        sources.push(obj);
+      }
+    });
+    for (const src of sources) {
+      let overlay: THREE.Mesh;
+      if (src instanceof THREE.SkinnedMesh && src.skeleton) {
+        const sm = new THREE.SkinnedMesh(src.geometry, paintOverlayMat);
+        sm.bind(src.skeleton, src.bindMatrix);
+        overlay = sm;
+      } else {
+        overlay = new THREE.Mesh(src.geometry, paintOverlayMat);
+      }
+      overlay.name = '__review_paint_overlay__';
+      overlay.renderOrder = 20;
+      overlay.frustumCulled = false;
+      overlay.raycast = () => {}; // Never block raycasting on the base mesh
+      src.add(overlay);
+      paintOverlayMeshes.push(overlay);
+    }
+  }
+
+  function paintColorForMode(mode: ReviewPaintMode): string | null {
+    if (mode === 'smooth') return 'rgba(40, 140, 255, 1)';
+    if (mode === 'fix') return 'rgba(255, 55, 70, 1)';
+    if (mode === 'protect') return 'rgba(40, 230, 110, 1)';
+    return null;
+  }
+
+  function stampUvDot(u: number, v: number): void {
+    const ctx = ensurePaintCanvas();
+    if (!ctx || !paintTex) return;
+    const x = u * PAINT_SIZE;
+    const y = v * PAINT_SIZE;
+    const r = Math.max(2, brushRadiusPx);
+    ctx.save();
+    if (paintMode === 'erase') {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0,0,0,1)';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 1.25, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const col = paintColorForMode(paintMode);
+      if (col) {
+        ctx.globalCompositeOperation = 'source-over';
+        const grad = ctx.createRadialGradient(x, y, r * 0.35, x, y, r);
+        grad.addColorStop(0, col);
+        grad.addColorStop(1, col.replace(', 1)', ', 0)'));
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+    paintTex.needsUpdate = true;
+  }
+
+  function raycastPaintHit(ev: PointerEvent): THREE.Intersection | null {
+    if (!currentRoot) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, activeCamera);
+    const meshes: THREE.Object3D[] = [];
+    currentRoot.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.visible && obj.name !== '__review_paint_overlay__') {
+        meshes.push(obj);
+      }
+    });
+    const hits = raycaster.intersectObjects(meshes, false);
+    for (const h of hits) {
+      if (h.uv) return h;
+    }
+    return null;
+  }
+
+  function onPaintPointerDown(ev: PointerEvent): void {
+    if (paintMode === 'off' || ev.button !== 0 || ev.altKey) return;
+    const hit = raycastPaintHit(ev);
+    if (!hit || !hit.uv) return;
+    const ctx = ensurePaintCanvas();
+    if (!ctx) return;
+    // Snapshot undo state before starting stroke
+    paintUndoStack.push(ctx.getImageData(0, 0, PAINT_SIZE, PAINT_SIZE));
+    if (paintUndoStack.length > 20) paintUndoStack.shift();
+    isPainting = true;
+    controls.enabled = false;
+    lastPaintUv = hit.uv.clone();
+    stampUvDot(hit.uv.x, hit.uv.y);
+    if (paintMode === 'smooth' || paintMode === 'fix' || paintMode === 'protect') {
+      paintMarks.push({
+        kind: paintMode,
+        point: [Number(hit.point.x.toFixed(4)), Number(hit.point.y.toFixed(4)), Number(hit.point.z.toFixed(4))],
+        uv: [Number(hit.uv.x.toFixed(4)), Number(hit.uv.y.toFixed(4))],
+        camera: getCameraState(),
+      });
+    }
+    ev.preventDefault();
+  }
+
+  function onPaintPointerMove(ev: PointerEvent): void {
+    if (!isPainting || paintMode === 'off') return;
+    const hit = raycastPaintHit(ev);
+    if (!hit || !hit.uv) {
+      lastPaintUv = null;
+      return;
+    }
+    if (lastPaintUv) {
+      const dx = (hit.uv.x - lastPaintUv.x) * PAINT_SIZE;
+      const dy = (hit.uv.y - lastPaintUv.y) * PAINT_SIZE;
+      const dist = Math.hypot(dx, dy);
+      // Avoid bridging across UV island seams (> 90px sudden jump in UV space)
+      if (dist > 0.5 && dist < 90) {
+        const steps = Math.max(1, Math.ceil(dist / Math.max(2, brushRadiusPx * 0.35)));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          stampUvDot(lastPaintUv.x + (hit.uv.x - lastPaintUv.x) * t, lastPaintUv.y + (hit.uv.y - lastPaintUv.y) * t);
+        }
+      } else {
+        stampUvDot(hit.uv.x, hit.uv.y);
+      }
+    } else {
+      stampUvDot(hit.uv.x, hit.uv.y);
+    }
+    lastPaintUv = hit.uv.clone();
+  }
+
+  function onPaintPointerUp(): void {
+    if (!isPainting) return;
+    isPainting = false;
+    lastPaintUv = null;
+    controls.enabled = true;
+  }
+
+  renderer.domElement.addEventListener('pointerdown', onPaintPointerDown);
+  window.addEventListener('pointermove', onPaintPointerMove);
+  window.addEventListener('pointerup', onPaintPointerUp);
+
   const animate = () => {
     if (disposed) return;
     rafId = requestAnimationFrame(animate);
@@ -756,6 +968,105 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       return currentSocket ? { ...currentSocket } : null;
     },
     setAttachmentVisual,
+    setPaintMode(mode: ReviewPaintMode) {
+      paintMode = mode;
+      renderer.domElement.style.cursor = mode === 'off' ? '' : 'crosshair';
+      if (mode !== 'off' && currentRoot && paintOverlayMeshes.length === 0) {
+        attachPaintOverlayToRoot(currentRoot);
+      }
+    },
+    setBrushRadius(radiusPx: number) {
+      brushRadiusPx = Math.max(3, Math.min(80, radiusPx));
+    },
+    clearPaintMask() {
+      const ctx = ensurePaintCanvas();
+      if (!ctx || !paintTex) return;
+      paintUndoStack.push(ctx.getImageData(0, 0, PAINT_SIZE, PAINT_SIZE));
+      if (paintUndoStack.length > 20) paintUndoStack.shift();
+      ctx.clearRect(0, 0, PAINT_SIZE, PAINT_SIZE);
+      paintTex.needsUpdate = true;
+      paintMarks = [];
+    },
+    clearPaintChannel(kind: 'smooth' | 'fix' | 'protect') {
+      const ctx = ensurePaintCanvas();
+      if (!ctx || !paintTex) return;
+      const img = ctx.getImageData(0, 0, PAINT_SIZE, PAINT_SIZE);
+      paintUndoStack.push(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height));
+      if (paintUndoStack.length > 20) paintUndoStack.shift();
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const a = d[i + 3];
+        if (a === 0) continue;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const margin = a <= 24 ? 2 : 14;
+        const match =
+          kind === 'smooth'
+            ? b > Math.max(r, g) + margin
+            : kind === 'fix'
+              ? r > Math.max(g, b) + margin
+              : g > Math.max(r, b) + margin;
+        if (match) {
+          d[i] = 0;
+          d[i + 1] = 0;
+          d[i + 2] = 0;
+          d[i + 3] = 0;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      paintTex.needsUpdate = true;
+      paintMarks = paintMarks.filter((m) => m.kind !== kind);
+    },
+    hasPaintChannel(kind: 'smooth' | 'fix' | 'protect') {
+      if (!paintCtx) return false;
+      const d = paintCtx.getImageData(0, 0, PAINT_SIZE, PAINT_SIZE).data;
+      let count = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const a = d[i + 3];
+        if (a <= 14) continue;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const match =
+          kind === 'smooth'
+            ? b > Math.max(r, g) + 18
+            : kind === 'fix'
+              ? r > Math.max(g, b) + 18
+              : g > Math.max(r, b) + 18;
+        if (match && ++count >= 8) return true;
+      }
+      return false;
+    },
+    undoPaintStroke() {
+      const ctx = ensurePaintCanvas();
+      if (!ctx || !paintTex || paintUndoStack.length === 0) return;
+      const prev = paintUndoStack.pop()!;
+      ctx.putImageData(prev, 0, 0);
+      paintTex.needsUpdate = true;
+      if (paintMarks.length > 0) paintMarks.pop();
+    },
+    async loadPaintMask(srcUrl: string) {
+      const ctx = ensurePaintCanvas();
+      if (!ctx || !paintTex) return;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to load paint mask'));
+        img.src = srcUrl;
+      });
+      ctx.clearRect(0, 0, PAINT_SIZE, PAINT_SIZE);
+      ctx.drawImage(img, 0, 0, PAINT_SIZE, PAINT_SIZE);
+      paintTex.needsUpdate = true;
+    },
+    exportPaintMaskPng() {
+      if (!paintCanvas) return null;
+      return paintCanvas.toDataURL('image/png');
+    },
+    getPaintMarks() {
+      return [...paintMarks];
+    },
     async captureFrame(mime = 'image/png') {
       renderer.render(scene, activeCamera);
       return new Promise((resolve) => renderer.domElement.toBlob((blob) => resolve(blob), mime));
@@ -774,6 +1085,12 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       attachGate.invalidate();
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPaintPointerDown);
+      window.removeEventListener('pointermove', onPaintPointerMove);
+      window.removeEventListener('pointerup', onPaintPointerUp);
+      clearPaintOverlayMeshes();
+      paintTex?.dispose();
+      paintOverlayMat?.dispose();
       camListeners.clear();
       if (transformControls) {
         transformControls.dispose();

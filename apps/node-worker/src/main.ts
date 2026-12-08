@@ -5,6 +5,7 @@ import {
   createHuman,
   exportVdtmProfile,
   PARAM_BY_ID,
+  PORTRAIT_STANCE,
   PRESETS,
   presetParams,
   snapshot,
@@ -16,6 +17,30 @@ import {
   type SurfaceMode,
 } from '@asset-studio/parahuman';
 import { initMpfbPacksFromDir, listReferenceWigs, loadReferenceWig } from '@asset-studio/parahuman/node';
+import {
+  blendArtOverSkin,
+  decodeLineSet,
+  decodePng,
+  DEFAULT_LINE_SET_FILE,
+  DEFAULT_SKIN_STYLE,
+  anatomyFields,
+  encodeLineSet,
+  encodePng,
+  liftFromPackedAtlas,
+  liftLineSet,
+  matchStyleToArt,
+  measureStyle,
+  paintSkin,
+  placeSkinInExportAtlas,
+  retoneStyle,
+  skinPlacement,
+  toRgb,
+  validateSkinStyle,
+  type ExportPartRange,
+  type SkinLineSet,
+  type SkinStyle,
+  type Underwear,
+} from '@asset-studio/parahuman/skin';
 import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-studio/proc-mesh';
 
 // Minimal FileReader polyfill for Three.js GLTFExporter in Node.js
@@ -123,6 +148,50 @@ async function getOrBuildHuman(req: Record<string, unknown>): Promise<HumanModel
   return cachedHuman;
 }
 
+function writeFileEnsuringDir(file: string, bytes: Uint8Array | string): string {
+  const abs = path.resolve(file);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, bytes);
+  return abs;
+}
+
+/** The skin style a request names (a JSON file), or the bundled default. */
+function loadSkinStyle(req: Record<string, unknown>): SkinStyle {
+  const file = typeof req.style === 'string' ? req.style.trim() : '';
+  if (!file) return DEFAULT_SKIN_STYLE;
+  const style = JSON.parse(fs.readFileSync(file, 'utf8')) as SkinStyle;
+  const issues = validateSkinStyle(style);
+  if (issues.length) throw new Error(`Skin style ${file} is not usable: ${issues.join('; ')}`);
+  return style;
+}
+
+/**
+ * The line set a request names. `lines: "none"` paints the base alone; a path loads that file;
+ * nothing at all uses the default line set beside the packs when one has been built.
+ */
+function loadSkinLines(req: Record<string, unknown>, packs: string): { set: SkinLineSet | null; file: string | null } {
+  const named = typeof req.lines === 'string' ? req.lines.trim() : '';
+  if (named === 'none') return { set: null, file: null };
+  const file = named || path.join(packs, DEFAULT_LINE_SET_FILE);
+  if (!fs.existsSync(file)) {
+    if (named) throw new Error(`Skin line set not found: ${file}`);
+    return { set: null, file: null };
+  }
+  return { set: decodeLineSet(new Uint8Array(fs.readFileSync(file))), file: path.resolve(file) };
+}
+
+function readPartRanges(file: string): ExportPartRange[] {
+  const doc = JSON.parse(fs.readFileSync(file, 'utf8')) as { part_ranges?: ExportPartRange[] };
+  if (!Array.isArray(doc.part_ranges)) throw new Error(`${file} has no part_ranges: it is not an export's parts file`);
+  return doc.part_ranges;
+}
+
+function readSquareRgb(file: string): { size: number; rgb: Uint8Array } {
+  const image = decodePng(new Uint8Array(fs.readFileSync(file)));
+  if (image.width !== image.height) throw new Error(`${file} is ${image.width}x${image.height}; a texture atlas must be square`);
+  return { size: image.width, rgb: toRgb(image) };
+}
+
 async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
     case 'ping':
@@ -149,7 +218,16 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       for (const def of PARAM_BY_ID.values()) {
         if (def.kind === 'range') ranges[def.id] = [def.min, def.max];
       }
-      return { preset: cfg.preset, quality: cfg.quality, surface: cfg.surface, params: cfg.params, ranges };
+      // `stance` is the portrait stance the requested pose resolves to, when the pose is built on one;
+      // proxy-fit moves the arm angles through it.
+      const pose = params.pose;
+      const stance =
+        pose === undefined || pose === null || pose === '' || pose === 'portrait'
+          ? { ...PORTRAIT_STANCE }
+          : typeof pose === 'object' && (pose as PoseSpec).portrait
+            ? { ...PORTRAIT_STANCE, ...(pose as PoseSpec).portrait }
+            : undefined;
+      return { preset: cfg.preset, quality: cfg.quality, surface: cfg.surface, params: cfg.params, ranges, stance };
     }
 
     case 'parahuman.inspect': {
@@ -207,6 +285,109 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         triangles: res.metadata.tri_part_ids.length,
         bones: res.metadata.bone_names.length,
       };
+    }
+
+    case 'parahuman.skin_paint': {
+      const outPath = String(params.out || '');
+      if (!outPath) throw new Error('parahuman.skin_paint requires params.out');
+      const packs = await ensurePacks(typeof params.packsDir === 'string' ? params.packsDir : undefined);
+      const cfg = resolveRequestedParams(params);
+      let style = loadSkinStyle(params);
+      if (typeof params.gamma === 'number' || Array.isArray(params.tint)) {
+        const tint = Array.isArray(params.tint) && params.tint.length === 3 ? (params.tint.map(Number) as [number, number, number]) : ([1, 1, 1] as [number, number, number]);
+        style = retoneStyle(style, typeof params.gamma === 'number' ? params.gamma : 1, tint);
+      }
+      const underwear: Underwear =
+        params.underwear === 'none' || params.underwear === 'briefs+top' ? params.underwear : 'briefs';
+      const size = Number.isFinite(Number(params.size)) && Number(params.size) >= 256 ? Math.round(Number(params.size)) : 2048;
+      const seed = Number.isFinite(Number(params.seed)) ? Math.round(Number(params.seed)) : 1;
+      const lines = loadSkinLines(params, packs);
+      const partsPath = typeof params.parts === 'string' ? params.parts : '';
+      const partRanges = partsPath ? readPartRanges(partsPath) : null;
+      const art = partRanges && typeof params.art === 'string' && params.art ? readSquareRgb(params.art) : null;
+      const fields = anatomyFields(cfg.params as HumanParams, { scales: style.fieldScales });
+      // Unless told to keep the style's own skin tone, take the character's from its art.
+      let tone: Record<string, unknown> | null = null;
+      let toneNote: string | undefined;
+      if (art && partRanges && params.tone !== 'style') {
+        const TONE_SIZE = 512;
+        const artInPackLayout = liftFromPackedAtlas(art.rgb, art.size, 3, skinPlacement(partRanges), TONE_SIZE);
+        const matched = matchStyleToArt(style, cfg.params as HumanParams, artInPackLayout, TONE_SIZE, fields);
+        style = matched.style;
+        if (matched.match) {
+          const { source, gamma, tint, sampleShare, bodyPainted } = matched.match;
+          tone = { source, gamma, tint, sampleShare, bodyPainted };
+        } else toneNote = `skin tone left as the style's: ${matched.reason}`;
+      }
+      const painted = paintSkin(cfg.params as HumanParams, { size, seed, style, underwear, lines: lines.set, fields });
+      const result: Record<string, unknown> = { ...painted.report, size, underwear, linesFile: lines.file, tone };
+      if (toneNote) result.toneNote = toneNote;
+      if (!partsPath) {
+        // No export named: the texture stays in the mesh pack's own UV layout.
+        result.layout = 'pack';
+        result.out = writeFileEnsuringDir(outPath, encodePng({ width: size, height: size, channels: 3, data: painted.rgb }));
+        if (typeof params.artMaskOut === 'string' && params.artMaskOut) {
+          result.artMaskOut = writeFileEnsuringDir(params.artMaskOut, encodePng({ width: size, height: size, channels: 1, data: painted.head }));
+        }
+        return result;
+      }
+      const texture = placeSkinInExportAtlas(painted, partRanges!, style, size);
+      result.layout = 'export';
+      result.out = writeFileEnsuringDir(outPath, encodePng({ width: size, height: size, channels: 3, data: texture.rgb }));
+      if (typeof params.artMaskOut === 'string' && params.artMaskOut) {
+        result.artMaskOut = writeFileEnsuringDir(params.artMaskOut, encodePng({ width: size, height: size, channels: 1, data: texture.art }));
+      }
+      if (art && typeof params.blendedOut === 'string' && params.blendedOut) {
+        if (art.size !== size) throw new Error(`The art texture is ${art.size} texels wide and the skin ${size}; paint with --size ${art.size}`);
+        const blended = blendArtOverSkin(texture, art.rgb);
+        result.blendedOut = writeFileEnsuringDir(params.blendedOut, encodePng({ width: size, height: size, channels: 3, data: blended }));
+      }
+      return result;
+    }
+
+    case 'parahuman.skin_lines': {
+      const artPath = String(params.art || '');
+      const partsPath = String(params.parts || '');
+      const outPath = String(params.out || '');
+      if (!artPath || !partsPath || !outPath) throw new Error('parahuman.skin_lines requires params.art, params.parts and params.out');
+      await ensurePacks(typeof params.packsDir === 'string' ? params.packsDir : undefined);
+      const cfg = resolveRequestedParams(params);
+      const style = loadSkinStyle(params);
+      const art = readSquareRgb(artPath);
+      const size = art.size;
+      const inPackLayout = liftFromPackedAtlas(art.rgb, size, 3, skinPlacement(readPartRanges(partsPath)), size);
+      const hidden = Array.isArray(params.hidden) && params.hidden.length === 2 ? (params.hidden.map(Number) as [number, number]) : undefined;
+      const set = liftLineSet(inPackLayout, size, cfg.params as HumanParams, {
+        name: typeof params.name === 'string' && params.name ? params.name : path.basename(outPath).replace(/\.aspack$/, ''),
+        scales: style.fieldScales,
+        sigma: typeof params.sigma === 'number' ? params.sigma : undefined,
+        symmetric: typeof params.symmetric === 'boolean' ? params.symmetric : undefined,
+        floor: typeof params.floor === 'number' ? params.floor : undefined,
+        hidden,
+      });
+      set.source = { ...set.source, preset: cfg.preset, art: path.basename(artPath) };
+      const bytes = encodeLineSet(set);
+      const result: Record<string, unknown> = { out: writeFileEnsuringDir(outPath, bytes), bytes: bytes.length, name: set.name, size, ...set.source };
+      if (typeof params.previewOut === 'string' && params.previewOut) {
+        result.previewOut = writeFileEnsuringDir(params.previewOut, encodePng({ width: size, height: size, channels: 3, data: set.data }));
+      }
+      return result;
+    }
+
+    case 'parahuman.skin_style': {
+      const outPath = String(params.out || '');
+      if (!outPath) throw new Error('parahuman.skin_style requires params.out');
+      await ensurePacks(typeof params.packsDir === 'string' ? params.packsDir : undefined);
+      const style = loadSkinStyle(params);
+      const reference = resolveRequestedParams({ preset: style.reference.preset, params: style.reference.params });
+      const measured = measureStyle(style, reference.params as HumanParams);
+      const next: SkinStyle = {
+        ...style,
+        reference: { ...style.reference, definition: measured.definition },
+        fieldScales: measured.fieldScales,
+        shadeEdges: measured.shadeEdges,
+      };
+      return { out: writeFileEnsuringDir(outPath, JSON.stringify(next, null, 2) + '\n'), definition: measured.definition, fieldScales: measured.fieldScales };
     }
 
     case 'proc_mesh.build': {

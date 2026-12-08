@@ -57,6 +57,32 @@ Stock ComfyUI 0.46.0 (zero custom nodes) bbox-guided amodal RGBA layer decomposi
 - **Prompting Gotchas:**
   - Because `wig`'s 3D bbox encloses the head, separate `hair` from `face` explicitly (or split left/right boots when boxes overlap on 3/4 views).
 
+## Non-Destructive Edit Stack (`texture_edits.json`) & View-Space CLI (`studio texture`)
+
+Manual fixes and decals are recorded as replayable ops in `<asset-dir>/orbit/vdtm/texture_edits.json` (with masks/decals stored under `orbit/vdtm/edits/`). Every run of `uv_texture_bake.py` saves the pristine pre-edit atlas to `orbit/vdtm/texture_base.png` and **automatically replays all enabled ops in order** (pass `--skip-edits` to inspect the raw bake).
+
+```bash
+# 1. Render a calibrated view-space PNG + .cam.json (face|head|nose|mouth|ear_l|ear_r|body|x,y,z)
+./bin/studio texture render-view <asset-dir> --target ear_l --out /tmp/ear.png
+
+# 2. Project an edited view-space PNG back into UV (appends view_project op & repacks GLB)
+./bin/studio texture project-view <asset-dir> --image /tmp/ear_fix.png --cam /tmp/ear.cam.json --feather 6 --note "Clean ear rim"
+
+# 3. Stamp a Ming wet-tissue RGBA decal onto a canonical 3D Parahuman anchor (with optional L/R mirror)
+./bin/studio texture stamp-decal <asset-dir> --image ear_l.png --anchor ear_l --mirror --note "Symmetric ears"
+
+# 4. Smooth inside a painted 3D review mask (Blue=smooth, Green=protect)
+./bin/studio texture smooth <asset-dir> --mask orbit/vdtm/review_mask.png --channel blue --mode harmonic --note "Jaw smooth"
+
+# 5. Inspect / replay / undo / toggle ops on the edit line
+./bin/studio texture edits list <asset-dir>
+./bin/studio texture edits toggle <asset-dir> op-001
+./bin/studio texture edits pop <asset-dir>
+./bin/studio texture edits apply <asset-dir>
+```
+
+**Studio Hub 3D Review Paint:** In the catalog 3D mesh viewer (`<as-mesh-viewer>`), toggle **Smooth (Blue)**, **Flag Fix (Red)**, or **Protect (Green)** while orbiting to paint directly on the 3D surface. **Save Mask** writes `orbit/vdtm/review_mask.png` + `review_notes.json` (with 3D hit points, UVs, and camera states for agent rounds); **Apply Smooth** runs harmonic smoothing on Blue strokes (respecting Green protect), appends to `texture_edits.json`, and refreshes the live GLB.
+
 ## Measured Benchmarks (`vdtm_smoke_ranger`)
 
 - **Multi-View TPS Landmark Locking (13 head views, equal-weight control vs TPS):**
@@ -72,6 +98,9 @@ Stock ComfyUI 0.46.0 (zero custom nodes) bbox-guided amodal RGBA layer decomposi
 
 ## Dev Log
 
+- 2026-12-08: Fixed texture_edits.py ORM preservation (per-target bare_base_orm.png + in-place GLB image repack preventing 2x buffer bloat & metallic armor ORM overwrite on bare_base_body.glb), sharpened RGB review-mask channel isolation, added empty-channel guard on smooth, and fixed Studio Hub Apply Smooth to clear only Blue strokes while keeping Red/Green marks intact.
+- 2026-12-08: Added non-destructive replayable edit stack (orbit/vdtm/texture_edits.json, auto-replayed by uv_texture_bake.py), studio texture CLI (render-view, project-view, stamp-decal, smooth, erase, edits), and Studio Hub 3D Review Paint overlay (Blue=Smooth, Red=Flag Fix, Green=Protect) in viewer-mesh.
+- 2026-12-08: Prototyped Ming-Image-0.2 wet-tissue per-feature face & ear decals (768px zoomed front peel 76s + 512px side ear peel 9s, 5.5s CPU drape onto Parahuman 3D anchors with harmonic canvas erase + luminance-preserving border matching). Beats 19-view TPS on eye/iris crispness, nostrils, lips, and symmetric zero-wisp ears.
 - 2026-12-07: Installed Ming-Image-0.2-Design-Layer int8_bf16mix on gpu-lab (stock ComfyUI 13 nodes, ~95s/view @ 768px 9 layers). Parahuman 3D->2D bbox peeling cleanly isolated pauldrons, belt, bracers, jerkin, trousers, boots, and amodally restored forearms under bracers — dramatically outperforming SeeThrough for RPG wardrobe layers.
 - 2026-12-07: Added 2-way 3D<->2D SAM 3.1 isolated ear stencil (19 views), overlap view color calibration, C-inf smooth blending (facing^7), coarse-to-fine harmonic crevice fill, and --drop-parts hair.eyebrows; eliminated ghost ear on skull, floating eyebrow cards, and blocky nose/lip/jaw patch steps.
 - 2026-12-07: Wired `--landmark-anchor`, `--landmark-masks-dir`, `--facepaint-image`, and `--erode-px` into `uv_texture_bake.py` (`landmark_anchor.py`); updated live `vdtm_smoke_ranger/orbit/vdtm/bare_base_body.glb` with 13-view SAM 3.1 TPS anchoring + SH1 delighting.

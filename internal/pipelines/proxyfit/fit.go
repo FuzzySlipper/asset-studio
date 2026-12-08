@@ -23,7 +23,10 @@ type Group struct {
 //
 // Body sliders are fitted with the arm term switched off. With it on, the search narrows the shoulders
 // to drag the arms towards where the art drew them, which is a pose difference and not the art's build.
-// Arm sliders are fitted afterwards with the arm term on.
+// Arm sliders are fitted afterwards with the arm term on at full weight, together with the portrait
+// stance's arm angles ("pose." ids, see stage.go): the art tends to draw a thicker arm with the same
+// top edge, so the arm has to drop as it thickens or the gain below is cancelled by overshoot above.
+// At a weight of 0.2 the arm term lost to the regulariser and the arms stayed thin.
 func DefaultGroups() []Group {
 	return []Group{
 		{Name: "body", Sliders: []string{
@@ -34,7 +37,8 @@ func DefaultGroups() []Group {
 			"body.legGirth", "body.thighGirth", "body.kneeGirth", "body.calfGirth", "body.ankleGirth",
 			"body.thighMuscle", "body.calfMuscle", "body.legFat", "body.legValgus", "body.footSize",
 		}},
-		{Name: "arms", ArmWeight: 0.2, Sliders: []string{
+		{Name: "arms", ArmWeight: 1.0, Sliders: []string{
+			"pose.arms", "pose.forearms",
 			"body.armGirth", "body.upperArmMuscle", "body.forearmMuscle", "body.deltoids", "body.armFat",
 			"body.wristGirth", "body.handSize", "frame.armLength", "frame.upperArmLength", "frame.forearmLength",
 		}},

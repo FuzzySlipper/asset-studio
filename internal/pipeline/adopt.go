@@ -350,6 +350,26 @@ func adoptParahuman(absDir string, m *Manifest) {
 			fSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "fit", "fit.json"))
 		}
 	}
+	// skin-base is optional: it counts as run only when its report exists.
+	if sSt := m.Stages["skin-base"]; sSt != nil {
+		if _, err := os.Stat(filepath.Join(absDir, "orbit", "skin", "skin.json")); err == nil {
+			for _, spec := range []struct {
+				key, label, path string
+				kind             ArtifactKind
+			}{
+				{"skin_json", "Skin Base Report", "orbit/skin/skin.json", ArtifactJSON},
+				{"skin_base", "Skin Painted By Rule", "orbit/skin/skin_base.png", ArtifactImage},
+				{"skin_texture", "Skin By Rule, Head From Art", "orbit/skin/skin_texture.png", ArtifactImage},
+				{"skin_art_mask", "Where Art Is Kept (mask)", "orbit/skin/art_mask.png", ArtifactImage},
+			} {
+				if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+					appendUniqueArtifact(sSt, art)
+				}
+			}
+			sSt.Status = StatusDone
+			sSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "skin", "skin.json"))
+		}
+	}
 }
 
 func adoptVDTM(absDir string, m *Manifest) {

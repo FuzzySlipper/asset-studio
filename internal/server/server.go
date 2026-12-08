@@ -286,6 +286,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 	if s.dispatchPipelineAndJobRoutes(rt, sub, w, r) {
 		return
 	}
+	if s.dispatchTextureRoutes(rt, sub, w, r) {
+		return
+	}
 	if s.dispatchFxRoutes(rt, sub, w, r) {
 		return
 	}

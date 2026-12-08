@@ -102,6 +102,11 @@ export interface VdtmPartRange {
   triCount: number;
   /** Non-overlapping packed atlas tile `[uMin, vMin, uMax, vMax]` in `[0, 1]`. */
   uvRect?: [number, number, number, number];
+  /**
+   * The bounds of this part's own UVs before packing. A texture laid out in those UVs (a skin
+   * painted in the mesh pack's layout, say) lands in `uvRect` by mapping these bounds onto it.
+   */
+  uvSource?: [number, number, number, number];
 }
 
 export interface VdtmExportStats {
@@ -770,6 +775,10 @@ function round3(v: number): number {
   return Number(v.toFixed(4));
 }
 
+function round6(v: number): number {
+  return Number(v.toFixed(6));
+}
+
 /**
  * Deterministically packs per-part canonical UVs into disjoint, padded tiles inside `[0, 1]^2`,
  * weighted by 3D surface area (with a modest density boost for head/hair/eyes).
@@ -905,6 +914,7 @@ function packPartRangesAtlasUvs(
       allUv[v * 2 + 1] = v0 + nv * h;
     }
     range.uvRect = [round3(u0), round3(v0), round3(u0 + w), round3(v0 + h)];
+    range.uvSource = [round6(uMin), round6(vMin), round6(uMin + uSpan), round6(vMin + vSpan)];
   }
 }
 

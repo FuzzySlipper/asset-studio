@@ -44,6 +44,49 @@ type recipe struct {
 	params      map[string]any
 }
 
+// posePrefix marks the fitted values that are portrait-stance angles and not parahuman sliders:
+// "pose.arms" is the stance's `arms` angle. They travel in the request's pose, not its params.
+const posePrefix = "pose."
+
+// stanceRanges are the stance angles the fit may move and how far, in degrees. Both spread a limb
+// away from the body when they grow; the stock portrait stance is arms -5, forearms 0.
+var stanceRanges = map[string]Range{
+	"arms":     {Min: -20, Max: 10},
+	"forearms": {Min: -15, Max: 15},
+}
+
+// poseWith returns the recipe's pose with any stance angles in values laid over it. A pose named by
+// a string becomes a spec built on the portrait stance, which is only correct for "portrait": the
+// stage offers stance angles for fitting only when the worker says the pose is built on that stance.
+func (r *recipe) poseWith(values map[string]float64) any {
+	angles := map[string]any{}
+	for id, v := range values {
+		if key, ok := strings.CutPrefix(id, posePrefix); ok {
+			angles[key] = v
+		}
+	}
+	if len(angles) == 0 {
+		return r.pose
+	}
+	spec := map[string]any{}
+	if m, ok := r.pose.(map[string]any); ok {
+		for k, v := range m {
+			spec[k] = v
+		}
+	}
+	portrait := map[string]any{}
+	if m, ok := spec["portrait"].(map[string]any); ok {
+		for k, v := range m {
+			portrait[k] = v
+		}
+	}
+	for k, v := range angles {
+		portrait[k] = v
+	}
+	spec["portrait"] = portrait
+	return spec
+}
+
 func loadRecipe(assetDir string) (*recipe, error) {
 	path := filepath.Join(assetDir, "parahuman.json")
 	data, err := os.ReadFile(path)
@@ -78,6 +121,24 @@ func loadRecipe(assetDir string) (*recipe, error) {
 	return r, nil
 }
 
+// absorb writes a fit's changes into the recipe document: sliders into its params, stance angles into
+// its pose. A recipe the fit moved no angle on keeps its pose exactly as written.
+func (r *recipe) absorb(changed []Change) {
+	angles := map[string]float64{}
+	for _, c := range changed {
+		if strings.HasPrefix(c.ID, posePrefix) {
+			angles[c.ID] = c.Fitted
+		} else {
+			r.params[c.ID] = c.Fitted
+		}
+	}
+	r.raw["params"] = r.params
+	if len(angles) > 0 {
+		r.pose = r.poseWith(angles)
+		r.raw["pose"] = r.pose
+	}
+}
+
 // rpcParams builds the worker request for this recipe with slider values laid over its params.
 func (r *recipe) rpcParams(values map[string]float64) map[string]any {
 	params := make(map[string]any, len(r.params)+len(values))
@@ -85,10 +146,12 @@ func (r *recipe) rpcParams(values map[string]float64) map[string]any {
 		params[k] = v
 	}
 	for k, v := range values {
-		params[k] = v
+		if !strings.HasPrefix(k, posePrefix) {
+			params[k] = v
+		}
 	}
 	out := map[string]any{
-		"preset": r.preset, "quality": r.quality, "surface": r.surface, "pose": r.pose,
+		"preset": r.preset, "quality": r.quality, "surface": r.surface, "pose": r.poseWith(values),
 		"mittenHands": r.mittenHands, "params": params,
 	}
 	if r.wig != "" {
@@ -279,6 +342,7 @@ func Run(ctx context.Context, cfg Config, emit func(frac float64, msg string)) (
 	var resolved struct {
 		Params map[string]any        `json:"params"`
 		Ranges map[string][2]float64 `json:"ranges"`
+		Stance map[string]float64    `json:"stance"` // absent when the pose is not built on the portrait stance
 	}
 	if err := w.Call(ctx, "parahuman.params", rec.rpcParams(nil), &resolved); err != nil {
 		return nil, err
@@ -292,6 +356,12 @@ func Run(ctx context.Context, cfg Config, emit func(frac float64, msg string)) (
 		if v, ok := resolved.Params[id].(float64); ok {
 			start[id] = v
 			ranges[id] = Range{Min: r[0], Max: r[1]}
+		}
+	}
+	for key, r := range stanceRanges {
+		if v, ok := resolved.Stance[key]; ok {
+			start[posePrefix+key] = v
+			ranges[posePrefix+key] = Range{Min: min(r.Min, v), Max: max(r.Max, v)}
 		}
 	}
 
@@ -438,10 +508,7 @@ func apply(ctx context.Context, repoRoot, asset string, rec *recipe, res *Result
 		}
 	}
 
-	for _, c := range res.Changed {
-		rec.params[c.ID] = c.Fitted
-	}
-	rec.raw["params"] = rec.params
+	rec.absorb(res.Changed)
 	data, err := json.MarshalIndent(rec.raw, "", "  ")
 	if err != nil {
 		return err

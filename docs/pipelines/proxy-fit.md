@@ -1,6 +1,6 @@
 # Stage `proxy-fit` — Fit Parahuman Sliders to the Turnaround
 
-- **Kernel:** `internal/pipelines/proxyfit/` (Go: silhouette rasteriser, scorer, search) + `apps/node-worker` (`parahuman.export_vdtm` for every candidate, `parahuman.params` for slider ranges)
+- **Kernel:** `internal/pipelines/proxyfit/` (Go: silhouette rasteriser, scorer, search) + `apps/node-worker` (`parahuman.export_vdtm` for every candidate, `parahuman.params` for slider ranges and the portrait stance)
 - **Inputs:** `parahuman.json`, `orbit/guide/guide.json`, `orbit/bank/manifest.json` + `views/`
 - **Outputs:** `orbit/fit/fit.json`, `orbit/fit/fit_overlay.png`, `orbit/fit/proxy.glb`, `orbit/fit/parametric_parts.json`
 - **Optional.** Nothing depends on it; an asset that never runs it is unaffected.
@@ -9,7 +9,7 @@
 
 The turnaround generator takes the character's build from the reference image, not from the depth guide. It keeps the proxy's pose and position but paints a bulkier or slimmer body than the proxy has. Baking that art onto the unfitted proxy crops whatever falls outside the mesh (16% of the art on the bare-body ranger) and leaves painted muscle on limbs of the wrong thickness.
 
-This stage moves the body sliders until the proxy's silhouette matches the art's in every view, so the paint lands on a matching build. It is meant for a **bare base body** (bald, no outfit). On a clothed or haired proxy, hair and cloth set the silhouette and the fit will chase them.
+This stage moves the body sliders, and the two arm angles of the portrait stance, until the proxy's silhouette matches the art's in every view, so the paint lands on a matching build. It is meant for a **bare base body** (bald, no outfit). On a clothed or haired proxy, hair and cloth set the silhouette and the fit will chase them.
 
 ## Usage
 
@@ -25,7 +25,7 @@ Look at `orbit/fit/fit_overlay.png` before applying: top row is before, bottom r
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--apply` | off | Writes the fitted slider values into `parahuman.json`, replaces `orbit/vdtm/proxy.glb` + `parametric_parts.json`, and re-renders the guide with `orbit_guide.py --reuse-cameras`. The originals are saved once under `orbit/fit/prefit/`. |
+| `--apply` | off | Writes the fitted slider values and arm angles into `parahuman.json`, replaces `orbit/vdtm/proxy.glb` + `parametric_parts.json`, and re-renders the guide with `orbit_guide.py --reuse-cameras`. The originals are saved once under `orbit/fit/prefit/`. |
 | `--reg N` | `0.01` | Pull back towards the starting values. Raise it if the fit drifts on a noisy turnaround; `0` lets every slider go wherever overlap is best. |
 
 After `--apply`, re-run `rig` and `vdtm-texture`. **Do not re-run `orbit-bank`**: a matched test (same reference, prompt and seed on both proxies) showed the generator paints the same build either way, and re-baking the existing views scored the same as a fresh turnaround (IoU 0.845 vs 0.848). `pipeline status` will flag `orbit-bank` stale after an apply because the guide was re-rendered; the cameras are unchanged, so the views are still registered.
@@ -36,8 +36,9 @@ Silhouettes are compared at 384 px (about 5 mm per pixel), per view, then averag
 
 - **Position does not count, shape does.** Where the generator put a body part is not something a slider can fix, so the figure and each of three bands (head, torso, legs, split at the chin and hip joints) are compared at their own best offset within ±14 px.
 - **Arms are kept out of the body terms.** The region around the starting proxy's arms is masked, because arm pose decides that part of the silhouette.
-- **Two slider groups.** Body sliders are fitted with the arm term off. Arm sliders are fitted afterwards with the arm term on and almost no offset allowed (±3 px), because the bake does not shift views.
-- **Search.** Coordinate descent: each slider is tried one step either way at 20%, 10% and 5% of its range, and a move is kept only if it beats a small threshold after the regulariser. About 250 proxy exports.
+- **Two slider groups.** Body sliders are fitted with the arm term off. Arm sliders are fitted afterwards with the arm term on at full weight and almost no offset allowed (±3 px), because the bake does not shift views.
+- **Arm angles are fitted with the arm sliders.** `pose.arms` (−20° to 10°) and `pose.forearms` (−15° to 15°) are the portrait stance's `arms` and `forearms` spread. The art usually draws a thicker arm with the same top edge as the proxy's, so the arm has to drop a little as it thickens; without the angles, thickening covers as much empty background above the arm as art below it. They are offered only when the recipe's pose is `portrait` or a spec built on it, and are reported in `fit.json` beside the sliders.
+- **Search.** Coordinate descent: each slider is tried one step either way at 20%, 10% and 5% of its range, and a move is kept only if it beats a small threshold after the regulariser. About 265 proxy exports.
 
 `fit.json` reports the terms before and after, and `overlap_before` / `overlap_after`: plain unshifted overlap with arms included, which is what the bake sees.
 
@@ -45,16 +46,23 @@ Silhouettes are compared at 384 px (about 5 mm per pixel), per view, then averag
 
 | | Before | After |
 |---|---|---|
-| Unshifted silhouette IoU | 0.802 | 0.843 |
-| Art with no mesh behind it | 16.3% | 9.8% |
-| Mesh with no art in front | 4.9% | 7.3% |
+| Unshifted silhouette IoU | 0.802 | 0.851 |
+| Art with no mesh behind it | 16.3% | 9.1% |
+| Mesh with no art in front | 4.9% | 7.0% |
+| Upper arm width, front and back views (art 111 mm) | 76 mm | 108 mm |
+| Forearm width (art 106 mm) | 71 mm | 102 mm |
+| Upper arm girth | 26.6 cm | 35.6 cm |
 
-22 sliders moved; 253 exports; 63 s for the fit, about 50 s more for `--apply` to re-render the 73-frame guide. Overlap improved in all 24 views. The visible gain is in the legs and overall bulk.
+26 sliders and both arm angles moved (`pose.arms` −5° → −8°, `pose.forearms` 0° → 4.5°); 265 exports; 137 s including `--apply`, which re-renders the 73-frame guide. The visible gain is in the legs, overall bulk and arms.
+
+Before the arm angles and the full-weight arm term (same asset): IoU 0.843, 9.8% of the art cropped, upper arm 96 mm, forearm 94 mm.
 
 ## Gotchas
 
 - **Judge by the overlay and the bake, not the score.** Silhouette overlap is a proxy for texture quality and can be gamed. Example: with the arm term switched on for body sliders, the search narrowed `body.shoulderWidth` to 0.89 to drag the arms towards the art, against art that plainly has broad shoulders. That is why the groups are split.
-- **Arms do not improve much.** The art's arms are thicker than the proxy's and also hang lower. Thickening the proxy arm grows it where the art is not as much as where it is, so every arm slider at maximum lowers overlap. This is a pose (or asset) difference, not a slider-range problem.
+- **Arms start thin, and that is the base mesh, not the slider ranges.** MakeHuman's own average male has a 25.9 cm upper arm at 1.68 m, and its maximum-muscle target adds 1 cm; `body.muscle` therefore barely reaches the arms. The lean presets (`mpfb-wayfarer`, `mpfb-merc`, `mpfb-rogue`) started thinner still at 22.1 cm and now carry `body.armGirth` 1.05 and `body.armFat` 0.6, which puts them at 26.3 cm. The arm sliders span 9 to 50 cm, so the fit has the room; it only needs the arm term to count (it was weighted 0.2 and lost to the regulariser) and the arm free to drop.
+- **Arms in three-quarter views stay a little thin.** The art's upper arms are deeper front to back than the fit settles on, and its back view sits about 10 px to one side, which no slider or angle should chase.
+- **An applied fit can turn `pose` into an object.** `"pose": "portrait"` becomes `{"portrait": {"arms": -8, "forearms": 4.5}}`. `parahuman-proxy` reads either form.
 - **Skull depth is not fitted.** The bare proxy's head is deeper at the back than the art's in side views and there is no slider for it in the fit.
 - **Enclosed background counts as art.** The flood cutout leaves background trapped between an arm and the torso opaque, which shows as a red patch in three-quarter views of the overlay and inflates "art with no mesh behind it" slightly.
 - **`parahuman.json` is required**, with the preset and params the proxy was exported with. A bare proxy exported straight through the RPC has none; write one first.
@@ -63,4 +71,5 @@ Silhouettes are compared at 384 px (about 5 mm per pixel), per view, then averag
 
 ## Dev Log
 
+- 2026-12-07: Arms: the fit now also moves the portrait stance's arm angles (pose.arms, pose.forearms, reported by parahuman.params as stance) and weighs the arm term at 1.0 instead of 0.2. Bare-body ranger: upper arm width 76 -> 108 mm against the art's 111 (was 96 with the old fit), forearm 71 -> 102 against 106, unshifted IoU 0.843 -> 0.851, art off mesh 9.8% -> 9.1%, 265 exports. Diagnosis: thin arms come from the MakeHuman base data (average male upper arm 25.9 cm at 1.68 m, max-muscle target adds 1 cm) and the lean presets (22.1 cm), not from slider range (9 to 50 cm).
 - 2026-12-07: Added the proxy-fit stage (Go fitter in internal/pipelines/proxyfit, orbit_guide.py --reuse-cameras, slider ranges from parahuman.params). Bare-body ranger: unshifted IoU 0.802 -> 0.843, art off mesh 16.3% -> 9.8%, 63 s; regenerating the turnaround on the fitted proxy adds nothing over re-baking (0.845 vs 0.848). Also fixed pipeline run so stage flags after <asset-dir> <stage-id> reach the stage.

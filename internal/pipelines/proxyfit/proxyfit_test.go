@@ -220,3 +220,68 @@ func TestArmZoneIsKeptOutOfBodyTerms(t *testing.T) {
 		t.Fatalf("unshifted overlap should count the missing arm, got %+v", got)
 	}
 }
+
+func TestStanceAnglesTravelInThePoseNotTheParams(t *testing.T) {
+	r := &recipe{preset: "p", quality: "medium", surface: "styled", pose: "portrait", params: map[string]any{"body.fat": 0.2}}
+	req := r.rpcParams(map[string]float64{"body.fat": 0.4, "pose.arms": -8})
+	params := req["params"].(map[string]any)
+	if _, ok := params["pose.arms"]; ok {
+		t.Fatal("a stance angle was sent as a slider")
+	}
+	if params["body.fat"] != 0.4 {
+		t.Fatalf("body.fat = %v, want 0.4", params["body.fat"])
+	}
+	spec, ok := req["pose"].(map[string]any)
+	if !ok {
+		t.Fatalf("pose = %#v, want a spec built on the portrait stance", req["pose"])
+	}
+	if got := spec["portrait"].(map[string]any)["arms"]; got != -8.0 {
+		t.Fatalf("portrait.arms = %v, want -8", got)
+	}
+	if got := r.rpcParams(map[string]float64{"body.fat": 0.4})["pose"]; got != "portrait" {
+		t.Fatalf("pose = %#v with no stance angle fitted, want it left as the recipe wrote it", got)
+	}
+}
+
+func TestStanceAnglesKeepTheRestOfACustomPose(t *testing.T) {
+	custom := map[string]any{
+		"name":     "Custom",
+		"portrait": map[string]any{"legs": 6.0, "arms": -2.0},
+		"handCurl": map[string]any{"L": 0.5},
+	}
+	r := &recipe{pose: custom, params: map[string]any{}}
+	spec := r.poseWith(map[string]float64{"pose.arms": -9}).(map[string]any)
+	portrait := spec["portrait"].(map[string]any)
+	if portrait["arms"] != -9.0 || portrait["legs"] != 6.0 {
+		t.Fatalf("portrait = %v, want arms -9 with legs 6 kept", portrait)
+	}
+	if spec["name"] != "Custom" || spec["handCurl"] == nil {
+		t.Fatalf("spec = %v, want name and handCurl kept", spec)
+	}
+	if got := custom["portrait"].(map[string]any)["arms"]; got != -2.0 {
+		t.Fatalf("the recipe's own pose was modified: arms = %v", got)
+	}
+}
+
+func TestAbsorbWritesSlidersToParamsAndAnglesToPose(t *testing.T) {
+	r := &recipe{pose: "portrait", params: map[string]any{"body.gender": 0.9}, raw: map[string]any{"pose": "portrait", "quality": "medium"}}
+	r.absorb([]Change{{ID: "body.armGirth", Start: 1, Fitted: 1.06}})
+	if r.raw["pose"] != "portrait" {
+		t.Fatalf("pose = %#v after a fit that moved no angle, want it untouched", r.raw["pose"])
+	}
+	r.absorb([]Change{{ID: "pose.forearms", Start: 0, Fitted: 4.5}})
+	params := r.raw["params"].(map[string]any)
+	if params["body.armGirth"] != 1.06 || params["body.gender"] != 0.9 {
+		t.Fatalf("params = %v, want the fitted slider beside the existing ones", params)
+	}
+	if _, ok := params["pose.forearms"]; ok {
+		t.Fatal("a stance angle was written into params")
+	}
+	portrait := r.raw["pose"].(map[string]any)["portrait"].(map[string]any)
+	if portrait["forearms"] != 4.5 {
+		t.Fatalf("portrait.forearms = %v, want 4.5", portrait["forearms"])
+	}
+	if r.raw["quality"] != "medium" {
+		t.Fatal("unrelated recipe fields were lost")
+	}
+}
