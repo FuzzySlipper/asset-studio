@@ -330,6 +330,26 @@ func adoptParahuman(absDir string, m *Manifest) {
 			}
 		}
 	}
+	// proxy-fit is optional: it counts as run only when its report exists.
+	if fSt := m.Stages["proxy-fit"]; fSt != nil {
+		if _, err := os.Stat(filepath.Join(absDir, "orbit", "fit", "fit.json")); err == nil {
+			for _, spec := range []struct {
+				key, label, path string
+				kind             ArtifactKind
+			}{
+				{"fit_json", "Proxy Fit Report", "orbit/fit/fit.json", ArtifactJSON},
+				{"fit_overlay", "Silhouette Overlay (before / after)", "orbit/fit/fit_overlay.png", ArtifactContactSheet},
+				{"fit_proxy_glb", "Fitted Proxy GLB", "orbit/fit/proxy.glb", ArtifactMesh},
+				{"fit_parts_json", "Fitted Parametric Parts", "orbit/fit/parametric_parts.json", ArtifactJSON},
+			} {
+				if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+					appendUniqueArtifact(fSt, art)
+				}
+			}
+			fSt.Status = StatusDone
+			fSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "fit", "fit.json"))
+		}
+	}
 }
 
 func adoptVDTM(absDir string, m *Manifest) {

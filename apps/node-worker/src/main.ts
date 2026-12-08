@@ -144,7 +144,12 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 
     case 'parahuman.params': {
       const cfg = resolveRequestedParams(params);
-      return { preset: cfg.preset, quality: cfg.quality, surface: cfg.surface, params: cfg.params };
+      // `ranges` lets callers that search over sliders (the proxy-fit stage) stay inside each slider's limits.
+      const ranges: Record<string, [number, number]> = {};
+      for (const def of PARAM_BY_ID.values()) {
+        if (def.kind === 'range') ranges[def.id] = [def.min, def.max];
+      }
+      return { preset: cfg.preset, quality: cfg.quality, surface: cfg.surface, params: cfg.params, ranges };
     }
 
     case 'parahuman.inspect': {

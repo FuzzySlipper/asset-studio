@@ -234,11 +234,22 @@ var CanonicalStages = []StageDef{
 		Kernel:    "internal/pipelines/registry.go (orbit-bank)",
 		Doc:       "docs/pipelines/orbit-bank.md",
 	},
+	{
+		ID:        "proxy-fit",
+		Order:     9,
+		Label:     "6b. Proxy Fit",
+		Track:     TrackParahuman,
+		Summary:   "Optional: fit parahuman body sliders to the turnaround's silhouettes so the baked paint sits on a matching build",
+		DependsOn: []string{"parahuman-proxy", "orbit-bank"},
+		Kernel:    "internal/pipelines/proxyfit (Go) + apps/node-worker (parahuman.export_vdtm)",
+		Doc:       "docs/pipelines/proxy-fit.md",
+		KeyFlags:  []string{"--apply", "--reg"},
+	},
 
 	// --- Stage 3: Universal Intermediate Core (Rigged & Baked Skinned Mesh) ---
 	{
 		ID:        "rig",
-		Order:     9,
+		Order:     10,
 		Label:     "7. Rig & Cloth",
 		Track:     TrackShared,
 		Summary:   "Skeleton fit, Laplacian/MPFB2 skinning weights, sockets, and optional cloth/hair chains",
@@ -248,7 +259,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "vdtm-texture",
-		Order:     10,
+		Order:     11,
 		Label:     "8. Baked Mesh (GLB)",
 		Track:     TrackShared,
 		Summary:   "Universal skinned GLB with canonical-UV baked albedo, delighting, landmark TPS, and layer airbrush",
@@ -273,7 +284,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 4a: Character VDTM Finish ---
 	{
 		ID:        "vdtm-pack",
-		Order:     11,
+		Order:     12,
 		Label:     "9a. VDTM Pack",
 		Track:     TrackVDTM,
 		Summary:   "Portable .rvdtm binary container with calibrated views, 16-bit depth, and skeletal clips",
@@ -282,7 +293,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "vdtm-export",
-		Order:     12,
+		Order:     13,
 		Label:     "10a. VDTM Export",
 		Track:     TrackVDTM,
 		Summary:   "Engine-native .vdtm descriptor, GPU-skinned .vdtm.glb, or offline wgpu sprite sheets",
@@ -292,7 +303,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 4b: Character Bound 3DGS / BBSplat Finish ---
 	{
 		ID:        "splat-prep",
-		Order:     13,
+		Order:     14,
 		Label:     "9b. Splat Prep",
 		Track:     TrackSplat,
 		Summary:   "Surface-seeded point/billboard init, cameras, and shell envelope from Stage 3 core",
@@ -300,7 +311,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "splat-bake",
-		Order:     14,
+		Order:     15,
 		Label:     "10b. Splat Bake",
 		Track:     TrackSplat,
 		Summary:   "Bound 3DGS / BBSplat GPU training (splat.npz / .bbbin + runtime distillation)",
@@ -308,7 +319,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "splat-export",
-		Order:     15,
+		Order:     16,
 		Label:     "11b. Splat Export",
 		Track:     TrackSplat,
 		Summary:   "Bound animation clips, playable .vsplat/.spz/.bbbin bundle, and Hybrid Engine GLB",

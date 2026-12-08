@@ -9,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/proxyfit"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
@@ -261,6 +263,42 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				}
 				emit.Progress(1.0, fmt.Sprintf("saved %d cutout orbit views + align/cutout audit sheet", len(views)))
 				return auditMetrics, nil
+			},
+			OnComplete: onDone,
+		})
+
+	case "proxy-fit":
+		cfg := proxyfit.Config{RepoRoot: r.RepoRoot, AssetDir: absAsset, Options: proxyfit.DefaultOptions()}
+		if b, ok := req.Args["apply"].(bool); ok {
+			cfg.Apply = b
+		}
+		if v, ok := req.Args["reg"].(float64); ok && v >= 0 {
+			cfg.Options.Reg = v
+		}
+		for i := 0; i < len(req.ExtraArgs); i++ {
+			switch arg := req.ExtraArgs[i]; {
+			case arg == "--apply":
+				cfg.Apply = true
+			case arg == "--reg" && i+1 < len(req.ExtraArgs):
+				v, err := strconv.ParseFloat(req.ExtraArgs[i+1], 64)
+				if err != nil || v < 0 {
+					return jobs.JobRecord{}, fmt.Errorf("proxy-fit: --reg needs a non-negative number, got %q", req.ExtraArgs[i+1])
+				}
+				cfg.Options.Reg = v
+				i++
+			default:
+				return jobs.JobRecord{}, fmt.Errorf("proxy-fit: unknown argument %q (expected --apply, --reg N)", arg)
+			}
+		}
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "local",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return proxyfit.Run(ctx, cfg, emit.Progress)
 			},
 			OnComplete: onDone,
 		})

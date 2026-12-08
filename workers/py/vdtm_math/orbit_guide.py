@@ -333,6 +333,7 @@ def main() -> None:
     ap.add_argument("--bg", default="", help="Backdrop colour name or #rrggbb (e.g. magenta, #ff00ff)")
     ap.add_argument("--dagger-guide", action="store_true", help="Write shaded.mp4 & depth.mp4 into 02-guide/wip/orbit-guide/<size>/")
     ap.add_argument("--depth16-stride", type=int, default=3, help="Save 16-bit depth every N frames (3 -> 24 views from 73)")
+    ap.add_argument("--reuse-cameras", action="store_true", help="Re-render with the cameras, size and depth range of the existing guide.json instead of re-framing from the mesh (keeps an existing turnaround registered after the proxy changes)")
     args = ap.parse_args()
 
     asset_dir = Path(args.asset_dir).resolve()
@@ -362,6 +363,17 @@ def main() -> None:
     z_min = -radius - 0.10
     z_max = +radius + 0.10
 
+    prev_cameras: list[dict[str, Any]] | None = None
+    if args.reuse_cameras:
+        prev = json.loads((guide_dir / "guide.json").read_text(encoding="utf-8"))
+        prev_cameras = prev["cameras"]
+        args.frames, args.size = len(prev_cameras), int(prev["size"])
+        args.pitch_deg, args.yaw_offset = float(prev.get("pitch_deg", args.pitch_deg)), float(prev.get("yaw_offset", args.yaw_offset))
+        ortho_scale, target = float(prev["ortho_scale"]), np.asarray(prev["target"], dtype=np.float64)
+        z_min, z_max = float(prev["z_min"]), float(prev["z_max"])
+        if not args.bg and len(prev.get("bg_rgb", [])) == 3:
+            bg_rgb = (int(prev["bg_rgb"][0]), int(prev["bg_rgb"][1]), int(prev["bg_rgb"][2]))
+
     n_frames = max(1, args.frames)
     denom = float(n_frames - 1) if n_frames > 1 else 1.0
     cameras: list[dict[str, Any]] = []
@@ -370,6 +382,8 @@ def main() -> None:
     for fi in range(n_frames):
         yaw = args.yaw_offset + ((360.0 * fi) / denom if n_frames > 1 else 0.0)
         cam = make_ortho_camera(target, ortho_scale, yaw, args.pitch_deg)
+        if prev_cameras is not None:
+            cam = {k: prev_cameras[fi][k] for k in cam}
         shaded_u8, depth_u8, depth_u16 = rasterize_ortho(pos, norm, col, idx, cam, args.size, z_min, z_max, bg_rgb=bg_rgb)
 
         sp = shaded_dir / f"f_{fi:03d}.png"
@@ -383,7 +397,10 @@ def main() -> None:
             "shaded_file": f"shaded/{sp.name}",
             "depth_file": f"depth/{dp.name}",
         }
-        if fi < n_frames - 1 and (fi % max(1, args.depth16_stride) == 0):
+        wants_depth16 = fi < n_frames - 1 and (fi % max(1, args.depth16_stride) == 0)
+        if prev_cameras is not None:
+            wants_depth16 = "depth16_file" in prev_cameras[fi]
+        if wants_depth16:
             d16p = depth16_dir / f"d_{fi:03d}.png"
             Image.fromarray(depth_u16).save(d16p)
             entry["depth16_file"] = f"depth16/{d16p.name}"

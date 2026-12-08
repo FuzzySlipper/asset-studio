@@ -22,4 +22,5 @@ studio pipeline note vdtm-texture "Wired --landmark-anchor SAM 3.1 TPS warp (-15
 
 - [vdtm-texture.md](vdtm-texture.md) — Stage 3 canonical-UV baking, SAM 3.1 + Parahuman TPS landmark anchoring, face-paint transfer, layer-isolated SeeThrough airbrush, and Stage 3+ splat reconciliation.
 - [orbit-bank.md](orbit-bank.md) — Stage 2 multi-view orbit turnaround (24-view 6-step H3 vs 4-view QMA), bare base-body generation, and proven Qwen 2.1 i2i ComfyUI wiring.
+- [proxy-fit.md](proxy-fit.md) — Optional fit of parahuman body sliders to the turnaround's silhouettes (`--apply`, `--reg`), what the score does and does not measure, and bare-body measurements.
 - [parahuman-proxy.md](parahuman-proxy.md) — Parahuman MPFB2 proxy export, pack-rebuild commands after slider/target changes, canonical sub-parts, and animation retargeting notes.
