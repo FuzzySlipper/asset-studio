@@ -1063,7 +1063,7 @@ function AssetDetailView({
   const currentKind = currentFile?.kind ?? record.kind;
 
   const isSprite = currentKind === 'image' && record.category === 'sprites';
-  const isTileset = currentKind === 'image' && (record.category === 'walls' || record.category === 'tilesets');
+  const isTileset = currentKind === 'image' && (record.category === 'walls' || record.category === 'tiles' || record.category === 'tilesets');
   const isIcon = currentKind === 'image' && record.category === 'icons';
   const isPortrait = record.category === 'portraits';
 
@@ -1168,7 +1168,7 @@ function AssetDetailView({
                   onChange={(e) => setSpriteFrameSize(Number((e.target as HTMLSelectElement).value))}
                   aria-label="Sprite frame size"
                 >
-                  {[32, 48, 64, 96, 128, 256].map((sz) => (
+                  {[16, 32, 48, 64, 96, 128, 256].map((sz) => (
                     <option key={sz} value={sz}>
                       {sz}×{sz} px
                     </option>

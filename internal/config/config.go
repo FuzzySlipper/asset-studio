@@ -1,10 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -92,13 +94,94 @@ type HubProjectEntry struct {
 	Path string `json:"path"`
 }
 
+// HubScanDir configures automatic discovery of project/module subdirectories under Path.
+type HubScanDir struct {
+	Path                string   `json:"path"`
+	TitlePrefix         string   `json:"titlePrefix,omitempty"`
+	Kinds               []string `json:"kinds,omitempty"`
+	IncludeMediaModules bool     `json:"includeMediaModules,omitempty"`
+	FeedURL             string   `json:"feedUrl,omitempty"`
+	StoreDir            string   `json:"storeDir,omitempty"`
+}
+
 // HubConfig defines multiple projects served under one `studio serve --hub` instance.
 type HubConfig struct {
 	Schema   string            `json:"schema"`
-	Projects []HubProjectEntry `json:"projects"`
+	Projects []HubProjectEntry `json:"projects,omitempty"`
+	ScanDirs []HubScanDir      `json:"scanDirs,omitempty"`
 }
 
-// LoadProject loads `asset-studio.json` from dir (or synthesizes a clean default workspace config if absent).
+type talesModuleManifest struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+}
+
+var talesStandardCategories = []CategoryRule{
+	{ID: "puppets", Label: "Puppets & VDTM", Runtime: "puppets", Authoring: "source/puppets"},
+	{ID: "portraits", Label: "Portraits", Runtime: "portraits"},
+	{ID: "icons", Label: "Icons", Runtime: "icons", Authoring: "source/icons"},
+	{ID: "backdrops", Label: "Backdrops", Runtime: "backdrops"},
+	{ID: "walls", Label: "Walls & Tiles", Runtime: "walls"},
+	{ID: "tiles", Label: "Tiles", Runtime: "tiles"},
+	{ID: "pictures", Label: "Pictures", Runtime: "pictures"},
+	{ID: "vignettes", Label: "Vignettes", Runtime: "vignettes", Authoring: "source/vignettes"},
+	{ID: "sprites", Label: "Sprites", Runtime: "sprites"},
+	{ID: "skins", Label: "UI Skins", Runtime: "skins"},
+	{ID: "prefabs", Label: "Prefabs", Runtime: "prefabs", Authoring: "source/prefabs"},
+	{ID: "attachments", Label: "Attachments", Runtime: "attachments", Authoring: "source/attachments"},
+	{ID: "fx", Label: "Spell & Combat FX", Runtime: "fx", Authoring: "source/fx"},
+	{ID: "fonts", Label: "Fonts", Runtime: "fonts"},
+	{ID: "sounds", Label: "Sounds & Audio", Runtime: "sounds"},
+}
+
+func readTalesModuleManifest(dir string) (*talesModuleManifest, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "module.json"))
+	if err != nil {
+		return nil, false
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	var m talesModuleManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(m.ID) == "" && strings.TrimSpace(m.Kind) == "" {
+		return nil, false
+	}
+	return &m, true
+}
+
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func detectTalesCategories(absDir string) []CategoryRule {
+	out := make([]CategoryRule, 0)
+	for _, tmpl := range talesStandardCategories {
+		hasRuntime := tmpl.Runtime != "" && dirExists(filepath.Join(absDir, tmpl.Runtime))
+		hasAuth := tmpl.Authoring != "" && dirExists(filepath.Join(absDir, tmpl.Authoring))
+		if !hasRuntime && !hasAuth {
+			continue
+		}
+		rule := CategoryRule{ID: tmpl.ID, Label: tmpl.Label}
+		if hasRuntime {
+			rule.Runtime = tmpl.Runtime
+		}
+		if hasAuth {
+			rule.Authoring = tmpl.Authoring
+		}
+		out = append(out, rule)
+	}
+	return out
+}
+
+// LoadProject loads `asset-studio.json` from dir (or synthesizes a Tales module or default workspace config if absent).
 func LoadProject(dir string) (*ProjectConfig, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
@@ -115,12 +198,32 @@ func LoadProject(dir string) (*ProjectConfig, error) {
 	cfgPath := filepath.Join(absDir, "asset-studio.json")
 	cfg := &ProjectConfig{}
 	if raw, readErr := os.ReadFile(cfgPath); readErr == nil {
+		raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 		if err := json.Unmarshal(raw, cfg); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", cfgPath, err)
 		}
 		cfg.ConfigPath = cfgPath
 	} else if !os.IsNotExist(readErr) {
 		return nil, readErr
+	} else if mod, ok := readTalesModuleManifest(absDir); ok {
+		cfg.Project = sanitizeID(mod.ID)
+		if strings.TrimSpace(mod.Title) != "" {
+			cfg.Title = strings.TrimSpace(mod.Title)
+		}
+		cfg.Mounts = map[string]MountConfig{
+			"runtime": {Path: "."},
+			"source":  {Path: "source"},
+		}
+		cfg.Catalog = CatalogConfig{
+			Ignore:     []string{".asset-studio", "source/.asset-studio", ".tales", "build", "baked", "runs"},
+			Categories: detectTalesCategories(absDir),
+		}
+		if fileExists(filepath.Join(absDir, "source", "style.json")) {
+			cfg.Style = "source/style.json"
+		}
+		if dirExists(filepath.Join(absDir, "source", "puppets")) {
+			cfg.Pipelines.Workspace = "source/puppets"
+		}
 	}
 
 	if cfg.Schema == "" {
@@ -147,7 +250,7 @@ func LoadProject(dir string) (*ProjectConfig, error) {
 	return cfg, nil
 }
 
-// LoadHub loads a hub.json file and resolves every listed project.
+// LoadHub loads a hub.json file and resolves every listed project and scanned module root.
 func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 	absHub, err := filepath.Abs(hubFile)
 	if err != nil {
@@ -157,16 +260,15 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read hub config %s: %w", absHub, err)
 	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	var hub HubConfig
 	if err := json.Unmarshal(raw, &hub); err != nil {
 		return nil, fmt.Errorf("parse hub config %s: %w", absHub, err)
 	}
-	if len(hub.Projects) == 0 {
-		return nil, fmt.Errorf("hub config %s lists no projects", absHub)
-	}
 	hubDir := filepath.Dir(absHub)
 	seen := map[string]bool{}
 	out := make([]*ProjectConfig, 0, len(hub.Projects))
+
 	for _, entry := range hub.Projects {
 		p := entry.Path
 		if !filepath.IsAbs(p) {
@@ -184,6 +286,79 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 		}
 		seen[proj.Project] = true
 		out = append(out, proj)
+	}
+
+	for _, scan := range hub.ScanDirs {
+		scanPath := scan.Path
+		if !filepath.IsAbs(scanPath) {
+			scanPath = filepath.Join(hubDir, scanPath)
+		}
+		entries, err := os.ReadDir(scanPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("scan hub dir %s: %w", scanPath, err)
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+		allowedKinds := map[string]bool{}
+		if len(scan.Kinds) > 0 {
+			for _, k := range scan.Kinds {
+				allowedKinds[strings.ToLower(strings.TrimSpace(k))] = true
+			}
+		} else {
+			allowedKinds["assets"] = true
+		}
+
+		storeRoot := scan.StoreDir
+		if storeRoot != "" && !filepath.IsAbs(storeRoot) {
+			storeRoot = filepath.Join(hubDir, storeRoot)
+		}
+
+		for _, de := range entries {
+			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+				continue
+			}
+			subDir := filepath.Join(scanPath, de.Name())
+			hasManifest := fileExists(filepath.Join(subDir, "asset-studio.json"))
+			mod, hasModule := readTalesModuleManifest(subDir)
+			if !hasManifest {
+				if !hasModule {
+					continue
+				}
+				kindMatch := allowedKinds[strings.ToLower(strings.TrimSpace(mod.Kind))]
+				mediaMatch := scan.IncludeMediaModules && len(detectTalesCategories(subDir)) > 0
+				if !kindMatch && !mediaMatch {
+					continue
+				}
+			}
+			proj, err := LoadProject(subDir)
+			if err != nil {
+				return nil, fmt.Errorf("load scanned project %s: %w", subDir, err)
+			}
+			if seen[proj.Project] {
+				continue
+			}
+			if scan.TitlePrefix != "" && !strings.HasPrefix(proj.Title, scan.TitlePrefix) {
+				proj.Title = scan.TitlePrefix + " — " + proj.Title
+			}
+			if scan.FeedURL != "" && (proj.Feed == nil || proj.Feed.URL == "") {
+				proj.Feed = &FeedConfig{URL: scan.FeedURL}
+			}
+			// Keep scanned repos without an explicit asset-studio.json git-clean by placing SQLite/concepts in storeRoot.
+			if !hasManifest && storeRoot != "" {
+				projStore := filepath.Join(storeRoot, proj.Project)
+				proj.Stores.SQLite = filepath.Join(projStore, "studio.sqlite3")
+				proj.Stores.ConceptImages = filepath.Join(projStore, "concept-images")
+			}
+			seen[proj.Project] = true
+			out = append(out, proj)
+		}
+	}
+
+	if len(out) == 0 {
+		return nil, fmt.Errorf("hub config %s resolved no projects", absHub)
 	}
 	return out, nil
 }

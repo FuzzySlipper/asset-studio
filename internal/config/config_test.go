@@ -1,0 +1,102 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadProjectSynthesizesTalesModule(t *testing.T) {
+	tmp := t.TempDir()
+	modDir := filepath.Join(tmp, "britannia-art")
+	if err := os.MkdirAll(filepath.Join(modDir, "sprites"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(modDir, "tiles"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(modDir, "source"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "module.json"), []byte(`{"id":"britannia-art","kind":"assets","title":"Britannia Retro Pixel Art"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadProject(modDir)
+	if err != nil {
+		t.Fatalf("LoadProject: %v", err)
+	}
+	if cfg.Project != "britannia-art" || cfg.Title != "Britannia Retro Pixel Art" {
+		t.Fatalf("unexpected project/title: %q / %q", cfg.Project, cfg.Title)
+	}
+	if cfg.Mounts["runtime"].Path != "." || cfg.Mounts["source"].Path != "source" {
+		t.Fatalf("expected runtime and source mounts, got %+v", cfg.Mounts)
+	}
+	if len(cfg.Catalog.Categories) != 2 {
+		t.Fatalf("expected 2 detected categories (sprites + tiles), got %+v", cfg.Catalog.Categories)
+	}
+}
+
+func TestLoadHubScanDirsAndStoreDir(t *testing.T) {
+	tmp := t.TempDir()
+	modRoot := filepath.Join(tmp, "modules")
+	storeRoot := filepath.Join(tmp, "stores")
+
+	// 1. Art module without asset-studio.json -> should be discovered with external storeDir
+	artDir := filepath.Join(modRoot, "xeen-art")
+	_ = os.MkdirAll(filepath.Join(artDir, "walls"), 0o755)
+	_ = os.WriteFile(filepath.Join(artDir, "module.json"), []byte(`{"id":"xeen-art","kind":"assets","title":"World of Xeen Art"}`), 0o644)
+
+	// 2. Rules-only module -> should be skipped when kinds=["assets"] and no media folders
+	rulesDir := filepath.Join(modRoot, "xeen-rules")
+	_ = os.MkdirAll(rulesDir, 0o755)
+	_ = os.WriteFile(filepath.Join(rulesDir, "module.json"), []byte(`{"id":"xeen-rules","kind":"ruleset","title":"Xeen Rules"}`), 0o644)
+
+	// 3. Campaign module with media folder -> included when includeMediaModules=true
+	campDir := filepath.Join(modRoot, "xeen-cover")
+	_ = os.MkdirAll(filepath.Join(campDir, "portraits"), 0o755)
+	_ = os.WriteFile(filepath.Join(campDir, "module.json"), []byte(`{"id":"xeen-cover","kind":"campaign","title":"Clouds of Xeen"}`), 0o644)
+
+	// 4. Explicit project that overlaps with scanDir -> explicit wins without duplicate error
+	explicitDir := filepath.Join(modRoot, "custom-art")
+	_ = os.MkdirAll(explicitDir, 0o755)
+	_ = os.WriteFile(filepath.Join(explicitDir, "asset-studio.json"), []byte(`{"schema":"asset-studio/1","project":"custom-art","title":"Explicit Title"}`), 0o644)
+
+	hubPath := filepath.Join(tmp, "hub.json")
+	hubJSON := `{
+		"schema": "asset-studio-hub/1",
+		"projects": [{"id": "custom-art", "path": "` + filepath.ToSlash(explicitDir) + `"}],
+		"scanDirs": [{
+			"path": "` + filepath.ToSlash(modRoot) + `",
+			"titlePrefix": "Classic Tales",
+			"kinds": ["assets"],
+			"includeMediaModules": true,
+			"feedUrl": "http://127.0.0.1:8960/feed",
+			"storeDir": "` + filepath.ToSlash(storeRoot) + `"
+		}]
+	}`
+	if err := os.WriteFile(hubPath, []byte(hubJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	projects, err := LoadHub(hubPath)
+	if err != nil {
+		t.Fatalf("LoadHub: %v", err)
+	}
+	if len(projects) != 3 {
+		t.Fatalf("expected 3 projects (custom-art, xeen-art, xeen-cover), got %d", len(projects))
+	}
+	if projects[0].Project != "custom-art" || projects[0].Title != "Explicit Title" {
+		t.Fatalf("expected explicit project first, got %+v", projects[0])
+	}
+	if projects[1].Project != "xeen-art" || projects[1].Title != "Classic Tales — World of Xeen Art" {
+		t.Fatalf("unexpected scanned art project: %+v", projects[1])
+	}
+	wantSQLite := filepath.Join(storeRoot, "xeen-art", "studio.sqlite3")
+	if projects[1].Stores.SQLite != wantSQLite {
+		t.Fatalf("expected sqlite=%s, got %s", wantSQLite, projects[1].Stores.SQLite)
+	}
+	if projects[2].Project != "xeen-cover" {
+		t.Fatalf("expected media-bearing campaign module xeen-cover, got %+v", projects[2])
+	}
+}
