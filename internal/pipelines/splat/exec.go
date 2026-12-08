@@ -24,6 +24,7 @@ type RunOptions struct {
 	Python    string
 	Blender   string
 	GPU       string
+	Size      string
 	Said      string
 	DryRun    bool
 	ExtraArgs []string
@@ -116,6 +117,7 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 
 	env := map[string]string{
 		"ASSET_STUDIO_ROOT": absRoot,
+		"DAGGER_CHAR_ROOT":  filepath.Dir(absChar),
 		"PYTHONPATH":        filepath.Join(absRoot, "workers", "py") + string(os.PathListSeparator) + filepath.Join(absRoot, "workers", "py", "gsplat") + string(os.PathListSeparator) + filepath.Join(absRoot, "workers", "py", "gsplat_suite", "scaffold"),
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
@@ -131,6 +133,9 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 			if strings.TrimSpace(opts.GPU) != "" {
 				cmd = append(cmd, "--gpu", strings.TrimSpace(opts.GPU))
 			}
+			if strings.TrimSpace(opts.Size) != "" {
+				cmd = append(cmd, "--size", strings.TrimSpace(opts.Size))
+			}
 			if strings.TrimSpace(opts.Said) != "" {
 				cmd = append(cmd, "--said", opts.Said)
 			}
@@ -141,6 +146,22 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 				CharDir: absChar,
 				WorkDir: absRoot,
 				Command: cmd,
+				Env:     env,
+			}, nil
+		}
+	}
+
+	// 4b. `eye-mask` with no manual args delegates to `dagger-char bound <id> --step eyes`
+	// so it reads character/eye_picks.json, preserves <id>.pre-eyes.glb, and updates 09-game/bound/final/<id>.glb.
+	if spec.ID == "eye-mask" && len(opts.ExtraArgs) == 0 {
+		daggerChar := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "character", "dagger-char")
+		if _, err := os.Stat(daggerChar); err == nil {
+			return &Plan{
+				Tool:    spec,
+				CharID:  charID,
+				CharDir: absChar,
+				WorkDir: absRoot,
+				Command: []string{resolvePython(opts.Python), daggerChar, "bound", charID, "--step", "eyes"},
 				Env:     env,
 			}, nil
 		}

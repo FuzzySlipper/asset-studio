@@ -238,7 +238,7 @@ func runPipeline(args []string) error {
 }
 
 func runSplat(args []string) error {
-	const usage = "usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--said WORDS] [--dry-run] [--json]"
+	const usage = "usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--size NAME] [--said WORDS] [--dry-run] [--json]"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -259,12 +259,14 @@ func runSplat(args []string) error {
 	fs := flag.NewFlagSet("splat "+sub, flag.ExitOnError)
 	kind := fs.String("kind", "", "Filter by kind (normal|optional|check|fix)")
 	gpuHost := fs.String("gpu", "", "Target GPU host (den-m5|den-nimo|runpod-*|colab-*|gpu-lab)")
+	sizeName := fs.String("size", "", "Runtime size name for ship (e.g. 32k-face-share-cleaned)")
 	said := fs.String("said", "", "Patch's explicit review words (required for ship)")
 	dryRun := fs.Bool("dry-run", false, "Print resolved command without executing")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	flagArgs, posArgs := splitFlagsAndPositionals(rawArgs, map[string]bool{
 		"--kind": true, "-kind": true,
 		"--gpu": true, "-gpu": true,
+		"--size": true, "-size": true,
 		"--said": true, "-said": true,
 	})
 	_ = fs.Parse(flagArgs)
@@ -323,6 +325,7 @@ func runSplat(args []string) error {
 
 		plan, err := splat.PlanTool(findRepoRoot(), charDir, toolID, splat.RunOptions{
 			GPU:       *gpuHost,
+			Size:      *sizeName,
 			Said:      *said,
 			DryRun:    *dryRun || sub == "plan",
 			ExtraArgs: extra,
