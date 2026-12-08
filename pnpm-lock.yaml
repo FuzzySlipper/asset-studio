@@ -73,6 +73,9 @@ importers:
       '@asset-studio/core':
         specifier: workspace:*
         version: link:../core
+      '@asset-studio/motion':
+        specifier: workspace:*
+        version: link:../motion
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman
@@ -94,6 +97,9 @@ importers:
       '@asset-studio/editors':
         specifier: workspace:*
         version: link:../editors
+      '@asset-studio/motion':
+        specifier: workspace:*
+        version: link:../motion
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman
@@ -112,6 +118,12 @@ importers:
       '@asset-studio/viewer-vdtm':
         specifier: workspace:*
         version: link:../viewer-vdtm
+
+  packages/motion:
+    dependencies:
+      three:
+        specifier: 0.185.1
+        version: 0.185.1
 
   packages/parahuman:
     dependencies:

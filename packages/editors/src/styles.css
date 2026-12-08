@@ -178,3 +178,102 @@
   color: #94a3b8;
   font-size: 11px;
 }
+
+/* Motion Universal Editor extensions */
+.as-motion-section {
+  background: #1c2432;
+  border: 1px solid #2d3748;
+  border-radius: 5px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.as-motion-section h4 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #93c5fd;
+}
+
+.as-motion-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.as-motion-row label {
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.as-motion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.as-motion-clip-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: #111827;
+  border: 1px solid #2d3748;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.as-motion-clip-item.active {
+  border-color: #3b82f6;
+  background: #1e3a5f;
+}
+
+.as-motion-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #151b26;
+  border-top: 1px solid #2d3748;
+  font-size: 11px;
+}
+
+.as-motion-player input[type="range"] {
+  flex: 1;
+}
+
+.as-motion-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  font-size: 10px;
+  color: #93c5fd;
+}
+
+.as-motion-map-table {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 150px;
+  overflow-y: auto;
+  font-size: 11px;
+}
+
+.as-motion-map-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 4px;
+  background: #0f172a;
+  border-radius: 3px;
+}

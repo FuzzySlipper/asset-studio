@@ -17,6 +17,7 @@
     "@asset-studio/viewer-core": "workspace:*",
     "@asset-studio/viewer-mesh": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
+    "@asset-studio/motion": "workspace:*",
     "three": "0.185.1"
   },
   "scripts": {

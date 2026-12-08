@@ -12,5 +12,6 @@ declare namespace preact.JSX {
     'as-prefab-editor': Record<string, unknown>;
     'as-attachment-editor': Record<string, unknown>;
     'as-fx-editor': Record<string, unknown>;
+    'as-motion-editor': Record<string, unknown>;
   }
 }
