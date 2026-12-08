@@ -14,6 +14,10 @@ assets/
 workspace/
 packages/parahuman-data/packs/
 packages/parahuman-data/wigs/sources/
+packages/motion-data/packs/*
+!packages/motion-data/packs/.gitkeep
+packages/motion-data/raw/*
+!packages/motion-data/raw/.gitkeep
 *.aspack
 *.glb
 *.gltf

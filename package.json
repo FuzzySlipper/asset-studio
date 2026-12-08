@@ -10,7 +10,8 @@
     "build": "pnpm build:packages && pnpm build:embed",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "fetch-motion-pack": "node scripts/fetch-motion-pack.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

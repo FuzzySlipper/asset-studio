@@ -16,6 +16,7 @@ import {
   exportRiggedGlb,
   extractSkinningSourceMeshes,
   loadGlbAsset,
+  loadMotionPackManifest,
   ModelCleanupUtility,
   retargetClipBetweenSkeletons,
   RIG_TEMPLATES,
@@ -26,6 +27,7 @@ import {
   WeightPaintBrush,
   WeightPaintManager,
   type ExportRiggedGlbOptions,
+  type MotionPackManifest,
   type WeightPaintMode,
 } from '@asset-studio/motion';
 
@@ -56,6 +58,8 @@ export interface MotionEditorOptions {
   /** Optional initial GLB URL or ArrayBuffer to load on mount (never hardcoded). */
   modelSrc?: string | ArrayBuffer;
   modelName?: string;
+  /** Optional base URL to a Mesh2Motion-compatible CC0 rig/clip pack (never hardcoded). */
+  packsUrl?: string;
   /** Initial rig template when rigging an unskinned mesh. Defaults to Human. */
   skeletonType?: SkeletonType;
   /** Optional callback invoked when the user exports a rigged/animated GLB. */
@@ -163,6 +167,22 @@ export function mountMotionEditor(
   let mirrorPlayback = false;
   let lastRetargetSummary = 'No external clips retargeted yet';
   let lastBoneMappingEntries: Array<[string, string]> = [];
+  let packBaseUrl = options.packsUrl?.replace(/\/+$/, '') ?? '';
+  let packManifest: MotionPackManifest | null = null;
+  let packFilter = '';
+
+  async function tryLoadPackManifest(baseUrl: string): Promise<void> {
+    packBaseUrl = baseUrl.replace(/\/+$/, '');
+    packManifest = null;
+    if (!packBaseUrl) return;
+    try {
+      packManifest = await loadMotionPackManifest(packBaseUrl);
+      if (activeTab === 'animate') renderSidebar();
+    } catch {
+      // Optional pack not installed locally — stay cleanly in zero-server mode
+      packManifest = null;
+    }
+  }
 
   // Compose & Export state
   let exportBoneNaming: BoneNamingStructure = BoneNamingStructure.Default;
@@ -1282,6 +1302,31 @@ export function mountMotionEditor(
         )
         .join('');
 
+      const rigKey = skeletonType === SkeletonType.Fish ? 'shark' : skeletonType;
+      const packRig = packManifest?.rigs?.[rigKey] ?? packManifest?.rigs?.human;
+      const packAnims = (packRig?.animations ?? []).filter(
+        (a) => !packFilter || a.name.toLowerCase().includes(packFilter.toLowerCase()),
+      );
+      const packSectionHtml = packManifest
+        ? `
+          <div class="as-motion-section">
+            <h4>CC0 Pack Clips (${packAnims.length})</h4>
+            <input class="as-ed-select" type="text" data-act="pack-filter" value="${escapeHtml(packFilter)}" placeholder="Filter pack clips..." />
+            <div class="as-motion-list">
+              ${packAnims
+                .slice(0, 60)
+                .map(
+                  (a) => `
+                  <div class="as-motion-clip-item" data-pack-file="${escapeHtml(a.file)}" data-pack-name="${escapeHtml(a.name)}">
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)}</span>
+                    <span class="as-motion-badge">CC0</span>
+                  </div>`,
+                )
+                .join('')}
+            </div>
+          </div>`
+        : '';
+
       sidebarEl.innerHTML = `
         <div class="as-motion-section">
           <h4>Animation Library (${clips.length})</h4>
@@ -1292,12 +1337,27 @@ export function mountMotionEditor(
             <input type="file" accept=".glb,.gltf" data-act="clips-file" style="display:none" />
           </div>
         </div>
+        ${packSectionHtml}
         <div class="as-motion-section">
           <h4>Universal Retargeting</h4>
           <div class="as-ed-meta">${escapeHtml(lastRetargetSummary)}</div>
           ${mappingRows ? `<div class="as-motion-map-table">${mappingRows}</div>` : `<div class="as-ed-meta">Import any Mixamo, Rigify, Mesh2Motion, or custom rigged GLB clip to auto-map bones and run swing-twist retargeting.</div>`}
         </div>
       `;
+
+      sidebarEl.querySelector<HTMLInputElement>('[data-act="pack-filter"]')?.addEventListener('input', (e) => {
+        packFilter = (e.target as HTMLInputElement).value;
+        renderSidebar();
+      });
+      sidebarEl.querySelectorAll<HTMLElement>('[data-pack-file]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const file = el.dataset.packFile;
+          const name = el.dataset.packName ?? 'CC0_Clip';
+          if (file && packBaseUrl) {
+            void importClips(`${packBaseUrl}/${file}`, name);
+          }
+        });
+      });
 
       sidebarEl.querySelector('[data-act="quick-skin"]')?.addEventListener('click', () => runAutoSkin());
       sidebarEl.querySelectorAll<HTMLElement>('[data-clip-id]').forEach((el) => {
@@ -1560,6 +1620,9 @@ export function mountMotionEditor(
   // Boot initial scene
   enterRigEditMode();
   fitCamera();
+  if (packBaseUrl) {
+    void tryLoadPackManifest(packBaseUrl);
+  }
   if (options.modelSrc) {
     void loadModel(options.modelSrc, options.modelName ?? 'Model');
   }
@@ -1618,7 +1681,7 @@ export class AsMotionEditorElement extends HTMLElement {
   private handle: MotionEditorHandle | null = null;
 
   static get observedAttributes(): string[] {
-    return ['src', 'skeleton-type'];
+    return ['src', 'skeleton-type', 'packs-url'];
   }
 
   get editor(): MotionEditorHandle | null {
@@ -1629,9 +1692,11 @@ export class AsMotionEditorElement extends HTMLElement {
     if (this.handle) return;
     this.classList.add('as-ed-host');
     const src = this.getAttribute('src') ?? undefined;
+    const packsUrl = this.getAttribute('packs-url') ?? undefined;
     const skelAttr = (this.getAttribute('skeleton-type') as SkeletonType | null) ?? SkeletonType.Human;
     this.handle = mountMotionEditor(this, {
       modelSrc: src,
+      packsUrl,
       skeletonType: skelAttr,
     });
   }

@@ -123,7 +123,7 @@ export function MotionStudioView({
       </div>
 
       <div class="as-editor-fill" style={{ flex: 1, minHeight: 0 }}>
-        <as-motion-editor ref={editorRef}></as-motion-editor>
+        <as-motion-editor ref={editorRef} packs-url="/motion-data/packs/mesh2motion"></as-motion-editor>
       </div>
     </div>
   );
