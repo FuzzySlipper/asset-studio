@@ -238,7 +238,7 @@ func runPipeline(args []string) error {
 }
 
 func runSplat(args []string) error {
-	const usage = "usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--size NAME] [--said WORDS] [--dry-run] [--json]"
+	const usage = "usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--size NAME] [--out DIR] [--said WORDS] [--dry-run] [--json]"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -258,8 +258,13 @@ func runSplat(args []string) error {
 
 	fs := flag.NewFlagSet("splat "+sub, flag.ExitOnError)
 	kind := fs.String("kind", "", "Filter by kind (normal|optional|check|fix)")
-	gpuHost := fs.String("gpu", "", "Target GPU host (den-m5|den-nimo|runpod-*|colab-*|gpu-lab)")
+	gpuHost := fs.String("gpu", "", "Target GPU/CPU host (den-m5|den-nimo|runpod-*|colab-*|gpu-lab)")
 	sizeName := fs.String("size", "", "Runtime size name for ship (e.g. 32k-face-share-cleaned)")
+	outDir := fs.String("out", "", "Optional output directory (e.g. for hybrid)")
+	metal := fs.String("metal", "", "Optional hybrid metallic material pass (e.g. steel)")
+	splitLegs := fs.Bool("split-legs", false, "Hybrid: cut base mesh between touching bare legs")
+	weapon := fs.Bool("weapon", false, "Hybrid: keep hand-bound weapon as painted mesh")
+	tight := fs.Bool("tight", false, "Hybrid: tighter outside-outline trim (4 views, 2px margin)")
 	said := fs.String("said", "", "Patch's explicit review words (required for ship)")
 	dryRun := fs.Bool("dry-run", false, "Print resolved command without executing")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -267,6 +272,8 @@ func runSplat(args []string) error {
 		"--kind": true, "-kind": true,
 		"--gpu": true, "-gpu": true,
 		"--size": true, "-size": true,
+		"--out": true, "-out": true,
+		"--metal": true, "-metal": true,
 		"--said": true, "-said": true,
 	})
 	_ = fs.Parse(flagArgs)
@@ -311,6 +318,18 @@ func runSplat(args []string) error {
 		charDir := posArgs[0]
 		toolID := posArgs[1]
 		extra := append(append([]string(nil), posArgs[2:]...), passthrough...)
+		if strings.TrimSpace(*metal) != "" {
+			extra = append(extra, "--metal", strings.TrimSpace(*metal))
+		}
+		if *splitLegs {
+			extra = append(extra, "--split-legs")
+		}
+		if *weapon {
+			extra = append(extra, "--weapon")
+		}
+		if *tight {
+			extra = append(extra, "--tight")
+		}
 
 		if sub == "check" {
 			if spec, ok := splat.ByID(toolID); ok && spec.Kind != splat.KindCheck {
@@ -326,6 +345,7 @@ func runSplat(args []string) error {
 		plan, err := splat.PlanTool(findRepoRoot(), charDir, toolID, splat.RunOptions{
 			GPU:       *gpuHost,
 			Size:      *sizeName,
+			OutDir:    *outDir,
 			Said:      *said,
 			DryRun:    *dryRun || sub == "plan",
 			ExtraArgs: extra,

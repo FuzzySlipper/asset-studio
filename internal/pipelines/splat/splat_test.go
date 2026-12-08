@@ -107,4 +107,22 @@ func TestInspectStatusAndPlanTool(t *testing.T) {
 	if eyePlan.Env["DAGGER_CHAR_ROOT"] != filepath.Dir(charDir) {
 		t.Fatalf("expected DAGGER_CHAR_ROOT=%s, got %s", filepath.Dir(charDir), eyePlan.Env["DAGGER_CHAR_ROOT"])
 	}
+
+	// hybrid routes to workers/py/gsplat_suite/hybrid/build_hybrid.sh and forwards --out, --gpu (--host), and extra flags
+	hybridSh := filepath.Join(fakeRepo, "workers", "py", "gsplat_suite", "hybrid", "build_hybrid.sh")
+	_ = os.MkdirAll(filepath.Dir(hybridSh), 0o755)
+	_ = os.WriteFile(hybridSh, []byte("#!/usr/bin/env bash\n"), 0o755)
+	hybPlan, err := PlanTool(fakeRepo, charDir, "hybrid", RunOptions{
+		GPU:       "den-m5",
+		OutDir:    filepath.Join(dir, "hybrids"),
+		ExtraArgs: []string{"--tight", "--weapon"},
+	})
+	if err != nil {
+		t.Fatalf("PlanTool hybrid: %v", err)
+	}
+	joinedHyb := strings.Join(hybPlan.Command, " ")
+	if hybPlan.Command[0] != "bash" || !strings.HasSuffix(hybPlan.Command[1], "workers/py/gsplat_suite/hybrid/build_hybrid.sh") ||
+		!strings.Contains(joinedHyb, "--host den-m5") || !strings.Contains(joinedHyb, "--tight --weapon") {
+		t.Fatalf("unexpected hybrid plan: %s", joinedHyb)
+	}
 }

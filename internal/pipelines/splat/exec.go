@@ -25,6 +25,7 @@ type RunOptions struct {
 	Blender   string
 	GPU       string
 	Size      string
+	OutDir    string
 	Said      string
 	DryRun    bool
 	ExtraArgs []string
@@ -40,7 +41,7 @@ var StaticNPCSteps = map[string]bool{
 	"init": true, "keys": true, "clay": true, "mesh": true, "rig": true,
 	"guide": true, "clip": true, "bake": true, "r1": true, "bound": true,
 	"graft": true, "hands": true, "walk": true, "preview": true,
-	"publish": true, "ship": true, "hybrid": true, "csize": true,
+	"publish": true, "ship": true, "csize": true,
 }
 
 func resolvePython(py string) string {
@@ -151,7 +152,34 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 		}
 	}
 
-	// 4b. `eye-mask` with no manual args delegates to `dagger_char.py bound <id> --step eyes`
+	// 4b. `hybrid` routes to `workers/py/gsplat_suite/hybrid/build_hybrid.sh <char-dir> [--out DIR] [--host HOST] [...]`.
+	if spec.ID == "hybrid" {
+		hybridSh := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "hybrid", "build_hybrid.sh")
+		if _, err := os.Stat(hybridSh); err == nil {
+			cmd := []string{"bash", hybridSh, absChar}
+			if strings.TrimSpace(opts.OutDir) != "" {
+				absOut, outErr := filepath.Abs(strings.TrimSpace(opts.OutDir))
+				if outErr != nil {
+					absOut = strings.TrimSpace(opts.OutDir)
+				}
+				cmd = append(cmd, "--out", absOut)
+			}
+			if strings.TrimSpace(opts.GPU) != "" {
+				cmd = append(cmd, "--host", strings.TrimSpace(opts.GPU))
+			}
+			cmd = append(cmd, opts.ExtraArgs...)
+			return &Plan{
+				Tool:    spec,
+				CharID:  charID,
+				CharDir: absChar,
+				WorkDir: absRoot,
+				Command: cmd,
+				Env:     env,
+			}, nil
+		}
+	}
+
+	// 4c. `eye-mask` with no manual args delegates to `dagger_char.py bound <id> --step eyes`
 	// so it reads character/eye_picks.json, preserves <id>.pre-eyes.glb, and updates 09-game/bound/final/<id>.glb.
 	if spec.ID == "eye-mask" && len(opts.ExtraArgs) == 0 {
 		daggerCharPy := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "character", "dagger_char.py")

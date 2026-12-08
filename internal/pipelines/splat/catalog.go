@@ -196,10 +196,11 @@ func Catalog() []ToolSpec {
 		},
 		{
 			ID: "hybrid", Order: 105, Kind: KindOptional, Label: "Hybrid Base Mesh",
-			AppliesTo: "humanoid", Host: "halo", StageMap: "splat-export",
-			Script:    "workers/py/gsplat/write_hybrid.py",
-			Summary:   "Build skinned shadow-casting base mesh painted from training views beneath shipped splats.",
-			WhenToUse: "After ship whenever the shipped GLB changes.",
+			AppliesTo: "all", Host: "halo", StageMap: "splat-export",
+			Script:      "workers/py/gsplat_suite/hybrid/build_hybrid.sh",
+			Summary:     "Build skinned shadow-casting base mesh painted from training views (or scaffold) beneath shipped splats.",
+			WhenToUse:   "After ship whenever the shipped GLB changes.",
+			ExampleArgs: "--out /path/to/hybrids --gpu den-m5 -- --tight",
 		},
 
 		// --- Diagnostic Checks ---
