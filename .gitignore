@@ -13,6 +13,7 @@ examples/
 assets/
 workspace/
 packages/parahuman-data/packs/
+packages/parahuman/.mpfb-json/
 packages/parahuman-data/wigs/sources/
 *.aspack
 *.glb

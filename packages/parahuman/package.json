@@ -26,6 +26,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "extract-kernel": "node scripts/extract-mpfb-kernel.ts",
+    "extract-proxy-low": "node scripts/extract-mpfb-proxy-low.ts",
     "pack-data": "node scripts/pack-mpfb-data.mjs"
   }
 }

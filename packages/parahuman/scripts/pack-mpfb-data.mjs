@@ -4,8 +4,12 @@
  * (magic "ASPK\x01" + uint32 headerLen + JSON metadata + raw zlib-compressed binary chunks,
  * eliminating ~33% base64 bloat and keeping 16 MB of morph data OUT of JS bundles).
  *
+ * The JSON inputs come from `extract-mpfb-kernel.ts` and `extract-mpfb-proxy-low.ts`.
+ *
  * Usage:
- *   node scripts/pack-mpfb-data.mjs --from /path/to/mpfb-json-dir [--out ../../packages/parahuman-data/packs]
+ *   node scripts/pack-mpfb-data.mjs [--from /path/to/mpfb-json-dir] [--out ../../packages/parahuman-data/packs]
+ *
+ * `--from` falls back to MPFB_JSON_SRC, then to `.mpfb-json/` in this package.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +25,8 @@ function getFlag(name, fallback) {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : fallback;
 }
 
-const fromDir = getFlag('--from', process.env.MPFB_JSON_SRC || '');
+const defaultFromDir = path.resolve(__dirname, '..', '.mpfb-json');
+const fromDir = getFlag('--from', process.env.MPFB_JSON_SRC || (fs.existsSync(defaultFromDir) ? defaultFromDir : ''));
 const outDir = path.resolve(getFlag('--out', path.join(repoRoot, 'packages', 'parahuman-data', 'packs')));
 
 if (!fromDir || !fs.existsSync(fromDir)) {
