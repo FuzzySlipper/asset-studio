@@ -1,0 +1,257 @@
+import { describe, expect, it } from 'vitest';
+import { Bone, Group, Skeleton, SkinnedMesh, BufferGeometry, Float32BufferAttribute, Uint16BufferAttribute } from 'three';
+import {
+  AnimationUtility,
+  autoSkinMeshes,
+  BoneAutoMapper,
+  BoneNamingStructure,
+  buildBuiltinHumanClips,
+  buildProceduralMannequinMesh,
+  buildRigTemplateArmature,
+  ComposerClipBuilder,
+  createWeightPaintedPreviewMesh,
+  CustomSkeletonHelper,
+  exportRiggedGlb,
+  extractSkinningSourceMeshes,
+  retargetClipBetweenSkeletons,
+  SkeletonType,
+  TargetBoneMappingType,
+  UndoRedoSystem,
+  WeightPaintManager,
+} from '@asset-studio/motion';
+
+function buildMixamoTargetRig(): { armature: Group; skeleton: Skeleton; skinnedMesh: SkinnedMesh } {
+  const defs: Array<[string, string | null, [number, number, number]]> = [
+    ['mixamorigHips', null, [0, 0.94, 0]],
+    ['mixamorigSpine', 'mixamorigHips', [0, 1.07, 0]],
+    ['mixamorigSpine1', 'mixamorigSpine', [0, 1.22, 0]],
+    ['mixamorigSpine2', 'mixamorigSpine1', [0, 1.37, 0]],
+    ['mixamorigNeck', 'mixamorigSpine2', [0, 1.48, 0]],
+    ['mixamorigHead', 'mixamorigNeck', [0, 1.58, 0]],
+    ['mixamorigLeftShoulder', 'mixamorigSpine2', [0.06, 1.43, 0]],
+    ['mixamorigLeftArm', 'mixamorigLeftShoulder', [0.18, 1.42, 0]],
+    ['mixamorigLeftForeArm', 'mixamorigLeftArm', [0.44, 1.41, -0.02]],
+    ['mixamorigLeftHand', 'mixamorigLeftForeArm', [0.68, 1.41, 0.01]],
+    ['mixamorigRightShoulder', 'mixamorigSpine2', [-0.06, 1.43, 0]],
+    ['mixamorigRightArm', 'mixamorigRightShoulder', [-0.18, 1.42, 0]],
+    ['mixamorigRightForeArm', 'mixamorigRightArm', [-0.44, 1.41, -0.02]],
+    ['mixamorigRightHand', 'mixamorigRightForeArm', [-0.68, 1.41, 0.01]],
+    ['mixamorigLeftUpLeg', 'mixamorigHips', [0.10, 0.90, 0]],
+    ['mixamorigLeftLeg', 'mixamorigLeftUpLeg', [0.10, 0.49, 0.02]],
+    ['mixamorigLeftFoot', 'mixamorigLeftLeg', [0.10, 0.08, -0.01]],
+    ['mixamorigRightUpLeg', 'mixamorigHips', [-0.10, 0.90, 0]],
+    ['mixamorigRightLeg', 'mixamorigRightUpLeg', [-0.10, 0.49, 0.02]],
+    ['mixamorigRightFoot', 'mixamorigRightLeg', [-0.10, 0.08, -0.01]],
+  ];
+
+  const armature = new Group();
+  const map = new Map<string, Bone>();
+  const worldPos = new Map<string, [number, number, number]>();
+  const bones: Bone[] = [];
+
+  for (const [name, parent, wp] of defs) {
+    const b = new Bone();
+    b.name = name;
+    worldPos.set(name, wp);
+    if (parent && map.has(parent)) {
+      const p = map.get(parent)!;
+      const pwp = worldPos.get(parent)!;
+      b.position.set(wp[0] - pwp[0], wp[1] - pwp[1], wp[2] - pwp[2]);
+      p.add(b);
+    } else {
+      b.position.set(wp[0], wp[1], wp[2]);
+      armature.add(b);
+    }
+    map.set(name, b);
+    bones.push(b);
+  }
+  armature.updateMatrixWorld(true);
+
+  const geom = new BufferGeometry();
+  geom.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 0, 1, 0, 1, 0, 0], 3));
+  geom.setAttribute('skinIndex', new Uint16BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4));
+  geom.setAttribute('skinWeight', new Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4));
+  const skeleton = new Skeleton(bones);
+  skeleton.calculateInverses();
+  const sm = new SkinnedMesh(geom);
+  sm.add(bones[0]);
+  sm.bind(skeleton);
+  const root = new Group();
+  root.add(sm);
+  root.updateMatrixWorld(true);
+  return { armature: root, skeleton, skinnedMesh: sm };
+}
+
+describe('@asset-studio/motion core pipeline', () => {
+  it('builds zero-server rig templates across species and auto-skins a procedural mannequin', () => {
+    const humanArm = buildRigTemplateArmature(SkeletonType.Human);
+    const foxArm = buildRigTemplateArmature(SkeletonType.Fox);
+    const birdArm = buildRigTemplateArmature(SkeletonType.Bird);
+    expect(humanArm.children.length).toBeGreaterThan(0);
+    expect(foxArm.children.length).toBeGreaterThan(0);
+    expect(birdArm.children.length).toBeGreaterThan(0);
+
+    const mesh = buildProceduralMannequinMesh();
+    const sources = extractSkinningSourceMeshes(mesh);
+    expect(sources.length).toBe(1);
+
+    const result = autoSkinMeshes(sources, humanArm, {
+      skeletonType: SkeletonType.Human,
+      headWeightCorrection: true,
+      headPlaneHeight: 1.48,
+    });
+    expect(result.skinnedMeshes.length).toBe(1);
+    expect(result.skeleton.bones.length).toBeGreaterThanOrEqual(20);
+
+    // Every vertex should have normalized weights summing to ~1.0
+    const sw = result.skinnedMeshes[0].geometry.attributes.skinWeight;
+    expect(sw.count).toBeGreaterThan(100);
+    for (let i = 0; i < sw.count; i++) {
+      const sum = sw.getX(i) + sw.getY(i) + sw.getZ(i) + sw.getW(i);
+      expect(sum).toBeGreaterThan(0.99);
+      expect(sum).toBeLessThan(1.01);
+    }
+
+    // Weight heatmap preview mesh builds cleanly
+    const preview = createWeightPaintedPreviewMesh(
+      result.skinnedMeshes[0].geometry,
+      result.skinData[0].skinIndices,
+      result.skinData[0].skinWeights,
+      1,
+    );
+    expect(preview.geometry.attributes.color.count).toBe(sw.count);
+
+    // CustomSkeletonHelper initializes with procedural DataTexture (no external PNG / DOM)
+    const helper = new CustomSkeletonHelper(result.skeleton.bones[0]);
+    expect(helper.bones.length).toBe(result.skeleton.bones.length);
+  });
+
+  it('supports weight painting overrides with undo/redo', () => {
+    const humanArm = buildRigTemplateArmature(SkeletonType.Human);
+    const mesh = buildProceduralMannequinMesh();
+    const sources = extractSkinningSourceMeshes(mesh);
+    const skinned = autoSkinMeshes(sources, humanArm, { skeletonType: SkeletonType.Human });
+    const sm = skinned.skinnedMeshes[0];
+
+    const paintMgr = new WeightPaintManager();
+    const headIdx = skinned.skeleton.bones.findIndex((b) => b.name === 'head');
+    expect(headIdx).toBeGreaterThan(0);
+
+    paintMgr.begin_stroke();
+    paintMgr.paint_vertices(
+      sm,
+      0,
+      [{ vertex_index: 0, falloff: 1 }],
+      headIdx,
+      skinned.skeleton.bones,
+      'replace',
+      1.0,
+      false,
+    );
+    paintMgr.finish_stroke();
+    expect(paintMgr.has_overrides()).toBe(true);
+    expect(paintMgr.can_undo()).toBe(true);
+
+    paintMgr.undo();
+    expect(paintMgr.painted_vertex_count()).toBe(0);
+    expect(paintMgr.can_redo()).toBe(true);
+
+    paintMgr.redo();
+    expect(paintMgr.painted_vertex_count()).toBe(1);
+  });
+
+  it('auto-maps Mixamo bones and runs swing-twist HumanClipRetargeter', () => {
+    const sourceArm = buildRigTemplateArmature(SkeletonType.Human);
+    const mesh = buildProceduralMannequinMesh();
+    const skinnedSrc = autoSkinMeshes(extractSkinningSourceMeshes(mesh), sourceArm, {
+      skeletonType: SkeletonType.Human,
+    });
+    const mixamo = buildMixamoTargetRig();
+    const clips = buildBuiltinHumanClips();
+    const walk = clips.find((c) => c.name === 'Walk_Cycle')!;
+
+    const detected = BoneAutoMapper.detect_mapping_type(
+      skinnedSrc.skeleton.bones.map((b) => b.name),
+      mixamo.skeleton.bones.map((b) => b.name),
+    );
+    expect(detected).toBe(TargetBoneMappingType.Mixamo);
+
+    const retargeted = retargetClipBetweenSkeletons(
+      walk,
+      sourceArm,
+      skinnedSrc.skeleton,
+      mixamo.armature,
+      mixamo.skeleton,
+      { fps: 24, clipName: 'Walk_Mixamo' },
+    );
+    expect(retargeted.mappingType).toBe(TargetBoneMappingType.Mixamo);
+    expect(retargeted.boneMapping.size).toBeGreaterThanOrEqual(15);
+    expect(retargeted.usedSwingTwist).toBe(true);
+    expect(retargeted.clip.name).toBe('Walk_Mixamo');
+    expect(retargeted.clip.tracks.length).toBeGreaterThan(0);
+    expect(retargeted.clip.tracks.some((t) => t.name.startsWith('mixamorig'))).toBe(true);
+  });
+
+  it('composes upper/lower body clips and mirrors clips cleanly', () => {
+    const humanArm = buildRigTemplateArmature(SkeletonType.Human);
+    const skinned = autoSkinMeshes(
+      extractSkinningSourceMeshes(buildProceduralMannequinMesh()),
+      humanArm,
+      { skeletonType: SkeletonType.Human },
+    );
+    const clips = buildBuiltinHumanClips();
+    const walk = clips.find((c) => c.name === 'Walk_Cycle')!;
+    const wave = clips.find((c) => c.name === 'Wave_Greeting')!;
+
+    const upperBones = ComposerClipBuilder.upper_body_bone_names(skinned.skeleton, 'spine_01');
+    expect(upperBones.has('spine_01')).toBe(true);
+    expect(upperBones.has('hand_r')).toBe(true);
+    expect(upperBones.has('thigh_l')).toBe(false);
+
+    const uprightRig = ComposerClipBuilder.upright_upper_body_rig(skinned.skeleton, 'spine_01');
+    const composed = ComposerClipBuilder.compose_clip({
+      upper_clip: wave,
+      lower_clip: walk,
+      upper_body_bone_names: upperBones,
+      fps: 24,
+      name: 'Walk_While_Waving',
+      upright_upper_body: uprightRig,
+    });
+    expect(composed.name).toBe('Walk_While_Waving');
+    expect(composed.duration).toBeCloseTo(Math.max(walk.duration, wave.duration), 3);
+    expect(composed.tracks.length).toBeGreaterThan(0);
+
+    const mirrored = AnimationUtility.create_mirrored_clip(wave);
+    expect(mirrored.tracks.length).toBe(wave.tracks.length);
+  });
+
+  it('supports UndoRedoSystem and exports a valid binary GLB', async () => {
+    const humanArm = buildRigTemplateArmature(SkeletonType.Human);
+    const skinned = autoSkinMeshes(
+      extractSkinningSourceMeshes(buildProceduralMannequinMesh()),
+      humanArm,
+      { skeletonType: SkeletonType.Human },
+    );
+
+    const undo = new UndoRedoSystem();
+    undo.set_skeleton(skinned.skeleton);
+    const pelvis = skinned.skeleton.bones.find((b) => b.name === 'pelvis')!;
+    const origY = pelvis.position.y;
+    undo.store_current_state();
+    pelvis.position.y += 0.1;
+    expect(undo.can_undo()).toBe(true);
+    undo.undo();
+    expect(pelvis.position.y).toBeCloseTo(origY, 4);
+
+    const clips = buildBuiltinHumanClips();
+    const glb = await exportRiggedGlb(skinned.skinnedMeshes, [clips[0], clips[1]], {
+      boneNaming: BoneNamingStructure.Mixamo,
+    });
+    expect(glb.byteLength).toBeGreaterThan(1000);
+    // Verify GLB magic 'glTF'
+    const view = new DataView(glb);
+    expect(view.getUint32(0, true)).toBe(0x46546c67);
+    // Verify original skeleton bone names were restored after Mixamo export
+    expect(skinned.skeleton.bones.some((b) => b.name === 'pelvis')).toBe(true);
+  });
+});

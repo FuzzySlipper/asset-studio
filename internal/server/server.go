@@ -57,6 +57,7 @@ type Options struct {
 	RepoRoot       string // Asset Studio repo root (for node-worker / workers/py resolution)
 	DevWebDir      string // Optional disk override instead of //go:embed webdist
 	ParahumanPacks string // Optional path to packages/parahuman-data/packs
+	MotionPacks    string // Optional path to packages/motion-data/packs
 	HubMode        bool
 }
 
@@ -69,6 +70,7 @@ type Server struct {
 	repoRoot       string
 	devWebDir      string
 	parahumanPacks string
+	motionPacks    string
 	scheduler      *jobs.Scheduler
 	pipelines      *pipelines.Runner
 	startedAt      time.Time
@@ -84,6 +86,13 @@ func New(opts Options) (*Server, error) {
 	if repoRoot == "" {
 		repoRoot = "."
 	}
+	motionPacks := opts.MotionPacks
+	if motionPacks == "" {
+		cand := filepath.Join(repoRoot, "packages", "motion-data", "packs")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			motionPacks = cand
+		}
+	}
 	sched := jobs.NewScheduler(2)
 	s := &Server{
 		projects:       make(map[string]*ProjectRuntime, len(opts.Projects)),
@@ -93,6 +102,7 @@ func New(opts Options) (*Server, error) {
 		repoRoot:       repoRoot,
 		devWebDir:      opts.DevWebDir,
 		parahumanPacks: opts.ParahumanPacks,
+		motionPacks:    motionPacks,
 		scheduler:      sched,
 		pipelines:      pipelines.NewRunner(repoRoot, sched),
 		startedAt:      time.Now().UTC(),
@@ -145,6 +155,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
+	s.mux.HandleFunc("/motion-data/packs/", s.handleMotionPack)
 	s.mux.HandleFunc("/api/v1/p/", s.handleProjectAPI)
 	s.mux.HandleFunc("/api/v1/", s.handleDefaultProjectAPI)
 	s.mux.HandleFunc("/media/", s.handleDefaultMedia)
@@ -188,6 +199,15 @@ func (s *Server) handleParahumanPack(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/packs/")
 	serveConfinedFile(w, r, s.parahumanPacks, rel)
+}
+
+func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
+	if s.motionPacks == "" {
+		http.Error(w, "motion packs directory not configured", http.StatusNotFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/motion-data/packs/")
+	serveConfinedFile(w, r, s.motionPacks, rel)
 }
 
 func (s *Server) handleDefaultMedia(w http.ResponseWriter, r *http.Request) {

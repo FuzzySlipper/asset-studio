@@ -3,12 +3,14 @@ export * from './mannequin-editor.js';
 export * from './prefab-editor.js';
 export * from './attachment-editor.js';
 export * from './fx-editor.js';
+export * from './motion-editor.js';
 
 import { defineParahumanEditorElement } from './parahuman-editor.js';
 import { defineMannequinEditorElement } from './mannequin-editor.js';
 import { definePrefabEditorElement } from './prefab-editor.js';
 import { defineAttachmentEditorElement } from './attachment-editor.js';
 import { defineFxEditorElement } from './fx-editor.js';
+import { defineMotionEditorElement } from './motion-editor.js';
 
 export function defineAllEditorElements(): void {
   defineParahumanEditorElement();
@@ -16,4 +18,5 @@ export function defineAllEditorElements(): void {
   definePrefabEditorElement();
   defineAttachmentEditorElement();
   defineFxEditorElement();
+  defineMotionEditorElement();
 }

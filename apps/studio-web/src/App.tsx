@@ -30,6 +30,7 @@ import { AttachmentStudioView } from './AttachmentStudioView.js';
 import { StyleStudioView } from './StyleStudioView.js';
 import { SoundBankStudioView } from './SoundBankStudioView.js';
 import { VignetteStudioView } from './VignetteStudioView.js';
+import { MotionStudioView } from './MotionStudioView.js';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
 type PortraitState = (typeof PORTRAIT_STATES)[number];
@@ -472,6 +473,7 @@ export function App() {
               ['editor-style', '🎨', 'Style & Drift'],
               ['editor-parahuman', '🧍', 'Parahuman (MPFB2)'],
               ['editor-mannequin', '🦴', '3D Mannequin'],
+              ['editor-motion', '🏃', 'Motion & Rigging'],
               ['editor-prefab', '🏛', 'Prefab Studio'],
               ['editor-attachment', '⚔', 'Socket Attachments'],
               ['editor-fx', '✨', 'FX Studio'],
@@ -988,6 +990,8 @@ export function App() {
             <div class="as-editor-fill">
               <as-mannequin-editor></as-mannequin-editor>
             </div>
+          ) : route.tab === 'editor-motion' ? (
+            <MotionStudioView projectId={route.project} records={records} onToast={showToast} />
           ) : route.tab === 'editor-prefab' ? (
             <PrefabStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-attachment' ? (

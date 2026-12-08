@@ -62,6 +62,13 @@ const BUNDLES = [
     cssSources: [path.join(repoRoot, 'packages/editors/src/styles.css')],
   },
   {
+    id: 'motion-editor',
+    entry: path.join(pkgRoot, 'src', 'motion-editor.ts'),
+    outJs: 'motion-editor.bundle.mjs',
+    outCss: 'motion-editor.css',
+    cssSources: [path.join(repoRoot, 'packages/editors/src/styles.css')],
+  },
+  {
     id: 'all',
     entry: path.join(pkgRoot, 'src', 'all-viewers.ts'),
     outJs: 'all-viewers.bundle.mjs',
