@@ -151,17 +151,17 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 		}
 	}
 
-	// 4b. `eye-mask` with no manual args delegates to `dagger-char bound <id> --step eyes`
+	// 4b. `eye-mask` with no manual args delegates to `dagger_char.py bound <id> --step eyes`
 	// so it reads character/eye_picks.json, preserves <id>.pre-eyes.glb, and updates 09-game/bound/final/<id>.glb.
 	if spec.ID == "eye-mask" && len(opts.ExtraArgs) == 0 {
-		daggerChar := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "character", "dagger-char")
-		if _, err := os.Stat(daggerChar); err == nil {
+		daggerCharPy := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "character", "dagger_char.py")
+		if _, err := os.Stat(daggerCharPy); err == nil {
 			return &Plan{
 				Tool:    spec,
 				CharID:  charID,
 				CharDir: absChar,
 				WorkDir: absRoot,
-				Command: []string{resolvePython(opts.Python), daggerChar, "bound", charID, "--step", "eyes"},
+				Command: []string{resolvePython(opts.Python), daggerCharPy, "bound", charID, "--step", "eyes"},
 				Env:     env,
 			}, nil
 		}

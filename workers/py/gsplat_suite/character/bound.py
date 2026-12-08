@@ -544,8 +544,12 @@ def eyes(cid, out=None, fin=None):
     if cid not in picks:
         print(f'{cid}: NO EYE MASK - no eye centres in workers/py/gsplat_suite/character/eye_picks.json'); return
     tmp = out.with_name(out.name + '.eyes')
-    r = subprocess.run(['python3', str(dc.REPO / 'workers/py/gsplat_suite/scaffold/eye_mask.py'), str(src), str(tmp), str(fin / f'{cid}-eyes.png'),
-                        '--eyes', ','.join(map(str, picks[cid][:4])), '--write-anyway'], capture_output=True, text=True)
+    pick = picks[cid]
+    cmd = ['python3', str(dc.REPO / 'workers/py/gsplat_suite/scaffold/eye_mask.py'), str(src), str(tmp), str(fin / f'{cid}-eyes.png'),
+           '--eyes', ','.join(map(str, pick[:4])), '--write-anyway']
+    if len(pick) >= 5 and pick[4] is not None:
+        cmd += ['--scale', str(pick[4])]
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode or not tmp.exists():
         raise SystemExit(f'{cid}: eye_mask failed\n{r.stderr[-1500:]}')
     os.replace(tmp, out)

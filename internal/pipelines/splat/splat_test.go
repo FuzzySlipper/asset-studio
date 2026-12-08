@@ -80,11 +80,11 @@ func TestInspectStatusAndPlanTool(t *testing.T) {
 	// ship passes --size and --said to static-npc when static-npc exists in repoRoot
 	fakeRepo := t.TempDir()
 	staticNpc := filepath.Join(fakeRepo, "workers", "py", "gsplat_suite", "static-npc", "static-npc")
-	daggerChar := filepath.Join(fakeRepo, "workers", "py", "gsplat_suite", "character", "dagger-char")
+	daggerCharPy := filepath.Join(fakeRepo, "workers", "py", "gsplat_suite", "character", "dagger_char.py")
 	_ = os.MkdirAll(filepath.Dir(staticNpc), 0o755)
-	_ = os.MkdirAll(filepath.Dir(daggerChar), 0o755)
+	_ = os.MkdirAll(filepath.Dir(daggerCharPy), 0o755)
 	_ = os.WriteFile(staticNpc, []byte("#!/usr/bin/env python3\n"), 0o755)
-	_ = os.WriteFile(daggerChar, []byte("#!/usr/bin/env python3\n"), 0o755)
+	_ = os.WriteFile(daggerCharPy, []byte("#!/usr/bin/env python3\n"), 0o755)
 
 	shipPlan, err := PlanTool(fakeRepo, charDir, "ship", RunOptions{Python: "python3", Size: "32k-face-share-cleaned", Said: "Ship it"})
 	if err != nil {
@@ -95,13 +95,13 @@ func TestInspectStatusAndPlanTool(t *testing.T) {
 		t.Fatalf("expected --size and --said in ship command, got: %s", joinedShip)
 	}
 
-	// eye-mask with no ExtraArgs delegates to dagger-char bound <id> --step eyes with DAGGER_CHAR_ROOT
+	// eye-mask with no ExtraArgs delegates to dagger_char.py bound <id> --step eyes with DAGGER_CHAR_ROOT
 	eyePlan, err := PlanTool(fakeRepo, charDir, "eye-mask", RunOptions{Python: "python3"})
 	if err != nil {
 		t.Fatalf("PlanTool eye-mask: %v", err)
 	}
 	joinedEye := strings.Join(eyePlan.Command, " ")
-	if !strings.HasSuffix(eyePlan.Command[1], "workers/py/gsplat_suite/character/dagger-char") || !strings.Contains(joinedEye, "bound npc-101 --step eyes") {
+	if !strings.HasSuffix(eyePlan.Command[1], "workers/py/gsplat_suite/character/dagger_char.py") || !strings.Contains(joinedEye, "bound npc-101 --step eyes") {
 		t.Fatalf("unexpected eye-mask plan: %s", joinedEye)
 	}
 	if eyePlan.Env["DAGGER_CHAR_ROOT"] != filepath.Dir(charDir) {
