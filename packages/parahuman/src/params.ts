@@ -508,7 +508,7 @@ export const PARAMS: readonly ParamDef[] = [
       display: 'percent',
       handle: { landmark: 'thigh.L', axis: 'x', gain: 1.65 },
     }),
-  n('body.neckGirth', 'Neck girth', 'body', 'Limbs', 1, 0.85, 1.15, 0.005,
+  n('body.neckGirth', 'Neck girth', 'body', 'Neck', 1, 0.85, 1.15, 0.005,
     'Neck thickness where it meets the skull.',
     'Neck loft, collar opening and head-to-torso transition.',
     { display: 'percent' }),

@@ -167,6 +167,8 @@ export function mountParahumanEditor(
   const camListeners = new Set<(c: CameraState) => void>();
   let human: HumanModel | null = null;
   let activeGroup: string = PARAM_GROUPS[0]?.id ?? 'frame';
+  /** `group/section` keys the user has folded, kept across inspector re-renders. */
+  const collapsedSections = new Set<string>();
   let disposed = false;
   let rafId = 0;
 
@@ -227,6 +229,30 @@ export function mountParahumanEditor(
     const defs = PARAMS.filter((p) => p.group === activeGroup && p.id !== 'frame.basis');
     const curParams = human ? human.params : state.params;
 
+    // Sections are not contiguous in PARAMS, so each one collects its rows in first-seen order.
+    const sectionBodies = new Map<string, HTMLDivElement>();
+    const sectionBody = (name: string): HTMLDivElement => {
+      const existing = sectionBodies.get(name);
+      if (existing) return existing;
+      const key = `${activeGroup}/${name}`;
+      const details = document.createElement('details');
+      details.className = 'as-ed-section';
+      details.open = !collapsedSections.has(key);
+      details.addEventListener('toggle', () => {
+        if (details.open) collapsedSections.delete(key);
+        else collapsedSections.add(key);
+      });
+      const summary = document.createElement('summary');
+      summary.className = 'as-ed-section-title';
+      summary.textContent = name;
+      const body = document.createElement('div');
+      body.className = 'as-ed-section-body';
+      details.append(summary, body);
+      controlsEl.appendChild(details);
+      sectionBodies.set(name, body);
+      return body;
+    };
+
     for (const def of defs as ParamDef[]) {
       const row = document.createElement('label');
       row.className = 'as-ed-row';
@@ -281,7 +307,7 @@ export function mountParahumanEditor(
         });
         row.appendChild(sel);
       }
-      controlsEl.appendChild(row);
+      sectionBody(def.section).appendChild(row);
     }
   };
 
