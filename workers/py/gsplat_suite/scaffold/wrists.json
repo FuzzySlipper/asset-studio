@@ -1,0 +1,6 @@
+{
+ "npc-399": {"wrists": {"Right": [-0.374, 0.926, -0.16]}, "why": "City watch guard: RightHand on its axe head, 0.61 m from the elbow"},
+ "npc-459": {"wrists": {"Right": [-0.342, 0.916, -0.043]}, "why": "Sorcerer (female, warhammer): RightHand on the hammer head, 0.56 m from the elbow; the forearm owned the shaft"},
+ "npc-460": {"wrists": {"Right": [-0.383, 0.957, -0.09]}, "why": "Sorcerer (male, warhammer): RightHand on the hammer head, 0.55 m from the elbow"},
+ "npc-469": {"wrists": {"Right": [-0.335, 0.914, -0.129]}, "why": "Barbarian (female, axe): RightHand on the axe head, 0.46 m from the elbow (Patch, #11382)"}
+}

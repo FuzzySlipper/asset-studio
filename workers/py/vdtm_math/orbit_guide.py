@@ -290,6 +290,36 @@ def build_contact_sheet(paths: list[Path], out_path: Path, thumb: int = 256, col
     sheet.save(out_path)
 
 
+def parse_bg_rgb(raw: str | None) -> tuple[int, int, int]:
+    if not raw:
+        return (128, 128, 128)
+    s = raw.strip().lower()
+    named = {
+        "grey": (128, 128, 128),
+        "gray": (128, 128, 128),
+        "magenta": (255, 0, 255),
+        "green": (0, 255, 0),
+        "black": (0, 0, 0),
+        "white": (255, 255, 255),
+    }
+    if s in named:
+        return named[s]
+    if "," in s:
+        parts = [p.strip() for p in s.split(",")]
+        if len(parts) == 3:
+            try:
+                return (max(0, min(255, int(parts[0]))), max(0, min(255, int(parts[1]))), max(0, min(255, int(parts[2]))))
+            except ValueError:
+                pass
+    s = s.lstrip("#")
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            pass
+    return (128, 128, 128)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Stateless calibrated orthographic orbit guide & depth16 renderer")
     ap.add_argument("--asset-dir", required=True, help="Character asset directory")
@@ -297,19 +327,24 @@ def main() -> None:
     ap.add_argument("--frames", type=int, default=73, help="Number of frames across 0..360 deg (73 = 5 deg/step loop)")
     ap.add_argument("--size", type=int, default=512, help="Render width/height in pixels")
     ap.add_argument("--pitch-deg", type=float, default=8.0, help="Camera elevation pitch in degrees")
+    ap.add_argument("--yaw-offset", type=float, default=0.0, help="Starting yaw offset in degrees (e.g. npc.json view_yaw)")
     ap.add_argument("--ortho-pad", type=float, default=1.10, help="Orthographic framing margin")
+    ap.add_argument("--fill-frac", type=float, default=0.0, help="Optional target height fill fraction (e.g. 0.8724 for 1675/1920)")
+    ap.add_argument("--bg", default="", help="Backdrop colour name or #rrggbb (e.g. magenta, #ff00ff)")
+    ap.add_argument("--dagger-guide", action="store_true", help="Write shaded.mp4 & depth.mp4 into 02-guide/wip/orbit-guide/<size>/")
     ap.add_argument("--depth16-stride", type=int, default=3, help="Save 16-bit depth every N frames (3 -> 24 views from 73)")
     args = ap.parse_args()
 
     asset_dir = Path(args.asset_dir).resolve()
     mesh_path = Path(args.mesh) if args.mesh else asset_dir / "orbit" / "vdtm" / "proxy.glb"
-    guide_dir = asset_dir / "orbit" / "guide"
+    guide_dir = (asset_dir / "02-guide" / "wip" / "orbit-guide" / str(args.size)) if args.dagger_guide else (asset_dir / "orbit" / "guide")
     shaded_dir = guide_dir / "shaded"
     depth_dir = guide_dir / "depth"
     depth16_dir = guide_dir / "depth16"
     for d in (shaded_dir, depth_dir, depth16_dir):
         d.mkdir(parents=True, exist_ok=True)
 
+    bg_rgb = parse_bg_rgb(args.bg)
     mesh = load_glb_full(mesh_path)
     pos, norm, col, idx = mesh["positions"], mesh["normals"], mesh["colors"], mesh["indices"]
 
@@ -317,7 +352,10 @@ def main() -> None:
     maxs = pos.max(axis=0)
     target = (mins + maxs) * 0.5
     extents = maxs - mins
-    ortho_scale = float(max(extents[0], extents[1], extents[2], 0.5) * args.ortho_pad)
+    if args.fill_frac and args.fill_frac > 0.05:
+        ortho_scale = float(max(extents[1], 0.5) / args.fill_frac)
+    else:
+        ortho_scale = float(max(extents[0], extents[1], extents[2], 0.5) * args.ortho_pad)
 
     # Conservative symmetric z bounds around target covering full 360 rotation
     radius = float(np.linalg.norm(pos - target[None, :], axis=1).max())
@@ -330,9 +368,9 @@ def main() -> None:
     preview_paths: list[Path] = []
 
     for fi in range(n_frames):
-        yaw = (360.0 * fi) / denom if n_frames > 1 else 0.0
+        yaw = args.yaw_offset + ((360.0 * fi) / denom if n_frames > 1 else 0.0)
         cam = make_ortho_camera(target, ortho_scale, yaw, args.pitch_deg)
-        shaded_u8, depth_u8, depth_u16 = rasterize_ortho(pos, norm, col, idx, cam, args.size, z_min, z_max)
+        shaded_u8, depth_u8, depth_u16 = rasterize_ortho(pos, norm, col, idx, cam, args.size, z_min, z_max, bg_rgb=bg_rgb)
 
         sp = shaded_dir / f"f_{fi:03d}.png"
         dp = depth_dir / f"f_{fi:03d}.png"
@@ -356,8 +394,8 @@ def main() -> None:
             preview_paths.append(sp)
         cameras.append(entry)
 
-    guide_mp4 = guide_dir / "guide.mp4"
-    depth_mp4 = guide_dir / "guide_depth.mp4"
+    guide_mp4 = guide_dir / ("shaded.mp4" if args.dagger_guide else "guide.mp4")
+    depth_mp4 = guide_dir / ("depth.mp4" if args.dagger_guide else "guide_depth.mp4")
     encode_mp4(str(shaded_dir / "f_%03d.png"), guide_mp4, fps=24)
     encode_mp4(str(depth_dir / "f_%03d.png"), depth_mp4, fps=24)
     build_contact_sheet(preview_paths[:8], guide_dir / "contact_sheet.png", thumb=256, cols=8)
@@ -368,12 +406,14 @@ def main() -> None:
         "frames": n_frames,
         "size": args.size,
         "pitch_deg": args.pitch_deg,
+        "yaw_offset": args.yaw_offset,
+        "bg_rgb": list(bg_rgb),
         "ortho_scale": ortho_scale,
         "target": [round(float(x), 5) for x in target],
         "z_min": round(z_min, 5),
         "z_max": round(z_max, 5),
-        "shaded_video": "guide.mp4" if guide_mp4.exists() else "",
-        "depth_video": "guide_depth.mp4" if depth_mp4.exists() else "",
+        "shaded_video": guide_mp4.name if guide_mp4.exists() else "",
+        "depth_video": depth_mp4.name if depth_mp4.exists() else "",
         "cameras": cameras,
     }
     (guide_dir / "guide.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

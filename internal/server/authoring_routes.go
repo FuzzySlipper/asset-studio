@@ -124,6 +124,10 @@ func (s *Server) dispatchAuthoringRoutes(rt *ProjectRuntime, sub string, w http.
 			writeError(w, http.StatusBadRequest, "path is required")
 			return true
 		}
+		if rt.Config.IsPathReadOnly(body.Path) {
+			writeError(w, http.StatusForbidden, "cannot generate portraits inside a read-only mount")
+			return true
+		}
 		absIn := rt.Config.ResolvePath(body.Path)
 		relCheck, err := filepath.Rel(rt.Config.RootDir, absIn)
 		if err != nil || strings.HasPrefix(relCheck, "..") {

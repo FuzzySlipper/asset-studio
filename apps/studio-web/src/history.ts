@@ -1,6 +1,7 @@
 export type NavTab =
   | 'overview'
   | 'catalog'
+  | 'feed'
   | 'pipelines'
   | 'concepts'
   | 'reviews'
@@ -19,6 +20,7 @@ export type NavTab =
 const VALID_TABS = new Set<string>([
   'overview',
   'catalog',
+  'feed',
   'pipelines',
   'concepts',
   'reviews',
@@ -41,13 +43,14 @@ export interface RouteState {
   tab: NavTab;
   category: string;
   assetId: string;
+  batchId: string;
   search: string;
   reviewFilter: ReviewFilter;
 }
 
 export function readRouteFromURL(fallbackProject = ''): RouteState {
   const params = new URLSearchParams(window.location.search);
-  const rawTab = params.get('tab') ?? 'overview';
+  const rawTab = params.get('tab') ?? (params.get('batch') ? 'feed' : 'overview');
   const tab: NavTab =
     VALID_TABS.has(rawTab) || (rawTab.startsWith('plugin:') && rawTab.length > 'plugin:'.length)
       ? (rawTab as NavTab)
@@ -63,6 +66,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     tab,
     category: params.get('cat') ?? 'all',
     assetId: params.get('asset') ?? '',
+    batchId: params.get('batch') ?? '',
     search: params.get('q') ?? '',
     reviewFilter,
   };
@@ -74,6 +78,7 @@ export function buildRouteURL(state: RouteState): string {
   if (state.tab && state.tab !== 'overview') params.set('tab', state.tab);
   if (state.category && state.category !== 'all') params.set('cat', state.category);
   if (state.assetId) params.set('asset', state.assetId);
+  if (state.batchId) params.set('batch', state.batchId);
   if (state.search.trim()) params.set('q', state.search.trim());
   if (state.reviewFilter && state.reviewFilter !== 'all') params.set('filter', state.reviewFilter);
   const qs = params.toString();

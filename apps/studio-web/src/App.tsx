@@ -32,6 +32,7 @@ import { SoundBankStudioView } from './SoundBankStudioView.js';
 import { VignetteStudioView } from './VignetteStudioView.js';
 import { PluginTabView } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
+import { FeedReviewView } from './FeedReviewView.js';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
 type PortraitState = (typeof PORTRAIT_STATES)[number];
@@ -340,6 +341,7 @@ export function App() {
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     { id: 'overview', label: 'Overview' },
     { id: 'catalog', label: 'Art & Assets', badge: records.length },
+    { id: 'feed', label: '📡 Feed & Reviews' },
     { id: 'pipelines', label: 'Pipelines' },
     { id: 'editor-fx', label: '✨ FX Studio' },
     { id: 'editor-prefab', label: 'Prefabs' },
@@ -874,6 +876,13 @@ export function App() {
                 </div>
               </section>
             </>
+          ) : route.tab === 'feed' ? (
+            <FeedReviewView
+              projectId={route.project}
+              selectedBatchId={route.batchId}
+              onSelectBatch={(batchId) => navigate({ tab: 'feed', batchId, assetId: '' })}
+              onToast={showToast}
+            />
           ) : route.tab === 'pipelines' ? (
             <PipelinesView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'concepts' ? (
@@ -888,9 +897,24 @@ export function App() {
             <section class="as-page">
               <div class="as-row-head">
                 <h2>Unified Review Queue &amp; Annotations</h2>
-                <a class="as-btn as-btn-primary" href={`${apiBase(route.project)}/reviews/ledger`} target="_blank" rel="noreferrer">
-                  Export JSON Ledger
-                </a>
+                <div class="as-toolbar-group">
+                  {activeProjectSummary?.externalCms?.baseUrl && (
+                    <a
+                      class="as-btn as-btn-sm"
+                      href={activeProjectSummary.externalCms.baseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open {activeProjectSummary.externalCms.label || 'External CMS'} (Authoritative) ↗
+                    </a>
+                  )}
+                  <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'feed', assetId: '' })}>
+                    📡 Open Hub Media Feed
+                  </button>
+                  <a class="as-btn as-btn-primary" href={`${apiBase(route.project)}/reviews/ledger`} target="_blank" rel="noreferrer">
+                    Export JSON Ledger
+                  </a>
+                </div>
               </div>
               <div class="as-panel">
                 <h3>Human-to-Agent Disk Flags (`review-flags.json` · {openFlagCount} open / {diskFlags.length} total)</h3>

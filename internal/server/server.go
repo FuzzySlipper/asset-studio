@@ -58,6 +58,7 @@ type Options struct {
 	DevWebDir      string // Optional disk override instead of //go:embed webdist
 	ParahumanPacks string // Optional path to packages/parahuman-data/packs
 	MotionPacks    string // Optional path to packages/motion-data/packs
+	HubStoreDir    string // Optional directory for Hub-wide review batches & chronological media feed
 	HubMode        bool
 }
 
@@ -71,6 +72,7 @@ type Server struct {
 	devWebDir      string
 	parahumanPacks string
 	motionPacks    string
+	batches        *store.BatchStore
 	scheduler      *jobs.Scheduler
 	pipelines      *pipelines.Runner
 	startedAt      time.Time
@@ -115,16 +117,36 @@ func New(opts Options) (*Server, error) {
 			s.Close()
 			return nil, fmt.Errorf("open store for project %q: %w", cfg.Project, err)
 		}
+		ps := packstore.New(cfg.RootDir)
+		ps.SetReadOnlyPaths(cfg.ReadOnlyPaths())
 		rt := &ProjectRuntime{
 			Config:    cfg,
 			Indexer:   catalog.NewIndexer(cfg),
 			Store:     st,
-			PackStore: packstore.New(cfg.RootDir),
+			PackStore: ps,
 			Plugins:   plugins.NewManager(cfg.RootDir, cfg.Plugins),
 		}
 		s.projects[cfg.Project] = rt
 		s.projectOrder = append(s.projectOrder, cfg.Project)
 	}
+
+	hubStoreDir := strings.TrimSpace(opts.HubStoreDir)
+	if hubStoreDir == "" {
+		if s.hubMode {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				hubStoreDir = filepath.Join(home, ".local", "share", "asset-studio", "hub-reviews")
+			}
+		}
+		if hubStoreDir == "" {
+			hubStoreDir = filepath.Join(opts.Projects[0].RootDir, ".asset-studio", "reviews")
+		}
+	}
+	bs, err := store.OpenBatchStore(filepath.Join(hubStoreDir, "batches.sqlite3"), filepath.Join(hubStoreDir, "media"))
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("open hub review batch store: %w", err)
+	}
+	s.batches = bs
 
 	s.registerRoutes()
 	return s, nil
@@ -140,6 +162,9 @@ func (s *Server) Close() {
 	if s.scheduler != nil {
 		s.scheduler.Close()
 	}
+	if s.batches != nil {
+		_ = s.batches.Close()
+	}
 	for _, rt := range s.projects {
 		if rt.Plugins != nil {
 			rt.Plugins.Close()
@@ -154,6 +179,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
+	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
 	s.mux.HandleFunc("/motion-data/packs/", s.handleMotionPack)
 	s.mux.HandleFunc("/api/v1/p/", s.handleProjectAPI)
@@ -176,14 +202,26 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 	list := make([]map[string]any, 0, len(s.projectOrder))
 	for _, id := range s.projectOrder {
 		rt := s.projects[id]
-		list = append(list, map[string]any{
-			"id":      rt.Config.Project,
-			"title":   rt.Config.Title,
-			"rootDir": rt.Config.RootDir,
-			"style":   rt.Config.Style,
-			"plugins": rt.Config.Plugins,
-			"hasFeed": rt.Config.Feed != nil && rt.Config.Feed.URL != "",
-		})
+		roMounts := make([]string, 0)
+		for name, mc := range rt.Config.Mounts {
+			if mc.ReadOnly {
+				roMounts = append(roMounts, name)
+			}
+		}
+		sort.Strings(roMounts)
+		entry := map[string]any{
+			"id":             rt.Config.Project,
+			"title":          rt.Config.Title,
+			"rootDir":        rt.Config.RootDir,
+			"style":          rt.Config.Style,
+			"plugins":        rt.Config.Plugins,
+			"hasFeed":        true,
+			"readOnlyMounts": roMounts,
+		}
+		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
+			entry["externalCms"] = rt.Config.ExternalCMS
+		}
+		list = append(list, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hubMode":        s.hubMode,
@@ -245,6 +283,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchAuthoringRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchExternalCMSRoutes(rt, sub, w, r) {
 		return
 	}
 	switch {
@@ -509,6 +550,10 @@ func (s *Server) handleWritePack(rt *ProjectRuntime, w http.ResponseWriter, r *h
 		}
 		return style.ValidatePackEntries(rel, v)
 	}); err != nil {
+		if errors.Is(err, packstore.ErrReadOnly) {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -531,7 +576,26 @@ func (s *Server) handleFeedPublish(rt *ProjectRuntime, w http.ResponseWriter, r 
 		feedURL = rt.Config.Feed.URL
 	}
 	if feedURL == "" {
-		writeError(w, http.StatusBadRequest, "feed.url is not configured in asset-studio.json")
+		// Native Hub Feed: store directly in built-in BatchStore (Hub replaces Workbench).
+		files := make([]store.BatchFileInput, 0, len(body.Files))
+		for _, f := range body.Files {
+			resolvedPath := rt.Config.ResolvePath(f)
+			files = append(files, store.BatchFileInput{Name: filepath.Base(resolvedPath), Path: resolvedPath})
+		}
+		batch, err := s.batches.CreateBatch(store.CreateBatchInput{
+			Project:     rt.Config.Project,
+			Kind:        "feed",
+			Title:       body.Title,
+			Description: body.Note,
+			Mode:        body.Mode,
+			Files:       files,
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		viewURL := fmt.Sprintf("%s/?p=%s&tab=feed&batch=%s", s.batchBaseURL(r), rt.Config.Project, batch.ID)
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": batch.ID, "url": viewURL, "batch": batch})
 		return
 	}
 	resolved := make([]string, 0, len(body.Files))

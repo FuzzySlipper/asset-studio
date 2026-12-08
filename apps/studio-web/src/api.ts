@@ -13,7 +13,49 @@ export interface ProjectSummary {
   rootDir: string;
   style?: string;
   hasFeed: boolean;
+  readOnlyMounts?: string[];
+  externalCms?: {
+    baseUrl: string;
+    label?: string;
+    reviewsEndpoint?: string;
+    conceptsEndpoint?: string;
+    readOnly?: boolean;
+  };
   plugins?: PluginSummary[];
+}
+
+export interface ReviewBatchItem {
+  batchId: string;
+  name: string;
+  relPath: string;
+  mediaKind: 'image' | 'video' | 'splat' | 'mesh' | 'vdtm' | 'audio' | 'file';
+  bytes: number;
+  rating?: '' | 'good' | 'maybe' | 'bad';
+  marked: boolean;
+  note?: string;
+  sortOrder: number;
+  updatedAt: string;
+}
+
+export interface ReviewBatch {
+  id: string;
+  project?: string;
+  kind: 'batch' | 'feed';
+  title: string;
+  description?: string;
+  mode: 'single' | 'side_by_side' | 'swipe';
+  status: 'open' | 'approved' | 'needs-fix' | 'archived';
+  sourceDir?: string;
+  items?: ReviewBatchItem[];
+  createdAt: string;
+  updatedAt: string;
+  itemCount?: number;
+  goodCount?: number;
+  badCount?: number;
+  maybeCount?: number;
+  markedCount?: number;
+  thumbName?: string;
+  thumbKind?: string;
 }
 
 export interface ProjectsResponse {

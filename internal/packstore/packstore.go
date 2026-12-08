@@ -3,6 +3,7 @@ package packstore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,13 +11,17 @@ import (
 	"sync"
 )
 
+// ErrReadOnly is returned when attempting to write inside a mount marked readonly=true.
+var ErrReadOnly = errors.New("write refused: target path is inside a read-only mount")
+
 // Validator validates a decoded JSON document before atomic commit.
 type Validator func(doc any) error
 
 // Store provides per-file locked, schema-validated, atomic canonical JSON persistence
 // for git-tracked definition files (prefabs.json, attachments.json, fx.json, style.json, etc.).
 type Store struct {
-	rootDir string
+	rootDir          string
+	readOnlyPrefixes []string
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -28,6 +33,35 @@ func New(rootDir string) *Store {
 		rootDir: abs,
 		locks:   make(map[string]*sync.Mutex),
 	}
+}
+
+// SetReadOnlyPaths configures absolute directory prefixes inside rootDir that refuse all WriteJSON calls.
+func (s *Store) SetReadOnlyPaths(paths []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cleaned := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			cleaned = append(cleaned, filepath.Clean(abs))
+		}
+	}
+	s.readOnlyPrefixes = cleaned
+}
+
+func (s *Store) isReadOnly(absPath string) bool {
+	s.mu.Lock()
+	prefixes := append([]string(nil), s.readOnlyPrefixes...)
+	s.mu.Unlock()
+	for _, ro := range prefixes {
+		rel, err := filepath.Rel(ro, absPath)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) lockFor(absPath string) *sync.Mutex {
@@ -86,6 +120,9 @@ func (s *Store) WriteJSON(relPath string, doc any, validate Validator) error {
 	abs, err := s.resolveConfined(relPath)
 	if err != nil {
 		return err
+	}
+	if s.isReadOnly(abs) {
+		return fmt.Errorf("%w: %s", ErrReadOnly, relPath)
 	}
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

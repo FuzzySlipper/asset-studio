@@ -46,4 +46,25 @@ func TestInspectStatusAndPlanTool(t *testing.T) {
 	if plan.Native || len(plan.Command) < 2 || !strings.HasSuffix(plan.Command[1], "workers/py/gsplat/hip_blend.py") {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
+
+	// GPU-lab refusal guard for splat training steps
+	if _, err := PlanTool("/repo", charDir, "bake", RunOptions{GPU: "gpu-lab"}); err == nil {
+		t.Fatalf("expected bake to refuse gpu-lab")
+	}
+	if _, err := PlanTool("/repo", charDir, "bake", RunOptions{GPU: "den-nimo"}); err != nil {
+		t.Fatalf("expected bake to accept den-nimo, got: %v", err)
+	}
+
+	// Ship guard requires --said
+	if _, err := PlanTool("/repo", charDir, "ship", RunOptions{}); err == nil {
+		t.Fatalf("expected ship without --said to fail")
+	}
+	if _, err := PlanTool("/repo", charDir, "ship", RunOptions{Said: "Ship her"}); err != nil {
+		t.Fatalf("expected ship with --said to pass, got: %v", err)
+	}
+
+	// Archetype guard refuses creature step on walker
+	if _, err := PlanTool("/repo", charDir, "creature-rig", RunOptions{}); err == nil {
+		t.Fatalf("expected creature-rig to be refused on humanoid walker")
+	}
 }

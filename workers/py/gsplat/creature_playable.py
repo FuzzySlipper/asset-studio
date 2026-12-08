@@ -17,7 +17,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 REPO = Path(__file__).resolve().parent
-sys.path.insert(0, str(REPO / 'authoring/tools/people/splat/scaffold')); sys.path.insert(0, str(REPO / 'authoring/tools/people/splat/gsplat'))
+SUITE_SCAFFOLD = Path(__file__).resolve().parents[1] / 'gsplat_suite' / 'scaffold'
+sys.path.insert(0, str(REPO)); sys.path.insert(0, str(SUITE_SCAFFOLD))
 from retarget_clip import read_glb   # noqa: E402
 from make_skinned_vsplat import write_vsplat   # noqa: E402
 from export_workbench import joint_order   # noqa: E402
@@ -67,24 +68,35 @@ def member(mid, p, roles, root, media=None):
 
 
 def publish(cid, out, still, title, notes):
-    pubs = AP / 'live-evidence/publications'; day = datetime.date.today().strftime('%Y%m%d'); n = 1
-    while (pubs / 'imports' / f'{cid}-creature-playable-{day}-r{n:02d}').exists():
-        n += 1
-    rid = f'{cid}-creature-playable-{day}-r{n:02d}'; man = json.loads((out / 'character.json').read_text()); root = REPO
-    ms = [member('character', out / 'character.json', ['primary'], root, 'application/vnd.viggle.splat-character+json'),
-          member('scaffold', out / man['rig'], ['rig', 'animation'], root), member('still', still, ['image', 'representative'], root)]
-    ms += [member(Path(b).stem, out / b, ['model'], root) for b in [man['body']] + list(man.get('variants', {}).values())]
-    req = {'schemaVersion': 1, 'id': rid, 'kind': 'splat-character', 'title': title, 'primary': 'character', 'representative': 'still', 'members': ms,
-           'comparison': {'runFamily': f'{cid}-splat-creature', 'subjectId': cid, 'variantId': rid},
-           'provenance': {'producer': 'asset-pipeline-creature-playable', 'settings': {'rig': man['rig'], 'clips': ', '.join(man['clips'])}},
-           'properties': {'notes': notes, 'evidenceRoot': str(out) + '/'}}
-    w = out.parent / f'publish-{rid}'; w.mkdir(parents=True, exist_ok=True); (w / 'import-request.json').write_text(json.dumps(req, indent=1))
-    rev = subprocess.run(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
-    x = subprocess.run([str(AP / 'legacy/tools/asset-cli/target/debug/asset'), 'import', '--source-root', str(root), '--workspace', str(w / f'ws-{rid}'),
-                        '--request', str(w / 'import-request.json'), '--run-id', rid, '--importer-revision', rev, '--gallery-root', str(pubs)], capture_output=True, text=True)
-    if x.returncode:
-        raise SystemExit(f'publish {rid} failed: {x.stdout[-800:]} {x.stderr[-800:]}')
-    (w / f'receipt-{rid}.json').write_text(x.stdout); print(rid, WB + rid)
+    """Stop cleanly inside the character folder (no writes into game packs) and optionally notify Asset Studio Hub."""
+    day = datetime.date.today().strftime('%Y%m%d')
+    rid = f'{cid}-creature-playable-{day}-r01'
+    man = json.loads((out / 'character.json').read_text())
+    receipt = {
+        'schemaVersion': 1,
+        'id': rid,
+        'subject': cid,
+        'title': title or f'{cid} creature playable',
+        'notes': notes,
+        'still': str(still) if still else '',
+        'character': man,
+        'outDir': str(out.resolve()),
+    }
+    (out / 'playable-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    studio_bin = shutil.which('studio') if 'shutil' in globals() else None
+    if not studio_bin:
+        import shutil as _sh
+        studio_bin = _sh.which('studio')
+    if studio_bin:
+        req = {'title': receipt['title'], 'description': notes, 'dir': str(out.resolve())}
+        req_path = out / '.hub-review-req.json'
+        req_path.write_text(json.dumps(req))
+        r = subprocess.run([studio_bin, 'review', 'create', '--request', str(req_path)], capture_output=True, text=True)
+        req_path.unlink(missing_ok=True)
+        if r.returncode == 0 and r.stdout.strip():
+            print(r.stdout.strip())
+            return
+    print(json.dumps(receipt))
 
 
 def main():

@@ -1,0 +1,533 @@
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ReviewBatch represents a chronological Hub media drop or structured review batch
+// (replacing :8960 Workbench `workbench review create` and `/feed`).
+type ReviewBatch struct {
+	ID          string            `json:"id"`
+	Project     string            `json:"project,omitempty"`
+	Kind        string            `json:"kind"` // batch | feed
+	Title       string            `json:"title"`
+	Description string            `json:"description,omitempty"`
+	Mode        string            `json:"mode"`   // single | side_by_side | swipe
+	Status      string            `json:"status"` // open | approved | needs-fix | archived
+	SourceDir   string            `json:"sourceDir,omitempty"`
+	Metadata    map[string]any    `json:"metadata,omitempty"`
+	Items       []ReviewBatchItem `json:"items,omitempty"`
+	CreatedAt   string            `json:"createdAt"`
+	UpdatedAt   string            `json:"updatedAt"`
+}
+
+// ReviewBatchItem is one immutable media artifact inside a ReviewBatch with human marks & notes.
+type ReviewBatchItem struct {
+	BatchID   string `json:"batchId"`
+	Name      string `json:"name"`
+	RelPath   string `json:"relPath"`
+	MediaKind string `json:"mediaKind"` // image | video | splat | mesh | vdtm | audio | file
+	Bytes     int64  `json:"bytes"`
+	Rating    string `json:"rating,omitempty"` // "" | good | maybe | bad
+	Marked    bool   `json:"marked"`
+	Note      string `json:"note,omitempty"`
+	SortOrder int    `json:"sortOrder"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// ReviewBatchSummary is the compact list entry returned by ListBatches.
+type ReviewBatchSummary struct {
+	ReviewBatch
+	ItemCount   int    `json:"itemCount"`
+	GoodCount   int    `json:"goodCount"`
+	BadCount    int    `json:"badCount"`
+	MaybeCount  int    `json:"maybeCount"`
+	MarkedCount int    `json:"markedCount"`
+	ThumbName   string `json:"thumbName,omitempty"`
+	ThumbKind   string `json:"thumbKind,omitempty"`
+}
+
+// BatchStore manages Hub-wide SQLite storage and immutable media copies for Review Batches & Feed drops.
+type BatchStore struct {
+	db       *sql.DB
+	mediaDir string
+}
+
+// OpenBatchStore opens or initializes the Hub-level review batches & feed SQLite database.
+func OpenBatchStore(sqlitePath, mediaDir string) (*BatchStore, error) {
+	if err := os.MkdirAll(filepath.Dir(sqlitePath), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", sqlitePath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	bs := &BatchStore{db: db, mediaDir: mediaDir}
+	if err := bs.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return bs, nil
+}
+
+func (b *BatchStore) Close() error {
+	if b == nil || b.db == nil {
+		return nil
+	}
+	return b.db.Close()
+}
+
+func (b *BatchStore) MediaDir() string {
+	return b.mediaDir
+}
+
+func (b *BatchStore) migrate() error {
+	const ddl = `
+CREATE TABLE IF NOT EXISTS review_batches (
+	id TEXT PRIMARY KEY,
+	project TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT 'batch',
+	title TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	mode TEXT NOT NULL DEFAULT 'single',
+	status TEXT NOT NULL DEFAULT 'open',
+	source_dir TEXT NOT NULL DEFAULT '',
+	metadata_json TEXT NOT NULL DEFAULT '{}',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_batches_created ON review_batches(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS review_batch_items (
+	batch_id TEXT NOT NULL REFERENCES review_batches(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	rel_path TEXT NOT NULL,
+	media_kind TEXT NOT NULL DEFAULT 'file',
+	bytes INTEGER NOT NULL DEFAULT 0,
+	rating TEXT NOT NULL DEFAULT '',
+	marked INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (batch_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_review_batch_items_order ON review_batch_items(batch_id, sort_order, name);
+`
+	_, err := b.db.Exec(ddl)
+	return err
+}
+
+// CreateBatchInput specifies a new review batch or feed drop.
+type CreateBatchInput struct {
+	Project     string
+	Kind        string // batch | feed
+	Title       string
+	Description string
+	Mode        string // single | side_by_side | swipe
+	SourceDir   string
+	Metadata    map[string]any
+	Files       []BatchFileInput
+}
+
+// BatchFileInput describes a file to ingest (either on-disk Path or in-memory Bytes).
+type BatchFileInput struct {
+	Name  string
+	Path  string
+	Bytes []byte
+}
+
+func newBatchID(prefix string) string {
+	var rnd [4]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("%s-%s-%s", prefix, time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(rnd[:]))
+}
+
+func classifyBatchMedia(name string) string {
+	lower := strings.ToLower(name)
+	ext := filepath.Ext(lower)
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return "image"
+	case ".mp4", ".webm", ".mov", ".mkv":
+		return "video"
+	case ".vsplat", ".spz", ".ply", ".sog":
+		return "splat"
+	case ".glb", ".gltf":
+		if strings.Contains(lower, "splat") || strings.Contains(lower, "bound") || strings.Contains(lower, "playable") {
+			return "splat"
+		}
+		return "mesh"
+	case ".vdtm", ".rvdtm":
+		return "vdtm"
+	case ".ogg", ".wav", ".mp3", ".flac", ".m4a":
+		return "audio"
+	default:
+		return "file"
+	}
+}
+
+// CreateBatch ingests files from SourceDir and/or explicit Files into immutable Hub storage.
+func (b *BatchStore) CreateBatch(in CreateBatchInput) (*ReviewBatch, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = "Untitled Review Drop"
+	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind != "feed" {
+		kind = "batch"
+	}
+	mode := strings.TrimSpace(in.Mode)
+	if mode != "side_by_side" && mode != "swipe" {
+		mode = "single"
+	}
+
+	files := append([]BatchFileInput(nil), in.Files...)
+	if strings.TrimSpace(in.SourceDir) != "" {
+		entries, err := os.ReadDir(in.SourceDir)
+		if err != nil {
+			return nil, fmt.Errorf("read source dir %s: %w", in.SourceDir, err)
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		for _, de := range entries {
+			if de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+				continue
+			}
+			files = append(files, BatchFileInput{
+				Name: de.Name(),
+				Path: filepath.Join(in.SourceDir, de.Name()),
+			})
+		}
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%w: at least one file or non-empty dir is required", ErrInvalid)
+	}
+
+	prefix := "rb"
+	if kind == "feed" {
+		prefix = "fd"
+	}
+	id := newBatchID(prefix)
+	batchDir := filepath.Join(b.mediaDir, id)
+	if err := os.MkdirAll(batchDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	metaJSON := "{}"
+	if len(in.Metadata) > 0 {
+		if raw, err := json.Marshal(in.Metadata); err == nil {
+			metaJSON = string(raw)
+		}
+	}
+
+	items := make([]ReviewBatchItem, 0, len(files))
+	seen := map[string]int{}
+	for idx, f := range files {
+		base := filepath.Base(strings.TrimSpace(f.Name))
+		if base == "" || base == "." || base == "/" {
+			if f.Path != "" {
+				base = filepath.Base(f.Path)
+			} else {
+				base = fmt.Sprintf("item-%02d.bin", idx+1)
+			}
+		}
+		if n := seen[base]; n > 0 {
+			ext := filepath.Ext(base)
+			stem := strings.TrimSuffix(base, ext)
+			base = fmt.Sprintf("%s-%d%s", stem, n+1, ext)
+		}
+		seen[base]++
+
+		dst := filepath.Join(batchDir, base)
+		var size int64
+		if len(f.Bytes) > 0 {
+			if err := os.WriteFile(dst, f.Bytes, 0o644); err != nil {
+				return nil, err
+			}
+			size = int64(len(f.Bytes))
+		} else if f.Path != "" {
+			n, err := copyOrLinkFile(f.Path, dst)
+			if err != nil {
+				return nil, fmt.Errorf("ingest %s: %w", f.Path, err)
+			}
+			size = n
+		} else {
+			continue
+		}
+		items = append(items, ReviewBatchItem{
+			BatchID:   id,
+			Name:      base,
+			RelPath:   filepath.ToSlash(filepath.Join(id, base)),
+			MediaKind: classifyBatchMedia(base),
+			Bytes:     size,
+			SortOrder: idx,
+			UpdatedAt: now,
+		})
+	}
+	if len(items) == 0 {
+		_ = os.RemoveAll(batchDir)
+		return nil, fmt.Errorf("%w: no readable files ingested", ErrInvalid)
+	}
+
+	tx, err := b.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		INSERT INTO review_batches (id, project, kind, title, description, mode, status, source_dir, metadata_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+	`, id, strings.TrimSpace(in.Project), kind, title, in.Description, mode, in.SourceDir, metaJSON, now, now); err != nil {
+		return nil, err
+	}
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO review_batch_items (batch_id, name, rel_path, media_kind, bytes, rating, marked, note, sort_order, updated_at)
+		VALUES (?, ?, ?, ?, ?, '', 0, '', ?, ?)
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	for _, it := range items {
+		if _, err := stmt.Exec(it.BatchID, it.Name, it.RelPath, it.MediaKind, it.Bytes, it.SortOrder, it.UpdatedAt); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return &ReviewBatch{
+		ID:          id,
+		Project:     strings.TrimSpace(in.Project),
+		Kind:        kind,
+		Title:       title,
+		Description: in.Description,
+		Mode:        mode,
+		Status:      "open",
+		SourceDir:   in.SourceDir,
+		Metadata:    in.Metadata,
+		Items:       items,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}, nil
+}
+
+func copyOrLinkFile(src, dst string) (int64, error) {
+	info, err := os.Stat(src)
+	if err != nil {
+		return 0, err
+	}
+	if os.Link(src, dst) == nil {
+		return info.Size(), nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return 0, err
+	}
+	n, cpErr := io.Copy(out, in)
+	clErr := out.Close()
+	if cpErr != nil {
+		return 0, cpErr
+	}
+	return n, clErr
+}
+
+// ListBatches lists chronological Hub review batches & feed drops (newest first).
+func (b *BatchStore) ListBatches(project, kind string, limit int) ([]ReviewBatchSummary, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	query := `SELECT id, project, kind, title, description, mode, status, source_dir, metadata_json, created_at, updated_at FROM review_batches WHERE 1=1`
+	var args []any
+	if project != "" {
+		query += ` AND project = ?`
+		args = append(args, project)
+	}
+	if kind != "" {
+		query += ` AND kind = ?`
+		args = append(args, kind)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := b.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ReviewBatchSummary, 0)
+	for rows.Next() {
+		var rb ReviewBatchSummary
+		var metaJSON string
+		if err := rows.Scan(&rb.ID, &rb.Project, &rb.Kind, &rb.Title, &rb.Description, &rb.Mode, &rb.Status, &rb.SourceDir, &metaJSON, &rb.CreatedAt, &rb.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if metaJSON != "" && metaJSON != "{}" {
+			_ = json.Unmarshal([]byte(metaJSON), &rb.Metadata)
+		}
+		out = append(out, rb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range out {
+		items, err := b.listItems(out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].ItemCount = len(items)
+		for _, it := range items {
+			switch it.Rating {
+			case "good":
+				out[i].GoodCount++
+			case "bad":
+				out[i].BadCount++
+			case "maybe":
+				out[i].MaybeCount++
+			}
+			if it.Marked {
+				out[i].MarkedCount++
+			}
+			if out[i].ThumbName == "" && it.MediaKind == "image" {
+				out[i].ThumbName = it.Name
+				out[i].ThumbKind = it.MediaKind
+			}
+		}
+		if out[i].ThumbName == "" && len(items) > 0 {
+			out[i].ThumbName = items[0].Name
+			out[i].ThumbKind = items[0].MediaKind
+		}
+	}
+	return out, nil
+}
+
+func (b *BatchStore) listItems(batchID string) ([]ReviewBatchItem, error) {
+	rows, err := b.db.Query(`
+		SELECT batch_id, name, rel_path, media_kind, bytes, rating, marked, note, sort_order, updated_at
+		FROM review_batch_items
+		WHERE batch_id = ?
+		ORDER BY sort_order ASC, name ASC
+	`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]ReviewBatchItem, 0)
+	for rows.Next() {
+		var it ReviewBatchItem
+		var marked int
+		if err := rows.Scan(&it.BatchID, &it.Name, &it.RelPath, &it.MediaKind, &it.Bytes, &it.Rating, &marked, &it.Note, &it.SortOrder, &it.UpdatedAt); err != nil {
+			return nil, err
+		}
+		it.Marked = marked != 0
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+// GetBatch retrieves a review batch and all its items & marks.
+func (b *BatchStore) GetBatch(id string) (*ReviewBatch, error) {
+	var rb ReviewBatch
+	var metaJSON string
+	err := b.db.QueryRow(`
+		SELECT id, project, kind, title, description, mode, status, source_dir, metadata_json, created_at, updated_at
+		FROM review_batches WHERE id = ?
+	`, id).Scan(&rb.ID, &rb.Project, &rb.Kind, &rb.Title, &rb.Description, &rb.Mode, &rb.Status, &rb.SourceDir, &metaJSON, &rb.CreatedAt, &rb.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if metaJSON != "" && metaJSON != "{}" {
+		_ = json.Unmarshal([]byte(metaJSON), &rb.Metadata)
+	}
+	items, err := b.listItems(id)
+	if err != nil {
+		return nil, err
+	}
+	rb.Items = items
+	return &rb, nil
+}
+
+// UpdateBatchStatus updates a batch's top-level status (open | approved | needs-fix | archived).
+func (b *BatchStore) UpdateBatchStatus(id, status string) error {
+	switch status {
+	case "open", "approved", "needs-fix", "archived":
+	default:
+		return fmt.Errorf("%w: invalid batch status %q", ErrInvalid, status)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := b.db.Exec(`UPDATE review_batches SET status = ?, updated_at = ? WHERE id = ?`, status, now, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// UpdateBatchItem updates rating, marked flag, and/or note on one item inside a review batch.
+func (b *BatchStore) UpdateBatchItem(batchID, name string, rating *string, marked *bool, note *string) (*ReviewBatchItem, error) {
+	var cur ReviewBatchItem
+	var curMarked int
+	err := b.db.QueryRow(`
+		SELECT batch_id, name, rel_path, media_kind, bytes, rating, marked, note, sort_order, updated_at
+		FROM review_batch_items WHERE batch_id = ? AND name = ?
+	`, batchID, name).Scan(&cur.BatchID, &cur.Name, &cur.RelPath, &cur.MediaKind, &cur.Bytes, &cur.Rating, &curMarked, &cur.Note, &cur.SortOrder, &cur.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	cur.Marked = curMarked != 0
+	if rating != nil {
+		r := strings.TrimSpace(*rating)
+		if r != "" && r != "good" && r != "maybe" && r != "bad" {
+			return nil, fmt.Errorf("%w: invalid rating %q", ErrInvalid, r)
+		}
+		cur.Rating = r
+	}
+	if marked != nil {
+		cur.Marked = *marked
+	}
+	if note != nil {
+		cur.Note = *note
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	cur.UpdatedAt = now
+	mInt := 0
+	if cur.Marked {
+		mInt = 1
+	}
+	if _, err := b.db.Exec(`
+		UPDATE review_batch_items SET rating = ?, marked = ?, note = ?, updated_at = ?
+		WHERE batch_id = ? AND name = ?
+	`, cur.Rating, mInt, cur.Note, now, batchID, name); err != nil {
+		return nil, err
+	}
+	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
+	return &cur, nil
+}

@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"image"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -20,7 +22,7 @@ import (
 
 func runPipeline(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: studio pipeline <stages|list|adopt|status|run> [dir] [--json]")
+		return fmt.Errorf("usage: studio pipeline <stages|describe|note|list|adopt|status|run> [args...] [--json]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("pipeline "+sub, flag.ExitOnError)
@@ -35,8 +37,81 @@ func runPipeline(args []string) error {
 			return writeJSON(map[string]any{"stages": pipeline.CanonicalStages})
 		}
 		for _, s := range pipeline.CanonicalStages {
-			fmt.Printf("%-18s [%-9s] %s\n", s.ID, s.Track, s.Label)
+			docMark := ""
+			if s.Doc != "" {
+				docMark = "  [" + s.Doc + "]"
+			}
+			fmt.Printf("%-18s [%-9s] %s%s\n", s.ID, s.Track, s.Label, docMark)
 		}
+		return nil
+
+	case "describe":
+		repoRoot := findRepoRoot()
+		if len(posArgs) == 0 {
+			docs := pipeline.ListDocs(repoRoot)
+			if *asJSON {
+				return writeJSON(map[string]any{"docs": docs})
+			}
+			for _, d := range docs {
+				mark := " "
+				if d.DocExists {
+					mark = "✓"
+				}
+				kernel := ""
+				if d.Kernel != "" {
+					kernel = " -> " + d.Kernel
+				}
+				fmt.Printf("[%s] %-18s %s%s\n", mark, d.ID, d.Summary, kernel)
+			}
+			fmt.Printf("\nRun `studio pipeline describe <stage-id>` to read full playbook + flags, or `studio pipeline note <stage-id> \"<note>\"` to log changes.\n")
+			return nil
+		}
+		desc, err := pipeline.DescribeStage(repoRoot, posArgs[0])
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(desc)
+		}
+		if desc.Stage != nil {
+			fmt.Printf("Stage:   %s (%s, track=%s)\n", desc.Stage.ID, desc.Stage.Label, desc.Stage.Track)
+			fmt.Printf("Summary: %s\n", desc.Stage.Summary)
+			if desc.Stage.Kernel != "" {
+				fmt.Printf("Kernel:  %s\n", desc.Stage.Kernel)
+			}
+			if len(desc.Stage.DependsOn) > 0 {
+				fmt.Printf("Depends: %s\n", strings.Join(desc.Stage.DependsOn, ", "))
+			}
+			if len(desc.Stage.KeyFlags) > 0 {
+				fmt.Printf("Flags:   %s\n", strings.Join(desc.Stage.KeyFlags, " "))
+			}
+		}
+		fmt.Printf("Doc:     %s (exists=%v)\n", desc.DocPath, desc.DocExists)
+		if desc.DocExists && desc.Markdown != "" {
+			fmt.Printf("\n%s", desc.Markdown)
+			if !strings.HasSuffix(desc.Markdown, "\n") {
+				fmt.Println()
+			}
+		} else {
+			fmt.Printf("\nNo playbook yet. Add one with: studio pipeline note %s \"<summary>\"\n", desc.ID)
+		}
+		return nil
+
+	case "note":
+		if len(posArgs) < 2 {
+			return fmt.Errorf("usage: studio pipeline note <stage-id|topic> <message...> [--json]")
+		}
+		repoRoot := findRepoRoot()
+		id := posArgs[0]
+		msg := strings.Join(posArgs[1:], " ")
+		relPath, entry, err := pipeline.AppendNote(repoRoot, id, msg)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{"ok": true, "id": id, "doc_path": relPath, "entry": entry})
+		}
+		fmt.Printf("Logged to %s: %s\n", relPath, entry)
 		return nil
 
 	case "list":
@@ -151,19 +226,38 @@ func runPipeline(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown pipeline subcommand %q (expected stages|list|adopt|status|run)", sub)
+		return fmt.Errorf("unknown pipeline subcommand %q (expected stages|describe|note|list|adopt|status|run)", sub)
 	}
 }
 
 func runSplat(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: studio splat <steps|status|plan> [args...] [--json]")
+		return fmt.Errorf("usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--said WORDS] [--dry-run] [--json]")
 	}
 	sub := args[0]
+
+	// Separate `--` pass-through args for run/check/fix/plan so tool flags are preserved verbatim.
+	rawArgs := args[1:]
+	var passthrough []string
+	for i, a := range rawArgs {
+		if a == "--" {
+			passthrough = append([]string(nil), rawArgs[i+1:]...)
+			rawArgs = rawArgs[:i]
+			break
+		}
+	}
+
 	fs := flag.NewFlagSet("splat "+sub, flag.ExitOnError)
 	kind := fs.String("kind", "", "Filter by kind (normal|optional|check|fix)")
+	gpuHost := fs.String("gpu", "", "Target GPU host (den-m5|den-nimo|runpod-*|colab-*|gpu-lab)")
+	said := fs.String("said", "", "Patch's explicit review words (required for ship)")
+	dryRun := fs.Bool("dry-run", false, "Print resolved command without executing")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{"--kind": true, "-kind": true})
+	flagArgs, posArgs := splitFlagsAndPositionals(rawArgs, map[string]bool{
+		"--kind": true, "-kind": true,
+		"--gpu": true, "-gpu": true,
+		"--said": true, "-said": true,
+	})
 	_ = fs.Parse(flagArgs)
 	posArgs = append(posArgs, fs.Args()...)
 
@@ -199,26 +293,81 @@ func runSplat(args []string) error {
 		}
 		return nil
 
-	case "plan":
+	case "plan", "run", "check", "fix":
 		if len(posArgs) < 2 {
-			return fmt.Errorf("usage: studio splat plan <char-dir> <tool-id> [--json]")
+			return fmt.Errorf("usage: studio splat %s <char-dir> <tool-id> [--gpu HOST] [--said WORDS] [--dry-run] [--json] [-- extra-args...]", sub)
 		}
-		plan, err := splat.PlanTool(findRepoRoot(), posArgs[0], posArgs[1], splat.RunOptions{ExtraArgs: posArgs[2:]})
+		charDir := posArgs[0]
+		toolID := posArgs[1]
+		extra := append(append([]string(nil), posArgs[2:]...), passthrough...)
+
+		if sub == "check" {
+			if spec, ok := splat.ByID(toolID); ok && spec.Kind != splat.KindCheck {
+				return fmt.Errorf("%q is a %s tool, not a check (use studio splat run)", toolID, spec.Kind)
+			}
+		}
+		if sub == "fix" {
+			if spec, ok := splat.ByID(toolID); ok && spec.Kind != splat.KindFix {
+				return fmt.Errorf("%q is a %s tool, not a fix (use studio splat run)", toolID, spec.Kind)
+			}
+		}
+
+		plan, err := splat.PlanTool(findRepoRoot(), charDir, toolID, splat.RunOptions{
+			GPU:       *gpuHost,
+			Said:      *said,
+			DryRun:    *dryRun || sub == "plan",
+			ExtraArgs: extra,
+		})
 		if err != nil {
 			return err
 		}
-		if *asJSON {
-			return writeJSON(plan)
+		if sub == "plan" || *dryRun {
+			if *asJSON {
+				return writeJSON(plan)
+			}
+			if plan.Native {
+				fmt.Printf("%s: native Go (%s)\n", plan.Tool.ID, plan.Tool.Script)
+			} else {
+				fmt.Printf("%s (cwd=%s): %s\n", plan.Tool.ID, plan.WorkDir, strings.Join(plan.Command, " "))
+			}
+			return nil
 		}
 		if plan.Native {
-			fmt.Printf("%s: native Go (%s)\n", plan.Tool.ID, plan.Tool.Script)
+			return fmt.Errorf("tool %q is native (%s) — run via `studio pipeline run`", plan.Tool.ID, plan.Tool.Script)
+		}
+
+		// Execute with live streaming and persistent log in <char-dir>/runs/splat-<tool>.log
+		runsDir := filepath.Join(plan.CharDir, "runs")
+		_ = os.MkdirAll(runsDir, 0o755)
+		logPath := filepath.Join(runsDir, fmt.Sprintf("splat-%s.log", plan.Tool.ID))
+		logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if logFile != nil {
+			defer logFile.Close()
+		}
+
+		cmd := exec.Command(plan.Command[0], plan.Command[1:]...)
+		cmd.Dir = plan.WorkDir
+		cmd.Env = os.Environ()
+		for k, v := range plan.Env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		if logFile != nil {
+			cmd.Stdout = io.MultiWriter(os.Stdout, logFile)
+			cmd.Stderr = io.MultiWriter(os.Stderr, logFile)
 		} else {
-			fmt.Printf("%s: %s\n", plan.Tool.ID, strings.Join(plan.Command, " "))
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+		}
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("splat %s failed (log: %s): %w", plan.Tool.ID, logPath, err)
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{"ok": true, "tool": plan.Tool.ID, "char_dir": plan.CharDir, "log": logPath})
 		}
 		return nil
 
 	default:
-		return fmt.Errorf("unknown splat subcommand %q (expected steps|status|plan)", sub)
+		return fmt.Errorf("unknown splat subcommand %q (expected steps|status|plan|run|check|fix)", sub)
 	}
 }
 
@@ -248,27 +397,66 @@ func runVDTM(args []string) error {
 }
 
 func runGLB(args []string) error {
-	if len(args) < 2 || args[0] != "inspect" {
-		return fmt.Errorf("usage: studio glb inspect <file.glb> [--json]")
+	if len(args) < 2 {
+		return fmt.Errorf("usage: studio glb <inspect|palette-cells|swap-images> [args...]")
 	}
-	fs := flag.NewFlagSet("glb inspect", flag.ExitOnError)
-	asJSON := fs.Bool("json", false, "Emit JSON output")
-	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{})
-	_ = fs.Parse(flagArgs)
-	posArgs = append(posArgs, fs.Args()...)
-	if len(posArgs) < 1 {
-		return fmt.Errorf("missing .glb path")
+	sub := args[0]
+	repoRoot := findRepoRoot()
+	switch sub {
+	case "inspect":
+		fs := flag.NewFlagSet("glb inspect", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{})
+		_ = fs.Parse(flagArgs)
+		posArgs = append(posArgs, fs.Args()...)
+		if len(posArgs) < 1 {
+			return fmt.Errorf("missing .glb path")
+		}
+		rep, err := glb.InspectFile(posArgs[0])
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(rep)
+		}
+		fmt.Printf("GLB v%d: %d meshes, %d verts, %d tris, %d joints, %d clips (%d bytes)\n",
+			rep.Version, rep.MeshCount, rep.VertexCount, rep.TriangleCount, rep.JointCount, len(rep.Animations), rep.TotalBytes)
+		return nil
+
+	case "palette-cells":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: studio glb palette-cells <spec.json> <out-dir>")
+		}
+		driver := filepath.Join(repoRoot, "workers", "py", "blender", "blender_driver.py")
+		script := filepath.Join(repoRoot, "workers", "py", "blender", "palette_cells.py")
+		blender := os.Getenv("ASSET_STUDIO_BLENDER")
+		if blender == "" {
+			blender = "blender"
+		}
+		cmd := exec.Command(blender, "-b", "-noaudio", "--factory-startup", "--python-exit-code", "1",
+			"--python", driver, "--", script, args[1], args[2])
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd.Run()
+
+	case "swap-images":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: studio glb swap-images <in.glb> <out.glb> [slot=img.png...] [--nearest] [--matte]")
+		}
+		script := filepath.Join(repoRoot, "workers", "py", "blender", "glb_images.py")
+		py := os.Getenv("ASSET_STUDIO_PYTHON")
+		if py == "" {
+			py = "python3"
+		}
+		cmdArgs := append([]string{script}, args[1:]...)
+		cmd := exec.Command(py, cmdArgs...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd.Run()
+
+	default:
+		return fmt.Errorf("unknown glb subcommand %q (expected inspect|palette-cells|swap-images)", sub)
 	}
-	rep, err := glb.InspectFile(posArgs[0])
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return writeJSON(rep)
-	}
-	fmt.Printf("GLB v%d: %d meshes, %d verts, %d tris, %d joints, %d clips (%d bytes)\n",
-		rep.Version, rep.MeshCount, rep.VertexCount, rep.TriangleCount, rep.JointCount, len(rep.Animations), rep.TotalBytes)
-	return nil
 }
 
 func runImgOps(args []string) error {

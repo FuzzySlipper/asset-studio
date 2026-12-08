@@ -23,7 +23,23 @@ type Plan struct {
 type RunOptions struct {
 	Python    string
 	Blender   string
+	GPU       string
+	Said      string
+	DryRun    bool
 	ExtraArgs []string
+}
+
+// NoGPULabSteps lists bound splat stages that MUST NEVER run on gpu-lab (ComfyUI-only on 5090).
+var NoGPULabSteps = map[string]bool{
+	"bake": true, "r1": true, "bound": true, "walk": true, "preview": true, "csize": true,
+}
+
+// StaticNPCSteps lists green-path and optional steps orchestrated by `workers/py/gsplat_suite/static-npc/static-npc`.
+var StaticNPCSteps = map[string]bool{
+	"init": true, "keys": true, "clay": true, "mesh": true, "rig": true,
+	"guide": true, "clip": true, "bake": true, "r1": true, "bound": true,
+	"graft": true, "hands": true, "walk": true, "preview": true,
+	"publish": true, "ship": true, "hybrid": true, "csize": true,
 }
 
 func resolvePython(py string) string {
@@ -53,6 +69,7 @@ func resolveBlender(bl string) string {
 }
 
 // PlanTool resolves any splat catalog step, check, or repair tool strictly within `repoRoot` (zero sibling repo deps).
+// Enforces archetype guards, GPU-lab refusal for splat training steps, and `--said` ship guard.
 func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) {
 	spec, ok := ByID(toolID)
 	if !ok {
@@ -67,6 +84,67 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 		return nil, err
 	}
 	charID := filepath.Base(absChar)
+	cfg := LoadNpcConfig(absChar)
+
+	// 1. Archetype guard (humanoid steps refused on creatures, creature steps refused on humanoids)
+	if !AppliesTo(spec, cfg) {
+		return nil, fmt.Errorf("splat tool %q applies to %s, but %s is %s", spec.ID, spec.AppliesTo, charID, cfg.ArchetypeClass())
+	}
+
+	// 2. GPU-lab refusal guard for splat training/export steps (bake, r1, bound, walk, preview, csize)
+	effectiveGPU := strings.TrimSpace(opts.GPU)
+	if effectiveGPU == "" {
+		effectiveGPU = strings.TrimSpace(cfg.GPUHost)
+	}
+	if NoGPULabSteps[spec.ID] && effectiveGPU == "gpu-lab" {
+		return nil, fmt.Errorf("splat step %q refuses gpu-lab (ComfyUI-only on gpu-lab): pass --gpu den-m5|den-nimo|runpod-*|colab-* or set npc.json gpu_host", spec.ID)
+	}
+
+	// 3. Ship guard: require Patch's explicit words via --said
+	if spec.ID == "ship" && strings.TrimSpace(opts.Said) == "" {
+		hasSaid := false
+		for _, a := range opts.ExtraArgs {
+			if a == "--said" || strings.HasPrefix(a, "--said=") {
+				hasSaid = true
+				break
+			}
+		}
+		if !hasSaid {
+			return nil, fmt.Errorf("splat ship requires --said \"<Patch's words>\" (ship only after review)")
+		}
+	}
+
+	env := map[string]string{
+		"ASSET_STUDIO_ROOT": absRoot,
+		"PYTHONPATH":        filepath.Join(absRoot, "workers", "py") + string(os.PathListSeparator) + filepath.Join(absRoot, "workers", "py", "gsplat") + string(os.PathListSeparator) + filepath.Join(absRoot, "workers", "py", "gsplat_suite", "scaffold"),
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		env["ASSET_STUDIO_BIN"] = exe
+	}
+
+	// 4. Orchestrated static-npc steps route cleanly to `workers/py/gsplat_suite/static-npc/static-npc`
+	// with the explicit character directory path (zero DAGGER_CHAR_ROOT inference).
+	staticNpc := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "static-npc", "static-npc")
+	if StaticNPCSteps[spec.ID] {
+		if _, err := os.Stat(staticNpc); err == nil {
+			cmd := []string{resolvePython(opts.Python), staticNpc, spec.ID, absChar}
+			if strings.TrimSpace(opts.GPU) != "" {
+				cmd = append(cmd, "--gpu", strings.TrimSpace(opts.GPU))
+			}
+			if strings.TrimSpace(opts.Said) != "" {
+				cmd = append(cmd, "--said", opts.Said)
+			}
+			cmd = append(cmd, opts.ExtraArgs...)
+			return &Plan{
+				Tool:    spec,
+				CharID:  charID,
+				CharDir: absChar,
+				WorkDir: absRoot,
+				Command: cmd,
+				Env:     env,
+			}, nil
+		}
+	}
 
 	if strings.HasPrefix(spec.Script, "native:") {
 		return &Plan{
@@ -75,17 +153,16 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 			CharDir: absChar,
 			WorkDir: absChar,
 			Native:  true,
+			Env:     env,
 		}, nil
 	}
 
 	ref := spec.Script
 	extra := append([]string(nil), opts.ExtraArgs...)
 	if len(spec.Tools) > 1 {
-		names := make([]string, 0, len(spec.Tools))
 		matched := ""
 		for _, t := range spec.Tools {
 			f := strings.Fields(t)[0]
-			names = append(names, filepath.Base(f))
 			if len(extra) > 0 && filepath.Base(f) == extra[0] {
 				matched = t
 			}
@@ -115,9 +192,6 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 		CharDir: absChar,
 		WorkDir: absChar,
 		Command: cmd,
-		Env: map[string]string{
-			"ASSET_STUDIO_ROOT": absRoot,
-			"PYTHONPATH":        filepath.Join(absRoot, "workers", "py"),
-		},
+		Env:     env,
 	}, nil
 }

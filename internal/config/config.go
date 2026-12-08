@@ -18,6 +18,35 @@ type MountConfig struct {
 	ReadOnly bool   `json:"readonly,omitempty"`
 }
 
+// UnmarshalJSON accepts both "readonly" and "readOnly" spellings in asset-studio.json.
+func (m *MountConfig) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Path          string `json:"path"`
+		ReadOnlyLower *bool  `json:"readonly"`
+		ReadOnlyCamel *bool  `json:"readOnly"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Path = raw.Path
+	if raw.ReadOnlyLower != nil {
+		m.ReadOnly = *raw.ReadOnlyLower
+	} else if raw.ReadOnlyCamel != nil {
+		m.ReadOnly = *raw.ReadOnlyCamel
+	}
+	return nil
+}
+
+// ExternalCMSConfig configures an optional read-only HTTP bridge to a game-specific CMS
+// (such as Rusty Dagger's authoring CMS) whose SQLite stores remain authoritative for domain marks/concepts.
+type ExternalCMSConfig struct {
+	BaseURL          string `json:"baseUrl"`
+	Label            string `json:"label,omitempty"`
+	ReviewsEndpoint  string `json:"reviewsEndpoint,omitempty"`
+	ConceptsEndpoint string `json:"conceptsEndpoint,omitempty"`
+	ReadOnly         bool   `json:"readOnly,omitempty"`
+}
+
 // StoresConfig controls where gitignored SQLite and concept image blobs live.
 type StoresConfig struct {
 	SQLite        string `json:"sqlite,omitempty"`
@@ -80,8 +109,9 @@ type ProjectConfig struct {
 	Mounts    map[string]MountConfig `json:"mounts,omitempty"`
 	Stores    StoresConfig           `json:"stores,omitempty"`
 	Style     string                 `json:"style,omitempty"`
-	Feed      *FeedConfig            `json:"feed,omitempty"`
-	Catalog   CatalogConfig          `json:"catalog,omitempty"`
+	Feed        *FeedConfig        `json:"feed,omitempty"`
+	ExternalCMS *ExternalCMSConfig `json:"externalCms,omitempty"`
+	Catalog     CatalogConfig      `json:"catalog,omitempty"`
 	Pipelines PipelinesConfig        `json:"pipelines,omitempty"`
 	Plugins   []PluginConfig         `json:"plugins,omitempty"`
 
@@ -403,6 +433,30 @@ func (c *ProjectConfig) ResolvePath(rel string) string {
 		return filepath.Clean(rel)
 	}
 	return filepath.Join(c.RootDir, rel)
+}
+
+// ReadOnlyPaths returns the resolved absolute paths of every mount marked readonly=true.
+func (c *ProjectConfig) ReadOnlyPaths() []string {
+	var out []string
+	for _, m := range c.Mounts {
+		if m.ReadOnly && strings.TrimSpace(m.Path) != "" {
+			out = append(out, filepath.Clean(c.ResolvePath(m.Path)))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsPathReadOnly reports whether targetPath (relative to RootDir or absolute) falls inside any read-only mount.
+func (c *ProjectConfig) IsPathReadOnly(targetPath string) bool {
+	abs := filepath.Clean(c.ResolvePath(targetPath))
+	for _, ro := range c.ReadOnlyPaths() {
+		rel, err := filepath.Rel(ro, abs)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func sanitizeID(raw string) string {

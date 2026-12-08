@@ -1,0 +1,14 @@
+{
+  "_comment": "Strix Halo values (den-m5, den-nimo; authoring/tools/people/splat/hosts/strix-gpu/setup.sh). A host with other paths puts a config.json beside the node, e.g. the GPU lab: python /workspace/splat-probe/venv/bin/python, work_roots [\"/workspace\"], solv3r /workspace/solv3r, solv3r_weights /cache/huggingface/solv3r-c95998a.safetensors, env TORCH_EXTENSIONS_DIR /cache/torch_extensions/py312_cu130 and OMP_NUM_THREADS 2. nice: the stage's niceness (bake.sh's ssh route ran nice -n 5).",
+  "work_roots": [
+    "~/.local/state/asset-gpu/work"
+  ],
+  "python": "~/.local/state/asset-gpu/venv/bin/python",
+  "tools_dir": "~/.local/state/asset-gpu/work/tools",
+  "solv3r": "~/.local/state/asset-gpu/solv3r",
+  "solv3r_weights": "~/.local/state/asset-gpu/hf/solv3r-c95998a.safetensors",
+  "env": {
+    "OMP_NUM_THREADS": "8"
+  },
+  "nice": 5
+}

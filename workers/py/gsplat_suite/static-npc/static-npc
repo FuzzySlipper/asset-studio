@@ -1,0 +1,950 @@
+#!/usr/bin/env python3
+"""static-npc STEP ID [options]: the green path for a static NPC - a figure that stands in one place and never walks - as
+bound Gaussian splats (Patch 2026-11-22; the route is docs/splat-scaffold.md "Static NPCs", first run on 021).
+
+ID is the CMS id, npc-NNN (Patch 2026-11-22: clearer; 017 and 021 came before it with bare numbers). The bake's run inside
+work/ keeps the bare number (work/NNN/A, bake id NNN-A), as the batch scripts read run ids as NNN-X; publications are named
+npc-NNN-bound-....
+
+Walkers too (npc.json "walker": true; init --walker; npc-468, 2026-11-23, Patch: the animated NPC process in the same
+manner): Meshy's API rig with donor hands in place of the short chain, the stick guide from that rig, and after bound a walk
+step (skirt bones for a robe or long skirt, the Mixamo clips on the bench, tidy) in place of the static idle. The steps that
+differ say so below.
+
+Every file lives in the character's folder, local/art/generated/people/dagger-characters/ID/:
+  00-brief/      npc.json (settings) and the prompts, edited by hand for each character: clay-front.txt, clay-back.txt,
+                 orbit.txt (the orbit clip), rings.json (the three repaint rings and their negatives). init copies 021's as a start.
+  01-concept/    approved/{front,back}.png from the rusty-dagger CMS (back optional: with none, front_only in npc.json, every
+                 step takes the front alone and the orbit's back is H3's own; Patch 2026-11-22, 023); wip/cut, wip/keys-1920
+  02-guide/      wip/clay, wip/mesh-clay, wip/orbit-guide (stick joints, guide videos); scaffold/scaffold.glb (the short rig)
+  work/          the bake's run folder: work/NNN/A/{guided,bake,bound}
+  08-final, 09-game   the bound bake and its runtime sizes, filed by dagger-char bound (publish)
+
+Steps, in order (each checks that the one before it has run):
+  init      dagger-char init, the approved front (and back, if approved) from the CMS (--cms, default ID), npc.json, prompt templates
+            Experiment (npc-471, 2026-11-25): init --from DIR with a side.png too (a three-view sheet split in three; --side right|left),
+            or right.png and/or left.png (a four-view sheet: npc.json "sides"; they follow the back as <Picture 3>, <Picture 4>; the clip
+            scales the references to 1280 px, npc.json "ref_size", so four fit the GPU lab at 1920)
+            sets npc.json "side": keys, clay (00-brief/clay-side.txt), Meshy and the orbit take it as a third view (<Picture 3>), and
+            "side_guide": true also pins it at its frame of the orbit
+  keys      cut both paintings from their background and make the 1920 px keyframes. Creatures: AlphaAnything Klein on a Halo
+            (image/klein_cut.py, about 45 s a painting; npc.json "cut_description" names the whole figure and its thin or detached
+            parts; "cut_host", default den-m5), which keeps grey skin the flood cut opened as holes (022, 2026-11-30). Others, or
+            npc.json "cutter": "flood", or --cutter flood: flood_cut (--tolerance, "open_holes").
+  clay      Qwen edits both keyframes to plain grey clay on the GPU lab (00-brief/clay-*.txt)
+  mesh      Meshy multi-view mesh of the clay pair, untextured (20 credits); on a content block, local Hunyuan3D-2mv instead
+            (Patch 2026-11-22), or --mesher hy2mv from the start
+  rig       walker: meshy_rig.py (Meshy's remesh and API rig of the mesh's task, 10 credits; when Meshy can't estimate the pose, or
+            with npc.json "rigger": "fit", asset-pipeline's fit_rig.py fits the target rest pose's skeleton to the mesh and weights it
+            by bone heat on a watertight proxy - npc-468's pose-locked painting, 2026-11-24) and transplant_hands.py (rigged donor
+            hands at the cuffs, DONOR_HANDS) -> scaffold.glb with 36 joints, and scaffold_views.py's check renders.
+            static: static_rig.py: the short chain (Hips..Head, still hands) and the stick-figure joints for the guide, turned to the
+            paintings' view when they are drawn at an angle (measured from the outlines; npc.json "view_yaw" overrides; 017).
+            npc.json "hands": front (held before the body, the default), sides (hanging at the thighs: 023) or 'X,Y,Z;X,Y,Z'.
+            Look at the guide's first frames before the clip: the stick's arms are what H3 poses the arms by
+  guide     the lit stick-figure and depth orbit guide (Blender on den-m5); a walker's stick comes from its rig (stick_fit.py)
+            npc.json "rusty_human" (static): Puppet Studio draws the guide from Patch's rusty-human MPFB body instead, fitted to the
+            1920 front key, framed like the keys, at eye level (guide_rusty_human; npc-019, 2026-12-05)
+  clip      H3 REF2VA orbit clip on the GPU lab (00-brief/orbit.txt), --size 1920 by default
+  bake      cut-outs, cameras, first fit, the repaint rings (00-brief/rings.json) and round-1 data; stops before the free
+            round-1 fit (npc.json bake_to "r1data"; batch 2 showed the bound bake does not need it). About 50 min.
+  bound     the bound bake (400k) and each runtime size in npc.json "sizes" (default 32k: one figure, never a crowd), cleaned
+  preview   static, optional: the procedural idle and look clips rendered from six views (bound_run.sh idle)
+  r1        optional, for a graft: the free round-1 fit of a bake that stopped at r1data (bake --to r1 does it in one go)
+  graft     optional: the free r1 fit grafted on the face and hands of each runtime size (graft_free.py, CPU) -> size NNk-graft,
+            which publish then shows beside the plain size (npc.json "graft": regions, default "face,hands"; "graft_face_cone", 45).
+            Patch shipped npc-023 so (2026-11-23): the bound bake blurs where Meshy's clay is a poor stand-in (mitten hands)
+  hands     walker, optional, after graft: turn_hands.py re-rests open, palm-forward painted hands (along the forearm, thumb forward)
+            so the clips start from a natural hand (npc-468)
+  walk      walker: for each runtime size (and its graft): skirt (npc.json "skirt": skirt bones, two-tier XPBD, for a robe or long
+            skirt), the Mixamo Walking and Around clips on the GPU lab, tidy (drop_loose.py: Gaussians that come loose in the clips),
+            and the clips again on the tidied body for the review stills. Sizes NNk-face-share-cleaned[-skirt]-tidy, NNk-graft[-skirt]-tidy
+  publish   dagger-char bound ID: adopt, playable (idle and look clips from static_idle.py), publish to the Workbench
+  ship      after Patch's look: --size NAME --said "his words". The chosen size becomes 09-game/bound/final (dagger-char bound
+            choose: ID.glb with the eye mask, ID-idle.glb, ID-look.glb, ready.json), the matte inset core beside it (core_extract.py:
+            ID.core.glb with the core as a second primitive, rusty-engine #10990's contract; ID-core.glb for the Workbench;
+            npc.json "core_tris", default 2400 as on npc-023, 0 for none), the overview page, and the CMS link to the character.
+            A non-humanoid creature (no 09-game/bound/sizes): --said alone (--from PLAYABLE_DIR when work/cNNN/A has several
+            bound-*/playable folders): its Workbench playable becomes 09-game/bound/final by hard links, approved by Patch, with the
+            Engine GLB on its own skeleton and its clip packs (creature_to_glb.py: ID.glb, ID-walking.glb; Patch 2026-12-01:
+            "finalized and marked ready for dagger export"). --glb-only rewrites the GLB of one already filed.
+  csize     a shipped non-humanoid creature's runtime body: bound_run.sh csize distils its round-1 bake to --sizes N (default
+            npc.json sizes, 32000) on --gpu (Colab: colab-lane.sh STEPS=csize), binds it to its rig and makes it the final's body and
+            ID.glb; the full bake stays as a variant and ID-full-bake.glb (2026-12-01, Patch: "Yes, distil them").
+  status    which steps have their outputs
+  sync      write the CMS stage states (#pipelines) from what is on disk; every other step keeps them current as it runs
+
+Hosts: npc.json "gpu_host" (or --gpu) puts every GPU step - clay, clip, bake's lab stages and VACE rings, r1, bound, walk - on a
+Strix Halo (den-m5 or den-nimo) instead of the GPU lab (Patch 2026-11-24: lengthy work on a Halo when he needs the 5090). Since
+2026-11-28 the lab is ComfyUI-only for splat work: bake, r1, bound, walk, preview and csize refuse gpu-lab (a Halo, runpod-* or
+colab-*); clay and clip may run there, and bake's VACE rings still go to the 5090 from any host. The CPU
+stages run on npc.json "cpu_host" (default den-m5) either way.
+
+Gate for Patch: the bake in the Workbench after publish (no clip gate since 2026-11-22: clips haven't been rejected in a long time). Long steps
+(clip, bake, bound) run in the foreground for tens of minutes: run them under workers/py/gsplat_suite/bake/watchdog.sh.
+"""
+import argparse
+import json
+import os
+import shutil
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+STUDIO_ROOT = Path(os.environ.get('ASSET_STUDIO_ROOT') or Path(__file__).resolve().parents[3])
+STUDIO_BIN = os.environ.get('ASSET_STUDIO_BIN') or shutil.which('studio') or str(STUDIO_ROOT / 'bin/studio')
+REPO = STUDIO_ROOT
+AP = Path(os.environ.get('ASSET_STUDIO_RUNTIME_ROOT') or STUDIO_ROOT)
+TEMPLATES = Path(__file__).resolve().parent / 'templates'
+DAGGER = Path.cwd()
+LAB_COMFY = 'http://192.168.1.20:8188'
+HALOS = {'den-m5': '192.168.1.24', 'den-nimo': '192.168.1.23'}
+DEFAULTS = {'cms_url': 'http://192.168.1.10:8784', 'tolerance': 9, 'size': 1920, 'mesher': 'meshy', 'bake_to': 'r1data',
+            'sizes': [32000], 'face_share': 0.25, 'cpu_host': 'den-m5',
+            # the loose head (2026-11-22): 7 cm of shell room round Head, not 2.5, where the mesher's head is too thick. 021's
+            # see-through face 26% -> 15% (free fit 11%); 017's bound face 5.7%, more solid than her free fit's 8.9%
+            'loose': 'Head,LeftHand,RightHand', 'loose_factor': 1.5,
+            # a 6 cm shell everywhere (017, 2026-11-22: Meshy rounded off her bent knee and hip by 6 cm or more, and the bound
+            # robe went see-through there as 021's face did); a static NPC barely moves, so the shell need not be tight.
+            # With loose_factor 1.5 the head and hands get 9 cm.
+            'shell_m': 0.06}
+OPEN3D_PY = os.environ.get('OPEN3D_PY') or str(AP / '.runtime/tools/splat-mesh/bin/python')   # graft_free.py and core_extract.py need Open3D
+# a walker binds as the villagers did: 2.5 cm of shell, the hands (and a hooded head) loose at 2.4 times that, 16k for a crowd
+WALKER = {'sizes': [16000], 'loose': 'Head,LeftHand,RightHand', 'loose_factor': 2.4, 'shell_m': 0.025, 'skirt_bones': 8}
+DONOR_HANDS = os.environ.get('DONOR_HANDS') or str(AP / 'live-evidence/wam-mobile30-20261103-r05/final/painted/body_r05-full-skin.glb')   # WAM r05's rigged hands (batch 2)
+# the target rest pose's skeleton (pose_xbot.py; Patch's pose-locked paintings are drawn to it): fit_rig.py fits it to a mesh
+FIT_TEMPLATE = os.environ.get('FIT_TEMPLATE') or str(AP / 'live-evidence/animated-rest-pose-20261123-r01/joints.json')
+BRIEF = ('clay-front.txt', 'clay-back.txt', 'orbit.txt', 'rings.json')
+
+
+def sh(cmd, log=None, env=None, check=True):
+    print('+', cmd if isinstance(cmd, str) else ' '.join(map(str, cmd)), flush=True)
+    e = dict(os.environ, **(env or {}))
+    if log:
+        with open(log, 'a') as fh:
+            r = subprocess.run(cmd, shell=isinstance(cmd, str), cwd=REPO, env=e, stdout=fh, stderr=subprocess.STDOUT)
+    else:
+        r = subprocess.run(cmd, shell=isinstance(cmd, str), cwd=REPO, env=e)
+    if check and r.returncode:
+        raise SystemExit(f'static-npc: failed (rc {r.returncode})' + (f'; see {log}' if log else ''))
+    return r.returncode
+
+
+class Npc:
+    def __init__(self, cid):
+        p = Path(cid)
+        if p.is_absolute() or '/' in str(cid):
+            self.ch = p.resolve()
+            cid = self.ch.name
+        else:
+            chars_root = Path(os.environ.get('ASSET_STUDIO_CHARS_ROOT') or (Path.cwd() / 'local/art/generated/people/dagger-characters'))
+            self.ch = (chars_root / cid).resolve()
+        self.id = cid
+        self.rid = cid.removeprefix('npc-')                 # the run id under work/ (NNN; bake id NNN-A)
+        if cid.startswith('creature-'):                     # creature-NNN -> cNNN: the batch scripts read run ids as NNN-X (2026-11-26)
+            self.rid = 'c' + cid.removeprefix('creature-')
+        self.brief = self.ch / '00-brief'
+        self.cut = self.ch / '01-concept/wip/cut'
+        self.keys = self.ch / f'01-concept/wip/keys-1920'
+        self.clay = self.ch / '02-guide/wip/clay'
+        self.mesh = self.ch / '02-guide/wip/mesh-clay'
+        self.guide = self.ch / '02-guide/wip/orbit-guide'
+        self.scaffold = self.ch / '02-guide/scaffold'
+        self.work = self.ch / 'work'
+        self.k = self.work / self.rid / 'A'
+        self.env = {'CHAR': cid}                           # bound_run.sh and guided_clip.sh: the character folder when it is not the run id
+
+    @property
+    def key_env(self):
+        """npc.json "backdrop": "R,G,B" - a chroma-key clip (npc-024, 2026-11-23): the keyframes and guide sit on that colour (say it in
+        orbit.txt too), and the mattes open every enclosed patch near it and take its spill off the edges."""
+        b = self.cfg.get('backdrop')
+        return {'BACKDROP': b} if b else {}
+
+    @property
+    def cfg(self):
+        f = self.brief / 'npc.json'
+        c = json.loads(f.read_text()) if f.exists() else {}
+        return {**DEFAULTS, **(WALKER if c.get('walker') else {}), **c}
+
+    @property
+    def creature(self):
+        """npc.json "creature": quadruped, spider, ghost, flyer (winged, hovering: creature-001 imp) or biped (hunched, rigged on Tripo,
+        not the X Bot walk: creature-009 werewolf) - an animated creature that is not a plain humanoid (2026-11-26): framed by its
+        largest extent (keys, guide), the clay mesh itself as the orbit guide, a body-plan rig and generated gaits."""
+        return self.cfg.get('creature')
+
+    @property
+    def fit_height(self):
+        """npc.json "fit_height": px of the 1920 frame a creature's largest extent fills in its keys and guide (default 1675). Wings
+        raised towards the camera in the side views (harpy creature-013, dragonling 034, 2026-11-29) grow past the frame in the
+        perspective guide at 1675; 1400 keeps them in. Keys and guide change together (guided_clip.sh GUIDE_ZOOM)."""
+        return int(self.cfg.get('fit_height', 1675))
+
+    @property
+    def walker(self):
+        return bool(self.cfg.get('walker'))
+
+    @property
+    def gpu(self):
+        """Where the GPU steps run: npc.json "gpu_host" or --gpu: gpu-lab (the 5090, default) or a Strix Halo, den-m5 or den-nimo
+        (Patch 2026-11-24, npc-468's second run: the lengthy work on a Halo, so the lab stays free for him)."""
+        g = getattr(self, 'gpu_arg', None) or self.cfg.get('gpu_host', 'gpu-lab')
+        if g != 'gpu-lab' and g not in HALOS and not g.startswith(('runpod', 'colab')):
+            raise SystemExit(f'gpu_host {g}: gpu-lab, ' + ', '.join(HALOS) + ' or a RunPod or Colab ssh alias runpod-*, colab-* (hosts/runpod/setup.sh)')
+        return g
+
+    @property
+    def comfy(self):
+        return f'http://{HALOS[self.gpu]}:8188' if self.gpu in HALOS else LAB_COMFY   # a RunPod pod has no ComfyUI: the 5090's
+
+    @property
+    def gpu_env(self):
+        """bake.sh, pipeline.sh and bound_run.sh: GPU= puts their gsplat stages on a Halo; guided_clip.sh: HALO=."""
+        # VACE stays on the 5090 (bake.sh's own rule: about 4 min a ring there, a short lab job Patch allows; den-m5's ComfyUI crashed on
+        # model loads after gsplat work three times on 2026-11-24)
+        # a RunPod pod takes only the gsplat stages (GPU=); the clip (guided_clip.sh HALO=) needs a ComfyUI, so it stays on the 5090 there
+        return {} if self.gpu == 'gpu-lab' else {'GPU': self.gpu, **({'HALO': self.gpu} if self.gpu in HALOS else {})}
+
+    def need(self, *paths, step):
+        for p in paths:
+            if not Path(p).exists():
+                raise SystemExit(f'static-npc {self.id}: {Path(p).relative_to(REPO)} is missing; run "{step}" first')
+
+    def prompt(self, name, force=False):
+        f = self.brief / name
+        self.need(f, step='init')
+        if not force and (TEMPLATES / name).exists() and f.read_bytes() == (TEMPLATES / name).read_bytes():
+            raise SystemExit(f'static-npc {self.id}: 00-brief/{name} is still 021\'s template; write it for this character '
+                             '(or --force to use it as it is)')
+        return f
+
+    @property
+    def views(self):
+        """The paintings this character has: front, back unless it is front-only, and a side painting when npc.json "side" names
+        which side it shows (right or left; experiment, npc-471 2026-11-25: Patch's three-view sheet split in three)."""
+        # "sides": ["right", "left"] - named side paintings right.png / left.png (a four-view sheet, npc-471's second test)
+        return (('front',) if self.cfg.get('front_only') else ('front', 'back')) + (('side',) if self.cfg.get('side') else ()) \
+            + tuple(self.cfg.get('sides', ()))
+
+    def clip_dir(self):
+        return self.k / 'guided' / f"stick-{self.cfg['size']}"
+
+
+def step_init(n, a):
+    a.cms = a.cms or (n.id if n.id.startswith(('npc-', 'creature-')) else None)
+    if not a.cms:
+        raise SystemExit('init needs --cms (the CMS character id, e.g. npc-021); name new characters npc-NNN (Patch 2026-11-22)')
+    if not n.id.startswith(('npc-', 'creature-')) and not n.ch.exists():
+        raise SystemExit(f'name the character by its CMS id: static-npc init npc-{n.id} (Patch 2026-11-22)')
+    if not (n.ch / 'character.json').exists():
+        sh([REPO / 'workers/py/gsplat_suite/character/dagger-char', 'init', n.id, '--name', a.name or n.id])
+    ap = n.ch / '01-concept/approved'; ap.mkdir(parents=True, exist_ok=True)
+    cfg = n.cfg; cfg.update({'name': a.name or cfg.get('name', n.id), 'cms': a.cms})
+    if getattr(a, 'creature', None):
+        cfg['creature'] = a.creature
+    if a.walker:
+        cfg.update(walker=True, **{k: v for k, v in WALKER.items() if k not in cfg or cfg[k] == DEFAULTS.get(k)})
+    for v in ('front', 'back'):
+        if a.from_dir:   # paintings not approved in the CMS but given by Patch (npc-468: the old 128 pipeline folder's approved pair)
+            src = Path(a.from_dir) / f'{v}.png'
+            if src.exists():
+                shutil.copy(src, ap / f'{v}.png'); continue
+            if v == 'back' and not a.back_required:
+                cfg['front_only'] = True; print(f'{n.id}: no back in {a.from_dir}; front-only'); continue
+            raise SystemExit(f'init --from: {src} is missing')
+        r = subprocess.run(['python3', 'authoring/cms/concept_cli.py', '--url', cfg['cms_url'], 'approved', a.cms, '--view', v,
+                            '--image', str(ap / f'{v}.png')], cwd=DAGGER, capture_output=True, text=True)
+        if r.returncode or not (ap / f'{v}.png').exists():
+            if v == 'back' and not a.back_required:   # no approved back: front-only (Patch 2026-11-22, 023)
+                cfg['front_only'] = True
+                print(f'{n.id}: no approved back in the CMS; front-only (every step takes the front alone)'); continue
+            raise SystemExit(f'CMS fetch of {a.cms} {v} failed: {r.stdout[-400:]} {r.stderr[-400:]}')
+    if a.from_dir and (Path(a.from_dir) / 'side.png').exists():   # a side painting (experiment, npc-471): which side it shows
+        shutil.copy(Path(a.from_dir) / 'side.png', ap / 'side.png'); cfg['side'] = a.side or cfg.get('side') or 'right'
+        print(f"{n.id}: side painting ({cfg['side']} side) from {a.from_dir}")
+    named = [v for v in ('right', 'left') if a.from_dir and (Path(a.from_dir) / f'{v}.png').exists()]   # her right / left side, by name
+    for v in named:
+        shutil.copy(Path(a.from_dir) / f'{v}.png', ap / f'{v}.png')
+    if not a.from_dir:   # the CMS approves right and left views too (Patch 2026-11-25: four-view sheets, the standard for armed characters)
+        for v in ('right', 'left'):
+            r = subprocess.run(['python3', 'authoring/cms/concept_cli.py', '--url', cfg['cms_url'], 'approved', a.cms, '--view', v,
+                                '--image', str(ap / f'{v}.png')], cwd=DAGGER, capture_output=True, text=True)
+            if r.returncode == 0 and (ap / f'{v}.png').exists():
+                named.append(v)
+    if named:
+        cfg['sides'] = named; print(f'{n.id}: side paintings {named} from {a.from_dir or "the CMS"}')
+    n.brief.mkdir(parents=True, exist_ok=True)
+    (n.brief / 'npc.json').write_text(json.dumps(cfg, indent=1) + '\n')
+    for name in BRIEF + (('clay-side.txt',) if cfg.get('side') else ()) + tuple(f'clay-{v}.txt' for v in cfg.get('sides', ())):
+        if name == 'clay-back.txt' and cfg.get('front_only'):
+            continue
+        if not (n.brief / name).exists():
+            shutil.copy(TEMPLATES / ('clay-front.txt' if name in ('clay-side.txt', 'clay-right.txt', 'clay-left.txt') else name), n.brief / name)
+    print(f'{n.id}: paintings in 01-concept/approved; edit 00-brief/{", ".join(BRIEF)} for this character (they are 021\'s)')
+
+
+def step_keys(n, a):
+    ap = n.ch / '01-concept/approved'; n.need(*(ap / f'{v}.png' for v in n.views), step='init')
+    tol = a.tolerance or n.cfg['tolerance']; n.cut.mkdir(parents=True, exist_ok=True)
+    cutter = a.cutter or n.cfg.get('cutter') or ('klein' if n.creature else 'flood')
+    holes = ['--open-holes', str(n.cfg['open_holes'])] if n.cfg.get('open_holes') else []   # npc.json "open_holes": an arm akimbo
+    for v in n.views:
+        if cutter == 'flood':
+            sh(['python3', 'workers/py/gsplat_suite/mesh-splat/flood_cut.py', 'cut', ap / f'{v}.png', n.cut / f'{v}-cut.png',
+                '--tolerance', str(tol)] + holes)
+            continue
+        host = n.cfg.get('cut_host', 'den-m5')   # a Halo whose ComfyUI has the AlphaAnything node
+        desc = n.cfg.get('cut_description') or (f"The complete {n.cfg.get('name', 'creature').lower()}, including every limb, "
+                                                "wing, tail and horn, and anything it holds or wears.")
+        sh(f"flock -w 3600 /tmp/halo-gpu-{host}.lock asset-resources run --host {host} --resource {host.removeprefix('den-')}-comfy "
+           f"--owner claude --purpose 'Klein cut-out ({v}) for {n.id}' -- python3 workers/py/gsplat_suite/image/klein_cut.py "
+           f"{ap}/{v}.png {n.cut}/{v}-cut.png --comfy http://{HALOS[host]}:8188 --tolerance {tol} {' '.join(holes)} "
+           f"--description {shlex.quote(desc)}", log=n.cut / f'{v}-klein.log')
+        print((n.cut / f'{v}-klein.log').read_text().strip().splitlines()[-1])
+    sh(['python3', 'workers/py/gsplat_suite/mesh-splat/flood_cut.py', 'keyframes', n.keys] + [f"{v}={n.cut / f'{v}-cut.png'}" for v in n.views]
+       + ['--size', '1920', '--height', str(n.fit_height), '--floor', '1799', '--fit-extent' if n.creature else '--equal-height'])
+    print(f'{n.id}: check the cut-outs ({n.cut.relative_to(REPO)}) at full size ({cutter}): tolerance 16 ate a robe edge on 128, '
+          'and the flood cut opened grey skin as holes on 022')
+
+
+def step_clay(n, a):
+    n.need(n.keys / 'front.png', step='keys'); n.clay.mkdir(parents=True, exist_ok=True)
+    for v in n.views:
+        p = n.prompt(f'clay-{v}.txt', a.force)
+        shutil.copy(n.keys / f'{v}.png', n.clay / f'key-{v}.png'); shutil.copy(p, n.clay / f'prompt-{v}.txt')
+        lab = n.gpu == 'gpu-lab'
+        lock, res = ('/tmp/gpu-lab-claude.lock', 'lab-comfy') if lab else (f'/tmp/halo-gpu-{n.gpu}.lock', n.gpu.removeprefix('den-') + '-comfy')
+        sh(f"flock -w 3600 {lock} asset-resources run --host {n.gpu} --resource {res} --owner claude "
+           f"--purpose 'Scaffold clay ({v}) for NPC {n.id}' -- python3 workers/py/gsplat_suite/image/qwen_edit.py --image {n.clay}/key-{v}.png "
+           f"--prompt \"$(cat {n.clay}/prompt-{v}.txt)\" --resolution 1328 --out {n.clay}/{v}.png", log=n.clay / f'{v}.log',
+           env={'COMFY_URL': n.comfy})
+    print(f'{n.id}: clay in {n.clay.relative_to(REPO)}; check it keeps the outline before meshing')
+
+
+def step_mesh(n, a):
+    n.need(*(n.clay / f'{v}.png' for v in n.views), step='clay')
+    mesher = a.mesher or n.cfg['mesher']; log = n.ch / '02-guide/wip/mesh.log'
+    if mesher == 'meshy':
+        imgs = ' '.join(f'{n.clay}/{v}.png' for v in n.views)   # the front alone for a front-only character
+        rc = sh(f"timeout 900 python3 workers/py/gsplat_suite/mesh/meshy_multiview.py {n.mesh} {imgs} "
+                f"--pose '' --no-texture", log=log, check=False)
+        if rc == 0 and (n.mesh / 'model.glb').exists():
+            print(f'{n.id}: Meshy mesh {(n.mesh / "model.glb").relative_to(REPO)}'); return
+        text = log.read_text()[-4000:]
+        if 'ForbiddenForNSFW' not in text and '403' not in text:
+            raise SystemExit(f'Meshy failed (rc {rc}), not a content block; see {log}')
+        print(f'{n.id}: Meshy refused the clay (content block); switching to local Hunyuan3D-2mv (Patch 2026-11-22)')
+    if mesher == 'tripo':   # the Tripo site's multiview mesh from the clay views, made by hand in Firefox (Meshy out of credits; Patch 2026-11-28)
+        t = n.ch / '02-guide/wip/mesh-tripo/model.glb'
+        if not t.exists():
+            raise SystemExit(f'{n.id}: make the mesh on the Tripo site (Multiview: ' + ', '.join(f'02-guide/wip/clay/{v}.png' for v in n.views)
+                             + f'), export GLB, and put it at {t.relative_to(REPO)}')
+        n.mesh.mkdir(parents=True, exist_ok=True); shutil.copy(t, n.mesh / 'model.glb'); (n.mesh / 'mesher.txt').write_text(f'tripo site: {t}\n')
+        print(f'{n.id}: Tripo mesh {(n.mesh / "model.glb").relative_to(REPO)}'); return
+    hy = n.ch / '02-guide/wip/mesh-hy2mv'
+    if n.cfg.get('front_only'):
+        raise SystemExit(f'{n.id}: Hunyuan3D-2mv here takes a front and a back; a front-only character has no back clay')
+    sh([AP / 'tools/fast-bound/fast-bound', 'scaffold',   # asset-pipeline's fast-bound, as a tool on files
+        '--front', n.clay / 'front.png', '--back', n.clay / 'back.png', '--out', hy,
+        '--mesher', 'hy2mv', '--rigger', 'none', '--stop-after', 'mesh'], log=log)
+    glbs = sorted(p for p in hy.rglob('*.glb') if 'scaffold' not in p.name)
+    if not glbs:
+        raise SystemExit(f'Hunyuan3D-2mv gave no mesh; see {log}')
+    n.mesh.mkdir(parents=True, exist_ok=True); shutil.copy(glbs[0], n.mesh / 'model.glb')
+    (n.mesh / 'mesher.txt').write_text(f'hy2mv: {glbs[0]}\n')
+    print(f'{n.id}: Hunyuan3D-2mv mesh {(n.mesh / "model.glb").relative_to(REPO)}')
+
+
+def step_rig(n, a):
+    n.need(n.mesh / 'model.glb', step='mesh'); n.scaffold.mkdir(parents=True, exist_ok=True); n.guide.mkdir(parents=True, exist_ok=True)
+    if n.creature:
+        raise SystemExit(f'{n.id}: the {n.creature} rig template is still to be built (2026-11-26); the guide uses the clay mesh, so go on to guide')
+    if n.walker:
+        return rig_walker(n, a)
+    sh(['python3', 'workers/py/gsplat_suite/scaffold/static_rig.py', n.mesh / 'model.glb', n.scaffold / 'scaffold.glb', '--report', n.scaffold / 'scaffold.json',
+        '--stick', n.guide / 'fit-static.json', '--view-yaw', str(n.cfg.get('view_yaw', 'auto')),
+        '--front', n.cut / 'front-cut.png'] + (['--back', n.cut / 'back-cut.png'] if 'back' in n.views else [])
+       + (['--head-axis', str(n.cfg['head_axis'])] if n.cfg.get('head_axis') else [])
+       + ['--hands', str(n.cfg.get('hands', 'front'))]
+       + (['--body-axis'] if n.cfg.get('body_axis') else []) + (['--prop-hand', n.cfg['prop_hand']] if n.cfg.get('prop_hand') else [])
+       + (['--wide', str(n.cfg['head_wide'])] if n.cfg.get('head_wide') else []) + (['--elbows', n.cfg['elbows']] if n.cfg.get('elbows') else []),
+       log=n.scaffold / 'rig.log')   # npc.json body_axis, prop_hand: a staff held to one side and above the head (npc-026)
+    rep = json.loads((n.scaffold / 'scaffold.json').read_text())
+    print(f"{n.id}: {rep['joints']} joints, {rep['triangles']:,} triangles; mesh vertices each joint leads: {rep['dominant']}")
+    print(f"  paintings' view {rep['view_yaw']} degrees round to the right of the mesh's front"
+          + (f" (outline IoU {rep['view_yaw_iou']['best']}, square {rep['view_yaw_iou']['square']})" if 'view_yaw_iou' in rep else '')
+          + '; the stick guide opens there (npc.json "view_yaw" sets it)')
+    hz = rep.get('head_zone_on_head')
+    print(f'  head zone (above the Neck joint) led by Neck/Head: {hz}' + ('  <- LOW: a face that tears in the look clip (017); check the '
+          'hands and the head axis (npc.json head_axis)' if hz is not None and hz < 0.97 else ''))
+    print('  check the hands sit on what he holds, and that a hood or hat goes with Head (rig.log); scaffold_views.py renders it')
+
+
+def rig_walker(n, a):
+    """Meshy's API rig (it needs the Meshy task of the mesh step: a Hunyuan3D-2mv mesh has none) and donor hands at the cuffs,
+    as batch 2's scaffold.sh did."""
+    rig = n.ch / '02-guide/wip/rig-meshy'; log = n.scaffold / 'rig.log'
+    rigger = getattr(a, 'rigger', None) or n.cfg.get('rigger', 'meshy')
+    if rigger == 'meshy' and not (n.mesh / 'task.json').exists():   # a Hunyuan3D-2mv mesh (Meshy's content block) has no Meshy task to rig
+        print(f'{n.id}: no Meshy mesh task ({n.mesh}/task.json): fitting the target skeleton instead (fit_rig.py; npc-467, 2026-11-25)'); rigger = 'fit'
+    if rigger == 'meshy':
+        rc = sh(['python3', 'workers/py/gsplat_suite/mesh/meshy_rig.py', n.mesh, rig], log=log, check=False)
+        if rc:
+            if 'pose estimation' not in log.read_text()[-2000:]:
+                raise SystemExit(f'static-npc: Meshy rig failed (rc {rc}); see {log}')
+            # npc-468's pose-locked painting (2026-11-24): arms hanging beside an ankle-length robe; Meshy's estimator refused it twice
+            print(f'{n.id}: Meshy could not estimate the pose; fitting the target skeleton instead (fit_rig.py)'); rigger = 'fit'
+    if rigger == 'fit':
+        src = rig / 'remesh.glb' if (rig / 'remesh.glb').exists() else n.mesh / 'model.glb'
+        rig.mkdir(parents=True, exist_ok=True)
+        sh(['blender', '-b', '-P', AP / 'tools/splat-rig/fit_rig.py', '--', src, FIT_TEMPLATE, rig / 'rigged-glb.glb', '--report', rig / 'fit.json']
+           + (['--rigid-prop', n.cfg['rigid_prop']] if n.cfg.get('rigid_prop') else [])
+           + n.cfg.get('fit_opts', '').split(), log=log)   # npc.json "fit_opts": e.g. "--template-arm Right" (creature-015, 2026-11-27)   # npc.json "rigid_prop": Right|Left, a staff painted in hand (npc-467)
+    # donor hands replace a mesher's mitten hands (Meshy, batch 2); a fitted rig keeps the mesher's own hands, which follow a
+    # pose-locked painting's relaxed hands (npc-468, 2026-11-24; the Engine GLB has no finger joints either way). npc.json "donor_hands"
+    donor = n.cfg.get('donor_hands', rigger == 'meshy')
+    sh(['python3', 'workers/py/gsplat_suite/scaffold/transplant_hands.py', rig / 'rigged-glb.glb', DONOR_HANDS, n.scaffold / 'scaffold.glb',
+        '--report', n.scaffold / 'scaffold.json'] + ([] if donor else ['--keep-hands']), log=log)
+    if rigger == 'meshy' and n.cfg.get('rigid_prop'):
+        # Meshy's weights give a staff's lower shaft to the nearest leg and its head to Head/shoulder: in the walk the staff broke at
+        # the knee and its foot stayed on the floor (npc-468, npc-458, 2026-11-26). Put the whole staff on the hand, as fit_rig does.
+        tmp = n.scaffold / 'scaffold.noprop.glb'; shutil.move(n.scaffold / 'scaffold.glb', tmp)
+        rc = sh(['blender', '-b', '-P', AP / 'tools/splat-rig/prop_weights.py', '--', tmp, n.scaffold / 'scaffold.glb', '--side', n.cfg['rigid_prop'],
+                 '--report', n.scaffold / 'prop_weights.json'], log=log, check=False)
+        if rc or not (n.scaffold / 'scaffold.glb').exists():   # not a staff (a one-handed weapon: creature-007, 012): keep Meshy's weights
+            shutil.copy(tmp, n.scaffold / 'scaffold.glb')
+            print(f"{n.id}: prop_weights found no staff in the {n.cfg['rigid_prop']} hand (see prop_weights.json); kept Meshy's weights. "
+                  f"Bind a one-handed weapon after bound with asset-pipeline tools/splat-prop/rigid_weapon.py")
+    chk = n.ch / '02-guide/wip/check'
+    sh(['blender', '-b', '-P', 'workers/py/gsplat_suite/scaffold/scaffold_views.py', '--', n.scaffold / 'scaffold.glb', chk], log=log, check=False)
+    rep = json.loads((n.scaffold / 'scaffold.json').read_text())
+    print(f"{n.id}: walker scaffold {(n.scaffold / 'scaffold.glb').relative_to(REPO)}: {json.dumps(rep)[:300]}")
+    print(f'  look at {chk.relative_to(REPO)} (rest and walk views): the hands at the cuffs, the hood with the head, nothing fused')
+
+
+def guide_rusty_human(n, sz):
+    """npc.json "rusty_human": {"preset": ..., "params": {...}, "pose": {...}, "guide_surface": ...}: the guide is the MPFB2
+    Parahuman body exported by Asset Studio (`studio parahuman export-glb`) and rendered via `workers/py/vdtm_math/orbit_guide.py`
+    with calibrated framing (fit_height of frame, eye level pitch=0, optional backdrop & view_yaw) into 02-guide/wip/orbit-guide/SIZE/."""
+    rh = dict(n.cfg['rusty_human']); rh['enabled'] = True
+    rh.pop('fit', True)
+    # Plain mannequin surface by default (npc-019: lets H3 paint garments from the keys without dressed-body silhouette drift)
+    rh.setdefault('guide_surface', 'mannequin')
+    views = [f'{v}={n.cut / f"{v}-cut.png"}' for v in ('front', 'back', 'side', 'right', 'left') if (n.cut / f'{v}-cut.png').exists()]
+    if views:
+        sh([sys.executable, str(STUDIO_ROOT / 'workers/py/gsplat_suite/mesh-splat/flood_cut.py'), 'keyframes', str(n.ch / f'01-concept/wip/keys-{sz}'), *views]
+           + (['--bg', n.cfg['backdrop']] if n.cfg.get('backdrop') else [])
+           + ['--size', str(sz), '--height', str(round(1898 / 2176 * sz)), '--floor', str(round(2039 / 2176 * sz)), '--equal-height'])
+    orbit = n.ch / 'orbit'; (orbit / 'guide').mkdir(parents=True, exist_ok=True)
+    rh_json = orbit / 'rusty_human.json'
+    rh_json.write_text(json.dumps(rh, indent=1) + '\n')
+    key = n.keys / 'front.png'
+    if key.exists():
+        src = n.ch / 'source.png'
+        if src.is_symlink() or src.exists():
+            src.unlink()
+        src.symlink_to(os.path.relpath(key, n.ch))
+    m = orbit / 'guide/mannequin.json'
+    doc = json.loads(m.read_text()) if m.is_file() else {}
+    fr = doc.setdefault('framing', {})
+    fill_frac = round(n.fit_height / 1920, 4)
+    fr.update({'fill_frac': fill_frac, 'size': sz, 'frames': 73, 'pitch_deg': 0.0})
+    m.write_text(json.dumps(doc, indent=1) + '\n')
+
+    glb_out = orbit / 'guide/parahuman.glb'
+    sh([STUDIO_BIN, 'parahuman', 'export-glb', '--config-json', str(rh_json), '--out', str(glb_out)])
+    cmd = [
+        sys.executable, str(STUDIO_ROOT / 'workers/py/vdtm_math/orbit_guide.py'),
+        '--asset-dir', str(n.ch),
+        '--mesh', str(glb_out),
+        '--dagger-guide',
+        '--size', str(sz),
+        '--frames', '73',
+        '--pitch-deg', '0',
+        '--fill-frac', str(fill_frac),
+        '--yaw-offset', str(n.cfg.get('view_yaw', 0.0)),
+    ]
+    if n.cfg.get('backdrop'):
+        cmd += ['--bg', str(n.cfg['backdrop'])]
+    sh(cmd)
+
+
+def step_guide(n, a):
+    if n.creature:   # the clay mesh itself is the guide figure, framed by its largest extent; no rig needed yet
+        n.need(n.mesh / 'model.glb', step='mesh'); n.need(n.cut / 'front-cut.png', step='keys'); n.guide.mkdir(parents=True, exist_ok=True)
+        shutil.copy(n.prompt('orbit.txt', a.force), n.guide / 'prompt.txt')
+        sh(['bash', 'workers/py/gsplat_suite/scaffold/guided_clip.sh', n.work, n.rid, 'guide', str(n.cfg['size'])],
+           env={**n.env, **n.key_env, 'FIT': str(n.mesh / 'model.glb'), 'CREATURE': '1', 'GUIDE_ZOOM': f'{n.fit_height / 1675:.4f}'}); return
+    n.need(n.scaffold / 'scaffold.glb', step='rig'); n.need(n.cut / 'front-cut.png', step='keys')
+    if n.cfg.get('rusty_human') and not n.walker:
+        n.guide.mkdir(parents=True, exist_ok=True)
+        shutil.copy(n.prompt('orbit.txt', a.force), n.guide / 'prompt.txt')
+        return guide_rusty_human(n, int(a.size or n.cfg['size']))
+    if not n.walker:
+        n.need(n.guide / 'fit-static.json', step='rig')
+    shutil.copy(n.prompt('orbit.txt', a.force), n.guide / 'prompt.txt')
+    fit = {} if n.walker else {'FIT': str(n.guide / 'fit-static.json')}   # a walker's stick comes from its own rig (stick_fit.py)
+    sh(['bash', 'workers/py/gsplat_suite/scaffold/guided_clip.sh', n.work, n.rid, 'guide', str(n.cfg['size'])], env={**n.env, **n.key_env, **fit})
+
+
+def step_clip(n, a):
+    sz = int(a.size or n.cfg['size'])
+    n.need(n.guide / str(sz), step='guide')
+    shutil.copy(n.prompt('orbit.txt', a.force), n.guide / 'prompt.txt')
+    # npc.json "side_guide": true also pins the side painting at the frame that side faces the camera (18 right, 54 left; experiment, npc-471)
+    side = {'SIDE_FRAME': '18' if n.cfg['side'] == 'right' else '54'} if n.cfg.get('side') and n.cfg.get('side_guide') else {}
+    if n.cfg.get('sides') or n.cfg.get('side'):   # four (or three) references: at 1280 px they fit the 5090 at 1920 (9 min, peak 31.7 GB;
+        side['REF_SIZE'] = str(n.cfg.get('ref_size', 1280))   # the CMS views are 832x1216; no visible loss against 1920 px refs on a Halo,
+                                                               # 2 h 51 min - npc-467, Patch 2026-11-25). npc.json "ref_size": 0 for full size
+        if side['REF_SIZE'] == '0':
+            del side['REF_SIZE']
+    if n.cfg.get('sides') and n.cfg.get('side_guide'):   # named sides: right at 18, left at 54
+        side['SIDE_GUIDES'] = ' '.join(f"{v}:{18 if v == 'right' else 54}" for v in n.cfg['sides'])
+    sh(['bash', 'workers/py/gsplat_suite/scaffold/guided_clip.sh', n.work, n.rid, 'clip', str(sz)], env={**n.env, **n.key_env, **n.gpu_env, **side})
+    d = n.k / 'guided' / f'stick-{sz}'
+    sh(f"ffmpeg -loglevel error -y -framerate 24 -pattern_type glob -i '{d}/frames/*.png' -vf scale=960:960 -c:v libx264 -crf 20 "
+       f"-pix_fmt yuv420p {d}/review.mp4")
+    print(f'{n.id}: clip {d.relative_to(REPO)}/review.mp4 - look at a few frames and go on to bake (Patch 2026-11-22: no clip gate)')
+
+
+def step_bake(n, a):
+    cfg = n.cfg; d = n.clip_dir(); n.need(d / 'frames', step='clip')
+    rings = json.loads(n.prompt('rings.json', a.force or bool(cfg.get('no_rings'))).read_text())   # no_rings: the rings are never used (creature-004)
+    (n.k / 'cut').mkdir(parents=True, exist_ok=True); shutil.copy(n.cut / 'front-cut.png', n.k / 'cut/front-cut.png')
+    # npc.json "extra_ring": "NAME:LOW,HIGH:FOV:TARGET_Y", bake.sh's fourth close-up ring (rings.json NAME and negative-NAME; npc-023's
+    # hands by hand, npc-019's level face ring from here)
+    xr = f"EXTRA_RING={cfg['extra_ring']}\n" if cfg.get('extra_ring') else ''
+    (n.k / 'bake.env').write_text(f"CLIP={d.relative_to(n.work)}\nSIZE={cfg['size']}\n{xr}")
+    (n.k / 'prompts.json').write_text(json.dumps(rings, indent=1) + '\n')
+    env = {'BIREFNET_EDGE': '1', 'BIREFNET_REQUIRED': '1', 'BIREFNET_COMFY': n.comfy, **n.gpu_env}   # no silent colour-key fallback (creature-018)
+    if n.key_env:
+        env.update(KEY_HOLES=str(cfg.get('key_holes', 60)), DESPILL=str(cfg.get('despill', 2)))
+    if cfg.get('no_rings'):   # no VACE rings: they frame a standing person (creature-005's head-high ring repainted a sitting tiger)
+        env['NO_RINGS'] = '1'
+    if cfg.get('key_fill'):   # key colour painted into tears in the figure: fill it dark (orbit_views --key-fill; creature-018)
+        env['KEY_FILL'] = str(cfg['key_fill'])
+    if cfg.get('match_opts'):   # repaint_match.py options (creature-024: VACE cleaned the torn cloak and helmet, 37% of head-high dropped; "--max-ignore 0.5" as 453)
+        env['MATCH_OPTS'] = str(cfg['match_opts'])
+    sh(['workers/py/gsplat_suite/bake/bake.sh', n.work, f'{n.rid}-A', 'tools'], env=env)
+    sh(['workers/py/gsplat_suite/bake/pipeline.sh', n.work, f'{n.rid}-A', cfg['cpu_host'], a.resume or 'frames', a.to or cfg['bake_to']], env=env)
+
+
+def step_bound(n, a):
+    cfg = n.cfg; n.need(n.k / 'bake/r1-data/views.json', step='bake')
+    b = ['workers/py/gsplat_suite/scaffold/bound_run.sh', n.work, f'{n.rid}-A']
+    yaw = json.loads((n.scaffold / 'scaffold.json').read_text()).get('view_yaw', 0)
+    loose = {k: str(cfg[c]) for k, c in (('LOOSE', 'loose'), ('LOOSE_FACTOR', 'loose_factor'), ('SHELL_M', 'shell_m'), ('CLEAN_OPTS', 'clean_opts')) if c in cfg}   # clean_opts: "--no-face --no-crown" for green hair or a crown   # npc.json: "loose": "Head,LeftHand,RightHand"
+    loose.update(n.env); loose.update(n.gpu_env)
+    if cfg.get('backdrop'):   # the key colour baked into Gaussians goes in the clean (clean_bound.py --key; npc-468)
+        loose['CLEAN_OPTS'] = f"{cfg.get('clean_opts', '')} --key {cfg['backdrop']}".strip()
+    sh(b + ['score'], env={**n.env, **n.gpu_env, 'YAW': str(yaw)})
+    sh(b + ['bound'], env=loose)
+    sizes = [int(x) for x in a.sizes.split(',')] if a.sizes else cfg['sizes']
+    for count in sizes:
+        sh(b + ['distil', str(count), str(cfg['face_share'])], env=loose)
+        sh(b + ['clean', f'{count // 1000}k-face-share'], env=loose)
+    for count in sizes:   # the clean rules were made for 381: the face rule removes greenish Gaussians on the head, the crown rule recolours
+        c = n.k / f'bound/sizes/{count // 1000}k-face-share-cleaned/clean.json'   # the top of the head (npc-024's hair and crown, npc-468's teal hood)
+        if c.exists():
+            cj = json.loads(c.read_text())
+            if cj.get('face_green_removed', 0) > 0.005 * cj['gaussians'] or cj.get('crown_recoloured', 0) > 0.01 * cj['gaussians']:
+                print(f"{n.id}: WARNING clean_bound removed {cj.get('face_green_removed', 0)} greenish head Gaussians and recoloured "
+                      f"{cj.get('crown_recoloured', 0)} on the crown of {cj['gaussians']}: green hair, a teal hood or a crown? Set npc.json "
+                      '"clean_opts": "--no-face --no-crown" and run bound_run.sh clean again (static-npc README)')
+    sc = json.loads((n.k / 'bound/score/scores.json').read_text())['mean']['mesh']['iou']
+    print(f'{n.id}: scaffold outline IoU {sc} (villagers 0.87-0.93); review sheets in {(n.k / "bound/review-bound").relative_to(REPO)}')
+
+
+def step_preview(n, a):
+    if n.walker:
+        raise SystemExit(f'{n.id} is a walker: the walk step renders its clips')
+    n.need(n.k / 'bound/bound-cleaned/splat.npz', step='bound')
+    size = f"{(a.sizes and int(a.sizes.split(',')[0]) or n.cfg['sizes'][0]) // 1000}k-face-share-cleaned"
+    sh(['workers/py/gsplat_suite/scaffold/bound_run.sh', n.work, f'{n.rid}-A', 'idle', size], env={**n.env, **n.gpu_env})
+
+
+def walk_names(n, sizes=None):
+    """A walker's runtime sizes as the walk step leaves them: (base, after skirt, after tidy), the graft last."""
+    cfg = n.cfg; sk = '-skirt' if cfg.get('skirt') else ''; out = []
+    for count in sizes or cfg['sizes']:
+        for base in (f'{count // 1000}k-face-share-cleaned', f'{count // 1000}k-graft'):
+            if (n.k / 'bound/sizes' / base / 'splat.npz').exists():
+                out.append((base, base + sk, base + sk + '-tidy'))
+    return out
+
+
+def step_walk(n, a):
+    if not n.walker:
+        raise SystemExit(f'{n.id} is static: preview renders its idle and look clips')
+    cfg = n.cfg; n.need(n.k / 'bound/bound-cleaned/splat.npz', step='bound')
+    b = ['workers/py/gsplat_suite/scaffold/bound_run.sh', n.work, f'{n.rid}-A']
+    env = {**n.env, **n.gpu_env, 'SKIRT_BONES': str(cfg.get('skirt_bones', 8)) if cfg.get('skirt') else '', 'SKIRT_OPTS': cfg.get('skirt_opts', '--solid 3'),
+           **({'SKIRT_RIG_OPTS': cfg['skirt_rig_opts']} if cfg.get('skirt_rig_opts') else {}),
+           **({'SKIRT_DRIVE_OPTS': cfg['skirt_drive_opts']} if cfg.get('skirt_drive_opts') else {})}
+    if cfg.get('clips_dir'):   # the character's own walking/around clips (npc-467: the staff arm held as painted)
+        env['CLIPS'] = str(n.ch / cfg['clips_dir'])
+    names = walk_names(n, [int(x) for x in a.sizes.split(',')] if a.sizes else None)
+    for base, skirted, tidy in names:
+        if skirted != base:
+            sh(b + ['skirt', base], env=env)      # skirt bones under Hips (two tiers, a cloth sheet per clip), the legs inside dropped
+        sh(b + ['clips', skirted], env=env)       # Mixamo Walking and Around on the bench, rendered on the GPU lab
+        sh(b + ['tidy', skirted], env=env)        # drop the Gaussians that came loose in the clips
+        sh(b + ['clips', tidy], env={**env, 'CLIPS_TAG': '-tidy'})
+        C = n.k / 'bound/clips-tidy'
+        sh(['python3', 'workers/py/gsplat_suite/scaffold/clip_compare.py', 'videos', C / 'data', C / 'renders', '--name', f'{n.rid}-400k-and-16k',
+            '--grid', 'bound400k=bound 400k (tidy),body=runtime body (tidy)', '--views', 'quarter,close,face,back-quarter',
+            '--stills', 'walking:10:quarter', 'walking:10:close', 'walking:20:quarter', 'walking:24:back-quarter', 'around:120:quarter', 'walking:10:face'],
+           log=n.k / 'bound/walk.log', check=False)
+        print(f'{n.id}: {tidy} walks; stills in {(C / "data/videos").relative_to(REPO)}')
+    print(f'{n.id}: run publish to put the walking sizes in the Workbench')
+
+
+def step_hands(n, a):
+    """Re-rest the hands (turn_hands.py): along the forearm, thumb forward, on the full bake, each runtime size and its graft, after
+    graft and before walk. For a painting with open, palm-forward hands (npc-468, Patch 2026-11-23: a goofy hand orientation in
+    the clips). Needs transplant_hands.py's report, so a walker's rig."""
+    rep = n.scaffold / 'scaffold.json'
+    if 'Left' not in json.loads(rep.read_text()):
+        raise SystemExit(f'{n.id}: no transplanted hands in {rep}: the hands step turns donor hands (a walker\'s rig)')
+    b = n.k / 'bound'; dirs = [b / 'bound-cleaned'] + [b / 'sizes' / x for base, _, _ in walk_names(n) for x in [base]]
+    for d in dirs:
+        if (d / 'turn.json').exists() and not getattr(a, 'from_turned', None):
+            print(f'{n.id}: {d.name} already turned'); continue
+        tmp = d.with_name(d.name + '.turned'); shutil.rmtree(tmp, ignore_errors=True)
+        sh(['python3', 'workers/py/gsplat_suite/scaffold/turn_hands.py', d, n.scaffold / 'scaffold.glb', b / 'score/transform.json', rep, tmp,
+            '--straighten', str(n.cfg.get('hands_straighten', 1.0)), '--turn', str(n.cfg.get('hands_turn', 1.0))]
+           + (['--from-turned', a.from_turned] if getattr(a, 'from_turned', None) else []), log=b / 'hands.log')
+        for f in d.iterdir():   # what the turn did not write (logs, reports) goes along
+            if not (tmp / f.name).exists():
+                shutil.copy2(f, tmp / f.name)
+        shutil.rmtree(d); tmp.rename(d)
+        print(f"{n.id}: {d.name} hands turned {json.loads((d / 'turn.json').read_text())}")
+    print(f'{n.id}: run walk')
+
+
+def step_publish(n, a):
+    n.need(n.k / 'bound/bound-cleaned/splat.npz', step='bound')
+    for s in ('adopt', 'playable'):
+        sh([REPO / 'workers/py/gsplat_suite/character/dagger-char', 'bound', n.id, '--step', s])
+    log = n.ch / '09-game/wip/publish.log'; log.parent.mkdir(parents=True, exist_ok=True); start = log.stat().st_size if log.exists() else 0
+    rc = sh([REPO / 'workers/py/gsplat_suite/character/dagger-char', 'bound', n.id, '--step', 'publish'], log=log, check=False)
+    text = log.read_text()[start:]; print(text[-3000:])
+    if rc:
+        raise SystemExit(f'static-npc: publish failed (rc {rc}); see {log}')
+    n.published = [(w.split()[0], w.split()[1]) for w in text.splitlines() if ' http' in w and '-playable-' in w]   # (set name, Workbench URL)
+
+
+def step_r1(n, a):
+    n.need(n.k / 'bake/r1-data/views.json', step='bake')
+    env = {'BIREFNET_EDGE': '1', 'BIREFNET_COMFY': n.comfy, **n.env, **n.gpu_env}
+    sh(['workers/py/gsplat_suite/bake/pipeline.sh', n.work, f'{n.rid}-A', n.cfg['cpu_host'], 'r1', 'r1'], env=env)
+    print(f'{n.id}: free round-1 fit {(n.k / "bake/r1/splat.npz").relative_to(REPO)}')
+
+
+def step_graft(n, a):
+    cfg = n.cfg; n.need(n.k / 'bake/r1/splat.npz', step='r1'); n.need(n.k / 'bound/score/transform.json', step='bound')
+    sizes = [int(x) for x in a.sizes.split(',')] if a.sizes else cfg['sizes']
+    for count in sizes:
+        base = n.k / f'bound/sizes/{count // 1000}k-face-share-cleaned'; out = n.k / f'bound/sizes/{count // 1000}k-graft'
+        n.need(base / 'splat.npz', step='bound')
+        sh([OPEN3D_PY, 'workers/py/gsplat_suite/scaffold/graft_free.py', base, n.k / 'bake/r1/splat.npz', n.k / 'bound/score/transform.json',
+            n.scaffold / 'scaffold.glb', out, '--regions', cfg.get('graft', 'face,hands'), '--face-cone', str(cfg.get('graft_face_cone', 45))],
+           log=n.k / 'bound/graft.log')
+        if cfg.get('backdrop'):   # the free fit's donors carry key spill too (npc-468: 111 magenta Gaussians in the grafted body)
+            tmp = out.with_name(out.name + '.keyclean'); shutil.rmtree(tmp, ignore_errors=True)
+            sh(['python3', 'workers/py/gsplat_suite/scaffold/clean_bound.py', out / 'splat.npz', out / 'binding.npz', n.scaffold / 'scaffold.glb', tmp,
+                '--no-hands', '--no-face', '--no-crown', '--key', cfg['backdrop']], log=n.k / 'bound/graft.log')
+            shutil.copy(out / 'graft.json', tmp / 'graft.json'); shutil.rmtree(out); tmp.rename(out)
+        g = json.loads((out / 'graft.json').read_text())
+        sc = json.loads((base / 'score.json').read_text())
+        sc['gaussians'] = json.loads((out / 'clean.json').read_text())['kept'] if (out / 'clean.json').exists() else g['total']
+        sc['note'] = f"the score of {base.name}, the body the graft went onto; the grafted body is not scored again"
+        (out / 'score.json').write_text(json.dumps(sc, indent=1) + '\n')
+        print(f"{n.id}: {out.name}: {g['grafted']} Gaussians grafted on {', '.join(g['regions'])} ({g['total']} in all)")
+    print(f'{n.id}: run publish to show the grafted size beside the plain one in the Workbench')
+
+
+def cms_link(n):
+    import urllib.request
+    cfg = n.cfg
+    req = urllib.request.Request(f"{cfg['cms_url']}/api/characters/{cfg.get('cms', n.id)}/links", method='POST',
+                                 data=json.dumps({'addPipeline': n.id}).encode(), headers={'Content-Type': 'application/json'})
+    try:
+        urllib.request.urlopen(req, timeout=30).read()
+        print(f"{n.id}: linked in the CMS ({cfg['cms_url']}/#character/{cfg.get('cms', n.id)}); commit authoring/cms/links.json")
+    except Exception as e:   # the CMS down: the final is filed all the same
+        print(f'{n.id}: CMS link failed ({e}); POST {{"addPipeline": "{n.id}"}} to /api/characters/{cfg.get("cms", n.id)}/links later')
+
+
+def creature_glb(n, fin):
+    """The Engine's skinned splat GLB on the creature's own skeleton and its clip packs (scaffold/creature_to_glb.py), then the glTF
+    validator when it is in the npx cache (as bound.py runs it), its counts into ID.glb.json. The joints its rig lacks and the
+    weights moved onto them (work/actions/joints.json, #11377) and the Gaussians it darkens (work/actions/shade.json, #11383) go in
+    with it; then run creature_actions.py again, which reads the packs this rewrites."""
+    edits = [[f'--{name}', n.work / 'actions' / f'{name}.json'] for name in ('joints', 'shade')]
+    sh(['python3', 'workers/py/gsplat_suite/scaffold/creature_to_glb.py', fin, fin, n.id] + [x for f in edits if f[1].exists() for x in f],
+       log=fin / 'glb.log')
+    val = subprocess.run('ls -d "$HOME"/.npm/_npx/*/node_modules/gltf-validator 2>/dev/null | head -1', shell=True, capture_output=True, text=True).stdout.strip()
+    rep = json.loads((fin / f'{n.id}.glb.json').read_text())
+    if val:
+        js = ("const v=require(process.argv[1]);const fs=require('fs');(async()=>{const r=await v.validateBytes(new Uint8Array(fs.readFileSync(process.argv[2])));"
+              "console.log(`${r.issues.numErrors} errors, ${r.issues.numWarnings} warnings`);})();")
+        files = [f'{n.id}.glb'] + [c['file'] for c in rep['clips'].values()]
+        rep['validator'] = {f: subprocess.run(['node', '-e', js, val, str(fin / f)], capture_output=True, text=True).stdout.strip() for f in files}
+        (fin / f'{n.id}.glb.json').write_text(json.dumps(rep, indent=1) + '\n')
+        bad = [f for f, r in rep['validator'].items() if not r.startswith('0 errors')]
+        if bad:
+            raise SystemExit(f'{n.id}: the glTF validator found errors in {bad}')
+    print(f"{n.id}: Engine GLB {n.id}.glb ({rep['joints']} joints, {rep['splats']} splats, {rep['bytes'] / 1e6:.1f} MB), clips {sorted(rep['clips'])}"
+          + (f", validator {rep.get('validator')}" if val else ''))
+
+
+def ship_creature(n, a):
+    """A non-humanoid creature (no 09-game/bound/sizes: its round-1 free fit is bound after the fact to a rig of its own, asset-pipeline
+    docs/creature-splats.md): file its Workbench playable (full-bake.vsplat, scaffold.glb with the rig and clips, character.json) as
+    09-game/bound/final by hard links, write the Engine GLB on the creature's own skeleton with its clip packs (creature_to_glb.py;
+    bound_to_glb.py maps only the 22 Mixamo bones), and record Patch's approval with the final in 09-game's bound_final (size, his
+    words, date, route), as `dagger-char bound --step choose` does for a humanoid: the step tracker rewrites the stage note when the
+    step ends, and page.py reads bound_final. Patch 2026-12-01: "all good to be finalized and marked ready for dagger export".
+    --glb-only writes the GLB of a creature already filed again (its words from bound_final, or --said)."""
+    import re, time
+    sys.path.insert(0, str(REPO / 'workers/py/gsplat_suite/character')); import dagger_char as dc
+    fin = n.ch / '09-game/bound/final'; g = json.loads((n.ch / 'character.json').read_text())['stages']['09-game']
+    bf = g.get('bound_final') or {}
+    if a.glb_only:
+        n.need(fin / 'character.json', step='ship')
+        said = a.said or bf.get('said') or (re.search(r'Patch \([0-9-]+\): "(.*?)"\.', g.get('note', '')) or [None, None])[1]
+        ino = (fin / 'full-bake.vsplat').stat().st_ino   # the final's files are hard links into the playable it was filed from
+        route = bf.get('route') or next((p_.parent.parent.name.removeprefix('bound-') for p_ in n.k.glob('bound-*/playable/full-bake.vsplat')
+                                         if p_.stat().st_ino == ino), None) or (re.search(r'own rig \((\w+),', g.get('note', '')) or [None, '?'])[1]
+        on = a.on or bf.get('on') or time.strftime('%Y-%m-%d')
+        if not said:
+            raise SystemExit(f'static-npc ship {n.id} --glb-only: no words of Patch recorded; give --said')
+    else:
+        if not a.said:
+            raise SystemExit('static-npc ship: --said "Patch\'s words" (ship only after his look)')
+        found = sorted(n.k.glob('bound-*/playable/character.json'))
+        src = Path(a.from_dir) if a.from_dir else (found[0].parent if len(found) == 1 else None)
+        if src is None or not (src / 'character.json').exists():
+            raise SystemExit(f'static-npc ship {n.id}: give --from PLAYABLE_DIR, one of {[str(f.parent.relative_to(REPO)) for f in found]}')
+        src = src.resolve()
+        if fin.exists():
+            old = fin.with_name(f"final.before-{time.strftime('%Y%m%d-%H%M%S')}"); fin.rename(old); print(f'{n.id}: the old final is {old.name}')
+
+        def link(s_, d_):
+            try:
+                os.link(s_, d_)
+            except OSError:
+                shutil.copy2(s_, d_)
+        shutil.copytree(src, fin, copy_function=link)
+        said, on, route = a.said, a.on or time.strftime('%Y-%m-%d'), src.parent.name.removeprefix('bound-')
+    man = json.loads((fin / 'character.json').read_text()); size = Path(man['body']).stem
+    creature_glb(n, fin)
+    note = (f"runtime body: {size} - Patch ({on}): \"{said}\". Creature: the round-1 free fit bound to its own rig ({route}), the Workbench "
+            f"playable filed as the final; Engine GLB {n.id}.glb on its own skeleton (creature_to_glb.py), clips {sorted(man.get('clips', {}))} as clip packs.")
+
+    def fn(m):
+        m['stages']['09-game']['bound_final'] = {'size': size, 'said': said, 'on': on, 'route': route, 'engine_glb': f'{n.id}.glb', 'recorded': dc.NOW()}
+        dc.set_state(m, '09-game', 'approved', note, by='static-npc ship', approved_by=f'Patch, {on}')
+    dc.patch(n.id, fn)
+    print(f'{n.id}: final {fin.relative_to(REPO)} ({size}, {route})')
+    sh([REPO / 'workers/py/gsplat_suite/character/dagger-char', 'page'])
+    if not a.glb_only:
+        cms_link(n)
+
+
+def step_csize(n, a):
+    """A shipped non-humanoid creature's runtime body (2026-12-01, Patch: "Yes, distil them"): bound_run.sh csize distils its round-1
+    bake to N Gaussians (--sizes, default npc.json sizes, 32000) on the GPU host (--gpu or npc.json gpu_host: a Colab runtime through
+    colab-lane.sh STEPS=csize), binds it to the creature's rig, then makes it the final: NAME.vsplat as character.json's body with
+    the full bake as a variant, the full bake's GLB kept as ID-full-bake.glb, ID.glb written again from the distilled body
+    (creature_to_glb.py), and 09-game bound_final's size set to NAME."""
+    import time
+    sys.path.insert(0, str(REPO / 'workers/py/gsplat_suite/character')); import dagger_char as dc
+    fin = n.ch / '09-game/bound/final'; n.need(fin / 'character.json', step='ship')
+    g = json.loads((n.ch / 'character.json').read_text())['stages']['09-game']; bf = g.get('bound_final') or {}
+    if not bf.get('route'):
+        raise SystemExit(f'{n.id}: no route in 09-game bound_final (ship it first)')
+    count = int(a.sizes.split(',')[0]) if a.sizes else int(n.cfg['sizes'][0]); name = f'{count // 1000}k'
+    route = n.k / f"bound-{bf['route']}"; out = route / 'sizes' / name
+    env = {**n.env, **n.gpu_env, 'CHAR': n.id, 'BOUND_NAME': route.name, 'SCAFFOLD': str(fin / 'scaffold.glb')}
+    sh(['workers/py/gsplat_suite/scaffold/bound_run.sh', n.work, f'{n.rid}-A', 'csize', str(count)], env=env)
+    n.need(out / f'{name}.vsplat', step='csize')
+    if (fin / f'{n.id}.glb').exists() and not (fin / f'{n.id}-full-bake.glb').exists():
+        (fin / f'{n.id}.glb').rename(fin / f'{n.id}-full-bake.glb')
+        if (fin / f'{n.id}.glb.json').exists():
+            (fin / f'{n.id}.glb.json').rename(fin / f'{n.id}-full-bake.glb.json')
+    for f in (f'{name}.vsplat', 'creature_size.json'):
+        if (fin / f).exists():
+            (fin / f).unlink()
+        os.link(out / f, fin / f)
+    man = json.loads((fin / 'character.json').read_text())
+    full = man.get('variants', {}).get('full-bake') or man['body']
+    man.update(body=f'{name}.vsplat', variants={'full-bake': full})
+    (fin / 'character.json').unlink(); (fin / 'character.json').write_text(json.dumps(man, indent=2) + '\n')   # unlink first: it is a hard link into the playable
+    creature_glb(n, fin)
+    rep = json.loads((out / 'creature_size.json').read_text()); sc = rep.get('score', {})
+
+    def fn(m):
+        st = m['stages']['09-game']; st['bound_final'] = dict(st.get('bound_final') or {}, size=name, full_bake_glb=f'{n.id}-full-bake.glb',
+                                                              distil={'gaussians': rep['gaussians'], 'score': sc, 'on': time.strftime('%Y-%m-%d')})
+        b = st['bound_final']
+        st['note'] = (f"runtime body: {name} - Patch ({b.get('on')}): \"{b.get('said')}\". Creature: the round-1 free fit bound to its own rig "
+                      f"({b.get('route')}), distilled to {rep['gaussians']} Gaussians and bound again; Engine GLB {n.id}.glb on its own skeleton, "
+                      f"the full bake's {n.id}-full-bake.glb beside it, clips as clip packs.")
+    dc.patch(n.id, fn)
+    sh([REPO / 'workers/py/gsplat_suite/character/dagger-char', 'page'])
+    print(f"{n.id}: final body {name} ({rep['gaussians']} Gaussians) {json.dumps(sc)[:200]}")
+
+
+def step_ship(n, a):
+    cfg = n.cfg
+    if n.creature and not (n.ch / '09-game/bound/sizes').exists():
+        return ship_creature(n, a)
+    if not a.size or not a.said:
+        raise SystemExit('static-npc ship: --size NAME and --said "Patch\'s words" (ship only after his look)')
+    D = REPO / 'workers/py/gsplat_suite/character/dagger-char'
+    sh([D, 'bound', n.id, '--step', 'choose', '--size', a.size, '--patch-said', a.said])
+    fin = n.ch / '09-game/bound/final'; tris = int(cfg.get('core_tris', 2400))
+    if tris:
+        sh([OPEN3D_PY, 'workers/py/gsplat_suite/scaffold/core_extract.py', fin / f'{n.id}.glb', fin / 'scaffold.glb', fin, n.id,
+            '--tris', str(tris), '--voxel', '0.007'] + ([] if n.walker else ['--clips', f"{fin / f'{n.id}-idle.glb'},{fin / f'{n.id}-look.glb'}"]), log=fin / 'core.log')
+        r = json.loads((fin / f'{n.id}-core.json').read_text())
+        print(f"{n.id}: core {r['triangles']} triangles, {r['rest_poke_points_consensus']} rest pokes, splats behind it from the front {r['early_z']['front']['splat_pct']}%")
+    sh([D, 'page'])
+    cms_link(n)
+
+
+def step_status(n, a):
+    marks = [('init', n.ch / '01-concept/approved/front.png'), ('keys', n.keys / 'front.png'), ('clay', n.clay / 'front.png'),
+             ('mesh', n.mesh / 'model.glb'), ('rig', n.scaffold / 'scaffold.glb'), ('guide', n.guide / str(n.cfg['size'])),
+             ('clip', n.clip_dir() / 'review.mp4'), ('bake', n.k / 'bake/r1-data/views.json'),
+             ('bound', n.k / 'bound/bound-cleaned/splat.npz'), ('preview', n.k / 'bound/idle/renders'),
+             ('r1', n.k / 'bake/r1/splat.npz'), ('graft', n.k / f"bound/sizes/{n.cfg['sizes'][0] // 1000}k-graft/splat.npz"),
+             *([('walk', n.k / 'bound/sizes' / walk_names(n)[0][2] / 'splat.npz')] if n.walker and walk_names(n) else []),
+             ('publish', n.ch / '09-game/bound/playable/character.json'), ('ship', n.ch / f'09-game/bound/final/{n.id}.glb')]
+    for name, p in marks:
+        print(f"  {'done' if p.exists() else '    '}  {name:8s} {p.relative_to(REPO)}")
+    edited = [x for x in BRIEF if (n.brief / x).exists() and (n.brief / x).read_bytes() != (TEMPLATES / x).read_bytes()]
+    print(f"  prompts written for this character: {', '.join(edited) or 'none yet'}")
+
+
+# The CMS's character stages page (authoring/cms, #pipelines) reads each character.json; static-npc keeps it current, so a character's
+# place in the non-linear run is visible there (Patch 2026-11-25). step: (stage folders, state when done, what comes next)
+TRACK = {'init': (('00-brief', '01-concept'), 'approved', 'keys'), 'keys': (('01-concept',), 'approved', 'clay'),
+         'clay': (('02-guide',), 'on-hold', 'mesh'), 'mesh': (('02-guide',), 'on-hold', 'rig'), 'rig': (('02-guide',), 'on-hold', 'guide'),
+         'guide': (('02-guide',), 'approved', 'clip'), 'clip': (('03-clip',), 'approved', 'bake'),
+         'bake': (('04-cutouts', '05-cameras', '06-first-fit', '07-refine'), 'approved', 'r1 (Colab)'),
+         'r1': (('07-refine',), 'approved', 'bound'), 'bound': (('08-final',), 'on-hold', 'graft'),
+         'graft': (('08-final',), 'on-hold', 'walk or publish'), 'hands': (('08-final',), 'on-hold', 'walk'),
+         'walk': (('08-final',), 'on-hold', 'publish'), 'preview': (('08-final',), 'on-hold', 'publish'),
+         'publish': (('09-game',), 'needs-Patch', "Patch's look in the Workbench, then ship"), 'ship': (('09-game',), 'approved', None)}
+GPU_STEPS = {'clay', 'clip', 'bake', 'r1', 'bound', 'walk', 'preview'}
+SPLAT_STEPS = {'bake', 'r1', 'bound', 'walk', 'preview', 'csize'}   # gsplat and the bake's GPU stages: never the GPU lab (2026-11-28)
+
+
+def track(n, step, phase, err=''):
+    """Write a step's start, end or failure into character.json (dagger_char.patch: locked, so the lanes' steps never clobber each other)."""
+    if step not in TRACK or not (n.ch / 'character.json').exists():
+        return
+    try:
+        sys.path.insert(0, str(REPO / 'workers/py/gsplat_suite/character')); import dagger_char as dc
+        import time
+        stages, done, nxt = TRACK[step]; t = 'found on disk' if getattr(n, 'syncing', False) else time.strftime('%m-%d %H:%M')
+        try:
+            host = n.gpu if step in GPU_STEPS else 'local'
+        except SystemExit:
+            host = '?'
+        pub = getattr(n, 'published', [])
+
+        def fn(m):
+            for st in stages:
+                if phase == 'start':
+                    dc.set_state(m, st, 'running', by='static-npc', why=f'{step} on {host} since {t}')
+                elif phase == 'fail':
+                    dc.set_state(m, st, 'failed', by='static-npc', why=f'{step} failed {t}: {err.strip()[-160:]}')
+                else:
+                    state = 'on-hold' if (step == 'bake' and st == '07-refine') else done
+                    w = f'{step} done {t}' + (f' - next: {nxt}' if nxt and state != 'approved' else '')
+                    if step == 'publish' and pub:
+                        w = f'published {t}: ' + ', '.join(x for x, _ in pub) + f' - next: {nxt}'
+                        m['stages'][st]['review'] = {'batch': {'id': pub[0][0], 'url': pub[0][1], 'created': dc.NOW(),   # page.py reads id, url, created
+                                                               'sets': [{'name': x, 'url': u} for x, u in pub]}}
+                    dc.set_state(m, st, state, by='static-npc', note=w if state == 'approved' else '', why='' if state == 'approved' else w)
+            if phase == 'done':   # what waited on this step is done now
+                for k in dc.STAGE_KEYS[:dc.STAGE_KEYS.index(stages[0])]:
+                    if m['stages'][k]['state'] in ('on-hold', 'running'):
+                        dc.set_state(m, k, 'approved', by='static-npc', note=f'done (later: {step} {t})')
+        dc.patch(n.id, fn)
+    except Exception as e:   # tracking never stops the work
+        print(f'static-npc: stage tracking skipped ({e})', flush=True)
+
+
+def step_sync(n, a):
+    """The CMS stages from what is on disk (for characters made before static-npc tracked its steps, or after a manual run): each step
+    whose output exists counts as done, in order, as if it had just finished."""
+    marks = {'init': n.ch / '01-concept/approved/front.png', 'keys': n.keys / 'front.png', 'clay': n.clay / 'front.png', 'mesh': n.mesh / 'model.glb',
+             'rig': n.scaffold / 'scaffold.glb', 'guide': n.guide / str(n.cfg['size']), 'clip': n.clip_dir() / 'frames',
+             'bake': n.k / 'bake/r1-data/views.json', 'r1': n.k / 'bake/r1/splat.npz', 'bound': n.k / 'bound/bound-cleaned/splat.npz',
+             'graft': n.k / f"bound/sizes/{n.cfg['sizes'][0] // 1000}k-graft/splat.npz",
+             'walk': (n.k / 'bound/sizes' / walk_names(n)[0][2] / 'splat.npz') if n.walker and walk_names(n) else n.ch / '-',
+             'publish': n.ch / '09-game/bound/playable/character.json', 'ship': n.ch / f'09-game/bound/final/{n.id}.glb'}
+    done = [k for k, p in marks.items() if p.exists()]; n.syncing = True
+    pubs = AP / 'live-evidence/publications/imports'   # the newest Workbench sets (dagger-char bound publish names them so)
+    for key in ('sizes', 'full-bake'):
+        names = sorted(pubs.glob(f'{n.id}-bound-{key}-playable-*')) if pubs.exists() else []
+        if names:
+            n.published = getattr(n, 'published', []) + [(names[-1].name, 'http://192.168.1.10:8960/#?root=active-evidence&id=import%3A' + names[-1].name)]
+    for k in done:
+        track(n, k, 'done')
+    print(f'{n.id}: stages synced from disk: {", ".join(done) or "nothing yet"}')
+
+
+STEPS = {'init': step_init, 'keys': step_keys, 'clay': step_clay, 'mesh': step_mesh, 'rig': step_rig, 'guide': step_guide,
+         'clip': step_clip, 'bake': step_bake, 'bound': step_bound, 'preview': step_preview, 'r1': step_r1, 'walk': step_walk, 'hands': step_hands,
+         'graft': step_graft, 'publish': step_publish, 'ship': step_ship, 'csize': step_csize, 'status': step_status, 'sync': step_sync}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('step', choices=list(STEPS)); ap.add_argument('id')
+    ap.add_argument('--cms', help='init: the CMS character id (default ID when it is npc-NNN)');
+    ap.add_argument('--walker', action='store_true', help='init: a figure that walks (Meshy API rig, Mixamo clips, the walk step)')
+    ap.add_argument('--creature', choices=['quadruped', 'spider', 'ghost', 'flyer', 'biped'], help='init: an animated creature that is not a humanoid (creature-NNN)')
+    ap.add_argument('--from', dest='from_dir', help='init: take front.png (and back.png, side.png) from this folder instead of the CMS approval; ship (a non-humanoid creature): the playable folder to file when it has several')
+    ap.add_argument('--on', help="ship (creature): the date of Patch's decision (default today)")
+    ap.add_argument('--glb-only', action='store_true', help='ship (creature already filed): write its Engine GLB and clip packs again')
+    ap.add_argument('--side', choices=('right', 'left'), help='init --from with a side.png: which side of the figure it shows (default right)')
+    ap.add_argument('--back-required', action='store_true', help='init: fail when the CMS has no approved back (default: front-only)'); ap.add_argument('--name', help='init: a short name')
+    ap.add_argument('--tolerance', type=int, help='keys: flood_cut tolerance (default 9)')
+    ap.add_argument('--cutter', choices=['klein', 'flood'], help='keys: AlphaAnything Klein on a Halo (creatures\' default) or flood_cut (the others\')')
+    ap.add_argument('--gpu', help='clay, clip, bake, r1, bound, walk: where the GPU work runs (npc.json "gpu_host"; default gpu-lab; den-m5, den-nimo, or runpod-* for the gsplat steps)')
+    ap.add_argument('--mesher', choices=['meshy', 'hy2mv', 'tripo'], help='mesh: default meshy, hy2mv on a content block, tripo for a Tripo site mesh made by hand')
+    ap.add_argument('--rigger', choices=['meshy', 'fit'], help="rig (walker): meshy (API rig, default; falls back to fit when Meshy can't estimate the pose) or fit (fit_rig.py: the target skeleton fitted to the mesh)")
+    ap.add_argument('--size', help='clip: orbit size in px (default 1920); ship: the runtime size to ship (e.g. 32k-graft)')
+    ap.add_argument('--said', help="ship: Patch's words")
+    ap.add_argument('--from-turned', choices=['forward'], help="hands: the bodies carry an earlier turn with this target; apply the difference (npc-468)")
+    ap.add_argument('--resume', choices=['mattes', 'cams', 'fuse', 'r0', 'rings', 'refs', 'vace', 'match', 'r1data'], help='bake: start at this stage instead of frames (creature-024 resumed at match)')
+    ap.add_argument('--to', choices=['cams', 'fuse', 'r0', 'r1data', 'r1'], help='bake: last stage (default r1data; r1 adds the free round-1 fit; fuse with --gpu den-m5 to solve the cameras on a Halo and leave round 0 on for Colab)')
+    ap.add_argument('--sizes', help='bound/preview: runtime Gaussian counts, comma-separated (default npc.json sizes, 32000)')
+    ap.add_argument('--force', action='store_true', help='use a prompt that is still 021\'s template')
+    a = ap.parse_args()
+    n = Npc(a.id); n.gpu_arg = a.gpu
+    if a.step in SPLAT_STEPS and n.gpu == 'gpu-lab':
+        raise SystemExit(f'static-npc {a.step}: the GPU lab is ComfyUI-only for splat work (Patch 2026-11-28, after a round 0 there crashed '
+                         'the lab twice): give --gpu den-nimo|den-m5 (or npc.json "gpu_host"), or a runpod-*/colab-* alias; '
+                         'never colab for nude or bawdy figures. clay and clip may stay on the lab.')
+    if a.step == 'init':
+        STEPS[a.step](n, a); track(n, 'init', 'done'); return
+    track(n, a.step, 'start')
+    try:
+        STEPS[a.step](n, a)
+    except BaseException as e:
+        track(n, a.step, 'fail', str(e) or type(e).__name__); raise
+    track(n, a.step, 'done')
+
+
+if __name__ == '__main__':
+    main()

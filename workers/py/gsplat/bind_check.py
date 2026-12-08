@@ -32,7 +32,8 @@ from pathlib import Path
 import numpy as np
 
 RD = Path(__file__).resolve().parent
-sys.path.insert(0, str(RD / 'authoring/tools/people/splat/scaffold'))
+sys.path.insert(0, str(RD))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gsplat_suite' / 'scaffold'))
 from retarget_clip import load_rig, retarget   # noqa: E402
 
 XBOT_BIND = RD / 'local/art/generated/people/dagger-characters/batches/xbot-bind.json'

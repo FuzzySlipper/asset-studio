@@ -23,6 +23,10 @@ type NpcConfig struct {
 	CPUHost      string         `json:"cpu_host,omitempty"`
 	GPUHost      string         `json:"gpu_host,omitempty"`
 	Backdrop     string         `json:"backdrop,omitempty"`
+	ExtraRing    string         `json:"extra_ring,omitempty"`
+	FaceShare    float64        `json:"face_share,omitempty"`
+	ViewYaw      float64        `json:"view_yaw,omitempty"`
+	RustyHuman   map[string]any `json:"rusty_human,omitempty"`
 	Skirt        bool           `json:"skirt,omitempty"`
 	RigidProp    string         `json:"rigid_prop,omitempty"`
 	UseMannequin *bool          `json:"use_mannequin,omitempty"`

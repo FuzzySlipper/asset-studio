@@ -72,6 +72,8 @@ func main() {
 		err = runPortrait(args)
 	case "attachment":
 		err = runAttachment(args)
+	case "comfy":
+		err = runComfy(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -111,6 +113,7 @@ Commands:
   icon           Initialize icon specs and audit 24px-48px readability (--json)
   portrait       Crop portraits and generate hurt/critical/dead/guarding/poisoned states
   attachment     List and validate socket attachment records (--json)
+  comfy          Submit ComfyUI workflows, upload refs, and download outputs (--json)
   version        Print studio CLI version`)
 }
 
@@ -249,9 +252,18 @@ func runCatalog(args []string) error {
 
 func runReview(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: studio review <list|export-ledger> [--project DIR] [--scope SCOPE] [--json]")
+		return fmt.Errorf("usage: studio review <create|show|batches|list|export-ledger> [flags]")
 	}
 	sub := args[0]
+	switch sub {
+	case "create":
+		return runReviewBatchCreate(args[1:])
+	case "show":
+		return runReviewBatchShow(args[1:])
+	case "batches":
+		return runReviewBatchesList(args[1:])
+	}
+
 	fs := flag.NewFlagSet("review "+sub, flag.ExitOnError)
 	projectDir := fs.String("project", ".", "Project directory")
 	scope := fs.String("scope", "", "Optional scope/category filter")
@@ -288,16 +300,20 @@ func runReview(args []string) error {
 		}
 		return writeJSON(ledger)
 	default:
-		return fmt.Errorf("unknown review subcommand %q (expected list|export-ledger)", sub)
+		return fmt.Errorf("unknown review subcommand %q (expected create|show|batches|list|export-ledger)", sub)
 	}
 }
 
 func runFeed(args []string) error {
-	if len(args) < 1 || args[0] != "publish" {
-		return fmt.Errorf("usage: studio feed publish --url URL --title TITLE [--note NOTE] [--mode single|side_by_side|swipe] <files...>")
+	if len(args) < 1 || (args[0] != "publish" && args[0] != "send") {
+		return fmt.Errorf("usage: studio feed <send|publish> [--url HUB_URL] [--project ID] --title TITLE [--note NOTE] [--mode single|side_by_side|swipe] <files...>")
 	}
-	fs := flag.NewFlagSet("feed publish", flag.ExitOnError)
-	feedURL := fs.String("url", os.Getenv("ASSET_STUDIO_FEED_URL"), "Feed URL (e.g. http://192.168.1.10:8960/feed)")
+	fs := flag.NewFlagSet("feed "+args[0], flag.ExitOnError)
+	defaultFeed := os.Getenv("ASSET_STUDIO_FEED_URL")
+	if defaultFeed == "" {
+		defaultFeed = defaultHubURL() + "/api/v1/feed"
+	}
+	feedURL := fs.String("url", defaultFeed, "Feed URL (defaults to Asset Studio Hub /api/v1/feed)")
 	title := fs.String("title", "Asset Proof", "Drop title")
 	note := fs.String("note", "", "Optional note")
 	mode := fs.String("mode", "single", "View mode (single|side_by_side|swipe)")
@@ -387,6 +403,64 @@ func runParahuman(args []string) error {
 		}
 		fmt.Printf("Preset: %s (%s, %s)\n  Height: %vm | Bones: %v | Verts: %v | Tris: %v\n",
 			*preset, *quality, *surface, out["heightM"], out["bones"], out["vertices"], out["triangles"])
+		return nil
+
+	case "export-glb":
+		fs := flag.NewFlagSet("parahuman export-glb", flag.ExitOnError)
+		preset := fs.String("preset", "mpfb-wayfarer", "MPFB2 preset ID")
+		quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
+		surface := fs.String("surface", "mannequin", "Surface mode (stick|mannequin|blockout|styled)")
+		pose := fs.String("pose", "portrait", "Pose preset name")
+		configJSON := fs.String("config-json", "", "Optional JSON file (e.g. orbit/rusty_human.json) with preset/params/pose/guide_surface")
+		outPath := fs.String("out", "", "Output .glb path")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(subArgs)
+
+		if *outPath == "" {
+			return fmt.Errorf("--out is required")
+		}
+		rpcParams := map[string]any{
+			"preset":  *preset,
+			"quality": *quality,
+			"surface": *surface,
+			"pose":    *pose,
+			"out":     *outPath,
+		}
+		if *configJSON != "" {
+			raw, err := os.ReadFile(*configJSON)
+			if err != nil {
+				return fmt.Errorf("read --config-json %s: %w", *configJSON, err)
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				return fmt.Errorf("parse --config-json %s: %w", *configJSON, err)
+			}
+			if p, ok := cfg["preset"].(string); ok && p != "" {
+				rpcParams["preset"] = p
+			}
+			if q, ok := cfg["quality"].(string); ok && q != "" {
+				rpcParams["quality"] = q
+			}
+			if gs, ok := cfg["guide_surface"].(string); ok && gs != "" {
+				rpcParams["surface"] = gs
+			} else if s, ok := cfg["surface"].(string); ok && s != "" {
+				rpcParams["surface"] = s
+			}
+			if po, ok := cfg["pose"]; ok && po != nil {
+				rpcParams["pose"] = po
+			}
+			if pr, ok := cfg["params"]; ok && pr != nil {
+				rpcParams["params"] = pr
+			}
+		}
+		var out map[string]any
+		if err := worker.Call(ctx, "parahuman.export_glb", rpcParams, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		fmt.Printf("Exported Parahuman GLB -> %s (%v bytes)\n", out["out"], out["bytes"])
 		return nil
 
 	case "export-vdtm":

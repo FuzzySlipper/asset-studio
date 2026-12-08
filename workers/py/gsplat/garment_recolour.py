@@ -52,7 +52,7 @@ from scipy.spatial import cKDTree
 LAB = 'http://192.168.1.20:8188'
 RD = Path(__file__).resolve().parent
 AP = Path(__file__).resolve().parent
-T = RD / 'authoring/tools/people/splat/scaffold'
+T = Path(__file__).resolve().parents[1] / 'gsplat_suite' / 'scaffold'
 WB = 'http://192.168.1.10:8960/#?root=active-evidence&id=import%3A'
 trip = lambda s: tuple(float(v) for v in s.split(','))
 
