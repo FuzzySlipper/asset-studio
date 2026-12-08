@@ -1909,6 +1909,7 @@ export function drapeFullWardrobe(
  */
 const DETAIL_TRANSFER_KEYS: readonly (keyof HumanParams)[] = [
   'body.shoulderWidth',
+  'body.shoulderSlope',
   'body.chestWidth',
   'body.chestDepth',
   'body.waistWidth',

@@ -162,10 +162,174 @@ export const bustRootBlendLayer: SculptLayer = {
   },
 };
 
+function landmarkCentroid(P: ArrayLike<number>, indices: readonly number[]): [number, number, number] {
+  let x = 0, y = 0, z = 0;
+  for (const i of indices) {
+    x += P[i * 3];
+    y += P[i * 3 + 1];
+    z += P[i * 3 + 2];
+  }
+  const n = Math.max(1, indices.length);
+  return [x / n, y / n, z / n];
+}
+
+let cachedShoulderGirdle: Float32Array | undefined;
+
+/**
+ * How much of a shoulder lift each vertex carries: all of it on the arms and
+ * hands, easing to none at the neck root and down the ribcage. Torso weights are
+ * relaxed against their neighbours so the arm-to-torso join has no step.
+ */
+function shoulderGirdleMask(mesh: SculptMesh): Float32Array {
+  if (cachedShoulderGirdle) return cachedShoulderGirdle;
+  const base = loadMpfbMesh();
+  const P = base.base;
+  const left = landmarkCentroid(P, base.landmarks.shoulderL);
+  const right = landmarkCentroid(P, base.landmarks.shoulderR);
+  const midX = (left[0] + right[0]) / 2;
+  const half = Math.max(1e-4, Math.abs(left[0] - right[0]) / 2);
+  const shoulderY = (left[1] + right[1]) / 2;
+
+  const mask = new Float32Array(MPFB_SKIN_VERTS);
+  const free: number[] = [];
+  for (let i = 0; i < MPFB_SKIN_VERTS; i++) {
+    const region = mesh.regions[i];
+    if (region >= 3 && region <= 6) {
+      mask[i] = 1;
+    } else if (region === 0) {
+      const y = P[i * 3 + 1];
+      // The lift fades out down the side of the ribcage over a long band, so the
+      // armpit wall stretches a little everywhere instead of a lot in one place.
+      const lateral = smoothstep(0.3 * half, 0.95 * half, Math.abs(P[i * 3] - midX));
+      const vertical = smoothstep(shoulderY - 1.7 * half, shoulderY - 0.55 * half, y);
+      mask[i] = lateral * vertical;
+      if (y > shoulderY - 1.8 * half) free.push(i);
+    }
+  }
+  const next = new Float32Array(free.length);
+  for (let pass = 0; pass < 40; pass++) {
+    for (let f = 0; f < free.length; f++) {
+      const i = free[f];
+      const nb = mesh.neighbors[i];
+      let sum = 0;
+      for (const j of nb) sum += mask[j];
+      next[f] = nb.length ? 0.5 * mask[i] + (0.5 * sum) / nb.length : mask[i];
+    }
+    for (let f = 0; f < free.length; f++) mask[free[f]] = next[f];
+  }
+  cachedShoulderGirdle = mask;
+  return mask;
+}
+
+/** Per-vertex weight of the shoulder-slope lift, for diagnostics and tests. Read-only. */
+export function shoulderSlopeMask(): Float32Array {
+  return shoulderGirdleMask(sculptMesh());
+}
+
+/** Shoulder rise or drop at full slider travel, as a fraction of half the shoulder span. */
+const SHOULDER_LIFT = 0.135;
+
+/**
+ * Raises the shoulder girdle for square shoulders or drops it for a sloping
+ * trapezius line. The arms ride with the shoulder joint, so they keep their shape.
+ */
+export const shoulderSlopeLayer: SculptLayer = {
+  id: 'shoulder-slope',
+  label: 'Shoulder slope',
+  amount: (params) => (0.5 - clamp01(params['body.shoulderSlope'])) * 2,
+  apply(P, amount, mesh) {
+    const weight = shoulderGirdleMask(mesh);
+    const { landmarks } = loadMpfbMesh();
+    const left = landmarkCentroid(P, landmarks.shoulderL);
+    const right = landmarkCentroid(P, landmarks.shoulderR);
+    const lift = amount * SHOULDER_LIFT * (Math.abs(left[0] - right[0]) / 2);
+    for (let i = 0; i < MPFB_SKIN_VERTS; i++) {
+      if (weight[i] > 0) P[i * 3 + 1] += lift * weight[i];
+    }
+  },
+};
+
+interface HeadScaleRig {
+  weight: Float32Array;
+  pivot: Int32Array;
+}
+
+let cachedHeadScale: HeadScaleRig | undefined;
+
+/** Share of crown-to-collar height the head-size blend takes up along the neck. */
+const HEAD_BLEND_SPAN = 0.22;
+
+function headScaleRig(): HeadScaleRig {
+  if (cachedHeadScale) return cachedHeadScale;
+  const mesh = sculptMesh();
+  const P = loadMpfbMesh().base;
+  const inHead = (i: number): boolean => mesh.regions[i] === 1 || mesh.regions[i] === 2;
+
+  // Surface distance of every head vertex from the collar ring where the neck joins the torso.
+  const dist = new Float64Array(MPFB_SKIN_VERTS).fill(Infinity);
+  let crownY = -Infinity, joinY = Infinity;
+  for (let i = 0; i < MPFB_SKIN_VERTS; i++) {
+    if (!inHead(i)) continue;
+    const y = P[i * 3 + 1];
+    if (y > crownY) crownY = y;
+    for (const j of mesh.neighbors[i]) {
+      if (inHead(j)) continue;
+      dist[i] = 0;
+      if (y < joinY) joinY = y;
+      break;
+    }
+  }
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let i = 0; i < MPFB_SKIN_VERTS; i++) {
+      if (!inHead(i)) continue;
+      for (const j of mesh.neighbors[i]) {
+        if (!inHead(j) || dist[j] === Infinity) continue;
+        const d = dist[j] + Math.hypot(P[i * 3] - P[j * 3], P[i * 3 + 1] - P[j * 3 + 1], P[i * 3 + 2] - P[j * 3 + 2]);
+        if (d < dist[i] - 1e-9) {
+          dist[i] = d;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const weight = new Float32Array(MPFB_SKIN_VERTS);
+  const pivot: number[] = [];
+  const band = HEAD_BLEND_SPAN * (crownY - joinY);
+  const banded = Number.isFinite(band) && band > 0;
+  for (let i = 0; i < MPFB_SKIN_VERTS; i++) {
+    if (!inHead(i)) continue;
+    weight[i] = banded ? smoothstep(0, band, dist[i]) : 1;
+    // The ring just above the blend marks the top of the neck; its centre is the scale pivot.
+    if (banded && dist[i] >= band && dist[i] < band * 1.25) pivot.push(i);
+  }
+  cachedHeadScale = { weight, pivot: Int32Array.from(pivot) };
+  return cachedHeadScale;
+}
+
+/**
+ * Per-vertex weight for head-size scaling: 1 on the skull and face, easing to 0
+ * along the neck where it joins the torso. Distance is measured over the surface
+ * from that join, so the blend follows the neck however the collar ring tilts.
+ */
+export function headScaleMask(): Float32Array {
+  return headScaleRig().weight;
+}
+
+/**
+ * Skin vertices ringing the top of the neck. Scaling the head about their centre
+ * keeps the neck its own length, so a larger head does not stretch it.
+ */
+export function headScalePivotVerts(): Int32Array {
+  return headScaleRig().pivot;
+}
+
 let initialized = false;
 
 export function ensureBuiltinSculptLayers(): void {
   if (initialized) return;
   initialized = true;
   registerSculptLayer(bustRootBlendLayer);
+  registerSculptLayer(shoulderSlopeLayer);
 }

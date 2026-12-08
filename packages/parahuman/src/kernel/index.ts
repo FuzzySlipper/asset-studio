@@ -45,8 +45,12 @@ export {
   bustJunctionMask,
   bustRootBlendLayer,
   ensureBuiltinSculptLayers,
+  headScaleMask,
+  headScalePivotVerts,
   listSculptLayers,
   registerSculptLayer,
+  shoulderSlopeLayer,
+  shoulderSlopeMask,
   type SculptLayer,
   type SculptMesh,
 } from './sculpt';

@@ -8,7 +8,7 @@ import {
   type EyeAnchorSpec,
   type UnpackedTargetBank,
 } from './pack-reader';
-import { applySculptLayers, ensureBuiltinSculptLayers } from './sculpt';
+import { applySculptLayers, ensureBuiltinSculptLayers, headScaleMask, headScalePivotVerts } from './sculpt';
 import {
   MPFB_SKIN_VERTS,
   bustFeminineWeight,
@@ -306,15 +306,16 @@ function buildDetailStack(params: HumanParams): TargetWeight[] {
   pushBipolar(out, 'head.height.decr', 'head.height.incr', (params['head.height'] - 1) / 0.14);
   pushBipolar(out, 'head.depth.decr', 'head.depth.incr', (params['head.depth'] - 1) / 0.14);
   pushBipolar(out, 'head.jawWidth.decr', 'head.jawWidth.incr', (params['head.jawWidth'] - 1) / 0.18);
-  pushBipolar(out, 'head.chin.decr', 'head.chin.incr', params['head.chin']);
+  pushBipolar(out, 'head.chin.decr', 'head.chin.incr', (params['head.chin'] - 1) / 0.2);
   pushBipolar(out, 'head.cheekbones.decr', 'head.cheekbones.incr', (params['head.cheekbones'] - 0.45) * 1.4);
   pushBipolar(out, 'head.brow.decr', 'head.brow.incr', (params['head.brow'] - 0.4) * 1.4);
   pushBipolar(out, 'head.noseWidth.decr', 'head.noseWidth.incr', (params['head.noseWidth'] - 1) / 0.25);
   pushBipolar(out, 'head.noseLength.decr', 'head.noseLength.incr', (params['head.noseLength'] - 1) / 0.2);
-  pushBipolar(out, 'head.noseTip.down', 'head.noseTip.up', params['head.noseTip']);
+  pushBipolar(out, 'head.noseTip.down', 'head.noseTip.up', (params['head.noseTip'] - 0.5) * 2);
   pushBipolar(out, 'head.eyeSize.decr', 'head.eyeSize.incr', (params['head.eyeSize'] - 1) / 0.22);
   pushBipolar(out, 'head.eyeSpacing.in', 'head.eyeSpacing.out', (params['head.eyeSpacing'] - 1) / 0.14);
-  pushBipolar(out, 'head.eyeTilt.down', 'head.eyeTilt.up', params['head.eyeTilt']);
+  // The slider is in degrees over ±10; its full travel maps onto the corner target's ±1.
+  pushBipolar(out, 'head.eyeTilt.down', 'head.eyeTilt.up', params['head.eyeTilt'] / 10);
   pushBipolar(out, 'head.mouthWidth.decr', 'head.mouthWidth.incr', (params['head.mouthWidth'] - 1) / 0.18);
   pushBipolar(out, 'head.lipThickness.decr', 'head.lipThickness.incr', (params['head.lipThickness'] - 1) / 0.35);
   pushBipolar(out, 'head.earSize.decr', 'head.earSize.incr', (params['head.earSize'] - 1) / 0.25);
@@ -790,26 +791,21 @@ export function evaluateMpfbMorph(params: HumanParams, options: EvaluateMorphOpt
   let heightM: number;
   if (maxStep >= 5) {
     prev.set(P);
-    // Optional smooth head size scale around the neck pivot
+    // Optional smooth head size scale around the top of the neck
     const headScale = clamp(params['frame.headSize'], 0.84, 1.18);
     if (Math.abs(headScale - 1) > 1e-4) {
-      const neckIdx = mesh.landmarks.neck;
+      const pivotRing = headScalePivotVerts();
+      const neckIdx = pivotRing.length ? pivotRing : mesh.landmarks.neck;
       let nx = 0, ny = 0, nz = 0;
       for (const i of neckIdx) {
         nx += P[i * 3]; ny += P[i * 3 + 1]; nz += P[i * 3 + 2];
       }
       nx /= neckIdx.length; ny /= neckIdx.length; nz /= neckIdx.length;
-      const neckY = ny;
-      const blendBand = 0.06;
+      // Full scale on the skull and face, easing to none where the neck meets the
+      // torso, so the collar ring stays put and the neck absorbs the change.
+      const headWeight = headScaleMask();
       for (let i = 0; i < MPFB_SKIN_VERTS; i++) {
-        const reg = mesh.regions[i];
-        const y = P[i * 3 + 1];
-        let w = 0;
-        if (reg === 1) w = 1;
-        else if (reg === 2 && y > neckY - blendBand) {
-          const t = clamp01((y - (neckY - blendBand)) / (blendBand * 1.4));
-          w = t * t * (3 - 2 * t);
-        }
+        const w = headWeight[i];
         if (w > 0) {
           const s = 1 + (headScale - 1) * w;
           P[i * 3] = nx + (P[i * 3] - nx) * s;
