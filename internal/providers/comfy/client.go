@@ -241,9 +241,7 @@ func (c *Client) checkHistory(ctx context.Context, promptID string) ([]OutputIma
 		Status struct {
 			StatusStr string `json:"status_str"`
 		} `json:"status"`
-		Outputs map[string]struct {
-			Images []OutputImage `json:"images"`
-		} `json:"outputs"`
+		Outputs map[string]map[string]json.RawMessage `json:"outputs"`
 	}
 	if err := json.Unmarshal(raw, &hist); err != nil {
 		return nil, false, err
@@ -257,7 +255,39 @@ func (c *Client) checkHistory(ctx context.Context, promptID string) ([]OutputIma
 	}
 	var images []OutputImage
 	for _, node := range entry.Outputs {
-		images = append(images, node.Images...)
+		for _, field := range []string{"images", "3d", "result", "files"} {
+			rawList, exists := node[field]
+			if !exists {
+				continue
+			}
+			var objs []OutputImage
+			if json.Unmarshal(rawList, &objs) == nil {
+				for _, o := range objs {
+					if o.Filename != "" {
+						if o.Type == "" {
+							o.Type = "output"
+						}
+						images = append(images, o)
+					}
+				}
+				continue
+			}
+			var strs []string
+			if json.Unmarshal(rawList, &strs) == nil {
+				for _, s := range strs {
+					s = strings.TrimSpace(s)
+					if s == "" {
+						continue
+					}
+					sub, base := "", s
+					if idx := strings.LastIndex(s, "/"); idx >= 0 {
+						sub = s[:idx]
+						base = s[idx+1:]
+					}
+					images = append(images, OutputImage{Filename: base, Subfolder: sub, Type: "output"})
+				}
+			}
+		}
 	}
 	if len(images) > 0 || entry.Status.StatusStr == "success" {
 		return images, true, nil
@@ -291,6 +321,61 @@ func (c *Client) DownloadImage(ctx context.Context, img OutputImage, outPath str
 		return err
 	}
 	return os.WriteFile(outPath, data, 0o644)
+}
+
+// WaitForTextOutputs polls /history/{promptID} until a text-output node (e.g. SplatTrainRound / SplatFreeMemory)
+// finishes and returns any `ui.text` strings emitted by its nodes.
+func (c *Client) WaitForTextOutputs(ctx context.Context, promptID string) ([]string, error) {
+	interval := c.PollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/history/"+url.PathEscape(promptID), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.HTTPClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("comfy /history HTTP %d: %s", resp.StatusCode, string(raw))
+		}
+		var hist map[string]struct {
+			Status struct {
+				StatusStr string `json:"status_str"`
+			} `json:"status"`
+			Outputs map[string]map[string]json.RawMessage `json:"outputs"`
+		}
+		if err := json.Unmarshal(raw, &hist); err != nil {
+			return nil, err
+		}
+		if entry, ok := hist[promptID]; ok {
+			if entry.Status.StatusStr == "error" {
+				return nil, fmt.Errorf("comfy prompt %s failed: %s", promptID, string(raw))
+			}
+			var texts []string
+			for _, node := range entry.Outputs {
+				if rawText, exists := node["text"]; exists {
+					var list []string
+					if json.Unmarshal(rawText, &list) == nil {
+						texts = append(texts, list...)
+					}
+				}
+			}
+			if len(texts) > 0 || entry.Status.StatusStr == "success" {
+				return texts, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+	}
 }
 
 // RunGraph queues graph, waits for completion, and downloads the first image to outPath.

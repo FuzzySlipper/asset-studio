@@ -454,7 +454,7 @@ class HairGeomBuilder {
         const b = a + 1;
         const c = baseStart + (ie + 1) * stride + ia;
         const d = c + 1;
-        this.pushQuad(a, c, d, b);
+        this.pushQuad(a, b, d, c);
       }
     }
   }

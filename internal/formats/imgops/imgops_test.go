@@ -51,3 +51,45 @@ func TestOKLabFloodCutoutAndSpriteSheet(t *testing.T) {
 		t.Fatalf("LoadBatchSpec got %d tasks, err=%v", len(tasks), err)
 	}
 }
+
+func TestAuditIconAndPortraitStates(t *testing.T) {
+	// Well-framed high-contrast 96x96 icon with clear margin
+	icon := image.NewNRGBA(image.Rect(0, 0, 96, 96))
+	for y := 16; y < 80; y++ {
+		for x := 16; x < 80; x++ {
+			icon.SetNRGBA(x, y, color.NRGBA{R: 210, G: 165, B: 60, A: 255})
+		}
+	}
+	res := AuditIcon("icons/shield.png", icon)
+	if !res.Pass || res.FillRatio <= 0.3 || res.MinMarginPx48 < 4 {
+		t.Fatalf("expected well-framed icon to pass audit, got: %+v", res)
+	}
+
+	// Empty transparent icon should fail
+	empty := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	emptyRes := AuditIcon("icons/empty.png", empty)
+	if emptyRes.Pass {
+		t.Fatalf("expected empty icon to fail audit, got: %+v", emptyRes)
+	}
+
+	// CropPortrait + GenerateAllPortraitStates
+	tmp := t.TempDir()
+	src := image.NewNRGBA(image.Rect(0, 0, 128, 128))
+	for y := 0; y < 128; y++ {
+		for x := 0; x < 128; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 150, G: 120, B: 100, A: 255})
+		}
+	}
+	cropped := CropPortrait(src, 0.1, 0.05, 0.8, 0.8, 96)
+	if cropped.Bounds().Dx() != 96 || cropped.Bounds().Dy() != 96 {
+		t.Fatalf("expected 96x96 cropped portrait, got %v", cropped.Bounds())
+	}
+	basePath := filepath.Join(tmp, "knight.png")
+	if err := WritePNG(basePath, cropped); err != nil {
+		t.Fatalf("WritePNG: %v", err)
+	}
+	written, err := GenerateAllPortraitStates(basePath, tmp, nil)
+	if err != nil || len(written) != 5 {
+		t.Fatalf("GenerateAllPortraitStates got %d files, err=%v", len(written), err)
+	}
+}

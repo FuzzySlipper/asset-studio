@@ -800,6 +800,7 @@ function buildDrapedGarmentMesh(
     // Cloaks, tabards, and belts skin strictly to torso/pelvis bones so tails/belts never split between legs;
     // Tops exclude hands (5,6), head (1,2), and feet (9,10) so wrist cuffs never bind to fingers and collars never bind to the jaw.
     const torsoOnly = garment.weightMode === 'torso' || garment.kind === 'cloak' || garment.kind === 'tabard' || garment.kind === 'belt';
+    const isShoulderArmor = garment.kind === 'armor' && garment.name.includes('pauldron');
     const isTop =
       garment.kind === 'tunic' ||
       garment.kind === 'robe' ||
@@ -810,9 +811,11 @@ function buildDrapedGarmentMesh(
       garment.kind === 'jerkin';
     const sourceTris = torsoOnly
       ? getMpfbRegionTriangles([0])
-      : isTop
-        ? getMpfbRegionTriangles([0, 3, 4, 7, 8])
-        : mesh.skinTri;
+      : isShoulderArmor
+        ? getMpfbRegionTriangles([0, garment.name.endsWith('.R') ? 4 : 3])
+        : isTop
+          ? getMpfbRegionTriangles([0, 3, 4, 7, 8])
+          : mesh.skinTri;
     const transferred = transferGarmentWeights(
       { P: morph.skinPositions, T: sourceTris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
       garment.positions,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
+	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
@@ -94,6 +96,175 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 	}
 
 	switch req.StageID {
+	case "reference":
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "gpu-lab",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				comfyURL := resolveComfyURL(req.Args)
+				prompt, seed := loadConceptPromptSeed(absAsset, req.Args)
+				frontGuide := filepath.Join(absAsset, "orbit", "guide", "front_shaded.png")
+				if _, err := os.Stat(frontGuide); err != nil {
+					return nil, fmt.Errorf("reference stage requires %s (run orbit-guide first): %w", frontGuide, err)
+				}
+				client := comfy.NewClient(comfyURL)
+				emit.Progress(0.15, "uploading front proxy guide to ComfyUI "+comfyURL)
+				initName, err := client.UploadImage(ctx, frontGuide, 3)
+				if err != nil {
+					return nil, err
+				}
+				opts := comfy.DefaultConceptEditOptions(prompt, seed)
+				graph := comfy.BuildConceptEditGraph(initName, opts)
+				outPath := filepath.Join(absAsset, "source.png")
+				emit.Progress(0.4, fmt.Sprintf("painting pose-locked concept (seed=%d) via %s", seed, opts.UNet))
+				if _, err := client.RunGraph(ctx, graph, outPath); err != nil {
+					return nil, err
+				}
+				emit.Progress(1.0, "saved "+outPath)
+				return map[string]any{"source": "source.png", "seed": seed, "comfyUrl": comfyURL}, nil
+			},
+			OnComplete: onDone,
+		})
+
+	case "orbit-bank":
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "gpu-lab",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				comfyURL := resolveComfyURL(req.Args)
+				prompt, seed := loadConceptPromptSeed(absAsset, req.Args)
+				srcImg := filepath.Join(absAsset, "source.png")
+				depthMp4 := filepath.Join(absAsset, "orbit", "guide", "guide_depth.mp4")
+				guideJSONPath := filepath.Join(absAsset, "orbit", "guide", "guide.json")
+				for _, p := range []string{srcImg, depthMp4, guideJSONPath} {
+					if _, err := os.Stat(p); err != nil {
+						return nil, fmt.Errorf("orbit-bank missing prerequisite %s: %w", p, err)
+					}
+				}
+				client := comfy.NewClient(comfyURL)
+				emit.Progress(0.1, "uploading source concept & depth guide video to ComfyUI")
+				refName, err := client.UploadImage(ctx, srcImg, 3)
+				if err != nil {
+					return nil, err
+				}
+				vidName, err := client.UploadImage(ctx, depthMp4, 3)
+				if err != nil {
+					return nil, err
+				}
+
+				opts := comfy.DefaultH3OrbitOptions(prompt, seed)
+				if strings.EqualFold(stringArg(req.Args, "mode", ""), "slow") {
+					opts.FastLoRA = ""
+					opts.Steps = 20
+					opts.CFG = 4.0
+					opts.ControlStrength = 0.94
+				}
+				if sz, ok := req.Args["size"].(float64); ok && sz >= 512 {
+					opts.Width = int(sz)
+					opts.Height = int(sz)
+				}
+				graph := comfy.BuildH3OrbitGraph(refName, vidName, opts)
+				bankDir := filepath.Join(absAsset, "orbit", "bank")
+				rawDir := filepath.Join(bankDir, "raw")
+				viewsDir := filepath.Join(bankDir, "views")
+				emit.Progress(0.3, fmt.Sprintf("running MiniMax H3 REF2VA orbit (%dx%d, %d frames, %d steps)", opts.Width, opts.Height, opts.Length, opts.Steps))
+				rawPaths, err := client.RunGraphAll(ctx, graph, rawDir, "r", 24)
+				if err != nil {
+					return nil, err
+				}
+				emit.Progress(0.85, fmt.Sprintf("cutting out %d orbit views via native Go FloodCutout", len(rawPaths)))
+				saved := make([]string, 0, len(rawPaths))
+				for i, rp := range rawPaths {
+					im, rErr := imgops.ReadPNG(rp)
+					if rErr != nil {
+						return nil, rErr
+					}
+					cut := imgops.Despeckle(imgops.FloodCutout(im, 18), 2)
+					vp := filepath.Join(viewsDir, fmt.Sprintf("v_%03d.png", i))
+					if wErr := imgops.WritePNG(vp, cut); wErr != nil {
+						return nil, wErr
+					}
+					saved = append(saved, vp)
+				}
+
+				// Match saved frames back to guide.json cameras (stride = SelectEveryNth)
+				rawGuide, err := os.ReadFile(guideJSONPath)
+				if err != nil {
+					return nil, err
+				}
+				var guideDoc struct {
+					Cameras []struct {
+						Frame  int     `json:"frame"`
+						YawDeg float64 `json:"yaw_deg"`
+					} `json:"cameras"`
+				}
+				if err := json.Unmarshal(rawGuide, &guideDoc); err != nil {
+					return nil, err
+				}
+				type bankView struct {
+					Frame  int     `json:"frame"`
+					YawDeg float64 `json:"yaw_deg"`
+					File   string  `json:"file"`
+				}
+				var views []bankView
+				var previewImgs []image.Image
+				for i, p := range saved {
+					fi := i * opts.SelectEveryNth
+					yaw := float64(fi) * 5.0
+					if fi < len(guideDoc.Cameras) {
+						yaw = guideDoc.Cameras[fi].YawDeg
+					}
+					views = append(views, bankView{
+						Frame:  fi,
+						YawDeg: yaw,
+						File:   "views/" + filepath.Base(p),
+					})
+					if i%3 == 0 && len(previewImgs) < 8 {
+						if im, rErr := imgops.ReadPNG(p); rErr == nil {
+							previewImgs = append(previewImgs, im)
+						}
+					}
+				}
+				if len(previewImgs) > 0 {
+					sheet := imgops.ContactSheet(previewImgs, 8, 256, 256, 4)
+					_ = imgops.WritePNG(filepath.Join(bankDir, "contact_sheet.png"), sheet)
+				}
+				manifestBytes, _ := json.MarshalIndent(map[string]any{
+					"schema":  "asset-studio/orbit-bank/1",
+					"seed":    seed,
+					"stride":  opts.SelectEveryNth,
+					"views":   views,
+					"comfyUrl": comfyURL,
+				}, "", "  ")
+				if err := os.WriteFile(filepath.Join(bankDir, "manifest.json"), append(manifestBytes, '\n'), 0o644); err != nil {
+					return nil, err
+				}
+				// Generate fast silhouette-overlay + magenta cutout audit sheet (< 1s)
+				auditScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "audit_sheets.py")
+				auditCmd := exec.CommandContext(ctx, "python3", auditScript, "orbit-audit", "--asset-dir", absAsset)
+				auditMetrics := map[string]any{"views": len(views), "seed": seed}
+				if outBytes, aErr := auditCmd.Output(); aErr == nil {
+					var parsed map[string]any
+					if json.Unmarshal(outBytes, &parsed) == nil {
+						if fp, ok := parsed["face_px"]; ok {
+							auditMetrics["face_px"] = fp
+						}
+					}
+				}
+				emit.Progress(1.0, fmt.Sprintf("saved %d cutout orbit views + align/cutout audit sheet", len(views)))
+				return auditMetrics, nil
+			},
+			OnComplete: onDone,
+		})
+
 	case "parahuman-proxy":
 		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
 			Project: req.Project,
@@ -111,19 +282,57 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				quality := stringArg(req.Args, "quality", "medium")
 				surface := stringArg(req.Args, "surface", "styled")
 				pose := stringArg(req.Args, "pose", "portrait")
+				var customParams map[string]any
+				var customPose any = pose
+				var mittenHands bool
+				wig := stringArg(req.Args, "wig", "")
+				if rawCfg, readErr := os.ReadFile(filepath.Join(absAsset, "parahuman.json")); readErr == nil {
+					var cfg map[string]any
+					if json.Unmarshal(rawCfg, &cfg) == nil {
+						if s, ok := cfg["preset"].(string); ok && s != "" && req.Args["preset"] == nil {
+							preset = s
+						}
+						if s, ok := cfg["quality"].(string); ok && s != "" && req.Args["quality"] == nil {
+							quality = s
+						}
+						if s, ok := cfg["surface"].(string); ok && s != "" && req.Args["surface"] == nil {
+							surface = s
+						}
+						if p, ok := cfg["pose"]; ok && p != nil && req.Args["pose"] == nil {
+							customPose = p
+						}
+						if pm, ok := cfg["params"].(map[string]any); ok {
+							customParams = pm
+						}
+						if mh, ok := cfg["mittenHands"].(bool); ok {
+							mittenHands = mh
+						}
+						if wStr, ok := cfg["wig"].(string); ok && wStr != "" && wig == "" {
+							wig = wStr
+						}
+					}
+				}
 				outGLB := filepath.Join(absAsset, "orbit", "vdtm", "proxy.glb")
 				outParts := filepath.Join(absAsset, "orbit", "vdtm", "parametric_parts.json")
 
 				emit.Progress(0.35, fmt.Sprintf("exporting MPFB2 preset=%s quality=%s -> %s", preset, quality, outGLB))
+				rpcParams := map[string]any{
+					"preset":      preset,
+					"quality":     quality,
+					"surface":     surface,
+					"pose":        customPose,
+					"mittenHands": mittenHands,
+					"out":         outGLB,
+					"partsOut":    outParts,
+				}
+				if wig != "" {
+					rpcParams["wig"] = wig
+				}
+				if customParams != nil {
+					rpcParams["params"] = customParams
+				}
 				var out map[string]any
-				err := w.Call(ctx, "parahuman.export_vdtm", map[string]any{
-					"preset":   preset,
-					"quality":  quality,
-					"surface":  surface,
-					"pose":     pose,
-					"out":      outGLB,
-					"partsOut": outParts,
-				}, &out)
+				err := w.Call(ctx, "parahuman.export_vdtm", rpcParams, &out)
 				if err != nil {
 					return nil, err
 				}
@@ -234,8 +443,38 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 			OnComplete: onDone,
 		})
 
+	case "orbit-guide":
+		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "orbit_guide.py")
+		cmd := append([]string{"python3", pyScript, "--asset-dir", absAsset}, req.ExtraArgs...)
+		return r.Scheduler.SubmitCommand(jobs.CommandSpec{
+			Project:    req.Project,
+			AssetID:    assetID,
+			Stage:      req.StageID,
+			Label:      def.Label,
+			Host:       "local",
+			WorkDir:    absAsset,
+			LogDir:     logDir,
+			Command:    cmd,
+			OnComplete: onDone,
+		})
+
 	case "rig":
 		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "laplacian_skin.py")
+		cmd := append([]string{"python3", pyScript, "--asset-dir", absAsset}, req.ExtraArgs...)
+		return r.Scheduler.SubmitCommand(jobs.CommandSpec{
+			Project:    req.Project,
+			AssetID:    assetID,
+			Stage:      req.StageID,
+			Label:      def.Label,
+			Host:       "local",
+			WorkDir:    absAsset,
+			LogDir:     logDir,
+			Command:    cmd,
+			OnComplete: onDone,
+		})
+
+	case "vdtm-pack":
+		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "pack_rvdtm.py")
 		cmd := append([]string{"python3", pyScript, "--asset-dir", absAsset}, req.ExtraArgs...)
 		return r.Scheduler.SubmitCommand(jobs.CommandSpec{
 			Project:    req.Project,
@@ -261,6 +500,178 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 			WorkDir:    absAsset,
 			LogDir:     logDir,
 			Command:    cmd,
+			OnComplete: onDone,
+		})
+
+	case "splat-prep", "splat-export":
+		action := strings.TrimPrefix(req.StageID, "splat-")
+		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "stage4_splat.py")
+		cmd := append([]string{"python3", pyScript, action, "--asset-dir", absAsset}, req.ExtraArgs...)
+		return r.Scheduler.SubmitCommand(jobs.CommandSpec{
+			Project:    req.Project,
+			AssetID:    assetID,
+			Stage:      req.StageID,
+			Label:      def.Label,
+			Host:       "local",
+			WorkDir:    absAsset,
+			LogDir:     logDir,
+			Command:    cmd,
+			OnComplete: onDone,
+		})
+
+	case "splat-bake":
+		forceCPU := false
+		for _, a := range req.ExtraArgs {
+			if a == "--cpu" {
+				forceCPU = true
+			}
+		}
+		if strings.EqualFold(stringArg(req.Args, "mode", ""), "cpu") {
+			forceCPU = true
+		}
+		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "stage4_splat.py")
+		homeDir, _ := os.UserHomeDir()
+		gpuLabDir := filepath.Join(homeDir, "server-access", "gpu-lab")
+		_, hasGpuLab := os.Stat(filepath.Join(gpuLabDir, "config"))
+		if forceCPU || hasGpuLab != nil {
+			cmd := []string{"python3", pyScript, "bake", "--asset-dir", absAsset}
+			return r.Scheduler.SubmitCommand(jobs.CommandSpec{
+				Project:    req.Project,
+				AssetID:    assetID,
+				Stage:      req.StageID,
+				Label:      def.Label + " (CPU)",
+				Host:       "local",
+				WorkDir:    absAsset,
+				LogDir:     logDir,
+				Command:    cmd,
+				OnComplete: onDone,
+			})
+		}
+
+		comfyURL := resolveComfyURL(req.Args)
+		steps := 10000
+		if v, ok := req.Args["steps"].(float64); ok && v > 0 {
+			steps = int(v)
+		}
+		capSplats := 100000
+		if v, ok := req.Args["cap"].(float64); ok && v > 0 {
+			capSplats = int(v)
+		}
+		shellReach := 0.012
+		if v, ok := req.Args["shellReach"].(float64); ok && v > 0 {
+			shellReach = v
+		}
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label + " (ComfyUI CUDA)",
+			Host:    "gpu-lab",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				emit.Progress(0.05, "preparing CUDA 3DGS dataset and scaffold shell")
+				prepCmd := exec.CommandContext(ctx, "python3", pyScript, "prep-cuda", "--asset-dir", absAsset)
+				prepCmd.Dir = absAsset
+				if out, err := prepCmd.CombinedOutput(); err != nil {
+					return nil, fmt.Errorf("prep-cuda failed: %w\n%s", err, strings.TrimSpace(string(out)))
+				} else {
+					emit.Log("prep-cuda: %s", strings.TrimSpace(string(out)))
+				}
+
+				sshSpec := fmt.Sprintf("ssh -F %s -i %s -o UserKnownHostsFile=%s",
+					filepath.Join(gpuLabDir, "config"),
+					filepath.Join(gpuLabDir, "identity"),
+					filepath.Join(gpuLabDir, "known_hosts"),
+				)
+				safeID := strings.Map(func(r rune) rune {
+					if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+						return r
+					}
+					return '_'
+				}, assetID)
+				workRel := "asset-studio-splats/" + safeID
+				remoteWork := "/srv/gpu-lab/workspace/" + workRel
+				localWork := filepath.Join(absAsset, "orbit", "splat", "cuda_work")
+
+				emit.Progress(0.15, "staging dataset and trainer to gpu-lab")
+				mkdirCmd := exec.CommandContext(ctx, filepath.Join(gpuLabDir, "connect"),
+					fmt.Sprintf("mkdir -p %s /srv/gpu-lab/workspace/splat-stages-tools", remoteWork))
+				if out, err := mkdirCmd.CombinedOutput(); err != nil {
+					return nil, fmt.Errorf("gpu-lab mkdir failed: %w\n%s", err, strings.TrimSpace(string(out)))
+				}
+				trainerSrc := filepath.Join(r.RepoRoot, "workers", "py", "gsplat", "train_loop_splat.py")
+				syncTrainer := exec.CommandContext(ctx, "rsync", "-az", "-e", sshSpec,
+					trainerSrc, "target:/srv/gpu-lab/workspace/splat-stages-tools/train_loop_splat.py")
+				if out, err := syncTrainer.CombinedOutput(); err != nil {
+					return nil, fmt.Errorf("rsync trainer failed: %w\n%s", err, strings.TrimSpace(string(out)))
+				}
+				syncData := exec.CommandContext(ctx, "rsync", "-az", "--delete", "--exclude", "out/", "-e", sshSpec,
+					localWork+"/", "target:"+remoteWork+"/")
+				if out, err := syncData.CombinedOutput(); err != nil {
+					return nil, fmt.Errorf("rsync cuda_work push failed: %w\n%s", err, strings.TrimSpace(string(out)))
+				}
+
+				client := comfy.NewClient(comfyURL)
+				emit.Progress(0.25, "freeing ComfyUI models via SplatFreeMemory")
+				if freeID, err := client.QueuePrompt(ctx, comfy.BuildSplatFreeMemoryWorkflow()); err == nil {
+					if texts, werr := client.WaitForTextOutputs(ctx, freeID); werr == nil && len(texts) > 0 {
+						emit.Log("SplatFreeMemory: %s", texts[0])
+					}
+				}
+
+				extraArgs := fmt.Sprintf("--scale-reg 0.02 --firm 0.008 --firm-from 0.55 --shell bound.npz --shell-reach %.4f", shellReach)
+				emit.Progress(0.35, fmt.Sprintf("running ComfyUI SplatTrainRound (%d steps, cap %d, pose_lr=2e-5) on gpu-lab", steps, capSplats))
+				trainGraph := comfy.BuildSplatTrainRoundWorkflow(comfy.SplatTrainRoundOpts{
+					WorkDir:         workRel,
+					Data:            "data",
+					Out:             "out",
+					Steps:           steps,
+					Cap:             capSplats,
+					Ring:            0,
+					PoseLR:          2e-5,
+					OpacityReg:      0.0,
+					AnchorWeight:    3.0,
+					Seed:            42,
+					ExtraArgs:       extraArgs,
+					TimeoutMinutes:  15,
+					FreeComfyModels: true,
+				})
+				trainID, err := client.QueuePrompt(ctx, trainGraph)
+				if err != nil {
+					return nil, fmt.Errorf("queue SplatTrainRound failed: %w", err)
+				}
+				texts, err := client.WaitForTextOutputs(ctx, trainID)
+				if err != nil {
+					return nil, fmt.Errorf("SplatTrainRound failed: %w", err)
+				}
+				if len(texts) > 0 {
+					emit.Log("SplatTrainRound: %s", texts[0])
+				}
+
+				emit.Progress(0.85, "pulling trained splat.npz from gpu-lab")
+				localOut := filepath.Join(localWork, "out")
+				_ = os.MkdirAll(localOut, 0o755)
+				pullCmd := exec.CommandContext(ctx, "rsync", "-az", "-e", sshSpec,
+					"target:"+remoteWork+"/out/", localOut+"/")
+				if out, err := pullCmd.CombinedOutput(); err != nil {
+					return nil, fmt.Errorf("rsync cuda_work pull failed: %w\n%s", err, strings.TrimSpace(string(out)))
+				}
+
+				emit.Progress(0.92, "binding CUDA splat back to Stage 3 14-bone skeleton")
+				ingestCmd := exec.CommandContext(ctx, "python3", pyScript, "ingest-cuda", "--asset-dir", absAsset)
+				ingestCmd.Dir = absAsset
+				ingestOut, err := ingestCmd.CombinedOutput()
+				if err != nil {
+					return nil, fmt.Errorf("ingest-cuda failed: %w\n%s", err, strings.TrimSpace(string(ingestOut)))
+				}
+				emit.Log("ingest-cuda: %s", strings.TrimSpace(string(ingestOut)))
+
+				result := map[string]any{"mode": "comfy-cuda-gsplat", "workDir": workRel, "steps": steps, "cap": capSplats}
+				if len(texts) > 0 {
+					result["comfyStatus"] = texts[0]
+				}
+				return result, nil
+			},
 			OnComplete: onDone,
 		})
 
@@ -296,4 +707,36 @@ func stringArg(m map[string]any, key, fallback string) string {
 		return s
 	}
 	return fallback
+}
+
+func resolveComfyURL(args map[string]any) string {
+	if u := stringArg(args, "comfyUrl", ""); u != "" {
+		return u
+	}
+	if env := strings.TrimSpace(os.Getenv("ASSET_STUDIO_COMFY_URL")); env != "" {
+		return env
+	}
+	return "http://192.168.1.20:8188"
+}
+
+func loadConceptPromptSeed(assetDir string, args map[string]any) (string, int64) {
+	prompt := stringArg(args, "prompt", "")
+	var seed int64 = 42071
+	if raw, err := os.ReadFile(filepath.Join(assetDir, "generation.json")); err == nil {
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) == nil {
+			if prompt == "" {
+				if p, ok := doc["prompt"].(string); ok && p != "" {
+					prompt = p
+				}
+			}
+			if s, ok := doc["seed"].(float64); ok && s != 0 {
+				seed = int64(s)
+			}
+		}
+	}
+	if prompt == "" {
+		prompt = "Stylized hand-painted fantasy RPG adventurer, crisp painterly brushwork, warm storybook illustration style"
+	}
+	return prompt, seed
 }

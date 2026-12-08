@@ -1563,12 +1563,15 @@ export function buildPatternBoots(
 
     const stride = nSeg + 1;
     for (let r = 0; r < rings.length - 1; r++) {
+      // Turned-down folded leather cuffs step downward (dy < 0), so flip quad winding to keep normals facing OUTWARD.
+      const flipOutward = cuffLen > 0.012 && rings[r + 1].y < rings[r].y;
       for (let i = 0; i < nSeg; i++) {
         const a = baseV + r * stride + i;
         const b = a + 1;
         const c = baseV + (r + 1) * stride + i;
         const d = c + 1;
-        tris.push(a, b, d, a, d, c);
+        if (flipOutward) tris.push(a, d, b, a, c, d);
+        else tris.push(a, b, d, a, d, c);
       }
     }
 
@@ -2132,7 +2135,7 @@ export function transferWardrobeToMorph(
     const outPos = new Float32Array(g.positions.length);
     const isFootwear = g.kind === 'boots' || g.kind === 'sneakers';
     const checkSkinClear = !isFootwear && g.kind !== 'belt' && g.kind !== 'cloak';
-    const minClear = g.kind === 'armor' ? 0.008 : 0.0055;
+    const halfNv = g.kind === 'armor' ? Math.floor(nv / 2) : nv;
 
     for (let v = 0; v < nv; v++) {
       let dx = 0, dy = 0, dz = 0;
@@ -2149,6 +2152,9 @@ export function transferWardrobeToMorph(
       let pz = g.positions[v * 3 + 2] + dz;
 
       if (checkSkinClear) {
+        // Solidified armor shells pack outer verts [0..halfNv) and inner verts [halfNv..nv);
+        // keep distinct clearances so inner shell never collapses onto outer shell and z-fights.
+        const minClear = g.kind === 'armor' ? (v < halfNv ? 0.0058 : 0.0022) : 0.0055;
         const s0 = indices[baseOff] * 3;
         const rx = px - targetSkin[s0];
         const ry = py - targetSkin[s0 + 1];

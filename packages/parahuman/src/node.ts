@@ -7,6 +7,86 @@ import {
   setSyncMpfbPackLoader,
   type MpfbPackName,
 } from './kernel/pack-reader.js';
+import { readWigSurface, type WigSurface } from './mesh/wig.js';
+
+export interface ReferenceWigEntry {
+  id: string;
+  label: string;
+  file: string;
+  tags?: string[];
+  source?: string;
+}
+
+function resolveNodeDataSubdir(subdir: string, envVar: string, explicit?: string): string | null {
+  const candidates: string[] = [];
+  if (explicit) candidates.push(path.resolve(explicit));
+  if (process.env[envVar]) candidates.push(path.resolve(process.env[envVar]!));
+  let cur = process.cwd();
+  for (let i = 0; i < 6; i++) {
+    candidates.push(path.join(cur, 'packages', 'parahuman-data', subdir));
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return null;
+}
+
+/** Resolve the shared Parahuman reference wig wardrobe directory (`packages/parahuman-data/wigs/`). */
+export function resolveNodeWigsDir(explicit?: string): string | null {
+  return resolveNodeDataSubdir('wigs', 'PARAHUMAN_WIGS_DIR', explicit);
+}
+
+/** List all reusable reference wigs registered in `packages/parahuman-data/wigs/`. */
+export function listReferenceWigs(dir?: string): ReferenceWigEntry[] {
+  const wigsDir = resolveNodeWigsDir(dir);
+  if (!wigsDir) return [];
+  const indexPath = path.join(wigsDir, 'index.json');
+  if (fs.existsSync(indexPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { wigs?: ReferenceWigEntry[] };
+      if (Array.isArray(parsed.wigs)) return parsed.wigs;
+    } catch {
+      // fall back to directory scan
+    }
+  }
+  return fs
+    .readdirSync(wigsDir)
+    .filter((f) => f.endsWith('.wig.json'))
+    .sort()
+    .map((file) => {
+      const id = file.replace(/\.wig\.json$/, '');
+      return { id, label: id, file };
+    });
+}
+
+/** Load a reusable `parahuman-wig/1` reference wig by catalog ID (e.g. `"ranger-shag"`) or explicit path. */
+export function loadReferenceWig(idOrPath: string, dir?: string): WigSurface {
+  const trimmed = idOrPath.trim();
+  if (!trimmed) throw new Error('Wig id or path cannot be empty');
+  let targetPath = '';
+  if (fs.existsSync(trimmed) && fs.statSync(trimmed).isFile()) {
+    targetPath = path.resolve(trimmed);
+  } else {
+    const wigsDir = resolveNodeWigsDir(dir);
+    if (!wigsDir) {
+      throw new Error(`Parahuman reference wigs directory not found while resolving "${trimmed}".`);
+    }
+    const entries = listReferenceWigs(wigsDir);
+    const match = entries.find((e) => e.id === trimmed || e.file === trimmed);
+    const cand = match
+      ? path.join(wigsDir, match.file)
+      : path.join(wigsDir, trimmed.endsWith('.wig.json') ? trimmed : `${trimmed}.wig.json`);
+    if (!fs.existsSync(cand)) {
+      throw new Error(`Reference wig "${trimmed}" not found in ${wigsDir}`);
+    }
+    targetPath = cand;
+  }
+  const raw = JSON.parse(fs.readFileSync(targetPath, 'utf-8'));
+  return readWigSurface(raw);
+}
 
 function resolveNodePackDir(explicit?: string): string {
   const candidates: string[] = [];

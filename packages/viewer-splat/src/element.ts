@@ -101,8 +101,11 @@ export class AsSplatViewerElement extends HTMLElement {
   private mountInner(): void {
     if (!this.stageEl) return;
     this.handle?.dispose();
-    const manifestUrl = this.getAttribute('manifest') || this.getAttribute('src') || undefined;
-    const splatUrl = this.getAttribute('splat-url') || undefined;
+    const rawManifest = this.getAttribute('manifest') || this.getAttribute('src') || undefined;
+    const rawSplat = this.getAttribute('splat-url') || undefined;
+    const isDirectSplat = Boolean(rawManifest && /\.(?:vsplat|spz)(?:[?#].*)?$/i.test(rawManifest));
+    const manifestUrl = isDirectSplat ? undefined : rawManifest;
+    const splatUrl = rawSplat || (isDirectSplat ? rawManifest : undefined);
     if (!manifestUrl && !splatUrl) {
       if (this.statusEl) this.statusEl.textContent = 'Set manifest="..." or splat-url="..."';
       return;
@@ -124,18 +127,23 @@ export class AsSplatViewerElement extends HTMLElement {
       onReady: (info) => {
         if (this.clipEl) {
           this.clipEl.innerHTML = '';
-          for (const [id, lbl] of [
-            ['rest', 'Rest'],
-            ...info.clips.map((c) => [c.id, c.label || c.id] as [string, string]),
-          ]) {
+          const seen = new Set<string>();
+          const entries: Array<[string, string]> = [];
+          for (const c of info.clips as Array<{ id: string; label?: string; name?: string }>) {
+            if (seen.has(c.id)) continue;
+            seen.add(c.id);
+            entries.push([c.id, c.label || c.name || c.id]);
+          }
+          if (!seen.has('rest')) entries.push(['rest', 'Rest']);
+          for (const [id, lbl] of entries) {
             const opt = document.createElement('option');
             opt.value = id;
             opt.textContent = lbl;
             this.clipEl.appendChild(opt);
           }
-          if (info.clips.length && !this.getAttribute('clip')) {
-            this.handle?.setClip?.(info.clips[0].id);
-          }
+          const pb = this.handle?.getPlayback?.() as { clip?: string } | null;
+          const activeClip = this.getAttribute('clip') || pb?.clip || info.clips[0]?.id || 'rest';
+          this.clipEl.value = activeClip;
         }
         if (this.variantEl) {
           if (info.variants.length) {
@@ -153,6 +161,16 @@ export class AsSplatViewerElement extends HTMLElement {
         }
         if (this.statusEl) this.statusEl.textContent = `Ready · ${info.joints} bones`;
         dispatchStudioEvent(this, 'as:ready', info);
+      },
+      onChange: (pb) => {
+        if (!pb) return;
+        const playing = Boolean(pb.playing);
+        this.playing = playing;
+        const playBtn = this.querySelector<HTMLButtonElement>('[data-act="play"]');
+        if (playBtn) playBtn.textContent = playing ? 'Pause' : 'Play';
+        if (this.clipEl && typeof pb.clip === 'string' && this.clipEl.value !== pb.clip) {
+          this.clipEl.value = pb.clip;
+        }
       },
       onError: (err) => {
         if (this.statusEl) this.statusEl.textContent = `Error: ${err.message}`;

@@ -100,6 +100,8 @@ export interface VdtmPartRange {
   vertCount: number;
   triStart: number;
   triCount: number;
+  /** Non-overlapping packed atlas tile `[uMin, vMin, uMax, vMax]` in `[0, 1]`. */
+  uvRect?: [number, number, number, number];
 }
 
 export interface VdtmExportStats {
@@ -174,6 +176,7 @@ export interface VdtmExportResult {
   /** Raw typed arrays for direct programmatic inspection / tests. */
   positions: Float32Array;
   normals: Float32Array;
+  uvs: Float32Array;
   indices: Uint32Array;
   runtimeBoneIds: Uint8Array;
   runtimeBoneWeights: Float32Array;
@@ -523,11 +526,11 @@ function cullCoveredSkinMesh(
             const py = samplePts[o + 1] - vy;
             const pz = samplePts[o + 2] - vz;
             const d2 = px * px + py * py + pz * pz;
-            if (d2 > 0.055 * 0.055) continue;
+            if (d2 > 0.036 * 0.036) continue;
             const alongN = px * nx + py * ny + pz * nz;
-            if (alongN < -0.004 || alongN > 0.052) continue;
+            if (alongN < 0.0005 || alongN > 0.034) continue;
             const perp2 = d2 - alongN * alongN;
-            if (perp2 <= 0.032 * 0.032) {
+            if (perp2 <= 0.016 * 0.016) {
               hit = true;
               break;
             }
@@ -538,16 +541,20 @@ function cullCoveredSkinMesh(
     if (hit) covered[v] = 1;
   }
 
-  // Erode coverage by 1 vertex ring so skin right at collar/cuff/hem openings is ALWAYS retained (zero daylight gaps!)
-  const eroded = new Uint8Array(covered);
+  // Erode coverage by 2 vertex rings so skin near collar/armhole/cuff/hem rims is ALWAYS retained (zero floating-limb gaps!)
+  let eroded = new Uint8Array(covered);
   const idx = skin.indices;
-  for (let t = 0; t < idx.length; t += 3) {
-    const a = idx[t], b = idx[t + 1], c = idx[t + 2];
-    if (!covered[a] || !covered[b] || !covered[c]) {
-      eroded[a] = 0;
-      eroded[b] = 0;
-      eroded[c] = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Uint8Array(eroded);
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+      if (!eroded[a] || !eroded[b] || !eroded[c]) {
+        next[a] = 0;
+        next[b] = 0;
+        next[c] = 0;
+      }
     }
+    eroded = next;
   }
 
   const kept: number[] = [];
@@ -687,12 +694,13 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
     const baseOuter = capPos.length / 3;
     const insetFrac = Math.min(0.32, Math.max(0.10, 0.012 / Math.max(0.03, perim / (2 * Math.PI))));
 
-    // Outer loop vertices + inward-recessed lip ring
+    // Outer loop vertices + inward-recessed lip ring (radial UVs so cap tiles never collapse to a point)
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
+      const theta = (2 * Math.PI * i) / k;
       capPos.push(vx, vy, vz);
-      capUv.push(m.uvs[rep * 2], m.uvs[rep * 2 + 1]);
+      capUv.push(0.5 + 0.45 * Math.cos(theta), 0.5 + 0.45 * Math.sin(theta));
       for (let b = 0; b < 4; b++) {
         capIds.push(m.runtimeIds[rep * 4 + b]);
         capWts.push(m.runtimeWeights[rep * 4 + b]);
@@ -702,11 +710,12 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
+      const theta = (2 * Math.PI * i) / k;
       const ix = vx + (cx - vx) * insetFrac;
       const iy = vy + (cy - vy) * insetFrac;
       const iz = vz + (cz - vz) * insetFrac;
       capPos.push(ix, iy, iz);
-      capUv.push(m.uvs[rep * 2], m.uvs[rep * 2 + 1]);
+      capUv.push(0.5 + 0.25 * Math.cos(theta), 0.5 + 0.25 * Math.sin(theta));
       for (let b = 0; b < 4; b++) {
         capIds.push(m.runtimeIds[rep * 4 + b]);
         capWts.push(m.runtimeWeights[rep * 4 + b]);
@@ -759,6 +768,144 @@ function toBase64(bytes: Uint8Array): string {
 
 function round3(v: number): number {
   return Number(v.toFixed(4));
+}
+
+/**
+ * Deterministically packs per-part canonical UVs into disjoint, padded tiles inside `[0, 1]^2`,
+ * weighted by 3D surface area (with a modest density boost for head/hair/eyes).
+ */
+function packPartRangesAtlasUvs(
+  allPos: number[],
+  allUv: number[],
+  allIdx: number[],
+  partRanges: VdtmPartRange[],
+  pad = 0.006,
+): void {
+  interface PartBox {
+    range: VdtmPartRange;
+    uMin: number;
+    vMin: number;
+    uSpan: number;
+    vSpan: number;
+    baseW: number;
+    baseH: number;
+  }
+
+  const boxes: PartBox[] = [];
+  for (const range of partRanges) {
+    if (range.vertCount <= 0 || range.triCount <= 0) continue;
+
+    // 1. Compute 3D surface area for proportional texel density
+    let area3d = 0;
+    for (let t = range.triStart; t < range.triStart + range.triCount; t++) {
+      const a = allIdx[t * 3] * 3;
+      const b = allIdx[t * 3 + 1] * 3;
+      const c = allIdx[t * 3 + 2] * 3;
+      const ux = allPos[b] - allPos[a], uy = allPos[b + 1] - allPos[a + 1], uz = allPos[b + 2] - allPos[a + 2];
+      const vx = allPos[c] - allPos[a], vy = allPos[c + 1] - allPos[a + 1], vz = allPos[c + 2] - allPos[a + 2];
+      const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+      area3d += 0.5 * Math.hypot(cx, cy, cz);
+    }
+
+    // 2. Measure existing UV bounds (generate cylindrical fallback if degenerate)
+    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    for (let v = range.vertStart; v < range.vertStart + range.vertCount; v++) {
+      const u = allUv[v * 2], vv = allUv[v * 2 + 1];
+      if (Number.isFinite(u) && Number.isFinite(vv)) {
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (vv < vMin) vMin = vv;
+        if (vv > vMax) vMax = vv;
+      }
+    }
+    if (!Number.isFinite(uMin) || uMax - uMin < 1e-4 || vMax - vMin < 1e-4) {
+      let cx = 0, cz = 0, yMin = Infinity, yMax = -Infinity;
+      for (let v = range.vertStart; v < range.vertStart + range.vertCount; v++) {
+        cx += allPos[v * 3];
+        cz += allPos[v * 3 + 2];
+        const y = allPos[v * 3 + 1];
+        if (y < yMin) yMin = y;
+        if (y > yMax) yMax = y;
+      }
+      cx /= range.vertCount;
+      cz /= range.vertCount;
+      const ySpan = Math.max(1e-4, yMax - yMin);
+      for (let v = range.vertStart; v < range.vertStart + range.vertCount; v++) {
+        const ang = Math.atan2(allPos[v * 3] - cx, allPos[v * 3 + 2] - cz);
+        allUv[v * 2] = (ang + Math.PI) / (2 * Math.PI);
+        allUv[v * 2 + 1] = (allPos[v * 3 + 1] - yMin) / ySpan;
+      }
+      uMin = 0; uMax = 1; vMin = 0; vMax = 1;
+    }
+
+    const uSpan = Math.max(1e-4, uMax - uMin);
+    const vSpan = Math.max(1e-4, vMax - vMin);
+    const aspect = Math.max(0.35, Math.min(2.8, uSpan / vSpan));
+    let weight = Math.max(area3d, 0.012);
+    if (range.garmentName === 'skin_head' || range.garmentName === 'hair' || range.garmentName === 'eyes') {
+      weight *= 1.6;
+    } else if (range.garmentName === 'garment_cap') {
+      weight = Math.min(weight, 0.015);
+    }
+    const baseH = Math.sqrt(weight / aspect);
+    const baseW = baseH * aspect;
+    boxes.push({ range, uMin, vMin, uSpan, vSpan, baseW, baseH });
+  }
+
+  if (boxes.length === 0) return;
+
+  // Sort tallest-first for clean shelf packing
+  const sorted = [...boxes].sort((a, b) => b.baseH - a.baseH || b.baseW - a.baseW);
+
+  const tryPack = (scale: number): Array<{ box: PartBox; u0: number; v0: number; w: number; h: number }> | null => {
+    let x = pad;
+    let y = pad;
+    let rowH = 0;
+    const placed: Array<{ box: PartBox; u0: number; v0: number; w: number; h: number }> = [];
+    for (const box of sorted) {
+      const w = box.baseW * scale;
+      const h = box.baseH * scale;
+      if (w + 2 * pad > 1 || h + 2 * pad > 1) return null;
+      if (x + w + pad > 1) {
+        x = pad;
+        y += rowH + pad;
+        rowH = 0;
+      }
+      if (y + h + pad > 1) return null;
+      placed.push({ box, u0: x, v0: y, w, h });
+      x += w + pad;
+      if (h > rowH) rowH = h;
+    }
+    return placed;
+  };
+
+  // Binary search maximum uniform scale that fits inside [0, 1]^2
+  let lo = 0.01;
+  let hi = 4.0;
+  let best = tryPack(lo);
+  while (tryPack(hi) !== null && hi < 64) hi *= 2;
+  for (let iter = 0; iter < 28; iter++) {
+    const mid = 0.5 * (lo + hi);
+    const p = tryPack(mid);
+    if (p) {
+      best = p;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  if (!best) return;
+
+  for (const { box, u0, v0, w, h } of best) {
+    const { range, uMin, vMin, uSpan, vSpan } = box;
+    for (let v = range.vertStart; v < range.vertStart + range.vertCount; v++) {
+      const nu = Math.max(0, Math.min(1, (allUv[v * 2] - uMin) / uSpan));
+      const nv = Math.max(0, Math.min(1, (allUv[v * 2 + 1] - vMin) / vSpan));
+      allUv[v * 2] = u0 + nu * w;
+      allUv[v * 2 + 1] = v0 + nv * h;
+    }
+    range.uvRect = [round3(u0), round3(v0), round3(u0 + w), round3(v0 + h)];
+  }
 }
 
 function ensureNodeFileReader(): void {
@@ -1358,14 +1505,14 @@ export async function exportVdtmProfile(
     waist: [jSpine1[0], round3(jPelvis[1] + 0.06), jPelvis[2]],
   };
 
-  // Pass 2: cull covered skin triangles (outer shell only)
+  // Pass 2: cull covered skin triangles (outer shell only).
+  // Rigid armor pieces (pauldrons, bracers, greaves) float over cloth/skin and must NEVER carve holes in the limbs underneath.
   const coverGarments = extracted.filter(
     (m) =>
       m.garmentName === 'top' ||
       m.garmentName === 'bottom' ||
       m.garmentName === 'belt' ||
-      m.garmentName === 'boots' ||
-      m.garmentName === 'armor',
+      m.garmentName === 'boots',
   );
   const hasFootwear = human.params['outfit.shoes'] !== 'barefoot' && coverGarments.some((m) => m.garmentName === 'boots');
   const neckCutoffY = jNeck[1] - 0.04;
@@ -1387,7 +1534,7 @@ export async function exportVdtmProfile(
     }
   }
 
-  // Pass 3: close garment openings (single-sided outer shell + inward-recessed caps, NO shell doubling!)
+  // Pass 3: close single-sided garment openings (armor shells are already solidified, so skip 'armor')
   const capAdditions: Array<{ source: ExtractedMesh; cap: CapGeometry }> = [];
   let garmentOpenLoopsClosed = 0;
   let garmentCapTris = 0;
@@ -1396,8 +1543,7 @@ export async function exportVdtmProfile(
       if (
         m.garmentName === 'top' ||
         m.garmentName === 'bottom' ||
-        m.garmentName === 'boots' ||
-        m.garmentName === 'armor'
+        m.garmentName === 'boots'
       ) {
         const cap = buildOpeningCaps(m);
         if (cap.indices.length > 0) {
@@ -1695,6 +1841,10 @@ export async function exportVdtmProfile(
     }
   }
 
+  // Pass 5b: pack every part's canonical UVs into non-overlapping atlas tiles in [0, 1] x [0, 1].
+  // Preserves MPFB2 skin UVs and pattern garment 2D UVs while preventing cross-part UV overlap.
+  packPartRangesAtlasUvs(allPos, allUv, allIdx, partRanges);
+
   // Pass 6: assemble single-sided Three.js SkinnedMesh on the 14-bone VDTM runtime skeleton and export GLB
   const positions = new Float32Array(allPos);
   const normals = new Float32Array(allNorm);
@@ -1804,6 +1954,7 @@ export async function exportVdtmProfile(
     metadata,
     positions,
     normals,
+    uvs,
     indices,
     runtimeBoneIds,
     runtimeBoneWeights,

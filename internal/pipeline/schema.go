@@ -159,7 +159,7 @@ type Manifest struct {
 
 // CanonicalStages defines the structured stage DAG across all supported asset tracks.
 var CanonicalStages = []StageDef{
-	// --- Character Shared Track ---
+	// --- Stage 1: Concept & Structural Proxy (Parahuman / Mannequin / Image-to-Mesh) ---
 	{
 		ID:        "concept",
 		Order:     1,
@@ -177,114 +177,116 @@ var CanonicalStages = []StageDef{
 		DependsOn: []string{"concept"},
 	},
 	{
-		ID:        "mannequin",
-		Order:     3,
-		Label:     "3. Mannequin",
-		Track:     TrackShared,
-		Summary:   "Editable 3D stick-figure mannequin pose, proportions, blockout primitives, and orbit camera framing",
-		DependsOn: []string{"reference"},
-	},
-	{
-		ID:        "orbit-guide",
-		Order:     4,
-		Label:     "4. Orbit Guide",
-		Track:     TrackShared,
-		Summary:   "3D mannequin guide cameras, depth pass, and shaded reference turntable",
-		DependsOn: []string{"mannequin"},
-	},
-	{
-		ID:        "orbit-bank",
-		Order:     5,
-		Label:     "5. Orbit Bank",
-		Track:     TrackShared,
-		Summary:   "Multi-view orbit renders, chroma cutouts, and cross-view agreement checks",
-		DependsOn: []string{"orbit-guide"},
-	},
-	{
-		ID:        "proxy-mesh",
-		Order:     6,
-		Label:     "6. Proxy Mesh",
-		Track:     TrackShared,
-		Summary:   "Multi-view 3D mesh reconstruction, remesh, silhouette alignment, and perforation check",
-		DependsOn: []string{"orbit-bank"},
-	},
-	{
-		ID:        "rig",
-		Order:     7,
-		Label:     "7. Rig & Cloth",
-		Track:     TrackShared,
-		Summary:   "Skeleton fit, Laplacian skinning weights, pre-bake gate, and optional cloth/hair masks",
-		DependsOn: []string{"proxy-mesh"},
-	},
-
-	// --- Character VDTM Track ---
-	{
-		ID:        "vdtm-pack",
-		Order:     8,
-		Label:     "8a. VDTM Pack",
-		Track:     TrackVDTM,
-		Summary:   "Portable .rvdtm binary container and CPU/GPU quality report",
-		DependsOn: []string{"rig"},
-	},
-	{
-		ID:        "vdtm-export",
-		Order:     9,
-		Label:     "9a. VDTM Export",
-		Track:     TrackVDTM,
-		Summary:   "Engine-native .vdtm descriptor, GPU-skinned .vdtm.glb, and color/depth/fallback atlases",
-		DependsOn: []string{"vdtm-pack"},
-	},
-	{
-		ID:        "vdtm-texture",
-		Order:     10,
-		Label:     "8c. Baked Texture",
-		Track:     TrackVDTM,
-		Summary:   "Orbit paintings baked into a single UV texture on the proxy with error comparison",
-		DependsOn: []string{"rig"},
-	},
-
-	// --- Character Bound 3DGS Splat Track ---
-	{
-		ID:        "splat-prep",
-		Order:     11,
-		Label:     "8b. Splat Prep",
-		Track:     TrackSplat,
-		Summary:   "Interior RGB edge-inpaint, Solv3R cameras, harmonic point init, and shell envelope",
-		DependsOn: []string{"rig"},
-	},
-	{
-		ID:        "splat-bake",
-		Order:     12,
-		Label:     "9b. Splat Bake",
-		Track:     TrackSplat,
-		Summary:   "Bound 3DGS GPU training (splat.npz + held-out PSNR score + runtime distillation)",
-		DependsOn: []string{"splat-prep"},
-	},
-	{
-		ID:        "splat-export",
-		Order:     13,
-		Label:     "10b. Splat Export",
-		Track:     TrackSplat,
-		Summary:   "Bound animation clips, playable .vsplat/.spz bundle, and Engine GLB",
-		DependsOn: []string{"splat-bake"},
-	},
-
-	// --- Parahuman (MPFB2) Direct Track ---
-	{
 		ID:        "parahuman-params",
-		Order:     20,
-		Label:     "1p. Parahuman Recipe",
+		Order:     3,
+		Label:     "3a. Parahuman Recipe",
 		Track:     TrackParahuman,
 		Summary:   "MPFB2 123-bone parametric preset, macro/detail sliders, wardrobe, hair, and pose",
 		DependsOn: nil,
 	},
 	{
 		ID:        "parahuman-proxy",
-		Order:     21,
-		Label:     "2p. Parahuman Proxy",
+		Order:     4,
+		Label:     "3b. Parahuman Proxy",
 		Track:     TrackParahuman,
-		Summary:   "Warm Node worker export of skinned proxy.glb + parametric_parts.json",
+		Summary:   "Warm Node worker export of skinned proxy.glb (canonical packed UVs) + parametric_parts.json",
 		DependsOn: []string{"parahuman-params"},
+	},
+	{
+		ID:        "mannequin",
+		Order:     5,
+		Label:     "3c. Mannequin",
+		Track:     TrackShared,
+		Summary:   "Editable 3D stick-figure / proc-mesh mannequin pose, proportions, and orbit camera framing",
+		DependsOn: []string{"reference"},
+	},
+	{
+		ID:        "proxy-mesh",
+		Order:     6,
+		Label:     "4. Proxy Mesh",
+		Track:     TrackShared,
+		Summary:   "Structural 3D proxy mesh (Parahuman, proc-mesh, or multi-view image-to-mesh reconstruction)",
+		DependsOn: []string{"mannequin", "parahuman-proxy"},
+	},
+
+	// --- Stage 2: Shared Multi-View Paint Engine ---
+	{
+		ID:        "orbit-guide",
+		Order:     7,
+		Label:     "5. Orbit Guide",
+		Track:     TrackShared,
+		Summary:   "Calibrated orbit guide cameras, 16-bit rest depth maps, and shaded reference turntable",
+		DependsOn: []string{"mannequin", "parahuman-proxy", "proxy-mesh"},
+	},
+	{
+		ID:        "orbit-bank",
+		Order:     8,
+		Label:     "6. Orbit Bank",
+		Track:     TrackShared,
+		Summary:   "Multi-view H3 REF2VA orbit paintings, cutouts, and contact sheet proofs",
+		DependsOn: []string{"orbit-guide", "reference"},
+	},
+
+	// --- Stage 3: Universal Intermediate Core (Rigged & Baked Skinned Mesh) ---
+	{
+		ID:        "rig",
+		Order:     9,
+		Label:     "7. Rig & Cloth",
+		Track:     TrackShared,
+		Summary:   "Skeleton fit, Laplacian/MPFB2 skinning weights, sockets, and optional cloth/hair chains",
+		DependsOn: []string{"proxy-mesh", "parahuman-proxy"},
+	},
+	{
+		ID:        "vdtm-texture",
+		Order:     10,
+		Label:     "8. Baked Mesh (GLB)",
+		Track:     TrackShared,
+		Summary:   "Universal skinned GLB with canonical-UV baked albedo + delighting (workhorse & hybrid core)",
+		DependsOn: []string{"rig", "orbit-bank"},
+	},
+
+	// --- Stage 4a: Character VDTM Finish ---
+	{
+		ID:        "vdtm-pack",
+		Order:     11,
+		Label:     "9a. VDTM Pack",
+		Track:     TrackVDTM,
+		Summary:   "Portable .rvdtm binary container with calibrated views, 16-bit depth, and skeletal clips",
+		DependsOn: []string{"rig", "orbit-bank"},
+	},
+	{
+		ID:        "vdtm-export",
+		Order:     12,
+		Label:     "10a. VDTM Export",
+		Track:     TrackVDTM,
+		Summary:   "Engine-native .vdtm descriptor, GPU-skinned .vdtm.glb, or offline wgpu sprite sheets",
+		DependsOn: []string{"vdtm-pack"},
+	},
+
+	// --- Stage 4b: Character Bound 3DGS / BBSplat Finish ---
+	{
+		ID:        "splat-prep",
+		Order:     13,
+		Label:     "9b. Splat Prep",
+		Track:     TrackSplat,
+		Summary:   "Surface-seeded point/billboard init, cameras, and shell envelope from Stage 3 core",
+		DependsOn: []string{"vdtm-texture", "orbit-bank"},
+	},
+	{
+		ID:        "splat-bake",
+		Order:     14,
+		Label:     "10b. Splat Bake",
+		Track:     TrackSplat,
+		Summary:   "Bound 3DGS / BBSplat GPU training (splat.npz / .bbbin + runtime distillation)",
+		DependsOn: []string{"splat-prep"},
+	},
+	{
+		ID:        "splat-export",
+		Order:     15,
+		Label:     "11b. Splat Export",
+		Track:     TrackSplat,
+		Summary:   "Bound animation clips, playable .vsplat/.spz/.bbbin bundle, and Hybrid Engine GLB",
+		DependsOn: []string{"splat-bake"},
 	},
 
 	// --- 3D Prop Track ---
@@ -531,7 +533,6 @@ func RefreshStaleness(assetDir string, m *Manifest) {
 			}
 		}
 	}
-	isDaggerLayout := m.Recipe != nil && m.Recipe["layout"] == "rusty-dagger"
 	for _, def := range stages {
 		st := m.Stages[def.ID]
 		st.Stale = false
@@ -550,9 +551,6 @@ func RefreshStaleness(assetDir string, m *Manifest) {
 			continue
 		}
 		for _, depID := range def.DependsOn {
-			if isDaggerLayout && def.ID == "proxy-mesh" && depID == "orbit-bank" {
-				continue
-			}
 			dep, ok := m.Stages[depID]
 			if !ok {
 				continue

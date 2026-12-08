@@ -78,3 +78,108 @@ func TestAdoptArt2DBatchAndDiscover(t *testing.T) {
 		t.Fatalf("expected 4 downstream stages for batch-spec, got %v", down)
 	}
 }
+
+func TestUnifiedFourStageSpineOrderAndStaleness(t *testing.T) {
+	stages := StagesForTracks([]Track{TrackParahuman, TrackVDTM, TrackSplat})
+	orderOf := map[string]int{}
+	trackOf := map[string]Track{}
+	for idx, s := range stages {
+		orderOf[s.ID] = idx
+		trackOf[s.ID] = s.Track
+	}
+	wantSeq := []string{"parahuman-params", "parahuman-proxy", "orbit-guide", "orbit-bank", "rig", "vdtm-texture", "vdtm-pack", "splat-prep"}
+	for i := 1; i < len(wantSeq); i++ {
+		a, b := wantSeq[i-1], wantSeq[i]
+		if orderOf[a] >= orderOf[b] {
+			t.Fatalf("expected %s (idx=%d) before %s (idx=%d)", a, orderOf[a], b, orderOf[b])
+		}
+	}
+	if trackOf["vdtm-texture"] != TrackShared {
+		t.Fatalf("expected vdtm-texture on TrackShared as Stage 3 universal core, got %s", trackOf["vdtm-texture"])
+	}
+	down := DownstreamStages("parahuman-proxy", []Track{TrackParahuman, TrackVDTM, TrackSplat})
+	has := map[string]bool{}
+	for _, id := range down {
+		has[id] = true
+	}
+	for _, expected := range []string{"orbit-guide", "orbit-bank", "rig", "vdtm-texture", "vdtm-pack", "splat-prep"} {
+		if !has[expected] {
+			t.Fatalf("expected %s downstream of parahuman-proxy, got %v", expected, down)
+		}
+	}
+}
+
+func TestAdoptStage3TexturedGLBArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	vdtmDir := filepath.Join(dir, "orbit", "vdtm")
+	if err := os.MkdirAll(vdtmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"proxy.glb", "textured.glb", "texture.png", "orm.png", "texture_proof.png"} {
+		if err := os.WriteFile(filepath.Join(vdtmDir, f), []byte("stub-"+f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := Adopt(dir)
+	if err != nil {
+		t.Fatalf("Adopt failed: %v", err)
+	}
+	st := m.Stages["vdtm-texture"]
+	if st == nil || st.Status != StatusDone {
+		t.Fatalf("expected vdtm-texture stage done, got %+v", st)
+	}
+	got := map[string]bool{}
+	for _, o := range st.Outputs {
+		got[o.Key] = true
+	}
+	for _, want := range []string{"textured_glb", "texture_png", "orm_png", "texture_proof"} {
+		if !got[want] {
+			t.Fatalf("expected Stage 3 artifact %q adopted on vdtm-texture, got %+v", want, st.Outputs)
+		}
+	}
+}
+
+func TestAdoptStage4UnifiedSplatArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	vdtmDir := filepath.Join(dir, "orbit", "vdtm")
+	splatDir := filepath.Join(dir, "orbit", "splat")
+	if err := os.MkdirAll(vdtmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(splatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"proxy.glb", "textured.glb", "texture.png"} {
+		if err := os.WriteFile(filepath.Join(vdtmDir, f), []byte("stub-"+f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"splat_init.npz", "transforms.json", "splat_baked.npz", "bake_metrics.json", "character.json", "character.vsplat", "hybrid.glb", "splat_proof.png", "core.glb", "normals.bin"} {
+		if err := os.WriteFile(filepath.Join(splatDir, f), []byte("stub-"+f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := Adopt(dir)
+	if err != nil {
+		t.Fatalf("Adopt failed: %v", err)
+	}
+	if m.Kind != KindCharacterHybrid {
+		t.Fatalf("expected KindCharacterHybrid when both vdtm and orbit/splat exist, got %s", m.Kind)
+	}
+	for _, stageID := range []string{"splat-prep", "splat-bake", "splat-export"} {
+		st := m.Stages[stageID]
+		if st == nil || st.Status != StatusDone {
+			t.Fatalf("expected %s stage done, got %+v", stageID, st)
+		}
+	}
+	exp := m.Stages["splat-export"]
+	got := map[string]bool{}
+	for _, o := range exp.Outputs {
+		got[o.Key] = true
+	}
+	for _, want := range []string{"character_json", "character_vsplat", "hybrid_glb", "splat_proof"} {
+		if !got[want] {
+			t.Fatalf("expected Stage 4b artifact %q adopted on splat-export, got %+v", want, exp.Outputs)
+		}
+	}
+}

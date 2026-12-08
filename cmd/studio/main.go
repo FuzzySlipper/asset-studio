@@ -62,6 +62,16 @@ func main() {
 		err = runImgOps(args)
 	case "fx":
 		err = runFx(args)
+	case "wig":
+		err = runWig(args)
+	case "style":
+		err = runStyle(args)
+	case "icon":
+		err = runIcon(args)
+	case "portrait":
+		err = runPortrait(args)
+	case "attachment":
+		err = runAttachment(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -96,6 +106,11 @@ Commands:
   glb            Inspect binary glTF 2.0 (.glb) meshes, skins, and clips (--json)
   imgops         Native Go 2D image ops: cutout, tight-union sheet, montage, batch-expand
   fx             Author, validate, flag, pick drafts, and rebuild source/fx/* workspaces (--json)
+  wig            Manage & generate shared Parahuman reference wigs (list, import, generate)
+  style          Inspect, validate, initialize, and drift-audit style.json (--json)
+  icon           Initialize icon specs and audit 24px-48px readability (--json)
+  portrait       Crop portraits and generate hurt/critical/dead/guarding/poisoned states
+  attachment     List and validate socket attachment records (--json)
   version        Print studio CLI version`)
 }
 

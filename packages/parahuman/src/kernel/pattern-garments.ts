@@ -1187,6 +1187,67 @@ function countSelfCrossings(x: Float32Array, T: Uint32Array, outPairs?: [number,
   return hits;
 }
 
+/**
+ * Gentle Laplacian cloth surface fairing (re-projected outside `field` by `minClear` each pass)
+ * to relax sharp single-vertex spikes over chest/bust apexes without losing garment drape.
+ */
+function fairClothSurface(
+  field: BodyField,
+  x: Float32Array,
+  T: Uint32Array,
+  pin: Uint8Array,
+  passes = 3,
+  alpha = 0.35,
+  minClear = 0.007,
+): void {
+  const n = x.length / 3;
+  if (n === 0 || passes <= 0) return;
+  const nb: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+  for (let q = 0; q < T.length; q += 3) {
+    const a = T[q], b = T[q + 1], c = T[q + 2];
+    nb[a].add(b); nb[a].add(c);
+    nb[b].add(a); nb[b].add(c);
+    nb[c].add(a); nb[c].add(b);
+  }
+  // Preserve open boundary rims (collar, sleeve cuffs, bottom hem) so garment lengths don't shrink
+  const edgeUse = new Map<string, number>();
+  for (let q = 0; q < T.length; q += 3) {
+    const tri = [T[q], T[q + 1], T[q + 2]];
+    for (let k = 0; k < 3; k++) {
+      const u = tri[k], v = tri[(k + 1) % 3];
+      const key = u < v ? `${u}_${v}` : `${v}_${u}`;
+      edgeUse.set(key, (edgeUse.get(key) ?? 0) + 1);
+    }
+  }
+  const fixed = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (pin[i]) fixed[i] = 1;
+  for (const [key, cnt] of edgeUse) {
+    if (cnt === 1) {
+      const [uStr, vStr] = key.split('_');
+      fixed[Number(uStr)] = 1;
+      fixed[Number(vStr)] = 1;
+    }
+  }
+  const tmp = new Float32Array(x.length);
+  for (let p = 0; p < passes; p++) {
+    tmp.set(x);
+    for (let v = 0; v < n; v++) {
+      if (fixed[v] || nb[v].size === 0) continue;
+      let sx = 0, sy = 0, sz = 0;
+      for (const w of nb[v]) {
+        sx += tmp[w * 3];
+        sy += tmp[w * 3 + 1];
+        sz += tmp[w * 3 + 2];
+      }
+      const inv = 1 / nb[v].size;
+      x[v * 3] = tmp[v * 3] + alpha * (sx * inv - tmp[v * 3]);
+      x[v * 3 + 1] = tmp[v * 3 + 1] + alpha * (sy * inv - tmp[v * 3 + 1]);
+      x[v * 3 + 2] = tmp[v * 3 + 2] + alpha * (sz * inv - tmp[v * 3 + 2]);
+    }
+    field.exactOut(x, minClear);
+  }
+}
+
 export function smoothCrumples(field: BodyField, x: Float32Array, T: Uint32Array, minClear: number): number {
   let pairs: [number, number, number, number, number][] = [];
   countSelfCrossings(x, T, pairs);
@@ -1977,7 +2038,8 @@ export function drapePatternTunic(
   }
 
   // Final exact triangle-level + protrusion-tip clearance (radius >= 1.55*h ensures
-  // every sharp torso apex like lifted bust or deltoid peaks spans all 4 tangent quadrants)
+  // every sharp torso apex like lifted bust or deltoid peaks spans all 4 tangent quadrants),
+  // followed by gentle Laplacian fairing so low/medium-LOD chest drape never forms sharp 1-vertex spikes.
   const tipR = Math.max(0.038, h * 1.55);
   field.exactOut(cloth.x, 0.0085);
   for (let k = 0; k < 5 && field.tipsOut(cloth.x, 0.0095, tipR); k++) {
@@ -1987,6 +2049,7 @@ export function drapePatternTunic(
   if (field.tipsOut(cloth.x, 0.0095, tipR)) {
     field.exactOut(cloth.x, 0.0085);
   }
+  fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 3, 0.35, 0.007);
 
   const packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
   const normals = computeNormals(packed.P, packed.T);

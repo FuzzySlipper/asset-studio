@@ -73,6 +73,261 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(exported.metadata.schema).toBe('parahuman-vdtm/1');
     expect(exported.metadata.bone_names.length).toBe(VDTM_RUNTIME_BONES.length);
     expect(exported.metadata.tri_part_ids.length).toBeGreaterThan(1000);
+
+    // Verify per-part canonical UV atlas packing: every part has a valid, non-overlapping uvRect in [0, 1]
+    const rects = exported.metadata.part_ranges
+      .filter((r) => r.vertCount > 0 && r.triCount > 0)
+      .map((r) => {
+        expect(r.uvRect).toBeDefined();
+        const [u0, v0, u1, v1] = r.uvRect!;
+        expect(u0).toBeGreaterThanOrEqual(0);
+        expect(v0).toBeGreaterThanOrEqual(0);
+        expect(u1).toBeLessThanOrEqual(1);
+        expect(v1).toBeLessThanOrEqual(1);
+        expect(u1).toBeGreaterThan(u0);
+        expect(v1).toBeGreaterThan(v0);
+        for (let v = r.vertStart; v < r.vertStart + r.vertCount; v++) {
+          const u = exported.uvs[v * 2];
+          const vv = exported.uvs[v * 2 + 1];
+          expect(u).toBeGreaterThanOrEqual(u0 - 1e-3);
+          expect(u).toBeLessThanOrEqual(u1 + 1e-3);
+          expect(vv).toBeGreaterThanOrEqual(v0 - 1e-3);
+          expect(vv).toBeLessThanOrEqual(v1 + 1e-3);
+        }
+        return { name: r.name, u0, v0, u1, v1 };
+      });
+    expect(rects.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i], b = rects[j];
+        const overlaps = a.u0 < b.u1 - 1e-4 && a.u1 > b.u0 + 1e-4 && a.v0 < b.v1 - 1e-4 && a.v1 > b.v0 + 1e-4;
+        expect(overlaps, `UV rects overlap: ${a.name} vs ${b.name}`).toBe(false);
+      }
+    }
+    human.dispose();
+  });
+
+  it('keeps armored preset (mpfb-merc) pauldrons seated and avoids armor skin-cull holes or armor caps', async () => {
+    const human = createHuman({
+      params: presetParams('mpfb-merc'),
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    human.setPose('portrait');
+    const exported = await exportVdtmProfile(human);
+    // Armor shells are already solidified and must not get open-loop caps
+    const armorCaps = exported.metadata.part_ranges.filter((r) => r.name.startsWith('armor.') && r.name.endsWith('.cap'));
+    expect(armorCaps.length).toBe(0);
+    // Pauldron should stay close to the posed upperarm/shoulder (not sheared 10+ cm off into mid-air)
+    const pauldronL = exported.metadata.part_ranges.find((r) => r.name === 'armor.pauldron.L');
+    expect(pauldronL).toBeDefined();
+    const shL = exported.metadata.joints.l_shoulder;
+    const elL = exported.metadata.joints.l_elbow;
+    let sumX = 0, sumY = 0, sumZ = 0;
+    for (let v = pauldronL!.vertStart; v < pauldronL!.vertStart + pauldronL!.vertCount; v++) {
+      sumX += exported.positions[v * 3];
+      sumY += exported.positions[v * 3 + 1];
+      sumZ += exported.positions[v * 3 + 2];
+    }
+    const cx = sumX / pauldronL!.vertCount;
+    const cy = sumY / pauldronL!.vertCount;
+    const cz = sumZ / pauldronL!.vertCount;
+    // Centroid should lie near the upper deltoid between shoulder and upper 1/3 of humerus (< 12 cm from shoulder joint)
+    const distFromShoulder = Math.hypot(cx - shL[0], cy - shL[1], cz - shL[2]);
+    expect(distFromShoulder).toBeLessThan(0.12);
+    expect(cy).toBeLessThan(shL[1] + 0.08);
+    expect(cy).toBeGreaterThan(elL[1]);
+
+    // Pauldron should have NO upward shark-fin spikes (every vertex < 9 cm above shoulder joint)
+    let maxPauldronY = -Infinity;
+    for (let v = pauldronL!.vertStart; v < pauldronL!.vertStart + pauldronL!.vertCount; v++) {
+      if (exported.positions[v * 3 + 1] > maxPauldronY) maxPauldronY = exported.positions[v * 3 + 1];
+    }
+    expect(maxPauldronY - shL[1]).toBeLessThan(0.09);
+
+    // Bracer should hug the forearm closely (max radial distance from elbow->wrist axis < 6.5 cm)
+    const bracerL = exported.metadata.part_ranges.find((r) => r.name === 'armor.bracer.L');
+    expect(bracerL).toBeDefined();
+    const wrL = exported.metadata.joints.l_wrist;
+    let ax = wrL[0] - elL[0], ay = wrL[1] - elL[1], az = wrL[2] - elL[2];
+    const fLen = Math.hypot(ax, ay, az) || 1;
+    ax /= fLen; ay /= fLen; az /= fLen;
+    let maxBracerR = 0;
+    for (let v = bracerL!.vertStart; v < bracerL!.vertStart + bracerL!.vertCount; v++) {
+      const vx = exported.positions[v * 3] - elL[0];
+      const vy = exported.positions[v * 3 + 1] - elL[1];
+      const vz = exported.positions[v * 3 + 2] - elL[2];
+      const proj = vx * ax + vy * ay + vz * az;
+      const rad = Math.hypot(vx - proj * ax, vy - proj * ay, vz - proj * az);
+      if (rad > maxBracerR) maxBracerR = rad;
+    }
+    expect(maxBracerR).toBeLessThan(0.065);
+
+    // Quantitative posed 3D armor-gap check (sampled across base mesh vertices + triangle midpoints/centroids)
+    const basePts: number[] = [];
+    for (const r of exported.metadata.part_ranges) {
+      if ((r.name.startsWith('body.') || r.name.startsWith('garment.')) && !r.name.endsWith('.cap')) {
+        for (let v = r.vertStart; v < r.vertStart + r.vertCount; v++) {
+          basePts.push(exported.positions[v * 3], exported.positions[v * 3 + 1], exported.positions[v * 3 + 2]);
+        }
+        for (let t = r.triStart; t < r.triStart + r.triCount; t++) {
+          const a = exported.indices[t * 3] * 3;
+          const b = exported.indices[t * 3 + 1] * 3;
+          const c = exported.indices[t * 3 + 2] * 3;
+          const ax = exported.positions[a], ay = exported.positions[a + 1], az = exported.positions[a + 2];
+          const bx = exported.positions[b], by = exported.positions[b + 1], bz = exported.positions[b + 2];
+          const cx0 = exported.positions[c], cy0 = exported.positions[c + 1], cz0 = exported.positions[c + 2];
+          basePts.push(
+            (ax + bx + cx0) / 3, (ay + by + cy0) / 3, (az + bz + cz0) / 3,
+            (ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5,
+            (bx + cx0) * 0.5, (by + cy0) * 0.5, (bz + cz0) * 0.5,
+            (cx0 + ax) * 0.5, (cy0 + ay) * 0.5, (cz0 + az) * 0.5,
+          );
+        }
+      }
+    }
+    const measureArmorGapMm = (partName: string) => {
+      const part = exported.metadata.part_ranges.find((r) => r.name === partName);
+      expect(part, `missing ${partName}`).toBeDefined();
+      const dists: number[] = [];
+      for (let v = part!.vertStart; v < part!.vertStart + part!.vertCount; v++) {
+        const ax = exported.positions[v * 3], ay = exported.positions[v * 3 + 1], az = exported.positions[v * 3 + 2];
+        let bestD2 = Infinity;
+        for (let j = 0; j < basePts.length; j += 3) {
+          const dx = ax - basePts[j], dy = ay - basePts[j + 1], dz = az - basePts[j + 2];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestD2) bestD2 = d2;
+        }
+        dists.push(Math.sqrt(bestD2) * 1000);
+      }
+      dists.sort((a, b) => a - b);
+      const p50 = dists[Math.floor(dists.length * 0.5)];
+      const p95 = dists[Math.floor(dists.length * 0.95)];
+      return { p50, p95, max: dists[dists.length - 1] };
+    };
+    for (const pname of ['armor.pauldron.L', 'armor.pauldron.R']) {
+      const g = measureArmorGapMm(pname);
+      expect(g.p50, `${pname} p50=${g.p50.toFixed(1)}mm`).toBeLessThan(24);
+      expect(g.p95, `${pname} p95=${g.p95.toFixed(1)}mm`).toBeLessThan(36);
+    }
+    for (const bname of ['armor.bracer.L', 'armor.bracer.R']) {
+      const g = measureArmorGapMm(bname);
+      expect(g.p50, `${bname} p50=${g.p50.toFixed(1)}mm`).toBeLessThan(22);
+      expect(g.p95, `${bname} p95=${g.p95.toFixed(1)}mm`).toBeLessThan(30);
+    }
+
+    // Boot cuff triangles must have outward-facing winding (majority of cuff face normals point radially away from ankle axis)
+    const boots = exported.metadata.part_ranges.find((r) => r.name === 'garment.boots');
+    expect(boots).toBeDefined();
+    const ankL = exported.metadata.joints.l_ankle;
+    const ankR = exported.metadata.joints.r_ankle;
+    let cuffOut = 0, cuffTotal = 0;
+    for (let t = boots!.triStart; t < boots!.triStart + boots!.triCount; t++) {
+      const i0 = exported.indices[t * 3], i1 = exported.indices[t * 3 + 1], i2 = exported.indices[t * 3 + 2];
+      const p0x = exported.positions[i0 * 3], p0y = exported.positions[i0 * 3 + 1], p0z = exported.positions[i0 * 3 + 2];
+      const p1x = exported.positions[i1 * 3], p1y = exported.positions[i1 * 3 + 1], p1z = exported.positions[i1 * 3 + 2];
+      const p2x = exported.positions[i2 * 3], p2y = exported.positions[i2 * 3 + 1], p2z = exported.positions[i2 * 3 + 2];
+      const cyTri = (p0y + p1y + p2y) / 3;
+      if (cyTri < 0.25) continue; // upper shaft + folded cuff band
+      const ux = p1x - p0x, uy = p1y - p0y, uz = p1z - p0z;
+      const vx = p2x - p0x, vy = p2y - p0y, vz = p2z - p0z;
+      const nx = uy * vz - uz * vy, nz = ux * vy - uy * vx;
+      const cxTri = (p0x + p1x + p2x) / 3, czTri = (p0z + p1z + p2z) / 3;
+      const ank = cxTri >= 0 ? ankL : ankR;
+      if (nx * (cxTri - ank[0]) + nz * (czTri - ank[2]) > 0) cuffOut++;
+      cuffTotal++;
+    }
+    expect(cuffTotal).toBeGreaterThan(20);
+    expect(cuffOut / cuffTotal).toBeGreaterThan(0.95);
+    human.dispose();
+  });
+
+  it('seats full plate kit (mpfb-knight) pauldrons cleanly over cuirass without floating', async () => {
+    const human = createHuman({
+      params: presetParams('mpfb-knight'),
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    human.setPose('portrait');
+    const exported = await exportVdtmProfile(human);
+    const basePts: number[] = [];
+    for (const r of exported.metadata.part_ranges) {
+      if ((r.name.startsWith('body.') || r.name.startsWith('garment.') || r.name === 'armor.cuirass') && !r.name.endsWith('.cap')) {
+        for (let v = r.vertStart; v < r.vertStart + r.vertCount; v++) {
+          basePts.push(exported.positions[v * 3], exported.positions[v * 3 + 1], exported.positions[v * 3 + 2]);
+        }
+        for (let t = r.triStart; t < r.triStart + r.triCount; t++) {
+          const a = exported.indices[t * 3] * 3;
+          const b = exported.indices[t * 3 + 1] * 3;
+          const c = exported.indices[t * 3 + 2] * 3;
+          basePts.push(
+            (exported.positions[a] + exported.positions[b] + exported.positions[c]) / 3,
+            (exported.positions[a + 1] + exported.positions[b + 1] + exported.positions[c + 1]) / 3,
+            (exported.positions[a + 2] + exported.positions[b + 2] + exported.positions[c + 2]) / 3,
+          );
+        }
+      }
+    }
+    for (const pname of ['armor.pauldron.L', 'armor.pauldron.R']) {
+      const part = exported.metadata.part_ranges.find((r) => r.name === pname);
+      expect(part, `missing ${pname}`).toBeDefined();
+      const dists: number[] = [];
+      for (let v = part!.vertStart; v < part!.vertStart + part!.vertCount; v++) {
+        const ax = exported.positions[v * 3], ay = exported.positions[v * 3 + 1], az = exported.positions[v * 3 + 2];
+        let bestD2 = Infinity;
+        for (let j = 0; j < basePts.length; j += 3) {
+          const dx = ax - basePts[j], dy = ay - basePts[j + 1], dz = az - basePts[j + 2];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestD2) bestD2 = d2;
+        }
+        dists.push(Math.sqrt(bestD2) * 1000);
+      }
+      dists.sort((a, b) => a - b);
+      const p50 = dists[Math.floor(dists.length * 0.5)];
+      const p95 = dists[Math.floor(dists.length * 0.95)];
+      expect(p50, `knight ${pname} p50=${p50.toFixed(1)}mm`).toBeLessThan(26);
+      expect(p95, `knight ${pname} p95=${p95.toFixed(1)}mm`).toBeLessThan(38);
+    }
+    human.dispose();
+  }, 20_000);
+
+  it('mounts custom parahuman-wig/1 reference wigs with valid canonical UVs for Stage 3 baking', async () => {
+    const sampleWig = {
+      schema: 'parahuman-wig/1' as const,
+      positions: [
+        -1.0, 0.2, 0.8,
+        1.0, 0.2, 0.8,
+        1.0, 0.2, -0.9,
+        -1.0, 0.2, -0.9,
+        0.0, 0.65, 0.0,
+      ],
+      indices: [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4],
+    };
+    const human = createHuman({
+      params: presetParams('mpfb-wayfarer'),
+      quality: 'low',
+      surfaceMode: 'styled',
+      wig: sampleWig,
+      textures: false,
+      seed: 1,
+    });
+    human.setPose('portrait');
+    const exported = await exportVdtmProfile(human);
+    const wigRange = exported.metadata.part_ranges.find((r) => r.name === 'wig');
+    expect(wigRange).toBeDefined();
+    expect(wigRange!.garmentName).toBe('hair');
+    expect(wigRange!.uvRect).toBeDefined();
+    const [u0, v0, u1, v1] = wigRange!.uvRect!;
+    expect(u1).toBeGreaterThan(u0);
+    expect(v1).toBeGreaterThan(v0);
+    for (let v = wigRange!.vertStart; v < wigRange!.vertStart + wigRange!.vertCount; v++) {
+      expect(Number.isFinite(exported.uvs[v * 2])).toBe(true);
+      expect(Number.isFinite(exported.uvs[v * 2 + 1])).toBe(true);
+    }
     human.dispose();
   });
 });

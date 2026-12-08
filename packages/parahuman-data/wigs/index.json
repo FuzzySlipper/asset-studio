@@ -1,0 +1,18 @@
+{
+  "schema": "parahuman-wig-index/1",
+  "description": "Shared Parahuman reference wig wardrobe (normalized parahuman-wig/1 assets imported from image-to-mesh / sculpts). Referenced by ID in parahuman.json via {\"wig\": \"<id>\"}.",
+  "wigs": [
+    {
+      "id": "ranger-shag",
+      "label": "Ranger Shag",
+      "file": "ranger-shag.wig.json",
+      "tags": [
+        "shaggy",
+        "medium",
+        "ranger",
+        "fantasy"
+      ],
+      "source": "ranger-shag.glb"
+    }
+  ]
+}

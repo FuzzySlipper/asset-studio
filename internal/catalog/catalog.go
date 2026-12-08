@@ -465,9 +465,12 @@ func pickPrimary(files []AssetFile) *AssetFile {
 	}
 	bestIdx := 0
 	bestRank := priority[files[0].Kind]
+	isManifest := func(f AssetFile) bool {
+		return strings.EqualFold(filepath.Base(f.Path), "character.json")
+	}
 	for i := 1; i < len(files); i++ {
 		r := priority[files[i].Kind]
-		if r < bestRank {
+		if r < bestRank || (r == bestRank && files[i].Kind == "splat" && isManifest(files[i]) && !isManifest(files[bestIdx])) {
 			bestRank = r
 			bestIdx = i
 		}
@@ -605,6 +608,8 @@ func classifyKind(path string) string {
 		return "audio"
 	case strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, ".webm"):
 		return "video"
+	case strings.HasSuffix(lower, ".ttf") || strings.HasSuffix(lower, ".otf") || strings.HasSuffix(lower, ".woff") || strings.HasSuffix(lower, ".woff2"):
+		return "font"
 	case base == "prefabs.json" || base == "attachments.json" || base == "fx.json" || base == "style.json" || base == "sound_banks.json":
 		return "definition"
 	case strings.HasSuffix(lower, ".json") || strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".md"):
@@ -628,6 +633,8 @@ func kindToCategory(kind string) string {
 		return "audio"
 	case "video":
 		return "video"
+	case "font":
+		return "fonts"
 	case "definition":
 		return "definitions"
 	default:

@@ -12,13 +12,15 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/formats/glb"
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/formats/rvdtm"
+	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/splat"
 )
 
 func runPipeline(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: studio pipeline <stages|list|adopt|status> [dir] [--json]")
+		return fmt.Errorf("usage: studio pipeline <stages|list|adopt|status|run> [dir] [--json]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("pipeline "+sub, flag.ExitOnError)
@@ -102,8 +104,54 @@ func runPipeline(args []string) error {
 		}
 		return nil
 
+	case "run":
+		if len(posArgs) < 2 {
+			return fmt.Errorf("usage: studio pipeline run <asset-dir> <stage-id> [extraArgs...] [--json]")
+		}
+		assetDir := posArgs[0]
+		stageID := posArgs[1]
+		extraArgs := posArgs[2:]
+		sched := jobs.NewScheduler(2)
+		runner := pipelines.NewRunner(findRepoRoot(), sched)
+		rec, err := runner.SubmitStage(pipelines.RunStageRequest{
+			Project:   "cli",
+			AssetDir:  assetDir,
+			StageID:   stageID,
+			ExtraArgs: extraArgs,
+		})
+		if err != nil {
+			return err
+		}
+		replay, ch, unsub, err := sched.Subscribe(rec.ID)
+		if err != nil {
+			return err
+		}
+		defer unsub()
+		for _, ev := range replay {
+			if !*asJSON && ev.Line != "" {
+				fmt.Fprintln(os.Stderr, ev.Line)
+			}
+		}
+		for ev := range ch {
+			if !*asJSON && ev.Line != "" {
+				fmt.Fprintln(os.Stderr, ev.Line)
+			}
+		}
+		finalRec, _, _ := sched.Get(rec.ID)
+		if *asJSON {
+			if err := writeJSON(finalRec); err != nil {
+				return err
+			}
+		} else {
+			fmt.Printf("Stage %s -> %s (%.2fs)\n", stageID, finalRec.Status, finalRec.DurationS)
+		}
+		if finalRec.Status != jobs.StatusDone {
+			return fmt.Errorf("stage %s failed: %s", stageID, finalRec.Error)
+		}
+		return nil
+
 	default:
-		return fmt.Errorf("unknown pipeline subcommand %q (expected stages|list|adopt|status)", sub)
+		return fmt.Errorf("unknown pipeline subcommand %q (expected stages|list|adopt|status|run)", sub)
 	}
 }
 

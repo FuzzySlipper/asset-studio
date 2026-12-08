@@ -101,6 +101,31 @@ export interface AnnotationItem {
   createdAt: string;
 }
 
+export interface DiskReviewFlag {
+  id: string;
+  assetId: string;
+  sourceFile: string;
+  kind: string;
+  tag: string;
+  note: string;
+  status: string;
+  author?: string;
+  createdAt?: string;
+}
+
+export interface IconAuditResult {
+  path: string;
+  width: number;
+  height: number;
+  fillRatio: number;
+  minMarginPx48: number;
+  contrastDark: number;
+  contrastLight: number;
+  edgeSharpness: number;
+  pass: boolean;
+  warnings?: string[];
+}
+
 export interface ConceptCandidate {
   id: number;
   subject: string;

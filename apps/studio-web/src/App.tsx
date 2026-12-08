@@ -11,6 +11,8 @@ import {
   type CatalogPayload,
   type ConceptApproval,
   type ConceptCandidate,
+  type DiskReviewFlag,
+  type IconAuditResult,
   type ProjectsResponse,
   type ReviewItem,
 } from './api.js';
@@ -25,6 +27,21 @@ import { PipelinesView } from './PipelinesView.js';
 import { FxStudioView } from './FxStudioView.js';
 import { PrefabStudioView } from './PrefabStudioView.js';
 import { AttachmentStudioView } from './AttachmentStudioView.js';
+import { StyleStudioView } from './StyleStudioView.js';
+import { SoundBankStudioView } from './SoundBankStudioView.js';
+import { VignetteStudioView } from './VignetteStudioView.js';
+
+const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
+type PortraitState = (typeof PORTRAIT_STATES)[number];
+
+function parsePortraitName(name: string): { stem: string; state: PortraitState } {
+  const clean = name.replace(/\.[^.]+$/, '');
+  const m = clean.match(/^(.+)_(hurt|critical|dead|guarding|poisoned)$/i);
+  if (m) {
+    return { stem: m[1], state: m[2].toLowerCase() as PortraitState };
+  }
+  return { stem: clean, state: 'base' };
+}
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -39,6 +56,7 @@ function kindGlyph(kind: string): string {
     case 'mesh': return '🧊';
     case 'audio': return '🔊';
     case 'video': return '🎬';
+    case 'font': return 'Aa';
     case 'definition': return '⚙';
     case 'image': return '🖼';
     default: return '📦';
@@ -68,6 +86,9 @@ export function App() {
 
   const [data, setData] = useState<CatalogPayload | null>(null);
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
+  const [diskFlags, setDiskFlags] = useState<DiskReviewFlag[]>([]);
+  const [iconAudits, setIconAudits] = useState<Record<string, IconAuditResult>>({});
+  const [auditingIcons, setAuditingIcons] = useState<boolean>(false);
   const [concepts, setConcepts] = useState<{ candidates: ConceptCandidate[]; approvals: ConceptApproval[] }>({
     candidates: [],
     approvals: [],
@@ -120,14 +141,17 @@ export function App() {
     setLoading(true);
     setError(null);
     try {
-      const [cat, anns, conc] = await Promise.all([
+      const [cat, anns, conc, flagsRes] = await Promise.all([
         apiJson<CatalogPayload>(`${apiBase(pid)}/catalog`),
         apiJson<{ annotations: AnnotationItem[] }>(`${apiBase(pid)}/annotations`),
         apiJson<{ candidates: ConceptCandidate[]; approvals: ConceptApproval[] }>(`${apiBase(pid)}/concepts`),
+        apiJson<{ flags: DiskReviewFlag[] }>(`${apiBase(pid)}/review-flags`).catch(() => ({ flags: [] })),
       ]);
       setData(cat);
       setAnnotations(anns.annotations ?? []);
+      setDiskFlags(flagsRes.flags ?? []);
       setConcepts(conc);
+      setIconAudits({});
       if (cat.styleDoc?.sampling === 'nearest') {
         setPixelated(true);
       } else if (cat.styleDoc?.sampling === 'linear') {
@@ -137,6 +161,21 @@ export function App() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadIconAudits = async (pid: string) => {
+    if (!pid) return;
+    setAuditingIcons(true);
+    try {
+      const res = await apiJson<{ results: IconAuditResult[] }>(`${apiBase(pid)}/icons/audit`);
+      const map: Record<string, IconAuditResult> = {};
+      for (const r of res.results ?? []) map[r.path] = r;
+      setIconAudits(map);
+    } catch (e) {
+      showToast(`Icon audit failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setAuditingIcons(false);
     }
   };
 
@@ -197,6 +236,40 @@ export function App() {
     [records, route.assetId],
   );
 
+  useEffect(() => {
+    if (!route.project) return;
+    const isIcons = route.category === 'icons' || selectedAsset?.category === 'icons';
+    if (isIcons && Object.keys(iconAudits).length === 0 && !auditingIcons) {
+      void loadIconAudits(route.project);
+    }
+  }, [route.project, route.category, selectedAsset?.category]);
+
+  const portraitGroups = useMemo(() => {
+    const map = new Map<string, Partial<Record<PortraitState, AssetRecord>>>();
+    for (const r of records) {
+      if (r.category !== 'portraits') continue;
+      const { stem, state } = parsePortraitName(r.name);
+      const entry = map.get(stem) ?? {};
+      entry[state] = r;
+      map.set(stem, entry);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [records]);
+
+  const generatePortraitStates = async (baseRecord: AssetRecord) => {
+    if (!baseRecord.primaryFile) return;
+    try {
+      const res = await apiJson<{ written?: string[] }>(`${apiBase(route.project)}/portraits/states`, {
+        method: 'POST',
+        body: JSON.stringify({ path: baseRecord.primaryFile.path }),
+      });
+      showToast(`Generated ${res.written?.length ?? 0} portrait state variants`);
+      await reloadProject(route.project);
+    } catch (e) {
+      showToast(`Portrait state generation failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const siblingRecords = useMemo(() => {
     if (!selectedAsset) return [];
     const list = filteredRecords.some((r) => r.id === selectedAsset.id)
@@ -252,6 +325,8 @@ export function App() {
 
   const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
   const openAnnCount = annotations.filter((a) => a.status === 'open').length;
+  const openFlagCount = diskFlags.filter((f) => f.status !== 'resolved').length;
+  const totalOpenQueue = openAnnCount + openFlagCount;
   const approvedCount = Object.values(reviews).filter((r) => r.rating === 'good' || r.status === 'approved').length;
   const needsFixCount = Object.values(reviews).filter((r) => r.rating === 'bad' || r.status === 'needs-fix').length;
   const staleCount = Object.values(reviews).filter((r) => r.stale).length;
@@ -265,7 +340,7 @@ export function App() {
     { id: 'editor-prefab', label: 'Prefabs' },
     { id: 'editor-attachment', label: 'Attachments' },
     { id: 'concepts', label: 'Concepts', badge: concepts.candidates.length },
-    { id: 'reviews', label: 'Review Queue', badge: openAnnCount, badgeTone: openAnnCount > 0 ? 'as-badge-warn' : 'as-badge-ok' },
+    { id: 'reviews', label: 'Review Queue', badge: totalOpenQueue, badgeTone: totalOpenQueue > 0 ? 'as-badge-warn' : 'as-badge-ok' },
     { id: 'provenance', label: 'Provenance' },
   ];
   const liveStagePlugin = activeProjectSummary?.plugins?.find(
@@ -394,11 +469,14 @@ export function App() {
           <div class="as-nav-section">Universal Editors</div>
           {(
             [
+              ['editor-style', '🎨', 'Style & Drift'],
               ['editor-parahuman', '🧍', 'Parahuman (MPFB2)'],
               ['editor-mannequin', '🦴', '3D Mannequin'],
               ['editor-prefab', '🏛', 'Prefab Studio'],
               ['editor-attachment', '⚔', 'Socket Attachments'],
               ['editor-fx', '✨', 'FX Studio'],
+              ['editor-soundbank', '🎵', 'Sound Banks'],
+              ['editor-vignette', '🎞', 'Vignettes'],
             ] as const
           ).map(([id, icon, label]) => (
             <button
@@ -423,15 +501,19 @@ export function App() {
               projectId={route.project}
               projectTitle={activeProjectSummary?.title || route.project}
               record={selectedAsset}
+              allRecords={records}
               siblings={siblingRecords}
               review={reviews[selectedAsset.id]}
               allReviews={reviews}
               annotations={annotations.filter((a) => a.assetId === selectedAsset.id)}
+              iconAudit={selectedAsset.primaryFile ? iconAudits[selectedAsset.primaryFile.path] : undefined}
               samplingClass={samplingClass}
+              pixelated={pixelated}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
               onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
               onSelectAsset={(id) => navigate({ assetId: id })}
               onUpdateReview={(patch) => void updateReview(selectedAsset, patch)}
+              onGeneratePortraitStates={(base) => void generatePortraitStates(base)}
               onAnnotated={() => void reloadProject(route.project)}
               onToast={showToast}
             />
@@ -469,8 +551,8 @@ export function App() {
                   <div class="as-stat-lbl">Needs Re-Review</div>
                 </div>
                 <div class="as-stat-card">
-                  <div class="as-stat-val" style="color:var(--gold)">{openAnnCount}</div>
-                  <div class="as-stat-lbl">Open Annotations</div>
+                  <div class="as-stat-val" style="color:var(--gold)">{totalOpenQueue}</div>
+                  <div class="as-stat-lbl">Open Review Flags</div>
                 </div>
               </div>
 
@@ -481,6 +563,9 @@ export function App() {
                     <div class="as-toolbar-group">
                       {data.styleDoc.sampling && <span class="as-pill as-pill-muted">sampling: {data.styleDoc.sampling}</span>}
                       {data.styleDoc.lighting?.mood && <span class="as-pill as-pill-gold">{data.styleDoc.lighting.mood}</span>}
+                      <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'editor-style', assetId: '' })}>
+                        Edit Style &amp; Audit Drift →
+                      </button>
                     </div>
                   </div>
                   {data.styleDoc.palette?.colors && (
@@ -592,6 +677,88 @@ export function App() {
                   Showing {filteredRecords.length} of {records.length} assets
                   {route.search ? ` matching "${route.search}"` : ''}
                 </div>
+
+                {route.category === 'icons' && (
+                  <div class="as-panel">
+                    <div class="as-row-head">
+                      <div>
+                        <strong>24px–48px Icon Readability Audit</strong>{' '}
+                        {Object.keys(iconAudits).length > 0 && (
+                          <span class="as-pill as-pill-ok">
+                            {Object.values(iconAudits).filter((r) => r.pass).length} / {Object.values(iconAudits).length} passing
+                          </span>
+                        )}
+                      </div>
+                      <button type="button" class="as-btn as-btn-sm" disabled={auditingIcons} onClick={() => void loadIconAudits(route.project)}>
+                        {auditingIcons ? 'Auditing…' : '↻ Re-run Readability Audit'}
+                      </button>
+                    </div>
+                    {Object.values(iconAudits).some((r) => !r.pass) && (
+                      <div class="as-list">
+                        {Object.values(iconAudits)
+                          .filter((r) => !r.pass)
+                          .map((r) => (
+                            <div key={r.path} class="as-list-row" style="padding:5px 10px;font-size:11.5px">
+                              <span class="as-mono">{r.path}</span>
+                              <span class="as-pill as-pill-warn">{(r.warnings ?? []).join(' · ')}</span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {route.category === 'portraits' && portraitGroups.length > 0 && (
+                  <div class="as-portrait-strip-panel">
+                    <div class="as-row-head">
+                      <strong>Dynamic Portrait State Strips ({portraitGroups.length} characters)</strong>
+                      <span class="as-muted">Click any state to inspect, or generate missing reactive states</span>
+                    </div>
+                    {portraitGroups.map(([stem, stateMap]) => {
+                      const baseRec = stateMap.base;
+                      const missingCount = PORTRAIT_STATES.filter((st) => !stateMap[st]).length;
+                      return (
+                        <div key={stem} class="as-panel" style="padding:10px">
+                          <div class="as-row-head">
+                            <strong>{stem}</strong>
+                            {baseRec && missingCount > 0 && (
+                              <button
+                                type="button"
+                                class="as-btn as-btn-sm as-btn-primary"
+                                onClick={() => void generatePortraitStates(baseRec)}
+                              >
+                                + Generate {missingCount} Missing State{missingCount === 1 ? '' : 's'}
+                              </button>
+                            )}
+                          </div>
+                          <div class="as-portrait-strip">
+                            {PORTRAIT_STATES.map((st) => {
+                              const rec = stateMap[st];
+                              const thumb = rec ? recordThumbUrl(route.project, rec) : '';
+                              return (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  class={`as-portrait-cell ${rec ? '' : 'missing'}`}
+                                  disabled={!rec}
+                                  onClick={() => rec && navigate({ tab: 'catalog', assetId: rec.id })}
+                                >
+                                  {thumb ? (
+                                    <img src={thumb} alt={`${stem} ${st}`} class={samplingClass} loading="lazy" />
+                                  ) : (
+                                    <div class="as-portrait-placeholder">missing</div>
+                                  )}
+                                  <span class="as-mono" style="font-size:11px">{st}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div class={`as-gallery ${compactGrid ? 'compact' : ''}`}>
                   {filteredRecords.slice(0, 240).map((rec) => {
                     const rev = reviews[rec.id];
@@ -694,7 +861,32 @@ export function App() {
                 </a>
               </div>
               <div class="as-panel">
-                <h3>Open Annotations ({openAnnCount})</h3>
+                <h3>Human-to-Agent Disk Flags (`review-flags.json` · {openFlagCount} open / {diskFlags.length} total)</h3>
+                <div class="as-list">
+                  {diskFlags.length === 0 ? (
+                    <div class="as-muted">No source/**/review-flags.json files found in this project.</div>
+                  ) : (
+                    diskFlags.map((fl) => (
+                      <div key={fl.id} class="as-list-row">
+                        <div>
+                          <span class="as-pill as-pill-muted">{fl.kind}</span>{' '}
+                          <strong>{fl.assetId}</strong>{' '}
+                          {fl.tag && <span class="as-pill as-pill-gold">{fl.tag}</span>}{' '}
+                          <span>{fl.note}</span>
+                          <div class="as-muted as-mono" style="font-size:10.5px;margin-top:2px">
+                            {fl.sourceFile} {fl.author ? `· ${fl.author}` : ''} {fl.createdAt ? `· ${fl.createdAt}` : ''}
+                          </div>
+                        </div>
+                        <span class={`as-pill ${fl.status === 'resolved' ? 'as-pill-ok' : 'as-pill-warn'}`}>
+                          {fl.status}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+              <div class="as-panel">
+                <h3>Open Studio Annotations ({openAnnCount})</h3>
                 <div class="as-list">
                   {annotations.length === 0 ? (
                     <div class="as-muted">No annotations recorded yet.</div>
@@ -763,6 +955,12 @@ export function App() {
                 </div>
               )}
             </section>
+          ) : route.tab === 'editor-style' ? (
+            <StyleStudioView projectId={route.project} onToast={showToast} />
+          ) : route.tab === 'editor-soundbank' ? (
+            <SoundBankStudioView projectId={route.project} onToast={showToast} />
+          ) : route.tab === 'editor-vignette' ? (
+            <VignetteStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-parahuman' ? (
             <div class="as-editor-fill">
               <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
@@ -774,7 +972,7 @@ export function App() {
           ) : route.tab === 'editor-prefab' ? (
             <PrefabStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-attachment' ? (
-            <AttachmentStudioView projectId={route.project} onToast={showToast} />
+            <AttachmentStudioView projectId={route.project} records={records} onToast={showToast} />
           ) : (
             <FxStudioView projectId={route.project} liveStagePluginId={liveStagePluginId} onToast={showToast} />
           )}
@@ -790,30 +988,38 @@ function AssetDetailView({
   projectId,
   projectTitle,
   record,
+  allRecords,
   siblings,
   review,
   allReviews,
   annotations,
+  iconAudit,
   samplingClass,
+  pixelated,
   onBack,
   onSelectCategory,
   onSelectAsset,
   onUpdateReview,
+  onGeneratePortraitStates,
   onAnnotated,
   onToast,
 }: {
   projectId: string;
   projectTitle: string;
   record: AssetRecord;
+  allRecords: AssetRecord[];
   siblings: AssetRecord[];
   review?: ReviewItem;
   allReviews: Record<string, ReviewItem>;
   annotations: AnnotationItem[];
+  iconAudit?: IconAuditResult;
   samplingClass: string;
+  pixelated: boolean;
   onBack: () => void;
   onSelectCategory: (cat: string) => void;
   onSelectAsset: (id: string) => void;
   onUpdateReview: (patch: Partial<ReviewItem>) => void;
+  onGeneratePortraitStates: (base: AssetRecord) => void;
   onAnnotated: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -822,17 +1028,37 @@ function AssetDetailView({
   const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
   const [pairedQuery, setPairedQuery] = useState('');
   const [pairedLimit, setPairedLimit] = useState(40);
+  const [imageMode, setImageMode] = useState<'auto' | 'static'>('auto');
+  const [spriteFrameSize, setSpriteFrameSize] = useState<number>(64);
 
   useEffect(() => {
     setNote(review?.note ?? '');
     setActiveFile(record.primaryFile);
     setPairedQuery('');
     setPairedLimit(40);
+    setImageMode('auto');
   }, [record.id, review?.note]);
 
   const currentFile = activeFile ?? record.primaryFile;
   const currentUrl = currentFile ? mediaUrl(projectId, currentFile) : '';
   const currentKind = currentFile?.kind ?? record.kind;
+
+  const isSprite = currentKind === 'image' && record.category === 'sprites';
+  const isTileset = currentKind === 'image' && (record.category === 'walls' || record.category === 'tilesets');
+  const isIcon = currentKind === 'image' && record.category === 'icons';
+  const isPortrait = record.category === 'portraits';
+
+  const portraitStrip = useMemo(() => {
+    if (!isPortrait) return null;
+    const { stem } = parsePortraitName(record.name);
+    const states: Partial<Record<PortraitState, AssetRecord>> = {};
+    for (const r of allRecords) {
+      if (r.category !== 'portraits') continue;
+      const parsed = parsePortraitName(r.name);
+      if (parsed.stem === stem) states[parsed.state] = r;
+    }
+    return { stem, states };
+  }, [isPortrait, record.name, allRecords]);
 
   const idx = siblings.findIndex((r) => r.id === record.id);
   const prevAsset = idx > 0 ? siblings[idx - 1] : null;
@@ -900,6 +1126,56 @@ function AssetDetailView({
         </div>
 
         <div class="as-toolbar-group">
+          {isSprite && (
+            <>
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${imageMode === 'auto' ? 'active' : ''}`}
+                onClick={() => setImageMode('auto')}
+              >
+                Animated Sprite
+              </button>
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${imageMode === 'static' ? 'active' : ''}`}
+                onClick={() => setImageMode('static')}
+              >
+                Static Sheet
+              </button>
+              {imageMode === 'auto' && (
+                <select
+                  class="as-select"
+                  value={spriteFrameSize}
+                  onChange={(e) => setSpriteFrameSize(Number((e.target as HTMLSelectElement).value))}
+                  aria-label="Sprite frame size"
+                >
+                  {[32, 48, 64, 96, 128, 256].map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz}×{sz} px
+                    </option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
+          {isTileset && (
+            <>
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${imageMode === 'auto' ? 'active' : ''}`}
+                onClick={() => setImageMode('auto')}
+              >
+                Seamless Tileset
+              </button>
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${imageMode === 'static' ? 'active' : ''}`}
+                onClick={() => setImageMode('static')}
+              >
+                Static Image
+              </button>
+            </>
+          )}
           <button
             type="button"
             class="as-btn as-btn-sm"
@@ -951,23 +1227,119 @@ function AssetDetailView({
           })}
         </aside>
 
-        <div class="as-stage-wrap" ref={stageRef}>
-          {currentKind === 'vdtm' && currentUrl ? (
-            <as-vdtm-viewer src={currentUrl}></as-vdtm-viewer>
-          ) : currentKind === 'splat' && currentUrl ? (
-            <as-splat-viewer manifest={currentUrl} title={record.name}></as-splat-viewer>
-          ) : currentKind === 'mesh' && currentUrl ? (
-            <as-mesh-viewer src={currentUrl}></as-mesh-viewer>
-          ) : currentKind === 'image' && currentUrl ? (
-            <as-image-compare src={currentUrl} label={currentFile?.path ?? record.name}></as-image-compare>
-          ) : currentKind === 'audio' && currentUrl ? (
-            <as-audio-bank src={currentUrl} label={record.name}></as-audio-bank>
-          ) : currentKind === 'video' && currentUrl ? (
-            <video src={currentUrl} controls style="max-width:100%;max-height:100%" />
-          ) : (
-            <div class="as-stage-glyph">
-              {kindGlyph(currentKind)}
-              <span>{currentFile?.path ?? 'No interactive preview'}</span>
+        <div class="as-stage-wrap" ref={stageRef} style={isIcon || portraitStrip ? 'flex-direction:column' : undefined}>
+          <div style="flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;position:relative">
+            {currentKind === 'vdtm' && currentUrl ? (
+              <as-vdtm-viewer src={currentUrl}></as-vdtm-viewer>
+            ) : currentKind === 'splat' && currentUrl ? (
+              <as-splat-viewer manifest={currentUrl} title={record.name}></as-splat-viewer>
+            ) : currentKind === 'mesh' && currentUrl ? (
+              <as-mesh-viewer src={currentUrl}></as-mesh-viewer>
+            ) : currentKind === 'font' && currentUrl ? (
+              <FontSpecimenView url={currentUrl} name={record.name} />
+            ) : isSprite && imageMode === 'auto' && currentUrl ? (
+              <as-sprite-player
+                key={`${currentUrl}-${spriteFrameSize}`}
+                src={currentUrl}
+                frame-width={spriteFrameSize}
+                frame-height={spriteFrameSize}
+                pixelated={pixelated ? 'true' : 'false'}
+              ></as-sprite-player>
+            ) : isTileset && imageMode === 'auto' && currentUrl ? (
+              <as-tileset-tester
+                key={currentUrl}
+                src={currentUrl}
+                mode="wall-2x2"
+                pixelated={pixelated ? 'true' : 'false'}
+              ></as-tileset-tester>
+            ) : currentKind === 'image' && currentUrl ? (
+              <as-image-compare src={currentUrl} label={currentFile?.path ?? record.name}></as-image-compare>
+            ) : currentKind === 'audio' && currentUrl ? (
+              <as-audio-bank src={currentUrl} label={record.name}></as-audio-bank>
+            ) : currentKind === 'video' && currentUrl ? (
+              <video src={currentUrl} controls style="max-width:100%;max-height:100%" />
+            ) : (
+              <div class="as-stage-glyph">
+                {kindGlyph(currentKind)}
+                <span>{currentFile?.path ?? 'No interactive preview'}</span>
+              </div>
+            )}
+          </div>
+
+          {isIcon && currentUrl && (
+            <div class="as-icon-strip-wrap">
+              <div class="as-row-head">
+                <strong style="font-size:12px">24px–48px Display Readability Strip</strong>
+                {iconAudit && (
+                  <div class="as-toolbar-group" style="font-size:11px">
+                    <span class={`as-pill ${iconAudit.pass ? 'as-pill-ok' : 'as-pill-warn'}`}>
+                      {iconAudit.pass ? 'PASS' : 'WARN'}
+                    </span>
+                    <span class="as-mono as-muted">
+                      fill {(iconAudit.fillRatio * 100).toFixed(0)}% · margin {iconAudit.minMarginPx48.toFixed(1)}px · dark {iconAudit.contrastDark.toFixed(1)} · light {iconAudit.contrastLight.toFixed(1)} · edge {iconAudit.edgeSharpness.toFixed(2)}
+                    </span>
+                  </div>
+                )}
+              </div>
+              {iconAudit && (iconAudit.warnings?.length ?? 0) > 0 && (
+                <div class="as-stale-banner">{iconAudit.warnings!.join(' · ')}</div>
+              )}
+              <div class="as-icon-strip">
+                {(['dark', 'light'] as const).map((bg) => (
+                  <div key={bg} class={`as-icon-backdrop ${bg}`}>
+                    {[24, 32, 48, 96].map((sz) => (
+                      <div key={sz} class="as-icon-size-cell">
+                        <img
+                          src={currentUrl}
+                          alt={`${sz}px`}
+                          class={samplingClass}
+                          style={`width:${sz}px;height:${sz}px;object-fit:contain`}
+                        />
+                        <span>{sz}px</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {portraitStrip && (
+            <div class="as-icon-strip-wrap">
+              <div class="as-row-head">
+                <strong style="font-size:12px">Reactive Portrait States ({portraitStrip.stem})</strong>
+                {portraitStrip.states.base && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm as-btn-primary"
+                    onClick={() => onGeneratePortraitStates(portraitStrip.states.base!)}
+                  >
+                    ↻ Generate Missing States
+                  </button>
+                )}
+              </div>
+              <div class="as-portrait-strip">
+                {PORTRAIT_STATES.map((st) => {
+                  const rec = portraitStrip.states[st];
+                  const thumb = rec ? recordThumbUrl(projectId, rec) : '';
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      class={`as-portrait-cell ${rec ? '' : 'missing'} ${rec?.id === record.id ? 'active' : ''}`}
+                      disabled={!rec}
+                      onClick={() => rec && onSelectAsset(rec.id)}
+                    >
+                      {thumb ? (
+                        <img src={thumb} alt={st} class={samplingClass} style="width:56px;height:56px" />
+                      ) : (
+                        <div class="as-portrait-placeholder" style="width:56px;height:56px">—</div>
+                      )}
+                      <span class="as-mono" style="font-size:10px">{st}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -1201,5 +1573,98 @@ function ConceptsView({
         })}
       </div>
     </section>
+  );
+}
+
+function FontSpecimenView({ url, name }: { url: string; name: string }) {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [family, setFamily] = useState<string>('sans-serif');
+  const [sample, setSample] = useState<string>('The catacomb wardens awaken beneath the golden seal. 0123456789');
+  const [sizePx, setSizePx] = useState<number>(28);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fam = `ASFont_${name.replace(/[^a-zA-Z0-9]/g, '_')}_${Date.now()}`;
+    setStatus('loading');
+    const face = new FontFace(fam, `url("${url}")`);
+    face
+      .load()
+      .then((loaded) => {
+        if (cancelled) return;
+        document.fonts.add(loaded);
+        setFamily(`"${fam}", serif`);
+        setStatus('ready');
+      })
+      .catch(() => {
+        if (!cancelled) setStatus('error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, name]);
+
+  return (
+    <div class="as-font-specimen">
+      <div class="as-row-head">
+        <div>
+          <strong style="font-size:15px">Font Specimen: {name}</strong>{' '}
+          <span class={`as-pill ${status === 'ready' ? 'as-pill-ok' : status === 'error' ? 'as-pill-err' : 'as-pill-muted'}`}>
+            {status}
+          </span>
+        </div>
+        <div class="as-toolbar-group">
+          <label class="as-muted" style="font-size:11.5px">
+            Size: {sizePx}px{' '}
+            <input
+              type="range"
+              min={12}
+              max={64}
+              value={sizePx}
+              onInput={(e) => setSizePx(Number((e.target as HTMLInputElement).value))}
+            />
+          </label>
+        </div>
+      </div>
+
+      <input
+        class="as-select"
+        style="width:100%"
+        value={sample}
+        onInput={(e) => setSample((e.target as HTMLInputElement).value)}
+        placeholder="Type custom specimen text…"
+      />
+
+      <div class="as-font-card">
+        <div class="as-muted as-mono" style="font-size:10.5px">CUSTOM PREVIEW ({sizePx}px)</div>
+        <div style={`font-family:${family};font-size:${sizePx}px;line-height:1.25`}>{sample}</div>
+      </div>
+
+      <div class="as-font-card">
+        <div class="as-muted as-mono" style="font-size:10.5px">HEADINGS &amp; BODY</div>
+        <div style={`font-family:${family};font-size:40px;line-height:1.15;color:var(--gold)`}>
+          Chapter IV: Crypt of the Pale Crown
+        </div>
+        <div style={`font-family:${family};font-size:24px;line-height:1.25`}>
+          Party Status · Equipment &amp; Arcane Grimoire
+        </div>
+        <div style={`font-family:${family};font-size:16px;line-height:1.5;color:var(--text-dim)`}>
+          A narrow torchlit stair descends into the flooded ossuary. Iron grates rattle in the dark as distant footsteps echo across damp flagstones.
+        </div>
+      </div>
+
+      <div class="as-font-card">
+        <div class="as-muted as-mono" style="font-size:10.5px">COMBAT NUMBERS &amp; HUD</div>
+        <div class="as-font-combat" style={`font-family:${family}`}>
+          <span style="font-size:34px;color:#f5c542">128 CRIT!</span>
+          <span style="font-size:28px;color:#e55d5d">-42 DMG</span>
+          <span style="font-size:28px;color:#3dc4ab">+85 HP</span>
+          <span style="font-size:22px;color:#c9b8f5">MP 64 / 80</span>
+          <span style="font-size:20px;color:#d6d0c4">LV. 14 · AC 18 · GOLD 2,450</span>
+        </div>
+        <div style={`font-family:${family};font-size:14px;letter-spacing:0.04em;color:var(--text-dim)`}>
+          ABCDEFGHIJKLMNOPQRSTUVWXYZ · abcdefghijklmnopqrstuvwxyz · 0123456789 !?.,:;-+/%()[]
+        </div>
+      </div>
+    </div>
   );
 }

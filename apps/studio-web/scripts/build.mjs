@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,8 +8,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(appRoot, '../..');
 const outDir = path.join(repoRoot, 'internal', 'server', 'webdist');
+const require = createRequire(import.meta.url);
 
 fs.mkdirSync(outDir, { recursive: true });
+
+// Copy @viggle/splat-engine module workers next to app.js so `new URL("./binary-gsplat-worker.js", import.meta.url)` resolves cleanly.
+const viggleDistDir = path.dirname(
+  require.resolve('@viggle/splat-engine', { paths: [path.join(repoRoot, 'packages', 'viewer-splat')] }),
+);
+for (const workerFile of ['binary-gsplat-worker.js', 'spz-worker.js', 'sog-worker.js', 'collider-worker.js']) {
+  const src = path.join(viggleDistDir, workerFile);
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, path.join(outDir, workerFile));
+  }
+}
 
 await build({
   entryPoints: [path.join(appRoot, 'src', 'main.tsx')],

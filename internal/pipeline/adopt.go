@@ -197,7 +197,14 @@ func Adopt(assetDir string) (*Manifest, error) {
 	daggerCharDoc, hasDaggerChar := readJSONMap(filepath.Join(absDir, "character.json"))
 	isDaggerSplat := hasDaggerNpc || (hasDaggerChar && strVal(daggerCharDoc, "recipe") == "bound-scaffold") ||
 		firstExisting(absDir, "02-guide/scaffold/scaffold.glb", "09-game/bound/final", "09-game/bound/playable/character.json") != ""
-	if isDaggerSplat || firstExisting(absDir, "splat_pipeline.json") != "" {
+	isUnifiedSplat := firstExisting(absDir,
+		"orbit/splat/splat_init.npz",
+		"orbit/splat/splat_baked.npz",
+		"orbit/splat/character.json",
+		"orbit/splat/character.vsplat",
+		"orbit/splat/hybrid.glb",
+	) != ""
+	if isDaggerSplat || isUnifiedSplat || firstExisting(absDir, "splat_pipeline.json") != "" {
 		hasSplat = true
 	}
 	if firstExisting(absDir,
@@ -246,6 +253,9 @@ func Adopt(assetDir string) (*Manifest, error) {
 	}
 	if hasVDTM {
 		adoptVDTM(absDir, m)
+	}
+	if isUnifiedSplat {
+		adoptUnifiedSplat(absDir, m)
 	}
 	if isDaggerSplat {
 		adoptDaggerSplat(absDir, npcDoc, daggerCharDoc, m)
@@ -394,17 +404,41 @@ func adoptVDTM(absDir string, m *Manifest) {
 		}
 	}
 	if st := m.Stages["orbit-guide"]; st != nil {
-		if art, ok := makeArtifact(absDir, "guide_json", "Orbit Guide Manifest", "orbit/guide/guide.json", ArtifactJSON); ok {
-			appendUniqueArtifact(st, art)
-			st.Status = StatusDone
-			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/guide/guide.json"))
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"guide_json", "Orbit Guide Manifest", "orbit/guide/guide.json", ArtifactJSON},
+			{"proxy_audit", "Proxy Close-Up Audit", "orbit/guide/proxy_audit.png", ArtifactContactSheet},
+			{"guide_contact", "Orbit Guide Contact Sheet", "orbit/guide/contact_sheet.png", ArtifactContactSheet},
+			{"guide_video", "Orbit Guide Video", "orbit/guide/guide.mp4", ArtifactVideo},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
 		}
 	}
 	if st := m.Stages["orbit-bank"]; st != nil {
-		if art, ok := makeArtifact(absDir, "bank_manifest", "Orbit Bank Manifest", "orbit/bank/manifest.json", ArtifactJSON); ok {
-			appendUniqueArtifact(st, art)
-			st.Status = StatusDone
-			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/bank/manifest.json"))
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"bank_manifest", "Orbit Bank Manifest", "orbit/bank/manifest.json", ArtifactJSON},
+			{"align_cutout_audit", "Silhouette & Halo Audit", "orbit/bank/align_cutout_audit.png", ArtifactContactSheet},
+			{"bank_contact", "Orbit Bank Contact Sheet", "orbit/bank/contact_sheet.png", ArtifactContactSheet},
+			{"bank_video", "Orbit Bank Video", "orbit/bank/orbit.mp4", ArtifactVideo},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
 		}
 	}
 	if st := m.Stages["proxy-mesh"]; st != nil {
@@ -443,6 +477,9 @@ func adoptVDTM(absDir string, m *Manifest) {
 				break
 			}
 		}
+		if art, ok := makeArtifact(absDir, "closeup_proof", "VDTM 1:1 Close-Up Proof", "orbit/vdtm/closeup_proof.png", ArtifactContactSheet); ok {
+			appendUniqueArtifact(st, art)
+		}
 		if art, ok := makeArtifact(absDir, "vdtm_frames", "VDTM Preview Strip", "vdtm_frames.png", ArtifactContactSheet); ok {
 			appendUniqueArtifact(st, art)
 		}
@@ -461,10 +498,83 @@ func adoptVDTM(absDir string, m *Manifest) {
 		}
 	}
 	if st := m.Stages["vdtm-texture"]; st != nil {
-		if art, ok := makeArtifact(absDir, "baked_glb", "Baked Texture GLB", "orbit/vdtm/baked.glb", ArtifactMesh); ok {
-			appendUniqueArtifact(st, art)
-			st.Status = StatusDone
-			st.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit/vdtm/baked.glb"))
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"textured_glb", "Textured PBR GLB", "orbit/vdtm/textured.glb", ArtifactMesh},
+			{"texture_proof", "Stage 3 Baked Texture Proof", "orbit/vdtm/texture_proof.png", ArtifactImage},
+			{"texture_png", "Delighted UV Albedo Atlas", "orbit/vdtm/texture.png", ArtifactImage},
+			{"orm_png", "Stylized ORM Map", "orbit/vdtm/orm.png", ArtifactImage},
+			{"baked_glb", "Baked Texture GLB", "orbit/vdtm/baked.glb", ArtifactMesh},
+			{"baked_png", "Baked UV Atlas", "orbit/vdtm/baked.png", ArtifactImage},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+}
+
+func adoptUnifiedSplat(absDir string, m *Manifest) {
+	if st := m.Stages["splat-prep"]; st != nil {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"splat_init", "Surface-Seeded Surfels (.npz)", "orbit/splat/splat_init.npz", ArtifactSplat},
+			{"transforms_json", "Calibrated Splat Cameras", "orbit/splat/transforms.json", ArtifactJSON},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+	if st := m.Stages["splat-bake"]; st != nil {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"splat_baked", "Refined Bound Splat (.npz)", "orbit/splat/splat_baked.npz", ArtifactSplat},
+			{"bake_metrics", "Splat Bake Metrics", "orbit/splat/bake_metrics.json", ArtifactReport},
+			{"cuda_anchors", "CUDA Splat Target vs Render Proof", "orbit/splat/cuda_anchors.png", ArtifactContactSheet},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
+		}
+	}
+	if st := m.Stages["splat-export"]; st != nil {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"character_json", "Playable Splat Manifest", "orbit/splat/character.json", ArtifactSplat},
+			{"character_vsplat", "Bound Splat Body (.vsplat)", "orbit/splat/character.vsplat", ArtifactSplat},
+			{"hybrid_glb", "Engine Hybrid GLB", "orbit/splat/hybrid.glb", ArtifactMesh},
+			{"splat_proof", "Stage 4b Splat Proof Sheet", "orbit/splat/splat_proof.png", ArtifactContactSheet},
+			{"core_glb", "Inset Matte Core (.glb)", "orbit/splat/core.glb", ArtifactMesh},
+			{"normals_bin", "Splat Outward Normals", "orbit/splat/normals.bin", ArtifactFile},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(st, art)
+				st.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > st.FinishedAt {
+					st.FinishedAt = mt
+				}
+			}
 		}
 	}
 }

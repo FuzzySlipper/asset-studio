@@ -36,6 +36,9 @@ func init() {
 	_ = mime.AddExtensionType(".aspack", "application/octet-stream")
 	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
 	_ = mime.AddExtensionType(".woff2", "font/woff2")
+	_ = mime.AddExtensionType(".woff", "font/woff")
+	_ = mime.AddExtensionType(".ttf", "font/ttf")
+	_ = mime.AddExtensionType(".otf", "font/otf")
 }
 
 // ProjectRuntime bundles the live services for one registered project.
@@ -218,6 +221,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchFxRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchAuthoringRoutes(rt, sub, w, r) {
 		return
 	}
 	switch {

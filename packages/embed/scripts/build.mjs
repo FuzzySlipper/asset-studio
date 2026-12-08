@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,8 +10,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(pkgRoot, '../..');
 const outDir = path.join(repoRoot, 'dist', 'embed');
+const require = createRequire(import.meta.url);
 
 fs.mkdirSync(outDir, { recursive: true });
+
+// Copy @viggle/splat-engine module workers beside the embed bundles so zero-server splat embeds decode .vsplat/.spz cleanly.
+const viggleDistDir = path.dirname(
+  require.resolve('@viggle/splat-engine', { paths: [path.join(repoRoot, 'packages', 'viewer-splat')] }),
+);
+for (const workerFile of ['binary-gsplat-worker.js', 'spz-worker.js', 'sog-worker.js', 'collider-worker.js']) {
+  const src = path.join(viggleDistDir, workerFile);
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, path.join(outDir, workerFile));
+  }
+}
 
 const BUNDLES = [
   {

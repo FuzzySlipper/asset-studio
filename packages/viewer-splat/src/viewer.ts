@@ -173,6 +173,25 @@ export function mountSplatViewer(container: HTMLElement, options: SplatViewerOpt
           mediaType: 'application/octet-stream',
         };
         asset = { artifacts: [member] };
+        // If a sibling character.json manifest exists in the same folder and references this .vsplat,
+        // load the full manifest so custom-rigged .vsplat files open with their rig, clips, core & normals.
+        if (/\.vsplat(?:[?#].*)?$/i.test(abs)) {
+          try {
+            const sibUrl = resolveAbsUrl('character.json', abs);
+            const sibManifest = (await fetchJson(sibUrl)) as SplatCharacterManifest;
+            if (disposed) return;
+            const sibAsset = buildSyntheticAssetFromManifest(sibManifest, sibUrl);
+            if (sibAsset.artifacts.some((a) => a.uri === abs)) {
+              manifest = sibManifest;
+              manifestAbsUrl = sibUrl;
+              variantNames = Object.keys(sibManifest.variants ?? {});
+              asset = sibAsset;
+              member = sibAsset.artifacts.find((a) => a.uri === abs) ?? sibAsset.artifacts[0];
+            }
+          } catch {
+            // No sibling character.json — fall back to bare .vsplat load.
+          }
+        }
       } else {
         return;
       }
@@ -211,7 +230,7 @@ export function mountSplatViewer(container: HTMLElement, options: SplatViewerOpt
 
   return {
     fit() {
-      inner?.view?.('fit');
+      inner?.handle?.({ action: 'fit-view' });
     },
     setCamera(next: Partial<CameraState>) {
       if (!inner?.restoreTicketView) return;
@@ -237,10 +256,10 @@ export function mountSplatViewer(container: HTMLElement, options: SplatViewerOpt
       return () => camListeners.delete(cb);
     },
     setClip(clipId) {
-      inner?.handle?.('clip', clipId);
+      inner?.handle?.({ action: 'model-playback', command: 'select', clip: clipId });
     },
     setPlaying(playing) {
-      inner?.handle?.('play', playing);
+      inner?.handle?.({ action: 'model-playback', command: playing ? 'play' : 'pause' });
     },
     getClips() {
       const pb = inner?.playback?.();

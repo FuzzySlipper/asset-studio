@@ -116,6 +116,36 @@ export class AsSpritePlayerElement extends HTMLElement {
     cancelAnimationFrame(this.rafId);
   }
 
+  attributeChangedCallback(name: string, _oldVal: string | null, newVal: string | null): void {
+    if (!this.canvas) return;
+    if (name === 'src' && newVal) {
+      this.spec = {
+        src: newVal,
+        frameWidth: Number(this.getAttribute('frame-width') || this.spec?.frameWidth || 64),
+        frameHeight: Number(this.getAttribute('frame-height') || this.spec?.frameHeight || 64),
+        pixelated: this.getAttribute('pixelated') !== 'false',
+      };
+      this.populateClips();
+      this.loadImage(newVal);
+      return;
+    }
+    if (!this.spec) return;
+    if (name === 'frame-width' && newVal) {
+      this.spec.frameWidth = Math.max(1, Number(newVal) || 64);
+      this.drawFrame();
+    } else if (name === 'frame-height' && newVal) {
+      this.spec.frameHeight = Math.max(1, Number(newVal) || 64);
+      this.drawFrame();
+    } else if (name === 'fps' && newVal) {
+      this.fps = Math.max(1, Math.min(60, Number(newVal) || 8));
+      const fpsInput = this.querySelector<HTMLInputElement>('input[data-role="fps"]');
+      if (fpsInput) fpsInput.value = String(this.fps);
+    } else if (name === 'pixelated') {
+      this.spec.pixelated = newVal !== 'false';
+      this.drawFrame();
+    }
+  }
+
   private populateClips(): void {
     if (!this.clipSelect) return;
     this.clipSelect.innerHTML = '';

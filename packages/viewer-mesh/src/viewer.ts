@@ -447,6 +447,27 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
 
       currentRoot = loadedObj;
       animations = loadedClips;
+      // Hybrid GLBs carry both a skinned PBR base mesh (`splatBaseMesh`) and a Gaussian splat
+      // `mode: 0` POINTS primitive. Three.js GLTFLoader instantiates POINTS unskinned as 1px dots,
+      // which sit frozen next to the animated mesh; hide raw splat POINTS when a mesh is present.
+      let hasTriangleMesh = false;
+      currentRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) hasTriangleMesh = true;
+      });
+      if (hasTriangleMesh) {
+        currentRoot.traverse((obj) => {
+          if (obj instanceof THREE.Points) {
+            const geo = obj.geometry;
+            const isSplatCloud =
+              Boolean(obj.userData?.gaussianSplats) ||
+              (Boolean(geo?.getAttribute('_scale')) && Boolean(geo?.getAttribute('_rotation'))) ||
+              (Boolean(geo?.getAttribute('_SCALE')) && Boolean(geo?.getAttribute('_ROTATION')));
+            if (isSplatCloud) {
+              obj.visible = false;
+            }
+          }
+        });
+      }
       mixer = animations.length ? new THREE.AnimationMixer(currentRoot) : null;
       activeClip = '';
       scene.add(currentRoot);

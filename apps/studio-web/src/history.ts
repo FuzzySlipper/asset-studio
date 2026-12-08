@@ -9,7 +9,10 @@ export type NavTab =
   | 'editor-mannequin'
   | 'editor-prefab'
   | 'editor-attachment'
-  | 'editor-fx';
+  | 'editor-fx'
+  | 'editor-style'
+  | 'editor-soundbank'
+  | 'editor-vignette';
 
 const VALID_TABS = new Set<string>([
   'overview',
@@ -23,6 +26,9 @@ const VALID_TABS = new Set<string>([
   'editor-prefab',
   'editor-attachment',
   'editor-fx',
+  'editor-style',
+  'editor-soundbank',
+  'editor-vignette',
 ]);
 
 export type ReviewFilter = 'all' | 'approved' | 'needs-fix' | 'unreviewed' | 'marked' | 'stale';

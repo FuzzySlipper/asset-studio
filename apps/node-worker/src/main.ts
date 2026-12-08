@@ -15,7 +15,7 @@ import {
   type PoseSpec,
   type SurfaceMode,
 } from '@asset-studio/parahuman';
-import { initMpfbPacksFromDir } from '@asset-studio/parahuman/node';
+import { initMpfbPacksFromDir, listReferenceWigs, loadReferenceWig } from '@asset-studio/parahuman/node';
 import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-studio/proc-mesh';
 
 // Minimal FileReader polyfill for Three.js GLTFExporter in Node.js
@@ -96,13 +96,16 @@ function resolveRequestedParams(req: Record<string, unknown>): {
 async function getOrBuildHuman(req: Record<string, unknown>): Promise<HumanModel> {
   await ensurePacks(typeof req.packsDir === 'string' ? req.packsDir : undefined);
   const cfg = resolveRequestedParams(req);
-  const key = JSON.stringify([cfg.preset, cfg.quality, cfg.surface, cfg.params]);
+  const wigId = typeof req.wig === 'string' && req.wig.trim() ? req.wig.trim() : '';
+  const key = JSON.stringify([cfg.preset, cfg.quality, cfg.surface, cfg.params, wigId]);
   if (!cachedHuman || key !== cachedKey) {
     cachedHuman?.dispose();
+    const wig = wigId ? loadReferenceWig(wigId) : undefined;
     cachedHuman = createHuman({
       params: cfg.params,
       quality: cfg.quality,
       surfaceMode: cfg.surface,
+      wig,
       textures: false,
       seed: 1,
     });
@@ -135,6 +138,9 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
           notes: p.notes,
         })),
       };
+
+    case 'parahuman.wigs':
+      return { wigs: listReferenceWigs() };
 
     case 'parahuman.params': {
       const cfg = resolveRequestedParams(params);

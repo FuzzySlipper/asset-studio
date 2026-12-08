@@ -6,12 +6,14 @@ target/
 .pnpm-store/
 internal/server/webdist/app.js
 internal/server/webdist/app.css
+internal/server/webdist/*-worker.js
 
 # Excluded from git per repo policy: examples, workspaces, and binary assets/packs
 examples/
 assets/
 workspace/
 packages/parahuman-data/packs/
+packages/parahuman-data/wigs/sources/
 *.aspack
 *.glb
 *.gltf
