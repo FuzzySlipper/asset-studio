@@ -15,6 +15,20 @@
 3. **Zero sibling-repo path dependencies.**
    - Never hardcode paths into `../puppet-studio`, `../asset-pipeline`, `../experiments/rusty-human`, etc. (Host-level `asset-resources` on `PATH` is the only external system lock utility.)
 
+## Pipeline Playbooks & Dev Notes
+
+Stage-keyed operational notes, CLI flags, remote ComfyUI wirings, measured benchmarks, and chronological dev logs live in `docs/pipelines/` and are wired directly into the `studio` CLI:
+
+- Before tweaking a pipeline stage, inspect its current playbook & flags:
+  ```bash
+  ./bin/studio pipeline describe              # list stages & available playbooks
+  ./bin/studio pipeline describe vdtm-texture # read kernel, flags, benchmarks, gotchas
+  ```
+- After landing pipeline changes, new flags, or benchmark findings, append a dated entry to the stage's `## Dev Log` (and update its playbook section when defaults/flags change):
+  ```bash
+  ./bin/studio pipeline note vdtm-texture "<what changed + measured impact>"
+  ```
+
 ## Verification Commands
 
 ```bash

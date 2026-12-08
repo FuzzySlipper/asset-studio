@@ -1,0 +1,25 @@
+# Asset Studio Pipeline Playbooks
+
+Stage-keyed operational notes, CLI flags, proven remote ComfyUI wirings, measured benchmarks, and chronological dev logs.
+
+## CLI Integration
+
+Every playbook is directly queryable and updatable from the `studio` CLI (with `--json` support):
+
+```bash
+# List all stages and available playbooks
+studio pipeline describe
+
+# Read stage metadata, kernel path, CLI flags, and full playbook
+studio pipeline describe vdtm-texture
+studio pipeline describe orbit-bank --json
+
+# Append a dated dev note / benchmark result to a stage's Dev Log
+studio pipeline note vdtm-texture "Wired --landmark-anchor SAM 3.1 TPS warp (-15.1% head RGB std)"
+```
+
+## Available Playbooks
+
+- [vdtm-texture.md](vdtm-texture.md) — Stage 3 canonical-UV baking, SAM 3.1 + Parahuman TPS landmark anchoring, face-paint transfer, layer-isolated SeeThrough airbrush, and Stage 3+ splat reconciliation.
+- [orbit-bank.md](orbit-bank.md) — Stage 2 multi-view orbit turnaround (24-view 6-step H3 vs 4-view QMA), bare base-body generation, and proven Qwen 2.1 i2i ComfyUI wiring.
+- [parahuman-proxy.md](parahuman-proxy.md) — Parahuman MPFB2 proxy export, pack-rebuild commands after slider/target changes, canonical sub-parts, and animation retargeting notes.

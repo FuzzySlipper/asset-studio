@@ -81,6 +81,9 @@ type StageDef struct {
 	Summary     string   `json:"summary"`
 	DependsOn   []string `json:"depends_on"`
 	DefaultArgs []string `json:"default_args,omitempty"`
+	Kernel      string   `json:"kernel,omitempty"`
+	Doc         string   `json:"doc,omitempty"`
+	KeyFlags    []string `json:"key_flags,omitempty"`
 }
 
 // Artifact records one concrete input or output file produced by a stage.
@@ -191,6 +194,8 @@ var CanonicalStages = []StageDef{
 		Track:     TrackParahuman,
 		Summary:   "Warm Node worker export of skinned proxy.glb (canonical packed UVs) + parametric_parts.json",
 		DependsOn: []string{"parahuman-params"},
+		Kernel:    "apps/node-worker (parahuman.export_vdtm)",
+		Doc:       "docs/pipelines/parahuman-proxy.md",
 	},
 	{
 		ID:        "mannequin",
@@ -217,6 +222,7 @@ var CanonicalStages = []StageDef{
 		Track:     TrackShared,
 		Summary:   "Calibrated orbit guide cameras, 16-bit rest depth maps, and shaded reference turntable",
 		DependsOn: []string{"mannequin", "parahuman-proxy", "proxy-mesh"},
+		Kernel:    "workers/py/vdtm_math/orbit_guide.py",
 	},
 	{
 		ID:        "orbit-bank",
@@ -225,6 +231,8 @@ var CanonicalStages = []StageDef{
 		Track:     TrackShared,
 		Summary:   "Multi-view H3 REF2VA orbit paintings, cutouts, and contact sheet proofs",
 		DependsOn: []string{"orbit-guide", "reference"},
+		Kernel:    "internal/pipelines/registry.go (orbit-bank)",
+		Doc:       "docs/pipelines/orbit-bank.md",
 	},
 
 	// --- Stage 3: Universal Intermediate Core (Rigged & Baked Skinned Mesh) ---
@@ -235,14 +243,31 @@ var CanonicalStages = []StageDef{
 		Track:     TrackShared,
 		Summary:   "Skeleton fit, Laplacian/MPFB2 skinning weights, sockets, and optional cloth/hair chains",
 		DependsOn: []string{"proxy-mesh", "parahuman-proxy"},
+		Kernel:    "workers/py/vdtm_math/laplacian_skin.py",
+		Doc:       "docs/pipelines/parahuman-proxy.md",
 	},
 	{
 		ID:        "vdtm-texture",
 		Order:     10,
 		Label:     "8. Baked Mesh (GLB)",
 		Track:     TrackShared,
-		Summary:   "Universal skinned GLB with canonical-UV baked albedo + delighting (workhorse & hybrid core)",
+		Summary:   "Universal skinned GLB with canonical-UV baked albedo, delighting, landmark TPS, and layer airbrush",
 		DependsOn: []string{"rig", "orbit-bank"},
+		Kernel:    "workers/py/vdtm_math/uv_texture_bake.py",
+		Doc:       "docs/pipelines/vdtm-texture.md",
+		KeyFlags: []string{
+			"--landmark-anchor",
+			"--landmark-masks-dir",
+			"--drop-parts",
+			"--no-isolate-ears",
+			"--facepaint-image",
+			"--layer-isolated",
+			"--seethrough-root",
+			"--splat-reconcile",
+			"--erode-px",
+			"--delight",
+			"--size",
+		},
 	},
 
 	// --- Stage 4a: Character VDTM Finish ---
@@ -253,6 +278,7 @@ var CanonicalStages = []StageDef{
 		Track:     TrackVDTM,
 		Summary:   "Portable .rvdtm binary container with calibrated views, 16-bit depth, and skeletal clips",
 		DependsOn: []string{"rig", "orbit-bank"},
+		Kernel:    "workers/py/vdtm_math/pack_rvdtm.py",
 	},
 	{
 		ID:        "vdtm-export",
