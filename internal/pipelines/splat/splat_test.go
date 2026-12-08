@@ -67,4 +67,13 @@ func TestInspectStatusAndPlanTool(t *testing.T) {
 	if _, err := PlanTool("/repo", charDir, "creature-rig", RunOptions{}); err == nil {
 		t.Fatalf("expected creature-rig to be refused on humanoid walker")
 	}
+
+	// clip-fit check resolves to gsplat_suite/gsplat/splat_glb_clip_fit.py
+	cf, err := PlanTool("/repo", charDir, "clip-fit", RunOptions{Python: "python3", ExtraArgs: []string{"m.glb", "fit.json"}})
+	if err != nil {
+		t.Fatalf("PlanTool clip-fit: %v", err)
+	}
+	if len(cf.Command) < 4 || !strings.HasSuffix(cf.Command[1], "workers/py/gsplat_suite/gsplat/splat_glb_clip_fit.py") {
+		t.Fatalf("unexpected clip-fit plan: %+v", cf)
+	}
 }

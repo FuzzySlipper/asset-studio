@@ -28,10 +28,11 @@ people change states only through this CLI. This tool reads and writes files; it
 import argparse, datetime, getpass, hashlib, json, os, subprocess, sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[5]   # rusty-dagger (moved from asset-pipeline 2026-11-22, Patch)
-AP = Path(os.environ.get('ASSET_PIPELINE') or Path.home() / 'dev/asset-pipeline')   # the Workbench importer and gallery, the older runs' live-evidence
+REPO = Path(os.environ.get('ASSET_STUDIO_ROOT') or Path(__file__).resolve().parents[4]).resolve()
+AP = Path(os.environ.get('ASSET_STUDIO_RUNTIME_ROOT') or os.environ.get('ASSET_PIPELINE') or REPO).resolve()
 CONFIG = json.load(open(Path(__file__).with_name('config.json')))
-ROOT = Path(os.environ.get('DAGGER_CHAR_ROOT') or (REPO / CONFIG['root'])).expanduser()   # the one setting: config.json 'root'
+_cwd_root = Path.cwd() / CONFIG['root']
+ROOT = Path(os.environ.get('DAGGER_CHAR_ROOT') or (_cwd_root if _cwd_root.is_dir() else (REPO / CONFIG['root']))).expanduser()
 SCHEMA = 1
 # key, title, Patch's gate?, what the next stage reads
 STAGES = [
@@ -98,6 +99,9 @@ def path_hash(p):
 
 
 def char_dir(cid):
+    p = Path(cid)
+    if p.is_absolute() or '/' in str(cid):
+        return p.resolve()
     return ROOT / cid
 
 
@@ -108,14 +112,15 @@ def blank_stage(key):
 
 def init(cid, name=None, meta=None):
     d = char_dir(cid)
+    cid_name = d.name
     for k in STAGE_KEYS:
         (d / k / 'wip').mkdir(parents=True, exist_ok=True)
     mp = d / 'character.json'
     if mp.exists():
         return load(cid)
-    m = {'schema': SCHEMA, 'id': cid, 'name': name or cid, 'recipe': DEFAULT_RECIPE, 'created': NOW(), 'meta': meta or {},
+    m = {'schema': SCHEMA, 'id': cid_name, 'name': name or cid_name, 'recipe': DEFAULT_RECIPE, 'created': NOW(), 'meta': meta or {},
          'stages': {k: blank_stage(k) for k in STAGE_KEYS}, 'history': []}
-    save(m)
+    save(m, d)
     return m
 
 
@@ -123,8 +128,9 @@ def load(cid):
     return json.load(open(char_dir(cid) / 'character.json'))
 
 
-def save(m):
-    p = char_dir(m['id']) / 'character.json'; t = p.with_suffix('.json.tmp')
+def save(m, d=None):
+    target = Path(d) if d is not None else char_dir(m['id'])
+    p = target / 'character.json'; t = p.with_suffix('.json.tmp')
     t.write_text(json.dumps(m, indent=1) + '\n'); t.replace(p)   # atomic: the page never reads a half-written manifest
 
 
@@ -133,9 +139,10 @@ def patch(cid, fn):
     apply fn(m) and save. Long steps (a distil, a rig) compute first and patch at the end, so one step never overwrites another's
     fields with a copy it loaded earlier (2026-11-15: the distil chain's saves wiped the rig's records)."""
     import fcntl
-    with open(char_dir(cid) / 'character.json.lock', 'w') as lk:
+    d = char_dir(cid)
+    with open(d / 'character.json.lock', 'w') as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        m = load(cid); r = fn(m); save(m)
+        m = load(cid); r = fn(m); save(m, d)
     return r
 
 

@@ -21,13 +21,20 @@ import (
 )
 
 func runPipeline(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio pipeline <stages|describe|note|list|adopt|status|run> [args...] [--json]")
+	const usage = "usage: studio pipeline <stages|describe|note|list|adopt|status|run> [args...] [--json]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("pipeline "+sub, flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{})
+	rest := args[1:]
+	var stageArgs []string
+	if sub == "run" {
+		rest, stageArgs = splitRunArgs(rest)
+	}
+	flagArgs, posArgs := splitFlagsAndPositionals(rest, map[string]bool{})
 	_ = fs.Parse(flagArgs)
 	posArgs = append(posArgs, fs.Args()...)
 
@@ -185,7 +192,7 @@ func runPipeline(args []string) error {
 		}
 		assetDir := posArgs[0]
 		stageID := posArgs[1]
-		extraArgs := posArgs[2:]
+		extraArgs := append(posArgs[2:], stageArgs...)
 		sched := jobs.NewScheduler(2)
 		runner := pipelines.NewRunner(findRepoRoot(), sched)
 		rec, err := runner.SubmitStage(pipelines.RunStageRequest{
@@ -231,8 +238,10 @@ func runPipeline(args []string) error {
 }
 
 func runSplat(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--said WORDS] [--dry-run] [--json]")
+	const usage = "usage: studio splat <steps|status|plan|run|check|fix> [args...] [--gpu HOST] [--said WORDS] [--dry-run] [--json]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 

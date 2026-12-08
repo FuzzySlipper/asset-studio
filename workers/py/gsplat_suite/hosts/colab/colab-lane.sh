@@ -3,13 +3,14 @@
 # then r1, bound, graft, walk for each ALIAS:ID - in turn when SESSION is "bake" (the L4), side by side otherwise (one big card,
 # one alias per character). Times per step in SESSION.tsv; stops the runtime when every character is done.
 SES=$1; shift
-cd "$(dirname "$0")/../../../../../.."   # the rusty-dagger root
+C="${DAGGER_CHAR_ROOT:-$PWD/local/art/generated/people/dagger-characters}"
+REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)}"
+cd "$REPO"
 S=workers/py/gsplat_suite/static-npc/static-npc
 D=${LANE_LOGS:-$HOME/.local/state/colab-lanes}; mkdir -p $D   # SESSION.log, SESSION.tsv (seconds per step), ID-colab.log
 # STEPS (default "r1 bound graft walk") picks the steps: STEPS=r1 for a creature. A failed setup stops the lane (no tools on the runtime).
 # STEPS="bake bound graft walk" (or bake:STAGE to resume) runs the whole bake here too, Solv3R and round 0 included (Patch 2026-11-28:
 # splat training next to the lab's ComfyUI crashed the lab twice; the lab is for ComfyUI only for now, so the lab does the clip alone).
-C=local/art/generated/people/dagger-characters
 T=$D/$SES.tsv
 first=${1%%:*}
 t0=$(date +%s); echo "== setup $first $(date +%T)" >> $D/$SES.log

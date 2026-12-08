@@ -92,12 +92,23 @@ import subprocess
 import sys
 from pathlib import Path
 
-STUDIO_ROOT = Path(os.environ.get('ASSET_STUDIO_ROOT') or Path(__file__).resolve().parents[3])
+STUDIO_ROOT = Path(os.environ.get('ASSET_STUDIO_ROOT') or Path(__file__).resolve().parents[4]).resolve()
 STUDIO_BIN = os.environ.get('ASSET_STUDIO_BIN') or shutil.which('studio') or str(STUDIO_ROOT / 'bin/studio')
 REPO = STUDIO_ROOT
 AP = Path(os.environ.get('ASSET_STUDIO_RUNTIME_ROOT') or STUDIO_ROOT)
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
 DAGGER = Path.cwd()
+
+
+def rel(p):
+    """Display a path cleanly whether it sits inside REPO or in an external project checkout."""
+    p = Path(p)
+    for base in (Path.cwd(), REPO):
+        try:
+            return str(p.relative_to(base))
+        except ValueError:
+            pass
+    return str(p)
 LAB_COMFY = 'http://192.168.1.20:8188'
 HALOS = {'den-m5': '192.168.1.24', 'den-nimo': '192.168.1.23'}
 DEFAULTS = {'cms_url': 'http://192.168.1.10:8784', 'tolerance': 9, 'size': 1920, 'mesher': 'meshy', 'bake_to': 'r1data',
@@ -153,7 +164,7 @@ class Npc:
         self.scaffold = self.ch / '02-guide/scaffold'
         self.work = self.ch / 'work'
         self.k = self.work / self.rid / 'A'
-        self.env = {'CHAR': cid}                           # bound_run.sh and guided_clip.sh: the character folder when it is not the run id
+        self.env = {'CHAR': cid, 'CHAR_DIR': str(self.ch), 'DAGGER_CHAR_ROOT': str(self.ch.parent), 'ASSET_STUDIO_ROOT': str(STUDIO_ROOT)}
 
     @property
     def key_env(self):
@@ -210,7 +221,7 @@ class Npc:
     def need(self, *paths, step):
         for p in paths:
             if not Path(p).exists():
-                raise SystemExit(f'static-npc {self.id}: {Path(p).relative_to(REPO)} is missing; run "{step}" first')
+                raise SystemExit(f'static-npc {self.id}: {Pathrel((p))} is missing; run "{step}" first')
 
     def prompt(self, name, force=False):
         f = self.brief / name
@@ -305,7 +316,7 @@ def step_keys(n, a):
         print((n.cut / f'{v}-klein.log').read_text().strip().splitlines()[-1])
     sh(['python3', 'workers/py/gsplat_suite/mesh-splat/flood_cut.py', 'keyframes', n.keys] + [f"{v}={n.cut / f'{v}-cut.png'}" for v in n.views]
        + ['--size', '1920', '--height', str(n.fit_height), '--floor', '1799', '--fit-extent' if n.creature else '--equal-height'])
-    print(f'{n.id}: check the cut-outs ({n.cut.relative_to(REPO)}) at full size ({cutter}): tolerance 16 ate a robe edge on 128, '
+    print(f'{n.id}: check the cut-outs ({rel(n.cut)}) at full size ({cutter}): tolerance 16 ate a robe edge on 128, '
           'and the flood cut opened grey skin as holes on 022')
 
 
@@ -320,7 +331,7 @@ def step_clay(n, a):
            f"--purpose 'Scaffold clay ({v}) for NPC {n.id}' -- python3 workers/py/gsplat_suite/image/qwen_edit.py --image {n.clay}/key-{v}.png "
            f"--prompt \"$(cat {n.clay}/prompt-{v}.txt)\" --resolution 1328 --out {n.clay}/{v}.png", log=n.clay / f'{v}.log',
            env={'COMFY_URL': n.comfy})
-    print(f'{n.id}: clay in {n.clay.relative_to(REPO)}; check it keeps the outline before meshing')
+    print(f'{n.id}: clay in {rel(n.clay)}; check it keeps the outline before meshing')
 
 
 def step_mesh(n, a):
@@ -331,7 +342,7 @@ def step_mesh(n, a):
         rc = sh(f"timeout 900 python3 workers/py/gsplat_suite/mesh/meshy_multiview.py {n.mesh} {imgs} "
                 f"--pose '' --no-texture", log=log, check=False)
         if rc == 0 and (n.mesh / 'model.glb').exists():
-            print(f'{n.id}: Meshy mesh {(n.mesh / "model.glb").relative_to(REPO)}'); return
+            print(f'{n.id}: Meshy mesh {rel((n.mesh / "model.glb"))}'); return
         text = log.read_text()[-4000:]
         if 'ForbiddenForNSFW' not in text and '403' not in text:
             raise SystemExit(f'Meshy failed (rc {rc}), not a content block; see {log}')
@@ -340,9 +351,9 @@ def step_mesh(n, a):
         t = n.ch / '02-guide/wip/mesh-tripo/model.glb'
         if not t.exists():
             raise SystemExit(f'{n.id}: make the mesh on the Tripo site (Multiview: ' + ', '.join(f'02-guide/wip/clay/{v}.png' for v in n.views)
-                             + f'), export GLB, and put it at {t.relative_to(REPO)}')
+                             + f'), export GLB, and put it at {rel(t)}')
         n.mesh.mkdir(parents=True, exist_ok=True); shutil.copy(t, n.mesh / 'model.glb'); (n.mesh / 'mesher.txt').write_text(f'tripo site: {t}\n')
-        print(f'{n.id}: Tripo mesh {(n.mesh / "model.glb").relative_to(REPO)}'); return
+        print(f'{n.id}: Tripo mesh {rel((n.mesh / "model.glb"))}'); return
     hy = n.ch / '02-guide/wip/mesh-hy2mv'
     if n.cfg.get('front_only'):
         raise SystemExit(f'{n.id}: Hunyuan3D-2mv here takes a front and a back; a front-only character has no back clay')
@@ -354,7 +365,7 @@ def step_mesh(n, a):
         raise SystemExit(f'Hunyuan3D-2mv gave no mesh; see {log}')
     n.mesh.mkdir(parents=True, exist_ok=True); shutil.copy(glbs[0], n.mesh / 'model.glb')
     (n.mesh / 'mesher.txt').write_text(f'hy2mv: {glbs[0]}\n')
-    print(f'{n.id}: Hunyuan3D-2mv mesh {(n.mesh / "model.glb").relative_to(REPO)}')
+    print(f'{n.id}: Hunyuan3D-2mv mesh {rel((n.mesh / "model.glb"))}')
 
 
 def step_rig(n, a):
@@ -420,8 +431,8 @@ def rig_walker(n, a):
     chk = n.ch / '02-guide/wip/check'
     sh(['blender', '-b', '-P', 'workers/py/gsplat_suite/scaffold/scaffold_views.py', '--', n.scaffold / 'scaffold.glb', chk], log=log, check=False)
     rep = json.loads((n.scaffold / 'scaffold.json').read_text())
-    print(f"{n.id}: walker scaffold {(n.scaffold / 'scaffold.glb').relative_to(REPO)}: {json.dumps(rep)[:300]}")
-    print(f'  look at {chk.relative_to(REPO)} (rest and walk views): the hands at the cuffs, the hood with the head, nothing fused')
+    print(f"{n.id}: walker scaffold {rel((n.scaffold / 'scaffold.glb'))}: {json.dumps(rep)[:300]}")
+    print(f'  look at {rel(chk)} (rest and walk views): the hands at the cuffs, the hood with the head, nothing fused')
 
 
 def guide_rusty_human(n, sz):
@@ -506,7 +517,7 @@ def step_clip(n, a):
     d = n.k / 'guided' / f'stick-{sz}'
     sh(f"ffmpeg -loglevel error -y -framerate 24 -pattern_type glob -i '{d}/frames/*.png' -vf scale=960:960 -c:v libx264 -crf 20 "
        f"-pix_fmt yuv420p {d}/review.mp4")
-    print(f'{n.id}: clip {d.relative_to(REPO)}/review.mp4 - look at a few frames and go on to bake (Patch 2026-11-22: no clip gate)')
+    print(f'{n.id}: clip {rel(d)}/review.mp4 - look at a few frames and go on to bake (Patch 2026-11-22: no clip gate)')
 
 
 def step_bake(n, a):
@@ -554,7 +565,7 @@ def step_bound(n, a):
                       f"{cj.get('crown_recoloured', 0)} on the crown of {cj['gaussians']}: green hair, a teal hood or a crown? Set npc.json "
                       '"clean_opts": "--no-face --no-crown" and run bound_run.sh clean again (static-npc README)')
     sc = json.loads((n.k / 'bound/score/scores.json').read_text())['mean']['mesh']['iou']
-    print(f'{n.id}: scaffold outline IoU {sc} (villagers 0.87-0.93); review sheets in {(n.k / "bound/review-bound").relative_to(REPO)}')
+    print(f'{n.id}: scaffold outline IoU {sc} (villagers 0.87-0.93); review sheets in {rel((n.k / "bound/review-bound"))}')
 
 
 def step_preview(n, a):
@@ -597,7 +608,7 @@ def step_walk(n, a):
             '--grid', 'bound400k=bound 400k (tidy),body=runtime body (tidy)', '--views', 'quarter,close,face,back-quarter',
             '--stills', 'walking:10:quarter', 'walking:10:close', 'walking:20:quarter', 'walking:24:back-quarter', 'around:120:quarter', 'walking:10:face'],
            log=n.k / 'bound/walk.log', check=False)
-        print(f'{n.id}: {tidy} walks; stills in {(C / "data/videos").relative_to(REPO)}')
+        print(f'{n.id}: {tidy} walks; stills in {rel((C / "data/videos"))}')
     print(f'{n.id}: run publish to put the walking sizes in the Workbench')
 
 
@@ -640,7 +651,7 @@ def step_r1(n, a):
     n.need(n.k / 'bake/r1-data/views.json', step='bake')
     env = {'BIREFNET_EDGE': '1', 'BIREFNET_COMFY': n.comfy, **n.env, **n.gpu_env}
     sh(['workers/py/gsplat_suite/bake/pipeline.sh', n.work, f'{n.rid}-A', n.cfg['cpu_host'], 'r1', 'r1'], env=env)
-    print(f'{n.id}: free round-1 fit {(n.k / "bake/r1/splat.npz").relative_to(REPO)}')
+    print(f'{n.id}: free round-1 fit {rel((n.k / "bake/r1/splat.npz"))}')
 
 
 def step_graft(n, a):
@@ -728,7 +739,7 @@ def ship_creature(n, a):
         found = sorted(n.k.glob('bound-*/playable/character.json'))
         src = Path(a.from_dir) if a.from_dir else (found[0].parent if len(found) == 1 else None)
         if src is None or not (src / 'character.json').exists():
-            raise SystemExit(f'static-npc ship {n.id}: give --from PLAYABLE_DIR, one of {[str(f.parent.relative_to(REPO)) for f in found]}')
+            raise SystemExit(f'static-npc ship {n.id}: give --from PLAYABLE_DIR, one of {[str(rel(f.parent)) for f in found]}')
         src = src.resolve()
         if fin.exists():
             old = fin.with_name(f"final.before-{time.strftime('%Y%m%d-%H%M%S')}"); fin.rename(old); print(f'{n.id}: the old final is {old.name}')
@@ -749,7 +760,7 @@ def ship_creature(n, a):
         m['stages']['09-game']['bound_final'] = {'size': size, 'said': said, 'on': on, 'route': route, 'engine_glb': f'{n.id}.glb', 'recorded': dc.NOW()}
         dc.set_state(m, '09-game', 'approved', note, by='static-npc ship', approved_by=f'Patch, {on}')
     dc.patch(n.id, fn)
-    print(f'{n.id}: final {fin.relative_to(REPO)} ({size}, {route})')
+    print(f'{n.id}: final {rel(fin)} ({size}, {route})')
     sh([REPO / 'workers/py/gsplat_suite/character/dagger-char', 'page'])
     if not a.glb_only:
         cms_link(n)
@@ -826,7 +837,7 @@ def step_status(n, a):
              *([('walk', n.k / 'bound/sizes' / walk_names(n)[0][2] / 'splat.npz')] if n.walker and walk_names(n) else []),
              ('publish', n.ch / '09-game/bound/playable/character.json'), ('ship', n.ch / f'09-game/bound/final/{n.id}.glb')]
     for name, p in marks:
-        print(f"  {'done' if p.exists() else '    '}  {name:8s} {p.relative_to(REPO)}")
+        print(f"  {'done' if p.exists() else '    '}  {name:8s} {rel(p)}")
     edited = [x for x in BRIEF if (n.brief / x).exists() and (n.brief / x).read_bytes() != (TEMPLATES / x).read_bytes()]
     print(f"  prompts written for this character: {', '.join(edited) or 'none yet'}")
 

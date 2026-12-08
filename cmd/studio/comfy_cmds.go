@@ -23,8 +23,10 @@ func (m *multiStringFlag) Set(v string) error {
 }
 
 func runComfy(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio comfy <run|health> [flags]")
+	const usage = "usage: studio comfy <run|health> [flags]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	switch sub {

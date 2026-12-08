@@ -30,7 +30,8 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation as Rot
 
-REPO = Path(__file__).resolve().parents[5]
+import os
+REPO = Path(os.environ.get("ASSET_STUDIO_ROOT") or Path(__file__).resolve().parents[4]).resolve()
 CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NC = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 MESHY = {"Spine02": "Spine", "Spine01": "Spine1", "Spine": "Spine2", "neck": "Neck"}

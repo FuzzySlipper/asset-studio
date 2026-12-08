@@ -21,9 +21,10 @@ build_and_stage() {
   if [[ ! -f "$repo/internal/server/webdist/app.js" ]]; then
     (cd "$repo" && pnpm build)
   fi
-  (cd "$repo" && go build -o "$stage_dir/studio.new" ./cmd/studio)
+  (cd "$repo" && go build -ldflags "-X main.defaultRepoRoot=$repo" -o "$stage_dir/studio.new" ./cmd/studio)
   mv -f "$stage_dir/studio.new" "$stage_dir/studio"
   chmod +x "$stage_dir/studio"
+  printf '%s\n' "$repo" > "$stage_dir/repo-root"
   ln -sf "$stage_dir/studio" "$HOME/.local/bin/studio"
 }
 

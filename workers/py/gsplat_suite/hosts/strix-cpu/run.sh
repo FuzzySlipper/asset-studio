@@ -12,10 +12,21 @@
 # earlier stages' outputs live on both sides.
 set -euo pipefail
 H=$1; D=$2; shift 2; FRESH=; [ "$1" = --fresh ] && { FRESH=1; shift; }; [ "$1" = -- ] && shift
-REPO=$(cd "$(dirname "$0")/../../../../../.." && pwd); REL=$(realpath --relative-to="$REPO" "$REPO/$D")
+REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)}"
+if [[ "$D" = /* ]]; then
+  LOCAL_DIR=$(realpath "$D")
+elif [ -e "$D" ]; then
+  LOCAL_DIR=$(realpath "$D")
+else
+  LOCAL_DIR=$(realpath "$REPO/$D")
+fi
+case "$LOCAL_DIR" in
+  "$REPO"/*) REL="${LOCAL_DIR#"$REPO"/}" ;;
+  *) REL="ext/${LOCAL_DIR#/}" ;;
+esac
 [ -n "$FRESH" ] && ssh -o BatchMode=yes "$H" "rm -rf ~/.local/state/asset-cpu/work/$REL"   # nothing left from an earlier use of RUN_DIR
 ssh -o BatchMode=yes "$H" "mkdir -p ~/.local/state/asset-cpu/work/$REL"
-rsync -a --exclude __pycache__ "$REPO/$REL/" "$H:.local/state/asset-cpu/work/$REL/"
+rsync -a --exclude __pycache__ "$LOCAL_DIR/" "$H:.local/state/asset-cpu/work/$REL/"
 CMD=$(printf '%q ' "$@")
 ssh -o BatchMode=yes "$H" "S=~/.local/state/asset-cpu; export PATH=\$S/venv/bin:\$S/blender-5.2.2:\$PATH ASSET_CPU_REPO=\$S/rusty-dagger OMP_NUM_THREADS=\${OMP_NUM_THREADS:-8}; cd \$S/work/$REL && nice -n 10 bash -c $(printf '%q' "$CMD")"
-rsync -a --exclude __pycache__ "$H:.local/state/asset-cpu/work/$REL/" "$REPO/$REL/"
+rsync -a --exclude __pycache__ "$H:.local/state/asset-cpu/work/$REL/" "$LOCAL_DIR/"

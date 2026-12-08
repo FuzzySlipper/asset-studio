@@ -236,6 +236,13 @@ func Catalog() []ToolSpec {
 			Summary:     "Detect see-through patches on face and robe before publishing.",
 			ExampleArgs: "--box whole --yaw 0 --png <out.png>",
 		},
+		{
+			ID: "clip-fit", Order: 206, Kind: KindCheck, Label: "Skinned-Splat GLB Clip Fit",
+			AppliesTo: "all", Host: "local", StageMap: "splat-export",
+			Script:      "workers/py/gsplat_suite/gsplat/splat_glb_clip_fit.py",
+			Summary:     "Compute or check clip-fit JSON (retargeted clips against a skinned-splat GLB).",
+			ExampleArgs: "<model.glb> <out-clip-fit.json> <name=clip.glb[:mode]...>",
+		},
 
 		// --- 15 Special-Handling Repair / Fix Tools ---
 		{

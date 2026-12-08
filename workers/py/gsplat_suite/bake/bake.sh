@@ -47,8 +47,9 @@
 # EXTRA_REVIEW adds loop_review.py arguments (e.g. more --detail views) to the r0 review. Before each VACE ring, inside the
 # lock, the lab's ComfyUI is restarted when its RSS is above RESTART_RSS_GB (default 20) and its queue is empty (lab-comfy-restart.sh).
 set -u
-REPO=$(cd "$(dirname "$0")/../../../../.." && pwd); cd "$REPO"
-W=$(realpath --relative-to="$REPO" "$1"); B=$(basename "$W"); ID=$2; STAGE=$3; HALO=${4:-den-m5}; HERE=workers/py/gsplat_suite/bake
+REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)}"
+W=$(realpath "$1"); B=$(basename "$W"); ID=$2; STAGE=$3; HALO=${4:-den-m5}; HERE=workers/py/gsplat_suite/bake
+cd "$REPO"
 BAKE=${BAKE:-bake}; K=${ID%-*}/${ID#*-}; D=$W/$K/$BAKE; LAB=/workspace/$B/$ID${BAKE#bake}; L=~/server-access/gpu-lab/connect
 if [ "$STAGE" != tools ]; then
   [ -f $W/$K/bake.env ] || { echo "bake.sh: no $W/$K/bake.env (CLIP=..., SIZE=...)" >&2; exit 2; }

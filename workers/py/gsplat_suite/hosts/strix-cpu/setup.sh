@@ -12,7 +12,7 @@
 # and copies this repository's CPU tools (workers/py/gsplat_suite/solv3r, workers/py/gsplat_suite/mesh-splat, workers/py/gsplat_suite/gsplat, the run scripts given to run.sh travel with
 # the run folder) into ~/.local/state/asset-cpu/rusty-dagger. Rerunning is cheap: uv reuses its cache.
 set -euo pipefail
-REPO=$(cd "$(dirname "$0")/../../../../../.." && pwd)
+REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)}"
 for H in "$@"; do
   echo "== $H"
   ssh -o BatchMode=yes "$H" 'set -e; S=~/.local/state/asset-cpu; mkdir -p $S/work $S/repo

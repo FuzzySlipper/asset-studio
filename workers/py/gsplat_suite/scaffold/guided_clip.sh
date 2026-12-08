@@ -22,9 +22,17 @@
 #          On a Halo, H3_UNET (model file), LORA (empty = none) and STEPS swap in another H3 fine-tune; times.txt records them.
 # Exit code: the first failing step's.
 set -u
-REPO=$(cd "$(dirname "$0")/../../../../.." && pwd); cd "$REPO"
-R=$(realpath --relative-to="$REPO" "$1"); ID=$2; STEP=$3; SZ=$4; N=${5:-stick-$SZ}
-CH=local/art/generated/people/dagger-characters/${CHAR:-$ID}; G=$CH/02-guide/wip/orbit-guide; C=$CH/01-concept; T=workers/py/gsplat_suite/scaffold; H0=workers/py/gsplat_suite/bake
+REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)}"
+R=$(realpath "$1"); ID=$2; STEP=$3; SZ=$4; N=${5:-stick-$SZ}
+if [ -n "${CHAR_DIR:-}" ]; then
+  CH=$(realpath "$CHAR_DIR")
+elif [ -d "$(dirname "$R")/00-brief" ] || [ -d "$(dirname "$R")/01-concept" ]; then
+  CH=$(dirname "$R")
+else
+  CH=$(realpath "local/art/generated/people/dagger-characters/${CHAR:-$ID}" 2>/dev/null || echo "$REPO/local/art/generated/people/dagger-characters/${CHAR:-$ID}")
+fi
+cd "$REPO"
+G=$CH/02-guide/wip/orbit-guide; C=$CH/01-concept; T=workers/py/gsplat_suite/scaffold; H0=workers/py/gsplat_suite/bake
 case $STEP in
 guide)
   mkdir -p $G/$SZ

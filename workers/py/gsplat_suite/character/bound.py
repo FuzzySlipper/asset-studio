@@ -462,7 +462,11 @@ def adopt(cid):
     if said and 'bound' not in (m['stages']['08-final'].get('note') or ''):
         dc.set_state(m, '08-final', 'approved', f'bound bake, {sc["gaussians"]:,} Gaussians, {sc["heldout"]["psnr"]:.2f} dB held back - Patch ({on}): "{said}"',
                      by='bound adopt', approved_by=f'Patch, {on} (his words on the side-by-side videos)')
-    dc.log(m, '-', 'bound route filed', f"scaffold in 02-guide/scaffold, bound bake in 08-final/bound, {len(r['sizes'])} sizes in 09-game/bound (hard links from {E.relative_to(REPO)})", by='bound adopt')
+    try:
+        e_disp = str(E.relative_to(REPO))
+    except ValueError:
+        e_disp = str(E)
+    dc.log(m, '-', 'bound route filed', f"scaffold in 02-guide/scaffold, bound bake in 08-final/bound, {len(r['sizes'])} sizes in 09-game/bound (hard links from {e_disp})", by='bound adopt')
     dc.save(m)
 
 

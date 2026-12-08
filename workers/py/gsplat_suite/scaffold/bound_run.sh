@@ -32,10 +32,17 @@
 # Lab steps run under the shared lab lock with asset-resources run and oom_score_adj 1000. Run long steps under batch/watchdog.sh.
 # Exit code: the first failing step's.
 set -u
-REPO=$(cd "$(dirname "$0")/../../../../.." && pwd); cd "$REPO"
-R=$(realpath --relative-to="$REPO" "$1"); ID=$2; STEP=$3; shift 3
+REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)}"
+R=$(realpath "$1"); ID=$2; STEP=$3; shift 3
+if [ -n "${CHAR_DIR:-}" ]; then
+  CH=$(realpath "$CHAR_DIR")
+elif [ -d "$(dirname "$R")/02-guide" ] || [ -d "$(dirname "$R")/00-brief" ]; then
+  CH=$(dirname "$R")
+else
+  CH=$(realpath "local/art/generated/people/dagger-characters/${CHAR:-$ID}" 2>/dev/null || echo "$REPO/local/art/generated/people/dagger-characters/${CHAR:-${ID%-*}}")
+fi
+cd "$REPO"
 K=${ID%-*}/${ID#*-}; B=$(basename "$R"); BK=${BAKE:-bake}; D=$R/$K/$BK; BN=${BOUND_NAME:-bound}; BD=$R/$K/$BN; DATA=${BOUND_DATA:-r1-data}; T=workers/py/gsplat_suite/scaffold; C=workers/py/gsplat_suite/gsplat
-CH=local/art/generated/people/dagger-characters/${CHAR:-$([ -d local/art/generated/people/dagger-characters/$ID ] && echo $ID || echo ${ID%-*})}
 LOOSE=${LOOSE:-LeftHand,RightHand}; LOOSE_FACTOR=${LOOSE_FACTOR:-2.4}   # LOOSE=Head,LeftHand,RightHand LOOSE_FACTOR=2.8: more room inside a deep hood or a mane of hair, where the mesher's head is too thick (021's see-through face, 2026-11-22)
 SC=${SCAFFOLD:-$CH/02-guide/scaffold/scaffold.glb}; TR=$BD/score/transform.json   # SCAFFOLD=: another rig for the same body (cape_chain.py rig adds a cape chain)
 LAB=/workspace/$B/$ID${BK#bake}; L=~/server-access/gpu-lab/connect; GPY=/workspace/splat-probe/venv/bin/python

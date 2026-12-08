@@ -25,6 +25,10 @@ import (
 
 const version = "0.1.0-dev"
 
+// defaultRepoRoot is optionally baked in at install time via:
+//   go build -ldflags "-X main.defaultRepoRoot=/path/to/asset-studio" ./cmd/studio
+var defaultRepoRoot = ""
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -98,8 +102,8 @@ Usage:
 Commands:
   serve          Start the dual-mode Asset Studio HTTP server (single project or --hub)
   catalog        Inspect project catalog, coverage audit, and provenance (--json)
-  review         Query, update, or export-ledger on project SQLite reviews (--json)
-  feed           Publish proof images/videos to an Asset Workbench Feed (/feed)
+  review         Create/show Hub review batches, or query/export project SQLite reviews (--json)
+  feed           Send proof images/videos/batches to Asset Studio Hub (/feed)
   export-embed   Sync standalone zero-server Web Component bundles to a consumer directory
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
@@ -250,9 +254,15 @@ func runCatalog(args []string) error {
 	return nil
 }
 
+func isHelpFlag(s string) bool {
+	return s == "-h" || s == "--help" || s == "help"
+}
+
 func runReview(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio review <create|show|batches|list|export-ledger> [flags]")
+	const usage = "usage: studio review <create|show|batches|list|export-ledger> [flags]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	switch sub {
@@ -305,8 +315,13 @@ func runReview(args []string) error {
 }
 
 func runFeed(args []string) error {
-	if len(args) < 1 || (args[0] != "publish" && args[0] != "send") {
-		return fmt.Errorf("usage: studio feed <send|publish> [--url HUB_URL] [--project ID] --title TITLE [--note NOTE] [--mode single|side_by_side|swipe] <files...>")
+	const usage = "usage: studio feed <send|publish> [--url HUB_URL] --title TITLE [--note NOTE] [--mode single|side_by_side|swipe] <files...>"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
+	}
+	if args[0] != "publish" && args[0] != "send" {
+		return fmt.Errorf("%s", usage)
 	}
 	fs := flag.NewFlagSet("feed "+args[0], flag.ExitOnError)
 	defaultFeed := os.Getenv("ASSET_STUDIO_FEED_URL")
@@ -582,14 +597,51 @@ func splitFlagsAndPositionals(args []string, takesValue map[string]bool) ([]stri
 	return flags, pos
 }
 
+func isAssetStudioRoot(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cmd", "studio", "main.go")); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, "workers", "py")); err == nil {
+		return true
+	}
+	return false
+}
+
 func findRepoRoot() string {
+	// 1. Explicit override
 	if env := strings.TrimSpace(os.Getenv("ASSET_STUDIO_ROOT")); env != "" {
 		return env
 	}
+	// 2. Installed binary sidecar file (<exe-dir>/repo-root) or parent dir when run from bin/studio
+	if exe, err := os.Executable(); err == nil {
+		if realExe, err2 := filepath.EvalSymlinks(exe); err2 == nil {
+			exe = realExe
+		}
+		dir := filepath.Dir(exe)
+		if filepath.Base(dir) == "bin" && isAssetStudioRoot(filepath.Dir(dir)) {
+			return filepath.Dir(dir)
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "repo-root")); err == nil {
+			if cand := strings.TrimSpace(string(raw)); isAssetStudioRoot(cand) {
+				return cand
+			}
+		}
+		if isAssetStudioRoot(dir) {
+			return dir
+		}
+	}
+	// 3. Build-time baked root (-ldflags "-X main.defaultRepoRoot=...")
+	if cand := strings.TrimSpace(defaultRepoRoot); isAssetStudioRoot(cand) {
+		return cand
+	}
+	// 4. Walk up from cwd only matching an actual asset-studio root
 	if wd, err := os.Getwd(); err == nil {
 		cur := wd
 		for {
-			if _, statErr := os.Stat(filepath.Join(cur, "pnpm-workspace.yaml")); statErr == nil {
+			if isAssetStudioRoot(cur) {
 				return cur
 			}
 			parent := filepath.Dir(cur)
@@ -597,12 +649,6 @@ func findRepoRoot() string {
 				break
 			}
 			cur = parent
-		}
-	}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		if filepath.Base(dir) == "bin" {
-			return filepath.Dir(dir)
 		}
 	}
 	return "."
