@@ -77,6 +77,7 @@ export function mountParahumanEditor(
         <select class="as-ed-select" data-role="quality" aria-label="Quality">
           <option value="low">Low (3k)</option>
           <option value="medium">Medium (26k)</option>
+          <option value="high">High (107k)</option>
         </select>
         <select class="as-ed-select" data-role="pose" aria-label="Pose"></select>
         <button type="button" class="as-ed-btn" data-frame="full">Full</button>

@@ -392,7 +392,7 @@ func runParahuman(args []string) error {
 	case "export-vdtm":
 		fs := flag.NewFlagSet("parahuman export-vdtm", flag.ExitOnError)
 		preset := fs.String("preset", "mpfb-wayfarer", "MPFB2 preset ID")
-		quality := fs.String("quality", "medium", "Mesh quality (low|medium)")
+		quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
 		surface := fs.String("surface", "styled", "Surface mode")
 		pose := fs.String("pose", "portrait", "Pose preset name")
 		outPath := fs.String("out", "", "Output proxy.glb path")
