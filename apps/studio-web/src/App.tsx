@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { arrayBufferToBase64, extractComfyMetadata } from '@asset-studio/core';
 import { mountReviewAnnotator } from '@asset-studio/viewer-media';
+import type { AsMeshViewerElement, ReviewPaintMode } from '@asset-studio/viewer-mesh';
 import {
   apiBase,
   apiJson,
@@ -281,12 +282,14 @@ export function App() {
     return list;
   }, [selectedAsset, filteredRecords, records]);
 
-  // Keyboard navigation in detail view: Esc -> back to gallery, Left/Right -> prev/next asset
+  // Keyboard navigation in detail view: Esc -> back to gallery, Left/Right -> prev/next asset, 1/2/3 -> Good/Maybe/Bad
   useEffect(() => {
     if (!selectedAsset) return;
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
       if (e.key === 'Escape') {
         navigate({ assetId: '' });
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -297,11 +300,16 @@ export function App() {
           e.preventDefault();
           navigate({ assetId: siblingRecords[nextIdx].id });
         }
+      } else if (e.key === '1' || e.key === '2' || e.key === '3') {
+        e.preventDefault();
+        const targetRating = e.key === '1' ? 'good' : e.key === '2' ? 'maybe' : 'bad';
+        const targetStatus = targetRating === 'good' ? 'approved' : targetRating === 'bad' ? 'needs-fix' : 'in-review';
+        void updateReview(selectedAsset, { rating: targetRating, status: targetStatus });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedAsset, siblingRecords]);
+  }, [selectedAsset, siblingRecords, reviews]);
 
   const updateReview = async (rec: AssetRecord, patch: Partial<ReviewItem>) => {
     const existing = reviews[rec.id];
@@ -340,12 +348,9 @@ export function App() {
   );
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     { id: 'overview', label: 'Overview' },
-    { id: 'catalog', label: 'Art & Assets', badge: records.length },
-    { id: 'feed', label: '📡 Feed & Reviews' },
+    { id: 'catalog', label: 'Assets', badge: records.length },
+    { id: 'feed', label: '📡 Feed' },
     { id: 'pipelines', label: 'Pipelines' },
-    { id: 'editor-fx', label: '✨ FX Studio' },
-    { id: 'editor-prefab', label: 'Prefabs' },
-    { id: 'editor-attachment', label: 'Attachments' },
     ...tabPlugins.map((p) => ({
       id: `plugin:${p.id}` as NavTab,
       label: `${p.icon ? `${p.icon} ` : '🧩 '}${p.tabLabel || p.label}`,
@@ -1107,12 +1112,18 @@ function AssetDetailView({
   onToast: (msg: string) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const meshElRef = useRef<AsMeshViewerElement | null>(null);
   const [note, setNote] = useState(review?.note ?? '');
   const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
   const [pairedQuery, setPairedQuery] = useState('');
   const [pairedLimit, setPairedLimit] = useState(40);
   const [imageMode, setImageMode] = useState<'auto' | 'static'>('auto');
   const [spriteFrameSize, setSpriteFrameSize] = useState<number>(64);
+  const [paintMode, setPaintMode] = useState<ReviewPaintMode>('off');
+  const [brushRadius, setBrushRadius] = useState<number>(18);
+  const [editOps, setEditOps] = useState<Array<{ id: string; type: string; enabled?: boolean; note?: string }>>([]);
+  const [paintBusy, setPaintBusy] = useState(false);
+  const [meshRev, setMeshRev] = useState(0);
 
   useEffect(() => {
     setNote(review?.note ?? '');
@@ -1120,11 +1131,125 @@ function AssetDetailView({
     setPairedQuery('');
     setPairedLimit(40);
     setImageMode('auto');
+    setPaintMode('off');
+    setMeshRev(0);
   }, [record.id, review?.note]);
 
   const currentFile = activeFile ?? record.primaryFile;
   const currentUrl = currentFile ? mediaUrl(projectId, currentFile) : '';
   const currentKind = currentFile?.kind ?? record.kind;
+  const meshDisplayUrl = currentUrl && meshRev > 0 ? `${currentUrl}${currentUrl.includes('?') ? '&' : '?'}v=${meshRev}` : currentUrl;
+
+  useEffect(() => {
+    meshElRef.current?.viewport?.setPaintMode(paintMode);
+  }, [paintMode]);
+
+  useEffect(() => {
+    meshElRef.current?.viewport?.setBrushRadius(brushRadius);
+  }, [brushRadius]);
+
+  useEffect(() => {
+    if (currentKind !== 'mesh') return;
+    let alive = true;
+    apiJson<{ hasMask?: boolean; maskDataUrl?: string; ops?: Array<{ id: string; type: string; enabled?: boolean; note?: string }> }>(
+      `${apiBase(projectId)}/texture/review?asset=${encodeURIComponent(record.id)}`,
+    )
+      .then((res) => {
+        if (!alive) return;
+        setEditOps(Array.isArray(res.ops) ? res.ops : []);
+        if (res.hasMask && res.maskDataUrl) {
+          void meshElRef.current?.viewport?.loadPaintMask(res.maskDataUrl);
+        }
+      })
+      .catch(() => {
+        if (alive) setEditOps([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, record.id, currentKind, currentUrl]);
+
+  const handleSaveReviewMask = async () => {
+    const vp = meshElRef.current?.viewport;
+    const maskDataUrl = vp?.exportPaintMaskPng();
+    if (!maskDataUrl) {
+      onToast('Paint a mark on the 3D model first');
+      return;
+    }
+    setPaintBusy(true);
+    try {
+      await apiJson(`${apiBase(projectId)}/texture/review`, {
+        method: 'POST',
+        body: JSON.stringify({
+          asset: record.id,
+          glb: currentFile?.path ?? '',
+          maskDataUrl,
+          note,
+          marks: vp?.getPaintMarks() ?? [],
+        }),
+      });
+      onToast('Saved review_mask.png + camera marks');
+    } catch (e) {
+      onToast(`Save failed: ${String(e)}`);
+    } finally {
+      setPaintBusy(false);
+    }
+  };
+
+  const handleApplyReviewSmooth = async () => {
+    const vp = meshElRef.current?.viewport;
+    const maskDataUrl = vp?.exportPaintMaskPng();
+    if (!maskDataUrl) {
+      onToast('Brush Smooth (Blue) areas first');
+      return;
+    }
+    setPaintBusy(true);
+    try {
+      const res = await apiJson<{ ok: boolean; edits?: { total?: number } }>(`${apiBase(projectId)}/texture/apply-smooth`, {
+        method: 'POST',
+        body: JSON.stringify({
+          asset: record.id,
+          glb: currentFile?.path ?? '',
+          maskDataUrl,
+          note: note || 'Orbit review smooth',
+          marks: vp?.getPaintMarks() ?? [],
+          strength: 0.85,
+          radius: 6.0,
+        }),
+      });
+      vp?.clearPaintMask();
+      setMeshRev((r) => r + 1);
+      const rev = await apiJson<{ ops?: Array<{ id: string; type: string; enabled?: boolean; note?: string }> }>(
+        `${apiBase(projectId)}/texture/review?asset=${encodeURIComponent(record.id)}`,
+      ).catch(() => ({ ops: [] }));
+      setEditOps(rev.ops ?? []);
+      onToast(`Applied smooth & recorded to texture_edits.json (${res.edits?.total ?? rev.ops?.length ?? 1} ops)`);
+    } catch (e) {
+      onToast(`Apply smooth failed: ${String(e)}`);
+    } finally {
+      setPaintBusy(false);
+    }
+  };
+
+  const handlePopEditOp = async () => {
+    setPaintBusy(true);
+    try {
+      await apiJson(`${apiBase(projectId)}/texture/edits`, {
+        method: 'POST',
+        body: JSON.stringify({ asset: record.id, glb: currentFile?.path ?? '', action: 'pop' }),
+      });
+      setMeshRev((r) => r + 1);
+      const rev = await apiJson<{ ops?: Array<{ id: string; type: string; enabled?: boolean; note?: string }> }>(
+        `${apiBase(projectId)}/texture/review?asset=${encodeURIComponent(record.id)}`,
+      ).catch(() => ({ ops: [] }));
+      setEditOps(rev.ops ?? []);
+      onToast('Undid last texture edit op');
+    } catch (e) {
+      onToast(`Undo edit failed: ${String(e)}`);
+    } finally {
+      setPaintBusy(false);
+    }
+  };
 
   const isSprite = currentKind === 'image' && record.category === 'sprites';
   const isTileset = currentKind === 'image' && (record.category === 'walls' || record.category === 'tiles' || record.category === 'tilesets');
@@ -1317,7 +1442,7 @@ function AssetDetailView({
             ) : currentKind === 'splat' && currentUrl ? (
               <as-splat-viewer manifest={currentUrl} title={record.name}></as-splat-viewer>
             ) : currentKind === 'mesh' && currentUrl ? (
-              <as-mesh-viewer src={currentUrl}></as-mesh-viewer>
+              <as-mesh-viewer ref={meshElRef as never} src={meshDisplayUrl}></as-mesh-viewer>
             ) : currentKind === 'font' && currentUrl ? (
               <FontSpecimenView url={currentUrl} name={record.name} />
             ) : isSprite && imageMode === 'auto' && currentUrl ? (
@@ -1348,6 +1473,95 @@ function AssetDetailView({
               </div>
             )}
           </div>
+
+          {currentKind === 'mesh' && currentUrl && (
+            <div
+              class="as-toolbar-group"
+              style="padding:6px 10px;border-top:1px solid var(--as-border,#2a3140);background:var(--as-surface,#161a22);display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+            >
+              <strong style="margin-right:2px">3D Review Paint</strong>
+              <button
+                type="button"
+                class={`as-btn ${paintMode === 'off' ? 'as-btn-primary' : ''}`}
+                onClick={() => setPaintMode('off')}
+                title="Normal orbit camera"
+              >
+                Orbit
+              </button>
+              <button
+                type="button"
+                class={`as-btn ${paintMode === 'smooth' ? 'as-btn-primary' : ''}`}
+                style={paintMode === 'smooth' ? 'background:#2563eb;border-color:#3b82f6;color:#fff' : 'border-color:#2563eb'}
+                onClick={() => setPaintMode(paintMode === 'smooth' ? 'off' : 'smooth')}
+                title="Paint areas to smooth/blend (Blue channel)"
+              >
+                Smooth (Blue)
+              </button>
+              <button
+                type="button"
+                class={`as-btn ${paintMode === 'fix' ? 'as-btn-primary' : ''}`}
+                style={paintMode === 'fix' ? 'background:#dc2626;border-color:#ef4444;color:#fff' : 'border-color:#dc2626'}
+                onClick={() => setPaintMode(paintMode === 'fix' ? 'off' : 'fix')}
+                title="Flag goofy spots for view-space fix/agent round (Red channel)"
+              >
+                Flag Fix (Red)
+              </button>
+              <button
+                type="button"
+                class={`as-btn ${paintMode === 'protect' ? 'as-btn-primary' : ''}`}
+                style={paintMode === 'protect' ? 'background:#16a34a;border-color:#22c55e;color:#fff' : 'border-color:#16a34a'}
+                onClick={() => setPaintMode(paintMode === 'protect' ? 'off' : 'protect')}
+                title="Lock crisp details like eyes/lips from smoothing (Green channel)"
+              >
+                Protect (Green)
+              </button>
+              <button
+                type="button"
+                class={`as-btn ${paintMode === 'erase' ? 'as-btn-primary' : ''}`}
+                onClick={() => setPaintMode(paintMode === 'erase' ? 'off' : 'erase')}
+              >
+                Erase
+              </button>
+              <label style="display:inline-flex;align-items:center;gap:4px;margin-left:4px">
+                Size
+                <input
+                  type="range"
+                  min={4}
+                  max={56}
+                  value={brushRadius}
+                  onInput={(e) => setBrushRadius(Number((e.target as HTMLInputElement).value))}
+                  style="width:72px"
+                />
+              </label>
+              <button type="button" class="as-btn" onClick={() => meshElRef.current?.viewport?.undoPaintStroke()}>
+                Undo Stroke
+              </button>
+              <button type="button" class="as-btn" onClick={() => meshElRef.current?.viewport?.clearPaintMask()}>
+                Clear
+              </button>
+              <span style="flex:1" />
+              <button type="button" class="as-btn" disabled={paintBusy} onClick={() => void handleSaveReviewMask()}>
+                Save Mask
+              </button>
+              <button
+                type="button"
+                class="as-btn as-btn-primary"
+                disabled={paintBusy}
+                onClick={() => void handleApplyReviewSmooth()}
+                title="Apply harmonic smooth inside Blue strokes (respecting Green protect) and append to replayable texture_edits.json"
+              >
+                {paintBusy ? 'Applying…' : 'Apply Smooth'}
+              </button>
+              <span class="as-pill" title="Non-destructive ops in orbit/vdtm/texture_edits.json">
+                Edit line: {editOps.length}
+              </span>
+              {editOps.length > 0 && (
+                <button type="button" class="as-btn" disabled={paintBusy} onClick={() => void handlePopEditOp()}>
+                  Undo Edit
+                </button>
+              )}
+            </div>
+          )}
 
           {isIcon && currentUrl && (
             <div class="as-icon-strip-wrap">

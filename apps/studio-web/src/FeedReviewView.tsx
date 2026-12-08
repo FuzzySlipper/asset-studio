@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { apiJson, type ReviewBatch, type ReviewBatchItem } from './api.js';
 
 function batchMediaUrl(batchId: string, name: string): string {
@@ -36,6 +36,7 @@ export function FeedReviewView({
   const [viewMode, setViewMode] = useState<'single' | 'side_by_side' | 'swipe'>('single');
   const [noteDraft, setNoteDraft] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const itemRowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const loadList = async () => {
     setLoading(true);
@@ -93,7 +94,39 @@ export function FeedReviewView({
 
   useEffect(() => {
     setNoteDraft(activeItem?.note ?? '');
+    if (activeItem) {
+      itemRowRefs.current[activeItem.name]?.scrollIntoView({ block: 'nearest' });
+    }
   }, [activeItem?.name, activeItem?.batchId]);
+
+  // Keyboard shortcuts: 1/2/3 -> Good/Maybe/Bad, Arrow keys -> prev/next batch item
+  useEffect(() => {
+    if (!activeBatch || !activeItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+
+      if (e.key === '1' || e.key === '2' || e.key === '3') {
+        e.preventDefault();
+        const r = e.key === '1' ? 'good' : e.key === '2' ? 'maybe' : 'bad';
+        void updateItem(activeItem, { rating: activeItem.rating === r ? '' : r });
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        if (items.length <= 1) return;
+        const idx = items.findIndex((i) => i.name === activeItem.name);
+        if (idx < 0) return;
+        const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = Math.max(0, Math.min(items.length - 1, idx + delta));
+        if (nextIdx !== idx) {
+          e.preventDefault();
+          setActiveItemName(items[nextIdx].name);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeBatch, activeItem, items]);
 
   const updateItem = async (item: ReviewBatchItem, patch: { rating?: string; marked?: boolean; note?: string }) => {
     try {
@@ -315,14 +348,18 @@ export function FeedReviewView({
             <>
               <h3>Item Review ({activeItem.name})</h3>
               <div class="as-btn-row">
-                {(['good', 'maybe', 'bad'] as const).map((r) => (
+                {(['good', 'maybe', 'bad'] as const).map((r, i) => (
                   <button
                     key={r}
                     type="button"
+                    title={`Shortcut: ${i + 1}`}
                     class={`as-btn ${activeItem.rating === r ? 'active' : ''}`}
                     onClick={() => void updateItem(activeItem, { rating: activeItem.rating === r ? '' : r })}
                   >
-                    {r === 'good' ? '✓ Good' : r === 'maybe' ? '? Maybe' : '! Bad'}
+                    {r === 'good' ? '✓ Good' : r === 'maybe' ? '? Maybe' : '! Bad'}{' '}
+                    <span class="as-muted as-mono" style="font-size:10px;opacity:0.75">
+                      {i + 1}
+                    </span>
                   </button>
                 ))}
                 <button
@@ -367,11 +404,19 @@ export function FeedReviewView({
                 </label>
               )}
 
-              <h3>Batch Items ({items.length})</h3>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <h3>Batch Items ({items.length})</h3>
+                <span class="as-muted as-mono" style="font-size:10px" title="Keyboard shortcuts: 1/2/3 rate, Arrow keys navigate">
+                  1/2/3 · ←→/↑↓
+                </span>
+              </div>
               <div class="as-paired-list">
                 {items.map((it) => (
                   <button
                     key={it.name}
+                    ref={(el) => {
+                      itemRowRefs.current[it.name] = el;
+                    }}
                     type="button"
                     class={`as-paired-row ${it.name === activeItem.name ? 'active' : ''}`}
                     onClick={() => setActiveItemName(it.name)}
