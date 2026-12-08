@@ -39,14 +39,18 @@ export function AttachmentStudioView({
   const [characterMeshUrl, setCharacterMeshUrl] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const editorRef = useRef<AsAttachmentEditorElement | null>(null);
+  const fromGizmoRef = useRef(false);
+  const selectedIdRef = useRef('');
+  selectedIdRef.current = selectedId;
 
   const load = async () => {
+    if (!projectId) return;
     try {
       const res = await apiJson<{ data?: Array<Record<string, unknown>> }>(`${apiBase(projectId)}/packs?path=attachments.json`);
       const arr = Array.isArray(res.data) ? res.data : [];
       setRawPack(arr);
       const firstAtt = arr.find((x) => x.type === 'attachment');
-      if (firstAtt && typeof firstAtt.id === 'string' && !arr.some((x) => x.type === 'attachment' && x.id === selectedId)) {
+      if (firstAtt && typeof firstAtt.id === 'string' && !arr.some((x) => x.type === 'attachment' && x.id === selectedIdRef.current)) {
         setSelectedId(firstAtt.id);
       }
     } catch {
@@ -56,21 +60,29 @@ export function AttachmentStudioView({
 
   useEffect(() => {
     setSelectedId('');
+    setCharacterMeshUrl('');
+    if (!projectId) return;
     void load();
   }, [projectId]);
 
-  // Discover candidate character GLBs from project catalog for the 3D socket gizmo preview
-  const characterMeshes = records.flatMap((r) =>
-    r.runtimeFiles
-      .filter((f) => f.path.toLowerCase().endsWith('.glb'))
-      .map((f) => ({ label: `${r.name} (${f.path.split('/').pop()})`, url: mediaUrl(projectId, f) })),
-  );
+  // Discover candidate character GLBs (exclude attachments/ and prioritize puppets/characters first)
+  const characterMeshes = records
+    .filter((r) => r.category !== 'attachments')
+    .sort((a, b) => {
+      const rank = (cat: string) => (cat === 'puppets' || cat === 'characters' ? 0 : 1);
+      return rank(a.category) - rank(b.category) || a.name.localeCompare(b.name);
+    })
+    .flatMap((r) =>
+      r.runtimeFiles
+        .filter((f) => f.path.toLowerCase().endsWith('.glb'))
+        .map((f) => ({ label: `${r.name} (${f.path.split('/').pop()})`, url: mediaUrl(projectId, f) })),
+    );
 
   useEffect(() => {
     if (!characterMeshUrl && characterMeshes.length > 0) {
       setCharacterMeshUrl(characterMeshes[0].url);
     }
-  }, [characterMeshes.length]);
+  }, [characterMeshUrl, characterMeshes.length]);
 
   const assetFileMap: Record<string, string> = {};
   const fxIds: string[] = [];
@@ -88,13 +100,34 @@ export function AttachmentStudioView({
   const active = attachments.find((a) => a.id === selectedId) ?? null;
 
   const updateActive = (patch: Partial<AttachmentRecord>) => {
+    const targetId = selectedIdRef.current;
     setRawPack((prev) =>
-      prev.map((item) => (item.type === 'attachment' && item.id === selectedId ? { ...item, ...patch } : item)),
+      prev.map((item) => (item.type === 'attachment' && item.id === targetId ? { ...item, ...patch } : item)),
     );
   };
 
-  // Sync active attachment into mounted <as-attachment-editor> 3D TransformControls gizmo
+  const activeSpriteFile = active?.sprite ? assetFileMap[active.sprite] : undefined;
+  const activeSpriteUrl = activeSpriteFile && projectId ? `${apiBase(projectId)}/media/runtime/${activeSpriteFile}` : '';
+  const activeMeshUrl = active?.mesh && projectId ? `${apiBase(projectId)}/media/runtime/${active.mesh}` : '';
+  const activeSpecKey = active
+    ? JSON.stringify([
+        active.id,
+        active.socket,
+        active.offset ?? [0, 0, 0],
+        active.rotation ?? [0, 0, 0],
+        active.scale ?? 1,
+        active.hand_pose ?? 'auto',
+        active.fx ?? '',
+        active.fx_offset ?? null,
+      ])
+    : '';
+
+  // Sync active attachment transform into mounted <as-attachment-editor> 3D TransformControls gizmo
   useEffect(() => {
+    if (fromGizmoRef.current) {
+      fromGizmoRef.current = false;
+      return;
+    }
     const el = editorRef.current;
     if (!el?.editor || !active || viewMode !== 'gizmo3d') return;
     const spec: AttachmentSpec = {
@@ -113,7 +146,20 @@ export function AttachmentStudioView({
       fx_offset: active.fx_offset,
     };
     el.editor.setValue(spec);
-  }, [active?.id, viewMode]);
+  }, [activeSpecKey, viewMode]);
+
+  // Mount the active attachment's 3D mesh or 2D sprite onto the socket gizmo anchor
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el?.editor || !active || viewMode !== 'gizmo3d') return;
+    void el.editor.setAttachmentVisual(
+      activeMeshUrl
+        ? { meshUrl: activeMeshUrl }
+        : activeSpriteUrl
+          ? { spriteUrl: activeSpriteUrl, height: active.height ?? 0.5, pivot: active.pivot ?? [0.5, 0.25] }
+          : null,
+    );
+  }, [active?.id, activeMeshUrl, activeSpriteUrl, active?.height, active?.pivot?.[0], active?.pivot?.[1], viewMode]);
 
   useEffect(() => {
     const el = editorRef.current;
@@ -121,12 +167,15 @@ export function AttachmentStudioView({
     void el.editor.loadCharacterMesh(characterMeshUrl).catch(() => {});
   }, [characterMeshUrl, viewMode]);
 
+  const savePackRef = useRef<() => Promise<void>>(async () => {});
+
   useEffect(() => {
     const el = editorRef.current;
     if (!el || viewMode !== 'gizmo3d') return;
     const onChange = (ev: Event) => {
       const detail = (ev as CustomEvent<AttachmentSpec>).detail;
       if (!detail) return;
+      fromGizmoRef.current = true;
       updateActive({
         socket: detail.socket,
         offset: detail.offset,
@@ -136,14 +185,14 @@ export function AttachmentStudioView({
         fx: detail.fx,
       });
     };
-    const onSave = () => void savePack();
+    const onSave = () => void savePackRef.current();
     el.addEventListener('as:change', onChange);
     el.addEventListener('as:save', onSave);
     return () => {
       el.removeEventListener('as:change', onChange);
       el.removeEventListener('as:save', onSave);
     };
-  }, [selectedId, viewMode, rawPack]);
+  }, [viewMode, active?.id]);
 
   const addAttachment = () => {
     const id = `attachment_${attachments.length + 1}`;
@@ -178,6 +227,7 @@ export function AttachmentStudioView({
       setSaving(false);
     }
   };
+  savePackRef.current = savePack;
 
   const spriteFile = active?.sprite ? assetFileMap[active.sprite] : undefined;
   const spriteUrl = spriteFile ? `${apiBase(projectId)}/media/runtime/${spriteFile}` : '';

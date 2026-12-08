@@ -1,6 +1,7 @@
 package style
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"image/png"
@@ -166,6 +167,7 @@ func AuditDrift(cfg *config.ProjectConfig, styleDoc map[string]any, snap *catalo
 			if err != nil {
 				continue
 			}
+			raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 			var arr []map[string]any
 			if json.Unmarshal(raw, &arr) != nil {
 				continue
@@ -180,6 +182,23 @@ func AuditDrift(cfg *config.ProjectConfig, styleDoc map[string]any, snap *catalo
 						Rule:     "sampling",
 						Message:  fmt.Sprintf("sampling=%q diverges from style.json sampling=%q", s, expectedSampling),
 					})
+				}
+				if particles, ok := item["particles"].([]any); ok {
+					for pi, pRaw := range particles {
+						pObj, ok := pRaw.(map[string]any)
+						if !ok {
+							continue
+						}
+						if s, ok := pObj["sampling"].(string); ok && s != "" && s != expectedSampling {
+							out = append(out, DriftAdvisory{
+								AssetID:  fmt.Sprintf("%s.particles[%d]", id, pi),
+								Path:     fname,
+								Category: filepath.Base(fname),
+								Rule:     "sampling",
+								Message:  fmt.Sprintf("particle sampling=%q diverges from style.json sampling=%q", s, expectedSampling),
+							})
+						}
+					}
 				}
 			}
 		}
@@ -227,4 +246,131 @@ func ValidateAttachment(att map[string]any) ValidationReport {
 		errs = append(errs, "scale must be > 0")
 	}
 	return ValidationReport{OK: len(errs) == 0, Errors: errs, Warnings: warns}
+}
+
+// ValidAudioBuses lists the canonical audio bus names accepted by sound_bank recipes.
+var ValidAudioBuses = map[string]bool{
+	"": true, "sfx": true, "ambient": true, "ui": true, "music": true,
+}
+
+// ValidateSoundBank checks a single sound_bank definition.
+func ValidateSoundBank(bank map[string]any) ValidationReport {
+	var errs []string
+	id, _ := bank["id"].(string)
+	if strings.TrimSpace(id) == "" {
+		errs = append(errs, "missing required string 'id'")
+	}
+	clips, ok := bank["clips"].([]any)
+	if !ok || len(clips) == 0 {
+		errs = append(errs, "sound_bank must have at least one clip in 'clips'")
+	}
+	if bus, ok := bank["bus"].(string); ok && !ValidAudioBuses[bus] {
+		errs = append(errs, fmt.Sprintf("invalid bus %q (expected sfx|ambient|ui|music)", bus))
+	}
+	if vol, ok := bank["volume"].([]any); ok && len(vol) == 2 {
+		v0, ok0 := vol[0].(float64)
+		v1, ok1 := vol[1].(float64)
+		if !ok0 || !ok1 || v0 < 0 || v1 < v0 || v1 > 2.0 {
+			errs = append(errs, "volume must be [min, max] with 0 <= min <= max <= 2")
+		}
+	}
+	if pit, ok := bank["pitch"].([]any); ok && len(pit) == 2 {
+		p0, ok0 := pit[0].(float64)
+		p1, ok1 := pit[1].(float64)
+		if !ok0 || !ok1 || p0 < 0.25 || p1 < p0 || p1 > 4.0 {
+			errs = append(errs, "pitch must be [min, max] with 0.25 <= min <= max <= 4")
+		}
+	}
+	if cd, ok := bank["cooldown_ms"].(float64); ok && cd < 0 {
+		errs = append(errs, "cooldown_ms must be >= 0")
+	}
+	return ValidationReport{OK: len(errs) == 0, Errors: errs}
+}
+
+// ValidVignetteBlends lists allowed vignette layer blend modes.
+var ValidVignetteBlends = map[string]bool{
+	"": true, "alpha": true, "additive": true,
+}
+
+// ValidVignetteEasings lists allowed vignette layer motion curves.
+var ValidVignetteEasings = map[string]bool{
+	"": true, "linear": true, "ease_in_out": true, "ease_out": true,
+}
+
+// ValidVignetteFits lists allowed vignette layer fit modes.
+var ValidVignetteFits = map[string]bool{
+	"": true, "cover": true, "contain": true, "stretch": true,
+}
+
+// ValidateVignette checks a single vignette definition.
+func ValidateVignette(v map[string]any) ValidationReport {
+	var errs []string
+	id, _ := v["id"].(string)
+	if strings.TrimSpace(id) == "" {
+		errs = append(errs, "missing required string 'id'")
+	}
+	if dur, ok := v["duration"].(float64); ok && dur <= 0 {
+		errs = append(errs, "duration must be > 0")
+	}
+	layers, ok := v["layers"].([]any)
+	if !ok || len(layers) == 0 || len(layers) > 8 {
+		errs = append(errs, "vignette must have 1-8 entries in 'layers'")
+	} else {
+		for i, raw := range layers {
+			layer, ok := raw.(map[string]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("layers[%d] must be an object", i))
+				continue
+			}
+			if asset, _ := layer["asset"].(string); strings.TrimSpace(asset) == "" {
+				errs = append(errs, fmt.Sprintf("layers[%d] missing required string 'asset'", i))
+			}
+			if blend, ok := layer["blend"].(string); ok && !ValidVignetteBlends[blend] {
+				errs = append(errs, fmt.Sprintf("layers[%d] invalid blend %q (expected alpha|additive)", i, blend))
+			}
+			if easing, ok := layer["easing"].(string); ok && !ValidVignetteEasings[easing] {
+				errs = append(errs, fmt.Sprintf("layers[%d] invalid easing %q (expected linear|ease_in_out|ease_out)", i, easing))
+			}
+			if fit, ok := layer["fit"].(string); ok && !ValidVignetteFits[fit] {
+				errs = append(errs, fmt.Sprintf("layers[%d] invalid fit %q (expected cover|contain|stretch)", i, fit))
+			}
+		}
+	}
+	return ValidationReport{OK: len(errs) == 0, Errors: errs}
+}
+
+// ValidatePackEntries validates attachment, sound_bank, and vignette entries in a pack document before writing.
+func ValidatePackEntries(relPath string, doc any) error {
+	var entries []any
+	switch v := doc.(type) {
+	case []any:
+		entries = v
+	case map[string]any:
+		entries = []any{v}
+	default:
+		return nil
+	}
+	for i, item := range entries {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := obj["type"].(string)
+		id, _ := obj["id"].(string)
+		var rep ValidationReport
+		switch typ {
+		case "attachment":
+			rep = ValidateAttachment(obj)
+		case "sound_bank":
+			rep = ValidateSoundBank(obj)
+		case "vignette":
+			rep = ValidateVignette(obj)
+		default:
+			continue
+		}
+		if !rep.OK {
+			return fmt.Errorf("%s[%d] (%s %s): %s", relPath, i, typ, id, strings.Join(rep.Errors, "; "))
+		}
+	}
+	return nil
 }

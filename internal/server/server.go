@@ -24,6 +24,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/plugins"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
+	"github.com/FuzzySlipper/asset-studio/internal/style"
 )
 
 func init() {
@@ -483,7 +484,10 @@ func (s *Server) handleWritePack(rt *ProjectRuntime, w http.ResponseWriter, r *h
 		return
 	}
 	if err := rt.PackStore.WriteJSON(rel, doc, func(v any) error {
-		return fxworkspace.ValidateDocument(rel, v)
+		if err := fxworkspace.ValidateDocument(rel, v); err != nil {
+			return err
+		}
+		return style.ValidatePackEntries(rel, v)
 	}); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

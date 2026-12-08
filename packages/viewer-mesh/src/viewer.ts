@@ -115,6 +115,13 @@ export interface MeshViewerOptions {
   onError?: (err: Error) => void;
 }
 
+export interface AttachmentVisualSpec {
+  meshUrl?: string;
+  spriteUrl?: string;
+  height?: number;
+  pivot?: [number, number];
+}
+
 export interface MeshViewerHandle extends ViewportHandle {
   load(src: string, format?: string): Promise<void>;
   setWireframe(enabled: boolean): void;
@@ -125,6 +132,7 @@ export interface MeshViewerHandle extends ViewportHandle {
   setSocketTransform(transform: SocketTransform): void;
   setSocketGizmoMode(mode: 'translate' | 'rotate' | 'scale' | 'off'): void;
   getSocketTransform(): SocketTransform | null;
+  setAttachmentVisual(visual: AttachmentVisualSpec | null): Promise<void>;
 }
 
 function disposeObject3D(obj: THREE.Object3D): void {
@@ -206,12 +214,22 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
   let fitRadius = 1.0;
 
   // Optional 3D Socket / Attachment Nudge Gizmo
+  // `socketFrame` tracks the resolved character bone/socket in world space;
+  // `socketAnchor` is its child so `socketAnchor.position/rotation/scale` stay strictly socket-local.
+  let socketFrame: THREE.Group | null = null;
   let socketAnchor: THREE.Group | null = null;
+  let attachmentVisualRoot: THREE.Group | null = null;
+  let resolvedBone: THREE.Object3D | null = null;
+  let modelBox = new THREE.Box3(new THREE.Vector3(-0.35, 0, -0.25), new THREE.Vector3(0.35, 1.75, 0.25));
   let transformControls: TransformControls | null = null;
   let currentSocket: SocketTransform | null = options.socketGizmo?.transform
     ? { ...options.socketGizmo.transform }
     : null;
   const socketOnChange = options.socketGizmo?.onChange;
+  const attachGate = new GenerationGate();
+  const textureLoader = new THREE.TextureLoader();
+  const tmpWorldPos = new THREE.Vector3();
+  const tmpWorldQuat = new THREE.Quaternion();
 
   const camListeners = new Set<(state: CameraState) => void>();
   const gate = new GenerationGate();
@@ -311,6 +329,72 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     applyCameraState({ ...prev, projection });
   };
 
+  const SOCKET_BONE_CANDIDATES: Record<string, string[]> = {
+    hand_r: ['hand_r', 'righthand', 'hand.r', 'handr', 'r_hand', 'wrist_r', 'forearm_r', 'lowerarm_r', 'rightforearm'],
+    weapon_r: ['weapon_r', 'hand_r', 'righthand', 'hand.r', 'handr', 'r_hand', 'wrist_r', 'forearm_r', 'lowerarm_r'],
+    hand_l: ['hand_l', 'lefthand', 'hand.l', 'handl', 'l_hand', 'wrist_l', 'forearm_l', 'lowerarm_l', 'leftforearm'],
+    weapon_l: ['weapon_l', 'hand_l', 'lefthand', 'hand.l', 'handl', 'l_hand', 'wrist_l', 'forearm_l', 'lowerarm_l'],
+    offhand: ['offhand', 'hand_l', 'lefthand', 'hand.l', 'forearm_l', 'lowerarm_l'],
+    head: ['head', 'neck'],
+    back: ['back', 'spine2', 'chest', 'upperchest', 'spine1', 'torso', 'spine'],
+    waist: ['waist', 'pelvis', 'hips', 'root'],
+  };
+
+  const SOCKET_FALLBACK_FRAC: Record<string, [number, number, number]> = {
+    hand_r: [0.22, 0.52, 0.08],
+    weapon_r: [0.22, 0.52, 0.08],
+    hand_l: [-0.22, 0.52, 0.08],
+    weapon_l: [-0.22, 0.52, 0.08],
+    offhand: [-0.22, 0.52, 0.08],
+    head: [0, 0.88, 0.02],
+    back: [0, 0.68, -0.14],
+    waist: [0, 0.50, 0.04],
+  };
+
+  const resolveSocketBone = (socketName: string): THREE.Object3D | null => {
+    if (!currentRoot) return null;
+    const key = (socketName || 'hand_r').toLowerCase();
+    const candidates = SOCKET_BONE_CANDIDATES[key] ?? [key];
+    const nodes: Array<{ norm: string; obj: THREE.Object3D }> = [];
+    currentRoot.traverse((obj) => {
+      if (obj.name) {
+        nodes.push({ norm: obj.name.toLowerCase().replace(/^mixamorig:?/, ''), obj });
+      }
+    });
+    for (const cand of candidates) {
+      const exact = nodes.find((n) => n.norm === cand);
+      if (exact) return exact.obj;
+    }
+    for (const cand of candidates) {
+      const sub = nodes.find((n) => n.norm.includes(cand));
+      if (sub) return sub.obj;
+    }
+    return null;
+  };
+
+  const updateSocketFrame = () => {
+    if (!socketFrame) return;
+    if (resolvedBone) {
+      currentRoot?.updateMatrixWorld(true);
+      resolvedBone.getWorldPosition(tmpWorldPos);
+      resolvedBone.getWorldQuaternion(tmpWorldQuat);
+      socketFrame.position.copy(tmpWorldPos);
+      socketFrame.quaternion.copy(tmpWorldQuat);
+      return;
+    }
+    const size = modelBox.getSize(new THREE.Vector3());
+    const center = modelBox.getCenter(new THREE.Vector3());
+    const h = Math.max(0.5, size.y || 1.75);
+    const key = (currentSocket?.socket || 'hand_r').toLowerCase();
+    const frac = SOCKET_FALLBACK_FRAC[key] ?? [0.22, 0.52, 0.08];
+    socketFrame.position.set(
+      center.x + frac[0] * h,
+      (Number.isFinite(modelBox.min.y) ? modelBox.min.y : 0) + frac[1] * h,
+      center.z + frac[2] * h,
+    );
+    socketFrame.quaternion.identity();
+  };
+
   const setupSocketGizmo = (mode: 'translate' | 'rotate' | 'scale' | 'off') => {
     if (mode === 'off') {
       if (transformControls) {
@@ -321,30 +405,40 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       }
       return;
     }
+    if (!socketFrame) {
+      socketFrame = new THREE.Group();
+      socketFrame.name = 'as-socket-frame';
+      scene.add(socketFrame);
+    }
     if (!socketAnchor) {
       socketAnchor = new THREE.Group();
       socketAnchor.name = 'as-socket-anchor';
-      const axes = new THREE.AxesHelper(0.22);
+      const axes = new THREE.AxesHelper(0.18);
       const marker = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.035, 0),
+        new THREE.OctahedronGeometry(0.025, 0),
         new THREE.MeshBasicMaterial({ color: 0xf59e0b, wireframe: true }),
       );
-      socketAnchor.add(axes, marker);
-      scene.add(socketAnchor);
+      attachmentVisualRoot = new THREE.Group();
+      attachmentVisualRoot.name = 'as-attachment-visual';
+      socketAnchor.add(axes, marker, attachmentVisualRoot);
+      socketFrame.add(socketAnchor);
       if (currentSocket) {
         applySocketToAnchor(currentSocket);
       } else {
         currentSocket = {
           socket: 'hand_r',
-          offset: [0, 0.9, 0],
+          offset: [0, 0, 0],
           rotation: [0, 0, 0],
           scale: 1,
         };
         applySocketToAnchor(currentSocket);
       }
+      resolvedBone = resolveSocketBone(currentSocket.socket);
+      updateSocketFrame();
     }
     if (!transformControls) {
       transformControls = new TransformControls(activeCamera, renderer.domElement);
+      transformControls.setSpace('local');
       transformControls.addEventListener('dragging-changed', (ev) => {
         controls.enabled = !ev.value;
       });
@@ -372,7 +466,12 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
   };
 
   const applySocketToAnchor = (t: SocketTransform) => {
+    const socketChanged = currentSocket?.socket !== t.socket;
     currentSocket = { ...t };
+    if (socketChanged) {
+      resolvedBone = resolveSocketBone(t.socket);
+      updateSocketFrame();
+    }
     if (!socketAnchor) return;
     socketAnchor.position.set(t.offset[0], t.offset[1], t.offset[2]);
     socketAnchor.rotation.set(
@@ -382,6 +481,62 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     );
     const sc = Math.max(0.01, t.scale || 1);
     socketAnchor.scale.set(sc, sc, sc);
+  };
+
+  const setAttachmentVisual = async (visual: AttachmentVisualSpec | null): Promise<void> => {
+    const token = attachGate.next();
+    if (!attachmentVisualRoot) {
+      setupSocketGizmo('translate');
+    }
+    if (!attachmentVisualRoot) return;
+    while (attachmentVisualRoot.children.length > 0) {
+      const child = attachmentVisualRoot.children[0];
+      attachmentVisualRoot.remove(child);
+      disposeObject3D(child);
+    }
+    if (!visual) return;
+
+    if (visual.meshUrl) {
+      try {
+        const gltf = await gltfLoader.loadAsync(visual.meshUrl);
+        if (!attachGate.isCurrent(token) || disposed || !attachmentVisualRoot) {
+          disposeObject3D(gltf.scene);
+          return;
+        }
+        attachmentVisualRoot.add(gltf.scene);
+      } catch {
+        // Ignore broken/missing mesh preview without crashing viewport
+      }
+      return;
+    }
+
+    if (visual.spriteUrl) {
+      try {
+        const tex = await textureLoader.loadAsync(visual.spriteUrl);
+        if (!attachGate.isCurrent(token) || disposed || !attachmentVisualRoot) {
+          tex.dispose();
+          return;
+        }
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const img = tex.image as { width?: number; height?: number } | undefined;
+        const aspect = img && img.width && img.height ? img.width / img.height : 1;
+        const h = Math.max(0.08, visual.height ?? 0.5);
+        const w = h * aspect;
+        const [pu, pv] = visual.pivot ?? [0.5, 0.25];
+        const geo = new THREE.PlaneGeometry(w, h);
+        // Shift plane so normalized grip pivot [u, v] sits at local (0, 0, 0)
+        geo.translate((0.5 - pu) * w, (0.5 - pv) * h, 0);
+        const mat = new THREE.MeshBasicMaterial({
+          map: tex,
+          transparent: true,
+          alphaTest: 0.08,
+          side: THREE.DoubleSide,
+        });
+        attachmentVisualRoot.add(new THREE.Mesh(geo, mat));
+      } catch {
+        // Ignore missing sprite texture
+      }
+    }
   };
 
   const applyWireframe = (enabled: boolean) => {
@@ -475,9 +630,15 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       if (wireframe) applyWireframe(true);
 
       const box = new THREE.Box3().setFromObject(currentRoot);
+      modelBox = box.clone();
       const size = box.getSize(new THREE.Vector3());
       fitCenter = box.getCenter(new THREE.Vector3());
       fitRadius = Math.max(size.length() * 0.5, 0.15);
+
+      if (currentSocket) {
+        resolvedBone = resolveSocketBone(currentSocket.socket);
+        updateSocketFrame();
+      }
 
       const gridSize = Math.max(2, Math.ceil(fitRadius * 4));
       grid = new THREE.GridHelper(gridSize, Math.min(32, gridSize * 2), 0x4b5563, 0x262d38);
@@ -546,6 +707,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     rafId = requestAnimationFrame(animate);
     const dt = clock.getDelta();
     if (mixer && playing) mixer.update(dt);
+    if (socketFrame && resolvedBone) updateSocketFrame();
     controls.update();
     renderer.render(scene, activeCamera);
   };
@@ -593,6 +755,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     getSocketTransform() {
       return currentSocket ? { ...currentSocket } : null;
     },
+    setAttachmentVisual,
     async captureFrame(mime = 'image/png') {
       renderer.render(scene, activeCamera);
       return new Promise((resolve) => renderer.domElement.toBlob((blob) => resolve(blob), mime));
@@ -608,12 +771,17 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     dispose() {
       disposed = true;
       gate.invalidate();
+      attachGate.invalidate();
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       camListeners.clear();
       if (transformControls) {
         transformControls.dispose();
         transformControls = null;
+      }
+      if (attachmentVisualRoot) {
+        disposeObject3D(attachmentVisualRoot);
+        attachmentVisualRoot = null;
       }
       if (currentRoot) {
         disposeObject3D(currentRoot);

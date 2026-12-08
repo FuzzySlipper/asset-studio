@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -51,13 +49,9 @@ func runStyle(args []string) error {
 		return nil
 	}
 
-	raw, err := os.ReadFile(styleAbs)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", styleAbs, err)
-	}
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return err
+	if err := packstore.New(cfg.RootDir).ReadJSON(styleRel, &doc); err != nil {
+		return fmt.Errorf("read %s: %w", styleAbs, err)
 	}
 
 	switch sub {
@@ -240,15 +234,37 @@ func runPortrait(args []string) error {
 
 func runAttachment(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: studio attachment <list|validate> [--project DIR] [--json]")
+		return fmt.Errorf("usage: studio attachment <list|validate|nudge> [id] [--project DIR] [--json]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("attachment "+sub, flag.ExitOnError)
 	projectDir := fs.String("project", ".", "Project directory")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{"--project": true, "-project": true})
+	dx := fs.Float64("dx", 0, "Delta offset X (m)")
+	dy := fs.Float64("dy", 0, "Delta offset Y (m)")
+	dz := fs.Float64("dz", 0, "Delta offset Z (m)")
+	rx := fs.Float64("rx", 0, "Delta rotation pitch (deg)")
+	ry := fs.Float64("ry", 0, "Delta rotation yaw (deg)")
+	rz := fs.Float64("rz", 0, "Delta rotation roll (deg)")
+	scale := fs.Float64("scale", 0, "Set uniform scale (>0)")
+	socket := fs.String("socket", "", "Set socket name")
+	flagArgs, posArgs := splitFlagsAndPositionals(args[1:], map[string]bool{
+		"--project": true, "-project": true,
+		"--dx": true, "-dx": true, "--dy": true, "-dy": true, "--dz": true, "-dz": true,
+		"--rx": true, "-rx": true, "--ry": true, "-ry": true, "--rz": true, "-rz": true,
+		"--scale": true, "-scale": true, "--socket": true, "-socket": true,
+	})
 	_ = fs.Parse(flagArgs)
-	if len(posArgs) > 0 && *projectDir == "." {
+	targetID := ""
+	if sub == "nudge" {
+		if len(posArgs) < 1 {
+			return fmt.Errorf("usage: studio attachment nudge <id> [--dx N] [--dy N] [--dz N] [--rx N] [--ry N] [--rz N] [--scale N] [--socket S] [--project DIR]")
+		}
+		targetID = posArgs[0]
+		if len(posArgs) > 1 && *projectDir == "." {
+			*projectDir = posArgs[1]
+		}
+	} else if len(posArgs) > 0 && *projectDir == "." {
 		*projectDir = posArgs[0]
 	}
 
@@ -256,12 +272,9 @@ func runAttachment(args []string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(cfg.ResolvePath("attachments.json"))
-	if err != nil {
-		return err
-	}
+	ps := packstore.New(cfg.RootDir)
 	var pack []map[string]any
-	if err := json.Unmarshal(raw, &pack); err != nil {
+	if err := ps.ReadJSON("attachments.json", &pack); err != nil {
 		return err
 	}
 	var atts []map[string]any
@@ -277,7 +290,11 @@ func runAttachment(args []string) error {
 			return writeJSON(map[string]any{"attachments": atts})
 		}
 		for _, a := range atts {
-			fmt.Printf("%-20s socket=%-10s fx=%v\n", a["id"], a["socket"], a["fx"])
+			fxStr, _ := a["fx"].(string)
+			if fxStr == "" {
+				fxStr = "-"
+			}
+			fmt.Printf("%-20s socket=%-10s fx=%s\n", a["id"], a["socket"], fxStr)
 		}
 		return nil
 	case "validate":
@@ -301,7 +318,55 @@ func runAttachment(args []string) error {
 			return fmt.Errorf("attachment validation failed")
 		}
 		return nil
+	case "nudge":
+		var target map[string]any
+		for _, a := range atts {
+			if id, _ := a["id"].(string); id == targetID {
+				target = a
+				break
+			}
+		}
+		if target == nil {
+			return fmt.Errorf("attachment %q not found in attachments.json", targetID)
+		}
+		vec3 := func(raw any) [3]float64 {
+			var out [3]float64
+			if arr, ok := raw.([]any); ok {
+				for i := 0; i < 3 && i < len(arr); i++ {
+					if f, ok := arr[i].(float64); ok {
+						out[i] = f
+					}
+				}
+			}
+			return out
+		}
+		if *dx != 0 || *dy != 0 || *dz != 0 {
+			o := vec3(target["offset"])
+			target["offset"] = []float64{o[0] + *dx, o[1] + *dy, o[2] + *dz}
+		}
+		if *rx != 0 || *ry != 0 || *rz != 0 {
+			r := vec3(target["rotation"])
+			target["rotation"] = []float64{r[0] + *rx, r[1] + *ry, r[2] + *rz}
+		}
+		if *scale > 0 {
+			target["scale"] = *scale
+		}
+		if *socket != "" {
+			target["socket"] = *socket
+		}
+		if rep := style.ValidateAttachment(target); !rep.OK {
+			return fmt.Errorf("validation failed: %s", strings.Join(rep.Errors, "; "))
+		}
+		if err := ps.WriteJSON("attachments.json", pack, nil); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{"ok": true, "attachment": target})
+		}
+		fmt.Printf("Updated %s: socket=%v offset=%v rotation=%v scale=%v\n",
+			targetID, target["socket"], target["offset"], target["rotation"], target["scale"])
+		return nil
 	default:
-		return fmt.Errorf("unknown attachment subcommand %q (expected list|validate)", sub)
+		return fmt.Errorf("unknown attachment subcommand %q (expected list|validate|nudge)", sub)
 	}
 }

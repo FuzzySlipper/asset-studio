@@ -65,8 +65,9 @@ func TestAuditDrift(t *testing.T) {
 	_ = png.Encode(f, big)
 	_ = f.Close()
 
-	// Write a pack with conflicting sampling
-	_ = os.WriteFile(filepath.Join(tmp, "fx.json"), []byte(`[{"type":"fx","id":"spark","sampling":"nearest"}]`), 0o644)
+	// Write a pack with UTF-8 BOM and conflicting sampling (including nested particle sampling)
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	_ = os.WriteFile(filepath.Join(tmp, "fx.json"), append(bom, []byte(`[{"type":"fx","id":"spark","sampling":"nearest","particles":[{"sampling":"nearest"}]}]`)...), 0o644)
 
 	cfg := &config.ProjectConfig{Project: "test", RootDir: tmp}
 	snap := &catalog.Snapshot{
@@ -89,7 +90,41 @@ func TestAuditDrift(t *testing.T) {
 		},
 	}
 	drift := AuditDrift(cfg, doc, snap)
-	if len(drift) != 2 {
-		t.Fatalf("expected 2 drift advisories (texel_density + sampling), got %d: %+v", len(drift), drift)
+	if len(drift) != 3 {
+		t.Fatalf("expected 3 drift advisories (texel_density + top sampling + particle sampling across BOM), got %d: %+v", len(drift), drift)
+	}
+}
+
+func TestValidateSoundBankAndVignette(t *testing.T) {
+	if rep := ValidateSoundBank(map[string]any{
+		"id":    "swing",
+		"clips": []any{"swing_1"},
+		"bus":   "music",
+	}); !rep.OK {
+		t.Fatalf("expected valid sound_bank, got %+v", rep)
+	}
+	if rep := ValidateSoundBank(map[string]any{
+		"id":    "bad",
+		"clips": []any{"swing_1"},
+		"bus":   "voice",
+	}); rep.OK {
+		t.Fatalf("expected voice bus to be rejected")
+	}
+
+	if rep := ValidateVignette(map[string]any{
+		"id": "intro",
+		"layers": []any{
+			map[string]any{"asset": "bg", "blend": "alpha", "easing": "ease_in_out", "fit": "cover"},
+		},
+	}); !rep.OK {
+		t.Fatalf("expected valid vignette, got %+v", rep)
+	}
+	if rep := ValidateVignette(map[string]any{
+		"id": "bad",
+		"layers": []any{
+			map[string]any{"asset": "bg", "blend": "normal"},
+		},
+	}); rep.OK {
+		t.Fatalf("expected normal blend to be rejected (must be alpha|additive)")
 	}
 }

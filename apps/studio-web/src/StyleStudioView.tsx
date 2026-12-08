@@ -31,6 +31,7 @@ export function StyleStudioView({
   const [newColorHex, setNewColorHex] = useState('#c89d42');
 
   const load = async () => {
+    if (!projectId) return;
     try {
       const res = await apiJson<StylePayload>(`${apiBase(projectId)}/style`);
       setPayload(res);
@@ -41,6 +42,7 @@ export function StyleStudioView({
   };
 
   useEffect(() => {
+    if (!projectId) return;
     void load();
   }, [projectId]);
 
@@ -278,17 +280,22 @@ export function StyleStudioView({
         <div class="as-panel">
           <h3 style="margin:0;font-size:13px">Style References ({refs.length})</h3>
           <div class="as-paired-list">
-            {refs.map((r, i) => (
-              <div key={i} class="as-paired-row">
-                <span class="as-paired-thumb">
-                  <img src={`${apiBase(projectId)}/media/runtime/${r.path}`} alt={r.path} />
-                </span>
-                <span class="as-paired-info">
-                  <span class="as-paired-name">{r.path}</span>
-                  <span class="as-paired-sub">{r.role || 'ref'} · {r.note || ''}</span>
-                </span>
-              </div>
-            ))}
+            {refs.map((r, i) => {
+              const refUrl = r.path.startsWith('source/')
+                ? `${apiBase(projectId)}/media/source/${r.path.slice('source/'.length)}`
+                : `${apiBase(projectId)}/media/runtime/${r.path}`;
+              return (
+                <div key={i} class="as-paired-row">
+                  <span class="as-paired-thumb">
+                    <img src={refUrl} alt={r.path} />
+                  </span>
+                  <span class="as-paired-info">
+                    <span class="as-paired-name">{r.path}</span>
+                    <span class="as-paired-sub">{r.role || 'ref'} · {r.note || ''}</span>
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

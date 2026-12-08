@@ -610,7 +610,7 @@ func classifyKind(path string) string {
 		return "video"
 	case strings.HasSuffix(lower, ".ttf") || strings.HasSuffix(lower, ".otf") || strings.HasSuffix(lower, ".woff") || strings.HasSuffix(lower, ".woff2"):
 		return "font"
-	case base == "prefabs.json" || base == "attachments.json" || base == "fx.json" || base == "style.json" || base == "sound_banks.json":
+	case base == "prefabs.json" || base == "attachments.json" || base == "fx.json" || base == "combat_fx.json" || base == "style.json" || base == "sound_banks.json" || base == "audio.json" || base == "vignettes.json":
 		return "definition"
 	case strings.HasSuffix(lower, ".json") || strings.HasSuffix(lower, ".txt") || strings.HasSuffix(lower, ".md"):
 		return "text"

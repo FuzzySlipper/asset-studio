@@ -1,6 +1,6 @@
 import type { AttachmentHandPose, SocketTransform, StandardSocket } from '@asset-studio/core';
 import { dispatchStudioEvent } from '@asset-studio/viewer-core';
-import { mountMeshViewer, type MeshViewerHandle } from '@asset-studio/viewer-mesh';
+import { mountMeshViewer, type AttachmentVisualSpec, type MeshViewerHandle } from '@asset-studio/viewer-mesh';
 
 export interface AttachmentSpec {
   type?: 'attachment';
@@ -34,7 +34,7 @@ export const DEFAULT_ATTACHMENT_SPEC: AttachmentSpec = {
   id: 'steel_broadsword',
   name: 'Steel Broadsword',
   socket: 'hand_r',
-  offset: [0, 0.9, 0],
+  offset: [0, 0, 0],
   rotation: [0, 0, 0],
   scale: 1,
   hand_pose: 'fist',
@@ -52,6 +52,7 @@ export interface AttachmentEditorHandle {
   getValue(): AttachmentSpec;
   setValue(spec: AttachmentSpec): void;
   loadCharacterMesh(url: string): Promise<void>;
+  setAttachmentVisual(visual: AttachmentVisualSpec | null): Promise<void>;
   dispose(): void;
 }
 
@@ -198,6 +199,7 @@ export function mountAttachmentEditor(
       renderControls();
     },
     loadCharacterMesh: (url) => viewer.load(url),
+    setAttachmentVisual: (visual) => viewer.setAttachmentVisual(visual),
     dispose() {
       viewer.dispose();
     },

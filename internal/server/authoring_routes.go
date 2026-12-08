@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -20,18 +19,31 @@ func (s *Server) dispatchAuthoringRoutes(rt *ProjectRuntime, sub string, w http.
 		writeJSON(w, http.StatusOK, map[string]any{"flags": flags})
 		return true
 
+	case sub == "review-flags/resolve" && r.Method == http.MethodPost:
+		var body struct {
+			SourceFile string `json:"sourceFile"`
+			ID         string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return true
+		}
+		if err := catalog.ResolveReviewFlag(rt.Config.RootDir, body.SourceFile, body.ID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return true
+
 	case sub == "style" && r.Method == http.MethodGet:
 		stylePath := rt.Config.Style
 		if stylePath == "" {
 			stylePath = "source/style.json"
 		}
 		var doc map[string]any
-		abs := rt.Config.ResolvePath(stylePath)
 		exists := false
-		if raw, err := os.ReadFile(abs); err == nil {
-			if json.Unmarshal(raw, &doc) == nil {
-				exists = true
-			}
+		if err := rt.PackStore.ReadJSON(stylePath, &doc); err == nil && doc != nil {
+			exists = true
 		}
 		if doc == nil {
 			doc = style.DefaultStyleTemplate(rt.Config.Project)

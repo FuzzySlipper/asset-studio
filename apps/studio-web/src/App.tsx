@@ -877,9 +877,28 @@ export function App() {
                             {fl.sourceFile} {fl.author ? `· ${fl.author}` : ''} {fl.createdAt ? `· ${fl.createdAt}` : ''}
                           </div>
                         </div>
-                        <span class={`as-pill ${fl.status === 'resolved' ? 'as-pill-ok' : 'as-pill-warn'}`}>
-                          {fl.status}
-                        </span>
+                        {fl.status !== 'resolved' ? (
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm"
+                            onClick={async () => {
+                              try {
+                                await apiJson(`${apiBase(route.project)}/review-flags/resolve`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ sourceFile: fl.sourceFile, id: fl.id }),
+                                });
+                                showToast(`Resolved flag ${fl.id}`);
+                                await reloadProject(route.project);
+                              } catch (e) {
+                                showToast(`Resolve failed: ${e instanceof Error ? e.message : String(e)}`);
+                              }
+                            }}
+                          >
+                            Resolve
+                          </button>
+                        ) : (
+                          <span class="as-pill as-pill-ok">resolved</span>
+                        )}
                       </div>
                     ))
                   )}

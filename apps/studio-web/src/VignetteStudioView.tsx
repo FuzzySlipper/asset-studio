@@ -10,6 +10,7 @@ interface VignetteLayer {
   pan_to?: [number, number];
   opacity_from?: number;
   opacity_to?: number;
+  delay?: number;
   blend?: string;
   easing?: string;
   fit?: string;
@@ -28,10 +29,14 @@ interface VignetteDef {
 }
 
 function easeVal(t: number, mode?: string): number {
+  const clamped = Math.max(0, Math.min(1, t));
   if (mode === 'ease_in_out') {
-    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    return clamped < 0.5 ? 2 * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 2) / 2;
   }
-  return t;
+  if (mode === 'ease_out') {
+    return 1 - (1 - clamped) * (1 - clamped);
+  }
+  return clamped;
 }
 
 export function VignetteStudioView({
@@ -49,6 +54,7 @@ export function VignetteStudioView({
   const [saving, setSaving] = useState<boolean>(false);
 
   const load = async () => {
+    if (!projectId) return;
     try {
       const res = await apiJson<{ data?: Array<Record<string, unknown>> }>(`${apiBase(projectId)}/packs?path=vignettes.json`);
       const arr = Array.isArray(res.data) ? res.data : [];
@@ -62,6 +68,7 @@ export function VignetteStudioView({
 
   useEffect(() => {
     setSelectedId('');
+    if (!projectId) return;
     void load();
   }, [projectId]);
 
@@ -106,6 +113,38 @@ export function VignetteStudioView({
         return item;
       }),
     );
+  };
+
+  const addVignette = () => {
+    const id = `vignette_${vignettes.length + 1}`;
+    const firstAssetId = Object.keys(assetFileMap)[0] ?? 'layer_bg';
+    const next: VignetteDef = {
+      type: 'vignette',
+      id,
+      name: `New Vignette ${vignettes.length + 1}`,
+      duration: 6.0,
+      loop: true,
+      fade_in: 0.45,
+      layers: [
+        {
+          asset: firstAssetId,
+          depth: 0.1,
+          zoom_from: 1.04,
+          zoom_to: 1.12,
+          pan_from: [-0.02, 0],
+          pan_to: [0.02, 0],
+          opacity_from: 1.0,
+          opacity_to: 1.0,
+          blend: 'alpha',
+          easing: 'ease_in_out',
+          fit: 'cover',
+        },
+      ],
+    };
+    setRawPack((prev) => [...prev, next as unknown as Record<string, unknown>]);
+    setSelectedId(id);
+    setActiveLayerIdx(0);
+    setProgress(0);
   };
 
   const savePack = async () => {
@@ -153,6 +192,7 @@ export function VignetteStudioView({
           <span class="as-muted as-mono">{(progress * dur).toFixed(2)}s / {dur.toFixed(1)}s</span>
         </div>
         <div class="as-toolbar-group">
+          <button type="button" class="as-btn as-btn-sm" onClick={addVignette}>+ New Vignette</button>
           <button type="button" class="as-btn as-btn-sm as-btn-primary" disabled={saving} onClick={() => void savePack()}>
             {saving ? 'Saving…' : 'Save vignettes.json'}
           </button>
@@ -193,27 +233,32 @@ export function VignetteStudioView({
                 {sortedLayers.map((layer, idx) => {
                   const rel = assetFileMap[layer.asset];
                   if (!rel) return null;
-                  const et = easeVal(progress, layer.easing);
+                  const elapsedSec = progress * dur;
+                  const delaySec = Math.max(0, layer.delay ?? 0);
+                  const activeSpan = Math.max(0.05, dur - delaySec);
+                  const localT = Math.max(0, Math.min(1, (elapsedSec - delaySec) / activeSpan));
+                  const et = easeVal(localT, layer.easing ?? 'ease_in_out');
                   const z0 = layer.zoom_from ?? 1;
-                  const z1 = layer.zoom_to ?? 1.08;
+                  const z1 = layer.zoom_to ?? z0;
                   const z = z0 + (z1 - z0) * et;
                   const px0 = (layer.pan_from?.[0] ?? 0) * 100;
                   const py0 = (layer.pan_from?.[1] ?? 0) * 100;
-                  const px1 = (layer.pan_to?.[0] ?? 0) * 100;
-                  const py1 = (layer.pan_to?.[1] ?? 0) * 100;
+                  const px1 = (layer.pan_to?.[0] ?? (layer.pan_from?.[0] ?? 0)) * 100;
+                  const py1 = (layer.pan_to?.[1] ?? (layer.pan_from?.[1] ?? 0)) * 100;
                   const px = px0 + (px1 - px0) * et;
                   const py = py0 + (py1 - py0) * et;
                   const o0 = layer.opacity_from ?? 1;
-                  const o1 = layer.opacity_to ?? 1;
-                  const fade = active.fade_in && progress * dur < active.fade_in ? (progress * dur) / active.fade_in : 1;
+                  const o1 = layer.opacity_to ?? o0;
+                  const fade = active.fade_in && elapsedSec < active.fade_in ? elapsedSec / active.fade_in : 1;
                   const op = (o0 + (o1 - o0) * et) * fade;
+                  const objFit = layer.fit === 'contain' ? 'contain' : layer.fit === 'stretch' ? 'fill' : 'cover';
                   return (
                     <img
                       key={`${layer.asset}-${idx}`}
                       src={`${apiBase(projectId)}/media/runtime/${rel}`}
                       alt={layer.asset}
                       class="as-vignette-layer"
-                      style={`transform:translate(${px}%, ${py}%) scale(${z});opacity:${op.toFixed(3)};mix-blend-mode:${layer.blend === 'additive' ? 'screen' : 'normal'}`}
+                      style={`object-fit:${objFit};transform:translate(${px}%, ${py}%) scale(${z});opacity:${op.toFixed(3)};mix-blend-mode:${layer.blend === 'additive' ? 'screen' : 'normal'}`}
                     />
                   );
                 })}
@@ -264,7 +309,7 @@ export function VignetteStudioView({
                       </span>
                       <span class="as-paired-info">
                         <span class="as-paired-name">{l.asset}</span>
-                        <span class="as-paired-sub">depth {l.depth ?? 0} · {l.blend || 'normal'}</span>
+                        <span class="as-paired-sub">depth {l.depth ?? 0} · {l.blend || 'alpha'}</span>
                       </span>
                     </button>
                   );
@@ -290,6 +335,26 @@ export function VignetteStudioView({
                     <span class="as-mono">{(activeLayer.zoom_to ?? 1.1).toFixed(2)}×</span>
                   </label>
                   <label class="as-fx-range">
+                    <span>Pan From X</span>
+                    <input type="range" min={-0.15} max={0.15} step={0.005} value={activeLayer.pan_from?.[0] ?? 0} onInput={(e) => mutateActive((v) => { const cur = v.layers[activeLayerIdx].pan_from ?? [0, 0]; v.layers[activeLayerIdx].pan_from = [Number((e.target as HTMLInputElement).value), cur[1]]; })} />
+                    <span class="as-mono">{(activeLayer.pan_from?.[0] ?? 0).toFixed(3)}</span>
+                  </label>
+                  <label class="as-fx-range">
+                    <span>Pan From Y</span>
+                    <input type="range" min={-0.15} max={0.15} step={0.005} value={activeLayer.pan_from?.[1] ?? 0} onInput={(e) => mutateActive((v) => { const cur = v.layers[activeLayerIdx].pan_from ?? [0, 0]; v.layers[activeLayerIdx].pan_from = [cur[0], Number((e.target as HTMLInputElement).value)]; })} />
+                    <span class="as-mono">{(activeLayer.pan_from?.[1] ?? 0).toFixed(3)}</span>
+                  </label>
+                  <label class="as-fx-range">
+                    <span>Pan To X</span>
+                    <input type="range" min={-0.15} max={0.15} step={0.005} value={activeLayer.pan_to?.[0] ?? 0} onInput={(e) => mutateActive((v) => { const cur = v.layers[activeLayerIdx].pan_to ?? [0, 0]; v.layers[activeLayerIdx].pan_to = [Number((e.target as HTMLInputElement).value), cur[1]]; })} />
+                    <span class="as-mono">{(activeLayer.pan_to?.[0] ?? 0).toFixed(3)}</span>
+                  </label>
+                  <label class="as-fx-range">
+                    <span>Pan To Y</span>
+                    <input type="range" min={-0.15} max={0.15} step={0.005} value={activeLayer.pan_to?.[1] ?? 0} onInput={(e) => mutateActive((v) => { const cur = v.layers[activeLayerIdx].pan_to ?? [0, 0]; v.layers[activeLayerIdx].pan_to = [cur[0], Number((e.target as HTMLInputElement).value)]; })} />
+                    <span class="as-mono">{(activeLayer.pan_to?.[1] ?? 0).toFixed(3)}</span>
+                  </label>
+                  <label class="as-fx-range">
                     <span>Opac From</span>
                     <input type="range" min={0} max={1} step={0.02} value={activeLayer.opacity_from ?? 1} onInput={(e) => mutateActive((v) => { v.layers[activeLayerIdx].opacity_from = Number((e.target as HTMLInputElement).value); })} />
                     <span class="as-mono">{(activeLayer.opacity_from ?? 1).toFixed(2)}</span>
@@ -299,11 +364,32 @@ export function VignetteStudioView({
                     <input type="range" min={0} max={1} step={0.02} value={activeLayer.opacity_to ?? 1} onInput={(e) => mutateActive((v) => { v.layers[activeLayerIdx].opacity_to = Number((e.target as HTMLInputElement).value); })} />
                     <span class="as-mono">{(activeLayer.opacity_to ?? 1).toFixed(2)}</span>
                   </label>
+                  <label class="as-fx-range">
+                    <span>Delay (s)</span>
+                    <input type="range" min={0} max={4} step={0.1} value={activeLayer.delay ?? 0} onInput={(e) => mutateActive((v) => { v.layers[activeLayerIdx].delay = Number((e.target as HTMLInputElement).value); })} />
+                    <span class="as-mono">{(activeLayer.delay ?? 0).toFixed(1)}s</span>
+                  </label>
                   <label class="as-fx-row">
                     <span>Blend</span>
-                    <select class="as-select" value={activeLayer.blend ?? 'normal'} onChange={(e) => mutateActive((v) => { v.layers[activeLayerIdx].blend = (e.target as HTMLSelectElement).value; })}>
-                      <option value="normal">normal</option>
+                    <select class="as-select" value={activeLayer.blend === 'additive' ? 'additive' : 'alpha'} onChange={(e) => mutateActive((v) => { v.layers[activeLayerIdx].blend = (e.target as HTMLSelectElement).value; })}>
+                      <option value="alpha">alpha (standard)</option>
                       <option value="additive">additive (light shaft / glow)</option>
+                    </select>
+                  </label>
+                  <label class="as-fx-row">
+                    <span>Easing</span>
+                    <select class="as-select" value={activeLayer.easing ?? 'ease_in_out'} onChange={(e) => mutateActive((v) => { v.layers[activeLayerIdx].easing = (e.target as HTMLSelectElement).value; })}>
+                      <option value="ease_in_out">ease_in_out</option>
+                      <option value="ease_out">ease_out</option>
+                      <option value="linear">linear</option>
+                    </select>
+                  </label>
+                  <label class="as-fx-row">
+                    <span>Fit</span>
+                    <select class="as-select" value={activeLayer.fit ?? 'cover'} onChange={(e) => mutateActive((v) => { v.layers[activeLayerIdx].fit = (e.target as HTMLSelectElement).value; })}>
+                      <option value="cover">cover</option>
+                      <option value="contain">contain</option>
+                      <option value="stretch">stretch</option>
                     </select>
                   </label>
                 </div>

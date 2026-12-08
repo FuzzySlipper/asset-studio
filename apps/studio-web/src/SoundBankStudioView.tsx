@@ -31,6 +31,7 @@ export function SoundBankStudioView({
   const lastTriggerRef = useRef<number>(0);
 
   const load = async () => {
+    if (!projectId) return;
     for (const cand of ['audio.json', 'sound_banks.json']) {
       try {
         const res = await apiJson<{ data?: Array<Record<string, unknown>> }>(`${apiBase(projectId)}/packs?path=${encodeURIComponent(cand)}`);
@@ -50,6 +51,7 @@ export function SoundBankStudioView({
 
   useEffect(() => {
     setSelectedId('');
+    if (!projectId) return;
     void load();
   }, [projectId]);
 
@@ -224,9 +226,9 @@ export function SoundBankStudioView({
                 <span>Bus</span>
                 <select class="as-select" value={active.bus ?? 'sfx'} onChange={(e) => updateActive({ bus: (e.target as HTMLSelectElement).value })}>
                   <option value="sfx">sfx</option>
-                  <option value="ui">ui</option>
                   <option value="ambient">ambient</option>
-                  <option value="voice">voice</option>
+                  <option value="ui">ui</option>
+                  <option value="music">music</option>
                 </select>
               </label>
               <label class="as-fx-range">
@@ -254,26 +256,32 @@ export function SoundBankStudioView({
                 <input type="range" min={0} max={500} step={10} value={active.cooldown_ms ?? 50} onInput={(e) => updateActive({ cooldown_ms: Number((e.target as HTMLInputElement).value) })} />
                 <span class="as-mono">{active.cooldown_ms ?? 50}ms</span>
               </label>
-              <h3>Variant Clips ({active.clips.length})</h3>
+              <h3>Variant Clips &amp; Weights ({active.clips.length} entries)</h3>
               <div class="as-paired-list">
                 {allClipIds.map((cid) => {
-                  const checked = active.clips.includes(cid);
+                  const count = active.clips.filter((x) => x === cid).length;
+                  const removeOne = () => {
+                    const idx = active.clips.lastIndexOf(cid);
+                    if (idx < 0) return;
+                    const next = [...active.clips];
+                    next.splice(idx, 1);
+                    updateActive({ clips: next });
+                  };
+                  const addOne = () => {
+                    updateActive({ clips: [...active.clips, cid] });
+                  };
                   return (
-                    <label key={cid} class="as-paired-row" style="cursor:pointer">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const on = (e.target as HTMLInputElement).checked;
-                          const next = on ? [...active.clips, cid] : active.clips.filter((x) => x !== cid);
-                          updateActive({ clips: next });
-                        }}
-                      />
+                    <div key={cid} class={`as-paired-row ${count > 0 ? 'active' : ''}`} style="justify-content:space-between;gap:8px">
                       <span class="as-paired-info">
                         <span class="as-paired-name">{cid}</span>
                         <span class="as-paired-sub">{clipMap[cid]}</span>
                       </span>
-                    </label>
+                      <span class="as-toolbar-group" style="gap:4px;flex-shrink:0">
+                        <button type="button" class="as-btn as-btn-sm" disabled={count === 0} onClick={removeOne} title="Remove one copy">−</button>
+                        <span class="as-mono" style="min-width:18px;text-align:center;font-size:11.5px">{count}</span>
+                        <button type="button" class="as-btn as-btn-sm" onClick={addOne} title="Add weighted copy">+</button>
+                      </span>
+                    </div>
                   );
                 })}
               </div>
