@@ -130,6 +130,11 @@ CREATE TABLE IF NOT EXISTS review_batch_items (
 CREATE INDEX IF NOT EXISTS idx_review_batch_items_order ON review_batch_items(batch_id, sort_order, name);
 `
 	_, err := b.db.Exec(ddl)
+	if err != nil {
+		return err
+	}
+	// Backfill any previously rated items so `marked` and `markedCount` stay consistent with `rating`.
+	_, err = b.db.Exec(`UPDATE review_batch_items SET marked = 1 WHERE rating != '' AND marked = 0`)
 	return err
 }
 
@@ -411,7 +416,7 @@ func (b *BatchStore) ListBatches(project, kind string, limit int) ([]ReviewBatch
 			case "maybe":
 				out[i].MaybeCount++
 			}
-			if it.Marked {
+			if it.Marked || it.Rating != "" {
 				out[i].MarkedCount++
 			}
 			if out[i].ThumbName == "" && it.MediaKind == "image" {
@@ -509,6 +514,9 @@ func (b *BatchStore) UpdateBatchItem(batchID, name string, rating *string, marke
 			return nil, fmt.Errorf("%w: invalid rating %q", ErrInvalid, r)
 		}
 		cur.Rating = r
+		if marked == nil {
+			cur.Marked = r != ""
+		}
 	}
 	if marked != nil {
 		cur.Marked = *marked
