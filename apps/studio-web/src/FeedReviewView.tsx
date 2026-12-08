@@ -212,12 +212,14 @@ export function FeedReviewView({
           )}
         </aside>
 
-        <div class="as-stage-wrap" style="flex-direction:column">
+        <div class="as-stage-wrap">
           {!activeBatch || !activeItem ? (
-            <div class="as-muted">Select a review batch or media drop on the left.</div>
+            <div class="as-stage-viewport">
+              <div class="as-muted">Select a review batch or media drop on the left.</div>
+            </div>
           ) : (
             <>
-              <div style="width:100%;padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+              <div class="as-stage-head">
                 <div style="min-width:0">
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                     <strong>{activeBatch.title}</strong>
@@ -247,7 +249,7 @@ export function FeedReviewView({
                 </div>
               </div>
 
-              <div style="flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;position:relative">
+              <div class="as-stage-viewport">
                 {activeItem.mediaKind === 'splat' ? (
                   <as-splat-viewer
                     key={`${activeBatch.id}/${activeItem.name}`}
@@ -284,7 +286,7 @@ export function FeedReviewView({
                       key={`${activeBatch.id}/${activeItem.name}/${compareItem.name}/${viewMode}`}
                       src={batchMediaUrl(activeBatch.id, activeItem.name)}
                       compare-src={batchMediaUrl(activeBatch.id, compareItem.name)}
-                      mode={viewMode}
+                      mode={viewMode === 'side_by_side' ? 'side-by-side' : viewMode}
                       label={activeItem.name}
                       compare-label={compareItem.name}
                     ></as-image-compare>

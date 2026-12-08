@@ -14,14 +14,29 @@ const require = createRequire(import.meta.url);
 
 fs.mkdirSync(outDir, { recursive: true });
 
-// Copy @viggle/splat-engine module workers beside the embed bundles so zero-server splat embeds decode .vsplat/.spz cleanly.
+// Copy @viggle/splat-engine module workers (and any .wasm sidecars) beside the embed bundles
+// so zero-server splat embeds decode .vsplat/.spz/.sog cleanly, and record them in embed-manifest.json
+// so `studio export-embed` ships them to external consumers automatically.
 const viggleDistDir = path.dirname(
   require.resolve('@viggle/splat-engine', { paths: [path.join(repoRoot, 'packages', 'viewer-splat')] }),
 );
-for (const workerFile of ['binary-gsplat-worker.js', 'spz-worker.js', 'sog-worker.js', 'collider-worker.js']) {
+const splatWorkerAssets = [];
+const candidateWorkers = new Set([
+  'binary-gsplat-worker.js',
+  'spz-worker.js',
+  'sog-worker.js',
+  'collider-worker.js',
+]);
+for (const entry of fs.readdirSync(viggleDistDir)) {
+  if (entry.endsWith('.wasm') || entry.endsWith('-worker.js')) {
+    candidateWorkers.add(entry);
+  }
+}
+for (const workerFile of [...candidateWorkers].sort()) {
   const src = path.join(viggleDistDir, workerFile);
   if (fs.existsSync(src)) {
     fs.copyFileSync(src, path.join(outDir, workerFile));
+    splatWorkerAssets.push(workerFile);
   }
 }
 
@@ -46,6 +61,7 @@ const BUNDLES = [
     outJs: 'splat-viewer.bundle.mjs',
     outCss: 'splat-viewer.css',
     cssSources: [path.join(repoRoot, 'packages/viewer-splat/src/styles.css')],
+    assets: splatWorkerAssets,
   },
   {
     id: 'media',
@@ -79,6 +95,7 @@ const BUNDLES = [
       path.join(repoRoot, 'packages/viewer-splat/src/styles.css'),
       path.join(repoRoot, 'packages/viewer-media/src/styles.css'),
     ],
+    assets: splatWorkerAssets,
   },
 ];
 
@@ -140,6 +157,7 @@ for (const bundle of BUNDLES) {
     css: bundle.outCss,
     cssBytes: cssMeta.bytes,
     cssSha256: cssMeta.sha256,
+    ...(bundle.assets && bundle.assets.length > 0 ? { assets: bundle.assets } : {}),
   };
   console.log(
     `[embed] ${bundle.id.padEnd(6)} -> ${bundle.outJs} (${(jsMeta.bytes / 1024).toFixed(1)} KB) + ${bundle.outCss} (${(cssMeta.bytes / 1024).toFixed(1)} KB)`,

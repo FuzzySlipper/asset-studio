@@ -320,7 +320,8 @@ def publish(cid, tier='48k'):
     if x.returncode:
         raise SystemExit(f'publish {rid} failed: {x.stdout[-800:]} {x.stderr[-800:]}')
     (w / f'receipt-{rid}.json').write_text(x.stdout)
-    url = 'http://192.168.1.10:8960/#?root=active-evidence&id=import%3A' + rid; print(rid, url)
+    hub_url = (os.environ.get('ASSET_STUDIO_HUB_URL') or os.environ.get('ASSET_STUDIO_URL') or 'http://192.168.1.10:7860').rstrip('/')
+    url = f'{hub_url}/?p=rusty-dagger&tab=feed&q={rid}'; print(rid, url)
 
     def upd(m):
         dc.log(m, '09-game', f'published {rid}', url, by='rig publish')

@@ -23,6 +23,9 @@ func (s *Server) registerBatchAndFeedRoutes() {
 }
 
 func (s *Server) batchBaseURL(r *http.Request) string {
+	if s.publicURL != "" {
+		return s.publicURL
+	}
 	scheme := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "https"
@@ -32,6 +35,14 @@ func (s *Server) batchBaseURL(r *http.Request) string {
 		host = "127.0.0.1:7860"
 	}
 	return scheme + "://" + host
+}
+
+func (s *Server) batchWebURL(r *http.Request, batch *store.ReviewBatch) string {
+	base := s.batchBaseURL(r)
+	if batch != nil && batch.Project != "" {
+		return fmt.Sprintf("%s/?p=%s&tab=feed&batch=%s", base, url.QueryEscape(batch.Project), url.QueryEscape(batch.ID))
+	}
+	return fmt.Sprintf("%s/?tab=feed&batch=%s", base, url.QueryEscape(batch.ID))
 }
 
 func (s *Server) handleReviewBatchesCollection(w http.ResponseWriter, r *http.Request) {
@@ -168,10 +179,7 @@ func (s *Server) handleCreateReviewBatch(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	viewURL := fmt.Sprintf("%s/?tab=feed&batch=%s", s.batchBaseURL(r), url.QueryEscape(batch.ID))
-	if batch.Project != "" {
-		viewURL = fmt.Sprintf("%s/?p=%s&tab=feed&batch=%s", s.batchBaseURL(r), url.QueryEscape(batch.Project), url.QueryEscape(batch.ID))
-	}
+	viewURL := s.batchWebURL(r, batch)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"ok":    true,
 		"id":    batch.ID,
@@ -206,7 +214,7 @@ func (s *Server) handleReviewBatchItemOrMedia(w http.ResponseWriter, r *http.Req
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			viewURL := fmt.Sprintf("%s/?tab=feed&batch=%s", s.batchBaseURL(r), url.QueryEscape(batch.ID))
+			viewURL := s.batchWebURL(r, batch)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"id":    batch.ID,
 				"url":   viewURL,

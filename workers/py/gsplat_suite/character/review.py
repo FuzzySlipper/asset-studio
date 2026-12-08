@@ -1,8 +1,8 @@
-"""dagger-char review ID STAGE: put a stage in front of Patch as a Workbench review batch and record the batch in the manifest.
+"""dagger-char review ID STAGE: put a stage in front of Patch as an Asset Studio Hub review batch and record the batch in the manifest.
 
 08-final (his look before 09-game): the levelled final (08-final/final-level/splat.npz, written by level_splat.py) is rendered on the
 GPU lab by loop_review.py (views, steep and close-ups; one lab lock, asset-resources run), the close-ups are cut into one image each,
-the old-against-new sheet is added where the bake made one, and `workbench review create --request` makes the batch, whose description
+the old-against-new sheet is added where the bake made one, and `studio review create --request` makes the batch, whose description
 lists the known faults. The stage becomes needs-Patch, waiting since now; `dagger-char approve` later reads his marks back."""
 import json, os, re, shlex, subprocess, tempfile
 from pathlib import Path
@@ -70,17 +70,17 @@ def review_final(cid):
               'eye level a little softer after the repaint round than after round 0 (seen on every accepted bake)']
     desc = (f"{cid} ({m['name']}): the final splat, levelled, before it goes on to the game asset (distil, rig). Mark Good to send it on, "
             f"Bad to hold it, with a note for what to change. Known faults: " + '; '.join(x for x in faults if x) + '.')
-    req = {'title': f'{cid} final splat: look before the game asset', 'description': desc, 'dir': str(b)}
+    req = {'project': os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger'), 'title': f'{cid} final splat: look before the game asset', 'description': desc, 'dir': str(b)}
     with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
         json.dump(req, f)
     r = sh(f'studio review create --request {f.name}'); os.unlink(f.name)
     try:
         receipt = json.loads(r.stdout[r.stdout.index('{'):])
     except ValueError:
-        raise SystemExit(f'{cid}: workbench review create failed\n{r.stdout}\n{r.stderr}')
+        raise SystemExit(f'{cid}: studio review create failed\n{r.stdout}\n{r.stderr}')
     bid = receipt.get('id') or receipt.get('batch', {}).get('id'); url = receipt.get('url')
     st = m['stages']['08-final']; st.setdefault('review', {})['batch'] = {'id': bid, 'url': url, 'created': dc.NOW(), 'files': sorted(p.name for p in b.iterdir())}
-    dc.set_state(m, '08-final', 'needs-Patch', f'in front of Patch: {url}', by='dagger-char review', why=f'Workbench {bid}, waiting on his mark',
+    dc.set_state(m, '08-final', 'needs-Patch', f'in front of Patch: {url}', by='dagger-char review', why=f'Hub review {bid}, waiting on his mark',
                  waiting_since=dc.NOW())
     dc.save(m)
     return bid, url
@@ -233,7 +233,7 @@ def review_game(cid):
         sentences.append('Known faults: ' + ' '.join(f'({i + 1}) {t}' for i, (t, _) in enumerate(faults)))
     sentences += [t for t, _ in fixes]
     desc = ' '.join(sentences)
-    req = {'title': f'{cid} game character: rest, walk and faces per tier', 'description': desc, 'dir': str(b)}
+    req = {'project': os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger'), 'title': f'{cid} game character: rest, walk and faces per tier', 'description': desc, 'dir': str(b)}
     with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
         json.dump(req, f)
     r = sh(f'studio review create --request {f.name}'); os.unlink(f.name)
@@ -243,7 +243,7 @@ def review_game(cid):
     def upd(m):
         st = m['stages']['09-game']; st['known_faults'] = [{'fault': t, 'images': [f'09-game/evidence/{i}' for i in im]} for t, im in faults]
         st.setdefault('review', {})['batch'] = {'id': bid, 'url': url, 'created': dc.NOW(), 'files': sorted(p.name for p in b.iterdir())}
-        dc.set_state(m, '09-game', 'needs-Patch', f'in front of Patch for testing: {url}', by='dagger-char review', why=f'Workbench {bid} (testing, not a gate)',
+        dc.set_state(m, '09-game', 'needs-Patch', f'in front of Patch for testing: {url}', by='dagger-char review', why=f'Hub review {bid} (testing, not a gate)',
                      waiting_since=dc.NOW())
     dc.patch(cid, upd)
     return bid, url
@@ -288,7 +288,7 @@ def review_arms_down(cids=('386-C', '387-A', '383-A')):
     for src, dst in files:
         if src.exists():
             os.link(src, b / dst)
-    req = {'title': 'Arms at the sides: shoulders out of the A-pose (386-C, 387-A, 383-A)', 'description': desc, 'dir': str(b)}
+    req = {'project': os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger'), 'title': 'Arms at the sides: shoulders out of the A-pose (386-C, 387-A, 383-A)', 'description': desc, 'dir': str(b)}
     with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
         json.dump(req, f)
     r = sh(f'studio review create --request {f.name}'); os.unlink(f.name)
@@ -350,7 +350,7 @@ def review_mocap(cids=('386-C', '387-A', '383-A'), source='as35-walking', also=(
     for src, dst in files:
         if src.exists():
             os.link(src, b / dst)
-    req = {'title': 'Arms near the sides on Mixamo mocap: shoulders out of the A-pose (386-C, 387-A, 383-A)', 'description': desc, 'dir': str(b)}
+    req = {'project': os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger'), 'title': 'Arms near the sides on Mixamo mocap: shoulders out of the A-pose (386-C, 387-A, 383-A)', 'description': desc, 'dir': str(b)}
     with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
         json.dump(req, f)
     r = sh(f'studio review create --request {f.name}'); os.unlink(f.name)

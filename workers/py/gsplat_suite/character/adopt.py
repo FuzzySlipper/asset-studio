@@ -10,7 +10,8 @@ import dagger_char as dc
 
 REPO = dc.REPO; LE = dc.AP / 'live-evidence'; B1 = LE / 'villagers-batch1-20261113-r01'; T385 = LE / 'town385-hires-20261112-r01'
 VILLAGE = LE / 'h3-orbit-control-20261114-r01/village'; NEWB = LE / 'townsperson-all24-ab-20261108/new-b'
-WB = 'http://192.168.1.10:8960'
+HUB = (os.environ.get('ASSET_STUDIO_HUB_URL') or os.environ.get('ASSET_STUDIO_URL') or 'http://192.168.1.10:7860').rstrip('/')
+LEGACY_WB = os.environ.get('ASSET_STUDIO_LEGACY_WORKBENCH_URL', 'http://192.168.1.10:8960').rstrip('/')
 
 # Patch's marks per character and stage: (batch, item title). Order matters: the last mark with a verdict decides.
 MARKS = {
@@ -46,16 +47,21 @@ _batches = {}
 
 def batch(bid):
     if bid not in _batches:
-        _batches[bid] = json.load(urllib.request.urlopen(f'{WB}/api/reviews/{bid}', timeout=10))['batch']
+        if bid.startswith('rb-'):
+            _batches[bid] = json.load(urllib.request.urlopen(f'{HUB}/api/v1/review-batches/{bid}', timeout=10))['batch']
+        else:
+            _batches[bid] = json.load(urllib.request.urlopen(f'{LEGACY_WB}/api/reviews/{bid}', timeout=10))['batch']
     return _batches[bid]
 
 
 def marks(cid, stage):
     out = []
     for bid, title in MARKS.get(cid, {}).get(stage, []):
-        b = batch(bid); it = next((i for i in b['items'] if i['title'] == title), None)
+        b = batch(bid)
+        it = next((i for i in b['items'] if (i.get('title') or i.get('name')) == title), None)
         if it:
-            out.append({'batch': bid, 'url': f'{WB}/reviews/{bid}', 'title': title, 'mark': it['mark'], 'note': it.get('note') or '',
+            url = f'{HUB}/?p=rusty-dagger&tab=feed&batch={bid}' if bid.startswith('rb-') else f'{LEGACY_WB}/reviews/{bid}'
+            out.append({'batch': bid, 'url': url, 'title': title, 'mark': it.get('mark') or it.get('rating') or 'unreviewed', 'note': it.get('note') or '',
                         'source': it.get('source'), 'batch_created': b['createdAt'][:16]})
     return out
 

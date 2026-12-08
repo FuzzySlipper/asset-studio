@@ -16,7 +16,7 @@ import (
 )
 
 func runWig(args []string) error {
-	if len(args) == 0 {
+	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Println("Usage: studio wig <list|import|generate> [flags]")
 		return nil
 	}

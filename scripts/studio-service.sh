@@ -48,6 +48,7 @@ case "${1:-}" in
     fi
 
     build_and_stage
+    lan_ip=$(hostname -I | awk '{print $1}')
     mkdir -p "$HOME/.config/systemd/user"
     cat > "$HOME/.config/systemd/user/$unit" <<EOF
 [Unit]
@@ -58,9 +59,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=ASSET_STUDIO_ROOT=$repo
+Environment=ASSET_STUDIO_PUBLIC_URL=http://${lan_ip:-127.0.0.1}:$port
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=$repo
-ExecStart=$stage_dir/studio serve --hub $hub_file --host $host --port $port --parahuman-packs $packs_dir
+ExecStart=$stage_dir/studio serve --hub $hub_file --host $host --port $port --public-url http://${lan_ip:-127.0.0.1}:$port --parahuman-packs $packs_dir
 Restart=on-failure
 RestartSec=3
 
@@ -69,7 +71,6 @@ WantedBy=default.target
 EOF
     systemctl --user daemon-reload
     systemctl --user enable --now "$unit"
-    lan_ip=$(hostname -I | awk '{print $1}')
     echo "Installed and started $unit"
     echo "  Local: http://127.0.0.1:$port/"
     echo "  LAN:   http://${lan_ip:-127.0.0.1}:$port/"

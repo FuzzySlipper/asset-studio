@@ -14,8 +14,10 @@ import (
 )
 
 func runStyle(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio style <show|validate|init|audit> [--project DIR] [--json]")
+	const usage = "usage: studio style <show|validate|init|audit> [--project DIR] [--json]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("style "+sub, flag.ExitOnError)
@@ -93,8 +95,10 @@ func runStyle(args []string) error {
 }
 
 func runIcon(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio icon <check|init> [--project DIR] [--json]")
+	const usage = "usage: studio icon <check|init> [--project DIR] [--json]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("icon "+sub, flag.ExitOnError)
@@ -163,8 +167,10 @@ func runIcon(args []string) error {
 }
 
 func runPortrait(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio portrait <crop|states> [flags]")
+	const usage = "usage: studio portrait <crop|states> [flags]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("portrait "+sub, flag.ExitOnError)
@@ -233,8 +239,10 @@ func runPortrait(args []string) error {
 }
 
 func runAttachment(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio attachment <list|validate|nudge> [id] [--project DIR] [--json]")
+	const usage = "usage: studio attachment <list|validate|nudge> [id] [--project DIR] [--json]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("attachment "+sub, flag.ExitOnError)

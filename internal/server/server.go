@@ -59,6 +59,7 @@ type Options struct {
 	ParahumanPacks string // Optional path to packages/parahuman-data/packs
 	MotionPacks    string // Optional path to packages/motion-data/packs
 	HubStoreDir    string // Optional directory for Hub-wide review batches & chronological media feed
+	PublicURL      string // Optional canonical public base URL for review/feed receipt links (e.g. http://192.168.1.10:7860)
 	HubMode        bool
 }
 
@@ -72,6 +73,7 @@ type Server struct {
 	devWebDir      string
 	parahumanPacks string
 	motionPacks    string
+	publicURL      string
 	batches        *store.BatchStore
 	scheduler      *jobs.Scheduler
 	pipelines      *pipelines.Runner
@@ -95,6 +97,10 @@ func New(opts Options) (*Server, error) {
 			motionPacks = cand
 		}
 	}
+	publicURL := strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/")
+	if publicURL == "" {
+		publicURL = strings.TrimRight(strings.TrimSpace(os.Getenv("ASSET_STUDIO_PUBLIC_URL")), "/")
+	}
 	sched := jobs.NewScheduler(2)
 	s := &Server{
 		projects:       make(map[string]*ProjectRuntime, len(opts.Projects)),
@@ -105,6 +111,7 @@ func New(opts Options) (*Server, error) {
 		devWebDir:      opts.DevWebDir,
 		parahumanPacks: opts.ParahumanPacks,
 		motionPacks:    motionPacks,
+		publicURL:      publicURL,
 		scheduler:      sched,
 		pipelines:      pipelines.NewRunner(repoRoot, sched),
 		startedAt:      time.Now().UTC(),

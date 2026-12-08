@@ -381,8 +381,13 @@ func runSplat(args []string) error {
 }
 
 func runVDTM(args []string) error {
+	const usage = "usage: studio vdtm inspect <file.rvdtm> [--json]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
+	}
 	if len(args) < 2 || args[0] != "inspect" {
-		return fmt.Errorf("usage: studio vdtm inspect <file.rvdtm> [--json]")
+		return fmt.Errorf("%s", usage)
 	}
 	fs := flag.NewFlagSet("vdtm inspect", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -406,8 +411,13 @@ func runVDTM(args []string) error {
 }
 
 func runGLB(args []string) error {
+	const usage = "usage: studio glb <inspect|palette-cells|swap-images> [args...]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
+	}
 	if len(args) < 2 {
-		return fmt.Errorf("usage: studio glb <inspect|palette-cells|swap-images> [args...]")
+		return fmt.Errorf("%s", usage)
 	}
 	sub := args[0]
 	repoRoot := findRepoRoot()
@@ -469,8 +479,10 @@ func runGLB(args []string) error {
 }
 
 func runImgOps(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio imgops <cutout|sheet|montage|batch-expand> [flags]")
+	const usage = "usage: studio imgops <cutout|sheet|montage|batch-expand> [flags]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("imgops "+sub, flag.ExitOnError)

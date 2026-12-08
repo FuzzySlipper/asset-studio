@@ -1310,8 +1310,8 @@ function AssetDetailView({
           })}
         </aside>
 
-        <div class="as-stage-wrap" ref={stageRef} style={isIcon || portraitStrip ? 'flex-direction:column' : undefined}>
-          <div style="flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;position:relative">
+        <div class="as-stage-wrap" ref={stageRef}>
+          <div class="as-stage-viewport">
             {currentKind === 'vdtm' && currentUrl ? (
               <as-vdtm-viewer src={currentUrl}></as-vdtm-viewer>
             ) : currentKind === 'splat' && currentUrl ? (

@@ -16,12 +16,13 @@ import (
 
 // BundleInfo describes one built self-contained Web Component bundle from dist/embed.
 type BundleInfo struct {
-	JS        string `json:"js"`
-	JSBytes   int64  `json:"jsBytes"`
-	JSSha256  string `json:"jsSha256"`
-	CSS       string `json:"css"`
-	CSSBytes  int64  `json:"cssBytes"`
-	CSSSha256 string `json:"cssSha256"`
+	JS        string   `json:"js"`
+	JSBytes   int64    `json:"jsBytes"`
+	JSSha256  string   `json:"jsSha256"`
+	CSS       string   `json:"css"`
+	CSSBytes  int64    `json:"cssBytes"`
+	CSSSha256 string   `json:"cssSha256"`
+	Assets    []string `json:"assets,omitempty"`
 }
 
 // SourceMeta records the asset-studio build provenance.
@@ -123,9 +124,11 @@ func Export(opts ExportOptions) (*ExportResult, error) {
 	}
 
 	files := make([]ExportedFile, 0, len(selected)*2)
+	copied := map[string]bool{}
 	for _, id := range selected {
 		b := manifest.Bundles[id]
 		names := []string{b.JS, b.CSS}
+		names = append(names, b.Assets...)
 		if opts.IncludeMaps {
 			mapName := b.JS + ".map"
 			if _, statErr := os.Stat(filepath.Join(opts.SourceDir, mapName)); statErr == nil {
@@ -133,9 +136,10 @@ func Export(opts ExportOptions) (*ExportResult, error) {
 			}
 		}
 		for _, name := range names {
-			if name == "" {
+			if name == "" || copied[name] {
 				continue
 			}
+			copied[name] = true
 			src := filepath.Join(opts.SourceDir, name)
 			dst := filepath.Join(opts.TargetDir, name)
 			n, sum, copyErr := copyFileAtomic(src, dst)

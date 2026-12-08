@@ -544,12 +544,60 @@ html, body, #app {
   position: relative;
   background: repeating-conic-gradient(#131720 0% 25%, #0d1016 0% 50%) 50% / 20px 20px;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   overflow: hidden;
+  min-width: 0;
   min-height: 420px;
 }
-.as-stage-wrap > * { width: 100%; height: 100%; }
+.as-stage-wrap > as-vdtm-viewer,
+.as-stage-wrap > as-splat-viewer,
+.as-stage-wrap > as-mesh-viewer,
+.as-stage-wrap > as-image-compare,
+.as-stage-wrap > as-sprite-player,
+.as-stage-wrap > as-tileset-tester,
+.as-stage-wrap > as-audio-bank,
+.as-stage-wrap > as-attachment-editor {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: block;
+}
+.as-stage-head {
+  flex-shrink: 0;
+  width: 100%;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.as-stage-viewport {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+}
+.as-stage-viewport > as-vdtm-viewer,
+.as-stage-viewport > as-splat-viewer,
+.as-stage-viewport > as-mesh-viewer,
+.as-stage-viewport > as-image-compare,
+.as-stage-viewport > as-sprite-player,
+.as-stage-viewport > as-tileset-tester,
+.as-stage-viewport > as-audio-bank,
+.as-stage-viewport > .as-font-specimen {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
 
 .as-inspector {
   background: var(--surface);

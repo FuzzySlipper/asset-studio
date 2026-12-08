@@ -240,17 +240,50 @@ def cmd_status(a):
     print(f'{ROOT}: {size} GB shown, {own} GB its own (the rest hard-linked from live-evidence), {free} GB free')
 
 
+def _fetch_review_batch(b):
+    """Fetch a review batch from the Asset Studio Hub (or legacy Workbench for historical `review-*` IDs)."""
+    import urllib.parse, urllib.request
+    bid = b['id']
+    hub_env = (os.environ.get('ASSET_STUDIO_HUB_URL') or os.environ.get('ASSET_STUDIO_URL') or '').rstrip('/')
+    parsed = urllib.parse.urlparse(b.get('url') or '')
+    origin = f'{parsed.scheme}://{parsed.netloc}' if parsed.scheme and parsed.netloc else ''
+    is_legacy_wb = bid.startswith('review-') or (parsed.port == 8960 and not bid.startswith('rb-'))
+    if is_legacy_wb:
+        base = origin or os.environ.get('ASSET_STUDIO_LEGACY_WORKBENCH_URL', 'http://192.168.1.10:8960').rstrip('/')
+        data = json.load(urllib.request.urlopen(f'{base}/api/reviews/{bid}', timeout=10))['batch']
+        items = [
+            {
+                'title': i.get('title') or i.get('name') or '',
+                'mark': i.get('mark') or 'unreviewed',
+                'note': i.get('note') or '',
+            }
+            for i in data.get('items', [])
+        ]
+        return {'createdAt': data.get('createdAt', ''), 'items': items}
+    base = hub_env or origin or 'http://127.0.0.1:7860'
+    data = json.load(urllib.request.urlopen(f'{base}/api/v1/review-batches/{bid}', timeout=10))['batch']
+    items = [
+        {
+            'title': i.get('name') or i.get('title') or '',
+            'mark': (i.get('rating') or i.get('mark') or 'unreviewed').lower() or 'unreviewed',
+            'marked': bool(i.get('marked')),
+            'note': i.get('note') or '',
+        }
+        for i in data.get('items', [])
+    ]
+    return {'createdAt': data.get('createdAt', ''), 'items': items}
+
+
 def cmd_approve(a):
-    """Patch's gates (concept, clip, final) take their state from his marks on the stage's recorded Workbench batch: any Bad ->
-    rejected, a Good with no Bad -> approved (by Patch, batch, date), otherwise still needs-Patch. Other stages: approved by --by."""
-    import urllib.request
+    """Patch's gates (concept, clip, final) take their state from his marks on the stage's recorded Asset Studio Hub review batch:
+    any Bad -> rejected, a Good with no Bad -> approved (by Patch, batch, date), otherwise still needs-Patch. Other stages: approved by --by."""
     m = load(a.id); st = m['stages'][a.stage]; gate = dict((k, g) for k, _, g, _ in STAGES)[a.stage]
     if not gate:
         set_state(m, a.stage, 'approved', a.note or '', by=a.by, approved_by=a.by or getpass.getuser()); save(m); return
     b = (st.get('review') or {}).get('batch')
     if not b:
         raise SystemExit(f'{a.id} {a.stage} is one of Patch\'s gates and has no review batch recorded: run `dagger-char review` first')
-    batch = json.load(urllib.request.urlopen(f"http://192.168.1.10:8960/api/reviews/{b['id']}", timeout=10))['batch']
+    batch = _fetch_review_batch(b)
     marks = [{'batch': b['id'], 'url': b['url'], 'batch_created': batch['createdAt'][:16], 'title': i['title'], 'mark': i['mark'], 'note': i.get('note') or ''}
              for i in batch['items'] if not b.get('titles') or i['title'] in b['titles']]   # a batch shared by several characters names this one's items
     st.setdefault('review', {})['marks'] = [x for x in st['review'].get('marks', []) if x.get('batch') != b['id']] + marks

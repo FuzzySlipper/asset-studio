@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -132,6 +133,32 @@ func runVersion(args []string) error {
 	return nil
 }
 
+func detectLANIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() {
+				continue
+			}
+			if ip4 := ipNet.IP.To4(); ip4 != nil {
+				return ip4.String()
+			}
+		}
+	}
+	return ""
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	host := fs.String("host", "127.0.0.1", "Bind host (use 0.0.0.0 for LAN)")
@@ -139,6 +166,7 @@ func runServe(args []string) error {
 	hubFile := fs.String("hub", "", "Multi-project hub.json file")
 	devWeb := fs.String("dev-web", "", "Optional directory override instead of embedded Studio web UI")
 	packsDir := fs.String("parahuman-packs", "", "Path to MPFB2 .aspack directory")
+	publicURL := fs.String("public-url", os.Getenv("ASSET_STUDIO_PUBLIC_URL"), "Public base URL for generated review/feed links (defaults to LAN IP when bound to 0.0.0.0)")
 
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
 		"--host": true, "-host": true,
@@ -146,6 +174,7 @@ func runServe(args []string) error {
 		"--hub": true, "-hub": true,
 		"--dev-web": true, "-dev-web": true,
 		"--parahuman-packs": true, "-parahuman-packs": true,
+		"--public-url": true, "-public-url": true,
 	})
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -181,11 +210,19 @@ func runServe(args []string) error {
 		}
 	}
 
+	pub := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
+	if pub == "" && (*host == "0.0.0.0" || *host == "::") {
+		if lanIP := detectLANIP(); lanIP != "" {
+			pub = fmt.Sprintf("http://%s:%d", lanIP, *port)
+		}
+	}
+
 	srv, err := server.New(server.Options{
 		Projects:       projects,
 		RepoRoot:       findRepoRoot(),
 		DevWebDir:      *devWeb,
 		ParahumanPacks: pDir,
+		PublicURL:      pub,
 		HubMode:        hubMode,
 	})
 	if err != nil {
@@ -272,6 +309,10 @@ func runReview(args []string) error {
 		return runReviewBatchShow(args[1:])
 	case "batches":
 		return runReviewBatchesList(args[1:])
+	case "list", "export-ledger":
+		// handled below
+	default:
+		return fmt.Errorf("unknown review subcommand %q (expected create|show|batches|list|export-ledger)", sub)
 	}
 
 	fs := flag.NewFlagSet("review "+sub, flag.ExitOnError)
@@ -284,14 +325,23 @@ func runReview(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(cfg.ResolvePath(cfg.Stores.SQLite), cfg.ResolvePath(cfg.Stores.ConceptImages))
+	dbPath := cfg.ResolvePath(cfg.Stores.SQLite)
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		if sub == "list" {
+			if *asJSON {
+				return writeJSON(map[string]any{"reviews": []store.Review{}})
+			}
+			return nil
+		}
+		return writeJSON(map[string]map[string]string{})
+	}
+	st, err := store.Open(dbPath, cfg.ResolvePath(cfg.Stores.ConceptImages))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = st.Close() }()
 
-	switch sub {
-	case "list":
+	if sub == "list" {
 		revs, err := st.ListReviews(*scope, nil)
 		if err != nil {
 			return err
@@ -303,15 +353,12 @@ func runReview(args []string) error {
 			fmt.Printf("%-28s %-10s %-6s %s\n", r.AssetID, r.Status, r.Rating, r.Note)
 		}
 		return nil
-	case "export-ledger":
-		ledger, err := st.ExportLedger(*scope)
-		if err != nil {
-			return err
-		}
-		return writeJSON(ledger)
-	default:
-		return fmt.Errorf("unknown review subcommand %q (expected create|show|batches|list|export-ledger)", sub)
 	}
+	ledger, err := st.ExportLedger(*scope)
+	if err != nil {
+		return err
+	}
+	return writeJSON(ledger)
 }
 
 func runFeed(args []string) error {
@@ -361,8 +408,10 @@ func runFeed(args []string) error {
 }
 
 func runParahuman(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: studio parahuman <presets|inspect|export-vdtm> [flags]")
+	const usage = "usage: studio parahuman <presets|inspect|export-glb|export-vdtm> [flags]"
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
 	}
 	sub := args[0]
 	subArgs := args[1:]
