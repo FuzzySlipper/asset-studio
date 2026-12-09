@@ -2,12 +2,15 @@ package plugins
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,37 +19,131 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 )
 
+// PluginStatus reports the live supervision state of one configured project plugin.
+type PluginStatus struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	State      string `json:"state"` // idle | starting | running | crashed | external | ui-only
+	PID        int    `json:"pid,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	TargetURL  string `json:"targetUrl,omitempty"`
+	Restarts   int    `json:"restarts"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	LastExitAt string `json:"lastExitAt,omitempty"`
+	LastError  string `json:"lastError,omitempty"`
+	LogPath    string `json:"logPath,omitempty"`
+	LogTail    string `json:"logTail,omitempty"`
+}
+
 type sidecar struct {
 	cfg     config.PluginConfig
 	rootDir string
+	logPath string
 
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	target *url.URL
-	proxy  *httputil.ReverseProxy
+	mu               sync.Mutex
+	cmd              *exec.Cmd
+	logFile          *os.File
+	target           *url.URL
+	proxy            *httputil.ReverseProxy
+	port             int
+	state            string
+	restarts         int
+	consecutiveFails int
+	startedAt        time.Time
+	lastExitAt       time.Time
+	lastError        string
+	nextRetryAt      time.Time
+	closing          bool
 }
 
-// Manager lazily starts and same-origin reverse-proxies project plugin sidecars
-// (e.g. GoldenSeed.dll, rusty-tales playtest stream, Daggerfall pack APIs).
+// Manager lazily starts, supervises, and same-origin reverse-proxies project plugin sidecars
+// (e.g. rusty-tales playtest stream, rusty-dagger CMS sidecar, GoldenSeed.dll).
 type Manager struct {
-	rootDir  string
-	sidecars map[string]*sidecar
+	projectID string
+	rootDir   string
+	logDir    string
+	plugins   []config.PluginConfig
+	sidecars  map[string]*sidecar
 }
 
-func NewManager(rootDir string, plugins []config.PluginConfig) *Manager {
-	m := &Manager{
-		rootDir:  rootDir,
-		sidecars: make(map[string]*sidecar),
+// DefaultLogDir returns `${XDG_STATE_HOME:-$HOME/.local/state}/asset-studio/logs/<projectID>`,
+// keeping all runtime plugin logs strictly outside the project's working tree.
+func DefaultLogDir(projectID string) string {
+	stateBase := strings.TrimSpace(os.Getenv("XDG_STATE_HOME"))
+	if stateBase == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			stateBase = filepath.Join(home, ".local", "state")
+		} else {
+			stateBase = os.TempDir()
+		}
 	}
-	for _, p := range plugins {
+	safeProj := sanitizePathToken(projectID)
+	return filepath.Join(stateBase, "asset-studio", "logs", safeProj)
+}
+
+func sanitizePathToken(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "default"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func NewManager(projectID, rootDir string, pluginCfgs []config.PluginConfig) *Manager {
+	logDir := DefaultLogDir(projectID)
+	m := &Manager{
+		projectID: projectID,
+		rootDir:   rootDir,
+		logDir:    logDir,
+		plugins:   append([]config.PluginConfig(nil), pluginCfgs...),
+		sidecars:  make(map[string]*sidecar),
+	}
+	for _, p := range pluginCfgs {
 		if p.APIProxy != nil {
-			m.sidecars[p.ID] = &sidecar{cfg: p, rootDir: rootDir}
+			initState := "idle"
+			if p.APIProxy.TargetURL != "" {
+				initState = "external"
+			}
+			m.sidecars[p.ID] = &sidecar{
+				cfg:     p,
+				rootDir: rootDir,
+				logPath: filepath.Join(logDir, "plugin-"+sanitizePathToken(p.ID)+".log"),
+				state:   initState,
+			}
 		}
 	}
 	return m
 }
 
-// ServePlugin proxies `/api/ext/<pluginId>/<rest>` to the plugin's static TargetURL or lazy-started sidecar.
+// SetLogDir overrides where sidecar log files are written (primarily for tests).
+func (m *Manager) SetLogDir(dir string) {
+	m.logDir = dir
+	for id, sc := range m.sidecars {
+		sc.mu.Lock()
+		sc.logPath = filepath.Join(dir, "plugin-"+sanitizePathToken(id)+".log")
+		sc.mu.Unlock()
+	}
+}
+
+// PluginByID looks up a configured plugin definition by ID.
+func (m *Manager) PluginByID(pluginID string) (config.PluginConfig, bool) {
+	for _, p := range m.plugins {
+		if p.ID == pluginID {
+			return p, true
+		}
+	}
+	return config.PluginConfig{}, false
+}
+
+// ServePlugin proxies `/api/v1/p/<project>/ext/<pluginId>/<rest>` to the plugin's TargetURL or supervised sidecar.
 func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r *http.Request) {
 	sc, ok := m.sidecars[pluginID]
 	if !ok {
@@ -66,13 +163,86 @@ func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r
 	proxy.ServeHTTP(w, r2)
 }
 
+// Statuses returns live supervision status for every plugin registered on this project.
+func (m *Manager) Statuses() []PluginStatus {
+	out := make([]PluginStatus, 0, len(m.plugins))
+	for _, p := range m.plugins {
+		sc, ok := m.sidecars[p.ID]
+		if !ok {
+			out = append(out, PluginStatus{
+				ID:    p.ID,
+				Label: p.Label,
+				State: "ui-only",
+			})
+			continue
+		}
+		out = append(out, sc.status())
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Restart stops a running sidecar (if any), clears backoff, and starts it fresh immediately.
+func (m *Manager) Restart(pluginID string) (PluginStatus, error) {
+	sc, ok := m.sidecars[pluginID]
+	if !ok {
+		return PluginStatus{}, fmt.Errorf("plugin %q has no apiProxy sidecar", pluginID)
+	}
+	sc.stop(false)
+	sc.mu.Lock()
+	sc.consecutiveFails = 0
+	sc.nextRetryAt = time.Time{}
+	sc.lastError = ""
+	sc.mu.Unlock()
+	if _, err := sc.ensureProxy(); err != nil {
+		return sc.status(), err
+	}
+	return sc.status(), nil
+}
+
+func (s *sidecar) status() PluginStatus {
+	s.mu.Lock()
+	st := PluginStatus{
+		ID:        s.cfg.ID,
+		Label:     s.cfg.Label,
+		State:     s.state,
+		Port:      s.port,
+		Restarts:  s.restarts,
+		LastError: s.lastError,
+		LogPath:   s.logPath,
+	}
+	if s.cmd != nil && s.cmd.Process != nil {
+		st.PID = s.cmd.Process.Pid
+	}
+	if s.target != nil {
+		st.TargetURL = s.target.String()
+	}
+	if !s.startedAt.IsZero() {
+		st.StartedAt = s.startedAt.UTC().Format(time.RFC3339)
+	}
+	if !s.lastExitAt.IsZero() {
+		st.LastExitAt = s.lastExitAt.UTC().Format(time.RFC3339)
+	}
+	logPath := s.logPath
+	s.mu.Unlock()
+
+	if logPath != "" {
+		st.LogTail = readTail(logPath, 2048)
+	}
+	return st
+}
+
 func (s *sidecar) ensureProxy() (*httputil.ReverseProxy, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.proxy != nil && (s.cmd == nil || s.cmd.ProcessState == nil) {
+	if s.closing {
+		return nil, fmt.Errorf("plugin %q is shutting down", s.cfg.ID)
+	}
+	if s.proxy != nil && (s.cmd == nil || s.state == "running") {
 		return s.proxy, nil
 	}
+
 	pCfg := s.cfg.APIProxy
 	if pCfg.TargetURL != "" {
 		u, err := url.Parse(pCfg.TargetURL)
@@ -81,57 +251,167 @@ func (s *sidecar) ensureProxy() (*httputil.ReverseProxy, error) {
 		}
 		s.target = u
 		s.proxy = httputil.NewSingleHostReverseProxy(u)
+		s.state = "external"
 		return s.proxy, nil
 	}
 	if len(pCfg.Command) == 0 {
 		return nil, fmt.Errorf("plugin %q has neither targetUrl nor command", s.cfg.ID)
 	}
 
+	if !s.nextRetryAt.IsZero() && time.Now().Before(s.nextRetryAt) {
+		wait := time.Until(s.nextRetryAt).Round(100 * time.Millisecond)
+		return nil, fmt.Errorf("sidecar exited (%s); backoff retry in %s (see %s)", s.lastError, wait, s.logPath)
+	}
+
+	s.state = "starting"
 	port, err := pickFreePort()
 	if err != nil {
+		s.state = "crashed"
+		s.lastError = err.Error()
 		return nil, err
 	}
 	args := make([]string, len(pCfg.Command))
 	for i, a := range pCfg.Command {
 		args[i] = strings.ReplaceAll(a, "{port}", strconv.Itoa(port))
 	}
+
+	if err := os.MkdirAll(filepath.Dir(s.logPath), 0o755); err != nil {
+		s.state = "crashed"
+		s.lastError = err.Error()
+		return nil, fmt.Errorf("create plugin log dir: %w", err)
+	}
+	lf, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		s.state = "crashed"
+		s.lastError = err.Error()
+		return nil, fmt.Errorf("open plugin log %s: %w", s.logPath, err)
+	}
+	_, _ = fmt.Fprintf(lf, "\n=== [%s] starting plugin %s (port %d): %s ===\n",
+		time.Now().UTC().Format(time.RFC3339), s.cfg.ID, port, strings.Join(args, " "))
+
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = s.rootDir
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	cmd.Stdout = lf
+	cmd.Stderr = lf
 	if err := cmd.Start(); err != nil {
+		_ = lf.Close()
+		s.recordFailure(fmt.Errorf("start plugin sidecar: %w", err))
 		return nil, fmt.Errorf("start plugin sidecar: %w", err)
 	}
+
+	// Supervise process exit immediately so we never proxy to a dead port.
+	exitedCh := make(chan error, 1)
+	go func(c *exec.Cmd, f *os.File) {
+		waitErr := c.Wait()
+		exitedCh <- waitErr
+		s.onProcessExit(c, f, waitErr)
+	}(cmd, lf)
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	healthPath := pCfg.HealthPath
 	if healthPath == "" {
 		healthPath = "/health"
 	}
-	if err := waitReady(baseURL+healthPath, 12*time.Second); err != nil {
+	if err := waitReadyOrExit(baseURL+healthPath, 15*time.Second, exitedCh); err != nil {
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return nil, err
+		s.recordFailure(err)
+		return nil, fmt.Errorf("%w (log: %s)", err, s.logPath)
 	}
 
 	u, _ := url.Parse(baseURL)
+	proxy := httputil.NewSingleHostReverseProxy(u)
+	proxy.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+		http.Error(rw, fmt.Sprintf("plugin %q proxy error: %v", s.cfg.ID, proxyErr), http.StatusBadGateway)
+	}
+
 	s.cmd = cmd
+	s.logFile = lf
 	s.target = u
-	s.proxy = httputil.NewSingleHostReverseProxy(u)
+	s.proxy = proxy
+	s.port = port
+	s.state = "running"
+	s.startedAt = time.Now().UTC()
+	s.restarts++
+	s.consecutiveFails = 0
+	s.lastError = ""
+	s.nextRetryAt = time.Time{}
 	return s.proxy, nil
+}
+
+func (s *sidecar) onProcessExit(c *exec.Cmd, f *os.File, waitErr error) {
+	exitMsg := "exited cleanly (status 0)"
+	if waitErr != nil {
+		exitMsg = waitErr.Error()
+	}
+	_, _ = fmt.Fprintf(f, "=== [%s] plugin %s exited: %s ===\n",
+		time.Now().UTC().Format(time.RFC3339), s.cfg.ID, exitMsg)
+	_ = f.Close()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cmd != c {
+		return // already replaced or stopped cleanly
+	}
+	s.cmd = nil
+	s.logFile = nil
+	s.proxy = nil
+	s.target = nil
+	s.port = 0
+	s.lastExitAt = time.Now().UTC()
+	if s.closing {
+		s.state = "idle"
+		return
+	}
+	s.recordFailure(fmt.Errorf("process exited: %s", exitMsg))
+}
+
+// recordFailure updates failure state and exponential backoff (caller holds s.mu).
+func (s *sidecar) recordFailure(err error) {
+	s.state = "crashed"
+	s.lastError = err.Error()
+	s.lastExitAt = time.Now().UTC()
+	s.consecutiveFails++
+	backoff := 500 * time.Millisecond
+	for i := 1; i < s.consecutiveFails && backoff < 10*time.Second; i++ {
+		backoff *= 2
+	}
+	if backoff > 10*time.Second {
+		backoff = 10 * time.Second
+	}
+	s.nextRetryAt = time.Now().Add(backoff)
+}
+
+func (s *sidecar) stop(closing bool) {
+	s.mu.Lock()
+	if closing {
+		s.closing = true
+	}
+	cmd := s.cmd
+	lf := s.logFile
+	s.cmd = nil
+	s.logFile = nil
+	s.proxy = nil
+	s.target = nil
+	s.port = 0
+	if s.cfg.APIProxy != nil && s.cfg.APIProxy.TargetURL != "" {
+		s.state = "external"
+	} else {
+		s.state = "idle"
+	}
+	s.mu.Unlock()
+
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	if lf != nil {
+		_ = lf.Close()
+	}
 }
 
 // Close terminates all spawned plugin sidecar child processes cleanly.
 func (m *Manager) Close() {
 	for _, sc := range m.sidecars {
-		sc.mu.Lock()
-		if sc.cmd != nil && sc.cmd.Process != nil {
-			_ = sc.cmd.Process.Kill()
-			_ = sc.cmd.Wait()
-			sc.cmd = nil
-		}
-		sc.proxy = nil
-		sc.mu.Unlock()
+		sc.stop(true)
 	}
 }
 
@@ -144,10 +424,18 @@ func pickFreePort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-func waitReady(healthURL string, timeout time.Duration) error {
+func waitReadyOrExit(healthURL string, timeout time.Duration, exitedCh <-chan error) error {
 	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	for time.Now().Before(deadline) {
+		select {
+		case exitErr := <-exitedCh:
+			if exitErr != nil {
+				return fmt.Errorf("sidecar exited before ready: %w", exitErr)
+			}
+			return fmt.Errorf("sidecar exited before ready (status 0)")
+		default:
+		}
 		resp, err := client.Get(healthURL)
 		if err == nil {
 			_ = resp.Body.Close()
@@ -158,4 +446,28 @@ func waitReady(healthURL string, timeout time.Duration) error {
 		time.Sleep(150 * time.Millisecond)
 	}
 	return fmt.Errorf("timed out waiting for plugin sidecar %s", healthURL)
+}
+
+func readTail(path string, maxBytes int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return ""
+	}
+	start := info.Size() - maxBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }

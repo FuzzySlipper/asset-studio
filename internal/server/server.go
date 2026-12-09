@@ -13,18 +13,21 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
 	"github.com/FuzzySlipper/asset-studio/internal/fxworkspace"
+	"github.com/FuzzySlipper/asset-studio/internal/imggen"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/plugins"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 	"github.com/FuzzySlipper/asset-studio/internal/style"
+	"github.com/FuzzySlipper/asset-studio/internal/wardrobe"
 )
 
 func init() {
@@ -48,6 +51,7 @@ type ProjectRuntime struct {
 	Indexer   *catalog.Indexer
 	Store     *store.Store
 	PackStore *packstore.Store
+	ImageGen  *imggen.Repo
 	Plugins   *plugins.Manager
 }
 
@@ -55,30 +59,37 @@ type ProjectRuntime struct {
 type Options struct {
 	Projects       []*config.ProjectConfig
 	RepoRoot       string // Asset Studio repo root (for node-worker / workers/py resolution)
-	DevWebDir      string // Optional disk override instead of //go:embed webdist
-	ParahumanPacks string // Optional path to packages/parahuman-data/packs
-	MotionPacks    string // Optional path to packages/motion-data/packs
+	DevWebDir         string // Optional disk override instead of //go:embed webdist
+	ParahumanPacks    string // Optional path to packages/parahuman-data/packs
+	ParahumanWardrobe string // Optional path to packages/parahuman-data/wardrobe
+	MotionPacks       string // Optional path to packages/motion-data/packs
 	HubStoreDir    string // Optional directory for Hub-wide review batches & chronological media feed
+	ImageGenHubDir string // Optional centralized Image Gen hub library (default: $ASSET_STUDIO_IMGGEN_HUB / imggen.hubDir / ~/.local/share/asset-studio/imggen-hub)
 	PublicURL      string // Optional canonical public base URL for review/feed receipt links (e.g. http://192.168.1.10:7860)
 	HubMode        bool
 }
 
 // Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
 type Server struct {
-	projects       map[string]*ProjectRuntime
-	projectOrder   []string
-	defaultProject string
-	hubMode        bool
-	repoRoot       string
-	devWebDir      string
-	parahumanPacks string
-	motionPacks    string
-	publicURL      string
-	batches        *store.BatchStore
-	scheduler      *jobs.Scheduler
-	pipelines      *pipelines.Runner
-	startedAt      time.Time
-	mux            *http.ServeMux
+	mu                sync.RWMutex
+	projects          map[string]*ProjectRuntime
+	projectOrder      []string
+	defaultProject    string
+	hubMode           bool
+	repoRoot          string
+	devWebDir         string
+	parahumanPacks    string
+	parahumanWardrobe string
+	motionPacks       string
+	imageGenHubDir    string
+	imggenHubs        map[string]*imggen.Repo
+	publicURL         string
+	batches           *store.BatchStore
+	imggenHub         *imggenEventHub
+	scheduler         *jobs.Scheduler
+	pipelines         *pipelines.Runner
+	startedAt         time.Time
+	mux               *http.ServeMux
 }
 
 // New initializes all project stores, catalog indexers, plugin proxies, job scheduler, and HTTP routes.
@@ -89,6 +100,13 @@ func New(opts Options) (*Server, error) {
 	repoRoot := opts.RepoRoot
 	if repoRoot == "" {
 		repoRoot = "."
+	}
+	parahumanWardrobe := opts.ParahumanWardrobe
+	if parahumanWardrobe == "" {
+		cand := wardrobe.ResolveDir(repoRoot)
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			parahumanWardrobe = cand
+		}
 	}
 	motionPacks := opts.MotionPacks
 	if motionPacks == "" {
@@ -103,19 +121,23 @@ func New(opts Options) (*Server, error) {
 	}
 	sched := jobs.NewScheduler(2)
 	s := &Server{
-		projects:       make(map[string]*ProjectRuntime, len(opts.Projects)),
-		projectOrder:   make([]string, 0, len(opts.Projects)),
-		defaultProject: opts.Projects[0].Project,
-		hubMode:        opts.HubMode || len(opts.Projects) > 1,
-		repoRoot:       repoRoot,
-		devWebDir:      opts.DevWebDir,
-		parahumanPacks: opts.ParahumanPacks,
-		motionPacks:    motionPacks,
-		publicURL:      publicURL,
-		scheduler:      sched,
-		pipelines:      pipelines.NewRunner(repoRoot, sched),
-		startedAt:      time.Now().UTC(),
-		mux:            http.NewServeMux(),
+		projects:          make(map[string]*ProjectRuntime, len(opts.Projects)),
+		projectOrder:      make([]string, 0, len(opts.Projects)),
+		defaultProject:    opts.Projects[0].Project,
+		hubMode:           opts.HubMode || len(opts.Projects) > 1,
+		repoRoot:          repoRoot,
+		devWebDir:         opts.DevWebDir,
+		parahumanPacks:    opts.ParahumanPacks,
+		parahumanWardrobe: parahumanWardrobe,
+		motionPacks:       motionPacks,
+		imageGenHubDir:    opts.ImageGenHubDir,
+		imggenHubs:        map[string]*imggen.Repo{},
+		publicURL:         publicURL,
+		imggenHub:         newImageGenEventHub(),
+		scheduler:         sched,
+		pipelines:         pipelines.NewRunner(repoRoot, sched),
+		startedAt:         time.Now().UTC(),
+		mux:               http.NewServeMux(),
 	}
 
 	for _, cfg := range opts.Projects {
@@ -126,12 +148,22 @@ func New(opts Options) (*Server, error) {
 		}
 		ps := packstore.New(cfg.RootDir)
 		ps.SetReadOnlyPaths(cfg.ReadOnlyPaths())
+		igRepo := imggen.NewRepo(cfg.RootDir, cfg.ImageGen.Dir, ps)
+		if hubDir := imggen.ResolveHubDir(s.imageGenHubDir, cfg); hubDir != "" {
+			hr, ok := s.imggenHubs[hubDir]
+			if !ok {
+				hr = imggen.OpenHubRepo(hubDir)
+				s.imggenHubs[hubDir] = hr
+			}
+			igRepo.AttachHub(hr, cfg.Project)
+		}
 		rt := &ProjectRuntime{
 			Config:    cfg,
 			Indexer:   catalog.NewIndexer(cfg),
 			Store:     st,
 			PackStore: ps,
-			Plugins:   plugins.NewManager(cfg.RootDir, cfg.Plugins),
+			ImageGen:  igRepo,
+			Plugins:   plugins.NewManager(cfg.Project, cfg.RootDir, cfg.Plugins),
 		}
 		s.projects[cfg.Project] = rt
 		s.projectOrder = append(s.projectOrder, cfg.Project)
@@ -188,6 +220,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
+	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)
 	s.mux.HandleFunc("/motion-data/packs/", s.handleMotionPack)
 	s.mux.HandleFunc("/api/v1/p/", s.handleProjectAPI)
 	s.mux.HandleFunc("/api/v1/", s.handleDefaultProjectAPI)
@@ -205,7 +238,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) getProject(id string) (*ProjectRuntime, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rt, ok := s.projects[id]
+	return rt, ok
+}
+
 func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
 	list := make([]map[string]any, 0, len(s.projectOrder))
 	for _, id := range s.projectOrder {
 		rt := s.projects[id]
@@ -230,6 +271,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 		}
 		list = append(list, entry)
 	}
+	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hubMode":        s.hubMode,
 		"defaultProject": s.defaultProject,
@@ -246,6 +288,25 @@ func (s *Server) handleParahumanPack(w http.ResponseWriter, r *http.Request) {
 	serveConfinedFile(w, r, s.parahumanPacks, rel)
 }
 
+func (s *Server) handleParahumanWardrobe(w http.ResponseWriter, r *http.Request) {
+	dir := s.parahumanWardrobe
+	if dir == "" {
+		cand := wardrobe.ResolveDir(s.repoRoot)
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			dir = cand
+		}
+	}
+	if dir == "" {
+		http.Error(w, "parahuman wardrobe directory not configured", http.StatusNotFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/wardrobe/")
+	if strings.HasSuffix(strings.ToLower(rel), ".json") {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	serveConfinedFile(w, r, dir, rel)
+}
+
 func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
 	if s.motionPacks == "" {
 		http.Error(w, "motion packs directory not configured", http.StatusNotFound)
@@ -256,13 +317,13 @@ func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDefaultMedia(w http.ResponseWriter, r *http.Request) {
-	rt := s.projects[s.defaultProject]
+	rt, _ := s.getProject(s.defaultProject)
 	rest := strings.TrimPrefix(r.URL.Path, "/media/")
 	s.serveProjectMedia(rt, rest, w, r)
 }
 
 func (s *Server) handleDefaultProjectAPI(w http.ResponseWriter, r *http.Request) {
-	rt := s.projects[s.defaultProject]
+	rt, _ := s.getProject(s.defaultProject)
 	sub := strings.TrimPrefix(r.URL.Path, "/api/v1/")
 	s.dispatchProjectAPI(rt, sub, w, r)
 }
@@ -274,7 +335,7 @@ func (s *Server) handleProjectAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "missing project route")
 		return
 	}
-	rt, ok := s.projects[parts[0]]
+	rt, ok := s.getProject(parts[0])
 	if !ok {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown project %q", parts[0]))
 		return
@@ -293,6 +354,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchAuthoringRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchImageGenRoutes(rt, sub, w, r) {
 		return
 	}
 	if s.dispatchExternalCMSRoutes(rt, sub, w, r) {
@@ -337,6 +401,20 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 	case strings.HasPrefix(sub, "concept-images/"):
 		rel := strings.TrimPrefix(sub, "concept-images/")
 		serveConfinedFile(w, r, rt.Config.ResolvePath(rt.Config.Stores.ConceptImages), rel)
+	case sub == "reload" && r.Method == http.MethodPost:
+		s.handleReloadProject(rt, w, r)
+	case sub == "plugins/status" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"plugins": rt.Plugins.Statuses()})
+	case strings.HasPrefix(sub, "plugins/") && strings.HasSuffix(sub, "/restart") && r.Method == http.MethodPost:
+		pluginID := strings.TrimSuffix(strings.TrimPrefix(sub, "plugins/"), "/restart")
+		st, err := rt.Plugins.Restart(pluginID)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error(), "plugin": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "plugin": st})
+	case strings.HasPrefix(sub, "plugin-assets/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.servePluginDiskAsset(rt, strings.TrimPrefix(sub, "plugin-assets/"), w, r)
 	case strings.HasPrefix(sub, "ext/"):
 		extRest := strings.TrimPrefix(sub, "ext/")
 		parts := strings.SplitN(extRest, "/", 2)
@@ -344,10 +422,108 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		if len(parts) == 2 {
 			subPath = "/" + parts[1]
 		}
+		// Serve project-relative uiModule assets directly from disk when present so plugin UIs load
+		// cleanly even while their sidecar is starting or restarting.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.tryServePluginDiskModule(rt, parts[0], subPath, w, r) {
+			return
+		}
 		rt.Plugins.ServePlugin(parts[0], subPath, w, r)
 	default:
 		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown route %s %s", r.Method, sub))
 	}
+}
+
+func (s *Server) servePluginDiskAsset(rt *ProjectRuntime, rest string, w http.ResponseWriter, r *http.Request) {
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		writeError(w, http.StatusNotFound, "missing plugin asset path")
+		return
+	}
+	if _, ok := rt.Plugins.PluginByID(parts[0]); !ok {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown plugin %q", parts[0]))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	serveConfinedFile(w, r, rt.Config.RootDir, parts[1])
+}
+
+func (s *Server) tryServePluginDiskModule(rt *ProjectRuntime, pluginID, subPath string, w http.ResponseWriter, r *http.Request) bool {
+	pCfg, ok := rt.Plugins.PluginByID(pluginID)
+	if !ok {
+		return false
+	}
+	uiMod := strings.TrimLeft(strings.TrimSpace(pCfg.UIModule), "/")
+	if uiMod == "" || strings.HasPrefix(uiMod, "http://") || strings.HasPrefix(uiMod, "https://") {
+		return false
+	}
+	rel := strings.TrimLeft(filepath.ToSlash(filepath.Clean(subPath)), "/")
+	if rel == "" || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	modDir := filepath.ToSlash(filepath.Dir(uiMod))
+	inModuleDir := rel == uiMod || (modDir != "." && strings.HasPrefix(rel, modDir+"/"))
+	if !inModuleDir {
+		return false
+	}
+	abs := filepath.Join(rt.Config.RootDir, filepath.FromSlash(rel))
+	info, err := os.Stat(abs)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	serveConfinedFile(w, r, rt.Config.RootDir, rel)
+	return true
+}
+
+func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
+	projectID := rt.Config.Project
+	rootDir := rt.Config.RootDir
+
+	nextCfg, err := config.LoadProject(rootDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("reload manifest: %v", err))
+		return
+	}
+	// Keep the registered Hub project key stable even if manifest omits project.
+	if nextCfg.Project == "" {
+		nextCfg.Project = projectID
+	}
+
+	ps := packstore.New(nextCfg.RootDir)
+	ps.SetReadOnlyPaths(nextCfg.ReadOnlyPaths())
+
+	s.mu.Lock()
+	oldRT := s.projects[projectID]
+	igRepo := imggen.NewRepo(nextCfg.RootDir, nextCfg.ImageGen.Dir, ps)
+	if hubDir := imggen.ResolveHubDir(s.imageGenHubDir, nextCfg); hubDir != "" {
+		hr, ok := s.imggenHubs[hubDir]
+		if !ok {
+			hr = imggen.OpenHubRepo(hubDir)
+			s.imggenHubs[hubDir] = hr
+		}
+		igRepo.AttachHub(hr, nextCfg.Project)
+	}
+	nextRT := &ProjectRuntime{
+		Config:    nextCfg,
+		Indexer:   catalog.NewIndexer(nextCfg),
+		Store:     oldRT.Store,
+		PackStore: ps,
+		ImageGen:  igRepo,
+		Plugins:   plugins.NewManager(nextCfg.Project, nextCfg.RootDir, nextCfg.Plugins),
+	}
+	s.projects[projectID] = nextRT
+	s.mu.Unlock()
+
+	// Shut down only this project's previous sidecars after swapping.
+	if oldRT != nil && oldRT.Plugins != nil {
+		oldRT.Plugins.Close()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"project": projectID,
+		"plugins": nextCfg.Plugins,
+	})
 }
 
 func (s *Server) handleCatalog(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {

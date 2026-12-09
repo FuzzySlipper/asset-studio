@@ -36,7 +36,7 @@ import { AttachmentStudioView } from './AttachmentStudioView.js';
 import { StyleStudioView } from './StyleStudioView.js';
 import { SoundBankStudioView } from './SoundBankStudioView.js';
 import { VignetteStudioView } from './VignetteStudioView.js';
-import { PluginTabView } from './PluginTabView.js';
+import { PluginInspectorSlot, PluginTabView } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
 import { ImageGenStudioView } from './ImageGenStudioView.js';
@@ -203,10 +203,36 @@ export function App() {
     }
   };
 
+  const [loadedProject, setLoadedProject] = useState<string>('');
+  const isPluginTab = route.tab.startsWith('plugin:') && !route.assetId;
+
   useEffect(() => {
     if (!route.project) return;
+    if (loadedProject && loadedProject !== route.project) {
+      setData(null);
+      setLoadedProject('');
+    }
+    if (isPluginTab) return; // S6-5: lazy catalog — do not walk catalog while a plugin tab is active
+    if (loadedProject === route.project && data) return;
+    setLoadedProject(route.project);
     void reloadProject(route.project);
-  }, [route.project]);
+  }, [route.project, isPluginTab]);
+
+  const reloadManifestForProject = async (pid: string) => {
+    if (!pid) return;
+    try {
+      await apiJson(`${apiBase(pid)}/reload`, { method: 'POST' });
+      const res = await apiJson<ProjectsResponse>('/api/v1/projects');
+      setProjectsMeta(res);
+      setLoadedProject('');
+      if (!isPluginTab) {
+        void reloadProject(pid);
+      }
+      showToast(`Reloaded ${pid} manifest`);
+    } catch (e) {
+      showToast(`Reload failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const records = data?.catalog.records ?? [];
   const reviews = data?.reviews ?? {};
@@ -570,6 +596,8 @@ export function App() {
               samplingClass={samplingClass}
               pixelated={pixelated}
               stagePrefs={stagePrefs}
+              inspectorPlugins={(activeProjectSummary?.plugins ?? []).filter((p) => p.slots?.includes('inspector'))}
+              onPluginNavigate={(pluginId, path) => navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path })}
               onUpdateStagePrefs={updateStagePrefs}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
               onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
@@ -1096,6 +1124,10 @@ export function App() {
             <PluginTabView
               projectId={route.project}
               plugin={activeProjectSummary?.plugins?.find((p) => `plugin:${p.id}` === route.tab)}
+              pluginRoute={route.pluginView ?? ''}
+              onPluginNavigate={(path, opts) => navigate({ pluginView: path }, opts)}
+              onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId, pluginView: '' })}
+              onReloadManifest={() => reloadManifestForProject(route.project)}
               onToast={showToast}
             />
           ) : (
@@ -1122,6 +1154,8 @@ function AssetDetailView({
   samplingClass,
   pixelated,
   stagePrefs,
+  inspectorPlugins,
+  onPluginNavigate,
   onUpdateStagePrefs,
   onBack,
   onSelectCategory,
@@ -1144,6 +1178,8 @@ function AssetDetailView({
   samplingClass: string;
   pixelated: boolean;
   stagePrefs: StagePrefs;
+  inspectorPlugins: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
+  onPluginNavigate: (pluginId: string, path: string) => void;
   onUpdateStagePrefs: (updater: (prev: StagePrefs) => StagePrefs) => void;
   onBack: () => void;
   onSelectCategory: (cat: string) => void;
@@ -2430,6 +2466,24 @@ function AssetDetailView({
               </div>
             </>
           )}
+          {inspectorPlugins.map((plg) => (
+            <PluginInspectorSlot
+              key={plg.id}
+              projectId={projectId}
+              plugin={plg}
+              asset={{
+                id: record.id,
+                name: record.name,
+                category: record.category,
+                kind: currentKind,
+                path: currentFile?.path ?? record.primaryFile?.path ?? '',
+                contentHash: record.contentHash,
+              }}
+              onPluginNavigate={onPluginNavigate}
+              onOpenAsset={onSelectAsset}
+              onToast={onToast}
+            />
+          ))}
         </aside>
       </div>
     </div>

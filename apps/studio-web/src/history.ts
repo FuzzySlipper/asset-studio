@@ -13,6 +13,7 @@ export type NavTab =
   | 'editor-attachment'
   | 'editor-fx'
   | 'editor-style'
+  | 'editor-imggen'
   | 'editor-soundbank'
   | 'editor-vignette'
   | `plugin:${string}`;
@@ -32,11 +33,13 @@ const VALID_TABS = new Set<string>([
   'editor-attachment',
   'editor-fx',
   'editor-style',
+  'editor-imggen',
   'editor-soundbank',
   'editor-vignette',
 ]);
 
 export type ReviewFilter = 'all' | 'approved' | 'needs-fix' | 'unreviewed' | 'marked' | 'stale';
+export type ImageGenSubTab = 'workflows' | 'runs' | 'training';
 
 export interface RouteState {
   project: string;
@@ -46,6 +49,11 @@ export interface RouteState {
   batchId: string;
   search: string;
   reviewFilter: ReviewFilter;
+  pluginView?: string;
+  igTab?: ImageGenSubTab;
+  wf?: string;
+  wfv?: number;
+  tr?: string;
 }
 
 export function readRouteFromURL(fallbackProject = ''): RouteState {
@@ -60,6 +68,10 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
   const reviewFilter: ReviewFilter = validFilters.includes(rawFilter as ReviewFilter)
     ? (rawFilter as ReviewFilter)
     : 'all';
+  const rawIgTab = params.get('igTab') ?? '';
+  const igTab: ImageGenSubTab | undefined =
+    rawIgTab === 'workflows' || rawIgTab === 'runs' || rawIgTab === 'training' ? rawIgTab : undefined;
+  const rawWfv = Number(params.get('wfv') ?? '');
 
   return {
     project: params.get('p') ?? fallbackProject,
@@ -69,6 +81,11 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     batchId: params.get('batch') ?? '',
     search: params.get('q') ?? '',
     reviewFilter,
+    pluginView: params.get('view') ?? '',
+    igTab,
+    wf: params.get('wf') ?? '',
+    wfv: Number.isFinite(rawWfv) && rawWfv > 0 ? rawWfv : undefined,
+    tr: params.get('tr') ?? '',
   };
 }
 
@@ -81,6 +98,15 @@ export function buildRouteURL(state: RouteState): string {
   if (state.batchId) params.set('batch', state.batchId);
   if (state.search.trim()) params.set('q', state.search.trim());
   if (state.reviewFilter && state.reviewFilter !== 'all') params.set('filter', state.reviewFilter);
+  if (state.tab.startsWith('plugin:') && state.pluginView) {
+    params.set('view', state.pluginView);
+  }
+  if (state.tab === 'editor-imggen') {
+    if (state.igTab && state.igTab !== 'workflows') params.set('igTab', state.igTab);
+    if (state.wf) params.set('wf', state.wf);
+    if (state.wfv && state.wfv > 0) params.set('wfv', String(state.wfv));
+    if (state.tr) params.set('tr', state.tr);
+  }
   const qs = params.toString();
   return qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
 }

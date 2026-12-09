@@ -1,0 +1,110 @@
+package plugins
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/config"
+)
+
+func TestSidecarSupervisionLogsAndCrashRecovery(t *testing.T) {
+	projDir := t.TempDir()
+	logDir := t.TempDir()
+
+	// Tiny Python HTTP sidecar that serves /health and /hello and supports /die to simulate a crash.
+	script := filepath.Join(projDir, "sidecar.py")
+	pyCode := `import http.server, os, sys
+port = int(sys.argv[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/health':
+            self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
+        elif self.path == '/hello':
+            self.send_response(200); self.end_headers(); self.wfile.write(f'pid={os.getpid()}'.encode())
+        elif self.path == '/die':
+            self.send_response(200); self.end_headers(); self.wfile.write(b'bye')
+            os._exit(1)
+        else:
+            self.send_response(404); self.end_headers()
+    def log_message(self, fmt, *args):
+        print(fmt % args, flush=True)
+print(f"booted pid={os.getpid()} port={port}", flush=True)
+http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
+`
+	if err := os.WriteFile(script, []byte(pyCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager("test-proj", projDir, []config.PluginConfig{
+		{
+			ID:    "demo",
+			Label: "Demo Sidecar",
+			APIProxy: &config.PluginProxyConfig{
+				Command:    []string{"python3", script, "{port}"},
+				HealthPath: "/health",
+			},
+		},
+	})
+	mgr.SetLogDir(logDir)
+	defer mgr.Close()
+
+	// 1. First request lazily starts the sidecar and proxies /hello.
+	rec1 := httptest.NewRecorder()
+	mgr.ServePlugin("demo", "/hello", rec1, httptest.NewRequest(http.MethodGet, "/hello", nil))
+	if rec1.Code != http.StatusOK || !strings.HasPrefix(rec1.Body.String(), "pid=") {
+		t.Fatalf("first proxy failed: code=%d body=%q", rec1.Code, rec1.Body.String())
+	}
+	pid1 := rec1.Body.String()
+
+	// Verify status is running and log file lives in logDir (NOT projDir).
+	statuses := mgr.Statuses()
+	if len(statuses) != 1 || statuses[0].State != "running" || statuses[0].PID == 0 {
+		t.Fatalf("unexpected running status: %+v", statuses)
+	}
+	if !strings.HasPrefix(statuses[0].LogPath, logDir) {
+		t.Fatalf("expected log path in %s, got %s", logDir, statuses[0].LogPath)
+	}
+	if !strings.Contains(statuses[0].LogTail, "booted pid=") {
+		t.Fatalf("expected startup output in log tail, got %q", statuses[0].LogTail)
+	}
+
+	// 2. Crash the sidecar and wait for Wait() goroutine to mark it crashed.
+	recDie := httptest.NewRecorder()
+	mgr.ServePlugin("demo", "/die", recDie, httptest.NewRequest(http.MethodGet, "/die", nil))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.Statuses()[0].State == "crashed" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st := mgr.Statuses()[0]; st.State != "crashed" {
+		t.Fatalf("expected crashed state after sidecar exit, got %+v", st)
+	}
+
+	// 3. After backoff elapses (~500ms), next request automatically restarts on a new PID.
+	time.Sleep(650 * time.Millisecond)
+	rec2 := httptest.NewRecorder()
+	mgr.ServePlugin("demo", "/hello", rec2, httptest.NewRequest(http.MethodGet, "/hello", nil))
+	if rec2.Code != http.StatusOK || !strings.HasPrefix(rec2.Body.String(), "pid=") {
+		t.Fatalf("post-crash restart failed: code=%d body=%q", rec2.Code, rec2.Body.String())
+	}
+	if rec2.Body.String() == pid1 {
+		t.Fatalf("expected a new PID after restart, still got %s", pid1)
+	}
+	if st := mgr.Statuses()[0]; st.State != "running" || st.Restarts < 2 {
+		t.Fatalf("expected running with restarts>=2, got %+v", st)
+	}
+
+	// 4. Explicit Restart() immediately cycles PID without backoff wait.
+	st3, err := mgr.Restart("demo")
+	if err != nil || st3.State != "running" || st3.Restarts < 3 {
+		t.Fatalf("explicit Restart failed: err=%v st=%+v", err, st3)
+	}
+}
