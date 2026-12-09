@@ -1154,6 +1154,7 @@ def bake_stage3_textured_glb(
     out_dir: Path | None = None,
     blend_power: float = BODY_BLEND_POWER,
     face_blend_power: float = FACE_BLEND_POWER,
+    facepaint_feather: float = 120.0,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     vdtm_dir = asset_dir / "orbit" / "vdtm"
@@ -1334,6 +1335,7 @@ def bake_stage3_textured_glb(
             facepaint_masks_dir=fp_masks,
             srgb_to_linear_fn=srgb_to_linear,
             bilinear_sample_fn=_bilinear_sample,
+            edge_feather_px=facepaint_feather,
         )
 
     # Save pristine pre-edit base atlas so `studio texture edits apply/pop/toggle` stay non-destructive
@@ -1468,6 +1470,7 @@ def main() -> None:
     p.add_argument("--no-isolate-ears", action="store_true", help="Disable two-way 3D<->2D SAM 3.1 ear airbrush stencil when landmark anchoring")
     p.add_argument("--drop-parts", default="", help="Comma-separated mesh part names to strip from output GLB (e.g. hair.eyebrows)")
     p.add_argument("--facepaint-image", help="Optional arbitrary front face-paint portrait PNG to transfer via Similarity-TPS")
+    p.add_argument("--facepaint-feather", type=float, default=120.0, help="Fade the face-paint portrait in over this many portrait pixels inside its own outline (default %(default)s; the old fade was 12, a hard seam on the temples)")
     p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
     p.add_argument("--blend-power", type=float, default=BODY_BLEND_POWER, help="View blend sharpness below the neck: weight = facing ** N (higher keeps more of the nearest view's brushwork; 7 is the old blend; default %(default)s)")
     p.add_argument("--face-blend-power", type=float, default=FACE_BLEND_POWER, help="View blend sharpness on the head, where the views' differing light shows as patches on skin (default %(default)s)")
@@ -1536,6 +1539,7 @@ def main() -> None:
         out_dir=Path(args.out_dir) if args.out_dir else None,
         blend_power=args.blend_power,
         face_blend_power=args.face_blend_power,
+        facepaint_feather=args.facepaint_feather,
     )
     print(json.dumps(res))
 

@@ -716,8 +716,14 @@ def composite_facepaint_onto_atlas(
     srgb_to_linear_fn,
     bilinear_sample_fn,
     mask_prefix: str = "",
+    edge_feather_px: float = 120.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Project an arbitrary front face-paint portrait onto a UV linear albedo atlas via SAM 3.1 + SimilarityTPSWarp."""
+    """Project an arbitrary front face-paint portrait onto a UV linear albedo atlas via SAM 3.1 + SimilarityTPSWarp.
+
+    `edge_feather_px` is how far inside the portrait's own outline (in portrait pixels) it fades
+    in. Where the portrait's head is narrower than the mesh's, that outline lands on the temples,
+    and a short fade there reads as a hard seam.
+    """
     from scipy.ndimage import binary_erosion, distance_transform_edt, maximum_filter
 
     wp_img = np.asarray(Image.open(facepaint_image).convert("RGB"), dtype=np.uint8)
@@ -802,7 +808,8 @@ def composite_facepaint_onto_atlas(
     if len(idx) > 0:
         sampled = bilinear_sample_fn(wp_lin, u_art, v_art).astype(np.float32)
         w_face = np.clip((fk - 0.25) / 0.35, 0.0, 1.0)
-        w_edge = np.clip(wp_dist[ay, ax] / 12.0, 0.0, 1.0)
+        w_edge = np.clip(wp_dist[ay, ax] / max(edge_feather_px, 1.0), 0.0, 1.0)
+        w_edge = w_edge * w_edge * (3.0 - 2.0 * w_edge)
         w_neck = np.clip((Pk[:, 1] - (head_y - 0.035)) / 0.045, 0.0, 1.0)
         alpha = (w_face * w_edge * w_neck)[:, None].astype(np.float32)
         ty, tx = ys[idx], xs[idx]
@@ -817,6 +824,7 @@ def composite_facepaint_onto_atlas(
         "tps_err_px": round(warp.after_err_px, 2),
         "pixels": int(len(idx)),
         "image": str(facepaint_image),
+        "edge_feather_px": edge_feather_px,
     }
 
 
