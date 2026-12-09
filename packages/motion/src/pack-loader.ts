@@ -1,7 +1,9 @@
-import { AnimationClip, type Group, type Object3D, type Skeleton, type SkinnedMesh } from 'three';
+import { AnimationClip, type Group, type Object3D, Skeleton, type SkinnedMesh } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { SkeletonType } from './types.js';
+import { buildRigTemplateArmature } from './rig-templates.js';
+import { Utility } from './utilities.js';
 import { BoneAutoMapper } from './retarget/bone-automap/BoneAutoMapper.js';
 import { TargetBoneMappingType } from './retarget/bone-automap/TargetBoneMappingType.js';
 import { HumanChainConfig } from './retarget/human-retargeting/HumanChainConfig.js';
@@ -16,21 +18,58 @@ export interface LoadedGlbAsset {
   skeletons: Skeleton[];
 }
 
+export interface MotionPackAnimationEntry {
+  name: string;
+  file: string;
+  /** Optional clip name inside a multi-clip bundle GLB (e.g. UAL1_Standard.glb). */
+  clipName?: string;
+  loop?: boolean;
+  duration?: number;
+  boneCount?: number;
+}
+
 export interface MotionPackManifest {
   version: number;
+  packId?: string;
+  boneCount?: number;
   rigs: Record<
     string,
     {
       fps?: number;
       skeleton?: { file: string };
       model?: { file: string };
-      animations?: Array<{ name: string; file: string; loop?: boolean; duration?: number }>;
+      animations?: MotionPackAnimationEntry[];
     }
   >;
 }
 
+export interface MotionPackCatalogEntry {
+  id: string;
+  label: string;
+  rigFamily: string;
+  license?: string;
+  description?: string;
+  path: string;
+  manifestFile: string;
+  clipCount: number;
+  rigCount: number;
+  boneCount?: number;
+}
+
+export interface MotionPackCatalog {
+  version: number;
+  generated?: string;
+  packs: MotionPackCatalogEntry[];
+}
+
+export interface ResolvedMotionPack {
+  entry: MotionPackCatalogEntry;
+  baseUrl: string;
+  manifest: MotionPackManifest;
+}
+
 /**
- * Loads a GLB/GLTF from a URL or ArrayBuffer with zero hardcoded server endpoints.
+ * Loads a GLB/GLTF from a URL or ArrayBuffer with Meshopt decoding and zero hardcoded endpoints.
  */
 export async function loadGlbAsset(source: string | ArrayBuffer): Promise<LoadedGlbAsset> {
   await MeshoptDecoder.ready;
@@ -63,7 +102,7 @@ export async function loadGlbAsset(source: string | ArrayBuffer): Promise<Loaded
 }
 
 /**
- * Fetches an optional Mesh2Motion-compatible CC0 rig/animation pack manifest
+ * Fetches a single Mesh2Motion-compatible rig/animation pack manifest
  * from a caller-provided base URL (never hardcoded).
  */
 export async function loadMotionPackManifest(baseUrl: string): Promise<MotionPackManifest> {
@@ -73,6 +112,55 @@ export async function loadMotionPackManifest(baseUrl: string): Promise<MotionPac
     throw new Error(`Failed to fetch motion pack manifest (${res.status}) from ${normalized}/manifest.json`);
   }
   return (await res.json()) as MotionPackManifest;
+}
+
+/**
+ * Loads a multi-pack catalog (`catalog.json`) from a caller-provided packs root URL,
+ * falling back cleanly to a single-pack `manifest.json` if `catalog.json` is absent.
+ */
+export async function loadMotionPackCatalog(packsRootUrl: string): Promise<ResolvedMotionPack[]> {
+  const normalized = packsRootUrl.replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${normalized}/catalog.json`);
+    if (res.ok) {
+      const catalog = (await res.json()) as MotionPackCatalog;
+      const resolved = await Promise.all(
+        (catalog.packs ?? []).map(async (entry) => {
+          const packBase = `${normalized}/${entry.path.replace(/^\/+|\/+$/g, '')}`;
+          try {
+            const manifest = await loadMotionPackManifest(packBase);
+            return { entry, baseUrl: packBase, manifest } satisfies ResolvedMotionPack;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const valid = resolved.filter((x): x is ResolvedMotionPack => x !== null);
+      if (valid.length > 0) return valid;
+    }
+  } catch {
+    // Fall through to single-pack manifest fallback
+  }
+
+  const singleManifest = await loadMotionPackManifest(normalized);
+  const rigEntries = Object.values(singleManifest.rigs ?? {});
+  const clipCount = rigEntries.reduce((sum, r) => sum + (r.animations?.length ?? 0), 0);
+  return [
+    {
+      entry: {
+        id: singleManifest.packId ?? 'default',
+        label: 'Motion Pack',
+        rigFamily: 'Mesh2Motion',
+        path: '',
+        manifestFile: 'manifest.json',
+        clipCount,
+        rigCount: rigEntries.length,
+        boneCount: singleManifest.boneCount,
+      },
+      baseUrl: normalized,
+      manifest: singleManifest,
+    },
+  ];
 }
 
 export interface RetargetClipOptions {
@@ -105,11 +193,62 @@ function restOrientationsMatch(sourceSkeleton: Skeleton, targetSkeleton: Skeleto
   return compared >= 4;
 }
 
+let cachedCanonicalHumanBones: ReturnType<typeof Utility.bone_list_from_hierarchy> | null = null;
+function getCanonicalHumanBones() {
+  if (!cachedCanonicalHumanBones) {
+    const arm = buildRigTemplateArmature(SkeletonType.Human);
+    cachedCanonicalHumanBones = Utility.bone_list_from_hierarchy(arm.children[0] ?? arm);
+  }
+  return cachedCanonicalHumanBones;
+}
+
+function isMesh2MotionNamed(boneNames: string[]): boolean {
+  const set = new Set(boneNames);
+  return (
+    set.has('pelvis') &&
+    set.has('spine_01') &&
+    set.has('upperarm_l') &&
+    set.has('thigh_l')
+  );
+}
+
+/**
+ * Intersects two chain configs so every slot only stays populated when BOTH source and target
+ * have a valid bone mapped at that slot (required by HumanClipRetargeter).
+ */
+function intersectChainConfigs(
+  srcCfg: Record<string, string[]>,
+  dstCfg: Record<string, string[]>,
+): { srcCfg: Record<string, string[]>; dstCfg: Record<string, string[]> } {
+  const outSrc: Record<string, string[]> = {};
+  const outDst: Record<string, string[]> = {};
+  for (const chain of Object.keys(srcCfg)) {
+    const a = srcCfg[chain] ?? [];
+    const b = dstCfg[chain] ?? [];
+    const len = Math.min(a.length, b.length);
+    const sa: string[] = [];
+    const sb: string[] = [];
+    for (let i = 0; i < len; i++) {
+      if (a[i] && b[i]) {
+        sa.push(a[i]);
+        sb.push(b[i]);
+      } else {
+        sa.push('');
+        sb.push('');
+      }
+    }
+    outSrc[chain] = sa;
+    outDst[chain] = sb;
+  }
+  return { srcCfg: outSrc, dstCfg: outDst };
+}
+
 /**
  * High-level stateless retargeting helper:
- * Auto-maps bones between source and target skeletons (Mixamo, Rigify, Mesh2Motion,
- * or canonical custom rigs), then runs Mesh2Motion's swing-twist HumanClipRetargeter
- * when humanoid chains are present (or clean bone-name track remapping otherwise).
+ * Auto-maps bones between ANY two humanoid skeletons (Mesh2Motion, Quaternius UAL,
+ * Mixamo, Rigify, Viggle/MetaHuman 441-bone, Parahuman, or custom) using canonical
+ * hub pivoting, then runs Mesh2Motion's swing-twist HumanClipRetargeter (or clean
+ * direct/track remapping when rest orientations already match or rigs are non-humanoid).
  */
 export function retargetClipBetweenSkeletons(
   sourceClip: AnimationClip,
@@ -122,33 +261,82 @@ export function retargetClipBetweenSkeletons(
   const sourceBoneNames = sourceSkeleton.bones.map((b) => b.name);
   const targetBoneNames = targetSkeleton.bones.map((b) => b.name);
 
-  const mappingType = BoneAutoMapper.detect_mapping_type(sourceBoneNames, targetBoneNames);
-  const boneMapping =
-    options.boneMapping ?? BoneAutoMapper.map_bones(sourceSkeleton.bones, targetSkeleton.bones, mappingType);
-
-  // Only short-circuit direct playback when bone names AND rest orientations match
-  // (e.g. Mesh2Motion CC0 animation GLB on Mesh2Motion CC0 skeleton.glb).
-  // If rest orientations differ (e.g. Blender Z-up CC0 clip -> identity-rest procedural rig),
-  // fall through to swing-twist retargeting so limbs don't twist.
+  // Fast path: identical bone names & matching rest orientations (e.g. CC0 clip on matching CC0 skeleton)
+  const directType = BoneAutoMapper.detect_mapping_type(sourceBoneNames, targetBoneNames);
   if (
-    mappingType === TargetBoneMappingType.Mesh2Motion &&
+    directType === TargetBoneMappingType.Mesh2Motion &&
     !options.boneMapping &&
     restOrientationsMatch(sourceSkeleton, targetSkeleton)
   ) {
+    const directMap = BoneAutoMapper.map_bones(sourceSkeleton.bones, targetSkeleton.bones, directType);
     const cloned = sourceClip.clone();
     if (options.clipName) cloned.name = options.clipName;
-    return { clip: cloned, mappingType, boneMapping, usedSwingTwist: false };
+    return { clip: cloned, mappingType: directType, boneMapping: directMap, usedSwingTwist: false };
   }
 
-  // Try swing-twist human retargeting if source bones match Mesh2Motion human config
-  const hasHumanPelvis = Array.from(boneMapping.values()).includes('pelvis');
-  if (hasHumanPelvis && boneMapping.size >= 5) {
+  // Canonical hub mapping: map BOTH source and target against canonical Mesh2Motion human bones
+  // so Mixamo -> Procedural, Viggle 441 -> Mixamo, UAL -> Mesh2Motion, etc. all resolve cleanly!
+  const canonicalBones = getCanonicalHumanBones();
+  const canonicalNames = canonicalBones.map((b) => b.name);
+
+  const srcType = BoneAutoMapper.detect_mapping_type(canonicalNames, sourceBoneNames);
+  const dstType = BoneAutoMapper.detect_mapping_type(canonicalNames, targetBoneNames);
+
+  const srcToCanon = BoneAutoMapper.map_bones(canonicalBones, sourceSkeleton.bones, srcType);
+  const dstToCanon = BoneAutoMapper.map_bones(canonicalBones, targetSkeleton.bones, dstType);
+
+  // Compose targetBone -> sourceBone via canonical bone name
+  let boneMapping: Map<string, string>;
+  let mappingType: TargetBoneMappingType;
+
+  if (options.boneMapping) {
+    boneMapping = options.boneMapping;
+    mappingType = directType;
+  } else if (isMesh2MotionNamed(sourceBoneNames)) {
+    mappingType = dstType;
+    boneMapping = BoneAutoMapper.map_bones(sourceSkeleton.bones, targetSkeleton.bones, dstType);
+  } else if (isMesh2MotionNamed(targetBoneNames)) {
+    mappingType = srcType;
+    const rev = RetargetUtils.reverse_bone_mapping_one_to_one(srcToCanon);
+    boneMapping = new Map<string, string>();
+    for (const [canonBone, srcBone] of rev) {
+      if (targetBoneNames.includes(canonBone)) {
+        boneMapping.set(canonBone, srcBone);
+      }
+    }
+  } else {
+    // Arbitrary Rig A -> Arbitrary Rig B via canonical hub
+    mappingType = srcType !== TargetBoneMappingType.Custom ? srcType : dstType;
+    const canonToSrc = RetargetUtils.reverse_bone_mapping_one_to_one(srcToCanon);
+    boneMapping = new Map<string, string>();
+    for (const [dstBone, canonBone] of dstToCanon) {
+      const srcBone = canonToSrc.get(canonBone);
+      if (srcBone) {
+        boneMapping.set(dstBone, srcBone);
+      }
+    }
+  }
+
+  // Build aligned swing-twist chain configs for both source & target
+  const srcBuilt = HumanChainConfig.build_mapped_chain_configs(srcToCanon);
+  const dstBuilt = HumanChainConfig.build_mapped_chain_configs(dstToCanon);
+  const { srcCfg, dstCfg } = intersectChainConfigs(
+    srcBuilt.other_rig_config,
+    dstBuilt.other_rig_config,
+  );
+
+  const hasPelvisPair = Boolean(srcCfg.pelvis?.[0] && dstCfg.pelvis?.[0]);
+  const mappedChainSlots = Object.values(srcCfg).reduce(
+    (sum, arr) => sum + arr.filter(Boolean).length,
+    0,
+  );
+
+  if (hasPelvisPair && mappedChainSlots >= 5) {
     try {
-      const { mesh2motion_config, other_rig_config } = HumanChainConfig.build_mapped_chain_configs(boneMapping);
       const srcWorking = RetargetUtils.clone_skeleton(sourceSkeleton);
       const dstWorking = RetargetUtils.clone_skeleton(targetSkeleton);
-      const srcRig = new Rig(srcWorking).fromConfig(mesh2motion_config);
-      const dstRig = new Rig(dstWorking).fromConfig(other_rig_config);
+      const srcRig = new Rig(srcWorking).fromConfig(srcCfg);
+      const dstRig = new Rig(dstWorking).fromConfig(dstCfg);
       const baked = HumanClipRetargeter.retarget(sourceClip, srcRig, dstRig, {
         fps: options.fps ?? 30,
         root_correction_x_degrees: options.rootCorrectionXDegrees ?? 0,
@@ -158,7 +346,7 @@ export function retargetClipBetweenSkeletons(
         return { clip: baked, mappingType, boneMapping, usedSwingTwist: true };
       }
     } catch {
-      // Fall through to track-name retargeting for non-standard/partial rigs
+      // Fall through to direct track remapping for non-standard/partial rigs
     }
   }
 

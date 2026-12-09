@@ -306,4 +306,53 @@ describe('@asset-studio/motion core pipeline', () => {
     expect(toNative.usedSwingTwist).toBe(false);
     expect(toNative.clip.tracks.length).toBe(animLoaded.animations[0].tracks.length);
   });
+
+  it('retargets across Quaternius UAL, Mixamo, and Viggle 441-bone packs when locally staged', async () => {
+    const packsRoot = path.resolve(process.cwd(), 'packages/motion-data/packs');
+    const ualPath = path.join(packsRoot, 'ual/UAL1_Standard.glb');
+    const mixamoPath = path.join(packsRoot, 'mixamo/walking.glb');
+    const vigglePath = path.join(packsRoot, 'viggle/walking.glb');
+    if (!fs.existsSync(ualPath) || !fs.existsSync(mixamoPath) || !fs.existsSync(vigglePath)) {
+      return; // optional gitignored packs not staged in CI
+    }
+
+    const loadDisk = async (p: string) => {
+      const b = fs.readFileSync(p);
+      return loadGlbAsset(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+    };
+
+    const [ual, mixamo, viggle] = await Promise.all([
+      loadDisk(ualPath),
+      loadDisk(mixamoPath),
+      loadDisk(vigglePath),
+    ]);
+
+    const procArm = buildRigTemplateArmature(SkeletonType.Human);
+    const procSkel = new Skeleton(Utility.bone_list_from_hierarchy(procArm.children[0]));
+
+    const ualSkel = ual.skeletons[0] ?? new Skeleton(Utility.bone_list_from_hierarchy(ual.scene));
+    const mixSkel = mixamo.skeletons[0] ?? new Skeleton(Utility.bone_list_from_hierarchy(mixamo.scene));
+    const vigSkel = viggle.skeletons[0] ?? new Skeleton(Utility.bone_list_from_hierarchy(viggle.scene));
+
+    // UAL Walk_Loop -> Procedural Mannequin
+    const ualWalk = ual.animations.find((c) => c.name === 'Walk_Loop') ?? ual.animations[0];
+    const ualToProc = retargetClipBetweenSkeletons(ualWalk, ual.scene, ualSkel, procArm, procSkel, { fps: 24 });
+    expect(ualToProc.usedSwingTwist).toBe(true);
+    expect(ualToProc.clip.tracks.length).toBeGreaterThan(10);
+
+    // Mixamo walking -> Procedural Mannequin
+    const mixToProc = retargetClipBetweenSkeletons(mixamo.animations[0], mixamo.scene, mixSkel, procArm, procSkel, { fps: 24 });
+    expect(mixToProc.usedSwingTwist).toBe(true);
+    expect(mixToProc.clip.tracks.length).toBeGreaterThan(10);
+
+    // Viggle 441-bone MetaHuman walking -> Procedural Mannequin
+    const vigToProc = retargetClipBetweenSkeletons(viggle.animations[0], viggle.scene, vigSkel, procArm, procSkel, { fps: 24 });
+    expect(vigToProc.usedSwingTwist).toBe(true);
+    expect(vigToProc.clip.tracks.length).toBeGreaterThan(10);
+
+    // Cross-rig: Mixamo 65-bone -> UAL 65-bone via canonical hub
+    const mixToUal = retargetClipBetweenSkeletons(mixamo.animations[0], mixamo.scene, mixSkel, ual.scene, ualSkel, { fps: 24 });
+    expect(mixToUal.usedSwingTwist).toBe(true);
+    expect(mixToUal.clip.tracks.length).toBeGreaterThan(10);
+  });
 });

@@ -11,7 +11,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
-    "fetch-motion-pack": "node scripts/fetch-motion-pack.mjs"
+    "fetch-motion-pack": "node scripts/fetch-motion-pack.mjs",
+    "index-motion-packs": "node scripts/index-motion-packs.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

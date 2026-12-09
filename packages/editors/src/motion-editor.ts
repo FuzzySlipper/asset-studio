@@ -16,7 +16,7 @@ import {
   exportRiggedGlb,
   extractSkinningSourceMeshes,
   loadGlbAsset,
-  loadMotionPackManifest,
+  loadMotionPackCatalog,
   ModelCleanupUtility,
   retargetClipBetweenSkeletons,
   RIG_TEMPLATES,
@@ -27,7 +27,9 @@ import {
   WeightPaintBrush,
   WeightPaintManager,
   type ExportRiggedGlbOptions,
-  type MotionPackManifest,
+  type LoadedGlbAsset,
+  type MotionPackAnimationEntry,
+  type ResolvedMotionPack,
   type WeightPaintMode,
 } from '@asset-studio/motion';
 
@@ -76,7 +78,7 @@ export interface MotionEditorOptions {
 export interface MotionEditorHandle extends ViewportHandle {
   loadModel(source: string | ArrayBuffer, name?: string): Promise<void>;
   loadProceduralMannequin(): void;
-  importClips(source: string | ArrayBuffer, label?: string): Promise<number>;
+  importClips(source: string | ArrayBuffer, label?: string, onlyClipName?: string): Promise<number>;
   setRigTemplate(type: SkeletonType): void;
   runAutoSkin(): void;
   setTab(tab: MotionEditorTab): void;
@@ -168,18 +170,42 @@ export function mountMotionEditor(
   let lastRetargetSummary = 'No external clips retargeted yet';
   let lastBoneMappingEntries: Array<[string, string]> = [];
   let packBaseUrl = options.packsUrl?.replace(/\/+$/, '') ?? '';
-  let packManifest: MotionPackManifest | null = null;
+  let resolvedPacks: ResolvedMotionPack[] = [];
+  let selectedPackId = 'all';
   let packFilter = '';
+  const glbCache = new Map<string, Promise<LoadedGlbAsset>>();
 
-  async function loadPackSkeleton(rigKey: string): Promise<void> {
-    if (!packBaseUrl || !packManifest?.rigs?.[rigKey]?.skeleton?.file) return;
-    const rel = packManifest.rigs[rigKey].skeleton!.file;
-    setStatus(`Loading CC0 ${rigKey} skeleton...`, true);
+  function loadCachedGlb(url: string): Promise<LoadedGlbAsset> {
+    let p = glbCache.get(url);
+    if (!p) {
+      p = loadGlbAsset(url).catch((err) => {
+        glbCache.delete(url);
+        throw err;
+      });
+      glbCache.set(url, p);
+    }
+    return p;
+  }
+
+  async function loadPackSkeleton(pack: ResolvedMotionPack, rigKey: string, loadAsModel = false): Promise<void> {
+    const rigEntry = pack.manifest.rigs?.[rigKey] ?? Object.values(pack.manifest.rigs ?? {})[0];
+    const rel = loadAsModel
+      ? (rigEntry?.model?.file ?? rigEntry?.skeleton?.file)
+      : (rigEntry?.skeleton?.file ?? rigEntry?.model?.file);
+    if (!rel) return;
+
+    const url = `${pack.baseUrl}/${rel}`;
+    if (loadAsModel && rigEntry?.model?.file) {
+      await loadModel(url, `${pack.entry.label} (${rigKey})`);
+      return;
+    }
+
+    setStatus(`Loading ${pack.entry.label} (${rigKey}) skeleton...`, true);
     try {
-      const loaded = await loadGlbAsset(`${packBaseUrl}/${rel}`);
+      const loaded = await loadGlbAsset(url);
       const bones = Utility.bone_list_from_hierarchy(loaded.scene);
       if (bones.length === 0) {
-        setStatus(`CC0 skeleton ${rel} contained no bones`);
+        setStatus(`Pack skeleton ${rel} contained no bones`);
         return;
       }
       editableArmature = loaded.scene;
@@ -188,22 +214,22 @@ export function mountMotionEditor(
       weightPaintManager.clear();
       enterRigEditMode();
       fitCamera();
-      setStatus(`Loaded CC0 ${rigKey} skeleton (${bones.length} bones)`);
+      setStatus(`Loaded ${pack.entry.label} ${rigKey} skeleton (${bones.length} bones)`);
     } catch (err) {
-      setStatus(`Failed to load CC0 skeleton: ${err instanceof Error ? err.message : String(err)}`);
+      setStatus(`Failed to load pack skeleton: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  async function tryLoadPackManifest(baseUrl: string): Promise<void> {
+  async function tryLoadPackCatalog(baseUrl: string): Promise<void> {
     packBaseUrl = baseUrl.replace(/\/+$/, '');
-    packManifest = null;
+    resolvedPacks = [];
     if (!packBaseUrl) return;
     try {
-      packManifest = await loadMotionPackManifest(packBaseUrl);
+      resolvedPacks = await loadMotionPackCatalog(packBaseUrl);
       if (activeTab === 'animate' || activeTab === 'rig') renderSidebar();
     } catch {
-      // Optional pack not installed locally — stay cleanly in zero-server mode
-      packManifest = null;
+      // Optional packs not installed locally — stay cleanly in zero-server mode
+      resolvedPacks = [];
     }
   }
 
@@ -741,13 +767,21 @@ export function mountMotionEditor(
     }
   }
 
-  async function importClips(source: string | ArrayBuffer, label = 'Imported'): Promise<number> {
-    setStatus(`Importing clips from ${label}...`, true);
+  async function importClips(
+    source: string | ArrayBuffer,
+    label = 'Imported',
+    onlyClipName?: string,
+  ): Promise<number> {
+    setStatus(`Importing ${onlyClipName || label}...`, true);
     try {
-      const loaded = await loadGlbAsset(source);
+      const loaded = typeof source === 'string' ? await loadCachedGlb(source) : await loadGlbAsset(source);
       if (loaded.animations.length === 0) {
         setStatus(`No animation clips found in ${label}`);
         return 0;
+      }
+
+      if (!isSkinned) {
+        runAutoSkin();
       }
 
       const targetSkel = isSkinned && activeSkeleton ? activeSkeleton : editableSkeleton;
@@ -762,8 +796,19 @@ export function mountMotionEditor(
         }
       }
 
+      const sourceClips = onlyClipName
+        ? loaded.animations.filter((c) => c.name === onlyClipName)
+        : loaded.animations;
+      const clipsToImport = sourceClips.length > 0 ? sourceClips : [loaded.animations[0]];
+
       const added: MotionClipEntry[] = [];
-      for (const rawClip of loaded.animations) {
+      for (const rawClip of clipsToImport) {
+        const displayName =
+          onlyClipName
+            ? label
+            : rawClip.name && rawClip.name !== 'Animation' && !rawClip.name.includes('|')
+              ? rawClip.name
+              : label;
         if (srcSkeleton) {
           const res = retargetClipBetweenSkeletons(
             rawClip,
@@ -771,21 +816,21 @@ export function mountMotionEditor(
             srcSkeleton,
             targetArm,
             targetSkel,
-            { fps: 30, clipName: rawClip.name || `${label}_Clip` },
+            { fps: 30, clipName: displayName },
           );
           lastBoneMappingEntries = Array.from(res.boneMapping.entries());
-          lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ''})`;
+          lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ', 1:1 native'})`;
           added.push({
             id: makeClipId(),
             name: res.clip.name,
             clip: res.clip,
-            source: res.mappingType === TargetBoneMappingType.Mesh2Motion ? 'model' : 'retargeted',
+            source: res.usedSwingTwist ? 'retargeted' : 'model',
             selectedForExport: true,
           });
         } else {
           added.push({
             id: makeClipId(),
-            name: rawClip.name || `${label}_Clip`,
+            name: displayName,
             clip: rawClip.clone(),
             source: 'model',
             selectedForExport: true,
@@ -796,7 +841,7 @@ export function mountMotionEditor(
       clips = [...added, ...clips];
       activeClipId = added[0].id;
       if (isSkinned) playActiveClip();
-      setStatus(`Imported & retargeted ${added.length} clip(s): ${lastRetargetSummary}`);
+      setStatus(`Loaded "${added[0].name}" — ${lastRetargetSummary}`);
       renderSidebar();
       notifyState();
       return added.length;
@@ -1087,6 +1132,34 @@ export function mountMotionEditor(
         )
         .join('');
 
+      const packRigChoices: Array<{ key: string; label: string; pack: ResolvedMotionPack; rigKey: string; hasModel: boolean }> = [];
+      for (const p of resolvedPacks) {
+        for (const [rk, rigDef] of Object.entries(p.manifest.rigs ?? {})) {
+          if (rigDef.skeleton?.file || rigDef.model?.file) {
+            packRigChoices.push({
+              key: `${p.entry.id}::${rk}`,
+              label: `${p.entry.label} — ${rk}${p.entry.boneCount ? ` (${p.entry.boneCount}b)` : ''}`,
+              pack: p,
+              rigKey: rk,
+              hasModel: Boolean(rigDef.model?.file),
+            });
+          }
+        }
+      }
+
+      const packRigSection =
+        packRigChoices.length > 0
+          ? `
+            <label class="as-ed-meta" style="margin-top:4px">Compare / Load Pack Rig</label>
+            <select class="as-ed-select" data-act="pack-rig-select">
+              ${packRigChoices.map((c) => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.label)}</option>`).join('')}
+            </select>
+            <div class="as-motion-row">
+              <button class="as-ed-btn" data-act="load-pack-skel" title="Load this pack's skeleton as the editable rig template">Use Skeleton</button>
+              <button class="as-ed-btn" data-act="load-pack-char" title="Load this pack's rigged character directly to test retargeting onto it">Load Character</button>
+            </div>`
+          : '';
+
       sidebarEl.innerHTML = `
         <div class="as-motion-section">
           <h4>1. Model Orientation</h4>
@@ -1102,11 +1175,7 @@ export function mountMotionEditor(
         <div class="as-motion-section">
           <h4>2. Skeleton Template</h4>
           <select class="as-ed-select" data-act="rig-template">${templateOptions}</select>
-          ${
-            packManifest?.rigs?.[skeletonType === SkeletonType.Fish ? 'shark' : skeletonType]?.skeleton?.file
-              ? `<button class="as-ed-btn" data-act="load-pack-skel" title="Load full Mesh2Motion CC0 GLB skeleton for this species">Load CC0 Pack Skeleton</button>`
-              : ''
-          }
+          ${packRigSection}
           <div class="as-motion-row">
             <label>Scale <span data-role="scale-val">${Math.round(rigScale * 100)}%</span></label>
             <input type="range" min="0.5" max="1.6" step="0.02" value="${rigScale}" data-act="rig-scale" style="flex:1" />
@@ -1164,9 +1233,14 @@ export function mountMotionEditor(
       sidebarEl.querySelector<HTMLSelectElement>('[data-act="rig-template"]')?.addEventListener('change', (e) => {
         setRigTemplate((e.target as HTMLSelectElement).value as SkeletonType);
       });
+      const packRigSelect = sidebarEl.querySelector<HTMLSelectElement>('[data-act="pack-rig-select"]');
       sidebarEl.querySelector('[data-act="load-pack-skel"]')?.addEventListener('click', () => {
-        const rk = skeletonType === SkeletonType.Fish ? 'shark' : skeletonType;
-        void loadPackSkeleton(rk);
+        const chosen = packRigChoices.find((c) => c.key === packRigSelect?.value);
+        if (chosen) void loadPackSkeleton(chosen.pack, chosen.rigKey, false);
+      });
+      sidebarEl.querySelector('[data-act="load-pack-char"]')?.addEventListener('click', () => {
+        const chosen = packRigChoices.find((c) => c.key === packRigSelect?.value);
+        if (chosen) void loadPackSkeleton(chosen.pack, chosen.rigKey, true);
       });
       sidebarEl.querySelector<HTMLInputElement>('[data-act="rig-scale"]')?.addEventListener('input', (e) => {
         const nextScale = Number((e.target as HTMLInputElement).value);
@@ -1335,33 +1409,72 @@ export function mountMotionEditor(
         .join('');
 
       const rigKey = skeletonType === SkeletonType.Fish ? 'shark' : skeletonType;
-      const packRig = packManifest?.rigs?.[rigKey] ?? packManifest?.rigs?.human;
-      const packAnims = (packRig?.animations ?? []).filter(
-        (a) => !packFilter || a.name.toLowerCase().includes(packFilter.toLowerCase()),
-      );
-      const packSectionHtml = packManifest
-        ? `
+      interface PackClipRow {
+        packId: string;
+        packShort: string;
+        baseUrl: string;
+        anim: MotionPackAnimationEntry;
+      }
+      const allPackClips: PackClipRow[] = [];
+      for (const pack of resolvedPacks) {
+        if (selectedPackId !== 'all' && pack.entry.id !== selectedPackId) continue;
+        const packRig = pack.manifest.rigs?.[rigKey] ?? pack.manifest.rigs?.human ?? Object.values(pack.manifest.rigs ?? {})[0];
+        const shortTag =
+          pack.entry.id === 'mesh2motion'
+            ? 'M2M'
+            : pack.entry.id === 'ual'
+              ? 'UAL'
+              : pack.entry.id === 'mixamo'
+                ? 'Mixamo'
+                : pack.entry.id === 'mixamo-fbx'
+                  ? 'MixFBX'
+                  : pack.entry.id === 'viggle'
+                    ? 'Viggle'
+                    : pack.entry.id.slice(0, 8);
+        for (const anim of packRig?.animations ?? []) {
+          if (!packFilter || anim.name.toLowerCase().includes(packFilter.toLowerCase()) || shortTag.toLowerCase().includes(packFilter.toLowerCase())) {
+            allPackClips.push({ packId: pack.entry.id, packShort: shortTag, baseUrl: pack.baseUrl, anim });
+          }
+        }
+      }
+
+      const totalPackClipsAll = resolvedPacks.reduce((sum, p) => sum + p.entry.clipCount, 0);
+      const packOptionsHtml = [
+        `<option value="all" ${selectedPackId === 'all' ? 'selected' : ''}>All Motion Packs (${totalPackClipsAll})</option>`,
+        ...resolvedPacks.map(
+          (p) =>
+            `<option value="${escapeHtml(p.entry.id)}" ${selectedPackId === p.entry.id ? 'selected' : ''}>${escapeHtml(p.entry.label)} (${p.entry.clipCount})</option>`,
+        ),
+      ].join('');
+
+      const packSectionHtml =
+        resolvedPacks.length > 0
+          ? `
           <div class="as-motion-section">
-            <h4>CC0 Pack Clips (${packAnims.length})</h4>
-            <input class="as-ed-select" type="text" data-act="pack-filter" value="${escapeHtml(packFilter)}" placeholder="Filter pack clips..." />
+            <h4>Motion Packs (${allPackClips.length})</h4>
+            <select class="as-ed-select" data-act="pack-select">${packOptionsHtml}</select>
+            <input class="as-ed-select" type="text" data-act="pack-filter" value="${escapeHtml(packFilter)}" placeholder="Filter clips (walk, idle, ual, mixamo, viggle)..." />
             <div class="as-motion-list">
-              ${packAnims
-                .slice(0, 60)
+              ${allPackClips
+                .slice(0, 120)
                 .map(
-                  (a) => `
-                  <div class="as-motion-clip-item" data-pack-file="${escapeHtml(a.file)}" data-pack-name="${escapeHtml(a.name)}">
-                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)}</span>
-                    <span class="as-motion-badge">CC0</span>
+                  (row) => `
+                  <div class="as-motion-clip-item"
+                       data-pack-url="${escapeHtml(`${row.baseUrl}/${row.anim.file}`)}"
+                       data-pack-name="${escapeHtml(`${row.packShort}: ${row.anim.name}`)}"
+                       data-pack-clip="${escapeHtml(row.anim.clipName ?? '')}">
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(row.anim.name)}</span>
+                    <span class="as-motion-badge">${escapeHtml(row.packShort)}</span>
                   </div>`,
                 )
                 .join('')}
             </div>
           </div>`
-        : '';
+          : '';
 
       sidebarEl.innerHTML = `
         <div class="as-motion-section">
-          <h4>Animation Library (${clips.length})</h4>
+          <h4>Active Clips (${clips.length})</h4>
           ${!isSkinned ? `<div class="as-ed-meta">Skin the mesh first to preview playback.</div><button class="as-ed-btn active" data-act="quick-skin">Auto-Skin Now</button>` : ''}
           <div class="as-motion-list">${clipItems}</div>
           <div class="as-motion-row">
@@ -1373,20 +1486,25 @@ export function mountMotionEditor(
         <div class="as-motion-section">
           <h4>Universal Retargeting</h4>
           <div class="as-ed-meta">${escapeHtml(lastRetargetSummary)}</div>
-          ${mappingRows ? `<div class="as-motion-map-table">${mappingRows}</div>` : `<div class="as-ed-meta">Import any Mixamo, Rigify, Mesh2Motion, or custom rigged GLB clip to auto-map bones and run swing-twist retargeting.</div>`}
+          ${mappingRows ? `<div class="as-motion-map-table">${mappingRows}</div>` : `<div class="as-ed-meta">Click any pack clip or import a Mixamo, UAL, Viggle, Rigify, or custom GLB to auto-map bones and run swing-twist retargeting.</div>`}
         </div>
       `;
 
+      sidebarEl.querySelector<HTMLSelectElement>('[data-act="pack-select"]')?.addEventListener('change', (e) => {
+        selectedPackId = (e.target as HTMLSelectElement).value;
+        renderSidebar();
+      });
       sidebarEl.querySelector<HTMLInputElement>('[data-act="pack-filter"]')?.addEventListener('input', (e) => {
         packFilter = (e.target as HTMLInputElement).value;
         renderSidebar();
       });
-      sidebarEl.querySelectorAll<HTMLElement>('[data-pack-file]').forEach((el) => {
+      sidebarEl.querySelectorAll<HTMLElement>('[data-pack-url]').forEach((el) => {
         el.addEventListener('click', () => {
-          const file = el.dataset.packFile;
-          const name = el.dataset.packName ?? 'CC0_Clip';
-          if (file && packBaseUrl) {
-            void importClips(`${packBaseUrl}/${file}`, name);
+          const url = el.dataset.packUrl;
+          const name = el.dataset.packName ?? 'Pack_Clip';
+          const clipName = el.dataset.packClip || undefined;
+          if (url) {
+            void importClips(url, name, clipName);
           }
         });
       });
@@ -1653,7 +1771,7 @@ export function mountMotionEditor(
   enterRigEditMode();
   fitCamera();
   if (packBaseUrl) {
-    void tryLoadPackManifest(packBaseUrl);
+    void tryLoadPackCatalog(packBaseUrl);
   }
   if (options.modelSrc) {
     void loadModel(options.modelSrc, options.modelName ?? 'Model');
