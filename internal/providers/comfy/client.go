@@ -88,6 +88,24 @@ func (c *Client) UploadImage(ctx context.Context, imgPath string, retries int) (
 	return "", fmt.Errorf("comfy upload %s failed after %d attempts: %w", imgPath, retries, lastErr)
 }
 
+// UploadBytes uploads in-memory image bytes to ComfyUI /upload/image under name and returns its server filename.
+func (c *Client) UploadBytes(ctx context.Context, name string, data []byte) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		got, err := c.uploadOnce(ctx, name, data)
+		if err == nil {
+			return got, nil
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * time.Second):
+		}
+	}
+	return "", fmt.Errorf("comfy upload %s failed after 3 attempts: %w", name, lastErr)
+}
+
 func (c *Client) uploadOnce(ctx context.Context, filename string, data []byte) (string, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)

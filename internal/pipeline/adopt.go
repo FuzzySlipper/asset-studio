@@ -370,6 +370,24 @@ func adoptParahuman(absDir string, m *Manifest) {
 			sSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "skin", "skin.json"))
 		}
 	}
+	// face-landmarks is optional: it counts as run only when its report exists.
+	if lSt := m.Stages["face-landmarks"]; lSt != nil {
+		if _, err := os.Stat(filepath.Join(absDir, "orbit", "landmarks", "landmarks.json")); err == nil {
+			for _, spec := range []struct {
+				key, label, path string
+				kind             ArtifactKind
+			}{
+				{"landmarks_json", "Face Landmarks Report", "orbit/landmarks/landmarks.json", ArtifactJSON},
+				{"landmarks_proof", "Feature Masks per View", "orbit/landmarks/landmarks_proof.png", ArtifactContactSheet},
+			} {
+				if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+					appendUniqueArtifact(lSt, art)
+				}
+			}
+			lSt.Status = StatusDone
+			lSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "landmarks", "landmarks.json"))
+		}
+	}
 }
 
 func adoptVDTM(absDir string, m *Manifest) {

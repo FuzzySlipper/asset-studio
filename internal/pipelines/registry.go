@@ -15,6 +15,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/facelandmarks"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/proxyfit"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/skinbase"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
@@ -300,6 +301,53 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 			LogDir:  logDir,
 			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
 				return proxyfit.Run(ctx, cfg, emit.Progress)
+			},
+			OnComplete: onDone,
+		})
+
+	case "face-landmarks":
+		cfg := facelandmarks.Config{AssetDir: absAsset, ComfyURL: resolveComfyURL(req.Args)}
+		for i := 0; i < len(req.ExtraArgs); i++ {
+			arg := req.ExtraArgs[i]
+			if i+1 >= len(req.ExtraArgs) {
+				return jobs.JobRecord{}, fmt.Errorf("face-landmarks: %s needs a value (expected --crop x0,y0,x1,y1, --threshold N, --comfy-url URL)", arg)
+			}
+			val := req.ExtraArgs[i+1]
+			i++
+			switch arg {
+			case "--crop":
+				parts := strings.Split(val, ",")
+				if len(parts) != 4 {
+					return jobs.JobRecord{}, fmt.Errorf("face-landmarks: --crop needs x0,y0,x1,y1, got %q", val)
+				}
+				for k, p := range parts {
+					n, err := strconv.Atoi(strings.TrimSpace(p))
+					if err != nil {
+						return jobs.JobRecord{}, fmt.Errorf("face-landmarks: --crop needs whole numbers, got %q", val)
+					}
+					cfg.Crop[k] = n
+				}
+			case "--threshold":
+				v, err := strconv.ParseFloat(val, 64)
+				if err != nil || v <= 0 || v >= 1 {
+					return jobs.JobRecord{}, fmt.Errorf("face-landmarks: --threshold needs a number between 0 and 1, got %q", val)
+				}
+				cfg.Threshold = v
+			case "--comfy-url":
+				cfg.ComfyURL = val
+			default:
+				return jobs.JobRecord{}, fmt.Errorf("face-landmarks: unknown argument %q (expected --crop x0,y0,x1,y1, --threshold N, --comfy-url URL)", arg)
+			}
+		}
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "gpu-lab",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return facelandmarks.Run(ctx, cfg, emit.Progress)
 			},
 			OnComplete: onDone,
 		})

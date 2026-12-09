@@ -309,6 +309,31 @@ def _solve_overlap_view_gains(
     return {loaded_views[i]["fi"]: gains[i].astype(np.float32) for i in range(n_views)}
 
 
+# View weight = facing ** power. For small angles that is a Gaussian over the angle between the surface
+# normal and the view with sigma ~ 1/sqrt(power) radians: 7 -> 22 deg (3-5 views of a 15-degree bank
+# averaged per texel, which smears the brushwork), 40 -> 9 deg, 300 -> 3.3 deg (the nearest view,
+# feathered into the next). BLEND_POWER_DEFAULT is the reference weighting that decides which texels
+# count as seen; it is also the old single blend power.
+BLEND_POWER_DEFAULT = 7.0
+# Measured on the bald adventurer (2026-12-09): cloth keeps getting crisper up to ~400 and starts to
+# split into light and dark view patches past that; skin on the face and neck shows the views'
+# differing light as patches from ~160, so the head blends softer. The two meet over the 8 cm
+# below the head joint.
+BODY_BLEND_POWER = 300.0
+FACE_BLEND_POWER = 40.0
+HEAD_BLEND_RAMP_M = (0.12, 0.04)  # below the head joint: body power at the first, face power from the second
+
+
+def texel_blend_power(y: np.ndarray, body_power: float, face_power: float, head_y: float | None) -> np.ndarray:
+    """Per-texel blend power from the texel's height: face_power on the head, body_power below the neck."""
+    if head_y is None or body_power == face_power:
+        return np.full(y.shape, float(body_power), dtype=np.float64)
+    lo, hi = head_y - HEAD_BLEND_RAMP_M[0], head_y - HEAD_BLEND_RAMP_M[1]
+    t = np.clip((y.astype(np.float64) - lo) / (hi - lo), 0.0, 1.0)
+    t = t * t * (3.0 - 2.0 * t)
+    return body_power + (face_power - body_power) * t
+
+
 def accumulate_multiview_albedo(
     world_pos: np.ndarray,
     world_nrm: np.ndarray,
@@ -323,6 +348,9 @@ def accumulate_multiview_albedo(
     ear_texel_mask: np.ndarray | None = None,
     ear_masks_2d: dict[int, np.ndarray] | None = None,
     calibrate_views: bool = True,
+    blend_power: float = BODY_BLEND_POWER,
+    face_blend_power: float = FACE_BLEND_POWER,
+    head_y: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Project all valid UV texels into all calibrated orbit views and smoothly blend calibrated linear RGB.
 
@@ -338,10 +366,16 @@ def accumulate_multiview_albedo(
     P = world_pos[ys, xs]  # (M, 3)
     N = world_nrm[ys, xs]  # (M, 3)
     M = len(P)
+    texel_power = texel_blend_power(P[:, 1], blend_power, face_blend_power, head_y)
     is_ear_all = ear_texel_mask[ys, xs] if (ear_texel_mask is not None and ear_masks_2d) else None
 
+    # Weights are kept relative to each texel's strongest view so far (streaming log-sum-exp): a sharp
+    # blend_power would otherwise underflow every view of a texel that no view sees face-on.
     sum_rgb = np.zeros((M, 3), dtype=np.float64)
     sum_w = np.zeros((M,), dtype=np.float64)
+    log_max = np.full((M,), -np.inf, dtype=np.float64)
+    # Whether a texel counts as seen does not depend on blend_power: it uses the reference weighting.
+    seen_ref = np.zeros((M,), dtype=np.float64)
     ear_blocked = np.zeros((M,), dtype=bool)
 
     cams_by_frame = {int(c["frame"]): c for c in guide["cameras"]}
@@ -515,19 +549,29 @@ def accumulate_multiview_albedo(
 
             # Smooth C-infinity view blending (no discontinuous cutoff steps on nose/lips/jaw/neck)
             edge_w = np.clip((dist_in[vy, vx] - 1.0) / 8.0, 0.0, 1.0) ** 2
-            w = (fk.astype(np.float64) ** 7.0) * edge_w.astype(np.float64) * front_boost
-            rgb_s = _bilinear_sample(lin_img, u_s, v_s).astype(np.float64) * gain[None, :].astype(np.float64)
-
+            ew = edge_w.astype(np.float64) * front_boost
+            fk64 = fk.astype(np.float64)
             gi = start + idx_k
-            sum_w[gi] += w
-            sum_rgb[gi] += rgb_s * w[:, None]
+            seen_ref[gi] += (fk64 ** BLEND_POWER_DEFAULT) * ew
+            pos = ew > 0.0
+            if not np.any(pos):
+                continue
+            gi = gi[pos]
+            rgb_s = _bilinear_sample(lin_img, u_s[pos], v_s[pos]).astype(np.float64) * gain[None, :].astype(np.float64)
+            lw = texel_power[gi] * np.log(fk64[pos]) + np.log(ew[pos])
+            new_max = np.maximum(log_max[gi], lw)
+            scale = np.exp(log_max[gi] - new_max)
+            w = np.exp(lw - new_max)
+            sum_w[gi] = sum_w[gi] * scale + w
+            sum_rgb[gi] = sum_rgb[gi] * scale[:, None] + rgb_s * w[:, None]
+            log_max[gi] = new_max
 
     H, W = valid.shape
     lin_atlas = np.zeros((H, W, 3), dtype=np.float32)
     seen_mask = np.zeros((H, W), dtype=bool)
     # Clear skull texels whose primary side view was blocked by the 2D ear stencil so harmonic skull fill
     # smoothly interpolates clean skull skin instead of dark grazing rim pixels from front/back views.
-    has = (sum_w > 1e-10) & (~ear_blocked)
+    has = (seen_ref > 1e-10) & (sum_w > 0.0) & (~ear_blocked)
     if np.any(has):
         avg = (sum_rgb[has] / sum_w[has, None]).astype(np.float32)
         lin_atlas[ys[has], xs[has]] = avg
@@ -1108,6 +1152,8 @@ def bake_stage3_textured_glb(
     skip_edits: bool = False,
     erode_px: int = 2,
     out_dir: Path | None = None,
+    blend_power: float = BODY_BLEND_POWER,
+    face_blend_power: float = FACE_BLEND_POWER,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     vdtm_dir = asset_dir / "orbit" / "vdtm"
@@ -1133,6 +1179,8 @@ def bake_stage3_textured_glb(
         raise ValueError("proxy.glb is missing canonical TEXCOORD_0 UVs; re-run parahuman-proxy")
 
     parts_doc = json.loads(parts_path.read_text(encoding="utf-8"))
+    head_joint = (parts_doc.get("joints") or {}).get("head")
+    head_y = float(head_joint[1]) if head_joint and len(head_joint) >= 2 else None
     guide = json.loads(guide_path.read_text(encoding="utf-8"))
     bank = json.loads(bank_path.read_text(encoding="utf-8"))
     part_ranges = parts_doc.get("part_ranges", [])
@@ -1243,6 +1291,9 @@ def bake_stage3_textured_glb(
             landmark_warps=landmark_warps,
             ear_texel_mask=ear_texel_mask,
             ear_masks_2d=ear_masks_2d,
+            blend_power=blend_power,
+            face_blend_power=face_blend_power,
+            head_y=head_y,
         )
 
     valid_count = max(int(valid.sum()), 1)
@@ -1382,6 +1433,7 @@ def bake_stage3_textured_glb(
         "delight": delight_meta,
         "clips": ["idle", "walk", "jog"],
         "elapsed_s": round(elapsed, 2),
+        "blend_power": {"body": blend_power, "face": face_blend_power, "head_y": head_y},
     }
     if dropped_names:
         res["dropped_parts"] = dropped_names
@@ -1409,13 +1461,16 @@ def main() -> None:
     p.add_argument("--splat-reconcile", action="store_true", help="Enable Stage 3+ 3DGS-reconciled UV baking")
     p.add_argument("--layer-isolated", action="store_true", help="Enable layer-isolated airbrush stencil + SeeThrough UV baking")
     p.add_argument("--seethrough-root", help="Directory containing v000/, v002/, ... SeeThrough decomposed layer folders")
-    p.add_argument("--landmark-anchor", action="store_true", help="Enable SAM 3.1 + Parahuman 3D TPS landmark locking (reads <asset-dir>/orbit/landmarks by default)")
+    p.add_argument("--landmark-anchor", action="store_true", help="Enable SAM 3.1 + Parahuman 3D TPS landmark locking (reads <asset-dir>/orbit/landmarks by default; on automatically when the face-landmarks stage has written landmarks.json there)")
+    p.add_argument("--no-landmark-anchor", action="store_true", help="Bake without landmark locking even when <asset-dir>/orbit/landmarks/landmarks.json exists")
     p.add_argument("--landmark-masks-dir", help="Directory containing v{vi:03d}_{eyes,eyebrows,nose,mouth,ears}.png SAM 3.1 masks")
-    p.add_argument("--landmark-crop", default="384,16,640,272", help="Head crop box x0,y0,x1,y1 on 1024px views used for SAM 3.1 masks")
+    p.add_argument("--landmark-crop", default=None, help="Head crop box x0,y0,x1,y1 on 1024px views used for SAM 3.1 masks (default: the crop recorded in orbit/landmarks/landmarks.json, else 384,16,640,272)")
     p.add_argument("--no-isolate-ears", action="store_true", help="Disable two-way 3D<->2D SAM 3.1 ear airbrush stencil when landmark anchoring")
     p.add_argument("--drop-parts", default="", help="Comma-separated mesh part names to strip from output GLB (e.g. hair.eyebrows)")
     p.add_argument("--facepaint-image", help="Optional arbitrary front face-paint portrait PNG to transfer via Similarity-TPS")
     p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
+    p.add_argument("--blend-power", type=float, default=BODY_BLEND_POWER, help="View blend sharpness below the neck: weight = facing ** N (higher keeps more of the nearest view's brushwork; 7 is the old blend; default %(default)s)")
+    p.add_argument("--face-blend-power", type=float, default=FACE_BLEND_POWER, help="View blend sharpness on the head, where the views' differing light shows as patches on skin (default %(default)s)")
     p.add_argument("--skip-edits", action="store_true", help="Skip replaying orbit/vdtm/texture_edits.json after baking")
     p.add_argument("--radius", type=int, default=32, help="Legacy dilation radius")
     args = p.parse_args()
@@ -1447,7 +1502,18 @@ def main() -> None:
                             st_dirs[int(name[1:])] = sub
                         except ValueError:
                             pass
-    crop_parts = [int(v.strip()) for v in args.landmark_crop.split(",")]
+    # The face-landmarks stage records the crop its masks were cut with; anchoring turns on by itself when it has run.
+    lm_report: dict[str, Any] = {}
+    lm_report_path = asset_dir / "orbit" / "landmarks" / "landmarks.json"
+    if lm_report_path.is_file():
+        lm_report = json.loads(lm_report_path.read_text())
+    landmark_anchor = (args.landmark_anchor or bool(args.landmark_masks_dir) or bool(lm_report)) and not args.no_landmark_anchor
+    if args.landmark_crop:
+        crop_parts = [int(v.strip()) for v in args.landmark_crop.split(",")]
+    elif not args.landmark_masks_dir and len(lm_report.get("crop", [])) == 4:
+        crop_parts = [int(v) for v in lm_report["crop"]]
+    else:
+        crop_parts = [384, 16, 640, 272]
     crop_box = (crop_parts[0], crop_parts[1], crop_parts[2], crop_parts[3]) if len(crop_parts) == 4 else (384, 16, 640, 272)
     drop_list = [s.strip() for s in args.drop_parts.split(",") if s.strip()]
     res = bake_stage3_textured_glb(
@@ -1458,7 +1524,7 @@ def main() -> None:
         splat_reconcile=args.splat_reconcile,
         layer_isolated=args.layer_isolated,
         seethrough_dirs=st_dirs,
-        landmark_anchor=args.landmark_anchor or bool(args.landmark_masks_dir),
+        landmark_anchor=landmark_anchor,
         landmark_masks_dir=Path(args.landmark_masks_dir) if args.landmark_masks_dir else None,
         landmark_crop=crop_box,
         isolate_ears=not args.no_isolate_ears,
@@ -1468,6 +1534,8 @@ def main() -> None:
         skip_edits=args.skip_edits,
         erode_px=args.erode_px,
         out_dir=Path(args.out_dir) if args.out_dir else None,
+        blend_power=args.blend_power,
+        face_blend_power=args.face_blend_power,
     )
     print(json.dumps(res))
 

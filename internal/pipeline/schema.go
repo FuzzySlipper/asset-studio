@@ -245,11 +245,22 @@ var CanonicalStages = []StageDef{
 		Doc:       "docs/pipelines/proxy-fit.md",
 		KeyFlags:  []string{"--apply", "--reg"},
 	},
+	{
+		ID:        "face-landmarks",
+		Order:     10,
+		Label:     "6c. Face Landmarks",
+		Track:     TrackShared,
+		Summary:   "Optional: SAM 3.1 masks of the eyes, brows, nose, mouth and ears in every face-seeing turnaround view, so vdtm-texture pins the art's features onto the mesh's",
+		DependsOn: []string{"orbit-bank"},
+		Kernel:    "internal/pipelines/facelandmarks (Go) + SAM 3.1 on lab ComfyUI",
+		Doc:       "docs/pipelines/face-landmarks.md",
+		KeyFlags:  []string{"--crop", "--threshold"},
+	},
 
 	// --- Stage 3: Universal Intermediate Core (Rigged & Baked Skinned Mesh) ---
 	{
 		ID:        "rig",
-		Order:     10,
+		Order:     11,
 		Label:     "7. Rig & Cloth",
 		Track:     TrackShared,
 		Summary:   "Skeleton fit, Laplacian/MPFB2 skinning weights, sockets, and optional cloth/hair chains",
@@ -259,7 +270,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "vdtm-texture",
-		Order:     11,
+		Order:     12,
 		Label:     "8. Baked Mesh (GLB)",
 		Track:     TrackShared,
 		Summary:   "Universal skinned GLB with canonical-UV baked albedo, delighting, landmark TPS, and layer airbrush",
@@ -283,7 +294,7 @@ var CanonicalStages = []StageDef{
 
 	{
 		ID:        "skin-base",
-		Order:     12,
+		Order:     13,
 		Label:     "8b. Skin Base",
 		Track:     TrackParahuman,
 		Summary:   "Optional: paint the body's skin by rule (shading, blush, underwear, drawn lines) from its sliders, a seed and a style; the skin tone and the head come from the baked art when there is some",
@@ -296,7 +307,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 4a: Character VDTM Finish ---
 	{
 		ID:        "vdtm-pack",
-		Order:     13,
+		Order:     14,
 		Label:     "9a. VDTM Pack",
 		Track:     TrackVDTM,
 		Summary:   "Portable .rvdtm binary container with calibrated views, 16-bit depth, and skeletal clips",
@@ -305,7 +316,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "vdtm-export",
-		Order:     14,
+		Order:     15,
 		Label:     "10a. VDTM Export",
 		Track:     TrackVDTM,
 		Summary:   "Engine-native .vdtm descriptor, GPU-skinned .vdtm.glb, or offline wgpu sprite sheets",
@@ -315,7 +326,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 4b: Character Bound 3DGS / BBSplat Finish ---
 	{
 		ID:        "splat-prep",
-		Order:     15,
+		Order:     16,
 		Label:     "9b. Splat Prep",
 		Track:     TrackSplat,
 		Summary:   "Surface-seeded point/billboard init, cameras, and shell envelope from Stage 3 core",
@@ -323,7 +334,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "splat-bake",
-		Order:     16,
+		Order:     17,
 		Label:     "10b. Splat Bake",
 		Track:     TrackSplat,
 		Summary:   "Bound 3DGS / BBSplat GPU training (splat.npz / .bbbin + runtime distillation)",
@@ -331,7 +342,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "splat-export",
-		Order:     17,
+		Order:     18,
 		Label:     "11b. Splat Export",
 		Track:     TrackSplat,
 		Summary:   "Bound animation clips, playable .vsplat/.spz/.bbbin bundle, and Hybrid Engine GLB",
