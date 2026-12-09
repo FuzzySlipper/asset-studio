@@ -133,6 +133,26 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
       });
       expect(ualToPara.usedSwingTwist).toBe(true);
       expect(ualToPara.clip.tracks.length).toBeGreaterThan(20);
+      // Verify finger bones are mapped and retargeted onto Parahuman's 30 finger bones
+      const mappedFingers = Array.from(ualToPara.boneMapping.keys()).filter((b) =>
+        /^(thumb|index|middle|ring|pinky)_0[123]_[lr]$/.test(b),
+      );
+      expect(mappedFingers.length).toBe(30);
+      const idxTrack = ualToPara.clip.tracks.find((t) => t.name === 'index_01_l.quaternion');
+      expect(idxTrack).toBeDefined();
+      // Verify finger quaternion is actually animated (differs from identity/rest across the clip)
+      const restIdx = rest[skel.bones.findIndex((b) => b.name === 'index_01_l')].quaternion;
+      let maxDelta = 0;
+      for (let k = 0; k < idxTrack!.values.length; k += 4) {
+        const dot = Math.abs(
+          idxTrack!.values[k] * restIdx.x +
+            idxTrack!.values[k + 1] * restIdx.y +
+            idxTrack!.values[k + 2] * restIdx.z +
+            idxTrack!.values[k + 3] * restIdx.w,
+        );
+        maxDelta = Math.max(maxDelta, 1 - dot);
+      }
+      expect(maxDelta).toBeGreaterThan(0.001);
     }
 
     human.dispose();

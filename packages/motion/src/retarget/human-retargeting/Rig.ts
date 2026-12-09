@@ -29,7 +29,56 @@ export class Rig {
     // this.tpose.debug();
   }
 
+  private computeHandAxes (cfg: Record<string, string[]>, side: 'L' | 'R'): { knuckle: Vec3; palmNormal: Vec3 } {
+    const fallbackKnuckle = new Vec3(0, 0, -1)
+    const fallbackPalm = new Vec3(0, -1, 0)
+    const idxName = cfg[`fingersIndex${side}`]?.find(Boolean)
+    const pnkName = cfg[`fingersPinky${side}`]?.find(Boolean)
+    const idx2Name = cfg[`fingersIndex${side}`]?.filter(Boolean)[1]
+    const idxJ = idxName ? this.tpose.getJoint(idxName) : null
+    const pnkJ = pnkName ? this.tpose.getJoint(pnkName) : null
+    if (!idxJ || !pnkJ) {
+      return { knuckle: fallbackKnuckle, palmNormal: fallbackPalm }
+    }
+
+    const kx = pnkJ.world.pos[0] - idxJ.world.pos[0]
+    const ky = pnkJ.world.pos[1] - idxJ.world.pos[1]
+    const kz = pnkJ.world.pos[2] - idxJ.world.pos[2]
+    const kLen = Math.hypot(kx, ky, kz)
+    const knuckle = kLen > 1e-4 ? new Vec3(kx / kLen, ky / kLen, kz / kLen) : fallbackKnuckle
+
+    const idx2J = idx2Name ? this.tpose.getJoint(idx2Name) : null
+    if (!idx2J) {
+      return { knuckle, palmNormal: fallbackPalm }
+    }
+    const fx = idx2J.world.pos[0] - idxJ.world.pos[0]
+    const fy = idx2J.world.pos[1] - idxJ.world.pos[1]
+    const fz = idx2J.world.pos[2] - idxJ.world.pos[2]
+    const fLen = Math.hypot(fx, fy, fz)
+    if (fLen <= 1e-4) {
+      return { knuckle, palmNormal: fallbackPalm }
+    }
+    const fDir = new Vec3(fx / fLen, fy / fLen, fz / fLen)
+    // Left palm normal = knuckle x fingerDir; Right palm normal = fingerDir x knuckle
+    // (both evaluate to (0, -1, 0) on a palm-down T-pose hand)
+    const ax = side === 'L' ? knuckle[0] : fDir[0]
+    const ay = side === 'L' ? knuckle[1] : fDir[1]
+    const az = side === 'L' ? knuckle[2] : fDir[2]
+    const bx = side === 'L' ? fDir[0] : knuckle[0]
+    const by = side === 'L' ? fDir[1] : knuckle[1]
+    const bz = side === 'L' ? fDir[2] : knuckle[2]
+    const px = ay * bz - az * by
+    const py = az * bx - ax * bz
+    const pz = ax * by - ay * bx
+    const pLen = Math.hypot(px, py, pz)
+    const palmNormal = pLen > 1e-4 ? new Vec3(px / pLen, py / pLen, pz / pLen) : fallbackPalm
+    return { knuckle, palmNormal }
+  }
+
   fromConfig (cfg: Record<string, string[]>): this {
+    const handL = this.computeHandAxes(cfg, 'L')
+    const handR = this.computeHandAxes(cfg, 'R')
+
     for (const [k, chain_names] of Object.entries(cfg)) {
       if (chain_names.length === 0) {
         console.log('Error - Rig.fromConfig : No joint names for chain ', k)
@@ -68,27 +117,23 @@ export class Rig {
           this.buildItem(k, chain_names, new Vec3(0, 0, 1), new Vec3(0, -1, 0))
           break
         case 'fingersThumbL' :
-          // Thumb points more forward/outward
-          this.buildItem(k, chain_names, new Vec3(0.5, 0, 0.866), new Vec3(0, -1, 0))
+          this.buildLimbItem(k, chain_names, new Vec3(0.5, 0, 0.866), handL.palmNormal)
           break
         case 'fingersIndexL' :
         case 'fingersMiddleL' :
         case 'fingersRingL' :
         case 'fingersPinkyL' :
-          // Fingers extend similar to left arm
-          this.buildItem(k, chain_names, new Vec3(1, 0, 0), new Vec3(0, 0, -1))
+          this.buildLimbItem(k, chain_names, new Vec3(1, 0, 0), handL.knuckle)
           break
         // Right hand fingers
         case 'fingersThumbR' :
-          // Thumb points more forward/outward (mirrored)
-          this.buildItem(k, chain_names, new Vec3(-0.5, 0, 0.866), new Vec3(0, -1, 0))
+          this.buildLimbItem(k, chain_names, new Vec3(-0.5, 0, 0.866), handR.palmNormal)
           break
         case 'fingersIndexR' :
         case 'fingersMiddleR' :
         case 'fingersRingR' :
         case 'fingersPinkyR' :
-          // Fingers extend forward from palm (mirrored twist)
-          this.buildItem(k, chain_names, new Vec3(-1, 0, 0), new Vec3(0, 0, -1))
+          this.buildLimbItem(k, chain_names, new Vec3(-1, 0, 0), handR.knuckle)
           break
       }
     }

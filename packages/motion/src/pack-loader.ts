@@ -1,4 +1,4 @@
-import { AnimationClip, type Group, type Object3D, Skeleton, type SkinnedMesh } from 'three';
+import { AnimationClip, Bone, type Group, type Object3D, Skeleton, type SkinnedMesh } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { SkeletonType } from './types.js';
@@ -202,6 +202,32 @@ let cachedCanonicalHumanBones: ReturnType<typeof Utility.bone_list_from_hierarch
 function getCanonicalHumanBones() {
   if (!cachedCanonicalHumanBones) {
     const arm = buildRigTemplateArmature(SkeletonType.Human);
+    // Attach all 10 canonical Mesh2Motion finger chains under hand_l / hand_r so
+    // hub mapping preserves full hand/finger retargeting for rigs that have fingers
+    // (Parahuman MPFB2, Mesh2Motion, Quaternius UAL, Mixamo, Viggle, Rigify).
+    const fingerSpecs: Array<{ name: string; zOff: number; xLen: number }> = [
+      { name: 'thumb', zOff: 0.04, xLen: 0.025 },
+      { name: 'index', zOff: 0.03, xLen: 0.03 },
+      { name: 'middle', zOff: 0.01, xLen: 0.032 },
+      { name: 'ring', zOff: -0.012, xLen: 0.03 },
+      { name: 'pinky', zOff: -0.032, xLen: 0.024 },
+    ];
+    for (const side of ['l', 'r'] as const) {
+      const sign = side === 'l' ? 1 : -1;
+      const hand = arm.getObjectByName(`hand_${side}`);
+      if (!hand) continue;
+      for (const f of fingerSpecs) {
+        let parent: Object3D = hand;
+        for (let seg = 1; seg <= 4; seg++) {
+          const b = new Bone();
+          b.name = seg === 4 ? `${f.name}_04_leaf_${side}` : `${f.name}_0${seg}_${side}`;
+          b.position.set(sign * (seg === 1 ? 0.06 : f.xLen), 0, seg === 1 ? f.zOff : 0);
+          parent.add(b);
+          parent = b;
+        }
+      }
+    }
+    arm.updateMatrixWorld(true);
     cachedCanonicalHumanBones = Utility.bone_list_from_hierarchy(arm.children[0] ?? arm);
   }
   return cachedCanonicalHumanBones;
