@@ -52,6 +52,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.as-vdtm-host[hide-toolbar] .as-vdtm-toolbar {
+  display: none;
+}
+
 .as-vdtm-stage {
   position: relative;
   flex: 1;

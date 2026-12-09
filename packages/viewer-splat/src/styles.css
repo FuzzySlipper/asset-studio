@@ -19,6 +19,9 @@ html, body {
 }
 .sv-btn:hover { background: #243046; }
 .sv-btn.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
+.as-splat-host[hide-toolbar] .sv-toolbar {
+  display: none;
+}
 .sv-stage {
   position: relative; flex: 1; min-height: 0; width: 100%;
   display: flex; flex-direction: column;

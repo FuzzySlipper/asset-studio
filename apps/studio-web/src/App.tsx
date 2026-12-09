@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { arrayBufferToBase64, extractComfyMetadata } from '@asset-studio/core';
+import type { CameraPresetName } from '@asset-studio/viewer-core';
 import { mountReviewAnnotator } from '@asset-studio/viewer-media';
 import type { AsMeshViewerElement, ReviewPaintMode } from '@asset-studio/viewer-mesh';
+import type { AsVdtmViewerElement } from '@asset-studio/viewer-vdtm';
+import type { AsSplatViewerElement } from '@asset-studio/viewer-splat';
 import {
   apiBase,
   apiJson,
@@ -14,6 +17,8 @@ import {
   type ConceptCandidate,
   type DiskReviewFlag,
   type IconAuditResult,
+  type ImageGenLink,
+  type ImageGenWorkflowListItem,
   type ProjectsResponse,
   type ReviewItem,
 } from './api.js';
@@ -34,6 +39,9 @@ import { VignetteStudioView } from './VignetteStudioView.js';
 import { PluginTabView } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
+import { ImageGenStudioView } from './ImageGenStudioView.js';
+import { StageSurfaceBar, type StageSurfaceTab } from './StageSurfaceBar.js';
+import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
 type PortraitState = (typeof PORTRAIT_STATES)[number];
@@ -86,7 +94,19 @@ export function App() {
   const [projectsMeta, setProjectsMeta] = useState<ProjectsResponse | null>(null);
   const [route, setRoute] = useState<RouteState>(() => readRouteFromURL());
   const [compactGrid, setCompactGrid] = useState<boolean>(false);
-  const [pixelated, setPixelated] = useState<boolean>(false);
+  const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
+  const [pixelated, setPixelated] = useState<boolean>(() => loadStagePrefs().image.pixelated);
+
+  const updateStagePrefs = (updater: (prev: StagePrefs) => StagePrefs) => {
+    setStagePrefs((prev) => {
+      const next = updater(prev);
+      saveStagePrefs(next);
+      if (next.image.pixelated !== prev.image.pixelated) {
+        setPixelated(next.image.pixelated);
+      }
+      return next;
+    });
+  };
 
   const [data, setData] = useState<CatalogPayload | null>(null);
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
@@ -486,6 +506,7 @@ export function App() {
           {(
             [
               ['editor-style', '🎨', 'Style & Drift'],
+              ['editor-imggen', '🪄', 'Image Gen'],
               ['editor-parahuman', '🧍', 'Parahuman (MPFB2)'],
               ['editor-mannequin', '🦴', '3D Mannequin'],
               ['editor-motion', '🏃', 'Motion & Rigging'],
@@ -548,11 +569,14 @@ export function App() {
               iconAudit={selectedAsset.primaryFile ? iconAudits[selectedAsset.primaryFile.path] : undefined}
               samplingClass={samplingClass}
               pixelated={pixelated}
+              stagePrefs={stagePrefs}
+              onUpdateStagePrefs={updateStagePrefs}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
               onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
               onSelectAsset={(id) => navigate({ assetId: id })}
               onUpdateReview={(patch) => void updateReview(selectedAsset, patch)}
               onGeneratePortraitStates={(base) => void generatePortraitStates(base)}
+              onOpenWorkflow={(wf, wfv) => navigate({ tab: 'editor-imggen', igTab: 'workflows', wf, wfv, assetId: '' })}
               onAnnotated={() => void reloadProject(route.project)}
               onToast={showToast}
             />
@@ -696,7 +720,7 @@ export function App() {
                   <button
                     type="button"
                     class={`as-btn as-btn-sm ${pixelated ? 'active' : ''}`}
-                    onClick={() => setPixelated((v) => !v)}
+                    onClick={() => updateStagePrefs((p) => ({ ...p, image: { ...p.image, pixelated: !pixelated } }))}
                     title="Toggle crisp pixel-art rendering"
                   >
                     {pixelated ? 'Pixel Crisp' : 'Smooth'}
@@ -1043,7 +1067,7 @@ export function App() {
             <VignetteStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-parahuman' ? (
             <div class="as-editor-fill">
-              <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
+              <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe"></as-parahuman-editor>
             </div>
           ) : route.tab === 'editor-mannequin' ? (
             <div class="as-editor-fill">
@@ -1051,6 +1075,19 @@ export function App() {
             </div>
           ) : route.tab === 'editor-motion' ? (
             <MotionStudioView projectId={route.project} records={records} onToast={showToast} />
+          ) : route.tab === 'editor-imggen' ? (
+            <ImageGenStudioView
+              projectId={route.project}
+              records={records}
+              subTab={route.igTab ?? 'workflows'}
+              selectedWorkflowId={route.wf ?? ''}
+              selectedVersionNum={route.wfv}
+              selectedTrainingId={route.tr ?? ''}
+              onNavigateSub={(patch) => navigate({ tab: 'editor-imggen', assetId: '', ...patch })}
+              onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId })}
+              onOpenBatch={(batchId) => navigate({ tab: 'feed', batchId, assetId: '' })}
+              onToast={showToast}
+            />
           ) : route.tab === 'editor-prefab' ? (
             <PrefabStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-attachment' ? (
@@ -1084,11 +1121,14 @@ function AssetDetailView({
   iconAudit,
   samplingClass,
   pixelated,
+  stagePrefs,
+  onUpdateStagePrefs,
   onBack,
   onSelectCategory,
   onSelectAsset,
   onUpdateReview,
   onGeneratePortraitStates,
+  onOpenWorkflow,
   onAnnotated,
   onToast,
 }: {
@@ -1103,37 +1143,85 @@ function AssetDetailView({
   iconAudit?: IconAuditResult;
   samplingClass: string;
   pixelated: boolean;
+  stagePrefs: StagePrefs;
+  onUpdateStagePrefs: (updater: (prev: StagePrefs) => StagePrefs) => void;
   onBack: () => void;
   onSelectCategory: (cat: string) => void;
   onSelectAsset: (id: string) => void;
   onUpdateReview: (patch: Partial<ReviewItem>) => void;
   onGeneratePortraitStates: (base: AssetRecord) => void;
+  onOpenWorkflow: (wfId: string, version?: number) => void;
   onAnnotated: () => void;
   onToast: (msg: string) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const meshElRef = useRef<AsMeshViewerElement | null>(null);
+  const vdtmElRef = useRef<AsVdtmViewerElement | null>(null);
+  const splatElRef = useRef<AsSplatViewerElement | null>(null);
   const [note, setNote] = useState(review?.note ?? '');
   const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
   const [pairedQuery, setPairedQuery] = useState('');
   const [pairedLimit, setPairedLimit] = useState(40);
-  const [imageMode, setImageMode] = useState<'auto' | 'static'>('auto');
-  const [spriteFrameSize, setSpriteFrameSize] = useState<number>(64);
-  const [paintMode, setPaintMode] = useState<ReviewPaintMode>('off');
-  const [brushRadius, setBrushRadius] = useState<number>(18);
   const [editOps, setEditOps] = useState<Array<{ id: string; type: string; enabled?: boolean; note?: string }>>([]);
   const [paintBusy, setPaintBusy] = useState(false);
   const [meshRev, setMeshRev] = useState(0);
+  const [imggenLinks, setImggenLinks] = useState<ImageGenLink[]>([]);
+  const [imggenWorkflows, setImggenWorkflows] = useState<ImageGenWorkflowListItem[]>([]);
+  const [quickLinkWf, setQuickLinkWf] = useState('');
+
+  // Live metadata emitted by the active 3D viewer's `as:ready` event
+  const [viewerStatus, setViewerStatus] = useState<string>('');
+  const [viewerClips, setViewerClips] = useState<Array<{ id: string; label: string }>>([]);
+  const [viewerClip, setViewerClip] = useState<string>('');
+  const [viewerVariants, setViewerVariants] = useState<string[]>([]);
+  const [viewerVariant, setViewerVariant] = useState<string>('');
+
+  const imageMode = stagePrefs.image.mode;
+  const spriteFrameSize = stagePrefs.image.spriteFrameSize;
+  const paintMode = stagePrefs.review.paintMode;
+  const brushRadius = stagePrefs.review.brushRadius;
+  const setImageMode = (mode: 'auto' | 'static') =>
+    onUpdateStagePrefs((p) => ({ ...p, image: { ...p.image, mode } }));
+  const setSpriteFrameSize = (sz: number) =>
+    onUpdateStagePrefs((p) => ({ ...p, image: { ...p.image, spriteFrameSize: sz } }));
+  const setPaintMode = (mode: ReviewPaintMode) =>
+    onUpdateStagePrefs((p) => ({ ...p, review: { ...p.review, paintMode: mode } }));
+  const setBrushRadius = (r: number) =>
+    onUpdateStagePrefs((p) => ({ ...p, review: { ...p.review, brushRadius: r } }));
 
   useEffect(() => {
     setNote(review?.note ?? '');
     setActiveFile(record.primaryFile);
     setPairedQuery('');
     setPairedLimit(40);
-    setImageMode('auto');
-    setPaintMode('off');
     setMeshRev(0);
+    setViewerStatus('');
+    setViewerClips([]);
+    setViewerClip('');
+    setViewerVariants([]);
+    setViewerVariant('');
   }, [record.id, review?.note]);
+
+  useEffect(() => {
+    let alive = true;
+    const qs = new URLSearchParams({ assetId: record.id });
+    if (record.primaryFile?.path) qs.set('path', record.primaryFile.path);
+    if (record.primaryFile?.sha256) qs.set('sha256', record.primaryFile.sha256);
+    Promise.all([
+      apiJson<{ links: ImageGenLink[] }>(`${apiBase(projectId)}/imggen/links/by-asset?${qs.toString()}`).catch(() => ({ links: [] })),
+      apiJson<{ workflows: ImageGenWorkflowListItem[] }>(`${apiBase(projectId)}/imggen/workflows`).catch(() => ({ workflows: [] })),
+    ]).then(([lRes, wRes]) => {
+      if (!alive) return;
+      setImggenLinks(lRes.links ?? []);
+      setImggenWorkflows(wRes.workflows ?? []);
+      if ((wRes.workflows?.length ?? 0) > 0) {
+        setQuickLinkWf((prev) => prev || wRes.workflows[0].id);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, record.id, record.primaryFile?.path, record.primaryFile?.sha256]);
 
   const currentFile = activeFile ?? record.primaryFile;
   const currentUrl = currentFile ? mediaUrl(projectId, currentFile) : '';
@@ -1142,11 +1230,130 @@ function AssetDetailView({
 
   useEffect(() => {
     meshElRef.current?.viewport?.setPaintMode(paintMode);
-  }, [paintMode]);
+  }, [paintMode, currentKind, meshDisplayUrl]);
 
   useEffect(() => {
     meshElRef.current?.viewport?.setBrushRadius(brushRadius);
-  }, [brushRadius]);
+  }, [brushRadius, currentKind, meshDisplayUrl]);
+
+  // Listen to `as:ready` / `as:error` from the mounted 3D viewer and re-apply persisted session prefs.
+  useEffect(() => {
+    setViewerStatus('');
+    setViewerClips([]);
+    setViewerClip('');
+    setViewerVariants([]);
+    setViewerVariant('');
+
+    if (currentKind === 'mesh') {
+      const el = meshElRef.current;
+      if (!el) return;
+      const onReady = (ev: Event) => {
+        const info = (ev as CustomEvent<{ triangles?: number; vertices?: number; clips?: string[] }>).detail;
+        if (info) {
+          setViewerStatus(`${(info.triangles ?? 0).toLocaleString()} tris · ${(info.vertices ?? 0).toLocaleString()} verts`);
+          const clips = (info.clips ?? []).map((c) => ({ id: c, label: c }));
+          setViewerClips(clips);
+          setViewerClip(clips[0]?.id ?? '');
+        }
+        const vp = el.viewport;
+        if (vp) {
+          vp.setWireframe(stagePrefs.mesh.wireframe);
+          vp.setGrid(stagePrefs.mesh.grid);
+          vp.setAutoRotate(stagePrefs.mesh.autoRotate);
+          vp.setProjection(stagePrefs.mesh.ortho ? 'ortho' : 'perspective');
+          if (stagePrefs.mesh.cameraPreset) {
+            vp.applyPreset(stagePrefs.mesh.cameraPreset as CameraPresetName);
+          }
+          vp.setPaintMode(stagePrefs.review.paintMode);
+          vp.setBrushRadius(stagePrefs.review.brushRadius);
+        }
+      };
+      const onErr = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ message?: string }>).detail;
+        setViewerStatus(detail?.message ? `Error: ${detail.message}` : 'Error');
+      };
+      el.addEventListener('as:ready', onReady);
+      el.addEventListener('as:error', onErr);
+      return () => {
+        el.removeEventListener('as:ready', onReady);
+        el.removeEventListener('as:error', onErr);
+      };
+    }
+
+    if (currentKind === 'vdtm') {
+      const el = vdtmElRef.current;
+      if (!el) return;
+      const onReady = (ev: Event) => {
+        const info = (ev as CustomEvent<{ name?: string; bones?: number; vramBytes?: number; clips?: string[] }>).detail;
+        if (info) {
+          const mb = ((info.vramBytes ?? 0) / (1024 * 1024)).toFixed(1);
+          setViewerStatus(`${info.name ?? record.name} · ${info.bones ?? 0} bones · ${mb} MB`);
+          const clips = (info.clips?.length ? ['rest', ...info.clips] : []).map((c) => ({ id: c, label: c }));
+          setViewerClips(clips);
+          setViewerClip(clips[0]?.id ?? '');
+        }
+        const vp = el.viewport;
+        if (vp) {
+          vp.setShowBones(stagePrefs.vdtm.bones);
+          vp.setPixelTexels(stagePrefs.vdtm.pixel);
+          vp.setAutoOrbit(stagePrefs.vdtm.autoOrbit);
+          vp.setPlaying?.(stagePrefs.vdtm.playing);
+          if (stagePrefs.vdtm.cameraPreset) {
+            vp.applyPreset(stagePrefs.vdtm.cameraPreset as CameraPresetName);
+          }
+        }
+      };
+      const onErr = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ message?: string }>).detail;
+        setViewerStatus(detail?.message ? `Error: ${detail.message}` : 'Error');
+      };
+      el.addEventListener('as:ready', onReady);
+      el.addEventListener('as:error', onErr);
+      return () => {
+        el.removeEventListener('as:ready', onReady);
+        el.removeEventListener('as:error', onErr);
+      };
+    }
+
+    if (currentKind === 'splat') {
+      const el = splatElRef.current;
+      if (!el) return;
+      const onReady = (ev: Event) => {
+        const info = (ev as CustomEvent<{ joints?: number; clips?: Array<{ id: string; label?: string; name?: string }>; variants?: string[] }>).detail;
+        if (info) {
+          setViewerStatus(`${info.joints ?? 0} bones`);
+          const seen = new Set<string>();
+          const clips: Array<{ id: string; label: string }> = [];
+          for (const c of info.clips ?? []) {
+            if (seen.has(c.id)) continue;
+            seen.add(c.id);
+            clips.push({ id: c.id, label: c.label || c.name || c.id });
+          }
+          if (!seen.has('rest')) clips.push({ id: 'rest', label: 'Rest' });
+          setViewerClips(clips);
+          const pb = el.viewport?.getPlayback?.() as { clip?: string } | null;
+          setViewerClip(pb?.clip || clips[0]?.id || 'rest');
+          setViewerVariants(info.variants ?? []);
+          setViewerVariant('');
+        }
+        const vp = el.viewport;
+        if (vp) {
+          vp.setShowBones(stagePrefs.splat.bones);
+          vp.setPlaying?.(stagePrefs.splat.playing);
+        }
+      };
+      const onErr = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ message?: string }>).detail;
+        setViewerStatus(detail?.message ? `Error: ${detail.message}` : 'Error');
+      };
+      el.addEventListener('as:ready', onReady);
+      el.addEventListener('as:error', onErr);
+      return () => {
+        el.removeEventListener('as:ready', onReady);
+        el.removeEventListener('as:error', onErr);
+      };
+    }
+  }, [currentKind, currentUrl, meshRev]);
 
   useEffect(() => {
     if (currentKind !== 'mesh') return;
@@ -1352,56 +1559,6 @@ function AssetDetailView({
         </div>
 
         <div class="as-toolbar-group">
-          {isSprite && (
-            <>
-              <button
-                type="button"
-                class={`as-btn as-btn-sm ${imageMode === 'auto' ? 'active' : ''}`}
-                onClick={() => setImageMode('auto')}
-              >
-                Animated Sprite
-              </button>
-              <button
-                type="button"
-                class={`as-btn as-btn-sm ${imageMode === 'static' ? 'active' : ''}`}
-                onClick={() => setImageMode('static')}
-              >
-                Static Sheet
-              </button>
-              {imageMode === 'auto' && (
-                <select
-                  class="as-select"
-                  value={spriteFrameSize}
-                  onChange={(e) => setSpriteFrameSize(Number((e.target as HTMLSelectElement).value))}
-                  aria-label="Sprite frame size"
-                >
-                  {[16, 32, 48, 64, 96, 128, 256].map((sz) => (
-                    <option key={sz} value={sz}>
-                      {sz}×{sz} px
-                    </option>
-                  ))}
-                </select>
-              )}
-            </>
-          )}
-          {isTileset && (
-            <>
-              <button
-                type="button"
-                class={`as-btn as-btn-sm ${imageMode === 'auto' ? 'active' : ''}`}
-                onClick={() => setImageMode('auto')}
-              >
-                Seamless Tileset
-              </button>
-              <button
-                type="button"
-                class={`as-btn as-btn-sm ${imageMode === 'static' ? 'active' : ''}`}
-                onClick={() => setImageMode('static')}
-              >
-                Static Image
-              </button>
-            </>
-          )}
           <button
             type="button"
             class="as-btn as-btn-sm"
@@ -1454,13 +1611,525 @@ function AssetDetailView({
         </aside>
 
         <div class="as-stage-wrap" ref={stageRef}>
+          {(() => {
+            const CAMERA_PRESET_OPTIONS: Array<{ value: string; label: string }> = [
+              { value: '', label: 'Camera: Auto' },
+              { value: 'front', label: 'Front' },
+              { value: 'three-quarter', label: '3/4' },
+              { value: 'right', label: 'Right' },
+              { value: 'left', label: 'Left' },
+              { value: 'back', label: 'Back' },
+              { value: 'side-view', label: 'Side (Ortho)' },
+              { value: 'tactical', label: 'Tactical' },
+              { value: 'overhead', label: 'Overhead' },
+              { value: 'head', label: 'Head' },
+              { value: 'upper-body', label: 'Upper Body' },
+            ];
+
+            const surfaceTabs: StageSurfaceTab[] = [];
+            if (currentKind === 'mesh' && currentUrl) {
+              surfaceTabs.push({
+                id: 'render',
+                label: 'Render',
+                content: (
+                  <>
+                    {viewerClips.length > 0 && (
+                      <select
+                        class="as-select"
+                        value={viewerClip}
+                        aria-label="Animation clip"
+                        onChange={(e) => {
+                          const c = (e.target as HTMLSelectElement).value;
+                          setViewerClip(c);
+                          meshElRef.current?.viewport?.setClip?.(c);
+                        }}
+                      >
+                        {viewerClips.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      onClick={() => meshElRef.current?.viewport?.fit()}
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.mesh.wireframe ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.mesh.wireframe;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, wireframe: next } }));
+                        meshElRef.current?.viewport?.setWireframe(next);
+                      }}
+                    >
+                      Wire
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.mesh.ortho ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.mesh.ortho;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, ortho: next } }));
+                        meshElRef.current?.viewport?.setProjection(next ? 'ortho' : 'perspective');
+                      }}
+                    >
+                      Ortho
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.mesh.grid ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.mesh.grid;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, grid: next } }));
+                        meshElRef.current?.viewport?.setGrid(next);
+                      }}
+                    >
+                      Grid
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.mesh.autoRotate ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.mesh.autoRotate;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, autoRotate: next } }));
+                        meshElRef.current?.viewport?.setAutoRotate(next);
+                      }}
+                    >
+                      Spin
+                    </button>
+                    <select
+                      class="as-select"
+                      value={stagePrefs.mesh.cameraPreset}
+                      aria-label="Camera preset"
+                      onChange={(e) => {
+                        const preset = (e.target as HTMLSelectElement).value;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, cameraPreset: preset } }));
+                        if (preset) {
+                          meshElRef.current?.viewport?.applyPreset(preset as CameraPresetName);
+                        } else {
+                          meshElRef.current?.viewport?.fit();
+                        }
+                      }}
+                    >
+                      {CAMERA_PRESET_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                ),
+              });
+            } else if (currentKind === 'vdtm' && currentUrl) {
+              surfaceTabs.push({
+                id: 'render',
+                label: 'Render',
+                content: (
+                  <>
+                    {viewerClips.length > 0 && (
+                      <select
+                        class="as-select"
+                        value={viewerClip}
+                        aria-label="VDTM clip"
+                        onChange={(e) => {
+                          const c = (e.target as HTMLSelectElement).value;
+                          setViewerClip(c);
+                          vdtmElRef.current?.viewport?.setClip?.(c);
+                        }}
+                      >
+                        {viewerClips.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.vdtm.playing ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.vdtm.playing;
+                        onUpdateStagePrefs((p) => ({ ...p, vdtm: { ...p.vdtm, playing: next } }));
+                        vdtmElRef.current?.viewport?.setPlaying?.(next);
+                      }}
+                    >
+                      {stagePrefs.vdtm.playing ? 'Pause' : 'Play'}
+                    </button>
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      onClick={() => vdtmElRef.current?.viewport?.fit()}
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.vdtm.bones ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.vdtm.bones;
+                        onUpdateStagePrefs((p) => ({ ...p, vdtm: { ...p.vdtm, bones: next } }));
+                        vdtmElRef.current?.viewport?.setShowBones(next);
+                      }}
+                    >
+                      Bones
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.vdtm.pixel ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.vdtm.pixel;
+                        onUpdateStagePrefs((p) => ({ ...p, vdtm: { ...p.vdtm, pixel: next } }));
+                        vdtmElRef.current?.viewport?.setPixelTexels(next);
+                      }}
+                    >
+                      Pixel
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.vdtm.autoOrbit ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.vdtm.autoOrbit;
+                        onUpdateStagePrefs((p) => ({ ...p, vdtm: { ...p.vdtm, autoOrbit: next } }));
+                        vdtmElRef.current?.viewport?.setAutoOrbit(next);
+                      }}
+                    >
+                      Orbit
+                    </button>
+                    <select
+                      class="as-select"
+                      value={stagePrefs.vdtm.cameraPreset}
+                      aria-label="Camera preset"
+                      onChange={(e) => {
+                        const preset = (e.target as HTMLSelectElement).value;
+                        onUpdateStagePrefs((p) => ({ ...p, vdtm: { ...p.vdtm, cameraPreset: preset } }));
+                        if (preset) {
+                          vdtmElRef.current?.viewport?.applyPreset(preset as CameraPresetName);
+                        } else {
+                          vdtmElRef.current?.viewport?.fit();
+                        }
+                      }}
+                    >
+                      {CAMERA_PRESET_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                ),
+              });
+            } else if (currentKind === 'splat' && currentUrl) {
+              surfaceTabs.push({
+                id: 'render',
+                label: 'Render',
+                content: (
+                  <>
+                    {viewerClips.length > 0 && (
+                      <select
+                        class="as-select"
+                        value={viewerClip}
+                        aria-label="Splat clip"
+                        onChange={(e) => {
+                          const c = (e.target as HTMLSelectElement).value;
+                          setViewerClip(c);
+                          splatElRef.current?.viewport?.setClip?.(c);
+                        }}
+                      >
+                        {viewerClips.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {viewerVariants.length > 0 && (
+                      <select
+                        class="as-select"
+                        value={viewerVariant}
+                        aria-label="Splat variant"
+                        onChange={(e) => {
+                          const v = (e.target as HTMLSelectElement).value;
+                          setViewerVariant(v);
+                          void splatElRef.current?.viewport?.setVariant(v || null);
+                        }}
+                      >
+                        <option value="">Default</option>
+                        {viewerVariants.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.splat.playing ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.splat.playing;
+                        onUpdateStagePrefs((p) => ({ ...p, splat: { ...p.splat, playing: next } }));
+                        splatElRef.current?.viewport?.setPlaying?.(next);
+                      }}
+                    >
+                      {stagePrefs.splat.playing ? 'Pause' : 'Play'}
+                    </button>
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      onClick={() => splatElRef.current?.viewport?.fit()}
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.splat.bones ? 'active' : ''}`}
+                      onClick={() => {
+                        const next = !stagePrefs.splat.bones;
+                        onUpdateStagePrefs((p) => ({ ...p, splat: { ...p.splat, bones: next } }));
+                        splatElRef.current?.viewport?.setShowBones(next);
+                      }}
+                    >
+                      Bones
+                    </button>
+                  </>
+                ),
+              });
+            } else if (currentKind === 'image' && currentUrl) {
+              surfaceTabs.push({
+                id: 'render',
+                label: 'Render',
+                content: (
+                  <>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${pixelated ? 'active' : ''}`}
+                      onClick={() =>
+                        onUpdateStagePrefs((p) => ({
+                          ...p,
+                          image: { ...p.image, pixelated: !pixelated },
+                        }))
+                      }
+                    >
+                      {pixelated ? 'Pixel (Nearest)' : 'Smooth (Linear)'}
+                    </button>
+                    {isSprite && (
+                      <>
+                        <span class="as-stage-surface-sep" />
+                        <button
+                          type="button"
+                          class={`as-btn as-btn-sm ${imageMode === 'auto' ? 'active' : ''}`}
+                          onClick={() => setImageMode('auto')}
+                        >
+                          Animated Sprite
+                        </button>
+                        <button
+                          type="button"
+                          class={`as-btn as-btn-sm ${imageMode === 'static' ? 'active' : ''}`}
+                          onClick={() => setImageMode('static')}
+                        >
+                          Static Sheet
+                        </button>
+                        {imageMode === 'auto' && (
+                          <select
+                            class="as-select"
+                            value={spriteFrameSize}
+                            onChange={(e) => setSpriteFrameSize(Number((e.target as HTMLSelectElement).value))}
+                            aria-label="Sprite frame size"
+                          >
+                            {[16, 32, 48, 64, 96, 128, 256].map((sz) => (
+                              <option key={sz} value={sz}>
+                                {sz}×{sz} px
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </>
+                    )}
+                    {isTileset && (
+                      <>
+                        <span class="as-stage-surface-sep" />
+                        <button
+                          type="button"
+                          class={`as-btn as-btn-sm ${imageMode === 'auto' ? 'active' : ''}`}
+                          onClick={() => setImageMode('auto')}
+                        >
+                          Seamless Tileset
+                        </button>
+                        <button
+                          type="button"
+                          class={`as-btn as-btn-sm ${imageMode === 'static' ? 'active' : ''}`}
+                          onClick={() => setImageMode('static')}
+                        >
+                          Static Image
+                        </button>
+                      </>
+                    )}
+                  </>
+                ),
+              });
+            }
+
+            if (currentKind === 'mesh' && currentUrl) {
+              surfaceTabs.push({
+                id: 'review',
+                label: 'Review',
+                badge: editOps.length > 0 ? editOps.length : undefined,
+                content: (
+                  <>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${paintMode === 'off' ? 'as-btn-primary' : ''}`}
+                      onClick={() => setPaintMode('off')}
+                      title="Normal orbit camera"
+                    >
+                      Orbit
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${paintMode === 'smooth' ? 'as-btn-primary' : ''}`}
+                      style={paintMode === 'smooth' ? 'background:#2563eb;border-color:#3b82f6;color:#fff' : 'border-color:#2563eb'}
+                      onClick={() => setPaintMode(paintMode === 'smooth' ? 'off' : 'smooth')}
+                      title="Paint areas to smooth/blend (Blue channel)"
+                    >
+                      Smooth (Blue)
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${paintMode === 'fix' ? 'as-btn-primary' : ''}`}
+                      style={paintMode === 'fix' ? 'background:#dc2626;border-color:#ef4444;color:#fff' : 'border-color:#dc2626'}
+                      onClick={() => setPaintMode(paintMode === 'fix' ? 'off' : 'fix')}
+                      title="Flag goofy spots for view-space fix/agent round (Red channel)"
+                    >
+                      Flag Fix (Red)
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${paintMode === 'protect' ? 'as-btn-primary' : ''}`}
+                      style={paintMode === 'protect' ? 'background:#16a34a;border-color:#22c55e;color:#fff' : 'border-color:#16a34a'}
+                      onClick={() => setPaintMode(paintMode === 'protect' ? 'off' : 'protect')}
+                      title="Lock crisp details like eyes/lips from smoothing (Green channel)"
+                    >
+                      Protect (Green)
+                    </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${paintMode === 'erase' ? 'as-btn-primary' : ''}`}
+                      onClick={() => setPaintMode(paintMode === 'erase' ? 'off' : 'erase')}
+                    >
+                      Erase
+                    </button>
+                    <label style="display:inline-flex;align-items:center;gap:4px;margin-left:2px">
+                      Size
+                      <input
+                        type="range"
+                        min={4}
+                        max={56}
+                        value={brushRadius}
+                        onInput={(e) => setBrushRadius(Number((e.target as HTMLInputElement).value))}
+                        style="width:72px"
+                      />
+                    </label>
+                    <button type="button" class="as-btn as-btn-sm" onClick={() => meshElRef.current?.viewport?.undoPaintStroke()}>
+                      Undo Stroke
+                    </button>
+                    <button type="button" class="as-btn as-btn-sm" onClick={() => meshElRef.current?.viewport?.clearPaintMask()}>
+                      Clear
+                    </button>
+                    <span class="as-stage-surface-sep" />
+                    <button type="button" class="as-btn as-btn-sm" disabled={paintBusy} onClick={() => void handleSaveReviewMask()}>
+                      Save Mask
+                    </button>
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm as-btn-primary"
+                      disabled={paintBusy}
+                      onClick={() => void handleApplyReviewSmooth()}
+                      title="Apply harmonic smooth inside Blue strokes (respecting Green protect) and append to replayable texture_edits.json"
+                    >
+                      {paintBusy ? 'Applying…' : 'Apply Smooth'}
+                    </button>
+                    <span class="as-pill" title="Non-destructive ops in orbit/vdtm/texture_edits.json">
+                      Edit line: {editOps.length}
+                    </span>
+                    {editOps.length > 0 && (
+                      <button type="button" class="as-btn as-btn-sm" disabled={paintBusy} onClick={() => void handlePopEditOp()}>
+                        Undo Edit
+                      </button>
+                    )}
+                  </>
+                ),
+              });
+            } else if (currentUrl && (currentKind === 'vdtm' || currentKind === 'splat' || currentKind === 'image' || currentKind === 'video')) {
+              surfaceTabs.push({
+                id: 'review',
+                label: 'Review',
+                badge: annotations.length > 0 ? annotations.length : undefined,
+                content: (
+                  <>
+                    {currentKind === 'splat' && (
+                      <button
+                        type="button"
+                        class="as-btn as-btn-sm"
+                        onClick={() => splatElRef.current?.viewport?.openAnnotator?.()}
+                      >
+                        Mark 3D Defect
+                      </button>
+                    )}
+                    <button type="button" class="as-btn as-btn-sm as-btn-primary" onClick={startAnnotate}>
+                      + Mark Defect
+                    </button>
+                    <span class="as-muted" style="font-size:11px">
+                      {annotations.length} open note{annotations.length === 1 ? '' : 's'} · press 1/2/3 to rate
+                    </span>
+                  </>
+                ),
+              });
+            }
+
+            return (
+              <StageSurfaceBar
+                tabs={surfaceTabs}
+                activeTabId={stagePrefs.activeTab}
+                onSelectTab={(id) => onUpdateStagePrefs((p) => ({ ...p, activeTab: id }))}
+                status={viewerStatus}
+              />
+            );
+          })()}
+
           <div class="as-stage-viewport">
             {currentKind === 'vdtm' && currentUrl ? (
-              <as-vdtm-viewer src={currentUrl}></as-vdtm-viewer>
+              <as-vdtm-viewer
+                ref={vdtmElRef as never}
+                src={currentUrl}
+                hide-toolbar="true"
+                bones={stagePrefs.vdtm.bones ? 'true' : 'false'}
+                pixel={stagePrefs.vdtm.pixel ? 'true' : 'false'}
+                auto-orbit={stagePrefs.vdtm.autoOrbit ? 'true' : 'false'}
+                camera-preset={stagePrefs.vdtm.cameraPreset || undefined}
+              ></as-vdtm-viewer>
             ) : currentKind === 'splat' && currentUrl ? (
-              <as-splat-viewer manifest={currentUrl} title={record.name}></as-splat-viewer>
+              <as-splat-viewer
+                ref={splatElRef as never}
+                manifest={currentUrl}
+                title={record.name}
+                hide-toolbar="true"
+                bones={stagePrefs.splat.bones ? 'true' : 'false'}
+              ></as-splat-viewer>
             ) : currentKind === 'mesh' && currentUrl ? (
-              <as-mesh-viewer ref={meshElRef as never} src={meshDisplayUrl}></as-mesh-viewer>
+              <as-mesh-viewer
+                ref={meshElRef as never}
+                src={meshDisplayUrl}
+                hide-toolbar="true"
+                wireframe={stagePrefs.mesh.wireframe ? 'true' : 'false'}
+                grid={stagePrefs.mesh.grid ? 'true' : 'false'}
+                auto-rotate={stagePrefs.mesh.autoRotate ? 'true' : 'false'}
+                projection={stagePrefs.mesh.ortho ? 'ortho' : 'perspective'}
+                camera-preset={stagePrefs.mesh.cameraPreset || undefined}
+              ></as-mesh-viewer>
             ) : currentKind === 'font' && currentUrl ? (
               <FontSpecimenView url={currentUrl} name={record.name} />
             ) : isSprite && imageMode === 'auto' && currentUrl ? (
@@ -1479,7 +2148,11 @@ function AssetDetailView({
                 pixelated={pixelated ? 'true' : 'false'}
               ></as-tileset-tester>
             ) : currentKind === 'image' && currentUrl ? (
-              <as-image-compare src={currentUrl} label={currentFile?.path ?? record.name}></as-image-compare>
+              <as-image-compare
+                src={currentUrl}
+                label={currentFile?.path ?? record.name}
+                pixelated={pixelated ? 'true' : 'false'}
+              ></as-image-compare>
             ) : currentKind === 'audio' && currentUrl ? (
               <as-audio-bank src={currentUrl} label={record.name}></as-audio-bank>
             ) : currentKind === 'video' && currentUrl ? (
@@ -1491,95 +2164,6 @@ function AssetDetailView({
               </div>
             )}
           </div>
-
-          {currentKind === 'mesh' && currentUrl && (
-            <div
-              class="as-toolbar-group"
-              style="padding:6px 10px;border-top:1px solid var(--as-border,#2a3140);background:var(--as-surface,#161a22);display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
-            >
-              <strong style="margin-right:2px">3D Review Paint</strong>
-              <button
-                type="button"
-                class={`as-btn ${paintMode === 'off' ? 'as-btn-primary' : ''}`}
-                onClick={() => setPaintMode('off')}
-                title="Normal orbit camera"
-              >
-                Orbit
-              </button>
-              <button
-                type="button"
-                class={`as-btn ${paintMode === 'smooth' ? 'as-btn-primary' : ''}`}
-                style={paintMode === 'smooth' ? 'background:#2563eb;border-color:#3b82f6;color:#fff' : 'border-color:#2563eb'}
-                onClick={() => setPaintMode(paintMode === 'smooth' ? 'off' : 'smooth')}
-                title="Paint areas to smooth/blend (Blue channel)"
-              >
-                Smooth (Blue)
-              </button>
-              <button
-                type="button"
-                class={`as-btn ${paintMode === 'fix' ? 'as-btn-primary' : ''}`}
-                style={paintMode === 'fix' ? 'background:#dc2626;border-color:#ef4444;color:#fff' : 'border-color:#dc2626'}
-                onClick={() => setPaintMode(paintMode === 'fix' ? 'off' : 'fix')}
-                title="Flag goofy spots for view-space fix/agent round (Red channel)"
-              >
-                Flag Fix (Red)
-              </button>
-              <button
-                type="button"
-                class={`as-btn ${paintMode === 'protect' ? 'as-btn-primary' : ''}`}
-                style={paintMode === 'protect' ? 'background:#16a34a;border-color:#22c55e;color:#fff' : 'border-color:#16a34a'}
-                onClick={() => setPaintMode(paintMode === 'protect' ? 'off' : 'protect')}
-                title="Lock crisp details like eyes/lips from smoothing (Green channel)"
-              >
-                Protect (Green)
-              </button>
-              <button
-                type="button"
-                class={`as-btn ${paintMode === 'erase' ? 'as-btn-primary' : ''}`}
-                onClick={() => setPaintMode(paintMode === 'erase' ? 'off' : 'erase')}
-              >
-                Erase
-              </button>
-              <label style="display:inline-flex;align-items:center;gap:4px;margin-left:4px">
-                Size
-                <input
-                  type="range"
-                  min={4}
-                  max={56}
-                  value={brushRadius}
-                  onInput={(e) => setBrushRadius(Number((e.target as HTMLInputElement).value))}
-                  style="width:72px"
-                />
-              </label>
-              <button type="button" class="as-btn" onClick={() => meshElRef.current?.viewport?.undoPaintStroke()}>
-                Undo Stroke
-              </button>
-              <button type="button" class="as-btn" onClick={() => meshElRef.current?.viewport?.clearPaintMask()}>
-                Clear
-              </button>
-              <span style="flex:1" />
-              <button type="button" class="as-btn" disabled={paintBusy} onClick={() => void handleSaveReviewMask()}>
-                Save Mask
-              </button>
-              <button
-                type="button"
-                class="as-btn as-btn-primary"
-                disabled={paintBusy}
-                onClick={() => void handleApplyReviewSmooth()}
-                title="Apply harmonic smooth inside Blue strokes (respecting Green protect) and append to replayable texture_edits.json"
-              >
-                {paintBusy ? 'Applying…' : 'Apply Smooth'}
-              </button>
-              <span class="as-pill" title="Non-destructive ops in orbit/vdtm/texture_edits.json">
-                Edit line: {editOps.length}
-              </span>
-              {editOps.length > 0 && (
-                <button type="button" class="as-btn" disabled={paintBusy} onClick={() => void handlePopEditOp()}>
-                  Undo Edit
-                </button>
-              )}
-            </div>
-          )}
 
           {isIcon && currentUrl && (
             <div class="as-icon-strip-wrap">
@@ -1701,6 +2285,79 @@ function AssetDetailView({
             Save Note
           </button>
 
+          <h3>Image Gen Provenance</h3>
+          {imggenLinks.length > 0 ? (
+            <div class="as-list">
+              {imggenLinks.map((lnk) => (
+                <div key={lnk.id} class="as-list-row" style="flex-direction:column;align-items:stretch;gap:4px;padding:7px 8px">
+                  <div class="as-row-head">
+                    <button
+                      type="button"
+                      class="as-crumb-btn as-mono"
+                      style="font-size:11.5px;text-align:left"
+                      onClick={() => onOpenWorkflow(lnk.workflowId, lnk.workflowVersion)}
+                    >
+                      🪄 {lnk.workflowName || lnk.workflowId} v{lnk.workflowVersion} ↗
+                    </button>
+                    {lnk.isOutdated && (
+                      <span class="as-pill as-pill-warn" title={`Active workflow is now v${lnk.activeVersion}`}>
+                        active: v{lnk.activeVersion}
+                      </span>
+                    )}
+                  </div>
+                  <div class="as-muted as-mono" style="font-size:10.5px">
+                    seed: {lnk.seed || '—'} · {lnk.matchSource}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : imggenWorkflows.length > 0 ? (
+            <div style="display:flex;gap:6px;align-items:center">
+              <select
+                class="as-select"
+                style="flex:1;min-width:0"
+                value={quickLinkWf}
+                onChange={(e) => setQuickLinkWf((e.target as HTMLSelectElement).value)}
+              >
+                {imggenWorkflows.map((w) => (
+                  <option key={w.id} value={w.id}>{w.name} (v{w.activeVersion})</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                class="as-btn as-btn-sm"
+                onClick={async () => {
+                  const wf = imggenWorkflows.find((w) => w.id === quickLinkWf);
+                  if (!wf) return;
+                  try {
+                    const res = await apiJson<{ link: ImageGenLink }>(`${apiBase(projectId)}/imggen/links`, {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        workflowId: wf.id,
+                        workflowVersion: wf.activeVersion,
+                        targetKind: 'catalog_asset',
+                        targetRef: record.id,
+                        filePath: record.primaryFile?.path ?? record.thumbnailFile?.path ?? '',
+                        sha256: record.primaryFile?.sha256 ?? '',
+                        matchSource: 'manual',
+                      }),
+                    });
+                    setImggenLinks((prev) => [{ ...res.link, workflowName: wf.name, activeVersion: wf.activeVersion }, ...prev]);
+                    onToast(`Linked ${record.name} -> ${wf.id}@v${wf.activeVersion}`);
+                  } catch (e) {
+                    onToast(`Link failed: ${e instanceof Error ? e.message : String(e)}`);
+                  }
+                }}
+              >
+                Link
+              </button>
+            </div>
+          ) : (
+            <div class="as-muted" style="font-size:11.5px">
+              Not linked to an Image Gen workflow.
+            </div>
+          )}
+
           <h3>Paired Files ({sortedPairedFiles.length})</h3>
           {sortedPairedFiles.length > 12 && (
             <input
@@ -1798,6 +2455,7 @@ function ConceptsView({
   const [seed, setSeed] = useState('');
   const [fileBuf, setFileBuf] = useState<ArrayBuffer | null>(null);
   const [fileName, setFileName] = useState('');
+  const [detectedWf, setDetectedWf] = useState<{ workflow: string; version: number; vars?: Record<string, unknown> } | null>(null);
 
   const onFilePick = async (file: File | null) => {
     if (!file) return;
@@ -1808,14 +2466,26 @@ function ConceptsView({
     if (meta.detected) {
       if (meta.prompt) setPrompt(meta.prompt);
       if (meta.seed) setSeed(meta.seed);
-      onToast('Extracted ComfyUI prompt & seed from PNG!');
+      if (meta.assetStudioTag) {
+        setDetectedWf({
+          workflow: meta.assetStudioTag.workflow,
+          version: meta.assetStudioTag.version,
+          vars: meta.assetStudioTag.vars,
+        });
+        onToast(`Detected workflow ${meta.assetStudioTag.workflow}@v${meta.assetStudioTag.version} + ComfyUI metadata!`);
+      } else {
+        setDetectedWf(null);
+        onToast('Extracted ComfyUI prompt & seed from PNG!');
+      }
+    } else {
+      setDetectedWf(null);
     }
   };
 
   const submit = async () => {
     if (!fileBuf) return;
     try {
-      await apiJson(`${apiBase(projectId)}/concepts`, {
+      const saved = await apiJson<{ candidate?: ConceptCandidate }>(`${apiBase(projectId)}/concepts`, {
         method: 'POST',
         body: JSON.stringify({
           subject,
@@ -1823,10 +2493,31 @@ function ConceptsView({
           name: fileName || `cand_${Date.now()}`,
           ext: '.png',
           imageBase64: arrayBufferToBase64(fileBuf),
-          details: { prompt, seed },
+          details: {
+            prompt,
+            seed,
+            ...(detectedWf ? { workflow: detectedWf.workflow, workflowVersion: detectedWf.version } : {}),
+          },
         }),
       });
-      onToast('Concept candidate saved immutably');
+      if (detectedWf && saved.candidate) {
+        await apiJson(`${apiBase(projectId)}/imggen/links`, {
+          method: 'POST',
+          body: JSON.stringify({
+            workflowId: detectedWf.workflow,
+            workflowVersion: detectedWf.version,
+            targetKind: 'concept_candidate',
+            targetRef: String(saved.candidate.id),
+            filePath: saved.candidate.file,
+            sha256: saved.candidate.sha256,
+            seed,
+            vars: detectedWf.vars,
+            renderedPrompt: prompt,
+            matchSource: 'png_tag',
+          }),
+        }).catch(() => {});
+      }
+      onToast(detectedWf ? `Concept saved & linked to ${detectedWf.workflow}@v${detectedWf.version}` : 'Concept candidate saved immutably');
       onRefresh();
     } catch (e) {
       onToast(`Error: ${e instanceof Error ? e.message : String(e)}`);

@@ -576,6 +576,77 @@ html, body, #app {
   align-items: flex-start;
   gap: 12px;
 }
+.as-stage-surface {
+  flex-shrink: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.as-stage-surface-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+.as-stage-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.as-stage-tab:hover {
+  color: var(--text);
+}
+.as-stage-tab.active {
+  background: var(--surface-2, #1e2430);
+  color: var(--text);
+  border-color: var(--border-hi);
+}
+.as-stage-tab-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(212, 168, 83, 0.18);
+  color: var(--gold, #e5c07b);
+  font-variant-numeric: tabular-nums;
+}
+.as-stage-surface-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.as-stage-surface-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+}
+.as-stage-surface-status {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  margin-left: auto;
+}
 .as-stage-viewport {
   flex: 1;
   min-height: 0;
@@ -979,4 +1050,121 @@ html, body, #app {
   justify-content: center;
   color: var(--text-muted);
   font-size: 11px;
+}
+
+
+/* --- Image Gen & Training Studio --- */
+.as-ig-root { display: flex; flex-direction: column; gap: 12px; }
+.as-ig-split { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 960px) { .as-ig-split { grid-template-columns: 1fr; } }
+.as-ig-rail { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+.as-ig-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.as-ig-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-height: 70vh; overflow-y: auto; }
+.as-ig-wf-card {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); cursor: pointer;
+}
+.as-ig-wf-card:hover { border-color: var(--border-hi); background: var(--surface-3); }
+.as-ig-wf-card.active { border-color: var(--gold); background: var(--gold-dim); }
+.as-ig-wf-thumb {
+  width: 40px; height: 40px; border-radius: 6px; overflow: hidden; flex-shrink: 0;
+  background: var(--bg); border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: center; font-size: 18px;
+}
+.as-ig-wf-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.as-ig-wf-title { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.as-ig-ver-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+.as-ig-ver-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
+  color: var(--text-dim); cursor: pointer; font-size: 12px;
+}
+.as-ig-ver-pill:hover { color: var(--text); border-color: var(--border-hi); }
+.as-ig-ver-pill.selected { border-color: var(--gold); color: var(--text); background: var(--gold-dim); }
+
+.as-ig-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 12px; }
+@media (max-width: 1100px) { .as-ig-grid { grid-template-columns: 1fr; } }
+
+.as-ig-sections { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.as-ig-section {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+}
+.as-ig-section.role-variable { border-color: var(--gold); }
+.as-ig-section-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; }
+.as-ig-pre {
+  margin: 0; padding: 7px 9px; border-radius: 6px; background: var(--bg);
+  border: 1px solid var(--border); font-family: var(--font-mono); font-size: 11.5px;
+  white-space: pre-wrap; word-break: break-word; color: var(--text);
+}
+.as-ig-diff-add { border-color: var(--teal); color: var(--teal); }
+.as-ig-diff-del { border-color: var(--red); color: var(--red); }
+
+.as-ig-previewer {
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+}
+.as-ig-stage-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px;
+  padding: 7px 9px; margin-bottom: 6px;
+}
+.as-ig-thumb-strip {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-top: 8px;
+}
+.as-ig-mini-thumb {
+  position: relative; aspect-ratio: 1; padding: 0; border-radius: 6px; overflow: hidden;
+  border: 1px solid var(--border); background: var(--bg); cursor: pointer;
+}
+.as-ig-mini-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.as-ig-mini-tag {
+  position: absolute; bottom: 3px; right: 3px; padding: 1px 5px; border-radius: 4px;
+  background: rgba(15, 18, 23, 0.82); color: var(--text); font-size: 10px; font-family: var(--font-mono);
+}
+
+.as-ig-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.as-ig-compare-col { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.as-ig-drawer {
+  margin-top: 12px; padding: 10px 12px; background: var(--surface-2);
+  border: 1px solid var(--gold); border-radius: 8px;
+}
+
+.as-ig-hosts-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; margin-top: 10px;
+}
+.as-ig-host-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+}
+.as-ig-host-card.online { border-color: var(--teal); }
+.as-ig-run-row {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+}
+
+.as-ig-promoted {
+  margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+  background: var(--teal-dim); border: 1px solid var(--teal);
+}
+.as-ig-ckpt-table { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.as-ig-ckpt-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+}
+.as-ig-ckpt-row.promoted { border-color: var(--teal); background: var(--teal-dim); }
+
+.as-ig-dataset-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px;
+}
+.as-ig-ds-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+}
+.as-ig-ds-card.warn { border-color: var(--amber); }
+.as-ig-ds-card img { width: 100%; height: 150px; object-fit: cover; display: block; background: var(--bg); }
+.as-ig-ds-body { padding: 8px; }
+
+.as-ig-modal-bg {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); z-index: 90;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.as-ig-modal {
+  width: min(680px, 100%); max-height: 90vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border-hi); border-radius: 12px; padding: 16px;
 }

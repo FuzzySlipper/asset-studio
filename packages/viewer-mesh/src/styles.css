@@ -52,6 +52,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.as-mesh-host[hide-toolbar] .as-mesh-toolbar {
+  display: none;
+}
+
 .as-mesh-stage {
   position: relative;
   flex: 1;
