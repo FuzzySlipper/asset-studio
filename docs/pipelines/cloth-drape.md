@@ -1,0 +1,55 @@
+# Stage `cloth-drape` — Coupled Multi-Layer GPU Cloth Simulation (NeDO)
+
+- **Kernel:** `workers/py/nedo_drape/nedo_drape.py` (Python + Apache-2.0 [zhojyu/nedo](https://github.com/zhojyu/nedo) + AMD ROCm Warp `1.15.0+rocm10.2.0` or CUDA Warp); `internal/pipelines/clothdrape/` (Go) is the stage wrapper.
+- **Inputs:** `orbit/vdtm/proxy.glb`, `orbit/vdtm/parametric_parts.json`, and `parahuman.json` (used to export an un-culled posed `orbit/vdtm/cloth_collider.glb`).
+- **Outputs:** Updates `orbit/vdtm/proxy.glb` in-place (saving an idempotent `orbit/vdtm/proxy_pre_nedo.glb` backup on first run), plus `orbit/vdtm/cloth_drape.json` and `orbit/vdtm/cloth_drape_proof.png`.
+- **Optional.** `packages/parahuman/src/kernel/drape.ts` (zero-dependency TS XPBD) remains active for live browser previews; `cloth-drape` refines all soft cloth layers (`bottom`, `top`, `cloak`, `tabard`) simultaneously on GPU before `orbit-guide` / `vdtm-texture`.
+
+## Setup (one-time on `den-agents` RX 9070)
+
+```bash
+workers/py/nedo_drape/setup_rocm.sh
+```
+
+Creates a gitignored venv at `workers/py/nedo_drape/.venv` sharing the host ROCm PyTorch (`2.13.0+rocm7.1`) and Triton (`3.7.1`) runtime, installs AMD's prebuilt `warp_lang-1.15.0+rocm10.2.0` wheel, clones `zhojyu/nedo` + its pretrained checkpoint (`checkpoints/2026-12-05.pt`), and applies the 3 ROCm 7.1 compatibility shims (`tile.h`, `tile_matmul_mma.h`, `fused.py` `libdevice`).
+
+## Usage
+
+```bash
+# Refine all soft cloth layers in orbit/vdtm/proxy.glb (default linen, 120 steps)
+./bin/studio pipeline run <asset-dir> cloth-drape
+
+# Heavier medieval wool drape (great for cloaks & winter tunics)
+./bin/studio pipeline run <asset-dir> cloth-drape --fabric wool --steps 150
+
+# Stiffer leather jerkin & trousers
+./bin/studio pipeline run <asset-dir> cloth-drape --fabric leather
+```
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--fabric` | `linen` | Material preset: `linen`, `cotton`, `wool`, `leather`, or `silk` (controls density, membrane stiffness `tri_ke`/`tri_ka`, bending `edge_ke`, and friction). |
+| `--steps N` | `120` | Physics steps at 150 Hz (`120` = `0.80 s` settle). |
+| `--iters N` | `12` | NeDO learned-optimizer iterations per step. |
+| `--damping F` | `2.0` | Velocity damping rate for clean quasi-static settle without oscillation. |
+| `--no-collider` | `false` | Skip exporting un-culled `cloth_collider.glb` and collide against `body.skin` inside `proxy.glb`. |
+| `--no-proof` | `false` | Skip rendering the before/after 3D proof PNG (`orbit/vdtm/cloth_drape_proof.png`). |
+
+## How It Works
+
+1. **Un-culled posed body collider:** Clothed `proxy.glb` culls hidden skin under tops/bottoms. The Go wrapper calls `parahuman.export_vdtm` with all outfit/hair params set to `none` in the exact same pose (`~0.55 s`) to produce a watertight 13,380-vert posed collider (`cloth_collider.glb`).
+2. **Flat 2D sewing-panel rest metric:** Each soft garment's packed `TEXCOORD_0` UVs are scaled to metres via median 3D/UV edge length, recovering distortion-free flat 2D rest panels. Coincident UV-split seam vertices are welded via NeDO `StitchEnergy` (`stiffness=250`).
+3. **Garment-aware anchors:** Waistbands (`bottom`), belt bands (`top`/`tabard` when `belt` is present), tucked boot cuffs (`bottom` inside `boots`), and neck clasps (`cloak`) are automatically pinned; all remaining cloth drapes freely under coupled StVK membrane + isometric bending + BVH/DAT body & inter-layer contact.
+4. **In-place GLB update:** Only `POSITION` and recomputed welded `NORMAL` are rewritten in `proxy.glb` (zero bloat; UVs, 123-bone `JOINTS_0`/`WEIGHTS_0`, skeleton, and non-cloth parts stay intact). Matching `garment.*.cap` thickness rim rings follow their nearest cloth boundary displacements so hems and cuffs remain sealed.
+
+## Measured Benchmarks (RX 9070 `gfx1201`, 2026-12-08)
+
+- 3-layer high-quality outfit (`trousers + belted tunic + short cloak`, `8,373 verts / 15,736 tris`, `319` stitches, `120` steps @ `12` iters):
+  - **Current TS XPBD (CPU):** `9.08 s`, `edge_p99 = 1.308`, `57` self-crossings on tunic.
+  - **NeDO (`RX 9070` GPU, `cuda_graph=False`):** `5.38 s` (`44.8 ms/step`), `edge_p99 = 1.208`, crisp cascading cloak folds & waist pleats.
+
+## Dev Log
+
+- 2026-12-08: Added optional clothQuality override (parahuman, node-worker, parahuman-proxy --cloth-quality / parahuman.json) so quality=medium bodies (~18.2k skin tris instead of 70.5k) keep high-density NeDO cloth panels (~10.8k tris): smoke ranger dropped from 101,068 tris / 8.01 MB to 47,256 tris / 5.10 MB (-53.2% tris) with identical NeDO linen solve (2.10s GPU on RX 9070, edgeP99 1.317 -> 1.192, bodyMaxDepthMm 2.77mm).
+- 2026-12-08: Verified end-to-end on male mpfb-soldier smoke ranger (jerkin + trousers + short cloak + belt + boots + scout armor, high LOD, 6,825 cloth verts / 12,734 tris): 1.99s GPU physics on RX 9070 (16.6 ms/step), edge_p99 1.309 -> 1.185, watertight welded medium-LOD body collider + smooth post-solve radial clearance over rigid belt/pauldrons (zero poke-through), byte-exact in-place GLB update (4,999,088 bytes).
+- 2026-12-08: Initial `cloth-drape` stage wired (`internal/pipelines/clothdrape`, `workers/py/nedo_drape/nedo_drape.py`, `setup_rocm.sh`). Runs natively on RX 9070 (`gfx1201`) via AMD `warp_lang-1.15.0+rocm10.2.0` + `torch 2.13.0+rocm7.1` + `triton 3.7.1`.

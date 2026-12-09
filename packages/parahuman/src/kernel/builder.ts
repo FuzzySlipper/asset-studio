@@ -1292,9 +1292,10 @@ export function buildMpfbHuman(
   params: HumanParams,
   mode: SurfaceMode,
   settings: { textures: boolean; seed: number; castShadow: boolean; receiveShadow: boolean },
-  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality } = {},
+  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality; clothQuality?: HumanQuality } = {},
 ): MpfbBuildBundle {
   const quality: HumanQuality = options.quality ?? 'medium';
+  const clothQuality: HumanQuality = options.clothQuality ?? quality;
   const morph = evaluateMpfbMorph(params, { maxStep: options.maxStep });
   const breastInf = breastInfluenceFor(params);
   const fitted = fitMpfbSkeleton(morph.skinPositions, breastInf);
@@ -1304,7 +1305,7 @@ export function buildMpfbHuman(
   const isGuide = mode === 'mannequin' || mode === 'stick';
   const { garments: drapedGarments, field: drapedField } = isGuide
     ? { garments: [] as DrapedGarmentResult[], field: undefined }
-    : resolveDrapedGarments(morph, params, quality, options.maxStep, Boolean(options.outfit));
+    : resolveDrapedGarments(morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
   const surfaces = isGuide
     ? buildMannequinSurfaces(anatomy, skeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
     : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit);
@@ -1320,9 +1321,10 @@ export function rebuildMpfbHuman(
   params: HumanParams,
   mode: SurfaceMode,
   settings: { textures: boolean; seed: number; castShadow: boolean; receiveShadow: boolean },
-  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality } = {},
+  options: { maxStep?: number; wig?: WigSurface; outfit?: CapturedOutfit; quality?: HumanQuality; clothQuality?: HumanQuality } = {},
 ): Omit<MpfbBuildBundle, 'liveRig' | 'skeleton'> & { skeleton: BuiltSkeleton } {
   const quality: HumanQuality = options.quality ?? 'medium';
+  const clothQuality: HumanQuality = options.clothQuality ?? quality;
   const morph = evaluateMpfbMorph(params, { maxStep: options.maxStep });
   const breastInf = breastInfluenceFor(params);
   const fitted = fitMpfbSkeleton(morph.skinPositions, breastInf);
@@ -1346,7 +1348,7 @@ export function rebuildMpfbHuman(
   const isGuide = mode === 'mannequin' || mode === 'stick';
   const { garments: drapedGarments, field: drapedField } = isGuide
     ? { garments: [] as DrapedGarmentResult[], field: undefined }
-    : resolveDrapedGarments(morph, params, quality, options.maxStep, Boolean(options.outfit));
+    : resolveDrapedGarments(morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
   const surfaces = isGuide
     ? buildMannequinSurfaces(anatomy, existingSkeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
     : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit);

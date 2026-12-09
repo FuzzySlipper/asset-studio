@@ -192,7 +192,19 @@ func BuildImg2ImgGraph(style StyleSpec, initName, prompt string, seed int64, den
 
 // QueuePrompt submits a workflow graph to /prompt and returns the prompt_id.
 func (c *Client) QueuePrompt(ctx context.Context, graph map[string]any) (string, error) {
-	payload, err := json.Marshal(map[string]any{"prompt": graph})
+	return c.QueuePromptWithExtra(ctx, graph, nil)
+}
+
+// QueuePromptWithExtra submits a workflow graph with optional extra_pnginfo metadata
+// that ComfyUI automatically embeds into output PNG tEXt chunks.
+func (c *Client) QueuePromptWithExtra(ctx context.Context, graph map[string]any, extraPNGInfo map[string]any) (string, error) {
+	body := map[string]any{"prompt": graph}
+	if len(extraPNGInfo) > 0 {
+		body["extra_data"] = map[string]any{
+			"extra_pnginfo": extraPNGInfo,
+		}
+	}
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return "", err
 	}
@@ -217,6 +229,123 @@ func (c *Client) QueuePrompt(ctx context.Context, graph map[string]any) (string,
 		return "", fmt.Errorf("comfy /prompt missing prompt_id: %s", string(raw))
 	}
 	return out.PromptID, nil
+}
+
+// QueueSnapshot captures read-only queue state from ComfyUI /queue.
+type QueueSnapshot struct {
+	RunningCount int      `json:"runningCount"`
+	PendingCount int      `json:"pendingCount"`
+	RunningIDs   []string `json:"runningIds,omitempty"`
+	PendingIDs   []string `json:"pendingIds,omitempty"`
+}
+
+// QueueStatus fetches read-only queue depth and prompt IDs from /queue.
+func (c *Client) QueueStatus(ctx context.Context) (*QueueSnapshot, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/queue", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("comfy /queue HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Running [][]any `json:"queue_running"`
+		Pending [][]any `json:"queue_pending"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	snap := &QueueSnapshot{
+		RunningCount: len(parsed.Running),
+		PendingCount: len(parsed.Pending),
+	}
+	for _, entry := range parsed.Running {
+		if len(entry) >= 2 {
+			if pid, ok := entry[1].(string); ok && pid != "" {
+				snap.RunningIDs = append(snap.RunningIDs, pid)
+			}
+		}
+	}
+	for _, entry := range parsed.Pending {
+		if len(entry) >= 2 {
+			if pid, ok := entry[1].(string); ok && pid != "" {
+				snap.PendingIDs = append(snap.PendingIDs, pid)
+			}
+		}
+	}
+	return snap, nil
+}
+
+// SystemStats fetches read-only device/VRAM summary from /system_stats.
+func (c *Client) SystemStats(ctx context.Context) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/system_stats", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("comfy /system_stats HTTP %d", resp.StatusCode)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// AvailableLoRAs fetches the list of installed LoRA filenames from /object_info/LoraLoaderModelOnly.
+func (c *Client) AvailableLoRAs(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/object_info/LoraLoaderModelOnly", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("comfy /object_info/LoraLoaderModelOnly HTTP %d", resp.StatusCode)
+	}
+	var obj map[string]struct {
+		Input struct {
+			Required map[string][]any `json:"required"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	node, ok := obj["LoraLoaderModelOnly"]
+	if !ok {
+		return nil, nil
+	}
+	loraSpec := node.Input.Required["lora_name"]
+	if len(loraSpec) == 0 {
+		return nil, nil
+	}
+	arr, ok := loraSpec[0].([]any)
+	if !ok {
+		return nil, nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // WaitForOutputs polls /history/{promptID} until images appear or ComfyUI reports an error.

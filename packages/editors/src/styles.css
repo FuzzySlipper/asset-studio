@@ -299,3 +299,107 @@
   background: #0f172a;
   border-radius: 3px;
 }
+
+/* Parahuman Wardrobe & Debug Overlays */
+.as-ed-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.as-ed-hud-tag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin-left: 6px;
+  margin-top: -8px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #334155;
+  color: #e2e8f0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.as-ed-hud-socket {
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
+.as-ed-hud-wardrobe {
+  border-color: #f59e0b;
+  color: #fcd34d;
+}
+
+.as-ed-hud-landmark {
+  border-color: #22d3ee;
+  color: #a5f3fc;
+  font-size: 9px;
+}
+
+.as-ed-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+}
+
+.as-ed-debug-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.as-ed-debug-table {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.as-ed-debug-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 5px;
+  background: #0f172a;
+  border-radius: 3px;
+}
+
+.as-ed-kv-total {
+  background: #1e293b;
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.as-ed-kv-k.is-socket {
+  color: #7dd3fc;
+}
+
+.as-ed-kv-k.is-wardrobe {
+  color: #fcd34d;
+}
+
+.as-ed-kv-v {
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.as-ed-warn {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+  font-size: 11px;
+}

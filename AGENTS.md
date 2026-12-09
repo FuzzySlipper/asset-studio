@@ -29,6 +29,12 @@ Stage-keyed operational notes, CLI flags, remote ComfyUI wirings, measured bench
   ./bin/studio pipeline note vdtm-texture "<what changed + measured impact>"
   ```
 
+## Image Gen Registry
+
+Versioned ComfyUI workflows, prompt templates, image provenance and LoRA training are managed with `studio imggen`
+(project-scoped or in the shared hub library). To convert a project's existing image-gen scripts, graphs, prompt
+specs and training logs, follow `docs/imggen/migrating.md`.
+
 ## Verification Commands
 
 ```bash

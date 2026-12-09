@@ -388,6 +388,24 @@ func adoptParahuman(absDir string, m *Manifest) {
 			lSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "landmarks", "landmarks.json"))
 		}
 	}
+	// cloth-drape is optional: counts as run when orbit/vdtm/cloth_drape.json exists.
+	if cSt := m.Stages["cloth-drape"]; cSt != nil {
+		if _, err := os.Stat(filepath.Join(absDir, "orbit", "vdtm", "cloth_drape.json")); err == nil {
+			for _, spec := range []struct {
+				key, label, path string
+				kind             ArtifactKind
+			}{
+				{"cloth_drape_json", "NeDO Cloth Drape Report", "orbit/vdtm/cloth_drape.json", ArtifactJSON},
+				{"cloth_drape_proof", "NeDO Cloth Drape Proof (before / after)", "orbit/vdtm/cloth_drape_proof.png", ArtifactContactSheet},
+			} {
+				if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+					appendUniqueArtifact(cSt, art)
+				}
+			}
+			cSt.Status = StatusDone
+			cSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "orbit", "vdtm", "cloth_drape.json"))
+		}
+	}
 }
 
 func adoptVDTM(absDir string, m *Manifest) {

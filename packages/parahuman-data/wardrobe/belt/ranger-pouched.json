@@ -1,0 +1,50 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "ranger-pouched",
+  "slot": "belt",
+  "label": "Ranger Pouched Leather Belt",
+  "tags": [
+    "leather",
+    "brass",
+    "pouches",
+    "ranger",
+    "medieval"
+  ],
+  "file": "belt/ranger-pouched.glb",
+  "mirror": false,
+  "source": "blip3d-multiview",
+  "prompt": "",
+  "rawTris": 198087,
+  "tris": 1798,
+  "verts": 895,
+  "uvIslands": 162,
+  "glbBytes": 1185196,
+  "boundsMin": [
+    -0.5011,
+    -0.436,
+    -0.1384
+  ],
+  "boundsMax": [
+    0.501,
+    0.43,
+    0.138
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.34,
+      1.40,
+      1.30
+    ],
+    "offsetM": [
+      0.0,
+      -0.005,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-09T10:10:19Z"
+}

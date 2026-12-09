@@ -1,0 +1,51 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "scout-sallet",
+  "slot": "helmet",
+  "label": "Ranger Iron & Leather Scout Helm",
+  "tags": [
+    "iron",
+    "leather",
+    "riveted",
+    "open-face",
+    "ranger",
+    "medieval"
+  ],
+  "file": "helmet/scout-sallet.glb",
+  "mirror": false,
+  "source": "pixal3d-mv",
+  "prompt": "",
+  "rawTris": 119994,
+  "tris": 2799,
+  "verts": 1381,
+  "uvIslands": 353,
+  "glbBytes": 1208296,
+  "boundsMin": [
+    -0.4015,
+    -0.4885,
+    -0.4591
+  ],
+  "boundsMax": [
+    0.4009,
+    0.4665,
+    0.4875
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.18,
+      1.10,
+      1.22
+    ],
+    "offsetM": [
+      0.0,
+      0.012,
+      0.002
+    ]
+  },
+  "updatedAt": "2026-12-09T10:10:23Z"
+}

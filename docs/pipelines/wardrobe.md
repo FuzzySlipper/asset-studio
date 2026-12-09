@@ -1,0 +1,77 @@
+# Reusable Wardrobe Library (`studio wardrobe` + `parahuman.json` `"wardrobe"`)
+
+- **Catalog Directory:** `packages/parahuman-data/wardrobe/` (override with `PARAHUMAN_WARDROBE_DIR`)
+- **Go Package & CLI:** `internal/wardrobe/`, `internal/providers/comfy/{blip3d.go,multiview3d.go}`, `cmd/studio/wardrobe_cmds.go`
+- **Generation Backends (`--backend`):** `blip3d` (default — best stylized texture fidelity), `pixal3d-mv` (~65s, true open hollow shells + PBR metallic/roughness, auto `#000000` framing), `hunyuan-mv` (~32s, crispest hard-surface hollow sculpt for VDTM-retextured armor, auto `#FFFFFF` framing)
+- **Python Kernels:**
+  - `workers/py/wardrobe/import_piece.py` (headless Blender 5.2+: strip alpha cards → weld xatlas seam splits → watertight voxel remesh → collapse decimate to `~2.0–2.6k` tris → `78° Smart UV Project` → Cycles `EMIT` albedo bake)
+  - `workers/py/wardrobe/fit_wardrobe.py` (fit, L/R mirror with winding flip, rig/skin transfer, trouser/skin boot-tuck, and canonical `uvRect` packing into `orbit/vdtm/proxy.glb`)
+- **Supported Slots:** `boots`, `pauldrons`, `bracers`, `belt`, `helmet`
+
+## Quick Usage
+
+```bash
+# List imported wardrobe pieces
+./bin/studio wardrobe list [--slot boots] [--json]
+
+# Generate a new reusable piece on gpu-lab:8188 via BLIP-3D, decimate & cleanly UV-unwrap it
+./bin/studio wardrobe generate --slot boots --id riding-cuffed \
+  --prompt "a single medieval brown leather cuffed riding boot, stylized RPG game asset" \
+  --tags "leather,ranger,medieval"
+
+# Multi-image BLIP-3D (use clean alpha cutouts and label view directions explicitly in --prompt!)
+./bin/studio wardrobe generate --slot pauldrons --id scout-3plate \
+  --image front.png,side34.png \
+  --prompt "<Picture 1> is front, <Picture 2> is 3/4 side of a weathered iron articulated shoulder pauldron"
+
+# Pixal3D Multi-View (~65s, true open hollow geometry + PBR maps; auto-frames cutouts on #000000)
+./bin/studio wardrobe generate --backend pixal3d-mv --slot bracers --id ranger-hollow \
+  --front front.png --left side.png --back back.png --mirror-side
+
+# Hunyuan3D v2 Multi-View (~32s, crispest hollow sculpt, shape-only for VDTM retexturing; auto-frames on #FFFFFF)
+./bin/studio wardrobe generate --backend hunyuan-mv --slot bracers --id ranger-sculpt \
+  --front front.png --left side.png --back back.png --mirror-side
+
+# Import an existing GLB/OBJ (BLIP-3D, Meshy, Tripo, or artist mesh)
+./bin/studio wardrobe import --src raw_boot.glb --slot boots --id riding-cuffed --tris 2400
+
+# Apply pieces manually to an asset's orbit/vdtm/proxy.glb (idempotent)
+./bin/studio wardrobe apply workspace/characters/vdtm_smoke_ranger --boots riding-cuffed --pauldrons scout-3plate --proof
+
+# Validate topology, 2-anchor centerline alignment, ground seating, and clearance gates (+ 5-panel audit PNG)
+./bin/studio wardrobe validate --all
+./bin/studio wardrobe validate --slot boots --id riding-cuffed --json
+```
+
+## Automatic Integration in `parahuman.json`
+
+Add a `"wardrobe"` map to any character's `parahuman.json`:
+
+```json
+{
+  "preset": "mpfb-soldier",
+  "quality": "medium",
+  "clothQuality": "high",
+  "wig": "ranger-shag",
+  "wardrobe": {
+    "boots": "riding-cuffed",
+    "pauldrons": "scout-3plate"
+  }
+}
+```
+
+Whenever `parahuman-proxy` runs (`./bin/studio pipeline run <asset> parahuman-proxy`), it automatically fits, mirrors, skins, and UV-packs the declared wardrobe pieces onto `orbit/vdtm/proxy.glb` right after the MPFB2 export. Running `cloth-drape` and `vdtm-texture` afterward works seamlessly — soft garments drape around the body while the wardrobe pieces receive the character's exact turnaround colors via their clean flat `uvRect` tiles.
+
+## BLIP-3D Authoring Gotchas (`gpu-lab:8188`)
+
+1. **Alpha sensitivity:** BLIP-3D treats non-transparent featureless backgrounds as geometry to embed around the object. Always feed clean RGBA cutouts with `LoadImage`'s `MASK` wired (`BuildBLIP3DGraph` handles this automatically).
+2. **2D comic-outlined cutouts flatten into cards:** Flat 2D illustrations with bold black outlines trigger BLIP-3D's sticker/standee prior (`Z ≈ 1 cm`). Prefer **`text` mode** for generic staples (boots, pauldrons, helmets, bracers) or **3D-shaded cutouts** (e.g. Ming metallic renders).
+3. **Directional labels for multi-view:** When passing 2–4 images via `--image a.png,b.png`, explicitly label them in `--prompt` (`"<Picture 1> is front, <Picture 2> is side..."`).
+4. **Raw UVs are xatlas soup (`25k–41k` micro-islands):** Never recolor raw BLIP-3D GLBs directly; `studio wardrobe import` automatically remeshes, decimates to `~2.0–2.6k` tris, re-unwraps into clean flat charts (`~80–240` islands), and bakes unlit `EMIT` albedo (so metallic armor doesn't bake black).
+
+## Dev Log
+
+- 2026-12-09: Promoted belt/ranger-pouched (BLIP-3D MV, 1,798 tris, 162 UV islands) and helmet/scout-sallet (Pixal3D MV, 2,799 tris, 353 UV islands) into packages/parahuman-data/wardrobe/ (all 5 slots populated, 6/6 PASS). Upgraded validate_piece.py to jointly z-sort opaque layers for true occlusion and auto-hide occluded hair/wig under equipped helmets in fit_wardrobe.py and Parahuman Studio.
+- 2026-12-09: Wired --backend blip3d|pixal3d-mv|hunyuan-mv plus --front/--left/--back/--right/--mirror-side flags and pure-Go shared-scale view framing (internal/wardrobe/views.go, internal/providers/comfy/multiview3d.go) into studio wardrobe generate; upgraded import_piece.py to triangulate pre-decimate + multi-pass collapse so 500k Hunyuan3D / 120k Pixal3D open hollow meshes decimate cleanly to 1.8k tris.
+- 2026-12-09: Added bracers/ranger-plated (1,800 tris, 167 UV islands) generated from 4 native-RGBA Nano Banana 3 views via BLIP-3D, plus forearm-axis aligned fitting & cross-section validation gates (prox/dist axis_off=1.5mm, cross-section=2.0mm, radial_clearance=+10.8mm; 4/4 library pieces PASS) in fit_wardrobe.py, validate_piece.py, and Parahuman Studio.
+- 2026-12-08: Initial reusable wardrobe library formalized (`internal/wardrobe`, `internal/providers/comfy/blip3d.go`, `cmd/studio/wardrobe_cmds.go`, `workers/py/wardrobe/{import_piece.py,fit_wardrobe.py}`, automatic `parahuman-proxy` hook). Seeded with `boots/riding-cuffed` (2,400 tris, 80 UV islands), `pauldrons/scout-3plate` (1,998 tris, 146 UV islands), and `pauldrons/gothic-riveted` (2,600 tris, 243 UV islands).

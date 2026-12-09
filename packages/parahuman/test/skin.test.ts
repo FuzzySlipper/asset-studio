@@ -238,14 +238,15 @@ describe('rule-based skin', () => {
     const none = liftLineSet(flat, SIZE, reference(), { scales: style.fieldScales });
     expect(none.data.every((v) => Math.abs(v - LINE_NEUTRAL) <= 1)).toBe(true);
 
-    // Draw a dark dot on the most forward point of the chest and another on the crown of the head.
-    // (The base mesh is centred on the origin: the chest sits 0.35 to 0.5 m above it.)
+    // Draw a dark dot on the upper chest/sternum (away from nipples), one on the nipple, and one on the crown.
     let chest = -1;
+    let nipple = -1;
     let crown = -1;
     for (let v = 0; v < fields.nv; v++) {
       const y = mesh.base[v * 3 + 1];
       const z = mesh.base[v * 3 + 2];
-      if (mesh.regions[v] === 0 && y > 0.35 && y < 0.5 && Math.abs(mesh.base[v * 3]) > 0.05 && (chest < 0 || z > mesh.base[chest * 3 + 2])) chest = v;
+      if (mesh.regions[v] === 0 && y > 0.44 && y < 0.54 && Math.abs(mesh.base[v * 3]) < 0.04 && fields.fields.nipple[v] < 0.01 && (chest < 0 || z > mesh.base[chest * 3 + 2])) chest = v;
+      if (nipple < 0 || fields.fields.nipple[v] > fields.fields.nipple[nipple]) nipple = v;
       if (mesh.regions[v] === 1 && (crown < 0 || y > mesh.base[crown * 3 + 1])) crown = v;
     }
     const art = Uint8Array.from(flat);
@@ -255,11 +256,14 @@ describe('rule-based skin', () => {
       for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) art.fill(60, (y * SIZE + x) * 3, (y * SIZE + x) * 3 + 3);
     };
     const chestTexel = texelOfVertex(chest, SIZE);
+    const nippleTexel = texelOfVertex(nipple, SIZE);
     const crownTexel = texelOfVertex(crown, SIZE);
     dot(chestTexel);
+    dot(nippleTexel);
     dot(crownTexel);
     const lifted = liftLineSet(art, SIZE, reference(), { scales: style.fieldScales });
     expect(lifted.data[chestTexel * 3], 'a line on the chest is kept').toBeLessThan(100);
+    expect(lifted.data[nippleTexel * 3], 'art nipples are masked out so they never double up').toBe(LINE_NEUTRAL);
     expect(lifted.data[crownTexel * 3], 'the head is left to art transfer').toBe(LINE_NEUTRAL);
   }, 60_000);
 

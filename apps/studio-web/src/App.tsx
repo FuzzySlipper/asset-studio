@@ -40,6 +40,7 @@ import { PluginInspectorSlot, PluginTabView, preloadProjectPluginLoaders } from 
 import { MotionStudioView } from './MotionStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
 import { ImageGenStudioView } from './ImageGenStudioView.js';
+import { MeshThumb, recordMeshFile } from './MeshThumb.js';
 import { StageSurfaceBar, type StageSurfaceTab } from './StageSurfaceBar.js';
 import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js';
 
@@ -859,6 +860,7 @@ export function App() {
                   {filteredRecords.slice(0, 240).map((rec) => {
                     const rev = reviews[rec.id];
                     const thumb = recordThumbUrl(route.project, rec);
+                    const meshFile = thumb ? undefined : recordMeshFile(rec);
                     return (
                       <div
                         key={rec.id}
@@ -877,6 +879,18 @@ export function App() {
                           </div>
                           {thumb ? (
                             <img src={thumb} alt={rec.name} class={samplingClass} loading="lazy" />
+                          ) : meshFile ? (
+                            <MeshThumb
+                              projectId={route.project}
+                              file={meshFile}
+                              alt={rec.name}
+                              fallback={
+                                <div class="as-stage-glyph">
+                                  {kindGlyph(rec.kind)}
+                                  <span>{rec.kind}</span>
+                                </div>
+                              }
+                            />
                           ) : (
                             <div class="as-stage-glyph">
                               {kindGlyph(rec.kind)}
@@ -1651,7 +1665,13 @@ function AssetDetailView({
                 onClick={() => onSelectAsset(sib.id)}
               >
                 <span class="as-film-thumb">
-                  {thumb ? <img src={thumb} alt="" class={samplingClass} loading="lazy" /> : kindGlyph(sib.kind)}
+                  {thumb ? (
+                    <img src={thumb} alt="" class={samplingClass} loading="lazy" />
+                  ) : recordMeshFile(sib) ? (
+                    <MeshThumb projectId={projectId} file={recordMeshFile(sib)!} alt="" fallback={kindGlyph(sib.kind)} />
+                  ) : (
+                    kindGlyph(sib.kind)
+                  )}
                 </span>
                 <span style="min-width:0;flex:1">
                   <div class="as-film-name">{sib.name}</div>

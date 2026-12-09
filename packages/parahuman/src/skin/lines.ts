@@ -187,6 +187,7 @@ export function liftLineSet(art: Uint8Array, size: number, params: HumanParams, 
 
   const mask = new Float32Array(n);
   const trust = new Float32Array(n);
+  const nippleSeed = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const raw = atlas.tri[i];
     if (raw === -1) continue;
@@ -199,14 +200,20 @@ export function liftLineSet(art: Uint8Array, size: number, params: HumanParams, 
     const w1 = atlas.w1[i];
     const w2 = 1 - w0 - w1;
     const at = (f: Float32Array): number => w0 * f[a] + w1 * f[b] + w2 * f[c];
+    if (at(fields.nipple) > 0.05) nippleSeed[i] = 1;
     // Trust the art only where it is skin drawing an artist could see while painting a turnaround:
-    // off the cloth and the head, short of the hands and feet, and out of the places a turnaround
-    // only shows edge-on (armpits, the flank under the arm, the inner thigh), where projected art smears.
+    // off the cloth, the head, and the nipples (painted procedurally from the mesh so art nipples
+    // never double up with the procedural areola), short of the hands and feet, and out of places
+    // a turnaround only shows edge-on (armpits, flank under the arm, inner thigh).
     trust[i] =
       (1 - smoothstep(-0.03, -0.012, at(fields.briefs))) *
       (1 - smoothstep(0.1, 0.4, at(fields.head))) *
       (1 - smoothstep(0.1, 0.5, at(fields.extremity))) *
       smoothstep(hidden[0], hidden[1], at(fields.ao));
+  }
+  const nippleHalo = blur(nippleSeed, size, 18 * (size / 2048));
+  for (let i = 0; i < n; i++) {
+    if (nippleHalo[i] > 0.01) trust[i] *= 1 - smoothstep(0.02, 0.14, nippleHalo[i]);
   }
   const trustSoft = blur(trust, size, 2 * (size / 2048));
   for (let i = 0; i < n; i++) trust[i] = Math.min(trust[i], trustSoft[i]);

@@ -1,0 +1,49 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "gothic-riveted",
+  "slot": "pauldrons",
+  "label": "Gothic Riveted Plate Pauldron",
+  "tags": [
+    "steel",
+    "knight",
+    "heavy-armor",
+    "gothic"
+  ],
+  "file": "pauldrons/gothic-riveted.glb",
+  "mirror": true,
+  "source": "blip3d-text",
+  "prompt": "a single medieval weathered dark iron articulated shoulder pauldron armor piece with three overlapping curved plates, small rivets, raised neck flange rim, hollow curved underside",
+  "rawTris": 199733,
+  "tris": 2600,
+  "verts": 1288,
+  "uvIslands": 268,
+  "glbBytes": 788960,
+  "boundsMin": [
+    -0.4886,
+    -0.3197,
+    -0.4952
+  ],
+  "boundsMax": [
+    0.4867,
+    0.3242,
+    0.496
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      -12.0
+    ],
+    "scaleMult": [
+      1.06,
+      1.15,
+      1.06
+    ],
+    "offsetM": [
+      0.002,
+      -0.004,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-08T23:33:17Z"
+}

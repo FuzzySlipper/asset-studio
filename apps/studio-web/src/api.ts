@@ -321,3 +321,350 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return data as T;
 }
+
+// --- Image Gen & Training Studio Types ---
+
+export interface ImageGenPromptSection {
+  id: string;
+  label?: string;
+  role: 'generic' | 'variable';
+  text: string;
+}
+
+export interface ImageGenPromptVariable {
+  name: string;
+  label?: string;
+  type: 'string' | 'enum' | 'image' | 'number';
+  default?: unknown;
+  options?: string[];
+  required?: boolean;
+  example?: string;
+  description?: string;
+}
+
+export interface ImageGenPromptTarget {
+  nodeId: string;
+  input: string;
+  sectionIds?: string[];
+  isNegative?: boolean;
+}
+
+export interface ImageGenPromptTemplate {
+  joiner?: string;
+  sections?: ImageGenPromptSection[];
+  negativePrompt?: string;
+  variables?: ImageGenPromptVariable[];
+  targets?: ImageGenPromptTarget[];
+}
+
+export interface ImageGenStageSummary {
+  name: string;
+  nodeId?: string;
+  unet?: string;
+  steps?: number;
+  cfg?: number;
+  sampler?: string;
+  scheduler?: string;
+  denoise?: number;
+}
+
+export interface ImageGenLoRAUsage {
+  name: string;
+  strengthModel: number;
+  strengthClip?: number;
+  nodeId?: string;
+  trainingModelId?: string;
+}
+
+export interface ImageGenGraphSummary {
+  provider?: string;
+  stages?: ImageGenStageSummary[];
+  resolution?: { width: number; height: number };
+  models?: string[];
+  loras?: ImageGenLoRAUsage[];
+  controlnets?: string[];
+  customNodes?: string[];
+  nodeCount?: number;
+}
+
+export interface ImageGenAuxAsset {
+  name: string;
+  path: string;
+  role?: string;
+  nodeId?: string;
+  input?: string;
+  sha256?: string;
+}
+
+export interface ImageGenWorkflow {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  engine: 'comfyui' | 'external';
+  tags?: string[];
+  status: string;
+  activeVersion: number;
+  recommendedVersion?: number;
+  latestVersion: number;
+  forkedFrom?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImageGenWorkflowListItem extends ImageGenWorkflow {
+  activeSummary?: ImageGenGraphSummary;
+  activeLabel?: string;
+  versionCount: number;
+  exampleCount: number;
+  byVersion?: Record<string, number>;
+  previewLinks?: ImageGenLink[];
+}
+
+export interface ImageGenWorkflowVersion {
+  workflowId: string;
+  version: number;
+  label?: string;
+  parentVersion?: number;
+  changelog?: string;
+  status?: string;
+  author?: string;
+  createdAt: string;
+  contentHash: string;
+  structureHash?: string;
+  promptTemplate: ImageGenPromptTemplate;
+  graph?: {
+    apiFile?: string;
+    uiFile?: string;
+    auxiliaryAssets?: ImageGenAuxAsset[];
+  };
+  summary: ImageGenGraphSummary;
+  notes?: string;
+  preferredHosts?: string[];
+}
+
+export interface ImageGenLink {
+  id: string;
+  workflowId: string;
+  workflowVersion: number;
+  runId?: string;
+  targetKind: 'catalog_asset' | 'concept_candidate' | 'review_batch_item' | 'example';
+  targetRef: string;
+  filePath?: string;
+  sha256?: string;
+  seed?: string;
+  vars?: Record<string, unknown>;
+  renderedPrompt?: string;
+  inputRefs?: string[];
+  matchSource: string;
+  featured: boolean;
+  note?: string;
+  createdAt: string;
+  imageUrl?: string;
+  workflowName?: string;
+  activeVersion?: number;
+  isOutdated?: boolean;
+}
+
+export interface ImageGenVersionDiff {
+  workflowId: string;
+  fromVersion: number;
+  toVersion: number;
+  structureChanged: boolean;
+  loras?: Array<{
+    name: string;
+    change: 'added' | 'removed' | 'modified';
+    fromStrengthModel?: number;
+    toStrengthModel?: number;
+  }>;
+  promptSections?: Array<{
+    id: string;
+    label?: string;
+    change: 'added' | 'removed' | 'modified';
+    fromText?: string;
+    toText?: string;
+  }>;
+  negativeChanged?: boolean;
+  fromNegative?: string;
+  toNegative?: string;
+  scalarChanges?: Array<{ field: string; from?: unknown; to?: unknown }>;
+  addedModels?: string[];
+  removedModels?: string[];
+  addedControlNets?: string[];
+  removedControlNets?: string[];
+  addedCustomNodes?: string[];
+  removedCustomNodes?: string[];
+}
+
+export interface ImageGenRun {
+  id: string;
+  workflowId: string;
+  workflowVersion: number;
+  status: string;
+  hostId?: string;
+  hostUrl?: string;
+  comfyPromptId?: string;
+  vars?: Record<string, unknown>;
+  renderedPrompt?: string;
+  seeds?: string[];
+  inputs?: string[];
+  outputs?: Array<{ path: string; sha256?: string; seed?: string; linkId?: string }>;
+  reviewBatchId?: string;
+  durationMs?: number;
+  error?: string;
+  triggeredBy?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface ImageGenHostStatus {
+  id: string;
+  label: string;
+  url: string;
+  role?: string;
+  reachable: boolean;
+  error?: string;
+  runningCount: number;
+  pendingCount: number;
+  runningIds?: string[];
+  pendingIds?: string[];
+  gpuName?: string;
+  vramTotalMb?: number;
+  vramFreeMb?: number;
+  loraCount?: number;
+  missingLoras?: string[];
+  presentLoras?: string[];
+  checkedAt: string;
+}
+
+export interface ImageGenDataset {
+  id: string;
+  name: string;
+  description?: string;
+  triggerToken?: string;
+  captionInstruction?: string;
+  bannedCaptionTerms?: string[];
+  tags?: string[];
+  activeVersion: number;
+  latestVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImageGenDatasetVersion {
+  datasetId: string;
+  version: number;
+  label?: string;
+  parentVersion?: number;
+  changelog?: string;
+  createdAt: string;
+  triggerToken?: string;
+  captionInstruction?: string;
+  bannedCaptionTerms?: string[];
+  storage: { localDir?: string; cachedAliases?: Record<string, string> };
+  sources?: Array<{ kind: string; workflowId?: string; version?: number; path?: string; note?: string }>;
+  buckets?: Array<{ id: string; label: string; count: number }>;
+  stats: {
+    imageCount: number;
+    captionedCount: number;
+    missingCaptionCount: number;
+    missingTriggerCount: number;
+    bannedTermHits: number;
+    resolutions?: Record<string, number>;
+  };
+  holdoutPrompts?: Array<{ id: string; label?: string; prompt: string; seeds?: number[]; note?: string }>;
+  excludedFiles?: string[];
+}
+
+export interface ImageGenDatasetValidation {
+  ok: boolean;
+  dir: string;
+  stats: ImageGenDatasetVersion['stats'];
+  buckets: Array<{ id: string; label: string; count: number }>;
+  issues?: string[];
+  items: Array<{
+    filename: string;
+    relPath: string;
+    bucket?: string;
+    width?: number;
+    height?: number;
+    caption?: string;
+    hasCaption: boolean;
+    missingTrigger: boolean;
+    bannedHits?: string[];
+    excluded?: boolean;
+    imageUrl: string;
+  }>;
+}
+
+export interface ImageGenTrainingModel {
+  id: string;
+  name: string;
+  family?: string;
+  description?: string;
+  baseModel: string;
+  baseUnet?: string;
+  inferenceTargets?: string[];
+  triggerToken?: string;
+  status: string;
+  promoted?: {
+    runId: string;
+    checkpointStep: number;
+    sourceFilename: string;
+    publishedFilename: string;
+    recommendedStrength?: { min: number; max: number; default: number };
+    gotchas?: string;
+    syncedHosts?: string[];
+    promotedAt: string;
+  };
+  tags?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImageGenTrainingRun {
+  id: string;
+  modelId: string;
+  datasetRef?: string;
+  status: string;
+  host?: string;
+  algorithm?: string;
+  hyperparams: {
+    rank?: number;
+    learningRate?: number;
+    batchSize?: number;
+    trainingDtype?: string;
+    checkpointDepth?: number;
+    bucket?: boolean;
+    offload?: boolean;
+    totalSteps?: number;
+    cachedDataset?: string;
+  };
+  segments?: Array<{
+    segment: number;
+    steps: number;
+    totalSteps: number;
+    from?: string;
+    saved: string;
+    promptId?: string;
+    durationSec?: number;
+    finishedAt?: string;
+    evals?: Array<{
+      reviewBatchId?: string;
+      summary?: string;
+      verdict?: string;
+      createdAt?: string;
+    }>;
+  }>;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface ImageGenWorkflowUsageRef {
+  workflowId: string;
+  workflowName: string;
+  version: number;
+  isActive: boolean;
+  loraName: string;
+  strengthModel: number;
+}

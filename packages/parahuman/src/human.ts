@@ -35,6 +35,8 @@ export interface HumanOptions {
   outfit?: CapturedOutfit;
   params?: Partial<HumanParams>;
   quality?: HumanQuality;
+  /** Optional override for draped garment panel density (defaults to `quality`). */
+  clothQuality?: HumanQuality;
   surfaceMode?: SurfaceMode;
   textures?: boolean;
   seed?: number;
@@ -61,6 +63,7 @@ export interface HumanModel {
   readonly sockets: Readonly<Record<string, Object3D>>;
   readonly landmarks: readonly LandmarkInfo[];
   readonly quality: HumanQuality;
+  readonly clothQuality: HumanQuality;
   readonly surfaceMode: SurfaceMode;
   readonly wig?: WigSurface;
   readonly outfit?: CapturedOutfit;
@@ -104,6 +107,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   const defaults = createDefaultParams();
   let params = resolveParams(defaults, { ...options.params, 'frame.basis': 'mpfb' });
   let quality: HumanQuality = options.quality ?? 'medium';
+  let clothQuality: HumanQuality | undefined = options.clothQuality;
   let mode: SurfaceMode = options.surfaceMode ?? 'styled';
   let wig = options.wig && readWigSurface(options.wig);
   let outfit = options.outfit && readCapturedOutfit(options.outfit);
@@ -114,6 +118,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     wig,
     outfit,
     quality,
+    clothQuality,
   });
   let anatomy: Anatomy = built.anatomy;
   const skeleton: BuiltSkeleton = built.skeleton;
@@ -178,6 +183,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       wig: nextWig ?? undefined,
       outfit: nextOutfit ?? undefined,
       quality: nextQuality,
+      clothQuality,
     });
     disposeSurfaces(surfaces);
     surfaces = rebuilt.surfaces;
@@ -213,6 +219,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     get face() { return surfaces.face; },
     get seams() { return surfaces.seams; },
     get quality() { return quality; },
+    get clothQuality() { return clothQuality ?? quality; },
     get surfaceMode() { return mode; },
     get wig() { return wig; },
     get outfit() { return outfit; },

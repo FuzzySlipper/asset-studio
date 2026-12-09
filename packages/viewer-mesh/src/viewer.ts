@@ -153,7 +153,7 @@ export interface MeshViewerHandle extends ViewportHandle {
   getPaintMarks(): ReviewPaintMark[];
 }
 
-function disposeObject3D(obj: THREE.Object3D): void {
+export function disposeObject3D(obj: THREE.Object3D): void {
   obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
       child.geometry.dispose();
@@ -167,6 +167,49 @@ function disposeObject3D(obj: THREE.Object3D): void {
         std.emissiveMap?.dispose();
         m.dispose();
       }
+    }
+  });
+}
+
+const sharedGltfLoader = new GLTFLoader();
+
+/**
+ * Load a mesh source through the registered custom loaders (by explicit format or
+ * extension) or fall back to glTF/GLB. Raw Gaussian-splat POINTS primitives that ride
+ * alongside a triangle mesh in hybrid GLBs are hidden, because Three.js would draw them
+ * as frozen 1px dots next to the animated mesh.
+ */
+export async function loadMeshSource(src: string, format?: string): Promise<CustomMeshLoadResult> {
+  const custom = findCustomLoader(src, format);
+  let object: THREE.Object3D;
+  let animations: THREE.AnimationClip[] = [];
+  if (custom) {
+    const res = await custom(src, { three: THREE });
+    object = res.object;
+    animations = res.animations ?? [];
+  } else {
+    const gltf = await sharedGltfLoader.loadAsync(src);
+    object = gltf.scene;
+    animations = gltf.animations ?? [];
+  }
+  hideSplatPointsBesideMeshes(object);
+  return { object, animations };
+}
+
+function hideSplatPointsBesideMeshes(root: THREE.Object3D): void {
+  let hasTriangleMesh = false;
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) hasTriangleMesh = true;
+  });
+  if (!hasTriangleMesh) return;
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Points) {
+      const geo = obj.geometry;
+      const isSplatCloud =
+        Boolean(obj.userData?.gaussianSplats) ||
+        (Boolean(geo?.getAttribute('_scale')) && Boolean(geo?.getAttribute('_rotation'))) ||
+        (Boolean(geo?.getAttribute('_SCALE')) && Boolean(geo?.getAttribute('_ROTATION')));
+      if (isSplatCloud) obj.visible = false;
     }
   });
 }
@@ -588,19 +631,9 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
   const load = async (src: string, format?: string): Promise<void> => {
     const token = gate.next();
     try {
-      const custom = findCustomLoader(src, format);
-      let loadedObj: THREE.Object3D;
-      let loadedClips: THREE.AnimationClip[] = [];
-
-      if (custom) {
-        const res = await custom(src, { three: THREE });
-        loadedObj = res.object;
-        loadedClips = res.animations ?? [];
-      } else {
-        const gltf = await gltfLoader.loadAsync(src);
-        loadedObj = gltf.scene;
-        loadedClips = gltf.animations ?? [];
-      }
+      const loaded = await loadMeshSource(src, format);
+      const loadedObj = loaded.object;
+      const loadedClips = loaded.animations ?? [];
 
       if (!gate.isCurrent(token) || disposed) {
         disposeObject3D(loadedObj);
@@ -621,27 +654,6 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
 
       currentRoot = loadedObj;
       animations = loadedClips;
-      // Hybrid GLBs carry both a skinned PBR base mesh (`splatBaseMesh`) and a Gaussian splat
-      // `mode: 0` POINTS primitive. Three.js GLTFLoader instantiates POINTS unskinned as 1px dots,
-      // which sit frozen next to the animated mesh; hide raw splat POINTS when a mesh is present.
-      let hasTriangleMesh = false;
-      currentRoot.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) hasTriangleMesh = true;
-      });
-      if (hasTriangleMesh) {
-        currentRoot.traverse((obj) => {
-          if (obj instanceof THREE.Points) {
-            const geo = obj.geometry;
-            const isSplatCloud =
-              Boolean(obj.userData?.gaussianSplats) ||
-              (Boolean(geo?.getAttribute('_scale')) && Boolean(geo?.getAttribute('_rotation'))) ||
-              (Boolean(geo?.getAttribute('_SCALE')) && Boolean(geo?.getAttribute('_ROTATION')));
-            if (isSplatCloud) {
-              obj.visible = false;
-            }
-          }
-        });
-      }
       mixer = animations.length ? new THREE.AnimationMixer(currentRoot) : null;
       activeClip = '';
       scene.add(currentRoot);

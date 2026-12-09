@@ -184,7 +184,7 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
         // stay), stronger where this body has muscle form, and uneven from character to character.
         const local = Math.min(1.3, Math.max(0.4, 0.55 + 0.45 * Math.min(muscleScale, 1.5) * (Math.abs(s[I.mlight]) + s[I.cut])));
         const uneven = 0.8 + 0.4 * (0.5 + 0.5 * s[C_UNEVEN]);
-        const k = style.lineGain * lineRel * local * uneven;
+        const k = style.lineGain * lineRel * local * uneven * (1 - smoothstep(0.04, 0.25, s[I.nipple]));
         const fx = Math.min(lk, Math.max(0, x * lineScale + lineWarp * s[C_WARP_U]));
         const fy = Math.min(lk, Math.max(0, y * lineScale + lineWarp * s[C_WARP_V]));
         const ix = Math.min(lk - 1, Math.floor(fx));
@@ -202,8 +202,8 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
 
       // Blush: knees, elbows, knuckles, feet, shoulders. Its strength varies over the body with the seed.
       const blush = s[I.blush] * style.blushStrength * (0.75 + 0.5 * (0.5 + 0.5 * s[C_BLUSH_N]));
-      // Areola: a darker, redder disc where the nipple slider acts.
-      const areola = 0.85 * smoothstep(0.08, 0.3, s[I.nipple]);
+      // Areola: softly darken and warm the shaded pectoral skin where the nipple slider acts.
+      const areola = 0.58 * smoothstep(0.06, 0.45, s[I.nipple]);
       // Moles: a handful of seeded dots, and a fine grain so flat areas are not plastic.
       const px = s[C_POS];
       const py = s[C_POS + 1];
@@ -213,10 +213,11 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
           ? 0.5 * smoothstep(0.972 - 0.012 * (0.5 + 0.5 * s[C_DENSITY]), 0.985, valueNoise(px, py, pz, 260, seed + 7))
           : 0;
       const grain = 1 + 0.012 * valueNoise(px, py, pz, 900, seed + 3);
-      const areolaTint = [1.02, 0.8, 0.78];
+      const areolaTint = [0.92, 0.72, 0.68];
       for (let cc = 0; cc < 3; cc++) {
         let v = col[cc] * (1 - blush + style.blushRgb[cc] * blush);
-        v = v * (1 - areola) + areolaRgb[cc] * areolaTint[cc] * areola;
+        const tintedAreola = v * areolaTint[cc] * 0.72 + areolaRgb[cc] * areolaTint[cc] * 0.28;
+        v = v * (1 - areola) + tintedAreola * areola;
         v = v * (1 - mole) + moleRgb[cc] * mole;
         col[cc] = v * grain;
       }

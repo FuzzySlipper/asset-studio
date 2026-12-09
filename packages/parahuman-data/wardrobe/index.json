@@ -1,0 +1,123 @@
+{
+  "schema": "parahuman-wardrobe-index/1",
+  "pieces": [
+    {
+      "id": "ranger-pouched",
+      "slot": "belt",
+      "label": "Ranger Pouched Leather Belt",
+      "tags": [
+        "leather",
+        "brass",
+        "pouches",
+        "ranger",
+        "medieval"
+      ],
+      "file": "belt/ranger-pouched.glb",
+      "meta": "belt/ranger-pouched.json",
+      "mirror": false,
+      "tris": 1798,
+      "uvIslands": 162,
+      "glbBytes": 1185196,
+      "source": "blip3d-multiview",
+      "updatedAt": "2026-12-09T10:10:19Z"
+    },
+    {
+      "id": "riding-cuffed",
+      "slot": "boots",
+      "label": "Cuffed Leather Riding Boot",
+      "tags": [
+        "leather",
+        "ranger",
+        "medieval",
+        "riding"
+      ],
+      "file": "boots/riding-cuffed.glb",
+      "meta": "boots/riding-cuffed.json",
+      "mirror": true,
+      "tris": 2400,
+      "uvIslands": 82,
+      "glbBytes": 913296,
+      "source": "blip3d-text",
+      "updatedAt": "2026-12-08T23:33:07Z"
+    },
+    {
+      "id": "ranger-plated",
+      "slot": "bracers",
+      "label": "Ranger Plated Leather Bracer",
+      "tags": [
+        "leather",
+        "steel",
+        "riveted",
+        "ranger",
+        "medieval"
+      ],
+      "file": "bracers/ranger-plated.glb",
+      "meta": "bracers/ranger-plated.json",
+      "mirror": true,
+      "tris": 1800,
+      "uvIslands": 167,
+      "glbBytes": 1264124,
+      "source": "blip3d-multiview",
+      "updatedAt": "2026-12-09T08:22:41Z"
+    },
+    {
+      "id": "scout-sallet",
+      "slot": "helmet",
+      "label": "Ranger Iron & Leather Scout Helm",
+      "tags": [
+        "iron",
+        "leather",
+        "riveted",
+        "open-face",
+        "ranger",
+        "medieval"
+      ],
+      "file": "helmet/scout-sallet.glb",
+      "meta": "helmet/scout-sallet.json",
+      "mirror": false,
+      "tris": 2799,
+      "uvIslands": 353,
+      "glbBytes": 1208296,
+      "source": "pixal3d-mv",
+      "updatedAt": "2026-12-09T10:10:23Z"
+    },
+    {
+      "id": "gothic-riveted",
+      "slot": "pauldrons",
+      "label": "Gothic Riveted Plate Pauldron",
+      "tags": [
+        "steel",
+        "knight",
+        "heavy-armor",
+        "gothic"
+      ],
+      "file": "pauldrons/gothic-riveted.glb",
+      "meta": "pauldrons/gothic-riveted.json",
+      "mirror": true,
+      "tris": 2600,
+      "uvIslands": 268,
+      "glbBytes": 788960,
+      "source": "blip3d-text",
+      "updatedAt": "2026-12-08T23:33:17Z"
+    },
+    {
+      "id": "scout-3plate",
+      "slot": "pauldrons",
+      "label": "Weathered Scout 3-Plate Pauldron",
+      "tags": [
+        "iron",
+        "ranger",
+        "scout",
+        "light-armor"
+      ],
+      "file": "pauldrons/scout-3plate.glb",
+      "meta": "pauldrons/scout-3plate.json",
+      "mirror": true,
+      "tris": 2000,
+      "uvIslands": 127,
+      "glbBytes": 1004020,
+      "source": "blip3d-image",
+      "updatedAt": "2026-12-08T23:33:12Z"
+    }
+  ]
+}

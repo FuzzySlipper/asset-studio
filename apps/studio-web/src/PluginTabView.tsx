@@ -81,6 +81,17 @@ export function resolvePluginModuleUrl(projectId: string, plugin: PluginSummary)
 }
 
 const preloadedPluginUrls = new Set<string>();
+const pendingPluginPreloads = new Set<Promise<void>>();
+
+/**
+ * Resolves once every plugin module preload started so far has settled, so callers that
+ * render meshes outside `<as-mesh-viewer>` (e.g. grid thumbnails) see plugin `meshLoaders`.
+ */
+export async function pluginLoadersReady(): Promise<void> {
+  while (pendingPluginPreloads.size) {
+    await Promise.all([...pendingPluginPreloads]);
+  }
+}
 
 export function registerPluginMeshLoaders(mod: LoadedPluginModule): void {
   if (!mod.meshLoaders || typeof mod.meshLoaders !== 'object') return;
@@ -102,11 +113,15 @@ export function preloadProjectPluginLoaders(projectId: string, plugins: PluginSu
     const url = resolvePluginModuleUrl(projectId, plugin);
     if (!url || preloadedPluginUrls.has(url)) continue;
     preloadedPluginUrls.add(url);
-    void dynamicImport(url)
+    const pending: Promise<void> = dynamicImport(url)
       .then((mod) => registerPluginMeshLoaders(mod))
       .catch(() => {
         preloadedPluginUrls.delete(url);
+      })
+      .finally(() => {
+        pendingPluginPreloads.delete(pending);
       });
+    pendingPluginPreloads.add(pending);
   }
 }
 

@@ -17,6 +17,8 @@ workspace/
 packages/parahuman-data/packs/
 packages/parahuman/.mpfb-json/
 packages/parahuman-data/wigs/sources/
+packages/parahuman-data/wardrobe/sources/
+packages/parahuman-data/wardrobe/audits/
 packages/motion-data/packs/*
 !packages/motion-data/packs/.gitkeep
 packages/motion-data/raw/*
@@ -40,11 +42,13 @@ packages/motion-data/raw/*
 .runtime/
 .cache/
 
-# Python caches
+# Python caches & quarantined ML venvs
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+workers/py/nedo_drape/.venv/
+workers/py/nedo_drape/vendor/
 
 # OS / editor noise
 .DS_Store

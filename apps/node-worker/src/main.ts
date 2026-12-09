@@ -91,12 +91,17 @@ async function ensurePacks(explicitDir?: string): Promise<string> {
 function resolveRequestedParams(req: Record<string, unknown>): {
   preset: string;
   quality: HumanQuality;
+  clothQuality?: HumanQuality;
   surface: SurfaceMode;
   params: Partial<HumanParams>;
 } {
   const preset = typeof req.preset === 'string' && req.preset ? req.preset : 'mpfb-wayfarer';
   const quality: HumanQuality =
     req.quality === 'low' || req.quality === 'medium' || req.quality === 'high' ? req.quality : 'medium';
+  const clothQuality: HumanQuality | undefined =
+    req.clothQuality === 'low' || req.clothQuality === 'medium' || req.clothQuality === 'high'
+      ? req.clothQuality
+      : undefined;
   const surface: SurfaceMode =
     req.surface === 'stick' || req.surface === 'mannequin' || req.surface === 'blockout' || req.surface === 'styled'
       ? req.surface
@@ -115,20 +120,21 @@ function resolveRequestedParams(req: Record<string, unknown>): {
       }
     }
   }
-  return { preset, quality, surface, params: merged as Partial<HumanParams> };
+  return { preset, quality, clothQuality, surface, params: merged as Partial<HumanParams> };
 }
 
 async function getOrBuildHuman(req: Record<string, unknown>): Promise<HumanModel> {
   await ensurePacks(typeof req.packsDir === 'string' ? req.packsDir : undefined);
   const cfg = resolveRequestedParams(req);
   const wigId = typeof req.wig === 'string' && req.wig.trim() ? req.wig.trim() : '';
-  const key = JSON.stringify([cfg.preset, cfg.quality, cfg.surface, cfg.params, wigId]);
+  const key = JSON.stringify([cfg.preset, cfg.quality, cfg.clothQuality ?? '', cfg.surface, cfg.params, wigId]);
   if (!cachedHuman || key !== cachedKey) {
     cachedHuman?.dispose();
     const wig = wigId ? loadReferenceWig(wigId) : undefined;
     cachedHuman = createHuman({
       params: cfg.params,
       quality: cfg.quality,
+      clothQuality: cfg.clothQuality,
       surfaceMode: cfg.surface,
       wig,
       textures: false,

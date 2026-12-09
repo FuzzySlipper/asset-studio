@@ -385,7 +385,7 @@ export function randomParams(seed: number, base?: HumanParams): RandomizedHuman 
     'body.shoulderWidth': Math.min(1.14, Math.max(0.88, shoulder)),
     'body.chestWidth': Math.min(1.12, Math.max(0.88, 1 + muscle * 0.05 + range(-0.025, 0.025))),
     'body.chestDepth': Math.min(1.12, Math.max(0.88, 1 + muscle * 0.04 + fat * 0.04 + range(-0.02, 0.025))),
-    'body.chestShape': gender < 0.4 ? range(0.45, 0.88) : range(0.1, 0.3),
+    'body.chestShape': gender < 0.4 ? range(0.45, 0.88) : range(0.0, 0.18),
     'body.waistWidth': Math.min(1.15, Math.max(0.86, waist)),
     'body.hipWidth': Math.min(1.12, Math.max(0.88, hips)),
     'body.belly': Math.min(0.85, Math.max(0.02, fat * 0.72 + range(-0.08, 0.1))),

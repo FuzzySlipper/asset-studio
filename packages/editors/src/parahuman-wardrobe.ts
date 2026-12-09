@@ -1,0 +1,942 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { BoneId, HumanModel } from '@asset-studio/parahuman';
+
+export const WARDROBE_SLOTS = ['boots', 'pauldrons', 'bracers', 'belt', 'helmet'] as const;
+export type WardrobeSlot = (typeof WARDROBE_SLOTS)[number];
+
+export interface WardrobeIndexEntry {
+  id: string;
+  slot: WardrobeSlot;
+  label: string;
+  tags?: string[];
+  file: string;
+  meta: string;
+  mirror: boolean;
+  tris: number;
+  uvIslands: number;
+  glbBytes: number;
+  source?: string;
+}
+
+export interface WardrobeIndex {
+  schema: string;
+  pieces: WardrobeIndexEntry[];
+}
+
+export interface WardrobeFitConfig {
+  sourceSide?: 'L' | 'R';
+  rotDeg?: [number, number, number];
+  scaleMult?: [number, number, number];
+  offsetM?: [number, number, number];
+  targetHeightM?: number;
+  targetWidthM?: number;
+  targetLengthM?: number;
+  cuffFlare?: number;
+  tuckMaxRadM?: number;
+  radialClearanceM?: number;
+}
+
+export interface WardrobePieceMeta {
+  schema?: string;
+  id: string;
+  slot: WardrobeSlot;
+  label?: string;
+  mirror?: boolean;
+  tris?: number;
+  uvIslands?: number;
+  source?: string;
+  fit?: WardrobeFitConfig;
+}
+
+export interface LoadedWardrobePiece {
+  slot: WardrobeSlot;
+  id: string;
+  meta: WardrobePieceMeta;
+  /** Source meshes extracted from GLB (untransformed, local space). */
+  parts: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }>;
+}
+
+export interface WardrobeLiveTweak {
+  swapLR?: boolean;
+  scale?: number;
+  offsetX?: number;
+  offsetY?: number;
+  offsetZ?: number;
+  rotY?: number;
+  rotZ?: number;
+}
+
+export interface FittedSlotDebugInfo {
+  slot: WardrobeSlot;
+  pieceId: string;
+  tris: number;
+  targetBox?: THREE.Box3;
+  fittedBox?: THREE.Box3;
+  bones: BoneId[];
+  cuffOffsetMm?: number;
+  ankleOffsetMm?: number;
+  soleMinYMm?: number;
+  culledSkinTris?: number;
+  alignedOk?: boolean;
+}
+
+export interface MountedWardrobeState {
+  attachedNodes: Array<{ parent: THREE.Object3D; node: THREE.Object3D }>;
+  hiddenProcedural: Array<{ mesh: THREE.Object3D; prevVisible: boolean }>;
+  restoredIndices: Array<{ geometry: THREE.BufferGeometry; prevIndex: THREE.BufferAttribute | null }>;
+  disposables: Array<{ dispose(): void }>;
+  debugSlots: FittedSlotDebugInfo[];
+}
+
+const gltfLoader = new GLTFLoader();
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function makeEulerMatrix(rotDeg: [number, number, number]): THREE.Matrix4 {
+  const rx = THREE.MathUtils.degToRad(rotDeg[0] || 0);
+  const ry = THREE.MathUtils.degToRad(rotDeg[1] || 0);
+  const rz = THREE.MathUtils.degToRad(rotDeg[2] || 0);
+  // Matches fit_wardrobe.py: rot_z(rz) @ rot_y(ry) @ rot_x(rx) -> Euler XYZ
+  return new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ'));
+}
+
+function mirrorGeometryX(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = src.clone();
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    pos.setX(i, -pos.getX(i));
+  }
+  pos.needsUpdate = true;
+  const idx = g.getIndex();
+  if (idx) {
+    for (let i = 0; i + 2 < idx.count; i += 3) {
+      const b = idx.getX(i + 1);
+      const c = idx.getX(i + 2);
+      idx.setX(i + 1, c);
+      idx.setX(i + 2, b);
+    }
+    idx.needsUpdate = true;
+  } else {
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      const x1 = pos.getX(i + 1), y1 = pos.getY(i + 1), z1 = pos.getZ(i + 1);
+      pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2));
+      pos.setXYZ(i + 2, x1, y1, z1);
+    }
+    pos.needsUpdate = true;
+  }
+  g.computeVertexNormals();
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+  return g;
+}
+
+function mergeWorldBox(mesh: THREE.Object3D | undefined): THREE.Box3 | null {
+  if (!mesh) return null;
+  const prevVis = mesh.visible;
+  mesh.visible = true;
+  mesh.updateWorldMatrix(true, false);
+  const box = new THREE.Box3();
+  if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+    const sm = mesh as THREE.SkinnedMesh;
+    const pos = sm.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (pos) {
+      const v = new THREE.Vector3();
+      // Sample skinned vertices cleanly so box reflects portrait pose
+      const step = Math.max(1, Math.floor(pos.count / 1500));
+      for (let i = 0; i < pos.count; i += step) {
+        v.fromBufferAttribute(pos, i);
+        sm.applyBoneTransform(i, v);
+        v.applyMatrix4(sm.matrixWorld);
+        box.expandByPoint(v);
+      }
+    }
+  } else {
+    box.setFromObject(mesh);
+  }
+  mesh.visible = prevVis;
+  return box.isEmpty() ? null : box;
+}
+
+function getBoneWorldPos(human: HumanModel, boneId: BoneId): THREE.Vector3 | null {
+  const b = human.skeleton.bones.get(boneId);
+  if (!b) return null;
+  b.updateWorldMatrix(true, false);
+  return new THREE.Vector3().setFromMatrixPosition(b.matrixWorld);
+}
+
+function computeCombinedBounds(geoms: THREE.BufferGeometry[]): THREE.Box3 {
+  const box = new THREE.Box3();
+  for (const g of geoms) {
+    g.computeBoundingBox();
+    if (g.boundingBox) box.union(g.boundingBox);
+  }
+  return box;
+}
+
+function countGeomTris(geoms: THREE.BufferGeometry[]): number {
+  let n = 0;
+  for (const g of geoms) {
+    const idx = g.getIndex();
+    n += idx ? idx.count / 3 : (g.getAttribute('position')?.count ?? 0) / 3;
+  }
+  return Math.round(n);
+}
+
+export async function fetchWardrobeIndex(wardrobeUrl: string): Promise<WardrobeIndex> {
+  const base = wardrobeUrl.replace(/\/+$/, '');
+  const resp = await fetch(`${base}/index.json`, { cache: 'no-cache' });
+  if (!resp.ok) throw new Error(`Wardrobe index HTTP ${resp.status}`);
+  const doc = (await resp.json()) as WardrobeIndex;
+  return { schema: doc.schema || 'parahuman-wardrobe-index/1', pieces: Array.isArray(doc.pieces) ? doc.pieces : [] };
+}
+
+export async function loadWardrobePiece(
+  wardrobeUrl: string,
+  slot: WardrobeSlot,
+  id: string,
+): Promise<LoadedWardrobePiece> {
+  const base = wardrobeUrl.replace(/\/+$/, '');
+  let meta: WardrobePieceMeta = { id, slot, mirror: slot === 'boots' || slot === 'pauldrons' || slot === 'bracers' };
+  try {
+    const mResp = await fetch(`${base}/${slot}/${id}.json`, { cache: 'no-cache' });
+    if (mResp.ok) meta = (await mResp.json()) as WardrobePieceMeta;
+  } catch {
+    // Optional metadata sidecar; fall back to defaults
+  }
+
+  const gltf = await gltfLoader.loadAsync(`${base}/${slot}/${id}.glb`);
+  gltf.scene.updateMatrixWorld(true);
+  const parts: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
+  gltf.scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const g = mesh.geometry.clone();
+    g.applyMatrix4(mesh.matrixWorld);
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+    const matSrc = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const mat = matSrc ? matSrc.clone() : new THREE.MeshStandardMaterial({ color: 0x8b6b4a, roughness: 0.65 });
+    parts.push({ geometry: g, material: mat });
+  });
+  if (parts.length === 0) {
+    throw new Error(`No mesh geometry found in ${slot}/${id}.glb`);
+  }
+  return { slot, id, meta, parts };
+}
+
+export function unmountWardrobe(mounted: MountedWardrobeState | null): void {
+  if (!mounted) return;
+  for (const { parent, node } of mounted.attachedNodes) {
+    parent.remove(node);
+  }
+  for (const { mesh, prevVisible } of mounted.hiddenProcedural) {
+    mesh.visible = prevVisible;
+  }
+  for (const { geometry, prevIndex } of mounted.restoredIndices) {
+    geometry.setIndex(prevIndex);
+  }
+  for (const d of mounted.disposables) {
+    d.dispose();
+  }
+}
+
+function sampleSkinnedLeftLegRingXZ(
+  mesh: THREE.Object3D | undefined,
+  yLo: number,
+  yHi: number,
+): [number, number] | null {
+  if (!mesh || !(mesh as THREE.SkinnedMesh).isSkinnedMesh) return null;
+  const sm = mesh as THREE.SkinnedMesh;
+  const pos = sm.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!pos) return null;
+  sm.updateWorldMatrix(true, false);
+  const v = new THREE.Vector3();
+  let sx = 0, sz = 0, cnt = 0;
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    sm.applyBoneTransform(i, v);
+    v.applyMatrix4(sm.matrixWorld);
+    if (v.x > 0.02 && v.y >= yLo && v.y <= yHi) {
+      sx += v.x;
+      sz += v.z;
+      cnt++;
+    }
+  }
+  return cnt >= 6 ? [sx / cnt, sz / cnt] : null;
+}
+
+function cullSkinnedMeshBelowY(
+  mesh: THREE.Object3D | undefined,
+  yCut: number,
+  mounted: MountedWardrobeState,
+): number {
+  if (!mesh || !(mesh as THREE.SkinnedMesh).isSkinnedMesh) return 0;
+  const sm = mesh as THREE.SkinnedMesh;
+  const geom = sm.geometry;
+  const idx = geom.getIndex();
+  const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!idx || !pos) return 0;
+
+  sm.updateWorldMatrix(true, false);
+  const nVerts = pos.count;
+  const wy = new Float32Array(nVerts);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < nVerts; i++) {
+    v.fromBufferAttribute(pos, i);
+    sm.applyBoneTransform(i, v);
+    v.applyMatrix4(sm.matrixWorld);
+    wy[i] = v.y;
+  }
+
+  const kept: number[] = [];
+  let dropped = 0;
+  for (let i = 0; i + 2 < idx.count; i += 3) {
+    const a = idx.getX(i), b = idx.getX(i + 1), c = idx.getX(i + 2);
+    const cy = (wy[a] + wy[b] + wy[c]) / 3;
+    if (cy >= yCut) {
+      kept.push(a, b, c);
+    } else {
+      dropped++;
+    }
+  }
+  if (dropped === 0) return 0;
+  mounted.restoredIndices.push({ geometry: geom, prevIndex: idx });
+  const arr = nVerts > 65535 ? new Uint32Array(kept) : new Uint16Array(kept);
+  const nextIdx = new THREE.BufferAttribute(arr, 1);
+  geom.setIndex(nextIdx);
+  return dropped;
+}
+
+function buildFittedBootGeoms(
+  piece: LoadedWardrobePiece,
+  heightScale: number,
+  lAnkle: THREE.Vector3,
+  lKnee: THREE.Vector3,
+  footYawDeg: number,
+  legAnkleXZ: [number, number] | null,
+  legCuffXZ: [number, number] | null,
+  tweak?: WardrobeLiveTweak,
+): {
+  left: THREE.BufferGeometry[];
+  right: THREE.BufferGeometry[];
+  cuffOffsetMm: number;
+  ankleOffsetMm: number;
+  soleMinYMm: number;
+  targetH: number;
+} {
+  const fit = piece.meta.fit ?? {};
+  const rotDeg: [number, number, number] = [
+    fit.rotDeg?.[0] ?? 0,
+    (fit.rotDeg?.[1] ?? 0) + (tweak?.rotY ?? 0),
+    (fit.rotDeg?.[2] ?? 0) + (tweak?.rotZ ?? 0),
+  ];
+  const rotM = makeEulerMatrix(rotDeg);
+  const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
+  const clones = piece.parts.map((p) => {
+    const g = preFlip ? mirrorGeometryX(p.geometry) : p.geometry.clone();
+    g.applyMatrix4(rotM);
+    return g;
+  });
+  const rawBox = computeCombinedBounds(clones);
+  const ext = new THREE.Vector3();
+  rawBox.getSize(ext);
+
+  const sMult = tweak?.scale ?? 1.0;
+  const targetH = (fit.targetHeightM ?? 0.375) * heightScale * sMult;
+  const targetW = (fit.targetWidthM ?? 0.168) * heightScale * sMult;
+  const targetL = (fit.targetLengthM ?? 0.300) * heightScale * sMult;
+  const sx = targetW / Math.max(ext.x, 1e-4);
+  const sy = targetH / Math.max(ext.y, 1e-4);
+  const sz = targetL / Math.max(ext.z, 1e-4);
+
+  const yawRad = THREE.MathUtils.degToRad(footYawDeg);
+  const cy = Math.cos(yawRad), syaw = Math.sin(yawRad);
+
+  // First pass: scale + yaw + ground sole at Y=0, then measure boot's OWN ankle & top-cuff centroids
+  let ankSumX = 0, ankSumZ = 0, ankCnt = 0;
+  let cufSumX = 0, cufSumZ = 0, cufCnt = 0;
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i) * sx;
+      const ly = (pos.getY(i) - rawBox.min.y) * sy;
+      const lz = pos.getZ(i) * sz;
+      const rx = cy * lx + syaw * lz;
+      const rz = -syaw * lx + cy * lz;
+      pos.setXYZ(i, rx, ly, rz);
+      if (ly >= 0.16 * targetH && ly <= 0.30 * targetH) {
+        ankSumX += rx; ankSumZ += rz; ankCnt++;
+      }
+      if (ly >= 0.80 * targetH && ly <= 1.00 * targetH) {
+        cufSumX += rx; cufSumZ += rz; cufCnt++;
+      }
+    }
+  }
+  const bootAnkleX = ankCnt >= 6 ? ankSumX / ankCnt : 0;
+  const bootAnkleZ = ankCnt >= 6 ? ankSumZ / ankCnt : 0;
+  const bootCuffX = cufCnt >= 6 ? cufSumX / cufCnt : bootAnkleX;
+  const bootCuffZ = cufCnt >= 6 ? cufSumZ / cufCnt : bootAnkleZ;
+
+  // Target ankle & cuff XZ from actual leg/trouser geometry (bone-interpolated fallback)
+  const ox = ((fit.offsetM?.[0] ?? 0.0) + (tweak?.offsetX ?? 0)) * heightScale;
+  const oy = (fit.offsetM?.[1] ?? 0.0005) + (tweak?.offsetY ?? 0);
+  const oz = ((fit.offsetM?.[2] ?? 0.0) + (tweak?.offsetZ ?? 0)) * heightScale;
+
+  const tgtAnkleX = (legAnkleXZ ? legAnkleXZ[0] : lAnkle.x + 0.008 * heightScale) + ox;
+  const tgtAnkleZ = (legAnkleXZ ? legAnkleXZ[1] : lAnkle.z + 0.005 * heightScale) + oz;
+  let tgtCuffX: number;
+  let tgtCuffZ: number;
+  if (legCuffXZ) {
+    tgtCuffX = legCuffXZ[0] + ox;
+    tgtCuffZ = legCuffXZ[1] + oz;
+  } else {
+    const tY = Math.max(0, Math.min(1, (0.9 * targetH - lAnkle.y) / Math.max(lKnee.y - lAnkle.y, 1e-4)));
+    tgtCuffX = lAnkle.x + tY * (lKnee.x - lAnkle.x) + ox;
+    tgtCuffZ = lAnkle.z + tY * (lKnee.z - lAnkle.z) - 0.022 * heightScale + oz;
+  }
+
+  const dAnkX = tgtAnkleX - bootAnkleX;
+  const dAnkZ = tgtAnkleZ - bootAnkleZ;
+  const dCufX = tgtCuffX - (bootCuffX + dAnkX);
+  const dCufZ = tgtCuffZ - (bootCuffZ + dAnkZ);
+  const cuffFlare = fit.cuffFlare ?? 0.14;
+
+  // Second pass: exact 2-anchor alignment + smooth cuff flare + measure achieved error
+  let finAnkX = 0, finAnkZ = 0, finAnkN = 0;
+  let finCufX = 0, finCufZ = 0, finCufN = 0;
+  let minY = Infinity;
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const rx = pos.getX(i);
+      const ly = pos.getY(i);
+      const rz = pos.getZ(i);
+      const wy = ly + oy;
+      const wShear = smoothstep(0.18 * targetH, 0.90 * targetH, wy);
+      let wx = rx + dAnkX + wShear * dCufX;
+      let wz = rz + dAnkZ + wShear * dCufZ;
+
+      if (cuffFlare !== 0) {
+        const wCuff = smoothstep(0.54 * targetH, 0.96 * targetH, wy);
+        const ax = tgtAnkleX + wShear * (tgtCuffX - tgtAnkleX);
+        const az = tgtAnkleZ + wShear * (tgtCuffZ - tgtAnkleZ);
+        wx = ax + (wx - ax) * (1 + cuffFlare * wCuff);
+        wz = az + (wz - az) * (1 + cuffFlare * wCuff);
+      }
+
+      pos.setXYZ(i, wx, wy, wz);
+      if (wy < minY) minY = wy;
+      if (ly >= 0.16 * targetH && ly <= 0.30 * targetH) {
+        finAnkX += wx; finAnkZ += wz; finAnkN++;
+      }
+      if (ly >= 0.80 * targetH && ly <= 1.00 * targetH) {
+        finCufX += wx; finCufZ += wz; finCufN++;
+      }
+    }
+    pos.needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+  }
+
+  const cuffOffsetMm = finCufN >= 6 ? Math.hypot(finCufX / finCufN - tgtCuffX, finCufZ / finCufN - tgtCuffZ) * 1000 : 0;
+  const ankleOffsetMm = finAnkN >= 6 ? Math.hypot(finAnkX / finAnkN - tgtAnkleX, finAnkZ / finAnkN - tgtAnkleZ) * 1000 : 0;
+  const right = clones.map((g) => mirrorGeometryX(g));
+  return {
+    left: clones,
+    right,
+    cuffOffsetMm: Math.round(cuffOffsetMm * 10) / 10,
+    ankleOffsetMm: Math.round(ankleOffsetMm * 10) / 10,
+    soleMinYMm: Math.round((Number.isFinite(minY) ? minY : 0) * 1000 * 10) / 10,
+    targetH,
+  };
+}
+
+function sampleSkinnedLeftForearm(
+  mesh: THREE.Object3D | undefined,
+  lElbow: THREE.Vector3,
+  lWrist: THREE.Vector3,
+): { pProx: THREE.Vector3; pDist: THREE.Vector3; rProx: number; rDist: number } {
+  const boneVec = lWrist.clone().sub(lElbow);
+  const boneLen = Math.max(boneVec.length(), 1e-5);
+  const uEw = boneVec.clone().divideScalar(boneLen);
+
+  let pProx = lElbow.clone().addScaledVector(boneVec, 0.28);
+  let pDist = lElbow.clone().addScaledVector(boneVec, 0.82);
+  let rProx = 0.056;
+  let rDist = 0.039;
+
+  if (!mesh || !(mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+    return { pProx, pDist, rProx, rDist };
+  }
+  const sm = mesh as THREE.SkinnedMesh;
+  const pos = sm.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!pos) return { pProx, pDist, rProx, rDist };
+
+  sm.updateWorldMatrix(true, false);
+  const proxPts: THREE.Vector3[] = [];
+  const distPts: THREE.Vector3[] = [];
+  const v = new THREE.Vector3();
+  const rel = new THREE.Vector3();
+  const radV = new THREE.Vector3();
+
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    sm.applyBoneTransform(i, v);
+    v.applyMatrix4(sm.matrixWorld);
+    if (v.x < 0.05) continue;
+    rel.copy(v).sub(lElbow);
+    const proj = rel.dot(uEw);
+    const t = proj / boneLen;
+    if (t < 0.22 || t > 0.90) continue;
+    radV.copy(rel).addScaledVector(uEw, -proj);
+    const rad = radV.length();
+    if (t <= 0.42 && rad < 0.085) proxPts.push(v.clone());
+    else if (t >= 0.72 && rad < 0.075) distPts.push(v.clone());
+  }
+
+  const measureRing = (pts: THREE.Vector3[]): { center: THREE.Vector3; r90: number } | null => {
+    if (pts.length < 8) return null;
+    const ctr = new THREE.Vector3();
+    for (const pt of pts) ctr.add(pt);
+    ctr.divideScalar(pts.length);
+    const rs: number[] = [];
+    for (const pt of pts) {
+      rel.copy(pt).sub(ctr);
+      const pr = rel.dot(uEw);
+      radV.copy(rel).addScaledVector(uEw, -pr);
+      rs.push(radV.length());
+    }
+    rs.sort((a, b) => a - b);
+    return { center: ctr, r90: rs[Math.min(rs.length - 1, Math.floor(rs.length * 0.9))] };
+  };
+
+  const mp = measureRing(proxPts);
+  const md = measureRing(distPts);
+  if (mp) { pProx = mp.center; rProx = mp.r90; }
+  if (md) { pDist = md.center; rDist = md.r90; }
+  return { pProx, pDist, rProx, rDist };
+}
+
+function buildFittedBracerGeoms(
+  piece: LoadedWardrobePiece,
+  heightScale: number,
+  lElbow: THREE.Vector3,
+  lWrist: THREE.Vector3,
+  skinMesh: THREE.Object3D | undefined,
+  tweak?: WardrobeLiveTweak,
+): {
+  left: THREE.BufferGeometry[];
+  right: THREE.BufferGeometry[];
+  axisOffsetMm: number;
+} {
+  const fit = piece.meta.fit ?? {};
+  const rotDeg: [number, number, number] = [
+    fit.rotDeg?.[0] ?? 0,
+    (fit.rotDeg?.[1] ?? 0) + (tweak?.rotY ?? 0),
+    (fit.rotDeg?.[2] ?? 0) + (tweak?.rotZ ?? 0),
+  ];
+  const rotM = makeEulerMatrix(rotDeg);
+  const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
+  const clones = piece.parts.map((p) => {
+    const g = preFlip ? mirrorGeometryX(p.geometry) : p.geometry.clone();
+    g.applyMatrix4(rotM);
+    return g;
+  });
+
+  const rawBox = computeCombinedBounds(clones);
+  const y0 = rawBox.min.y;
+  const y1 = rawBox.max.y;
+  const yh = Math.max(y1 - y0, 1e-4);
+  const yMid = 0.5 * (y0 + y1);
+
+  // Pass 1: normalize Y to [-0.5, +0.5] and measure closed-tube ring centroids
+  let loX = 0, loZ = 0, loN = 0;
+  let hiX = 0, hiZ = 0, hiN = 0;
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i) / yh;
+      const ly = (pos.getY(i) - yMid) / yh;
+      const lz = pos.getZ(i) / yh;
+      pos.setXYZ(i, lx, ly, lz);
+      if (ly >= -0.44 && ly <= -0.14) { loX += lx; loZ += lz; loN++; }
+      if (ly >= 0.06 && ly <= 0.30) { hiX += lx; hiZ += lz; hiN++; }
+    }
+  }
+  const cLoX = loN >= 6 ? loX / loN : 0;
+  const cLoZ = loN >= 6 ? loZ / loN : 0;
+  const cHiX = hiN >= 6 ? hiX / hiN : cLoX;
+  const cHiZ = hiN >= 6 ? hiZ / hiN : cLoZ;
+
+  // Center tube along local (0, y, 0) & measure 75th-percentile proximal/distal radii
+  const rProxArr: number[] = [];
+  const rDistArr: number[] = [];
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const ly = pos.getY(i);
+      const t = smoothstep(-0.32, 0.22, ly);
+      const lx = pos.getX(i) - (cLoX + t * (cHiX - cLoX));
+      const lz = pos.getZ(i) - (cLoZ + t * (cHiZ - cLoZ));
+      pos.setXYZ(i, lx, ly, lz);
+      const r = Math.hypot(lx, lz);
+      if (ly >= -0.44 && ly <= -0.14) rDistArr.push(r);
+      if (ly >= 0.06 && ly <= 0.30) rProxArr.push(r);
+    }
+  }
+  const pct75 = (arr: number[], fb: number) => {
+    if (arr.length === 0) return fb;
+    arr.sort((a, b) => a - b);
+    return arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.75))];
+  };
+  const rBrProx = pct75(rProxArr, 0.28);
+  const rBrDist = pct75(rDistArr, rBrProx);
+
+  const { pProx, pDist, rProx: rSkinProx, rDist: rSkinDist } = sampleSkinnedLeftForearm(skinMesh, lElbow, lWrist);
+  const ey = pProx.clone().sub(pDist).normalize();
+  const outHint = new THREE.Vector3(0.85, 0.45, 0.25);
+  const ez = outHint.clone().addScaledVector(ey, -outHint.dot(ey)).normalize();
+  const ex = new THREE.Vector3().crossVectors(ey, ez).normalize();
+
+  const boneLen = lWrist.distanceTo(lElbow);
+  const sMult = tweak?.scale ?? 1.0;
+  const sm = fit.scaleMult ?? [1.0, 1.0, 1.0];
+  const targetLen = (fit.targetLengthM ?? Math.min(0.185 * heightScale, boneLen * 0.68)) * sMult;
+  const clearanceM = (fit.radialClearanceM ?? 0.008) * heightScale;
+  const radScale = Math.max(
+    (rSkinProx + clearanceM) / Math.max(rBrProx, 1e-4),
+    (rSkinDist + clearanceM) / Math.max(rBrDist, 1e-4),
+  ) * sMult;
+
+  const midCtr = pProx.clone().add(pDist).multiplyScalar(0.5);
+  const ox = ((fit.offsetM?.[0] ?? 0) + (tweak?.offsetX ?? 0)) * heightScale;
+  const oy = ((fit.offsetM?.[1] ?? 0) + (tweak?.offsetY ?? 0)) * heightScale;
+  const oz = ((fit.offsetM?.[2] ?? 0) + (tweak?.offsetZ ?? 0)) * heightScale;
+
+  let finHiX = 0, finHiZ = 0, finHiN = 0;
+  let finLoX = 0, finLoZ = 0, finLoN = 0;
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i) * radScale * sm[0];
+      const ly = pos.getY(i) * targetLen * sm[1];
+      const lz = pos.getZ(i) * radScale * sm[2];
+      const wx = ex.x * lx + ey.x * ly + ez.x * lz + midCtr.x + ox;
+      const wy = ex.y * lx + ey.y * ly + ez.y * lz + midCtr.y + oy;
+      const wz = ex.z * lx + ey.z * ly + ez.z * lz + midCtr.z + oz;
+      pos.setXYZ(i, wx, wy, wz);
+      if (ly >= 0.06 * targetLen && ly <= 0.30 * targetLen) { finHiX += lx; finHiZ += lz; finHiN++; }
+      if (ly >= -0.44 * targetLen && ly <= -0.14 * targetLen) { finLoX += lx; finLoZ += lz; finLoN++; }
+    }
+    pos.needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+  }
+
+  const proxMm = finHiN >= 6 ? Math.hypot(finHiX / finHiN, finHiZ / finHiN) * 1000 : 0;
+  const distMm = finLoN >= 6 ? Math.hypot(finLoX / finLoN, finLoZ / finLoN) * 1000 : 0;
+  const right = clones.map((g) => mirrorGeometryX(g));
+  return {
+    left: clones,
+    right,
+    axisOffsetMm: Math.round(Math.max(proxMm, distMm) * 10) / 10,
+  };
+}
+
+function buildFittedBoxGeoms(
+  piece: LoadedWardrobePiece,
+  targetBox: THREE.Box3,
+  heightScale: number,
+  tweak?: WardrobeLiveTweak,
+): { left: THREE.BufferGeometry[]; right?: THREE.BufferGeometry[] } {
+  const fit = piece.meta.fit ?? {};
+  const rotDeg: [number, number, number] = [
+    fit.rotDeg?.[0] ?? 0,
+    (fit.rotDeg?.[1] ?? 0) + (tweak?.rotY ?? 0),
+    (fit.rotDeg?.[2] ?? 0) + (tweak?.rotZ ?? 0),
+  ];
+  const rotM = makeEulerMatrix(rotDeg);
+  const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
+  const clones = piece.parts.map((p) => (preFlip ? mirrorGeometryX(p.geometry) : p.geometry.clone()));
+  const origBox = computeCombinedBounds(clones);
+  const origCenter = new THREE.Vector3();
+  origBox.getCenter(origCenter);
+  for (const g of clones) {
+    g.translate(-origCenter.x, -origCenter.y, -origCenter.z);
+    g.applyMatrix4(rotM);
+  }
+
+  const pBox = computeCombinedBounds(clones);
+  const pExt = new THREE.Vector3();
+  const tExt = new THREE.Vector3();
+  pBox.getSize(pExt);
+  targetBox.getSize(tExt);
+
+  const sMult = tweak?.scale ?? 1.0;
+  const sm = fit.scaleMult ?? [1.05, 1.05, 1.05];
+  const sx = (tExt.x * sm[0] * sMult) / Math.max(pExt.x, 1e-4);
+  const sy = (tExt.y * sm[1] * sMult) / Math.max(pExt.y, 1e-4);
+  const sz = (tExt.z * sm[2] * sMult) / Math.max(pExt.z, 1e-4);
+
+  for (const g of clones) {
+    g.scale(sx, sy, sz);
+  }
+  const scaledBox = computeCombinedBounds(clones);
+  const pCenter = new THREE.Vector3();
+  const tCenter = new THREE.Vector3();
+  scaledBox.getCenter(pCenter);
+  targetBox.getCenter(tCenter);
+
+  const ox = ((fit.offsetM?.[0] ?? 0) + (tweak?.offsetX ?? 0)) * heightScale;
+  const oy = ((fit.offsetM?.[1] ?? 0) + (tweak?.offsetY ?? 0)) * heightScale;
+  const oz = ((fit.offsetM?.[2] ?? 0) + (tweak?.offsetZ ?? 0)) * heightScale;
+
+  for (const g of clones) {
+    g.translate(tCenter.x - pCenter.x + ox, tCenter.y - pCenter.y + oy, tCenter.z - pCenter.z + oz);
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+  }
+
+  const mirror = piece.meta.mirror ?? (piece.slot === 'pauldrons' || piece.slot === 'bracers');
+  const right = mirror ? clones.map((g) => mirrorGeometryX(g)) : undefined;
+  return { left: clones, right };
+}
+
+/**
+ * Fits, mirrors, and attaches loaded wardrobe pieces onto `human`'s skeleton bones in
+ * canonical portrait pose, then restores the user's active pose so every piece moves
+ * cleanly with all poses (`portrait`, `tpose`, `walk`, `run`, `sit`, etc.).
+ */
+export function mountWardrobeOnHuman(
+  human: HumanModel,
+  activePieces: Partial<Record<WardrobeSlot, LoadedWardrobePiece>>,
+  tweaks: Partial<Record<WardrobeSlot, WardrobeLiveTweak>> = {},
+  wireframe = false,
+  cullOccluded = true,
+): MountedWardrobeState {
+  const state: MountedWardrobeState = {
+    attachedNodes: [],
+    hiddenProcedural: [],
+    restoredIndices: [],
+    disposables: [],
+    debugSlots: [],
+  };
+  const slots = Object.keys(activePieces) as WardrobeSlot[];
+  if (slots.length === 0) return state;
+
+  // Capture user's current pose, snap to portrait pose for deterministic fitting
+  const savedPose = human.getPose();
+  human.setPose('portrait');
+  human.root.updateMatrixWorld(true);
+
+  const heightScale = (human.anatomy.height || 1.68) / 1.68;
+
+  const hideProc = (name: string) => {
+    const m = human.meshes[name];
+    if (m) {
+      state.hiddenProcedural.push({ mesh: m, prevVisible: m.visible });
+      m.visible = false;
+    }
+  };
+
+  const attachGeomsToBone = (
+    geoms: THREE.BufferGeometry[],
+    piece: LoadedWardrobePiece,
+    boneId: BoneId,
+    groupName: string,
+  ): THREE.Group => {
+    const group = new THREE.Group();
+    group.name = groupName;
+    geoms.forEach((g, idx) => {
+      const mat = piece.parts[idx]?.material.clone() ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
+      if ('wireframe' in mat) (mat as THREE.MeshStandardMaterial).wireframe = wireframe;
+      const m = new THREE.Mesh(g, mat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.name = `${groupName}.${idx}`;
+      group.add(m);
+      state.disposables.push(g, mat);
+    });
+    const bone = human.skeleton.bones.get(boneId) ?? human.root;
+    human.root.add(group);
+    group.updateMatrixWorld(true);
+    bone.attach(group);
+    state.attachedNodes.push({ parent: bone, node: group });
+    return group;
+  };
+
+  for (const slot of slots) {
+    const piece = activePieces[slot];
+    if (!piece) continue;
+    const tw = tweaks[slot];
+
+    if (slot === 'boots') {
+      const lAnkle = getBoneWorldPos(human, 'foot.L') ?? new THREE.Vector3(0.24, 0.08, 0.01);
+      const lKnee = getBoneWorldPos(human, 'shin.L') ?? new THREE.Vector3(0.16, 0.47, 0.04);
+      const targetBox = mergeWorldBox(human.meshes['garment.boots']) ?? undefined;
+      const estH = (piece.meta.fit?.targetHeightM ?? 0.375) * heightScale * (tw?.scale ?? 1.0);
+      const legCuffXZ =
+        sampleSkinnedLeftLegRingXZ(human.meshes['garment.trousers'], estH - 0.03 * heightScale, estH + 0.04 * heightScale) ??
+        sampleSkinnedLeftLegRingXZ(human.meshes['body.skin'], estH - 0.03 * heightScale, estH + 0.04 * heightScale);
+      const legAnkleXZ =
+        sampleSkinnedLeftLegRingXZ(human.meshes['body.skin'], 0.065 * heightScale, 0.11 * heightScale) ??
+        sampleSkinnedLeftLegRingXZ(human.meshes['garment.trousers'], 0.08 * heightScale, 0.14 * heightScale);
+
+      const built = buildFittedBootGeoms(piece, heightScale, lAnkle, lKnee, 8.8, legAnkleXZ, legCuffXZ, tw);
+      const fitBox = computeCombinedBounds([...built.left, ...built.right]);
+      attachGeomsToBone(built.left, piece, 'shin.L', `wardrobe.boots.L.${piece.id}`);
+      attachGeomsToBone(built.right, piece, 'shin.R', `wardrobe.boots.R.${piece.id}`);
+      hideProc('garment.boots');
+      hideProc('garment.boots.cap');
+      let culledSkinTris = 0;
+      if (cullOccluded) {
+        const yCut = built.targetH - 0.025 * heightScale;
+        culledSkinTris += cullSkinnedMeshBelowY(human.meshes['body.skin'], yCut, state);
+        // Also hide trouser triangles strictly below mid-boot cuff so wide pants don't poke through boots in preview
+        cullSkinnedMeshBelowY(human.meshes['garment.trousers'], built.targetH - 0.06 * heightScale, state);
+        cullSkinnedMeshBelowY(human.meshes['garment.trousers.cap'], built.targetH - 0.06 * heightScale, state);
+      }
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(built.left) + countGeomTris(built.right),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['shin.L', 'shin.R'],
+        cuffOffsetMm: built.cuffOffsetMm,
+        ankleOffsetMm: built.ankleOffsetMm,
+        soleMinYMm: built.soleMinYMm,
+        culledSkinTris,
+        alignedOk: built.cuffOffsetMm <= 6.0 && built.ankleOffsetMm <= 8.0 && Math.abs(built.soleMinYMm) <= 5.0,
+      });
+    } else if (slot === 'pauldrons') {
+      const procBox = mergeWorldBox(human.meshes['armor.pauldron.L']);
+      const lShoulder = getBoneWorldPos(human, 'upperarm.L') ?? new THREE.Vector3(0.22, 1.33, 0.0);
+      const targetBox =
+        procBox ??
+        new THREE.Box3(
+          lShoulder.clone().add(new THREE.Vector3(-0.095, -0.04, -0.095).multiplyScalar(heightScale)),
+          lShoulder.clone().add(new THREE.Vector3(0.105, 0.085, 0.095).multiplyScalar(heightScale)),
+        );
+      const { left, right } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const fitBox = computeCombinedBounds(right ? [...left, ...right] : left);
+      attachGeomsToBone(left, piece, 'upperarm.L', `wardrobe.pauldrons.L.${piece.id}`);
+      if (right) attachGeomsToBone(right, piece, 'upperarm.R', `wardrobe.pauldrons.R.${piece.id}`);
+      hideProc('armor.pauldron.L');
+      hideProc('armor.pauldron.R');
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left) + (right ? countGeomTris(right) : 0),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['upperarm.L', 'upperarm.R'],
+      });
+    } else if (slot === 'bracers') {
+      const lElbow = getBoneWorldPos(human, 'forearm.L') ?? new THREE.Vector3(0.36, 1.13, 0.01);
+      const lWrist = getBoneWorldPos(human, 'hand.L') ?? new THREE.Vector3(0.49, 0.98, 0.21);
+      const targetBox = mergeWorldBox(human.meshes['armor.bracer.L']) ?? undefined;
+      const built = buildFittedBracerGeoms(piece, heightScale, lElbow, lWrist, human.meshes['body.skin'], tw);
+      const fitBox = computeCombinedBounds([...built.left, ...built.right]);
+      attachGeomsToBone(built.left, piece, 'forearm.L', `wardrobe.bracers.L.${piece.id}`);
+      attachGeomsToBone(built.right, piece, 'forearm.R', `wardrobe.bracers.R.${piece.id}`);
+      hideProc('armor.bracer.L');
+      hideProc('armor.bracer.R');
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(built.left) + countGeomTris(built.right),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['forearm.L', 'forearm.R'],
+        cuffOffsetMm: built.axisOffsetMm,
+        alignedOk: built.axisOffsetMm <= 6.0,
+      });
+    } else if (slot === 'belt') {
+      const procBox = mergeWorldBox(human.meshes['garment.belt']);
+      const hips = getBoneWorldPos(human, 'hips') ?? new THREE.Vector3(0, 0.92, 0);
+      const targetBox =
+        procBox ??
+        new THREE.Box3(
+          hips.clone().add(new THREE.Vector3(-0.18, -0.04, -0.13).multiplyScalar(heightScale)),
+          hips.clone().add(new THREE.Vector3(0.18, 0.06, 0.13).multiplyScalar(heightScale)),
+        );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const fitBox = computeCombinedBounds(left);
+      attachGeomsToBone(left, piece, 'hips', `wardrobe.belt.${piece.id}`);
+      hideProc('garment.belt');
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['hips'],
+      });
+    } else if (slot === 'helmet') {
+      const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
+      const targetBox = new THREE.Box3(
+        head.clone().add(new THREE.Vector3(-0.105, -0.038, -0.115).multiplyScalar(heightScale)),
+        head.clone().add(new THREE.Vector3(0.105, 0.188, 0.115).multiplyScalar(heightScale)),
+      );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const fitBox = computeCombinedBounds(left);
+      attachGeomsToBone(left, piece, 'head', `wardrobe.helmet.${piece.id}`);
+      if (cullOccluded) {
+        hideProc('hair');
+        hideProc('hair.main');
+        hideProc('wig');
+      }
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['head'],
+      });
+    }
+  }
+
+  // Restore user's active pose so attached pieces move cleanly with the rig
+  human.setPose(savedPose);
+  human.root.updateMatrixWorld(true);
+  return state;
+}
+
+export interface AttachpointDescriptor {
+  id: string;
+  kind: 'socket' | 'wardrobe';
+  bone: string;
+  object: THREE.Object3D;
+  color: number;
+}
+
+/** Enumerate all native sockets + wardrobe attachpoints on a HumanModel for debug gizmos & labels. */
+export function collectAttachpoints(human: HumanModel): AttachpointDescriptor[] {
+  const list: AttachpointDescriptor[] = [];
+  for (const [id, obj] of Object.entries(human.sockets)) {
+    list.push({ id: `socket.${id}`, kind: 'socket', bone: id, object: obj, color: 0x38bdf8 });
+  }
+  const wardrobeBones: Array<[string, BoneId]> = [
+    ['attach.pauldron.L', 'upperarm.L'],
+    ['attach.pauldron.R', 'upperarm.R'],
+    ['attach.bracer.L', 'forearm.L'],
+    ['attach.bracer.R', 'forearm.R'],
+    ['attach.boot.L', 'foot.L'],
+    ['attach.boot.R', 'foot.R'],
+    ['attach.knee.L', 'shin.L'],
+    ['attach.knee.R', 'shin.R'],
+    ['attach.belt', 'hips'],
+    ['attach.helmet', 'head'],
+  ];
+  for (const [id, boneId] of wardrobeBones) {
+    const b = human.skeleton.bones.get(boneId);
+    if (b) list.push({ id, kind: 'wardrobe', bone: boneId, object: b, color: 0xf59e0b });
+  }
+  return list;
+}

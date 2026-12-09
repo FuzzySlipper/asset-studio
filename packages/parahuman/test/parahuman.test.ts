@@ -333,4 +333,42 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     }
     human.dispose();
   });
+
+  it('decouples cloth panel density from body quality via clothQuality', () => {
+    const outfitParams = {
+      ...presetParams('mpfb-soldier'),
+      'outfit.top': 'jerkin' as const,
+      'outfit.bottom': 'trousers' as const,
+      'outfit.armor': 'none' as const,
+      'outfit.cloak': 'none' as const,
+      'outfit.shoes': 'barefoot' as const,
+      'outfit.belt': 'none' as const,
+    };
+    const medBoth = createHuman({ params: outfitParams, quality: 'medium', textures: false });
+    const medBodyHighCloth = createHuman({
+      params: outfitParams,
+      quality: 'medium',
+      clothQuality: 'high',
+      textures: false,
+    });
+
+    const triCount = (h: ReturnType<typeof createHuman>, name: string): number => {
+      const m = h.meshes[name];
+      expect(m, `mesh ${name} should exist`).toBeDefined();
+      const idx = m.geometry.getIndex();
+      return idx ? idx.count / 3 : m.geometry.getAttribute('position').count / 3;
+    };
+
+    expect(medBodyHighCloth.quality).toBe('medium');
+    expect(medBodyHighCloth.clothQuality).toBe('high');
+    // Body stays un-subdivided at medium (~26.8k unculled tris instead of ~107k at high).
+    expect(triCount(medBodyHighCloth, 'body.skin')).toBe(triCount(medBoth, 'body.skin'));
+    expect(triCount(medBodyHighCloth, 'body.skin')).toBeLessThan(30000);
+    // Draped cloth panels get high-density mesh resolution.
+    expect(triCount(medBodyHighCloth, 'garment.jerkin')).toBeGreaterThan(triCount(medBoth, 'garment.jerkin') * 1.4);
+    expect(triCount(medBodyHighCloth, 'garment.trousers')).toBeGreaterThan(triCount(medBoth, 'garment.trousers') * 1.4);
+
+    medBoth.dispose();
+    medBodyHighCloth.dispose();
+  }, 30_000);
 });

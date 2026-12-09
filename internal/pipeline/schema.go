@@ -198,8 +198,19 @@ var CanonicalStages = []StageDef{
 		Doc:       "docs/pipelines/parahuman-proxy.md",
 	},
 	{
-		ID:        "mannequin",
+		ID:        "cloth-drape",
 		Order:     5,
+		Label:     "3c. Cloth Drape (NeDO)",
+		Track:     TrackParahuman,
+		Summary:   "Optional: coupled multi-layer GPU cloth simulation (NeDO on RX 9070/CUDA) refining soft garments in proxy.glb over the un-culled posed body",
+		DependsOn: []string{"parahuman-proxy"},
+		Kernel:    "internal/pipelines/clothdrape (Go) + workers/py/nedo_drape/nedo_drape.py",
+		Doc:       "docs/pipelines/cloth-drape.md",
+		KeyFlags:  []string{"--fabric", "--steps", "--iters", "--damping", "--no-collider", "--no-proof"},
+	},
+	{
+		ID:        "mannequin",
+		Order:     6,
 		Label:     "3c. Mannequin",
 		Track:     TrackShared,
 		Summary:   "Editable 3D stick-figure / proc-mesh mannequin pose, proportions, and orbit camera framing",
@@ -207,7 +218,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "proxy-mesh",
-		Order:     6,
+		Order:     7,
 		Label:     "4. Proxy Mesh",
 		Track:     TrackShared,
 		Summary:   "Structural 3D proxy mesh (Parahuman, proc-mesh, or multi-view image-to-mesh reconstruction)",
@@ -217,7 +228,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 2: Shared Multi-View Paint Engine ---
 	{
 		ID:        "orbit-guide",
-		Order:     7,
+		Order:     8,
 		Label:     "5. Orbit Guide",
 		Track:     TrackShared,
 		Summary:   "Calibrated orbit guide cameras, 16-bit rest depth maps, and shaded reference turntable",
@@ -226,7 +237,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "orbit-bank",
-		Order:     8,
+		Order:     9,
 		Label:     "6. Orbit Bank",
 		Track:     TrackShared,
 		Summary:   "Multi-view H3 REF2VA orbit paintings, cutouts, and contact sheet proofs",
@@ -236,7 +247,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "proxy-fit",
-		Order:     9,
+		Order:     10,
 		Label:     "6b. Proxy Fit",
 		Track:     TrackParahuman,
 		Summary:   "Optional: fit parahuman body sliders and arm angles to the turnaround's silhouettes so the baked paint sits on a matching build",
@@ -247,7 +258,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "face-landmarks",
-		Order:     10,
+		Order:     11,
 		Label:     "6c. Face Landmarks",
 		Track:     TrackShared,
 		Summary:   "Optional: SAM 3.1 masks of the eyes, brows, nose, mouth and ears in every face-seeing turnaround view, so vdtm-texture pins the art's features onto the mesh's",
@@ -260,7 +271,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 3: Universal Intermediate Core (Rigged & Baked Skinned Mesh) ---
 	{
 		ID:        "rig",
-		Order:     11,
+		Order:     12,
 		Label:     "7. Rig & Cloth",
 		Track:     TrackShared,
 		Summary:   "Skeleton fit, Laplacian/MPFB2 skinning weights, sockets, and optional cloth/hair chains",
@@ -270,7 +281,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "vdtm-texture",
-		Order:     12,
+		Order:     13,
 		Label:     "8. Baked Mesh (GLB)",
 		Track:     TrackShared,
 		Summary:   "Universal skinned GLB with canonical-UV baked albedo, delighting, landmark TPS, and layer airbrush",
@@ -294,7 +305,7 @@ var CanonicalStages = []StageDef{
 
 	{
 		ID:        "skin-base",
-		Order:     13,
+		Order:     14,
 		Label:     "8b. Skin Base",
 		Track:     TrackParahuman,
 		Summary:   "Optional: paint the body's skin by rule (shading, blush, underwear, drawn lines) from its sliders, a seed and a style; the skin tone and the head come from the baked art when there is some",
@@ -307,7 +318,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 4a: Character VDTM Finish ---
 	{
 		ID:        "vdtm-pack",
-		Order:     14,
+		Order:     15,
 		Label:     "9a. VDTM Pack",
 		Track:     TrackVDTM,
 		Summary:   "Portable .rvdtm binary container with calibrated views, 16-bit depth, and skeletal clips",
@@ -316,7 +327,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "vdtm-export",
-		Order:     15,
+		Order:     16,
 		Label:     "10a. VDTM Export",
 		Track:     TrackVDTM,
 		Summary:   "Engine-native .vdtm descriptor, GPU-skinned .vdtm.glb, or offline wgpu sprite sheets",
@@ -326,7 +337,7 @@ var CanonicalStages = []StageDef{
 	// --- Stage 4b: Character Bound 3DGS / BBSplat Finish ---
 	{
 		ID:        "splat-prep",
-		Order:     16,
+		Order:     17,
 		Label:     "9b. Splat Prep",
 		Track:     TrackSplat,
 		Summary:   "Surface-seeded point/billboard init, cameras, and shell envelope from Stage 3 core",
@@ -334,7 +345,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "splat-bake",
-		Order:     17,
+		Order:     18,
 		Label:     "10b. Splat Bake",
 		Track:     TrackSplat,
 		Summary:   "Bound 3DGS / BBSplat GPU training (splat.npz / .bbbin + runtime distillation)",
@@ -342,7 +353,7 @@ var CanonicalStages = []StageDef{
 	},
 	{
 		ID:        "splat-export",
-		Order:     18,
+		Order:     19,
 		Label:     "11b. Splat Export",
 		Track:     TrackSplat,
 		Summary:   "Bound animation clips, playable .vsplat/.spz/.bbbin bundle, and Hybrid Engine GLB",

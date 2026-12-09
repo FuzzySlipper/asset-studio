@@ -15,10 +15,12 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/clothdrape"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/facelandmarks"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/proxyfit"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/skinbase"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
+	"github.com/FuzzySlipper/asset-studio/internal/wardrobe"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
@@ -352,6 +354,71 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 			OnComplete: onDone,
 		})
 
+	case "cloth-drape":
+		cfg := clothdrape.Config{
+			RepoRoot: r.RepoRoot,
+			AssetDir: absAsset,
+			Fabric:   "linen",
+			Steps:    120,
+			Iters:    12,
+			Damping:  2.0,
+		}
+		for i := 0; i < len(req.ExtraArgs); i++ {
+			arg := req.ExtraArgs[i]
+			switch arg {
+			case "--no-collider":
+				cfg.NoCollider = true
+				continue
+			case "--no-proof":
+				cfg.NoProof = true
+				continue
+			}
+			if i+1 >= len(req.ExtraArgs) {
+				return jobs.JobRecord{}, fmt.Errorf("cloth-drape: %s needs a value (expected --fabric linen|cotton|wool|leather|silk, --steps N, --iters N, --damping F, --no-collider, --no-proof)", arg)
+			}
+			val := req.ExtraArgs[i+1]
+			i++
+			switch arg {
+			case "--fabric":
+				if !clothdrape.ValidFabric(val) {
+					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: unknown fabric %q (expected linen, cotton, wool, leather or silk)", val)
+				}
+				cfg.Fabric = val
+			case "--steps":
+				n, err := strconv.Atoi(val)
+				if err != nil || n <= 0 {
+					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --steps needs a positive integer, got %q", val)
+				}
+				cfg.Steps = n
+			case "--iters":
+				n, err := strconv.Atoi(val)
+				if err != nil || n <= 0 {
+					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --iters needs a positive integer, got %q", val)
+				}
+				cfg.Iters = n
+			case "--damping":
+				f, err := strconv.ParseFloat(val, 64)
+				if err != nil || f < 0 {
+					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --damping needs a non-negative number, got %q", val)
+				}
+				cfg.Damping = f
+			default:
+				return jobs.JobRecord{}, fmt.Errorf("cloth-drape: unknown argument %q (expected --fabric, --steps, --iters, --damping, --no-collider, --no-proof)", arg)
+			}
+		}
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "local",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return clothdrape.Run(ctx, cfg, emit.Progress)
+			},
+			OnComplete: onDone,
+		})
+
 	case "skin-base":
 		cfg := skinbase.Config{RepoRoot: r.RepoRoot, AssetDir: absAsset, Seed: 1}
 		for i := 0; i < len(req.ExtraArgs); i++ {
@@ -430,6 +497,7 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 
 				preset := stringArg(req.Args, "preset", "mpfb-wayfarer")
 				quality := stringArg(req.Args, "quality", "medium")
+				clothQuality := stringArg(req.Args, "clothQuality", "")
 				surface := stringArg(req.Args, "surface", "styled")
 				pose := stringArg(req.Args, "pose", "portrait")
 				var customParams map[string]any
@@ -444,6 +512,9 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						}
 						if s, ok := cfg["quality"].(string); ok && s != "" && req.Args["quality"] == nil {
 							quality = s
+						}
+						if s, ok := cfg["clothQuality"].(string); ok && s != "" && req.Args["clothQuality"] == nil {
+							clothQuality = s
 						}
 						if s, ok := cfg["surface"].(string); ok && s != "" && req.Args["surface"] == nil {
 							surface = s
@@ -462,10 +533,28 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						}
 					}
 				}
+				for i := 0; i < len(req.ExtraArgs); i++ {
+					switch req.ExtraArgs[i] {
+					case "--quality":
+						if i+1 < len(req.ExtraArgs) {
+							quality = req.ExtraArgs[i+1]
+							i++
+						}
+					case "--cloth-quality":
+						if i+1 < len(req.ExtraArgs) {
+							clothQuality = req.ExtraArgs[i+1]
+							i++
+						}
+					}
+				}
 				outGLB := filepath.Join(absAsset, "orbit", "vdtm", "proxy.glb")
 				outParts := filepath.Join(absAsset, "orbit", "vdtm", "parametric_parts.json")
 
-				emit.Progress(0.35, fmt.Sprintf("exporting MPFB2 preset=%s quality=%s -> %s", preset, quality, outGLB))
+				effClothQ := clothQuality
+				if effClothQ == "" {
+					effClothQ = quality
+				}
+				emit.Progress(0.35, fmt.Sprintf("exporting MPFB2 preset=%s quality=%s clothQuality=%s -> %s", preset, quality, effClothQ, outGLB))
 				rpcParams := map[string]any{
 					"preset":      preset,
 					"quality":     quality,
@@ -474,6 +563,9 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 					"mittenHands": mittenHands,
 					"out":         outGLB,
 					"partsOut":    outParts,
+				}
+				if clothQuality != "" {
+					rpcParams["clothQuality"] = clothQuality
 				}
 				if wig != "" {
 					rpcParams["wig"] = wig
@@ -485,6 +577,29 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				err := w.Call(ctx, "parahuman.export_vdtm", rpcParams, &out)
 				if err != nil {
 					return nil, err
+				}
+				if wSlots, wErr := wardrobe.ReadAssetWardrobe(absAsset); wErr != nil {
+					return nil, wErr
+				} else if len(wSlots) > 0 {
+					emit.Progress(0.82, fmt.Sprintf("fitting reusable wardrobe pieces: %v", wSlots))
+					wRes, aErr := wardrobe.Apply(ctx, wardrobe.ApplyOptions{
+						RepoRoot: r.RepoRoot,
+						AssetDir: absAsset,
+						Slots:    wSlots,
+					})
+					if aErr != nil {
+						return nil, fmt.Errorf("apply wardrobe pieces: %w", aErr)
+					}
+					if out == nil {
+						out = map[string]any{}
+					}
+					out["wardrobe"] = wRes["applied"]
+					if tris, ok := wRes["tris"]; ok {
+						out["triangles"] = tris
+					}
+					if gb, ok := wRes["glbBytes"]; ok {
+						out["glbBytes"] = gb
+					}
 				}
 				emit.Progress(1.0, "parahuman proxy export complete")
 				return out, nil

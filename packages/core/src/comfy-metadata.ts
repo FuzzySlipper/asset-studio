@@ -3,6 +3,16 @@
  * Works identically in browsers and Node.js.
  */
 
+export interface AssetStudioPNGTag {
+  schema: number;
+  project?: string;
+  workflow: string;
+  version: number;
+  versionHash?: string;
+  runId?: string;
+  vars?: Record<string, unknown>;
+}
+
 export interface ExtractedComfyMetadata {
   detected: boolean;
   prompt: string;
@@ -15,6 +25,7 @@ export interface ExtractedComfyMetadata {
   cfg?: number;
   denoise?: number;
   loras?: string[];
+  assetStudioTag?: AssetStudioPNGTag;
 }
 
 interface ComfyNode {
@@ -114,9 +125,28 @@ function asFiniteNumber(value: unknown): number | undefined {
 
 export function extractComfyMetadata(buffer: ArrayBuffer): ExtractedComfyMetadata {
   const chunks = readPngTextChunks(buffer);
+  let assetStudioTag: AssetStudioPNGTag | undefined;
+  if (chunks.asset_studio) {
+    try {
+      const parsed = JSON.parse(chunks.asset_studio) as Partial<AssetStudioPNGTag>;
+      if (parsed && typeof parsed.workflow === 'string' && parsed.workflow.trim()) {
+        assetStudioTag = {
+          schema: typeof parsed.schema === 'number' ? parsed.schema : 1,
+          project: typeof parsed.project === 'string' ? parsed.project : undefined,
+          workflow: parsed.workflow.trim(),
+          version: typeof parsed.version === 'number' ? parsed.version : 1,
+          versionHash: typeof parsed.versionHash === 'string' ? parsed.versionHash : undefined,
+          runId: typeof parsed.runId === 'string' ? parsed.runId : undefined,
+          vars: parsed.vars && typeof parsed.vars === 'object' ? (parsed.vars as Record<string, unknown>) : undefined,
+        };
+      }
+    } catch {
+      // ignore malformed asset_studio tag
+    }
+  }
   const rawPrompt = chunks.prompt;
   if (!rawPrompt) {
-    return { detected: false, prompt: '', seed: null };
+    return { detected: Boolean(assetStudioTag), prompt: '', seed: null, assetStudioTag };
   }
 
   let graph: Record<string, ComfyNode>;
@@ -235,6 +265,7 @@ export function extractComfyMetadata(buffer: ArrayBuffer): ExtractedComfyMetadat
     cfg,
     denoise,
     loras: loras.length ? loras : undefined,
+    assetStudioTag,
   };
 }
 

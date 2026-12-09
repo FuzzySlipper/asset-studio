@@ -26,3 +26,5 @@ studio pipeline note vdtm-texture "Wired --landmark-anchor SAM 3.1 TPS warp (-15
 - [proxy-fit.md](proxy-fit.md) — Optional fit of parahuman body sliders to the turnaround's silhouettes (`--apply`, `--reg`), what the score does and does not measure, and bare-body measurements.
 - [skin-base.md](skin-base.md) — Optional rule-based skin: anatomy fields, rules, styles and line sets (`--seed`, `--underwear`, `--lines`, `--style`, `--lift-lines`), what is measured and what it does not do yet.
 - [parahuman-proxy.md](parahuman-proxy.md) — Parahuman MPFB2 proxy export, pack-rebuild commands after slider/target changes, canonical sub-parts, and animation retargeting notes.
+- [cloth-drape.md](cloth-drape.md) — Coupled multi-layer GPU cloth simulation (NeDO on RX 9070 / CUDA) and decoupled `clothQuality` body/cloth LODs.
+- [wardrobe.md](wardrobe.md) — Reusable 3D wardrobe library (`studio wardrobe`), BLIP-3D generation, headless Blender remesh/decimate/Smart-UV cleanup, and automatic `parahuman.json` `"wardrobe"` fitting.
