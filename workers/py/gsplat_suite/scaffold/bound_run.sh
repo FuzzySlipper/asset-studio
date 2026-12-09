@@ -53,7 +53,7 @@ export GRES
 if [ "$GPU" != gpu-lab ]; then LAB=$GS/work/$B/$ID${BK#bake}; GPY=$GS/venv/bin/python; LOCKF=/tmp/halo-gpu-$GPU.lock; fi
 rx() { if [ "$GPU" = gpu-lab ]; then $L "gpu-lab exec $*"; else ssh -o BatchMode=yes $GPU "$*"; fi; }   # one simple command on the GPU host
 export -f rx; export GPU L
-CLIPS=${CLIPS:-local/art/generated/people/dagger-characters/385/09-game/bound/clips}
+CLIPS=${CLIPS:-${DAGGER_CHAR_ROOT:-local/art/generated/people/dagger-characters}/385/09-game/bound/clips}   # absolute under static-npc/studio (cwd asset-studio; npc-075 2026-12-09)
 [ -f $SC ] || { echo "bound_run.sh: no scaffold at $SC" >&2; exit 2; }
 mkdir -p $BD
 reach() { python3 -c "import json;print(round(${SHELL_M:-0.025}*json.load(open('$TR'))['scale'],5))"; }   # 2.5 cm in the bake's units (the scaffold is in metres); SHELL_M=0.06: a static NPC whose mesher missed the robe's real shape by 6 cm (017, 2026-11-22)
