@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Bone, Group, Skeleton, SkinnedMesh, BufferGeometry, Float32BufferAttribute, Uint16BufferAttribute } from 'three';
+import {
+  AnimationClip,
+  AnimationMixer,
+  Bone,
+  Group,
+  Skeleton,
+  SkinnedMesh,
+  BufferGeometry,
+  Float32BufferAttribute,
+  Uint16BufferAttribute,
+  Vector3,
+  VectorKeyframeTrack,
+} from 'three';
 import {
   AnimationUtility,
   autoSkinMeshes,
@@ -19,6 +31,7 @@ import {
   retargetClipBetweenSkeletons,
   RetargetUtils,
   SkeletonType,
+  stripRootMotion,
   TargetBoneMappingType,
   UndoRedoSystem,
   Utility,
@@ -86,6 +99,66 @@ function buildMixamoTargetRig(): { armature: Group; skeleton: Skeleton; skinnedM
   root.updateMatrixWorld(true);
   return { armature: root, skeleton, skinnedMesh: sm };
 }
+
+describe('@asset-studio/motion root motion', () => {
+  // Z-up armature like Blender/Mesh2Motion/UAL/Mixamo exports: root bone rotated -90° about X,
+  // so the pelvis' local +Y is world forward (-Z) and local +Z is world up.
+  function buildZUpRig() {
+    const group = new Group();
+    const root = new Bone();
+    root.name = 'root';
+    root.rotation.x = -Math.PI / 2;
+    const pelvis = new Bone();
+    pelvis.name = 'pelvis';
+    pelvis.position.set(0, 0, 0.92);
+    root.add(pelvis);
+    group.add(root);
+    group.updateMatrixWorld(true);
+    return { group, skeleton: new Skeleton([root, pelvis]), pelvis };
+  }
+
+  // Walks 2m forward along local Y with a vertical bob along local Z
+  const walk = new AnimationClip('Walk_Forward', 1, [
+    new VectorKeyframeTrack('pelvis.position', [0, 0.5, 1], [0, 0, 0.92, 0, 1, 1.0, 0, 2, 0.92]),
+  ]);
+
+  function sampleWorld(clip: AnimationClip, t: number) {
+    const rig = buildZUpRig();
+    const mixer = new AnimationMixer(rig.group);
+    const action = mixer.clipAction(clip);
+    action.play();
+    action.time = t;
+    mixer.update(0);
+    rig.group.updateMatrixWorld(true);
+    return rig.pelvis.getWorldPosition(new Vector3());
+  }
+
+  it('authored clip travels in world space (sanity)', () => {
+    const end = sampleWorld(walk, 1);
+    expect(end.z).toBeCloseTo(-2, 3);
+  });
+
+  it('in-place removes world XZ travel on Z-up rigs and keeps vertical bob', () => {
+    const { skeleton } = buildZUpRig();
+    const inPlace = stripRootMotion(walk, skeleton, { mode: 'in-place', fps: 30 });
+    const start = sampleWorld(inPlace, 0);
+    const mid = sampleWorld(inPlace, 0.5);
+    const end = sampleWorld(inPlace, 1);
+    expect(end.x).toBeCloseTo(start.x, 4);
+    expect(end.z).toBeCloseTo(start.z, 4);
+    expect(mid.z).toBeCloseTo(start.z, 4);
+    expect(mid.y).toBeCloseTo(1.0, 2); // bob preserved
+    expect(end.y).toBeCloseTo(0.92, 3); // last frame stays at t = duration (no wrap to frame 0)
+  });
+
+  it('pinned removes all root translation', () => {
+    const { skeleton } = buildZUpRig();
+    const pinned = stripRootMotion(walk, skeleton, { mode: 'pinned', fps: 30 });
+    const mid = sampleWorld(pinned, 0.5);
+    expect(mid.y).toBeCloseTo(0.92, 3);
+    expect(mid.z).toBeCloseTo(0, 4);
+  });
+});
 
 describe('@asset-studio/motion core pipeline', () => {
   it('builds zero-server rig templates across species and auto-skins a procedural mannequin', () => {

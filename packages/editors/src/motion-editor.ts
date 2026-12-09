@@ -32,6 +32,7 @@ import {
   RetargetUtils,
   RIG_TEMPLATES,
   SkeletonType,
+  stripRootMotion,
   TargetBoneMappingType,
   UndoRedoSystem,
   Utility,
@@ -42,6 +43,7 @@ import {
   type LoadedGlbAsset,
   type MotionPackAnimationEntry,
   type ResolvedMotionPack,
+  type RootMotionMode,
   type WeightPaintMode,
 } from '@asset-studio/motion';
 
@@ -157,7 +159,8 @@ export function mountMotionEditor(
 
   // Retarget diagnostics controls
   let rootCorrectionXDeg = 0;
-  let inPlaceLock = false;
+  let rootMotionMode: RootMotionMode = 'on';
+  const rootMotionCache = new Map<string, THREE.AnimationClip>();
 
   // Editing controls state
   let selectedBoneName = '';
@@ -305,6 +308,11 @@ export function mountMotionEditor(
             <label class="as-ed-inline" title="Mirror active clip left/right">
               <input type="checkbox" data-role="mirror-play" /> Mirror
             </label>
+            <select class="as-ed-select" data-role="root-motion" title="Root motion: travel as authored, in place (keep vertical bob), or fully pinned. Applies to playback and GLB export.">
+              <option value="on" selected>Root Motion: On</option>
+              <option value="in-place">Root Motion: In Place</option>
+              <option value="pinned">Root Motion: Pinned</option>
+            </select>
           </div>
         </div>
         <aside class="as-ed-sidebar">
@@ -334,6 +342,7 @@ export function mountMotionEditor(
   const timeLabelEl = q<HTMLSpanElement>('time-label');
   const speedSelectEl = q<HTMLSelectElement>('speed-select');
   const mirrorPlayEl = q<HTMLInputElement>('mirror-play');
+  const rootMotionEl = q<HTMLSelectElement>('root-motion');
   const toggleSkeletonBtn = q<HTMLButtonElement>('toggle-skeleton');
   const toggleWireframeBtn = q<HTMLButtonElement>('toggle-wireframe');
   const toggleHeatmapBtn = q<HTMLButtonElement>('toggle-heatmap');
@@ -580,24 +589,23 @@ export function mountMotionEditor(
     return out;
   }
 
-  function buildPlaybackClip(sourceClip: THREE.AnimationClip): THREE.AnimationClip {
-    let clip = mirrorPlayback ? AnimationUtility.create_mirrored_clip(sourceClip) : sourceClip.clone();
-    if (inPlaceLock) {
-      // Lock root/pelvis horizontal XZ drift to frame-0 position while preserving vertical bob (Y)
-      for (const track of clip.tracks) {
-        if (!track.name.endsWith('.position')) continue;
-        const vals = track.values;
-        if (vals.length >= 3) {
-          const x0 = vals[0];
-          const z0 = vals[2];
-          for (let i = 0; i < vals.length; i += 3) {
-            vals[i] = x0;
-            vals[i + 2] = z0;
-          }
-        }
-      }
-    }
-    return clip;
+  function applyRootMotionMode(clip: THREE.AnimationClip, cacheKey?: string): THREE.AnimationClip {
+    if (rootMotionMode === 'on' || !activeSkeleton) return clip;
+    const key = cacheKey ? `${activeSkeleton.uuid}|${cacheKey}|${rootMotionMode}` : '';
+    const hit = key ? rootMotionCache.get(key) : undefined;
+    if (hit) return hit;
+    const stripped = stripRootMotion(clip, activeSkeleton, {
+      mode: rootMotionMode,
+      fps: 30,
+      restTransforms: targetRestTransforms,
+    });
+    if (key) rootMotionCache.set(key, stripped);
+    return stripped;
+  }
+
+  function buildPlaybackClip(entry: MotionClipEntry): THREE.AnimationClip {
+    const base = mirrorPlayback ? AnimationUtility.create_mirrored_clip(entry.clip) : entry.clip;
+    return applyRootMotionMode(base, `${entry.id}|${mirrorPlayback ? 'm' : 'n'}`);
   }
 
   function stopPlayback(): void {
@@ -622,7 +630,7 @@ export function mountMotionEditor(
     // Bind mixer to the armature/scene root (not just skinnedMeshes[0]) so native rigged GLBs & Parahuman animate!
     const rootObj = activeArmature ?? skinnedMeshes[0];
     mixer = new THREE.AnimationMixer(rootObj);
-    const clipToPlay = buildPlaybackClip(entry.clip);
+    const clipToPlay = buildPlaybackClip(entry);
     activeAction = mixer.clipAction(clipToPlay);
     activeAction.reset();
     activeAction.play();
@@ -1389,6 +1397,18 @@ export function mountMotionEditor(
     playActiveClip();
   };
 
+  rootMotionEl.onchange = () => {
+    rootMotionMode = (rootMotionEl.value as RootMotionMode) || 'on';
+    const t = activeAction?.time ?? 0;
+    playActiveClip();
+    if (mixer && activeAction) {
+      activeAction.time = t;
+      mixer.update(0);
+      if (activeParahuman?.skeleton.mpfbRig) applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+    }
+    setStatus(`Root motion: ${rootMotionMode}`);
+  };
+
   // Render active tab sidebar
   function renderSidebar(): void {
     const bones = getActiveBones();
@@ -1809,9 +1829,6 @@ export function mountMotionEditor(
         <div class="as-motion-section">
           <h4>Universal Retargeting</h4>
           <div class="as-motion-row">
-            <label class="as-ed-inline" title="Keep root/pelvis XZ in place while preserving vertical bob">
-              <input type="checkbox" data-act="inplace-lock" ${inPlaceLock ? 'checked' : ''} /> In-Place (Lock XZ)
-            </label>
             <label class="as-ed-inline" title="Apply root X rotation correction for tilted rigs">
               Root X:
               <select class="as-ed-select" data-act="root-corr-x">
@@ -1827,10 +1844,6 @@ export function mountMotionEditor(
         </div>
       `;
 
-      sidebarEl.querySelector<HTMLInputElement>('[data-act="inplace-lock"]')?.addEventListener('change', (e) => {
-        inPlaceLock = (e.target as HTMLInputElement).checked;
-        playActiveClip();
-      });
       sidebarEl.querySelector<HTMLSelectElement>('[data-act="root-corr-x"]')?.addEventListener('change', (e) => {
         rootCorrectionXDeg = Number((e.target as HTMLSelectElement).value) || 0;
       });
@@ -2026,7 +2039,10 @@ export function mountMotionEditor(
     if (!isSkinned) {
       runAutoSkin();
     }
-    const selectedClips = clips.filter((c) => c.selectedForExport).map((c) => c.clip);
+    // Root motion mode applies to export too (In Place / Pinned bake world-space-locked root tracks)
+    const selectedClips = clips
+      .filter((c) => c.selectedForExport)
+      .map((c) => applyRootMotionMode(c.clip, `${c.id}|export`));
     const opts: ExportRiggedGlbOptions = {
       boneNaming: overrideOpts?.boneNaming ?? exportBoneNaming,
       contents: overrideOpts?.contents ?? exportContents,

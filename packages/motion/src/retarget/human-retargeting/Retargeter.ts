@@ -175,8 +175,9 @@ export class Retargeter {
     for (let frame = 0; frame < frame_count; frame++) {
       const time = Math.min(frame * frame_time, duration)
 
-      // Seek mixer directly to the exact frame timestamp, then run retarget solve
-      this.mixer.setTime(time)
+      // Seek the source action to the exact frame time. Delta 0 evaluates at action.time
+      // as-is, so the final frame stays at t = duration instead of wrapping back to 0.
+      this.action.time = time
       this.update(0)
 
       // Capture transforms from all bones in the target skeleton
