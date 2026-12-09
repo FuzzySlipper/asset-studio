@@ -1155,6 +1155,9 @@ def bake_stage3_textured_glb(
     blend_power: float = BODY_BLEND_POWER,
     face_blend_power: float = FACE_BLEND_POWER,
     facepaint_feather: float = 120.0,
+    facepaint_views: list[tuple[float, Path, Path]] | None = None,
+    facepaint_view_power: float = 20.0,
+    facepaint_yaw_search: float = 20.0,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     vdtm_dir = asset_dir / "orbit" / "vdtm"
@@ -1318,8 +1321,9 @@ def bake_stage3_textured_glb(
     )
 
     facepaint_meta: dict[str, Any] | None = None
-    if facepaint_image is not None and facepaint_image.is_file():
-        fp_masks = facepaint_masks_dir if facepaint_masks_dir is not None else facepaint_image.parent
+    has_front = facepaint_image is not None and facepaint_image.is_file()
+    if has_front or facepaint_views:
+        fp_masks = facepaint_masks_dir if facepaint_masks_dir is not None else (facepaint_image.parent if has_front else None)
         from landmark_anchor import composite_facepaint_onto_atlas
 
         lin_delighted, facepaint_meta = composite_facepaint_onto_atlas(
@@ -1331,11 +1335,14 @@ def bake_stage3_textured_glb(
             parts_doc=parts_doc,
             guide=guide,
             guide_dir=guide_path.parent,
-            facepaint_image=facepaint_image,
+            facepaint_image=facepaint_image if has_front else None,
             facepaint_masks_dir=fp_masks,
             srgb_to_linear_fn=srgb_to_linear,
             bilinear_sample_fn=_bilinear_sample,
             edge_feather_px=facepaint_feather,
+            extra_views=facepaint_views,
+            view_power=facepaint_view_power,
+            yaw_search_deg=facepaint_yaw_search,
         )
 
     # Save pristine pre-edit base atlas so `studio texture edits apply/pop/toggle` stay non-destructive
@@ -1471,6 +1478,9 @@ def main() -> None:
     p.add_argument("--drop-parts", default="", help="Comma-separated mesh part names to strip from output GLB (e.g. hair.eyebrows)")
     p.add_argument("--facepaint-image", help="Optional arbitrary front face-paint portrait PNG to transfer via Similarity-TPS")
     p.add_argument("--facepaint-feather", type=float, default=120.0, help="Fade the face-paint portrait in over this many portrait pixels inside its own outline (default %(default)s; the old fade was 12, a hard seam on the temples)")
+    p.add_argument("--facepaint-view", nargs=3, action="append", metavar=("YAW", "IMAGE", "MASKS_DIR"), help="Extra face-paint portrait painted from another angle (repeatable). YAW is approximate, positive shows the character's left side (nose toward image left); it is pinned from the best-fitting guide camera within --facepaint-yaw-search degrees")
+    p.add_argument("--facepaint-yaw-search", type=float, default=20.0, help="Search guide cameras within this many degrees of each --facepaint-view YAW for the best landmark fit; 0 pins from YAW as given (default %(default)s)")
+    p.add_argument("--facepaint-view-power", type=float, default=20.0, help="Where face-paint portraits overlap, weight each by facing**power toward its camera (default %(default)s)")
     p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
     p.add_argument("--blend-power", type=float, default=BODY_BLEND_POWER, help="View blend sharpness below the neck: weight = facing ** N (higher keeps more of the nearest view's brushwork; 7 is the old blend; default %(default)s)")
     p.add_argument("--face-blend-power", type=float, default=FACE_BLEND_POWER, help="View blend sharpness on the head, where the views' differing light shows as patches on skin (default %(default)s)")
@@ -1540,6 +1550,9 @@ def main() -> None:
         blend_power=args.blend_power,
         face_blend_power=args.face_blend_power,
         facepaint_feather=args.facepaint_feather,
+        facepaint_views=[(float(y), Path(i), Path(m)) for y, i, m in (args.facepaint_view or [])] or None,
+        facepaint_view_power=args.facepaint_view_power,
+        facepaint_yaw_search=args.facepaint_yaw_search,
     )
     print(json.dumps(res))
 

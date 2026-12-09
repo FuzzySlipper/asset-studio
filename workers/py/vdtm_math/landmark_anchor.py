@@ -702,27 +702,135 @@ def load_view_landmark_warps(
     return warps_by_frame, meta
 
 
-def composite_facepaint_onto_atlas(
-    lin_atlas: np.ndarray,
+def _signed_yaw(yaw_deg: float) -> float:
+    y = float(yaw_deg) % 360.0
+    return y - 360.0 if y > 180.0 else y
+
+
+def match_sam3_portrait_anchors_yaw(
+    masks: dict[str, np.ndarray],
+    anchors_3d: dict[str, np.ndarray],
+    cam: dict[str, Any],
+    portrait_fg: np.ndarray | None = None,
+    mesh_img_size: int = 1024,
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Pair SAM 3.1 masks from a portrait painted from `cam`'s yaw with projected 3D anchors.
+
+    Yaw > 0 looks at the character's left side (nose toward image left). Near-front cameras use
+    the frontal matcher. Otherwise pairs only what a turned head shows unambiguously: eyes and
+    brows by left-to-right order (one component = the near one), the nose's top / tip extreme,
+    the mouth centre, the largest ear component as the near ear, and, given the portrait's
+    foreground, the crown top.
+    """
+    yaw = _signed_yaw(float(cam.get("yaw_deg", 0.0)))
+    if abs(yaw) < 20.0:
+        m, a, l = match_sam3_portrait_anchors(masks, anchors_3d, cam, mesh_img_size=mesh_img_size)
+    else:
+        proj = project_3d_anchors_ortho(anchors_3d, cam, img_size=mesh_img_size)
+        first_m = next(iter(masks.values()))
+        ph, pw = first_m.shape[:2]
+        box = (0, 0, pw, ph)
+        near = "l" if yaw > 0 else "r"
+        side_on = abs(yaw) >= 60.0
+        mp_: list[np.ndarray] = []
+        ap_: list[np.ndarray] = []
+        l: list[str] = []
+
+        def add(key: str, pt: np.ndarray) -> None:
+            if key in proj and key not in l:
+                mp_.append(proj[key])
+                ap_.append(np.asarray(pt, dtype=np.float64))
+                l.append(key)
+
+        for prompt, base, min_px in (("eyes", "eye", 25), ("eyebrows", "brow", 30)):
+            if prompt not in masks:
+                continue
+            comps = _mask_components(masks[prompt] > 127, min_px=min_px)[:2]  # largest first
+            if len(comps) == 2 and not side_on:
+                # A turn short of profile keeps the frontal left-to-right order.
+                stats = sorted((_comp_stats_full(c, box) for c in comps), key=lambda t: t["ctr"][0])
+                add(f"{base}_r_ctr", stats[0]["ctr"])
+                add(f"{base}_l_ctr", stats[1]["ctr"])
+            elif comps:
+                # One component, or a profile: the near one is the larger.
+                add(f"{base}_{near}_ctr", _comp_stats_full(comps[0], box)["ctr"])
+        if "nose" in masks:
+            comps = _mask_components(masks["nose"] > 127, min_px=60)
+            if comps:
+                st = _comp_stats_full(comps[0], box)
+                add("nose_bridge", st["top"])
+                if side_on:
+                    add("nose_tip", st["left"] if yaw > 0 else st["right"])
+                else:
+                    add("nose_ctr", st["ctr"])
+                    add("nose_tip", 0.35 * st["ctr"] + 0.65 * st["bot"])
+        if "mouth" in masks:
+            comps = _mask_components(masks["mouth"] > 127, min_px=25)
+            if comps:
+                add("mouth_ctr", _comp_stats_full(comps[0], box)["ctr"])
+        if "ears" in masks:
+            comps = _mask_components(masks["ears"] > 127, min_px=60)
+            if comps:
+                st = _comp_stats_full(comps[0], box)
+                add(f"ear_{near}_ctr", st["ctr"])
+                add(f"ear_{near}_top", st["top"])
+                add(f"ear_{near}_bot", st["bot"])
+                if side_on:
+                    add(f"ear_{near}_back", st["right"] if yaw > 0 else st["left"])
+        m = np.stack(mp_, axis=0) if mp_ else np.zeros((0, 2))
+        a = np.stack(ap_, axis=0) if ap_ else np.zeros((0, 2))
+    if portrait_fg is not None and "crown_top" in anchors_3d and len(l) >= 3:
+        ys_fg, xs_fg = np.nonzero(portrait_fg)
+        if len(ys_fg):
+            # Topmost foreground row near the face's horizontal centre (not a stray shoulder).
+            top = int(ys_fg.min())
+            row = xs_fg[ys_fg <= top + 2]
+            crown = np.array([float(row.mean()), float(top)], dtype=np.float64)
+            proj_c = project_3d_anchors_ortho({"crown_top": anchors_3d["crown_top"]}, cam, img_size=mesh_img_size)["crown_top"]
+            m = np.concatenate([m, proj_c[None]], axis=0)
+            a = np.concatenate([a, crown[None]], axis=0)
+            l = list(l) + ["crown_top"]
+    return m, a, list(l)
+
+
+def _fit_portrait_warp(
+    mesh_xy: np.ndarray, art_xy: np.ndarray, labels: list[str], art_w: int, art_h: int
+) -> tuple[SimilarityTPSWarp, list[str]]:
+    """SimilarityTPSWarp with one round of outlier rejection on the similarity residual."""
+    warp = SimilarityTPSWarp(mesh_xy, art_xy, mesh_img_size=1024, art_w=art_w, art_h=art_h, smoothing=12.0)
+    if not warp.active or len(labels) < 5:
+        return warp, labels
+    res = np.linalg.norm(art_xy - warp._apply_sim(mesh_xy), axis=1)
+    keep = res <= max(3.0 * float(np.median(res)), 0.04 * max(art_w, art_h))
+    if keep.all() or keep.sum() < 4:
+        return warp, labels
+    return (
+        SimilarityTPSWarp(mesh_xy[keep], art_xy[keep], mesh_img_size=1024, art_w=art_w, art_h=art_h, smoothing=12.0),
+        [lb for lb, k in zip(labels, keep) if k],
+    )
+
+
+def _project_facepaint_view(
     world_pos: np.ndarray,
     world_nrm: np.ndarray,
     valid: np.ndarray,
-    pos: np.ndarray,
-    parts_doc: dict[str, Any],
+    anchors_3d: dict[str, np.ndarray],
+    head_y: float,
     guide: dict[str, Any],
     guide_dir: Path,
     facepaint_image: Path,
     facepaint_masks_dir: Path,
+    yaw_hint: float,
+    yaw_search_deg: float,
     srgb_to_linear_fn,
     bilinear_sample_fn,
-    mask_prefix: str = "",
-    edge_feather_px: float = 120.0,
-) -> tuple[np.ndarray, dict[str, Any]]:
-    """Project an arbitrary front face-paint portrait onto a UV linear albedo atlas via SAM 3.1 + SimilarityTPSWarp.
+    mask_prefix: str,
+    edge_feather_px: float,
+) -> dict[str, Any]:
+    """Pin one portrait from the guide camera that best explains its landmarks.
 
-    `edge_feather_px` is how far inside the portrait's own outline (in portrait pixels) it fades
-    in. Where the portrait's head is narrower than the mesh's, that outline lands on the temples,
-    and a short fade there reads as a hard seam.
+    Returns the atlas texels it covers (`flat` indices into valid's nonzeros), their colours,
+    alpha and facing toward that camera, plus metadata.
     """
     from scipy.ndimage import binary_erosion, distance_transform_edt, maximum_filter
 
@@ -748,17 +856,37 @@ def composite_facepaint_onto_atlas(
             if mp.is_file():
                 masks[prompt] = np.asarray(Image.open(mp).convert("L"), dtype=np.uint8)
                 break
+    meta: dict[str, Any] = {"image": str(facepaint_image), "yaw_hint": yaw_hint, "active": False}
+    if not masks:
+        return {"meta": meta}
 
-    cam0 = guide["cameras"][0]
-    anchors_3d = extract_parahuman_3d_anchors(pos, parts_doc)
-    mesh_xy, art_xy, labels = match_sam3_portrait_anchors(masks, anchors_3d, cam0, mesh_img_size=1024)
-    warp = SimilarityTPSWarp(mesh_xy, art_xy, mesh_img_size=1024, art_w=art_w, art_h=art_h, smoothing=12.0)
-    if not warp.active:
-        return lin_atlas, {"active": False, "anchors": len(labels)}
+    def depth_rel(cam: dict[str, Any]) -> str:
+        return cam.get("depth16_file") or cam.get("depth16") or f"depth16/d_{int(cam['frame']):03d}.png"
 
-    head_y = float(parts_doc.get("joints", {}).get("head", [0.0, 1.48, 0.0])[1])
-    d_rel = cam0.get("depth16_file") or cam0.get("depth16") or f"depth16/d_{int(cam0['frame']):03d}.png"
-    d16 = np.asarray(Image.open(guide_dir / d_rel), dtype=np.uint16)
+    # Pick the camera whose projected anchors a similarity explains best (scale-normalised).
+    # Only cameras with a depth map can be occlusion-tested (the guide renders one every 15 deg).
+    best = None
+    for cam in guide["cameras"]:
+        if not (guide_dir / depth_rel(cam)).is_file():
+            continue
+        cy = _signed_yaw(float(cam.get("yaw_deg", 0.0)))
+        if abs(cy - yaw_hint) > yaw_search_deg + 1e-6 or float(cam.get("yaw_deg", 0.0)) >= 360.0:
+            continue
+        fg = wp_fg if abs(yaw_hint) >= 20.0 else None
+        m_xy, a_xy, labels = match_sam3_portrait_anchors_yaw(masks, anchors_3d, cam, portrait_fg=fg)
+        if len(labels) < 4:
+            continue
+        warp, kept = _fit_portrait_warp(m_xy, a_xy, labels, art_w, art_h)
+        if not warp.active:
+            continue
+        score = warp.sim_err_px / max(abs(warp.scale), 1e-6)
+        if best is None or score < best[0]:
+            best = (score, cam, warp, kept)
+    if best is None:
+        return {"meta": meta}
+    _, cam0, warp, labels = best
+
+    d16 = np.asarray(Image.open(guide_dir / depth_rel(cam0)), dtype=np.uint16)
     z_min, z_max = float(guide["z_min"]), float(guide["z_max"])
     z_span = max(z_max - z_min, 1e-4)
     z_map = np.where(d16 > 0, z_min + (d16.astype(np.float32) / 65535.0) * z_span, -1e6)
@@ -777,8 +905,6 @@ def composite_facepaint_onto_atlas(
     facing = N @ v_dir
     in_head = (P[:, 1] > head_y - 0.045) & (facing > 0.22)
     idx = np.nonzero(in_head)[0]
-    if len(idx) == 0:
-        return lin_atlas, {"active": True, "anchors": len(labels), "pixels": 0}
 
     Pk, fk = P[idx], facing[idx]
     u_full = ((Pk @ right) - loc_r) / ortho + 0.5
@@ -804,28 +930,109 @@ def composite_facepaint_onto_atlas(
     ok = wp_fg[ay, ax]
     idx, Pk, fk, u_art, v_art, ax, ay = idx[ok], Pk[ok], fk[ok], u_art[ok], v_art[ok], ax[ok], ay[ok]
 
-    out = lin_atlas.copy()
-    if len(idx) > 0:
-        sampled = bilinear_sample_fn(wp_lin, u_art, v_art).astype(np.float32)
-        w_face = np.clip((fk - 0.25) / 0.35, 0.0, 1.0)
-        w_edge = np.clip(wp_dist[ay, ax] / max(edge_feather_px, 1.0), 0.0, 1.0)
-        w_edge = w_edge * w_edge * (3.0 - 2.0 * w_edge)
-        w_neck = np.clip((Pk[:, 1] - (head_y - 0.035)) / 0.045, 0.0, 1.0)
-        alpha = (w_face * w_edge * w_neck)[:, None].astype(np.float32)
-        ty, tx = ys[idx], xs[idx]
-        out[ty, tx] = out[ty, tx] * (1.0 - alpha) + sampled * alpha
+    sampled = bilinear_sample_fn(wp_lin, u_art, v_art).astype(np.float32) if len(idx) else np.zeros((0, 3), np.float32)
+    w_face = np.clip((fk - 0.25) / 0.35, 0.0, 1.0)
+    w_edge = np.clip(wp_dist[ay, ax] / max(edge_feather_px, 1.0), 0.0, 1.0)
+    w_edge = w_edge * w_edge * (3.0 - 2.0 * w_edge)
+    w_neck = np.clip((Pk[:, 1] - (head_y - 0.035)) / 0.045, 0.0, 1.0)
+    alpha = (w_face * w_edge * w_neck).astype(np.float32)
+    meta.update(
+        {
+            "active": True,
+            "camera_yaw": _signed_yaw(float(cam0.get("yaw_deg", 0.0))),
+            "anchors": len(labels),
+            "labels": labels,
+            "scale": round(warp.scale, 3),
+            "angle_deg": round(warp.angle_deg, 2),
+            "sim_err_px": round(warp.sim_err_px, 2),
+            "tps_err_px": round(warp.after_err_px, 2),
+            "pixels": int(len(idx)),
+        }
+    )
+    return {"meta": meta, "flat": idx, "sampled": sampled, "alpha": alpha, "facing": fk.astype(np.float32)}
 
-    return out, {
-        "active": True,
-        "anchors": len(labels),
-        "scale": round(warp.scale, 3),
-        "angle_deg": round(warp.angle_deg, 2),
-        "sim_err_px": round(warp.sim_err_px, 2),
-        "tps_err_px": round(warp.after_err_px, 2),
-        "pixels": int(len(idx)),
-        "image": str(facepaint_image),
+
+def composite_facepaint_onto_atlas(
+    lin_atlas: np.ndarray,
+    world_pos: np.ndarray,
+    world_nrm: np.ndarray,
+    valid: np.ndarray,
+    pos: np.ndarray,
+    parts_doc: dict[str, Any],
+    guide: dict[str, Any],
+    guide_dir: Path,
+    facepaint_image: Path | None,
+    facepaint_masks_dir: Path | None,
+    srgb_to_linear_fn,
+    bilinear_sample_fn,
+    mask_prefix: str = "",
+    edge_feather_px: float = 120.0,
+    extra_views: list[tuple[float, Path, Path]] | None = None,
+    view_power: float = 20.0,
+    yaw_search_deg: float = 20.0,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Pin painted head portraits onto a UV linear albedo atlas via SAM 3.1 + SimilarityTPSWarp.
+
+    `facepaint_image` is a front portrait, pinned from the yaw-0 camera. `extra_views` adds
+    portraits painted from other angles, as (yaw_hint, image, masks_dir); yaw > 0 shows the
+    character's left side. Each is pinned from the guide camera within `yaw_search_deg` of its
+    hint that best fits its landmarks, since a generator's "45 degrees" is approximate. Where
+    portraits overlap, each texel blends them by alpha * facing**view_power toward each one's
+    camera, so the most head-on portrait wins and hand-offs are soft.
+
+    `edge_feather_px` is how far inside each portrait's own outline (in portrait pixels) it fades
+    in. Where the portrait's head is narrower than the mesh's, that outline lands on the temples,
+    and a short fade there reads as a hard seam.
+    """
+    views: list[tuple[float, Path, Path, float]] = []
+    if facepaint_image is not None:
+        views.append((0.0, facepaint_image, facepaint_masks_dir or facepaint_image.parent, 0.0))
+    for yaw_hint, img, mdir in extra_views or []:
+        views.append((float(yaw_hint), img, mdir, yaw_search_deg))
+    if not views:
+        return lin_atlas, {"active": False}
+
+    anchors_3d = extract_parahuman_3d_anchors(pos, parts_doc)
+    head_y = float(parts_doc.get("joints", {}).get("head", [0.0, 1.48, 0.0])[1])
+    n_valid = int(valid.sum())
+    sum_w = np.zeros(n_valid, dtype=np.float64)
+    sum_c = np.zeros((n_valid, 3), dtype=np.float64)
+    max_a = np.zeros(n_valid, dtype=np.float32)
+    metas: list[dict[str, Any]] = []
+    for yaw_hint, img, mdir, search in views:
+        r = _project_facepaint_view(
+            world_pos, world_nrm, valid, anchors_3d, head_y, guide, guide_dir, img, mdir,
+            yaw_hint, search, srgb_to_linear_fn, bilinear_sample_fn, mask_prefix, edge_feather_px,
+        )
+        metas.append(r["meta"])
+        if not r["meta"].get("active") or len(r["flat"]) == 0:
+            continue
+        f, a = r["flat"], r["alpha"].astype(np.float64)
+        w = a * np.power(np.clip(r["facing"], 1e-6, 1.0).astype(np.float64), view_power)
+        sum_w[f] += w
+        sum_c[f] += w[:, None] * r["sampled"]
+        max_a[f] = np.maximum(max_a[f], r["alpha"])
+
+    out = lin_atlas.copy()
+    hit = (sum_w > 0.0) & (max_a > 0.0)
+    ys, xs = np.nonzero(valid)
+    ty, tx = ys[hit], xs[hit]
+    col = (sum_c[hit] / sum_w[hit, None]).astype(np.float32)
+    alpha = max_a[hit][:, None]
+    out[ty, tx] = out[ty, tx] * (1.0 - alpha) + col * alpha
+
+    front = metas[0] if facepaint_image is not None else {}
+    meta: dict[str, Any] = {
+        "active": any(m.get("active") for m in metas),
+        "pixels": int(hit.sum()),
         "edge_feather_px": edge_feather_px,
+        "view_power": view_power,
+        "views": metas,
     }
+    for k in ("anchors", "scale", "angle_deg", "sim_err_px", "tps_err_px", "image"):
+        if k in front:
+            meta[k] = front[k]
+    return out, meta
 
 
 def draw_anchor_debug_tile(
