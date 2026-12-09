@@ -50,6 +50,29 @@ function stripAssetPrefix(assetDir: string, thumbPath: string): string {
   return thumbPath.startsWith(prefix) ? thumbPath.slice(prefix.length) : thumbPath;
 }
 
+interface ReadyDoc {
+  written?: string;
+  ready?: Array<{ id: string; name?: string; runtime_body?: string; folder?: string; engine_glb?: string }>;
+  not_ready?: Array<{ id: string; reason?: string }>;
+}
+
+interface CharacterStageDoc {
+  state?: string;
+  note?: string;
+  approved_by?: string;
+  review?: {
+    batch?: { id?: string; url?: string };
+    marks?: Array<{ title?: string; mark?: string; note?: string }>;
+  };
+}
+
+interface CharacterManifestDoc {
+  id?: string;
+  name?: string;
+  recipe?: string;
+  stages?: Record<string, CharacterStageDoc>;
+}
+
 export function PipelinesView({
   projectId,
   onToast,
@@ -58,7 +81,10 @@ export function PipelinesView({
   onToast: (msg: string) => void;
 }) {
   const [assets, setAssets] = useState<PipelineAssetSummary[]>([]);
-  const [filterTrack, setFilterTrack] = useState<'all' | 'vdtm' | 'splat'>('all');
+  const [readyDoc, setReadyDoc] = useState<ReadyDoc | null>(null);
+  const [charDoc, setCharDoc] = useState<CharacterManifestDoc | null>(null);
+  const [stageReviewNote, setStageReviewNote] = useState<string>('');
+  const [filterTrack, setFilterTrack] = useState<'all' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
   const [search, setSearch] = useState<string>('');
   const [selectedDir, setSelectedDir] = useState<string>('');
   const [manifest, setManifest] = useState<PipelineManifest | null>(null);
@@ -96,12 +122,13 @@ export function PipelinesView({
   const loadWorkspace = async () => {
     if (!projectId) return;
     const [ws, tools, jobRes] = await Promise.all([
-      apiJson<{ assets: PipelineAssetSummary[] }>(`${apiBase(projectId)}/pipeline/workspace`),
+      apiJson<{ assets: PipelineAssetSummary[]; ready?: ReadyDoc | null }>(`${apiBase(projectId)}/pipeline/workspace`),
       apiJson<{ tools: SplatToolSpec[] }>(`${apiBase(projectId)}/splat/catalog`),
       apiJson<{ jobs: JobRecord[] }>(`${apiBase(projectId)}/jobs`),
     ]);
     const list = ws.assets ?? [];
     setAssets(list);
+    setReadyDoc(ws.ready ?? null);
     setSplatTools(tools.tools ?? []);
     setJobs(jobRes.jobs ?? []);
     if (list.length > 0 && (!selectedDir || !list.some((a) => a.dir === selectedDir))) {
@@ -112,16 +139,18 @@ export function PipelinesView({
   useEffect(() => {
     setSelectedDir('');
     setManifest(null);
+    setCharDoc(null);
     void loadWorkspace();
   }, [projectId]);
 
   const loadManifest = async (dir: string) => {
     if (!projectId || !dir) return;
     try {
-      const res = await apiJson<{ manifest: PipelineManifest; stages: PipelineStageDef[] }>(
+      const res = await apiJson<{ manifest: PipelineManifest; stages: PipelineStageDef[]; character?: CharacterManifestDoc | null }>(
         `${apiBase(projectId)}/pipeline/manifest?dir=${encodeURIComponent(dir)}`,
       );
       setManifest(res.manifest);
+      setCharDoc(res.character ?? null);
       const stgs = res.stages ?? [];
       setStages(stgs);
       setEditPrompt(res.manifest.concept?.prompt ?? '');
@@ -182,15 +211,37 @@ export function PipelinesView({
     return () => es.close();
   }, [projectId, activeJobId]);
 
+  const readyIdSet = useMemo(() => new Set((readyDoc?.ready ?? []).map((r) => r.id)), [readyDoc]);
+
   const filteredAssets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return assets.filter((a) => {
+      if (filterTrack === 'ready' && !readyIdSet.has(a.id)) return false;
+      if (filterTrack === 'not-ready' && readyIdSet.has(a.id)) return false;
       if (filterTrack === 'vdtm' && !a.tracks.includes('vdtm')) return false;
       if (filterTrack === 'splat' && !a.tracks.includes('splat')) return false;
       if (q && !a.id.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [assets, filterTrack, search]);
+  }, [assets, filterTrack, search, readyIdSet]);
+
+  const submitStageReview = async (stageKey: string, state: string) => {
+    if (!selectedDir) return;
+    try {
+      const res = await apiJson<{ ok: boolean; character?: CharacterManifestDoc }>(
+        `${apiBase(projectId)}/pipeline/stage-review`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ dir: selectedDir, stage: stageKey, state, note: stageReviewNote }),
+        },
+      );
+      if (res.character) setCharDoc(res.character);
+      setStageReviewNote('');
+      onToast(`Marked ${selectedDir} ${stageKey} -> ${state}`);
+    } catch (e) {
+      onToast(`Stage review failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const selIdx = stages.findIndex((s) => s.id === selectedStageId);
   const selDef = selIdx >= 0 ? stages[selIdx] : null;
@@ -275,7 +326,12 @@ export function PipelinesView({
         <div class="as-toolbar-group">
           <strong>Pipeline Lineage &amp; Stage Editors</strong>
           <span class="as-pill as-pill-gold">{assets.length} workspaces</span>
-          {(['all', 'vdtm', 'splat'] as const).map((t) => (
+          {readyDoc && (
+            <span class="as-pill as-pill-ok" title={`ready.json written ${readyDoc.written ?? ''}`}>
+              ✓ {readyDoc.ready?.length ?? 0} ready
+            </span>
+          )}
+          {(['all', 'vdtm', 'splat', ...(readyDoc ? (['ready', 'not-ready'] as const) : [])] as const).map((t) => (
             <button key={t} type="button" class={`as-pill-btn ${filterTrack === t ? 'active' : ''}`} onClick={() => setFilterTrack(t)}>
               {t.toUpperCase()}
             </button>
@@ -321,7 +377,10 @@ export function PipelinesView({
                     )}
                   </span>
                   <span style="min-width:0;flex:1">
-                    <div class="as-film-name">{a.name}</div>
+                    <div class="as-film-name">
+                      {readyIdSet.has(a.id) ? '✓ ' : ''}
+                      {a.name}
+                    </div>
                     <div class="as-muted as-mono" style="font-size:10px">
                       {a.kind.replace('character-', '')}
                       {a.stale_count > 0 ? ` · ⚠${a.stale_count}` : ` · ${done}/${total}`}
@@ -354,6 +413,8 @@ export function PipelinesView({
                     </h2>
                     <div class="as-btn-row" style="margin-top:6px">
                       <span class="as-pill as-pill-gold">{manifest.kind}</span>
+                      {readyIdSet.has(manifest.id) && <span class="as-pill as-pill-ok">✓ Ready for game</span>}
+                      {charDoc?.recipe && <span class="as-pill as-pill-muted">recipe: {charDoc.recipe}</span>}
                       {manifest.concept?.rig && <span class="as-pill as-pill-muted">rig: {manifest.concept.rig}</span>}
                       {manifest.concept?.style && <span class="as-pill as-pill-muted">style: {manifest.concept.style}</span>}
                       {manifest.concept?.seed != null && <span class="as-pill as-pill-muted">seed: {manifest.concept.seed}</span>}
@@ -395,6 +456,79 @@ export function PipelinesView({
                   </div>
                 )}
               </div>
+
+              {/* S6-8: Character Workspace Stage State & Inline Stage Review (character.json) */}
+              {charDoc?.stages && Object.keys(charDoc.stages).length > 0 && (
+                <div class="as-panel">
+                  <div class="as-row-head" style="margin-bottom:8px">
+                    <strong>Character Stage Gates &amp; Review ({Object.keys(charDoc.stages).length} stages)</strong>
+                    <input
+                      class="as-select"
+                      style="width:260px"
+                      value={stageReviewNote}
+                      onInput={(e) => setStageReviewNote((e.target as HTMLInputElement).value)}
+                      placeholder="Optional stage review note…"
+                    />
+                  </div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px">
+                    {Object.entries(charDoc.stages)
+                      .sort(([a], [b]) => a.localeCompare(b))
+                      .map(([stKey, stVal]) => {
+                        const stName = stVal?.state || 'pending';
+                        const tone =
+                          stName === 'approved' || stName === 'done'
+                            ? 'as-pill-ok'
+                            : stName === 'rejected'
+                              ? 'as-pill-err'
+                              : stName === 'needs-Patch'
+                                ? 'as-pill-gold'
+                                : 'as-pill-muted';
+                        return (
+                          <div
+                            key={stKey}
+                            style="padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);display:flex;flex-direction:column;gap:5px"
+                          >
+                            <div class="as-row-head">
+                              <strong class="as-mono" style="font-size:11.5px">{stKey}</strong>
+                              <span class={`as-pill ${tone}`}>{stName}</span>
+                            </div>
+                            {stVal?.note && (
+                              <div class="as-muted" style="font-size:11px;line-height:1.35">
+                                {stVal.note.slice(0, 120)}
+                              </div>
+                            )}
+                            <div class="as-btn-row" style="margin-top:auto">
+                              <button
+                                type="button"
+                                class="as-btn as-btn-sm"
+                                onClick={() => void submitStageReview(stKey, 'approved')}
+                              >
+                                ✓ Approve
+                              </button>
+                              <button
+                                type="button"
+                                class="as-btn as-btn-sm"
+                                onClick={() => void submitStageReview(stKey, 'rejected')}
+                              >
+                                ! Reject
+                              </button>
+                              {stVal?.review?.batch?.url && (
+                                <a
+                                  class="as-btn as-btn-sm"
+                                  href={stVal.review.batch.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  Batch ↗
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
 
               {/* Horizontal 13-Stage Pipeline Strip with Arrows */}
               <div class="as-lin-strip-wrap">
@@ -547,7 +681,7 @@ export function PipelinesView({
                       </div>
                       <div class="as-inline-editor-frame">
                         {useParahuman ? (
-                          <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
+                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe"></as-parahuman-editor>
                         ) : (
                           <as-mannequin-editor></as-mannequin-editor>
                         )}
@@ -565,7 +699,7 @@ export function PipelinesView({
                       </div>
                       <div class="as-inline-editor-frame">
                         {useParahuman ? (
-                          <as-parahuman-editor packs-url="/parahuman-data/packs"></as-parahuman-editor>
+                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe"></as-parahuman-editor>
                         ) : proxyGlbArt ? (
                           <as-mesh-viewer src={fileUrl(selectedDir, proxyGlbArt.path, proxyGlbArt.sha256)}></as-mesh-viewer>
                         ) : (

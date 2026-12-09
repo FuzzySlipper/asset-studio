@@ -49,6 +49,8 @@ func main() {
 		err = runCatalog(args)
 	case "review":
 		err = runReview(args)
+	case "concept":
+		err = runConcept(args)
 	case "feed":
 		err = runFeed(args)
 	case "export-embed":
@@ -71,6 +73,8 @@ func main() {
 		err = runFx(args)
 	case "wig":
 		err = runWig(args)
+	case "wardrobe":
+		err = runWardrobe(args)
 	case "style":
 		err = runStyle(args)
 	case "icon":
@@ -81,6 +85,8 @@ func main() {
 		err = runAttachment(args)
 	case "comfy":
 		err = runComfy(args)
+	case "imggen":
+		err = runImageGen(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -117,11 +123,13 @@ Commands:
   imgops         Native Go 2D image ops: cutout, tight-union sheet, montage, batch-expand
   fx             Author, validate, flag, pick drafts, and rebuild source/fx/* workspaces (--json)
   wig            Manage & generate shared Parahuman reference wigs (list, import, generate)
+  wardrobe       Manage, generate (BLIP-3D), decimate, and fit reusable wardrobe pieces (list, import, generate, apply)
   style          Inspect, validate, initialize, and drift-audit style.json (--json)
   icon           Initialize icon specs and audit 24px-48px readability (--json)
   portrait       Crop portraits and generate hurt/critical/dead/guarding/poisoned states
   attachment     List and validate socket attachment records (--json)
   comfy          Submit ComfyUI workflows, upload refs, and download outputs (--json)
+  imggen         Manage versioned ComfyUI workflows, style prompts, image links, runs & LoRA training (--json)
   version        Print studio CLI version`)
 }
 

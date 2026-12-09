@@ -104,3 +104,114 @@ func TestPluginDiskUIModuleAndProjectReload(t *testing.T) {
 		t.Fatalf("disk uiModule serving failed: status=%d body=%q", modResp.StatusCode, string(rawMod))
 	}
 }
+
+func TestPluginReviewAliasesAndConceptUnapprove(t *testing.T) {
+	projDir := t.TempDir()
+	hubDir := t.TempDir()
+
+	// Fake plugin sidecar serving /api/review-aliases
+	aliasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/review-aliases" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"aliases":{"npc-old":"npc-canon"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer aliasSrv.Close()
+
+	manifest := `{
+		"schema": "asset-studio/1",
+		"project": "alias-proj",
+		"plugins": [{
+			"id": "dagger",
+			"label": "Dagger",
+			"aliasEndpoint": "/api/review-aliases",
+			"apiProxy": {"targetUrl": "` + aliasSrv.URL + `"}
+		}]
+	}`
+	if err := os.WriteFile(filepath.Join(projDir, "asset-studio.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		RepoRoot:    projDir,
+		HubStoreDir: hubDir,
+		HubMode:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. S6-6: Review upserted on aliased ID "npc-old" lands on canonical "npc-canon".
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/p/alias-proj/reviews",
+		strings.NewReader(`{"scope":"splat-people","assetId":"npc-old","rating":"good","status":"approved"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT review failed: err=%v resp=%v", err, resp)
+	}
+	var savedRev struct {
+		AssetID string   `json:"assetId"`
+		Rating  string   `json:"rating"`
+		Aliases []string `json:"aliases"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&savedRev)
+	_ = resp.Body.Close()
+	if savedRev.AssetID != "npc-canon" || savedRev.Rating != "good" {
+		t.Fatalf("expected canonical review on npc-canon, got %+v", savedRev)
+	}
+
+	// 2. S6-7: Concept uploaded on alias "npc-old" with approve:"front" lands on "npc-canon",
+	//    and POST /concepts/unapprove clears the view while keeping the candidate.
+	pngBase64 := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	subResp, err := http.Post(ts.URL+"/api/v1/p/alias-proj/concepts", "application/json", strings.NewReader(`{
+		"subject":"npc-old","batch":"b1","name":"front_v1","ext":".png",
+		"imageBase64":"`+pngBase64+`",
+		"details":{"prompt":"medieval guard"},
+		"approve":"front"
+	}`))
+	if err != nil || subResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST concept failed: err=%v resp=%v", err, subResp)
+	}
+	_ = subResp.Body.Close()
+
+	listResp, err := http.Get(ts.URL + "/api/v1/p/alias-proj/concepts?subject=npc-canon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Candidates []any `json:"candidates"`
+		Approvals  []any `json:"approvals"`
+	}
+	_ = json.NewDecoder(listResp.Body).Decode(&listed)
+	_ = listResp.Body.Close()
+	if len(listed.Candidates) != 1 || len(listed.Approvals) != 1 {
+		t.Fatalf("expected 1 candidate and 1 approval on npc-canon, got %+v", listed)
+	}
+
+	unResp, err := http.Post(ts.URL+"/api/v1/p/alias-proj/concepts/unapprove", "application/json",
+		strings.NewReader(`{"subject":"npc-old","view":"front"}`))
+	if err != nil || unResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST unapprove failed: err=%v resp=%v", err, unResp)
+	}
+	_ = unResp.Body.Close()
+
+	listResp2, _ := http.Get(ts.URL + "/api/v1/p/alias-proj/concepts?subject=npc-canon")
+	var listed2 struct {
+		Candidates []any `json:"candidates"`
+		Approvals  []any `json:"approvals"`
+	}
+	_ = json.NewDecoder(listResp2.Body).Decode(&listed2)
+	_ = listResp2.Body.Close()
+	if len(listed2.Candidates) != 1 || len(listed2.Approvals) != 0 {
+		t.Fatalf("expected 1 candidate and 0 approvals after unapprove, got %+v", listed2)
+	}
+}

@@ -243,6 +243,23 @@ class Npc:
         return self.k / 'guided' / f"stick-{self.cfg['size']}"
 
 
+def _fetch_approved_concept(subject, view, out_path, cfg, char_dir):
+    """Fetch an approved concept view via `studio concept approved` (falling back to legacy concept_cli.py)."""
+    studio_bin = os.environ.get('ASSET_STUDIO_BIN') or 'studio'
+    proj = os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger')
+    r = subprocess.run([studio_bin, 'concept', 'approved', subject, '--project', proj, '--view', view, '--image', str(out_path)],
+                       capture_output=True, text=True)
+    if r.returncode == 0 and Path(out_path).exists():
+        return r
+    # Fallback during D6-4 migration: resolve authoring/cms/concept_cli.py from character dir's repo root
+    for base in [Path(char_dir).resolve(), *Path(char_dir).resolve().parents, DAGGER]:
+        cli = base / 'authoring/cms/concept_cli.py'
+        if cli.exists():
+            return subprocess.run(['python3', str(cli), '--url', cfg['cms_url'], 'approved', subject, '--view', view,
+                                   '--image', str(out_path)], cwd=base, capture_output=True, text=True)
+    return r
+
+
 def step_init(n, a):
     a.cms = a.cms or (n.id if n.id.startswith(('npc-', 'creature-')) else None)
     if not a.cms:
@@ -265,8 +282,7 @@ def step_init(n, a):
             if v == 'back' and not a.back_required:
                 cfg['front_only'] = True; print(f'{n.id}: no back in {a.from_dir}; front-only'); continue
             raise SystemExit(f'init --from: {src} is missing')
-        r = subprocess.run(['python3', 'authoring/cms/concept_cli.py', '--url', cfg['cms_url'], 'approved', a.cms, '--view', v,
-                            '--image', str(ap / f'{v}.png')], cwd=DAGGER, capture_output=True, text=True)
+        r = _fetch_approved_concept(a.cms, v, ap / f'{v}.png', cfg, n.ch)
         if r.returncode or not (ap / f'{v}.png').exists():
             if v == 'back' and not a.back_required:   # no approved back: front-only (Patch 2026-11-22, 023)
                 cfg['front_only'] = True
@@ -280,8 +296,7 @@ def step_init(n, a):
         shutil.copy(Path(a.from_dir) / f'{v}.png', ap / f'{v}.png')
     if not a.from_dir:   # the CMS approves right and left views too (Patch 2026-11-25: four-view sheets, the standard for armed characters)
         for v in ('right', 'left'):
-            r = subprocess.run(['python3', 'authoring/cms/concept_cli.py', '--url', cfg['cms_url'], 'approved', a.cms, '--view', v,
-                                '--image', str(ap / f'{v}.png')], cwd=DAGGER, capture_output=True, text=True)
+            r = _fetch_approved_concept(a.cms, v, ap / f'{v}.png', cfg, n.ch)
             if r.returncode == 0 and (ap / f'{v}.png').exists():
                 named.append(v)
     if named:

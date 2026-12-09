@@ -2605,27 +2605,40 @@ function ConceptsView({
                   {c.subject} / {c.name}
                 </div>
                 <div class="as-card-meta">
-                  Seed: {String(c.details.seed ?? '—')} {approvedViews.length ? `· ✓ ${approvedViews.join(', ')}` : ''}
+                  Batch: {c.batch} · Seed: {String(c.details.seed ?? '—')} {approvedViews.length ? `· ✓ ${approvedViews.join(', ')}` : ''}
                 </div>
               </div>
               <div class="as-card-foot">
                 <div class="as-btn-row">
-                  {(['front', 'left', 'right', 'back'] as const).map((view) => (
-                    <button
-                      key={view}
-                      type="button"
-                      class={`as-btn as-btn-sm ${approvedViews.includes(view) ? 'active' : ''}`}
-                      onClick={async () => {
-                        await apiJson(`${apiBase(projectId)}/concepts/approve`, {
-                          method: 'POST',
-                          body: JSON.stringify({ subject: c.subject, view, candidateId: c.id }),
-                        });
-                        onRefresh();
-                      }}
-                    >
-                      {view}
-                    </button>
-                  ))}
+                  {(['front', 'left', 'right', 'back'] as const).map((view) => {
+                    const isApproved = approvedViews.includes(view);
+                    return (
+                      <button
+                        key={view}
+                        type="button"
+                        title={isApproved ? `Click to unapprove ${view}` : `Approve as ${view}`}
+                        class={`as-btn as-btn-sm ${isApproved ? 'active' : ''}`}
+                        onClick={async () => {
+                          if (isApproved) {
+                            await apiJson(`${apiBase(projectId)}/concepts/unapprove`, {
+                              method: 'POST',
+                              body: JSON.stringify({ subject: c.subject, view }),
+                            });
+                            onToast(`Unapproved ${c.subject} (${view})`);
+                          } else {
+                            await apiJson(`${apiBase(projectId)}/concepts/approve`, {
+                              method: 'POST',
+                              body: JSON.stringify({ subject: c.subject, view, candidateId: c.id }),
+                            });
+                            onToast(`Approved ${c.subject} (${view})`);
+                          }
+                          onRefresh();
+                        }}
+                      >
+                        {isApproved ? `✓ ${view}` : view}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

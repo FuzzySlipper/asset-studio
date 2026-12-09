@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -59,11 +60,14 @@ type sidecar struct {
 // Manager lazily starts, supervises, and same-origin reverse-proxies project plugin sidecars
 // (e.g. rusty-tales playtest stream, rusty-dagger CMS sidecar, GoldenSeed.dll).
 type Manager struct {
-	projectID string
-	rootDir   string
-	logDir    string
-	plugins   []config.PluginConfig
-	sidecars  map[string]*sidecar
+	projectID      string
+	rootDir        string
+	logDir         string
+	plugins        []config.PluginConfig
+	sidecars       map[string]*sidecar
+	aliasMu        sync.Mutex
+	aliasCache     map[string]string
+	aliasFetchedAt time.Time
 }
 
 // DefaultLogDir returns `${XDG_STATE_HOME:-$HOME/.local/state}/asset-studio/logs/<projectID>`,
@@ -141,6 +145,96 @@ func (m *Manager) PluginByID(pluginID string) (config.PluginConfig, bool) {
 		}
 	}
 	return config.PluginConfig{}, false
+}
+
+// FetchAliases queries the first plugin declaring `aliasEndpoint` for `{aliases: {alias: canonical}}`
+// (cached in memory for 30s). Returns nil gracefully if no alias plugin is configured or reachable.
+func (m *Manager) FetchAliases() map[string]string {
+	var targetPlugin *config.PluginConfig
+	for i := range m.plugins {
+		if strings.TrimSpace(m.plugins[i].AliasEndpoint) != "" && m.plugins[i].APIProxy != nil {
+			targetPlugin = &m.plugins[i]
+			break
+		}
+	}
+	if targetPlugin == nil {
+		return nil
+	}
+
+	m.aliasMu.Lock()
+	if m.aliasCache != nil && time.Since(m.aliasFetchedAt) < 30*time.Second {
+		cp := m.aliasCache
+		m.aliasMu.Unlock()
+		return cp
+	}
+	m.aliasMu.Unlock()
+
+	sc, ok := m.sidecars[targetPlugin.ID]
+	if !ok {
+		return nil
+	}
+	if _, err := sc.ensureProxy(); err != nil {
+		return nil
+	}
+	sc.mu.Lock()
+	target := sc.target
+	sc.mu.Unlock()
+	if target == nil {
+		return nil
+	}
+	ep := strings.TrimSpace(targetPlugin.AliasEndpoint)
+	if !strings.HasPrefix(ep, "/") {
+		ep = "/" + ep
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(strings.TrimRight(target.String(), "/") + ep)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var payload struct {
+		Aliases map[string]string `json:"aliases"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
+		return nil
+	}
+	if payload.Aliases == nil {
+		payload.Aliases = map[string]string{}
+	}
+	m.aliasMu.Lock()
+	m.aliasCache = payload.Aliases
+	m.aliasFetchedAt = time.Now()
+	m.aliasMu.Unlock()
+	return payload.Aliases
+}
+
+// ResolveAlias maps an asset ID or concept subject ID through the project's alias plugin, if any.
+// Supports both exact key matches and `<category>/<stem>` matches where the alias map keys on `<stem>`.
+func (m *Manager) ResolveAlias(id string) string {
+	if id == "" || m == nil {
+		return id
+	}
+	aliases := m.FetchAliases()
+	if len(aliases) == 0 {
+		return id
+	}
+	if canon, ok := aliases[id]; ok && canon != "" {
+		return canon
+	}
+	if idx := strings.LastIndex(id, "/"); idx > 0 {
+		prefix := id[:idx+1]
+		stem := id[idx+1:]
+		if canon, ok := aliases[stem]; ok && canon != "" {
+			if strings.Contains(canon, "/") {
+				return canon
+			}
+			return prefix + canon
+		}
+	}
+	return id
 }
 
 // ServePlugin proxies `/api/v1/p/<project>/ext/<pluginId>/<rest>` to the plugin's TargetURL or supervised sidecar.

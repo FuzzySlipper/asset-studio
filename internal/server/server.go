@@ -390,6 +390,8 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleSubmitConcept(rt, w, r)
 	case sub == "concepts/approve" && r.Method == http.MethodPost:
 		s.handleApproveConcept(rt, w, r)
+	case sub == "concepts/unapprove" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		s.handleUnapproveConcept(rt, w, r)
 	case sub == "packs" && r.Method == http.MethodGet:
 		s.handleReadPack(rt, w, r)
 	case sub == "packs" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
@@ -545,6 +547,19 @@ func (s *Server) handleCatalog(rt *ProjectRuntime, w http.ResponseWriter, _ *htt
 	for _, rev := range reviews {
 		reviewMap[rev.AssetID] = rev
 	}
+	// S6-6: Resolve merged/aliased asset IDs through the project's alias plugin so aliases inherit canonical marks.
+	for _, rec := range snap.Records {
+		if _, hasDirect := reviewMap[rec.ID]; hasDirect {
+			continue
+		}
+		if canon := rt.Plugins.ResolveAlias(rec.ID); canon != rec.ID {
+			if canonRev, ok := reviewMap[canon]; ok {
+				cp := canonRev
+				cp.AssetID = rec.ID
+				reviewMap[rec.ID] = cp
+			}
+		}
+	}
 	var styleDoc any
 	if rt.Config.Style != "" {
 		if raw, readErr := os.ReadFile(rt.Config.ResolvePath(rt.Config.Style)); readErr == nil {
@@ -575,6 +590,13 @@ func (s *Server) handleUpsertReview(rt *ProjectRuntime, w http.ResponseWriter, r
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&patch); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
+	}
+	origID := patch.AssetID
+	if canon := rt.Plugins.ResolveAlias(patch.AssetID); canon != patch.AssetID {
+		patch.AssetID = canon
+		if origID != "" {
+			patch.Aliases = append(patch.Aliases, origID)
+		}
 	}
 	rev, err := rt.Store.UpsertReview(patch)
 	if err != nil {
@@ -641,13 +663,14 @@ func (s *Server) handleAddAnnotation(rt *ProjectRuntime, w http.ResponseWriter, 
 }
 
 func (s *Server) handleListConcepts(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
-	subject := r.URL.Query().Get("subject")
+	subject := rt.Plugins.ResolveAlias(r.URL.Query().Get("subject"))
 	cands, approvals, err := rt.Store.ListConcepts(subject)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"subject":    subject,
 		"candidates": cands,
 		"approvals":  approvals,
 	})
@@ -661,11 +684,13 @@ func (s *Server) handleSubmitConcept(rt *ProjectRuntime, w http.ResponseWriter, 
 		Ext         string         `json:"ext"`
 		ImageBase64 string         `json:"imageBase64"`
 		Details     map[string]any `json:"details"`
+		Approve     any            `json:"approve"` // optional string or []string of views (front|left|right|back)
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 24<<20)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	body.Subject = rt.Plugins.ResolveAlias(body.Subject)
 	imgBytes, err := base64.StdEncoding.DecodeString(body.ImageBase64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid imageBase64: "+err.Error())
@@ -680,7 +705,34 @@ func (s *Server) handleSubmitConcept(rt *ProjectRuntime, w http.ResponseWriter, 
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, cand)
+	var approvedViews []string
+	switch v := body.Approve.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			if _, aErr := rt.Store.ApproveConcept(body.Subject, strings.TrimSpace(v), cand.ID); aErr == nil {
+				approvedViews = append(approvedViews, strings.TrimSpace(v))
+			}
+		}
+	case []any:
+		for _, raw := range v {
+			if sv, ok := raw.(string); ok && strings.TrimSpace(sv) != "" {
+				if _, aErr := rt.Store.ApproveConcept(body.Subject, strings.TrimSpace(sv), cand.ID); aErr == nil {
+					approvedViews = append(approvedViews, strings.TrimSpace(sv))
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":            cand.ID,
+		"subject":       cand.Subject,
+		"batch":         cand.Batch,
+		"name":          cand.Name,
+		"file":          cand.File,
+		"sha256":        cand.SHA256,
+		"details":       cand.Details,
+		"createdAt":     cand.CreatedAt,
+		"approvedViews": approvedViews,
+	})
 }
 
 func (s *Server) handleApproveConcept(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
@@ -693,12 +745,30 @@ func (s *Server) handleApproveConcept(rt *ProjectRuntime, w http.ResponseWriter,
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	body.Subject = rt.Plugins.ResolveAlias(body.Subject)
 	app, err := rt.Store.ApproveConcept(body.Subject, body.View, body.CandidateID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, app)
+}
+
+func (s *Server) handleUnapproveConcept(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Subject string `json:"subject"`
+		View    string `json:"view"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	body.Subject = rt.Plugins.ResolveAlias(body.Subject)
+	if err := rt.Store.UnapproveConcept(body.Subject, body.View); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subject": body.Subject, "view": body.View})
 }
 
 func (s *Server) handleReadPack(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {

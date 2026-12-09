@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
@@ -22,11 +24,15 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 	case sub == "pipeline/workspace" && r.Method == http.MethodGet:
 		wsDir := s.projectWorkspaceDir(rt)
 		items, err := pipeline.DiscoverWorkspace(wsDir)
+		var readyDoc any
+		if raw, rErr := os.ReadFile(filepath.Join(wsDir, "ready.json")); rErr == nil {
+			_ = json.Unmarshal(raw, &readyDoc)
+		}
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"workspace": wsDir, "assets": []pipeline.AssetSummary{}})
+			writeJSON(w, http.StatusOK, map[string]any{"workspace": wsDir, "assets": []pipeline.AssetSummary{}, "ready": readyDoc})
 			return true
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"workspace": wsDir, "assets": items})
+		writeJSON(w, http.StatusOK, map[string]any{"workspace": wsDir, "assets": items, "ready": readyDoc})
 		return true
 	case sub == "pipeline/manifest" && r.Method == http.MethodGet:
 		dir, err := s.resolveProjectAssetDir(rt, r.URL.Query().Get("dir"))
@@ -44,7 +50,97 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 		} else {
 			pipeline.RefreshStaleness(dir, m)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"manifest": m, "stages": pipeline.StagesForTracks(m.Tracks)})
+		var charDoc any
+		if raw, cErr := os.ReadFile(filepath.Join(dir, "character.json")); cErr == nil {
+			_ = json.Unmarshal(raw, &charDoc)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"manifest":  m,
+			"stages":    pipeline.StagesForTracks(m.Tracks),
+			"character": charDoc,
+		})
+		return true
+	case sub == "pipeline/stage-review" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
+		var body struct {
+			Dir   string `json:"dir"`
+			Stage string `json:"stage"`
+			State string `json:"state"`
+			Note  string `json:"note"`
+			By    string `json:"by"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return true
+		}
+		if strings.TrimSpace(body.Stage) == "" || strings.TrimSpace(body.State) == "" {
+			writeError(w, http.StatusBadRequest, "stage and state are required")
+			return true
+		}
+		dir, err := s.resolveProjectAssetDir(rt, body.Dir)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		charPath := filepath.Join(dir, "character.json")
+		raw, err := os.ReadFile(charPath)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "character.json not found in workspace dir")
+			return true
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			writeError(w, http.StatusInternalServerError, "parse character.json: "+err.Error())
+			return true
+		}
+		stagesMap, ok := doc["stages"].(map[string]any)
+		if !ok {
+			stagesMap = map[string]any{}
+			doc["stages"] = stagesMap
+		}
+		st, ok := stagesMap[body.Stage].(map[string]any)
+		if !ok {
+			st = map[string]any{}
+			stagesMap[body.Stage] = st
+		}
+		now := time.Now().UTC().Format(time.RFC3339)
+		by := strings.TrimSpace(body.By)
+		if by == "" {
+			by = "Patch (Asset Studio)"
+		}
+		st["state"] = body.State
+		if body.Note != "" {
+			st["note"] = body.Note
+		}
+		st["updated"] = now
+		if body.State == "approved" {
+			st["approved_by"] = fmt.Sprintf("%s (%s)", by, now[:10])
+		}
+		hist, _ := doc["history"].([]any)
+		hist = append(hist, map[string]any{
+			"at":    now,
+			"stage": body.Stage,
+			"state": body.State,
+			"by":    by,
+			"note":  body.Note,
+		})
+		doc["history"] = hist
+		encoded, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return true
+		}
+		encoded = append(encoded, '\n')
+		tmp := charPath + ".tmp"
+		if err := os.WriteFile(tmp, encoded, 0o644); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return true
+		}
+		if err := os.Rename(tmp, charPath); err != nil {
+			_ = os.Remove(tmp)
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return true
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "character": doc})
 		return true
 	case sub == "pipeline/file" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		dir, err := s.resolveProjectAssetDir(rt, r.URL.Query().Get("dir"))

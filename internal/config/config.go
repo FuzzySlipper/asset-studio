@@ -82,6 +82,22 @@ type PipelinesConfig struct {
 	GPUHosts  []string `json:"gpuHosts,omitempty"`
 }
 
+// ImageGenHostConfig defines one ComfyUI host for CLI execution and read-only web observability.
+type ImageGenHostConfig struct {
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+	URL   string `json:"url"`
+	Role  string `json:"role,omitempty"` // inference | training | both
+}
+
+// ImageGenConfig configures where git-tracked image-gen workflows/training manifests and local example blobs live.
+type ImageGenConfig struct {
+	Dir         string               `json:"dir,omitempty"`
+	HubDir      string               `json:"hubDir,omitempty"` // centralized hub library (overridden by --hub-dir / ASSET_STUDIO_IMGGEN_HUB)
+	ExamplesDir string               `json:"examplesDir,omitempty"`
+	Hosts       []ImageGenHostConfig `json:"hosts,omitempty"`
+}
+
 // PluginProxyConfig configures an optional lazy-started sidecar HTTP service for a game plugin.
 type PluginProxyConfig struct {
 	Prefix     string   `json:"prefix"`
@@ -92,13 +108,14 @@ type PluginProxyConfig struct {
 
 // PluginConfig registers a game-specific UI extension and optional API sidecar.
 type PluginConfig struct {
-	ID       string             `json:"id"`
-	Label    string             `json:"label"`
-	TabLabel string             `json:"tabLabel,omitempty"`
-	Icon     string             `json:"icon,omitempty"`
-	UIModule string             `json:"uiModule,omitempty"`
-	Slots    []string           `json:"slots,omitempty"`
-	APIProxy *PluginProxyConfig `json:"apiProxy,omitempty"`
+	ID            string             `json:"id"`
+	Label         string             `json:"label"`
+	TabLabel      string             `json:"tabLabel,omitempty"`
+	Icon          string             `json:"icon,omitempty"`
+	UIModule      string             `json:"uiModule,omitempty"`
+	Slots         []string           `json:"slots,omitempty"`
+	AliasEndpoint string             `json:"aliasEndpoint,omitempty"`
+	APIProxy      *PluginProxyConfig `json:"apiProxy,omitempty"`
 }
 
 // ProjectConfig represents an `asset-studio.json` project manifest.
@@ -112,8 +129,9 @@ type ProjectConfig struct {
 	Feed        *FeedConfig        `json:"feed,omitempty"`
 	ExternalCMS *ExternalCMSConfig `json:"externalCms,omitempty"`
 	Catalog     CatalogConfig      `json:"catalog,omitempty"`
-	Pipelines PipelinesConfig        `json:"pipelines,omitempty"`
-	Plugins   []PluginConfig         `json:"plugins,omitempty"`
+	Pipelines   PipelinesConfig    `json:"pipelines,omitempty"`
+	ImageGen    ImageGenConfig     `json:"imggen,omitempty"`
+	Plugins     []PluginConfig     `json:"plugins,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)
 	RootDir    string `json:"-"`
@@ -278,6 +296,12 @@ func LoadProject(dir string) (*ProjectConfig, error) {
 	}
 	if cfg.Stores.ConceptImages == "" {
 		cfg.Stores.ConceptImages = filepath.Join(".asset-studio", "concept-images")
+	}
+	if cfg.ImageGen.Dir == "" {
+		cfg.ImageGen.Dir = filepath.Join("source", "imggen")
+	}
+	if cfg.ImageGen.ExamplesDir == "" {
+		cfg.ImageGen.ExamplesDir = filepath.Join(".asset-studio", "imggen-examples")
 	}
 	cfg.RootDir = absDir
 	return cfg, nil

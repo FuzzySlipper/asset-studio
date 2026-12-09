@@ -166,6 +166,52 @@ CREATE TABLE IF NOT EXISTS concept_approvals (
 	approved_at TEXT NOT NULL,
 	PRIMARY KEY (subject, view)
 );
+
+CREATE TABLE IF NOT EXISTS imggen_links (
+	id TEXT PRIMARY KEY,
+	workflow_id TEXT NOT NULL,
+	workflow_version INTEGER NOT NULL,
+	run_id TEXT NOT NULL DEFAULT '',
+	target_kind TEXT NOT NULL,
+	target_ref TEXT NOT NULL,
+	file_path TEXT NOT NULL DEFAULT '',
+	sha256 TEXT NOT NULL DEFAULT '',
+	seed TEXT NOT NULL DEFAULT '',
+	vars_json TEXT NOT NULL DEFAULT '{}',
+	rendered_prompt TEXT NOT NULL DEFAULT '',
+	input_refs_json TEXT NOT NULL DEFAULT '[]',
+	match_source TEXT NOT NULL DEFAULT 'manual',
+	featured INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	UNIQUE(workflow_id, workflow_version, target_kind, target_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_imggen_links_wf ON imggen_links(workflow_id, workflow_version, featured DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_imggen_links_target ON imggen_links(target_kind, target_ref);
+CREATE INDEX IF NOT EXISTS idx_imggen_links_sha ON imggen_links(sha256);
+
+CREATE TABLE IF NOT EXISTS imggen_runs (
+	id TEXT PRIMARY KEY,
+	workflow_id TEXT NOT NULL,
+	workflow_version INTEGER NOT NULL,
+	status TEXT NOT NULL,
+	host_id TEXT NOT NULL DEFAULT '',
+	host_url TEXT NOT NULL DEFAULT '',
+	comfy_prompt_id TEXT NOT NULL DEFAULT '',
+	vars_json TEXT NOT NULL DEFAULT '{}',
+	rendered_prompt TEXT NOT NULL DEFAULT '',
+	seeds_json TEXT NOT NULL DEFAULT '[]',
+	inputs_json TEXT NOT NULL DEFAULT '[]',
+	outputs_json TEXT NOT NULL DEFAULT '[]',
+	review_batch_id TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	error TEXT NOT NULL DEFAULT '',
+	triggered_by TEXT NOT NULL DEFAULT 'cli',
+	started_at TEXT NOT NULL,
+	finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_imggen_runs_wf ON imggen_runs(workflow_id, workflow_version, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_imggen_runs_recent ON imggen_runs(started_at DESC);
 `
 	_, err := s.db.Exec(ddl)
 	return err
@@ -429,10 +475,12 @@ func (s *Store) SubmitConcept(subject, batch, name, ext string, imageBytes []byt
 	if len(imageBytes) == 0 {
 		return nil, fmt.Errorf("%w: image bytes are required", ErrInvalid)
 	}
+	if details == nil {
+		details = map[string]any{}
+	}
 	promptStr, _ := details["prompt"].(string)
-	seedVal := details["seed"]
-	if strings.TrimSpace(promptStr) == "" || seedVal == nil || strings.TrimSpace(fmt.Sprint(seedVal)) == "" {
-		return nil, fmt.Errorf("%w: concept details must include non-empty prompt and seed", ErrInvalid)
+	if strings.TrimSpace(promptStr) == "" {
+		return nil, fmt.Errorf("%w: concept details must include non-empty prompt", ErrInvalid)
 	}
 
 	sumArr := sha256.Sum256(imageBytes)
@@ -519,6 +567,38 @@ func (s *Store) ApproveConcept(subject, view string, candidateID int64) (*Concep
 		CandidateID: candidateID,
 		ApprovedAt:  now,
 	}, nil
+}
+
+// UnapproveConcept clears a view slot approval while keeping all concept candidates intact.
+func (s *Store) UnapproveConcept(subject, view string) error {
+	if strings.TrimSpace(subject) == "" || strings.TrimSpace(view) == "" {
+		return fmt.Errorf("%w: subject and view are required", ErrInvalid)
+	}
+	_, err := s.db.Exec(`DELETE FROM concept_approvals WHERE subject = ? AND view = ?`, subject, view)
+	return err
+}
+
+// GetApprovedConcept returns the approved candidate for (subject, view), or sql.ErrNoRows if unapproved.
+func (s *Store) GetApprovedConcept(subject, view string) (*ConceptApproval, *ConceptCandidate, error) {
+	var app ConceptApproval
+	err := s.db.QueryRow(`
+		SELECT subject, view, candidate_id, approved_at
+		FROM concept_approvals WHERE subject = ? AND view = ?
+	`, subject, view).Scan(&app.Subject, &app.View, &app.CandidateID, &app.ApprovedAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	var c ConceptCandidate
+	var dStr string
+	err = s.db.QueryRow(`
+		SELECT id, subject, batch, name, file, sha256, details_json, created_at
+		FROM concept_candidates WHERE id = ?
+	`, app.CandidateID).Scan(&c.ID, &c.Subject, &c.Batch, &c.Name, &c.File, &c.SHA256, &dStr, &c.CreatedAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = json.Unmarshal([]byte(dStr), &c.Details)
+	return &app, &c, nil
 }
 
 // ListConcepts returns all candidates and approvals (optionally filtered by subject).
