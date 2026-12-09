@@ -75,9 +75,13 @@ interface CharacterManifestDoc {
 
 export function PipelinesView({
   projectId,
+  initialDir,
+  onSelectDir,
   onToast,
 }: {
   projectId: string;
+  initialDir?: string;
+  onSelectDir?: (dir: string) => void;
   onToast: (msg: string) => void;
 }) {
   const [assets, setAssets] = useState<PipelineAssetSummary[]>([]);
@@ -86,7 +90,7 @@ export function PipelinesView({
   const [stageReviewNote, setStageReviewNote] = useState<string>('');
   const [filterTrack, setFilterTrack] = useState<'all' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
   const [search, setSearch] = useState<string>('');
-  const [selectedDir, setSelectedDir] = useState<string>('');
+  const [selectedDir, setSelectedDir] = useState<string>(initialDir ?? '');
   const [manifest, setManifest] = useState<PipelineManifest | null>(null);
   const [stages, setStages] = useState<PipelineStageDef[]>([]);
   const [selectedStageId, setSelectedStageId] = useState<string>('');
@@ -131,17 +135,31 @@ export function PipelinesView({
     setReadyDoc(ws.ready ?? null);
     setSplatTools(tools.tools ?? []);
     setJobs(jobRes.jobs ?? []);
-    if (list.length > 0 && (!selectedDir || !list.some((a) => a.dir === selectedDir))) {
-      setSelectedDir(list[0].dir);
+    const matchDir = (want?: string) => {
+      if (!want) return '';
+      const hit = list.find((a) => a.dir === want || a.id === want || a.dir.endsWith('/' + want));
+      return hit?.dir ?? '';
+    };
+    const preferred = matchDir(initialDir) || matchDir(selectedDir) || list[0]?.dir || '';
+    if (preferred && preferred !== selectedDir) {
+      setSelectedDir(preferred);
     }
   };
 
   useEffect(() => {
-    setSelectedDir('');
+    setSelectedDir(initialDir ?? '');
     setManifest(null);
     setCharDoc(null);
     void loadWorkspace();
   }, [projectId]);
+
+  useEffect(() => {
+    if (!initialDir || assets.length === 0) return;
+    const hit = assets.find((a) => a.dir === initialDir || a.id === initialDir || a.dir.endsWith('/' + initialDir));
+    if (hit && hit.dir !== selectedDir) {
+      setSelectedDir(hit.dir);
+    }
+  }, [initialDir, assets]);
 
   const loadManifest = async (dir: string) => {
     if (!projectId || !dir) return;
@@ -367,7 +385,10 @@ export function PipelinesView({
                   key={a.dir}
                   type="button"
                   class={`as-film-item ${selectedDir === a.dir ? 'active' : ''}`}
-                  onClick={() => setSelectedDir(a.dir)}
+                  onClick={() => {
+                    setSelectedDir(a.dir);
+                    onSelectDir?.(a.dir);
+                  }}
                 >
                   <span class="as-film-thumb">
                     {relThumb ? (

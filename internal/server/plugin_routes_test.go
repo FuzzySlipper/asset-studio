@@ -215,3 +215,90 @@ func TestPluginReviewAliasesAndConceptUnapprove(t *testing.T) {
 		t.Fatalf("expected 1 candidate and 0 approvals after unapprove, got %+v", listed2)
 	}
 }
+
+func TestPipelineStageReviewHistoryShapeAndValidation(t *testing.T) {
+	projDir := t.TempDir()
+	hubDir := t.TempDir()
+	charDir := filepath.Join(projDir, "chars", "npc-019")
+	if err := os.MkdirAll(charDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(charDir, "character.json"), []byte(`{
+		"id": "npc-019",
+		"name": "Guard",
+		"stages": {"concept": {"state": "needs-Patch", "why": "awaiting signoff"}},
+		"history": []
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+		"schema": "asset-studio/1",
+		"project": "pipe-proj",
+		"pipelines": {"workspace": "chars"}
+	}`
+	if err := os.WriteFile(filepath.Join(projDir, "asset-studio.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		RepoRoot:    projDir,
+		HubStoreDir: hubDir,
+		HubMode:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Invalid state must return 400.
+	badResp, err := http.Post(ts.URL+"/api/v1/p/pipe-proj/pipeline/stage-review", "application/json",
+		strings.NewReader(`{"dir":"npc-019","stage":"concept","state":"bogus-state"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid state, got %d", badResp.StatusCode)
+	}
+
+	// Valid state writes dagger_char.py-compatible history ({time, stage, event: "old -> new", by, note}) and approved_by.
+	okResp, err := http.Post(ts.URL+"/api/v1/p/pipe-proj/pipeline/stage-review", "application/json",
+		strings.NewReader(`{"dir":"npc-019","stage":"concept","state":"approved","note":"looks sharp","by":"Patch"}`))
+	if err != nil || okResp.StatusCode != http.StatusOK {
+		t.Fatalf("stage-review failed: err=%v resp=%v", err, okResp)
+	}
+	_ = okResp.Body.Close()
+
+	raw, err := os.ReadFile(filepath.Join(charDir, "character.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Stages map[string]struct {
+			State      string `json:"state"`
+			Why        string `json:"why"`
+			ApprovedBy string `json:"approved_by"`
+		} `json:"stages"`
+		History []map[string]any `json:"history"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	st := doc.Stages["concept"]
+	if st.State != "approved" || st.Why != "" || !strings.HasPrefix(st.ApprovedBy, "Patch, ") {
+		t.Fatalf("unexpected stage state after approve: %+v", st)
+	}
+	if len(doc.History) != 1 {
+		t.Fatalf("expected 1 history entry, got %+v", doc.History)
+	}
+	h := doc.History[0]
+	if h["event"] != "needs-Patch -> approved" || h["stage"] != "concept" || h["by"] != "Patch" || h["note"] != "looks sharp" || h["time"] == "" {
+		t.Fatalf("unexpected history entry shape: %+v", h)
+	}
+}

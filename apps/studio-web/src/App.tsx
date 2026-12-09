@@ -36,7 +36,7 @@ import { AttachmentStudioView } from './AttachmentStudioView.js';
 import { StyleStudioView } from './StyleStudioView.js';
 import { SoundBankStudioView } from './SoundBankStudioView.js';
 import { VignetteStudioView } from './VignetteStudioView.js';
-import { PluginInspectorSlot, PluginTabView } from './PluginTabView.js';
+import { PluginInspectorSlot, PluginTabView, preloadProjectPluginLoaders } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
 import { ImageGenStudioView } from './ImageGenStudioView.js';
@@ -381,6 +381,9 @@ export function App() {
   };
 
   const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
+  useEffect(() => {
+    preloadProjectPluginLoaders(route.project, activeProjectSummary?.plugins ?? []);
+  }, [route.project, activeProjectSummary?.plugins]);
   const openAnnCount = annotations.filter((a) => a.status === 'open').length;
   const openFlagCount = diskFlags.filter((f) => f.status !== 'resolved').length;
   const totalOpenQueue = openAnnCount + openFlagCount;
@@ -598,6 +601,8 @@ export function App() {
               stagePrefs={stagePrefs}
               inspectorPlugins={(activeProjectSummary?.plugins ?? []).filter((p) => p.slots?.includes('inspector'))}
               onPluginNavigate={(pluginId, path) => navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path })}
+              onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
+              onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
               onUpdateStagePrefs={updateStagePrefs}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
               onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
@@ -941,12 +946,19 @@ export function App() {
               onToast={showToast}
             />
           ) : route.tab === 'pipelines' ? (
-            <PipelinesView projectId={route.project} onToast={showToast} />
+            <PipelinesView
+              projectId={route.project}
+              initialDir={route.pipelineDir ?? ''}
+              onSelectDir={(dir) => navigate({ pipelineDir: dir }, { replace: true })}
+              onToast={showToast}
+            />
           ) : route.tab === 'concepts' ? (
             <ConceptsView
               projectId={route.project}
               candidates={concepts.candidates}
               approvals={concepts.approvals}
+              subjectFilter={route.conceptSubject ?? ''}
+              onChangeSubject={(subject) => navigate({ conceptSubject: subject }, { replace: true })}
               onRefresh={() => void reloadProject(route.project)}
               onToast={showToast}
             />
@@ -1127,6 +1139,8 @@ export function App() {
               pluginRoute={route.pluginView ?? ''}
               onPluginNavigate={(path, opts) => navigate({ pluginView: path }, opts)}
               onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId, pluginView: '' })}
+              onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
+              onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
               onReloadManifest={() => reloadManifestForProject(route.project)}
               onToast={showToast}
             />
@@ -1156,6 +1170,8 @@ function AssetDetailView({
   stagePrefs,
   inspectorPlugins,
   onPluginNavigate,
+  onOpenConcept,
+  onOpenPipeline,
   onUpdateStagePrefs,
   onBack,
   onSelectCategory,
@@ -1180,6 +1196,8 @@ function AssetDetailView({
   stagePrefs: StagePrefs;
   inspectorPlugins: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
   onPluginNavigate: (pluginId: string, path: string) => void;
+  onOpenConcept?: (subject: string) => void;
+  onOpenPipeline?: (dir: string) => void;
   onUpdateStagePrefs: (updater: (prev: StagePrefs) => StagePrefs) => void;
   onBack: () => void;
   onSelectCategory: (cat: string) => void;
@@ -2481,6 +2499,8 @@ function AssetDetailView({
               }}
               onPluginNavigate={onPluginNavigate}
               onOpenAsset={onSelectAsset}
+              onOpenConcept={onOpenConcept}
+              onOpenPipeline={onOpenPipeline}
               onToast={onToast}
             />
           ))}
@@ -2494,22 +2514,40 @@ function ConceptsView({
   projectId,
   candidates,
   approvals,
+  subjectFilter,
+  onChangeSubject,
   onRefresh,
   onToast,
 }: {
   projectId: string;
   candidates: ConceptCandidate[];
   approvals: ConceptApproval[];
+  subjectFilter?: string;
+  onChangeSubject?: (subject: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
 }) {
-  const [subject, setSubject] = useState('character');
+  const [subject, setSubject] = useState(subjectFilter || 'character');
   const [batch, setBatch] = useState('b1');
   const [prompt, setPrompt] = useState('');
   const [seed, setSeed] = useState('');
   const [fileBuf, setFileBuf] = useState<ArrayBuffer | null>(null);
   const [fileName, setFileName] = useState('');
   const [detectedWf, setDetectedWf] = useState<{ workflow: string; version: number; vars?: Record<string, unknown> } | null>(null);
+
+  useEffect(() => {
+    if (subjectFilter) setSubject(subjectFilter);
+  }, [subjectFilter]);
+
+  const distinctSubjects = useMemo(
+    () => Array.from(new Set(candidates.map((c) => c.subject))).sort(),
+    [candidates],
+  );
+  const visibleCandidates = useMemo(() => {
+    const q = (subjectFilter ?? '').trim().toLowerCase();
+    if (!q) return candidates;
+    return candidates.filter((c) => c.subject.toLowerCase() === q);
+  }, [candidates, subjectFilter]);
 
   const onFilePick = async (file: File | null) => {
     if (!file) return;
@@ -2580,7 +2618,28 @@ function ConceptsView({
 
   return (
     <section class="as-page">
-      <h2>Immutable Concept Art &amp; 4-View Approvals</h2>
+      <div class="as-row-head">
+        <h2 style="margin:0">Immutable Concept Art &amp; 4-View Approvals</h2>
+        <div class="as-toolbar-group">
+          <select
+            class="as-select"
+            value={subjectFilter ?? ''}
+            onChange={(e) => onChangeSubject?.((e.target as HTMLSelectElement).value)}
+          >
+            <option value="">All Subjects ({candidates.length})</option>
+            {distinctSubjects.map((s) => (
+              <option key={s} value={s}>
+                {s} ({candidates.filter((c) => c.subject === s).length})
+              </option>
+            ))}
+          </select>
+          {subjectFilter && (
+            <button type="button" class="as-btn as-btn-sm" onClick={() => onChangeSubject?.('')}>
+              ✕ {subjectFilter}
+            </button>
+          )}
+        </div>
+      </div>
       <div class="as-concept-form">
         <input class="as-select" value={subject} onInput={(e) => setSubject((e.target as HTMLInputElement).value)} placeholder="Subject ID" />
         <input class="as-select" value={batch} onInput={(e) => setBatch((e.target as HTMLInputElement).value)} placeholder="Batch" />
@@ -2592,8 +2651,14 @@ function ConceptsView({
         </button>
       </div>
 
+      {visibleCandidates.length === 0 && (
+        <div class="as-muted" style="padding:12px 0">
+          {subjectFilter ? `No concept candidates yet for subject "${subjectFilter}".` : 'No concept candidates yet.'}
+        </div>
+      )}
+
       <div class="as-gallery">
-        {candidates.map((c) => {
+        {visibleCandidates.map((c) => {
           const approvedViews = approvals.filter((a) => a.candidateId === c.id).map((a) => a.view);
           return (
             <div key={c.id} class={`as-asset-card ${approvedViews.length > 0 ? 'pin-approved' : ''}`}>

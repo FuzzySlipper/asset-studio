@@ -66,6 +66,7 @@ type Options struct {
 	HubStoreDir    string // Optional directory for Hub-wide review batches & chronological media feed
 	ImageGenHubDir string // Optional centralized Image Gen hub library (default: $ASSET_STUDIO_IMGGEN_HUB / imggen.hubDir / ~/.local/share/asset-studio/imggen-hub)
 	PublicURL      string // Optional canonical public base URL for review/feed receipt links (e.g. http://192.168.1.10:7860)
+	LocalAPIURL    string // Optional local loopback origin (e.g. http://127.0.0.1:7860) passed to sidecars as ASSET_STUDIO_API
 	HubMode        bool
 }
 
@@ -84,6 +85,7 @@ type Server struct {
 	imageGenHubDir    string
 	imggenHubs        map[string]*imggen.Repo
 	publicURL         string
+	localAPIURL       string
 	batches           *store.BatchStore
 	imggenHub         *imggenEventHub
 	scheduler         *jobs.Scheduler
@@ -119,6 +121,10 @@ func New(opts Options) (*Server, error) {
 	if publicURL == "" {
 		publicURL = strings.TrimRight(strings.TrimSpace(os.Getenv("ASSET_STUDIO_PUBLIC_URL")), "/")
 	}
+	localAPIURL := strings.TrimRight(strings.TrimSpace(opts.LocalAPIURL), "/")
+	if localAPIURL == "" {
+		localAPIURL = publicURL
+	}
 	sched := jobs.NewScheduler(2)
 	s := &Server{
 		projects:          make(map[string]*ProjectRuntime, len(opts.Projects)),
@@ -133,6 +139,7 @@ func New(opts Options) (*Server, error) {
 		imageGenHubDir:    opts.ImageGenHubDir,
 		imggenHubs:        map[string]*imggen.Repo{},
 		publicURL:         publicURL,
+		localAPIURL:       localAPIURL,
 		imggenHub:         newImageGenEventHub(),
 		scheduler:         sched,
 		pipelines:         pipelines.NewRunner(repoRoot, sched),
@@ -157,13 +164,15 @@ func New(opts Options) (*Server, error) {
 			}
 			igRepo.AttachHub(hr, cfg.Project)
 		}
+		pm := plugins.NewManager(cfg.Project, cfg.RootDir, cfg.Plugins)
+		pm.SetStudioURLs(s.localAPIURL, s.publicURL)
 		rt := &ProjectRuntime{
 			Config:    cfg,
 			Indexer:   catalog.NewIndexer(cfg),
 			Store:     st,
 			PackStore: ps,
 			ImageGen:  igRepo,
-			Plugins:   plugins.NewManager(cfg.Project, cfg.RootDir, cfg.Plugins),
+			Plugins:   pm,
 		}
 		s.projects[cfg.Project] = rt
 		s.projectOrder = append(s.projectOrder, cfg.Project)
@@ -505,13 +514,15 @@ func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, 
 		}
 		igRepo.AttachHub(hr, nextCfg.Project)
 	}
+	pm := plugins.NewManager(nextCfg.Project, nextCfg.RootDir, nextCfg.Plugins)
+	pm.SetStudioURLs(s.localAPIURL, s.publicURL)
 	nextRT := &ProjectRuntime{
 		Config:    nextCfg,
 		Indexer:   catalog.NewIndexer(nextCfg),
 		Store:     oldRT.Store,
 		PackStore: ps,
 		ImageGen:  igRepo,
-		Plugins:   plugins.NewManager(nextCfg.Project, nextCfg.RootDir, nextCfg.Plugins),
+		Plugins:   pm,
 	}
 	s.projects[projectID] = nextRT
 	s.mu.Unlock()

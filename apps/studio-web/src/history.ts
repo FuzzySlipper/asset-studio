@@ -50,6 +50,8 @@ export interface RouteState {
   search: string;
   reviewFilter: ReviewFilter;
   pluginView?: string;
+  conceptSubject?: string;
+  pipelineDir?: string;
   igTab?: ImageGenSubTab;
   wf?: string;
   wfv?: number;
@@ -82,6 +84,8 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     search: params.get('q') ?? '',
     reviewFilter,
     pluginView: params.get('view') ?? '',
+    conceptSubject: params.get('subject') ?? '',
+    pipelineDir: params.get('dir') ?? '',
     igTab,
     wf: params.get('wf') ?? '',
     wfv: Number.isFinite(rawWfv) && rawWfv > 0 ? rawWfv : undefined,
@@ -100,6 +104,12 @@ export function buildRouteURL(state: RouteState): string {
   if (state.reviewFilter && state.reviewFilter !== 'all') params.set('filter', state.reviewFilter);
   if (state.tab.startsWith('plugin:') && state.pluginView) {
     params.set('view', state.pluginView);
+  }
+  if (state.tab === 'concepts' && state.conceptSubject) {
+    params.set('subject', state.conceptSubject);
+  }
+  if (state.tab === 'pipelines' && state.pipelineDir) {
+    params.set('dir', state.pipelineDir);
   }
   if (state.tab === 'editor-imggen') {
     if (state.igTab && state.igTab !== 'workflows') params.set('igTab', state.igTab);

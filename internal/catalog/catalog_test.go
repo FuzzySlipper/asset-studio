@@ -67,3 +67,41 @@ func TestCatalogContentHashImmuneToMtimeAndCoverageAudit(t *testing.T) {
 		t.Fatalf("contentHash changed on mtime-only touch: %s vs %s", snap1.Records[0].ContentHash, snap2.Records[0].ContentHash)
 	}
 }
+
+func TestCatalogRstatmshKindAndIgnoreGlobs(t *testing.T) {
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "art-pack/models"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "art-pack/first-person"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "art-pack/models/sword.rstatmsh"), []byte("RSTATMSH"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "art-pack/pack.json"), []byte(`{}`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "art-pack/payload.json"), []byte(`{}`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "art-pack/first-person/daggerfall.held.json"), []byte(`{}`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "art-pack/stray.bin"), []byte("x"), 0o644)
+
+	cfg := &config.ProjectConfig{
+		Schema:  config.ProjectSchema,
+		Project: "dagger-test",
+		RootDir: root,
+		Mounts: map[string]config.MountConfig{
+			"runtime": {Path: "art-pack", ReadOnly: true},
+		},
+		Catalog: config.CatalogConfig{
+			EnforceFullCoverage: true,
+			Ignore:              []string{"pack.json", "payload.json", "first-person/*.held.json"},
+			Categories: []config.CategoryRule{
+				{ID: "models", Runtime: "art-pack/models", Extensions: []string{".rstatmsh"}},
+			},
+		},
+	}
+
+	snap, err := NewIndexer(cfg).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Records) != 1 || snap.Records[0].Kind != "mesh" || snap.Records[0].PrimaryFile == nil || snap.Records[0].PrimaryFile.Kind != "mesh" {
+		t.Fatalf("expected .rstatmsh record with kind=mesh, got %+v", snap.Records)
+	}
+	if len(snap.UnclaimedFiles) != 1 || snap.UnclaimedFiles[0] != "art-pack/stray.bin" {
+		t.Fatalf("expected only stray.bin unclaimed after catalog.ignore, got %+v", snap.UnclaimedFiles)
+	}
+}

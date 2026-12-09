@@ -109,9 +109,11 @@ def rel(p):
         except ValueError:
             pass
     return str(p)
+HUB_URL = (os.environ.get('ASSET_STUDIO_HUB_URL') or os.environ.get('ASSET_STUDIO_URL') or 'http://192.168.1.10:7860').rstrip('/')
+PROJECT = os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger')
 LAB_COMFY = 'http://192.168.1.20:8188'
 HALOS = {'den-m5': '192.168.1.24', 'den-nimo': '192.168.1.23'}
-DEFAULTS = {'cms_url': 'http://192.168.1.10:8784', 'tolerance': 9, 'size': 1920, 'mesher': 'meshy', 'bake_to': 'r1data',
+DEFAULTS = {'cms_url': f'{HUB_URL}/api/v1/p/{PROJECT}/ext/dagger', 'tolerance': 9, 'size': 1920, 'mesher': 'meshy', 'bake_to': 'r1data',
             'sizes': [32000], 'face_share': 0.25, 'cpu_host': 'den-m5',
             # the loose head (2026-11-22): 7 cm of shell room round Head, not 2.5, where the mesher's head is too thick. 021's
             # see-through face 26% -> 15% (free fit 11%); 017's bound face 5.7%, more solid than her free fit's 8.9%
@@ -302,7 +304,9 @@ def step_init(n, a):
     if named:
         cfg['sides'] = named; print(f'{n.id}: side paintings {named} from {a.from_dir or "the CMS"}')
     n.brief.mkdir(parents=True, exist_ok=True)
-    (n.brief / 'npc.json').write_text(json.dumps(cfg, indent=1) + '\n')
+    # Persist only character-specific overrides (not DEFAULTS like cms_url) so future Hub/plugin moves need no sweep.
+    to_save = {k: v for k, v in cfg.items() if k not in DEFAULTS or DEFAULTS[k] != v}
+    (n.brief / 'npc.json').write_text(json.dumps(to_save, indent=1) + '\n')
     for name in BRIEF + (('clay-side.txt',) if cfg.get('side') else ()) + tuple(f'clay-{v}.txt' for v in cfg.get('sides', ())):
         if name == 'clay-back.txt' and cfg.get('front_only'):
             continue
@@ -700,7 +704,8 @@ def cms_link(n):
                                  data=json.dumps({'addPipeline': n.id}).encode(), headers={'Content-Type': 'application/json'})
     try:
         urllib.request.urlopen(req, timeout=30).read()
-        print(f"{n.id}: linked in the CMS ({cfg['cms_url']}/#character/{cfg.get('cms', n.id)}); commit authoring/cms/links.json")
+        char_url = f"{HUB_URL}/?p={PROJECT}&tab=plugin:dagger&view=/character/{cfg.get('cms', n.id)}"
+        print(f"{n.id}: linked in the CMS ({char_url}); commit authoring/cms/links.json")
     except Exception as e:   # the CMS down: the final is filed all the same
         print(f'{n.id}: CMS link failed ({e}); POST {{"addPipeline": "{n.id}"}} to /api/characters/{cfg.get("cms", n.id)}/links later')
 

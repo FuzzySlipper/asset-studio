@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { registerMeshLoader, type CustomMeshLoader } from '@asset-studio/viewer-mesh';
 import { apiBase, apiJson, type PluginSummary } from './api.js';
 
 export interface StudioPluginAssetInfo {
@@ -24,6 +25,12 @@ export interface StudioPluginContext {
   onRouteChange: (cb: (path: string) => void) => () => void;
   /** Jump directly to Studio's native AssetDetailView for any catalog asset. */
   openAsset: (assetId: string) => void;
+  /** Deep-link directly to Studio's Concepts tab filtered to a subject. */
+  openConcept: (subject: string) => void;
+  /** Deep-link directly to Studio's Pipelines tab opened on a character/asset workspace dir. */
+  openPipeline: (dir: string) => void;
+  /** Register a custom Three.js mesh loader (e.g. '.rstatmsh') for all <as-mesh-viewer> instances. */
+  registerMeshLoader: (extensionOrKind: string, loader: CustomMeshLoader) => void;
   toast: (msg: string) => void;
 }
 
@@ -45,6 +52,8 @@ interface LoadedPluginModule {
   mount?: PluginMountFn;
   default?: PluginMountFn;
   mountInspector?: PluginInspectorMountFn;
+  /** Optional map of custom mesh loaders (e.g. `{ '.rstatmsh': loaderFn }`) registered globally into <as-mesh-viewer>. */
+  meshLoaders?: Record<string, CustomMeshLoader>;
 }
 
 interface PluginSidecarStatus {
@@ -71,12 +80,44 @@ export function resolvePluginModuleUrl(projectId: string, plugin: PluginSummary)
   return `${apiBase(projectId)}/ext/${encodeURIComponent(plugin.id)}/${raw.replace(/^\/+/, '')}`;
 }
 
+const preloadedPluginUrls = new Set<string>();
+
+export function registerPluginMeshLoaders(mod: LoadedPluginModule): void {
+  if (!mod.meshLoaders || typeof mod.meshLoaders !== 'object') return;
+  for (const [ext, loader] of Object.entries(mod.meshLoaders)) {
+    if (typeof loader === 'function') {
+      registerMeshLoader(ext, loader);
+    }
+  }
+}
+
+/**
+ * Eagerly imports project plugin UI modules that declare `uiModule` so any exported
+ * `meshLoaders` (e.g. `.rstatmsh`) are registered in `<as-mesh-viewer>` even before
+ * the user visits the plugin tab.
+ */
+export function preloadProjectPluginLoaders(projectId: string, plugins: PluginSummary[]): void {
+  if (!projectId || !plugins?.length) return;
+  for (const plugin of plugins) {
+    const url = resolvePluginModuleUrl(projectId, plugin);
+    if (!url || preloadedPluginUrls.has(url)) continue;
+    preloadedPluginUrls.add(url);
+    void dynamicImport(url)
+      .then((mod) => registerPluginMeshLoaders(mod))
+      .catch(() => {
+        preloadedPluginUrls.delete(url);
+      });
+  }
+}
+
 export function PluginTabView({
   projectId,
   plugin,
   pluginRoute,
   onPluginNavigate,
   onOpenAsset,
+  onOpenConcept,
+  onOpenPipeline,
   onReloadManifest,
   onToast,
 }: {
@@ -85,6 +126,8 @@ export function PluginTabView({
   pluginRoute: string;
   onPluginNavigate: (path: string, opts?: { replace?: boolean }) => void;
   onOpenAsset: (assetId: string) => void;
+  onOpenConcept?: (subject: string) => void;
+  onOpenPipeline?: (dir: string) => void;
   onReloadManifest: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
@@ -101,6 +144,10 @@ export function PluginTabView({
   navRef.current = onPluginNavigate;
   const openAssetRef = useRef(onOpenAsset);
   openAssetRef.current = onOpenAsset;
+  const openConceptRef = useRef(onOpenConcept);
+  openConceptRef.current = onOpenConcept;
+  const openPipelineRef = useRef(onOpenPipeline);
+  openPipelineRef.current = onOpenPipeline;
   const routeRef = useRef(pluginRoute);
   const routeListenersRef = useRef<Set<(path: string) => void>>(new Set());
 
@@ -174,6 +221,9 @@ export function PluginTabView({
         };
       },
       openAsset: (assetId: string) => openAssetRef.current(assetId),
+      openConcept: (subject: string) => openConceptRef.current?.(subject),
+      openPipeline: (dir: string) => openPipelineRef.current?.(dir),
+      registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
       toast: (msg: string) => toastRef.current(msg),
     };
 
@@ -182,6 +232,7 @@ export function PluginTabView({
     void dynamicImport(cacheBustUrl)
       .then(async (mod) => {
         if (cancelled) return;
+        registerPluginMeshLoaders(mod);
         const mount = mod.mount ?? mod.default;
         if (typeof mount !== 'function') {
           throw new Error(`Plugin module ${moduleUrl} must export a mount(container, ctx) function.`);
@@ -351,6 +402,8 @@ export function PluginInspectorSlot({
   asset,
   onPluginNavigate,
   onOpenAsset,
+  onOpenConcept,
+  onOpenPipeline,
   onToast,
 }: {
   projectId: string;
@@ -358,6 +411,8 @@ export function PluginInspectorSlot({
   asset: StudioPluginAssetInfo;
   onPluginNavigate: (pluginId: string, path: string) => void;
   onOpenAsset: (assetId: string) => void;
+  onOpenConcept?: (subject: string) => void;
+  onOpenPipeline?: (dir: string) => void;
   onToast: (msg: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -384,13 +439,18 @@ export function PluginInspectorSlot({
       navigate: (path: string) => onPluginNavigate(plugin.id, path),
       onRouteChange: () => () => {},
       openAsset: onOpenAsset,
+      openConcept: (subject: string) => onOpenConcept?.(subject),
+      openPipeline: (dir: string) => onOpenPipeline?.(dir),
+      registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
       toast: onToast,
       asset,
     };
 
     void dynamicImport(moduleUrl)
       .then(async (mod) => {
-        if (cancelled || typeof mod.mountInspector !== 'function') return;
+        if (cancelled) return;
+        registerPluginMeshLoaders(mod);
+        if (typeof mod.mountInspector !== 'function') return;
         const maybeDispose = await mod.mountInspector(el, ctx);
         if (cancelled) {
           if (typeof maybeDispose === 'function') maybeDispose();

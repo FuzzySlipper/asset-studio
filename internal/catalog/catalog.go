@@ -99,7 +99,7 @@ var defaultIgnoreDirs = map[string]bool{
 	"obj":           true,
 }
 
-var pathRefRe = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:png|jpg|jpeg|webp|glb|gltf|rvdtm|vdtm|vsplat|spz|wav|ogg|mp3|mp4|webm|json|txt)`)
+var pathRefRe = regexp.MustCompile(`[A-Za-z0-9_.\-/]+\.(?:png|jpg|jpeg|webp|glb|gltf|rstatmsh|rvdtm|vdtm|vsplat|spz|wav|ogg|mp3|mp4|webm|json|txt)`)
 
 // Build scans the project according to its asset-studio.json rules and returns a fresh Snapshot.
 func (idx *Indexer) Build() (*Snapshot, error) {
@@ -179,6 +179,11 @@ func (idx *Indexer) Build() (*Snapshot, error) {
 					return nil
 				}
 				rel = filepath.ToSlash(rel)
+				relMount, _ := filepath.Rel(rtDir, p)
+				relMount = filepath.ToSlash(relMount)
+				if matchesIgnore(rel, relMount, idx.cfg.Catalog.Ignore) {
+					return nil
+				}
 				if !claimed[rel] {
 					unclaimed = append(unclaimed, rel)
 				}
@@ -600,7 +605,7 @@ func classifyKind(path string) string {
 		return "vdtm"
 	case strings.HasSuffix(lower, ".vsplat") || strings.HasSuffix(lower, ".spz") || base == "character.json":
 		return "splat"
-	case strings.HasSuffix(lower, ".glb") || strings.HasSuffix(lower, ".gltf") || strings.HasSuffix(lower, ".prop-mesh.json"):
+	case strings.HasSuffix(lower, ".glb") || strings.HasSuffix(lower, ".gltf") || strings.HasSuffix(lower, ".prop-mesh.json") || strings.HasSuffix(lower, ".rstatmsh"):
 		return "mesh"
 	case strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") || strings.HasSuffix(lower, ".webp"):
 		return "image"
@@ -640,4 +645,61 @@ func kindToCategory(kind string) string {
 	default:
 		return "other"
 	}
+}
+
+// matchesIgnore reports whether relToRoot or relToMount matches any glob/path pattern in catalog.ignore.
+func matchesIgnore(relToRoot, relToMount string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	base := filepath.Base(relToRoot)
+	candidates := []string{relToRoot, relToMount}
+	for _, raw := range patterns {
+		pat := strings.TrimSpace(filepath.ToSlash(raw))
+		if pat == "" {
+			continue
+		}
+		pat = strings.TrimPrefix(pat, "./")
+		// Support trailing "/**" directory prefix wildcard.
+		if strings.HasSuffix(pat, "/**") {
+			prefix := strings.TrimSuffix(pat, "/**")
+			for _, c := range candidates {
+				if c == prefix || strings.HasPrefix(c, prefix+"/") {
+					return true
+				}
+			}
+			continue
+		}
+		// Support leading "**/" suffix match.
+		if strings.HasPrefix(pat, "**/") {
+			sub := strings.TrimPrefix(pat, "**/")
+			if ok, _ := filepath.Match(sub, base); ok {
+				return true
+			}
+			for _, c := range candidates {
+				if c == sub || strings.HasSuffix(c, "/"+sub) {
+					return true
+				}
+				if ok, _ := filepath.Match(sub, c); ok {
+					return true
+				}
+			}
+			continue
+		}
+		// Exact or glob match against root-relative, mount-relative, or basename (when pattern has no '/').
+		for _, c := range candidates {
+			if c == pat {
+				return true
+			}
+			if ok, _ := filepath.Match(pat, c); ok {
+				return true
+			}
+		}
+		if !strings.Contains(pat, "/") {
+			if ok, _ := filepath.Match(pat, base); ok {
+				return true
+			}
+		}
+	}
+	return false
 }

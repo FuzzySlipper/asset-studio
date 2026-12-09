@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -66,6 +67,7 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 			Stage string `json:"stage"`
 			State string `json:"state"`
 			Note  string `json:"note"`
+			Why   string `json:"why"`
 			By    string `json:"by"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
@@ -76,71 +78,127 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 			writeError(w, http.StatusBadRequest, "stage and state are required")
 			return true
 		}
+		// Validate against dagger_char.py STATES so invalid states never corrupt character.json.
+		validStates := map[string]bool{
+			"empty": true, "running": true, "failed": true, "needs-check": true,
+			"needs-Patch": true, "approved": true, "rejected": true, "on-hold": true, "skipped": true,
+		}
+		if !validStates[body.State] {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid stage state %q", body.State))
+			return true
+		}
 		dir, err := s.resolveProjectAssetDir(rt, body.Dir)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return true
 		}
 		charPath := filepath.Join(dir, "character.json")
-		raw, err := os.ReadFile(charPath)
-		if err != nil {
+		if _, err := os.Stat(charPath); err != nil {
 			writeError(w, http.StatusNotFound, "character.json not found in workspace dir")
 			return true
 		}
-		var doc map[string]any
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			writeError(w, http.StatusInternalServerError, "parse character.json: "+err.Error())
-			return true
-		}
-		stagesMap, ok := doc["stages"].(map[string]any)
-		if !ok {
-			stagesMap = map[string]any{}
-			doc["stages"] = stagesMap
-		}
-		st, ok := stagesMap[body.Stage].(map[string]any)
-		if !ok {
-			st = map[string]any{}
-			stagesMap[body.Stage] = st
-		}
-		now := time.Now().UTC().Format(time.RFC3339)
 		by := strings.TrimSpace(body.By)
 		if by == "" {
-			by = "Patch (Asset Studio)"
+			by = "Patch"
 		}
-		st["state"] = body.State
-		if body.Note != "" {
-			st["note"] = body.Note
+		daggerCharDir := filepath.Join(s.repoRoot, "workers", "py", "gsplat_suite", "character")
+		daggerCharPy := filepath.Join(daggerCharDir, "dagger_char.py")
+		if _, statErr := os.Stat(daggerCharPy); statErr == nil {
+			// Route through dagger_char.patch + set_state for exact lock, STATES validation,
+			// why reset, approved_by formatting, and {time, stage, event, by, note} history shape.
+			pyScript := `import json, sys
+sys.path.insert(0, sys.argv[1])
+import dagger_char as dc
+cid, stage, state, note, why, by = sys.argv[2:8]
+def upd(m):
+    extra = {}
+    if state == 'approved':
+        day = dc.dc_date()
+        detail = note or 'Asset Studio'
+        extra['approved_by'] = f'{by}, {day} ({detail})'
+    dc.set_state(m, stage, state, note=note, by=by, why=why or '', **extra)
+dc.patch(cid, upd)
+`
+			cmd := exec.Command("python3", "-c", pyScript, daggerCharDir, filepath.Base(dir), body.Stage, body.State, body.Note, body.Why, by)
+			cmd.Env = append(os.Environ(), "DAGGER_CHAR_ROOT="+filepath.Dir(dir))
+			if out, runErr := cmd.CombinedOutput(); runErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("dagger_char set_state failed: %v: %s", runErr, strings.TrimSpace(string(out))))
+				return true
+			}
+		} else {
+			// Standalone fallback (when workers/py is absent, e.g. isolated unit tests) matching dagger_char.set_state shape.
+			raw, err := os.ReadFile(charPath)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return true
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				writeError(w, http.StatusInternalServerError, "parse character.json: "+err.Error())
+				return true
+			}
+			stagesMap, ok := doc["stages"].(map[string]any)
+			if !ok {
+				stagesMap = map[string]any{}
+				doc["stages"] = stagesMap
+			}
+			st, ok := stagesMap[body.Stage].(map[string]any)
+			if !ok {
+				st = map[string]any{"state": "empty"}
+				stagesMap[body.Stage] = st
+			}
+			oldState, _ := st["state"].(string)
+			if oldState == "" {
+				oldState = "empty"
+			}
+			now := time.Now().Format(time.RFC3339)
+			st["state"] = body.State
+			st["updated"] = now
+			st["why"] = body.Why
+			if body.Note != "" {
+				st["note"] = body.Note
+			}
+			if body.State == "approved" {
+				detail := body.Note
+				if detail == "" {
+					detail = "Asset Studio"
+				}
+				st["approved_by"] = fmt.Sprintf("%s, %s (%s)", by, now[:10], detail)
+			}
+			hist, _ := doc["history"].([]any)
+			hist = append(hist, map[string]any{
+				"time":  now,
+				"stage": body.Stage,
+				"event": fmt.Sprintf("%s -> %s", oldState, body.State),
+				"by":    by,
+				"note":  body.Note,
+			})
+			doc["history"] = hist
+			encoded, err := json.MarshalIndent(doc, "", "  ")
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return true
+			}
+			encoded = append(encoded, '\n')
+			tmp := charPath + ".tmp"
+			if err := os.WriteFile(tmp, encoded, 0o644); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return true
+			}
+			if err := os.Rename(tmp, charPath); err != nil {
+				_ = os.Remove(tmp)
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return true
+			}
 		}
-		st["updated"] = now
-		if body.State == "approved" {
-			st["approved_by"] = fmt.Sprintf("%s (%s)", by, now[:10])
-		}
-		hist, _ := doc["history"].([]any)
-		hist = append(hist, map[string]any{
-			"at":    now,
-			"stage": body.Stage,
-			"state": body.State,
-			"by":    by,
-			"note":  body.Note,
-		})
-		doc["history"] = hist
-		encoded, err := json.MarshalIndent(doc, "", "  ")
+		rawUpdated, err := os.ReadFile(charPath)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return true
 		}
-		encoded = append(encoded, '\n')
-		tmp := charPath + ".tmp"
-		if err := os.WriteFile(tmp, encoded, 0o644); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return true
-		}
-		if err := os.Rename(tmp, charPath); err != nil {
-			_ = os.Remove(tmp)
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return true
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "character": doc})
+		var updatedDoc any
+		_ = json.Unmarshal(rawUpdated, &updatedDoc)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "character": updatedDoc})
 		return true
 	case sub == "pipeline/file" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		dir, err := s.resolveProjectAssetDir(rt, r.URL.Query().Get("dir"))

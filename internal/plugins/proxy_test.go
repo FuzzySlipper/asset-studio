@@ -26,6 +26,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
         elif self.path == '/hello':
             self.send_response(200); self.end_headers(); self.wfile.write(f'pid={os.getpid()}'.encode())
+        elif self.path == '/env':
+            val = f"{os.environ.get('ASSET_STUDIO_API','')}|{os.environ.get('ASSET_STUDIO_PROJECT','')}|{os.environ.get('ASSET_STUDIO_HUB_URL','')}"
+            self.send_response(200); self.end_headers(); self.wfile.write(val.encode())
         elif self.path == '/die':
             self.send_response(200); self.end_headers(); self.wfile.write(b'bye')
             os._exit(1)
@@ -51,6 +54,7 @@ http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
 		},
 	})
 	mgr.SetLogDir(logDir)
+	mgr.SetStudioURLs("http://127.0.0.1:7860", "http://192.168.1.10:7860")
 	defer mgr.Close()
 
 	// 1. First request lazily starts the sidecar and proxies /hello.
@@ -60,6 +64,14 @@ http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
 		t.Fatalf("first proxy failed: code=%d body=%q", rec1.Code, rec1.Body.String())
 	}
 	pid1 := rec1.Body.String()
+
+	// Verify ASSET_STUDIO_API / PROJECT / HUB_URL were injected into the sidecar process env.
+	recEnv := httptest.NewRecorder()
+	mgr.ServePlugin("demo", "/env", recEnv, httptest.NewRequest(http.MethodGet, "/env", nil))
+	wantEnv := "http://127.0.0.1:7860/api/v1/p/test-proj|test-proj|http://192.168.1.10:7860"
+	if recEnv.Code != http.StatusOK || recEnv.Body.String() != wantEnv {
+		t.Fatalf("sidecar env mismatch: code=%d got=%q want=%q", recEnv.Code, recEnv.Body.String(), wantEnv)
+	}
 
 	// Verify status is running and log file lives in logDir (NOT projDir).
 	statuses := mgr.Statuses()

@@ -228,12 +228,19 @@ func runServe(args []string) error {
 		}
 	}
 
+	localHost := *host
+	if localHost == "0.0.0.0" || localHost == "::" || localHost == "" {
+		localHost = "127.0.0.1"
+	}
+	localAPI := fmt.Sprintf("http://%s:%d", localHost, *port)
+
 	srv, err := server.New(server.Options{
 		Projects:       projects,
 		RepoRoot:       findRepoRoot(),
 		DevWebDir:      *devWeb,
 		ParahumanPacks: pDir,
 		PublicURL:      pub,
+		LocalAPIURL:    localAPI,
 		HubMode:        hubMode,
 	})
 	if err != nil {

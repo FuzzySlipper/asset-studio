@@ -37,9 +37,12 @@ type PluginStatus struct {
 }
 
 type sidecar struct {
-	cfg     config.PluginConfig
-	rootDir string
-	logPath string
+	cfg           config.PluginConfig
+	projectID     string
+	rootDir       string
+	logPath       string
+	studioAPIBase string
+	studioHubURL  string
 
 	mu               sync.Mutex
 	cmd              *exec.Cmd
@@ -117,14 +120,32 @@ func NewManager(projectID, rootDir string, pluginCfgs []config.PluginConfig) *Ma
 				initState = "external"
 			}
 			m.sidecars[p.ID] = &sidecar{
-				cfg:     p,
-				rootDir: rootDir,
-				logPath: filepath.Join(logDir, "plugin-"+sanitizePathToken(p.ID)+".log"),
-				state:   initState,
+				cfg:       p,
+				projectID: projectID,
+				rootDir:   rootDir,
+				logPath:   filepath.Join(logDir, "plugin-"+sanitizePathToken(p.ID)+".log"),
+				state:     initState,
 			}
 		}
 	}
 	return m
+}
+
+// SetStudioURLs configures ASSET_STUDIO_API (project API base) and ASSET_STUDIO_HUB_URL
+// injected into spawned plugin sidecar processes.
+func (m *Manager) SetStudioURLs(localOrigin, hubOrigin string) {
+	localOrigin = strings.TrimRight(strings.TrimSpace(localOrigin), "/")
+	hubOrigin = strings.TrimRight(strings.TrimSpace(hubOrigin), "/")
+	projAPI := ""
+	if localOrigin != "" {
+		projAPI = localOrigin + "/api/v1/p/" + url.PathEscape(m.projectID)
+	}
+	for _, sc := range m.sidecars {
+		sc.mu.Lock()
+		sc.studioAPIBase = projAPI
+		sc.studioHubURL = hubOrigin
+		sc.mu.Unlock()
+	}
 }
 
 // SetLogDir overrides where sidecar log files are written (primarily for tests).
@@ -385,6 +406,16 @@ func (s *sidecar) ensureProxy() (*httputil.ReverseProxy, error) {
 
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = s.rootDir
+	cmd.Env = append([]string(nil), os.Environ()...)
+	if s.projectID != "" {
+		cmd.Env = append(cmd.Env, "ASSET_STUDIO_PROJECT="+s.projectID)
+	}
+	if s.studioAPIBase != "" {
+		cmd.Env = append(cmd.Env, "ASSET_STUDIO_API="+s.studioAPIBase)
+	}
+	if s.studioHubURL != "" {
+		cmd.Env = append(cmd.Env, "ASSET_STUDIO_HUB_URL="+s.studioHubURL)
+	}
 	cmd.Stdout = lf
 	cmd.Stderr = lf
 	if err := cmd.Start(); err != nil {
