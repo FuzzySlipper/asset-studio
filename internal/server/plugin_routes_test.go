@@ -302,3 +302,92 @@ func TestPipelineStageReviewHistoryShapeAndValidation(t *testing.T) {
 		t.Fatalf("unexpected history entry shape: %+v", h)
 	}
 }
+
+func TestPipelineManifestCharacterStageAssets(t *testing.T) {
+	projDir := t.TempDir()
+	hubDir := t.TempDir()
+	charDir := filepath.Join(projDir, "chars", "017")
+	for _, sub := range []string{
+		"01-concept/approved",
+		"02-guide/scaffold",
+		"04-cutouts/work",
+		"08-final/bound/review/turnaround",
+	} {
+		if err := os.MkdirAll(filepath.Join(charDir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(charDir, "01-concept/approved/front.png"), []byte("png"), 0o644)
+	_ = os.WriteFile(filepath.Join(charDir, "01-concept/approved/back.webp"), []byte("webp"), 0o644)
+	_ = os.WriteFile(filepath.Join(charDir, "02-guide/scaffold/scaffold.glb"), []byte("glb"), 0o644)
+	_ = os.WriteFile(filepath.Join(charDir, "04-cutouts/work/debug.png"), []byte("png"), 0o644)
+	_ = os.WriteFile(filepath.Join(charDir, "08-final/bound/review/clip.mp4"), []byte("mp4"), 0o644)
+	_ = os.WriteFile(filepath.Join(charDir, "08-final/bound/review/turnaround/sheet.jpg"), []byte("jpg"), 0o644)
+
+	if err := os.WriteFile(filepath.Join(charDir, "character.json"), []byte(`{
+		"id": "017",
+		"name": "Nulfaga",
+		"stages": {
+			"01-concept": {"state": "approved"},
+			"02-guide": {
+				"state": "approved",
+				"items": [{"name": "rigged scaffold", "path": "02-guide/scaffold", "role": "final"}],
+				"outputs": {"scaffold": {"path": "02-guide/scaffold/scaffold.glb"}}
+			},
+			"04-cutouts": {
+				"state": "approved",
+				"items": [{"name": "temp debug", "path": "04-cutouts/work/debug.png", "role": "intermediate"}]
+			},
+			"08-final": {"state": "needs-Patch"}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "asset-studio.json"), []byte(`{
+		"schema": "asset-studio/1",
+		"project": "stage-assets-proj",
+		"pipelines": {"workspace": "chars"}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		RepoRoot:    projDir,
+		HubStoreDir: hubDir,
+		HubMode:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/v1/p/stage-assets-proj/pipeline/manifest?dir=017")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET manifest failed: err=%v resp=%v", err, resp)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		StageAssets map[string][]CharacterStageAsset `json:"stageAssets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if got := body.StageAssets["01-concept"]; len(got) != 2 || got[0].Kind != "image" || got[1].Kind != "image" {
+		t.Fatalf("expected 2 concept images, got %+v", got)
+	}
+	if got := body.StageAssets["02-guide"]; len(got) != 1 || got[0].Kind != "model" || got[0].Source != "item" {
+		t.Fatalf("expected 1 deduped scaffold model from item, got %+v", got)
+	}
+	if got := body.StageAssets["04-cutouts"]; len(got) != 0 {
+		t.Fatalf("expected intermediate item skipped, got %+v", got)
+	}
+	if got := body.StageAssets["08-final"]; len(got) != 2 || got[0].Kind != "video" || got[1].Kind != "image" {
+		t.Fatalf("expected video + subfolder image in 08-final, got %+v", got)
+	}
+}

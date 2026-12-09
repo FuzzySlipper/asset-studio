@@ -246,20 +246,13 @@ class Npc:
 
 
 def _fetch_approved_concept(subject, view, out_path, cfg, char_dir):
-    """Fetch an approved concept view via `studio concept approved` (falling back to legacy concept_cli.py)."""
+    """Fetch an approved concept view via `studio concept approved`."""
     studio_bin = os.environ.get('ASSET_STUDIO_BIN') or 'studio'
-    proj = os.environ.get('ASSET_STUDIO_PROJECT', 'rusty-dagger')
-    r = subprocess.run([studio_bin, 'concept', 'approved', subject, '--project', proj, '--view', view, '--image', str(out_path)],
-                       capture_output=True, text=True)
-    if r.returncode == 0 and Path(out_path).exists():
-        return r
-    # Fallback during D6-4 migration: resolve authoring/cms/concept_cli.py from character dir's repo root
-    for base in [Path(char_dir).resolve(), *Path(char_dir).resolve().parents, DAGGER]:
-        cli = base / 'authoring/cms/concept_cli.py'
-        if cli.exists():
-            return subprocess.run(['python3', str(cli), '--url', cfg['cms_url'], 'approved', subject, '--view', view,
-                                   '--image', str(out_path)], cwd=base, capture_output=True, text=True)
-    return r
+    proj = os.environ.get('ASSET_STUDIO_PROJECT', PROJECT)
+    return subprocess.run(
+        [studio_bin, 'concept', 'approved', subject, '--project', proj, '--view', view, '--image', str(out_path)],
+        capture_output=True, text=True,
+    )
 
 
 def step_init(n, a):

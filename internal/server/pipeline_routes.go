@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -52,13 +54,16 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 			pipeline.RefreshStaleness(dir, m)
 		}
 		var charDoc any
+		var stageAssets map[string][]CharacterStageAsset
 		if raw, cErr := os.ReadFile(filepath.Join(dir, "character.json")); cErr == nil {
 			_ = json.Unmarshal(raw, &charDoc)
+			stageAssets = collectCharacterStageAssets(dir, raw)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"manifest":  m,
-			"stages":    pipeline.StagesForTracks(m.Tracks),
-			"character": charDoc,
+			"manifest":    m,
+			"stages":      pipeline.StagesForTracks(m.Tracks),
+			"character":   charDoc,
+			"stageAssets": stageAssets,
 		})
 		return true
 	case sub == "pipeline/stage-review" && (r.Method == http.MethodPost || r.Method == http.MethodPut):
@@ -466,4 +471,187 @@ func (s *Server) resolveProjectAssetDir(rt *ProjectRuntime, rel string) (string,
 		return "", fmt.Errorf("asset path escapes workspace: %s", rel)
 	}
 	return absTarget, nil
+}
+
+// CharacterStageAsset describes one filed image, video, or model belonging to a character.json stage.
+type CharacterStageAsset struct {
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`   // image | video | model
+	Source string `json:"source"` // item | output | folder
+}
+
+func classifyStageMediaKind(p string) string {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif":
+		return "image"
+	case ".mp4", ".webm":
+		return "video"
+	case ".glb", ".vsplat":
+		return "model"
+	default:
+		return ""
+	}
+}
+
+// collectCharacterStageAssets collects filed images, clips, and models for each stage in character.json:
+//   - stage items[] (skipping role: intermediate|superseded; directory items list their children), labelled by item name
+//   - stage outputs{} paths
+//   - conventional folders <stage>/{approved,candidates,review,bound/final,bound/review} (one level of subfolders)
+func collectCharacterStageAssets(charDir string, charRaw []byte) map[string][]CharacterStageAsset {
+	var doc struct {
+		Stages map[string]struct {
+			Items []struct {
+				Name string `json:"name"`
+				Path string `json:"path"`
+				Role string `json:"role"`
+			} `json:"items"`
+			Outputs map[string]any `json:"outputs"`
+		} `json:"stages"`
+	}
+	if err := json.Unmarshal(charRaw, &doc); err != nil || len(doc.Stages) == 0 {
+		return nil
+	}
+
+	absCharDir, err := filepath.Abs(charDir)
+	if err != nil {
+		return nil
+	}
+
+	convFolders := []string{"approved", "candidates", "review", "bound/final", "bound/review"}
+	result := make(map[string][]CharacterStageAsset, len(doc.Stages))
+
+	for stageKey, st := range doc.Stages {
+		seen := map[string]bool{}
+		var assets []CharacterStageAsset
+
+		addFile := func(relPath, label, source string) {
+			clean := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(relPath)), "/")
+			if clean == "" || clean == "." {
+				return
+			}
+			abs := filepath.Join(absCharDir, filepath.FromSlash(clean))
+			relCheck, rerr := filepath.Rel(absCharDir, abs)
+			if rerr != nil || strings.HasPrefix(relCheck, "..") {
+				return
+			}
+			fi, serr := os.Stat(abs)
+			if serr != nil || fi.IsDir() {
+				return
+			}
+			kind := classifyStageMediaKind(clean)
+			if kind == "" {
+				return
+			}
+			if seen[clean] {
+				return
+			}
+			seen[clean] = true
+			name := strings.TrimSpace(label)
+			if name == "" {
+				name = path.Base(clean)
+			}
+			assets = append(assets, CharacterStageAsset{
+				Path:   clean,
+				Name:   name,
+				Kind:   kind,
+				Source: source,
+			})
+		}
+
+		addPath := func(relPath, label, source string, allowSubdirs bool) {
+			raw := strings.TrimSpace(filepath.ToSlash(relPath))
+			if raw == "" {
+				return
+			}
+			clean := strings.TrimPrefix(path.Clean("/"+raw), "/")
+			if clean == "" || clean == "." {
+				return
+			}
+			abs := filepath.Join(absCharDir, filepath.FromSlash(clean))
+			relCheck, rerr := filepath.Rel(absCharDir, abs)
+			if rerr != nil || strings.HasPrefix(relCheck, "..") {
+				return
+			}
+			fi, serr := os.Stat(abs)
+			if serr != nil {
+				return
+			}
+			if !fi.IsDir() {
+				addFile(clean, label, source)
+				return
+			}
+			entries, rerr := os.ReadDir(abs)
+			if rerr != nil {
+				return
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+			for _, ent := range entries {
+				if strings.HasPrefix(ent.Name(), ".") {
+					continue
+				}
+				childRel := path.Join(clean, ent.Name())
+				if !ent.IsDir() {
+					childLbl := ent.Name()
+					if label != "" {
+						childLbl = label + " · " + ent.Name()
+					}
+					addFile(childRel, childLbl, source)
+					continue
+				}
+				if !allowSubdirs {
+					continue
+				}
+				subEntries, subErr := os.ReadDir(filepath.Join(abs, ent.Name()))
+				if subErr != nil {
+					continue
+				}
+				sort.Slice(subEntries, func(i, j int) bool { return subEntries[i].Name() < subEntries[j].Name() })
+				for _, subEnt := range subEntries {
+					if subEnt.IsDir() || strings.HasPrefix(subEnt.Name(), ".") {
+						continue
+					}
+					grandRel := path.Join(childRel, subEnt.Name())
+					addFile(grandRel, ent.Name()+"/"+subEnt.Name(), source)
+				}
+			}
+		}
+
+		// 1. items[] (skip intermediate/superseded; directories list their children)
+		for _, item := range st.Items {
+			role := strings.ToLower(strings.TrimSpace(item.Role))
+			if role == "intermediate" || role == "superseded" {
+				continue
+			}
+			addPath(item.Path, item.Name, "item", false)
+		}
+
+		// 2. outputs{} paths (string or {path: "..."})
+		outKeys := make([]string, 0, len(st.Outputs))
+		for k := range st.Outputs {
+			outKeys = append(outKeys, k)
+		}
+		sort.Strings(outKeys)
+		for _, k := range outKeys {
+			switch v := st.Outputs[k].(type) {
+			case string:
+				addPath(v, k, "output", false)
+			case map[string]any:
+				if p, ok := v["path"].(string); ok {
+					addPath(p, k, "output", false)
+				}
+			}
+		}
+
+		// 3. conventional folders (one level of subfolders)
+		for _, sub := range convFolders {
+			addPath(path.Join(stageKey, sub), "", "folder", true)
+		}
+
+		if len(assets) > 0 {
+			result[stageKey] = assets
+		}
+	}
+
+	return result
 }

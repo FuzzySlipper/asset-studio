@@ -66,6 +66,13 @@ interface CharacterStageDoc {
   };
 }
 
+interface CharacterStageAsset {
+  path: string;
+  name: string;
+  kind: 'image' | 'video' | 'model';
+  source: 'item' | 'output' | 'folder';
+}
+
 interface CharacterManifestDoc {
   id?: string;
   name?: string;
@@ -87,6 +94,7 @@ export function PipelinesView({
   const [assets, setAssets] = useState<PipelineAssetSummary[]>([]);
   const [readyDoc, setReadyDoc] = useState<ReadyDoc | null>(null);
   const [charDoc, setCharDoc] = useState<CharacterManifestDoc | null>(null);
+  const [stageAssets, setStageAssets] = useState<Record<string, CharacterStageAsset[]>>({});
   const [stageReviewNote, setStageReviewNote] = useState<string>('');
   const [filterTrack, setFilterTrack] = useState<'all' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
   const [search, setSearch] = useState<string>('');
@@ -105,7 +113,7 @@ export function PipelinesView({
 
   // Artifact JSON & lightbox previews
   const [jsonPreviews, setJsonPreviews] = useState<Record<string, string>>({});
-  const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ url: string; label: string; kind?: 'image' | 'video' } | null>(null);
 
   // Splat tools + Live SSE jobs
   const [splatTools, setSplatTools] = useState<SplatToolSpec[]>([]);
@@ -150,6 +158,7 @@ export function PipelinesView({
     setSelectedDir(initialDir ?? '');
     setManifest(null);
     setCharDoc(null);
+    setStageAssets({});
     void loadWorkspace();
   }, [projectId]);
 
@@ -164,11 +173,17 @@ export function PipelinesView({
   const loadManifest = async (dir: string) => {
     if (!projectId || !dir) return;
     try {
-      const res = await apiJson<{ manifest: PipelineManifest; stages: PipelineStageDef[]; character?: CharacterManifestDoc | null }>(
+      const res = await apiJson<{
+        manifest: PipelineManifest;
+        stages: PipelineStageDef[];
+        character?: CharacterManifestDoc | null;
+        stageAssets?: Record<string, CharacterStageAsset[]> | null;
+      }>(
         `${apiBase(projectId)}/pipeline/manifest?dir=${encodeURIComponent(dir)}`,
       );
       setManifest(res.manifest);
       setCharDoc(res.character ?? null);
+      setStageAssets(res.stageAssets ?? {});
       const stgs = res.stages ?? [];
       setStages(stgs);
       setEditPrompt(res.manifest.concept?.prompt ?? '');
@@ -491,11 +506,14 @@ export function PipelinesView({
                       placeholder="Optional stage review note…"
                     />
                   </div>
-                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px">
+                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px">
                     {Object.entries(charDoc.stages)
                       .sort(([a], [b]) => a.localeCompare(b))
                       .map(([stKey, stVal]) => {
                         const stName = stVal?.state || 'pending';
+                        const assetsForStage = stageAssets[stKey] ?? [];
+                        const mediaItems = assetsForStage.filter((a) => a.kind === 'image' || a.kind === 'video');
+                        const modelItems = assetsForStage.filter((a) => a.kind === 'model');
                         const tone =
                           stName === 'approved' || stName === 'done'
                             ? 'as-pill-ok'
@@ -507,7 +525,7 @@ export function PipelinesView({
                         return (
                           <div
                             key={stKey}
-                            style="padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);display:flex;flex-direction:column;gap:5px"
+                            style="padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);display:flex;flex-direction:column;gap:6px"
                           >
                             <div class="as-row-head">
                               <strong class="as-mono" style="font-size:11.5px">{stKey}</strong>
@@ -516,6 +534,67 @@ export function PipelinesView({
                             {stVal?.note && (
                               <div class="as-muted" style="font-size:11px;line-height:1.35">
                                 {stVal.note.slice(0, 120)}
+                              </div>
+                            )}
+                            {mediaItems.length > 0 && (
+                              <div style="display:flex;gap:5px;overflow-x:auto;padding:2px 0">
+                                {mediaItems.map((m) => {
+                                  const url = fileUrl(selectedDir, m.path);
+                                  return m.kind === 'image' ? (
+                                    <button
+                                      key={m.path}
+                                      type="button"
+                                      title={`${m.name} (${m.path})`}
+                                      onClick={() => setLightbox({ url, label: `${stKey} · ${m.name}`, kind: 'image' })}
+                                      style="flex:0 0 auto;width:58px;height:58px;padding:0;border:1px solid var(--border);border-radius:4px;overflow:hidden;background:var(--surface);cursor:pointer;position:relative"
+                                    >
+                                      <img
+                                        src={url}
+                                        alt={m.name}
+                                        loading="lazy"
+                                        style="width:100%;height:100%;object-fit:cover;display:block"
+                                      />
+                                    </button>
+                                  ) : (
+                                    <button
+                                      key={m.path}
+                                      type="button"
+                                      title={`${m.name} (${m.path})`}
+                                      onClick={() => setLightbox({ url, label: `${stKey} · ${m.name}`, kind: 'video' })}
+                                      style="flex:0 0 auto;width:72px;height:58px;padding:0;border:1px solid var(--border);border-radius:4px;overflow:hidden;background:#0b0c10;cursor:pointer;position:relative"
+                                    >
+                                      <video
+                                        src={url}
+                                        muted
+                                        playsInline
+                                        preload="metadata"
+                                        style="width:100%;height:100%;object-fit:cover;display:block;pointer-events:none"
+                                      />
+                                      <span
+                                        style="position:absolute;inset:auto 3px 3px auto;background:rgba(0,0,0,0.72);color:#fff;font-size:10px;line-height:1;padding:2px 4px;border-radius:3px"
+                                      >
+                                        ▶
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {modelItems.length > 0 && (
+                              <div style="display:flex;flex-wrap:wrap;gap:4px">
+                                {modelItems.map((m) => (
+                                  <a
+                                    key={m.path}
+                                    href={fileUrl(selectedDir, m.path)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title={m.path}
+                                    class="as-chip"
+                                    style="text-decoration:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                                  >
+                                    📦 {m.name}
+                                  </a>
+                                ))}
                               </div>
                             )}
                             <div class="as-btn-row" style="margin-top:auto">
@@ -925,7 +1004,17 @@ export function PipelinesView({
               <strong>{lightbox.label}</strong>
               <button type="button" class="as-btn as-btn-sm" onClick={() => setLightbox(null)}>Close</button>
             </div>
-            <img src={lightbox.url} alt={lightbox.label} />
+            {lightbox.kind === 'video' ? (
+              <video
+                src={lightbox.url}
+                controls
+                autoPlay
+                loop
+                style="max-width:88vw;max-height:80vh;border-radius:6px;background:#000"
+              />
+            ) : (
+              <img src={lightbox.url} alt={lightbox.label} />
+            )}
           </div>
         </div>
       )}
