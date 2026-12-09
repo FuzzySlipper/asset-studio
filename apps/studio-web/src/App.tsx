@@ -2156,7 +2156,7 @@ function AssetDetailView({
             ) : currentKind === 'audio' && currentUrl ? (
               <as-audio-bank src={currentUrl} label={record.name}></as-audio-bank>
             ) : currentKind === 'video' && currentUrl ? (
-              <video src={currentUrl} controls style="max-width:100%;max-height:100%" />
+              <as-video-player src={currentUrl} loop="true" label={record.name}></as-video-player>
             ) : (
               <div class="as-stage-glyph">
                 {kindGlyph(currentKind)}

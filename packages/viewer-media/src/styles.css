@@ -75,6 +75,66 @@
   padding: 8px;
 }
 
+.as-media-stage-zoomable {
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.as-media-stage-zoomable.is-zoomed {
+  cursor: grab;
+}
+
+.as-media-stage-zoomable.is-dragging {
+  cursor: grabbing;
+}
+
+.as-video-stage {
+  background: #0b0e14;
+  padding: 0;
+}
+
+.as-video {
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+  transform-origin: center center;
+  pointer-events: none;
+}
+
+.as-video-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #1a202c;
+  border-top: 1px solid #2d3748;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.as-video-scrub {
+  flex: 1;
+  min-width: 80px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.as-video-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.as-sbs-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
 .as-checker {
   background-image:
     linear-gradient(45deg, #1a202c 25%, transparent 25%),

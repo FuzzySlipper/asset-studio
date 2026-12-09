@@ -300,13 +300,12 @@ export function FeedReviewView({
                     src={batchMediaUrl(activeBatch.id, activeItem.name)}
                   ></as-vdtm-viewer>
                 ) : activeItem.mediaKind === 'video' ? (
-                  <video
+                  <as-video-player
                     key={`${activeBatch.id}/${activeItem.name}`}
                     src={batchMediaUrl(activeBatch.id, activeItem.name)}
-                    controls
-                    loop
-                    style="max-width:100%;max-height:100%"
-                  />
+                    loop="true"
+                    label={activeItem.name}
+                  ></as-video-player>
                 ) : activeItem.mediaKind === 'audio' ? (
                   <as-audio-bank
                     key={`${activeBatch.id}/${activeItem.name}`}

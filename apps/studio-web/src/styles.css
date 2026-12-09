@@ -558,6 +558,7 @@ html, body, #app {
 .as-stage-wrap > as-sprite-player,
 .as-stage-wrap > as-tileset-tester,
 .as-stage-wrap > as-audio-bank,
+.as-stage-wrap > as-video-player,
 .as-stage-wrap > as-attachment-editor {
   flex: 1;
   width: 100%;
@@ -664,6 +665,7 @@ html, body, #app {
 .as-stage-viewport > as-sprite-player,
 .as-stage-viewport > as-tileset-tester,
 .as-stage-viewport > as-audio-bank,
+.as-stage-viewport > as-video-player,
 .as-stage-viewport > .as-font-specimen {
   width: 100%;
   height: 100%;
