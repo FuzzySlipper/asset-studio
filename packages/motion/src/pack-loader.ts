@@ -1,5 +1,6 @@
 import { AnimationClip, type Group, type Object3D, type Skeleton, type SkinnedMesh } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { SkeletonType } from './types.js';
 import { BoneAutoMapper } from './retarget/bone-automap/BoneAutoMapper.js';
 import { TargetBoneMappingType } from './retarget/bone-automap/TargetBoneMappingType.js';
@@ -32,7 +33,9 @@ export interface MotionPackManifest {
  * Loads a GLB/GLTF from a URL or ArrayBuffer with zero hardcoded server endpoints.
  */
 export async function loadGlbAsset(source: string | ArrayBuffer): Promise<LoadedGlbAsset> {
+  await MeshoptDecoder.ready;
   const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await new Promise<{ scene: Group; animations: AnimationClip[] }>((resolve, reject) => {
     if (typeof source === 'string') {
       loader.load(source, resolve, undefined, reject);
@@ -87,6 +90,21 @@ export interface RetargetClipResult {
   usedSwingTwist: boolean;
 }
 
+function restOrientationsMatch(sourceSkeleton: Skeleton, targetSkeleton: Skeleton): boolean {
+  const srcByName = new Map(sourceSkeleton.bones.map((b) => [b.name, b]));
+  let compared = 0;
+  for (const dstBone of targetSkeleton.bones) {
+    const srcBone = srcByName.get(dstBone.name);
+    if (!srcBone) continue;
+    compared++;
+    const dot = Math.abs(srcBone.quaternion.dot(dstBone.quaternion));
+    if (dot < 0.98) {
+      return false;
+    }
+  }
+  return compared >= 4;
+}
+
 /**
  * High-level stateless retargeting helper:
  * Auto-maps bones between source and target skeletons (Mixamo, Rigify, Mesh2Motion,
@@ -95,9 +113,9 @@ export interface RetargetClipResult {
  */
 export function retargetClipBetweenSkeletons(
   sourceClip: AnimationClip,
-  sourceArmature: Object3D,
+  _sourceArmature: Object3D,
   sourceSkeleton: Skeleton,
-  targetArmature: Object3D,
+  _targetArmature: Object3D,
   targetSkeleton: Skeleton,
   options: RetargetClipOptions = {},
 ): RetargetClipResult {
@@ -106,10 +124,17 @@ export function retargetClipBetweenSkeletons(
 
   const mappingType = BoneAutoMapper.detect_mapping_type(sourceBoneNames, targetBoneNames);
   const boneMapping =
-    options.boneMapping ?? BoneAutoMapper.auto_map_bones(sourceArmature, targetArmature, mappingType);
+    options.boneMapping ?? BoneAutoMapper.map_bones(sourceSkeleton.bones, targetSkeleton.bones, mappingType);
 
-  // If mapping is identity (Mesh2Motion -> Mesh2Motion or identical bone names), clone directly
-  if (mappingType === TargetBoneMappingType.Mesh2Motion && !options.boneMapping) {
+  // Only short-circuit direct playback when bone names AND rest orientations match
+  // (e.g. Mesh2Motion CC0 animation GLB on Mesh2Motion CC0 skeleton.glb).
+  // If rest orientations differ (e.g. Blender Z-up CC0 clip -> identity-rest procedural rig),
+  // fall through to swing-twist retargeting so limbs don't twist.
+  if (
+    mappingType === TargetBoneMappingType.Mesh2Motion &&
+    !options.boneMapping &&
+    restOrientationsMatch(sourceSkeleton, targetSkeleton)
+  ) {
     const cloned = sourceClip.clone();
     if (options.clipName) cloned.name = options.clipName;
     return { clip: cloned, mappingType, boneMapping, usedSwingTwist: false };

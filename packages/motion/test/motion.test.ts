@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Bone, Group, Skeleton, SkinnedMesh, BufferGeometry, Float32BufferAttribute, Uint16BufferAttribute } from 'three';
 import {
   AnimationUtility,
@@ -13,10 +15,12 @@ import {
   CustomSkeletonHelper,
   exportRiggedGlb,
   extractSkinningSourceMeshes,
+  loadGlbAsset,
   retargetClipBetweenSkeletons,
   SkeletonType,
   TargetBoneMappingType,
   UndoRedoSystem,
+  Utility,
   WeightPaintManager,
 } from '@asset-studio/motion';
 
@@ -253,5 +257,53 @@ describe('@asset-studio/motion core pipeline', () => {
     expect(view.getUint32(0, true)).toBe(0x46546c67);
     // Verify original skeleton bone names were restored after Mixamo export
     expect(skinned.skeleton.bones.some((b) => b.name === 'pelvis')).toBe(true);
+  });
+
+  it('decodes Meshopt-compressed CC0 pack GLBs and retargets cleanly when local pack is present', async () => {
+    const packDir = path.resolve(process.cwd(), 'packages/motion-data/packs/mesh2motion/human');
+    const animPath = path.join(packDir, 'animations/crouch-walk.glb');
+    const skelPath = path.join(packDir, 'skeleton.glb');
+    if (!fs.existsSync(animPath) || !fs.existsSync(skelPath)) {
+      return; // optional gitignored pack not fetched in CI
+    }
+
+    const animBuf = fs.readFileSync(animPath);
+    const animLoaded = await loadGlbAsset(
+      animBuf.buffer.slice(animBuf.byteOffset, animBuf.byteOffset + animBuf.byteLength),
+    );
+    expect(animLoaded.animations.length).toBeGreaterThan(0);
+    const srcBones = Utility.bone_list_from_hierarchy(animLoaded.scene);
+    const srcSkel = new Skeleton(srcBones);
+
+    // 1. Retarget onto procedural identity-rest mannequin -> should use swing-twist (not naive clone)
+    const procArm = buildRigTemplateArmature(SkeletonType.Human);
+    const procSkel = new Skeleton(Utility.bone_list_from_hierarchy(procArm.children[0]));
+    const toProc = retargetClipBetweenSkeletons(
+      animLoaded.animations[0],
+      animLoaded.scene,
+      srcSkel,
+      procArm,
+      procSkel,
+      { fps: 24 },
+    );
+    expect(toProc.usedSwingTwist).toBe(true);
+    expect(toProc.clip.tracks.length).toBeGreaterThan(0);
+
+    // 2. Retarget onto matching CC0 skeleton.glb -> rest orientations match, plays natively 1:1
+    const skelBuf = fs.readFileSync(skelPath);
+    const skelLoaded = await loadGlbAsset(
+      skelBuf.buffer.slice(skelBuf.byteOffset, skelBuf.byteOffset + skelBuf.byteLength),
+    );
+    const dstSkel = new Skeleton(Utility.bone_list_from_hierarchy(skelLoaded.scene));
+    const toNative = retargetClipBetweenSkeletons(
+      animLoaded.animations[0],
+      animLoaded.scene,
+      srcSkel,
+      skelLoaded.scene,
+      dstSkel,
+      { fps: 24 },
+    );
+    expect(toNative.usedSwingTwist).toBe(false);
+    expect(toNative.clip.tracks.length).toBe(animLoaded.animations[0].tracks.length);
   });
 });

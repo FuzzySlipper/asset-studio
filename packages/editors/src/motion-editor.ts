@@ -171,13 +171,36 @@ export function mountMotionEditor(
   let packManifest: MotionPackManifest | null = null;
   let packFilter = '';
 
+  async function loadPackSkeleton(rigKey: string): Promise<void> {
+    if (!packBaseUrl || !packManifest?.rigs?.[rigKey]?.skeleton?.file) return;
+    const rel = packManifest.rigs[rigKey].skeleton!.file;
+    setStatus(`Loading CC0 ${rigKey} skeleton...`, true);
+    try {
+      const loaded = await loadGlbAsset(`${packBaseUrl}/${rel}`);
+      const bones = Utility.bone_list_from_hierarchy(loaded.scene);
+      if (bones.length === 0) {
+        setStatus(`CC0 skeleton ${rel} contained no bones`);
+        return;
+      }
+      editableArmature = loaded.scene;
+      rigScale = 1.0;
+      importedRigNative = false;
+      weightPaintManager.clear();
+      enterRigEditMode();
+      fitCamera();
+      setStatus(`Loaded CC0 ${rigKey} skeleton (${bones.length} bones)`);
+    } catch (err) {
+      setStatus(`Failed to load CC0 skeleton: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   async function tryLoadPackManifest(baseUrl: string): Promise<void> {
     packBaseUrl = baseUrl.replace(/\/+$/, '');
     packManifest = null;
     if (!packBaseUrl) return;
     try {
       packManifest = await loadMotionPackManifest(packBaseUrl);
-      if (activeTab === 'animate') renderSidebar();
+      if (activeTab === 'animate' || activeTab === 'rig') renderSidebar();
     } catch {
       // Optional pack not installed locally — stay cleanly in zero-server mode
       packManifest = null;
@@ -1079,6 +1102,11 @@ export function mountMotionEditor(
         <div class="as-motion-section">
           <h4>2. Skeleton Template</h4>
           <select class="as-ed-select" data-act="rig-template">${templateOptions}</select>
+          ${
+            packManifest?.rigs?.[skeletonType === SkeletonType.Fish ? 'shark' : skeletonType]?.skeleton?.file
+              ? `<button class="as-ed-btn" data-act="load-pack-skel" title="Load full Mesh2Motion CC0 GLB skeleton for this species">Load CC0 Pack Skeleton</button>`
+              : ''
+          }
           <div class="as-motion-row">
             <label>Scale <span data-role="scale-val">${Math.round(rigScale * 100)}%</span></label>
             <input type="range" min="0.5" max="1.6" step="0.02" value="${rigScale}" data-act="rig-scale" style="flex:1" />
@@ -1135,6 +1163,10 @@ export function mountMotionEditor(
       });
       sidebarEl.querySelector<HTMLSelectElement>('[data-act="rig-template"]')?.addEventListener('change', (e) => {
         setRigTemplate((e.target as HTMLSelectElement).value as SkeletonType);
+      });
+      sidebarEl.querySelector('[data-act="load-pack-skel"]')?.addEventListener('click', () => {
+        const rk = skeletonType === SkeletonType.Fish ? 'shark' : skeletonType;
+        void loadPackSkeleton(rk);
       });
       sidebarEl.querySelector<HTMLInputElement>('[data-act="rig-scale"]')?.addEventListener('input', (e) => {
         const nextScale = Number((e.target as HTMLInputElement).value);
