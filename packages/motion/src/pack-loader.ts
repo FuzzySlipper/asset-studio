@@ -10,6 +10,7 @@ import { HumanChainConfig } from './retarget/human-retargeting/HumanChainConfig.
 import { HumanClipRetargeter } from './retarget/human-retargeting/HumanClipRetargeter.js';
 import { Rig } from './retarget/human-retargeting/Rig.js';
 import { RetargetUtils } from './retarget/RetargetUtils.js';
+import type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
 
 export interface LoadedGlbAsset {
   scene: Group;
@@ -166,6 +167,10 @@ export async function loadMotionPackCatalog(packsRootUrl: string): Promise<Resol
 export interface RetargetClipOptions {
   /** Map of targetBoneName -> sourceBoneName. If omitted, BoneAutoMapper resolves it automatically. */
   boneMapping?: Map<string, string>;
+  /** Rest transforms captured from source skeleton before animation (prevents posed-skeleton drift). */
+  sourceRestTransforms?: BoneRestTransform[];
+  /** Rest transforms captured from target skeleton before animation (required when target is live/animating). */
+  targetRestTransforms?: BoneRestTransform[];
   fps?: number;
   rootCorrectionXDegrees?: number;
   clipName?: string;
@@ -263,10 +268,12 @@ export function retargetClipBetweenSkeletons(
 
   // Fast path: identical bone names & matching rest orientations (e.g. CC0 clip on matching CC0 skeleton)
   const directType = BoneAutoMapper.detect_mapping_type(sourceBoneNames, targetBoneNames);
+  const srcWorkingForCheck = RetargetUtils.clone_skeleton(sourceSkeleton, options.sourceRestTransforms ?? []);
+  const dstWorkingForCheck = RetargetUtils.clone_skeleton(targetSkeleton, options.targetRestTransforms ?? []);
   if (
     directType === TargetBoneMappingType.Mesh2Motion &&
     !options.boneMapping &&
-    restOrientationsMatch(sourceSkeleton, targetSkeleton)
+    restOrientationsMatch(srcWorkingForCheck, dstWorkingForCheck)
   ) {
     const directMap = BoneAutoMapper.map_bones(sourceSkeleton.bones, targetSkeleton.bones, directType);
     const cloned = sourceClip.clone();
@@ -333,8 +340,8 @@ export function retargetClipBetweenSkeletons(
 
   if (hasPelvisPair && mappedChainSlots >= 5) {
     try {
-      const srcWorking = RetargetUtils.clone_skeleton(sourceSkeleton);
-      const dstWorking = RetargetUtils.clone_skeleton(targetSkeleton);
+      const srcWorking = RetargetUtils.clone_skeleton(sourceSkeleton, options.sourceRestTransforms ?? []);
+      const dstWorking = RetargetUtils.clone_skeleton(targetSkeleton, options.targetRestTransforms ?? []);
       const srcRig = new Rig(srcWorking).fromConfig(srcCfg);
       const dstRig = new Rig(dstWorking).fromConfig(dstCfg);
       const baked = HumanClipRetargeter.retarget(sourceClip, srcRig, dstRig, {

@@ -55,12 +55,11 @@ export class Rig {
           this.buildItem(k, chain_names, new Vec3(0, 0, 1), new Vec3(0, 1, 0))
           break
         case 'armL' :
-          // Swing: points left (X+), Twist: back (Z-)
-          this.buildItem(k, chain_names, new Vec3(1, 0, 0), new Vec3(0, 0, -1))
+          // Align swing to the actual rest-pose limb direction (handles both T-pose and A-pose rigs)
+          this.buildLimbItem(k, chain_names, new Vec3(1, 0, 0), new Vec3(0, 0, -1))
           break
         case 'armR' :
-          // Swing: points right (X-), Twist: back (Z-)
-          this.buildItem(k, chain_names, new Vec3(-1, 0, 0), new Vec3(0, 0, -1))
+          this.buildLimbItem(k, chain_names, new Vec3(-1, 0, 0), new Vec3(0, 0, -1))
           break
         case 'legL' :
         case 'legR' :
@@ -106,6 +105,65 @@ export class Rig {
    * @param twist - The twist vector for the joints in the chain.
    * @returns The current Rig instance for chaining.
    */
+  /**
+   * Builds a limb chain whose swing vector follows each bone's actual rest-pose
+   * direction to the next bone in the chain (with Gram-Schmidt orthogonalized twist).
+   * On T-pose rigs this reduces to (+-1, 0, 0); on A-pose rigs (MPFB2 Parahuman,
+   * Viggle MetaHuman) it captures the true rest arm angle so T-pose <-> A-pose
+   * retargeting does not double-rotate arms into the torso.
+   */
+  buildLimbItem (k: string, names: string[], fallback_swing: Vec3, nominal_twist: Vec3): this {
+    const resolved: Joint[] = []
+    for (const n of names) {
+      const j = this.tpose.getJoint(n)
+      if (j !== null) resolved.push(j)
+    }
+
+    const rig_items: RigItem[] = []
+    let prev_swing = new Vec3(fallback_swing)
+
+    for (let i = 0; i < resolved.length; i++) {
+      const j = resolved[i]
+      const next = resolved[i + 1]
+      let swing_ws: Vec3
+
+      if (next !== undefined) {
+        const dx = next.world.pos[0] - j.world.pos[0]
+        const dy = next.world.pos[1] - j.world.pos[1]
+        const dz = next.world.pos[2] - j.world.pos[2]
+        const len = Math.hypot(dx, dy, dz)
+        if (len > 1e-4) {
+          swing_ws = new Vec3(dx / len, dy / len, dz / len)
+        } else {
+          swing_ws = new Vec3(prev_swing)
+        }
+      } else {
+        // End effector (e.g. hand): align with the forearm axis so wrist neutral matches A/T-pose
+        swing_ws = new Vec3(prev_swing)
+      }
+      prev_swing = swing_ws
+
+      // Gram-Schmidt orthogonalize nominal_twist against swing_ws
+      const dot =
+        nominal_twist[0] * swing_ws[0] +
+        nominal_twist[1] * swing_ws[1] +
+        nominal_twist[2] * swing_ws[2]
+      let tx = nominal_twist[0] - dot * swing_ws[0]
+      let ty = nominal_twist[1] - dot * swing_ws[1]
+      let tz = nominal_twist[2] - dot * swing_ws[2]
+      const tlen = Math.hypot(tx, ty, tz)
+      const twist_ws =
+        tlen > 1e-4
+          ? new Vec3(tx / tlen, ty / tlen, tz / tlen)
+          : new Vec3(nominal_twist)
+
+      rig_items.push(new RigItem().fromJoint(j, swing_ws, twist_ws))
+    }
+
+    this.chains[k] = rig_items
+    return this
+  }
+
   buildItem (k: string, names: string[], swing: Vec3, twist: Vec3): this {
     const rig_items: RigItem[] = []
     let j

@@ -17,6 +17,7 @@ import {
   extractSkinningSourceMeshes,
   loadGlbAsset,
   retargetClipBetweenSkeletons,
+  RetargetUtils,
   SkeletonType,
   TargetBoneMappingType,
   UndoRedoSystem,
@@ -354,5 +355,34 @@ describe('@asset-studio/motion core pipeline', () => {
     const mixToUal = retargetClipBetweenSkeletons(mixamo.animations[0], mixamo.scene, mixSkel, ual.scene, ualSkel, { fps: 24 });
     expect(mixToUal.usedSwingTwist).toBe(true);
     expect(mixToUal.clip.tracks.length).toBeGreaterThan(10);
+
+    // Regression: passing targetRestTransforms produces identical output even when live target is mid-animation!
+    const procRest = RetargetUtils.capture_bone_rest_transforms(procSkel);
+    const upperArmL = procSkel.bones.find((b) => b.name === 'upperarm_l')!;
+    const cleanRetarget = retargetClipBetweenSkeletons(
+      ualWalk,
+      ual.scene,
+      ualSkel,
+      procArm,
+      procSkel,
+      { fps: 24, targetRestTransforms: procRest },
+    );
+    // Perturb live skeleton (simulating Idle_Breathing mid-playback)
+    upperArmL.rotation.set(0.4, -0.3, -1.2);
+    procArm.updateMatrixWorld(true);
+    const midAnimRetarget = retargetClipBetweenSkeletons(
+      ualWalk,
+      ual.scene,
+      ualSkel,
+      procArm,
+      procSkel,
+      { fps: 24, targetRestTransforms: procRest },
+    );
+    const tA = cleanRetarget.clip.tracks.find((t) => t.name === 'upperarm_l.quaternion')!;
+    const tB = midAnimRetarget.clip.tracks.find((t) => t.name === 'upperarm_l.quaternion')!;
+    expect(tA.values.length).toBe(tB.values.length);
+    for (let i = 0; i < Math.min(16, tA.values.length); i++) {
+      expect(tB.values[i]).toBeCloseTo(tA.values[i], 4);
+    }
   });
 });

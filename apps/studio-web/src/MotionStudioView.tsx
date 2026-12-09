@@ -123,7 +123,11 @@ export function MotionStudioView({
       </div>
 
       <div class="as-editor-fill" style={{ flex: 1, minHeight: 0 }}>
-        <as-motion-editor ref={editorRef} packs-url="/motion-data/packs"></as-motion-editor>
+        <as-motion-editor
+          ref={editorRef}
+          packs-url="/motion-data/packs"
+          parahuman-packs-url="/parahuman-data/packs"
+        ></as-motion-editor>
       </div>
     </div>
   );

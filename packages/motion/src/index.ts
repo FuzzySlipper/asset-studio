@@ -55,6 +55,7 @@ export { Retargeter } from './retarget/human-retargeting/Retargeter.js';
 export { Rig } from './retarget/human-retargeting/Rig.js';
 export { Pose } from './retarget/human-retargeting/Pose.js';
 export { RetargetUtils } from './retarget/RetargetUtils.js';
+export type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
 export { AnimationRetargetService } from './retarget/AnimationRetargetService.js';
 
 // Export cleanup & headless GLB export

@@ -3,6 +3,16 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { dispatchStudioEvent, type CameraState, type ViewportHandle } from '@asset-studio/viewer-core';
 import {
+  applyTwistAndHelperSolve,
+  createHuman,
+  initMpfbPacksFromUrl,
+  isMpfbPackLoaded,
+  PRESETS,
+  presetParams,
+  type HumanModel,
+  type SurfaceMode,
+} from '@asset-studio/parahuman';
+import {
   AnimationUtility,
   autoSkinMeshes,
   BoneNamingStructure,
@@ -19,6 +29,7 @@ import {
   loadMotionPackCatalog,
   ModelCleanupUtility,
   retargetClipBetweenSkeletons,
+  RetargetUtils,
   RIG_TEMPLATES,
   SkeletonType,
   TargetBoneMappingType,
@@ -26,6 +37,7 @@ import {
   Utility,
   WeightPaintBrush,
   WeightPaintManager,
+  type BoneRestTransform,
   type ExportRiggedGlbOptions,
   type LoadedGlbAsset,
   type MotionPackAnimationEntry,
@@ -62,6 +74,8 @@ export interface MotionEditorOptions {
   modelName?: string;
   /** Optional base URL to a Mesh2Motion-compatible CC0 rig/clip pack (never hardcoded). */
   packsUrl?: string;
+  /** Optional base URL to MPFB2 parahuman .aspack files (e.g. '/parahuman-data/packs'). */
+  parahumanPacksUrl?: string;
   /** Initial rig template when rigging an unskinned mesh. Defaults to Human. */
   skeletonType?: SkeletonType;
   /** Optional callback invoked when the user exports a rigged/animated GLB. */
@@ -77,6 +91,8 @@ export interface MotionEditorOptions {
 
 export interface MotionEditorHandle extends ViewportHandle {
   loadModel(source: string | ArrayBuffer, name?: string): Promise<void>;
+  loadParahuman(presetId?: string, surfaceMode?: SurfaceMode): Promise<void>;
+  setParahumanSurfaceMode(mode: SurfaceMode): void;
   loadProceduralMannequin(): void;
   importClips(source: string | ArrayBuffer, label?: string, onlyClipName?: string): Promise<number>;
   setRigTemplate(type: SkeletonType): void;
@@ -129,8 +145,19 @@ export function mountMotionEditor(
   let skinnedMeshes: THREE.SkinnedMesh[] = [];
   let activeSkeleton: THREE.Skeleton | null = null;
   let activeArmature: THREE.Object3D | null = null;
+  let targetRestTransforms: BoneRestTransform[] = [];
   let isSkinned = false;
   let importedRigNative = false;
+
+  // Direct Parahuman (MPFB2) state
+  let activeParahuman: HumanModel | null = null;
+  let parahumanPresetId: string = PRESETS[0]?.id ?? 'mpfb-wayfarer';
+  let parahumanSurfaceMode: SurfaceMode = 'styled';
+  const parahumanPacksUrl = options.parahumanPacksUrl?.replace(/\/+$/, '') ?? '';
+
+  // Retarget diagnostics controls
+  let rootCorrectionXDeg = 0;
+  let inPlaceLock = false;
 
   // Editing controls state
   let selectedBoneName = '';
@@ -245,7 +272,13 @@ export function mountMotionEditor(
         <strong class="as-ed-title">Motion Universal Editor</strong>
         <button class="as-ed-btn" data-role="upload-model" title="Load GLB / GLTF model">Load GLB</button>
         <input type="file" accept=".glb,.gltf" data-role="model-file" style="display:none" />
+        <button class="as-ed-btn" data-role="load-parahuman" title="Load 123-bone MPFB2 Parahuman character">Parahuman</button>
         <button class="as-ed-btn" data-role="load-mannequin" title="Load built-in zero-server mannequin">Mannequin</button>
+        <span data-role="parahuman-surface-bar" style="display:none;align-items:center;gap:4px">
+          <button class="as-ed-btn" data-surface="styled" title="Styled Parahuman mesh">Styled</button>
+          <button class="as-ed-btn" data-surface="mannequin" title="Matte artist mannequin surface">Mannequin</button>
+          <button class="as-ed-btn" data-surface="stick" title="Minimal stick figure armature">Stick</button>
+        </span>
         <button class="as-ed-btn active" data-role="toggle-skeleton">Skeleton</button>
         <button class="as-ed-btn" data-role="toggle-wireframe">Wireframe</button>
         <button class="as-ed-btn" data-role="toggle-heatmap">Weights</button>
@@ -304,6 +337,8 @@ export function mountMotionEditor(
   const toggleSkeletonBtn = q<HTMLButtonElement>('toggle-skeleton');
   const toggleWireframeBtn = q<HTMLButtonElement>('toggle-wireframe');
   const toggleHeatmapBtn = q<HTMLButtonElement>('toggle-heatmap');
+  const parahumanSurfaceBar = q<HTMLSpanElement>('parahuman-surface-bar');
+  const loadParahumanBtn = q<HTMLButtonElement>('load-parahuman');
 
   // Three.js scene setup (strictly container-scoped)
   const scene = new THREE.Scene();
@@ -500,6 +535,71 @@ export function mountMotionEditor(
     notifyState();
   }
 
+  function restoreTargetRestPose(): void {
+    if (!activeSkeleton || targetRestTransforms.length !== activeSkeleton.bones.length) return;
+    for (let i = 0; i < activeSkeleton.bones.length; i++) {
+      const b = activeSkeleton.bones[i];
+      const rt = targetRestTransforms[i];
+      b.position.copy(rt.position);
+      b.quaternion.copy(rt.quaternion);
+      b.scale.copy(rt.scale);
+    }
+    activeArmature?.updateMatrixWorld(true);
+    if (activeParahuman?.skeleton.mpfbRig) {
+      applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+    }
+  }
+
+  function syncParahumanToolbar(): void {
+    const isPara = activeParahuman !== null;
+    loadParahumanBtn.classList.toggle('active', isPara);
+    parahumanSurfaceBar.style.display = isPara ? 'inline-flex' : 'none';
+    parahumanSurfaceBar.querySelectorAll<HTMLButtonElement>('[data-surface]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.surface === parahumanSurfaceMode);
+    });
+  }
+
+  function disposeActiveParahuman(): void {
+    if (activeParahuman) {
+      activeParahuman.root.removeFromParent();
+      activeParahuman.dispose();
+      activeParahuman = null;
+      syncParahumanToolbar();
+    }
+  }
+
+  function collectSkinnedMeshesFromRoot(root: THREE.Object3D): THREE.SkinnedMesh[] {
+    const out: THREE.SkinnedMesh[] = [];
+    root.traverse((obj) => {
+      const sm = obj as THREE.SkinnedMesh;
+      if (sm.isSkinnedMesh) {
+        sm.userData.geometry_index = out.length;
+        out.push(sm);
+      }
+    });
+    return out;
+  }
+
+  function buildPlaybackClip(sourceClip: THREE.AnimationClip): THREE.AnimationClip {
+    let clip = mirrorPlayback ? AnimationUtility.create_mirrored_clip(sourceClip) : sourceClip.clone();
+    if (inPlaceLock) {
+      // Lock root/pelvis horizontal XZ drift to frame-0 position while preserving vertical bob (Y)
+      for (const track of clip.tracks) {
+        if (!track.name.endsWith('.position')) continue;
+        const vals = track.values;
+        if (vals.length >= 3) {
+          const x0 = vals[0];
+          const z0 = vals[2];
+          for (let i = 0; i < vals.length; i += 3) {
+            vals[i] = x0;
+            vals[i + 2] = z0;
+          }
+        }
+      }
+    }
+    return clip;
+  }
+
   function stopPlayback(): void {
     if (activeAction) {
       activeAction.stop();
@@ -513,18 +613,24 @@ export function mountMotionEditor(
   function playActiveClip(): void {
     stopPlayback();
     if (!isSkinned || skinnedMeshes.length === 0) return;
+    // Always restore clean rest pose first so bones not keyed by the new clip don't stay stuck
+    restoreTargetRestPose();
+
     const entry = clips.find((c) => c.id === activeClipId);
     if (!entry) return;
 
-    const rootObj = skinnedMeshes[0];
+    // Bind mixer to the armature/scene root (not just skinnedMeshes[0]) so native rigged GLBs & Parahuman animate!
+    const rootObj = activeArmature ?? skinnedMeshes[0];
     mixer = new THREE.AnimationMixer(rootObj);
-    const clipToPlay = mirrorPlayback
-      ? AnimationUtility.create_mirrored_clip(entry.clip)
-      : entry.clip;
+    const clipToPlay = buildPlaybackClip(entry.clip);
     activeAction = mixer.clipAction(clipToPlay);
     activeAction.reset();
     activeAction.play();
     mixer.timeScale = isPlaying ? playbackSpeed : 0;
+    mixer.update(0);
+    if (activeParahuman?.skeleton.mpfbRig) {
+      applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+    }
     scrubberEl.max = String(Math.max(0.01, clipToPlay.duration));
     scrubberEl.value = '0';
     playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
@@ -532,9 +638,11 @@ export function mountMotionEditor(
 
   function enterRigEditMode(): void {
     stopPlayback();
+    disposeActiveParahuman();
     isSkinned = false;
     activeSkeleton = null;
     activeArmature = null;
+    targetRestTransforms = [];
     skinnedMeshes = [];
     showWeightHeatmap = false;
     toggleHeatmapBtn.classList.remove('active');
@@ -592,7 +700,9 @@ export function mountMotionEditor(
         sm.userData.geometry_index = idx;
       });
       activeSkeleton = result.skeleton;
-      activeArmature = result.armature;
+      // Note: skinnedMeshes[0] owns bones[0] after autoSkinMeshes()
+      activeArmature = skinnedMeshes[0];
+      targetRestTransforms = RetargetUtils.capture_bone_rest_transforms(activeSkeleton);
       isSkinned = true;
       importedRigNative = false;
 
@@ -654,6 +764,7 @@ export function mountMotionEditor(
       // Check if model already carries a skeleton + skinned meshes
       if (loaded.skinnedMeshes.length > 0 && loaded.skeletons.length > 0) {
         stopPlayback();
+        disposeActiveParahuman();
         sourceModelRoot = ModelCleanupUtility.strip_out_all_unecessary_model_data(loaded.scene, modelName, false);
         normalizeModelToFloor();
 
@@ -680,6 +791,7 @@ export function mountMotionEditor(
         });
         activeSkeleton = loaded.skeletons[0];
         activeArmature = loaded.scene;
+        targetRestTransforms = RetargetUtils.capture_bone_rest_transforms(activeSkeleton);
         isSkinned = true;
         importedRigNative = true;
 
@@ -718,7 +830,12 @@ export function mountMotionEditor(
               templateSkel,
               loaded.scene,
               activeSkeleton,
-              { fps: 30, clipName: `${bc.name}_Retargeted` },
+              {
+                fps: 30,
+                clipName: `${bc.name}_Retargeted`,
+                targetRestTransforms,
+                rootCorrectionXDegrees: rootCorrectionXDeg,
+              },
             );
             lastBoneMappingEntries = Array.from(res.boneMapping.entries());
             lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ''})`;
@@ -767,6 +884,144 @@ export function mountMotionEditor(
     }
   }
 
+  async function loadParahuman(
+    presetId: string = parahumanPresetId,
+    surfaceMode: SurfaceMode = parahumanSurfaceMode,
+  ): Promise<void> {
+    setStatus(`Loading Parahuman (${presetId} · ${surfaceMode})...`, true);
+    try {
+      if (!isMpfbPackLoaded('mesh') || !isMpfbPackLoaded('skeleton')) {
+        if (!parahumanPacksUrl) {
+          setStatus('Parahuman packs URL not configured (pass parahuman-packs-url attribute)');
+          return;
+        }
+        await initMpfbPacksFromUrl(parahumanPacksUrl);
+      }
+
+      stopPlayback();
+      disposeActiveParahuman();
+      weightPaintManager.clear();
+
+      parahumanPresetId = presetId;
+      parahumanSurfaceMode = surfaceMode;
+
+      const human = createHuman({
+        params: presetParams(presetId),
+        surfaceMode,
+        quality: 'medium',
+      });
+      human.root.updateMatrixWorld(true);
+
+      activeParahuman = human;
+      modelName = `Parahuman_${presetId}`;
+      activeArmature = human.root;
+      activeSkeleton = human.skeleton.skeleton;
+      targetRestTransforms = RetargetUtils.capture_bone_rest_transforms(activeSkeleton);
+      skinnedMeshes = collectSkinnedMeshesFromRoot(human.root);
+      isSkinned = true;
+      importedRigNative = true;
+
+      clearGroup(modelGroup);
+      clearGroup(rigGroup);
+      clearGroup(skinnedGroup);
+      clearGroup(heatmapGroup);
+      skinnedGroup.add(human.root);
+      modelGroup.visible = false;
+      rigGroup.visible = false;
+      skinnedGroup.visible = true;
+      showWeightHeatmap = false;
+      toggleHeatmapBtn.classList.remove('active');
+      headPlaneHelper.visible = false;
+      gizmo.detach();
+      gizmo.getHelper().visible = false;
+
+      // Retarget built-in Human clips onto Parahuman's 123-bone MPFB2 skeleton cleanly from rest pose
+      const templateArm = buildRigTemplateArmature(SkeletonType.Human);
+      const templateSkel = new THREE.Skeleton(
+        Utility.bone_list_from_hierarchy(templateArm.children[0] ?? templateArm),
+      );
+      const builtinClips = buildBuiltinHumanClips();
+      const retargetedList: MotionClipEntry[] = [];
+      for (const bc of builtinClips) {
+        const res = retargetClipBetweenSkeletons(
+          bc,
+          templateArm,
+          templateSkel,
+          human.root,
+          activeSkeleton,
+          {
+            fps: 30,
+            clipName: bc.name,
+            targetRestTransforms,
+            rootCorrectionXDegrees: rootCorrectionXDeg,
+          },
+        );
+        lastBoneMappingEntries = Array.from(res.boneMapping.entries());
+        lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ', 1:1 native'})`;
+        if (res.clip.tracks.length > 0) {
+          retargetedList.push({
+            id: makeClipId(),
+            name: res.clip.name,
+            clip: res.clip,
+            source: 'builtin',
+            selectedForExport: true,
+          });
+        }
+      }
+      if (retargetedList.length > 0) {
+        clips = retargetedList;
+        activeClipId = retargetedList[0].id;
+      }
+
+      selectedBoneName = activeSkeleton.bones.find((b) => b.name === 'pelvis')?.name ?? activeSkeleton.bones[0]?.name ?? '';
+      syncParahumanToolbar();
+      rebuildSkeletonHelper();
+      applyWireframeFlag();
+      activeTab = 'animate';
+      syncTabButtons();
+      playActiveClip();
+      fitCamera();
+      setStatus(`Loaded Parahuman ${presetId} (${surfaceMode}, ${activeSkeleton.bones.length} MPFB2 bones)`);
+      renderSidebar();
+      notifyState();
+    } catch (err) {
+      setStatus(`Failed to load Parahuman: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function setParahumanSurfaceMode(mode: SurfaceMode): void {
+    parahumanSurfaceMode = mode;
+    if (!activeParahuman) return;
+    const savedTime = activeAction?.time ?? 0;
+    const wasPlaying = isPlaying;
+
+    // Reset to rest pose briefly during surface rebuild so bind geometry stays pristine
+    stopPlayback();
+    restoreTargetRestPose();
+    activeParahuman.setSurfaceMode(mode);
+    activeParahuman.root.updateMatrixWorld(true);
+    skinnedMeshes = collectSkinnedMeshesFromRoot(activeParahuman.root);
+
+    applyWireframeFlag();
+    if (showWeightHeatmap) rebuildHeatmapMeshes();
+    syncParahumanToolbar();
+
+    // Resume playback at the exact same timestamp!
+    playActiveClip();
+    if (mixer && activeAction) {
+      activeAction.time = savedTime;
+      mixer.update(0);
+      if (activeParahuman.skeleton.mpfbRig) {
+        applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+      }
+      isPlaying = wasPlaying;
+      mixer.timeScale = isPlaying ? playbackSpeed : 0;
+      playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
+    }
+    setStatus(`Parahuman surface: ${mode} (${parahumanPresetId})`);
+    renderSidebar();
+  }
+
   async function importClips(
     source: string | ArrayBuffer,
     label = 'Imported',
@@ -810,13 +1065,20 @@ export function mountMotionEditor(
               ? rawClip.name
               : label;
         if (srcSkeleton) {
+          const srcRestTransforms = RetargetUtils.capture_bone_rest_transforms(srcSkeleton);
           const res = retargetClipBetweenSkeletons(
             rawClip,
             loaded.scene,
             srcSkeleton,
             targetArm,
             targetSkel,
-            { fps: 30, clipName: displayName },
+            {
+              fps: 30,
+              clipName: displayName,
+              sourceRestTransforms: srcRestTransforms,
+              targetRestTransforms: targetRestTransforms.length === targetSkel.bones.length ? targetRestTransforms : undefined,
+              rootCorrectionXDegrees: rootCorrectionXDeg,
+            },
           );
           lastBoneMappingEntries = Array.from(res.boneMapping.entries());
           lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ', 1:1 native'})`;
@@ -1059,6 +1321,17 @@ export function mountMotionEditor(
     modelFileInput.value = '';
   };
 
+  loadParahumanBtn.onclick = () => {
+    void loadParahuman(parahumanPresetId, parahumanSurfaceMode);
+  };
+
+  parahumanSurfaceBar.querySelectorAll<HTMLButtonElement>('[data-surface]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.surface as SurfaceMode | undefined;
+      if (m) setParahumanSurfaceMode(m);
+    });
+  });
+
   q<HTMLButtonElement>('load-mannequin').onclick = () => {
     loadProceduralMannequin();
   };
@@ -1100,6 +1373,9 @@ export function mountMotionEditor(
     const t = Number(scrubberEl.value);
     activeAction.time = t;
     mixer.update(0);
+    if (activeParahuman?.skeleton.mpfbRig) {
+      applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+    }
     timeLabelEl.textContent = `${t.toFixed(2)} / ${activeAction.getClip().duration.toFixed(2)}s`;
   };
 
@@ -1160,7 +1436,35 @@ export function mountMotionEditor(
             </div>`
           : '';
 
+      const parahumanPresetOptions = PRESETS.map(
+        (p) => `<option value="${escapeHtml(p.id)}" ${p.id === parahumanPresetId ? 'selected' : ''}>${escapeHtml(p.name ?? p.id)}</option>`,
+      ).join('');
+      const parahumanSurfaceModes: Array<{ id: SurfaceMode; label: string }> = [
+        { id: 'styled', label: 'Styled' },
+        { id: 'mannequin', label: 'Mannequin' },
+        { id: 'stick', label: 'Stick' },
+        { id: 'blockout', label: 'Blockout' },
+      ];
+      const parahumanSection = `
+        <div class="as-motion-section">
+          <h4>Parahuman (MPFB2 123-Bone)</h4>
+          <div class="as-motion-row">
+            <select class="as-ed-select" data-act="para-preset" style="flex:1">${parahumanPresetOptions}</select>
+            <button class="as-ed-btn ${activeParahuman ? 'active' : ''}" data-act="para-load">Load</button>
+          </div>
+          <div class="as-motion-row">
+            ${parahumanSurfaceModes
+              .map(
+                (sm) =>
+                  `<button class="as-ed-btn ${activeParahuman && parahumanSurfaceMode === sm.id ? 'active' : ''}" data-para-surface="${sm.id}">${sm.label}</button>`,
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+
       sidebarEl.innerHTML = `
+        ${parahumanSection}
         <div class="as-motion-section">
           <h4>1. Model Orientation</h4>
           <div class="as-motion-row">
@@ -1208,6 +1512,25 @@ export function mountMotionEditor(
           <button class="as-ed-btn active" data-act="auto-skin" style="padding:7px 10px;font-weight:600">Bind &amp; Auto-Skin</button>
         </div>
       `;
+
+      sidebarEl.querySelector<HTMLSelectElement>('[data-act="para-preset"]')?.addEventListener('change', (e) => {
+        parahumanPresetId = (e.target as HTMLSelectElement).value;
+        if (activeParahuman) void loadParahuman(parahumanPresetId, parahumanSurfaceMode);
+      });
+      sidebarEl.querySelector('[data-act="para-load"]')?.addEventListener('click', () => {
+        void loadParahuman(parahumanPresetId, parahumanSurfaceMode);
+      });
+      sidebarEl.querySelectorAll<HTMLButtonElement>('[data-para-surface]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const m = btn.dataset.paraSurface as SurfaceMode | undefined;
+          if (!m) return;
+          if (activeParahuman) {
+            setParahumanSurfaceMode(m);
+          } else {
+            void loadParahuman(parahumanPresetId, m);
+          }
+        });
+      });
 
       sidebarEl.querySelector('[data-act="rot-x"]')?.addEventListener('click', () => {
         sourceModelRoot.rotateX(Math.PI / 2);
@@ -1485,10 +1808,32 @@ export function mountMotionEditor(
         ${packSectionHtml}
         <div class="as-motion-section">
           <h4>Universal Retargeting</h4>
+          <div class="as-motion-row">
+            <label class="as-ed-inline" title="Keep root/pelvis XZ in place while preserving vertical bob">
+              <input type="checkbox" data-act="inplace-lock" ${inPlaceLock ? 'checked' : ''} /> In-Place (Lock XZ)
+            </label>
+            <label class="as-ed-inline" title="Apply root X rotation correction for tilted rigs">
+              Root X:
+              <select class="as-ed-select" data-act="root-corr-x">
+                <option value="0" ${rootCorrectionXDeg === 0 ? 'selected' : ''}>0°</option>
+                <option value="-90" ${rootCorrectionXDeg === -90 ? 'selected' : ''}>-90°</option>
+                <option value="90" ${rootCorrectionXDeg === 90 ? 'selected' : ''}>+90°</option>
+                <option value="180" ${rootCorrectionXDeg === 180 ? 'selected' : ''}>180°</option>
+              </select>
+            </label>
+          </div>
           <div class="as-ed-meta">${escapeHtml(lastRetargetSummary)}</div>
           ${mappingRows ? `<div class="as-motion-map-table">${mappingRows}</div>` : `<div class="as-ed-meta">Click any pack clip or import a Mixamo, UAL, Viggle, Rigify, or custom GLB to auto-map bones and run swing-twist retargeting.</div>`}
         </div>
       `;
+
+      sidebarEl.querySelector<HTMLInputElement>('[data-act="inplace-lock"]')?.addEventListener('change', (e) => {
+        inPlaceLock = (e.target as HTMLInputElement).checked;
+        playActiveClip();
+      });
+      sidebarEl.querySelector<HTMLSelectElement>('[data-act="root-corr-x"]')?.addEventListener('change', (e) => {
+        rootCorrectionXDeg = Number((e.target as HTMLSelectElement).value) || 0;
+      });
 
       sidebarEl.querySelector<HTMLSelectElement>('[data-act="pack-select"]')?.addEventListener('change', (e) => {
         selectedPackId = (e.target as HTMLSelectElement).value;
@@ -1753,6 +2098,9 @@ export function mountMotionEditor(
     if (mixer && activeAction && isSkinned) {
       if (isPlaying) {
         mixer.update(dt);
+        if (activeParahuman?.skeleton.mpfbRig) {
+          applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+        }
         const dur = Math.max(0.001, activeAction.getClip().duration);
         const cur = activeAction.time % dur;
         scrubberEl.value = String(cur);
@@ -1780,6 +2128,8 @@ export function mountMotionEditor(
 
   return {
     loadModel,
+    loadParahuman,
+    setParahumanSurfaceMode,
     loadProceduralMannequin,
     importClips,
     setRigTemplate,
@@ -1818,6 +2168,7 @@ export function mountMotionEditor(
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       stopPlayback();
+      disposeActiveParahuman();
       skeletonHelper?.dispose?.();
       camListeners.clear();
       gizmo.dispose();
@@ -1831,7 +2182,7 @@ export class AsMotionEditorElement extends HTMLElement {
   private handle: MotionEditorHandle | null = null;
 
   static get observedAttributes(): string[] {
-    return ['src', 'skeleton-type', 'packs-url'];
+    return ['src', 'skeleton-type', 'packs-url', 'parahuman-packs-url'];
   }
 
   get editor(): MotionEditorHandle | null {
@@ -1843,10 +2194,12 @@ export class AsMotionEditorElement extends HTMLElement {
     this.classList.add('as-ed-host');
     const src = this.getAttribute('src') ?? undefined;
     const packsUrl = this.getAttribute('packs-url') ?? undefined;
+    const parahumanPacksUrl = this.getAttribute('parahuman-packs-url') ?? undefined;
     const skelAttr = (this.getAttribute('skeleton-type') as SkeletonType | null) ?? SkeletonType.Human;
     this.handle = mountMotionEditor(this, {
       modelSrc: src,
       packsUrl,
+      parahumanPacksUrl,
       skeletonType: skelAttr,
     });
   }

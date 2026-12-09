@@ -171,12 +171,13 @@ export class Retargeter {
       })
     })
 
-    // Sample the animation at each frame
+    // Sample the animation at each frame with exact time seeking (t = 0 .. duration)
     for (let frame = 0; frame < frame_count; frame++) {
       const time = Math.min(frame * frame_time, duration)
 
-      // Update the retargeting with the current time
-      this.update(frame_time)
+      // Seek mixer directly to the exact frame timestamp, then run retarget solve
+      this.mixer.setTime(time)
+      this.update(0)
 
       // Capture transforms from all bones in the target skeleton
       this.tarRig.skel.bones.forEach((bone) => {
