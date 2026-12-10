@@ -246,8 +246,7 @@ func (idx *Indexer) scanCategoryRule(
 		claimed[af.Path] = true
 		relToCat, _ := filepath.Rel(rtDir, p)
 		relToCat = filepath.ToSlash(relToCat)
-		parts := strings.Split(relToCat, "/")
-		key := logicalAssetKey(parts[0])
+		key := categoryAssetKey(relToCat, rule.GroupBy)
 		grouped[key] = append(grouped[key], af)
 		return nil
 	})
@@ -272,8 +271,8 @@ func (idx *Indexer) scanCategoryRule(
 					return nil
 				}
 				relToAuth, _ := filepath.Rel(authDir, p)
-				parts := strings.Split(filepath.ToSlash(relToAuth), "/")
-				key := logicalAssetKey(parts[0])
+				relToAuth = filepath.ToSlash(relToAuth)
+				key := categoryAssetKey(relToAuth, rule.GroupBy)
 				authGrouped[key] = append(authGrouped[key], af)
 				return nil
 			})
@@ -381,6 +380,52 @@ func buildRecord(
 	}
 }
 
+func categoryAssetKey(relSlash, groupBy string) string {
+	switch strings.ToLower(strings.TrimSpace(groupBy)) {
+	case "file":
+		dir := filepath.ToSlash(filepath.Dir(relSlash))
+		base := logicalAssetKey(filepath.Base(relSlash))
+		base = stripTextureMapSuffix(base)
+		if dir == "." || dir == "" {
+			return base
+		}
+		return dir + "/" + base
+	case "leaf":
+		dir := filepath.ToSlash(filepath.Dir(relSlash))
+		if dir == "." || dir == "" {
+			return logicalAssetKey(filepath.Base(relSlash))
+		}
+		return dir
+	default:
+		parts := strings.Split(relSlash, "/")
+		return logicalAssetKey(parts[0])
+	}
+}
+
+func stripTextureMapSuffix(stem string) string {
+	lower := strings.ToLower(stem)
+	for _, suf := range []string{
+		"-normal", "_normal",
+		"-roughness", "_roughness", "-rough", "_rough",
+		"-metallic", "_metallic", "-metal", "_metal",
+		"-ao", "_ao",
+		"-emissive", "_emissive",
+		"-height", "_height",
+		"-depth", "_depth",
+	} {
+		if strings.HasSuffix(lower, suf) && len(stem) > len(suf) {
+			return stem[:len(stem)-len(suf)]
+		}
+	}
+	return stem
+}
+
+func isAuxImageMap(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	return stripTextureMapSuffix(stem) != stem || strings.HasSuffix(stem, "_mask") || strings.HasSuffix(stem, "-mask")
+}
+
 func logicalAssetKey(firstSegment string) string {
 	lower := strings.ToLower(firstSegment)
 	for _, suf := range []string{
@@ -473,9 +518,35 @@ func pickPrimary(files []AssetFile) *AssetFile {
 	isManifest := func(f AssetFile) bool {
 		return strings.EqualFold(filepath.Base(f.Path), "character.json")
 	}
+	meshSubRank := func(f AssetFile) int {
+		base := strings.ToLower(filepath.Base(f.Path))
+		switch {
+		case base == "textured.glb" || base == "final.glb":
+			return 0
+		case strings.HasPrefix(base, "cloth_collider") ||
+			strings.HasPrefix(base, "proxy") ||
+			strings.HasPrefix(base, "bare_base_body") ||
+			strings.Contains(base, "_pre_") ||
+			strings.HasPrefix(base, "raw_"):
+			return 2
+		default:
+			return 1
+		}
+	}
 	for i := 1; i < len(files); i++ {
 		r := priority[files[i].Kind]
-		if r < bestRank || (r == bestRank && files[i].Kind == "splat" && isManifest(files[i]) && !isManifest(files[bestIdx])) {
+		better := r < bestRank
+		if !better && r == bestRank {
+			switch files[i].Kind {
+			case "splat":
+				better = isManifest(files[i]) && !isManifest(files[bestIdx])
+			case "mesh":
+				better = meshSubRank(files[i]) < meshSubRank(files[bestIdx])
+			case "image":
+				better = !isAuxImageMap(files[i].Path) && isAuxImageMap(files[bestIdx].Path)
+			}
+		}
+		if better {
 			bestRank = r
 			bestIdx = i
 		}

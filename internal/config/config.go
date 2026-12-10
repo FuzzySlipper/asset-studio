@@ -65,6 +65,7 @@ type CategoryRule struct {
 	Runtime    string   `json:"runtime,omitempty"`
 	Authoring  string   `json:"authoring,omitempty"`
 	Extensions []string `json:"extensions,omitempty"`
+	GroupBy    string   `json:"groupBy,omitempty"` // "top" (default) | "file" | "leaf"
 }
 
 // CatalogConfig configures asset discovery and provenance auditing.

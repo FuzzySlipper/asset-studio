@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { arrayBufferToBase64, extractComfyMetadata } from '@asset-studio/core';
 import type { CameraPresetName } from '@asset-studio/viewer-core';
 import { mountReviewAnnotator } from '@asset-studio/viewer-media';
-import type { AsMeshViewerElement, ReviewPaintMode } from '@asset-studio/viewer-mesh';
+import type { AsMeshViewerElement, MeshShadingMode, MeshTextureFilter, ReviewPaintMode } from '@asset-studio/viewer-mesh';
 import type { AsVdtmViewerElement } from '@asset-studio/viewer-vdtm';
 import type { AsSplatViewerElement } from '@asset-studio/viewer-splat';
 import {
@@ -43,6 +43,7 @@ import { ImageGenStudioView } from './ImageGenStudioView.js';
 import { MeshThumb, recordMeshFile } from './MeshThumb.js';
 import { StageSurfaceBar, type StageSurfaceTab } from './StageSurfaceBar.js';
 import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js';
+import { TextFileView, isTextPreviewable } from './TextFileView.js';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
 type PortraitState = (typeof PORTRAIT_STATES)[number];
@@ -1121,7 +1122,7 @@ export function App() {
             <VignetteStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-parahuman' ? (
             <div class="as-editor-fill">
-              <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe"></as-parahuman-editor>
+              <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe" garments-url="/parahuman-data/garments"></as-parahuman-editor>
             </div>
           ) : route.tab === 'editor-mannequin' ? (
             <div class="as-editor-fill">
@@ -1329,6 +1330,9 @@ function AssetDetailView({
           vp.setGrid(stagePrefs.mesh.grid);
           vp.setAutoRotate(stagePrefs.mesh.autoRotate);
           vp.setProjection(stagePrefs.mesh.ortho ? 'ortho' : 'perspective');
+          vp.setTextureFilter(stagePrefs.mesh.textureFilter);
+          vp.setShadingMode(stagePrefs.mesh.shading);
+          vp.setPixelScale(stagePrefs.mesh.pixelScale);
           if (stagePrefs.mesh.cameraPreset) {
             vp.applyPreset(stagePrefs.mesh.cameraPreset as CameraPresetName);
           }
@@ -1545,7 +1549,7 @@ function AssetDetailView({
   };
 
   const isSprite = currentKind === 'image' && record.category === 'sprites';
-  const isTileset = currentKind === 'image' && (record.category === 'walls' || record.category === 'tiles' || record.category === 'tilesets');
+  const isTileset = currentKind === 'image' && (record.category === 'walls' || record.category === 'tiles' || record.category === 'tilesets' || record.category === 'textures' || record.category === 'surfaces');
   const isIcon = currentKind === 'image' && record.category === 'icons';
   const isPortrait = record.category === 'portraits';
 
@@ -1567,14 +1571,58 @@ function AssetDetailView({
 
   const sortedPairedFiles = useMemo(() => {
     const score = (f: AssetFile): number => {
-      const base = (f.path.split('/').pop() ?? '').toLowerCase();
+      const lower = f.path.toLowerCase();
+      const base = (lower.split('/').pop() ?? '');
       if (f.path === record.primaryFile?.path) return 0;
       if (f.kind === 'vdtm' || f.kind === 'splat') return 1;
-      if (f.kind === 'mesh') return 2;
-      if (['source.png', 'source_rgba.png', 'front.png', 'mannequin.png', 'mannequin_depth.png', 'generation.json', 'pipeline.json'].includes(base)) return 3;
-      if (base.includes('vdtm_color') || base.includes('vdtm_face') || base.includes('vdtm_fallback') || base.includes('sheet')) return 4;
-      if (base.includes('reference') || base.includes('label_overlay') || base.includes('frames')) return 5;
-      if (/^f\d+\.png$/i.test(base) || f.path.includes('/frames/') || f.path.includes('/bank/')) return 50;
+      if (
+        ['texture.png', 'texture_base.png', 'orm.png', 'texture_proof.png'].includes(base) ||
+        base.endsWith('_albedo.png') ||
+        base.endsWith('_diffuse.png') ||
+        base.endsWith('_normal.png') ||
+        base.endsWith('_roughness.png')
+      ) {
+        return 2;
+      }
+      if (
+        [
+          'source.png',
+          'source_rgba.png',
+          'contact_sheet.png',
+          'front.png',
+          'generation.json',
+          'parahuman.json',
+          'meta.json',
+          'pipeline.json',
+          'cloth_drape.json',
+          'texture_edits.json',
+        ].includes(base) ||
+        base.endsWith('_showcase.png')
+      ) {
+        return 3;
+      }
+      if (f.kind === 'mesh') {
+        const isIntermediate =
+          base.startsWith('cloth_collider') ||
+          base.startsWith('proxy') ||
+          base.startsWith('bare_base_body') ||
+          base.includes('_pre_') ||
+          base.startsWith('raw_');
+        return isIntermediate ? 9 : 4;
+      }
+      if (base.includes('vdtm_color') || base.includes('vdtm_face') || base.includes('vdtm_fallback') || base.includes('sheet') || base.includes('proof')) return 5;
+      if (base.includes('reference') || base.includes('label_overlay') || base.includes('frames')) return 6;
+      if (
+        /^f\d+\.png$/i.test(base) ||
+        /^v_\d+\.png$/i.test(base) ||
+        /^mask_/.test(base) ||
+        lower.includes('/frames/') ||
+        lower.includes('/bank/') ||
+        lower.includes('/bank_nb3_clay/clay/') ||
+        lower.includes('/bank_nb3_clay/views/')
+      ) {
+        return 50;
+      }
       return 15;
     };
     const all = [...record.runtimeFiles, ...(record.authoringFiles ?? [])];
@@ -1743,6 +1791,49 @@ function AssetDetailView({
                     >
                       Wire
                     </button>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${stagePrefs.mesh.textureFilter === 'nearest' ? 'active' : ''}`}
+                      title="Toggle Nearest (crisp pixel texels, no mipmaps) vs Linear texture filtering"
+                      onClick={() => {
+                        const next: MeshTextureFilter = stagePrefs.mesh.textureFilter === 'nearest' ? 'linear' : 'nearest';
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, textureFilter: next } }));
+                        meshElRef.current?.viewport?.setTextureFilter(next);
+                      }}
+                    >
+                      {stagePrefs.mesh.textureFilter === 'nearest' ? 'Tex: Nearest' : 'Tex: Linear'}
+                    </button>
+                    <select
+                      class="as-select"
+                      value={stagePrefs.mesh.shading}
+                      aria-label="Mesh shading mode"
+                      title="Lit PBR, Unlit raw albedo (zero lighting softness), or Flat faceted shading"
+                      onChange={(e) => {
+                        const mode = (e.target as HTMLSelectElement).value as MeshShadingMode;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, shading: mode } }));
+                        meshElRef.current?.viewport?.setShadingMode(mode);
+                      }}
+                    >
+                      <option value="lit">Lit PBR</option>
+                      <option value="unlit">Unlit Albedo</option>
+                      <option value="flat">Flat Shaded</option>
+                    </select>
+                    <select
+                      class="as-select"
+                      value={String(stagePrefs.mesh.pixelScale)}
+                      aria-label="Render pixel scale"
+                      title="Internal viewport resolution scale for retro pixel crunch preview"
+                      onChange={(e) => {
+                        const scale = Number((e.target as HTMLSelectElement).value) || 1;
+                        onUpdateStagePrefs((p) => ({ ...p, mesh: { ...p.mesh, pixelScale: scale } }));
+                        meshElRef.current?.viewport?.setPixelScale(scale);
+                      }}
+                    >
+                      <option value="1">1x Res</option>
+                      <option value="2">2x Pixel</option>
+                      <option value="3">3x Pixel</option>
+                      <option value="4">4x Pixel</option>
+                    </select>
                     <button
                       type="button"
                       class={`as-btn as-btn-sm ${stagePrefs.mesh.ortho ? 'active' : ''}`}
@@ -2202,6 +2293,9 @@ function AssetDetailView({
                 grid={stagePrefs.mesh.grid ? 'true' : 'false'}
                 auto-rotate={stagePrefs.mesh.autoRotate ? 'true' : 'false'}
                 projection={stagePrefs.mesh.ortho ? 'ortho' : 'perspective'}
+                texture-filter={stagePrefs.mesh.textureFilter}
+                shading={stagePrefs.mesh.shading}
+                pixel-scale={String(stagePrefs.mesh.pixelScale)}
                 camera-preset={stagePrefs.mesh.cameraPreset || undefined}
               ></as-mesh-viewer>
             ) : currentKind === 'font' && currentUrl ? (
@@ -2231,6 +2325,13 @@ function AssetDetailView({
               <as-audio-bank src={currentUrl} label={record.name}></as-audio-bank>
             ) : currentKind === 'video' && currentUrl ? (
               <as-video-player src={currentUrl} loop="true" label={record.name}></as-video-player>
+            ) : currentUrl && currentFile && isTextPreviewable(currentFile.path, currentKind) ? (
+              <TextFileView
+                url={currentUrl}
+                path={currentFile.path}
+                bytes={currentFile.bytes}
+                onToast={onToast}
+              />
             ) : (
               <div class="as-stage-glyph">
                 {kindGlyph(currentKind)}
