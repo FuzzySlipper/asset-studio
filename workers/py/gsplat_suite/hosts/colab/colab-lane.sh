@@ -54,7 +54,7 @@ PY
 # SERIAL=1 runs them in turn on any session: a "big" session that Colab could only give an L4 (24 GB; three bakes side by side
 # there risk the GPU memory) - 2026-12-10, when H100, G4 and A100 were all "Service Unavailable"
 if [ -n "${SERIAL:-}" ] || [ "${SES#bake}" != "$SES" ]; then for x in "$@"; do one $x; done
-else for x in "$@"; do one $x & sleep 60; done; wait; fi
+else pids=(); for x in "$@"; do one $x & pids+=($!); sleep 60; done; wait "${pids[@]}"; fi   # not a bare wait: the keepalive never ends
 kill $KA 2>/dev/null
 /home/agent/.local/bin/colab stop -s $SES >> $D/$SES.log 2>&1
 ssh -O exit $first >> $D/$SES.log 2>&1   # the multiplexed master outlives the runtime (ControlPersist): the next lane would ride it onto a terminated VM
