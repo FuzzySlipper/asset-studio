@@ -1158,6 +1158,9 @@ def bake_stage3_textured_glb(
     facepaint_views: list[tuple[float, Path, Path]] | None = None,
     facepaint_view_power: float = 20.0,
     facepaint_yaw_search: float = 20.0,
+    facepaint_neck_fade: float = 0.12,
+    facepaint_body_fade: float = 0.6,
+    facepaint_body_floor: float = 0.6,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     vdtm_dir = asset_dir / "orbit" / "vdtm"
@@ -1343,6 +1346,10 @@ def bake_stage3_textured_glb(
             extra_views=facepaint_views,
             view_power=facepaint_view_power,
             yaw_search_deg=facepaint_yaw_search,
+            neck_fade_m=facepaint_neck_fade,
+            skin_mask=np.isin(part_map, [i for i, pr in enumerate(part_ranges) if pr.get("name") == "body.skin"]),
+            body_grade_fade_m=facepaint_body_fade,
+            body_grade_floor=facepaint_body_floor,
         )
 
     # Save pristine pre-edit base atlas so `studio texture edits apply/pop/toggle` stay non-destructive
@@ -1480,6 +1487,9 @@ def main() -> None:
     p.add_argument("--facepaint-feather", type=float, default=120.0, help="Fade the face-paint portrait in over this many portrait pixels inside its own outline (default %(default)s; the old fade was 12, a hard seam on the temples)")
     p.add_argument("--facepaint-view", nargs=3, action="append", metavar=("YAW", "IMAGE", "MASKS_DIR"), help="Extra face-paint portrait painted from another angle (repeatable). YAW is approximate, positive shows the character's left side (nose toward image left); it is pinned from the best-fitting guide camera within --facepaint-yaw-search degrees")
     p.add_argument("--facepaint-yaw-search", type=float, default=20.0, help="Search guide cameras within this many degrees of each --facepaint-view YAW for the best landmark fit; 0 pins from YAW as given (default %(default)s)")
+    p.add_argument("--facepaint-neck-fade", type=float, default=0.12, help="Metres below the chin line over which face paint fades out down the neck (default %(default)s)")
+    p.add_argument("--facepaint-body-fade", type=float, default=0.6, help="Pull the baked skin's tone toward the face paint's skin (fine detail kept, cloth-coloured skin left alone): full within 0.2 m of the neck, fading over this many metres down the body (0 = off, default %(default)s)")
+    p.add_argument("--facepaint-body-floor", type=float, default=0.6, help="Share of that skin grade kept beyond the fade, e.g. on hands and legs (default %(default)s)")
     p.add_argument("--facepaint-view-power", type=float, default=20.0, help="Where face-paint portraits overlap, weight each by facing**power toward its camera (default %(default)s)")
     p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
     p.add_argument("--blend-power", type=float, default=BODY_BLEND_POWER, help="View blend sharpness below the neck: weight = facing ** N (higher keeps more of the nearest view's brushwork; 7 is the old blend; default %(default)s)")
@@ -1553,6 +1563,9 @@ def main() -> None:
         facepaint_views=[(float(y), Path(i), Path(m)) for y, i, m in (args.facepaint_view or [])] or None,
         facepaint_view_power=args.facepaint_view_power,
         facepaint_yaw_search=args.facepaint_yaw_search,
+        facepaint_neck_fade=args.facepaint_neck_fade,
+        facepaint_body_fade=args.facepaint_body_fade,
+        facepaint_body_floor=args.facepaint_body_floor,
     )
     print(json.dumps(res))
 

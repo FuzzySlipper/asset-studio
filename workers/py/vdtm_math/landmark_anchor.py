@@ -826,6 +826,7 @@ def _project_facepaint_view(
     bilinear_sample_fn,
     mask_prefix: str,
     edge_feather_px: float,
+    neck_fade_m: float = 0.045,
 ) -> dict[str, Any]:
     """Pin one portrait from the guide camera that best explains its landmarks.
 
@@ -903,7 +904,8 @@ def _project_facepaint_view(
     ys, xs = np.nonzero(valid)
     P, N = world_pos[ys, xs], world_nrm[ys, xs]
     facing = N @ v_dir
-    in_head = (P[:, 1] > head_y - 0.045) & (facing > 0.22)
+    neck_lo = head_y - 0.035 - neck_fade_m
+    in_head = (P[:, 1] > neck_lo) & (facing > 0.22)
     idx = np.nonzero(in_head)[0]
 
     Pk, fk = P[idx], facing[idx]
@@ -934,7 +936,8 @@ def _project_facepaint_view(
     w_face = np.clip((fk - 0.25) / 0.35, 0.0, 1.0)
     w_edge = np.clip(wp_dist[ay, ax] / max(edge_feather_px, 1.0), 0.0, 1.0)
     w_edge = w_edge * w_edge * (3.0 - 2.0 * w_edge)
-    w_neck = np.clip((Pk[:, 1] - (head_y - 0.035)) / 0.045, 0.0, 1.0)
+    w_neck = np.clip((Pk[:, 1] - neck_lo) / max(neck_fade_m, 1e-3), 0.0, 1.0)
+    w_neck = w_neck * w_neck * (3.0 - 2.0 * w_neck)
     alpha = (w_face * w_edge * w_neck).astype(np.float32)
     meta.update(
         {
@@ -950,6 +953,41 @@ def _project_facepaint_view(
         }
     )
     return {"meta": meta, "flat": idx, "sampled": sampled, "alpha": alpha, "facing": fk.astype(np.float32)}
+
+
+def _masked_blur_rgb(img: np.ndarray, mask: np.ndarray, sigma: float) -> np.ndarray:
+    from scipy.ndimage import gaussian_filter
+
+    m = mask.astype(np.float32)
+    den = gaussian_filter(m, sigma)
+    num = np.stack([gaussian_filter(img[..., c] * m, sigma) for c in range(3)], axis=-1)
+    return num / np.maximum(den, 1e-6)[..., None]
+
+
+def skin_tone_gain(
+    base: np.ndarray,
+    paint: np.ndarray,
+    fit_mask: np.ndarray,
+    valid_skin: np.ndarray,
+    sigma: float = 24.0,
+    hue_tolerance: float = 0.45,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-texel gain that takes the baked skin's low-frequency tone to the painted skin's tone.
+
+    The target is the median blurred colour of the painted skin (`fit_mask`). The bank's skin is
+    blurred by `sigma` texels within the skin, so the gain evens out its baked highlights and
+    blotches while its fine detail passes through. Returns (gain image, target colour).
+    """
+    target = np.median(_masked_blur_rgb(paint, fit_mask, 6.0)[fit_mask], axis=0)
+    low = _masked_blur_rgb(base, valid_skin, sigma)
+    log_gain = np.log(np.maximum(target, 1e-3))[None, None, :] - np.log(np.maximum(low, 1e-3))
+    # Trust the correction by how skin-like the texel's hue already is: a brightness difference
+    # (all channels shifting together) is corrected, a hue difference (cloth the bank painted
+    # onto skin, such as a longer sleeve than the garment) is left alone.
+    hue_off = np.linalg.norm(log_gain - log_gain.mean(axis=2, keepdims=True), axis=2)
+    trust = np.exp(-((hue_off / hue_tolerance) ** 2))[..., None]
+    gain = np.exp(np.clip(trust * log_gain, np.log(0.5), np.log(2.0))).astype(np.float32)
+    return gain, target
 
 
 def composite_facepaint_onto_atlas(
@@ -970,6 +1008,10 @@ def composite_facepaint_onto_atlas(
     extra_views: list[tuple[float, Path, Path]] | None = None,
     view_power: float = 20.0,
     yaw_search_deg: float = 20.0,
+    neck_fade_m: float = 0.045,
+    skin_mask: np.ndarray | None = None,
+    body_grade_fade_m: float = 0.0,
+    body_grade_floor: float = 0.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Pin painted head portraits onto a UV linear albedo atlas via SAM 3.1 + SimilarityTPSWarp.
 
@@ -982,7 +1024,13 @@ def composite_facepaint_onto_atlas(
 
     `edge_feather_px` is how far inside each portrait's own outline (in portrait pixels) it fades
     in. Where the portrait's head is narrower than the mesh's, that outline lands on the temples,
-    and a short fade there reads as a hard seam.
+    and a short fade there reads as a hard seam. `neck_fade_m` is how far down the neck (metres
+    below the chin line) the paint fades out.
+
+    With `skin_mask` and `body_grade_fade_m` > 0, the baked skin under and around the paint is
+    first pulled to the painted skin's tone (skin_tone_gain, keeping its fine detail): fully
+    within 0.2 m of the neck joint, fading over `body_grade_fade_m` to `body_grade_floor` further
+    down the body, so the painted head sits on a body of the same skin.
     """
     views: list[tuple[float, Path, Path, float]] = []
     if facepaint_image is not None:
@@ -1003,6 +1051,7 @@ def composite_facepaint_onto_atlas(
         r = _project_facepaint_view(
             world_pos, world_nrm, valid, anchors_3d, head_y, guide, guide_dir, img, mdir,
             yaw_hint, search, srgb_to_linear_fn, bilinear_sample_fn, mask_prefix, edge_feather_px,
+            neck_fade_m=neck_fade_m,
         )
         metas.append(r["meta"])
         if not r["meta"].get("active") or len(r["flat"]) == 0:
@@ -1019,6 +1068,32 @@ def composite_facepaint_onto_atlas(
     ty, tx = ys[hit], xs[hit]
     col = (sum_c[hit] / sum_w[hit, None]).astype(np.float32)
     alpha = max_a[hit][:, None]
+
+    grade_meta: dict[str, Any] | None = None
+    if skin_mask is not None and body_grade_fade_m > 0.0 and len(ty):
+        paint_img = np.zeros_like(lin_atlas)
+        paint_img[ty, tx] = col
+        a_img = np.zeros(valid.shape, dtype=np.float32)
+        a_img[ty, tx] = alpha[:, 0]
+        vskin = valid & skin_mask
+        fit = vskin & (a_img > 0.9)
+        if int(fit.sum()) >= 200:
+            gain, target = skin_tone_gain(lin_atlas, paint_img, fit, vskin)
+            sy, sx = np.nonzero(vskin)
+            neck = np.asarray(parts_doc.get("joints", {}).get("neck", [0.0, head_y - 0.1, 0.0]), dtype=np.float32)
+            d = np.linalg.norm(world_pos[sy, sx] - neck[None, :], axis=1)
+            t = np.clip((d - 0.2) / body_grade_fade_m, 0.0, 1.0)
+            t = t * t * (3.0 - 2.0 * t)
+            strength = ((1.0 - t) + t * body_grade_floor).astype(np.float32)
+            # Blend in the log domain so a half-strength gain is a half-way tone, not a tint.
+            out[sy, sx] = out[sy, sx] * np.power(gain[sy, sx], strength[:, None])
+            grade_meta = {
+                "target_lin": [round(float(v), 3) for v in target],
+                "fit_texels": int(fit.sum()),
+                "fade_m": body_grade_fade_m,
+                "floor": body_grade_floor,
+            }
+
     out[ty, tx] = out[ty, tx] * (1.0 - alpha) + col * alpha
 
     front = metas[0] if facepaint_image is not None else {}
@@ -1027,6 +1102,8 @@ def composite_facepaint_onto_atlas(
         "pixels": int(hit.sum()),
         "edge_feather_px": edge_feather_px,
         "view_power": view_power,
+        "neck_fade_m": neck_fade_m,
+        "body_grade": grade_meta,
         "views": metas,
     }
     for k in ("anchors", "scale", "angle_deg", "sim_err_px", "tps_err_px", "image"):
