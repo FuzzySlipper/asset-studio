@@ -28,6 +28,10 @@ for try in 1 2 3; do
   timeout 60 tail -f /dev/null
 done
 printf 'setup\t-\t%s\t%s\n' $t0 $(date +%s) >> $T
+# Keepalive: Colab reclaims a runtime left with no SSH connection for about half an hour. VACE, match and r1data run off the runtime
+# for an hour or more, the ssh master closes 30 min after its last use (ControlPersist), and on 2026-12-10 both runtimes were gone
+# when bound reconnected (big2 and big, at 503's and 501's bound). One trivial command every 5 min keeps a connection open.
+( while sleep 300; do ssh -o BatchMode=yes $first true < /dev/null > /dev/null 2>&1; done ) & KA=$!
 one() {
   local host=${1%%:*} id=${1#*:}; local L=$D/$id-colab.log
   local ch=npc-$id rid=$id; case $id in creature-*) ch=$id; rid=c${id#creature-};; esac   # creature-NNN runs as cNNN
@@ -36,7 +40,8 @@ import json, sys; p, h = sys.argv[1:]; c = json.load(open(p)); c['gpu_host'] = h
 PY
   ( set -e
     GPU=$host CHAR=$ch workers/py/gsplat_suite/bake/bake.sh $C/$ch/work $rid-A tools >> $L 2>&1 || exit 1   # a fresh runtime has no tools until r1 stages them
-    for st in ${STEPS:-r1 bound graft walk}; do
+    local steps=${STEPS:-r1 bound graft walk}; [ -s $D/$id.steps ] && steps=$(cat $D/$id.steps)   # ID.steps overrides STEPS for one character (a rerun from bound)
+    for st in $steps; do
       a=$(date +%s); echo "== $id $st on $host $(date +%T)" >> $L
       case $st in   # bake[:STAGE]: the whole bake to r1 here, from STAGE (default frames); only VACE goes to the lab's ComfyUI
         bake*) r=${st#bake}; r=${r#:}; $S bake $ch --to ${BAKE_TO:-r1} ${r:+--resume $r} >> $L 2>&1 || exit 1 ;;   # BAKE_TO=r1data: no free r1 fit (a walker with no graft; 2026-12-09)
@@ -50,6 +55,7 @@ PY
 # there risk the GPU memory) - 2026-12-10, when H100, G4 and A100 were all "Service Unavailable"
 if [ -n "${SERIAL:-}" ] || [ "${SES#bake}" != "$SES" ]; then for x in "$@"; do one $x; done
 else for x in "$@"; do one $x & sleep 60; done; wait; fi
+kill $KA 2>/dev/null
 /home/agent/.local/bin/colab stop -s $SES >> $D/$SES.log 2>&1
 ssh -O exit $first >> $D/$SES.log 2>&1   # the multiplexed master outlives the runtime (ControlPersist): the next lane would ride it onto a terminated VM
 printf 'stopped\t-\t%s\t%s\n' $t0 $(date +%s) >> $T
