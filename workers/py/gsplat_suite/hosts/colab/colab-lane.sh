@@ -37,7 +37,7 @@ PY
     for st in ${STEPS:-r1 bound graft walk}; do
       a=$(date +%s); echo "== $id $st on $host $(date +%T)" >> $L
       case $st in   # bake[:STAGE]: the whole bake to r1 here, from STAGE (default frames); only VACE goes to the lab's ComfyUI
-        bake*) r=${st#bake}; r=${r#:}; $S bake $ch --to r1 ${r:+--resume $r} >> $L 2>&1 || exit 1 ;;
+        bake*) r=${st#bake}; r=${r#:}; $S bake $ch --to ${BAKE_TO:-r1} ${r:+--resume $r} >> $L 2>&1 || exit 1 ;;   # BAKE_TO=r1data: no free r1 fit (a walker with no graft; 2026-12-09)
         *) $S $st $ch >> $L 2>&1 || exit 1 ;;
       esac
       printf '%s\t%s\t%s\t%s\n' $id $st $a $(date +%s) >> $T
