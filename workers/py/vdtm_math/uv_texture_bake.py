@@ -3,7 +3,8 @@
 Inputs (inside `--asset-dir`):
   - `orbit/vdtm/proxy.glb` + `orbit/vdtm/parametric_parts.json` (canonical non-overlapping UVs, 14-bone skeleton)
   - `orbit/guide/guide.json` + `orbit/guide/depth16/d_*.png` (calibrated ortho cameras + 16-bit rest depth)
-  - `orbit/bank/manifest.json` + `orbit/bank/views/v_*.png` (cutout H3 orbit views)
+  - `orbit/bank/manifest.json` + `orbit/bank/views/v_*.png` (cutout H3 orbit views; `orbit/bank_restyle/`
+    takes their place when present, see --bank-dir)
 
 Outputs:
   - `orbit/vdtm/texture.png`       2048x2048 sRGB delighted albedo atlas (per-part inpainted + EDT gutter dilated)
@@ -1161,6 +1162,7 @@ def bake_stage3_textured_glb(
     facepaint_neck_fade: float = 0.12,
     facepaint_body_fade: float = 0.6,
     facepaint_body_floor: float = 0.6,
+    bank_dir: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     vdtm_dir = asset_dir / "orbit" / "vdtm"
@@ -1169,7 +1171,7 @@ def bake_stage3_textured_glb(
     proxy_path = vdtm_dir / "proxy.glb"
     parts_path = vdtm_dir / "parametric_parts.json"
     guide_path = asset_dir / "orbit" / "guide" / "guide.json"
-    bank_path = asset_dir / "orbit" / "bank" / "manifest.json"
+    bank_path = (bank_dir if bank_dir is not None else asset_dir / "orbit" / "bank") / "manifest.json"
     splat_dir = asset_dir / "orbit" / "splat"
 
     for req in (proxy_path, parts_path, guide_path, bank_path):
@@ -1444,6 +1446,7 @@ def bake_stage3_textured_glb(
         "texture_proof": str(proof_path),
         "glb_bytes": glb_bytes,
         "tex_size": tex_size,
+        "bank_dir": str(bank_path.parent),
         "atlas_fill": round(atlas_fill, 4),
         "seen_coverage": round(seen_ratio, 4),
         "delight": delight_meta,
@@ -1492,6 +1495,7 @@ def main() -> None:
     p.add_argument("--facepaint-body-floor", type=float, default=0.6, help="Share of that skin grade kept beyond the fade, e.g. on hands and legs (default %(default)s)")
     p.add_argument("--facepaint-view-power", type=float, default=20.0, help="Where face-paint portraits overlap, weight each by facing**power toward its camera (default %(default)s)")
     p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
+    p.add_argument("--bank-dir", help="Orbit view bank to bake from (manifest.json + views/), absolute or relative to --asset-dir. Default: orbit/bank_restyle when it has a manifest.json (views repainted in the concept's style, same framing), else orbit/bank; pass orbit/bank to bake from the original views")
     p.add_argument("--blend-power", type=float, default=BODY_BLEND_POWER, help="View blend sharpness below the neck: weight = facing ** N (higher keeps more of the nearest view's brushwork; 7 is the old blend; default %(default)s)")
     p.add_argument("--face-blend-power", type=float, default=FACE_BLEND_POWER, help="View blend sharpness on the head, where the views' differing light shows as patches on skin (default %(default)s)")
     p.add_argument("--skip-edits", action="store_true", help="Skip replaying orbit/vdtm/texture_edits.json after baking")
@@ -1539,6 +1543,13 @@ def main() -> None:
         crop_parts = [384, 16, 640, 272]
     crop_box = (crop_parts[0], crop_parts[1], crop_parts[2], crop_parts[3]) if len(crop_parts) == 4 else (384, 16, 640, 272)
     drop_list = [s.strip() for s in args.drop_parts.split(",") if s.strip()]
+    if args.bank_dir:
+        bank_dir = Path(args.bank_dir)
+        bank_dir = bank_dir if bank_dir.is_absolute() else asset_dir / bank_dir
+    elif (asset_dir / "orbit" / "bank_restyle" / "manifest.json").is_file():
+        bank_dir = asset_dir / "orbit" / "bank_restyle"
+    else:
+        bank_dir = asset_dir / "orbit" / "bank"
     res = bake_stage3_textured_glb(
         asset_dir=asset_dir,
         tex_size=args.size,
@@ -1566,6 +1577,7 @@ def main() -> None:
         facepaint_neck_fade=args.facepaint_neck_fade,
         facepaint_body_fade=args.facepaint_body_fade,
         facepaint_body_floor=args.facepaint_body_floor,
+        bank_dir=bank_dir,
     )
     print(json.dumps(res))
 
