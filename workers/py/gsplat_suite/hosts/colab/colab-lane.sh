@@ -4,6 +4,8 @@
 # one alias per character). Times per step in SESSION.tsv; stops the runtime when every character is done.
 SES=$1; shift
 C="${DAGGER_CHAR_ROOT:-$PWD/local/art/generated/people/dagger-characters}"
+export ASSET_STUDIO_CHARS_ROOT="${ASSET_STUDIO_CHARS_ROOT:-$C}"   # static-npc finds characters there (else under the cwd, which is this repo:
+                                                              # with DAGGER_CHAR_ROOT alone every bake met an empty npc.json, so gpu-lab, and refused; 2026-12-10)
 REPO="${ASSET_STUDIO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)}"
 cd "$REPO"
 S=workers/py/gsplat_suite/static-npc/static-npc
