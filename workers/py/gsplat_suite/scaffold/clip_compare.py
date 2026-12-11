@@ -33,6 +33,7 @@ from scipy.spatial.transform import Rotation as Rot
 
 sys.path.insert(0, str(Path(__file__).parent))
 from retarget_clip import load_rig, retarget, REPO, XBOT_BIND   # noqa: E402
+import arm_split   # noqa: E402
 
 VIEWS = {"front": (0, 0.92, 4.1), "quarter": (35, 0.92, 4.1), "side": (90, 0.92, 4.1), "back-quarter": (145, 0.92, 4.1), "close": (30, 1.33, 2.0),
          "hands": (35, 0.78, 2.1), "face": (25, 1.55, 1.0)}
@@ -83,8 +84,12 @@ def prep(a):
         np.savez(out / f"{name}.npz", means=means.astype(np.float32), scales=(sp["scales"] + np.log(a.metres)).astype(np.float32),
                  quats=rot.as_quat()[:, [3, 0, 1, 2]].astype(np.float32), opacities=sp["opacities"], rgb=sp["rgb"])
         bd = np.load(binding)
-        np.savez(out / f"{name}-binding.npz", bones=bd["bones"], weights=bd["weights"])
         rig = load_rig(scaffold, a.metres * s)
+        bw = bd["weights"]
+        if arm_split.enabled():   # whatever step made this binding, no Gaussian blends an arm with the torso or legs (rusty-dagger #11531)
+            _, bw, st = arm_split.split_arms(bd["bones"], bw, rig["names"], means, sp["rgb"])
+            print(f"{name}: arm_split {json.dumps(st)}")
+        np.savez(out / f"{name}-binding.npz", bones=bd["bones"], weights=bw.astype(bd["weights"].dtype))
         if scaffold not in grounds:                                   # one ground per scaffold, from the first figure bound to it
             grounds[scaffold] = float(np.percentile(means[1 / (1 + np.exp(-sp["opacities"])) > 0.3, 1], 0.5))
         rig["ground"] = grounds[scaffold]

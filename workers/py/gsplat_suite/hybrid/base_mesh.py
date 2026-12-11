@@ -187,6 +187,10 @@ def finish(a, g, s, mesh):
         np.add.at(acc_w, (np.repeat(np.arange(len(cv)), 4), Jo[nn[:, k]].ravel()), Wo[nn[:, k]].ravel() / (k + 1))
     top = np.argsort(-acc_w, 1)[:, :4]; tw = np.take_along_axis(acc_w, top, 1)
     tw = tw / np.maximum(tw.sum(1, keepdims=True), 1e-9)
+    import arm_split   # the 8 nearest splats can mix a hanging hand with the hip: no vertex blends an arm with the body (rusty-dagger #11531)
+    if arm_split.enabled():
+        _, tw, st = arm_split.split_arms(top, tw, list(s['names']))
+        print(f'arm_split: {st}')
     return g, s, cv, cn, ct, top, tw
 
 

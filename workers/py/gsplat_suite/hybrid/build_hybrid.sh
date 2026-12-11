@@ -108,7 +108,7 @@ else
     R=.local/state/asset-cpu/work/splat-hybrid
     ssh -o BatchMode=yes "$HOST" "mkdir -p $R/tools/hybrid $R/tools/scaffold $R/$ID/in $R/$ID/w"
     rsync -a --exclude __pycache__ "$HERE/" "$HOST:$R/tools/hybrid/"
-    rsync -a "$SCAFFOLD_TOOLS/core_extract.py" "$HOST:$R/tools/scaffold/"
+    rsync -a "$SCAFFOLD_TOOLS/core_extract.py" "$SCAFFOLD_TOOLS/arm_split.py" "$HOST:$R/tools/scaffold/"   # arm_split: base_mesh.py's weights (#11531)
     rsync -aL "$F/$ID.glb" "$HOST:$R/$ID/in/glb"; rsync -aL "$F/scaffold.glb" "$HOST:$R/$ID/in/scaffold"
     if [ $ROUTE = remesh ]; then
         rsync -aL "$MESHY" "$HOST:$R/$ID/in/meshy"; rsync -aL "$C/02-guide/scaffold/transform.json" "$HOST:$R/$ID/in/transform"

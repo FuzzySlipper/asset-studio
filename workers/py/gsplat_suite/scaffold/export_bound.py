@@ -146,6 +146,10 @@ if a.binding:
         tr = np.argsort(-Wr, 1)[:, :4]
         wr = np.take_along_axis(Wr, tr, 1)
         full_b[rest], full_w[rest] = tr, wr / wr.sum(1, keepdims=True)
+    import arm_split   # no Gaussian blends an arm with the torso or legs (rusty-dagger #11531; ARM_SPLIT=0 keeps the blend)
+    if arm_split.enabled():
+        _, full_w, _st = arm_split.split_arms(full_b, full_w, arm_split.scaffold_names(a.glb), sp["means"], sp["rgb"])
+        print(json.dumps({"arm_split": _st}), file=sys.stderr)
     np.savez_compressed(a.binding, bones=full_b, weights=full_w)
 print(json.dumps({"gaussians": int(keep.size), "discs": n, "stand_off_mm": {"median": round(float(np.median(d) * 1000), 1),
       "p99": round(float(np.percentile(d, 99) * 1000), 1), "max": round(float(d.max() * 1000), 1)},
