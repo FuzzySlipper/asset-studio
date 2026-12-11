@@ -12,8 +12,8 @@ importers:
         specifier: ^22.10.0
         version: 22.20.7
       '@types/three':
-        specifier: ^0.185.0
-        version: 0.185.4
+        specifier: 0.187.0
+        version: 0.187.0
       esbuild:
         specifier: ^0.25.2
         version: 0.25.12
@@ -36,8 +36,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/proc-mesh
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   apps/studio-web:
     dependencies:
@@ -86,8 +86,8 @@ importers:
         specifier: workspace:*
         version: link:../viewer-mesh
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   packages/embed:
     dependencies:
@@ -122,8 +122,8 @@ importers:
   packages/motion:
     dependencies:
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   packages/parahuman:
     dependencies:
@@ -131,14 +131,14 @@ importers:
         specifier: ^0.8.3
         version: 0.8.3
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   packages/proc-mesh:
     dependencies:
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   packages/viewer-core:
     dependencies:
@@ -164,8 +164,8 @@ importers:
         specifier: workspace:*
         version: link:../viewer-core
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   packages/viewer-splat:
     dependencies:
@@ -185,8 +185,8 @@ importers:
         specifier: 1.2.5
         version: 1.2.5
       three:
-        specifier: 0.185.1
-        version: 0.185.1
+        specifier: 0.187.0
+        version: 0.187.0
 
   packages/viewer-vdtm:
     dependencies:
@@ -678,8 +678,8 @@ packages:
   '@types/stats.js@0.17.4':
     resolution: {integrity: sha512-jIBvWWShCvlBqBNIZt0KAshWpvSjhkwkEu4ZUcASoAvhmrgAUI2t1dXrjSL4xXVLB4FznPrIsX3nKXFl/Dt4vA==}
 
-  '@types/three@0.185.4':
-    resolution: {integrity: sha512-gAsBIC07NIFrxjbf7tH2t71c38uulFfk/RFoC7FNBSjMRAQ8J1x/RBvusX0N5PJouaYFJawXQqfCQ0RKUx/1nA==}
+  '@types/three@0.187.0':
+    resolution: {integrity: sha512-v+vKNarUtk4n2QRZ4+CN5ygMM0ARUjXjIQl0R/unMUfmStFeVqGbgqarbrpoGTXRZoulSH16ePrVJVxPJEbMUA==}
 
   '@types/webxr@0.5.24':
     resolution: {integrity: sha512-h8fgEd/DpoS9CBrjEQXR+dIDraopAEfu4wYVNY2tEPwk60stPWhvZMf4Foo5FakuQ7HFZoa8WceaWFervK2Ovg==}
@@ -857,8 +857,8 @@ packages:
   strip-literal@3.1.0:
     resolution: {integrity: sha512-8r3mkIM/2+PpjHoOtiAW8Rg3jJLHaV7xPwG+YRGrv6FP0wwk/toTpATxWYOW0BKdWwl82VT2tFYi5DlROa0Mxg==}
 
-  three@0.185.1:
-    resolution: {integrity: sha512-5aojFCXKwnjBRZvUnt3WFfEcvUJgkN5LlijRFN95hMy8WVkG4I0QNcJE+OuWvuJ0bOdStrbfXn0pkd6/QyiAlg==}
+  three@0.187.0:
+    resolution: {integrity: sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA==}
 
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
@@ -1228,7 +1228,7 @@ snapshots:
 
   '@types/stats.js@0.17.4': {}
 
-  '@types/three@0.185.4':
+  '@types/three@0.187.0':
     dependencies:
       '@dimforge/rapier3d-compat': 0.12.0
       '@tweenjs/tween.js': 23.1.3
@@ -1467,7 +1467,7 @@ snapshots:
     dependencies:
       js-tokens: 9.0.1
 
-  three@0.185.1: {}
+  three@0.187.0: {}
 
   tinybench@2.9.0: {}
 

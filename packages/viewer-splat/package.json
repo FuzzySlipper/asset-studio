@@ -18,7 +18,7 @@
     "@viggle/splat-engine": "0.3.2",
     "playcanvas": "2.23.3",
     "spz-js": "1.2.5",
-    "three": "0.185.1"
+    "three": "0.187.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

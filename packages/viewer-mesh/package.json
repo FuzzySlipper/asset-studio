@@ -15,7 +15,7 @@
   "dependencies": {
     "@asset-studio/core": "workspace:*",
     "@asset-studio/viewer-core": "workspace:*",
-    "three": "0.185.1"
+    "three": "0.187.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
