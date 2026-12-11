@@ -90,6 +90,7 @@ export interface ProjectSummary {
   plugins?: PluginSummary[];
   dataCollections?: DataCollectionConfig[];
   linkifiers?: LinkifierRule[];
+  freshnessCount?: number;
 }
 
 export interface ReviewBatchItem {

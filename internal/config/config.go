@@ -233,6 +233,50 @@ type DataCollectionConfig struct {
 	Fields       []DataFieldHint      `json:"fields,omitempty"`
 }
 
+// FreshnessCheckConfig declares a generated-data export whose freshness/drift Studio monitors
+// against the active checkout's HEAD (main or &wt= worktree).
+type FreshnessCheckConfig struct {
+	ID                string   `json:"id"`
+	Label             string   `json:"label"`
+	ManifestPath      string   `json:"manifestPath"`                // project-relative export manifest JSON (e.g. "authoring/assets/golden-seed/manifest.json")
+	CommitPath        string   `json:"commitPath,omitempty"`        // dot-path to recorded git commit (default "source.commit")
+	DirtyAtExportPath string   `json:"dirtyAtExportPath,omitempty"` // dot-path to bool dirty flag (default "source.dirty")
+	ExportedAtPath    string   `json:"exportedAtPath,omitempty"`    // dot-path to timestamp (default "exportedAt")
+	FingerprintPath   string   `json:"fingerprintPath,omitempty"`   // dot-path to revision/fingerprint (default "world.fingerprint")
+	WatchPaths        []string `json:"watchPaths,omitempty"`        // repo-relative generator paths watched for drift
+	ExporterPath      string   `json:"exporterPath,omitempty"`      // optional binary/DLL checked for existence (exporterBuilt)
+	ConfigPath        string   `json:"configPath,omitempty"`        // optional current config JSON compared against manifest.config
+	ConfigKeys        []string `json:"configKeys,omitempty"`        // keys to compare between configPath and manifest.config
+	GeneratorNote     string   `json:"generatorNote,omitempty"`     // rerun hint shown in drift banner
+}
+
+// ToolJobArgConfig defines one whitelisted, validated CLI argument for a serialized tool job.
+type ToolJobArgConfig struct {
+	Key      string   `json:"key"`
+	Flag     string   `json:"flag,omitempty"`     // CLI flag (e.g. "--seed"); empty passes value positionally
+	Kind     string   `json:"kind"`               // "string" | "int" | "float" | "bool" | "choice" | "path"
+	Required bool     `json:"required,omitempty"`
+	Min      *float64 `json:"min,omitempty"`
+	Max      *float64 `json:"max,omitempty"`
+	Pattern  string   `json:"pattern,omitempty"`  // regex constraint for string args
+	Choices  []string `json:"choices,omitempty"`  // allowed values for choice args
+	Roots    []string `json:"roots,omitempty"`    // allowed root dirs for path args (supports {worktree} and {main})
+	Default  any      `json:"default,omitempty"`
+}
+
+// ToolJobConfig registers a long-running project tool executed via Studio's internal/jobs scheduler
+// with per-lock serialization, live SSE logs, and cancellation.
+type ToolJobConfig struct {
+	ID             string             `json:"id"`
+	Label          string             `json:"label"`
+	Command        []string           `json:"command"`                  // base argv; supports {worktree} and {main}
+	Cwd            string             `json:"cwd,omitempty"`            // relative working dir (default project RootDir)
+	LockKey        string             `json:"lockKey,omitempty"`        // serialization lock key (default tool ID)
+	LockMode       string             `json:"lockMode,omitempty"`       // "queue" (default, blocking) | "reject" (409 single-flight)
+	TimeoutSeconds int                `json:"timeoutSeconds,omitempty"` // default 300
+	Args           []ToolJobArgConfig `json:"args,omitempty"`
+}
+
 // ProjectConfig represents an `asset-studio.json` project manifest.
 type ProjectConfig struct {
 	Schema          string                   `json:"schema"`
@@ -251,6 +295,8 @@ type ProjectConfig struct {
 	Plugins         []PluginConfig           `json:"plugins,omitempty"`
 	DataCollections []DataCollectionConfig   `json:"dataCollections,omitempty"`
 	Linkifiers      []LinkifierConfig        `json:"linkifiers,omitempty"`
+	Freshness       []FreshnessCheckConfig   `json:"freshness,omitempty"`
+	ToolJobs        []ToolJobConfig          `json:"toolJobs,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)
 	RootDir    string `json:"-"`

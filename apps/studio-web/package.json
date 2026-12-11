@@ -12,6 +12,7 @@
     "@asset-studio/viewer-media": "workspace:*",
     "@asset-studio/editors": "workspace:*",
     "@asset-studio/editor-data": "workspace:*",
+    "@asset-studio/plugin-kit": "workspace:*",
     "preact": "10.26.4"
   },
   "scripts": {

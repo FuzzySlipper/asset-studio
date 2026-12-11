@@ -12,7 +12,12 @@
     "@asset-studio/viewer-media": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
     "@asset-studio/motion": "workspace:*",
-    "@asset-studio/editors": "workspace:*"
+    "@asset-studio/editors": "workspace:*",
+    "@asset-studio/editor-data": "workspace:*",
+    "@asset-studio/plugin-kit": "workspace:*",
+    "@asset-studio/viewer-block": "workspace:*",
+    "@asset-studio/viewer-atlas": "workspace:*",
+    "@asset-studio/viewer-relief": "workspace:*"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

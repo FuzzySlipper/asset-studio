@@ -57,6 +57,7 @@ import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js
 import { TextFileView, isTextPreviewable } from './TextFileView.js';
 import { DataEditorView } from './DataEditorView.js';
 import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
+import type { FreshnessReport } from '@asset-studio/plugin-kit';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
 type PortraitState = (typeof PORTRAIT_STATES)[number];
@@ -227,6 +228,8 @@ export function App() {
 
   const effectiveProject = effectiveProjectId(route.project, route.wt);
   const [worktreesInfo, setWorktreesInfo] = useState<WorktreeListResponse | null>(null);
+  const [freshnessChecks, setFreshnessChecks] = useState<FreshnessReport[]>([]);
+  const [freshnessDismissed, setFreshnessDismissed] = useState(false);
   const [wtArgsOpen, setWtArgsOpen] = useState<boolean>(false);
   const [wtBusy, setWtBusy] = useState<boolean>(false);
 
@@ -427,6 +430,24 @@ export function App() {
   };
 
   const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
+  useEffect(() => {
+    setFreshnessDismissed(false);
+    if (!effectiveProject || !activeProjectSummary?.freshnessCount) {
+      setFreshnessChecks([]);
+      return;
+    }
+    let alive = true;
+    void apiJson<{ checks?: FreshnessReport[] }>(`${apiBase(effectiveProject)}/freshness`)
+      .then((res) => {
+        if (alive) setFreshnessChecks(res.checks ?? []);
+      })
+      .catch(() => {
+        if (alive) setFreshnessChecks([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [effectiveProject, activeProjectSummary?.freshnessCount]);
   useEffect(() => {
     if (!projectsMeta || !effectiveProject) return;
     registerProjectPlugins(effectiveProject, activeProjectSummary?.plugins ?? []);
@@ -843,6 +864,37 @@ export function App() {
 
         <main class="as-main">
           {error && <div class="as-error">{error}</div>}
+          {!freshnessDismissed && freshnessChecks.some((c) => c.stale) && (
+            <div class="as-data-banner warn" style="justify-content:space-between">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                {freshnessChecks
+                  .filter((c) => c.stale)
+                  .map((c) => (
+                    <span key={c.id} style="display:inline-flex;align-items:center;gap:6px">
+                      <strong>⚠ {c.label}</strong>
+                      {!c.manifestFound ? (
+                        <span class="as-pill as-pill-warn">export missing</span>
+                      ) : (
+                        <>
+                          {c.watchedCommitsSince > 0 && (
+                            <span class="as-pill as-pill-warn as-mono">{c.watchedCommitsSince} generator commits behind</span>
+                          )}
+                          {c.dirtyNow && (
+                            <span class="as-pill as-pill-warn as-mono">{c.dirtyFiles?.length ?? 1} uncommitted</span>
+                          )}
+                          {c.configChanged && <span class="as-pill as-pill-warn">config changed</span>}
+                          {c.exporterBuilt === false && <span class="as-pill as-pill-warn">exporter unbuilt</span>}
+                        </>
+                      )}
+                      {c.generatorNote && <span class="as-muted">{c.generatorNote}</span>}
+                    </span>
+                  ))}
+              </div>
+              <button type="button" class="as-btn as-btn-sm" onClick={() => setFreshnessDismissed(true)}>
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {selectedAsset ? (
             <AssetDetailView

@@ -50,6 +50,9 @@ importers:
       '@asset-studio/editors':
         specifier: workspace:*
         version: link:../../packages/editors
+      '@asset-studio/plugin-kit':
+        specifier: workspace:*
+        version: link:../../packages/plugin-kit
       '@asset-studio/viewer-core':
         specifier: workspace:*
         version: link:../../packages/viewer-core
@@ -99,6 +102,9 @@ importers:
       '@asset-studio/core':
         specifier: workspace:*
         version: link:../core
+      '@asset-studio/editor-data':
+        specifier: workspace:*
+        version: link:../editor-data
       '@asset-studio/editors':
         specifier: workspace:*
         version: link:../editors
@@ -108,6 +114,15 @@ importers:
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman
+      '@asset-studio/plugin-kit':
+        specifier: workspace:*
+        version: link:../plugin-kit
+      '@asset-studio/viewer-atlas':
+        specifier: workspace:*
+        version: link:../viewer-atlas
+      '@asset-studio/viewer-block':
+        specifier: workspace:*
+        version: link:../viewer-block
       '@asset-studio/viewer-core':
         specifier: workspace:*
         version: link:../viewer-core
@@ -117,6 +132,9 @@ importers:
       '@asset-studio/viewer-mesh':
         specifier: workspace:*
         version: link:../viewer-mesh
+      '@asset-studio/viewer-relief':
+        specifier: workspace:*
+        version: link:../viewer-relief
       '@asset-studio/viewer-splat':
         specifier: workspace:*
         version: link:../viewer-splat
@@ -139,10 +157,26 @@ importers:
         specifier: 0.187.0
         version: 0.187.0
 
+  packages/plugin-kit: {}
+
   packages/proc-mesh:
     dependencies:
       three:
         specifier: 0.187.0
+        version: 0.187.0
+
+  packages/viewer-atlas: {}
+
+  packages/viewer-block:
+    dependencies:
+      '@asset-studio/viewer-core':
+        specifier: workspace:*
+        version: link:../viewer-core
+      '@asset-studio/viewer-mesh':
+        specifier: workspace:*
+        version: link:../viewer-mesh
+      three:
+        specifier: '>=0.170.0'
         version: 0.187.0
 
   packages/viewer-core:
@@ -170,6 +204,15 @@ importers:
         version: link:../viewer-core
       three:
         specifier: 0.187.0
+        version: 0.187.0
+
+  packages/viewer-relief:
+    dependencies:
+      '@asset-studio/viewer-core':
+        specifier: workspace:*
+        version: link:../viewer-core
+      three:
+        specifier: '>=0.170.0'
         version: 0.187.0
 
   packages/viewer-splat:

@@ -299,6 +299,8 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			"plugins":              rt.Config.Plugins,
 			"dataCollections":      rt.Config.DataCollections,
 			"linkifiers":           rt.Config.Linkifiers,
+			"freshnessCount":       len(rt.Config.Freshness),
+			"toolJobs":             rt.Config.ToolJobs,
 			"hasFeed":              true,
 			"readOnlyMounts":       roMounts,
 			"mountTextureBases":    mountTextureBases,
@@ -593,6 +595,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchDataRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchOpsRoutes(rt, sub, w, r) {
 		return
 	}
 	if s.dispatchImageGenRoutes(rt, sub, w, r) {
