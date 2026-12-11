@@ -54,9 +54,10 @@ type ProjectRuntime struct {
 	PackStore     *packstore.Store
 	ImageGen      *imggen.Repo
 	Plugins       *plugins.Manager
-	IsWorktree    bool
-	WorktreeID    string
-	MainProjectID string
+	IsWorktree          bool
+	WorktreeID          string
+	MainProjectID       string
+	ResolvedServiceArgs map[string]string
 }
 
 // Options configures the dual-mode Asset Studio HTTP server.
@@ -726,6 +727,22 @@ func (s *Server) tryServePluginDiskModule(rt *ProjectRuntime, pluginID, subPath 
 }
 
 func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
+	// Worktree instances live in s.wtRuntimes (never s.projects); reload them cleanly
+	// without touching s.projects or risking nil-pointer panics under s.mu.
+	if rt.IsWorktree {
+		nextRT, err := s.reloadWorktreeRuntime(rt)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("reload worktree manifest: %v", err))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"project": nextRT.Config.Project,
+			"plugins": nextRT.Config.Plugins,
+		})
+		return
+	}
+
 	projectID := rt.Config.Project
 	rootDir := rt.Config.RootDir
 
@@ -742,29 +759,36 @@ func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, 
 	ps := packstore.New(nextCfg.RootDir)
 	ps.SetReadOnlyPaths(nextCfg.ReadOnlyPaths())
 
-	s.mu.Lock()
-	oldRT := s.projects[projectID]
-	igRepo := imggen.NewRepo(nextCfg.RootDir, nextCfg.ImageGen.Dir, ps)
-	if hubDir := imggen.ResolveHubDir(s.imageGenHubDir, nextCfg); hubDir != "" {
-		hr, ok := s.imggenHubs[hubDir]
-		if !ok {
-			hr = imggen.OpenHubRepo(hubDir)
-			s.imggenHubs[hubDir] = hr
+	var oldRT *ProjectRuntime
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		oldRT = s.projects[projectID]
+		storeRef := rt.Store
+		if oldRT != nil && oldRT.Store != nil {
+			storeRef = oldRT.Store
 		}
-		igRepo.AttachHub(hr, nextCfg.Project)
-	}
-	pm := plugins.NewManagerWithServices(nextCfg.Project, nextCfg.RootDir, nextCfg.Services, nextCfg.Plugins)
-	pm.SetStudioURLs(s.localAPIURL, s.publicURL)
-	nextRT := &ProjectRuntime{
-		Config:    nextCfg,
-		Indexer:   catalog.NewIndexer(nextCfg),
-		Store:     oldRT.Store,
-		PackStore: ps,
-		ImageGen:  igRepo,
-		Plugins:   pm,
-	}
-	s.projects[projectID] = nextRT
-	s.mu.Unlock()
+		igRepo := imggen.NewRepo(nextCfg.RootDir, nextCfg.ImageGen.Dir, ps)
+		if hubDir := imggen.ResolveHubDir(s.imageGenHubDir, nextCfg); hubDir != "" {
+			hr, ok := s.imggenHubs[hubDir]
+			if !ok {
+				hr = imggen.OpenHubRepo(hubDir)
+				s.imggenHubs[hubDir] = hr
+			}
+			igRepo.AttachHub(hr, nextCfg.Project)
+		}
+		pm := plugins.NewManagerWithServices(nextCfg.Project, nextCfg.RootDir, nextCfg.Services, nextCfg.Plugins)
+		pm.SetStudioURLs(s.localAPIURL, s.publicURL)
+		nextRT := &ProjectRuntime{
+			Config:    nextCfg,
+			Indexer:   catalog.NewIndexer(nextCfg),
+			Store:     storeRef,
+			PackStore: ps,
+			ImageGen:  igRepo,
+			Plugins:   pm,
+		}
+		s.projects[projectID] = nextRT
+	}()
 
 	// Shut down only this project's previous sidecars after swapping.
 	if oldRT != nil && oldRT.Plugins != nil {

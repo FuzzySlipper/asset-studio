@@ -43,6 +43,14 @@ export interface ReliefTileSource {
   loadTile: (tx: number, tz: number) => Promise<ReliefTileData | null>;
 }
 
+export interface ReliefTileStatus {
+  active: boolean;
+  drawn: number;
+  cached: number;
+  loading: number;
+  lodSegments: number;
+}
+
 export interface ReliefPickResult {
   xM: number;
   zM: number;
@@ -59,10 +67,13 @@ export interface ReliefViewerOptions {
   background?: string;
   exaggeration?: number;
   showGrid?: boolean;
+  showContours?: boolean;
+  seamMarked?: boolean;
   tileSource?: ReliefTileSource;
   onSettled?: (view: ReliefViewState) => void;
   onPick?: (hit: ReliefPickResult | null) => void;
   onToggleAB?: (showingB: boolean) => void;
+  onTileStatus?: (status: ReliefTileStatus) => void;
 }
 
 export interface ReliefViewerHandle {
@@ -75,10 +86,14 @@ export interface ReliefViewerHandle {
   toggleAB: () => boolean;
   setDrape: (drape: ReliefDrape | THREE.Texture | null) => void;
   setOverlay: (canvasOrTexture: HTMLCanvasElement | THREE.Texture | null) => void;
+  setLinesVisible: (show: boolean) => void;
+  setContoursVisible: (show: boolean) => void;
+  setSeamMarked: (marked: boolean) => void;
   setExaggeration: (exag: number) => void;
   setShowGrid: (show: boolean) => void;
   flyTo: (xM: number, zM: number, distanceUnits?: number) => void;
   getView: () => ReliefViewState;
+  getTileStatus: () => ReliefTileStatus;
   pickAt: (clientX: number, clientY: number) => ReliefPickResult | null;
   dispose: () => void;
 }

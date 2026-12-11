@@ -672,7 +672,7 @@ func (s *Server) resolveProjectOrWorktree(rawID string) (*ProjectRuntime, int, e
 	if mainRT.Config.Worktrees != nil {
 		specs = mainRT.Config.Worktrees.ServiceArgs
 	}
-	_, cliArgsByService, err := resolveWorktreeServiceArgs(specs, overrides, target.Path, mainRT.Config.RootDir, false)
+	resolvedArgs, cliArgsByService, err := resolveWorktreeServiceArgs(specs, overrides, target.Path, mainRT.Config.RootDir, false)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
@@ -715,7 +715,7 @@ func (s *Server) resolveProjectOrWorktree(rawID string) (*ProjectRuntime, int, e
 		evicted = oldest
 	}
 
-	wtRT := s.buildWorktreeRuntime(mainRT, wtID, target.Path, cliArgsByService)
+	wtRT := s.buildWorktreeRuntime(mainRT, wtID, target.Path, resolvedArgs, cliArgsByService)
 	wr := &worktreeRuntime{
 		mainProjectID: mainID,
 		wtID:          wtID,
@@ -735,6 +735,7 @@ func (s *Server) resolveProjectOrWorktree(rawID string) (*ProjectRuntime, int, e
 func (s *Server) buildWorktreeRuntime(
 	mainRT *ProjectRuntime,
 	wtID, wtPath string,
+	resolvedArgs []ResolvedWorktreeArg,
 	cliArgsByService map[string][]string,
 ) *ProjectRuntime {
 	// Prefer the worktree's own asset-studio.json if present; otherwise clone main's config rooted at wtPath.
@@ -760,17 +761,73 @@ func (s *Server) buildWorktreeRuntime(
 	wtPS := packstore.New(wtPath)
 	wtPS.SetReadOnlyPaths(wtCfg.ReadOnlyPaths())
 
-	return &ProjectRuntime{
-		Config:        wtCfg,
-		Indexer:       catalog.NewIndexer(wtCfg), // lazy: Build() runs only if /catalog is requested
-		Store:         mainRT.Store,              // shared read-only against main
-		PackStore:     wtPS,
-		ImageGen:      mainRT.ImageGen,
-		Plugins:       pm,
-		IsWorktree:    true,
-		WorktreeID:    wtID,
-		MainProjectID: mainRT.Config.Project,
+	argMap := make(map[string]string, len(resolvedArgs))
+	for _, ra := range resolvedArgs {
+		if strings.TrimSpace(ra.Resolved) != "" {
+			argMap[ra.Key] = ra.Resolved
+		}
 	}
+
+	return &ProjectRuntime{
+		Config:              wtCfg,
+		Indexer:             catalog.NewIndexer(wtCfg), // lazy: Build() runs only if /catalog is requested
+		Store:               mainRT.Store,              // shared read-only against main
+		PackStore:           wtPS,
+		ImageGen:            mainRT.ImageGen,
+		Plugins:             pm,
+		IsWorktree:          true,
+		WorktreeID:          wtID,
+		MainProjectID:       mainRT.Config.Project,
+		ResolvedServiceArgs: argMap,
+	}
+}
+
+// reloadWorktreeRuntime reloads a worktree's manifest & sidecars safely under s.wtMu
+// without touching s.projects or stranding s.mu.
+func (s *Server) reloadWorktreeRuntime(rt *ProjectRuntime) (*ProjectRuntime, error) {
+	s.mu.RLock()
+	mainRT := s.projects[rt.MainProjectID]
+	s.mu.RUnlock()
+	if mainRT == nil {
+		return nil, fmt.Errorf("main project %q not found", rt.MainProjectID)
+	}
+	key := rt.MainProjectID + "@" + rt.WorktreeID
+	s.wtMu.Lock()
+	overrides := copyStringMap(s.wtOverrides[key])
+	s.wtMu.Unlock()
+
+	var specs []config.WorktreeServiceArg
+	if mainRT.Config.Worktrees != nil {
+		specs = mainRT.Config.Worktrees.ServiceArgs
+	}
+	resolvedArgs, cliArgsByService, err := resolveWorktreeServiceArgs(specs, overrides, rt.Config.RootDir, mainRT.Config.RootDir, false)
+	if err != nil {
+		return nil, err
+	}
+	nextRT := s.buildWorktreeRuntime(mainRT, rt.WorktreeID, rt.Config.RootDir, resolvedArgs, cliArgsByService)
+
+	var oldRT *ProjectRuntime
+	s.wtMu.Lock()
+	if wr, exists := s.wtRuntimes[key]; exists {
+		oldRT = wr.rt
+		wr.rt = nextRT
+		wr.touch()
+	} else {
+		wr := &worktreeRuntime{
+			mainProjectID: rt.MainProjectID,
+			wtID:          rt.WorktreeID,
+			wtPath:        rt.Config.RootDir,
+			rt:            nextRT,
+		}
+		wr.touch()
+		s.wtRuntimes[key] = wr
+	}
+	s.wtMu.Unlock()
+
+	if oldRT != nil && oldRT.Plugins != nil {
+		oldRT.Plugins.Close()
+	}
+	return nextRT, nil
 }
 
 func (s *Server) handleListWorktrees(mainRT *ProjectRuntime, w http.ResponseWriter) {

@@ -42,6 +42,8 @@ type freshnessReport struct {
 	ID                  string   `json:"id"`
 	Label               string   `json:"label"`
 	ManifestPath        string   `json:"manifestPath"`
+	ManifestResolved    string   `json:"manifestResolved,omitempty"`
+	ManifestSource      string   `json:"manifestSource,omitempty"` // "worktree" | "main"
 	ManifestFound       bool     `json:"manifestFound"`
 	RecordedCommit      string   `json:"recordedCommit,omitempty"`
 	HeadCommit          string   `json:"headCommit,omitempty"`
@@ -108,14 +110,59 @@ func (s *Server) computeFreshnessReport(rt *ProjectRuntime, check config.Freshne
 		rep.Label = rep.ID
 	}
 	root := rt.Config.RootDir
+	mainRoot := s.mainRootDirFor(rt)
+	svcArgs := s.serviceArgMap(rt)
 
 	if headOut, err := runDataGit(root, "rev-parse", "HEAD"); err == nil {
 		rep.HeadCommit = strings.TrimSpace(headOut)
 	}
 
+	// Resolve a check path supporting {worktree}, {main}, {serviceArg:<key>}, plus automatic
+	// worktree fallback to matching resolved serviceArgs or mainRoot when worktree lacks the file.
+	resolveCheckPath := func(raw string) (string, string) {
+		expanded := expandToolTemplate(strings.TrimSpace(raw), root, mainRoot, svcArgs)
+		if filepath.IsAbs(expanded) {
+			src := "worktree"
+			if rt.IsWorktree && strings.HasPrefix(filepath.Clean(expanded), filepath.Clean(mainRoot)+string(filepath.Separator)) {
+				src = "main"
+			}
+			return expanded, src
+		}
+		wtCand := rt.Config.ResolvePath(expanded)
+		if _, err := os.Stat(wtCand); err == nil {
+			return wtCand, "worktree"
+		}
+		if rt.IsWorktree {
+			// Check if any resolved serviceArg directory/file matches this path (e.g. golden -> main's golden-seed, exporter -> main's GoldenSeed.dll)
+			base := filepath.Base(expanded)
+			parentBase := filepath.Base(filepath.Dir(expanded))
+			for _, v := range svcArgs {
+				if v == "" {
+					continue
+				}
+				if filepath.Base(v) == base {
+					if _, err := os.Stat(v); err == nil {
+						return v, "main"
+					}
+				}
+				if parentBase != "." && parentBase != "/" && filepath.Base(v) == parentBase {
+					cand := filepath.Join(v, base)
+					if _, err := os.Stat(cand); err == nil {
+						return cand, "main"
+					}
+				}
+			}
+			mainCand := filepath.Join(mainRoot, filepath.FromSlash(expanded))
+			if _, err := os.Stat(mainCand); err == nil {
+				return mainCand, "main"
+			}
+		}
+		return wtCand, "worktree"
+	}
+
 	// Exporter built check (works even when manifest isn't generated yet)
 	if strings.TrimSpace(check.ExporterPath) != "" {
-		expAbs := rt.Config.ResolvePath(check.ExporterPath)
+		expAbs, _ := resolveCheckPath(check.ExporterPath)
 		_, err := os.Stat(expAbs)
 		built := err == nil
 		rep.ExporterBuilt = &built
@@ -142,7 +189,9 @@ func (s *Server) computeFreshnessReport(rt *ProjectRuntime, check config.Freshne
 	}
 
 	// Read export manifest JSON
-	manifestAbs := rt.Config.ResolvePath(check.ManifestPath)
+	manifestAbs, manifestSource := resolveCheckPath(check.ManifestPath)
+	rep.ManifestResolved = manifestAbs
+	rep.ManifestSource = manifestSource
 	raw, err := os.ReadFile(manifestAbs)
 	if err != nil {
 		rep.ManifestFound = false
@@ -296,12 +345,49 @@ func (s *Server) mainRootDirFor(rt *ProjectRuntime) string {
 	return rt.Config.RootDir
 }
 
-func expandToolTemplate(raw, wtRoot, mainRoot string) string {
-	r := strings.ReplaceAll(raw, "{worktree}", wtRoot)
-	return strings.ReplaceAll(r, "{main}", mainRoot)
+func (s *Server) serviceArgMap(rt *ProjectRuntime) map[string]string {
+	if len(rt.ResolvedServiceArgs) > 0 {
+		return rt.ResolvedServiceArgs
+	}
+	mainRoot := s.mainRootDirFor(rt)
+	var specs []config.WorktreeServiceArg
+	if rt.Config.Worktrees != nil {
+		specs = rt.Config.Worktrees.ServiceArgs
+	}
+	if len(specs) == 0 && rt.IsWorktree && rt.MainProjectID != "" {
+		s.mu.RLock()
+		mainRT := s.projects[rt.MainProjectID]
+		s.mu.RUnlock()
+		if mainRT != nil && mainRT.Config.Worktrees != nil {
+			specs = mainRT.Config.Worktrees.ServiceArgs
+		}
+	}
+	if len(specs) == 0 {
+		return nil
+	}
+	resolved, _, err := resolveWorktreeServiceArgs(specs, nil, rt.Config.RootDir, mainRoot, false)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(resolved))
+	for _, ra := range resolved {
+		if strings.TrimSpace(ra.Resolved) != "" {
+			out[ra.Key] = ra.Resolved
+		}
+	}
+	return out
 }
 
-func validateToolArgs(rt *ProjectRuntime, mainRoot string, specs []config.ToolJobArgConfig, provided map[string]any) ([]string, error) {
+func expandToolTemplate(raw, wtRoot, mainRoot string, serviceArgs map[string]string) string {
+	r := strings.ReplaceAll(raw, "{worktree}", wtRoot)
+	r = strings.ReplaceAll(r, "{main}", mainRoot)
+	for k, v := range serviceArgs {
+		r = strings.ReplaceAll(r, "{serviceArg:"+k+"}", v)
+	}
+	return r
+}
+
+func validateToolArgs(rt *ProjectRuntime, mainRoot string, serviceArgs map[string]string, specs []config.ToolJobArgConfig, provided map[string]any) ([]string, error) {
 	var cli []string
 	wtRoot := rt.Config.RootDir
 	for _, spec := range specs {
@@ -379,7 +465,7 @@ func validateToolArgs(rt *ProjectRuntime, mainRoot string, specs []config.ToolJo
 			if !ok || strings.TrimSpace(str) == "" {
 				return nil, fmt.Errorf("argument %q must be a non-empty path", spec.Key)
 			}
-			expanded := expandToolTemplate(strings.TrimSpace(str), wtRoot, mainRoot)
+			expanded := expandToolTemplate(strings.TrimSpace(str), wtRoot, mainRoot, serviceArgs)
 			if !filepath.IsAbs(expanded) {
 				expanded = filepath.Join(wtRoot, expanded)
 			}
@@ -393,7 +479,7 @@ func validateToolArgs(rt *ProjectRuntime, mainRoot string, specs []config.ToolJo
 			}
 			confined := false
 			for _, rTpl := range roots {
-				rAbs := expandToolTemplate(rTpl, wtRoot, mainRoot)
+				rAbs := expandToolTemplate(rTpl, wtRoot, mainRoot, serviceArgs)
 				if !filepath.IsAbs(rAbs) {
 					rAbs = filepath.Join(wtRoot, rAbs)
 				}
@@ -469,7 +555,8 @@ func (s *Server) handleToolRun(rt *ProjectRuntime, toolID string, w http.Respons
 
 	mainRoot := s.mainRootDirFor(rt)
 	wtRoot := rt.Config.RootDir
-	extraArgs, err := validateToolArgs(rt, mainRoot, tool.Args, body.Args)
+	serviceArgs := s.serviceArgMap(rt)
+	extraArgs, err := validateToolArgs(rt, mainRoot, serviceArgs, tool.Args, body.Args)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -489,13 +576,13 @@ func (s *Server) handleToolRun(rt *ProjectRuntime, toolID string, w http.Respons
 
 	cmd := make([]string, 0, len(tool.Command)+len(extraArgs))
 	for _, part := range tool.Command {
-		cmd = append(cmd, expandToolTemplate(part, wtRoot, mainRoot))
+		cmd = append(cmd, expandToolTemplate(part, wtRoot, mainRoot, serviceArgs))
 	}
 	cmd = append(cmd, extraArgs...)
 
 	workDir := wtRoot
 	if strings.TrimSpace(tool.Cwd) != "" {
-		workDir = rt.Config.ResolvePath(expandToolTemplate(tool.Cwd, wtRoot, mainRoot))
+		workDir = rt.Config.ResolvePath(expandToolTemplate(tool.Cwd, wtRoot, mainRoot, serviceArgs))
 	}
 	label := strings.TrimSpace(body.Label)
 	if label == "" {

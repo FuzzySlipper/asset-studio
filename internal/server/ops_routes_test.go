@@ -182,3 +182,163 @@ func TestToolJobsRejectAndQueueLocksAndArgValidation(t *testing.T) {
 	// Wait briefly for jobs to finish cleanly before defer srv.Close()
 	time.Sleep(500 * time.Millisecond)
 }
+
+func TestWorktreeReloadNoDeadlockAndFreshnessToolJobsServiceArgsFallback(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(root, "init", "-b", "main")
+	run(root, "config", "user.email", "test@example.com")
+	run(root, "config", "user.name", "Test")
+
+	_ = os.MkdirAll(filepath.Join(root, "src/Game"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "src/Game/gen.cs"), []byte("// v1\n"), 0o644)
+	run(root, "add", ".")
+	run(root, "commit", "-m", "init")
+	baseCommit := run(root, "rev-parse", "HEAD")
+
+	// Untracked golden export + exporter build exist ONLY in main checkout, not in worktree
+	_ = os.MkdirAll(filepath.Join(root, "authoring/assets/golden-seed"), 0o755)
+	_ = os.WriteFile(
+		filepath.Join(root, "authoring/assets/golden-seed/manifest.json"),
+		[]byte(`{"exportedAt":"2026-12-11T00:00:00Z","source":{"commit":"`+baseCommit+`","dirty":false},"world":{"fingerprint":"fp-main"}}`),
+		0o644,
+	)
+	_ = os.MkdirAll(filepath.Join(root, "bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "bin/Exporter.dll"), []byte("dll"), 0o644)
+
+	wtDir := filepath.Join(t.TempDir(), "wt-fresh")
+	run(root, "worktree", "add", "-b", "wt-fresh-branch", wtDir, "HEAD")
+
+	cfg := &config.ProjectConfig{
+		Schema:  config.ProjectSchema,
+		Project: "wt-ops",
+		RootDir: root,
+		Stores:  config.StoresConfig{SQLite: ".asset-studio/studio.sqlite3"},
+		Worktrees: &config.WorktreesConfig{
+			Enabled: true,
+			ServiceArgs: []config.WorktreeServiceArg{
+				{
+					Key:      "golden",
+					Flag:     "--golden",
+					Kind:     "path",
+					Roots:    []string{"{worktree}/authoring/assets", "{main}/authoring/assets"},
+					Default:  "{worktree}/authoring/assets/golden-seed",
+					Fallback: "{main}/authoring/assets/golden-seed",
+				},
+				{
+					Key:     "exporter",
+					Flag:    "--exporter",
+					Kind:    "choice",
+					Default: "auto",
+					Choices: []config.WorktreeArgChoice{
+						{ID: "auto"},
+						{ID: "worktree", Path: "{worktree}/bin/Exporter.dll"},
+						{ID: "main", Path: "{main}/bin/Exporter.dll"},
+					},
+				},
+			},
+		},
+		Freshness: []config.FreshnessCheckConfig{
+			{
+				ID:           "golden",
+				Label:        "Golden",
+				ManifestPath: "authoring/assets/golden-seed/manifest.json",
+				ExporterPath: "bin/Exporter.dll",
+				WatchPaths:   []string{"src/Game"},
+			},
+		},
+		ToolJobs: []config.ToolJobConfig{
+			{
+				ID:      "echo-args",
+				Label:   "Echo Args",
+				Command: []string{"sh", "-c", "echo \"$1|$2\"", "--", "{serviceArg:golden}", "{serviceArg:exporter}"},
+			},
+		},
+	}
+
+	srv, err := New(Options{Projects: []*config.ProjectConfig{cfg}, RepoRoot: root})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer srv.Close()
+
+	// Discover worktree ID
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/wt-ops/worktrees", nil))
+	var wtList struct {
+		Worktrees []struct {
+			ID     string `json:"id"`
+			IsMain bool   `json:"isMain"`
+		} `json:"worktrees"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &wtList)
+	var wtID string
+	for _, w := range wtList.Worktrees {
+		if !w.IsMain {
+			wtID = w.ID
+		}
+	}
+	if wtID == "" {
+		t.Fatalf("expected worktree, got %+v", wtList.Worktrees)
+	}
+	wtBase := "/api/v1/p/wt-ops@" + wtID
+
+	// 1. Regression test for Hub-wide deadlock: POST /reload on worktree must succeed without panicking or deadlocking!
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, wtBase+"/reload", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST worktree /reload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	// Verify main Hub endpoints are completely unblocked immediately afterward
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/projects after worktree reload failed: %d", rec.Code)
+	}
+
+	// 2. Freshness in worktree without its own export falls back cleanly to main's golden manifest & exporter
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, wtBase+"/freshness", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET worktree /freshness: %d %s", rec.Code, rec.Body.String())
+	}
+	var fResp struct {
+		Checks []freshnessReport `json:"checks"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &fResp)
+	if len(fResp.Checks) != 1 || !fResp.Checks[0].ManifestFound || fResp.Checks[0].Fingerprint != "fp-main" || fResp.Checks[0].ManifestSource != "main" {
+		t.Fatalf("expected worktree freshness fallback to main manifest, got %+v", fResp.Checks)
+	}
+	if fResp.Checks[0].ExporterBuilt == nil || !*fResp.Checks[0].ExporterBuilt {
+		t.Fatalf("expected worktree exporterBuilt=true via main fallback, got %+v", fResp.Checks[0].ExporterBuilt)
+	}
+
+	// 3. ToolJob expands {serviceArg:golden} and {serviceArg:exporter} to the resolved worktree/main paths
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, wtBase+"/tools/echo-args/run", bytes.NewBufferString(`{}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST worktree tool run: %d %s", rec.Code, rec.Body.String())
+	}
+	var runResp struct {
+		Job struct {
+			Command []string `json:"command"`
+		} `json:"job"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &runResp)
+	cmdJoined := strings.Join(runResp.Job.Command, " ")
+	if !strings.Contains(cmdJoined, "golden-seed") || !strings.Contains(cmdJoined, "Exporter.dll") {
+		t.Fatalf("expected {serviceArg:*} expanded in tool command, got %v", runResp.Job.Command)
+	}
+	time.Sleep(150 * time.Millisecond)
+}

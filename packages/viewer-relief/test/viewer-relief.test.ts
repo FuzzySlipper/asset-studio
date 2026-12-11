@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildSkirtedTileGeometry,
   computeChangeDrape,
   decodeDeltaInt16Relief,
   raymarchHeightfield,
@@ -48,5 +49,23 @@ describe('@asset-studio/viewer-relief', () => {
     expect(hit!.xM).toBeCloseTo(0, 1);
     expect(hit!.zM).toBeCloseTo(0, 1);
     expect(hit!.heightM).toBeCloseTo(500, 1);
+  });
+
+  it('builds skirted tile geometry with aSkirt attributes for all 4 seam edges', () => {
+    const geo = buildSkirtedTileGeometry(16, 4, true);
+    const pos = geo.getAttribute('position');
+    const skirt = geo.getAttribute('aSkirt');
+    // Surface = 5*5 = 25 verts; 4 edges * 5 verts * 2 (top/bottom) = 40 extra verts -> 65 total
+    expect(pos.count).toBe(65);
+    expect(skirt.count).toBe(65);
+    let topCount = 0;
+    let botCount = 0;
+    for (let i = 0; i < skirt.count; i++) {
+      if (skirt.getX(i) === 1) topCount++;
+      if (skirt.getX(i) === 2) botCount++;
+    }
+    expect(topCount).toBe(20);
+    expect(botCount).toBe(20);
+    geo.dispose();
   });
 });

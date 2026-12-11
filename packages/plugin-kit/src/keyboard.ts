@@ -3,8 +3,10 @@ export interface MasterDetailKeyOptions {
   getItems: () => readonly string[];
   /** Currently selected item ID. */
   getActiveId: () => string;
-  /** Called with the next/prev item ID on ArrowLeft/ArrowRight or j/k. */
+  /** Called with the next/prev item ID on ArrowLeft/ArrowRight/ArrowUp/ArrowDown or j/k. */
   onSelect: (id: string) => void;
+  /** Enable ArrowUp/ArrowDown in addition to ArrowLeft/ArrowRight/j/k (default true). */
+  vertical?: boolean;
   /** Optional wrap-around behavior (default false). */
   wrap?: boolean;
   /** Event target (default window). */
@@ -12,12 +14,14 @@ export interface MasterDetailKeyOptions {
 }
 
 /**
- * Binds `ArrowLeft`/`ArrowRight` and `j`/`k` master-detail flicking while ignoring
- * keystrokes inside text inputs, textareas, selects, contentEditable regions, or modified chords.
+ * Binds `ArrowLeft`/`ArrowRight`, `ArrowUp`/`ArrowDown` (when `vertical !== false`),
+ * and `j`/`k` master-detail flicking while ignoring keystrokes inside text inputs,
+ * textareas, selects, contentEditable regions, or modified chords.
  */
 export function bindMasterDetailKeys(opts: MasterDetailKeyOptions): () => void {
   const target = opts.target ?? (typeof window !== 'undefined' ? window : null);
   if (!target) return () => {};
+  const allowVertical = opts.vertical !== false;
 
   const onKeyDown = (ev: Event) => {
     const e = ev as KeyboardEvent;
@@ -27,8 +31,8 @@ export function bindMasterDetailKeys(opts: MasterDetailKeyOptions): () => void {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
 
     let delta = 0;
-    if (e.key === 'ArrowRight' || e.key === 'j') delta = 1;
-    else if (e.key === 'ArrowLeft' || e.key === 'k') delta = -1;
+    if (e.key === 'ArrowRight' || e.key === 'j' || (allowVertical && e.key === 'ArrowDown')) delta = 1;
+    else if (e.key === 'ArrowLeft' || e.key === 'k' || (allowVertical && e.key === 'ArrowUp')) delta = -1;
     else return;
 
     const items = opts.getItems();

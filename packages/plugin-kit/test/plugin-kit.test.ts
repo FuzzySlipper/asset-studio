@@ -113,6 +113,10 @@ describe('@asset-studio/plugin-kit', () => {
       target.dispatchEvent({ type: 'keydown', key, preventDefault: () => {} } as unknown as Event);
     fire('j');
     expect(active).toBe('b');
+    fire('ArrowDown');
+    expect(active).toBe('c');
+    fire('ArrowUp');
+    expect(active).toBe('b');
     fire('ArrowRight');
     expect(active).toBe('c');
     fire('k');
