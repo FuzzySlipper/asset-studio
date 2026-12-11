@@ -20,24 +20,28 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 )
 
-// PluginStatus reports the live supervision state of one configured project plugin.
+// PluginStatus reports the live supervision state of one configured project plugin or shared service.
 type PluginStatus struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	State      string `json:"state"` // idle | starting | running | crashed | external | ui-only
-	PID        int    `json:"pid,omitempty"`
-	Port       int    `json:"port,omitempty"`
-	TargetURL  string `json:"targetUrl,omitempty"`
-	Restarts   int    `json:"restarts"`
-	StartedAt  string `json:"startedAt,omitempty"`
-	LastExitAt string `json:"lastExitAt,omitempty"`
-	LastError  string `json:"lastError,omitempty"`
-	LogPath    string `json:"logPath,omitempty"`
-	LogTail    string `json:"logTail,omitempty"`
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Service     string `json:"service,omitempty"`
+	RestartNote string `json:"restartNote,omitempty"`
+	State       string `json:"state"` // idle | starting | running | crashed | external | ui-only
+	PID         int    `json:"pid,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	TargetURL   string `json:"targetUrl,omitempty"`
+	Restarts    int    `json:"restarts"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	LastExitAt  string `json:"lastExitAt,omitempty"`
+	LastError   string `json:"lastError,omitempty"`
+	LogPath     string `json:"logPath,omitempty"`
+	LogTail     string `json:"logTail,omitempty"`
 }
 
 type sidecar struct {
 	cfg           config.PluginConfig
+	serviceID     string // non-empty when backed by ProjectConfig.Services[serviceID]
+	logBaseName   string // e.g. "service-wandering-api.log" or "plugin-dagger.log"
 	projectID     string
 	rootDir       string
 	logPath       string
@@ -67,6 +71,7 @@ type Manager struct {
 	rootDir        string
 	logDir         string
 	plugins        []config.PluginConfig
+	services       map[string]*sidecar
 	sidecars       map[string]*sidecar
 	aliasMu        sync.Mutex
 	aliasCache     map[string]string
@@ -105,30 +110,101 @@ func sanitizePathToken(s string) string {
 }
 
 func NewManager(projectID, rootDir string, pluginCfgs []config.PluginConfig) *Manager {
+	return NewManagerWithServices(projectID, rootDir, nil, pluginCfgs)
+}
+
+// NewManagerWithServices creates a plugin Manager where multiple plugins can share
+// a single supervised sidecar process declared in `services` via `apiProxy.service`.
+func NewManagerWithServices(
+	projectID, rootDir string,
+	serviceCfgs map[string]config.ServiceConfig,
+	pluginCfgs []config.PluginConfig,
+) *Manager {
 	logDir := DefaultLogDir(projectID)
 	m := &Manager{
 		projectID: projectID,
 		rootDir:   rootDir,
 		logDir:    logDir,
 		plugins:   append([]config.PluginConfig(nil), pluginCfgs...),
+		services:  make(map[string]*sidecar),
 		sidecars:  make(map[string]*sidecar),
 	}
+
+	// 1. Initialize shared supervised services (one *sidecar per named service).
+	for svcID, svc := range serviceCfgs {
+		initState := "idle"
+		if svc.TargetURL != "" {
+			initState = "external"
+		}
+		label := svc.Label
+		if label == "" {
+			label = svcID
+		}
+		logBase := "service-" + sanitizePathToken(svcID) + ".log"
+		m.services[svcID] = &sidecar{
+			cfg: config.PluginConfig{
+				ID:    svcID,
+				Label: label,
+				APIProxy: &config.PluginProxyConfig{
+					Command:     svc.Command,
+					TargetURL:   svc.TargetURL,
+					HealthPath:  svc.HealthPath,
+					RestartNote: svc.RestartNote,
+				},
+			},
+			serviceID:   svcID,
+			logBaseName: logBase,
+			projectID:   projectID,
+			rootDir:     rootDir,
+			logPath:     filepath.Join(logDir, logBase),
+			state:       initState,
+		}
+	}
+
+	// 2. Wire each plugin to either a shared service or its own dedicated sidecar.
 	for _, p := range pluginCfgs {
-		if p.APIProxy != nil {
-			initState := "idle"
-			if p.APIProxy.TargetURL != "" {
-				initState = "external"
+		if p.APIProxy == nil {
+			continue
+		}
+		if svcID := strings.TrimSpace(p.APIProxy.Service); svcID != "" {
+			if sc, ok := m.services[svcID]; ok {
+				m.sidecars[p.ID] = sc
+				continue
 			}
-			m.sidecars[p.ID] = &sidecar{
-				cfg:       p,
-				projectID: projectID,
-				rootDir:   rootDir,
-				logPath:   filepath.Join(logDir, "plugin-"+sanitizePathToken(p.ID)+".log"),
-				state:     initState,
-			}
+		}
+		initState := "idle"
+		if p.APIProxy.TargetURL != "" {
+			initState = "external"
+		}
+		logBase := "plugin-" + sanitizePathToken(p.ID) + ".log"
+		m.sidecars[p.ID] = &sidecar{
+			cfg:         p,
+			logBaseName: logBase,
+			projectID:   projectID,
+			rootDir:     rootDir,
+			logPath:     filepath.Join(logDir, logBase),
+			state:       initState,
 		}
 	}
 	return m
+}
+
+func (m *Manager) uniqueSidecars() []*sidecar {
+	seen := make(map[*sidecar]bool, len(m.sidecars)+len(m.services))
+	out := make([]*sidecar, 0, len(m.sidecars)+len(m.services))
+	for _, sc := range m.services {
+		if !seen[sc] {
+			seen[sc] = true
+			out = append(out, sc)
+		}
+	}
+	for _, sc := range m.sidecars {
+		if !seen[sc] {
+			seen[sc] = true
+			out = append(out, sc)
+		}
+	}
+	return out
 }
 
 // SetStudioURLs configures ASSET_STUDIO_API (project API base) and ASSET_STUDIO_HUB_URL
@@ -140,7 +216,7 @@ func (m *Manager) SetStudioURLs(localOrigin, hubOrigin string) {
 	if localOrigin != "" {
 		projAPI = localOrigin + "/api/v1/p/" + url.PathEscape(m.projectID)
 	}
-	for _, sc := range m.sidecars {
+	for _, sc := range m.uniqueSidecars() {
 		sc.mu.Lock()
 		sc.studioAPIBase = projAPI
 		sc.studioHubURL = hubOrigin
@@ -151,9 +227,13 @@ func (m *Manager) SetStudioURLs(localOrigin, hubOrigin string) {
 // SetLogDir overrides where sidecar log files are written (primarily for tests).
 func (m *Manager) SetLogDir(dir string) {
 	m.logDir = dir
-	for id, sc := range m.sidecars {
+	for _, sc := range m.uniqueSidecars() {
 		sc.mu.Lock()
-		sc.logPath = filepath.Join(dir, "plugin-"+sanitizePathToken(id)+".log")
+		base := sc.logBaseName
+		if base == "" {
+			base = "plugin-" + sanitizePathToken(sc.cfg.ID) + ".log"
+		}
+		sc.logPath = filepath.Join(dir, base)
 		sc.mu.Unlock()
 	}
 }
@@ -258,9 +338,12 @@ func (m *Manager) ResolveAlias(id string) string {
 	return id
 }
 
-// ServePlugin proxies `/api/v1/p/<project>/ext/<pluginId>/<rest>` to the plugin's TargetURL or supervised sidecar.
+// ServePlugin proxies `/api/v1/p/<project>/ext/<pluginOrServiceId>/<rest>` to the TargetURL or supervised sidecar.
 func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r *http.Request) {
 	sc, ok := m.sidecars[pluginID]
+	if !ok {
+		sc, ok = m.services[pluginID]
+	}
 	if !ok {
 		http.Error(w, fmt.Sprintf("unknown plugin %q", pluginID), http.StatusNotFound)
 		return
@@ -291,15 +374,25 @@ func (m *Manager) Statuses() []PluginStatus {
 			})
 			continue
 		}
-		out = append(out, sc.status())
+		st := sc.status()
+		st.ID = p.ID
+		st.Label = p.Label
+		if p.APIProxy != nil && p.APIProxy.RestartNote != "" {
+			st.RestartNote = p.APIProxy.RestartNote
+		}
+		out = append(out, st)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
 // Restart stops a running sidecar (if any), clears backoff, and starts it fresh immediately.
+// Accepts either a plugin ID or a shared service ID.
 func (m *Manager) Restart(pluginID string) (PluginStatus, error) {
 	sc, ok := m.sidecars[pluginID]
+	if !ok {
+		sc, ok = m.services[pluginID]
+	}
 	if !ok {
 		return PluginStatus{}, fmt.Errorf("plugin %q has no apiProxy sidecar", pluginID)
 	}
@@ -310,21 +403,31 @@ func (m *Manager) Restart(pluginID string) (PluginStatus, error) {
 	sc.lastError = ""
 	sc.mu.Unlock()
 	if _, err := sc.ensureProxy(); err != nil {
-		return sc.status(), err
+		st := sc.status()
+		st.ID = pluginID
+		return st, err
 	}
-	return sc.status(), nil
+	st := sc.status()
+	st.ID = pluginID
+	return st, nil
 }
 
 func (s *sidecar) status() PluginStatus {
 	s.mu.Lock()
+	restartNote := ""
+	if s.cfg.APIProxy != nil {
+		restartNote = s.cfg.APIProxy.RestartNote
+	}
 	st := PluginStatus{
-		ID:        s.cfg.ID,
-		Label:     s.cfg.Label,
-		State:     s.state,
-		Port:      s.port,
-		Restarts:  s.restarts,
-		LastError: s.lastError,
-		LogPath:   s.logPath,
+		ID:          s.cfg.ID,
+		Label:       s.cfg.Label,
+		Service:     s.serviceID,
+		RestartNote: restartNote,
+		State:       s.state,
+		Port:        s.port,
+		Restarts:    s.restarts,
+		LastError:   s.lastError,
+		LogPath:     s.logPath,
 	}
 	if s.cmd != nil && s.cmd.Process != nil {
 		st.PID = s.cmd.Process.Pid
@@ -535,7 +638,7 @@ func (s *sidecar) stop(closing bool) {
 
 // Close terminates all spawned plugin sidecar child processes cleanly.
 func (m *Manager) Close() {
-	for _, sc := range m.sidecars {
+	for _, sc := range m.uniqueSidecars() {
 		sc.stop(true)
 	}
 }

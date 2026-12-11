@@ -14,8 +14,9 @@ const ProjectSchema = "asset-studio/1"
 
 // MountConfig maps a named URL mount (/media/<name>/) to a directory inside a project.
 type MountConfig struct {
-	Path     string `json:"path"`
-	ReadOnly bool   `json:"readonly,omitempty"`
+	Path        string `json:"path"`
+	ReadOnly    bool   `json:"readonly,omitempty"`
+	TextureBase string `json:"textureBase,omitempty"` // explicit mount-relative texture base (e.g. "." for mount root) for .prop-mesh.json
 }
 
 // UnmarshalJSON accepts both "readonly" and "readOnly" spellings in asset-studio.json.
@@ -24,11 +25,13 @@ func (m *MountConfig) UnmarshalJSON(data []byte) error {
 		Path          string `json:"path"`
 		ReadOnlyLower *bool  `json:"readonly"`
 		ReadOnlyCamel *bool  `json:"readOnly"`
+		TextureBase   string `json:"textureBase"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	m.Path = raw.Path
+	m.TextureBase = raw.TextureBase
 	if raw.ReadOnlyLower != nil {
 		m.ReadOnly = *raw.ReadOnlyLower
 	} else if raw.ReadOnlyCamel != nil {
@@ -60,12 +63,13 @@ type FeedConfig struct {
 
 // CategoryRule maps runtime and authoring directories into a logical catalog category.
 type CategoryRule struct {
-	ID         string   `json:"id"`
-	Label      string   `json:"label,omitempty"`
-	Runtime    string   `json:"runtime,omitempty"`
-	Authoring  string   `json:"authoring,omitempty"`
-	Extensions []string `json:"extensions,omitempty"`
-	GroupBy    string   `json:"groupBy,omitempty"` // "top" (default) | "file" | "leaf"
+	ID          string   `json:"id"`
+	Label       string   `json:"label,omitempty"`
+	Runtime     string   `json:"runtime,omitempty"`
+	Authoring   string   `json:"authoring,omitempty"`
+	Extensions  []string `json:"extensions,omitempty"`
+	GroupBy     string   `json:"groupBy,omitempty"`     // "top" (default) | "file" | "leaf"
+	TextureBase string   `json:"textureBase,omitempty"` // explicit texture base (mount name or repo-relative path) for .prop-mesh.json
 }
 
 // CatalogConfig configures asset discovery and provenance auditing.
@@ -99,12 +103,24 @@ type ImageGenConfig struct {
 	Hosts       []ImageGenHostConfig `json:"hosts,omitempty"`
 }
 
+// ServiceConfig defines a named project-level supervised sidecar HTTP service
+// shared by one or more plugins via `apiProxy.service`.
+type ServiceConfig struct {
+	Label       string   `json:"label,omitempty"`
+	Command     []string `json:"command,omitempty"`
+	TargetURL   string   `json:"targetUrl,omitempty"`
+	HealthPath  string   `json:"healthPath,omitempty"`
+	RestartNote string   `json:"restartNote,omitempty"` // optional warning shown on restart (e.g. interrupts in-flight tool runs)
+}
+
 // PluginProxyConfig configures an optional lazy-started sidecar HTTP service for a game plugin.
 type PluginProxyConfig struct {
-	Prefix     string   `json:"prefix"`
-	Command    []string `json:"command,omitempty"`
-	TargetURL  string   `json:"targetUrl,omitempty"`
-	HealthPath string   `json:"healthPath,omitempty"`
+	Prefix      string   `json:"prefix,omitempty"`
+	Service     string   `json:"service,omitempty"`     // name of a shared service in ProjectConfig.Services
+	Command     []string `json:"command,omitempty"`
+	TargetURL   string   `json:"targetUrl,omitempty"`
+	HealthPath  string   `json:"healthPath,omitempty"`
+	RestartNote string   `json:"restartNote,omitempty"`
 }
 
 // PluginConfig registers a game-specific UI extension and optional API sidecar.
@@ -113,6 +129,8 @@ type PluginConfig struct {
 	Label         string             `json:"label"`
 	TabLabel      string             `json:"tabLabel,omitempty"`
 	Icon          string             `json:"icon,omitempty"`
+	Group         string             `json:"group,omitempty"`       // optional sidebar group heading (e.g. "World", "Towns")
+	PinToTopBar   *bool              `json:"pinToTopBar,omitempty"` // explicit top-bar pinning override for multi-plugin projects
 	UIModule      string             `json:"uiModule,omitempty"`
 	Slots         []string           `json:"slots,omitempty"`
 	AliasEndpoint string             `json:"aliasEndpoint,omitempty"`
@@ -121,18 +139,19 @@ type PluginConfig struct {
 
 // ProjectConfig represents an `asset-studio.json` project manifest.
 type ProjectConfig struct {
-	Schema    string                 `json:"schema"`
-	Project   string                 `json:"project"`
-	Title     string                 `json:"title,omitempty"`
-	Mounts    map[string]MountConfig `json:"mounts,omitempty"`
-	Stores    StoresConfig           `json:"stores,omitempty"`
-	Style     string                 `json:"style,omitempty"`
-	Feed        *FeedConfig        `json:"feed,omitempty"`
-	ExternalCMS *ExternalCMSConfig `json:"externalCms,omitempty"`
-	Catalog     CatalogConfig      `json:"catalog,omitempty"`
-	Pipelines   PipelinesConfig    `json:"pipelines,omitempty"`
-	ImageGen    ImageGenConfig     `json:"imggen,omitempty"`
-	Plugins     []PluginConfig     `json:"plugins,omitempty"`
+	Schema      string                   `json:"schema"`
+	Project     string                   `json:"project"`
+	Title       string                   `json:"title,omitempty"`
+	Mounts      map[string]MountConfig   `json:"mounts,omitempty"`
+	Stores      StoresConfig             `json:"stores,omitempty"`
+	Style       string                   `json:"style,omitempty"`
+	Feed        *FeedConfig              `json:"feed,omitempty"`
+	ExternalCMS *ExternalCMSConfig       `json:"externalCms,omitempty"`
+	Catalog     CatalogConfig            `json:"catalog,omitempty"`
+	Pipelines   PipelinesConfig          `json:"pipelines,omitempty"`
+	ImageGen    ImageGenConfig           `json:"imggen,omitempty"`
+	Services    map[string]ServiceConfig `json:"services,omitempty"`
+	Plugins     []PluginConfig           `json:"plugins,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)
 	RootDir    string `json:"-"`

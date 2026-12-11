@@ -25,6 +25,8 @@ export interface StudioPluginContext {
   onRouteChange: (cb: (path: string) => void) => () => void;
   /** Jump directly to Studio's native AssetDetailView for any catalog asset. */
   openAsset: (assetId: string) => void;
+  /** Cross-plugin navigation: switch to another project plugin tab with an optional sub-route (`&view=`). */
+  openPlugin: (pluginId: string, route?: string, opts?: { replace?: boolean }) => void;
   /** Deep-link directly to Studio's Concepts tab filtered to a subject. */
   openConcept: (subject: string) => void;
   /** Deep-link directly to Studio's Pipelines tab opened on a character/asset workspace dir. */
@@ -59,6 +61,8 @@ interface LoadedPluginModule {
 interface PluginSidecarStatus {
   id: string;
   label: string;
+  service?: string;
+  restartNote?: string;
   state: 'idle' | 'starting' | 'running' | 'crashed' | 'external' | 'ui-only';
   pid?: number;
   port?: number;
@@ -130,6 +134,7 @@ export function PluginTabView({
   plugin,
   pluginRoute,
   onPluginNavigate,
+  onOpenPlugin,
   onOpenAsset,
   onOpenConcept,
   onOpenPipeline,
@@ -140,6 +145,7 @@ export function PluginTabView({
   plugin?: PluginSummary;
   pluginRoute: string;
   onPluginNavigate: (path: string, opts?: { replace?: boolean }) => void;
+  onOpenPlugin: (pluginId: string, route?: string, opts?: { replace?: boolean }) => void;
   onOpenAsset: (assetId: string) => void;
   onOpenConcept?: (subject: string) => void;
   onOpenPipeline?: (dir: string) => void;
@@ -159,6 +165,8 @@ export function PluginTabView({
   navRef.current = onPluginNavigate;
   const openAssetRef = useRef(onOpenAsset);
   openAssetRef.current = onOpenAsset;
+  const openPluginRef = useRef(onOpenPlugin);
+  openPluginRef.current = onOpenPlugin;
   const openConceptRef = useRef(onOpenConcept);
   openConceptRef.current = onOpenConcept;
   const openPipelineRef = useRef(onOpenPipeline);
@@ -236,6 +244,8 @@ export function PluginTabView({
         };
       },
       openAsset: (assetId: string) => openAssetRef.current(assetId),
+      openPlugin: (pluginId: string, route?: string, opts?: { replace?: boolean }) =>
+        openPluginRef.current(pluginId, route, opts),
       openConcept: (subject: string) => openConceptRef.current?.(subject),
       openPipeline: (dir: string) => openPipelineRef.current?.(dir),
       registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
@@ -327,8 +337,15 @@ export function PluginTabView({
             {sidecarStatus && (
               <span
                 class={`as-pill ${stateTone} as-mono`}
-                title={sidecarStatus.logPath ? `Log: ${sidecarStatus.logPath}` : undefined}
+                title={[
+                  sidecarStatus.service ? `Shared service: ${sidecarStatus.service}` : '',
+                  sidecarStatus.logPath ? `Log: ${sidecarStatus.logPath}` : '',
+                  sidecarStatus.restartNote || '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || undefined}
               >
+                {sidecarStatus.service ? `${sidecarStatus.service}: ` : ''}
                 {sidecarStatus.state}
                 {sidecarStatus.pid ? ` · pid ${sidecarStatus.pid}` : ''}
                 {sidecarStatus.restarts > 1 ? ` · ×${sidecarStatus.restarts}` : ''}
@@ -342,9 +359,20 @@ export function PluginTabView({
                 type="button"
                 class="as-btn as-btn-sm"
                 disabled={busyAction !== ''}
+                title={
+                  sidecarStatus.restartNote
+                    ? `Restart ${sidecarStatus.service ? `shared service "${sidecarStatus.service}"` : 'sidecar'} (${sidecarStatus.restartNote})`
+                    : sidecarStatus.service
+                      ? `Restart shared service "${sidecarStatus.service}" (interrupts in-flight runs across plugins using this service)`
+                      : 'Restart plugin sidecar (interrupts in-flight runs)'
+                }
                 onClick={() => void handleRestartSidecar()}
               >
-                {busyAction === 'restart' ? 'Restarting…' : '↻ Restart Sidecar'}
+                {busyAction === 'restart'
+                  ? 'Restarting…'
+                  : sidecarStatus.service
+                    ? `↻ Restart ${sidecarStatus.service}`
+                    : '↻ Restart Sidecar'}
               </button>
             )}
             <button
@@ -454,6 +482,7 @@ export function PluginInspectorSlot({
       navigate: (path: string) => onPluginNavigate(plugin.id, path),
       onRouteChange: () => () => {},
       openAsset: onOpenAsset,
+      openPlugin: (pluginId: string, route?: string) => onPluginNavigate(pluginId, route ?? ''),
       openConcept: (subject: string) => onOpenConcept?.(subject),
       openPipeline: (dir: string) => onOpenPipeline?.(dir),
       registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),

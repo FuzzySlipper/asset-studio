@@ -19,7 +19,7 @@ export interface CustomMeshLoadResult {
 
 export type CustomMeshLoader = (
   url: string,
-  context: { three: typeof THREE },
+  context: { three: typeof THREE; textureBase?: string },
 ) => Promise<CustomMeshLoadResult>;
 
 const customLoaders = new Map<string, CustomMeshLoader>();
@@ -49,13 +49,17 @@ interface PropMeshDoc {
 }
 
 export function createPropMeshLoader(textureBaseUrl?: string): CustomMeshLoader {
-  return async (url) => {
+  return async (url, context) => {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status} loading prop-mesh ${url}`);
     const data = (await res.json()) as PropMeshDoc;
     const group = new THREE.Group();
     const texLoader = new THREE.TextureLoader();
-    const base = textureBaseUrl ?? new URL('./', new URL(url, globalThis.location?.href ?? 'http://localhost/')).href;
+    const origin = globalThis.location?.href ?? 'http://localhost/';
+    const rawBase = context?.textureBase || textureBaseUrl;
+    const base = rawBase
+      ? new URL(rawBase.endsWith('/') ? rawBase : rawBase + '/', origin).href
+      : new URL('./', new URL(url, origin)).href;
 
     for (const part of data.parts ?? []) {
       const geo = new THREE.BufferGeometry();
@@ -95,14 +99,21 @@ export function createPropMeshLoader(textureBaseUrl?: string): CustomMeshLoader 
 
 registerMeshLoader('.prop-mesh.json', createPropMeshLoader());
 
+export type MeshTextureFilter = 'linear' | 'nearest';
+export type MeshShadingMode = 'lit' | 'unlit' | 'flat';
+
 export interface MeshViewerOptions {
   src?: string;
   format?: string;
+  textureBase?: string;
   background?: string;
   showGrid?: boolean;
   wireframe?: boolean;
   autoRotate?: boolean;
   projection?: 'perspective' | 'ortho';
+  textureFilter?: MeshTextureFilter;
+  shading?: MeshShadingMode;
+  pixelScale?: number;
   cameraPreset?: CameraPresetName;
   socketGizmo?: {
     enabled: boolean;
@@ -132,8 +143,11 @@ export interface ReviewPaintMark {
 }
 
 export interface MeshViewerHandle extends ViewportHandle {
-  load(src: string, format?: string): Promise<void>;
+  load(src: string, format?: string, textureBase?: string): Promise<void>;
   setWireframe(enabled: boolean): void;
+  setTextureFilter(filter: MeshTextureFilter): void;
+  setShadingMode(mode: MeshShadingMode): void;
+  setPixelScale(scale: number): void;
   setGrid(visible: boolean): void;
   setAutoRotate(enabled: boolean): void;
   setProjection(projection: 'perspective' | 'ortho'): void;
@@ -179,12 +193,16 @@ const sharedGltfLoader = new GLTFLoader();
  * alongside a triangle mesh in hybrid GLBs are hidden, because Three.js would draw them
  * as frozen 1px dots next to the animated mesh.
  */
-export async function loadMeshSource(src: string, format?: string): Promise<CustomMeshLoadResult> {
+export async function loadMeshSource(
+  src: string,
+  format?: string,
+  textureBase?: string,
+): Promise<CustomMeshLoadResult> {
   const custom = findCustomLoader(src, format);
   let object: THREE.Object3D;
   let animations: THREE.AnimationClip[] = [];
   if (custom) {
-    const res = await custom(src, { three: THREE });
+    const res = await custom(src, { three: THREE, textureBase });
     object = res.object;
     animations = res.animations ?? [];
   } else {
@@ -265,6 +283,9 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
   let grid: THREE.GridHelper | null = null;
   let showGrid = options.showGrid !== false;
   let wireframe = Boolean(options.wireframe);
+  let textureFilter: MeshTextureFilter = options.textureFilter ?? 'linear';
+  let shadingMode: MeshShadingMode = options.shading ?? 'lit';
+  let pixelScale = Math.max(1, Math.min(8, Math.round(options.pixelScale ?? 1)));
   let currentRoot: THREE.Object3D | null = null;
   let mixer: THREE.AnimationMixer | null = null;
   let animations: THREE.AnimationClip[] = [];
@@ -600,17 +621,142 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     }
   };
 
-  const applyWireframe = (enabled: boolean) => {
-    wireframe = enabled;
-    currentRoot?.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if ('wireframe' in m) (m as THREE.MeshStandardMaterial).wireframe = enabled;
+  interface CachedMeshMaterials {
+    original: THREE.Material | THREE.Material[];
+    unlit: THREE.Material | THREE.Material[];
+    origFlatShading: boolean[];
+  }
+  const meshMaterialCache = new Map<THREE.Mesh, CachedMeshMaterials>();
+
+  const buildUnlitClone = (src: THREE.Material): THREE.Material => {
+    const std = src as THREE.MeshStandardMaterial;
+    const basic = new THREE.MeshBasicMaterial({
+      color: std.color ? std.color.clone() : new THREE.Color(0xffffff),
+      map: std.map ?? null,
+      vertexColors: Boolean(std.vertexColors),
+      side: src.side,
+      transparent: src.transparent,
+      opacity: src.opacity,
+      alphaTest: src.alphaTest,
+      wireframe,
+    });
+    basic.name = src.name ? `${src.name}__unlit` : '__unlit';
+    return basic;
+  };
+
+  const ensureCachedMaterials = (mesh: THREE.Mesh): CachedMeshMaterials => {
+    const existing = meshMaterialCache.get(mesh);
+    if (existing) return existing;
+    const orig = mesh.material;
+    const origArr = Array.isArray(orig) ? orig : [orig];
+    const origFlatShading = origArr.map((m) => Boolean((m as THREE.MeshStandardMaterial).flatShading));
+    const unlit = Array.isArray(orig) ? orig.map(buildUnlitClone) : buildUnlitClone(orig);
+    const entry: CachedMeshMaterials = { original: orig, unlit, origFlatShading };
+    meshMaterialCache.set(mesh, entry);
+    return entry;
+  };
+
+  const restoreAndClearMaterialCache = () => {
+    for (const [mesh, entry] of meshMaterialCache.entries()) {
+      mesh.material = entry.original;
+      const unlitArr = Array.isArray(entry.unlit) ? entry.unlit : [entry.unlit];
+      for (const m of unlitArr) {
+        (m as THREE.MeshBasicMaterial).map = null;
+        m.dispose();
+      }
+    }
+    meshMaterialCache.clear();
+  };
+
+  const applyTextureFilterToMaterial = (mat: THREE.Material, filter: MeshTextureFilter) => {
+    const std = mat as THREE.MeshStandardMaterial;
+    const maps = [
+      std.map,
+      std.emissiveMap,
+      std.normalMap,
+      std.roughnessMap,
+      std.metalnessMap,
+      std.aoMap,
+    ];
+    for (const tex of maps) {
+      if (!tex) continue;
+      if (!tex.userData.__asOrigFilter) {
+        tex.userData.__asOrigFilter = {
+          minFilter: tex.minFilter,
+          magFilter: tex.magFilter,
+          generateMipmaps: tex.generateMipmaps,
+        };
+      }
+      if (filter === 'nearest') {
+        tex.minFilter = THREE.NearestFilter;
+        tex.magFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+      } else {
+        const orig = tex.userData.__asOrigFilter as {
+          minFilter: THREE.MinificationTextureFilter;
+          magFilter: THREE.MagnificationTextureFilter;
+          generateMipmaps: boolean;
+        };
+        tex.minFilter = orig.minFilter;
+        tex.magFilter = orig.magFilter;
+        tex.generateMipmaps = orig.generateMipmaps;
+      }
+      tex.needsUpdate = true;
+    }
+  };
+
+  const applyRenderSettingsToRoot = () => {
+    if (!currentRoot) return;
+    currentRoot.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.name === '__review_paint_overlay__') return;
+      const entry = ensureCachedMaterials(obj);
+      const origArr = Array.isArray(entry.original) ? entry.original : [entry.original];
+      const unlitArr = Array.isArray(entry.unlit) ? entry.unlit : [entry.unlit];
+      for (let i = 0; i < origArr.length; i++) {
+        const m = origArr[i] as THREE.MeshStandardMaterial;
+        applyTextureFilterToMaterial(m, textureFilter);
+        if ('wireframe' in m) m.wireframe = wireframe;
+        if ('flatShading' in m) {
+          const wantFlat = shadingMode === 'flat' ? true : entry.origFlatShading[i];
+          if (m.flatShading !== wantFlat) {
+            m.flatShading = wantFlat;
+            m.needsUpdate = true;
+          }
         }
       }
+      for (const um of unlitArr) {
+        if ('wireframe' in um) (um as THREE.MeshBasicMaterial).wireframe = wireframe;
+      }
+      obj.material = shadingMode === 'unlit' ? entry.unlit : entry.original;
     });
   };
+
+  const applyPixelScale = (scale: number) => {
+    pixelScale = Math.max(1, Math.min(8, Math.round(scale || 1)));
+    const w = Math.max(1, container.clientWidth || width);
+    const h = Math.max(1, container.clientHeight || height);
+    const pr = pixelScale > 1 ? 1 / pixelScale : Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(pr);
+    renderer.setSize(w, h, false);
+    renderer.domElement.style.imageRendering = pixelScale > 1 ? 'pixelated' : '';
+  };
+
+  const applyWireframe = (enabled: boolean) => {
+    wireframe = enabled;
+    applyRenderSettingsToRoot();
+  };
+
+  const applyTextureFilter = (filter: MeshTextureFilter) => {
+    textureFilter = filter;
+    applyRenderSettingsToRoot();
+  };
+
+  const applyShadingMode = (mode: MeshShadingMode) => {
+    shadingMode = mode;
+    applyRenderSettingsToRoot();
+  };
+
+  applyPixelScale(pixelScale);
 
   const fit = () => {
     const dist = (fitRadius * 1.6) / Math.sin(THREE.MathUtils.degToRad(perspCamera.fov / 2));
@@ -628,10 +774,10 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     });
   };
 
-  const load = async (src: string, format?: string): Promise<void> => {
+  const load = async (src: string, format?: string, textureBase?: string): Promise<void> => {
     const token = gate.next();
     try {
-      const loaded = await loadMeshSource(src, format);
+      const loaded = await loadMeshSource(src, format, textureBase ?? options.textureBase);
       const loadedObj = loaded.object;
       const loadedClips = loaded.animations ?? [];
 
@@ -641,6 +787,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       }
 
       clearPaintOverlayMeshes();
+      restoreAndClearMaterialCache();
       if (currentRoot) {
         scene.remove(currentRoot);
         disposeObject3D(currentRoot);
@@ -659,7 +806,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       scene.add(currentRoot);
       attachPaintOverlayToRoot(currentRoot);
 
-      if (wireframe) applyWireframe(true);
+      applyRenderSettingsToRoot();
 
       const box = new THREE.Box3().setFromObject(currentRoot);
       modelBox = box.clone();
@@ -720,7 +867,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
     setupSocketGizmo(options.socketGizmo.mode ?? 'translate');
   }
   if (options.src) {
-    void load(options.src, options.format);
+    void load(options.src, options.format, options.textureBase);
   }
 
   const resizeObserver = new ResizeObserver(() => {
@@ -960,6 +1107,9 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       return animations.map((a) => a.name);
     },
     setWireframe: applyWireframe,
+    setTextureFilter: applyTextureFilter,
+    setShadingMode: applyShadingMode,
+    setPixelScale: applyPixelScale,
     setGrid(visible) {
       showGrid = visible;
       if (grid) grid.visible = visible;
@@ -1101,6 +1251,7 @@ export function mountMeshViewer(container: HTMLElement, options: MeshViewerOptio
       window.removeEventListener('pointermove', onPaintPointerMove);
       window.removeEventListener('pointerup', onPaintPointerUp);
       clearPaintOverlayMeshes();
+      restoreAndClearMaterialCache();
       paintTex?.dispose();
       paintOverlayMat?.dispose();
       camListeners.clear();

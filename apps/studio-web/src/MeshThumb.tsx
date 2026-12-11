@@ -51,12 +51,12 @@ async function idbPut(key: string, blob: Blob): Promise<void> {
 /** Object URL per cache key; `null` marks a mesh that failed to render this session. */
 const urlCache = new Map<string, Promise<string | null>>();
 
-function thumbKey(file: AssetFile): string {
-  return `${file.sha256 || `${file.mount}/${file.mountPath}:${file.bytes}`}:v${MESH_THUMBNAIL_VERSION}:${THUMB_SIZE}`;
+function thumbKey(file: AssetFile, textureBase?: string): string {
+  return `${file.sha256 || `${file.mount}/${file.mountPath}:${file.bytes}`}:v${MESH_THUMBNAIL_VERSION}:${THUMB_SIZE}${textureBase ? `:${textureBase}` : ''}`;
 }
 
-function loadMeshThumbUrl(projectId: string, file: AssetFile): Promise<string | null> {
-  const key = thumbKey(file);
+function loadMeshThumbUrl(projectId: string, file: AssetFile, textureBase?: string): Promise<string | null> {
+  const key = thumbKey(file, textureBase);
   let entry = urlCache.get(key);
   if (!entry) {
     entry = (async () => {
@@ -64,7 +64,7 @@ function loadMeshThumbUrl(projectId: string, file: AssetFile): Promise<string | 
       if (cached) return URL.createObjectURL(cached);
       await pluginLoadersReady();
       try {
-        const blob = await renderMeshThumbnail(mediaUrl(projectId, file), { size: THUMB_SIZE });
+        const blob = await renderMeshThumbnail(mediaUrl(projectId, file), { size: THUMB_SIZE, textureBase });
         void idbPut(key, blob);
         return URL.createObjectURL(blob);
       } catch (err) {
@@ -84,11 +84,13 @@ function loadMeshThumbUrl(projectId: string, file: AssetFile): Promise<string | 
 export function MeshThumb({
   projectId,
   file,
+  textureBase,
   alt,
   fallback,
 }: {
   projectId: string;
   file: AssetFile;
+  textureBase?: string;
   alt: string;
   fallback: ComponentChildren;
 }) {
@@ -120,13 +122,13 @@ export function MeshThumb({
     if (!visible) return;
     let cancelled = false;
     setUrl(null);
-    void loadMeshThumbUrl(projectId, file).then((u) => {
+    void loadMeshThumbUrl(projectId, file, textureBase).then((u) => {
       if (!cancelled) setUrl(u);
     });
     return () => {
       cancelled = true;
     };
-  }, [visible, projectId, file.sha256, file.mount, file.mountPath]);
+  }, [visible, projectId, file.sha256, file.mount, file.mountPath, textureBase]);
 
   return (
     <span ref={hostRef} class="as-mesh-thumb">

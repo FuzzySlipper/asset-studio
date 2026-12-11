@@ -333,7 +333,11 @@ func (s *Store) ListReviews(scope string, liveHashes map[string]string) ([]Revie
 		_ = json.Unmarshal([]byte(aliasesStr), &r.Aliases)
 		live := ""
 		if liveHashes != nil {
-			live = liveHashes[r.AssetID]
+			if v, ok := liveHashes[r.AssetID]; ok {
+				live = v
+			} else if v, ok := liveHashes["*"]; ok {
+				live = v
+			}
 		}
 		out = append(out, *projectReview(r, live))
 	}

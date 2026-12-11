@@ -120,3 +120,82 @@ http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
 		t.Fatalf("explicit Restart failed: err=%v st=%+v", err, st3)
 	}
 }
+
+func TestSharedSupervisedServiceAcrossMultiplePlugins(t *testing.T) {
+	projDir := t.TempDir()
+	logDir := t.TempDir()
+	script := filepath.Join(projDir, "shared_sidecar.py")
+	pyCode := `import http.server, os, sys
+port = int(sys.argv[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/health':
+            self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
+        elif self.path == '/pid':
+            self.send_response(200); self.end_headers(); self.wfile.write(str(os.getpid()).encode())
+        else:
+            self.send_response(404); self.end_headers()
+    def log_message(self, fmt, *args):
+        pass
+http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
+`
+	if err := os.WriteFile(script, []byte(pyCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManagerWithServices(
+		"wandering-test",
+		projDir,
+		map[string]config.ServiceConfig{
+			"wandering-api": {
+				Label:       "Wandering API",
+				Command:     []string{"python3", script, "{port}"},
+				HealthPath:  "/health",
+				RestartNote: "Interrupts in-flight cave/WorldSketch runs",
+			},
+		},
+		[]config.PluginConfig{
+			{ID: "world", Label: "World", APIProxy: &config.PluginProxyConfig{Service: "wandering-api"}},
+			{ID: "towns", Label: "Towns", APIProxy: &config.PluginProxyConfig{Service: "wandering-api"}},
+			{ID: "globe", Label: "Globe", APIProxy: &config.PluginProxyConfig{Service: "wandering-api"}},
+		},
+	)
+	mgr.SetLogDir(logDir)
+	defer mgr.Close()
+
+	// Requests via "world", "towns", and directly via service ID "wandering-api" must hit the exact same PID.
+	r1 := httptest.NewRecorder()
+	mgr.ServePlugin("world", "/pid", r1, httptest.NewRequest(http.MethodGet, "/pid", nil))
+	r2 := httptest.NewRecorder()
+	mgr.ServePlugin("towns", "/pid", r2, httptest.NewRequest(http.MethodGet, "/pid", nil))
+	r3 := httptest.NewRecorder()
+	mgr.ServePlugin("wandering-api", "/pid", r3, httptest.NewRequest(http.MethodGet, "/pid", nil))
+
+	if r1.Code != 200 || r2.Code != 200 || r3.Code != 200 {
+		t.Fatalf("unexpected status codes: %d %d %d", r1.Code, r2.Code, r3.Code)
+	}
+	pid := r1.Body.String()
+	if pid == "" || r2.Body.String() != pid || r3.Body.String() != pid {
+		t.Fatalf("expected shared PID across plugins and service, got world=%q towns=%q svc=%q", pid, r2.Body.String(), r3.Body.String())
+	}
+
+	statuses := mgr.Statuses()
+	if len(statuses) != 3 {
+		t.Fatalf("expected 3 plugin statuses, got %d", len(statuses))
+	}
+	for _, st := range statuses {
+		if st.Service != "wandering-api" || st.State != "running" || st.RestartNote == "" || !strings.HasSuffix(st.LogPath, "service-wandering-api.log") {
+			t.Fatalf("unexpected shared service status: %+v", st)
+		}
+	}
+
+	// Restarting via one plugin restarts the shared service for all plugins.
+	if _, err := mgr.Restart("globe"); err != nil {
+		t.Fatalf("restart via shared plugin failed: %v", err)
+	}
+	r4 := httptest.NewRecorder()
+	mgr.ServePlugin("world", "/pid", r4, httptest.NewRequest(http.MethodGet, "/pid", nil))
+	if r4.Body.String() == pid {
+		t.Fatalf("expected new PID after shared service restart, still got %s", pid)
+	}
+}

@@ -1,4 +1,4 @@
-import type { ReviewPaintMode } from '@asset-studio/viewer-mesh';
+import type { MeshShadingMode, MeshTextureFilter, ReviewPaintMode } from '@asset-studio/viewer-mesh';
 
 export type StageSurfaceTabId = 'render' | 'review' | (string & {});
 
@@ -9,6 +9,9 @@ export interface StagePrefs {
     ortho: boolean;
     grid: boolean;
     autoRotate: boolean;
+    textureFilter: MeshTextureFilter;
+    shading: MeshShadingMode;
+    pixelScale: number;
     cameraPreset: string;
   };
   vdtm: {
@@ -42,6 +45,9 @@ export const DEFAULT_STAGE_PREFS: StagePrefs = {
     ortho: false,
     grid: true,
     autoRotate: false,
+    textureFilter: 'linear',
+    shading: 'lit',
+    pixelScale: 1,
     cameraPreset: '',
   },
   vdtm: {

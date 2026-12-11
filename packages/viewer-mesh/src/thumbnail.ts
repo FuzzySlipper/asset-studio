@@ -4,6 +4,8 @@ import { disposeObject3D, loadMeshSource } from './viewer.js';
 export interface MeshThumbnailOptions {
   /** Explicit loader format/extension, as for `<as-mesh-viewer format>`. */
   format?: string;
+  /** Explicit texture base URL, as for `<as-mesh-viewer texture-base>`. */
+  textureBase?: string;
   /** Square output size in pixels. Default 256. */
   size?: number;
   /** Background colour; `null` renders transparent. Default `null`. */
@@ -154,7 +156,7 @@ function tightenFraming(camera: THREE.PerspectiveCamera, center: THREE.Vector3, 
 
 async function renderOnce(src: string, opts: MeshThumbnailOptions): Promise<Blob> {
   const size = Math.max(16, Math.round(opts.size ?? 256));
-  const { object } = await loadMeshSource(src, opts.format);
+  const { object } = await loadMeshSource(src, opts.format, opts.textureBase);
   try {
     await waitForTextures(object, 6000);
     const scene = buildScene(opts.background ?? null);

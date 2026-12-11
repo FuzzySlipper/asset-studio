@@ -391,3 +391,105 @@ func TestPipelineManifestCharacterStageAssets(t *testing.T) {
 		t.Fatalf("expected video + subfolder image in 08-final, got %+v", got)
 	}
 }
+
+func TestTextureBasesAndNonCatalogReviews(t *testing.T) {
+	projDir := t.TempDir()
+	hubDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(projDir, "content/game/models"), 0o755)
+	_ = os.WriteFile(filepath.Join(projDir, "asset-studio.json"), []byte(`{
+		"schema": "asset-studio/1",
+		"project": "wandering-unit",
+		"mounts": {
+			"runtime": {"path": "content/game", "readonly": true, "textureBase": "."}
+		},
+		"catalog": {
+			"categories": [
+				{"id": "models", "runtime": "content/game/models", "textureBase": "runtime"}
+			]
+		}
+	}`), 0o644)
+
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		RepoRoot:    projDir,
+		HubStoreDir: hubDir,
+		HubMode:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. S-A3: GET /api/v1/projects resolves explicit mount & category textureBases deterministically.
+	pResp, err := http.Get(ts.URL + "/api/v1/projects")
+	if err != nil || pResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/projects failed: err=%v resp=%v", err, pResp)
+	}
+	var projPayload struct {
+		Projects []struct {
+			ID                   string            `json:"id"`
+			MountTextureBases    map[string]string `json:"mountTextureBases"`
+			CategoryTextureBases map[string]string `json:"categoryTextureBases"`
+		} `json:"projects"`
+	}
+	_ = json.NewDecoder(pResp.Body).Decode(&projPayload)
+	_ = pResp.Body.Close()
+	wantBase := "/api/v1/p/wandering-unit/media/runtime/"
+	if len(projPayload.Projects) != 1 ||
+		projPayload.Projects[0].MountTextureBases["runtime"] != wantBase ||
+		projPayload.Projects[0].CategoryTextureBases["models"] != wantBase {
+		t.Fatalf("unexpected textureBases: %+v", projPayload.Projects)
+	}
+
+	// 2. S-A4: Non-catalog review subjects (e.g. scope=golden, assetId=poi:-459:128) persist & project staleness via liveHash.
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/p/wandering-unit/reviews",
+		strings.NewReader(`{"scope":"golden","assetId":"poi:-459:128","rating":"good","marked":true,"note":"nice cove","contentHash":"fp-v1"}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT non-catalog review failed: err=%v resp=%v", err, putResp)
+	}
+	_ = putResp.Body.Close()
+
+	// Matching liveHash -> stale: false
+	rFresh, err := http.Get(ts.URL + "/api/v1/p/wandering-unit/reviews?scope=golden&assetId=poi:-459:128&liveHash=fp-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listFresh struct {
+		Reviews []struct {
+			Scope   string `json:"scope"`
+			AssetID string `json:"assetId"`
+			Note    string `json:"note"`
+			Stale   bool   `json:"stale"`
+		} `json:"reviews"`
+	}
+	_ = json.NewDecoder(rFresh.Body).Decode(&listFresh)
+	_ = rFresh.Body.Close()
+	if len(listFresh.Reviews) != 1 || listFresh.Reviews[0].Stale || listFresh.Reviews[0].Note != "nice cove" {
+		t.Fatalf("expected 1 fresh golden review, got %+v", listFresh.Reviews)
+	}
+
+	// Bumped generator fingerprint -> stale: true
+	rStale, err := http.Get(ts.URL + "/api/v1/p/wandering-unit/reviews?scope=golden&liveHash=fp-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listStale struct {
+		Reviews []struct {
+			AssetID string `json:"assetId"`
+			Stale   bool   `json:"stale"`
+		} `json:"reviews"`
+	}
+	_ = json.NewDecoder(rStale.Body).Decode(&listStale)
+	_ = rStale.Body.Close()
+	if len(listStale.Reviews) != 1 || !listStale.Reviews[0].Stale {
+		t.Fatalf("expected 1 stale golden review on fp-v2, got %+v", listStale.Reviews)
+	}
+}

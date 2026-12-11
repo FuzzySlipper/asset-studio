@@ -395,14 +395,39 @@ export function App() {
   const samplingClass = pixelated ? 'sampling-nearest' : 'sampling-linear';
 
   const tabPlugins = (activeProjectSummary?.plugins ?? []).filter(
-    (p) => Boolean(p.uiModule) && (!p.slots || p.slots.some((s) => s === 'tab' || s === 'playtest' || s === 'page')),
+    (p) => Boolean(p.uiModule) && (!p.slots || p.slots.some((s) => s === 'tab' || s === 'sidebar-tab' || s === 'playtest' || s === 'page')),
+  );
+  // S-A2: Keep top bar uncluttered on multi-plugin projects (3+ plugins stay grouped in sidebar unless pinToTopBar: true).
+  const topBarPlugins = tabPlugins.filter((p) => {
+    if (p.pinToTopBar === true) return true;
+    if (p.pinToTopBar === false) return false;
+    if (p.slots?.includes('sidebar-tab') && !p.slots.includes('tab')) return false;
+    return tabPlugins.length <= 2;
+  });
+  const groupedSidebarPlugins = useMemo(() => {
+    const groups = new Map<string, typeof tabPlugins>();
+    for (const p of tabPlugins) {
+      const label = (p.group ?? '').trim() || 'Project Plugins';
+      const bucket = groups.get(label) ?? [];
+      bucket.push(p);
+      groups.set(label, bucket);
+    }
+    return Array.from(groups.entries());
+  }, [tabPlugins]);
+  const catalogIdSet = useMemo(() => new Set(records.map((r) => r.id)), [records]);
+  const nonCatalogReviews = useMemo(
+    () =>
+      Object.values(reviews)
+        .filter((r) => !catalogIdSet.has(r.assetId) && (r.note || r.rating || r.marked || r.status !== 'draft'))
+        .sort((a, b) => (a.scope + '/' + a.assetId).localeCompare(b.scope + '/' + b.assetId)),
+    [reviews, catalogIdSet],
   );
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     { id: 'overview', label: 'Overview' },
     { id: 'catalog', label: 'Assets', badge: records.length },
     { id: 'feed', label: '📡 Feed' },
     { id: 'pipelines', label: 'Pipelines' },
-    ...tabPlugins.map((p) => ({
+    ...topBarPlugins.map((p) => ({
       id: `plugin:${p.id}` as NavTab,
       label: `${p.icon ? `${p.icon} ` : '🧩 '}${p.tabLabel || p.label}`,
     })),
@@ -561,10 +586,10 @@ export function App() {
             </button>
           ))}
 
-          {tabPlugins.length > 0 && (
+          {groupedSidebarPlugins.map(([groupTitle, groupItems]) => (
             <>
-              <div class="as-nav-section">Project Plugins</div>
-              {tabPlugins.map((p) => {
+              <div key={`hdr-${groupTitle}`} class="as-nav-section">{groupTitle}</div>
+              {groupItems.map((p) => {
                 const tabId = `plugin:${p.id}` as NavTab;
                 return (
                   <button
@@ -581,7 +606,7 @@ export function App() {
                 );
               })}
             </>
-          )}
+          ))}
         </aside>
 
         <main class="as-main">
@@ -604,6 +629,8 @@ export function App() {
               inspectorPlugins={(activeProjectSummary?.plugins ?? []).filter((p) => p.slots?.includes('inspector'))}
               onPluginNavigate={(pluginId, path) => navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path })}
               onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
+              mountTextureBases={activeProjectSummary?.mountTextureBases}
+              categoryTextureBases={activeProjectSummary?.categoryTextureBases}
               onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
               onUpdateStagePrefs={updateStagePrefs}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
@@ -891,6 +918,10 @@ export function App() {
                                   <span>{rec.kind}</span>
                                 </div>
                               }
+                              textureBase={
+                                activeProjectSummary?.categoryTextureBases?.[rec.category] ||
+                                (meshFile.mount ? activeProjectSummary?.mountTextureBases?.[meshFile.mount] : undefined)
+                              }
                             />
                           ) : (
                             <div class="as-stage-glyph">
@@ -1090,6 +1121,44 @@ export function App() {
               <div class="as-stats-grid">
                 <div class="as-stat-card">
                   <div class="as-stat-val">{data?.catalog.provenance.sourceFiles.length ?? 0}</div>
+              {nonCatalogReviews.length > 0 && (
+                <div class="as-panel">
+                  <h3>Domain &amp; Plugin Reviews (Non-Catalog Subjects · {nonCatalogReviews.length})</h3>
+                  <div class="as-list">
+                    {nonCatalogReviews.map((rev) => {
+                      const targetPlugin =
+                        tabPlugins.find((p) => p.id === rev.scope) ||
+                        (rev.scope === 'golden' ? tabPlugins.find((p) => p.id === 'world' || p.id === 'atlas') : undefined);
+                      return (
+                        <div key={`${rev.scope}/${rev.assetId}`} class="as-list-row">
+                          <div>
+                            <span class="as-pill as-pill-muted">{rev.scope}</span>{' '}
+                            <strong class="as-mono">{rev.assetId}</strong>{' '}
+                            {rev.rating === 'good' && <span class="as-pill as-pill-ok">good</span>}
+                            {rev.rating === 'maybe' && <span class="as-pill as-pill-gold">maybe</span>}
+                            {rev.rating === 'bad' && <span class="as-pill as-pill-err">fix</span>}
+                            {rev.marked && <span class="as-pill as-pill-gold">★ marked</span>}
+                            {rev.stale && <span class="as-pill as-pill-warn">stale</span>}
+                            {rev.note && <span style="margin-left:6px">{rev.note}</span>}
+                            <div class="as-muted as-mono" style="font-size:10.5px;margin-top:2px">
+                              {rev.contentHash ? `rev ${rev.contentHash.slice(0, 12)}` : ''} {rev.updatedAt ? `· ${rev.updatedAt}` : ''}
+                            </div>
+                          </div>
+                          {targetPlugin && (
+                            <button
+                              type="button"
+                              class="as-btn as-btn-sm"
+                              onClick={() => navigate({ tab: `plugin:${targetPlugin.id}` as NavTab, assetId: '', pluginView: '' })}
+                            >
+                              Open {targetPlugin.tabLabel || targetPlugin.label} →
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
                   <div class="as-stat-lbl">Source Manifests</div>
                 </div>
                 <div class="as-stat-card">
@@ -1153,6 +1222,9 @@ export function App() {
               plugin={activeProjectSummary?.plugins?.find((p) => `plugin:${p.id}` === route.tab)}
               pluginRoute={route.pluginView ?? ''}
               onPluginNavigate={(path, opts) => navigate({ pluginView: path }, opts)}
+              onOpenPlugin={(pluginId, path, opts) =>
+                navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path ?? '' }, opts)
+              }
               onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId, pluginView: '' })}
               onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
               onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
@@ -1194,6 +1266,8 @@ function AssetDetailView({
   onUpdateReview,
   onGeneratePortraitStates,
   onOpenWorkflow,
+  mountTextureBases,
+  categoryTextureBases,
   onAnnotated,
   onToast,
 }: {
@@ -1221,6 +1295,8 @@ function AssetDetailView({
   onGeneratePortraitStates: (base: AssetRecord) => void;
   onOpenWorkflow: (wfId: string, version?: number) => void;
   onAnnotated: () => void;
+  mountTextureBases?: Record<string, string>;
+  categoryTextureBases?: Record<string, string>;
   onToast: (msg: string) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1716,7 +1792,16 @@ function AssetDetailView({
                   {thumb ? (
                     <img src={thumb} alt="" class={samplingClass} loading="lazy" />
                   ) : recordMeshFile(sib) ? (
-                    <MeshThumb projectId={projectId} file={recordMeshFile(sib)!} alt="" fallback={kindGlyph(sib.kind)} />
+                    <MeshThumb
+                      projectId={projectId}
+                      file={recordMeshFile(sib)!}
+                      textureBase={
+                        categoryTextureBases?.[sib.category] ||
+                        (recordMeshFile(sib)!.mount ? mountTextureBases?.[recordMeshFile(sib)!.mount] : undefined)
+                      }
+                      alt=""
+                      fallback={kindGlyph(sib.kind)}
+                    />
                   ) : (
                     kindGlyph(sib.kind)
                   )}
@@ -2388,6 +2473,10 @@ function AssetDetailView({
                     class="as-btn as-btn-sm as-btn-primary"
                     onClick={() => onGeneratePortraitStates(portraitStrip.states.base!)}
                   >
+                texture-base={
+                  categoryTextureBases?.[record.category] ||
+                  (currentFile?.mount ? mountTextureBases?.[currentFile.mount] : undefined)
+                }
                     ↻ Generate Missing States
                   </button>
                 )}

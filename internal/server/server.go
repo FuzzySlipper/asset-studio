@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -164,7 +165,7 @@ func New(opts Options) (*Server, error) {
 			}
 			igRepo.AttachHub(hr, cfg.Project)
 		}
-		pm := plugins.NewManager(cfg.Project, cfg.RootDir, cfg.Plugins)
+		pm := plugins.NewManagerWithServices(cfg.Project, cfg.RootDir, cfg.Services, cfg.Plugins)
 		pm.SetStudioURLs(s.localAPIURL, s.publicURL)
 		rt := &ProjectRuntime{
 			Config:    cfg,
@@ -260,20 +261,32 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 	for _, id := range s.projectOrder {
 		rt := s.projects[id]
 		roMounts := make([]string, 0)
+		mountTextureBases := make(map[string]string)
 		for name, mc := range rt.Config.Mounts {
 			if mc.ReadOnly {
 				roMounts = append(roMounts, name)
 			}
+			if tb := strings.TrimSpace(mc.TextureBase); tb != "" {
+				mountTextureBases[name] = resolveTextureBaseURL(rt.Config, name, tb)
+			}
+		}
+		categoryTextureBases := make(map[string]string)
+		for _, rule := range rt.Config.Catalog.Categories {
+			if tb := strings.TrimSpace(rule.TextureBase); tb != "" {
+				categoryTextureBases[rule.ID] = resolveTextureBaseURL(rt.Config, "", tb)
+			}
 		}
 		sort.Strings(roMounts)
 		entry := map[string]any{
-			"id":             rt.Config.Project,
-			"title":          rt.Config.Title,
-			"rootDir":        rt.Config.RootDir,
-			"style":          rt.Config.Style,
-			"plugins":        rt.Config.Plugins,
-			"hasFeed":        true,
-			"readOnlyMounts": roMounts,
+			"id":                   rt.Config.Project,
+			"title":                rt.Config.Title,
+			"rootDir":              rt.Config.RootDir,
+			"style":                rt.Config.Style,
+			"plugins":              rt.Config.Plugins,
+			"hasFeed":              true,
+			"readOnlyMounts":       roMounts,
+			"mountTextureBases":    mountTextureBases,
+			"categoryTextureBases": categoryTextureBases,
 		}
 		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
 			entry["externalCms"] = rt.Config.ExternalCMS
@@ -514,7 +527,7 @@ func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, 
 		}
 		igRepo.AttachHub(hr, nextCfg.Project)
 	}
-	pm := plugins.NewManager(nextCfg.Project, nextCfg.RootDir, nextCfg.Plugins)
+	pm := plugins.NewManagerWithServices(nextCfg.Project, nextCfg.RootDir, nextCfg.Services, nextCfg.Plugins)
 	pm.SetStudioURLs(s.localAPIURL, s.publicURL)
 	nextRT := &ProjectRuntime{
 		Config:    nextCfg,
@@ -588,10 +601,25 @@ func (s *Server) handleCatalog(rt *ProjectRuntime, w http.ResponseWriter, _ *htt
 
 func (s *Server) handleListReviews(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
-	reviews, err := rt.Store.ListReviews(scope, nil)
+	assetID := strings.TrimSpace(r.URL.Query().Get("assetId"))
+	liveHash := strings.TrimSpace(r.URL.Query().Get("liveHash"))
+	var liveHashes map[string]string
+	if liveHash != "" {
+		liveHashes = map[string]string{"*": liveHash}
+	}
+	reviews, err := rt.Store.ListReviews(scope, liveHashes)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if assetID != "" {
+		filtered := make([]store.Review, 0, 1)
+		for _, rev := range reviews {
+			if rev.AssetID == assetID {
+				filtered = append(filtered, rev)
+			}
+		}
+		reviews = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reviews": reviews})
 }
@@ -974,4 +1002,50 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+// resolveTextureBaseURL deterministically converts a MountConfig.TextureBase or CategoryRule.TextureBase
+// into a trailing-slash URL for <as-mesh-viewer texture-base="..."> (zero fallback probing).
+func resolveTextureBaseURL(cfg *config.ProjectConfig, mountName, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "/") {
+		return strings.TrimRight(raw, "/") + "/"
+	}
+	apiPrefix := "/api/v1/p/" + url.PathEscape(cfg.Project) + "/media/"
+	if mountName != "" {
+		clean := strings.Trim(filepath.ToSlash(filepath.Clean(raw)), "/")
+		if clean == "" || clean == "." {
+			return apiPrefix + url.PathEscape(mountName) + "/"
+		}
+		return apiPrefix + url.PathEscape(mountName) + "/" + clean + "/"
+	}
+	if _, ok := cfg.Mounts[raw]; ok {
+		return apiPrefix + url.PathEscape(raw) + "/"
+	}
+	absTarget := cfg.ResolvePath(raw)
+	bestMount := ""
+	bestRel := ""
+	bestDepth := -1
+	for name, mc := range cfg.Mounts {
+		mRoot := cfg.ResolvePath(mc.Path)
+		rel, err := filepath.Rel(mRoot, absTarget)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		if len(mRoot) > bestDepth {
+			bestDepth = len(mRoot)
+			bestMount = name
+			bestRel = strings.Trim(filepath.ToSlash(rel), "/")
+		}
+	}
+	if bestMount == "" {
+		return ""
+	}
+	if bestRel == "" || bestRel == "." {
+		return apiPrefix + url.PathEscape(bestMount) + "/"
+	}
+	return apiPrefix + url.PathEscape(bestMount) + "/" + bestRel + "/"
 }

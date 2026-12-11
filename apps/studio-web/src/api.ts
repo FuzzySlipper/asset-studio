@@ -3,8 +3,14 @@ export interface PluginSummary {
   label: string;
   tabLabel?: string;
   icon?: string;
+  group?: string;
+  pinToTopBar?: boolean;
   uiModule?: string;
   slots?: string[];
+  apiProxy?: {
+    service?: string;
+    restartNote?: string;
+  };
 }
 
 export interface ProjectSummary {
@@ -14,6 +20,8 @@ export interface ProjectSummary {
   style?: string;
   hasFeed: boolean;
   readOnlyMounts?: string[];
+  mountTextureBases?: Record<string, string>;
+  categoryTextureBases?: Record<string, string>;
   externalCms?: {
     baseUrl: string;
     label?: string;
