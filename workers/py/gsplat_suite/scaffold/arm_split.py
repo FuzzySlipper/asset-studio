@@ -65,28 +65,47 @@ def colour_vote(mixed, armled, bodyled, means, rgb, k=24, decisive=0.6):
 ISLAND_BONES = ('LeftHand', 'RightHand', 'LeftForeArm', 'RightForeArm')
 
 
-def strip_islands(bones, w, names, means, units_per_metre, link_m=0.02, min_weight=0.05):
+def strip_islands(bones, w, names, means, units_per_metre, link_m=0.02, min_weight=0.05, on_body=0.5, max_share=0.25,
+                  report=None):
     """hand_islands.py's rule (npc-468, 2026-11-25), for hands and forearms: the Gaussians with more than min_weight on one of
     ISLAND_BONES (a hand with its fingers) split into pieces that touch within link_m (or 2.5 times their median spacing, if more);
-    the largest piece is that limb, and every other piece takes the binding of its nearest Gaussian not on that bone. The binding
-    gives a resting hand the pouch or strap under it (its reach is 2.4 times the body's); with the arm split those pieces no
-    longer stretch, they ride the lifted forearm as a clump (npc-501's pouch in the combat idle, rusty-dagger #11531)."""
+    the largest piece is that limb. The binding gives a resting hand the pouch or strap under it (its reach is 2.4 times the
+    body's); with the arm split those pieces no longer stretch, they ride the lifted forearm as a clump (npc-501's pouch in the
+    combat idle, rusty-dagger #11531). Such a piece takes the binding of its nearest Gaussian not on that bone.
+
+    Only a piece that lies on the body moves: at least on_body of its Gaussians within the link of a Gaussian on no arm bone, and
+    at most max_share of the limb's main piece. A held weapon is the hand's too, and its parts the bake left apart from the hand
+    stand off the body or are large: npc-471's blade, the heads and feet of npc-458's and npc-468's staffs, npc-469's axe
+    handle (500-1,650 Gaussians a fighter) would have been torn off the hand without this (2026-12-11). With report (a list),
+    each moved piece's indices are appended to it."""
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
     bones = bones.copy(); w = w.copy(); P = np.asarray(means, np.float64); bare = [_bare(n) for n in names]; out = {}
+    arm_ids = [i for i, n in enumerate(bare) if n.startswith(('LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand'))]
+    body = np.flatnonzero((w * np.isin(bones, arm_ids)).sum(1) <= min_weight)
+    btree = cKDTree(P[body]) if len(body) else None
     for limb in ISLAND_BONES:
         hid = [i for i, n in enumerate(bare) if n.startswith(limb) and (limb.endswith('Hand') or n == limb)]
         hw = (w * np.isin(bones, hid)).sum(1)
         m = np.flatnonzero(hw > min_weight)
-        if len(m) < 2:
+        if len(m) < 2 or btree is None:
             continue
         tr = cKDTree(P[m]); spacing = float(np.median(tr.query(P[m], 2)[0][:, 1])) / units_per_metre
         link = max(link_m, 2.5 * spacing)
         _, lab = connected_components(tr.sparse_distance_matrix(tr, link * units_per_metre), directed=False)
-        keep = np.bincount(lab).argmax(); stray = m[lab != keep]; others = np.flatnonzero(hw <= min_weight)
+        sizes = np.bincount(lab); keep = sizes.argmax(); others = np.flatnonzero(hw <= min_weight)
+        near = btree.query(P[m], distance_upper_bound=link * units_per_metre)[0] < np.inf
+        moved = []
+        for k in np.flatnonzero(sizes):
+            if k == keep or sizes[k] > max_share * sizes[keep] or near[lab == k].mean() < on_body:
+                continue
+            moved.append(m[lab == k])
+        stray = np.concatenate(moved) if moved else np.array([], int)
         if len(stray) and len(others):
             src = others[cKDTree(P[others]).query(P[stray])[1]]
             bones[stray] = bones[src]; w[stray] = w[src]
+            if report is not None:
+                report.extend(moved)
         out[limb] = int(len(stray))
     return bones, w, out
 
