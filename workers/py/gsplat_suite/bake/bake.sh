@@ -260,7 +260,7 @@ vace)
     VLOCK=/tmp/gpu-lab-claude.lock; VCOMFY=http://192.168.1.20:8188; VRES=lab-wan-vace
     # VACE is ComfyUI, not gsplat: on a Halo bake it still runs on the 5090 (12 min there against r0's 7x Halo slow-down; Patch
     # 2026-11-18: moving some stages back is fine), unless VACE_GPU names the Halo or the lab's ComfyUI doesn't answer.
-    VG=${VACE_GPU:-gpu-lab}; [ -e ~/.local/state/gpu-lab-off ] && VG=$G0; [ "$VG" = gpu-lab ] && ! curl -sf -m 10 $VCOMFY/queue > /dev/null && VG=$G0
+    VG=${VACE_GPU:-gpu-lab}; { [ -e ~/.local/state/gpu-lab-off ] || [ -n "${NO_LAB:-}" ]; } && VG=$G0; [ "$VG" = gpu-lab ] && ! curl -sf -m 10 $VCOMFY/queue > /dev/null && VG=$G0
     [ "$G0" != gpu-lab ] && [ "$VG" = gpu-lab ] && echo "vace $ring on the 5090's ComfyUI"
     GPU=$VG
     [ "$GPU" != gpu-lab ] && { VLOCK=/tmp/halo-gpu-$GPU.lock; VRES=${GPU#den-}-comfy; VCOMFY=http://$(case $GPU in den-m5) echo 192.168.1.24;; den-nimo) echo 192.168.1.23;; esac):8188; }
@@ -275,7 +275,8 @@ vace)
     }
     # a Halo's ComfyUI can crash mid-job (den-m5, 2026-11-24: SEGV/ABRT three times on model loads after gsplat work): retry the
     # ring once on the 5090 when it answers
-    vrun || { [ "$GPU" != gpu-lab ] && curl -sf -m 10 http://192.168.1.20:8188/queue > /dev/null && { echo "vace $ring failed on $GPU; again on the 5090"
+    # NO_LAB=1: never fall back to the 5090 (a task whose host clearance does not cover the lab; npc-557, 2026-12-11)
+    vrun || { [ "$GPU" != gpu-lab ] && [ -z "${NO_LAB:-}" ] && curl -sf -m 10 http://192.168.1.20:8188/queue > /dev/null && { echo "vace $ring failed on $GPU; again on the 5090"
       GPU=gpu-lab VLOCK=/tmp/gpu-lab-claude.lock VCOMFY=http://192.168.1.20:8188 VRES=lab-wan-vace; export GPU VCOMFY VRES; vrun; }; } || { echo "FAILED $ring"; exit 1; }
     echo "$ring $(( $(date +%s) - t0 )) s" | tee -a $OUT/times.txt; SEED=$((SEED+1))
   done ;;
