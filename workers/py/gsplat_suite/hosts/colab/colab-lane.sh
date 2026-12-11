@@ -25,7 +25,9 @@ for try in 1 2 3; do
   workers/py/gsplat_suite/hosts/runpod/setup.sh $first >> $D/$SES.log 2>&1 && break
   echo "!! setup try $try failed (rc $?) $(date +%T)" >> $D/$SES.log; ssh -O exit $first >> $D/$SES.log 2>&1
   [ $try = 3 ] && { echo "!! setup failed" >> $D/$SES.log; for x in "$@"; do echo "!! ${x#*:} failed at setup" >> $D/${x#*:}-colab.log; done; exit 1; }
-  timeout 60 tail -f /dev/null
+  # Patch 2026-12-11: Colab answers 503 when flooded (H100 and L4 refused for 20 min while a G4 came at once), and many users report
+  # an automatic block after too many retries: wait long between tries (COLAB_RETRY_WAIT seconds, default 15 min)
+  timeout ${COLAB_RETRY_WAIT:-900} tail -f /dev/null
 done
 printf 'setup\t-\t%s\t%s\n' $t0 $(date +%s) >> $T
 # Keepalive: Colab reclaims a runtime left with no SSH connection for about half an hour. VACE, match and r1data run off the runtime
