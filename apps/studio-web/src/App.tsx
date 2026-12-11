@@ -536,8 +536,9 @@ export function App() {
           />
           {projectsMeta && projectsMeta.projects.length > 1 && (
             <select
-              class="as-select"
+              class="as-select as-topbar-select as-project-select"
               value={route.project}
+              title={activeProjectSummary?.title || route.project}
               onChange={(e) =>
                 navigate({
                   project: (e.target as HTMLSelectElement).value,
@@ -558,11 +559,17 @@ export function App() {
             </select>
           )}
           {worktreesInfo && (worktreesInfo.enabled || worktreesInfo.worktrees.length > 1) && (
-            <div style="display:inline-flex;align-items:center;gap:4px">
+            <div style="display:inline-flex;align-items:center;gap:4px;min-width:0">
               <select
-                class="as-select"
+                class="as-select as-topbar-select as-worktree-select"
                 aria-label="Worktree Switcher"
-                title="Switch between main checkout and git worktrees"
+                title={
+                  activeWorktree
+                    ? activeWorktree.isMain
+                      ? `main${activeWorktree.branch ? ` (${activeWorktree.branch})` : ''}`
+                      : `${activeWorktree.branch || activeWorktree.head || activeWorktree.id} [${activeWorktree.id}]`
+                    : 'Switch between main checkout and git worktrees'
+                }
                 value={route.wt || 'main'}
                 onChange={(e) => {
                   const val = (e.target as HTMLSelectElement).value;

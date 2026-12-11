@@ -17,6 +17,15 @@ function itemGlyph(kind: string): string {
   }
 }
 
+function extractFirstParagraph(raw: string): { preview: string; hasMore: boolean } {
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return { preview: '', hasMore: false };
+  const paragraphs = normalized.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const first = paragraphs[0] ?? normalized;
+  const hasMore = paragraphs.length > 1 || first.length > 240;
+  return { preview: first, hasMore };
+}
+
 export function FeedReviewView({
   projectId,
   selectedBatchId,
@@ -35,6 +44,7 @@ export function FeedReviewView({
   const [compareItemName, setCompareItemName] = useState<string>('');
   const [viewMode, setViewMode] = useState<'single' | 'side_by_side' | 'swipe'>('single');
   const [noteDraft, setNoteDraft] = useState<string>('');
+  const [notePopoverOpen, setNotePopoverOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const itemRowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
@@ -85,6 +95,7 @@ export function FeedReviewView({
   }, [projectId, scopeAll]);
 
   useEffect(() => {
+    setNotePopoverOpen(false);
     void loadBatch(selectedBatchId);
   }, [selectedBatchId]);
 
@@ -99,9 +110,22 @@ export function FeedReviewView({
     }
   }, [activeItem?.name, activeItem?.batchId]);
 
+  // Close full batch-note popover on Escape
+  useEffect(() => {
+    if (!notePopoverOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setNotePopoverOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [notePopoverOpen]);
+
   // Keyboard shortcuts: 1/2/3 -> Good/Maybe/Bad, Arrow keys -> prev/next batch item
   useEffect(() => {
-    if (!activeBatch || !activeItem) return;
+    if (!activeBatch || !activeItem || notePopoverOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
@@ -126,7 +150,7 @@ export function FeedReviewView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeBatch, activeItem, items]);
+  }, [activeBatch, activeItem, items, notePopoverOpen]);
 
   const updateItem = async (item: ReviewBatchItem, patch: { rating?: string; marked?: boolean; note?: string }) => {
     try {
@@ -166,6 +190,9 @@ export function FeedReviewView({
       onToast(`Status update failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+
+  const batchDescription = (activeBatch?.description ?? '').trim();
+  const batchSummary = extractFirstParagraph(batchDescription);
 
   return (
     <div class="as-detail-shell">
@@ -262,11 +289,6 @@ export function FeedReviewView({
                       {activeBatch.status}
                     </span>
                   </div>
-                  {activeBatch.description && (
-                    <div class="as-muted" style="font-size:12px;margin-top:4px;white-space:pre-wrap">
-                      {activeBatch.description}
-                    </div>
-                  )}
                 </div>
                 <div class="as-btn-row" style="flex-shrink:0">
                   {(['open', 'approved', 'needs-fix', 'archived'] as const).map((st) => (
@@ -343,6 +365,20 @@ export function FeedReviewView({
         </div>
 
         <aside class="as-inspector">
+          {activeBatch && batchDescription && (
+            <button
+              type="button"
+              class="as-batch-note-card"
+              onClick={() => setNotePopoverOpen(true)}
+              title="Click to open full batch notes (Esc to close)"
+            >
+              <div class="as-batch-note-head">
+                <span>Batch Notes</span>
+                <span class="as-batch-note-more">{batchSummary.hasMore ? 'Read full ↗' : 'Expand ↗'}</span>
+              </div>
+              <div class="as-batch-note-preview">{batchSummary.preview}</div>
+            </button>
+          )}
           {activeItem && activeBatch && (
             <>
               <h3>Item Review ({activeItem.name})</h3>
@@ -441,6 +477,35 @@ export function FeedReviewView({
           )}
         </aside>
       </div>
+
+      {notePopoverOpen && activeBatch && batchDescription && (
+        <div
+          class="as-note-popover-bg"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Batch notes for ${activeBatch.title}`}
+          onClick={() => setNotePopoverOpen(false)}
+        >
+          <div class="as-note-popover" onClick={(e) => e.stopPropagation()}>
+            <div class="as-note-popover-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
+                <strong>{activeBatch.title}</strong>
+                <span class="as-pill as-pill-muted as-mono">{activeBatch.id}</span>
+                {activeBatch.project && <span class="as-pill as-pill-gold">{activeBatch.project}</span>}
+              </div>
+              <button
+                type="button"
+                class="as-btn as-btn-sm"
+                onClick={() => setNotePopoverOpen(false)}
+                title="Close (Esc)"
+              >
+                ✕ Close <span class="as-muted as-mono" style="font-size:10px;opacity:0.75">Esc</span>
+              </button>
+            </div>
+            <div class="as-note-popover-body">{batchDescription}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
