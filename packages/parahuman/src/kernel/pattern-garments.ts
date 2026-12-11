@@ -2289,33 +2289,37 @@ export function drapePatternCloak(
   const shSpan = Math.max(Math.abs(shL[0] - shR[0]), L.trunkHalfArmpit * 2.1);
   const shoulderAvgY = (shL[1] + shR[1]) * 0.5;
   const neckY = Math.min(L.neckY - 0.016 * H, shoulderAvgY + 0.036 * H);
-  const cloakLen = isLong ? 0.70 * H : 0.34 * H;
+  const cloakLen = isLong ? 0.68 * H : 0.34 * H;
   const edgeTarget = opts.edgeLength ?? (isLong ? 0.036 : 0.026);
 
-  const halfArc = isLong ? Math.PI * 0.44 : Math.PI * 0.38;
+  // Separate the 3D collar wrap around the back of the neck/shoulders from the
+  // 2D flat sector angle so the collar spans shoulder-to-shoulder while the
+  // hanging body tapers gently (~13-15 deg) instead of flaring into a 2m tent.
+  const collarHalfAngle = isLong ? Math.PI * 0.42 : Math.PI * 0.38;
+  const halfArc = isLong ? Math.PI * 0.095 : Math.PI * 0.115;
 
   // 1. Trace the exact 3D collar curve over the back of the neck and shoulder ridge (clear of arms)
   const sBuf = [0, 0, 0, 0];
   const fBuf = [0, 0, 0, 0];
   const neckCx = 0;
   const neckCz = L.trunkMidChest[1];
-  const collarRx = Math.min(shSpan * 0.40, L.neckHalf + 0.055 * H);
-  const collarRz = L.neckHalf + 0.042 * H;
+  const collarRx = Math.min(shSpan * 0.34, L.neckHalf + 0.044 * H);
+  const collarRz = L.neckHalf + 0.024 * H;
 
   const sampleCollar3D = (uArc: number): [number, number, number] => {
-    const theta = (uArc * 2 - 1) * halfArc;
-    const sideFrac = Math.abs(theta) / halfArc;
-    const maxCollarY = neckY + 0.008 * H;
+    const theta = (uArc * 2 - 1) * collarHalfAngle;
+    const sideFrac = Math.abs(theta) / collarHalfAngle;
+    const maxCollarY = neckY + 0.006 * H;
     let px = neckCx + Math.sin(theta) * collarRx;
-    let py = Math.min(maxCollarY, neckY - sideFrac * 0.016 * H + 0.006 * H);
+    let py = Math.min(maxCollarY, neckY - sideFrac * 0.020 * H + 0.004 * H);
     let pz = neckCz - Math.cos(theta) * collarRz;
     for (let step = 0; step < 60; step++) {
       if (!field.sample(px, py, pz, sBuf)) break;
       field.sample(px, py, pz, fBuf, field.F);
-      const need = Math.max(0.012, fBuf[0] + 0.010);
+      const need = Math.max(0.010, fBuf[0] + 0.008);
       if (sBuf[0] >= need) break;
       const push = Math.max(0.0004, need - sBuf[0]);
-      px += sBuf[1] * push * 0.55;
+      px += sBuf[1] * push * 0.45;
       if (py < maxCollarY) py = Math.min(maxCollarY, py + Math.max(0.0, sBuf[2]) * push * 0.35);
       pz += Math.min(-0.45, sBuf[3]) * push;
     }
@@ -2402,10 +2406,11 @@ export function drapePatternCloak(
     }
   }
 
-  // Isometric cone placement: a circular sector of angle 2*halfArc maps with 0% strain onto
-  // a 3D cone of azimuth 2*halfArc3D with cone slope sinAlpha = halfArc / halfArc3D!
-  const halfArc3D = isLong ? Math.PI * 0.56 : Math.PI * 0.64;
-  const sinAlpha = Math.min(0.84, halfArc / halfArc3D);
+  // Isometric hanging drape: a narrow circular sector (2*halfArc) maps with ~0%
+  // strain onto a steeply hanging back cone (sinAlpha ~ 0.16..0.24) that stays
+  // close behind the back and clear of the arms in both T-pose and walk clips.
+  const halfArc3D = isLong ? Math.PI * 0.44 : Math.PI * 0.46;
+  const sinAlpha = Math.min(0.26, halfArc / halfArc3D);
   const cosAlpha = Math.sqrt(Math.max(0.05, 1 - sinAlpha * sinAlpha));
 
   const uvFlat = new Float64Array(nv * 2);
@@ -2467,10 +2472,10 @@ export function drapePatternCloak(
   const cloth = new Cloth(
     { P: P0, tris: T },
     {
-      bend: 0.45,
+      bend: 0.16,
       gap: 0.006,
       friction: 0.48,
-      damping: 0.22,
+      damping: 0.08,
       iters: 4,
       selfRing: 1,
       selfTri: true,
@@ -2478,9 +2483,9 @@ export function drapePatternCloak(
   );
   cloth.pin.set(pin);
   applyFlatRest(cloth, uvFlat, T, nv);
-  cloth.setIsoBend(uvFlat, 0.022, 9.8);
+  cloth.setIsoBend(uvFlat, 0.014, 9.8);
 
-  const settleSecs = opts.settleSecs ?? (isLong ? 1.0 : 0.85);
+  const settleSecs = opts.settleSecs ?? (isLong ? 1.4 : 1.0);
   const frames = Math.round(settleSecs * 60);
   const substeps = 12;
 
@@ -2489,7 +2494,7 @@ export function drapePatternCloak(
     const k = Math.min(1, t / 0.25);
     for (let s = 0; s < substeps; s++) {
       cloth.step(1 / (60 * substeps), {
-        gravity: [0, -9.8 * k, (isLong ? -0.22 : -0.08) * k],
+        gravity: [0, -9.8 * k, (isLong ? -0.06 : -0.04) * k],
         sdf: field,
         floorY: 0.008,
         steps: 1,
