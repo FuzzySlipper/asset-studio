@@ -137,6 +137,35 @@ type PluginConfig struct {
 	APIProxy      *PluginProxyConfig `json:"apiProxy,omitempty"`
 }
 
+// WorktreeArgChoice defines one allowed fixed option for a `kind: "choice"` worktree service argument
+// (e.g. choosing between worktree vs main exporter binary without ever accepting an arbitrary executable path).
+type WorktreeArgChoice struct {
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+	Path  string `json:"path,omitempty"` // template using {worktree} and/or {main}
+}
+
+// WorktreeServiceArg declares one whitelisted, constrained CLI argument override for worktree-spawned services.
+type WorktreeServiceArg struct {
+	Key      string              `json:"key"`
+	Flag     string              `json:"flag"`
+	Label    string              `json:"label,omitempty"`
+	Kind     string              `json:"kind"`              // "path" | "choice"
+	Service  string              `json:"service,omitempty"` // target service/plugin ID; empty applies to all services
+	Roots    []string            `json:"roots,omitempty"`   // kind=="path": allowed root templates ({worktree}/..., {main}/...)
+	Default  string              `json:"default,omitempty"` // default path template or choice ID
+	Fallback string              `json:"fallback,omitempty"`
+	Choices  []WorktreeArgChoice `json:"choices,omitempty"` // kind=="choice"
+}
+
+// WorktreesConfig configures on-demand Hub worktree/scratch checkout instances for a project.
+type WorktreesConfig struct {
+	Enabled            bool                 `json:"enabled,omitempty"`
+	MaxActive          int                  `json:"maxActive,omitempty"`          // default 2
+	IdleTimeoutMinutes int                  `json:"idleTimeoutMinutes,omitempty"` // default 20
+	ServiceArgs        []WorktreeServiceArg `json:"serviceArgs,omitempty"`
+}
+
 // ProjectConfig represents an `asset-studio.json` project manifest.
 type ProjectConfig struct {
 	Schema      string                   `json:"schema"`
@@ -151,6 +180,7 @@ type ProjectConfig struct {
 	Pipelines   PipelinesConfig          `json:"pipelines,omitempty"`
 	ImageGen    ImageGenConfig           `json:"imggen,omitempty"`
 	Services    map[string]ServiceConfig `json:"services,omitempty"`
+	Worktrees   *WorktreesConfig         `json:"worktrees,omitempty"`
 	Plugins     []PluginConfig           `json:"plugins,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)

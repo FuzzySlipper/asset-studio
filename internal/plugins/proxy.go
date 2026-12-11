@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/config"
@@ -47,6 +48,10 @@ type sidecar struct {
 	logPath       string
 	studioAPIBase string
 	studioHubURL  string
+	extraArgs     []string
+
+	inFlight     atomic.Int64
+	lastActiveNS atomic.Int64
 
 	mu               sync.Mutex
 	cmd              *exec.Cmd
@@ -338,6 +343,56 @@ func (m *Manager) ResolveAlias(id string) string {
 	return id
 }
 
+// SetServiceExtraArgs configures additional CLI arguments appended to a service or plugin command
+// (used by worktree instances for constrained per-instance overrides like --golden / --exporter).
+// If targetID is empty, args apply to every unique sidecar managed by this Manager.
+func (m *Manager) SetServiceExtraArgs(targetID string, args []string) {
+	cp := append([]string(nil), args...)
+	for _, sc := range m.uniqueSidecars() {
+		if targetID != "" && sc.serviceID != targetID && sc.cfg.ID != targetID {
+			continue
+		}
+		sc.mu.Lock()
+		changed := len(sc.extraArgs) != len(cp)
+		if !changed {
+			for i := range cp {
+				if sc.extraArgs[i] != cp[i] {
+					changed = true
+					break
+				}
+			}
+		}
+		sc.extraArgs = append([]string(nil), cp...)
+		sc.mu.Unlock()
+		if changed {
+			sc.stop(false)
+		}
+	}
+}
+
+// InFlight returns the total number of proxied HTTP requests currently active across all sidecars.
+func (m *Manager) InFlight() int64 {
+	var total int64
+	for _, sc := range m.uniqueSidecars() {
+		total += sc.inFlight.Load()
+	}
+	return total
+}
+
+// LastActive returns the most recent proxied request timestamp across all sidecars.
+func (m *Manager) LastActive() time.Time {
+	var latest int64
+	for _, sc := range m.uniqueSidecars() {
+		if v := sc.lastActiveNS.Load(); v > latest {
+			latest = v
+		}
+	}
+	if latest == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, latest)
+}
+
 // ServePlugin proxies `/api/v1/p/<project>/ext/<pluginOrServiceId>/<rest>` to the TargetURL or supervised sidecar.
 func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r *http.Request) {
 	sc, ok := m.sidecars[pluginID]
@@ -348,6 +403,12 @@ func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r
 		http.Error(w, fmt.Sprintf("unknown plugin %q", pluginID), http.StatusNotFound)
 		return
 	}
+	sc.inFlight.Add(1)
+	sc.lastActiveNS.Store(time.Now().UnixNano())
+	defer func() {
+		sc.inFlight.Add(-1)
+		sc.lastActiveNS.Store(time.Now().UnixNano())
+	}()
 	proxy, err := sc.ensureProxy()
 	if err != nil {
 		http.Error(w, fmt.Sprintf("plugin %q unavailable: %v", pluginID, err), http.StatusBadGateway)
@@ -488,9 +549,12 @@ func (s *sidecar) ensureProxy() (*httputil.ReverseProxy, error) {
 		s.lastError = err.Error()
 		return nil, err
 	}
-	args := make([]string, len(pCfg.Command))
-	for i, a := range pCfg.Command {
-		args[i] = strings.ReplaceAll(a, "{port}", strconv.Itoa(port))
+	args := make([]string, 0, len(pCfg.Command)+len(s.extraArgs))
+	for _, a := range pCfg.Command {
+		args = append(args, strings.ReplaceAll(a, "{port}", strconv.Itoa(port)))
+	}
+	for _, a := range s.extraArgs {
+		args = append(args, strings.ReplaceAll(a, "{port}", strconv.Itoa(port)))
 	}
 
 	if err := os.MkdirAll(filepath.Dir(s.logPath), 0o755); err != nil {

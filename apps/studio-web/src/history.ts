@@ -43,6 +43,7 @@ export type ImageGenSubTab = 'workflows' | 'runs' | 'training';
 
 export interface RouteState {
   project: string;
+  wt?: string;
   tab: NavTab;
   category: string;
   assetId: string;
@@ -77,6 +78,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
 
   return {
     project: params.get('p') ?? fallbackProject,
+    wt: params.get('wt') ?? '',
     tab,
     category: params.get('cat') ?? 'all',
     assetId: params.get('asset') ?? '',
@@ -96,6 +98,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
 export function buildRouteURL(state: RouteState): string {
   const params = new URLSearchParams();
   if (state.project) params.set('p', state.project);
+  if (state.wt && state.wt !== 'main') params.set('wt', state.wt);
   if (state.tab && state.tab !== 'overview') params.set('tab', state.tab);
   if (state.category && state.category !== 'all') params.set('cat', state.category);
   if (state.assetId) params.set('asset', state.assetId);

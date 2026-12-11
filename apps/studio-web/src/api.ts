@@ -13,6 +13,60 @@ export interface PluginSummary {
   };
 }
 
+export interface WorktreeArgChoice {
+  id: string;
+  label?: string;
+  path?: string;
+}
+
+export interface WorktreePathCandidate {
+  path: string;
+  label: string;
+  source: 'worktree' | 'main';
+}
+
+export interface ResolvedWorktreeArg {
+  key: string;
+  flag: string;
+  label: string;
+  kind: 'path' | 'choice';
+  service?: string;
+  value: string;
+  resolved: string;
+  source: string;
+  exists: boolean;
+  choices?: WorktreeArgChoice[];
+  candidates?: WorktreePathCandidate[];
+}
+
+export interface WorktreeStatus {
+  id: string;
+  path: string;
+  branch?: string;
+  head?: string;
+  detached?: boolean;
+  isMain: boolean;
+  active: boolean;
+  inFlight: number;
+  lastActiveAt?: string;
+  overrides?: Record<string, string>;
+  resolvedArgs?: ResolvedWorktreeArg[];
+}
+
+export interface WorktreeListResponse {
+  project: string;
+  enabled: boolean;
+  maxActive: number;
+  idleTimeoutMinutes: number;
+  worktrees: WorktreeStatus[];
+}
+
+export function effectiveProjectId(projectId: string, wt?: string): string {
+  const cleanWt = (wt ?? '').trim();
+  if (!projectId || !cleanWt || cleanWt === 'main') return projectId;
+  return `${projectId}@${cleanWt}`;
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -22,6 +76,7 @@ export interface ProjectSummary {
   readOnlyMounts?: string[];
   mountTextureBases?: Record<string, string>;
   categoryTextureBases?: Record<string, string>;
+  worktreesEnabled?: boolean;
   externalCms?: {
     baseUrl: string;
     label?: string;

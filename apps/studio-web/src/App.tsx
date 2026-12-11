@@ -8,6 +8,7 @@ import type { AsSplatViewerElement } from '@asset-studio/viewer-splat';
 import {
   apiBase,
   apiJson,
+  effectiveProjectId,
   mediaUrl,
   type AnnotationItem,
   type AssetFile,
@@ -21,6 +22,8 @@ import {
   type ImageGenWorkflowListItem,
   type ProjectsResponse,
   type ReviewItem,
+  type WorktreeListResponse,
+  type WorktreeStatus,
 } from './api.js';
 import {
   pushRoute,
@@ -205,20 +208,44 @@ export function App() {
     }
   };
 
+  const effectiveProject = effectiveProjectId(route.project, route.wt);
+  const [worktreesInfo, setWorktreesInfo] = useState<WorktreeListResponse | null>(null);
+  const [wtArgsOpen, setWtArgsOpen] = useState<boolean>(false);
+  const [wtBusy, setWtBusy] = useState<boolean>(false);
+
+  const refreshWorktrees = async (mainProj: string) => {
+    if (!mainProj) return;
+    try {
+      const res = await apiJson<WorktreeListResponse>(`${apiBase(mainProj)}/worktrees`);
+      setWorktreesInfo(res);
+    } catch {
+      setWorktreesInfo(null);
+    }
+  };
+
+  useEffect(() => {
+    setWtArgsOpen(false);
+    void refreshWorktrees(route.project);
+  }, [route.project, route.wt]);
+
+  const activeWorktree: WorktreeStatus | undefined = route.wt
+    ? worktreesInfo?.worktrees.find((w) => w.id === route.wt)
+    : undefined;
+
   const [loadedProject, setLoadedProject] = useState<string>('');
   const isPluginTab = route.tab.startsWith('plugin:') && !route.assetId;
 
   useEffect(() => {
-    if (!route.project) return;
-    if (loadedProject && loadedProject !== route.project) {
+    if (!effectiveProject) return;
+    if (loadedProject && loadedProject !== effectiveProject) {
       setData(null);
       setLoadedProject('');
     }
     if (isPluginTab) return; // S6-5: lazy catalog — do not walk catalog while a plugin tab is active
-    if (loadedProject === route.project && data) return;
-    setLoadedProject(route.project);
-    void reloadProject(route.project);
-  }, [route.project, isPluginTab]);
+    if (loadedProject === effectiveProject && data) return;
+    setLoadedProject(effectiveProject);
+    void reloadProject(effectiveProject);
+  }, [effectiveProject, isPluginTab]);
 
   const reloadManifestForProject = async (pid: string) => {
     if (!pid) return;
@@ -384,8 +411,8 @@ export function App() {
 
   const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
   useEffect(() => {
-    preloadProjectPluginLoaders(route.project, activeProjectSummary?.plugins ?? []);
-  }, [route.project, activeProjectSummary?.plugins]);
+    preloadProjectPluginLoaders(effectiveProject, activeProjectSummary?.plugins ?? []);
+  }, [effectiveProject, activeProjectSummary?.plugins]);
   const openAnnCount = annotations.filter((a) => a.status === 'open').length;
   const openFlagCount = diskFlags.filter((f) => f.status !== 'resolved').length;
   const totalOpenQueue = openAnnCount + openFlagCount;
@@ -465,7 +492,9 @@ export function App() {
               <h1 class="as-brand-title">{activeProjectSummary?.title || 'Asset Studio'}</h1>
               {projectsMeta?.hubMode && <span class="as-pill as-pill-gold">Hub</span>}
             </div>
-            <div class="as-brand-sub">{activeProjectSummary?.rootDir || 'Loading…'}</div>
+            <div class="as-brand-sub">
+              {activeWorktree ? activeWorktree.path : activeProjectSummary?.rootDir || 'Loading…'}
+            </div>
           </div>
         </div>
 
@@ -502,6 +531,7 @@ export function App() {
               onChange={(e) =>
                 navigate({
                   project: (e.target as HTMLSelectElement).value,
+                  wt: '',
                   tab: 'overview',
                   category: 'all',
                   assetId: '',
@@ -517,11 +547,154 @@ export function App() {
               ))}
             </select>
           )}
-          <button type="button" class="as-btn as-btn-primary" onClick={() => void reloadProject(route.project)}>
+          {worktreesInfo && (worktreesInfo.enabled || worktreesInfo.worktrees.length > 1) && (
+            <div style="display:inline-flex;align-items:center;gap:4px">
+              <select
+                class="as-select"
+                aria-label="Worktree Switcher"
+                title="Switch between main checkout and git worktrees"
+                value={route.wt || 'main'}
+                onChange={(e) => {
+                  const val = (e.target as HTMLSelectElement).value;
+                  navigate({ wt: val === 'main' ? '' : val, assetId: '' });
+                }}
+              >
+                {worktreesInfo.worktrees.map((w) => (
+                  <option key={w.id} value={w.isMain ? 'main' : w.id}>
+                    {w.isMain
+                      ? `main${w.branch ? ` (${w.branch})` : ''}`
+                      : `${w.active ? '● ' : ''}${w.branch || w.head || w.id} [${w.id}]`}
+                  </option>
+                ))}
+              </select>
+              {activeWorktree && !activeWorktree.isMain && (
+                <>
+                  <span class="as-pill as-pill-muted" title="Worktree views read main's review store read-only">
+                    RO
+                  </span>
+                  {(activeWorktree.resolvedArgs?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${wtArgsOpen ? 'active' : ''}`}
+                      title="Inspect or override constrained worktree service arguments"
+                      onClick={() => setWtArgsOpen((v) => !v)}
+                    >
+                      ⚙
+                    </button>
+                  )}
+                  {activeWorktree.active && (
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      disabled={wtBusy}
+                      title="Stop this worktree's sidecar service and return to main"
+                      onClick={async () => {
+                        setWtBusy(true);
+                        try {
+                          await apiJson(`${apiBase(route.project)}/worktrees/${encodeURIComponent(activeWorktree.id)}/stop`, {
+                            method: 'POST',
+                          });
+                          showToast(`Stopped worktree ${activeWorktree.id}`);
+                          navigate({ wt: '', assetId: '' });
+                          await refreshWorktrees(route.project);
+                        } catch (e) {
+                          showToast(`Stop failed: ${e instanceof Error ? e.message : String(e)}`);
+                        } finally {
+                          setWtBusy(false);
+                        }
+                      }}
+                    >
+                      ■
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          <button type="button" class="as-btn as-btn-primary" onClick={() => void reloadProject(effectiveProject)}>
             {loading ? '…' : '↻ Reload'}
           </button>
         </div>
       </header>
+
+      {wtArgsOpen && activeWorktree && !activeWorktree.isMain && (activeWorktree.resolvedArgs?.length ?? 0) > 0 && (
+        <div
+          class="as-toolbar"
+          style="padding:6px 14px;border-bottom:1px solid var(--border);background:var(--surface);flex-wrap:wrap;gap:10px"
+        >
+          <span class="as-pill as-pill-gold as-mono">wt: {activeWorktree.id}</span>
+          {(activeWorktree.resolvedArgs ?? []).map((arg) => (
+            <label key={arg.key} style="display:inline-flex;align-items:center;gap:6px;font-size:12px">
+              <strong>{arg.label}:</strong>
+              {arg.kind === 'choice' ? (
+                <select
+                  class="as-select"
+                  disabled={wtBusy}
+                  value={arg.value}
+                  onChange={async (e) => {
+                    const nextVal = (e.target as HTMLSelectElement).value;
+                    setWtBusy(true);
+                    try {
+                      await apiJson(`${apiBase(route.project)}/worktrees/${encodeURIComponent(activeWorktree.id)}/configure`, {
+                        method: 'POST',
+                        body: JSON.stringify({ overrides: { ...(activeWorktree.overrides ?? {}), [arg.key]: nextVal } }),
+                      });
+                      await refreshWorktrees(route.project);
+                      showToast(`Updated ${arg.label} -> ${nextVal}`);
+                    } catch (err) {
+                      showToast(`Configure failed: ${err instanceof Error ? err.message : String(err)}`);
+                    } finally {
+                      setWtBusy(false);
+                    }
+                  }}
+                >
+                  {(arg.choices ?? []).map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.label || ch.id}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  class="as-select"
+                  disabled={wtBusy}
+                  value={arg.resolved}
+                  onChange={async (e) => {
+                    const nextPath = (e.target as HTMLSelectElement).value;
+                    setWtBusy(true);
+                    try {
+                      await apiJson(`${apiBase(route.project)}/worktrees/${encodeURIComponent(activeWorktree.id)}/configure`, {
+                        method: 'POST',
+                        body: JSON.stringify({ overrides: { ...(activeWorktree.overrides ?? {}), [arg.key]: nextPath } }),
+                      });
+                      await refreshWorktrees(route.project);
+                      showToast(`Updated ${arg.label}`);
+                    } catch (err) {
+                      showToast(`Configure failed: ${err instanceof Error ? err.message : String(err)}`);
+                    } finally {
+                      setWtBusy(false);
+                    }
+                  }}
+                >
+                  {(arg.candidates ?? []).map((c) => (
+                    <option key={c.path} value={c.path}>
+                      {c.label}
+                    </option>
+                  ))}
+                  {arg.resolved && !(arg.candidates ?? []).some((c) => c.path === arg.resolved) && (
+                    <option value={arg.resolved}>
+                      {arg.resolved} ({arg.source})
+                    </option>
+                  )}
+                </select>
+              )}
+              <span class={`as-pill ${arg.exists ? 'as-pill-ok' : 'as-pill-warn'} as-mono`} title={arg.resolved}>
+                {arg.source || 'default'}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
 
       <div class="as-body">
         <aside class="as-sidebar">
@@ -614,7 +787,7 @@ export function App() {
 
           {selectedAsset ? (
             <AssetDetailView
-              projectId={route.project}
+              projectId={effectiveProject}
               projectTitle={activeProjectSummary?.title || route.project}
               record={selectedAsset}
               allRecords={records}
@@ -1218,7 +1391,7 @@ export function App() {
             <AttachmentStudioView projectId={route.project} records={records} onToast={showToast} />
           ) : route.tab.startsWith('plugin:') ? (
             <PluginTabView
-              projectId={route.project}
+              projectId={effectiveProject}
               plugin={activeProjectSummary?.plugins?.find((p) => `plugin:${p.id}` === route.tab)}
               pluginRoute={route.pluginView ?? ''}
               onPluginNavigate={(path, opts) => navigate({ pluginView: path }, opts)}

@@ -46,14 +46,17 @@ func init() {
 	_ = mime.AddExtensionType(".otf", "font/otf")
 }
 
-// ProjectRuntime bundles the live services for one registered project.
+// ProjectRuntime bundles the live services for one registered project (or on-demand worktree instance).
 type ProjectRuntime struct {
-	Config    *config.ProjectConfig
-	Indexer   *catalog.Indexer
-	Store     *store.Store
-	PackStore *packstore.Store
-	ImageGen  *imggen.Repo
-	Plugins   *plugins.Manager
+	Config        *config.ProjectConfig
+	Indexer       *catalog.Indexer
+	Store         *store.Store
+	PackStore     *packstore.Store
+	ImageGen      *imggen.Repo
+	Plugins       *plugins.Manager
+	IsWorktree    bool
+	WorktreeID    string
+	MainProjectID string
 }
 
 // Options configures the dual-mode Asset Studio HTTP server.
@@ -93,6 +96,11 @@ type Server struct {
 	pipelines         *pipelines.Runner
 	startedAt         time.Time
 	mux               *http.ServeMux
+
+	wtMu        sync.Mutex
+	wtRuntimes  map[string]*worktreeRuntime
+	wtOverrides map[string]map[string]string
+	wtStopCh    chan struct{}
 }
 
 // New initializes all project stores, catalog indexers, plugin proxies, job scheduler, and HTTP routes.
@@ -197,6 +205,9 @@ func New(opts Options) (*Server, error) {
 	}
 	s.batches = bs
 
+	s.wtRuntimes = make(map[string]*worktreeRuntime)
+	s.wtOverrides = make(map[string]map[string]string)
+	s.startWorktreeReaper()
 	s.registerRoutes()
 	return s, nil
 }
@@ -206,8 +217,9 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
-// Close shuts down all SQLite stores, plugin sidecars, and background jobs cleanly.
+// Close shuts down all SQLite stores, plugin sidecars, worktrees, and background jobs cleanly.
 func (s *Server) Close() {
+	s.closeAllWorktrees()
 	if s.scheduler != nil {
 		s.scheduler.Close()
 	}
@@ -287,6 +299,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			"readOnlyMounts":       roMounts,
 			"mountTextureBases":    mountTextureBases,
 			"categoryTextureBases": categoryTextureBases,
+			"worktreesEnabled":     rt.Config.Worktrees != nil && rt.Config.Worktrees.Enabled,
 		}
 		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
 			entry["externalCms"] = rt.Config.ExternalCMS
@@ -357,15 +370,54 @@ func (s *Server) handleProjectAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "missing project route")
 		return
 	}
-	rt, ok := s.getProject(parts[0])
-	if !ok {
-		writeError(w, http.StatusNotFound, fmt.Sprintf("unknown project %q", parts[0]))
+	rt, errStatus, err := s.resolveProjectOrWorktree(parts[0])
+	if err != nil {
+		writeError(w, errStatus, err.Error())
 		return
 	}
 	s.dispatchProjectAPI(rt, parts[1], w, r)
 }
 
 func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) {
+	// S-A5: Worktree discovery, constrained arg configuration, and stop routes operate on the main project.
+	if sub == "worktrees" && r.Method == http.MethodGet {
+		mainRT := rt
+		if rt.IsWorktree {
+			if m, ok := s.getProject(rt.MainProjectID); ok {
+				mainRT = m
+			}
+		}
+		s.handleListWorktrees(mainRT, w)
+		return
+	}
+	if strings.HasPrefix(sub, "worktrees/") && r.Method == http.MethodPost {
+		mainRT := rt
+		if rt.IsWorktree {
+			if m, ok := s.getProject(rt.MainProjectID); ok {
+				mainRT = m
+			}
+		}
+		wtRest := strings.TrimPrefix(sub, "worktrees/")
+		if strings.HasSuffix(wtRest, "/configure") {
+			wtID := strings.TrimSuffix(wtRest, "/configure")
+			s.handleConfigureWorktree(mainRT, wtID, w, r)
+			return
+		}
+		if strings.HasSuffix(wtRest, "/stop") {
+			wtID := strings.TrimSuffix(wtRest, "/stop")
+			s.handleStopWorktree(mainRT, wtID, w, r)
+			return
+		}
+	}
+	// Worktree instances read main's review/concept SQLite store read-only.
+	if rt.IsWorktree && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+		if sub == "reviews" || sub == "reviews/clear-marks" ||
+			sub == "annotations" || (strings.HasPrefix(sub, "annotations/") && strings.HasSuffix(sub, "/resolve")) ||
+			sub == "concepts" || sub == "concepts/approve" || sub == "concepts/unapprove" {
+			writeError(w, http.StatusForbidden, "worktree instances are read-only for reviews and concepts; switch to the main checkout to make edits")
+			return
+		}
+	}
 	if s.dispatchPipelineAndJobRoutes(rt, sub, w, r) {
 		return
 	}
