@@ -610,11 +610,58 @@ func (s *Server) handleDataRecordsList(rt *ProjectRuntime, col config.DataCollec
 		return
 	}
 
+	// Parse column facet filters: ?f.<col>=<value>
+	colFilters := map[string]string{}
+	for k, vals := range r.URL.Query() {
+		if strings.HasPrefix(k, "f.") && len(vals) > 0 {
+			colName := strings.TrimSpace(strings.TrimPrefix(k, "f."))
+			val := strings.TrimSpace(vals[0])
+			if colName != "" && val != "" {
+				colFilters[colName] = val
+			}
+		}
+	}
+
+	// Build distinct facet options across all records for configured listColumns
+	facetSets := make(map[string]map[string]struct{}, len(col.ListColumns))
+	for _, cName := range col.ListColumns {
+		facetSets[cName] = make(map[string]struct{})
+	}
+
 	filtered := make([]dataListItem, 0, len(recs))
 	for _, rec := range recs {
 		summary := extractSummaryColumns(col, rec.value)
+		for _, cName := range col.ListColumns {
+			if summary != nil {
+				if v, ok := summary[cName]; ok && v != nil {
+					s := strings.TrimSpace(fmt.Sprint(v))
+					if s != "" {
+						facetSets[cName][s] = struct{}{}
+					}
+				}
+			}
+		}
 		if !matchesRecordQuery(q, rec, summary) {
 			continue
+		}
+		if len(colFilters) > 0 {
+			matched := true
+			for fCol, wantVal := range colFilters {
+				var got any
+				if summary != nil {
+					got = summary[fCol]
+				}
+				if got == nil {
+					got, _ = packstore.GetAtDotPath(rec.value, fCol)
+				}
+				if got == nil || strings.TrimSpace(fmt.Sprint(got)) != wantVal {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		filtered = append(filtered, dataListItem{
 			ID:      rec.id,
@@ -623,6 +670,20 @@ func (s *Server) handleDataRecordsList(rt *ProjectRuntime, col config.DataCollec
 			File:    rec.file,
 		})
 	}
+
+	facets := map[string][]string{}
+	for _, cName := range col.ListColumns {
+		set := facetSets[cName]
+		if len(set) >= 2 && len(set) <= 60 {
+			vals := make([]string, 0, len(set))
+			for v := range set {
+				vals = append(vals, v)
+			}
+			sort.Strings(vals)
+			facets[cName] = vals
+		}
+	}
+
 	total := len(filtered)
 	end := offset + limit
 	if offset > total {
@@ -640,6 +701,7 @@ func (s *Server) handleDataRecordsList(rt *ProjectRuntime, col config.DataCollec
 		"offset":            offset,
 		"limit":             limit,
 		"items":             page,
+		"facets":            facets,
 		"docHeader":         docHeader,
 		"settings":          settings,
 		"jsonc":             isJSONC,
@@ -1291,8 +1353,74 @@ func (s *Server) handleDataValidate(rt *ProjectRuntime, col config.DataCollectio
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	raw, _ := packstore.FormatOrderedJSON(incoming, "  ", true)
-	valRes, err := s.runCollectionValidator(r.Context(), rt, col, col.Source.Path, raw, recID, incoming)
+
+	// Build the same full byte-stable merged file content that PUT save sends, so game-loader
+	// validators only ever parse complete documents on both dry-run validate and save.
+	filePath := col.Source.Path
+	var fullBytes []byte
+	candidateRec := incoming
+
+	switch col.Source.Kind {
+	case "pack":
+		loaded, err := s.loadPackCollection(rt, col)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !loaded.jsonc {
+			target, _ := packstore.GetAtDotPath(loaded.doc, col.Source.CollectionPath)
+			switch tv := target.(type) {
+			case []any:
+				foundIdx := -1
+				for i, item := range tv {
+					if recID != "" && recordIDFromValue(col, i, item) == recID {
+						foundIdx = i
+						break
+					}
+				}
+				if foundIdx >= 0 {
+					merged := packstore.MergeOrderedUpdate(tv[foundIdx], incoming)
+					tv[foundIdx] = merged
+					candidateRec = merged
+				} else {
+					tv = append(tv, incoming)
+				}
+				loaded.doc, _ = packstore.SetAtDotPath(loaded.doc, col.Source.CollectionPath, tv)
+			case *packstore.OrderedObject:
+				if recID != "" {
+					if existing, exists := tv.Get(recID); exists {
+						merged := packstore.MergeOrderedUpdate(existing, incoming)
+						tv.Set(recID, merged)
+						candidateRec = merged
+					} else {
+						tv.Set(recID, incoming)
+					}
+				}
+			}
+			fullBytes, _ = packstore.FormatOrderedJSON(loaded.doc, loaded.indent, loaded.trailingNewline)
+		}
+	case "glob":
+		if recs, _, err := s.loadGlobCollection(rt, col); err == nil {
+			for _, rec := range recs {
+				if rec.id == recID {
+					filePath = rec.file
+					if origRaw, rErr := rt.PackStore.ReadRaw(rec.file); rErr == nil && !packstore.DetectJSONC(origRaw) {
+						if origDoc, pErr := packstore.ParseOrderedJSON(origRaw); pErr == nil {
+							merged := packstore.MergeOrderedUpdate(origDoc, incoming)
+							candidateRec = merged
+							fullBytes, _ = packstore.FormatOrderedJSON(merged, packstore.DetectIndent(origRaw), packstore.HasTrailingNewline(origRaw))
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	if len(fullBytes) == 0 {
+		fullBytes, _ = packstore.FormatOrderedJSON(incoming, "  ", true)
+	}
+
+	valRes, err := s.runCollectionValidator(r.Context(), rt, col, filePath, fullBytes, recID, candidateRec)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "validation error: "+err.Error())
 		return

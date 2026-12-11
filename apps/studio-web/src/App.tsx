@@ -230,6 +230,10 @@ export function App() {
   const [worktreesInfo, setWorktreesInfo] = useState<WorktreeListResponse | null>(null);
   const [freshnessChecks, setFreshnessChecks] = useState<FreshnessReport[]>([]);
   const [freshnessDismissed, setFreshnessDismissed] = useState(false);
+  const [wtDataMeta, setWtDataMeta] = useState<{
+    collections: DataCollectionConfig[];
+    linkifiers: LinkifierRule[];
+  } | null>(null);
   const [wtArgsOpen, setWtArgsOpen] = useState<boolean>(false);
   const [wtBusy, setWtBusy] = useState<boolean>(false);
 
@@ -449,6 +453,29 @@ export function App() {
     };
   }, [effectiveProject, activeProjectSummary?.freshnessCount]);
   useEffect(() => {
+    if (!effectiveProject || !route.wt || route.wt === 'main') {
+      setWtDataMeta(null);
+      return;
+    }
+    let alive = true;
+    void apiJson<{ collections?: DataCollectionConfig[]; linkifiers?: LinkifierRule[] }>(
+      `${apiBase(effectiveProject)}/data/collections`,
+    )
+      .then((res) => {
+        if (!alive) return;
+        setWtDataMeta({
+          collections: res.collections ?? [],
+          linkifiers: res.linkifiers ?? [],
+        });
+      })
+      .catch(() => {
+        if (alive) setWtDataMeta(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [effectiveProject, route.wt, projectsMeta]);
+  useEffect(() => {
     if (!projectsMeta || !effectiveProject) return;
     registerProjectPlugins(effectiveProject, activeProjectSummary?.plugins ?? []);
   }, [projectsMeta, effectiveProject, activeProjectSummary]);
@@ -480,8 +507,8 @@ export function App() {
     }
     return Array.from(groups.entries());
   }, [tabPlugins]);
-  const projectDataCollections = activeProjectSummary?.dataCollections ?? [];
-  const projectLinkifiers = activeProjectSummary?.linkifiers ?? [];
+  const projectDataCollections = wtDataMeta?.collections ?? activeProjectSummary?.dataCollections ?? [];
+  const projectLinkifiers = wtDataMeta?.linkifiers ?? activeProjectSummary?.linkifiers ?? [];
   const groupedSidebarDataCollections = useMemo(() => {
     const groups = new Map<string, DataCollectionConfig[]>();
     for (const col of projectDataCollections) {

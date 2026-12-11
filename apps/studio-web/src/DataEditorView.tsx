@@ -59,6 +59,7 @@ interface RecordsListResponse {
   offset: number;
   limit: number;
   items: DataListItem[];
+  facets?: Record<string, string[]>;
   docHeader?: Record<string, string>;
   settings?: Record<string, unknown>;
   jsonc?: boolean;
@@ -189,6 +190,7 @@ export function DataEditorView({
   const [listLoading, setListLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [facetFilters, setFacetFilters] = useState<Record<string, string>>({});
   const [pageOffset, setPageOffset] = useState(0);
   const [subMode, setSubMode] = useState<'records' | 'settings'>('records');
   const [viewMode, setViewMode] = useState<'inspector' | 'raw'>('inspector');
@@ -241,6 +243,7 @@ export function DataEditorView({
     setSubMode('records');
     setSearch('');
     setDebouncedSearch('');
+    setFacetFilters({});
     setPageOffset(0);
     setValErrors([]);
     setValWarnings([]);
@@ -302,6 +305,9 @@ export function DataEditorView({
     try {
       const params = new URLSearchParams();
       if (debouncedSearch.trim()) params.set('q', debouncedSearch.trim());
+      for (const [colName, val] of Object.entries(facetFilters)) {
+        if (val) params.set(`f.${colName}`, val);
+      }
       params.set('offset', String(pageOffset));
       params.set('limit', '500');
       if (allowMainEdit) params.set('allowMainEdit', '1');
@@ -356,9 +362,10 @@ export function DataEditorView({
     void loadGitStatus();
   }, [projectId, allowMainEdit]);
 
+  const facetKey = JSON.stringify(facetFilters);
   useEffect(() => {
     void loadList();
-  }, [projectId, collectionId, debouncedSearch, pageOffset, allowMainEdit]);
+  }, [projectId, collectionId, debouncedSearch, facetKey, pageOffset, allowMainEdit]);
 
   useEffect(() => {
     if (subMode === 'records') {
@@ -707,11 +714,28 @@ export function DataEditorView({
               ⚙ {activeCol.generatedBy}
             </span>
           )}
-          {(listData?.wiki ?? activeCol?.wiki ?? []).map((w) => (
-            <span key={w} class="as-pill as-pill-gold" title={`den-wiki: ${w}`}>
-              📖 {w}
-            </span>
-          ))}
+          {(listData?.wiki ?? activeCol?.wiki ?? []).map((w) => {
+            const directHref =
+              w.startsWith('http://') || w.startsWith('https://') || w.startsWith('/') ? w : undefined;
+            const tokens = directHref ? [] : tokenizeWithLinkifiers(w, linkifiers);
+            const firstLink = directHref ?? tokens.find((t) => t.kind === 'link' && t.href)?.href;
+            return firstLink ? (
+              <a
+                key={w}
+                href={firstLink}
+                target={firstLink.startsWith('http') ? '_blank' : undefined}
+                rel={firstLink.startsWith('http') ? 'noreferrer' : undefined}
+                class="as-pill as-pill-gold as-wiki-pill"
+                title={`Open wiki: ${w}`}
+              >
+                📖 {w} ↗
+              </a>
+            ) : (
+              <span key={w} class="as-pill as-pill-gold" title={`den-wiki: ${w}`}>
+                📖 <LinkifiedText text={w} rules={linkifiers} />
+              </span>
+            );
+          })}
         </div>
 
         <div class="as-data-topbar-right">
@@ -893,6 +917,48 @@ export function DataEditorView({
                 </button>
               )}
             </div>
+
+            {listData?.facets && Object.keys(listData.facets).length > 0 && (
+              <div class="as-data-facets">
+                {Object.entries(listData.facets).map(([colName, vals]) => (
+                  <select
+                    key={colName}
+                    class="as-select as-data-facet-select"
+                    aria-label={`Filter by ${colName}`}
+                    value={facetFilters[colName] ?? ''}
+                    onChange={(e) => {
+                      const v = (e.target as HTMLSelectElement).value;
+                      setFacetFilters((prev) => {
+                        const next = { ...prev };
+                        if (v) next[colName] = v;
+                        else delete next[colName];
+                        return next;
+                      });
+                      setPageOffset(0);
+                    }}
+                  >
+                    <option value="">All {colName}</option>
+                    {vals.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                ))}
+                {Object.keys(facetFilters).length > 0 && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm"
+                    onClick={() => {
+                      setFacetFilters({});
+                      setPageOffset(0);
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
 
             {createOpen && (
               <div class="as-data-create-box">
@@ -1116,7 +1182,24 @@ export function DataEditorView({
                         setDraftDirty(true);
                       }}
                     />
-                  ) : draftRecord && typeof draftRecord === 'object' && !Array.isArray(draftRecord) ? (
+                  ) : Array.isArray(draftRecord) ? (
+                    <RecordArrayInspector
+                      items={draftRecord}
+                      hints={activeCol?.fields ?? []}
+                      readOnly={isReadOnly}
+                      catalogRecords={catalogRecords}
+                      refTargetIds={refTargetIds}
+                      projectId={projectId}
+                      linkifiers={linkifiers}
+                      ctx={editorCtx}
+                      onChange={(nextArr) => {
+                        setDraftRecord(nextArr);
+                        setDraftRaw(JSON.stringify(nextArr, null, 2));
+                        setDraftDirty(true);
+                        setConfirmSaveWarning(false);
+                      }}
+                    />
+                  ) : draftRecord && typeof draftRecord === 'object' ? (
                     <div class="as-data-fields">
                       {descriptors.map((desc) => (
                         <FieldEditorRow
@@ -1789,6 +1872,180 @@ function FieldEditorRow({
         </span>
       </div>
       <div class="as-data-field-control">{renderControl()}</div>
+    </div>
+  );
+}
+
+/**
+ * Editable inspector for array-valued map records (e.g. `{"people": {"inn": [...]}}`),
+ * rendering each object element as a collapsible Unity-style field card with add/reorder/remove.
+ */
+function RecordArrayInspector({
+  items,
+  hints,
+  readOnly,
+  catalogRecords,
+  refTargetIds,
+  projectId,
+  linkifiers,
+  ctx,
+  onChange,
+}: {
+  items: unknown[];
+  hints: DataFieldHint[];
+  readOnly: boolean;
+  catalogRecords: AssetRecord[];
+  refTargetIds: Record<string, DataListItem[]>;
+  projectId: string;
+  linkifiers: LinkifierRule[];
+  ctx: DataEditorContext;
+  onChange: (next: unknown[]) => void;
+}) {
+  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
+
+  const addEntry = () => {
+    const sample = items.length > 0 ? items[items.length - 1] : null;
+    let blank: unknown = '';
+    if (sample && typeof sample === 'object' && !Array.isArray(sample)) {
+      const obj: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(sample as Record<string, unknown>)) {
+        obj[k] = typeof v === 'number' ? 0 : typeof v === 'boolean' ? false : Array.isArray(v) ? [] : '';
+      }
+      blank = obj;
+    } else if (typeof sample === 'number') {
+      blank = 0;
+    } else if (typeof sample === 'boolean') {
+      blank = false;
+    } else if (sample === null) {
+      blank = {};
+    }
+    onChange([...items, blank]);
+  };
+
+  const moveItem = (idx: number, delta: number) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= items.length) return;
+    const copy = [...items];
+    const [el] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, el);
+    onChange(copy);
+  };
+
+  return (
+    <div class="as-data-arr-root">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <span class="as-muted as-mono" style="font-size:11.5px">
+          {items.length} item{items.length === 1 ? '' : 's'}
+        </span>
+        {!readOnly && (
+          <button type="button" class="as-btn as-btn-sm as-btn-primary" onClick={addEntry}>
+            + Add Item
+          </button>
+        )}
+      </div>
+
+      {items.length === 0 ? (
+        <div class="as-muted" style="font-size:12px;padding:8px 0">
+          Empty array.
+        </div>
+      ) : (
+        items.map((item, idx) => {
+          const isObj = item !== null && typeof item === 'object' && !Array.isArray(item);
+          const obj = isObj ? (item as Record<string, unknown>) : null;
+          const summaryTitle = obj
+            ? String(obj.name ?? obj.title ?? obj.id ?? obj.role ?? obj.kind ?? `Item ${idx + 1}`)
+            : `Item ${idx + 1}`;
+          const isClosed = Boolean(collapsed[idx]);
+          return (
+            <div key={idx} class="as-data-arr-card">
+              <div class="as-data-arr-card-head">
+                <button
+                  type="button"
+                  class="as-json-tree-toggle"
+                  onClick={() => setCollapsed((prev) => ({ ...prev, [idx]: !prev[idx] }))}
+                >
+                  <span>{isClosed ? '▸' : '▾'}</span>
+                  <span class="as-muted as-mono" style="font-size:10.5px">
+                    [{idx}]
+                  </span>
+                  <strong>{summaryTitle}</strong>
+                </button>
+                {!readOnly && (
+                  <div class="as-btn-row">
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      disabled={idx === 0}
+                      title="Move up"
+                      onClick={() => moveItem(idx, -1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      disabled={idx === items.length - 1}
+                      title="Move down"
+                      onClick={() => moveItem(idx, 1)}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      title="Remove item"
+                      onClick={() => onChange(items.filter((_, i) => i !== idx))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </div>
+              {!isClosed && (
+                <div class="as-data-arr-card-body">
+                  {obj ? (
+                    <div class="as-data-fields">
+                      {buildFieldDescriptors(obj, hints).map((desc) => (
+                        <FieldEditorRow
+                          key={desc.path}
+                          descriptor={desc}
+                          value={obj[desc.key]}
+                          record={obj}
+                          readOnly={readOnly || desc.readOnly}
+                          catalogRecords={catalogRecords}
+                          refTargetIds={refTargetIds}
+                          projectId={projectId}
+                          linkifiers={linkifiers}
+                          ctx={ctx}
+                          onChange={(nextVal) => {
+                            const nextItem = setValueAtPath(obj, desc.path, nextVal);
+                            const nextArr = [...items];
+                            nextArr[idx] = nextItem;
+                            onChange(nextArr);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <input
+                      type={typeof item === 'number' ? 'number' : 'text'}
+                      class="as-data-input"
+                      readOnly={readOnly}
+                      value={item === null || item === undefined ? '' : String(item)}
+                      onInput={(e) => {
+                        const raw = (e.target as HTMLInputElement).value;
+                        const nextArr = [...items];
+                        nextArr[idx] = typeof item === 'number' ? Number(raw) : raw;
+                        onChange(nextArr);
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
     </div>
   );
 }

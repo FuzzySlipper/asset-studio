@@ -33,12 +33,14 @@ func TestDataRoutesPackMapSettingsJSONCValidatorAndUsedBy(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "content/game/chemistry/pack.json"), []byte(chemJSONC), 0o644)
 
 	// Mock game-loader validator + plugin collection sidecar
+	var lastValidatedContent string
 	mockSvc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/validate" && r.Method == http.MethodPost:
 			var p map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&p)
 			content, _ := p["content"].(string)
+			lastValidatedContent = content
 			if strings.Contains(content, "9999") {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -87,6 +89,7 @@ func TestDataRoutesPackMapSettingsJSONCValidatorAndUsedBy(t *testing.T) {
 				Label:       "Wildlife",
 				Sidebar:     true,
 				Writable:    true,
+				ListColumns: []string{"name"},
 				SaveWarning: "Affects world goldens",
 				Source: config.DataCollectionSource{
 					Kind:           "pack",
@@ -245,6 +248,38 @@ func TestDataRoutesPackMapSettingsJSONCValidatorAndUsedBy(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/data-demo/data/collections/actors/records/civilian", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"fieldOrigins":{"hp":"humanoid"}`) {
 		t.Fatalf("unexpected plugin record proxy: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Dry-run POST /validate sends the full merged file content (identical to PUT save)
+	lastValidatedContent = ""
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/p/data-demo/data/collections/wildlife/validate", bytes.NewBufferString(`{"id":"wolf","record":{"id":"wolf","name":"Grey Wolf","speedMetres":6.5}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /validate: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(lastValidatedContent, `"$comment": "See #10567"`) || !strings.Contains(lastValidatedContent, `"Cave Bear"`) || !strings.Contains(lastValidatedContent, `6.5`) {
+		t.Fatalf("expected dry-run /validate to receive full merged file content, got:\n%s", lastValidatedContent)
+	}
+
+	// 10. List facets & ?f.<col>=<val> column filtering
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/data-demo/data/collections/wildlife/records?f.name=Cave+Bear", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET filtered records: %d %s", rec.Code, rec.Body.String())
+	}
+	var filtResp struct {
+		Total  int                 `json:"total"`
+		Items  []dataListItem      `json:"items"`
+		Facets map[string][]string `json:"facets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &filtResp); err != nil {
+		t.Fatal(err)
+	}
+	if filtResp.Total != 1 || len(filtResp.Items) != 1 || filtResp.Items[0].ID != "bear" {
+		t.Fatalf("expected 1 filtered item (bear), got %+v", filtResp)
+	}
+	if len(filtResp.Facets["name"]) != 2 {
+		t.Fatalf("expected 2 facet values for name, got %+v", filtResp.Facets)
 	}
 }
 

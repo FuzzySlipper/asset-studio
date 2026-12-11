@@ -1427,6 +1427,51 @@ html, body, #app {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.as-data-facets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.as-data-facet-select {
+  flex: 1 1 110px;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+.as-wiki-pill {
+  text-decoration: none;
+  cursor: pointer;
+}
+.as-wiki-pill:hover {
+  filter: brightness(1.15);
+}
+.as-data-arr-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.as-data-arr-card {
+  border: 1px solid var(--border-hi);
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.as-data-arr-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid var(--border);
+}
+.as-data-arr-card-body {
+  padding: 8px 10px;
+}
 .as-data-create-box {
   display: flex;
   flex-direction: column;
