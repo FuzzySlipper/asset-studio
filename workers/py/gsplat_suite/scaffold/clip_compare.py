@@ -87,9 +87,11 @@ def prep(a):
         rig = load_rig(scaffold, a.metres * s)
         bw = bd["weights"]
         if arm_split.enabled():   # whatever step made this binding, no Gaussian blends an arm with the torso or legs (rusty-dagger #11531)
-            _, bw, st = arm_split.split_arms(bd["bones"], bw, rig["names"], means, sp["rgb"])
+            bb, bw, st = arm_split.split_arms(bd["bones"], bw, rig["names"], means, sp["rgb"], 1.0)   # means in metres here
             print(f"{name}: arm_split {json.dumps(st)}")
-        np.savez(out / f"{name}-binding.npz", bones=bd["bones"], weights=bw.astype(bd["weights"].dtype))
+        else:
+            bb = bd["bones"]
+        np.savez(out / f"{name}-binding.npz", bones=bb.astype(bd["bones"].dtype), weights=bw.astype(bd["weights"].dtype))
         if scaffold not in grounds:                                   # one ground per scaffold, from the first figure bound to it
             grounds[scaffold] = float(np.percentile(means[1 / (1 + np.exp(-sp["opacities"])) > 0.3, 1], 0.5))
         rig["ground"] = grounds[scaffold]

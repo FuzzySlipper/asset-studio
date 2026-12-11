@@ -13,7 +13,9 @@ inherited the blend as dark spikes under the forearm.
 Rule, per side: the arm is {Side}Arm, {Side}ForeArm, {Side}Hand and its fingers; its one allowed partner is {Side}Shoulder
 (the clavicle, which joins the arm to Spine2 for the armpit). A Gaussian with weight on that arm and on any other bone
 (Hips, Spine, Spine1, Spine2, Neck, the legs, skirt or breast bones, the other arm) follows the larger side: arm plus
-shoulder against the rest. The losing side's weights are zeroed and the rest renormalised. Only a humanoid rig (Hips, Spine,
+shoulder against the rest. The losing side's weights are zeroed and the rest renormalised. Then hand_islands.py's rule on the
+hands and forearms: a piece of a hand- or forearm-bound Gaussians that does not touch the limb's main piece (the pouch under a
+resting hand) takes its nearest body Gaussian's binding, so it stays on the belt. Only a humanoid rig (Hips, Spine,
 Head, both arms and both legs by their Mixamo names) is split: a creature's own rig is left as it is. Nothing is dropped, so the
 splat, the binding and every array kept in the same order stay aligned. Names may carry the Engine's "mixamorig:" prefix.
 
@@ -60,10 +62,41 @@ def colour_vote(mixed, armled, bodyled, means, rgb, k=24, decisive=0.6):
     return out
 
 
-def split_arms(bones, weights, names, means=None, rgb=None):
-    """bones (N, K) int, weights (N, K) float; names: bone index -> name. Returns new bones, weights (float32) and stats
-    {Left: {mixed, to_arm, to_body, by_colour}, Right: ...}. Bones are unchanged; weights of the losing side become 0.
-    With means and rgb (the splat's centres and colours, any units), a decisive colour vote (colour_vote) overrides the weights."""
+ISLAND_BONES = ('LeftHand', 'RightHand', 'LeftForeArm', 'RightForeArm')
+
+
+def strip_islands(bones, w, names, means, units_per_metre, link_m=0.02, min_weight=0.05):
+    """hand_islands.py's rule (npc-468, 2026-11-25), for hands and forearms: the Gaussians with more than min_weight on one of
+    ISLAND_BONES (a hand with its fingers) split into pieces that touch within link_m (or 2.5 times their median spacing, if more);
+    the largest piece is that limb, and every other piece takes the binding of its nearest Gaussian not on that bone. The binding
+    gives a resting hand the pouch or strap under it (its reach is 2.4 times the body's); with the arm split those pieces no
+    longer stretch, they ride the lifted forearm as a clump (npc-501's pouch in the combat idle, rusty-dagger #11531)."""
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    bones = bones.copy(); w = w.copy(); P = np.asarray(means, np.float64); bare = [_bare(n) for n in names]; out = {}
+    for limb in ISLAND_BONES:
+        hid = [i for i, n in enumerate(bare) if n.startswith(limb) and (limb.endswith('Hand') or n == limb)]
+        hw = (w * np.isin(bones, hid)).sum(1)
+        m = np.flatnonzero(hw > min_weight)
+        if len(m) < 2:
+            continue
+        tr = cKDTree(P[m]); spacing = float(np.median(tr.query(P[m], 2)[0][:, 1])) / units_per_metre
+        link = max(link_m, 2.5 * spacing)
+        _, lab = connected_components(tr.sparse_distance_matrix(tr, link * units_per_metre), directed=False)
+        keep = np.bincount(lab).argmax(); stray = m[lab != keep]; others = np.flatnonzero(hw <= min_weight)
+        if len(stray) and len(others):
+            src = others[cKDTree(P[others]).query(P[stray])[1]]
+            bones[stray] = bones[src]; w[stray] = w[src]
+        out[limb] = int(len(stray))
+    return bones, w, out
+
+
+def split_arms(bones, weights, names, means=None, rgb=None, units_per_metre=None):
+    """bones (N, K) int, weights (N, K) float; names: bone index -> name. Returns bones, weights (float32) and stats
+    {Left: {mixed, to_arm, to_body, by_colour}, Right: ..., islands: {...}}. The split leaves bones as they are and zeroes the
+    losing side's weights. With means and rgb (the splat's centres and colours, any units), a decisive colour vote (colour_vote)
+    overrides the weights; with units_per_metre too, strip_islands then hands stray pieces of hands and forearms to the body
+    (those Gaussians take a neighbour's bones and weights)."""
     bones = np.asarray(bones).astype(np.int64); w = np.asarray(weights, np.float64).copy()
     bare = [_bare(n) for n in names]
     if not HUMANOID <= set(bare):   # a creature's own rig: its "arms" may be front legs or wings that do join the body
@@ -90,6 +123,8 @@ def split_arms(bones, weights, names, means=None, rgb=None):
         stats[side] = {'mixed': int(mixed.sum()), 'to_arm': int(to_arm.sum()), 'to_body': int(to_body.sum()), 'by_colour': flips}
     tot = w.sum(1, keepdims=True)
     w = np.where(tot > 0, w / np.maximum(tot, 1e-12), w)
+    if means is not None and units_per_metre:
+        bones, w, stats['islands'] = strip_islands(bones, w, names, means, units_per_metre)
     return bones, w.astype(np.float32), stats
 
 
