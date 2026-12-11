@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "long-curly-copper",
+  "slot": "hair",
+  "label": "Voluminous Wild Cascading Copper Curls Hairpiece",
+  "tags": [
+    "hair",
+    "wig",
+    "long",
+    "curly",
+    "copper",
+    "redhead",
+    "pirate",
+    "corsair",
+    "voluminous"
+  ],
+  "file": "hair/long-curly-copper.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 1429662,
+  "tris": 7999,
+  "verts": 23997,
+  "uvIslands": 121774,
+  "glbBytes": 816932,
+  "boundsMin": [
+    -0.4985,
+    -0.5174,
+    -0.4159
+  ],
+  "boundsMax": [
+    0.4965,
+    0.5176,
+    0.4176
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.74,
+      1.68,
+      1.48
+    ],
+    "offsetM": [
+      0.0,
+      -0.048,
+      -0.022
+    ]
+  },
+  "updatedAt": "2026-12-11T10:35:25Z"
+}

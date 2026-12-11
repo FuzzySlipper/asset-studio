@@ -28,6 +28,7 @@ import { buildMannequinSurfaces } from '../mesh/mannequin';
 import { loadMpfbMesh } from './pack-reader';
 import { buildMpfbLodSkinGeometry } from './lod';
 import { buildMpfbHair, buildSkullSampler, type HairMeshData, type SkullSampler } from './hair';
+import { attachFacialExpressions, buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
 import { evaluateMpfbMorph } from './morph';
 import { transferGarmentWeights } from './garments';
@@ -1010,11 +1011,14 @@ export function buildMpfbSurfaces(
   headDetails.name = 'head-details';
 
   const skinGeom = buildMpfbLodSkinGeometry(morph, fitted, params, quality);
+  const exprDict = attachFacialExpressions(skinGeom, morph);
   const skinMesh = new SkinnedMesh(skinGeom, materials.skin);
   skinMesh.name = 'body.skin';
   skinMesh.userData.part = 'skin';
   skinMesh.userData.kernel = 'mpfb-morph-v1';
   skinMesh.userData.quality = quality;
+  skinMesh.updateMorphTargets();
+  skinMesh.morphTargetDictionary = exprDict;
   skinMesh.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
   skinMesh.frustumCulled = false;
   skinMesh.castShadow = settings.castShadow;
@@ -1023,8 +1027,12 @@ export function buildMpfbSurfaces(
 
   const eyes = buildMpfbEyes(morph, liveRig, materials, quality);
   headDetails.add(eyes.group);
+  const headWorldMat = new Matrix4().fromArray(liveRig.restWorldCol.get('head')!);
+  const headInvMat = headWorldMat.clone().invert();
+  const mouthInterior = buildMouthInteriorMesh(morph, headInvMat, morph.skinPositions);
+  headDetails.add(mouthInterior);
 
-  const meshes: Record<string, Mesh> = { 'body.skin': skinMesh };
+  const meshes: Record<string, Mesh> = { 'body.skin': skinMesh, 'mouth.interior': mouthInterior };
 
   const materialFor = (kind: DrapedGarmentResult['kind']): MeshStandardMaterial => {
     if (kind === 'armor') return materials.armor;
@@ -1205,7 +1213,9 @@ function resolveDrapedGarments(
     fullness: params['outfit.fullness'],
     hemLength: params['outfit.hemLength'],
     sleeveLength: params['outfit.sleeveLength'],
+    neckline: params['outfit.neckline'],
     neckDepth: params['outfit.neckDepth'],
+    neckWidth: params['outfit.neckWidth'],
     hemFlare: params['outfit.hemFlare'],
     bootHeight: params['outfit.bootHeight'],
     bootCuffHeight: params['outfit.bootCuffHeight'],

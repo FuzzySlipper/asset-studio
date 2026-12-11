@@ -35,6 +35,14 @@ from orbit_guide import load_glb_full, make_ortho_camera
 
 # Fabric material presets tuned for physical StVK + isometric bending in NeDO.
 FABRIC_PRESETS: dict[str, dict[str, float]] = {
+    "tailored": {
+        "density": 0.36,
+        "tri_ke": 42.0,
+        "tri_ka": 84.0,
+        "edge_ke": 1.0e-3,
+        "friction": 0.65,
+        "cloth_friction": 0.58,
+    },
     "linen": {
         "density": 0.20,
         "tri_ke": 26.0,
@@ -325,17 +333,28 @@ def run_drape(
     if fabric not in FABRIC_PRESETS:
         raise ValueError(f"Unknown fabric {fabric!r} (expected one of {', '.join(FABRIC_PRESETS)})")
 
-    # Preserve pristine pre-NeDO snapshot so repeated runs are idempotent
+    # Preserve pristine pre-NeDO snapshot so repeated runs are idempotent.
+    # Refresh snapshot automatically if proxy.glb was regenerated with different geometry
+    # (e.g. after swapping wardrobe pieces or changing clothQuality).
+    parts_doc = json.loads(parts_path.read_text(encoding="utf-8"))
+    part_ranges = parts_doc.get("part_ranges", [])
+    expected_verts = max((int(pr["vertStart"]) + int(pr["vertCount"]) for pr in part_ranges), default=0)
     backup_glb = glb_path.with_name(glb_path.stem + "_pre_nedo.glb")
     if glb_path == out_glb:
-        if not backup_glb.is_file():
+        need_backup = not backup_glb.is_file()
+        if not need_backup and expected_verts > 0:
+            try:
+                b_mesh = load_glb_full(backup_glb)
+                if len(b_mesh["positions"]) != expected_verts:
+                    need_backup = True
+            except Exception:
+                need_backup = True
+        if need_backup:
             shutil.copy2(glb_path, backup_glb)
         src_glb = backup_glb
     else:
         src_glb = glb_path
 
-    parts_doc = json.loads(parts_path.read_text(encoding="utf-8"))
-    part_ranges = parts_doc.get("part_ranges", [])
     mesh = load_glb_full(src_glb)
     pos_all = mesh["positions"].astype(np.float32)
     uv_all = mesh["uvs"].astype(np.float32)
@@ -417,7 +436,11 @@ def run_drape(
         valid_e = (euv > 1e-6) & (e3d > 1e-6)
         uv_to_m = float(np.median(e3d[valid_e] / euv[valid_e])) if np.any(valid_e) else 1.0
         rest = np.zeros((vc, 3), dtype=np.float32)
-        rest[:, 0] = (g_uv[:, 0] - float(g_uv[:, 0].min())) * uv_to_m + gi * 4.0
+        if fabric == "tailored":
+            rest_scale = 0.97 if gname == "top" else (0.94 if gname == "bottom" else 1.0)
+        else:
+            rest_scale = 1.0
+        rest[:, 0] = (g_uv[:, 0] - float(g_uv[:, 0].min())) * uv_to_m * rest_scale + gi * 4.0
         rest[:, 1] = (g_uv[:, 1] - float(g_uv[:, 1].min())) * uv_to_m
 
         # Weld coincident 3D vertices across UV panel seams via StitchEnergy
@@ -439,9 +462,13 @@ def run_drape(
                 boot_top = float(boot_verts[:, 1].max())
                 pin |= g_pos[:, 1] <= (boot_top - 0.015)
         elif gname == "top":
+            pin |= g_pos[:, 1] >= (float(g_pos[:, 1].max()) - 0.020)
             if belt_bounds_y is not None:
                 y0, y1 = belt_bounds_y
-                pin |= (g_pos[:, 1] >= y0 - 0.014) & (g_pos[:, 1] <= y1 + 0.014)
+                y_mid = 0.5 * (y0 + y1)
+                # Pin only a narrow waist-seam ring at belt midline so cloth immediately below
+                # the belt falls smoothly over the stomach instead of buckling into a shelf fold.
+                pin |= np.abs(g_pos[:, 1] - y_mid) <= 0.008
         elif gname == "cloak":
             pin |= g_pos[:, 1] >= (float(g_pos[:, 1].max()) - 0.025)
         elif gname == "tabard":
@@ -573,6 +600,31 @@ def run_drape(
         old_p = pos_all[vs : vs + vc]
         new_p = sim_out[cm["simStart"] : cm["simEnd"]].copy()
         local_faces = faces_all[ts : ts + tc] - vs
+        # Gentle Taubin crease-relaxation for heavy tailored fabrics (preserves silhouette volume & pinned/seam/hem verts)
+        if fabric == "tailored" and cm["garmentName"] in ("top", "bottom"):
+            local_pin = pin_np[cm["simStart"] : cm["simEnd"]].copy()
+            # Keep boundary/hem/seam vertices anchored so hems stay crisp and seams never crack
+            edge_cnt: dict[tuple[int, int], int] = {}
+            for a, b, c in local_faces:
+                for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+                    k = (u, v) if u < v else (v, u)
+                    edge_cnt[k] = edge_cnt.get(k, 0) + 1
+            for (u, v), cnt in edge_cnt.items():
+                if cnt == 1:
+                    local_pin[u] = True
+                    local_pin[v] = True
+            free_v = ~local_pin
+            for _ in range(2):
+                for lam in (0.28, -0.24):
+                    acc = np.zeros_like(new_p)
+                    cnt = np.zeros(vc, dtype=np.float32)
+                    for a, b in ((0, 1), (1, 2), (2, 0)):
+                        np.add.at(acc, local_faces[:, a], new_p[local_faces[:, b]])
+                        np.add.at(cnt, local_faces[:, a], 1.0)
+                        np.add.at(acc, local_faces[:, b], new_p[local_faces[:, a]])
+                        np.add.at(cnt, local_faces[:, b], 1.0)
+                    avg = acc / np.maximum(cnt[:, None], 1.0)
+                    new_p[free_v] = new_p[free_v] + lam * (avg[free_v] - new_p[free_v])
         # Ensure outer cloaks/tabards clear rigid belt & pauldron hardware smoothly without grazing
         if cm["garmentName"] in ("cloak", "tabard") and rigid_hw is not None and len(rigid_hw) > 0:
             # Radial clearance from spine (0, y, 0): cloak must sit >= 8mm outside any nearby rigid belt/pauldron vertex
@@ -604,6 +656,112 @@ def run_drape(
         new_nrm_all[vs : vs + vc] = compute_welded_normals(new_p, local_faces)
         part_disps[cm["name"]] = (old_p, new_p - old_p)
 
+    # Layer-order clearance: keep outer top/tunic smoothly >= 10mm outside inner trousers/bottom
+    # using a propagated radial lift + light Taubin pass + final hard floor so stomach folds lay smooth with ZERO poke-through.
+    bottom_cms = [c for c in cloth_map if c["garmentName"] == "bottom"]
+    top_cms = [c for c in cloth_map if c["garmentName"] == "top"]
+    if bottom_cms and top_cms:
+        # First, gently tuck hidden upper-trouser waist/hip vertices strictly covered by the tunic hem
+        # 5mm inward toward the spine so they never push outward into tunic stomach folds.
+        top_y_min = min(float(new_pos_all[c["vertStart"] : c["vertStart"] + c["vertCount"], 1].min()) for c in top_cms)
+        top_y_max = max(float(new_pos_all[c["vertStart"] : c["vertStart"] + c["vertCount"], 1].max()) for c in top_cms)
+        for bc in bottom_cms:
+            bvs, bvc = bc["vertStart"], bc["vertCount"]
+            bts, btc = bc["triStart"], bc["triCount"]
+            bp_all = new_pos_all[bvs : bvs + bvc].copy()
+            # Ramp smoothly from 0 at tunic hem up to 5mm tuck 4cm above the tunic hem
+            t_cov = np.clip((bp_all[:, 1] - (top_y_min + 0.015)) / 0.045, 0.0, 1.0) * (bp_all[:, 1] <= top_y_max)
+            if np.any(t_cov > 0):
+                rb = np.hypot(bp_all[:, 0], bp_all[:, 2])
+                inward_b = np.stack([-bp_all[:, 0], np.zeros(bvc, np.float32), -bp_all[:, 2]], axis=1)
+                inward_b /= np.maximum(rb[:, None], 1e-6)
+                bp_all = bp_all + inward_b * (0.006 * t_cov[:, None]).astype(np.float32)
+                new_pos_all[bvs : bvs + bvc] = bp_all
+                new_nrm_all[bvs : bvs + bvc] = compute_welded_normals(bp_all, faces_all[bts : bts + btc] - bvs)
+                old_b, _ = part_disps[bc["name"]]
+                part_disps[bc["name"]] = (old_b, bp_all - old_b)
+
+        bot_pts = np.concatenate([new_pos_all[c["vertStart"] : c["vertStart"] + c["vertCount"]] for c in bottom_cms], axis=0)
+        for tc in top_cms:
+            vs, vc = tc["vertStart"], tc["vertCount"]
+            ts_t, tc_t = tc["triStart"], tc["triCount"]
+            local_f = faces_all[ts_t : ts_t + tc_t] - vs
+            tp = new_pos_all[vs : vs + vc].copy()
+            d2 = ((tp[:, None, :] - bot_pts[None, :, :]) ** 2).sum(axis=2)
+            nn = np.argmin(d2, axis=1)
+            dist = np.sqrt(d2[np.arange(vc), nn])
+            near = dist < 0.036
+            if np.any(near):
+                bp = bot_pts[nn]
+                r_t = np.hypot(tp[:, 0], tp[:, 2])
+                r_b = np.hypot(bp[:, 0], bp[:, 2])
+                need = np.where(near, np.maximum(0.0, (r_b + 0.010) - r_t), 0.0).astype(np.float32)
+                if float(need.max()) > 1e-4:
+                    # Smoothly propagate radial lift across neighboring rings so no sharp stomach bump forms
+                    lift = need.copy()
+                    for _ in range(5):
+                        acc = lift.copy()
+                        cnt = np.ones(vc, dtype=np.float32)
+                        for a, b in ((0, 1), (1, 2), (2, 0)):
+                            np.add.at(acc, local_f[:, a], lift[local_f[:, b]])
+                            np.add.at(cnt, local_f[:, a], 1.0)
+                            np.add.at(acc, local_f[:, b], lift[local_f[:, a]])
+                            np.add.at(cnt, local_f[:, b], 1.0)
+                        lift = np.maximum(need, acc / cnt)
+                    rad_dir = np.stack([tp[:, 0], np.zeros(vc, np.float32), tp[:, 2]], axis=1)
+                    rad_dir /= np.maximum(r_t[:, None], 1e-6)
+                    tp = tp + rad_dir * lift[:, None]
+                    # 2 gentle Taubin relaxation passes on lifted vertices
+                    lifted_mask = lift > 1e-4
+                    for _ in range(2):
+                        for lam in (0.30, -0.26):
+                            acc_p = np.zeros_like(tp)
+                            cnt_p = np.zeros(vc, dtype=np.float32)
+                            for a, b in ((0, 1), (1, 2), (2, 0)):
+                                np.add.at(acc_p, local_f[:, a], tp[local_f[:, b]])
+                                np.add.at(cnt_p, local_f[:, a], 1.0)
+                                np.add.at(acc_p, local_f[:, b], tp[local_f[:, a]])
+                                np.add.at(cnt_p, local_f[:, b], 1.0)
+                            avg_p = acc_p / np.maximum(cnt_p[:, None], 1.0)
+                            tp[lifted_mask] = tp[lifted_mask] + lam * (avg_p[lifted_mask] - tp[lifted_mask])
+                    # Final hard clearance clamp so Taubin never pulls a vertex back behind the trousers
+                    d2_post = ((tp[:, None, :] - bot_pts[None, :, :]) ** 2).sum(axis=2)
+                    nn_post = np.argmin(d2_post, axis=1)
+                    dist_post = np.sqrt(d2_post[np.arange(vc), nn_post])
+                    r_t2 = np.hypot(tp[:, 0], tp[:, 2])
+                    r_b2 = np.hypot(bot_pts[nn_post, 0], bot_pts[nn_post, 2])
+                    need2 = np.where(dist_post < 0.032, np.maximum(0.0, (r_b2 + 0.008) - r_t2), 0.0).astype(np.float32)
+                    if float(need2.max()) > 1e-5:
+                        rad2 = np.stack([tp[:, 0], np.zeros(vc, np.float32), tp[:, 2]], axis=1)
+                        rad2 /= np.maximum(r_t2[:, None], 1e-6)
+                        tp = tp + rad2 * need2[:, None]
+                    new_pos_all[vs : vs + vc] = tp
+                    new_nrm_all[vs : vs + vc] = compute_welded_normals(tp, local_f)
+                    old_p, _ = part_disps[tc["name"]]
+                    part_disps[tc["name"]] = (old_p, tp - old_p)
+
+    # Hard-weld every UV-split sewing seam pair back to its exact shared midpoint
+    # (NeDO StitchEnergy is a soft spring that can stretch 3-6mm open under tailored tension).
+    for cm in cloth_map:
+        vs, vc = cm["vertStart"], cm["vertCount"]
+        ts, tc = cm["triStart"], cm["triCount"]
+        old_p = pos_all[vs : vs + vc]
+        cur_p = new_pos_all[vs : vs + vc].copy()
+        groups: dict[tuple[int, int, int], list[int]] = {}
+        for vi in range(vc):
+            k = (int(round(float(old_p[vi, 0]) * 5000)), int(round(float(old_p[vi, 1]) * 5000)), int(round(float(old_p[vi, 2]) * 5000)))
+            groups.setdefault(k, []).append(vi)
+        welded_any = False
+        for idxs in groups.values():
+            if len(idxs) > 1:
+                mid = cur_p[idxs].mean(axis=0)
+                cur_p[idxs] = mid
+                welded_any = True
+        if welded_any:
+            new_pos_all[vs : vs + vc] = cur_p
+            new_nrm_all[vs : vs + vc] = compute_welded_normals(cur_p, faces_all[ts : ts + tc] - vs)
+            part_disps[cm["name"]] = (old_p, cur_p - old_p)
+
     # Follow-along displacement for `garment.<name>.cap` thickness rim parts so hems/cuffs stay closed
     caps_updated = 0
     for pr in part_ranges:
@@ -620,7 +778,19 @@ def run_drape(
         # Nearest parent vertex displacement per cap vertex
         d2 = ((cap_old[:, None, :] - par_old[None, :, :]) ** 2).sum(axis=2)
         nn = np.argmin(d2, axis=1)
-        new_pos_all[vs : vs + vc] = cap_old + par_disp[nn]
+        min_dist = np.sqrt(d2[np.arange(vc), nn])
+        cap_new = cap_old + par_disp[nn]
+        # Keep recessed inner lining vertices strictly inside the draped outer shell
+        # (rim vertices flush with the hem have min_dist ~ 0 and stay welded to the edge).
+        inner = min_dist > 0.004
+        if np.any(inner):
+            r = np.hypot(cap_new[:, 0], cap_new[:, 2])
+            inward = np.stack([-cap_new[:, 0], np.zeros(vc, np.float32), -cap_new[:, 2]], axis=1)
+            inward /= np.maximum(r[:, None], 1e-6)
+            # Ramp smoothly from 0 at rim up to 16mm inward on deep lining vertices
+            t_in = np.clip((min_dist - 0.003) / 0.012, 0.0, 1.0).astype(np.float32)
+            cap_new = cap_new + inward * (0.016 * t_in[:, None])
+        new_pos_all[vs : vs + vc] = cap_new
         if tc > 0:
             new_nrm_all[vs : vs + vc] = compute_welded_normals(new_pos_all[vs : vs + vc], faces_all[ts : ts + tc] - vs)
         caps_updated += 1

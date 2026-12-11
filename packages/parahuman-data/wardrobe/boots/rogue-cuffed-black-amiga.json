@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "rogue-cuffed-black-amiga",
+  "slot": "boots",
+  "label": "Rogue Cuffed Black Leather Boot (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "black",
+    "leather",
+    "medieval",
+    "pixel",
+    "rogue",
+    "thief",
+    "cuffed",
+    "vga"
+  ],
+  "file": "boots/rogue-cuffed-black-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-text+nb3-isolated",
+  "prompt": "a single medieval scuffed charcoal-black leather cuffed rogue boot with folded knee cuff, dusty brown wear, stitched seams, low stacked heel, Amiga VGA pixel RPG asset",
+  "rawTris": 194975,
+  "tris": 2400,
+  "verts": 1188,
+  "uvIslands": 82,
+  "glbBytes": 1042544,
+  "boundsMin": [
+    -0.1716,
+    -0.3602,
+    -0.5015
+  ],
+  "boundsMax": [
+    0.1717,
+    0.3654,
+    0.5003
+  ],
+  "fit": {
+    "sourceSide": "R",
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "targetHeightM": 0.375,
+    "targetWidthM": 0.178,
+    "targetLengthM": 0.316,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.008
+    ],
+    "cuffFlare": 0.28,
+    "tuckMaxRadM": 0.042
+  },
+  "updatedAt": "2026-12-11T01:00:00Z"
+}

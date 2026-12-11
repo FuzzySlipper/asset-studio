@@ -1,0 +1,63 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "noble-buckled-amiga",
+  "slot": "boots",
+  "label": "Renaissance Mahogany Buckled Ankle Boot (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "boots",
+    "shoe",
+    "ankle",
+    "buckled",
+    "brass",
+    "mahogany",
+    "noble",
+    "renaissance",
+    "alchemist",
+    "merchant",
+    "duelist",
+    "leather",
+    "low"
+  ],
+  "file": "boots/noble-buckled-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-text+nb3-isolated",
+  "prompt": "Renaissance court noble polished dark-mahogany leather low buckled ankle dress shoe boot with brass ankle buckle strap, welt stitching, low stacked heel, Amiga VGA pixel RPG asset",
+  "rawTris": 194980,
+  "tris": 2200,
+  "verts": 1088,
+  "uvIslands": 195,
+  "glbBytes": 1419588,
+  "boundsMin": [
+    -0.2014,
+    -0.5001,
+    -0.3735
+  ],
+  "boundsMax": [
+    0.194,
+    0.5027,
+    0.3691
+  ],
+  "fit": {
+    "footwearMode": "ankle-boot",
+    "sourceSide": "L",
+    "rotDeg": [
+      0.0,
+      180.0,
+      0.0
+    ],
+    "targetHeightM": 0.215,
+    "targetWidthM": 0.145,
+    "targetLengthM": 0.305,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.006
+    ],
+    "cuffFlare": 0.12,
+    "tuckMaxRadM": 0.025
+  },
+  "updatedAt": "2026-12-11T01:39:30Z"
+}

@@ -32,6 +32,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "extract-kernel": "node scripts/extract-mpfb-kernel.ts",
     "extract-proxy-low": "node scripts/extract-mpfb-proxy-low.ts",
-    "pack-data": "node scripts/pack-mpfb-data.mjs"
+    "pack-data": "node scripts/pack-mpfb-data.mjs",
+    "pack-garments": "esbuild scripts/pack-garments.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/.pack-garments.mjs && node dist/.pack-garments.mjs && rm -f dist/.pack-garments.mjs"
   }
 }

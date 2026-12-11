@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "curly-chestnut-villager-amiga",
+  "slot": "hair",
+  "label": "Short Curly Tousled Chestnut Villager Hairpiece (Amiga Pixel)",
+  "tags": [
+    "male",
+    "short",
+    "curly",
+    "tousled",
+    "chestnut",
+    "brown",
+    "villager",
+    "herbalist",
+    "townsfolk",
+    "hobbit",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/curly-chestnut-villager-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "thick curly tousled chestnut-brown male villager hairpiece with golden-auburn highlights and rich espresso shadow crevices",
+  "rawTris": 1578790,
+  "tris": 7596,
+  "verts": 3764,
+  "uvIslands": 120,
+  "glbBytes": 533684,
+  "boundsMin": [
+    -0.9557,
+    -0.9803,
+    -0.9985
+  ],
+  "boundsMax": [
+    0.9655,
+    0.9944,
+    0.9959
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.26,
+      1.20,
+      1.26
+    ],
+    "offsetM": [
+      0.0,
+      0.015,
+      -0.014
+    ]
+  },
+  "updatedAt": "2026-12-11T05:15:30Z"
+}

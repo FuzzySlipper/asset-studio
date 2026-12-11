@@ -1495,9 +1495,9 @@ def main() -> None:
     p.add_argument("--facepaint-body-floor", type=float, default=0.6, help="Share of that skin grade kept beyond the fade, e.g. on hands and legs (default %(default)s)")
     p.add_argument("--facepaint-view-power", type=float, default=20.0, help="Where face-paint portraits overlap, weight each by facing**power toward its camera (default %(default)s)")
     p.add_argument("--facepaint-masks-dir", help="Directory of SAM 3.1 masks for --facepaint-image (defaults to image directory)")
-    p.add_argument("--bank-dir", help="Orbit view bank to bake from (manifest.json + views/), absolute or relative to --asset-dir. Default: orbit/bank_restyle when it has a manifest.json (views repainted in the concept's style, same framing), else orbit/bank; pass orbit/bank to bake from the original views")
-    p.add_argument("--blend-power", type=float, default=BODY_BLEND_POWER, help="View blend sharpness below the neck: weight = facing ** N (higher keeps more of the nearest view's brushwork; 7 is the old blend; default %(default)s)")
-    p.add_argument("--face-blend-power", type=float, default=FACE_BLEND_POWER, help="View blend sharpness on the head, where the views' differing light shows as patches on skin (default %(default)s)")
+    p.add_argument("--bank-dir", help="Orbit view bank to bake from (manifest.json + views/), absolute or relative to --asset-dir. Default: orbit/bank_nb3_clay -> orbit/bank_restyle -> orbit/bank; pass orbit/bank to bake from the original H3 views")
+    p.add_argument("--blend-power", type=float, default=None, help=f"View blend sharpness below the neck: weight = facing ** N (default {BODY_BLEND_POWER:g} for 24-view banks, 24 for 8-view NB3 clay banks)")
+    p.add_argument("--face-blend-power", type=float, default=None, help=f"View blend sharpness on the head (default {FACE_BLEND_POWER:g} for 24-view banks, 16 for 8-view NB3 clay banks)")
     p.add_argument("--skip-edits", action="store_true", help="Skip replaying orbit/vdtm/texture_edits.json after baking")
     p.add_argument("--radius", type=int, default=32, help="Legacy dilation radius")
     args = p.parse_args()
@@ -1546,10 +1546,30 @@ def main() -> None:
     if args.bank_dir:
         bank_dir = Path(args.bank_dir)
         bank_dir = bank_dir if bank_dir.is_absolute() else asset_dir / bank_dir
+    elif (asset_dir / "orbit" / "bank_nb3_clay" / "manifest.json").is_file():
+        bank_dir = asset_dir / "orbit" / "bank_nb3_clay"
     elif (asset_dir / "orbit" / "bank_restyle" / "manifest.json").is_file():
         bank_dir = asset_dir / "orbit" / "bank_restyle"
     else:
         bank_dir = asset_dir / "orbit" / "bank"
+
+    # Pixel-locked NB3 clay banks already align to proxy.glb (~0.1-1px) and use 8-12 views:
+    # skip stale H3 SAM3 landmarks unless --landmark-anchor was explicitly passed, and use
+    # 45°/30°-appropriate blend powers unless explicitly overridden.
+    bank_manifest: dict[str, Any] = {}
+    if (bank_dir / "manifest.json").is_file():
+        bank_manifest = json.loads((bank_dir / "manifest.json").read_text())
+    is_nb3_clay = str(bank_manifest.get("generator", "")).startswith("gemini-nano-banana-3-clay")
+    n_bank_views = len(bank_manifest.get("views", []))
+    if is_nb3_clay and not args.landmark_anchor and not args.landmark_masks_dir:
+        landmark_anchor = False
+    blend_power = args.blend_power
+    if blend_power is None:
+        blend_power = (24.0 if n_bank_views <= 8 else 40.0) if is_nb3_clay else BODY_BLEND_POWER
+    face_blend_power = args.face_blend_power
+    if face_blend_power is None:
+        face_blend_power = (16.0 if n_bank_views <= 8 else 24.0) if is_nb3_clay else FACE_BLEND_POWER
+
     res = bake_stage3_textured_glb(
         asset_dir=asset_dir,
         tex_size=args.size,
@@ -1568,8 +1588,8 @@ def main() -> None:
         skip_edits=args.skip_edits,
         erode_px=args.erode_px,
         out_dir=Path(args.out_dir) if args.out_dir else None,
-        blend_power=args.blend_power,
-        face_blend_power=args.face_blend_power,
+        blend_power=blend_power,
+        face_blend_power=face_blend_power,
         facepaint_feather=args.facepaint_feather,
         facepaint_views=[(float(y), Path(i), Path(m)) for y, i, m in (args.facepaint_view or [])] or None,
         facepaint_view_power=args.facepaint_view_power,

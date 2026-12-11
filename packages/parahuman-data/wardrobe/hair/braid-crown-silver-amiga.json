@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braid-crown-silver-amiga",
+  "slot": "hair",
+  "label": "Silver-White Braided Crown Updo Hairpiece (Amiga Pixel)",
+  "tags": [
+    "female",
+    "elder",
+    "updo",
+    "braid",
+    "crown",
+    "bun",
+    "chignon",
+    "silver",
+    "white",
+    "gray",
+    "villager",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/braid-crown-silver-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "silver-white and dove-gray elderly woman's braided crown updo hairpiece with braided coils wrapping around crown and nape, Amiga VGA pixel RPG asset",
+  "rawTris": 1343122,
+  "tris": 7800,
+  "verts": 6924,
+  "uvIslands": 100,
+  "glbBytes": 635968,
+  "boundsMin": [
+    -0.9594,
+    -1.0068,
+    -1.0001
+  ],
+  "boundsMax": [
+    0.9644,
+    1.0092,
+    1.0184
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.09,
+      1.11,
+      1.13
+    ],
+    "offsetM": [
+      0.0,
+      0.012,
+      -0.008
+    ]
+  },
+  "updatedAt": "2026-12-11T11:38:00Z"
+}

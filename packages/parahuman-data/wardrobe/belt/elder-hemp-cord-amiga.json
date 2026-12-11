@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "elder-hemp-cord-amiga",
+  "slot": "belt",
+  "label": "Knotted Homespun Hemp Waist Cord Belt (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "belt",
+    "cord",
+    "rope",
+    "hemp",
+    "linen",
+    "knotted",
+    "peasant",
+    "villager",
+    "elder",
+    "pixel",
+    "vga"
+  ],
+  "file": "belt/elder-hemp-cord-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "rustic homespun woven taupe-gray and pale oatmeal linen waist tie cord belt with small tied cloth knot at center front, Amiga VGA pixel RPG asset",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 585,
+  "uvIslands": 8,
+  "glbBytes": 328824,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      0.92,
+      1.06
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T11:38:00Z"
+}

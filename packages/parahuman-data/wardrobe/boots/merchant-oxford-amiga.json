@@ -1,0 +1,63 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "merchant-oxford-amiga",
+  "slot": "boots",
+  "label": "Polished Mahogany Low-Cut Leather Dress Shoe (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "boots",
+    "shoe",
+    "low",
+    "flat",
+    "oxford",
+    "loafer",
+    "dress",
+    "mahogany",
+    "oxblood",
+    "leather",
+    "merchant",
+    "noble",
+    "non-boot"
+  ],
+  "file": "boots/merchant-oxford-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-text+nb3-isolated",
+  "prompt": "polished glossy mahogany-oxblood medieval Renaissance low-cut flat leather dress shoe oxford with stitched toe cap and subtle brass instep buckle, Amiga VGA pixel RPG asset",
+  "rawTris": 194243,
+  "tris": 2200,
+  "verts": 1102,
+  "uvIslands": 108,
+  "glbBytes": 1330308,
+  "boundsMin": [
+    -0.5016,
+    -0.1927,
+    -0.2019
+  ],
+  "boundsMax": [
+    0.5009,
+    0.1904,
+    0.2002
+  ],
+  "fit": {
+    "footwearMode": "low-shoe",
+    "sourceSide": "L",
+    "rotDeg": [
+      0.0,
+      -90.0,
+      0.0
+    ],
+    "targetHeightM": 0.122,
+    "targetWidthM": 0.128,
+    "targetLengthM": 0.288,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.036
+    ],
+    "cuffFlare": 0.06,
+    "tuckMaxRadM": 0.044
+  },
+  "updatedAt": "2026-12-11T08:29:00Z"
+}

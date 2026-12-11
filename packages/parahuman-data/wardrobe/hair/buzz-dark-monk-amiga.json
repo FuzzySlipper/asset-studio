@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "buzz-dark-monk-amiga",
+  "slot": "hair",
+  "label": "Closely Shaved Dark Charcoal Monk Buzz Cut (Amiga Pixel)",
+  "tags": [
+    "male",
+    "short",
+    "buzz",
+    "shaved",
+    "crop",
+    "dark",
+    "charcoal",
+    "black",
+    "monk",
+    "soldier",
+    "martial",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/buzz-dark-monk-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "closely shaved dark charcoal-brown monastery monk buzz cut hairpiece with subtle stubble texture, Amiga VGA pixel RPG asset",
+  "rawTris": 1111346,
+  "tris": 6500,
+  "verts": 5824,
+  "uvIslands": 92,
+  "glbBytes": 1477072,
+  "boundsMin": [
+    -0.8816,
+    -1.0056,
+    -1.0213
+  ],
+  "boundsMax": [
+    0.8857,
+    1.0182,
+    1.0246
+  ],
+  "fit": {
+    "rotDeg": [
+      2.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.835,
+      0.89,
+      0.90
+    ],
+    "offsetM": [
+      0.0,
+      0.019,
+      0.003
+    ]
+  },
+  "updatedAt": "2026-12-11T07:53:40Z"
+}

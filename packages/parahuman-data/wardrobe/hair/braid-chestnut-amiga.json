@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braid-chestnut-amiga",
+  "slot": "hair",
+  "label": "Chestnut Side-Braid Hairpiece (Amiga Pixel)",
+  "tags": [
+    "female",
+    "long",
+    "braid",
+    "chestnut",
+    "auburn",
+    "ranger",
+    "rpg",
+    "amiga",
+    "pixel"
+  ],
+  "file": "hair/braid-chestnut-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 696564,
+  "tris": 8990,
+  "verts": 10637,
+  "uvIslands": 120,
+  "glbBytes": 559408,
+  "boundsMin": [
+    -0.5759,
+    -0.96,
+    -0.682
+  ],
+  "boundsMax": [
+    0.5759,
+    0.96,
+    0.682
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.18,
+      1.48,
+      1.22
+    ],
+    "offsetM": [
+      0.0,
+      -0.036,
+      0.008
+    ]
+  },
+  "updatedAt": "2026-12-10T13:10:29Z"
+}

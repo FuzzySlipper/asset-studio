@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "nordic-fur-amiga",
+  "slot": "bracers",
+  "label": "Nordic Knotwork Fur-Trimmed Bracer (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "nordic",
+    "viking",
+    "celtic",
+    "knotwork",
+    "fur",
+    "leather",
+    "copper",
+    "brown",
+    "shieldmaiden",
+    "bracer"
+  ],
+  "file": "bracers/nordic-fur-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-multiview+nb3-isolated",
+  "prompt": "Nordic shieldmaiden forearm bracer with embossed copper-brown leather knotwork, brass rivets, shaggy cream sheepskin fur trim, and twin dark leather buckle straps, Amiga VGA pixel RPG asset",
+  "rawTris": 199928,
+  "tris": 1800,
+  "verts": 900,
+  "uvIslands": 167,
+  "glbBytes": 1704160,
+  "boundsMin": [
+    -0.3472,
+    -0.2921,
+    -0.5016
+  ],
+  "boundsMax": [
+    0.3473,
+    0.2913,
+    0.5001
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.05,
+      1.05,
+      1.05
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T01:15:00Z"
+}

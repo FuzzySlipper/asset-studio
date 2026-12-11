@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "leather-simple-amiga",
+  "slot": "belt",
+  "label": "Simple Leather Belt (Amiga Mahogany)",
+  "tags": [
+    "amiga",
+    "belt",
+    "brass",
+    "leather",
+    "medieval",
+    "no-pouches",
+    "pixel",
+    "simple",
+    "vga"
+  ],
+  "file": "belt/leather-simple-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 585,
+  "uvIslands": 8,
+  "glbBytes": 35280,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.08,
+      1.06
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-09T22:25:00Z"
+}

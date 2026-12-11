@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "goatee-pointed",
+  "slot": "beard",
+  "label": "Renaissance Pointed Van Dyke Goatee (Raw)",
+  "tags": [
+    "beard",
+    "goatee",
+    "vandyke",
+    "mustache",
+    "pointed",
+    "noble",
+    "alchemist",
+    "tintable",
+    "male"
+  ],
+  "file": "beard/goatee-pointed.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 267526,
+  "tris": 4199,
+  "verts": 3613,
+  "uvIslands": 412,
+  "glbBytes": 142068,
+  "boundsMin": [
+    -0.9779,
+    -0.8929,
+    -0.3857
+  ],
+  "boundsMax": [
+    0.9877,
+    0.8993,
+    0.4011
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.62,
+      0.86,
+      0.68
+    ],
+    "offsetM": [
+      0.0,
+      -0.012,
+      0.024
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-11T01:38:48Z"
+}

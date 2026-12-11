@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "mercenary-iron-amiga",
+  "slot": "bracers",
+  "label": "Mercenary Battered Iron Vambrace Bracer (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "iron",
+    "steel",
+    "battered",
+    "rust",
+    "mercenary",
+    "veteran",
+    "warrior",
+    "vambrace",
+    "bracer"
+  ],
+  "file": "bracers/mercenary-iron-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-multiview+nb3-isolated",
+  "prompt": "veteran mercenary battered dark gunmetal-iron forearm vambrace with rust scuffs, silver edge nicks, brass rivets, and worn leather arming straps, Amiga VGA pixel RPG asset",
+  "rawTris": 199928,
+  "tris": 1800,
+  "verts": 900,
+  "uvIslands": 167,
+  "glbBytes": 1788916,
+  "boundsMin": [
+    -0.3472,
+    -0.2921,
+    -0.5016
+  ],
+  "boundsMax": [
+    0.3473,
+    0.2913,
+    0.5001
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.05,
+      1.05,
+      1.05
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T02:26:15Z"
+}

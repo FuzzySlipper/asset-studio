@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "moon-silver-amiga",
+  "slot": "boots",
+  "label": "Moonlight Silver-Grey Cleric Boot (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "vga",
+    "pixel",
+    "leather",
+    "silver",
+    "grey",
+    "light",
+    "moon",
+    "cleric",
+    "noble",
+    "boot"
+  ],
+  "file": "boots/moon-silver-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-text+nb3-isolated",
+  "prompt": "a single medieval brown leather cuffed riding boot with folded knee cuff, stitched seams, low stacked heel, stylized fantasy RPG game asset",
+  "rawTris": 194975,
+  "tris": 2400,
+  "verts": 1814,
+  "uvIslands": 82,
+  "glbBytes": 1045368,
+  "boundsMin": [
+    -0.1716,
+    -0.5015,
+    -0.3654
+  ],
+  "boundsMax": [
+    0.1717,
+    0.5003,
+    0.3602
+  ],
+  "fit": {
+    "sourceSide": "R",
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "targetHeightM": 0.375,
+    "targetWidthM": 0.178,
+    "targetLengthM": 0.316,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.008
+    ],
+    "cuffFlare": 0.28,
+    "tuckMaxRadM": 0.042
+  },
+  "updatedAt": "2026-12-11T00:15:39Z"
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/embedsync"
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
+	"github.com/FuzzySlipper/asset-studio/internal/parahumansync"
 	"github.com/FuzzySlipper/asset-studio/internal/server"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
@@ -55,6 +56,8 @@ func main() {
 		err = runFeed(args)
 	case "export-embed":
 		err = runExportEmbed(args)
+	case "export-parahuman-data":
+		err = runExportParahumanData(args)
 	case "parahuman":
 		err = runParahuman(args)
 	case "pipeline":
@@ -113,7 +116,8 @@ Commands:
   catalog        Inspect project catalog, coverage audit, and provenance (--json)
   review         Create/show Hub review batches, or query/export project SQLite reviews (--json)
   feed           Send proof images/videos/batches to Asset Studio Hub (/feed)
-  export-embed   Sync standalone zero-server Web Component bundles to a consumer directory
+  export-embed           Sync standalone zero-server Web Component bundles to a consumer directory
+  export-parahuman-data  Export versioned parahuman-data/1 runtime packs, bone-map, and catalogs (--json)
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
   texture        View-space texture editing & non-destructive replayable edit stack (--json)
@@ -643,6 +647,51 @@ func runExportEmbed(args []string) error {
 	fmt.Printf("Exported %d bundle(s) (%s) -> %s\n", len(res.Bundles), strings.Join(res.Bundles, ", "), res.TargetDir)
 	for _, f := range res.Files {
 		fmt.Printf("  %-32s %8.1f KB  %s\n", f.Name, float64(f.Bytes)/1024.0, f.SHA256[:12])
+	}
+	return nil
+}
+
+func runExportParahumanData(args []string) error {
+	fs := flag.NewFlagSet("export-parahuman-data", flag.ExitOnError)
+	sourceDir := fs.String("source", "", "Path to packages/parahuman-data (defaults to <repo>/packages/parahuman-data)")
+	includeSources := fs.Bool("include-sources", false, "Also copy authoring-only wardrobe/sources and wardrobe/audits directories")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--source": true, "-source": true,
+	})
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	posArgs = append(posArgs, fs.Args()...)
+	if len(posArgs) < 1 {
+		return fmt.Errorf("usage: studio export-parahuman-data <target-dir> [--source <dir>] [--include-sources] [--json]")
+	}
+	targetDir := posArgs[0]
+
+	repoRoot := findRepoRoot()
+	src := *sourceDir
+	if src == "" {
+		src = filepath.Join(repoRoot, "packages", "parahuman-data")
+	}
+
+	res, err := parahumansync.Export(parahumansync.ExportOptions{
+		SourceDir:      src,
+		TargetDir:      targetDir,
+		IncludeSources: *includeSources,
+	})
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		return writeJSON(res)
+	}
+	fmt.Printf("Exported %s (%d files, %.2f MB) -> %s\n", res.Schema, res.FileCount, float64(res.TotalBytes)/(1024*1024), res.TargetDir)
+	for _, f := range res.Files {
+		if f.Kind == "aspack" || f.Kind == "bone-map" {
+			fmt.Printf("  %-34s %8.1f KB  %s\n", f.Path, float64(f.Bytes)/1024.0, f.SHA256[:12])
+		}
 	}
 	return nil
 }

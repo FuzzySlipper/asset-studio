@@ -1,0 +1,56 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "long-curly-copper-amiga",
+  "slot": "hair",
+  "label": "Voluminous Wild Cascading Copper Curls Hairpiece (Amiga Pixel)",
+  "tags": [
+    "female",
+    "long",
+    "curly",
+    "copper",
+    "redhead",
+    "ginger",
+    "pirate",
+    "corsair",
+    "voluminous",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/long-curly-copper-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "voluminous wild cascading copper-ginger curly hairpiece wig with chunky ringlets and layered waves, Amiga VGA pixel RPG asset",
+  "rawTris": 1429662,
+  "glbBytes": 1153380,
+  "tris": 7999,
+  "verts": 23997,
+  "boundsMin": [
+    -0.4985,
+    -0.5174,
+    -0.4159
+  ],
+  "boundsMax": [
+    0.4965,
+    0.5176,
+    0.4176
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.74,
+      1.68,
+      1.48
+    ],
+    "offsetM": [
+      0.0,
+      -0.048,
+      -0.022
+    ]
+  },
+  "updatedAt": "2026-12-11T10:35:25Z"
+}

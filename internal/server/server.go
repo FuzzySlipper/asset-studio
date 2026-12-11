@@ -243,6 +243,8 @@ func (s *Server) registerRoutes() {
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
 	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)
+	s.mux.HandleFunc("/parahuman-data/garments/", s.handleParahumanGarments)
+	s.mux.HandleFunc("/parahuman-data/faces/", s.handleParahumanFaces)
 	s.mux.HandleFunc("/motion-data/packs/", s.handleMotionPack)
 	s.mux.HandleFunc("/api/v1/p/", s.handleProjectAPI)
 	s.mux.HandleFunc("/api/v1/", s.handleDefaultProjectAPI)
@@ -340,6 +342,164 @@ func (s *Server) handleParahumanWardrobe(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Cache-Control", "no-cache")
 	}
 	serveConfinedFile(w, r, dir, rel)
+}
+
+func (s *Server) handleParahumanGarments(w http.ResponseWriter, r *http.Request) {
+	dir := filepath.Join(s.repoRoot, "packages", "parahuman-data", "garments")
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		http.Error(w, "parahuman garments directory not found", http.StatusNotFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/garments/")
+	if strings.HasSuffix(strings.ToLower(rel), ".json") {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	serveConfinedFile(w, r, dir, rel)
+}
+
+func (s *Server) handleParahumanFaces(w http.ResponseWriter, r *http.Request) {
+	dir := filepath.Join(s.repoRoot, "packages", "parahuman-data", "faces")
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		http.Error(w, "parahuman faces directory not found", http.StatusNotFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/faces/")
+	if strings.HasSuffix(strings.ToLower(rel), ".json") {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	serveConfinedFile(w, r, dir, rel)
+}
+
+func (s *Server) resolveParahumanConfigPath(rt *ProjectRuntime, relAsset string) (string, error) {
+	cleaned := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(relAsset), "/"))
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return "", fmt.Errorf("invalid asset path")
+	}
+	// Candidate confined roots: configured mounts (source, runtime, others) + project rootDir
+	roots := make([]string, 0, len(rt.Config.Mounts)+1)
+	seen := map[string]bool{}
+	addRoot := func(dir string) {
+		if dir == "" {
+			return
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil || seen[abs] {
+			return
+		}
+		seen[abs] = true
+		roots = append(roots, abs)
+	}
+	for _, pref := range []string{"source", "runtime"} {
+		if mc, ok := rt.Config.Mounts[pref]; ok && mc.Path != "" {
+			addRoot(rt.Config.ResolvePath(mc.Path))
+		}
+	}
+	for _, mc := range rt.Config.Mounts {
+		if mc.Path != "" {
+			addRoot(rt.Config.ResolvePath(mc.Path))
+		}
+	}
+	addRoot(rt.Config.RootDir)
+
+	var fallback string
+	for _, rootAbs := range roots {
+		targetAbs, err := filepath.Abs(filepath.Join(rootAbs, cleaned, "parahuman.json"))
+		if err != nil || !strings.HasPrefix(targetAbs, rootAbs+string(filepath.Separator)) {
+			continue
+		}
+		if _, err := os.Stat(targetAbs); err == nil {
+			return targetAbs, nil
+		}
+		if fallback == "" {
+			if info, err := os.Stat(filepath.Dir(targetAbs)); err == nil && info.IsDir() {
+				fallback = targetAbs
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	if len(roots) > 0 {
+		targetAbs, err := filepath.Abs(filepath.Join(roots[0], cleaned, "parahuman.json"))
+		if err == nil && strings.HasPrefix(targetAbs, roots[0]+string(filepath.Separator)) {
+			return targetAbs, nil
+		}
+	}
+	return "", fmt.Errorf("asset path escapes project root")
+}
+
+func (s *Server) handleGetParahumanConfig(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	asset := r.URL.Query().Get("asset")
+	cfgPath, err := s.resolveParahumanConfigPath(rt, asset)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if os.IsNotExist(err) {
+		writeError(w, http.StatusNotFound, "parahuman.json not found for asset")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		writeError(w, http.StatusInternalServerError, "invalid parahuman.json: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleSaveParahumanConfig(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	asset := r.URL.Query().Get("asset")
+	cfgPath, err := s.resolveParahumanConfigPath(rt, asset)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var incoming map[string]any
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&incoming); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	// Preserve existing pipeline metadata keys (like gender, mittenHands, bakeHelmet) unless overwritten
+	merged := map[string]any{}
+	if existingRaw, rErr := os.ReadFile(cfgPath); rErr == nil {
+		_ = json.Unmarshal(existingRaw, &merged)
+	}
+	for k, v := range incoming {
+		if v == nil {
+			delete(merged, k)
+			continue
+		}
+		if k == "surfaceMode" {
+			merged["surface"] = v
+		}
+		merged[k] = v
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pretty, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	pretty = append(pretty, '\n')
+	tmp := cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, pretty, 0o644); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.Rename(tmp, cfgPath); err != nil {
+		_ = os.Remove(tmp)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cfgPath, "config": merged})
 }
 
 func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
@@ -449,6 +609,10 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleExportLedger(rt, w, r)
 	case sub == "annotations" && r.Method == http.MethodGet:
 		s.handleListAnnotations(rt, w, r)
+	case sub == "parahuman-config" && r.Method == http.MethodGet:
+		s.handleGetParahumanConfig(rt, w, r)
+	case sub == "parahuman-config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		s.handleSaveParahumanConfig(rt, w, r)
 	case sub == "annotations" && r.Method == http.MethodPost:
 		s.handleAddAnnotation(rt, w, r)
 	case strings.HasPrefix(sub, "annotations/") && strings.HasSuffix(sub, "/resolve") && r.Method == http.MethodPost:
@@ -1074,6 +1238,7 @@ func resolveTextureBaseURL(cfg *config.ProjectConfig, mountName, raw string) str
 		}
 		return apiPrefix + url.PathEscape(mountName) + "/" + clean + "/"
 	}
+	// Category-level textureBase: exact mount name OR repo-relative path resolved against deepest mount.
 	if _, ok := cfg.Mounts[raw]; ok {
 		return apiPrefix + url.PathEscape(raw) + "/"
 	}

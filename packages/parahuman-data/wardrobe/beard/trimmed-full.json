@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "trimmed-full",
+  "slot": "beard",
+  "label": "Sculpted Trimmed Full Beard & Mustache",
+  "tags": [
+    "male",
+    "beard",
+    "mustache",
+    "trimmed",
+    "full",
+    "silver",
+    "tintable",
+    "wizard",
+    "knight",
+    "rpg",
+    "amiga"
+  ],
+  "file": "beard/trimmed-full.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 497238,
+  "tris": 5196,
+  "verts": 2318,
+  "uvIslands": 1007,
+  "glbBytes": 222028,
+  "boundsMin": [
+    -0.9785,
+    -0.7717,
+    -0.9523
+  ],
+  "boundsMax": [
+    0.9879,
+    0.757,
+    0.9461
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.98,
+      0.96,
+      0.92
+    ],
+    "offsetM": [
+      0.0,
+      -0.002,
+      -0.006
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-10T13:56:15Z"
+}

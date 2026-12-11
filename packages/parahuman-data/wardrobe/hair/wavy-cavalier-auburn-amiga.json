@@ -1,0 +1,56 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "wavy-cavalier-auburn-amiga",
+  "slot": "hair",
+  "label": "Chin-Length Wavy Cavalier Auburn Hairpiece (Amiga Pixel)",
+  "tags": [
+    "male",
+    "chin-length",
+    "wavy",
+    "cavalier",
+    "musketeer",
+    "duelist",
+    "noble",
+    "auburn",
+    "chestnut",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/wavy-cavalier-auburn-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "dashing chin-length Renaissance cavalier wavy chestnut-auburn hairpiece with dramatic parted forehead waves and flared curled ends, Amiga VGA pixel RPG asset",
+  "rawTris": 1547246,
+  "glbBytes": 1291196,
+  "tris": 7800,
+  "verts": 23398,
+  "boundsMin": [
+    -0.5177,
+    -0.51,
+    -0.4685
+  ],
+  "boundsMax": [
+    0.5179,
+    0.5122,
+    0.472
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.46,
+      1.36,
+      1.32
+    ],
+    "offsetM": [
+      0.0,
+      -0.006,
+      -0.024
+    ]
+  },
+  "updatedAt": "2026-12-11T11:25:43Z"
+}

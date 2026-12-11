@@ -1,0 +1,50 @@
+{
+  "schema": "parahuman-bone-map/1",
+  "sourceProfile": "mpfb2-125",
+  "targetProfile": "mixamo-22+eyes",
+  "maxWeightsPerVertex": 4,
+  "rollupPolicy": "walk-parent-chain",
+  "notes": "Canonical lossless mapping from MPFB2/MeshTailor 121+2(breast)+2(eye) skeleton bones to the 22 standard Mixamo humanoid runtime joints plus 2 optional eye gaze joints (mixamorig:LeftEye, mixamorig:RightEye) used by rusty-engine. Unlisted twist, helper, finger, and breast bones roll up cleanly to their nearest mapped ancestor bone before top-4 weight renormalization. Optional joints inherit their parent rest frame when absent from a target clip pack.",
+  "joints": [
+    { "index": 0,  "id": "mixamorig:Hips",          "parent": null,                      "mpfb": ["pelvis", "Root"] },
+    { "index": 1,  "id": "mixamorig:Spine",         "parent": "mixamorig:Hips",          "mpfb": ["spine_01"] },
+    { "index": 2,  "id": "mixamorig:Spine1",        "parent": "mixamorig:Spine",         "mpfb": ["spine_02", "spine_03"] },
+    { "index": 3,  "id": "mixamorig:Spine2",        "parent": "mixamorig:Spine1",        "mpfb": ["spine_04", "breast_l", "breast_r"] },
+    { "index": 4,  "id": "mixamorig:Neck",          "parent": "mixamorig:Spine2",        "mpfb": ["neck_01"] },
+    { "index": 5,  "id": "mixamorig:Head",          "parent": "mixamorig:Neck",          "mpfb": ["head"] },
+    { "index": 6,  "id": "mixamorig:LeftShoulder",  "parent": "mixamorig:Spine2",        "mpfb": ["clavicle_l"] },
+    { "index": 7,  "id": "mixamorig:LeftArm",       "parent": "mixamorig:LeftShoulder",  "mpfb": ["upperarm_l"] },
+    { "index": 8,  "id": "mixamorig:LeftForeArm",   "parent": "mixamorig:LeftArm",       "mpfb": ["lowerarm_l"] },
+    { "index": 9,  "id": "mixamorig:LeftHand",      "parent": "mixamorig:LeftForeArm",   "mpfb": ["hand_l"] },
+    { "index": 10, "id": "mixamorig:RightShoulder", "parent": "mixamorig:Spine2",        "mpfb": ["clavicle_r"] },
+    { "index": 11, "id": "mixamorig:RightArm",      "parent": "mixamorig:RightShoulder", "mpfb": ["upperarm_r"] },
+    { "index": 12, "id": "mixamorig:RightForeArm",  "parent": "mixamorig:RightArm",      "mpfb": ["lowerarm_r"] },
+    { "index": 13, "id": "mixamorig:RightHand",     "parent": "mixamorig:RightForeArm",  "mpfb": ["hand_r"] },
+    { "index": 14, "id": "mixamorig:LeftUpLeg",     "parent": "mixamorig:Hips",          "mpfb": ["thigh_l"] },
+    { "index": 15, "id": "mixamorig:LeftLeg",       "parent": "mixamorig:LeftUpLeg",     "mpfb": ["calf_l"] },
+    { "index": 16, "id": "mixamorig:LeftFoot",      "parent": "mixamorig:LeftLeg",       "mpfb": ["foot_l"] },
+    { "index": 17, "id": "mixamorig:LeftToeBase",   "parent": "mixamorig:LeftFoot",      "mpfb": ["ball_l"] },
+    { "index": 18, "id": "mixamorig:RightUpLeg",    "parent": "mixamorig:Hips",          "mpfb": ["thigh_r"] },
+    { "index": 19, "id": "mixamorig:RightLeg",      "parent": "mixamorig:RightUpLeg",    "mpfb": ["calf_r"] },
+    { "index": 20, "id": "mixamorig:RightFoot",     "parent": "mixamorig:RightLeg",      "mpfb": ["foot_r"] },
+    { "index": 21, "id": "mixamorig:RightToeBase",  "parent": "mixamorig:RightFoot",     "mpfb": ["ball_r"] },
+    { "index": 22, "id": "mixamorig:LeftEye",       "parent": "mixamorig:Head",          "mpfb": ["eye.L"], "optional": true },
+    { "index": 23, "id": "mixamorig:RightEye",      "parent": "mixamorig:Head",          "mpfb": ["eye.R"], "optional": true }
+  ],
+  "expressions": [
+    "blink_L",
+    "blink_R",
+    "mouth_open",
+    "mouth_oh",
+    "mouth_smile",
+    "mouth_frown",
+    "brow_up",
+    "brow_furrow"
+  ],
+  "eyeLookLimitsDeg": {
+    "yawMin": -26.0,
+    "yawMax": 26.0,
+    "pitchMin": -16.0,
+    "pitchMax": 16.0
+  }
+}

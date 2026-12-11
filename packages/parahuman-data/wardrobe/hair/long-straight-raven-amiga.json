@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "long-straight-raven-amiga",
+  "slot": "hair",
+  "label": "Long Sleek Center-Parted Raven Hairpiece (Amiga Pixel)",
+  "tags": [
+    "female",
+    "long",
+    "straight",
+    "center-part",
+    "raven",
+    "black",
+    "sorceress",
+    "mage",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/long-straight-raven-amiga.glb",
+  "mirror": false,
+  "source": "pixal3d-mv+nb3-amiga",
+  "prompt": "long sleek glossy jet-black raven hair wig with crisp center part and midnight-blue pixel-stepped highlights",
+  "rawTris": 119988,
+  "tris": 8200,
+  "verts": 3958,
+  "uvIslands": 1215,
+  "glbBytes": 1244120,
+  "boundsMin": [
+    -0.3026,
+    -0.4894,
+    -0.3022
+  ],
+  "boundsMax": [
+    0.3025,
+    0.4922,
+    0.2962
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.24,
+      2.04,
+      1.36
+    ],
+    "offsetM": [
+      0.0,
+      -0.112,
+      -0.024
+    ]
+  },
+  "updatedAt": "2026-12-11T04:26:00Z"
+}

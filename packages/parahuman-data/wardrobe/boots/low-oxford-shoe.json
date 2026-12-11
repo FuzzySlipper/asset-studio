@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "low-oxford-shoe",
+  "slot": "boots",
+  "label": "Medieval Flat Low-Cut Leather Shoe (Oxford)",
+  "tags": [
+    "shoe",
+    "low",
+    "flat",
+    "oxford",
+    "loafer",
+    "moccasin",
+    "dress",
+    "leather",
+    "noble",
+    "merchant",
+    "alchemist",
+    "townsfolk",
+    "non-boot"
+  ],
+  "file": "boots/low-oxford-shoe.glb",
+  "mirror": true,
+  "source": "blip3d-text",
+  "prompt": "a single flat-soled medieval Renaissance leather low shoe loafer oxford, completely flat thin brown leather sole, low rounded collar opening sitting below the ankle bone, classic stitched leather vamp with small brass instep buckle, stylized fantasy RPG game prop, isolated",
+  "rawTris": 194243,
+  "tris": 2200,
+  "verts": 1102,
+  "uvIslands": 108,
+  "glbBytes": 931580,
+  "boundsMin": [
+    -0.5016,
+    -0.1927,
+    -0.2019
+  ],
+  "boundsMax": [
+    0.5009,
+    0.1904,
+    0.2002
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "targetHeightM": 0.375,
+    "targetWidthM": 0.168,
+    "targetLengthM": 0.3,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.0
+    ],
+    "cuffFlare": 0.14,
+    "tuckMaxRadM": 0.036,
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T08:27:29Z"
+}

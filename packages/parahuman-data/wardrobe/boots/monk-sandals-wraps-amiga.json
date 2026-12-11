@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "monk-sandals-wraps-amiga",
+  "slot": "boots",
+  "label": "Flat Strapped Tabi Monk Sandals & Ankle Wraps (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "boots",
+    "sandals",
+    "tabi",
+    "flat",
+    "wraps",
+    "monk",
+    "martial",
+    "cloth",
+    "leather",
+    "non-boot"
+  ],
+  "file": "boots/monk-sandals-wraps-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-text+nb3-isolated",
+  "prompt": "flat-soled monastery martial arts oatmeal woven tabi foot wraps bound with dark navy crisscross sandal straps over flat thin leather sole and knotted dark umber ankle bindings, Amiga VGA pixel RPG asset",
+  "rawTris": 187756,
+  "tris": 2200,
+  "verts": 2132,
+  "uvIslands": 214,
+  "glbBytes": 579668,
+  "boundsMin": [
+    -0.2219,
+    -0.3768,
+    -0.5008
+  ],
+  "boundsMax": [
+    0.2252,
+    0.3721,
+    0.5014
+  ],
+  "fit": {
+    "footwearMode": "ankle-boot",
+    "sourceSide": "L",
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "targetHeightM": 0.195,
+    "targetWidthM": 0.156,
+    "targetLengthM": 0.302,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.006
+    ],
+    "cuffFlare": 0.12,
+    "tuckMaxRadM": 0.044
+  },
+  "updatedAt": "2026-12-11T09:33:25Z"
+}

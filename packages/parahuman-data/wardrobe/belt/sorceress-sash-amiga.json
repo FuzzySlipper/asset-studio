@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "sorceress-sash-amiga",
+  "slot": "belt",
+  "label": "Black & Gold Filigree Arcane Waist Sash (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "vga",
+    "pixel",
+    "belt",
+    "sash",
+    "black",
+    "gold",
+    "filigree",
+    "sorceress",
+    "mage",
+    "arcane",
+    "no-pouches"
+  ],
+  "file": "belt/sorceress-sash-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "wide obsidian-black silk waist sash framed by antique-gold horizontal piping borders and arcane gold filigree at the front, Amiga VGA pixel RPG asset",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 2520,
+  "uvIslands": 8,
+  "glbBytes": 648372,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.06,
+      1.26,
+      1.08
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T04:02:30Z"
+}

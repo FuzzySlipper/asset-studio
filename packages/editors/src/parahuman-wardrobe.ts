@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { BoneId, HumanModel } from '@asset-studio/parahuman';
+import { attachBeardExpressions, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
 
-export const WARDROBE_SLOTS = ['boots', 'pauldrons', 'bracers', 'belt', 'helmet'] as const;
+export const WARDROBE_SLOTS = ['boots', 'pauldrons', 'bracers', 'belt', 'helmet', 'hair', 'beard'] as const;
 export type WardrobeSlot = (typeof WARDROBE_SLOTS)[number];
 
 export interface WardrobeIndexEntry {
@@ -35,6 +35,7 @@ export interface WardrobeFitConfig {
   cuffFlare?: number;
   tuckMaxRadM?: number;
   radialClearanceM?: number;
+  tintable?: boolean;
 }
 
 export interface WardrobePieceMeta {
@@ -717,6 +718,7 @@ export function mountWardrobeOnHuman(
   tweaks: Partial<Record<WardrobeSlot, WardrobeLiveTweak>> = {},
   wireframe = false,
   cullOccluded = true,
+  options: { beardColor?: string } = {},
 ): MountedWardrobeState {
   const state: MountedWardrobeState = {
     attachedNodes: [],
@@ -748,13 +750,28 @@ export function mountWardrobeOnHuman(
     piece: LoadedWardrobePiece,
     boneId: BoneId,
     groupName: string,
+    tintHex?: string,
   ): THREE.Group => {
     const group = new THREE.Group();
     group.name = groupName;
+    const applyTint = Boolean(tintHex && tintHex.trim() && tintHex.trim().toLowerCase() !== '#ffffff');
     geoms.forEach((g, idx) => {
       const mat = piece.parts[idx]?.material.clone() ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
       if ('wireframe' in mat) (mat as THREE.MeshStandardMaterial).wireframe = wireframe;
+      if (applyTint && 'color' in mat) {
+        (mat as THREE.MeshStandardMaterial).color.set(tintHex!);
+      }
       const m = new THREE.Mesh(g, mat);
+      if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
+        m.updateMorphTargets();
+        const names = (g.userData as { expressionNames?: string[] }).expressionNames;
+        if (names && m.morphTargetDictionary) {
+          m.morphTargetDictionary = {};
+          names.forEach((n, i) => {
+            m.morphTargetDictionary![n] = i;
+          });
+        }
+      }
       m.castShadow = true;
       m.receiveShadow = true;
       m.name = `${groupName}.${idx}`;
@@ -891,6 +908,58 @@ export function mountWardrobeOnHuman(
         hideProc('hair.main');
         hideProc('wig');
       }
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['head'],
+      });
+    } else if (slot === 'hair') {
+      const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
+      const targetBox = new THREE.Box3(
+        head.clone().add(new THREE.Vector3(-0.112, -0.065, -0.125).multiplyScalar(heightScale)),
+        head.clone().add(new THREE.Vector3(0.112, 0.195, 0.110).multiplyScalar(heightScale)),
+      );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const fitBox = computeCombinedBounds(left);
+      attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`);
+      hideProc('hair');
+      hideProc('hair.main');
+      hideProc('wig');
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['head'],
+      });
+    } else if (slot === 'beard') {
+      const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
+      const skinMesh = human.meshes['body.skin'];
+      const anchors = (skinMesh?.geometry?.userData as { faceAnchors?: FaceAnchors } | undefined)?.faceAnchors;
+      const eyeY = anchors?.eyeY ?? (head.y + 0.042 * heightScale);
+      const jawY = anchors?.jawY ?? (eyeY - 0.115 * heightScale);
+      const mouthZ = anchors?.mouthZ ?? (head.z + 0.105 * heightScale);
+      const jawHalfW = (anchors?.eyeX ?? 0.032 * heightScale) * 2.28;
+      const targetBox = new THREE.Box3(
+        new THREE.Vector3(-jawHalfW * 1.04, jawY - 0.028 * heightScale, head.z - 0.008 * heightScale),
+        new THREE.Vector3(+jawHalfW * 1.04, eyeY - 0.018 * heightScale, mouthZ + 0.015 * heightScale),
+      );
+      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      if (anchors) {
+        for (const g of left) {
+          attachBeardExpressions(g, anchors);
+        }
+      }
+      const fitBox = computeCombinedBounds(left);
+      const tintHex = piece.meta.fit?.tintable ? options.beardColor : undefined;
+      attachGeomsToBone(left, piece, 'head', `wardrobe.beard.${piece.id}`, tintHex);
+      hideProc('hair.beard');
+      hideProc('hair.stubble');
+      hideProc('hair.moustache');
       state.debugSlots.push({
         slot,
         pieceId: piece.id,

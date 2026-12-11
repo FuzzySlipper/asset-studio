@@ -128,13 +128,48 @@ function writeAspack(outFile, meta, binaryBuffers) {
   writeAspack(path.join(outDir, 'proxy-low.aspack'), meta, bufs);
 }
 
-// 3. skeleton.aspack
+// 3. skeleton.aspack (with optional eye.L / eye.R gaze joints parented to `head`)
 {
+  const jm = JSON.parse(fs.readFileSync(path.join(fromDir, 'mpfb-mesh.json'), 'utf8'));
+  const baseBuf = decodeB64Zlib(jm.base);
+  const baseF32 = new Float32Array(baseBuf.buffer, baseBuf.byteOffset, baseBuf.byteLength / 4);
   const j = JSON.parse(fs.readFileSync(path.join(fromDir, 'mpfb-skeleton.json'), 'utf8'));
+  const ptsBuf = decodeB64Zlib(j.points);
+  const ptsF32 = new Float32Array(ptsBuf.buffer, ptsBuf.byteOffset, ptsBuf.byteLength / 4);
+  const bones = j.bones.slice();
+  const headIdx = bones.findIndex((b) => b.name === 'head');
+  if (headIdx >= 0 && !bones.some((b) => b.name === 'eye.L')) {
+    const computeEyeCenter = (spec) => {
+      const anchors = spec.anchors || [];
+      let bx = 0, by = 0, bz = 0, px = 0, py = 0, pz = 0;
+      for (const a of anchors) {
+        bx += baseF32[a * 3]; by += baseF32[a * 3 + 1]; bz += baseF32[a * 3 + 2];
+        px += ptsF32[a * 3]; py += ptsF32[a * 3 + 1]; pz += ptsF32[a * 3 + 2];
+      }
+      const n = Math.max(1, anchors.length);
+      bx /= n; by /= n; bz /= n; px /= n; py /= n; pz /= n;
+      let sb = 0, sp = 0;
+      for (const a of anchors) {
+        sb += Math.hypot(baseF32[a * 3] - bx, baseF32[a * 3 + 1] - by, baseF32[a * 3 + 2] - bz);
+        sp += Math.hypot(ptsF32[a * 3] - px, ptsF32[a * 3 + 1] - py, ptsF32[a * 3 + 2] - pz);
+      }
+      const sc = sb > 1e-6 ? sp / sb : 1.0;
+      return [px + spec.offset[0] * sc, py + spec.offset[1] * sc, pz + spec.offset[2] * sc];
+    };
+    for (const [name, spec] of [['eye.L', jm.eyeL], ['eye.R', jm.eyeR]]) {
+      const [cx, cy, cz] = computeEyeCenter(spec);
+      bones.push({
+        name,
+        parent: headIdx,
+        kind: 'eye',
+        world: [0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, cx, cy, cz, 1],
+      });
+    }
+  }
   writeAspack(
     path.join(outDir, 'skeleton.aspack'),
     {
-      bones: j.bones,
+      bones,
       k: j.k,
       breastL: j.breastL,
       breastR: j.breastR,
@@ -143,7 +178,7 @@ function writeAspack(outFile, meta, binaryBuffers) {
     {
       idx: decodeB64Zlib(j.idx),
       w: decodeB64Zlib(j.w),
-      points: decodeB64Zlib(j.points),
+      points: ptsBuf,
     },
   );
 }

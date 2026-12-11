@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "bob-wavy-espresso-amiga",
+  "slot": "hair",
+  "label": "Wavy Layered Dark-Espresso Bob (Amiga Pixel)",
+  "tags": [
+    "female",
+    "bob",
+    "wavy",
+    "layered",
+    "medium",
+    "chin-length",
+    "espresso",
+    "brunette",
+    "black",
+    "merchant",
+    "noble",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/bob-wavy-espresso-amiga.glb",
+  "mirror": false,
+  "source": "blip3d-4view+nb3-amiga",
+  "prompt": "voluminous chin-length wavy layered dark-espresso woman's bob wig hairpiece, Amiga VGA pixel RPG asset",
+  "rawTris": 197852,
+  "tris": 3600,
+  "verts": 1802,
+  "uvIslands": 530,
+  "glbBytes": 1416256,
+  "boundsMin": [
+    -0.4822,
+    -0.5024,
+    -0.477
+  ],
+  "boundsMax": [
+    0.4878,
+    0.5002,
+    0.4772
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.13,
+      1.08,
+      1.12
+    ],
+    "offsetM": [
+      0.0,
+      0.016,
+      -0.008
+    ]
+  },
+  "updatedAt": "2026-12-11T07:05:20Z"
+}

@@ -13,6 +13,7 @@
  */
 
 import { BodyField } from './drape';
+import { measureFaceAnchors } from './expressions';
 import { loadMpfbMesh } from './pack-reader';
 import type { HumanParams } from '../params';
 import type { HumanQuality } from '../surfaces';
@@ -749,15 +750,17 @@ export function buildMpfbFacialHair(
   const sides = quality === 'low' ? 4 : quality === 'high' ? 8 : 6;
   const headH = skull.headH;
 
-  // Exact HM08 face anchors (adapt automatically to jawWidth, chin, mouthWidth, headSize)
-  const chinY = P[5162 * 3 + 1];
+  // Exact scanned face anchors (adapt automatically to jawWidth, chin, nose, mouthWidth, headSize)
+  const anchors = measureFaceAnchors(P, morph);
+  const chinY = anchors.jawY;
   const chinZ = P[5162 * 3 + 2];
-  const lipY = P[306 * 3 + 1];
-  const lipZ = P[306 * 3 + 2];
-  const mouthY = lipY - headH * 0.036;
-  const noseBaseY = lipY + headH * 0.055;
+  const lipY = anchors.upperLipY;
+  const lipZ = anchors.mouthZ;
+  const mouthY = anchors.mouthSlitY;
+  // Strictly stay below the nose base (subnasale) so moustache never creeps onto the nostrils
+  const noseBaseY = Math.min(anchors.noseTipY - 0.010, anchors.upperLipY + headH * 0.036);
 
-  // Helper: extract close-conforming face patch triangles from actual morphed HM08 jaw/chin/upper-lip
+  // Helper: extract close-conforming jaw/chin under-shell strictly on lower mandible (no harsh upper-cheek mask!)
   const addJawSurfaceShell = (loftMm: number, shade: number, includeCheeks: boolean) => {
     const vMap = new Map<number, number>();
     const inZone = (v: number): boolean => {
@@ -765,19 +768,19 @@ export function buildMpfbFacialHair(
       const x = P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2];
       const nz = N[v * 3 + 2];
       const ax = Math.abs(x);
-      if (y < chinY - headH * 0.14 || y > noseBaseY + headH * 0.04) return false;
-      if (z < skull.cz + skull.headD * 0.02) return false;
-      // Exclude mouth cavity/lips slit
-      if (ax < skull.headW * 0.34 && y > mouthY - headH * 0.042 && y < lipY + headH * 0.008 && nz > 0.35) {
+      if (y < chinY - headH * 0.12 || y > noseBaseY - 0.002) return false;
+      if (z < skull.cz + skull.headD * 0.04) return false;
+      // Exclude mouth slit & lips cleanly
+      if (ax < anchors.mouthHalfW * 1.15 && y > anchors.lowerLipY - 0.006 && y < anchors.upperLipY + 0.003 && nz > 0.30) {
         return false;
       }
-      // Upper lip moustache strip
-      if (ax < skull.headW * 0.42 && y >= lipY + headH * 0.004 && y <= noseBaseY && z > lipZ - headH * 0.18) {
+      // Upper lip moustache strip strictly below noseBaseY
+      if (ax < anchors.mouthHalfW * 1.12 && y >= anchors.upperLipY + 0.002 && y <= noseBaseY - 0.003 && z > lipZ - headH * 0.14) {
         return true;
       }
-      // Chin & jawline sweep rising slightly toward sideburns
-      const jawLineTop = mouthY - headH * 0.015 + smoothstep(skull.headW * 0.35, skull.headW * 0.85, ax) * headH * (includeCheeks ? 0.24 : 0.16);
-      return y <= jawLineTop && z > skull.cz + skull.headD * 0.14;
+      // Lower chin & tight jawline only (upper cheek fade belongs in canonical UV face layer!)
+      const jawLineTop = anchors.lowerLipY - 0.006 + smoothstep(anchors.mouthHalfW * 0.95, skull.headW * 0.85, ax) * headH * (includeCheeks ? 0.12 : 0.08);
+      return y <= jawLineTop && z > skull.cz + skull.headD * 0.16;
     };
 
     const getV = (v: number): number => {
@@ -840,17 +843,20 @@ export function buildMpfbFacialHair(
         const nrms: [number, number, number][] = [];
         for (let i = 0; i < steps; i++) {
           const t = i / (steps - 1);
-          const tx = side * (0.002 + t * spanX);
-          const ty = lipY + headH * (0.018 - layer * 0.007 - t * t * 0.072);
-          const hit = snapFace(tx, ty, 0.0044 + layer * 0.0018);
+          const tx = side * (0.002 + t * Math.min(spanX, anchors.mouthHalfW * 1.25));
+          // Strictly between upperLipY and noseBaseY - 4mm so moustache never touches nostrils
+          const maxMustY = noseBaseY - 0.004;
+          const baseMustY = Math.min(maxMustY, lipY + 0.004);
+          const ty = baseMustY - layer * 0.0025 - t * t * headH * 0.055;
+          const hit = snapFace(tx, ty, 0.0038 + layer * 0.0014);
           pts.push(hit.p);
           nrms.push(hit.n);
         }
         builder.addSculptedLock({
           pts,
           outNormals: nrms,
-          width: (t) => headH * (0.022 + fullness * 0.010) * (0.75 + 0.32 * Math.sin(t * Math.PI)) * (1 - 0.58 * t * t),
-          thickness: (t) => headH * (0.011 + fullness * 0.006) * (0.85 - 0.45 * t),
+          width: (t) => headH * (0.016 + fullness * 0.007) * (0.78 + 0.28 * Math.sin(t * Math.PI)) * (1 - 0.55 * t * t),
+          thickness: (t) => headH * (0.009 + fullness * 0.004) * (0.85 - 0.45 * t),
           sides,
           toneShift: layer === 0 ? 1.02 : 0.92,
         });
@@ -868,9 +874,9 @@ export function buildMpfbFacialHair(
     return builder.finish('hair.moustache', 'facialHair');
   }
 
-  // Full sculpted RPG 'beard' hugging the morphed mandible & chin cleanly
-  addJawSurfaceShell(2.4, 0.86, true);
-  addMoustacheLocks(0.70);
+  // Full sculpted RPG 'beard' hugging the morphed mandible & chin cleanly with a cohesive trimmed silhouette
+  addJawSurfaceShell(3.2, 0.90, true);
+  addMoustacheLocks(0.78);
 
   // Collect actual jaw/chin vertices so every beard lock roots flush on the face with zero scoop gap
   const jawVerts: number[] = [];
@@ -897,36 +903,70 @@ export function buildMpfbFacialHair(
   };
 
   const rng = makeRng(407);
-  const nBeardLocks = quality === 'low' ? 13 : quality === 'high' ? 21 : 17;
+  // Dense, overlapping full beard locks with rounded chin-cupping taper (no jagged icicle gaps!)
+  const nBeardLocks = quality === 'low' ? 19 : quality === 'high' ? 33 : 27;
   const lockSteps = quality === 'low' ? 6 : 8;
-  const beardDrop = headH * (0.14 + params['style.hairVolume'] * 0.10);
+  const beardDrop = headH * (0.125 + params['style.hairVolume'] * 0.085);
 
   for (let i = 0; i < nBeardLocks; i++) {
     const f = (i / (nBeardLocks - 1)) * 2 - 1; // -1 (R jaw) .. 0 (chin) .. +1 (L jaw)
     const af = Math.abs(f);
-    const tx = Math.sin(f * Math.PI * 0.45) * skull.headW * 0.84;
-    const ty = chinY + headH * (0.045 + af * af * 0.22);
-    const rootHit = snapJaw(tx, ty, 0.0025);
-    const len = beardDrop * (1.0 - af * 0.44) * (0.90 + rng() * 0.18);
+    const tx = Math.sin(f * Math.PI * 0.46) * skull.headW * 0.84;
+    const ty = chinY + headH * (0.042 + af * af * 0.20);
+    const rootHit = snapJaw(tx, ty, 0.0035);
+    // Smooth parabolic full-beard contour (fullest at chin center, neatly tapered along jaw)
+    const contour = Math.pow(Math.max(0.15, 1.0 - af * af * 0.72), 0.75);
+    const len = beardDrop * contour * (0.96 + rng() * 0.08);
 
     const pts: [number, number, number][] = [];
     const nrms: [number, number, number][] = [];
     for (let k = 0; k < lockSteps; k++) {
       const t = k / (lockSteps - 1);
-      // Hug the chin downward & tuck subtly inward under the mandible (no hollow forward underbite!)
-      const x = rootHit.p[0] * (1 - 0.22 * t * t);
+      // Hug the chin downward & curve gently inward under the mandible so no throat gap shows
+      const x = rootHit.p[0] * (1 - 0.34 * t * t);
       const y = rootHit.p[1] - t * len;
-      const z = rootHit.p[2] + Math.sin(t * Math.PI * 0.65) * 0.003 * (1 - af * 0.5) - t * t * headH * 0.065;
+      const z = rootHit.p[2] + Math.sin(t * Math.PI * 0.65) * 0.0045 * (1 - af * 0.45) - t * t * headH * 0.082;
       pts.push([x, y, z]);
       nrms.push(rootHit.n);
     }
     builder.addSculptedLock({
       pts,
       outNormals: nrms,
-      width: (t) => headH * (0.052 - af * 0.012) * (1 - 0.72 * Math.pow(t, 1.35)),
-      thickness: (t) => headH * (0.026 - af * 0.006) * (1 - 0.65 * Math.pow(t, 1.3)),
+      // Broad overlapping locks that stay cohesive through 80% of length and round cleanly at the tip
+      width: (t) => headH * (0.082 - af * 0.018) * (1 - 0.46 * Math.pow(t, 2.2)),
+      thickness: (t) => headH * (0.036 - af * 0.008) * (1 - 0.48 * Math.pow(t, 2.0)),
       sides,
-      toneShift: 0.88 + rng() * 0.14,
+      toneShift: 0.91 + rng() * 0.10,
+    });
+  }
+
+  // Secondary inner under-chin fill tier so front & 3/4 views never show dark gaps under the chin
+  const nUnder = quality === 'low' ? 9 : 13;
+  for (let i = 0; i < nUnder; i++) {
+    const f = (i / (nUnder - 1)) * 2 - 1;
+    const af = Math.abs(f);
+    const tx = Math.sin(f * Math.PI * 0.36) * skull.headW * 0.64;
+    const ty = chinY + headH * (0.018 + af * af * 0.12);
+    const rootHit = snapJaw(tx, ty, 0.0015);
+    const len = beardDrop * 0.88 * Math.pow(Math.max(0.2, 1.0 - af * af * 0.65), 0.75);
+    const pts: [number, number, number][] = [];
+    const nrms: [number, number, number][] = [];
+    for (let k = 0; k < 6; k++) {
+      const t = k / 5;
+      pts.push([
+        rootHit.p[0] * (1 - 0.38 * t * t),
+        rootHit.p[1] - t * len,
+        rootHit.p[2] - 0.004 - t * t * headH * 0.095,
+      ]);
+      nrms.push(rootHit.n);
+    }
+    builder.addSculptedLock({
+      pts,
+      outNormals: nrms,
+      width: (t) => headH * 0.088 * (1 - 0.42 * Math.pow(t, 2.0)),
+      thickness: (t) => headH * 0.034 * (1 - 0.45 * Math.pow(t, 1.8)),
+      sides,
+      toneShift: 0.84,
     });
   }
 

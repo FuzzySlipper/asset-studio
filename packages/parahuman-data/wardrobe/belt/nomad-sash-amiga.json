@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "nomad-sash-amiga",
+  "slot": "belt",
+  "label": "Crimson & Gold Tapestry Desert Waist Sash (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "vga",
+    "pixel",
+    "belt",
+    "sash",
+    "crimson",
+    "red",
+    "gold",
+    "tapestry",
+    "woven",
+    "nomad",
+    "desert",
+    "no-pouches"
+  ],
+  "file": "belt/nomad-sash-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "desert nomad woven crimson-scarlet and antique-gold geometric tapestry waist sash belt, Amiga VGA pixel RPG asset",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 2520,
+  "uvIslands": 8,
+  "glbBytes": 395768,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.06,
+      1.32,
+      1.08
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T01:52:10Z"
+}

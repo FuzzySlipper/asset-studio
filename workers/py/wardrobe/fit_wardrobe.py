@@ -254,11 +254,28 @@ def fit_left_boot(
     # Rotate outward foot yaw around Y
     p = p @ rot_y(foot_yaw_deg).T
 
-    # Measure the boot's OWN actual ankle (18%-30% H) and top-cuff (80%-100% H) centroids
-    y_ankle = 0.24 * target_h
+    # Determine footwear mode ("low-shoe", "ankle-boot", or "boot")
+    footwear_mode = str(fit.get("footwearMode", "")).strip().lower()
+    if footwear_mode not in ("boot", "ankle-boot", "low-shoe"):
+        if target_h <= 0.155 * height_scale:
+            footwear_mode = "low-shoe"
+        elif target_h <= 0.255 * height_scale:
+            footwear_mode = "ankle-boot"
+        else:
+            footwear_mode = "boot"
+
+    # Measure the shoe/boot's OWN actual ankle and top-cuff centroids
+    y_ankle = (0.72 if footwear_mode == "low-shoe" else 0.24) * target_h
     y_cuff = 0.90 * target_h
-    m_ankle = (p[:, 1] >= 0.16 * target_h) & (p[:, 1] <= 0.30 * target_h)
-    m_cuff = (p[:, 1] >= 0.80 * target_h) & (p[:, 1] <= 1.00 * target_h)
+    if footwear_mode == "low-shoe":
+        m_ankle = (p[:, 1] >= 0.55 * target_h) & (p[:, 1] <= 0.98 * target_h)
+        m_cuff = m_ankle
+    elif footwear_mode == "ankle-boot":
+        m_ankle = (p[:, 1] >= 0.22 * target_h) & (p[:, 1] <= 0.42 * target_h)
+        m_cuff = (p[:, 1] >= 0.78 * target_h) & (p[:, 1] <= 1.00 * target_h)
+    else:
+        m_ankle = (p[:, 1] >= 0.16 * target_h) & (p[:, 1] <= 0.30 * target_h)
+        m_cuff = (p[:, 1] >= 0.80 * target_h) & (p[:, 1] <= 1.00 * target_h)
     boot_ankle_xz = p[m_ankle][:, [0, 2]].mean(axis=0) if m_ankle.sum() >= 6 else p[:, [0, 2]].mean(axis=0)
     boot_cuff_xz = p[m_cuff][:, [0, 2]].mean(axis=0) if m_cuff.sum() >= 6 else boot_ankle_xz
 
@@ -267,7 +284,9 @@ def fit_left_boot(
         tgt_ankle_xz = leg_ankle_xz.astype(np.float32)
     else:
         tgt_ankle_xz = np.array([float(l_ankle[0]) + 0.008 * height_scale, float(l_ankle[2]) + 0.005 * height_scale], dtype=np.float32)
-    if leg_cuff_xz is not None:
+    if footwear_mode == "low-shoe":
+        tgt_cuff_xz = tgt_ankle_xz.copy()
+    elif leg_cuff_xz is not None:
         tgt_cuff_xz = leg_cuff_xz.astype(np.float32)
     else:
         t_y = np.clip((y_cuff - float(l_ankle[1])) / max(float(l_knee[1] - l_ankle[1]), 1e-4), 0.0, 1.0)
@@ -281,20 +300,24 @@ def fit_left_boot(
     tgt_ankle_xz = tgt_ankle_xz + np.array([ox, oz], dtype=np.float32)
     tgt_cuff_xz = tgt_cuff_xz + np.array([ox, oz], dtype=np.float32)
 
-    # 1) Translate entire boot so boot ankle sits dead-on target ankle and sole sits on ground
+    # 1) Translate entire shoe/boot so ankle/collar sits dead-on target ankle and sole sits on ground
     delta_ankle = tgt_ankle_xz - boot_ankle_xz
     p[:, 0] += float(delta_ankle[0])
     p[:, 2] += float(delta_ankle[1])
     p[:, 1] += oy
 
-    # 2) Smoothly shear upper shaft so boot top-cuff sits dead-on target cuff centerline
-    delta_cuff = tgt_cuff_xz - (boot_cuff_xz + delta_ankle)
-    w_shear = smoothstep(0.18 * target_h, 0.90 * target_h, p[:, 1])
-    p[:, 0] += w_shear * float(delta_cuff[0])
-    p[:, 2] += w_shear * float(delta_cuff[1])
+    # 2) Smoothly shear upper shaft so boot top-cuff sits dead-on target cuff centerline (skip for low shoes)
+    if footwear_mode != "low-shoe":
+        delta_cuff = tgt_cuff_xz - (boot_cuff_xz + delta_ankle)
+        w_shear = smoothstep(0.18 * target_h, 0.90 * target_h, p[:, 1])
+        p[:, 0] += w_shear * float(delta_cuff[0])
+        p[:, 2] += w_shear * float(delta_cuff[1])
+    else:
+        w_shear = np.zeros(len(p), dtype=np.float32)
 
     # 3) Subtle cuff flare above 55% height for natural boot opening over tucked trousers
-    cuff_flare = float(fit.get("cuffFlare", 0.14))
+    default_flare = 0.0 if footwear_mode == "low-shoe" else 0.14
+    cuff_flare = float(fit.get("cuffFlare", default_flare))
     if cuff_flare != 0.0:
         w_cuff = smoothstep(0.54 * target_h, 0.96 * target_h, p[:, 1])
         ax = float(tgt_ankle_xz[0]) + w_shear * float(tgt_cuff_xz[0] - tgt_ankle_xz[0])
@@ -306,6 +329,7 @@ def fit_left_boot(
     final_cuff_xz = p[m_cuff][:, [0, 2]].mean(axis=0) if m_cuff.sum() >= 6 else tgt_cuff_xz
     final_ankle_xz = p[m_ankle][:, [0, 2]].mean(axis=0) if m_ankle.sum() >= 6 else tgt_ankle_xz
     info = {
+        "footwearMode": footwear_mode,
         "targetAnkleXZ": [round(float(tgt_ankle_xz[0]), 4), round(float(tgt_ankle_xz[1]), 4)],
         "targetCuffXZ": [round(float(tgt_cuff_xz[0]), 4), round(float(tgt_cuff_xz[1]), 4)],
         "cuffOffsetMm": round(float(np.linalg.norm(final_cuff_xz - tgt_cuff_xz) * 1000.0), 2),
@@ -316,37 +340,104 @@ def fit_left_boot(
     return p, info
 
 
+def _measure_boot_inner_profile(
+    boot_l_pos: np.ndarray,
+    top_y: float,
+    ax0: float,
+    az0: float,
+    cx1: float,
+    cz1: float,
+    y_ankle: float,
+    y_cuff: float,
+    height_scale: float,
+    n_bins: int = 12,
+    footwear_mode: str = "boot",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Measure the fitted left shoe/boot's actual usable opening radius per height slice.
+
+    Uses the 35th-percentile radial distance of collar/shaft vertices around the centerline (instead of
+    an extreme low percentile that over-pinches ankles into twigs) and respects a natural ankle floor
+    at the top opening so trousers fill the shoe/wrap cuff cleanly with zero pinch or gap.
+    """
+    ys = np.linspace(0.15 * top_y, 0.98 * top_y, n_bins, dtype=np.float32)
+    half_band = max(0.012 * height_scale, 0.55 * (ys[1] - ys[0]))
+    rads = np.full(n_bins, 0.042 * height_scale, dtype=np.float32)
+    clearance = (0.003 if footwear_mode in ("low-shoe", "ankle-boot") else 0.005) * height_scale
+    pct = 35 if footwear_mode in ("low-shoe", "ankle-boot") else 25
+    for i, yv in enumerate(ys):
+        m = np.abs(boot_l_pos[:, 1] - yv) <= half_band
+        if m.sum() >= 8:
+            t = float(np.clip((yv - y_ankle) / max(y_cuff - y_ankle, 1e-4), 0.0, 1.0))
+            cx = ax0 + t * (cx1 - ax0)
+            cz = az0 + t * (cz1 - az0)
+            pts = boot_l_pos[m]
+            r = np.hypot(pts[:, 0] - cx, pts[:, 2] - cz)
+            r_wall = float(np.percentile(r, pct)) - clearance
+            rads[i] = max(0.024 * height_scale, r_wall)
+        elif i > 0:
+            rads[i] = rads[i - 1]
+    return ys, rads
+
+
 def tuck_inside_boots(
     pts_all: np.ndarray,
     fit: dict,
     height_scale: float,
     tgt_ankle_l: np.ndarray,
     tgt_cuff_l: np.ndarray,
+    boot_l_pos: np.ndarray | None = None,
+    footwear_mode: str = "boot",
 ) -> np.ndarray:
-    """Taper trouser fabric inside the boot shaft cleanly onto the exact boot centerline."""
+    """Taper trouser fabric cleanly inside the fitted shoe/boot without pinching above the rim."""
     out = pts_all.copy().astype(np.float32)
     top_y = float(fit.get("targetHeightM", 0.375)) * height_scale
-    max_rad = float(fit.get("tuckMaxRadM", 0.036)) * height_scale
-    y_ankle = 0.24 * top_y
+    default_rad = 0.042 if footwear_mode in ("ankle-boot", "low-shoe") else 0.038
+    max_rad = float(fit.get("tuckMaxRadM", default_rad)) * height_scale
+    y_ankle = (0.55 if footwear_mode == "low-shoe" else 0.24) * top_y
     y_cuff = 0.90 * top_y
+
+    # Keep trousers full and natural right down to the shoe/cuff rim — NEVER pinch sharply above the rim!
+    # Only tuck strictly below top_y + a tiny 8mm smooth entry lip so the trouser fills the collar cleanly.
+    if footwear_mode == "low-shoe":
+        ramp_above = 0.008 * height_scale
+        ramp_below = 0.024 * height_scale
+    elif footwear_mode == "ankle-boot":
+        ramp_above = 0.010 * height_scale
+        ramp_below = 0.032 * height_scale
+    else:
+        ramp_above = 0.012 * height_scale
+        ramp_below = 0.045 * height_scale
+
+    prof_ys = prof_rads = None
+    if boot_l_pos is not None and len(boot_l_pos) >= 24:
+        prof_ys, prof_rads = _measure_boot_inner_profile(
+            boot_l_pos, top_y,
+            float(tgt_ankle_l[0]), float(tgt_ankle_l[1]),
+            float(tgt_cuff_l[0]), float(tgt_cuff_l[1]),
+            y_ankle, y_cuff, height_scale,
+            footwear_mode=footwear_mode,
+        )
+
     for is_left in (True, False):
         sgn = 1.0 if is_left else -1.0
         ax0, az0 = float(tgt_ankle_l[0]) * sgn, float(tgt_ankle_l[1])
         cx1, cz1 = float(tgt_cuff_l[0]) * sgn, float(tgt_cuff_l[1])
         side_mask = (out[:, 0] > 0) if is_left else (out[:, 0] <= 0)
-        m = side_mask & (out[:, 1] < top_y + 0.012 * height_scale)
+        m = side_mask & (out[:, 1] < top_y + ramp_above)
         if not np.any(m):
             continue
         pts = out[m]
         t_y = np.clip((pts[:, 1] - y_ankle) / max(y_cuff - y_ankle, 1e-4), 0.0, 1.0)
         cx = ax0 + t_y * (cx1 - ax0)
         cz = az0 + t_y * (cz1 - az0)
-        # Keep trousers natural right down to the boot cuff rim, tucking cleanly inside below top_y
-        w_tuck = 1.0 - smoothstep(top_y - 0.045 * height_scale, top_y + 0.012 * height_scale, pts[:, 1])
+        w_tuck = 1.0 - smoothstep(top_y - ramp_below, top_y + ramp_above, pts[:, 1])
         dx, dz = pts[:, 0] - cx, pts[:, 2] - cz
         rad = np.hypot(dx, dz)
-        # Tighter inside ankle (0.020m), fuller near top cuff (max_rad)
-        rad_limit = (0.020 + (max_rad - 0.020) * smoothstep(0.25 * top_y, 0.85 * top_y, pts[:, 1]))
+        inner_min = (0.026 if footwear_mode in ("low-shoe", "ankle-boot") else 0.020) * height_scale
+        rad_limit = inner_min + (max_rad - inner_min) * smoothstep(0.25 * top_y, 0.90 * top_y, pts[:, 1])
+        if prof_ys is not None and prof_rads is not None:
+            measured_limit = np.interp(pts[:, 1], prof_ys, prof_rads).astype(np.float32)
+            rad_limit = np.minimum(rad_limit, measured_limit)
         scale = np.where(rad > rad_limit, rad_limit / np.maximum(rad, 1e-5), 1.0)
         eff = 1.0 - w_tuck * (1.0 - scale)
         out[m, 0] = cx + dx * eff
@@ -490,12 +581,70 @@ def fit_left_bracer(
         "distOffsetMm": round(dist_off_mm, 2),
         "radialClearanceMm": round(min_clear_mm, 2),
         "targetLengthM": round(target_len, 4),
+        "innerRadProxM": round(float(fin_r_prox * 0.78), 4),
+        "innerRadDistM": round(float(fin_r_dist * 0.74), 4),
         "forearmCenter": [round(float(v), 4) for v in mid_ctr],
         "frameX": [round(float(v), 4) for v in ex],
         "frameY": [round(float(v), 4) for v in ey],
         "frameZ": [round(float(v), 4) for v in ez],
     }
     return world_p.astype(np.float32), info
+
+
+def tuck_inside_bracers(
+    pts_all: np.ndarray,
+    bracer_info: dict,
+    height_scale: float,
+) -> np.ndarray:
+    """Smoothly tuck long-sleeve garment vertices inside both forearm bracers so draped cuffs never clip through."""
+    out = pts_all.copy().astype(np.float32)
+    ctr_l = np.asarray(bracer_info["forearmCenter"], dtype=np.float32)
+    ex_l = np.asarray(bracer_info["frameX"], dtype=np.float32)
+    ey_l = np.asarray(bracer_info["frameY"], dtype=np.float32)
+    ez_l = np.asarray(bracer_info["frameZ"], dtype=np.float32)
+    t_len = float(bracer_info["targetLengthM"])
+    r_hi = float(bracer_info.get("innerRadProxM", 0.044))
+    r_lo = float(bracer_info.get("innerRadDistM", 0.032))
+    half_len = 0.5 * t_len
+    pad_top = 0.035 * height_scale
+    max_catch_r = 0.14 * height_scale
+
+    for is_left in (True, False):
+        if is_left:
+            ctr, ex, ey, ez = ctr_l, ex_l, ey_l, ez_l
+            side_mask = out[:, 0] > 0.12 * height_scale
+        else:
+            mx = np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+            ctr, ex, ey, ez = ctr_l * mx, ex_l * mx, ey_l * mx, ez_l * mx
+            side_mask = out[:, 0] < -0.12 * height_scale
+        if not np.any(side_mask):
+            continue
+        idx = np.where(side_mask)[0]
+        rel = out[idx] - ctr
+        ly = rel @ ey
+        lx = rel @ ex
+        lz = rel @ ez
+        rad = np.hypot(lx, lz)
+        in_zone = (ly >= -half_len - 0.04 * height_scale) & (ly <= half_len + pad_top) & (rad < max_catch_r)
+        if not np.any(in_zone):
+            continue
+        sub = idx[in_zone]
+        ly_s, lx_s, lz_s, rad_s = ly[in_zone], lx[in_zone], lz[in_zone], rad[in_zone]
+        # Full tuck inside the bracer tube, smooth flare right above the proximal cuff rim
+        w_tuck = 1.0 - smoothstep(half_len - 0.020 * height_scale, half_len + pad_top, ly_s)
+        t_rad = smoothstep(-half_len * 0.75, half_len * 0.85, ly_s)
+        rad_lim = r_lo + (r_hi - r_lo) * t_rad
+        scale = np.where(rad_s > rad_lim, rad_lim / np.maximum(rad_s, 1e-5), 1.0)
+        eff = 1.0 - w_tuck * (1.0 - scale)
+        new_lx = lx_s * eff
+        new_lz = lz_s * eff
+        out[sub] = (
+            ctr[None, :]
+            + np.outer(new_lx, ex)
+            + np.outer(ly_s, ey)
+            + np.outer(new_lz, ez)
+        )
+    return out
 
 
 def fit_to_target_bounds(src_pos: np.ndarray, fit: dict, target_min: np.ndarray, target_max: np.ndarray, height_scale: float) -> np.ndarray:
@@ -667,6 +816,31 @@ def main():
     replacements: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[float]]] = {}
     dropped_names: set[str] = set()
     applied_summary: dict[str, dict] = {}
+    occupied_uv_rects: list[list[float]] = [
+        list(pr["uvRect"]) for pr in parts if isinstance(pr.get("uvRect"), list) and len(pr["uvRect"]) == 4
+    ]
+
+    def alloc_free_uv_rect(width: float, height: float, pad: float = 0.008) -> list[float]:
+        grid = 100
+        occ = np.zeros((grid, grid), dtype=bool)
+        for r in occupied_uv_rects:
+            u0 = max(0, int(np.floor((r[0] - pad) * grid)))
+            v0 = max(0, int(np.floor((r[1] - pad) * grid)))
+            u1 = min(grid, int(np.ceil((r[2] + pad) * grid)))
+            v1 = min(grid, int(np.ceil((r[3] + pad) * grid)))
+            occ[v0:v1, u0:u1] = True
+        for scale in (1.0, 0.85, 0.7, 0.55):
+            gw = max(4, int(np.ceil(width * scale * grid)))
+            gh = max(4, int(np.ceil(height * scale * grid)))
+            for v in range(1, grid - gh):
+                for u in range(1, grid - gw):
+                    if not occ[v : v + gh, u : u + gw].any():
+                        rect = [u / grid, v / grid, (u + gw) / grid, (v + gh) / grid]
+                        occupied_uv_rects.append(rect)
+                        return rect
+        rect = [0.85, 0.85, 0.99, 0.99]
+        occupied_uv_rects.append(rect)
+        return rect
 
     def part_slice(name: str):
         pr = by_name.get(name)
@@ -742,15 +916,25 @@ def main():
         replacements["garment.boots"] = (bp, bn, bu, bj, bw, bf, [0.35, 0.22, 0.14, 1.0])
         dropped_names.add("garment.boots.cap")
 
-        # Tuck trousers cleanly onto the exact boot centerline, and cull occluded foot/lower-shin body.skin tris!
+        # Tuck trousers cleanly inside the shoe/boot's measured inner wall envelope, and cull occluded foot/shin skin!
         tgt_ankle_arr = np.asarray(boot_fit_info["targetAnkleXZ"], dtype=np.float32)
         tgt_cuff_arr = np.asarray(boot_fit_info["targetCuffXZ"], dtype=np.float32)
+        fw_mode = boot_fit_info.get("footwearMode", "boot")
         for tname in ("garment.trousers", "garment.trousers.cap"):
             if tname in by_name:
                 tp = by_name[tname]
                 vs, vc = tp["vertStart"], tp["vertCount"]
-                pos[vs : vs + vc] = tuck_inside_boots(pos[vs : vs + vc], fit, height_scale, tgt_ankle_arr, tgt_cuff_arr)
-        boot_skin_cull_y = target_h - 0.025 * height_scale
+                pos[vs : vs + vc] = tuck_inside_boots(
+                    pos[vs : vs + vc], fit, height_scale, tgt_ankle_arr, tgt_cuff_arr,
+                    boot_l_pos=boot_l_pos, footwear_mode=fw_mode,
+                )
+        # Cull occluded foot/lower-shin body.skin tris: when trousers cover the leg above the shoe/boot,
+        # extend skin cull slightly past the rim so tapered trouser hems never expose a bare shin sliver.
+        has_trousers = "garment.trousers" in by_name
+        if fw_mode == "low-shoe":
+            boot_skin_cull_y = (target_h + 0.030 * height_scale) if has_trousers else min(target_h * 0.78, target_h - 0.018 * height_scale)
+        else:
+            boot_skin_cull_y = (target_h + 0.035 * height_scale) if has_trousers else (target_h - 0.025 * height_scale)
 
         applied_summary["boots"] = {"id": pid, "tris": int(len(bf)), "verts": int(len(bp)), **boot_fit_info}
 
@@ -787,13 +971,25 @@ def main():
         else:
             pr_j, pr_w = rigid_skin(len(pr_pos), bone_idx["upperarm_r"])
 
-        pl_rect = proc_pl[0]["uvRect"] if proc_pl else [0.7143, 0.6506, 0.8265, 0.7628]
-        pr_rect = proc_pr[0]["uvRect"] if proc_pr else [0.8325, 0.6506, 0.9442, 0.7624]
-        pl_uv = map_uv_to_rect(pm["uvs"], pl_rect)
-        pr_uv = map_uv_to_rect(pm["uvs"], pr_rect)
-        replacements["armor.pauldron.L"] = (pl_pos, pl_norm, pl_uv, pl_j, pl_w, pl_faces, [0.42, 0.44, 0.48, 1.0])
-        replacements["armor.pauldron.R"] = (pr_pos, pr_norm, pr_uv, pr_j, pr_w, pr_faces, [0.42, 0.44, 0.48, 1.0])
-        applied_summary["pauldrons"] = {"id": pid, "tris": int(len(pl_faces) + len(pr_faces)), "verts": int(len(pl_pos) + len(pr_pos))}
+        do_mirror = bool(meta.get("mirror", True))
+        single_side = str(fit.get("side", "L")).upper()
+        emit_l = do_mirror or single_side == "L"
+        emit_r = do_mirror or single_side == "R"
+        p_tris = 0
+        p_verts = 0
+        if emit_l:
+            pl_rect = proc_pl[0]["uvRect"] if proc_pl else alloc_free_uv_rect(0.12, 0.12)
+            pl_uv = map_uv_to_rect(pm["uvs"], pl_rect)
+            replacements["armor.pauldron.L"] = (pl_pos, pl_norm, pl_uv, pl_j, pl_w, pl_faces, [0.42, 0.44, 0.48, 1.0])
+            p_tris += int(len(pl_faces))
+            p_verts += int(len(pl_pos))
+        if emit_r:
+            pr_rect = proc_pr[0]["uvRect"] if proc_pr else alloc_free_uv_rect(0.12, 0.12)
+            pr_uv = map_uv_to_rect(pm["uvs"], pr_rect)
+            replacements["armor.pauldron.R"] = (pr_pos, pr_norm, pr_uv, pr_j, pr_w, pr_faces, [0.42, 0.44, 0.48, 1.0])
+            p_tris += int(len(pr_faces))
+            p_verts += int(len(pr_pos))
+        applied_summary["pauldrons"] = {"id": pid, "tris": p_tris, "verts": p_verts, "mirror": do_mirror, "side": "both" if do_mirror else single_side}
 
     # --- BRACERS ---
     if "bracers" in wardrobe_map:
@@ -826,12 +1022,23 @@ def main():
         else:
             br_j, br_w = rigid_skin(len(br_pos), bone_idx["forearm_r"])
 
-        bl_rect = proc_bl[0]["uvRect"] if proc_bl else [0.4503, 0.6506, 0.5764, 0.7766]
-        br_rect = proc_br[0]["uvRect"] if proc_br else [0.5824, 0.6506, 0.7083, 0.7765]
+        bl_rect = proc_bl[0]["uvRect"] if proc_bl else alloc_free_uv_rect(0.12, 0.12)
+        br_rect = proc_br[0]["uvRect"] if proc_br else alloc_free_uv_rect(0.12, 0.12)
         bl_uv = map_uv_to_rect(bm["uvs"], bl_rect)
         br_uv = map_uv_to_rect(bm["uvs"], br_rect)
         replacements["armor.bracer.L"] = (bl_pos, bl_norm, bl_uv, bl_j, bl_w, bl_faces, [0.42, 0.36, 0.30, 1.0])
         replacements["armor.bracer.R"] = (br_pos, br_norm, br_uv, br_j, br_w, br_faces, [0.42, 0.36, 0.30, 1.0])
+        # Tuck any long sleeves cleanly inside the bracer cuff so draped cuffs never clip through
+        for gname in (
+            "garment.shirt", "garment.shirt.cap",
+            "garment.tunic", "garment.tunic.cap",
+            "garment.robe", "garment.robe.cap",
+            "garment.jerkin", "garment.jerkin.cap",
+        ):
+            if gname in by_name:
+                gp = by_name[gname]
+                vs, vc = gp["vertStart"], gp["vertCount"]
+                pos[vs : vs + vc] = tuck_inside_bracers(pos[vs : vs + vc], bracer_info, height_scale)
         applied_summary["bracers"] = {"id": pid, "tris": int(len(bl_faces) + len(br_faces)), "verts": int(len(bl_pos) + len(br_pos)), **bracer_info}
 
     # --- BELT ---
@@ -841,7 +1048,38 @@ def main():
         fit = meta.get("fit", {})
         proc_belt = part_slice("garment.belt")
         if proc_belt:
-            b_pos = fit_to_target_bounds(bm["positions"], fit, proc_belt[1].min(0), proc_belt[1].max(0), height_scale)
+            tmin = proc_belt[1].min(0).copy()
+            tmax = proc_belt[1].max(0).copy()
+            # Measure actual worn top/bottom cloth ring at belt Y so simple belts hug the waist snugly
+            # without floating on slimmer bodies or clipping on broader bodies.
+            # Filter out long-sleeve/arm vertices at waist Y using the procedural belt's horizontal envelope.
+            trunk_max_x = max(abs(float(tmin[0])), abs(float(tmax[0]))) + 0.045 * height_scale
+            cloth_waist_pts = []
+            for cname in ("armor.cuirass", "garment.tunic", "garment.jerkin", "garment.shirt", "garment.robe", "garment.trousers", "body.skin"):
+                cs = part_slice(cname)
+                if cs is None:
+                    continue
+                pts = cs[1]
+                band = (
+                    (pts[:, 1] >= tmin[1] - 0.015)
+                    & (pts[:, 1] <= tmax[1] + 0.015)
+                    & (np.abs(pts[:, 0]) <= trunk_max_x)
+                )
+                if band.sum() >= 12:
+                    cloth_waist_pts.append(pts[band])
+                    if cname != "body.skin":
+                        break
+            if cloth_waist_pts:
+                cw = np.concatenate(cloth_waist_pts, axis=0)
+                cmin = np.percentile(cw, 2, axis=0)
+                cmax = np.percentile(cw, 98, axis=0)
+                # Keep belt Y from proc_belt, tighten X/Z around actual cloth + 4mm snug margin
+                margin = 0.004 * height_scale
+                tmin[0] = float(cmin[0] - margin)
+                tmax[0] = float(cmax[0] + margin)
+                tmin[2] = float(cmin[2] - margin)
+                tmax[2] = float(cmax[2] + margin)
+            b_pos = fit_to_target_bounds(bm["positions"], fit, tmin, tmax, height_scale)
             b_faces = bm["indices"].reshape(-1, 3).astype(np.uint32)
             b_norm = recompute_normals(b_pos, b_faces)
             b_j, b_w = transfer_skin(b_pos, proc_belt[1], proc_belt[2], proc_belt[3])
@@ -863,10 +1101,14 @@ def main():
         h_norm = recompute_normals(h_pos, h_faces)
         h_j, h_w = rigid_skin(len(h_pos), bone_idx["head"])
         wig_part = part_slice("wig")
-        h_rect = wig_part[0]["uvRect"] if wig_part else [0.85, 0.85, 0.99, 0.99]
+        h_rect = wig_part[0]["uvRect"] if wig_part else alloc_free_uv_rect(0.14, 0.14)
         h_uv = map_uv_to_rect(hm["uvs"], h_rect)
         replacements["armor.helmet"] = (h_pos, h_norm, h_uv, h_j, h_w, h_faces, [0.46, 0.48, 0.52, 1.0])
-        dropped_names.add("wig")
+        dropped_names.update({"wig", "hair", "hair.main"})
+        for pr in parts:
+            pn = pr["name"]
+            if pn.startswith("hair.") and pn != "hair.eyebrows":
+                dropped_names.add(pn)
         applied_summary["helmet"] = {"id": pid, "tris": int(len(h_faces)), "verts": int(len(h_pos))}
 
     # Rebuild unified mesh buffers

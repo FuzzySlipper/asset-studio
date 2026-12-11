@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "monk-sandal-flat",
+  "slot": "boots",
+  "label": "Flat Strapped Monk Tabi Sandal & Ankle Wrap",
+  "tags": [
+    "sandal",
+    "tabi",
+    "flat",
+    "monk",
+    "martial",
+    "wraps",
+    "cloth",
+    "straps",
+    "non-boot"
+  ],
+  "file": "boots/monk-sandal-flat.glb",
+  "mirror": true,
+  "source": "blip3d-text",
+  "prompt": "a single flat-soled monastery martial arts footwear: oatmeal cloth tabi sock bound with dark leather crisscross sandal straps over a completely flat thin leather sandal sole with ZERO high heel, topped by a neat snug closed cloth ankle wrap cuff (NO side notch cutouts), stylized fantasy RPG game asset, isolated on plain background",
+  "rawTris": 187756,
+  "tris": 2200,
+  "verts": 2132,
+  "uvIslands": 214,
+  "glbBytes": 82472,
+  "boundsMin": [
+    -0.2219,
+    -0.3768,
+    -0.5008
+  ],
+  "boundsMax": [
+    0.2252,
+    0.3721,
+    0.5014
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "targetHeightM": 0.375,
+    "targetWidthM": 0.168,
+    "targetLengthM": 0.3,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.0
+    ],
+    "cuffFlare": 0.14,
+    "tuckMaxRadM": 0.036,
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T09:33:25Z"
+}

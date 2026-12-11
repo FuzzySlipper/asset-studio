@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braids-twin-blonde",
+  "slot": "hair",
+  "label": "Nordic Twin Blonde Braids Hair (Raw)",
+  "tags": [
+    "hair",
+    "wig",
+    "braids",
+    "twin",
+    "blonde",
+    "nordic",
+    "viking",
+    "shieldmaiden",
+    "female"
+  ],
+  "file": "hair/braids-twin-blonde.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 776164,
+  "tris": 8200,
+  "verts": 8191,
+  "uvIslands": 112,
+  "glbBytes": 312564,
+  "boundsMin": [
+    -0.6516,
+    -0.9942,
+    -0.6527
+  ],
+  "boundsMax": [
+    0.6567,
+    1.0179,
+    0.6611
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.12,
+      1.44,
+      1.16
+    ],
+    "offsetM": [
+      0.0,
+      -0.054,
+      -0.002
+    ]
+  },
+  "updatedAt": "2026-12-11T01:16:21Z"
+}

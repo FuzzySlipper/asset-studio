@@ -50,6 +50,7 @@ Creates a gitignored venv at `workers/py/nedo_drape/.venv` sharing the host ROCm
 
 ## Dev Log
 
+- 2026-12-09: Added heavy/tight 'tailored' fabric preset (default: density 0.36, edge_ke 1e-3, 0.94 horizontal rest-scale, damping 3.2, gentle 2-pass Taubin crease relaxation) to eliminate baggy front waist poofs below belts; forwarded top-level gender/allowGenderGradient when exporting cloth_collider.glb.
 - 2026-12-08: Added optional clothQuality override (parahuman, node-worker, parahuman-proxy --cloth-quality / parahuman.json) so quality=medium bodies (~18.2k skin tris instead of 70.5k) keep high-density NeDO cloth panels (~10.8k tris): smoke ranger dropped from 101,068 tris / 8.01 MB to 47,256 tris / 5.10 MB (-53.2% tris) with identical NeDO linen solve (2.10s GPU on RX 9070, edgeP99 1.317 -> 1.192, bodyMaxDepthMm 2.77mm).
 - 2026-12-08: Verified end-to-end on male mpfb-soldier smoke ranger (jerkin + trousers + short cloak + belt + boots + scout armor, high LOD, 6,825 cloth verts / 12,734 tris): 1.99s GPU physics on RX 9070 (16.6 ms/step), edge_p99 1.309 -> 1.185, watertight welded medium-LOD body collider + smooth post-solve radial clearance over rigid belt/pauldrons (zero poke-through), byte-exact in-place GLB update (4,999,088 bytes).
 - 2026-12-08: Initial `cloth-drape` stage wired (`internal/pipelines/clothdrape`, `workers/py/nedo_drape/nedo_drape.py`, `setup_rocm.sh`). Runs natively on RX 9070 (`gfx1201`) via AMD `warp_lang-1.15.0+rocm10.2.0` + `torch 2.13.0+rocm7.1` + `triton 3.7.1`.

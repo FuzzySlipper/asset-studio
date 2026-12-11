@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "ranger-plated-amiga",
+  "slot": "bracers",
+  "label": "Ranger Plated Bracer (Amiga Steel)",
+  "tags": [
+    "amiga",
+    "leather",
+    "medieval",
+    "pixel",
+    "ranger",
+    "riveted",
+    "steel",
+    "vga"
+  ],
+  "file": "bracers/ranger-plated-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-multiview+nb3-isolated",
+  "prompt": "<Picture 1> is front view, <Picture 2> is 3/4 view, <Picture 3> is side profile, <Picture 4> is back view of a single hollow medieval fantasy ranger forearm bracer made of stitched weathered brown leather with 3 riveted dark iron armor plates on the front and two brass buckle straps on the back, solid 3D cylindrical armor cuff, game asset",
+  "rawTris": 199928,
+  "tris": 1800,
+  "verts": 900,
+  "uvIslands": 167,
+  "glbBytes": 1267372,
+  "boundsMin": [
+    -0.3472,
+    -0.2921,
+    -0.5016
+  ],
+  "boundsMax": [
+    0.3473,
+    0.2913,
+    0.5001
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.05,
+      1.05,
+      1.05
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-09T22:25:00Z"
+}

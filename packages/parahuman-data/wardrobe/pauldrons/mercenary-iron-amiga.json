@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "mercenary-iron-amiga",
+  "slot": "pauldrons",
+  "label": "Mercenary Battered Dark-Iron 3-Plate Pauldron (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "iron",
+    "steel",
+    "battered",
+    "rust",
+    "mercenary",
+    "veteran",
+    "warrior",
+    "plate",
+    "pauldron"
+  ],
+  "file": "pauldrons/mercenary-iron-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-image+nb3-isolated",
+  "prompt": "veteran mercenary battered dark gunmetal-iron multi-lame shoulder pauldron with rust scuffs, steel scratches, and brass rivets, Amiga VGA pixel RPG asset",
+  "rawTris": 198266,
+  "tris": 2000,
+  "verts": 1000,
+  "uvIslands": 127,
+  "glbBytes": 1720028,
+  "boundsMin": [
+    -0.5001,
+    -0.4102,
+    -0.3373
+  ],
+  "boundsMax": [
+    0.497,
+    0.4106,
+    0.3471
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      -90.0,
+      -16.0
+    ],
+    "scaleMult": [
+      1.10,
+      1.18,
+      1.10
+    ],
+    "offsetM": [
+      0.002,
+      -0.004,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T02:26:15Z"
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "alchemist-leather-amiga",
+  "slot": "bracers",
+  "label": "Alchemist Tan Buckskin Leather Cuff Bracer (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "alchemist",
+    "scholar",
+    "noble",
+    "leather",
+    "tan",
+    "buckskin",
+    "ochre",
+    "cuff",
+    "bracer"
+  ],
+  "file": "bracers/alchemist-leather-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-multiview+nb3-isolated",
+  "prompt": "Renaissance court alchemist smooth warm tan-ochre buckskin leather forearm cuff bracer with stitched rims, warm brown inner straps and brass buckles, white linen shirt cuff edge at wrist, Amiga VGA pixel RPG asset",
+  "rawTris": 199928,
+  "tris": 1800,
+  "verts": 900,
+  "uvIslands": 167,
+  "glbBytes": 1743612,
+  "boundsMin": [
+    -0.3472,
+    -0.2921,
+    -0.5016
+  ],
+  "boundsMax": [
+    0.3473,
+    0.2913,
+    0.5001
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.05,
+      1.05,
+      1.05
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T01:35:30Z"
+}

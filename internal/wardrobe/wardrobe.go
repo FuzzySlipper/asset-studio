@@ -20,7 +20,7 @@ const (
 )
 
 // ValidSlots lists every supported wardrobe equipment slot.
-var ValidSlots = []string{"boots", "pauldrons", "bracers", "belt", "helmet"}
+var ValidSlots = []string{"boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard"}
 
 // ValidBackends lists every supported local ComfyUI 3D generation backend for `studio wardrobe generate`.
 var ValidBackends = []string{"blip3d", "pixal3d-mv", "hunyuan-mv"}

@@ -1,0 +1,53 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "bob-wavy-amiga",
+  "slot": "hair",
+  "label": "Wavy Layered RPG Bob (Amiga Pixel)",
+  "tags": [
+    "bob",
+    "wavy",
+    "layered",
+    "medium",
+    "rpg",
+    "auburn",
+    "amiga",
+    "pixel"
+  ],
+  "file": "hair/bob-wavy-amiga.glb",
+  "mirror": false,
+  "source": "blip3d-4view+nb3-amiga",
+  "prompt": "Hollow stylized sculpted RPG woman wavy chin-length layered bob wig hairpiece, no head inside. <Picture 1> is front, <Picture 2> is left profile, <Picture 3> is back, <Picture 4> is right profile.",
+  "rawTris": 197852,
+  "tris": 3600,
+  "verts": 1802,
+  "uvIslands": 530,
+  "glbBytes": 1419480,
+  "boundsMin": [
+    -0.4822,
+    -0.5024,
+    -0.477
+  ],
+  "boundsMax": [
+    0.4878,
+    0.5002,
+    0.4772
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.13,
+      1.08,
+      1.12
+    ],
+    "offsetM": [
+      0.0,
+      0.016,
+      -0.008
+    ]
+  },
+  "updatedAt": "2026-12-10T07:24:24Z"
+}

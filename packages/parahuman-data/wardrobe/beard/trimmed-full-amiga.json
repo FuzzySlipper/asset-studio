@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "trimmed-full-amiga",
+  "slot": "beard",
+  "label": "Trimmed Full Beard & Mustache (Amiga Pixel, Tintable)",
+  "tags": [
+    "male",
+    "beard",
+    "mustache",
+    "trimmed",
+    "full",
+    "silver",
+    "tintable",
+    "wizard",
+    "knight",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "beard/trimmed-full-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 497238,
+  "tris": 5196,
+  "verts": 5925,
+  "uvIslands": 1007,
+  "glbBytes": 297340,
+  "boundsMin": [
+    -0.9785,
+    -0.9523,
+    -0.757
+  ],
+  "boundsMax": [
+    0.9879,
+    0.9461,
+    0.7717
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.98,
+      0.96,
+      0.92
+    ],
+    "offsetM": [
+      0.0,
+      -0.002,
+      -0.006
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-10T14:04:13Z"
+}

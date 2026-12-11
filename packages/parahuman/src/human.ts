@@ -25,6 +25,13 @@ import {
   rebuildMpfbHuman,
   setMpfbPublicBoneEuler,
 } from './kernel/builder';
+import {
+  EXPRESSION_NAMES,
+  applyEyeLook,
+  type ExpressionName,
+  type ExpressionWeights,
+  type EyeLookState,
+} from './kernel/expressions';
 import type { EditLine } from './kernel/types';
 
 export type { HumanQuality, SurfaceMode } from './surfaces';
@@ -85,6 +92,11 @@ export interface HumanModel {
   setHandCurl(side: Side, value: number): void;
   getHandCurl(side: Side): number | null;
   getHandCurlClip(side: Side): AnimationClip;
+  setExpression(name: ExpressionName, value: number): void;
+  setExpressions(weights: ExpressionWeights): void;
+  getExpressions(): Record<ExpressionName, number>;
+  setEyeLook(yawDeg: number, pitchDeg: number): void;
+  getEyeLook(): EyeLookState;
   getPose(): CapturedPose;
   resetPose(): void;
   exportGLB(): Promise<ArrayBuffer>;
@@ -154,6 +166,31 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   let seated = false;
   let portrait: PoseSpec | undefined;
   let portraitSample: number[] = [];
+  const expressionWeights: Record<ExpressionName, number> = Object.fromEntries(
+    EXPRESSION_NAMES.map((n) => [n, 0]),
+  ) as Record<ExpressionName, number>;
+  let eyeLookState: EyeLookState = { yawDeg: 0, pitchDeg: 0 };
+
+  function syncExpressionsToMeshes() {
+    const applyTo = (mesh: { morphTargetDictionary?: Record<string, number>; morphTargetInfluences?: number[] } | undefined) => {
+      if (!mesh?.morphTargetDictionary || !mesh.morphTargetInfluences) return;
+      for (const name of EXPRESSION_NAMES) {
+        const idx = mesh.morphTargetDictionary[name];
+        if (idx !== undefined) {
+          mesh.morphTargetInfluences[idx] = expressionWeights[name] ?? 0;
+        }
+      }
+    };
+    applyTo(surfaces.meshes['body.skin']);
+    // Also drive morph targets on any attached 3D beard / facial wardrobe meshes under root
+    root.traverse((obj) => {
+      const m = obj as unknown as { isMesh?: boolean; name?: string; morphTargetDictionary?: Record<string, number>; morphTargetInfluences?: number[] };
+      if (m.isMesh && m.morphTargetDictionary && m !== surfaces.meshes['body.skin']) {
+        applyTo(m);
+      }
+    });
+    eyeLookState = applyEyeLook(surfaces.headDetails, eyeLookState.yawDeg, eyeLookState.pitchDeg);
+  }
 
   const sampleLocalPose = () =>
     skeleton.skeleton.bones
@@ -165,6 +202,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   function attach() {
     root.add(surfaces.body);
     skeleton.bones.get('head')?.add(surfaces.headDetails);
+    syncExpressionsToMeshes();
     root.updateMatrixWorld(true);
   }
   attach();
@@ -292,6 +330,27 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     },
     getHandCurl(side) { return skeleton.handControls[side].value; },
     getHandCurlClip(side) { return skeleton.handControls[side].toClip(); },
+    setExpression(name, value) {
+      expressionWeights[name] = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+      syncExpressionsToMeshes();
+    },
+    setExpressions(weights) {
+      for (const [k, v] of Object.entries(weights)) {
+        if (k in expressionWeights && typeof v === 'number' && Number.isFinite(v)) {
+          expressionWeights[k as ExpressionName] = Math.max(0, Math.min(1, v));
+        }
+      }
+      syncExpressionsToMeshes();
+    },
+    getExpressions() {
+      return { ...expressionWeights };
+    },
+    setEyeLook(yawDeg, pitchDeg) {
+      eyeLookState = applyEyeLook(surfaces.headDetails, yawDeg, pitchDeg);
+    },
+    getEyeLook() {
+      return { ...eyeLookState };
+    },
     setBoneRotation(bone, rotation) {
       setMpfbPublicBoneEuler(skeleton.mpfbRig!, bone, rotation);
       applyTwistAndHelperSolve(skeleton.mpfbRig!);

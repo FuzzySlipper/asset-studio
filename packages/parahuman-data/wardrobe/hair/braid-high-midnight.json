@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braid-high-midnight",
+  "slot": "hair",
+  "label": "Regal High Braided Crown Hairpiece (Midnight)",
+  "tags": [
+    "female",
+    "updo",
+    "braid",
+    "crown",
+    "high",
+    "regal",
+    "midnight",
+    "black",
+    "navy",
+    "cleric",
+    "noble",
+    "rpg",
+    "amiga"
+  ],
+  "file": "hair/braid-high-midnight.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 1169080,
+  "tris": 7598,
+  "verts": 6630,
+  "uvIslands": 100,
+  "glbBytes": 258984,
+  "boundsMin": [
+    -0.8726,
+    -0.9998,
+    -0.9323
+  ],
+  "boundsMax": [
+    0.8732,
+    1.0082,
+    0.9599
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.10,
+      1.16,
+      1.18
+    ],
+    "offsetM": [
+      0.0,
+      0.026,
+      0.008
+    ]
+  },
+  "updatedAt": "2026-12-11T00:18:51Z"
+}

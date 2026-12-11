@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   createHuman,
+  EXPRESSION_NAMES,
   exportVdtmProfile,
   initMpfbPacksFromUrl,
   isMpfbPackLoaded,
@@ -10,6 +11,8 @@ import {
   POSE_PRESETS,
   PRESETS,
   presetParams,
+  type ExpressionName,
+  type ExpressionWeights,
   type HumanModel,
   type HumanParams,
   type HumanQuality,
@@ -34,6 +37,18 @@ import {
 } from './parahuman-wardrobe';
 
 export type { WardrobeIndex, WardrobeIndexEntry, WardrobeSlot } from './parahuman-wardrobe';
+import {
+  applyFaceLayersLive,
+  createFaceCompositorState,
+  DEFAULT_FACE_SELECTION,
+  disposeFaceCompositorState,
+  hasActiveFaceLayers,
+  loadFacesIndex,
+  type FaceLayerSelection,
+  type FaceLayerSlot,
+  type SkinRenderMode,
+} from './parahuman-faces';
+export type { FaceLayerEntry, FaceLayerSelection, FaceLayerSlot, FacesIndex, SkinRenderMode } from './parahuman-faces';
 
 export interface ParahumanDebugOptions {
   sockets: boolean;
@@ -47,14 +62,37 @@ export interface ParahumanDebugOptions {
   cullOccluded: boolean;
 }
 
+export type GarmentTextureSlot = 'top' | 'bottom' | 'cloak';
+
+export interface GarmentTextureEntry {
+  id: string;
+  garment: string;
+  slot: GarmentTextureSlot;
+  label?: string;
+  file: string;
+  source?: string;
+  pixelated?: boolean;
+  tags?: string[];
+}
+
+export interface GarmentTexturesIndex {
+  schema?: string;
+  textures: GarmentTextureEntry[];
+}
+
 export interface ParahumanConfigValue {
   schema: 'parahuman/1';
   preset?: string;
+  gender?: 'male' | 'female';
   quality: HumanQuality;
   clothQuality?: HumanQuality;
   surfaceMode: SurfaceMode;
+  /** Alias accepted when loading `parahuman.json` files produced by CLI pipelines. */
+  surface?: SurfaceMode;
   pose: PoseName;
   wardrobe?: Partial<Record<WardrobeSlot, string>>;
+  garmentTextures?: Partial<Record<GarmentTextureSlot, string>>;
+  faceLayers?: Partial<FaceLayerSelection>;
   params: Partial<HumanParams>;
 }
 
@@ -63,6 +101,10 @@ export interface ParahumanEditorOptions {
   packsUrl?: string;
   /** Optional URL prefix where `index.json` and `<slot>/<id>.glb` wardrobe pieces are served. */
   wardrobeUrl?: string;
+  /** Optional URL prefix where `index.json` and `<garment>/<id>.png` canonical garment textures are served. */
+  garmentsUrl?: string;
+  /** Optional URL prefix where `index.json` and `<slot>/<id>.png` canonical face & iris layers are served. */
+  facesUrl?: string;
   value?: Partial<ParahumanConfigValue>;
   referenceUrl?: string;
   onChange?: (value: ParahumanConfigValue) => void;
@@ -85,6 +127,8 @@ const SLOT_LABELS: Record<WardrobeSlot, string> = {
   bracers: 'Bracers (L/R)',
   belt: 'Belt',
   helmet: 'Helmet',
+  hair: 'Hair (Wig)',
+  beard: 'Beard (3D)',
 };
 
 export function mountParahumanEditor(
@@ -99,6 +143,8 @@ export function mountParahumanEditor(
     surfaceMode: options.value?.surfaceMode ?? 'styled',
     pose: options.value?.pose ?? 'portrait',
     wardrobe: { ...(options.value?.wardrobe ?? {}) },
+    garmentTextures: options.value?.garmentTextures ? { ...options.value.garmentTextures } : undefined,
+    faceLayers: options.value?.faceLayers ? { ...options.value.faceLayers } : undefined,
     params: {
       ...(options.value?.preset ? presetParams(options.value.preset) : presetParams(PRESETS[0]?.id ?? 'mpfb-wayfarer')),
       ...(options.value?.params ?? {}),
@@ -116,6 +162,58 @@ export function mountParahumanEditor(
     ghostBody: false,
     cullOccluded: true,
   };
+
+  // Portrait expression & live animation state (non-destructive overlay on top of manual weights)
+  const exprManual: Record<ExpressionName, number> = {
+    blink_L: 0,
+    blink_R: 0,
+    mouth_open: 0,
+    mouth_oh: 0,
+    mouth_smile: 0,
+    mouth_frown: 0,
+    brow_up: 0,
+    brow_furrow: 0,
+  };
+  const eyeLookManual = { yawDeg: 0, pitchDeg: 0 };
+  const portraitAnim = {
+    autoBlink: false,
+    talkPreview: false,
+    eyeDart: false,
+  };
+  let nextBlinkAt = performance.now() * 0.001 + 1.8;
+  let blinkStartAt = -1;
+  let nextDartAt = performance.now() * 0.001 + 1.2;
+  let dartTargetYaw = 0;
+  let dartTargetPitch = 0;
+  let dartCurYaw = 0;
+  let dartCurPitch = 0;
+  let lastFrameSec = performance.now() * 0.001;
+
+  const applyManualExpressions = () => {
+    if (!human) return;
+    human.setExpressions(exprManual);
+    human.setEyeLook(eyeLookManual.yawDeg, eyeLookManual.pitchDeg);
+  };
+
+  const EXPRESSION_LABELS: Record<ExpressionName, string> = {
+    blink_L: 'Blink L',
+    blink_R: 'Blink R',
+    mouth_open: 'Mouth Open (Jaw)',
+    mouth_oh: 'Mouth Oh (Pucker)',
+    mouth_smile: 'Smile',
+    mouth_frown: 'Frown',
+    brow_up: 'Brow Up',
+    brow_furrow: 'Brow Furrow',
+  };
+
+  const MOOD_PRESETS: Array<{ label: string; weights: ExpressionWeights; yawDeg?: number; pitchDeg?: number }> = [
+    { label: 'Neutral', weights: {} },
+    { label: 'Happy', weights: { mouth_smile: 0.85, brow_up: 0.25 } },
+    { label: 'Stern', weights: { brow_furrow: 0.75, mouth_frown: 0.35 } },
+    { label: 'Surprised', weights: { brow_up: 0.95, mouth_open: 0.45, mouth_oh: 0.75 } },
+    { label: 'Angry', weights: { brow_furrow: 1.0, mouth_frown: 0.8, mouth_open: 0.25 } },
+    { label: 'Wink', weights: { blink_L: 1.0, mouth_smile: 0.65, brow_up: 0.2 } },
+  ];
 
   container.innerHTML = `
     <div class="as-ed-shell">
@@ -242,6 +340,116 @@ export function mountParahumanEditor(
   let disposed = false;
   let rafId = 0;
 
+  // Reusable canonical garment texture state
+  let garmentsIndex: GarmentTexturesIndex | null = null;
+  let garmentNearest = true;
+  const garmentTexLoader = new THREE.TextureLoader();
+  const garmentTexCache = new Map<string, THREE.Texture>();
+
+  async function refreshGarmentsCatalog(): Promise<void> {
+    if (!options.garmentsUrl) return;
+    try {
+      const base = options.garmentsUrl.replace(/\/+$/, '');
+      const res = await fetch(`${base}/index.json`, { cache: 'no-cache' });
+      if (!res.ok) return;
+      garmentsIndex = (await res.json()) as GarmentTexturesIndex;
+      applyGarmentTextures();
+      if (activeGroup === 'outfit') renderInspector();
+    } catch {
+      // Optional catalog
+    }
+  }
+
+  function applyGarmentTextures(): void {
+    if (!human) return;
+    const slots: Array<{ slot: GarmentTextureSlot; styleKey: 'outfit.top' | 'outfit.bottom' | 'outfit.cloak'; colorKey: 'outfit.topColor' | 'outfit.bottomColor' | 'outfit.cloakColor' }> = [
+      { slot: 'top', styleKey: 'outfit.top', colorKey: 'outfit.topColor' },
+      { slot: 'bottom', styleKey: 'outfit.bottom', colorKey: 'outfit.bottomColor' },
+      { slot: 'cloak', styleKey: 'outfit.cloak', colorKey: 'outfit.cloakColor' },
+    ];
+    for (const { slot, styleKey, colorKey } of slots) {
+      const gStyle = String(human.params[styleKey] ?? 'none');
+      if (gStyle === 'none') continue;
+      const meshName = slot === 'cloak' ? 'garment.cloak' : `garment.${gStyle}`;
+      const mesh = human.meshes[meshName];
+      if (!mesh) continue;
+      const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
+      if (!mat) continue;
+      const texId = state.garmentTextures?.[slot] ?? '';
+      const entry = texId ? garmentsIndex?.textures.find((t) => t.id === texId) : undefined;
+      if (!entry || !options.garmentsUrl) {
+        if (mat.userData.__asGarmentTex) {
+          mat.map = mat.userData.__asOrigMap ?? null;
+          mat.color.set(String(human.params[colorKey] ?? '#666666'));
+          mat.userData.__asGarmentTex = false;
+          mat.needsUpdate = true;
+        }
+        continue;
+      }
+      if (!mat.userData.__asGarmentTex) {
+        mat.userData.__asOrigMap = mat.map ?? null;
+      }
+      const base = options.garmentsUrl.replace(/\/+$/, '');
+      const url = `${base}/${entry.file}`;
+      const cached = garmentTexCache.get(url);
+      const bindTex = (tex: THREE.Texture) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.flipY = false;
+        if (garmentNearest || entry.pixelated) {
+          tex.minFilter = THREE.NearestFilter;
+          tex.magFilter = THREE.NearestFilter;
+          tex.generateMipmaps = false;
+        } else {
+          tex.minFilter = THREE.LinearMipmapLinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.generateMipmaps = true;
+        }
+        tex.needsUpdate = true;
+        mat.map = tex;
+        mat.color.set(0xffffff);
+        mat.userData.__asGarmentTex = true;
+        mat.needsUpdate = true;
+      };
+      if (cached) {
+        bindTex(cached);
+      } else {
+        garmentTexLoader.load(url, (tex) => {
+          if (disposed) {
+            tex.dispose();
+            return;
+          }
+          garmentTexCache.set(url, tex);
+          bindTex(tex);
+        });
+      }
+    }
+  }
+
+  // Live canonical-UV Face & Skin Layer Compositor state
+  const faceState = createFaceCompositorState();
+  let faceSelection: FaceLayerSelection = {
+    ...DEFAULT_FACE_SELECTION,
+    ...(options.value?.faceLayers ?? {}),
+  };
+  let faceApplySeq = 0;
+
+  function scheduleFaceLayers(): void {
+    if (!human || disposed) return;
+    const seq = ++faceApplySeq;
+    const targetHuman = human;
+    const snapSel: FaceLayerSelection = { ...faceSelection };
+    void applyFaceLayersLive(targetHuman, targetHuman.params, snapSel, options.facesUrl ?? '', faceState).then(() => {
+      if (disposed || seq !== faceApplySeq) return;
+    });
+  }
+
+  async function refreshFacesCatalog(): Promise<void> {
+    if (!options.facesUrl) return;
+    faceState.index = await loadFacesIndex(options.facesUrl);
+    scheduleFaceLayers();
+    if (activeGroup === 'style') renderInspector();
+  }
+
   // Wardrobe state & piece cache
   let wardrobeIndex: WardrobeIndex | null = null;
   let wardrobeLoadErr = '';
@@ -297,6 +505,7 @@ export function mountParahumanEditor(
     return {
       ...state,
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
+      faceLayers: hasActiveFaceLayers(faceSelection) ? { ...faceSelection } : undefined,
       params: human ? human.serialize() : { ...state.params },
     };
   };
@@ -481,7 +690,11 @@ export function mountParahumanEditor(
     unmountWardrobe(mountedWardrobe);
     mountedWardrobe = null;
     if (human) {
-      mountedWardrobe = mountWardrobeOnHuman(human, activePieces, liveTweaks, debug.wireframe, debug.cullOccluded);
+      const beardTint = faceSelection.facialHairColor || String(human.serialize()['style.hairColor'] ?? '#ffffff');
+      mountedWardrobe = mountWardrobeOnHuman(human, activePieces, liveTweaks, debug.wireframe, debug.cullOccluded, {
+        beardColor: beardTint,
+      });
+      human.setExpressions(human.getExpressions());
     }
     applyMaterialDebugFlags();
     rebuildDebugOverlays();
@@ -565,6 +778,8 @@ export function mountParahumanEditor(
     human.setPose(prevPose);
     scene.add(human.root);
     remountWardrobe();
+    applyGarmentTextures();
+    scheduleFaceLayers();
     renderInspector();
   }
 
@@ -882,9 +1097,173 @@ export function mountParahumanEditor(
     }
   }
 
+  function renderPortraitTab(): void {
+    const moodSec = document.createElement('details');
+    moodSec.className = 'as-ed-section';
+    moodSec.open = true;
+    const moodSum = document.createElement('summary');
+    moodSum.className = 'as-ed-section-title';
+    moodSum.textContent = 'Portrait Mood & Live Animation';
+    const moodBody = document.createElement('div');
+    moodBody.className = 'as-ed-section-body';
+
+    const pillBar = document.createElement('div');
+    pillBar.style.display = 'flex';
+    pillBar.style.flexWrap = 'wrap';
+    pillBar.style.gap = '4px';
+    pillBar.style.marginBottom = '8px';
+    for (const preset of MOOD_PRESETS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'as-ed-btn';
+      btn.style.fontSize = '11px';
+      btn.style.padding = '3px 7px';
+      btn.textContent = preset.label;
+      btn.addEventListener('click', () => {
+        for (const k of EXPRESSION_NAMES) {
+          exprManual[k] = preset.weights[k] ?? 0;
+        }
+        if (preset.yawDeg !== undefined) eyeLookManual.yawDeg = preset.yawDeg;
+        if (preset.pitchDeg !== undefined) eyeLookManual.pitchDeg = preset.pitchDeg;
+        applyManualExpressions();
+        renderInspector();
+      });
+      pillBar.appendChild(btn);
+    }
+    const frameBtn = document.createElement('button');
+    frameBtn.type = 'button';
+    frameBtn.className = 'as-ed-btn active';
+    frameBtn.style.fontSize = '11px';
+    frameBtn.style.padding = '3px 7px';
+    frameBtn.textContent = 'Frame Head';
+    frameBtn.addEventListener('click', () => frameView('head'));
+    pillBar.appendChild(frameBtn);
+    moodBody.appendChild(pillBar);
+
+    const makeToggle = (label: string, key: keyof typeof portraitAnim) => {
+      const row = document.createElement('label');
+      row.className = 'as-ed-check-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = portraitAnim[key];
+      cb.addEventListener('change', () => {
+        portraitAnim[key] = cb.checked;
+        if (!portraitAnim.autoBlink && !portraitAnim.talkPreview && !portraitAnim.eyeDart) {
+          applyManualExpressions();
+        }
+      });
+      const txt = document.createElement('span');
+      txt.textContent = label;
+      row.append(cb, txt);
+      moodBody.appendChild(row);
+    };
+    makeToggle('Auto-Blink (Natural Interval)', 'autoBlink');
+    makeToggle('Talk / Lip-Sync Preview', 'talkPreview');
+    makeToggle('Eye Dart (Idle Gaze)', 'eyeDart');
+
+    moodSec.append(moodSum, moodBody);
+    controlsEl.appendChild(moodSec);
+
+    const exprSec = document.createElement('details');
+    exprSec.className = 'as-ed-section';
+    exprSec.open = true;
+    const exprSum = document.createElement('summary');
+    exprSum.className = 'as-ed-section-title';
+    exprSum.textContent = 'Facial Blendshapes (glTF Morph Targets)';
+    const exprBody = document.createElement('div');
+    exprBody.className = 'as-ed-section-body';
+
+    for (const name of EXPRESSION_NAMES) {
+      const row = document.createElement('label');
+      row.className = 'as-ed-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'as-ed-label';
+      lbl.textContent = EXPRESSION_LABELS[name];
+      const wrap = document.createElement('div');
+      wrap.className = 'as-ed-range-wrap';
+      const inp = document.createElement('input');
+      inp.type = 'range';
+      inp.min = '0';
+      inp.max = '1';
+      inp.step = '0.01';
+      inp.value = String(exprManual[name]);
+      const valEl = document.createElement('span');
+      valEl.className = 'as-ed-val';
+      valEl.textContent = exprManual[name].toFixed(2);
+      inp.addEventListener('input', () => {
+        const v = Number(inp.value);
+        exprManual[name] = v;
+        valEl.textContent = v.toFixed(2);
+        applyManualExpressions();
+      });
+      wrap.append(inp, valEl);
+      row.append(lbl, wrap);
+      exprBody.appendChild(row);
+    }
+    exprSec.append(exprSum, exprBody);
+    controlsEl.appendChild(exprSec);
+
+    const eyeSec = document.createElement('details');
+    eyeSec.className = 'as-ed-section';
+    eyeSec.open = true;
+    const eyeSum = document.createElement('summary');
+    eyeSum.className = 'as-ed-section-title';
+    eyeSum.textContent = 'Eye Gaze (3D Eyeballs)';
+    const eyeBody = document.createElement('div');
+    eyeBody.className = 'as-ed-section-body';
+
+    const makeGazeSlider = (label: string, key: 'yawDeg' | 'pitchDeg', min: number, max: number) => {
+      const row = document.createElement('label');
+      row.className = 'as-ed-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'as-ed-label';
+      lbl.textContent = label;
+      const wrap = document.createElement('div');
+      wrap.className = 'as-ed-range-wrap';
+      const inp = document.createElement('input');
+      inp.type = 'range';
+      inp.min = String(min);
+      inp.max = String(max);
+      inp.step = '0.5';
+      inp.value = String(eyeLookManual[key]);
+      const valEl = document.createElement('span');
+      valEl.className = 'as-ed-val';
+      valEl.textContent = `${eyeLookManual[key].toFixed(0)}°`;
+      inp.addEventListener('input', () => {
+        const v = Number(inp.value);
+        eyeLookManual[key] = v;
+        valEl.textContent = `${v.toFixed(0)}°`;
+        applyManualExpressions();
+      });
+      wrap.append(inp, valEl);
+      row.append(lbl, wrap);
+      eyeBody.appendChild(row);
+    };
+    makeGazeSlider('Look Left / Right', 'yawDeg', -26, 26);
+    makeGazeSlider('Look Down / Up', 'pitchDeg', -16, 16);
+
+    const rstEyeBtn = document.createElement('button');
+    rstEyeBtn.type = 'button';
+    rstEyeBtn.className = 'as-ed-btn';
+    rstEyeBtn.style.marginTop = '4px';
+    rstEyeBtn.style.fontSize = '11px';
+    rstEyeBtn.textContent = 'Center Eyes';
+    rstEyeBtn.addEventListener('click', () => {
+      eyeLookManual.yawDeg = 0;
+      eyeLookManual.pitchDeg = 0;
+      applyManualExpressions();
+      renderInspector();
+    });
+    eyeBody.appendChild(rstEyeBtn);
+
+    eyeSec.append(eyeSum, eyeBody);
+    controlsEl.appendChild(eyeSec);
+  }
+
   const renderInspector = () => {
     tabsEl.innerHTML = '';
     const extraTabs = [
+      { id: 'portrait', label: 'Portrait' },
       { id: 'wardrobe', label: 'Wardrobe' },
       { id: 'debug', label: 'Debug' },
     ];
@@ -901,6 +1280,10 @@ export function mountParahumanEditor(
     }
 
     controlsEl.innerHTML = '';
+    if (activeGroup === 'portrait') {
+      renderPortraitTab();
+      return;
+    }
     if (activeGroup === 'wardrobe') {
       renderWardrobeTab();
       return;
@@ -912,6 +1295,284 @@ export function mountParahumanEditor(
 
     const defs = PARAMS.filter((p) => p.group === activeGroup && p.id !== 'frame.basis');
     const curParams = human ? human.params : state.params;
+
+    if (activeGroup === 'style' && options.facesUrl) {
+      const fSec = document.createElement('details');
+      fSec.className = 'as-ed-section';
+      fSec.open = true;
+      const fSum = document.createElement('summary');
+      fSum.className = 'as-ed-section-title';
+      fSum.textContent = `Face & Skin Layers (${faceState.index?.layers.length ?? 0})`;
+      const fBody = document.createElement('div');
+      fBody.className = 'as-ed-section-body';
+
+      const presetBar = document.createElement('div');
+      presetBar.style.display = 'flex';
+      presetBar.style.flexWrap = 'wrap';
+      presetBar.style.gap = '4px';
+      presetBar.style.marginBottom = '6px';
+      const quickPacks: Array<{ label: string; apply: () => void }> = [
+        {
+          label: 'Amiga Heroine',
+          apply: () => {
+            faceSelection = {
+              ...faceSelection,
+              skinMode: 'amiga-pixel',
+              eyes: 'amiga-heroine',
+              brows: 'amiga-heroine',
+              lips: 'amiga-heroine',
+              nose: 'amiga-heroine',
+              complexion: 'amiga-heroine',
+              irises: 'amiga-crisp',
+              nearest: true,
+            };
+          },
+        },
+        {
+          label: 'Amiga Veteran',
+          apply: () => {
+            faceSelection = {
+              ...faceSelection,
+              skinMode: 'amiga-pixel',
+              eyes: 'amiga-veteran',
+              brows: 'amiga-veteran',
+              lips: 'amiga-veteran',
+              nose: 'amiga-veteran',
+              complexion: 'scar-cheek',
+              irises: 'amiga-crisp',
+              nearest: true,
+            };
+          },
+        },
+        {
+          label: 'Painterly',
+          apply: () => {
+            faceSelection = {
+              ...faceSelection,
+              skinMode: 'procedural',
+              eyes: 'painterly-classic',
+              brows: 'painterly-classic',
+              lips: 'painterly-classic',
+              nose: 'painterly-classic',
+              complexion: 'painterly-classic',
+              irises: 'painterly-soft',
+              nearest: false,
+            };
+          },
+        },
+        {
+          label: 'Clear',
+          apply: () => {
+            faceSelection = { ...DEFAULT_FACE_SELECTION };
+          },
+        },
+      ];
+      for (const qp of quickPacks) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'as-ed-btn';
+        btn.style.fontSize = '11px';
+        btn.style.padding = '3px 7px';
+        btn.textContent = qp.label;
+        btn.addEventListener('click', () => {
+          qp.apply();
+          scheduleFaceLayers();
+          renderInspector();
+          notifyChange();
+        });
+        presetBar.appendChild(btn);
+      }
+      fBody.appendChild(presetBar);
+
+      const skinRow = document.createElement('label');
+      skinRow.className = 'as-ed-row';
+      const skinLbl = document.createElement('span');
+      skinLbl.className = 'as-ed-label';
+      skinLbl.textContent = 'Skin style';
+      const skinSel = document.createElement('select');
+      skinSel.className = 'as-ed-select';
+      for (const [val, lbl] of [
+        ['flat', 'Flat (Solid Tone)'],
+        ['procedural', 'Procedural Painterly'],
+        ['amiga-pixel', 'Amiga Pixel (Stepped)'],
+      ] as Array<[SkinRenderMode, string]>) {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = lbl;
+        skinSel.appendChild(o);
+      }
+      skinSel.value = faceSelection.skinMode;
+      skinSel.addEventListener('change', () => {
+        faceSelection.skinMode = skinSel.value as SkinRenderMode;
+        scheduleFaceLayers();
+        notifyChange();
+      });
+      skinRow.append(skinLbl, skinSel);
+      fBody.appendChild(skinRow);
+
+      const faceSlots: Array<{ slot: FaceLayerSlot; selKey: 'eyes' | 'irises' | 'brows' | 'lips' | 'nose' | 'complexion' | 'facialHair'; label: string }> = [
+        { slot: 'eyes', selKey: 'eyes', label: 'Eyes & lashes' },
+        { slot: 'irises', selKey: 'irises', label: 'Iris style' },
+        { slot: 'brows', selKey: 'brows', label: 'Eyebrows' },
+        { slot: 'lips', selKey: 'lips', label: 'Lips' },
+        { slot: 'nose', selKey: 'nose', label: 'Nose shading' },
+        { slot: 'complexion', selKey: 'complexion', label: 'Complexion / marks' },
+        { slot: 'facial_hair', selKey: 'facialHair', label: 'Facial hair / stubble (UV)' },
+      ];
+      for (const fs of faceSlots) {
+        const row = document.createElement('label');
+        row.className = 'as-ed-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'as-ed-label';
+        lbl.textContent = fs.label;
+        const sel = document.createElement('select');
+        sel.className = 'as-ed-select';
+        const noneOpt = document.createElement('option');
+        noneOpt.value = '';
+        noneOpt.textContent = fs.slot === 'irises' ? '(Solid Eye Color)' : '(None)';
+        sel.appendChild(noneOpt);
+        const matches = (faceState.index?.layers ?? []).filter((l) => l.slot === fs.slot);
+        for (const l of matches) {
+          const o = document.createElement('option');
+          o.value = l.id;
+          o.textContent = l.label || l.id;
+          sel.appendChild(o);
+        }
+        sel.value = faceSelection[fs.selKey] ?? '';
+        sel.addEventListener('change', () => {
+          faceSelection[fs.selKey] = sel.value;
+          scheduleFaceLayers();
+          notifyChange();
+        });
+        row.append(lbl, sel);
+        fBody.appendChild(row);
+      }
+
+      const makeTintRow = (label: string, key: 'browColor' | 'lipColor' | 'facialHairColor', fallbackHex: string) => {
+        const row = document.createElement('label');
+        row.className = 'as-ed-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'as-ed-label';
+        lbl.textContent = label;
+        const wrap = document.createElement('div');
+        wrap.style.display = 'flex';
+        wrap.style.gap = '6px';
+        wrap.style.alignItems = 'center';
+        const inp = document.createElement('input');
+        inp.type = 'color';
+        inp.value = faceSelection[key] || fallbackHex;
+        inp.addEventListener('input', () => {
+          faceSelection[key] = inp.value;
+          scheduleFaceLayers();
+          if (key === 'facialHairColor' && activePieces.beard) remountWardrobe();
+          notifyChange();
+        });
+        const rst = document.createElement('button');
+        rst.type = 'button';
+        rst.className = 'as-ed-btn';
+        rst.style.fontSize = '10px';
+        rst.style.padding = '2px 5px';
+        rst.textContent = 'Auto';
+        rst.addEventListener('click', () => {
+          faceSelection[key] = '';
+          scheduleFaceLayers();
+          if (key === 'facialHairColor' && activePieces.beard) remountWardrobe();
+          renderInspector();
+          notifyChange();
+        });
+        wrap.append(inp, rst);
+        row.append(lbl, wrap);
+        fBody.appendChild(row);
+      };
+      makeTintRow('Brow tint', 'browColor', String(curParams['style.hairColor'] ?? '#5a3d28'));
+      makeTintRow('Lip tint', 'lipColor', '#c47568');
+      makeTintRow('Beard / stubble tint', 'facialHairColor', String(curParams['style.hairColor'] ?? '#dcdcdc'));
+
+      const fNearRow = document.createElement('label');
+      fNearRow.className = 'as-ed-check-row';
+      const fNearCb = document.createElement('input');
+      fNearCb.type = 'checkbox';
+      fNearCb.checked = faceSelection.nearest;
+      fNearCb.addEventListener('change', () => {
+        faceSelection.nearest = fNearCb.checked;
+        scheduleFaceLayers();
+        notifyChange();
+      });
+      const fNearTxt = document.createElement('span');
+      fNearTxt.textContent = 'Crisp Nearest Skin Texels';
+      fNearRow.append(fNearCb, fNearTxt);
+      fBody.appendChild(fNearRow);
+
+      fSec.append(fSum, fBody);
+      controlsEl.appendChild(fSec);
+    }
+
+    if (activeGroup === 'outfit' && options.garmentsUrl) {
+      const gSec = document.createElement('details');
+      gSec.className = 'as-ed-section';
+      gSec.open = true;
+      const gSum = document.createElement('summary');
+      gSum.className = 'as-ed-section-title';
+      gSum.textContent = `Garment Textures (${garmentsIndex?.textures.length ?? 0})`;
+      const gBody = document.createElement('div');
+      gBody.className = 'as-ed-section-body';
+
+      const slotRows: Array<{ slot: GarmentTextureSlot; label: string; activeStyle: string }> = [
+        { slot: 'top', label: 'Top texture', activeStyle: String(curParams['outfit.top'] ?? 'none') },
+        { slot: 'bottom', label: 'Bottom texture', activeStyle: String(curParams['outfit.bottom'] ?? 'none') },
+        { slot: 'cloak', label: 'Cloak texture', activeStyle: String(curParams['outfit.cloak'] ?? 'none') },
+      ];
+      for (const sr of slotRows) {
+        const row = document.createElement('label');
+        row.className = 'as-ed-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'as-ed-label';
+        lbl.textContent = sr.label;
+        const sel = document.createElement('select');
+        sel.className = 'as-ed-select';
+        const noneOpt = document.createElement('option');
+        noneOpt.value = '';
+        noneOpt.textContent = '(Solid Color)';
+        sel.appendChild(noneOpt);
+        const matches = (garmentsIndex?.textures ?? []).filter(
+          (t) => t.slot === sr.slot && (sr.activeStyle === 'none' || t.garment === sr.activeStyle || t.garment === 'any'),
+        );
+        for (const t of matches) {
+          const o = document.createElement('option');
+          o.value = t.id;
+          o.textContent = t.label || t.id;
+          sel.appendChild(o);
+        }
+        sel.value = state.garmentTextures?.[sr.slot] ?? '';
+        sel.addEventListener('change', () => {
+          const next = { ...(state.garmentTextures ?? {}) };
+          if (sel.value) next[sr.slot] = sel.value;
+          else delete next[sr.slot];
+          state.garmentTextures = Object.keys(next).length ? next : undefined;
+          applyGarmentTextures();
+          notifyChange();
+        });
+        row.append(lbl, sel);
+        gBody.appendChild(row);
+      }
+
+      const nearRow = document.createElement('label');
+      nearRow.className = 'as-ed-check-row';
+      const nearCb = document.createElement('input');
+      nearCb.type = 'checkbox';
+      nearCb.checked = garmentNearest;
+      nearCb.addEventListener('change', () => {
+        garmentNearest = nearCb.checked;
+        applyGarmentTextures();
+      });
+      const nearTxt = document.createElement('span');
+      nearTxt.textContent = 'Crisp Nearest Texels (Retro/Pixel)';
+      nearRow.append(nearCb, nearTxt);
+      gBody.appendChild(nearRow);
+
+      gSec.append(gSum, gBody);
+      controlsEl.appendChild(gSec);
+    }
 
     // Sections are not contiguous in PARAMS, so each one collects its rows in first-seen order.
     const sectionBodies = new Map<string, HTMLDivElement>();
@@ -973,6 +1634,9 @@ export function mountParahumanEditor(
         input.value = String(val ?? def.default);
         input.addEventListener('input', () => {
           human?.set(def.id, input.value as never);
+          if (def.id === 'style.skinTone' || def.id === 'style.eyeColor' || def.id === 'style.hairColor') {
+            scheduleFaceLayers();
+          }
           notifyChange();
         });
         row.appendChild(input);
@@ -1019,6 +1683,12 @@ export function mountParahumanEditor(
       renderInspector();
       if (options.wardrobeUrl) {
         void refreshWardrobeCatalog();
+      }
+      if (options.garmentsUrl) {
+        void refreshGarmentsCatalog();
+      }
+      if (options.facesUrl) {
+        void refreshFacesCatalog();
       }
       options.onReady?.(human);
       dispatchStudioEvent(container, 'as:ready', { rigProfile: human.rigProfile });
@@ -1144,10 +1814,77 @@ export function mountParahumanEditor(
     }
   };
 
+  const updatePortraitAnimation = (nowSec: number, dt: number) => {
+    if (!human) return;
+    if (!portraitAnim.autoBlink && !portraitAnim.talkPreview && !portraitAnim.eyeDart) return;
+
+    const w: ExpressionWeights = { ...exprManual };
+
+    if (portraitAnim.autoBlink) {
+      if (blinkStartAt < 0 && nowSec >= nextBlinkAt) {
+        blinkStartAt = nowSec;
+      }
+      if (blinkStartAt >= 0) {
+        const elapsed = nowSec - blinkStartAt;
+        const dur = 0.16;
+        if (elapsed >= dur) {
+          blinkStartAt = -1;
+          // Occasional double-blink, otherwise 2.4–4.6 s natural pause
+          const doubleBlink = Math.random() < 0.16;
+          nextBlinkAt = nowSec + (doubleBlink ? 0.18 : 2.4 + Math.random() * 2.2);
+        } else {
+          const u = elapsed / dur;
+          // Fast close (first 40%), smooth reopen (last 60%)
+          const b = u < 0.4 ? Math.sin((u / 0.4) * Math.PI * 0.5) : Math.cos(((u - 0.4) / 0.6) * Math.PI * 0.5);
+          w.blink_L = Math.max(w.blink_L ?? 0, b);
+          w.blink_R = Math.max(w.blink_R ?? 0, b);
+        }
+      }
+    }
+
+    if (portraitAnim.talkPreview) {
+      // Multi-frequency pseudo-syllable cadence with natural phrase pauses
+      const phrase = 0.5 + 0.5 * Math.sin(nowSec * 1.15);
+      const speaking = phrase > 0.22 ? Math.min(1, (phrase - 0.22) / 0.18) : 0;
+      const sylA = Math.max(0, Math.sin(nowSec * 13.4) * 0.55 + Math.sin(nowSec * 8.1 + 1.2) * 0.45);
+      const sylO = Math.max(0, Math.sin(nowSec * 6.7 + 2.4) * 0.65 + Math.sin(nowSec * 11.3) * 0.35);
+      const openAdd = speaking * (0.14 + 0.72 * sylA * sylA);
+      const ohAdd = speaking * 0.62 * sylO * sylO;
+      const browAccent = speaking * 0.16 * Math.max(0, Math.sin(nowSec * 3.1 + 0.4));
+      w.mouth_open = Math.min(1, Math.max(w.mouth_open ?? 0, openAdd));
+      w.mouth_oh = Math.min(1, Math.max(w.mouth_oh ?? 0, ohAdd));
+      w.brow_up = Math.min(1, (w.brow_up ?? 0) + browAccent);
+    }
+
+    human.setExpressions(w);
+
+    if (portraitAnim.eyeDart) {
+      if (nowSec >= nextDartAt) {
+        nextDartAt = nowSec + 1.1 + Math.random() * 2.1;
+        // Return near center half the time, glance slightly off-axis otherwise
+        if (Math.random() < 0.45) {
+          dartTargetYaw = 0;
+          dartTargetPitch = 0;
+        } else {
+          dartTargetYaw = (Math.random() * 2 - 1) * 14;
+          dartTargetPitch = (Math.random() * 2 - 1) * 7;
+        }
+      }
+      const alpha = 1 - Math.exp(-Math.min(dt, 0.1) * 14);
+      dartCurYaw += (dartTargetYaw - dartCurYaw) * alpha;
+      dartCurPitch += (dartTargetPitch - dartCurPitch) * alpha;
+      human.setEyeLook(eyeLookManual.yawDeg + dartCurYaw, eyeLookManual.pitchDeg + dartCurPitch);
+    }
+  };
+
   const loop = () => {
     if (disposed) return;
     rafId = requestAnimationFrame(loop);
+    const nowSec = performance.now() * 0.001;
+    const dt = Math.max(0, nowSec - lastFrameSec);
+    lastFrameSec = nowSec;
     controls.update();
+    updatePortraitAnimation(nowSec, dt);
     updateDebugFrame();
     renderer.render(scene, camera);
   };
@@ -1160,17 +1897,18 @@ export function mountParahumanEditor(
         state.preset = next.preset;
         presetEl.value = next.preset;
       }
-      if (next.surfaceMode) {
-        state.surfaceMode = next.surfaceMode;
-        surfaceEl.value = next.surfaceMode;
-        human?.setSurfaceMode(next.surfaceMode);
+      const nextSurface = next.surfaceMode ?? next.surface;
+      if (nextSurface) {
+        state.surfaceMode = nextSurface;
+        surfaceEl.value = nextSurface;
+        human?.setSurfaceMode(nextSurface);
       }
       if (next.quality) {
         state.quality = next.quality;
         qualityEl.value = next.quality;
         human?.setQuality(next.quality);
       }
-      if (next.clothQuality !== undefined) {
+      if (next.clothQuality !== undefined && next.clothQuality !== state.clothQuality) {
         state.clothQuality = next.clothQuality;
         clothQualityEl.value = next.clothQuality ?? '';
         rebuildHumanForClothQuality();
@@ -1180,12 +1918,26 @@ export function mountParahumanEditor(
         poseEl.value = next.pose;
         human?.setPose(next.pose);
       }
-      if (next.params) {
-        state.params = { ...state.params, ...next.params };
-        human?.update(next.params);
+      const basePresetParams = next.preset ? presetParams(next.preset) : {};
+      const genderPatch: Partial<HumanParams> =
+        next.gender === 'female' ? { 'body.gender': 0 } : next.gender === 'male' ? { 'body.gender': 1 } : {};
+      if (next.preset || next.params || next.gender) {
+        const merged: Partial<HumanParams> = {
+          ...basePresetParams,
+          ...genderPatch,
+          ...(next.params ?? {}),
+        };
+        state.params = merged;
+        human?.update(merged);
       }
-      if (next.wardrobe) {
-        state.wardrobe = { ...next.wardrobe };
+      state.garmentTextures = next.garmentTextures ? { ...next.garmentTextures } : undefined;
+      applyGarmentTextures();
+      faceSelection = next.faceLayers
+        ? { ...DEFAULT_FACE_SELECTION, ...next.faceLayers }
+        : { ...DEFAULT_FACE_SELECTION };
+      scheduleFaceLayers();
+      state.wardrobe = next.wardrobe ? { ...next.wardrobe } : {};
+      if (options.wardrobeUrl) {
         void refreshWardrobeCatalog();
       } else {
         remountWardrobe();
@@ -1239,6 +1991,11 @@ export function mountParahumanEditor(
         }
       }
       pieceCache.clear();
+      for (const tex of garmentTexCache.values()) {
+        tex.dispose();
+      }
+      garmentTexCache.clear();
+      disposeFaceCompositorState(faceState);
       human?.dispose();
       controls.dispose();
       renderer.dispose();
@@ -1259,6 +2016,8 @@ export class AsParahumanEditorElement extends HTMLElement {
     this.handle = mountParahumanEditor(this, {
       packsUrl: this.getAttribute('packs-url') || undefined,
       wardrobeUrl: this.getAttribute('wardrobe-url') || undefined,
+      garmentsUrl: this.getAttribute('garments-url') || undefined,
+      facesUrl: this.getAttribute('faces-url') || undefined,
       referenceUrl: this.getAttribute('reference-url') || undefined,
       value: {
         preset: this.getAttribute('preset') || undefined,

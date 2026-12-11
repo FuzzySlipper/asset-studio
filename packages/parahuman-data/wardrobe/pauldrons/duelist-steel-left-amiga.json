@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "duelist-steel-left-amiga",
+  "slot": "pauldrons",
+  "label": "Noble Duelist Polished Silver-Steel Left Pauldron (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "steel",
+    "silver",
+    "polished",
+    "duelist",
+    "fencer",
+    "noble",
+    "asymmetric",
+    "left",
+    "plate",
+    "pauldron"
+  ],
+  "file": "pauldrons/duelist-steel-left-amiga.glb",
+  "mirror": false,
+  "source": "blip3d-image+nb3-isolated",
+  "prompt": "ornate polished silver-steel Renaissance fencer's layered 3-plate shoulder pauldron with engraved swirl medallion boss, riveted borders, Amiga VGA pixel RPG asset",
+  "rawTris": 198266,
+  "tris": 2000,
+  "verts": 1000,
+  "uvIslands": 127,
+  "glbBytes": 1665072,
+  "boundsMin": [
+    -0.5001,
+    -0.4102,
+    -0.3373
+  ],
+  "boundsMax": [
+    0.497,
+    0.4106,
+    0.3471
+  ],
+  "fit": {
+    "side": "L",
+    "rotDeg": [
+      0.0,
+      -90.0,
+      -22.0
+    ],
+    "scaleMult": [
+      1.22,
+      1.28,
+      1.22
+    ],
+    "offsetM": [
+      0.008,
+      -0.014,
+      0.004
+    ]
+  },
+  "updatedAt": "2026-12-11T11:12:00Z"
+}

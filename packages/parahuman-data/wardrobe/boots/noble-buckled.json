@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "noble-buckled",
+  "slot": "boots",
+  "label": "Renaissance Buckled Ankle Shoe (Raw)",
+  "tags": [
+    "boots",
+    "shoe",
+    "ankle",
+    "buckled",
+    "noble",
+    "renaissance",
+    "alchemist",
+    "leather",
+    "low"
+  ],
+  "file": "boots/noble-buckled.glb",
+  "mirror": true,
+  "source": "blip3d-text",
+  "prompt": "a single Renaissance dark brown leather low ankle dress boot shoe with a single horizontal leather buckle strap across the instep, brass side buckle, neat rounded toe, low stacked heel, hollow ankle opening, clean stylized fantasy RPG game asset on neutral background",
+  "rawTris": 194980,
+  "tris": 2200,
+  "verts": 1088,
+  "uvIslands": 195,
+  "glbBytes": 1036040,
+  "boundsMin": [
+    -0.2014,
+    -0.5001,
+    -0.3735
+  ],
+  "boundsMax": [
+    0.194,
+    0.5027,
+    0.3691
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "targetHeightM": 0.375,
+    "targetWidthM": 0.168,
+    "targetLengthM": 0.3,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.0
+    ],
+    "cuffFlare": 0.14,
+    "tuckMaxRadM": 0.036,
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T01:37:20Z"
+}

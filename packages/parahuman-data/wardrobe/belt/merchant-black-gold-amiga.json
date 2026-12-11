@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "merchant-black-gold-amiga",
+  "slot": "belt",
+  "label": "Black Leather & Burnished Gold Buckle Belt (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "vga",
+    "pixel",
+    "belt",
+    "leather",
+    "black",
+    "gold",
+    "buckle",
+    "merchant",
+    "noble",
+    "formal",
+    "no-pouches"
+  ],
+  "file": "belt/merchant-black-gold-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "sleek polished obsidian-black leather waist belt with burnished antique-gold rectangular buckle and belt keeper, no pouches, Amiga VGA pixel RPG asset",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 2520,
+  "uvIslands": 8,
+  "glbBytes": 345124,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.05,
+      1.12,
+      1.06
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T07:05:20Z"
+}

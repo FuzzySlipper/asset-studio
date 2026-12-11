@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "ranger-leather-amiga",
+  "slot": "pauldrons",
+  "label": "Ranger Boiled-Leather 3-Plate Pauldron (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "leather",
+    "brown",
+    "ranger",
+    "woodland",
+    "scout",
+    "pauldron"
+  ],
+  "file": "pauldrons/ranger-leather-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-image+nb3-isolated",
+  "prompt": "",
+  "rawTris": 198266,
+  "tris": 2000,
+  "verts": 1000,
+  "uvIslands": 127,
+  "glbBytes": 1609024,
+  "boundsMin": [
+    -0.5001,
+    -0.4102,
+    -0.3373
+  ],
+  "boundsMax": [
+    0.497,
+    0.4106,
+    0.3471
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      -90.0,
+      -16.0
+    ],
+    "scaleMult": [
+      1.06,
+      1.15,
+      1.06
+    ],
+    "offsetM": [
+      0.002,
+      -0.004,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-10T12:59:06Z"
+}

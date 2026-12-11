@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "dwarf-braided",
+  "slot": "beard",
+  "label": "Dwarven Braided Full Beard & Handlebar Mustache",
+  "tags": [
+    "male",
+    "dwarf",
+    "viking",
+    "beard",
+    "braid",
+    "mustache",
+    "handlebar",
+    "full",
+    "tintable",
+    "smith",
+    "warrior",
+    "rpg",
+    "amiga"
+  ],
+  "file": "beard/dwarf-braided.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 326878,
+  "tris": 5706,
+  "verts": 2734,
+  "uvIslands": 1090,
+  "glbBytes": 247136,
+  "boundsMin": [
+    -0.7545,
+    -0.5304,
+    -0.9776
+  ],
+  "boundsMax": [
+    0.7669,
+    0.5326,
+    0.9892
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.56,
+      0.96
+    ],
+    "offsetM": [
+      0.0,
+      -0.046,
+      -0.004
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-10T15:48:05Z"
+}

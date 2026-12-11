@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "swept-silver-elder",
+  "slot": "hair",
+  "label": "Elder Swept Wavy Silver Hairpiece",
+  "tags": [
+    "male",
+    "elder",
+    "wizard",
+    "wavy",
+    "silver",
+    "white",
+    "swept",
+    "medium-long",
+    "rpg",
+    "amiga"
+  ],
+  "file": "hair/swept-silver-elder.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 1344884,
+  "tris": 8195,
+  "verts": 8803,
+  "uvIslands": 110,
+  "glbBytes": 332108,
+  "boundsMin": [
+    -0.9442,
+    -0.9999,
+    -0.7847
+  ],
+  "boundsMax": [
+    0.9489,
+    1.0217,
+    0.8064
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.16,
+      1.28,
+      1.26
+    ],
+    "offsetM": [
+      0.0,
+      -0.025,
+      -0.008
+    ]
+  },
+  "updatedAt": "2026-12-10T13:27:47Z"
+}

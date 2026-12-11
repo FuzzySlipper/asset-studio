@@ -47,7 +47,7 @@ export interface UnpackedTargetBank {
 export interface RawBoneSpec {
   name: string;
   parent: number;
-  kind: 'main' | 'twist' | 'helper';
+  kind: 'main' | 'twist' | 'helper' | 'eye';
   world: number[];
 }
 

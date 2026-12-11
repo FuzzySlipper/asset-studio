@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "nomad-gold-cuff-amiga",
+  "slot": "bracers",
+  "label": "Nomad Hammered Gold Wrist Cuff Bracer (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "gold",
+    "brass",
+    "hammered",
+    "metal",
+    "cuff",
+    "bangle",
+    "nomad",
+    "desert",
+    "royal",
+    "bracer"
+  ],
+  "file": "bracers/nomad-gold-cuff-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-multiview+nb3-isolated",
+  "prompt": "desert nomad hammered antique burnished-gold metal wrist cuff bangle with embossed rim bands and warm bronze patina, Amiga VGA pixel RPG asset",
+  "rawTris": 199928,
+  "tris": 1800,
+  "verts": 900,
+  "uvIslands": 167,
+  "glbBytes": 1762912,
+  "boundsMin": [
+    -0.3472,
+    -0.2921,
+    -0.5016
+  ],
+  "boundsMax": [
+    0.3473,
+    0.2913,
+    0.5001
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.02,
+      0.72,
+      1.02
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T01:52:10Z"
+}

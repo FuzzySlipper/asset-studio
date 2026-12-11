@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "messy-rogue-black-amiga",
+  "slot": "hair",
+  "label": "Messy Tousled Rogue Hairpiece (Amiga Pixel)",
+  "tags": [
+    "male",
+    "short",
+    "tousled",
+    "messy",
+    "black",
+    "raven",
+    "rogue",
+    "thief",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/messy-rogue-black-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 1438564,
+  "tris": 7600,
+  "verts": 8438,
+  "uvIslands": 96,
+  "glbBytes": 644336,
+  "boundsMin": [
+    -0.976,
+    -0.9508,
+    -0.9978
+  ],
+  "boundsMax": [
+    0.9661,
+    0.9595,
+    1.0243
+  ],
+  "fit": {
+    "rotDeg": [
+      -6.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.14,
+      1.18,
+      1.18
+    ],
+    "offsetM": [
+      0.0,
+      0.024,
+      0.006
+    ]
+  },
+  "updatedAt": "2026-12-11T01:02:46Z"
+}

@@ -38,7 +38,7 @@ func runWardrobe(args []string) error {
 
 func runWardrobeList(args []string) error {
 	fs := flag.NewFlagSet("wardrobe list", flag.ExitOnError)
-	slot := fs.String("slot", "", "Optional slot filter (boots, pauldrons, bracers, belt, helmet)")
+	slot := fs.String("slot", "", "Optional slot filter (boots, pauldrons, bracers, belt, helmet, hair)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
@@ -77,7 +77,7 @@ func parseOptFloatFlag(s string) (*float64, error) {
 func runWardrobeImport(args []string) error {
 	fs := flag.NewFlagSet("wardrobe import", flag.ExitOnError)
 	src := fs.String("src", "", "Source .glb/.gltf/.obj mesh")
-	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, or helmet")
+	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, helmet, or hair")
 	id := fs.String("id", "", "Catalog ID (e.g. riding-cuffed)")
 	label := fs.String("label", "", "Human-readable label")
 	tags := fs.String("tags", "", "Comma-separated tags")
@@ -152,7 +152,7 @@ func runWardrobeImport(args []string) error {
 
 func runWardrobeGenerate(args []string) error {
 	fs := flag.NewFlagSet("wardrobe generate", flag.ExitOnError)
-	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, or helmet")
+	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, helmet, or hair")
 	id := fs.String("id", "", "Catalog ID (e.g. riding-cuffed)")
 	backend := fs.String("backend", "blip3d", "Local 3D backend: blip3d (default), pixal3d-mv (hollow PBR), or hunyuan-mv (fast crisp shape)")
 	prompt := fs.String("prompt", "", "Text prompt (used by blip3d; for multi-image label '<Picture 1> is front, <Picture 2> is side...')")
@@ -265,6 +265,8 @@ func runWardrobeApply(args []string) error {
 	bracers := fs.String("bracers", "", "Bracers piece ID")
 	belt := fs.String("belt", "", "Belt piece ID")
 	helmet := fs.String("helmet", "", "Helmet piece ID")
+	hair := fs.String("hair", "", "Hair wig piece ID")
+	beard := fs.String("beard", "", "Sculpted beard piece ID")
 	proof := fs.Bool("proof", false, "Render orbit/vdtm/wardrobe_fit_proof.png")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flagArgs)
@@ -295,6 +297,12 @@ func runWardrobeApply(args []string) error {
 	if *helmet != "" {
 		slots["helmet"] = *helmet
 	}
+	if *hair != "" {
+		slots["hair"] = *hair
+	}
+	if *beard != "" {
+		slots["beard"] = *beard
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -316,7 +324,7 @@ func runWardrobeApply(args []string) error {
 
 func runWardrobeValidate(args []string) error {
 	fs := flag.NewFlagSet("wardrobe validate", flag.ExitOnError)
-	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, or helmet")
+	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, helmet, or hair")
 	id := fs.String("id", "", "Catalog ID (e.g. riding-cuffed)")
 	all := fs.Bool("all", false, "Validate every piece in the wardrobe catalog")
 	refAsset := fs.String("asset", "", "Reference character asset dir (default: workspace/characters/vdtm_smoke_ranger)")

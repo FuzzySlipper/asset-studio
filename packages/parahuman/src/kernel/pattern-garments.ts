@@ -18,6 +18,7 @@ import { loadMpfbMesh } from './pack-reader';
 import type { MorphEvaluation } from './types';
 
 export type PatternTunicStyle = 'tunic' | 'robe' | 'shirt' | 'longsleeve' | 'tee' | 'tank' | 'jerkin';
+export type PatternNecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin';
 export type PatternBottomStyle = 'trousers' | 'breeches' | 'jeans' | 'shorts' | 'skirt';
 export type PatternCloakStyle = 'short' | 'long' | 'tabard';
 export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
@@ -33,8 +34,12 @@ export interface TunicPatternOptions {
   hemLength?: number;
   /** Continuous sleeve length multiplier (0.2..1.35; 1 = style default, >1 extends toward wrist). */
   sleeveLength?: number;
-  /** Front neckline depth adjustment in metres (-0.035 high collar .. +0.11 deep scoop; 0 = default). */
+  /** Front collar/neckline cut shape (default 'crew'). */
+  neckline?: PatternNecklineStyle;
+  /** Front neckline depth adjustment in metres (-0.035 high collar .. +0.14 deep V/scoop; 0 = default). */
   neckDepth?: number;
+  /** Collar horizontal width adjustment in metres (-0.025 snug .. +0.045 wide; 0 = default). */
+  neckWidth?: number;
   /** Independent A-line hem flare adjustment (-0.25..+0.65; 0 = default). */
   hemFlare?: number;
   /** Gather the waist with a cinched belt band. */
@@ -130,6 +135,7 @@ export interface TunicSpec {
   hemY: number;
   armholeY: number;
   neckDepth: number;
+  neckline?: PatternNecklineStyle;
   sleeve?: { width: number };
   /** Leave left/right sides unsewn (open-sided heraldic tabard / surcoat). */
   openSides?: boolean;
@@ -407,6 +413,85 @@ export function meshPanel(boundary: readonly Pt2[], interior: readonly Pt2[], po
   });
 }
 
+function buildNeckCurve(rPt: Pt2, lPt: Pt2, depth: number, style: PatternNecklineStyle): Pt2[] {
+  const y0 = rPt[1];
+  const w = Math.abs(rPt[0]);
+  if (style === 'crew') {
+    return bez(rPt, [0, y0 - depth], lPt, 14);
+  }
+  const lerpSeg = (a: Pt2, b: Pt2, steps: number, includeEnd = false): Pt2[] => {
+    const out: Pt2[] = [];
+    for (let k = 0; k < (includeEnd ? steps + 1 : steps); k++) {
+      const t = k / steps;
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+    return out;
+  };
+  if (style === 'v-neck') {
+    const drop = Math.max(0.065, depth * 0.88);
+    const tipHalf = Math.min(0.008, w * 0.10);
+    return [
+      ...lerpSeg(rPt, [tipHalf, y0 - drop], 6, false),
+      [tipHalf, y0 - drop],
+      [0, y0 - drop - 0.004],
+      ...lerpSeg([-tipHalf, y0 - drop], lPt, 6, true),
+    ];
+  }
+  if (style === 'slit') {
+    const collarDrop = Math.max(0.026, Math.min(0.055, depth * 0.34));
+    const slitDrop = Math.max(collarDrop + 0.075, depth * 1.12);
+    const slitHalfTop = Math.min(0.022, w * 0.28);
+    const slitHalfBot = 0.006;
+    const cR = bez(rPt, [w * 0.55, y0 - collarDrop * 0.92], [slitHalfTop, y0 - collarDrop], 5);
+    const cL = bez([-slitHalfTop, y0 - collarDrop], [-w * 0.55, y0 - collarDrop * 0.92], lPt, 5);
+    return [
+      ...cR.slice(0, -1),
+      ...lerpSeg([slitHalfTop, y0 - collarDrop], [slitHalfBot, y0 - slitDrop], 4, false),
+      [slitHalfBot, y0 - slitDrop],
+      [0, y0 - slitDrop - 0.004],
+      ...lerpSeg([-slitHalfBot, y0 - slitDrop], [-slitHalfTop, y0 - collarDrop], 4, false),
+      ...cL,
+    ];
+  }
+  if (style === 'scoop') {
+    const drop = Math.max(0.065, depth * 0.78);
+    const out: Pt2[] = [];
+    const n = 16;
+    const c1: Pt2 = [w * 0.92, y0 - drop * 1.08];
+    const c2: Pt2 = [-w * 0.92, y0 - drop * 1.08];
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      const u = 1 - t;
+      out.push([
+        u * u * u * rPt[0] + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * lPt[0],
+        u * u * u * rPt[1] + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * lPt[1],
+      ]);
+    }
+    return out;
+  }
+  if (style === 'square') {
+    const drop = Math.max(0.055, depth * 0.72);
+    const sw = w * 0.88;
+    const cornerR: Pt2 = [sw, y0 - drop];
+    const cornerL: Pt2 = [-sw, y0 - drop];
+    return [
+      ...lerpSeg(rPt, cornerR, 4, false),
+      ...lerpSeg(cornerR, cornerL, 8, false),
+      ...lerpSeg(cornerL, lPt, 4, true),
+    ];
+  }
+  // mandarin: snug stand-up collar rising slightly above the clavicle line with a small front notch
+  const rise = Math.max(0.014, 0.024 - Math.max(0, depth - 0.08) * 0.25);
+  const notch = Math.max(0.008, depth * 0.22);
+  return [
+    ...lerpSeg(rPt, [w * 0.65, y0 + rise], 3, false),
+    ...lerpSeg([w * 0.65, y0 + rise], [0.012, y0 + rise - 0.004], 3, false),
+    [0, y0 + rise - notch],
+    ...lerpSeg([-0.012, y0 + rise - 0.004], [-w * 0.65, y0 + rise], 3, false),
+    ...lerpSeg([-w * 0.65, y0 + rise], lPt, 3, true),
+  ];
+}
+
 // ── Tunic / Robe 2D pattern outline & mesh ───────────────────────────────────
 
 export function buildTunicOutline(m: TunicSpec): PatternOutline {
@@ -451,7 +536,7 @@ export function buildTunicOutline(m: TunicSpec): PatternOutline {
 
   const mtop: Pt2[] = top.map((p) => [-p[0], p[1]]);
   const mtip = mtop[mtop.length - 1];
-  segs.push([bez(top[0], [0, top[0][1] - m.neckDepth], mtop[0], 14), 'neck', false]);
+  segs.push([buildNeckCurve(top[0], mtop[0], m.neckDepth, m.neckline ?? 'crew'), 'neck', false]);
   segs.push([mtop, 'shoulder', true]);
 
   if (under) {
@@ -478,7 +563,7 @@ export function buildTunicOutline(m: TunicSpec): PatternOutline {
   return { outline, seam, kinds, W };
 }
 
-export function buildTunicMesh(o: PatternOutline, h: number): PatternMesh2D {
+function resamplePatternOutline(o: PatternOutline, h: number): { pts: Pt2[]; seam: boolean[]; kinds: string[]; onSeam: Uint8Array } {
   const pts: Pt2[] = [], seam: boolean[] = [], kinds: string[] = [];
   for (let i = 0; i < o.outline.length; i++) {
     const a = o.outline[i], b = o.outline[(i + 1) % o.outline.length];
@@ -493,28 +578,96 @@ export function buildTunicMesh(o: PatternOutline, h: number): PatternMesh2D {
   const nb = pts.length;
   const onSeam = new Uint8Array(nb);
   for (let i = 0; i < nb; i++) onSeam[i] = seam[i] || seam[(i - 1 + nb) % nb] ? 1 : 0;
+  return { pts, seam, kinds, onSeam };
+}
+
+export function buildTunicMesh(o: PatternOutline, h: number, backOutline?: PatternOutline): PatternMesh2D {
+  const front = resamplePatternOutline(o, h);
+  const { pts, seam, kinds, onSeam } = front;
+  const nb = pts.length;
 
   const intF = lattice(pts, h, 7);
-  const intB = lattice(pts, h, 13);
   const TF = meshPanel(pts, intF, pts);
-  const TB = meshPanel(pts, intB, pts);
+
+  if (!backOutline) {
+    const intB = lattice(pts, h, 13);
+    const TB = meshPanel(pts, intB, pts);
+
+    const uv: number[] = [], side: number[] = [], open: number[] = [], kind: string[] = [];
+    const mapB = new Int32Array(nb);
+    for (let i = 0; i < nb; i++) {
+      uv.push(pts[i][0], pts[i][1]);
+      side.push(onSeam[i] ? 0 : 1);
+      open.push(onSeam[i] ? 0 : 1);
+      kind.push(kinds[i]);
+      mapB[i] = i;
+    }
+    for (let i = 0; i < nb; i++) {
+      if (!onSeam[i]) {
+        mapB[i] = uv.length / 2;
+        uv.push(pts[i][0], pts[i][1]);
+        side.push(-1);
+        open.push(1);
+        kind.push(kinds[i]);
+      }
+    }
+    for (let i = 0; i < nb; i++) {
+      if (onSeam[i] && (!seam[i] || !seam[(i - 1 + nb) % nb])) open[i] = 1;
+    }
+    const f0 = uv.length / 2;
+    for (const p of intF) { uv.push(p[0], p[1]); side.push(1); open.push(0); kind.push(''); }
+    const b0 = uv.length / 2;
+    for (const p of intB) { uv.push(p[0], p[1]); side.push(-1); open.push(0); kind.push(''); }
+
+    const T: number[] = [];
+    for (const t of TF) T.push(t[0] < nb ? t[0] : f0 + t[0] - nb, t[1] < nb ? t[1] : f0 + t[1] - nb, t[2] < nb ? t[2] : f0 + t[2] - nb);
+    for (const t of TB) {
+      const a = t[0] < nb ? mapB[t[0]] : b0 + t[0] - nb;
+      const b = t[1] < nb ? mapB[t[1]] : b0 + t[1] - nb;
+      const c = t[2] < nb ? mapB[t[2]] : b0 + t[2] - nb;
+      T.push(a, c, b);
+    }
+
+    return {
+      uv: new Float64Array(uv),
+      side: new Int8Array(side),
+      open: new Uint8Array(open),
+      kind,
+      T: new Uint32Array(T),
+      n: uv.length / 2,
+      nb,
+      h,
+      nF: TF.length,
+    };
+  }
+
+  // Asymmetric front/back pattern (e.g. V-neck, slit, scoop, square front with tailored back nape)
+  const back = resamplePatternOutline(backOutline, h);
+  const nbB = back.pts.length;
+  const intB = lattice(back.pts, h, 13);
+  const TB = meshPanel(back.pts, intB, back.pts);
 
   const uv: number[] = [], side: number[] = [], open: number[] = [], kind: string[] = [];
-  const mapB = new Int32Array(nb);
+  const seamLookup = new Map<string, number>();
+  const keyOf = (p: Pt2) => `${Math.round(p[0] * 10000)},${Math.round(p[1] * 10000)}`;
   for (let i = 0; i < nb; i++) {
     uv.push(pts[i][0], pts[i][1]);
     side.push(onSeam[i] ? 0 : 1);
     open.push(onSeam[i] ? 0 : 1);
     kind.push(kinds[i]);
-    mapB[i] = i;
+    if (onSeam[i]) seamLookup.set(keyOf(pts[i]), i);
   }
-  for (let i = 0; i < nb; i++) {
-    if (!onSeam[i]) {
-      mapB[i] = uv.length / 2;
-      uv.push(pts[i][0], pts[i][1]);
+  const mapB = new Int32Array(nbB);
+  for (let j = 0; j < nbB; j++) {
+    const matched = back.onSeam[j] ? seamLookup.get(keyOf(back.pts[j])) : undefined;
+    if (matched !== undefined) {
+      mapB[j] = matched;
+    } else {
+      mapB[j] = uv.length / 2;
+      uv.push(back.pts[j][0], back.pts[j][1]);
       side.push(-1);
       open.push(1);
-      kind.push(kinds[i]);
+      kind.push(back.kinds[j]);
     }
   }
   for (let i = 0; i < nb; i++) {
@@ -528,9 +681,9 @@ export function buildTunicMesh(o: PatternOutline, h: number): PatternMesh2D {
   const T: number[] = [];
   for (const t of TF) T.push(t[0] < nb ? t[0] : f0 + t[0] - nb, t[1] < nb ? t[1] : f0 + t[1] - nb, t[2] < nb ? t[2] : f0 + t[2] - nb);
   for (const t of TB) {
-    const a = t[0] < nb ? mapB[t[0]] : b0 + t[0] - nb;
-    const b = t[1] < nb ? mapB[t[1]] : b0 + t[1] - nb;
-    const c = t[2] < nb ? mapB[t[2]] : b0 + t[2] - nb;
+    const a = t[0] < nbB ? mapB[t[0]] : b0 + t[0] - nbB;
+    const b = t[1] < nbB ? mapB[t[1]] : b0 + t[1] - nbB;
+    const c = t[2] < nbB ? mapB[t[2]] : b0 + t[2] - nbB;
     T.push(a, c, b);
   }
 
@@ -1638,7 +1791,9 @@ export function drapePatternTunic(
   const fullDelta = fullness - 0.5;
   const hemLength = Math.max(-0.22, Math.min(0.28, opts.hemLength ?? 0));
   const sleeveLength = Math.max(0.2, Math.min(1.35, opts.sleeveLength ?? 1));
-  const neckDepthDelta = Math.max(-0.035, Math.min(0.11, opts.neckDepth ?? 0));
+  const neckline: PatternNecklineStyle = opts.neckline ?? 'crew';
+  const neckDepthDelta = Math.max(-0.035, Math.min(0.14, opts.neckDepth ?? 0));
+  const neckWidthDelta = Math.max(-0.025, Math.min(0.045, opts.neckWidth ?? 0));
   const hemFlare = Math.max(-0.25, Math.min(0.65, opts.hemFlare ?? 0));
   const isRobe = opts.style === 'robe';
   const isShirt = opts.style === 'shirt';
@@ -1692,8 +1847,11 @@ export function drapePatternTunic(
     ? baseHemY
     : Math.max(L.ly + 0.06 * H, Math.min(waistY - 0.04 * H, baseHemY - hemLength));
 
-  const neckOpenX = Math.max(0.058 * H, L.neckHalf + (isTank ? 0.034 : isJerkin ? 0.030 : 0.025) * H);
+  const baseNeckOpenX = Math.max(0.058 * H, L.neckHalf + (isTank ? 0.034 : isJerkin ? 0.030 : 0.025) * H);
+  const styleWidthOffset =
+    neckline === 'mandarin' ? -0.014 * H : neckline === 'scoop' || neckline === 'square' ? 0.012 * H : 0;
   const shHalfX = Math.max(Math.abs(lm.shoulderL[0]), Math.abs(lm.shoulderR[0]), L.trunkHalfArmpit * 1.05);
+  const neckOpenX = Math.max(0.046 * H, Math.min(shHalfX * 0.78, baseNeckOpenX + styleWidthOffset + neckWidthDelta));
 
   const shoulderTopAt = (absX: number): number => {
     let topY = -Infinity;
@@ -1920,9 +2078,15 @@ export function drapePatternTunic(
   const baseNeckDepth = isTank ? 0.105 * H : isJerkin ? 0.098 * H : isLongsleeve || isTee ? 0.072 * H : isRobe ? 0.075 * H : 0.082 * H;
   // Quadratic Bézier midpoint drops by 0.5 * neckDepth, so scale neckDepthDelta by 2x
   // to make +1 cm of outfit.neckDepth lower the center neckline scoop by ~1 cm.
-  const neckDepth = neckDepthDelta === 0
+  const styleDepthDefault =
+    neckline === 'v-neck' ? 0.045 * H
+    : neckline === 'slit' ? 0.050 * H
+    : neckline === 'scoop' ? 0.035 * H
+    : neckline === 'square' ? 0.030 * H
+    : 0;
+  const neckDepth = (neckDepthDelta === 0 && styleDepthDefault === 0)
     ? baseNeckDepth
-    : Math.max(0.032 * H, Math.min(Math.max(0.08 * H, (shoulderInnerY - waistY) * 0.85), baseNeckDepth + 2 * neckDepthDelta));
+    : Math.max(0.032 * H, Math.min(Math.max(0.10 * H, (shoulderInnerY - waistY) * 0.85), baseNeckDepth + styleDepthDefault + 2 * neckDepthDelta));
 
   const spec: TunicSpec = {
     top: topPts,
@@ -1930,11 +2094,22 @@ export function drapePatternTunic(
     hemY,
     armholeY,
     neckDepth,
+    neckline,
     sleeve: isSleeveless ? undefined : { width: cuffHalfW },
   };
 
   const outline = buildTunicOutline(spec);
-  const mesh = buildTunicMesh(outline, h);
+  // Use an asymmetric back nape curve whenever a shaped front neckline or deep front cut is active,
+  // keeping the back collar cleanly seated at the nape instead of plunging down the spine.
+  const useAsymBack = neckline !== 'crew' || neckDepthDelta > 0.005;
+  const backOutline = useAsymBack
+    ? buildTunicOutline({
+        ...spec,
+        neckline: neckline === 'mandarin' ? 'mandarin' : 'crew',
+        neckDepth: neckline === 'mandarin' ? 0.010 * H : Math.min(0.055 * H, baseNeckDepth * 0.65),
+      })
+    : undefined;
+  const mesh = buildTunicMesh(outline, h, backOutline);
   const yRef = Math.min(armholeY, armpitY - 0.04 * H);
   const tab = buildSectionTable(field, hemY - 0.04, yRef + 0.02, 0.011, outline.W, 0.024, crotchY);
   const sleeveInfo = spec.sleeve

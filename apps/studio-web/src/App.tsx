@@ -9,6 +9,7 @@ import {
   apiBase,
   apiJson,
   effectiveProjectId,
+  findParahumanAssetDir,
   mediaUrl,
   type AnnotationItem,
   type AssetFile,
@@ -47,6 +48,7 @@ import {
   registerProjectPlugins,
 } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
+import { ParahumanStudioView } from './ParahumanStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
 import { ImageGenStudioView } from './ImageGenStudioView.js';
 import { MeshThumb, recordMeshFile } from './MeshThumb.js';
@@ -105,6 +107,7 @@ export function App() {
   const [projectsMeta, setProjectsMeta] = useState<ProjectsResponse | null>(null);
   const [route, setRoute] = useState<RouteState>(() => readRouteFromURL());
   const [compactGrid, setCompactGrid] = useState<boolean>(false);
+  const [parahumanEditDir, setParahumanEditDir] = useState<string>('');
   const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
   const [pixelated, setPixelated] = useState<boolean>(() => loadStagePrefs().image.pixelated);
 
@@ -816,12 +819,16 @@ export function App() {
               samplingClass={samplingClass}
               pixelated={pixelated}
               stagePrefs={stagePrefs}
+              mountTextureBases={activeProjectSummary?.mountTextureBases}
+              categoryTextureBases={activeProjectSummary?.categoryTextureBases}
               inspectorPlugins={(activeProjectSummary?.plugins ?? []).filter((p) => p.slots?.includes('inspector'))}
               onPluginNavigate={(pluginId, path) => navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path })}
               onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
-              mountTextureBases={activeProjectSummary?.mountTextureBases}
-              categoryTextureBases={activeProjectSummary?.categoryTextureBases}
               onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
+              onOpenParahumanEditor={(dir) => {
+                setParahumanEditDir(dir);
+                navigate({ tab: 'editor-parahuman', assetId: '', pluginView: '' });
+              }}
               onUpdateStagePrefs={updateStagePrefs}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
               onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
@@ -1101,16 +1108,16 @@ export function App() {
                             <MeshThumb
                               projectId={route.project}
                               file={meshFile}
+                              textureBase={
+                                activeProjectSummary?.categoryTextureBases?.[rec.category] ||
+                                (meshFile.mount ? activeProjectSummary?.mountTextureBases?.[meshFile.mount] : undefined)
+                              }
                               alt={rec.name}
                               fallback={
                                 <div class="as-stage-glyph">
                                   {kindGlyph(rec.kind)}
                                   <span>{rec.kind}</span>
                                 </div>
-                              }
-                              textureBase={
-                                activeProjectSummary?.categoryTextureBases?.[rec.category] ||
-                                (meshFile.mount ? activeProjectSummary?.mountTextureBases?.[meshFile.mount] : undefined)
                               }
                             />
                           ) : (
@@ -1304,13 +1311,6 @@ export function App() {
                   )}
                 </div>
               </div>
-            </section>
-          ) : route.tab === 'provenance' ? (
-            <section class="as-page">
-              <h2>Provenance &amp; Coverage Audit</h2>
-              <div class="as-stats-grid">
-                <div class="as-stat-card">
-                  <div class="as-stat-val">{data?.catalog.provenance.sourceFiles.length ?? 0}</div>
               {nonCatalogReviews.length > 0 && (
                 <div class="as-panel">
                   <h3>Domain &amp; Plugin Reviews (Non-Catalog Subjects · {nonCatalogReviews.length})</h3>
@@ -1349,6 +1349,13 @@ export function App() {
                   </div>
                 </div>
               )}
+            </section>
+          ) : route.tab === 'provenance' ? (
+            <section class="as-page">
+              <h2>Provenance &amp; Coverage Audit</h2>
+              <div class="as-stats-grid">
+                <div class="as-stat-card">
+                  <div class="as-stat-val">{data?.catalog.provenance.sourceFiles.length ?? 0}</div>
                   <div class="as-stat-lbl">Source Manifests</div>
                 </div>
                 <div class="as-stat-card">
@@ -1380,9 +1387,13 @@ export function App() {
           ) : route.tab === 'editor-vignette' ? (
             <VignetteStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-parahuman' ? (
-            <div class="as-editor-fill">
-              <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe" garments-url="/parahuman-data/garments"></as-parahuman-editor>
-            </div>
+            <ParahumanStudioView
+              projectId={route.project}
+              records={records}
+              initialAssetDir={parahumanEditDir}
+              onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId })}
+              onToast={showToast}
+            />
           ) : route.tab === 'editor-mannequin' ? (
             <div class="as-editor-fill">
               <as-mannequin-editor></as-mannequin-editor>
@@ -1445,10 +1456,13 @@ function AssetDetailView({
   samplingClass,
   pixelated,
   stagePrefs,
+  mountTextureBases,
+  categoryTextureBases,
   inspectorPlugins,
   onPluginNavigate,
   onOpenConcept,
   onOpenPipeline,
+  onOpenParahumanEditor,
   onUpdateStagePrefs,
   onBack,
   onSelectCategory,
@@ -1456,8 +1470,6 @@ function AssetDetailView({
   onUpdateReview,
   onGeneratePortraitStates,
   onOpenWorkflow,
-  mountTextureBases,
-  categoryTextureBases,
   onAnnotated,
   onToast,
 }: {
@@ -1473,10 +1485,13 @@ function AssetDetailView({
   samplingClass: string;
   pixelated: boolean;
   stagePrefs: StagePrefs;
+  mountTextureBases?: Record<string, string>;
+  categoryTextureBases?: Record<string, string>;
   inspectorPlugins: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
   onPluginNavigate: (pluginId: string, path: string) => void;
   onOpenConcept?: (subject: string) => void;
   onOpenPipeline?: (dir: string) => void;
+  onOpenParahumanEditor?: (dir: string) => void;
   onUpdateStagePrefs: (updater: (prev: StagePrefs) => StagePrefs) => void;
   onBack: () => void;
   onSelectCategory: (cat: string) => void;
@@ -1485,8 +1500,6 @@ function AssetDetailView({
   onGeneratePortraitStates: (base: AssetRecord) => void;
   onOpenWorkflow: (wfId: string, version?: number) => void;
   onAnnotated: () => void;
-  mountTextureBases?: Record<string, string>;
-  categoryTextureBases?: Record<string, string>;
   onToast: (msg: string) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1495,6 +1508,11 @@ function AssetDetailView({
   const splatElRef = useRef<AsSplatViewerElement | null>(null);
   const [note, setNote] = useState(review?.note ?? '');
   const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
+  const parahumanDir = useMemo(() => findParahumanAssetDir(record), [record]);
+  const [liveParahuman, setLiveParahuman] = useState(false);
+  useEffect(() => {
+    setLiveParahuman(false);
+  }, [record.id]);
   const [pairedQuery, setPairedQuery] = useState('');
   const [pairedLimit, setPairedLimit] = useState(40);
   const [editOps, setEditOps] = useState<Array<{ id: string; type: string; enabled?: boolean; note?: string }>>([]);
@@ -2180,6 +2198,28 @@ function AssetDetailView({
                         </option>
                       ))}
                     </select>
+                    {parahumanDir && (
+                      <>
+                        <button
+                          type="button"
+                          class={`as-btn as-btn-sm ${liveParahuman ? 'as-btn-primary active' : ''}`}
+                          title="Switch stage between baked GLB and live interactive Parahuman sliders"
+                          onClick={() => setLiveParahuman((v) => !v)}
+                        >
+                          {liveParahuman ? '🧊 Baked GLB' : '🧍 Live Parahuman'}
+                        </button>
+                        {onOpenParahumanEditor && (
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm"
+                            title="Open this character full-screen in Parahuman Studio"
+                            onClick={() => onOpenParahumanEditor(parahumanDir)}
+                          >
+                            Full Studio ↗
+                          </button>
+                        )}
+                      </>
+                    )}
                   </>
                 ),
               });
@@ -2278,6 +2318,28 @@ function AssetDetailView({
                         </option>
                       ))}
                     </select>
+                    {parahumanDir && (
+                      <>
+                        <button
+                          type="button"
+                          class={`as-btn as-btn-sm ${liveParahuman ? 'as-btn-primary active' : ''}`}
+                          title="Switch stage between baked GLB and live interactive Parahuman sliders"
+                          onClick={() => setLiveParahuman((v) => !v)}
+                        >
+                          {liveParahuman ? '🧊 Baked GLB' : '🧍 Live Parahuman'}
+                        </button>
+                        {onOpenParahumanEditor && (
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm"
+                            title="Open this character full-screen in Parahuman Studio"
+                            onClick={() => onOpenParahumanEditor(parahumanDir)}
+                          >
+                            Full Studio ↗
+                          </button>
+                        )}
+                      </>
+                    )}
                   </>
                 ),
               });
@@ -2548,6 +2610,36 @@ function AssetDetailView({
               });
             }
 
+            if (parahumanDir) {
+              surfaceTabs.push({
+                id: 'parahuman',
+                label: 'Parahuman',
+                content: (
+                  <>
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${liveParahuman ? 'as-btn-primary active' : ''}`}
+                      onClick={() => setLiveParahuman((v) => !v)}
+                    >
+                      {liveParahuman ? 'Showing Live Sliders (Switch to Baked)' : '🧍 Edit Live in Stage'}
+                    </button>
+                    {onOpenParahumanEditor && (
+                      <button
+                        type="button"
+                        class="as-btn as-btn-sm"
+                        onClick={() => onOpenParahumanEditor(parahumanDir)}
+                      >
+                        Open in Parahuman Studio ↗
+                      </button>
+                    )}
+                    <span class="as-muted" style="font-size:11px">
+                      {parahumanDir}/parahuman.json
+                    </span>
+                  </>
+                ),
+              });
+            }
+
             return (
               <StageSurfaceBar
                 tabs={surfaceTabs}
@@ -2559,7 +2651,15 @@ function AssetDetailView({
           })()}
 
           <div class="as-stage-viewport">
-            {currentKind === 'vdtm' && currentUrl ? (
+            {liveParahuman && parahumanDir ? (
+              <ParahumanStudioView
+                projectId={projectId}
+                records={allRecords}
+                initialAssetDir={parahumanDir}
+                inline
+                onToast={onToast}
+              />
+            ) : currentKind === 'vdtm' && currentUrl ? (
               <as-vdtm-viewer
                 ref={vdtmElRef as never}
                 src={currentUrl}
@@ -2581,6 +2681,10 @@ function AssetDetailView({
               <as-mesh-viewer
                 ref={meshElRef as never}
                 src={meshLoadersReady ? meshDisplayUrl : undefined}
+                texture-base={
+                  categoryTextureBases?.[record.category] ||
+                  (currentFile?.mount ? mountTextureBases?.[currentFile.mount] : undefined)
+                }
                 hide-toolbar="true"
                 wireframe={stagePrefs.mesh.wireframe ? 'true' : 'false'}
                 grid={stagePrefs.mesh.grid ? 'true' : 'false'}
@@ -2681,10 +2785,6 @@ function AssetDetailView({
                     class="as-btn as-btn-sm as-btn-primary"
                     onClick={() => onGeneratePortraitStates(portraitStrip.states.base!)}
                   >
-                texture-base={
-                  categoryTextureBases?.[record.category] ||
-                  (currentFile?.mount ? mountTextureBases?.[currentFile.mount] : undefined)
-                }
                     ↻ Generate Missing States
                   </button>
                 )}

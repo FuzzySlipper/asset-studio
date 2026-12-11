@@ -1,0 +1,57 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "wizard-sash-amiga",
+  "slot": "belt",
+  "label": "Twisted Indigo & Gold Rope Sash Belt (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "vga",
+    "pixel",
+    "belt",
+    "sash",
+    "rope",
+    "cord",
+    "wizard",
+    "mage",
+    "indigo",
+    "gold",
+    "no-pouches"
+  ],
+  "file": "belt/wizard-sash-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 2520,
+  "uvIslands": 8,
+  "glbBytes": 214216,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.06,
+      1.12,
+      1.08
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-10T13:27:47Z"
+}

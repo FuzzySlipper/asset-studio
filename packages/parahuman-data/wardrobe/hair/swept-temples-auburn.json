@@ -1,0 +1,54 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "swept-temples-auburn",
+  "slot": "hair",
+  "label": "Aristocratic Swept Auburn Silver-Temple Hair (Raw)",
+  "tags": [
+    "hair",
+    "wig",
+    "short",
+    "swept",
+    "auburn",
+    "silver-temples",
+    "alchemist",
+    "noble",
+    "male"
+  ],
+  "file": "hair/swept-temples-auburn.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 1289736,
+  "tris": 7600,
+  "verts": 7694,
+  "uvIslands": 98,
+  "glbBytes": 293064,
+  "boundsMin": [
+    -0.8743,
+    -1.0021,
+    -0.9494
+  ],
+  "boundsMax": [
+    0.8741,
+    1.0283,
+    0.9959
+  ],
+  "fit": {
+    "rotDeg": [
+      2.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.04,
+      1.06
+    ],
+    "offsetM": [
+      0.0,
+      0.008,
+      -0.002
+    ]
+  },
+  "updatedAt": "2026-12-11T01:38:21Z"
+}

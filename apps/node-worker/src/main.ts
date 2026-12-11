@@ -108,18 +108,56 @@ function resolveRequestedParams(req: Record<string, unknown>): {
       : 'styled';
 
   const merged: Record<string, unknown> = { ...presetParams(preset) };
+  const explicitKeys = new Set<string>();
   if (req.params && typeof req.params === 'object') {
     for (const [k, v] of Object.entries(req.params as Record<string, unknown>)) {
       const def = PARAM_BY_ID.get(k as never);
       if (!def) continue;
       if (def.kind === 'range') {
         const nv = Number(v);
-        if (Number.isFinite(nv)) merged[k] = Math.max(def.min, Math.min(def.max, nv));
+        if (Number.isFinite(nv)) {
+          merged[k] = Math.max(def.min, Math.min(def.max, nv));
+          explicitKeys.add(k);
+        }
       } else {
         merged[k] = v;
+        explicitKeys.add(k);
       }
     }
   }
+
+  // Binary gender enforcement for pipeline proxies:
+  // Supports explicit top-level `gender: "female" | "male"` and snaps float `body.gender`
+  // to crisp 0 (female) or 1 (male) unless `allowGenderGradient: true` is opted into.
+  const topGender = typeof req.gender === 'string' ? req.gender.trim().toLowerCase() : '';
+  if (topGender === 'female' || topGender === 'f') {
+    merged['body.gender'] = 0;
+  } else if (topGender === 'male' || topGender === 'm') {
+    merged['body.gender'] = 1;
+  } else if (req.allowGenderGradient !== true && preset !== 'mpfb-neutral') {
+    const rawG = Number(merged['body.gender']);
+    if (Number.isFinite(rawG)) {
+      merged['body.gender'] = rawG < 0.5 ? 0 : 1;
+    }
+  }
+
+  // Guard against cross-gender archetype leaks (e.g. inheriting male `soldier` preset on a female character)
+  const finalGender = Number(merged['body.gender']);
+  const arch = String(merged['body.archetype'] ?? 'neutral');
+  const MALE_ONLY_ARCHETYPES = new Set(['soldier', 'heroic-warrior', 'stout-innkeeper']);
+  const FEMALE_ONLY_ARCHETYPES = new Set(['heroic-dancer', 'heroic-fae', 'agile-rogue']);
+  if (finalGender === 0 && MALE_ONLY_ARCHETYPES.has(arch)) {
+    merged['body.archetype'] = 'neutral';
+    if (!explicitKeys.has('body.heroicMuscle')) merged['body.heroicMuscle'] = 0;
+    if (!explicitKeys.has('body.armGirth')) merged['body.armGirth'] = 0.99;
+    if (!explicitKeys.has('body.shoulderWidth')) merged['body.shoulderWidth'] = 0.99;
+    if (!explicitKeys.has('head.jawWidth')) merged['head.jawWidth'] = 0.98;
+  } else if (finalGender === 1 && FEMALE_ONLY_ARCHETYPES.has(arch)) {
+    merged['body.archetype'] = 'neutral';
+    if (!explicitKeys.has('body.hourglass')) merged['body.hourglass'] = 0;
+    if (!explicitKeys.has('body.chestShape')) merged['body.chestShape'] = 0;
+  }
+
   return { preset, quality, clothQuality, surface, params: merged as Partial<HumanParams> };
 }
 
@@ -385,7 +423,11 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       if (!outPath) throw new Error('parahuman.skin_style requires params.out');
       await ensurePacks(typeof params.packsDir === 'string' ? params.packsDir : undefined);
       const style = loadSkinStyle(params);
-      const reference = resolveRequestedParams({ preset: style.reference.preset, params: style.reference.params });
+      const reference = resolveRequestedParams({
+        preset: style.reference.preset,
+        params: style.reference.params,
+        allowGenderGradient: true,
+      });
       const measured = measureStyle(style, reference.params as HumanParams);
       const next: SkinStyle = {
         ...style,

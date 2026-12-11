@@ -781,7 +781,7 @@ export function PipelinesView({
                       </div>
                       <div class="as-inline-editor-frame">
                         {useParahuman ? (
-                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe"></as-parahuman-editor>
+                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe" garments-url="/parahuman-data/garments" faces-url="/parahuman-data/faces"></as-parahuman-editor>
                         ) : (
                           <as-mannequin-editor></as-mannequin-editor>
                         )}
@@ -799,7 +799,7 @@ export function PipelinesView({
                       </div>
                       <div class="as-inline-editor-frame">
                         {useParahuman ? (
-                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe"></as-parahuman-editor>
+                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe" garments-url="/parahuman-data/garments" faces-url="/parahuman-data/faces"></as-parahuman-editor>
                         ) : proxyGlbArt ? (
                           <as-mesh-viewer src={fileUrl(selectedDir, proxyGlbArt.path, proxyGlbArt.sha256)}></as-mesh-viewer>
                         ) : (

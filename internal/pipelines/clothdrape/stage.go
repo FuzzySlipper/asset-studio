@@ -42,7 +42,7 @@ const (
 // ValidFabric reports whether s names a supported fabric material preset.
 func ValidFabric(s string) bool {
 	switch s {
-	case "linen", "cotton", "wool", "leather", "silk":
+	case "tailored", "linen", "cotton", "wool", "leather", "silk":
 		return true
 	default:
 		return false
@@ -60,10 +60,10 @@ func resolvePython(repoRoot string) (string, error) {
 func buildKernelArgs(cfg Config, colliderPath string) ([]string, error) {
 	fabric := cfg.Fabric
 	if fabric == "" {
-		fabric = "linen"
+		fabric = "tailored"
 	}
 	if !ValidFabric(fabric) {
-		return nil, fmt.Errorf("cloth-drape: unknown fabric %q (expected linen, cotton, wool, leather or silk)", fabric)
+		return nil, fmt.Errorf("cloth-drape: unknown fabric %q (expected tailored, linen, cotton, wool, leather or silk)", fabric)
 	}
 	steps := cfg.Steps
 	if steps <= 0 {
@@ -75,7 +75,11 @@ func buildKernelArgs(cfg Config, colliderPath string) ([]string, error) {
 	}
 	damping := cfg.Damping
 	if damping <= 0 {
-		damping = 2.0
+		if fabric == "tailored" {
+			damping = 3.2
+		} else {
+			damping = 2.0
+		}
 	}
 	script := filepath.Join(cfg.RepoRoot, "workers", "py", "nedo_drape", "nedo_drape.py")
 	args := []string{
@@ -143,7 +147,7 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 	w := nodeworker.New(cfg.RepoRoot)
 	defer func() { _ = w.Close() }()
 	var res map[string]any
-	err = w.Call(ctx, "parahuman.export_vdtm", map[string]any{
+	colReq := map[string]any{
 		"preset":      preset,
 		"quality":     "medium",
 		"surface":     surface,
@@ -152,7 +156,14 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 		"params":      params,
 		"out":         colGLB,
 		"partsOut":    colParts,
-	}, &res)
+	}
+	if g, ok := rec["gender"].(string); ok && g != "" {
+		colReq["gender"] = g
+	}
+	if ag, ok := rec["allowGenderGradient"].(bool); ok && ag {
+		colReq["allowGenderGradient"] = true
+	}
+	err = w.Call(ctx, "parahuman.export_vdtm", colReq, &res)
 	if err != nil {
 		return "", fmt.Errorf("export un-culled cloth collider: %w", err)
 	}

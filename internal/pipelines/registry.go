@@ -137,6 +137,21 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 		})
 
 	case "orbit-bank":
+		backend, nb3Opts := parseOrbitBankBackend(req.Args, req.ExtraArgs)
+		if backend == "nb3-clay" {
+			return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+				Project: req.Project,
+				AssetID: assetID,
+				Stage:   req.StageID,
+				Label:   def.Label + " (NB3 Clay-Grid)",
+				Host:    "local",
+				LogDir:  logDir,
+				Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+					return r.runNB3ClayOrbitBank(ctx, emit, absAsset, nb3Opts)
+				},
+				OnComplete: onDone,
+			})
+		}
 		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
 			Project: req.Project,
 			AssetID: assetID,
@@ -503,12 +518,28 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				var customParams map[string]any
 				var customPose any = pose
 				var mittenHands bool
+				var bakeHelmet bool
+				var bakeHair bool
+				gender := stringArg(req.Args, "gender", "")
+				var allowGenderGradient bool
 				wig := stringArg(req.Args, "wig", "")
 				if rawCfg, readErr := os.ReadFile(filepath.Join(absAsset, "parahuman.json")); readErr == nil {
 					var cfg map[string]any
 					if json.Unmarshal(rawCfg, &cfg) == nil {
 						if s, ok := cfg["preset"].(string); ok && s != "" && req.Args["preset"] == nil {
 							preset = s
+						}
+						if s, ok := cfg["gender"].(string); ok && s != "" && gender == "" {
+							gender = s
+						}
+						if ag, ok := cfg["allowGenderGradient"].(bool); ok {
+							allowGenderGradient = ag
+						}
+						if bh, ok := cfg["bakeHelmet"].(bool); ok {
+							bakeHelmet = bh
+						}
+						if bhr, ok := cfg["bakeHair"].(bool); ok {
+							bakeHair = bhr
 						}
 						if s, ok := cfg["quality"].(string); ok && s != "" && req.Args["quality"] == nil {
 							quality = s
@@ -545,6 +576,15 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 							clothQuality = req.ExtraArgs[i+1]
 							i++
 						}
+					case "--gender":
+						if i+1 < len(req.ExtraArgs) {
+							gender = req.ExtraArgs[i+1]
+							i++
+						}
+					case "--bake-helmet":
+						bakeHelmet = true
+					case "--bake-hair":
+						bakeHair = true
 					}
 				}
 				outGLB := filepath.Join(absAsset, "orbit", "vdtm", "proxy.glb")
@@ -567,6 +607,24 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				if clothQuality != "" {
 					rpcParams["clothQuality"] = clothQuality
 				}
+				if gender != "" {
+					rpcParams["gender"] = gender
+				}
+				if allowGenderGradient {
+					rpcParams["allowGenderGradient"] = true
+				}
+				if !bakeHair {
+					// Hold hair off the texturing proxy by default so forehead, temples, ears and
+					// jawline bake 100% cleanly without bangs shadows; attach sculpted wig post-bake.
+					if customParams == nil {
+						customParams = map[string]any{}
+					}
+					if curHair, _ := customParams["style.hairStyle"].(string); curHair != "bald" {
+						emit.Progress(0.32, "holding hair off proxy during texturing (keeps forehead/temples unobstructed)")
+					}
+					customParams["style.hairStyle"] = "bald"
+					wig = ""
+				}
 				if wig != "" {
 					rpcParams["wig"] = wig
 				}
@@ -581,24 +639,38 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				if wSlots, wErr := wardrobe.ReadAssetWardrobe(absAsset); wErr != nil {
 					return nil, wErr
 				} else if len(wSlots) > 0 {
-					emit.Progress(0.82, fmt.Sprintf("fitting reusable wardrobe pieces: %v", wSlots))
-					wRes, aErr := wardrobe.Apply(ctx, wardrobe.ApplyOptions{
-						RepoRoot: r.RepoRoot,
-						AssetDir: absAsset,
-						Slots:    wSlots,
-					})
-					if aErr != nil {
-						return nil, fmt.Errorf("apply wardrobe pieces: %w", aErr)
+					if hid, hasHelmet := wSlots["helmet"]; hasHelmet && !bakeHelmet {
+						emit.Progress(0.80, fmt.Sprintf("holding helmet %q off proxy during texturing (keeps face/cheeks unobstructed)", hid))
+						delete(wSlots, "helmet")
 					}
-					if out == nil {
-						out = map[string]any{}
+					if hairID, hasHair := wSlots["hair"]; hasHair && !bakeHair {
+						emit.Progress(0.81, fmt.Sprintf("holding hair wig %q off proxy during texturing (keeps forehead/temples unobstructed)", hairID))
+						delete(wSlots, "hair")
 					}
-					out["wardrobe"] = wRes["applied"]
-					if tris, ok := wRes["tris"]; ok {
-						out["triangles"] = tris
+					if beardID, hasBeard := wSlots["beard"]; hasBeard {
+						emit.Progress(0.815, fmt.Sprintf("holding sculpted beard %q off proxy during texturing (keeps mouth/chin unobstructed)", beardID))
+						delete(wSlots, "beard")
 					}
-					if gb, ok := wRes["glbBytes"]; ok {
-						out["glbBytes"] = gb
+					if len(wSlots) > 0 {
+						emit.Progress(0.82, fmt.Sprintf("fitting reusable wardrobe pieces: %v", wSlots))
+						wRes, aErr := wardrobe.Apply(ctx, wardrobe.ApplyOptions{
+							RepoRoot: r.RepoRoot,
+							AssetDir: absAsset,
+							Slots:    wSlots,
+						})
+						if aErr != nil {
+							return nil, fmt.Errorf("apply wardrobe pieces: %w", aErr)
+						}
+						if out == nil {
+							out = map[string]any{}
+						}
+						out["wardrobe"] = wRes["applied"]
+						if tris, ok := wRes["tris"]; ok {
+							out["triangles"] = tris
+						}
+						if gb, ok := wRes["glbBytes"]; ok {
+							out["glbBytes"] = gb
+						}
 					}
 				}
 				emit.Progress(1.0, "parahuman proxy export complete")

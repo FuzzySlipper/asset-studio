@@ -1,0 +1,61 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "goatee-pointed-amiga",
+  "slot": "beard",
+  "label": "Renaissance Pointed Van Dyke Goatee & Mustache (Amiga Pixel, Tintable)",
+  "tags": [
+    "male",
+    "beard",
+    "goatee",
+    "vandyke",
+    "mustache",
+    "pointed",
+    "silver",
+    "tintable",
+    "noble",
+    "alchemist",
+    "duelist",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "beard/goatee-pointed-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 267526,
+  "tris": 4199,
+  "verts": 3613,
+  "uvIslands": 412,
+  "glbBytes": 715596,
+  "boundsMin": [
+    -0.9779,
+    -0.8929,
+    -0.3857
+  ],
+  "boundsMax": [
+    0.9877,
+    0.8993,
+    0.4011
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.62,
+      0.86,
+      0.68
+    ],
+    "offsetM": [
+      0.0,
+      -0.012,
+      0.024
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-11T01:38:48Z"
+}

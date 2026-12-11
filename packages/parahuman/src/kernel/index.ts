@@ -184,3 +184,15 @@ export {
   type FitExternalGarmentOptions,
   type RawExternalMesh,
 } from './track2-fitter';
+export {
+  EXPRESSION_NAMES,
+  applyEyeLook,
+  attachFacialExpressions,
+  attachBeardExpressions,
+  measureFaceAnchors,
+  buildMouthInteriorMesh,
+  type FaceAnchors,
+  type ExpressionName,
+  type ExpressionWeights,
+  type EyeLookState,
+} from './expressions';

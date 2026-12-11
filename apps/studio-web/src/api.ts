@@ -732,3 +732,44 @@ export interface ImageGenWorkflowUsageRef {
   loraName: string;
   strengthModel: number;
 }
+
+export function findParahumanAssetDir(record: AssetRecord): string | null {
+  const all = [...(record.runtimeFiles ?? []), ...(record.authoringFiles ?? [])];
+  const dirs: string[] = [];
+  for (const f of all) {
+    if (f.path === 'parahuman.json' || f.path.endsWith('/parahuman.json')) {
+      dirs.push(f.path.replace(/\/?parahuman\.json$/, ''));
+    }
+  }
+  if (!dirs.length) return null;
+  dirs.sort((a, b) => a.length - b.length);
+  return dirs[0];
+}
+
+export async function fetchParahumanConfig(projectId: string, assetDir: string): Promise<Record<string, unknown>> {
+  const url = `${apiBase(projectId)}/parahuman-config?asset=${encodeURIComponent(assetDir)}`;
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(txt || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as Record<string, unknown>;
+}
+
+export async function saveParahumanConfig(
+  projectId: string,
+  assetDir: string,
+  config: Record<string, unknown>,
+): Promise<{ ok: boolean; path: string; config: Record<string, unknown> }> {
+  const url = `${apiBase(projectId)}/parahuman-config?asset=${encodeURIComponent(assetDir)}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(txt || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as { ok: boolean; path: string; config: Record<string, unknown> };
+}

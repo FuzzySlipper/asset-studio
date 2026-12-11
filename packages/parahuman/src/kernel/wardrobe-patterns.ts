@@ -42,11 +42,13 @@ import {
   splitArcs,
   updateBeltBand,
   type ArcSplit,
+  type BeltRing,
   type DrapedGarmentResult,
   type PatternBeltStyle,
   type PatternBootStyle,
   type PatternBottomStyle,
   type PatternCloakStyle,
+  type PatternNecklineStyle,
   type PatternTunicStyle,
   type Pt2,
   type TunicSpec,
@@ -973,6 +975,8 @@ export function drapePatternTabard(
   const zFrontRow = new Float32Array(nRows);
   const zBackRow = new Float32Array(nRows);
   const ySpan = Math.max(1e-4, shoulderInnerY - hemY);
+  const zMinScan = Math.max(field.lo[2] + 0.004, ridgeZ - 0.42);
+  const zMaxScan = Math.min(field.lo[2] + (field.nz - 1) * field.cs - 0.004, ridgeZ + 0.42);
   for (let r = 0; r < nRows; r++) {
     const y = hemY + (r / (nRows - 1)) * ySpan;
     const hw = outline.W(Math.min(y, armholeY));
@@ -980,13 +984,13 @@ export function drapePatternTabard(
     let zb = ridgeZ - 0.05;
     for (let sx = -4; sx <= 4; sx++) {
       const x = (sx / 4) * hw;
-      for (let z = ridgeZ + 0.34; z >= ridgeZ - 0.05; z -= 0.008) {
+      for (let z = zMaxScan; z >= ridgeZ - 0.05; z -= 0.008) {
         if (compDist(x, y, z) <= 0.014) {
           if (z > zf) zf = z;
           break;
         }
       }
-      for (let z = ridgeZ - 0.34; z <= ridgeZ + 0.05; z += 0.008) {
+      for (let z = zMinScan; z <= ridgeZ + 0.05; z += 0.008) {
         if (compDist(x, y, z) <= 0.014) {
           if (z < zb) zb = z;
           break;
@@ -996,10 +1000,11 @@ export function drapePatternTabard(
     zFrontRow[r] = zf;
     zBackRow[r] = zb;
   }
-  // Ensure lower hem never tucks inward behind chest/glutes peaks on initial placement
+  // Keep hanging front/back panels non-reentrant below chest/glutes/tunic-hem peaks so initial
+  // placement never tucks sharply underneath an under-tunic hem overhang.
   for (let r = nRows - 2; r >= 0; r--) {
-    zFrontRow[r] = Math.max(zFrontRow[r], zFrontRow[r + 1] - 0.012);
-    zBackRow[r] = Math.min(zBackRow[r], zBackRow[r + 1] + 0.012);
+    zFrontRow[r] = Math.max(zFrontRow[r], zFrontRow[r + 1] - 0.002);
+    zBackRow[r] = Math.min(zBackRow[r], zBackRow[r + 1] + 0.002);
   }
   const topYAt = (absX: number): number => {
     if (absX <= topPts[0][0]) return topPts[0][1];
@@ -1043,6 +1048,29 @@ export function drapePatternTabard(
     P0[i * 3 + 2] = Z;
   }
 
+  // Measure center-front vs center-back vertical surface arc length in P0 so the back panel's
+  // longer path over shoulder blades + under-tunic/glutes doesn't pull the back hem 12+ cm higher
+  // than the front hem (keeps exported canonical `mesh.uv` 100% invariant).
+  let frontArcLen = 0, backArcLen = 0;
+  for (let r = 1; r < nRows; r++) {
+    const dy = ySpan / (nRows - 1);
+    frontArcLen += Math.hypot(dy, zFrontRow[r] - zFrontRow[r - 1]);
+    backArcLen += Math.hypot(dy, zBackRow[r] - zBackRow[r - 1]);
+  }
+  // Include shoulder-crest horizontal excursion from ridgeZ to front vs back row at top
+  const frontTopZ = Math.abs(zFrontRow[nRows - 1] + 0.016 - ridgeZ);
+  const backTopZ = Math.abs(zBackRow[nRows - 1] - 0.016 - ridgeZ);
+  const backArcExtra = Math.max(0, Math.min(0.065 * H, (backArcLen + backTopZ) - (frontArcLen + frontTopZ)));
+  const restUv = new Float64Array(mesh.uv);
+  if (backArcExtra > 0.005) {
+    for (let i = 0; i < mesh.n; i++) {
+      if (mesh.side[i] >= 0) continue;
+      const py = mesh.uv[i * 2 + 1];
+      const dropFrac = Math.max(0, Math.min(1, (shoulderInnerY - py) / ySpan));
+      restUv[i * 2 + 1] = py - backArcExtra * dropFrac;
+    }
+  }
+
   const cloth = new Cloth(
     { P: P0, tris: mesh.T },
     {
@@ -1060,13 +1088,72 @@ export function drapePatternTabard(
   for (let i = 0; i < mesh.n; i++) {
     if (mesh.side[i] === 0 && mesh.kind[i] === 'shoulder') cloth.pin[i] = 1;
   }
-  applyFlatRest(cloth, mesh.uv, mesh.T, mesh.n);
-  cloth.setIsoBend(mesh.uv, 0.020, 9.8);
+  applyFlatRest(cloth, restUv, mesh.T, mesh.n);
+  cloth.setIsoBend(restUv, 0.020, 9.8);
 
   const beltCenterY = Math.max(crotchY + 0.08 * H, Math.min(waistY, bustY - 0.068 * H));
   const beltBandY: [number, number] | null = belted ? [beltCenterY - 0.020 * H, beltCenterY + 0.020 * H] : null;
-  const belt = beltBandY ? buildBeltRing(field, beltBandY[0], beltBandY[1]) : null;
-  let inBand: Uint8Array | null = belt ? updateBeltBand(cloth, belt.band[0], belt.band[1]) : null;
+  // Build a composite-SDF belt ring (union of bare body + under-layer F contour strictly within
+  // the tabard's torso width so sleeves/arms are never included) so waist cinching seats the
+  // tabard cleanly OUTSIDE any under-tunic/shirt instead of pulling it into the tunic's collision
+  // zone (which previously fought collideField's upward lumbar/glute gradient and reeled the
+  // entire lower back panel up onto a horizontal shelf at the waist).
+  const buildTabardBeltRing = (y0: number, y1: number): BeltRing => {
+    const baseRing = buildBeltRing(field, y0, y1);
+    const rows: (Pt2[] | null)[] = [];
+    const xMax = Math.min(panelHalfWaist * 1.05, L.trunkHalfArmpit * 0.92);
+    for (let r = 0; r < baseRing.rows.length; r++) {
+      const y = baseRing.y0 + r * 0.006;
+      const pts: Pt2[] = baseRing.rows[r] ? baseRing.rows[r]!.slice() : [];
+      for (let x = -xMax; x <= xMax + 1e-6; x += 0.012) {
+        for (let z = zMaxScan; z >= ridgeZ - 0.05; z -= 0.008) {
+          if (compDist(x, y, z) <= 0.006) {
+            pts.push([x, z]);
+            break;
+          }
+        }
+        for (let z = zMinScan; z <= ridgeZ + 0.05; z += 0.008) {
+          if (compDist(x, y, z) <= 0.006) {
+            pts.push([x, z]);
+            break;
+          }
+        }
+      }
+      rows.push(pts.length >= 3 ? hull2(pts) : baseRing.rows[r]);
+    }
+    return { y0: baseRing.y0, band: [y0, y1], rows, cachedBy: -1, cached: [] };
+  };
+  // Snapshot belt-eligible vertices ONCE right before cinching begins (after initial shoulder
+  // drape settles) so both front and back waist rows are captured accurately without ever
+  // letting lower-skirt or hem vertices ratchet into the belt band.
+  let beltEligible: Uint8Array | null = null;
+  const captureBeltEligible = (b: BeltRing): Uint8Array => {
+    const mask = new Uint8Array(mesh.n);
+    const padY = 0.018 * H;
+    for (let i = 0; i < mesh.n; i++) {
+      if (mesh.side[i] === 0) continue;
+      const py = cloth.x[i * 3 + 1];
+      if (py >= b.band[0] - padY && py <= b.band[1] + padY) mask[i] = 1;
+    }
+    return mask;
+  };
+  const updateTabardBeltBand = (b: BeltRing): Uint8Array => {
+    const band = updateBeltBand(cloth, b.band[0], b.band[1], beltEligible);
+    // Keep vertical edges un-slacked so an open-sided tabard panel can gather horizontally under
+    // the belt without telescoping/folding vertically into a shelf.
+    if (cloth.slack) {
+      for (let e = 0; e < cloth.L.length; e++) {
+        if (!cloth.slack[e]) continue;
+        const a = cloth.E[e * 2], c = cloth.E[e * 2 + 1];
+        const du = Math.abs(mesh.uv[a * 2] - mesh.uv[c * 2]);
+        const dv = Math.abs(mesh.uv[a * 2 + 1] - mesh.uv[c * 2 + 1]);
+        if (dv >= du * 0.75) cloth.slack[e] = 0;
+      }
+    }
+    return band;
+  };
+  const belt = beltBandY ? buildTabardBeltRing(beltBandY[0], beltBandY[1]) : null;
+  let inBand: Uint8Array | null = null;
   const legs = buildLegColumn(field, hemY - 0.06, belt ? belt.band[0] : crotchY, 0.012, crotchY);
 
   const settleSecs = opts.settleSecs ?? 1.0;
@@ -1076,14 +1163,26 @@ export function drapePatternTabard(
   for (let f = 0; f < frames; f++) {
     const t = f / 60;
     const k = Math.min(1, t / 0.25);
-    if (belt && f % 6 === 0) inBand = updateBeltBand(cloth, belt.band[0], belt.band[1]);
-    // Keep tabard waist cinch outside the under-shirt's cinched waist
-    const beltClear = Math.max(0.025, 0.060 * (1 - Math.max(0, t - 0.20) / 0.50));
+    if (belt && t > 0.20) {
+      if (!beltEligible) {
+        beltEligible = captureBeltEligible(belt);
+        inBand = updateTabardBeltBand(belt);
+      } else if (f % 6 === 0) {
+        inBand = updateTabardBeltBand(belt);
+      }
+    }
+    // Since `belt` already encloses the composite under-layer (D - F), cinch smoothly down to
+    // a clean outer clearance outside the under-tunic/shirt waist.
+    const beltClear = Math.max(0.008, 0.048 * (1 - Math.max(0, t - 0.20) / 0.50));
     for (let s = 0; s < substeps; s++) {
       if (belt && inBand && t > 0.20) {
-        cinchBeltRing(cloth, belt, beltClear, 0.012);
+        cinchBeltRing(cloth, belt, beltClear, 0.008, beltEligible);
         for (let i = 0; i < cloth.n; i++) {
-          if (inBand[i]) { cloth.v[i * 3] *= 0.72; cloth.v[i * 3 + 1] *= 0.72; cloth.v[i * 3 + 2] *= 0.72; }
+          if (inBand[i]) {
+            cloth.v[i * 3] *= 0.72;
+            cloth.v[i * 3 + 1] *= 0.90;
+            cloth.v[i * 3 + 2] *= 0.72;
+          }
         }
       }
       cloth.step(1 / (60 * substeps), {
@@ -1626,7 +1725,9 @@ export interface FullWardrobeRequest {
   fullness?: number;
   hemLength?: number;
   sleeveLength?: number;
+  neckline?: PatternNecklineStyle;
   neckDepth?: number;
+  neckWidth?: number;
   hemFlare?: number;
   bootHeight: number;
   bootCuffHeight: number;
@@ -1693,7 +1794,9 @@ export function drapeFullWardrobe(
   const fullness = req.fullness ?? 0.5;
   const hemLength = req.hemLength ?? 0;
   const sleeveLength = req.sleeveLength ?? 1;
+  const neckline: PatternNecklineStyle = req.neckline ?? 'crew';
   const neckDepth = req.neckDepth ?? 0;
+  const neckWidth = req.neckWidth ?? 0;
   const hemFlare = req.hemFlare ?? 0;
   const key = [
     bodySig(morph.skinPositions),
@@ -1708,7 +1811,9 @@ export function drapeFullWardrobe(
     fullness.toFixed(2),
     hemLength.toFixed(3),
     sleeveLength.toFixed(2),
+    neckline,
     neckDepth.toFixed(3),
+    neckWidth.toFixed(3),
     hemFlare.toFixed(2),
     req.bootHeight.toFixed(2),
     req.bootCuffHeight.toFixed(2),
@@ -1784,7 +1889,9 @@ export function drapeFullWardrobe(
       fullness: isWaistBodiceOverSkirt ? Math.min(fullness, 0.5) : fullness,
       hemLength: isWaistBodiceOverSkirt ? 0 : hemLength,
       sleeveLength,
+      neckline,
       neckDepth,
+      neckWidth,
       hemFlare: isWaistBodiceOverSkirt ? 0 : hemFlare,
       edgeLength: clothEdge,
       belted,

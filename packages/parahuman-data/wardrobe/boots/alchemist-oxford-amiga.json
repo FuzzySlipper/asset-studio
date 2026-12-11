@@ -1,0 +1,64 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "alchemist-oxford-amiga",
+  "slot": "boots",
+  "label": "Weathered Espresso Buckled Low Dress Shoe (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "boots",
+    "shoe",
+    "low",
+    "flat",
+    "oxford",
+    "monk-strap",
+    "buckled",
+    "espresso",
+    "brown",
+    "leather",
+    "alchemist",
+    "scholar",
+    "noble",
+    "non-boot"
+  ],
+  "file": "boots/alchemist-oxford-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-text+nb3-isolated",
+  "prompt": "weathered dark espresso-walnut leather Renaissance scholar low-cut flat dress shoe oxford with antique brass instep buckle strap and welt stitching, Amiga VGA pixel RPG asset",
+  "rawTris": 194243,
+  "tris": 2200,
+  "verts": 1102,
+  "uvIslands": 108,
+  "glbBytes": 1340752,
+  "boundsMin": [
+    -0.5016,
+    -0.1927,
+    -0.2019
+  ],
+  "boundsMax": [
+    0.5009,
+    0.1904,
+    0.2002
+  ],
+  "fit": {
+    "footwearMode": "low-shoe",
+    "sourceSide": "L",
+    "rotDeg": [
+      0.0,
+      -90.0,
+      0.0
+    ],
+    "targetHeightM": 0.126,
+    "targetWidthM": 0.132,
+    "targetLengthM": 0.295,
+    "offsetM": [
+      0.0,
+      0.0005,
+      0.036
+    ],
+    "cuffFlare": 0.06,
+    "tuckMaxRadM": 0.044
+  },
+  "updatedAt": "2026-12-11T08:29:00Z"
+}

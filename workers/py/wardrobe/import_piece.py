@@ -16,7 +16,7 @@ import sys
 import bpy
 import bmesh
 
-VALID_SLOTS = ("boots", "pauldrons", "bracers", "belt", "helmet")
+VALID_SLOTS = ("boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard")
 
 SLOT_DEFAULTS = {
     "boots": {
@@ -71,6 +71,27 @@ SLOT_DEFAULTS = {
             "rotDeg": [0.0, 0.0, 0.0],
             "scaleMult": [1.08, 1.08, 1.08],
             "offsetM": [0.0, 0.01, 0.0],
+        },
+    },
+    "hair": {
+        "target_tris": 3400,
+        "voxel_size": 0.006,
+        "mirror": False,
+        "fit": {
+            "rotDeg": [0.0, 0.0, 0.0],
+            "scaleMult": [1.04, 1.04, 1.04],
+            "offsetM": [0.0, 0.005, -0.004],
+        },
+    },
+    "beard": {
+        "target_tris": 4200,
+        "voxel_size": 0.005,
+        "mirror": False,
+        "fit": {
+            "rotDeg": [0.0, 0.0, 0.0],
+            "scaleMult": [1.0, 1.0, 1.0],
+            "offsetM": [0.0, 0.0, 0.0],
+            "tintable": True,
         },
     },
 }
@@ -237,11 +258,11 @@ def main():
     lo.select_set(True)
     bpy.context.view_layer.objects.active = lo
 
-    # Weld xatlas UV seam splits and clean loose/degenerate geometry
+    # Weld exact xatlas UV seam splits only (1e-5, not 1e-3 which collapses fine 1M-tri Hunyuan faces!)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.remove_doubles(threshold=0.001)
-    bpy.ops.mesh.dissolve_degenerate(threshold=0.0005)
+    bpy.ops.mesh.remove_doubles(threshold=1e-5)
+    bpy.ops.mesh.dissolve_degenerate(threshold=1e-5)
     bpy.ops.mesh.delete_loose()
     bpy.ops.object.mode_set(mode="OBJECT")
 

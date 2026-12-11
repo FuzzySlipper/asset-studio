@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "wavy-shoulder-raven-amiga",
+  "slot": "hair",
+  "label": "Shoulder-Length Wavy Raven Hairpiece (Amiga Pixel)",
+  "tags": [
+    "female",
+    "medium",
+    "shoulder",
+    "wavy",
+    "curly",
+    "raven",
+    "black",
+    "nomad",
+    "desert",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/wavy-shoulder-raven-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 1107818,
+  "tris": 8200,
+  "verts": 9244,
+  "uvIslands": 104,
+  "glbBytes": 695648,
+  "boundsMin": [
+    -0.8679,
+    -0.9992,
+    -0.7652
+  ],
+  "boundsMax": [
+    0.8817,
+    1.0194,
+    0.7808
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.18,
+      1.4,
+      1.38
+    ],
+    "offsetM": [
+      0.0,
+      -0.012,
+      -0.022
+    ]
+  },
+  "updatedAt": "2026-12-11T01:54:20Z"
+}

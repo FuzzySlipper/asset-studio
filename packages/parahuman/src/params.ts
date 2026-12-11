@@ -30,6 +30,7 @@ export type HairPart = 'center' | 'left' | 'right' | 'swept';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
 
 export type TopStyle = 'tee' | 'longsleeve' | 'tank' | 'tunic' | 'robe' | 'shirt' | 'jerkin' | 'none';
+export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin';
 export type CloakStyle = 'none' | 'short' | 'long' | 'tabard';
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
@@ -216,7 +217,9 @@ export interface HumanParams {
   'outfit.fullness': number;
   'outfit.hemLength': number;
   'outfit.sleeveLength': number;
+  'outfit.neckline': NecklineStyle;
   'outfit.neckDepth': number;
+  'outfit.neckWidth': number;
   'outfit.hemFlare': number;
 }
 
@@ -998,9 +1001,27 @@ export const PARAMS: readonly ParamDef[] = [
     'Continuous sleeve reach: below 100% shortens sleeves, above 100% extends short/elbow sleeves toward the wrist.',
     'Sleeve cuff boundary along the upper arm and forearm.',
     { display: 'percent' }),
-  n('outfit.neckDepth', 'Neckline depth', 'outfit', 'Top', 0, -0.035, 0.11, 0.005,
-    'Adjusts front collar/neckline scoop depth in metres: negative raises toward a high collar, positive deepens the scoop.',
+  {
+    kind: 'enum', id: 'outfit.neckline', label: 'Collar / neckline', group: 'outfit', section: 'Top',
+    default: 'crew',
+    description: 'Front collar cut on 2D-pattern tops, tunics, shirts, robes and tabards while keeping a tailored nape curve in back.',
+    affects: 'Front neckline silhouette and exposed collarbone/chest area.',
+    options: [
+      { value: 'crew', label: 'Crew (round)' },
+      { value: 'v-neck', label: 'V-neck' },
+      { value: 'slit', label: 'Keyhole slit' },
+      { value: 'scoop', label: 'Scoop' },
+      { value: 'square', label: 'Square' },
+      { value: 'mandarin', label: 'Mandarin collar' },
+    ],
+  },
+  n('outfit.neckDepth', 'Neckline depth', 'outfit', 'Top', 0, -0.035, 0.14, 0.005,
+    'Adjusts front collar/neckline depth in metres: negative raises toward a high collar, positive deepens the front opening.',
     'Front neckline boundary on tops and tabards.',
+    { unit: 'm', display: 'meters' }),
+  n('outfit.neckWidth', 'Collar width', 'outfit', 'Top', 0, -0.025, 0.045, 0.005,
+    'Widens or narrows the collar opening along the clavicle in metres.',
+    'Horizontal collar opening width on tops and tabards.',
     { unit: 'm', display: 'meters' }),
   n('outfit.hemFlare', 'Hem flare', 'outfit', 'Top', 0, -0.25, 0.65, 0.01,
     'Independent A-line skirt and tunic hem flare without altering shoulder/chest tailoring or sleeve girth.',

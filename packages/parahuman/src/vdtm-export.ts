@@ -397,7 +397,7 @@ function classifyMeshGarment(name: string): VdtmGarmentName {
   if (name === 'body.head' || name === 'body.neck') return 'skin_head';
   if (name === 'body.hand.L') return 'skin_hand_l';
   if (name === 'body.hand.R') return 'skin_hand_r';
-  if (/^eye|^face\.eye|^iris|^sclera|^pupil/i.test(name)) return 'eyes';
+  if (/^eye|^face\.eye|^iris|^sclera|^pupil|^mouth\.interior/i.test(name)) return 'eyes';
   if (name === 'wig' || /^(hair|brow|facial|bang|ponytail)/i.test(name)) return 'hair';
   if (/^garment\.(tunic|robe|shirt|longsleeve|tee|tank|jerkin|captured)$/.test(name) || /^outfit\.(top|sleeve)/.test(name)) return 'top';
   if (/^garment\.(trousers|breeches|jeans|shorts|skirt)$/.test(name) || /^outfit\.(pant|pelvis)/.test(name)) return 'bottom';
@@ -411,7 +411,7 @@ function classifyMeshGarment(name: string): VdtmGarmentName {
 
 function fallbackBoneForMesh(mesh: Mesh): number {
   const n = mesh.name;
-  if (/^(eye|hair|brow|facial|wig|body\.head|face\.)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
+  if (/^(eye|hair|brow|facial|wig|body\.head|face\.|mouth\.interior)/i.test(n)) return VDTM_RUNTIME_BONE_INDEX.head;
   let cur = mesh.parent;
   while (cur) {
     if (cur instanceof Bone) return mapSourceBoneToVdtmRuntime(cur.name, cur.parent instanceof Bone ? cur.parent : null);
@@ -546,10 +546,11 @@ function cullCoveredSkinMesh(
     if (hit) covered[v] = 1;
   }
 
-  // Erode coverage by 2 vertex rings so skin near collar/armhole/cuff/hem rims is ALWAYS retained (zero floating-limb gaps!)
+  // Erode coverage by 5 vertex rings (~4-5cm) so skin continues well inside every collar,
+  // sleeve cuff, and tunic hem from first-person and low camera angles before culling deep interior skin.
   let eroded = new Uint8Array(covered);
   const idx = skin.indices;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
     const next = new Uint8Array(eroded);
     for (let t = 0; t < idx.length; t += 3) {
       const a = idx[t], b = idx[t + 1], c = idx[t + 2];
@@ -671,11 +672,25 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
   const capIdx: number[] = [];
   let loopsClosed = 0;
 
+  // Build vertex adjacency on welded mesh so each opening loop can compute its true inward axial direction
+  // (pointing into the garment cavity rather than sitting flat across the hem/cuff plane).
+  const adj = new Map<number, Set<number>>();
+  const addAdj = (u: number, v: number) => {
+    let s = adj.get(u);
+    if (!s) adj.set(u, (s = new Set<number>()));
+    s.add(v);
+  };
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = vertToWeld[idx[t]], b = vertToWeld[idx[t + 1]], c = vertToWeld[idx[t + 2]];
+    addAdj(a, b); addAdj(b, a);
+    addAdj(b, c); addAdj(c, b);
+    addAdj(c, a); addAdj(a, c);
+  }
+
   for (const loop of loops) {
     // Skip very large outer borders (e.g., full cloak perimeter > 2.6m) that aren't tubular openings
     let perim = 0;
     let cx = 0, cy = 0, cz = 0;
-    let avgNy = 0;
     for (let i = 0; i < loop.length; i++) {
       const ra = weldRep[loop[i]];
       const rb = weldRep[loop[(i + 1) % loop.length]];
@@ -687,63 +702,114 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
       cx += m.positions[ra * 3];
       cy += m.positions[ra * 3 + 1];
       cz += m.positions[ra * 3 + 2];
-      avgNy += m.normals[ra * 3 + 1];
     }
     if (perim > 2.4 || perim < 0.04) continue;
     cx /= loop.length;
     cy /= loop.length;
     cz /= loop.length;
-    void avgNy;
+
+    // Estimate the garment's inward axis at this opening from loop vertices -> interior neighbors
+    const loopSet = new Set<number>(loop);
+    let ax = 0, ay = 0, az = 0;
+    let axCount = 0;
+    for (let i = 0; i < loop.length; i++) {
+      const w = loop[i];
+      const rw = weldRep[w];
+      const wx = m.positions[rw * 3], wy = m.positions[rw * 3 + 1], wz = m.positions[rw * 3 + 2];
+      const nbrs = adj.get(w);
+      if (!nbrs) continue;
+      for (const nb of nbrs) {
+        if (loopSet.has(nb)) continue;
+        const rn = weldRep[nb];
+        ax += m.positions[rn * 3] - wx;
+        ay += m.positions[rn * 3 + 1] - wy;
+        az += m.positions[rn * 3 + 2] - wz;
+        axCount++;
+      }
+    }
+    const axLen = Math.hypot(ax, ay, az);
+    if (axCount > 0 && axLen > 1e-6) {
+      ax /= axLen;
+      ay /= axLen;
+      az /= axLen;
+    } else {
+      ax = 0; ay = 1; az = 0;
+    }
 
     const k = loop.length;
+    const isNeckCollar = (m.garmentName === 'top' || m.garmentName === 'tabard') && ay < -0.30;
+    const isWideHem = perim > 0.62 || isNeckCollar;
+    const lipInsetFrac = isNeckCollar
+      ? 0.03
+      : isWideHem
+        ? Math.min(0.06, Math.max(0.025, 0.005 / Math.max(0.08, perim / (2 * Math.PI))))
+        : Math.min(0.14, Math.max(0.05, 0.005 / Math.max(0.03, perim / (2 * Math.PI))));
+    const recessDepth = isNeckCollar ? 0.018 : isWideHem ? 0.055 : 0.032;
+
+    const pushVert = (px: number, py: number, pz: number, u: number, v: number, rep: number) => {
+      capPos.push(px, py, pz);
+      capUv.push(u, v);
+      for (let b = 0; b < 4; b++) {
+        capIds.push(m.runtimeIds[rep * 4 + b]);
+        capWts.push(m.runtimeWeights[rep * 4 + b]);
+      }
+    };
+
+    // Ring 0: outer cloth rim (coincident with garment boundary)
     const baseOuter = capPos.length / 3;
-    const insetFrac = Math.min(0.32, Math.max(0.10, 0.012 / Math.max(0.03, perim / (2 * Math.PI))));
-
-    // Outer loop vertices + inward-recessed lip ring (radial UVs so cap tiles never collapse to a point)
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
       const theta = (2 * Math.PI * i) / k;
-      capPos.push(vx, vy, vz);
-      capUv.push(0.5 + 0.45 * Math.cos(theta), 0.5 + 0.45 * Math.sin(theta));
-      for (let b = 0; b < 4; b++) {
-        capIds.push(m.runtimeIds[rep * 4 + b]);
-        capWts.push(m.runtimeWeights[rep * 4 + b]);
-      }
+      pushVert(vx, vy, vz, 0.5 + 0.45 * Math.cos(theta), 0.5 + 0.45 * Math.sin(theta), rep);
     }
-    const baseInner = capPos.length / 3;
+
+    // Ring 1: crisp 4-5mm fabric thickness lip folded slightly inward at the rim
+    const baseLip = capPos.length / 3;
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
       const theta = (2 * Math.PI * i) / k;
-      const ix = vx + (cx - vx) * insetFrac;
-      const iy = vy + (cy - vy) * insetFrac;
-      const iz = vz + (cz - vz) * insetFrac;
-      capPos.push(ix, iy, iz);
-      capUv.push(0.5 + 0.25 * Math.cos(theta), 0.5 + 0.25 * Math.sin(theta));
-      for (let b = 0; b < 4; b++) {
-        capIds.push(m.runtimeIds[rep * 4 + b]);
-        capWts.push(m.runtimeWeights[rep * 4 + b]);
-      }
+      const lx = vx + (cx - vx) * lipInsetFrac + ax * 0.003;
+      const ly = vy + (cy - vy) * lipInsetFrac + ay * 0.003;
+      const lz = vz + (cz - vz) * lipInsetFrac + az * 0.003;
+      pushVert(lx, ly, lz, 0.5 + 0.36 * Math.cos(theta), 0.5 + 0.36 * Math.sin(theta), rep);
     }
 
-    // Center plug vertex for small cuffs/boot openings/trouser hems (recessed slightly inward)
-    const centerIdx = capPos.length / 3;
-    capPos.push(cx, cy, cz);
-    capUv.push(0.5, 0.5);
-    const rep0 = weldRep[loop[0]];
-    for (let b = 0; b < 4; b++) {
-      capIds.push(m.runtimeIds[rep0 * 4 + b]);
-      capWts.push(m.runtimeWeights[rep0 * 4 + b]);
+    // Ring 2: deep inward-recessed inner lining wall extending into the garment cavity
+    // so low/first-person cameras see genuine hollow garment depth instead of a flat cap at the hem!
+    const baseRecess = capPos.length / 3;
+    const recessInset = isWideHem ? lipInsetFrac * 1.4 : Math.min(0.45, lipInsetFrac * 2.2);
+    for (let i = 0; i < k; i++) {
+      const rep = weldRep[loop[i]];
+      const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
+      const theta = (2 * Math.PI * i) / k;
+      const rx = vx + (cx - vx) * recessInset + ax * recessDepth;
+      const ry = vy + (cy - vy) * recessInset + ay * recessDepth;
+      const rz = vz + (cz - vz) * recessInset + az * recessDepth;
+      pushVert(rx, ry, rz, 0.5 + 0.22 * Math.cos(theta), 0.5 + 0.22 * Math.sin(theta), rep);
     }
 
-    // Reverse boundary edge direction `(b -> a)` so the cap shares outward manifold winding with the outer shell!
+    // Connect outer rim -> thickness lip -> deep inner lining wall
     for (let i = 0; i < k; i++) {
       const j = (i + 1) % k;
       const o0 = baseOuter + i, o1 = baseOuter + j;
-      const n0 = baseInner + i, n1 = baseInner + j;
-      capIdx.push(o1, o0, n0, o1, n0, n1);
-      capIdx.push(n1, n0, centerIdx);
+      const l0 = baseLip + i, l1 = baseLip + j;
+      const r0 = baseRecess + i, r1 = baseRecess + j;
+      capIdx.push(o1, o0, l0, o1, l0, l1);
+      capIdx.push(l1, l0, r0, l1, r0, r1);
+    }
+
+    // For narrow tubular openings (cuffs, boot rims, collars), seal deep inside the recessed cavity;
+    // for wide skirt/tunic hems (perim > 0.62m), leave the inner lining open around the legs/trousers
+    // so first-person upward angles never see a flat dark disc sealing the bottom of a tunic!
+    if (!isWideHem) {
+      const centerIdx = capPos.length / 3;
+      pushVert(cx + ax * (recessDepth + 0.01), cy + ay * (recessDepth + 0.01), cz + az * (recessDepth + 0.01), 0.5, 0.5, weldRep[loop[0]]);
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k;
+        capIdx.push(baseRecess + j, baseRecess + i, centerIdx);
+      }
     }
     loopsClosed++;
   }

@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "buzz-silver-veteran-amiga",
+  "slot": "hair",
+  "label": "Cropped Silver Military Buzz Hairpiece (Amiga Pixel)",
+  "tags": [
+    "male",
+    "short",
+    "buzz",
+    "crop",
+    "military",
+    "silver",
+    "grey",
+    "salt-and-pepper",
+    "veteran",
+    "mercenary",
+    "soldier",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/buzz-silver-veteran-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 1111346,
+  "tris": 6500,
+  "verts": 5824,
+  "uvIslands": 92,
+  "glbBytes": 888332,
+  "boundsMin": [
+    -0.8816,
+    -1.0056,
+    -1.0213
+  ],
+  "boundsMax": [
+    0.8857,
+    1.0182,
+    1.0246
+  ],
+  "fit": {
+    "rotDeg": [
+      2.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.87,
+      0.9,
+      0.9
+    ],
+    "offsetM": [
+      0.0,
+      0.019,
+      -0.004
+    ]
+  },
+  "updatedAt": "2026-12-11T02:31:14Z"
+}

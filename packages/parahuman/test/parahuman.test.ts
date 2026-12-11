@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   createHuman,
+  EXPRESSION_NAMES,
   exportVdtmProfile,
   MPFB_RIG_PROFILE,
   PRESETS,
@@ -47,7 +48,9 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     });
     expect(human.rigProfile).toBe(MPFB_RIG_PROFILE);
     expect(human.skeleton.mpfbRig).toBeDefined();
-    expect(human.skeleton.skeleton.bones.length).toBe(123);
+    expect(human.skeleton.skeleton.bones.length).toBe(125);
+    expect(human.skeleton.skeleton.bones.some((b) => b.name === 'eye.L')).toBe(true);
+    expect(human.skeleton.skeleton.bones.some((b) => b.name === 'eye.R')).toBe(true);
 
     human.setPose('portrait');
     const surf = snapshot(human, true);
@@ -370,5 +373,123 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
 
     medBoth.dispose();
     medBodyHighCloth.dispose();
+  }, 30_000);
+
+  it('attaches 8 portrait facial blendshapes, mouth interior, eye-look, and exports glTF morphTargets', async () => {
+    const human = createHuman({
+      params: presetParams('mpfb-wayfarer'),
+      quality: 'medium',
+      textures: false,
+      seed: 1,
+    });
+
+    const skin = human.meshes['body.skin'];
+    expect(skin).toBeTruthy();
+    expect(human.meshes['mouth.interior']).toBeTruthy();
+
+    // All 8 canonical portrait blendshapes attached to body.skin with non-zero displacement
+    expect(skin.morphTargetDictionary).toBeTruthy();
+    expect(skin.morphTargetInfluences?.length).toBe(EXPRESSION_NAMES.length);
+    const morphPositions = skin.geometry.morphAttributes.position;
+    expect(morphPositions?.length).toBe(EXPRESSION_NAMES.length);
+    for (let i = 0; i < EXPRESSION_NAMES.length; i++) {
+      const name = EXPRESSION_NAMES[i];
+      expect(skin.morphTargetDictionary?.[name]).toBe(i);
+      const attr = morphPositions[i];
+      let maxDelta = 0;
+      for (let k = 0; k < attr.array.length; k++) {
+        const a = Math.abs(attr.array[k] as number);
+        if (a > maxDelta) maxDelta = a;
+      }
+      expect(maxDelta).toBeGreaterThan(0.002);
+    }
+
+    // setExpression / setEyeLook update live state and persist across rebuilds
+    human.setExpressions({ blink_L: 0.9, mouth_open: 0.75, mouth_smile: 0.4 });
+    human.setEyeLook(18, -8);
+    expect(human.getExpressions().blink_L).toBeCloseTo(0.9, 5);
+    expect(human.getExpressions().mouth_open).toBeCloseTo(0.75, 5);
+    expect(skin.morphTargetInfluences?.[skin.morphTargetDictionary!['mouth_open']]).toBeCloseTo(0.75, 5);
+    expect(human.getEyeLook()).toEqual({ yawDeg: 18, pitchDeg: -8 });
+
+    human.update({ 'body.muscle': 0.7 });
+    const rebuiltSkin = human.meshes['body.skin'];
+    expect(rebuiltSkin.morphTargetInfluences?.[rebuiltSkin.morphTargetDictionary!['mouth_open']]).toBeCloseTo(0.75, 5);
+    expect(human.getEyeLook()).toEqual({ yawDeg: 18, pitchDeg: -8 });
+
+    // Real glTF 2.0 binary export carries morph targets + targetNames
+    const glb = await human.exportGLB();
+    const view = new DataView(glb);
+    const jsonLen = view.getUint32(12, true);
+    const gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, jsonLen))) as {
+      nodes?: Array<{ name?: string; mesh?: number }>;
+      meshes?: Array<{
+        name?: string;
+        extras?: { targetNames?: string[] };
+        primitives?: Array<{ targets?: Array<Record<string, number>> }>;
+      }>;
+    };
+    const skinNode = gltf.nodes?.find((n) => n.name === 'body.skin' && n.mesh !== undefined);
+    expect(skinNode).toBeTruthy();
+    const skinMeshJson = gltf.meshes?.[skinNode!.mesh!];
+    expect(skinMeshJson).toBeTruthy();
+    expect(skinMeshJson?.primitives?.[0]?.targets?.length).toBe(EXPRESSION_NAMES.length);
+    expect(skinMeshJson?.extras?.targetNames).toEqual([...EXPRESSION_NAMES]);
+
+    human.dispose();
+  }, 30_000);
+
+  it('drapes belted heraldic tabard back panel smoothly over tunic and shirt without waist/hem shelf fold', () => {
+    for (const top of ['tunic', 'shirt'] as const) {
+      const human = createHuman({
+        params: {
+          ...presetParams('mpfb-wayfarer'),
+          'outfit.top': top,
+          'outfit.bottom': 'trousers',
+          'outfit.cloak': 'tabard',
+          'outfit.belt': 'cinched',
+        },
+        quality: 'medium',
+        textures: false,
+        seed: 1,
+      });
+
+      const tabard = human.meshes['garment.tabard'];
+      expect(tabard).toBeTruthy();
+      const pos = tabard.geometry.getAttribute('position');
+      const uv = tabard.geometry.getAttribute('uv');
+      expect(pos).toBeTruthy();
+      expect(uv).toBeTruthy();
+
+      let frontMinY = Infinity;
+      let backMinY = Infinity;
+      const backBins = new Map<number, number>();
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        const u = uv.getX(i);
+        // Canonical packTwoPanels lays front panel in left half (u < 0.5) and back panel in right half (u >= 0.5)
+        if (u < 0.5) {
+          if (y < frontMinY) frontMinY = y;
+        } else {
+          if (y < backMinY) backMinY = y;
+          const bin = Math.floor(y * 10); // 10 cm vertical buckets
+          backBins.set(bin, (backBins.get(bin) ?? 0) + 1);
+        }
+      }
+
+      // Back panel must hang down close to the front panel hem (never folded up onto waist/tunic-hem shelf)
+      expect(Math.abs(backMinY - frontMinY)).toBeLessThan(0.08);
+      // No single 10 cm waist bucket may absorb a collapsed shelf (> 25% of back vertices)
+      let backTotal = 0;
+      let backMaxBucket = 0;
+      for (const [bin, cnt] of backBins.entries()) {
+        backTotal += cnt;
+        if (bin < 14 && cnt > backMaxBucket) backMaxBucket = cnt;
+      }
+      expect(backTotal).toBeGreaterThan(100);
+      expect(backMaxBucket / backTotal).toBeLessThan(0.25);
+
+      human.dispose();
+    }
   }, 30_000);
 });

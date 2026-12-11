@@ -1,0 +1,61 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "dwarf-braided-amiga",
+  "slot": "beard",
+  "label": "Dwarven Braided Full Beard & Handlebar (Amiga Pixel, Tintable)",
+  "tags": [
+    "male",
+    "dwarf",
+    "viking",
+    "beard",
+    "braid",
+    "mustache",
+    "handlebar",
+    "full",
+    "tintable",
+    "smith",
+    "warrior",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "beard/dwarf-braided-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 326878,
+  "tris": 5706,
+  "verts": 6614,
+  "uvIslands": 1090,
+  "glbBytes": 309456,
+  "boundsMin": [
+    -0.7545,
+    -0.9776,
+    -0.5326
+  ],
+  "boundsMax": [
+    0.7669,
+    0.9892,
+    0.5304
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.56,
+      0.96
+    ],
+    "offsetM": [
+      0.0,
+      -0.046,
+      -0.004
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-10T15:50:55Z"
+}

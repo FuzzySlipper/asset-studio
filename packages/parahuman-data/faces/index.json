@@ -1,0 +1,2194 @@
+{
+  "schema": "parahuman-faces-index/1",
+  "layers": [
+    {
+      "id": "amiga-alchemist",
+      "slot": "brows",
+      "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
+      "file": "brows/amiga-alchemist.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#773e2d",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "mature",
+        "noble",
+        "alchemist",
+        "scholar",
+        "blue-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-cleric",
+      "slot": "brows",
+      "label": "Amiga Moon Cleric (Serene Bronze Female)",
+      "file": "brows/amiga-cleric.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#3a2c2c",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cleric",
+        "noble",
+        "bronze",
+        "serene",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-corsair",
+      "slot": "brows",
+      "label": "Corsair Captain (Freckled Redhead, Steel-Blue Eyes)",
+      "file": "brows/amiga-corsair.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#8b3d20",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "freckled",
+        "redhead",
+        "corsair",
+        "pirate",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-duelist",
+      "slot": "brows",
+      "label": "Noble Duelist (Renaissance Cavalier, Blue Eyes)",
+      "file": "brows/amiga-duelist.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#6b462c",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "noble",
+        "duelist",
+        "cavalier",
+        "musketeer",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-dwarf",
+      "slot": "brows",
+      "label": "Amiga Dwarven Smith (Weathered Broad Male)",
+      "file": "brows/amiga-dwarf.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#8c421f",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "dwarf",
+        "smith",
+        "rugged",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-elder",
+      "slot": "brows",
+      "label": "Hearth Elder (Weathered Grandmother, Kind Dark Eyes)",
+      "file": "brows/amiga-elder.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#9a6b4c",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "elder",
+        "grandmother",
+        "wrinkled",
+        "ruddy",
+        "villager",
+        "kind"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-herbalist",
+      "slot": "brows",
+      "label": "Amiga Village Herbalist (Rosy Weathered, Friendly Smile, Hazel Eyes)",
+      "file": "brows/amiga-herbalist.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#764023",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "middle-aged",
+        "friendly",
+        "rosy",
+        "villager",
+        "herbalist",
+        "townsfolk",
+        "hazel-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-heroine",
+      "slot": "brows",
+      "label": "Amiga Heroine (Pixel)",
+      "file": "brows/amiga-heroine.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#8a502b",
+      "tags": [
+        "amiga",
+        "pixel",
+        "heroine",
+        "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-mercenary",
+      "slot": "brows",
+      "label": "Amiga Battle-Scarred Veteran Mercenary (Clean-Shaven)",
+      "file": "brows/amiga-mercenary.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#653d34",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "veteran",
+        "mercenary",
+        "scarred",
+        "mature",
+        "hazel-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-merchant",
+      "slot": "brows",
+      "label": "Amiga Guild Merchant (Warm Mediterranean, Dark Eyes, Confident Smile)",
+      "file": "brows/amiga-merchant.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#583629",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "mediterranean",
+        "olive-tan",
+        "merchant",
+        "noble",
+        "confident",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-monk",
+      "slot": "brows",
+      "label": "Amiga Monastery Monk (Bronze, Focused, Dark Eyes)",
+      "file": "brows/amiga-monk.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#35221b",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bronze",
+        "tan",
+        "monk",
+        "martial",
+        "focused",
+        "calm",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-nomad",
+      "slot": "brows",
+      "label": "Amiga Sun-Bronzed Desert Nomad (Warm Dark Eyes)",
+      "file": "brows/amiga-nomad.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#4b3124",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nomad",
+        "desert",
+        "mediterranean",
+        "bronze",
+        "warm",
+        "brown-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-paladin",
+      "slot": "brows",
+      "label": "Amiga Paladin (Heroic Male)",
+      "file": "brows/amiga-paladin.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#7a4c26",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "paladin",
+        "heroic",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-ranger",
+      "slot": "brows",
+      "label": "Amiga Forest Ranger (Warm Freckled Female)",
+      "file": "brows/amiga-ranger.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#733122",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "ranger",
+        "warm",
+        "freckles"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-rogue",
+      "slot": "brows",
+      "label": "Amiga Street Rogue (Sharp Agile Male)",
+      "file": "brows/amiga-rogue.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#613e31",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "rogue",
+        "young",
+        "sharp",
+        "agile",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-shieldmaiden",
+      "slot": "brows",
+      "label": "Amiga Nordic Shieldmaiden (Fierce Blue Eyes)",
+      "file": "brows/amiga-shieldmaiden.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#80543a",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nordic",
+        "shieldmaiden",
+        "viking",
+        "blue-eyes",
+        "fair"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-sorceress",
+      "slot": "brows",
+      "label": "Amiga Arcane Sorceress (Porcelain, Crimson Lips, Cool Grey-Blue Eyes)",
+      "file": "brows/amiga-sorceress.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#543e3e",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "porcelain",
+        "pale",
+        "sorceress",
+        "mage",
+        "crimson-lips",
+        "grey-blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-tavern",
+      "slot": "brows",
+      "label": "Amiga Tavern Keeper (Warm Cheerful Female)",
+      "file": "brows/amiga-tavern.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#98442b",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cheerful",
+        "warm",
+        "rosy",
+        "tavern",
+        "villager",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-veteran",
+      "slot": "brows",
+      "label": "Amiga Veteran (Stern)",
+      "file": "brows/amiga-veteran.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#7a4a28",
+      "tags": [
+        "amiga",
+        "pixel",
+        "veteran",
+        "stern",
+        "unisex"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-wizard",
+      "slot": "brows",
+      "label": "Amiga Elder Wizard (Weathered Male)",
+      "file": "brows/amiga-wizard.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#594034",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "elder",
+        "wizard",
+        "sage",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "painterly-classic",
+      "slot": "brows",
+      "label": "Painterly Classic (Soft)",
+      "file": "brows/painterly-classic.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#804f3c",
+      "tags": [
+        "painterly",
+        "classic",
+        "soft",
+        "rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-alchemist",
+      "slot": "complexion",
+      "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
+      "file": "complexion/amiga-alchemist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "mature",
+        "noble",
+        "alchemist",
+        "scholar",
+        "blue-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-cleric",
+      "slot": "complexion",
+      "label": "Amiga Moon Cleric (Serene Bronze Female)",
+      "file": "complexion/amiga-cleric.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cleric",
+        "noble",
+        "bronze",
+        "serene",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-corsair",
+      "slot": "complexion",
+      "label": "Corsair Captain (Freckled Redhead, Steel-Blue Eyes)",
+      "file": "complexion/amiga-corsair.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "freckled",
+        "redhead",
+        "corsair",
+        "pirate",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-duelist",
+      "slot": "complexion",
+      "label": "Noble Duelist (Renaissance Cavalier, Blue Eyes)",
+      "file": "complexion/amiga-duelist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "noble",
+        "duelist",
+        "cavalier",
+        "musketeer",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-dwarf",
+      "slot": "complexion",
+      "label": "Amiga Dwarven Smith (Weathered Broad Male)",
+      "file": "complexion/amiga-dwarf.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "dwarf",
+        "smith",
+        "rugged",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-elder",
+      "slot": "complexion",
+      "label": "Hearth Elder (Weathered Grandmother, Kind Dark Eyes)",
+      "file": "complexion/amiga-elder.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "elder",
+        "grandmother",
+        "wrinkled",
+        "ruddy",
+        "villager",
+        "kind"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-herbalist",
+      "slot": "complexion",
+      "label": "Amiga Village Herbalist (Rosy Weathered, Friendly Smile, Hazel Eyes)",
+      "file": "complexion/amiga-herbalist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "middle-aged",
+        "friendly",
+        "rosy",
+        "villager",
+        "herbalist",
+        "townsfolk",
+        "hazel-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-heroine",
+      "slot": "complexion",
+      "label": "Amiga Heroine (Pixel)",
+      "file": "complexion/amiga-heroine.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "heroine",
+        "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-mercenary",
+      "slot": "complexion",
+      "label": "Amiga Battle-Scarred Veteran Mercenary (Clean-Shaven)",
+      "file": "complexion/amiga-mercenary.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "veteran",
+        "mercenary",
+        "scarred",
+        "mature",
+        "hazel-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-merchant",
+      "slot": "complexion",
+      "label": "Amiga Guild Merchant (Warm Mediterranean, Dark Eyes, Confident Smile)",
+      "file": "complexion/amiga-merchant.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "mediterranean",
+        "olive-tan",
+        "merchant",
+        "noble",
+        "confident",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-monk",
+      "slot": "complexion",
+      "label": "Amiga Monastery Monk (Bronze, Focused, Dark Eyes)",
+      "file": "complexion/amiga-monk.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bronze",
+        "tan",
+        "monk",
+        "martial",
+        "focused",
+        "calm",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-nomad",
+      "slot": "complexion",
+      "label": "Amiga Sun-Bronzed Desert Nomad (Warm Dark Eyes)",
+      "file": "complexion/amiga-nomad.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nomad",
+        "desert",
+        "mediterranean",
+        "bronze",
+        "warm",
+        "brown-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-paladin",
+      "slot": "complexion",
+      "label": "Amiga Paladin (Heroic Male)",
+      "file": "complexion/amiga-paladin.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "paladin",
+        "heroic",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-ranger",
+      "slot": "complexion",
+      "label": "Amiga Forest Ranger (Warm Freckled Female)",
+      "file": "complexion/amiga-ranger.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "ranger",
+        "warm",
+        "freckles"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-rogue",
+      "slot": "complexion",
+      "label": "Amiga Street Rogue (Sharp Agile Male)",
+      "file": "complexion/amiga-rogue.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "rogue",
+        "young",
+        "sharp",
+        "agile",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-shieldmaiden",
+      "slot": "complexion",
+      "label": "Amiga Nordic Shieldmaiden (Fierce Blue Eyes)",
+      "file": "complexion/amiga-shieldmaiden.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nordic",
+        "shieldmaiden",
+        "viking",
+        "blue-eyes",
+        "fair"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-sorceress",
+      "slot": "complexion",
+      "label": "Amiga Arcane Sorceress (Porcelain, Crimson Lips, Cool Grey-Blue Eyes)",
+      "file": "complexion/amiga-sorceress.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "porcelain",
+        "pale",
+        "sorceress",
+        "mage",
+        "crimson-lips",
+        "grey-blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-tavern",
+      "slot": "complexion",
+      "label": "Amiga Tavern Keeper (Warm Cheerful Female)",
+      "file": "complexion/amiga-tavern.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cheerful",
+        "warm",
+        "rosy",
+        "tavern",
+        "villager",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-veteran",
+      "slot": "complexion",
+      "label": "Amiga Veteran (Stern)",
+      "file": "complexion/amiga-veteran.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "veteran",
+        "stern",
+        "unisex"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-wizard",
+      "slot": "complexion",
+      "label": "Amiga Elder Wizard (Weathered Male)",
+      "file": "complexion/amiga-wizard.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "elder",
+        "wizard",
+        "sage",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "freckles",
+      "slot": "complexion",
+      "label": "Nose & Cheek Freckles",
+      "file": "complexion/freckles.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "freckles",
+        "warm"
+      ],
+      "source": "procedural-canonical"
+    },
+    {
+      "id": "painterly-classic",
+      "slot": "complexion",
+      "label": "Painterly Classic (Soft)",
+      "file": "complexion/painterly-classic.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "painterly",
+        "classic",
+        "soft",
+        "rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "rosy-cheeks",
+      "slot": "complexion",
+      "label": "Rosy Cheek Blush",
+      "file": "complexion/rosy-cheeks.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "blush",
+        "warm"
+      ],
+      "source": "procedural-canonical"
+    },
+    {
+      "id": "scar-cheek",
+      "slot": "complexion",
+      "label": "Cheek & Brow Battle Scar",
+      "file": "complexion/scar-cheek.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "scar",
+        "veteran",
+        "warrior"
+      ],
+      "source": "procedural-canonical"
+    },
+    {
+      "id": "war-paint",
+      "slot": "complexion",
+      "label": "Warrior Cheek Stripes",
+      "file": "complexion/war-paint.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#2b4d6e",
+      "tags": [
+        "warpaint",
+        "warrior"
+      ],
+      "source": "procedural-canonical"
+    },
+    {
+      "id": "amiga-alchemist",
+      "slot": "eyes",
+      "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
+      "file": "eyes/amiga-alchemist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "mature",
+        "noble",
+        "alchemist",
+        "scholar",
+        "blue-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-cleric",
+      "slot": "eyes",
+      "label": "Amiga Moon Cleric (Serene Bronze Female)",
+      "file": "eyes/amiga-cleric.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cleric",
+        "noble",
+        "bronze",
+        "serene",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-corsair",
+      "slot": "eyes",
+      "label": "Corsair Captain (Freckled Redhead, Steel-Blue Eyes)",
+      "file": "eyes/amiga-corsair.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "freckled",
+        "redhead",
+        "corsair",
+        "pirate",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-duelist",
+      "slot": "eyes",
+      "label": "Noble Duelist (Renaissance Cavalier, Blue Eyes)",
+      "file": "eyes/amiga-duelist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "noble",
+        "duelist",
+        "cavalier",
+        "musketeer",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-dwarf",
+      "slot": "eyes",
+      "label": "Amiga Dwarven Smith (Weathered Broad Male)",
+      "file": "eyes/amiga-dwarf.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "dwarf",
+        "smith",
+        "rugged",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-elder",
+      "slot": "eyes",
+      "label": "Hearth Elder (Weathered Grandmother, Kind Dark Eyes)",
+      "file": "eyes/amiga-elder.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "elder",
+        "grandmother",
+        "wrinkled",
+        "ruddy",
+        "villager",
+        "kind"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-herbalist",
+      "slot": "eyes",
+      "label": "Amiga Village Herbalist (Rosy Weathered, Friendly Smile, Hazel Eyes)",
+      "file": "eyes/amiga-herbalist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "middle-aged",
+        "friendly",
+        "rosy",
+        "villager",
+        "herbalist",
+        "townsfolk",
+        "hazel-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-heroine",
+      "slot": "eyes",
+      "label": "Amiga Heroine (Pixel)",
+      "file": "eyes/amiga-heroine.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "heroine",
+        "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-mercenary",
+      "slot": "eyes",
+      "label": "Amiga Battle-Scarred Veteran Mercenary (Clean-Shaven)",
+      "file": "eyes/amiga-mercenary.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "veteran",
+        "mercenary",
+        "scarred",
+        "mature",
+        "hazel-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-merchant",
+      "slot": "eyes",
+      "label": "Amiga Guild Merchant (Warm Mediterranean, Dark Eyes, Confident Smile)",
+      "file": "eyes/amiga-merchant.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "mediterranean",
+        "olive-tan",
+        "merchant",
+        "noble",
+        "confident",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-monk",
+      "slot": "eyes",
+      "label": "Amiga Monastery Monk (Bronze, Focused, Dark Eyes)",
+      "file": "eyes/amiga-monk.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bronze",
+        "tan",
+        "monk",
+        "martial",
+        "focused",
+        "calm",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-nomad",
+      "slot": "eyes",
+      "label": "Amiga Sun-Bronzed Desert Nomad (Warm Dark Eyes)",
+      "file": "eyes/amiga-nomad.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nomad",
+        "desert",
+        "mediterranean",
+        "bronze",
+        "warm",
+        "brown-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-paladin",
+      "slot": "eyes",
+      "label": "Amiga Paladin (Heroic Male)",
+      "file": "eyes/amiga-paladin.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "paladin",
+        "heroic",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-ranger",
+      "slot": "eyes",
+      "label": "Amiga Forest Ranger (Warm Freckled Female)",
+      "file": "eyes/amiga-ranger.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "ranger",
+        "warm",
+        "freckles"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-rogue",
+      "slot": "eyes",
+      "label": "Amiga Street Rogue (Sharp Agile Male)",
+      "file": "eyes/amiga-rogue.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "rogue",
+        "young",
+        "sharp",
+        "agile",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-shieldmaiden",
+      "slot": "eyes",
+      "label": "Amiga Nordic Shieldmaiden (Fierce Blue Eyes)",
+      "file": "eyes/amiga-shieldmaiden.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nordic",
+        "shieldmaiden",
+        "viking",
+        "blue-eyes",
+        "fair"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-sorceress",
+      "slot": "eyes",
+      "label": "Amiga Arcane Sorceress (Porcelain, Crimson Lips, Cool Grey-Blue Eyes)",
+      "file": "eyes/amiga-sorceress.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "porcelain",
+        "pale",
+        "sorceress",
+        "mage",
+        "crimson-lips",
+        "grey-blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-tavern",
+      "slot": "eyes",
+      "label": "Amiga Tavern Keeper (Warm Cheerful Female)",
+      "file": "eyes/amiga-tavern.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cheerful",
+        "warm",
+        "rosy",
+        "tavern",
+        "villager",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-veteran",
+      "slot": "eyes",
+      "label": "Amiga Veteran (Stern)",
+      "file": "eyes/amiga-veteran.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "veteran",
+        "stern",
+        "unisex"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-wizard",
+      "slot": "eyes",
+      "label": "Amiga Elder Wizard (Weathered Male)",
+      "file": "eyes/amiga-wizard.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "elder",
+        "wizard",
+        "sage",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "painterly-classic",
+      "slot": "eyes",
+      "label": "Painterly Classic (Soft)",
+      "file": "eyes/painterly-classic.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "painterly",
+        "classic",
+        "soft",
+        "rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-cheek-fade",
+      "slot": "facial_hair",
+      "label": "Amiga Beard Cheek & Sideburn Fade",
+      "file": "facial_hair/amiga-cheek-fade.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#cfd3d8",
+      "tags": [
+        "amiga",
+        "pixel",
+        "facial-hair",
+        "beard-blend",
+        "cheek-fade",
+        "sideburns",
+        "tintable"
+      ],
+      "source": "procedural-canonical-uv"
+    },
+    {
+      "id": "amiga-musketeer-mustache",
+      "slot": "facial_hair",
+      "label": "Amiga Waxed Musketeer Mustache",
+      "file": "facial_hair/amiga-musketeer-mustache.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#6e3216",
+      "tags": [
+        "amiga",
+        "pixel",
+        "facial-hair",
+        "mustache",
+        "musketeer",
+        "duelist",
+        "cavalier",
+        "male",
+        "tintable"
+      ],
+      "source": "nb3-face-extract"
+    },
+    {
+      "id": "amiga-stubble",
+      "slot": "facial_hair",
+      "label": "Amiga 5-O'Clock Grizzled Stubble",
+      "file": "facial_hair/amiga-stubble.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#4a3c32",
+      "tags": [
+        "amiga",
+        "pixel",
+        "facial-hair",
+        "stubble",
+        "grizzled",
+        "male",
+        "tintable"
+      ],
+      "source": "procedural-canonical-uv"
+    },
+    {
+      "id": "amiga-crisp",
+      "slot": "irises",
+      "label": "Amiga Pixel Iris",
+      "file": "irises/amiga-crisp.png",
+      "blendMode": "iris-tint",
+      "defaultTint": "#4d78b0",
+      "tags": [
+        "amiga",
+        "pixel",
+        "crisp"
+      ],
+      "source": "procedural-iris"
+    },
+    {
+      "id": "bright-ring",
+      "slot": "irises",
+      "label": "Heroic Luminous Ring",
+      "file": "irises/bright-ring.png",
+      "blendMode": "iris-tint",
+      "defaultTint": "#4d78b0",
+      "tags": [
+        "heroic",
+        "luminous"
+      ],
+      "source": "procedural-iris"
+    },
+    {
+      "id": "painterly-soft",
+      "slot": "irises",
+      "label": "Painterly Detailed Iris",
+      "file": "irises/painterly-soft.png",
+      "blendMode": "iris-tint",
+      "defaultTint": "#4d78b0",
+      "tags": [
+        "painterly",
+        "soft"
+      ],
+      "source": "procedural-iris"
+    },
+    {
+      "id": "amiga-alchemist",
+      "slot": "lips",
+      "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
+      "file": "lips/amiga-alchemist.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#9e5a4a",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "mature",
+        "noble",
+        "alchemist",
+        "scholar",
+        "blue-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-cleric",
+      "slot": "lips",
+      "label": "Amiga Moon Cleric (Serene Bronze Female)",
+      "file": "lips/amiga-cleric.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#591f22",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cleric",
+        "noble",
+        "bronze",
+        "serene",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-corsair",
+      "slot": "lips",
+      "label": "Corsair Captain (Freckled Redhead, Steel-Blue Eyes)",
+      "file": "lips/amiga-corsair.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#76251e",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "freckled",
+        "redhead",
+        "corsair",
+        "pirate",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-duelist",
+      "slot": "lips",
+      "label": "Noble Duelist (Renaissance Cavalier, Blue Eyes)",
+      "file": "lips/amiga-duelist.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#712c21",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "noble",
+        "duelist",
+        "cavalier",
+        "musketeer",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-dwarf",
+      "slot": "lips",
+      "label": "Amiga Dwarven Smith (Weathered Broad Male)",
+      "file": "lips/amiga-dwarf.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#a65446",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "dwarf",
+        "smith",
+        "rugged",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-elder",
+      "slot": "lips",
+      "label": "Hearth Elder (Weathered Grandmother, Kind Dark Eyes)",
+      "file": "lips/amiga-elder.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#af6646",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "elder",
+        "grandmother",
+        "wrinkled",
+        "ruddy",
+        "villager",
+        "kind"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-herbalist",
+      "slot": "lips",
+      "label": "Amiga Village Herbalist (Rosy Weathered, Friendly Smile, Hazel Eyes)",
+      "file": "lips/amiga-herbalist.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#ba7357",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "middle-aged",
+        "friendly",
+        "rosy",
+        "villager",
+        "herbalist",
+        "townsfolk",
+        "hazel-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-heroine",
+      "slot": "lips",
+      "label": "Amiga Heroine (Pixel)",
+      "file": "lips/amiga-heroine.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#752d26",
+      "tags": [
+        "amiga",
+        "pixel",
+        "heroine",
+        "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-mercenary",
+      "slot": "lips",
+      "label": "Amiga Battle-Scarred Veteran Mercenary (Clean-Shaven)",
+      "file": "lips/amiga-mercenary.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#723c31",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "veteran",
+        "mercenary",
+        "scarred",
+        "mature",
+        "hazel-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-merchant",
+      "slot": "lips",
+      "label": "Amiga Guild Merchant (Warm Mediterranean, Dark Eyes, Confident Smile)",
+      "file": "lips/amiga-merchant.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#73342e",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "mediterranean",
+        "olive-tan",
+        "merchant",
+        "noble",
+        "confident",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-monk",
+      "slot": "lips",
+      "label": "Amiga Monastery Monk (Bronze, Focused, Dark Eyes)",
+      "file": "lips/amiga-monk.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#823f2e",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bronze",
+        "tan",
+        "monk",
+        "martial",
+        "focused",
+        "calm",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-nomad",
+      "slot": "lips",
+      "label": "Amiga Sun-Bronzed Desert Nomad (Warm Dark Eyes)",
+      "file": "lips/amiga-nomad.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#884434",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nomad",
+        "desert",
+        "mediterranean",
+        "bronze",
+        "warm",
+        "brown-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-paladin",
+      "slot": "lips",
+      "label": "Amiga Paladin (Heroic Male)",
+      "file": "lips/amiga-paladin.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#99442f",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "paladin",
+        "heroic",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-ranger",
+      "slot": "lips",
+      "label": "Amiga Forest Ranger (Warm Freckled Female)",
+      "file": "lips/amiga-ranger.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#7c3028",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "ranger",
+        "warm",
+        "freckles"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-rogue",
+      "slot": "lips",
+      "label": "Amiga Street Rogue (Sharp Agile Male)",
+      "file": "lips/amiga-rogue.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#8c4434",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "rogue",
+        "young",
+        "sharp",
+        "agile",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-shieldmaiden",
+      "slot": "lips",
+      "label": "Amiga Nordic Shieldmaiden (Fierce Blue Eyes)",
+      "file": "lips/amiga-shieldmaiden.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#7f3d31",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nordic",
+        "shieldmaiden",
+        "viking",
+        "blue-eyes",
+        "fair"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-sorceress",
+      "slot": "lips",
+      "label": "Amiga Arcane Sorceress (Porcelain, Crimson Lips, Cool Grey-Blue Eyes)",
+      "file": "lips/amiga-sorceress.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#702123",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "porcelain",
+        "pale",
+        "sorceress",
+        "mage",
+        "crimson-lips",
+        "grey-blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-tavern",
+      "slot": "lips",
+      "label": "Amiga Tavern Keeper (Warm Cheerful Female)",
+      "file": "lips/amiga-tavern.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#c95e4c",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cheerful",
+        "warm",
+        "rosy",
+        "tavern",
+        "villager",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-veteran",
+      "slot": "lips",
+      "label": "Amiga Veteran (Stern)",
+      "file": "lips/amiga-veteran.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#6e2d25",
+      "tags": [
+        "amiga",
+        "pixel",
+        "veteran",
+        "stern",
+        "unisex"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-wizard",
+      "slot": "lips",
+      "label": "Amiga Elder Wizard (Weathered Male)",
+      "file": "lips/amiga-wizard.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#8f4031",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "elder",
+        "wizard",
+        "sage",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "painterly-classic",
+      "slot": "lips",
+      "label": "Painterly Classic (Soft)",
+      "file": "lips/painterly-classic.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#693025",
+      "tags": [
+        "painterly",
+        "classic",
+        "soft",
+        "rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-alchemist",
+      "slot": "nose",
+      "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
+      "file": "nose/amiga-alchemist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "mature",
+        "noble",
+        "alchemist",
+        "scholar",
+        "blue-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-cleric",
+      "slot": "nose",
+      "label": "Amiga Moon Cleric (Serene Bronze Female)",
+      "file": "nose/amiga-cleric.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cleric",
+        "noble",
+        "bronze",
+        "serene",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-corsair",
+      "slot": "nose",
+      "label": "Corsair Captain (Freckled Redhead, Steel-Blue Eyes)",
+      "file": "nose/amiga-corsair.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "freckled",
+        "redhead",
+        "corsair",
+        "pirate",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-duelist",
+      "slot": "nose",
+      "label": "Noble Duelist (Renaissance Cavalier, Blue Eyes)",
+      "file": "nose/amiga-duelist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "noble",
+        "duelist",
+        "cavalier",
+        "musketeer",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-dwarf",
+      "slot": "nose",
+      "label": "Amiga Dwarven Smith (Weathered Broad Male)",
+      "file": "nose/amiga-dwarf.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "dwarf",
+        "smith",
+        "rugged",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-elder",
+      "slot": "nose",
+      "label": "Hearth Elder (Weathered Grandmother, Kind Dark Eyes)",
+      "file": "nose/amiga-elder.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "elder",
+        "grandmother",
+        "wrinkled",
+        "ruddy",
+        "villager",
+        "kind"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-herbalist",
+      "slot": "nose",
+      "label": "Amiga Village Herbalist (Rosy Weathered, Friendly Smile, Hazel Eyes)",
+      "file": "nose/amiga-herbalist.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "middle-aged",
+        "friendly",
+        "rosy",
+        "villager",
+        "herbalist",
+        "townsfolk",
+        "hazel-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-heroine",
+      "slot": "nose",
+      "label": "Amiga Heroine (Pixel)",
+      "file": "nose/amiga-heroine.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "heroine",
+        "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-mercenary",
+      "slot": "nose",
+      "label": "Amiga Battle-Scarred Veteran Mercenary (Clean-Shaven)",
+      "file": "nose/amiga-mercenary.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "veteran",
+        "mercenary",
+        "scarred",
+        "mature",
+        "hazel-eyes",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-merchant",
+      "slot": "nose",
+      "label": "Amiga Guild Merchant (Warm Mediterranean, Dark Eyes, Confident Smile)",
+      "file": "nose/amiga-merchant.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "mediterranean",
+        "olive-tan",
+        "merchant",
+        "noble",
+        "confident",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-monk",
+      "slot": "nose",
+      "label": "Amiga Monastery Monk (Bronze, Focused, Dark Eyes)",
+      "file": "nose/amiga-monk.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bronze",
+        "tan",
+        "monk",
+        "martial",
+        "focused",
+        "calm",
+        "dark-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-nomad",
+      "slot": "nose",
+      "label": "Amiga Sun-Bronzed Desert Nomad (Warm Dark Eyes)",
+      "file": "nose/amiga-nomad.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nomad",
+        "desert",
+        "mediterranean",
+        "bronze",
+        "warm",
+        "brown-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-paladin",
+      "slot": "nose",
+      "label": "Amiga Paladin (Heroic Male)",
+      "file": "nose/amiga-paladin.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "paladin",
+        "heroic",
+        "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-ranger",
+      "slot": "nose",
+      "label": "Amiga Forest Ranger (Warm Freckled Female)",
+      "file": "nose/amiga-ranger.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "female",
+        "ranger",
+        "warm",
+        "freckles"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-rogue",
+      "slot": "nose",
+      "label": "Amiga Street Rogue (Sharp Agile Male)",
+      "file": "nose/amiga-rogue.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "rogue",
+        "young",
+        "sharp",
+        "agile",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-shieldmaiden",
+      "slot": "nose",
+      "label": "Amiga Nordic Shieldmaiden (Fierce Blue Eyes)",
+      "file": "nose/amiga-shieldmaiden.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "nordic",
+        "shieldmaiden",
+        "viking",
+        "blue-eyes",
+        "fair"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-sorceress",
+      "slot": "nose",
+      "label": "Amiga Arcane Sorceress (Porcelain, Crimson Lips, Cool Grey-Blue Eyes)",
+      "file": "nose/amiga-sorceress.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "porcelain",
+        "pale",
+        "sorceress",
+        "mage",
+        "crimson-lips",
+        "grey-blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-tavern",
+      "slot": "nose",
+      "label": "Amiga Tavern Keeper (Warm Cheerful Female)",
+      "file": "nose/amiga-tavern.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "cheerful",
+        "warm",
+        "rosy",
+        "tavern",
+        "villager",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-veteran",
+      "slot": "nose",
+      "label": "Amiga Veteran (Stern)",
+      "file": "nose/amiga-veteran.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "veteran",
+        "stern",
+        "unisex"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-wizard",
+      "slot": "nose",
+      "label": "Amiga Elder Wizard (Weathered Male)",
+      "file": "nose/amiga-wizard.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "elder",
+        "wizard",
+        "sage",
+        "weathered",
+        "realistic-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "painterly-classic",
+      "slot": "nose",
+      "label": "Painterly Classic (Soft)",
+      "file": "nose/painterly-classic.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "painterly",
+        "classic",
+        "soft",
+        "rpg"
+      ],
+      "source": "nb3-face-closeup"
+    }
+  ]
+}

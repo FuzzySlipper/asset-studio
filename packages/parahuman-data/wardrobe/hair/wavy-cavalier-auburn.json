@@ -1,0 +1,56 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "wavy-cavalier-auburn",
+  "slot": "hair",
+  "label": "Chin-Length Wavy Cavalier Auburn Hairpiece",
+  "tags": [
+    "hair",
+    "wig",
+    "male",
+    "chin-length",
+    "wavy",
+    "cavalier",
+    "musketeer",
+    "noble",
+    "duelist",
+    "auburn",
+    "chestnut"
+  ],
+  "file": "hair/wavy-cavalier-auburn.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 1547246,
+  "tris": 7800,
+  "verts": 23398,
+  "uvIslands": 135452,
+  "glbBytes": 796568,
+  "boundsMin": [
+    -0.5177,
+    -0.51,
+    -0.4685
+  ],
+  "boundsMax": [
+    0.5179,
+    0.5122,
+    0.472
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.46,
+      1.36,
+      1.32
+    ],
+    "offsetM": [
+      0.0,
+      -0.006,
+      -0.024
+    ]
+  },
+  "updatedAt": "2026-12-11T11:25:43Z"
+}

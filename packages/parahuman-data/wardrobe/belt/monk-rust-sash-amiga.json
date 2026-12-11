@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "monk-rust-sash-amiga",
+  "slot": "belt",
+  "label": "Wrapped Burnt-Terracotta Cloth Obi Sash (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "vga",
+    "pixel",
+    "belt",
+    "sash",
+    "obi",
+    "cloth",
+    "rust",
+    "terracotta",
+    "crimson",
+    "monk",
+    "martial",
+    "no-pouches"
+  ],
+  "file": "belt/monk-rust-sash-amiga.glb",
+  "mirror": false,
+  "source": "parametric-clean+nb3-isolated",
+  "prompt": "wide tightly wrapped burnt-terracotta woven linen martial arts monastery obi waist sash with horizontal folds, no buckle, Amiga VGA pixel RPG asset",
+  "rawTris": 840,
+  "tris": 840,
+  "verts": 2520,
+  "uvIslands": 8,
+  "glbBytes": 638168,
+  "boundsMin": [
+    -0.4962,
+    -0.0925,
+    -0.3662
+  ],
+  "boundsMax": [
+    0.4962,
+    0.0925,
+    0.3884
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.07,
+      1.55,
+      1.08
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T07:53:40Z"
+}

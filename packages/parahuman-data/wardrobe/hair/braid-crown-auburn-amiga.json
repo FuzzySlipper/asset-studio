@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braid-crown-auburn-amiga",
+  "slot": "hair",
+  "label": "Braided Crown Updo Hairpiece (Amiga Auburn)",
+  "tags": [
+    "female",
+    "updo",
+    "braid",
+    "crown",
+    "bun",
+    "chignon",
+    "auburn",
+    "copper",
+    "tavern",
+    "villager",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/braid-crown-auburn-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "",
+  "rawTris": 1343122,
+  "tris": 7800,
+  "verts": 6924,
+  "uvIslands": 100,
+  "glbBytes": 384656,
+  "boundsMin": [
+    -0.9594,
+    -1.0068,
+    -1.0001
+  ],
+  "boundsMax": [
+    0.9644,
+    1.0092,
+    1.0184
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.09,
+      1.11,
+      1.13
+    ],
+    "offsetM": [
+      0.0,
+      0.012,
+      -0.008
+    ]
+  },
+  "updatedAt": "2026-12-10T14:44:50Z"
+}

@@ -151,56 +151,55 @@ export function ensureBuiltinArchetypes(): void {
         // Broaden shoulder/upper-chest frame smoothly (carries arms cleanly outward)
         const latFade = smoothstep(0.03, 0.21, ax);
         const upperBand = smoothstep(0.55, 0.74, yn) * (1 - smoothstep(0.84, 0.90, yn));
-        dx += sx * 0.017 * latFade * upperBand;
+        dx += sx * 0.013 * latFade * upperBand;
 
         const torsoMask = 1 - smoothstep(0.16, 0.25, ax);
         // Thick sculpted ribcage & pectoral depth + broad upper back / lats
         const chestBand = gaussian(yn - 0.745, 0.062) * torsoMask;
-        dz += (z >= 0 ? 0.030 : -0.022) * chestBand * smoothstep(0.0, 0.05, Math.abs(z) + 0.02);
+        dz += (z >= 0 ? 0.022 : -0.016) * chestBand * smoothstep(0.0, 0.05, Math.abs(z) + 0.02);
         // Extra anterior pec shelf
         const pec = gaussian(yn - 0.74, 0.042) * smoothstep(0.012, 0.085, ax) * smoothstep(0.0, 0.06, z) * torsoMask;
-        dz += 0.018 * pec;
+        dz += 0.013 * pec;
         // Lats flaring out below the armpits
         const lat = gaussian(yn - 0.71, 0.055) * smoothstep(0.06, 0.16, ax) * torsoMask;
-        dx += sx * 0.016 * lat;
-        dz -= smoothstep(0.01, -0.05, z) * 0.014 * lat;
-        // Steep heroic trapezius rise from neck to outer delts
-        const trap = gaussian(yn - 0.822, 0.036) * smoothstep(0.025, 0.11, ax) * (1 - smoothstep(0.16, 0.26, ax));
-        dy += 0.020 * trap;
-        dz -= smoothstep(0.02, -0.05, z) * 0.012 * trap;
+        dx += sx * 0.012 * lat;
+        dz -= smoothstep(0.01, -0.05, z) * 0.010 * lat;
+        // Heroic trapezius rise from neck to outer delts (athletic, not neck-swallowing)
+        const trap = gaussian(yn - 0.822, 0.034) * smoothstep(0.03, 0.11, ax) * (1 - smoothstep(0.16, 0.25, ax));
+        dy += 0.010 * trap;
+        dz -= smoothstep(0.02, -0.05, z) * 0.007 * trap;
         // Muscular neck thickening
         const neck = gaussian(yn - 0.855, 0.028) * (1 - smoothstep(0.06, 0.11, ax));
-        dx += sx * 0.010 * neck;
-        dz += Math.sign(z) * 0.008 * neck;
-        // Ripped V-taper waist + anterior abs depth
+        dx += sx * 0.007 * neck;
+        dz += Math.sign(z) * 0.005 * neck;
+        // Athletic V-taper waist (clean front/back depth, no potbelly)
         const waist = gaussian(yn - 0.605, 0.055) * torsoMask;
-        dx -= sx * ax * 0.040 * waist;
-        dz += smoothstep(0.01, 0.07, z) * 0.018 * waist;
+        dx -= sx * ax * 0.030 * waist;
+        dz += smoothstep(0.01, 0.07, z) * 0.006 * waist;
 
-        // Radial deltoid cap + thick bicep/tricep + strong forearm (round 3D muscle!)
+        // Radial deltoid cap + athletic bicep/tricep + strong forearm
         if (region === 0 || region === 3 || region === 4) {
-          const ua = limbRadial(x, y, z, lm.shoulderL, lm.elbowL, lm.shoulderR, lm.elbowR, 0.15, (t) => {
-            // Bulbous deltoid cap at t~0.10 + thick bicep/tricep belly at t~0.55
-            const delt = 0.028 * gaussian(t - 0.10, 0.22);
-            const bicep = 0.026 * gaussian(t - 0.56, 0.30);
+          const ua = limbRadial(x, y, z, lm.shoulderL, lm.elbowL, lm.shoulderR, lm.elbowR, 0.14, (t) => {
+            const delt = 0.016 * gaussian(t - 0.12, 0.22);
+            const bicep = 0.015 * gaussian(t - 0.55, 0.30);
             return (delt + bicep) * (1 - smoothstep(0.88, 1.0, t) * 0.4);
           });
           dx += ua[0]; dy += ua[1]; dz += ua[2];
         }
         if (region === 3 || region === 4) {
-          const fa = limbRadial(x, y, z, lm.elbowL, lm.wristL, lm.elbowR, lm.wristR, 0.11, (t) => {
-            return 0.021 * gaussian(t - 0.30, 0.34) * (1 - smoothstep(0.75, 0.98, t));
+          const fa = limbRadial(x, y, z, lm.elbowL, lm.wristL, lm.elbowR, lm.wristR, 0.10, (t) => {
+            return 0.013 * gaussian(t - 0.30, 0.34) * (1 - smoothstep(0.75, 0.98, t));
           });
           dx += fa[0]; dy += fa[1]; dz += fa[2];
         }
 
-        // Heavy sculpted quads & calves (radial around femur & tibia)
+        // Strong athletic quads & calves (grounded, not ballooned)
         if (region === 7 || region === 8) {
-          const th = limbRadial(x, y, z, lm.hipL, lm.kneeL, lm.hipR, lm.kneeR, 0.17, (t) => {
-            return 0.028 * gaussian(t - 0.45, 0.34) * smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.82, 1.0, t) * 0.55);
+          const th = limbRadial(x, y, z, lm.hipL, lm.kneeL, lm.hipR, lm.kneeR, 0.16, (t) => {
+            return 0.016 * gaussian(t - 0.45, 0.34) * smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.82, 1.0, t) * 0.55);
           });
-          const cf = limbRadial(x, y, z, lm.kneeL, lm.ankleL, lm.kneeR, lm.ankleR, 0.13, (t) => {
-            return 0.019 * gaussian(t - 0.32, 0.30) * smoothstep(0.05, 0.16, t) * (1 - smoothstep(0.72, 0.96, t));
+          const cf = limbRadial(x, y, z, lm.kneeL, lm.ankleL, lm.kneeR, lm.ankleR, 0.12, (t) => {
+            return 0.012 * gaussian(t - 0.32, 0.30) * smoothstep(0.05, 0.16, t) * (1 - smoothstep(0.72, 0.96, t));
           });
           dx += th[0] + cf[0]; dy += th[1] + cf[1]; dz += th[2] + cf[2];
         }
@@ -231,11 +230,11 @@ export function ensureBuiltinArchetypes(): void {
         dx += sx * 0.030 * smoothstep(0.02, 0.14, ax) * barrel;
         dz += (z >= 0 ? 0.028 : -0.020) * barrel;
 
-        // Prominent rounded overhanging gut centered around yNorm ~ 0.61
-        const bellyFwd = gaussian(yn - 0.61, 0.082) * smoothstep(-0.02, 0.06, z) * (1 - smoothstep(0.12, 0.22, ax)) * trunkMask;
-        dz += 0.064 * bellyFwd;
-        // Slight natural gravity sag on the lower belly
-        dy -= 0.012 * gaussian(yn - 0.575, 0.048) * smoothstep(0.02, 0.08, z) * (1 - smoothstep(0.10, 0.19, ax));
+        // Rounded barrel belly without a pinched pointy overhang
+        const bellyFwd = gaussian(yn - 0.625, 0.105) * smoothstep(-0.02, 0.06, z) * (1 - smoothstep(0.13, 0.23, ax)) * trunkMask;
+        dz += 0.036 * bellyFwd;
+        // Subtle natural weight on the lower belly
+        dy -= 0.005 * gaussian(yn - 0.585, 0.055) * smoothstep(0.02, 0.08, z) * (1 - smoothstep(0.10, 0.19, ax));
 
         // Carry arms slightly wider so they clear the barrel flanks cleanly
         if (region === 3 || region === 4) {
@@ -323,32 +322,32 @@ export function ensureBuiltinArchetypes(): void {
         const ax = Math.abs(x);
         let dx = 0, dy = 0, dz = 0;
 
-        // Full natural heavy bust over MPFB2's exact breast vertex mask:
-        // forward projection + gentle gravity drop + soft natural outward fullness
+        // Balanced natural athletic bust over MPFB2's exact breast vertex mask
         const bm = breastMask[i];
         if (bm > 0.001) {
-          dz += 0.036 * bm;
-          dy -= 0.018 * bm;
-          dx += sx * 0.008 * bm;
+          const round = Math.pow(bm, 0.72);
+          dz += 0.015 * round;
+          dy -= 0.004 * bm;
+          dx += sx * 0.004 * bm;
         }
 
         const trunkMask = 1 - smoothstep(0.16, 0.24, ax);
         // Defined athletic waist (natural curve, not wasp-thin)
         const waist = gaussian(yn - 0.625, 0.052) * trunkMask;
-        dx -= sx * ax * 0.055 * waist;
-        // Full rounded hips & glutes (athletic dancer sweep, not pear-shaped)
+        dx -= sx * ax * 0.040 * waist;
+        // Grounded athletic hips & glutes
         const hip = gaussian(yn - 0.50, 0.062) * smoothstep(0.03, 0.13, ax) * trunkMask;
-        dx += sx * 0.009 * hip;
+        dx += sx * 0.006 * hip;
         const glute = gaussian(yn - 0.505, 0.055) * smoothstep(0.01, -0.06, z) * trunkMask;
-        dz -= 0.016 * glute;
+        dz -= 0.007 * glute;
 
         // Strong athletic dancer thighs & calves
         if (region === 7 || region === 8) {
-          const th = limbRadial(x, y, z, lm.hipL, lm.kneeL, lm.hipR, lm.kneeR, 0.16, (t) => {
-            return 0.017 * gaussian(t - 0.44, 0.35) * smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.82, 1.0, t) * 0.55);
+          const th = limbRadial(x, y, z, lm.hipL, lm.kneeL, lm.hipR, lm.kneeR, 0.15, (t) => {
+            return 0.009 * gaussian(t - 0.44, 0.35) * smoothstep(0.0, 0.12, t) * (1 - smoothstep(0.82, 1.0, t) * 0.55);
           });
-          const cf = limbRadial(x, y, z, lm.kneeL, lm.ankleL, lm.kneeR, lm.ankleR, 0.12, (t) => {
-            return 0.009 * gaussian(t - 0.32, 0.28) * (1 - smoothstep(0.70, 0.96, t));
+          const cf = limbRadial(x, y, z, lm.kneeL, lm.ankleL, lm.kneeR, lm.ankleR, 0.11, (t) => {
+            return 0.006 * gaussian(t - 0.32, 0.28) * (1 - smoothstep(0.70, 0.96, t));
           });
           dx += th[0] + cf[0]; dy += th[1] + cf[1]; dz += th[2] + cf[2];
         }
@@ -372,27 +371,26 @@ export function ensureBuiltinArchetypes(): void {
         const ax = Math.abs(x);
         let dx = 0, dy = 0, dz = 0;
 
-        // Full, rounded, lifted bust over MPFB2's exact breast vertex mask (using smooth
-        // concave-free sqrt fullness so upper & lower slopes stay round, never conical!)
+        // Graceful rounded bust over MPFB2's exact breast vertex mask
         const bm = breastMask[i];
         if (bm > 0.001) {
-          const round = Math.pow(bm, 0.65);
-          dz += 0.032 * round;
-          dy += 0.006 * bm;
-          dx += sx * 0.008 * round;
+          const round = Math.pow(bm, 0.70);
+          dz += 0.014 * round;
+          dy += 0.004 * bm;
+          dx += sx * 0.004 * round;
         }
 
         const trunkMask = 1 - smoothstep(0.16, 0.23, ax);
-        // Dramatic slender fantasy waist
-        const waist = gaussian(yn - 0.63, 0.050) * trunkMask;
-        dx -= sx * ax * 0.115 * waist;
-        dz -= z * 0.06 * waist;
+        // Slender fantasy waist (proportional, not pinched)
+        const waist = gaussian(yn - 0.63, 0.052) * trunkMask;
+        dx -= sx * ax * 0.052 * waist;
+        dz -= z * 0.03 * waist;
 
-        // Generous sweeping hips & glutes
+        // Balanced graceful hips & glutes
         const hip = gaussian(yn - 0.495, 0.062) * smoothstep(0.03, 0.13, ax) * trunkMask;
-        dx += sx * 0.018 * hip;
+        dx += sx * 0.008 * hip;
         const glute = gaussian(yn - 0.50, 0.052) * smoothstep(0.01, -0.06, z) * trunkMask;
-        dz -= 0.018 * glute;
+        dz -= 0.008 * glute;
 
         // Delicate slender arms
         if (region === 3 || region === 4) {
