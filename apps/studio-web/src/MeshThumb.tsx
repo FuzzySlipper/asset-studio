@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { MESH_THUMBNAIL_VERSION, renderMeshThumbnail } from '@asset-studio/viewer-mesh';
 import { mediaUrl, type AssetFile } from './api.js';
-import { pluginLoadersReady } from './PluginTabView.js';
+import { ensureProjectMeshLoaders } from './PluginTabView.js';
 
 // Rendered mesh thumbnails, cached in IndexedDB by file content hash so a grid of meshes
 // renders once per file version rather than on every visit.
@@ -62,7 +62,7 @@ function loadMeshThumbUrl(projectId: string, file: AssetFile, textureBase?: stri
     entry = (async () => {
       const cached = await idbGet(key);
       if (cached) return URL.createObjectURL(cached);
-      await pluginLoadersReady();
+      await ensureProjectMeshLoaders(projectId, file.path);
       try {
         const blob = await renderMeshThumbnail(mediaUrl(projectId, file), { size: THUMB_SIZE, textureBase });
         void idbPut(key, blob);

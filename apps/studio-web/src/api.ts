@@ -6,6 +6,7 @@ export interface PluginSummary {
   group?: string;
   pinToTopBar?: boolean;
   uiModule?: string;
+  preload?: boolean;
   slots?: string[];
   apiProxy?: {
     service?: string;

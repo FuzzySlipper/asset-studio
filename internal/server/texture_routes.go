@@ -55,10 +55,22 @@ func (s *Server) resolveAssetDirFromQueryOrBody(rt *ProjectRuntime, assetID stri
 }
 
 func (s *Server) handleTextureReviewGet(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
-	assetID := r.URL.Query().Get("asset")
+	assetID := strings.TrimSpace(r.URL.Query().Get("asset"))
+	if assetID == "" {
+		writeError(w, http.StatusBadRequest, "missing asset id")
+		return
+	}
 	dir, err := s.resolveAssetDirFromQueryOrBody(rt, assetID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		// Runtime-only catalog meshes (e.g. content/game/creatures/*) don't have a writable
+		// orbit/vdtm review directory; report supported=false with 200 instead of noisy 404s.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"asset":     assetID,
+			"supported": false,
+			"hasMask":   false,
+			"ops":       []any{},
+		})
 		return
 	}
 	vdtmDir := filepath.Join(dir, "orbit", "vdtm")
@@ -67,10 +79,11 @@ func (s *Server) handleTextureReviewGet(rt *ProjectRuntime, w http.ResponseWrite
 	editsPath := filepath.Join(vdtmDir, "texture_edits.json")
 
 	resp := map[string]any{
-		"ok":      true,
-		"asset":   assetID,
-		"hasMask": false,
-		"ops":     []any{},
+		"ok":        true,
+		"asset":     assetID,
+		"supported": true,
+		"hasMask":   false,
+		"ops":       []any{},
 	}
 	if raw, err := os.ReadFile(maskPath); err == nil && len(raw) > 0 {
 		resp["hasMask"] = true

@@ -243,6 +243,9 @@ func (idx *Indexer) scanCategoryRule(
 		if !ok {
 			return nil
 		}
+		if claimed[af.Path] {
+			return nil
+		}
 		claimed[af.Path] = true
 		relToCat, _ := filepath.Rel(rtDir, p)
 		relToCat = filepath.ToSlash(relToCat)

@@ -165,3 +165,64 @@ func TestPickPrimaryPrefersTexturedGLB(t *testing.T) {
 		t.Fatalf("expected textured.glb as primary, got %+v", got)
 	}
 }
+
+func TestCatalogFirstClaimWinsAcrossOverlappingRules(t *testing.T) {
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "content/game/flora/trees"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "content/game/flora/trees/oak.glb"), []byte("oak-glb"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "content/game/flora/trees/oak.png"), []byte("oak-png"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "content/game/flora/grass.glb"), []byte("grass-glb"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "content/game/flora/notes.json"), []byte(`{}`), 0o644)
+
+	// Narrower subfolder + extension rules ahead of broader catch-all rules: first rule claims each file.
+	cfg := &config.ProjectConfig{
+		Schema:  config.ProjectSchema,
+		Project: "overlap-test",
+		RootDir: root,
+		Mounts: map[string]config.MountConfig{
+			"runtime": {Path: "content/game", ReadOnly: true},
+		},
+		Catalog: config.CatalogConfig{
+			EnforceFullCoverage: true,
+			Categories: []config.CategoryRule{
+				{ID: "trees", Runtime: "content/game/flora/trees", GroupBy: "file"},
+				{ID: "flora-meshes", Runtime: "content/game/flora", Extensions: []string{".glb"}, GroupBy: "file"},
+				{ID: "flora-other", Runtime: "content/game/flora", GroupBy: "file"},
+			},
+		},
+	}
+
+	snap, err := NewIndexer(cfg).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.UnclaimedFiles) != 0 {
+		t.Fatalf("expected 0 unclaimed files, got %+v", snap.UnclaimedFiles)
+	}
+	seenPaths := map[string]string{}
+	byID := map[string]AssetRecord{}
+	for _, r := range snap.Records {
+		if _, dup := byID[r.ID]; dup {
+			t.Fatalf("duplicate record id %q", r.ID)
+		}
+		byID[r.ID] = r
+		for _, f := range r.RuntimeFiles {
+			if prev, dup := seenPaths[f.Path]; dup {
+				t.Fatalf("file %q claimed twice: %q and %q", f.Path, prev, r.ID)
+			}
+			seenPaths[f.Path] = r.ID
+		}
+	}
+	if len(snap.Records) != 3 {
+		t.Fatalf("expected 3 records (trees/oak, flora-meshes/grass, flora-other/notes), got %d: %+v", len(snap.Records), snap.Records)
+	}
+	if _, ok := byID["trees/oak"]; !ok {
+		t.Fatalf("expected trees/oak, got %+v", byID)
+	}
+	if _, ok := byID["flora-meshes/grass"]; !ok {
+		t.Fatalf("expected flora-meshes/grass, got %+v", byID)
+	}
+	if _, ok := byID["flora-other/notes"]; !ok {
+		t.Fatalf("expected flora-other/notes, got %+v", byID)
+	}
+}

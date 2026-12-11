@@ -84,12 +84,42 @@ export function resolvePluginModuleUrl(projectId: string, plugin: PluginSummary)
   return `${apiBase(projectId)}/ext/${encodeURIComponent(plugin.id)}/${raw.replace(/^\/+/, '')}`;
 }
 
-const preloadedPluginUrls = new Set<string>();
+const BUILTIN_MESH_EXTS = ['.glb', '.gltf', '.prop-mesh.json'];
+
+/** Returns true for mesh extensions handled natively by `@asset-studio/viewer-mesh`. */
+export function isBuiltinMeshPath(urlOrPath: string): boolean {
+  const clean = urlOrPath.split('?')[0].split('#')[0].toLowerCase();
+  return BUILTIN_MESH_EXTS.some((ext) => clean.endsWith(ext));
+}
+
+const pluginImportPromises = new Map<string, Promise<void>>();
 const pendingPluginPreloads = new Set<Promise<void>>();
+const projectPluginsMap = new Map<string, PluginSummary[]>();
+const projectPluginsWaiters = new Map<string, Array<() => void>>();
+
+function preloadPluginUrl(url: string): Promise<void> {
+  if (!url) return Promise.resolve();
+  const existing = pluginImportPromises.get(url);
+  if (existing) return existing;
+  const pending: Promise<void> = dynamicImport(url)
+    .then((mod) => registerPluginMeshLoaders(mod))
+    .catch(() => {
+      pluginImportPromises.delete(url);
+    })
+    .finally(() => {
+      pendingPluginPreloads.delete(pending);
+    });
+  pluginImportPromises.set(url, pending);
+  pendingPluginPreloads.add(pending);
+  return pending;
+}
+
+function shouldEagerPreload(plugin: PluginSummary): boolean {
+  return plugin.preload === true || Boolean(plugin.slots?.includes('mesh-loader'));
+}
 
 /**
- * Resolves once every plugin module preload started so far has settled, so callers that
- * render meshes outside `<as-mesh-viewer>` (e.g. grid thumbnails) see plugin `meshLoaders`.
+ * Resolves once every plugin module preload currently in flight has settled.
  */
 export async function pluginLoadersReady(): Promise<void> {
   while (pendingPluginPreloads.size) {
@@ -107,26 +137,58 @@ export function registerPluginMeshLoaders(mod: LoadedPluginModule): void {
 }
 
 /**
- * Eagerly imports project plugin UI modules that declare `uiModule` so any exported
- * `meshLoaders` (e.g. `.rstatmsh`) are registered in `<as-mesh-viewer>` even before
- * the user visits the plugin tab.
+ * Registers the active project's plugin list without eagerly importing tab-only or
+ * inspector `uiModule` bundles on page load. Only plugins that explicitly opt in
+ * (`preload: true` or `"mesh-loader"` slot) are imported eagerly; all others are
+ * loaded lazily when their tab/inspector opens or when a custom mesh format is rendered.
  */
-export function preloadProjectPluginLoaders(projectId: string, plugins: PluginSummary[]): void {
-  if (!projectId || !plugins?.length) return;
-  for (const plugin of plugins) {
-    const url = resolvePluginModuleUrl(projectId, plugin);
-    if (!url || preloadedPluginUrls.has(url)) continue;
-    preloadedPluginUrls.add(url);
-    const pending: Promise<void> = dynamicImport(url)
-      .then((mod) => registerPluginMeshLoaders(mod))
-      .catch(() => {
-        preloadedPluginUrls.delete(url);
-      })
-      .finally(() => {
-        pendingPluginPreloads.delete(pending);
-      });
-    pendingPluginPreloads.add(pending);
+export function registerProjectPlugins(projectId: string, plugins: PluginSummary[]): void {
+  if (!projectId) return;
+  projectPluginsMap.set(projectId, plugins);
+  const waiters = projectPluginsWaiters.get(projectId);
+  if (waiters) {
+    projectPluginsWaiters.delete(projectId);
+    for (const resolve of waiters) resolve();
   }
+  for (const plugin of plugins) {
+    if (!shouldEagerPreload(plugin)) continue;
+    const url = resolvePluginModuleUrl(projectId, plugin);
+    if (url) void preloadPluginUrl(url);
+  }
+}
+
+/**
+ * Ensures any project plugin `meshLoaders` needed for `urlOrPath` are imported and
+ * registered before rendering. Built-in mesh formats (`.glb`, `.gltf`, `.prop-mesh.json`)
+ * return immediately with zero plugin imports.
+ */
+export async function ensureProjectMeshLoaders(projectId: string, urlOrPath: string): Promise<void> {
+  if (!projectId || !urlOrPath || isBuiltinMeshPath(urlOrPath)) return;
+  if (!projectPluginsMap.has(projectId)) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const list = projectPluginsWaiters.get(projectId) ?? [];
+      list.push(done);
+      projectPluginsWaiters.set(projectId, list);
+      setTimeout(done, 5000);
+    });
+  }
+  const plugins = projectPluginsMap.get(projectId) ?? [];
+  const withUI = plugins.filter((p) => Boolean(resolvePluginModuleUrl(projectId, p)));
+  if (!withUI.length) return;
+  const explicit = withUI.filter(shouldEagerPreload);
+  const targets = explicit.length > 0 ? explicit : withUI;
+  await Promise.all(targets.map((p) => preloadPluginUrl(resolvePluginModuleUrl(projectId, p))));
+}
+
+/** @deprecated Use `registerProjectPlugins` instead. */
+export function preloadProjectPluginLoaders(projectId: string, plugins: PluginSummary[]): void {
+  registerProjectPlugins(projectId, plugins);
 }
 
 export function PluginTabView({

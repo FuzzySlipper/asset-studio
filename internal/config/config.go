@@ -132,6 +132,7 @@ type PluginConfig struct {
 	Group         string             `json:"group,omitempty"`       // optional sidebar group heading (e.g. "World", "Towns")
 	PinToTopBar   *bool              `json:"pinToTopBar,omitempty"` // explicit top-bar pinning override for multi-plugin projects
 	UIModule      string             `json:"uiModule,omitempty"`
+	Preload       bool               `json:"preload,omitempty"` // eagerly import uiModule on project load (otherwise lazy-loaded on tab/inspector/custom-mesh use)
 	Slots         []string           `json:"slots,omitempty"`
 	AliasEndpoint string             `json:"aliasEndpoint,omitempty"`
 	APIProxy      *PluginProxyConfig `json:"apiProxy,omitempty"`

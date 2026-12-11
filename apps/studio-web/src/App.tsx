@@ -39,7 +39,13 @@ import { AttachmentStudioView } from './AttachmentStudioView.js';
 import { StyleStudioView } from './StyleStudioView.js';
 import { SoundBankStudioView } from './SoundBankStudioView.js';
 import { VignetteStudioView } from './VignetteStudioView.js';
-import { PluginInspectorSlot, PluginTabView, preloadProjectPluginLoaders } from './PluginTabView.js';
+import {
+  PluginInspectorSlot,
+  PluginTabView,
+  ensureProjectMeshLoaders,
+  isBuiltinMeshPath,
+  registerProjectPlugins,
+} from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
 import { ImageGenStudioView } from './ImageGenStudioView.js';
@@ -411,8 +417,9 @@ export function App() {
 
   const activeProjectSummary = projectsMeta?.projects.find((p) => p.id === route.project);
   useEffect(() => {
-    preloadProjectPluginLoaders(effectiveProject, activeProjectSummary?.plugins ?? []);
-  }, [effectiveProject, activeProjectSummary?.plugins]);
+    if (!projectsMeta || !effectiveProject) return;
+    registerProjectPlugins(effectiveProject, activeProjectSummary?.plugins ?? []);
+  }, [projectsMeta, effectiveProject, activeProjectSummary]);
   const openAnnCount = annotations.filter((a) => a.status === 'open').length;
   const openFlagCount = diskFlags.filter((f) => f.status !== 'resolved').length;
   const totalOpenQueue = openAnnCount + openFlagCount;
@@ -1676,6 +1683,24 @@ function AssetDetailView({
     }
   }, [currentKind, currentUrl, meshRev]);
 
+  const [meshLoadersReady, setMeshLoadersReady] = useState<boolean>(
+    () => currentKind !== 'mesh' || !currentUrl || isBuiltinMeshPath(currentUrl),
+  );
+  useEffect(() => {
+    if (currentKind !== 'mesh' || !currentUrl || isBuiltinMeshPath(currentUrl)) {
+      setMeshLoadersReady(true);
+      return;
+    }
+    let alive = true;
+    setMeshLoadersReady(false);
+    void ensureProjectMeshLoaders(projectId, currentUrl).finally(() => {
+      if (alive) setMeshLoadersReady(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, currentKind, currentUrl]);
+
   useEffect(() => {
     if (currentKind !== 'mesh') return;
     let alive = true;
@@ -2545,7 +2570,7 @@ function AssetDetailView({
             ) : currentKind === 'mesh' && currentUrl ? (
               <as-mesh-viewer
                 ref={meshElRef as never}
-                src={meshDisplayUrl}
+                src={meshLoadersReady ? meshDisplayUrl : undefined}
                 hide-toolbar="true"
                 wireframe={stagePrefs.mesh.wireframe ? 'true' : 'false'}
                 grid={stagePrefs.mesh.grid ? 'true' : 'false'}
