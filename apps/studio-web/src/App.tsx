@@ -55,6 +55,8 @@ import { MeshThumb, recordMeshFile } from './MeshThumb.js';
 import { StageSurfaceBar, type StageSurfaceTab } from './StageSurfaceBar.js';
 import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js';
 import { TextFileView, isTextPreviewable } from './TextFileView.js';
+import { DataEditorView } from './DataEditorView.js';
+import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
 
 const PORTRAIT_STATES = ['base', 'hurt', 'critical', 'dead', 'guarding', 'poisoned'] as const;
 type PortraitState = (typeof PORTRAIT_STATES)[number];
@@ -146,6 +148,9 @@ export function App() {
       const next: RouteState = { ...prev, ...patch };
       if (patch.tab !== undefined && patch.tab !== prev.tab && patch.pluginView === undefined) {
         next.pluginView = '';
+      }
+      if (patch.tab !== undefined && patch.tab !== prev.tab && patch.dataRecord === undefined) {
+        next.dataRecord = '';
       }
       pushRoute(next, opts?.replace ?? false);
       return next;
@@ -454,6 +459,18 @@ export function App() {
     }
     return Array.from(groups.entries());
   }, [tabPlugins]);
+  const projectDataCollections = activeProjectSummary?.dataCollections ?? [];
+  const projectLinkifiers = activeProjectSummary?.linkifiers ?? [];
+  const groupedSidebarDataCollections = useMemo(() => {
+    const groups = new Map<string, DataCollectionConfig[]>();
+    for (const col of projectDataCollections) {
+      const label = (col.group ?? '').trim() || 'Game Data';
+      const bucket = groups.get(label) ?? [];
+      bucket.push(col);
+      groups.set(label, bucket);
+    }
+    return Array.from(groups.entries());
+  }, [projectDataCollections]);
   const catalogIdSet = useMemo(() => new Set(records.map((r) => r.id)), [records]);
   const nonCatalogReviews = useMemo(
     () =>
@@ -779,6 +796,28 @@ export function App() {
             </button>
           ))}
 
+          {groupedSidebarDataCollections.map(([groupTitle, groupCols]) => (
+            <>
+              <div key={`data-hdr-${groupTitle}`} class="as-nav-section">{groupTitle}</div>
+              {groupCols.map((col) => {
+                const tabId = `data:${col.id}` as NavTab;
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    class={`as-nav-item ${!selectedAsset && route.tab === tabId ? 'active' : ''}`}
+                    onClick={() => navigate({ tab: tabId, assetId: '', dataRecord: '' })}
+                  >
+                    <span class="as-nav-left">
+                      <span class="as-nav-thumb">{col.icon || '📋'}</span>
+                      <span class="as-nav-label">{col.label || col.id}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          ))}
+
           {groupedSidebarPlugins.map(([groupTitle, groupItems]) => (
             <>
               <div key={`hdr-${groupTitle}`} class="as-nav-section">{groupTitle}</div>
@@ -821,10 +860,15 @@ export function App() {
               stagePrefs={stagePrefs}
               mountTextureBases={activeProjectSummary?.mountTextureBases}
               categoryTextureBases={activeProjectSummary?.categoryTextureBases}
+              dataCollections={projectDataCollections}
+              linkifiers={projectLinkifiers}
               inspectorPlugins={(activeProjectSummary?.plugins ?? []).filter((p) => p.slots?.includes('inspector'))}
               onPluginNavigate={(pluginId, path) => navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path })}
               onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
               onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
+              onOpenDataRecord={(colId, recId) =>
+                navigate({ tab: `data:${colId}` as NavTab, dataRecord: recId ?? '', assetId: '', pluginView: '' })
+              }
               onOpenParahumanEditor={(dir) => {
                 setParahumanEditDir(dir);
                 navigate({ tab: 'editor-parahuman', assetId: '', pluginView: '' });
@@ -1429,7 +1473,33 @@ export function App() {
               onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId, pluginView: '' })}
               onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
               onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '', pluginView: '' })}
+              onOpenDataRecord={(colId, recId) =>
+                navigate({ tab: `data:${colId}` as NavTab, dataRecord: recId ?? '', assetId: '', pluginView: '' })
+              }
               onReloadManifest={() => reloadManifestForProject(route.project)}
+              onToast={showToast}
+            />
+          ) : route.tab.startsWith('data:') ? (
+            <DataEditorView
+              projectId={effectiveProject}
+              collectionId={route.tab.slice('data:'.length)}
+              selectedRecordId={route.dataRecord ?? ''}
+              catalogRecords={records}
+              linkifiers={projectLinkifiers}
+              onSelectRecord={(recId, opts) => navigate({ dataRecord: recId }, opts)}
+              onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId })}
+              onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '' })}
+              onOpenPipeline={(dir) => navigate({ tab: 'pipelines', pipelineDir: dir, assetId: '' })}
+              onOpenEditor={(editorId) => {
+                const tabId = (editorId.startsWith('editor-') ? editorId : `editor-${editorId}`) as NavTab;
+                navigate({ tab: tabId, assetId: '' });
+              }}
+              onOpenPlugin={(pluginId, path) =>
+                navigate({ tab: `plugin:${pluginId}` as NavTab, pluginView: path ?? '', assetId: '' })
+              }
+              onOpenDataRecord={(colId, recId) =>
+                navigate({ tab: `data:${colId}` as NavTab, dataRecord: recId ?? '', assetId: '' })
+              }
               onToast={showToast}
             />
           ) : (
@@ -1458,10 +1528,13 @@ function AssetDetailView({
   stagePrefs,
   mountTextureBases,
   categoryTextureBases,
+  dataCollections,
+  linkifiers,
   inspectorPlugins,
   onPluginNavigate,
   onOpenConcept,
   onOpenPipeline,
+  onOpenDataRecord,
   onOpenParahumanEditor,
   onUpdateStagePrefs,
   onBack,
@@ -1487,10 +1560,13 @@ function AssetDetailView({
   stagePrefs: StagePrefs;
   mountTextureBases?: Record<string, string>;
   categoryTextureBases?: Record<string, string>;
+  dataCollections?: DataCollectionConfig[];
+  linkifiers?: LinkifierRule[];
   inspectorPlugins: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
   onPluginNavigate: (pluginId: string, path: string) => void;
   onOpenConcept?: (subject: string) => void;
   onOpenPipeline?: (dir: string) => void;
+  onOpenDataRecord?: (collectionId: string, recordId?: string) => void;
   onOpenParahumanEditor?: (dir: string) => void;
   onUpdateStagePrefs: (updater: (prev: StagePrefs) => StagePrefs) => void;
   onBack: () => void;
@@ -2727,6 +2803,9 @@ function AssetDetailView({
                 url={currentUrl}
                 path={currentFile.path}
                 bytes={currentFile.bytes}
+                dataCollections={dataCollections}
+                linkifiers={linkifiers}
+                onOpenDataCollection={onOpenDataRecord ? (colId) => onOpenDataRecord(colId) : undefined}
                 onToast={onToast}
               />
             ) : (
@@ -3019,6 +3098,7 @@ function AssetDetailView({
               onOpenAsset={onSelectAsset}
               onOpenConcept={onOpenConcept}
               onOpenPipeline={onOpenPipeline}
+              onOpenDataRecord={onOpenDataRecord}
               onToast={onToast}
             />
           ))}

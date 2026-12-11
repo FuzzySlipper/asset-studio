@@ -18,6 +18,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/plugins"
 )
 
@@ -738,7 +739,7 @@ func (s *Server) buildWorktreeRuntime(
 ) *ProjectRuntime {
 	// Prefer the worktree's own asset-studio.json if present; otherwise clone main's config rooted at wtPath.
 	var wtCfg *config.ProjectConfig
-	if loaded, err := config.LoadProject(wtPath); err == nil {
+	if loaded, err := config.LoadProject(wtPath); err == nil && loaded.ConfigPath != "" {
 		wtCfg = loaded
 	} else {
 		cp := *mainRT.Config
@@ -756,11 +757,14 @@ func (s *Server) buildWorktreeRuntime(
 		}
 	}
 
+	wtPS := packstore.New(wtPath)
+	wtPS.SetReadOnlyPaths(wtCfg.ReadOnlyPaths())
+
 	return &ProjectRuntime{
 		Config:        wtCfg,
 		Indexer:       catalog.NewIndexer(wtCfg), // lazy: Build() runs only if /catalog is requested
 		Store:         mainRT.Store,              // shared read-only against main
-		PackStore:     mainRT.PackStore,
+		PackStore:     wtPS,
 		ImageGen:      mainRT.ImageGen,
 		Plugins:       pm,
 		IsWorktree:    true,

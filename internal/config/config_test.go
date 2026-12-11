@@ -112,3 +112,52 @@ func TestLoadHubScanDirsAndStoreDir(t *testing.T) {
 		t.Fatalf("expected media-bearing campaign module xeen-cover, got %+v", projects[2])
 	}
 }
+
+func TestLoadProjectDataCollectionsAndLinkifiers(t *testing.T) {
+	root := t.TempDir()
+	manifest := `{
+		"schema": "asset-studio/1",
+		"project": "demo-data",
+		"linkifiers": [
+			{"name": "Den Task", "pattern": "#(\\d+)", "url": "den://task/$1"}
+		],
+		"dataCollections": [
+			{
+				"id": "wildlife",
+				"label": "Wildlife Kinds",
+				"group": "Game Data",
+				"sidebar": true,
+				"writable": true,
+				"saveWarning": "Changes world goldens",
+				"wiki": ["wandering-years/wildlife"],
+				"source": {
+					"kind": "pack",
+					"path": "content/game/wildlife/kinds.json",
+					"collectionPath": "kinds",
+					"settingsKeys": ["sizeClasses", "schedules"]
+				},
+				"validate": {"service": "wandering-api", "endpoint": "/validate"},
+				"fields": [
+					{"path": "creatureId", "widget": "assetRef", "category": "creatures"}
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(root, "asset-studio.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadProject(root)
+	if err != nil {
+		t.Fatalf("LoadProject: %v", err)
+	}
+	if len(cfg.Linkifiers) != 1 || cfg.Linkifiers[0].Pattern != `#(\d+)` {
+		t.Fatalf("unexpected linkifiers: %+v", cfg.Linkifiers)
+	}
+	if len(cfg.DataCollections) != 1 {
+		t.Fatalf("expected 1 dataCollection, got %d", len(cfg.DataCollections))
+	}
+	dc := cfg.DataCollections[0]
+	if dc.ID != "wildlife" || !dc.Sidebar || !dc.Writable || dc.Source.CollectionPath != "kinds" || len(dc.Source.SettingsKeys) != 2 || dc.Validate == nil || dc.Validate.Service != "wandering-api" {
+		t.Fatalf("unexpected dataCollection: %+v", dc)
+	}
+}

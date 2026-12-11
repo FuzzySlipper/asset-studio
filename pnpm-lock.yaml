@@ -44,6 +44,9 @@ importers:
       '@asset-studio/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@asset-studio/editor-data':
+        specifier: workspace:*
+        version: link:../../packages/editor-data
       '@asset-studio/editors':
         specifier: workspace:*
         version: link:../../packages/editors
@@ -67,6 +70,8 @@ importers:
         version: 10.26.4
 
   packages/core: {}
+
+  packages/editor-data: {}
 
   packages/editors:
     dependencies:

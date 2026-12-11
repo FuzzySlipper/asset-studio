@@ -1,3 +1,5 @@
+import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
+
 export interface PluginSummary {
   id: string;
   label: string;
@@ -86,6 +88,8 @@ export interface ProjectSummary {
     readOnly?: boolean;
   };
   plugins?: PluginSummary[];
+  dataCollections?: DataCollectionConfig[];
+  linkifiers?: LinkifierRule[];
 }
 
 export interface ReviewBatchItem {

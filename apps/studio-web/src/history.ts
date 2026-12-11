@@ -16,7 +16,8 @@ export type NavTab =
   | 'editor-imggen'
   | 'editor-soundbank'
   | 'editor-vignette'
-  | `plugin:${string}`;
+  | `plugin:${string}`
+  | `data:${string}`;
 
 const VALID_TABS = new Set<string>([
   'overview',
@@ -51,6 +52,7 @@ export interface RouteState {
   search: string;
   reviewFilter: ReviewFilter;
   pluginView?: string;
+  dataRecord?: string;
   conceptSubject?: string;
   pipelineDir?: string;
   igTab?: ImageGenSubTab;
@@ -63,7 +65,9 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get('tab') ?? (params.get('batch') ? 'feed' : 'overview');
   const tab: NavTab =
-    VALID_TABS.has(rawTab) || (rawTab.startsWith('plugin:') && rawTab.length > 'plugin:'.length)
+    VALID_TABS.has(rawTab) ||
+    (rawTab.startsWith('plugin:') && rawTab.length > 'plugin:'.length) ||
+    (rawTab.startsWith('data:') && rawTab.length > 'data:'.length)
       ? (rawTab as NavTab)
       : 'overview';
   const rawFilter = params.get('filter') ?? 'all';
@@ -86,6 +90,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     search: params.get('q') ?? '',
     reviewFilter,
     pluginView: params.get('view') ?? '',
+    dataRecord: params.get('rec') ?? '',
     conceptSubject: params.get('subject') ?? '',
     pipelineDir: params.get('dir') ?? '',
     igTab,
@@ -107,6 +112,9 @@ export function buildRouteURL(state: RouteState): string {
   if (state.reviewFilter && state.reviewFilter !== 'all') params.set('filter', state.reviewFilter);
   if (state.tab.startsWith('plugin:') && state.pluginView) {
     params.set('view', state.pluginView);
+  }
+  if (state.tab.startsWith('data:') && state.dataRecord) {
+    params.set('rec', state.dataRecord);
   }
   if (state.tab === 'concepts' && state.conceptSubject) {
     params.set('subject', state.conceptSubject);

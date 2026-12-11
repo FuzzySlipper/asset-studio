@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { registerMeshLoader, type CustomMeshLoader } from '@asset-studio/viewer-mesh';
+import {
+  registerCollectionEditor,
+  registerPropertyDrawer,
+  type CollectionEditorHooks,
+  type PropertyDrawer,
+} from '@asset-studio/editor-data';
 import { apiBase, apiJson, type PluginSummary } from './api.js';
 
 export interface StudioPluginAssetInfo {
@@ -31,8 +37,14 @@ export interface StudioPluginContext {
   openConcept: (subject: string) => void;
   /** Deep-link directly to Studio's Pipelines tab opened on a character/asset workspace dir. */
   openPipeline: (dir: string) => void;
+  /** Deep-link directly to a declared Data Collection (and optional record ID). */
+  openDataRecord: (collectionId: string, recordId?: string) => void;
   /** Register a custom Three.js mesh loader (e.g. '.rstatmsh') for all <as-mesh-viewer> instances. */
   registerMeshLoader: (extensionOrKind: string, loader: CustomMeshLoader) => void;
+  /** Register a Unity-style custom PropertyDrawer for `@asset-studio/editor-data`. */
+  registerPropertyDrawer: (name: string, drawer: PropertyDrawer) => void;
+  /** Register Unity-style CollectionEditor slot hooks for `@asset-studio/editor-data`. */
+  registerCollectionEditor: (collectionId: string, hooks: CollectionEditorHooks) => void;
   toast: (msg: string) => void;
 }
 
@@ -56,6 +68,10 @@ interface LoadedPluginModule {
   mountInspector?: PluginInspectorMountFn;
   /** Optional map of custom mesh loaders (e.g. `{ '.rstatmsh': loaderFn }`) registered globally into <as-mesh-viewer>. */
   meshLoaders?: Record<string, CustomMeshLoader>;
+  /** Optional map of custom PropertyDrawers registered into `@asset-studio/editor-data`. */
+  propertyDrawers?: Record<string, PropertyDrawer>;
+  /** Optional map of custom CollectionEditorHooks keyed by collection ID. */
+  collectionEditors?: Record<string, CollectionEditorHooks>;
 }
 
 interface PluginSidecarStatus {
@@ -102,7 +118,10 @@ function preloadPluginUrl(url: string): Promise<void> {
   const existing = pluginImportPromises.get(url);
   if (existing) return existing;
   const pending: Promise<void> = dynamicImport(url)
-    .then((mod) => registerPluginMeshLoaders(mod))
+    .then((mod) => {
+      registerPluginMeshLoaders(mod);
+      registerPluginDataHooks(mod);
+    })
     .catch(() => {
       pluginImportPromises.delete(url);
     })
@@ -134,6 +153,34 @@ export function registerPluginMeshLoaders(mod: LoadedPluginModule): void {
       registerMeshLoader(ext, loader);
     }
   }
+}
+
+export function registerPluginDataHooks(mod: LoadedPluginModule): void {
+  if (mod.propertyDrawers && typeof mod.propertyDrawers === 'object') {
+    for (const [name, drawer] of Object.entries(mod.propertyDrawers)) {
+      if (typeof drawer === 'function') {
+        registerPropertyDrawer(name, drawer);
+      }
+    }
+  }
+  if (mod.collectionEditors && typeof mod.collectionEditors === 'object') {
+    for (const [colId, hooks] of Object.entries(mod.collectionEditors)) {
+      if (hooks && typeof hooks === 'object') {
+        registerCollectionEditor(colId, hooks);
+      }
+    }
+  }
+}
+
+/** Lazily loads a specific plugin's uiModule so its data editor hooks (drawers/collectionEditors) register. */
+export async function ensureProjectDataEditorPlugin(projectId: string, pluginId?: string): Promise<void> {
+  const pid = (pluginId ?? '').trim();
+  if (!projectId || !pid) return;
+  const plugins = projectPluginsMap.get(projectId) ?? [];
+  const target = plugins.find((p) => p.id === pid);
+  if (!target) return;
+  const url = resolvePluginModuleUrl(projectId, target);
+  if (url) await preloadPluginUrl(url);
 }
 
 /**
@@ -200,6 +247,7 @@ export function PluginTabView({
   onOpenAsset,
   onOpenConcept,
   onOpenPipeline,
+  onOpenDataRecord,
   onReloadManifest,
   onToast,
 }: {
@@ -211,6 +259,7 @@ export function PluginTabView({
   onOpenAsset: (assetId: string) => void;
   onOpenConcept?: (subject: string) => void;
   onOpenPipeline?: (dir: string) => void;
+  onOpenDataRecord?: (collectionId: string, recordId?: string) => void;
   onReloadManifest: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
@@ -233,6 +282,8 @@ export function PluginTabView({
   openConceptRef.current = onOpenConcept;
   const openPipelineRef = useRef(onOpenPipeline);
   openPipelineRef.current = onOpenPipeline;
+  const openDataRecordRef = useRef(onOpenDataRecord);
+  openDataRecordRef.current = onOpenDataRecord;
   const routeRef = useRef(pluginRoute);
   const routeListenersRef = useRef<Set<(path: string) => void>>(new Set());
 
@@ -310,7 +361,10 @@ export function PluginTabView({
         openPluginRef.current(pluginId, route, opts),
       openConcept: (subject: string) => openConceptRef.current?.(subject),
       openPipeline: (dir: string) => openPipelineRef.current?.(dir),
+      openDataRecord: (collectionId: string, recordId?: string) => openDataRecordRef.current?.(collectionId, recordId),
       registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
+      registerPropertyDrawer: (name: string, drawer: PropertyDrawer) => registerPropertyDrawer(name, drawer),
+      registerCollectionEditor: (colId: string, hooks: CollectionEditorHooks) => registerCollectionEditor(colId, hooks),
       toast: (msg: string) => toastRef.current(msg),
     };
 
@@ -320,6 +374,7 @@ export function PluginTabView({
       .then(async (mod) => {
         if (cancelled) return;
         registerPluginMeshLoaders(mod);
+        registerPluginDataHooks(mod);
         const mount = mod.mount ?? mod.default;
         if (typeof mount !== 'function') {
           throw new Error(`Plugin module ${moduleUrl} must export a mount(container, ctx) function.`);
@@ -509,6 +564,7 @@ export function PluginInspectorSlot({
   onOpenAsset,
   onOpenConcept,
   onOpenPipeline,
+  onOpenDataRecord,
   onToast,
 }: {
   projectId: string;
@@ -518,6 +574,7 @@ export function PluginInspectorSlot({
   onOpenAsset: (assetId: string) => void;
   onOpenConcept?: (subject: string) => void;
   onOpenPipeline?: (dir: string) => void;
+  onOpenDataRecord?: (collectionId: string, recordId?: string) => void;
   onToast: (msg: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -547,7 +604,10 @@ export function PluginInspectorSlot({
       openPlugin: (pluginId: string, route?: string) => onPluginNavigate(pluginId, route ?? ''),
       openConcept: (subject: string) => onOpenConcept?.(subject),
       openPipeline: (dir: string) => onOpenPipeline?.(dir),
+      openDataRecord: (collectionId: string, recordId?: string) => onOpenDataRecord?.(collectionId, recordId),
       registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
+      registerPropertyDrawer: (name: string, drawer: PropertyDrawer) => registerPropertyDrawer(name, drawer),
+      registerCollectionEditor: (colId: string, hooks: CollectionEditorHooks) => registerCollectionEditor(colId, hooks),
       toast: onToast,
       asset,
     };
@@ -556,6 +616,7 @@ export function PluginInspectorSlot({
       .then(async (mod) => {
         if (cancelled) return;
         registerPluginMeshLoaders(mod);
+        registerPluginDataHooks(mod);
         if (typeof mod.mountInspector !== 'function') return;
         const maybeDispose = await mod.mountInspector(el, ctx);
         if (cancelled) {

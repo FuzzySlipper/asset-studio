@@ -1,4 +1,13 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import {
+  detectJsoncString,
+  extractDocHeader,
+  formatFieldLabel,
+  inferUnitFromName,
+  type DataCollectionConfig,
+  type LinkifierRule,
+} from '@asset-studio/editor-data';
+import { LinkifiedText } from './DataEditorView.js';
 
 const MAX_INITIAL_CHARS = 180_000;
 
@@ -52,21 +61,188 @@ export function isTextPreviewable(path: string, kind: string): boolean {
   );
 }
 
+function matchSimpleCollectionPath(filePath: string, col: DataCollectionConfig): boolean {
+  const norm = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (col.source.kind === 'pack' && col.source.path) {
+    return norm === col.source.path.replace(/\\/g, '/').replace(/^\.\//, '');
+  }
+  if (col.source.kind === 'glob' && col.source.glob) {
+    const pat = col.source.glob.replace(/\\/g, '/').replace(/^\.\//, '');
+    const re = new RegExp(
+      '^' +
+        pat
+          .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*\*/g, '.*')
+          .replace(/\*/g, '[^/]*') +
+        '$',
+    );
+    return re.test(norm);
+  }
+  return false;
+}
+
+function JsonInspectorNode({
+  label,
+  value,
+  depth,
+  query,
+  linkifiers,
+}: {
+  label: string;
+  value: unknown;
+  depth: number;
+  query: string;
+  linkifiers: LinkifierRule[];
+}) {
+  const [open, setOpen] = useState(depth < 2);
+  const q = query.trim().toLowerCase();
+
+  if (value === null || value === undefined) {
+    return (
+      <div class="as-json-tree-row">
+        <span class="as-json-tree-key">{label}</span>
+        <span class="as-json-null as-mono">null</span>
+      </div>
+    );
+  }
+  if (typeof value === 'boolean') {
+    return (
+      <div class="as-json-tree-row">
+        <span class="as-json-tree-key">{label}</span>
+        <span class="as-json-bool as-mono">{String(value)}</span>
+      </div>
+    );
+  }
+  if (typeof value === 'number') {
+    const unit = inferUnitFromName(label);
+    return (
+      <div class="as-json-tree-row">
+        <span class="as-json-tree-key">{formatFieldLabel(label)}</span>
+        <span class="as-json-num as-mono">
+          {value}
+          {unit ? <span class="as-data-unit" style="margin-left:5px">{unit}</span> : null}
+        </span>
+      </div>
+    );
+  }
+  if (typeof value === 'string') {
+    return (
+      <div class="as-json-tree-row">
+        <span class="as-json-tree-key">{formatFieldLabel(label)}</span>
+        <span class="as-json-tree-val">
+          <LinkifiedText text={value} rules={linkifiers} />
+        </span>
+      </div>
+    );
+  }
+  if (Array.isArray(value)) {
+    const matched = q
+      ? value
+          .map((item, idx) => ({ item, idx }))
+          .filter(({ item }) => JSON.stringify(item).toLowerCase().includes(q))
+      : value.map((item, idx) => ({ item, idx }));
+    return (
+      <div class="as-json-tree-branch">
+        <button type="button" class="as-json-tree-toggle" onClick={() => setOpen((v) => !v)}>
+          <span>{open ? '▾' : '▸'}</span>
+          <strong>{formatFieldLabel(label)}</strong>
+          <span class="as-pill as-pill-muted as-mono" style="font-size:10px">
+            {q ? `${matched.length}/${value.length}` : `${value.length} items`}
+          </span>
+        </button>
+        {open && (
+          <div class="as-json-tree-children">
+            {matched.slice(0, 200).map(({ item, idx }) => {
+              const title =
+                item && typeof item === 'object' && !Array.isArray(item)
+                  ? String(
+                      (item as Record<string, unknown>).name ??
+                        (item as Record<string, unknown>).title ??
+                        (item as Record<string, unknown>).id ??
+                        `[${idx}]`,
+                    )
+                  : `[${idx}]`;
+              return (
+                <JsonInspectorNode
+                  key={idx}
+                  label={title}
+                  value={item}
+                  depth={depth + 1}
+                  query=""
+                  linkifiers={linkifiers}
+                />
+              );
+            })}
+            {matched.length > 200 && (
+              <div class="as-muted as-mono" style="font-size:11px;padding:4px 8px">
+                … {matched.length - 200} more items (filter to narrow)
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).filter(
+      ([k]) => !(depth === 0 && (k === '$comment' || k === 'about' || k === 'purpose')),
+    );
+    const matched = q
+      ? entries.filter(([k, v]) => k.toLowerCase().includes(q) || JSON.stringify(v).toLowerCase().includes(q))
+      : entries;
+    if (depth === 0) {
+      return (
+        <div class="as-json-tree-root">
+          {matched.slice(0, 250).map(([k, v]) => (
+            <JsonInspectorNode key={k} label={k} value={v} depth={1} query={q} linkifiers={linkifiers} />
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div class="as-json-tree-branch">
+        <button type="button" class="as-json-tree-toggle" onClick={() => setOpen((v) => !v)}>
+          <span>{open ? '▾' : '▸'}</span>
+          <strong>{formatFieldLabel(label)}</strong>
+          <span class="as-pill as-pill-muted as-mono" style="font-size:10px">
+            {entries.length} keys
+          </span>
+        </button>
+        {open && (
+          <div class="as-json-tree-children">
+            {matched.slice(0, 200).map(([k, v]) => (
+              <JsonInspectorNode key={k} label={k} value={v} depth={depth + 1} query="" linkifiers={linkifiers} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  return null;
+}
+
 export function TextFileView({
   url,
   path,
   bytes,
+  dataCollections,
+  linkifiers,
+  onOpenDataCollection,
   onToast,
 }: {
   url: string;
   path: string;
   bytes?: number;
+  dataCollections?: DataCollectionConfig[];
+  linkifiers?: LinkifierRule[];
+  onOpenDataCollection?: (collectionId: string) => void;
   onToast?: (msg: string) => void;
 }) {
   const [raw, setRaw] = useState<string>('');
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errMsg, setErrMsg] = useState<string>('');
   const [pretty, setPretty] = useState<boolean>(true);
+  const [mode, setMode] = useState<'inspector' | 'raw'>('inspector');
   const [query, setQuery] = useState<string>('');
   const [showFull, setShowFull] = useState<boolean>(false);
 
@@ -97,18 +273,36 @@ export function TextFileView({
   }, [url]);
 
   const jsonInfo = useMemo(() => {
-    if (!isJsonPath(path) || !raw) return { valid: false, formatted: raw, parseError: '' };
+    if (!isJsonPath(path) || !raw) {
+      return { valid: false, jsonc: false, parsed: null as unknown, docHeader: {} as Record<string, string>, formatted: raw, parseError: '' };
+    }
+    const jsonc = detectJsoncString(raw);
+    if (jsonc) {
+      return { valid: false, jsonc: true, parsed: null as unknown, docHeader: {} as Record<string, string>, formatted: raw, parseError: 'JSONC comments' };
+    }
     try {
       const parsed = JSON.parse(raw);
-      return { valid: true, formatted: JSON.stringify(parsed, null, 2), parseError: '' };
+      const docHeader = extractDocHeader(parsed);
+      return { valid: true, jsonc: false, parsed, docHeader, formatted: JSON.stringify(parsed, null, 2), parseError: '' };
     } catch (err) {
       return {
         valid: false,
+        jsonc: false,
+        parsed: null as unknown,
+        docHeader: {} as Record<string, string>,
         formatted: raw,
         parseError: err instanceof Error ? err.message : String(err),
       };
     }
   }, [path, raw]);
+
+  const matchedCollection = useMemo(
+    () => (dataCollections ?? []).find((c) => matchSimpleCollectionPath(path, c)) ?? null,
+    [dataCollections, path],
+  );
+
+  const canInspect = jsonInfo.valid && jsonInfo.parsed !== null && typeof jsonInfo.parsed === 'object' && raw.length <= 450_000;
+  const effectiveMode = canInspect ? mode : 'raw';
 
   const activeText = pretty && jsonInfo.valid ? jsonInfo.formatted : raw;
   const totalLines = useMemo(() => (activeText ? activeText.split('\n').length : 0), [activeText]);
@@ -152,28 +346,56 @@ export function TextFileView({
             </span>
           )}
           {jsonInfo.valid && <span class="as-pill as-pill-teal">JSON</span>}
-          {isJsonPath(path) && status === 'ready' && !jsonInfo.valid && (
+          {jsonInfo.jsonc && <span class="as-pill as-pill-warn">JSONC</span>}
+          {isJsonPath(path) && status === 'ready' && !jsonInfo.valid && !jsonInfo.jsonc && (
             <span class="as-pill as-pill-warn" title={jsonInfo.parseError}>
               Invalid JSON
             </span>
           )}
         </div>
         <div class="as-text-viewer-actions">
+          {matchedCollection && onOpenDataCollection && (
+            <button
+              type="button"
+              class="as-btn as-btn-sm as-btn-primary"
+              onClick={() => onOpenDataCollection(matchedCollection.id)}
+            >
+              Open in {matchedCollection.label} Editor ↗
+            </button>
+          )}
           <input
             type="search"
             class="as-search"
             style="width:180px;padding:3px 8px;font-size:11.5px"
-            placeholder="Filter lines…"
+            placeholder={effectiveMode === 'inspector' ? 'Filter fields…' : 'Filter lines…'}
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
-          {jsonInfo.valid && (
+          {canInspect && (
+            <>
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${effectiveMode === 'inspector' ? 'active' : ''}`}
+                onClick={() => setMode('inspector')}
+              >
+                Inspector
+              </button>
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${effectiveMode === 'raw' ? 'active' : ''}`}
+                onClick={() => setMode('raw')}
+              >
+                Raw
+              </button>
+            </>
+          )}
+          {jsonInfo.valid && effectiveMode === 'raw' && (
             <button
               type="button"
               class={`as-btn as-btn-sm ${pretty ? 'active' : ''}`}
               onClick={() => setPretty((v) => !v)}
             >
-              {pretty ? 'Pretty' : 'Raw'}
+              {pretty ? 'Pretty' : 'Minified'}
             </button>
           )}
           <button type="button" class="as-btn as-btn-sm" onClick={() => void handleCopy()}>
@@ -190,6 +412,28 @@ export function TextFileView({
           <div class="as-muted as-mono" style="padding:18px">Loading {path}…</div>
         ) : status === 'error' ? (
           <div class="as-stale-banner" style="margin:14px">Failed to load file: {errMsg}</div>
+        ) : effectiveMode === 'inspector' ? (
+          <div class="as-json-inspector-wrap">
+            {Object.keys(jsonInfo.docHeader).length > 0 && (
+              <div class="as-data-doc-header" style="margin-bottom:10px;border-radius:8px;border:1px solid var(--border)">
+                {Object.entries(jsonInfo.docHeader).map(([k, v]) => (
+                  <div key={k} class="as-data-doc-line">
+                    <span class="as-data-doc-key">{k}</span>
+                    <span>
+                      <LinkifiedText text={v} rules={linkifiers ?? []} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <JsonInspectorNode
+              label={path.split('/').pop() || path}
+              value={jsonInfo.parsed}
+              depth={0}
+              query={query}
+              linkifiers={linkifiers ?? []}
+            />
+          </div>
         ) : (
           <>
             {renderedHtml !== null ? (

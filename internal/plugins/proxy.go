@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -420,6 +422,56 @@ func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r
 	}
 	r2.URL.Path = subPath
 	proxy.ServeHTTP(w, r2)
+}
+
+// CallJSON sends an HTTP request with an optional JSON body to a plugin or shared service sidecar,
+// starting it on demand if needed and tracking in-flight activity.
+func (m *Manager) CallJSON(ctx context.Context, targetID, method, subPath string, body []byte) (int, []byte, error) {
+	sc, ok := m.sidecars[targetID]
+	if !ok {
+		sc, ok = m.services[targetID]
+	}
+	if !ok {
+		return 0, nil, fmt.Errorf("unknown plugin or service %q", targetID)
+	}
+	sc.inFlight.Add(1)
+	sc.lastActiveNS.Store(time.Now().UnixNano())
+	defer func() {
+		sc.inFlight.Add(-1)
+		sc.lastActiveNS.Store(time.Now().UnixNano())
+	}()
+	if _, err := sc.ensureProxy(); err != nil {
+		return 0, nil, fmt.Errorf("plugin/service %q unavailable: %w", targetID, err)
+	}
+	sc.mu.Lock()
+	target := sc.target
+	sc.mu.Unlock()
+	if target == nil {
+		return 0, nil, fmt.Errorf("plugin/service %q has no target URL", targetID)
+	}
+	if !strings.HasPrefix(subPath, "/") {
+		subPath = "/" + subPath
+	}
+	u := strings.TrimRight(target.String(), "/") + subPath
+	var rdr io.Reader
+	if len(body) > 0 {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	return resp.StatusCode, out, err
 }
 
 // Statuses returns live supervision status for every plugin registered on this project.

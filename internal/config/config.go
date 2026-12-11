@@ -167,22 +167,90 @@ type WorktreesConfig struct {
 	ServiceArgs        []WorktreeServiceArg `json:"serviceArgs,omitempty"`
 }
 
+// LinkifierConfig maps inline reference tokens (e.g. #12345, DEC-01, CNT-012) to clickable URLs.
+type LinkifierConfig struct {
+	Name    string `json:"name,omitempty"`
+	Pattern string `json:"pattern"`         // regex pattern with capture group(s)
+	URL     string `json:"url"`             // URL template using $1, $2...
+	Label   string `json:"label,omitempty"` // optional tooltip label
+}
+
+// DataCollectionSource describes where a declarative data collection's records are stored or served.
+type DataCollectionSource struct {
+	Kind           string   `json:"kind"`                     // "pack" | "glob" | "plugin"
+	Path           string   `json:"path,omitempty"`           // kind=="pack": project-relative JSON file path
+	CollectionPath string   `json:"collectionPath,omitempty"` // kind=="pack": dot-path to array or ID-keyed map (empty = root)
+	SettingsKeys   []string `json:"settingsKeys,omitempty"`   // kind=="pack": sibling top-level keys edited in a Settings tab
+	Glob           string   `json:"glob,omitempty"`           // kind=="glob": project-relative glob for one-file-per-record JSON
+	Plugin         string   `json:"plugin,omitempty"`         // kind=="plugin": plugin ID
+	Service        string   `json:"service,omitempty"`        // kind=="plugin": shared service ID
+	Endpoint       string   `json:"endpoint,omitempty"`       // kind=="plugin": REST endpoint prefix (e.g. "/records/people")
+}
+
+// DataFieldHint supplies optional UI-only metadata for a field (never a competing validation schema).
+type DataFieldHint struct {
+	Path        string   `json:"path"`                  // field name or dot-path
+	Label       string   `json:"label,omitempty"`
+	Widget      string   `json:"widget,omitempty"`      // text|multiline|number|slider|boolean|select|tags|color|json|assetRef|conceptRef|pipelineRef|editorRef|recordRef|pluginRef|drawer
+	Drawer      string   `json:"drawer,omitempty"`      // registered PropertyDrawer name when widget=="drawer"
+	ReadOnly    bool     `json:"readOnly,omitempty"`
+	Unit        string   `json:"unit,omitempty"`        // explicit unit badge (else inferred from field name suffix)
+	Options     []string `json:"options,omitempty"`     // widget=="select"
+	Min         *float64 `json:"min,omitempty"`
+	Max         *float64 `json:"max,omitempty"`
+	Step        *float64 `json:"step,omitempty"`
+	Category    string   `json:"category,omitempty"`    // widget=="assetRef": catalog category filter
+	Target      string   `json:"target,omitempty"`      // recordRef: target collection ID; editorRef: editor ID; pluginRef: plugin ID
+	RoutePrefix string   `json:"routePrefix,omitempty"` // pluginRef: route prefix (e.g. "/town-blocks/")
+	Help        string   `json:"help,omitempty"`
+}
+
+// DataValidateConfig wires save-time validation to a project plugin/service endpoint (real game loader).
+type DataValidateConfig struct {
+	Plugin   string `json:"plugin,omitempty"`
+	Service  string `json:"service,omitempty"`
+	Endpoint string `json:"endpoint"` // e.g. "/validate"
+}
+
+// DataCollectionConfig declares a structured game-data collection in asset-studio.json.
+type DataCollectionConfig struct {
+	ID           string               `json:"id"`
+	Label        string               `json:"label"`
+	Description  string               `json:"description,omitempty"`
+	Icon         string               `json:"icon,omitempty"`
+	Group        string               `json:"group,omitempty"`        // sidebar group heading
+	Sidebar      bool                 `json:"sidebar,omitempty"`      // promote to first-class sidebar entry
+	Source       DataCollectionSource `json:"source"`
+	IDField      string               `json:"idField,omitempty"`      // default "id"
+	TitleField   string               `json:"titleField,omitempty"`   // default "name" / "title" / idField
+	ListColumns  []string             `json:"listColumns,omitempty"`  // summary columns shown in list
+	Writable     bool                 `json:"writable,omitempty"`     // explicit allowlist (can override readonly:true mount)
+	GeneratedBy  string               `json:"generatedBy,omitempty"`  // optional generator note for read-only generated files
+	SaveWarning  string               `json:"saveWarning,omitempty"`  // optional warning shown on save (e.g. affectsGoldens)
+	Wiki         []string             `json:"wiki,omitempty"`         // optional den-wiki / doc links
+	EditorPlugin string               `json:"editorPlugin,omitempty"` // optional plugin ID providing collectionEditors / propertyDrawers
+	Validate     *DataValidateConfig  `json:"validate,omitempty"`
+	Fields       []DataFieldHint      `json:"fields,omitempty"`
+}
+
 // ProjectConfig represents an `asset-studio.json` project manifest.
 type ProjectConfig struct {
-	Schema      string                   `json:"schema"`
-	Project     string                   `json:"project"`
-	Title       string                   `json:"title,omitempty"`
-	Mounts      map[string]MountConfig   `json:"mounts,omitempty"`
-	Stores      StoresConfig             `json:"stores,omitempty"`
-	Style       string                   `json:"style,omitempty"`
-	Feed        *FeedConfig              `json:"feed,omitempty"`
-	ExternalCMS *ExternalCMSConfig       `json:"externalCms,omitempty"`
-	Catalog     CatalogConfig            `json:"catalog,omitempty"`
-	Pipelines   PipelinesConfig          `json:"pipelines,omitempty"`
-	ImageGen    ImageGenConfig           `json:"imggen,omitempty"`
-	Services    map[string]ServiceConfig `json:"services,omitempty"`
-	Worktrees   *WorktreesConfig         `json:"worktrees,omitempty"`
-	Plugins     []PluginConfig           `json:"plugins,omitempty"`
+	Schema          string                   `json:"schema"`
+	Project         string                   `json:"project"`
+	Title           string                   `json:"title,omitempty"`
+	Mounts          map[string]MountConfig   `json:"mounts,omitempty"`
+	Stores          StoresConfig             `json:"stores,omitempty"`
+	Style           string                   `json:"style,omitempty"`
+	Feed            *FeedConfig              `json:"feed,omitempty"`
+	ExternalCMS     *ExternalCMSConfig       `json:"externalCms,omitempty"`
+	Catalog         CatalogConfig            `json:"catalog,omitempty"`
+	Pipelines       PipelinesConfig          `json:"pipelines,omitempty"`
+	ImageGen        ImageGenConfig           `json:"imggen,omitempty"`
+	Services        map[string]ServiceConfig `json:"services,omitempty"`
+	Worktrees       *WorktreesConfig         `json:"worktrees,omitempty"`
+	Plugins         []PluginConfig           `json:"plugins,omitempty"`
+	DataCollections []DataCollectionConfig   `json:"dataCollections,omitempty"`
+	Linkifiers      []LinkifierConfig        `json:"linkifiers,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)
 	RootDir    string `json:"-"`

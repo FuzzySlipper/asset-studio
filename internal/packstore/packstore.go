@@ -170,3 +170,76 @@ func (s *Store) WriteJSON(relPath string, doc any, validate Validator) error {
 	cleanup = false
 	return nil
 }
+
+// ReadRaw reads a file confined within rootDir under its per-file lock.
+func (s *Store) ReadRaw(relPath string) ([]byte, error) {
+	abs, err := s.resolveConfined(relPath)
+	if err != nil {
+		return nil, err
+	}
+	l := s.lockFor(abs)
+	l.Lock()
+	defer l.Unlock()
+	return os.ReadFile(abs)
+}
+
+// WriteRaw atomically writes raw bytes confined within rootDir with fsync + rename.
+// When allowReadOnly is false, paths inside read-only mounts fail with ErrReadOnly.
+// When allowReadOnly is true (reserved for explicitly allowlisted writable dataCollections),
+// mount-level read-only guards are bypassed while root confinement is still enforced.
+func (s *Store) WriteRaw(relPath string, data []byte, allowReadOnly bool) error {
+	abs, err := s.resolveConfined(relPath)
+	if err != nil {
+		return err
+	}
+	if !allowReadOnly && s.isReadOnly(abs) {
+		return fmt.Errorf("%w: %s", ErrReadOnly, relPath)
+	}
+	l := s.lockFor(abs)
+	l.Lock()
+	defer l.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(abs), ".as-pack-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, abs); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// IsReadOnlyPath reports whether relPath falls inside a configured read-only mount.
+func (s *Store) IsReadOnlyPath(relPath string) bool {
+	abs, err := s.resolveConfined(relPath)
+	if err != nil {
+		return true
+	}
+	return s.isReadOnly(abs)
+}
