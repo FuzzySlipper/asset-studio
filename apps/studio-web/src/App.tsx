@@ -141,6 +141,9 @@ export function App() {
   const navigate = (patch: Partial<RouteState>, opts?: { replace?: boolean }) => {
     setRoute((prev) => {
       const next: RouteState = { ...prev, ...patch };
+      if (patch.tab !== undefined && patch.tab !== prev.tab && patch.pluginView === undefined) {
+        next.pluginView = '';
+      }
       pushRoute(next, opts?.replace ?? false);
       return next;
     });
@@ -512,7 +515,7 @@ export function App() {
               type="button"
               role="tab"
               class={`as-tab ${!selectedAsset && route.tab === t.id ? 'active' : ''}`}
-              onClick={() => navigate({ tab: t.id, assetId: '' })}
+              onClick={() => navigate({ tab: t.id, assetId: '', pluginView: '' })}
             >
               <span>{t.label}</span>
               {t.badge !== undefined && <span class={`as-badge ${t.badgeTone ?? ''}`}>{t.badge}</span>}
@@ -776,7 +779,7 @@ export function App() {
                     key={p.id}
                     type="button"
                     class={`as-nav-item ${!selectedAsset && route.tab === tabId ? 'active' : ''}`}
-                    onClick={() => navigate({ tab: tabId, assetId: '' })}
+                    onClick={() => navigate({ tab: tabId, assetId: '', pluginView: '' })}
                   >
                     <span class="as-nav-left">
                       <span class="as-nav-thumb">{p.icon || '🧩'}</span>
