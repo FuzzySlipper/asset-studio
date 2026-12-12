@@ -920,4 +920,52 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     const full = resolveParams(presetParams('mpfb-wayfarer'), r1a.recipe.params ?? {});
     expect(full['frame.height']).toBeCloseTo(h, 3);
   });
+
+  it('toggles headless FPS mode cleanly by culling head/neck skin regions and hiding head attachments', () => {
+    const human = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none' },
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      headless: false,
+    });
+    const skin = human.meshes['body.skin'];
+    const regions = skin.geometry.userData.mpfbRegions as Uint8Array;
+    const fullIdxCount = skin.geometry.getIndex()!.count;
+    expect(human.headless).toBe(false);
+
+    // Eye anchor rest position sits cleanly near top of head (~90% stature)
+    const eyeRest = human.getEyeAnchorRest();
+    expect(eyeRest.y).toBeGreaterThan(human.anatomy.height * 0.86);
+    expect(eyeRest.y).toBeLessThan(human.anatomy.height * 0.98);
+
+    // Enable headless: zero triangles touching region 1 (head) or 2 (neck), headDetails & hair hidden
+    human.setHeadless(true);
+    expect(human.headless).toBe(true);
+    const headlessIdx = skin.geometry.getIndex()!;
+    expect(headlessIdx.count).toBeLessThan(fullIdxCount);
+    expect(headlessIdx.count).toBeGreaterThan(fullIdxCount * 0.45);
+    let headNeckTris = 0;
+    for (let t = 0; t + 2 < headlessIdx.count; t += 3) {
+      const ra = regions[headlessIdx.getX(t)];
+      const rb = regions[headlessIdx.getX(t + 1)];
+      const rc = regions[headlessIdx.getX(t + 2)];
+      if (ra === 1 || ra === 2 || rb === 1 || rb === 2 || rc === 1 || rc === 2) headNeckTris++;
+    }
+    expect(headNeckTris).toBe(0);
+    expect(human.meshes['hair.main']?.visible ?? false).toBe(false);
+
+    // Preserved across surfaceMode switch (mannequin)
+    human.setSurfaceMode('mannequin');
+    expect(human.headless).toBe(true);
+    const manBody = human.meshes['mannequin.body'];
+    expect(manBody.geometry.userData.headlessApplied).toBe(true);
+
+    // Restores exact full index count when toggled back off
+    human.setSurfaceMode('styled');
+    human.setHeadless(false);
+    expect(human.headless).toBe(false);
+    expect(human.meshes['body.skin'].geometry.getIndex()!.count).toBe(fullIdxCount);
+    human.dispose();
+  });
 });

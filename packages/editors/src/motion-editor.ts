@@ -155,6 +155,8 @@ export function mountMotionEditor(
   let activeParahuman: HumanModel | null = null;
   let parahumanPresetId: string = PRESETS[0]?.id ?? 'mpfb-wayfarer';
   let parahumanSurfaceMode: SurfaceMode = 'styled';
+  let parahumanHeadless = false;
+  let fpsCamActive = false;
   const parahumanPacksUrl = options.parahumanPacksUrl?.replace(/\/+$/, '') ?? '';
 
   // Retarget diagnostics controls
@@ -281,6 +283,8 @@ export function mountMotionEditor(
           <button class="as-ed-btn" data-surface="styled" title="Styled Parahuman mesh">Styled</button>
           <button class="as-ed-btn" data-surface="mannequin" title="Matte artist mannequin surface">Mannequin</button>
           <button class="as-ed-btn" data-surface="stick" title="Minimal stick figure armature">Stick</button>
+          <button class="as-ed-btn" data-role="para-headless" title="Hide head & neck skin regions for first-person animation preview">Headless</button>
+          <button class="as-ed-btn" data-role="para-fps-cam" title="Snap camera to eye-anchor for FPS clip framing (enables Headless)">FPS Cam</button>
         </span>
         <button class="as-ed-btn active" data-role="toggle-skeleton">Skeleton</button>
         <button class="as-ed-btn" data-role="toggle-wireframe">Wireframe</button>
@@ -566,6 +570,45 @@ export function mountMotionEditor(
     parahumanSurfaceBar.querySelectorAll<HTMLButtonElement>('[data-surface]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.surface === parahumanSurfaceMode);
     });
+    parahumanSurfaceBar.querySelector<HTMLButtonElement>('[data-role="para-headless"]')?.classList.toggle('active', parahumanHeadless);
+    parahumanSurfaceBar.querySelector<HTMLButtonElement>('[data-role="para-fps-cam"]')?.classList.toggle('active', fpsCamActive);
+  }
+
+  function setMotionHeadless(enabled: boolean): void {
+    parahumanHeadless = Boolean(enabled);
+    if (activeParahuman) {
+      activeParahuman.setHeadless(parahumanHeadless);
+    }
+    syncParahumanToolbar();
+  }
+
+  function setMotionFpsCam(enabled: boolean): void {
+    fpsCamActive = Boolean(enabled);
+    if (fpsCamActive && activeParahuman) {
+      setMotionHeadless(true);
+      camera.fov = 72;
+      camera.near = 0.03;
+      camera.updateProjectionMatrix();
+      activeParahuman.root.updateMatrixWorld(true);
+      const eye = new THREE.Vector3();
+      try {
+        const eL = activeParahuman.getLandmarkWorld('eye.L');
+        const eR = activeParahuman.getLandmarkWorld('eye.R');
+        eye.copy(eL).add(eR).multiplyScalar(0.5);
+      } catch {
+        activeParahuman.getEyeAnchorRest(eye);
+      }
+      camera.position.set(eye.x, eye.y, eye.z + 0.06);
+      orbit.target.set(eye.x, eye.y - 0.22, eye.z + 0.58);
+      orbit.update();
+    } else {
+      fpsCamActive = false;
+      camera.fov = 42;
+      camera.near = 0.02;
+      camera.updateProjectionMatrix();
+      fitCamera();
+    }
+    syncParahumanToolbar();
   }
 
   function disposeActiveParahuman(): void {
@@ -917,6 +960,7 @@ export function mountMotionEditor(
         params: presetParams(presetId),
         surfaceMode,
         quality: 'medium',
+        headless: parahumanHeadless,
       });
       human.root.updateMatrixWorld(true);
 
@@ -1122,6 +1166,13 @@ export function mountMotionEditor(
   }
 
   function fitCamera(): void {
+    if (fpsCamActive) {
+      fpsCamActive = false;
+      camera.fov = 42;
+      camera.near = 0.02;
+      camera.updateProjectionMatrix();
+      syncParahumanToolbar();
+    }
     const targetObj = isSkinned ? skinnedGroup : modelGroup;
     const box = new THREE.Box3().setFromObject(targetObj);
     if (box.isEmpty()) {
@@ -1338,6 +1389,12 @@ export function mountMotionEditor(
       const m = btn.dataset.surface as SurfaceMode | undefined;
       if (m) setParahumanSurfaceMode(m);
     });
+  });
+  parahumanSurfaceBar.querySelector<HTMLButtonElement>('[data-role="para-headless"]')?.addEventListener('click', () => {
+    setMotionHeadless(!parahumanHeadless);
+  });
+  parahumanSurfaceBar.querySelector<HTMLButtonElement>('[data-role="para-fps-cam"]')?.addEventListener('click', () => {
+    setMotionFpsCam(!fpsCamActive);
   });
 
   q<HTMLButtonElement>('load-mannequin').onclick = () => {

@@ -1,4 +1,4 @@
-import { Group, Mesh, Object3D, Vector3, type AnimationClip } from 'three';
+import { BufferAttribute, Group, Mesh, Object3D, Vector3, type AnimationClip } from 'three';
 import type { Anatomy } from './anatomy';
 import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
 import { disposeSurfaces } from './surfaces';
@@ -50,6 +50,8 @@ export interface HumanOptions {
   castShadow?: boolean;
   receiveShadow?: boolean;
   editLineStep?: number;
+  /** Hide head/neck skin regions (1 & 2) and head attachments (eyes, mouth, hair) for first-person rigs. */
+  headless?: boolean;
 }
 
 export interface LandmarkInfo {
@@ -79,6 +81,10 @@ export interface HumanModel {
   readonly seams: readonly BodySeam[];
   readonly editLine?: EditLine;
   readonly editLineStep: number | null;
+  readonly headless: boolean;
+  setHeadless(enabled: boolean): void;
+  /** Rest-space eye midpoint relative to root (camera tether offset for FPS headless rigs). */
+  getEyeAnchorRest(target?: Vector3): Vector3;
   setEditLineStep(step: number | null): void;
   setSurfaceMode(mode: SurfaceMode): void;
   setWig(wig: WigSurface | null): void;
@@ -124,6 +130,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   let wig = options.wig && readWigSurface(options.wig);
   let outfit = options.outfit && readCapturedOutfit(options.outfit);
   let editLineStep: number | null = options.editLineStep ?? null;
+  let headless = Boolean(options.headless);
 
   const built = buildMpfbHuman(params, mode, settings, {
     maxStep: editLineStep ?? undefined,
@@ -199,10 +206,100 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   const stillPortrait = () =>
     Boolean(portrait && sampleLocalPose().every((v, i) => Math.abs(v - portraitSample[i]) < 1e-8));
 
+  const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat']);
+
+  function getHeadNeckBoneIndices(): Set<number> {
+    const out = new Set<number>();
+    skeleton.skeleton.bones.forEach((b, idx) => {
+      const n = b.name.toLowerCase();
+      if (n === 'head' || n.includes('neck')) out.add(idx);
+    });
+    return out;
+  }
+
+  function applyHeadlessToMesh(mesh: Mesh | undefined, enabled: boolean, headBones: Set<number>) {
+    if (!mesh?.geometry) return;
+    const geom = mesh.geometry;
+    const ud = geom.userData as {
+      mpfbRegions?: Uint8Array;
+      preHeadlessIndex?: BufferAttribute | null;
+      headlessApplied?: boolean;
+    };
+    if (enabled) {
+      if (ud.headlessApplied) return;
+      const curIdx = geom.getIndex();
+      if (!curIdx) return;
+      ud.preHeadlessIndex = curIdx;
+      const regions = ud.mpfbRegions;
+      const skinIdx = geom.getAttribute('skinIndex') as BufferAttribute | undefined;
+      const kept: number[] = [];
+      for (let t = 0; t + 2 < curIdx.count; t += 3) {
+        const a = curIdx.getX(t);
+        const b = curIdx.getX(t + 1);
+        const c = curIdx.getX(t + 2);
+        if (regions) {
+          const ra = regions[a], rb = regions[b], rc = regions[c];
+          if (ra === 1 || ra === 2 || rb === 1 || rb === 2 || rc === 1 || rc === 2) continue;
+        } else if (skinIdx) {
+          if (headBones.has(skinIdx.getX(a)) || headBones.has(skinIdx.getX(b)) || headBones.has(skinIdx.getX(c))) continue;
+        }
+        kept.push(a, b, c);
+      }
+      const nextArr = curIdx.array instanceof Uint32Array ? new Uint32Array(kept) : new Uint16Array(kept);
+      geom.setIndex(new BufferAttribute(nextArr, 1));
+      ud.headlessApplied = true;
+    } else if (ud.headlessApplied) {
+      if (ud.preHeadlessIndex !== undefined) {
+        geom.setIndex(ud.preHeadlessIndex);
+      }
+      delete ud.preHeadlessIndex;
+      ud.headlessApplied = false;
+    }
+  }
+
+  function syncHeadlessState() {
+    surfaces.headDetails.visible = !headless;
+    surfaces.body.traverse((obj) => {
+      const m = obj as Mesh;
+      if (!m.isMesh) return;
+      if (m.userData?.part === 'hair') {
+        if (headless) {
+          if (m.visible) {
+            m.userData.hiddenByHeadless = true;
+            m.visible = false;
+          }
+        } else if (m.userData.hiddenByHeadless) {
+          m.visible = true;
+          delete m.userData.hiddenByHeadless;
+        }
+      }
+    });
+    const headBones = getHeadNeckBoneIndices();
+    applyHeadlessToMesh(surfaces.meshes['body.skin'], headless, headBones);
+    applyHeadlessToMesh(surfaces.meshes['mannequin.body'], headless, headBones);
+    applyHeadlessToMesh(surfaces.meshes['mannequin.joints'], headless, headBones);
+
+    // Hide/restore any mounted head wardrobe groups attached under head bone (hair, beard, helmet, hat, eyewear, etc.)
+    skeleton.bones.get('head')?.children.forEach((child) => {
+      const slot = (child.userData as { wardrobeSlot?: string } | undefined)?.wardrobeSlot;
+      if (!slot && !HEAD_WARDROBE_SLOTS.has(slot ?? '')) return;
+      if (headless) {
+        if (child.visible) {
+          child.userData.hiddenByHeadless = true;
+          child.visible = false;
+        }
+      } else if (child.userData.hiddenByHeadless) {
+        child.visible = true;
+        delete child.userData.hiddenByHeadless;
+      }
+    });
+  }
+
   function attach() {
     root.add(surfaces.body);
     skeleton.bones.get('head')?.add(surfaces.headDetails);
     syncExpressionsToMeshes();
+    syncHeadlessState();
     root.updateMatrixWorld(true);
   }
   attach();
@@ -263,6 +360,20 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     get outfit() { return outfit; },
     get editLine() { return editLine; },
     get editLineStep() { return editLineStep; },
+    get headless() { return headless; },
+    setHeadless(enabled) {
+      const next = Boolean(enabled);
+      if (next === headless) return;
+      headless = next;
+      syncHeadlessState();
+    },
+    getEyeAnchorRest(target = new Vector3()) {
+      return target.set(
+        anatomy.head.boneOrigin.x,
+        anatomy.head.boneOrigin.y + anatomy.head.eyeY,
+        anatomy.head.boneOrigin.z + anatomy.head.eyeZ,
+      );
+    },
     get portraitStance() {
       return stillPortrait() ? { ...PORTRAIT_STANCE, ...portrait?.portrait } : undefined;
     },

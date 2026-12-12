@@ -403,6 +403,26 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     expect(toeZ).toBeGreaterThan(heelZ + 0.15);
     expect(bigToeX).toBeLessThan(pinkyX);
 
+    // Headless mode hides head-mounted wardrobe (hat/hair) while keeping body/limb slots (boots) visible
+    const hatGeom = new BoxGeometry(0.24, 0.14, 0.24);
+    const mHead = mountWardrobeOnHuman(human, {
+      hat: {
+        slot: 'hat',
+        id: 'fps-test-hat',
+        meta: { id: 'fps-test-hat', slot: 'hat', mirror: false },
+        parts: [{ geometry: hatGeom, material: new MeshStandardMaterial() }],
+      },
+    });
+    const hatGroup = mHead.attachedNodes[0].node;
+    expect(hatGroup.visible).toBe(true);
+    human.setHeadless(true);
+    expect(hatGroup.visible).toBe(false);
+    expect(mounted.attachedNodes[0].node.visible).toBe(true);
+    human.setHeadless(false);
+    expect(hatGroup.visible).toBe(true);
+
+    unmountWardrobe(mHead);
+    hatGeom.dispose();
     unmountWardrobe(mounted);
     g.dispose();
     human.dispose();

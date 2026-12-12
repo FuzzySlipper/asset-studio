@@ -310,6 +310,8 @@ export function mountParahumanEditor(
         <select class="as-ed-select" data-role="pose" aria-label="Pose"></select>
         <button type="button" class="as-ed-btn" data-frame="full">Full</button>
         <button type="button" class="as-ed-btn" data-frame="head">Head</button>
+        <button type="button" class="as-ed-btn" data-frame="fps" title="First-person eye-anchor camera preview (enables Headless)">FPS Cam</button>
+        <button type="button" class="as-ed-btn" data-act="toggle-headless" title="Hide head & neck skin regions and head accessories for FPS preview">Headless</button>
         <button type="button" class="as-ed-btn" data-act="toggle-clothes" title="Hide clothes for fast body editing; click again to re-drape all clothes">Hide Clothes</button>
         <button type="button" class="as-ed-btn" data-act="quick-attach" title="Toggle attachpoints & sockets overlay">Attachpoints</button>
         <span class="as-ed-spacer"></span>
@@ -340,6 +342,8 @@ export function mountParahumanEditor(
   const clothQualityEl = container.querySelector<HTMLSelectElement>('[data-role="cloth-quality"]')!;
   const poseEl = container.querySelector<HTMLSelectElement>('[data-role="pose"]')!;
   const toggleClothesBtn = container.querySelector<HTMLButtonElement>('[data-act="toggle-clothes"]')!;
+  const toggleHeadlessBtn = container.querySelector<HTMLButtonElement>('[data-act="toggle-headless"]')!;
+  const fpsCamBtn = container.querySelector<HTMLButtonElement>('button[data-frame="fps"]')!;
   const quickAttachBtn = container.querySelector<HTMLButtonElement>('[data-act="quick-attach"]')!;
   const tabsEl = container.querySelector<HTMLDivElement>('[data-role="tabs"]')!;
   const controlsEl = container.querySelector<HTMLDivElement>('[data-role="controls"]')!;
@@ -798,14 +802,60 @@ export function mountParahumanEditor(
     for (const cb of camListeners) cb(st);
   });
 
-  const frameView = (kind: 'full' | 'head') => {
+  let headlessMode = false;
+  let fpsCamActive = false;
+
+  const setHeadlessMode = (enabled: boolean) => {
+    const next = Boolean(enabled);
+    if (next === headlessMode && human?.headless === next) return;
+    headlessMode = next;
+    toggleHeadlessBtn.classList.toggle('active', headlessMode);
+    if (!human) return;
+    const hadBoots = Boolean(mountedWardrobe && state.wardrobe?.boots);
+    human.setHeadless(headlessMode);
+    if (!headlessMode && hadBoots) {
+      remountWardrobe();
+    }
+  };
+
+  const frameView = (kind: 'full' | 'head' | 'fps') => {
     const h = human?.anatomy.height ?? 1.7;
-    if (kind === 'head') {
-      controls.target.set(0, h * 0.9, 0);
-      camera.position.set(0.05, h * 0.92, 0.72);
+    if (kind === 'fps') {
+      fpsCamActive = true;
+      fpsCamBtn.classList.add('active');
+      setHeadlessMode(true);
+      camera.fov = 72;
+      camera.near = 0.03;
+      camera.updateProjectionMatrix();
+      const eye = new THREE.Vector3(0, h * 0.91, 0.08);
+      if (human) {
+        human.root.updateMatrixWorld(true);
+        try {
+          const eL = human.getLandmarkWorld('eye.L');
+          const eR = human.getLandmarkWorld('eye.R');
+          eye.copy(eL).add(eR).multiplyScalar(0.5);
+        } catch {
+          human.getEyeAnchorRest(eye);
+        }
+      }
+      // Tether eye camera slightly forward of collar/neck plane so looking straight down inspects torso, cuffs, and boots cleanly
+      camera.position.set(eye.x, eye.y, eye.z + 0.06);
+      controls.target.set(eye.x, eye.y - 0.24, eye.z + 0.58);
     } else {
-      controls.target.set(0, h * 0.5, 0);
-      camera.position.set(0.35, h * 0.58, h * 1.9);
+      if (fpsCamActive) {
+        fpsCamActive = false;
+        fpsCamBtn.classList.remove('active');
+        camera.fov = 34;
+        camera.near = 0.02;
+        camera.updateProjectionMatrix();
+      }
+      if (kind === 'head') {
+        controls.target.set(0, h * 0.9, 0);
+        camera.position.set(0.05, h * 0.92, 0.72);
+      } else {
+        controls.target.set(0, h * 0.5, 0);
+        camera.position.set(0.35, h * 0.58, h * 1.9);
+      }
     }
     controls.update();
   };
@@ -1129,6 +1179,7 @@ export function mountParahumanEditor(
       surfaceMode: state.surfaceMode,
       textures: true,
       seed: 1,
+      headless: headlessMode,
     });
     human.setPose(prevPose);
     scene.add(human.root);
@@ -2716,6 +2767,9 @@ export function mountParahumanEditor(
   toggleClothesBtn.addEventListener('click', () => {
     setClothesHidden(!clothesHidden);
   });
+  toggleHeadlessBtn.addEventListener('click', () => {
+    setHeadlessMode(!headlessMode);
+  });
   quickAttachBtn.addEventListener('click', () => {
     debug.sockets = !debug.sockets;
     if (debug.sockets) {
@@ -2728,7 +2782,14 @@ export function mountParahumanEditor(
   });
 
   container.querySelectorAll<HTMLButtonElement>('button[data-frame]').forEach((btn) => {
-    btn.addEventListener('click', () => frameView(btn.dataset.frame === 'head' ? 'head' : 'full'));
+    btn.addEventListener('click', () => {
+      const f = btn.dataset.frame;
+      if (f === 'fps') {
+        frameView(fpsCamActive ? 'full' : 'fps');
+      } else {
+        frameView(f === 'head' ? 'head' : 'full');
+      }
+    });
   });
   container.querySelector('[data-act="save"]')?.addEventListener('click', () => {
     const val = snapshotValue();

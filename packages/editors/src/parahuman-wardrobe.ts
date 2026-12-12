@@ -1117,6 +1117,8 @@ export function mountWardrobeOnHuman(
   ): THREE.Group => {
     const group = new THREE.Group();
     group.name = groupName;
+    group.userData.wardrobeSlot = piece.slot;
+    group.userData.attachBone = boneId;
     const applyTint = Boolean(tintHex && tintHex.trim() && tintHex.trim().toLowerCase() !== '#ffffff');
     geoms.forEach((g, idx) => {
       const mat = piece.parts[idx]?.material.clone() ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
@@ -1154,6 +1156,10 @@ export function mountWardrobeOnHuman(
     human.root.add(group);
     group.updateMatrixWorld(true);
     bone.attach(group);
+    if (human.headless && boneId === 'head') {
+      group.visible = false;
+      group.userData.hiddenByHeadless = true;
+    }
     state.attachedNodes.push({ parent: bone, node: group });
     return group;
   };
