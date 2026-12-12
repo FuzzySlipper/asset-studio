@@ -11,6 +11,7 @@ import {
   POSE_PRESETS,
   PRESETS,
   presetParams,
+  sanitizeParamPatch,
   type ExpressionName,
   type ExpressionWeights,
   type HumanModel,
@@ -161,19 +162,30 @@ export function mountParahumanEditor(
   container: HTMLElement,
   options: ParahumanEditorOptions = {},
 ): ParahumanEditorHandle {
+  const initialSanitized = sanitizeParamPatch(options.value?.params);
+  if (initialSanitized.adjusted.length) {
+    console.warn('[parahuman-editor] clamped/ignored initial params:', initialSanitized.adjusted);
+  }
+  const validSurface = (v: unknown): SurfaceMode | undefined =>
+    v === 'styled' || v === 'blockout' || v === 'mannequin' || v === 'stick' ? v : undefined;
+  const validQuality = (v: unknown): HumanQuality | undefined =>
+    v === 'low' || v === 'medium' || v === 'high' ? v : undefined;
+  const validPose = (v: unknown): PoseName | undefined =>
+    typeof v === 'string' && Object.prototype.hasOwnProperty.call(POSE_PRESETS, v) ? (v as PoseName) : undefined;
+
   const state: ParahumanConfigValue = {
     schema: 'parahuman/1',
     preset: options.value?.preset ?? PRESETS[0]?.id ?? 'mpfb-wayfarer',
-    quality: options.value?.quality ?? 'medium',
-    clothQuality: options.value?.clothQuality,
-    surfaceMode: options.value?.surfaceMode ?? 'styled',
-    pose: options.value?.pose ?? 'portrait',
+    quality: validQuality(options.value?.quality) ?? 'medium',
+    clothQuality: validQuality(options.value?.clothQuality),
+    surfaceMode: validSurface(options.value?.surfaceMode ?? options.value?.surface) ?? 'styled',
+    pose: validPose(options.value?.pose) ?? 'portrait',
     wardrobe: { ...(options.value?.wardrobe ?? {}) },
     garmentTextures: options.value?.garmentTextures ? { ...options.value.garmentTextures } : undefined,
     faceLayers: options.value?.faceLayers ? { ...options.value.faceLayers } : undefined,
     params: {
       ...(options.value?.preset ? presetParams(options.value.preset) : presetParams(PRESETS[0]?.id ?? 'mpfb-wayfarer')),
-      ...(options.value?.params ?? {}),
+      ...initialSanitized.params,
     },
   };
 
@@ -2117,37 +2129,46 @@ export function mountParahumanEditor(
     setValue(next) {
       if (next.preset) {
         state.preset = next.preset;
-        presetEl.value = next.preset;
+        presetEl.value = PRESETS.some((p) => p.id === next.preset) ? next.preset : (PRESETS[0]?.id ?? '');
       }
-      const nextSurface = next.surfaceMode ?? next.surface;
+      const nextSurface = validSurface(next.surfaceMode ?? next.surface);
       if (nextSurface) {
         state.surfaceMode = nextSurface;
         surfaceEl.value = nextSurface;
         human?.setSurfaceMode(nextSurface);
       }
-      if (next.quality) {
-        state.quality = next.quality;
-        qualityEl.value = next.quality;
-        human?.setQuality(next.quality);
+      const nextQuality = validQuality(next.quality);
+      if (nextQuality) {
+        state.quality = nextQuality;
+        qualityEl.value = nextQuality;
+        human?.setQuality(nextQuality);
       }
-      if (next.clothQuality !== undefined && next.clothQuality !== state.clothQuality) {
-        state.clothQuality = next.clothQuality;
-        clothQualityEl.value = next.clothQuality ?? '';
-        rebuildHumanForClothQuality();
+      if (next.clothQuality !== undefined) {
+        const nextClothQuality = validQuality(next.clothQuality);
+        if (nextClothQuality !== state.clothQuality) {
+          state.clothQuality = nextClothQuality;
+          clothQualityEl.value = nextClothQuality ?? '';
+          rebuildHumanForClothQuality();
+        }
       }
-      if (next.pose) {
-        state.pose = next.pose;
-        poseEl.value = next.pose;
-        human?.setPose(next.pose);
+      const nextPose = validPose(next.pose);
+      if (nextPose) {
+        state.pose = nextPose;
+        poseEl.value = nextPose;
+        human?.setPose(nextPose);
       }
       const basePresetParams = next.preset ? presetParams(next.preset) : {};
       const genderPatch: Partial<HumanParams> =
         next.gender === 'female' ? { 'body.gender': 0 } : next.gender === 'male' ? { 'body.gender': 1 } : {};
       if (next.preset || next.params || next.gender) {
+        const sanitized = sanitizeParamPatch(next.params);
+        if (sanitized.adjusted.length) {
+          console.warn('[parahuman-editor] clamped/ignored loaded params:', sanitized.adjusted);
+        }
         const merged: Partial<HumanParams> = {
           ...basePresetParams,
           ...genderPatch,
-          ...(next.params ?? {}),
+          ...sanitized.params,
         };
         state.params = merged;
         human?.update(merged);

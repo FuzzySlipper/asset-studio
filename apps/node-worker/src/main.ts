@@ -8,6 +8,7 @@ import {
   PORTRAIT_STANCE,
   PRESETS,
   presetParams,
+  sanitizeParamPatch,
   snapshot,
   type HumanModel,
   type HumanParams,
@@ -110,19 +111,10 @@ function resolveRequestedParams(req: Record<string, unknown>): {
   const merged: Record<string, unknown> = { ...presetParams(preset) };
   const explicitKeys = new Set<string>();
   if (req.params && typeof req.params === 'object') {
-    for (const [k, v] of Object.entries(req.params as Record<string, unknown>)) {
-      const def = PARAM_BY_ID.get(k as never);
-      if (!def) continue;
-      if (def.kind === 'range') {
-        const nv = Number(v);
-        if (Number.isFinite(nv)) {
-          merged[k] = Math.max(def.min, Math.min(def.max, nv));
-          explicitKeys.add(k);
-        }
-      } else {
-        merged[k] = v;
-        explicitKeys.add(k);
-      }
+    const sanitized = sanitizeParamPatch(req.params);
+    for (const [k, v] of Object.entries(sanitized.params)) {
+      merged[k] = v;
+      explicitKeys.add(k);
     }
   }
 

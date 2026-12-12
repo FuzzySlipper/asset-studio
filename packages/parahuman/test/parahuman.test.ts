@@ -6,6 +6,8 @@ import {
   MPFB_RIG_PROFILE,
   PRESETS,
   presetParams,
+  resolveParams,
+  sanitizeParamPatch,
   snapshot,
   VDTM_RUNTIME_BONES,
 } from '../src/index.js';
@@ -767,4 +769,32 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(vdtmSkirt.metadata.part_ranges.some((p) => p.name === 'garment.skirt.cap')).toBe(true);
     woolSkirt.dispose();
   }, 45_000);
+
+  it('sanitizes saved parahuman configs with out-of-range numeric params and unknown keys cleanly', () => {
+    const raw = {
+      'outfit.bootHeight': 0.14,
+      'body.shoulderWidth': 1.24,
+      'body.waistWidth': 0.78,
+      'outfit.top': 'shirt',
+      'outfit.topColor': '#7f8c7a',
+      'outfit.bottom': 'nonexistent-bottom',
+      'outfit.bottomColor': 'not-a-hex',
+      'legacy.removedParam': 42,
+    };
+    const { params, adjusted } = sanitizeParamPatch(raw);
+    expect(params['outfit.bootHeight']).toBe(0.55);
+    expect(params['body.shoulderWidth']).toBe(1.18);
+    expect(params['body.waistWidth']).toBe(0.82);
+    expect(params['outfit.top']).toBe('shirt');
+    expect(params['outfit.topColor']).toBe('#7f8c7a');
+    expect('outfit.bottom' in params).toBe(false);
+    expect('outfit.bottomColor' in params).toBe(false);
+    expect('legacy.removedParam' in params).toBe(false);
+    expect(adjusted.length).toBe(6);
+
+    // Sanitized patch must pass strict resolveParams without throwing
+    const resolved = resolveParams(presetParams('mpfb-wayfarer'), params);
+    expect(resolved['outfit.bootHeight']).toBe(0.55);
+    expect(resolved['body.shoulderWidth']).toBe(1.18);
+  });
 });

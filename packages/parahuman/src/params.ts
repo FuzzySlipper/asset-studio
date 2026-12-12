@@ -1117,3 +1117,52 @@ export function resolveParams(base: HumanParams, patch: Partial<HumanParams>): H
   if (issues.length) throw new Error(issues.join('\n'));
   return { ...base, ...patch };
 }
+
+/**
+ * Sanitize an untrusted/saved parameter patch for non-fatal loading (editors,
+ * CLI pipelines, older/product configs): clamps finite numeric range params to
+ * `[def.min, def.max]` and drops unknown keys or malformed values, reporting
+ * every adjustment so callers can log a non-blocking notice.
+ */
+export function sanitizeParamPatch(patch: unknown): {
+  params: Partial<HumanParams>;
+  adjusted: string[];
+} {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { params: {}, adjusted: [] };
+  }
+  const params: Record<string, ParamValue> = {};
+  const adjusted: string[] = [];
+  for (const [id, value] of Object.entries(patch)) {
+    const def = PARAM_BY_ID.get(id as ParamId);
+    if (!def) {
+      adjusted.push(`${id}: unknown parameter (ignored)`);
+      continue;
+    }
+    if (def.kind === 'range') {
+      const nv = typeof value === 'number' ? value : Number(value);
+      if (!Number.isFinite(nv)) {
+        adjusted.push(`${id}: invalid number (ignored)`);
+        continue;
+      }
+      const clamped = Math.min(def.max, Math.max(def.min, nv));
+      if (clamped !== nv) {
+        adjusted.push(`${id}: clamped ${nv} -> ${clamped}`);
+      }
+      params[id] = clamped;
+    } else if (def.kind === 'color') {
+      if (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)) {
+        params[id] = value;
+      } else {
+        adjusted.push(`${id}: invalid color "${String(value)}" (ignored)`);
+      }
+    } else {
+      if (def.options.some((option) => option.value === value)) {
+        params[id] = value as string;
+      } else {
+        adjusted.push(`${id}: unknown option "${String(value)}" (ignored)`);
+      }
+    }
+  }
+  return { params: params as Partial<HumanParams>, adjusted };
+}
