@@ -878,6 +878,24 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(minCoatY).toBeLessThan(knL[1] + 0.06);
     expect(maxForearmCuffR).toBeGreaterThan(0.03);
     expect(maxForearmCuffR).toBeLessThan(0.115);
+
+    // Every folded collar & coat lapel triangle must have real non-zero UV area inside the torso islands (no stripe stretch)
+    for (const partName of ['garment.shirt', 'garment.coat'] as const) {
+      const mesh = human.meshes[partName] as import('three').Mesh | undefined;
+      expect(mesh).toBeDefined();
+      const uv = mesh!.geometry.getAttribute('uv');
+      const idx = mesh!.geometry.getIndex()!;
+      let zeroUvTris = 0;
+      for (let t = 0; t < idx.count; t += 3) {
+        const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+        const area = 0.5 * Math.abs(
+          (uv.getX(b) - uv.getX(a)) * (uv.getY(c) - uv.getY(a)) -
+          (uv.getX(c) - uv.getX(a)) * (uv.getY(b) - uv.getY(a)),
+        );
+        if (area < 1e-10) zeroUvTris++;
+      }
+      expect(zeroUvTris).toBe(0);
+    }
     human.dispose();
   }, 45_000);
 

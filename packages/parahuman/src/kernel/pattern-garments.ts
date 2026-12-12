@@ -960,6 +960,54 @@ export function appendFoldedCollarAndLapels<
   const lapelW = opts.lapelWidth ?? 0.034 * H;
   const lapelMinY = opts.lapelMinY ?? (neckCenter[1] - 0.16 * H);
 
+  // Compute torso UV bounds per panelSide and UV1-to-UV0 scale ratio so collar/lapel
+  // flaps receive real, isotropic 1:1 texel density inside the garment's painted torso islands
+  // (avoiding degenerate 0-area UV triangles that stretch boundary pixels into stripes).
+  let hasAboveBand = false;
+  let hasGapVerts = false;
+  for (let i = 0; i < nv; i++) {
+    const v = packed.U[i * 2 + 1];
+    if (v > 0.582) hasAboveBand = true;
+    else if (v > 0.562) hasGapVerts = true;
+  }
+  const torsoVLimit = hasAboveBand && !hasGapVerts ? 0.57 : 0.99;
+  let fUMin = 0.02, fUMax = 0.48, bUMin = 0.52, bUMax = 0.98;
+  let fVMin = 0.02, fVMax = torsoVLimit, bVMin = 0.02, bVMax = torsoVLimit;
+  let hasFrontBounds = false, hasBackBounds = false;
+  let uv1Sum = 0, uv0Sum = 0;
+  for (let i = 0; i < nv; i++) {
+    const u = packed.U[i * 2], v = packed.U[i * 2 + 1];
+    if (v > torsoVLimit) continue;
+    if (packed.panelSide[i] >= 0) {
+      if (!hasFrontBounds) { fUMin = fUMax = u; fVMin = fVMax = v; hasFrontBounds = true; }
+      else {
+        if (u < fUMin) fUMin = u; if (u > fUMax) fUMax = u;
+        if (v < fVMin) fVMin = v; if (v > fVMax) fVMax = v;
+      }
+    } else {
+      if (!hasBackBounds) { bUMin = bUMax = u; bVMin = bVMax = v; hasBackBounds = true; }
+      else {
+        if (u < bUMin) bUMin = u; if (u > bUMax) bUMax = u;
+        if (v < bVMin) bVMin = v; if (v > bVMax) bVMax = v;
+      }
+    }
+  }
+  if (packed.Uv1) {
+    for (let t = 0; t < nT && uv0Sum < 5; t++) {
+      const a = packed.T[t * 3], b = packed.T[t * 3 + 1];
+      if (packed.panelSide[a] !== packed.panelSide[b]) continue;
+      const d0 = Math.hypot(packed.U[b * 2] - packed.U[a * 2], packed.U[b * 2 + 1] - packed.U[a * 2 + 1]);
+      const d1 = Math.hypot(packed.Uv1[b * 2] - packed.Uv1[a * 2], packed.Uv1[b * 2 + 1] - packed.Uv1[a * 2 + 1]);
+      if (d0 > 1e-4 && d0 < 0.15 && d1 > 1e-4 && d1 < 0.15) {
+        uv0Sum += d0;
+        uv1Sum += d1;
+      }
+    }
+  }
+  const uvScale = packed.scale > 1e-4 ? packed.scale : 0.45;
+  const uv1Ratio = uv0Sum > 1e-4 ? uv1Sum / uv0Sum : 0.5;
+  const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
+
   const addFlange = (edges: Array<[number, number]>, isLapel: boolean) => {
     if (edges.length === 0) return;
     const vertMap = new Map<number, [number, number]>(); // baseIdx -> [midIdx, tipIdx]
@@ -974,6 +1022,7 @@ export function appendFoldedCollarAndLapels<
 
       let mx: number, my: number, mz: number;
       let tx: number, ty: number, tz: number;
+      let duMid = 0, dvMid = 0, duTip = 0, dvTip = 0;
       if (isLapel) {
         // Fold a wide 19th-century notched coat lapel cleanly across the upper chest,
         // sitting proudly (~6-9mm) in front of the coat panel from the collar notch down to lapelMinY.
@@ -990,6 +1039,12 @@ export function appendFoldedCollarAndLapels<
         tx = px + sx * w;
         ty = py - 0.006 * H * taper;
         tz = pz + 0.0085 * H * proud;
+        // Map lapel outward across the front coat chest panel at 1:1 texel density (sx matches +U in packTwoPanelsV2).
+        const wEff = Math.max(w, 0.006 * H);
+        duMid = sx * (wEff * 0.45) * uvScale;
+        dvMid = -0.002 * H * taper * uvScale;
+        duTip = sx * wEff * uvScale;
+        dvTip = -0.006 * H * taper * uvScale;
       } else {
         // Stand-up collar ridge then natural turn-down folded flap resting against the shoulders/upper back
         let rx = px - neckCenter[0];
@@ -1007,17 +1062,46 @@ export function appendFoldedCollarAndLapels<
         tx = px + rx * localFlap * radialScale;
         ty = py + localStand - localFlap * foldDownRatio;
         tz = pz + rz * localFlap * radialScale;
+        // Unfold collar UVs inward into the upper torso/shoulder fabric along the physical fold direction
+        // (downward -V at front/back center, fanning outward ±U across the shoulders) with exact 1:1 arc-length density.
+        const sMid = Math.hypot(mx - px, my - py, mz - pz);
+        const sTip = sMid + Math.hypot(tx - mx, ty - my, tz - mz);
+        const rawU = rx * 0.78;
+        const rawV = -(0.58 + 0.42 * Math.abs(rz));
+        const dLen = Math.hypot(rawU, rawV) || 1;
+        const dirU = rawU / dLen;
+        const dirV = rawV / dLen;
+        duMid = dirU * sMid * uvScale;
+        dvMid = dirV * sMid * uvScale;
+        duTip = dirU * sTip * uvScale;
+        dvTip = dirV * sTip * uvScale;
       }
+
+      const uLo = ps >= 0 ? fUMin : bUMin;
+      const uHi = ps >= 0 ? fUMax : bUMax;
+      const vLo = ps >= 0 ? fVMin : bVMin;
+      const vHi = ps >= 0 ? fVMax : bVMax;
+      const u1Lo = ps >= 0 ? 0.015 : 0.515;
+      const u1Hi = ps >= 0 ? 0.485 : 0.985;
+
+      const midU = clamp(pu + duMid, uLo, uHi);
+      const midV = clamp(pv + dvMid, vLo, vHi);
+      const tipU = clamp(pu + duTip, uLo, uHi);
+      const tipV = clamp(pv + dvTip, vLo, vHi);
 
       const midIdx = nv + extraP.length / 3;
       extraP.push(mx, my, mz);
-      extraU.push(pu, pv);
-      if (packed.Uv1) extraUv1.push(pu1, pv1);
+      extraU.push(midU, midV);
+      if (packed.Uv1) {
+        extraUv1.push(clamp(pu1 + duMid * uv1Ratio, u1Lo, u1Hi), clamp(pv1 + dvMid * uv1Ratio, 0.015, 0.985));
+      }
       extraSide.push(ps);
       const tipIdx = nv + extraP.length / 3;
       extraP.push(tx, ty, tz);
-      extraU.push(pu, pv);
-      if (packed.Uv1) extraUv1.push(pu1, pv1);
+      extraU.push(tipU, tipV);
+      if (packed.Uv1) {
+        extraUv1.push(clamp(pu1 + duTip * uv1Ratio, u1Lo, u1Hi), clamp(pv1 + dvTip * uv1Ratio, 0.015, 0.985));
+      }
       extraSide.push(ps);
       vertMap.set(vi, [midIdx, tipIdx]);
       return [midIdx, tipIdx];

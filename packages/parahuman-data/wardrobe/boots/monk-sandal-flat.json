@@ -34,22 +34,23 @@
     0.5014
   ],
   "fit": {
+    "footwearMode": "ankle-boot",
+    "sourceSide": "R",
     "rotDeg": [
       0.0,
       0.0,
       0.0
     ],
-    "targetHeightM": 0.375,
-    "targetWidthM": 0.168,
-    "targetLengthM": 0.3,
+    "targetHeightM": 0.195,
+    "targetWidthM": 0.156,
+    "targetLengthM": 0.302,
     "offsetM": [
       0.0,
       0.0005,
-      0.0
+      0.006
     ],
-    "cuffFlare": 0.14,
-    "tuckMaxRadM": 0.036,
-    "sourceSide": "L"
+    "cuffFlare": 0.12,
+    "tuckMaxRadM": 0.044
   },
   "updatedAt": "2026-12-11T09:33:25Z"
 }

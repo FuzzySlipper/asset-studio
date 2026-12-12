@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AnimationMixer, BoxGeometry, MeshStandardMaterial, Skeleton, Vector3 } from 'three';
+import { AnimationMixer, BoxGeometry, BufferAttribute, BufferGeometry, MeshStandardMaterial, Skeleton, Vector3 } from 'three';
 import { DEFAULT_FX_SPEC, normalizeFxSpec } from '../src/fx-editor.js';
 import { DEFAULT_PREFAB_SPEC } from '../src/prefab-editor.js';
 import {
@@ -340,4 +340,71 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     expect(br).toBeGreaterThan(0.75);
     expect(br).toBeGreaterThan(bb + 0.45);
   }, 30_000);
+
+  it('applies rotDeg before sourceSide X-mirror so rotY=-90 shoes mirror L/R instead of flipping heel/toe', () => {
+    const human = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none' },
+      surfaceMode: 'styled',
+      quality: 'low',
+      textures: false,
+    });
+    human.setPose('portrait');
+    human.root.updateMatrixWorld(true);
+
+    // Construct an asymmetric Right-foot raw shoe oriented along +X (like alchemist-oxford-amiga, rotDeg=[0,-90,0]):
+    // Raw vertices: heel at (-0.5, 0..0.2, 0), pointed toe tip at (+0.5, 0.04, -0.18) so after rotY(-90°)
+    // toe is at +Z (+0.5) and big-toe/medial bias is at +X (+0.18) -> Right foot!
+    // After mirroring X for Left foot (sourceSide: 'R'), toe MUST STAY at +Z while big-toe flips to -X (medial!).
+    const g = new BufferGeometry();
+    const verts = new Float32Array([
+      // Heel block at x=-0.5, centered in Z
+      -0.5, 0.0, -0.08,
+      -0.5, 0.0, +0.08,
+      -0.5, 0.2, -0.08,
+      -0.5, 0.2, +0.08,
+      // Midfoot
+      0.0, 0.0, -0.12,
+      0.0, 0.0, +0.12,
+      0.0, 0.16, 0.0,
+      // Toe tip biased toward -Z (which becomes +X after rotY(-90°), then -X medial after Left-foot X-mirror)
+      +0.5, 0.02, -0.14,
+      +0.42, 0.02, +0.10,
+      +0.45, 0.08, -0.06,
+    ]);
+    g.setAttribute('position', new BufferAttribute(verts, 3));
+    g.setIndex([0, 1, 2, 1, 3, 2, 4, 5, 6, 7, 8, 9]);
+
+    const mounted = mountWardrobeOnHuman(human, {
+      boots: {
+        slot: 'boots',
+        id: 'test-rot-oxford',
+        meta: {
+          id: 'test-rot-oxford',
+          slot: 'boots',
+          mirror: true,
+          fit: { footwearMode: 'low-shoe', sourceSide: 'R', rotDeg: [0, -90, 0], targetHeightM: 0.12, targetWidthM: 0.13, targetLengthM: 0.29 },
+        },
+        parts: [{ geometry: g, material: new MeshStandardMaterial() }],
+      },
+    });
+    const leftMesh = mounted.attachedNodes
+      .map((n) => n.node)
+      .find((n) => n.name.includes('boots.L'))
+      ?.children[0] as import('three').Mesh | undefined;
+    expect(leftMesh).toBeDefined();
+    const pos = leftMesh!.geometry.getAttribute('position');
+    // Vertex 7 is the pointed big-toe tip; vertex 0 is the heel.
+    // On the Left foot, toe Z must be WELL in front of heel Z (NOT flipped backwards!)
+    // and big-toe X must be medial (smaller X than pinky vertex 8!).
+    const heelZ = pos.getZ(0);
+    const toeZ = pos.getZ(7);
+    const bigToeX = pos.getX(7);
+    const pinkyX = pos.getX(8);
+    expect(toeZ).toBeGreaterThan(heelZ + 0.15);
+    expect(bigToeX).toBeLessThan(pinkyX);
+
+    unmountWardrobe(mounted);
+    g.dispose();
+    human.dispose();
+  }, 20_000);
 });

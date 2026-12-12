@@ -425,9 +425,12 @@ function buildFittedBootGeoms(
   const rotM = makeEulerMatrix(rotDeg);
   const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
   const clones = piece.parts.map((p) => {
-    const g = preFlip ? mirrorGeometryX(p.geometry) : p.geometry.clone();
+    const g = p.geometry.clone();
     g.applyMatrix4(rotM);
-    return g;
+    if (!preFlip) return g;
+    const m = mirrorGeometryX(g);
+    g.dispose();
+    return m;
   });
   const rawBox = computeCombinedBounds(clones);
   const ext = new THREE.Vector3();
@@ -630,9 +633,12 @@ function buildFittedBracerGeoms(
   const rotM = makeEulerMatrix(rotDeg);
   const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
   const clones = piece.parts.map((p) => {
-    const g = preFlip ? mirrorGeometryX(p.geometry) : p.geometry.clone();
+    const g = p.geometry.clone();
     g.applyMatrix4(rotM);
-    return g;
+    if (!preFlip) return g;
+    const m = mirrorGeometryX(g);
+    g.dispose();
+    return m;
   });
 
   const rawBox = computeCombinedBounds(clones);
@@ -749,14 +755,18 @@ function buildFittedBoxGeoms(
   ];
   const rotM = makeEulerMatrix(rotDeg);
   const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
-  const clones = piece.parts.map((p) => (preFlip ? mirrorGeometryX(p.geometry) : p.geometry.clone()));
-  const origBox = computeCombinedBounds(clones);
+  const rawClones = piece.parts.map((p) => p.geometry.clone());
+  const origBox = computeCombinedBounds(rawClones);
   const origCenter = new THREE.Vector3();
   origBox.getCenter(origCenter);
-  for (const g of clones) {
+  const clones = rawClones.map((g) => {
     g.translate(-origCenter.x, -origCenter.y, -origCenter.z);
     g.applyMatrix4(rotM);
-  }
+    if (!preFlip) return g;
+    const m = mirrorGeometryX(g);
+    g.dispose();
+    return m;
+  });
 
   const pBox = computeCombinedBounds(clones);
   const pExt = new THREE.Vector3();

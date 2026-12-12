@@ -38,22 +38,23 @@
     0.2002
   ],
   "fit": {
+    "footwearMode": "low-shoe",
+    "sourceSide": "R",
     "rotDeg": [
       0.0,
-      0.0,
+      -90.0,
       0.0
     ],
-    "targetHeightM": 0.375,
-    "targetWidthM": 0.168,
-    "targetLengthM": 0.3,
+    "targetHeightM": 0.126,
+    "targetWidthM": 0.132,
+    "targetLengthM": 0.295,
     "offsetM": [
       0.0,
       0.0005,
-      0.0
+      0.036
     ],
-    "cuffFlare": 0.14,
-    "tuckMaxRadM": 0.036,
-    "sourceSide": "L"
+    "cuffFlare": 0.06,
+    "tuckMaxRadM": 0.044
   },
   "updatedAt": "2026-12-11T08:27:29Z"
 }

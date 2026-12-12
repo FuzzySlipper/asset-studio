@@ -237,6 +237,8 @@ def fit_left_boot(
     rot_deg = fit.get("rotDeg", [0.0, 0.0, 0.0])
     if any(abs(v) > 1e-4 for v in rot_deg):
         p = p @ euler_xyz(rot_deg).T
+    if str(fit.get("sourceSide", "L")).upper() == "R":
+        p[:, 0] = -p[:, 0]
     bmin, bmax = p.min(0), p.max(0)
     ext = bmax - bmin
     p[:, 1] -= float(bmin[1])
@@ -506,6 +508,8 @@ def fit_left_bracer(
     rot_deg = fit.get("rotDeg", [0.0, 0.0, 0.0])
     if any(abs(v) > 1e-4 for v in rot_deg):
         p = p @ euler_xyz(rot_deg).T
+    if str(fit.get("sourceSide", "L")).upper() == "R":
+        p[:, 0] = -p[:, 0]
 
     # Normalize local Y to [-0.5, +0.5] and align proximal/distal ring centroids onto local (0, y, 0)
     y0, y1 = float(p[:, 1].min()), float(p[:, 1].max())
@@ -653,6 +657,8 @@ def fit_to_target_bounds(src_pos: np.ndarray, fit: dict, target_min: np.ndarray,
     rot_deg = fit.get("rotDeg", [0.0, 0.0, 0.0])
     if any(abs(v) > 1e-4 for v in rot_deg):
         p = p @ euler_xyz(rot_deg).T
+    if str(fit.get("sourceSide", "L")).upper() == "R":
+        p[:, 0] = -p[:, 0]
     p_ext = p.max(0) - p.min(0)
     t_ext = target_max - target_min
     sm = fit.get("scaleMult", [1.05, 1.05, 1.05])
@@ -978,7 +984,7 @@ def main():
         src_pos = bm["positions"]
         src_faces = bm["indices"].reshape(-1, 3).astype(np.uint32)
         if str(fit.get("sourceSide", "L")).upper() == "R":
-            src_pos, src_faces = mirror_x(src_pos, src_faces)
+            src_faces = src_faces[:, [0, 2, 1]].copy()
         boot_l_pos, boot_fit_info = fit_left_boot(
             src_pos, fit, height_scale, l_ankle, l_knee, foot_yaw,
             leg_cuff_xz=leg_cuff_xz, leg_ankle_xz=leg_ankle_xz,
@@ -1055,7 +1061,7 @@ def main():
         src_p_pos = pm["positions"]
         src_p_faces = pm["indices"].reshape(-1, 3).astype(np.uint32)
         if str(fit.get("sourceSide", "L")).upper() == "R":
-            src_p_pos, src_p_faces = mirror_x(src_p_pos, src_p_faces)
+            src_p_faces = src_p_faces[:, [0, 2, 1]].copy()
         pl_pos = fit_to_target_bounds(src_p_pos, fit, tmin, tmax, height_scale)
         pl_faces = src_p_faces
         pl_norm = recompute_normals(pl_pos, pl_faces)
@@ -1106,7 +1112,7 @@ def main():
         src_b_pos = bm["positions"]
         src_b_faces = bm["indices"].reshape(-1, 3).astype(np.uint32)
         if str(fit.get("sourceSide", "L")).upper() == "R":
-            src_b_pos, src_b_faces = mirror_x(src_b_pos, src_b_faces)
+            src_b_faces = src_b_faces[:, [0, 2, 1]].copy()
         bl_pos, bracer_info = fit_left_bracer(src_b_pos, fit, height_scale, l_elbow, l_wrist, skin_pts=sk_pts)
         bl_faces = src_b_faces
         bl_norm = recompute_normals(bl_pos, bl_faces)
