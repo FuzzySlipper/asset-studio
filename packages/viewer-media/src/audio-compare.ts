@@ -626,6 +626,9 @@ export class AsAudioCompareElement extends HTMLElement {
     this.renderTakeButtons();
     this.updateTransportDOM();
     this.renderRatingsUI();
+    if (!this.noteCapture) {
+      this.renderNoteCaptureBadge();
+    }
     this.emitState();
   }
 
