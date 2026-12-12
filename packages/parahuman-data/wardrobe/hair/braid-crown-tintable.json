@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braid-crown-tintable",
+  "slot": "hair",
+  "label": "Braided Crown Updo (Tintable)",
+  "tags": [
+    "female",
+    "updo",
+    "braid",
+    "crown",
+    "bun",
+    "chignon",
+    "tavern",
+    "villager",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/braid-crown-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "",
+  "rawTris": 1343122,
+  "tris": 7800,
+  "verts": 6924,
+  "uvIslands": 100,
+  "glbBytes": 373408,
+  "boundsMin": [
+    -0.9594,
+    -1.0068,
+    -1.0001
+  ],
+  "boundsMax": [
+    0.9644,
+    1.0092,
+    1.0184
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.09,
+      1.11,
+      1.13
+    ],
+    "offsetM": [
+      0.0,
+      0.012,
+      -0.008
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:01Z"
+}

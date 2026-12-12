@@ -183,3 +183,49 @@ func TestAdoptStage4UnifiedSplatArtifacts(t *testing.T) {
 		}
 	}
 }
+
+func TestAdoptParahumanOnlyWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	charDir := filepath.Join(ws, "amiga_acolyte")
+	if err := os.MkdirAll(charDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(charDir, "parahuman.json"), []byte(`{"preset":"adult_f"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(charDir, "generation.json"), []byte(`{"prompt":"amiga rpg acolyte","style":"amiga","seed":123}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(charDir, "source.png"), []byte("png-stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Adopt(charDir)
+	if err != nil {
+		t.Fatalf("Adopt failed: %v", err)
+	}
+	if m.Kind != KindCharacterParahuman {
+		t.Fatalf("expected kind %s, got %s (tracks=%v)", KindCharacterParahuman, m.Kind, m.Tracks)
+	}
+	if len(m.Tracks) != 1 || m.Tracks[0] != TrackParahuman {
+		t.Fatalf("expected tracks [%s], got %v", TrackParahuman, m.Tracks)
+	}
+	if m.Concept.Prompt != "amiga rpg acolyte" {
+		t.Fatalf("expected prompt populated from generation.json, got %q", m.Concept.Prompt)
+	}
+	st := m.Stages["parahuman-params"]
+	if st == nil || st.Status != StatusDone {
+		t.Fatalf("expected parahuman-params done, got %+v", st)
+	}
+
+	items, err := DiscoverWorkspace(ws)
+	if err != nil {
+		t.Fatalf("DiscoverWorkspace failed: %v", err)
+	}
+	if len(items) != 1 || items[0].Kind != KindCharacterParahuman {
+		t.Fatalf("unexpected workspace discovery: %+v", items)
+	}
+	if items[0].ThumbnailPath != "amiga_acolyte/source.png" {
+		t.Fatalf("expected source.png thumbnail, got %q", items[0].ThumbnailPath)
+	}
+}

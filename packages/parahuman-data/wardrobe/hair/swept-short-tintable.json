@@ -1,0 +1,56 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "swept-short-tintable",
+  "slot": "hair",
+  "label": "Swept Short Hair (Tintable)",
+  "tags": [
+    "male",
+    "short",
+    "swept",
+    "hero",
+    "paladin",
+    "rpg",
+    "amiga",
+    "pixel",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/swept-short-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "",
+  "rawTris": 699666,
+  "tris": 3599,
+  "verts": 1540,
+  "uvIslands": 817,
+  "glbBytes": 370016,
+  "boundsMin": [
+    -0.9589,
+    -0.9852,
+    -0.9531
+  ],
+  "boundsMax": [
+    0.9644,
+    0.977,
+    0.99
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.06,
+      1.02,
+      1.06
+    ],
+    "offsetM": [
+      0.0,
+      0.002,
+      -0.006
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:02Z"
+}

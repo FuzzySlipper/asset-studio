@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "low-ponytail-tintable",
+  "slot": "hair",
+  "label": "Low Nape Ponytail (Tintable)",
+  "tags": [
+    "female",
+    "ponytail",
+    "low-ponytail",
+    "nape",
+    "knight",
+    "soldier",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/low-ponytail-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "practical soldier dark espresso-chestnut brown female low nape ponytail hairpiece with side part and leather cord tie, Amiga VGA pixel RPG asset",
+  "rawTris": 449708,
+  "tris": 3696,
+  "verts": 1772,
+  "uvIslands": 954,
+  "glbBytes": 356044,
+  "boundsMin": [
+    -0.6783,
+    -0.8369,
+    -0.9778
+  ],
+  "boundsMax": [
+    0.6812,
+    0.8301,
+    0.9987
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.22,
+      1.44,
+      1.56
+    ],
+    "offsetM": [
+      0.0,
+      -0.048,
+      -0.042
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:02Z"
+}

@@ -19,7 +19,7 @@ import type { MorphEvaluation } from './types';
 
 export type PatternTunicStyle = 'tunic' | 'robe' | 'shirt' | 'longsleeve' | 'tee' | 'tank' | 'jerkin';
 export type PatternNecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
-export type PatternBottomStyle = 'trousers' | 'breeches' | 'jeans' | 'shorts' | 'skirt';
+export type PatternBottomStyle = 'trousers' | 'breeches' | 'jeans' | 'shorts' | 'skirt' | 'long-skirt';
 export type PatternCloakStyle = 'short' | 'long' | 'tabard' | 'coat' | 'waistcoat' | 'apron';
 export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
 export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers';
@@ -113,6 +113,8 @@ export interface DrapedGarmentResult {
   normals: Float32Array;
   /** Canonical distortion-free 2D sewing-pattern UVs in [0, 1]^2 (2 floats/vert). */
   uvs: Float32Array;
+  /** Optional legacy v1 packTwoPanels UVs on the exact same vertex buffer for zero-break v1 texture fallback. */
+  uvsV1?: Float32Array;
   /** Triangle indices into render vertices. */
   indices: Uint32Array;
   /** Per-vertex panel side (+1 front, -1 back, 0 single-panel/loop). */
@@ -905,8 +907,10 @@ export function buildOpenFrontMesh(
  * Append a 3D folded turn-down collar (and optional turned-back coat lapels) along boundary edges
  * of a packed garment mesh, pushing the folded flap cleanly outside the composite BodyField.
  */
-export function appendFoldedCollarAndLapels(
-  packed: { P: Float32Array; U: Float32Array; T: Uint32Array; panelSide: Int8Array; scale: number },
+export function appendFoldedCollarAndLapels<
+  R extends { P: Float32Array; U: Float32Array; Uv1?: Float32Array; T: Uint32Array; panelSide: Int8Array; scale: number },
+>(
+  packed: R,
   field: BodyField,
   neckCenter: [number, number, number],
   H: number,
@@ -919,7 +923,7 @@ export function appendFoldedCollarAndLapels(
     lapelMinY?: number;
     lapelWidth?: number;
   },
-): { P: Float32Array; U: Float32Array; T: Uint32Array; panelSide: Int8Array; scale: number } {
+): R {
   const nv = packed.P.length / 3;
   const nT = packed.T.length / 3;
   // Find TRUE open boundary edges by spatial vertex identity (so stitched shoulder/side seams
@@ -944,6 +948,7 @@ export function appendFoldedCollarAndLapels(
 
   const extraP: number[] = [];
   const extraU: number[] = [];
+  const extraUv1: number[] = [];
   const extraSide: number[] = [];
   const extraT: number[] = [];
   const stand = opts.collarStand ?? 0.015 * H;
@@ -959,6 +964,8 @@ export function appendFoldedCollarAndLapels(
       if (ex) return ex;
       const px = packed.P[vi * 3], py = packed.P[vi * 3 + 1], pz = packed.P[vi * 3 + 2];
       const pu = packed.U[vi * 2], pv = packed.U[vi * 2 + 1];
+      const pu1 = packed.Uv1 ? packed.Uv1[vi * 2] : pu;
+      const pv1 = packed.Uv1 ? packed.Uv1[vi * 2 + 1] : pv;
       const ps = packed.panelSide[vi];
 
       let mx: number, my: number, mz: number;
@@ -997,10 +1004,12 @@ export function appendFoldedCollarAndLapels(
       const midIdx = nv + extraP.length / 3;
       extraP.push(mx, my, mz);
       extraU.push(pu, pv);
+      if (packed.Uv1) extraUv1.push(pu1, pv1);
       extraSide.push(ps);
       const tipIdx = nv + extraP.length / 3;
       extraP.push(tx, ty, tz);
       extraU.push(pu, pv);
+      if (packed.Uv1) extraUv1.push(pu1, pv1);
       extraSide.push(ps);
       vertMap.set(vi, [midIdx, tipIdx]);
       return [midIdx, tipIdx];
@@ -1058,6 +1067,13 @@ export function appendFoldedCollarAndLapels(
   outU.set(packed.U);
   outU.set(extraU, packed.U.length);
 
+  let outUv1: Float32Array | undefined;
+  if (packed.Uv1) {
+    outUv1 = new Float32Array(packed.Uv1.length + extraUv1.length);
+    outUv1.set(packed.Uv1);
+    outUv1.set(extraUv1, packed.Uv1.length);
+  }
+
   const outSide = new Int8Array(packed.panelSide.length + extraSide.length);
   outSide.set(packed.panelSide);
   outSide.set(extraSide, packed.panelSide.length);
@@ -1066,7 +1082,7 @@ export function appendFoldedCollarAndLapels(
   outT.set(packed.T);
   outT.set(extraT, packed.T.length);
 
-  return { P: outP, U: outU, T: outT, panelSide: outSide, scale: packed.scale };
+  return { ...packed, P: outP, U: outU, ...(outUv1 ? { Uv1: outUv1 } : {}), T: outT, panelSide: outSide };
 }
 
 // ── Body cross-sections for clean garment wrapping ───────────────────────────
@@ -1884,6 +1900,203 @@ export function packTwoPanels(
   return { P, T: T2, U, panelSide: vs, scale: 1 / S };
 }
 
+/**
+ * Decoupled Semantic UV Atlas v2 (`packTwoPanelsV2`).
+ *
+ * Separates torso panels from left/right sleeves at the armhole (`sleeveStart`) so torso UVs are
+ * 100% invariant to `sleeveLength` and reclaim ~2.5–3× torso texel density:
+ *
+ * Sleeved garments (`hasSleeves === true`):
+ *   - Front torso:       u ∈ [0.02, 0.48], v ∈ [0.02, 0.66] (shoulder/collar locked at v = 0.66)
+ *   - Back torso:        u ∈ [0.52, 0.98], v ∈ [0.02, 0.66] (shoulder/collar locked at v = 0.66)
+ *   - Left sleeve front: u ∈ [0.02, 0.48], v ∈ [0.845, 0.980]
+ *   - Left sleeve back:  u ∈ [0.02, 0.48], v ∈ [0.690, 0.825]
+ *   - Right sleeve front:u ∈ [0.52, 0.98], v ∈ [0.845, 0.980]
+ *   - Right sleeve back: u ∈ [0.52, 0.98], v ∈ [0.690, 0.825]
+ *
+ * Sleeveless garments (`hasSleeves === false`, e.g. jerkin, tank, skirt, tabard, waistcoat):
+ *   - Front panel:       u ∈ [0.02, 0.48], v ∈ [0.02, 0.98]
+ *   - Back panel:        u ∈ [0.52, 0.98], v ∈ [0.02, 0.98]
+ *
+ * Also emits legacy `Uv1` (`packTwoPanels` layout) on the exact same vertex buffer (`P`, `T`) so
+ * Studio and `rusty-parahuman` can render legacy v1 textures with zero mesh duplication.
+ */
+export function packTwoPanelsV2(
+  x: Float32Array,
+  T: Uint32Array,
+  uv: Float64Array,
+  side: Int8Array,
+  opts?: { sleeveStart?: number },
+): { P: Float32Array; T: Uint32Array; U: Float32Array; Uv1: Float32Array; panelSide: Int8Array; scale: number } {
+  const n = x.length / 3;
+  const nT = T.length / 3;
+
+  const tside = new Int8Array(nT);
+  for (let f = 0; f < nT; f++) {
+    const a = side[T[f * 3]], b = side[T[f * 3 + 1]], c = side[T[f * 3 + 2]];
+    if (a === 1 || b === 1 || c === 1) tside[f] = 1;
+    else if (a === -1 || b === -1 || c === -1) tside[f] = -1;
+    else {
+      const i = T[f * 3] * 3, j = T[f * 3 + 1] * 3, k = T[f * 3 + 2] * 3;
+      const nz = (x[j] - x[i]) * (x[k + 1] - x[i + 1]) - (x[j + 1] - x[i + 1]) * (x[k] - x[i]);
+      tside[f] = nz >= 0 ? 1 : -1;
+    }
+  }
+
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  let maxAbsX = 0;
+  for (let i = 0; i < n; i++) {
+    const ux = uv[i * 2];
+    const uy = uv[i * 2 + 1];
+    if (ux < x0) x0 = ux;
+    if (ux > x1) x1 = ux;
+    if (uy < y0) y0 = uy;
+    if (uy > y1) y1 = uy;
+    if (Math.abs(ux) > maxAbsX) maxAbsX = Math.abs(ux);
+  }
+
+  const splitX = opts?.sleeveStart ?? 0;
+  const tregion = new Int8Array(nT);
+  let hasSleeveTris = false;
+  if (splitX > 0 && maxAbsX > splitX + 0.015) {
+    for (let f = 0; f < nT; f++) {
+      const cx = (uv[T[f * 3] * 2] + uv[T[f * 3 + 1] * 2] + uv[T[f * 3 + 2] * 2]) / 3;
+      if (cx > splitX) {
+        tregion[f] = 1;
+        hasSleeveTris = true;
+      } else if (cx < -splitX) {
+        tregion[f] = -1;
+        hasSleeveTris = true;
+      }
+    }
+  }
+
+  // Split vertices cleanly along every UV island boundary (region × front/back side)
+  const firstKey = new Int8Array(n).fill(-1);
+  const vSideInit = new Int8Array(n);
+  const vRegInit = new Int8Array(n);
+  for (let i = 0; i < n; i++) {
+    vSideInit[i] = side[i] === -1 ? -1 : 1;
+    vRegInit[i] = 0;
+  }
+  const dup = new Map<number, number>();
+  const dupSrc: number[] = [];
+  const dupSide: number[] = [];
+  const dupReg: number[] = [];
+  const T2 = new Uint32Array(T);
+  let m = n;
+
+  for (let f = 0; f < nT; f++) {
+    const r = tregion[f];
+    const s = tside[f];
+    const key = (r + 1) * 2 + (s > 0 ? 0 : 1);
+    for (let k = 0; k < 3; k++) {
+      const v = T[f * 3 + k];
+      if (firstKey[v] === -1) {
+        firstKey[v] = key;
+        vSideInit[v] = s;
+        vRegInit[v] = r;
+      } else if (firstKey[v] !== key) {
+        const mk = v * 8 + key;
+        let d = dup.get(mk);
+        if (d === undefined) {
+          d = m++;
+          dup.set(mk, d);
+          dupSrc.push(v);
+          dupSide.push(s);
+          dupReg.push(r);
+        }
+        T2[f * 3 + k] = d;
+      }
+    }
+  }
+
+  const src = new Uint32Array(m);
+  const vs = new Int8Array(m);
+  const vreg = new Int8Array(m);
+  for (let i = 0; i < n; i++) {
+    src[i] = i;
+    vs[i] = vSideInit[i];
+    vreg[i] = vRegInit[i];
+  }
+  for (let j = 0; j < dupSrc.length; j++) {
+    src[n + j] = dupSrc[j];
+    vs[n + j] = dupSide[j];
+    vreg[n + j] = dupReg[j];
+  }
+
+  const P = new Float32Array(m * 3);
+  const U = new Float32Array(m * 2);
+  const Uv1 = new Float32Array(m * 2);
+
+  // Legacy v1 UVs (exact packTwoPanels formula on the same vertex buffer)
+  const Sv1 = Math.max((x1 - x0) * 2.12, (y1 - y0) * 1.06) || 1;
+  for (let i = 0; i < m; i++) {
+    const v = src[i];
+    P[i * 3] = x[v * 3];
+    P[i * 3 + 1] = x[v * 3 + 1];
+    P[i * 3 + 2] = x[v * 3 + 2];
+    Uv1[i * 2] = (uv[v * 2] - x0) / Sv1 + 0.015 + (vs[i] < 0 ? 0.5 : 0);
+    Uv1[i * 2 + 1] = (uv[v * 2 + 1] - y0) / Sv1 + 0.015;
+  }
+
+  // Torso bounds (region === 0) — strictly decoupled from sleeve wingspan
+  let tx0 = Infinity, tx1 = -Infinity, ty0 = Infinity, ty1 = -Infinity;
+  let sMin = Infinity, sMax = -Infinity, sy0 = Infinity, sy1 = -Infinity;
+  for (let i = 0; i < m; i++) {
+    const v = src[i];
+    const ux = uv[v * 2];
+    const uy = uv[v * 2 + 1];
+    if (vreg[i] === 0) {
+      if (ux < tx0) tx0 = ux;
+      if (ux > tx1) tx1 = ux;
+      if (uy < ty0) ty0 = uy;
+      if (uy > ty1) ty1 = uy;
+    } else {
+      const sa = Math.abs(ux) - splitX;
+      if (sa < sMin) sMin = sa;
+      if (sa > sMax) sMax = sa;
+      if (uy < sy0) sy0 = uy;
+      if (uy > sy1) sy1 = uy;
+    }
+  }
+  if (!Number.isFinite(tx0)) {
+    tx0 = x0; tx1 = x1; ty0 = y0; ty1 = y1;
+  }
+  const txMid = 0.5 * (tx0 + tx1);
+  const torsoTopV = hasSleeveTris ? 0.66 : 0.98;
+  const torsoH = torsoTopV - 0.02;
+  const torsoW = 0.46;
+  const S_torso = Math.max((tx1 - tx0) / torsoW, (ty1 - ty0) / torsoH) || 1;
+
+  const sW = Math.max(sMax - sMin, 1e-4);
+  const sH = Math.max(sy1 - sy0, 1e-4);
+  const syMid = 0.5 * (sy0 + sy1);
+  const sleeveBoxW = 0.46;
+  const sleeveBoxH = 0.135;
+  const S_sleeve = Math.max(sW / sleeveBoxW, sH / sleeveBoxH) || 1;
+
+  for (let i = 0; i < m; i++) {
+    const v = src[i];
+    const ux = uv[v * 2];
+    const uy = uv[v * 2 + 1];
+    if (vreg[i] === 0) {
+      const uCenter = vs[i] < 0 ? 0.75 : 0.25;
+      U[i * 2] = uCenter + (ux - txMid) / S_torso;
+      U[i * 2 + 1] = torsoTopV - (ty1 - uy) / S_torso;
+    } else {
+      const sa = Math.abs(ux) - splitX;
+      const uBox0 = vreg[i] > 0 ? 0.02 : 0.52;
+      const vBox0 = vs[i] > 0 ? 0.845 : 0.690;
+      const vMid = vBox0 + sleeveBoxH * 0.5;
+      U[i * 2] = uBox0 + (sa - sMin) / S_sleeve;
+      U[i * 2 + 1] = vMid + (uy - syMid) / S_sleeve;
+    }
+  }
+
+  return { P, T: T2, U, Uv1, panelSide: vs, scale: 1 / S_torso };
+}
+
 export function flatStrain95(x: Float32Array, T: Uint32Array, uv: Float64Array, n: number, skip?: Uint8Array | null): number {
   const out: number[] = [];
   const seen = new Set<number>();
@@ -2595,7 +2808,9 @@ export function drapePatternTunic(
   }
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 3, 0.35, 0.007);
 
-  let packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
+  let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
+    sleeveStart: isSleeveless ? 0 : sleeveStart,
+  });
   if (neckline === 'folded') {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
       neckMinY: shoulderInnerY - 0.065 * H,
@@ -2621,6 +2836,7 @@ export function drapePatternTunic(
     positions: packed.P,
     normals,
     uvs: packed.U,
+    uvsV1: packed.Uv1,
     indices: packed.T,
     panelSide: packed.panelSide,
     uvScale: packed.scale,

@@ -34,7 +34,7 @@ export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'm
 export type CloakStyle = 'none' | 'short' | 'long' | 'tabard' | 'coat' | 'waistcoat' | 'apron';
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
-export type BottomStyle = 'jeans' | 'shorts' | 'trousers' | 'breeches' | 'skirt' | 'none';
+export type BottomStyle = 'jeans' | 'shorts' | 'trousers' | 'breeches' | 'skirt' | 'long-skirt' | 'none';
 export type ShoeStyle = 'sneakers' | 'boots' | 'riding-boots' | 'barefoot';
 export const NEUTRAL_BUST_VOLUME = 0.18;
 export type FacialHair = 'none' | 'stubble' | 'moustache' | 'beard';
@@ -932,6 +932,7 @@ export const PARAMS: readonly ParamDef[] = [
       { value: 'trousers', label: 'Pattern Trousers' },
       { value: 'breeches', label: 'Pattern Breeches' },
       { value: 'skirt', label: 'Pattern Skirt' },
+      { value: 'long-skirt', label: 'Long Skirt (Ankle)' },
       { value: 'jeans', label: 'Jeans' },
       { value: 'shorts', label: 'Shorts' },
       { value: 'none', label: 'None' },
@@ -996,7 +997,7 @@ export const PARAMS: readonly ParamDef[] = [
       display: 'percent',
       handle: { landmark: 'hip.L', axis: 'x', gain: 3.0 },
     }),
-  n('outfit.hemLength', 'Hem length', 'outfit', 'Top', 0, -0.22, 0.28, 0.005,
+  n('outfit.hemLength', 'Hem length', 'outfit', 'Top', 0, -0.22, 0.36, 0.005,
     'Continuous vertical hem shift in metres: positive lengthens tunics, shirts, robes, skirts and tabards; negative shortens them.',
     'Lower hem boundary of tops, robes, skirts and tabards.',
     { unit: 'm', display: 'meters' }),

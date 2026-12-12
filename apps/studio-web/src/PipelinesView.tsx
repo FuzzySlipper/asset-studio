@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { ParahumanStudioView } from './ParahumanStudioView.js';
 import {
   apiBase,
   apiJson,
@@ -96,7 +97,7 @@ export function PipelinesView({
   const [charDoc, setCharDoc] = useState<CharacterManifestDoc | null>(null);
   const [stageAssets, setStageAssets] = useState<Record<string, CharacterStageAsset[]>>({});
   const [stageReviewNote, setStageReviewNote] = useState<string>('');
-  const [filterTrack, setFilterTrack] = useState<'all' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
+  const [filterTrack, setFilterTrack] = useState<'all' | 'parahuman' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
   const [search, setSearch] = useState<string>('');
   const [selectedDir, setSelectedDir] = useState<string>(initialDir ?? '');
   const [manifest, setManifest] = useState<PipelineManifest | null>(null);
@@ -184,6 +185,12 @@ export function PipelinesView({
       setManifest(res.manifest);
       setCharDoc(res.character ?? null);
       setStageAssets(res.stageAssets ?? {});
+      const isParahumanTrack =
+        Boolean(res.manifest.tracks?.includes('parahuman')) ||
+        res.manifest.kind === 'character-parahuman';
+      if (isParahumanTrack) {
+        setUseParahuman(true);
+      }
       const stgs = res.stages ?? [];
       setStages(stgs);
       setEditPrompt(res.manifest.concept?.prompt ?? '');
@@ -251,6 +258,7 @@ export function PipelinesView({
     return assets.filter((a) => {
       if (filterTrack === 'ready' && !readyIdSet.has(a.id)) return false;
       if (filterTrack === 'not-ready' && readyIdSet.has(a.id)) return false;
+      if (filterTrack === 'parahuman' && !a.tracks.includes('parahuman') && a.kind !== 'character-parahuman') return false;
       if (filterTrack === 'vdtm' && !a.tracks.includes('vdtm')) return false;
       if (filterTrack === 'splat' && !a.tracks.includes('splat')) return false;
       if (q && !a.id.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) return false;
@@ -364,7 +372,7 @@ export function PipelinesView({
               ✓ {readyDoc.ready?.length ?? 0} ready
             </span>
           )}
-          {(['all', 'vdtm', 'splat', ...(readyDoc ? (['ready', 'not-ready'] as const) : [])] as const).map((t) => (
+          {(['all', 'parahuman', 'vdtm', 'splat', ...(readyDoc ? (['ready', 'not-ready'] as const) : [])] as const).map((t) => (
             <button key={t} type="button" class={`as-pill-btn ${filterTrack === t ? 'active' : ''}`} onClick={() => setFilterTrack(t)}>
               {t.toUpperCase()}
             </button>
@@ -771,6 +779,24 @@ export function PipelinesView({
                     </div>
                   )}
 
+                  {selDef.id === 'parahuman-params' && selectedDir && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <strong>Live MPFB2 Parahuman Recipe &amp; Wardrobe Editor</strong>
+                        <span class="as-muted as-mono" style="font-size:11px">{selectedDir}/parahuman.json</span>
+                      </div>
+                      <div class="as-inline-editor-frame" style="height:620px">
+                        <ParahumanStudioView
+                          projectId={projectId}
+                          records={[]}
+                          initialAssetDir={selectedDir}
+                          inline
+                          onToast={onToast}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {selDef.id === 'mannequin' && (
                     <div class="as-stage-editor-box">
                       <div class="as-row-head">
@@ -781,7 +807,13 @@ export function PipelinesView({
                       </div>
                       <div class="as-inline-editor-frame">
                         {useParahuman ? (
-                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe" garments-url="/parahuman-data/garments" faces-url="/parahuman-data/faces"></as-parahuman-editor>
+                          <ParahumanStudioView
+                            projectId={projectId}
+                            records={[]}
+                            initialAssetDir={selectedDir}
+                            inline
+                            onToast={onToast}
+                          />
                         ) : (
                           <as-mannequin-editor></as-mannequin-editor>
                         )}
@@ -797,9 +829,15 @@ export function PipelinesView({
                           {useParahuman ? 'Inspect Saved proxy.glb' : 'Edit in MPFB2 Parahuman'}
                         </button>
                       </div>
-                      <div class="as-inline-editor-frame">
+                      <div class="as-inline-editor-frame" style={useParahuman ? 'height:620px' : undefined}>
                         {useParahuman ? (
-                          <as-parahuman-editor packs-url="/parahuman-data/packs" wardrobe-url="/parahuman-data/wardrobe" garments-url="/parahuman-data/garments" faces-url="/parahuman-data/faces"></as-parahuman-editor>
+                          <ParahumanStudioView
+                            projectId={projectId}
+                            records={[]}
+                            initialAssetDir={selectedDir}
+                            inline
+                            onToast={onToast}
+                          />
                         ) : proxyGlbArt ? (
                           <as-mesh-viewer src={fileUrl(selectedDir, proxyGlbArt.path, proxyGlbArt.sha256)}></as-mesh-viewer>
                         ) : (

@@ -1664,10 +1664,15 @@ function AssetDetailView({
   const [note, setNote] = useState(review?.note ?? '');
   const [activeFile, setActiveFile] = useState<AssetFile | undefined>(record.primaryFile);
   const parahumanDir = useMemo(() => findParahumanAssetDir(record), [record]);
-  const [liveParahuman, setLiveParahuman] = useState(false);
+  const hasBaked3D =
+    record.primaryFile?.kind === 'mesh' ||
+    record.primaryFile?.kind === 'vdtm' ||
+    record.primaryFile?.kind === 'splat';
+  const isParahumanPrimary = Boolean(parahumanDir && !hasBaked3D);
+  const [liveParahuman, setLiveParahuman] = useState(isParahumanPrimary);
   useEffect(() => {
-    setLiveParahuman(false);
-  }, [record.id]);
+    setLiveParahuman(isParahumanPrimary);
+  }, [record.id, isParahumanPrimary]);
   const [pairedQuery, setPairedQuery] = useState('');
   const [pairedLimit, setPairedLimit] = useState(40);
   const [editOps, setEditOps] = useState<Array<{ id: string; type: string; enabled?: boolean; note?: string }>>([]);
@@ -2215,7 +2220,49 @@ function AssetDetailView({
             ];
 
             const surfaceTabs: StageSurfaceTab[] = [];
-            if (currentKind === 'mesh' && currentUrl) {
+            const parahumanTab: StageSurfaceTab | null = parahumanDir
+              ? {
+                  id: 'parahuman',
+                  label: 'Parahuman',
+                  content: (
+                    <>
+                      <button
+                        type="button"
+                        class={`as-btn as-btn-sm ${liveParahuman ? 'as-btn-primary active' : ''}`}
+                        onClick={() => setLiveParahuman((v) => !v)}
+                      >
+                        {liveParahuman
+                          ? hasBaked3D
+                            ? 'Showing Live Sliders (Switch to Baked)'
+                            : 'Showing Live 3D (View Concept / Files)'
+                          : hasBaked3D
+                            ? '🧍 Edit Live in Stage'
+                            : '🧍 View Live 3D Parahuman'}
+                      </button>
+                      {onOpenParahumanEditor && (
+                        <button
+                          type="button"
+                          class="as-btn as-btn-sm"
+                          onClick={() => onOpenParahumanEditor(parahumanDir)}
+                        >
+                          Open in Parahuman Studio ↗
+                        </button>
+                      )}
+                      <span class="as-muted" style="font-size:11px">
+                        {parahumanDir}/parahuman.json
+                      </span>
+                    </>
+                  ),
+                }
+              : null;
+
+            if (parahumanTab && liveParahuman) {
+              surfaceTabs.push(parahumanTab);
+            }
+
+            if (liveParahuman && parahumanDir) {
+              // Live 3D Parahuman editor owns the stage; omit the hidden file's Render tab.
+            } else if (currentKind === 'mesh' && currentUrl) {
               surfaceTabs.push({
                 id: 'render',
                 label: 'Render',
@@ -2765,34 +2812,8 @@ function AssetDetailView({
               });
             }
 
-            if (parahumanDir) {
-              surfaceTabs.push({
-                id: 'parahuman',
-                label: 'Parahuman',
-                content: (
-                  <>
-                    <button
-                      type="button"
-                      class={`as-btn as-btn-sm ${liveParahuman ? 'as-btn-primary active' : ''}`}
-                      onClick={() => setLiveParahuman((v) => !v)}
-                    >
-                      {liveParahuman ? 'Showing Live Sliders (Switch to Baked)' : '🧍 Edit Live in Stage'}
-                    </button>
-                    {onOpenParahumanEditor && (
-                      <button
-                        type="button"
-                        class="as-btn as-btn-sm"
-                        onClick={() => onOpenParahumanEditor(parahumanDir)}
-                      >
-                        Open in Parahuman Studio ↗
-                      </button>
-                    )}
-                    <span class="as-muted" style="font-size:11px">
-                      {parahumanDir}/parahuman.json
-                    </span>
-                  </>
-                ),
-              });
+            if (parahumanTab && !liveParahuman) {
+              surfaceTabs.push(parahumanTab);
             }
 
             return (
@@ -3105,7 +3126,8 @@ function AssetDetailView({
           <div class="as-paired-list">
             {filteredPairedFiles.slice(0, pairedLimit).map((f) => {
               const url = mediaUrl(projectId, f);
-              const isSelected = currentFile?.path === f.path;
+              const isParahumanFile = f.path === 'parahuman.json' || f.path.endsWith('/parahuman.json');
+              const isSelected = liveParahuman ? isParahumanFile : currentFile?.path === f.path;
               const parts = f.path.split('/');
               const base = parts.pop() ?? f.path;
               const parent = parts.slice(-2).join('/');
@@ -3115,7 +3137,12 @@ function AssetDetailView({
                   type="button"
                   class={`as-paired-row ${isSelected ? 'active' : ''}`}
                   title={f.path}
-                  onClick={() => setActiveFile(f)}
+                  onClick={() => {
+                    setActiveFile(f);
+                    if (parahumanDir) {
+                      setLiveParahuman(isParahumanFile);
+                    }
+                  }}
                 >
                   <div class="as-paired-thumb">
                     {f.kind === 'image' ? (

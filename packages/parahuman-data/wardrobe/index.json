@@ -1,6 +1,6 @@
 {
   "schema": "parahuman-wardrobe-index/1",
-  "updatedAt": "2026-12-11T14:40:52Z",
+  "updatedAt": "2026-12-12T03:44:03Z",
   "pieces": [
     {
       "id": "dwarf-braided",
@@ -1272,6 +1272,28 @@
       "glbBytes": 1416256
     },
     {
+      "id": "bob-wavy-tintable",
+      "slot": "hair",
+      "label": "Wavy Bob (Tintable)",
+      "tags": [
+        "bob",
+        "wavy",
+        "layered",
+        "medium",
+        "rpg",
+        "amiga",
+        "pixel",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/bob-wavy-tintable.glb",
+      "meta": "hair/bob-wavy-tintable.json",
+      "mirror": false,
+      "tris": 3600,
+      "verts": 1802,
+      "glbBytes": 1114000
+    },
+    {
       "id": "braid-chestnut",
       "slot": "hair",
       "label": "Chestnut Side-Braid Hairpiece",
@@ -1396,6 +1418,33 @@
       "glbBytes": 635968
     },
     {
+      "id": "braid-crown-tintable",
+      "slot": "hair",
+      "label": "Braided Crown Updo (Tintable)",
+      "tags": [
+        "female",
+        "updo",
+        "braid",
+        "crown",
+        "bun",
+        "chignon",
+        "tavern",
+        "villager",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/braid-crown-tintable.glb",
+      "meta": "hair/braid-crown-tintable.json",
+      "mirror": false,
+      "tris": 7800,
+      "verts": 6924,
+      "glbBytes": 373408
+    },
+    {
       "id": "braid-high-midnight",
       "slot": "hair",
       "label": "Regal High Braided Crown Hairpiece (Midnight)",
@@ -1450,6 +1499,28 @@
       "glbBytes": 387492
     },
     {
+      "id": "braid-side-tintable",
+      "slot": "hair",
+      "label": "Side Braid (Tintable)",
+      "tags": [
+        "female",
+        "long",
+        "braid",
+        "ranger",
+        "rpg",
+        "amiga",
+        "pixel",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/braid-side-tintable.glb",
+      "meta": "hair/braid-side-tintable.json",
+      "mirror": false,
+      "tris": 8990,
+      "verts": 10637,
+      "glbBytes": 561092
+    },
+    {
       "id": "braids-twin-blonde",
       "slot": "hair",
       "label": "Nordic Twin Blonde Braids Hair (Raw)",
@@ -1496,6 +1567,33 @@
       "tris": 8200,
       "verts": 8191,
       "glbBytes": 740844
+    },
+    {
+      "id": "braids-twin-tintable",
+      "slot": "hair",
+      "label": "Twin Braids (Tintable)",
+      "tags": [
+        "female",
+        "long",
+        "braids",
+        "twin",
+        "golden",
+        "nordic",
+        "viking",
+        "shieldmaiden",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/braids-twin-tintable.glb",
+      "meta": "hair/braids-twin-tintable.json",
+      "mirror": false,
+      "tris": 8200,
+      "verts": 8191,
+      "glbBytes": 655212
     },
     {
       "id": "buzz-brown-watchman-amiga",
@@ -1551,6 +1649,35 @@
       "tris": 6500,
       "verts": 5824,
       "glbBytes": 1477072
+    },
+    {
+      "id": "buzz-short-tintable",
+      "slot": "hair",
+      "label": "Cropped Buzz Cut (Tintable)",
+      "tags": [
+        "male",
+        "short",
+        "buzz",
+        "crop",
+        "military",
+        "grey",
+        "salt-and-pepper",
+        "veteran",
+        "mercenary",
+        "soldier",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/buzz-short-tintable.glb",
+      "meta": "hair/buzz-short-tintable.json",
+      "mirror": false,
+      "tris": 6500,
+      "verts": 5824,
+      "glbBytes": 740980
     },
     {
       "id": "buzz-silver-veteran",
@@ -1632,6 +1759,33 @@
       "glbBytes": 533684
     },
     {
+      "id": "curly-short-tintable",
+      "slot": "hair",
+      "label": "Short Curly Hair (Tintable)",
+      "tags": [
+        "male",
+        "short",
+        "curly",
+        "tousled",
+        "villager",
+        "herbalist",
+        "townsfolk",
+        "hobbit",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/curly-short-tintable.glb",
+      "meta": "hair/curly-short-tintable.json",
+      "mirror": false,
+      "tris": 7596,
+      "verts": 3764,
+      "glbBytes": 528100
+    },
+    {
       "id": "high-ponytail-midnight",
       "slot": "hair",
       "label": "Sleek High Ponytail Hairpiece (Midnight)",
@@ -1679,6 +1833,32 @@
       "tris": 7800,
       "verts": 3384,
       "glbBytes": 508432
+    },
+    {
+      "id": "high-ponytail-tintable",
+      "slot": "hair",
+      "label": "High Ponytail (Tintable)",
+      "tags": [
+        "female",
+        "ponytail",
+        "high-ponytail",
+        "sleek",
+        "indigo",
+        "assassin",
+        "rogue",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/high-ponytail-tintable.glb",
+      "meta": "hair/high-ponytail-tintable.json",
+      "mirror": false,
+      "tris": 7800,
+      "verts": 3384,
+      "glbBytes": 506480
     },
     {
       "id": "long-curly-copper",
@@ -1753,6 +1933,31 @@
       "glbBytes": 1244120
     },
     {
+      "id": "long-straight-tintable",
+      "slot": "hair",
+      "label": "Long Straight Hair (Tintable)",
+      "tags": [
+        "female",
+        "long",
+        "straight",
+        "center-part",
+        "sorceress",
+        "mage",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/long-straight-tintable.glb",
+      "meta": "hair/long-straight-tintable.json",
+      "mirror": false,
+      "tris": 8200,
+      "verts": 3958,
+      "glbBytes": 1211928
+    },
+    {
       "id": "low-ponytail-espresso",
       "slot": "hair",
       "label": "Practical Low Nape Ponytail Hairpiece (Espresso)",
@@ -1800,6 +2005,31 @@
       "tris": 3696,
       "verts": 1772,
       "glbBytes": 357756
+    },
+    {
+      "id": "low-ponytail-tintable",
+      "slot": "hair",
+      "label": "Low Nape Ponytail (Tintable)",
+      "tags": [
+        "female",
+        "ponytail",
+        "low-ponytail",
+        "nape",
+        "knight",
+        "soldier",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/low-ponytail-tintable.glb",
+      "meta": "hair/low-ponytail-tintable.json",
+      "mirror": false,
+      "tris": 3696,
+      "verts": 1772,
+      "glbBytes": 356044
     },
     {
       "id": "messy-rogue-black",
@@ -1946,6 +2176,55 @@
       "glbBytes": 394404
     },
     {
+      "id": "swept-parted-tintable",
+      "slot": "hair",
+      "label": "Parted Swept Hair (Tintable)",
+      "tags": [
+        "male",
+        "short",
+        "swept",
+        "silver-temples",
+        "noble",
+        "alchemist",
+        "mage",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/swept-parted-tintable.glb",
+      "meta": "hair/swept-parted-tintable.json",
+      "mirror": false,
+      "tris": 7600,
+      "verts": 7694,
+      "glbBytes": 602232
+    },
+    {
+      "id": "swept-short-tintable",
+      "slot": "hair",
+      "label": "Swept Short Hair (Tintable)",
+      "tags": [
+        "male",
+        "short",
+        "swept",
+        "hero",
+        "paladin",
+        "rpg",
+        "amiga",
+        "pixel",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/swept-short-tintable.glb",
+      "meta": "hair/swept-short-tintable.json",
+      "mirror": false,
+      "tris": 3599,
+      "verts": 1540,
+      "glbBytes": 370016
+    },
+    {
       "id": "swept-silver-elder",
       "slot": "hair",
       "label": "Elder Swept Wavy Silver Hairpiece",
@@ -2068,6 +2347,33 @@
       "glbBytes": 720732
     },
     {
+      "id": "tousled-medium-tintable",
+      "slot": "hair",
+      "label": "Tousled Medium Hair (Tintable)",
+      "tags": [
+        "male",
+        "short",
+        "curly",
+        "tousled",
+        "ginger",
+        "redhead",
+        "bard",
+        "minstrel",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/tousled-medium-tintable.glb",
+      "meta": "hair/tousled-medium-tintable.json",
+      "mirror": false,
+      "tris": 7596,
+      "verts": 3764,
+      "glbBytes": 706008
+    },
+    {
       "id": "wavy-cavalier-auburn",
       "slot": "hair",
       "label": "Chin-Length Wavy Cavalier Auburn Hairpiece",
@@ -2163,6 +2469,32 @@
       "tris": 8200,
       "verts": 9244,
       "glbBytes": 695648
+    },
+    {
+      "id": "wavy-shoulder-tintable",
+      "slot": "hair",
+      "label": "Wavy Shoulder Hair (Tintable)",
+      "tags": [
+        "female",
+        "medium",
+        "shoulder",
+        "wavy",
+        "curly",
+        "nomad",
+        "desert",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga",
+        "tintable",
+        "neutral-silver"
+      ],
+      "file": "hair/wavy-shoulder-tintable.glb",
+      "meta": "hair/wavy-shoulder-tintable.json",
+      "mirror": false,
+      "tris": 8200,
+      "verts": 9244,
+      "glbBytes": 676004
     },
     {
       "id": "scout-sallet",

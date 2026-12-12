@@ -1,0 +1,62 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "buzz-short-tintable",
+  "slot": "hair",
+  "label": "Cropped Buzz Cut (Tintable)",
+  "tags": [
+    "male",
+    "short",
+    "buzz",
+    "crop",
+    "military",
+    "grey",
+    "salt-and-pepper",
+    "veteran",
+    "mercenary",
+    "soldier",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/buzz-short-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "",
+  "rawTris": 1111346,
+  "tris": 6500,
+  "verts": 5824,
+  "uvIslands": 92,
+  "glbBytes": 740980,
+  "boundsMin": [
+    -0.8816,
+    -1.0056,
+    -1.0213
+  ],
+  "boundsMax": [
+    0.8857,
+    1.0182,
+    1.0246
+  ],
+  "fit": {
+    "rotDeg": [
+      2.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      0.87,
+      0.9,
+      0.9
+    ],
+    "offsetM": [
+      0.0,
+      0.019,
+      -0.004
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:03Z"
+}

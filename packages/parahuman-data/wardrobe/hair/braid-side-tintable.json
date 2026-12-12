@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braid-side-tintable",
+  "slot": "hair",
+  "label": "Side Braid (Tintable)",
+  "tags": [
+    "female",
+    "long",
+    "braid",
+    "ranger",
+    "rpg",
+    "amiga",
+    "pixel",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/braid-side-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "",
+  "rawTris": 696564,
+  "tris": 8990,
+  "verts": 10637,
+  "uvIslands": 120,
+  "glbBytes": 561092,
+  "boundsMin": [
+    -0.5759,
+    -0.96,
+    -0.682
+  ],
+  "boundsMax": [
+    0.5759,
+    0.96,
+    0.682
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.18,
+      1.48,
+      1.22
+    ],
+    "offsetM": [
+      0.0,
+      -0.048,
+      0.008
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:01Z"
+}

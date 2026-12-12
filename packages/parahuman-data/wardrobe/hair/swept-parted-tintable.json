@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "swept-parted-tintable",
+  "slot": "hair",
+  "label": "Parted Swept Hair (Tintable)",
+  "tags": [
+    "male",
+    "short",
+    "swept",
+    "silver-temples",
+    "noble",
+    "alchemist",
+    "mage",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/swept-parted-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "",
+  "rawTris": 1289736,
+  "tris": 7600,
+  "verts": 7694,
+  "uvIslands": 98,
+  "glbBytes": 602232,
+  "boundsMin": [
+    -0.8743,
+    -1.0021,
+    -0.9494
+  ],
+  "boundsMax": [
+    0.8741,
+    1.0283,
+    0.9959
+  ],
+  "fit": {
+    "rotDeg": [
+      2.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.04,
+      1.06
+    ],
+    "offsetM": [
+      0.0,
+      0.008,
+      -0.002
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:02Z"
+}

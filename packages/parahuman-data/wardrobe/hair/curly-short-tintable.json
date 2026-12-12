@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "curly-short-tintable",
+  "slot": "hair",
+  "label": "Short Curly Hair (Tintable)",
+  "tags": [
+    "male",
+    "short",
+    "curly",
+    "tousled",
+    "villager",
+    "herbalist",
+    "townsfolk",
+    "hobbit",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/curly-short-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "thick curly tousled chestnut-brown male villager hairpiece with golden-auburn highlights and rich espresso shadow crevices",
+  "rawTris": 1578790,
+  "tris": 7596,
+  "verts": 3764,
+  "uvIslands": 120,
+  "glbBytes": 528100,
+  "boundsMin": [
+    -0.9557,
+    -0.9803,
+    -0.9985
+  ],
+  "boundsMax": [
+    0.9655,
+    0.9944,
+    0.9959
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.26,
+      1.2,
+      1.26
+    ],
+    "offsetM": [
+      0.0,
+      0.015,
+      -0.014
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:03Z"
+}

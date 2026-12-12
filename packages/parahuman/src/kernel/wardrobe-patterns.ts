@@ -40,6 +40,7 @@ import {
   lattice,
   meshPanel,
   packTwoPanels,
+  packTwoPanelsV2,
   perim,
   placeTunic,
   sectionAt,
@@ -643,6 +644,8 @@ export interface SkirtPatternOptions {
   fullness?: number;
   hemLength?: number;
   hemFlare?: number;
+  /** When true, drapes a full ankle-length A-line skirt (1820–1865 dress / long RPG skirt) independent of `hemLength`. */
+  long?: boolean;
   edgeLength?: number;
   settleSecs?: number;
   field?: BodyField;
@@ -660,8 +663,9 @@ export function drapePatternSkirt(
   const fit = Math.max(0, Math.min(1, opts.fit ?? 0.45));
   const fullness = Math.max(0, Math.min(1.5, opts.fullness ?? 0.5));
   const fullDelta = fullness - 0.5;
-  const hemLength = Math.max(-0.22, Math.min(0.28, opts.hemLength ?? 0));
+  const hemLength = Math.max(-0.22, Math.min(0.36, opts.hemLength ?? 0));
   const hemFlare = Math.max(-0.25, Math.min(0.65, opts.hemFlare ?? 0));
+  const isLong = Boolean(opts.long);
   const h = opts.edgeLength ?? 0.026;
 
   const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
@@ -675,10 +679,13 @@ export function drapePatternSkirt(
   const waistY = Math.max(crotchY + 0.105 * H, Math.min(L.waistY, bustY - 0.068 * H));
   const hipY = crotchY + 0.055 * H;
   const kneeY = (lm.kneeL[1] + lm.kneeR[1]) * 0.5;
-  const baseHemY = Math.max(L.ly + 0.13 * H, kneeY - 0.085 * H);
+  const ankleY = (lm.ankleL[1] + lm.ankleR[1]) * 0.5;
+  const baseHemY = isLong
+    ? Math.max(L.ly + 0.068 * H, ankleY + 0.022 * H)
+    : Math.max(L.ly + 0.13 * H, kneeY - 0.085 * H);
   const hemY = hemLength === 0
     ? baseHemY
-    : Math.max(L.ly + 0.06 * H, Math.min(crotchY - 0.04 * H, baseHemY - hemLength));
+    : Math.max(L.ly + 0.055 * H, Math.min(crotchY - 0.04 * H, baseHemY - hemLength));
 
   const trunkGirth = (y: number): number => {
     const h2 = regionHullAt(bodyP, regions, [0, 7, 8], y, 0.022);
@@ -689,7 +696,9 @@ export function drapePatternSkirt(
 
   const baseWaistHalf = (trunkGirth(waistY) * (1.08 - 0.03 * fit)) / 4;
   const baseHipHalf = Math.max((trunkGirth(hipY) * (1.34 - 0.08 * fit)) / 4, baseWaistHalf * 1.14);
-  const baseHemHalf = Math.max(baseHipHalf * (1.58 - 0.14 * fit), baseWaistHalf * 1.50);
+  const baseHemHalf = isLong
+    ? Math.max(baseHipHalf * (1.76 - 0.14 * fit), baseWaistHalf * 1.68)
+    : Math.max(baseHipHalf * (1.58 - 0.14 * fit), baseWaistHalf * 1.50);
   const skirtHipMul = Math.max(0.88, 1 + 0.22 * fullDelta);
   const skirtHemMul = Math.max(0.85, 1 + 0.32 * fullDelta);
   const waistHalf = baseWaistHalf;
@@ -826,7 +835,7 @@ export function drapePatternSkirt(
     field.exactOut(cloth.x, 0.009);
   }
 
-  const packed = packTwoPanels(cloth.x, mesh.T, restUv, mesh.side);
+  const packed = packTwoPanelsV2(cloth.x, mesh.T, restUv, mesh.side);
   const normals = computeNormals(packed.P, packed.T);
   const strain95 = flatStrain95(cloth.x, mesh.T, restUv, mesh.n, null);
   const insideCount = field.insideCount(cloth.x, 0.001);
@@ -842,6 +851,7 @@ export function drapePatternSkirt(
     positions: packed.P,
     normals,
     uvs: packed.U,
+    uvsV1: packed.Uv1,
     indices: packed.T,
     panelSide: packed.panelSide,
     uvScale: packed.scale,
@@ -1212,7 +1222,7 @@ export function drapePatternTabard(
   const crossings = smoothCrumples(field, cloth.x, mesh.T, 0.011);
   field.pushOut(cloth.x, 0.011);
 
-  const packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
+  const packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side);
   const normals = computeNormals(packed.P, packed.T);
   const strain95 = flatStrain95(cloth.x, mesh.T, mesh.uv, mesh.n, inBand);
   const insideCount = field.insideCount(cloth.x, 0.001);
@@ -1228,6 +1238,7 @@ export function drapePatternTabard(
     positions: packed.P,
     normals,
     uvs: packed.U,
+    uvsV1: packed.Uv1,
     indices: packed.T,
     panelSide: packed.panelSide,
     weightMode: 'torso',
@@ -1521,7 +1532,9 @@ export function drapePatternOpenCoat(
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 2, 0.30, finalClear - 0.001);
   field.pushOut(cloth.x, finalClear);
 
-  let packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
+  let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
+    sleeveStart: isCoat ? sleeveStart : 0,
+  });
   if (isCoat) {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
       neckMinY: shoulderInnerY - 0.045 * H,
@@ -1548,6 +1561,7 @@ export function drapePatternOpenCoat(
     positions: packed.P,
     normals,
     uvs: packed.U,
+    uvsV1: packed.Uv1,
     indices: packed.T,
     panelSide: packed.panelSide,
     uvScale: packed.scale,
@@ -2541,12 +2555,13 @@ export function drapeFullWardrobe(
     garments.push(bottomResult);
     field.addLayer(bottomResult.positions, 0.006, 0.018);
     field.smoothLayers(0.65);
-  } else if (req.bottomStyle === 'skirt') {
+  } else if (req.bottomStyle === 'skirt' || req.bottomStyle === 'long-skirt') {
     bottomResult = drapePatternSkirt(morph, bodyTris, {
       fit: req.fit,
       fullness,
       hemLength,
       hemFlare,
+      long: req.bottomStyle === 'long-skirt',
       edgeLength: clothEdge,
       field,
       runCoverage: req.runCoverage,
@@ -2561,7 +2576,7 @@ export function drapeFullWardrobe(
   // cleanly at the sash so skirt hemLength, hemFlare, and fullness>0.5 drive the skirt without
   // pushing the bodice down into a hip frill or billowing it front-to-back.
   if (req.topStyle !== 'none') {
-    const overSkirt = req.bottomStyle === 'skirt';
+    const overSkirt = req.bottomStyle === 'skirt' || req.bottomStyle === 'long-skirt';
     const isWaistBodiceOverSkirt =
       overSkirt &&
       (req.topStyle === 'jerkin' ||

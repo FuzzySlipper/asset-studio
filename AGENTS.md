@@ -35,6 +35,10 @@ Versioned ComfyUI workflows, prompt templates, image provenance and LoRA trainin
 (project-scoped or in the shared hub library). To convert a project's existing image-gen scripts, graphs, prompt
 specs and training logs, follow `docs/imggen/migrating.md`.
 
+## Git Hygiene
+
+- Leave the repository clean at the end of every turn: commit and push your verified work to GitHub directly without waiting for a commit/push approval dance (solo repo — treat GitHub as a continuous backup).
+
 ## Verification Commands
 
 ```bash

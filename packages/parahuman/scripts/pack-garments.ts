@@ -63,16 +63,21 @@ interface BoneMapFile {
 }
 
 interface GarmentExportSpec {
-  /** Canonical lookup key in garments.aspack (e.g. "tunic", "tunic:v-neck", "cloak:short"). */
+  /** Canonical lookup key in garments.aspack (e.g. "tunic", "tunic:v-neck", "tunic:v-neck:long", "cloak:short"). */
   id: string;
-  /** Garment style name matching `garments/index.json` `garment` field (e.g. "tunic", "cuirass", "cloak"). */
+  /** Garment style name matching `garments/index.json` `garment` field (e.g. "tunic", "cuirass", "greaves", "cloak"). */
   garment: string;
   /** Outfit slot ("top", "bottom", "cloak", "armor"). */
   slot: 'top' | 'bottom' | 'cloak' | 'armor';
   /** Optional neckline/variant tag ("crew", "v-neck", "mandarin", "slit", "scoop", "square", "long", "short", "tabard"). */
   variant: string;
-  /** Mesh key on `human.meshes`. */
+  /** Canonical sleeve length class for runtime lookup. */
+  sleeve?: 'sleeveless' | 'short' | 'long';
+  /** Canonical hem length class for runtime lookup. */
+  hem?: 'default' | 'calf' | 'long';
+  /** Mesh key on `human.meshes` (or multiple keys merged into one garment shell, e.g. L/R greaves). */
   meshName: string;
+  meshNames?: string[];
   /** Param overrides over neutral canonical figure. */
   params: Partial<HumanParams>;
   /** Allowed MPFB skin regions for smooth skin-cage binding (matching `wardrobe-patterns.ts`). */
@@ -88,12 +93,14 @@ interface GarmentExportSpec {
 }
 
 const GARMENT_SPECS: GarmentExportSpec[] = [
-  // Tops
+  // Tops — short/default sleeve tunics
   {
     id: 'tunic',
     garment: 'tunic',
     slot: 'top',
     variant: 'crew',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.tunic',
     params: { 'outfit.top': 'tunic', 'outfit.neckline': 'crew', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -107,6 +114,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'tunic',
     slot: 'top',
     variant: 'v-neck',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.tunic',
     params: { 'outfit.top': 'tunic', 'outfit.neckline': 'v-neck', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -120,6 +129,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'tunic',
     slot: 'top',
     variant: 'mandarin',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.tunic',
     params: { 'outfit.top': 'tunic', 'outfit.neckline': 'mandarin', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -133,6 +144,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'tunic',
     slot: 'top',
     variant: 'folded',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.tunic',
     params: { 'outfit.top': 'tunic', 'outfit.neckline': 'folded', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -142,12 +155,106 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     softPinMode: 'tunic',
   },
   {
+    id: 'tunic:scoop',
+    garment: 'tunic',
+    slot: 'top',
+    variant: 'scoop',
+    sleeve: 'short',
+    hem: 'default',
+    meshName: 'garment.tunic',
+    params: { 'outfit.top': 'tunic', 'outfit.neckline': 'scoop', 'outfit.neckDepth': 0.055, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'tunic',
+  },
+  // Tops — long-sleeve tunics (canonical tailored cuffs: sleeveLength = 1.26, fit = 0.68, fullness = 0.36)
+  {
+    id: 'tunic:long',
+    garment: 'tunic',
+    slot: 'top',
+    variant: 'crew',
+    sleeve: 'long',
+    hem: 'default',
+    meshName: 'garment.tunic',
+    params: { 'outfit.top': 'tunic', 'outfit.neckline': 'crew', 'outfit.sleeveLength': 1.26, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'tunic',
+  },
+  {
+    id: 'tunic:v-neck:long',
+    garment: 'tunic',
+    slot: 'top',
+    variant: 'v-neck',
+    sleeve: 'long',
+    hem: 'default',
+    meshName: 'garment.tunic',
+    params: { 'outfit.top': 'tunic', 'outfit.neckline': 'v-neck', 'outfit.sleeveLength': 1.26, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'tunic',
+  },
+  {
+    id: 'tunic:mandarin:long',
+    garment: 'tunic',
+    slot: 'top',
+    variant: 'mandarin',
+    sleeve: 'long',
+    hem: 'default',
+    meshName: 'garment.tunic',
+    params: { 'outfit.top': 'tunic', 'outfit.neckline': 'mandarin', 'outfit.sleeveLength': 1.26, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'tunic',
+  },
+  {
+    id: 'tunic:folded:long',
+    garment: 'tunic',
+    slot: 'top',
+    variant: 'folded',
+    sleeve: 'long',
+    hem: 'default',
+    meshName: 'garment.tunic',
+    params: { 'outfit.top': 'tunic', 'outfit.neckline': 'folded', 'outfit.sleeveLength': 1.26, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'tunic',
+  },
+  {
+    id: 'tunic:scoop:long',
+    garment: 'tunic',
+    slot: 'top',
+    variant: 'scoop',
+    sleeve: 'long',
+    hem: 'default',
+    meshName: 'garment.tunic',
+    params: { 'outfit.top': 'tunic', 'outfit.neckline': 'scoop', 'outfit.neckDepth': 0.055, 'outfit.sleeveLength': 1.26, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'tunic',
+  },
+  // Tops — shirts (tailored cuffs: fit = 0.65, fullness = 0.35)
+  {
     id: 'shirt',
     garment: 'shirt',
     slot: 'top',
     variant: 'crew',
+    sleeve: 'long',
+    hem: 'default',
     meshName: 'garment.shirt',
-    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'crew', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'crew', 'outfit.fit': 0.65, 'outfit.fullness': 0.35, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4],
     skinClearance: true,
     solidified: false,
@@ -158,8 +265,10 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'shirt',
     slot: 'top',
     variant: 'mandarin',
+    sleeve: 'long',
+    hem: 'default',
     meshName: 'garment.shirt',
-    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'mandarin', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'mandarin', 'outfit.fit': 0.65, 'outfit.fullness': 0.35, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4],
     skinClearance: true,
     solidified: false,
@@ -170,8 +279,10 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'shirt',
     slot: 'top',
     variant: 'v-neck',
+    sleeve: 'long',
+    hem: 'default',
     meshName: 'garment.shirt',
-    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'v-neck', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'v-neck', 'outfit.fit': 0.65, 'outfit.fullness': 0.35, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4],
     skinClearance: true,
     solidified: false,
@@ -182,18 +293,23 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'shirt',
     slot: 'top',
     variant: 'folded',
+    sleeve: 'long',
+    hem: 'default',
     meshName: 'garment.shirt',
-    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'folded', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    params: { 'outfit.top': 'shirt', 'outfit.neckline': 'folded', 'outfit.fit': 0.65, 'outfit.fullness': 0.35, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4],
     skinClearance: true,
     solidified: false,
     softCapable: false,
   },
+  // Tops — default ankle robes
   {
     id: 'robe',
     garment: 'robe',
     slot: 'top',
     variant: 'crew',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.robe',
     params: { 'outfit.top': 'robe', 'outfit.neckline': 'crew', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -207,6 +323,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'robe',
     slot: 'top',
     variant: 'mandarin',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.robe',
     params: { 'outfit.top': 'robe', 'outfit.neckline': 'mandarin', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -220,8 +338,56 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'robe',
     slot: 'top',
     variant: 'v-neck',
+    sleeve: 'short',
+    hem: 'default',
     meshName: 'garment.robe',
     params: { 'outfit.top': 'robe', 'outfit.neckline': 'v-neck', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'robe',
+  },
+  // Tops — long-sleeve calf-hem robes (canonical tailored cuffs: sleeveLength = 1.26, hemLength = -0.18, fit = 0.68, fullness = 0.36)
+  {
+    id: 'robe:long',
+    garment: 'robe',
+    slot: 'top',
+    variant: 'crew',
+    sleeve: 'long',
+    hem: 'calf',
+    meshName: 'garment.robe',
+    params: { 'outfit.top': 'robe', 'outfit.neckline': 'crew', 'outfit.sleeveLength': 1.26, 'outfit.hemLength': -0.18, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'robe',
+  },
+  {
+    id: 'robe:mandarin:long',
+    garment: 'robe',
+    slot: 'top',
+    variant: 'mandarin',
+    sleeve: 'long',
+    hem: 'calf',
+    meshName: 'garment.robe',
+    params: { 'outfit.top': 'robe', 'outfit.neckline': 'mandarin', 'outfit.sleeveLength': 1.26, 'outfit.hemLength': -0.18, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'robe',
+  },
+  {
+    id: 'robe:v-neck:long',
+    garment: 'robe',
+    slot: 'top',
+    variant: 'v-neck',
+    sleeve: 'long',
+    hem: 'calf',
+    meshName: 'garment.robe',
+    params: { 'outfit.top': 'robe', 'outfit.neckline': 'v-neck', 'outfit.sleeveLength': 1.26, 'outfit.hemLength': -0.18, 'outfit.fit': 0.68, 'outfit.fullness': 0.36, 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
     skinClearance: true,
     solidified: false,
@@ -233,6 +399,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'jerkin',
     slot: 'top',
     variant: 'crew',
+    sleeve: 'sleeveless',
+    hem: 'default',
     meshName: 'garment.jerkin',
     params: { 'outfit.top': 'jerkin', 'outfit.neckline': 'crew', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4],
@@ -270,6 +438,7 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'skirt',
     slot: 'bottom',
     variant: 'default',
+    hem: 'default',
     meshName: 'garment.skirt',
     params: { 'outfit.top': 'none', 'outfit.bottom': 'skirt', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 7, 8],
@@ -278,7 +447,21 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     softCapable: true,
     softPinMode: 'skirt',
   },
-  // Armor (cuirass layered over canonical tunic)
+  {
+    id: 'skirt:long',
+    garment: 'skirt',
+    slot: 'bottom',
+    variant: 'long',
+    hem: 'long',
+    meshName: 'garment.skirt',
+    params: { 'outfit.top': 'none', 'outfit.bottom': 'long-skirt', 'outfit.cloak': 'none', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 7, 8],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'skirt',
+  },
+  // Armor (cuirass + shin greaves layered over canonical tunic/trousers)
   {
     id: 'cuirass',
     garment: 'cuirass',
@@ -287,6 +470,19 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     meshName: 'armor.cuirass',
     params: { 'outfit.top': 'tunic', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'plate', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0],
+    skinClearance: true,
+    solidified: true,
+    softCapable: false,
+  },
+  {
+    id: 'greaves',
+    garment: 'greaves',
+    slot: 'armor',
+    variant: 'plate',
+    meshName: 'armor.greave.L',
+    meshNames: ['armor.greave.L', 'armor.greave.R'],
+    params: { 'outfit.top': 'tunic', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.armor': 'plate', 'outfit.belt': 'none', 'outfit.shoes': 'riding-boots' },
+    allowedRegions: [7, 8],
     skinClearance: true,
     solidified: true,
     softCapable: false,
@@ -336,6 +532,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'coat',
     slot: 'cloak',
     variant: 'coat',
+    sleeve: 'long',
+    hem: 'default',
     meshName: 'garment.coat',
     params: { 'outfit.top': 'shirt', 'outfit.neckline': 'folded', 'outfit.bottom': 'trousers', 'outfit.cloak': 'coat', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4, 7, 8],
@@ -349,6 +547,8 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     garment: 'waistcoat',
     slot: 'cloak',
     variant: 'waistcoat',
+    sleeve: 'sleeveless',
+    hem: 'default',
     meshName: 'garment.waistcoat',
     params: { 'outfit.top': 'shirt', 'outfit.neckline': 'folded', 'outfit.bottom': 'trousers', 'outfit.cloak': 'waistcoat', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
     allowedRegions: [0, 3, 4],
@@ -631,6 +831,7 @@ async function main() {
 
   for (const spec of GARMENT_SPECS) {
     const lodMeta: Record<string, unknown> = {};
+    let specHasUvV1 = false;
     for (const quality of ['medium', 'low'] as HumanQuality[]) {
       const params: HumanParams = { ...baseParams, ...spec.params };
       const human = createHuman({
@@ -642,47 +843,90 @@ async function main() {
         seed: 1,
       });
 
-      const sk = human.meshes[spec.meshName] as SkinnedMesh | undefined;
-      if (!sk) {
-        human.dispose();
-        throw new Error(`Expected mesh "${spec.meshName}" for garment "${spec.id}" (${quality})`);
+      const meshNames = spec.meshNames ?? [spec.meshName];
+      const parts: Array<{
+        posAttr: BufferAttribute;
+        uvAttr: BufferAttribute;
+        uvV1Attr: BufferAttribute | undefined;
+        idxAttr: BufferAttribute;
+        skinIdxAttr: BufferAttribute;
+        skinWAttr: BufferAttribute;
+        outerCount: number;
+      }> = [];
+      let nv = 0;
+      let nIdx = 0;
+      let allHaveUvV1 = true;
+      for (const mName of meshNames) {
+        const sk = human.meshes[mName] as SkinnedMesh | undefined;
+        if (!sk) {
+          human.dispose();
+          throw new Error(`Expected mesh "${mName}" for garment "${spec.id}" (${quality})`);
+        }
+        const geom = sk.geometry;
+        const posAttr = geom.getAttribute('position') as BufferAttribute;
+        const uvAttr = geom.getAttribute('uv') as BufferAttribute;
+        const uvV1Attr = geom.getAttribute('uv_v1') as BufferAttribute | undefined;
+        const idxAttr = geom.getIndex();
+        const skinIdxAttr = geom.getAttribute('skinIndex') as BufferAttribute;
+        const skinWAttr = geom.getAttribute('skinWeight') as BufferAttribute;
+        if (!posAttr || !uvAttr || !idxAttr || !skinIdxAttr || !skinWAttr) {
+          human.dispose();
+          throw new Error(`Missing geometry attributes on "${mName}" (${spec.id}/${quality})`);
+        }
+        if (!uvV1Attr || uvV1Attr.count !== uvAttr.count) allHaveUvV1 = false;
+        const outerCount = spec.solidified ? Math.floor(posAttr.count / 2) : posAttr.count;
+        parts.push({ posAttr, uvAttr, uvV1Attr, idxAttr, skinIdxAttr, skinWAttr, outerCount });
+        nv += posAttr.count;
+        nIdx += idxAttr.count;
       }
-
-      const geom = sk.geometry;
-      const posAttr = geom.getAttribute('position') as BufferAttribute;
-      const uvAttr = geom.getAttribute('uv') as BufferAttribute;
-      const idxAttr = geom.getIndex();
-      const skinIdxAttr = geom.getAttribute('skinIndex') as BufferAttribute;
-      const skinWAttr = geom.getAttribute('skinWeight') as BufferAttribute;
-      if (!posAttr || !uvAttr || !idxAttr || !skinIdxAttr || !skinWAttr) {
-        human.dispose();
-        throw new Error(`Missing geometry attributes on "${spec.meshName}" (${spec.id}/${quality})`);
-      }
-
-      const nv = posAttr.count;
-      const nIdx = idxAttr.count;
-      const posF32 = new Float32Array(nv * 3);
-      for (let i = 0; i < nv; i++) {
-        posF32[i * 3] = posAttr.getX(i);
-        posF32[i * 3 + 1] = posAttr.getY(i);
-        posF32[i * 3 + 2] = posAttr.getZ(i);
-      }
-      const uvF32 = new Float32Array(nv * 2);
-      for (let i = 0; i < nv; i++) {
-        uvF32[i * 2] = uvAttr.getX(i);
-        uvF32[i * 2 + 1] = uvAttr.getY(i);
-      }
-      const triU16 = new Uint16Array(nIdx);
-      for (let i = 0; i < nIdx; i++) {
-        const val = idxAttr.getX(i);
-        if (val > 65535) throw new Error(`Vertex index overflow (${val}) in ${spec.id}/${quality}`);
-        triU16[i] = val;
-      }
+      if (allHaveUvV1) specHasUvV1 = true;
 
       // Build MPFB->Mixamo rollup table from this human's fitted rig
       const fittedBones = human.skeleton.mpfbRig!.fitted.bones;
       const mpfbToMixamo = buildMpfbToMixamoTable(fittedBones, boneMap);
-      const { joints, weights } = rollupMixamoWeights(skinIdxAttr, skinWAttr, mpfbToMixamo, nMixamo);
+
+      const posF32 = new Float32Array(nv * 3);
+      const uvF32 = new Float32Array(nv * 2);
+      const uvV1F32 = allHaveUvV1 ? new Float32Array(nv * 2) : null;
+      const triU16 = new Uint16Array(nIdx);
+      const joints = new Uint8Array(nv * 4);
+      const weights = new Float32Array(nv * 4);
+      const isOuter = new Uint8Array(nv);
+
+      // When merging multiple solidified sub-meshes (e.g. L/R greaves), keep outer vertices
+      // in [0..outerVerts) and inner vertices in [outerVerts..nv) so the solidified invariant holds.
+      const totalOuter = parts.reduce((acc, p) => acc + p.outerCount, 0);
+      let outerCursor = 0;
+      let innerCursor = totalOuter;
+      let triCursor = 0;
+      for (const p of parts) {
+        const pCount = p.posAttr.count;
+        const rolled = rollupMixamoWeights(p.skinIdxAttr, p.skinWAttr, mpfbToMixamo, nMixamo);
+        const remap = new Uint32Array(pCount);
+        for (let i = 0; i < pCount; i++) {
+          const dst = i < p.outerCount ? outerCursor++ : innerCursor++;
+          remap[i] = dst;
+          posF32[dst * 3] = p.posAttr.getX(i);
+          posF32[dst * 3 + 1] = p.posAttr.getY(i);
+          posF32[dst * 3 + 2] = p.posAttr.getZ(i);
+          uvF32[dst * 2] = p.uvAttr.getX(i);
+          uvF32[dst * 2 + 1] = p.uvAttr.getY(i);
+          if (uvV1F32 && p.uvV1Attr) {
+            uvV1F32[dst * 2] = p.uvV1Attr.getX(i);
+            uvV1F32[dst * 2 + 1] = p.uvV1Attr.getY(i);
+          }
+          for (let k = 0; k < 4; k++) {
+            joints[dst * 4 + k] = rolled.joints[i * 4 + k];
+            weights[dst * 4 + k] = rolled.weights[i * 4 + k];
+          }
+          if (i < p.outerCount) isOuter[dst] = 1;
+        }
+        for (let i = 0; i < p.idxAttr.count; i++) {
+          const val = remap[p.idxAttr.getX(i)];
+          if (val > 65535) throw new Error(`Vertex index overflow (${val}) in ${spec.id}/${quality}`);
+          triU16[triCursor++] = val;
+        }
+      }
 
       // Flowing cape/tabard/apron cloaks must never carry arm/shoulder/leg
       // weights: otherwise re-posing from A-pose to T-pose (or swinging arms
@@ -725,8 +969,20 @@ async function main() {
 
       // Per-vertex region flags
       const flags = new Uint8Array(nv);
-      const outerVerts = spec.solidified ? Math.floor(nv / 2) : nv;
+      const outerVerts = totalOuter;
+      let uvVMin = Infinity;
+      let uvVMax = -Infinity;
+      let uvV1Min = Infinity;
+      let uvV1Max = -Infinity;
       for (let v = 0; v < nv; v++) {
+        const vv = uvF32[v * 2 + 1];
+        if (vv < uvVMin) uvVMin = vv;
+        if (vv > uvVMax) uvVMax = vv;
+        if (uvV1F32) {
+          const v1 = uvV1F32[v * 2 + 1];
+          if (v1 < uvV1Min) uvV1Min = v1;
+          if (v1 > uvV1Max) uvV1Max = v1;
+        }
         let f = 0;
         let leftForeW = 0;
         let rightForeW = 0;
@@ -739,10 +995,10 @@ async function main() {
         if ((spec.slot === 'top' || spec.garment === 'coat') && leftForeW > 0.25) f |= FLAG_SLEEVE_L;
         if ((spec.slot === 'top' || spec.garment === 'coat') && rightForeW > 0.25) f |= FLAG_SLEEVE_R;
         const y = posF32[v * 3 + 1];
-        if (Math.abs(y - waistY) <= 0.085 && spec.slot !== 'cloak') {
+        if (Math.abs(y - waistY) <= 0.085 && spec.slot !== 'cloak' && spec.garment !== 'greaves') {
           f |= FLAG_WAIST_BAND;
         }
-        if (v < outerVerts) f |= FLAG_OUTER_SHELL;
+        if (isOuter[v]) f |= FLAG_OUTER_SHELL;
         flags[v] = f;
       }
 
@@ -791,6 +1047,9 @@ async function main() {
       const prefix = `${spec.id}.${quality}`;
       const toU8 = (arr: ArrayBufferView) => new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
       buffers[`${prefix}.uv`] = toU8(uvF32);
+      if (uvV1F32) {
+        buffers[`${prefix}.uv_v1`] = toU8(uvV1F32);
+      }
       buffers[`${prefix}.tri`] = toU8(triU16);
       buffers[`${prefix}.srcV`] = toU8(srcV);
       buffers[`${prefix}.srcW`] = toU8(srcW);
@@ -807,9 +1066,16 @@ async function main() {
         verts: nv,
         triangles: nIdx / 3,
         outerVerts,
+        // Keep uvBounds pointing to v1 bounds when uv_v1 is present so legacy v1 CPU V-remap stays exact
+        uvBounds: uvV1F32
+          ? { vMin: Number(uvV1Min.toFixed(4)), vMax: Number(uvV1Max.toFixed(4)) }
+          : { vMin: Number(uvVMin.toFixed(4)), vMax: Number(uvVMax.toFixed(4)) },
+        ...(uvV1F32
+          ? { uvBoundsV2: { vMin: Number(uvVMin.toFixed(4)), vMax: Number(uvVMax.toFixed(4)) } }
+          : {}),
       };
       console.log(
-        `  [garment] ${spec.id.padEnd(16)} ${quality.padEnd(6)} verts=${String(nv).padStart(4)} tris=${String(nIdx / 3).padStart(4)} soft=${spec.softCapable}`,
+        `  [garment] ${spec.id.padEnd(20)} ${quality.padEnd(6)} verts=${String(nv).padStart(4)} tris=${String(nIdx / 3).padStart(4)} v2=[${uvVMin.toFixed(3)},${uvVMax.toFixed(3)}]${uvV1F32 ? ` v1=[${uvV1Min.toFixed(3)},${uvV1Max.toFixed(3)}]` : ''} soft=${spec.softCapable}`,
       );
       human.dispose();
     }
@@ -819,6 +1085,10 @@ async function main() {
       garment: spec.garment,
       slot: spec.slot,
       variant: spec.variant,
+      ...(spec.sleeve ? { sleeve: spec.sleeve } : {}),
+      ...(spec.hem ? { hem: spec.hem } : {}),
+      uvLayout: specHasUvV1 ? 'v2' : 'v1',
+      hasUvV1: specHasUvV1,
       skinClearance: spec.skinClearance,
       solidified: spec.solidified,
       softCapable: spec.softCapable,

@@ -17,7 +17,14 @@
         "v-neck",
         "teal",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:v-neck",
+      "sleeve": "short",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.56
+      }
     },
     {
       "id": "amiga-teal-embroidered",
@@ -34,7 +41,14 @@
         "embroidered",
         "teal",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic",
+      "sleeve": "short",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.56
+      }
     },
     {
       "id": "amiga-plum-draped",
@@ -51,7 +65,13 @@
         "procedural",
         "plum",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.8683
+      }
     },
     {
       "id": "amiga-cobalt-paladin",
@@ -69,7 +89,14 @@
         "cobalt",
         "gold",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic",
+      "sleeve": "short",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.4642
+      }
     },
     {
       "id": "amiga-navy-draped",
@@ -86,7 +113,13 @@
         "procedural",
         "navy",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.831
+      }
     },
     {
       "id": "amiga-fluted-steel",
@@ -107,7 +140,13 @@
         "gold",
         "cuirass",
         "plate"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "cuirass",
+      "uvBounds": {
+        "vMin": 0.0,
+        "vMax": 1.0
+      }
     },
     {
       "id": "amiga-moss-ranger",
@@ -127,7 +166,14 @@
         "leather",
         "laced",
         "jerkin"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "jerkin",
+      "sleeve": "sleeveless",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.6857
+      }
     },
     {
       "id": "amiga-forest-breeches",
@@ -146,7 +192,13 @@
         "olive",
         "breeches",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.9031
+      }
     },
     {
       "id": "amiga-indigo-scholar",
@@ -168,7 +220,14 @@
         "gold",
         "embroidered",
         "robe"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "robe:mandarin:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3577
+      }
     },
     {
       "id": "amiga-tavern-bodice",
@@ -191,7 +250,14 @@
         "cream",
         "blouse",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:scoop:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3795
+      }
     },
     {
       "id": "amiga-ochre-pleated",
@@ -213,7 +279,13 @@
         "pleated",
         "wool",
         "skirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "skirt",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2494
+      }
     },
     {
       "id": "amiga-smith-apron",
@@ -234,7 +306,14 @@
         "leather",
         "shirt",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:v-neck:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.4318
+      }
     },
     {
       "id": "amiga-charcoal-draped",
@@ -254,7 +333,13 @@
         "smith",
         "rogue",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.57
+      }
     },
     {
       "id": "amiga-moon-cleric",
@@ -276,7 +361,14 @@
         "navy",
         "mandarin",
         "robe"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "robe:mandarin:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.4188
+      }
     },
     {
       "id": "amiga-rogue-doublet",
@@ -299,7 +391,14 @@
         "leather",
         "doublet",
         "shirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:v-neck",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2686
+      }
     },
     {
       "id": "amiga-nordic-green",
@@ -322,7 +421,14 @@
         "forest",
         "copper",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3535
+      }
     },
     {
       "id": "amiga-nordic-fur",
@@ -345,7 +451,13 @@
         "shieldmaiden",
         "cloak",
         "cape"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "cloak:short",
+      "uvBounds": {
+        "vMin": 0.02,
+        "vMax": 0.7436
+      }
     },
     {
       "id": "amiga-alchemist-emerald",
@@ -369,7 +481,14 @@
         "buttoned",
         "coat",
         "shirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:mandarin",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2718
+      }
     },
     {
       "id": "amiga-espresso-draped",
@@ -390,7 +509,13 @@
         "noble",
         "merchant",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.945
+      }
     },
     {
       "id": "amiga-nomad-vest",
@@ -413,7 +538,14 @@
         "blouse",
         "v-neck",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:v-neck:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.4851
+      }
     },
     {
       "id": "amiga-teal-draped",
@@ -433,7 +565,13 @@
         "nomad",
         "desert",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.855
+      }
     },
     {
       "id": "amiga-mercenary-gambeson",
@@ -457,7 +595,14 @@
         "padded",
         "gambeson",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3413
+      }
     },
     {
       "id": "amiga-battered-iron",
@@ -480,7 +625,13 @@
         "rust",
         "cuirass",
         "plate"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "cuirass",
+      "uvBounds": {
+        "vMin": 0,
+        "vMax": 1
+      }
     },
     {
       "id": "amiga-khaki-draped",
@@ -502,7 +653,13 @@
         "soldier",
         "breeches",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.9015
+      }
     },
     {
       "id": "amiga-sorceress-robe",
@@ -526,7 +683,14 @@
         "mage",
         "robe",
         "velvet"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "robe:mandarin:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.4202
+      }
     },
     {
       "id": "amiga-aubergine-draped",
@@ -548,7 +712,13 @@
         "mage",
         "trousers",
         "leggings"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.8961
+      }
     },
     {
       "id": "amiga-herbalist-smock",
@@ -573,7 +743,14 @@
         "villager",
         "herbalist",
         "townsfolk"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:v-neck",
+      "sleeve": "short",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.5063
+      }
     },
     {
       "id": "amiga-moss-brown-draped",
@@ -596,7 +773,13 @@
         "herbalist",
         "townsfolk",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.6912
+      }
     },
     {
       "id": "amiga-merchant-coat",
@@ -621,7 +804,14 @@
         "merchant",
         "noble",
         "guild"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:v-neck",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2726
+      }
     },
     {
       "id": "amiga-obsidian-draped",
@@ -643,7 +833,13 @@
         "merchant",
         "noble",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.8601
+      }
     },
     {
       "id": "amiga-monk-saffron",
@@ -666,7 +862,14 @@
         "gi",
         "tunic",
         "sleeveless"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:v-neck",
+      "sleeve": "sleeveless",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.5261
+      }
     },
     {
       "id": "amiga-monk-espresso-draped",
@@ -688,7 +891,13 @@
         "martial",
         "trousers",
         "baggy"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.7721
+      }
     },
     {
       "id": "amiga-corsair-jacket",
@@ -709,7 +918,14 @@
         "jacket",
         "blouse",
         "shirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:v-neck",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2905
+      }
     },
     {
       "id": "amiga-corsair-slate-draped",
@@ -729,7 +945,13 @@
         "corsair",
         "pirate",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.8491
+      }
     },
     {
       "id": "amiga-duelist-doublet",
@@ -752,7 +974,14 @@
         "doublet",
         "slashed",
         "shirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:v-neck",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2574
+      }
     },
     {
       "id": "amiga-elder-shawl-blouse",
@@ -773,7 +1002,14 @@
         "peasant",
         "blouse",
         "shirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:v-neck",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2
+      }
     },
     {
       "id": "amiga-elder-homespun-brown",
@@ -794,7 +1030,13 @@
         "brown",
         "umber",
         "skirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "skirt",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.302
+      }
     },
     {
       "id": "amiga-elder-hearth-dress",
@@ -816,7 +1058,14 @@
         "wool",
         "dress",
         "robe"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "robe:v-neck:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.4266
+      }
     },
     {
       "id": "amiga-hunter-fur-parka",
@@ -837,7 +1086,14 @@
         "parka",
         "blue",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:mandarin:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3825
+      }
     },
     {
       "id": "amiga-hunter-olive-draped",
@@ -857,7 +1113,13 @@
         "sage",
         "winter",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.8227
+      }
     },
     {
       "id": "amiga-acolyte-sun-tunic",
@@ -881,7 +1143,14 @@
         "cream",
         "embroidered",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3353
+      }
     },
     {
       "id": "amiga-acolyte-ochre-draped",
@@ -902,7 +1171,13 @@
         "tan",
         "linen",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.7814
+      }
     },
     {
       "id": "amiga-watchman-gambeson",
@@ -925,7 +1200,14 @@
         "mustard",
         "gold",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:mandarin:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3187
+      }
     },
     {
       "id": "amiga-watchman-slate-draped",
@@ -947,7 +1229,13 @@
         "blue",
         "wool",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.7662
+      }
     },
     {
       "id": "amiga-assassin-vest",
@@ -970,7 +1258,14 @@
         "cuirass",
         "black",
         "shirt"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "shirt:mandarin",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.2714
+      }
     },
     {
       "id": "amiga-assassin-obsidian-draped",
@@ -992,7 +1287,13 @@
         "slate",
         "black",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.8922
+      }
     },
     {
       "id": "amiga-bard-quartered-tunic",
@@ -1015,7 +1316,14 @@
         "cream",
         "laced",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:v-neck:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.3127
+      }
     },
     {
       "id": "amiga-bard-russet-draped",
@@ -1036,7 +1344,13 @@
         "terracotta",
         "brown",
         "trousers"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "trousers",
+      "uvBounds": {
+        "vMin": 0.012,
+        "vMax": 0.7902
+      }
     },
     {
       "id": "amiga-knight-cuirass-tunic",
@@ -1060,7 +1374,14 @@
         "quilted",
         "gambeson",
         "tunic"
-      ]
+      ],
+      "uvLayout": "v1",
+      "shell": "tunic:mandarin:long",
+      "sleeve": "long",
+      "uvBounds": {
+        "vMin": 0.015,
+        "vMax": 0.341
+      }
     }
   ]
 }

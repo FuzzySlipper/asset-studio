@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "braids-twin-tintable",
+  "slot": "hair",
+  "label": "Twin Braids (Tintable)",
+  "tags": [
+    "female",
+    "long",
+    "braids",
+    "twin",
+    "golden",
+    "nordic",
+    "viking",
+    "shieldmaiden",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/braids-twin-tintable.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga+neutral-silver",
+  "prompt": "",
+  "rawTris": 776164,
+  "tris": 8200,
+  "verts": 8191,
+  "uvIslands": 112,
+  "glbBytes": 655212,
+  "boundsMin": [
+    -0.6516,
+    -0.9942,
+    -0.6527
+  ],
+  "boundsMax": [
+    0.6567,
+    1.0179,
+    0.6611
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.12,
+      1.44,
+      1.16
+    ],
+    "offsetM": [
+      0.0,
+      -0.054,
+      -0.002
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:02Z"
+}

@@ -857,6 +857,9 @@ function buildDrapedGarmentMesh(
   geom.setAttribute('position', new BufferAttribute(displaced ? displaced.positions : Float32Array.from(garment.positions), 3));
   geom.setAttribute('normal', new BufferAttribute(displaced ? displaced.normals : Float32Array.from(garment.normals), 3));
   geom.setAttribute('uv', new BufferAttribute(Float32Array.from(garment.uvs), 2));
+  if (garment.uvsV1 && garment.uvsV1.length === garment.uvs.length) {
+    geom.setAttribute('uv_v1', new BufferAttribute(Float32Array.from(garment.uvsV1), 2));
+  }
   geom.setIndex(new BufferAttribute(Uint32Array.from(garment.indices), 1));
   geom.setAttribute('skinIndex', new BufferAttribute(transferredIdx, 4));
   geom.setAttribute('skinWeight', new BufferAttribute(transferredW, 4));
@@ -1188,7 +1191,8 @@ function resolveDrapedGarments(
     bottom === 'breeches' ||
     bottom === 'jeans' ||
     bottom === 'shorts' ||
-    bottom === 'skirt'
+    bottom === 'skirt' ||
+    bottom === 'long-skirt'
       ? bottom
       : 'none';
   const cloakStyle = params['outfit.cloak'] ?? 'none';

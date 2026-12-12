@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "bob-wavy-tintable",
+  "slot": "hair",
+  "label": "Wavy Bob (Tintable)",
+  "tags": [
+    "bob",
+    "wavy",
+    "layered",
+    "medium",
+    "rpg",
+    "amiga",
+    "pixel",
+    "tintable",
+    "neutral-silver"
+  ],
+  "file": "hair/bob-wavy-tintable.glb",
+  "mirror": false,
+  "source": "blip3d-4view+nb3-amiga+neutral-silver",
+  "prompt": "Hollow stylized sculpted RPG woman wavy chin-length layered bob wig hairpiece, no head inside. <Picture 1> is front, <Picture 2> is left profile, <Picture 3> is back, <Picture 4> is right profile.",
+  "rawTris": 197852,
+  "tris": 3600,
+  "verts": 1802,
+  "uvIslands": 530,
+  "glbBytes": 1114000,
+  "boundsMin": [
+    -0.4822,
+    -0.5024,
+    -0.477
+  ],
+  "boundsMax": [
+    0.4878,
+    0.5002,
+    0.4772
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.13,
+      1.08,
+      1.12
+    ],
+    "offsetM": [
+      0.0,
+      0.016,
+      -0.008
+    ],
+    "tintable": true
+  },
+  "updatedAt": "2026-12-12T03:44:01Z"
+}

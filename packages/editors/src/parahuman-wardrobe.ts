@@ -1028,7 +1028,7 @@ export function mountWardrobeOnHuman(
   tweaks: Partial<Record<WardrobeSlot, WardrobeLiveTweak>> = {},
   wireframe = false,
   cullOccluded = true,
-  options: { beardColor?: string } = {},
+  options: { beardColor?: string; hairColor?: string } = {},
 ): MountedWardrobeState {
   const state: MountedWardrobeState = {
     attachedNodes: [],
@@ -1265,7 +1265,10 @@ export function mountWardrobeOnHuman(
         applyHatCrownTuck(left, sk.skullOrigin, sk.skullScale, activeTuckStartYM, activeTuckScale);
       }
       const fitBox = computeCombinedBounds(left);
-      attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`);
+      const hairTintHex = piece.meta.fit?.tintable
+        ? (options.hairColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff'))
+        : undefined;
+      attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`, hairTintHex);
       hideProc('hair');
       hideProc('hair.main');
       hideProc('wig');

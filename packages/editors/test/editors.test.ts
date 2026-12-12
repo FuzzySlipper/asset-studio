@@ -274,5 +274,34 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
       unmountWardrobe(m2);
       h2.dispose();
     }
+
+    // 5. Tintable hairpiece applies style.hairColor / options.hairColor directly onto material.color
+    const hTint = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'style.hairColor': '#5a4332', 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none' },
+      surfaceMode: 'styled',
+      quality: 'low',
+      textures: false,
+    });
+    const mTint = mountWardrobeOnHuman(
+      hTint,
+      {
+        hair: {
+          slot: 'hair',
+          id: 'braid-crown-tintable',
+          meta: { id: 'braid-crown-tintable', slot: 'hair', mirror: false, fit: { tintable: true } },
+          parts: [{ geometry: new BoxGeometry(0.2, 0.2, 0.2, 2, 2, 2), material: new MeshStandardMaterial({ color: 0xffffff }) }],
+        },
+      },
+      {},
+      false,
+      true,
+      { hairColor: '#5a4332' },
+    );
+    const hairGrp = mTint.attachedNodes[0].node;
+    const hairMesh = hairGrp.children[0] as import('three').Mesh;
+    const hairMat = hairMesh.material as MeshStandardMaterial;
+    expect(hairMat.color.getHexString()).toBe('5a4332');
+    unmountWardrobe(mTint);
+    hTint.dispose();
   }, 30_000);
 });

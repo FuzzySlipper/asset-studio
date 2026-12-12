@@ -405,6 +405,7 @@ func (s *Server) resolveParahumanConfigPath(rt *ProjectRuntime, relAsset string)
 		}
 	}
 	addRoot(rt.Config.RootDir)
+	addRoot(s.projectWorkspaceDir(rt))
 
 	var fallback string
 	for _, rootAbs := range roots {

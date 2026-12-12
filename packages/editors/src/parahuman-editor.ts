@@ -68,7 +68,7 @@ export interface ParahumanDebugOptions {
   cullOccluded: boolean;
 }
 
-export type GarmentTextureSlot = 'top' | 'bottom' | 'cloak';
+export type GarmentTextureSlot = 'top' | 'bottom' | 'cloak' | 'armor';
 
 export interface GarmentTextureEntry {
   id: string;
@@ -79,6 +79,14 @@ export interface GarmentTextureEntry {
   source?: string;
   pixelated?: boolean;
   tags?: string[];
+  /** Canonical shell ID hint in packs/garments.aspack (e.g. "robe:mandarin:long"). */
+  shell?: string;
+  /** Sleeve length class the texture was authored for. */
+  sleeve?: 'sleeveless' | 'short' | 'long';
+  /** UV atlas version ("v1" legacy packTwoPanels, "v2" decoupled torso/sleeve atlas). */
+  uvLayout?: 'v1' | 'v2';
+  /** Measured painted UV V-range for v1 legacy textures (enables CPU V-remap onto canonical shells). */
+  uvBounds?: { vMin: number; vMax: number };
 }
 
 export interface GarmentTexturesIndex {
@@ -361,8 +369,124 @@ export function mountParahumanEditor(
   // Reusable canonical garment texture state
   let garmentsIndex: GarmentTexturesIndex | null = null;
   let garmentNearest = true;
+  let runtimeShellsExact = false;
   const garmentTexLoader = new THREE.TextureLoader();
   const garmentTexCache = new Map<string, THREE.Texture>();
+
+  function snapToCanonicalRuntimeShell(forceSleeve?: 'short' | 'long'): void {
+    if (!human) return;
+    const p = human.params;
+    const top = String(p['outfit.top'] ?? 'none');
+    const neck = String(p['outfit.neckline'] ?? 'crew');
+    const curSlv = typeof p['outfit.sleeveLength'] === 'number' ? p['outfit.sleeveLength'] : 1.0;
+    const curHem = typeof p['outfit.hemLength'] === 'number' ? p['outfit.hemLength'] : 0.0;
+    const wantLong = forceSleeve ? forceSleeve === 'long' : curSlv > 1.02 || (top === 'robe' && curHem <= -0.10);
+    if (top === 'tunic') {
+      if (wantLong) {
+        human.set('outfit.sleeveLength', 1.26 as never);
+        human.set('outfit.fit', 0.68 as never);
+        human.set('outfit.fullness', 0.36 as never);
+      } else {
+        human.set('outfit.sleeveLength', 1.0 as never);
+        human.set('outfit.fit', 0.45 as never);
+        human.set('outfit.fullness', 0.50 as never);
+      }
+      human.set('outfit.hemLength', 0.0 as never);
+      human.set('outfit.neckDepth', (neck === 'scoop' ? 0.055 : 0.0) as never);
+    } else if (top === 'robe') {
+      if (wantLong) {
+        human.set('outfit.sleeveLength', 1.26 as never);
+        human.set('outfit.hemLength', -0.18 as never);
+        human.set('outfit.fit', 0.68 as never);
+        human.set('outfit.fullness', 0.36 as never);
+      } else {
+        human.set('outfit.sleeveLength', 1.0 as never);
+        human.set('outfit.hemLength', 0.0 as never);
+        human.set('outfit.fit', 0.45 as never);
+        human.set('outfit.fullness', 0.50 as never);
+      }
+      human.set('outfit.neckDepth', 0.0 as never);
+    } else if (top === 'shirt') {
+      human.set('outfit.sleeveLength', 1.0 as never);
+      human.set('outfit.hemLength', 0.0 as never);
+      human.set('outfit.fit', 0.65 as never);
+      human.set('outfit.fullness', 0.35 as never);
+    }
+    remountWardrobe();
+    applyGarmentTextures();
+    renderInspector();
+    notifyChange();
+  }
+
+  function resolveGarmentMeshesForSlot(slot: GarmentTextureSlot, gStyle: string): THREE.Mesh[] {
+    if (!human || gStyle === 'none') return [];
+    if (slot === 'armor') {
+      const out: THREE.Mesh[] = [];
+      for (const name of ['armor.cuirass', 'armor.greave.L', 'armor.greave.R']) {
+        if (human.meshes[name]) out.push(human.meshes[name]);
+      }
+      return out;
+    }
+    const meshName =
+      slot === 'cloak'
+        ? (gStyle === 'tabard' || gStyle === 'coat' || gStyle === 'waistcoat' || gStyle === 'apron'
+            ? `garment.${gStyle}`
+            : 'garment.cloak')
+        : slot === 'bottom' && gStyle === 'long-skirt'
+          ? 'garment.skirt'
+          : `garment.${gStyle}`;
+    const m = human.meshes[meshName];
+    return m ? [m] : [];
+  }
+
+  function applyGarmentUvLayout(mesh: THREE.Mesh, entry?: GarmentTextureEntry): void {
+    const geom = mesh.geometry;
+    if (!geom) return;
+    const uvAttr = geom.getAttribute('uv');
+    const uvV1Attr = geom.getAttribute('uv_v1');
+    if (!uvAttr) return;
+    if (!geom.userData.__asUvV2) {
+      geom.userData.__asUvV2 = uvAttr;
+    }
+    if (uvV1Attr && !geom.userData.__asUvV1) {
+      geom.userData.__asUvV1 = uvV1Attr;
+    }
+    const uvV2 = geom.userData.__asUvV2 as THREE.BufferAttribute;
+    const uvV1 = geom.userData.__asUvV1 as THREE.BufferAttribute | undefined;
+
+    if (!entry || (entry.uvLayout ?? 'v1') === 'v2' || !uvV1) {
+      if (geom.getAttribute('uv') !== uvV2) {
+        geom.setAttribute('uv', uvV2);
+      }
+      return;
+    }
+
+    // Legacy v1 texture on dual-UV geometry: bind uv_v1, applying exact runtime V-remap when Runtime Shells mode is active.
+    if (runtimeShellsExact && entry.uvBounds && entry.uvBounds.vMax > entry.uvBounds.vMin + 1e-4) {
+      let shVMin = Infinity;
+      let shVMax = -Infinity;
+      for (let i = 0; i < uvV1.count; i++) {
+        const v = uvV1.getY(i);
+        if (v < shVMin) shVMin = v;
+        if (v > shVMax) shVMax = v;
+      }
+      const shSpan = shVMax - shVMin;
+      if (shSpan > 1e-4) {
+        const { vMin, vMax } = entry.uvBounds;
+        const scale = (vMax - vMin) / shSpan;
+        const remapped = new Float32Array(uvV1.count * 2);
+        for (let i = 0; i < uvV1.count; i++) {
+          remapped[i * 2] = uvV1.getX(i);
+          remapped[i * 2 + 1] = vMin + (uvV1.getY(i) - shVMin) * scale;
+        }
+        geom.setAttribute('uv', new THREE.BufferAttribute(remapped, 2));
+        return;
+      }
+    }
+    if (geom.getAttribute('uv') !== uvV1) {
+      geom.setAttribute('uv', uvV1);
+    }
+  }
 
   async function refreshGarmentsCatalog(): Promise<void> {
     if (!options.garmentsUrl) return;
@@ -380,65 +504,72 @@ export function mountParahumanEditor(
 
   function applyGarmentTextures(): void {
     if (!human) return;
-    const slots: Array<{ slot: GarmentTextureSlot; styleKey: 'outfit.top' | 'outfit.bottom' | 'outfit.cloak'; colorKey: 'outfit.topColor' | 'outfit.bottomColor' | 'outfit.cloakColor' }> = [
+    const slots: Array<{
+      slot: GarmentTextureSlot;
+      styleKey: 'outfit.top' | 'outfit.bottom' | 'outfit.cloak' | 'outfit.armor';
+      colorKey: 'outfit.topColor' | 'outfit.bottomColor' | 'outfit.cloakColor' | 'outfit.armorColor';
+    }> = [
       { slot: 'top', styleKey: 'outfit.top', colorKey: 'outfit.topColor' },
       { slot: 'bottom', styleKey: 'outfit.bottom', colorKey: 'outfit.bottomColor' },
       { slot: 'cloak', styleKey: 'outfit.cloak', colorKey: 'outfit.cloakColor' },
+      { slot: 'armor', styleKey: 'outfit.armor', colorKey: 'outfit.armorColor' },
     ];
     for (const { slot, styleKey, colorKey } of slots) {
       const gStyle = String(human.params[styleKey] ?? 'none');
       if (gStyle === 'none') continue;
-      const meshName = slot === 'cloak' ? 'garment.cloak' : `garment.${gStyle}`;
-      const mesh = human.meshes[meshName];
-      if (!mesh) continue;
-      const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
-      if (!mat) continue;
+      const meshes = resolveGarmentMeshesForSlot(slot, gStyle);
+      if (meshes.length === 0) continue;
       const texId = state.garmentTextures?.[slot] ?? '';
       const entry = texId ? garmentsIndex?.textures.find((t) => t.id === texId) : undefined;
-      if (!entry || !options.garmentsUrl) {
-        if (mat.userData.__asGarmentTex) {
-          mat.map = mat.userData.__asOrigMap ?? null;
-          mat.color.set(String(human.params[colorKey] ?? '#666666'));
-          mat.userData.__asGarmentTex = false;
-          mat.needsUpdate = true;
-        }
-        continue;
-      }
-      if (!mat.userData.__asGarmentTex) {
-        mat.userData.__asOrigMap = mat.map ?? null;
-      }
-      const base = options.garmentsUrl.replace(/\/+$/, '');
-      const url = `${base}/${entry.file}`;
-      const cached = garmentTexCache.get(url);
-      const bindTex = (tex: THREE.Texture) => {
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.flipY = false;
-        if (garmentNearest || entry.pixelated) {
-          tex.minFilter = THREE.NearestFilter;
-          tex.magFilter = THREE.NearestFilter;
-          tex.generateMipmaps = false;
-        } else {
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.magFilter = THREE.LinearFilter;
-          tex.generateMipmaps = true;
-        }
-        tex.needsUpdate = true;
-        mat.map = tex;
-        mat.color.set(0xffffff);
-        mat.userData.__asGarmentTex = true;
-        mat.needsUpdate = true;
-      };
-      if (cached) {
-        bindTex(cached);
-      } else {
-        garmentTexLoader.load(url, (tex) => {
-          if (disposed) {
-            tex.dispose();
-            return;
+      for (const mesh of meshes) {
+        applyGarmentUvLayout(mesh, entry);
+        const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
+        if (!mat) continue;
+        if (!entry || !options.garmentsUrl) {
+          if (mat.userData.__asGarmentTex) {
+            mat.map = mat.userData.__asOrigMap ?? null;
+            mat.color.set(String(human.params[colorKey] ?? '#666666'));
+            mat.userData.__asGarmentTex = false;
+            mat.needsUpdate = true;
           }
-          garmentTexCache.set(url, tex);
-          bindTex(tex);
-        });
+          continue;
+        }
+        if (!mat.userData.__asGarmentTex) {
+          mat.userData.__asOrigMap = mat.map ?? null;
+        }
+        const base = options.garmentsUrl.replace(/\/+$/, '');
+        const url = `${base}/${entry.file}`;
+        const cached = garmentTexCache.get(url);
+        const bindTex = (tex: THREE.Texture) => {
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.flipY = false;
+          if (garmentNearest || entry.pixelated) {
+            tex.minFilter = THREE.NearestFilter;
+            tex.magFilter = THREE.NearestFilter;
+            tex.generateMipmaps = false;
+          } else {
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            tex.generateMipmaps = true;
+          }
+          tex.needsUpdate = true;
+          mat.map = tex;
+          mat.color.set(0xffffff);
+          mat.userData.__asGarmentTex = true;
+          mat.needsUpdate = true;
+        };
+        if (cached) {
+          bindTex(cached);
+        } else {
+          garmentTexLoader.load(url, (tex) => {
+            if (disposed) {
+              tex.dispose();
+              return;
+            }
+            garmentTexCache.set(url, tex);
+            bindTex(tex);
+          });
+        }
       }
     }
   }
@@ -707,9 +838,11 @@ export function mountParahumanEditor(
     unmountWardrobe(mountedWardrobe);
     mountedWardrobe = null;
     if (human) {
-      const beardTint = faceSelection.facialHairColor || String(human.serialize()['style.hairColor'] ?? '#ffffff');
+      const hairTint = String(human.serialize()['style.hairColor'] ?? '#ffffff');
+      const beardTint = faceSelection.facialHairColor || hairTint;
       mountedWardrobe = mountWardrobeOnHuman(human, activePieces, liveTweaks, debug.wireframe, debug.cullOccluded, {
         beardColor: beardTint,
+        hairColor: hairTint,
       });
       human.setExpressions(human.getExpressions());
     }
@@ -1549,6 +1682,7 @@ export function mountParahumanEditor(
         { slot: 'top', label: 'Top texture', activeStyle: String(curParams['outfit.top'] ?? 'none') },
         { slot: 'bottom', label: 'Bottom texture', activeStyle: String(curParams['outfit.bottom'] ?? 'none') },
         { slot: 'cloak', label: 'Cloak texture', activeStyle: String(curParams['outfit.cloak'] ?? 'none') },
+        { slot: 'armor', label: 'Armor texture', activeStyle: String(curParams['outfit.armor'] ?? 'none') },
       ];
       for (const sr of slotRows) {
         const row = document.createElement('label');
@@ -1562,13 +1696,18 @@ export function mountParahumanEditor(
         noneOpt.value = '';
         noneOpt.textContent = '(Solid Color)';
         sel.appendChild(noneOpt);
-        const matches = (garmentsIndex?.textures ?? []).filter(
-          (t) => t.slot === sr.slot && (sr.activeStyle === 'none' || t.garment === sr.activeStyle || t.garment === 'any'),
-        );
+        const matches = (garmentsIndex?.textures ?? []).filter((t) => {
+          if (t.slot !== sr.slot) return false;
+          if (sr.activeStyle === 'none' || t.garment === 'any') return true;
+          if (sr.slot === 'armor') return true;
+          if (sr.slot === 'bottom' && sr.activeStyle === 'long-skirt' && t.garment === 'skirt') return true;
+          return t.garment === sr.activeStyle;
+        });
         for (const t of matches) {
           const o = document.createElement('option');
           o.value = t.id;
-          o.textContent = t.label || t.id;
+          const tag = t.uvLayout ? ` [${t.uvLayout}]` : '';
+          o.textContent = `${t.label || t.id}${tag}`;
           sel.appendChild(o);
         }
         sel.value = state.garmentTextures?.[sr.slot] ?? '';
@@ -1597,6 +1736,52 @@ export function mountParahumanEditor(
       nearTxt.textContent = 'Crisp Nearest Texels (Retro/Pixel)';
       nearRow.append(nearCb, nearTxt);
       gBody.appendChild(nearRow);
+
+      const rtRow = document.createElement('label');
+      rtRow.className = 'as-ed-check-row';
+      rtRow.title = 'Snap garment drape & v1 UV remap to the exact canonical shells packed in packs/garments.aspack for rusty-parahuman parity';
+      const rtCb = document.createElement('input');
+      rtCb.type = 'checkbox';
+      rtCb.checked = runtimeShellsExact;
+      rtCb.addEventListener('change', () => {
+        runtimeShellsExact = rtCb.checked;
+        if (runtimeShellsExact) {
+          snapToCanonicalRuntimeShell();
+        } else {
+          applyGarmentTextures();
+          renderInspector();
+        }
+      });
+      const rtTxt = document.createElement('span');
+      rtTxt.textContent = 'Runtime Shells (Exact garments.aspack parity)';
+      rtRow.append(rtCb, rtTxt);
+      gBody.appendChild(rtRow);
+
+      const curTop = String(curParams['outfit.top'] ?? 'none');
+      if (curTop === 'tunic' || curTop === 'robe') {
+        const snapRow = document.createElement('div');
+        snapRow.className = 'as-ed-btn-row';
+        snapRow.style.display = 'flex';
+        snapRow.style.gap = '6px';
+        snapRow.style.marginTop = '4px';
+        for (const mode of [
+          { id: 'short' as const, label: curTop === 'robe' ? 'Canonical Default Robe' : 'Canonical Short Sleeve' },
+          { id: 'long' as const, label: curTop === 'robe' ? 'Canonical Long/Calf Robe' : 'Canonical Long Sleeve' },
+        ]) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'as-ed-btn';
+          btn.style.flex = '1';
+          btn.style.fontSize = '11px';
+          btn.textContent = mode.label;
+          btn.addEventListener('click', () => {
+            runtimeShellsExact = true;
+            snapToCanonicalRuntimeShell(mode.id);
+          });
+          snapRow.appendChild(btn);
+        }
+        gBody.appendChild(snapRow);
+      }
 
       gSec.append(gSum, gBody);
       controlsEl.appendChild(gSec);
@@ -1652,6 +1837,7 @@ export function mountParahumanEditor(
           readout.textContent = nv.toFixed(2);
           human?.set(def.id, nv as never);
           remountWardrobe();
+          if (def.id.startsWith('outfit.')) applyGarmentTextures();
           notifyChange();
         });
         wrap.append(input, readout);
@@ -1664,6 +1850,9 @@ export function mountParahumanEditor(
           human?.set(def.id, input.value as never);
           if (def.id === 'style.skinTone' || def.id === 'style.eyeColor' || def.id === 'style.hairColor') {
             scheduleFaceLayers();
+          }
+          if (def.id === 'style.hairColor' && (activePieces.hair?.meta.fit?.tintable || activePieces.beard?.meta.fit?.tintable)) {
+            remountWardrobe();
           }
           notifyChange();
         });
@@ -1680,7 +1869,12 @@ export function mountParahumanEditor(
         sel.value = String(val ?? def.default);
         sel.addEventListener('change', () => {
           human?.set(def.id, sel.value as never);
+          if (runtimeShellsExact && (def.id === 'outfit.top' || def.id === 'outfit.neckline')) {
+            snapToCanonicalRuntimeShell();
+            return;
+          }
           remountWardrobe();
+          if (def.id.startsWith('outfit.')) applyGarmentTextures();
           notifyChange();
         });
         row.appendChild(sel);

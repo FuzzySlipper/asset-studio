@@ -571,4 +571,85 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(minZ).toBeLessThan(-0.04);   // back waist tie & neck halter strap
     apronHuman.dispose();
   }, 30_000);
+
+  it('drapes long-skirt cleanly down to ankle length below standard knee-length skirt', () => {
+    const knee = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'shirt', 'outfit.bottom': 'skirt', 'outfit.cloak': 'none', 'outfit.belt': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const ankle = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'shirt', 'outfit.bottom': 'long-skirt', 'outfit.cloak': 'none', 'outfit.belt': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const minYOf = (h: ReturnType<typeof createHuman>) => {
+      const p = h.meshes['garment.skirt'].geometry.getAttribute('position');
+      let m = Infinity;
+      for (let i = 0; i < p.count; i++) if (p.getY(i) < m) m = p.getY(i);
+      return m;
+    };
+    const kneeMinY = minYOf(knee);
+    const ankleMinY = minYOf(ankle);
+    expect(ankleMinY).toBeLessThan(kneeMinY - 0.14);
+    expect(ankleMinY).toBeGreaterThan(0.06);
+    expect(ankleMinY).toBeLessThan(0.22);
+    knee.dispose();
+    ankle.dispose();
+  }, 30_000);
+
+  it('packTwoPanelsV2 keeps torso UVs invariant to sleeveLength and preserves matching uv_v1', () => {
+    const shortSlv = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'tunic', 'outfit.neckline': 'crew', 'outfit.sleeveLength': 1.0, 'outfit.cloak': 'none', 'outfit.belt': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const longSlv = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'tunic', 'outfit.neckline': 'crew', 'outfit.sleeveLength': 1.26, 'outfit.cloak': 'none', 'outfit.belt': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const measureTorso = (h: ReturnType<typeof createHuman>) => {
+      const g = h.meshes['garment.tunic'].geometry;
+      const uv = g.getAttribute('uv');
+      const uv1 = g.getAttribute('uv_v1');
+      expect(uv1).toBeTruthy();
+      expect(uv1.count).toBe(uv.count);
+      let torsoVMin = Infinity, torsoVMax = -Infinity, sleeveVMin = Infinity, sleeveVMax = -Infinity;
+      let uv1VMax = -Infinity;
+      for (let i = 0; i < uv.count; i++) {
+        const u = uv.getX(i), v = uv.getY(i);
+        expect(u).toBeGreaterThanOrEqual(0.015);
+        expect(u).toBeLessThanOrEqual(0.985);
+        expect(v).toBeGreaterThanOrEqual(0.015);
+        expect(v).toBeLessThanOrEqual(0.985);
+        if (v <= 0.67) {
+          if (v < torsoVMin) torsoVMin = v;
+          if (v > torsoVMax) torsoVMax = v;
+        } else {
+          if (v < sleeveVMin) sleeveVMin = v;
+          if (v > sleeveVMax) sleeveVMax = v;
+        }
+        if (uv1.getY(i) > uv1VMax) uv1VMax = uv1.getY(i);
+      }
+      return { torsoVMin, torsoVMax, sleeveVMin, sleeveVMax, uv1VMax };
+    };
+    const s = measureTorso(shortSlv);
+    const l = measureTorso(longSlv);
+    // Torso UVs must stay locked at vMax ≈ 0.66 and identical regardless of sleeveLength
+    expect(s.torsoVMax).toBeCloseTo(0.66, 2);
+    expect(l.torsoVMax).toBeCloseTo(0.66, 2);
+    expect(Math.abs(s.torsoVMin - l.torsoVMin)).toBeLessThan(0.015);
+    // Sleeves occupy dedicated upper strips cleanly separated from torso (>= 0.685)
+    expect(s.sleeveVMin).toBeGreaterThanOrEqual(0.685);
+    expect(l.sleeveVMin).toBeGreaterThanOrEqual(0.685);
+    // Legacy uv_v1 still exhibits the v1 sleeve-span shrink (verifying authentic v1 fallback)
+    expect(l.uv1VMax).toBeLessThan(s.uv1VMax - 0.10);
+    shortSlv.dispose();
+    longSlv.dispose();
+  }, 30_000);
 });

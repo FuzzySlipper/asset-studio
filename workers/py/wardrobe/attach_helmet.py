@@ -404,6 +404,7 @@ def attach_headgear(
     hat_id: str = "",
     hair_id: str = "",
     beard_id: str = "",
+    hair_color: str = "#ffffff",
     beard_color: str = "#ffffff",
     overlay_dirs: list[Path] | None = None,
 ) -> dict:
@@ -531,10 +532,19 @@ def attach_headgear(
         _, w_glb_path, _ = resolve_piece_paths(wardrobe_dirs, "hair", hair_id)
         w_doc, w_bin = _read_glb(w_glb_path)
         w_img = _extract_first_image(w_doc, w_bin)
+        if wfit.get("tintable", False) and hair_color and hair_color.lower() != "#ffffff":
+            w_img = _tint_image_bytes(w_img, hair_color)
         w_tris = _append_head_attachment(
             doc, buf, "hair", hair_id, w_pos, w_faces, w_uv, w_joints, w_weights, w_img, metallic=0.0, roughness=0.72
         )
-        attached["hair"] = {"id": hair_id, "tris": w_tris, "hairPolicy": hair_policy, "crownY": round(crown_y, 4), "headH": round(head_h, 4)}
+        attached["hair"] = {
+            "id": hair_id,
+            "tris": w_tris,
+            "hairPolicy": hair_policy,
+            "crownY": round(crown_y, 4),
+            "headH": round(head_h, 4),
+            "hairColor": hair_color if wfit.get("tintable", False) else None,
+        }
 
     if hat_pack is not None:
         htid, ht_pos, ht_faces, ht_uv, ht_joints, ht_weights, ht_img = hat_pack
@@ -624,6 +634,7 @@ def main() -> None:
     p.add_argument("--hat", default="")
     p.add_argument("--hair", default="")
     p.add_argument("--beard", default="")
+    p.add_argument("--hair-color", default="#ffffff")
     p.add_argument("--beard-color", default="#ffffff")
     p.add_argument("--wardrobe-dir", default="packages/parahuman-data/wardrobe")
     p.add_argument("--overlay-dir", action="append", default=[])
@@ -643,6 +654,7 @@ def main() -> None:
         hat_id=args.hat,
         hair_id=args.hair,
         beard_id=args.beard,
+        hair_color=args.hair_color,
         beard_color=args.beard_color,
         overlay_dirs=[Path(d).resolve() for d in args.overlay_dir if d.strip()],
     )

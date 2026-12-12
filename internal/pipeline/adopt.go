@@ -213,8 +213,12 @@ func Adopt(assetDir string) (*Manifest, error) {
 		"orbit/guide/guide.json",
 		"build/vdtm.rvdtm",
 		"orbit/vdtm/vdtm.rvdtm",
-		"generation.json",
 	) != "" {
+		hasVDTM = true
+	}
+	// A bare generation.json only implies the VDTM track when this is not already
+	// a standalone Parahuman recipe workspace.
+	if !hasParahuman && firstExisting(absDir, "generation.json") != "" {
 		hasVDTM = true
 	}
 	if !hasVDTM && !hasSplat && !hasParahuman {
@@ -304,12 +308,44 @@ func initStages(m *Manifest, existing *Manifest) {
 }
 
 func adoptParahuman(absDir string, m *Manifest) {
+	if genDoc, ok := readJSONMap(filepath.Join(absDir, "generation.json")); ok {
+		if m.Concept.Prompt == "" {
+			if p := strVal(genDoc, "prompt"); p != "" {
+				m.Concept.Prompt = p
+			}
+		}
+		if m.Concept.Style == "" {
+			if s := strVal(genDoc, "style"); s != "" {
+				m.Concept.Style = s
+			}
+		}
+		if m.Concept.Seed == nil {
+			if seed, ok := int64Val(genDoc, "seed"); ok {
+				m.Concept.Seed = &seed
+			}
+		}
+	}
 	pSt := m.Stages["parahuman-params"]
 	if pSt != nil {
 		if art, ok := makeArtifact(absDir, "parahuman_json", "Parahuman Recipe (parahuman.json)", "parahuman.json", ArtifactJSON); ok {
 			appendUniqueArtifact(pSt, art)
 			pSt.Status = StatusDone
 			pSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "parahuman.json"))
+		}
+		// On pure Parahuman workspaces (no shared concept/reference stages), attach
+		// concept painting & generation metadata directly so thumbnails and provenance surface cleanly.
+		if m.Stages["reference"] == nil {
+			for _, refName := range []string{"source.png", "front.png", "concept.png"} {
+				if art, ok := makeArtifact(absDir, "source", "Concept Reference ("+refName+")", refName, ArtifactImage); ok {
+					appendUniqueArtifact(pSt, art)
+					break
+				}
+			}
+		}
+		if m.Stages["concept"] == nil {
+			if art, ok := makeArtifact(absDir, "generation_json", "Generation Metadata (generation.json)", "generation.json", ArtifactJSON); ok {
+				appendUniqueArtifact(pSt, art)
+			}
 		}
 	}
 	xSt := m.Stages["parahuman-proxy"]
