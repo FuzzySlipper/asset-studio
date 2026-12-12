@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AnimationMixer, Skeleton, Vector3 } from 'three';
+import { AnimationMixer, BoxGeometry, MeshStandardMaterial, Skeleton, Vector3 } from 'three';
 import { DEFAULT_FX_SPEC, normalizeFxSpec } from '../src/fx-editor.js';
 import { DEFAULT_PREFAB_SPEC } from '../src/prefab-editor.js';
+import {
+  applyHatCrownTuck,
+  mountWardrobeOnHuman,
+  unmountWardrobe,
+  type LoadedWardrobePiece,
+} from '../src/parahuman-wardrobe.js';
 import {
   applyTwistAndHelperSolve,
   createHuman,
@@ -157,4 +163,116 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
 
     human.dispose();
   });
+
+  it('mounts custom frontier slots (hat with hairPolicy=tuck-crown, neck, pack, custom holster) via declarative attach metadata', async () => {
+    const mpfbDir = path.resolve(process.cwd(), 'packages/parahuman-data/packs');
+    if (!fs.existsSync(path.join(mpfbDir, 'mesh.aspack'))) return;
+    await initMpfbPacksFromDir(mpfbDir);
+
+    const human = createHuman({ params: presetParams('mpfb-wayfarer'), quality: 'low' });
+    const makePiece = (slot: string, id: string, attach?: LoadedWardrobePiece['meta']['attach']): LoadedWardrobePiece => ({
+      slot,
+      id,
+      meta: { id, slot, mirror: false, attach },
+      parts: [{ geometry: new BoxGeometry(0.2, 0.2, 0.2, 4, 4, 4), material: new MeshStandardMaterial() }],
+    });
+
+    // 1. Hair + Hat (tuck-crown): BOTH mount, and upper crown hair vertices tuck inward while lower ear/neck hair stays intact
+    const hairPiece = makePiece('hair', 'test-hair');
+    const hatPiece = makePiece('hat', 'slouch-felt', { hairPolicy: 'tuck-crown', tuckCrownYM: 0.08, tuckCrownScale: 0.72 });
+    const packPiece = makePiece('pack', 'surveyor-pack');
+    const customPiece = makePiece('holster', 'belt-holster', {
+      mode: 'bone-box',
+      bone: 'hips',
+      boxMinM: [-0.24, -0.18, -0.08],
+      boxMaxM: [-0.12, 0.02, 0.08],
+    });
+
+    const mounted = mountWardrobeOnHuman(human, {
+      hair: hairPiece,
+      hat: hatPiece,
+      pack: packPiece,
+      holster: customPiece,
+    });
+    const mountedSlots = mounted.debugSlots.map((d) => d.slot);
+    expect(mountedSlots).toContain('hair');
+    expect(mountedSlots).toContain('hat');
+    expect(mountedSlots).toContain('pack');
+    expect(mountedSlots).toContain('holster');
+    unmountWardrobe(mounted);
+
+    // 2. Closed helmet (default hairPolicy=hide) suppresses hair slot
+    const helmetPiece = makePiece('helmet', 'closed-sallet');
+    const mountedHelmet = mountWardrobeOnHuman(human, { hair: hairPiece, helmet: helmetPiece });
+    expect(mountedHelmet.debugSlots.map((d) => d.slot)).toEqual(['helmet']);
+    unmountWardrobe(mountedHelmet);
+
+    // 3. Direct applyHatCrownTuck compresses upper crown radially while leaving lower ear-level vertices unchanged
+    const g = new BoxGeometry(0.24, 0.24, 0.24, 4, 4, 4);
+    g.translate(0, 1.60, 0);
+    const head = new Vector3(0, 1.52, 0);
+    const beforeMaxXTop = (() => {
+      const p = g.getAttribute('position');
+      let mx = 0;
+      for (let i = 0; i < p.count; i++) if (p.getY(i) > 1.68) mx = Math.max(mx, Math.abs(p.getX(i)));
+      return mx;
+    })();
+    const beforeMaxXBot = (() => {
+      const p = g.getAttribute('position');
+      let mx = 0;
+      for (let i = 0; i < p.count; i++) if (p.getY(i) < 1.54) mx = Math.max(mx, Math.abs(p.getX(i)));
+      return mx;
+    })();
+    applyHatCrownTuck([g], head, 1.0, 0.09, 0.72);
+    const pAfter = g.getAttribute('position');
+    let afterMaxXTop = 0, afterMaxXBot = 0;
+    for (let i = 0; i < pAfter.count; i++) {
+      if (pAfter.getY(i) > 1.64) afterMaxXTop = Math.max(afterMaxXTop, Math.abs(pAfter.getX(i)));
+      if (pAfter.getY(i) < 1.54) afterMaxXBot = Math.max(afterMaxXBot, Math.abs(pAfter.getX(i)));
+    }
+    expect(afterMaxXTop).toBeLessThan(beforeMaxXTop * 0.85);
+    expect(Math.abs(afterMaxXBot - beforeMaxXBot)).toBeLessThan(1e-5);
+    g.dispose();
+    human.dispose();
+
+    // 4. Skull-measured fitting keeps hair seated on real body.skin crown (zero float!) across headSize & body.proportions
+    for (const cfg of [
+      { 'body.proportions': 0.15, 'frame.headSize': 0.86, 'frame.height': 1.78 },
+      { 'body.proportions': 0.86, 'frame.headSize': 1.14, 'frame.height': 1.64 },
+    ]) {
+      const h2 = createHuman({
+        params: { ...presetParams('mpfb-wayfarer'), ...cfg, 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none' },
+        surfaceMode: 'styled',
+        quality: 'low',
+        textures: false,
+      });
+      h2.setPose('portrait');
+      h2.root.updateMatrixWorld(true);
+      const skinMesh = h2.meshes['body.skin'] as import('three').SkinnedMesh;
+      const skinPos = skinMesh.geometry.getAttribute('position');
+      const v = new Vector3();
+      let skinCrownY = -Infinity;
+      for (let i = 0; i < skinPos.count; i++) {
+        v.fromBufferAttribute(skinPos, i);
+        skinMesh.applyBoneTransform(i, v);
+        v.applyMatrix4(skinMesh.matrixWorld);
+        if (v.y > skinCrownY) skinCrownY = v.y;
+      }
+      const m2 = mountWardrobeOnHuman(h2, {
+        hair: {
+          slot: 'hair',
+          id: 'unit-hair',
+          meta: { id: 'unit-hair', slot: 'hair', mirror: false, fit: { scaleMult: [1.0, 1.0, 1.0] } },
+          parts: [{ geometry: new BoxGeometry(0.2, 0.2, 0.2, 2, 2, 2), material: new MeshStandardMaterial() }],
+        },
+      });
+      const hairSlot = m2.debugSlots.find((d) => d.slot === 'hair')!;
+      expect(hairSlot).toBeTruthy();
+      const topGap = hairSlot.fittedBox.max.y - skinCrownY;
+      expect(topGap).toBeGreaterThan(-0.008);
+      expect(topGap).toBeLessThan(0.014);
+      unmountWardrobe(m2);
+      h2.dispose();
+    }
+  }, 30_000);
 });

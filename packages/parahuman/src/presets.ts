@@ -82,7 +82,12 @@ export function summarizePresetNotes(params: HumanParams): string {
   if (params['outfit.top'] !== 'none') pieces.push(params['outfit.top']);
   if (params['outfit.bottom'] !== 'none') pieces.push(params['outfit.bottom']);
   if (params['outfit.cloak'] !== 'none') {
-    pieces.push(params['outfit.cloak'] === 'short' ? 'cape' : `${params['outfit.cloak']} cloak`);
+    const c = params['outfit.cloak'];
+    pieces.push(
+      c === 'short' ? 'cape'
+      : c === 'tabard' || c === 'coat' || c === 'waistcoat' || c === 'apron' ? c
+      : `${c} cloak`,
+    );
   }
   if (!pieces.length && params['outfit.shoes'] !== 'barefoot') pieces.push(params['outfit.shoes']);
   const summary = pieces.slice(0, 3).join(' + ') || params['body.archetype'];
@@ -113,7 +118,8 @@ export function inferPresetTags(params: HumanParams): string[] {
   if (params['outfit.top'] !== 'none') tags.add(params['outfit.top']);
   if (params['outfit.bottom'] !== 'none') tags.add(params['outfit.bottom']);
   if (params['outfit.cloak'] !== 'none') {
-    tags.add(params['outfit.cloak'] === 'short' ? 'cape' : params['outfit.cloak'] === 'tabard' ? 'tabard' : 'cloak');
+    const c = params['outfit.cloak'];
+    tags.add(c === 'short' ? 'cape' : c === 'long' ? 'cloak' : c);
   }
   if (params['outfit.shoes'] === 'riding-boots' || params['outfit.shoes'] === 'boots') tags.add('boots');
   return [...tags];

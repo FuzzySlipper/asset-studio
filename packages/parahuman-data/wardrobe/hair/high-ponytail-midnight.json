@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "high-ponytail-midnight",
+  "slot": "hair",
+  "label": "Sleek High Ponytail Hairpiece (Midnight)",
+  "tags": [
+    "female",
+    "ponytail",
+    "high-ponytail",
+    "sleek",
+    "midnight",
+    "black",
+    "assassin",
+    "rogue",
+    "rpg",
+    "amiga"
+  ],
+  "file": "hair/high-ponytail-midnight.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 410836,
+  "tris": 7800,
+  "verts": 3384,
+  "uvIslands": 1762,
+  "glbBytes": 369476,
+  "boundsMin": [
+    -0.5402,
+    -0.8597,
+    -0.9764
+  ],
+  "boundsMax": [
+    0.5548,
+    0.8601,
+    0.9843
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.04,
+      1.04
+    ],
+    "offsetM": [
+      0.0,
+      0.005,
+      -0.004
+    ]
+  },
+  "updatedAt": "2026-12-11T14:38:12Z"
+}

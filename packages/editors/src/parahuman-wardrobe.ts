@@ -2,8 +2,46 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachBeardExpressions, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
 
-export const WARDROBE_SLOTS = ['boots', 'pauldrons', 'bracers', 'belt', 'helmet', 'hair', 'beard'] as const;
-export type WardrobeSlot = (typeof WARDROBE_SLOTS)[number];
+export const WARDROBE_SLOTS = [
+  'boots',
+  'pauldrons',
+  'bracers',
+  'belt',
+  'helmet',
+  'hat',
+  'hair',
+  'beard',
+  'neck',
+  'pack',
+  'satchel',
+  'bandolier',
+] as const;
+export type BuiltinWardrobeSlot = (typeof WARDROBE_SLOTS)[number];
+/** Open wardrobe slot name (built-in or product-defined via piece `attach` metadata). */
+export type WardrobeSlot = string;
+
+export type HairPolicy = 'hide' | 'keep' | 'tuck-crown';
+
+export interface WardrobeAttachSpec {
+  /** Fitting mode; defaults to `'bone-box'` for frontier & custom product slots. */
+  mode?: 'bone-box' | 'head' | 'neck' | 'back-pack' | 'satchel' | 'bandolier';
+  /** Skeleton bone to parent this piece to (e.g. `'head'`, `'neck'`, `'chest'`, `'spine'`, `'hips'`, `'upperarm.L'`). */
+  bone?: BoneId;
+  /** Target bounding box min in metres relative to the anchor bone at 1.68 m height. */
+  boxMinM?: [number, number, number];
+  /** Target bounding box max in metres relative to the anchor bone at 1.68 m height. */
+  boxMaxM?: [number, number, number];
+  /** Optional procedural mesh names to hide when this piece is equipped. */
+  hideProcedural?: string[];
+  /** Optional other wardrobe slots to suppress when equipped (e.g. `['hair']` for closed helmets). */
+  hidesSlots?: string[];
+  /** Headwear hair interaction: `'hide'` (closed helmet), `'keep'`, or `'tuck-crown'` (keep hair framing ears/neck under hat brim). */
+  hairPolicy?: HairPolicy;
+  /** Height above the head joint (metres at 1.68 m height) where crown tucking starts (default `0.095`). */
+  tuckCrownYM?: number;
+  /** Radial/vertical crown compression factor for `'tuck-crown'` (default `0.78`). */
+  tuckCrownScale?: number;
+}
 
 export interface WardrobeIndexEntry {
   id: string;
@@ -17,6 +55,8 @@ export interface WardrobeIndexEntry {
   uvIslands: number;
   glbBytes: number;
   source?: string;
+  /** Base URL that supplied this entry when merged from overlay packs. */
+  sourceUrl?: string;
 }
 
 export interface WardrobeIndex {
@@ -26,6 +66,7 @@ export interface WardrobeIndex {
 
 export interface WardrobeFitConfig {
   sourceSide?: 'L' | 'R';
+  side?: 'L' | 'R' | 'both';
   rotDeg?: [number, number, number];
   scaleMult?: [number, number, number];
   offsetM?: [number, number, number];
@@ -35,7 +76,12 @@ export interface WardrobeFitConfig {
   cuffFlare?: number;
   tuckMaxRadM?: number;
   radialClearanceM?: number;
+  footwearMode?: 'boot' | 'low-shoe' | 'sandal';
   tintable?: boolean;
+  /** Shorthand headwear hair interaction policy (overrides slot default if `attach.hairPolicy` is omitted). */
+  hairPolicy?: HairPolicy;
+  tuckCrownYM?: number;
+  tuckCrownScale?: number;
 }
 
 export interface WardrobePieceMeta {
@@ -48,6 +94,8 @@ export interface WardrobePieceMeta {
   uvIslands?: number;
   source?: string;
   fit?: WardrobeFitConfig;
+  /** Declarative bone-box attachment & slot interaction metadata (enables product-defined slots with zero code changes). */
+  attach?: WardrobeAttachSpec;
 }
 
 export interface LoadedWardrobePiece {
@@ -192,24 +240,56 @@ export async function fetchWardrobeIndex(wardrobeUrl: string): Promise<WardrobeI
   const resp = await fetch(`${base}/index.json`, { cache: 'no-cache' });
   if (!resp.ok) throw new Error(`Wardrobe index HTTP ${resp.status}`);
   const doc = (await resp.json()) as WardrobeIndex;
-  return { schema: doc.schema || 'parahuman-wardrobe-index/1', pieces: Array.isArray(doc.pieces) ? doc.pieces : [] };
+  const pieces = (Array.isArray(doc.pieces) ? doc.pieces : []).map((p) => ({ ...p, sourceUrl: p.sourceUrl ?? base }));
+  return { schema: doc.schema || 'parahuman-wardrobe-index/1', pieces };
+}
+
+/**
+ * Fetch and merge a base wardrobe catalog with one or more product overlay URLs.
+ * Later overlays override earlier entries sharing the same `slot/id`, and custom
+ * product-defined slots are preserved intact.
+ */
+export async function fetchMergedWardrobeIndex(wardrobeUrls: string[]): Promise<WardrobeIndex> {
+  const merged = new Map<string, WardrobeIndexEntry>();
+  let schema = 'parahuman-wardrobe-index/1';
+  for (const rawUrl of wardrobeUrls) {
+    const url = rawUrl.trim();
+    if (!url) continue;
+    try {
+      const idx = await fetchWardrobeIndex(url);
+      if (idx.schema) schema = idx.schema;
+      for (const p of idx.pieces) {
+        merged.set(`${p.slot}/${p.id}`, p);
+      }
+    } catch {
+      // Optional overlay URLs may not exist yet in a fresh product repo; skip gracefully
+      if (merged.size === 0 && wardrobeUrls.length === 1) throw new Error(`Failed to fetch wardrobe index from ${url}`);
+    }
+  }
+  const pieces = Array.from(merged.values()).sort((a, b) =>
+    a.slot === b.slot ? a.id.localeCompare(b.id) : a.slot.localeCompare(b.slot),
+  );
+  return { schema, pieces };
 }
 
 export async function loadWardrobePiece(
   wardrobeUrl: string,
   slot: WardrobeSlot,
   id: string,
+  entry?: WardrobeIndexEntry,
 ): Promise<LoadedWardrobePiece> {
-  const base = wardrobeUrl.replace(/\/+$/, '');
+  const base = (entry?.sourceUrl ?? wardrobeUrl).replace(/\/+$/, '');
+  const metaRel = entry?.meta || `${slot}/${id}.json`;
+  const fileRel = entry?.file || `${slot}/${id}.glb`;
   let meta: WardrobePieceMeta = { id, slot, mirror: slot === 'boots' || slot === 'pauldrons' || slot === 'bracers' };
   try {
-    const mResp = await fetch(`${base}/${slot}/${id}.json`, { cache: 'no-cache' });
+    const mResp = await fetch(`${base}/${metaRel}`, { cache: 'no-cache' });
     if (mResp.ok) meta = (await mResp.json()) as WardrobePieceMeta;
   } catch {
     // Optional metadata sidecar; fall back to defaults
   }
 
-  const gltf = await gltfLoader.loadAsync(`${base}/${slot}/${id}.glb`);
+  const gltf = await gltfLoader.loadAsync(`${base}/${fileRel}`);
   gltf.scene.updateMatrixWorld(true);
   const parts: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
   gltf.scene.traverse((obj) => {
@@ -707,6 +787,236 @@ function buildFittedBoxGeoms(
   return { left: clones, right };
 }
 
+interface ResolvedBoneBoxPreset {
+  bone: BoneId;
+  boxMinM: [number, number, number];
+  boxMaxM: [number, number, number];
+  defaultHairPolicy?: HairPolicy;
+  defaultHideProc?: string[];
+}
+
+const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
+  hat: {
+    bone: 'head',
+    boxMinM: [-0.145, 0.075, -0.155],
+    boxMaxM: [0.145, 0.245, 0.155],
+    defaultHairPolicy: 'tuck-crown',
+  },
+  neck: {
+    bone: 'neck',
+    boxMinM: [-0.11, -0.095, -0.095],
+    boxMaxM: [0.11, 0.045, 0.115],
+  },
+  pack: {
+    bone: 'chest',
+    boxMinM: [-0.16, -0.22, -0.26],
+    boxMaxM: [0.16, 0.14, -0.07],
+  },
+  satchel: {
+    bone: 'hips',
+    boxMinM: [0.11, -0.18, -0.11],
+    boxMaxM: [0.27, 0.04, 0.11],
+  },
+  bandolier: {
+    bone: 'chest',
+    boxMinM: [-0.18, -0.22, -0.15],
+    boxMaxM: [0.18, 0.18, 0.16],
+  },
+  eyewear: {
+    bone: 'head',
+    boxMinM: [-0.078, 0.018, 0.045],
+    boxMaxM: [0.078, 0.068, 0.125],
+  },
+};
+
+function resolveHeadwearHairPolicy(piece: LoadedWardrobePiece): HairPolicy {
+  const p = piece.meta.attach?.hairPolicy ?? piece.meta.fit?.hairPolicy;
+  if (p === 'hide' || p === 'keep' || p === 'tuck-crown') return p;
+  if (piece.slot === 'helmet') return 'hide';
+  if (piece.slot === 'hat') return 'tuck-crown';
+  return 'keep';
+}
+
+/**
+ * Softly tuck hair vertices above the hatband (`head.y + tuckStartYM * heightScale`)
+ * radially inward & slightly down so hair stays cleanly visible around the ears, cheeks,
+ * and nape underneath brims/bonnets/caps without poking through the hat crown.
+ */
+export function applyHatCrownTuck(
+  geoms: THREE.BufferGeometry[],
+  headPos: THREE.Vector3,
+  heightScale: number,
+  tuckStartYM = 0.095,
+  tuckScale = 0.78,
+): void {
+  const yStart = headPos.y + tuckStartYM * heightScale;
+  const bandH = 0.048 * heightScale;
+  const clampScale = Math.max(0.55, Math.min(0.98, tuckScale));
+  for (const g of geoms) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      if (vy <= yStart) continue;
+      const w = smoothstep(yStart, yStart + bandH, vy);
+      const rx = vx - headPos.x;
+      const rz = vz - headPos.z;
+      const s = 1 - (1 - clampScale) * w;
+      const dy = (vy - yStart) * (1 - clampScale) * 0.45 * w;
+      pos.setXYZ(i, headPos.x + rx * s, vy - dy, headPos.z + rz * s);
+    }
+    pos.needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+  }
+}
+
+interface SkullBounds {
+  crownY: number;
+  jawY: number;
+  eyeY: number;
+  headH: number;
+  skullScale: number;
+  skullCx: number;
+  skullHalfX: number;
+  skullBackZ: number;
+  skullFrontZ: number;
+  skullHalfZ: number;
+  skullOrigin: THREE.Vector3;
+}
+
+/**
+ * Measure real cranial bounds directly from `body.skin` in the current portrait pose
+ * so hair, helmets, hats, and eyewear stay seated on the scalp across any
+ * `body.proportions`, `frame.headSize`, `body.age`, or stature.
+ */
+function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightScale: number): SkullBounds {
+  const skinMesh = human.meshes['body.skin'];
+  const anchors = (skinMesh?.geometry?.userData as { faceAnchors?: FaceAnchors } | undefined)?.faceAnchors;
+  const fallbackHeadH = 0.226 * heightScale;
+  const fallbackCrownY = headPos.y + 0.185 * heightScale;
+  const fallbackJawY = anchors?.jawY ?? (fallbackCrownY - fallbackHeadH);
+  const fallbackEyeY = anchors?.eyeY ?? (fallbackCrownY - 0.104 * heightScale);
+
+  if (!skinMesh || !(skinMesh as THREE.SkinnedMesh).isSkinnedMesh) {
+    const headH = Math.max(0.15, Math.min(0.30, fallbackCrownY - fallbackJawY));
+    const skullScale = headH / 0.226;
+    return {
+      crownY: fallbackCrownY,
+      jawY: fallbackJawY,
+      eyeY: fallbackEyeY,
+      headH,
+      skullScale,
+      skullCx: headPos.x,
+      skullHalfX: 0.084 * skullScale,
+      skullBackZ: headPos.z - 0.091 * skullScale,
+      skullFrontZ: headPos.z + 0.102 * skullScale,
+      skullHalfZ: 0.0965 * skullScale,
+      skullOrigin: new THREE.Vector3(headPos.x, fallbackCrownY - 0.855 * headH, headPos.z + 0.005 * skullScale),
+    };
+  }
+
+  const sm = skinMesh as THREE.SkinnedMesh;
+  const pos = sm.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!pos) {
+    const skullScale = heightScale;
+    return {
+      crownY: fallbackCrownY,
+      jawY: fallbackJawY,
+      eyeY: fallbackEyeY,
+      headH: fallbackHeadH,
+      skullScale,
+      skullCx: headPos.x,
+      skullHalfX: 0.084 * skullScale,
+      skullBackZ: headPos.z - 0.091 * skullScale,
+      skullFrontZ: headPos.z + 0.102 * skullScale,
+      skullHalfZ: 0.0965 * skullScale,
+      skullOrigin: new THREE.Vector3(headPos.x, fallbackCrownY - 0.855 * fallbackHeadH, headPos.z + 0.005 * skullScale),
+    };
+  }
+
+  sm.updateWorldMatrix(true, false);
+  const v = new THREE.Vector3();
+  const yLo = headPos.y - 0.14 * heightScale;
+  const yHi = headPos.y + 0.30 * heightScale;
+  const xLim = 0.18 * heightScale;
+
+  let crownY = -Infinity;
+  const headPts: Array<[number, number, number]> = [];
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    sm.applyBoneTransform(i, v);
+    v.applyMatrix4(sm.matrixWorld);
+    if (v.y < yLo || v.y > yHi || Math.abs(v.x - headPos.x) > xLim) continue;
+    headPts.push([v.x, v.y, v.z]);
+    if (v.y > crownY) crownY = v.y;
+  }
+  if (!Number.isFinite(crownY)) crownY = fallbackCrownY;
+
+  const eyeY = anchors?.eyeY ?? (crownY - 0.104 * heightScale);
+  const eyeZ = anchors?.mouthZ ? anchors.mouthZ - 0.02 : headPos.z + 0.085 * heightScale;
+  let jawY = anchors?.jawY ?? Infinity;
+  if (!Number.isFinite(jawY)) {
+    for (const [px, py, pz] of headPts) {
+      if (Math.abs(px - headPos.x) < 0.025 && py < eyeY - 0.055 && pz > eyeZ - 0.035 && py < jawY) {
+        jawY = py;
+      }
+    }
+    if (!Number.isFinite(jawY)) jawY = eyeY - 0.115 * heightScale;
+  }
+  const headH = Math.max(0.15, Math.min(0.30, crownY - jawY));
+  const skullScale = headH / 0.226;
+
+  const cranX: number[] = [];
+  const cranAbsX: number[] = [];
+  const cranZ: number[] = [];
+  const browZ: number[] = [];
+  for (const [px, py, pz] of headPts) {
+    if (py >= eyeY - 0.015 * heightScale) {
+      cranX.push(px);
+      cranZ.push(pz);
+    }
+    if (py >= eyeY + 0.015 * heightScale) {
+      browZ.push(pz);
+    }
+  }
+  const pct = (arr: number[], q: number, fb: number): number => {
+    if (arr.length === 0) return fb;
+    arr.sort((a, b) => a - b);
+    return arr[Math.min(arr.length - 1, Math.max(0, Math.floor(arr.length * q)))];
+  };
+  const skullCx = cranX.length >= 12 ? pct(cranX, 0.5, headPos.x) : headPos.x;
+  for (const px of cranX) cranAbsX.push(Math.abs(px - skullCx));
+  const skullHalfX = cranAbsX.length >= 12
+    ? Math.max(0.055, Math.min(0.13, pct(cranAbsX, 0.98, 0.084 * skullScale)))
+    : 0.084 * skullScale;
+  const skullBackZ = cranZ.length >= 12 ? pct(cranZ, 0.01, headPos.z - 0.091 * skullScale) : headPos.z - 0.091 * skullScale;
+  const skullFrontZ = browZ.length >= 8 ? pct(browZ, 0.99, headPos.z + 0.102 * skullScale) : headPos.z + 0.102 * skullScale;
+  const skullHalfZ = Math.max(0.07, 0.5 * (skullFrontZ - skullBackZ));
+  const skullCz = 0.5 * (skullBackZ + skullFrontZ);
+  return {
+    crownY,
+    jawY,
+    eyeY,
+    headH,
+    skullScale,
+    skullCx,
+    skullHalfX,
+    skullBackZ,
+    skullFrontZ,
+    skullHalfZ,
+    skullOrigin: new THREE.Vector3(skullCx, crownY - 0.855 * headH, skullCz),
+  };
+}
+
+function mirrorBoneId(bone: BoneId): BoneId | null {
+  if (bone.endsWith('.L')) return `${bone.slice(0, -2)}.R` as BoneId;
+  if (bone.endsWith('.R')) return `${bone.slice(0, -2)}.L` as BoneId;
+  return null;
+}
+
 /**
  * Fits, mirrors, and attaches loaded wardrobe pieces onto `human`'s skeleton bones in
  * canonical portrait pose, then restores the user's active pose so every piece moves
@@ -729,6 +1039,30 @@ export function mountWardrobeOnHuman(
   };
   const slots = Object.keys(activePieces) as WardrobeSlot[];
   if (slots.length === 0) return state;
+
+  // Evaluate cross-slot suppression & headwear hair interaction before mounting individual slots
+  const suppressedSlots = new Set<string>();
+  let activeHairPolicy: HairPolicy = 'keep';
+  let activeTuckStartYM = 0.095;
+  let activeTuckScale = 0.78;
+  for (const slot of slots) {
+    const piece = activePieces[slot];
+    if (!piece) continue;
+    for (const s of piece.meta.attach?.hidesSlots ?? []) {
+      suppressedSlots.add(s);
+    }
+    if (slot === 'helmet' || slot === 'hat' || piece.meta.attach?.hairPolicy || piece.meta.fit?.hairPolicy) {
+      const pol = resolveHeadwearHairPolicy(piece);
+      if (pol === 'hide') {
+        activeHairPolicy = 'hide';
+      } else if (pol === 'tuck-crown' && activeHairPolicy !== 'hide') {
+        activeHairPolicy = 'tuck-crown';
+        activeTuckStartYM = piece.meta.attach?.tuckCrownYM ?? piece.meta.fit?.tuckCrownYM ?? activeTuckStartYM;
+        activeTuckScale = piece.meta.attach?.tuckCrownScale ?? piece.meta.fit?.tuckCrownScale ?? activeTuckScale;
+      }
+    }
+  }
+  if (activeHairPolicy === 'hide') suppressedSlots.add('hair');
 
   // Capture user's current pose, snap to portrait pose for deterministic fitting
   const savedPose = human.getPose();
@@ -787,6 +1121,7 @@ export function mountWardrobeOnHuman(
   };
 
   for (const slot of slots) {
+    if (suppressedSlots.has(slot)) continue;
     const piece = activePieces[slot];
     if (!piece) continue;
     const tw = tweaks[slot];
@@ -896,14 +1231,16 @@ export function mountWardrobeOnHuman(
       });
     } else if (slot === 'helmet') {
       const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
+      const sk = measureSkullBounds(human, head, heightScale);
       const targetBox = new THREE.Box3(
-        head.clone().add(new THREE.Vector3(-0.105, -0.038, -0.115).multiplyScalar(heightScale)),
-        head.clone().add(new THREE.Vector3(0.105, 0.188, 0.115).multiplyScalar(heightScale)),
+        new THREE.Vector3(sk.skullCx - sk.skullHalfX * 1.25, sk.jawY - 0.03 * sk.headH, sk.skullBackZ - 0.26 * sk.skullHalfZ),
+        new THREE.Vector3(sk.skullCx + sk.skullHalfX * 1.25, sk.crownY - 0.015 * sk.headH, sk.skullFrontZ + 0.14 * sk.skullHalfZ),
       );
-      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const { left } = buildFittedBoxGeoms(piece, targetBox, sk.skullScale, tw);
       const fitBox = computeCombinedBounds(left);
       attachGeomsToBone(left, piece, 'head', `wardrobe.helmet.${piece.id}`);
-      if (cullOccluded) {
+      const helPol = resolveHeadwearHairPolicy(piece);
+      if (cullOccluded && helPol === 'hide') {
         hideProc('hair');
         hideProc('hair.main');
         hideProc('wig');
@@ -918,11 +1255,15 @@ export function mountWardrobeOnHuman(
       });
     } else if (slot === 'hair') {
       const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
+      const sk = measureSkullBounds(human, head, heightScale);
       const targetBox = new THREE.Box3(
-        head.clone().add(new THREE.Vector3(-0.112, -0.065, -0.125).multiplyScalar(heightScale)),
-        head.clone().add(new THREE.Vector3(0.112, 0.195, 0.110).multiplyScalar(heightScale)),
+        new THREE.Vector3(sk.skullCx - sk.skullHalfX * 1.33, sk.jawY - 0.145 * sk.headH, sk.skullBackZ - 0.36 * sk.skullHalfZ),
+        new THREE.Vector3(sk.skullCx + sk.skullHalfX * 1.33, sk.crownY + 0.012 * sk.headH, sk.skullFrontZ + 0.10 * sk.skullHalfZ),
       );
-      const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      const { left } = buildFittedBoxGeoms(piece, targetBox, sk.skullScale, tw);
+      if (activeHairPolicy === 'tuck-crown') {
+        applyHatCrownTuck(left, sk.skullOrigin, sk.skullScale, activeTuckStartYM, activeTuckScale);
+      }
       const fitBox = computeCombinedBounds(left);
       attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`);
       hideProc('hair');
@@ -968,6 +1309,51 @@ export function mountWardrobeOnHuman(
         fittedBox: fitBox,
         bones: ['head'],
       });
+    } else {
+      // Generic data-driven bone-box fitter: handles frontier slots (hat, neck, pack, satchel, bandolier, eyewear)
+      // and any custom product-defined slot carrying an `attach` block in its piece metadata.
+      const attach = piece.meta.attach;
+      const preset = DEFAULT_SLOT_ATTACH_PRESETS[slot];
+      const boneId: BoneId = attach?.bone ?? preset?.bone ?? 'chest';
+      const anchor = getBoneWorldPos(human, boneId) ?? new THREE.Vector3(0, 1.25 * heightScale, 0);
+      const bMin = attach?.boxMinM ?? preset?.boxMinM ?? [-0.14, -0.14, -0.14];
+      const bMax = attach?.boxMaxM ?? preset?.boxMaxM ?? [0.14, 0.14, 0.14];
+      let boxOrigin = anchor;
+      let boxScale = heightScale;
+      if (boneId === 'head') {
+        const sk = measureSkullBounds(human, anchor, heightScale);
+        boxOrigin = sk.skullOrigin;
+        boxScale = sk.skullScale;
+      }
+      const targetBox = new THREE.Box3(
+        boxOrigin.clone().add(new THREE.Vector3(bMin[0], bMin[1], bMin[2]).multiplyScalar(boxScale)),
+        boxOrigin.clone().add(new THREE.Vector3(bMax[0], bMax[1], bMax[2]).multiplyScalar(boxScale)),
+      );
+      const { left, right } = buildFittedBoxGeoms(piece, targetBox, boxScale, tw);
+      const bonesUsed: BoneId[] = [boneId];
+      attachGeomsToBone(left, piece, boneId, `wardrobe.${slot}.${piece.id}`);
+      if (right) {
+        const rBone = mirrorBoneId(boneId) ?? boneId;
+        attachGeomsToBone(right, piece, rBone, `wardrobe.${slot}.R.${piece.id}`);
+        if (!bonesUsed.includes(rBone)) bonesUsed.push(rBone);
+      }
+      for (const procName of attach?.hideProcedural ?? preset?.defaultHideProc ?? []) {
+        hideProc(procName);
+      }
+      if (cullOccluded && resolveHeadwearHairPolicy(piece) === 'hide') {
+        hideProc('hair');
+        hideProc('hair.main');
+        hideProc('wig');
+      }
+      const fitBox = computeCombinedBounds(right ? [...left, ...right] : left);
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left) + (right ? countGeomTris(right) : 0),
+        targetBox,
+        fittedBox: fitBox,
+        bones: bonesUsed,
+      });
     }
   }
 
@@ -1002,6 +1388,11 @@ export function collectAttachpoints(human: HumanModel): AttachpointDescriptor[] 
     ['attach.knee.R', 'shin.R'],
     ['attach.belt', 'hips'],
     ['attach.helmet', 'head'],
+    ['attach.hat', 'head'],
+    ['attach.neck', 'neck'],
+    ['attach.pack', 'chest'],
+    ['attach.satchel', 'hips'],
+    ['attach.bandolier', 'chest'],
   ];
   for (const [id, boneId] of wardrobeBones) {
     const b = human.skeleton.bones.get(boneId);

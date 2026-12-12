@@ -1,0 +1,89 @@
+# Parahuman Product Overlays, Open Wardrobe Slots & Open-Front Silhouettes
+
+Product repos (such as `rusty-wandering` or `rusty-dagger`) can author era- and game-specific clothing, hats, accessories, garment textures, and face layers in their own repo without modifying `asset-studio/packages/parahuman-data` or writing bespoke slot code.
+
+## 1. Product Overlay Packs (`parahuman-overlay/1`)
+
+A product overlay directory uses the same folder layout as `packages/parahuman-data` without requiring `bone-map.json` or the base MPFB `.aspack` packs:
+
+```text
+<product-repo>/assets/parahuman/
+  manifest.json            # schema: "parahuman-overlay/1"
+  wardrobe/
+    index.json             # schema: "parahuman-wardrobe-index/1"
+    hat/slouch-felt.glb
+    hat/slouch-felt.json
+    neck/red-kerchief.glb
+    neck/red-kerchief.json
+    pack/surveyor-pack.glb
+    pack/surveyor-pack.json
+  garments/
+    index.json
+    coat/1840s-frock-coat.png
+    waistcoat/wool-vest.png
+    apron/canvas-apron.png
+  faces/
+    index.json
+```
+
+### Authoring & Exporting Product Overlays
+
+```bash
+# Import or generate a piece directly into a product overlay directory
+./bin/studio wardrobe import \
+  --wardrobe-dir ../my-game/assets/parahuman/wardrobe \
+  --src slouch_hat.glb --slot hat --id slouch-felt
+
+# List or apply pieces across base + one or more product overlays (later overlay wins on slot/id)
+./bin/studio wardrobe list --overlay ../my-game/assets/parahuman/wardrobe --json
+./bin/studio wardrobe apply workspace/characters/frontier_surveyor \
+  --overlay ../my-game/assets/parahuman/wardrobe \
+  --hat slouch-felt --neck red-kerchief --pack surveyor-pack --slot holster=leather-holster
+
+# Package the product overlay with SHA-256 manifest
+./bin/studio export-parahuman-data ../my-game/dist/parahuman-overlay \
+  --source ../my-game/assets/parahuman --overlay --json
+```
+
+In `@asset-studio/editors`, pass `wardrobeOverlayUrls: ['/game-overlay/wardrobe']` to `mountParahumanEditor` (or call `fetchMergedWardrobeIndex([baseUrl, ...overlayUrls])`).
+
+## 2. Open Wardrobe Slots & Declarative `attach`
+
+Any lowercase slug (`^[a-z0-9][a-z0-9_-]{0,47}$`) is a valid wardrobe slot. Specialized deforming fitters remain for `boots`, `bracers`, `belt`, `pauldrons`, `beard`, and `hair`; all other slots mount via the generic `bone-box` fitter driven by `attach` metadata in `<slot>/<id>.json` (with built-in box presets for `hat`, `neck`, `pack`, `satchel`, `bandolier`, and `eyewear`):
+
+```json
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "slouch-felt",
+  "slot": "hat",
+  "file": "hat/slouch-felt.glb",
+  "mirror": false,
+  "fit": {
+    "rotDeg": [0, 0, 0],
+    "scaleMult": [1.04, 1.04, 1.04],
+    "offsetM": [0, 0, 0]
+  },
+  "attach": {
+    "mode": "bone-box",
+    "bone": "head",
+    "boxMinM": [-0.145, 0.075, -0.155],
+    "boxMaxM": [0.145, 0.245, 0.155],
+    "hairPolicy": "tuck-crown",
+    "tuckCrownYM": 0.095,
+    "tuckCrownScale": 0.78,
+    "hidesSlots": [],
+    "hideProcedural": []
+  }
+}
+```
+
+### Headwear `hairPolicy`
+- `"hide"` — hides hair completely (default for `helmet`).
+- `"keep"` — leaves hair completely untouched (for crowns, headbands, kerchiefs).
+- `"tuck-crown"` — default for `hat`: smoothly compresses hair vertices above `head.y + tuckCrownYM * heightScale` radially inward and slightly downward so hair frames the ears, cheeks, and nape underneath brims/bonnets/caps with zero crown poke-through.
+
+## 3. Open-Front Outerwear & Folded Collar Patterns
+
+In `@asset-studio/parahuman` and `packs/garments.aspack`:
+- `outfit.cloak`: adds **`coat`** (open-front sleeved frock coat / duster / jacket with 3D folded collar & turned-back lapels), **`waistcoat`** (sleeveless open-front vest), and **`apron`** (front chest bib + work skirt + neck halter loop & back waist tie band), all stacked over inner `shirt`/`tunic`/`trousers` via `BodyField.addLayer`.
+- `outfit.neckline`: adds **`folded`** (3D stand-up + turned-down folded collar on shirts and tunics).

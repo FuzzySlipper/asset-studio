@@ -65,3 +65,28 @@ func TestExportParahumanData(t *testing.T) {
 		}
 	}
 }
+
+func TestExportParahumanOverlay(t *testing.T) {
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "overlay")
+	if err := os.MkdirAll(filepath.Join(src, "wardrobe", "hat"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "wardrobe", "index.json"), []byte(`{"schema":"parahuman-wardrobe-index/1","pieces":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "wardrobe", "hat", "slouch.glb"), []byte("GLB"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Export(ExportOptions{SourceDir: src, TargetDir: dst, Overlay: true})
+	if err != nil {
+		t.Fatalf("Export overlay failed: %v", err)
+	}
+	if res.Schema != "parahuman-overlay/1" {
+		t.Fatalf("expected parahuman-overlay/1 schema, got %q", res.Schema)
+	}
+	if res.FileCount != 2 || res.Wardrobe != "wardrobe/index.json" {
+		t.Fatalf("unexpected overlay export summary: %+v", res)
+	}
+}

@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "shaggy-nordic-blond-amiga",
+  "slot": "hair",
+  "label": "Shaggy Wind-Swept Nordic Blond Hairpiece (Amiga Pixel)",
+  "tags": [
+    "male",
+    "short",
+    "tousled",
+    "shaggy",
+    "messy",
+    "blond",
+    "wheat",
+    "nordic",
+    "hunter",
+    "ranger",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/shaggy-nordic-blond-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "wild wind-swept shaggy Nordic dirty-blond wheat-gold tousled male hairpiece wig, Amiga VGA pixel RPG asset",
+  "rawTris": 1438564,
+  "tris": 7600,
+  "verts": 8438,
+  "uvIslands": 96,
+  "glbBytes": 701180,
+  "boundsMin": [
+    -0.976,
+    -0.9508,
+    -0.9978
+  ],
+  "boundsMax": [
+    0.9661,
+    0.9595,
+    1.0243
+  ],
+  "fit": {
+    "rotDeg": [
+      -6.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.14,
+      1.18,
+      1.18
+    ],
+    "offsetM": [
+      0.0,
+      0.024,
+      0.006
+    ]
+  },
+  "updatedAt": "2026-12-11T11:58:30Z"
+}

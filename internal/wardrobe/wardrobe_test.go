@@ -200,3 +200,64 @@ func TestMultiview3DBackendGraphsAndViewPrep(t *testing.T) {
 		t.Fatalf("expected black background corner, got (%d,%d,%d)", cr, cg, cb)
 	}
 }
+
+func TestOpenSlotsAndOverlayMerge(t *testing.T) {
+	for _, good := range []string{"boots", "hat", "neck", "pack", "satchel", "bandolier", "holster", "cloak-pin", "slot_2"} {
+		if !IsValidSlot(good) {
+			t.Fatalf("expected slot %q to be valid", good)
+		}
+	}
+	for _, bad := range []string{"", "Upper", "../escape", "bad slot", "-leading"} {
+		if IsValidSlot(bad) {
+			t.Fatalf("expected slot %q to be rejected", bad)
+		}
+	}
+
+	base := filepath.Join(t.TempDir(), "base")
+	overlay := filepath.Join(t.TempDir(), "overlay")
+	if err := os.MkdirAll(filepath.Join(base, "boots"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(overlay, "boots"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(overlay, "hat"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(base, "boots", "shared.glb"), []byte("base"), 0o644)
+	_ = os.WriteFile(filepath.Join(overlay, "boots", "shared.glb"), []byte("overlay"), 0o644)
+	_ = os.WriteFile(filepath.Join(overlay, "hat", "slouch.glb"), []byte("hat"), 0o644)
+
+	baseIdx, _ := json.Marshal(Index{
+		Schema: IndexSchema,
+		Pieces: []PieceEntry{{ID: "shared", Slot: "boots", Label: "Base Boot", File: "boots/shared.glb"}},
+	})
+	overIdx, _ := json.Marshal(Index{
+		Schema: IndexSchema,
+		Pieces: []PieceEntry{
+			{ID: "shared", Slot: "boots", Label: "Overlay Boot", File: "boots/shared.glb"},
+			{ID: "slouch", Slot: "hat", Label: "Slouch Hat", File: "hat/slouch.glb"},
+		},
+	})
+	_ = os.WriteFile(filepath.Join(base, "index.json"), baseIdx, 0o644)
+	_ = os.WriteFile(filepath.Join(overlay, "index.json"), overIdx, 0o644)
+
+	merged, err := LoadMergedIndex(base, overlay)
+	if err != nil {
+		t.Fatalf("LoadMergedIndex: %v", err)
+	}
+	if len(merged.Pieces) != 2 {
+		t.Fatalf("expected 2 merged pieces, got %d", len(merged.Pieces))
+	}
+	for _, p := range merged.Pieces {
+		if p.Slot == "boots" && p.Label != "Overlay Boot" {
+			t.Fatalf("expected overlay to override boots/shared, got %+v", p)
+		}
+	}
+	if gotDir, ok := ResolvePieceDir([]string{base, overlay}, "boots", "shared"); !ok || gotDir != overlay {
+		t.Fatalf("expected ResolvePieceDir to prefer overlay, got (%q, %v)", gotDir, ok)
+	}
+	if gotDir, ok := ResolvePieceDir([]string{base, overlay}, "hat", "slouch"); !ok || gotDir != overlay {
+		t.Fatalf("expected ResolvePieceDir to resolve hat/slouch from overlay, got (%q, %v)", gotDir, ok)
+	}
+}

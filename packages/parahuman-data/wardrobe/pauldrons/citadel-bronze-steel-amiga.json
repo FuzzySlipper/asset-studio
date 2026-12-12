@@ -1,0 +1,56 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "citadel-bronze-steel-amiga",
+  "slot": "pauldrons",
+  "label": "Citadel Knight Burnished Bronze & Steel 3-Plate Pauldron (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "bronze",
+    "copper",
+    "steel",
+    "knight",
+    "citadel",
+    "paladin",
+    "3plate",
+    "heavy-armor"
+  ],
+  "file": "pauldrons/citadel-bronze-steel-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-image+nb3-isolated",
+  "prompt": "citadel knight heavy laminated 3-plate shoulder pauldron in gleaming burnished warm copper-bronze and polished steel with steel rivets, Amiga VGA pixel RPG asset",
+  "rawTris": 198266,
+  "tris": 2000,
+  "verts": 1000,
+  "uvIslands": 127,
+  "glbBytes": 1624496,
+  "boundsMin": [
+    -0.5001,
+    -0.4102,
+    -0.3373
+  ],
+  "boundsMax": [
+    0.497,
+    0.4106,
+    0.3471
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      -90.0,
+      -16.0
+    ],
+    "scaleMult": [
+      1.12,
+      1.20,
+      1.12
+    ],
+    "offsetM": [
+      0.002,
+      -0.004,
+      0.0
+    ]
+  },
+  "updatedAt": "2026-12-11T14:31:00Z"
+}

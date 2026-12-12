@@ -1,0 +1,60 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "short-curly-black-amiga",
+  "slot": "hair",
+  "label": "Short Natural Curly Jet-Black Hairpiece (Amiga Pixel)",
+  "tags": [
+    "unisex",
+    "female",
+    "male",
+    "short",
+    "curly",
+    "coiled",
+    "black",
+    "ebony",
+    "acolyte",
+    "temple",
+    "crop",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/short-curly-black-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "short tightly curled jet-black natural hair crop with crisp obsidian-blue pixel highlights and dark ink curl clusters, Amiga VGA pixel RPG asset",
+  "rawTris": 1578790,
+  "tris": 7596,
+  "verts": 3764,
+  "uvIslands": 120,
+  "glbBytes": 715436,
+  "boundsMin": [
+    -0.9557,
+    -0.9803,
+    -0.9985
+  ],
+  "boundsMax": [
+    0.9655,
+    0.9944,
+    0.9959
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.20,
+      1.16,
+      1.20
+    ],
+    "offsetM": [
+      0.0,
+      0.019,
+      -0.014
+    ]
+  },
+  "updatedAt": "2026-12-11T12:20:00Z"
+}

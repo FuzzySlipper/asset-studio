@@ -19,8 +19,12 @@ const (
 	PieceSchema = "parahuman-wardrobe-piece/1"
 )
 
-// ValidSlots lists every supported wardrobe equipment slot.
-var ValidSlots = []string{"boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard"}
+// ValidSlots lists the built-in wardrobe equipment slots (custom product-defined slots
+// using lowercase slug names are also accepted by IsValidSlot).
+var ValidSlots = []string{
+	"boots", "pauldrons", "bracers", "belt", "helmet", "hat", "hair", "beard",
+	"neck", "pack", "satchel", "bandolier",
+}
 
 // ValidBackends lists every supported local ComfyUI 3D generation backend for `studio wardrobe generate`.
 var ValidBackends = []string{"blip3d", "pixal3d-mv", "hunyuan-mv"}
@@ -35,14 +39,23 @@ func IsValidBackend(backend string) bool {
 	return false
 }
 
-// IsValidSlot reports whether slot is a recognized wardrobe slot name.
+// IsValidSlot reports whether slot is a valid wardrobe slot slug (built-in or product-defined).
 func IsValidSlot(slot string) bool {
-	for _, s := range ValidSlots {
-		if s == slot {
-			return true
+	if len(slot) == 0 || len(slot) > 48 {
+		return false
+	}
+	for i := 0; i < len(slot); i++ {
+		c := slot[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLower && !isDigit {
+			return false
+		}
+		if !isLower && !isDigit && c != '-' && c != '_' {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // PieceEntry is one catalog record in wardrobe/index.json.
@@ -59,6 +72,7 @@ type PieceEntry struct {
 	GLBBytes  int64    `json:"glbBytes"`
 	Source    string   `json:"source,omitempty"`
 	UpdatedAt string   `json:"updatedAt,omitempty"`
+	SourceDir string   `json:"sourceDir,omitempty"`
 }
 
 // Index is the top-level packages/parahuman-data/wardrobe/index.json document.
@@ -93,7 +107,61 @@ func LoadIndex(wardrobeDir string) (Index, error) {
 	if idx.Pieces == nil {
 		idx.Pieces = []PieceEntry{}
 	}
+	for i := range idx.Pieces {
+		if idx.Pieces[i].SourceDir == "" {
+			idx.Pieces[i].SourceDir = wardrobeDir
+		}
+	}
 	return idx, nil
+}
+
+// LoadMergedIndex loads a base wardrobe directory plus zero or more product overlay directories.
+// Later overlays override earlier entries with the same `slot/id`.
+func LoadMergedIndex(dirs ...string) (Index, error) {
+	merged := map[string]PieceEntry{}
+	var baseDir string
+	for _, dir := range dirs {
+		d := strings.TrimSpace(dir)
+		if d == "" {
+			continue
+		}
+		if baseDir == "" {
+			baseDir = d
+		}
+		idx, err := LoadIndex(d)
+		if err != nil {
+			return Index{}, err
+		}
+		for _, p := range idx.Pieces {
+			p.SourceDir = d
+			merged[p.Slot+"/"+p.ID] = p
+		}
+	}
+	pieces := make([]PieceEntry, 0, len(merged))
+	for _, p := range merged {
+		pieces = append(pieces, p)
+	}
+	sort.Slice(pieces, func(i, j int) bool {
+		if pieces[i].Slot != pieces[j].Slot {
+			return pieces[i].Slot < pieces[j].Slot
+		}
+		return pieces[i].ID < pieces[j].ID
+	})
+	return Index{Schema: IndexSchema, Dir: baseDir, Pieces: pieces}, nil
+}
+
+// ResolvePieceDir locates the highest-priority directory (overlay last-wins) containing `<slot>/<id>.glb`.
+func ResolvePieceDir(dirs []string, slot, id string) (string, bool) {
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := strings.TrimSpace(dirs[i])
+		if d == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(d, slot, id+".glb")); err == nil {
+			return d, true
+		}
+	}
+	return "", false
 }
 
 // FilterBySlot returns entries matching slot (or all entries if slot == "").
@@ -476,6 +544,7 @@ type MVUpload = MultiviewSet
 type ApplyOptions struct {
 	RepoRoot    string
 	WardrobeDir string
+	OverlayDirs []string
 	AssetDir    string
 	Slots       map[string]string // Optional override; if empty, reads parahuman.json "wardrobe"
 	RenderProof bool
@@ -487,6 +556,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (map[string]any, error) {
 	if wDir == "" {
 		wDir = ResolveDir(opts.RepoRoot)
 	}
+	searchDirs := append([]string{wDir}, opts.OverlayDirs...)
 	slots := opts.Slots
 	if len(slots) == 0 {
 		var err error
@@ -498,7 +568,7 @@ func Apply(ctx context.Context, opts ApplyOptions) (map[string]any, error) {
 	if len(slots) == 0 {
 		return map[string]any{"ok": true, "skipped": true, "applied": map[string]any{}}, nil
 	}
-	// Validate every requested slot & verify piece file exists before shelling out
+	// Validate every requested slot & verify piece file exists across base + overlay dirs before shelling out
 	slotKeys := make([]string, 0, len(slots))
 	for k := range slots {
 		slotKeys = append(slotKeys, k)
@@ -506,12 +576,11 @@ func Apply(ctx context.Context, opts ApplyOptions) (map[string]any, error) {
 	sort.Strings(slotKeys)
 	for _, slot := range slotKeys {
 		if !IsValidSlot(slot) {
-			return nil, fmt.Errorf("invalid wardrobe slot %q (valid: %s)", slot, strings.Join(ValidSlots, ", "))
+			return nil, fmt.Errorf("invalid wardrobe slot %q (must be lowercase slug)", slot)
 		}
 		pieceID := strings.TrimSpace(slots[slot])
-		glbPath := filepath.Join(wDir, slot, pieceID+".glb")
-		if _, err := os.Stat(glbPath); err != nil {
-			return nil, fmt.Errorf("wardrobe piece %s/%s not found at %s", slot, pieceID, glbPath)
+		if _, ok := ResolvePieceDir(searchDirs, slot, pieceID); !ok {
+			return nil, fmt.Errorf("wardrobe piece %s/%s not found in %v", slot, pieceID, searchDirs)
 		}
 	}
 
@@ -525,6 +594,11 @@ func Apply(ctx context.Context, opts ApplyOptions) (map[string]any, error) {
 		"--asset-dir", opts.AssetDir,
 		"--wardrobe-dir", wDir,
 		"--wardrobe-json", string(wJSON),
+	}
+	for _, od := range opts.OverlayDirs {
+		if strings.TrimSpace(od) != "" {
+			args = append(args, "--overlay-dir", od)
+		}
 	}
 	if opts.RenderProof {
 		args = append(args, "--proof")

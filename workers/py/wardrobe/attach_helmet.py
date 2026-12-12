@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from fit_wardrobe import fit_to_target_bounds, load_piece, recompute_normals
+from fit_wardrobe import fit_to_target_bounds, load_piece, recompute_normals, resolve_hair_policy, resolve_piece_paths
 
 
 def _read_glb(path: Path) -> tuple[dict, bytes]:
@@ -111,16 +111,43 @@ def _measure_face_anchors_glb(doc: dict, bin_bytes: bytes, parts_doc: dict, head
         eye_x = float(max(0.024, 0.5 * (abs(el_c[0]) + abs(er_c[0]))))
         eye_z = float(0.5 * (el_c[2] + er_c[2]))
     else:
-        eye_y = float(head_j[1] + 0.042 * height_scale)
+        eye_y = None
         eye_x = float(0.032 * height_scale)
         eye_z = float(head_j[2] + 0.085 * height_scale)
 
-    head_skin = skin[(skin[:, 1] >= head_j[1] - 0.14 * height_scale) & (skin[:, 1] <= head_j[1] + 0.22 * height_scale)]
-    crown_y = float(head_skin[:, 1].max()) if len(head_skin) else float(head_j[1] + 0.17 * height_scale)
+    head_skin = skin[
+        (skin[:, 1] >= head_j[1] - 0.14 * height_scale)
+        & (skin[:, 1] <= head_j[1] + 0.30 * height_scale)
+        & (np.abs(skin[:, 0] - head_j[0]) <= 0.18 * height_scale)
+    ]
+    crown_y = float(head_skin[:, 1].max()) if len(head_skin) else float(head_j[1] + 0.185 * height_scale)
+    if eye_y is None:
+        eye_y = float(crown_y - 0.104 * height_scale)
 
-    chin_band = head_skin[(np.abs(head_skin[:, 0]) < 0.025) & (head_skin[:, 1] < eye_y - 0.055) & (head_skin[:, 2] > eye_z - 0.035)]
+    chin_band = head_skin[(np.abs(head_skin[:, 0] - head_j[0]) < 0.025) & (head_skin[:, 1] < eye_y - 0.055) & (head_skin[:, 2] > eye_z - 0.035)]
     jaw_y = float(chin_band[:, 1].min()) if len(chin_band) else float(eye_y - 0.115 * height_scale)
-    head_h = max(0.18, crown_y - jaw_y)
+    head_h = max(0.15, min(0.30, crown_y - jaw_y))
+
+    # Measure real cranial width & depth directly on body.skin so hair, helmets, and hats
+    # stay seated on the scalp across any body.proportions / frame.headSize / body.age.
+    cran = head_skin[head_skin[:, 1] >= eye_y - 0.015 * height_scale]
+    brow = head_skin[head_skin[:, 1] >= eye_y + 0.015 * height_scale]
+    if len(cran) >= 12:
+        skull_cx = float(np.median(cran[:, 0]))
+        skull_half_x = float(np.clip(np.percentile(np.abs(cran[:, 0] - skull_cx), 98), 0.055, 0.130))
+        skull_back_z = float(np.percentile(cran[:, 2], 1))
+    else:
+        skull_cx = float(head_j[0])
+        skull_half_x = float(0.084 * (head_h / 0.226))
+        skull_back_z = float(head_j[2] - 0.091 * (head_h / 0.226))
+    if len(brow) >= 8:
+        skull_front_z = float(np.percentile(brow[:, 2], 99))
+    else:
+        skull_front_z = float(head_j[2] + 0.102 * (head_h / 0.226))
+    skull_half_z = max(0.070, 0.5 * (skull_front_z - skull_back_z))
+    skull_cz = 0.5 * (skull_back_z + skull_front_z)
+    skull_scale = head_h / 0.226
+    skull_origin = [skull_cx, crown_y - 0.855 * head_h, skull_cz]
 
     nose_band = head_skin[(np.abs(head_skin[:, 0]) < 0.008) & (head_skin[:, 1] < eye_y - 0.010) & (head_skin[:, 1] > eye_y - 0.065)]
     if len(nose_band):
@@ -157,7 +184,16 @@ def _measure_face_anchors_glb(doc: dict, bin_bytes: bytes, parts_doc: dict, head
         "eyeY": eye_y,
         "eyeZ": eye_z,
         "headH": head_h,
+        "crownY": crown_y,
         "jawY": jaw_y,
+        "skullCx": skull_cx,
+        "skullHalfX": skull_half_x,
+        "skullBackZ": skull_back_z,
+        "skullFrontZ": skull_front_z,
+        "skullCz": skull_cz,
+        "skullHalfZ": skull_half_z,
+        "skullScale": skull_scale,
+        "skullOrigin": skull_origin,
         "noseTipY": nose_tip_y,
         "upperLipY": upper_y,
         "lowerLipY": lower_y,
@@ -336,19 +372,45 @@ def _append_head_attachment(
     return int(len(faces))
 
 
+def _apply_hat_crown_tuck(
+    pos: np.ndarray,
+    head_j: np.ndarray,
+    height_scale: float,
+    tuck_start_y_m: float = 0.095,
+    tuck_scale: float = 0.78,
+) -> np.ndarray:
+    """Softly compress hair vertices above the hatband radially inward & slightly downward
+    so hair remains cleanly visible around ears, temples, and nape without poking through hat crowns."""
+    out = pos.copy()
+    y_start = float(head_j[1] + tuck_start_y_m * height_scale)
+    band_h = max(1e-4, 0.048 * height_scale)
+    s_clamp = max(0.55, min(0.98, float(tuck_scale)))
+    t = np.clip((out[:, 1] - y_start) / band_h, 0.0, 1.0)
+    w = t * t * (3.0 - 2.0 * t)
+    s = 1.0 - (1.0 - s_clamp) * w
+    out[:, 0] = head_j[0] + (out[:, 0] - head_j[0]) * s
+    out[:, 2] = head_j[2] + (out[:, 2] - head_j[2]) * s
+    dy = np.maximum(0.0, out[:, 1] - y_start) * (1.0 - s_clamp) * 0.45 * w
+    out[:, 1] = out[:, 1] - dy
+    return out
+
+
 def attach_headgear(
     asset_dir: Path,
     wardrobe_dir: Path,
     in_glb: Path,
     out_glb: Path,
     helmet_id: str = "",
+    hat_id: str = "",
     hair_id: str = "",
     beard_id: str = "",
     beard_color: str = "#ffffff",
+    overlay_dirs: list[Path] | None = None,
 ) -> dict:
-    if not helmet_id and not hair_id and not beard_id:
-        raise ValueError("Provide at least one of --helmet, --hair, or --beard")
+    if not helmet_id and not hat_id and not hair_id and not beard_id:
+        raise ValueError("Provide at least one of --helmet, --hat, --hair, or --beard")
 
+    wardrobe_dirs = [wardrobe_dir] + list(overlay_dirs or [])
     parts_doc = json.loads((asset_dir / "orbit" / "vdtm" / "parametric_parts.json").read_text(encoding="utf-8"))
     bone_names = list(parts_doc["bone_names"])
     head_bone_idx = bone_names.index("head") if "head" in bone_names else 0
@@ -361,15 +423,31 @@ def attach_headgear(
     doc, bin_raw = _read_glb(in_glb)
     buf = bytearray(bin_raw)
     attached: dict[str, dict] = {}
+    anchors = _measure_face_anchors_glb(doc, bin_raw, parts_doc, head_j, height_scale)
+    crown_y = float(anchors["crownY"])
+    jaw_y = float(anchors["jawY"])
+    head_h = float(anchors["headH"])
+    skull_cx = float(anchors["skullCx"])
+    skull_hx = float(anchors["skullHalfX"])
+    skull_bz = float(anchors["skullBackZ"])
+    skull_fz = float(anchors["skullFrontZ"])
+    skull_hz = float(anchors["skullHalfZ"])
+    skull_scale = float(anchors["skullScale"])
+    skull_origin = np.asarray(anchors["skullOrigin"], dtype=np.float32)
 
     helmet_pos = None
     helmet_pack = None
+    hat_pack = None
+    hair_policy = "keep"
+    tuck_start_y_m = 0.095
+    tuck_scale = 0.78
+
     if helmet_id:
-        meta, hm = load_piece(wardrobe_dir, "helmet", helmet_id)
+        meta, hm = load_piece(wardrobe_dirs, "helmet", helmet_id)
         fit = meta.get("fit", {})
-        tmin = head_j + np.array([-0.105, -0.038, -0.115], np.float32) * height_scale
-        tmax = head_j + np.array([+0.105, +0.188, +0.115], np.float32) * height_scale
-        helmet_pos = fit_to_target_bounds(hm["positions"], fit, tmin, tmax, height_scale).astype(np.float32)
+        tmin = np.array([skull_cx - skull_hx * 1.25, jaw_y - 0.030 * head_h, skull_bz - 0.26 * skull_hz], np.float32)
+        tmax = np.array([skull_cx + skull_hx * 1.25, crown_y - 0.015 * head_h, skull_fz + 0.14 * skull_hz], np.float32)
+        helmet_pos = fit_to_target_bounds(hm["positions"], fit, tmin, tmax, skull_scale).astype(np.float32)
         h_faces = hm["indices"].reshape(-1, 3).astype(np.uint32)
         h_uv = hm["uvs"].astype(np.float32)
         n_v = len(helmet_pos)
@@ -377,30 +455,63 @@ def attach_headgear(
         h_joints[:, 0] = head_bone_idx
         h_weights = np.zeros((n_v, 4), dtype=np.float32)
         h_weights[:, 0] = 1.0
-        h_doc, h_bin = _read_glb(wardrobe_dir / meta["file"])
+        _, h_glb_path, _ = resolve_piece_paths(wardrobe_dirs, "helmet", helmet_id)
+        h_doc, h_bin = _read_glb(h_glb_path)
         h_img = _extract_first_image(h_doc, h_bin)
         helmet_pack = (helmet_id, helmet_pos, h_faces, h_uv, h_joints, h_weights, h_img)
+        pol = resolve_hair_policy("helmet", meta)
+        if pol == "hide":
+            hair_policy = "hide"
+        elif pol == "tuck-crown" and hair_policy != "hide":
+            hair_policy = "tuck-crown"
+            tuck_start_y_m = float((meta.get("attach") or {}).get("tuckCrownYM", fit.get("tuckCrownYM", tuck_start_y_m)))
+            tuck_scale = float((meta.get("attach") or {}).get("tuckCrownScale", fit.get("tuckCrownScale", tuck_scale)))
 
-    if hair_id:
-        wmeta, wm = load_piece(wardrobe_dir, "hair", hair_id)
+    if hat_id:
+        hat_meta, hat_m = load_piece(wardrobe_dirs, "hat", hat_id)
+        hat_fit = hat_meta.get("fit", {})
+        hat_attach = hat_meta.get("attach") or {}
+        bmin = np.asarray(hat_attach.get("boxMinM") or [-0.145, 0.075, -0.155], dtype=np.float32)
+        bmax = np.asarray(hat_attach.get("boxMaxM") or [0.145, 0.245, 0.155], dtype=np.float32)
+        tmin = skull_origin + bmin * skull_scale
+        tmax = skull_origin + bmax * skull_scale
+        hat_pos = fit_to_target_bounds(hat_m["positions"], hat_fit, tmin, tmax, skull_scale).astype(np.float32)
+        hat_faces = hat_m["indices"].reshape(-1, 3).astype(np.uint32)
+        hat_uv = hat_m["uvs"].astype(np.float32)
+        n_v = len(hat_pos)
+        hat_joints = np.zeros((n_v, 4), dtype=np.uint16)
+        hat_joints[:, 0] = head_bone_idx
+        hat_weights = np.zeros((n_v, 4), dtype=np.float32)
+        hat_weights[:, 0] = 1.0
+        _, hat_glb_path, _ = resolve_piece_paths(wardrobe_dirs, "hat", hat_id)
+        hat_doc, hat_bin = _read_glb(hat_glb_path)
+        hat_img = _extract_first_image(hat_doc, hat_bin)
+        hat_pack = (hat_id, hat_pos, hat_faces, hat_uv, hat_joints, hat_weights, hat_img)
+        pol = resolve_hair_policy("hat", hat_meta)
+        if pol == "hide":
+            hair_policy = "hide"
+        elif pol == "tuck-crown" and hair_policy != "hide":
+            hair_policy = "tuck-crown"
+            tuck_start_y_m = float(hat_attach.get("tuckCrownYM", hat_fit.get("tuckCrownYM", tuck_start_y_m)))
+            tuck_scale = float(hat_attach.get("tuckCrownScale", hat_fit.get("tuckCrownScale", tuck_scale)))
+
+    if hair_id and hair_policy != "hide":
+        wmeta, wm = load_piece(wardrobe_dirs, "hair", hair_id)
         wfit = wmeta.get("fit", {})
-        wmin = head_j + np.array([-0.112, -0.065, -0.125], np.float32) * height_scale
-        wmax = head_j + np.array([+0.112, +0.195, +0.110], np.float32) * height_scale
-        w_pos = fit_to_target_bounds(wm["positions"], wfit, wmin, wmax, height_scale).astype(np.float32)
+        wmin = np.array([skull_cx - skull_hx * 1.33, jaw_y - 0.145 * head_h, skull_bz - 0.36 * skull_hz], np.float32)
+        wmax = np.array([skull_cx + skull_hx * 1.33, crown_y + 0.012 * head_h, skull_fz + 0.10 * skull_hz], np.float32)
+        w_pos = fit_to_target_bounds(wm["positions"], wfit, wmin, wmax, skull_scale).astype(np.float32)
         w_faces = wm["indices"].reshape(-1, 3).astype(np.uint32)
         w_uv = wm["uvs"].astype(np.float32)
 
-        # When equipping a helmet over a sculpted wig, smoothly tuck upper crown hair vertices
-        # inward inside the helmet dome so locks hang naturally below the rim with zero poke-through.
-        if helmet_pos is not None:
-            hc = np.array([head_j[0], head_j[1] + 0.065 * height_scale, head_j[2] - 0.005 * height_scale], dtype=np.float32)
-            # Compute helmet radial profile vs height above head_j
-            h_rel = helmet_pos - hc
+        if hair_policy == "tuck-crown":
+            w_pos = _apply_hat_crown_tuck(w_pos, skull_origin, skull_scale, tuck_start_y_m, tuck_scale)
+        elif helmet_pos is not None:
+            hc = np.array([skull_cx, skull_origin[1] + 0.065 * skull_scale, skull_origin[2] - 0.005 * skull_scale], dtype=np.float32)
             h_y_min = float(helmet_pos[:, 1].min())
-            tuck_start_y = h_y_min + 0.020 * height_scale
-            tuck_full_y = h_y_min + 0.065 * height_scale
+            tuck_start_y = h_y_min + 0.020 * skull_scale
+            tuck_full_y = h_y_min + 0.065 * skull_scale
             t = np.clip((w_pos[:, 1] - tuck_start_y) / max(tuck_full_y - tuck_start_y, 1e-4), 0.0, 1.0)
-            # Pull upper hair 16% toward skull center when inside the helmet dome
             shrink = (1.0 - 0.18 * t)[:, None]
             w_pos = hc[None, :] + (w_pos - hc[None, :]) * shrink
 
@@ -411,30 +522,37 @@ def attach_headgear(
         w_joints[:, 0] = head_bone_idx
         w_joints[:, 1] = neck_bone_idx
         w_joints[:, 2] = spine_bone_idx
-        drop = np.clip((head_j[1] - 0.015 * height_scale - w_pos[:, 1]) / (0.14 * height_scale), 0.0, 1.0)
+        drop = np.clip((jaw_y + 0.015 * skull_scale - w_pos[:, 1]) / (0.14 * height_scale), 0.0, 1.0)
         torso_w = 0.55 * (drop * drop * (3.0 - 2.0 * drop))
         w_weights[:, 0] = 1.0 - torso_w
         w_weights[:, 1] = torso_w * 0.65
         w_weights[:, 2] = torso_w * 0.35
 
-        w_doc, w_bin = _read_glb(wardrobe_dir / wmeta["file"])
+        _, w_glb_path, _ = resolve_piece_paths(wardrobe_dirs, "hair", hair_id)
+        w_doc, w_bin = _read_glb(w_glb_path)
         w_img = _extract_first_image(w_doc, w_bin)
         w_tris = _append_head_attachment(
             doc, buf, "hair", hair_id, w_pos, w_faces, w_uv, w_joints, w_weights, w_img, metallic=0.0, roughness=0.72
         )
-        attached["hair"] = {"id": hair_id, "tris": w_tris}
+        attached["hair"] = {"id": hair_id, "tris": w_tris, "hairPolicy": hair_policy, "crownY": round(crown_y, 4), "headH": round(head_h, 4)}
+
+    if hat_pack is not None:
+        htid, ht_pos, ht_faces, ht_uv, ht_joints, ht_weights, ht_img = hat_pack
+        ht_tris = _append_head_attachment(
+            doc, buf, "hat", htid, ht_pos, ht_faces, ht_uv, ht_joints, ht_weights, ht_img, metallic=0.0, roughness=0.78
+        )
+        attached["hat"] = {"id": htid, "tris": ht_tris, "hairPolicy": hair_policy}
 
     if helmet_pack is not None:
         hid, h_pos, h_faces, h_uv, h_joints, h_weights, h_img = helmet_pack
         h_tris = _append_head_attachment(
             doc, buf, "helmet", hid, h_pos, h_faces, h_uv, h_joints, h_weights, h_img, metallic=0.45, roughness=0.55
         )
-        attached["helmet"] = {"id": hid, "tris": h_tris}
+        attached["helmet"] = {"id": hid, "tris": h_tris, "hairPolicy": hair_policy}
 
     if beard_id:
-        bmeta, bm = load_piece(wardrobe_dir, "beard", beard_id)
+        bmeta, bm = load_piece(wardrobe_dirs, "beard", beard_id)
         bfit = bmeta.get("fit", {})
-        anchors = _measure_face_anchors_glb(doc, bin_raw, parts_doc, head_j, height_scale)
         jaw_hw = anchors["jawHalfW"]
         bmin = np.array([
             -jaw_hw * 1.04,
@@ -454,7 +572,8 @@ def attach_headgear(
         b_joints[:, 0] = head_bone_idx
         b_weights = np.zeros((n_v, 4), dtype=np.float32)
         b_weights[:, 0] = 1.0
-        b_doc, b_bin = _read_glb(wardrobe_dir / bmeta["file"])
+        _, b_glb_path, _ = resolve_piece_paths(wardrobe_dirs, "beard", beard_id)
+        b_doc, b_bin = _read_glb(b_glb_path)
         b_img = _extract_first_image(b_doc, b_bin)
         if bfit.get("tintable", False) and beard_color and beard_color.lower() != "#ffffff":
             b_img = _tint_image_bytes(b_img, beard_color)
@@ -489,21 +608,25 @@ def attach_headgear(
         "ok": True,
         "attached": attached,
         "helmet": helmet_id or None,
+        "hat": hat_id or None,
         "hair": hair_id or None,
         "beard": beard_id or None,
+        "hairPolicy": hair_policy,
         "outGlb": str(out_glb),
         "glbBytes": int(out_glb.stat().st_size),
     }
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Post-bake attach standalone textured wardrobe hair wigs, beards, and/or helmets to textured.glb")
+    p = argparse.ArgumentParser(description="Post-bake attach standalone textured wardrobe hair wigs, hats, beards, and/or helmets to textured.glb")
     p.add_argument("--asset-dir", required=True)
     p.add_argument("--helmet", default="")
+    p.add_argument("--hat", default="")
     p.add_argument("--hair", default="")
     p.add_argument("--beard", default="")
     p.add_argument("--beard-color", default="#ffffff")
     p.add_argument("--wardrobe-dir", default="packages/parahuman-data/wardrobe")
+    p.add_argument("--overlay-dir", action="append", default=[])
     p.add_argument("--in-glb", default="")
     p.add_argument("--out-glb", default="")
     args = p.parse_args()
@@ -517,9 +640,11 @@ def main() -> None:
         in_glb,
         out_glb,
         helmet_id=args.helmet,
+        hat_id=args.hat,
         hair_id=args.hair,
         beard_id=args.beard,
         beard_color=args.beard_color,
+        overlay_dirs=[Path(d).resolve() for d in args.overlay_dir if d.strip()],
     )
     print(json.dumps(res))
 

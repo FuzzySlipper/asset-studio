@@ -738,26 +738,126 @@ def render_fit_proof(pos, norm, faces, part_ranges, replaced_names: set[str], ou
     sheet.save(out_path)
 
 
-def load_piece(wardrobe_dir: pathlib.Path, slot: str, piece_id: str) -> tuple[dict, dict]:
-    glb_path = wardrobe_dir / slot / f"{piece_id}.glb"
-    meta_path = wardrobe_dir / slot / f"{piece_id}.json"
-    if not glb_path.exists():
-        raise FileNotFoundError(f"Wardrobe piece not found: {glb_path}")
+DEFAULT_SLOT_ATTACH_PRESETS: dict[str, dict] = {
+    "hat": {
+        "bone": "head",
+        "joint": "head",
+        "boxMinM": [-0.145, 0.075, -0.155],
+        "boxMaxM": [0.145, 0.245, 0.155],
+        "hairPolicy": "tuck-crown",
+    },
+    "neck": {
+        "bone": "neck_01",
+        "joint": "neck",
+        "boxMinM": [-0.11, -0.095, -0.095],
+        "boxMaxM": [0.11, 0.045, 0.115],
+    },
+    "pack": {
+        "bone": "spine_03",
+        "joint": "chest",
+        "boxMinM": [-0.16, -0.22, -0.26],
+        "boxMaxM": [0.16, 0.14, -0.07],
+    },
+    "satchel": {
+        "bone": "pelvis",
+        "joint": "hips",
+        "boxMinM": [0.11, -0.18, -0.11],
+        "boxMaxM": [0.27, 0.04, 0.11],
+    },
+    "bandolier": {
+        "bone": "spine_03",
+        "joint": "chest",
+        "boxMinM": [-0.18, -0.22, -0.15],
+        "boxMaxM": [0.18, 0.18, 0.16],
+    },
+    "eyewear": {
+        "bone": "head",
+        "joint": "head",
+        "boxMinM": [-0.078, 0.018, 0.045],
+        "boxMaxM": [0.078, 0.068, 0.125],
+    },
+}
+
+PUBLIC_BONE_TO_PROXY_BONE: dict[str, str] = {
+    "hips": "pelvis",
+    "spine": "spine_01",
+    "chest": "spine_03",
+    "neck": "neck_01",
+    "head": "head",
+    "upperarm.L": "upperarm_l",
+    "upperarm.R": "upperarm_r",
+    "forearm.L": "lowerarm_l",
+    "forearm.R": "lowerarm_r",
+    "hand.L": "hand_l",
+    "hand.R": "hand_r",
+    "thigh.L": "thigh_l",
+    "thigh.R": "thigh_r",
+    "shin.L": "calf_l",
+    "shin.R": "calf_r",
+    "foot.L": "foot_l",
+    "foot.R": "foot_r",
+}
+
+PUBLIC_BONE_TO_JOINT_KEY: dict[str, str] = {
+    "hips": "hips",
+    "pelvis": "hips",
+    "spine": "spine",
+    "spine_01": "spine",
+    "chest": "chest",
+    "spine_03": "chest",
+    "neck": "neck",
+    "neck_01": "neck",
+    "head": "head",
+    "upperarm.L": "l_shoulder",
+    "upperarm_l": "l_shoulder",
+    "upperarm.R": "r_shoulder",
+    "upperarm_r": "r_shoulder",
+    "forearm.L": "l_elbow",
+    "lowerarm_l": "l_elbow",
+    "forearm.R": "r_elbow",
+    "lowerarm_r": "r_elbow",
+}
+
+
+def resolve_piece_paths(wardrobe_dirs: pathlib.Path | list[pathlib.Path], slot: str, piece_id: str) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
+    dirs = [wardrobe_dirs] if isinstance(wardrobe_dirs, pathlib.Path) else list(wardrobe_dirs)
+    for d in reversed(dirs):
+        glb_path = d / slot / f"{piece_id}.glb"
+        if glb_path.exists():
+            return d, glb_path, d / slot / f"{piece_id}.json"
+    raise FileNotFoundError(f"Wardrobe piece {slot}/{piece_id}.glb not found in {[str(x) for x in dirs]}")
+
+
+def load_piece(wardrobe_dir: pathlib.Path | list[pathlib.Path], slot: str, piece_id: str) -> tuple[dict, dict]:
+    _, glb_path, meta_path = resolve_piece_paths(wardrobe_dir, slot, piece_id)
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
     mesh = orbit_guide.load_glb_full(glb_path)
     return meta, mesh
+
+
+def resolve_hair_policy(slot: str, meta: dict) -> str:
+    pol = (meta.get("attach") or {}).get("hairPolicy") or (meta.get("fit") or {}).get("hairPolicy")
+    if pol in ("hide", "keep", "tuck-crown"):
+        return str(pol)
+    if slot == "helmet":
+        return "hide"
+    if slot == "hat":
+        return "tuck-crown"
+    return "keep"
 
 
 def main():
     p = argparse.ArgumentParser(description="Fit reusable wardrobe pieces onto orbit/vdtm/proxy.glb")
     p.add_argument("--asset-dir", required=True)
     p.add_argument("--wardrobe-dir", required=True)
+    p.add_argument("--overlay-dir", action="append", default=[], help="Optional product overlay wardrobe directory (repeatable, later wins)")
     p.add_argument("--wardrobe-json", default="", help="JSON object mapping slot->piece_id (overrides parahuman.json)")
     p.add_argument("--proof", action="store_true", help="Render orbit/vdtm/wardrobe_fit_proof.png")
     args = p.parse_args()
 
     asset_dir = pathlib.Path(args.asset_dir).resolve()
     wardrobe_dir = pathlib.Path(args.wardrobe_dir).resolve()
+    wardrobe_dirs = [wardrobe_dir] + [pathlib.Path(d).resolve() for d in args.overlay_dir if d.strip()]
     vdtm_dir = asset_dir / "orbit/vdtm"
     proxy_glb = vdtm_dir / "proxy.glb"
     parts_json = vdtm_dir / "parametric_parts.json"
@@ -853,7 +953,7 @@ def main():
     boot_skin_cull_y = None
     if "boots" in wardrobe_map:
         pid = wardrobe_map["boots"]
-        meta, bm = load_piece(wardrobe_dir, "boots", pid)
+        meta, bm = load_piece(wardrobe_dirs, "boots", pid)
         fit = meta.get("fit", {})
         proc_b = part_slice("garment.boots")
         proc_l = proc_b[1][proc_b[1][:, 0] > 0] if proc_b else None
@@ -941,7 +1041,7 @@ def main():
     # --- PAULDRONS ---
     if "pauldrons" in wardrobe_map:
         pid = wardrobe_map["pauldrons"]
-        meta, pm = load_piece(wardrobe_dir, "pauldrons", pid)
+        meta, pm = load_piece(wardrobe_dirs, "pauldrons", pid)
         fit = meta.get("fit", {})
         proc_pl = part_slice("armor.pauldron.L")
         proc_pr = part_slice("armor.pauldron.R")
@@ -994,7 +1094,7 @@ def main():
     # --- BRACERS ---
     if "bracers" in wardrobe_map:
         pid = wardrobe_map["bracers"]
-        meta, bm = load_piece(wardrobe_dir, "bracers", pid)
+        meta, bm = load_piece(wardrobe_dirs, "bracers", pid)
         fit = meta.get("fit", {})
         proc_bl = part_slice("armor.bracer.L")
         proc_br = part_slice("armor.bracer.R")
@@ -1044,7 +1144,7 @@ def main():
     # --- BELT ---
     if "belt" in wardrobe_map:
         pid = wardrobe_map["belt"]
-        meta, bm = load_piece(wardrobe_dir, "belt", pid)
+        meta, bm = load_piece(wardrobe_dirs, "belt", pid)
         fit = meta.get("fit", {})
         proc_belt = part_slice("garment.belt")
         if proc_belt:
@@ -1087,16 +1187,55 @@ def main():
             replacements["garment.belt"] = (b_pos, b_norm, b_uv, b_j, b_w, b_faces, [0.45, 0.32, 0.20, 1.0])
             applied_summary["belt"] = {"id": pid, "tris": int(len(b_faces)), "verts": int(len(b_pos))}
 
+    def measure_skull_bounds(head_j: np.ndarray) -> dict:
+        skin_slice = part_slice("body.skin")
+        skin_pts = skin_slice[1] if skin_slice is not None else pos
+        hs_pts = skin_pts[
+            (skin_pts[:, 1] >= head_j[1] - 0.14 * height_scale)
+            & (skin_pts[:, 1] <= head_j[1] + 0.30 * height_scale)
+            & (np.abs(skin_pts[:, 0] - head_j[0]) <= 0.18 * height_scale)
+        ]
+        crown_y = float(hs_pts[:, 1].max()) if len(hs_pts) else float(head_j[1] + 0.185 * height_scale)
+        iris_l, iris_r = part_slice("iris.L"), part_slice("iris.R")
+        if iris_l is not None and iris_r is not None:
+            el_c, er_c = iris_l[1].mean(axis=0), iris_r[1].mean(axis=0)
+            eye_y = float(0.5 * (el_c[1] + er_c[1]))
+            eye_z = float(0.5 * (el_c[2] + er_c[2]))
+        else:
+            eye_y = float(crown_y - 0.104 * height_scale)
+            eye_z = float(head_j[2] + 0.085 * height_scale)
+        chin = hs_pts[(np.abs(hs_pts[:, 0] - head_j[0]) < 0.025) & (hs_pts[:, 1] < eye_y - 0.055) & (hs_pts[:, 2] > eye_z - 0.035)]
+        jaw_y = float(chin[:, 1].min()) if len(chin) else float(eye_y - 0.115 * height_scale)
+        head_h = max(0.15, min(0.30, crown_y - jaw_y))
+        cran = hs_pts[hs_pts[:, 1] >= eye_y - 0.015 * height_scale]
+        brow = hs_pts[hs_pts[:, 1] >= eye_y + 0.015 * height_scale]
+        skull_scale = head_h / 0.226
+        if len(cran) >= 12:
+            skull_cx = float(np.median(cran[:, 0]))
+            skull_hx = float(np.clip(np.percentile(np.abs(cran[:, 0] - skull_cx), 98), 0.055, 0.130))
+            skull_bz = float(np.percentile(cran[:, 2], 1))
+        else:
+            skull_cx, skull_hx, skull_bz = float(head_j[0]), float(0.084 * skull_scale), float(head_j[2] - 0.091 * skull_scale)
+        skull_fz = float(np.percentile(brow[:, 2], 99)) if len(brow) >= 8 else float(head_j[2] + 0.102 * skull_scale)
+        skull_hz = max(0.070, 0.5 * (skull_fz - skull_bz))
+        skull_cz = 0.5 * (skull_bz + skull_fz)
+        return {
+            "crownY": crown_y, "jawY": jaw_y, "headH": head_h, "skullScale": skull_scale,
+            "skullCx": skull_cx, "skullHalfX": skull_hx, "skullBackZ": skull_bz, "skullFrontZ": skull_fz,
+            "skullHalfZ": skull_hz, "skullOrigin": np.array([skull_cx, crown_y - 0.855 * head_h, skull_cz], np.float32),
+        }
+
     # --- HELMET ---
     if "helmet" in wardrobe_map:
         pid = wardrobe_map["helmet"]
-        meta, hm = load_piece(wardrobe_dir, "helmet", pid)
+        meta, hm = load_piece(wardrobe_dirs, "helmet", pid)
         fit = meta.get("fit", {})
-        # Fit around head joint + skin crown bounds (brow seated cleanly above eyes)
+        # Fit around measured body.skin skull bounds so helmets never float on varying proportions/headSize
         head_j = np.asarray(doc["joints"].get("head", [0.0, height_m * 0.89, 0.0]), dtype=np.float32)
-        tmin = head_j + np.array([-0.105, -0.038, -0.115], np.float32) * height_scale
-        tmax = head_j + np.array([+0.105, +0.188, +0.115], np.float32) * height_scale
-        h_pos = fit_to_target_bounds(hm["positions"], fit, tmin, tmax, height_scale)
+        sk = measure_skull_bounds(head_j)
+        tmin = np.array([sk["skullCx"] - sk["skullHalfX"] * 1.25, sk["jawY"] - 0.030 * sk["headH"], sk["skullBackZ"] - 0.26 * sk["skullHalfZ"]], np.float32)
+        tmax = np.array([sk["skullCx"] + sk["skullHalfX"] * 1.25, sk["crownY"] - 0.015 * sk["headH"], sk["skullFrontZ"] + 0.14 * sk["skullHalfZ"]], np.float32)
+        h_pos = fit_to_target_bounds(hm["positions"], fit, tmin, tmax, sk["skullScale"])
         h_faces = hm["indices"].reshape(-1, 3).astype(np.uint32)
         h_norm = recompute_normals(h_pos, h_faces)
         h_j, h_w = rigid_skin(len(h_pos), bone_idx["head"])
@@ -1104,12 +1243,58 @@ def main():
         h_rect = wig_part[0]["uvRect"] if wig_part else alloc_free_uv_rect(0.14, 0.14)
         h_uv = map_uv_to_rect(hm["uvs"], h_rect)
         replacements["armor.helmet"] = (h_pos, h_norm, h_uv, h_j, h_w, h_faces, [0.46, 0.48, 0.52, 1.0])
-        dropped_names.update({"wig", "hair", "hair.main"})
-        for pr in parts:
-            pn = pr["name"]
-            if pn.startswith("hair.") and pn != "hair.eyebrows":
-                dropped_names.add(pn)
-        applied_summary["helmet"] = {"id": pid, "tris": int(len(h_faces)), "verts": int(len(h_pos))}
+        if resolve_hair_policy("helmet", meta) == "hide":
+            dropped_names.update({"wig", "hair", "hair.main"})
+            for pr in parts:
+                pn = pr["name"]
+                if pn.startswith("hair.") and pn != "hair.eyebrows":
+                    dropped_names.add(pn)
+        applied_summary["helmet"] = {"id": pid, "tris": int(len(h_faces)), "verts": int(len(h_pos)), "hairPolicy": resolve_hair_policy("helmet", meta)}
+
+    # --- GENERIC BONE-BOX SLOTS (hat, neck, pack, satchel, bandolier, eyewear, or any custom product slot) ---
+    handled_slots = {"boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard"}
+    for slot_name, pid in sorted(wardrobe_map.items()):
+        if slot_name in handled_slots:
+            continue
+        meta, gm = load_piece(wardrobe_dirs, slot_name, pid)
+        fit = meta.get("fit", {})
+        attach = meta.get("attach") or {}
+        preset = DEFAULT_SLOT_ATTACH_PRESETS.get(slot_name, {})
+        raw_bone = str(attach.get("bone") or preset.get("bone") or "spine_03")
+        proxy_bone = PUBLIC_BONE_TO_PROXY_BONE.get(raw_bone, raw_bone)
+        if proxy_bone not in bone_idx:
+            proxy_bone = "spine_03" if "spine_03" in bone_idx else doc["bone_names"][0]
+        joint_key = PUBLIC_BONE_TO_JOINT_KEY.get(raw_bone) or preset.get("joint") or "chest"
+        anchor = np.asarray(doc["joints"].get(joint_key, [0.0, height_m * 0.72, 0.0]), dtype=np.float32)
+        bmin = np.asarray(attach.get("boxMinM") or preset.get("boxMinM") or [-0.14, -0.14, -0.14], dtype=np.float32)
+        bmax = np.asarray(attach.get("boxMaxM") or preset.get("boxMaxM") or [0.14, 0.14, 0.14], dtype=np.float32)
+        if joint_key == "head":
+            sk = measure_skull_bounds(anchor)
+            tmin = sk["skullOrigin"] + bmin * sk["skullScale"]
+            tmax = sk["skullOrigin"] + bmax * sk["skullScale"]
+            g_pos = fit_to_target_bounds(gm["positions"], fit, tmin, tmax, sk["skullScale"])
+        else:
+            tmin = anchor + bmin * height_scale
+            tmax = anchor + bmax * height_scale
+            g_pos = fit_to_target_bounds(gm["positions"], fit, tmin, tmax, height_scale)
+        g_faces = gm["indices"].reshape(-1, 3).astype(np.uint32)
+        g_norm = recompute_normals(g_pos, g_faces)
+        g_j, g_w = rigid_skin(len(g_pos), bone_idx[proxy_bone])
+        g_rect = alloc_free_uv_rect(0.14, 0.14)
+        g_uv = map_uv_to_rect(gm["uvs"], g_rect)
+        part_name = f"wardrobe.{slot_name}"
+        replacements[part_name] = (g_pos, g_norm, g_uv, g_j, g_w, g_faces, [0.52, 0.46, 0.40, 1.0])
+        for proc_drop in attach.get("hideProcedural") or []:
+            dropped_names.add(str(proc_drop))
+        if resolve_hair_policy(slot_name, meta) == "hide":
+            dropped_names.update({"wig", "hair", "hair.main"})
+        applied_summary[slot_name] = {
+            "id": pid,
+            "bone": proxy_bone,
+            "tris": int(len(g_faces)),
+            "verts": int(len(g_pos)),
+            "hairPolicy": resolve_hair_policy(slot_name, meta),
+        }
 
     # Rebuild unified mesh buffers
     new_pos, new_norm, new_uv, new_col, new_j, new_w, new_faces = [], [], [], [], [], [], []

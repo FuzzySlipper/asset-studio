@@ -1,0 +1,59 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "tousled-copper-bard-amiga",
+  "slot": "hair",
+  "label": "Tousled Copper-Auburn Travelling Bard Hairpiece (Amiga Pixel)",
+  "tags": [
+    "male",
+    "short",
+    "curly",
+    "tousled",
+    "copper",
+    "auburn",
+    "ginger",
+    "redhead",
+    "bard",
+    "minstrel",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/tousled-copper-bard-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "tousled windswept wavy copper-ginger auburn travelling bard hairpiece with golden-copper lock highlights, Amiga VGA pixel RPG asset",
+  "rawTris": 1578790,
+  "tris": 7596,
+  "verts": 3764,
+  "uvIslands": 120,
+  "glbBytes": 720732,
+  "boundsMin": [
+    -0.9557,
+    -0.9803,
+    -0.9985
+  ],
+  "boundsMax": [
+    0.9655,
+    0.9944,
+    0.9959
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.28,
+      1.24,
+      1.28
+    ],
+    "offsetM": [
+      0.0,
+      0.022,
+      -0.008
+    ]
+  },
+  "updatedAt": "2026-12-11T14:31:00Z"
+}

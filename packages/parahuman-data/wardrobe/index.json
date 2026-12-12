@@ -1,5 +1,6 @@
 {
   "schema": "parahuman-wardrobe-index/1",
+  "updatedAt": "2026-12-11T14:40:52Z",
   "pieces": [
     {
       "id": "dwarf-braided",
@@ -390,6 +391,31 @@
       "glbBytes": 214216
     },
     {
+      "id": "acolyte-ochre-amiga",
+      "slot": "boots",
+      "label": "Acolyte Golden-Ochre Suede Mid-Calf Boot (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "boots",
+        "acolyte",
+        "temple",
+        "ochre",
+        "suede",
+        "leather",
+        "tan",
+        "mid-calf",
+        "cuffed"
+      ],
+      "file": "boots/acolyte-ochre-amiga.glb",
+      "meta": "boots/acolyte-ochre-amiga.json",
+      "mirror": true,
+      "tris": 2400,
+      "verts": 1188,
+      "glbBytes": 1283284
+    },
+    {
       "id": "alchemist-oxford-amiga",
       "slot": "boots",
       "label": "Weathered Espresso Buckled Low Dress Shoe (Amiga Pixel)",
@@ -622,6 +648,31 @@
       "glbBytes": 1419588
     },
     {
+      "id": "nordic-fur-amiga",
+      "slot": "boots",
+      "label": "Nordic Fur-Cuffed Winter Boot (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "nordic",
+        "viking",
+        "fur",
+        "leather",
+        "brown",
+        "winter",
+        "laced",
+        "shieldmaiden",
+        "boots"
+      ],
+      "file": "boots/nordic-fur-amiga.glb",
+      "meta": "boots/nordic-fur-amiga.json",
+      "mirror": true,
+      "tris": 2400,
+      "verts": 1188,
+      "glbBytes": 1326944
+    },
+    {
       "id": "paladin-navy-amiga",
       "slot": "boots",
       "label": "Paladin Tall Dark-Steel Boot (Amiga Pixel)",
@@ -797,6 +848,33 @@
       "glbBytes": 1047120
     },
     {
+      "id": "acolyte-copper-cuff-amiga",
+      "slot": "bracers",
+      "label": "Acolyte Hammered Burnished-Copper Wrist Cuff Bracer (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "copper",
+        "bronze",
+        "burnished",
+        "hammered",
+        "metal",
+        "cuff",
+        "bangle",
+        "acolyte",
+        "temple",
+        "sun",
+        "bracer"
+      ],
+      "file": "bracers/acolyte-copper-cuff-amiga.glb",
+      "meta": "bracers/acolyte-copper-cuff-amiga.json",
+      "mirror": true,
+      "tris": 1800,
+      "verts": 900,
+      "glbBytes": 1730684
+    },
+    {
       "id": "alchemist-leather-amiga",
       "slot": "bracers",
       "label": "Alchemist Tan Buckskin Leather Cuff Bracer (Amiga Pixel)",
@@ -820,6 +898,56 @@
       "tris": 1800,
       "verts": 900,
       "glbBytes": 1743612
+    },
+    {
+      "id": "citadel-steel-bronze-amiga",
+      "slot": "bracers",
+      "label": "Citadel Knight Polished Steel & Bronze-Trimmed Vambrace (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "steel",
+        "bronze",
+        "copper",
+        "knight",
+        "citadel",
+        "paladin",
+        "vambrace",
+        "bracer",
+        "armor"
+      ],
+      "file": "bracers/citadel-steel-bronze-amiga.glb",
+      "meta": "bracers/citadel-steel-bronze-amiga.json",
+      "mirror": true,
+      "tris": 1800,
+      "verts": 900,
+      "glbBytes": 1712680
+    },
+    {
+      "id": "mercenary-iron-amiga",
+      "slot": "bracers",
+      "label": "Mercenary Battered Iron Vambrace Bracer (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "iron",
+        "steel",
+        "battered",
+        "rust",
+        "mercenary",
+        "veteran",
+        "warrior",
+        "vambrace",
+        "bracer"
+      ],
+      "file": "bracers/mercenary-iron-amiga.glb",
+      "meta": "bracers/mercenary-iron-amiga.json",
+      "mirror": true,
+      "tris": 1800,
+      "verts": 900,
+      "glbBytes": 1788916
     },
     {
       "id": "monk-cloth-wraps-amiga",
@@ -944,6 +1072,28 @@
       "glbBytes": 1726992
     },
     {
+      "id": "ranger-leather-amiga",
+      "slot": "bracers",
+      "label": "Ranger Laced Leather Bracer (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "leather",
+        "brown",
+        "laced",
+        "ranger",
+        "woodland",
+        "bracer"
+      ],
+      "file": "bracers/ranger-leather-amiga.glb",
+      "meta": "bracers/ranger-leather-amiga.json",
+      "mirror": true,
+      "tris": 1800,
+      "verts": 900,
+      "glbBytes": 1665316
+    },
+    {
       "id": "ranger-plated",
       "slot": "bracers",
       "label": "Ranger Plated Leather Bracer",
@@ -1028,6 +1178,31 @@
       "tris": 1800,
       "verts": 1836,
       "glbBytes": 1422060
+    },
+    {
+      "id": "watchman-iron-strapped-amiga",
+      "slot": "bracers",
+      "label": "Town Watchman Blackened-Iron Strapped Vambrace (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "iron",
+        "blackened",
+        "riveted",
+        "strapped",
+        "leather",
+        "watchman",
+        "guard",
+        "vambrace",
+        "bracer"
+      ],
+      "file": "bracers/watchman-iron-strapped-amiga.glb",
+      "meta": "bracers/watchman-iron-strapped-amiga.json",
+      "mirror": true,
+      "tris": 1800,
+      "verts": 900,
+      "glbBytes": 1727188
     },
     {
       "id": "bob-wavy",
@@ -1323,6 +1498,33 @@
       "glbBytes": 740844
     },
     {
+      "id": "buzz-brown-watchman-amiga",
+      "slot": "hair",
+      "label": "Cropped Chestnut-Brown Military Buzz Hairpiece (Amiga Pixel)",
+      "tags": [
+        "male",
+        "short",
+        "buzz",
+        "crop",
+        "military",
+        "brown",
+        "chestnut",
+        "watchman",
+        "guard",
+        "soldier",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga"
+      ],
+      "file": "hair/buzz-brown-watchman-amiga.glb",
+      "meta": "hair/buzz-brown-watchman-amiga.json",
+      "mirror": false,
+      "tris": 6500,
+      "verts": 5824,
+      "glbBytes": 749636
+    },
+    {
       "id": "buzz-dark-monk-amiga",
       "slot": "hair",
       "label": "Closely Shaved Dark Charcoal Monk Buzz Cut (Amiga Pixel)",
@@ -1430,6 +1632,55 @@
       "glbBytes": 533684
     },
     {
+      "id": "high-ponytail-midnight",
+      "slot": "hair",
+      "label": "Sleek High Ponytail Hairpiece (Midnight)",
+      "tags": [
+        "female",
+        "ponytail",
+        "high-ponytail",
+        "sleek",
+        "midnight",
+        "black",
+        "assassin",
+        "rogue",
+        "rpg",
+        "amiga"
+      ],
+      "file": "hair/high-ponytail-midnight.glb",
+      "meta": "hair/high-ponytail-midnight.json",
+      "mirror": false,
+      "tris": 7800,
+      "verts": 3384,
+      "glbBytes": 369476
+    },
+    {
+      "id": "high-ponytail-midnight-amiga",
+      "slot": "hair",
+      "label": "Sleek High Ponytail Hairpiece (Amiga Midnight)",
+      "tags": [
+        "female",
+        "ponytail",
+        "high-ponytail",
+        "sleek",
+        "midnight",
+        "black",
+        "indigo",
+        "assassin",
+        "rogue",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga"
+      ],
+      "file": "hair/high-ponytail-midnight-amiga.glb",
+      "meta": "hair/high-ponytail-midnight-amiga.json",
+      "mirror": false,
+      "tris": 7800,
+      "verts": 3384,
+      "glbBytes": 508432
+    },
+    {
       "id": "long-curly-copper",
       "slot": "hair",
       "label": "Voluminous Wild Cascading Copper Curls Hairpiece",
@@ -1502,6 +1753,55 @@
       "glbBytes": 1244120
     },
     {
+      "id": "low-ponytail-espresso",
+      "slot": "hair",
+      "label": "Practical Low Nape Ponytail Hairpiece (Espresso)",
+      "tags": [
+        "female",
+        "ponytail",
+        "low-ponytail",
+        "nape",
+        "knight",
+        "soldier",
+        "espresso",
+        "brown",
+        "rpg",
+        "amiga"
+      ],
+      "file": "hair/low-ponytail-espresso.glb",
+      "meta": "hair/low-ponytail-espresso.json",
+      "mirror": false,
+      "tris": 3696,
+      "verts": 1772,
+      "glbBytes": 185292
+    },
+    {
+      "id": "low-ponytail-espresso-amiga",
+      "slot": "hair",
+      "label": "Practical Low Nape Ponytail Hairpiece (Amiga Espresso)",
+      "tags": [
+        "female",
+        "ponytail",
+        "low-ponytail",
+        "nape",
+        "knight",
+        "soldier",
+        "espresso",
+        "brown",
+        "chestnut",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga"
+      ],
+      "file": "hair/low-ponytail-espresso-amiga.glb",
+      "meta": "hair/low-ponytail-espresso-amiga.json",
+      "mirror": false,
+      "tris": 3696,
+      "verts": 1772,
+      "glbBytes": 357756
+    },
+    {
       "id": "messy-rogue-black",
       "slot": "hair",
       "label": "Messy Tousled Rogue Hair (Raw)",
@@ -1546,6 +1846,61 @@
       "tris": 7600,
       "verts": 8438,
       "glbBytes": 644336
+    },
+    {
+      "id": "shaggy-nordic-blond-amiga",
+      "slot": "hair",
+      "label": "Shaggy Wind-Swept Nordic Blond Hairpiece (Amiga Pixel)",
+      "tags": [
+        "male",
+        "short",
+        "tousled",
+        "shaggy",
+        "messy",
+        "blond",
+        "wheat",
+        "nordic",
+        "hunter",
+        "ranger",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga"
+      ],
+      "file": "hair/shaggy-nordic-blond-amiga.glb",
+      "meta": "hair/shaggy-nordic-blond-amiga.json",
+      "mirror": false,
+      "tris": 7600,
+      "verts": 8438,
+      "glbBytes": 701180
+    },
+    {
+      "id": "short-curly-black-amiga",
+      "slot": "hair",
+      "label": "Short Natural Curly Jet-Black Hairpiece (Amiga Pixel)",
+      "tags": [
+        "unisex",
+        "female",
+        "male",
+        "short",
+        "curly",
+        "coiled",
+        "black",
+        "ebony",
+        "acolyte",
+        "temple",
+        "crop",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga"
+      ],
+      "file": "hair/short-curly-black-amiga.glb",
+      "meta": "hair/short-curly-black-amiga.json",
+      "mirror": false,
+      "tris": 7596,
+      "verts": 3764,
+      "glbBytes": 715436
     },
     {
       "id": "swept-blond-hero",
@@ -1686,6 +2041,33 @@
       "glbBytes": 683844
     },
     {
+      "id": "tousled-copper-bard-amiga",
+      "slot": "hair",
+      "label": "Tousled Copper-Auburn Travelling Bard Hairpiece (Amiga Pixel)",
+      "tags": [
+        "male",
+        "short",
+        "curly",
+        "tousled",
+        "copper",
+        "auburn",
+        "ginger",
+        "redhead",
+        "bard",
+        "minstrel",
+        "rpg",
+        "amiga",
+        "pixel",
+        "vga"
+      ],
+      "file": "hair/tousled-copper-bard-amiga.glb",
+      "meta": "hair/tousled-copper-bard-amiga.json",
+      "mirror": false,
+      "tris": 7596,
+      "verts": 3764,
+      "glbBytes": 720732
+    },
+    {
       "id": "wavy-cavalier-auburn",
       "slot": "hair",
       "label": "Chin-Length Wavy Cavalier Auburn Hairpiece",
@@ -1822,6 +2204,30 @@
       "tris": 2799,
       "verts": 1381,
       "glbBytes": 1211548
+    },
+    {
+      "id": "citadel-bronze-steel-amiga",
+      "slot": "pauldrons",
+      "label": "Citadel Knight Burnished Bronze & Steel 3-Plate Pauldron (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "bronze",
+        "copper",
+        "steel",
+        "knight",
+        "citadel",
+        "paladin",
+        "3plate",
+        "heavy-armor"
+      ],
+      "file": "pauldrons/citadel-bronze-steel-amiga.glb",
+      "meta": "pauldrons/citadel-bronze-steel-amiga.json",
+      "mirror": true,
+      "tris": 2000,
+      "verts": 1000,
+      "glbBytes": 1624496
     },
     {
       "id": "duelist-steel-left-amiga",
@@ -1996,7 +2402,30 @@
       "tris": 2000,
       "verts": 1000,
       "glbBytes": 1007268
+    },
+    {
+      "id": "watchman-blackened-3plate-amiga",
+      "slot": "pauldrons",
+      "label": "Town Watchman Blackened-Iron 3-Plate Pauldron (Amiga Pixel)",
+      "tags": [
+        "amiga",
+        "pixel",
+        "vga",
+        "iron",
+        "blackened",
+        "gunmetal",
+        "riveted",
+        "watchman",
+        "guard",
+        "3plate",
+        "armor"
+      ],
+      "file": "pauldrons/watchman-blackened-3plate-amiga.glb",
+      "meta": "pauldrons/watchman-blackened-3plate-amiga.json",
+      "mirror": true,
+      "tris": 2000,
+      "verts": 1000,
+      "glbBytes": 1617184
     }
-  ],
-  "updatedAt": "2026-12-11T11:44:11Z"
+  ]
 }

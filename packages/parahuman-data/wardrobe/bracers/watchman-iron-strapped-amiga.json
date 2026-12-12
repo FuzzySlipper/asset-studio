@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "watchman-iron-strapped-amiga",
+  "slot": "bracers",
+  "label": "Town Watchman Blackened-Iron Strapped Vambrace (Amiga Pixel)",
+  "tags": [
+    "amiga",
+    "pixel",
+    "vga",
+    "iron",
+    "blackened",
+    "riveted",
+    "strapped",
+    "leather",
+    "watchman",
+    "guard",
+    "vambrace",
+    "bracer"
+  ],
+  "file": "bracers/watchman-iron-strapped-amiga.glb",
+  "mirror": true,
+  "source": "blip3d-multiview+nb3-isolated",
+  "prompt": "town watchman dark blackened-iron slate-blue steel curved forearm vambrace bracer with bright silver rivets and warm russet-tan leather buckle straps, Amiga VGA pixel RPG asset",
+  "rawTris": 199928,
+  "tris": 1800,
+  "verts": 900,
+  "uvIslands": 167,
+  "glbBytes": 1727188,
+  "boundsMin": [
+    -0.3472,
+    -0.2921,
+    -0.5016
+  ],
+  "boundsMax": [
+    0.3473,
+    0.2913,
+    0.5001
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.05,
+      1.00,
+      1.05
+    ],
+    "offsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sourceSide": "L"
+  },
+  "updatedAt": "2026-12-11T14:25:00Z"
+}

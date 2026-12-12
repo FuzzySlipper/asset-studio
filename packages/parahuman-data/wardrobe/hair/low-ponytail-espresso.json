@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "low-ponytail-espresso",
+  "slot": "hair",
+  "label": "Practical Low Nape Ponytail Hairpiece (Espresso)",
+  "tags": [
+    "female",
+    "ponytail",
+    "low-ponytail",
+    "nape",
+    "knight",
+    "soldier",
+    "espresso",
+    "brown",
+    "rpg",
+    "amiga"
+  ],
+  "file": "hair/low-ponytail-espresso.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv",
+  "prompt": "",
+  "rawTris": 449708,
+  "tris": 3696,
+  "verts": 1772,
+  "uvIslands": 954,
+  "glbBytes": 185292,
+  "boundsMin": [
+    -0.6783,
+    -0.8369,
+    -0.9778
+  ],
+  "boundsMax": [
+    0.6812,
+    0.8301,
+    0.9987
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.04,
+      1.04,
+      1.04
+    ],
+    "offsetM": [
+      0.0,
+      0.005,
+      -0.004
+    ]
+  },
+  "updatedAt": "2026-12-11T14:38:51Z"
+}

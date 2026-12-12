@@ -17,9 +17,13 @@ import { loadMpfbMesh } from './pack-reader';
 import { DEFAULT_PARAMS, type HumanParams } from '../params';
 import {
   alongArc,
+  appendFoldedCollarAndLapels,
   applyFlatRest,
+  buildArmAxes,
   buildBeltRing,
   buildLegColumn,
+  buildOpenFrontMesh,
+  buildOpenFrontOutlines,
   buildSectionTable,
   buildTunicMesh,
   buildTunicOutline,
@@ -28,6 +32,7 @@ import {
   detectBodyLandmarks,
   drapePatternCloak,
   drapePatternTunic,
+  fairClothSurface,
   flatStrain95,
   hull2,
   inflateHull,
@@ -1240,6 +1245,687 @@ export function drapePatternTabard(
   };
 }
 
+// ── Track 1 Garment: Open-Front Coat / Frock Coat / Waistcoat ────────────────
+
+export interface OpenCoatPatternOptions {
+  /** 'coat' = sleeved frock coat / duster / open jacket with folded collar & lapels; 'waistcoat' = sleeveless open vest. */
+  style: 'coat' | 'waistcoat';
+  fit?: number;
+  fullness?: number;
+  hemLength?: number;
+  sleeveLength?: number;
+  neckDepth?: number;
+  hemFlare?: number;
+  edgeLength?: number;
+  settleSecs?: number;
+  field?: BodyField;
+  underLayer?: { positions: Float32Array; thickness?: number };
+  runCoverage?: boolean;
+}
+
+/**
+ * Draft and drape a genuine open-front outer coat (`coat`) or sleeveless waistcoat (`waistcoat`)
+ * stacked cleanly over any under-shirt/tunic via `BodyField.addLayer`, with separate left/right
+ * front panels revealing the inner garment and 3D folded collar + turned-back lapels on coats.
+ */
+export function drapePatternOpenCoat(
+  morph: MorphEvaluation,
+  bodyTris: Uint16Array | Uint32Array,
+  opts: OpenCoatPatternOptions,
+): DrapedGarmentResult {
+  const t0 = performance.now();
+  const bodyP = morph.skinPositions;
+  const lm = morph.landmarks;
+  const isCoat = opts.style === 'coat';
+  const fit = Math.max(0, Math.min(1, opts.fit ?? 0.52));
+  const fullness = Math.max(0, Math.min(1.5, opts.fullness ?? 0.5));
+  const fullDelta = fullness - 0.5;
+  const hemLength = Math.max(-0.22, Math.min(0.28, opts.hemLength ?? 0));
+  const sleeveLength = Math.max(0.2, Math.min(1.35, opts.sleeveLength ?? (isCoat ? 1.24 : 1)));
+  const neckDepthDelta = Math.max(-0.035, Math.min(0.14, opts.neckDepth ?? 0));
+  const hemFlare = Math.max(-0.25, Math.min(0.65, opts.hemFlare ?? (isCoat ? 0.14 : 0.02)));
+  const h = opts.edgeLength ?? 0.026;
+
+  const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
+  if (opts.underLayer) {
+    field.addLayer(opts.underLayer.positions, opts.underLayer.thickness ?? (isCoat ? 0.013 : 0.010), isCoat ? 0.024 : 0.020);
+    field.smoothLayers(0.65);
+  }
+
+  const L = detectBodyLandmarks(field, morph);
+  const H = L.H;
+  const mpfb = loadMpfbMesh();
+  const regions = mpfb.regions;
+  const hasRegions = regions.length === bodyP.length / 3;
+
+  const crotchY = L.crotchY;
+  const torsoBounds = measureTorsoBounds(bodyP, regions);
+  const neckBaseY = Math.min(torsoBounds ? torsoBounds.maxY : L.neckY, lm.neck[1] - 0.014 * H);
+  const shoulderY = (lm.shoulderL[1] + lm.shoulderR[1]) * 0.5;
+  const armpitY = Math.max(crotchY + 0.24 * H, Math.min(L.armpitY, shoulderY - 0.055 * H));
+  const waistY = Math.max(crotchY + 0.11 * H, Math.min(armpitY - 0.09 * H, L.waistY));
+  const hipY = crotchY + 0.055 * H;
+  const chestY = armpitY - 0.035 * H;
+  const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
+  const kneeY = (lm.kneeL[1] + lm.kneeR[1]) * 0.5;
+
+  const baseHemY = isCoat
+    ? Math.max(kneeY + 0.015 * H, crotchY - 0.17 * H)
+    : Math.max(crotchY - 0.025 * H, waistY - 0.13 * H);
+  const hemY = hemLength === 0
+    ? baseHemY
+    : Math.max(L.ly + 0.08 * H, Math.min(waistY - 0.04 * H, baseHemY - hemLength));
+
+  const trunkGirthAt = (y: number): number => {
+    const sec = sectionAt(field, y, 0.011, 0.14);
+    if (sec) return perim(sec.hull);
+    return 0.58 * H;
+  };
+  const chestG = Math.max(trunkGirthAt(chestY), trunkGirthAt(bustY));
+  const waistG = trunkGirthAt(waistY);
+  const hipG = trunkGirthAt(hipY);
+
+  // Outer-layer ease clears shirt/tunic underneath cleanly without ballooning
+  const easeBonus = isCoat ? 1.11 : 1.07;
+  const chestHalf = Math.max(((chestG * (1.26 - 0.06 * fit)) / 4) * easeBonus, L.trunkHalfArmpit * 1.22);
+  const waistHalf = Math.max(((waistG * (1.24 - 0.08 * fit)) / 4) * easeBonus, chestHalf * 0.90);
+  const hipHalf = Math.max(((hipG * (1.28 - 0.06 * fit)) / 4) * easeBonus, waistHalf * 1.04) * Math.max(0.85, 1 + 0.35 * hemFlare);
+  const hemHalf = Math.max(hipHalf * (isCoat ? 1.12 : 1.02), chestHalf * 1.02) * Math.max(0.78, 1 + hemFlare);
+
+  const neckOpenX = Math.max(0.058 * H, L.neckHalf + 0.028 * H);
+  const shHalfX = Math.max(Math.abs(lm.shoulderL[0]), Math.abs(lm.shoulderR[0]), L.trunkHalfArmpit * 1.06);
+  const sleeveStart = isCoat
+    ? Math.max(shHalfX * 1.02, chestHalf * 1.02)
+    : Math.max(neckOpenX + 0.048 * H, Math.min(shHalfX * 0.88, chestHalf * 0.96));
+
+  const shoulderTopAt = (absX: number): number => {
+    let topY = -Infinity;
+    for (let v = 0; v < bodyP.length / 3; v++) {
+      if (hasRegions && regions[v] !== 0 && regions[v] !== 3 && regions[v] !== 4) continue;
+      const x = Math.abs(bodyP[v * 3]), y = bodyP[v * 3 + 1];
+      if (Math.abs(x - absX) < 0.018 && y < neckBaseY + 0.015 * H && y > armpitY - 0.01 * H) {
+        if (y > topY) topY = y;
+      }
+    }
+    return Number.isFinite(topY) ? topY : shoulderY + 0.022 * H;
+  };
+  const shoulderAllowance = 0.018 * H;
+  const shoulderInnerY = Math.min(neckBaseY + 0.011 * H, shoulderTopAt(neckOpenX) + shoulderAllowance);
+  const shoulderOuterY = Math.min(shoulderInnerY, shoulderTopAt(Math.min(shHalfX, sleeveStart * 0.96)) + shoulderAllowance);
+
+  // Optional full sleeves for `coat` (using the same forearm-aligned arm axes as drapePatternTunic)
+  const shL = lm.shoulderL, elL = lm.elbowL, wrL = lm.wristL;
+  const axLen = Math.hypot(elL[0] - shL[0], elL[1] - shL[1], elL[2] - shL[2]) || 0.18 * H;
+  const faLen = Math.hypot(wrL[0] - elL[0], wrL[1] - elL[1], wrL[2] - elL[2]) || 0.15 * H;
+  const wantsExtendedForearm = isCoat && sleeveLength > 1.02;
+  const arms = buildArmAxes(morph, L, chestHalf, wantsExtendedForearm);
+  const elbowDistL = arms[1].elbowDist ?? axLen;
+  const wristSleeveLen = Math.max(axLen * 1.55, elbowDistL + faLen * 0.89 - (sleeveStart - chestHalf));
+  const baseSleeveLen = axLen * 1.18;
+  const sleeveLen = !isCoat
+    ? 0
+    : sleeveLength <= 1
+      ? Math.max(axLen * 0.35, baseSleeveLen * sleeveLength)
+      : baseSleeveLen + ((sleeveLength - 1) / 0.35) * Math.max(0, wristSleeveLen - baseSleeveLen);
+  // Measure upper-arm radius so overcoat sleeves stay comfortably outside inner shirt sleeves
+  let maxArmR = 0.046 * H;
+  if (isCoat) {
+    const ux = (elL[0] - shL[0]) / axLen, uy = (elL[1] - shL[1]) / axLen, uz = (elL[2] - shL[2]) / axLen;
+    for (let v = 0; v < bodyP.length / 3; v++) {
+      if (hasRegions && regions[v] !== 3) continue;
+      const vx = bodyP[v * 3] - shL[0], vy = bodyP[v * 3 + 1] - shL[1], vz = bodyP[v * 3 + 2] - shL[2];
+      const proj = vx * ux + vy * uy + vz * uz;
+      if (proj >= 0.10 * axLen && proj <= 0.72 * axLen) {
+        const r = Math.hypot(vx - proj * ux, vy - proj * uy, vz - proj * uz);
+        if (r < 0.095 * H && r > maxArmR) maxArmR = r;
+      }
+    }
+  }
+  const armHalfCirc = Math.PI * Math.max(0.042 * H, Math.min(0.084 * H, maxArmR));
+  const sleeveTipX = sleeveStart + sleeveLen;
+  const cuffHalfW = Math.max(0.088 * H, armHalfCirc * 1.52 * (1 + 0.20 * fullDelta));
+
+  const topPts: Pt2[] = isCoat
+    ? [
+        [neckOpenX, shoulderInnerY],
+        [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * 0.55 + shoulderOuterY * 0.45],
+        [sleeveStart, shoulderOuterY],
+        [sleeveStart + sleeveLen * 0.5, shoulderOuterY - 0.008],
+        [sleeveTipX, shoulderOuterY - 0.016],
+      ]
+    : [
+        [neckOpenX, shoulderInnerY],
+        [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * 0.55 + shoulderOuterY * 0.45],
+        [sleeveStart, shoulderOuterY],
+      ];
+
+  const armholeY = isCoat
+    ? Math.max(waistY + 0.05 * H, Math.min(armpitY - 0.036 * H, shoulderOuterY - cuffHalfW * 1.18))
+    : Math.max(waistY + 0.055 * H, armpitY - 0.032 * H);
+
+  const sides: [number, number][] = [
+    [armholeY, chestHalf],
+    [waistY, waistHalf],
+    [hipY, hipHalf],
+    [hemY, hemHalf],
+  ].filter((row, idx, arr) => idx === 0 || row[0] < arr[idx - 1][0] - 0.025) as [number, number][];
+  if (sides[sides.length - 1][0] > hemY + 0.02) sides.push([hemY, hemHalf]);
+
+  const lapelDepth = Math.max(0.07 * H, Math.min((shoulderInnerY - waistY) * 0.78, (isCoat ? 0.135 : 0.145) * H + neckDepthDelta));
+  const spec: TunicSpec = {
+    top: topPts,
+    sides,
+    hemY,
+    armholeY,
+    neckDepth: lapelDepth,
+    neckline: isCoat ? 'folded' : 'v-neck',
+    sleeve: isCoat ? { width: cuffHalfW } : undefined,
+  };
+
+  // Front opening gap profile: closely tailored fronts framing the inner shirt/collar cleanly
+  const lapelBreakY = Math.max(hemY + 0.06, shoulderInnerY - lapelDepth);
+  const frontGapAt = (y: number): number => {
+    const tDown = Math.max(0, Math.min(1, (lapelBreakY - y) / Math.max(0.08, lapelBreakY - hemY)));
+    if (isCoat) {
+      return (0.014 + 0.032 * tDown) * H;
+    }
+    return (0.008 + 0.016 * tDown) * H;
+  };
+
+  const { frontR, frontL, back } = buildOpenFrontOutlines(spec, frontGapAt);
+  const mesh = buildOpenFrontMesh(frontR, frontL, back, h);
+  const yRef = Math.min(armholeY, armpitY - 0.04 * H);
+  const tab = buildSectionTable(field, hemY - 0.04, yRef + 0.02, 0.011, back.W, 0.028, crotchY);
+  const sleeveInfo = spec.sleeve
+    ? {
+        half: chestHalf,
+        armholeY: spec.armholeY,
+        tip: topPts[topPts.length - 1][0],
+        underY: topPts[topPts.length - 1][1] - spec.sleeve.width,
+        arms,
+      }
+    : null;
+
+  const P0 = placeTunic(mesh, back, tab, {
+    top: topPts,
+    yRef,
+    lift: 0.014 * H,
+    field,
+    clear: isCoat ? 0.024 : 0.020,
+    ridgeZ: L.trunkMidChest[1],
+    sleeve: sleeveInfo,
+  });
+
+  const cloth = new Cloth(
+    { P: P0, tris: mesh.T },
+    {
+      bend: 0.65,
+      gap: 0.009,
+      friction: 0.62,
+      damping: 0.20,
+      iters: 4,
+      selfRing: 1,
+      selfTri: true,
+    },
+  );
+  applyFlatRest(cloth, mesh.uv, mesh.T, mesh.n);
+  cloth.setIsoBend(mesh.uv, isCoat ? 0.024 : 0.020, 9.8);
+
+  // Anchor only the center-back nape vertices so shoulders drape naturally onto the body/shirt without floating
+  for (let i = 0; i < mesh.n; i++) {
+    if (mesh.side[i] === -1 && mesh.kind[i] === 'neck' && Math.abs(mesh.uv[i * 2]) <= neckOpenX * 0.65) {
+      cloth.pin[i] = 1;
+    }
+  }
+
+  const s0 = new Float32Array(cloth.L.length);
+  for (let e = 0; e < cloth.L.length; e++) {
+    const a = cloth.E[e * 2], b = cloth.E[e * 2 + 1];
+    const placedL = Math.hypot(P0[a * 3] - P0[b * 3], P0[a * 3 + 1] - P0[b * 3 + 1], P0[a * 3 + 2] - P0[b * 3 + 2]);
+    s0[e] = Math.max(0.85, Math.min(1.45, placedL / (cloth.L[e] || 1e-6)));
+  }
+
+  const legs = buildLegColumn(field, hemY - 0.08, yRef - 0.1, 0.012, crotchY);
+  const settleSecs = opts.settleSecs ?? (isCoat ? 1.10 : 0.95);
+  const frames = Math.round(settleSecs * 60);
+  const substeps = 12;
+
+  for (let f = 0; f < frames; f++) {
+    const t = f / 60;
+    const k = Math.min(1, t / 0.35);
+    for (let e = 0; e < cloth.L.length; e++) cloth.size[e] = s0[e] + (1 - s0[e]) * k;
+    for (let s = 0; s < substeps; s++) {
+      cloth.step(1 / (60 * substeps), {
+        gravity: [0, -9.8 * k, 0],
+        sdf: field,
+        floorY: 0.008,
+        steps: 1,
+        selfHit: t > 0.25 && s === substeps - 1,
+      });
+      keepOffLegs(cloth, legs, 0.014);
+    }
+    if (f < 6) {
+      for (let i = 0; i < cloth.v.length; i++) cloth.v[i] *= 0.25;
+    }
+  }
+
+  const tipR = Math.max(0.040, h * 1.55);
+  const finalClear = isCoat ? 0.0145 : 0.012;
+  field.pushOut(cloth.x, finalClear);
+  field.exactOut(cloth.x, finalClear);
+  for (let k = 0; k < 4 && field.tipsOut(cloth.x, finalClear, tipR); k++) {
+    field.pushOut(cloth.x, finalClear);
+    field.exactOut(cloth.x, finalClear);
+  }
+  const crossings = smoothCrumples(field, cloth.x, mesh.T, finalClear);
+  fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 2, 0.30, finalClear - 0.001);
+  field.pushOut(cloth.x, finalClear);
+
+  let packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
+  if (isCoat) {
+    packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
+      neckMinY: shoulderInnerY - 0.045 * H,
+      neckMaxY: neckBaseY + 0.045 * H,
+      collarStand: 0.016 * H,
+      collarWidth: 0.030 * H,
+      addLapels: true,
+      lapelMinY: lapelBreakY - 0.01 * H,
+      lapelWidth: 0.032 * H,
+    });
+  }
+  const normals = computeNormals(packed.P, packed.T);
+  const strain95 = flatStrain95(cloth.x, mesh.T, mesh.uv, mesh.n, null);
+  const insideCount = field.insideCount(cloth.x, 0.001);
+
+  let coverage: GarmentCoverageReport | undefined;
+  if (opts.runCoverage !== false) {
+    coverage = inspectGarmentCoverage({ P: bodyP, T: bodyTris }, { P: packed.P, T: packed.T }, `garment.${opts.style}`);
+  }
+
+  return {
+    name: `garment.${opts.style}`,
+    kind: opts.style,
+    positions: packed.P,
+    normals,
+    uvs: packed.U,
+    indices: packed.T,
+    panelSide: packed.panelSide,
+    uvScale: packed.scale,
+    beltBandY: null,
+    stats: {
+      verts: packed.P.length / 3,
+      tris: packed.T.length / 3,
+      drapeMs: Math.round(performance.now() - t0),
+      strain95: Number(strain95.toFixed(4)),
+      insideCount,
+      selfCrossings: crossings,
+      coverage,
+    },
+  };
+}
+
+// ── Track 1 Garment: Work Apron (Chest Bib + Skirt + Neck/Waist Ties) ────────
+
+export interface ApronPatternOptions {
+  fit?: number;
+  hemLength?: number;
+  hemFlare?: number;
+  edgeLength?: number;
+  settleSecs?: number;
+  field?: BodyField;
+  underLayer?: { positions: Float32Array; thickness?: number };
+  runCoverage?: boolean;
+}
+
+/**
+ * Draft and drape a front work apron (chest bib + waist-to-knee skirt + stitched neck halter
+ * loop and waist back-tie band) stacked cleanly over shirts/trousers via `BodyField.addLayer`.
+ */
+export function drapePatternApron(
+  morph: MorphEvaluation,
+  bodyTris: Uint16Array | Uint32Array,
+  opts: ApronPatternOptions = {},
+): DrapedGarmentResult {
+  const t0 = performance.now();
+  const bodyP = morph.skinPositions;
+  const lm = morph.landmarks;
+  const hemLength = Math.max(-0.22, Math.min(0.28, opts.hemLength ?? 0));
+  const hemFlare = Math.max(-0.25, Math.min(0.65, opts.hemFlare ?? 0.06));
+  const h = opts.edgeLength ?? 0.026;
+
+  const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
+  if (opts.underLayer) {
+    field.addLayer(opts.underLayer.positions, opts.underLayer.thickness ?? 0.010, 0.020);
+    field.smoothLayers(0.65);
+  }
+
+  const L = detectBodyLandmarks(field, morph);
+  const H = L.H;
+  const mpfb = loadMpfbMesh();
+  const regions = mpfb.regions;
+  const torsoBounds = measureTorsoBounds(bodyP, regions);
+  const neckBaseY = Math.min(torsoBounds ? torsoBounds.maxY : L.neckY, lm.neck[1] - 0.014 * H);
+  const shoulderY = (lm.shoulderL[1] + lm.shoulderR[1]) * 0.5;
+  const armpitY = Math.max(L.crotchY + 0.24 * H, Math.min(L.armpitY, shoulderY - 0.055 * H));
+  const waistY = Math.max(L.crotchY + 0.11 * H, Math.min(armpitY - 0.09 * H, L.waistY));
+  const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
+  const kneeY = (lm.kneeL[1] + lm.kneeR[1]) * 0.5;
+
+  const bibTopY = Math.min(neckBaseY - 0.042 * H, Math.max(bustY + 0.055 * H, armpitY - 0.015 * H));
+  const baseHemY = Math.max(kneeY + 0.020 * H, L.crotchY - 0.15 * H);
+  const hemY = hemLength === 0
+    ? baseHemY
+    : Math.max(L.ly + 0.08 * H, Math.min(waistY - 0.08 * H, baseHemY - hemLength));
+
+  const waistSec = sectionAt(field, waistY, 0.010, 0.14);
+  const waistHalfX = waistSec ? Math.max(0.115 * H, (perim(waistSec.hull) / 4) * 1.05) : L.trunkHalfArmpit * 0.94;
+  const bibHalfTop = Math.min(waistHalfX * 0.72, L.trunkHalfArmpit * 0.62);
+  const bibHalfBot = Math.min(waistHalfX * 0.82, L.trunkHalfArmpit * 0.70);
+  const skirtHalfTop = waistHalfX * 1.04;
+  const skirtHalfHem = skirtHalfTop * (1.06 * Math.max(0.80, 1 + hemFlare));
+
+  // Build 2D apron front panel polygon (CCW)
+  const rawPts: Pt2[] = [
+    [-skirtHalfHem, hemY],
+    [skirtHalfHem, hemY],
+    [skirtHalfTop, waistY],
+    [bibHalfBot, waistY + 0.025 * H],
+    [bibHalfTop, bibTopY],
+    [-bibHalfTop, bibTopY],
+    [-bibHalfBot, waistY + 0.025 * H],
+    [-skirtHalfTop, waistY],
+  ];
+  const boundary: Pt2[] = [];
+  for (let i = 0; i < rawPts.length; i++) {
+    const a = rawPts[i], b = rawPts[(i + 1) % rawPts.length];
+    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(1, Math.round(dist / h));
+    for (let s = 0; s < steps; s++) {
+      boundary.push([a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps]);
+    }
+  }
+  const interior = lattice(boundary, h, 17);
+  const tris2D = meshPanel(boundary, interior, boundary);
+  const all2D: Pt2[] = [...boundary, ...interior];
+  const nVerts = all2D.length;
+
+  // Composite SDF front envelope scan (same non-reentrant strategy as drapePatternTabard)
+  const ridgeZ = L.trunkMidChest[1];
+  const sBuf = [0, 0, 0, 0];
+  const fBuf = [0, 0, 0, 0];
+  const compDist = (px: number, py: number, pz: number): number => {
+    if (!field.sample(px, py, pz, sBuf)) return Infinity;
+    field.sample(px, py, pz, fBuf, field.F);
+    return sBuf[0] - fBuf[0];
+  };
+  const nRows = 44;
+  const zFrontRow = new Float32Array(nRows);
+  const ySpan = Math.max(1e-4, bibTopY - hemY);
+  const zMaxScan = Math.min(field.lo[2] + (field.nz - 1) * field.cs - 0.004, ridgeZ + 0.42);
+  for (let r = 0; r < nRows; r++) {
+    const y = hemY + (r / (nRows - 1)) * ySpan;
+    const hw = y >= waistY ? bibHalfBot : skirtHalfTop;
+    let zf = ridgeZ + 0.06;
+    for (let sx = -4; sx <= 4; sx++) {
+      const x = (sx / 4) * hw;
+      for (let z = zMaxScan; z >= ridgeZ - 0.04; z -= 0.008) {
+        if (compDist(x, y, z) <= 0.015) {
+          if (z > zf) zf = z;
+          break;
+        }
+      }
+    }
+    zFrontRow[r] = zf;
+  }
+  for (let r = nRows - 2; r >= 0; r--) {
+    zFrontRow[r] = Math.max(zFrontRow[r], zFrontRow[r + 1] - 0.002);
+  }
+
+  // Place apron smoothly curved around the front half of the torso/hips
+  const P0 = new Float32Array(nVerts * 3);
+  const uvFlat = new Float64Array(nVerts * 2);
+  const sideArr = new Int8Array(nVerts);
+  for (let i = 0; i < nVerts; i++) {
+    const u = all2D[i][0];
+    const y = all2D[i][1];
+    uvFlat[i * 2] = u;
+    uvFlat[i * 2 + 1] = y;
+    sideArr[i] = 1;
+    const rf = Math.max(0, Math.min(nRows - 1, ((y - hemY) / ySpan) * (nRows - 1)));
+    const r0 = Math.floor(rf), r1 = Math.min(nRows - 1, r0 + 1), rt = rf - r0;
+    const zFront = zFrontRow[r0] * (1 - rt) + zFrontRow[r1] * rt + 0.012;
+    const wRef = Math.max(0.08, y >= waistY ? skirtHalfTop : skirtHalfHem);
+    const theta = (u / wRef) * 0.92; // wrap ~53 deg around each hip side
+    const rx = Math.max(0.09, waistHalfX * 1.06);
+    const rz = Math.max(0.08, zFront - ridgeZ);
+    const px = Math.sin(theta) * rx * (Math.abs(u) / Math.max(Math.abs(Math.sin(theta) * rx), 1e-4) * 0.32 + 0.68);
+    const pz = ridgeZ + Math.cos(theta) * rz;
+    P0[i * 3] = Math.abs(u) < 1e-5 ? 0 : Math.sign(u) * Math.min(Math.abs(u), Math.abs(px));
+    P0[i * 3 + 1] = y;
+    P0[i * 3 + 2] = pz;
+  }
+
+  const T = new Uint32Array(tris2D.length * 3);
+  for (let k = 0; k < tris2D.length; k++) {
+    T[k * 3] = tris2D[k][0];
+    T[k * 3 + 1] = tris2D[k][1];
+    T[k * 3 + 2] = tris2D[k][2];
+  }
+
+  const cloth = new Cloth(
+    { P: P0, tris: T },
+    {
+      bend: 0.55,
+      gap: 0.008,
+      friction: 0.45,
+      damping: 0.20,
+      iters: 4,
+      selfRing: 1,
+      selfTri: false,
+    },
+  );
+  applyFlatRest(cloth, uvFlat, T, nVerts);
+  cloth.setIsoBend(uvFlat, 0.018, 9.8);
+
+  // Pin bib upper corners + waist-tie anchor edges so apron hangs cleanly from neck & waist ties
+  for (let i = 0; i < nVerts; i++) {
+    const u = all2D[i][0], y = all2D[i][1];
+    if (y >= bibTopY - h * 0.9 && Math.abs(u) >= bibHalfTop - h * 1.4) {
+      cloth.pin[i] = 1;
+    }
+    if (Math.abs(y - waistY) <= h * 0.95 && Math.abs(u) >= skirtHalfTop - h * 1.5) {
+      cloth.pin[i] = 1;
+    }
+  }
+
+  const legs = buildLegColumn(field, hemY - 0.08, waistY - 0.06, 0.012, L.crotchY);
+  const frames = Math.round((opts.settleSecs ?? 0.90) * 60);
+  const substeps = 10;
+  for (let f = 0; f < frames; f++) {
+    const k = Math.min(1, f / 20);
+    for (let s = 0; s < substeps; s++) {
+      cloth.step(1 / (60 * substeps), {
+        gravity: [0, -9.8 * k, 0],
+        sdf: field,
+        floorY: 0.008,
+        steps: 1,
+        selfHit: false,
+      });
+      keepOffLegs(cloth, legs, 0.014);
+    }
+  }
+
+  field.pushOut(cloth.x, 0.011);
+  field.exactOut(cloth.x, 0.011);
+  const crossings = smoothCrumples(field, cloth.x, T, 0.011);
+  fairClothSurface(field, cloth.x, T, cloth.pin, 2, 0.25, 0.010);
+
+  // Build canonical front UVs in left half [0.02..0.48] and place straps in right half [0.54..0.96]
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (let i = 0; i < nVerts; i++) {
+    uMin = Math.min(uMin, uvFlat[i * 2]);
+    uMax = Math.max(uMax, uvFlat[i * 2]);
+    vMin = Math.min(vMin, uvFlat[i * 2 + 1]);
+    vMax = Math.max(vMax, uvFlat[i * 2 + 1]);
+  }
+  const span = Math.max(uMax - uMin, vMax - vMin, 1e-4);
+  const scale = 0.44 / span;
+  const apronP: number[] = Array.from(cloth.x);
+  const apronU: number[] = [];
+  const apronSide: number[] = [];
+  for (let i = 0; i < nVerts; i++) {
+    apronU.push(0.03 + (uvFlat[i * 2] - uMin) * scale, 0.04 + (uvFlat[i * 2 + 1] - vMin) * scale);
+    apronSide.push(1);
+  }
+  const apronT: number[] = Array.from(T);
+
+  // Append stitched ribbon straps: (1) waist back-tie band around waistY, (2) neck halter loop
+  const addRibbon = (pts: [number, number, number][], halfW: number, uvX0: number, uvX1: number) => {
+    const base = apronP.length / 3;
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k];
+      const prev = pts[Math.max(0, k - 1)];
+      const next = pts[Math.min(pts.length - 1, k + 1)];
+      const tx = next[0] - prev[0], ty = next[1] - prev[1], tz = next[2] - prev[2];
+      // Ribbon normal points roughly radially outward from body centerline
+      let nx = p[0], ny = 0, nz = p[2] - ridgeZ;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; nz /= nl;
+      // Binormal = tangent x normal
+      let bx = ty * nz - tz * ny;
+      let by = tz * nx - tx * nz;
+      let bz = tx * ny - ty * nx;
+      const bl = Math.hypot(bx, by, bz) || 1;
+      bx /= bl; by /= bl; bz /= bl;
+      const tv = k / Math.max(1, pts.length - 1);
+      apronP.push(p[0] - bx * halfW, p[1] - by * halfW, p[2] - bz * halfW);
+      apronU.push(uvX0, 0.08 + 0.84 * tv);
+      apronSide.push(-1);
+      apronP.push(p[0] + bx * halfW, p[1] + by * halfW, p[2] + bz * halfW);
+      apronU.push(uvX1, 0.08 + 0.84 * tv);
+      apronSide.push(-1);
+    }
+    for (let k = 0; k < pts.length - 1; k++) {
+      const a0 = base + k * 2, a1 = a0 + 1, b0 = a0 + 2, b1 = a0 + 3;
+      apronT.push(a0, b0, a1, a1, b0, b1);
+    }
+  };
+
+  // 1. Waist tie band wrapping cleanly from right hip edge around the back (-Z) to left hip edge
+  // Locate the draped apron's actual right & left waist anchor points so the band joins seamlessly
+  let rightAnchor: [number, number, number] = [waistHalfX, waistY, ridgeZ];
+  let leftAnchor: [number, number, number] = [-waistHalfX, waistY, ridgeZ];
+  let bestR = -Infinity, bestL = Infinity;
+  for (let i = 0; i < nVerts; i++) {
+    const py = cloth.x[i * 3 + 1];
+    if (Math.abs(py - waistY) > h * 1.2) continue;
+    const px = cloth.x[i * 3], pz = cloth.x[i * 3 + 2];
+    if (px > bestR) { bestR = px; rightAnchor = [px, py, pz]; }
+    if (px < bestL) { bestL = px; leftAnchor = [px, py, pz]; }
+  }
+  const angStart = Math.atan2(rightAnchor[2] - ridgeZ, rightAnchor[0]); // near 0 (+X side)
+  const rawEnd = Math.atan2(leftAnchor[2] - ridgeZ, leftAnchor[0]);     // near +/-PI (-X side)
+  const angEnd = rawEnd > 0 ? rawEnd - Math.PI * 2 : rawEnd;            // sweep negatively through -PI/2 (back -Z)
+  const waistRingPts: [number, number, number][] = [];
+  const nWaistSegs = 24;
+  // Cap ray-march strictly inside torso waist radius so hanging sleeves/forearms at waistY are never hit
+  const rScanMax = Math.min(0.22 * (H / 1.68), Math.max(Math.abs(rightAnchor[0]), Math.abs(leftAnchor[0]), waistHalfX) * 1.18);
+  for (let k = 0; k <= nWaistSegs; k++) {
+    const t = k / nWaistSegs;
+    const ang = angStart + (angEnd - angStart) * t;
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    // Ray-march inward from torso envelope along (dx, dz) to hug the composite SDF (body + under-shirt)
+    let rBest = Math.max(waistHalfX * 0.72, 0.08);
+    for (let r = rScanMax; r >= 0.06; r -= 0.004) {
+      if (compDist(dx * r, waistY, ridgeZ + dz * r) <= 0.012) {
+        rBest = Math.min(rScanMax, r + 0.011);
+        break;
+      }
+    }
+    if (k === 0) waistRingPts.push(rightAnchor);
+    else if (k === nWaistSegs) waistRingPts.push(leftAnchor);
+    else waistRingPts.push([dx * rBest, waistY, ridgeZ + dz * rBest]);
+  }
+  addRibbon(waistRingPts, 0.014 * H, 0.56, 0.68);
+
+  // 2. Neck halter loop arching cleanly from draped bib top-right around the nape to draped bib top-left
+  let bibRight: [number, number, number] = [bibHalfTop, bibTopY, zFrontRow[nRows - 1] + 0.012];
+  let bibLeft: [number, number, number] = [-bibHalfTop, bibTopY, zFrontRow[nRows - 1] + 0.012];
+  let bestBibR = -Infinity, bestBibL = Infinity;
+  for (let i = 0; i < nVerts; i++) {
+    if (all2D[i][1] < bibTopY - h * 1.1) continue;
+    const px = cloth.x[i * 3], py = cloth.x[i * 3 + 1], pz = cloth.x[i * 3 + 2];
+    if (px > bestBibR) { bestBibR = px; bibRight = [px, py, pz]; }
+    if (px < bestBibL) { bestBibL = px; bibLeft = [px, py, pz]; }
+  }
+  const neckLoopPts: [number, number, number][] = [];
+  const nNeckSegs = 20;
+  const neckR = Math.max(0.062 * H, L.neckHalf + 0.022 * H);
+  for (let k = 0; k <= nNeckSegs; k++) {
+    const t = k / nNeckSegs;
+    let px: number, py: number, pz: number;
+    if (t < 0.30) {
+      const u = t / 0.30;
+      px = bibRight[0] * (1 - u) + neckR * u;
+      py = bibRight[1] * (1 - u) + (neckBaseY + 0.012 * H) * u;
+      pz = bibRight[2] * (1 - u) + (ridgeZ + 0.012 * H) * u;
+    } else if (t <= 0.70) {
+      const u = (t - 0.30) / 0.40;
+      const ang = -u * Math.PI; // right neck -> back nape (-Z) -> left neck
+      px = Math.cos(ang) * neckR;
+      py = neckBaseY + 0.015 * H + Math.sin(u * Math.PI) * 0.008 * H;
+      pz = ridgeZ + Math.sin(ang) * neckR * 0.96;
+    } else {
+      const u = (t - 0.70) / 0.30;
+      px = -neckR * (1 - u) + bibLeft[0] * u;
+      py = (neckBaseY + 0.012 * H) * (1 - u) + bibLeft[1] * u;
+      pz = (ridgeZ + 0.012 * H) * (1 - u) + bibLeft[2] * u;
+    }
+    neckLoopPts.push([px, py, pz]);
+  }
+  addRibbon(neckLoopPts, 0.011 * H, 0.74, 0.84);
+
+  const outP = new Float32Array(apronP);
+  // Push newly added strap vertices cleanly outside BodyField so straps sit on top of shirt/neck
+  const strapSlice = outP.subarray(nVerts * 3);
+  field.pushOut(strapSlice, 0.011);
+  field.exactOut(strapSlice, 0.010);
+
+  const outU = new Float32Array(apronU);
+  const outSide = new Int8Array(apronSide);
+  const outT = new Uint32Array(apronT);
+  const normals = computeNormals(outP, outT);
+  const strain95 = flatStrain95(cloth.x, T, uvFlat, nVerts, null);
+  const insideCount = field.insideCount(cloth.x, 0.001);
+
+  let coverage: GarmentCoverageReport | undefined;
+  if (opts.runCoverage !== false) {
+    coverage = inspectGarmentCoverage({ P: bodyP, T: bodyTris }, { P: outP, T: outT }, 'garment.apron');
+  }
+
+  return {
+    name: 'garment.apron',
+    kind: 'apron',
+    positions: outP,
+    normals,
+    uvs: outU,
+    indices: outT,
+    panelSide: outSide,
+    weightMode: 'torso',
+    uvScale: scale,
+    beltBandY: [waistY - 0.018 * H, waistY + 0.018 * H],
+    stats: {
+      verts: outP.length / 3,
+      tris: outT.length / 3,
+      drapeMs: Math.round(performance.now() - t0),
+      strain95: Number(strain95.toFixed(4)),
+      insideCount,
+      selfCrossings: crossings,
+      coverage,
+    },
+  };
+}
+
 // ── 4. Visible Tailored Waist Belt / Cloth Sash ──────────────────────────────
 
 function hullRayRadius(hull: Pt2[], cx: number, cz: number, dx: number, dz: number): number {
@@ -1900,11 +2586,16 @@ export function drapeFullWardrobe(
       runCoverage: req.runCoverage,
     });
     garments.push(topResult);
-    field.addLayer(topResult.positions, req.cloakStyle === 'tabard' ? 0.008 : 0.006, 0.018);
+    const hasLayeredOuter =
+      req.cloakStyle === 'tabard' ||
+      req.cloakStyle === 'coat' ||
+      req.cloakStyle === 'waistcoat' ||
+      req.cloakStyle === 'apron';
+    field.addLayer(topResult.positions, hasLayeredOuter ? 0.008 : 0.006, 0.018);
     field.smoothLayers(0.65);
   }
 
-  // Layer 3a: Open-sided heraldic tabard (sits under the waist belt)
+  // Layer 3a: Open-sided heraldic tabard, sleeveless waistcoat, or work apron (sit cleanly over top/bottom)
   if (req.cloakStyle === 'tabard') {
     outerResult = drapePatternTabard(morph, bodyTris, {
       fit: req.fit,
@@ -1913,6 +2604,33 @@ export function drapeFullWardrobe(
       hemFlare,
       edgeLength: clothEdge,
       belted,
+      field,
+      runCoverage: req.runCoverage,
+    });
+    garments.push(outerResult);
+    field.addLayer(outerResult.positions, 0.006, 0.018);
+    field.smoothLayers(0.65);
+  } else if (req.cloakStyle === 'waistcoat') {
+    outerResult = drapePatternOpenCoat(morph, bodyTris, {
+      style: 'waistcoat',
+      fit: req.fit,
+      fullness,
+      hemLength,
+      neckDepth,
+      hemFlare,
+      edgeLength: clothEdge,
+      field,
+      runCoverage: req.runCoverage,
+    });
+    garments.push(outerResult);
+    field.addLayer(outerResult.positions, 0.006, 0.018);
+    field.smoothLayers(0.65);
+  } else if (req.cloakStyle === 'apron') {
+    outerResult = drapePatternApron(morph, bodyTris, {
+      fit: req.fit,
+      hemLength,
+      hemFlare,
+      edgeLength: clothEdge,
       field,
       runCoverage: req.runCoverage,
     });
@@ -1978,7 +2696,7 @@ export function drapeFullWardrobe(
     garments.push(beltResult);
   }
 
-  // Layer 7: Draped Cloak / Short Cape (flows cleanly outside tunics, robes, and forged steel cuirass/pauldrons)
+  // Layer 7: Draped Cloak / Short Cape / Open-Front Frock Coat (flows cleanly outside belted shirt, trousers & armor)
   if (req.cloakStyle === 'short' || req.cloakStyle === 'long') {
     outerResult = drapePatternCloak(morph, bodyTris, {
       style: req.cloakStyle,
@@ -1988,6 +2706,22 @@ export function drapeFullWardrobe(
     });
     garments.push(outerResult);
     // Stack cloak onto BodyField so 1D draped long hair & ponytails flow cleanly outside the cape
+    field.addLayer(outerResult.positions, 0.008, 0.018);
+    field.smoothLayers(0.65);
+  } else if (req.cloakStyle === 'coat') {
+    outerResult = drapePatternOpenCoat(morph, bodyTris, {
+      style: 'coat',
+      fit: req.fit,
+      fullness,
+      hemLength,
+      sleeveLength,
+      neckDepth,
+      hemFlare,
+      edgeLength: clothEdge,
+      field,
+      runCoverage: req.runCoverage,
+    });
+    garments.push(outerResult);
     field.addLayer(outerResult.positions, 0.008, 0.018);
     field.smoothLayers(0.65);
   }
@@ -2113,6 +2847,10 @@ function allowedSkinRegionsForGarment(kind: DrapedGarmentResult['kind']): readon
     case 'tabard':
     case 'belt':
       return [0];
+    case 'apron':
+      return [0, 7, 8];
+    case 'coat':
+    case 'waistcoat':
     case 'tunic':
     case 'robe':
     case 'shirt':

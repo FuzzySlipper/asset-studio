@@ -1036,7 +1036,7 @@ export function buildMpfbSurfaces(
 
   const materialFor = (kind: DrapedGarmentResult['kind']): MeshStandardMaterial => {
     if (kind === 'armor') return materials.armor;
-    if (kind === 'cloak' || kind === 'tabard') return materials.cloak;
+    if (kind === 'cloak' || kind === 'tabard' || kind === 'coat' || kind === 'waistcoat' || kind === 'apron') return materials.cloak;
     if (kind === 'trousers' || kind === 'breeches' || kind === 'jeans' || kind === 'shorts' || kind === 'skirt') return materials.bottom;
     if (kind === 'boots' || kind === 'sneakers') return materials.shoe;
     if (kind === 'belt') return materials.accent;

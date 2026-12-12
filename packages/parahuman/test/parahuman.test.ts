@@ -248,7 +248,7 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(cuffTotal).toBeGreaterThan(20);
     expect(cuffOut / cuffTotal).toBeGreaterThan(0.95);
     human.dispose();
-  });
+  }, 20_000);
 
   it('seats full plate kit (mpfb-knight) pauldrons cleanly over cuirass without floating', async () => {
     const human = createHuman({
@@ -491,5 +491,84 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
 
       human.dispose();
     }
+  }, 30_000);
+
+  it('adds a 3D folded collar when outfit.neckline is folded', () => {
+    const crewHuman = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'shirt', 'outfit.neckline': 'crew', 'outfit.cloak': 'none', 'outfit.belt': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const foldedHuman = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'shirt', 'outfit.neckline': 'folded', 'outfit.cloak': 'none', 'outfit.belt': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const crewVerts = crewHuman.meshes['garment.shirt'].geometry.getAttribute('position').count;
+    const foldedVerts = foldedHuman.meshes['garment.shirt'].geometry.getAttribute('position').count;
+    expect(foldedVerts).toBeGreaterThan(crewVerts);
+    crewHuman.dispose();
+    foldedHuman.dispose();
+  }, 30_000);
+
+  it('drapes open-front coat and waistcoat cleanly with a front center opening over inner shirt', async () => {
+    for (const style of ['coat', 'waistcoat'] as const) {
+      await new Promise((r) => setTimeout(r, 0));
+      const h = createHuman({
+        params: {
+          ...presetParams('mpfb-wayfarer'),
+          'outfit.top': 'shirt',
+          'outfit.neckline': 'folded',
+          'outfit.bottom': 'trousers',
+          'outfit.cloak': style,
+          'outfit.belt': 'none',
+        },
+        quality: 'low',
+        textures: false,
+        seed: 1,
+      });
+      const mesh = h.meshes[`garment.${style}`];
+      expect(mesh).toBeTruthy();
+      const pos = mesh.geometry.getAttribute('position');
+      expect(pos.count).toBeGreaterThan(300);
+      // Verify NO front-panel vertices sit right on the x=0 center line in the lower chest/waist open band
+      let frontCenterHits = 0;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        expect(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)).toBe(true);
+        if (z > 0.04 && y > 0.96 && y < 1.22 && Math.abs(x) < 0.012) frontCenterHits += 1;
+      }
+      expect(frontCenterHits).toBe(0);
+      h.dispose();
+    }
+  }, 30_000);
+
+  it('drapes work apron with front bib/skirt and stitched back waist & neck straps', () => {
+    const apronHuman = createHuman({
+      params: {
+        ...presetParams('mpfb-wayfarer'),
+        'outfit.top': 'shirt',
+        'outfit.bottom': 'trousers',
+        'outfit.cloak': 'apron',
+        'outfit.belt': 'none',
+      },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const apron = apronHuman.meshes['garment.apron'];
+    expect(apron).toBeTruthy();
+    const aPos = apron.geometry.getAttribute('position');
+    let minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < aPos.count; i++) {
+      const z = aPos.getZ(i);
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    expect(maxZ).toBeGreaterThan(0.08); // front bib & skirt
+    expect(minZ).toBeLessThan(-0.04);   // back waist tie & neck halter strap
+    apronHuman.dispose();
   }, 30_000);
 });

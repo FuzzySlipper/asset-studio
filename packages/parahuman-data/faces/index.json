@@ -2,6 +2,26 @@
   "schema": "parahuman-faces-index/1",
   "layers": [
     {
+      "id": "amiga-acolyte",
+      "slot": "brows",
+      "label": "Amiga Sun Temple Acolyte Face (Bronze Western RPG)",
+      "file": "brows/amiga-acolyte.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#512e21",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "acolyte",
+        "temple",
+        "bronze",
+        "warm",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-alchemist",
       "slot": "brows",
       "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
@@ -19,6 +39,45 @@
         "scholar",
         "blue-eyes",
         "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-assassin",
+      "slot": "brows",
+      "label": "Amiga Royal Assassin Face (Poised Western RPG)",
+      "file": "brows/amiga-assassin.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#37353b",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "assassin",
+        "rogue",
+        "stealth",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-bard",
+      "slot": "brows",
+      "label": "Amiga Travelling Bard Face (Cheerful Western RPG)",
+      "file": "brows/amiga-bard.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#6a3121",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bard",
+        "minstrel",
+        "young",
+        "cheerful",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -154,6 +213,45 @@
         "pixel",
         "heroine",
         "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-hunter",
+      "slot": "brows",
+      "label": "Frost Hunter (Wind-Burned Nordic, Icy Blue Eyes)",
+      "file": "brows/amiga-hunter.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#754927",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "nordic",
+        "hunter",
+        "rugged",
+        "windburned",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-knight",
+      "slot": "brows",
+      "label": "Amiga Citadel Knight Face (Noble Warrior Woman)",
+      "file": "brows/amiga-knight.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#341d16",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "knight",
+        "paladin",
+        "soldier",
+        "noble",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -375,6 +473,26 @@
       "source": "nb3-face-closeup"
     },
     {
+      "id": "amiga-watchman",
+      "slot": "brows",
+      "label": "Amiga Town Watchman Face (Weathered Square-Jawed Guard)",
+      "file": "brows/amiga-watchman.png",
+      "blendMode": "tint-alpha",
+      "defaultTint": "#583526",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "watchman",
+        "guard",
+        "veteran",
+        "stubble",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-wizard",
       "slot": "brows",
       "label": "Amiga Elder Wizard (Weathered Male)",
@@ -410,6 +528,26 @@
       "source": "nb3-face-closeup"
     },
     {
+      "id": "amiga-acolyte",
+      "slot": "complexion",
+      "label": "Amiga Sun Temple Acolyte Face (Bronze Western RPG)",
+      "file": "complexion/amiga-acolyte.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "acolyte",
+        "temple",
+        "bronze",
+        "warm",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-alchemist",
       "slot": "complexion",
       "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
@@ -427,6 +565,45 @@
         "scholar",
         "blue-eyes",
         "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-assassin",
+      "slot": "complexion",
+      "label": "Amiga Royal Assassin Face (Poised Western RPG)",
+      "file": "complexion/amiga-assassin.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "assassin",
+        "rogue",
+        "stealth",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-bard",
+      "slot": "complexion",
+      "label": "Amiga Travelling Bard Face (Cheerful Western RPG)",
+      "file": "complexion/amiga-bard.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bard",
+        "minstrel",
+        "young",
+        "cheerful",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -562,6 +739,45 @@
         "pixel",
         "heroine",
         "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-hunter",
+      "slot": "complexion",
+      "label": "Frost Hunter (Wind-Burned Nordic, Icy Blue Eyes)",
+      "file": "complexion/amiga-hunter.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "nordic",
+        "hunter",
+        "rugged",
+        "windburned",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-knight",
+      "slot": "complexion",
+      "label": "Amiga Citadel Knight Face (Noble Warrior Woman)",
+      "file": "complexion/amiga-knight.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "knight",
+        "paladin",
+        "soldier",
+        "noble",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -783,6 +999,26 @@
       "source": "nb3-face-closeup"
     },
     {
+      "id": "amiga-watchman",
+      "slot": "complexion",
+      "label": "Amiga Town Watchman Face (Weathered Square-Jawed Guard)",
+      "file": "complexion/amiga-watchman.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "watchman",
+        "guard",
+        "veteran",
+        "stubble",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-wizard",
       "slot": "complexion",
       "label": "Amiga Elder Wizard (Weathered Male)",
@@ -871,6 +1107,26 @@
       "source": "procedural-canonical"
     },
     {
+      "id": "amiga-acolyte",
+      "slot": "eyes",
+      "label": "Amiga Sun Temple Acolyte Face (Bronze Western RPG)",
+      "file": "eyes/amiga-acolyte.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "acolyte",
+        "temple",
+        "bronze",
+        "warm",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-alchemist",
       "slot": "eyes",
       "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
@@ -888,6 +1144,45 @@
         "scholar",
         "blue-eyes",
         "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-assassin",
+      "slot": "eyes",
+      "label": "Amiga Royal Assassin Face (Poised Western RPG)",
+      "file": "eyes/amiga-assassin.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "assassin",
+        "rogue",
+        "stealth",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-bard",
+      "slot": "eyes",
+      "label": "Amiga Travelling Bard Face (Cheerful Western RPG)",
+      "file": "eyes/amiga-bard.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bard",
+        "minstrel",
+        "young",
+        "cheerful",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -1023,6 +1318,45 @@
         "pixel",
         "heroine",
         "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-hunter",
+      "slot": "eyes",
+      "label": "Frost Hunter (Wind-Burned Nordic, Icy Blue Eyes)",
+      "file": "eyes/amiga-hunter.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "nordic",
+        "hunter",
+        "rugged",
+        "windburned",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-knight",
+      "slot": "eyes",
+      "label": "Amiga Citadel Knight Face (Noble Warrior Woman)",
+      "file": "eyes/amiga-knight.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "knight",
+        "paladin",
+        "soldier",
+        "noble",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -1244,6 +1578,26 @@
       "source": "nb3-face-closeup"
     },
     {
+      "id": "amiga-watchman",
+      "slot": "eyes",
+      "label": "Amiga Town Watchman Face (Weathered Square-Jawed Guard)",
+      "file": "eyes/amiga-watchman.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "watchman",
+        "guard",
+        "veteran",
+        "stubble",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-wizard",
       "slot": "eyes",
       "label": "Amiga Elder Wizard (Weathered Male)",
@@ -1375,6 +1729,26 @@
       "source": "procedural-iris"
     },
     {
+      "id": "amiga-acolyte",
+      "slot": "lips",
+      "label": "Amiga Sun Temple Acolyte Face (Bronze Western RPG)",
+      "file": "lips/amiga-acolyte.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#6e2c24",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "acolyte",
+        "temple",
+        "bronze",
+        "warm",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-alchemist",
       "slot": "lips",
       "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
@@ -1392,6 +1766,45 @@
         "scholar",
         "blue-eyes",
         "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-assassin",
+      "slot": "lips",
+      "label": "Amiga Royal Assassin Face (Poised Western RPG)",
+      "file": "lips/amiga-assassin.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#ad4f49",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "assassin",
+        "rogue",
+        "stealth",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-bard",
+      "slot": "lips",
+      "label": "Amiga Travelling Bard Face (Cheerful Western RPG)",
+      "file": "lips/amiga-bard.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#da8164",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bard",
+        "minstrel",
+        "young",
+        "cheerful",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -1527,6 +1940,45 @@
         "pixel",
         "heroine",
         "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-hunter",
+      "slot": "lips",
+      "label": "Frost Hunter (Wind-Burned Nordic, Icy Blue Eyes)",
+      "file": "lips/amiga-hunter.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#6b3125",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "nordic",
+        "hunter",
+        "rugged",
+        "windburned",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-knight",
+      "slot": "lips",
+      "label": "Amiga Citadel Knight Face (Noble Warrior Woman)",
+      "file": "lips/amiga-knight.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#622820",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "knight",
+        "paladin",
+        "soldier",
+        "noble",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -1748,6 +2200,26 @@
       "source": "nb3-face-closeup"
     },
     {
+      "id": "amiga-watchman",
+      "slot": "lips",
+      "label": "Amiga Town Watchman Face (Weathered Square-Jawed Guard)",
+      "file": "lips/amiga-watchman.png",
+      "blendMode": "lip-blend",
+      "defaultTint": "#974e3b",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "watchman",
+        "guard",
+        "veteran",
+        "stubble",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-wizard",
       "slot": "lips",
       "label": "Amiga Elder Wizard (Weathered Male)",
@@ -1783,6 +2255,26 @@
       "source": "nb3-face-closeup"
     },
     {
+      "id": "amiga-acolyte",
+      "slot": "nose",
+      "label": "Amiga Sun Temple Acolyte Face (Bronze Western RPG)",
+      "file": "nose/amiga-acolyte.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "acolyte",
+        "temple",
+        "bronze",
+        "warm",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
       "id": "amiga-alchemist",
       "slot": "nose",
       "label": "Amiga Aristocratic Court Alchemist (Clean-Shaven)",
@@ -1800,6 +2292,45 @@
         "scholar",
         "blue-eyes",
         "clean-shaven"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-assassin",
+      "slot": "nose",
+      "label": "Amiga Royal Assassin Face (Poised Western RPG)",
+      "file": "nose/amiga-assassin.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "assassin",
+        "rogue",
+        "stealth",
+        "western-rpg"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-bard",
+      "slot": "nose",
+      "label": "Amiga Travelling Bard Face (Cheerful Western RPG)",
+      "file": "nose/amiga-bard.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "bard",
+        "minstrel",
+        "young",
+        "cheerful",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -1935,6 +2466,45 @@
         "pixel",
         "heroine",
         "warm"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-hunter",
+      "slot": "nose",
+      "label": "Frost Hunter (Wind-Burned Nordic, Icy Blue Eyes)",
+      "file": "nose/amiga-hunter.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "pixel",
+        "male",
+        "nordic",
+        "hunter",
+        "rugged",
+        "windburned",
+        "blue-eyes"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-knight",
+      "slot": "nose",
+      "label": "Amiga Citadel Knight Face (Noble Warrior Woman)",
+      "file": "nose/amiga-knight.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "female",
+        "knight",
+        "paladin",
+        "soldier",
+        "noble",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },
@@ -2152,6 +2722,26 @@
         "veteran",
         "stern",
         "unisex"
+      ],
+      "source": "nb3-face-closeup"
+    },
+    {
+      "id": "amiga-watchman",
+      "slot": "nose",
+      "label": "Amiga Town Watchman Face (Weathered Square-Jawed Guard)",
+      "file": "nose/amiga-watchman.png",
+      "blendMode": "shade-ratio",
+      "defaultTint": "#ffffff",
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "male",
+        "watchman",
+        "guard",
+        "veteran",
+        "stubble",
+        "western-rpg"
       ],
       "source": "nb3-face-closeup"
     },

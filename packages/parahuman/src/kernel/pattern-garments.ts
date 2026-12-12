@@ -18,9 +18,9 @@ import { loadMpfbMesh } from './pack-reader';
 import type { MorphEvaluation } from './types';
 
 export type PatternTunicStyle = 'tunic' | 'robe' | 'shirt' | 'longsleeve' | 'tee' | 'tank' | 'jerkin';
-export type PatternNecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin';
+export type PatternNecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
 export type PatternBottomStyle = 'trousers' | 'breeches' | 'jeans' | 'shorts' | 'skirt';
-export type PatternCloakStyle = 'short' | 'long' | 'tabard';
+export type PatternCloakStyle = 'short' | 'long' | 'tabard' | 'coat' | 'waistcoat' | 'apron';
 export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
 export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers';
 
@@ -95,6 +95,9 @@ export type GarmentKind =
   | 'skirt'
   | 'cloak'
   | 'tabard'
+  | 'coat'
+  | 'waistcoat'
+  | 'apron'
   | 'belt'
   | 'boots'
   | 'sneakers'
@@ -480,6 +483,17 @@ function buildNeckCurve(rPt: Pt2, lPt: Pt2, depth: number, style: PatternNecklin
       ...lerpSeg(cornerL, lPt, 4, true),
     ];
   }
+  if (style === 'folded') {
+    // High collar base with a crisp V-notch at front center; 3D folded turnover flange is extruded post-drape.
+    const rise = 0.012;
+    const drop = Math.max(0.036, depth * 0.42);
+    return [
+      ...lerpSeg(rPt, [w * 0.56, y0 + rise], 3, false),
+      ...lerpSeg([w * 0.56, y0 + rise], [0, y0 - drop], 4, false),
+      ...lerpSeg([0, y0 - drop], [-w * 0.56, y0 + rise], 4, false),
+      ...lerpSeg([-w * 0.56, y0 + rise], lPt, 3, true),
+    ];
+  }
   // mandarin: snug stand-up collar rising slightly above the clavicle line with a small front notch
   const rise = Math.max(0.014, 0.024 - Math.max(0, depth - 0.08) * 0.25);
   const notch = Math.max(0.008, depth * 0.22);
@@ -698,6 +712,361 @@ export function buildTunicMesh(o: PatternOutline, h: number, backOutline?: Patte
     h,
     nF: TF.length,
   };
+}
+
+/**
+ * Build two independent left/right front half-panel outlines for an open-front coat or waistcoat
+ * sharing the exact shoulder, underarm, and side seam coordinates of the full back outline.
+ */
+export function buildOpenFrontOutlines(
+  m: TunicSpec,
+  frontGapAt: (y: number) => number,
+): { frontR: PatternOutline; frontL: PatternOutline; back: PatternOutline } {
+  const W = (y: number): number => {
+    const s = m.sides;
+    if (y >= s[0][0]) return s[0][1];
+    for (let k = 1; k < s.length; k++) {
+      if (y >= s[k][0]) {
+        const t = (y - s[k][0]) / (s[k - 1][0] - s[k][0] || 1e-6);
+        return s[k][1] + t * (s[k - 1][1] - s[k][1]);
+      }
+    }
+    return s[s.length - 1][1];
+  };
+
+  const back = buildTunicOutline({
+    ...m,
+    neckline: m.neckline === 'folded' || m.neckline === 'mandarin' ? 'mandarin' : 'crew',
+    neckDepth: Math.min(0.036, m.neckDepth * 0.45),
+  });
+
+  const top = m.top;
+  const tip = top[top.length - 1];
+  let under: Pt2 | null = null;
+  if (m.sleeve) {
+    const a = top[top.length - 2];
+    const dx = tip[0] - a[0], dy = tip[1] - a[1], l = Math.hypot(dx, dy) || 1;
+    const w = m.sleeve.width;
+    const sg = dx > 0 ? 1 : -1;
+    under = [tip[0] + (sg * dy / l) * w, tip[1] - (sg * dx / l) * w];
+  }
+
+  const sideR: Pt2[] = [];
+  for (let k = m.sides.length - 1; k >= 0; k--) {
+    if (m.sides[k][0] > m.hemY && m.sides[k][0] < m.armholeY) sideR.push([m.sides[k][1], m.sides[k][0]]);
+  }
+
+  const neckInner = top[0];
+  const lapelBreakY = Math.max(m.hemY + 0.08, neckInner[1] - m.neckDepth);
+  const frontEdgePtsR: Pt2[] = [];
+  // Upper lapel edge from shoulder-neck corner to lapel break
+  const nLapel = 5;
+  for (let k = 0; k <= nLapel; k++) {
+    const t = k / nLapel;
+    const y = neckInner[1] + (lapelBreakY - neckInner[1]) * t;
+    const gx = Math.max(0.012, Math.min(W(y) * 0.45, neckInner[0] * (1 - t) + frontGapAt(y) * t));
+    frontEdgePtsR.push([gx, y]);
+  }
+  // Vertical open front edge from lapel break down to hem
+  const nVert = 8;
+  for (let k = 1; k <= nVert; k++) {
+    const t = k / nVert;
+    const y = lapelBreakY + (m.hemY - lapelBreakY) * t;
+    const gx = Math.max(0.012, Math.min(W(y) * 0.48, frontGapAt(y)));
+    frontEdgePtsR.push([gx, y]);
+  }
+
+  const hemGapR = frontEdgePtsR[frontEdgePtsR.length - 1];
+  const hemR: Pt2 = [W(m.hemY), m.hemY];
+  const segsR: [Pt2[], string, boolean][] = [
+    [[hemGapR, hemR], 'hem', false],
+    [[hemR, ...sideR, [W(m.armholeY), m.armholeY]], 'side', true],
+  ];
+  if (under) {
+    segsR.push([[[W(m.armholeY), m.armholeY], under], 'underarm', true]);
+    segsR.push([[under, tip], 'cuff', false]);
+  } else {
+    segsR.push([[[W(m.armholeY), m.armholeY], tip], 'armhole', false]);
+  }
+  segsR.push([top.slice().reverse(), 'shoulder', true]);
+  segsR.push([frontEdgePtsR.slice(0, nLapel + 1), 'lapel', false]);
+  segsR.push([frontEdgePtsR.slice(nLapel), 'front-open', false]);
+
+  const assemble = (segs: [Pt2[], string, boolean][]): PatternOutline => {
+    const outline: Pt2[] = [], seam: boolean[] = [], kinds: string[] = [];
+    for (const [pts, kind, sm] of segs) {
+      for (let k = 0; k < pts.length - 1; k++) {
+        outline.push(pts[k]);
+        seam.push(sm);
+        kinds.push(kind);
+      }
+    }
+    return { outline, seam, kinds, W };
+  };
+
+  // Mirror right half-panel to left half-panel (reversed winding to stay CCW in 2D!)
+  const mirrorPts = (pts: Pt2[]): Pt2[] => pts.slice().reverse().map((p) => [-p[0], p[1]]);
+  const segsL: [Pt2[], string, boolean][] = segsR.slice().reverse().map(([pts, kind, sm]) => [mirrorPts(pts), kind, sm]);
+
+  return { frontR: assemble(segsR), frontL: assemble(segsL), back };
+}
+
+/**
+ * Triangulate and stitch two separate open-front half-panels onto a continuous back panel.
+ */
+export function buildOpenFrontMesh(
+  frontR: PatternOutline,
+  frontL: PatternOutline,
+  backOutline: PatternOutline,
+  h: number,
+): PatternMesh2D {
+  const fR = resamplePatternOutline(frontR, h);
+  const fL = resamplePatternOutline(frontL, h);
+  const back = resamplePatternOutline(backOutline, h);
+
+  const intR = lattice(fR.pts, h, 7);
+  const TR = meshPanel(fR.pts, intR, fR.pts);
+  const intL = lattice(fL.pts, h, 11);
+  const TL = meshPanel(fL.pts, intL, fL.pts);
+  const intB = lattice(back.pts, h, 13);
+  const TB = meshPanel(back.pts, intB, back.pts);
+
+  const uv: number[] = [], side: number[] = [], open: number[] = [], kind: string[] = [];
+  const seamLookup = new Map<string, number>();
+  const keyOf = (p: Pt2) => `${Math.round(p[0] * 10000)},${Math.round(p[1] * 10000)}`;
+
+  const mapR = new Int32Array(fR.pts.length);
+  for (let i = 0; i < fR.pts.length; i++) {
+    const idx = uv.length / 2;
+    mapR[i] = idx;
+    uv.push(fR.pts[i][0], fR.pts[i][1]);
+    side.push(fR.onSeam[i] ? 0 : 1);
+    open.push(fR.onSeam[i] ? 0 : 1);
+    kind.push(fR.kinds[i]);
+    if (fR.onSeam[i]) seamLookup.set(keyOf(fR.pts[i]), idx);
+  }
+  const mapL = new Int32Array(fL.pts.length);
+  for (let i = 0; i < fL.pts.length; i++) {
+    const idx = uv.length / 2;
+    mapL[i] = idx;
+    uv.push(fL.pts[i][0], fL.pts[i][1]);
+    side.push(fL.onSeam[i] ? 0 : 1);
+    open.push(fL.onSeam[i] ? 0 : 1);
+    kind.push(fL.kinds[i]);
+    if (fL.onSeam[i]) seamLookup.set(keyOf(fL.pts[i]), idx);
+  }
+  const nb = uv.length / 2;
+
+  const mapB = new Int32Array(back.pts.length);
+  for (let j = 0; j < back.pts.length; j++) {
+    const matched = back.onSeam[j] ? seamLookup.get(keyOf(back.pts[j])) : undefined;
+    if (matched !== undefined) {
+      mapB[j] = matched;
+    } else {
+      mapB[j] = uv.length / 2;
+      uv.push(back.pts[j][0], back.pts[j][1]);
+      side.push(-1);
+      open.push(1);
+      kind.push(back.kinds[j]);
+    }
+  }
+
+  const r0 = uv.length / 2;
+  for (const p of intR) { uv.push(p[0], p[1]); side.push(1); open.push(0); kind.push(''); }
+  const l0 = uv.length / 2;
+  for (const p of intL) { uv.push(p[0], p[1]); side.push(1); open.push(0); kind.push(''); }
+  const b0 = uv.length / 2;
+  for (const p of intB) { uv.push(p[0], p[1]); side.push(-1); open.push(0); kind.push(''); }
+
+  const T: number[] = [];
+  for (const t of TR) T.push(t[0] < fR.pts.length ? mapR[t[0]] : r0 + t[0] - fR.pts.length, t[1] < fR.pts.length ? mapR[t[1]] : r0 + t[1] - fR.pts.length, t[2] < fR.pts.length ? mapR[t[2]] : r0 + t[2] - fR.pts.length);
+  for (const t of TL) T.push(t[0] < fL.pts.length ? mapL[t[0]] : l0 + t[0] - fL.pts.length, t[1] < fL.pts.length ? mapL[t[1]] : l0 + t[1] - fL.pts.length, t[2] < fL.pts.length ? mapL[t[2]] : l0 + t[2] - fL.pts.length);
+  for (const t of TB) {
+    const a = t[0] < back.pts.length ? mapB[t[0]] : b0 + t[0] - back.pts.length;
+    const b = t[1] < back.pts.length ? mapB[t[1]] : b0 + t[1] - back.pts.length;
+    const c = t[2] < back.pts.length ? mapB[t[2]] : b0 + t[2] - back.pts.length;
+    T.push(a, c, b);
+  }
+
+  return {
+    uv: new Float64Array(uv),
+    side: new Int8Array(side),
+    open: new Uint8Array(open),
+    kind,
+    T: new Uint32Array(T),
+    n: uv.length / 2,
+    nb,
+    h,
+    nF: TR.length + TL.length,
+  };
+}
+
+/**
+ * Append a 3D folded turn-down collar (and optional turned-back coat lapels) along boundary edges
+ * of a packed garment mesh, pushing the folded flap cleanly outside the composite BodyField.
+ */
+export function appendFoldedCollarAndLapels(
+  packed: { P: Float32Array; U: Float32Array; T: Uint32Array; panelSide: Int8Array; scale: number },
+  field: BodyField,
+  neckCenter: [number, number, number],
+  H: number,
+  opts: {
+    neckMaxY: number;
+    neckMinY: number;
+    collarWidth?: number;
+    collarStand?: number;
+    addLapels?: boolean;
+    lapelMinY?: number;
+    lapelWidth?: number;
+  },
+): { P: Float32Array; U: Float32Array; T: Uint32Array; panelSide: Int8Array; scale: number } {
+  const nv = packed.P.length / 3;
+  const nT = packed.T.length / 3;
+  // Find TRUE open boundary edges by spatial vertex identity (so stitched shoulder/side seams
+  // that packTwoPanels duplicated for front/back UV islands are never mistaken for open edges).
+  const posKey = (vi: number): string =>
+    `${Math.round(packed.P[vi * 3] * 2000)}_${Math.round(packed.P[vi * 3 + 1] * 2000)}_${Math.round(packed.P[vi * 3 + 2] * 2000)}`;
+  const vKeys = new Array<string>(nv);
+  for (let i = 0; i < nv; i++) vKeys[i] = posKey(i);
+
+  const edgeCounts = new Map<string, { a: number; b: number; count: number }>();
+  for (let t = 0; t < nT; t++) {
+    const tri = [packed.T[t * 3], packed.T[t * 3 + 1], packed.T[t * 3 + 2]];
+    for (let e = 0; e < 3; e++) {
+      const a = tri[e], b = tri[(e + 1) % 3];
+      const ka = vKeys[a], kb = vKeys[b];
+      const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const rec = edgeCounts.get(key);
+      if (rec) rec.count += 1;
+      else edgeCounts.set(key, { a, b, count: 1 });
+    }
+  }
+
+  const extraP: number[] = [];
+  const extraU: number[] = [];
+  const extraSide: number[] = [];
+  const extraT: number[] = [];
+  const stand = opts.collarStand ?? 0.015 * H;
+  const flapW = opts.collarWidth ?? 0.030 * H;
+  const lapelW = opts.lapelWidth ?? 0.034 * H;
+  const lapelMinY = opts.lapelMinY ?? (neckCenter[1] - 0.16 * H);
+
+  const addFlange = (edges: Array<[number, number]>, isLapel: boolean) => {
+    if (edges.length === 0) return;
+    const vertMap = new Map<number, [number, number]>(); // baseIdx -> [midIdx, tipIdx]
+    const getOrCreate = (vi: number): [number, number] => {
+      const ex = vertMap.get(vi);
+      if (ex) return ex;
+      const px = packed.P[vi * 3], py = packed.P[vi * 3 + 1], pz = packed.P[vi * 3 + 2];
+      const pu = packed.U[vi * 2], pv = packed.U[vi * 2 + 1];
+      const ps = packed.panelSide[vi];
+
+      let mx: number, my: number, mz: number;
+      let tx: number, ty: number, tz: number;
+      if (isLapel) {
+        // Fold coat lapel smoothly outward (+/-X) and forward (+Z) over the chest, tapering to 0 at lapelMinY
+        const sx = px >= 0 ? 1 : -1;
+        const tDrop = Math.max(0, Math.min(1, (py - lapelMinY) / Math.max(0.04, opts.neckMaxY - lapelMinY)));
+        const taper = Math.pow(tDrop, 0.75) * (1 - 0.25 * Math.max(0, tDrop - 0.75) / 0.25);
+        const w = lapelW * taper;
+        mx = px + sx * Math.min(0.005 * H, w * 0.35);
+        my = py;
+        mz = pz + 0.005 * H * Math.min(1, tDrop * 2);
+        tx = px + sx * w;
+        ty = py - 0.005 * H * taper;
+        tz = pz + 0.009 * H * taper;
+      } else {
+        // Stand-up collar ridge then clean turn-down folded flap radially away from neck center
+        let rx = px - neckCenter[0];
+        let rz = pz - neckCenter[2];
+        const rl = Math.hypot(rx, rz) || 1;
+        rx /= rl;
+        rz /= rl;
+        // Gently soften stand height right at the front V throat so collar opens cleanly into two points
+        const frontFrac = Math.max(0, rz);
+        const localStand = stand * (1 - 0.28 * frontFrac * frontFrac);
+        const localFlap = flapW * (0.90 + 0.20 * frontFrac);
+        mx = px + rx * 0.004 * H;
+        my = py + localStand;
+        mz = pz + rz * 0.004 * H;
+        tx = px + rx * localFlap;
+        ty = py + localStand - localFlap * 0.62;
+        tz = pz + rz * localFlap;
+      }
+
+      const midIdx = nv + extraP.length / 3;
+      extraP.push(mx, my, mz);
+      extraU.push(pu, pv);
+      extraSide.push(ps);
+      const tipIdx = nv + extraP.length / 3;
+      extraP.push(tx, ty, tz);
+      extraU.push(pu, pv);
+      extraSide.push(ps);
+      vertMap.set(vi, [midIdx, tipIdx]);
+      return [midIdx, tipIdx];
+    };
+
+    for (const [a, b] of edges) {
+      const [ma, ta] = getOrCreate(a);
+      const [mb, tb] = getOrCreate(b);
+      // Emit outward-facing quad strip (a->b->mb->ma, ma->mb->tb->ta)
+      extraT.push(a, mb, b, a, ma, mb);
+      extraT.push(ma, tb, mb, ma, ta, tb);
+    }
+  };
+
+  const neckEdges: Array<[number, number]> = [];
+  const lapelEdges: Array<[number, number]> = [];
+  const neckRadMax = 0.115 * H;
+  for (const rec of edgeCounts.values()) {
+    if (rec.count !== 1) continue;
+    const { a, b } = rec;
+    const ax = packed.P[a * 3], ay = packed.P[a * 3 + 1], az = packed.P[a * 3 + 2];
+    const bx = packed.P[b * 3], by = packed.P[b * 3 + 1], bz = packed.P[b * 3 + 2];
+    const my = 0.5 * (ay + by);
+    const mx = 0.5 * (ax + bx);
+    const mz = 0.5 * (az + bz);
+    const rNeck = Math.hypot(mx - neckCenter[0], mz - neckCenter[2]);
+    if (
+      opts.addLapels &&
+      my >= lapelMinY &&
+      my <= opts.neckMaxY &&
+      mz > neckCenter[2] + 0.025 * H &&
+      Math.abs(mx) < 0.145 * H &&
+      Math.abs(ay - by) > Math.abs(ax - bx) * 0.40
+    ) {
+      lapelEdges.push([a, b]);
+    } else if (my >= opts.neckMinY && my <= opts.neckMaxY && rNeck <= neckRadMax) {
+      neckEdges.push([a, b]);
+    }
+  }
+
+  addFlange(neckEdges, false);
+  if (opts.addLapels) addFlange(lapelEdges, true);
+  if (extraP.length === 0) return packed;
+
+  // Push newly appended flange vertices cleanly outside BOTH composite BodyField (under-shirt) and bare body
+  const flangeP = new Float32Array(extraP);
+  field.pushOut(flangeP, 0.0085);
+  field.exactOut(flangeP, 0.0075);
+
+  const outP = new Float32Array(packed.P.length + flangeP.length);
+  outP.set(packed.P);
+  outP.set(flangeP, packed.P.length);
+
+  const outU = new Float32Array(packed.U.length + extraU.length);
+  outU.set(packed.U);
+  outU.set(extraU, packed.U.length);
+
+  const outSide = new Int8Array(packed.panelSide.length + extraSide.length);
+  outSide.set(packed.panelSide);
+  outSide.set(extraSide, packed.panelSide.length);
+
+  const outT = new Uint32Array(packed.T.length + extraT.length);
+  outT.set(packed.T);
+  outT.set(extraT, packed.T.length);
+
+  return { P: outP, U: outU, T: outT, panelSide: outSide, scale: packed.scale };
 }
 
 // ── Body cross-sections for clean garment wrapping ───────────────────────────
@@ -1344,7 +1713,7 @@ function countSelfCrossings(x: Float32Array, T: Uint32Array, outPairs?: [number,
  * Gentle Laplacian cloth surface fairing (re-projected outside `field` by `minClear` each pass)
  * to relax sharp single-vertex spikes over chest/bust apexes without losing garment drape.
  */
-function fairClothSurface(
+export function fairClothSurface(
   field: BodyField,
   x: Float32Array,
   T: Uint32Array,
@@ -1707,7 +2076,7 @@ export function detectBodyLandmarks(field: BodyField, morph: MorphEvaluation): D
 
 // ── Landmark-guided arm axes for sleeve placement ────────────────────────────
 
-function buildArmAxes(
+export function buildArmAxes(
   morph: MorphEvaluation,
   L: DetectedLandmarks,
   halfChestX: number,
@@ -2105,8 +2474,8 @@ export function drapePatternTunic(
   const backOutline = useAsymBack
     ? buildTunicOutline({
         ...spec,
-        neckline: neckline === 'mandarin' ? 'mandarin' : 'crew',
-        neckDepth: neckline === 'mandarin' ? 0.010 * H : Math.min(0.055 * H, baseNeckDepth * 0.65),
+        neckline: neckline === 'mandarin' || neckline === 'folded' ? 'mandarin' : 'crew',
+        neckDepth: neckline === 'mandarin' || neckline === 'folded' ? 0.010 * H : Math.min(0.055 * H, baseNeckDepth * 0.65),
       })
     : undefined;
   const mesh = buildTunicMesh(outline, h, backOutline);
@@ -2226,7 +2595,15 @@ export function drapePatternTunic(
   }
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 3, 0.35, 0.007);
 
-  const packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
+  let packed = packTwoPanels(cloth.x, mesh.T, mesh.uv, mesh.side);
+  if (neckline === 'folded') {
+    packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
+      neckMinY: shoulderInnerY - 0.065 * H,
+      neckMaxY: neckBaseY + 0.045 * H,
+      collarStand: 0.018 * H,
+      collarWidth: 0.036 * H,
+    });
+  }
   const normals = computeNormals(packed.P, packed.T);
   const strain95 = flatStrain95(cloth.x, mesh.T, mesh.uv, mesh.n, inBand);
   const insideCount = field.insideCount(cloth.x, 0.001);

@@ -20,6 +20,9 @@ type ExportOptions struct {
 	SourceDir      string
 	TargetDir      string
 	IncludeSources bool
+	// Overlay emits a `parahuman-overlay/1` product overlay pack (wardrobe/, garments/, faces/)
+	// without requiring the shared base MPFB `.aspack` or `bone-map.json` files.
+	Overlay bool
 }
 
 // FileEntry records one file inside the exported parahuman-data/1 bundle.
@@ -57,16 +60,18 @@ func Export(opts ExportOptions) (*BundleManifest, error) {
 		return nil, errors.New("target directory is required")
 	}
 
-	requiredFiles := []string{
-		"bone-map.json",
-		filepath.Join("packs", "mesh.aspack"),
-		filepath.Join("packs", "skeleton.aspack"),
-		filepath.Join("packs", "targets-macro.aspack"),
-		filepath.Join("packs", "targets-detail.aspack"),
-	}
-	for _, rel := range requiredFiles {
-		if _, err := os.Stat(filepath.Join(opts.SourceDir, rel)); err != nil {
-			return nil, fmt.Errorf("missing required parahuman-data file %s: %w", rel, err)
+	if !opts.Overlay {
+		requiredFiles := []string{
+			"bone-map.json",
+			filepath.Join("packs", "mesh.aspack"),
+			filepath.Join("packs", "skeleton.aspack"),
+			filepath.Join("packs", "targets-macro.aspack"),
+			filepath.Join("packs", "targets-detail.aspack"),
+		}
+		for _, rel := range requiredFiles {
+			if _, err := os.Stat(filepath.Join(opts.SourceDir, rel)); err != nil {
+				return nil, fmt.Errorf("missing required parahuman-data file %s: %w", rel, err)
+			}
 		}
 	}
 
@@ -145,11 +150,19 @@ func Export(opts ExportOptions) (*BundleManifest, error) {
 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 
+	schema := "parahuman-data/1"
+	boneMap := "bone-map.json"
+	packsDir := "packs"
+	if opts.Overlay {
+		schema = "parahuman-overlay/1"
+		boneMap = ""
+		packsDir = ""
+	}
 	manifest := &BundleManifest{
-		Schema:     "parahuman-data/1",
+		Schema:     schema,
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
-		BoneMap:    "bone-map.json",
-		PacksDir:   "packs",
+		BoneMap:    boneMap,
+		PacksDir:   packsDir,
 		TotalBytes: totalBytes,
 		FileCount:  len(entries),
 		Files:      entries,

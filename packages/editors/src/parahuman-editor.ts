@@ -22,21 +22,27 @@ import {
 } from '@asset-studio/parahuman';
 import { dispatchStudioEvent, type CameraState, type ViewportHandle } from '@asset-studio/viewer-core';
 import {
+  applyHatCrownTuck,
   collectAttachpoints,
+  fetchMergedWardrobeIndex,
   fetchWardrobeIndex,
   loadWardrobePiece,
   mountWardrobeOnHuman,
   unmountWardrobe,
   WARDROBE_SLOTS,
   type AttachpointDescriptor,
+  type BuiltinWardrobeSlot,
+  type HairPolicy,
   type LoadedWardrobePiece,
   type MountedWardrobeState,
+  type WardrobeAttachSpec,
   type WardrobeIndex,
   type WardrobeLiveTweak,
   type WardrobeSlot,
 } from './parahuman-wardrobe';
 
-export type { WardrobeIndex, WardrobeIndexEntry, WardrobeSlot } from './parahuman-wardrobe';
+export { applyHatCrownTuck, fetchMergedWardrobeIndex, fetchWardrobeIndex, loadWardrobePiece, mountWardrobeOnHuman, WARDROBE_SLOTS };
+export type { BuiltinWardrobeSlot, HairPolicy, WardrobeAttachSpec, WardrobeIndex, WardrobeIndexEntry, WardrobeSlot } from './parahuman-wardrobe';
 import {
   applyFaceLayersLive,
   createFaceCompositorState,
@@ -101,6 +107,8 @@ export interface ParahumanEditorOptions {
   packsUrl?: string;
   /** Optional URL prefix where `index.json` and `<slot>/<id>.glb` wardrobe pieces are served. */
   wardrobeUrl?: string;
+  /** Optional product overlay wardrobe URLs merged on top of `wardrobeUrl` (later overlays win on duplicate slot/id). */
+  wardrobeOverlayUrls?: string[];
   /** Optional URL prefix where `index.json` and `<garment>/<id>.png` canonical garment textures are served. */
   garmentsUrl?: string;
   /** Optional URL prefix where `index.json` and `<slot>/<id>.png` canonical face & iris layers are served. */
@@ -121,15 +129,25 @@ export interface ParahumanEditorHandle extends ViewportHandle {
   exportVdtm(): ReturnType<typeof exportVdtmProfile>;
 }
 
-const SLOT_LABELS: Record<WardrobeSlot, string> = {
+const SLOT_LABELS: Record<string, string> = {
   boots: 'Boots (L/R)',
   pauldrons: 'Pauldrons (L/R)',
   bracers: 'Bracers (L/R)',
   belt: 'Belt',
   helmet: 'Helmet',
+  hat: 'Hat (Keep Hair)',
   hair: 'Hair (Wig)',
   beard: 'Beard (3D)',
+  neck: 'Neck / Kerchief',
+  pack: 'Pack / Rucksack',
+  satchel: 'Satchel / Pouch',
+  bandolier: 'Bandolier / Strap',
 };
+
+function labelForWardrobeSlot(slot: string): string {
+  if (SLOT_LABELS[slot]) return SLOT_LABELS[slot];
+  return slot.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 export function mountParahumanEditor(
   container: HTMLElement,
@@ -498,8 +516,7 @@ export function mountParahumanEditor(
 
   const snapshotValue = (): ParahumanConfigValue => {
     const cleanWardrobe: Partial<Record<WardrobeSlot, string>> = {};
-    for (const slot of WARDROBE_SLOTS) {
-      const id = state.wardrobe?.[slot];
+    for (const [slot, id] of Object.entries(state.wardrobe ?? {})) {
       if (id) cleanWardrobe[slot] = id;
     }
     return {
@@ -709,14 +726,15 @@ export function mountParahumanEditor(
       notifyChange();
       return;
     }
-    if (!options.wardrobeUrl) return;
+    if (!options.wardrobeUrl && !(options.wardrobeOverlayUrls?.length)) return;
     const key = `${slot}/${pieceId}`;
     let loaded = pieceCache.get(key);
     if (!loaded) {
       statusEl.textContent = `Loading wardrobe ${key}…`;
       statusEl.style.display = 'flex';
       try {
-        loaded = await loadWardrobePiece(options.wardrobeUrl, slot, pieceId);
+        const entry = wardrobeIndex?.pieces.find((p) => p.slot === slot && p.id === pieceId);
+        loaded = await loadWardrobePiece(options.wardrobeUrl ?? options.wardrobeOverlayUrls?.[0] ?? '', slot, pieceId, entry);
         pieceCache.set(key, loaded);
       } catch (err) {
         wardrobeLoadErr = err instanceof Error ? err.message : String(err);
@@ -736,17 +754,18 @@ export function mountParahumanEditor(
   }
 
   async function refreshWardrobeCatalog(): Promise<void> {
-    if (!options.wardrobeUrl) return;
+    const urls = [options.wardrobeUrl, ...(options.wardrobeOverlayUrls ?? [])].filter((u): u is string => Boolean(u && u.trim()));
+    if (urls.length === 0) return;
     try {
-      wardrobeIndex = await fetchWardrobeIndex(options.wardrobeUrl);
+      wardrobeIndex = urls.length > 1 ? await fetchMergedWardrobeIndex(urls) : await fetchWardrobeIndex(urls[0]);
       wardrobeLoadErr = '';
-      // Auto-load any pre-configured wardrobe slots from initial value
-      for (const slot of WARDROBE_SLOTS) {
-        const pid = state.wardrobe?.[slot];
+      // Auto-load any pre-configured wardrobe slots (built-in or custom) from initial value
+      for (const [slot, pid] of Object.entries(state.wardrobe ?? {})) {
         if (pid) {
           const key = `${slot}/${pid}`;
           if (!pieceCache.has(key)) {
-            const loaded = await loadWardrobePiece(options.wardrobeUrl, slot, pid);
+            const entry = wardrobeIndex.pieces.find((p) => p.slot === slot && p.id === pid);
+            const loaded = await loadWardrobePiece(urls[0], slot, pid, entry);
             pieceCache.set(key, loaded);
           }
           activePieces[slot] = pieceCache.get(key);
@@ -812,14 +831,24 @@ export function mountParahumanEditor(
       controlsEl.appendChild(errBox);
     }
 
-    for (const slot of WARDROBE_SLOTS) {
+    const discoveredSlots = new Set<string>(WARDROBE_SLOTS);
+    for (const p of wardrobeIndex?.pieces ?? []) discoveredSlots.add(p.slot);
+    for (const s of Object.keys(state.wardrobe ?? {})) discoveredSlots.add(s);
+
+    for (const slot of discoveredSlots) {
+      const pieces = (wardrobeIndex?.pieces ?? []).filter((p) => p.slot === slot);
+      const activeId = state.wardrobe?.[slot] ?? '';
+      // Hide empty optional frontier slots unless pieces exist or a piece is currently selected
+      if (pieces.length === 0 && !activeId && !['boots', 'pauldrons', 'bracers', 'belt', 'helmet', 'hair', 'beard'].includes(slot)) {
+        continue;
+      }
       const details = document.createElement('details');
       details.className = 'as-ed-section';
       details.open = true;
       const summary = document.createElement('summary');
       summary.className = 'as-ed-section-title';
-      const activeId = state.wardrobe?.[slot] ?? '';
-      summary.textContent = activeId ? `${SLOT_LABELS[slot]} · ${activeId}` : SLOT_LABELS[slot];
+      const slotLabel = labelForWardrobeSlot(slot);
+      summary.textContent = activeId ? `${slotLabel} · ${activeId}` : slotLabel;
       const body = document.createElement('div');
       body.className = 'as-ed-section-body';
 
@@ -830,7 +859,6 @@ export function mountParahumanEditor(
       noneOpt.textContent = '(Procedural / None)';
       sel.appendChild(noneOpt);
 
-      const pieces = (wardrobeIndex?.pieces ?? []).filter((p) => p.slot === slot);
       for (const p of pieces) {
         const o = document.createElement('option');
         o.value = p.id;

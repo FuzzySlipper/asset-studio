@@ -653,8 +653,9 @@ func runExportEmbed(args []string) error {
 
 func runExportParahumanData(args []string) error {
 	fs := flag.NewFlagSet("export-parahuman-data", flag.ExitOnError)
-	sourceDir := fs.String("source", "", "Path to packages/parahuman-data (defaults to <repo>/packages/parahuman-data)")
+	sourceDir := fs.String("source", "", "Path to packages/parahuman-data (or a product overlay root when --overlay is set)")
 	includeSources := fs.Bool("include-sources", false, "Also copy authoring-only wardrobe/sources and wardrobe/audits directories")
+	overlay := fs.Bool("overlay", false, "Export a product overlay pack (parahuman-overlay/1) without requiring base MPFB packs")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
@@ -665,7 +666,7 @@ func runExportParahumanData(args []string) error {
 	}
 	posArgs = append(posArgs, fs.Args()...)
 	if len(posArgs) < 1 {
-		return fmt.Errorf("usage: studio export-parahuman-data <target-dir> [--source <dir>] [--include-sources] [--json]")
+		return fmt.Errorf("usage: studio export-parahuman-data <target-dir> [--source <dir>] [--overlay] [--include-sources] [--json]")
 	}
 	targetDir := posArgs[0]
 
@@ -679,6 +680,7 @@ func runExportParahumanData(args []string) error {
 		SourceDir:      src,
 		TargetDir:      targetDir,
 		IncludeSources: *includeSources,
+		Overlay:        *overlay,
 	})
 	if err != nil {
 		return err

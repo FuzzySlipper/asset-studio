@@ -36,17 +36,37 @@ func runWardrobe(args []string) error {
 	}
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			*s = append(*s, part)
+		}
+	}
+	return nil
+}
+
 func runWardrobeList(args []string) error {
 	fs := flag.NewFlagSet("wardrobe list", flag.ExitOnError)
-	slot := fs.String("slot", "", "Optional slot filter (boots, pauldrons, bracers, belt, helmet, hair)")
+	slot := fs.String("slot", "", "Optional slot filter (built-in or custom product slot)")
+	wardrobeDir := fs.String("wardrobe-dir", "", "Base wardrobe directory (defaults to packages/parahuman-data/wardrobe)")
+	var overlays stringSliceFlag
+	fs.Var(&overlays, "overlay", "Optional product overlay wardrobe directory (repeatable, later wins)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
 	if *slot != "" && !wardrobe.IsValidSlot(*slot) {
-		return fmt.Errorf("unknown slot %q (valid: %s)", *slot, strings.Join(wardrobe.ValidSlots, ", "))
+		return fmt.Errorf("invalid wardrobe slot %q (must be lowercase slug)", *slot)
 	}
-	wDir := wardrobe.ResolveDir(findRepoRoot())
-	idx, err := wardrobe.LoadIndex(wDir)
+	wDir := *wardrobeDir
+	if wDir == "" {
+		wDir = wardrobe.ResolveDir(findRepoRoot())
+	}
+	dirs := append([]string{wDir}, overlays...)
+	idx, err := wardrobe.LoadMergedIndex(dirs...)
 	if err != nil {
 		return err
 	}
@@ -77,8 +97,9 @@ func parseOptFloatFlag(s string) (*float64, error) {
 func runWardrobeImport(args []string) error {
 	fs := flag.NewFlagSet("wardrobe import", flag.ExitOnError)
 	src := fs.String("src", "", "Source .glb/.gltf/.obj mesh")
-	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, helmet, or hair")
+	slot := fs.String("slot", "", "Slot name (e.g. boots, pauldrons, bracers, belt, helmet, hat, hair, beard, neck, pack, satchel, bandolier, or custom slug)")
 	id := fs.String("id", "", "Catalog ID (e.g. riding-cuffed)")
+	wardrobeDir := fs.String("wardrobe-dir", "", "Target wardrobe directory (defaults to packages/parahuman-data/wardrobe; point at a product overlay dir to author product-local pieces)")
 	label := fs.String("label", "", "Human-readable label")
 	tags := fs.String("tags", "", "Comma-separated tags")
 	source := fs.String("source", "manual", "Provenance tag (blip3d-text, blip3d-image, meshy, tripo, manual)")
@@ -102,8 +123,9 @@ func runWardrobeImport(args []string) error {
 		return fmt.Errorf("wardrobe import requires --src <mesh.glb|obj> --slot <slot> --id <id>")
 	}
 	opts := wardrobe.ImportOptions{
-		RepoRoot:   findRepoRoot(),
-		SrcPath:    *src,
+		RepoRoot:    findRepoRoot(),
+		WardrobeDir: *wardrobeDir,
+		SrcPath:     *src,
 		Slot:       *slot,
 		ID:         *id,
 		Label:      *label,
@@ -152,8 +174,9 @@ func runWardrobeImport(args []string) error {
 
 func runWardrobeGenerate(args []string) error {
 	fs := flag.NewFlagSet("wardrobe generate", flag.ExitOnError)
-	slot := fs.String("slot", "", "Slot: boots, pauldrons, bracers, belt, helmet, or hair")
+	slot := fs.String("slot", "", "Slot name (built-in or custom product slug)")
 	id := fs.String("id", "", "Catalog ID (e.g. riding-cuffed)")
+	wardrobeDir := fs.String("wardrobe-dir", "", "Target wardrobe directory (defaults to packages/parahuman-data/wardrobe)")
 	backend := fs.String("backend", "blip3d", "Local 3D backend: blip3d (default), pixal3d-mv (hollow PBR), or hunyuan-mv (fast crisp shape)")
 	prompt := fs.String("prompt", "", "Text prompt (used by blip3d; for multi-image label '<Picture 1> is front, <Picture 2> is side...')")
 	images := fs.String("image", "", "Comma-separated 1-4 cutouts (for pixal3d-mv/hunyuan-mv mapped to front,left,back,right)")
@@ -201,8 +224,9 @@ func runWardrobeGenerate(args []string) error {
 
 	opts := wardrobe.GenerateOptions{
 		ImportOptions: wardrobe.ImportOptions{
-			RepoRoot:   findRepoRoot(),
-			Slot:       *slot,
+			RepoRoot:    findRepoRoot(),
+			WardrobeDir: *wardrobeDir,
+			Slot:        *slot,
 			ID:         *id,
 			Label:      *label,
 			Tags:       *tags,
@@ -265,8 +289,18 @@ func runWardrobeApply(args []string) error {
 	bracers := fs.String("bracers", "", "Bracers piece ID")
 	belt := fs.String("belt", "", "Belt piece ID")
 	helmet := fs.String("helmet", "", "Helmet piece ID")
+	hat := fs.String("hat", "", "Hat piece ID (keeps hair visible via hairPolicy)")
 	hair := fs.String("hair", "", "Hair wig piece ID")
 	beard := fs.String("beard", "", "Sculpted beard piece ID")
+	neck := fs.String("neck", "", "Neckwear piece ID (kerchief, cravat, scarf)")
+	pack := fs.String("pack", "", "Back pack / rucksack piece ID")
+	satchel := fs.String("satchel", "", "Hip satchel piece ID")
+	bandolier := fs.String("bandolier", "", "Bandolier / chest strap piece ID")
+	wardrobeDir := fs.String("wardrobe-dir", "", "Base wardrobe directory")
+	var overlays stringSliceFlag
+	fs.Var(&overlays, "overlay", "Optional product overlay wardrobe directory (repeatable, later wins)")
+	var extraSlots stringSliceFlag
+	fs.Var(&extraSlots, "slot", "Custom slot assignment in <slot>=<id> form (repeatable)")
 	proof := fs.Bool("proof", false, "Render orbit/vdtm/wardrobe_fit_proof.png")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flagArgs)
@@ -297,17 +331,41 @@ func runWardrobeApply(args []string) error {
 	if *helmet != "" {
 		slots["helmet"] = *helmet
 	}
+	if *hat != "" {
+		slots["hat"] = *hat
+	}
 	if *hair != "" {
 		slots["hair"] = *hair
 	}
 	if *beard != "" {
 		slots["beard"] = *beard
 	}
+	if *neck != "" {
+		slots["neck"] = *neck
+	}
+	if *pack != "" {
+		slots["pack"] = *pack
+	}
+	if *satchel != "" {
+		slots["satchel"] = *satchel
+	}
+	if *bandolier != "" {
+		slots["bandolier"] = *bandolier
+	}
+	for _, kv := range extraSlots {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			return fmt.Errorf("invalid --slot %q (want <slot>=<id>)", kv)
+		}
+		slots[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	res, err := wardrobe.Apply(ctx, wardrobe.ApplyOptions{
 		RepoRoot:    findRepoRoot(),
+		WardrobeDir: *wardrobeDir,
+		OverlayDirs: overlays,
 		AssetDir:    absAsset,
 		Slots:       slots,
 		RenderProof: *proof,

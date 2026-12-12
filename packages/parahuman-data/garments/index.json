@@ -817,6 +817,250 @@
         "dress",
         "robe"
       ]
+    },
+    {
+      "id": "amiga-hunter-fur-parka",
+      "garment": "tunic",
+      "slot": "top",
+      "label": "Amiga Glacier-Blue Fur-Trimmed Winter Hunting Parka",
+      "file": "tunic/amiga-hunter-fur-parka.png",
+      "source": "nb3-isolated-garment",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "hunter",
+        "nordic",
+        "winter",
+        "fur",
+        "parka",
+        "blue",
+        "tunic"
+      ]
+    },
+    {
+      "id": "amiga-hunter-olive-draped",
+      "garment": "trousers",
+      "slot": "bottom",
+      "label": "Amiga Faded Sage-Olive Draped Winter Trousers (Procedural)",
+      "file": "trousers/amiga-hunter-olive-draped.png",
+      "source": "procedural-post-drape",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "procedural",
+        "hunter",
+        "olive",
+        "sage",
+        "winter",
+        "trousers"
+      ]
+    },
+    {
+      "id": "amiga-acolyte-sun-tunic",
+      "garment": "tunic",
+      "slot": "top",
+      "label": "Amiga Golden-Saffron Pleated Sun-Temple Over-Tunic & Cream Blouse",
+      "file": "tunic/amiga-acolyte-sun-tunic.png",
+      "source": "nb3-isolated-garment",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "acolyte",
+        "temple",
+        "sun",
+        "gold",
+        "saffron",
+        "amber",
+        "pleated",
+        "cream",
+        "embroidered",
+        "tunic"
+      ]
+    },
+    {
+      "id": "amiga-acolyte-ochre-draped",
+      "garment": "trousers",
+      "slot": "bottom",
+      "label": "Amiga Warm Golden-Ochre Draped Linen Trousers (Procedural)",
+      "file": "trousers/amiga-acolyte-ochre-draped.png",
+      "source": "procedural-post-drape",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "procedural",
+        "acolyte",
+        "temple",
+        "ochre",
+        "tan",
+        "linen",
+        "trousers"
+      ]
+    },
+    {
+      "id": "amiga-watchman-gambeson",
+      "garment": "tunic",
+      "slot": "top",
+      "label": "Amiga Golden-Ochre Quilted Padded Watchman Gambeson",
+      "file": "tunic/amiga-watchman-gambeson.png",
+      "source": "nb3-isolated-garment",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "watchman",
+        "guard",
+        "gambeson",
+        "quilted",
+        "padded",
+        "ochre",
+        "mustard",
+        "gold",
+        "tunic"
+      ]
+    },
+    {
+      "id": "amiga-watchman-slate-draped",
+      "garment": "trousers",
+      "slot": "bottom",
+      "label": "Amiga Slate-Navy Baggy Watchman Wool Breeches (Procedural)",
+      "file": "trousers/amiga-watchman-slate-draped.png",
+      "source": "procedural-post-drape",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "procedural",
+        "watchman",
+        "guard",
+        "slate",
+        "navy",
+        "blue",
+        "wool",
+        "trousers"
+      ]
+    },
+    {
+      "id": "amiga-assassin-vest",
+      "garment": "shirt",
+      "slot": "top",
+      "label": "Amiga Deep-Teal Fitted Leather Assassin Vest & Black Sleeves",
+      "file": "shirt/amiga-assassin-vest.png",
+      "source": "nb3-isolated-garment",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "assassin",
+        "rogue",
+        "stealth",
+        "teal",
+        "leather",
+        "vest",
+        "cuirass",
+        "black",
+        "shirt"
+      ]
+    },
+    {
+      "id": "amiga-assassin-obsidian-draped",
+      "garment": "trousers",
+      "slot": "bottom",
+      "label": "Amiga Deep Slate-Obsidian Stealth Trousers (Procedural)",
+      "file": "trousers/amiga-assassin-obsidian-draped.png",
+      "source": "procedural-post-drape",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "procedural",
+        "assassin",
+        "rogue",
+        "stealth",
+        "obsidian",
+        "slate",
+        "black",
+        "trousers"
+      ]
+    },
+    {
+      "id": "amiga-bard-quartered-tunic",
+      "garment": "tunic",
+      "slot": "top",
+      "label": "Amiga Quartered Forest-Green & Burgundy Bard Tunic & Cream Sleeves",
+      "file": "tunic/amiga-bard-quartered-tunic.png",
+      "source": "nb3-isolated-garment",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "bard",
+        "minstrel",
+        "quartered",
+        "heraldic",
+        "green",
+        "burgundy",
+        "cream",
+        "laced",
+        "tunic"
+      ]
+    },
+    {
+      "id": "amiga-bard-russet-draped",
+      "garment": "trousers",
+      "slot": "bottom",
+      "label": "Amiga Warm Russet-Terracotta Draped Bard Trousers (Procedural)",
+      "file": "trousers/amiga-bard-russet-draped.png",
+      "source": "procedural-post-drape",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "procedural",
+        "bard",
+        "minstrel",
+        "russet",
+        "terracotta",
+        "brown",
+        "trousers"
+      ]
+    },
+    {
+      "id": "amiga-knight-cuirass-tunic",
+      "garment": "tunic",
+      "slot": "top",
+      "label": "Amiga Citadel Knight Burnished-Bronze Cuirass & Burgundy Gambeson",
+      "file": "tunic/amiga-knight-cuirass-tunic.png",
+      "source": "nb3-isolated-garment",
+      "pixelated": true,
+      "tags": [
+        "amiga",
+        "vga",
+        "pixel",
+        "knight",
+        "citadel",
+        "paladin",
+        "bronze",
+        "steel",
+        "cuirass",
+        "burgundy",
+        "quilted",
+        "gambeson",
+        "tunic"
+      ]
     }
   ]
 }

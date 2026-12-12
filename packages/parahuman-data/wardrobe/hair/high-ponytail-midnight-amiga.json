@@ -1,0 +1,58 @@
+{
+  "schema": "parahuman-wardrobe-piece/1",
+  "id": "high-ponytail-midnight-amiga",
+  "slot": "hair",
+  "label": "Sleek High Ponytail Hairpiece (Amiga Midnight)",
+  "tags": [
+    "female",
+    "ponytail",
+    "high-ponytail",
+    "sleek",
+    "midnight",
+    "black",
+    "indigo",
+    "assassin",
+    "rogue",
+    "rpg",
+    "amiga",
+    "pixel",
+    "vga"
+  ],
+  "file": "hair/high-ponytail-midnight-amiga.glb",
+  "mirror": false,
+  "source": "hunyuan3d-v2-mv+nb3-amiga",
+  "prompt": "sleek midnight-indigo raven-black female high ponytail hairpiece with swept bangs and dark teal hair tie, Amiga VGA pixel RPG asset",
+  "rawTris": 410836,
+  "tris": 7800,
+  "verts": 3384,
+  "uvIslands": 1762,
+  "glbBytes": 508432,
+  "boundsMin": [
+    -0.5402,
+    -0.8597,
+    -0.9764
+  ],
+  "boundsMax": [
+    0.5548,
+    0.8601,
+    0.9843
+  ],
+  "fit": {
+    "rotDeg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "scaleMult": [
+      1.32,
+      1.64,
+      1.76
+    ],
+    "offsetM": [
+      0.0,
+      0.008,
+      -0.052
+    ]
+  },
+  "updatedAt": "2026-12-11T14:40:30Z"
+}

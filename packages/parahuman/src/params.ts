@@ -30,8 +30,8 @@ export type HairPart = 'center' | 'left' | 'right' | 'swept';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
 
 export type TopStyle = 'tee' | 'longsleeve' | 'tank' | 'tunic' | 'robe' | 'shirt' | 'jerkin' | 'none';
-export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin';
-export type CloakStyle = 'none' | 'short' | 'long' | 'tabard';
+export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
+export type CloakStyle = 'none' | 'short' | 'long' | 'tabard' | 'coat' | 'waistcoat' | 'apron';
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
 export type BottomStyle = 'jeans' | 'shorts' | 'trousers' | 'breeches' | 'skirt' | 'none';
@@ -886,13 +886,16 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'outfit.cloak', label: 'Outerwear', group: 'outfit', section: 'Outerwear',
     default: 'none',
-    description: '2D-pattern cloak, short cape, or open-sided heraldic tabard layered cleanly over inner garments.',
-    affects: 'Shoulder collar drape, cloak folds, or open-sided surcoat panels.',
+    description: '2D-pattern cloak, short cape, open-sided tabard, open-front frock coat/waistcoat, or work apron layered cleanly over inner garments.',
+    affects: 'Shoulder collar drape, cloak folds, open-front coat/waistcoat panels with lapels, or front work apron.',
     options: [
       { value: 'none', label: 'None' },
       { value: 'short', label: 'Short cape' },
       { value: 'long', label: 'Long cloak' },
       { value: 'tabard', label: 'Heraldic tabard' },
+      { value: 'coat', label: 'Open frock coat' },
+      { value: 'waistcoat', label: 'Open waistcoat' },
+      { value: 'apron', label: 'Work apron' },
     ],
   },
   {
@@ -1013,6 +1016,7 @@ export const PARAMS: readonly ParamDef[] = [
       { value: 'scoop', label: 'Scoop' },
       { value: 'square', label: 'Square' },
       { value: 'mandarin', label: 'Mandarin collar' },
+      { value: 'folded', label: 'Folded collar' },
     ],
   },
   n('outfit.neckDepth', 'Neckline depth', 'outfit', 'Top', 0, -0.035, 0.14, 0.005,

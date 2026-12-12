@@ -16,7 +16,27 @@ import sys
 import bpy
 import bmesh
 
-VALID_SLOTS = ("boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard")
+VALID_SLOTS = (
+    "boots", "pauldrons", "bracers", "belt", "helmet", "hat", "hair", "beard",
+    "neck", "pack", "satchel", "bandolier", "eyewear",
+)
+
+GENERIC_SLOT_DEFAULT = {
+    "target_tris": 2400,
+    "voxel_size": 0.007,
+    "mirror": False,
+    "fit": {
+        "rotDeg": [0.0, 0.0, 0.0],
+        "scaleMult": [1.0, 1.0, 1.0],
+        "offsetM": [0.0, 0.0, 0.0],
+    },
+    "attach": {
+        "mode": "bone-box",
+        "bone": "chest",
+        "boxMinM": [-0.14, -0.14, -0.14],
+        "boxMaxM": [0.14, 0.14, 0.14],
+    },
+}
 
 SLOT_DEFAULTS = {
     "boots": {
@@ -94,6 +114,61 @@ SLOT_DEFAULTS = {
             "tintable": True,
         },
     },
+    "hat": {
+        "target_tris": 2600,
+        "voxel_size": 0.007,
+        "mirror": False,
+        "fit": {
+            "rotDeg": [0.0, 0.0, 0.0],
+            "scaleMult": [1.04, 1.04, 1.04],
+            "offsetM": [0.0, 0.0, 0.0],
+            "hairPolicy": "tuck-crown",
+        },
+        "attach": {
+            "mode": "bone-box",
+            "bone": "head",
+            "boxMinM": [-0.145, 0.075, -0.155],
+            "boxMaxM": [0.145, 0.245, 0.155],
+            "hairPolicy": "tuck-crown",
+            "tuckCrownYM": 0.095,
+            "tuckCrownScale": 0.78,
+        },
+    },
+    "neck": {
+        "target_tris": 1800,
+        "voxel_size": 0.007,
+        "mirror": False,
+        "fit": {"rotDeg": [0.0, 0.0, 0.0], "scaleMult": [1.0, 1.0, 1.0], "offsetM": [0.0, 0.0, 0.0]},
+        "attach": {"mode": "bone-box", "bone": "neck", "boxMinM": [-0.11, -0.095, -0.095], "boxMaxM": [0.11, 0.045, 0.115]},
+    },
+    "pack": {
+        "target_tris": 2800,
+        "voxel_size": 0.008,
+        "mirror": False,
+        "fit": {"rotDeg": [0.0, 0.0, 0.0], "scaleMult": [1.0, 1.0, 1.0], "offsetM": [0.0, 0.0, 0.0]},
+        "attach": {"mode": "bone-box", "bone": "chest", "boxMinM": [-0.16, -0.22, -0.26], "boxMaxM": [0.16, 0.14, -0.07]},
+    },
+    "satchel": {
+        "target_tris": 2200,
+        "voxel_size": 0.008,
+        "mirror": False,
+        "fit": {"rotDeg": [0.0, 0.0, 0.0], "scaleMult": [1.0, 1.0, 1.0], "offsetM": [0.0, 0.0, 0.0]},
+        "attach": {"mode": "bone-box", "bone": "hips", "boxMinM": [0.11, -0.18, -0.11], "boxMaxM": [0.27, 0.04, 0.11]},
+    },
+    "bandolier": {
+        "target_tris": 2200,
+        "voxel_size": 0.008,
+        "mirror": False,
+        "fit": {"rotDeg": [0.0, 0.0, 0.0], "scaleMult": [1.0, 1.0, 1.0], "offsetM": [0.0, 0.0, 0.0]},
+        "attach": {"mode": "bone-box", "bone": "chest", "boxMinM": [-0.18, -0.22, -0.15], "boxMaxM": [0.18, 0.18, 0.16]},
+    },
+    "eyewear": {
+        "target_tris": 1400,
+        "voxel_size": 0.005,
+        "mirror": False,
+        "fit": {"rotDeg": [0.0, 0.0, 0.0], "scaleMult": [1.0, 1.0, 1.0], "offsetM": [0.0, 0.0, 0.0]},
+        "attach": {"mode": "bone-box", "bone": "head", "boxMinM": [-0.078, 0.018, 0.045], "boxMaxM": [0.078, 0.068, 0.125]},
+    },
 }
 
 
@@ -105,7 +180,7 @@ def parse_args() -> argparse.Namespace:
         argv = []
     p = argparse.ArgumentParser(description="Import and decimate a wardrobe mesh into Parahuman wardrobe library")
     p.add_argument("--src", required=True, help="Source .glb/.gltf/.obj mesh")
-    p.add_argument("--slot", required=True, choices=VALID_SLOTS)
+    p.add_argument("--slot", required=True, help="Wardrobe slot name (built-in or custom product slug)")
     p.add_argument("--id", required=True, help="Catalog piece ID (e.g. riding-cuffed)")
     p.add_argument("--out-dir", required=True, help="Wardrobe library root directory")
     p.add_argument("--label", default="", help="Human-readable label")
@@ -230,7 +305,7 @@ def main():
     slot_dir = out_root / args.slot
     slot_dir.mkdir(parents=True, exist_ok=True)
 
-    defaults = SLOT_DEFAULTS[args.slot]
+    defaults = SLOT_DEFAULTS.get(args.slot, GENERIC_SLOT_DEFAULT)
     target_tris = args.target_tris if args.target_tris > 0 else defaults["target_tris"]
     voxel_size = args.voxel_size if args.voxel_size > 0 else defaults["voxel_size"]
 
@@ -444,6 +519,7 @@ def main():
         "boundsMin": [round(min(xs), 4), round(min(ys), 4), round(min(zs), 4)],
         "boundsMax": [round(max(xs), 4), round(max(ys), 4), round(max(zs), 4)],
         "fit": fit,
+        **({"attach": json.loads(json.dumps(defaults["attach"]))} if "attach" in defaults else {}),
         "updatedAt": now_iso,
     }
     meta_path = slot_dir / f"{args.id}.json"
