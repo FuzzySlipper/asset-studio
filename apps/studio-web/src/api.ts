@@ -796,3 +796,16 @@ export async function saveParahumanConfig(
   }
   return (await res.json()) as { ok: boolean; path: string; config: Record<string, unknown> };
 }
+
+export async function fetchParahumanOverlays(
+  projectId: string,
+): Promise<{ wardrobeUrls: string[]; overlayDirs: string[] }> {
+  const url = `${apiBase(projectId)}/parahuman-overlays`;
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) return { wardrobeUrls: [], overlayDirs: [] };
+  const doc = (await res.json()) as { wardrobeUrls?: string[]; overlayDirs?: string[] };
+  return {
+    wardrobeUrls: Array.isArray(doc.wardrobeUrls) ? doc.wardrobeUrls : [],
+    overlayDirs: Array.isArray(doc.overlayDirs) ? doc.overlayDirs : [],
+  };
+}

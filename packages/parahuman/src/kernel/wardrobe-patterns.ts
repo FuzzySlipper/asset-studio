@@ -1341,8 +1341,8 @@ export function drapePatternOpenCoat(
   const fit = Math.max(0, Math.min(1, opts.fit ?? 0.52));
   const fullness = Math.max(0, Math.min(1.5, opts.fullness ?? 0.5));
   const fullDelta = fullness - 0.5;
-  const hemLength = Math.max(-0.22, Math.min(0.28, opts.hemLength ?? 0));
-  const sleeveLength = Math.max(0.2, Math.min(1.35, opts.sleeveLength ?? (isCoat ? 1.24 : 1)));
+  const hemLength = Math.max(-0.22, Math.min(0.36, opts.hemLength ?? 0));
+  const sleeveLength = Math.max(0.2, Math.min(1.35, opts.sleeveLength ?? 1.0));
   const neckDepthDelta = Math.max(-0.035, Math.min(0.14, opts.neckDepth ?? 0));
   const hemFlare = Math.max(-0.25, Math.min(0.65, opts.hemFlare ?? (isCoat ? 0.14 : 0.02)));
   const h = opts.edgeLength ?? 0.026;
@@ -1370,8 +1370,10 @@ export function drapePatternOpenCoat(
   const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
   const kneeY = (lm.kneeL[1] + lm.kneeR[1]) * 0.5;
 
+  // Frock coats / greatcoats default to true knee-length (~kneeY - 0.045*H), responding across the full hemLength range
+  // (short hip jacket at -0.22 -> knee-length frock coat at -0.06..0.0 -> mid-calf greatcoat at +0.20..+0.36).
   const baseHemY = isCoat
-    ? Math.max(kneeY + 0.015 * H, crotchY - 0.17 * H)
+    ? Math.max(L.ly + 0.14 * H, kneeY - 0.045 * H)
     : Math.max(crotchY - 0.025 * H, waistY - 0.13 * H);
   const hemY = hemLength === 0
     ? baseHemY
@@ -1414,37 +1416,50 @@ export function drapePatternOpenCoat(
   const shoulderInnerY = Math.min(neckBaseY + 0.011 * H, shoulderTopAt(neckOpenX) + shoulderAllowance);
   const shoulderOuterY = Math.min(shoulderInnerY, shoulderTopAt(Math.min(shHalfX, sleeveStart * 0.96)) + shoulderAllowance);
 
-  // Optional full sleeves for `coat` (using the same forearm-aligned arm axes as drapePatternTunic)
+  // Tailored full sleeves for `coat`: align along forearm axis and taper cleanly from upper arm to wrist cuff
+  // (just slightly wider than the inner shirt sleeve instead of hanging as oversized bell/kimono sleeves).
   const shL = lm.shoulderL, elL = lm.elbowL, wrL = lm.wristL;
   const axLen = Math.hypot(elL[0] - shL[0], elL[1] - shL[1], elL[2] - shL[2]) || 0.18 * H;
   const faLen = Math.hypot(wrL[0] - elL[0], wrL[1] - elL[1], wrL[2] - elL[2]) || 0.15 * H;
-  const wantsExtendedForearm = isCoat && sleeveLength > 1.02;
+  const wantsExtendedForearm = isCoat && sleeveLength >= 0.75;
   const arms = buildArmAxes(morph, L, chestHalf, wantsExtendedForearm);
   const elbowDistL = arms[1].elbowDist ?? axLen;
-  const wristSleeveLen = Math.max(axLen * 1.55, elbowDistL + faLen * 0.89 - (sleeveStart - chestHalf));
-  const baseSleeveLen = axLen * 1.18;
+  const wristSleeveLen = Math.max(axLen * 1.55, elbowDistL + faLen * 0.88 - (sleeveStart - chestHalf));
   const sleeveLen = !isCoat
     ? 0
     : sleeveLength <= 1
-      ? Math.max(axLen * 0.35, baseSleeveLen * sleeveLength)
-      : baseSleeveLen + ((sleeveLength - 1) / 0.35) * Math.max(0, wristSleeveLen - baseSleeveLen);
-  // Measure upper-arm radius so overcoat sleeves stay comfortably outside inner shirt sleeves
-  let maxArmR = 0.046 * H;
+      ? Math.max(axLen * 0.35, wristSleeveLen * sleeveLength)
+      : Math.min(wristSleeveLen * 1.04, wristSleeveLen * (1 + (sleeveLength - 1) * 0.12));
+  // Measure BOTH upper-arm and wrist radii so coat sleeves clear the inner shirt at the bicep while tapering crisply at the cuff.
+  let maxArmR = 0.044 * H;
+  let maxWristR = 0.032 * H;
   if (isCoat) {
     const ux = (elL[0] - shL[0]) / axLen, uy = (elL[1] - shL[1]) / axLen, uz = (elL[2] - shL[2]) / axLen;
+    const fux = (wrL[0] - elL[0]) / faLen, fuy = (wrL[1] - elL[1]) / faLen, fuz = (wrL[2] - elL[2]) / faLen;
     for (let v = 0; v < bodyP.length / 3; v++) {
       if (hasRegions && regions[v] !== 3) continue;
       const vx = bodyP[v * 3] - shL[0], vy = bodyP[v * 3 + 1] - shL[1], vz = bodyP[v * 3 + 2] - shL[2];
       const proj = vx * ux + vy * uy + vz * uz;
       if (proj >= 0.10 * axLen && proj <= 0.72 * axLen) {
         const r = Math.hypot(vx - proj * ux, vy - proj * uy, vz - proj * uz);
-        if (r < 0.095 * H && r > maxArmR) maxArmR = r;
+        if (r < 0.092 * H && r > maxArmR) maxArmR = r;
+      }
+      const fvx = bodyP[v * 3] - elL[0], fvy = bodyP[v * 3 + 1] - elL[1], fvz = bodyP[v * 3 + 2] - elL[2];
+      const fproj = fvx * fux + fvy * fuy + fvz * fuz;
+      if (fproj >= 0.62 * faLen && fproj <= 0.96 * faLen) {
+        const r = Math.hypot(fvx - fproj * fux, fvy - fproj * fuy, fvz - fproj * fuz);
+        if (r < 0.068 * H && r > maxWristR) maxWristR = r;
       }
     }
   }
-  const armHalfCirc = Math.PI * Math.max(0.042 * H, Math.min(0.084 * H, maxArmR));
+  const armHalfCirc = Math.PI * Math.max(0.038 * H, Math.min(0.082 * H, maxArmR));
+  const wristHalfCirc = Math.PI * Math.max(0.026 * H, Math.min(0.056 * H, maxWristR));
   const sleeveTipX = sleeveStart + sleeveLen;
-  const cuffHalfW = Math.max(0.088 * H, armHalfCirc * 1.52 * (1 + 0.20 * fullDelta));
+  const coatSleeveCap = (0.106 + 0.044 * Math.max(0, fullDelta)) * H;
+  const cuffHalfW = Math.min(
+    coatSleeveCap,
+    Math.max(0.064 * H, wristHalfCirc * (1.42 - 0.10 * fit), armHalfCirc * 0.72) * (1 + 0.12 * fullDelta),
+  );
 
   const topPts: Pt2[] = isCoat
     ? [
@@ -1460,8 +1475,12 @@ export function drapePatternOpenCoat(
         [sleeveStart, shoulderOuterY],
       ];
 
+  // Keep upper-armhole clearance generous over the inner shirt while tapering straight down to the tailored wrist cuff
   const armholeY = isCoat
-    ? Math.max(waistY + 0.05 * H, Math.min(armpitY - 0.036 * H, shoulderOuterY - cuffHalfW * 1.18))
+    ? Math.max(
+        waistY + 0.048 * H,
+        Math.min(armpitY - 0.038 * H, shoulderOuterY - Math.max(cuffHalfW * 1.32, armHalfCirc * 1.22)),
+      )
     : Math.max(waistY + 0.055 * H, armpitY - 0.032 * H);
 
   const sides: [number, number][] = [
@@ -1472,7 +1491,7 @@ export function drapePatternOpenCoat(
   ].filter((row, idx, arr) => idx === 0 || row[0] < arr[idx - 1][0] - 0.025) as [number, number][];
   if (sides[sides.length - 1][0] > hemY + 0.02) sides.push([hemY, hemHalf]);
 
-  const lapelDepth = Math.max(0.07 * H, Math.min((shoulderInnerY - waistY) * 0.78, (isCoat ? 0.135 : 0.145) * H + neckDepthDelta));
+  const lapelDepth = Math.max(0.075 * H, Math.min((shoulderInnerY - waistY) * 0.82, (isCoat ? 0.165 : 0.145) * H + neckDepthDelta));
   const spec: TunicSpec = {
     top: topPts,
     sides,
@@ -1590,11 +1609,12 @@ export function drapePatternOpenCoat(
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
       neckMinY: shoulderInnerY - 0.045 * H,
       neckMaxY: neckBaseY + 0.045 * H,
-      collarStand: 0.016 * H,
-      collarWidth: 0.030 * H,
+      collarStand: 0.011 * H,
+      collarWidth: 0.042 * H,
+      foldDownRatio: 0.90,
       addLapels: true,
-      lapelMinY: lapelBreakY - 0.01 * H,
-      lapelWidth: 0.032 * H,
+      lapelMinY: lapelBreakY - 0.015 * H,
+      lapelWidth: 0.056 * H,
     });
   }
   const normals = computeNormals(packed.P, packed.T);

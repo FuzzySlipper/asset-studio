@@ -818,4 +818,63 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(shoulderL.y).toBeGreaterThan(chest.y + 0.05);
     human.dispose();
   });
+
+  it('tailors open-front coat sleeves, knee-length hem, and exports coat under its own VDTM garmentId', async () => {
+    const human = createHuman({
+      params: {
+        ...presetParams('mpfb-wayfarer'),
+        'body.gender': 1,
+        'frame.height': 1.8,
+        'outfit.top': 'shirt',
+        'outfit.neckline': 'folded',
+        'outfit.hemLength': -0.06,
+        'outfit.sleeveLength': 1.12,
+        'outfit.bottom': 'trousers',
+        'outfit.belt': 'cinched',
+        'outfit.cloak': 'coat',
+        'outfit.fit': 0.58,
+        'outfit.fullness': 0.42,
+      },
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    human.setPose('portrait');
+    const vdtm = await exportVdtmProfile(human);
+    const coatPart = vdtm.metadata.part_ranges.find((p) => p.name === 'garment.coat');
+    expect(coatPart).toBeDefined();
+    expect(coatPart!.garmentName).toBe('coat');
+    expect(coatPart!.garmentId).toBe(14);
+
+    // Measure coat hem (should reach knee height ~0.50-0.56 m even at hemLength=-0.06) and forearm cuff radius (no 20cm bell droop)
+    const elL = vdtm.metadata.joints.l_elbow;
+    const wrL = vdtm.metadata.joints.l_wrist;
+    const knL = vdtm.metadata.joints.l_knee;
+    let ax = wrL[0] - elL[0], ay = wrL[1] - elL[1], az = wrL[2] - elL[2];
+    const faLen = Math.hypot(ax, ay, az) || 1;
+    ax /= faLen; ay /= faLen; az /= faLen;
+
+    let minCoatY = Infinity;
+    let maxForearmCuffR = 0;
+    for (let v = coatPart!.vertStart; v < coatPart!.vertStart + coatPart!.vertCount; v++) {
+      const x = vdtm.positions[v * 3];
+      const y = vdtm.positions[v * 3 + 1];
+      const z = vdtm.positions[v * 3 + 2];
+      if (y < minCoatY) minCoatY = y;
+      // Check forearm cuff vertices near the distal forearm (50%..100% elbow->wrist)
+      if (x > elL[0] + 0.04) {
+        const vx = x - elL[0], vy = y - elL[1], vz = z - elL[2];
+        const proj = vx * ax + vy * ay + vz * az;
+        if (proj >= 0.45 * faLen && proj <= 1.05 * faLen) {
+          const rad = Math.hypot(vx - proj * ax, vy - proj * ay, vz - proj * az);
+          if (rad > maxForearmCuffR) maxForearmCuffR = rad;
+        }
+      }
+    }
+    expect(minCoatY).toBeLessThan(knL[1] + 0.06);
+    expect(maxForearmCuffR).toBeGreaterThan(0.03);
+    expect(maxForearmCuffR).toBeLessThan(0.115);
+    human.dispose();
+  }, 45_000);
 });

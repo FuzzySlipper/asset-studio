@@ -919,6 +919,8 @@ export function appendFoldedCollarAndLapels<
     neckMinY: number;
     collarWidth?: number;
     collarStand?: number;
+    /** Vertical turn-down ratio of the collar outer tip relative to collarWidth (higher folds flatter onto shoulders). */
+    foldDownRatio?: number;
     addLapels?: boolean;
     lapelMinY?: number;
     lapelWidth?: number;
@@ -953,6 +955,8 @@ export function appendFoldedCollarAndLapels<
   const extraT: number[] = [];
   const stand = opts.collarStand ?? 0.015 * H;
   const flapW = opts.collarWidth ?? 0.030 * H;
+  const foldDownRatio = opts.foldDownRatio ?? 0.70;
+  const radialScale = foldDownRatio >= 0.85 ? 0.76 : 0.92;
   const lapelW = opts.lapelWidth ?? 0.034 * H;
   const lapelMinY = opts.lapelMinY ?? (neckCenter[1] - 0.16 * H);
 
@@ -971,34 +975,38 @@ export function appendFoldedCollarAndLapels<
       let mx: number, my: number, mz: number;
       let tx: number, ty: number, tz: number;
       if (isLapel) {
-        // Fold coat lapel smoothly outward (+/-X) and forward (+Z) over the chest, tapering to 0 at lapelMinY
+        // Fold a wide 19th-century notched coat lapel cleanly across the upper chest,
+        // sitting proudly (~6-9mm) in front of the coat panel from the collar notch down to lapelMinY.
         const sx = px >= 0 ? 1 : -1;
-        const tDrop = Math.max(0, Math.min(1, (py - lapelMinY) / Math.max(0.04, opts.neckMaxY - lapelMinY)));
-        const taper = Math.pow(tDrop, 0.75) * (1 - 0.25 * Math.max(0, tDrop - 0.75) / 0.25);
+        const tDrop = Math.max(0, Math.min(1, (py - lapelMinY) / Math.max(0.05, opts.neckMaxY - lapelMinY)));
+        const rise = Math.pow(tDrop, 0.60);
+        const topNotch = 1 - 0.22 * Math.max(0, (tDrop - 0.82) / 0.18);
+        const taper = rise * topNotch;
         const w = lapelW * taper;
-        mx = px + sx * Math.min(0.005 * H, w * 0.35);
-        my = py;
-        mz = pz + 0.005 * H * Math.min(1, tDrop * 2);
+        const proud = Math.min(1, tDrop * 2.2);
+        mx = px + sx * w * 0.45;
+        my = py - 0.002 * H * taper;
+        mz = pz + 0.0065 * H * proud;
         tx = px + sx * w;
-        ty = py - 0.005 * H * taper;
-        tz = pz + 0.009 * H * taper;
+        ty = py - 0.006 * H * taper;
+        tz = pz + 0.0085 * H * proud;
       } else {
-        // Stand-up collar ridge then clean turn-down folded flap radially away from neck center
+        // Stand-up collar ridge then natural turn-down folded flap resting against the shoulders/upper back
         let rx = px - neckCenter[0];
         let rz = pz - neckCenter[2];
         const rl = Math.hypot(rx, rz) || 1;
         rx /= rl;
         rz /= rl;
-        // Gently soften stand height right at the front V throat so collar opens cleanly into two points
+        // Soften stand height toward the front V throat so collar transitions smoothly into the lapels
         const frontFrac = Math.max(0, rz);
-        const localStand = stand * (1 - 0.28 * frontFrac * frontFrac);
-        const localFlap = flapW * (0.90 + 0.20 * frontFrac);
-        mx = px + rx * 0.004 * H;
+        const localStand = stand * (1 - 0.34 * frontFrac * frontFrac);
+        const localFlap = flapW * (0.92 + 0.16 * frontFrac);
+        mx = px + rx * 0.005 * H;
         my = py + localStand;
-        mz = pz + rz * 0.004 * H;
-        tx = px + rx * localFlap;
-        ty = py + localStand - localFlap * 0.62;
-        tz = pz + rz * localFlap;
+        mz = pz + rz * 0.005 * H;
+        tx = px + rx * localFlap * radialScale;
+        ty = py + localStand - localFlap * foldDownRatio;
+        tz = pz + rz * localFlap * radialScale;
       }
 
       const midIdx = nv + extraP.length / 3;
@@ -1015,12 +1023,46 @@ export function appendFoldedCollarAndLapels<
       return [midIdx, tipIdx];
     };
 
+    const getPos = (idx: number): [number, number, number] => {
+      if (idx < nv) return [packed.P[idx * 3], packed.P[idx * 3 + 1], packed.P[idx * 3 + 2]];
+      const o = (idx - nv) * 3;
+      return [extraP[o], extraP[o + 1], extraP[o + 2]];
+    };
+    const emitOrientedQuad = (i0: number, i1: number, i2: number, i3: number, wantX: number, wantY: number, wantZ: number) => {
+      const p0 = getPos(i0), p1 = getPos(i1), p2 = getPos(i2);
+      const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+      const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      if (nx * wantX + ny * wantY + nz * wantZ >= 0) {
+        extraT.push(i0, i1, i2, i0, i2, i3);
+      } else {
+        extraT.push(i0, i2, i1, i0, i3, i2);
+      }
+    };
+
     for (const [a, b] of edges) {
       const [ma, ta] = getOrCreate(a);
       const [mb, tb] = getOrCreate(b);
-      // Emit outward-facing quad strip (a->b->mb->ma, ma->mb->tb->ta)
-      extraT.push(a, mb, b, a, ma, mb);
-      extraT.push(ma, tb, mb, ma, ta, tb);
+      const pa = getPos(a), pb = getPos(b);
+      const cx = 0.5 * (pa[0] + pb[0]);
+      const cz = 0.5 * (pa[2] + pb[2]);
+      let wx: number, wy: number, wz: number;
+      if (isLapel) {
+        wx = cx >= 0 ? 0.25 : -0.25;
+        wy = 0.15;
+        wz = 1.0;
+      } else {
+        let rx = cx - neckCenter[0];
+        let rz = cz - neckCenter[2];
+        const rl = Math.hypot(rx, rz) || 1;
+        wx = rx / rl;
+        wy = 0.40;
+        wz = rz / rl;
+      }
+      emitOrientedQuad(a, b, mb, ma, wx, wy, wz);
+      emitOrientedQuad(ma, mb, tb, ta, wx, wy, wz);
     }
   };
 
@@ -1051,13 +1093,24 @@ export function appendFoldedCollarAndLapels<
   }
 
   addFlange(neckEdges, false);
+  const collarVertCount = extraP.length / 3;
   if (opts.addLapels) addFlange(lapelEdges, true);
   if (extraP.length === 0) return packed;
 
-  // Push newly appended flange vertices cleanly outside BOTH composite BodyField (under-shirt) and bare body
+  // Push newly appended collar/lapel vertices cleanly outside the composite BodyField.
+  // Lapels fold over the outer coat chest (~0.0145 clearance), so give lapels extra clearance (~0.020)
+  // so they sit proudly outside the coat front without clipping into it.
   const flangeP = new Float32Array(extraP);
-  field.pushOut(flangeP, 0.0085);
-  field.exactOut(flangeP, 0.0075);
+  if (collarVertCount > 0) {
+    const collarSlice = flangeP.subarray(0, collarVertCount * 3);
+    field.pushOut(collarSlice, 0.011);
+    field.exactOut(collarSlice, 0.010);
+  }
+  if (collarVertCount * 3 < flangeP.length) {
+    const lapelSlice = flangeP.subarray(collarVertCount * 3);
+    field.pushOut(lapelSlice, 0.0205);
+    field.exactOut(lapelSlice, 0.0195);
+  }
 
   const outP = new Float32Array(packed.P.length + flangeP.length);
   outP.set(packed.P);

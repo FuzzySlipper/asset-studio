@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   fetchParahumanConfig,
+  fetchParahumanOverlays,
   findParahumanAssetDir,
   saveParahumanConfig,
   type AssetRecord,
@@ -10,6 +11,7 @@ interface ParahumanEditorElementLike extends HTMLElement {
   editor?: {
     getValue: () => Record<string, unknown>;
     setValue: (next: Record<string, unknown>) => void;
+    setWardrobeOverlayUrls?: (urls: string[]) => void;
     fit?: () => void;
   } | null;
 }
@@ -103,6 +105,19 @@ export function ParahumanStudioView({
       setLoading(false);
     }
   }
+
+  // Sync project-local Parahuman wardrobe overlays (e.g. authoring/assets/parahuman-overlay/wardrobe)
+  useEffect(() => {
+    if (!editorReady) return;
+    let cancelled = false;
+    void fetchParahumanOverlays(projectId).then(({ wardrobeUrls }) => {
+      if (cancelled) return;
+      hostRef.current?.editor?.setWardrobeOverlayUrls?.(wardrobeUrls);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [editorReady, projectId]);
 
   // Auto-load when editor becomes ready or selected character changes
   useEffect(() => {

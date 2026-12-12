@@ -161,3 +161,37 @@ func TestLoadProjectDataCollectionsAndLinkifiers(t *testing.T) {
 		t.Fatalf("unexpected dataCollection: %+v", dc)
 	}
 }
+
+func TestParahumanOverlayDiscovery(t *testing.T) {
+	// 1. Auto-discovery of authoring/assets/parahuman-overlay/wardrobe without explicit config
+	root := t.TempDir()
+	overlayWardrobe := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "wardrobe")
+	if err := os.MkdirAll(overlayWardrobe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assetDir := filepath.Join(root, "authoring", "assets", "characters", "wy_factor_m")
+	if err := os.MkdirAll(assetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "asset-studio.json"), []byte(`{"schema":"asset-studio/1","project":"demo"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := DiscoverProjectOverlayWardrobeDirs(assetDir)
+	if len(got) != 1 || got[0] != overlayWardrobe {
+		t.Fatalf("expected auto-discovered %s, got %v", overlayWardrobe, got)
+	}
+
+	// 2. Explicit parahuman.overlayDir in asset-studio.json takes precedence
+	customWardrobe := filepath.Join(root, "custom-overlay", "wardrobe")
+	if err := os.MkdirAll(customWardrobe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"schema":"asset-studio/1","project":"demo","parahuman":{"overlayDir":"custom-overlay"}}`
+	if err := os.WriteFile(filepath.Join(root, "asset-studio.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got2 := DiscoverProjectOverlayWardrobeDirs(assetDir)
+	if len(got2) != 1 || got2[0] != customWardrobe {
+		t.Fatalf("expected explicit %s, got %v", customWardrobe, got2)
+	}
+}

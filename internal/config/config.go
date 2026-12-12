@@ -87,6 +87,13 @@ type PipelinesConfig struct {
 	GPUHosts  []string `json:"gpuHosts,omitempty"`
 }
 
+// ParahumanConfig configures optional project-local `parahuman-overlay/1` directories
+// containing product-specific `wardrobe/`, `garments/`, and/or `faces/` subdirectories.
+type ParahumanConfig struct {
+	OverlayDir  string   `json:"overlayDir,omitempty"`
+	OverlayDirs []string `json:"overlayDirs,omitempty"`
+}
+
 // ImageGenHostConfig defines one ComfyUI host for CLI execution and read-only web observability.
 type ImageGenHostConfig struct {
 	ID    string `json:"id"`
@@ -289,6 +296,7 @@ type ProjectConfig struct {
 	ExternalCMS     *ExternalCMSConfig       `json:"externalCms,omitempty"`
 	Catalog         CatalogConfig            `json:"catalog,omitempty"`
 	Pipelines       PipelinesConfig          `json:"pipelines,omitempty"`
+	Parahuman       *ParahumanConfig         `json:"parahuman,omitempty"`
 	ImageGen        ImageGenConfig           `json:"imggen,omitempty"`
 	Services        map[string]ServiceConfig `json:"services,omitempty"`
 	Worktrees       *WorktreesConfig         `json:"worktrees,omitempty"`
@@ -622,6 +630,93 @@ func (c *ProjectConfig) ResolvePath(rel string) string {
 		return filepath.Clean(rel)
 	}
 	return filepath.Join(c.RootDir, rel)
+}
+
+// ParahumanOverlayDirs returns resolved project-local `parahuman-overlay/1` root directories.
+// If none are explicitly listed under `parahuman.overlayDir` / `parahuman.overlayDirs` in
+// `asset-studio.json`, well-known conventions (`authoring/assets/parahuman-overlay`,
+// `parahuman-overlay`) are auto-discovered when present on disk.
+func (c *ProjectConfig) ParahumanOverlayDirs() []string {
+	var raw []string
+	if c.Parahuman != nil {
+		if strings.TrimSpace(c.Parahuman.OverlayDir) != "" {
+			raw = append(raw, strings.TrimSpace(c.Parahuman.OverlayDir))
+		}
+		for _, d := range c.Parahuman.OverlayDirs {
+			if strings.TrimSpace(d) != "" {
+				raw = append(raw, strings.TrimSpace(d))
+			}
+		}
+	}
+	if len(raw) == 0 && c.RootDir != "" {
+		for _, candidate := range []string{"authoring/assets/parahuman-overlay", "parahuman-overlay"} {
+			abs := c.ResolvePath(candidate)
+			if st, err := os.Stat(abs); err == nil && st.IsDir() {
+				raw = append(raw, abs)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, entry := range raw {
+		abs := c.ResolvePath(entry)
+		if seen[abs] {
+			continue
+		}
+		if st, err := os.Stat(abs); err == nil && st.IsDir() {
+			seen[abs] = true
+			out = append(out, abs)
+		}
+	}
+	return out
+}
+
+// ParahumanWardrobeOverlayDirs returns resolved wardrobe overlay directories (containing `index.json`
+// and `<slot>/<id>.glb`) for each configured or auto-discovered project overlay.
+func (c *ProjectConfig) ParahumanWardrobeOverlayDirs() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, root := range c.ParahumanOverlayDirs() {
+		cand := filepath.Join(root, "wardrobe")
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			if !seen[cand] {
+				seen[cand] = true
+				out = append(out, cand)
+			}
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, "index.json")); err == nil {
+			if !seen[root] {
+				seen[root] = true
+				out = append(out, root)
+			}
+		}
+	}
+	return out
+}
+
+// DiscoverProjectOverlayWardrobeDirs walks upward from assetDir to find the nearest
+// `asset-studio.json` (or `parahuman-overlay/wardrobe` directory) and returns any
+// project-local wardrobe overlay directories in priority order.
+func DiscoverProjectOverlayWardrobeDirs(assetDir string) []string {
+	cur, err := filepath.Abs(assetDir)
+	if err != nil {
+		return nil
+	}
+	for i := 0; i < 8; i++ {
+		if _, err := os.Stat(filepath.Join(cur, "asset-studio.json")); err == nil {
+			if cfg, lErr := LoadProject(cur); lErr == nil {
+				return cfg.ParahumanWardrobeOverlayDirs()
+			}
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return nil
 }
 
 // ReadOnlyPaths returns the resolved absolute paths of every mount marked readonly=true.

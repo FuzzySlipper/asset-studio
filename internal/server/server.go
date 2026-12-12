@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -508,6 +509,48 @@ func (s *Server) handleSaveParahumanConfig(rt *ProjectRuntime, w http.ResponseWr
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": cfgPath, "config": merged})
 }
 
+func (s *Server) handleGetParahumanOverlays(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	wDirs := rt.Config.ParahumanWardrobeOverlayDirs()
+	prefix := fmt.Sprintf("/api/v1/p/%s/parahuman-overlay", rt.Config.Project)
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/p/") {
+		prefix = "/api/v1/parahuman-overlay"
+	}
+	wardrobeUrls := make([]string, 0, len(wDirs))
+	for i := range wDirs {
+		wardrobeUrls = append(wardrobeUrls, fmt.Sprintf("%s/%d/wardrobe", prefix, i))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"wardrobeUrls": wardrobeUrls,
+		"overlayDirs":  rt.Config.ParahumanOverlayDirs(),
+	})
+}
+
+func (s *Server) handleServeParahumanOverlay(rt *ProjectRuntime, tail string, w http.ResponseWriter, r *http.Request) {
+	// Expected tail: "<idx>/wardrobe/<rel>"
+	parts := strings.SplitN(strings.TrimPrefix(tail, "/"), "/", 3)
+	if len(parts) < 3 {
+		http.Error(w, "invalid parahuman overlay path", http.StatusBadRequest)
+		return
+	}
+	idx, err := strconv.Atoi(parts[0])
+	if err != nil || idx < 0 {
+		http.Error(w, "invalid overlay index", http.StatusBadRequest)
+		return
+	}
+	kind := parts[1]
+	rel := parts[2]
+	if kind != "wardrobe" {
+		http.Error(w, "unsupported overlay kind", http.StatusNotFound)
+		return
+	}
+	wDirs := rt.Config.ParahumanWardrobeOverlayDirs()
+	if idx >= len(wDirs) {
+		http.Error(w, "overlay index out of range", http.StatusNotFound)
+		return
+	}
+	serveConfinedFile(w, r, wDirs[idx], rel)
+}
+
 func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
 	if s.motionPacks == "" {
 		http.Error(w, "motion packs directory not configured", http.StatusNotFound)
@@ -625,6 +668,10 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleGetParahumanConfig(rt, w, r)
 	case sub == "parahuman-config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
 		s.handleSaveParahumanConfig(rt, w, r)
+	case sub == "parahuman-overlays" && r.Method == http.MethodGet:
+		s.handleGetParahumanOverlays(rt, w, r)
+	case strings.HasPrefix(sub, "parahuman-overlay/") && r.Method == http.MethodGet:
+		s.handleServeParahumanOverlay(rt, strings.TrimPrefix(sub, "parahuman-overlay/"), w, r)
 	case sub == "annotations" && r.Method == http.MethodPost:
 		s.handleAddAnnotation(rt, w, r)
 	case strings.HasPrefix(sub, "annotations/") && strings.HasSuffix(sub, "/resolve") && r.Method == http.MethodPost:

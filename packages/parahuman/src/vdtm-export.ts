@@ -75,6 +75,9 @@ export const VDTM_GARMENT_IDS = {
   tabard: 11,
   armor: 12,
   garment_cap: 13,
+  coat: 14,
+  waistcoat: 15,
+  apron: 16,
 } as const;
 
 export type VdtmGarmentName = keyof typeof VDTM_GARMENT_IDS;
@@ -405,6 +408,9 @@ function classifyMeshGarment(name: string): VdtmGarmentName {
   if (name === 'garment.boots' || name === 'garment.sneakers' || /^outfit\.(shoe|sole|laces)/.test(name)) return 'boots';
   if (name === 'garment.cloak') return 'cloak';
   if (name === 'garment.tabard') return 'tabard';
+  if (name === 'garment.coat') return 'coat';
+  if (name === 'garment.waistcoat') return 'waistcoat';
+  if (name === 'garment.apron') return 'apron';
   if (/^armor\./.test(name)) return 'armor';
   return 'skin_body';
 }
@@ -737,7 +743,7 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
     }
 
     const k = loop.length;
-    const isNeckCollar = (m.garmentName === 'top' || m.garmentName === 'tabard') && ay < -0.30;
+    const isNeckCollar = (m.garmentName === 'top' || m.garmentName === 'tabard' || m.garmentName === 'coat' || m.garmentName === 'waistcoat') && ay < -0.30;
     const isWideHem = perim > 0.62 || isNeckCollar;
     const lipInsetFrac = isNeckCollar
       ? 0.03
@@ -2027,6 +2033,8 @@ export async function exportVdtmProfile(
       collectPiece('cape', range, 'spine2', (_x, y) => smoothstep(rMaxY - 0.04, rMinY, y));
     } else if (range.garmentName === 'tabard') {
       collectPiece('tabard', range, 'pelvis', (_x, y) => smoothstep(waistY, rMinY, y));
+    } else if (range.garmentName === 'coat') {
+      collectPiece('robe_skirt', range, 'pelvis', (_x, y) => (y < waistY ? smoothstep(waistY, rMinY, y) : 0));
     } else if (range.name === 'garment.skirt' || range.name === 'garment.robe' || range.name === 'garment.tunic') {
       if (rMinY < waistY - 0.04) {
         collectPiece('robe_skirt', range, 'pelvis', (_x, y) => smoothstep(waistY, rMinY, y));

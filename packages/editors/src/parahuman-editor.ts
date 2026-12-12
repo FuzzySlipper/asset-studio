@@ -133,6 +133,7 @@ export interface ParahumanEditorOptions {
 export interface ParahumanEditorHandle extends ViewportHandle {
   getValue(): ParahumanConfigValue;
   setValue(next: Partial<ParahumanConfigValue>): void;
+  setWardrobeOverlayUrls(urls: string[]): void;
   getHuman(): HumanModel | null;
   exportGlb(): Promise<ArrayBuffer>;
   exportVdtm(): ReturnType<typeof exportVdtmProfile>;
@@ -685,6 +686,7 @@ export function mountParahumanEditor(
   }
 
   // Wardrobe state & piece cache
+  let wardrobeOverlayUrls: string[] = [...(options.wardrobeOverlayUrls ?? [])];
   let wardrobeIndex: WardrobeIndex | null = null;
   let wardrobeLoadErr = '';
   const pieceCache = new Map<string, LoadedWardrobePiece>();
@@ -955,7 +957,7 @@ export function mountParahumanEditor(
       notifyChange();
       return;
     }
-    if (!options.wardrobeUrl && !(options.wardrobeOverlayUrls?.length)) return;
+    if (!options.wardrobeUrl && !(wardrobeOverlayUrls.length)) return;
     const key = `${slot}/${pieceId}`;
     let loaded = pieceCache.get(key);
     if (!loaded) {
@@ -963,7 +965,7 @@ export function mountParahumanEditor(
       statusEl.style.display = 'flex';
       try {
         const entry = wardrobeIndex?.pieces.find((p) => p.slot === slot && p.id === pieceId);
-        loaded = await loadWardrobePiece(options.wardrobeUrl ?? options.wardrobeOverlayUrls?.[0] ?? '', slot, pieceId, entry);
+        loaded = await loadWardrobePiece(options.wardrobeUrl ?? wardrobeOverlayUrls[0] ?? '', slot, pieceId, entry);
         pieceCache.set(key, loaded);
       } catch (err) {
         wardrobeLoadErr = err instanceof Error ? err.message : String(err);
@@ -982,26 +984,41 @@ export function mountParahumanEditor(
     notifyChange();
   }
 
+  let wardrobeRefreshSeq = 0;
+
   async function refreshWardrobeCatalog(): Promise<void> {
-    const urls = [options.wardrobeUrl, ...(options.wardrobeOverlayUrls ?? [])].filter((u): u is string => Boolean(u && u.trim()));
+    const urls = [options.wardrobeUrl, ...wardrobeOverlayUrls].filter((u): u is string => Boolean(u && u.trim()));
     if (urls.length === 0) return;
+    const seq = ++wardrobeRefreshSeq;
     try {
-      wardrobeIndex = urls.length > 1 ? await fetchMergedWardrobeIndex(urls) : await fetchWardrobeIndex(urls[0]);
+      const nextIndex = urls.length > 1 ? await fetchMergedWardrobeIndex(urls) : await fetchWardrobeIndex(urls[0]);
+      if (disposed || seq !== wardrobeRefreshSeq) return;
+      wardrobeIndex = nextIndex;
       wardrobeLoadErr = '';
-      // Auto-load any pre-configured wardrobe slots (built-in or custom) from initial value
+      // Auto-load any pre-configured wardrobe slots (built-in or custom) from initial/loaded value
+      const missing: string[] = [];
       for (const [slot, pid] of Object.entries(state.wardrobe ?? {})) {
-        if (pid) {
-          const key = `${slot}/${pid}`;
-          if (!pieceCache.has(key)) {
-            const entry = wardrobeIndex.pieces.find((p) => p.slot === slot && p.id === pid);
+        if (!pid) continue;
+        const key = `${slot}/${pid}`;
+        if (!pieceCache.has(key)) {
+          const entry = wardrobeIndex.pieces.find((p) => p.slot === slot && p.id === pid);
+          try {
             const loaded = await loadWardrobePiece(urls[0], slot, pid, entry);
+            if (disposed || seq !== wardrobeRefreshSeq) return;
             pieceCache.set(key, loaded);
+          } catch {
+            missing.push(key);
+            continue;
           }
-          activePieces[slot] = pieceCache.get(key);
         }
+        activePieces[slot] = pieceCache.get(key);
+      }
+      if (missing.length) {
+        wardrobeLoadErr = `Missing wardrobe pieces: ${missing.join(', ')}`;
       }
       remountWardrobe();
     } catch (err) {
+      if (disposed || seq !== wardrobeRefreshSeq) return;
       wardrobeLoadErr = err instanceof Error ? err.message : String(err);
     }
     renderInspector();
@@ -2285,12 +2302,29 @@ export function mountParahumanEditor(
         : { ...DEFAULT_FACE_SELECTION };
       scheduleFaceLayers();
       state.wardrobe = next.wardrobe ? { ...next.wardrobe } : {};
-      if (options.wardrobeUrl) {
+      for (const k of Object.keys(activePieces)) delete activePieces[k];
+      if (options.wardrobeUrl || wardrobeOverlayUrls.length) {
         void refreshWardrobeCatalog();
       } else {
         remountWardrobe();
       }
       renderInspector();
+    },
+    setWardrobeOverlayUrls(urls: string[]) {
+      const clean = (urls ?? []).map((u) => u.trim()).filter(Boolean);
+      if (clean.length === wardrobeOverlayUrls.length && clean.every((u, i) => u === wardrobeOverlayUrls[i])) {
+        return;
+      }
+      wardrobeOverlayUrls = clean;
+      for (const piece of pieceCache.values()) {
+        for (const p of piece.parts) {
+          p.geometry.dispose();
+          p.material.dispose();
+        }
+      }
+      pieceCache.clear();
+      for (const k of Object.keys(activePieces)) delete activePieces[k];
+      void refreshWardrobeCatalog();
     },
     getHuman: () => human,
     async exportGlb() {
@@ -2361,9 +2395,16 @@ export class AsParahumanEditorElement extends HTMLElement {
   connectedCallback(): void {
     if (this.handle) return;
     this.classList.add('as-ed-host');
+    const rawOverlays = this.getAttribute('wardrobe-overlay-urls')?.trim() || '';
+    const overlayUrls = rawOverlays
+      ? rawOverlays.startsWith('[')
+        ? (JSON.parse(rawOverlays) as string[])
+        : rawOverlays.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
     this.handle = mountParahumanEditor(this, {
       packsUrl: this.getAttribute('packs-url') || undefined,
       wardrobeUrl: this.getAttribute('wardrobe-url') || undefined,
+      wardrobeOverlayUrls: overlayUrls,
       garmentsUrl: this.getAttribute('garments-url') || undefined,
       facesUrl: this.getAttribute('faces-url') || undefined,
       referenceUrl: this.getAttribute('reference-url') || undefined,

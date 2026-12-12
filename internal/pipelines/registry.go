@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FuzzySlipper/asset-studio/internal/config"
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
@@ -519,7 +520,9 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				var customPose any = pose
 				var mittenHands bool
 				var bakeHelmet bool
+				var bakeHat bool
 				var bakeHair bool
+				var extraOverlayDirs []string
 				gender := stringArg(req.Args, "gender", "")
 				var allowGenderGradient bool
 				wig := stringArg(req.Args, "wig", "")
@@ -537,6 +540,9 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						}
 						if bh, ok := cfg["bakeHelmet"].(bool); ok {
 							bakeHelmet = bh
+						}
+						if bht, ok := cfg["bakeHat"].(bool); ok {
+							bakeHat = bht
 						}
 						if bhr, ok := cfg["bakeHair"].(bool); ok {
 							bakeHair = bhr
@@ -583,8 +589,15 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						}
 					case "--bake-helmet":
 						bakeHelmet = true
+					case "--bake-hat":
+						bakeHat = true
 					case "--bake-hair":
 						bakeHair = true
+					case "--overlay-dir":
+						if i+1 < len(req.ExtraArgs) {
+							extraOverlayDirs = append(extraOverlayDirs, req.ExtraArgs[i+1])
+							i++
+						}
 					}
 				}
 				outGLB := filepath.Join(absAsset, "orbit", "vdtm", "proxy.glb")
@@ -643,6 +656,10 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						emit.Progress(0.80, fmt.Sprintf("holding helmet %q off proxy during texturing (keeps face/cheeks unobstructed)", hid))
 						delete(wSlots, "helmet")
 					}
+					if hatID, hasHat := wSlots["hat"]; hasHat && !bakeHat {
+						emit.Progress(0.805, fmt.Sprintf("holding hat %q off proxy during texturing (keeps forehead/hairline unobstructed)", hatID))
+						delete(wSlots, "hat")
+					}
 					if hairID, hasHair := wSlots["hair"]; hasHair && !bakeHair {
 						emit.Progress(0.81, fmt.Sprintf("holding hair wig %q off proxy during texturing (keeps forehead/temples unobstructed)", hairID))
 						delete(wSlots, "hair")
@@ -652,11 +669,13 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						delete(wSlots, "beard")
 					}
 					if len(wSlots) > 0 {
+						overlayDirs := append(config.DiscoverProjectOverlayWardrobeDirs(absAsset), extraOverlayDirs...)
 						emit.Progress(0.82, fmt.Sprintf("fitting reusable wardrobe pieces: %v", wSlots))
 						wRes, aErr := wardrobe.Apply(ctx, wardrobe.ApplyOptions{
-							RepoRoot: r.RepoRoot,
-							AssetDir: absAsset,
-							Slots:    wSlots,
+							RepoRoot:    r.RepoRoot,
+							OverlayDirs: overlayDirs,
+							AssetDir:    absAsset,
+							Slots:       wSlots,
 						})
 						if aErr != nil {
 							return nil, fmt.Errorf("apply wardrobe pieces: %w", aErr)
