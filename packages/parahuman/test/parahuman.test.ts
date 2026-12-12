@@ -797,4 +797,25 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(resolved['outfit.bootHeight']).toBe(0.55);
     expect(resolved['body.shoulderWidth']).toBe(1.18);
   });
+
+  it('places chest.front, waist.L/R, and belly.front landmarks at anatomically ordered torso heights', () => {
+    const human = createHuman({
+      params: presetParams('mpfb-wayfarer'),
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    human.setPose('portrait');
+    const hipL = human.getLandmarkWorld('hip.L');
+    const belly = human.getLandmarkWorld('belly.front');
+    const waistL = human.getLandmarkWorld('waist.L');
+    const chest = human.getLandmarkWorld('chest.front');
+    const shoulderL = human.getLandmarkWorld('shoulder.L');
+    expect(belly.y).toBeGreaterThan(hipL.y + 0.05);
+    expect(waistL.y).toBeGreaterThan(belly.y + 0.04);
+    expect(chest.y).toBeGreaterThan(waistL.y + 0.06);
+    expect(shoulderL.y).toBeGreaterThan(chest.y + 0.05);
+    human.dispose();
+  });
 });

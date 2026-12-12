@@ -72,6 +72,7 @@ export const DEFAULT_FACE_SELECTION: FaceLayerSelection = {
 export interface FaceCompositorState {
   index: FacesIndex | null;
   imageCache: Map<string, ImageData>;
+  compositeKey: string;
   skinCacheKey: string;
   skinCache: PaintedSkin | null;
   skinCanvas: HTMLCanvasElement | null;
@@ -85,6 +86,7 @@ export function createFaceCompositorState(): FaceCompositorState {
   return {
     index: null,
     imageCache: new Map(),
+    compositeKey: '',
     skinCacheKey: '',
     skinCache: null,
     skinCanvas: null,
@@ -282,6 +284,64 @@ export async function applyFaceLayersLive(
   }
 
   applyScleraStyle(sel.skinMode === 'amiga-pixel');
+
+  const compositeKey = [
+    facesBaseUrl ? facesBaseUrl.replace(/\/+$/, '') : '',
+    state.index ? 'idx' : 'noidx',
+    sel.skinMode,
+    sel.eyes,
+    sel.brows,
+    sel.lips,
+    sel.nose,
+    sel.complexion,
+    sel.facialHair,
+    sel.irises,
+    sel.browColor,
+    sel.lipColor,
+    sel.complexionColor,
+    sel.facialHairColor,
+    sel.nearest ? '1' : '0',
+    String(params['style.skinTone'] ?? ''),
+    String(params['style.eyeColor'] ?? ''),
+    String(params['style.hairColor'] ?? ''),
+    Number(params['body.gender'] ?? 0).toFixed(2),
+    Number(params['body.muscle'] ?? 0.5).toFixed(2),
+    Number(params['body.fat'] ?? 0.3).toFixed(2),
+    Number(params['body.stomachTone'] ?? 0.5).toFixed(2),
+    String(params['body.archetype'] ?? 'neutral'),
+  ].join('|');
+
+  if (state.compositeKey === compositeKey && state.skinTexture && (!sel.irises || !state.index || state.irisTexture)) {
+    if (skinMat) {
+      skinMat.map = state.skinTexture;
+      skinMat.color.setHex(0xffffff);
+      skinMat.needsUpdate = true;
+    }
+    if (sel.brows) {
+      human.root.traverse((obj: THREE.Object3D) => {
+        if (obj.name === 'hair.eyebrows' || obj.name === 'eyebrows') {
+          if (obj.visible) {
+            obj.visible = false;
+            state.hiddenBrows.push(obj);
+          }
+        }
+      });
+    }
+    for (const im of irisMeshes) {
+      const mat = im.material as THREE.MeshStandardMaterial;
+      if (!mat) continue;
+      if (sel.irises && state.irisTexture) {
+        mat.map = state.irisTexture;
+        mat.color.setHex(0xffffff);
+        mat.needsUpdate = true;
+      } else if (mat.map === state.irisTexture && state.irisTexture) {
+        mat.map = null;
+        mat.color.set(params['style.eyeColor'] ?? '#4d78b0');
+        mat.needsUpdate = true;
+      }
+    }
+    return;
+  }
 
   const size = 512;
   if (!state.skinCanvas) {
@@ -486,6 +546,7 @@ export async function applyFaceLayersLive(
       }
     }
   }
+  state.compositeKey = compositeKey;
 }
 
 export function disposeFaceCompositorState(state: FaceCompositorState): void {
@@ -495,6 +556,7 @@ export function disposeFaceCompositorState(state: FaceCompositorState): void {
   state.irisTexture = null;
   state.skinCanvas = null;
   state.irisCanvas = null;
+  state.compositeKey = '';
   state.skinCache = null;
   state.imageCache.clear();
 }

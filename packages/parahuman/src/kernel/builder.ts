@@ -321,13 +321,50 @@ function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRi
   addLm('neck', 'neck', lm.neck);
   addLm('shoulder.L', 'upperarm.L', lm.shoulderL);
   addLm('shoulder.R', 'upperarm.R', lm.shoulderR);
-  addLm('chest.front', 'chest', [0, lm.chest[1], lm.chest[2] + 0.11]);
-  const waistY = (lm.pelvis[1] + lm.chest[1]) * 0.5;
-  addLm('waist.L', 'spine', [0.14, waistY, lm.spine[2]]);
-  addLm('waist.R', 'spine', [-0.14, waistY, lm.spine[2]]);
+  const mpfbMesh = loadMpfbMesh();
+  const bodyRegions = mpfbMesh.regions;
+  const skinP = morph.skinPositions;
+  const sampleTorsoSlice = (targetY: number, fallbackZ: number, fallbackHalfX: number) => {
+    let frontZ = -Infinity;
+    let backZ = Infinity;
+    let maxAbsX = 0;
+    const nVerts = Math.min(bodyRegions.length, Math.floor(skinP.length / 3));
+    for (let v = 0; v < nVerts; v++) {
+      if (bodyRegions[v] !== 0) continue;
+      const y = skinP[v * 3 + 1];
+      if (Math.abs(y - targetY) > 0.025) continue;
+      const x = skinP[v * 3];
+      const z = skinP[v * 3 + 2];
+      if (Math.abs(x) <= 0.065 && z > frontZ) frontZ = z;
+      if (Math.abs(x) <= 0.08 && z < backZ) backZ = z;
+      if (Math.abs(x) > maxAbsX) maxAbsX = Math.abs(x);
+    }
+    return {
+      frontZ: Number.isFinite(frontZ) ? frontZ : fallbackZ,
+      midZ: Number.isFinite(frontZ) && Number.isFinite(backZ) ? (frontZ + backZ) * 0.5 : fallbackZ - 0.10,
+      halfX: maxAbsX > 0.06 ? maxAbsX : fallbackHalfX,
+    };
+  };
+  const chestBoneY = joints.get('chest')?.y ?? lm.neck[1] - 0.14;
+  const chestY =
+    lm.breastL && lm.breastR
+      ? (lm.breastL[1] + lm.breastR[1]) * 0.5
+      : Math.max(lm.spine[1] + 0.10, chestBoneY - 0.06);
+  const waistY =
+    lm.spine[1] > lm.pelvis[1] + 0.05 && lm.spine[1] < chestY - 0.04
+      ? lm.spine[1]
+      : lm.pelvis[1] + (chestY - lm.pelvis[1]) * 0.58;
+  const bellyY = lm.pelvis[1] + (waistY - lm.pelvis[1]) * 0.52;
+  const chestSlice = sampleTorsoSlice(chestY, lm.spine[2] + 0.14, 0.15);
+  const waistSlice = sampleTorsoSlice(waistY, lm.spine[2] + 0.12, 0.13);
+  const bellySlice = sampleTorsoSlice(bellyY, lm.spine[2] + 0.13, 0.14);
+
+  addLm('chest.front', 'chest', [0, chestY, chestSlice.frontZ]);
+  addLm('waist.L', 'spine', [waistSlice.halfX, waistY, waistSlice.midZ]);
+  addLm('waist.R', 'spine', [-waistSlice.halfX, waistY, waistSlice.midZ]);
   addLm('hip.L', 'hips', lm.hipL);
   addLm('hip.R', 'hips', lm.hipR);
-  addLm('belly.front', 'spine', [0, waistY - 0.04, lm.spine[2] + 0.12]);
+  addLm('belly.front', 'spine', [0, bellyY, bellySlice.frontZ]);
   const mid = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
     (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5,
   ];

@@ -278,6 +278,7 @@ export function mountParahumanEditor(
         <select class="as-ed-select" data-role="pose" aria-label="Pose"></select>
         <button type="button" class="as-ed-btn" data-frame="full">Full</button>
         <button type="button" class="as-ed-btn" data-frame="head">Head</button>
+        <button type="button" class="as-ed-btn" data-act="toggle-clothes" title="Hide clothes for fast body editing; click again to re-drape all clothes">Hide Clothes</button>
         <button type="button" class="as-ed-btn" data-act="quick-attach" title="Toggle attachpoints & sockets overlay">Attachpoints</button>
         <span class="as-ed-spacer"></span>
         <button type="button" class="as-ed-btn" data-act="export-glb">GLB</button>
@@ -306,6 +307,7 @@ export function mountParahumanEditor(
   const qualityEl = container.querySelector<HTMLSelectElement>('[data-role="quality"]')!;
   const clothQualityEl = container.querySelector<HTMLSelectElement>('[data-role="cloth-quality"]')!;
   const poseEl = container.querySelector<HTMLSelectElement>('[data-role="pose"]')!;
+  const toggleClothesBtn = container.querySelector<HTMLButtonElement>('[data-act="toggle-clothes"]')!;
   const quickAttachBtn = container.querySelector<HTMLButtonElement>('[data-act="quick-attach"]')!;
   const tabsEl = container.querySelector<HTMLDivElement>('[data-role="tabs"]')!;
   const controlsEl = container.querySelector<HTMLDivElement>('[data-role="controls"]')!;
@@ -377,6 +379,68 @@ export function mountParahumanEditor(
   let disposed = false;
   let rafId = 0;
 
+  // Fast body-edit mode: temporarily hides all draped garments & clothing wardrobe so body/head sliders skip cloth sim
+  const HIDDEN_OUTFIT_KEYS = [
+    'outfit.top',
+    'outfit.bottom',
+    'outfit.cloak',
+    'outfit.belt',
+    'outfit.armor',
+    'outfit.shoes',
+  ] as const;
+  type StashedOutfit = Pick<HumanParams, (typeof HIDDEN_OUTFIT_KEYS)[number]>;
+  let clothesHidden = false;
+  let stashedOutfit: StashedOutfit | null = null;
+
+  function syncToggleClothesBtn(): void {
+    toggleClothesBtn.classList.toggle('active', clothesHidden);
+    toggleClothesBtn.textContent = clothesHidden ? 'Show Clothes' : 'Hide Clothes';
+    toggleClothesBtn.title = clothesHidden
+      ? 'Clothes hidden for fast body editing — click to restore and re-drape'
+      : 'Hide clothes for fast body editing; click again to re-drape all clothes';
+  }
+
+  function setClothesHidden(hide: boolean, opts?: { skipUpdate?: boolean }): void {
+    if (hide === clothesHidden) return;
+    if (hide) {
+      const src = human ? human.serialize() : state.params;
+      stashedOutfit = {
+        'outfit.top': (src['outfit.top'] ?? 'none') as HumanParams['outfit.top'],
+        'outfit.bottom': (src['outfit.bottom'] ?? 'none') as HumanParams['outfit.bottom'],
+        'outfit.cloak': (src['outfit.cloak'] ?? 'none') as HumanParams['outfit.cloak'],
+        'outfit.belt': (src['outfit.belt'] ?? 'none') as HumanParams['outfit.belt'],
+        'outfit.armor': (src['outfit.armor'] ?? 'none') as HumanParams['outfit.armor'],
+        'outfit.shoes': (src['outfit.shoes'] ?? 'barefoot') as HumanParams['outfit.shoes'],
+      };
+      clothesHidden = true;
+      syncToggleClothesBtn();
+      if (!opts?.skipUpdate && human) {
+        human.update({
+          'outfit.top': 'none',
+          'outfit.bottom': 'none',
+          'outfit.cloak': 'none',
+          'outfit.belt': 'none',
+          'outfit.armor': 'none',
+          'outfit.shoes': 'barefoot',
+        });
+        remountWardrobe();
+        reapplyVisualOverlays();
+        renderInspector();
+      }
+    } else {
+      const restored = stashedOutfit;
+      clothesHidden = false;
+      stashedOutfit = null;
+      syncToggleClothesBtn();
+      if (!opts?.skipUpdate && human && restored) {
+        human.update(restored);
+        remountWardrobe();
+        reapplyVisualOverlays();
+        renderInspector();
+      }
+    }
+  }
+
   // Reusable canonical garment texture state
   let garmentsIndex: GarmentTexturesIndex | null = null;
   let garmentNearest = true;
@@ -424,7 +488,7 @@ export function mountParahumanEditor(
       human.set('outfit.fullness', 0.35 as never);
     }
     remountWardrobe();
-    applyGarmentTextures();
+    reapplyVisualOverlays();
     renderInspector();
     notifyChange();
   }
@@ -514,7 +578,7 @@ export function mountParahumanEditor(
   }
 
   function applyGarmentTextures(): void {
-    if (!human) return;
+    if (!human || human.surfaceMode !== 'styled') return;
     const slots: Array<{
       slot: GarmentTextureSlot;
       styleKey: 'outfit.top' | 'outfit.bottom' | 'outfit.cloak' | 'outfit.armor';
@@ -578,7 +642,8 @@ export function mountParahumanEditor(
               return;
             }
             garmentTexCache.set(url, tex);
-            bindTex(tex);
+            // Re-run applyGarmentTextures() so if meshes were rebuilt while loading we bind to the live material.
+            applyGarmentTextures();
           });
         }
       }
@@ -594,13 +659,22 @@ export function mountParahumanEditor(
   let faceApplySeq = 0;
 
   function scheduleFaceLayers(): void {
-    if (!human || disposed) return;
+    if (!human || disposed || human.surfaceMode !== 'styled') return;
     const seq = ++faceApplySeq;
     const targetHuman = human;
     const snapSel: FaceLayerSelection = { ...faceSelection };
     void applyFaceLayersLive(targetHuman, targetHuman.params, snapSel, options.facesUrl ?? '', faceState).then(() => {
       if (disposed || seq !== faceApplySeq) return;
     });
+  }
+
+  /** Re-bind all live visual overlays (garment textures, face/skin layers, debug material flags, expressions) after any surface rebuild. */
+  function reapplyVisualOverlays(): void {
+    if (!human || disposed) return;
+    applyGarmentTextures();
+    scheduleFaceLayers();
+    applyMaterialDebugFlags();
+    applyManualExpressions();
   }
 
   async function refreshFacesCatalog(): Promise<void> {
@@ -661,12 +735,15 @@ export function mountParahumanEditor(
     for (const [slot, id] of Object.entries(state.wardrobe ?? {})) {
       if (id) cleanWardrobe[slot] = id;
     }
+    const baseParams = human ? human.serialize() : { ...state.params };
+    // Never wipe out a character's saved outfit if saved while "Hide Clothes" body-edit mode is active
+    const savedParams = clothesHidden && stashedOutfit ? { ...baseParams, ...stashedOutfit } : baseParams;
     return {
       ...state,
       pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
       faceLayers: hasActiveFaceLayers(faceSelection) ? { ...faceSelection } : undefined,
-      params: human ? human.serialize() : { ...state.params },
+      params: savedParams,
     };
   };
 
@@ -852,7 +929,14 @@ export function mountParahumanEditor(
     if (human) {
       const hairTint = String(human.serialize()['style.hairColor'] ?? '#ffffff');
       const beardTint = faceSelection.facialHairColor || hairTint;
-      mountedWardrobe = mountWardrobeOnHuman(human, activePieces, liveTweaks, debug.wireframe, debug.cullOccluded, {
+      // While "Hide Clothes" is active, keep only hair/beard mounted so body sculpting stays fast and unobstructed
+      const piecesToMount: Partial<Record<WardrobeSlot, LoadedWardrobePiece>> = clothesHidden
+        ? {
+            ...(activePieces.hair ? { hair: activePieces.hair } : {}),
+            ...(activePieces.beard ? { beard: activePieces.beard } : {}),
+          }
+        : activePieces;
+      mountedWardrobe = mountWardrobeOnHuman(human, piecesToMount, liveTweaks, debug.wireframe, debug.cullOccluded, {
         beardColor: beardTint,
         hairColor: hairTint,
       });
@@ -1849,7 +1933,7 @@ export function mountParahumanEditor(
           readout.textContent = nv.toFixed(2);
           human?.set(def.id, nv as never);
           remountWardrobe();
-          if (def.id.startsWith('outfit.')) applyGarmentTextures();
+          reapplyVisualOverlays();
           notifyChange();
         });
         wrap.append(input, readout);
@@ -1862,6 +1946,8 @@ export function mountParahumanEditor(
           human?.set(def.id, input.value as never);
           if (def.id === 'style.skinTone' || def.id === 'style.eyeColor' || def.id === 'style.hairColor') {
             scheduleFaceLayers();
+          } else if (def.id.startsWith('outfit.')) {
+            applyGarmentTextures();
           }
           if (def.id === 'style.hairColor' && (activePieces.hair?.meta.fit?.tintable || activePieces.beard?.meta.fit?.tintable)) {
             remountWardrobe();
@@ -1880,13 +1966,19 @@ export function mountParahumanEditor(
         }
         sel.value = String(val ?? def.default);
         sel.addEventListener('change', () => {
-          human?.set(def.id, sel.value as never);
+          if (clothesHidden && (HIDDEN_OUTFIT_KEYS as readonly string[]).includes(def.id)) {
+            const restored = stashedOutfit ? { ...stashedOutfit, [def.id]: sel.value } : { [def.id]: sel.value };
+            setClothesHidden(false, { skipUpdate: true });
+            human?.update(restored as Partial<HumanParams>);
+          } else {
+            human?.set(def.id, sel.value as never);
+          }
           if (runtimeShellsExact && (def.id === 'outfit.top' || def.id === 'outfit.neckline')) {
             snapToCanonicalRuntimeShell();
             return;
           }
           remountWardrobe();
-          if (def.id.startsWith('outfit.')) applyGarmentTextures();
+          reapplyVisualOverlays();
           notifyChange();
         });
         row.appendChild(sel);
@@ -1914,6 +2006,7 @@ export function mountParahumanEditor(
       scene.add(human.root);
       frameView('full');
       statusEl.style.display = 'none';
+      reapplyVisualOverlays();
       renderInspector();
       if (options.wardrobeUrl) {
         void refreshWardrobeCatalog();
@@ -1937,10 +2030,12 @@ export function mountParahumanEditor(
   void boot();
 
   presetEl.addEventListener('change', () => {
+    setClothesHidden(false, { skipUpdate: true });
     state.preset = presetEl.value;
     const p = presetParams(presetEl.value);
     human?.update(p);
     remountWardrobe();
+    reapplyVisualOverlays();
     renderInspector();
     notifyChange();
   });
@@ -1948,12 +2043,14 @@ export function mountParahumanEditor(
     state.surfaceMode = surfaceEl.value as SurfaceMode;
     human?.setSurfaceMode(state.surfaceMode);
     remountWardrobe();
+    reapplyVisualOverlays();
     notifyChange();
   });
   qualityEl.addEventListener('change', () => {
     state.quality = qualityEl.value as HumanQuality;
     human?.setQuality(state.quality);
     remountWardrobe();
+    reapplyVisualOverlays();
     renderInspector();
     notifyChange();
   });
@@ -1971,6 +2068,9 @@ export function mountParahumanEditor(
     human?.root.updateMatrixWorld(true);
     if (activeGroup === 'debug') renderInspector();
     notifyChange();
+  });
+  toggleClothesBtn.addEventListener('click', () => {
+    setClothesHidden(!clothesHidden);
   });
   quickAttachBtn.addEventListener('click', () => {
     debug.sockets = !debug.sockets;
@@ -2129,6 +2229,9 @@ export function mountParahumanEditor(
   return {
     getValue: snapshotValue,
     setValue(next) {
+      if (clothesHidden) {
+        setClothesHidden(false, { skipUpdate: true });
+      }
       if (next.preset) {
         state.preset = next.preset;
         presetEl.value = PRESETS.some((p) => p.id === next.preset) ? next.preset : (PRESETS[0]?.id ?? '');
