@@ -6,9 +6,12 @@ import {
   MPFB_RIG_PROFILE,
   PRESETS,
   presetParams,
+  resolveArchetype,
   resolveParams,
+  SAMPLE_ARCHETYPES,
   sanitizeParamPatch,
   snapshot,
+  validateArchetype,
   VDTM_RUNTIME_BONES,
 } from '../src/index.js';
 import { initMpfbPacksFromDir } from '../src/node.js';
@@ -877,4 +880,26 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(maxForearmCuffR).toBeLessThan(0.115);
     human.dispose();
   }, 45_000);
+
+  it('deterministically resolves parahuman-archetype/1 recipes with coordinated colorways and bounded bodyRanges', () => {
+    const townsman = SAMPLE_ARCHETYPES[0];
+    expect(validateArchetype(townsman)).toEqual([]);
+
+    const r1a = resolveArchetype(townsman, 42);
+    const r1b = resolveArchetype(townsman, 42);
+    const r2 = resolveArchetype(townsman, 43);
+    expect(r1a).toEqual(r1b);
+    expect(r1a.recipe.schema).toBe('parahuman/1');
+    expect(r1a.colorwayId).toBeTruthy();
+    expect(r1a.summary.swatches.length).toBeGreaterThanOrEqual(3);
+    // Different seeds must vary body height or outfit choices
+    expect(r1a.recipe.params?.['frame.height']).not.toBe(r2.recipe.params?.['frame.height']);
+    // Bounded bodyRanges respected
+    const h = Number(r1a.recipe.params?.['frame.height']);
+    expect(h).toBeGreaterThanOrEqual(1.69);
+    expect(h).toBeLessThanOrEqual(1.84);
+    // Resolved recipe passes strict resolveParams with zero errors
+    const full = resolveParams(presetParams('mpfb-wayfarer'), r1a.recipe.params ?? {});
+    expect(full['frame.height']).toBeCloseTo(h, 3);
+  });
 });

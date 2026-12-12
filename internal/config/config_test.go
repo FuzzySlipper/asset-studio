@@ -168,7 +168,8 @@ func TestParahumanOverlayDiscovery(t *testing.T) {
 	overlayWardrobe := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "wardrobe")
 	overlayGarments := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "garments")
 	overlayFaces := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "faces")
-	for _, d := range []string{overlayWardrobe, overlayGarments, overlayFaces} {
+	overlayArchetypes := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "archetypes")
+	for _, d := range []string{overlayWardrobe, overlayGarments, overlayFaces, overlayArchetypes} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -193,6 +194,9 @@ func TestParahumanOverlayDiscovery(t *testing.T) {
 	}
 	if f := cfgAuto.ParahumanFacesOverlayDirs(); len(f) != 1 || f[0] != overlayFaces {
 		t.Fatalf("expected faces overlay %s, got %v", overlayFaces, f)
+	}
+	if a := cfgAuto.ParahumanArchetypesDirs(); len(a) != 1 || a[0] != overlayArchetypes {
+		t.Fatalf("expected archetypes overlay %s, got %v", overlayArchetypes, a)
 	}
 
 	// 2. Explicit parahuman.overlayDir in asset-studio.json takes precedence

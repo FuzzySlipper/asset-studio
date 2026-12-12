@@ -52,4 +52,23 @@ export {
   MPFB_PACK_FILES,
   type MpfbPackName,
 } from './kernel/pack-reader';
+export {
+  ARCHETYPE_SCHEMA,
+  SAMPLE_ARCHETYPES,
+  fnv1a32,
+  mulberry32,
+  resolveArchetype,
+  validateArchetype,
+  type ArchetypeColorway,
+  type ArchetypeColorwaySlot,
+  type ArchetypeFaceSet,
+  type ArchetypeOutfitOption,
+  type ArchetypeWardrobeOption,
+  type GarmentSlotKey,
+  type OutfitPoolSlotKey,
+  type ParahumanArchetype,
+  type ParahumanRecipeDoc,
+  type ResolvedArchetypeResult,
+  type WeightedChoice,
+} from './archetype';
 export * from './orbit/index';

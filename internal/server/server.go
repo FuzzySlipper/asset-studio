@@ -570,6 +570,88 @@ func (s *Server) handleServeParahumanOverlay(rt *ProjectRuntime, tail string, w 
 	serveConfinedFile(w, r, dirs[idx], rel)
 }
 
+func (s *Server) handleListParahumanArchetypes(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
+	dirs := rt.Config.ParahumanArchetypesDirs()
+	byID := map[string]map[string]any{}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+				continue
+			}
+			raw, rErr := os.ReadFile(filepath.Join(dir, e.Name()))
+			if rErr != nil {
+				continue
+			}
+			var doc map[string]any
+			if json.Unmarshal(raw, &doc) != nil {
+				continue
+			}
+			if schema, _ := doc["schema"].(string); schema != "parahuman-archetype/1" {
+				continue
+			}
+			id, _ := doc["id"].(string)
+			if strings.TrimSpace(id) == "" {
+				id = strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+				doc["id"] = id
+			}
+			byID[id] = doc
+		}
+	}
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	list := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		list = append(list, byID[id])
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"archetypes": list,
+		"dirs":       dirs,
+	})
+}
+
+func (s *Server) handleSaveParahumanArchetype(rt *ProjectRuntime, rawID string, w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(strings.Trim(rawID, "/"))
+	if id == "" || strings.ContainsAny(id, "/\\..") {
+		writeError(w, http.StatusBadRequest, "invalid archetype id")
+		return
+	}
+	var doc map[string]any
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&doc); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	doc["schema"] = "parahuman-archetype/1"
+	doc["id"] = id
+	var targetDir string
+	if overlays := rt.Config.ParahumanOverlayDirs(); len(overlays) > 0 {
+		targetDir = filepath.Join(overlays[0], "archetypes")
+	} else {
+		targetDir = filepath.Join(rt.Config.RootDir, "archetypes")
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	outPath := filepath.Join(targetDir, id+".json")
+	pretty, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.WriteFile(outPath, append(pretty, '\n'), 0o644); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": outPath, "archetype": doc})
+}
+
 func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
 	if s.motionPacks == "" {
 		http.Error(w, "motion packs directory not configured", http.StatusNotFound)
@@ -689,6 +771,10 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleSaveParahumanConfig(rt, w, r)
 	case sub == "parahuman-overlays" && r.Method == http.MethodGet:
 		s.handleGetParahumanOverlays(rt, w, r)
+	case sub == "parahuman-archetypes" && r.Method == http.MethodGet:
+		s.handleListParahumanArchetypes(rt, w, r)
+	case strings.HasPrefix(sub, "parahuman-archetypes/") && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		s.handleSaveParahumanArchetype(rt, strings.TrimPrefix(sub, "parahuman-archetypes/"), w, r)
 	case strings.HasPrefix(sub, "parahuman-overlay/") && r.Method == http.MethodGet:
 		s.handleServeParahumanOverlay(rt, strings.TrimPrefix(sub, "parahuman-overlay/"), w, r)
 	case sub == "annotations" && r.Method == http.MethodPost:

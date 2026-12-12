@@ -816,3 +816,16 @@ export async function fetchParahumanOverlays(
     overlayDirs: Array.isArray(doc.overlayDirs) ? doc.overlayDirs : [],
   };
 }
+
+export async function fetchParahumanArchetypes(
+  projectId: string,
+): Promise<{ archetypes: Record<string, unknown>[]; dirs: string[] }> {
+  const url = `${apiBase(projectId)}/parahuman-archetypes`;
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) return { archetypes: [], dirs: [] };
+  const doc = (await res.json()) as { archetypes?: Record<string, unknown>[]; dirs?: string[] };
+  return {
+    archetypes: Array.isArray(doc.archetypes) ? doc.archetypes : [],
+    dirs: Array.isArray(doc.dirs) ? doc.dirs : [],
+  };
+}

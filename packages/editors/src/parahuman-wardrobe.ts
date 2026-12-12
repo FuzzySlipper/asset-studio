@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachBeardExpressions, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
+import { createShadowPreservingTintedTexture } from './parahuman-tint';
 
 export const WARDROBE_SLOTS = [
   'boots',
@@ -53,6 +54,8 @@ export interface WardrobeIndexEntry {
   mirror: boolean;
   tris: number;
   uvIslands: number;
+  tintable?: boolean;
+  defaultTint?: string;
   glbBytes: number;
   source?: string;
   /** Base URL that supplied this entry when merged from overlay packs. */
@@ -93,6 +96,10 @@ export interface WardrobePieceMeta {
   tris?: number;
   uvIslands?: number;
   source?: string;
+  /** Opt-in shadow-preserving runtime dye tinting (equivalent to `fit.tintable`). */
+  tintable?: boolean;
+  /** Optional default dye swatch (#RRGGBB) when `tintable` is enabled. */
+  defaultTint?: string;
   fit?: WardrobeFitConfig;
   /** Declarative bone-box attachment & slot interaction metadata (enables product-defined slots with zero code changes). */
   attach?: WardrobeAttachSpec;
@@ -1028,7 +1035,7 @@ export function mountWardrobeOnHuman(
   tweaks: Partial<Record<WardrobeSlot, WardrobeLiveTweak>> = {},
   wireframe = false,
   cullOccluded = true,
-  options: { beardColor?: string; hairColor?: string } = {},
+  options: { beardColor?: string; hairColor?: string; wardrobeTints?: Partial<Record<WardrobeSlot, string>> } = {},
 ): MountedWardrobeState {
   const state: MountedWardrobeState = {
     attachedNodes: [],
@@ -1079,6 +1086,18 @@ export function mountWardrobeOnHuman(
     }
   };
 
+  const isPieceTintable = (piece: LoadedWardrobePiece): boolean =>
+    Boolean(piece.meta.tintable || piece.meta.fit?.tintable);
+
+  const resolveSlotTint = (slot: WardrobeSlot, piece: LoadedWardrobePiece): string | undefined => {
+    if (!isPieceTintable(piece)) return undefined;
+    const explicit = options.wardrobeTints?.[slot]?.trim();
+    if (explicit) return explicit;
+    if (slot === 'hair') return options.hairColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff');
+    if (slot === 'beard') return options.beardColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff');
+    return piece.meta.defaultTint?.trim() || undefined;
+  };
+
   const attachGeomsToBone = (
     geoms: THREE.BufferGeometry[],
     piece: LoadedWardrobePiece,
@@ -1093,7 +1112,16 @@ export function mountWardrobeOnHuman(
       const mat = piece.parts[idx]?.material.clone() ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
       if ('wireframe' in mat) (mat as THREE.MeshStandardMaterial).wireframe = wireframe;
       if (applyTint && 'color' in mat) {
-        (mat as THREE.MeshStandardMaterial).color.set(tintHex!);
+        const stdMat = mat as THREE.MeshStandardMaterial;
+        const tintedTex = stdMat.map ? createShadowPreservingTintedTexture(stdMat.map, tintHex!) : null;
+        if (tintedTex) {
+          stdMat.map = tintedTex;
+          stdMat.color.setHex(0xffffff);
+          stdMat.needsUpdate = true;
+          state.disposables.push(tintedTex);
+        } else {
+          stdMat.color.set(tintHex!);
+        }
       }
       const m = new THREE.Mesh(g, mat);
       if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
@@ -1140,8 +1168,9 @@ export function mountWardrobeOnHuman(
 
       const built = buildFittedBootGeoms(piece, heightScale, lAnkle, lKnee, 8.8, legAnkleXZ, legCuffXZ, tw);
       const fitBox = computeCombinedBounds([...built.left, ...built.right]);
-      attachGeomsToBone(built.left, piece, 'shin.L', `wardrobe.boots.L.${piece.id}`);
-      attachGeomsToBone(built.right, piece, 'shin.R', `wardrobe.boots.R.${piece.id}`);
+      const bootTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(built.left, piece, 'shin.L', `wardrobe.boots.L.${piece.id}`, bootTint);
+      attachGeomsToBone(built.right, piece, 'shin.R', `wardrobe.boots.R.${piece.id}`, bootTint);
       hideProc('garment.boots');
       hideProc('garment.boots.cap');
       let culledSkinTris = 0;
@@ -1176,8 +1205,9 @@ export function mountWardrobeOnHuman(
         );
       const { left, right } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
       const fitBox = computeCombinedBounds(right ? [...left, ...right] : left);
-      attachGeomsToBone(left, piece, 'upperarm.L', `wardrobe.pauldrons.L.${piece.id}`);
-      if (right) attachGeomsToBone(right, piece, 'upperarm.R', `wardrobe.pauldrons.R.${piece.id}`);
+      const pTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(left, piece, 'upperarm.L', `wardrobe.pauldrons.L.${piece.id}`, pTint);
+      if (right) attachGeomsToBone(right, piece, 'upperarm.R', `wardrobe.pauldrons.R.${piece.id}`, pTint);
       hideProc('armor.pauldron.L');
       hideProc('armor.pauldron.R');
       state.debugSlots.push({
@@ -1194,8 +1224,9 @@ export function mountWardrobeOnHuman(
       const targetBox = mergeWorldBox(human.meshes['armor.bracer.L']) ?? undefined;
       const built = buildFittedBracerGeoms(piece, heightScale, lElbow, lWrist, human.meshes['body.skin'], tw);
       const fitBox = computeCombinedBounds([...built.left, ...built.right]);
-      attachGeomsToBone(built.left, piece, 'forearm.L', `wardrobe.bracers.L.${piece.id}`);
-      attachGeomsToBone(built.right, piece, 'forearm.R', `wardrobe.bracers.R.${piece.id}`);
+      const brTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(built.left, piece, 'forearm.L', `wardrobe.bracers.L.${piece.id}`, brTint);
+      attachGeomsToBone(built.right, piece, 'forearm.R', `wardrobe.bracers.R.${piece.id}`, brTint);
       hideProc('armor.bracer.L');
       hideProc('armor.bracer.R');
       state.debugSlots.push({
@@ -1219,7 +1250,7 @@ export function mountWardrobeOnHuman(
         );
       const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
       const fitBox = computeCombinedBounds(left);
-      attachGeomsToBone(left, piece, 'hips', `wardrobe.belt.${piece.id}`);
+      attachGeomsToBone(left, piece, 'hips', `wardrobe.belt.${piece.id}`, resolveSlotTint(slot, piece));
       hideProc('garment.belt');
       state.debugSlots.push({
         slot,
@@ -1238,7 +1269,7 @@ export function mountWardrobeOnHuman(
       );
       const { left } = buildFittedBoxGeoms(piece, targetBox, sk.skullScale, tw);
       const fitBox = computeCombinedBounds(left);
-      attachGeomsToBone(left, piece, 'head', `wardrobe.helmet.${piece.id}`);
+      attachGeomsToBone(left, piece, 'head', `wardrobe.helmet.${piece.id}`, resolveSlotTint(slot, piece));
       const helPol = resolveHeadwearHairPolicy(piece);
       if (cullOccluded && helPol === 'hide') {
         hideProc('hair');
@@ -1265,9 +1296,7 @@ export function mountWardrobeOnHuman(
         applyHatCrownTuck(left, sk.skullOrigin, sk.skullScale, activeTuckStartYM, activeTuckScale);
       }
       const fitBox = computeCombinedBounds(left);
-      const hairTintHex = piece.meta.fit?.tintable
-        ? (options.hairColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff'))
-        : undefined;
+      const hairTintHex = resolveSlotTint(slot, piece);
       attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`, hairTintHex);
       hideProc('hair');
       hideProc('hair.main');
@@ -1299,7 +1328,7 @@ export function mountWardrobeOnHuman(
         }
       }
       const fitBox = computeCombinedBounds(left);
-      const tintHex = piece.meta.fit?.tintable ? options.beardColor : undefined;
+      const tintHex = resolveSlotTint(slot, piece);
       attachGeomsToBone(left, piece, 'head', `wardrobe.beard.${piece.id}`, tintHex);
       hideProc('hair.beard');
       hideProc('hair.stubble');
@@ -1334,10 +1363,11 @@ export function mountWardrobeOnHuman(
       );
       const { left, right } = buildFittedBoxGeoms(piece, targetBox, boxScale, tw);
       const bonesUsed: BoneId[] = [boneId];
-      attachGeomsToBone(left, piece, boneId, `wardrobe.${slot}.${piece.id}`);
+      const genTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(left, piece, boneId, `wardrobe.${slot}.${piece.id}`, genTint);
       if (right) {
         const rBone = mirrorBoneId(boneId) ?? boneId;
-        attachGeomsToBone(right, piece, rBone, `wardrobe.${slot}.R.${piece.id}`);
+        attachGeomsToBone(right, piece, rBone, `wardrobe.${slot}.R.${piece.id}`, genTint);
         if (!bonesUsed.includes(rBone)) bonesUsed.push(rBone);
       }
       for (const procName of attach?.hideProcedural ?? preset?.defaultHideProc ?? []) {

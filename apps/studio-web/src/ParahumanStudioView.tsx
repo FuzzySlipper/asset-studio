@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  resolveArchetype,
+  SAMPLE_ARCHETYPES,
+  type ParahumanArchetype,
+  type ResolvedArchetypeResult,
+} from '@asset-studio/editors';
+import {
+  fetchParahumanArchetypes,
   fetchParahumanConfig,
   fetchParahumanOverlays,
   findParahumanAssetDir,
@@ -42,6 +49,36 @@ export function ParahumanStudioView({
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [statusNote, setStatusNote] = useState('');
+
+  // Archetype Crowd Strip state
+  const [showCrowd, setShowCrowd] = useState(false);
+  const [projectArchetypes, setProjectArchetypes] = useState<ParahumanArchetype[]>([]);
+  const [selectedArchetypeId, setSelectedArchetypeId] = useState<string>('');
+  const [seedBase, setSeedBase] = useState<number>(1);
+  const [activeSeed, setActiveSeed] = useState<number | null>(null);
+
+  const allArchetypes = useMemo<ParahumanArchetype[]>(() => {
+    const byId = new Map<string, ParahumanArchetype>();
+    for (const a of projectArchetypes) byId.set(a.id, a);
+    for (const s of SAMPLE_ARCHETYPES) {
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    }
+    return Array.from(byId.values());
+  }, [projectArchetypes]);
+
+  const activeArchetype = useMemo(
+    () => allArchetypes.find((a) => a.id === selectedArchetypeId) ?? allArchetypes[0] ?? null,
+    [allArchetypes, selectedArchetypeId],
+  );
+
+  const crowdRolls = useMemo<ResolvedArchetypeResult[]>(() => {
+    if (!showCrowd || !activeArchetype) return [];
+    const out: ResolvedArchetypeResult[] = [];
+    for (let i = 0; i < 8; i++) {
+      out.push(resolveArchetype(activeArchetype, seedBase + i));
+    }
+    return out;
+  }, [showCrowd, activeArchetype, seedBase]);
 
   // Every saved character in the active project that has a `parahuman.json`
   const characterAssets = useMemo(() => {
@@ -97,6 +134,7 @@ export function ParahumanStudioView({
       const cfg = await fetchParahumanConfig(projectId, dir);
       ed.setValue(cfg);
       setDirty(false);
+      setActiveSeed(null);
       setStatusNote(`Loaded ${dir}/parahuman.json`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -107,7 +145,7 @@ export function ParahumanStudioView({
     }
   }
 
-  // Sync project-local Parahuman overlays (wardrobe/, garments/, faces/)
+  // Sync project-local Parahuman overlays (wardrobe/, garments/, faces/) and project archetypes
   useEffect(() => {
     if (!editorReady) return;
     let cancelled = false;
@@ -120,6 +158,18 @@ export function ParahumanStudioView({
         ed?.setWardrobeOverlayUrls?.(wardrobeUrls);
       }
     });
+    void fetchParahumanArchetypes(projectId).then(({ archetypes }) => {
+      if (cancelled) return;
+      const valid = (archetypes as unknown[]).filter((a): a is ParahumanArchetype => {
+        if (!a || typeof a !== 'object') return false;
+        const r = a as Record<string, unknown>;
+        return r.schema === 'parahuman-archetype/1' && typeof r.id === 'string';
+      });
+      setProjectArchetypes(valid);
+      if (valid.length > 0) {
+        setSelectedArchetypeId((cur) => (valid.some((v) => v.id === cur) ? cur : valid[0].id));
+      }
+    });
     return () => {
       cancelled = true;
     };
@@ -130,6 +180,27 @@ export function ParahumanStudioView({
     if (!editorReady || !selectedDir) return;
     void loadCharacterConfig(selectedDir);
   }, [editorReady, selectedDir, projectId]);
+
+  function applyCrowdRoll(roll: ResolvedArchetypeResult): void {
+    const ed = hostRef.current?.editor;
+    if (!ed) return;
+    setSelectedDir('');
+    ed.setValue(roll.recipe as unknown as Record<string, unknown>);
+    setActiveSeed(roll.seed);
+    setDirty(false);
+    setStatusNote(`Archetype ${roll.archetypeId} · seed #${roll.seed}${roll.colorwayLabel ? ` (${roll.colorwayLabel})` : ''}`);
+  }
+
+  async function handleCopyRecipe(): Promise<void> {
+    const ed = hostRef.current?.editor;
+    if (!ed) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(ed.getValue(), null, 2));
+      onToast('Copied resolved parahuman/1 JSON to clipboard');
+    } catch {
+      onToast('Clipboard unavailable');
+    }
+  }
 
   async function handleSave(): Promise<void> {
     if (!selectedDir) {
@@ -175,6 +246,14 @@ export function ParahumanStudioView({
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              class={`as-btn as-btn-sm ${showCrowd ? 'as-btn-primary' : ''}`}
+              onClick={() => setShowCrowd((v) => !v)}
+              title="Preview deterministic parahuman-archetype/1 crowd rolls"
+            >
+              Archetypes ({allArchetypes.length})
+            </button>
           </>
         ) : (
           <span style="font-size:12px;font-weight:600;color:var(--as-fg,#e5ecf6)">
@@ -219,6 +298,103 @@ export function ParahumanStudioView({
           </span>
         )}
       </div>
+
+      {!inline && showCrowd && activeArchetype && (
+        <div style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-bottom:1px solid var(--as-border,#222b3a);background:#0c121d;flex:0 0 auto">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="as-muted" style="font-size:11.5px;font-weight:600">Archetype:</span>
+            <select
+              class="as-select"
+              style="min-width:210px"
+              value={activeArchetype.id}
+              onChange={(e) => setSelectedArchetypeId((e.target as HTMLSelectElement).value)}
+            >
+              {allArchetypes.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label || a.id} {projectArchetypes.some((p) => p.id === a.id) ? '(Project)' : '(Demo)'}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              class="as-btn as-btn-sm"
+              onClick={() => setSeedBase((s) => Math.max(1, s - 8))}
+            >
+              ← Prev 8
+            </button>
+            <button
+              type="button"
+              class="as-btn as-btn-sm"
+              onClick={() => setSeedBase((s) => s + 8)}
+            >
+              Next 8 →
+            </button>
+            <button
+              type="button"
+              class="as-btn as-btn-sm"
+              onClick={() => {
+                const rnd = 1 + Math.floor(Math.random() * 9999);
+                setSeedBase(rnd);
+                applyCrowdRoll(resolveArchetype(activeArchetype, rnd));
+              }}
+            >
+              🎲 Random Roll
+            </button>
+            <button
+              type="button"
+              class="as-btn as-btn-sm"
+              onClick={() => void handleCopyRecipe()}
+              title="Copy the currently previewed parahuman/1 JSON"
+            >
+              Copy JSON
+            </button>
+            {activeArchetype.description && (
+              <span class="as-muted" style="font-size:11px;margin-left:auto">
+                {activeArchetype.description}
+              </span>
+            )}
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px">
+            {crowdRolls.map((roll) => {
+              const isSelected = activeSeed === roll.seed;
+              const slotBits = Object.entries(roll.summary.slots)
+                .filter(([k]) => k !== 'bottom')
+                .slice(0, 3)
+                .map(([k, v]) => `${k}:${v}`)
+                .join(' · ');
+              return (
+                <button
+                  key={roll.seed}
+                  type="button"
+                  onClick={() => applyCrowdRoll(roll)}
+                  style={`text-align:left;padding:6px 8px;border-radius:6px;cursor:pointer;border:1px solid ${isSelected ? '#38bdf8' : '#263248'};background:${isSelected ? 'rgba(56,189,248,0.14)' : 'rgba(17,23,34,0.85)'};color:#e5ecf6;display:flex;flex-direction:column;gap:4px`}
+                >
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:4px">
+                    <strong style="font-size:11.5px">Seed #{roll.seed}</strong>
+                    <div style="display:flex;gap:2px">
+                      {roll.summary.swatches.map((hex, i) => (
+                        <span
+                          key={i}
+                          style={`width:10px;height:10px;border-radius:2px;background:${hex};border:1px solid rgba(255,255,255,0.22);display:inline-block`}
+                          title={hex}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  {roll.colorwayLabel && (
+                    <div style="font-size:10.5px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                      {roll.colorwayLabel}
+                    </div>
+                  )}
+                  <div style="font-size:10px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                    {slotBits || 'base outfit'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div class="as-editor-fill" style="flex:1 1 auto;min-height:0">
         <as-parahuman-editor

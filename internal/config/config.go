@@ -689,6 +689,28 @@ func (c *ProjectConfig) ParahumanFacesOverlayDirs() []string {
 	return c.parahumanOverlaySubdirs("faces", false)
 }
 
+// ParahumanArchetypesDirs returns resolved directories containing `parahuman-archetype/1` JSON files
+// (`<overlayRoot>/archetypes`, plus `<RootDir>/archetypes` if present).
+func (c *ProjectConfig) ParahumanArchetypesDirs() []string {
+	out := c.parahumanOverlaySubdirs("archetypes", false)
+	if c.RootDir != "" {
+		cand := filepath.Join(c.RootDir, "archetypes")
+		if st, err := os.Stat(cand); err == nil && st.IsDir() {
+			found := false
+			for _, d := range out {
+				if d == cand {
+					found = true
+					break
+				}
+			}
+			if !found {
+				out = append(out, cand)
+			}
+		}
+	}
+	return out
+}
+
 func (c *ProjectConfig) parahumanOverlaySubdirs(sub string, allowDirectIndex bool) []string {
 	seen := map[string]bool{}
 	var out []string

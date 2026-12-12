@@ -56,6 +56,22 @@ import {
   type SkinRenderMode,
 } from './parahuman-faces';
 export type { FaceLayerEntry, FaceLayerSelection, FaceLayerSlot, FacesIndex, SkinRenderMode } from './parahuman-faces';
+import { createShadowPreservingTintedTexture } from './parahuman-tint';
+export { createShadowPreservingTintedTexture, dyeTintRgb01 } from './parahuman-tint';
+export {
+  ARCHETYPE_SCHEMA,
+  SAMPLE_ARCHETYPES,
+  resolveArchetype,
+  validateArchetype,
+  type ArchetypeColorway,
+  type ArchetypeColorwaySlot,
+  type ArchetypeFaceSet,
+  type ArchetypeOutfitOption,
+  type ArchetypeWardrobeOption,
+  type ParahumanArchetype,
+  type ParahumanRecipeDoc,
+  type ResolvedArchetypeResult,
+} from '@asset-studio/parahuman';
 
 export interface ParahumanDebugOptions {
   sockets: boolean;
@@ -88,6 +104,10 @@ export interface GarmentTextureEntry {
   uvLayout?: 'v1' | 'v2';
   /** Measured painted UV V-range for v1 legacy textures (enables CPU V-remap onto canonical shells). */
   uvBounds?: { vMin: number; vMax: number };
+  /** Opt-in shadow-preserving runtime dye tinting (preserves dark cool-umber creases/linework). */
+  tintable?: boolean;
+  /** Optional default dye swatch (#RRGGBB) when `tintable` is enabled. */
+  defaultTint?: string;
   /** Resolved catalog base URL (populated when merging base + product overlay catalogs). */
   sourceUrl?: string;
 }
@@ -108,7 +128,9 @@ export interface ParahumanConfigValue {
   surface?: SurfaceMode;
   pose: PoseName;
   wardrobe?: Partial<Record<WardrobeSlot, string>>;
+  wardrobeTints?: Partial<Record<WardrobeSlot, string>>;
   garmentTextures?: Partial<Record<GarmentTextureSlot, string>>;
+  garmentTints?: Partial<Record<GarmentTextureSlot, string>>;
   faceLayers?: Partial<FaceLayerSelection>;
   params: Partial<HumanParams>;
 }
@@ -189,7 +211,9 @@ export function mountParahumanEditor(
     surfaceMode: validSurface(options.value?.surfaceMode ?? options.value?.surface) ?? 'styled',
     pose: validPose(options.value?.pose) ?? 'portrait',
     wardrobe: { ...(options.value?.wardrobe ?? {}) },
+    wardrobeTints: options.value?.wardrobeTints ? { ...options.value.wardrobeTints } : undefined,
     garmentTextures: options.value?.garmentTextures ? { ...options.value.garmentTextures } : undefined,
+    garmentTints: options.value?.garmentTints ? { ...options.value.garmentTints } : undefined,
     faceLayers: options.value?.faceLayers ? { ...options.value.faceLayers } : undefined,
     params: {
       ...(options.value?.preset ? presetParams(options.value.preset) : presetParams(PRESETS[0]?.id ?? 'mpfb-wayfarer')),
@@ -457,6 +481,12 @@ export function mountParahumanEditor(
   let runtimeShellsExact = false;
   const garmentTexLoader = new THREE.TextureLoader();
   const garmentTexCache = new Map<string, THREE.Texture>();
+  const tintedGarmentTexCache = new Map<string, THREE.CanvasTexture>();
+
+  // Closet Browser filter state
+  let closetSlot = 'all';
+  let closetSource: 'all' | 'base' | 'overlay' = 'all';
+  let closetQuery = '';
 
   function snapToCanonicalRuntimeShell(forceSleeve?: 'short' | 'long'): void {
     if (!human) return;
@@ -599,7 +629,7 @@ export function mountParahumanEditor(
     if (disposed || seq !== garmentsRefreshSeq || !loadedAny) return;
     garmentsIndex = { schema, textures: Array.from(merged.values()) };
     applyGarmentTextures();
-    if (activeGroup === 'outfit') renderInspector();
+    if (activeGroup === 'outfit' || activeGroup === 'closet') renderInspector();
   }
 
   function applyGarmentTextures(): void {
@@ -640,10 +670,14 @@ export function mountParahumanEditor(
         }
         const url = `${resolvedBase}/${entry.file}`;
         const cached = garmentTexCache.get(url);
+        const useNearest = garmentNearest || Boolean(entry.pixelated);
+        const tintHex = entry.tintable
+          ? (state.garmentTints?.[slot]?.trim() || String(human.params[colorKey] ?? '').trim() || entry.defaultTint?.trim() || '')
+          : '';
         const bindTex = (tex: THREE.Texture) => {
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.flipY = false;
-          if (garmentNearest || entry.pixelated) {
+          if (useNearest) {
             tex.minFilter = THREE.NearestFilter;
             tex.magFilter = THREE.NearestFilter;
             tex.generateMipmaps = false;
@@ -653,7 +687,20 @@ export function mountParahumanEditor(
             tex.generateMipmaps = true;
           }
           tex.needsUpdate = true;
-          mat.map = tex;
+          let activeMap: THREE.Texture = tex;
+          if (tintHex && tintHex.toLowerCase() !== '#ffffff') {
+            const cacheKey = `${url}|${tintHex.toLowerCase()}|${useNearest ? '1' : '0'}`;
+            let tinted = tintedGarmentTexCache.get(cacheKey);
+            if (!tinted) {
+              const built = createShadowPreservingTintedTexture(tex, tintHex, { nearest: useNearest });
+              if (built) {
+                tintedGarmentTexCache.set(cacheKey, built);
+                tinted = built;
+              }
+            }
+            if (tinted) activeMap = tinted;
+          }
+          mat.map = activeMap;
           mat.color.set(0xffffff);
           mat.userData.__asGarmentTex = true;
           mat.needsUpdate = true;
@@ -714,7 +761,7 @@ export function mountParahumanEditor(
     faceState.index = merged;
     faceState.compositeKey = '';
     scheduleFaceLayers();
-    if (activeGroup === 'style') renderInspector();
+    if (activeGroup === 'style' || activeGroup === 'closet') renderInspector();
   }
 
   // Wardrobe state & piece cache
@@ -769,6 +816,14 @@ export function mountParahumanEditor(
     for (const [slot, id] of Object.entries(state.wardrobe ?? {})) {
       if (id) cleanWardrobe[slot] = id;
     }
+    const cleanWardrobeTints: Partial<Record<WardrobeSlot, string>> = {};
+    for (const [slot, hex] of Object.entries(state.wardrobeTints ?? {})) {
+      if (hex && cleanWardrobe[slot]) cleanWardrobeTints[slot] = hex;
+    }
+    const cleanGarmentTints: Partial<Record<GarmentTextureSlot, string>> = {};
+    for (const [slot, hex] of Object.entries(state.garmentTints ?? {})) {
+      if (hex) cleanGarmentTints[slot as GarmentTextureSlot] = hex;
+    }
     const baseParams = human ? human.serialize() : { ...state.params };
     // Never wipe out a character's saved outfit if saved while "Hide Clothes" body-edit mode is active
     const savedParams = clothesHidden && stashedOutfit ? { ...baseParams, ...stashedOutfit } : baseParams;
@@ -776,6 +831,8 @@ export function mountParahumanEditor(
       ...state,
       pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
+      wardrobeTints: Object.keys(cleanWardrobeTints).length ? cleanWardrobeTints : undefined,
+      garmentTints: Object.keys(cleanGarmentTints).length ? cleanGarmentTints : undefined,
       faceLayers: hasActiveFaceLayers(faceSelection) ? { ...faceSelection } : undefined,
       params: savedParams,
     };
@@ -973,6 +1030,7 @@ export function mountParahumanEditor(
       mountedWardrobe = mountWardrobeOnHuman(human, piecesToMount, liveTweaks, debug.wireframe, debug.cullOccluded, {
         beardColor: beardTint,
         hairColor: hairTint,
+        wardrobeTints: state.wardrobeTints,
       });
       human.setExpressions(human.getExpressions());
     }
@@ -1154,8 +1212,52 @@ export function mountParahumanEditor(
       if (loaded) {
         const metaRow = document.createElement('div');
         metaRow.className = 'as-ed-meta';
-        metaRow.textContent = `${loaded.meta.source ?? 'library'} · ${loaded.meta.tris ?? '?'} tris · ${loaded.meta.uvIslands ?? '?'} UV islands`;
+        const tintTag = loaded.meta.tintable || loaded.meta.fit?.tintable ? ' · tintable' : '';
+        metaRow.textContent = `${loaded.meta.source ?? 'library'} · ${loaded.meta.tris ?? '?'} tris · ${loaded.meta.uvIslands ?? '?'} UV islands${tintTag}`;
         body.appendChild(metaRow);
+
+        if (loaded.meta.tintable || loaded.meta.fit?.tintable) {
+          const tintRow = document.createElement('label');
+          tintRow.className = 'as-ed-row';
+          const tintLbl = document.createElement('span');
+          tintLbl.className = 'as-ed-label';
+          tintLbl.textContent = 'Dye tint';
+          const tintWrap = document.createElement('div');
+          tintWrap.style.display = 'flex';
+          tintWrap.style.gap = '6px';
+          tintWrap.style.alignItems = 'center';
+          const tintInp = document.createElement('input');
+          tintInp.type = 'color';
+          const fallbackTint =
+            slot === 'hair' || slot === 'beard'
+              ? String(human?.params['style.hairColor'] ?? '#5a3d28')
+              : (loaded.meta.defaultTint ?? '#5a4d3f');
+          tintInp.value = state.wardrobeTints?.[slot] || fallbackTint;
+          tintInp.addEventListener('input', () => {
+            state.wardrobeTints = { ...(state.wardrobeTints ?? {}), [slot]: tintInp.value };
+            remountWardrobe();
+            notifyChange();
+          });
+          const rstTint = document.createElement('button');
+          rstTint.type = 'button';
+          rstTint.className = 'as-ed-btn';
+          rstTint.style.fontSize = '10px';
+          rstTint.style.padding = '2px 5px';
+          rstTint.textContent = 'Auto';
+          rstTint.addEventListener('click', () => {
+            if (state.wardrobeTints) {
+              const next = { ...state.wardrobeTints };
+              delete next[slot];
+              state.wardrobeTints = Object.keys(next).length ? next : undefined;
+            }
+            remountWardrobe();
+            renderInspector();
+            notifyChange();
+          });
+          tintWrap.append(tintInp, rstTint);
+          tintRow.append(tintLbl, tintWrap);
+          body.appendChild(tintRow);
+        }
 
         const tw = liveTweaks[slot] ?? {};
         if (loaded.meta.mirror !== false && (slot === 'boots' || slot === 'pauldrons' || slot === 'bracers')) {
@@ -1566,9 +1668,425 @@ export function mountParahumanEditor(
     controlsEl.appendChild(eyeSec);
   }
 
+  function renderClosetTab(): void {
+    const baseGarmentUrl = (options.garmentsUrl ?? '').replace(/\/+$/, '');
+    const baseWardrobeUrl = (options.wardrobeUrl ?? '').replace(/\/+$/, '');
+    const baseFacesUrl = (options.facesUrl ?? '').replace(/\/+$/, '');
+    const isOverlayUrl = (sourceUrl: string | undefined, baseUrl: string): boolean => {
+      if (!sourceUrl) return false;
+      const clean = sourceUrl.replace(/\/+$/, '');
+      return Boolean(baseUrl && clean !== baseUrl);
+    };
+
+    // Try-on mannequin quick bar
+    const tryBar = document.createElement('div');
+    tryBar.style.display = 'flex';
+    tryBar.style.flexWrap = 'wrap';
+    tryBar.style.gap = '4px';
+    tryBar.style.marginBottom = '8px';
+    const tryLabel = document.createElement('span');
+    tryLabel.className = 'as-ed-meta';
+    tryLabel.style.alignSelf = 'center';
+    tryLabel.textContent = 'Try-on:';
+    tryBar.appendChild(tryLabel);
+    const applyTryOnMannequin = (gender: 'male' | 'female') => {
+      if (!human) return;
+      if (clothesHidden) setClothesHidden(false, { skipUpdate: true });
+      const base = presetParams('mpfb-wayfarer');
+      human.update({
+        ...base,
+        'body.gender': gender === 'female' ? 0 : 1,
+        'body.archetype': 'neutral',
+        'frame.height': gender === 'female' ? 1.66 : 1.76,
+      });
+      state.gender = gender;
+      remountWardrobe();
+      reapplyVisualOverlays();
+      notifyChange();
+    };
+    for (const [label, fn] of [
+      ['Mannequin M', () => applyTryOnMannequin('male')],
+      ['Mannequin F', () => applyTryOnMannequin('female')],
+      [
+        'Reload',
+        () => {
+          void refreshGarmentsCatalog();
+          void refreshWardrobeCatalog();
+          void refreshFacesCatalog();
+        },
+      ],
+    ] as Array<[string, () => void]>) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'as-ed-btn';
+      b.style.fontSize = '11px';
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      tryBar.appendChild(b);
+    }
+    controlsEl.appendChild(tryBar);
+
+    // Search + Source filter row
+    const filterRow = document.createElement('div');
+    filterRow.style.display = 'flex';
+    filterRow.style.gap = '6px';
+    filterRow.style.marginBottom = '6px';
+    const searchInp = document.createElement('input');
+    searchInp.type = 'search';
+    searchInp.placeholder = 'Filter by name or tag…';
+    searchInp.value = closetQuery;
+    searchInp.style.flex = '1';
+    searchInp.style.minWidth = '0';
+    searchInp.style.background = '#0f1623';
+    searchInp.style.color = '#e5ecf6';
+    searchInp.style.border = '1px solid #2a364d';
+    searchInp.style.borderRadius = '4px';
+    searchInp.style.padding = '4px 6px';
+    searchInp.style.fontSize = '11px';
+    searchInp.addEventListener('input', () => {
+      closetQuery = searchInp.value;
+      renderClosetList();
+    });
+    const srcSel = document.createElement('select');
+    srcSel.className = 'as-ed-select';
+    srcSel.style.width = 'auto';
+    for (const [v, lbl] of [
+      ['all', 'All'],
+      ['overlay', 'Overlay'],
+      ['base', 'Base'],
+    ] as const) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = lbl;
+      srcSel.appendChild(o);
+    }
+    srcSel.value = closetSource;
+    srcSel.addEventListener('change', () => {
+      closetSource = srcSel.value as 'all' | 'base' | 'overlay';
+      renderClosetList();
+    });
+    filterRow.append(searchInp, srcSel);
+    controlsEl.appendChild(filterRow);
+
+    // Slot filter pills
+    const slotSet = new Set<string>(['all', 'top', 'bottom', 'cloak', 'armor', 'hat', 'boots', 'belt', 'hair', 'beard', 'faces']);
+    for (const p of wardrobeIndex?.pieces ?? []) slotSet.add(p.slot);
+    const pillBar = document.createElement('div');
+    pillBar.style.display = 'flex';
+    pillBar.style.flexWrap = 'wrap';
+    pillBar.style.gap = '4px';
+    pillBar.style.marginBottom = '8px';
+    const slotButtons = new Map<string, HTMLButtonElement>();
+    for (const sl of slotSet) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `as-ed-btn ${sl === closetSlot ? 'active' : ''}`;
+      b.style.fontSize = '10.5px';
+      b.style.padding = '2px 6px';
+      b.textContent = sl === 'all' ? 'All' : sl === 'cloak' ? 'Cloak/Coat' : sl === 'faces' ? 'Faces' : sl;
+      b.addEventListener('click', () => {
+        closetSlot = sl;
+        for (const [k, btn] of slotButtons) btn.classList.toggle('active', k === closetSlot);
+        renderClosetList();
+      });
+      slotButtons.set(sl, b);
+      pillBar.appendChild(b);
+    }
+    controlsEl.appendChild(pillBar);
+
+    const listWrap = document.createElement('div');
+    listWrap.style.display = 'flex';
+    listWrap.style.flexDirection = 'column';
+    listWrap.style.gap = '6px';
+    controlsEl.appendChild(listWrap);
+
+    const renderClosetList = () => {
+      listWrap.innerHTML = '';
+      const q = closetQuery.trim().toLowerCase();
+      const matchesQuery = (id: string, label?: string, tags?: string[]) => {
+        if (!q) return true;
+        if (id.toLowerCase().includes(q)) return true;
+        if (label && label.toLowerCase().includes(q)) return true;
+        return Boolean(tags?.some((t) => t.toLowerCase().includes(q)));
+      };
+      const matchesSource = (isOv: boolean) =>
+        closetSource === 'all' || (closetSource === 'overlay' ? isOv : !isOv);
+
+      const makeCard = (opts: {
+        title: string;
+        subtitle: string;
+        badges: string[];
+        active: boolean;
+        onTry: () => void;
+        tintControl?: { hex: string; onTint: (hex: string) => void; onReset: () => void };
+      }) => {
+        const card = document.createElement('div');
+        card.style.border = `1px solid ${opts.active ? '#38bdf8' : '#263248'}`;
+        card.style.background = opts.active ? 'rgba(56,189,248,0.10)' : 'rgba(15,22,35,0.75)';
+        card.style.borderRadius = '6px';
+        card.style.padding = '6px 8px';
+        card.style.display = 'flex';
+        card.style.flexDirection = 'column';
+        card.style.gap = '4px';
+
+        const topRow = document.createElement('div');
+        topRow.style.display = 'flex';
+        topRow.style.alignItems = 'center';
+        topRow.style.justifyContent = 'space-between';
+        topRow.style.gap = '6px';
+        const titleEl = document.createElement('strong');
+        titleEl.style.fontSize = '11.5px';
+        titleEl.style.color = '#e5ecf6';
+        titleEl.textContent = opts.title;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `as-ed-btn ${opts.active ? 'active' : ''}`;
+        btn.style.fontSize = '10.5px';
+        btn.style.padding = '2px 7px';
+        btn.textContent = opts.active ? 'Equipped' : 'Try On';
+        btn.addEventListener('click', opts.onTry);
+        topRow.append(titleEl, btn);
+
+        const subEl = document.createElement('div');
+        subEl.className = 'as-ed-meta';
+        subEl.textContent = opts.subtitle;
+
+        const badgeRow = document.createElement('div');
+        badgeRow.style.display = 'flex';
+        badgeRow.style.flexWrap = 'wrap';
+        badgeRow.style.gap = '4px';
+        for (const b of opts.badges) {
+          const sp = document.createElement('span');
+          sp.style.fontSize = '10px';
+          sp.style.padding = '1px 5px';
+          sp.style.borderRadius = '3px';
+          sp.style.background = b === 'Overlay' ? 'rgba(56,189,248,0.18)' : b === 'tintable' ? 'rgba(167,139,250,0.22)' : '#1e293b';
+          sp.style.color = b === 'Overlay' ? '#7dd3fc' : b === 'tintable' ? '#ddd6fe' : '#94a3b8';
+          sp.textContent = b;
+          badgeRow.appendChild(sp);
+        }
+
+        card.append(topRow, subEl, badgeRow);
+        if (opts.tintControl && opts.active) {
+          const tRow = document.createElement('div');
+          tRow.style.display = 'flex';
+          tRow.style.alignItems = 'center';
+          tRow.style.gap = '6px';
+          tRow.style.marginTop = '2px';
+          const tl = document.createElement('span');
+          tl.className = 'as-ed-meta';
+          tl.textContent = 'Dye tint:';
+          const inp = document.createElement('input');
+          inp.type = 'color';
+          inp.value = opts.tintControl.hex;
+          inp.addEventListener('input', () => opts.tintControl!.onTint(inp.value));
+          const rst = document.createElement('button');
+          rst.type = 'button';
+          rst.className = 'as-ed-btn';
+          rst.style.fontSize = '10px';
+          rst.style.padding = '1px 5px';
+          rst.textContent = 'Auto';
+          rst.addEventListener('click', opts.tintControl.onReset);
+          tRow.append(tl, inp, rst);
+          card.appendChild(tRow);
+        }
+        listWrap.appendChild(card);
+      };
+
+      let shown = 0;
+
+      // 1. Garment textures (top / bottom / cloak / armor)
+      if (closetSlot === 'all' || closetSlot === 'top' || closetSlot === 'bottom' || closetSlot === 'cloak' || closetSlot === 'armor') {
+        for (const t of garmentsIndex?.textures ?? []) {
+          if (closetSlot !== 'all' && t.slot !== closetSlot) continue;
+          const isOv = isOverlayUrl(t.sourceUrl, baseGarmentUrl);
+          if (!matchesSource(isOv) || !matchesQuery(t.id, t.label, t.tags)) continue;
+          shown++;
+          const active = state.garmentTextures?.[t.slot] === t.id;
+          const badges = [
+            isOv ? 'Overlay' : 'Base',
+            t.slot,
+            t.uvLayout ?? 'v1',
+            ...(t.shell ? [t.shell] : []),
+            ...(t.sleeve ? [t.sleeve] : []),
+            ...(t.tintable ? ['tintable'] : []),
+          ];
+          const colorKey =
+            t.slot === 'top' ? 'outfit.topColor' : t.slot === 'bottom' ? 'outfit.bottomColor' : t.slot === 'cloak' ? 'outfit.cloakColor' : 'outfit.armorColor';
+          makeCard({
+            title: t.label || t.id,
+            subtitle: t.id,
+            badges,
+            active,
+            onTry: () => {
+              if (!human) return;
+              if (clothesHidden) setClothesHidden(false, { skipUpdate: true });
+              const patch: Partial<HumanParams> = {};
+              if (t.slot === 'top' && t.garment && t.garment !== 'any') {
+                patch['outfit.top'] = t.garment as HumanParams['outfit.top'];
+                if (t.shell?.includes(':folded')) patch['outfit.neckline'] = 'folded';
+                else if (t.shell?.includes(':v-neck')) patch['outfit.neckline'] = 'v-neck';
+                else if (t.shell?.includes(':mandarin')) patch['outfit.neckline'] = 'mandarin';
+                else if (t.shell?.includes(':scoop')) patch['outfit.neckline'] = 'scoop';
+                if (t.sleeve === 'long') patch['outfit.sleeveLength'] = 1.15;
+                else if (t.sleeve === 'short') patch['outfit.sleeveLength'] = 0.85;
+              } else if (t.slot === 'bottom' && t.garment && t.garment !== 'any') {
+                const wantLongSkirt = t.shell === 'skirt:long' || t.tags?.includes('long-skirt');
+                patch['outfit.bottom'] = (wantLongSkirt ? 'long-skirt' : t.garment) as HumanParams['outfit.bottom'];
+              } else if (t.slot === 'cloak' && t.garment && t.garment !== 'any') {
+                patch['outfit.cloak'] = t.garment as HumanParams['outfit.cloak'];
+              } else if (t.slot === 'armor') {
+                patch['outfit.armor'] = 'plate';
+              }
+              if (Object.keys(patch).length) human.update(patch);
+              state.garmentTextures = { ...(state.garmentTextures ?? {}), [t.slot]: t.id };
+              remountWardrobe();
+              reapplyVisualOverlays();
+              notifyChange();
+              renderClosetList();
+            },
+            tintControl: t.tintable
+              ? {
+                  hex: state.garmentTints?.[t.slot] || String(human?.params[colorKey] ?? t.defaultTint ?? '#5a6050'),
+                  onTint: (hex) => {
+                    state.garmentTints = { ...(state.garmentTints ?? {}), [t.slot]: hex };
+                    applyGarmentTextures();
+                    notifyChange();
+                  },
+                  onReset: () => {
+                    if (state.garmentTints) {
+                      const next = { ...state.garmentTints };
+                      delete next[t.slot];
+                      state.garmentTints = Object.keys(next).length ? next : undefined;
+                    }
+                    applyGarmentTextures();
+                    notifyChange();
+                    renderClosetList();
+                  },
+                }
+              : undefined,
+          });
+        }
+      }
+
+      // 2. Modular 3D wardrobe pieces (hat, boots, belt, hair, beard, custom slots...)
+      if (closetSlot !== 'top' && closetSlot !== 'bottom' && closetSlot !== 'cloak' && closetSlot !== 'armor' && closetSlot !== 'faces') {
+        for (const p of wardrobeIndex?.pieces ?? []) {
+          if (closetSlot !== 'all' && p.slot !== closetSlot) continue;
+          const isOv = isOverlayUrl(p.sourceUrl, baseWardrobeUrl);
+          if (!matchesSource(isOv) || !matchesQuery(p.id, p.label, p.tags)) continue;
+          shown++;
+          const active = state.wardrobe?.[p.slot] === p.id;
+          const loaded = active ? activePieces[p.slot] : undefined;
+          const isTint = Boolean(p.tintable || loaded?.meta.tintable || loaded?.meta.fit?.tintable);
+          const badges = [
+            isOv ? 'Overlay' : 'Base',
+            p.slot,
+            `${(p.tris / 1000).toFixed(1)}k tris`,
+            ...(isTint ? ['tintable'] : []),
+          ];
+          makeCard({
+            title: p.label || p.id,
+            subtitle: `${p.slot}/${p.id}`,
+            badges,
+            active,
+            onTry: () => {
+              if (clothesHidden && p.slot !== 'hair' && p.slot !== 'beard') setClothesHidden(false);
+              void selectWardrobePiece(p.slot, active ? '' : p.id).then(() => renderClosetList());
+            },
+            tintControl: isTint
+              ? {
+                  hex:
+                    state.wardrobeTints?.[p.slot] ||
+                    (p.slot === 'hair' || p.slot === 'beard'
+                      ? String(human?.params['style.hairColor'] ?? '#5a3d28')
+                      : (p.defaultTint ?? loaded?.meta.defaultTint ?? '#5a4d3f')),
+                  onTint: (hex) => {
+                    state.wardrobeTints = { ...(state.wardrobeTints ?? {}), [p.slot]: hex };
+                    remountWardrobe();
+                    notifyChange();
+                  },
+                  onReset: () => {
+                    if (state.wardrobeTints) {
+                      const next = { ...state.wardrobeTints };
+                      delete next[p.slot];
+                      state.wardrobeTints = Object.keys(next).length ? next : undefined;
+                    }
+                    remountWardrobe();
+                    notifyChange();
+                    renderClosetList();
+                  },
+                }
+              : undefined,
+          });
+        }
+      }
+
+      // 3. Coherent Face Sets (grouped by ID across eyes/brows/lips/nose/complexion)
+      if (closetSlot === 'all' || closetSlot === 'faces') {
+        const faceGroups = new Map<string, { id: string; label: string; slots: string[]; tags: string[]; isOv: boolean }>();
+        for (const l of faceState.index?.layers ?? []) {
+          if (l.slot === 'irises') continue;
+          const isOv = isOverlayUrl(l.sourceUrl, baseFacesUrl);
+          const ex = faceGroups.get(l.id);
+          if (ex) {
+            if (!ex.slots.includes(l.slot)) ex.slots.push(l.slot);
+            if (isOv) ex.isOv = true;
+          } else {
+            faceGroups.set(l.id, {
+              id: l.id,
+              label: l.label || l.id,
+              slots: [l.slot],
+              tags: l.tags ?? [],
+              isOv,
+            });
+          }
+        }
+        for (const fg of faceGroups.values()) {
+          if (!matchesSource(fg.isOv) || !matchesQuery(fg.id, fg.label, fg.tags)) continue;
+          shown++;
+          const active = faceSelection.eyes === fg.id || faceSelection.complexion === fg.id;
+          makeCard({
+            title: fg.label,
+            subtitle: `face/${fg.id}`,
+            badges: [fg.isOv ? 'Overlay' : 'Base', 'face-set', ...fg.slots],
+            active,
+            onTry: () => {
+              faceSelection = {
+                ...faceSelection,
+                skinMode: 'amiga-pixel',
+                eyes: fg.slots.includes('eyes') ? fg.id : faceSelection.eyes,
+                brows: fg.slots.includes('brows') ? fg.id : faceSelection.brows,
+                lips: fg.slots.includes('lips') ? fg.id : faceSelection.lips,
+                nose: fg.slots.includes('nose') ? fg.id : faceSelection.nose,
+                complexion: fg.slots.includes('complexion') ? fg.id : faceSelection.complexion,
+                irises: faceSelection.irises || 'amiga-crisp',
+                nearest: true,
+              };
+              scheduleFaceLayers();
+              notifyChange();
+              renderClosetList();
+            },
+          });
+        }
+      }
+
+      if (shown === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'as-ed-meta';
+        empty.style.padding = '8px 0';
+        empty.textContent = 'No matching catalog items.';
+        listWrap.appendChild(empty);
+      }
+    };
+
+    renderClosetList();
+  }
+
   const renderInspector = () => {
     tabsEl.innerHTML = '';
     const extraTabs = [
+      { id: 'closet', label: 'Closet' },
       { id: 'portrait', label: 'Portrait' },
       { id: 'wardrobe', label: 'Wardrobe' },
       { id: 'debug', label: 'Debug' },
@@ -1586,6 +2104,10 @@ export function mountParahumanEditor(
     }
 
     controlsEl.innerHTML = '';
+    if (activeGroup === 'closet') {
+      renderClosetTab();
+      return;
+    }
     if (activeGroup === 'portrait') {
       renderPortraitTab();
       return;
@@ -1881,7 +2403,7 @@ export function mountParahumanEditor(
         for (const t of matches) {
           const o = document.createElement('option');
           o.value = t.id;
-          const tag = t.uvLayout ? ` [${t.uvLayout}]` : '';
+          const tag = `${t.uvLayout ? ` [${t.uvLayout}]` : ''}${t.tintable ? ' (tintable)' : ''}`;
           o.textContent = `${t.label || t.id}${tag}`;
           sel.appendChild(o);
         }
@@ -1892,10 +2414,53 @@ export function mountParahumanEditor(
           else delete next[sr.slot];
           state.garmentTextures = Object.keys(next).length ? next : undefined;
           applyGarmentTextures();
+          renderInspector();
           notifyChange();
         });
         row.append(lbl, sel);
         gBody.appendChild(row);
+
+        const activeEntry = matches.find((t) => t.id === (state.garmentTextures?.[sr.slot] ?? ''));
+        if (activeEntry?.tintable) {
+          const colorKey =
+            sr.slot === 'top' ? 'outfit.topColor' : sr.slot === 'bottom' ? 'outfit.bottomColor' : sr.slot === 'cloak' ? 'outfit.cloakColor' : 'outfit.armorColor';
+          const tintRow = document.createElement('label');
+          tintRow.className = 'as-ed-row';
+          const tLbl = document.createElement('span');
+          tLbl.className = 'as-ed-label';
+          tLbl.textContent = `↳ ${sr.slot} dye tint`;
+          const tWrap = document.createElement('div');
+          tWrap.style.display = 'flex';
+          tWrap.style.gap = '6px';
+          tWrap.style.alignItems = 'center';
+          const tInp = document.createElement('input');
+          tInp.type = 'color';
+          tInp.value = state.garmentTints?.[sr.slot] || String(curParams[colorKey] ?? activeEntry.defaultTint ?? '#5a6050');
+          tInp.addEventListener('input', () => {
+            state.garmentTints = { ...(state.garmentTints ?? {}), [sr.slot]: tInp.value };
+            applyGarmentTextures();
+            notifyChange();
+          });
+          const tRst = document.createElement('button');
+          tRst.type = 'button';
+          tRst.className = 'as-ed-btn';
+          tRst.style.fontSize = '10px';
+          tRst.style.padding = '2px 5px';
+          tRst.textContent = 'Auto';
+          tRst.addEventListener('click', () => {
+            if (state.garmentTints) {
+              const next = { ...state.garmentTints };
+              delete next[sr.slot];
+              state.garmentTints = Object.keys(next).length ? next : undefined;
+            }
+            applyGarmentTextures();
+            renderInspector();
+            notifyChange();
+          });
+          tWrap.append(tInp, tRst);
+          tintRow.append(tLbl, tWrap);
+          gBody.appendChild(tintRow);
+        }
       }
 
       const nearRow = document.createElement('label');
@@ -2358,12 +2923,14 @@ export function mountParahumanEditor(
         human?.update(merged);
       }
       state.garmentTextures = next.garmentTextures ? { ...next.garmentTextures } : undefined;
+      state.garmentTints = next.garmentTints ? { ...next.garmentTints } : undefined;
       applyGarmentTextures();
       faceSelection = next.faceLayers
         ? { ...DEFAULT_FACE_SELECTION, ...next.faceLayers }
         : { ...DEFAULT_FACE_SELECTION };
       scheduleFaceLayers();
       state.wardrobe = next.wardrobe ? { ...next.wardrobe } : {};
+      state.wardrobeTints = next.wardrobeTints ? { ...next.wardrobeTints } : undefined;
       for (const k of Object.keys(activePieces)) delete activePieces[k];
       if (options.wardrobeUrl || wardrobeOverlayUrls.length) {
         void refreshWardrobeCatalog();
@@ -2395,6 +2962,8 @@ export function mountParahumanEditor(
           garmentsOverlayUrls = cleanG;
           for (const tex of garmentTexCache.values()) tex.dispose();
           garmentTexCache.clear();
+          for (const tex of tintedGarmentTexCache.values()) tex.dispose();
+          tintedGarmentTexCache.clear();
           void refreshGarmentsCatalog();
         }
       }
@@ -2475,6 +3044,10 @@ export function mountParahumanEditor(
         tex.dispose();
       }
       garmentTexCache.clear();
+      for (const tex of tintedGarmentTexCache.values()) {
+        tex.dispose();
+      }
+      tintedGarmentTexCache.clear();
       disposeFaceCompositorState(faceState);
       human?.dispose();
       controls.dispose();

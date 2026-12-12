@@ -10,6 +10,7 @@ import {
   unmountWardrobe,
   type LoadedWardrobePiece,
 } from '../src/parahuman-wardrobe.js';
+import { dyeTintRgb01 } from '../src/parahuman-tint.js';
 import {
   applyTwistAndHelperSolve,
   createHuman,
@@ -302,6 +303,41 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     const hairMat = hairMesh.material as MeshStandardMaterial;
     expect(hairMat.color.getHexString()).toBe('5a4332');
     unmountWardrobe(mTint);
+
+    // 6. Generic tintable hat respects wardrobeTints and dyeTintRgb01 preserves shadows & brass accents
+    const mHat = mountWardrobeOnHuman(
+      hTint,
+      {
+        hat: {
+          slot: 'hat',
+          id: 'slouch-felt',
+          meta: { id: 'slouch-felt', slot: 'hat', mirror: false, tintable: true },
+          parts: [{ geometry: new BoxGeometry(0.24, 0.14, 0.24), material: new MeshStandardMaterial({ color: 0xffffff }) }],
+        },
+      },
+      {},
+      false,
+      true,
+      { wardrobeTints: { hat: '#464234' } },
+    );
+    const hatMat = (mHat.attachedNodes[0].node.children[0] as import('three').Mesh).material as MeshStandardMaterial;
+    expect(hatMat.color.getHexString()).toBe('464234');
+    unmountWardrobe(mHat);
     hTint.dispose();
+
+    // Neutral-silver midtone (0.58) hits exact target dye
+    const [mr, mg, mb] = dyeTintRgb01(0.58, 0.58, 0.58, 0.275, 0.259, 0.204);
+    expect(mr).toBeCloseTo(0.275, 2);
+    expect(mg).toBeCloseTo(0.259, 2);
+    expect(mb).toBeCloseTo(0.204, 2);
+    // Dark crease keeps warm cool-umber depth instead of crushing to pure black
+    const [sr, sg, sb] = dyeTintRgb01(0.14, 0.14, 0.14, 0.18, 0.22, 0.28);
+    expect(sr).toBeGreaterThan(0.03);
+    expect(sg).toBeGreaterThan(0.03);
+    expect(sb).toBeGreaterThan(0.03);
+    // High-saturation brass buckle pixel is protected from dye washout
+    const [br, bg, bb] = dyeTintRgb01(0.84, 0.64, 0.18, 0.22, 0.30, 0.38);
+    expect(br).toBeGreaterThan(0.75);
+    expect(br).toBeGreaterThan(bb + 0.45);
   }, 30_000);
 });
