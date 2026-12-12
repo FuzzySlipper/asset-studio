@@ -684,10 +684,13 @@ async function main() {
       const mpfbToMixamo = buildMpfbToMixamoTable(fittedBones, boneMap);
       const { joints, weights } = rollupMixamoWeights(skinIdxAttr, skinWAttr, mpfbToMixamo, nMixamo);
 
-      // Cloaks must never carry arm/shoulder/leg weights: otherwise re-posing
-      // from A-pose to T-pose (or swinging arms during walk) drags cloak sides
-      // outward like wings. Restrict cloak weights strictly to torso/spine joints.
-      if (spec.slot === 'cloak') {
+      // Flowing cape/tabard/apron cloaks must never carry arm/shoulder/leg
+      // weights: otherwise re-posing from A-pose to T-pose (or swinging arms
+      // during walk) drags cloak sides outward like wings. Fitted coats (which
+      // have full sleeves and thigh-tracking tails) and sleeveless waistcoats
+      // (whose shoulder straps move with clavicles/shoulders over inner shirts)
+      // keep their rolled-up MPFB->Mixamo weights, matching `tunic` / `jerkin`.
+      if (spec.slot === 'cloak' && spec.garment !== 'coat' && spec.garment !== 'waistcoat') {
         const torsoAllowed = new Set<number>([
           mixamoId('mixamorig:Hips'),
           mixamoId('mixamorig:Spine'),
@@ -733,8 +736,8 @@ async function main() {
           if (j === idxLeftForeArm || j === idxLeftHand) leftForeW += w;
           if (j === idxRightForeArm || j === idxRightHand) rightForeW += w;
         }
-        if (spec.slot === 'top' && leftForeW > 0.25) f |= FLAG_SLEEVE_L;
-        if (spec.slot === 'top' && rightForeW > 0.25) f |= FLAG_SLEEVE_R;
+        if ((spec.slot === 'top' || spec.garment === 'coat') && leftForeW > 0.25) f |= FLAG_SLEEVE_L;
+        if ((spec.slot === 'top' || spec.garment === 'coat') && rightForeW > 0.25) f |= FLAG_SLEEVE_R;
         const y = posF32[v * 3 + 1];
         if (Math.abs(y - waistY) <= 0.085 && spec.slot !== 'cloak') {
           f |= FLAG_WAIST_BAND;
