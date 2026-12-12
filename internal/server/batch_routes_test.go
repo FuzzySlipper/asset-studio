@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,5 +111,105 @@ func TestReviewBatchPublicURLAndProjectQueryParam(t *testing.T) {
 	_ = putResp.Body.Close()
 	if putResp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT item status=%d", putResp.StatusCode)
+	}
+}
+
+func TestAudioReviewMultipartMetadataAndNotes(t *testing.T) {
+	projDir := t.TempDir()
+	hubDir := t.TempDir()
+
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		RepoRoot:    projDir,
+		HubStoreDir: hubDir,
+		PublicURL:   "http://192.168.1.10:7860",
+		HubMode:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("title", "Ferry Road · The handoff")
+	_ = mw.WriteField("project", "rusty-wandering")
+	metaJSON := `{"audioReview":{"version":1,"groups":[{"id":"handoff","title":"Handoff","origin":78,"takes":[{"id":"original","label":"Original","file":"handoff__original.mp3","duration":16,"gain":1}]}]}}`
+	_ = mw.WriteField("metadata", metaJSON)
+	fw, err := mw.CreateFormFile("files", "handoff__original.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("ID3-fake-mp3-bytes"))
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Post(ts.URL+"/api/v1/review-batches", mw.FormDataContentType(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST multipart status=%d", resp.StatusCode)
+	}
+	var created struct {
+		ID        string            `json:"id"`
+		URL       string            `json:"url"`
+		ListenURL string            `json:"listenUrl"`
+		FeedURL   string            `json:"feedUrl"`
+		GroupURLs map[string]string `json:"groupUrls"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	wantListen := "http://192.168.1.10:7860/listen/" + created.ID
+	if created.URL != wantListen || created.ListenURL != wantListen {
+		t.Fatalf("unexpected listen URLs: url=%q listenUrl=%q want=%q", created.URL, created.ListenURL, wantListen)
+	}
+	if created.GroupURLs["handoff"] != wantListen+"?group=handoff" {
+		t.Fatalf("unexpected groupUrls: %+v", created.GroupURLs)
+	}
+
+	// Add a timed note and verify replayUrl in response and GET batch.
+	noteResp, err := http.Post(
+		ts.URL+"/api/v1/review-batches/"+created.ID+"/notes",
+		"application/json",
+		strings.NewReader(`{"groupId":"handoff","takeId":"original","itemName":"handoff__original.mp3","songTime":84.2,"loopStart":78,"loopEnd":94,"text":"Fiddle drops out here"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer noteResp.Body.Close()
+	if noteResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST note status=%d", noteResp.StatusCode)
+	}
+	var createdNote struct {
+		ID        string `json:"id"`
+		ReplayURL string `json:"replayUrl"`
+	}
+	if err := json.NewDecoder(noteResp.Body).Decode(&createdNote); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(createdNote.ReplayURL, wantListen+"?") || !strings.Contains(createdNote.ReplayURL, "t=84.2") || !strings.Contains(createdNote.ReplayURL, "take=original") {
+		t.Fatalf("unexpected replayUrl: %q", createdNote.ReplayURL)
+	}
+
+	// Delete the note
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/review-batches/"+created.ID+"/notes/"+createdNote.ID, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE note status=%d", delResp.StatusCode)
 	}
 }

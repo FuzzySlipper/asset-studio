@@ -29,8 +29,37 @@ type ReviewBatch struct {
 	SourceDir   string            `json:"sourceDir,omitempty"`
 	Metadata    map[string]any    `json:"metadata,omitempty"`
 	Items       []ReviewBatchItem `json:"items,omitempty"`
+	Notes       []ReviewBatchNote `json:"notes,omitempty"`
 	CreatedAt   string            `json:"createdAt"`
 	UpdatedAt   string            `json:"updatedAt"`
+}
+
+// ReviewBatchNote is a structured timestamped review note (e.g. for audio comparisons).
+type ReviewBatchNote struct {
+	ID        string   `json:"id"`
+	BatchID   string   `json:"batchId"`
+	GroupID   string   `json:"groupId,omitempty"`
+	TakeID    string   `json:"takeId,omitempty"`
+	ItemName  string   `json:"itemName,omitempty"`
+	SongTime  float64  `json:"songTime"`
+	LoopStart *float64 `json:"loopStart,omitempty"`
+	LoopEnd   *float64 `json:"loopEnd,omitempty"`
+	Text      string   `json:"text"`
+	Author    string   `json:"author,omitempty"`
+	ReplayURL string   `json:"replayUrl,omitempty"`
+	CreatedAt string   `json:"createdAt"`
+}
+
+// CreateBatchNoteInput describes a new timestamped note on a review batch.
+type CreateBatchNoteInput struct {
+	GroupID   string
+	TakeID    string
+	ItemName  string
+	SongTime  float64
+	LoopStart *float64
+	LoopEnd   *float64
+	Text      string
+	Author    string
 }
 
 // ReviewBatchItem is one immutable media artifact inside a ReviewBatch with human marks & notes.
@@ -55,6 +84,7 @@ type ReviewBatchSummary struct {
 	BadCount    int    `json:"badCount"`
 	MaybeCount  int    `json:"maybeCount"`
 	MarkedCount int    `json:"markedCount"`
+	NoteCount   int    `json:"noteCount,omitempty"`
 	ThumbName   string `json:"thumbName,omitempty"`
 	ThumbKind   string `json:"thumbKind,omitempty"`
 }
@@ -128,6 +158,21 @@ CREATE TABLE IF NOT EXISTS review_batch_items (
 	PRIMARY KEY (batch_id, name)
 );
 CREATE INDEX IF NOT EXISTS idx_review_batch_items_order ON review_batch_items(batch_id, sort_order, name);
+
+CREATE TABLE IF NOT EXISTS review_batch_notes (
+	id TEXT PRIMARY KEY,
+	batch_id TEXT NOT NULL REFERENCES review_batches(id) ON DELETE CASCADE,
+	group_id TEXT NOT NULL DEFAULT '',
+	take_id TEXT NOT NULL DEFAULT '',
+	item_name TEXT NOT NULL DEFAULT '',
+	song_time REAL NOT NULL DEFAULT 0,
+	loop_start REAL,
+	loop_end REAL,
+	text TEXT NOT NULL,
+	author TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_batch_notes_batch ON review_batch_notes(batch_id, created_at ASC);
 `
 	_, err := b.db.Exec(ddl)
 	if err != nil {
@@ -180,7 +225,7 @@ func classifyBatchMedia(name string) string {
 		return "mesh"
 	case ".vdtm", ".rvdtm":
 		return "vdtm"
-	case ".ogg", ".wav", ".mp3", ".flac", ".m4a":
+	case ".ogg", ".wav", ".mp3", ".flac", ".m4a", ".opus", ".aac", ".aiff", ".aif", ".weba":
 		return "audio"
 	default:
 		return "file"
@@ -242,7 +287,7 @@ func (b *BatchStore) CreateBatch(in CreateBatchInput) (*ReviewBatch, error) {
 	}
 
 	items := make([]ReviewBatchItem, 0, len(files))
-	seen := map[string]int{}
+	usedNames := map[string]bool{}
 	for idx, f := range files {
 		base := filepath.Base(strings.TrimSpace(f.Name))
 		if base == "" || base == "." || base == "/" {
@@ -252,12 +297,18 @@ func (b *BatchStore) CreateBatch(in CreateBatchInput) (*ReviewBatch, error) {
 				base = fmt.Sprintf("item-%02d.bin", idx+1)
 			}
 		}
-		if n := seen[base]; n > 0 {
+		if usedNames[base] {
 			ext := filepath.Ext(base)
 			stem := strings.TrimSuffix(base, ext)
-			base = fmt.Sprintf("%s-%d%s", stem, n+1, ext)
+			for n := 2; ; n++ {
+				cand := fmt.Sprintf("%s-%d%s", stem, n, ext)
+				if !usedNames[cand] {
+					base = cand
+					break
+				}
+			}
 		}
-		seen[base]++
+		usedNames[base] = true
 
 		dst := filepath.Join(batchDir, base)
 		var size int64
@@ -428,6 +479,9 @@ func (b *BatchStore) ListBatches(project, kind string, limit int) ([]ReviewBatch
 			out[i].ThumbName = items[0].Name
 			out[i].ThumbKind = items[0].MediaKind
 		}
+		var noteCount int
+		_ = b.db.QueryRow(`SELECT COUNT(*) FROM review_batch_notes WHERE batch_id = ?`, out[i].ID).Scan(&noteCount)
+		out[i].NoteCount = noteCount
 	}
 	return out, nil
 }
@@ -475,7 +529,99 @@ func (b *BatchStore) GetBatch(id string) (*ReviewBatch, error) {
 		return nil, err
 	}
 	rb.Items = items
+	notes, err := b.ListBatchNotes(id)
+	if err != nil {
+		return nil, err
+	}
+	rb.Notes = notes
 	return &rb, nil
+}
+
+// ListBatchNotes returns all chronological timestamped notes for a review batch.
+func (b *BatchStore) ListBatchNotes(batchID string) ([]ReviewBatchNote, error) {
+	rows, err := b.db.Query(`
+		SELECT id, batch_id, group_id, take_id, item_name, song_time, loop_start, loop_end, text, author, created_at
+		FROM review_batch_notes
+		WHERE batch_id = ?
+		ORDER BY created_at ASC, id ASC
+	`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	notes := make([]ReviewBatchNote, 0)
+	for rows.Next() {
+		var n ReviewBatchNote
+		var loopStart, loopEnd sql.NullFloat64
+		if err := rows.Scan(&n.ID, &n.BatchID, &n.GroupID, &n.TakeID, &n.ItemName, &n.SongTime, &loopStart, &loopEnd, &n.Text, &n.Author, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		if loopStart.Valid {
+			v := loopStart.Float64
+			n.LoopStart = &v
+		}
+		if loopEnd.Valid {
+			v := loopEnd.Float64
+			n.LoopEnd = &v
+		}
+		notes = append(notes, n)
+	}
+	return notes, rows.Err()
+}
+
+// AddBatchNote appends a timestamped review note to an existing batch.
+func (b *BatchStore) AddBatchNote(batchID string, in CreateBatchNoteInput) (*ReviewBatchNote, error) {
+	text := strings.TrimSpace(in.Text)
+	if text == "" {
+		return nil, fmt.Errorf("%w: note text is required", ErrInvalid)
+	}
+	var exists int
+	if err := b.db.QueryRow(`SELECT 1 FROM review_batches WHERE id = ?`, batchID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	id := newBatchID("rn")
+	now := time.Now().UTC().Format(time.RFC3339)
+	var ls, le any
+	if in.LoopStart != nil {
+		ls = *in.LoopStart
+	}
+	if in.LoopEnd != nil {
+		le = *in.LoopEnd
+	}
+	if _, err := b.db.Exec(`
+		INSERT INTO review_batch_notes (id, batch_id, group_id, take_id, item_name, song_time, loop_start, loop_end, text, author, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, batchID, strings.TrimSpace(in.GroupID), strings.TrimSpace(in.TakeID), strings.TrimSpace(in.ItemName), in.SongTime, ls, le, text, strings.TrimSpace(in.Author), now); err != nil {
+		return nil, err
+	}
+	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
+	return &ReviewBatchNote{
+		ID:        id,
+		BatchID:   batchID,
+		GroupID:   strings.TrimSpace(in.GroupID),
+		TakeID:    strings.TrimSpace(in.TakeID),
+		ItemName:  strings.TrimSpace(in.ItemName),
+		SongTime:  in.SongTime,
+		LoopStart: in.LoopStart,
+		LoopEnd:   in.LoopEnd,
+		Text:      text,
+		Author:    strings.TrimSpace(in.Author),
+		CreatedAt: now,
+	}, nil
+}
+
+// DeleteBatchNote removes a timestamped note from a batch.
+func (b *BatchStore) DeleteBatchNote(batchID, noteID string) error {
+	res, err := b.db.Exec(`DELETE FROM review_batch_notes WHERE batch_id = ? AND id = ?`, batchID, noteID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
+	return nil
 }
 
 // UpdateBatchStatus updates a batch's top-level status (open | approved | needs-fix | archived).

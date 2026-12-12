@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { apiJson, type ReviewBatch, type ReviewBatchItem } from './api.js';
+import { isAudioReviewBatch, MusicReviewWorkspace } from './MusicReviewWorkspace.js';
 
 function batchMediaUrl(batchId: string, name: string): string {
   return `/api/v1/review-batches/${encodeURIComponent(batchId)}/media/${encodeURIComponent(name)}`;
@@ -100,6 +101,7 @@ export function FeedReviewView({
   }, [selectedBatchId]);
 
   const items = activeBatch?.items ?? [];
+  const activeIsAudioReview = isAudioReviewBatch(activeBatch);
   const activeItem: ReviewBatchItem | null = items.find((i) => i.name === activeItemName) ?? items[0] ?? null;
   const compareItem: ReviewBatchItem | null = items.find((i) => i.name === compareItemName) ?? null;
 
@@ -125,7 +127,7 @@ export function FeedReviewView({
 
   // Keyboard shortcuts: 1/2/3 -> Good/Maybe/Bad, Arrow keys -> prev/next batch item
   useEffect(() => {
-    if (!activeBatch || !activeItem || notePopoverOpen) return;
+    if (!activeBatch || !activeItem || notePopoverOpen || activeIsAudioReview) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
@@ -150,7 +152,7 @@ export function FeedReviewView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeBatch, activeItem, items, notePopoverOpen]);
+  }, [activeBatch, activeItem, items, notePopoverOpen, activeIsAudioReview]);
 
   const updateItem = async (item: ReviewBatchItem, patch: { rating?: string; marked?: boolean; note?: string }) => {
     try {
@@ -237,43 +239,50 @@ export function FeedReviewView({
         </div>
       </div>
 
-      <div class="as-detail-body">
+      <div class={`as-detail-body ${activeIsAudioReview ? 'is-audio-review' : ''}`}>
         <aside class="as-filmstrip">
           {batches.length === 0 ? (
             <div class="as-muted" style="padding:12px;font-size:12px">
-              No review drops yet. Send media with <code>studio review create --request batch.json</code> or{' '}
+              No review drops yet. Send media with <code>studio review create --request batch.json</code>,{' '}
+              <code>studio review audio --take a=file.mp3</code>, or{' '}
               <code>studio feed send img.png --title "..."</code>.
             </div>
           ) : (
-            batches.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                class={`as-film-item ${b.id === activeBatch?.id ? 'active' : ''}`}
-                onClick={() => onSelectBatch(b.id)}
-              >
-                <span class="as-film-thumb">
-                  {b.thumbKind === 'image' && b.thumbName ? (
-                    <img src={batchMediaUrl(b.id, b.thumbName)} alt={b.title} loading="lazy" />
-                  ) : (
-                    itemGlyph(b.thumbKind || 'file')
-                  )}
-                </span>
-                <span style="min-width:0;flex:1">
-                  <div class="as-film-name">{b.title}</div>
-                  <div class="as-muted as-mono" style="font-size:10px">
-                    {b.project || 'hub'} · {b.itemCount ?? 0}f · {b.status}
-                    {(b.goodCount ?? 0) > 0 ? ` · ✓${b.goodCount}` : ''}
-                    {(b.badCount ?? 0) > 0 ? ` · !${b.badCount}` : ''}
-                  </div>
-                </span>
-              </button>
-            ))
+            batches.map((b) => {
+              const isAudioRev = isAudioReviewBatch(b);
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  class={`as-film-item ${b.id === activeBatch?.id ? 'active' : ''}`}
+                  onClick={() => onSelectBatch(b.id)}
+                >
+                  <span class="as-film-thumb">
+                    {isAudioRev ? (
+                      '🎵'
+                    ) : b.thumbKind === 'image' && b.thumbName ? (
+                      <img src={batchMediaUrl(b.id, b.thumbName)} alt={b.title} loading="lazy" />
+                    ) : (
+                      itemGlyph(b.thumbKind || 'file')
+                    )}
+                  </span>
+                  <span style="min-width:0;flex:1">
+                    <div class="as-film-name">{b.title}</div>
+                    <div class="as-muted as-mono" style="font-size:10px">
+                      {b.project || 'hub'} · {b.itemCount ?? 0}f · {b.status}
+                      {(b.goodCount ?? 0) > 0 ? ` · ✓${b.goodCount}` : ''}
+                      {(b.badCount ?? 0) > 0 ? ` · !${b.badCount}` : ''}
+                      {(b.noteCount ?? 0) > 0 ? ` · 💬${b.noteCount}` : ''}
+                    </div>
+                  </span>
+                </button>
+              );
+            })
           )}
         </aside>
 
-        <div class="as-stage-wrap">
-          {!activeBatch || !activeItem ? (
+        <div class={`as-stage-wrap ${activeIsAudioReview ? 'as-stage-audio-review' : ''}`}>
+          {!activeBatch || (!activeItem && !activeIsAudioReview) ? (
             <div class="as-stage-viewport">
               <div class="as-muted">Select a review batch or media drop on the left.</div>
             </div>
@@ -291,6 +300,17 @@ export function FeedReviewView({
                   </div>
                 </div>
                 <div class="as-btn-row" style="flex-shrink:0">
+                  {activeIsAudioReview && (
+                    <a
+                      class="as-btn as-btn-sm as-btn-primary"
+                      href={`/listen/${encodeURIComponent(activeBatch.id)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Open dedicated listening room (compact / sidebar-friendly)"
+                    >
+                      Open dedicated view ↗
+                    </a>
+                  )}
                   {(['open', 'approved', 'needs-fix', 'archived'] as const).map((st) => (
                     <button
                       key={st}
@@ -304,66 +324,84 @@ export function FeedReviewView({
                 </div>
               </div>
 
+              {activeIsAudioReview ? (
+                <div class="as-audio-review-scroll">
+                  {batchDescription && (
+                    <div class="as-audio-review-desc">{batchDescription}</div>
+                  )}
+                  <MusicReviewWorkspace
+                    batch={activeBatch}
+                    standalone={false}
+                    onBatchChange={(updater) => {
+                      setActiveBatch((prev) => (prev ? updater(prev) : prev));
+                      void loadList();
+                    }}
+                    onToast={onToast}
+                  />
+                </div>
+              ) : (
               <div class="as-stage-viewport">
-                {activeItem.mediaKind === 'splat' ? (
+                {activeItem!.mediaKind === 'splat' ? (
                   <as-splat-viewer
-                    key={`${activeBatch.id}/${activeItem.name}`}
-                    manifest={batchMediaUrl(activeBatch.id, activeItem.name)}
-                    title={activeItem.name}
+                    key={`${activeBatch.id}/${activeItem!.name}`}
+                    manifest={batchMediaUrl(activeBatch.id, activeItem!.name)}
+                    title={activeItem!.name}
                   ></as-splat-viewer>
-                ) : activeItem.mediaKind === 'mesh' ? (
+                ) : activeItem!.mediaKind === 'mesh' ? (
                   <as-mesh-viewer
-                    key={`${activeBatch.id}/${activeItem.name}`}
-                    src={batchMediaUrl(activeBatch.id, activeItem.name)}
+                    key={`${activeBatch.id}/${activeItem!.name}`}
+                    src={batchMediaUrl(activeBatch.id, activeItem!.name)}
                   ></as-mesh-viewer>
-                ) : activeItem.mediaKind === 'vdtm' ? (
+                ) : activeItem!.mediaKind === 'vdtm' ? (
                   <as-vdtm-viewer
-                    key={`${activeBatch.id}/${activeItem.name}`}
-                    src={batchMediaUrl(activeBatch.id, activeItem.name)}
+                    key={`${activeBatch.id}/${activeItem!.name}`}
+                    src={batchMediaUrl(activeBatch.id, activeItem!.name)}
                   ></as-vdtm-viewer>
-                ) : activeItem.mediaKind === 'video' ? (
+                ) : activeItem!.mediaKind === 'video' ? (
                   <as-video-player
-                    key={`${activeBatch.id}/${activeItem.name}`}
-                    src={batchMediaUrl(activeBatch.id, activeItem.name)}
+                    key={`${activeBatch.id}/${activeItem!.name}`}
+                    src={batchMediaUrl(activeBatch.id, activeItem!.name)}
                     loop="true"
-                    label={activeItem.name}
+                    label={activeItem!.name}
                   ></as-video-player>
-                ) : activeItem.mediaKind === 'audio' ? (
+                ) : activeItem!.mediaKind === 'audio' ? (
                   <as-audio-bank
-                    key={`${activeBatch.id}/${activeItem.name}`}
-                    src={batchMediaUrl(activeBatch.id, activeItem.name)}
-                    label={activeItem.name}
+                    key={`${activeBatch.id}/${activeItem!.name}`}
+                    src={batchMediaUrl(activeBatch.id, activeItem!.name)}
+                    label={activeItem!.name}
                   ></as-audio-bank>
-                ) : activeItem.mediaKind === 'image' ? (
+                ) : activeItem!.mediaKind === 'image' ? (
                   viewMode !== 'single' && compareItem && compareItem.mediaKind === 'image' ? (
                     <as-image-compare
-                      key={`${activeBatch.id}/${activeItem.name}/${compareItem.name}/${viewMode}`}
-                      src={batchMediaUrl(activeBatch.id, activeItem.name)}
+                      key={`${activeBatch.id}/${activeItem!.name}/${compareItem.name}/${viewMode}`}
+                      src={batchMediaUrl(activeBatch.id, activeItem!.name)}
                       compare-src={batchMediaUrl(activeBatch.id, compareItem.name)}
                       mode={viewMode === 'side_by_side' ? 'side-by-side' : viewMode}
-                      label={activeItem.name}
+                      label={activeItem!.name}
                       compare-label={compareItem.name}
                     ></as-image-compare>
                   ) : (
                     <as-image-compare
-                      key={`${activeBatch.id}/${activeItem.name}`}
-                      src={batchMediaUrl(activeBatch.id, activeItem.name)}
-                      label={activeItem.name}
+                      key={`${activeBatch.id}/${activeItem!.name}`}
+                      src={batchMediaUrl(activeBatch.id, activeItem!.name)}
+                      label={activeItem!.name}
                     ></as-image-compare>
                   )
                 ) : (
                   <div class="as-stage-glyph">
                     📦
-                    <a class="as-btn as-btn-primary" href={batchMediaUrl(activeBatch.id, activeItem.name)} target="_blank" rel="noreferrer">
-                      Download {activeItem.name}
+                    <a class="as-btn as-btn-primary" href={batchMediaUrl(activeBatch.id, activeItem!.name)} target="_blank" rel="noreferrer">
+                      Download {activeItem!.name}
                     </a>
                   </div>
                 )}
               </div>
+              )}
             </>
           )}
         </div>
 
+        {!activeIsAudioReview && (
         <aside class="as-inspector">
           {activeBatch && batchDescription && (
             <button
@@ -476,6 +514,7 @@ export function FeedReviewView({
             </>
           )}
         </aside>
+        )}
       </div>
 
       {notePopoverOpen && activeBatch && batchDescription && (

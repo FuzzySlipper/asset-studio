@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/audioreview"
 )
 
 func defaultHubURL() string {
@@ -155,6 +157,27 @@ func runReviewBatchShow(args []string) error {
 			}
 			note, _ := it["note"].(string)
 			fmt.Printf("  %-32s %-7s %s\n", it["name"], rating, note)
+		}
+	}
+	if notes, ok := batch["notes"].([]any); ok && len(notes) > 0 {
+		fmt.Println("\nTimed Notes:")
+		for _, rawN := range notes {
+			n, _ := rawN.(map[string]any)
+			tSec, _ := n["songTime"].(float64)
+			grp, _ := n["groupId"].(string)
+			tk, _ := n["takeId"].(string)
+			txt, _ := n["text"].(string)
+			replay, _ := n["replayUrl"].(string)
+			loc := tk
+			if grp != "" && tk != "" {
+				loc = grp + "/" + tk
+			} else if grp != "" {
+				loc = grp
+			}
+			fmt.Printf("  [%s @ %s] %s\n", loc, audioreview.FormatTime(tSec), txt)
+			if replay != "" {
+				fmt.Printf("    -> %s\n", replay)
+			}
 		}
 	}
 	return nil

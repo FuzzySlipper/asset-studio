@@ -106,6 +106,21 @@ export interface ReviewBatchItem {
   updatedAt: string;
 }
 
+export interface ReviewBatchNote {
+  id: string;
+  batchId: string;
+  groupId?: string;
+  takeId?: string;
+  itemName?: string;
+  songTime: number;
+  loopStart?: number | null;
+  loopEnd?: number | null;
+  text: string;
+  author?: string;
+  replayUrl?: string;
+  createdAt: string;
+}
+
 export interface ReviewBatch {
   id: string;
   project?: string;
@@ -115,7 +130,9 @@ export interface ReviewBatch {
   mode: 'single' | 'side_by_side' | 'swipe';
   status: 'open' | 'approved' | 'needs-fix' | 'archived';
   sourceDir?: string;
+  metadata?: Record<string, unknown>;
   items?: ReviewBatchItem[];
+  notes?: ReviewBatchNote[];
   createdAt: string;
   updatedAt: string;
   itemCount?: number;
@@ -123,6 +140,7 @@ export interface ReviewBatch {
   badCount?: number;
   maybeCount?: number;
   markedCount?: number;
+  noteCount?: number;
   thumbName?: string;
   thumbKind?: string;
 }

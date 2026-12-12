@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,12 +38,93 @@ func (s *Server) batchBaseURL(r *http.Request) string {
 	return scheme + "://" + host
 }
 
-func (s *Server) batchWebURL(r *http.Request, batch *store.ReviewBatch) string {
+func isAudioReviewBatch(batch *store.ReviewBatch) bool {
+	return batch != nil && batch.Metadata != nil && batch.Metadata["audioReview"] != nil
+}
+
+func (s *Server) batchFeedURL(r *http.Request, batch *store.ReviewBatch) string {
 	base := s.batchBaseURL(r)
 	if batch != nil && batch.Project != "" {
 		return fmt.Sprintf("%s/?p=%s&tab=feed&batch=%s", base, url.QueryEscape(batch.Project), url.QueryEscape(batch.ID))
 	}
-	return fmt.Sprintf("%s/?tab=feed&batch=%s", base, url.QueryEscape(batch.ID))
+	return fmt.Sprintf("%s/?tab=feed&batch=%s", base, url.PathEscape(batch.ID))
+}
+
+func (s *Server) batchListenURL(r *http.Request, batch *store.ReviewBatch) string {
+	base := s.batchBaseURL(r)
+	return fmt.Sprintf("%s/listen/%s", base, url.PathEscape(batch.ID))
+}
+
+func (s *Server) batchWebURL(r *http.Request, batch *store.ReviewBatch) string {
+	if isAudioReviewBatch(batch) {
+		return s.batchListenURL(r, batch)
+	}
+	return s.batchFeedURL(r, batch)
+}
+
+func formatSecondsParam(sec float64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	s := strconv.FormatFloat(sec, 'f', 2, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	if s == "" {
+		return "0"
+	}
+	return s
+}
+
+func (s *Server) batchNoteReplayURL(r *http.Request, batch *store.ReviewBatch, n *store.ReviewBatchNote) string {
+	if batch == nil || n == nil {
+		return ""
+	}
+	u := s.batchListenURL(r, batch)
+	q := url.Values{}
+	if n.GroupID != "" {
+		q.Set("group", n.GroupID)
+	}
+	if n.TakeID != "" {
+		q.Set("take", n.TakeID)
+	}
+	q.Set("t", formatSecondsParam(n.SongTime))
+	if n.LoopStart != nil && n.LoopEnd != nil && *n.LoopEnd > *n.LoopStart {
+		q.Set("loop", formatSecondsParam(*n.LoopStart)+".."+formatSecondsParam(*n.LoopEnd))
+	}
+	if enc := q.Encode(); enc != "" {
+		return u + "?" + enc
+	}
+	return u
+}
+
+func (s *Server) audioGroupURLs(r *http.Request, batch *store.ReviewBatch) map[string]string {
+	if !isAudioReviewBatch(batch) {
+		return nil
+	}
+	ar, ok := batch.Metadata["audioReview"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	rawGroups, ok := ar["groups"].([]any)
+	if !ok || len(rawGroups) == 0 {
+		return nil
+	}
+	base := s.batchListenURL(r, batch)
+	out := make(map[string]string, len(rawGroups))
+	for _, rg := range rawGroups {
+		gm, ok := rg.(map[string]any)
+		if !ok {
+			continue
+		}
+		gid, _ := gm["id"].(string)
+		if gid == "" {
+			continue
+		}
+		q := url.Values{}
+		q.Set("group", gid)
+		out[gid] = base + "?" + q.Encode()
+	}
+	return out
 }
 
 func (s *Server) handleReviewBatchesCollection(w http.ResponseWriter, r *http.Request) {
@@ -99,36 +181,107 @@ func (s *Server) handleCreateReviewBatch(w http.ResponseWriter, r *http.Request,
 	var in store.CreateBatchInput
 	in.Kind = defaultKind
 
+	var cleanupDir string
+	defer func() {
+		if cleanupDir != "" {
+			_ = os.RemoveAll(cleanupDir)
+		}
+	}()
+
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(256 << 20); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart stream: "+err.Error())
 			return
 		}
-		in.Title = r.FormValue("title")
-		in.Description = r.FormValue("description")
-		if in.Description == "" {
-			in.Description = r.FormValue("note")
+		tmpDir, err := os.MkdirTemp("", "studio-batch-upload-*")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "create upload temp dir: "+err.Error())
+			return
 		}
-		in.Project = r.FormValue("project")
-		in.Mode = r.FormValue("mode")
-		if k := r.FormValue("kind"); k != "" {
-			in.Kind = k
-		}
-		for _, field := range []string{"files", "file"} {
-			for _, fh := range r.MultipartForm.File[field] {
-				f, err := fh.Open()
-				if err != nil {
-					continue
+		cleanupDir = tmpDir
+
+		const maxFileBytes = 512 << 20
+		fileSeq := 0
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "read multipart stream: "+err.Error())
+				return
+			}
+			fieldName := part.FormName()
+			fileName := part.FileName()
+			if fileName != "" || fieldName == "files" || fieldName == "file" {
+				fileSeq++
+				dstName := filepath.Base(strings.TrimSpace(fileName))
+				if dstName == "" || dstName == "." || dstName == "/" {
+					dstName = fmt.Sprintf("upload-%03d.bin", fileSeq)
 				}
-				raw, err := io.ReadAll(io.LimitReader(f, 256<<20))
-				_ = f.Close()
+				tmpPath := filepath.Join(tmpDir, fmt.Sprintf("%03d-%s", fileSeq, dstName))
+				outFile, err := os.Create(tmpPath)
 				if err != nil {
-					continue
+					_ = part.Close()
+					writeError(w, http.StatusInternalServerError, "stage uploaded file: "+err.Error())
+					return
+				}
+				n, cpErr := io.Copy(outFile, io.LimitReader(part, maxFileBytes+1))
+				closeErr := outFile.Close()
+				_ = part.Close()
+				if cpErr != nil {
+					writeError(w, http.StatusBadRequest, "stream file "+dstName+": "+cpErr.Error())
+					return
+				}
+				if closeErr != nil {
+					writeError(w, http.StatusInternalServerError, "close staged file "+dstName+": "+closeErr.Error())
+					return
+				}
+				if n > maxFileBytes {
+					writeError(w, http.StatusRequestEntityTooLarge, "uploaded file exceeds 512 MiB limit: "+dstName)
+					return
 				}
 				in.Files = append(in.Files, store.BatchFileInput{
-					Name:  filepath.Base(fh.Filename),
-					Bytes: raw,
+					Name: dstName,
+					Path: tmpPath,
 				})
+				continue
+			}
+
+			valBytes, readErr := io.ReadAll(io.LimitReader(part, 8<<20))
+			_ = part.Close()
+			if readErr != nil {
+				writeError(w, http.StatusBadRequest, "read form field "+fieldName+": "+readErr.Error())
+				return
+			}
+			val := string(valBytes)
+			switch fieldName {
+			case "title":
+				in.Title = val
+			case "description":
+				in.Description = val
+			case "note":
+				if in.Description == "" {
+					in.Description = val
+				}
+			case "project":
+				in.Project = val
+			case "mode":
+				in.Mode = val
+			case "kind":
+				if val != "" {
+					in.Kind = val
+				}
+			case "metadata":
+				if strings.TrimSpace(val) != "" {
+					var meta map[string]any
+					if err := json.Unmarshal([]byte(val), &meta); err != nil {
+						writeError(w, http.StatusBadRequest, "invalid metadata JSON: "+err.Error())
+						return
+					}
+					in.Metadata = meta
+				}
 			}
 		}
 	} else {
@@ -180,12 +333,20 @@ func (s *Server) handleCreateReviewBatch(w http.ResponseWriter, r *http.Request,
 	}
 
 	viewURL := s.batchWebURL(r, batch)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"ok":    true,
-		"id":    batch.ID,
-		"url":   viewURL,
-		"batch": batch,
-	})
+	respPayload := map[string]any{
+		"ok":      true,
+		"id":      batch.ID,
+		"url":     viewURL,
+		"feedUrl": s.batchFeedURL(r, batch),
+		"batch":   batch,
+	}
+	if isAudioReviewBatch(batch) {
+		respPayload["listenUrl"] = s.batchListenURL(r, batch)
+		if gUrls := s.audioGroupURLs(r, batch); len(gUrls) > 0 {
+			respPayload["groupUrls"] = gUrls
+		}
+	}
+	writeJSON(w, http.StatusCreated, respPayload)
 }
 
 func (s *Server) handleReviewBatchItemOrMedia(w http.ResponseWriter, r *http.Request) {
@@ -214,12 +375,23 @@ func (s *Server) handleReviewBatchItemOrMedia(w http.ResponseWriter, r *http.Req
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			for i := range batch.Notes {
+				batch.Notes[i].ReplayURL = s.batchNoteReplayURL(r, batch, &batch.Notes[i])
+			}
 			viewURL := s.batchWebURL(r, batch)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"id":    batch.ID,
-				"url":   viewURL,
-				"batch": batch,
-			})
+			respPayload := map[string]any{
+				"id":      batch.ID,
+				"url":     viewURL,
+				"feedUrl": s.batchFeedURL(r, batch),
+				"batch":   batch,
+			}
+			if isAudioReviewBatch(batch) {
+				respPayload["listenUrl"] = s.batchListenURL(r, batch)
+				if gUrls := s.audioGroupURLs(r, batch); len(gUrls) > 0 {
+					respPayload["groupUrls"] = gUrls
+				}
+			}
+			writeJSON(w, http.StatusOK, respPayload)
 		case http.MethodPut, http.MethodPatch:
 			var body struct {
 				Status string `json:"status"`
@@ -272,6 +444,81 @@ func (s *Server) handleReviewBatchItemOrMedia(w http.ResponseWriter, r *http.Req
 			return
 		}
 		writeJSON(w, http.StatusOK, updated)
+		return
+	}
+
+	// GET/POST /api/v1/review-batches/{id}/notes
+	if len(parts) == 2 && parts[1] == "notes" {
+		switch r.Method {
+		case http.MethodGet:
+			batch, err := s.batches.GetBatch(batchID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "review batch not found")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			for i := range batch.Notes {
+				batch.Notes[i].ReplayURL = s.batchNoteReplayURL(r, batch, &batch.Notes[i])
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"notes": batch.Notes})
+		case http.MethodPost:
+			var body struct {
+				GroupID   string   `json:"groupId"`
+				TakeID    string   `json:"takeId"`
+				ItemName  string   `json:"itemName"`
+				SongTime  float64  `json:"songTime"`
+				LoopStart *float64 `json:"loopStart"`
+				LoopEnd   *float64 `json:"loopEnd"`
+				Text      string   `json:"text"`
+				Author    string   `json:"author"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+			note, err := s.batches.AddBatchNote(batchID, store.CreateBatchNoteInput{
+				GroupID:   body.GroupID,
+				TakeID:    body.TakeID,
+				ItemName:  body.ItemName,
+				SongTime:  body.SongTime,
+				LoopStart: body.LoopStart,
+				LoopEnd:   body.LoopEnd,
+				Text:      body.Text,
+				Author:    body.Author,
+			})
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "review batch not found")
+					return
+				}
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if batch, bErr := s.batches.GetBatch(batchID); bErr == nil {
+				note.ReplayURL = s.batchNoteReplayURL(r, batch, note)
+			}
+			writeJSON(w, http.StatusCreated, note)
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "GET or POST required")
+		}
+		return
+	}
+
+	// DELETE /api/v1/review-batches/{id}/notes/{noteId}
+	if len(parts) == 3 && parts[1] == "notes" && r.Method == http.MethodDelete {
+		noteID, _ := url.PathUnescape(parts[2])
+		if err := s.batches.DeleteBatchNote(batchID, noteID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeError(w, http.StatusNotFound, "batch note not found")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": noteID})
 		return
 	}
 

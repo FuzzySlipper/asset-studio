@@ -114,3 +114,84 @@ func TestBatchItemRatingSetsMarkedAndCounts(t *testing.T) {
 		t.Fatalf("expected rating='' and marked=false after clear, got %+v", it)
 	}
 }
+
+func TestBatchDuplicateFilenamesAndTimedNotes(t *testing.T) {
+	dir := t.TempDir()
+	bs, err := OpenBatchStore(filepath.Join(dir, "batches.sqlite3"), filepath.Join(dir, "media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bs.Close() }()
+
+	// Three files with the exact same basename must all ingest cleanly without colliding.
+	batch, err := bs.CreateBatch(CreateBatchInput{
+		Project: "rusty-wandering",
+		Title:   "Duplicate guitar takes",
+		Files: []BatchFileInput{
+			{Name: "guitar.mp3", Bytes: []byte("take-1")},
+			{Name: "guitar.mp3", Bytes: []byte("take-2")},
+			{Name: "guitar.mp3", Bytes: []byte("take-3")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateBatch with 3 duplicate names: %v", err)
+	}
+	if len(batch.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(batch.Items))
+	}
+	wantNames := []string{"guitar.mp3", "guitar-2.mp3", "guitar-3.mp3"}
+	for i, want := range wantNames {
+		if batch.Items[i].Name != want {
+			t.Fatalf("item[%d].Name = %q, want %q", i, batch.Items[i].Name, want)
+		}
+	}
+
+	ls, le := 78.0, 94.0
+	n1, err := bs.AddBatchNote(batch.ID, CreateBatchNoteInput{
+		GroupID:   "handoff",
+		TakeID:    "softer",
+		ItemName:  "guitar-2.mp3",
+		SongTime:  84.2,
+		LoopStart: &ls,
+		LoopEnd:   &le,
+		Text:      "I lose the fiddle here",
+		Author:    "patch",
+	})
+	if err != nil {
+		t.Fatalf("AddBatchNote 1: %v", err)
+	}
+	n2, err := bs.AddBatchNote(batch.ID, CreateBatchNoteInput{
+		GroupID:  "handoff",
+		TakeID:   "softer",
+		ItemName: "guitar-2.mp3",
+		SongTime: 91.5,
+		Text:     "Nice swell recovery",
+	})
+	if err != nil {
+		t.Fatalf("AddBatchNote 2: %v", err)
+	}
+
+	got, err := bs.GetBatch(batch.ID)
+	if err != nil {
+		t.Fatalf("GetBatch: %v", err)
+	}
+	if len(got.Notes) != 2 || got.Notes[0].ID != n1.ID || got.Notes[1].ID != n2.ID {
+		t.Fatalf("unexpected notes: %+v", got.Notes)
+	}
+	if got.Notes[0].LoopStart == nil || *got.Notes[0].LoopStart != 78.0 || got.Notes[0].LoopEnd == nil || *got.Notes[0].LoopEnd != 94.0 {
+		t.Fatalf("expected loop range persisted, got %+v", got.Notes[0])
+	}
+
+	summaries, err := bs.ListBatches("rusty-wandering", "", 10)
+	if err != nil || len(summaries) != 1 || summaries[0].NoteCount != 2 {
+		t.Fatalf("expected noteCount=2, got err=%v summaries=%+v", err, summaries)
+	}
+
+	if err := bs.DeleteBatchNote(batch.ID, n1.ID); err != nil {
+		t.Fatalf("DeleteBatchNote: %v", err)
+	}
+	notesAfter, err := bs.ListBatchNotes(batch.ID)
+	if err != nil || len(notesAfter) != 1 || notesAfter[0].ID != n2.ID {
+		t.Fatalf("expected 1 note remaining, got err=%v notes=%+v", err, notesAfter)
+	}
+}
