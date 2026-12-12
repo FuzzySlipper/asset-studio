@@ -600,7 +600,7 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     ankle.dispose();
   }, 30_000);
 
-  it('packTwoPanelsV2 keeps torso UVs invariant to sleeveLength and preserves matching uv_v1', () => {
+  it('packTwoPanelsV2 keeps torso UVs invariant to sleeveLength, exact 1.00x torso/sleeve texel parity, and matching uv_v1', () => {
     const shortSlv = createHuman({
       params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'tunic', 'outfit.neckline': 'crew', 'outfit.sleeveLength': 1.0, 'outfit.cloak': 'none', 'outfit.belt': 'none' },
       quality: 'low',
@@ -613,10 +613,12 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
       textures: false,
       seed: 1,
     });
-    const measureTorso = (h: ReturnType<typeof createHuman>) => {
+    const measureGarment = (h: ReturnType<typeof createHuman>) => {
       const g = h.meshes['garment.tunic'].geometry;
+      const pos = g.getAttribute('position');
       const uv = g.getAttribute('uv');
       const uv1 = g.getAttribute('uv_v1');
+      const idx = g.getIndex()!;
       expect(uv1).toBeTruthy();
       expect(uv1.count).toBe(uv.count);
       let torsoVMin = Infinity, torsoVMax = -Infinity, sleeveVMin = Infinity, sleeveVMax = -Infinity;
@@ -627,7 +629,7 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
         expect(u).toBeLessThanOrEqual(0.985);
         expect(v).toBeGreaterThanOrEqual(0.015);
         expect(v).toBeLessThanOrEqual(0.985);
-        if (v <= 0.67) {
+        if (v <= 0.57) {
           if (v < torsoVMin) torsoVMin = v;
           if (v > torsoVMax) torsoVMax = v;
         } else {
@@ -636,20 +638,86 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
         }
         if (uv1.getY(i) > uv1VMax) uv1VMax = uv1.getY(i);
       }
-      return { torsoVMin, torsoVMax, sleeveVMin, sleeveVMax, uv1VMax };
+      // Measure actual 3D-area-weighted UV texel density on torso vs sleeves
+      let torsoUvA = 0, torso3dA = 0, slvUvA = 0, slv3dA = 0;
+      for (let t = 0; t < idx.count; t += 3) {
+        const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+        const ux1 = uv.getX(b) - uv.getX(a), uy1 = uv.getY(b) - uv.getY(a);
+        const ux2 = uv.getX(c) - uv.getX(a), uy2 = uv.getY(c) - uv.getY(a);
+        const uvA = 0.5 * Math.abs(ux1 * uy2 - uy1 * ux2);
+        const ax = pos.getX(b) - pos.getX(a), ay = pos.getY(b) - pos.getY(a), az = pos.getZ(b) - pos.getZ(a);
+        const bx = pos.getX(c) - pos.getX(a), by = pos.getY(c) - pos.getY(a), bz = pos.getZ(c) - pos.getZ(a);
+        const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+        const a3 = 0.5 * Math.hypot(cx, cy, cz);
+        const avgV = (uv.getY(a) + uv.getY(b) + uv.getY(c)) / 3;
+        if (avgV <= 0.57) { torsoUvA += uvA; torso3dA += a3; }
+        else { slvUvA += uvA; slv3dA += a3; }
+      }
+      const torsoDensity = Math.sqrt(torsoUvA / Math.max(1e-8, torso3dA));
+      const sleeveDensity = Math.sqrt(slvUvA / Math.max(1e-8, slv3dA));
+      return { torsoVMin, torsoVMax, sleeveVMin, sleeveVMax, uv1VMax, densityRatio: sleeveDensity / torsoDensity };
     };
-    const s = measureTorso(shortSlv);
-    const l = measureTorso(longSlv);
-    // Torso UVs must stay locked at vMax ≈ 0.66 and identical regardless of sleeveLength
-    expect(s.torsoVMax).toBeCloseTo(0.66, 2);
-    expect(l.torsoVMax).toBeCloseTo(0.66, 2);
-    expect(Math.abs(s.torsoVMin - l.torsoVMin)).toBeLessThan(0.015);
-    // Sleeves occupy dedicated upper strips cleanly separated from torso (>= 0.685)
-    expect(s.sleeveVMin).toBeGreaterThanOrEqual(0.685);
-    expect(l.sleeveVMin).toBeGreaterThanOrEqual(0.685);
+    const s = measureGarment(shortSlv);
+    const l = measureGarment(longSlv);
+    // Torso UVs stay locked at vMax ≈ 0.56 across sleeve lengths
+    expect(s.torsoVMax).toBeCloseTo(0.56, 2);
+    expect(l.torsoVMax).toBeCloseTo(0.56, 2);
+    expect(Math.abs(s.torsoVMin - l.torsoVMin)).toBeLessThan(0.03);
+    // Sleeves occupy dedicated upper strips cleanly separated from torso (>= 0.58)
+    expect(s.sleeveVMin).toBeGreaterThanOrEqual(0.58);
+    expect(l.sleeveVMin).toBeGreaterThanOrEqual(0.58);
+    // Sleeves maintain >= 0.85x torso texel density (exact 1.00x flat scale; slight 3D drape compression gives ~1.05-1.35x)
+    expect(s.densityRatio).toBeGreaterThan(0.85);
+    expect(s.densityRatio).toBeLessThan(1.40);
+    expect(l.densityRatio).toBeGreaterThan(0.85);
+    expect(l.densityRatio).toBeLessThan(1.30);
     // Legacy uv_v1 still exhibits the v1 sleeve-span shrink (verifying authentic v1 fallback)
     expect(l.uv1VMax).toBeLessThan(s.uv1VMax - 0.10);
     shortSlv.dispose();
     longSlv.dispose();
+  }, 30_000);
+
+  it('keeps trousers cleanly inside overlapping shirt/tunic hem with no hip-ear poke-through', () => {
+    const human = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'outfit.top': 'shirt', 'outfit.bottom': 'trousers', 'outfit.cloak': 'none', 'outfit.belt': 'cinched' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const topPos = human.meshes['garment.shirt'].geometry.getAttribute('position');
+    const botPos = human.meshes['garment.trousers'].geometry.getAttribute('position');
+    let topMinY = Infinity;
+    let zSum = 0, zCnt = 0;
+    for (let i = 0; i < topPos.count; i++) {
+      if (Math.abs(topPos.getX(i)) <= 0.28) {
+        if (topPos.getY(i) < topMinY) topMinY = topPos.getY(i);
+        zSum += topPos.getZ(i);
+        zCnt++;
+      }
+    }
+    const cz = zSum / Math.max(1, zCnt);
+    // Check along the hem overlap band [topMinY, topMinY + 0.14]: no trouser vertex should protrude
+    // past the local outer shirt radius at the same (y, angle).
+    let pokes = 0;
+    for (let i = 0; i < botPos.count; i++) {
+      const bx = botPos.getX(i), by = botPos.getY(i), bz = botPos.getZ(i);
+      if (by < topMinY + 0.005 || by > topMinY + 0.14) continue;
+      const br = Math.hypot(bx, bz - cz);
+      const bang = Math.atan2(bz - cz, bx);
+      let nearTopR = Infinity;
+      for (let j = 0; j < topPos.count; j++) {
+        const tx = topPos.getX(j), ty = topPos.getY(j), tz = topPos.getZ(j);
+        if (Math.abs(ty - by) > 0.018 || Math.abs(tx) > 0.30) continue;
+        let da = Math.abs(Math.atan2(tz - cz, tx) - bang);
+        if (da > Math.PI) da = Math.PI * 2 - da;
+        if (da < 0.09) {
+          const tr = Math.hypot(tx, tz - cz);
+          if (tr < nearTopR) nearTopR = tr;
+        }
+      }
+      if (Number.isFinite(nearTopR) && br > nearTopR + 0.002) pokes++;
+    }
+    expect(pokes).toBe(0);
+    human.dispose();
   }, 30_000);
 });

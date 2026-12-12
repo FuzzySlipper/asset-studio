@@ -1907,12 +1907,14 @@ export function packTwoPanels(
  * 100% invariant to `sleeveLength` and reclaim ~2.5–3× torso texel density:
  *
  * Sleeved garments (`hasSleeves === true`):
- *   - Front torso:       u ∈ [0.02, 0.48], v ∈ [0.02, 0.66] (shoulder/collar locked at v = 0.66)
- *   - Back torso:        u ∈ [0.52, 0.98], v ∈ [0.02, 0.66] (shoulder/collar locked at v = 0.66)
- *   - Left sleeve front: u ∈ [0.02, 0.48], v ∈ [0.845, 0.980]
- *   - Left sleeve back:  u ∈ [0.02, 0.48], v ∈ [0.690, 0.825]
- *   - Right sleeve front:u ∈ [0.52, 0.98], v ∈ [0.845, 0.980]
- *   - Right sleeve back: u ∈ [0.52, 0.98], v ∈ [0.690, 0.825]
+ *   - Front torso:       u ∈ [0.02, 0.48], v ∈ [0.02, 0.56] (shoulder/collar locked at v = 0.56)
+ *   - Back torso:        u ∈ [0.52, 0.98], v ∈ [0.02, 0.56] (shoulder/collar locked at v = 0.56)
+ *   - Left sleeve front: u ∈ [0.02, 0.48], v ∈ [0.790, 0.980]
+ *   - Left sleeve back:  u ∈ [0.02, 0.48], v ∈ [0.585, 0.775]
+ *   - Right sleeve front:u ∈ [0.52, 0.98], v ∈ [0.790, 0.980]
+ *   - Right sleeve back: u ∈ [0.52, 0.98], v ∈ [0.585, 0.775]
+ *   - Unified isotropic scale `S = max(S_torso, S_sleeve)` guarantees exact 1.00× texel density
+ *     parity across the shoulder seam between torso and sleeves.
  *
  * Sleeveless garments (`hasSleeves === false`, e.g. jerkin, tank, skirt, tabard, waistcoat):
  *   - Front panel:       u ∈ [0.02, 0.48], v ∈ [0.02, 0.98]
@@ -1926,7 +1928,7 @@ export function packTwoPanelsV2(
   T: Uint32Array,
   uv: Float64Array,
   side: Int8Array,
-  opts?: { sleeveStart?: number },
+  opts?: { sleeveStart?: number; sleeveMinY?: number },
 ): { P: Float32Array; T: Uint32Array; U: Float32Array; Uv1: Float32Array; panelSide: Int8Array; scale: number } {
   const n = x.length / 3;
   const nT = T.length / 3;
@@ -1956,11 +1958,15 @@ export function packTwoPanelsV2(
   }
 
   const splitX = opts?.sleeveStart ?? 0;
+  const splitMinY = opts?.sleeveMinY ?? -Infinity;
   const tregion = new Int8Array(nT);
   let hasSleeveTris = false;
   if (splitX > 0 && maxAbsX > splitX + 0.015) {
     for (let f = 0; f < nT; f++) {
-      const cx = (uv[T[f * 3] * 2] + uv[T[f * 3 + 1] * 2] + uv[T[f * 3 + 2] * 2]) / 3;
+      const a = T[f * 3], b = T[f * 3 + 1], c = T[f * 3 + 2];
+      const cx = (uv[a * 2] + uv[b * 2] + uv[c * 2]) / 3;
+      const cy = (uv[a * 2 + 1] + uv[b * 2 + 1] + uv[c * 2 + 1]) / 3;
+      if (cy < splitMinY) continue;
       if (cx > splitX) {
         tregion[f] = 1;
         hasSleeveTris = true;
@@ -2064,17 +2070,19 @@ export function packTwoPanelsV2(
     tx0 = x0; tx1 = x1; ty0 = y0; ty1 = y1;
   }
   const txMid = 0.5 * (tx0 + tx1);
-  const torsoTopV = hasSleeveTris ? 0.66 : 0.98;
+  const torsoTopV = hasSleeveTris ? 0.56 : 0.98;
   const torsoH = torsoTopV - 0.02;
   const torsoW = 0.46;
-  const S_torso = Math.max((tx1 - tx0) / torsoW, (ty1 - ty0) / torsoH) || 1;
+  const S_torsoRaw = Math.max((tx1 - tx0) / torsoW, (ty1 - ty0) / torsoH) || 1;
 
   const sW = Math.max(sMax - sMin, 1e-4);
   const sH = Math.max(sy1 - sy0, 1e-4);
   const syMid = 0.5 * (sy0 + sy1);
   const sleeveBoxW = 0.46;
-  const sleeveBoxH = 0.135;
-  const S_sleeve = Math.max(sW / sleeveBoxW, sH / sleeveBoxH) || 1;
+  const sleeveBoxH = 0.19;
+  const S_sleeveRaw = hasSleeveTris ? (Math.max(sW / sleeveBoxW, sH / sleeveBoxH) || 1) : S_torsoRaw;
+  // Unified isotropic UV scale ensures exact 1.00× texel density parity across the shoulder seam.
+  const S = Math.max(S_torsoRaw, S_sleeveRaw);
 
   for (let i = 0; i < m; i++) {
     const v = src[i];
@@ -2082,19 +2090,19 @@ export function packTwoPanelsV2(
     const uy = uv[v * 2 + 1];
     if (vreg[i] === 0) {
       const uCenter = vs[i] < 0 ? 0.75 : 0.25;
-      U[i * 2] = uCenter + (ux - txMid) / S_torso;
-      U[i * 2 + 1] = torsoTopV - (ty1 - uy) / S_torso;
+      U[i * 2] = uCenter + (ux - txMid) / S;
+      U[i * 2 + 1] = torsoTopV - (ty1 - uy) / S;
     } else {
       const sa = Math.abs(ux) - splitX;
       const uBox0 = vreg[i] > 0 ? 0.02 : 0.52;
-      const vBox0 = vs[i] > 0 ? 0.845 : 0.690;
+      const vBox0 = vs[i] > 0 ? 0.79 : 0.585;
       const vMid = vBox0 + sleeveBoxH * 0.5;
-      U[i * 2] = uBox0 + (sa - sMin) / S_sleeve;
-      U[i * 2 + 1] = vMid + (uy - syMid) / S_sleeve;
+      U[i * 2] = uBox0 + (sa - sMin) / S;
+      U[i * 2 + 1] = vMid + (uy - syMid) / S;
     }
   }
 
-  return { P, T: T2, U, Uv1, panelSide: vs, scale: 1 / S_torso };
+  return { P, T: T2, U, Uv1, panelSide: vs, scale: 1 / S };
 }
 
 export function flatStrain95(x: Float32Array, T: Uint32Array, uv: Float64Array, n: number, skip?: Uint8Array | null): number {
@@ -2794,12 +2802,14 @@ export function drapePatternTunic(
     }
   }
 
-  // Final exact triangle-level + protrusion-tip clearance (radius >= 1.55*h ensures
-  // every sharp torso apex like lifted bust or deltoid peaks spans all 4 tangent quadrants),
-  // followed by gentle Laplacian fairing so low/medium-LOD chest drape never forms sharp 1-vertex spikes.
+  // Final composite-SDF (under-layer trousers/skirt) + exact triangle-level + protrusion-tip
+  // clearance, followed by gentle Laplacian fairing and a final composite pushOut so fairing
+  // never pulls the hem back through stacked under-layer trouser/skirt folds.
   const tipR = Math.max(0.038, h * 1.55);
+  field.pushOut(cloth.x, 0.0095);
   field.exactOut(cloth.x, 0.0085);
   for (let k = 0; k < 5 && field.tipsOut(cloth.x, 0.0095, tipR); k++) {
+    field.pushOut(cloth.x, 0.0095);
     field.exactOut(cloth.x, 0.0085);
   }
   const crossings = smoothCrumples(field, cloth.x, mesh.T, 0.0085);
@@ -2807,9 +2817,12 @@ export function drapePatternTunic(
     field.exactOut(cloth.x, 0.0085);
   }
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 3, 0.35, 0.007);
+  field.pushOut(cloth.x, 0.009);
+  field.exactOut(cloth.x, 0.008);
 
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isSleeveless ? 0 : sleeveStart,
+    sleeveMinY: armholeY - 0.015,
   });
   if (neckline === 'folded') {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {

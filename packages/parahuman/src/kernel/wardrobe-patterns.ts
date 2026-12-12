@@ -216,26 +216,32 @@ export function drapePatternTrousers(
 
   // Quarter-trunk ease above crotch, half-leg ease below crotch.
   // Independent garment fullness widens thigh/knee/hem room without loosening the waistband.
-  const hipFullMul = Math.max(0.90, 1 + 0.20 * fullDelta);
-  const legFullMul = Math.max(0.82, 1 + 0.42 * fullDelta);
-  const hemFullMul = isBreeches ? Math.max(0.86, 1 + 0.22 * fullDelta) : legFullMul;
-  const waistEase = 1.07 - 0.03 * fit;
-  const hipEase = (1.16 - 0.06 * fit) * hipFullMul;
-  const thighEase = (1.18 - 0.07 * fit) * legFullMul;
-  const kneeEase = (1.20 - 0.08 * fit) * legFullMul;
-  const hemEase = (isBreeches || isShorts ? 1.16 - 0.06 * fit : isJeans ? 1.18 - 0.08 * fit : 1.24 - 0.08 * fit) * hemFullMul;
+  // Keep hip & crotch taper tailored to the real pelvis/upper-thigh curve so excess circumference
+  // doesn't slide down under gravity and pool into jodhpur-like side wings right under shirt hems.
+  const hipFullMul = Math.max(0.90, 1 + 0.16 * fullDelta);
+  const legFullMul = Math.max(0.84, 1 + 0.34 * fullDelta);
+  const hemFullMul = isBreeches ? Math.max(0.86, 1 + 0.20 * fullDelta) : legFullMul;
+  const waistEase = 1.06 - 0.03 * fit;
+  const hipEase = (1.10 - 0.05 * fit) * hipFullMul;
+  const thighEase = (1.10 - 0.06 * fit) * legFullMul;
+  const kneeEase = (1.14 - 0.07 * fit) * legFullMul;
+  const hemEase = (isBreeches || isShorts ? 1.14 - 0.06 * fit : isJeans ? 1.14 - 0.07 * fit : 1.18 - 0.07 * fit) * hemFullMul;
 
   const waistHalf = (trunkGirth(waistY) * waistEase) / 4;
-  const hipHalf = Math.max((trunkGirth(hipY) * hipEase) / 4, waistHalf * 1.02);
-  const upperThighHalf = (legGirth(crotchY - 0.025 * H) * thighEase) / 2;
-  const crotchHalf = Math.max(hipHalf * 0.96, upperThighHalf);
+  const hipHalf = Math.max((trunkGirth(hipY) * hipEase) / 4, waistHalf * 1.01);
+  // At crotchY the 4-panel seam transitions from quarter-pelvis to half-leg: blend the outer-thigh
+  // station smoothly from hipHalf rather than letting full inner-thigh circumference push outward
+  // onto the outseam (which caused symmetrical riding-breeches wings below shirt hems).
+  const rawUpperThighHalf = (legGirth(crotchY - 0.025 * H) * thighEase) / 2;
+  const crotchHalf = Math.min(rawUpperThighHalf, hipHalf * (1.03 + 0.06 * Math.max(0, fullDelta)));
   const midThighY = crotchY * 0.52 + kneeY * 0.48;
-  const midThighHalf = Math.max((legGirth(midThighY) * thighEase) / 2, crotchHalf * 0.80);
-  const kneeHalf = Math.max((legGirth(kneeY) * kneeEase) / 2, 0.115 * H);
+  const rawMidThighHalf = (legGirth(midThighY) * thighEase) / 2;
+  const midThighHalf = Math.max(Math.min(rawMidThighHalf, crotchHalf * 0.95), crotchHalf * 0.78);
+  const kneeHalf = Math.max((legGirth(kneeY) * kneeEase) / 2, 0.108 * H);
   const hemHalf = isShorts
     ? Math.max((legGirth(hemY) * hemEase) / 2, midThighHalf * 0.90)
     : isBreeches
-      ? Math.max((legGirth(hemY) * hemEase) / 2, 0.100 * H)
+      ? Math.max((legGirth(hemY) * hemEase) / 2, 0.098 * H)
       : Math.max((legGirth(hemY) * hemEase) / 2, kneeHalf * (isJeans ? 0.80 : 0.86));
 
   const stations: [number, number][] = (
@@ -1534,6 +1540,7 @@ export function drapePatternOpenCoat(
 
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isCoat ? sleeveStart : 0,
+    sleeveMinY: armholeY - 0.015,
   });
   if (isCoat) {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
@@ -2464,6 +2471,197 @@ function bodySig(skinPositions: Float32Array): string {
 }
 
 /**
+ * Non-destructive clearance pass between draped trousers/breeches and an overlapping top
+ * (shirt / tunic / robe / jerkin). Pulls protruding trouser creases smoothly inside the top's
+ * radial envelope while clamping trousers strictly outside bare skin, then nudges any remaining
+ * tight-hip top vertices outside the trousers so zero dark trouser triangles poke through hems
+ * (without cutting holes near the hem, keeping low/first-person camera angles solid).
+ */
+function tuckBottomUnderTop(
+  bottom: DrapedGarmentResult,
+  top: DrapedGarmentResult,
+  field: BodyField,
+): void {
+  const topP = top.positions;
+  const topT = top.indices;
+  const botP = bottom.positions;
+  const botT = bottom.indices;
+  const nTopV = topP.length / 3;
+  const nBotV = botP.length / 3;
+  if (nTopV === 0 || nBotV === 0) return;
+
+  // Measure torso vertical bounds & Z center of the top (ignoring extended arm sleeves |x| > 0.28)
+  let topMinY = Infinity;
+  let topMaxY = -Infinity;
+  let botMaxY = -Infinity;
+  let zSum = 0;
+  let zCnt = 0;
+  for (let i = 0; i < nTopV; i++) {
+    const x = topP[i * 3], y = topP[i * 3 + 1], z = topP[i * 3 + 2];
+    if (Math.abs(x) <= 0.28) {
+      if (y < topMinY) topMinY = y;
+      if (y > topMaxY) topMaxY = y;
+      zSum += z;
+      zCnt++;
+    }
+  }
+  for (let i = 0; i < nBotV; i++) {
+    const y = botP[i * 3 + 1];
+    if (y > botMaxY) botMaxY = y;
+  }
+  if (!Number.isFinite(topMinY) || botMaxY <= topMinY + 0.005) return;
+  const cz = zCnt > 0 ? zSum / zCnt : 0;
+
+  // Build dense radial envelope of the top over the overlap height band [topMinY, overlapMaxY]
+  const overlapMaxY = Math.min(topMaxY, botMaxY + 0.04);
+  const bandH = Math.max(0.02, overlapMaxY - topMinY);
+  const nY = Math.max(12, Math.min(48, Math.ceil(bandH / 0.012)));
+  const nA = 48;
+  const topMinR = new Float32Array(nY * nA).fill(Infinity);
+
+  const splatTop = (x: number, y: number, z: number) => {
+    if (y < topMinY - 0.01 || y > overlapMaxY + 0.01 || Math.abs(x) > 0.30) return;
+    const yi = Math.max(0, Math.min(nY - 1, Math.floor(((y - topMinY) / bandH) * nY)));
+    let ang = Math.atan2(z - cz, x);
+    if (ang < 0) ang += Math.PI * 2;
+    const ai = Math.floor((ang / (Math.PI * 2)) * nA) % nA;
+    const r = Math.hypot(x, z - cz);
+    const idx = yi * nA + ai;
+    if (r < topMinR[idx]) topMinR[idx] = r;
+  };
+
+  for (let t = 0; t < topT.length; t += 3) {
+    const a = topT[t] * 3, b = topT[t + 1] * 3, c = topT[t + 2] * 3;
+    const ax = topP[a], ay = topP[a + 1], az = topP[a + 2];
+    const bx = topP[b], by = topP[b + 1], bz = topP[b + 2];
+    const cx = topP[c], cy = topP[c + 1], cz0 = topP[c + 2];
+    splatTop(ax, ay, az);
+    splatTop(bx, by, bz);
+    splatTop(cx, cy, cz0);
+    splatTop((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+    splatTop((bx + cx) * 0.5, (by + cy) * 0.5, (bz + cz0) * 0.5);
+    splatTop((cx + ax) * 0.5, (cy + ay) * 0.5, (cz0 + az) * 0.5);
+    splatTop((ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz0) / 3);
+  }
+
+  // Fill sparse empty bins via 2-pass neighbor average (azimuth + vertical)
+  for (let pass = 0; pass < 2; pass++) {
+    const copy = Float32Array.from(topMinR);
+    for (let yi = 0; yi < nY; yi++) {
+      for (let ai = 0; ai < nA; ai++) {
+        const idx = yi * nA + ai;
+        if (Number.isFinite(copy[idx])) continue;
+        let sum = 0, cnt = 0;
+        for (const [dy, da] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+          const ny = yi + dy;
+          if (ny < 0 || ny >= nY) continue;
+          const na = (ai + da + nA) % nA;
+          const v = copy[ny * nA + na];
+          if (Number.isFinite(v)) { sum += v; cnt++; }
+        }
+        if (cnt > 0) topMinR[idx] = sum / cnt;
+      }
+    }
+  }
+
+  const sampleMinR = (grid: Float32Array, y: number, ang: number, maxMode: boolean): number => {
+    const yf = Math.max(0, Math.min(nY - 1, ((y - topMinY) / bandH) * (nY - 1)));
+    const y0 = Math.floor(yf), y1 = Math.min(nY - 1, y0 + 1), ty = yf - y0;
+    const af = (((ang % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * nA;
+    const a0 = Math.floor(af) % nA, a1 = (a0 + 1) % nA, ta = af - Math.floor(af);
+    const v00 = grid[y0 * nA + a0], v10 = grid[y0 * nA + a1];
+    const v01 = grid[y1 * nA + a0], v11 = grid[y1 * nA + a1];
+    if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v01) || !Number.isFinite(v11)) {
+      const finite = [v00, v10, v01, v11].filter(Number.isFinite);
+      if (finite.length === 0) return maxMode ? -Infinity : Infinity;
+      return maxMode ? Math.max(...finite) : Math.min(...finite);
+    }
+    const r0 = v00 + (v10 - v00) * ta;
+    const r1 = v01 + (v11 - v01) * ta;
+    return r0 + (r1 - r0) * ty;
+  };
+
+  // 1. Smoothly inset protruding trouser vertices covered by the top (feathered over 2.2 cm below hem)
+  let movedBot = false;
+  const gap = 0.0065;
+  const featherLo = topMinY - 0.024;
+  const featherHi = topMinY - 0.002;
+  for (let i = 0; i < nBotV; i++) {
+    const x = botP[i * 3], y = botP[i * 3 + 1], z = botP[i * 3 + 2];
+    if (y < featherLo || y > overlapMaxY) continue;
+    const dz = z - cz;
+    const r = Math.hypot(x, dz);
+    if (r < 1e-4) continue;
+    const rTop = sampleMinR(topMinR, Math.max(topMinY, y), Math.atan2(dz, x), false);
+    if (!Number.isFinite(rTop)) continue;
+    const rTarget = rTop - gap;
+    if (r > rTarget) {
+      const t = y >= featherHi ? 1 : Math.max(0, Math.min(1, (y - featherLo) / (featherHi - featherLo)));
+      const feather = t * t * (3 - 2 * t);
+      const rNew = Math.max(0.02, r + (rTarget - r) * feather);
+      const scale = rNew / r;
+      botP[i * 3] = x * scale;
+      botP[i * 3 + 2] = cz + dz * scale;
+      movedBot = true;
+    }
+  }
+
+  if (movedBot) {
+    // Clamp trousers strictly outside bare skin so inset never causes skin poke-through
+    field.exactOut(botP, 0.0028);
+    bottom.normals = computeNormals(botP, botT);
+  }
+
+  // 2. Build outer radial envelope of post-inset trousers and gently nudge any remaining tight-hip
+  // top vertices outside it (handles bony hip crests where trousers are already right against bare skin)
+  const botMaxR = new Float32Array(nY * nA).fill(-Infinity);
+  const splatBot = (x: number, y: number, z: number) => {
+    if (y < topMinY - 0.015 || y > overlapMaxY + 0.01) return;
+    const yi = Math.max(0, Math.min(nY - 1, Math.floor(((y - topMinY) / bandH) * nY)));
+    let ang = Math.atan2(z - cz, x);
+    if (ang < 0) ang += Math.PI * 2;
+    const ai = Math.floor((ang / (Math.PI * 2)) * nA) % nA;
+    const r = Math.hypot(x, z - cz);
+    const idx = yi * nA + ai;
+    if (r > botMaxR[idx]) botMaxR[idx] = r;
+  };
+  for (let t = 0; t < botT.length; t += 3) {
+    const a = botT[t] * 3, b = botT[t + 1] * 3, c = botT[t + 2] * 3;
+    const ax = botP[a], ay = botP[a + 1], az = botP[a + 2];
+    const bx = botP[b], by = botP[b + 1], bz = botP[b + 2];
+    const cx = botP[c], cy = botP[c + 1], cz0 = botP[c + 2];
+    splatBot(ax, ay, az);
+    splatBot(bx, by, bz);
+    splatBot(cx, cy, cz0);
+    splatBot((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+    splatBot((bx + cx) * 0.5, (by + cy) * 0.5, (bz + cz0) * 0.5);
+    splatBot((cx + ax) * 0.5, (cy + ay) * 0.5, (cz0 + az) * 0.5);
+  }
+
+  let movedTop = false;
+  const topClear = 0.0055;
+  for (let i = 0; i < nTopV; i++) {
+    const x = topP[i * 3], y = topP[i * 3 + 1], z = topP[i * 3 + 2];
+    if (y < topMinY - 0.005 || y > overlapMaxY || Math.abs(x) > 0.30) continue;
+    const dz = z - cz;
+    const r = Math.hypot(x, dz);
+    if (r < 1e-4) continue;
+    const rBot = sampleMinR(botMaxR, y, Math.atan2(dz, x), true);
+    if (!Number.isFinite(rBot)) continue;
+    const needR = rBot + topClear;
+    if (r < needR) {
+      const scale = needR / r;
+      topP[i * 3] = x * scale;
+      topP[i * 3 + 2] = cz + dz * scale;
+      movedTop = true;
+    }
+  }
+  if (movedTop) {
+    top.normals = computeNormals(topP, topT);
+  }
+}
+
+/**
  * Drape a complete multi-layer Track 1 RPG outfit on one shared `BodyField`:
  *   1. Bottom (trousers / breeches / skirt) -> stacked onto BodyField
  *   2. Top (tunic / robe / shirt / jerkin)  -> stacked onto BodyField
@@ -2553,8 +2751,8 @@ export function drapeFullWardrobe(
       runCoverage: req.runCoverage,
     });
     garments.push(bottomResult);
-    field.addLayer(bottomResult.positions, 0.006, 0.018);
-    field.smoothLayers(0.65);
+    field.addLayer(bottomResult.positions, 0.008, 0.018);
+    field.smoothLayers(0.55);
   } else if (req.bottomStyle === 'skirt' || req.bottomStyle === 'long-skirt') {
     bottomResult = drapePatternSkirt(morph, bodyTris, {
       fit: req.fit,
@@ -2567,8 +2765,8 @@ export function drapeFullWardrobe(
       runCoverage: req.runCoverage,
     });
     garments.push(bottomResult);
-    field.addLayer(bottomResult.positions, 0.006, 0.018);
-    field.smoothLayers(0.65);
+    field.addLayer(bottomResult.positions, 0.008, 0.018);
+    field.smoothLayers(0.55);
   }
 
   // Layer 2: Top (tunic / robe / shirt / jerkin)
@@ -2601,6 +2799,19 @@ export function drapeFullWardrobe(
       runCoverage: req.runCoverage,
     });
     garments.push(topResult);
+    // Non-destructive clearance pass: if trousers/breeches/jeans/shorts sit under an overlapping
+    // top (shirt/tunic/robe/jerkin), smoothly inset any trouser fold that pokes within 5.5 mm of
+    // the outer top surface while clamping strictly outside bare skin (zero hole cutting, so low
+    // and first-person camera angles still see intact trousers under the hem).
+    if (
+      bottomResult &&
+      (req.bottomStyle === 'trousers' ||
+        req.bottomStyle === 'breeches' ||
+        req.bottomStyle === 'jeans' ||
+        req.bottomStyle === 'shorts')
+    ) {
+      tuckBottomUnderTop(bottomResult, topResult, field);
+    }
     const hasLayeredOuter =
       req.cloakStyle === 'tabard' ||
       req.cloakStyle === 'coat' ||
