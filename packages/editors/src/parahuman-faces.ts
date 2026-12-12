@@ -30,6 +30,8 @@ export interface FaceLayerEntry {
   defaultTint?: string;
   tags?: string[];
   source?: string;
+  /** Resolved catalog base URL (set when merging base + product overlay catalogs). */
+  sourceUrl?: string;
 }
 
 export interface FacesIndex {
@@ -51,6 +53,8 @@ export interface FaceLayerSelection {
   complexionColor: string;
   facialHairColor: string;
   nearest: boolean;
+  /** Optional quantized iris resolution in amiga-pixel mode (default 18; e.g. 9 for 256px uniform registers). */
+  irisPx?: number;
 }
 
 export const DEFAULT_FACE_SELECTION: FaceLayerSelection = {
@@ -105,10 +109,39 @@ export async function loadFacesIndex(baseUrl: string): Promise<FacesIndex | null
     if (!res.ok) return null;
     const data = (await res.json()) as FacesIndex;
     if (!data || !Array.isArray(data.layers)) return null;
-    return data;
+    return {
+      schema: data.schema || 'parahuman-faces-index/1',
+      layers: data.layers.map((l) => ({ ...l, sourceUrl: l.sourceUrl ?? clean })),
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Fetch and merge a base faces catalog with one or more product overlay URLs.
+ * Later overlays override earlier entries with the same `slot/id`.
+ */
+export async function loadMergedFacesIndex(baseUrls: string[]): Promise<FacesIndex | null> {
+  const merged = new Map<string, FaceLayerEntry>();
+  let schema = 'parahuman-faces-index/1';
+  let loadedAny = false;
+  for (const rawUrl of baseUrls) {
+    const url = rawUrl.trim();
+    if (!url) continue;
+    const idx = await loadFacesIndex(url);
+    if (!idx) continue;
+    loadedAny = true;
+    if (idx.schema) schema = idx.schema;
+    for (const layer of idx.layers) {
+      merged.set(`${layer.slot}/${layer.id}`, layer);
+    }
+  }
+  if (!loadedAny) return null;
+  const layers = Array.from(merged.values()).sort((a, b) =>
+    a.slot === b.slot ? a.id.localeCompare(b.id) : a.slot.localeCompare(b.slot),
+  );
+  return { schema, layers };
 }
 
 function parseHexRgb(hex: string, fallback: [number, number, number]): [number, number, number] {
@@ -301,6 +334,7 @@ export async function applyFaceLayersLive(
     sel.complexionColor,
     sel.facialHairColor,
     sel.nearest ? '1' : '0',
+    sel.irisPx ? String(sel.irisPx) : '',
     String(params['style.skinTone'] ?? ''),
     String(params['style.eyeColor'] ?? ''),
     String(params['style.hairColor'] ?? ''),
@@ -397,7 +431,7 @@ export async function applyFaceLayersLive(
   // Composite selected canonical MPFB2 UV face layers in order
   const cleanBase = facesBaseUrl ? facesBaseUrl.replace(/\/+$/, '') : '';
   const idx = state.index;
-  if (idx && cleanBase) {
+  if (idx && (cleanBase || idx.layers.some((l) => Boolean(l.sourceUrl)))) {
     const find = (slot: FaceLayerSlot, id: string) =>
       id ? idx.layers.find((e) => e.slot === slot && e.id === id) ?? null : null;
 
@@ -411,7 +445,9 @@ export async function applyFaceLayersLive(
     ];
     for (const item of stack) {
       if (!item.entry) continue;
-      const pixels = await loadImagePixels(`${cleanBase}/${item.entry.file}`, size, state.imageCache);
+      const layerBase = (item.entry.sourceUrl ?? cleanBase).replace(/\/+$/, '');
+      if (!layerBase) continue;
+      const pixels = await loadImagePixels(`${layerBase}/${item.entry.file}`, size, state.imageCache);
       if (!pixels) continue;
       applyLayerPixels(dst, pixels.data, item.entry.blendMode, item.tint || item.entry.defaultTint || '#ffffff');
     }
@@ -453,10 +489,11 @@ export async function applyFaceLayersLive(
   }
 
   // Apply tinted iris texture onto real 3D iris.L / iris.R meshes
-  if (sel.irises && idx && cleanBase) {
+  if (sel.irises && idx) {
     const irisEntry = idx.layers.find((e) => e.slot === 'irises' && e.id === sel.irises);
-    if (irisEntry) {
-      const irisPx = await loadImagePixels(`${cleanBase}/${irisEntry.file}`, 128, state.imageCache);
+    const irisBase = (irisEntry?.sourceUrl ?? cleanBase).replace(/\/+$/, '');
+    if (irisEntry && irisBase) {
+      const irisPx = await loadImagePixels(`${irisBase}/${irisEntry.file}`, 128, state.imageCache);
       if (irisPx) {
         if (!state.irisCanvas) {
           state.irisCanvas = document.createElement('canvas');
@@ -481,8 +518,9 @@ export async function applyFaceLayersLive(
             }
           }
           if (sel.skinMode === 'amiga-pixel') {
-            // Downsample iris to 18x18 quantized nearest texels so eyeball sharpness matches ~512px eyelids
-            const qSize = 18;
+            // Downsample iris to quantized nearest texels (default 18px for 512px faces; overrideable via sel.irisPx e.g. 9 for 256px registers)
+            const rawQ = typeof sel.irisPx === 'number' && Number.isFinite(sel.irisPx) ? Math.round(sel.irisPx) : 18;
+            const qSize = Math.max(4, Math.min(64, rawQ));
             const small = new Uint8ClampedArray(qSize * qSize * 4);
             for (let sy = 0; sy < qSize; sy++) {
               const y0 = Math.floor((sy * 128) / qSize);

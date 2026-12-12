@@ -50,7 +50,7 @@ import {
   DEFAULT_FACE_SELECTION,
   disposeFaceCompositorState,
   hasActiveFaceLayers,
-  loadFacesIndex,
+  loadMergedFacesIndex,
   type FaceLayerSelection,
   type FaceLayerSlot,
   type SkinRenderMode,
@@ -88,6 +88,8 @@ export interface GarmentTextureEntry {
   uvLayout?: 'v1' | 'v2';
   /** Measured painted UV V-range for v1 legacy textures (enables CPU V-remap onto canonical shells). */
   uvBounds?: { vMin: number; vMax: number };
+  /** Resolved catalog base URL (populated when merging base + product overlay catalogs). */
+  sourceUrl?: string;
 }
 
 export interface GarmentTexturesIndex {
@@ -120,8 +122,12 @@ export interface ParahumanEditorOptions {
   wardrobeOverlayUrls?: string[];
   /** Optional URL prefix where `index.json` and `<garment>/<id>.png` canonical garment textures are served. */
   garmentsUrl?: string;
+  /** Optional product overlay garment texture URLs merged on top of `garmentsUrl` (later overlays win on duplicate id). */
+  garmentsOverlayUrls?: string[];
   /** Optional URL prefix where `index.json` and `<slot>/<id>.png` canonical face & iris layers are served. */
   facesUrl?: string;
+  /** Optional product overlay face layer URLs merged on top of `facesUrl` (later overlays win on duplicate slot/id). */
+  facesOverlayUrls?: string[];
   value?: Partial<ParahumanConfigValue>;
   referenceUrl?: string;
   onChange?: (value: ParahumanConfigValue) => void;
@@ -133,6 +139,7 @@ export interface ParahumanEditorOptions {
 export interface ParahumanEditorHandle extends ViewportHandle {
   getValue(): ParahumanConfigValue;
   setValue(next: Partial<ParahumanConfigValue>): void;
+  setOverlayUrls(overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }): void;
   setWardrobeOverlayUrls(urls: string[]): void;
   getHuman(): HumanModel | null;
   exportGlb(): Promise<ArrayBuffer>;
@@ -443,7 +450,9 @@ export function mountParahumanEditor(
   }
 
   // Reusable canonical garment texture state
+  let garmentsOverlayUrls: string[] = [...(options.garmentsOverlayUrls ?? [])];
   let garmentsIndex: GarmentTexturesIndex | null = null;
+  let garmentsRefreshSeq = 0;
   let garmentNearest = true;
   let runtimeShellsExact = false;
   const garmentTexLoader = new THREE.TextureLoader();
@@ -565,17 +574,32 @@ export function mountParahumanEditor(
   }
 
   async function refreshGarmentsCatalog(): Promise<void> {
-    if (!options.garmentsUrl) return;
-    try {
-      const base = options.garmentsUrl.replace(/\/+$/, '');
-      const res = await fetch(`${base}/index.json`, { cache: 'no-cache' });
-      if (!res.ok) return;
-      garmentsIndex = (await res.json()) as GarmentTexturesIndex;
-      applyGarmentTextures();
-      if (activeGroup === 'outfit') renderInspector();
-    } catch {
-      // Optional catalog
+    const urls = [options.garmentsUrl, ...garmentsOverlayUrls].filter((u): u is string => Boolean(u && u.trim()));
+    if (urls.length === 0) return;
+    const seq = ++garmentsRefreshSeq;
+    const merged = new Map<string, GarmentTextureEntry>();
+    let schema = 'parahuman-garments-index/1';
+    let loadedAny = false;
+    for (const rawUrl of urls) {
+      const base = rawUrl.replace(/\/+$/, '');
+      try {
+        const res = await fetch(`${base}/index.json`, { cache: 'no-cache' });
+        if (!res.ok) continue;
+        const doc = (await res.json()) as GarmentTexturesIndex;
+        if (!doc || !Array.isArray(doc.textures)) continue;
+        loadedAny = true;
+        if (doc.schema) schema = doc.schema;
+        for (const t of doc.textures) {
+          merged.set(t.id, { ...t, sourceUrl: t.sourceUrl ?? base });
+        }
+      } catch {
+        // Optional overlay catalog; continue gracefully
+      }
     }
+    if (disposed || seq !== garmentsRefreshSeq || !loadedAny) return;
+    garmentsIndex = { schema, textures: Array.from(merged.values()) };
+    applyGarmentTextures();
+    if (activeGroup === 'outfit') renderInspector();
   }
 
   function applyGarmentTextures(): void {
@@ -601,7 +625,8 @@ export function mountParahumanEditor(
         applyGarmentUvLayout(mesh, entry);
         const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
         if (!mat) continue;
-        if (!entry || !options.garmentsUrl) {
+        const resolvedBase = (entry?.sourceUrl ?? options.garmentsUrl ?? '').replace(/\/+$/, '');
+        if (!entry || !resolvedBase) {
           if (mat.userData.__asGarmentTex) {
             mat.map = mat.userData.__asOrigMap ?? null;
             mat.color.set(String(human.params[colorKey] ?? '#666666'));
@@ -613,8 +638,7 @@ export function mountParahumanEditor(
         if (!mat.userData.__asGarmentTex) {
           mat.userData.__asOrigMap = mat.map ?? null;
         }
-        const base = options.garmentsUrl.replace(/\/+$/, '');
-        const url = `${base}/${entry.file}`;
+        const url = `${resolvedBase}/${entry.file}`;
         const cached = garmentTexCache.get(url);
         const bindTex = (tex: THREE.Texture) => {
           tex.colorSpace = THREE.SRGBColorSpace;
@@ -678,9 +702,17 @@ export function mountParahumanEditor(
     applyManualExpressions();
   }
 
+  let facesOverlayUrls: string[] = [...(options.facesOverlayUrls ?? [])];
+  let facesRefreshSeq = 0;
+
   async function refreshFacesCatalog(): Promise<void> {
-    if (!options.facesUrl) return;
-    faceState.index = await loadFacesIndex(options.facesUrl);
+    const urls = [options.facesUrl, ...facesOverlayUrls].filter((u): u is string => Boolean(u && u.trim()));
+    if (urls.length === 0) return;
+    const seq = ++facesRefreshSeq;
+    const merged = await loadMergedFacesIndex(urls);
+    if (disposed || seq !== facesRefreshSeq) return;
+    faceState.index = merged;
+    faceState.compositeKey = '';
     scheduleFaceLayers();
     if (activeGroup === 'style') renderInspector();
   }
@@ -1777,11 +1809,41 @@ export function mountParahumanEditor(
       fNearRow.append(fNearCb, fNearTxt);
       fBody.appendChild(fNearRow);
 
+      if (faceSelection.skinMode === 'amiga-pixel' && faceSelection.irises) {
+        const irisPxRow = document.createElement('label');
+        irisPxRow.className = 'as-ed-row';
+        const irisPxLbl = document.createElement('span');
+        irisPxLbl.className = 'as-ed-label';
+        irisPxLbl.textContent = 'Iris Pixel Grid';
+        const irisPxSel = document.createElement('select');
+        irisPxSel.className = 'as-ed-select';
+        for (const opt of [
+          { v: '', label: 'Auto (18px)' },
+          { v: '9', label: '9px (256px reg)' },
+          { v: '12', label: '12px' },
+          { v: '18', label: '18px (512px reg)' },
+          { v: '24', label: '24px' },
+        ]) {
+          const o = document.createElement('option');
+          o.value = opt.v;
+          o.textContent = opt.label;
+          irisPxSel.appendChild(o);
+        }
+        irisPxSel.value = faceSelection.irisPx ? String(faceSelection.irisPx) : '';
+        irisPxSel.addEventListener('change', () => {
+          faceSelection.irisPx = irisPxSel.value ? Number(irisPxSel.value) : undefined;
+          scheduleFaceLayers();
+          notifyChange();
+        });
+        irisPxRow.append(irisPxLbl, irisPxSel);
+        fBody.appendChild(irisPxRow);
+      }
+
       fSec.append(fSum, fBody);
       controlsEl.appendChild(fSec);
     }
 
-    if (activeGroup === 'outfit' && options.garmentsUrl) {
+    if (activeGroup === 'outfit' && (options.garmentsUrl || garmentsOverlayUrls.length)) {
       const gSec = document.createElement('details');
       gSec.className = 'as-ed-section';
       gSec.open = true;
@@ -2025,13 +2087,13 @@ export function mountParahumanEditor(
       statusEl.style.display = 'none';
       reapplyVisualOverlays();
       renderInspector();
-      if (options.wardrobeUrl) {
+      if (options.wardrobeUrl || wardrobeOverlayUrls.length) {
         void refreshWardrobeCatalog();
       }
-      if (options.garmentsUrl) {
+      if (options.garmentsUrl || garmentsOverlayUrls.length) {
         void refreshGarmentsCatalog();
       }
-      if (options.facesUrl) {
+      if (options.facesUrl || facesOverlayUrls.length) {
         void refreshFacesCatalog();
       }
       options.onReady?.(human);
@@ -2310,6 +2372,42 @@ export function mountParahumanEditor(
       }
       renderInspector();
     },
+    setOverlayUrls(overlays) {
+      const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+      if (overlays.wardrobeUrls !== undefined) {
+        const cleanW = overlays.wardrobeUrls.map((u) => u.trim()).filter(Boolean);
+        if (!sameList(cleanW, wardrobeOverlayUrls)) {
+          wardrobeOverlayUrls = cleanW;
+          for (const piece of pieceCache.values()) {
+            for (const p of piece.parts) {
+              p.geometry.dispose();
+              p.material.dispose();
+            }
+          }
+          pieceCache.clear();
+          for (const k of Object.keys(activePieces)) delete activePieces[k];
+          void refreshWardrobeCatalog();
+        }
+      }
+      if (overlays.garmentsUrls !== undefined) {
+        const cleanG = overlays.garmentsUrls.map((u) => u.trim()).filter(Boolean);
+        if (!sameList(cleanG, garmentsOverlayUrls)) {
+          garmentsOverlayUrls = cleanG;
+          for (const tex of garmentTexCache.values()) tex.dispose();
+          garmentTexCache.clear();
+          void refreshGarmentsCatalog();
+        }
+      }
+      if (overlays.facesUrls !== undefined) {
+        const cleanF = overlays.facesUrls.map((u) => u.trim()).filter(Boolean);
+        if (!sameList(cleanF, facesOverlayUrls)) {
+          facesOverlayUrls = cleanF;
+          faceState.imageCache.clear();
+          faceState.compositeKey = '';
+          void refreshFacesCatalog();
+        }
+      }
+    },
     setWardrobeOverlayUrls(urls: string[]) {
       const clean = (urls ?? []).map((u) => u.trim()).filter(Boolean);
       if (clean.length === wardrobeOverlayUrls.length && clean.every((u, i) => u === wardrobeOverlayUrls[i])) {
@@ -2395,18 +2493,21 @@ export class AsParahumanEditorElement extends HTMLElement {
   connectedCallback(): void {
     if (this.handle) return;
     this.classList.add('as-ed-host');
-    const rawOverlays = this.getAttribute('wardrobe-overlay-urls')?.trim() || '';
-    const overlayUrls = rawOverlays
-      ? rawOverlays.startsWith('[')
-        ? (JSON.parse(rawOverlays) as string[])
-        : rawOverlays.split(',').map((s) => s.trim()).filter(Boolean)
-      : undefined;
+    const parseUrlList = (attr: string): string[] | undefined => {
+      const raw = this.getAttribute(attr)?.trim() || '';
+      if (!raw) return undefined;
+      return raw.startsWith('[')
+        ? (JSON.parse(raw) as string[])
+        : raw.split(',').map((s) => s.trim()).filter(Boolean);
+    };
     this.handle = mountParahumanEditor(this, {
       packsUrl: this.getAttribute('packs-url') || undefined,
       wardrobeUrl: this.getAttribute('wardrobe-url') || undefined,
-      wardrobeOverlayUrls: overlayUrls,
+      wardrobeOverlayUrls: parseUrlList('wardrobe-overlay-urls'),
       garmentsUrl: this.getAttribute('garments-url') || undefined,
+      garmentsOverlayUrls: parseUrlList('garments-overlay-urls'),
       facesUrl: this.getAttribute('faces-url') || undefined,
+      facesOverlayUrls: parseUrlList('faces-overlay-urls'),
       referenceUrl: this.getAttribute('reference-url') || undefined,
       value: {
         preset: this.getAttribute('preset') || undefined,

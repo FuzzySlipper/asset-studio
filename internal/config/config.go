@@ -674,10 +674,26 @@ func (c *ProjectConfig) ParahumanOverlayDirs() []string {
 // ParahumanWardrobeOverlayDirs returns resolved wardrobe overlay directories (containing `index.json`
 // and `<slot>/<id>.glb`) for each configured or auto-discovered project overlay.
 func (c *ProjectConfig) ParahumanWardrobeOverlayDirs() []string {
+	return c.parahumanOverlaySubdirs("wardrobe", true)
+}
+
+// ParahumanGarmentsOverlayDirs returns resolved garment texture overlay directories (containing
+// `index.json` and `<garment>/<id>.png`) for each configured or auto-discovered project overlay.
+func (c *ProjectConfig) ParahumanGarmentsOverlayDirs() []string {
+	return c.parahumanOverlaySubdirs("garments", false)
+}
+
+// ParahumanFacesOverlayDirs returns resolved face layer overlay directories (containing
+// `index.json` and `<slot>/<id>.png`) for each configured or auto-discovered project overlay.
+func (c *ProjectConfig) ParahumanFacesOverlayDirs() []string {
+	return c.parahumanOverlaySubdirs("faces", false)
+}
+
+func (c *ProjectConfig) parahumanOverlaySubdirs(sub string, allowDirectIndex bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, root := range c.ParahumanOverlayDirs() {
-		cand := filepath.Join(root, "wardrobe")
+		cand := filepath.Join(root, sub)
 		if st, err := os.Stat(cand); err == nil && st.IsDir() {
 			if !seen[cand] {
 				seen[cand] = true
@@ -685,10 +701,12 @@ func (c *ProjectConfig) ParahumanWardrobeOverlayDirs() []string {
 			}
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(root, "index.json")); err == nil {
-			if !seen[root] {
-				seen[root] = true
-				out = append(out, root)
+		if allowDirectIndex {
+			if _, err := os.Stat(filepath.Join(root, "index.json")); err == nil {
+				if !seen[root] {
+					seen[root] = true
+					out = append(out, root)
+				}
 			}
 		}
 	}

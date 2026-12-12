@@ -799,13 +799,20 @@ export async function saveParahumanConfig(
 
 export async function fetchParahumanOverlays(
   projectId: string,
-): Promise<{ wardrobeUrls: string[]; overlayDirs: string[] }> {
+): Promise<{ wardrobeUrls: string[]; garmentsUrls: string[]; facesUrls: string[]; overlayDirs: string[] }> {
   const url = `${apiBase(projectId)}/parahuman-overlays`;
   const res = await fetch(url, { cache: 'no-cache' });
-  if (!res.ok) return { wardrobeUrls: [], overlayDirs: [] };
-  const doc = (await res.json()) as { wardrobeUrls?: string[]; overlayDirs?: string[] };
+  if (!res.ok) return { wardrobeUrls: [], garmentsUrls: [], facesUrls: [], overlayDirs: [] };
+  const doc = (await res.json()) as {
+    wardrobeUrls?: string[];
+    garmentsUrls?: string[];
+    facesUrls?: string[];
+    overlayDirs?: string[];
+  };
   return {
     wardrobeUrls: Array.isArray(doc.wardrobeUrls) ? doc.wardrobeUrls : [],
+    garmentsUrls: Array.isArray(doc.garmentsUrls) ? doc.garmentsUrls : [],
+    facesUrls: Array.isArray(doc.facesUrls) ? doc.facesUrls : [],
     overlayDirs: Array.isArray(doc.overlayDirs) ? doc.overlayDirs : [],
   };
 }

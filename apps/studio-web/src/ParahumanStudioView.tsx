@@ -11,6 +11,7 @@ interface ParahumanEditorElementLike extends HTMLElement {
   editor?: {
     getValue: () => Record<string, unknown>;
     setValue: (next: Record<string, unknown>) => void;
+    setOverlayUrls?: (overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }) => void;
     setWardrobeOverlayUrls?: (urls: string[]) => void;
     fit?: () => void;
   } | null;
@@ -106,13 +107,18 @@ export function ParahumanStudioView({
     }
   }
 
-  // Sync project-local Parahuman wardrobe overlays (e.g. authoring/assets/parahuman-overlay/wardrobe)
+  // Sync project-local Parahuman overlays (wardrobe/, garments/, faces/)
   useEffect(() => {
     if (!editorReady) return;
     let cancelled = false;
-    void fetchParahumanOverlays(projectId).then(({ wardrobeUrls }) => {
+    void fetchParahumanOverlays(projectId).then(({ wardrobeUrls, garmentsUrls, facesUrls }) => {
       if (cancelled) return;
-      hostRef.current?.editor?.setWardrobeOverlayUrls?.(wardrobeUrls);
+      const ed = hostRef.current?.editor;
+      if (ed?.setOverlayUrls) {
+        ed.setOverlayUrls({ wardrobeUrls, garmentsUrls, facesUrls });
+      } else {
+        ed?.setWardrobeOverlayUrls?.(wardrobeUrls);
+      }
     });
     return () => {
       cancelled = true;

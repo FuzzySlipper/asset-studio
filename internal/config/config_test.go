@@ -163,11 +163,15 @@ func TestLoadProjectDataCollectionsAndLinkifiers(t *testing.T) {
 }
 
 func TestParahumanOverlayDiscovery(t *testing.T) {
-	// 1. Auto-discovery of authoring/assets/parahuman-overlay/wardrobe without explicit config
+	// 1. Auto-discovery of authoring/assets/parahuman-overlay/{wardrobe,garments,faces} without explicit config
 	root := t.TempDir()
 	overlayWardrobe := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "wardrobe")
-	if err := os.MkdirAll(overlayWardrobe, 0o755); err != nil {
-		t.Fatal(err)
+	overlayGarments := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "garments")
+	overlayFaces := filepath.Join(root, "authoring", "assets", "parahuman-overlay", "faces")
+	for _, d := range []string{overlayWardrobe, overlayGarments, overlayFaces} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assetDir := filepath.Join(root, "authoring", "assets", "characters", "wy_factor_m")
 	if err := os.MkdirAll(assetDir, 0o755); err != nil {
@@ -179,6 +183,16 @@ func TestParahumanOverlayDiscovery(t *testing.T) {
 	got := DiscoverProjectOverlayWardrobeDirs(assetDir)
 	if len(got) != 1 || got[0] != overlayWardrobe {
 		t.Fatalf("expected auto-discovered %s, got %v", overlayWardrobe, got)
+	}
+	cfgAuto, err := LoadProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := cfgAuto.ParahumanGarmentsOverlayDirs(); len(g) != 1 || g[0] != overlayGarments {
+		t.Fatalf("expected garments overlay %s, got %v", overlayGarments, g)
+	}
+	if f := cfgAuto.ParahumanFacesOverlayDirs(); len(f) != 1 || f[0] != overlayFaces {
+		t.Fatalf("expected faces overlay %s, got %v", overlayFaces, f)
 	}
 
 	// 2. Explicit parahuman.overlayDir in asset-studio.json takes precedence

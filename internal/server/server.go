@@ -511,6 +511,8 @@ func (s *Server) handleSaveParahumanConfig(rt *ProjectRuntime, w http.ResponseWr
 
 func (s *Server) handleGetParahumanOverlays(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
 	wDirs := rt.Config.ParahumanWardrobeOverlayDirs()
+	gDirs := rt.Config.ParahumanGarmentsOverlayDirs()
+	fDirs := rt.Config.ParahumanFacesOverlayDirs()
 	prefix := fmt.Sprintf("/api/v1/p/%s/parahuman-overlay", rt.Config.Project)
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/p/") {
 		prefix = "/api/v1/parahuman-overlay"
@@ -519,14 +521,24 @@ func (s *Server) handleGetParahumanOverlays(rt *ProjectRuntime, w http.ResponseW
 	for i := range wDirs {
 		wardrobeUrls = append(wardrobeUrls, fmt.Sprintf("%s/%d/wardrobe", prefix, i))
 	}
+	garmentsUrls := make([]string, 0, len(gDirs))
+	for i := range gDirs {
+		garmentsUrls = append(garmentsUrls, fmt.Sprintf("%s/%d/garments", prefix, i))
+	}
+	facesUrls := make([]string, 0, len(fDirs))
+	for i := range fDirs {
+		facesUrls = append(facesUrls, fmt.Sprintf("%s/%d/faces", prefix, i))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"wardrobeUrls": wardrobeUrls,
+		"garmentsUrls": garmentsUrls,
+		"facesUrls":    facesUrls,
 		"overlayDirs":  rt.Config.ParahumanOverlayDirs(),
 	})
 }
 
 func (s *Server) handleServeParahumanOverlay(rt *ProjectRuntime, tail string, w http.ResponseWriter, r *http.Request) {
-	// Expected tail: "<idx>/wardrobe/<rel>"
+	// Expected tail: "<idx>/(wardrobe|garments|faces)/<rel>"
 	parts := strings.SplitN(strings.TrimPrefix(tail, "/"), "/", 3)
 	if len(parts) < 3 {
 		http.Error(w, "invalid parahuman overlay path", http.StatusBadRequest)
@@ -539,16 +551,23 @@ func (s *Server) handleServeParahumanOverlay(rt *ProjectRuntime, tail string, w 
 	}
 	kind := parts[1]
 	rel := parts[2]
-	if kind != "wardrobe" {
+	var dirs []string
+	switch kind {
+	case "wardrobe":
+		dirs = rt.Config.ParahumanWardrobeOverlayDirs()
+	case "garments":
+		dirs = rt.Config.ParahumanGarmentsOverlayDirs()
+	case "faces":
+		dirs = rt.Config.ParahumanFacesOverlayDirs()
+	default:
 		http.Error(w, "unsupported overlay kind", http.StatusNotFound)
 		return
 	}
-	wDirs := rt.Config.ParahumanWardrobeOverlayDirs()
-	if idx >= len(wDirs) {
+	if idx >= len(dirs) {
 		http.Error(w, "overlay index out of range", http.StatusNotFound)
 		return
 	}
-	serveConfinedFile(w, r, wDirs[idx], rel)
+	serveConfinedFile(w, r, dirs[idx], rel)
 }
 
 func (s *Server) handleMotionPack(w http.ResponseWriter, r *http.Request) {
