@@ -700,22 +700,42 @@ export function drapePatternSkirt(
     return sec ? perim(sec.hull) : 0.55 * H;
   };
 
-  const baseWaistHalf = (trunkGirth(waistY) * (1.08 - 0.03 * fit)) / 4;
-  const baseHipHalf = Math.max((trunkGirth(hipY) * (1.34 - 0.08 * fit)) / 4, baseWaistHalf * 1.14);
+  const baseWaistHalf = (trunkGirth(waistY) * (1.07 - 0.03 * fit)) / 4;
+  // Keep hip ease tailored to the real pelvis (1.12 vs old 1.34) so fuller skirts drape down
+  // smoothly from the hip curve instead of jutting out sideways into rigid pannier fins.
+  const baseHipHalf = Math.max((trunkGirth(hipY) * (1.12 - 0.05 * fit)) / 4, baseWaistHalf * 1.06);
+  // Long skirts (ankle-length wool/linen) use a balanced heavy A-line silhouette rather than a wide
+  // rigid trapezoid, so they hang down cleanly in vertical folds instead of flaring into bat-wing tips.
   const baseHemHalf = isLong
-    ? Math.max(baseHipHalf * (1.76 - 0.14 * fit), baseWaistHalf * 1.68)
-    : Math.max(baseHipHalf * (1.58 - 0.14 * fit), baseWaistHalf * 1.50);
-  const skirtHipMul = Math.max(0.88, 1 + 0.22 * fullDelta);
-  const skirtHemMul = Math.max(0.85, 1 + 0.32 * fullDelta);
+    ? Math.max(baseHipHalf * (1.42 - 0.10 * fit), baseWaistHalf * 1.44)
+    : Math.max(baseHipHalf * (1.52 - 0.12 * fit), baseWaistHalf * 1.46);
+  const skirtHipMul = Math.max(0.92, 1 + (isLong ? 0.08 : 0.12) * fullDelta);
+  const skirtHemMul = Math.max(0.85, 1 + (isLong ? 0.22 : 0.30) * fullDelta);
   const waistHalf = baseWaistHalf;
-  const hipHalf = baseHipHalf * skirtHipMul * Math.max(0.86, 1 + 0.30 * hemFlare);
+  const hipHalf = baseHipHalf * skirtHipMul * Math.max(0.90, 1 + 0.14 * hemFlare);
   const hemHalf = baseHemHalf * skirtHemMul * Math.max(0.75, 1 + hemFlare);
 
-  const sides: [number, number][] = [
-    [waistY, waistHalf],
-    [hipY, hipHalf],
-    [hemY, hemHalf],
-  ];
+  // Single C-infinity quadratic Bezier from waist (s=0) to hem (s=1) passing smoothly through
+  // hipHalf without any slope discontinuity or hip corner kink (whether flared or narrowed).
+  const hipFrac = Math.max(0.14, Math.min(0.42, (waistY - hipY) / Math.max(1e-4, waistY - hemY)));
+  const rawCtrlHip =
+    (hipHalf - (1 - hipFrac) * (1 - hipFrac) * waistHalf - hipFrac * hipFrac * hemHalf) /
+    (2 * (1 - hipFrac) * hipFrac);
+  const ctrlHip = Math.max(
+    Math.min(waistHalf, hemHalf) * 0.98,
+    Math.min(Math.max(waistHalf, hemHalf) * 1.02, rawCtrlHip),
+  );
+  const evalSideWidth = (s: number): number => {
+    const om = 1 - s;
+    return om * om * waistHalf + 2 * om * s * ctrlHip + s * s * hemHalf;
+  };
+  const nSideSteps = isLong ? 6 : 4;
+  const sides: [number, number][] = [];
+  for (let i = 0; i <= nSideSteps; i++) {
+    const s = i / nSideSteps;
+    const y = waistY - s * (waistY - hemY);
+    sides.push([y, evalSideWidth(s)]);
+  }
   const W = (y: number): number => {
     if (y >= sides[0][0]) return sides[0][1];
     for (let k = 1; k < sides.length; k++) {
@@ -727,16 +747,40 @@ export function drapePatternSkirt(
     return sides[sides.length - 1][1];
   };
 
+  // Gently curve the flat hem upward by ~1.8 cm toward the side seams (true A-line circular hem
+  // drafting) so outer side corners hang level with the center instead of sticking out as bat-wings.
+  const sideCornerLift = isLong ? Math.min(0.026 * H, Math.max(0.008 * H, (hemHalf - hipHalf) * 0.18)) : 0.008 * H;
+  const rightSideUp: Pt2[] = [];
+  for (let i = sides.length - 1; i >= 0; i--) {
+    const [sy, sw] = sides[i];
+    rightSideUp.push([sw, i === sides.length - 1 ? sy + sideCornerLift : sy]);
+  }
+  const leftSideDown: Pt2[] = [];
+  for (let i = 0; i < sides.length; i++) {
+    const [sy, sw] = sides[i];
+    leftSideDown.push([-sw, i === sides.length - 1 ? sy + sideCornerLift : sy]);
+  }
+  // Curved bottom hem from left outer corner -> center hem -> right outer corner
   const outlinePts: Pt2[] = [
-    [-hemHalf, hemY],
-    [hemHalf, hemY],
-    [hipHalf, hipY],
-    [waistHalf, waistY],
-    [-waistHalf, waistY],
-    [-hipHalf, hipY],
+    leftSideDown[leftSideDown.length - 1],
+    [-hemHalf * 0.5, hemY + sideCornerLift * 0.25],
+    [0, hemY],
+    [hemHalf * 0.5, hemY + sideCornerLift * 0.25],
+    ...rightSideUp,
+    ...leftSideDown.slice(0, -1),
   ];
-  const outlineSeam = [false, true, true, false, true, true];
-  const outlineKinds = ['hem', 'side', 'side', 'waist', 'side', 'side'];
+  const outlineSeam: boolean[] = [
+    false, false, false, false, // curved hem (4 segments)
+    ...Array(rightSideUp.length - 1).fill(true), // right side seam
+    false, // waist
+    ...Array(leftSideDown.length - 1).fill(true), // left side seam
+  ];
+  const outlineKinds: string[] = [
+    'hem', 'hem', 'hem', 'hem',
+    ...Array(rightSideUp.length - 1).fill('side'),
+    'waist',
+    ...Array(leftSideDown.length - 1).fill('side'),
+  ];
   const mesh = buildTunicMesh({ outline: outlinePts, seam: outlineSeam, kinds: outlineKinds, W }, h);
 
   const tab = buildSectionTable(field, hemY - 0.04, waistY + 0.02, 0.011, W, 0.024, crotchY, 'radial');
@@ -755,10 +799,10 @@ export function drapePatternSkirt(
     backArcLen += Math.hypot(dy, b1[1] - b0[1]);
   }
   const skirtLen = Math.max(1e-4, waistY - hemY);
-  const coneExtra = Math.max(0, Math.min(0.02 * H, (Math.min(frontArcLen, backArcLen) - skirtLen) * 0.45));
-  const gluteExtra = Math.max(0, Math.min(0.075 * H, (backArcLen - frontArcLen) * 1.15));
+  const coneExtra = Math.max(0, Math.min(0.018 * H, (Math.min(frontArcLen, backArcLen) - skirtLen) * (isLong ? 0.25 : 0.45)));
+  const gluteExtra = Math.max(0, Math.min(0.068 * H, (backArcLen - frontArcLen) * 1.05));
   const frontExtra = coneExtra;
-  const backExtra = Math.min(0.075 * H, coneExtra + gluteExtra);
+  const backExtra = Math.min(0.068 * H, coneExtra + gluteExtra);
 
   // Build flat rest UV with tailored center-front/back hem leveling (blended smoothly to 0 at side seams)
   const restUv = new Float64Array(mesh.uv);
@@ -788,9 +832,9 @@ export function drapePatternSkirt(
   const cloth = new Cloth(
     { P: P0, tris: mesh.T },
     {
-      bend: 0.45,
+      bend: isLong ? 0.22 : 0.42,
       gap: 0.007,
-      friction: 0.36,
+      friction: 0.34,
       damping: 0.14,
       iters: 4,
       selfRing: 1,
@@ -801,7 +845,7 @@ export function drapePatternSkirt(
     if (mesh.uv[i * 2 + 1] >= waistY - 0.012) cloth.pin[i] = 1;
   }
   applyFlatRest(cloth, restUv, mesh.T, mesh.n);
-  cloth.setIsoBend(restUv, 0.013, 9.8);
+  cloth.setIsoBend(restUv, isLong ? 0.006 : 0.012, 9.8);
 
   const s0 = new Float32Array(cloth.L.length);
   for (let e = 0; e < cloth.L.length; e++) {
@@ -811,7 +855,7 @@ export function drapePatternSkirt(
   }
 
   const legs = buildLegColumn(field, hemY - 0.06, crotchY, 0.012, crotchY);
-  const settleSecs = opts.settleSecs ?? 1.25;
+  const settleSecs = opts.settleSecs ?? (isLong ? 1.45 : 1.25);
   const frames = Math.round(settleSecs * 60);
   const substeps = 12;
 

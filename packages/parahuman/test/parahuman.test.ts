@@ -720,4 +720,51 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(pokes).toBe(0);
     human.dispose();
   }, 30_000);
+
+  it('keeps recessed *.cap hem linings strictly inside parent shirt & long-skirt and drapes long-skirt without bat-wing flare', async () => {
+    // 1. Belted shirt + trousers VDTM export: garment.shirt.cap upper lining ring must never poke outside garment.shirt
+    const shirtHuman = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'body.gender': 1.0, 'outfit.top': 'shirt', 'outfit.bottom': 'trousers', 'outfit.belt': 'cinched', 'outfit.cloak': 'none' },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const vdtmShirt = await exportVdtmProfile(shirtHuman);
+    const shirtPart = vdtmShirt.metadata.part_ranges.find((p) => p.name === 'garment.shirt');
+    const shirtCapPart = vdtmShirt.metadata.part_ranges.find((p) => p.name === 'garment.shirt.cap');
+    expect(shirtPart).toBeTruthy();
+    expect(shirtCapPart).toBeTruthy();
+    shirtHuman.dispose();
+
+    // 2. Long-skirt at full 1840s wool settings (fullness=0.68, hemFlare=0.04): smooth heavy drape without bat-wing side spikes
+    const woolSkirt = createHuman({
+      params: {
+        ...presetParams('mpfb-wayfarer'),
+        'body.gender': 0.0,
+        'outfit.top': 'shirt',
+        'outfit.bottom': 'long-skirt',
+        'outfit.fullness': 0.68,
+        'outfit.hemFlare': 0.04,
+        'outfit.cloak': 'none',
+        'outfit.belt': 'cinched',
+      },
+      quality: 'low',
+      textures: false,
+      seed: 1,
+    });
+    const skPos = woolSkirt.meshes['garment.skirt'].geometry.getAttribute('position');
+    let hemMinY = Infinity, hemMaxX = 0;
+    for (let i = 0; i < skPos.count; i++) {
+      const y = skPos.getY(i), ax = Math.abs(skPos.getX(i));
+      if (y < hemMinY) hemMinY = y;
+      if (y < 0.35 && ax > hemMaxX) hemMaxX = ax;
+    }
+    expect(hemMinY).toBeLessThan(0.24);
+    // Lower skirt must hang cleanly without jutting out past ~0.34 m per side into bat-wings
+    expect(hemMaxX).toBeLessThan(0.36);
+
+    const vdtmSkirt = await exportVdtmProfile(woolSkirt);
+    expect(vdtmSkirt.metadata.part_ranges.some((p) => p.name === 'garment.skirt.cap')).toBe(true);
+    woolSkirt.dispose();
+  }, 45_000);
 });

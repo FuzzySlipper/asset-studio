@@ -744,7 +744,135 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
       : isWideHem
         ? Math.min(0.06, Math.max(0.025, 0.005 / Math.max(0.08, perim / (2 * Math.PI))))
         : Math.min(0.14, Math.max(0.05, 0.005 / Math.max(0.03, perim / (2 * Math.PI))));
-    const recessDepth = isNeckCollar ? 0.018 : isWideHem ? 0.055 : 0.032;
+    const recessDepth = isNeckCollar ? 0.018 : isWideHem ? 0.038 : 0.030;
+
+    // Build an orthonormal basis (e1, e2) perpendicular to the cavity axis (ax, ay, az)
+    // and sample the parent garment's innermost radial envelope along [0, recessDepth + 0.015]
+    // so Ring 1 (lip) and Ring 2 (inner lining wall) stay STRICTLY inside the draped parent
+    // garment even when a belted waist or pleated skirt curves inward above the hem.
+    let e1x = Math.abs(ay) < 0.9 ? 0 : 1;
+    let e1y = Math.abs(ay) < 0.9 ? 1 : 0;
+    let e1z = 0;
+    // Gram-Schmidt e1 against a
+    const d1 = e1x * ax + e1y * ay + e1z * az;
+    e1x -= d1 * ax; e1y -= d1 * ay; e1z -= d1 * az;
+    const e1l = Math.hypot(e1x, e1y, e1z) || 1;
+    e1x /= e1l; e1y /= e1l; e1z /= e1l;
+    const e2x = ay * e1z - az * e1y;
+    const e2y = az * e1x - ax * e1z;
+    const e2z = ax * e1y - ay * e1x;
+
+    const envSlices = 10;
+    const envAngles = 48;
+    const envDepthMax = recessDepth + 0.016;
+    const envMinR = new Float32Array(envSlices * envAngles).fill(Infinity);
+    const maxLoopR = (() => {
+      let mr = 0;
+      for (let i = 0; i < k; i++) {
+        const rep = weldRep[loop[i]];
+        const dx = m.positions[rep * 3] - cx, dy = m.positions[rep * 3 + 1] - cy, dz = m.positions[rep * 3 + 2] - cz;
+        const p1 = dx * e1x + dy * e1y + dz * e1z;
+        const p2 = dx * e2x + dy * e2y + dz * e2z;
+        const r = Math.hypot(p1, p2);
+        if (r > mr) mr = r;
+      }
+      return mr;
+    })();
+
+    const splatParent = (px: number, py: number, pz: number) => {
+      const dx = px - cx, dy = py - cy, dz = pz - cz;
+      const along = dx * ax + dy * ay + dz * az;
+      if (along < -0.012 || along > envDepthMax) return;
+      const p1 = dx * e1x + dy * e1y + dz * e1z;
+      const p2 = dx * e2x + dy * e2y + dz * e2z;
+      const r = Math.hypot(p1, p2);
+      if (r > maxLoopR * 1.45 + 0.05) return;
+      const si = Math.max(0, Math.min(envSlices - 1, Math.floor((Math.max(0, along) / envDepthMax) * envSlices)));
+      let ang = Math.atan2(p2, p1);
+      if (ang < 0) ang += Math.PI * 2;
+      const ai = Math.floor((ang / (Math.PI * 2)) * envAngles) % envAngles;
+      const idx = si * envAngles + ai;
+      if (r < envMinR[idx]) envMinR[idx] = r;
+    };
+
+    for (let t = 0; t < m.indices.length; t += 3) {
+      const ia = m.indices[t] * 3, ib = m.indices[t + 1] * 3, ic = m.indices[t + 2] * 3;
+      const pax = m.positions[ia], pay = m.positions[ia + 1], paz = m.positions[ia + 2];
+      const pbx = m.positions[ib], pby = m.positions[ib + 1], pbz = m.positions[ib + 2];
+      const pcx = m.positions[ic], pcy = m.positions[ic + 1], pcz = m.positions[ic + 2];
+      splatParent(pax, pay, paz);
+      splatParent(pbx, pby, pbz);
+      splatParent(pcx, pcy, pcz);
+      splatParent((pax + pbx) * 0.5, (pay + pby) * 0.5, (paz + pbz) * 0.5);
+      splatParent((pbx + pcx) * 0.5, (pby + pcy) * 0.5, (pbz + pcz) * 0.5);
+      splatParent((pcx + pax) * 0.5, (pcy + pay) * 0.5, (pcz + paz) * 0.5);
+      splatParent((pax + pbx + pcx) / 3, (pay + pby + pcy) / 3, (paz + pbz + pcz) / 3);
+    }
+
+    // Fill sparse bins conservatively (taking minimum of neighboring bins so inward pleats are never under-clamped)
+    for (let pass = 0; pass < 2; pass++) {
+      const copy = Float32Array.from(envMinR);
+      for (let si = 0; si < envSlices; si++) {
+        for (let ai = 0; ai < envAngles; ai++) {
+          const idx = si * envAngles + ai;
+          if (Number.isFinite(copy[idx])) continue;
+          let best = Infinity;
+          for (const [ds, da] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+            const ns = si + ds;
+            if (ns < 0 || ns >= envSlices) continue;
+            const na = (ai + da + envAngles) % envAngles;
+            const v = copy[ns * envAngles + na];
+            if (v < best) best = v;
+          }
+          if (Number.isFinite(best)) envMinR[idx] = best;
+        }
+      }
+    }
+
+    const clampInsideParent = (
+      px: number,
+      py: number,
+      pz: number,
+      minClear: number,
+      maxAllowedR?: number,
+    ): [number, number, number] => {
+      const dx = px - cx, dy = py - cy, dz = pz - cz;
+      const along = dx * ax + dy * ay + dz * az;
+      const p1 = dx * e1x + dy * e1y + dz * e1z;
+      const p2 = dx * e2x + dy * e2y + dz * e2z;
+      const r = Math.hypot(p1, p2);
+      if (r < 1e-5) return [px, py, pz];
+      let ang = Math.atan2(p2, p1);
+      if (ang < 0) ang += Math.PI * 2;
+      const ai = Math.floor((ang / (Math.PI * 2)) * envAngles) % envAngles;
+      const sMax = Math.max(0, Math.min(envSlices - 1, Math.ceil((Math.max(0, along) / envDepthMax) * (envSlices - 1))));
+      // Take the minimum parent radius across slices up to `along` and immediate angular neighbors
+      // so the lining wall never clips through a local pleat or inward waist taper.
+      let parentR = Infinity;
+      for (let si = Math.max(0, sMax - 1); si <= Math.min(envSlices - 1, sMax + 1); si++) {
+        for (let da = -1; da <= 1; da++) {
+          const na = (ai + da + envAngles) % envAngles;
+          const v = envMinR[si * envAngles + na];
+          if (v < parentR) parentR = v;
+        }
+      }
+      let targetR = r;
+      if (Number.isFinite(parentR)) {
+        targetR = Math.min(targetR, Math.max(0.012, parentR - minClear));
+      }
+      if (maxAllowedR !== undefined) {
+        targetR = Math.min(targetR, Math.max(0.012, maxAllowedR));
+      }
+      if (targetR >= r - 1e-6) return [px, py, pz];
+      const sc = targetR / r;
+      const np1 = p1 * sc;
+      const np2 = p2 * sc;
+      return [
+        cx + ax * along + e1x * np1 + e2x * np2,
+        cy + ay * along + e1y * np1 + e2y * np2,
+        cz + az * along + e1z * np1 + e2z * np2,
+      ];
+    };
 
     const pushVert = (px: number, py: number, pz: number, u: number, v: number, rep: number) => {
       capPos.push(px, py, pz);
@@ -757,36 +885,44 @@ function buildOpeningCaps(m: ExtractedMesh): CapGeometry {
 
     // Ring 0: outer cloth rim (coincident with garment boundary)
     const baseOuter = capPos.length / 3;
+    const outerR = new Float32Array(k);
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
+      const dx = vx - cx, dy = vy - cy, dz = vz - cz;
+      outerR[i] = Math.hypot(dx * e1x + dy * e1y + dz * e1z, dx * e2x + dy * e2y + dz * e2z);
       const theta = (2 * Math.PI * i) / k;
       pushVert(vx, vy, vz, 0.5 + 0.45 * Math.cos(theta), 0.5 + 0.45 * Math.sin(theta), rep);
     }
 
-    // Ring 1: crisp 4-5mm fabric thickness lip folded slightly inward at the rim
+    // Ring 1: crisp 4-5mm fabric thickness lip folded slightly inward at the rim (clamped strictly inside parent)
     const baseLip = capPos.length / 3;
+    const lipR = new Float32Array(k);
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
       const theta = (2 * Math.PI * i) / k;
-      const lx = vx + (cx - vx) * lipInsetFrac + ax * 0.003;
-      const ly = vy + (cy - vy) * lipInsetFrac + ay * 0.003;
-      const lz = vz + (cz - vz) * lipInsetFrac + az * 0.003;
+      const rawLx = vx + (cx - vx) * lipInsetFrac + ax * 0.003;
+      const rawLy = vy + (cy - vy) * lipInsetFrac + ay * 0.003;
+      const rawLz = vz + (cz - vz) * lipInsetFrac + az * 0.003;
+      const [lx, ly, lz] = clampInsideParent(rawLx, rawLy, rawLz, isWideHem ? 0.005 : 0.003, outerR[i] - 0.003);
+      const ldx = lx - cx, ldy = ly - cy, ldz = lz - cz;
+      lipR[i] = Math.hypot(ldx * e1x + ldy * e1y + ldz * e1z, ldx * e2x + ldy * e2y + ldz * e2z);
       pushVert(lx, ly, lz, 0.5 + 0.36 * Math.cos(theta), 0.5 + 0.36 * Math.sin(theta), rep);
     }
 
-    // Ring 2: deep inward-recessed inner lining wall extending into the garment cavity
-    // so low/first-person cameras see genuine hollow garment depth instead of a flat cap at the hem!
+    // Ring 2: deep inward-recessed inner lining wall extending into the garment cavity,
+    // clamped strictly inside the parent garment's surface so belted/pleated garments never show dark cap poke-through!
     const baseRecess = capPos.length / 3;
-    const recessInset = isWideHem ? lipInsetFrac * 1.4 : Math.min(0.45, lipInsetFrac * 2.2);
+    const recessInset = isWideHem ? Math.max(0.08, lipInsetFrac * 2.2) : Math.min(0.45, lipInsetFrac * 2.2);
     for (let i = 0; i < k; i++) {
       const rep = weldRep[loop[i]];
       const vx = m.positions[rep * 3], vy = m.positions[rep * 3 + 1], vz = m.positions[rep * 3 + 2];
       const theta = (2 * Math.PI * i) / k;
-      const rx = vx + (cx - vx) * recessInset + ax * recessDepth;
-      const ry = vy + (cy - vy) * recessInset + ay * recessDepth;
-      const rz = vz + (cz - vz) * recessInset + az * recessDepth;
+      const rawRx = vx + (cx - vx) * recessInset + ax * recessDepth;
+      const rawRy = vy + (cy - vy) * recessInset + ay * recessDepth;
+      const rawRz = vz + (cz - vz) * recessInset + az * recessDepth;
+      const [rx, ry, rz] = clampInsideParent(rawRx, rawRy, rawRz, isWideHem ? 0.011 : 0.006, lipR[i] - 0.004);
       pushVert(rx, ry, rz, 0.5 + 0.22 * Math.cos(theta), 0.5 + 0.22 * Math.sin(theta), rep);
     }
 
