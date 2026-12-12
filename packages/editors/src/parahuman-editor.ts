@@ -171,7 +171,7 @@ export function mountParahumanEditor(
   const validQuality = (v: unknown): HumanQuality | undefined =>
     v === 'low' || v === 'medium' || v === 'high' ? v : undefined;
   const validPose = (v: unknown): PoseName | undefined =>
-    typeof v === 'string' && Object.prototype.hasOwnProperty.call(POSE_PRESETS, v) ? (v as PoseName) : undefined;
+    typeof v === 'string' && POSE_PRESETS.some((p) => p.id === v) ? (v as PoseName) : undefined;
 
   const state: ParahumanConfigValue = {
     schema: 'parahuman/1',
@@ -321,11 +321,10 @@ export function mountParahumanEditor(
   qualityEl.value = state.quality;
   clothQualityEl.value = state.clothQuality ?? '';
 
-  const poseNames = Object.keys(POSE_PRESETS) as PoseName[];
-  for (const pn of poseNames) {
+  for (const p of POSE_PRESETS) {
     const opt = document.createElement('option');
-    opt.value = pn;
-    opt.textContent = pn;
+    opt.value = p.id;
+    opt.textContent = p.label;
     poseEl.appendChild(opt);
   }
   poseEl.value = state.pose;
@@ -664,6 +663,7 @@ export function mountParahumanEditor(
     }
     return {
       ...state,
+      pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
       faceLayers: hasActiveFaceLayers(faceSelection) ? { ...faceSelection } : undefined,
       params: human ? human.serialize() : { ...state.params },
@@ -1964,7 +1964,9 @@ export function mountParahumanEditor(
     notifyChange();
   });
   poseEl.addEventListener('change', () => {
-    state.pose = poseEl.value as PoseName;
+    const next = validPose(poseEl.value);
+    if (!next) return;
+    state.pose = next;
     human?.setPose(state.pose);
     human?.root.updateMatrixWorld(true);
     if (activeGroup === 'debug') renderInspector();
