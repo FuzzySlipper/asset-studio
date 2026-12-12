@@ -859,7 +859,8 @@ def cmd_compose(args: argparse.Namespace) -> None:
         atlas.paste(out_im.crop((cx0, cy0, cx1, cy1)).resize((px1 - px0, py1 - py0), resample), (px0, py0))
 
         # Patch crisp sclera, pupil, and tinted iris textures onto the real 3D eyeball tiles!
-        for sname, rgb_fill in (("sclera.L", (242, 240, 238)), ("sclera.R", (242, 240, 238)), ("pupil.L", (16, 16, 22)), ("pupil.R", (16, 16, 22))):
+        sclera_rgb = (218, 210, 200) if args.pixel_style == "amiga-pixel" else (242, 240, 238)
+        for sname, rgb_fill in (("sclera.L", sclera_rgb), ("sclera.R", sclera_rgb), ("pupil.L", (16, 16, 22)), ("pupil.R", (16, 16, 22))):
             ep = by_name.get(sname)
             if ep:
                 eu0, ev0, eu1, ev1 = [float(x) for x in ep["uvRect"]]
@@ -876,13 +877,20 @@ def cmd_compose(args: argparse.Namespace) -> None:
             is_glint = (ir_arr.mean(axis=2) > 0.92)[:, :, None]
             ir_tinted = np.where(is_glint, np.array([248.0, 250.0, 255.0]), np.clip(ir_arr * eye_tint[None, None, :] * 1.35, 0, 255))
             ir_im = Image.fromarray(ir_tinted.astype(np.uint8), "RGB")
+            iris_px = int(args.iris_px) if args.iris_px is not None else (18 if args.pixel_style == "amiga-pixel" else 0)
+            if iris_px > 0:
+                ir_small = np.asarray(ir_im.resize((iris_px, iris_px), Image.LANCZOS), dtype=np.float32)
+                if args.pixel_style == "amiga-pixel":
+                    ir_small = _quantize_amiga_pixel(ir_small, levels=16)
+                ir_im = Image.fromarray(np.clip(ir_small, 0, 255).astype(np.uint8), "RGB")
             for iname in ("iris.L", "iris.R"):
                 ep = by_name.get(iname)
                 if ep:
                     eu0, ev0, eu1, ev1 = [float(x) for x in ep["uvRect"]]
                     epx0, epy0 = int(round(eu0 * aw)), int(round(ev0 * ah))
                     epx1, epy1 = max(epx0 + 1, int(round(eu1 * aw))), max(epy0 + 1, int(round(ev1 * ah)))
-                    atlas.paste(ir_im.resize((epx1 - epx0, epy1 - epy0), resample), (epx0, epy0))
+                    ir_resample = Image.NEAREST if (iris_px > 0 or args.pixel_style == "amiga-pixel") else resample
+                    atlas.paste(ir_im.resize((epx1 - epx0, epy1 - epy0), ir_resample), (epx0, epy0))
             applied.append(f"irises/{iris_id}")
 
         atlas.save(tex_png)
@@ -935,6 +943,7 @@ def main() -> None:
     pc.add_argument("--eye-color", default="#4d78b0")
     pc.add_argument("--skin-layout", default="auto", choices=["auto", "canonical", "export"])
     pc.add_argument("--pixel-style", default="painterly", choices=["painterly", "amiga-pixel"])
+    pc.add_argument("--iris-px", type=int, default=None, help="Downsample iris tile to NxN nearest texels (default: 18 in amiga-pixel mode, 0 = full-res in painterly)")
 
     args = p.parse_args()
     if args.cmd == "extract":

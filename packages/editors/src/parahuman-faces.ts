@@ -232,13 +232,36 @@ export async function applyFaceLayersLive(
   const skinMesh = human.meshes['body.skin'];
   const skinMat = skinMesh?.material as THREE.MeshStandardMaterial | undefined;
 
-  // Locate 3D iris meshes
+  // Locate 3D iris and sclera meshes
   const irisMeshes: THREE.Mesh[] = [];
+  const scleraMeshes: THREE.Mesh[] = [];
   human.root.traverse((obj: THREE.Object3D) => {
-    if ((obj as THREE.Mesh).isMesh && (obj.name === 'iris.L' || obj.name === 'iris.R')) {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    if (obj.name === 'iris.L' || obj.name === 'iris.R') {
       irisMeshes.push(obj as THREE.Mesh);
+    } else if (obj.name === 'sclera.L' || obj.name === 'sclera.R') {
+      scleraMeshes.push(obj as THREE.Mesh);
     }
   });
+
+  const applyScleraStyle = (warmMatte: boolean) => {
+    for (const sm of scleraMeshes) {
+      const mat = sm.material as THREE.MeshStandardMaterial;
+      if (!mat) continue;
+      if (mat.userData.__asOrigScleraHex === undefined) {
+        mat.userData.__asOrigScleraHex = mat.color.getHex();
+        mat.userData.__asOrigScleraRough = mat.roughness;
+      }
+      if (warmMatte) {
+        mat.color.setHex(0xdad2c8); // (218, 210, 200) warm matte sclera matching amiga-pixel eyelids
+        mat.roughness = 0.42;
+      } else {
+        mat.color.setHex(mat.userData.__asOrigScleraHex as number);
+        mat.roughness = mat.userData.__asOrigScleraRough as number;
+      }
+      mat.needsUpdate = true;
+    }
+  };
 
   if (!hasActiveFaceLayers(sel)) {
     if (skinMat && skinMat.map === state.skinTexture && state.skinTexture) {
@@ -254,8 +277,11 @@ export async function applyFaceLayersLive(
         mat.needsUpdate = true;
       }
     }
+    applyScleraStyle(false);
     return;
   }
+
+  applyScleraStyle(sel.skinMode === 'amiga-pixel');
 
   const size = 512;
   if (!state.skinCanvas) {
@@ -394,6 +420,41 @@ export async function applyFaceLayersLive(
               od[i + 3] = 255;
             }
           }
+          if (sel.skinMode === 'amiga-pixel') {
+            // Downsample iris to 18x18 quantized nearest texels so eyeball sharpness matches ~512px eyelids
+            const qSize = 18;
+            const small = new Uint8ClampedArray(qSize * qSize * 4);
+            for (let sy = 0; sy < qSize; sy++) {
+              const y0 = Math.floor((sy * 128) / qSize);
+              const y1 = Math.max(y0 + 1, Math.floor(((sy + 1) * 128) / qSize));
+              for (let sx = 0; sx < qSize; sx++) {
+                const x0 = Math.floor((sx * 128) / qSize);
+                const x1 = Math.max(x0 + 1, Math.floor(((sx + 1) * 128) / qSize));
+                let r = 0, g = 0, b = 0, cnt = 0;
+                for (let y = y0; y < y1; y++) {
+                  for (let x = x0; x < x1; x++) {
+                    const idx4 = (y * 128 + x) * 4;
+                    r += od[idx4]; g += od[idx4 + 1]; b += od[idx4 + 2]; cnt++;
+                  }
+                }
+                const si = (sy * qSize + sx) * 4;
+                small[si] = Math.round(r / cnt);
+                small[si + 1] = Math.round(g / cnt);
+                small[si + 2] = Math.round(b / cnt);
+                small[si + 3] = 255;
+              }
+            }
+            quantizeBayerAmiga(small, qSize, 16);
+            for (let y = 0; y < 128; y++) {
+              const sy = Math.min(qSize - 1, Math.floor((y * qSize) / 128));
+              for (let x = 0; x < 128; x++) {
+                const sx = Math.min(qSize - 1, Math.floor((x * qSize) / 128));
+                const si = (sy * qSize + sx) * 4;
+                const di = (y * 128 + x) * 4;
+                od[di] = small[si]; od[di + 1] = small[si + 1]; od[di + 2] = small[si + 2]; od[di + 3] = 255;
+              }
+            }
+          }
           ictx.putImageData(outIris, 0, 0);
           if (!state.irisTexture) {
             state.irisTexture = new THREE.CanvasTexture(state.irisCanvas);
@@ -402,6 +463,7 @@ export async function applyFaceLayersLive(
           }
           state.irisTexture.magFilter = filter;
           state.irisTexture.minFilter = filter;
+          state.irisTexture.generateMipmaps = filter === THREE.LinearFilter;
           state.irisTexture.needsUpdate = true;
           for (const im of irisMeshes) {
             const mat = im.material as THREE.MeshStandardMaterial;
