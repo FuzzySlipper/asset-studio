@@ -551,6 +551,8 @@ def eyes(cid, out=None, fin=None):
            '--eyes', ','.join(map(str, pick[:4])), '--write-anyway']
     if len(pick) >= 5 and pick[4] is not None:
         cmd += ['--scale', str(pick[4])]
+    if len(pick) >= 6 and pick[5] is not None:   # lid gain: eyes in a brim or brow shadow the cheek below is out of (npc-557)
+        cmd += ['--lid-gain', str(pick[5])]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode or not tmp.exists():
         raise SystemExit(f'{cid}: eye_mask failed\n{r.stderr[-1500:]}')

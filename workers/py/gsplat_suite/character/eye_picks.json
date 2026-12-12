@@ -1,5 +1,5 @@
 {
- "about": "Eye centres per character for authoring/tools/people/splat/scaffold/eye_mask.py --eyes: x, y in its 512 px face render (0.6 m, 30 degrees, centred between the Head joint and the top of the head), picked by eye from gridded renders (2026-11-22, rusty-dagger #10977). 385, 393, 398 and 453 are #10974's picks. The automatic search finds brow shadow, not eyes, so picks are by hand. A fifth number, when given, scales the ellipse (some painted eyes are larger than 2.8 x 1.4 cm).",
+ "about": "Eye centres per character for authoring/tools/people/splat/scaffold/eye_mask.py --eyes: x, y in its 512 px face render (0.6 m, 30 degrees, centred between the Head joint and the top of the head), picked by eye from gridded renders (2026-11-22, rusty-dagger #10977). 385, 393, 398 and 453 are #10974's picks. The automatic search finds brow shadow, not eyes, so picks are by hand. A fifth number, when given, scales the ellipse (some painted eyes are larger than 2.8 x 1.4 cm). A sixth, when given, is the lid gain (eye_mask.py --lid-gain, default 0.9): npc-557's eyes sit in his kettle hat's brim shadow, so a lid at the lit cheek x0.9 read as pale patches; 0.6 (2026-12-12, rusty-dagger #11615).",
  "picks": {
   "381": [
    202,
@@ -246,6 +246,14 @@
    325,
    298,
    1.15
+  ],
+  "npc-557": [
+   232,
+   262,
+   366,
+   262,
+   1.0,
+   0.6
   ]
  }
 }

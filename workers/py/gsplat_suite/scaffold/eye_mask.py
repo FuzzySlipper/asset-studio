@@ -163,6 +163,8 @@ def main():
     ap.add_argument('glb'); ap.add_argument('out'); ap.add_argument('report')
     ap.add_argument('--eyes', help='X1,Y1,X2,Y2 eye centres in the 512 px face render, in place of the search')
     ap.add_argument('--scale', type=float, default=1.25, help='ellipse size against 2.8 x 1.4 cm (default 1.25: at 1.0 the larger painted eyes kept their rim or white)')
+    ap.add_argument('--lid-gain', type=float, default=0.9, help='lid = the cheek below the eye times this (default 0.9; lower for eyes in a '
+                    'brim or brow shadow the cheek is out of: npc-557 under his kettle hat, 0.6)')
     ap.add_argument('--write-anyway', action='store_true')
     a = ap.parse_args()
     global HW, HH, BROW
@@ -207,7 +209,7 @@ def main():
         cb = img[int(ey + 1.3 * HH):int(ey + 2.8 * HH), int(ex - 0.7 * HW):int(ex + 0.7 * HW)]
         cv = cov[int(ey + 1.3 * HH):int(ey + 2.8 * HH), int(ex - 0.7 * HW):int(ex + 0.7 * HW)]
         lids.append(np.median(cb[cv > 0.9], 0))   # the front-facing cheek as drawn: opacity-weighted by the render itself
-    lid = np.mean(lids, 0) * 0.9
+    lid = np.mean(lids, 0) * a.lid_gain
     lum = lambda x: x @ np.array([0.3, 0.59, 0.11])   # noqa: E731
     inner = np.maximum(*[ellipse(x, y, 0.75) for x, y in eyes])
     eye_open = (np.abs(lum(img) - lum(lid)) > REMNANT) & (inner > 0) & (cov > 0.5)
@@ -238,9 +240,9 @@ def main():
     checks = {'both_eyes': True, 'count_12_100': 12 <= n <= 100, 'remnant_under_5pct': rounds[-1]['remnant_share'] < 0.05,
               'no_brow': high == 0}
     group = np.zeros(len(P), np.uint8); group[idx_near[sel]] = 1
-    extras = {'group': 1, 'lid': hexc(lid), 'gaussians': n, 'ellipse_scale': a.scale,
+    extras = {'group': 1, 'lid': hexc(lid), 'gaussians': n, 'ellipse_scale': a.scale, **({'lid_gain': a.lid_gain} if a.lid_gain != 0.9 else {}),
               'rule': f'rusty-dagger #10974/#10977: >= 15 % of drawn weight inside a {2.8 * a.scale:.1f} x {1.4 * a.scale:.2f} cm ellipse per '
-                      'eye (no brow), then the shut eye checked for remnants; lid = cheek below the eye x0.9 '
+                      'eye (no brow), then the shut eye checked for remnants; lid = cheek below the eye x' + f'{a.lid_gain:g} '
                       '(asset-pipeline eye_mask.py)'}
     rep = {'glb': a.glb, 'scale': a.scale, 'eyes_px': [list(map(float, e)) for e in eyes], 'found': found, 'face_centre': c.round(4).tolist(),
            'gaussians': n, 'lid': extras['lid'], 'rounds': rounds, 'checks': checks,
