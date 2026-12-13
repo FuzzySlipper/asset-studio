@@ -25,7 +25,7 @@ func runMotion(args []string) error {
   validate <spec.motion.json> [--preset P] [--strict] [--fps] [--fps-fov 75] [--fps-near 0.05] [--prop sword|pistol|rifle] [--no-diagnostics] [--json]
       Compile and run the spec; report errors, clamps, body overlaps, and optional FPS eye-clearance/framing checks.
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
-       [--skeleton-only] [--rig mpfb-123|fps-56] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
+       [--skeleton-only] [--rig mpfb-123|mpfb-57-fps] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
       Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
   preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
           [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless] [--fps-fov 75] [--fps-near 0.05]
@@ -99,7 +99,7 @@ func runMotion(args []string) error {
 		fpsNear := fs.Float64("fps-near", 0.05, "FPS near clip plane in metres (validate --fps)")
 		propPreset := fs.String("prop", "none", "Optional held weapon proxy for FPS validation (none|sword|pistol|rifle|axe|dagger)")
 		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for --skeleton-only bake (mpfb-123|fps-56)")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for --skeleton-only bake (mpfb-123|mpfb-57-fps; aliases: first-person, fps-57, fps-56)")
 		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
 		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex when baking with mesh (e.g. 4)")

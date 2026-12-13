@@ -11,6 +11,7 @@ import {
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
   HAND_GRIP_PRESETS,
+  normalizeBakeRigProfile,
   patchGlbExtras,
   runMotion,
   stageMotionSpecForFps,
@@ -220,7 +221,7 @@ export async function handleMotion(
   if (!out && !projectDir) throw new Error('motion.bake requires params.out (GLB path) or params.projectDir');
 
   const skeletonOnly = params.skeletonOnly === true;
-  const rigProfile: MotionBakeRigProfile = params.rig === 'fps-56' ? 'fps-56' : 'mpfb-123';
+  const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(typeof params.rig === 'string' ? params.rig : undefined);
   const keepDigitsNeutral = params.keepDigitsNeutral === true;
 
   // Support multi-clip batch (`params.clips` = array of `{ spec, specPath }` or paths) or single spec

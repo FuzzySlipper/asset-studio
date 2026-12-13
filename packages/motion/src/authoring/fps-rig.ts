@@ -1,8 +1,12 @@
 /**
- * First-person 56-bone skeleton profile (`fps-56`) and compact skeleton-only multi-clip GLB pack export.
+ * First-person 57-bone skeleton profile (`mpfb-57-fps`) and compact skeleton-only multi-clip GLB pack export.
  *
- * Matches `rusty-parahuman`'s `BoneProfile::FirstPerson`:
- *   22 core humanoid bones (mixamo-22 equivalents) + 4 forearm twist bones + 30 finger bones = 56 bones.
+ * Matches `rusty-parahuman`'s `BoneProfile::FirstPerson` (`bone_map.rs::first_person()`) joint-for-joint:
+ *   7 torso/head (`pelvis`, `spine_01..04`, `neck_01`, `head`)
+ *   + 42 arms/hands (`clavicle`, `upperarm`, `lowerarm`, `hand`, `lowerarm_twist_01/02`,
+ *     15 fingers ordered `middle`, `index`, `ring`, `pinky`, `thumb` per side)
+ *   + 8 legs (`thigh`, `calf`, `foot`, `ball` per side)
+ *   = 57 bones in strict parent-before-child order.
  */
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
@@ -19,66 +23,78 @@ import {
   VectorKeyframeTrack,
 } from 'three';
 
-export type MotionBakeRigProfile = 'mpfb-123' | 'fps-56';
+export type MotionBakeRigProfile = 'mpfb-123' | 'mpfb-57-fps' | 'fps-57' | 'fps-56' | 'first-person';
+
+export function normalizeBakeRigProfile(rig?: string): 'mpfb-123' | 'mpfb-57-fps' {
+  const r = (rig ?? '').trim().toLowerCase();
+  if (r === 'mpfb-57-fps' || r === 'fps-57' || r === 'fps-56' || r === 'first-person' || r === 'fps') {
+    return 'mpfb-57-fps';
+  }
+  return 'mpfb-123';
+}
 
 /**
- * Exact 56-bone FPS skeleton hierarchy in parent-before-child order:
- * - 22 core body bones (matching `bone-map.json`'s `mixamo-22` runtime joints)
- * - 4 forearm twist bones (`lowerarm_twist_01/02_{l,r}`)
- * - 30 finger bones (`{thumb,index,middle,ring,pinky}_{01,02,03}_{l,r}`)
+ * Exact 57-bone FPS skeleton hierarchy matching `rusty-parahuman` (`mpfb-57-fps`) in parent-before-child order:
+ * - `hand_{l,r}` precedes `lowerarm_twist_01/02_{l,r}`
+ * - `middle_01..03_{l,r}` precedes `index`, `ring`, `pinky`, `thumb`
  */
-export const FPS_56_BONE_SPECS: ReadonlyArray<{ name: string; parent: string | null }> = [
+export const MPFB_57_FPS_BONE_SPECS: ReadonlyArray<{ name: string; parent: string | null }> = [
+  // Torso & head (7)
   { name: 'pelvis', parent: null },
   { name: 'spine_01', parent: 'pelvis' },
   { name: 'spine_02', parent: 'spine_01' },
-  { name: 'spine_04', parent: 'spine_02' },
+  { name: 'spine_03', parent: 'spine_02' },
+  { name: 'spine_04', parent: 'spine_03' },
   { name: 'neck_01', parent: 'spine_04' },
   { name: 'head', parent: 'neck_01' },
 
+  // Left arm, hand, forearm twist helpers & 15 fingers (21)
   { name: 'clavicle_l', parent: 'spine_04' },
   { name: 'upperarm_l', parent: 'clavicle_l' },
   { name: 'lowerarm_l', parent: 'upperarm_l' },
+  { name: 'hand_l', parent: 'lowerarm_l' },
   { name: 'lowerarm_twist_01_l', parent: 'lowerarm_l' },
   { name: 'lowerarm_twist_02_l', parent: 'lowerarm_l' },
-  { name: 'hand_l', parent: 'lowerarm_l' },
-  { name: 'thumb_01_l', parent: 'hand_l' },
-  { name: 'thumb_02_l', parent: 'thumb_01_l' },
-  { name: 'thumb_03_l', parent: 'thumb_02_l' },
-  { name: 'index_01_l', parent: 'hand_l' },
-  { name: 'index_02_l', parent: 'index_01_l' },
-  { name: 'index_03_l', parent: 'index_02_l' },
   { name: 'middle_01_l', parent: 'hand_l' },
   { name: 'middle_02_l', parent: 'middle_01_l' },
   { name: 'middle_03_l', parent: 'middle_02_l' },
+  { name: 'index_01_l', parent: 'hand_l' },
+  { name: 'index_02_l', parent: 'index_01_l' },
+  { name: 'index_03_l', parent: 'index_02_l' },
   { name: 'ring_01_l', parent: 'hand_l' },
   { name: 'ring_02_l', parent: 'ring_01_l' },
   { name: 'ring_03_l', parent: 'ring_02_l' },
   { name: 'pinky_01_l', parent: 'hand_l' },
   { name: 'pinky_02_l', parent: 'pinky_01_l' },
   { name: 'pinky_03_l', parent: 'pinky_02_l' },
+  { name: 'thumb_01_l', parent: 'hand_l' },
+  { name: 'thumb_02_l', parent: 'thumb_01_l' },
+  { name: 'thumb_03_l', parent: 'thumb_02_l' },
 
+  // Right arm, hand, forearm twist helpers & 15 fingers (21)
   { name: 'clavicle_r', parent: 'spine_04' },
   { name: 'upperarm_r', parent: 'clavicle_r' },
   { name: 'lowerarm_r', parent: 'upperarm_r' },
+  { name: 'hand_r', parent: 'lowerarm_r' },
   { name: 'lowerarm_twist_01_r', parent: 'lowerarm_r' },
   { name: 'lowerarm_twist_02_r', parent: 'lowerarm_r' },
-  { name: 'hand_r', parent: 'lowerarm_r' },
-  { name: 'thumb_01_r', parent: 'hand_r' },
-  { name: 'thumb_02_r', parent: 'thumb_01_r' },
-  { name: 'thumb_03_r', parent: 'thumb_02_r' },
-  { name: 'index_01_r', parent: 'hand_r' },
-  { name: 'index_02_r', parent: 'index_01_r' },
-  { name: 'index_03_r', parent: 'index_02_r' },
   { name: 'middle_01_r', parent: 'hand_r' },
   { name: 'middle_02_r', parent: 'middle_01_r' },
   { name: 'middle_03_r', parent: 'middle_02_r' },
+  { name: 'index_01_r', parent: 'hand_r' },
+  { name: 'index_02_r', parent: 'index_01_r' },
+  { name: 'index_03_r', parent: 'index_02_r' },
   { name: 'ring_01_r', parent: 'hand_r' },
   { name: 'ring_02_r', parent: 'ring_01_r' },
   { name: 'ring_03_r', parent: 'ring_02_r' },
   { name: 'pinky_01_r', parent: 'hand_r' },
   { name: 'pinky_02_r', parent: 'pinky_01_r' },
   { name: 'pinky_03_r', parent: 'pinky_02_r' },
+  { name: 'thumb_01_r', parent: 'hand_r' },
+  { name: 'thumb_02_r', parent: 'thumb_01_r' },
+  { name: 'thumb_03_r', parent: 'thumb_02_r' },
 
+  // Legs (8)
   { name: 'thigh_l', parent: 'pelvis' },
   { name: 'calf_l', parent: 'thigh_l' },
   { name: 'foot_l', parent: 'calf_l' },
@@ -90,7 +106,11 @@ export const FPS_56_BONE_SPECS: ReadonlyArray<{ name: string; parent: string | n
   { name: 'ball_r', parent: 'foot_r' },
 ];
 
-export const FPS_56_BONE_NAMES: ReadonlySet<string> = new Set(FPS_56_BONE_SPECS.map((s) => s.name));
+export const MPFB_57_FPS_BONE_NAMES: ReadonlySet<string> = new Set(MPFB_57_FPS_BONE_SPECS.map((s) => s.name));
+/** @deprecated Alias kept for backwards compatibility; resolves to canonical 57-bone `MPFB_57_FPS_BONE_SPECS`. */
+export const FPS_56_BONE_SPECS = MPFB_57_FPS_BONE_SPECS;
+/** @deprecated Alias kept for backwards compatibility; resolves to canonical 57-bone `MPFB_57_FPS_BONE_NAMES`. */
+export const FPS_56_BONE_NAMES = MPFB_57_FPS_BONE_NAMES;
 
 export const DIGIT_BONE_NAMES: ReadonlySet<string> = new Set(
   ['thumb', 'index', 'middle', 'ring', 'pinky'].flatMap((f) =>
@@ -158,16 +178,17 @@ function relativeTransform(bone: Bone, ancestor: Bone | null): { pos: Vector3; q
 }
 
 /**
- * Remaps an AnimationClip baked on the full MPFB2 skeleton onto the compact 56-bone FPS skeleton.
- * Any skipped parent bones (such as `Root` above `pelvis` or `spine_03` between `spine_02` and
- * `spine_04`) have their sampled keyframes folded cleanly into the kept child's local track.
+ * Remaps an AnimationClip baked on the full MPFB2 skeleton onto the canonical 57-bone FPS skeleton
+ * (`mpfb-57-fps`, matching `rusty-parahuman`'s `BoneProfile::FirstPerson`).
+ * Any skipped root ancestor (such as `Root` above `pelvis`) has its sampled keyframes folded cleanly
+ * into the kept child's local track.
  */
-export function remapClipToFps56(
+export function remapClipToFps57(
   clip: AnimationClip,
   sourceSkeleton: Skeleton,
   options: { keepDigitsNeutral?: boolean } = {},
 ): AnimationClip {
-  const keepSet = FPS_56_BONE_NAMES;
+  const keepSet = MPFB_57_FPS_BONE_NAMES;
   const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
   const trackByKey = new Map<string, KeyframeTrack>();
   for (const t of clip.tracks) trackByKey.set(t.name, t);
@@ -255,7 +276,7 @@ export function remapClipToFps56(
   };
 
   const tracks: KeyframeTrack[] = [];
-  for (const spec of FPS_56_BONE_SPECS) {
+  for (const spec of MPFB_57_FPS_BONE_SPECS) {
     if (!keepSet.has(spec.name)) continue;
     if (options.keepDigitsNeutral && DIGIT_BONE_NAMES.has(spec.name)) continue;
     const composed = composeBoneTrack(spec.name, spec.parent);
@@ -264,6 +285,9 @@ export function remapClipToFps56(
   }
   return new AnimationClip(clip.name, clip.duration, tracks);
 }
+
+/** @deprecated Alias kept for backwards compatibility; delegates to `remapClipToFps57`. */
+export const remapClipToFps56 = remapClipToFps57;
 
 /**
  * Strips finger bone tracks from an AnimationClip when `keepDigitsNeutral` is enabled.
@@ -277,18 +301,19 @@ export function stripDigitTracks(clip: AnimationClip): AnimationClip {
 }
 
 /**
- * Builds a clean bone-only `Group` for either `mpfb-123` (full skeleton) or `fps-56` (56-bone subset).
+ * Builds a clean bone-only `Group` for either `mpfb-123` (full skeleton) or `mpfb-57-fps` (57-bone subset).
  * Expects `sourceSkeleton` to be in its rest pose with up-to-date world matrices.
  */
 export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeRigProfile = 'mpfb-123'): Group {
+  const norm = normalizeBakeRigProfile(rig);
   const rootGroup = new Group();
-  rootGroup.name = rig === 'fps-56' ? 'ParahumanFPS56Rig' : 'ParahumanMPFB123Rig';
+  rootGroup.name = norm === 'mpfb-57-fps' ? 'ParahumanMPFB57FPSRig' : 'ParahumanMPFB123Rig';
   const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
   sourceSkeleton.bones[0]?.updateMatrixWorld(true);
 
-  if (rig === 'fps-56') {
+  if (norm === 'mpfb-57-fps') {
     const dstByName = new Map<string, Bone>();
-    for (const spec of FPS_56_BONE_SPECS) {
+    for (const spec of MPFB_57_FPS_BONE_SPECS) {
       const src = srcByName.get(spec.name);
       if (!src) continue;
       const dst = new Bone();
@@ -395,19 +420,19 @@ export function patchGlbExtras(
 
 /**
  * Exports one or more clips as a compact skeleton-only binary GLB (no mesh geometry).
- * Ideal for multi-clip FPS animation packs (`--skeleton-only --rig fps-56 --clips ...`).
+ * Ideal for multi-clip FPS animation packs (`--skeleton-only --rig mpfb-57-fps --clips ...`).
  */
 export async function exportSkeletonOnlyClipsGlb(
   sourceSkeleton: Skeleton,
   clips: SkeletonPackClipInput[],
   options: SkeletonPackExportOptions = {},
 ): Promise<ArrayBuffer> {
-  const rig: MotionBakeRigProfile = options.rig ?? 'mpfb-123';
+  const rig = normalizeBakeRigProfile(options.rig);
   const skelRoot = buildSkeletonOnlyRoot(sourceSkeleton, rig);
 
   const exportClips = clips.map((entry) => {
-    if (rig === 'fps-56') {
-      return remapClipToFps56(entry.clip, sourceSkeleton, {
+    if (rig === 'mpfb-57-fps') {
+      return remapClipToFps57(entry.clip, sourceSkeleton, {
         keepDigitsNeutral: options.keepDigitsNeutral,
       });
     }
@@ -430,7 +455,7 @@ export async function exportSkeletonOnlyClipsGlb(
   return patchGlbExtras(rawGlb, {
     assetExtras: {
       rigProfile: rig,
-      boneCount: rig === 'fps-56' ? FPS_56_BONE_SPECS.length : sourceSkeleton.bones.length,
+      boneCount: rig === 'mpfb-57-fps' ? MPFB_57_FPS_BONE_SPECS.length : sourceSkeleton.bones.length,
       skeletonOnly: true,
       ...(options.assetExtras ?? {}),
     },

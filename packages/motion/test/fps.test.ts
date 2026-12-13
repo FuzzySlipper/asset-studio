@@ -16,10 +16,11 @@ import {
   defaultFpsPropConfig,
   DIGIT_BONE_NAMES,
   exportSkeletonOnlyClipsGlb,
-  FPS_56_BONE_SPECS,
   HAND_GRIP_PRESETS,
   handGripControls,
   MOTION_SPEC_SCHEMA,
+  MPFB_57_FPS_BONE_SPECS,
+  normalizeBakeRigProfile,
   phaseWarpedDuration,
   resolvePreviewViews,
   runMotion,
@@ -65,14 +66,20 @@ function parseGlbJson(buf: ArrayBuffer): Record<string, any> {
 }
 
 describe('First-person motion authoring & export (Tier 1-3)', () => {
-  it('defines exact 56-bone fps-56 skeleton profile and fps+side preview views', () => {
-    expect(FPS_56_BONE_SPECS.length).toBe(56);
-    const names = new Set(FPS_56_BONE_SPECS.map((s) => s.name));
-    expect(names.size).toBe(56);
-    expect(names.has('lowerarm_twist_01_l')).toBe(true);
-    expect(names.has('lowerarm_twist_02_r')).toBe(true);
-    expect(names.has('index_03_r')).toBe(true);
-    expect(names.has('thumb_01_l')).toBe(true);
+  it('defines exact 57-bone mpfb-57-fps skeleton profile matching rusty-parahuman and fps+side preview views', () => {
+    expect(MPFB_57_FPS_BONE_SPECS.length).toBe(57);
+    const ordered = MPFB_57_FPS_BONE_SPECS.map((s) => s.name);
+    const names = new Set(ordered);
+    expect(names.size).toBe(57);
+    // Keeps all 4 MPFB2 spine bones (`spine_01..04`)
+    expect(ordered.slice(0, 7)).toEqual(['pelvis', 'spine_01', 'spine_02', 'spine_03', 'spine_04', 'neck_01', 'head']);
+    // `hand_l` precedes `lowerarm_twist_01_l`, and `middle_01_l` precedes `index_01_l` & `thumb_01_l`
+    expect(ordered.indexOf('hand_l')).toBeLessThan(ordered.indexOf('lowerarm_twist_01_l'));
+    expect(ordered.indexOf('middle_01_l')).toBeLessThan(ordered.indexOf('index_01_l'));
+    expect(ordered.indexOf('index_01_l')).toBeLessThan(ordered.indexOf('thumb_01_l'));
+    expect(normalizeBakeRigProfile('fps-56')).toBe('mpfb-57-fps');
+    expect(normalizeBakeRigProfile('first-person')).toBe('mpfb-57-fps');
+    expect(normalizeBakeRigProfile('mpfb-57-fps')).toBe('mpfb-57-fps');
 
     const views = resolvePreviewViews(['fps+side']);
     expect(views.map((v) => v.label)).toEqual(['fps', 'side']);
@@ -241,7 +248,7 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(fpsReport.handR.onScreenPct).toBeGreaterThan(50);
       expect(fpsReport.weaponArc.length).toBeGreaterThan(2);
 
-      // Bake multi-clip compact fps-56 skeleton-only pack GLB
+      // Bake multi-clip compact mpfb-57-fps skeleton-only pack GLB
       const { clip: clip1 } = runMotion(staged.spec, rig, { bake: true, diagnostics: false });
       const { clip: clip2 } = runMotion(
         { ...staged.spec, id: 'slash-alt', name: 'Slash Alt' },
@@ -259,13 +266,32 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
           { clip: clip1!, extras: { id: 'slash-draft', marks: staged.spec.marks, events: staged.spec.events } },
           { clip: clip2!, extras: { id: 'slash-alt' } },
         ],
-        { rig: 'fps-56' },
+        { rig: 'mpfb-57-fps' },
       );
       expect(packGlb.byteLength).toBeLessThan(200_000); // compact: << 1.6 MB mesh GLB
       const doc = parseGlbJson(packGlb);
       expect(doc.meshes).toBeUndefined();
-      expect(doc.asset?.extras?.rigProfile).toBe('fps-56');
-      expect(doc.asset?.extras?.boneCount).toBe(56);
+      expect(doc.asset?.extras?.rigProfile).toBe('mpfb-57-fps');
+      expect(doc.asset?.extras?.boneCount).toBe(57);
+      const nodes = (doc.nodes ?? []) as Array<{ name?: string; children?: number[] }>;
+      const nodeNames = nodes.map((n) => n.name).filter((n): n is string => Boolean(n && n !== 'ParahumanMPFB57FPSRig'));
+      expect(nodeNames.length).toBe(57);
+      expect(new Set(nodeNames)).toEqual(new Set(MPFB_57_FPS_BONE_SPECS.map((s) => s.name)));
+      // Verify exact child order on multi-child hubs (`lowerarm_l` -> hand before twists, `hand_l` -> middle first)
+      const lowerL = nodes.find((n) => n.name === 'lowerarm_l');
+      expect((lowerL?.children ?? []).map((i) => nodes[i]?.name)).toEqual([
+        'hand_l',
+        'lowerarm_twist_01_l',
+        'lowerarm_twist_02_l',
+      ]);
+      const handL = nodes.find((n) => n.name === 'hand_l');
+      expect((handL?.children ?? []).map((i) => nodes[i]?.name)).toEqual([
+        'middle_01_l',
+        'index_01_l',
+        'ring_01_l',
+        'pinky_01_l',
+        'thumb_01_l',
+      ]);
       expect(doc.animations?.length).toBe(2);
       expect(doc.animations?.[0]?.extras?.marks?.strike).toBe(0.3);
       expect(doc.animations?.[0]?.extras?.events?.[0]?.name).toBe('Hit');
