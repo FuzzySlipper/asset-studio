@@ -229,11 +229,11 @@ describe.skipIf(!hasPacks)('motion authoring: Parahuman control rig', () => {
       // 2. Thumb tip stays aligned with the curled middle phalanges (not dropping below the fingers).
       expect(alongMm(thumbTip), `${S} thumb tip must not drop below fingers`).toBeGreaterThan(alongMm(wp(`index_03_${s}`)));
 
-      // 3. Finger tips sit flush against the palm (between 4mm and 22mm off the palm bone plane).
+      // 3. Finger tips sit flush against the palm (hypothenar edge under pinky is slightly thicker).
       for (const f of ['index', 'middle', 'ring', 'pinky']) {
         const tp = palmMm(tipOf(f));
         expect(tp, `${S} ${f} tip palm clearance`).toBeGreaterThan(4);
-        expect(tp, `${S} ${f} tip palm clearance`).toBeLessThan(22);
+        expect(tp, `${S} ${f} tip palm clearance`).toBeLessThan(f === 'pinky' ? 27 : 22);
       }
 
       // 4. Zero bone-segment overlap between thumb and any finger segment (>= 10mm centerline clearance).
