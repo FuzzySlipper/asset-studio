@@ -956,6 +956,7 @@ export function mountMotionEditor(
       }
 
       stopPlayback();
+      authorPanel.dispose();
       disposeActiveParahuman();
       weightPaintManager.clear();
 
@@ -1494,6 +1495,12 @@ export function mountMotionEditor(
   const authorPanel = new MotionAuthorPanel({
     getHuman: () => activeParahuman,
     getRenderer: () => renderer,
+    getScene: () => scene,
+    getActiveClip: () => {
+      const entry = clips.find((c) => c.id === activeClipId) ?? clips[0];
+      return entry ? { clip: entry.clip, name: entry.name } : null;
+    },
+    getParahumanPresetId: () => parahumanPresetId,
     loadParahuman: () => loadParahuman(parahumanPresetId, 'mannequin'),
     onAddBakedClip: (clip, name) => {
       const entry: MotionClipEntry = {
@@ -2313,6 +2320,7 @@ export function mountMotionEditor(
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       stopPlayback();
+      authorPanel.dispose();
       disposeActiveParahuman();
       skeletonHelper?.dispose?.();
       camListeners.clear();

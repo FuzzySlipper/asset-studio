@@ -6,18 +6,23 @@
  */
 import {
   AmbientLight,
+  AnimationMixer,
   ArrowHelper,
   Box3,
   Color,
   DirectionalLight,
   GridHelper,
   HemisphereLight,
+  Mesh,
+  MeshStandardMaterial,
   PerspectiveCamera,
   Scene,
   Sphere,
   Vector2,
   Vector3,
   WebGLRenderer,
+  type AnimationClip,
+  type Material,
   type Object3D,
 } from 'three';
 import { createCollisionChecker } from './collision.js';
@@ -87,6 +92,14 @@ export interface MotionPreviewOptions {
   background?: string;
   /** Reuse a renderer (the Author tab passes its own). */
   renderer?: WebGLRenderer;
+  /** Optional reference clip rendered on a second character as a translucent overlay or side-by-side. */
+  reference?: {
+    root: Object3D;
+    clip: AnimationClip;
+    mode?: 'overlay' | 'side-by-side';
+    postSolve?: () => void;
+    label?: string;
+  };
 }
 
 export interface MotionPreviewCell {
@@ -130,6 +143,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   const title = options.title ?? options.spec?.name ?? 'Pose';
 
   const prevParent = root.parent;
+  const prevRootPos = root.position.clone();
   const scene = new Scene();
   scene.background = new Color(options.background ?? '#2b2f36');
   scene.add(new HemisphereLight(0xdfe8ff, 0x3a3228, 1.6));
@@ -141,6 +155,43 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   rim.position.set(-2, 2, -2.5);
   scene.add(rim);
   scene.add(root);
+
+  // Optional reference character (overlay ghost or side-by-side).
+  const ref = options.reference;
+  const refMode = ref?.mode ?? 'overlay';
+  const refPrevParent = ref?.root.parent ?? null;
+  const refPrevPos = ref?.root.position.clone() ?? null;
+  const refSavedMats = new Map<Mesh, Material | Material[]>();
+  let refGhostMat: MeshStandardMaterial | null = null;
+  let refMixer: AnimationMixer | null = null;
+  if (ref) {
+    if (refMode === 'side-by-side') {
+      root.position.x -= 0.48;
+      ref.root.position.x += 0.48;
+    } else {
+      refGhostMat = new MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0c4a6e,
+        emissiveIntensity: 0.35,
+        roughness: 0.5,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+      });
+      ref.root.traverse((o) => {
+        const m = o as Mesh;
+        if (m.isMesh) {
+          refSavedMats.set(m, m.material);
+          m.material = refGhostMat!;
+          m.renderOrder = 2;
+        }
+      });
+    }
+    scene.add(ref.root);
+    refMixer = new AnimationMixer(ref.root);
+    refMixer.clipAction(ref.clip).play();
+  }
 
   // Pose every time first so the framing is shared by all cells (consistent scale across the sheet).
   const checker = createCollisionChecker(rig, rig.profile.collision);
@@ -160,6 +211,13 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
     tmp.setFromObject(root, true);
     if (!tmp.isEmpty()) bounds.union(tmp);
     for (const b of rig.bones) bounds.expandByPoint(b.getWorldPosition(p));
+    if (ref && refMixer) {
+      refMixer.setTime(Math.min(Math.max(t, 0), Math.max(0, ref.clip.duration - 1e-5)));
+      ref.postSolve?.();
+      ref.root.updateMatrixWorld(true);
+      tmp.setFromObject(ref.root, true);
+      if (!tmp.isEmpty()) bounds.union(tmp);
+    }
     const overlaps = checker.check().map((h) => ({ a: h.a, b: h.b, depthMm: Math.round(h.depth * 10000) / 10 }));
     poses.push({ values: applied.values, clamps: applied.clamps, overlaps });
   }
@@ -200,13 +258,23 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   ctx.fillStyle = '#e8eaed';
   ctx.font = 'bold 16px sans-serif';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`${title}  ·  ${rig.profile.id}`, 10, HEADER / 2);
+  const refBadge = ref
+    ? refMode === 'side-by-side'
+      ? `  ·  Author (left) vs Ref${ref.label ? ' ' + ref.label : ''} (right)`
+      : `  ·  Ref ghost (cyan)${ref.label ? ': ' + ref.label : ''}`
+    : '';
+  ctx.fillText(`${title}  ·  ${rig.profile.id}${refBadge}`, 10, HEADER / 2);
 
   const cells: MotionPreviewCell[] = [];
   times.forEach((t, timeIdx) => {
     const pose = poses[timeIdx];
     if (compiled) rig.apply(pose.values, pose.values);
     root.updateMatrixWorld(true);
+    if (ref && refMixer) {
+      refMixer.setTime(Math.min(Math.max(t, 0), Math.max(0, ref.clip.duration - 1e-5)));
+      ref.postSolve?.();
+      ref.root.updateMatrixWorld(true);
+    }
     views.forEach((view, viewIdx) => {
       const row = filmstrip ? Math.floor(timeIdx / cols) : timeIdx;
       const col = filmstrip ? timeIdx % cols : viewIdx;
@@ -257,7 +325,19 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
 
   // Restore.
   scene.remove(root);
+  root.position.copy(prevRootPos);
   if (prevParent) prevParent.add(root);
+  if (ref) {
+    refMixer?.stopAllAction();
+    scene.remove(ref.root);
+    if (refPrevPos) ref.root.position.copy(refPrevPos);
+    for (const [m, mat] of refSavedMats) {
+      m.material = mat;
+      m.renderOrder = 0;
+    }
+    refGhostMat?.dispose();
+    if (refPrevParent) refPrevParent.add(ref.root);
+  }
   grid.geometry.dispose();
   (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((m) => m.dispose());
   facing.dispose();

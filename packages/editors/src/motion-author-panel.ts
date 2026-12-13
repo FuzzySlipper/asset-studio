@@ -4,12 +4,14 @@
  * Saving to a host project dispatches `as-motion-save` with `{ id, spec, glbBytes }`.
  */
 import * as THREE from 'three';
-import { exportGLB, type HumanModel } from '@asset-studio/parahuman';
+import { applyTwistAndHelperSolve, createHuman, exportGLB, presetParams, type HumanModel } from '@asset-studio/parahuman';
 import { createParahumanControlRig } from '@asset-studio/motion/parahuman';
 import {
+  compareMotionToClip,
   compileMotion,
   createCollisionChecker,
   evaluateMotionAt,
+  extractMotionSpecFromClip,
   MOTION_SPEC_SCHEMA,
   renderMotionPreviewSheet,
   resolvePreviewViews,
@@ -19,6 +21,7 @@ import {
   type ControlDef,
   type ControlRig,
   type ControlValues,
+  type MotionComparison,
   type MotionLayer,
   type MotionReport,
   type MotionSpec,
@@ -35,6 +38,9 @@ export interface MotionAuthorSavePayload {
 export interface MotionAuthorHost {
   getHuman: () => HumanModel | null;
   getRenderer: () => THREE.WebGLRenderer;
+  getScene: () => THREE.Scene;
+  getActiveClip: () => { clip: THREE.AnimationClip; name: string } | null;
+  getParahumanPresetId: () => string;
   loadParahuman: () => Promise<void>;
   onAddBakedClip: (clip: THREE.AnimationClip, name: string) => void;
   onSaveProject: (payload: MotionAuthorSavePayload) => void;
@@ -125,6 +131,13 @@ export class MotionAuthorPanel {
   private primParams: Record<string, string> = {};
   private snapshotDataUrl: string | null = null;
   private container: HTMLElement | null = null;
+  private refClip: THREE.AnimationClip | null = null;
+  private refClipName = '';
+  private lastComparison: MotionComparison | null = null;
+  private ghostEnabled = false;
+  private ghostHuman: HumanModel | null = null;
+  private ghostMixer: THREE.AnimationMixer | null = null;
+  private ghostMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(host: MotionAuthorHost) {
     this.host = host;
@@ -151,11 +164,133 @@ export class MotionAuthorPanel {
 
   public stop(): void {
     this.playing = false;
+    this.setGhostVisible(false);
+  }
+
+  public dispose(): void {
+    this.playing = false;
+    this.disposeGhost();
   }
 
   public resetRigRef(): void {
     this.humanRef = null;
     this.rig = null;
+    this.disposeGhost();
+  }
+
+  private disposeGhost(): void {
+    if (this.ghostMixer) {
+      this.ghostMixer.stopAllAction();
+      this.ghostMixer = null;
+    }
+    if (this.ghostHuman) {
+      this.ghostHuman.root.parent?.remove(this.ghostHuman.root);
+      this.ghostHuman.dispose?.();
+      this.ghostHuman = null;
+    }
+    if (this.ghostMat) {
+      this.ghostMat.dispose();
+      this.ghostMat = null;
+    }
+  }
+
+  private setGhostVisible(visible: boolean): void {
+    if (this.ghostHuman) this.ghostHuman.root.visible = visible;
+  }
+
+  private ensureGhost(): void {
+    if (!this.ghostEnabled) {
+      this.setGhostVisible(false);
+      return;
+    }
+    const clip = this.refClip ?? this.host.getActiveClip()?.clip ?? null;
+    if (!clip) {
+      this.setGhostVisible(false);
+      return;
+    }
+    if (!this.ghostHuman) {
+      const preset = this.host.getParahumanPresetId();
+      const ghost = createHuman({
+        params: presetParams(preset),
+        surfaceMode: 'mannequin',
+        quality: 'low',
+      });
+      this.ghostMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0c4a6e,
+        emissiveIntensity: 0.35,
+        roughness: 0.5,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 0.35,
+        depthWrite: false,
+      });
+      ghost.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.material = this.ghostMat!;
+          m.renderOrder = 2;
+        }
+      });
+      this.host.getScene().add(ghost.root);
+      this.ghostHuman = ghost;
+      this.ghostMixer = new THREE.AnimationMixer(ghost.root);
+      this.ghostMixer.clipAction(clip).play();
+    }
+    this.ghostHuman.root.visible = true;
+    this.updateGhostPose(this.currentTime, clip);
+  }
+
+  private updateGhostPose(t: number, clip?: THREE.AnimationClip | null): void {
+    if (!this.ghostEnabled || !this.ghostHuman || !this.ghostMixer) return;
+    const c = clip ?? this.refClip ?? this.host.getActiveClip()?.clip ?? null;
+    if (!c) return;
+    this.ghostMixer.setTime(Math.min(Math.max(t, 0), Math.max(0, c.duration - 1e-5)));
+    if (this.ghostHuman.skeleton.mpfbRig) {
+      applyTwistAndHelperSolve(this.ghostHuman.skeleton.mpfbRig);
+    }
+    this.ghostHuman.root.updateMatrixWorld(true);
+  }
+
+  private convertActiveClip(): void {
+    const rig = this.syncRig();
+    const human = this.host.getHuman();
+    const active = this.host.getActiveClip();
+    if (!rig || !human || !active) {
+      this.host.setStatus('No active clip in the clip library to convert');
+      return;
+    }
+    this.host.setStatus(`Converting "${active.name}" to controls...`, true);
+    const postSolve = human.skeleton.mpfbRig ? () => applyTwistAndHelperSolve(human.skeleton.mpfbRig!) : undefined;
+    const res = extractMotionSpecFromClip(active.clip, rig, human.root, {
+      name: active.name,
+      toleranceDeg: 2.5,
+      postSolve,
+    });
+    this.refClip = active.clip;
+    this.refClipName = active.name;
+    this.lastComparison = res.comparison;
+    this.disposeGhost();
+    this.spec = res.spec;
+    this.currentTime = 0;
+    this.dirty.clear();
+    this.playing = false;
+    this.revalidate();
+    this.applyAt(0);
+    this.host.setStatus(
+      `Converted "${active.name}" -> ${res.stats.activeTracks} tracks, ${res.stats.totalKeys} keys (mean drift ${res.comparison.meanErrorMm}mm)`,
+    );
+    this.render();
+  }
+
+  private refreshComparison(): void {
+    const rig = this.syncRig();
+    const human = this.host.getHuman();
+    const clip = this.refClip ?? this.host.getActiveClip()?.clip ?? null;
+    if (!rig || !human || !clip) return;
+    const postSolve = human.skeleton.mpfbRig ? () => applyTwistAndHelperSolve(human.skeleton.mpfbRig!) : undefined;
+    this.lastComparison = compareMotionToClip(this.spec, clip, rig, human.root, { postSolve });
+    this.applyAt(this.currentTime);
   }
 
   public syncRig(): ControlRig | null {
@@ -227,6 +362,7 @@ export class MotionAuthorPanel {
       b: h.b,
       depthMm: Math.round(h.depth * 10000) / 10,
     }));
+    this.updateGhostPose(t);
   }
 
   private setControlValue(id: string, val: number): void {
@@ -445,6 +581,22 @@ export class MotionAuthorPanel {
           <button class="as-ed-btn" data-author-dl-json style="flex:1">Download JSON</button>
           <input type="file" accept=".json" data-author-file style="display:none" />
         </div>
+        ${
+          this.host.getActiveClip() || this.refClip
+            ? `<div class="as-ed-row" style="gap:4px;margin-top:4px">
+                <button class="as-ed-btn" data-author-convert-clip style="flex:1" title="Sample active clip into editable control keyframes">Convert Active Clip</button>
+                <button class="as-ed-btn ${this.ghostEnabled ? 'active' : ''}" data-author-ghost title="Toggle translucent cyan reference ghost">Ghost Ref</button>
+              </div>`
+            : ''
+        }
+        ${
+          this.lastComparison
+            ? `<div class="as-ed-meta" style="margin-top:4px;display:flex;justify-content:space-between;align-items:center">
+                <span>vs ${esc(this.refClipName || 'ref')}: mean ${this.lastComparison.meanErrorMm}mm, max ${this.lastComparison.maxErrorMm}mm (${esc(this.lastComparison.maxErrorBone)} @ ${this.lastComparison.maxErrorTime}s)</span>
+                <button class="as-ed-btn" data-author-recompare style="padding:1px 5px;font-size:10px">Diff</button>
+              </div>`
+            : ''
+        }
       </div>
 
       <div class="as-ed-section">
@@ -683,6 +835,18 @@ export class MotionAuthorPanel {
     });
     container.querySelector<HTMLButtonElement>('[data-author-snap]')?.addEventListener('click', () => {
       this.takeTurnaroundSnapshot();
+    });
+    container.querySelector<HTMLButtonElement>('[data-author-convert-clip]')?.addEventListener('click', () => {
+      this.convertActiveClip();
+    });
+    container.querySelector<HTMLButtonElement>('[data-author-ghost]')?.addEventListener('click', () => {
+      this.ghostEnabled = !this.ghostEnabled;
+      this.ensureGhost();
+      this.render();
+    });
+    container.querySelector<HTMLButtonElement>('[data-author-recompare]')?.addEventListener('click', () => {
+      this.refreshComparison();
+      this.render();
     });
     container.querySelector<HTMLButtonElement>('[data-author-close-snap]')?.addEventListener('click', () => {
       this.snapshotDataUrl = null;

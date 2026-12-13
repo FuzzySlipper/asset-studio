@@ -33,6 +33,9 @@ type motionPreviewJob struct {
 	Elevation *float64       `json:"elevation,omitempty"`
 	CellSize  int            `json:"cellSize,omitempty"`
 	Title     string         `json:"title,omitempty"`
+	RefURL    string         `json:"refUrl,omitempty"`
+	RefClip   string         `json:"refClip,omitempty"`
+	RefMode   string         `json:"refMode,omitempty"`
 	ResultURL string         `json:"resultUrl"`
 }
 
@@ -130,6 +133,9 @@ func runMotionPreview(args []string) error {
 		"--quality": true, "-quality": true,
 		"--size": true, "-size": true,
 		"--title": true, "-title": true,
+		"--ref": true, "-ref": true,
+		"--ref-clip": true, "-ref-clip": true,
+		"--ref-mode": true, "-ref-mode": true,
 		"--packs": true, "-packs": true,
 		"--timeout": true, "-timeout": true,
 	}
@@ -146,6 +152,9 @@ func runMotionPreview(args []string) error {
 	quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
 	cellSize := fs.Int("size", 384, "Cell size in pixels")
 	title := fs.String("title", "", "Optional contact sheet title")
+	refPath := fs.String("ref", "", "Optional reference animated GLB for comparison")
+	refClip := fs.String("ref-clip", "", "Optional clip name inside --ref GLB")
+	refMode := fs.String("ref-mode", "overlay", "Reference comparison mode (overlay|side-by-side)")
 	packsDir := fs.String("packs", "", "Optional parahuman-data/packs directory")
 	timeoutSec := fs.Int("timeout", 90, "Render timeout in seconds")
 	publishFeed := fs.Bool("feed", false, "Publish rendered contact sheet to Studio Hub feed")
@@ -212,6 +221,17 @@ func runMotionPreview(args []string) error {
 		return err
 	}
 
+	var refAbs string
+	if strings.TrimSpace(*refPath) != "" {
+		refAbs, err = filepath.Abs(*refPath)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(refAbs); err != nil {
+			return fmt.Errorf("reference GLB not found at %s: %w", refAbs, err)
+		}
+	}
+
 	// Start loopback-only HTTP server.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -230,6 +250,11 @@ func runMotionPreview(args []string) error {
 		CellSize:  *cellSize,
 		Title:     *title,
 		ResultURL: baseURL + "/result",
+	}
+	if refAbs != "" {
+		job.RefURL = baseURL + "/ref.glb"
+		job.RefClip = *refClip
+		job.RefMode = *refMode
 	}
 	if visited["azimuth"] {
 		v := *azimuth
@@ -265,6 +290,12 @@ func runMotionPreview(args []string) error {
 		http.ServeFile(w, r, bundlePath)
 	})
 	mux.Handle("/packs/", http.StripPrefix("/packs/", http.FileServer(http.Dir(pDir))))
+	if refAbs != "" {
+		mux.HandleFunc("/ref.glb", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "model/gltf-binary")
+			http.ServeFile(w, r, refAbs)
+		})
+	}
 	mux.HandleFunc("/job.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(jobBytes)

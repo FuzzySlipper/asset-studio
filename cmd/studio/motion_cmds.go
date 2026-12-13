@@ -18,7 +18,7 @@ import (
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|validate|bake|preview> [flags]
+	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -27,8 +27,14 @@ func runMotion(args []string) error {
   bake <spec.motion.json> (--out FILE.glb | --project DIR) [--preset P] [--surface S] [--strict] [--json]
       Validate and bake to a GLB clip. --project writes DIR/motions/<id>.glb and <id>.motion.json.
   preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround]
-          [--azimuth DEG] [--elevation DEG] [--surface S] [--preset P] [--size PX] [--feed] [--json]
-      Render the posed Parahuman to a labelled contact sheet (+ JSON sidecar) for visual checks.`
+          [--azimuth DEG] [--elevation DEG] [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
+          [--surface S] [--preset P] [--size PX] [--feed] [--json]
+      Render the posed Parahuman to a labelled contact sheet (+ JSON sidecar) for visual checks.
+  extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--tolerance 2]
+          [--stance relaxed|rest] [--preset P] [--json]
+      Retarget an existing animated GLB onto Parahuman, measure controls, and simplify to motion-spec/1.
+  compare <spec.motion.json> --ref <clip.glb> [--clip NAME] [--fps 30] [--preset P] [--json]
+      Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -137,6 +143,127 @@ func runMotion(args []string) error {
 		if !out.Report.OK {
 			os.Exit(1)
 		}
+		return nil
+
+	case "extract":
+		takes := map[string]bool{
+			"--out": true, "-out": true,
+			"--clip": true, "-clip": true,
+			"--name": true, "-name": true,
+			"--id": true, "-id": true,
+			"--fps": true, "-fps": true,
+			"--tolerance": true, "-tolerance": true,
+			"--stance": true, "-stance": true,
+			"--preset": true, "-preset": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion extract", flag.ExitOnError)
+		outPath := fs.String("out", "", "Output .motion.json path")
+		clipName := fs.String("clip", "", "Clip name to extract (defaults to first clip)")
+		name := fs.String("name", "", "Motion display name")
+		id := fs.String("id", "", "Motion slug ID")
+		fps := fs.Float64("fps", 30, "Sample rate in FPS")
+		tolerance := fs.Float64("tolerance", 2.0, "Simplification tolerance in degrees")
+		stance := fs.String("stance", "relaxed", "Base stance (relaxed|rest)")
+		preset := fs.String("preset", "", "MPFB2 preset ID")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+		if len(pos) != 1 {
+			return fmt.Errorf("motion extract: expected one GLB file\n\n%s", usage)
+		}
+		glbAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"glbPath":   glbAbs,
+			"fps":       *fps,
+			"tolerance": *tolerance,
+			"stance":    *stance,
+		}
+		if *outPath != "" {
+			abs, _ := filepath.Abs(*outPath)
+			params["out"] = abs
+		}
+		if *clipName != "" {
+			params["clip"] = *clipName
+		}
+		if *name != "" {
+			params["name"] = *name
+		}
+		if *id != "" {
+			params["id"] = *id
+		}
+		if *preset != "" {
+			params["preset"] = *preset
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out motionExtractOutput
+		if err := worker.Call(ctx, "motion.extract", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		printMotionExtract(out)
+		return nil
+
+	case "compare":
+		takes := map[string]bool{
+			"--ref": true, "-ref": true,
+			"--clip": true, "-clip": true,
+			"--fps": true, "-fps": true,
+			"--preset": true, "-preset": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion compare", flag.ExitOnError)
+		refPath := fs.String("ref", "", "Reference animated GLB path (required)")
+		clipName := fs.String("clip", "", "Clip name in reference GLB (defaults to first clip)")
+		fps := fs.Float64("fps", 30, "Sample rate in FPS")
+		preset := fs.String("preset", "", "MPFB2 preset ID")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+		if len(pos) != 1 {
+			return fmt.Errorf("motion compare: expected one spec file\n\n%s", usage)
+		}
+		if *refPath == "" {
+			return fmt.Errorf("motion compare: --ref FILE.glb is required")
+		}
+		specPath, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		spec, err := readMotionSpec(specPath)
+		if err != nil {
+			return err
+		}
+		refAbs, err := filepath.Abs(*refPath)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"spec":     spec,
+			"specPath": specPath,
+			"refPath":  refAbs,
+			"fps":      *fps,
+		}
+		if *clipName != "" {
+			params["clip"] = *clipName
+		}
+		if *preset != "" {
+			params["preset"] = *preset
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out motionCompareOutput
+		if err := worker.Call(ctx, "motion.compare", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		printMotionComparison(out.SourceClip, out.MappingSummary, out.Comparison)
 		return nil
 
 	default:
@@ -350,5 +477,110 @@ func printMotionReport(o motionRunOutput) {
 	}
 	if o.SpecOut != "" && o.SpecOut != o.SpecPath {
 		fmt.Printf("  wrote %s\n", o.SpecOut)
+	}
+}
+
+type motionBoneError struct {
+	MeanMm    float64 `json:"meanMm"`
+	MaxMm     float64 `json:"maxMm"`
+	WorstTime float64 `json:"worstTime"`
+}
+
+type motionControlDiff struct {
+	Control     string  `json:"control"`
+	Unit        string  `json:"unit"`
+	RMS         float64 `json:"rms"`
+	Max         float64 `json:"max"`
+	WorstTime   float64 `json:"worstTime"`
+	RefAtWorst  float64 `json:"refAtWorst"`
+	SpecAtWorst float64 `json:"specAtWorst"`
+}
+
+type motionWorstFrame struct {
+	Time    float64            `json:"time"`
+	MaxMm   float64            `json:"maxMm"`
+	Bone    string             `json:"bone"`
+	BonesMm map[string]float64 `json:"bonesMm"`
+}
+
+type motionComparison struct {
+	FPS             float64                    `json:"fps"`
+	Duration        float64                    `json:"duration"`
+	Frames          int                        `json:"frames"`
+	MeanErrorMm     float64                    `json:"meanErrorMm"`
+	MaxErrorMm      float64                    `json:"maxErrorMm"`
+	MaxErrorBone    string                     `json:"maxErrorBone"`
+	MaxErrorTime    float64                    `json:"maxErrorTime"`
+	PerBone         map[string]motionBoneError `json:"perBone"`
+	WorstFrames     []motionWorstFrame         `json:"worstFrames"`
+	TopControlDiffs []motionControlDiff        `json:"topControlDiffs"`
+	Report          motionReport               `json:"report"`
+}
+
+type motionExtractOutput struct {
+	OK             bool             `json:"ok"`
+	GLBPath        string           `json:"glbPath"`
+	Out            string           `json:"out,omitempty"`
+	SourceClip     string           `json:"sourceClip"`
+	AvailableClips []string         `json:"availableClips,omitempty"`
+	Retargeted     bool             `json:"retargeted"`
+	MappingSummary string           `json:"mappingSummary"`
+	Stats          struct {
+		SampledFrames int `json:"sampledFrames"`
+		ActiveTracks  int `json:"activeTracks"`
+		DroppedTracks int `json:"droppedTracks"`
+		TotalKeys     int `json:"totalKeys"`
+	} `json:"stats"`
+	Comparison motionComparison `json:"comparison"`
+	Spec       json.RawMessage  `json:"spec"`
+}
+
+type motionCompareOutput struct {
+	OK             bool             `json:"ok"`
+	SpecPath       string           `json:"specPath,omitempty"`
+	RefPath        string           `json:"refPath"`
+	SourceClip     string           `json:"sourceClip"`
+	AvailableClips []string         `json:"availableClips,omitempty"`
+	Retargeted     bool             `json:"retargeted"`
+	MappingSummary string           `json:"mappingSummary"`
+	Comparison     motionComparison `json:"comparison"`
+}
+
+func printMotionExtract(o motionExtractOutput) {
+	status := "OK"
+	if !o.OK {
+		status = "FAIL"
+	}
+	fmt.Printf("%s  extracted %q (%s) -> %d active tracks, %d keys (from %d frames)\n",
+		status, o.SourceClip, o.MappingSummary, o.Stats.ActiveTracks, o.Stats.TotalKeys, o.Stats.SampledFrames)
+	if o.Out != "" {
+		fmt.Printf("  wrote %s\n", o.Out)
+	}
+	printMotionComparison(o.SourceClip, o.MappingSummary, o.Comparison)
+}
+
+func printMotionComparison(sourceClip, mapping string, c motionComparison) {
+	fmt.Printf("Compare vs %q (%s)  %ss @ %s fps, %d frames\n", sourceClip, mapping, fmtNum(c.Duration), fmtNum(c.FPS), c.Frames)
+	fmt.Printf("  end-effector drift: mean %smm, max %smm (%s at t=%ss)\n",
+		fmtNum(c.MeanErrorMm), fmtNum(c.MaxErrorMm), c.MaxErrorBone, fmtNum(c.MaxErrorTime))
+	if len(c.WorstFrames) > 0 {
+		parts := make([]string, 0, len(c.WorstFrames))
+		for _, w := range c.WorstFrames {
+			parts = append(parts, fmt.Sprintf("t=%ss (%s %smm)", fmtNum(w.Time), w.Bone, fmtNum(w.MaxMm)))
+		}
+		fmt.Printf("  worst frames: %s\n", strings.Join(parts, ", "))
+	}
+	for i, d := range c.TopControlDiffs {
+		if i >= 5 {
+			break
+		}
+		fmt.Printf("  control diff: %-18s rms %s%s, max %s%s at t=%ss (ref %s vs spec %s)\n",
+			d.Control, fmtNum(d.RMS), d.Unit, fmtNum(d.Max), d.Unit, fmtNum(d.WorstTime), fmtNum(d.RefAtWorst), fmtNum(d.SpecAtWorst))
+	}
+	if len(c.Report.Clamps) > 0 {
+		fmt.Printf("  clamps: %d control(s) clamped to anatomical limits\n", len(c.Report.Clamps))
+	}
+	if len(c.Report.Collisions) > 0 {
+		fmt.Printf("  overlaps: %d body overlap(s) detected\n", len(c.Report.Collisions))
 	}
 }

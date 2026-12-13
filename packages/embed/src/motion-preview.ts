@@ -2,8 +2,8 @@
  * Motion preview page bundle (`studio motion preview`). Zero-server: every URL comes from the job, so
  * any static host or the CLI's loopback server can drive it.
  */
-import { createHuman, initMpfbPacksFromUrl, presetParams, type SurfaceMode } from '@asset-studio/parahuman';
-import { createParahumanControlRig } from '@asset-studio/motion/parahuman';
+import { applyTwistAndHelperSolve, createHuman, initMpfbPacksFromUrl, presetParams, type SurfaceMode } from '@asset-studio/parahuman';
+import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
   renderMotionPreviewSheet,
   resolvePreviewViews,
@@ -26,6 +26,10 @@ export interface MotionPreviewJob {
   elevation?: number;
   cellSize?: number;
   title?: string;
+  /** Optional URL of a reference animated GLB to overlay or place side-by-side. */
+  refUrl?: string;
+  refClip?: string;
+  refMode?: 'overlay' | 'side-by-side';
   /** Where to POST the result JSON (optional; the result is also returned). */
   resultUrl?: string;
 }
@@ -63,6 +67,23 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     const { report } = runMotion(job.spec, rig, { diagnostics: false });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };
     const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
+    let reference: Parameters<typeof renderMotionPreviewSheet>[0]['reference'];
+    if (job.refUrl) {
+      const refHuman = createHuman({
+        params: humanParams(preset) as never,
+        surfaceMode: job.surface ?? 'mannequin',
+        quality: job.quality ?? 'medium',
+      });
+      refHuman.root.updateMatrixWorld(true);
+      const loaded = await loadClipForParahuman(job.refUrl, refHuman, { clipName: job.refClip });
+      reference = {
+        root: refHuman.root,
+        clip: loaded.clip,
+        mode: job.refMode ?? 'overlay',
+        postSolve: refHuman.skeleton.mpfbRig ? () => applyTwistAndHelperSolve(refHuman.skeleton.mpfbRig!) : undefined,
+        label: loaded.sourceClipName,
+      };
+    }
     const sheet = renderMotionPreviewSheet({
       root: human.root,
       rig,
@@ -71,6 +92,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       views,
       cellSize: job.cellSize,
       title: job.title,
+      reference,
     });
     return {
       ok: true,

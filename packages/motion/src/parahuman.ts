@@ -2,10 +2,12 @@
  * Parahuman adapter for range-limited motion authoring.
  * Import from `@asset-studio/motion/parahuman` (keeps the main entry free of the Parahuman dependency).
  */
-import type { Bone } from 'three';
+import { Skeleton, type AnimationClip, type Bone } from 'three';
 import { applyTwistAndHelperSolve, type HumanModel } from '@asset-studio/parahuman';
 import { createControlRig, type ControlRig } from './authoring/control-rig.js';
 import { loadControlProfile } from './authoring/index.js';
+import { loadGlbAsset, retargetClipBetweenSkeletons } from './pack-loader.js';
+import { Utility } from './utilities.js';
 import type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
 
 export const PARAHUMAN_CONTROL_PROFILE_ID = 'parahuman-mpfb-123-v1';
@@ -33,4 +35,84 @@ export function createParahumanControlRig(human: HumanModel): ControlRig {
     postSolve: () => applyTwistAndHelperSolve(live),
     modelRoot: human.root,
   });
+}
+
+export interface LoadedParahumanClip {
+  clip: AnimationClip;
+  sourceClipName: string;
+  availableClips: string[];
+  retargeted: boolean;
+  mappingSummary: string;
+}
+
+/**
+ * Load an animated GLB (URL or ArrayBuffer) and return a clip playable directly on `human`.
+ * Native MPFB2 clips pass through untouched; Mixamo / Viggle / UAL / CC0 / humanoid rigs are
+ * automatically retargeted onto the Parahuman skeleton.
+ */
+export async function loadClipForParahuman(
+  source: string | ArrayBuffer,
+  human: HumanModel,
+  options: { clipName?: string; fps?: number } = {},
+): Promise<LoadedParahumanClip> {
+  const asset = await loadGlbAsset(source);
+  if (!asset.animations.length) {
+    throw new Error('GLB contains no animation clips');
+  }
+  const availableClips = asset.animations.map((a) => a.name || '(unnamed)');
+  let selected = asset.animations[0];
+  if (options.clipName) {
+    const want = options.clipName.trim().toLowerCase();
+    const exact = asset.animations.find((a) => a.name.toLowerCase() === want);
+    const partial = asset.animations.find((a) => a.name.toLowerCase().includes(want));
+    if (!exact && !partial) {
+      throw new Error(`clip "${options.clipName}" not found (available: ${availableClips.join(', ')})`);
+    }
+    selected = (exact ?? partial)!;
+  }
+
+  // Detect native MPFB2 tracks (already targets Parahuman bone names directly).
+  const trackBones = new Set(selected.tracks.map((t) => t.name.split('.')[0]));
+  const mpfbTargetNames = new Set(human.skeleton.skeleton.bones.map((b) => b.name));
+  const nativeHits = ['pelvis', 'spine_01', 'upperarm_l', 'upperarm_r', 'thigh_l', 'thigh_r'].filter(
+    (n) => trackBones.has(n) && mpfbTargetNames.has(n),
+  ).length;
+
+  if (nativeHits >= 2) {
+    return {
+      clip: selected.clone(),
+      sourceClipName: selected.name || '(unnamed)',
+      availableClips,
+      retargeted: false,
+      mappingSummary: 'native MPFB2',
+    };
+  }
+
+  let srcSkel = asset.skeletons[0];
+  if (!srcSkel) {
+    const bones = Utility.bone_list_from_hierarchy(asset.scene);
+    if (!bones.length) {
+      throw new Error('Source GLB has no skeleton/bones to retarget from');
+    }
+    srcSkel = new Skeleton(bones);
+  }
+  const res = retargetClipBetweenSkeletons(
+    selected,
+    asset.scene,
+    srcSkel,
+    human.root,
+    human.skeleton.skeleton,
+    {
+      fps: options.fps ?? 30,
+      clipName: selected.name || 'Retargeted',
+      targetRestTransforms: parahumanRestTransforms(human),
+    },
+  );
+  return {
+    clip: res.clip,
+    sourceClipName: selected.name || '(unnamed)',
+    availableClips,
+    retargeted: true,
+    mappingSummary: `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ''})`,
+  };
 }
