@@ -1,0 +1,145 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "standing-idle",
+  "name": "Standing-Idle",
+  "description": "Clean natural standing idle: straight legs slightly apart with planted feet, loose gravity-hanging arms at sides, relaxed fingers (neither splayed nor fisted), steady forward gaze with calm breathing and subtle upper-body weight shift.",
+  "fps": 30,
+  "duration": 8.0,
+  "loop": true,
+  "stance": {
+    "from": "relaxed",
+    "values": {
+      "L.arm.raise": 8.5,
+      "R.arm.raise": 8.5,
+      "L.arm.direction": 12,
+      "R.arm.direction": 12,
+      "L.arm.twist": -6,
+      "R.arm.twist": -6,
+      "L.elbow.bend": 11,
+      "R.elbow.bend": 11,
+      "L.forearm.turn": -5,
+      "R.forearm.turn": -5,
+      "L.wrist.bend": -3,
+      "R.wrist.bend": -3,
+      "L.hand.curl": 0.24,
+      "R.hand.curl": 0.24,
+      "L.hand.spread": -0.72,
+      "R.hand.spread": -0.72,
+      "L.leg.out": 5.5,
+      "R.leg.out": 5.5,
+      "L.leg.twist": 7,
+      "R.leg.twist": 7,
+      "L.knee.bend": 2,
+      "R.knee.bend": 2,
+      "L.ankle.tilt": 5.5,
+      "R.ankle.tilt": 5.5
+    }
+  },
+  "layers": [
+    {
+      "primitive": "spine.breathe",
+      "start": 0.0,
+      "end": 8.0,
+      "params": { "depth": 1.5, "hz": 0.25 }
+    },
+    {
+      "primitive": "oscillate",
+      "start": 0.0,
+      "end": 8.0,
+      "mode": "add",
+      "params": { "control": "L.arm.raise", "from": 0.0, "to": 1.2, "hz": 0.25, "fade": 0 }
+    },
+    {
+      "primitive": "oscillate",
+      "start": 0.0,
+      "end": 8.0,
+      "mode": "add",
+      "params": { "control": "R.arm.raise", "from": 0.0, "to": 1.2, "hz": 0.25, "fade": 0 }
+    },
+    {
+      "track": "pelvis.roll",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, -0.9], [4.0, 0.0], [6.0, 0.9], [8.0, 0.0]]
+    },
+    {
+      "track": "L.leg.out",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 5.5], [2.0, 6.4], [4.0, 5.5], [6.0, 4.6], [8.0, 5.5]]
+    },
+    {
+      "track": "R.leg.out",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 5.5], [2.0, 4.6], [4.0, 5.5], [6.0, 6.4], [8.0, 5.5]]
+    },
+    {
+      "track": "spine.lean",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, 1.6], [4.0, 0.0], [6.0, -1.6], [8.0, 0.0]]
+    },
+    {
+      "track": "spine.twist",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, -1.8], [4.0, 0.0], [6.0, 1.8], [8.0, 0.0]]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "add",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, -1.1], [4.0, 0.0], [6.0, 1.1], [8.0, 0.0]]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "add",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, 1.1], [4.0, 0.0], [6.0, -1.1], [8.0, 0.0]]
+    },
+    {
+      "track": "head.tilt",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, -1.1], [4.0, 0.0], [6.0, 1.1], [8.0, 0.0]]
+    },
+    {
+      "track": "head.turn",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.2, 2.4], [4.2, 0.0], [6.2, -2.2], [8.0, 0.0]]
+    },
+    {
+      "track": "head.nod",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, 1.2], [4.0, -0.5], [6.0, 1.0], [8.0, 0.0]]
+    },
+    {
+      "track": "L.elbow.bend",
+      "mode": "add",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, 1.5], [4.0, 0.0], [6.0, -1.0], [8.0, 0.0]]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "add",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, -1.0], [4.0, 0.0], [6.0, 1.5], [8.0, 0.0]]
+    },
+    {
+      "track": "L.hand.curl",
+      "mode": "add",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, 0.025], [4.0, 0.0], [6.0, -0.02], [8.0, 0.0]]
+    },
+    {
+      "track": "R.hand.curl",
+      "mode": "add",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [2.0, -0.02], [4.0, 0.0], [6.0, 0.025], [8.0, 0.0]]
+    }
+  ]
+}
