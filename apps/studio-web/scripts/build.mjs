@@ -11,6 +11,9 @@ const outDir = path.join(repoRoot, 'internal', 'server', 'webdist');
 const require = createRequire(import.meta.url);
 
 fs.mkdirSync(outDir, { recursive: true });
+for (const f of fs.readdirSync(outDir)) {
+  if (/^chunk-.*\.js$/.test(f)) fs.rmSync(path.join(outDir, f), { force: true });
+}
 
 // Copy @viggle/splat-engine module workers next to app.js so `new URL("./binary-gsplat-worker.js", import.meta.url)` resolves cleanly.
 const viggleDistDir = path.dirname(
@@ -58,9 +61,12 @@ const nedoDeformableWeightsPlugin = {
 };
 
 await build({
-  entryPoints: [path.join(appRoot, 'src', 'main.tsx')],
-  outfile: path.join(outDir, 'app.js'),
+  entryPoints: { app: path.join(appRoot, 'src', 'main.tsx') },
+  outdir: outDir,
+  entryNames: '[name]',
+  chunkNames: 'chunk-[name]-[hash]',
   bundle: true,
+  splitting: true,
   format: 'esm',
   platform: 'browser',
   target: ['es2022'],

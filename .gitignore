@@ -5,6 +5,7 @@ bin/
 target/
 .pnpm-store/
 internal/server/webdist/app.js
+internal/server/webdist/chunk-*.js
 internal/server/webdist/app.css
 internal/server/webdist/*-worker.js
 

@@ -1,19 +1,20 @@
 import { render } from 'preact';
-import { defineVdtmViewerElement } from '@asset-studio/viewer-vdtm';
 import { defineMeshViewerElement } from '@asset-studio/viewer-mesh';
-import { defineSplatViewerElement } from '@asset-studio/viewer-splat';
 import { defineAllMediaElements } from '@asset-studio/viewer-media';
-import { defineAllEditorElements } from '@asset-studio/editors';
 import { registerPluginKitElements } from '@asset-studio/plugin-kit';
 import { App } from './App.js';
 import { ListenPage } from './ListenPage.js';
 
-defineVdtmViewerElement();
 defineMeshViewerElement();
-defineSplatViewerElement();
 defineAllMediaElements();
-defineAllEditorElements();
 registerPluginKitElements();
+
+// Load heavy 3D/editor web components as async chunks so app.js stays well under
+// remote proxy/gRPC payload limits and boots the shell immediately.
+// Browsers automatically upgrade existing <as-*> elements once customElements.define runs.
+void import('@asset-studio/viewer-vdtm').then((m) => m.defineVdtmViewerElement());
+void import('@asset-studio/viewer-splat').then((m) => m.defineSplatViewerElement());
+void import('@asset-studio/editors').then((m) => m.defineAllEditorElements());
 
 function matchListenBatchId(pathname: string): string | null {
   const m = pathname.match(/^\/listen\/([^/]+)\/?$/);
