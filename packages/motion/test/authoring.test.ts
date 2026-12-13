@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Vector3 } from 'three';
+import { Quaternion, Vector3 } from 'three';
 import { createHuman, presetParams, type HumanModel } from '@asset-studio/parahuman';
 import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import { createParahumanControlRig, parahumanRestTransforms } from '../src/parahuman.js';
-import type { ControlRig, ControlValues } from '../src/authoring/index.js';
+import { segmentDistance, type ControlRig, type ControlValues } from '../src/authoring/index.js';
 
 const PACKS = path.resolve(process.cwd(), 'packages/parahuman-data/packs');
 const hasPacks = fs.existsSync(path.join(PACKS, 'mesh.aspack'));
@@ -187,5 +187,73 @@ describe.skipIf(!hasPacks)('motion authoring: Parahuman control rig', () => {
 
     expect(rig.effectiveRange('L.arm.raise', { ...rig.stance('relaxed'), 'L.arm.direction': 135 })).toEqual([40, 130]);
     expect(() => rig.resolve({ 'L.arm.lift': 10 })).toThrow(/unknown control/);
+  });
+
+  it('full fist keeps curled fingers flush with the palm and the thumb strictly outside without bone-segment overlap', () => {
+    const mpfb = human.skeleton.mpfbRig!;
+    const rpos = (n: string) => {
+      const c = mpfb.restWorldCol.get(n)!;
+      return new Vector3(c[12], c[13], c[14]);
+    };
+    pose({ 'L.hand.curl': 1, 'R.hand.curl': 1, 'L.hand.spread': 0, 'R.hand.spread': 0 });
+    for (const [S, s] of [['L', 'l'], ['R', 'r']] as const) {
+      const H = wp(`hand_${s}`);
+      const I = wp(`index_01_${s}`);
+      const M = wp(`middle_01_${s}`);
+      const K = wp(`pinky_01_${s}`);
+      const palm = palmNormal(s);
+      const across = K.clone().sub(I);
+      across.addScaledVector(palm, -across.dot(palm)).normalize();
+      const along = new Vector3().crossVectors(palm, across).normalize();
+      if (along.dot(M.clone().sub(H)) < 0) along.negate();
+
+      const palmMm = (p: Vector3) => p.clone().sub(H).dot(palm) * 1000;
+      const alongMm = (p: Vector3) => p.clone().sub(H).dot(along) * 1000;
+      const tipOf = (f: string) => {
+        const p3 = wp(`${f}_03_${s}`);
+        const len = rpos(`${f}_03_${s}`).distanceTo(rpos(`${f}_02_${s}`)) * (f === 'thumb' ? 0.85 : 0.75);
+        const rdir = rpos(`${f}_03_${s}`).sub(rpos(`${f}_02_${s}`)).normalize();
+        const wRest = mpfb.restWorldQuat.get(`${f}_03_${s}`)!;
+        const wCur = bone(`${f}_03_${s}`).getWorldQuaternion(new Quaternion());
+        return p3.clone().addScaledVector(rdir.clone().applyQuaternion(wRest.clone().invert()).applyQuaternion(wCur).normalize(), len);
+      };
+
+      const indexMidPalm = 0.5 * (palmMm(wp(`index_02_${s}`)) + palmMm(wp(`index_03_${s}`)));
+      const middleMidPalm = 0.5 * (palmMm(wp(`middle_02_${s}`)) + palmMm(wp(`middle_03_${s}`)));
+      const thumb03 = wp(`thumb_03_${s}`);
+      const thumbTip = tipOf('thumb');
+
+      // 1. Thumb IP and tip sit strictly OUTSIDE (+palmNormal) of the curled index & middle fingers.
+      expect(palmMm(thumb03), `${S} thumb_03 must sit outside index`).toBeGreaterThan(indexMidPalm + 10);
+      expect(palmMm(thumbTip), `${S} thumb tip must sit outside middle`).toBeGreaterThan(middleMidPalm + 10);
+      // 2. Thumb tip stays aligned with the curled middle phalanges (not dropping below the fingers).
+      expect(alongMm(thumbTip), `${S} thumb tip must not drop below fingers`).toBeGreaterThan(alongMm(wp(`index_03_${s}`)));
+
+      // 3. Finger tips sit flush against the palm (between 4mm and 22mm off the palm bone plane).
+      for (const f of ['index', 'middle', 'ring', 'pinky']) {
+        const tp = palmMm(tipOf(f));
+        expect(tp, `${S} ${f} tip palm clearance`).toBeGreaterThan(4);
+        expect(tp, `${S} ${f} tip palm clearance`).toBeLessThan(22);
+      }
+
+      // 4. Zero bone-segment overlap between thumb and any finger segment (>= 10mm centerline clearance).
+      const tSegs: [Vector3, Vector3][] = [
+        [wp(`thumb_01_${s}`), wp(`thumb_02_${s}`)],
+        [wp(`thumb_02_${s}`), thumb03],
+        [thumb03, thumbTip],
+      ];
+      for (const f of ['index', 'middle', 'ring', 'pinky']) {
+        const fSegs: [Vector3, Vector3][] = [
+          [wp(`${f}_01_${s}`), wp(`${f}_02_${s}`)],
+          [wp(`${f}_02_${s}`), wp(`${f}_03_${s}`)],
+          [wp(`${f}_03_${s}`), tipOf(f)],
+        ];
+        for (const [a0, a1] of tSegs) {
+          for (const [b0, b1] of fSegs) {
+            expect(segmentDistance(a0, a1, b0, b1) * 1000, `${S} thumb vs ${f} clearance`).toBeGreaterThan(10);
+          }
+        }
+      }
+    }
   });
 });
