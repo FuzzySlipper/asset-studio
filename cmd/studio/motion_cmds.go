@@ -18,7 +18,7 @@ import (
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare> [flags]
+	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare|grip> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -29,6 +29,7 @@ func runMotion(args []string) error {
       Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
   preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
           [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless] [--fps-fov 75] [--fps-near 0.05]
+          [--prop preset|weapon.glb] [--grip grip.json] [--focus BONE]
           [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
       Render the posed Parahuman to a labelled contact sheet (+ JSON sidecar) for visual checks.
@@ -37,7 +38,12 @@ func runMotion(args []string) error {
           [--stance relaxed|rest] [--preset P] [--json]
       Retarget an existing animated GLB onto Parahuman, measure controls, and simplify to motion-spec/1 (optionally camera-space staged for FPS).
   compare <spec.motion.json> --ref <clip.glb> [--clip NAME] [--fps 30] [--preset P] [--json]
-      Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.`
+      Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.
+  grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|staff|torch|fist|relaxed|open]
+       [--hand R|L] [--flip] [--roll DEG] [--stop guard|butt|mid|trigger] [--pick x,y,z]
+       [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-glb grip.glb]
+       [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface mannequin|styled] [--json]
+      Auto-detect weapon handle, seat into palm, and solve contact-driven per-phalanx finger grip.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -354,6 +360,140 @@ func runMotion(args []string) error {
 			return writeJSON(out)
 		}
 		printMotionComparison(out.SourceClip, out.MappingSummary, out.Comparison)
+		return nil
+
+	case "grip":
+		takes := map[string]bool{
+			"--prop": true, "-prop": true,
+			"--recipe": true, "-recipe": true,
+			"--hand": true, "-hand": true,
+			"--roll": true, "-roll": true,
+			"--slide": true, "-slide": true,
+			"--stop": true, "-stop": true,
+			"--pick": true, "-pick": true,
+			"--spec": true, "-spec": true,
+			"--out-spec": true, "-out-spec": true,
+			"--out-grip": true, "-out-grip": true,
+			"--out-glb": true, "-out-glb": true,
+			"--rig": true, "-rig": true,
+			"--preset": true, "-preset": true,
+			"--surface": true, "-surface": true,
+			"--quality": true, "-quality": true,
+			"--length": true, "-length": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion grip", flag.ExitOnError)
+		propPreset := fs.String("prop", "", "Procedural weapon proxy preset (sword|pistol|rifle|axe|dagger)")
+		recipe := fs.String("recipe", "", "Grip recipe (sword|axe|dagger|pistol|pistol-fire|rifle|staff|torch|fist|relaxed|open)")
+		handSide := fs.String("hand", "R", "Hand side (R|L)")
+		flip := fs.Bool("flip", false, "Flip weapon 180 degrees around palm normal")
+		rollDeg := fs.Float64("roll", 0, "Extra roll around handle axis in degrees")
+		slideM := fs.Float64("slide", 0, "Extra slide along handle axis in metres")
+		stopRule := fs.String("stop", "", "Seating stop rule override (guard|butt|mid|trigger)")
+		pickStr := fs.String("pick", "", "Explicit handle pick point in prop-local metres: x,y,z")
+		lengthM := fs.Float64("length", 0, "Optional weapon proxy length in metres")
+		specIn := fs.String("spec", "", "Optional input .motion.json spec to embed solved handGrips into")
+		outSpec := fs.String("out-spec", "", "Write .motion.json with solved handGrips embedded")
+		outGrip := fs.String("out-grip", "", "Write engine-ready grip.json socket & finger pose contract")
+		outGlb := fs.String("out-glb", "", "Write skeleton-only single-pose grip GLB clip")
+		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (mpfb-57-fps|mpfb-123)")
+		preset := fs.String("preset", "", "MPFB2 preset ID")
+		surface := fs.String("surface", "styled", "Surface mode (styled|blockout|mannequin)")
+		quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		params := map[string]any{
+			"hand":    *handSide,
+			"flip":    *flip,
+			"rollDeg": *rollDeg,
+			"slideM":  *slideM,
+			"rig":     *rigProfile,
+			"surface": *surface,
+			"quality": *quality,
+		}
+		if len(pos) == 1 {
+			abs, err := filepath.Abs(pos[0])
+			if err != nil {
+				return err
+			}
+			params["weaponGlb"] = abs
+		} else if len(pos) > 1 {
+			return fmt.Errorf("motion grip: expected at most one weapon GLB path")
+		}
+		if *propPreset != "" {
+			params["prop"] = *propPreset
+		}
+		if *recipe != "" {
+			params["recipe"] = *recipe
+		}
+		if *stopRule != "" {
+			params["stop"] = *stopRule
+		}
+		if *lengthM > 0 {
+			params["lengthM"] = *lengthM
+		}
+		if strings.TrimSpace(*pickStr) != "" {
+			pts, err := parseFloatList(*pickStr)
+			if err != nil || len(pts) != 3 {
+				return fmt.Errorf("motion grip: --pick must be x,y,z (got %q)", *pickStr)
+			}
+			params["pick"] = pts
+		}
+		if *specIn != "" {
+			abs, err := filepath.Abs(*specIn)
+			if err != nil {
+				return err
+			}
+			sp, err := readMotionSpec(abs)
+			if err != nil {
+				return err
+			}
+			params["spec"] = sp
+			params["specPath"] = abs
+		}
+		if *outSpec != "" {
+			abs, _ := filepath.Abs(*outSpec)
+			params["outSpec"] = abs
+		}
+		if *outGrip != "" {
+			abs, _ := filepath.Abs(*outGrip)
+			params["outGrip"] = abs
+		}
+		if *outGlb != "" {
+			abs, _ := filepath.Abs(*outGlb)
+			params["outGlb"] = abs
+		}
+		if *preset != "" {
+			params["preset"] = *preset
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.grip", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		fmt.Printf("Motion grip (%v, %v hand): fit %.0f/100 · %.0f/5 contact · max pen %.1fmm\n",
+			out["recipe"], out["side"], out["score"], out["touchingCount"], out["maxPenetrationMm"])
+		if h, ok := out["handle"].(map[string]any); ok {
+			fmt.Printf("  handle: %v (conf %.0f%%) · len %.1fcm · radius %.1fmm\n",
+				h["source"], h["confidence"].(float64)*100, h["lengthM"].(float64)*100, h["radiusM"].(float64)*1000)
+		}
+		if missed, ok := out["missedFingers"].([]any); ok && len(missed) > 0 {
+			fmt.Printf("  missed fingers: %v\n", missed)
+		}
+		if p, ok := out["outGrip"].(string); ok && p != "" {
+			fmt.Printf("  grip.json: %s\n", p)
+		}
+		if p, ok := out["outSpec"].(string); ok && p != "" {
+			fmt.Printf("  motion.json: %s\n", p)
+		}
+		if p, ok := out["outGlb"].(string); ok && p != "" {
+			fmt.Printf("  grip.glb: %s\n", p)
+		}
 		return nil
 
 	default:

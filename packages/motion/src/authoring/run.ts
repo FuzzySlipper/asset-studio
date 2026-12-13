@@ -1,7 +1,8 @@
-import { AnimationClip, type KeyframeTrack, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
+import { AnimationClip, type Bone, type KeyframeTrack, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
 import type { ControlRig } from './control-rig.js';
 import { CollisionCollector, createCollisionChecker, type CollisionSummary } from './collision.js';
 import { DIGIT_BONE_NAMES } from './fps-rig.js';
+import type { SolvedHandGripPose } from './grip-solver.js';
 import {
   ClampCollector,
   compileMotion,
@@ -112,9 +113,25 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
   const sampledQ: number[][] = bones.map(() => []);
   const sampledP: number[][] = bones.map(() => []);
 
+  const keepDigitsNeutral = options.keepDigitsNeutral ?? spec.keepDigitsNeutral ?? false;
+  const boneByName = new Map<string, Bone>(bones.map((b) => [b.name, b]));
+  const applySpecHandGrips = (grips?: Partial<Record<'L' | 'R', SolvedHandGripPose>>) => {
+    if (!grips || keepDigitsNeutral) return;
+    for (const pose of Object.values(grips)) {
+      if (!pose?.boneQuaternions) continue;
+      for (const [bName, q] of Object.entries(pose.boneQuaternions)) {
+        const b = boneByName.get(bName);
+        if (b && Array.isArray(q) && q.length === 4) {
+          b.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
+        }
+      }
+    }
+  };
+
   for (const t of times) {
     const raw = evaluateMotionAt(compiled, t);
     const { values, clamps: frameClamps } = rig.apply(raw, raw);
+    applySpecHandGrips(spec.handGrips);
     clamps.add(t, frameClamps);
     collisions.add(t, checker.check());
     resolvedFrames.push({ t, values });
@@ -152,7 +169,6 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
   report.ok = report.errors.length === 0;
 
   let clip: AnimationClip | undefined;
-  const keepDigitsNeutral = options.keepDigitsNeutral ?? spec.keepDigitsNeutral ?? false;
   if (options.bake && report.ok) {
     const tracks: KeyframeTrack[] = [];
     bones.forEach((b, i) => {

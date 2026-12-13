@@ -6,10 +6,16 @@ import { applyTwistAndHelperSolve, createHuman, initMpfbPacksFromUrl, presetPara
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '@asset-studio/editors';
 import {
+  buildFpsWeaponProxy,
+  defaultFpsPropConfig,
+  loadGlbAsset,
+  mountPropWithGrip,
   renderMotionPreviewSheet,
   resolvePreviewViews,
   runMotion,
   type FpsCameraConfig,
+  type FpsPropPresetId,
+  type GripSocketExport,
   type MotionPreviewCell,
   type MotionReport,
   type MotionSpec,
@@ -37,6 +43,12 @@ export interface MotionPreviewJob {
   cellSize?: number;
   title?: string;
   focusBone?: string;
+  /** Optional procedural weapon proxy preset (`sword|pistol|rifle|axe|dagger`). */
+  propPreset?: string;
+  /** Optional custom weapon GLB URL to mount in hand during preview. */
+  propUrl?: string;
+  /** Optional `grip.json` socket + finger pose contract from `studio motion grip`. */
+  grip?: GripSocketExport;
   /** Optional URL of a reference animated GLB to overlay or place side-by-side. */
   refUrl?: string;
   refClip?: string;
@@ -92,8 +104,50 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       });
     }
     human.root.updateMatrixWorld(true);
+
+    // If a weapon prop or grip.json socket is supplied, mount the weapon onto the target hand bone
+    // and attach any grip finger pose onto the spec if not already present.
+    let previewSpec: MotionSpec = job.spec;
+    if (job.grip?.fingerQuaternions && (!previewSpec.handGrips || !previewSpec.handGrips[job.grip.side])) {
+      previewSpec = {
+        ...previewSpec,
+        handGrips: {
+          ...(previewSpec.handGrips ?? {}),
+          [job.grip.side]: {
+            side: job.grip.side,
+            recipe: job.grip.recipe,
+            boneQuaternions: job.grip.fingerQuaternions,
+          },
+        },
+      };
+    }
+    if (job.propUrl || job.propPreset) {
+      const side = job.grip?.side ?? 'R';
+      const handBoneName = side === 'L' ? 'hand_l' : 'hand_r';
+      const handBone = human.skeleton.skeleton.bones.find((b) => b.name === handBoneName);
+      if (handBone) {
+        let propMesh = null;
+        if (job.propUrl) {
+          const loaded = await loadGlbAsset(job.propUrl);
+          propMesh = loaded.scene;
+        } else if (job.propPreset && job.propPreset !== 'none') {
+          propMesh = buildFpsWeaponProxy(defaultFpsPropConfig(job.propPreset as FpsPropPresetId));
+        }
+        if (propMesh) {
+          const anchors = human.getFirstPersonAnchors();
+          const palm = side === 'L' ? anchors.palmL : anchors.palmR;
+          const socket = job.grip?.handLocal ?? {
+            position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z] as [number, number, number],
+            quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w] as [number, number, number, number],
+          };
+          mountPropWithGrip(handBone, propMesh, socket);
+          human.root.updateMatrixWorld(true);
+        }
+      }
+    }
+
     const rig = createParahumanControlRig(human);
-    const { report } = runMotion(job.spec, rig, { diagnostics: false });
+    const { report } = runMotion(previewSpec, rig, { diagnostics: false });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };
     let reference: Parameters<typeof renderMotionPreviewSheet>[0]['reference'];
     if (job.refUrl) {
@@ -116,7 +170,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     const sheet = renderMotionPreviewSheet({
       root: human.root,
       rig,
-      spec: job.spec,
+      spec: previewSpec,
       times: job.times,
       views,
       cellSize: job.cellSize,

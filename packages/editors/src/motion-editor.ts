@@ -1655,6 +1655,14 @@ export function mountMotionEditor(
     },
   });
   authorPanel.setPhaseStepper((dt, spec) => fpsLab.stepPhaseWarpedTime(dt, spec));
+  const onFpsPickPointerDown = (ev: PointerEvent) => {
+    if (ev.button !== 0 || !fpsLab.pickHandleActive) return;
+    if (fpsLab.handleViewportClick(ev, camera)) {
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+    }
+  };
+  renderer.domElement.addEventListener('pointerdown', onFpsPickPointerDown, true);
 
   async function openClipInAuthor(entry: MotionClipEntry): Promise<void> {
     if (!activeParahuman) {
@@ -2571,6 +2579,7 @@ export function mountMotionEditor(
       window.removeEventListener('pointerup', onPointerUp);
       stopPlayback();
       clothLab.dispose();
+      renderer.domElement.removeEventListener('pointerdown', onFpsPickPointerDown, true);
       fpsLab.dispose();
       authorPanel.dispose();
       disposeActiveParahuman();

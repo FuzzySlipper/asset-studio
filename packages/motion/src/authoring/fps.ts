@@ -437,51 +437,71 @@ export function buildFpsWeaponProxy(config: FpsPropMountConfig): Group {
   if (config.preset === 'pistol') {
     const scale = L / 0.24;
     const grip = new Mesh(new BoxGeometry(0.03, 0.1, 0.042), woodMat);
+    grip.name = 'grip';
     grip.position.set(0, -0.015, -0.01);
     grip.rotation.x = 0.22;
     const barrel = new Mesh(new BoxGeometry(0.028, 0.036, 0.22 * scale), darkMetalMat);
+    barrel.name = 'barrel';
     barrel.position.set(0, 0.055, 0.09 * scale);
     const sight = new Mesh(new BoxGeometry(0.008, 0.012, 0.014), brassMat);
+    sight.name = 'sight';
     sight.position.set(0, 0.078, 0.19 * scale);
     g.add(grip, barrel, sight);
   } else if (config.preset === 'rifle') {
     const scale = L / 0.86;
     const stock = new Mesh(new BoxGeometry(0.036, 0.08, 0.28 * scale), woodMat);
+    stock.name = 'stock';
     stock.position.set(0, 0.01, -0.14 * scale);
+    const grip = new Mesh(new BoxGeometry(0.032, 0.095, 0.042), woodMat);
+    grip.name = 'grip';
+    grip.position.set(0, -0.015, -0.01);
+    grip.rotation.x = 0.25;
     const body = new Mesh(new BoxGeometry(0.04, 0.055, 0.34 * scale), woodMat);
+    body.name = 'receiver';
     body.position.set(0, 0.035, 0.16 * scale);
     const barrel = new Mesh(new CylinderGeometry(0.012, 0.014, 0.52 * scale, 10), darkMetalMat);
+    barrel.name = 'barrel';
     barrel.rotation.x = Math.PI * 0.5;
     barrel.position.set(0, 0.06, 0.44 * scale);
     const mag = new Mesh(new BoxGeometry(0.026, 0.11, 0.055), darkMetalMat);
+    mag.name = 'magazine';
     mag.position.set(0, -0.04, 0.16 * scale);
     mag.rotation.x = 0.12;
-    g.add(stock, body, barrel, mag);
+    g.add(stock, grip, body, barrel, mag);
   } else if (config.preset === 'axe') {
     const scale = L / 0.68;
     const haft = new Mesh(new CylinderGeometry(0.016, 0.018, 0.64 * scale, 10), woodMat);
+    haft.name = 'haft';
     haft.position.set(0, 0.22 * scale, 0);
     const head = new Mesh(new BoxGeometry(0.02, 0.14, 0.15), steelMat);
+    head.name = 'head';
     head.position.set(0, 0.48 * scale, 0.045);
     g.add(haft, head);
   } else if (config.preset === 'dagger') {
     const scale = L / 0.34;
     const hilt = new Mesh(new CylinderGeometry(0.013, 0.014, 0.11, 10), woodMat);
+    hilt.name = 'hilt';
     const guard = new Mesh(new BoxGeometry(0.07, 0.014, 0.022), brassMat);
+    guard.name = 'guard';
     guard.position.set(0, 0.06, 0);
     const blade = new Mesh(new BoxGeometry(0.008, 0.22 * scale, 0.028), steelMat);
+    blade.name = 'blade';
     blade.position.set(0, 0.06 + 0.11 * scale, 0);
     g.add(hilt, guard, blade);
   } else if (config.preset === 'sword') {
     const scale = L / 0.92;
     const hilt = new Mesh(new CylinderGeometry(0.014, 0.015, 0.19, 10), woodMat);
+    hilt.name = 'hilt';
     hilt.position.set(0, -0.02, 0);
     const pommel = new Mesh(new CylinderGeometry(0.022, 0.022, 0.024, 12), brassMat);
+    pommel.name = 'pommel';
     pommel.position.set(0, -0.12, 0);
-    const guard = new Mesh(new BoxGeometry(0.16, 0.018, 0.028), brassMat);
+    const guard = new Mesh(new BoxGeometry(0.024, 0.018, 0.16), brassMat);
+    guard.name = 'guard';
     guard.position.set(0, 0.08, 0);
     const bladeLen = 0.72 * scale;
     const blade = new Mesh(new BoxGeometry(0.01, bladeLen, 0.042), steelMat);
+    blade.name = 'blade';
     blade.position.set(0, 0.08 + bladeLen * 0.5, 0);
     g.add(hilt, pommel, guard, blade);
   }

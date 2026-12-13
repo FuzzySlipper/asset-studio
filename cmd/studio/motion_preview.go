@@ -38,6 +38,9 @@ type motionPreviewJob struct {
 	CellSize         int            `json:"cellSize,omitempty"`
 	Title            string         `json:"title,omitempty"`
 	FocusBone        string         `json:"focusBone,omitempty"`
+	PropPreset       string         `json:"propPreset,omitempty"`
+	PropURL          string         `json:"propUrl,omitempty"`
+	Grip             map[string]any `json:"grip,omitempty"`
 	RefURL           string         `json:"refUrl,omitempty"`
 	RefClip          string         `json:"refClip,omitempty"`
 	RefMode          string         `json:"refMode,omitempty"`
@@ -142,6 +145,8 @@ func runMotionPreview(args []string) error {
 		"--size": true, "-size": true,
 		"--title": true, "-title": true,
 		"--focus": true, "-focus": true,
+		"--prop": true, "-prop": true,
+		"--grip": true, "-grip": true,
 		"--ref": true, "-ref": true,
 		"--ref-clip": true, "-ref-clip": true,
 		"--ref-mode": true, "-ref-mode": true,
@@ -166,6 +171,8 @@ func runMotionPreview(args []string) error {
 	cellSize := fs.Int("size", 384, "Cell size in pixels")
 	title := fs.String("title", "", "Optional contact sheet title")
 	focusBone := fs.String("focus", "", "Optional bone name to frame closely (e.g. hand_r, head)")
+	propArg := fs.String("prop", "", "Optional held weapon proxy preset (sword|pistol|rifle|axe|dagger) or .glb path")
+	gripPath := fs.String("grip", "", "Optional grip.json socket file from `studio motion grip`")
 	refPath := fs.String("ref", "", "Optional reference animated GLB for comparison")
 	refClip := fs.String("ref-clip", "", "Optional clip name inside --ref GLB")
 	refMode := fs.String("ref-mode", "overlay", "Reference comparison mode (overlay|side-by-side)")
@@ -246,6 +253,38 @@ func runMotionPreview(args []string) error {
 		}
 	}
 
+	var propAbs string
+	propPreset := ""
+	if p := strings.TrimSpace(*propArg); p != "" {
+		lower := strings.ToLower(p)
+		if strings.HasSuffix(lower, ".glb") || strings.HasSuffix(lower, ".gltf") {
+			propAbs, err = filepath.Abs(p)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(propAbs); err != nil {
+				return fmt.Errorf("prop GLB not found at %s: %w", propAbs, err)
+			}
+		} else {
+			propPreset = lower
+		}
+	}
+
+	var gripDoc map[string]any
+	if g := strings.TrimSpace(*gripPath); g != "" {
+		gAbs, err := filepath.Abs(g)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(gAbs)
+		if err != nil {
+			return fmt.Errorf("read --grip %s: %w", gAbs, err)
+		}
+		if err := json.Unmarshal(raw, &gripDoc); err != nil {
+			return fmt.Errorf("parse --grip %s: %w", gAbs, err)
+		}
+	}
+
 	// Start loopback-only HTTP server.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -285,7 +324,12 @@ func runMotionPreview(args []string) error {
 		CellSize:         *cellSize,
 		Title:            *title,
 		FocusBone:        *focusBone,
+		PropPreset:       propPreset,
+		Grip:             gripDoc,
 		ResultURL:        baseURL + "/result",
+	}
+	if propAbs != "" {
+		job.PropURL = baseURL + "/prop.glb"
 	}
 	if visited["headless"] {
 		h := *headless
@@ -343,6 +387,12 @@ func runMotionPreview(args []string) error {
 		mux.HandleFunc("/ref.glb", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "model/gltf-binary")
 			http.ServeFile(w, r, refAbs)
+		})
+	}
+	if propAbs != "" {
+		mux.HandleFunc("/prop.glb", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "model/gltf-binary")
+			http.ServeFile(w, r, propAbs)
 		})
 	}
 	mux.HandleFunc("/job.json", func(w http.ResponseWriter, r *http.Request) {

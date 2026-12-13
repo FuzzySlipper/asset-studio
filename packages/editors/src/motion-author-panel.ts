@@ -165,6 +165,21 @@ export class MotionAuthorPanel {
     return { ...this.livePose };
   }
 
+  private applySpecHandGripsToRig(rig: ControlRig): void {
+    if (!this.spec.handGrips || this.spec.keepDigitsNeutral) return;
+    const byName = new Map(rig.bones.map((b) => [b.name, b]));
+    for (const pose of Object.values(this.spec.handGrips)) {
+      if (!pose?.boneQuaternions) continue;
+      for (const [bName, q] of Object.entries(pose.boneQuaternions)) {
+        const b = byName.get(bName);
+        if (b && Array.isArray(q) && q.length === 4) {
+          b.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
+        }
+      }
+    }
+    this.host.getHuman()?.root.updateMatrixWorld(true);
+  }
+
   public applyControlPatch(patch: Partial<ControlValues>, keyframe = false): void {
     const rig = this.syncRig();
     if (!rig) return;
@@ -177,6 +192,7 @@ export class MotionAuthorPanel {
       keys.push(k);
     }
     const { values, clamps } = rig.apply(this.livePose, this.livePose);
+    this.applySpecHandGripsToRig(rig);
     this.livePose = values;
     this.liveClamps = clamps;
     const checker = createCollisionChecker(rig, rig.profile.collision);
@@ -413,6 +429,7 @@ export class MotionAuthorPanel {
       if (id in this.livePose) merged[id] = this.livePose[id];
     }
     const { values, clamps } = this.rig.apply(merged, merged);
+    this.applySpecHandGripsToRig(this.rig);
     this.livePose = values;
     this.liveClamps = clamps;
     const checker = createCollisionChecker(this.rig, this.rig.profile.collision);
@@ -430,6 +447,7 @@ export class MotionAuthorPanel {
     this.livePose[id] = val;
     this.dirty.add(id);
     const { values, clamps } = this.rig.apply(this.livePose, this.livePose);
+    this.applySpecHandGripsToRig(this.rig);
     this.livePose = values;
     this.liveClamps = clamps;
     const checker = createCollisionChecker(this.rig, this.rig.profile.collision);

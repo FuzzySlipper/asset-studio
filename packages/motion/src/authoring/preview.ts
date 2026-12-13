@@ -36,6 +36,20 @@ import { compileMotion, evaluateMotionAt, type MotionSpec } from './spec.js';
 import type { ClampReport, ControlRig } from './control-rig.js';
 import type { ControlValues } from './types.js';
 
+function applySpecHandGripsToRig(rig: ControlRig, spec?: MotionSpec): void {
+  if (!spec?.handGrips || spec.keepDigitsNeutral) return;
+  const byName = new Map(rig.bones.map((b) => [b.name, b]));
+  for (const pose of Object.values(spec.handGrips)) {
+    if (!pose?.boneQuaternions) continue;
+    for (const [bName, q] of Object.entries(pose.boneQuaternions)) {
+      const b = byName.get(bName);
+      if (b && Array.isArray(q) && q.length === 4) {
+        b.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
+      }
+    }
+  }
+}
+
 export interface PreviewView {
   label: string;
   /** Degrees around the character. 0 = camera in front (character faces the camera); positive = the camera moves to the character's left. */
@@ -299,7 +313,10 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   const cells: MotionPreviewCell[] = [];
   times.forEach((t, timeIdx) => {
     const pose = poses[timeIdx];
-    if (compiled) rig.apply(pose.values, pose.values);
+    if (compiled) {
+      rig.apply(pose.values, pose.values);
+      applySpecHandGripsToRig(rig, options.spec);
+    }
     root.updateMatrixWorld(true);
     if (ref && refMixer) {
       refMixer.setTime(Math.min(Math.max(t, 0), Math.max(0, ref.clip.duration - 1e-5)));

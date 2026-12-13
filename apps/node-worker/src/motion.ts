@@ -6,21 +6,32 @@ import path from 'node:path';
 import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-studio/parahuman';
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
+  buildFpsWeaponProxy,
+  buildGripAnimationClip,
   compareMotionToClip,
   defaultFpsPropConfig,
+  defaultGripRecipeForProp,
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
+  GRIP_RECIPES,
   HAND_GRIP_PRESETS,
+  loadGlbAsset,
+  MOTION_SPEC_SCHEMA,
   normalizeBakeRigProfile,
   patchGlbExtras,
   runMotion,
+  solveContactDrivenGrip,
   stageMotionSpecForFps,
   validateFpsMotion,
   type ControlRig,
   type FpsPropPresetId,
+  type GripRecipeId,
+  type GripStopRule,
   type MotionBakeRigProfile,
   type MotionSpec,
+  type Side,
 } from '@asset-studio/motion';
+import type { Object3D } from 'three';
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
   const origLog = console.log;
@@ -71,6 +82,7 @@ export const MOTION_METHODS = new Set([
   'motion.bake',
   'motion.extract',
   'motion.compare',
+  'motion.grip',
 ]);
 
 export async function handleMotion(
@@ -95,6 +107,148 @@ export async function handleMotion(
         params: p.params ?? {},
       })),
       gripPresets: Object.values(HAND_GRIP_PRESETS),
+      gripRecipes: Object.values(GRIP_RECIPES).map((r) => ({
+        id: r.id,
+        label: r.label,
+        kind: r.kind,
+        stopRule: r.stopRule,
+        description: r.description,
+      })),
+    };
+  }
+
+  if (method === 'motion.grip') {
+    // Contact-driven hand grip needs the real MPFB2 smooth SkinnedMesh hand (`styled`, not capsule `mannequin` or `stick`).
+    const human = await getHuman({
+      ...params,
+      surface: params.surface ?? 'styled',
+      quality: params.quality ?? 'medium',
+    });
+    const rig = rigFor(human);
+    rig.reset();
+    human.root.updateMatrixWorld(true);
+
+    const sideRaw = typeof params.hand === 'string' ? params.hand.trim().toUpperCase() : 'R';
+    const side: Side = sideRaw === 'L' || sideRaw === 'LEFT' ? 'L' : 'R';
+    const propPresetRaw = typeof params.prop === 'string' ? params.prop.trim().toLowerCase() : '';
+    const weaponGlbPath = typeof params.weaponGlb === 'string' ? params.weaponGlb.trim() : '';
+
+    let propObj: Object3D | null = null;
+    let weaponAbs: string | undefined;
+    if (weaponGlbPath) {
+      const { abs, buffer } = readFileArrayBuffer(weaponGlbPath);
+      weaponAbs = abs;
+      const loaded = await withSilentStdout(() => loadGlbAsset(buffer));
+      propObj = loaded.scene;
+    } else if (propPresetRaw && propPresetRaw !== 'none') {
+      const cfg = defaultFpsPropConfig(propPresetRaw as FpsPropPresetId);
+      cfg.hand = side;
+      if (typeof params.lengthM === 'number' && params.lengthM > 0.1) cfg.lengthM = params.lengthM;
+      propObj = buildFpsWeaponProxy(cfg);
+    }
+
+    const recipeRaw = typeof params.recipe === 'string' && params.recipe.trim() ? params.recipe.trim() : '';
+    const recipeId: GripRecipeId = (
+      recipeRaw && recipeRaw in GRIP_RECIPES
+        ? recipeRaw
+        : propObj
+          ? defaultGripRecipeForProp(propPresetRaw || 'sword')
+          : 'fist'
+    ) as GripRecipeId;
+
+    let pickPointLocal: [number, number, number] | undefined;
+    if (Array.isArray(params.pick) && params.pick.length === 3 && params.pick.every((v) => typeof v === 'number')) {
+      pickPointLocal = [params.pick[0], params.pick[1], params.pick[2]];
+    }
+
+    const stopRaw = typeof params.stop === 'string' ? params.stop.trim().toLowerCase() : '';
+    const stopRule: GripStopRule | undefined =
+      stopRaw === 'guard' || stopRaw === 'butt' || stopRaw === 'mid' || stopRaw === 'trigger'
+        ? stopRaw
+        : undefined;
+
+    const solved = solveContactDrivenGrip(human.root, human.skeleton.skeleton, side, propObj, {
+      recipe: recipeId,
+      autoSeat: params.autoSeat !== false,
+      pickPointLocal,
+      seat: {
+        flip: params.flip === true,
+        rollDeg: typeof params.rollDeg === 'number' ? params.rollDeg : 0,
+        slideM: typeof params.slideM === 'number' ? params.slideM : 0,
+        stopRule,
+      },
+      applyToSkeleton: true,
+    });
+
+    let gripOut: string | undefined;
+    if (typeof params.outGrip === 'string' && params.outGrip.trim()) {
+      gripOut = path.resolve(params.outGrip.trim());
+      fs.mkdirSync(path.dirname(gripOut), { recursive: true });
+      fs.writeFileSync(gripOut, JSON.stringify(solved.gripJson, null, 2) + '\n', 'utf8');
+    }
+
+    let specOut: string | undefined;
+    let outSpec: MotionSpec | undefined;
+    if (typeof params.outSpec === 'string' && params.outSpec.trim()) {
+      let baseSpec: MotionSpec;
+      if (params.spec || params.specPath) {
+        baseSpec = structuredClone(readSpec(params).spec);
+      } else {
+        baseSpec = {
+          schema: MOTION_SPEC_SCHEMA,
+          rig: rig.profile.id,
+          id: `grip-${recipeId}-${side.toLowerCase()}`,
+          name: `Grip ${GRIP_RECIPES[recipeId].label} (${side})`,
+          fps: 30,
+          duration: 0.2,
+          stance: 'relaxed',
+          layers: [],
+        };
+      }
+      baseSpec.handGrips = { ...(baseSpec.handGrips ?? {}), [side]: solved.handPose };
+      outSpec = baseSpec;
+      specOut = path.resolve(params.outSpec.trim());
+      fs.mkdirSync(path.dirname(specOut), { recursive: true });
+      fs.writeFileSync(specOut, JSON.stringify(baseSpec, null, 2) + '\n', 'utf8');
+    }
+
+    let glbOut: string | undefined;
+    if (typeof params.outGlb === 'string' && params.outGlb.trim()) {
+      const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
+        typeof params.rig === 'string' ? params.rig : 'mpfb-57-fps',
+      );
+      const gripClip = buildGripAnimationClip(solved.handPose, 'grip');
+      rig.reset();
+      human.root.updateMatrixWorld(true);
+      const glb = await exportSkeletonOnlyClipsGlb(
+        human.skeleton.skeleton,
+        [{ clip: gripClip, extras: { grip: solved.gripJson } }],
+        { rig: rigProfile, assetExtras: { grip: solved.gripJson } },
+      );
+      glbOut = path.resolve(params.outGlb.trim());
+      fs.mkdirSync(path.dirname(glbOut), { recursive: true });
+      fs.writeFileSync(glbOut, Buffer.from(glb));
+    }
+
+    rig.reset();
+    return {
+      ok: solved.missedFingers.length === 0,
+      side,
+      recipe: recipeId,
+      weaponGlb: weaponAbs,
+      prop: propPresetRaw || undefined,
+      score: solved.score,
+      touchingCount: solved.touchingCount,
+      maxPenetrationMm: solved.maxPenetrationMm,
+      missedFingers: solved.missedFingers,
+      repairsTried: solved.repairsTried,
+      fingers: solved.fingers,
+      handle: solved.handle,
+      gripJson: solved.gripJson,
+      outGrip: gripOut,
+      outSpec: specOut,
+      outGlb: glbOut,
+      spec: outSpec,
     };
   }
 

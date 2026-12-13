@@ -4,7 +4,8 @@
  * resolved through the control rig, so ranges and couplings always apply.
  */
 import type { ControlRig, ClampReport } from './control-rig.js';
-import type { ControlProfile, ControlValues, PrimitiveTemplate, PrimitiveValue } from './types.js';
+import type { SolvedHandGripPose } from './grip-solver.js';
+import type { ControlProfile, ControlValues, PrimitiveTemplate, PrimitiveValue, Side } from './types.js';
 
 export const MOTION_SPEC_SCHEMA = 'motion-spec/1';
 
@@ -83,6 +84,8 @@ export interface MotionSpec {
   events?: MotionEventCue[];
   /** When true, baking omits finger bone tracks so engine-side grip shaping owns digits (`digits: "Look"`). */
   keepDigitsNeutral?: boolean;
+  /** Optional contact-driven finger bone grip poses (`L` / `R`) applied on top of control-rig poses. */
+  handGrips?: Partial<Record<Side, SolvedHandGripPose>>;
   layers: MotionLayer[];
 }
 

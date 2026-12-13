@@ -12,19 +12,24 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { HumanModel } from '@asset-studio/parahuman';
 import {
+  applySolvedHandGripPose,
   buildFpsWeaponProxy,
   compileMotion,
   computeFpsEyePosition,
   defaultFpsCameraConfig,
   defaultFpsPropConfig,
+  defaultGripRecipeForProp,
   evaluateMotionAt,
   fpsCameraBasis,
   frameTimes,
+  GRIP_FINGER_NAMES,
+  GRIP_RECIPES,
   HAND_GRIP_PRESETS,
   handGripControls,
   inspectFpsPose,
   phaseWarpedDuration,
   simplifyTrack,
+  solveContactDrivenGrip,
   solveHandToCameraBearing,
   solveOffHandSocketLockPose,
   stageMotionSpecForFps,
@@ -32,10 +37,15 @@ import {
   warpPhaseTime,
   type ControlRig,
   type ControlValues,
+  type FingerTweakMap,
   type FpsCameraConfig,
   type FpsPropMountConfig,
   type FpsPropPresetId,
   type FpsValidationReport,
+  type GripFingerName,
+  type GripRecipeId,
+  type GripSolveResult,
+  type GripStopRule,
   type HandGripPresetId,
   type MotionClipMarks,
   type MotionPhaseTiming,
@@ -93,9 +103,21 @@ export class MotionFpsLab {
 
   // Mounted prop attachment in hand bone local space
   private propAnchor: THREE.Group | null = null;
+  private propInner: THREE.Group | null = null;
   private customPropScene: THREE.Object3D | null = null;
   private customPropName = '';
   private mountedHuman: HumanModel | null = null;
+
+  // Contact-driven auto-seat & grip state (MeshGrip-inspired)
+  public gripRecipeId: GripRecipeId = 'sword';
+  public seatFlip = false;
+  public seatRollDeg = 0;
+  public seatStopRule: GripStopRule | 'auto' = 'auto';
+  public pickHandleActive = false;
+  public pickPointLocal: [number, number, number] | null = null;
+  public fingerTweaks: FingerTweakMap = {};
+  public showAllFingerTweaks = false;
+  public lastGripResult: GripSolveResult | null = null;
 
   // Cached validation report & weapon-tip arc
   public lastValidation: FpsValidationReport | null = null;
@@ -181,6 +203,7 @@ export class MotionFpsLab {
     anchor.add(inner);
     handBone.add(anchor);
     this.propAnchor = anchor;
+    this.propInner = inner;
     this.mountedHuman = human;
     human.root.updateMatrixWorld(true);
   }
@@ -190,6 +213,7 @@ export class MotionFpsLab {
       this.propAnchor.removeFromParent();
       this.propAnchor = null;
     }
+    this.propInner = null;
     this.mountedHuman = null;
   }
 
@@ -203,12 +227,16 @@ export class MotionFpsLab {
       });
       this.customPropScene = gltf.scene;
       this.customPropName = file.name;
+      this.pickPointLocal = null;
+      this.seatFlip = false;
+      this.seatRollDeg = 0;
+      this.fingerTweaks = {};
       if (this.propConfig.preset === 'none') {
-        this.propConfig = { ...defaultFpsPropConfig('sword'), preset: 'sword' };
+        this.propConfig = { ...defaultFpsPropConfig('sword'), preset: 'sword', hand: this.propConfig.hand };
       }
       this.syncMountedProp();
-      this.host.onStatus(`Mounted custom prop "${file.name}" on ${this.propConfig.hand} palm`);
-      this.host.onRefreshUI();
+      // Immediately run auto-seat & contact grip on freshly dropped weapon GLB
+      this.runAutoGrip(true);
     } catch (err) {
       this.host.onStatus(`Prop GLB load failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -217,8 +245,141 @@ export class MotionFpsLab {
   public clearCustomProp(): void {
     this.customPropScene = null;
     this.customPropName = '';
+    this.pickPointLocal = null;
+    this.lastGripResult = null;
     this.syncMountedProp();
     this.host.onRefreshUI();
+  }
+
+  /**
+   * Handles a viewport pointer click when `pickHandleActive` is enabled: raycasts against the
+   * mounted weapon mesh, converts the hit point into prop-local coordinates, and re-runs Auto-Grip.
+   * Returns true if the click was consumed.
+   */
+  public handleViewportClick(event: MouseEvent, camera: THREE.Camera): boolean {
+    if (!this.pickHandleActive || !this.propInner) return false;
+    const rect = this.host.viewportEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const ndc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    this.propInner.updateMatrixWorld(true);
+    const hits = raycaster.intersectObject(this.propInner, true);
+    if (!hits.length) {
+      this.host.onStatus('Pick Handle: click directly on the weapon handle in the 3D viewport');
+      return true;
+    }
+    const localPt = this.propInner.worldToLocal(hits[0].point.clone());
+    this.pickPointLocal = [
+      Math.round(localPt.x * 10000) / 10000,
+      Math.round(localPt.y * 10000) / 10000,
+      Math.round(localPt.z * 10000) / 10000,
+    ];
+    this.pickHandleActive = false;
+    this.runAutoGrip(true);
+    return true;
+  }
+
+  /**
+   * Runs handle detection + palm-line auto-seating + contact-driven per-phalanx finger closing
+   * on the active Parahuman's `propConfig.hand`, mounts the seated weapon, applies the solved
+   * finger pose live, and saves it into `spec.handGrips[side]` so playback & baking keep it.
+   */
+  public runAutoGrip(autoSeat = true): GripSolveResult | null {
+    const human = this.host.getHuman();
+    if (!human) {
+      this.host.onStatus('Load a Parahuman character first to run Auto-Grip');
+      return null;
+    }
+    const recipe = GRIP_RECIPES[this.gripRecipeId] ?? GRIP_RECIPES.sword;
+    const side = recipe.kind === 'empty' ? this.gripHand : this.propConfig.hand;
+
+    // Build/obtain unposed prop geometry in prop-local space
+    let propObj: THREE.Object3D | null = null;
+    if (recipe.kind === 'weapon') {
+      if (this.customPropScene) {
+        propObj = this.customPropScene;
+      } else if (this.propConfig.preset !== 'none') {
+        propObj = buildFpsWeaponProxy(this.propConfig);
+      }
+    }
+
+    const res = solveContactDrivenGrip(human.root, human.skeleton.skeleton, side, propObj, {
+      recipe: this.gripRecipeId,
+      autoSeat,
+      pickPointLocal: this.pickPointLocal ?? undefined,
+      seat: {
+        flip: this.seatFlip,
+        rollDeg: this.seatRollDeg,
+        stopRule: this.seatStopRule === 'auto' ? undefined : this.seatStopRule,
+      },
+      existingMount: this.propConfig,
+      tweaks: this.fingerTweaks,
+      applyToSkeleton: true,
+    });
+    this.lastGripResult = res;
+
+    if (res.mount) {
+      this.propConfig = {
+        ...this.propConfig,
+        gripOffset: res.mount.gripOffset,
+        gripRotationDeg: res.mount.gripRotationDeg,
+        offHandSocket: res.mount.offHandSocket,
+        tipOffset: res.mount.tipOffset,
+      };
+      this.syncMountedProp();
+    }
+
+    // Persist solved per-phalanx finger pose in active MotionSpec (and update scalar controls)
+    const spec = this.host.getActiveSpec();
+    if (spec) {
+      this.host.setActiveSpec({
+        ...spec,
+        handGrips: { ...(spec.handGrips ?? {}), [side]: res.handPose },
+      });
+    }
+    applySolvedHandGripPose(human.skeleton.skeleton, res.handPose);
+    human.root.updateMatrixWorld(true);
+
+    const src = res.handle ? ` · ${res.handle.source} (${Math.round(res.handle.confidence * 100)}%)` : '';
+    const missTxt = res.missedFingers.length ? ` · missed: ${res.missedFingers.join(', ')}` : ' · all wrap fingers seated';
+    this.host.onStatus(`Auto-Grip (${recipe.label}): fit ${res.score}/100${missTxt}${src}`);
+    this.host.onRefreshUI();
+    return res;
+  }
+
+  public clearSolvedGrip(): void {
+    const spec = this.host.getActiveSpec();
+    const side = this.propConfig.hand;
+    if (spec?.handGrips && spec.handGrips[side]) {
+      const nextGrips = { ...spec.handGrips };
+      delete nextGrips[side];
+      this.host.setActiveSpec({
+        ...spec,
+        handGrips: Object.keys(nextGrips).length ? nextGrips : undefined,
+      });
+    }
+    this.lastGripResult = null;
+    this.fingerTweaks = {};
+    this.host.onStatus(`Cleared contact-solved grip on ${side} hand`);
+    this.host.onRefreshUI();
+  }
+
+  public exportGripJson(): void {
+    const res = this.lastGripResult ?? this.runAutoGrip(false);
+    if (!res) return;
+    const baseName = (this.customPropName || this.propConfig.preset || res.recipe).replace(/\.[^.]+$/, '');
+    const blob = new Blob([JSON.stringify(res.gripJson, null, 2) + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${baseName}.${res.side.toLowerCase()}.grip.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.host.onStatus(`Exported ${a.download}`);
   }
 
   /**
@@ -489,8 +650,17 @@ export class MotionFpsLab {
     );
   }
 
-  /** Applies a named Hand Grip Preset to `gripHand`. */
+  /** Applies a named Hand Grip Preset to `gripHand` (clears solved per-phalanx grip on that side). */
   public applyGripPreset(presetId: HandGripPresetId, keyframe = false): void {
+    const spec = this.host.getActiveSpec();
+    if (spec?.handGrips && spec.handGrips[this.gripHand]) {
+      const nextGrips = { ...spec.handGrips };
+      delete nextGrips[this.gripHand];
+      this.host.setActiveSpec({
+        ...spec,
+        handGrips: Object.keys(nextGrips).length ? nextGrips : undefined,
+      });
+    }
     const patch = handGripControls(this.gripHand, presetId);
     this.host.applyAuthorControls(patch, keyframe);
     this.host.onStatus(`Applied "${HAND_GRIP_PRESETS[presetId].label}" grip to ${this.gripHand} hand`);
@@ -665,6 +835,64 @@ export class MotionFpsLab {
         </div>`
       : '';
 
+    const gripRes = this.lastGripResult;
+    const lowConf = Boolean(gripRes?.handle && gripRes.handle.confidence < 0.55);
+    const fingersToTweak: GripFingerName[] = this.showAllFingerTweaks
+      ? [...GRIP_FINGER_NAMES]
+      : (gripRes?.missedFingers ?? []);
+
+    const gripRecipeOptions = (Object.keys(GRIP_RECIPES) as GripRecipeId[])
+      .map((id) => `<option value="${id}" ${this.gripRecipeId === id ? 'selected' : ''}>${esc(GRIP_RECIPES[id].label)}</option>`)
+      .join('');
+
+    const gripStatusHtml = gripRes
+      ? `
+        <div style="margin-top:6px;padding:6px 8px;border-radius:4px;background:rgba(255,255,255,0.04);font-size:11px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-weight:600;color:${gripRes.score >= 80 ? '#6ee7b7' : gripRes.score >= 55 ? '#fbbf24' : '#f87171'};">
+              Fit ${gripRes.score}/100
+            </span>
+            <span style="color:#b8c0cc;">${gripRes.touchingCount}/5 contact · pen ${gripRes.maxPenetrationMm.toFixed(1)}mm</span>
+            ${gripRes.handle ? `<span style="color:${lowConf ? '#fbbf24' : '#93c5fd'};">${esc(gripRes.handle.source)} ${Math.round(gripRes.handle.confidence * 100)}%</span>` : ''}
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:10px;">
+            ${GRIP_FINGER_NAMES.map((fn) => {
+              const fr = gripRes.fingers[fn];
+              const ok = !fr.missed && fr.contact !== 'none';
+              const col = fr.missed ? '#f87171' : ok ? '#6ee7b7' : '#94a3b8';
+              const tag = fr.minPropDistMm !== null ? `${fr.minPropDistMm.toFixed(1)}mm` : fr.contact;
+              return `<span style="padding:1px 5px;border-radius:3px;background:rgba(255,255,255,0.06);color:${col};">${fn} ${ok ? '✓' : fr.missed ? '!' : '·'} ${esc(tag)}</span>`;
+            }).join('')}
+          </div>
+          ${lowConf ? `<div style="color:#fbbf24;margin-top:4px;font-size:10px;">Ambiguous handle shape — click <b>Pick Handle</b> and click the grip in the 3D view.</div>` : ''}
+          <div class="as-ed-row" style="gap:4px;margin-top:5px;">
+            <button type="button" class="as-ed-btn ${this.showAllFingerTweaks ? 'active' : ''}" data-fps-grip-finetune style="font-size:10px;padding:2px 6px;">${this.showAllFingerTweaks ? 'Hide Fine-Tune' : 'Fine-Tune Fingers'}</button>
+            <button type="button" class="as-ed-btn" data-fps-grip-export style="font-size:10px;padding:2px 6px;">Export grip.json</button>
+            <button type="button" class="as-ed-btn" data-fps-grip-clear style="font-size:10px;padding:2px 6px;margin-left:auto;">Clear</button>
+          </div>
+          ${
+            fingersToTweak.length > 0
+              ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(255,255,255,0.08);">
+                  <div style="font-size:10px;color:#b8c0cc;margin-bottom:3px;">${this.showAllFingerTweaks ? 'Per-finger offsets' : 'Missed fingers — quick adjust'}</div>
+                  ${fingersToTweak
+                    .map((fn) => {
+                      const tw = this.fingerTweaks[fn] ?? {};
+                      const c = tw.curlDeg ?? 0;
+                      const s = tw.spreadDeg ?? 0;
+                      return `
+                        <div style="display:grid;grid-template-columns:46px 1fr 1fr;gap:4px;align-items:center;font-size:10px;margin-top:3px;">
+                          <span style="color:#e5e7eb;text-transform:capitalize;">${fn}</span>
+                          <label>Curl ${c >= 0 ? '+' : ''}${c}°<input type="range" min="-35" max="35" step="1" value="${c}" data-fps-tw-curl="${fn}" style="width:100%;" /></label>
+                          <label>Spr ${s >= 0 ? '+' : ''}${s}°<input type="range" min="-18" max="18" step="1" value="${s}" data-fps-tw-spread="${fn}" style="width:100%;" /></label>
+                        </div>`;
+                    })
+                    .join('')}
+                </div>`
+              : ''
+          }
+        </div>`
+      : '';
+
     containerEl.innerHTML = `
       <div class="as-ed-section">
         <div class="as-ed-section-title">1. Game-Matched FPS Camera &amp; Viewport</div>
@@ -698,7 +926,7 @@ export class MotionFpsLab {
       </div>
 
       <div class="as-ed-section">
-        <div class="as-ed-section-title">2. Held Weapon / Prop &amp; Off-Hand Lock</div>
+        <div class="as-ed-section-title">2. Held Weapon / Prop, Auto-Seat &amp; Contact Grip</div>
         <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px;">
           <select class="as-ed-select" data-fps-prop style="flex:1;">
             ${(['none', 'sword', 'pistol', 'rifle', 'axe', 'dagger'] as FpsPropPresetId[])
@@ -718,9 +946,30 @@ export class MotionFpsLab {
           <label>Length (m): <span data-fps-plen-lbl>${this.propConfig.lengthM.toFixed(2)}</span></label>
           <input type="range" min="0.18" max="1.30" step="0.02" value="${this.propConfig.lengthM}" data-fps-plen />
         </div>
+        <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+          <div class="as-ed-row" style="gap:4px;margin-bottom:5px;">
+            <select class="as-ed-select" data-fps-grip-recipe style="flex:1;" title="Anatomical contact-driven grip recipe">
+              ${gripRecipeOptions}
+            </select>
+            <select class="as-ed-select" data-fps-seat-stop style="width:78px;" title="Handle seating stop">
+              <option value="auto" ${this.seatStopRule === 'auto' ? 'selected' : ''}>Auto stop</option>
+              <option value="guard" ${this.seatStopRule === 'guard' ? 'selected' : ''}>Guard</option>
+              <option value="butt" ${this.seatStopRule === 'butt' ? 'selected' : ''}>Butt</option>
+              <option value="mid" ${this.seatStopRule === 'mid' ? 'selected' : ''}>Mid-shaft</option>
+              <option value="trigger" ${this.seatStopRule === 'trigger' ? 'selected' : ''}>Trigger</option>
+            </select>
+          </div>
+          <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;">
+            <button type="button" class="as-ed-btn primary" data-fps-autogrip style="flex:1;font-size:11px;">Auto-Seat &amp; Grip</button>
+            <button type="button" class="as-ed-btn ${this.seatFlip ? 'active' : ''}" data-fps-seat-flip style="font-size:10px;padding:3px 6px;" title="Flip weapon 180°">Flip</button>
+            <button type="button" class="as-ed-btn" data-fps-seat-roll style="font-size:10px;padding:3px 6px;" title="Roll weapon +90° around handle">Roll ${this.seatRollDeg}°</button>
+            <button type="button" class="as-ed-btn ${this.pickHandleActive ? 'active' : ''}" data-fps-pick-handle style="font-size:10px;padding:3px 6px;${lowConf ? 'border-color:#fbbf24;color:#fbbf24;' : ''}" title="Click the weapon handle in the 3D view">${this.pickHandleActive ? 'Click Handle…' : 'Pick Handle'}</button>
+          </div>
+          ${gripStatusHtml}
+        </div>
         <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-top:6px;">
           <button type="button" class="as-ed-btn" data-fps-lock-pose style="font-size:11px;">Lock Off-Hand (Pose)</button>
-          <button type="button" class="as-ed-btn primary" data-fps-lock-clip style="font-size:11px;">Bake Off-Hand Lock</button>
+          <button type="button" class="as-ed-btn" data-fps-lock-clip style="font-size:11px;">Bake Off-Hand Lock</button>
         </div>
       </div>
 
@@ -832,6 +1081,12 @@ export class MotionFpsLab {
       const next = defaultFpsPropConfig(propSel.value as FpsPropPresetId);
       next.hand = this.propConfig.hand;
       this.propConfig = next;
+      this.pickPointLocal = null;
+      this.seatFlip = false;
+      this.seatRollDeg = 0;
+      if (next.preset !== 'none') {
+        this.gripRecipeId = defaultGripRecipeForProp(next.preset);
+      }
       this.syncMountedProp();
       this.host.onRefreshUI();
     });
@@ -852,6 +1107,56 @@ export class MotionFpsLab {
       if (lbl) lbl.textContent = this.propConfig.lengthM.toFixed(2);
       this.syncMountedProp();
     });
+
+    const recipeSel = root.querySelector<HTMLSelectElement>('[data-fps-grip-recipe]');
+    recipeSel?.addEventListener('change', () => {
+      this.gripRecipeId = recipeSel.value as GripRecipeId;
+      this.fingerTweaks = {};
+    });
+    const stopSel = root.querySelector<HTMLSelectElement>('[data-fps-seat-stop]');
+    stopSel?.addEventListener('change', () => {
+      this.seatStopRule = stopSel.value as GripStopRule | 'auto';
+      if (this.lastGripResult) this.runAutoGrip(true);
+    });
+    root.querySelector('[data-fps-autogrip]')?.addEventListener('click', () => this.runAutoGrip(true));
+    root.querySelector('[data-fps-seat-flip]')?.addEventListener('click', () => {
+      this.seatFlip = !this.seatFlip;
+      this.runAutoGrip(true);
+    });
+    root.querySelector('[data-fps-seat-roll]')?.addEventListener('click', () => {
+      this.seatRollDeg = (this.seatRollDeg + 90) % 360;
+      this.runAutoGrip(true);
+    });
+    root.querySelector('[data-fps-pick-handle]')?.addEventListener('click', () => {
+      this.pickHandleActive = !this.pickHandleActive;
+      this.host.onStatus(
+        this.pickHandleActive
+          ? 'Pick Handle active: click directly on the weapon handle in the 3D viewport'
+          : 'Pick Handle cancelled',
+      );
+      this.host.onRefreshUI();
+    });
+    root.querySelector('[data-fps-grip-finetune]')?.addEventListener('click', () => {
+      this.showAllFingerTweaks = !this.showAllFingerTweaks;
+      this.host.onRefreshUI();
+    });
+    root.querySelector('[data-fps-grip-export]')?.addEventListener('click', () => this.exportGripJson());
+    root.querySelector('[data-fps-grip-clear]')?.addEventListener('click', () => this.clearSolvedGrip());
+    root.querySelectorAll<HTMLInputElement>('[data-fps-tw-curl]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const fn = inp.dataset.fpsTwCurl as GripFingerName;
+        this.fingerTweaks = { ...this.fingerTweaks, [fn]: { ...(this.fingerTweaks[fn] ?? {}), curlDeg: Number(inp.value) } };
+        this.runAutoGrip(false);
+      });
+    });
+    root.querySelectorAll<HTMLInputElement>('[data-fps-tw-spread]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const fn = inp.dataset.fpsTwSpread as GripFingerName;
+        this.fingerTweaks = { ...this.fingerTweaks, [fn]: { ...(this.fingerTweaks[fn] ?? {}), spreadDeg: Number(inp.value) } };
+        this.runAutoGrip(false);
+      });
+    });
+
     root.querySelector('[data-fps-lock-pose]')?.addEventListener('click', () => this.solveOffHandCurrentPose(false));
     root.querySelector('[data-fps-lock-clip]')?.addEventListener('click', () => this.bakeOffHandLockAcrossClip());
 

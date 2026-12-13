@@ -1,0 +1,2296 @@
+/**
+ * Contact-driven weapon seating and hand-grip solver for Parahuman (MPFB2) rigs.
+ *
+ * Combines MIT-licensed anatomical hand-pose data & contact-driven finger closing (inspired by
+ * MeshGrip's `pose_core.js` and `docs/plan.md` Stages 5–6) with Asset Studio's canonical
+ * `FirstPersonAnchors` palm frame and `motion-spec/1` pipeline:
+ *
+ * 1. `detectWeaponHandle(propObject, options?)`:
+ *    Finds the handle principal axis, center, cross-section thickness, guard/butt stops, tip, and
+ *    off-hand socket on any weapon GLB (explicit viewport pick -> named handle node -> PCA auto-band).
+ * 2. `autoSeatWeaponInPalm(handle, palmFrame, recipe, options?)`:
+ *    Aligns the handle onto the recipe's palm line, seats it flush (0.5 mm) against measured palm
+ *    skin, slides to guard/butt/mid/trigger stop, and outputs `FpsPropMountConfig` offsets.
+ * 3. `solveContactDrivenGrip(root, skeleton, side, propObject, options?)`:
+ *    Runs in `hand_{s}`-local space using a 3D spatial hash over weapon triangles, palm skin, and
+ *    neighboring fingers; steps every finger phalanx (`_01 -> _02 -> _03`) in 2° increments with
+ *    6x binary search refinement (~0.03° precision) until 0.8 mm skin contact, folds the thumb
+ *    last (capped at 62° IP), runs up to 3 automatic micro-repairs on weak fits, and returns a
+ *    per-finger fit report, exact bone quaternions, approximated `motion-spec/1` controls, and
+ *    an engine-ready `grip.json` socket payload.
+ *
+ * Pure Three.js + TypeScript, zero server dependency — runs identically in browser and Node.
+ */
+import {
+  AnimationClip,
+  type Bone,
+  Euler,
+  Matrix4,
+  type Mesh,
+  type Object3D,
+  Quaternion,
+  QuaternionKeyframeTrack,
+  type Skeleton,
+  type SkinnedMesh,
+  Vector3,
+} from 'three';
+import {
+  ANATOMICAL_JOINT_LIMITS,
+  GRIP_FINGER_NAMES,
+  GRIP_NON_THUMB_FINGERS,
+  GRIP_RECIPES,
+  type GripFingerName,
+  type GripRecipe,
+  type GripRecipeId,
+} from './grip-reference.js';
+import type { FpsPropMountConfig } from './fps.js';
+import type { ControlValues, Side } from './types.js';
+
+const DEG = Math.PI / 180;
+const RAD = 180 / Math.PI;
+
+// ---- Serializable Output Types -----------------------------------------------------------------
+
+export interface DetectedWeaponHandle {
+  /** How the handle was identified. */
+  source: 'picked' | 'named-node' | 'pca-auto';
+  /** Detection confidence in 0..1 (< 0.55 suggests clicking the handle in the viewport). */
+  confidence: number;
+  /** Handle center in prop-local space (m). */
+  center: [number, number, number];
+  /** Unit handle axis in prop-local space pointing toward the business end (blade/head/barrel). */
+  axis: [number, number, number];
+  /** Unit secondary axis pointing along the blade edge / barrel forward direction. */
+  forwardAxis: [number, number, number];
+  /** Detected usable handle length (m). */
+  lengthM: number;
+  /** Mean handle cross-section radius (m). */
+  radiusM: number;
+  /** Oval cross-section semi-axes `[thicknessM, widthM]`. */
+  crossSectionM: [number, number];
+  /** Distance along `+axis` from `center` to the guard/shoulder stop (m). */
+  guardOffsetM: number;
+  /** Distance along `-axis` from `center` to the butt/pommel stop (m, positive magnitude). */
+  buttOffsetM: number;
+  /** Overall weapon length along its main axis (m). */
+  overallLengthM: number;
+  /** Weapon tip/muzzle point in prop-local space (m). */
+  tipLocal: [number, number, number];
+  /** Suggested off-hand support socket in prop-local space (m). */
+  offHandLocal: [number, number, number];
+  /** Matched node name when `source === 'named-node'`. */
+  matchedNodeName?: string;
+}
+
+export interface FingerTweakOffset {
+  /** Extra flexion bias across `[01, 02, 03]` in degrees (default 0). */
+  curlDeg?: number;
+  /** Extra spread offset at joint `01` in degrees (default 0). */
+  spreadDeg?: number;
+}
+
+export type FingerTweakMap = Partial<Record<GripFingerName, FingerTweakOffset>>;
+
+export interface FingerFitReport {
+  finger: GripFingerName;
+  contact: 'prop' | 'palm' | 'finger' | 'none';
+  /** Closest distance from finger skin to prop surface (mm; null if empty-hand grip). */
+  minPropDistMm: number | null;
+  /** Estimated penetration depth into prop/palm (mm). */
+  penetrationMm: number;
+  /** Solved flexion angles `[01, 02, 03]` in degrees. */
+  flexDeg: [number, number, number];
+  /** Solved spread angle at joint `01` in degrees. */
+  spreadDeg: number;
+  /** True when a weapon is mounted and this finger should wrap, yet stayed > 4 mm away. */
+  missed: boolean;
+}
+
+export interface SolvedHandGripPose {
+  side: Side;
+  recipe: GripRecipeId;
+  /** Exact local quaternions `[x, y, z, w]` keyed by MPFB2 bone name (e.g. `index_01_r`). */
+  boneQuaternions: Record<string, [number, number, number, number]>;
+  /** Optional per-finger user tweaks preserved for re-solving. */
+  tweaks?: FingerTweakMap;
+}
+
+/**
+ * Engine-ready `grip.json` socket + pose contract (compatible with `rusty-parahuman` / `rusty-riders`
+ * `FirstPersonAnchors` and direct `hand_l` / `hand_r` parenting).
+ */
+export interface GripSocketExport {
+  schema: 'asset-studio.grip/1';
+  side: Side;
+  handBone: 'hand_l' | 'hand_r';
+  recipe: GripRecipeId;
+  /** Prop transform in `hand_{l,r}` bone-local space for rigid engine parenting. */
+  handLocal: {
+    position: [number, number, number];
+    quaternion: [number, number, number, number];
+  };
+  /** Prop transform in canonical `FirstPersonAnchors` palm frame (`FpsPropMountConfig`). */
+  palmFrame: {
+    gripOffset: [number, number, number];
+    gripRotationDeg: [number, number, number];
+    offHandSocket: [number, number, number];
+    tipOffset: [number, number, number];
+  };
+  /** Solved 15 finger bone local quaternions (`[x, y, z, w]`) for the grip pose. */
+  fingerQuaternions: Record<string, [number, number, number, number]>;
+  /** Best-fit scalar `motion-spec/1` hand controls. */
+  controls: ControlValues;
+  fit: {
+    score: number;
+    touchingCount: number;
+    maxPenetrationMm: number;
+    missedFingers: GripFingerName[];
+    repairsTried: number;
+  };
+  handle?: DetectedWeaponHandle;
+}
+
+export interface AutoSeatOptions {
+  /** Flip the weapon 180° around the palm normal (reverses blade/butt direction). */
+  flip?: boolean;
+  /** Extra roll angle around the handle axis in degrees (e.g. 90°, 180°, 270°). */
+  rollDeg?: number;
+  /** Extra slide along the handle axis in metres (+ toward blade/barrel). */
+  slideM?: number;
+  /** Extra depth along the palm-inward normal in metres. */
+  depthBiasM?: number;
+  /** Override stop rule (`guard` | `butt` | `mid` | `trigger`). */
+  stopRule?: GripRecipe['stopRule'];
+}
+
+export interface SolveGripOptions {
+  recipe?: GripRecipeId;
+  /** When true (default when a prop is supplied), auto-detect handle and seat prop into palm first. */
+  autoSeat?: boolean;
+  /** Explicit handle pick point in prop-local space (overrides auto-detection). */
+  pickPointLocal?: [number, number, number];
+  /** Pre-detected handle to reuse without re-running PCA. */
+  handle?: DetectedWeaponHandle;
+  /** Seating adjustments (flip, roll, slide, stopRule). */
+  seat?: AutoSeatOptions;
+  /** Existing palm-frame mount config when `autoSeat` is false. */
+  existingMount?: Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'>;
+  /** Per-finger fine tweaks (`Sliders only on a miss`). */
+  tweaks?: FingerTweakMap;
+  /** Target skin-to-prop clearance in metres (default 0.0008 = 0.8 mm). */
+  clearanceM?: number;
+  /** Allow automatic micro-repairs if < 3 fingers touch (default true). */
+  autoRepair?: boolean;
+  /** Apply solved finger rotations directly onto `skeleton` before returning (default true). */
+  applyToSkeleton?: boolean;
+}
+
+export interface GripSolveResult {
+  side: Side;
+  recipe: GripRecipeId;
+  /** Overall grip quality score 0..100. */
+  score: number;
+  touchingCount: number;
+  maxPenetrationMm: number;
+  missedFingers: GripFingerName[];
+  repairsTried: number;
+  fingers: Record<GripFingerName, FingerFitReport>;
+  /** Exact finger bone pose ready to embed in `MotionSpec.handGrips` or apply to skeleton. */
+  handPose: SolvedHandGripPose;
+  /** Best-fit `motion-spec/1` scalar controls (`{S}.hand.curl/spread/trigger/thumb`). */
+  controls: ControlValues;
+  /** Solved palm-frame mount offsets for `FpsPropMountConfig` (when a prop is provided). */
+  mount?: Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'>;
+  /** Detected weapon handle metadata (when a prop is provided). */
+  handle?: DetectedWeaponHandle;
+  /** Engine-ready `grip.json` socket + finger pose contract. */
+  gripJson: GripSocketExport;
+}
+
+// ---- Math Helpers: 3x3 Symmetric Eigenvectors (Jacobi) & Triangle Distance ---------------------
+
+function jacobiEigen3x3(cov: [number, number, number, number, number, number]): {
+  values: [number, number, number];
+  vectors: [Vector3, Vector3, Vector3];
+} {
+  // cov = [xx, xy, xz, yy, yz, zz]
+  const a = [
+    [cov[0], cov[1], cov[2]],
+    [cov[1], cov[3], cov[4]],
+    [cov[2], cov[4], cov[5]],
+  ];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let iter = 0; iter < 24; iter++) {
+    let p = 0;
+    let q = 1;
+    let maxOff = Math.abs(a[0][1]);
+    if (Math.abs(a[0][2]) > maxOff) {
+      p = 0;
+      q = 2;
+      maxOff = Math.abs(a[0][2]);
+    }
+    if (Math.abs(a[1][2]) > maxOff) {
+      p = 1;
+      q = 2;
+      maxOff = Math.abs(a[1][2]);
+    }
+    if (maxOff < 1e-12) break;
+    const app = a[p][p];
+    const aqq = a[q][q];
+    const apq = a[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t);
+    const s = t * c;
+    a[p][p] = app - t * apq;
+    a[q][q] = aqq + t * apq;
+    a[p][q] = 0;
+    a[q][p] = 0;
+    const r = 3 - p - q;
+    const arp = a[r][p];
+    const arq = a[r][q];
+    a[r][p] = a[p][r] = c * arp - s * arq;
+    a[r][q] = a[q][r] = s * arp + c * arq;
+    for (let i = 0; i < 3; i++) {
+      const vip = v[i][p];
+      const viq = v[i][q];
+      v[i][p] = c * vip - s * viq;
+      v[i][q] = s * vip + c * viq;
+    }
+  }
+  const order = [0, 1, 2].sort((i, j) => a[j][j] - a[i][i]);
+  const vecs = order.map((k) => new Vector3(v[0][k], v[1][k], v[2][k]).normalize()) as [Vector3, Vector3, Vector3];
+  // Ensure right-handed basis
+  if (new Vector3().crossVectors(vecs[0], vecs[1]).dot(vecs[2]) < 0) {
+    vecs[2].negate();
+  }
+  return {
+    values: [a[order[0]][order[0]], a[order[1]][order[1]], a[order[2]][order[2]]],
+    vectors: vecs,
+  };
+}
+
+/** Exact squared distance from point P to triangle ABC (Ericson, Real-Time Collision Detection). */
+function pointTriangleDistSq(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const dx = px - (ax + v * abx), dy = py - (ay + v * aby), dz = pz - (az + v * abz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const dx = px - (ax + w * acx), dy = py - (ay + w * acy), dz = pz - (az + w * acz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    const dx = px - (bx + w * (cx - bx)), dy = py - (by + w * (cy - by)), dz = pz - (bz + w * (cz - bz));
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const dx = px - (ax + abx * v + acx * w);
+  const dy = py - (ay + aby * v + acy * w);
+  const dz = pz - (az + abz * v + acz * w);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+// ---- Spatial Hash Structures (Triangle Mesh & Point Cloud) -------------------------------------
+
+interface TriSoup {
+  /** Flat array of triangle vertices `[ax,ay,az, bx,by,bz, cx,cy,cz, ...]` in hand-local space. */
+  tris: Float32Array;
+  triCount: number;
+  cellSize: number;
+  cells: Map<string, number[]>;
+  /** Triangles whose AABB spans many cells (e.g. long shaft/blade faces) are always tested. */
+  largeTris: number[];
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+function hashKey(cx: number, cy: number, cz: number): string {
+  return `${cx},${cy},${cz}`;
+}
+
+function buildTriSpatialHash(tris: Float32Array, cellSize = 0.012): TriSoup {
+  const triCount = Math.floor(tris.length / 9);
+  const cells = new Map<string, number[]>();
+  const largeTris: number[] = [];
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const inv = 1 / cellSize;
+
+  for (let t = 0; t < triCount; t++) {
+    const o = t * 9;
+    const x0 = tris[o], y0 = tris[o + 1], z0 = tris[o + 2];
+    const x1 = tris[o + 3], y1 = tris[o + 4], z1 = tris[o + 5];
+    const x2 = tris[o + 6], y2 = tris[o + 7], z2 = tris[o + 8];
+    const loX = Math.min(x0, x1, x2), hiX = Math.max(x0, x1, x2);
+    const loY = Math.min(y0, y1, y2), hiY = Math.max(y0, y1, y2);
+    const loZ = Math.min(z0, z1, z2), hiZ = Math.max(z0, z1, z2);
+    if (loX < minX) minX = loX;
+    if (loY < minY) minY = loY;
+    if (loZ < minZ) minZ = loZ;
+    if (hiX > maxX) maxX = hiX;
+    if (hiY > maxY) maxY = hiY;
+    if (hiZ > maxZ) maxZ = hiZ;
+
+    const ix0 = Math.floor(loX * inv), ix1 = Math.floor(hiX * inv);
+    const iy0 = Math.floor(loY * inv), iy1 = Math.floor(hiY * inv);
+    const iz0 = Math.floor(loZ * inv), iz1 = Math.floor(hiZ * inv);
+    // Keep long shaft/blade triangles in `largeTris` so they are never dropped and never bloat the grid
+    if ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) * (iz1 - iz0 + 1) > 96) {
+      largeTris.push(t);
+      continue;
+    }
+    for (let ix = ix0; ix <= ix1; ix++) {
+      for (let iy = iy0; iy <= iy1; iy++) {
+        for (let iz = iz0; iz <= iz1; iz++) {
+          const k = hashKey(ix, iy, iz);
+          let arr = cells.get(k);
+          if (!arr) {
+            arr = [];
+            cells.set(k, arr);
+          }
+          arr.push(t);
+        }
+      }
+    }
+  }
+  return { tris, triCount, cellSize, cells, largeTris, minX, minY, minZ, maxX, maxY, maxZ };
+}
+
+function queryTriSoupMinDist(soup: TriSoup, px: number, py: number, pz: number, maxRadius: number): number {
+  if (soup.triCount === 0) return Infinity;
+  if (
+    px < soup.minX - maxRadius || px > soup.maxX + maxRadius ||
+    py < soup.minY - maxRadius || py > soup.maxY + maxRadius ||
+    pz < soup.minZ - maxRadius || pz > soup.maxZ + maxRadius
+  ) {
+    return Infinity;
+  }
+  const inv = 1 / soup.cellSize;
+  const rCells = Math.max(1, Math.ceil(maxRadius * inv));
+  const cx = Math.floor(px * inv);
+  const cy = Math.floor(py * inv);
+  const cz = Math.floor(pz * inv);
+  let bestSq = maxRadius * maxRadius;
+  const tris = soup.tris;
+
+  for (let i = 0; i < soup.largeTris.length; i++) {
+    const o = soup.largeTris[i] * 9;
+    const d2 = pointTriangleDistSq(
+      px, py, pz,
+      tris[o], tris[o + 1], tris[o + 2],
+      tris[o + 3], tris[o + 4], tris[o + 5],
+      tris[o + 6], tris[o + 7], tris[o + 8],
+    );
+    if (d2 < bestSq) bestSq = d2;
+  }
+
+  for (let dx = -rCells; dx <= rCells; dx++) {
+    for (let dy = -rCells; dy <= rCells; dy++) {
+      for (let dz = -rCells; dz <= rCells; dz++) {
+        const list = soup.cells.get(hashKey(cx + dx, cy + dy, cz + dz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const o = list[i] * 9;
+          const d2 = pointTriangleDistSq(
+            px, py, pz,
+            tris[o], tris[o + 1], tris[o + 2],
+            tris[o + 3], tris[o + 4], tris[o + 5],
+            tris[o + 6], tris[o + 7], tris[o + 8],
+          );
+          if (d2 < bestSq) bestSq = d2;
+        }
+      }
+    }
+  }
+  return bestSq < maxRadius * maxRadius ? Math.sqrt(bestSq) : Infinity;
+}
+
+interface PointHash {
+  pts: Float32Array;
+  cellSize: number;
+  cells: Map<string, number[]>;
+}
+
+function buildPointHash(pts: Float32Array, cellSize = 0.008): PointHash {
+  const cells = new Map<string, number[]>();
+  const inv = 1 / cellSize;
+  const n = Math.floor(pts.length / 3);
+  for (let i = 0; i < n; i++) {
+    const k = hashKey(Math.floor(pts[i * 3] * inv), Math.floor(pts[i * 3 + 1] * inv), Math.floor(pts[i * 3 + 2] * inv));
+    let arr = cells.get(k);
+    if (!arr) {
+      arr = [];
+      cells.set(k, arr);
+    }
+    arr.push(i);
+  }
+  return { pts, cellSize, cells };
+}
+
+function queryPointHashMinDist(hash: PointHash, px: number, py: number, pz: number, maxRadius: number): number {
+  if (hash.pts.length === 0) return Infinity;
+  const inv = 1 / hash.cellSize;
+  const rCells = Math.max(1, Math.ceil(maxRadius * inv));
+  const cx = Math.floor(px * inv);
+  const cy = Math.floor(py * inv);
+  const cz = Math.floor(pz * inv);
+  let bestSq = maxRadius * maxRadius;
+  const pts = hash.pts;
+  for (let dx = -rCells; dx <= rCells; dx++) {
+    for (let dy = -rCells; dy <= rCells; dy++) {
+      for (let dz = -rCells; dz <= rCells; dz++) {
+        const list = hash.cells.get(hashKey(cx + dx, cy + dy, cz + dz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const idx = list[i] * 3;
+          const vx = px - pts[idx], vy = py - pts[idx + 1], vz = pz - pts[idx + 2];
+          const d2 = vx * vx + vy * vy + vz * vz;
+          if (d2 < bestSq) bestSq = d2;
+        }
+      }
+    }
+  }
+  return bestSq < maxRadius * maxRadius ? Math.sqrt(bestSq) : Infinity;
+}
+
+// ---- Weapon Mesh Extraction & Handle Detection -------------------------------------------------
+
+interface ExtractedPropGeometry {
+  /** All vertices in `propObject`-local space. */
+  vertices: Float32Array;
+  /** All triangles in `propObject`-local space (9 floats per tri). */
+  triangles: Float32Array;
+  /** Per-mesh slices for named handle node lookup. */
+  namedMeshes: Array<{ name: string; vertices: Float32Array }>;
+}
+
+function extractPropGeometry(propObject: Object3D): ExtractedPropGeometry {
+  propObject.updateWorldMatrix(true, true);
+  const invRoot = propObject.matrixWorld.clone().invert();
+  const vertChunks: number[] = [];
+  const triChunks: number[] = [];
+  const namedMeshes: Array<{ name: string; vertices: Float32Array }> = [];
+  const m = new Matrix4();
+  const vA = new Vector3(), vB = new Vector3(), vC = new Vector3();
+
+  propObject.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const pos = mesh.geometry.getAttribute('position');
+    if (!pos || pos.count === 0) return;
+
+    m.multiplyMatrices(invRoot, mesh.matrixWorld);
+    const localVerts = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      vA.fromBufferAttribute(pos, i).applyMatrix4(m);
+      localVerts[i * 3] = vA.x;
+      localVerts[i * 3 + 1] = vA.y;
+      localVerts[i * 3 + 2] = vA.z;
+      vertChunks.push(vA.x, vA.y, vA.z);
+    }
+    const label = `${mesh.parent?.name ?? ''} ${mesh.name ?? ''}`.trim();
+    namedMeshes.push({ name: label, vertices: localVerts });
+
+    const idx = mesh.geometry.getIndex();
+    if (idx) {
+      const arr = idx.array;
+      for (let i = 0; i + 2 < arr.length; i += 3) {
+        const ia = arr[i] * 3, ib = arr[i + 1] * 3, ic = arr[i + 2] * 3;
+        triChunks.push(
+          localVerts[ia], localVerts[ia + 1], localVerts[ia + 2],
+          localVerts[ib], localVerts[ib + 1], localVerts[ib + 2],
+          localVerts[ic], localVerts[ic + 1], localVerts[ic + 2],
+        );
+      }
+    } else {
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        vA.set(localVerts[i * 3], localVerts[i * 3 + 1], localVerts[i * 3 + 2]);
+        vB.set(localVerts[(i + 1) * 3], localVerts[(i + 1) * 3 + 1], localVerts[(i + 1) * 3 + 2]);
+        vC.set(localVerts[(i + 2) * 3], localVerts[(i + 2) * 3 + 1], localVerts[(i + 2) * 3 + 2]);
+        triChunks.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+      }
+    }
+  });
+
+  return {
+    vertices: new Float32Array(vertChunks),
+    triangles: new Float32Array(triChunks),
+    namedMeshes,
+  };
+}
+
+function computePca(verts: Float32Array): {
+  mean: Vector3;
+  axes: [Vector3, Vector3, Vector3];
+  extents: [number, number, number];
+} {
+  const n = Math.floor(verts.length / 3);
+  if (n === 0) {
+    return {
+      mean: new Vector3(),
+      axes: [new Vector3(0, 1, 0), new Vector3(0, 0, 1), new Vector3(1, 0, 0)],
+      extents: [0.1, 0.02, 0.02],
+    };
+  }
+  let mx = 0, my = 0, mz = 0;
+  for (let i = 0; i < n; i++) {
+    mx += verts[i * 3];
+    my += verts[i * 3 + 1];
+    mz += verts[i * 3 + 2];
+  }
+  mx /= n; my /= n; mz /= n;
+  let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = verts[i * 3] - mx;
+    const dy = verts[i * 3 + 1] - my;
+    const dz = verts[i * 3 + 2] - mz;
+    cxx += dx * dx; cxy += dx * dy; cxz += dx * dz;
+    cyy += dy * dy; cyz += dy * dz; czz += dz * dz;
+  }
+  const invN = 1 / Math.max(1, n);
+  const { vectors } = jacobiEigen3x3([cxx * invN, cxy * invN, cxz * invN, cyy * invN, cyz * invN, czz * invN]);
+  const mean = new Vector3(mx, my, mz);
+  const minE = [Infinity, Infinity, Infinity];
+  const maxE = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) {
+    const dx = verts[i * 3] - mx, dy = verts[i * 3 + 1] - my, dz = verts[i * 3 + 2] - mz;
+    for (let k = 0; k < 3; k++) {
+      const p = dx * vectors[k].x + dy * vectors[k].y + dz * vectors[k].z;
+      if (p < minE[k]) minE[k] = p;
+      if (p > maxE[k]) maxE[k] = p;
+    }
+  }
+  return {
+    mean,
+    axes: vectors,
+    extents: [maxE[0] - minE[0], maxE[1] - minE[1], maxE[2] - minE[2]],
+  };
+}
+
+const HANDLE_NAME_RE = /\b(handle|hilt|grip|haft|shaft)\b/i;
+
+/**
+ * Automatically detects the handle axis, center, thickness, guard/butt stops, tip, and off-hand
+ * socket on any weapon GLB or procedural weapon proxy.
+ *
+ * Priority:
+ *  1. `pickPointLocal` (1-click viewport handle pick)
+ *  2. Named handle sub-mesh (`Handle` / `Hilt` / `Grip` / `Haft`)
+ *  3. Cross-section PCA band search over the full unlabelled weapon mesh
+ */
+export function detectWeaponHandle(
+  propObject: Object3D,
+  options: { pickPointLocal?: [number, number, number]; recipe?: GripRecipeId } = {},
+): DetectedWeaponHandle {
+  const geom = extractPropGeometry(propObject);
+  const allVerts = geom.vertices;
+  const nAll = Math.floor(allVerts.length / 3);
+  if (nAll === 0) {
+    return {
+      source: 'pca-auto',
+      confidence: 0,
+      center: [0, 0, 0],
+      axis: [0, 1, 0],
+      forwardAxis: [0, 0, 1],
+      lengthM: 0.12,
+      radiusM: 0.016,
+      crossSectionM: [0.016, 0.016],
+      guardOffsetM: 0.06,
+      buttOffsetM: 0.06,
+      overallLengthM: 0.5,
+      tipLocal: [0, 0.4, 0],
+      offHandLocal: [0, -0.1, 0],
+    };
+  }
+
+  const fullPca = computePca(allVerts);
+  let source: DetectedWeaponHandle['source'] = 'pca-auto';
+  let confidence = 0.72;
+  let matchedNodeName: string | undefined;
+  let handleCenter = fullPca.mean.clone();
+  let handleAxis = fullPca.axes[0].clone().normalize();
+  let forwardAxis = fullPca.axes[1].clone().normalize();
+  let handleLen = Math.min(0.16, Math.max(0.08, fullPca.extents[0] * 0.28));
+  let rx = 0.016;
+  let ry = 0.018;
+  let guardOffsetM = handleLen * 0.5;
+  let buttOffsetM = handleLen * 0.5;
+
+  // Helper: orient handleAxis so +axis points toward the longer/heavier end of the full weapon
+  const orientBusinessEnd = (center: Vector3, axis: Vector3): Vector3 => {
+    let minT = Infinity, maxT = -Infinity;
+    let negMass = 0, posMass = 0;
+    for (let i = 0; i < nAll; i++) {
+      const t =
+        (allVerts[i * 3] - center.x) * axis.x +
+        (allVerts[i * 3 + 1] - center.y) * axis.y +
+        (allVerts[i * 3 + 2] - center.z) * axis.z;
+      if (t < minT) minT = t;
+      if (t > maxT) maxT = t;
+      if (t >= 0) posMass += Math.abs(t);
+      else negMass += Math.abs(t);
+    }
+    const posReach = Math.max(0, maxT);
+    const negReach = Math.max(0, -minT);
+    // If the negative side is clearly longer or heavier, flip axis so +axis points to blade/head/barrel
+    if (negReach > posReach * 1.15 || (Math.abs(negReach - posReach) <= 0.03 && negMass > posMass * 1.15)) {
+      return axis.clone().negate();
+    }
+    return axis.clone();
+  };
+
+  // Helper: measure cross-section radius around (center, axis, halfLen) and pick forward axis
+  const measureBand = (center: Vector3, axis: Vector3, halfLen: number) => {
+    // Find perpendicular basis
+    const ref = Math.abs(axis.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
+    const u = new Vector3().crossVectors(axis, ref).normalize();
+    const w = new Vector3().crossVectors(axis, u).normalize();
+
+    // Check overall weapon asymmetry perpendicular to axis to orient forwardAxis (axe head / pistol barrel / blade edge)
+    let sumU = 0, sumW = 0, sumU2 = 0, sumW2 = 0, sumUW = 0;
+    let bandCount = 0;
+    const bandU: number[] = [];
+    const bandW: number[] = [];
+    for (let i = 0; i < nAll; i++) {
+      const dx = allVerts[i * 3] - center.x;
+      const dy = allVerts[i * 3 + 1] - center.y;
+      const dz = allVerts[i * 3 + 2] - center.z;
+      const t = dx * axis.x + dy * axis.y + dz * axis.z;
+      const pu = dx * u.x + dy * u.y + dz * u.z;
+      const pw = dx * w.x + dy * w.y + dz * w.z;
+      if (t > halfLen * 0.5) {
+        sumU += pu; sumW += pw;
+        sumU2 += pu * pu; sumW2 += pw * pw; sumUW += pu * pw;
+      }
+      if (Math.abs(t) <= halfLen) {
+        bandU.push(pu);
+        bandW.push(pw);
+        bandCount++;
+      }
+    }
+
+    // Forward axis: if weapon has a strong off-axis protrusion (pistol barrel, axe head), point toward it;
+    // otherwise pick the wider blade plane axis.
+    let fwd = u.clone();
+    const meanU = sumU / Math.max(1, nAll);
+    const meanW = sumW / Math.max(1, nAll);
+    const offsetLen = Math.hypot(meanU, meanW);
+    if (offsetLen > 0.015) {
+      fwd = u.clone().multiplyScalar(meanU / offsetLen).addScaledVector(w, meanW / offsetLen).normalize();
+    } else {
+      // Eigenvector of 2x2 covariance [sumU2, sumUW; sumUW, sumW2]
+      const angle = 0.5 * Math.atan2(2 * sumUW, sumU2 - sumW2);
+      fwd = u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(w, Math.sin(angle)).normalize();
+    }
+    const side = new Vector3().crossVectors(axis, fwd).normalize();
+
+    if (bandCount >= 6) {
+      let minF = Infinity, maxF = -Infinity, minS = Infinity, maxS = -Infinity;
+      for (let i = 0; i < bandCount; i++) {
+        const pt = u.clone().multiplyScalar(bandU[i]).addScaledVector(w, bandW[i]);
+        const pf = pt.dot(fwd);
+        const ps = pt.dot(side);
+        if (pf < minF) minF = pf;
+        if (pf > maxF) maxF = pf;
+        if (ps < minS) minS = ps;
+        if (ps > maxS) maxS = ps;
+      }
+      // Trim extremes slightly to ignore stray guard vertices at band edge
+      rx = Math.max(0.006, Math.min(0.045, (maxS - minS) * 0.48));
+      ry = Math.max(0.006, Math.min(0.045, (maxF - minF) * 0.48));
+    }
+    forwardAxis = fwd;
+  };
+
+  // Priority 1: Explicit 1-click handle pick point
+  if (options.pickPointLocal) {
+    source = 'picked';
+    confidence = 0.98;
+    const pick = new Vector3(...options.pickPointLocal);
+    const localPts: number[] = [];
+    for (let i = 0; i < nAll; i++) {
+      const dx = allVerts[i * 3] - pick.x;
+      const dy = allVerts[i * 3 + 1] - pick.y;
+      const dz = allVerts[i * 3 + 2] - pick.z;
+      if (dx * dx + dy * dy + dz * dz <= 0.08 * 0.08) {
+        localPts.push(allVerts[i * 3], allVerts[i * 3 + 1], allVerts[i * 3 + 2]);
+      }
+    }
+    if (localPts.length >= 18) {
+      const subPca = computePca(new Float32Array(localPts));
+      handleCenter = pick.clone();
+      handleAxis = orientBusinessEnd(handleCenter, subPca.axes[0]);
+      handleLen = Math.max(0.09, Math.min(0.18, subPca.extents[0]));
+    } else {
+      handleCenter = pick.clone();
+      handleAxis = orientBusinessEnd(handleCenter, fullPca.axes[0]);
+    }
+    guardOffsetM = handleLen * 0.5;
+    buttOffsetM = handleLen * 0.5;
+    measureBand(handleCenter, handleAxis, handleLen * 0.42);
+  } else {
+    // Priority 2: Named handle sub-mesh
+    const namedHit = geom.namedMeshes.find((m) => HANDLE_NAME_RE.test(m.name) && m.vertices.length >= 18);
+    if (namedHit) {
+      source = 'named-node';
+      confidence = 0.94;
+      matchedNodeName = namedHit.name;
+      const subPca = computePca(namedHit.vertices);
+      handleCenter = subPca.mean.clone();
+      handleAxis = orientBusinessEnd(handleCenter, subPca.axes[0]);
+      handleLen = Math.max(0.08, Math.min(0.45, subPca.extents[0]));
+      // Measure exact bounds of named handle along handleAxis
+      let hMin = Infinity, hMax = -Infinity;
+      for (let i = 0; i < namedHit.vertices.length / 3; i++) {
+        const t =
+          (namedHit.vertices[i * 3] - handleCenter.x) * handleAxis.x +
+          (namedHit.vertices[i * 3 + 1] - handleCenter.y) * handleAxis.y +
+          (namedHit.vertices[i * 3 + 2] - handleCenter.z) * handleAxis.z;
+        if (t < hMin) hMin = t;
+        if (t > hMax) hMax = t;
+      }
+      guardOffsetM = Math.max(0.04, hMax);
+      buttOffsetM = Math.max(0.04, -hMin);
+      measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.45, 0.07));
+    } else {
+      // Priority 3: Unlabelled weapon — slice along primary PCA axis to locate the grip band!
+      const u0 = fullPca.axes[0].clone().normalize();
+      let minT = Infinity, maxT = -Infinity;
+      for (let i = 0; i < nAll; i++) {
+        const t =
+          (allVerts[i * 3] - fullPca.mean.x) * u0.x +
+          (allVerts[i * 3 + 1] - fullPca.mean.y) * u0.y +
+          (allVerts[i * 3 + 2] - fullPca.mean.z) * u0.z;
+        if (t < minT) minT = t;
+        if (t > maxT) maxT = t;
+      }
+      const totalLen = Math.max(0.08, maxT - minT);
+      const bins = 48;
+      const binSize = totalLen / bins;
+      const binRadii = new Float32Array(bins);
+      const binCounts = new Int32Array(bins);
+      const binCentroidX = new Float32Array(bins);
+      const binCentroidY = new Float32Array(bins);
+      const binCentroidZ = new Float32Array(bins);
+
+      for (let i = 0; i < nAll; i++) {
+        const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+        const t = (vx - fullPca.mean.x) * u0.x + (vy - fullPca.mean.y) * u0.y + (vz - fullPca.mean.z) * u0.z;
+        const b = Math.min(bins - 1, Math.max(0, Math.floor((t - minT) / binSize)));
+        binCounts[b]++;
+        binCentroidX[b] += vx;
+        binCentroidY[b] += vy;
+        binCentroidZ[b] += vz;
+      }
+      for (let b = 0; b < bins; b++) {
+        if (binCounts[b] > 0) {
+          binCentroidX[b] /= binCounts[b];
+          binCentroidY[b] /= binCounts[b];
+          binCentroidZ[b] /= binCounts[b];
+        }
+      }
+      for (let i = 0; i < nAll; i++) {
+        const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+        const t = (vx - fullPca.mean.x) * u0.x + (vy - fullPca.mean.y) * u0.y + (vz - fullPca.mean.z) * u0.z;
+        const b = Math.min(bins - 1, Math.max(0, Math.floor((t - minT) / binSize)));
+        const dx = vx - binCentroidX[b], dy = vy - binCentroidY[b], dz = vz - binCentroidZ[b];
+        const proj = dx * u0.x + dy * u0.y + dz * u0.z;
+        const px = dx - proj * u0.x, py = dy - proj * u0.y, pz = dz - proj * u0.z;
+        const r = Math.hypot(px, py, pz);
+        if (r > binRadii[b]) binRadii[b] = r;
+      }
+
+      // Slide a ~11 cm window across the bins to find the best grippable band
+      const winBins = Math.max(2, Math.min(Math.floor(bins * 0.45), Math.round(0.11 / binSize)));
+      let bestScore = -Infinity;
+      let bestStart = 0;
+      for (let s = 0; s + winBins <= bins; s++) {
+        let sumR = 0, sumR2 = 0, nonempty = 0;
+        for (let k = s; k < s + winBins; k++) {
+          if (binCounts[k] > 0) {
+            sumR += binRadii[k];
+            sumR2 += binRadii[k] * binRadii[k];
+            nonempty++;
+          }
+        }
+        if (nonempty < Math.max(1, Math.floor(winBins * 0.6))) continue;
+        const meanR = sumR / nonempty;
+        const stdR = Math.sqrt(Math.max(0, sumR2 / nonempty - meanR * meanR));
+        // Ideal handle radius ~ 0.015–0.025 m, uniform cross-section, slightly preferring ends (not dead center of blade)
+        const radiusFit = -Math.abs(meanR - 0.019) * 45 - (meanR > 0.04 ? (meanR - 0.04) * 120 : 0);
+        const uniformity = -stdR * 60;
+        const centerFrac = (s + winBins * 0.5) / bins;
+        // Prefer lower/upper quarter on long weapons (hilt/haft) rather than the middle of a sword blade
+        const endBias = totalLen > 0.35 ? Math.abs(centerFrac - 0.5) * 1.4 : 0;
+        // Bonus if adjacent to a wider shoulder/guard right outside the window
+        const leftNeighbor = s > 0 ? binRadii[s - 1] : meanR;
+        const rightNeighbor = s + winBins < bins ? binRadii[s + winBins] : meanR;
+        const shoulderBonus =
+          (leftNeighbor > meanR * 1.55 || rightNeighbor > meanR * 1.55) ? 0.65 : 0;
+        const score = radiusFit + uniformity + endBias + shoulderBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestStart = s;
+        }
+      }
+
+      const bestMidBin = Math.min(bins - 1, Math.floor(bestStart + winBins * 0.5));
+      const bestMidT = minT + (bestStart + winBins * 0.5) * binSize;
+      handleCenter = binCounts[bestMidBin] > 0
+        ? new Vector3(binCentroidX[bestMidBin], binCentroidY[bestMidBin], binCentroidZ[bestMidBin])
+        : fullPca.mean.clone().addScaledVector(u0, bestMidT);
+      handleAxis = orientBusinessEnd(handleCenter, u0);
+      handleLen = Math.max(0.09, Math.min(0.24, winBins * binSize));
+
+      // Detect guard & butt offsets from the cross-section profile along handleAxis
+      guardOffsetM = handleLen * 0.5;
+      buttOffsetM = handleLen * 0.5;
+      const winR = Math.max(0.01, binRadii[bestMidBin]);
+      for (let step = 1; step < bins; step++) {
+        const idxFwd = handleAxis.dot(u0) >= 0 ? bestMidBin + step : bestMidBin - step;
+        if (idxFwd < 0 || idxFwd >= bins) break;
+        if (binRadii[idxFwd] > winR * 1.65) {
+          guardOffsetM = Math.max(0.045, step * binSize);
+          break;
+        }
+      }
+      for (let step = 1; step < bins; step++) {
+        const idxBack = handleAxis.dot(u0) >= 0 ? bestMidBin - step : bestMidBin + step;
+        if (idxBack < 0 || idxBack >= bins) {
+          buttOffsetM = Math.max(0.04, step * binSize);
+          break;
+        }
+        if (binRadii[idxBack] > winR * 1.65 || binCounts[idxBack] === 0) {
+          buttOffsetM = Math.max(0.04, step * binSize);
+          break;
+        }
+      }
+      measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.42, 0.065));
+      confidence = bestScore > -1.2 ? 0.78 : 0.48;
+    }
+  }
+
+  // Compute weapon overall length, farthest tip on business end, and suggested off-hand socket
+  let minProj = Infinity, maxProj = -Infinity;
+  let tipPt = handleCenter.clone().addScaledVector(handleAxis, 0.4);
+  for (let i = 0; i < nAll; i++) {
+    const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+    const t =
+      (vx - handleCenter.x) * handleAxis.x +
+      (vy - handleCenter.y) * handleAxis.y +
+      (vz - handleCenter.z) * handleAxis.z;
+    if (t < minProj) minProj = t;
+    if (t > maxProj) {
+      maxProj = t;
+      tipPt.set(vx, vy, vz);
+    }
+  }
+  const overallLengthM = Math.max(0.1, maxProj - minProj);
+  const recipe = options.recipe;
+  let offHandLocal: Vector3;
+  if (recipe === 'rifle') {
+    offHandLocal = handleCenter.clone().addScaledVector(forwardAxis, Math.min(0.26, overallLengthM * 0.3));
+  } else if (recipe === 'pistol' || recipe === 'pistol-fire') {
+    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, -0.02).addScaledVector(forwardAxis, 0.035);
+  } else {
+    // Two-handed melee / polearm: place support socket along the lower handle or lower shaft
+    const offDist = buttOffsetM > 0.14 ? -0.11 : Math.max(-buttOffsetM * 0.7, -0.12);
+    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, offDist);
+  }
+
+  const r3 = (v: Vector3): [number, number, number] => [
+    Math.round(v.x * 10000) / 10000,
+    Math.round(v.y * 10000) / 10000,
+    Math.round(v.z * 10000) / 10000,
+  ];
+
+  return {
+    source,
+    confidence: Math.round(confidence * 100) / 100,
+    center: r3(handleCenter),
+    axis: r3(handleAxis),
+    forwardAxis: r3(forwardAxis),
+    lengthM: Math.round(handleLen * 1000) / 1000,
+    radiusM: Math.round(((rx + ry) * 0.5) * 10000) / 10000,
+    crossSectionM: [Math.round(rx * 10000) / 10000, Math.round(ry * 10000) / 10000],
+    guardOffsetM: Math.round(guardOffsetM * 1000) / 1000,
+    buttOffsetM: Math.round(buttOffsetM * 1000) / 1000,
+    overallLengthM: Math.round(overallLengthM * 1000) / 1000,
+    tipLocal: r3(tipPt),
+    offHandLocal: r3(offHandLocal),
+    matchedNodeName,
+  };
+}
+
+// ---- Hand Skin Extraction & Local-Space Frame --------------------------------------------------
+
+interface HandSkinVertex {
+  /** Bind-pose vertex position in `hand_{s}`-local space. */
+  bindHandPos: Vector3;
+  /** Up to 4 bone indices (into the 16 hand+finger local bone table: 0=hand, 1..15=fingers). */
+  bones: [number, number, number, number];
+  weights: [number, number, number, number];
+  /** Leading bone index in 0..15. */
+  lead: number;
+}
+
+interface FingerBoneMeta {
+  finger: GripFingerName;
+  seg: 0 | 1 | 2;
+  boneName: string;
+  bone: Bone;
+  /** Index in 1..15 local hand table. */
+  localIdx: number;
+  parentLocalIdx: number;
+  /** Rest local position/quaternion/scale relative to parent bone. */
+  restLocalPos: Vector3;
+  restLocalQuat: Quaternion;
+  restLocalScale: Vector3;
+  /** Rest transform in `hand_{s}`-local space (used as inverse bind in hand-local space). */
+  restHandMatrix: Matrix4;
+  invRestHandMatrix: Matrix4;
+  /** Rest segment direction in hand-local space (`seg -> child`). */
+  restSegDirHand: Vector3;
+  /** Rest bone orientation quaternion in hand-local space. */
+  restHandQuat: Quaternion;
+  /** Flexion axis in this bone's OWN local frame (+angle curls toward palm/handle). */
+  flexAxisLocal: Vector3;
+  /** Spread/abduction axis in this bone's OWN local frame (for joint `01`). */
+  spreadAxisLocal: Vector3;
+  /** Secondary opposition/pronation axis in local frame (for `thumb_01`). */
+  opposeAxisLocal: Vector3;
+}
+
+interface HandRigData {
+  side: Side;
+  handBoneName: 'hand_l' | 'hand_r';
+  handBone: Bone;
+  /** Canonical palm frame expressed in `hand_{s}`-local space (matches `FirstPersonAnchors`). */
+  palmLocalPos: Vector3;
+  palmLocalQuat: Quaternion;
+  palmX: Vector3; // unit palm basis X in hand-local space
+  palmY: Vector3; // unit palm basis Y (radial: pinky -> index) in hand-local space
+  palmZ: Vector3; // unit palm basis Z (distal: wrist -> middle knuckle) in hand-local space
+  /** Unit vector pointing into palm interior (toward curled fingers) in hand-local space. */
+  palmIn: Vector3;
+  palmWidthM: number;
+  palmLengthM: number;
+  /** Distance from `palmLocalPos` along `palmIn` to the actual inner palm skin surface (m). */
+  palmSkinSurfaceOffsetM: number;
+  /** 15 finger bone metas indexed by `localIdx - 1`. */
+  fingerBones: FingerBoneMeta[];
+  byFinger: Record<GripFingerName, [FingerBoneMeta, FingerBoneMeta, FingerBoneMeta]>;
+  /** Static palm skin vertices in `hand_{s}`-local space. */
+  palmSkinPts: Float32Array;
+  palmSkinHash: PointHash;
+  /** Finger skin vertices grouped by finger name and segment (0..2). */
+  fingerVerts: Record<GripFingerName, [HandSkinVertex[], HandSkinVertex[], HandSkinVertex[]]>;
+  hasSkinVertices: boolean;
+}
+
+function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): HandRigData {
+  const s = side === 'L' ? 'l' : 'r';
+  const handBoneName: 'hand_l' | 'hand_r' = side === 'L' ? 'hand_l' : 'hand_r';
+  const boneByName = new Map<string, Bone>(skeleton.bones.map((b) => [b.name, b]));
+  const handBone = boneByName.get(handBoneName);
+  if (!handBone) {
+    throw new Error(`grip-solver: skeleton missing ${handBoneName}`);
+  }
+
+  // Save current finger bone local rotations so we extract rest geometry cleanly, then restore.
+  const fingerBoneNames: string[] = [];
+  for (const f of GRIP_FINGER_NAMES) {
+    fingerBoneNames.push(`${f}_01_${s}`, `${f}_02_${s}`, `${f}_03_${s}`);
+  }
+
+  // Capture skeleton rest transforms from boneInverses when available (works even if skeleton is currently posed!)
+  root.updateMatrixWorld(true);
+  const skelIndex = new Map<string, number>(skeleton.bones.map((b, i) => [b.name, i]));
+  const handSkelIdx = skelIndex.get(handBoneName) ?? -1;
+
+  // Compute bind world matrix for any skeleton bone from inverse(boneInverses[i]) when valid
+  const hasBindInverses =
+    skeleton.boneInverses.length === skeleton.bones.length &&
+    handSkelIdx >= 0 &&
+    skeleton.boneInverses[handSkelIdx].determinant() !== 0;
+
+  const getBindWorld = (b: Bone): Matrix4 => {
+    const idx = skelIndex.get(b.name);
+    if (hasBindInverses && idx !== undefined) {
+      return skeleton.boneInverses[idx].clone().invert();
+    }
+    return b.matrixWorld.clone();
+  };
+
+  const handBindWorld = getBindWorld(handBone);
+  const invHandBindWorld = handBindWorld.clone().invert();
+
+  const bonePosInHand = (name: string): Vector3 => {
+    const b = boneByName.get(name);
+    if (!b) return new Vector3();
+    const rel = invHandBindWorld.clone().multiply(getBindWorld(b));
+    return new Vector3().setFromMatrixPosition(rel);
+  };
+
+  const idx1 = bonePosInHand(`index_01_${s}`);
+  const mid1 = bonePosInHand(`middle_01_${s}`);
+  const pnk1 = bonePosInHand(`pinky_01_${s}`);
+
+  const palmZ = mid1.clone();
+  const palmLengthM = Math.max(0.05, palmZ.length());
+  if (palmZ.lengthSq() < 1e-8) palmZ.set(0, -1, 0);
+  else palmZ.normalize();
+
+  const radial = idx1.clone().sub(pnk1);
+  const palmWidthM = Math.max(0.04, radial.length());
+  const palmY = radial.clone().addScaledVector(palmZ, -radial.dot(palmZ));
+  if (palmY.lengthSq() < 1e-8) palmY.set(0, 0, 1);
+  else palmY.normalize();
+
+  const palmX = new Vector3().crossVectors(palmY, palmZ).normalize();
+  palmY.crossVectors(palmZ, palmX).normalize();
+
+  const palmSign = side === 'R' ? 1 : -1;
+  const palmIn = palmX.clone().multiplyScalar(palmSign).normalize();
+  const palmLocalPos = mid1.clone().multiplyScalar(0.55).addScaledVector(palmIn, 0.014);
+  const palmLocalQuat = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(palmX, palmY, palmZ));
+
+  // Build 15 finger bone metas with exact hand-local rest matrices and anatomical flexion/spread axes
+  const localIdxByName = new Map<string, number>([[handBoneName, 0]]);
+  const fingerBones: FingerBoneMeta[] = [];
+  const byFinger = {} as Record<GripFingerName, [FingerBoneMeta, FingerBoneMeta, FingerBoneMeta]>;
+
+  let nextIdx = 1;
+  for (const f of GRIP_FINGER_NAMES) {
+    const segs: FingerBoneMeta[] = [];
+    for (let k = 0; k < 3; k++) {
+      const bName = `${f}_0${k + 1}_${s}`;
+      const b = boneByName.get(bName);
+      if (!b) throw new Error(`grip-solver: skeleton missing ${bName}`);
+      const localIdx = nextIdx++;
+      localIdxByName.set(bName, localIdx);
+      const parentLocalIdx = k === 0 ? 0 : localIdx - 1;
+      const bBindWorld = getBindWorld(b);
+      const restHandMatrix = invHandBindWorld.clone().multiply(bBindWorld);
+      const invRestHandMatrix = restHandMatrix.clone().invert();
+
+      const parentBindWorld = k === 0 ? handBindWorld : getBindWorld(boneByName.get(`${f}_0${k}_${s}`)!);
+      const restLocalMatrix = parentBindWorld.clone().invert().multiply(bBindWorld);
+      const restLocalPos = new Vector3();
+      const restLocalQuat = new Quaternion();
+      const restLocalScale = new Vector3();
+      restLocalMatrix.decompose(restLocalPos, restLocalQuat, restLocalScale);
+
+      // Compute bone direction in hand-local space (toward child bone, or inheriting from parent for _03)
+      const thisPos = new Vector3().setFromMatrixPosition(restHandMatrix);
+      let segDirHand: Vector3;
+      if (k < 2) {
+        const childPos = bonePosInHand(`${f}_0${k + 2}_${s}`);
+        segDirHand = childPos.clone().sub(thisPos);
+      } else {
+        const prevPos = bonePosInHand(`${f}_0${k}_${s}`);
+        segDirHand = thisPos.clone().sub(prevPos);
+      }
+      if (segDirHand.lengthSq() < 1e-8) segDirHand.copy(palmZ);
+      else segDirHand.normalize();
+
+      // Convert world/hand-local rotation axis into bone's OWN rest local frame
+      const restHandQuat = new Quaternion().setFromRotationMatrix(restHandMatrix);
+      const invRestHandQuat = restHandQuat.clone().invert();
+      const toBoneLocal = (handAxis: Vector3): Vector3 =>
+        handAxis.clone().normalize().applyQuaternion(invRestHandQuat).normalize();
+
+      let flexHandAxis: Vector3;
+      let spreadHandAxis: Vector3;
+      let opposeHandAxis: Vector3;
+
+      if (f === 'thumb') {
+        if (k === 0) {
+          // thumb_01 (CMC): flexAxis = palmar abduction (swings thumb out toward palmIn),
+          // opposeAxis = swings thumb across palm toward -palmY (fingers/ulnar side),
+          // spreadAxis = radial abduction away from index (+palmY)
+          flexHandAxis = new Vector3().crossVectors(segDirHand, palmIn);
+          if (flexHandAxis.lengthSq() < 1e-6) flexHandAxis.copy(palmY);
+          opposeHandAxis = new Vector3().crossVectors(segDirHand, palmY.clone().negate());
+          if (opposeHandAxis.lengthSq() < 1e-6) opposeHandAxis.copy(palmIn);
+          spreadHandAxis = new Vector3().crossVectors(segDirHand, palmY);
+          if (spreadHandAxis.lengthSq() < 1e-6) spreadHandAxis.copy(palmIn).negate();
+        } else {
+          // thumb_02 / thumb_03: bend inward toward palm/ulnar fingers
+          const thumbBendDir = palmY.clone().multiplyScalar(-0.82).addScaledVector(palmIn, 0.57).normalize();
+          flexHandAxis = new Vector3().crossVectors(segDirHand, thumbBendDir);
+          if (flexHandAxis.lengthSq() < 1e-6) flexHandAxis.copy(palmZ);
+          spreadHandAxis = palmIn.clone();
+          opposeHandAxis = segDirHand.clone();
+        }
+      } else {
+        // Non-thumb fingers: +flex curls segDir toward palmIn -> axis = segDir × palmIn
+        flexHandAxis = new Vector3().crossVectors(segDirHand, palmIn);
+        if (flexHandAxis.lengthSq() < 1e-6) flexHandAxis.copy(palmY);
+        // +spread fans away from middle finger: index moves +palmY, ring/pinky move -palmY
+        const spreadDir = f === 'index' ? palmY : palmY.clone().negate();
+        spreadHandAxis = new Vector3().crossVectors(segDirHand, spreadDir);
+        if (spreadHandAxis.lengthSq() < 1e-6) spreadHandAxis.copy(palmIn);
+        opposeHandAxis = segDirHand.clone();
+      }
+
+      const meta: FingerBoneMeta = {
+        finger: f,
+        seg: k as 0 | 1 | 2,
+        boneName: bName,
+        bone: b,
+        localIdx,
+        parentLocalIdx,
+        restLocalPos,
+        restLocalQuat,
+        restLocalScale,
+        restHandMatrix,
+        invRestHandMatrix,
+        restSegDirHand: segDirHand.clone(),
+        restHandQuat: restHandQuat.clone(),
+        flexAxisLocal: toBoneLocal(flexHandAxis),
+        spreadAxisLocal: toBoneLocal(spreadHandAxis),
+        opposeAxisLocal: toBoneLocal(opposeHandAxis),
+      };
+      fingerBones.push(meta);
+      segs.push(meta);
+    }
+    byFinger[f] = segs as [FingerBoneMeta, FingerBoneMeta, FingerBoneMeta];
+  }
+
+  // Extract hand & finger skin vertices from all SkinnedMeshes sharing this skeleton
+  const palmPtsList: number[] = [];
+  const fingerVerts: HandRigData['fingerVerts'] = {
+    thumb: [[], [], []],
+    index: [[], [], []],
+    middle: [[], [], []],
+    ring: [[], [], []],
+    pinky: [[], [], []],
+  };
+
+  // Map skeleton bone index -> local hand bone index (0..15, or -1 if outside this hand)
+  const skelToLocal = new Int8Array(skeleton.bones.length).fill(-1);
+  for (const [bName, locIdx] of localIdxByName.entries()) {
+    const si = skelIndex.get(bName);
+    if (si !== undefined) skelToLocal[si] = locIdx;
+  }
+
+  const tmpV = new Vector3();
+  root.traverse((obj) => {
+    const sm = obj as SkinnedMesh;
+    if (!sm.isSkinnedMesh || !sm.geometry || !sm.skeleton) return;
+    // Match skeleton by checking bone array overlap
+    const pos = sm.geometry.getAttribute('position');
+    const siAttr = sm.geometry.getAttribute('skinIndex');
+    const swAttr = sm.geometry.getAttribute('skinWeight');
+    if (!pos || !siAttr || !swAttr) return;
+
+    // Build per-mesh bone index map to our local hand table (0..15)
+    const meshBones = sm.skeleton.bones;
+    const meshToLocal = new Int8Array(meshBones.length).fill(-1);
+    let anyHandBone = false;
+    for (let bi = 0; bi < meshBones.length; bi++) {
+      const li = localIdxByName.get(meshBones[bi].name);
+      if (li !== undefined) {
+        meshToLocal[bi] = li;
+        anyHandBone = true;
+      }
+    }
+    if (!anyHandBone) return;
+
+    // Convert mesh bind positions into hand-local bind space: invHandBindWorld * bindMatrix
+    const meshToHandBind = invHandBindWorld.clone().multiply(sm.bindMatrix);
+
+    for (let v = 0; v < pos.count; v++) {
+      const i0 = siAttr.getX(v), i1 = siAttr.getY(v), i2 = siAttr.getZ(v), i3 = siAttr.getW(v);
+      const w0 = swAttr.getX(v), w1 = swAttr.getY(v), w2 = swAttr.getZ(v), w3 = swAttr.getW(v);
+      const l0 = i0 < meshToLocal.length ? meshToLocal[i0] : -1;
+      const l1 = i1 < meshToLocal.length ? meshToLocal[i1] : -1;
+      const l2 = i2 < meshToLocal.length ? meshToLocal[i2] : -1;
+      const l3 = i3 < meshToLocal.length ? meshToLocal[i3] : -1;
+      if (l0 < 0 && l1 < 0 && l2 < 0 && l3 < 0) continue;
+
+      // Determine leading bone among all influences (ignore vertices mostly on lowerarm)
+      let lead = -1;
+      let leadW = 0;
+      let handSum = 0;
+      const pairs: Array<[number, number]> = [[l0, w0], [l1, w1], [l2, w2], [l3, w3]];
+      for (const [li, w] of pairs) {
+        if (li >= 0 && w > 0) {
+          handSum += w;
+          if (w > leadW) {
+            leadW = w;
+            lead = li;
+          }
+        }
+      }
+      if (lead < 0 || handSum < 0.45) continue;
+
+      tmpV.fromBufferAttribute(pos, v).applyMatrix4(meshToHandBind);
+      if (lead === 0) {
+        palmPtsList.push(tmpV.x, tmpV.y, tmpV.z);
+      } else {
+        const meta = fingerBones[lead - 1];
+        // Normalize weights over local hand bones (fallback unmapped weights to hand_0)
+        const bTuple: [number, number, number, number] = [
+          l0 >= 0 ? l0 : 0,
+          l1 >= 0 ? l1 : 0,
+          l2 >= 0 ? l2 : 0,
+          l3 >= 0 ? l3 : 0,
+        ];
+        const wSum = w0 + w1 + w2 + w3 || 1;
+        const wTuple: [number, number, number, number] = [w0 / wSum, w1 / wSum, w2 / wSum, w3 / wSum];
+        fingerVerts[meta.finger][meta.seg].push({
+          bindHandPos: tmpV.clone(),
+          bones: bTuple,
+          weights: wTuple,
+          lead,
+        });
+      }
+    }
+  });
+
+  // Measure actual inner palm skin surface offset along palmIn relative to palmLocalPos!
+  let palmSkinSurfaceOffsetM = 0.0;
+  if (palmPtsList.length >= 15) {
+    const innerSamples: number[] = [];
+    for (let i = 0; i < palmPtsList.length; i += 3) {
+      const dx = palmPtsList[i] - palmLocalPos.x;
+      const dy = palmPtsList[i + 1] - palmLocalPos.y;
+      const dz = palmPtsList[i + 2] - palmLocalPos.z;
+      const alongZ = dx * palmZ.x + dy * palmZ.y + dz * palmZ.z;
+      const alongY = dx * palmY.x + dy * palmY.y + dz * palmY.z;
+      // Restrict to central palm pad region (away from wrist & thumb eminence)
+      if (Math.abs(alongZ) < palmLengthM * 0.35 && Math.abs(alongY) < palmWidthM * 0.45) {
+        innerSamples.push(dx * palmIn.x + dy * palmIn.y + dz * palmIn.z);
+      }
+    }
+    if (innerSamples.length >= 5) {
+      innerSamples.sort((a, b) => a - b);
+      // 85th percentile = palm inner skin surface
+      palmSkinSurfaceOffsetM = innerSamples[Math.floor(innerSamples.length * 0.85)];
+    }
+  }
+
+  // Fallback synthetic finger sample points if running on a skeleton-only / stick rig with no skinned hand mesh
+  const hasSkinVertices =
+    fingerVerts.index[0].length + fingerVerts.middle[0].length + fingerVerts.thumb[0].length >= 12;
+  if (!hasSkinVertices) {
+    for (const f of GRIP_FINGER_NAMES) {
+      const segs = byFinger[f];
+      for (let k = 0; k < 3; k++) {
+        const p0 = new Vector3().setFromMatrixPosition(segs[k].restHandMatrix);
+        const p1 =
+          k < 2
+            ? new Vector3().setFromMatrixPosition(segs[k + 1].restHandMatrix)
+            : p0.clone().addScaledVector(
+                p0.clone().sub(new Vector3().setFromMatrixPosition(segs[k - 1].restHandMatrix)).normalize(),
+                0.022,
+              );
+        const radius = f === 'thumb' ? 0.0085 : 0.007 - k * 0.001;
+        for (const frac of [0.25, 0.55, 0.85]) {
+          const base = p0.clone().lerp(p1, frac);
+          // Palmar pad sample point (offset toward palmIn by finger radius)
+          const pad = base.clone().addScaledVector(palmIn, radius);
+          fingerVerts[f][k].push({
+            bindHandPos: pad,
+            bones: [segs[k].localIdx, 0, 0, 0],
+            weights: [1, 0, 0, 0],
+            lead: segs[k].localIdx,
+          });
+        }
+      }
+    }
+  }
+
+  const palmSkinPts = new Float32Array(palmPtsList);
+  const palmSkinHash = buildPointHash(palmSkinPts, 0.008);
+
+  return {
+    side,
+    handBoneName,
+    handBone,
+    palmLocalPos,
+    palmLocalQuat,
+    palmX,
+    palmY,
+    palmZ,
+    palmIn,
+    palmWidthM,
+    palmLengthM,
+    palmSkinSurfaceOffsetM,
+    fingerBones,
+    byFinger,
+    palmSkinPts,
+    palmSkinHash,
+    fingerVerts,
+    hasSkinVertices,
+  };
+}
+
+// ---- Auto-Seat Weapon Into Palm Frame ----------------------------------------------------------
+
+/**
+ * Computes `gripOffset`, `gripRotationDeg`, `offHandSocket`, and `tipOffset` in canonical palm-frame
+ * coordinates (`FpsPropMountConfig`) so the detected handle lies cleanly along the recipe's palm line
+ * and sits `0.5 mm` flush against the measured palm skin surface.
+ */
+export function autoSeatWeaponInPalm(
+  handle: DetectedWeaponHandle,
+  hand: Pick<HandRigData, 'side' | 'palmWidthM' | 'palmLengthM' | 'palmSkinSurfaceOffsetM'>,
+  recipe: GripRecipe,
+  options: AutoSeatOptions = {},
+): Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'> {
+  const stopRule = options.stopRule ?? recipe.stopRule;
+  const flip = options.flip === true;
+  const rollRad = (options.rollDeg ?? 0) * DEG;
+  const slideM = options.slideM ?? 0;
+  const depthBiasM = options.depthBiasM ?? 0;
+
+  // Handle basis in prop-local space: Y_h = handle.axis, Z_h = perp(handle.forwardAxis), X_h = Y_h × Z_h
+  const hY = new Vector3(...handle.axis).normalize();
+  if (flip) hY.negate();
+  let hZ = new Vector3(...handle.forwardAxis).normalize();
+  hZ.addScaledVector(hY, -hZ.dot(hY));
+  if (hZ.lengthSq() < 1e-6) {
+    hZ = Math.abs(hY.z) < 0.9 ? new Vector3(0, 0, 1) : new Vector3(1, 0, 0);
+    hZ.addScaledVector(hY, -hZ.dot(hY));
+  }
+  hZ.normalize();
+  const hX = new Vector3().crossVectors(hY, hZ).normalize();
+  hZ.crossVectors(hX, hY).normalize();
+  const propHandleBasis = new Matrix4().makeBasis(hX, hY, hZ);
+  const qPropHandle = new Quaternion().setFromRotationMatrix(propHandleBasis);
+
+  // Target orientation of the handle inside canonical palm frame:
+  // Canonical palm frame has +Y = radial (pinky -> index), +Z = distal, +X = palm normal.
+  // Recipe pitch tilts +Y forward toward +Z (`rotation.x = +handlePitchDeg`), yaw tilts around Z.
+  const qTarget = new Quaternion().setFromEuler(
+    new Euler(recipe.handlePitchDeg * DEG, 0, recipe.handleYawDeg * DEG, 'XYZ'),
+  );
+  if (Math.abs(rollRad) > 1e-6) {
+    qTarget.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rollRad));
+  }
+
+  // Rotation applied to prop inside canonical palm frame: qMount * qPropHandle = qTarget
+  const qMount = qTarget.clone().multiply(qPropHandle.clone().invert()).normalize();
+  const euler = new Euler().setFromQuaternion(qMount, 'XYZ');
+
+  // Slide along handle axis according to stop rule relative to palm width
+  const palmHalfW = hand.palmWidthM * 0.5;
+  let axisSlide = slideM;
+  const guardDist = flip ? handle.buttOffsetM : handle.guardOffsetM;
+  const buttDist = flip ? handle.guardOffsetM : handle.buttOffsetM;
+  if (stopRule === 'guard') {
+    // Place upper (index/radial) side of palm cleanly below the crossguard thickness,
+    // compensating for the forward quillon drop when the sword is pitched forward (`handlePitchDeg`).
+    const pitchDrop = 0.065 * Math.sin(Math.abs(recipe.handlePitchDeg) * DEG);
+    axisSlide += (palmHalfW + 0.024 + pitchDrop) - guardDist;
+    // Clamp so handle center stays within reasonable reach of palm
+    axisSlide = Math.max(-handle.lengthM * 0.48, Math.min(handle.lengthM * 0.48, axisSlide));
+  } else if (stopRule === 'butt') {
+    // Place lower (pinky/ulnar) side of palm ~8mm above the butt/pommel
+    axisSlide += buttDist - (palmHalfW + 0.008);
+    axisSlide = Math.max(-handle.lengthM * 0.45, Math.min(handle.lengthM * 0.45, axisSlide));
+  } else if (stopRule === 'trigger') {
+    // Seat high under the pistol tang (near top of grip)
+    axisSlide += (palmHalfW * 0.72) - guardDist * 0.85;
+    axisSlide = Math.max(-0.04, Math.min(0.04, axisSlide));
+  }
+
+  // Desired point on handle (in prop-local space) that should land at palm target point
+  const handlePointLocal = new Vector3(...handle.center).addScaledVector(hY, -axisSlide);
+
+  // Desired palm-frame target position:
+  // Palm-inward sign in canonical palm frame is +1 for R, -1 for L
+  const palmSign = hand.side === 'R' ? 1 : -1;
+  const palmSurfaceX = (hand.palmSkinSurfaceOffsetM + handle.radiusM + 0.0005 + depthBiasM) * palmSign;
+  const palmTarget = new Vector3(
+    palmSurfaceX + recipe.palmLineFrac[0] * hand.palmWidthM * palmSign,
+    recipe.palmLineFrac[1] * hand.palmWidthM,
+    recipe.palmLineFrac[2] * hand.palmLengthM,
+  );
+
+  // Since mounted prop transform is: p_palm = gripOffset + qMount * p_local,
+  // we want: gripOffset + qMount * handlePointLocal = palmTarget => gripOffset = palmTarget - qMount * handlePointLocal
+  const gripOffsetVec = palmTarget.clone().sub(handlePointLocal.clone().applyQuaternion(qMount));
+
+  const r4 = (n: number) => Math.round(n * 10000) / 10000;
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+
+  return {
+    gripOffset: [r4(gripOffsetVec.x), r4(gripOffsetVec.y), r4(gripOffsetVec.z)],
+    gripRotationDeg: [r2(euler.x * RAD), r2(euler.y * RAD), r2(euler.z * RAD)],
+    offHandSocket: [...handle.offHandLocal],
+    tipOffset: [...handle.tipLocal],
+  };
+}
+
+// ---- Contact-Driven Per-Phalanx Finger Solver (Hand-Local Space) -------------------------------
+
+function buildPropTriSoupInHandSpace(
+  propGeom: ExtractedPropGeometry,
+  hand: HandRigData,
+  mount: Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg'>,
+): TriSoup {
+  const mPalm = new Matrix4().compose(hand.palmLocalPos, hand.palmLocalQuat, new Vector3(1, 1, 1));
+  const qGrip = new Quaternion().setFromEuler(
+    new Euler(
+      mount.gripRotationDeg[0] * DEG,
+      mount.gripRotationDeg[1] * DEG,
+      mount.gripRotationDeg[2] * DEG,
+      'XYZ',
+    ),
+  );
+  const mGrip = new Matrix4().compose(new Vector3(...mount.gripOffset), qGrip, new Vector3(1, 1, 1));
+  const mPropToHand = mPalm.multiply(mGrip);
+
+  const src = propGeom.triangles;
+  const out = new Float32Array(src.length);
+  const v = new Vector3();
+  for (let i = 0; i < src.length; i += 3) {
+    v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(mPropToHand);
+    out[i] = v.x;
+    out[i + 1] = v.y;
+    out[i + 2] = v.z;
+  }
+  return buildTriSpatialHash(out, 0.012);
+}
+
+interface FingerPoseAngles {
+  flex: [number, number, number];
+  spread: number;
+  oppose: number;
+}
+
+function computeThumbSequentialQuats(
+  hand: HandRigData,
+  recipe: GripRecipe,
+  flexDeg: [number, number, number],
+  spreadDeg: number,
+): [Quaternion, Quaternion, Quaternion] {
+  const [m0, m1, m2] = hand.byFinger.thumb;
+  const alongHand = hand.palmZ;
+  const acrossAxis = hand.palmY.clone().negate(); // index -> pinky (ulnar)
+  const palmNormal = hand.palmIn;
+  const rollSign = hand.side === 'L' ? 1 : -1;
+
+  // Anatomical goal directions in hand-local space (matching MPFB2 sequential thumb wrap)
+  let g1: Vector3;
+  let g2: Vector3;
+  let g3: Vector3;
+  if (recipe.thumbStyle === 'along_shaft') {
+    // Pistol / dagger / rifle: thumb rests forward-outward bracing along the side of frame/hilt
+    g1 = alongHand.clone().multiplyScalar(0.55).addScaledVector(acrossAxis, -0.35).addScaledVector(palmNormal, 0.76).normalize();
+    g2 = alongHand.clone().multiplyScalar(0.76).addScaledVector(acrossAxis, -0.05).addScaledVector(palmNormal, 0.65).normalize();
+    g3 = alongHand.clone().multiplyScalar(0.84).addScaledVector(acrossAxis, 0.35).addScaledVector(palmNormal, 0.41).normalize();
+  } else if (recipe.thumbStyle === 'relaxed') {
+    g1 = alongHand.clone().multiplyScalar(0.45).addScaledVector(acrossAxis, -0.52).addScaledVector(palmNormal, 0.72).normalize();
+    g2 = alongHand.clone().multiplyScalar(0.62).addScaledVector(acrossAxis, -0.15).addScaledVector(palmNormal, 0.77).normalize();
+    g3 = alongHand.clone().multiplyScalar(0.55).addScaledVector(acrossAxis, 0.65).addScaledVector(palmNormal, 0.52).normalize();
+  } else {
+    // lock_over (sword / axe / fist) and oppose (staff / torch):
+    // CMC lifts out in front of palm (+palmIn), MCP clears radial side of index, IP lays flat across front face
+    g1 = alongHand.clone().multiplyScalar(0.32).addScaledVector(acrossAxis, -0.40).addScaledVector(palmNormal, 0.86).normalize();
+    g2 = alongHand.clone().multiplyScalar(0.52).addScaledVector(acrossAxis, 0.09).addScaledVector(palmNormal, 0.85).normalize();
+    g3 = alongHand.clone().multiplyScalar(0.24).addScaledVector(acrossAxis, 0.97).addScaledVector(palmNormal, -0.05).normalize();
+  }
+
+  // Convert normalized fractions from flexDeg (capped cleanly by ContactPose/AAOS limits)
+  const f0 = Math.max(0, Math.min(1, flexDeg[0] / 62));
+  const f1 = Math.max(0, Math.min(1, flexDeg[1] / 48));
+  const f2 = Math.max(0, Math.min(1, Math.min(62, flexDeg[2]) / 62));
+
+  const d1 = m0.restSegDirHand;
+  const d2 = m1.restSegDirHand;
+
+  const q1Full = new Quaternion().setFromUnitVectors(d1, g1);
+  q1Full.premultiply(new Quaternion().setFromAxisAngle(g1, rollSign * -16 * DEG));
+  const q1Hand = new Quaternion().slerpQuaternions(new Quaternion(), q1Full, f0);
+  if (Math.abs(spreadDeg) > 1e-4) {
+    // Small radial spread offset around palmNormal
+    q1Hand.premultiply(new Quaternion().setFromAxisAngle(palmNormal, -rollSign * spreadDeg * 0.5 * DEG));
+  }
+
+  const d2After1 = d2.clone().applyQuaternion(q1Hand);
+  const q2Full = new Quaternion().setFromUnitVectors(d2After1, g2);
+  const q2HandDelta = new Quaternion().slerpQuaternions(new Quaternion(), q2Full, f1);
+  const q12Hand = q2HandDelta.clone().multiply(q1Hand);
+
+  const d3After12 = d2.clone().applyQuaternion(q12Hand);
+  const q3Full = new Quaternion().setFromUnitVectors(d3After12, g3);
+  // Enforce hard 62° ContactPose IP flexion cap
+  const q3Angle = 2 * Math.acos(Math.min(1, Math.abs(q3Full.w)));
+  const maxIpRad = 62 * DEG;
+  const ipScale = q3Angle > maxIpRad ? maxIpRad / q3Angle : 1;
+  const q3HandDelta = new Quaternion().slerpQuaternions(new Quaternion(), q3Full, f2 * ipScale);
+
+  // Convert hand-space sequential deltas into each bone's local quaternion:
+  // If parent has hand-space delta qParentDelta and child adds hand-space delta qChildDelta,
+  // then in bone's rest-local frame: qLocal = restLocalQuat * inv(restHandQuat) * (inv(qParentDelta) * qChildDelta * qParentDelta) * restHandQuat
+  const handDeltaToLocal = (meta: FingerBoneMeta, deltaHand: Quaternion): Quaternion => {
+    const invR = meta.restHandQuat.clone().invert();
+    const localDelta = invR.clone().multiply(deltaHand).multiply(meta.restHandQuat);
+    return meta.restLocalQuat.clone().multiply(localDelta).normalize();
+  };
+
+  const q1Local = handDeltaToLocal(m0, q1Hand);
+  const q2RelHand = q1Hand.clone().invert().multiply(q2HandDelta).multiply(q1Hand);
+  const q2Local = handDeltaToLocal(m1, q2RelHand);
+  const q3RelHand = q12Hand.clone().invert().multiply(q3HandDelta).multiply(q12Hand);
+  const q3Local = handDeltaToLocal(m2, q3RelHand);
+
+  return [q1Local, q2Local, q3Local];
+}
+
+function computeHandBoneMatrices(
+  hand: HandRigData,
+  angles: Record<GripFingerName, FingerPoseAngles>,
+  recipe?: GripRecipe,
+): { localQuats: Quaternion[]; handMats: Matrix4[]; skinMats: Matrix4[] } {
+  const localQuats: Quaternion[] = new Array(16);
+  const handMats: Matrix4[] = new Array(16);
+  const skinMats: Matrix4[] = new Array(16);
+  handMats[0] = new Matrix4(); // identity (hand_local)
+  skinMats[0] = new Matrix4(); // identity (hand_0 doesn't move in hand-local space)
+  localQuats[0] = new Quaternion();
+
+  const thumbQuats = recipe
+    ? computeThumbSequentialQuats(hand, recipe, angles.thumb.flex, angles.thumb.spread - recipe.spreadDeg.thumb)
+    : null;
+
+  const qSpread = new Quaternion();
+  const qOpp = new Quaternion();
+  const qFlex = new Quaternion();
+  const mLocal = new Matrix4();
+
+  for (const meta of hand.fingerBones) {
+    const a = angles[meta.finger];
+    let q: Quaternion;
+    if (meta.finger === 'thumb' && thumbQuats) {
+      q = thumbQuats[meta.seg];
+    } else {
+      q = meta.restLocalQuat.clone();
+      if (meta.seg === 0) {
+        if (Math.abs(a.spread) > 1e-5) {
+          qSpread.setFromAxisAngle(meta.spreadAxisLocal, a.spread * DEG);
+          q.multiply(qSpread);
+        }
+        if (meta.finger === 'thumb' && Math.abs(a.oppose) > 1e-5) {
+          qOpp.setFromAxisAngle(meta.opposeAxisLocal, a.oppose * DEG);
+          q.multiply(qOpp);
+        }
+      }
+      const flexDeg = a.flex[meta.seg];
+      if (Math.abs(flexDeg) > 1e-5) {
+        qFlex.setFromAxisAngle(meta.flexAxisLocal, flexDeg * DEG);
+        q.multiply(qFlex);
+      }
+      q.normalize();
+    }
+    localQuats[meta.localIdx] = q;
+    mLocal.compose(meta.restLocalPos, q, meta.restLocalScale);
+    const hm = new Matrix4().multiplyMatrices(handMats[meta.parentLocalIdx], mLocal);
+    handMats[meta.localIdx] = hm;
+    skinMats[meta.localIdx] = new Matrix4().multiplyMatrices(hm, meta.invRestHandMatrix);
+  }
+  return { localQuats, handMats, skinMats };
+}
+
+function skinFingerVerts(verts: HandSkinVertex[], skinMats: Matrix4[], out: Float32Array): void {
+  for (let i = 0; i < verts.length; i++) {
+    const hv = verts[i];
+    const px = hv.bindHandPos.x, py = hv.bindHandPos.y, pz = hv.bindHandPos.z;
+    let ox = 0, oy = 0, oz = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = hv.weights[k];
+      if (w <= 0) continue;
+      const e = skinMats[hv.bones[k]].elements;
+      ox += w * (e[0] * px + e[4] * py + e[8] * pz + e[12]);
+      oy += w * (e[1] * px + e[5] * py + e[9] * pz + e[13]);
+      oz += w * (e[2] * px + e[6] * py + e[10] * pz + e[14]);
+    }
+    out[i * 3] = ox;
+    out[i * 3 + 1] = oy;
+    out[i * 3 + 2] = oz;
+  }
+}
+
+function solveFingerPoseAgainstObstacles(
+  hand: HandRigData,
+  recipe: GripRecipe,
+  propSoup: TriSoup | null,
+  clearanceM: number,
+  tweaks: FingerTweakMap = {},
+): {
+  angles: Record<GripFingerName, FingerPoseAngles>;
+  localQuats: Quaternion[];
+  fingers: Record<GripFingerName, FingerFitReport>;
+  score: number;
+  touchingCount: number;
+  maxPenetrationMm: number;
+  missedFingers: GripFingerName[];
+} {
+  const angles = {} as Record<GripFingerName, FingerPoseAngles>;
+  for (const f of GRIP_FINGER_NAMES) {
+    const tw = tweaks[f];
+    angles[f] = {
+      flex: [0, 0, 0],
+      spread: recipe.spreadDeg[f] + (tw?.spreadDeg ?? 0),
+      oppose: f === 'thumb' ? recipe.thumbOpposeDeg : 0,
+    };
+  }
+
+  // Empty relaxed/open hand shapes: directly apply measured Lee & Jung / open angles with collision guard
+  const settledFingerHashes: Partial<Record<GripFingerName, PointHash>> = {};
+  const fingerContacts: Record<GripFingerName, FingerFitReport['contact']> = {
+    thumb: 'none',
+    index: 'none',
+    middle: 'none',
+    ring: 'none',
+    pinky: 'none',
+  };
+
+  // Pre-allocate scratch buffers for skinning each finger's active segments
+  const fingerAllVerts = {} as Record<GripFingerName, HandSkinVertex[]>;
+  const fingerOuterVerts = {} as Record<GripFingerName, HandSkinVertex[]>;
+  const fingerBuf = {} as Record<GripFingerName, Float32Array>;
+  const fingerOuterBuf = {} as Record<GripFingerName, Float32Array>;
+  for (const f of GRIP_FINGER_NAMES) {
+    const all = [...hand.fingerVerts[f][0], ...hand.fingerVerts[f][1], ...hand.fingerVerts[f][2]];
+    // Exclude proximal seg 0 (which shares interdigital knuckle-web skin with adjacent fingers!)
+    const outer = [...hand.fingerVerts[f][1], ...hand.fingerVerts[f][2]];
+    fingerAllVerts[f] = all;
+    fingerOuterVerts[f] = outer;
+    fingerBuf[f] = new Float32Array(all.length * 3);
+    fingerOuterBuf[f] = new Float32Array(outer.length * 3);
+  }
+
+  const checkFingerCollision = (
+    f: GripFingerName,
+    fromSeg: number,
+    skinMats: Matrix4[],
+    checkProp: boolean,
+    checkNeighbors: GripFingerName[],
+    propThreshold: number,
+  ): { hit: boolean; kind: FingerFitReport['contact']; minPropDist: number; minAnyDist: number } => {
+    // Gather vertices from `fromSeg`..2 (moving bone + distal child segments)
+    const segVerts = hand.fingerVerts[f];
+    let minPropDist = Infinity;
+    let minPalmDist = Infinity;
+    let minNeighDist = Infinity;
+    const probeR = Math.max(propThreshold * 2.2, 0.006);
+
+    for (let s = fromSeg; s <= 2; s++) {
+      const list = segVerts[s];
+      // Stride slightly on high-density meshes during stepping for speed
+      const stride = list.length > 72 ? 2 : 1;
+      for (let i = 0; i < list.length; i += stride) {
+        const hv = list[i];
+        const px = hv.bindHandPos.x, py = hv.bindHandPos.y, pz = hv.bindHandPos.z;
+        let ox = 0, oy = 0, oz = 0;
+        for (let k = 0; k < 4; k++) {
+          const w = hv.weights[k];
+          if (w <= 0) continue;
+          const e = skinMats[hv.bones[k]].elements;
+          ox += w * (e[0] * px + e[4] * py + e[8] * pz + e[12]);
+          oy += w * (e[1] * px + e[5] * py + e[9] * pz + e[13]);
+          oz += w * (e[2] * px + e[6] * py + e[10] * pz + e[14]);
+        }
+        if (checkProp && propSoup) {
+          const dp = queryTriSoupMinDist(propSoup, ox, oy, oz, probeR);
+          if (dp < minPropDist) minPropDist = dp;
+        }
+        // Only check palm & neighbor-finger collision on middle/distal phalanges (s >= 1)
+        // because proximal seg 0 shares the continuous interdigital knuckle web with palm & adjacent fingers!
+        if (s >= 1 && hand.palmSkinPts.length > 0) {
+          const dpl = queryPointHashMinDist(hand.palmSkinHash, ox, oy, oz, probeR);
+          if (dpl < minPalmDist) minPalmDist = dpl;
+        }
+        if (s >= 1) {
+          for (const nf of checkNeighbors) {
+            const nh = settledFingerHashes[nf];
+            if (!nh) continue;
+            const dn = queryPointHashMinDist(nh, ox, oy, oz, probeR);
+            if (dn < minNeighDist) minNeighDist = dn;
+          }
+        }
+      }
+    }
+
+    const skinClear = clearanceM * 1.4;
+    if (minPropDist <= propThreshold) return { hit: true, kind: 'prop', minPropDist, minAnyDist: minPropDist };
+    if (minPalmDist <= skinClear) return { hit: true, kind: 'palm', minPropDist, minAnyDist: minPalmDist };
+    if (minNeighDist <= skinClear) return { hit: true, kind: 'finger', minPropDist, minAnyDist: minNeighDist };
+    return {
+      hit: false,
+      kind: 'none',
+      minPropDist,
+      minAnyDist: Math.min(minPropDist, minPalmDist, minNeighDist),
+    };
+  };
+
+  // Close the 4 non-thumb fingers first: middle -> index -> ring -> pinky (MeshGrip ordering)
+  const fingerOrder: Array<Exclude<GripFingerName, 'thumb'>> = ['middle', 'index', 'ring', 'pinky'];
+  const neighborsOf: Record<GripFingerName, GripFingerName[]> = {
+    middle: [],
+    index: ['middle'],
+    ring: ['middle'],
+    pinky: ['ring'],
+    thumb: ['index', 'middle'],
+  };
+
+  // Coarse scan uses a slightly wider capture band (2.4mm radius = 4.8mm shell) with 1.5° steps
+  // so fast-moving fingertips (~2.2mm/step at seg 0) can NEVER tunnel across a thin weapon face!
+  const stepDeg = 1.5;
+  const coarsePropThreshold = Math.max(clearanceM, 0.0024);
+
+  for (const f of fingerOrder) {
+    const lim = ANATOMICAL_JOINT_LIMITS[f];
+    const tw = tweaks[f];
+    const curlBias = tw?.curlDeg ?? 0;
+    const isTriggerIndex = f === 'index' && (recipe.triggerMode === 'guard' || recipe.triggerMode === 'trigger');
+    const caps: [number, number, number] = [
+      Math.max(lim.minFlex[0], Math.min(lim.maxFlex[0], recipe.fingerCapsDeg[f][0] + curlBias * 0.45)),
+      Math.max(lim.minFlex[1], Math.min(lim.maxFlex[1], recipe.fingerCapsDeg[f][1] + curlBias * 0.45)),
+      Math.max(lim.minFlex[2], Math.min(lim.maxFlex[2], recipe.fingerCapsDeg[f][2] + curlBias * 0.3)),
+    ];
+
+    let bestContact: FingerFitReport['contact'] = 'none';
+    const checkProp = Boolean(propSoup) && (recipe.kind === 'weapon' || isTriggerIndex);
+
+    // Phase 0: Coupled natural curl of MCP (`seg 0`) + PIP (`seg 1`) together so the finger tucks
+    // smoothly around the hilt instead of sweeping a rigid 8cm straight stick into sword crossguards!
+    if (caps[0] > 0 && caps[1] > 0) {
+      // Detect an overhanging guard/quillon at u=0: distal phalanges (`s >= 1`) hit while proximal (`s === 0`)
+      // is clear of the shaft. Only in that overhanging-guard case do we wait for distal to curl under it.
+      const initMats = computeHandBoneMatrices(hand, angles, recipe).skinMats;
+      const initDistalHit = checkFingerCollision(f, 1, initMats, checkProp, neighborsOf[f], coarsePropThreshold).hit;
+      const initAnyHit = checkFingerCollision(f, 0, initMats, checkProp, neighborsOf[f], coarsePropThreshold).hit;
+      // Check if proximal seg 0 alone is hitting (thick shaft touching knuckle base)
+      let initProxHit = false;
+      if (initAnyHit && checkProp && propSoup) {
+        const seg0 = hand.fingerVerts[f][0];
+        for (let i = 0; i < seg0.length; i++) {
+          const hv = seg0[i];
+          const d = queryTriSoupMinDist(propSoup, hv.bindHandPos.x, hv.bindHandPos.y, hv.bindHandPos.z, coarsePropThreshold);
+          if (d <= coarsePropThreshold) {
+            initProxHit = true;
+            break;
+          }
+        }
+      }
+      let clearedStart = !(initDistalHit && !initProxHit);
+      let prevU = 0;
+      let hitU = -1;
+      let hitKind: FingerFitReport['contact'] = 'none';
+      const steps = Math.max(1, Math.ceil(Math.max(caps[0], caps[1]) / stepDeg));
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        angles[f].flex[0] = caps[0] * u;
+        angles[f].flex[1] = caps[1] * u * 0.9;
+        angles[f].flex[2] = caps[2] * u * 0.55;
+        const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+        const col = checkFingerCollision(f, 0, skinMats, checkProp, neighborsOf[f], coarsePropThreshold);
+        if (!clearedStart) {
+          if (!col.hit) {
+            clearedStart = true;
+            prevU = u;
+          }
+          continue;
+        }
+        if (col.hit) {
+          hitU = u;
+          hitKind = col.kind;
+          break;
+        }
+        prevU = u;
+      }
+      if (hitU >= 0) {
+        let lo = prevU;
+        let hi = hitU;
+        for (let b = 0; b < 6; b++) {
+          const mid = (lo + hi) * 0.5;
+          angles[f].flex[0] = caps[0] * mid;
+          angles[f].flex[1] = caps[1] * mid * 0.9;
+          angles[f].flex[2] = caps[2] * mid * 0.55;
+          const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+          const col = checkFingerCollision(f, 0, skinMats, checkProp, neighborsOf[f], clearanceM);
+          if (col.hit) hi = mid;
+          else lo = mid;
+        }
+        angles[f].flex[0] = caps[0] * lo;
+        angles[f].flex[1] = caps[1] * lo * 0.9;
+        angles[f].flex[2] = caps[2] * lo * 0.55;
+        if (hitKind === 'prop' || bestContact === 'none') bestContact = hitKind;
+      } else {
+        angles[f].flex[0] = caps[0];
+        angles[f].flex[1] = caps[1] * 0.9;
+        angles[f].flex[2] = caps[2] * 0.55;
+      }
+    }
+
+    // Phase 1: Tighten each distal phalanx (`seg 1 -> seg 2`) individually until snug surface contact
+    for (let seg = 1 as 1 | 2; seg <= 2; seg = (seg + 1) as 1 | 2) {
+      const cap = caps[seg];
+      const startDeg = angles[f].flex[seg];
+      if (cap <= startDeg + 0.1) continue;
+      let prevAngle = startDeg;
+      let hitAngle = -1;
+      let hitKind: FingerFitReport['contact'] = 'none';
+
+      for (let deg = startDeg + stepDeg; deg <= cap + 1e-4; deg += stepDeg) {
+        const testDeg = Math.min(cap, deg);
+        angles[f].flex[seg] = testDeg;
+        const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+        const col = checkFingerCollision(f, seg, skinMats, checkProp, neighborsOf[f], coarsePropThreshold);
+        if (col.hit) {
+          hitAngle = testDeg;
+          hitKind = col.kind;
+          break;
+        }
+        prevAngle = testDeg;
+      }
+
+      if (hitAngle >= 0) {
+        let lo = prevAngle;
+        let hi = hitAngle;
+        for (let b = 0; b < 6; b++) {
+          const mid = (lo + hi) * 0.5;
+          angles[f].flex[seg] = mid;
+          const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+          const col = checkFingerCollision(f, seg, skinMats, checkProp, neighborsOf[f], clearanceM);
+          if (col.hit) hi = mid;
+          else lo = mid;
+        }
+        angles[f].flex[seg] = lo;
+        if (hitKind === 'prop' || bestContact === 'none') bestContact = hitKind;
+      } else {
+        angles[f].flex[seg] = cap;
+      }
+    }
+
+    fingerContacts[f] = bestContact;
+    // Register this finger's settled outer phalanx skin (seg 1..2) for subsequent neighbor/thumb checks
+    const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+    skinFingerVerts(fingerOuterVerts[f], skinMats, fingerOuterBuf[f]);
+    settledFingerHashes[f] = buildPointHash(fingerOuterBuf[f], 0.008);
+  }
+
+  // Close THUMB LAST (MeshGrip rule: swing CMC palmar abduction first, then flex MCP & IP capped at 62°)
+  {
+    const lim = ANATOMICAL_JOINT_LIMITS.thumb;
+    const tw = tweaks.thumb;
+    const curlBias = tw?.curlDeg ?? 0;
+    const caps: [number, number, number] = [
+      Math.max(lim.minFlex[0], Math.min(lim.maxFlex[0], Math.max(recipe.thumbAbductDeg, recipe.fingerCapsDeg.thumb[0]) + curlBias * 0.4)),
+      Math.max(lim.minFlex[1], Math.min(lim.maxFlex[1], recipe.fingerCapsDeg.thumb[1] + curlBias * 0.35)),
+      Math.max(lim.minFlex[2], Math.min(62, recipe.fingerCapsDeg.thumb[2] + curlBias * 0.3)), // 62° ContactPose IP cap!
+    ];
+    let thumbContact: FingerFitReport['contact'] = 'none';
+    const checkProp = Boolean(propSoup) && recipe.kind === 'weapon';
+    const thumbNeighbors: GripFingerName[] = recipe.thumbStyle === 'lock_over' || recipe.kind === 'empty' ? ['index', 'middle'] : ['index'];
+
+    // Stage 1: Lift thumb CMC (`thumb_01`) out to its recipe palmar abduction first so the thumb
+    // clears the handle/haft cleanly instead of getting trapped at rest inside a thick weapon!
+    angles.thumb.flex[0] = caps[0];
+
+    // Stage 2: Close `thumb_02` (MCP) and `thumb_03` (IP, capped at 62°) inward until skin contact.
+    for (let seg = 1 as 1 | 2; seg <= 2; seg = (seg + 1) as 1 | 2) {
+      const cap = caps[seg];
+      if (cap <= 0) {
+        angles.thumb.flex[seg] = cap;
+        continue;
+      }
+      let prevAngle = 0;
+      let hitAngle = -1;
+      let hitKind: FingerFitReport['contact'] = 'none';
+      for (let deg = stepDeg; deg <= cap + 1e-4; deg += stepDeg) {
+        const testDeg = Math.min(cap, deg);
+        angles.thumb.flex[seg] = testDeg;
+        const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+        const col = checkFingerCollision('thumb', seg, skinMats, checkProp, thumbNeighbors, coarsePropThreshold);
+        if (col.hit) {
+          hitAngle = testDeg;
+          hitKind = col.kind;
+          break;
+        }
+        prevAngle = testDeg;
+      }
+      if (hitAngle >= 0) {
+        let lo = prevAngle;
+        let hi = hitAngle;
+        for (let b = 0; b < 6; b++) {
+          const mid = (lo + hi) * 0.5;
+          angles.thumb.flex[seg] = mid;
+          const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+          const col = checkFingerCollision('thumb', seg, skinMats, checkProp, thumbNeighbors, clearanceM);
+          if (col.hit) hi = mid;
+          else lo = mid;
+        }
+        angles.thumb.flex[seg] = lo;
+        if (hitKind === 'prop' || thumbContact === 'none') thumbContact = hitKind;
+      } else {
+        angles.thumb.flex[seg] = cap;
+      }
+    }
+    fingerContacts.thumb = thumbContact;
+  }
+
+  // Final evaluation & fit score across all 5 fingers
+  const { localQuats, skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+  const fingers = {} as Record<GripFingerName, FingerFitReport>;
+  const missedFingers: GripFingerName[] = [];
+  let touchingCount = 0;
+  let maxPenetrationMm = 0;
+
+  for (const f of GRIP_FINGER_NAMES) {
+    skinFingerVerts(fingerAllVerts[f], skinMats, fingerBuf[f]);
+    let minPropDistM = Infinity;
+    if (propSoup) {
+      const pts = fingerBuf[f];
+      for (let i = 0; i < pts.length; i += 3) {
+        const d = queryTriSoupMinDist(propSoup, pts[i], pts[i + 1], pts[i + 2], 0.045);
+        if (d < minPropDistM) minPropDistM = d;
+      }
+    }
+    const minPropDistMm = propSoup && Number.isFinite(minPropDistM) ? Math.round(minPropDistM * 100) / 100 * 1000 / 1000 : null;
+    const minDistMmClean = propSoup && Number.isFinite(minPropDistM) ? Math.round(minPropDistM * 10000) / 10 : null;
+    const penMm =
+      propSoup && Number.isFinite(minPropDistM) && minPropDistM < clearanceM * 0.45
+        ? Math.round((clearanceM * 0.45 - minPropDistM) * 10000) / 10
+        : 0;
+    if (penMm > maxPenetrationMm) maxPenetrationMm = penMm;
+
+    const expectsWrap =
+      Boolean(propSoup) &&
+      recipe.kind === 'weapon' &&
+      !(f === 'index' && recipe.triggerMode === 'guard');
+    const touchedProp = minDistMmClean !== null && minDistMmClean <= 3.5;
+    const touchedAny = touchedProp || fingerContacts[f] !== 'none';
+    if (touchedAny) touchingCount++;
+    const missed = expectsWrap && !touchedProp && fingerContacts[f] === 'none';
+    if (missed) missedFingers.push(f);
+
+    void minPropDistMm;
+    fingers[f] = {
+      finger: f,
+      contact: touchedProp ? 'prop' : fingerContacts[f],
+      minPropDistMm: minDistMmClean,
+      penetrationMm: penMm,
+      flexDeg: [
+        Math.round(angles[f].flex[0] * 10) / 10,
+        Math.round(angles[f].flex[1] * 10) / 10,
+        Math.round(angles[f].flex[2] * 10) / 10,
+      ],
+      spreadDeg: Math.round(angles[f].spread * 10) / 10,
+      missed,
+    };
+  }
+
+  let score: number;
+  if (!propSoup || recipe.kind === 'empty') {
+    score = 96;
+  } else {
+    const expectedCount = recipe.triggerMode === 'guard' ? 4 : 5;
+    const contactScore = Math.min(1, (expectedCount - missedFingers.length) / expectedCount) * 85;
+    const clearanceScore = Math.max(0, 15 - maxPenetrationMm * 6);
+    score = Math.round(Math.max(0, Math.min(100, contactScore + clearanceScore)));
+  }
+
+  return { angles, localQuats, fingers, score, touchingCount, maxPenetrationMm, missedFingers };
+}
+
+function approximateScalarHandControls(
+  side: Side,
+  recipe: GripRecipe,
+  angles: Record<GripFingerName, FingerPoseAngles>,
+): ControlValues {
+  // Average flexion across middle/ring/pinky normalized to 0..1
+  let sumCurl = 0;
+  for (const f of ['middle', 'ring', 'pinky'] as const) {
+    const lim = ANATOMICAL_JOINT_LIMITS[f].maxFlex;
+    const a = angles[f].flex;
+    sumCurl += (a[0] / lim[0] + a[1] / lim[1] + a[2] / lim[2]) / 3;
+  }
+  const curl = Math.max(0, Math.min(1, Math.round((sumCurl / 3) * 100) / 100));
+
+  const avgSpread = (angles.index.spread + angles.ring.spread + angles.pinky.spread) / 3;
+  const spread = Math.max(-1, Math.min(1, Math.round(((avgSpread - 4) / 12) * 100) / 100));
+
+  const idxLim = ANATOMICAL_JOINT_LIMITS.index.maxFlex;
+  const idxCurl = (angles.index.flex[0] / idxLim[0] + angles.index.flex[1] / idxLim[1]) / 2;
+  const trigger =
+    recipe.triggerMode === 'guard'
+      ? -0.78
+      : Math.max(-1, Math.min(1, Math.round((idxCurl - curl) * 1.4 * 100) / 100));
+
+  const thumbNorm =
+    (angles.thumb.flex[0] / ANATOMICAL_JOINT_LIMITS.thumb.maxFlex[0] +
+      angles.thumb.flex[1] / ANATOMICAL_JOINT_LIMITS.thumb.maxFlex[1]) /
+    2;
+  const thumb = Math.max(-1, Math.min(1, Math.round((thumbNorm * 1.6 - 0.55) * 100) / 100));
+
+  return {
+    [`${side}.hand.curl`]: curl,
+    [`${side}.hand.spread`]: spread,
+    [`${side}.hand.trigger`]: trigger,
+    [`${side}.hand.thumb`]: thumb,
+  };
+}
+
+// ---- Public Entry Point: Solve Auto-Seat + Contact-Driven Grip ---------------------------------
+
+/**
+ * Runs handle detection (optional), palm-line weapon seating (optional), and contact-driven
+ * per-phalanx finger tightening with automatic micro-repairs.
+ *
+ * Works with any mounted weapon GLB, any procedural weapon proxy, OR `propObject = null`
+ * for anatomical empty-hand shapes (`fist`, `relaxed`, `open`).
+ */
+export function solveContactDrivenGrip(
+  root: Object3D,
+  skeleton: Skeleton,
+  side: Side,
+  propObject: Object3D | null,
+  options: SolveGripOptions = {},
+): GripSolveResult {
+  const recipeId: GripRecipeId = options.recipe ?? (propObject ? 'sword' : 'fist');
+  const recipe = GRIP_RECIPES[recipeId] ?? GRIP_RECIPES.sword;
+  const clearanceM = options.clearanceM ?? 0.0012;
+  const hand = extractHandRigData(root, skeleton, side);
+
+  let handle = options.handle;
+  let propGeom: ExtractedPropGeometry | null = null;
+  let mount = options.existingMount;
+
+  if (propObject && recipe.kind === 'weapon') {
+    propGeom = extractPropGeometry(propObject);
+    if (!handle) {
+      handle = detectWeaponHandle(propObject, {
+        pickPointLocal: options.pickPointLocal,
+        recipe: recipeId,
+      });
+    }
+    if (options.autoSeat !== false || !mount) {
+      mount = autoSeatWeaponInPalm(handle, hand, recipe, options.seat);
+    }
+  }
+
+  let bestMount = mount;
+  let bestPropSoup = propGeom && bestMount ? buildPropTriSoupInHandSpace(propGeom, hand, bestMount) : null;
+  let bestSolve = solveFingerPoseAgainstObstacles(hand, recipe, bestPropSoup, clearanceM, options.tweaks);
+  let repairsTried = 0;
+
+  // Automatic micro-repair pass (MeshGrip plan §7): if a weapon is mounted and any wrap finger missed,
+  // try up to 3 small depth/slide/spread adjustments and keep the highest-scoring fit.
+  if (
+    options.autoRepair !== false &&
+    propGeom &&
+    handle &&
+    bestMount &&
+    recipe.kind === 'weapon' &&
+    bestSolve.missedFingers.length > 0
+  ) {
+    const candidates: AutoSeatOptions[] = [
+      { ...options.seat, depthBiasM: (options.seat?.depthBiasM ?? 0) - 0.005 },
+      { ...options.seat, depthBiasM: (options.seat?.depthBiasM ?? 0) + 0.005 },
+      { ...options.seat, slideM: (options.seat?.slideM ?? 0) + 0.008 },
+    ];
+    for (const cand of candidates) {
+      repairsTried++;
+      const candMount = autoSeatWeaponInPalm(handle, hand, recipe, cand);
+      const candSoup = buildPropTriSoupInHandSpace(propGeom, hand, candMount);
+      const candSolve = solveFingerPoseAgainstObstacles(hand, recipe, candSoup, clearanceM, options.tweaks);
+      if (
+        candSolve.score > bestSolve.score ||
+        (candSolve.score === bestSolve.score && candSolve.missedFingers.length < bestSolve.missedFingers.length)
+      ) {
+        bestSolve = candSolve;
+        bestMount = candMount;
+        bestPropSoup = candSoup;
+        if (bestSolve.missedFingers.length === 0 && bestSolve.score >= 95) break;
+      }
+    }
+  }
+
+  // Pack solved finger bone local quaternions
+  const boneQuaternions: Record<string, [number, number, number, number]> = {};
+  for (const meta of hand.fingerBones) {
+    const q = bestSolve.localQuats[meta.localIdx];
+    boneQuaternions[meta.boneName] = [
+      Math.round(q.x * 1e6) / 1e6,
+      Math.round(q.y * 1e6) / 1e6,
+      Math.round(q.z * 1e6) / 1e6,
+      Math.round(q.w * 1e6) / 1e6,
+    ];
+    if (options.applyToSkeleton !== false) {
+      meta.bone.quaternion.copy(q);
+    }
+  }
+  if (options.applyToSkeleton !== false) {
+    hand.handBone.updateMatrixWorld(true);
+  }
+
+  const controls = approximateScalarHandControls(side, recipe, bestSolve.angles);
+  const handPose: SolvedHandGripPose = {
+    side,
+    recipe: recipeId,
+    boneQuaternions,
+    tweaks: options.tweaks && Object.keys(options.tweaks).length > 0 ? structuredClone(options.tweaks) : undefined,
+  };
+
+  // Compute prop transform directly in `hand_{l,r}` bone-local space for `grip.json`
+  const finalMount = bestMount ?? {
+    gripOffset: [0, 0, 0] as [number, number, number],
+    gripRotationDeg: [0, 0, 0] as [number, number, number],
+    offHandSocket: [0, 0, 0] as [number, number, number],
+    tipOffset: [0, 0, 0] as [number, number, number],
+  };
+  const qGrip = new Quaternion().setFromEuler(
+    new Euler(
+      finalMount.gripRotationDeg[0] * DEG,
+      finalMount.gripRotationDeg[1] * DEG,
+      finalMount.gripRotationDeg[2] * DEG,
+      'XYZ',
+    ),
+  );
+  const handLocalPos = hand.palmLocalPos
+    .clone()
+    .add(new Vector3(...finalMount.gripOffset).applyQuaternion(hand.palmLocalQuat));
+  const handLocalQuat = hand.palmLocalQuat.clone().multiply(qGrip).normalize();
+  const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
+
+  const gripJson: GripSocketExport = {
+    schema: 'asset-studio.grip/1',
+    side,
+    handBone: hand.handBoneName,
+    recipe: recipeId,
+    handLocal: {
+      position: [r5(handLocalPos.x), r5(handLocalPos.y), r5(handLocalPos.z)],
+      quaternion: [r5(handLocalQuat.x), r5(handLocalQuat.y), r5(handLocalQuat.z), r5(handLocalQuat.w)],
+    },
+    palmFrame: finalMount,
+    fingerQuaternions: boneQuaternions,
+    controls,
+    fit: {
+      score: bestSolve.score,
+      touchingCount: bestSolve.touchingCount,
+      maxPenetrationMm: bestSolve.maxPenetrationMm,
+      missedFingers: bestSolve.missedFingers,
+      repairsTried,
+    },
+    handle,
+  };
+
+  return {
+    side,
+    recipe: recipeId,
+    score: bestSolve.score,
+    touchingCount: bestSolve.touchingCount,
+    maxPenetrationMm: bestSolve.maxPenetrationMm,
+    missedFingers: bestSolve.missedFingers,
+    repairsTried,
+    fingers: bestSolve.fingers,
+    handPose,
+    controls,
+    mount: bestMount,
+    handle,
+    gripJson,
+  };
+}
+
+/**
+ * Applies a previously solved `SolvedHandGripPose` onto a skeleton's 15 finger bones.
+ */
+export function applySolvedHandGripPose(skeleton: Skeleton, pose: SolvedHandGripPose): void {
+  const byName = new Map<string, Bone>(skeleton.bones.map((b) => [b.name, b]));
+  for (const [name, q] of Object.entries(pose.boneQuaternions)) {
+    const b = byName.get(name);
+    if (b) b.quaternion.set(q[0], q[1], q[2], q[3]).normalize();
+  }
+  const hand = byName.get(pose.side === 'L' ? 'hand_l' : 'hand_r');
+  hand?.updateMatrixWorld(true);
+}
+
+/**
+ * Builds a single-pose `AnimationClip` named `grip` (or custom name) containing the 15 solved
+ * finger bone tracks, ready to append to a GLB or preview in an engine.
+ */
+export function buildGripAnimationClip(pose: SolvedHandGripPose, name = 'grip'): AnimationClip {
+  const tracks: QuaternionKeyframeTrack[] = [];
+  for (const [boneName, q] of Object.entries(pose.boneQuaternions)) {
+    tracks.push(new QuaternionKeyframeTrack(`${boneName}.quaternion`, [0, 0.1], [...q, ...q]));
+  }
+  return new AnimationClip(name, 0.1, tracks);
+}
+
+/**
+ * Parents a weapon/prop `Object3D` onto `handBone` using a solved `GripSocketExport` (or fallback
+ * `localPosition`/`localQuaternion` palm frame) without requiring callers to import `three`.
+ */
+export function mountPropWithGrip(
+  handBone: Bone,
+  propMesh: Object3D,
+  socket: { position: [number, number, number]; quaternion: [number, number, number, number] },
+): Object3D {
+  const holder = propMesh.clone(false);
+  holder.clear();
+  holder.name = 'mounted_grip_weapon';
+  holder.position.set(...socket.position);
+  holder.quaternion.set(...socket.quaternion);
+  holder.scale.set(1, 1, 1);
+  holder.add(propMesh);
+  handBone.add(holder);
+  return holder;
+}
