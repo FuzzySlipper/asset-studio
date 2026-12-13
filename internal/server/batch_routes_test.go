@@ -213,3 +213,96 @@ func TestAudioReviewMultipartMetadataAndNotes(t *testing.T) {
 		t.Fatalf("DELETE note status=%d", delResp.StatusCode)
 	}
 }
+
+func TestHubFeedCompatPayloadAndDirExpansion(t *testing.T) {
+	projDir := t.TempDir()
+	hubDir := t.TempDir()
+	subDir := filepath.Join(projDir, "proofs")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img1 := filepath.Join(subDir, "a.png")
+	img2 := filepath.Join(projDir, "b.png")
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if err := os.WriteFile(img1, png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(img2, png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		RepoRoot:    projDir,
+		HubStoreDir: hubDir,
+		PublicURL:   "http://192.168.1.10:7860",
+		HubMode:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Send legacy feed-send / art-proof-viewer payload (`paths`, `directory`, `note`, `sender`, `harness`, `tags`).
+	payload, _ := json.Marshal(map[string]any{
+		"title":     "Compat Feed Drop",
+		"note":      "Verify legacy payload",
+		"sender":    "rusty-dagger.lead",
+		"harness":   "claude-code",
+		"mode":      "side_by_side",
+		"tags":      []string{"knight", "v2"},
+		"paths":     []string{img2},
+		"directory": subDir,
+	})
+	resp, err := http.Post(ts.URL+"/api/feed", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/feed status=%d", resp.StatusCode)
+	}
+	var out struct {
+		OK       bool   `json:"ok"`
+		ID       string `json:"id"`
+		FeedURL  string `json:"feedUrl"`
+		FeedPath string `json:"feedPath"`
+		Entry    struct {
+			ID       string         `json:"id"`
+			Kind     string         `json:"kind"`
+			Mode     string         `json:"mode"`
+			Metadata map[string]any `json:"metadata"`
+			Items    []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+		} `json:"entry"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.ID == "" || out.Entry.ID != out.ID {
+		t.Fatalf("unexpected id/entry: %+v", out)
+	}
+	if out.Entry.Kind != "feed" || out.Entry.Mode != "side_by_side" {
+		t.Fatalf("unexpected kind/mode: %+v", out.Entry)
+	}
+	if len(out.Entry.Items) != 2 {
+		t.Fatalf("expected 2 items, got %+v", out.Entry.Items)
+	}
+	if out.Entry.Metadata["sender"] != "rusty-dagger.lead" || out.Entry.Metadata["harness"] != "claude-code" {
+		t.Fatalf("unexpected metadata: %+v", out.Entry.Metadata)
+	}
+	if out.FeedPath != "/?tab=feed&batch="+out.ID {
+		t.Fatalf("feedPath = %q", out.FeedPath)
+	}
+	if out.FeedURL != "http://192.168.1.10:7860/?tab=feed&batch="+out.ID {
+		t.Fatalf("feedUrl = %q", out.FeedURL)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -42,12 +43,15 @@ func isAudioReviewBatch(batch *store.ReviewBatch) bool {
 	return batch != nil && batch.Metadata != nil && batch.Metadata["audioReview"] != nil
 }
 
-func (s *Server) batchFeedURL(r *http.Request, batch *store.ReviewBatch) string {
-	base := s.batchBaseURL(r)
+func (s *Server) batchFeedPath(batch *store.ReviewBatch) string {
 	if batch != nil && batch.Project != "" {
-		return fmt.Sprintf("%s/?p=%s&tab=feed&batch=%s", base, url.QueryEscape(batch.Project), url.QueryEscape(batch.ID))
+		return fmt.Sprintf("/?p=%s&tab=feed&batch=%s", url.QueryEscape(batch.Project), url.QueryEscape(batch.ID))
 	}
-	return fmt.Sprintf("%s/?tab=feed&batch=%s", base, url.PathEscape(batch.ID))
+	return fmt.Sprintf("/?tab=feed&batch=%s", url.QueryEscape(batch.ID))
+}
+
+func (s *Server) batchFeedURL(r *http.Request, batch *store.ReviewBatch) string {
+	return s.batchBaseURL(r) + s.batchFeedPath(batch)
 }
 
 func (s *Server) batchListenURL(r *http.Request, batch *store.ReviewBatch) string {
@@ -293,7 +297,12 @@ func (s *Server) handleCreateReviewBatch(w http.ResponseWriter, r *http.Request,
 			Note        string         `json:"note"`
 			Mode        string         `json:"mode"`
 			Dir         string         `json:"dir"`
+			Directory   string         `json:"directory"`
 			Files       []string       `json:"files"`
+			Paths       []string       `json:"paths"`
+			Sender      string         `json:"sender"`
+			Harness     string         `json:"harness"`
+			Tags        []string       `json:"tags"`
 			Metadata    map[string]any `json:"metadata"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
@@ -310,15 +319,61 @@ func (s *Server) handleCreateReviewBatch(w http.ResponseWriter, r *http.Request,
 			in.Description = body.Note
 		}
 		in.Mode = body.Mode
-		in.SourceDir = body.Dir
-		in.Metadata = body.Metadata
-		for _, fp := range body.Files {
-			if strings.TrimSpace(fp) != "" {
-				in.Files = append(in.Files, store.BatchFileInput{
-					Name: filepath.Base(fp),
-					Path: fp,
-				})
+		in.SourceDir = strings.TrimSpace(body.Dir)
+		if in.SourceDir == "" {
+			in.SourceDir = strings.TrimSpace(body.Directory)
+		}
+		if body.Metadata != nil {
+			in.Metadata = make(map[string]any, len(body.Metadata)+3)
+			for k, v := range body.Metadata {
+				in.Metadata[k] = v
 			}
+		}
+		if strings.TrimSpace(body.Sender) != "" {
+			if in.Metadata == nil {
+				in.Metadata = map[string]any{}
+			}
+			in.Metadata["sender"] = strings.TrimSpace(body.Sender)
+		}
+		if strings.TrimSpace(body.Harness) != "" {
+			if in.Metadata == nil {
+				in.Metadata = map[string]any{}
+			}
+			in.Metadata["harness"] = strings.TrimSpace(body.Harness)
+		}
+		if len(body.Tags) > 0 {
+			if in.Metadata == nil {
+				in.Metadata = map[string]any{}
+			}
+			in.Metadata["tags"] = body.Tags
+		}
+		rawPaths := make([]string, 0, len(body.Files)+len(body.Paths))
+		rawPaths = append(rawPaths, body.Files...)
+		rawPaths = append(rawPaths, body.Paths...)
+		for _, fp := range rawPaths {
+			fp = strings.TrimSpace(fp)
+			if fp == "" {
+				continue
+			}
+			if st, err := os.Stat(fp); err == nil && st.IsDir() {
+				if entries, err := os.ReadDir(fp); err == nil {
+					sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+					for _, de := range entries {
+						if de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+							continue
+						}
+						in.Files = append(in.Files, store.BatchFileInput{
+							Name: de.Name(),
+							Path: filepath.Join(fp, de.Name()),
+						})
+					}
+				}
+				continue
+			}
+			in.Files = append(in.Files, store.BatchFileInput{
+				Name: filepath.Base(fp),
+				Path: fp,
+			})
 		}
 	}
 
@@ -333,12 +388,15 @@ func (s *Server) handleCreateReviewBatch(w http.ResponseWriter, r *http.Request,
 	}
 
 	viewURL := s.batchWebURL(r, batch)
+	feedPath := s.batchFeedPath(batch)
 	respPayload := map[string]any{
-		"ok":      true,
-		"id":      batch.ID,
-		"url":     viewURL,
-		"feedUrl": s.batchFeedURL(r, batch),
-		"batch":   batch,
+		"ok":       true,
+		"id":       batch.ID,
+		"url":      viewURL,
+		"feedUrl":  s.batchFeedURL(r, batch),
+		"feedPath": feedPath,
+		"batch":    batch,
+		"entry":    batch,
 	}
 	if isAudioReviewBatch(batch) {
 		respPayload["listenUrl"] = s.batchListenURL(r, batch)
