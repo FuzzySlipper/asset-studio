@@ -648,8 +648,8 @@ def run_drape(
         elif gname == "cloak":
             pin |= y_sim >= (y_max - 0.025)
         elif gname == "poncho":
-            # Pin only the central neckline/inner-shoulder collar rim so the wide deltoid & upper-arm capelet drapes freely
-            pin |= (y_sim >= (y_max - 0.024)) & (np.abs(sim_pos_part[:, 0]) <= 0.16)
+            # Pin only the central neckline/trapezius collar rim so the entire deltoid & upper-arm capelet rounds softly
+            pin |= (y_sim >= (y_max - 0.022)) & (np.abs(sim_pos_part[:, 0]) <= 0.13)
         elif gname in ("tabard", "apron"):
             pin |= y_sim >= (y_max - 0.025)
             if belt_bounds_y is not None:

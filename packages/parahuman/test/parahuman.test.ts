@@ -1009,9 +1009,11 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     const spanX = maxX - minX;
     expect(spanX).toBeGreaterThan(0.58);
 
-    // Upper-body skinning: outer arm overhang picks up upperarm/clavicle weight, while lower hem has ZERO leg/thigh weights
+    // Upper-body skinning: outer arm overhang picks up upperarm/clavicle weight, while lower hem has
+    // ZERO leg/thigh weights and ZERO forearm/hand weights (so elbow bends never fold the front apron)
     const bones = poncho.skeleton.skeleton.bones;
     let armWeightedVerts = 0;
+    let forearmWeightedVerts = 0;
     let legWeightedVerts = 0;
     for (let i = 0; i < pos.count; i++) {
       for (let k = 0; k < 4; k++) {
@@ -1020,10 +1022,12 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
         const bIdx = k === 0 ? si.getX(i) : k === 1 ? si.getY(i) : k === 2 ? si.getZ(i) : si.getW(i);
         const bName = bones[bIdx]?.name ?? '';
         if (/upperarm|clavicle/i.test(bName)) armWeightedVerts++;
+        if (/lowerarm|hand|wrist/i.test(bName)) forearmWeightedVerts++;
         if (/thigh|calf|foot/i.test(bName)) legWeightedVerts++;
       }
     }
     expect(armWeightedVerts).toBeGreaterThan(20);
+    expect(forearmWeightedVerts).toBe(0);
     expect(legWeightedVerts).toBe(0);
 
     // Continuous hemLength & fullness response: shorter shawl vs wider/longer rain poncho

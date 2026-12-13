@@ -1430,20 +1430,37 @@ export function drapePatternPoncho(
     return { topY: tY, botY: bY, midZ: mZ };
   };
 
-  // Sample 7 smooth control knots along the top shoulder-to-upper-arm ridge from neckOpenX -> armHalfX,
-  // preserving full vertical clearance over puffy under-shirt sleeves while keeping a smooth slope.
-  const ridgeAllowance = 0.028 * H;
+  // Sample 7 smooth control knots along the top shoulder-to-upper-arm ridge from neckOpenX -> armHalfX.
+  // Follow the actual composite (body + under-shirt) top surface across the shoulder and upper arm so
+  // wider ponchos round smoothly over the deltoid like heavy wool instead of jutting out into boxy corners.
+  const ridgeAllowance = 0.024 * H;
   const nRidgeKnots = 7;
   const topPts: Pt2[] = [];
   const ridgeZKnots: number[] = [];
-  let prevTopY = Math.min(neckBaseY + 0.016 * H, upperProfileAt(neckOpenX).topY + ridgeAllowance);
+  const compTopYAt = (absX: number, midZ: number, fallbackY: number): number => {
+    const yHi = Math.min(field.lo[1] + (field.ny - 1) * field.cs - 0.005, neckBaseY + 0.03 * H);
+    const yLo = Math.max(field.lo[1] + 0.005, waistY);
+    for (let y = yHi; y >= yLo; y -= 0.006) {
+      if (compDist(absX, y, midZ) <= 0.014 || compDist(-absX, y, midZ) <= 0.014) {
+        return y;
+      }
+    }
+    return fallbackY;
+  };
+  let prevTopY = Math.min(lm.neck[1] - 0.002 * H, Math.max(neckBaseY + 0.018 * H, upperProfileAt(neckOpenX).topY + 0.020 * H));
   for (let k = 0; k < nRidgeKnots; k++) {
     const frac = k / (nRidgeKnots - 1);
     const rx = neckOpenX + (armHalfX - neckOpenX) * frac;
     const prof = upperProfileAt(rx);
-    let ty = prof.topY + ridgeAllowance;
-    if (k === 0) ty = Math.min(neckBaseY + 0.016 * H, ty);
-    ty = Math.min(prevTopY - (k > 0 ? 0.002 * H : 0), ty);
+    const surfTop = compTopYAt(rx, prof.midZ, prof.topY);
+    // Natural trapezius-to-deltoid wool slope: hug the composite shirt surface closely (12mm clearance)
+    // instead of inflating a boxy flat plateau over the acromion, and round softly past the deltoid cap.
+    const smoothSlope = prevTopY - (k > 0 ? (0.008 + 0.014 * frac) * H : 0);
+    const cornerRound = frac > 0.55 ? Math.pow((frac - 0.55) / 0.45, 1.6) * 0.022 * H : 0;
+    let ty = Math.min(smoothSlope, Math.max(surfTop + 0.012, prof.topY + 0.014 * H * (1 - 0.35 * frac)) - cornerRound);
+    // Never dip below the actual composite shirt+arm top surface (prevents sleeve poke-through)
+    ty = Math.max(ty, surfTop + 0.010);
+    if (k === 0) ty = prevTopY;
     prevTopY = ty;
     topPts.push([rx, ty]);
     ridgeZKnots.push(prof.midZ);
@@ -1764,8 +1781,8 @@ export function drapePatternPoncho(
       Z = ridge.z + (zb - ridge.z) * sm;
       for (let k = 0; k < 40 && compDist(x, Y, Z) < 0.013; k++) Z -= 0.005;
     } else {
-      Y = y + 0.013 * H;
-      for (let k = 0; k < 40 && compDist(x, Y, Z) < 0.018; k++) Y += 0.004;
+      Y = y + 0.008 * H;
+      for (let k = 0; k < 40 && compDist(x, Y, Z) < 0.016; k++) Y += 0.004;
     }
     P0[i * 3] = x;
     P0[i * 3 + 1] = Y;
@@ -1803,9 +1820,9 @@ export function drapePatternPoncho(
       selfTri: true,
     },
   );
-  // Pin ONLY inner collar & inner shoulder seam vertices so the outer shoulder/deltoid/arm overhang
-  // drapes freely under gravity into soft woven blanket folds!
-  const pinMaxX = shHalfX * 0.76;
+  // Pin ONLY the inner collar / trapezius rim so the entire deltoid & outer shoulder-arm capelet
+  // drapes softly under gravity into a rounded heavy-wool shoulder curve (never boxy shoulder pads).
+  const pinMaxX = neckOpenX + (shHalfX - neckOpenX) * 0.38;
   for (let i = 0; i < meshN; i++) {
     if (meshSide[i] === 0 && kindArr[i] === 'shoulder' && Math.abs(meshUv[i * 2]) <= pinMaxX) {
       cloth.pin[i] = 1;
@@ -3560,6 +3577,9 @@ export function drapeFullWardrobe(
       quality,
     );
     garments.push(beltResult);
+    // Stack the 3D waist belt onto BodyField so Layer 7 outer garments (poncho, cloak, coat) clear the belt buckle cleanly
+    field.addLayer(beltResult.positions, 0.010, 0.020);
+    field.smoothLayers(0.65);
   }
 
   // Layer 7: Draped Cloak / Short Cape / Shoulder-Draping Poncho / Open-Front Frock Coat (flows cleanly outside belted shirt, trousers & armor)

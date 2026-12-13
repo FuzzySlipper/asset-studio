@@ -1052,10 +1052,43 @@ function buildDrapedGarmentMesh(
       garment.kind === 'tee' ||
       garment.kind === 'tank' ||
       garment.kind === 'jerkin';
+    const isForearmOrElbowBone = (name: string) =>
+      /^(lowerarm|hand|wrist|thumb|index|middle|ring|pinky|upperarm_twist_02|h_elbow|h_forearm)/i.test(name);
+    const getPonchoUpperBodyTriangles = (): Uint32Array => {
+      // Include torso (region 0) plus ONLY the deltoid / upper-bicep shoulder cap of arms (regions 3, 4).
+      // Excluding elbow/forearm triangles prevents hanging front/back poncho panels from binding to
+      // lowerarm/elbow bones and folding into the belly when arms drop or bend forward.
+      const disallowArmBone = new Uint8Array(liveRig.skeleton.bones.length);
+      for (let bi = 0; bi < liveRig.skeleton.bones.length; bi++) {
+        if (isForearmOrElbowBone(liveRig.skeleton.bones[bi].name)) disallowArmBone[bi] = 1;
+      }
+      const vCount = mesh.regions.length;
+      const vertAllowed = new Uint8Array(vCount);
+      for (let v = 0; v < vCount; v++) {
+        const reg = mesh.regions[v];
+        if (reg === 0) {
+          vertAllowed[v] = 1;
+        } else if (reg === 3 || reg === 4) {
+          let badW = 0;
+          for (let k = 0; k < 8; k++) {
+            const bi = fitted.skinIdx8[v * 8 + k];
+            const w = fitted.skinW8[v * 8 + k];
+            if (w > 0 && bi < disallowArmBone.length && disallowArmBone[bi]) badW += w;
+          }
+          if (badW < 0.15) vertAllowed[v] = 1;
+        }
+      }
+      const out: number[] = [];
+      for (let t = 0; t < mesh.skinTri.length; t += 3) {
+        const a = mesh.skinTri[t], b = mesh.skinTri[t + 1], c = mesh.skinTri[t + 2];
+        if (vertAllowed[a] && vertAllowed[b] && vertAllowed[c]) out.push(a, b, c);
+      }
+      return new Uint32Array(out);
+    };
     const sourceTris = torsoOnly
       ? getMpfbRegionTriangles([0])
       : upperBodyOnly
-        ? getMpfbRegionTriangles([0, 3, 4])
+        ? getPonchoUpperBodyTriangles()
         : isShoulderArmor
           ? getMpfbRegionTriangles([0, garment.name.endsWith('.R') ? 4 : 3])
           : isTop
@@ -1065,22 +1098,29 @@ function buildDrapedGarmentMesh(
       { P: morph.skinPositions, T: sourceTris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
       garment.positions,
       garment.indices,
-      { smoothRounds: torsoOnly || upperBodyOnly ? 10 : 6 },
+      { smoothRounds: upperBodyOnly ? 18 : torsoOnly ? 10 : 6 },
     );
     transferredIdx = transferred.idx;
     transferredW = transferred.w;
     if (upperBodyOnly) {
-      // MPFB2 torso region 0 carries small thigh_l/thigh_r blend weights along the hip border;
-      // redirect any lower-limb weights on a poncho hem onto pelvis so walking strides never split the hem.
+      // MPFB2 torso region 0 carries small thigh_l/thigh_r blend weights along the hip border, and
+      // upper-arm border vertices can carry trace elbow/forearm weights. Scrub lower-limb and
+      // forearm/hand weights so strides never split the hem and elbow bends never crease the front apron.
       const pelvisIdx = liveRig.skeleton.bones.findIndex((b) => b.name === 'pelvis');
+      const spineIdx = liveRig.skeleton.bones.findIndex((b) => b.name === 'spine_02');
       const isLegBone = new Uint8Array(liveRig.skeleton.bones.length);
+      const isForearmBone = new Uint8Array(liveRig.skeleton.bones.length);
       for (let bi = 0; bi < liveRig.skeleton.bones.length; bi++) {
-        if (/^(thigh|calf|foot|ball|h_thigh|h_knee|h_hamstring|h_glute|h_groin)/i.test(liveRig.skeleton.bones[bi].name)) {
+        const bn = liveRig.skeleton.bones[bi].name;
+        if (/^(thigh|calf|foot|ball|h_thigh|h_knee|h_hamstring|h_glute|h_groin)/i.test(bn)) {
           isLegBone[bi] = 1;
+        } else if (/^(lowerarm|hand|wrist|thumb|index|middle|ring|pinky|h_elbow|h_forearm)/i.test(bn)) {
+          isForearmBone[bi] = 1;
         }
       }
       for (let v = 0; v < nv; v++) {
         let legSum = 0;
+        let armSum = 0;
         let keptSum = 0;
         for (let k = 0; k < 4; k++) {
           const idx = transferredIdx[v * 4 + k];
@@ -1088,20 +1128,26 @@ function buildDrapedGarmentMesh(
           if (w > 0 && idx < isLegBone.length && isLegBone[idx]) {
             legSum += w;
             transferredW[v * 4 + k] = 0;
+          } else if (w > 0 && idx < isForearmBone.length && isForearmBone[idx]) {
+            armSum += w;
+            transferredW[v * 4 + k] = 0;
           } else {
             keptSum += w;
           }
         }
-        if (legSum > 0) {
+        if (legSum > 0 || armSum > 0) {
           if (keptSum > 1e-4) {
             const inv = 1 / keptSum;
             for (let k = 0; k < 4; k++) transferredW[v * 4 + k] *= inv;
-          } else if (pelvisIdx >= 0) {
-            transferredIdx[v * 4] = pelvisIdx;
-            transferredW[v * 4] = 1;
-            transferredW[v * 4 + 1] = 0;
-            transferredW[v * 4 + 2] = 0;
-            transferredW[v * 4 + 3] = 0;
+          } else {
+            const fallback = legSum >= armSum ? pelvisIdx : (spineIdx >= 0 ? spineIdx : pelvisIdx);
+            if (fallback >= 0) {
+              transferredIdx[v * 4] = fallback;
+              transferredW[v * 4] = 1;
+              transferredW[v * 4 + 1] = 0;
+              transferredW[v * 4 + 2] = 0;
+              transferredW[v * 4 + 3] = 0;
+            }
           }
         }
       }
