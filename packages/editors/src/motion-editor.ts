@@ -168,7 +168,7 @@ export function mountMotionEditor(
 
   // Retarget diagnostics controls
   let rootCorrectionXDeg = 0;
-  let rootMotionMode: RootMotionMode = 'on';
+  let rootMotionMode: RootMotionMode = 'in-place';
   const rootMotionCache = new Map<string, THREE.AnimationClip>();
 
   // Editing controls state
@@ -320,8 +320,8 @@ export function mountMotionEditor(
               <input type="checkbox" data-role="mirror-play" /> Mirror
             </label>
             <select class="as-ed-select" data-role="root-motion" title="Root motion: travel as authored, in place (keep vertical bob), or fully pinned. Applies to playback and GLB export.">
-              <option value="on" selected>Root Motion: On</option>
-              <option value="in-place">Root Motion: In Place</option>
+              <option value="on">Root Motion: On</option>
+              <option value="in-place" selected>Root Motion: In Place</option>
               <option value="pinned">Root Motion: Pinned</option>
             </select>
           </div>
@@ -1941,28 +1941,35 @@ export function mountMotionEditor(
         baseUrl: string;
         anim: MotionPackAnimationEntry;
       }
-      const allPackClips: PackClipRow[] = [];
-      for (const pack of resolvedPacks) {
-        if (selectedPackId !== 'all' && pack.entry.id !== selectedPackId) continue;
-        const packRig = pack.manifest.rigs?.[rigKey] ?? pack.manifest.rigs?.human ?? Object.values(pack.manifest.rigs ?? {})[0];
-        const shortTag =
-          pack.entry.id === 'mesh2motion'
-            ? 'M2M'
-            : pack.entry.id === 'ual'
-              ? 'UAL'
-              : pack.entry.id === 'mixamo'
-                ? 'Mixamo'
-                : pack.entry.id === 'mixamo-fbx'
-                  ? 'MixFBX'
-                  : pack.entry.id === 'viggle'
-                    ? 'Viggle'
-                    : pack.entry.id.slice(0, 8);
-        for (const anim of packRig?.animations ?? []) {
-          if (!packFilter || anim.name.toLowerCase().includes(packFilter.toLowerCase()) || shortTag.toLowerCase().includes(packFilter.toLowerCase())) {
-            allPackClips.push({ packId: pack.entry.id, packShort: shortTag, baseUrl: pack.baseUrl, anim });
+      const collectPackClips = (): PackClipRow[] => {
+        const rows: PackClipRow[] = [];
+        const filterLc = packFilter.toLowerCase();
+        for (const pack of resolvedPacks) {
+          if (selectedPackId !== 'all' && pack.entry.id !== selectedPackId) continue;
+          const packRig = pack.manifest.rigs?.[rigKey] ?? pack.manifest.rigs?.human ?? Object.values(pack.manifest.rigs ?? {})[0];
+          const shortTag =
+            pack.entry.id === 'mesh2motion'
+              ? 'M2M'
+              : pack.entry.id === 'ual'
+                ? 'UAL'
+                : pack.entry.id === 'mixamo'
+                  ? 'Mixamo'
+                  : pack.entry.id === 'mixamo-fbx'
+                    ? 'MixFBX'
+                    : pack.entry.id === 'viggle'
+                      ? 'Viggle'
+                      : pack.entry.id === 'authored'
+                        ? 'Authored'
+                        : pack.entry.id.slice(0, 8);
+          for (const anim of packRig?.animations ?? []) {
+            if (!filterLc || anim.name.toLowerCase().includes(filterLc) || shortTag.toLowerCase().includes(filterLc)) {
+              rows.push({ packId: pack.entry.id, packShort: shortTag, baseUrl: pack.baseUrl, anim });
+            }
           }
         }
-      }
+        return rows;
+      };
+      const allPackClips = collectPackClips();
 
       const totalPackClipsAll = resolvedPacks.reduce((sum, p) => sum + p.entry.clipCount, 0);
       const packOptionsHtml = [
@@ -1973,18 +1980,11 @@ export function mountMotionEditor(
         ),
       ].join('');
 
-      const packSectionHtml =
-        resolvedPacks.length > 0
-          ? `
-          <div class="as-motion-section">
-            <h4>Motion Packs (${allPackClips.length})</h4>
-            <select class="as-ed-select" data-act="pack-select">${packOptionsHtml}</select>
-            <input class="as-ed-select" type="text" data-act="pack-filter" value="${escapeHtml(packFilter)}" placeholder="Filter clips (walk, idle, ual, mixamo, viggle)..." />
-            <div class="as-motion-list">
-              ${allPackClips
-                .slice(0, 120)
-                .map(
-                  (row) => `
+      const renderPackRowsHtml = (rows: PackClipRow[]) =>
+        rows
+          .slice(0, 120)
+          .map(
+            (row) => `
                   <div class="as-motion-clip-item"
                        data-pack-url="${escapeHtml(`${row.baseUrl}/${row.anim.file}`)}"
                        data-pack-name="${escapeHtml(`${row.packShort}: ${row.anim.name}`)}"
@@ -1993,8 +1993,18 @@ export function mountMotionEditor(
                     <span class="as-motion-badge">${escapeHtml(row.packShort)}</span>
                     <button class="as-ed-btn" data-edit-pack-url="${escapeHtml(`${row.baseUrl}/${row.anim.file}`)}" data-edit-pack-name="${escapeHtml(row.anim.name)}" data-edit-pack-clip="${escapeHtml(row.anim.clipName ?? '')}" style="padding:1px 6px;font-size:10px" title="Open in Author tab (loads .motion.json natively when available, else converts)">Edit</button>
                   </div>`,
-                )
-                .join('')}
+          )
+          .join('');
+
+      const packSectionHtml =
+        resolvedPacks.length > 0
+          ? `
+          <div class="as-motion-section">
+            <h4 data-role="pack-heading">Motion Packs (${allPackClips.length})</h4>
+            <select class="as-ed-select" data-act="pack-select">${packOptionsHtml}</select>
+            <input class="as-ed-select" type="text" data-act="pack-filter" value="${escapeHtml(packFilter)}" placeholder="Filter clips (walk, idle, ual, mixamo, viggle)..." />
+            <div class="as-motion-list" data-role="pack-list">
+              ${renderPackRowsHtml(allPackClips)}
             </div>
           </div>`
           : '';
@@ -2032,36 +2042,52 @@ export function mountMotionEditor(
         rootCorrectionXDeg = Number((e.target as HTMLSelectElement).value) || 0;
       });
 
+      const bindPackListEvents = () => {
+        const listEl = sidebarEl.querySelector<HTMLElement>('[data-role="pack-list"]');
+        if (!listEl) return;
+        listEl.querySelectorAll<HTMLElement>('[data-pack-url]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const url = el.dataset.packUrl;
+            const name = el.dataset.packName ?? 'Pack_Clip';
+            const clipName = el.dataset.packClip || undefined;
+            if (url) {
+              void importClips(url, name, clipName);
+            }
+          });
+        });
+        listEl.querySelectorAll<HTMLButtonElement>('[data-edit-pack-url]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const url = btn.dataset.editPackUrl;
+            const name = btn.dataset.editPackName ?? 'Pack_Clip';
+            const clipName = btn.dataset.editPackClip || undefined;
+            if (url) {
+              void openPackClipInAuthor(url, name, clipName);
+            }
+          });
+        });
+      };
+
+      const updatePackListInPlace = () => {
+        const rows = collectPackClips();
+        const headingEl = sidebarEl.querySelector<HTMLElement>('[data-role="pack-heading"]');
+        if (headingEl) headingEl.textContent = `Motion Packs (${rows.length})`;
+        const listEl = sidebarEl.querySelector<HTMLElement>('[data-role="pack-list"]');
+        if (listEl) {
+          listEl.innerHTML = renderPackRowsHtml(rows);
+          bindPackListEvents();
+        }
+      };
+
       sidebarEl.querySelector<HTMLSelectElement>('[data-act="pack-select"]')?.addEventListener('change', (e) => {
         selectedPackId = (e.target as HTMLSelectElement).value;
-        renderSidebar();
+        updatePackListInPlace();
       });
       sidebarEl.querySelector<HTMLInputElement>('[data-act="pack-filter"]')?.addEventListener('input', (e) => {
         packFilter = (e.target as HTMLInputElement).value;
-        renderSidebar();
+        updatePackListInPlace();
       });
-      sidebarEl.querySelectorAll<HTMLElement>('[data-pack-url]').forEach((el) => {
-        el.addEventListener('click', () => {
-          const url = el.dataset.packUrl;
-          const name = el.dataset.packName ?? 'Pack_Clip';
-          const clipName = el.dataset.packClip || undefined;
-          if (url) {
-            void importClips(url, name, clipName);
-          }
-        });
-      });
-
-      sidebarEl.querySelectorAll<HTMLButtonElement>('[data-edit-pack-url]').forEach((btn) => {
-        btn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          const url = btn.dataset.editPackUrl;
-          const name = btn.dataset.editPackName ?? 'Pack_Clip';
-          const clipName = btn.dataset.editPackClip || undefined;
-          if (url) {
-            void openPackClipInAuthor(url, name, clipName);
-          }
-        });
-      });
+      bindPackListEvents();
 
       sidebarEl.querySelectorAll<HTMLButtonElement>('[data-edit-clip]').forEach((btn) => {
         btn.addEventListener('click', (ev) => {

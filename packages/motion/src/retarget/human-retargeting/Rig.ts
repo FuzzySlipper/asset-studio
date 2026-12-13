@@ -97,8 +97,10 @@ export class Rig {
           this.buildRigScalar(k)
           break
         case 'spine' :
-          // Swing: points up (Y+), Twist: forward (Z+)
-          this.buildItem(k, chain_names, new Vec3(0, 1, 0), new Vec3(0, 0, 1))
+          // Align the upper-chest end to the rig's true thoracic axis (so backward-arched rest
+          // spines like Mesh2Motion's -12.5 deg spine_03 don't transfer a constant forward hunch
+          // onto upright/4-bone rigs like Parahuman MPFB2).
+          this.buildSpineItem(k, chain_names, cfg.head?.[0])
           break
         case 'head' :
           this.buildItem(k, chain_names, new Vec3(0, 0, 1), new Vec3(0, 1, 0))
@@ -203,6 +205,68 @@ export class Rig {
           : new Vec3(nominal_twist)
 
       rig_items.push(new RigItem().fromJoint(j, swing_ws, twist_ws))
+    }
+
+    this.chains[k] = rig_items
+    return this
+  }
+
+  /**
+   * Builds the spine chain for `applyEndInterp`: lower spine anchors to world +Y, while the
+   * upper-chest end tracks the rig's actual rest thoracic axis (spine_last -> neck on 3-bone
+   * spines, or spine[n-2] -> spine[n-1] on 4+-bone spines where spine_last -> neck is the
+   * forward cervical offset). Intermediate joints smoothly interpolate between the two.
+   */
+  buildSpineItem (k: string, names: string[], neckName?: string): this {
+    const resolved: Joint[] = []
+    for (const n of names) {
+      const j = this.tpose.getJoint(n)
+      if (j !== null) resolved.push(j)
+    }
+    if (resolved.length === 0) {
+      this.chains[k] = []
+      return this
+    }
+
+    const startSwing = new Vec3(0, 1, 0)
+    let endSwing = new Vec3(0, 1, 0)
+    const last = resolved[resolved.length - 1]
+    const neck = neckName ? this.tpose.getJoint(neckName) : null
+
+    if (resolved.length >= 4) {
+      const prev = resolved[resolved.length - 2]
+      const dx = last.world.pos[0] - prev.world.pos[0]
+      const dy = last.world.pos[1] - prev.world.pos[1]
+      const dz = last.world.pos[2] - prev.world.pos[2]
+      const len = Math.hypot(dx, dy, dz)
+      if (len > 1e-4) endSwing = new Vec3(dx / len, dy / len, dz / len)
+    } else if (neck !== null) {
+      const dx = neck.world.pos[0] - last.world.pos[0]
+      const dy = neck.world.pos[1] - last.world.pos[1]
+      const dz = neck.world.pos[2] - last.world.pos[2]
+      const len = Math.hypot(dx, dy, dz)
+      if (len > 1e-4) endSwing = new Vec3(dx / len, dy / len, dz / len)
+    }
+
+    const nominalTwist = new Vec3(0, 0, 1)
+    const rig_items: RigItem[] = []
+    const denom = Math.max(1, resolved.length - 1)
+    for (let i = 0; i < resolved.length; i++) {
+      const t = i / denom
+      const sx = startSwing[0] * (1 - t) + endSwing[0] * t
+      const sy = startSwing[1] * (1 - t) + endSwing[1] * t
+      const sz = startSwing[2] * (1 - t) + endSwing[2] * t
+      const slen = Math.hypot(sx, sy, sz) || 1
+      const swing_ws = new Vec3(sx / slen, sy / slen, sz / slen)
+
+      const dot = nominalTwist[0] * swing_ws[0] + nominalTwist[1] * swing_ws[1] + nominalTwist[2] * swing_ws[2]
+      const tx = nominalTwist[0] - dot * swing_ws[0]
+      const ty = nominalTwist[1] - dot * swing_ws[1]
+      const tz = nominalTwist[2] - dot * swing_ws[2]
+      const tlen = Math.hypot(tx, ty, tz)
+      const twist_ws = tlen > 1e-4 ? new Vec3(tx / tlen, ty / tlen, tz / tlen) : new Vec3(nominalTwist)
+
+      rig_items.push(new RigItem().fromJoint(resolved[i], swing_ws, twist_ws))
     }
 
     this.chains[k] = rig_items

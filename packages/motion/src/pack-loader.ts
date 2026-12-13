@@ -256,6 +256,17 @@ function intersectChainConfigs(
   for (const chain of Object.keys(srcCfg)) {
     const a = srcCfg[chain] ?? [];
     const b = dstCfg[chain] ?? [];
+    // `applyEndInterp('spine')` interpolates endpoints t=0..1 across arbitrary target bone counts
+    // (e.g. 3-bone Mesh2Motion/Mixamo spine -> 4-bone MPFB2 spine_01..spine_04).
+    if (chain === 'spine') {
+      const fa = a.filter(Boolean);
+      const fb = b.filter(Boolean);
+      if (fa.length >= 2 && fb.length >= 2) {
+        outSrc[chain] = fa;
+        outDst[chain] = fb;
+        continue;
+      }
+    }
     const len = Math.min(a.length, b.length);
     const sa: string[] = [];
     const sb: string[] = [];
@@ -353,6 +364,24 @@ export function retargetClipBetweenSkeletons(
   // Build aligned swing-twist chain configs for both source & target
   const srcBuilt = HumanChainConfig.build_mapped_chain_configs(srcToCanon);
   const dstBuilt = HumanChainConfig.build_mapped_chain_configs(dstToCanon);
+  // Include MPFB2/UE5's 4th spine bone (`spine_04`) when present so upper-chest bend distributes
+  // smoothly across spine_01..spine_04 instead of hinging rigidly at mid-ribcage spine_03.
+  const targetBoneSet = new Set(targetBoneNames);
+  if (
+    dstBuilt.other_rig_config.spine?.length === 3 &&
+    dstBuilt.other_rig_config.spine[2] === 'spine_03' &&
+    targetBoneSet.has('spine_04')
+  ) {
+    dstBuilt.other_rig_config.spine = [...dstBuilt.other_rig_config.spine, 'spine_04'];
+  }
+  const sourceBoneSet = new Set(sourceBoneNames);
+  if (
+    srcBuilt.other_rig_config.spine?.length === 3 &&
+    srcBuilt.other_rig_config.spine[2] === 'spine_03' &&
+    sourceBoneSet.has('spine_04')
+  ) {
+    srcBuilt.other_rig_config.spine = [...srcBuilt.other_rig_config.spine, 'spine_04'];
+  }
   const { srcCfg, dstCfg } = intersectChainConfigs(
     srcBuilt.other_rig_config,
     dstBuilt.other_rig_config,
