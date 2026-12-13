@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -267,13 +266,7 @@ func (s *Scheduler) runCommandJob(ctx context.Context, job *liveJob, spec Comman
 	for k, v := range spec.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	}
+	configureJobProcess(cmd)
 	cmd.WaitDelay = 5 * time.Second
 
 	pr, pw := io.Pipe()
