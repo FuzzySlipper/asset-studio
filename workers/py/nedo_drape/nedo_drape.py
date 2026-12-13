@@ -85,16 +85,195 @@ FABRIC_PRESETS: dict[str, dict[str, float]] = {
     },
 }
 
-CLOTH_GARMENTS = {"bottom", "top", "cloak", "tabard"}
+# Per-fabric rotation-invariant Rayleigh strain damping (s) & graded bodice spring defaults (N/m),
+# aligned with Motion Studio's `nedo-web-sim` Cloth Lab presets.
+FABRIC_STRAIN_DAMPING: dict[str, float] = {
+    "tailored": 0.0028,
+    "linen": 0.0018,
+    "cotton": 0.0015,
+    "wool": 0.0022,
+    "leather": 0.0032,
+    "silk": 0.0022,
+}
+
+FABRIC_BODICE_SPRING: dict[str, float] = {
+    "tailored": 120.0,
+    "linen": 0.0,
+    "cotton": 0.0,
+    "wool": 60.0,
+    "leather": 90.0,
+    "silk": 0.0,
+}
+
+CLOTH_GARMENTS = {"bottom", "top", "cloak", "tabard", "coat", "waistcoat", "apron"}
 
 LAYER_COLORS = {
     "skin": np.array([208, 162, 134], dtype=np.float32),
     "bottom": np.array([72, 68, 76], dtype=np.float32),
     "top": np.array([86, 112, 84], dtype=np.float32),
+    "coat": np.array([76, 88, 108], dtype=np.float32),
+    "waistcoat": np.array([112, 92, 66], dtype=np.float32),
+    "apron": np.array([148, 136, 118], dtype=np.float32),
     "cloak": np.array([138, 54, 52], dtype=np.float32),
     "tabard": np.array([62, 86, 130], dtype=np.float32),
     "other": np.array([118, 108, 98], dtype=np.float32),
 }
+
+
+def compute_uv_rest_metrics(
+    rest_uv: np.ndarray,
+    faces: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute per-triangle 2D sewing-panel rest metrics (dm_inverse, area, edge_lens) from flat UV rest."""
+    tri = rest_uv[faces]  # (F, 3, 3)
+    e0 = tri[:, 1] - tri[:, 0]
+    e1 = tri[:, 2] - tri[:, 0]
+    cross = np.cross(e0, e1)
+    norm_c = np.linalg.norm(cross, axis=-1)
+    area = 0.5 * norm_c
+    # Degenerate UV triangles fall back cleanly to small positive equilateral metric
+    safe_e0_len = np.linalg.norm(e0, axis=-1, keepdims=True)
+    b0 = np.where(safe_e0_len > 1e-8, e0 / np.maximum(safe_e0_len, 1e-8), np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    n_hat = np.where(
+        norm_c[:, None] > 1e-10,
+        cross / np.maximum(norm_c[:, None], 1e-10),
+        np.array([0.0, 0.0, 1.0], dtype=np.float32),
+    )
+    b1 = np.cross(n_hat, b0)
+    b1 = b1 / np.maximum(np.linalg.norm(b1, axis=-1, keepdims=True), 1e-8)
+
+    dm = np.zeros((len(faces), 2, 2), dtype=np.float32)
+    dm[:, 0, 0] = (b0 * e0).sum(axis=-1)
+    dm[:, 0, 1] = (b0 * e1).sum(axis=-1)
+    dm[:, 1, 0] = (b1 * e0).sum(axis=-1)
+    dm[:, 1, 1] = (b1 * e1).sum(axis=-1)
+    det = dm[:, 0, 0] * dm[:, 1, 1] - dm[:, 0, 1] * dm[:, 1, 0]
+    bad = np.abs(det) < 1e-10
+    if np.any(bad):
+        dm[bad] = np.eye(2, dtype=np.float32) * 0.01
+        area[bad] = 5e-5
+    dm_inv = np.linalg.inv(dm).astype(np.float32)
+
+    edge_lens = np.stack(
+        [
+            np.linalg.norm(tri[:, 1] - tri[:, 0], axis=-1),
+            np.linalg.norm(tri[:, 2] - tri[:, 1], axis=-1),
+            np.linalg.norm(tri[:, 0] - tri[:, 2], axis=-1),
+        ],
+        axis=-1,
+    ).astype(np.float32)
+    return dm_inv, np.maximum(area, 1e-10).astype(np.float32), np.maximum(edge_lens, 1e-5)
+
+
+def weld_cloth_render_to_sim(
+    g_pos: np.ndarray,
+    scale_inv: float = 5000.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Hard-weld coincident 3D seam vertices -> (sim_pos, render_to_sim)."""
+    vc = len(g_pos)
+    keys: dict[tuple[int, int, int], int] = {}
+    sim_pos: list[np.ndarray] = []
+    render_to_sim = np.empty(vc, dtype=np.int64)
+    for vi in range(vc):
+        p = g_pos[vi]
+        k = (
+            int(round(float(p[0]) * scale_inv)),
+            int(round(float(p[1]) * scale_inv)),
+            int(round(float(p[2]) * scale_inv)),
+        )
+        sid = keys.get(k)
+        if sid is None:
+            sid = len(sim_pos)
+            keys[k] = sid
+            sim_pos.append(p)
+        render_to_sim[vi] = sid
+    return np.asarray(sim_pos, dtype=np.float32), render_to_sim
+
+
+class BodiceAndStrainEnergy:
+    """Energy wrapper adding:
+    1. Graded cubic-feathered AnimDrive bodice springs (with smooth Huber force cap), and
+    2. Rotation-invariant Rayleigh edge strain-rate damping (calms flutter without air drag).
+    """
+
+    def __init__(
+        self,
+        base: Any,
+        edges: torch.Tensor,
+        tri_ke: float,
+        dt: float,
+        strain_damping: float,
+        pinned: torch.Tensor,
+        spring_ids: torch.Tensor,
+        spring_targets: torch.Tensor,
+        spring_k: torch.Tensor,
+        spring_max_force: float = 4.0,
+    ) -> None:
+        self.base = base
+        self.targets = None
+        self.edges_a = edges[:, 0].contiguous()
+        self.edges_b = edges[:, 1].contiguous()
+        self.strain_coeff = float(strain_damping * tri_ke / max(dt, 1e-6)) if strain_damping > 0 else 0.0
+        self.pinned = pinned
+        self.spring_ids = spring_ids.contiguous()
+        self.spring_targets = spring_targets.contiguous()
+        self.spring_k = spring_k.contiguous()
+        self.spring_max_force = float(spring_max_force)
+
+    def _extra_energy(self, candidate: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        e_bodice = candidate.new_zeros(())
+        e_strain = candidate.new_zeros(())
+        if len(self.spring_ids) > 0:
+            diff = candidate[self.spring_ids] - self.spring_targets
+            dist = diff.norm(dim=-1)
+            f_mag = self.spring_k * dist
+            # Huber-capped quadratic spring so body contact always wins over bodice drive
+            cap = self.spring_max_force
+            d_cap = cap / self.spring_k.clamp_min(1e-6)
+            quad = 0.5 * self.spring_k * dist * dist
+            lin = cap * (dist - 0.5 * d_cap)
+            e_bodice = torch.where(f_mag <= cap, quad, lin).sum()
+        if self.strain_coeff > 0.0 and len(self.edges_a) > 0:
+            d_cur = (candidate[self.edges_b] - candidate[self.edges_a]).norm(dim=-1)
+            d_prev = (positions[self.edges_b] - positions[self.edges_a]).norm(dim=-1)
+            dl = d_cur - d_prev
+            e_strain = 0.5 * self.strain_coeff * (dl * dl).sum()
+        return e_bodice, e_strain
+
+    def _add_extra_gradient(self, grad: torch.Tensor, candidate: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        if len(self.spring_ids) > 0:
+            diff = candidate[self.spring_ids] - self.spring_targets
+            f = self.spring_k[:, None] * diff
+            f_norm = f.norm(dim=-1, keepdim=True)
+            scale = torch.clamp(self.spring_max_force / f_norm.clamp_min(1e-8), max=1.0)
+            grad.index_add_(0, self.spring_ids, f * scale)
+        if self.strain_coeff > 0.0 and len(self.edges_a) > 0:
+            vec = candidate[self.edges_b] - candidate[self.edges_a]
+            d_cur = vec.norm(dim=-1, keepdim=True)
+            d_prev = (positions[self.edges_b] - positions[self.edges_a]).norm(dim=-1, keepdim=True)
+            dl = d_cur - d_prev
+            u = vec / d_cur.clamp_min(1e-7)
+            f_edge = self.strain_coeff * dl * u
+            grad.index_add_(0, self.edges_b, f_edge)
+            grad.index_add_(0, self.edges_a, -f_edge)
+        if self.pinned.any():
+            grad[self.pinned] = 0.0
+        return grad
+
+    @torch.no_grad()
+    def evaluate(self, candidate: torch.Tensor, inertial: torch.Tensor, positions: torch.Tensor, *args: Any, **kwargs: Any):
+        value, terms = self.base.evaluate(candidate, inertial, positions, *args, **kwargs)
+        e_bodice, e_strain = self._extra_energy(candidate, positions)
+        if len(self.spring_ids) > 0:
+            terms["bodice_spring"] = e_bodice
+        if self.strain_coeff > 0.0:
+            terms["strain_damping"] = e_strain
+        return value + e_bodice + e_strain, terms
+
+    @torch.no_grad()
+    def gradient(self, candidate: torch.Tensor, inertial: torch.Tensor, positions: torch.Tensor, *args: Any, **kwargs: Any):
+        grad = self.base.gradient(candidate, inertial, positions, *args, **kwargs)
+        return self._add_extra_gradient(grad, candidate, positions)
 
 
 def weld_mesh(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -319,11 +498,13 @@ def run_drape(
     iters: int = 12,
     dt: float = 1.0 / 150.0,
     damping: float = 2.0,
+    strain_damping: float | None = None,
+    bodice_spring: float | None = None,
+    bodice_feather: float = 0.42,
     proof_out: Path | None = None,
     weights_path: Path | None = None,
 ) -> dict[str, Any]:
     from nedo.config import load_checkpoint, load_config, resolve_device
-    from nedo.energy import StitchEnergy
     from nedo.model import ModelBuilder
     from nedo.nn.network import LearnedOptimizer
     from nedo.solver.solver import Solver
@@ -332,6 +513,9 @@ def run_drape(
     t_start = time.perf_counter()
     if fabric not in FABRIC_PRESETS:
         raise ValueError(f"Unknown fabric {fabric!r} (expected one of {', '.join(FABRIC_PRESETS)})")
+    eff_strain_damping = FABRIC_STRAIN_DAMPING[fabric] if strain_damping is None else max(0.0, float(strain_damping))
+    eff_bodice_spring = FABRIC_BODICE_SPRING[fabric] if bodice_spring is None else max(0.0, float(bodice_spring))
+    eff_bodice_feather = float(np.clip(bodice_feather, 0.05, 0.85))
 
     # Preserve pristine pre-NeDO snapshot so repeated runs are idempotent.
     # Refresh snapshot automatically if proxy.glb was regenerated with different geometry
@@ -408,16 +592,22 @@ def run_drape(
         elif gn == "boots":
             boot_verts = pos_all[vs : vs + vc]
 
-    # Assemble multi-layer cloth tensors
-    all_rest: list[np.ndarray] = []
-    all_pos: list[np.ndarray] = []
-    all_faces: list[np.ndarray] = []
-    all_comp: list[np.ndarray] = []
+    # Assemble multi-layer cloth tensors using hard-welded simulation topology (`renderToSim`)
+    # while preserving exact distortion-free flat 2D UV sewing-panel rest metrics (`dm_inverse`, `area`, `edge_len`).
+    all_sim_pos: list[np.ndarray] = []
+    all_sim_faces: list[np.ndarray] = []
+    all_uv_dm_inv: list[np.ndarray] = []
+    all_uv_area: list[np.ndarray] = []
+    uv_edge_len_sum: dict[tuple[int, int], float] = {}
+    uv_edge_len_cnt: dict[tuple[int, int], int] = {}
     all_pins: list[np.ndarray] = []
-    stitch_pairs: list[list[int]] = []
+    spring_ids_list: list[int] = []
+    spring_targets_list: list[np.ndarray] = []
+    spring_k_list: list[float] = []
     cloth_map: list[dict[str, Any]] = []
 
     v_off = 0
+    total_welded_seams = 0
     for gi, pr in enumerate(cloth_parts):
         vs, vc = int(pr["vertStart"]), int(pr["vertCount"])
         ts, tc = int(pr["triStart"]), int(pr["triCount"])
@@ -430,57 +620,97 @@ def run_drape(
         if g_faces.min() < 0 or g_faces.max() >= vc:
             raise ValueError(f"Part {pname} face indices out of vertex range [{vs}, {vs + vc})")
 
-        # Reconstruct distortion-free flat 2D rest metric from packed TEXCOORD_0
+        # 1. Reconstruct distortion-free flat 2D rest metric from packed TEXCOORD_0 BEFORE welding seams
         e3d = np.linalg.norm(g_pos[g_faces[:, 1]] - g_pos[g_faces[:, 0]], axis=1)
         euv = np.linalg.norm(g_uv[g_faces[:, 1]] - g_uv[g_faces[:, 0]], axis=1)
         valid_e = (euv > 1e-6) & (e3d > 1e-6)
         uv_to_m = float(np.median(e3d[valid_e] / euv[valid_e])) if np.any(valid_e) else 1.0
-        rest = np.zeros((vc, 3), dtype=np.float32)
+        rest_uv = np.zeros((vc, 3), dtype=np.float32)
         if fabric == "tailored":
-            rest_scale = 0.97 if gname == "top" else (0.94 if gname == "bottom" else 1.0)
+            rest_scale = 0.97 if gname in ("top", "coat", "waistcoat") else (0.94 if gname == "bottom" else 1.0)
         else:
             rest_scale = 1.0
-        rest[:, 0] = (g_uv[:, 0] - float(g_uv[:, 0].min())) * uv_to_m * rest_scale + gi * 4.0
-        rest[:, 1] = (g_uv[:, 1] - float(g_uv[:, 1].min())) * uv_to_m
+        rest_uv[:, 0] = (g_uv[:, 0] - float(g_uv[:, 0].min())) * uv_to_m * rest_scale + gi * 4.0
+        rest_uv[:, 1] = (g_uv[:, 1] - float(g_uv[:, 1].min())) * uv_to_m
+        dm_inv_uv, area_uv, edge_lens_uv = compute_uv_rest_metrics(rest_uv, g_faces)
 
-        # Weld coincident 3D vertices across UV panel seams via StitchEnergy
-        keys: dict[tuple[int, int, int], int] = {}
-        g_stitches = 0
-        for vi in range(vc):
-            k = (int(round(float(g_pos[vi, 0]) * 5000)), int(round(float(g_pos[vi, 1]) * 5000)), int(round(float(g_pos[vi, 2]) * 5000)))
-            if k in keys:
-                stitch_pairs.append([v_off + vi, v_off + keys[k], v_off + keys[k]])
-                g_stitches += 1
-            else:
-                keys[k] = vi
+        # 2. Hard-weld coincident 3D UV-seam vertices into watertight sim topology (zero seam tearing!)
+        sim_pos_part, render_to_sim = weld_cloth_render_to_sim(g_pos)
+        vc_sim = len(sim_pos_part)
+        g_welded = vc - vc_sim
+        total_welded_seams += g_welded
+        raw_sim_faces = render_to_sim[g_faces]
+        # Drop any zero-area triangles collapsed by coincident corner welding
+        non_deg = (
+            (raw_sim_faces[:, 0] != raw_sim_faces[:, 1])
+            & (raw_sim_faces[:, 1] != raw_sim_faces[:, 2])
+            & (raw_sim_faces[:, 2] != raw_sim_faces[:, 0])
+        )
+        sim_faces_part = raw_sim_faces[non_deg]
+        dm_inv_part = dm_inv_uv[non_deg]
+        area_part = area_uv[non_deg]
+        edge_lens_part = edge_lens_uv[non_deg]
 
-        # Garment-aware pins
-        pin = np.zeros(vc, dtype=bool)
+        # Record flat UV rest edge lengths mapped onto global welded edges
+        for fi in range(len(sim_faces_part)):
+            f0, f1, f2 = int(sim_faces_part[fi, 0]) + v_off, int(sim_faces_part[fi, 1]) + v_off, int(sim_faces_part[fi, 2]) + v_off
+            for (ea, eb), elen in (((f0, f1), float(edge_lens_part[fi, 0])), ((f1, f2), float(edge_lens_part[fi, 1])), ((f2, f0), float(edge_lens_part[fi, 2]))):
+                key = (ea, eb) if ea < eb else (eb, ea)
+                uv_edge_len_sum[key] = uv_edge_len_sum.get(key, 0.0) + elen
+                uv_edge_len_cnt[key] = uv_edge_len_cnt.get(key, 0) + 1
+
+        # 3. Garment-aware structural pins (evaluated in welded sim space)
+        y_sim = sim_pos_part[:, 1]
+        y_min = float(y_sim.min())
+        y_max = float(y_sim.max())
+        g_height = max(0.05, y_max - y_min)
+        pin = np.zeros(vc_sim, dtype=bool)
         if gname == "bottom":
-            pin |= g_pos[:, 1] >= (float(g_pos[:, 1].max()) - 0.018)
+            pin |= y_sim >= (y_max - 0.018)
             if boot_verts is not None and len(boot_verts) > 0:
                 boot_top = float(boot_verts[:, 1].max())
-                pin |= g_pos[:, 1] <= (boot_top - 0.015)
-        elif gname == "top":
-            pin |= g_pos[:, 1] >= (float(g_pos[:, 1].max()) - 0.020)
-            if belt_bounds_y is not None:
+                pin |= y_sim <= (boot_top - 0.015)
+        elif gname in ("top", "coat", "waistcoat"):
+            pin |= y_sim >= (y_max - 0.020)
+            if belt_bounds_y is not None and gname == "top":
                 y0, y1 = belt_bounds_y
                 y_mid = 0.5 * (y0 + y1)
-                # Pin only a narrow waist-seam ring at belt midline so cloth immediately below
-                # the belt falls smoothly over the stomach instead of buckling into a shelf fold.
-                pin |= np.abs(g_pos[:, 1] - y_mid) <= 0.008
+                pin |= np.abs(y_sim - y_mid) <= 0.008
         elif gname == "cloak":
-            pin |= g_pos[:, 1] >= (float(g_pos[:, 1].max()) - 0.025)
-        elif gname == "tabard":
-            pin |= g_pos[:, 1] >= (float(g_pos[:, 1].max()) - 0.025)
+            pin |= y_sim >= (y_max - 0.025)
+        elif gname in ("tabard", "apron"):
+            pin |= y_sim >= (y_max - 0.025)
             if belt_bounds_y is not None:
                 y0, y1 = belt_bounds_y
-                pin |= (g_pos[:, 1] >= y0 - 0.008) & (g_pos[:, 1] <= y1 + 0.008)
+                pin |= (y_sim >= y0 - 0.008) & (y_sim <= y1 + 0.008)
 
-        all_rest.append(rest)
-        all_pos.append(g_pos)
-        all_faces.append(g_faces + v_off)
-        all_comp.append(np.full(vc, gi, dtype=np.int32))
+        # 4. Graded cubic-feathered AnimDrive bodice springs (from NeDO-Web-Sim GUIDE.md)
+        # Holds fitted upper bodice cleanly without hard-pin buckling, feathering to 0 N/m into loose hems/skirts.
+        g_springs = 0
+        if eff_bodice_spring > 0.0 and gname in ("top", "coat", "waistcoat", "tabard", "apron", "bottom"):
+            pin_band = 0.022
+            feather_h = g_height * eff_bodice_feather
+            if belt_bounds_y is not None and gname in ("top", "coat", "waistcoat"):
+                feather_h = max(pin_band + 0.05, min(feather_h, max(0.08, y_max - belt_bounds_y[0])))
+            for svi in range(vc_sim):
+                if pin[svi]:
+                    continue
+                dist_top = y_max - float(y_sim[svi])
+                if dist_top <= pin_band or dist_top >= feather_h:
+                    continue
+                u = (dist_top - pin_band) / max(1e-4, feather_h - pin_band)
+                w = (1.0 - u) ** 3
+                if w < 0.03:
+                    continue
+                spring_ids_list.append(v_off + svi)
+                spring_targets_list.append(sim_pos_part[svi])
+                spring_k_list.append(eff_bodice_spring * w)
+                g_springs += 1
+
+        all_sim_pos.append(sim_pos_part)
+        all_sim_faces.append(sim_faces_part + v_off)
+        all_uv_dm_inv.append(dm_inv_part)
+        all_uv_area.append(area_part)
         all_pins.append(pin)
         cloth_map.append({
             "name": pname,
@@ -490,18 +720,20 @@ def run_drape(
             "triStart": ts,
             "triCount": tc,
             "simStart": v_off,
-            "simEnd": v_off + vc,
-            "stitches": g_stitches,
+            "simEnd": v_off + vc_sim,
+            "simVerts": vc_sim,
+            "renderToSim": render_to_sim,
+            "weldedSeams": g_welded,
+            "bodiceSprings": g_springs,
             "pinned": int(pin.sum()),
         })
-        v_off += vc
+        v_off += vc_sim
 
-    rest_np = np.concatenate(all_rest, axis=0)
-    pos_np = np.concatenate(all_pos, axis=0)
-    faces_np = np.concatenate(all_faces, axis=0)
-    comp_np = np.concatenate(all_comp, axis=0)
+    pos_np = np.concatenate(all_sim_pos, axis=0)
+    faces_np = np.concatenate(all_sim_faces, axis=0)
+    dm_inv_np = np.concatenate(all_uv_dm_inv, axis=0)
+    area_np = np.concatenate(all_uv_area, axis=0)
     pin_np = np.concatenate(all_pins, axis=0)
-    stitch_np = np.asarray(stitch_pairs, dtype=np.int64) if stitch_pairs else np.zeros((0, 3), dtype=np.int64)
 
     # Configure & run NeDO on GPU
     device = resolve_device()
@@ -529,7 +761,6 @@ def run_drape(
         ),
     )
 
-    rest_t = torch.as_tensor(rest_np, dtype=torch.float32, device=device)
     pos_t = torch.as_tensor(pos_np, dtype=torch.float32, device=device)
     vel_t = torch.zeros_like(pos_t)
     faces_t = torch.as_tensor(faces_np, dtype=torch.long, device=device)
@@ -537,26 +768,62 @@ def run_drape(
     body_f_t = torch.as_tensor(body_f, dtype=torch.long, device=device)
     pin_t = torch.as_tensor(pin_np, dtype=torch.bool, device=device)
     pin_targets = pos_t[pin_t].clone()
-    stitch_idx_t = torch.as_tensor(stitch_np, dtype=torch.long, device=device)
-    stitch_rat_t = torch.zeros(len(stitch_np), dtype=torch.float32, device=device)
 
     ckpt_file = weights_path if weights_path is not None else (VENDOR_NEDO / "checkpoints" / "2026-12-05.pt")
     ckpt = load_checkpoint(ckpt_file)
     net = LearnedOptimizer(**ckpt["config"]["network"]).to(device).eval()
     net.load_state_dict(ckpt["network"])
 
-    model = ModelBuilder(
-        rest_t, faces_t, pinned=pin_t, stitches=(stitch_idx_t, stitch_rat_t)
-    ).build(cfg.material, cfg.physics, filter_rings=cfg.solver.filter_rings)
+    # Build watertight welded topology (giving real cross-seam bending hinges & zero seam stretching),
+    # then inject the exact flat 2D UV rest metrics (dm_inverse, face_area, vertex_mass, edge lengths).
+    model = ModelBuilder(pos_t, faces_t, pinned=pin_t).build(
+        cfg.material, cfg.physics, filter_rings=cfg.solver.filter_rings
+    )
+    dm_inv_t = torch.as_tensor(dm_inv_np, dtype=torch.float32, device=device)
+    area_t = torch.as_tensor(area_np, dtype=torch.float32, device=device)
+    vertex_area_t = torch.zeros(len(pos_t), dtype=torch.float32, device=device)
+    for corner in range(3):
+        vertex_area_t.index_add_(0, faces_t[:, corner], area_t / 3.0)
+    edges_cpu = model.edges.cpu().numpy()
+    uv_rest_edge = np.empty(len(edges_cpu), dtype=np.float32)
+    orig_edge_len = model.rest_edge_length.cpu().numpy()
+    for ei, (ea, eb) in enumerate(edges_cpu):
+        key = (int(ea), int(eb)) if ea < eb else (int(eb), int(ea))
+        cnt = uv_edge_len_cnt.get(key, 0)
+        uv_rest_edge[ei] = (uv_edge_len_sum[key] / cnt) if cnt > 0 else float(orig_edge_len[ei])
+    hinge_edges_cpu = model.bending_indices[:, 2:4].cpu().numpy()
+    uv_hinge_len = np.empty(len(hinge_edges_cpu), dtype=np.float32)
+    orig_bw = model.bending_weight.cpu().numpy()
+    for hi, (ha, hb) in enumerate(hinge_edges_cpu):
+        key = (int(ha), int(hb)) if ha < hb else (int(hb), int(ha))
+        cnt = uv_edge_len_cnt.get(key, 0)
+        uv_hinge_len[hi] = (uv_edge_len_sum[key] / cnt) if cnt > 0 else float(orig_bw[hi] / max(cfg.material.edge_ke, 1e-12))
+
+    model = replace(
+        model,
+        dm_inverse=dm_inv_t,
+        face_area=area_t,
+        vertex_mass=vertex_area_t * cfg.material.density,
+        rest_edge_length=torch.as_tensor(uv_rest_edge, dtype=torch.float32, device=device),
+        bending_weight=torch.as_tensor(uv_hinge_len * cfg.material.edge_ke, dtype=torch.float32, device=device),
+    )
+
     solver = Solver(model, net, body_f_t, config=cfg.solver)
-    if len(stitch_np) > 0:
-        solver.energy = StitchEnergy(
+    spring_ids_t = torch.as_tensor(spring_ids_list, dtype=torch.long, device=device) if spring_ids_list else torch.zeros(0, dtype=torch.long, device=device)
+    spring_targets_t = torch.as_tensor(np.asarray(spring_targets_list, dtype=np.float32), dtype=torch.float32, device=device) if spring_targets_list else torch.zeros((0, 3), dtype=torch.float32, device=device)
+    spring_k_t = torch.as_tensor(spring_k_list, dtype=torch.float32, device=device) if spring_k_list else torch.zeros(0, dtype=torch.float32, device=device)
+    if len(spring_ids_t) > 0 or eff_strain_damping > 0.0:
+        solver.energy = BodiceAndStrainEnergy(
             solver.energy,
-            stitch_idx_t,
-            stitch_rat_t,
-            stiffness=250.0,
-            attachment_ids=torch.zeros(0, dtype=torch.long, device=device),
-            attachment_stiffness=0.0,
+            edges=model.edges,
+            tri_ke=cfg.material.tri_ke,
+            dt=dt,
+            strain_damping=eff_strain_damping,
+            pinned=pin_t,
+            spring_ids=spring_ids_t,
+            spring_targets=spring_targets_t,
+            spring_k=spring_k_t,
+            spring_max_force=4.0,
         )
 
     state = State(positions=pos_t.clone(), velocity=vel_t, previous_velocity=vel_t.clone(), frame=0)
@@ -598,11 +865,13 @@ def run_drape(
         vs, vc = cm["vertStart"], cm["vertCount"]
         ts, tc = cm["triStart"], cm["triCount"]
         old_p = pos_all[vs : vs + vc]
-        new_p = sim_out[cm["simStart"] : cm["simEnd"]].copy()
+        render_to_sim = cm["renderToSim"]
+        sim_part = sim_out[cm["simStart"] : cm["simEnd"]]
+        new_p = sim_part[render_to_sim].copy()
         local_faces = faces_all[ts : ts + tc] - vs
         # Gentle Taubin crease-relaxation for heavy tailored fabrics (preserves silhouette volume & pinned/seam/hem verts)
-        if fabric == "tailored" and cm["garmentName"] in ("top", "bottom"):
-            local_pin = pin_np[cm["simStart"] : cm["simEnd"]].copy()
+        if fabric == "tailored" and cm["garmentName"] in ("top", "bottom", "coat", "waistcoat"):
+            local_pin = pin_np[cm["simStart"] : cm["simEnd"]][render_to_sim].copy()
             # Keep boundary/hem/seam vertices anchored so hems stay crisp and seams never crack
             edge_cnt: dict[tuple[int, int], int] = {}
             for a, b, c in local_faces:
@@ -813,11 +1082,24 @@ def run_drape(
         "iterations": iters,
         "clothVerts": int(len(pos_np)),
         "clothTris": int(len(faces_np)),
-        "stitches": int(len(stitch_np)),
+        "weldedSeams": int(total_welded_seams),
+        "bodiceSprings": int(len(spring_ids_list)),
+        "bodiceSpringK": round(eff_bodice_spring, 2),
+        "bodiceFeather": round(eff_bodice_feather, 3),
+        "strainDamping": round(eff_strain_damping, 5),
         "capsUpdated": caps_updated,
         "collider": collider_source,
         "parts": [
-            {"name": c["name"], "garmentName": c["garmentName"], "verts": c["vertCount"], "tris": c["triCount"], "stitches": c["stitches"], "pinned": c["pinned"]}
+            {
+                "name": c["name"],
+                "garmentName": c["garmentName"],
+                "verts": c["vertCount"],
+                "simVerts": c["simVerts"],
+                "tris": c["triCount"],
+                "weldedSeams": c["weldedSeams"],
+                "bodiceSprings": c["bodiceSprings"],
+                "pinned": c["pinned"],
+            }
             for c in cloth_map
         ],
         "simSeconds": round(sim_s, 3),
@@ -846,6 +1128,9 @@ def main() -> None:
     p.add_argument("--iters", type=int, default=12)
     p.add_argument("--dt", type=float, default=1.0 / 150.0)
     p.add_argument("--damping", type=float, default=2.0)
+    p.add_argument("--strain-damping", type=float, default=None, help="Rotation-invariant Rayleigh strain damping in seconds (default: per-fabric preset; 0 disables)")
+    p.add_argument("--bodice-spring", type=float, default=None, help="Graded cubic-feathered AnimDrive bodice spring stiffness in N/m (default: per-fabric preset; 0 disables)")
+    p.add_argument("--bodice-feather", type=float, default=0.42, help="Fraction of garment height from top over which bodice springs cubic-feather to 0 (default 0.42)")
     p.add_argument("--proof-out", default="", help="Optional path to save before/after 3D proof PNG")
     p.add_argument("--weights", default="", help="Optional NeDO checkpoint path")
     args = p.parse_args()
@@ -871,6 +1156,9 @@ def main() -> None:
         iters=args.iters,
         dt=args.dt,
         damping=args.damping,
+        strain_damping=args.strain_damping,
+        bodice_spring=args.bodice_spring,
+        bodice_feather=args.bodice_feather,
         proof_out=proof_p,
         weights_path=weights_p,
     )

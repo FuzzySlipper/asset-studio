@@ -14,10 +14,11 @@
   },
   "dependencies": {
     "@asset-studio/core": "workspace:*",
+    "@asset-studio/motion": "workspace:*",
+    "@asset-studio/parahuman": "workspace:*",
     "@asset-studio/viewer-core": "workspace:*",
     "@asset-studio/viewer-mesh": "workspace:*",
-    "@asset-studio/parahuman": "workspace:*",
-    "@asset-studio/motion": "workspace:*",
+    "nedo-web-sim": "^0.6.0",
     "three": "0.187.0"
   },
   "scripts": {

@@ -19,14 +19,17 @@ import (
 
 // Config configures one NeDO cloth-drape run.
 type Config struct {
-	RepoRoot   string
-	AssetDir   string
-	Fabric     string  // linen (default), cotton, wool, leather, silk
-	Steps      int     // simulation steps (default 120)
-	Iters      int     // NeDO optimizer iterations per step (default 12)
-	Damping    float64 // velocity damping rate (default 2.0)
-	NoCollider bool    // skip exporting un-culled bare body collider (fallback to proxy body.skin)
-	NoProof    bool    // skip rendering before/after proof PNG
+	RepoRoot      string
+	AssetDir      string
+	Fabric        string   // tailored (default), linen, cotton, wool, leather, silk
+	Steps         int      // simulation steps (default 120)
+	Iters         int      // NeDO optimizer iterations per step (default 12)
+	Damping       float64  // velocity damping rate (default 2.0)
+	StrainDamping *float64 // optional rotation-invariant Rayleigh strain damping (s); nil = fabric preset
+	BodiceSpring  *float64 // optional graded cubic-feathered AnimDrive bodice spring stiffness (N/m); nil = fabric preset
+	BodiceFeather float64  // fraction of garment height from top over which bodice spring feathers to 0 (default 0.42)
+	NoCollider    bool     // skip exporting un-culled bare body collider (fallback to proxy body.skin)
+	NoProof       bool     // skip rendering before/after proof PNG
 }
 
 const (
@@ -89,6 +92,15 @@ func buildKernelArgs(cfg Config, colliderPath string) ([]string, error) {
 		"--steps", strconv.Itoa(steps),
 		"--iters", strconv.Itoa(iters),
 		"--damping", strconv.FormatFloat(damping, 'f', 2, 64),
+	}
+	if cfg.StrainDamping != nil {
+		args = append(args, "--strain-damping", strconv.FormatFloat(*cfg.StrainDamping, 'f', 5, 64))
+	}
+	if cfg.BodiceSpring != nil {
+		args = append(args, "--bodice-spring", strconv.FormatFloat(*cfg.BodiceSpring, 'f', 2, 64))
+	}
+	if cfg.BodiceFeather > 0 {
+		args = append(args, "--bodice-feather", strconv.FormatFloat(cfg.BodiceFeather, 'f', 3, 64))
 	}
 	if colliderPath != "" {
 		args = append(args, "--collider", colliderPath)

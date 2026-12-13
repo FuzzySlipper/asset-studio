@@ -163,6 +163,39 @@ function readGitMeta() {
 
 const manifestBundles = {};
 
+// Embed only NeDO's 2026-12-05 deformable weights (~660 KB) for zero-server Cloth Lab embeds.
+const nedoDeformableWeightsPlugin = {
+  name: 'nedo-deformable-weights-only',
+  setup(b) {
+    b.onLoad({ filter: /nedo-web-sim[\\/]dist[\\/]weights[\\/]index\.js$/ }, (args) => {
+      const weightsDir = path.resolve(path.dirname(args.path), '../../assets/weights');
+      const fp32 = fs.readFileSync(path.join(weightsDir, 'nedo-2026-12-05.fp32.nedw')).toString('base64');
+      const fp16 = fs.readFileSync(path.join(weightsDir, 'nedo-2026-12-05.fp16.nedw')).toString('base64');
+      const chunksDir = path.resolve(path.dirname(args.path), '../chunks');
+      const weightsChunk = fs.readdirSync(chunksDir).find((f) => /^weights-.*\.js$/.test(f));
+      return {
+        resolveDir: path.dirname(args.path),
+        contents: `
+          import { _ as parseNedoWeights } from "../chunks/${weightsChunk}";
+          export const DEFAULT_WEIGHTS_FP32_URL = new URL("data:application/octet-stream;base64,${fp32}");
+          export const DEFAULT_WEIGHTS_FP16_URL = new URL("data:application/octet-stream;base64,${fp16}");
+          export const RIGID_WEIGHTS_FP32_URL = new URL("about:blank");
+          export const RIGID_WEIGHTS_FP16_URL = new URL("about:blank");
+          export const LOCAL_DEFORMABLE_WEIGHTS_FP32_URL = new URL("about:blank");
+          export const LOCAL_DEFORMABLE_WEIGHTS_FP16_URL = new URL("about:blank");
+          let _fp32 = null, _fp16 = null;
+          const load = (u) => fetch(u).then((r) => r.arrayBuffer()).then((buf) => parseNedoWeights(buf));
+          export function loadDefaultWeights(dtype = "fp32") {
+            return dtype === "fp16" ? (_fp16 ||= load(DEFAULT_WEIGHTS_FP16_URL)) : (_fp32 ||= load(DEFAULT_WEIGHTS_FP32_URL));
+          }
+          export function loadRigidWeights() { throw new Error("NeDORigid weights are not bundled in embed builds"); }
+          export function loadLocalDeformableWeights() { throw new Error("Local deformable weights are not bundled in embed builds"); }
+        `,
+      };
+    });
+  },
+};
+
 for (const bundle of BUNDLES) {
   const jsPath = path.join(outDir, bundle.outJs);
   await build({
@@ -172,6 +205,8 @@ for (const bundle of BUNDLES) {
     format: 'esm',
     platform: 'browser',
     target: ['es2022'],
+    external: ['node:fs/promises'],
+    plugins: [nedoDeformableWeightsPlugin],
     minify: true,
     sourcemap: true,
     logLevel: 'info',

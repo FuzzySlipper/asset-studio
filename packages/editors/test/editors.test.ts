@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import {
+  buildNedoDrapeCliCommand,
+  classifyMeshRole,
+  CLOTH_LAB_PRESETS,
+  defaultClothLabConfig,
+  isDefaultClothMesh,
+} from '../src/motion-cloth-lab.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AnimationMixer, BoxGeometry, BufferAttribute, BufferGeometry, MeshStandardMaterial, Skeleton, Vector3 } from 'three';
@@ -498,4 +505,29 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
       human.dispose();
     }
   }, 20_000);
+
+  it('MotionClothLab classifies Parahuman garment roles and formats nedo_drape CLI flags', () => {
+    expect(classifyMeshRole('body.skin')).toBe('body');
+    expect(classifyMeshRole('garment.tunic')).toBe('top');
+    expect(classifyMeshRole('garment.coat')).toBe('top');
+    expect(classifyMeshRole('garment.long-skirt')).toBe('bottom');
+    expect(classifyMeshRole('garment.cloak')).toBe('cloak');
+    expect(classifyMeshRole('garment.tabard')).toBe('tabard');
+    expect(classifyMeshRole('garment.belt')).toBe('rigid');
+    expect(classifyMeshRole('garment.boots')).toBe('rigid');
+    expect(classifyMeshRole('hair.main')).toBe('rigid');
+
+    expect(isDefaultClothMesh('garment.coat')).toBe(true);
+    expect(isDefaultClothMesh('garment.cloak')).toBe(true);
+    expect(isDefaultClothMesh('garment.belt')).toBe(false);
+    expect(isDefaultClothMesh('body.skin')).toBe(false);
+
+    const cfg = defaultClothLabConfig();
+    expect(CLOTH_LAB_PRESETS[cfg.fabric].material.strainDamping).toBeGreaterThan(0);
+    const cli = buildNedoDrapeCliCommand(cfg, 'characters/hero_01');
+    expect(cli).toContain('cloth-drape');
+    expect(cli).toContain('--fabric tailored');
+    expect(cli).toContain('--strain-damping 0.0028');
+    expect(cli).toContain('--bodice-spring 120');
+  });
 });

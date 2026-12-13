@@ -4,6 +4,7 @@ export * from './prefab-editor.js';
 export * from './attachment-editor.js';
 export * from './fx-editor.js';
 export * from './motion-editor.js';
+export * from './motion-cloth-lab.js';
 
 import { defineParahumanEditorElement } from './parahuman-editor.js';
 import { defineMannequinEditorElement } from './mannequin-editor.js';

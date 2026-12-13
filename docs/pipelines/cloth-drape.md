@@ -28,18 +28,21 @@ Creates a gitignored venv at `workers/py/nedo_drape/.venv` sharing the host ROCm
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--fabric` | `linen` | Material preset: `linen`, `cotton`, `wool`, `leather`, or `silk` (controls density, membrane stiffness `tri_ke`/`tri_ka`, bending `edge_ke`, and friction). |
+| `--fabric` | `tailored` | Material preset: `tailored`, `linen`, `cotton`, `wool`, `leather`, or `silk` (controls density, membrane stiffness `tri_ke`/`tri_ka`, bending `edge_ke`, and friction). |
 | `--steps N` | `120` | Physics steps at 150 Hz (`120` = `0.80 s` settle). |
 | `--iters N` | `12` | NeDO learned-optimizer iterations per step. |
 | `--damping F` | `2.0` | Velocity damping rate for clean quasi-static settle without oscillation. |
+| `--strain-damping F` | per-fabric (`0.0015–0.0032 s`) | Rotation-invariant Rayleigh edge strain-rate damping (calms high-frequency flutter without air drag; `0` disables). |
+| `--bodice-spring F` | per-fabric (`120 N/m` tailored, `0` loose) | Graded cubic-feathered AnimDrive bodice spring stiffness (Huber-capped at `4 N`) feathering smoothly to `0 N/m` into loose hems/skirts (`0` disables). |
+| `--bodice-feather F` | `0.42` | Fraction of garment height from top anchor over which bodice springs cubic-feather to `0`. |
 | `--no-collider` | `false` | Skip exporting un-culled `cloth_collider.glb` and collide against `body.skin` inside `proxy.glb`. |
 | `--no-proof` | `false` | Skip rendering the before/after 3D proof PNG (`orbit/vdtm/cloth_drape_proof.png`). |
 
 ## How It Works
 
 1. **Un-culled posed body collider:** Clothed `proxy.glb` culls hidden skin under tops/bottoms. The Go wrapper calls `parahuman.export_vdtm` with all outfit/hair params set to `none` in the exact same pose (`~0.55 s`) to produce a watertight 13,380-vert posed collider (`cloth_collider.glb`).
-2. **Flat 2D sewing-panel rest metric:** Each soft garment's packed `TEXCOORD_0` UVs are scaled to metres via median 3D/UV edge length, recovering distortion-free flat 2D rest panels. Coincident UV-split seam vertices are welded via NeDO `StitchEnergy` (`stiffness=250`).
-3. **Garment-aware anchors:** Waistbands (`bottom`), belt bands (`top`/`tabard` when `belt` is present), tucked boot cuffs (`bottom` inside `boots`), and neck clasps (`cloak`) are automatically pinned; all remaining cloth drapes freely under coupled StVK membrane + isometric bending + BVH/DAT body & inter-layer contact.
+2. **Hard-welded simulation topology + flat 2D UV rest metrics (`renderToSim`):** Each soft garment's packed `TEXCOORD_0` UVs are scaled to metres via median 3D/UV edge length to compute exact per-triangle flat 2D rest `dm_inverse`, `face_area`, and rest edge lengths. Coincident 3D UV-seam vertices are then hard-welded in the simulation graph (preventing any seam tearing and enabling cross-seam dihedral bending), and mapped back to UV-split render vertices via `renderToSim`.
+3. **Garment-aware anchors, graded bodice springs & Rayleigh strain damping:** Waistbands (`bottom`), belt bands (`top`/`tabard`/`apron`), tucked boot cuffs (`bottom` inside `boots`), and neck clasps (`cloak`) are structurally pinned. Fitted garments (`tailored`, `wool`, `leather`) add graded cubic-feathered AnimDrive bodice springs (`--bodice-spring`, Huber-capped at `4 N`) and rotation-invariant Rayleigh edge strain damping (`--strain-damping`), matching Motion Studio's live `nedo-web-sim` Cloth Lab presets.
 4. **In-place GLB update:** Only `POSITION` and recomputed welded `NORMAL` are rewritten in `proxy.glb` (zero bloat; UVs, 123-bone `JOINTS_0`/`WEIGHTS_0`, skeleton, and non-cloth parts stay intact). Matching `garment.*.cap` thickness rim rings follow their nearest cloth boundary displacements so hems and cuffs remain sealed.
 
 ## Measured Benchmarks (RX 9070 `gfx1201`, 2026-12-08)
@@ -50,6 +53,7 @@ Creates a gitignored venv at `workers/py/nedo_drape/.venv` sharing the host ROCm
 
 ## Dev Log
 
+- 2026-12-13: Upgraded nedo_drape.py with hard-welded renderToSim topology (preserving flat 2D UV rest metrics), graded cubic-feathered AnimDrive bodice springs (--bodice-spring/--bodice-feather), rotation-invariant Rayleigh strain damping (--strain-damping), and coat/waistcoat/apron coverage; verified on RX 9070 mpfb-wayfarer (167 seams welded, 603 bodice springs, edgeP99 1.3975 -> 1.2232, bodyMaxDepth=2.69mm, 4.72s/60 steps).
 - 2026-12-09: Added heavy/tight 'tailored' fabric preset (default: density 0.36, edge_ke 1e-3, 0.94 horizontal rest-scale, damping 3.2, gentle 2-pass Taubin crease relaxation) to eliminate baggy front waist poofs below belts; forwarded top-level gender/allowGenderGradient when exporting cloth_collider.glb.
 - 2026-12-08: Added optional clothQuality override (parahuman, node-worker, parahuman-proxy --cloth-quality / parahuman.json) so quality=medium bodies (~18.2k skin tris instead of 70.5k) keep high-density NeDO cloth panels (~10.8k tris): smoke ranger dropped from 101,068 tris / 8.01 MB to 47,256 tris / 5.10 MB (-53.2% tris) with identical NeDO linen solve (2.10s GPU on RX 9070, edgeP99 1.317 -> 1.192, bodyMaxDepthMm 2.77mm).
 - 2026-12-08: Verified end-to-end on male mpfb-soldier smoke ranger (jerkin + trousers + short cloak + belt + boots + scout armor, high LOD, 6,825 cloth verts / 12,734 tris): 1.99s GPU physics on RX 9070 (16.6 ms/step), edge_p99 1.309 -> 1.185, watertight welded medium-LOD body collider + smooth post-solve radial clearance over rigid belt/pauldrons (zero poke-through), byte-exact in-place GLB update (4,999,088 bytes).
