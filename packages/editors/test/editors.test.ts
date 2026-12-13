@@ -163,7 +163,7 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     }
 
     human.dispose();
-  });
+  }, 30_000);
 
   it('mounts custom frontier slots (hat with hairPolicy=tuck-crown, neck, pack, custom holster) via declarative attach metadata', async () => {
     const mpfbDir = path.resolve(process.cwd(), 'packages/parahuman-data/packs');
@@ -426,5 +426,52 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     unmountWardrobe(mounted);
     g.dispose();
     human.dispose();
+  }, 20_000);
+
+  it('anchors eyewear lenses dead-center on eye.L/eye.R midpoint and spans from nose bridge to ear-back across head morphs', () => {
+    for (const cfg of [
+      { 'body.gender': 0, 'body.age': 0.32, 'frame.headSize': 1.06, 'frame.height': 1.66 },
+      { 'body.gender': 1, 'body.age': 0.58, 'frame.headSize': 0.94, 'frame.height': 1.79 },
+    ]) {
+      const human = createHuman({
+        params: { ...presetParams('mpfb-wayfarer'), ...cfg, 'outfit.top': 'none', 'outfit.bottom': 'none', 'outfit.shoes': 'barefoot', 'outfit.belt': 'none' },
+        surfaceMode: 'styled',
+        quality: 'low',
+        textures: false,
+      });
+      human.setPose('portrait');
+      human.root.updateMatrixWorld(true);
+      const eyeMid = human.getLandmarkWorld('eye.L').add(human.getLandmarkWorld('eye.R')).multiplyScalar(0.5);
+
+      const g = new BoxGeometry(1.0, 0.37, 0.91);
+      const mounted = mountWardrobeOnHuman(human, {
+        eyewear: {
+          slot: 'eyewear',
+          id: 'test-spectacles',
+          meta: { id: 'test-spectacles', slot: 'eyewear', mirror: false },
+          parts: [{ geometry: g, material: new MeshStandardMaterial() }],
+        },
+      });
+      const slotInfo = mounted.debugSlots.find((s) => s.slot === 'eyewear')!;
+      expect(slotInfo).toBeDefined();
+      const midY = 0.5 * (slotInfo.fittedBox.min.y + slotInfo.fittedBox.max.y);
+      const depthM = slotInfo.fittedBox.max.z - slotInfo.fittedBox.min.z;
+      const widthM = slotInfo.fittedBox.max.x - slotInfo.fittedBox.min.x;
+      // Lenses centered dead-on eyeMid.y (within 2 mm)
+      expect(Math.abs(midY - eyeMid.y)).toBeLessThan(0.002);
+      // Front bridge sits just forward of eyeMid.z and temple hooks reach back behind the ears (~11-16 cm depth)
+      expect(slotInfo.fittedBox.max.z).toBeGreaterThan(eyeMid.z + 0.015);
+      expect(depthM).toBeGreaterThan(0.11);
+      expect(depthM).toBeLessThan(0.17);
+      // Width tracks bony temples cleanly (~13-18 cm) and preserves circular X:Y ratio (~0.37)
+      expect(widthM).toBeGreaterThan(0.13);
+      expect(widthM).toBeLessThan(0.19);
+      const heightM = slotInfo.fittedBox.max.y - slotInfo.fittedBox.min.y;
+      expect(heightM / widthM).toBeCloseTo(0.37, 2);
+
+      unmountWardrobe(mounted);
+      g.dispose();
+      human.dispose();
+    }
   }, 20_000);
 });

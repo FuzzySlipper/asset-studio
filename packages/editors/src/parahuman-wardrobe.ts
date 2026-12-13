@@ -841,8 +841,8 @@ const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
   },
   eyewear: {
     bone: 'head',
-    boxMinM: [-0.078, 0.018, 0.045],
-    boxMaxM: [0.078, 0.068, 0.125],
+    boxMinM: [-0.078, 0.068, -0.022],
+    boxMaxM: [0.078, 0.114, 0.110],
   },
 };
 
@@ -901,6 +901,7 @@ interface SkullBounds {
   skullBackZ: number;
   skullFrontZ: number;
   skullHalfZ: number;
+  skullCz: number;
   skullOrigin: THREE.Vector3;
 }
 
@@ -931,6 +932,7 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
       skullBackZ: headPos.z - 0.091 * skullScale,
       skullFrontZ: headPos.z + 0.102 * skullScale,
       skullHalfZ: 0.0965 * skullScale,
+      skullCz: headPos.z + 0.0055 * skullScale,
       skullOrigin: new THREE.Vector3(headPos.x, fallbackCrownY - 0.855 * headH, headPos.z + 0.005 * skullScale),
     };
   }
@@ -950,6 +952,7 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
       skullBackZ: headPos.z - 0.091 * skullScale,
       skullFrontZ: headPos.z + 0.102 * skullScale,
       skullHalfZ: 0.0965 * skullScale,
+      skullCz: headPos.z + 0.0055 * skullScale,
       skullOrigin: new THREE.Vector3(headPos.x, fallbackCrownY - 0.855 * fallbackHeadH, headPos.z + 0.005 * skullScale),
     };
   }
@@ -1024,8 +1027,160 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
     skullBackZ,
     skullFrontZ,
     skullHalfZ,
+    skullCz,
     skullOrigin: new THREE.Vector3(skullCx, crownY - 0.855 * headH, skullCz),
   };
+}
+
+interface EyewearLandmarks {
+  eyeMid: THREE.Vector3;
+  noseBridgeZ: number;
+  templeHalfX: number;
+  earBackZ: number;
+  skullScale: number;
+}
+
+/**
+ * Measure exact eye midpoint, upper nose-bridge surface Z, bony temple width (strictly in front
+ * of the ears), and ear-back Z directly from the live posed human so spectacles, goggles, and
+ * monocles center on the pupils, rest on the bridge, and hook over the ears across any gender,
+ * age, headSize, or stature.
+ */
+function measureEyewearLandmarks(human: HumanModel, headPos: THREE.Vector3, heightScale: number): EyewearLandmarks {
+  const sk = measureSkullBounds(human, headPos, heightScale);
+  const eyeMid = new THREE.Vector3(sk.skullCx, sk.eyeY, headPos.z + 0.078 * sk.skullScale);
+  try {
+    const eL = human.getLandmarkWorld('eye.L');
+    const eR = human.getLandmarkWorld('eye.R');
+    eyeMid.copy(eL).add(eR).multiplyScalar(0.5);
+  } catch {
+    // Fallback to skull-measured eyeY
+  }
+
+  let noseBridgeZ = eyeMid.z + 0.018 * sk.skullScale;
+  let templeHalfX = Math.max(0.062, Math.min(0.092, sk.skullHalfX * 0.90));
+  const earBackZ = sk.skullCz - 0.038 * sk.skullScale;
+
+  const skinMesh = human.meshes['body.skin'];
+  if (skinMesh && (skinMesh as THREE.SkinnedMesh).isSkinnedMesh) {
+    const sm = skinMesh as THREE.SkinnedMesh;
+    const pos = sm.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (pos) {
+      sm.updateWorldMatrix(true, false);
+      const v = new THREE.Vector3();
+      let maxBridgeZ = -Infinity;
+      const templeXs: number[] = [];
+      const bandY = 0.018 * sk.skullScale;
+      const bridgeBandY = 0.006 * sk.skullScale;
+      const zMinTemple = headPos.z + 0.015 * sk.skullScale;
+      const zMaxTemple = eyeMid.z - 0.010 * sk.skullScale;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i);
+        sm.applyBoneTransform(i, v);
+        v.applyMatrix4(sm.matrixWorld);
+        if (Math.abs(v.y - eyeMid.y) > bandY) continue;
+        const ax = Math.abs(v.x - eyeMid.x);
+        // Strictly measure the upper nose bridge (nasion) right at eye level, NOT the lower nose tip!
+        if (ax < 0.011 * sk.skullScale && Math.abs(v.y - eyeMid.y) <= bridgeBandY && v.z > headPos.z) {
+          if (v.z > maxBridgeZ) maxBridgeZ = v.z;
+        }
+        if (v.z >= zMinTemple && v.z <= zMaxTemple && ax < 0.14 * sk.skullScale) {
+          templeXs.push(ax);
+        }
+      }
+      if (Number.isFinite(maxBridgeZ) && maxBridgeZ > eyeMid.z + 0.002 * sk.skullScale) {
+        noseBridgeZ = maxBridgeZ;
+      }
+      if (templeXs.length >= 16) {
+        templeXs.sort((a, b) => a - b);
+        const p98 = templeXs[Math.min(templeXs.length - 1, Math.floor(templeXs.length * 0.98))];
+        templeHalfX = Math.max(0.060, Math.min(0.098, p98));
+      }
+    }
+  }
+  return { eyeMid, noseBridgeZ, templeHalfX, earBackZ, skullScale: sk.skullScale };
+}
+
+function buildFittedEyewearGeoms(
+  piece: LoadedWardrobePiece,
+  lm: EyewearLandmarks,
+  tweak?: WardrobeLiveTweak,
+): { left: THREE.BufferGeometry[]; targetBox: THREE.Box3 } {
+  const fit = piece.meta.fit ?? {};
+  const rotDeg: [number, number, number] = [
+    fit.rotDeg?.[0] ?? 0,
+    (fit.rotDeg?.[1] ?? 0) + (tweak?.rotY ?? 0),
+    (fit.rotDeg?.[2] ?? 0) + (tweak?.rotZ ?? 0),
+  ];
+  const rotM = makeEulerMatrix(rotDeg);
+  const preFlip = (fit.sourceSide === 'R') !== Boolean(tweak?.swapLR);
+  const clones = piece.parts.map((p) => {
+    const g = p.geometry.clone();
+    g.applyMatrix4(rotM);
+    if (!preFlip) return g;
+    const m = mirrorGeometryX(g);
+    g.dispose();
+    return m;
+  });
+
+  const pBox = computeCombinedBounds(clones);
+  const pExt = new THREE.Vector3();
+  const pCenter = new THREE.Vector3();
+  pBox.getSize(pExt);
+  pBox.getCenter(pCenter);
+
+  // Measure the front-rim (lens) vertical midpoint so lenses center dead-on the pupils
+  // even when ear hooks drop lower behind the ears.
+  const zFrontCut = pBox.max.z - Math.max(pExt.z * 0.25, 1e-4);
+  let frontYMin = Infinity;
+  let frontYMax = -Infinity;
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getZ(i) >= zFrontCut) {
+        const y = pos.getY(i);
+        if (y < frontYMin) frontYMin = y;
+        if (y > frontYMax) frontYMax = y;
+      }
+    }
+  }
+  const frontRimMidY = Number.isFinite(frontYMin) ? 0.5 * (frontYMin + frontYMax) : pCenter.y;
+
+  const sMult = tweak?.scale ?? 1.0;
+  const sm = fit.scaleMult ?? [1.0, 1.0, 1.0];
+  const targetW = 2 * lm.templeHalfX * 1.04;
+  const frontBridgeZ = lm.noseBridgeZ + 0.005 * lm.skullScale;
+  const targetD = Math.max(0.085 * lm.skullScale, frontBridgeZ - lm.earBackZ);
+
+  // Preserve natural X:Y lens aspect ratio by scaling Y isotropically with X (respecting sm[1]/sm[0]).
+  const sx = (targetW * sm[0] * sMult) / Math.max(pExt.x, 1e-4);
+  const sy = sx * (sm[1] / Math.max(sm[0], 1e-4));
+  const sz = (targetD * sm[2] * sMult) / Math.max(pExt.z, 1e-4);
+
+  const ox = ((fit.offsetM?.[0] ?? 0) + (tweak?.offsetX ?? 0)) * lm.skullScale;
+  const oy = ((fit.offsetM?.[1] ?? 0) + (tweak?.offsetY ?? 0)) * lm.skullScale;
+  const oz = ((fit.offsetM?.[2] ?? 0) + (tweak?.offsetZ ?? 0)) * lm.skullScale;
+
+  // Anchor X at eyeMid.x, front-rim Y at eyeMid.y, and front max-Z directly at the nose bridge!
+  for (const g of clones) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const wx = lm.eyeMid.x + (pos.getX(i) - pCenter.x) * sx + ox;
+      const wy = lm.eyeMid.y + (pos.getY(i) - frontRimMidY) * sy + oy;
+      const wz = frontBridgeZ + (pos.getZ(i) - pBox.max.z) * sz + oz;
+      pos.setXYZ(i, wx, wy, wz);
+    }
+    pos.needsUpdate = true;
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+  }
+
+  const targetH = pExt.y * sy;
+  const targetBox = new THREE.Box3(
+    new THREE.Vector3(lm.eyeMid.x - 0.5 * targetW, lm.eyeMid.y - 0.5 * targetH, lm.earBackZ),
+    new THREE.Vector3(lm.eyeMid.x + 0.5 * targetW, lm.eyeMid.y + 0.5 * targetH, frontBridgeZ),
+  );
+  return { left: clones, targetBox };
 }
 
 function mirrorBoneId(bone: BoneId): BoneId | null {
@@ -1349,6 +1504,21 @@ export function mountWardrobeOnHuman(
       hideProc('hair.beard');
       hideProc('hair.stubble');
       hideProc('hair.moustache');
+      state.debugSlots.push({
+        slot,
+        pieceId: piece.id,
+        tris: countGeomTris(left),
+        targetBox,
+        fittedBox: fitBox,
+        bones: ['head'],
+      });
+    } else if (slot === 'eyewear') {
+      const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
+      const lm = measureEyewearLandmarks(human, head, heightScale);
+      const { left, targetBox } = buildFittedEyewearGeoms(piece, lm, tw);
+      const fitBox = computeCombinedBounds(left);
+      const eyeTint = resolveSlotTint(slot, piece);
+      attachGeomsToBone(left, piece, 'head', `wardrobe.eyewear.${piece.id}`, eyeTint);
       state.debugSlots.push({
         slot,
         pieceId: piece.id,

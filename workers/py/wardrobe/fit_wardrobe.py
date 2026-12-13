@@ -779,8 +779,8 @@ DEFAULT_SLOT_ATTACH_PRESETS: dict[str, dict] = {
     "eyewear": {
         "bone": "head",
         "joint": "head",
-        "boxMinM": [-0.078, 0.018, 0.045],
-        "boxMaxM": [0.078, 0.068, 0.125],
+        "boxMinM": [-0.078, 0.068, -0.022],
+        "boxMaxM": [0.078, 0.114, 0.110],
     },
 }
 
@@ -1226,9 +1226,9 @@ def main():
         skull_hz = max(0.070, 0.5 * (skull_fz - skull_bz))
         skull_cz = 0.5 * (skull_bz + skull_fz)
         return {
-            "crownY": crown_y, "jawY": jaw_y, "headH": head_h, "skullScale": skull_scale,
+            "crownY": crown_y, "jawY": jaw_y, "eyeY": eye_y, "eyeZ": eye_z, "headH": head_h, "skullScale": skull_scale,
             "skullCx": skull_cx, "skullHalfX": skull_hx, "skullBackZ": skull_bz, "skullFrontZ": skull_fz,
-            "skullHalfZ": skull_hz, "skullOrigin": np.array([skull_cx, crown_y - 0.855 * head_h, skull_cz], np.float32),
+            "skullHalfZ": skull_hz, "skullCz": skull_cz, "skullOrigin": np.array([skull_cx, crown_y - 0.855 * head_h, skull_cz], np.float32),
         }
 
     # --- HELMET ---
@@ -1257,8 +1257,86 @@ def main():
                     dropped_names.add(pn)
         applied_summary["helmet"] = {"id": pid, "tris": int(len(h_faces)), "verts": int(len(h_pos)), "hairPolicy": resolve_hair_policy("helmet", meta)}
 
-    # --- GENERIC BONE-BOX SLOTS (hat, neck, pack, satchel, bandolier, eyewear, or any custom product slot) ---
-    handled_slots = {"boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard"}
+    # --- EYEWEAR (face-landmark anchored: eye midpoint Y, nose-bridge Z, bony temple width X, ear-back Z) ---
+    if "eyewear" in wardrobe_map:
+        pid = wardrobe_map["eyewear"]
+        meta, em = load_piece(wardrobe_dirs, "eyewear", pid)
+        fit = meta.get("fit", {})
+        head_j = np.asarray(doc["joints"].get("head", [0.0, height_m * 0.89, 0.0]), dtype=np.float32)
+        sk = measure_skull_bounds(head_j)
+        s_sc = sk["skullScale"]
+        iris_l, iris_r = part_slice("iris.L"), part_slice("iris.R")
+        if iris_l is not None and iris_r is not None:
+            eye_mid = 0.5 * (iris_l[1].mean(axis=0) + iris_r[1].mean(axis=0))
+        else:
+            eye_mid = np.array([sk["skullCx"], sk["eyeY"], sk["eyeZ"]], dtype=np.float32)
+
+        sk_slice = part_slice("body.skin")
+        skin_pts = sk_slice[1] if sk_slice else np.zeros((0, 3), dtype=np.float32)
+        band_y = 0.018 * s_sc
+        bridge_band_y = 0.006 * s_sc
+        nose_bridge_z = float(eye_mid[2] + 0.018 * s_sc)
+        temple_hx = float(np.clip(sk["skullHalfX"] * 0.90, 0.062, 0.092))
+        if len(skin_pts):
+            m_y = np.abs(skin_pts[:, 1] - eye_mid[1]) <= band_y
+            ax = np.abs(skin_pts[:, 0] - eye_mid[0])
+            # Strictly measure the upper nose bridge (nasion) right at eye level, NOT the lower nose tip!
+            m_bridge = (np.abs(skin_pts[:, 1] - eye_mid[1]) <= bridge_band_y) & (ax < 0.011 * s_sc) & (skin_pts[:, 2] > head_j[2])
+            if np.any(m_bridge):
+                cand_z = float(skin_pts[m_bridge, 2].max())
+                if cand_z > eye_mid[2] + 0.002 * s_sc:
+                    nose_bridge_z = cand_z
+            m_temple = m_y & (skin_pts[:, 2] >= head_j[2] + 0.015 * s_sc) & (skin_pts[:, 2] <= eye_mid[2] - 0.010 * s_sc) & (ax < 0.14 * s_sc)
+            if int(m_temple.sum()) >= 16:
+                temple_hx = float(np.clip(np.percentile(ax[m_temple], 98), 0.060, 0.098))
+        ear_back_z = float(sk["skullCz"] - 0.038 * s_sc)
+        front_bridge_z = float(nose_bridge_z + 0.005 * s_sc)
+
+        ep = em["positions"].copy().astype(np.float32)
+        e_faces = em["indices"].reshape(-1, 3).astype(np.uint32)
+        rot_deg = fit.get("rotDeg", [0.0, 0.0, 0.0])
+        if any(abs(v) > 1e-4 for v in rot_deg):
+            ep = ep @ euler_xyz(rot_deg).T
+        if str(fit.get("sourceSide", "L")).upper() == "R":
+            ep[:, 0] = -ep[:, 0]
+            e_faces = e_faces[:, [0, 2, 1]].copy()
+
+        pmin, pmax = ep.min(0), ep.max(0)
+        pext = pmax - pmin
+        pctr = 0.5 * (pmin + pmax)
+        z_front_cut = float(pmax[2] - max(float(pext[2]) * 0.25, 1e-4))
+        fm = ep[:, 2] >= z_front_cut
+        front_rim_mid_y = float(0.5 * (ep[fm, 1].min() + ep[fm, 1].max())) if np.any(fm) else float(pctr[1])
+
+        sm = fit.get("scaleMult", [1.0, 1.0, 1.0])
+        sm0, sm1, sm2 = float(sm[0]), float(sm[1]), float(sm[2])
+        target_w = 2.0 * temple_hx * 1.04
+        target_d = max(0.085 * s_sc, front_bridge_z - ear_back_z)
+        sx = (target_w * sm0) / max(float(pext[0]), 1e-4)
+        sy = sx * (sm1 / max(sm0, 1e-4))
+        sz = (target_d * sm2) / max(float(pext[2]), 1e-4)
+        off = np.asarray(fit.get("offsetM", [0.0, 0.0, 0.0]), dtype=np.float32) * s_sc
+
+        e_pos = np.empty_like(ep)
+        e_pos[:, 0] = eye_mid[0] + (ep[:, 0] - pctr[0]) * sx + off[0]
+        e_pos[:, 1] = eye_mid[1] + (ep[:, 1] - front_rim_mid_y) * sy + off[1]
+        e_pos[:, 2] = front_bridge_z + (ep[:, 2] - pmax[2]) * sz + off[2]
+        e_norm = recompute_normals(e_pos, e_faces)
+        e_j, e_w = rigid_skin(len(e_pos), bone_idx["head"])
+        e_rect = alloc_free_uv_rect(0.10, 0.10)
+        e_uv = map_uv_to_rect(em["uvs"], e_rect)
+        replacements["wardrobe.eyewear"] = (e_pos, e_norm, e_uv, e_j, e_w, e_faces, [0.68, 0.56, 0.32, 1.0])
+        applied_summary["eyewear"] = {
+            "id": pid,
+            "bone": "head",
+            "tris": int(len(e_faces)),
+            "verts": int(len(e_pos)),
+            "templeHalfXMm": round(temple_hx * 1000.0, 1),
+            "depthMm": round(target_d * 1000.0, 1),
+        }
+
+    # --- GENERIC BONE-BOX SLOTS (hat, neck, pack, satchel, bandolier, or any custom product slot) ---
+    handled_slots = {"boots", "pauldrons", "bracers", "belt", "helmet", "hair", "beard", "eyewear"}
     for slot_name, pid in sorted(wardrobe_map.items()):
         if slot_name in handled_slots:
             continue
