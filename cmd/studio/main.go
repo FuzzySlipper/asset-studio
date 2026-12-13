@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -760,7 +761,15 @@ func findRepoRoot() string {
 	if cand := strings.TrimSpace(defaultRepoRoot); isAssetStudioRoot(cand) {
 		return cand
 	}
-	// 4. Walk up from cwd only matching an actual asset-studio root
+	// 4. Shared user sidecar (~/.local/share/asset-studio/repo-root)
+	if home, err := os.UserHomeDir(); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(home, ".local", "share", "asset-studio", "repo-root")); err == nil {
+			if cand := strings.TrimSpace(string(raw)); isAssetStudioRoot(cand) {
+				return cand
+			}
+		}
+	}
+	// 5. Walk up from cwd only matching an actual asset-studio root
 	if wd, err := os.Getwd(); err == nil {
 		cur := wd
 		for {
@@ -772,6 +781,13 @@ func findRepoRoot() string {
 				break
 			}
 			cur = parent
+		}
+	}
+	// 6. Compile-time source tree fallback (cmd/studio/main.go -> repo root)
+	if _, srcFile, _, ok := runtime.Caller(0); ok {
+		cand := filepath.Dir(filepath.Dir(filepath.Dir(srcFile)))
+		if isAssetStudioRoot(cand) {
+			return cand
 		}
 	}
 	return "."

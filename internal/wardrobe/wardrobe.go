@@ -322,6 +322,11 @@ func Import(ctx context.Context, opts ImportOptions) (map[string]any, error) {
 			if jErr := json.Unmarshal([]byte(strings.TrimPrefix(line, marker)), &res); jErr != nil {
 				return nil, fmt.Errorf("parse import_piece output JSON: %w", jErr)
 			}
+			if opts.Slot == "hair" {
+				if wigAudit, aErr := AuditWigPiece(wDir, opts.ID); aErr == nil {
+					res["wigFit"] = wigAudit
+				}
+			}
 			return res, nil
 		}
 	}

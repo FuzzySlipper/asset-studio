@@ -469,6 +469,30 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
       const heightM = slotInfo.fittedBox.max.y - slotInfo.fittedBox.min.y;
       expect(heightM / widthM).toBeCloseTo(0.37, 2);
 
+      // Verify live 4-metric Wig Fit Checker flags conehead + visor overhang and suggests a better fit
+      const wigGeom = new BoxGeometry(1, 1, 1);
+      const mBadWig = mountWardrobeOnHuman(human, {
+        hair: {
+          slot: 'hair',
+          id: 'test-conehead-wig',
+          meta: {
+            id: 'test-conehead-wig',
+            slot: 'hair',
+            mirror: false,
+            fit: { scaleMult: [1.1, 1.45, 1.55], offsetM: [0, 0.035, 0.03] },
+          },
+          parts: [{ geometry: wigGeom, material: new MeshStandardMaterial() }],
+        },
+      });
+      const wigDbg = mBadWig.debugSlots.find((s) => s.slot === 'hair')?.wigFit;
+      expect(wigDbg).toBeDefined();
+      expect(wigDbg!.ok).toBe(false);
+      expect(wigDbg!.flags).toContain('conehead');
+      expect(wigDbg!.flags).toContain('visor-overhang');
+      expect(wigDbg!.suggestedFit).toBeDefined();
+      unmountWardrobe(mBadWig);
+      wigGeom.dispose();
+
       unmountWardrobe(mounted);
       g.dispose();
       human.dispose();

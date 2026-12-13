@@ -123,6 +123,25 @@ export interface WardrobeLiveTweak {
   rotZ?: number;
 }
 
+export interface WigFitReport {
+  ok: boolean;
+  /** (wigMaxY - jawY) / headH — normal ~1.03..1.14; > 1.15 conehead, < 1.015 scalp clip. */
+  coneR: number;
+  /** (wigMaxY - skullCrownY) in mm — normal ~6..32 mm; > 36 mm floating/conehead, < 4 mm scalp clip. */
+  liftMm: number;
+  /** Cranial-band Z span (above ears) divided by bare skull Z depth — > 1.26 flags front-back Z stretch. */
+  depthR: number;
+  /** p98(wigForeZ) - p95(skullForeZ) in mm — > 22 mm visor overhang, < -4 mm forehead scalp clip. */
+  foreOverhangMm: number;
+  /** (skullBackZ - wigCranMinZ) in mm — > 34 mm occipital puffiness, < 2 mm rear scalp clip. */
+  backBulgeMm: number;
+  flags: string[];
+  suggestedFit?: {
+    scaleMult: [number, number, number];
+    offsetM: [number, number, number];
+  };
+}
+
 export interface FittedSlotDebugInfo {
   slot: WardrobeSlot;
   pieceId: string;
@@ -135,6 +154,7 @@ export interface FittedSlotDebugInfo {
   soleMinYMm?: number;
   culledSkinTris?: number;
   alignedOk?: boolean;
+  wigFit?: WigFitReport;
 }
 
 export interface MountedWardrobeState {
@@ -902,6 +922,7 @@ interface SkullBounds {
   skullFrontZ: number;
   skullHalfZ: number;
   skullCz: number;
+  skullForeZ: number;
   skullOrigin: THREE.Vector3;
 }
 
@@ -933,6 +954,7 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
       skullFrontZ: headPos.z + 0.102 * skullScale,
       skullHalfZ: 0.0965 * skullScale,
       skullCz: headPos.z + 0.0055 * skullScale,
+      skullForeZ: headPos.z + 0.098 * skullScale,
       skullOrigin: new THREE.Vector3(headPos.x, fallbackCrownY - 0.855 * headH, headPos.z + 0.005 * skullScale),
     };
   }
@@ -953,6 +975,7 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
       skullFrontZ: headPos.z + 0.102 * skullScale,
       skullHalfZ: 0.0965 * skullScale,
       skullCz: headPos.z + 0.0055 * skullScale,
+      skullForeZ: headPos.z + 0.098 * skullScale,
       skullOrigin: new THREE.Vector3(headPos.x, fallbackCrownY - 0.855 * fallbackHeadH, headPos.z + 0.005 * skullScale),
     };
   }
@@ -1014,6 +1037,7 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
     : 0.084 * skullScale;
   const skullBackZ = cranZ.length >= 12 ? pct(cranZ, 0.01, headPos.z - 0.091 * skullScale) : headPos.z - 0.091 * skullScale;
   const skullFrontZ = browZ.length >= 8 ? pct(browZ, 0.99, headPos.z + 0.102 * skullScale) : headPos.z + 0.102 * skullScale;
+  const skullForeZ = browZ.length >= 8 ? pct(browZ, 0.95, skullFrontZ - 0.004 * skullScale) : skullFrontZ - 0.004 * skullScale;
   const skullHalfZ = Math.max(0.07, 0.5 * (skullFrontZ - skullBackZ));
   const skullCz = 0.5 * (skullBackZ + skullFrontZ);
   return {
@@ -1028,7 +1052,147 @@ function measureSkullBounds(human: HumanModel, headPos: THREE.Vector3, heightSca
     skullFrontZ,
     skullHalfZ,
     skullCz,
+    skullForeZ,
     skullOrigin: new THREE.Vector3(skullCx, crownY - 0.855 * headH, skullCz),
+  };
+}
+
+/**
+ * Evaluate fitted wig geometry against bare skull cranial bounds (above ear level) to detect
+ * conehead/floating crown, front-to-back Z-stretch, brow visor overhang, forehead clipping,
+ * and occipital puffiness, returning a suggested `scaleMult`/`offsetM` correction when flagged.
+ */
+export function evaluateWigFit(
+  wigGeoms: THREE.BufferGeometry[],
+  sk: SkullBounds,
+  pieceMeta?: WardrobePieceMeta,
+): WigFitReport {
+  // Measure cranial depth strictly in the upper cranial band (above the top of the ears / brow line)
+  // using robust 2nd/98th percentiles so low ponytails, nape hair, and single stray wisps don't skew depthR.
+  const cranY = sk.eyeY + 0.015 * sk.skullScale;
+  let wigMaxY = -Infinity;
+  let wigMinY = Infinity;
+  const cranZs: number[] = [];
+  const foreZs: number[] = [];
+
+  for (const g of wigGeoms) {
+    const pos = g.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (y > wigMaxY) wigMaxY = y;
+      if (y < wigMinY) wigMinY = y;
+      if (y >= cranY) {
+        cranZs.push(z);
+        if (z > sk.skullCz) {
+          foreZs.push(z);
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(wigMaxY)) {
+    return { ok: true, coneR: 1.06, liftMm: 14, depthR: 1.12, foreOverhangMm: 8, backBulgeMm: 14, flags: [] };
+  }
+  let cranMinZ = sk.skullBackZ - 0.014 * sk.skullScale;
+  let cranMaxZ = sk.skullFrontZ + 0.010 * sk.skullScale;
+  if (cranZs.length >= 12) {
+    cranZs.sort((a, b) => a - b);
+    cranMinZ = cranZs[Math.floor(cranZs.length * 0.02)];
+    cranMaxZ = cranZs[Math.min(cranZs.length - 1, Math.floor(cranZs.length * 0.98))];
+  }
+  foreZs.sort((a, b) => a - b);
+  const p98ForeZ = foreZs.length >= 6
+    ? foreZs[Math.min(foreZs.length - 1, Math.floor(foreZs.length * 0.98))]
+    : cranMaxZ;
+
+  const skullDepthZ = Math.max(0.14, 2 * sk.skullHalfZ);
+  const coneR = (wigMaxY - sk.jawY) / Math.max(sk.headH, 0.12);
+  const liftMm = (wigMaxY - sk.crownY) * 1000;
+  const depthR = (cranMaxZ - cranMinZ) / skullDepthZ;
+  const foreOverhangMm = (p98ForeZ - sk.skullForeZ) * 1000;
+  const backBulgeMm = (sk.skullBackZ - cranMinZ) * 1000;
+
+  const flags: string[] = [];
+  if (coneR > 1.15 || liftMm > 36) flags.push('conehead');
+  if (coneR < 1.015 || liftMm < 4) flags.push('scalp-clip');
+  if (depthR > 1.26) flags.push('z-stretch');
+  if (foreOverhangMm > 22) flags.push('visor-overhang');
+  if (foreOverhangMm < -4) flags.push('forehead-clip');
+  if (backBulgeMm > 42) flags.push('back-bulge');
+
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  const r3 = (v: number) => Math.round(v * 1000) / 1000;
+  const r4 = (v: number) => Math.round(v * 10000) / 10000;
+
+  let suggestedFit: WigFitReport['suggestedFit'];
+  if (flags.length > 0) {
+    const curSm = pieceMeta?.fit?.scaleMult ?? [1.05, 1.05, 1.05];
+    const curOff = pieceMeta?.fit?.offsetM ?? [0, 0, 0];
+    let sx = curSm[0];
+    let sy = curSm[1];
+    let sz = curSm[2];
+    let ox = curOff[0];
+    let oy = curOff[1];
+    let oz = curOff[2];
+
+    const wigSpanY = Math.max(wigMaxY - wigMinY, 0.16);
+    if (coneR > 1.15 || liftMm > 36) {
+      const targetLiftM = 0.015;
+      const excessM = (liftMm / 1000) - targetLiftM;
+      if (sy > 1.12) {
+        const shrink = Math.max(0.72, 1 - (excessM * 1.4) / wigSpanY);
+        sy = Math.max(0.92, sy * shrink);
+        oy -= (excessM * 0.35) / sk.skullScale;
+      } else {
+        oy -= excessM / sk.skullScale;
+      }
+    } else if (coneR < 1.015 || liftMm < 4) {
+      oy += (0.014 - liftMm / 1000) / sk.skullScale;
+    }
+
+    const cranSpanZ = Math.max(cranMaxZ - cranMinZ, 0.12);
+    if (depthR > 1.26 || (foreOverhangMm > 22 && backBulgeMm > 24)) {
+      const targetDepthZ = skullDepthZ * 1.14;
+      const zScaleFactor = Math.max(0.65, Math.min(1.0, targetDepthZ / cranSpanZ));
+      sz = Math.max(0.82, sz * zScaleFactor);
+      const scaledForeDeltaM = ((p98ForeZ - sk.skullCz) * (1 - zScaleFactor));
+      const remainingForeMm = foreOverhangMm - scaledForeDeltaM * 1000;
+      if (remainingForeMm > 14 || remainingForeMm < 4) {
+        oz += ((10 - remainingForeMm) / 1000) / sk.skullScale;
+      }
+    } else if (foreOverhangMm > 22) {
+      const excessForeM = (foreOverhangMm - 10) / 1000;
+      if (backBulgeMm > 20) {
+        const zFactor = Math.max(0.75, 1 - excessForeM / cranSpanZ);
+        sz = Math.max(0.85, sz * zFactor);
+      }
+      oz -= (excessForeM * 0.65) / sk.skullScale;
+    } else if (foreOverhangMm < -4) {
+      const deficitM = (8 - foreOverhangMm) / 1000;
+      oz += deficitM / sk.skullScale;
+    } else if (backBulgeMm > 42) {
+      const excessBackM = (backBulgeMm - 22) / 1000;
+      const zFactor = Math.max(0.75, 1 - excessBackM / cranSpanZ);
+      sz = Math.max(0.85, sz * zFactor);
+      oz += (excessBackM * 0.40) / sk.skullScale;
+    }
+
+    suggestedFit = {
+      scaleMult: [r3(sx), r3(sy), r3(sz)],
+      offsetM: [r4(ox), r4(oy), r4(oz)],
+    };
+  }
+
+  return {
+    ok: flags.length === 0,
+    coneR: r3(coneR),
+    liftMm: r1(liftMm),
+    depthR: r3(depthR),
+    foreOverhangMm: r1(foreOverhangMm),
+    backBulgeMm: r1(backBulgeMm),
+    flags,
+    suggestedFit,
   };
 }
 
@@ -1467,6 +1631,7 @@ export function mountWardrobeOnHuman(
         applyHatCrownTuck(left, sk.skullOrigin, sk.skullScale, activeTuckStartYM, activeTuckScale);
       }
       const fitBox = computeCombinedBounds(left);
+      const wigFit = evaluateWigFit(left, sk, piece.meta);
       const hairTintHex = resolveSlotTint(slot, piece);
       attachGeomsToBone(left, piece, 'head', `wardrobe.hair.${piece.id}`, hairTintHex);
       hideProc('hair');
@@ -1479,6 +1644,8 @@ export function mountWardrobeOnHuman(
         targetBox,
         fittedBox: fitBox,
         bones: ['head'],
+        alignedOk: wigFit.ok,
+        wigFit,
       });
     } else if (slot === 'beard') {
       const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);

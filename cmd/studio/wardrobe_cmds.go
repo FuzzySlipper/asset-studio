@@ -14,7 +14,7 @@ import (
 
 func runWardrobe(args []string) error {
 	if len(args) == 0 || isHelpFlag(args[0]) {
-		fmt.Println("Usage: studio wardrobe <list|import|generate|apply|validate> [flags]")
+		fmt.Println("Usage: studio wardrobe <list|import|generate|apply|validate|audit-wigs> [flags]")
 		fmt.Println("  Slots: " + strings.Join(wardrobe.ValidSlots, ", "))
 		return nil
 	}
@@ -31,8 +31,10 @@ func runWardrobe(args []string) error {
 		return runWardrobeApply(rest)
 	case "validate":
 		return runWardrobeValidate(rest)
+	case "audit-wigs":
+		return runWardrobeAuditWigs(rest)
 	default:
-		return fmt.Errorf("unknown wardrobe subcommand %q (want list, import, generate, apply, or validate)", sub)
+		return fmt.Errorf("unknown wardrobe subcommand %q (want list, import, generate, apply, validate, or audit-wigs)", sub)
 	}
 }
 
@@ -169,6 +171,9 @@ func runWardrobeImport(args []string) error {
 		return writeJSON(res)
 	}
 	fmt.Printf("Imported wardrobe %s/%s (%v tris, %v UV islands) -> %v\n", *slot, *id, res["tris"], res["uvIslands"], res["file"])
+	if wf, ok := res["wigFit"].(*wardrobe.WigAuditResult); ok && wf != nil {
+		printWigAuditLine(*wf)
+	}
 	return nil
 }
 
@@ -454,6 +459,63 @@ func runWardrobeValidate(args []string) error {
 	}
 	if ok, _ := res["ok"].(bool); !ok {
 		return fmt.Errorf("one or more wardrobe validation gates failed")
+	}
+	return nil
+}
+
+func printWigAuditLine(r wardrobe.WigAuditResult) {
+	tag := "OK  "
+	if !r.OK {
+		tag = "WARN"
+	}
+	fmt.Printf("  [%s] %-32s M(cone=%.2f lift=%+.1fmm depth=%.2f fore=%+.1fmm back=%.1fmm) F(cone=%.2f lift=%+.1fmm depth=%.2f fore=%+.1fmm back=%.1fmm)",
+		tag, r.ID,
+		r.Male.ConeR, r.Male.LiftMm, r.Male.DepthR, r.Male.ForeOverhangMm, r.Male.BackBulgeMm,
+		r.Female.ConeR, r.Female.LiftMm, r.Female.DepthR, r.Female.ForeOverhangMm, r.Female.BackBulgeMm,
+	)
+	if len(r.Flags) > 0 {
+		fmt.Printf("  flags=%s", strings.Join(r.Flags, ","))
+	}
+	fmt.Println()
+	if r.SuggestedFit != nil {
+		fmt.Printf("         -> suggested fit: scaleMult=[%.3f, %.3f, %.3f] offsetM=[%.4f, %.4f, %.4f]\n",
+			r.SuggestedFit.ScaleMult[0], r.SuggestedFit.ScaleMult[1], r.SuggestedFit.ScaleMult[2],
+			r.SuggestedFit.OffsetM[0], r.SuggestedFit.OffsetM[1], r.SuggestedFit.OffsetM[2],
+		)
+	}
+}
+
+func runWardrobeAuditWigs(args []string) error {
+	fs := flag.NewFlagSet("wardrobe audit-wigs", flag.ExitOnError)
+	wardrobeDir := fs.String("wardrobe-dir", "", "Wardrobe directory containing hair/ (defaults to packages/parahuman-data/wardrobe)")
+	id := fs.String("id", "", "Optional single wig ID to audit")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	strict := fs.Bool("strict", false, "Exit non-zero if any wig is flagged")
+	_ = fs.Parse(args)
+
+	wDir := *wardrobeDir
+	if wDir == "" {
+		wDir = wardrobe.ResolveDir(findRepoRoot())
+	}
+	summary, err := wardrobe.AuditWigs(wDir, *id)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if err := writeJSON(summary); err != nil {
+			return err
+		}
+		if *strict && !summary.OK {
+			return fmt.Errorf("%d of %d wigs flagged", summary.Flagged, summary.Total)
+		}
+		return nil
+	}
+	fmt.Printf("Wig Cranial Silhouette Audit (%s): %d/%d OK (%d flagged)\n", wDir, summary.Passed, summary.Total, summary.Flagged)
+	for _, r := range summary.Results {
+		printWigAuditLine(r)
+	}
+	if *strict && !summary.OK {
+		return fmt.Errorf("%d of %d wigs flagged", summary.Flagged, summary.Total)
 	}
 	return nil
 }

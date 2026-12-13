@@ -310,6 +310,7 @@ export function mountParahumanEditor(
         <select class="as-ed-select" data-role="pose" aria-label="Pose"></select>
         <button type="button" class="as-ed-btn" data-frame="full">Full</button>
         <button type="button" class="as-ed-btn" data-frame="head">Head</button>
+        <button type="button" class="as-ed-btn" data-frame="side" title="Side profile head view for checking wig & eyewear silhouette">Side</button>
         <button type="button" class="as-ed-btn" data-frame="fps" title="First-person eye-anchor camera preview (enables Headless)">FPS Cam</button>
         <button type="button" class="as-ed-btn" data-act="toggle-headless" title="Hide head & neck skin regions and head accessories for FPS preview">Headless</button>
         <button type="button" class="as-ed-btn" data-act="toggle-clothes" title="Hide clothes for fast body editing; click again to re-drape all clothes">Hide Clothes</button>
@@ -818,7 +819,7 @@ export function mountParahumanEditor(
     }
   };
 
-  const frameView = (kind: 'full' | 'head' | 'fps') => {
+  const frameView = (kind: 'full' | 'head' | 'side' | 'fps') => {
     const h = human?.anatomy.height ?? 1.7;
     if (kind === 'fps') {
       fpsCamActive = true;
@@ -852,6 +853,9 @@ export function mountParahumanEditor(
       if (kind === 'head') {
         controls.target.set(0, h * 0.9, 0);
         camera.position.set(0.05, h * 0.92, 0.72);
+      } else if (kind === 'side') {
+        controls.target.set(0, h * 0.89, 0);
+        camera.position.set(0.74, h * 0.90, 0.04);
       } else {
         controls.target.set(0, h * 0.5, 0);
         camera.position.set(0.35, h * 0.58, h * 1.9);
@@ -1266,6 +1270,57 @@ export function mountParahumanEditor(
         const tintTag = loaded.meta.tintable || loaded.meta.fit?.tintable ? ' · tintable' : '';
         metaRow.textContent = `${loaded.meta.source ?? 'library'} · ${loaded.meta.tris ?? '?'} tris · ${loaded.meta.uvIslands ?? '?'} UV islands${tintTag}`;
         body.appendChild(metaRow);
+
+        // Live 4-metric Wig Silhouette / Fit Checker badge + one-click suggested fit nudge
+        if (slot === 'hair') {
+          const wigDbg = mountedWardrobe?.debugSlots.find((d) => d.slot === 'hair')?.wigFit;
+          if (wigDbg) {
+            const fitBox = document.createElement('div');
+            fitBox.style.cssText = wigDbg.ok
+              ? 'margin:4px 0;padding:6px 8px;border-radius:6px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);font-size:11px;line-height:1.45;'
+              : 'margin:4px 0;padding:6px 8px;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.45);font-size:11px;line-height:1.45;';
+            const headLine = document.createElement('div');
+            headLine.style.fontWeight = '600';
+            headLine.style.color = wigDbg.ok ? '#34d399' : '#fbbf24';
+            headLine.textContent = wigDbg.ok
+              ? 'Wig Silhouette: OK'
+              : `Wig Fit Warn: ${wigDbg.flags.join(', ')}`;
+            const metricsLine = document.createElement('div');
+            metricsLine.style.color = '#cbd5e1';
+            metricsLine.textContent = `coneR ${wigDbg.coneR.toFixed(2)} · lift ${wigDbg.liftMm >= 0 ? '+' : ''}${wigDbg.liftMm.toFixed(1)}mm · depthR ${wigDbg.depthR.toFixed(2)} · fore ${wigDbg.foreOverhangMm >= 0 ? '+' : ''}${wigDbg.foreOverhangMm.toFixed(1)}mm · back ${wigDbg.backBulgeMm.toFixed(1)}mm`;
+            fitBox.append(headLine, metricsLine);
+            if (wigDbg.suggestedFit) {
+              const btnRow = document.createElement('div');
+              btnRow.style.cssText = 'display:flex;gap:6px;margin-top:5px;flex-wrap:wrap;';
+              const applyBtn = document.createElement('button');
+              applyBtn.type = 'button';
+              applyBtn.className = 'as-ed-btn';
+              applyBtn.style.cssText = 'font-size:10px;padding:2px 6px;';
+              applyBtn.textContent = 'Apply Suggested Fit';
+              applyBtn.title = `scaleMult: [${wigDbg.suggestedFit.scaleMult.join(', ')}], offsetM: [${wigDbg.suggestedFit.offsetM.join(', ')}]`;
+              applyBtn.addEventListener('click', () => {
+                const sf = wigDbg.suggestedFit!;
+                loaded.meta.fit = {
+                  ...(loaded.meta.fit ?? {}),
+                  scaleMult: [...sf.scaleMult],
+                  offsetM: [...sf.offsetM],
+                };
+                delete liveTweaks.hair;
+                remountWardrobe();
+                renderInspector();
+              });
+              const sideBtn = document.createElement('button');
+              sideBtn.type = 'button';
+              sideBtn.className = 'as-ed-btn';
+              sideBtn.style.cssText = 'font-size:10px;padding:2px 6px;';
+              sideBtn.textContent = 'Check Side';
+              sideBtn.addEventListener('click', () => frameView('side'));
+              btnRow.append(applyBtn, sideBtn);
+              fitBox.appendChild(btnRow);
+            }
+            body.appendChild(fitBox);
+          }
+        }
 
         if (loaded.meta.tintable || loaded.meta.fit?.tintable) {
           const tintRow = document.createElement('label');
@@ -2786,6 +2841,8 @@ export function mountParahumanEditor(
       const f = btn.dataset.frame;
       if (f === 'fps') {
         frameView(fpsCamActive ? 'full' : 'fps');
+      } else if (f === 'side') {
+        frameView('side');
       } else {
         frameView(f === 'head' ? 'head' : 'full');
       }
