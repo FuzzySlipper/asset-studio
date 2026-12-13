@@ -31,6 +31,8 @@ export function createParahumanControlRig(human: HumanModel): ControlRig {
     clips: {
       'hand.close.L': human.getHandCurlClip('L'),
       'hand.close.R': human.getHandCurlClip('R'),
+      'hand.spread.L': human.getHandSpreadClip('L'),
+      'hand.spread.R': human.getHandSpreadClip('R'),
     },
     postSolve: () => applyTwistAndHelperSolve(live),
     modelRoot: human.root,

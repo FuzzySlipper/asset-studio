@@ -252,23 +252,22 @@ export class MotionAuthorPanel {
     this.ghostHuman.root.updateMatrixWorld(true);
   }
 
-  private convertActiveClip(): void {
+  public convertClip(clip: THREE.AnimationClip, name: string): void {
     const rig = this.syncRig();
     const human = this.host.getHuman();
-    const active = this.host.getActiveClip();
-    if (!rig || !human || !active) {
-      this.host.setStatus('No active clip in the clip library to convert');
+    if (!rig || !human) {
+      this.host.setStatus('Load a Parahuman character first to convert clips');
       return;
     }
-    this.host.setStatus(`Converting "${active.name}" to controls...`, true);
+    this.host.setStatus(`Converting "${name}" to controls...`, true);
     const postSolve = human.skeleton.mpfbRig ? () => applyTwistAndHelperSolve(human.skeleton.mpfbRig!) : undefined;
-    const res = extractMotionSpecFromClip(active.clip, rig, human.root, {
-      name: active.name,
+    const res = extractMotionSpecFromClip(clip, rig, human.root, {
+      name,
       toleranceDeg: 2.5,
       postSolve,
     });
-    this.refClip = active.clip;
-    this.refClipName = active.name;
+    this.refClip = clip;
+    this.refClipName = name;
     this.lastComparison = res.comparison;
     this.disposeGhost();
     this.spec = res.spec;
@@ -278,9 +277,18 @@ export class MotionAuthorPanel {
     this.revalidate();
     this.applyAt(0);
     this.host.setStatus(
-      `Converted "${active.name}" -> ${res.stats.activeTracks} tracks, ${res.stats.totalKeys} keys (mean drift ${res.comparison.meanErrorMm}mm)`,
+      `Converted "${name}" -> ${res.stats.activeTracks} tracks, ${res.stats.totalKeys} keys (mean drift ${res.comparison.meanErrorMm}mm)`,
     );
     this.render();
+  }
+
+  private convertActiveClip(): void {
+    const active = this.host.getActiveClip();
+    if (!active) {
+      this.host.setStatus('No active clip in the clip library to convert');
+      return;
+    }
+    this.convertClip(active.clip, active.name);
   }
 
   private refreshComparison(): void {

@@ -92,6 +92,8 @@ export interface MotionPreviewOptions {
   background?: string;
   /** Reuse a renderer (the Author tab passes its own). */
   renderer?: WebGLRenderer;
+  /** Optional bone name to frame closely (e.g. `hand_r`, `head`) instead of full body. */
+  focusBone?: string;
   /** Optional reference clip rendered on a second character as a translucent overlay or side-by-side. */
   reference?: {
     root: Object3D;
@@ -224,6 +226,20 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   if (bounds.isEmpty()) bounds.set(new Vector3(-0.5, 0, -0.5), new Vector3(0.5, 1.8, 0.5));
   const floorY = bounds.min.y;
   const sphere = bounds.getBoundingSphere(new Sphere());
+  if (options.focusBone) {
+    // Frame tightly around the requested bone (and its immediate children, e.g. hand + fingers).
+    const focusBounds = new Box3();
+    const fp = new Vector3();
+    for (const b of rig.bones) {
+      if (b.name === options.focusBone || b.parent?.name === options.focusBone || b.parent?.parent?.name === options.focusBone) {
+        focusBounds.expandByPoint(b.getWorldPosition(fp));
+      }
+    }
+    if (!focusBounds.isEmpty()) {
+      focusBounds.expandByScalar(0.06);
+      focusBounds.getBoundingSphere(sphere);
+    }
+  }
   const fov = 30;
   const dist = (sphere.radius * 1.08) / Math.sin((fov * Math.PI) / 360);
 

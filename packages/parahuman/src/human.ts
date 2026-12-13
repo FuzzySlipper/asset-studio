@@ -1,4 +1,4 @@
-import { BufferAttribute, Group, Mesh, Object3D, Vector3, type AnimationClip } from 'three';
+import { AnimationClip, BufferAttribute, Group, Mesh, Object3D, Vector3 } from 'three';
 import type { Anatomy } from './anatomy';
 import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
 import { disposeSurfaces } from './surfaces';
@@ -98,6 +98,7 @@ export interface HumanModel {
   setHandCurl(side: Side, value: number): void;
   getHandCurl(side: Side): number | null;
   getHandCurlClip(side: Side): AnimationClip;
+  getHandSpreadClip(side: Side): AnimationClip;
   setExpression(name: ExpressionName, value: number): void;
   setExpressions(weights: ExpressionWeights): void;
   getExpressions(): Record<ExpressionName, number>;
@@ -441,6 +442,10 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     },
     getHandCurl(side) { return skeleton.handControls[side].value; },
     getHandCurlClip(side) { return skeleton.handControls[side].toClip(); },
+    getHandSpreadClip(side) {
+      const hc = skeleton.handControls[side] as unknown as { toSpreadClip?: () => AnimationClip };
+      return hc.toSpreadClip ? hc.toSpreadClip() : new AnimationClip(`hand.spread.${side}`, 1, []);
+    },
     setExpression(name, value) {
       expressionWeights[name] = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
       syncExpressionsToMeshes();

@@ -92,6 +92,8 @@ export type JointTemplate =
       sided?: boolean;
       control: string;
       clip: string;
+      /** When true, multiplies its rest-relative delta on top of any base clip on the same bones. */
+      additive?: boolean;
     };
 
 export interface CouplingTemplate {

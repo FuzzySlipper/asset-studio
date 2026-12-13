@@ -30,9 +30,9 @@ describe.skipIf(!hasPacks)('motion authoring: Parahuman control rig', () => {
     rig = createParahumanControlRig(human);
   }, 60_000);
 
-  it('describes 45 controls with rest and relaxed stances', () => {
+  it('describes 47 controls with rest and relaxed stances', () => {
     const d = rig.describe();
-    expect(d.controls.length).toBe(45);
+    expect(d.controls.length).toBe(47);
     expect(Object.keys(d.stances)).toEqual(['rest', 'relaxed']);
     expect(d.controls.find((c) => c.id === 'R.arm.raise')?.max).toBe(180);
   });

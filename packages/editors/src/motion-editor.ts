@@ -59,6 +59,8 @@ export interface MotionClipEntry {
   clip: THREE.AnimationClip;
   source: 'builtin' | 'model' | 'retargeted' | 'composed';
   selectedForExport: boolean;
+  /** Optional source motion-spec/1 when baked from Author or loaded from an authored pack. */
+  motionSpec?: MotionSpec;
 }
 
 export interface MotionEditorState {
@@ -1509,6 +1511,7 @@ export function mountMotionEditor(
         clip,
         source: 'composed',
         selectedForExport: true,
+        motionSpec: authorPanel.getSpec(),
       };
       clips.push(entry);
       activeClipId = entry.id;
@@ -1534,6 +1537,55 @@ export function mountMotionEditor(
     },
     setStatus,
   });
+
+  async function openClipInAuthor(entry: MotionClipEntry): Promise<void> {
+    if (!activeParahuman) {
+      await loadParahuman(parahumanPresetId, 'mannequin');
+      if (!activeParahuman) return;
+    }
+    if (entry.motionSpec) {
+      authorPanel.loadSpec(entry.motionSpec);
+      setTab('author');
+      setStatus(`Opened "${entry.name}" natively in Author tab`);
+      return;
+    }
+    activeClipId = entry.id;
+    setTab('author');
+    authorPanel.convertClip(entry.clip, entry.name);
+  }
+
+  async function openPackClipInAuthor(url: string, name: string, clipName?: string): Promise<void> {
+    if (!activeParahuman) {
+      await loadParahuman(parahumanPresetId, 'mannequin');
+      if (!activeParahuman) return;
+    }
+    // Try native sibling .motion.json first (e.g. Authored pack clips).
+    if (/\.glb$/i.test(url)) {
+      const specUrl = url.replace(/\.glb$/i, '.motion.json');
+      try {
+        const res = await fetch(specUrl);
+        if (res.ok) {
+          const parsed = (await res.json()) as MotionSpec;
+          if (parsed && parsed.schema === 'motion-spec/1') {
+            authorPanel.loadSpec(parsed);
+            setTab('author');
+            setStatus(`Opened "${parsed.name || name}" natively from .motion.json`);
+            return;
+          }
+        }
+      } catch {
+        // Not an authored pack clip — fall through to GLB retarget + convert.
+      }
+    }
+    const beforeLen = clips.length;
+    const count = await importClips(url, name, clipName);
+    if (count > 0 && clips.length > beforeLen) {
+      const imported = clips[clips.length - 1];
+      activeClipId = imported.id;
+      setTab('author');
+      authorPanel.convertClip(imported.clip, imported.name);
+    }
+  }
 
   // Render active tab sidebar
   function renderSidebar(): void {
@@ -1869,6 +1921,7 @@ export function mountMotionEditor(
               <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.name)}</span>
               <span class="as-motion-badge">${c.source}</span>
               <span class="as-ed-meta">${c.clip.duration.toFixed(1)}s</span>
+              <button class="as-ed-btn" data-edit-clip="${c.id}" style="padding:1px 6px;font-size:10px" title="Open in Author tab (natively if authored, or convert to controls)">Edit</button>
             </div>`,
         )
         .join('');
@@ -1938,6 +1991,7 @@ export function mountMotionEditor(
                        data-pack-clip="${escapeHtml(row.anim.clipName ?? '')}">
                     <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(row.anim.name)}</span>
                     <span class="as-motion-badge">${escapeHtml(row.packShort)}</span>
+                    <button class="as-ed-btn" data-edit-pack-url="${escapeHtml(`${row.baseUrl}/${row.anim.file}`)}" data-edit-pack-name="${escapeHtml(row.anim.name)}" data-edit-pack-clip="${escapeHtml(row.anim.clipName ?? '')}" style="padding:1px 6px;font-size:10px" title="Open in Author tab (loads .motion.json natively when available, else converts)">Edit</button>
                   </div>`,
                 )
                 .join('')}
@@ -1993,6 +2047,28 @@ export function mountMotionEditor(
           const clipName = el.dataset.packClip || undefined;
           if (url) {
             void importClips(url, name, clipName);
+          }
+        });
+      });
+
+      sidebarEl.querySelectorAll<HTMLButtonElement>('[data-edit-pack-url]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const url = btn.dataset.editPackUrl;
+          const name = btn.dataset.editPackName ?? 'Pack_Clip';
+          const clipName = btn.dataset.editPackClip || undefined;
+          if (url) {
+            void openPackClipInAuthor(url, name, clipName);
+          }
+        });
+      });
+
+      sidebarEl.querySelectorAll<HTMLButtonElement>('[data-edit-clip]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const entry = clips.find((c) => c.id === btn.dataset.editClip);
+          if (entry) {
+            void openClipInAuthor(entry);
           }
         });
       });

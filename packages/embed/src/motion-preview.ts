@@ -26,6 +26,7 @@ export interface MotionPreviewJob {
   elevation?: number;
   cellSize?: number;
   title?: string;
+  focusBone?: string;
   /** Optional URL of a reference animated GLB to overlay or place side-by-side. */
   refUrl?: string;
   refClip?: string;
@@ -92,6 +93,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       views,
       cellSize: job.cellSize,
       title: job.title,
+      focusBone: job.focusBone,
       reference,
     });
     return {

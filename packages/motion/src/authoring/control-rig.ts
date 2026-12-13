@@ -116,7 +116,15 @@ type JointRt =
       fwd: Vector3;
       out: Vector3;
     }
-  | { kind: 'clip'; depth: number; control: string; tracks: Array<{ bone: Bone; interpolant: Interpolant }> };
+  | {
+      kind: 'clip';
+      depth: number;
+      control: string;
+      min: number;
+      max: number;
+      additive: boolean;
+      tracks: Array<{ bone: Bone; interpolant: Interpolant }>;
+    };
 
 function depthOf(o: Object3D): number {
   let d = 0;
@@ -366,6 +374,7 @@ export function createControlRig(
     } else {
       const clip = options.clips?.[j.clip];
       if (!clip) continue; // adapter didn't supply this clip; control stays inert
+      const ctrlDef = profile.controlById.get(j.control);
       const tracks: Array<{ bone: Bone; interpolant: Interpolant }> = [];
       for (const track of clip.tracks) {
         if (!track.name.endsWith('.quaternion')) continue;
@@ -373,10 +382,29 @@ export function createControlRig(
         if (bone) tracks.push({ bone, interpolant: (track as typeof track & { createInterpolant(): Interpolant }).createInterpolant() });
       }
       const depth = tracks.length ? Math.min(...tracks.map((t) => depthOf(t.bone))) : 0;
-      joints.push({ kind: 'clip', depth, control: j.control, tracks });
+      joints.push({
+        kind: 'clip',
+        depth,
+        control: j.control,
+        min: ctrlDef?.min ?? 0,
+        max: ctrlDef?.max ?? 1,
+        additive: Boolean(j.additive),
+        tracks,
+      });
     }
   }
-  joints.sort((a, b) => a.depth - b.depth);
+  joints.sort((a, b) => {
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    const aa = a.kind === 'clip' && a.additive ? 1 : 0;
+    const ba = b.kind === 'clip' && b.additive ? 1 : 0;
+    return aa - ba;
+  });
+  const additiveClipBones = new Set<Bone>();
+  for (const j of joints) {
+    if (j.kind === 'clip' && j.additive) {
+      for (const tr of j.tracks) additiveClipBones.add(tr.bone);
+    }
+  }
 
   // ---- Swing helpers ---------------------------------------------------------------------
   function swingQuat(s: Extract<JointRt, { kind: 'swing' }>, raiseDeg: number, planeDeg: number): Quaternion {
@@ -535,10 +563,24 @@ export function createControlRig(
         j.bone.quaternion.copy(parentQ.invert().multiply(target));
         updateBoneWorld(j.bone);
       } else {
-        const t = Math.min(1, Math.max(0, values[j.control] ?? 0));
+        const span = j.max - j.min || 1;
+        const t = Math.min(1, Math.max(0, ((values[j.control] ?? 0) - j.min) / span));
+        const qClip = new Quaternion();
+        const qRestInv = new Quaternion();
+        const qDelta = new Quaternion();
         for (const tr of j.tracks) {
           const v = tr.interpolant.evaluate(t) as ArrayLike<number>;
-          tr.bone.quaternion.set(v[0], v[1], v[2], v[3]).normalize();
+          qClip.set(v[0], v[1], v[2], v[3]).normalize();
+          if (j.additive) {
+            const lRest = rest.get(tr.bone)!.localQuat;
+            qRestInv.copy(lRest).invert();
+            qDelta.copy(qRestInv).multiply(qClip);
+            // bone.quaternion = lRest * qSpreadDelta * (lRest^-1 * current)
+            const curDelta = qRestInv.clone().multiply(tr.bone.quaternion);
+            tr.bone.quaternion.copy(lRest).multiply(qDelta).multiply(curDelta).normalize();
+          } else {
+            tr.bone.quaternion.copy(qClip);
+          }
         }
         if (j.tracks.length) for (const tr of j.tracks) updateBoneWorld(tr.bone);
       }
@@ -569,10 +611,12 @@ export function createControlRig(
         const r = rest.get(j.bone)!;
         const delta = r.modelQuat.clone().multiply(r.localQuat.clone().invert().multiply(j.bone.quaternion)).multiply(r.modelQuat.clone().invert());
         values[j.control] = j.restAngle + twistAngle(delta, j.axis) / DEG;
-      } else if (j.kind === 'clip' && j.tracks.length) {
+      } else if (j.kind === 'clip' && !j.additive && j.tracks.length) {
+        const pureTracks = j.tracks.filter((tr) => !additiveClipBones.has(tr.bone));
+        const useTracks = pureTracks.length > 0 ? pureTracks : j.tracks;
         const cost = (t: number) => {
           let c = 0;
-          for (const tr of j.tracks) {
+          for (const tr of useTracks) {
             const v = tr.interpolant.evaluate(t) as ArrayLike<number>;
             const q = tr.bone.quaternion;
             c += 1 - Math.abs(q.x * v[0] + q.y * v[1] + q.z * v[2] + q.w * v[3]);
@@ -592,8 +636,55 @@ export function createControlRig(
           const m2 = hi - (hi - lo) / 3;
           if (cost(m1) < cost(m2)) hi = m2; else lo = m1;
         }
-        values[j.control] = (lo + hi) / 2;
+        values[j.control] = j.min + ((lo + hi) / 2) * (j.max - j.min);
       }
+    }
+    // Additive clip controls second: strip out the already-measured base clip rotation on shared bones.
+    const baseClipByBone = new Map<Bone, Quaternion>();
+    for (const j of joints) {
+      if (j.kind === 'clip' && !j.additive && j.tracks.length) {
+        const span = j.max - j.min || 1;
+        const t = Math.min(1, Math.max(0, ((values[j.control] ?? 0) - j.min) / span));
+        for (const tr of j.tracks) {
+          if (!additiveClipBones.has(tr.bone)) continue;
+          const v = tr.interpolant.evaluate(t) as ArrayLike<number>;
+          baseClipByBone.set(tr.bone, new Quaternion(v[0], v[1], v[2], v[3]).normalize());
+        }
+      }
+    }
+    for (const j of joints) {
+      if (j.kind !== 'clip' || !j.additive || !j.tracks.length) continue;
+      const qClip = new Quaternion();
+      const qExpected = new Quaternion();
+      const qRestInv = new Quaternion();
+      const cost = (t: number) => {
+        let c = 0;
+        for (const tr of j.tracks) {
+          const v = tr.interpolant.evaluate(t) as ArrayLike<number>;
+          qClip.set(v[0], v[1], v[2], v[3]).normalize();
+          const lRest = rest.get(tr.bone)!.localQuat;
+          const qBase = baseClipByBone.get(tr.bone) ?? lRest;
+          qRestInv.copy(lRest).invert();
+          qExpected.copy(qClip).multiply(qRestInv).multiply(qBase).normalize();
+          const q = tr.bone.quaternion;
+          c += 1 - Math.abs(q.x * qExpected.x + q.y * qExpected.y + q.z * qExpected.z + q.w * qExpected.w);
+        }
+        return c;
+      };
+      let best = 0.5;
+      let bestC = Infinity;
+      for (let i = 0; i <= 32; i++) {
+        const c = cost(i / 32);
+        if (c < bestC) { bestC = c; best = i / 32; }
+      }
+      let lo = Math.max(0, best - 1 / 32);
+      let hi = Math.min(1, best + 1 / 32);
+      for (let i = 0; i < 40; i++) {
+        const m1 = lo + (hi - lo) / 3;
+        const m2 = hi - (hi - lo) / 3;
+        if (cost(m1) < cost(m2)) hi = m2; else lo = m1;
+      }
+      values[j.control] = j.min + ((lo + hi) / 2) * (j.max - j.min);
     }
     for (const j of joints) {
       if (j.kind !== 'axes') continue;

@@ -33,6 +33,7 @@ type motionPreviewJob struct {
 	Elevation *float64       `json:"elevation,omitempty"`
 	CellSize  int            `json:"cellSize,omitempty"`
 	Title     string         `json:"title,omitempty"`
+	FocusBone string         `json:"focusBone,omitempty"`
 	RefURL    string         `json:"refUrl,omitempty"`
 	RefClip   string         `json:"refClip,omitempty"`
 	RefMode   string         `json:"refMode,omitempty"`
@@ -133,6 +134,7 @@ func runMotionPreview(args []string) error {
 		"--quality": true, "-quality": true,
 		"--size": true, "-size": true,
 		"--title": true, "-title": true,
+		"--focus": true, "-focus": true,
 		"--ref": true, "-ref": true,
 		"--ref-clip": true, "-ref-clip": true,
 		"--ref-mode": true, "-ref-mode": true,
@@ -152,6 +154,7 @@ func runMotionPreview(args []string) error {
 	quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
 	cellSize := fs.Int("size", 384, "Cell size in pixels")
 	title := fs.String("title", "", "Optional contact sheet title")
+	focusBone := fs.String("focus", "", "Optional bone name to frame closely (e.g. hand_r, head)")
 	refPath := fs.String("ref", "", "Optional reference animated GLB for comparison")
 	refClip := fs.String("ref-clip", "", "Optional clip name inside --ref GLB")
 	refMode := fs.String("ref-mode", "overlay", "Reference comparison mode (overlay|side-by-side)")
@@ -249,6 +252,7 @@ func runMotionPreview(args []string) error {
 		Views:     views,
 		CellSize:  *cellSize,
 		Title:     *title,
+		FocusBone: *focusBone,
 		ResultURL: baseURL + "/result",
 	}
 	if refAbs != "" {

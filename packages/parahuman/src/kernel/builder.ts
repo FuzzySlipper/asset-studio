@@ -122,7 +122,10 @@ class MpfbHandCurlControl {
   readonly side: Side;
   private rig: LiveMpfbRig;
   private fingerFlexAxes: Map<string, Vector3> = new Map();
+  private thumbRollAxis = new Vector3(0, 1, 0);
   private adductAxis = new Vector3(0, 0, 1);
+  private palmNormal = new Vector3(-1, 0, 0);
+  private acrossAxis = new Vector3(0, 0, -1);
 
   constructor(side: Side, rig: LiveMpfbRig) {
     this.side = side;
@@ -156,6 +159,10 @@ class MpfbHandCurlControl {
     // Verify palm points roughly toward -X (L) / +X (R) or +Z (front)
     const inward = new Vector3(this.side === 'L' ? -1 : 1, -0.3, 0.4).normalize();
     if (palm.dot(inward) < 0) palm.negate();
+    this.palmNormal.copy(palm);
+    // Across axis points from index toward pinky, orthogonal to palm normal.
+    this.acrossAxis.copy(K).sub(I);
+    this.acrossAxis.addScaledVector(palm, -this.acrossAxis.dot(palm)).normalize();
 
     for (const f of FINGERS) {
       for (let segIdx = 0; segIdx < 3; segIdx++) {
@@ -177,47 +184,111 @@ class MpfbHandCurlControl {
         // Flexion axis = along x palm (curls tip toward palm)
         const flexAxis = new Vector3().crossVectors(along, palm).normalize();
         if (f === 'thumb') {
-          // Thumb curls across the palm
-          flexAxis.copy(along).cross(new Vector3(this.side === 'L' ? -0.6 : 0.6, -0.4, 0.7).normalize()).normalize();
+          if (segIdx === 0) {
+            this.thumbRollAxis.copy(along);
+            // CMC: oppose into palm and sweep across toward index/middle fingers.
+            const targetDir = this.acrossAxis.clone().multiplyScalar(0.65).addScaledVector(palm, 0.76).normalize();
+            flexAxis.copy(along).cross(targetDir).normalize();
+          } else if (segIdx === 1) {
+            // MCP: flex across the curled index/middle fingers.
+            const targetDir = this.acrossAxis.clone().multiplyScalar(0.75).addScaledVector(palm, 0.66).normalize();
+            flexAxis.copy(along).cross(targetDir).normalize();
+          } else {
+            // IP: tuck the thumb tip cleanly inward onto the curled fingers.
+            const targetDir = this.acrossAxis.clone().multiplyScalar(0.55).addScaledVector(palm, 0.83).normalize();
+            flexAxis.copy(along).cross(targetDir).normalize();
+          }
         }
         this.fingerFlexAxes.set(bName, flexAxis);
       }
     }
   }
 
-  private angleFor(finger: FingerId, seg: number, curl: number): number {
+  private curlModelQuat(finger: FingerId, seg: number, curl: number): Quaternion {
+    const s = this.side === 'L' ? 'l' : 'r';
+    const bName = `${finger}_${FINGER_SEGMENTS[seg]}_${s}`;
+    const axis = this.fingerFlexAxes.get(bName);
+    if (!axis) return new Quaternion();
+
     if (finger === 'thumb') {
-      const maxDeg = [38, 42, 48][seg];
-      return maxDeg * curl * DEG;
+      // Ease thumb in gently at low curl (relaxed hand) and wrap snugly across the fingers at full fist.
+      const wrap = curl * curl * (0.45 + 0.55 * curl) * 0.55 + curl * 0.45;
+      const maxDeg = [46, 48, 56][seg];
+      const q = new Quaternion().setFromAxisAngle(axis, maxDeg * wrap * DEG);
+      if (seg === 0) {
+        // Pronate CMC so the thumb pad faces the curled fingers in a fist.
+        const rollSign = this.side === 'L' ? 1 : -1;
+        const qRoll = new Quaternion().setFromAxisAngle(this.thumbRollAxis, rollSign * 26 * wrap * DEG);
+        q.multiply(qRoll);
+      }
+      return q;
     }
-    const stagger = { index: 0.94, middle: 1.0, ring: 1.05, pinky: 1.08 }[finger];
-    const maxDeg = [78, 92, 62][seg];
-    return Math.min(1.05, curl * stagger) * maxDeg * DEG;
+
+    const stagger = { index: 0.95, middle: 1.0, ring: 1.04, pinky: 1.08 }[finger];
+    const maxDeg = [82, 96, 70][seg];
+    const angle = Math.min(1.06, curl * stagger) * maxDeg * DEG;
+    const q = new Quaternion().setFromAxisAngle(axis, angle);
+    // Pack the 4 fingers tightly together as the hand closes into a fist.
+    if (seg === 0 && curl > 1e-4) {
+      const packDeg: Record<Exclude<FingerId, 'thumb'>, number> = {
+        index: 5.5,
+        middle: 0,
+        ring: -4.5,
+        pinky: -9.5,
+      };
+      const p = packDeg[finger];
+      if (p !== 0) {
+        q.premultiply(new Quaternion().setFromAxisAngle(this.adductAxis, p * curl * DEG));
+      }
+    }
+    return q;
+  }
+
+  private spreadModelQuat(finger: FingerId, seg: number, spreadSigned: number): Quaternion {
+    // spreadSigned in [-1, 1]: -1 = fingers pressed together (relaxed at side), 0 = rest, +1 = splayed wide.
+    if (seg !== 0 || Math.abs(spreadSigned) < 1e-5) return new Quaternion();
+    const s = Math.max(-1, Math.min(1, spreadSigned));
+    // Positive adductAxis rotation moves index/thumb toward pinky.
+    const closeDeg: Record<FingerId, number> = {
+      thumb: 26,
+      index: 7.5,
+      middle: 0,
+      ring: -6.0,
+      pinky: -12.5,
+    };
+    const openDeg: Record<FingerId, number> = {
+      thumb: -14,
+      index: -9.0,
+      middle: 0,
+      ring: 8.5,
+      pinky: 15.0,
+    };
+    const deg = s < 0 ? closeDeg[finger] * -s : openDeg[finger] * s;
+    const q = new Quaternion();
+    if (deg !== 0) q.setFromAxisAngle(this.adductAxis, deg * DEG);
+    if (finger === 'thumb' && s < 0) {
+      // Keep the relaxed thumb hanging neatly beside the index finger with minimal palm tuck.
+      const axis = this.fingerFlexAxes.get(`thumb_01_${this.side === 'L' ? 'l' : 'r'}`);
+      if (axis) {
+        q.multiply(new Quaternion().setFromAxisAngle(axis, 3 * -s * DEG));
+      }
+    }
+    return q;
   }
 
   set(value: number, spread = 1): void {
     const c = Math.max(0, Math.min(1, value));
     const sp = Math.max(0, Math.min(1, spread));
-    const closeAmt = 1 - sp;
+    const spreadSigned = sp - 1; // legacy API: spread=1 -> neutral (0), spread=0 -> closed (-1)
     this.curl = c;
     const s = this.side === 'L' ? 'l' : 'r';
-    const adductDeg: Record<FingerId, number> = {
-      thumb: 16,
-      index: 6.5,
-      middle: 0,
-      ring: -5.5,
-      pinky: -12.5,
-    };
     for (const f of FINGERS) {
       for (let segIdx = 0; segIdx < 3; segIdx++) {
         const bName = `${f}_${FINGER_SEGMENTS[segIdx]}_${s}`;
-        const axis = this.fingerFlexAxes.get(bName);
-        if (!axis) continue;
-        const angle = this.angleFor(f, segIdx, c);
-        const qModel = new Quaternion().setFromAxisAngle(axis, angle);
-        if (segIdx === 0 && closeAmt > 1e-4 && adductDeg[f] !== 0) {
-          const qAdduct = new Quaternion().setFromAxisAngle(this.adductAxis, adductDeg[f] * closeAmt * DEG);
-          qModel.premultiply(qAdduct);
+        if (!this.fingerFlexAxes.has(bName)) continue;
+        const qModel = this.curlModelQuat(f, segIdx, c);
+        if (segIdx === 0 && Math.abs(spreadSigned) > 1e-4) {
+          qModel.premultiply(this.spreadModelQuat(f, 0, spreadSigned));
         }
         setMpfbBoneModelRotation(this.rig, bName, qModel);
       }
@@ -231,18 +302,17 @@ class MpfbHandCurlControl {
 
   toClip(): AnimationClip {
     const s = this.side === 'L' ? 'l' : 'r';
-    const times = [0, 0.5, 1];
+    const times = [0, 0.25, 0.5, 0.75, 1];
     const tracks: QuaternionKeyframeTrack[] = [];
     for (const f of FINGERS) {
       for (let segIdx = 0; segIdx < 3; segIdx++) {
         const bName = `${f}_${FINGER_SEGMENTS[segIdx]}_${s}`;
-        const axis = this.fingerFlexAxes.get(bName);
         const lRest = this.rig.restLocalQuat.get(bName);
         const wRest = this.rig.restWorldQuat.get(bName);
-        if (!axis || !lRest || !wRest) continue;
+        if (!this.fingerFlexAxes.has(bName) || !lRest || !wRest) continue;
         const vals: number[] = [];
         for (const t of times) {
-          const qModel = new Quaternion().setFromAxisAngle(axis, this.angleFor(f, segIdx, t));
+          const qModel = this.curlModelQuat(f, segIdx, t);
           const qDeltaLocal = wRest.clone().invert().multiply(qModel).multiply(wRest);
           const qLocal = lRest.clone().multiply(qDeltaLocal);
           vals.push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
@@ -251,6 +321,29 @@ class MpfbHandCurlControl {
       }
     }
     return new AnimationClip(`hand.close.${this.side}`, 1, tracks);
+  }
+
+  toSpreadClip(): AnimationClip {
+    const s = this.side === 'L' ? 'l' : 'r';
+    // t=0 -> spread=-1 (fingers together), t=0.5 -> spread=0 (rest), t=1 -> spread=+1 (splayed)
+    const times = [0, 0.5, 1];
+    const tracks: QuaternionKeyframeTrack[] = [];
+    for (const f of FINGERS) {
+      const bName = `${f}_${FINGER_SEGMENTS[0]}_${s}`;
+      const lRest = this.rig.restLocalQuat.get(bName);
+      const wRest = this.rig.restWorldQuat.get(bName);
+      if (!this.fingerFlexAxes.has(bName) || !lRest || !wRest) continue;
+      const vals: number[] = [];
+      for (const t of times) {
+        const spreadSigned = t * 2 - 1;
+        const qModel = this.spreadModelQuat(f, 0, spreadSigned);
+        const qDeltaLocal = wRest.clone().invert().multiply(qModel).multiply(wRest);
+        const qLocal = lRest.clone().multiply(qDeltaLocal);
+        vals.push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
+      }
+      tracks.push(new QuaternionKeyframeTrack(`${bName}.quaternion`, times, vals));
+    }
+    return new AnimationClip(`hand.spread.${this.side}`, 1, tracks);
   }
 }
 
