@@ -199,6 +199,15 @@ export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
       max: [[0, 90], [60, 120]],
       note: 'Hamstrings: a straight-knee leg raise stops around 90 degrees.',
     },
+    {
+      kind: 'range-by',
+      sided: true,
+      control: '{S}.hand.spread',
+      by: '{S}.hand.curl',
+      min: [[0, -1], [0.75, -0.8], [1, 0]],
+      max: [[0, 1], [0.5, 0.8], [0.85, 0.2], [1, 0]],
+      note: 'Fingers pack into a closed fist; spread narrows as hand curl approaches 1.',
+    },
   ],
 
   stances: {

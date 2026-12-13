@@ -211,30 +211,69 @@ class MpfbHandCurlControl {
     if (!axis) return new Quaternion();
 
     if (finger === 'thumb') {
-      // Ease thumb in gently at low curl (relaxed hand) and wrap snugly across the fingers at full fist.
-      const wrap = curl * curl * (0.45 + 0.55 * curl) * 0.55 + curl * 0.45;
-      const maxDeg = [46, 48, 56][seg];
-      const q = new Quaternion().setFromAxisAngle(axis, maxDeg * wrap * DEG);
-      if (seg === 0) {
-        // Pronate CMC so the thumb pad faces the curled fingers in a fist.
-        const rollSign = this.side === 'L' ? 1 : -1;
-        const qRoll = new Quaternion().setFromAxisAngle(this.thumbRollAxis, rollSign * 26 * wrap * DEG);
-        q.multiply(qRoll);
-      }
-      return q;
+      // Compute sequential thumb poses in hand/model space so thumb_02 and thumb_03 bend
+      // cleanly across and down onto the curled index/middle fingers on BOTH L and R hands.
+      const wrap = curl * curl * (0.4 + 0.6 * curl) * 0.5 + curl * 0.5;
+      const t1 = this.rig.restWorldCol.get(`thumb_01_${s}`);
+      const t2 = this.rig.restWorldCol.get(`thumb_02_${s}`);
+      const t3 = this.rig.restWorldCol.get(`thumb_03_${s}`);
+      if (!t1 || !t2 || !t3) return new Quaternion();
+      const p1 = new Vector3(t1[12], t1[13], t1[14]);
+      const p2 = new Vector3(t2[12], t2[13], t2[14]);
+      const p3 = new Vector3(t3[12], t3[13], t3[14]);
+      const d1 = p2.clone().sub(p1).normalize();
+      const d2 = p3.clone().sub(p2).normalize();
+      const handCol = this.rig.restWorldCol.get(`hand_${s}`)!;
+      const midCol = this.rig.restWorldCol.get(`middle_01_${s}`)!;
+      const alongHand = new Vector3(midCol[12] - handCol[12], midCol[13] - handCol[13], midCol[14] - handCol[14]).normalize();
+
+      // Goal 1 (CMC): sweep thumb_01 across the palm toward the curled index/middle knuckles
+      // (mostly alongHand + acrossAxis, only slight palmNormal so it stays snug, not floating).
+      const g1 = alongHand.clone().multiplyScalar(0.55)
+        .addScaledVector(this.acrossAxis, 0.72)
+        .addScaledVector(this.palmNormal, 0.42)
+        .normalize();
+      const q1Full = new Quaternion().setFromUnitVectors(d1, g1);
+      // Add pronation roll so the thumb pad faces into the curled fingers.
+      const rollSign = this.side === 'L' ? 1 : -1;
+      q1Full.premultiply(new Quaternion().setFromAxisAngle(g1, rollSign * 38 * DEG));
+      const q1 = new Quaternion().slerpQuaternions(new Quaternion(), q1Full, wrap);
+      if (seg === 0) return q1;
+
+      // Goal 2 (MCP): aim thumb_02 directly across the front of the curled index & middle fingers.
+      const d2After1 = d2.clone().applyQuaternion(q1);
+      const g2 = this.acrossAxis.clone().multiplyScalar(0.88)
+        .addScaledVector(alongHand, 0.34)
+        .addScaledVector(this.palmNormal, -0.18)
+        .normalize();
+      const q2DeltaFull = new Quaternion().setFromUnitVectors(d2After1, g2);
+      const q2Delta = new Quaternion().slerpQuaternions(new Quaternion(), q2DeltaFull, wrap);
+      // Local delta in thumb_02's rest-world frame = q1^-1 * q2Delta * q1
+      if (seg === 1) return q1.clone().invert().multiply(q2Delta).multiply(q1);
+
+      // Goal 3 (IP): flex thumb_03 inward toward the palm/middle finger so the tip hugs the fist.
+      const q12 = q2Delta.clone().multiply(q1);
+      const d3After12 = d2.clone().applyQuaternion(q12);
+      const g3 = this.acrossAxis.clone().multiplyScalar(0.62)
+        .addScaledVector(this.palmNormal, -0.76)
+        .addScaledVector(alongHand, 0.18)
+        .normalize();
+      const q3DeltaFull = new Quaternion().setFromUnitVectors(d3After12, g3);
+      const q3Delta = new Quaternion().slerpQuaternions(new Quaternion(), q3DeltaFull, wrap);
+      return q12.clone().invert().multiply(q3Delta).multiply(q12);
     }
 
-    const stagger = { index: 0.95, middle: 1.0, ring: 1.04, pinky: 1.08 }[finger];
-    const maxDeg = [82, 96, 70][seg];
+    const stagger = { index: 0.96, middle: 1.0, ring: 1.04, pinky: 1.08 }[finger];
+    const maxDeg = [90, 102, 76][seg];
     const angle = Math.min(1.06, curl * stagger) * maxDeg * DEG;
     const q = new Quaternion().setFromAxisAngle(axis, angle);
     // Pack the 4 fingers tightly together as the hand closes into a fist.
     if (seg === 0 && curl > 1e-4) {
       const packDeg: Record<Exclude<FingerId, 'thumb'>, number> = {
-        index: 5.5,
+        index: 6.5,
         middle: 0,
-        ring: -4.5,
-        pinky: -9.5,
+        ring: -5.0,
+        pinky: -10.5,
       };
       const p = packDeg[finger];
       if (p !== 0) {

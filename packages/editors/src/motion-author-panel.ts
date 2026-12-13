@@ -701,7 +701,7 @@ export class MotionAuthorPanel {
                       const step = c.unit === 'deg' ? 1 : 0.01;
                       const isDirty = this.dirty.has(c.id);
                       return `
-                        <div style="display:grid;grid-template-columns:1fr 52px 22px;gap:4px;align-items:center" title="${esc(c.positive ? '+: ' + c.positive : c.label)}">
+                        <div style="display:grid;grid-template-columns:1fr 48px 22px 22px;gap:3px;align-items:center" title="${esc(c.positive ? '+: ' + c.positive : c.label)}">
                           <div>
                             <div style="display:flex;justify-content:space-between;font-size:11px;color:${isDirty ? '#90cdf4' : '#a0aec0'}">
                               <span>${esc(c.label)}</span>
@@ -711,6 +711,7 @@ export class MotionAuthorPanel {
                           </div>
                           <span data-author-ctrl-val="${esc(c.id)}" style="font-size:11px;text-align:right;font-variant-numeric:tabular-nums">${fmt(val, c.unit === 'deg' ? 0 : 2)}${c.unit === 'deg' ? '°' : ''}</span>
                           <button class="as-ed-btn" data-author-key-one="${esc(c.id)}" title="Key ${esc(c.id)} at t=${this.currentTime.toFixed(2)}s" style="padding:1px 4px;font-size:10px">◆</button>
+                          <button class="as-ed-btn" data-author-reset-one="${esc(c.id)}" title="Reset ${esc(c.id)} to stance default" style="padding:1px 4px;font-size:10px">↺</button>
                         </div>
                       `;
                     })
@@ -966,6 +967,16 @@ export class MotionAuthorPanel {
     container.querySelectorAll<HTMLButtonElement>('[data-author-key-one]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.keyControls([btn.dataset.authorKeyOne!]);
+      });
+    });
+    container.querySelectorAll<HTMLButtonElement>('[data-author-reset-one]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.authorResetOne!;
+        const stanceName = typeof this.spec.stance === 'string' ? this.spec.stance : 'relaxed';
+        const base = rig.stance(stanceName);
+        const def = rig.profile.controlById.get(id);
+        this.setControlValue(id, base[id] ?? def?.neutral ?? 0);
+        this.render();
       });
     });
 
