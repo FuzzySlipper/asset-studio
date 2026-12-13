@@ -595,7 +595,7 @@ export function mountParahumanEditor(
     }
     const meshName =
       slot === 'cloak'
-        ? (gStyle === 'tabard' || gStyle === 'coat' || gStyle === 'waistcoat' || gStyle === 'apron'
+        ? (gStyle === 'tabard' || gStyle === 'poncho' || gStyle === 'coat' || gStyle === 'waistcoat' || gStyle === 'apron'
             ? `garment.${gStyle}`
             : 'garment.cloak')
         : slot === 'bottom' && gStyle === 'long-skirt'

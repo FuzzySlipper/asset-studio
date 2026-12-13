@@ -824,7 +824,7 @@ function recomputeSmoothNormals(positions: Float32Array, indices: Uint32Array): 
   return n;
 }
 
-const HORIZONTAL_BIAS_GARMENTS = new Set(['cloak', 'robe', 'skirt', 'tabard', 'tunic']);
+const HORIZONTAL_BIAS_GARMENTS = new Set(['cloak', 'robe', 'skirt', 'tabard', 'poncho', 'tunic']);
 
 function applyGarmentResidual(
   garment: DrapedGarmentResult,
@@ -1042,6 +1042,7 @@ function buildDrapedGarmentMesh(
     // Cloaks, tabards, and belts skin strictly to torso/pelvis bones so tails/belts never split between legs;
     // Tops exclude hands (5,6), head (1,2), and feet (9,10) so wrist cuffs never bind to fingers and collars never bind to the jaw.
     const torsoOnly = garment.weightMode === 'torso' || garment.kind === 'cloak' || garment.kind === 'tabard' || garment.kind === 'belt';
+    const upperBodyOnly = garment.weightMode === 'upperBody' || garment.kind === 'poncho';
     const isShoulderArmor = garment.kind === 'armor' && garment.name.includes('pauldron');
     const isTop =
       garment.kind === 'tunic' ||
@@ -1053,19 +1054,58 @@ function buildDrapedGarmentMesh(
       garment.kind === 'jerkin';
     const sourceTris = torsoOnly
       ? getMpfbRegionTriangles([0])
-      : isShoulderArmor
-        ? getMpfbRegionTriangles([0, garment.name.endsWith('.R') ? 4 : 3])
-        : isTop
-          ? getMpfbRegionTriangles([0, 3, 4, 7, 8])
-          : mesh.skinTri;
+      : upperBodyOnly
+        ? getMpfbRegionTriangles([0, 3, 4])
+        : isShoulderArmor
+          ? getMpfbRegionTriangles([0, garment.name.endsWith('.R') ? 4 : 3])
+          : isTop
+            ? getMpfbRegionTriangles([0, 3, 4, 7, 8])
+            : mesh.skinTri;
     const transferred = transferGarmentWeights(
       { P: morph.skinPositions, T: sourceTris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
       garment.positions,
       garment.indices,
-      { smoothRounds: torsoOnly ? 10 : 6 },
+      { smoothRounds: torsoOnly || upperBodyOnly ? 10 : 6 },
     );
     transferredIdx = transferred.idx;
     transferredW = transferred.w;
+    if (upperBodyOnly) {
+      // MPFB2 torso region 0 carries small thigh_l/thigh_r blend weights along the hip border;
+      // redirect any lower-limb weights on a poncho hem onto pelvis so walking strides never split the hem.
+      const pelvisIdx = liveRig.skeleton.bones.findIndex((b) => b.name === 'pelvis');
+      const isLegBone = new Uint8Array(liveRig.skeleton.bones.length);
+      for (let bi = 0; bi < liveRig.skeleton.bones.length; bi++) {
+        if (/^(thigh|calf|foot|ball|h_thigh|h_knee|h_hamstring|h_glute|h_groin)/i.test(liveRig.skeleton.bones[bi].name)) {
+          isLegBone[bi] = 1;
+        }
+      }
+      for (let v = 0; v < nv; v++) {
+        let legSum = 0;
+        let keptSum = 0;
+        for (let k = 0; k < 4; k++) {
+          const idx = transferredIdx[v * 4 + k];
+          const w = transferredW[v * 4 + k];
+          if (w > 0 && idx < isLegBone.length && isLegBone[idx]) {
+            legSum += w;
+            transferredW[v * 4 + k] = 0;
+          } else {
+            keptSum += w;
+          }
+        }
+        if (legSum > 0) {
+          if (keptSum > 1e-4) {
+            const inv = 1 / keptSum;
+            for (let k = 0; k < 4; k++) transferredW[v * 4 + k] *= inv;
+          } else if (pelvisIdx >= 0) {
+            transferredIdx[v * 4] = pelvisIdx;
+            transferredW[v * 4] = 1;
+            transferredW[v * 4 + 1] = 0;
+            transferredW[v * 4 + 2] = 0;
+            transferredW[v * 4 + 3] = 0;
+          }
+        }
+      }
+    }
   }
 
   const idx1 = new Uint16Array(nv * 4);
@@ -1280,7 +1320,7 @@ export function buildMpfbSurfaces(
 
   const materialFor = (kind: DrapedGarmentResult['kind']): MeshStandardMaterial => {
     if (kind === 'armor') return materials.armor;
-    if (kind === 'cloak' || kind === 'tabard' || kind === 'coat' || kind === 'waistcoat' || kind === 'apron') return materials.cloak;
+    if (kind === 'cloak' || kind === 'tabard' || kind === 'poncho' || kind === 'coat' || kind === 'waistcoat' || kind === 'apron') return materials.cloak;
     if (kind === 'trousers' || kind === 'breeches' || kind === 'jeans' || kind === 'shorts' || kind === 'skirt') return materials.bottom;
     if (kind === 'boots' || kind === 'sneakers') return materials.shoe;
     if (kind === 'belt') return materials.accent;

@@ -105,7 +105,7 @@ FABRIC_BODICE_SPRING: dict[str, float] = {
     "silk": 0.0,
 }
 
-CLOTH_GARMENTS = {"bottom", "top", "cloak", "tabard", "coat", "waistcoat", "apron"}
+CLOTH_GARMENTS = {"bottom", "top", "cloak", "tabard", "poncho", "coat", "waistcoat", "apron"}
 
 LAYER_COLORS = {
     "skin": np.array([208, 162, 134], dtype=np.float32),
@@ -116,6 +116,7 @@ LAYER_COLORS = {
     "apron": np.array([148, 136, 118], dtype=np.float32),
     "cloak": np.array([138, 54, 52], dtype=np.float32),
     "tabard": np.array([62, 86, 130], dtype=np.float32),
+    "poncho": np.array([142, 92, 68], dtype=np.float32),
     "other": np.array([118, 108, 98], dtype=np.float32),
 }
 
@@ -646,6 +647,9 @@ def run_drape(
                 pin |= (y_sim >= y0 - 0.004) & (y_sim <= y1 + 0.004)
         elif gname == "cloak":
             pin |= y_sim >= (y_max - 0.025)
+        elif gname == "poncho":
+            # Pin only the central neckline/inner-shoulder collar rim so the wide deltoid & upper-arm capelet drapes freely
+            pin |= (y_sim >= (y_max - 0.024)) & (np.abs(sim_pos_part[:, 0]) <= 0.16)
         elif gname in ("tabard", "apron"):
             pin |= y_sim >= (y_max - 0.025)
             if belt_bounds_y is not None:
@@ -832,8 +836,8 @@ def run_drape(
                         np.add.at(cnt, local_faces[:, b], 1.0)
                     avg = acc / np.maximum(cnt[:, None], 1.0)
                     new_p[free_v] = new_p[free_v] + lam * (avg[free_v] - new_p[free_v])
-        # Ensure outer cloaks/tabards clear rigid belt & pauldron hardware smoothly without grazing
-        if cm["garmentName"] in ("cloak", "tabard") and rigid_hw is not None and len(rigid_hw) > 0:
+        # Ensure outer cloaks/tabards/ponchos clear rigid belt & pauldron hardware smoothly without grazing
+        if cm["garmentName"] in ("cloak", "tabard", "poncho") and rigid_hw is not None and len(rigid_hw) > 0:
             # Radial clearance from spine (0, y, 0): cloak must sit >= 8mm outside any nearby rigid belt/pauldron vertex
             d2 = ((new_p[:, None, :] - rigid_hw[None, :, :]) ** 2).sum(axis=2)
             nearest = np.argmin(d2, axis=1)

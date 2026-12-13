@@ -175,7 +175,7 @@ export function classifyMeshRole(name: string): GarmentRole {
   ) {
     return 'rigid';
   }
-  if (n.includes('cloak') || n.includes('cape')) return 'cloak';
+  if (n.includes('cloak') || n.includes('cape') || n.includes('poncho')) return 'cloak';
   if (n.includes('tabard') || n.includes('apron')) return 'tabard';
   if (
     n.includes('skirt') ||

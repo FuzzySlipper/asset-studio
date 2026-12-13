@@ -31,7 +31,7 @@ export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
 
 export type TopStyle = 'tee' | 'longsleeve' | 'tank' | 'tunic' | 'robe' | 'shirt' | 'jerkin' | 'none';
 export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
-export type CloakStyle = 'none' | 'short' | 'long' | 'tabard' | 'coat' | 'waistcoat' | 'apron';
+export type CloakStyle = 'none' | 'short' | 'long' | 'tabard' | 'poncho' | 'coat' | 'waistcoat' | 'apron';
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
 export type BottomStyle = 'jeans' | 'shorts' | 'trousers' | 'breeches' | 'skirt' | 'long-skirt' | 'none';
@@ -886,13 +886,14 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'outfit.cloak', label: 'Outerwear', group: 'outfit', section: 'Outerwear',
     default: 'none',
-    description: '2D-pattern cloak, short cape, open-sided tabard, open-front frock coat/waistcoat, or work apron layered cleanly over inner garments.',
-    affects: 'Shoulder collar drape, cloak folds, open-front coat/waistcoat panels with lapels, or front work apron.',
+    description: '2D-pattern cloak, short cape, heraldic tabard, shoulder-draping poncho/shawl, open-front frock coat/waistcoat, or work apron layered cleanly over inner garments.',
+    affects: 'Shoulder collar drape, cloak folds, shoulder-draping poncho/serape/shawl, open-front coat/waistcoat panels with lapels, or front work apron.',
     options: [
       { value: 'none', label: 'None' },
       { value: 'short', label: 'Short cape' },
       { value: 'long', label: 'Long cloak' },
       { value: 'tabard', label: 'Heraldic tabard' },
+      { value: 'poncho', label: 'Poncho / shawl' },
       { value: 'coat', label: 'Open frock coat' },
       { value: 'waistcoat', label: 'Open waistcoat' },
       { value: 'apron', label: 'Work apron' },

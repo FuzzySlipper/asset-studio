@@ -20,7 +20,7 @@ import type { MorphEvaluation } from './types';
 export type PatternTunicStyle = 'tunic' | 'robe' | 'shirt' | 'longsleeve' | 'tee' | 'tank' | 'jerkin';
 export type PatternNecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
 export type PatternBottomStyle = 'trousers' | 'breeches' | 'jeans' | 'shorts' | 'skirt' | 'long-skirt';
-export type PatternCloakStyle = 'short' | 'long' | 'tabard' | 'coat' | 'waistcoat' | 'apron';
+export type PatternCloakStyle = 'short' | 'long' | 'tabard' | 'poncho' | 'coat' | 'waistcoat' | 'apron';
 export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
 export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers';
 
@@ -95,6 +95,7 @@ export type GarmentKind =
   | 'skirt'
   | 'cloak'
   | 'tabard'
+  | 'poncho'
   | 'coat'
   | 'waistcoat'
   | 'apron'
@@ -128,7 +129,7 @@ export interface DrapedGarmentResult {
   /** Optional rigid bone binding (e.g. plate armor attached solidly to spine_03, upperarm_l, lowerarm_l, calf_l). */
   rigidBones?: Array<{ bone: string; weight: number }>;
   /** Optional weight transfer strategy hint for builder.ts. */
-  weightMode?: 'all' | 'torso' | 'legSplit' | 'rigid';
+  weightMode?: 'all' | 'torso' | 'upperBody' | 'legSplit' | 'rigid';
   stats: DrapedGarmentStats;
 }
 

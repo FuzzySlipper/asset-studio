@@ -1306,6 +1306,581 @@ export function drapePatternTabard(
   };
 }
 
+// ── Track 1 Garment: Shoulder-Draping Poncho / Serape / Winter Shawl ─────────
+
+export interface PonchoPatternOptions {
+  /** Overall garment ease (-0.25 .. +0.35): widens shoulder/arm overhang and lower hem fullness. */
+  fullness?: number;
+  /** Hem length offset in metres (-0.22 = waist-length winter shawl, 0 = mid-thigh poncho, +0.22 = long rain cape). */
+  hemLength?: number;
+  /** Neckline style (`crew`, `v-neck`, `scoop`, `high`, `folded`). */
+  neckline?: PatternNecklineStyle;
+  /** Neckline depth delta in metres. */
+  neckDepth?: number;
+  /** Hem flare delta (-0.20 .. +0.45). */
+  hemFlare?: number;
+  /** Target triangle edge length in metres (default 0.025). */
+  edgeLength?: number;
+  /** Drape settle time in seconds (default 1.0). */
+  settleSecs?: number;
+  /** Shared BodyField (already stacked with inner shirt/trousers/belt). */
+  field?: BodyField;
+  /** Optional under-layer garment to stack onto the BodyField when no shared field is supplied. */
+  underLayer?: { positions: Float32Array; thickness?: number };
+  /** Run coverage inspection (default true). */
+  runCoverage?: boolean;
+}
+
+/**
+ * 2D sewing-pattern shoulder-draping poncho / serape / winter shawl (`outfit.cloak: 'poncho'`).
+ *
+ * Built as a continuous front/back blanket joined seamlessly across BOTH shoulders and upper arms
+ * (`~90–110 cm` flat width) with an open central neckline (`crew`/`v-neck`/`scoop`/`high`/`folded`)
+ * and open outer sides that curve smoothly from mid-bicep/elbow down to a sweeping front/back hem
+ * so forearms & hands emerge cleanly in A-pose and walk cycles with zero clipping.
+ *
+ * Uses `packTwoPanelsV2` (front on left half, back on right half, exact 1.00× aspect ratio) so
+ * woven serape stripes and plaid wool shawl textures stay straight and distortion-free, and skins
+ * smoothly across torso + upper arms (`weightMode: 'upperBody'`, regions `[0, 3, 4]`).
+ */
+export function drapePatternPoncho(
+  morph: MorphEvaluation,
+  bodyTris: Uint16Array | Uint32Array,
+  opts: PonchoPatternOptions = {},
+): DrapedGarmentResult {
+  const t0 = performance.now();
+  const bodyP = morph.skinPositions;
+  const lm = morph.landmarks;
+  const fullness = opts.fullness ?? 0.5;
+  const fullnessDelta = fullness - 0.5;
+  const hemLength = opts.hemLength ?? 0;
+  const neckline: PatternNecklineStyle = opts.neckline ?? 'v-neck';
+  const neckDepthDelta = opts.neckDepth ?? 0;
+  const hemFlare = opts.hemFlare ?? 0;
+  const h = opts.edgeLength ?? 0.025;
+
+  const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
+  if (opts.underLayer && opts.underLayer.positions.length > 0) {
+    field.addLayer(opts.underLayer.positions, opts.underLayer.thickness ?? 0.008, 0.055);
+    field.smoothLayers(1);
+  }
+
+  const L = detectBodyLandmarks(field, morph);
+  const H = L.H;
+  const mpfb = loadMpfbMesh();
+  const regions = mpfb.regions;
+
+  const crotchY = L.crotchY;
+  const torsoBounds = measureTorsoBounds(bodyP, regions);
+  const neckBaseY = Math.min(torsoBounds ? torsoBounds.maxY : L.neckY, lm.neck[1] - 0.012 * H);
+  const shoulderY = (lm.shoulderL[1] + lm.shoulderR[1]) * 0.5;
+  const armpitY = Math.max(crotchY + 0.24 * H, Math.min(L.armpitY, shoulderY - 0.055 * H));
+  const waistY = Math.max(crotchY + 0.11 * H, Math.min(armpitY - 0.09 * H, L.waistY));
+  const kneeY = (lm.kneeL[1] + lm.kneeR[1]) * 0.5;
+
+  // Front/back hem length: waist-length winter shawl (hemLength < 0) <-> knee-length rain poncho (hemLength > 0)
+  const baseHemY = Math.max(kneeY + 0.03 * H, crotchY - 0.13 * H);
+  const hemY = hemLength === 0
+    ? baseHemY
+    : Math.max(kneeY - 0.04 * H, Math.min(waistY + 0.01 * H, baseHemY - hemLength));
+
+  const neckOpenX = Math.max(0.056 * H, L.neckHalf + 0.024 * H);
+  const shHalfX = Math.max(Math.abs(lm.shoulderL[0]), Math.abs(lm.shoulderR[0]), L.trunkHalfArmpit * 1.06);
+  const elbowHalfX = Math.max(Math.abs(lm.elbowL[0]), Math.abs(lm.elbowR[0]), shHalfX + 0.15 * H);
+
+  // Outer shoulder/arm drape reach (cascades smoothly over both deltoids & upper arms to mid-bicep/elbow)
+  // Default fullness=0.50 -> ~90-100cm flat blanket width; fullness 0..1.5 smoothly spans trim shawl -> wide poncho!
+  const armHalfX = Math.max(
+    shHalfX + 0.075 * H,
+    Math.min(elbowHalfX + 0.025 * H, shHalfX + (0.125 + 0.075 * fullnessDelta) * H),
+  );
+
+  // Measure actual upper surface (topY) and centerline Z (ridgeZ) across torso + upper arms (regions 0, 3, 4)
+  const sBuf = [0, 0, 0, 0];
+  const fBuf = [0, 0, 0, 0];
+  const compDist = (px: number, py: number, pz: number): number => {
+    if (!field.sample(px, py, pz, sBuf)) return Infinity;
+    field.sample(px, py, pz, fBuf, field.F);
+    return sBuf[0] - fBuf[0];
+  };
+
+  const upperProfileAt = (absX: number): { topY: number; botY: number; midZ: number } => {
+    let topY = -Infinity;
+    let botY = Infinity;
+    let zSum = 0;
+    let zCount = 0;
+    for (let v = 0; v < bodyP.length / 3; v++) {
+      const reg = regions[v];
+      if (reg !== 0 && reg !== 3 && reg !== 4) continue;
+      const x = Math.abs(bodyP[v * 3]);
+      const y = bodyP[v * 3 + 1];
+      if (Math.abs(x - absX) < 0.022 && y < neckBaseY + 0.018 * H && y > waistY - 0.04 * H) {
+        if (y > topY) topY = y;
+        if (y < botY) botY = y;
+        if (y > armpitY - 0.08 * H) {
+          zSum += bodyP[v * 3 + 2];
+          zCount++;
+        }
+      }
+    }
+    const fallbackTop = shoulderY + 0.02 * H - Math.max(0, absX - shHalfX) * 0.72;
+    const tY = Number.isFinite(topY) ? topY : fallbackTop;
+    const bY = Number.isFinite(botY) ? botY : tY - 0.08 * H;
+    const mZ = zCount > 0 ? zSum / zCount : L.trunkMidChest[1];
+    return { topY: tY, botY: bY, midZ: mZ };
+  };
+
+  // Sample 7 smooth control knots along the top shoulder-to-upper-arm ridge from neckOpenX -> armHalfX,
+  // preserving full vertical clearance over puffy under-shirt sleeves while keeping a smooth slope.
+  const ridgeAllowance = 0.028 * H;
+  const nRidgeKnots = 7;
+  const topPts: Pt2[] = [];
+  const ridgeZKnots: number[] = [];
+  let prevTopY = Math.min(neckBaseY + 0.016 * H, upperProfileAt(neckOpenX).topY + ridgeAllowance);
+  for (let k = 0; k < nRidgeKnots; k++) {
+    const frac = k / (nRidgeKnots - 1);
+    const rx = neckOpenX + (armHalfX - neckOpenX) * frac;
+    const prof = upperProfileAt(rx);
+    let ty = prof.topY + ridgeAllowance;
+    if (k === 0) ty = Math.min(neckBaseY + 0.016 * H, ty);
+    ty = Math.min(prevTopY - (k > 0 ? 0.002 * H : 0), ty);
+    prevTopY = ty;
+    topPts.push([rx, ty]);
+    ridgeZKnots.push(prof.midZ);
+  }
+  const shoulderInnerY = topPts[0][1];
+  const outerArmTopY = topPts[topPts.length - 1][1];
+  const outerArmProf = upperProfileAt(armHalfX);
+
+  // Outer arm-curtain bottom Y: covers upper arm/bicep cleanly while curving gently inward at the
+  // outer lower edge so lowering arms from A-pose to relaxed rest produces zero elbow wing flick!
+  const minCurtainDrop = 0.082 * H;
+  const rawSideHemY = Math.min(
+    outerArmTopY - minCurtainDrop,
+    outerArmProf.botY - (0.024 + 0.025 * Math.max(-0.5, fullnessDelta)) * H,
+  );
+  const sideHemY = Math.max(hemY + 0.04 * H, Math.min(outerArmTopY - minCurtainDrop, rawSideHemY));
+  const outerHemX = armHalfX * 0.90;
+  const torsoHemHalf = Math.min(
+    outerHemX * 0.92,
+    Math.max(shHalfX * 0.98, L.trunkHalfArmpit * (1.26 + 0.20 * fullnessDelta + 0.22 * hemFlare)),
+  );
+  // Subtle woven-blanket center drop (creates iconic poncho / folded shawl V-drape silhouette)
+  const centerDip = Math.min(0.032 * H, Math.max(0.012 * H, (shoulderInnerY - hemY) * 0.055));
+
+  // Front & back neckline depths
+  const baseFrontNeck =
+    neckline === 'v-neck' || neckline === 'slit'
+      ? 0.092 * H
+      : neckline === 'scoop'
+        ? 0.082 * H
+        : neckline === 'mandarin'
+          ? 0.036 * H
+          : neckline === 'folded'
+            ? 0.048 * H
+            : 0.058 * H;
+  const frontNeckDepth = Math.max(
+    0.028 * H,
+    Math.min((shoulderInnerY - waistY) * 0.62, baseFrontNeck + 2 * neckDepthDelta),
+  );
+  const backNeckDepth = 0.022 * H;
+
+  // Helpers for smooth interpolation along top ridge
+  const interpRidge = (absX: number): { y: number; z: number } => {
+    if (absX <= topPts[0][0]) return { y: topPts[0][1], z: ridgeZKnots[0] };
+    for (let k = 1; k < topPts.length; k++) {
+      if (absX <= topPts[k][0]) {
+        const t = (absX - topPts[k - 1][0]) / (topPts[k][0] - topPts[k - 1][0] || 1e-6);
+        return {
+          y: topPts[k - 1][1] + t * (topPts[k][1] - topPts[k - 1][1]),
+          z: ridgeZKnots[k - 1] + t * (ridgeZKnots[k] - ridgeZKnots[k - 1]),
+        };
+      }
+    }
+    return { y: topPts[topPts.length - 1][1], z: ridgeZKnots[ridgeZKnots.length - 1] };
+  };
+
+  // Resample a polyline with uniform spacing ~h (keeping endpoints exact)
+  const resamplePoly = (pts: Pt2[], step: number): Pt2[] => {
+    const out: Pt2[] = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const segs = Math.max(1, Math.round(d / step));
+      for (let s = 1; s <= segs; s++) {
+        const t = s / segs;
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+    return out;
+  };
+
+  // Build shared right & left shoulder-arm ridges (side = 0)
+  const ridgeRight = resamplePoly(topPts, h);
+  const ridgeLeft: Pt2[] = ridgeRight.map(([x, y]): Pt2 => [-x, y]).reverse(); // -armHalfX -> -neckOpenX
+
+  // Build outer side curtains + curved poncho bottom hem (open sides — separate for front and back panels!)
+  const makeSideAndHemChain = (): Pt2[] => {
+    const chain: Pt2[] = [];
+    // Right outer edge curves gently inward from (+armHalfX, outerArmTopY) to (+outerHemX, sideHemY)
+    const sidePtsR: Pt2[] = [
+      [armHalfX, outerArmTopY],
+      [armHalfX * 0.97, outerArmTopY * 0.55 + sideHemY * 0.45],
+      [outerHemX, sideHemY],
+    ];
+    const sideR = resamplePoly(sidePtsR, h);
+    for (let i = 1; i < sideR.length; i++) chain.push(sideR[i]);
+
+    // Smooth curved poncho/shawl bottom hem from (+outerHemX, sideHemY) across center (0, hemY - centerDip) to (-outerHemX, sideHemY)
+    const nHemSamples = Math.max(24, Math.round((outerHemX * 2.3) / h));
+    for (let i = 1; i <= nHemSamples; i++) {
+      const u = 1 - (i / nHemSamples) * 2; // +1 -> -1
+      const ax = Math.abs(u);
+      const px = u * outerHemX;
+      let py: number;
+      const torsoFrac = torsoHemHalf / outerHemX;
+      if (ax <= torsoFrac) {
+        // Gentle shawl/poncho center curve across chest/back
+        const s = ax / Math.max(1e-4, torsoFrac);
+        py = (hemY - centerDip) + centerDip * (s * s);
+      } else {
+        // Smooth S-curve sweeping up from torso hem to outer upper-arm drape corner
+        const s = (ax - torsoFrac) / Math.max(1e-4, 1 - torsoFrac);
+        const sm = s * s * (3 - 2 * s);
+        py = hemY + (sideHemY - hemY) * sm;
+      }
+      chain.push([px, py]);
+    }
+
+    // Left outer edge curves up from (-outerHemX, sideHemY) to (-armHalfX, outerArmTopY)
+    const sidePtsL: Pt2[] = [
+      [-outerHemX, sideHemY],
+      [-armHalfX * 0.97, outerArmTopY * 0.55 + sideHemY * 0.45],
+      [-armHalfX, outerArmTopY],
+    ];
+    const sideL = resamplePoly(sidePtsL, h);
+    for (let i = 1; i < sideL.length - 1; i++) chain.push(sideL[i]);
+    return chain;
+  };
+
+  const makeNeckChain = (depth: number, isV: boolean): Pt2[] => {
+    const nNeck = Math.max(8, Math.round((neckOpenX * 2.4) / h));
+    const out: Pt2[] = [];
+    for (let i = 1; i < nNeck; i++) {
+      const u = (i / nNeck) * 2 - 1; // -1 -> +1
+      const ax = Math.abs(u);
+      const x = u * neckOpenX;
+      const y = isV
+        ? shoulderInnerY - depth * (1 - ax)
+        : shoulderInnerY - depth * Math.sqrt(Math.max(0, 1 - ax * ax));
+      out.push([x, y]);
+    }
+    return out;
+  };
+
+  // Assemble front and back panel meshes sharing ONLY the top shoulder-arm ridge vertices!
+  const uvArr: number[] = [];
+  const sideArr: number[] = [];
+  const kindArr: Array<'shoulder' | 'body'> = [];
+
+  // Shared ridge vertices first: right ridge (0..R-1) and left ridge (R..R+L-1)
+  const ridgeRightIds: number[] = [];
+  for (const pt of ridgeRight) {
+    ridgeRightIds.push(uvArr.length / 2);
+    uvArr.push(pt[0], pt[1]);
+    sideArr.push(0);
+    kindArr.push('shoulder');
+  }
+  const ridgeLeftIds: number[] = [];
+  for (const pt of ridgeLeft) {
+    ridgeLeftIds.push(uvArr.length / 2);
+    uvArr.push(pt[0], pt[1]);
+    sideArr.push(0);
+    kindArr.push('shoulder');
+  }
+
+  const trisList: number[] = [];
+
+  const buildHalfPanel = (panelSide: 1 | -1, neckDepth: number, isVNeck: boolean) => {
+    const sideHemPts = makeSideAndHemChain();
+    const neckPts = makeNeckChain(neckDepth, isVNeck);
+
+    // Closed CCW boundary in 2D (x, y):
+    // ridgeRight (neck -> +arm) -> sideHem (+arm -> bottom -> -arm) -> ridgeLeft (-arm -> -neck) -> neck (-neck -> +neck)
+    const boundaryPts: Pt2[] = [];
+    const boundaryGlobalIds: number[] = [];
+
+    for (let i = 0; i < ridgeRight.length; i++) {
+      boundaryPts.push(ridgeRight[i]);
+      boundaryGlobalIds.push(ridgeRightIds[i]);
+    }
+    for (const pt of sideHemPts) {
+      const gid = uvArr.length / 2;
+      uvArr.push(pt[0], pt[1]);
+      sideArr.push(panelSide);
+      kindArr.push('body');
+      boundaryPts.push(pt);
+      boundaryGlobalIds.push(gid);
+    }
+    for (let i = 0; i < ridgeLeft.length; i++) {
+      boundaryPts.push(ridgeLeft[i]);
+      boundaryGlobalIds.push(ridgeLeftIds[i]);
+    }
+    for (const pt of neckPts) {
+      const gid = uvArr.length / 2;
+      uvArr.push(pt[0], pt[1]);
+      sideArr.push(panelSide);
+      kindArr.push('body');
+      boundaryPts.push(pt);
+      boundaryGlobalIds.push(gid);
+    }
+
+    const interior = lattice(boundaryPts, h, panelSide > 0 ? 41 : 53);
+    const localGlobalIds = boundaryGlobalIds.slice();
+    for (const pt of interior) {
+      const gid = uvArr.length / 2;
+      uvArr.push(pt[0], pt[1]);
+      sideArr.push(panelSide);
+      kindArr.push('body');
+      localGlobalIds.push(gid);
+    }
+
+    const localPts = boundaryPts.concat(interior);
+    const panelTris = meshPanel(boundaryPts, interior, boundaryPts);
+    for (const [a, b, c] of panelTris) {
+      const ax = localPts[a][0], ay = localPts[a][1];
+      const bx = localPts[b][0], by = localPts[b][1];
+      const cx = localPts[c][0], cy = localPts[c][1];
+      const cross2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      // Front (+1) faces +Z (CCW in x,y => cross2 > 0); Back (-1) faces -Z (CW => cross2 < 0)
+      const wantCCW = panelSide > 0;
+      const ga = localGlobalIds[a], gb = localGlobalIds[b], gc = localGlobalIds[c];
+      if ((cross2 > 0) === wantCCW) {
+        trisList.push(ga, gb, gc);
+      } else {
+        trisList.push(ga, gc, gb);
+      }
+    }
+  };
+
+  buildHalfPanel(1, frontNeckDepth, neckline === 'v-neck' || neckline === 'slit');
+  buildHalfPanel(-1, backNeckDepth, false);
+
+  const meshN = uvArr.length / 2;
+  const meshUv = new Float64Array(uvArr);
+  const meshSide = new Int8Array(sideArr);
+  const meshT = new Uint32Array(trisList);
+
+  // 2D (x, y) composite SDF envelope scan across [-armHalfX, +armHalfX] x [hemY - centerDip, shoulderInnerY]
+  const nCols = 29;
+  const nRows = 36;
+  const yMinEnv = hemY - centerDip;
+  const ySpan = Math.max(1e-4, shoulderInnerY - yMinEnv);
+  const zMinScan = Math.max(field.lo[2] + 0.004, L.trunkMidChest[1] - 0.42);
+  const zMaxScan = Math.min(field.lo[2] + (field.nz - 1) * field.cs - 0.004, L.trunkMidChest[1] + 0.42);
+
+  const zFront = new Float32Array(nCols * nRows);
+  const zBack = new Float32Array(nCols * nRows);
+
+  for (let c = 0; c < nCols; c++) {
+    const x = -armHalfX + (c / (nCols - 1)) * (2 * armHalfX);
+    const rz = interpRidge(Math.abs(x)).z;
+    for (let r = 0; r < nRows; r++) {
+      const y = yMinEnv + (r / (nRows - 1)) * ySpan;
+      let zf = rz + 0.04;
+      let zb = rz - 0.04;
+      for (let z = zMaxScan; z >= rz - 0.04; z -= 0.008) {
+        if (compDist(x, y, z) <= 0.014) {
+          zf = z;
+          break;
+        }
+      }
+      for (let z = zMinScan; z <= rz + 0.04; z += 0.008) {
+        if (compDist(x, y, z) <= 0.014) {
+          zb = z;
+          break;
+        }
+      }
+      zFront[c * nRows + r] = zf;
+      zBack[c * nRows + r] = zb;
+    }
+    // Monotonic downward cascade: ensure front/back curtains never pinch inward below bust/shirt-belly
+    // AND keep upper rows gently clearing any lower billowing shirt belly so long ponchos never buckle horizontally!
+    for (let r = nRows - 2; r >= 0; r--) {
+      zFront[c * nRows + r] = Math.max(zFront[c * nRows + r], zFront[c * nRows + r + 1] - 0.002);
+      zBack[c * nRows + r] = Math.min(zBack[c * nRows + r], zBack[c * nRows + r + 1] + 0.002);
+    }
+    // Also propagate excessive lower-belly/shirt-hem protrusion gently upward over 6 rows so cloth slopes smoothly over billowing shirts
+    for (let r = 1; r < nRows - 4; r++) {
+      zFront[c * nRows + r] = Math.max(zFront[c * nRows + r], zFront[c * nRows + r - 1] - 0.006);
+      zBack[c * nRows + r] = Math.min(zBack[c * nRows + r], zBack[c * nRows + r - 1] + 0.006);
+    }
+  }
+  // Light horizontal smoothing across columns so chest -> deltoid -> upper arm flows cleanly
+  for (let pass = 0; pass < 2; pass++) {
+    const nf = new Float32Array(zFront);
+    const nb = new Float32Array(zBack);
+    for (let c = 1; c < nCols - 1; c++) {
+      for (let r = 0; r < nRows; r++) {
+        const i = c * nRows + r;
+        nf[i] = Math.max(zFront[i], 0.25 * zFront[i - nRows] + 0.5 * zFront[i] + 0.25 * zFront[i + nRows]);
+        nb[i] = Math.min(zBack[i], 0.25 * zBack[i - nRows] + 0.5 * zBack[i] + 0.25 * zBack[i + nRows]);
+      }
+    }
+    zFront.set(nf);
+    zBack.set(nb);
+  }
+
+  const sampleEnv = (arr: Float32Array, x: number, y: number): number => {
+    const fc = Math.max(0, Math.min(nCols - 1, ((x + armHalfX) / (2 * armHalfX)) * (nCols - 1)));
+    const fr = Math.max(0, Math.min(nRows - 1, ((y - yMinEnv) / ySpan) * (nRows - 1)));
+    const c0 = Math.floor(fc), c1 = Math.min(nCols - 1, c0 + 1);
+    const r0 = Math.floor(fr), r1 = Math.min(nRows - 1, r0 + 1);
+    const tc = fc - c0, tr = fr - r0;
+    const v00 = arr[c0 * nRows + r0], v10 = arr[c1 * nRows + r0];
+    const v01 = arr[c0 * nRows + r1], v11 = arr[c1 * nRows + r1];
+    return (v00 * (1 - tc) + v10 * tc) * (1 - tr) + (v01 * (1 - tc) + v11 * tc) * tr;
+  };
+
+  // Place initial 3D blanket mesh P0 cleanly over shoulders, upper arms, chest, and back
+  const P0 = new Float32Array(meshN * 3);
+  const shoulderBlendH = 0.075 * H;
+  for (let i = 0; i < meshN; i++) {
+    const x = meshUv[i * 2];
+    const y = meshUv[i * 2 + 1];
+    const sd = meshSide[i];
+    const ridge = interpRidge(Math.abs(x));
+    const drop = Math.max(0, ridge.y - y);
+    const s = Math.min(1, drop / shoulderBlendH);
+    const sm = s * s * (3 - 2 * s);
+    let Y = y;
+    let Z = ridge.z;
+    if (sd > 0) {
+      const zf = sampleEnv(zFront, x, y) + 0.017;
+      Z = ridge.z + (zf - ridge.z) * sm;
+      for (let k = 0; k < 40 && compDist(x, Y, Z) < 0.013; k++) Z += 0.005;
+    } else if (sd < 0) {
+      const zb = sampleEnv(zBack, x, y) - 0.017;
+      Z = ridge.z + (zb - ridge.z) * sm;
+      for (let k = 0; k < 40 && compDist(x, Y, Z) < 0.013; k++) Z -= 0.005;
+    } else {
+      Y = y + 0.013 * H;
+      for (let k = 0; k < 40 && compDist(x, Y, Z) < 0.018; k++) Y += 0.004;
+    }
+    P0[i * 3] = x;
+    P0[i * 3 + 1] = Y;
+    P0[i * 3 + 2] = Z;
+  }
+
+  // Compensate center-back vertical arc length over shoulder blades so back hem hangs level with front hem
+  const midCol = Math.floor(nCols / 2);
+  let frontArcLen = 0, backArcLen = 0;
+  for (let r = 1; r < nRows; r++) {
+    const dy = ySpan / (nRows - 1);
+    frontArcLen += Math.hypot(dy, zFront[midCol * nRows + r] - zFront[midCol * nRows + r - 1]);
+    backArcLen += Math.hypot(dy, zBack[midCol * nRows + r] - zBack[midCol * nRows + r - 1]);
+  }
+  const backArcExtra = Math.max(0, Math.min(0.055 * H, backArcLen - frontArcLen));
+  const restUv = new Float64Array(meshUv);
+  if (backArcExtra > 0.004) {
+    for (let i = 0; i < meshN; i++) {
+      if (meshSide[i] >= 0) continue;
+      const py = meshUv[i * 2 + 1];
+      const dropFrac = Math.max(0, Math.min(1, (shoulderInnerY - py) / ySpan));
+      restUv[i * 2 + 1] = py - backArcExtra * dropFrac;
+    }
+  }
+
+  const cloth = new Cloth(
+    { P: P0, tris: meshT },
+    {
+      bend: 0.62,
+      gap: 0.008,
+      friction: 0.48,
+      damping: 0.17,
+      iters: 4,
+      selfRing: 1,
+      selfTri: true,
+    },
+  );
+  // Pin ONLY inner collar & inner shoulder seam vertices so the outer shoulder/deltoid/arm overhang
+  // drapes freely under gravity into soft woven blanket folds!
+  const pinMaxX = shHalfX * 0.76;
+  for (let i = 0; i < meshN; i++) {
+    if (meshSide[i] === 0 && kindArr[i] === 'shoulder' && Math.abs(meshUv[i * 2]) <= pinMaxX) {
+      cloth.pin[i] = 1;
+    }
+  }
+  applyFlatRest(cloth, restUv, meshT, meshN);
+  cloth.setIsoBend(restUv, 0.022, 9.8);
+
+  const legs = buildLegColumn(field, yMinEnv - 0.06, crotchY + 0.04, 0.014, crotchY);
+  const settleSecs = opts.settleSecs ?? 1.0;
+  const frames = Math.round(settleSecs * 60);
+  const substeps = 12;
+
+  for (let f = 0; f < frames; f++) {
+    const t = f / 60;
+    const k = Math.min(1, t / 0.25);
+    for (let s = 0; s < substeps; s++) {
+      cloth.step(1 / (60 * substeps), {
+        gravity: [0, -9.8 * k, 0],
+        sdf: field,
+        floorY: 0.008,
+        steps: 1,
+        selfHit: t > 0.25 && s === substeps - 1,
+      });
+      keepOffLegs(cloth, legs, 0.015);
+    }
+  }
+
+  // Final clearance over composite SDF (body + inner shirt/sleeves + trousers/skirt + belt)
+  const tipR = Math.max(0.042, h * 1.6);
+  field.pushOut(cloth.x, 0.016);
+  field.exactOut(cloth.x, 0.016);
+  for (let k = 0; k < 4 && field.tipsOut(cloth.x, 0.016, tipR); k++) {
+    field.pushOut(cloth.x, 0.016);
+    field.exactOut(cloth.x, 0.016);
+  }
+  const crossings = smoothCrumples(field, cloth.x, meshT, 0.016);
+  fairClothSurface(field, cloth.x, meshT, cloth.pin, 2, 0.28, 0.016);
+  field.pushOut(cloth.x, 0.016);
+  field.exactOut(cloth.x, 0.016);
+
+  const packed = packTwoPanelsV2(cloth.x, meshT, meshUv, meshSide);
+  const normals = computeNormals(packed.P, packed.T);
+  const strain95 = flatStrain95(cloth.x, meshT, meshUv, meshN, null);
+  const insideCount = field.insideCount(cloth.x, 0.001);
+
+  let coverage: GarmentCoverageReport | undefined;
+  if (opts.runCoverage !== false) {
+    coverage = inspectGarmentCoverage({ P: bodyP, T: bodyTris }, { P: packed.P, T: packed.T }, 'garment.poncho');
+  }
+
+  return {
+    name: 'garment.poncho',
+    kind: 'poncho',
+    positions: packed.P,
+    normals,
+    uvs: packed.U,
+    uvsV1: packed.Uv1,
+    indices: packed.T,
+    panelSide: packed.panelSide,
+    weightMode: 'upperBody',
+    uvScale: packed.scale,
+    beltBandY: null,
+    stats: {
+      verts: packed.P.length / 3,
+      tris: packed.T.length / 3,
+      drapeMs: Math.round(performance.now() - t0),
+      strain95: Number(strain95.toFixed(4)),
+      insideCount,
+      selfCrossings: crossings,
+      coverage,
+    },
+  };
+}
+
 // ── Track 1 Garment: Open-Front Coat / Frock Coat / Waistcoat ────────────────
 
 export interface OpenCoatPatternOptions {
@@ -2878,6 +3453,7 @@ export function drapeFullWardrobe(
     }
     const hasLayeredOuter =
       req.cloakStyle === 'tabard' ||
+      req.cloakStyle === 'poncho' ||
       req.cloakStyle === 'coat' ||
       req.cloakStyle === 'waistcoat' ||
       req.cloakStyle === 'apron';
@@ -2986,7 +3562,7 @@ export function drapeFullWardrobe(
     garments.push(beltResult);
   }
 
-  // Layer 7: Draped Cloak / Short Cape / Open-Front Frock Coat (flows cleanly outside belted shirt, trousers & armor)
+  // Layer 7: Draped Cloak / Short Cape / Shoulder-Draping Poncho / Open-Front Frock Coat (flows cleanly outside belted shirt, trousers & armor)
   if (req.cloakStyle === 'short' || req.cloakStyle === 'long') {
     outerResult = drapePatternCloak(morph, bodyTris, {
       style: req.cloakStyle,
@@ -2996,6 +3572,20 @@ export function drapeFullWardrobe(
     });
     garments.push(outerResult);
     // Stack cloak onto BodyField so 1D draped long hair & ponytails flow cleanly outside the cape
+    field.addLayer(outerResult.positions, 0.008, 0.018);
+    field.smoothLayers(0.65);
+  } else if (req.cloakStyle === 'poncho') {
+    outerResult = drapePatternPoncho(morph, bodyTris, {
+      fullness,
+      hemLength,
+      neckline: req.neckline,
+      neckDepth,
+      hemFlare,
+      edgeLength: clothEdge,
+      field,
+      runCoverage: req.runCoverage,
+    });
+    garments.push(outerResult);
     field.addLayer(outerResult.positions, 0.008, 0.018);
     field.smoothLayers(0.65);
   } else if (req.cloakStyle === 'coat') {
@@ -3137,6 +3727,8 @@ function allowedSkinRegionsForGarment(kind: DrapedGarmentResult['kind']): readon
     case 'tabard':
     case 'belt':
       return [0];
+    case 'poncho':
+      return [0, 3, 4];
     case 'apron':
       return [0, 7, 8];
     case 'coat':

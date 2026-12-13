@@ -145,7 +145,8 @@ export async function buildParahumanFromRecipe(
         const slotMatchers: Record<string, (name: string) => boolean> = {
           top: (n) => /shirt|tunic|robe|jerkin|coat|waistcoat|top/i.test(n),
           bottom: (n) => /trousers|pants|skirt|bottom/i.test(n),
-          cloak: (n) => /cloak|cape/i.test(n),
+          cloak: (n) => /cloak|cape|poncho/i.test(n),
+          poncho: (n) => /poncho/i.test(n),
           armor: (n) => /armor|cuirass|tabard|apron/i.test(n),
         };
         const meshes: THREE.Mesh[] = [];

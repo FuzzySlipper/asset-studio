@@ -968,4 +968,105 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     expect(human.meshes['body.skin'].geometry.getIndex()!.count).toBe(fullIdxCount);
     human.dispose();
   });
+
+  it('drapes shoulder-covering poncho/shawl over deltoids & upper arms with continuous hemLength/fullness and upperBody skinning', async () => {
+    const base = {
+      ...presetParams('mpfb-wayfarer'),
+      'outfit.top': 'shirt' as const,
+      'outfit.bottom': 'trousers' as const,
+      'outfit.cloak': 'poncho' as const,
+      'outfit.neckline': 'v-neck' as const,
+      'outfit.hemLength': 0,
+      'outfit.fullness': 0.5,
+    };
+    const poncho = createHuman({
+      params: base,
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    const ponchoMesh = poncho.meshes['garment.poncho'];
+    expect(ponchoMesh).toBeDefined();
+    const pos = ponchoMesh.geometry.getAttribute('position');
+    const uv = ponchoMesh.geometry.getAttribute('uv');
+    const si = ponchoMesh.geometry.getAttribute('skinIndex');
+    const sw = ponchoMesh.geometry.getAttribute('skinWeight');
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i);
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      const u = uv.getX(i), v = uv.getY(i);
+      expect(u).toBeGreaterThanOrEqual(-1e-4);
+      expect(u).toBeLessThanOrEqual(1 + 1e-4);
+      expect(v).toBeGreaterThanOrEqual(-1e-4);
+      expect(v).toBeLessThanOrEqual(1 + 1e-4);
+    }
+    // Continuous shoulder+upper-arm drape must be much wider than the narrow ~32cm tabard
+    const spanX = maxX - minX;
+    expect(spanX).toBeGreaterThan(0.58);
+
+    // Upper-body skinning: outer arm overhang picks up upperarm/clavicle weight, while lower hem has ZERO leg/thigh weights
+    const bones = poncho.skeleton.skeleton.bones;
+    let armWeightedVerts = 0;
+    let legWeightedVerts = 0;
+    for (let i = 0; i < pos.count; i++) {
+      for (let k = 0; k < 4; k++) {
+        const w = k === 0 ? sw.getX(i) : k === 1 ? sw.getY(i) : k === 2 ? sw.getZ(i) : sw.getW(i);
+        if (w < 0.05) continue;
+        const bIdx = k === 0 ? si.getX(i) : k === 1 ? si.getY(i) : k === 2 ? si.getZ(i) : si.getW(i);
+        const bName = bones[bIdx]?.name ?? '';
+        if (/upperarm|clavicle/i.test(bName)) armWeightedVerts++;
+        if (/thigh|calf|foot/i.test(bName)) legWeightedVerts++;
+      }
+    }
+    expect(armWeightedVerts).toBeGreaterThan(20);
+    expect(legWeightedVerts).toBe(0);
+
+    // Continuous hemLength & fullness response: shorter shawl vs wider/longer rain poncho
+    const shawl = createHuman({
+      params: { ...base, 'outfit.hemLength': -0.20, 'outfit.fullness': 0.10 },
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    const longPoncho = createHuman({
+      params: { ...base, 'outfit.hemLength': 0.22, 'outfit.fullness': 1.15 },
+      quality: 'low',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    const boundsOf = (m: typeof ponchoMesh) => {
+      const p = m.geometry.getAttribute('position');
+      let lx = Infinity, hx = -Infinity, ly = Infinity;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), y = p.getY(i);
+        if (x < lx) lx = x;
+        if (x > hx) hx = x;
+        if (y < ly) ly = y;
+      }
+      return { spanX: hx - lx, minY: ly };
+    };
+    const bShawl = boundsOf(shawl.meshes['garment.poncho']);
+    const bLong = boundsOf(longPoncho.meshes['garment.poncho']);
+    expect(bShawl.minY).toBeGreaterThan(minY + 0.08);
+    expect(bLong.minY).toBeLessThan(minY - 0.08);
+    expect(bLong.spanX).toBeGreaterThan(bShawl.spanX + 0.04);
+
+    // Exports under its own VDTM garmentId (poncho = 17)
+    const vdtm = await exportVdtmProfile(poncho);
+    const ponchoPart = vdtm.metadata.part_ranges.find((p) => p.name === 'garment.poncho');
+    expect(ponchoPart).toBeDefined();
+    expect(ponchoPart!.garmentName).toBe('poncho');
+    expect(ponchoPart!.garmentId).toBe(17);
+
+    poncho.dispose();
+    shawl.dispose();
+    longPoncho.dispose();
+  }, 30_000);
 });

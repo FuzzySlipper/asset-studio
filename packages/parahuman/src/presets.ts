@@ -85,7 +85,7 @@ export function summarizePresetNotes(params: HumanParams): string {
     const c = params['outfit.cloak'];
     pieces.push(
       c === 'short' ? 'cape'
-      : c === 'tabard' || c === 'coat' || c === 'waistcoat' || c === 'apron' ? c
+      : c === 'tabard' || c === 'poncho' || c === 'coat' || c === 'waistcoat' || c === 'apron' ? c
       : `${c} cloak`,
     );
   }
