@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -1380,7 +1381,7 @@ func (s *Server) handleWeb(w http.ResponseWriter, r *http.Request) {
 		fsys = getEmbeddedWebFS()
 	}
 
-	clean := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
+	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if clean == "" {
 		clean = "index.html"
 	}
