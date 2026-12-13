@@ -254,3 +254,51 @@ func TestBuildPosePromptAndArgParsers(t *testing.T) {
 		t.Fatalf("unexpected ExportOptions: %+v", eo)
 	}
 }
+
+func TestBuildGeminiImageArgsAndParseInteractionID(t *testing.T) {
+	// With --input: includes --input-resolution high and never uses deprecated --json
+	withInput := buildGeminiImageArgs("gemini-nano-banana-3", "/tmp/out.png", "2K", []string{"/tmp/source.png"}, "v1_prev", "sprite sheet")
+	joined := strings.Join(withInput, " ")
+	for _, want := range []string{
+		"--output-format json",
+		"--aspect-ratio 1:1",
+		"--background transparent",
+		"--output-mime-type image/png",
+		"--thinking-level high",
+		"--input-resolution high",
+		"--input /tmp/source.png",
+		"--image-size 2K",
+		"--previous-interaction-id v1_prev",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in args: %v", want, withInput)
+		}
+	}
+	for _, tok := range withInput {
+		if tok == "--json" {
+			t.Fatalf("deprecated --json flag must not be passed: %v", withInput)
+		}
+	}
+
+	// Without --input: omits --input-resolution (gemini-api rejects --input-resolution without --input)
+	noInput := buildGeminiImageArgs("gemini-nano-banana-3", "/tmp/out.png", "2K", nil, "", "sprite sheet")
+	if strings.Contains(strings.Join(noInput, " "), "--input-resolution") {
+		t.Fatalf("must not pass --input-resolution when no --input is supplied: %v", noInput)
+	}
+
+	// Parse interaction/response IDs from gemini-api --output-format json envelopes
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`{"response_id":"v1_abc123","path":"/tmp/out.png"}`, "v1_abc123"},
+		{`{"interaction_id":"v1_xyz789"}`, "v1_xyz789"},
+		{`{"data":{"response_id":"v1_nested"}}`, "v1_nested"},
+		{`not json`, ""},
+	}
+	for _, tc := range cases {
+		if got := parseGeminiInteractionID([]byte(tc.raw)); got != tc.want {
+			t.Fatalf("parseGeminiInteractionID(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

@@ -30,3 +30,4 @@
 ## Dev Log
 
 - **2026-12-13:** Added `character-sprite` track and pure-Go `sprite-poses` stage with Nano Banana 3 pose chaining (`--input` + `--previous-interaction-id`), `adopt` mode for existing 2K sheets, and `sprite.json` lineage tracking.
+- **2026-12-13:** Fixed `gemini-api image` invocation flags (`--output-format json`, `--aspect-ratio 1:1`, `--background transparent`, `--output-mime-type image/png`, `--thinking-level high`, and `--input-resolution high` when `--input` refs are provided) and resolved `gemini-api` from `~/.local/bin` fallback.

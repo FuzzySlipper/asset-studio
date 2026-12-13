@@ -113,7 +113,7 @@ func BuildPosePrompt(spec *SpriteSpec, pose PoseSpec) string {
 		b.WriteString(fmt.Sprintf("4 equal quadrant cells (Top-Left = Front, Top-Right = Right profile, Bottom-Left = Back, Bottom-Right = Left profile; views: %s) showing pose: %s. ", views, pose.Label))
 	}
 	if spec.Ortho3DReady {
-		b.WriteString("Strict 0-degree orthographic camera (no perspective distortion, no cinematic depth-of-field), true handedness across all views, identical character scale and shared horizontal ground baseline across every cell, isolated on a clean flat solid neutral background with zero grid lines, borders, text, or drop shadows. ")
+		b.WriteString("Strict 0-degree orthographic camera (no perspective distortion, no cinematic depth-of-field), true handedness across all views, identical character scale and shared horizontal ground baseline across every cell, isolated on a fully transparent background with zero grid lines, borders, text, or drop shadows. ")
 	}
 	if spec.StylePrompt != "" {
 		b.WriteString("Style & character design: ")
@@ -269,19 +269,13 @@ func RunPoses(ctx context.Context, assetDir string, opts PosesOptions, progress 
 		promptText := BuildPosePrompt(spec, *pose)
 		progress(frac+0.1/float64(len(targets)), fmt.Sprintf("generating pose %s (%s) via %s (%s)", pose.ID, pose.Layout, provider, model))
 
-		cmdArgs := []string{"image", "-m", model, "--out", outAbs, "--json"}
-		if opts.Resolution != "" {
-			cmdArgs = append(cmdArgs, "--image-size", opts.Resolution)
+		geminiBin, binErr := resolveGeminiAPIBin()
+		if binErr != nil {
+			return nil, binErr
 		}
-		for _, inp := range inputs {
-			cmdArgs = append(cmdArgs, "--input", inp)
-		}
-		if prevID != "" {
-			cmdArgs = append(cmdArgs, "--previous-interaction-id", prevID)
-		}
-		cmdArgs = append(cmdArgs, promptText)
+		cmdArgs := buildGeminiImageArgs(model, outAbs, opts.Resolution, inputs, prevID, promptText)
 
-		cmd := exec.CommandContext(ctx, "gemini-api", cmdArgs...)
+		cmd := exec.CommandContext(ctx, geminiBin, cmdArgs...)
 		rawOut, runErr := cmd.CombinedOutput()
 		if runErr != nil {
 			return nil, fmt.Errorf("gemini-api pose %s failed: %w\n%s", pose.ID, runErr, string(rawOut))
@@ -316,6 +310,45 @@ func RunPoses(ctx context.Context, assetDir string, opts PosesOptions, progress 
 	}, nil
 }
 
+func resolveGeminiAPIBin() (string, error) {
+	if p, err := exec.LookPath("gemini-api"); err == nil {
+		return p, nil
+	}
+	home, _ := os.UserHomeDir()
+	cand := filepath.Join(home, ".local", "bin", "gemini-api")
+	if _, err := os.Stat(cand); err == nil {
+		return cand, nil
+	}
+	return "", fmt.Errorf("gemini-api CLI not found on PATH or at %s", cand)
+}
+
+func buildGeminiImageArgs(model, outAbs, resolution string, inputs []string, prevID, promptText string) []string {
+	cmdArgs := []string{
+		"image",
+		"-m", model,
+		"--aspect-ratio", "1:1",
+		"--background", "transparent",
+		"--output-mime-type", "image/png",
+		"--thinking-level", "high",
+		"--out", outAbs,
+		"--output-format", "json",
+	}
+	if resolution != "" {
+		cmdArgs = append(cmdArgs, "--image-size", resolution)
+	}
+	if len(inputs) > 0 {
+		cmdArgs = append(cmdArgs, "--input-resolution", "high")
+		for _, inp := range inputs {
+			cmdArgs = append(cmdArgs, "--input", inp)
+		}
+	}
+	if prevID != "" {
+		cmdArgs = append(cmdArgs, "--previous-interaction-id", prevID)
+	}
+	cmdArgs = append(cmdArgs, promptText)
+	return cmdArgs
+}
+
 func parseGeminiInteractionID(raw []byte) string {
 	s := strings.TrimSpace(string(raw))
 	start := strings.IndexByte(s, '{')
@@ -327,9 +360,20 @@ func parseGeminiInteractionID(raw []byte) string {
 	if err := json.Unmarshal([]byte(s[start:end+1]), &doc); err != nil {
 		return ""
 	}
-	for _, k := range []string{"interaction_id", "interactionId", "response_id", "responseId", "id"} {
+	return extractInteractionID(doc)
+}
+
+func extractInteractionID(doc map[string]any) string {
+	for _, k := range []string{"response_id", "responseId", "interaction_id", "interactionId", "id"} {
 		if v, ok := doc[k].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
+		}
+	}
+	for _, nestedKey := range []string{"interaction", "response", "data", "result"} {
+		if sub, ok := doc[nestedKey].(map[string]any); ok {
+			if id := extractInteractionID(sub); id != "" {
+				return id
+			}
 		}
 	}
 	return ""
