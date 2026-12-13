@@ -53,7 +53,7 @@ parent bone. This matches Parahuman's existing model-space rotation convention
 
 `{S}` = `L` or `R` (left/right of the character). Positive direction listed first.
 
-### Body, pelvis, spine, head (13)
+### Body, pelvis, spine, head (11)
 
 | Control | Unit | Range | + means | Bones |
 | --- | --- | --- | --- | --- |
