@@ -18,20 +18,27 @@ import (
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|validate|bake> [flags]
+	const usage = `usage: studio motion <describe|validate|bake|preview> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
   validate <spec.motion.json> [--preset P] [--strict] [--no-diagnostics] [--json]
       Compile and run the spec; report errors, clamps, body overlaps and end-effector diagnostics.
   bake <spec.motion.json> (--out FILE.glb | --project DIR) [--preset P] [--surface S] [--strict] [--json]
-      Validate and bake to a GLB clip. --project writes DIR/motions/<id>.glb and <id>.motion.json.`
+      Validate and bake to a GLB clip. --project writes DIR/motions/<id>.glb and <id>.motion.json.
+  preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround]
+          [--azimuth DEG] [--elevation DEG] [--surface S] [--preset P] [--size PX] [--feed] [--json]
+      Render the posed Parahuman to a labelled contact sheet (+ JSON sidecar) for visual checks.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
 	}
 	sub := args[0]
 	subArgs := args[1:]
+
+	if sub == "preview" {
+		return runMotionPreview(subArgs)
+	}
 
 	repoRoot := findRepoRoot()
 	worker := nodeworker.New(repoRoot)

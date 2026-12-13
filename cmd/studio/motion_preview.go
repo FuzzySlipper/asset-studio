@@ -1,0 +1,431 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/feed"
+)
+
+type motionPreviewJob struct {
+	Spec      map[string]any `json:"spec"`
+	PacksURL  string         `json:"packsUrl"`
+	Preset    string         `json:"preset,omitempty"`
+	Surface   string         `json:"surface,omitempty"`
+	Quality   string         `json:"quality,omitempty"`
+	Times     []float64      `json:"times"`
+	Views     []string       `json:"views,omitempty"`
+	Azimuth   *float64       `json:"azimuth,omitempty"`
+	Elevation *float64       `json:"elevation,omitempty"`
+	CellSize  int            `json:"cellSize,omitempty"`
+	Title     string         `json:"title,omitempty"`
+	ResultURL string         `json:"resultUrl"`
+}
+
+type motionPreviewJobResult struct {
+	OK     bool            `json:"ok"`
+	Error  string          `json:"error,omitempty"`
+	PNG    string          `json:"png,omitempty"`
+	Width  int             `json:"width,omitempty"`
+	Height int             `json:"height,omitempty"`
+	Cells  json.RawMessage `json:"cells,omitempty"`
+	Report *motionReport   `json:"report,omitempty"`
+}
+
+type motionPreviewOutput struct {
+	OK       bool            `json:"ok"`
+	Out      string          `json:"out"`
+	Sidecar  string          `json:"sidecar"`
+	Width    int             `json:"width"`
+	Height   int             `json:"height"`
+	Bytes    int             `json:"bytes"`
+	Cells    json.RawMessage `json:"cells"`
+	Report   *motionReport   `json:"report,omitempty"`
+	FeedURL  string          `json:"feedUrl,omitempty"`
+	SpecPath string          `json:"specPath,omitempty"`
+}
+
+const previewIndexHTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Motion Preview</title></head>
+<body style="margin:0;background:#16181c;color:#e8eaed;font-family:sans-serif">
+<pre id="status">Loading...</pre>
+<script type="module">
+import { runMotionPreviewFromUrl } from '/embed/motion-preview.bundle.mjs';
+const el = document.getElementById('status');
+try {
+  const res = await runMotionPreviewFromUrl('/job.json');
+  el.textContent = res.ok ? 'OK ' + res.width + 'x' + res.height : 'ERROR: ' + (res.error || 'unknown');
+} catch (err) {
+  el.textContent = 'FATAL: ' + (err && err.stack ? err.stack : String(err));
+  try {
+    await fetch('/result', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err) }),
+    });
+  } catch {}
+}
+</script>
+</body>
+</html>
+`
+
+func findChromium() (string, error) {
+	if env := strings.TrimSpace(os.Getenv("STUDIO_CHROMIUM")); env != "" {
+		if _, err := os.Stat(env); err == nil {
+			return env, nil
+		}
+		return "", fmt.Errorf("STUDIO_CHROMIUM=%q does not exist", env)
+	}
+	for _, name := range []string{"chromium", "google-chrome", "chromium-browser", "chrome"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("no Chromium binary found (set STUDIO_CHROMIUM or put chromium on PATH)")
+}
+
+func parseFloatList(s string) ([]float64, error) {
+	parts := strings.Split(s, ",")
+	out := make([]float64, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		v, err := strconv.ParseFloat(p, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid time %q: %w", p, err)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func runMotionPreview(args []string) error {
+	takes := map[string]bool{
+		"--out": true, "-out": true,
+		"--at": true, "-at": true,
+		"--times": true, "-times": true,
+		"--views": true, "-views": true,
+		"--azimuth": true, "-azimuth": true,
+		"--elevation": true, "-elevation": true,
+		"--surface": true, "-surface": true,
+		"--preset": true, "-preset": true,
+		"--quality": true, "-quality": true,
+		"--size": true, "-size": true,
+		"--title": true, "-title": true,
+		"--packs": true, "-packs": true,
+		"--timeout": true, "-timeout": true,
+	}
+	flags, pos := splitFlagsAndPositionals(args, takes)
+	fs := flag.NewFlagSet("motion preview", flag.ExitOnError)
+	outPath := fs.String("out", "", "Output contact sheet .png path (required)")
+	atTime := fs.Float64("at", 0, "Single timestamp in seconds")
+	timesStr := fs.String("times", "", "Comma-separated timestamps in seconds (filmstrip)")
+	viewsStr := fs.String("views", "", "Comma-separated view names or sets (turnaround, front, right, back, left, three-quarter-left, three-quarter-right, top)")
+	azimuth := fs.Float64("azimuth", 0, "Custom camera azimuth in degrees (0 = facing camera, positive = camera moves to character's left)")
+	elevation := fs.Float64("elevation", 8, "Camera elevation in degrees above horizon")
+	surface := fs.String("surface", "mannequin", "Surface mode (stick|mannequin|blockout|styled)")
+	preset := fs.String("preset", "mpfb-wayfarer", "MPFB2 preset ID")
+	quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
+	cellSize := fs.Int("size", 384, "Cell size in pixels")
+	title := fs.String("title", "", "Optional contact sheet title")
+	packsDir := fs.String("packs", "", "Optional parahuman-data/packs directory")
+	timeoutSec := fs.Int("timeout", 90, "Render timeout in seconds")
+	publishFeed := fs.Bool("feed", false, "Publish rendered contact sheet to Studio Hub feed")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(flags)
+
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+
+	if len(pos) != 1 {
+		return fmt.Errorf("motion preview: expected one spec file")
+	}
+	if *outPath == "" {
+		return fmt.Errorf("motion preview: --out FILE.png is required")
+	}
+
+	specPath, err := filepath.Abs(pos[0])
+	if err != nil {
+		return err
+	}
+	spec, err := readMotionSpec(specPath)
+	if err != nil {
+		return err
+	}
+
+	var times []float64
+	if visited["times"] && strings.TrimSpace(*timesStr) != "" {
+		times, err = parseFloatList(*timesStr)
+		if err != nil {
+			return err
+		}
+	} else {
+		times = []float64{*atTime}
+	}
+	if len(times) == 0 {
+		times = []float64{0}
+	}
+
+	var views []string
+	if strings.TrimSpace(*viewsStr) != "" {
+		for _, v := range strings.Split(*viewsStr, ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				views = append(views, v)
+			}
+		}
+	}
+
+	repoRoot := findRepoRoot()
+	bundlePath := filepath.Join(repoRoot, "dist", "embed", "motion-preview.bundle.mjs")
+	if _, err := os.Stat(bundlePath); err != nil {
+		return fmt.Errorf("motion preview bundle not found at %s (run `pnpm --filter @asset-studio/embed build`)", bundlePath)
+	}
+
+	pDir := strings.TrimSpace(*packsDir)
+	if pDir == "" {
+		pDir = filepath.Join(repoRoot, "packages", "parahuman-data", "packs")
+	}
+	if info, err := os.Stat(pDir); err != nil || !info.IsDir() {
+		return fmt.Errorf("parahuman packs dir not found at %s (pass --packs)", pDir)
+	}
+
+	chromeBin, err := findChromium()
+	if err != nil {
+		return err
+	}
+
+	// Start loopback-only HTTP server.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("loopback listen failed: %w", err)
+	}
+	baseURL := "http://" + ln.Addr().String()
+
+	job := motionPreviewJob{
+		Spec:      spec,
+		PacksURL:  baseURL + "/packs/",
+		Preset:    *preset,
+		Surface:   *surface,
+		Quality:   *quality,
+		Times:     times,
+		Views:     views,
+		CellSize:  *cellSize,
+		Title:     *title,
+		ResultURL: baseURL + "/result",
+	}
+	if visited["azimuth"] {
+		v := *azimuth
+		job.Azimuth = &v
+	}
+	if visited["elevation"] {
+		v := *elevation
+		job.Elevation = &v
+	}
+	jobBytes, err := json.Marshal(job)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+
+	resultCh := make(chan motionPreviewJobResult, 1)
+	var resultOnce sync.Once
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, previewIndexHTML)
+	})
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/embed/motion-preview.bundle.mjs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		http.ServeFile(w, r, bundlePath)
+	})
+	mux.Handle("/packs/", http.StripPrefix("/packs/", http.FileServer(http.Dir(pDir))))
+	mux.HandleFunc("/job.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jobBytes)
+	})
+	mux.HandleFunc("/result", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+		var res motionPreviewJobResult
+		if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			resultOnce.Do(func() {
+				resultCh <- motionPreviewJobResult{OK: false, Error: "invalid result JSON: " + err.Error()}
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		resultOnce.Do(func() {
+			resultCh <- res
+		})
+	})
+
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	userDataDir, err := os.MkdirTemp("", "studio-motion-preview-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(userDataDir) }()
+
+	timeout := time.Duration(*timeoutSec) * time.Second
+	if timeout < 10*time.Second {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	chromeArgs := []string{
+		"--headless=new",
+		"--no-sandbox",
+		"--disable-dev-shm-usage",
+		"--disable-gpu-sandbox",
+		"--use-gl=angle",
+		"--use-angle=swiftshader",
+		"--enable-unsafe-swiftshader",
+		"--ignore-gpu-blocklist",
+		"--disable-background-networking",
+		"--no-first-run",
+		"--window-size=1024,768",
+		"--user-data-dir=" + userDataDir,
+		baseURL + "/",
+	}
+	cmd := exec.CommandContext(ctx, chromeBin, chromeArgs...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to start chromium (%s): %w", chromeBin, err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	var res motionPreviewJobResult
+	select {
+	case res = <-resultCh:
+		cancel()
+		<-waitCh
+	case err := <-waitCh:
+		select {
+		case res = <-resultCh:
+		default:
+			return fmt.Errorf("chromium exited before returning a preview (%v)\n%s", err, strings.TrimSpace(stderr.String()))
+		}
+	case <-ctx.Done():
+		<-waitCh
+		return fmt.Errorf("motion preview timed out after %ds\n%s", *timeoutSec, strings.TrimSpace(stderr.String()))
+	}
+
+	if !res.OK {
+		return fmt.Errorf("preview render failed: %s", res.Error)
+	}
+	const prefix = "data:image/png;base64,"
+	if !strings.HasPrefix(res.PNG, prefix) {
+		return fmt.Errorf("preview returned unexpected image payload")
+	}
+	pngBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(res.PNG, prefix))
+	if err != nil {
+		return fmt.Errorf("decode preview PNG: %w", err)
+	}
+
+	outAbs, err := filepath.Abs(*outPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(outAbs), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(outAbs, pngBytes, 0o644); err != nil {
+		return err
+	}
+
+	sidecarPath := strings.TrimSuffix(outAbs, filepath.Ext(outAbs)) + ".json"
+	out := motionPreviewOutput{
+		OK:       true,
+		Out:      outAbs,
+		Sidecar:  sidecarPath,
+		Width:    res.Width,
+		Height:   res.Height,
+		Bytes:    len(pngBytes),
+		Cells:    res.Cells,
+		Report:   res.Report,
+		SpecPath: specPath,
+	}
+	sidecarBytes, err := json.MarshalIndent(out, "", "  ")
+	if err == nil {
+		_ = os.WriteFile(sidecarPath, append(sidecarBytes, '\n'), 0o644)
+	}
+
+	if *publishFeed {
+		feedURL := os.Getenv("ASSET_STUDIO_FEED_URL")
+		if feedURL == "" {
+			feedURL = defaultHubURL() + "/api/v1/feed"
+		}
+		dropTitle := *title
+		if dropTitle == "" && res.Report != nil && res.Report.Name != "" {
+			dropTitle = "Motion Preview: " + res.Report.Name
+		}
+		if dropTitle == "" {
+			dropTitle = "Motion Preview"
+		}
+		resp, err := feed.Publish(context.Background(), feed.PublishRequest{
+			FeedURL: feedURL,
+			Title:   dropTitle,
+			Note:    fmt.Sprintf("%s (%dx%d)", filepath.Base(specPath), res.Width, res.Height),
+			Mode:    "single",
+			Files:   []string{outAbs},
+		})
+		if err != nil {
+			return fmt.Errorf("wrote %s, but feed publish failed: %w", outAbs, err)
+		}
+		if u, ok := resp.Body["url"].(string); ok && u != "" {
+			out.FeedURL = u
+		} else {
+			out.FeedURL = feedURL
+		}
+	}
+
+	if *asJSON {
+		return writeJSON(out)
+	}
+	fmt.Printf("OK  wrote %s (%dx%d, %d bytes)\n", out.Out, out.Width, out.Height, out.Bytes)
+	fmt.Printf("  sidecar: %s\n", out.Sidecar)
+	if out.FeedURL != "" {
+		fmt.Printf("  feed: %s\n", out.FeedURL)
+	}
+	return nil
+}

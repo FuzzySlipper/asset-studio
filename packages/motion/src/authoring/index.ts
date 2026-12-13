@@ -13,6 +13,7 @@ export { PARAHUMAN_MPFB_123_V1 } from './profiles/parahuman-mpfb-123-v1.js';
 export * from './spec.js';
 export * from './collision.js';
 export * from './run.js';
+export * from './preview.js';
 
 import { PARAHUMAN_MPFB_123_V1 } from './profiles/parahuman-mpfb-123-v1.js';
 import { expandProfile } from './profile.js';

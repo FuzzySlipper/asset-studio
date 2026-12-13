@@ -8,6 +8,7 @@ import { createParahumanControlRig } from '../src/parahuman.js';
 import {
   compileMotion,
   evaluateMotionAt,
+  resolvePreviewViews,
   runMotion,
   type ControlRig,
   type MotionSpec,
@@ -182,5 +183,17 @@ describe.skipIf(!hasPacks)('motion authoring: motion spec', () => {
     mixer.stopAllAction();
     rig.reset();
     expect(new Vector3().copy(rig.bonePosition('hand_r')).length()).toBeGreaterThan(0);
+  });
+
+  it('resolvePreviewViews expands turnaround sets, custom azimuth/elevation, and rejects unknown names', () => {
+    const turn = resolvePreviewViews(['turnaround']);
+    expect(turn.map((v) => v.label)).toEqual(['front', 'right', 'back', 'left']);
+    expect(turn.map((v) => v.azimuth)).toEqual([0, -90, 180, 90]);
+
+    const custom = resolvePreviewViews([], 35, 12);
+    expect(custom).toHaveLength(1);
+    expect(custom[0]).toMatchObject({ azimuth: 35, elevation: 12 });
+
+    expect(() => resolvePreviewViews(['sideways'])).toThrow(/unknown preview view/i);
   });
 });

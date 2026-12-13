@@ -121,7 +121,7 @@ Commands:
   export-embed           Sync standalone zero-server Web Component bundles to a consumer directory
   export-parahuman-data  Export versioned parahuman-data/1 runtime packs, bone-map, and catalogs (--json)
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
-  motion         Author range-limited motions on a Parahuman: describe controls, validate, bake (--json)
+  motion         Author range-limited motions on a Parahuman: describe, validate, bake, preview (--json)
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
   texture        View-space texture editing & non-destructive replayable edit stack (--json)
   splat          Inspect bound 3DGS splat catalog, status, and repair tool plans (--json)

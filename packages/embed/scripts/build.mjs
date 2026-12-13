@@ -85,6 +85,13 @@ const BUNDLES = [
     cssSources: [path.join(repoRoot, 'packages/editors/src/styles.css')],
   },
   {
+    id: 'motion-preview',
+    entry: path.join(pkgRoot, 'src', 'motion-preview.ts'),
+    outJs: 'motion-preview.bundle.mjs',
+    outCss: 'motion-preview.css',
+    cssSources: [],
+  },
+  {
     id: 'plugin-kit',
     entry: path.join(pkgRoot, 'src', 'plugin-kit.ts'),
     outJs: 'plugin-kit.bundle.mjs',
