@@ -247,9 +247,9 @@ class MpfbHandCurlControl {
 
       // Goal 2 (MCP): climb out past the front (+palmNormal) along the radial edge of the index finger.
       const d2After1 = d2.clone().applyQuaternion(q1);
-      const g2 = alongHand.clone().multiplyScalar(0.55)
-        .addScaledVector(this.acrossAxis, 0.14)
-        .addScaledVector(this.palmNormal, 0.82)
+      const g2 = alongHand.clone().multiplyScalar(0.52)
+        .addScaledVector(this.acrossAxis, 0.09)
+        .addScaledVector(this.palmNormal, 0.85)
         .normalize();
       const q2DeltaFull = new Quaternion().setFromUnitVectors(d2After1, g2);
       const q2Delta = new Quaternion().slerpQuaternions(new Quaternion(), q2DeltaFull, wrap);
