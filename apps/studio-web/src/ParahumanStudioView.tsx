@@ -2,16 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   resolveArchetype,
   SAMPLE_ARCHETYPES,
+  type ClothLabConfig,
   type ParahumanArchetype,
+  type ParahumanClothLabServerRunner,
   type ResolvedArchetypeResult,
 } from '@asset-studio/editors';
 import {
+  apiBase,
+  apiJson,
   fetchParahumanArchetypes,
   fetchParahumanConfig,
   fetchParahumanOverlays,
   findParahumanAssetDir,
   saveParahumanConfig,
   type AssetRecord,
+  type JobRecord,
 } from './api';
 
 interface ParahumanEditorElementLike extends HTMLElement {
@@ -20,6 +25,7 @@ interface ParahumanEditorElementLike extends HTMLElement {
     setValue: (next: Record<string, unknown>) => void;
     setOverlayUrls?: (overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }) => void;
     setWardrobeOverlayUrls?: (urls: string[]) => void;
+    setClothLabServerRunner?: (runner: ParahumanClothLabServerRunner | null) => void;
     fit?: () => void;
   } | null;
 }
@@ -180,6 +186,76 @@ export function ParahumanStudioView({
     if (!editorReady || !selectedDir) return;
     void loadCharacterConfig(selectedDir);
   }, [editorReady, selectedDir, projectId]);
+
+  // Wire server-side RX 9070 GPU NeDO cloth-drape runner into Parahuman Editor's Cloth Lab tab
+  useEffect(() => {
+    if (!editorReady) return;
+    const ed = hostRef.current?.editor;
+    if (!ed?.setClothLabServerRunner) return;
+    if (!selectedDir) {
+      ed.setClothLabServerRunner(null);
+      return;
+    }
+
+    const waitJob = async (jobId: string): Promise<JobRecord> => {
+      for (let i = 0; i < 180; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        const res = await apiJson<{ job: JobRecord }>(`${apiBase(projectId)}/jobs/${encodeURIComponent(jobId)}`);
+        if (res.job.status !== 'queued' && res.job.status !== 'running') {
+          return res.job;
+        }
+      }
+      throw new Error('Timed out waiting for server cloth-drape job');
+    };
+
+    ed.setClothLabServerRunner({
+      label: `▶ Run Server GPU NeDO Drape (${activeChar?.name ?? selectedDir})`,
+      run: async (cfg: ClothLabConfig) => {
+        try {
+          setStatusNote(`Saving ${selectedDir}/parahuman.json before GPU cloth drape…`);
+          await saveParahumanConfig(projectId, selectedDir, ed.getValue());
+          setDirty(false);
+
+          setStatusNote(`Exporting proxy.glb for ${selectedDir}…`);
+          const proxyJob = await apiJson<JobRecord>(`${apiBase(projectId)}/pipeline/run`, {
+            method: 'POST',
+            body: JSON.stringify({ dir: selectedDir, stageId: 'parahuman-proxy' }),
+          });
+          const proxyDone = await waitJob(proxyJob.id);
+          if (proxyDone.status !== 'done') {
+            throw new Error(proxyDone.error || 'parahuman-proxy failed');
+          }
+
+          setStatusNote(`Running RX 9070 NeDO cloth-drape (${cfg.fabric})…`);
+          const extraArgs = [
+            '--fabric', cfg.fabric,
+            '--damping', cfg.dampingRate.toFixed(2),
+            '--strain-damping', cfg.strainDamping.toFixed(5),
+            '--bodice-spring', String(Math.round(cfg.bodiceSpringStiffness)),
+            '--bodice-feather', cfg.bodiceFeatherFrac.toFixed(3),
+            '--iters', String(Math.max(6, Math.min(20, cfg.solverIterations * 2))),
+          ];
+          const drapeJob = await apiJson<JobRecord>(`${apiBase(projectId)}/pipeline/run`, {
+            method: 'POST',
+            body: JSON.stringify({ dir: selectedDir, stageId: 'cloth-drape', extraArgs }),
+          });
+          const drapeDone = await waitJob(drapeJob.id);
+          if (drapeDone.status !== 'done') {
+            throw new Error(drapeDone.error || 'cloth-drape failed');
+          }
+          setStatusNote(`GPU NeDO drape complete (${cfg.fabric}) -> ${selectedDir}/orbit/vdtm/cloth_drape_proof.png`);
+          onToast(`Server RX 9070 NeDO cloth drape finished for ${activeChar?.name ?? selectedDir}`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setStatusNote(`GPU cloth drape failed: ${msg}`);
+          onToast(`Server cloth drape failed: ${msg}`);
+        }
+      },
+    });
+    return () => {
+      ed.setClothLabServerRunner?.(null);
+    };
+  }, [editorReady, selectedDir, projectId, activeChar?.name]);
 
   function applyCrowdRoll(roll: ResolvedArchetypeResult): void {
     const ed = hostRef.current?.editor;

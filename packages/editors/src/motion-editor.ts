@@ -50,11 +50,8 @@ import {
 import { buildBuiltinParahumanClips } from '@asset-studio/motion/parahuman';
 import { MotionAuthorPanel, type MotionAuthorSavePayload } from './motion-author-panel.js';
 import {
-  buildNedoDrapeCliCommand,
-  CLOTH_LAB_PRESETS,
   MotionClothLab,
-  type ClothLabColliderMode,
-  type ClothLabFabricId,
+  renderClothLabPanel,
 } from './motion-cloth-lab.js';
 
 export type { MotionAuthorSavePayload } from './motion-author-panel.js';
@@ -2262,250 +2259,18 @@ export function mountMotionEditor(
   }
 
   function renderClothLabSidebar(): void {
-    const cap = clothLab.getCapability();
-    const cfg = clothLab.getConfig();
-    const sum = clothLab.getSummary();
-    const candidates = clothLab.getCandidateMeshes();
-    const cliCmd = buildNedoDrapeCliCommand(cfg);
-    const diag = sum.diagnostics;
-
-    const webgpuBadge = !cap
-      ? '<span class="as-ed-meta">Probing WebGPU…</span>'
-      : cap.webgpu
-        ? `<span class="as-ed-meta" style="color:#4ade80">WebGPU Ready${cap.shaderF16 ? ' (f16)' : ' (fp32)'}</span>`
-        : '<span class="as-ed-meta" style="color:#fbbf24">No WebGPU (CPU fallback)</span>';
-
-    const fabricOptions = Object.values(CLOTH_LAB_PRESETS)
-      .map(
-        (p) =>
-          `<option value="${p.id}" ${cfg.fabric === p.id ? 'selected' : ''}>${escapeHtml(p.label)}</option>`,
-      )
-      .join('');
-
-    const presetOptions = PRESETS.map(
-      (p) =>
-        `<option value="${escapeHtml(p.id)}" ${p.id === parahumanPresetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`,
-    ).join('');
-
-    const meshChecks =
-      candidates.length === 0
-        ? '<div class="as-ed-meta">No skinned meshes loaded yet. Load a Parahuman (Styled) or rigged GLB.</div>'
-        : candidates
-            .map(
-              (c) => `
-                <label class="as-ed-inline" style="justify-content:space-between;width:100%">
-                  <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
-                    <input type="checkbox" data-cloth-mesh="${escapeHtml(c.name)}" ${c.selected ? 'checked' : ''} />
-                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.name)}</span>
-                  </span>
-                  <span class="as-ed-meta" style="font-size:10px">${c.role} · ${c.verts}v</span>
-                </label>`,
-            )
-            .join('');
-
-    const diagHtml = sum.active
-      ? `
-        <div class="as-motion-section">
-          <h4>Live Telemetry</h4>
-          <div class="as-ed-meta" style="font-family:monospace;font-size:11px;line-height:1.5">
-            backend: ${sum.backend} (${sum.precision})<br/>
-            garments: ${sum.garmentCount} · simVerts: ${sum.simVerts} · weldedSeams: ${sum.weldedSeams}<br/>
-            bodiceSprings: ${sum.springCount} · colliders: ${sum.colliderCount}<br/>
-            ${
-              diag
-                ? `encode: ${diag.lastEncodeMs.toFixed(2)}ms · maxSpeed: ${diag.maxSpeed.toFixed(2)} m/s<br/>VT/EE: ${diag.activeVtPairs}/${diag.activeEePairs} · NaN: ${diag.nanDetected ? 'YES' : 'no'} · overflow: ${diag.vtOverflow + diag.eeOverflow}`
-                : 'waiting for first diagnostics sample…'
-            }
-          </div>
-        </div>`
-      : '';
-
-    sidebarEl.innerHTML = `
-      <div class="as-motion-section">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-          <h4 style="margin:0">NeDO WebGPU Cloth Lab</h4>
-          ${webgpuBadge}
-        </div>
-        <div class="as-ed-meta" style="font-size:11px">
-          Real-time NeDO neural cloth testing lab (hard-welded UV seams, graded AnimDrive bodice springs, Rayleigh strain damping, live animated colliders).
-        </div>
-        ${
-          !activeParahuman || parahumanSurfaceMode !== 'styled'
-            ? `
-          <div style="display:flex;gap:4px;margin-top:4px">
-            <select class="as-ed-select" data-act="cloth-para-preset" style="flex:1">${presetOptions}</select>
-            <button class="as-ed-btn" data-act="cloth-load-para">Load Styled</button>
-          </div>`
-            : ''
-        }
-        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
-          <button class="as-ed-btn ${sum.active ? '' : 'active'}" data-act="cloth-start">
-            ${sum.active ? '↻ Rebuild Sim' : '▶ Start Cloth Sim'}
-          </button>
-          ${
-            sum.active
-              ? `
-            <button class="as-ed-btn ${sum.running ? 'active' : ''}" data-act="cloth-toggle-run">
-              ${sum.running ? 'Pause Sim' : 'Resume Sim'}
-            </button>
-            <button class="as-ed-btn" data-act="cloth-preroll" title="Run 40 settle substeps">Preroll</button>
-            <button class="as-ed-btn" data-act="cloth-reset" title="Reset cloth to current skinned pose">Reset</button>
-            <button class="as-ed-btn" data-act="cloth-stop" title="Stop sim and restore skinned cloth">Stop</button>`
-              : ''
-          }
-        </div>
-      </div>
-
-      <div class="as-motion-section">
-        <h4>Fabric &amp; Damping (Live)</h4>
-        <label class="as-ed-meta">Fabric Preset</label>
-        <select class="as-ed-select" data-act="cloth-fabric">${fabricOptions}</select>
-
-        <label class="as-ed-meta" style="display:flex;justify-content:space-between">
-          <span>Strain Damping (Rayleigh)</span>
-          <span>${cfg.strainDamping.toFixed(4)} s</span>
-        </label>
-        <input type="range" min="0" max="0.006" step="0.0001" value="${cfg.strainDamping}" data-act="cloth-strain-damp" />
-
-        <label class="as-ed-meta" style="display:flex;justify-content:space-between">
-          <span>Velocity Damping</span>
-          <span>${cfg.dampingRate.toFixed(2)} /s</span>
-        </label>
-        <input type="range" min="0.05" max="2.5" step="0.05" value="${cfg.dampingRate}" data-act="cloth-vel-damp" />
-
-        <label class="as-ed-meta" style="display:flex;justify-content:space-between">
-          <span>Bodice Spring (AnimDrive)</span>
-          <span>${Math.round(cfg.bodiceSpringStiffness)} N/m</span>
-        </label>
-        <input type="range" min="0" max="260" step="5" value="${cfg.bodiceSpringStiffness}" data-act="cloth-bodice-k" />
-
-        <label class="as-ed-meta" style="display:flex;justify-content:space-between">
-          <span>Bodice Feather Zone (top %)</span>
-          <span>${Math.round(cfg.bodiceFeatherFrac * 100)}%</span>
-        </label>
-        <input type="range" min="0.1" max="0.8" step="0.02" value="${cfg.bodiceFeatherFrac}" data-act="cloth-bodice-frac" />
-      </div>
-
-      <div class="as-motion-section">
-        <h4>Solver &amp; Colliders (Apply on Start/Rebuild)</h4>
-        <label class="as-ed-meta">Body Collider Mode</label>
-        <select class="as-ed-select" data-act="cloth-collider-mode">
-          <option value="capsule" ${cfg.colliderMode === 'capsule' ? 'selected' : ''}>Skeleton Capsules (fast, animated)</option>
-          <option value="trimesh" ${cfg.colliderMode === 'trimesh' ? 'selected' : ''}>Body Trimesh BVH (exact skin)</option>
-          <option value="both" ${cfg.colliderMode === 'both' ? 'selected' : ''}>Both Capsules + Trimesh</option>
-        </select>
-
-        <div style="display:flex;gap:6px;align-items:center">
-          <div style="flex:1">
-            <label class="as-ed-meta">Contact Gap (${cfg.bodyContactRadiusMm}mm)</label>
-            <input type="range" min="3" max="14" step="1" value="${cfg.bodyContactRadiusMm}" data-act="cloth-contact-mm" />
-          </div>
-          <div style="width:84px">
-            <label class="as-ed-meta">Rate</label>
-            <select class="as-ed-select" data-act="cloth-hz">
-              <option value="180" ${cfg.fixedHz === 180 ? 'selected' : ''}>180 Hz</option>
-              <option value="240" ${cfg.fixedHz === 240 ? 'selected' : ''}>240 Hz</option>
-              <option value="300" ${cfg.fixedHz === 300 ? 'selected' : ''}>300 Hz</option>
-            </select>
-          </div>
-        </div>
-
-        <label class="as-ed-meta" style="display:flex;justify-content:space-between">
-          <span>NeDO Iterations / Substep</span>
-          <span>${cfg.solverIterations}</span>
-        </label>
-        <input type="range" min="3" max="8" step="1" value="${cfg.solverIterations}" data-act="cloth-iters" />
-
-        <label class="as-ed-inline">
-          <input type="checkbox" data-act="cloth-self-contact" ${cfg.selfContact ? 'checked' : ''} />
-          Self &amp; Multi-Layer Contact (DAT)
-        </label>
-      </div>
-
-      <div class="as-motion-section">
-        <h4>Garment Meshes (${candidates.filter((c) => c.selected).length}/${candidates.length})</h4>
-        <div class="as-motion-list" style="max-height:140px">${meshChecks}</div>
-      </div>
-
-      ${diagHtml}
-
-      <div class="as-motion-section">
-        <h4>Transfer to Offline <code>nedo_drape</code></h4>
-        <code style="display:block;font-size:10.5px;padding:6px;background:#0b101a;border-radius:4px;word-break:break-all;color:#cbd5e1">${escapeHtml(cliCmd)}</code>
-        <button class="as-ed-btn" data-act="cloth-copy-cli" style="margin-top:4px">Copy CLI Flags</button>
-      </div>
-    `;
-
-    sidebarEl.querySelector('[data-act="cloth-load-para"]')?.addEventListener('click', () => {
-      const sel = sidebarEl.querySelector<HTMLSelectElement>('[data-act="cloth-para-preset"]')?.value ?? parahumanPresetId;
-      void loadParahuman(sel, 'styled').then(() => {
-        activeTab = 'cloth';
-        syncTabButtons();
-        renderSidebar();
-      });
-    });
-    sidebarEl.querySelector('[data-act="cloth-start"]')?.addEventListener('click', () => {
-      void clothLab.start(30);
-    });
-    sidebarEl.querySelector('[data-act="cloth-toggle-run"]')?.addEventListener('click', () => {
-      clothLab.setRunning(!clothLab.getSummary().running);
-    });
-    sidebarEl.querySelector('[data-act="cloth-preroll"]')?.addEventListener('click', () => {
-      clothLab.preroll(40);
-    });
-    sidebarEl.querySelector('[data-act="cloth-reset"]')?.addEventListener('click', () => {
-      clothLab.resetToCurrentPose();
-    });
-    sidebarEl.querySelector('[data-act="cloth-stop"]')?.addEventListener('click', () => {
-      clothLab.stop();
-      setStatus('NeDO Cloth Lab stopped (restored skinned garments)');
-    });
-    sidebarEl.querySelector<HTMLSelectElement>('[data-act="cloth-fabric"]')?.addEventListener('change', (ev) => {
-      clothLab.updateConfig({ fabric: (ev.target as HTMLSelectElement).value as ClothLabFabricId });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-strain-damp"]')?.addEventListener('input', (ev) => {
-      clothLab.updateConfig({ strainDamping: Number((ev.target as HTMLInputElement).value) });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-vel-damp"]')?.addEventListener('input', (ev) => {
-      clothLab.updateConfig({ dampingRate: Number((ev.target as HTMLInputElement).value) });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-bodice-k"]')?.addEventListener('input', (ev) => {
-      clothLab.updateConfig({ bodiceSpringStiffness: Number((ev.target as HTMLInputElement).value) });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-bodice-frac"]')?.addEventListener('input', (ev) => {
-      clothLab.updateConfig({ bodiceFeatherFrac: Number((ev.target as HTMLInputElement).value) });
-    });
-    sidebarEl.querySelector<HTMLSelectElement>('[data-act="cloth-collider-mode"]')?.addEventListener('change', (ev) => {
-      clothLab.updateConfig({ colliderMode: (ev.target as HTMLSelectElement).value as ClothLabColliderMode });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-contact-mm"]')?.addEventListener('input', (ev) => {
-      clothLab.updateConfig({ bodyContactRadiusMm: Number((ev.target as HTMLInputElement).value) });
-    });
-    sidebarEl.querySelector<HTMLSelectElement>('[data-act="cloth-hz"]')?.addEventListener('change', (ev) => {
-      clothLab.updateConfig({ fixedHz: Number((ev.target as HTMLSelectElement).value) as 180 | 240 | 300 });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-iters"]')?.addEventListener('input', (ev) => {
-      clothLab.updateConfig({ solverIterations: Number((ev.target as HTMLInputElement).value) });
-    });
-    sidebarEl.querySelector<HTMLInputElement>('[data-act="cloth-self-contact"]')?.addEventListener('change', (ev) => {
-      clothLab.updateConfig({ selfContact: (ev.target as HTMLInputElement).checked });
-    });
-    sidebarEl.querySelectorAll<HTMLInputElement>('[data-cloth-mesh]').forEach((cb) => {
-      cb.addEventListener('change', () => {
-        const chosen: string[] = [];
-        sidebarEl.querySelectorAll<HTMLInputElement>('[data-cloth-mesh]').forEach((el) => {
-          if (el.checked && el.dataset.clothMesh) chosen.push(el.dataset.clothMesh);
+    renderClothLabPanel(sidebarEl, clothLab, {
+      presets: PRESETS.map((p) => ({ id: p.id, name: p.name })),
+      activePresetId: parahumanPresetId,
+      showLoadStyledPreset: !activeParahuman || parahumanSurfaceMode !== 'styled',
+      onLoadStyledPreset: (presetId) => {
+        void loadParahuman(presetId, 'styled').then(() => {
+          activeTab = 'cloth';
+          syncTabButtons();
+          renderSidebar();
         });
-        clothLab.updateConfig({ selectedMeshes: chosen });
-      });
-    });
-    sidebarEl.querySelector('[data-act="cloth-copy-cli"]')?.addEventListener('click', () => {
-      const cmd = buildNedoDrapeCliCommand(clothLab.getConfig());
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(cmd).then(() => setStatus('Copied nedo_drape CLI command to clipboard'));
-      } else {
-        setStatus(cmd);
-      }
+      },
+      onStatus: (msg) => setStatus(msg),
     });
   }
 

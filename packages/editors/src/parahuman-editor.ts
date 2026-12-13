@@ -58,6 +58,11 @@ import {
 export type { FaceLayerEntry, FaceLayerSelection, FaceLayerSlot, FacesIndex, SkinRenderMode } from './parahuman-faces';
 import { createShadowPreservingTintedTexture } from './parahuman-tint';
 export { createShadowPreservingTintedTexture, dyeTintRgb01 } from './parahuman-tint';
+import {
+  MotionClothLab,
+  renderClothLabPanel,
+  type ClothLabConfig,
+} from './motion-cloth-lab';
 export {
   ARCHETYPE_SCHEMA,
   SAMPLE_ARCHETYPES,
@@ -158,11 +163,17 @@ export interface ParahumanEditorOptions {
   onError?: (err: Error) => void;
 }
 
+export interface ParahumanClothLabServerRunner {
+  label?: string;
+  run: (cfg: ClothLabConfig) => Promise<void>;
+}
+
 export interface ParahumanEditorHandle extends ViewportHandle {
   getValue(): ParahumanConfigValue;
   setValue(next: Partial<ParahumanConfigValue>): void;
   setOverlayUrls(overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }): void;
   setWardrobeOverlayUrls(urls: string[]): void;
+  setClothLabServerRunner(runner: ParahumanClothLabServerRunner | null): void;
   getHuman(): HumanModel | null;
   exportGlb(): Promise<ArrayBuffer>;
   exportVdtm(): ReturnType<typeof exportVdtmProfile>;
@@ -415,6 +426,41 @@ export function mountParahumanEditor(
   const collapsedSections = new Set<string>();
   let disposed = false;
   let rafId = 0;
+
+  // Embedded NeDO WebGPU Cloth Testing Lab (mirrors Motion Studio's Cloth Lab)
+  let clothSwayEnabled = false;
+  let clothServerRunner: ParahumanClothLabServerRunner | null = null;
+  let clothServerBusy = false;
+  const collectHumanSkinnedMeshes = (): THREE.SkinnedMesh[] => {
+    if (!human) return [];
+    const out: THREE.SkinnedMesh[] = [];
+    human.root.traverse((obj) => {
+      const sm = obj as THREE.SkinnedMesh;
+      if (sm.isSkinnedMesh) out.push(sm);
+    });
+    return out;
+  };
+  const clothLab = new MotionClothLab({
+    scene,
+    renderer,
+    getSkinnedMeshes: collectHumanSkinnedMeshes,
+    getActiveSkeleton: () => human?.skeleton.skeleton ?? null,
+    onStatus: (msg) => {
+      statusEl.textContent = msg;
+      statusEl.style.display = '';
+    },
+  });
+  clothLab.setOnUpdate(() => {
+    if (activeGroup === 'cloth') renderInspector();
+  });
+  const stopClothLab = () => {
+    clothLab.stop();
+    if (clothSwayEnabled && human) {
+      human.root.rotation.y = 0;
+      human.root.updateMatrixWorld(true);
+    }
+    clothSwayEnabled = false;
+  };
 
   // Fast body-edit mode: temporarily hides all draped garments & clothing wardrobe so body/head sliders skip cloth sim
   const HIDDEN_OUTFIT_KEYS = [
@@ -2193,6 +2239,7 @@ export function mountParahumanEditor(
     tabsEl.innerHTML = '';
     const extraTabs = [
       { id: 'closet', label: 'Closet' },
+      { id: 'cloth', label: 'Cloth Lab' },
       { id: 'portrait', label: 'Portrait' },
       { id: 'wardrobe', label: 'Wardrobe' },
       { id: 'debug', label: 'Debug' },
@@ -2204,6 +2251,9 @@ export function mountParahumanEditor(
       btn.textContent = g.label;
       btn.addEventListener('click', () => {
         activeGroup = g.id;
+        if (activeGroup === 'cloth') {
+          void clothLab.ensureProbed();
+        }
         renderInspector();
       });
       tabsEl.appendChild(btn);
@@ -2212,6 +2262,39 @@ export function mountParahumanEditor(
     controlsEl.innerHTML = '';
     if (activeGroup === 'closet') {
       renderClosetTab();
+      return;
+    }
+    if (activeGroup === 'cloth') {
+      renderClothLabPanel(controlsEl, clothLab, {
+        swayEnabled: clothSwayEnabled,
+        onToggleSway: (enabled) => {
+          clothSwayEnabled = enabled;
+          if (!enabled && human) {
+            human.root.rotation.y = 0;
+            human.root.updateMatrixWorld(true);
+          }
+          renderInspector();
+        },
+        serverDrapeLabel: clothServerRunner?.label,
+        serverDrapeBusy: clothServerBusy,
+        onRunServerDrape: clothServerRunner
+          ? (cfg) => {
+              if (clothServerBusy || !clothServerRunner) return;
+              clothServerBusy = true;
+              renderInspector();
+              void clothServerRunner
+                .run(cfg)
+                .finally(() => {
+                  clothServerBusy = false;
+                  if (activeGroup === 'cloth') renderInspector();
+                });
+            }
+          : undefined,
+        onStatus: (msg) => {
+          statusEl.textContent = msg;
+          statusEl.style.display = '';
+        },
+      });
       return;
     }
     if (activeGroup === 'portrait') {
@@ -2780,6 +2863,7 @@ export function mountParahumanEditor(
   void boot();
 
   presetEl.addEventListener('change', () => {
+    stopClothLab();
     setClothesHidden(false, { skipUpdate: true });
     state.preset = presetEl.value;
     const p = presetParams(presetEl.value);
@@ -2790,6 +2874,7 @@ export function mountParahumanEditor(
     notifyChange();
   });
   surfaceEl.addEventListener('change', () => {
+    stopClothLab();
     state.surfaceMode = surfaceEl.value as SurfaceMode;
     human?.setSurfaceMode(state.surfaceMode);
     remountWardrobe();
@@ -2797,6 +2882,7 @@ export function mountParahumanEditor(
     notifyChange();
   });
   qualityEl.addEventListener('change', () => {
+    stopClothLab();
     state.quality = qualityEl.value as HumanQuality;
     human?.setQuality(state.quality);
     remountWardrobe();
@@ -2805,6 +2891,7 @@ export function mountParahumanEditor(
     notifyChange();
   });
   clothQualityEl.addEventListener('change', () => {
+    stopClothLab();
     const v = clothQualityEl.value;
     state.clothQuality = v === 'low' || v === 'medium' || v === 'high' ? v : undefined;
     rebuildHumanForClothQuality();
@@ -2820,6 +2907,7 @@ export function mountParahumanEditor(
     notifyChange();
   });
   toggleClothesBtn.addEventListener('click', () => {
+    stopClothLab();
     setClothesHidden(!clothesHidden);
   });
   toggleHeadlessBtn.addEventListener('click', () => {
@@ -2982,6 +3070,11 @@ export function mountParahumanEditor(
     const dt = Math.max(0, nowSec - lastFrameSec);
     lastFrameSec = nowSec;
     controls.update();
+    if (clothSwayEnabled && human) {
+      human.root.rotation.y = Math.sin(nowSec * 1.8) * 0.28;
+      human.root.updateMatrixWorld(true);
+    }
+    clothLab.tick(dt);
     updatePortraitAnimation(nowSec, dt);
     updateDebugFrame();
     renderer.render(scene, camera);
@@ -2991,6 +3084,7 @@ export function mountParahumanEditor(
   return {
     getValue: snapshotValue,
     setValue(next) {
+      stopClothLab();
       if (clothesHidden) {
         setClothesHidden(false, { skipUpdate: true });
       }
@@ -3111,6 +3205,10 @@ export function mountParahumanEditor(
       for (const k of Object.keys(activePieces)) delete activePieces[k];
       void refreshWardrobeCatalog();
     },
+    setClothLabServerRunner(runner) {
+      clothServerRunner = runner;
+      if (activeGroup === 'cloth') renderInspector();
+    },
     getHuman: () => human,
     async exportGlb() {
       if (!human) throw new Error('Parahuman not initialized');
@@ -3147,6 +3245,7 @@ export function mountParahumanEditor(
       disposed = true;
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      clothLab.dispose();
       camListeners.clear();
       clearDebugOverlays();
       unmountWardrobe(mountedWardrobe);

@@ -592,14 +592,9 @@ def run_drape(
         elif gn == "boots":
             boot_verts = pos_all[vs : vs + vc]
 
-    # Assemble multi-layer cloth tensors using hard-welded simulation topology (`renderToSim`)
-    # while preserving exact distortion-free flat 2D UV sewing-panel rest metrics (`dm_inverse`, `area`, `edge_len`).
+    # Assemble multi-layer cloth tensors using hard-welded simulation topology (`renderToSim`).
     all_sim_pos: list[np.ndarray] = []
     all_sim_faces: list[np.ndarray] = []
-    all_uv_dm_inv: list[np.ndarray] = []
-    all_uv_area: list[np.ndarray] = []
-    uv_edge_len_sum: dict[tuple[int, int], float] = {}
-    uv_edge_len_cnt: dict[tuple[int, int], int] = {}
     all_pins: list[np.ndarray] = []
     spring_ids_list: list[int] = []
     spring_targets_list: list[np.ndarray] = []
@@ -608,33 +603,18 @@ def run_drape(
 
     v_off = 0
     total_welded_seams = 0
-    for gi, pr in enumerate(cloth_parts):
+    for pr in cloth_parts:
         vs, vc = int(pr["vertStart"]), int(pr["vertCount"])
         ts, tc = int(pr["triStart"]), int(pr["triCount"])
         gname = str(pr.get("garmentName", ""))
         pname = str(pr.get("name", gname))
 
         g_pos = pos_all[vs : vs + vc].copy()
-        g_uv = uv_all[vs : vs + vc].copy()
         g_faces = faces_all[ts : ts + tc] - vs
         if g_faces.min() < 0 or g_faces.max() >= vc:
             raise ValueError(f"Part {pname} face indices out of vertex range [{vs}, {vs + vc})")
 
-        # 1. Reconstruct distortion-free flat 2D rest metric from packed TEXCOORD_0 BEFORE welding seams
-        e3d = np.linalg.norm(g_pos[g_faces[:, 1]] - g_pos[g_faces[:, 0]], axis=1)
-        euv = np.linalg.norm(g_uv[g_faces[:, 1]] - g_uv[g_faces[:, 0]], axis=1)
-        valid_e = (euv > 1e-6) & (e3d > 1e-6)
-        uv_to_m = float(np.median(e3d[valid_e] / euv[valid_e])) if np.any(valid_e) else 1.0
-        rest_uv = np.zeros((vc, 3), dtype=np.float32)
-        if fabric == "tailored":
-            rest_scale = 0.97 if gname in ("top", "coat", "waistcoat") else (0.94 if gname == "bottom" else 1.0)
-        else:
-            rest_scale = 1.0
-        rest_uv[:, 0] = (g_uv[:, 0] - float(g_uv[:, 0].min())) * uv_to_m * rest_scale + gi * 4.0
-        rest_uv[:, 1] = (g_uv[:, 1] - float(g_uv[:, 1].min())) * uv_to_m
-        dm_inv_uv, area_uv, edge_lens_uv = compute_uv_rest_metrics(rest_uv, g_faces)
-
-        # 2. Hard-weld coincident 3D UV-seam vertices into watertight sim topology (zero seam tearing!)
+        # 1. Hard-weld coincident 3D UV-seam vertices into watertight sim topology (zero seam tearing!)
         sim_pos_part, render_to_sim = weld_cloth_render_to_sim(g_pos)
         vc_sim = len(sim_pos_part)
         g_welded = vc - vc_sim
@@ -647,19 +627,8 @@ def run_drape(
             & (raw_sim_faces[:, 2] != raw_sim_faces[:, 0])
         )
         sim_faces_part = raw_sim_faces[non_deg]
-        dm_inv_part = dm_inv_uv[non_deg]
-        area_part = area_uv[non_deg]
-        edge_lens_part = edge_lens_uv[non_deg]
 
-        # Record flat UV rest edge lengths mapped onto global welded edges
-        for fi in range(len(sim_faces_part)):
-            f0, f1, f2 = int(sim_faces_part[fi, 0]) + v_off, int(sim_faces_part[fi, 1]) + v_off, int(sim_faces_part[fi, 2]) + v_off
-            for (ea, eb), elen in (((f0, f1), float(edge_lens_part[fi, 0])), ((f1, f2), float(edge_lens_part[fi, 1])), ((f2, f0), float(edge_lens_part[fi, 2]))):
-                key = (ea, eb) if ea < eb else (eb, ea)
-                uv_edge_len_sum[key] = uv_edge_len_sum.get(key, 0.0) + elen
-                uv_edge_len_cnt[key] = uv_edge_len_cnt.get(key, 0) + 1
-
-        # 3. Garment-aware structural pins (evaluated in welded sim space)
+        # 2. Garment-aware structural pins (evaluated in welded sim space)
         y_sim = sim_pos_part[:, 1]
         y_min = float(y_sim.min())
         y_max = float(y_sim.max())
@@ -674,8 +643,7 @@ def run_drape(
             pin |= y_sim >= (y_max - 0.020)
             if belt_bounds_y is not None and gname == "top":
                 y0, y1 = belt_bounds_y
-                y_mid = 0.5 * (y0 + y1)
-                pin |= np.abs(y_sim - y_mid) <= 0.008
+                pin |= (y_sim >= y0 - 0.004) & (y_sim <= y1 + 0.004)
         elif gname == "cloak":
             pin |= y_sim >= (y_max - 0.025)
         elif gname in ("tabard", "apron"):
@@ -709,8 +677,6 @@ def run_drape(
 
         all_sim_pos.append(sim_pos_part)
         all_sim_faces.append(sim_faces_part + v_off)
-        all_uv_dm_inv.append(dm_inv_part)
-        all_uv_area.append(area_part)
         all_pins.append(pin)
         cloth_map.append({
             "name": pname,
@@ -731,8 +697,6 @@ def run_drape(
 
     pos_np = np.concatenate(all_sim_pos, axis=0)
     faces_np = np.concatenate(all_sim_faces, axis=0)
-    dm_inv_np = np.concatenate(all_uv_dm_inv, axis=0)
-    area_np = np.concatenate(all_uv_area, axis=0)
     pin_np = np.concatenate(all_pins, axis=0)
 
     # Configure & run NeDO on GPU
@@ -748,8 +712,8 @@ def run_drape(
             damping_rate=damping,
             body_contact_radius=0.004,
             body_contact_stiffness=2500.0,
-            cloth_contact_radius=0.0025,
-            cloth_contact_stiffness=1500.0,
+            cloth_contact_radius=0.0045,
+            cloth_contact_stiffness=2200.0,
         ),
         solver=replace(
             cfg.solver,
@@ -774,38 +738,12 @@ def run_drape(
     net = LearnedOptimizer(**ckpt["config"]["network"]).to(device).eval()
     net.load_state_dict(ckpt["network"])
 
-    # Build watertight welded topology (giving real cross-seam bending hinges & zero seam stretching),
-    # then inject the exact flat 2D UV rest metrics (dm_inverse, face_area, vertex_mass, edge lengths).
+    # Build watertight welded topology using the exact 3D sewn rest geometry.
+    # (Packed TEXCOORD_0 atlases such as packTwoPanelsV2 rescale sleeves, crotches, and
+    # flared robe hems non-uniformly by 0.57x-1.28x for texel density, so overriding rest
+    # metrics from packed UVs artificially shrinks trouser crotches and collapses flared skirts.)
     model = ModelBuilder(pos_t, faces_t, pinned=pin_t).build(
         cfg.material, cfg.physics, filter_rings=cfg.solver.filter_rings
-    )
-    dm_inv_t = torch.as_tensor(dm_inv_np, dtype=torch.float32, device=device)
-    area_t = torch.as_tensor(area_np, dtype=torch.float32, device=device)
-    vertex_area_t = torch.zeros(len(pos_t), dtype=torch.float32, device=device)
-    for corner in range(3):
-        vertex_area_t.index_add_(0, faces_t[:, corner], area_t / 3.0)
-    edges_cpu = model.edges.cpu().numpy()
-    uv_rest_edge = np.empty(len(edges_cpu), dtype=np.float32)
-    orig_edge_len = model.rest_edge_length.cpu().numpy()
-    for ei, (ea, eb) in enumerate(edges_cpu):
-        key = (int(ea), int(eb)) if ea < eb else (int(eb), int(ea))
-        cnt = uv_edge_len_cnt.get(key, 0)
-        uv_rest_edge[ei] = (uv_edge_len_sum[key] / cnt) if cnt > 0 else float(orig_edge_len[ei])
-    hinge_edges_cpu = model.bending_indices[:, 2:4].cpu().numpy()
-    uv_hinge_len = np.empty(len(hinge_edges_cpu), dtype=np.float32)
-    orig_bw = model.bending_weight.cpu().numpy()
-    for hi, (ha, hb) in enumerate(hinge_edges_cpu):
-        key = (int(ha), int(hb)) if ha < hb else (int(hb), int(ha))
-        cnt = uv_edge_len_cnt.get(key, 0)
-        uv_hinge_len[hi] = (uv_edge_len_sum[key] / cnt) if cnt > 0 else float(orig_bw[hi] / max(cfg.material.edge_ke, 1e-12))
-
-    model = replace(
-        model,
-        dm_inverse=dm_inv_t,
-        face_area=area_t,
-        vertex_mass=vertex_area_t * cfg.material.density,
-        rest_edge_length=torch.as_tensor(uv_rest_edge, dtype=torch.float32, device=device),
-        bending_weight=torch.as_tensor(uv_hinge_len * cfg.material.edge_ke, dtype=torch.float32, device=device),
     )
 
     solver = Solver(model, net, body_f_t, config=cfg.solver)
