@@ -153,6 +153,8 @@ export function expandProfile(def: ControlProfileDef): ControlProfile {
     joints,
     couplings,
     stances,
+    primitives: def.primitives ?? {},
+    collision: def.collision,
   };
 }
 

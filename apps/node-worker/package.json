@@ -6,6 +6,7 @@
   "main": "./dist/main.js",
   "dependencies": {
     "@asset-studio/core": "workspace:*",
+    "@asset-studio/motion": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
     "@asset-studio/proc-mesh": "workspace:*",
     "three": "0.187.0"

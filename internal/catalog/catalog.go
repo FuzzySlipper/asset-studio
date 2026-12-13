@@ -108,6 +108,15 @@ func (idx *Indexer) Build() (*Snapshot, error) {
 	records := make([]AssetRecord, 0)
 	catLabels := map[string]string{}
 
+	// Implicit motions/ rule: authored motion sources (<id>.motion.json) and their baked
+	// clips (<id>.glb) group into one record per motion, whatever the configured layout.
+	if rule, ok := idx.implicitMotionsRule(); ok {
+		if recs := idx.scanCategoryRule(rule, claimed, provByPath); len(recs) > 0 {
+			catLabels[rule.ID] = rule.Label
+			records = append(records, recs...)
+		}
+	}
+
 	if len(idx.cfg.Catalog.Categories) > 0 {
 		for _, rule := range idx.cfg.Catalog.Categories {
 			label := rule.Label
@@ -205,6 +214,18 @@ func (idx *Indexer) Build() (*Snapshot, error) {
 			Unprovenanced: unprovenanced,
 		},
 	}, nil
+}
+
+func (idx *Indexer) implicitMotionsRule() (config.CategoryRule, bool) {
+	for _, r := range idx.cfg.Catalog.Categories {
+		if r.ID == "motions" || filepath.Clean(r.Runtime) == "motions" {
+			return config.CategoryRule{}, false
+		}
+	}
+	if info, err := os.Stat(idx.cfg.ResolvePath("motions")); err != nil || !info.IsDir() {
+		return config.CategoryRule{}, false
+	}
+	return config.CategoryRule{ID: "motions", Label: "Motions", Runtime: "motions", GroupBy: "file"}, true
 }
 
 func (idx *Indexer) scanCategoryRule(
@@ -439,6 +460,7 @@ func logicalAssetKey(firstSegment string) string {
 		".vdtm.glb",
 		".vdtm",
 		".prop-mesh.json",
+		".motion.json",
 		".sources.json",
 	} {
 		if strings.HasSuffix(lower, suf) {

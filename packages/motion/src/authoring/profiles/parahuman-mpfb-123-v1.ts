@@ -49,7 +49,7 @@ export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
     { id: '{S}.leg.out', label: 'leg out', group: 'leg', sided: true, unit: 'deg', min: -30, max: 45, positive: 'thigh out to the side' },
     { id: '{S}.leg.twist', label: 'leg twist', group: 'leg', sided: true, unit: 'deg', min: -40, max: 45, positive: 'turn the toes out' },
     { id: '{S}.knee.bend', label: 'knee bend', group: 'leg', sided: true, unit: 'deg', min: 0, max: 135, positive: 'bend the knee (0 = straight)' },
-    { id: '{S}.ankle.bend', label: 'ankle bend', group: 'leg', sided: true, unit: 'deg', min: -50, max: 20, positive: 'toes up (negative = point)' },
+    { id: '{S}.ankle.bend', label: 'ankle bend', group: 'leg', sided: true, unit: 'deg', min: -50, max: 40, positive: 'toes up (negative = point); up to 40 under body weight (crouching)' },
     { id: '{S}.ankle.tilt', label: 'ankle tilt', group: 'leg', sided: true, unit: 'deg', min: -15, max: 35, positive: 'sole turns inward' },
     { id: '{S}.toes.bend', label: 'toes bend', group: 'leg', sided: true, unit: 'deg', min: -30, max: 60, positive: 'toes up' },
   ],
@@ -206,5 +206,152 @@ export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
       '{S}.elbow.bend': 12,
       '{S}.hand.curl': 0.2,
     },
+  },
+
+  primitives: {
+    'arm.raise': {
+      kind: 'ramp',
+      sided: true,
+      description: 'Raise the arm to a height (0 hanging, 90 horizontal, 180 overhead) in a direction (0 side, 90 forward).',
+      params: {
+        raise: { type: 'number', default: 90, description: 'arm.raise target (deg)' },
+        direction: { type: 'number', default: 20, description: 'arm.direction target (deg)' },
+      },
+      targets: [
+        { control: '{S}.arm.raise', value: '$raise' },
+        { control: '{S}.arm.direction', value: '$direction' },
+      ],
+    },
+    'arm.lower': {
+      kind: 'ramp',
+      sided: true,
+      description: 'Return the arm to the relaxed stance.',
+      targets: [
+        { control: '{S}.arm.raise', value: '@relaxed' },
+        { control: '{S}.arm.direction', value: '@relaxed' },
+        { control: '{S}.arm.twist', value: '@relaxed' },
+        { control: '{S}.elbow.bend', value: '@relaxed' },
+      ],
+    },
+    'elbow.bend': {
+      kind: 'ramp',
+      sided: true,
+      description: 'Bend the elbow to an angle.',
+      params: { bend: { type: 'number', default: 90, description: 'elbow.bend target (deg)' } },
+      targets: [{ control: '{S}.elbow.bend', value: '$bend' }],
+    },
+    'hand.open': {
+      kind: 'ramp',
+      sided: true,
+      description: 'Open the hand.',
+      targets: [{ control: '{S}.hand.curl', value: 0 }],
+    },
+    'hand.close': {
+      kind: 'ramp',
+      sided: true,
+      description: 'Close the hand (1 = fist).',
+      params: { amount: { type: 'number', default: 1, description: 'hand.curl target (0-1)' } },
+      targets: [{ control: '{S}.hand.curl', value: '$amount' }],
+    },
+    'head.nod': {
+      kind: 'oscillate',
+      description: 'Nod: chin down and back up.',
+      params: {
+        depth: { type: 'number', default: 15, description: 'how far the chin drops (deg)' },
+        hz: { type: 'number', default: 2, description: 'nods per second' },
+      },
+      channels: [{ control: 'head.nod', from: 0, to: '$depth' }],
+      hz: '$hz',
+    },
+    'head.shake': {
+      kind: 'oscillate',
+      description: 'Shake the head side to side.',
+      params: {
+        amount: { type: 'number', default: 25, description: 'turn to each side (deg)' },
+        hz: { type: 'number', default: 2, description: 'shakes per second' },
+      },
+      channels: [{ control: 'head.turn', from: '-$amount', to: '$amount' }],
+      hz: '$hz',
+    },
+    'spine.breathe': {
+      kind: 'oscillate',
+      description: 'Subtle breathing: chest lifts, shoulders rise slightly.',
+      params: {
+        depth: { type: 'number', default: 2, description: 'size of the breath (deg)' },
+        hz: { type: 'number', default: 0.25, description: 'breaths per second' },
+      },
+      channels: [
+        { control: 'spine.bend', from: 0, to: '-$depth' },
+        { control: 'L.shrug', from: 0, to: '$depth' },
+        { control: 'R.shrug', from: 0, to: '$depth' },
+      ],
+      hz: '$hz',
+    },
+    shrug: {
+      kind: 'oscillate',
+      description: 'Shrug: both shoulders up and back down once over the span.',
+      params: { height: { type: 'number', default: 25, description: 'shrug height (deg)' } },
+      channels: [
+        { control: 'L.shrug', from: 0, to: '$height' },
+        { control: 'R.shrug', from: 0, to: '$height' },
+      ],
+      cycles: 1,
+      fade: 0,
+    },
+    oscillate: {
+      kind: 'oscillate',
+      description: 'Cycle any control between two values (waving, bouncing, typing).',
+      params: {
+        control: { type: 'control', description: 'control id' },
+        from: { type: 'number', description: 'start value' },
+        to: { type: 'number', description: 'other end of the cycle' },
+        hz: { type: 'number', default: 2, description: 'cycles per second' },
+        fade: { type: 'number', default: 0.15, description: 'fade in/out time (s)' },
+      },
+      channels: [{ control: '$control', from: '$from', to: '$to' }],
+      hz: '$hz',
+      fade: '$fade',
+    },
+    crouch: {
+      kind: 'crouch',
+      description:
+        'Drop the pelvis and bend hips, knees and ankles together so the feet stay roughly planted. ' +
+        'Drops beyond ~0.15 m (default body) need more than 40 deg of ankle bend; the ankle clamp is reported.',
+      params: {
+        drop: { type: 'number', default: 0.15, description: 'pelvis drop (m)' },
+        lean: { type: 'number', optional: true, description: 'spine bend (deg); default 40% of the hip bend' },
+      },
+      legs: { thigh: 'thigh_{s}', calf: 'calf_{s}', foot: 'foot_{s}' },
+      controls: { height: 'pelvis.height', legRaise: '{S}.leg.raise', knee: '{S}.knee.bend', ankle: '{S}.ankle.bend', lean: 'spine.bend' },
+    },
+  },
+
+  collision: {
+    // Inner "core" volumes: they under-estimate flesh so resting contact (hand against thigh, hand on chest)
+    // isn't flagged, only limbs passing into the body. The spine runs near the back of the torso, so the
+    // torso volumes sit ~4.5 cm in front of it (measured from the default body mesh).
+    scaleRef: { a: 'upperarm_l', b: 'upperarm_r', length: 0.365 },
+    tolerance: 0.01,
+    volumes: [
+      { id: 'head', from: 'head', toOffset: [0, 0.17, 0.02], radius: 0.085 },
+      { id: 'chest', from: 'spine_03', to: 'neck_01', fromOffset: [0, 0, 0.045], toOffset: [0, 0, 0.03], radius: 0.085 },
+      { id: 'abdomen', from: 'spine_01', to: 'spine_03', fromOffset: [0, 0, 0.045], toOffset: [0, 0, 0.045], radius: 0.085 },
+      { id: 'pelvis', from: 'thigh_l', to: 'thigh_r', radius: 0.07 },
+      { id: '{S}.upperarm', sided: true, from: 'upperarm_{s}', to: 'lowerarm_{s}', radius: 0.035, ignoreStart: 0.3 },
+      { id: '{S}.forearm', sided: true, from: 'lowerarm_{s}', to: 'hand_{s}', radius: 0.03 },
+      { id: '{S}.hand', sided: true, from: 'hand_{s}', to: 'middle_01_{s}', radius: 0.025 },
+      { id: '{S}.thigh', sided: true, from: 'thigh_{s}', to: 'calf_{s}', radius: 0.055, ignoreStart: 0.2 },
+      { id: '{S}.shin', sided: true, from: 'calf_{s}', to: 'foot_{s}', radius: 0.045 },
+    ],
+    pairs: [
+      ...['head', 'chest', 'abdomen', 'pelvis', '{S}.thigh', '{O}.thigh'].flatMap((b) => [
+        { a: '{S}.upperarm', b, sided: true },
+        { a: '{S}.forearm', b, sided: true },
+        { a: '{S}.hand', b, sided: true },
+      ]),
+      { a: 'L.thigh', b: 'R.thigh' },
+      { a: 'L.shin', b: 'R.shin' },
+      { a: '{S}.shin', b: '{O}.thigh', sided: true },
+    ],
   },
 };

@@ -29,6 +29,9 @@ importers:
       '@asset-studio/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@asset-studio/motion':
+        specifier: workspace:*
+        version: link:../../packages/motion
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../../packages/parahuman

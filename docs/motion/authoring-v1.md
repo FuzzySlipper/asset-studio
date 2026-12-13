@@ -96,7 +96,7 @@ shoulder. It is easier to reason about than three Euler angles and makes the con
 | `{S}.leg.out` | deg | −30..45 | thigh out to the side (abduction) | `thigh_{s}` |
 | `{S}.leg.twist` | deg | −40..45 | toes out (external rotation) | `thigh_{s}` twist |
 | `{S}.knee.bend` | deg | 0..135 | bend (hinge) | `calf_{s}` |
-| `{S}.ankle.bend` | deg | −50..20 | toes up (− = point) | `foot_{s}` |
+| `{S}.ankle.bend` | deg | −50..40 | toes up (− = point; >20 only under body weight, e.g. crouching) | `foot_{s}` |
 | `{S}.ankle.tilt` | deg | −15..35 | sole inward (inversion) | `foot_{s}` |
 | `{S}.toes.bend` | deg | −30..60 | toes up | `ball_{s}` |
 
@@ -113,9 +113,10 @@ anatomically impossible or push a limb through the body. v1 adds:
    clavicle automatically (on top of `shrug`). This is what makes overhead raises look right.
 3. **Twist narrows with raise.** Internal rotation range shrinks as the arm goes up.
 4. **Hamstring coupling.** `leg.raise` max is 90 with a straight knee, rising to 120 as `knee.bend` passes 60.
-5. **Collision check (report, don't solve).** Capsules for head, chest, abdomen, pelvis, thighs; segments
-   for upper arm, forearm and hand. The validator reports intersections with time and controls involved.
-   Warning by default, error with `--strict`.
+5. **Collision check (report, don't solve).** Capsules for head, chest, abdomen, pelvis, thighs, shins,
+   upper arm, forearm and hand, scaled by shoulder width. The chest/abdomen capsules are offset ~4.5 cm
+   forward of the spine bones (the spine sits near the back of the torso). The validator reports
+   overlaps with time span and worst depth. Warning by default, error with `--strict`.
 
 Clamping happens after layers are combined (see below). Every clamp is reported, so an agent can see how
 far out of range it asked for.
@@ -153,7 +154,10 @@ Layer semantics, evaluated per control per frame:
 
 - Start from the stance value.
 - Layers apply in order. `mode: "set"` (default for `track`) overrides; `mode: "add"` adds an offset.
-- Outside a layer's keys/time span it contributes nothing (or holds, via `"hold": true`).
+- Tracks hold their first value before the first key and their last value after the last key
+  (`"hold": false` makes them contribute nothing outside their keys). Ramp primitives ease from whatever
+  is underneath to their target and hold it after `end`; oscillators only act inside `[start, end]`.
+- Errors carry a JSON path and, for unknown controls, a "did you mean" suggestion.
 - Ease per segment: `linear`, `in`, `out`, `inOut`, `step`.
 - After all layers: apply coupling rules, clamp to ranges, record clamps.
 
@@ -161,8 +165,11 @@ Layer semantics, evaluated per control per frame:
 
 `arm.raise`, `arm.lower`, `elbow.bend`, `hand.open`, `hand.close`, `head.nod`, `head.shake`,
 `spine.breathe`, `shrug`, `crouch` (solves hip/knee/ankle together for a pelvis drop so the feet stay
-roughly planted), and `oscillate` (sine between two values on any control: waving, nodding, a typing
-bounce). Primitives are data in the profile, so new ones don't need code.
+roughly planted; default drop 0.15 m, deeper drops hit the 40° ankle limit and report the clamp), and
+`oscillate` (cosine between two values on any control starting at `from`, with `hz` and `fade`: waving,
+nodding, a typing bounce). Primitives are data in the profile (kinds `ramp`, `oscillate`, `crouch`), so
+new ones of an existing kind don't need code. `studio motion describe` lists them with their params.
+Example specs live in [`specs/`](specs/).
 
 ## Baking
 
@@ -193,10 +200,14 @@ describeProfile(profile): ProfileDescription        // JSON for agents: controls
 Node-worker commands `motion.describe`, `motion.validate`, `motion.bake`, exposed through the Go CLI:
 
 ```bash
-studio motion describe [--rig parahuman-mpfb-123-v1] --json
-studio motion validate wave.motion.json [--strict] --json
-studio motion bake wave.motion.json --out wave.glb [--preset mpfb-wayfarer] [--surface stick] --json
+studio motion describe [--preset P] [--json]
+studio motion validate wave.motion.json [--strict] [--no-diagnostics] [--json]
+studio motion bake wave.motion.json --out wave.glb [--preset P] [--surface mannequin] [--json]
+studio motion bake wave.motion.json --project ../my-game   # motions/<id>.glb + motions/<id>.motion.json
 ```
+
+`validate`/`bake` exit 1 when the report is not ok. The baked GLB carries the Parahuman mesh (surface
+mode selectable) with one clip; only bones that leave rest are keyed.
 
 `validate`/`bake` return a structured report: clamps (control, time, requested vs applied), collisions
 (segments, time), and per-frame diagnostics (hand, foot and head world positions) so an agent can check a

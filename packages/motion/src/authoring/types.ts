@@ -105,6 +105,76 @@ export interface CouplingTemplate {
   note?: string;
 }
 
+/** A primitive parameter. Numbers, a side (`L`/`R`/`both`) or a control id. */
+export interface PrimitiveParamDef {
+  type: 'number' | 'side' | 'control';
+  default?: number | string;
+  /** Optional parameters without a default may be left out. */
+  optional?: boolean;
+  description: string;
+}
+
+/**
+ * Value references inside primitives: a number, `$param` (a parameter), `-$param` (negated),
+ * or `@stance` (the control's value in that stance, e.g. `@relaxed`).
+ */
+export type PrimitiveValue = number | string;
+
+export type PrimitiveTemplate =
+  | {
+      /** Ease each target control from whatever is underneath to a value over [start, end], then hold. */
+      kind: 'ramp';
+      description: string;
+      sided?: boolean;
+      params?: Record<string, PrimitiveParamDef>;
+      targets: Array<{ control: string; value: PrimitiveValue }>;
+    }
+  | {
+      /** Cycle controls between `from` and `to` (starting at `from`), faded in and out at the edges. */
+      kind: 'oscillate';
+      description: string;
+      sided?: boolean;
+      params?: Record<string, PrimitiveParamDef>;
+      channels: Array<{ control: string; from: PrimitiveValue; to: PrimitiveValue }>;
+      /** Cycles per second, or `cycles` over the primitive's span. */
+      hz?: PrimitiveValue;
+      cycles?: PrimitiveValue;
+      fade?: PrimitiveValue;
+    }
+  | {
+      /** Lower the pelvis by `drop` metres and solve hip/knee/ankle so the feet stay roughly planted. */
+      kind: 'crouch';
+      description: string;
+      params?: Record<string, PrimitiveParamDef>;
+      legs: { thigh: string; calf: string; foot: string };
+      controls: { height: string; legRaise: string; knee: string; ankle: string; lean?: string };
+    };
+
+/** Collision volumes for the body-overlap check (radii in metres for the reference body). */
+export interface CollisionTemplate {
+  /** Radii scale with |a - b| / length (e.g. shoulder width). */
+  scaleRef?: { a: string; b: string; length: number };
+  /**
+   * Capsules from `from` to `to` (or to `from` itself when `to` is omitted). `fromOffset`/`toOffset`
+   * shift an end in the rest model frame (carried by that bone), e.g. torso volumes sit in front of the spine.
+   */
+  volumes: Array<{
+    id: string;
+    sided?: boolean;
+    from: string;
+    to?: string;
+    fromOffset?: [number, number, number];
+    toOffset?: [number, number, number];
+    radius: number;
+    /** Fraction of the segment near `from` to skip (the joint it shares with the body). */
+    ignoreStart?: number;
+  }>;
+  /** Volume pairs to test. `{S}` = this side, `{O}` = the other side. */
+  pairs: Array<{ a: string; b: string; sided?: boolean }>;
+  /** Penetration (m) below which contact is ignored. */
+  tolerance?: number;
+}
+
 export interface ControlProfileDef {
   id: string;
   label: string;
@@ -119,6 +189,8 @@ export interface ControlProfileDef {
   couplings: CouplingTemplate[];
   /** Named stances: control values (templated keys allowed, `{S}` expands to both sides). */
   stances: Record<string, Record<string, number>>;
+  primitives?: Record<string, PrimitiveTemplate>;
+  collision?: CollisionTemplate;
 }
 
 /** Expanded (concrete) control. */
@@ -141,6 +213,8 @@ export interface ControlProfile {
   joints: JointDef[];
   couplings: CouplingDef[];
   stances: Record<string, Record<string, number>>;
+  primitives: Record<string, PrimitiveTemplate>;
+  collision?: CollisionTemplate;
 }
 
 export type ControlValues = Record<string, number>;

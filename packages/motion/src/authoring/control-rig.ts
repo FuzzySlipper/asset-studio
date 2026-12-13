@@ -56,6 +56,8 @@ export interface ProfileDescription {
 export interface ControlRig {
   readonly profile: ControlProfile;
   readonly controls: readonly ControlDef[];
+  /** Skeleton bones this rig poses. */
+  readonly bones: readonly Bone[];
   /** Control values measured from the rig's rest pose. */
   readonly restValues: Readonly<ControlValues>;
   /** Full control values for a named stance (`rest`, `relaxed`, ...). */
@@ -71,6 +73,12 @@ export interface ControlRig {
   /** Put every bone back to its rest transform (and run postSolve). */
   reset(): void;
   describe(): ProfileDescription;
+  /** Bone position in model space at rest. */
+  restBonePosition(name: string): Vector3;
+  /** Bone position in model space for the current pose (call after apply). */
+  bonePosition(name: string): Vector3;
+  /** Rotation that carries a bone's rest frame to its current frame, in model space. */
+  boneCarry(name: string): Quaternion;
 }
 
 interface AxisTerm {
@@ -626,6 +634,7 @@ export function createControlRig(
   return {
     profile,
     controls: profile.controls,
+    bones,
     restValues,
     stance,
     effectiveRange,
@@ -636,6 +645,12 @@ export function createControlRig(
       return res;
     },
     measure,
+    restBonePosition: (name) => restP(getBone(name)).clone(),
+    bonePosition: (name) => modelPos(getBone(name)),
+    boneCarry: (name) => {
+      const b = getBone(name);
+      return modelQuat(b).multiply(restQ(b).clone().invert());
+    },
     reset() {
       resetBones();
       options.postSolve?.();

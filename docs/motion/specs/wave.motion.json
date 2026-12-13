@@ -1,0 +1,17 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "name": "Wave",
+  "description": "Right arm comes up, the forearm waves three times, then the arm settles back.",
+  "fps": 30,
+  "duration": 3.0,
+  "layers": [
+    { "primitive": "arm.raise", "side": "R", "start": 0.0, "end": 0.6, "params": { "raise": 100, "direction": 20 } },
+    { "primitive": "elbow.bend", "side": "R", "start": 0.0, "end": 0.6, "params": { "bend": 80 } },
+    { "primitive": "hand.open", "side": "R", "start": 0.2, "end": 0.6 },
+    { "primitive": "oscillate", "start": 0.6, "end": 2.3,
+      "params": { "control": "R.forearm.turn", "from": -20, "to": 25, "hz": 1.8, "fade": 0.15 } },
+    { "primitive": "arm.lower", "side": "R", "start": 2.3, "end": 3.0 },
+    { "primitive": "elbow.bend", "side": "R", "start": 2.3, "end": 3.0, "params": { "bend": 15 } }
+  ]
+}

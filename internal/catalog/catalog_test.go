@@ -226,3 +226,56 @@ func TestCatalogFirstClaimWinsAcrossOverlappingRules(t *testing.T) {
 		t.Fatalf("expected flora-other/notes, got %+v", byID)
 	}
 }
+
+func TestCatalogImplicitMotionsRule(t *testing.T) {
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "motions"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "content/game/props"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "motions/wave.motion.json"), []byte(`{"schema":"motion-spec/1"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "motions/wave.glb"), []byte("glb"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "motions/nod.motion.json"), []byte(`{"schema":"motion-spec/1"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "content/game/props/crate.glb"), []byte("crate"), 0o644)
+
+	cfg := &config.ProjectConfig{
+		Schema:  config.ProjectSchema,
+		Project: "motion-test",
+		RootDir: root,
+		Mounts:  map[string]config.MountConfig{"runtime": {Path: "content/game", ReadOnly: true}},
+		Catalog: config.CatalogConfig{
+			Categories: []config.CategoryRule{{ID: "props", Runtime: "content/game/props"}},
+		},
+	}
+	snap, err := NewIndexer(cfg).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]AssetRecord{}
+	for _, r := range snap.Records {
+		byID[r.ID] = r
+	}
+	wave, ok := byID["motions/wave"]
+	if !ok || len(wave.RuntimeFiles) != 2 {
+		t.Fatalf("expected motions/wave with source + baked clip, got %+v (all: %+v)", wave, snap.Records)
+	}
+	if wave.PrimaryFile == nil || filepath.Base(wave.PrimaryFile.Path) != "wave.glb" {
+		t.Fatalf("expected baked wave.glb as primary, got %+v", wave.PrimaryFile)
+	}
+	if _, ok := byID["motions/nod"]; !ok {
+		t.Fatalf("expected unbaked motions/nod record, got %+v", snap.Records)
+	}
+	if _, ok := byID["props/crate"]; !ok {
+		t.Fatalf("configured rules must still apply, got %+v", snap.Records)
+	}
+
+	// An explicit motions rule replaces the implicit one.
+	cfg.Catalog.Categories = append(cfg.Catalog.Categories, config.CategoryRule{ID: "anim", Runtime: "motions", Extensions: []string{".glb"}, GroupBy: "file"})
+	snap, err = NewIndexer(cfg).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range snap.Records {
+		if r.Category == "motions" {
+			t.Fatalf("implicit motions rule should be skipped when configured, got %+v", r)
+		}
+	}
+}
