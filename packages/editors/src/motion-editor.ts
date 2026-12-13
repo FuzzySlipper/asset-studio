@@ -47,6 +47,7 @@ import {
   type RootMotionMode,
   type WeightPaintMode,
 } from '@asset-studio/motion';
+import { buildBuiltinParahumanClips } from '@asset-studio/motion/parahuman';
 import { MotionAuthorPanel, type MotionAuthorSavePayload } from './motion-author-panel.js';
 
 export type { MotionAuthorSavePayload } from './motion-author-panel.js';
@@ -996,42 +997,22 @@ export function mountMotionEditor(
       gizmo.detach();
       gizmo.getHelper().visible = false;
 
-      // Retarget built-in Human clips onto Parahuman's 123-bone MPFB2 skeleton cleanly from rest pose
-      const templateArm = buildRigTemplateArmature(SkeletonType.Human);
-      const templateSkel = new THREE.Skeleton(
-        Utility.bone_list_from_hierarchy(templateArm.children[0] ?? templateArm),
-      );
-      const builtinClips = buildBuiltinHumanClips();
-      const retargetedList: MotionClipEntry[] = [];
-      for (const bc of builtinClips) {
-        const res = retargetClipBetweenSkeletons(
-          bc,
-          templateArm,
-          templateSkel,
-          human.root,
-          activeSkeleton,
-          {
-            fps: 30,
-            clipName: bc.name,
-            targetRestTransforms,
-            rootCorrectionXDegrees: rootCorrectionXDeg,
-          },
-        );
-        lastBoneMappingEntries = Array.from(res.boneMapping.entries());
-        lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ', 1:1 native'})`;
-        if (res.clip.tracks.length > 0) {
-          retargetedList.push({
-            id: makeClipId(),
-            name: res.clip.name,
-            clip: res.clip,
-            source: 'builtin',
-            selectedForExport: true,
-          });
-        }
-      }
-      if (retargetedList.length > 0) {
-        clips = retargetedList;
-        activeClipId = retargetedList[0].id;
+      // Bake the canonical authored range-limited clips directly onto Parahuman's 123-bone MPFB2 skeleton
+      // (no retargeted procedural mannequin clips; every built-in clip opens natively in Author via Edit)
+      const builtinAuthored = buildBuiltinParahumanClips(human);
+      const authoredList: MotionClipEntry[] = builtinAuthored.map(({ spec, clip }) => ({
+        id: makeClipId(),
+        name: spec.name ?? clip.name,
+        clip,
+        source: 'builtin',
+        selectedForExport: true,
+        motionSpec: spec,
+      }));
+      lastBoneMappingEntries = [];
+      lastRetargetSummary = `Native Parahuman authored clips (${authoredList.length} clips, 123-bone MPFB2)`;
+      if (authoredList.length > 0) {
+        clips = authoredList;
+        activeClipId = authoredList[0].id;
       }
 
       selectedBoneName = activeSkeleton.bones.find((b) => b.name === 'pelvis')?.name ?? activeSkeleton.bones[0]?.name ?? '';

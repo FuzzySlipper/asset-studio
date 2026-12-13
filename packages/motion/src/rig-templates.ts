@@ -346,9 +346,12 @@ function makeEulerTrack(
 }
 
 /**
- * Built-in zero-server procedural animation clips authored against the canonical
- * Mesh2Motion Human bone names so users can preview, mirror, compose (upper/lower),
- * retarget, and export clips with zero external clip packs required.
+ * Built-in zero-server procedural animation clips authored against the 22-bone
+ * Mesh2Motion Human template skeleton for the procedural mannequin fallback.
+ *
+ * NOTE: Do NOT use these for Parahuman (MPFB2) characters or agent tests — use
+ * `buildBuiltinParahumanClips(human)` from `@asset-studio/motion/parahuman`
+ * (range-limited authored `Standing-Idle`, `Walk`, `Wave`, `Jump` clips).
  */
 export function buildBuiltinHumanClips(): AnimationClip[] {
   const idleTimes = [0, 0.75, 1.5, 2.25, 3.0];

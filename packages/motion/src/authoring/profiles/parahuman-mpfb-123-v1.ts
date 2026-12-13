@@ -16,7 +16,7 @@ export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
   controls: [
     // Body & pelvis
     { id: 'body.turn', label: 'Body turn', group: 'body', unit: 'deg', min: -180, max: 180, positive: 'turn to the left' },
-    { id: 'pelvis.height', label: 'Pelvis height', group: 'body', unit: 'm', min: -0.5, max: 0.1, positive: 'rise (negative = drop/crouch)' },
+    { id: 'pelvis.height', label: 'Pelvis height', group: 'body', unit: 'm', min: -0.5, max: 0.6, positive: 'rise (+ = jump, negative = drop/crouch)' },
     { id: 'pelvis.shift', label: 'Pelvis shift', group: 'body', unit: 'm', min: -0.1, max: 0.1, positive: 'shift to the left' },
     { id: 'pelvis.tilt', label: 'Pelvis tilt', group: 'body', unit: 'deg', min: -15, max: 25, positive: 'tip forward' },
     { id: 'pelvis.roll', label: 'Pelvis roll', group: 'body', unit: 'deg', min: -15, max: 15, positive: 'left hip up' },

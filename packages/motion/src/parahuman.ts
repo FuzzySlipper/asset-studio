@@ -5,7 +5,9 @@
 import { Quaternion, Skeleton, type AnimationClip, type Bone } from 'three';
 import { applyTwistAndHelperSolve, type HumanModel } from '@asset-studio/parahuman';
 import { createControlRig, type ControlRig } from './authoring/control-rig.js';
-import { loadControlProfile } from './authoring/index.js';
+import { BUILTIN_PARAHUMAN_SPECS, loadControlProfile } from './authoring/index.js';
+import { runMotion } from './authoring/run.js';
+import type { MotionSpec } from './authoring/spec.js';
 import { loadGlbAsset, retargetClipBetweenSkeletons } from './pack-loader.js';
 import { Utility } from './utilities.js';
 import type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
@@ -37,6 +39,35 @@ export function createParahumanControlRig(human: HumanModel): ControlRig {
     postSolve: () => applyTwistAndHelperSolve(live),
     modelRoot: human.root,
   });
+}
+
+export interface BuiltinParahumanClip {
+  spec: MotionSpec;
+  clip: AnimationClip;
+}
+
+/**
+ * Bake the canonical authored built-in clips (`Standing-Idle`, `Walk`, `Wave`, `Jump`)
+ * directly onto a Parahuman's 123-bone MPFB2 skeleton via its range-limited control rig.
+ * Restores the skeleton to its bind pose before returning.
+ */
+export function buildBuiltinParahumanClips(
+  human: HumanModel,
+  specs: readonly MotionSpec[] = BUILTIN_PARAHUMAN_SPECS,
+): BuiltinParahumanClip[] {
+  const rig = createParahumanControlRig(human);
+  const out: BuiltinParahumanClip[] = [];
+  try {
+    for (const spec of specs) {
+      const { clip } = runMotion(spec, rig, { bake: true, diagnostics: false });
+      if (clip && clip.tracks.length > 0) {
+        out.push({ spec: structuredClone(spec), clip });
+      }
+    }
+  } finally {
+    rig.reset();
+  }
+  return out;
 }
 
 export interface LoadedParahumanClip {

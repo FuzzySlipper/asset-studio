@@ -357,7 +357,10 @@ export function extractMotionSpecFromClip(
 
   const duration = Math.max(0.05, clip.duration || 1.0);
   const times = buildSampleTimes(duration, fps);
-  const { controls: frames } = sampleClip(clip, rig, root, times, COMPARE_BONES, options.postSolve);
+  const { controls: rawFrames } = sampleClip(clip, rig, root, times, COMPARE_BONES, options.postSolve);
+  // Clamp measured frames through the rig's anatomical limits before simplifying so extracted specs
+  // don't carry out-of-range mocap noise (comparison still measures drift against the raw source clip).
+  const frames = rawFrames.map((f) => rig.resolve(f, f).values);
   const stanceVals = rig.stance(stanceName);
 
   const layers: TrackLayer[] = [];

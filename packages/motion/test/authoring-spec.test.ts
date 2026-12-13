@@ -4,8 +4,9 @@ import path from 'node:path';
 import { AnimationMixer, Vector3 } from 'three';
 import { createHuman, presetParams, applyTwistAndHelperSolve, type HumanModel } from '@asset-studio/parahuman';
 import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
-import { createParahumanControlRig } from '../src/parahuman.js';
+import { buildBuiltinParahumanClips, createParahumanControlRig } from '../src/parahuman.js';
 import {
+  BUILTIN_PARAHUMAN_SPECS,
   compileMotion,
   evaluateMotionAt,
   resolvePreviewViews,
@@ -208,6 +209,25 @@ describe.skipIf(!hasPacks)('motion authoring: motion spec', () => {
       expect(report.warnings, `${file} warnings`).toEqual([]);
       expect(report.clamps, `${file} clamps`).toEqual([]);
       expect(report.collisions, `${file} collisions`).toEqual([]);
+    }
+  });
+
+  it('BUILTIN_PARAHUMAN_SPECS stay in sync with docs/motion/specs and buildBuiltinParahumanClips bakes native clips', () => {
+    const specsDir = path.resolve(process.cwd(), 'docs/motion/specs');
+    const canonicalIds = ['standing-idle', 'walk', 'wave', 'jump'];
+    expect(BUILTIN_PARAHUMAN_SPECS.map((s) => s.id)).toEqual(canonicalIds);
+    for (let i = 0; i < canonicalIds.length; i++) {
+      const disk = JSON.parse(
+        fs.readFileSync(path.join(specsDir, `${canonicalIds[i]}.motion.json`), 'utf8'),
+      ) as MotionSpec;
+      expect(BUILTIN_PARAHUMAN_SPECS[i]).toEqual(disk);
+    }
+
+    const baked = buildBuiltinParahumanClips(human);
+    expect(baked.map((b) => b.spec.name)).toEqual(['Standing-Idle', 'Walk', 'Wave', 'Jump']);
+    for (const { clip } of baked) {
+      expect(clip.tracks.length).toBeGreaterThan(10);
+      expect(['Idle_Breathing', 'Walk_Cycle', 'Wave_Greeting', 'Jump_Hop']).not.toContain(clip.name);
     }
   });
 });

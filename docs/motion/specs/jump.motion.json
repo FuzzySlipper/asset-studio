@@ -1,0 +1,125 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "jump",
+  "name": "Jump",
+  "description": "Standing vertical jump: anticipation crouch with arms back, upward leap with midair tuck, soft cushioned landing, and clean recovery to standing.",
+  "fps": 30,
+  "duration": 1.4,
+  "loop": false,
+  "stance": {
+    "from": "relaxed",
+    "values": {
+      "L.leg.out": 5.5,
+      "R.leg.out": 5.5,
+      "L.leg.twist": 7,
+      "R.leg.twist": 7,
+      "L.knee.bend": 2,
+      "R.knee.bend": 2,
+      "L.ankle.tilt": 5.5,
+      "R.ankle.tilt": 5.5,
+      "L.arm.raise": 8.5,
+      "R.arm.raise": 8.5,
+      "L.arm.direction": 12,
+      "R.arm.direction": 12,
+      "L.elbow.bend": 11,
+      "R.elbow.bend": 11,
+      "L.hand.curl": 0.24,
+      "R.hand.curl": 0.24,
+      "L.hand.spread": -0.68,
+      "R.hand.spread": -0.68
+    }
+  },
+  "layers": [
+    {
+      "track": "pelvis.height",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0.0], [0.28, -0.15], [0.42, 0.08], [0.68, 0.36], [0.95, 0.02], [1.10, -0.13], [1.4, 0.0]]
+    },
+    {
+      "track": "L.leg.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.28, 38], [0.44, -8], [0.68, 28], [0.95, 6], [1.10, 34], [1.4, 0]]
+    },
+    {
+      "track": "R.leg.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.28, 38], [0.44, -8], [0.68, 22], [0.95, 6], [1.10, 34], [1.4, 0]]
+    },
+    {
+      "track": "L.knee.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 2], [0.28, 68], [0.44, 8], [0.68, 56], [0.95, 16], [1.10, 62], [1.4, 2]]
+    },
+    {
+      "track": "R.knee.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 2], [0.28, 68], [0.44, 8], [0.68, 48], [0.95, 16], [1.10, 62], [1.4, 2]]
+    },
+    {
+      "track": "L.ankle.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.28, 30], [0.44, -26], [0.68, -22], [0.95, -14], [1.10, 26], [1.4, 0]]
+    },
+    {
+      "track": "R.ankle.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.28, 30], [0.44, -26], [0.68, -22], [0.95, -14], [1.10, 26], [1.4, 0]]
+    },
+    {
+      "track": "spine.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.28, 16], [0.44, -3], [0.68, 5], [0.95, 4], [1.10, 14], [1.4, 0]]
+    },
+    {
+      "track": "head.nod",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 0], [0.28, -8], [0.44, -4], [0.68, 2], [1.10, -6], [1.4, 0]]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 8.5], [0.28, 36], [0.46, 62], [0.68, 68], [0.95, 38], [1.10, 26], [1.4, 8.5]]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 8.5], [0.28, 36], [0.46, 62], [0.68, 68], [0.95, 38], [1.10, 26], [1.4, 8.5]]
+    },
+    {
+      "track": "L.arm.direction",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 12], [0.28, -42], [0.46, 64], [0.68, 48], [0.95, 24], [1.10, 32], [1.4, 12]]
+    },
+    {
+      "track": "R.arm.direction",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 12], [0.28, -42], [0.46, 64], [0.68, 48], [0.95, 24], [1.10, 32], [1.4, 12]]
+    },
+    {
+      "track": "L.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 11], [0.28, 42], [0.46, 48], [0.68, 64], [0.95, 34], [1.10, 38], [1.4, 11]]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "set",
+      "ease": "inOut",
+      "keys": [[0.0, 11], [0.28, 42], [0.46, 48], [0.68, 64], [0.95, 34], [1.10, 38], [1.4, 11]]
+    }
+  ]
+}
