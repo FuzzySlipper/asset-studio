@@ -61,8 +61,30 @@ export interface RouteState {
   tr?: string;
 }
 
+function readMergedSearchParams(): URLSearchParams {
+  const merged = new URLSearchParams();
+  const win = window as unknown as {
+    __STUDIO_INITIAL_SEARCH__?: string;
+    __ANTIGRAVITY_SIDECAR_SEARCH__?: string;
+  };
+  const sources = [
+    typeof win.__STUDIO_INITIAL_SEARCH__ === 'string' ? win.__STUDIO_INITIAL_SEARCH__ : '',
+    typeof win.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' ? win.__ANTIGRAVITY_SIDECAR_SEARCH__ : '',
+    window.location.search || '',
+  ];
+  for (const raw of sources) {
+    if (!raw) continue;
+    const p = new URLSearchParams(raw.startsWith('?') ? raw : `?${raw}`);
+    for (const [k, v] of p.entries()) {
+      if (k === 'token' || k === 'conversationId') continue;
+      merged.set(k, v);
+    }
+  }
+  return merged;
+}
+
 export function readRouteFromURL(fallbackProject = ''): RouteState {
-  const params = new URLSearchParams(window.location.search);
+  const params = readMergedSearchParams();
   const rawTab = params.get('tab') ?? (params.get('batch') ? 'feed' : 'overview');
   const tab: NavTab =
     VALID_TABS.has(rawTab) ||
@@ -128,17 +150,34 @@ export function buildRouteURL(state: RouteState): string {
     if (state.wfv && state.wfv > 0) params.set('wfv', String(state.wfv));
     if (state.tr) params.set('tr', state.tr);
   }
+  // Preserve Antigravity sidecar host query params if present.
+  try {
+    const cur = new URLSearchParams(window.location.search);
+    for (const hostKey of ['token', 'conversationId']) {
+      const val = cur.get(hostKey);
+      if (val && !params.has(hostKey)) params.set(hostKey, val);
+    }
+  } catch {
+    // Ignore restricted location access.
+  }
   const qs = params.toString();
   return qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
 }
 
 export function pushRoute(state: RouteState, replace = false): void {
+  // Never mutate history inside sandboxed blob:/about:/data: frames (throws SecurityError).
+  const proto = window.location.protocol;
+  if (proto === 'blob:' || proto === 'about:' || proto === 'data:') return;
   const url = buildRouteURL(state);
   const current = window.location.pathname + window.location.search;
   if (url === current) return;
-  if (replace) {
-    window.history.replaceState(state, '', url);
-  } else {
-    window.history.pushState(state, '', url);
+  try {
+    if (replace) {
+      window.history.replaceState(state, '', url);
+    } else {
+      window.history.pushState(state, '', url);
+    }
+  } catch {
+    // Best-effort history sync; ignore SecurityError in embedded frames.
   }
 }

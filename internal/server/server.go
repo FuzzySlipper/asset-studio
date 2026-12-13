@@ -1384,6 +1384,9 @@ func (s *Server) handleWeb(w http.ResponseWriter, r *http.Request) {
 		fsys = getEmbeddedWebFS()
 	}
 
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+	}
 	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if clean == "" {
 		clean = "index.html"

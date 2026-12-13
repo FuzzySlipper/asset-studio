@@ -268,8 +268,12 @@ export function MusicReviewWorkspace({
       if (!st) return;
       const params = buildAudioShareParams(st);
       const nextUrl = `${window.location.pathname}?${params.toString()}`;
-      if (nextUrl !== window.location.pathname + window.location.search) {
-        window.history.replaceState(null, '', nextUrl);
+      if (window.location.protocol !== 'blob:' && nextUrl !== window.location.pathname + window.location.search) {
+        try {
+          window.history.replaceState(null, '', nextUrl);
+        } catch {
+          // Ignore SecurityError in embedded frames.
+        }
       }
     };
 
