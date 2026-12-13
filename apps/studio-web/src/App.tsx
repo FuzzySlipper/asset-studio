@@ -110,6 +110,62 @@ export function App() {
   const [projectsMeta, setProjectsMeta] = useState<ProjectsResponse | null>(null);
   const [route, setRoute] = useState<RouteState>(() => readRouteFromURL());
   const [compactGrid, setCompactGrid] = useState<boolean>(false);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
+  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    if (window.innerWidth <= 1050) return false;
+    try {
+      const saved = window.sessionStorage.getItem('as_sidebar_open');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // Ignore storage restrictions.
+    }
+    return true;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = () => {
+      setIsNarrowViewport(mq.matches);
+      if (mq.matches) {
+        setSidebarOpen(false);
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isNarrowViewport || !sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isNarrowViewport, sidebarOpen]);
+
+  const toggleSidebar = () => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      if (!isNarrowViewport) {
+        try {
+          window.sessionStorage.setItem('as_sidebar_open', next ? '1' : '0');
+        } catch {
+          // Ignore storage restrictions.
+        }
+      }
+      return next;
+    });
+  };
+
+  const navigateFromSidebar = (patch: Partial<RouteState>) => {
+    navigate(patch);
+    if (isNarrowViewport) setSidebarOpen(false);
+  };
   const [parahumanEditDir, setParahumanEditDir] = useState<string>('');
   const [stagePrefs, setStagePrefs] = useState<StagePrefs>(() => loadStagePrefs());
   const [pixelated, setPixelated] = useState<boolean>(() => loadStagePrefs().image.pixelated);
@@ -549,6 +605,16 @@ export function App() {
     <div class="as-app">
       <header class="as-topbar">
         <div class="as-brand-group">
+          <button
+            type="button"
+            class={`as-icon-btn as-sidebar-toggle ${sidebarOpen ? 'active' : ''}`}
+            title={sidebarOpen ? 'Hide Categories & Editors Sidebar' : 'Show Categories & Editors Sidebar'}
+            aria-label="Toggle Categories & Editors Sidebar"
+            aria-expanded={sidebarOpen}
+            onClick={toggleSidebar}
+          >
+            ☰
+          </button>
           <div class="as-nav-arrows">
             <button type="button" class="as-icon-btn" title="Back (Browser History)" onClick={() => window.history.back()}>
               ‹
@@ -781,13 +847,22 @@ export function App() {
         </div>
       )}
 
-      <div class="as-body">
-        <aside class="as-sidebar">
+      <div class={`as-body ${sidebarOpen ? 'sidebar-open' : 'sidebar-collapsed'}`}>
+        {isNarrowViewport && sidebarOpen && (
+          <div class="as-sidebar-backdrop" onClick={() => setSidebarOpen(false)} aria-hidden="true" />
+        )}
+        <aside class={`as-sidebar ${sidebarOpen ? 'open' : 'collapsed'}`} aria-hidden={!sidebarOpen}>
+          <div class="as-sidebar-drawer-head">
+            <span>Navigation</span>
+            <button type="button" class="as-icon-btn" title="Close sidebar" onClick={() => setSidebarOpen(false)}>
+              ✕
+            </button>
+          </div>
           <div class="as-nav-section">Asset Categories</div>
           <button
             type="button"
             class={`as-nav-item ${route.tab === 'catalog' && route.category === 'all' && !selectedAsset ? 'active' : ''}`}
-            onClick={() => navigate({ tab: 'catalog', category: 'all', assetId: '' })}
+            onClick={() => navigateFromSidebar({ tab: 'catalog', category: 'all', assetId: '' })}
           >
             <span class="as-nav-left">
               <span class="as-nav-thumb">🗂</span>
@@ -803,7 +878,7 @@ export function App() {
                 key={cat.id}
                 type="button"
                 class={`as-nav-item ${route.tab === 'catalog' && route.category === cat.id && !selectedAsset ? 'active' : ''}`}
-                onClick={() => navigate({ tab: 'catalog', category: cat.id, assetId: '' })}
+                onClick={() => navigateFromSidebar({ tab: 'catalog', category: cat.id, assetId: '' })}
               >
                 <span class="as-nav-left">
                   <span class="as-nav-thumb">
@@ -835,7 +910,7 @@ export function App() {
               key={id}
               type="button"
               class={`as-nav-item ${!selectedAsset && route.tab === id ? 'active' : ''}`}
-              onClick={() => navigate({ tab: id, assetId: '' })}
+              onClick={() => navigateFromSidebar({ tab: id, assetId: '' })}
             >
               <span class="as-nav-left">
                 <span class="as-nav-thumb">{icon}</span>
@@ -854,7 +929,7 @@ export function App() {
                     key={col.id}
                     type="button"
                     class={`as-nav-item ${!selectedAsset && route.tab === tabId ? 'active' : ''}`}
-                    onClick={() => navigate({ tab: tabId, assetId: '', dataRecord: '' })}
+                    onClick={() => navigateFromSidebar({ tab: tabId, assetId: '', dataRecord: '' })}
                   >
                     <span class="as-nav-left">
                       <span class="as-nav-thumb">{col.icon || '📋'}</span>
@@ -876,7 +951,7 @@ export function App() {
                     key={p.id}
                     type="button"
                     class={`as-nav-item ${!selectedAsset && route.tab === tabId ? 'active' : ''}`}
-                    onClick={() => navigate({ tab: tabId, assetId: '', pluginView: '' })}
+                    onClick={() => navigateFromSidebar({ tab: tabId, assetId: '', pluginView: '' })}
                   >
                     <span class="as-nav-left">
                       <span class="as-nav-thumb">{p.icon || '🧩'}</span>
