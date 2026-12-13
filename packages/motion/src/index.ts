@@ -8,6 +8,7 @@ export * from './bone-colors.js';
 export * from './rig-templates.js';
 export * from './pack-loader.js';
 export * from './root-motion.js';
+export * from './authoring/index.js';
 
 // Geometry & visualization helpers
 export { vertex_adjacency } from './geometry/VertexAdjacency.js';

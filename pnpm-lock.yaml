@@ -144,6 +144,9 @@ importers:
 
   packages/motion:
     dependencies:
+      '@asset-studio/parahuman':
+        specifier: workspace:*
+        version: link:../parahuman
       three:
         specifier: 0.187.0
         version: 0.187.0

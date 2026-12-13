@@ -10,9 +10,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./parahuman": {
+      "types": "./dist/parahuman.d.ts",
+      "import": "./dist/parahuman.js"
     }
   },
   "dependencies": {
+    "@asset-studio/parahuman": "workspace:*",
     "three": "0.187.0"
   },
   "scripts": {

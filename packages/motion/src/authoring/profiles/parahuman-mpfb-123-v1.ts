@@ -1,0 +1,210 @@
+import type { ControlProfileDef } from '../types.js';
+
+/**
+ * Range-limited controls for the default Parahuman (MPFB2 123-bone) rig.
+ * Model space: +Y up, +Z forward (the character faces +Z), +X is the character's left.
+ * Sided entries are written for the left side; the right side is mirrored.
+ * Ranges start from standard human range-of-motion tables (see docs/motion/authoring-v1.md).
+ */
+export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
+  id: 'parahuman-mpfb-123-v1',
+  label: 'Parahuman (MPFB2 123-bone)',
+  rig: 'parahuman-mpfb-123-v1',
+  bodyFrame: { up: [0, 1, 0], forward: [0, 0, 1], left: [1, 0, 0] },
+  handFrame: { wrist: 'hand_{s}', middle: 'middle_01_{s}', index: 'index_01_{s}', pinky: 'pinky_01_{s}' },
+
+  controls: [
+    // Body & pelvis
+    { id: 'body.turn', label: 'Body turn', group: 'body', unit: 'deg', min: -180, max: 180, positive: 'turn to the left' },
+    { id: 'pelvis.height', label: 'Pelvis height', group: 'body', unit: 'm', min: -0.5, max: 0.1, positive: 'rise (negative = drop/crouch)' },
+    { id: 'pelvis.shift', label: 'Pelvis shift', group: 'body', unit: 'm', min: -0.1, max: 0.1, positive: 'shift to the left' },
+    { id: 'pelvis.tilt', label: 'Pelvis tilt', group: 'body', unit: 'deg', min: -15, max: 25, positive: 'tip forward' },
+    { id: 'pelvis.roll', label: 'Pelvis roll', group: 'body', unit: 'deg', min: -15, max: 15, positive: 'left hip up' },
+    // Spine & head
+    { id: 'spine.bend', label: 'Spine bend', group: 'spine', unit: 'deg', min: -25, max: 80, positive: 'bend forward' },
+    { id: 'spine.lean', label: 'Spine lean', group: 'spine', unit: 'deg', min: -35, max: 35, positive: 'lean to the left' },
+    { id: 'spine.twist', label: 'Spine twist', group: 'spine', unit: 'deg', min: -45, max: 45, positive: 'turn chest to the left' },
+    { id: 'head.nod', label: 'Head nod', group: 'head', unit: 'deg', min: -60, max: 50, positive: 'chin down' },
+    { id: 'head.tilt', label: 'Head tilt', group: 'head', unit: 'deg', min: -45, max: 45, positive: 'ear to left shoulder' },
+    { id: 'head.turn', label: 'Head turn', group: 'head', unit: 'deg', min: -80, max: 80, positive: 'look left' },
+    // Arms
+    { id: '{S}.shrug', label: 'shrug', group: 'arm', sided: true, unit: 'deg', min: -10, max: 40, positive: 'shoulder up' },
+    { id: '{S}.shoulder.reach', label: 'shoulder reach', group: 'arm', sided: true, unit: 'deg', min: -20, max: 25, positive: 'shoulder forward' },
+    {
+      id: '{S}.arm.raise', label: 'arm raise', group: 'arm', sided: true, unit: 'deg', min: 0, max: 180,
+      positive: 'raise the arm (0 = hanging, 90 = horizontal, 180 = overhead)',
+    },
+    {
+      id: '{S}.arm.direction', label: 'arm direction', group: 'arm', sided: true, unit: 'deg', min: -60, max: 135,
+      positive: 'direction of the raise: -60 behind, 0 out to the side, 90 forward, 135 across the body',
+    },
+    { id: '{S}.arm.twist', label: 'arm twist', group: 'arm', sided: true, unit: 'deg', min: -70, max: 90, positive: 'rotate the upper arm outward (external)' },
+    { id: '{S}.elbow.bend', label: 'elbow bend', group: 'arm', sided: true, unit: 'deg', min: 0, max: 150, positive: 'bend the elbow (0 = straight)' },
+    { id: '{S}.forearm.turn', label: 'forearm turn', group: 'hand', sided: true, unit: 'deg', min: -80, max: 80, positive: 'turn the palm up (supination)' },
+    { id: '{S}.wrist.bend', label: 'wrist bend', group: 'hand', sided: true, unit: 'deg', min: -70, max: 80, positive: 'bend the palm toward the forearm' },
+    { id: '{S}.wrist.tilt', label: 'wrist tilt', group: 'hand', sided: true, unit: 'deg', min: -30, max: 20, positive: 'tilt toward the thumb' },
+    { id: '{S}.hand.curl', label: 'hand curl', group: 'hand', sided: true, unit: 'norm', min: 0, max: 1, positive: 'close the hand (0 = open, 1 = fist)' },
+    // Legs
+    { id: '{S}.leg.raise', label: 'leg raise', group: 'leg', sided: true, unit: 'deg', min: -30, max: 120, positive: 'thigh forward (negative = back)' },
+    { id: '{S}.leg.out', label: 'leg out', group: 'leg', sided: true, unit: 'deg', min: -30, max: 45, positive: 'thigh out to the side' },
+    { id: '{S}.leg.twist', label: 'leg twist', group: 'leg', sided: true, unit: 'deg', min: -40, max: 45, positive: 'turn the toes out' },
+    { id: '{S}.knee.bend', label: 'knee bend', group: 'leg', sided: true, unit: 'deg', min: 0, max: 135, positive: 'bend the knee (0 = straight)' },
+    { id: '{S}.ankle.bend', label: 'ankle bend', group: 'leg', sided: true, unit: 'deg', min: -50, max: 20, positive: 'toes up (negative = point)' },
+    { id: '{S}.ankle.tilt', label: 'ankle tilt', group: 'leg', sided: true, unit: 'deg', min: -15, max: 35, positive: 'sole turns inward' },
+    { id: '{S}.toes.bend', label: 'toes bend', group: 'leg', sided: true, unit: 'deg', min: -30, max: 60, positive: 'toes up' },
+  ],
+
+  joints: [
+    { kind: 'axes', bone: 'Root', rotate: [{ control: 'body.turn', axis: 'up' }] },
+    {
+      kind: 'axes',
+      bone: 'pelvis',
+      rotate: [
+        { control: 'pelvis.tilt', axis: 'left' },
+        { control: 'pelvis.roll', axis: 'forward' },
+      ],
+      translate: [
+        { control: 'pelvis.height', axis: 'up' },
+        { control: 'pelvis.shift', axis: 'left' },
+      ],
+    },
+    ...(
+      [
+        ['spine_01', 0.2],
+        ['spine_02', 0.25],
+        ['spine_03', 0.3],
+        ['spine_04', 0.25],
+      ] as const
+    ).map(([bone, weight]) => ({
+      kind: 'axes' as const,
+      bone,
+      rotate: [
+        { control: 'spine.bend', axis: 'left' as const, weight },
+        { control: 'spine.lean', axis: 'back' as const, weight },
+        { control: 'spine.twist', axis: 'up' as const, weight },
+      ],
+    })),
+    ...(
+      [
+        ['neck_01', 0.6],
+        ['head', 0.4],
+      ] as const
+    ).map(([bone, weight]) => ({
+      kind: 'axes' as const,
+      bone,
+      rotate: [
+        { control: 'head.nod', axis: 'left' as const, weight },
+        { control: 'head.tilt', axis: 'back' as const, weight },
+        { control: 'head.turn', axis: 'up' as const, weight },
+      ],
+    })),
+    {
+      kind: 'axes',
+      sided: true,
+      bone: 'clavicle_{s}',
+      rotate: [
+        { control: '{S}.shrug', axis: 'forward' },
+        // Scapulohumeral rhythm: part of a high arm raise comes from the shoulder girdle.
+        { control: '{S}.arm.raise', axis: 'forward', derived: { scale: 0.25, offset: -30, min: 0 } },
+        { control: '{S}.shoulder.reach', axis: 'down' },
+      ],
+    },
+    {
+      kind: 'swing',
+      sided: true,
+      bone: 'upperarm_{s}',
+      child: 'lowerarm_{s}',
+      frame: 'spine_04',
+      style: 'elevation-plane',
+      raise: '{S}.arm.raise',
+      plane: '{S}.arm.direction',
+      twist: '{S}.arm.twist',
+    },
+    {
+      kind: 'hinge',
+      sided: true,
+      bone: 'lowerarm_{s}',
+      control: '{S}.elbow.bend',
+      chain: ['upperarm_{s}', 'lowerarm_{s}', 'hand_{s}'],
+      fallback: 'right',
+    },
+    {
+      // MPFB lowerarm twist bones follow the hand, so pronation/supination is driven on the hand bone.
+      kind: 'axes',
+      sided: true,
+      bone: 'hand_{s}',
+      rotate: [
+        { control: '{S}.forearm.turn', axis: { limb: ['hand_{s}', 'middle_01_{s}'], twist: true } },
+        { control: '{S}.wrist.bend', axis: { hand: 'flex' } },
+        { control: '{S}.wrist.tilt', axis: { hand: 'radial' } },
+      ],
+    },
+    { kind: 'clip', sided: true, control: '{S}.hand.curl', clip: 'hand.close.{S}' },
+    {
+      kind: 'swing',
+      sided: true,
+      bone: 'thigh_{s}',
+      child: 'calf_{s}',
+      frame: 'pelvis',
+      style: 'flex-abduct',
+      raise: '{S}.leg.raise',
+      plane: '{S}.leg.out',
+      twist: '{S}.leg.twist',
+    },
+    {
+      kind: 'hinge',
+      sided: true,
+      bone: 'calf_{s}',
+      control: '{S}.knee.bend',
+      chain: ['thigh_{s}', 'calf_{s}', 'foot_{s}'],
+      fallback: 'left',
+    },
+    {
+      kind: 'axes',
+      sided: true,
+      bone: 'foot_{s}',
+      rotate: [
+        { control: '{S}.ankle.bend', axis: 'right' },
+        { control: '{S}.ankle.tilt', axis: 'back' },
+      ],
+    },
+    { kind: 'axes', sided: true, bone: 'ball_{s}', rotate: [{ control: '{S}.toes.bend', axis: 'right' }] },
+  ],
+
+  couplings: [
+    {
+      kind: 'range-by',
+      sided: true,
+      control: '{S}.arm.raise',
+      by: '{S}.arm.direction',
+      max: [[-60, 60], [-30, 120], [0, 180], [100, 180], [135, 130]],
+      min: [[-60, 0], [90, 0], [110, 25], [135, 40]],
+      note: 'Shoulder cone: limited raise behind the body; across the body the arm must lift to clear the chest.',
+    },
+    {
+      kind: 'range-by',
+      sided: true,
+      control: '{S}.arm.twist',
+      by: '{S}.arm.raise',
+      min: [[0, -70], [90, -45], [180, -30]],
+      note: 'Internal rotation narrows as the arm goes up.',
+    },
+    {
+      kind: 'range-by',
+      sided: true,
+      control: '{S}.leg.raise',
+      by: '{S}.knee.bend',
+      max: [[0, 90], [60, 120]],
+      note: 'Hamstrings: a straight-knee leg raise stops around 90 degrees.',
+    },
+  ],
+
+  stances: {
+    relaxed: {
+      '{S}.arm.raise': 8,
+      '{S}.arm.direction': 20,
+      '{S}.elbow.bend': 12,
+      '{S}.hand.curl': 0.2,
+    },
+  },
+};

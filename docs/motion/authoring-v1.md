@@ -1,6 +1,7 @@
 # Motion Authoring v1 — Range-Limited Controls
 
-Status: design proposal (not yet implemented). Owner package: `@asset-studio/motion`.
+Status: approved design, in progress. Owner package: `@asset-studio/motion` (Parahuman adapter at
+`@asset-studio/motion/parahuman`).
 
 ## Goal
 
@@ -79,7 +80,7 @@ parent bone. This matches Parahuman's existing model-space rotation convention
 | `{S}.arm.direction` | deg | −60..135 | plane of raise: −60 behind, 0 to the side, 90 forward, 135 across the body | `upperarm_{s}` swing |
 | `{S}.arm.twist` | deg | −70..90 | external rotation (range narrows when raised) | `upperarm_{s}` twist |
 | `{S}.elbow.bend` | deg | 0..150 | bend (hinge) | `lowerarm_{s}` |
-| `{S}.forearm.turn` | deg | −80..80 | palm up/forward (supination) | `lowerarm_{s}` twist (twist bones solved) |
+| `{S}.forearm.turn` | deg | −80..80 | palm up/forward (supination) | `hand_{s}` about the hand axis (MPFB `lowerarm_twist_*` bones follow the hand, so the forearm twist is solved) |
 | `{S}.wrist.bend` | deg | −70..80 | palm toward forearm (flexion) | `hand_{s}` |
 | `{S}.wrist.tilt` | deg | −30..20 | toward thumb (radial) | `hand_{s}` |
 | `{S}.hand.curl` | 0–1 | 0..1 | open → fist | Parahuman hand-curl solver (finger bones + contact morph) |
@@ -199,7 +200,34 @@ studio motion bake wave.motion.json --out wave.glb [--preset mpfb-wayfarer] [--s
 
 `validate`/`bake` return a structured report: clamps (control, time, requested vs applied), collisions
 (segments, time), and per-frame diagnostics (hand, foot and head world positions) so an agent can check a
-motion numerically without rendering.
+motion numerically.
+
+### Previews (v1)
+
+Agents can also ask for rendered images of a motion:
+
+```bash
+# Turnaround at one moment: front, right, back, left (+ optional three-quarter views)
+studio motion preview wave.motion.json --at 0.8 --views turnaround --out wave-0.8.png
+
+# One direction at one moment (azimuth degrees around the character, optional elevation)
+studio motion preview wave.motion.json --at 0.8 --azimuth 30 --elevation 10 --out wave-30deg.png
+
+# Filmstrip: several moments from one direction
+studio motion preview wave.motion.json --times 0,0.4,0.8,1.2 --views front --out wave-strip.png
+```
+
+- Named views: `front`, `back`, `left`, `right`, `three-quarter-left`, `three-quarter-right`, `top`;
+  `turnaround` = front/right/back/left. Azimuth 0 = facing the camera, positive = camera moves to the
+  character's left.
+- Output: one contact-sheet PNG (rows = times, columns = views, labelled) plus a JSON sidecar with the
+  camera, time and control values for each cell. `--surface stick|mannequin|styled` and `--preset` pick
+  the character look; `--feed` publishes the sheet to the Studio Hub feed.
+- How it renders: the Go CLI starts a loopback-only HTTP server for the run (zero-server embed bundle,
+  Parahuman packs, the spec) and drives headless Chromium (`STUDIO_CHROMIUM` or `chromium` on `PATH`,
+  WebGL via SwiftShader when there's no GPU). The page bakes the spec, renders each requested cell and
+  posts the PNGs back to the loopback server, then the CLI assembles the sheet. The Author tab uses the
+  same renderer for its "snapshot turnaround" button.
 
 ## Studio UI
 
@@ -215,9 +243,11 @@ A new **Author** tab in Motion Studio (Parahuman loaded):
 ## Milestones
 
 1. Profile + control rig: joint frames, ranges, coupling, `measure()` round-trip. Tests.
-2. Motion spec, layering, primitives, bake to clip; node-worker + `studio motion` CLI. Tests.
-3. Author tab in Motion Studio.
-4. Example specs (wave, nod, shrug, point, idle breathe, crouch) and tuning against them.
+2. Motion spec, layering, primitives, collision check, bake to clip; node-worker + `studio motion`
+   `describe` / `validate` / `bake`. Tests.
+3. Previews: `studio motion preview` (turnaround / azimuth / filmstrip contact sheets).
+4. Author tab in Motion Studio (sliders, timeline, primitives, snapshot turnaround, save to project).
+5. Example specs (wave, nod, shrug, point, idle breathe, crouch) and tuning against them.
 
 ## Testing
 
@@ -226,9 +256,8 @@ A new **Author** tab in Motion Studio (Parahuman loaded):
 - Random sampling inside limits: no limb/torso intersections beyond tolerance for allowed combinations.
 - L/R mirror symmetry; stances bake without clamps; example specs validate cleanly.
 
-## Open questions
+## Storage
 
-- **Storage.** Proposed: `motions/<id>.motion.json` (source) plus the baked `.glb` in the project,
-  indexed by the catalog. Fine, or should motions live in a pack file?
-- **Agent previews.** v1 gives numeric diagnostics only. A rendered contact sheet (via the studio server)
-  would help agents a lot; v1 or follow-up?
+Each project keeps `motions/<id>.motion.json` (the editable source) plus the baked `motions/<id>.glb`,
+indexed by the catalog. The Author tab saves both; `studio motion bake` writes both when given
+`--project`.

@@ -1,0 +1,32 @@
+export * from './types.js';
+export { expandProfile, lookupTable, mirrorAxisToken } from './profile.js';
+export {
+  createControlRig,
+  decomposeOrdered,
+  twistAngle,
+  type ClampReport,
+  type ControlRig,
+  type ControlRigOptions,
+  type ProfileDescription,
+} from './control-rig.js';
+export { PARAHUMAN_MPFB_123_V1 } from './profiles/parahuman-mpfb-123-v1.js';
+
+import { PARAHUMAN_MPFB_123_V1 } from './profiles/parahuman-mpfb-123-v1.js';
+import { expandProfile } from './profile.js';
+import type { ControlProfile } from './types.js';
+
+const BUILTIN = { [PARAHUMAN_MPFB_123_V1.id]: PARAHUMAN_MPFB_123_V1 };
+const cache = new Map<string, ControlProfile>();
+
+/** Load a bundled control profile by id (e.g. `parahuman-mpfb-123-v1`). */
+export function loadControlProfile(id: string): ControlProfile {
+  const hit = cache.get(id);
+  if (hit) return hit;
+  const def = BUILTIN[id];
+  if (!def) throw new Error(`unknown control profile ${id} (available: ${Object.keys(BUILTIN).join(', ')})`);
+  const profile = expandProfile(def);
+  cache.set(id, profile);
+  return profile;
+}
+
+export const CONTROL_PROFILE_IDS: readonly string[] = Object.keys(BUILTIN);
