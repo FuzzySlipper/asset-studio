@@ -750,6 +750,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 	if s.dispatchImageGenRoutes(rt, sub, w, r) {
 		return
 	}
+	if s.dispatchMotionRoutes(rt, sub, w, r) {
+		return
+	}
 	if s.dispatchExternalCMSRoutes(rt, sub, w, r) {
 		return
 	}

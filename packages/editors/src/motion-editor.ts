@@ -42,12 +42,16 @@ import {
   type ExportRiggedGlbOptions,
   type LoadedGlbAsset,
   type MotionPackAnimationEntry,
+  type MotionSpec,
   type ResolvedMotionPack,
   type RootMotionMode,
   type WeightPaintMode,
 } from '@asset-studio/motion';
+import { MotionAuthorPanel, type MotionAuthorSavePayload } from './motion-author-panel.js';
 
-export type MotionEditorTab = 'rig' | 'weights' | 'animate' | 'compose';
+export type { MotionAuthorSavePayload } from './motion-author-panel.js';
+export type { MotionSpec } from '@asset-studio/motion';
+export type MotionEditorTab = 'rig' | 'weights' | 'animate' | 'author' | 'compose';
 
 export interface MotionClipEntry {
   id: string;
@@ -100,6 +104,7 @@ export interface MotionEditorHandle extends ViewportHandle {
   setRigTemplate(type: SkeletonType): void;
   runAutoSkin(): void;
   setTab(tab: MotionEditorTab): void;
+  loadMotionSpec(spec: MotionSpec): void;
   getState(): MotionEditorState;
   exportGlb(options?: ExportRiggedGlbOptions): Promise<ArrayBuffer>;
 }
@@ -324,6 +329,7 @@ export function mountMotionEditor(
             <button class="as-ed-tab active" data-tab="rig">Rig &amp; Skin</button>
             <button class="as-ed-tab" data-tab="weights">Weights</button>
             <button class="as-ed-tab" data-tab="animate">Animate</button>
+            <button class="as-ed-tab" data-tab="author">Author</button>
             <button class="as-ed-tab" data-tab="compose">Compose &amp; Export</button>
           </div>
           <div class="as-ed-controls" data-role="sidebar-content"></div>
@@ -1026,12 +1032,18 @@ export function mountMotionEditor(
       }
 
       selectedBoneName = activeSkeleton.bones.find((b) => b.name === 'pelvis')?.name ?? activeSkeleton.bones[0]?.name ?? '';
+      authorPanel.resetRigRef();
       syncParahumanToolbar();
       rebuildSkeletonHelper();
       applyWireframeFlag();
-      activeTab = 'animate';
-      syncTabButtons();
-      playActiveClip();
+      if (activeTab !== 'author') {
+        activeTab = 'animate';
+        syncTabButtons();
+        playActiveClip();
+      } else {
+        stopPlayback();
+        authorPanel.syncRig();
+      }
       fitCamera();
       setStatus(`Loaded Parahuman ${presetId} (${surfaceMode}, ${activeSkeleton.bones.length} MPFB2 bones)`);
       renderSidebar();
@@ -1057,18 +1069,23 @@ export function mountMotionEditor(
     applyWireframeFlag();
     if (showWeightHeatmap) rebuildHeatmapMeshes();
     syncParahumanToolbar();
+    authorPanel.resetRigRef();
 
-    // Resume playback at the exact same timestamp!
-    playActiveClip();
-    if (mixer && activeAction) {
-      activeAction.time = savedTime;
-      mixer.update(0);
-      if (activeParahuman.skeleton.mpfbRig) {
-        applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+    if (activeTab === 'author') {
+      authorPanel.syncRig();
+    } else {
+      // Resume playback at the exact same timestamp!
+      playActiveClip();
+      if (mixer && activeAction) {
+        activeAction.time = savedTime;
+        mixer.update(0);
+        if (activeParahuman.skeleton.mpfbRig) {
+          applyTwistAndHelperSolve(activeParahuman.skeleton.mpfbRig);
+        }
+        isPlaying = wasPlaying;
+        mixer.timeScale = isPlaying ? playbackSpeed : 0;
+        playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
       }
-      isPlaying = wasPlaying;
-      mixer.timeScale = isPlaying ? playbackSpeed : 0;
-      playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
     }
     setStatus(`Parahuman surface: ${mode} (${parahumanPresetId})`);
     renderSidebar();
@@ -1333,6 +1350,9 @@ export function mountMotionEditor(
   }
 
   function setTab(tab: MotionEditorTab): void {
+    if (activeTab === 'author' && tab !== 'author') {
+      authorPanel.stop();
+    }
     activeTab = tab;
     syncTabButtons();
 
@@ -1353,6 +1373,11 @@ export function mountMotionEditor(
       } else {
         selectBone(selectedBoneName);
       }
+    } else if (tab === 'author') {
+      stopPlayback();
+      gizmo.detach();
+      gizmo.getHelper().visible = false;
+      authorPanel.syncRig();
     } else {
       gizmo.detach();
       gizmo.getHelper().visible = false;
@@ -1466,8 +1491,49 @@ export function mountMotionEditor(
     setStatus(`Root motion: ${rootMotionMode}`);
   };
 
+  const authorPanel = new MotionAuthorPanel({
+    getHuman: () => activeParahuman,
+    getRenderer: () => renderer,
+    loadParahuman: () => loadParahuman(parahumanPresetId, 'mannequin'),
+    onAddBakedClip: (clip, name) => {
+      const entry: MotionClipEntry = {
+        id: makeClipId(),
+        name,
+        clip,
+        source: 'composed',
+        selectedForExport: true,
+      };
+      clips.push(entry);
+      activeClipId = entry.id;
+      notifyState();
+    },
+    onSaveProject: (payload: MotionAuthorSavePayload) => {
+      const ev = new CustomEvent<MotionAuthorSavePayload>('as-motion-save', {
+        detail: payload,
+        bubbles: true,
+        cancelable: true,
+      });
+      const handled = !container.dispatchEvent(ev);
+      if (!handled) {
+        // Zero-server fallback: download the spec JSON directly.
+        const blob = new Blob([JSON.stringify(payload.spec, null, 2) + '\n'], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${payload.id}.motion.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    },
+    setStatus,
+  });
+
   // Render active tab sidebar
   function renderSidebar(): void {
+    if (activeTab === 'author') {
+      authorPanel.mount(sidebarEl);
+      return;
+    }
     const bones = getActiveBones();
 
     if (activeTab === 'rig') {
@@ -2168,7 +2234,9 @@ export function mountMotionEditor(
     const dt = Math.min(clock.getDelta(), 0.1);
     orbit.update();
 
-    if (mixer && activeAction && isSkinned) {
+    if (activeTab === 'author') {
+      authorPanel.tick(dt);
+    } else if (mixer && activeAction && isSkinned) {
       if (isPlaying) {
         mixer.update(dt);
         if (activeParahuman?.skeleton.mpfbRig) {
@@ -2208,6 +2276,10 @@ export function mountMotionEditor(
     setRigTemplate,
     runAutoSkin,
     setTab,
+    loadMotionSpec(spec: MotionSpec) {
+      authorPanel.loadSpec(spec);
+      if (activeTab !== 'author') setTab('author');
+    },
     getState: getCurrentState,
     exportGlb,
     fit: fitCamera,

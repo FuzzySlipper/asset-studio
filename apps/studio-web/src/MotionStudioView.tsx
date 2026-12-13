@@ -1,6 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { mediaUrl, type AssetRecord } from './api.js';
-import type { AsMotionEditorElement } from '@asset-studio/editors';
+import type { AsMotionEditorElement, MotionAuthorSavePayload, MotionSpec } from '@asset-studio/editors';
+
+interface SavedMotionEntry {
+  id: string;
+  name: string;
+  hasGlb: boolean;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
 
 interface CatalogGlbOption {
   label: string;
@@ -20,6 +35,23 @@ export function MotionStudioView({
   const editorRef = useRef<AsMotionEditorElement | null>(null);
   const [selectedModelUrl, setSelectedModelUrl] = useState<string>('');
   const [selectedClipUrl, setSelectedClipUrl] = useState<string>('');
+  const [savedMotions, setSavedMotions] = useState<SavedMotionEntry[]>([]);
+  const [selectedMotionId, setSelectedMotionId] = useState<string>('');
+
+  const refreshSavedMotions = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/v1/p/${encodeURIComponent(projectId)}/motions`);
+      if (!res.ok) return;
+      const data = (await res.json()) as { motions?: SavedMotionEntry[] };
+      setSavedMotions(data.motions ?? []);
+    } catch {
+      // ignore offline
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void refreshSavedMotions();
+  }, [refreshSavedMotions]);
 
   const catalogGlbs = useMemo<CatalogGlbOption[]>(() => {
     const out: CatalogGlbOption[] = [];
@@ -51,9 +83,36 @@ export function MotionStudioView({
         onToast(`Exported ${detail.filename}${kb}`);
       }
     };
+    const onSave = (ev: Event) => {
+      const ce = ev as CustomEvent<MotionAuthorSavePayload>;
+      if (!ce.detail) return;
+      ev.preventDefault();
+      const { id, spec, glbBytes } = ce.detail;
+      void (async () => {
+        try {
+          const res = await fetch(`/api/v1/p/${encodeURIComponent(projectId)}/motions/${encodeURIComponent(id)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ spec, glbBase64: bytesToBase64(glbBytes) }),
+          });
+          if (!res.ok) {
+            onToast(`Failed to save motion ${id}: HTTP ${res.status}`);
+            return;
+          }
+          onToast(`Saved motions/${id}.motion.json + ${id}.glb`);
+          void refreshSavedMotions();
+        } catch (err) {
+          onToast(`Failed to save motion: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })();
+    };
     el.addEventListener('as-motion-export', onExport);
-    return () => el.removeEventListener('as-motion-export', onExport);
-  }, [onToast]);
+    el.addEventListener('as-motion-save', onSave);
+    return () => {
+      el.removeEventListener('as-motion-export', onExport);
+      el.removeEventListener('as-motion-save', onSave);
+    };
+  }, [onToast, projectId, refreshSavedMotions]);
 
   const handleLoadCatalogModel = async () => {
     const entry = catalogGlbs.find((x) => x.url === selectedModelUrl);
@@ -67,6 +126,22 @@ export function MotionStudioView({
     if (!entry || !editorRef.current?.editor) return;
     const count = await editorRef.current.editor.importClips(entry.url, entry.name);
     onToast(count > 0 ? `Imported & retargeted ${count} clip(s) from ${entry.name}` : `No animation clips found in ${entry.name}`);
+  };
+
+  const handleLoadSavedMotion = async () => {
+    if (!selectedMotionId || !editorRef.current?.editor) return;
+    try {
+      const res = await fetch(`/api/v1/p/${encodeURIComponent(projectId)}/motions/${encodeURIComponent(selectedMotionId)}`);
+      if (!res.ok) {
+        onToast(`Could not load motion ${selectedMotionId}`);
+        return;
+      }
+      const spec = (await res.json()) as MotionSpec;
+      editorRef.current.editor.loadMotionSpec(spec);
+      onToast(`Loaded motions/${selectedMotionId}.motion.json into Author tab`);
+    } catch (err) {
+      onToast(`Load failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   return (
@@ -120,6 +195,33 @@ export function MotionStudioView({
         >
           Import &amp; Retarget
         </button>
+
+        {savedMotions.length > 0 && (
+          <>
+            <span class="as-ed-meta" style={{ marginLeft: '8px' }}>Authored Motion:</span>
+            <select
+              class="as-ed-select"
+              value={selectedMotionId}
+              onChange={(e) => setSelectedMotionId((e.target as HTMLSelectElement).value)}
+              style={{ maxWidth: '180px' }}
+            >
+              <option value="">-- Project motions --</option>
+              {savedMotions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.id})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              class="as-ed-btn"
+              disabled={!selectedMotionId}
+              onClick={() => void handleLoadSavedMotion()}
+            >
+              Edit in Author
+            </button>
+          </>
+        )}
       </div>
 
       <div class="as-editor-fill" style={{ flex: 1, minHeight: 0 }}>
