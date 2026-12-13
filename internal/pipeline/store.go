@@ -92,6 +92,7 @@ func IsPipelineDir(dir string) bool {
 		"generation.json",
 		"character.json",
 		"parahuman.json",
+		"sprite.json",
 		"batch-spec.json",
 		"prop.json",
 		"sound_bank.json",

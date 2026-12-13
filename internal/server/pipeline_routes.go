@@ -17,6 +17,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/splat"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/sprite"
 )
 
 func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
@@ -59,11 +60,119 @@ func (s *Server) dispatchPipelineAndJobRoutes(rt *ProjectRuntime, sub string, w 
 			_ = json.Unmarshal(raw, &charDoc)
 			stageAssets = collectCharacterStageAssets(dir, raw)
 		}
+		var spriteDoc any
+		if raw, sErr := os.ReadFile(filepath.Join(dir, sprite.SpecFile)); sErr == nil {
+			_ = json.Unmarshal(raw, &spriteDoc)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"manifest":    m,
 			"stages":      pipeline.StagesForTracks(m.Tracks),
 			"character":   charDoc,
 			"stageAssets": stageAssets,
+			"sprite":      spriteDoc,
+		})
+		return true
+	case sub == "pipeline/init" && r.Method == http.MethodPost:
+		var body struct {
+			Dir          string  `json:"dir"`
+			Kind         string  `json:"kind"`
+			Name         string  `json:"name"`
+			Concept      string  `json:"concept"`
+			Style        string  `json:"style"`
+			Prompt       string  `json:"prompt"`
+			ImgGenRun    string  `json:"imggen_run"`
+			HeightM      float64 `json:"height_m"`
+			Poses        string  `json:"poses"`
+			Ortho3DReady *bool   `json:"ortho_3d_ready"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return true
+		}
+		rawDir := strings.TrimSpace(body.Dir)
+		if rawDir == "" || rawDir == "." {
+			writeError(w, http.StatusBadRequest, "dir is required")
+			return true
+		}
+		dir, err := s.resolveProjectAssetDir(rt, rawDir)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		conceptPath := strings.TrimSpace(body.Concept)
+		if conceptPath != "" {
+			if !filepath.IsAbs(conceptPath) {
+				if resolved, rErr := s.resolveProjectAssetDir(rt, conceptPath); rErr == nil {
+					conceptPath = resolved
+				} else {
+					writeError(w, http.StatusBadRequest, "concept path escapes workspace: "+body.Concept)
+					return true
+				}
+			}
+		}
+		ortho := true
+		if body.Ortho3DReady != nil {
+			ortho = *body.Ortho3DReady
+		}
+		kind := strings.TrimSpace(body.Kind)
+		if kind == "" {
+			kind = pipeline.KindCharacterSprite
+		}
+		wsAbs, _ := filepath.Abs(s.projectWorkspaceDir(rt))
+		relDir, _ := filepath.Rel(wsAbs, dir)
+		relDir = filepath.ToSlash(relDir)
+
+		if kind == pipeline.KindCharacterSprite || kind == "sprite" {
+			spec, m, err := sprite.Init(dir, sprite.InitOptions{
+				Name:         body.Name,
+				ConceptPath:  conceptPath,
+				Style:        body.Style,
+				Prompt:       body.Prompt,
+				ImgGenRun:    body.ImgGenRun,
+				WorldHeightM: body.HeightM,
+				Ortho3DReady: ortho,
+				PosesCSV:     body.Poses,
+			})
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return true
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"ok":       true,
+				"dir":      relDir,
+				"manifest": m,
+				"sprite":   spec,
+			})
+			return true
+		}
+
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return true
+		}
+		tracks := []pipeline.Track{pipeline.TrackVDTM}
+		switch kind {
+		case pipeline.KindCharacterParahuman:
+			tracks = []pipeline.Track{pipeline.TrackParahuman}
+		case pipeline.KindCharacterSplat:
+			tracks = []pipeline.Track{pipeline.TrackSplat}
+		case pipeline.KindCharacterHybrid:
+			tracks = []pipeline.Track{pipeline.TrackVDTM, pipeline.TrackSplat}
+		}
+		m := pipeline.NewManifest(filepath.Base(dir), kind, tracks)
+		if strings.TrimSpace(body.Name) != "" {
+			m.Name = strings.TrimSpace(body.Name)
+		}
+		m.Concept.Style = strings.TrimSpace(body.Style)
+		m.Concept.Prompt = strings.TrimSpace(body.Prompt)
+		if err := pipeline.Save(dir, m); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return true
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"ok":       true,
+			"dir":      relDir,
+			"manifest": m,
 		})
 		return true
 	case sub == "pipeline/stage-review" && (r.Method == http.MethodPost || r.Method == http.MethodPut):

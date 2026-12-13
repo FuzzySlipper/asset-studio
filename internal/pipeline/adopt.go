@@ -188,10 +188,12 @@ func Adopt(assetDir string) (*Manifest, error) {
 		return m, nil
 	}
 
-	// Character pipelines: VDTM, Splat, Parahuman, or Hybrid.
+	// Character pipelines: VDTM, Splat, Parahuman, Sprite, or Hybrid.
 	hasSplat := false
 	hasVDTM := false
 	hasParahuman := firstExisting(absDir, "parahuman.json") != ""
+	hasSprite := firstExisting(absDir, "sprite.json", "sprites/poses", "sprites/export") != "" ||
+		(existing != nil && (existing.Kind == KindCharacterSprite || hasTrack(existing.Tracks, TrackSprite)))
 
 	npcDoc, hasDaggerNpc := readJSONMap(filepath.Join(absDir, "00-brief", "npc.json"))
 	daggerCharDoc, hasDaggerChar := readJSONMap(filepath.Join(absDir, "character.json"))
@@ -217,17 +219,20 @@ func Adopt(assetDir string) (*Manifest, error) {
 		hasVDTM = true
 	}
 	// A bare generation.json only implies the VDTM track when this is not already
-	// a standalone Parahuman recipe workspace.
-	if !hasParahuman && firstExisting(absDir, "generation.json") != "" {
+	// a standalone Parahuman or Sprite recipe workspace.
+	if !hasParahuman && !hasSprite && firstExisting(absDir, "generation.json") != "" {
 		hasVDTM = true
 	}
-	if !hasVDTM && !hasSplat && !hasParahuman {
+	if !hasVDTM && !hasSplat && !hasParahuman && !hasSprite {
 		hasVDTM = true
 	}
 
 	tracks := []Track{}
 	if hasParahuman {
 		tracks = append(tracks, TrackParahuman)
+	}
+	if hasSprite {
+		tracks = append(tracks, TrackSprite)
 	}
 	if hasVDTM || hasSplat {
 		tracks = append(tracks, TrackShared)
@@ -244,6 +249,8 @@ func Adopt(assetDir string) (*Manifest, error) {
 		m.Kind = KindCharacterHybrid
 	case hasSplat:
 		m.Kind = KindCharacterSplat
+	case hasSprite && !hasVDTM && !hasParahuman:
+		m.Kind = KindCharacterSprite
 	case hasParahuman && !hasVDTM:
 		m.Kind = KindCharacterParahuman
 	default:
@@ -254,6 +261,9 @@ func Adopt(assetDir string) (*Manifest, error) {
 
 	if hasParahuman {
 		adoptParahuman(absDir, m)
+	}
+	if hasSprite {
+		adoptSprite(absDir, m)
 	}
 	if hasVDTM {
 		adoptVDTM(absDir, m)
@@ -304,6 +314,241 @@ func initStages(m *Manifest, existing *Manifest) {
 			}
 		}
 		m.Stages[def.ID] = st
+	}
+}
+
+func hasTrack(tracks []Track, target Track) bool {
+	for _, t := range tracks {
+		if t == target {
+			return true
+		}
+	}
+	return false
+}
+
+func adoptSprite(absDir string, m *Manifest) {
+	spriteDoc, hasSpec := readJSONMap(filepath.Join(absDir, "sprite.json"))
+	if hasSpec {
+		if m.Name == "" || m.Name == m.ID {
+			if nm := strVal(spriteDoc, "name"); nm != "" {
+				m.Name = nm
+			}
+		}
+		if m.Concept.Prompt == "" {
+			if p := strVal(spriteDoc, "style_prompt"); p != "" {
+				m.Concept.Prompt = p
+			}
+		}
+		if m.Concept.Model == "" {
+			if md := strVal(spriteDoc, "default_model"); md != "" {
+				m.Concept.Model = md
+			}
+		}
+		if m.Concept.Rig == "" {
+			m.Concept.Rig = "directional_stills"
+		}
+	}
+	if genDoc, ok := readJSONMap(filepath.Join(absDir, "generation.json")); ok {
+		if m.Concept.Prompt == "" {
+			if p := strVal(genDoc, "prompt"); p != "" {
+				m.Concept.Prompt = p
+			}
+		}
+		if m.Concept.Style == "" {
+			if s := strVal(genDoc, "style"); s != "" {
+				m.Concept.Style = s
+			}
+		}
+		if m.Concept.Seed == nil {
+			if seed, ok := int64Val(genDoc, "seed"); ok {
+				m.Concept.Seed = &seed
+			}
+		}
+	}
+
+	// Stage 1: concept
+	if cSt := m.Stages["concept"]; cSt != nil {
+		if art, ok := makeArtifact(absDir, "sprite_spec", "Sprite Character Spec (sprite.json)", "sprite.json", ArtifactJSON); ok {
+			appendUniqueArtifact(cSt, art)
+			cSt.Status = StatusDone
+			cSt.FinishedAt = fileMtimeISO(filepath.Join(absDir, "sprite.json"))
+		}
+		if art, ok := makeArtifact(absDir, "generation_json", "Concept Generation Metadata", "generation.json", ArtifactJSON); ok {
+			appendUniqueArtifact(cSt, art)
+			cSt.Status = StatusDone
+			if mt := fileMtimeISO(filepath.Join(absDir, "generation.json")); mt > cSt.FinishedAt {
+				cSt.FinishedAt = mt
+			}
+		}
+		if m.Concept.Prompt != "" && cSt.Status == StatusPending {
+			cSt.Status = StatusDone
+		}
+	}
+
+	// Stage 2: reference (approved concept art)
+	if rSt := m.Stages["reference"]; rSt != nil {
+		refCandidates := []string{}
+		if hasSpec {
+			if cr := strVal(spriteDoc, "concept_ref"); cr != "" {
+				refCandidates = append(refCandidates, cr)
+			}
+		}
+		refCandidates = append(refCandidates, "source.png", "concept.png", "front.png")
+		for _, cand := range refCandidates {
+			if art, ok := makeArtifact(absDir, "source", "Approved Concept Art ("+filepath.Base(cand)+")", cand, ArtifactImage); ok {
+				appendUniqueArtifact(rSt, art)
+				rSt.Status = StatusDone
+				rSt.FinishedAt = fileMtimeISO(ResolveArtifactPath(absDir, cand))
+				break
+			}
+		}
+	}
+
+	// Stage 3s: sprite-poses
+	if pSt := m.Stages["sprite-poses"]; pSt != nil {
+		poseCount := 0
+		if hasSpec {
+			if posesRaw, ok := spriteDoc["poses"].([]any); ok {
+				for _, item := range posesRaw {
+					pm, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					pid := strVal(pm, "id")
+					sp := strVal(pm, "source_path")
+					if sp == "" && pid != "" {
+						sp = filepath.ToSlash(filepath.Join("sprites", "poses", pid+".png"))
+					}
+					if sp == "" {
+						continue
+					}
+					label := strVal(pm, "label")
+					if label == "" {
+						label = pid
+					}
+					layout := strVal(pm, "layout")
+					if layout != "" {
+						label = fmt.Sprintf("%s (%s)", label, layout)
+					}
+					if art, ok := makeArtifact(absDir, "pose_"+pid, label, sp, ArtifactImage); ok {
+						appendUniqueArtifact(pSt, art)
+						poseCount++
+						if mt := fileMtimeISO(ResolveArtifactPath(absDir, sp)); mt > pSt.FinishedAt {
+							pSt.FinishedAt = mt
+						}
+					}
+				}
+			}
+		}
+		// Also pick up any additional PNGs dropped in sprites/poses/
+		posesDir := filepath.Join(absDir, "sprites", "poses")
+		if entries, err := os.ReadDir(posesDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() || strings.ToLower(filepath.Ext(e.Name())) != ".png" {
+					continue
+				}
+				pid := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+				rel := filepath.ToSlash(filepath.Join("sprites", "poses", e.Name()))
+				if art, ok := makeArtifact(absDir, "pose_"+pid, "Pose Sheet ("+pid+")", rel, ArtifactImage); ok {
+					prevLen := len(pSt.Outputs)
+					appendUniqueArtifact(pSt, art)
+					if len(pSt.Outputs) > prevLen {
+						poseCount++
+					}
+					if mt := fileMtimeISO(filepath.Join(posesDir, e.Name())); mt > pSt.FinishedAt {
+						pSt.FinishedAt = mt
+					}
+				}
+			}
+		}
+		if poseCount > 0 {
+			pSt.Status = StatusDone
+			if pSt.Metrics == nil {
+				pSt.Metrics = map[string]any{}
+			}
+			pSt.Metrics["pose_sheets"] = poseCount
+		}
+	}
+
+	// Stage 4s: sprite-align
+	if aSt := m.Stages["sprite-align"]; aSt != nil {
+		for _, spec := range []struct {
+			key, label, path string
+			kind             ArtifactKind
+		}{
+			{"contact_sheet", "Aligned Sprite Contact Sheet", "sprites/aligned/contact_sheet.png", ArtifactContactSheet},
+			{"preview_mp4", "Stepped 4-View Animated Preview", "sprites/aligned/preview.mp4", ArtifactVideo},
+			{"alignment_audit", "Alignment & Baseline Audit JSON", "sprites/aligned/alignment_audit.json", ArtifactJSON},
+		} {
+			if art, ok := makeArtifact(absDir, spec.key, spec.label, spec.path, spec.kind); ok {
+				appendUniqueArtifact(aSt, art)
+				aSt.Status = StatusDone
+				if mt := fileMtimeISO(filepath.Join(absDir, spec.path)); mt > aSt.FinishedAt {
+					aSt.FinishedAt = mt
+				}
+			}
+		}
+		// Also adopt per-pose animated MP4 previews if present
+		alignedDir := filepath.Join(absDir, "sprites", "aligned")
+		if entries, err := os.ReadDir(alignedDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), "_preview.mp4") {
+					continue
+				}
+				rel := filepath.ToSlash(filepath.Join("sprites", "aligned", e.Name()))
+				stem := strings.TrimSuffix(e.Name(), "_preview.mp4")
+				if art, ok := makeArtifact(absDir, "preview_"+stem, "Loop Preview ("+stem+")", rel, ArtifactVideo); ok {
+					appendUniqueArtifact(aSt, art)
+				}
+			}
+		}
+		if auditDoc, ok := readJSONMap(filepath.Join(absDir, "sprites", "aligned", "alignment_audit.json")); ok {
+			if aSt.Metrics == nil {
+				aSt.Metrics = map[string]any{}
+			}
+			if v, ok := auditDoc["frame_count"]; ok {
+				aSt.Metrics["frame_count"] = v
+			}
+			if v, ok := auditDoc["world_height_m"]; ok {
+				aSt.Metrics["world_height_m"] = v
+			}
+			if v, ok := auditDoc["px_per_meter"]; ok {
+				aSt.Metrics["px_per_meter"] = v
+			}
+		}
+	}
+
+	// Stage 5s: sprite-export
+	if eSt := m.Stages["sprite-export"]; eSt != nil {
+		exportDir := filepath.Join(absDir, "sprites", "export")
+		if entries, err := os.ReadDir(exportDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				lower := strings.ToLower(name)
+				rel := filepath.ToSlash(filepath.Join("sprites", "export", name))
+				switch {
+				case strings.HasSuffix(lower, "_atlas.png") || lower == "atlas.png":
+					if art, ok := makeArtifact(absDir, "atlas_png", "Runtime Directional Atlas ("+name+")", rel, ArtifactImage); ok {
+						appendUniqueArtifact(eSt, art)
+						eSt.Status = StatusDone
+						if mt := fileMtimeISO(filepath.Join(exportDir, name)); mt > eSt.FinishedAt {
+							eSt.FinishedAt = mt
+						}
+					}
+				case strings.HasSuffix(lower, "_sprite.json") || lower == "sprite_manifest.json":
+					if art, ok := makeArtifact(absDir, "sprite_manifest", "Runtime Sprite Metadata ("+name+")", rel, ArtifactJSON); ok {
+						appendUniqueArtifact(eSt, art)
+						eSt.Status = StatusDone
+						if mt := fileMtimeISO(filepath.Join(exportDir, name)); mt > eSt.FinishedAt {
+							eSt.FinishedAt = mt
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

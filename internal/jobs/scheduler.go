@@ -400,26 +400,31 @@ func (s *Scheduler) finishJob(job *liveJob, st Status, metrics map[string]any, e
 		_ = job.logFile.Close()
 		job.logFile = nil
 	}
+	snap := job.rec
+	job.mu.Unlock()
+
+	// Run onComplete (e.g. saving updated pipeline.json) BEFORE signaling done/closing SSE
+	// subscribers so CLI exits and UI manifest reloads always observe persisted stage outputs.
+	if onComplete != nil {
+		onComplete(snap)
+	}
+
 	ev := Event{
 		Type:      "done",
-		JobID:     job.rec.ID,
+		JobID:     snap.ID,
 		Timestamp: now,
 		Status:    st,
 		Error:     errMsg,
 		Metrics:   metrics,
 	}
+	job.mu.Lock()
 	s.broadcastLocked(job, ev)
 	job.closed = true
 	for ch := range job.subs {
 		close(ch)
 		delete(job.subs, ch)
 	}
-	snap := job.rec
 	job.mu.Unlock()
-
-	if onComplete != nil {
-		onComplete(snap)
-	}
 }
 
 func (s *Scheduler) broadcastLocked(job *liveJob, ev Event) {

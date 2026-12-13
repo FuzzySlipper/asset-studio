@@ -40,6 +40,9 @@ function stageHeadlineMetric(id: string, st?: PipelineStageState): string {
   const m = st.metrics ?? {};
   if (id === 'concept') return String(st.args?.style || (st.outputs?.length ? 'prompt ready' : 'pending'));
   if (id === 'reference') return st.outputs?.length ? `${st.outputs.length} imgs` : 'pending';
+  if (id === 'sprite-poses' && m.pose_sheets != null) return `${m.pose_sheets} pose sheet${Number(m.pose_sheets) === 1 ? '' : 's'}`;
+  if (id === 'sprite-align' && m.frame_count != null) return `${m.frame_count} frames`;
+  if (id === 'sprite-export' && m.cell_w != null && m.cell_h != null) return `${m.frame_count ?? '?'} · ${m.cell_w}×${m.cell_h}`;
   if (id === 'vdtm-pack' && m.walk_stretch_pct != null) return `walk ${m.walk_stretch_pct}%`;
   if (id === 'splat-bake' && m.heldout_psnr != null) return `${Number(m.heldout_psnr).toFixed(2)} dB`;
   if (st.outputs?.length) return `${st.outputs.length} file${st.outputs.length === 1 ? '' : 's'}`;
@@ -81,6 +84,37 @@ interface CharacterManifestDoc {
   stages?: Record<string, CharacterStageDoc>;
 }
 
+interface SpritePoseDoc {
+  id: string;
+  label?: string;
+  layout?: string;
+  frames_per_view?: number;
+  height_ratio?: number;
+  fps?: number;
+  loop?: boolean;
+  prompt?: string;
+  parent_pose?: string;
+  provider?: string;
+  model?: string;
+  interaction_id?: string;
+  source_path?: string;
+}
+
+interface SpriteSpecDoc {
+  schema?: string;
+  id?: string;
+  name?: string;
+  world_height_m?: number;
+  views?: string[];
+  ortho_3d_ready?: boolean;
+  concept_ref?: string;
+  imggen_run?: string;
+  style_prompt?: string;
+  default_provider?: string;
+  default_model?: string;
+  poses?: SpritePoseDoc[];
+}
+
 export function PipelinesView({
   projectId,
   initialDir,
@@ -95,15 +129,27 @@ export function PipelinesView({
   const [assets, setAssets] = useState<PipelineAssetSummary[]>([]);
   const [readyDoc, setReadyDoc] = useState<ReadyDoc | null>(null);
   const [charDoc, setCharDoc] = useState<CharacterManifestDoc | null>(null);
+  const [spriteDoc, setSpriteDoc] = useState<SpriteSpecDoc | null>(null);
   const [stageAssets, setStageAssets] = useState<Record<string, CharacterStageAsset[]>>({});
   const [stageReviewNote, setStageReviewNote] = useState<string>('');
-  const [filterTrack, setFilterTrack] = useState<'all' | 'parahuman' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
+  const [filterTrack, setFilterTrack] = useState<'all' | 'parahuman' | 'sprite' | 'vdtm' | 'splat' | 'ready' | 'not-ready'>('all');
   const [search, setSearch] = useState<string>('');
   const [selectedDir, setSelectedDir] = useState<string>(initialDir ?? '');
   const [manifest, setManifest] = useState<PipelineManifest | null>(null);
   const [stages, setStages] = useState<PipelineStageDef[]>([]);
   const [selectedStageId, setSelectedStageId] = useState<string>('');
   const [useParahuman, setUseParahuman] = useState<boolean>(false);
+
+  // New character-sprite creation drawer
+  const [showNewSprite, setShowNewSprite] = useState<boolean>(false);
+  const [newSpriteDir, setNewSpriteDir] = useState<string>('');
+  const [newSpriteName, setNewSpriteName] = useState<string>('');
+  const [newSpriteHeight, setNewSpriteHeight] = useState<string>('1.75');
+  const [newSpritePoses, setNewSpritePoses] = useState<string>('stand_ready:2x2,walk:4x4,crouch_aim:2x2:0.68');
+  const [newSpriteStyle, setNewSpriteStyle] = useState<string>('');
+  const [newSpriteConcept, setNewSpriteConcept] = useState<string>('');
+  const [newSpritePrompt, setNewSpritePrompt] = useState<string>('');
+  const [creatingSprite, setCreatingSprite] = useState<boolean>(false);
 
   // Concept inline editor fields
   const [editPrompt, setEditPrompt] = useState<string>('');
@@ -159,6 +205,7 @@ export function PipelinesView({
     setSelectedDir(initialDir ?? '');
     setManifest(null);
     setCharDoc(null);
+    setSpriteDoc(null);
     setStageAssets({});
     void loadWorkspace();
   }, [projectId]);
@@ -179,11 +226,13 @@ export function PipelinesView({
         stages: PipelineStageDef[];
         character?: CharacterManifestDoc | null;
         stageAssets?: Record<string, CharacterStageAsset[]> | null;
+        sprite?: SpriteSpecDoc | null;
       }>(
         `${apiBase(projectId)}/pipeline/manifest?dir=${encodeURIComponent(dir)}`,
       );
       setManifest(res.manifest);
       setCharDoc(res.character ?? null);
+      setSpriteDoc(res.sprite ?? null);
       setStageAssets(res.stageAssets ?? {});
       const isParahumanTrack =
         Boolean(res.manifest.tracks?.includes('parahuman')) ||
@@ -259,6 +308,7 @@ export function PipelinesView({
       if (filterTrack === 'ready' && !readyIdSet.has(a.id)) return false;
       if (filterTrack === 'not-ready' && readyIdSet.has(a.id)) return false;
       if (filterTrack === 'parahuman' && !a.tracks.includes('parahuman') && a.kind !== 'character-parahuman') return false;
+      if (filterTrack === 'sprite' && !a.tracks.includes('sprite') && a.kind !== 'character-sprite') return false;
       if (filterTrack === 'vdtm' && !a.tracks.includes('vdtm')) return false;
       if (filterTrack === 'splat' && !a.tracks.includes('splat')) return false;
       if (q && !a.id.toLowerCase().includes(q) && !a.name.toLowerCase().includes(q)) return false;
@@ -288,12 +338,12 @@ export function PipelinesView({
   const selDef = selIdx >= 0 ? stages[selIdx] : null;
   const selState = selDef && manifest ? manifest.stages?.[selDef.id] : undefined;
 
-  const runStage = async (stageId: string) => {
+  const runStage = async (stageId: string, args?: Record<string, unknown>) => {
     if (!selectedDir) return;
     try {
       const rec = await apiJson<JobRecord>(`${apiBase(projectId)}/pipeline/run`, {
         method: 'POST',
-        body: JSON.stringify({ dir: selectedDir, stageId }),
+        body: JSON.stringify({ dir: selectedDir, stageId, ...(args ? { args } : {}) }),
       });
       setJobs((prev) => [rec, ...prev]);
       setActiveJobId(rec.id);
@@ -301,6 +351,49 @@ export function PipelinesView({
       onToast(`Started stage ${stageId}`);
     } catch (e) {
       onToast(`Error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const createSpriteWorkspace = async () => {
+    const dir = newSpriteDir.trim();
+    if (!dir) {
+      onToast('Enter a workspace directory (e.g. sprites/guard_01)');
+      return;
+    }
+    setCreatingSprite(true);
+    try {
+      const heightVal = Number(newSpriteHeight);
+      const res = await apiJson<{ ok: boolean; dir: string; manifest: PipelineManifest }>(
+        `${apiBase(projectId)}/pipeline/init`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            dir,
+            kind: 'character-sprite',
+            name: newSpriteName.trim(),
+            height_m: Number.isFinite(heightVal) && heightVal > 0 ? heightVal : 1.75,
+            poses: newSpritePoses.trim(),
+            style: newSpriteStyle.trim(),
+            concept: newSpriteConcept.trim(),
+            prompt: newSpritePrompt.trim(),
+            ortho_3d_ready: true,
+          }),
+        },
+      );
+      setShowNewSprite(false);
+      setNewSpriteDir('');
+      setNewSpriteName('');
+      setNewSpriteConcept('');
+      setNewSpritePrompt('');
+      onToast(`Initialized character-sprite workspace ${res.dir}`);
+      await loadWorkspace();
+      setSelectedDir(res.dir);
+      onSelectDir?.(res.dir);
+      await loadManifest(res.dir);
+    } catch (e) {
+      onToast(`Create sprite failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCreatingSprite(false);
     }
   };
 
@@ -357,6 +450,10 @@ export function PipelinesView({
   const proxyGlbArt = findFirstArtifact(['proxy-mesh', 'parahuman-proxy', 'rig'], (a) => /\.glb$/i.test(a.path));
   const vdtmArt = findFirstArtifact(['vdtm-export', 'vdtm-pack'], (a) => /\.(rvdtm|vdtm)$/i.test(a.path));
   const splatArt = findFirstArtifact(['splat-export', 'splat-bake'], (a) => a.kind === 'splat');
+  const spriteContactArt = findFirstArtifact(['sprite-align'], (a) => a.kind === 'contact_sheet' || /contact_sheet\.png$/i.test(a.path));
+  const spriteVideoArt = findFirstArtifact(['sprite-align'], (a) => a.kind === 'video' || /preview\.mp4$/i.test(a.path));
+  const spriteAtlasArt = findFirstArtifact(['sprite-export'], (a) => a.kind === 'image' || /_atlas\.png$/i.test(a.path));
+  const spriteMetaArt = findFirstArtifact(['sprite-export'], (a) => a.kind === 'json' || /_sprite\.json$/i.test(a.path));
 
   const isSplatAsset = manifest?.tracks?.includes('splat') || manifest?.kind?.includes('splat');
   const visibleSplatTools = splatTools.filter((t) => t.kind === splatFilter);
@@ -372,7 +469,7 @@ export function PipelinesView({
               ✓ {readyDoc.ready?.length ?? 0} ready
             </span>
           )}
-          {(['all', 'parahuman', 'vdtm', 'splat', ...(readyDoc ? (['ready', 'not-ready'] as const) : [])] as const).map((t) => (
+          {(['all', 'parahuman', 'sprite', 'vdtm', 'splat', ...(readyDoc ? (['ready', 'not-ready'] as const) : [])] as const).map((t) => (
             <button key={t} type="button" class={`as-pill-btn ${filterTrack === t ? 'active' : ''}`} onClick={() => setFilterTrack(t)}>
               {t.toUpperCase()}
             </button>
@@ -386,11 +483,82 @@ export function PipelinesView({
             value={search}
             onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
           />
+          <button
+            type="button"
+            class={`as-btn as-btn-sm ${showNewSprite ? 'as-btn-primary' : ''}`}
+            onClick={() => setShowNewSprite((v) => !v)}
+          >
+            + New Sprite
+          </button>
           <button type="button" class="as-btn as-btn-sm" onClick={() => void loadWorkspace()}>
             ↻ Rescan
           </button>
         </div>
       </div>
+
+      {showNewSprite && (
+        <div class="as-panel" style="margin:8px 12px 0;background:var(--surface-2)">
+          <div class="as-row-head" style="margin-bottom:8px">
+            <strong>New Directional Character Sprite Workspace (concept → Nano3 poses → align → runtime atlas)</strong>
+            <button type="button" class="as-btn as-btn-sm" onClick={() => setShowNewSprite(false)}>Close</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-bottom:8px">
+            <input
+              class="as-select"
+              value={newSpriteDir}
+              onInput={(e) => setNewSpriteDir((e.target as HTMLInputElement).value)}
+              placeholder="Workspace dir (e.g. sprites/guard_01)"
+            />
+            <input
+              class="as-select"
+              value={newSpriteName}
+              onInput={(e) => setNewSpriteName((e.target as HTMLInputElement).value)}
+              placeholder="Display name (e.g. City Guard)"
+            />
+            <input
+              class="as-select"
+              value={newSpriteHeight}
+              onInput={(e) => setNewSpriteHeight((e.target as HTMLInputElement).value)}
+              placeholder="World height meters (1.75)"
+            />
+            <input
+              class="as-select"
+              value={newSpriteStyle}
+              onInput={(e) => setNewSpriteStyle((e.target as HTMLInputElement).value)}
+              placeholder="Style ID (optional)"
+            />
+            <input
+              class="as-select"
+              value={newSpriteConcept}
+              onInput={(e) => setNewSpriteConcept((e.target as HTMLInputElement).value)}
+              placeholder="Concept PNG path (optional)"
+            />
+            <input
+              class="as-select"
+              value={newSpritePoses}
+              onInput={(e) => setNewSpritePoses((e.target as HTMLInputElement).value)}
+              placeholder="Poses CSV (stand_ready:2x2,walk:4x4)"
+            />
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input
+              class="as-select"
+              style="flex:1"
+              value={newSpritePrompt}
+              onInput={(e) => setNewSpritePrompt((e.target as HTMLInputElement).value)}
+              placeholder="Character & style prompt (used for Nano3 orthographic pose generation)…"
+            />
+            <button
+              type="button"
+              class="as-btn as-btn-sm as-btn-primary"
+              disabled={creatingSprite}
+              onClick={() => void createSpriteWorkspace()}
+            >
+              {creatingSprite ? 'Creating…' : 'Create Sprite Workspace'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div class="as-pipeline-split">
         {/* LEFT SIDEBAR: CHARACTER LIST */}
@@ -871,6 +1039,145 @@ export function PipelinesView({
                       <div class="as-inline-editor-frame">
                         <as-splat-viewer manifest={fileUrl(selectedDir, splatArt.path, splatArt.sha256)} title={manifest.name}></as-splat-viewer>
                       </div>
+                    </div>
+                  )}
+
+                  {selDef.id === 'sprite-poses' && spriteDoc && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <div>
+                          <strong>Directional Pose &amp; Loop Sheets ({spriteDoc.poses?.length ?? 0} poses)</strong>
+                          <div class="as-muted as-mono" style="font-size:11px">
+                            height {spriteDoc.world_height_m ?? 1.75}m · views {(spriteDoc.views ?? ['front', 'right', 'back', 'left']).join(' / ')}
+                            {spriteDoc.ortho_3d_ready ? ' · 3D-ready ortho' : ''}
+                          </div>
+                        </div>
+                        <div class="as-btn-row">
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm"
+                            onClick={() => void runStage('sprite-poses', { provider: 'adopt' })}
+                          >
+                            Adopt Existing PNGs
+                          </button>
+                          <button
+                            type="button"
+                            class="as-btn as-btn-sm as-btn-primary"
+                            onClick={() => void runStage('sprite-poses')}
+                          >
+                            ▶ Generate Missing (Nano3)
+                          </button>
+                        </div>
+                      </div>
+                      <div class="as-list">
+                        {(spriteDoc.poses ?? []).map((p) => {
+                          const sheetArt = (selState?.outputs ?? []).find((a) => a.path === p.source_path && a.exists);
+                          return (
+                            <div key={p.id} class="as-list-row">
+                              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                                <strong>{p.id}</strong>
+                                <span class="as-pill as-pill-gold">{p.layout || '2x2'}</span>
+                                <span class="as-pill as-pill-muted">h×{(p.height_ratio ?? 1).toFixed(2)}</span>
+                                {p.parent_pose && <span class="as-muted as-mono" style="font-size:11px">↳ chains from {p.parent_pose}</span>}
+                                {p.interaction_id && (
+                                  <span class="as-muted as-mono" style="font-size:10.5px" title={p.interaction_id}>
+                                    id:{p.interaction_id.slice(0, 10)}
+                                  </span>
+                                )}
+                                <span class={`as-pill ${sheetArt ? 'as-pill-ok' : 'as-pill-muted'}`}>
+                                  {sheetArt ? 'ready' : 'pending'}
+                                </span>
+                              </div>
+                              <div class="as-btn-row">
+                                {sheetArt && (
+                                  <button
+                                    type="button"
+                                    class="as-btn as-btn-sm"
+                                    onClick={() => setLightbox({ url: fileUrl(selectedDir, sheetArt.path, sheetArt.sha256), label: `Pose: ${p.id}`, kind: 'image' })}
+                                  >
+                                    Inspect
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  class="as-btn as-btn-sm"
+                                  onClick={() => void runStage('sprite-poses', { pose: p.id, force: true })}
+                                >
+                                  ↻ Gen
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {selDef.id === 'sprite-align' && (spriteContactArt || spriteVideoArt) && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <strong>Aligned Contact Sheet &amp; Stepped 4-Cardinal Review Loop</strong>
+                        <span class="as-muted as-mono" style="font-size:11px">shared world-meter height &amp; floor baseline y=0</span>
+                      </div>
+                      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;align-items:start">
+                        {spriteContactArt && (
+                          <div
+                            style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--bg);cursor:pointer"
+                            onClick={() => setLightbox({ url: fileUrl(selectedDir, spriteContactArt.path, spriteContactArt.sha256), label: spriteContactArt.label, kind: 'image' })}
+                          >
+                            <img
+                              src={fileUrl(selectedDir, spriteContactArt.path, spriteContactArt.sha256)}
+                              alt="Aligned Sprite Contact Sheet"
+                              style="width:100%;height:auto;display:block;image-rendering:pixelated"
+                            />
+                          </div>
+                        )}
+                        {spriteVideoArt && (
+                          <div style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:#0b0c10">
+                            <video
+                              src={fileUrl(selectedDir, spriteVideoArt.path, spriteVideoArt.sha256)}
+                              controls
+                              muted
+                              loop
+                              playsInline
+                              style="width:100%;height:auto;display:block"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {selDef.id === 'sprite-export' && (spriteAtlasArt || spriteMetaArt) && (
+                    <div class="as-stage-editor-box">
+                      <div class="as-row-head">
+                        <div>
+                          <strong>Packed Runtime Directional Sprite Atlas</strong>
+                          <div class="as-muted as-mono" style="font-size:11px">
+                            figure_kind: directional_stills · frame = pose * views + view · pivot [0.5, 1.0]
+                          </div>
+                        </div>
+                        {spriteMetaArt && (
+                          <button type="button" class="as-btn as-btn-sm" onClick={() => void toggleJsonPreview(spriteMetaArt)}>
+                            {jsonPreviews[spriteMetaArt.path] ? 'Hide Sprite JSON' : 'Inspect Sprite JSON'}
+                          </button>
+                        )}
+                      </div>
+                      {spriteAtlasArt && (
+                        <div
+                          style="border:1px solid var(--border);border-radius:6px;overflow:hidden;background:repeating-conic-gradient(#1f2430 0% 25%, #161a24 0% 50%) 50% / 16px 16px;cursor:pointer;padding:8px"
+                          onClick={() => setLightbox({ url: fileUrl(selectedDir, spriteAtlasArt.path, spriteAtlasArt.sha256), label: spriteAtlasArt.label, kind: 'image' })}
+                        >
+                          <img
+                            src={fileUrl(selectedDir, spriteAtlasArt.path, spriteAtlasArt.sha256)}
+                            alt="Packed Runtime Sprite Atlas"
+                            style="max-width:100%;max-height:420px;margin:0 auto;display:block;image-rendering:pixelated"
+                          />
+                        </div>
+                      )}
+                      {spriteMetaArt && jsonPreviews[spriteMetaArt.path] && (
+                        <pre class="as-log-box" style="max-height:260px">{jsonPreviews[spriteMetaArt.path]}</pre>
+                      )}
                     </div>
                   )}
 

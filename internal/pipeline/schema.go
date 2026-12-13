@@ -24,6 +24,7 @@ const (
 	TrackVDTM      Track = "vdtm"
 	TrackSplat     Track = "splat"
 	TrackParahuman Track = "parahuman"
+	TrackSprite    Track = "sprite"
 	TrackProp3D    Track = "prop3d"
 	TrackArt2D     Track = "art2d"
 	TrackSurface   Track = "surface"
@@ -36,6 +37,7 @@ const (
 	KindCharacterSplat     = "character-splat"
 	KindCharacterHybrid    = "character-hybrid"
 	KindCharacterParahuman = "character-parahuman"
+	KindCharacterSprite    = "character-sprite"
 	KindProp3D             = "prop-3d"
 	KindArt2DBatch         = "art-2d-batch"
 	KindTextureSurface     = "texture-surface"
@@ -158,6 +160,25 @@ type Manifest struct {
 	Concept       ConceptSpec            `json:"concept"`
 	Recipe        map[string]any         `json:"recipe,omitempty"`
 	Stages        map[string]*StageState `json:"stages"`
+}
+
+// NewManifest creates a fresh Manifest initialized with pending StageState entries for all stages on tracks.
+func NewManifest(id, kind string, tracks []Track) *Manifest {
+	now := NowISO()
+	m := &Manifest{
+		SchemaVersion: SchemaVersion,
+		Kind:          kind,
+		ID:            id,
+		Name:          id,
+		Tracks:        append([]Track{}, tracks...),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Stages:        map[string]*StageState{},
+	}
+	for _, s := range StagesForTracks(tracks) {
+		m.Stages[s.ID] = &StageState{Status: StatusPending}
+	}
+	return m
 }
 
 // CanonicalStages defines the structured stage DAG across all supported asset tracks.
@@ -360,6 +381,41 @@ var CanonicalStages = []StageDef{
 		DependsOn: []string{"splat-bake"},
 	},
 
+	// --- Stage 4c: Character Directional 2D Sprite Track ---
+	{
+		ID:        "sprite-poses",
+		Order:     20,
+		Label:     "3s. Sprite Poses",
+		Track:     TrackSprite,
+		Summary:   "Named directional pose & loop sheets (2x2 cardinal poses or 4x4 4-dir x 4-frame loops) via Nano Banana 3 or ComfyUI",
+		DependsOn: []string{"reference"},
+		Kernel:    "internal/pipelines/sprite (Go) + gemini-api (gemini-nano-banana-3) / ComfyUI",
+		Doc:       "docs/pipelines/sprite-poses.md",
+		KeyFlags:  []string{"--pose", "--layout", "--provider", "--model", "--parent", "--prompt", "--res", "--force"},
+	},
+	{
+		ID:        "sprite-align",
+		Order:     21,
+		Label:     "4s. Sprite Align & Audit",
+		Track:     TrackSprite,
+		Summary:   "Split 2x2/4x4 sheets into normalized per-view frames with shared world-meter height & floor baseline (y=0), contact sheet proofs, and stepped MP4 previews",
+		DependsOn: []string{"sprite-poses"},
+		Kernel:    "internal/pipelines/sprite (Go) + imgops + ffmpeg",
+		Doc:       "docs/pipelines/sprite-align.md",
+		KeyFlags:  []string{"--height-m", "--frame-size", "--fps", "--tol", "--no-video"},
+	},
+	{
+		ID:        "sprite-export",
+		Order:     22,
+		Label:     "5s. Sprite Atlas Export",
+		Track:     TrackSprite,
+		Summary:   "Pack tight-union directional runtime sprite atlas (frame = pose * views + view) + directional_stills metadata JSON",
+		DependsOn: []string{"sprite-align"},
+		Kernel:    "internal/pipelines/sprite (Go) + imgops",
+		Doc:       "docs/pipelines/sprite-export.md",
+		KeyFlags:  []string{"--cell-size", "--padding", "--cols", "--out-name"},
+	},
+
 	// --- 3D Prop Track ---
 	{
 		ID:        "prop-concept",
@@ -468,7 +524,8 @@ func StageByID(id string) (StageDef, bool) {
 }
 
 // StagesForTracks returns the ordered canonical stages belonging to any of the enabled tracks.
-// If any character track (vdtm/splat) is present, TrackShared is implicitly enabled.
+// If any 3D character track (vdtm/splat) is present, all of TrackShared is enabled.
+// If TrackSprite is present without 3D tracks, only shared concept & reference stages are included.
 func StagesForTracks(tracks []Track) []StageDef {
 	enabled := map[Track]bool{}
 	for _, t := range tracks {
@@ -480,9 +537,10 @@ func StagesForTracks(tracks []Track) []StageDef {
 	if len(enabled) == 0 {
 		enabled[TrackShared] = true
 	}
+	spriteOnlyShared := enabled[TrackSprite] && !enabled[TrackShared]
 	out := make([]StageDef, 0, len(CanonicalStages))
 	for _, s := range CanonicalStages {
-		if enabled[s.Track] {
+		if enabled[s.Track] || (spriteOnlyShared && (s.ID == "concept" || s.ID == "reference")) {
 			out = append(out, s)
 		}
 	}

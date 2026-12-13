@@ -20,6 +20,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/facelandmarks"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/proxyfit"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/skinbase"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/sprite"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
 	"github.com/FuzzySlipper/asset-studio/internal/wardrobe"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
@@ -1027,6 +1028,51 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 					result["comfyStatus"] = texts[0]
 				}
 				return result, nil
+			},
+			OnComplete: onDone,
+		})
+
+	case "sprite-poses":
+		opts := sprite.ParsePosesArgs(req.Args, req.ExtraArgs)
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "local",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return sprite.RunPoses(ctx, absAsset, opts, emit.Progress)
+			},
+			OnComplete: onDone,
+		})
+
+	case "sprite-align":
+		opts := sprite.ParseAlignArgs(req.Args, req.ExtraArgs)
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "local",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return sprite.RunAlign(ctx, absAsset, opts, emit.Progress)
+			},
+			OnComplete: onDone,
+		})
+
+	case "sprite-export":
+		opts := sprite.ParseExportArgs(req.Args, req.ExtraArgs)
+		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
+			Project: req.Project,
+			AssetID: assetID,
+			Stage:   req.StageID,
+			Label:   def.Label,
+			Host:    "local",
+			LogDir:  logDir,
+			Fn: func(ctx context.Context, emit *jobs.Emitter) (map[string]any, error) {
+				return sprite.RunExport(ctx, absAsset, opts, emit.Progress)
 			},
 			OnComplete: onDone,
 		})

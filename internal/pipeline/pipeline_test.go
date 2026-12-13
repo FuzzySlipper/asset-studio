@@ -229,3 +229,54 @@ func TestAdoptParahumanOnlyWorkspace(t *testing.T) {
 		t.Fatalf("expected source.png thumbnail, got %q", items[0].ThumbnailPath)
 	}
 }
+
+func TestSpriteTrackStagesAndAdopt(t *testing.T) {
+	stages := StagesForTracks([]Track{TrackSprite})
+	got := make([]string, 0, len(stages))
+	for _, s := range stages {
+		got = append(got, s.ID)
+	}
+	want := []string{"concept", "reference", "sprite-poses", "sprite-align", "sprite-export"}
+	if len(got) != len(want) {
+		t.Fatalf("StagesForTracks([sprite]) = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("stage[%d] = %q, want %q (all=%v)", i, got[i], want[i], got)
+		}
+	}
+
+	ws := t.TempDir()
+	dir := filepath.Join(ws, "guard_sprite")
+	if err := os.MkdirAll(filepath.Join(dir, "sprites", "poses"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sprite.json"), []byte(`{"schema":"character-sprite/1","id":"guard_sprite","name":"Guard","world_height_m":1.75,"style_prompt":"retro guard","poses":[{"id":"stand_ready","layout":"2x2","source_path":"sprites/poses/stand_ready.png"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sprites", "poses", "stand_ready.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := Adopt(dir)
+	if err != nil {
+		t.Fatalf("Adopt failed: %v", err)
+	}
+	if m.Kind != KindCharacterSprite {
+		t.Fatalf("expected KindCharacterSprite, got %s", m.Kind)
+	}
+	if len(m.Tracks) != 1 || m.Tracks[0] != TrackSprite {
+		t.Fatalf("expected [sprite] track, got %v", m.Tracks)
+	}
+	if m.Stages["sprite-poses"] == nil || m.Stages["sprite-poses"].Status != StatusDone {
+		t.Fatalf("expected sprite-poses done, got %+v", m.Stages["sprite-poses"])
+	}
+
+	items, err := DiscoverWorkspace(ws)
+	if err != nil {
+		t.Fatalf("DiscoverWorkspace failed: %v", err)
+	}
+	if len(items) != 1 || items[0].Kind != KindCharacterSprite {
+		t.Fatalf("unexpected workspace discovery: %+v", items)
+	}
+}

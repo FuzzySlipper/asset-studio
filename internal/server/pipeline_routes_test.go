@@ -75,3 +75,61 @@ func TestPipelineStagesSplatCatalogAndJobSSE(t *testing.T) {
 		t.Fatalf("expected 'event: done' in SSE stream, got:\n%s", string(rawSSE))
 	}
 }
+
+func TestPipelineInitCharacterSprite(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Projects: []*config.ProjectConfig{cfg}, RepoRoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	payload := `{"dir":"sprites/watchman","kind":"character-sprite","name":"Watchman","height_m":1.78,"poses":"stand_ready:2x2,walk:4x4","prompt":"amiga watchman"}`
+	resp, err := http.Post(ts.URL+"/api/v1/pipeline/init", "application/json", bytes.NewBufferString(payload))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /pipeline/init failed: err=%v status=%v", err, resp)
+	}
+	var initRes struct {
+		OK       bool   `json:"ok"`
+		Dir      string `json:"dir"`
+		Manifest struct {
+			Kind   string   `json:"kind"`
+			Tracks []string `json:"tracks"`
+		} `json:"manifest"`
+		Sprite struct {
+			WorldHeightM float64 `json:"world_height_m"`
+			Poses        []any   `json:"poses"`
+		} `json:"sprite"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&initRes); err != nil {
+		t.Fatalf("decode init response: %v", err)
+	}
+	_ = resp.Body.Close()
+	if !initRes.OK || initRes.Dir != "sprites/watchman" || initRes.Manifest.Kind != "character-sprite" || len(initRes.Sprite.Poses) != 2 {
+		t.Fatalf("unexpected init response: %+v", initRes)
+	}
+
+	mResp, err := http.Get(ts.URL + "/api/v1/pipeline/manifest?dir=sprites/watchman")
+	if err != nil || mResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /pipeline/manifest failed: err=%v status=%v", err, mResp)
+	}
+	var manRes struct {
+		Stages []struct {
+			ID string `json:"id"`
+		} `json:"stages"`
+		Sprite map[string]any `json:"sprite"`
+	}
+	if err := json.NewDecoder(mResp.Body).Decode(&manRes); err != nil {
+		t.Fatalf("decode manifest response: %v", err)
+	}
+	_ = mResp.Body.Close()
+	if len(manRes.Stages) != 5 || manRes.Sprite == nil {
+		t.Fatalf("expected 5 sprite stages and sprite spec in manifest response, got stages=%d sprite=%v", len(manRes.Stages), manRes.Sprite != nil)
+	}
+}

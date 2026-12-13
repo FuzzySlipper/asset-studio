@@ -18,10 +18,11 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/pipeline"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines/splat"
+	"github.com/FuzzySlipper/asset-studio/internal/pipelines/sprite"
 )
 
 func runPipeline(args []string) error {
-	const usage = "usage: studio pipeline <stages|describe|note|list|adopt|status|run> [args...] [--json]"
+	const usage = "usage: studio pipeline <stages|describe|note|list|init|adopt|status|run> [args...] [--json]"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -29,12 +30,34 @@ func runPipeline(args []string) error {
 	sub := args[0]
 	fs := flag.NewFlagSet("pipeline "+sub, flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "Emit JSON output")
+	initKind := fs.String("kind", pipeline.KindCharacterSprite, "Asset kind for init (character-sprite|character-parahuman|character-vdtm|character-splat)")
+	initName := fs.String("name", "", "Display name for init")
+	initConcept := fs.String("concept", "", "Optional concept image PNG to copy into source.png")
+	initStyle := fs.String("style", "", "Optional style ID")
+	initPrompt := fs.String("prompt", "", "Optional character / style prompt")
+	initHeight := fs.Float64("height", 1.75, "World height in meters for character-sprite")
+	initPoses := fs.String("poses", "", "Comma-separated poses spec (e.g. stand_ready:2x2,walk:4x4,crouch_aim:2x2:0.68)")
+	initImgGenRun := fs.String("imggen-run", "", "Optional imggen run ID provenance reference")
+	initNoOrtho := fs.Bool("no-ortho", false, "Disable 3D-friendly orthographic prompt conventions")
 	rest := args[1:]
 	var stageArgs []string
 	if sub == "run" {
 		rest, stageArgs = splitRunArgs(rest)
 	}
-	flagArgs, posArgs := splitFlagsAndPositionals(rest, map[string]bool{})
+	valueFlags := map[string]bool{}
+	if sub == "init" {
+		valueFlags = map[string]bool{
+			"--kind": true, "-kind": true,
+			"--name": true, "-name": true,
+			"--concept": true, "-concept": true,
+			"--style": true, "-style": true,
+			"--prompt": true, "-prompt": true,
+			"--height": true, "-height": true,
+			"--poses": true, "-poses": true,
+			"--imggen-run": true, "-imggen-run": true,
+		}
+	}
+	flagArgs, posArgs := splitFlagsAndPositionals(rest, valueFlags)
 	_ = fs.Parse(flagArgs)
 	posArgs = append(posArgs, fs.Args()...)
 
@@ -138,6 +161,71 @@ func runPipeline(args []string) error {
 		}
 		return nil
 
+	case "init":
+		if len(posArgs) < 1 {
+			return fmt.Errorf("usage: studio pipeline init <asset-dir> [--kind character-sprite] [--name NAME] [--concept FILE] [--style ID] [--prompt TEXT] [--height 1.75] [--poses stand_ready:2x2,walk:4x4] [--imggen-run ID] [--no-ortho] [--json]")
+		}
+		targetDir := posArgs[0]
+		kind := strings.TrimSpace(*initKind)
+		if kind == "" {
+			kind = pipeline.KindCharacterSprite
+		}
+		if kind == pipeline.KindCharacterSprite || kind == "sprite" {
+			spec, m, err := sprite.Init(targetDir, sprite.InitOptions{
+				Name:         *initName,
+				ConceptPath:  *initConcept,
+				Style:        *initStyle,
+				Prompt:       *initPrompt,
+				ImgGenRun:    *initImgGenRun,
+				WorldHeightM: *initHeight,
+				Ortho3DReady: !*initNoOrtho,
+				PosesCSV:     *initPoses,
+			})
+			if err != nil {
+				return err
+			}
+			if *asJSON {
+				return writeJSON(map[string]any{"ok": true, "dir": targetDir, "manifest": m, "sprite": spec})
+			}
+			fmt.Printf("Initialized %s (%s, %.2fm, %d poses) -> %s\n", m.ID, m.Kind, spec.WorldHeightM, len(spec.Poses), filepath.Join(targetDir, pipeline.ManifestFile))
+			return nil
+		}
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return err
+		}
+		absDir, err := filepath.Abs(targetDir)
+		if err != nil {
+			return err
+		}
+		id := filepath.Base(absDir)
+		tracks := []pipeline.Track{pipeline.TrackVDTM}
+		switch kind {
+		case pipeline.KindCharacterParahuman:
+			tracks = []pipeline.Track{pipeline.TrackParahuman}
+		case pipeline.KindCharacterSplat:
+			tracks = []pipeline.Track{pipeline.TrackSplat}
+		case pipeline.KindCharacterHybrid:
+			tracks = []pipeline.Track{pipeline.TrackVDTM, pipeline.TrackSplat}
+		}
+		m := pipeline.NewManifest(id, kind, tracks)
+		if strings.TrimSpace(*initName) != "" {
+			m.Name = strings.TrimSpace(*initName)
+		}
+		if strings.TrimSpace(*initStyle) != "" {
+			m.Concept.Style = strings.TrimSpace(*initStyle)
+		}
+		if strings.TrimSpace(*initPrompt) != "" {
+			m.Concept.Prompt = strings.TrimSpace(*initPrompt)
+		}
+		if err := pipeline.Save(absDir, m); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(map[string]any{"ok": true, "dir": targetDir, "manifest": m})
+		}
+		fmt.Printf("Initialized %s (%s) -> %s\n", m.ID, m.Kind, filepath.Join(targetDir, pipeline.ManifestFile))
+		return nil
+
 	case "adopt":
 		if len(posArgs) < 1 {
 			return fmt.Errorf("usage: studio pipeline adopt <asset-dir> [--json]")
@@ -233,7 +321,7 @@ func runPipeline(args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown pipeline subcommand %q (expected stages|describe|note|list|adopt|status|run)", sub)
+		return fmt.Errorf("unknown pipeline subcommand %q (expected stages|describe|note|list|init|adopt|status|run)", sub)
 	}
 }
 
