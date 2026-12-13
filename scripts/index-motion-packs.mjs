@@ -20,6 +20,12 @@ const repoRoot = path.resolve(__dirname, '..');
 const packsRoot = path.join(repoRoot, 'packages', 'motion-data', 'packs');
 
 const PACK_META_DEFAULTS = {
+  authored: {
+    label: 'Authored',
+    rigFamily: 'Parahuman MPFB2 (125-bone)',
+    license: 'Project / Authored',
+    description: 'Range-limited authored motions (motion-spec/1 + baked Parahuman GLB clips)',
+  },
   mesh2motion: {
     label: 'Mesh2Motion (CC0)',
     rigFamily: 'Mesh2Motion (66-bone + creatures)',
