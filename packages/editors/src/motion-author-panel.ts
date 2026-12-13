@@ -138,13 +138,58 @@ export class MotionAuthorPanel {
   private ghostHuman: HumanModel | null = null;
   private ghostMixer: THREE.AnimationMixer | null = null;
   private ghostMat: THREE.MeshStandardMaterial | null = null;
+  private phaseStepper: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null = null;
 
   constructor(host: MotionAuthorHost) {
     this.host = host;
   }
 
+  public setPhaseStepper(fn: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null): void {
+    this.phaseStepper = fn;
+  }
+
   public getSpec(): MotionSpec {
     return structuredClone(this.spec);
+  }
+
+  public getCurrentTime(): number {
+    return this.currentTime;
+  }
+
+  public getRig(): ControlRig | null {
+    return this.syncRig();
+  }
+
+  public getCurrentValues(): ControlValues {
+    this.syncRig();
+    return { ...this.livePose };
+  }
+
+  public applyControlPatch(patch: Partial<ControlValues>, keyframe = false): void {
+    const rig = this.syncRig();
+    if (!rig) return;
+    this.playing = false;
+    const keys: string[] = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || !Number.isFinite(v)) continue;
+      this.livePose[k] = v;
+      this.dirty.add(k);
+      keys.push(k);
+    }
+    const { values, clamps } = rig.apply(this.livePose, this.livePose);
+    this.livePose = values;
+    this.liveClamps = clamps;
+    const checker = createCollisionChecker(rig, rig.profile.collision);
+    this.liveOverlaps = checker.check().map((h) => ({
+      a: h.a,
+      b: h.b,
+      depthMm: Math.round(h.depth * 10000) / 10,
+    }));
+    if (keyframe && keys.length > 0) {
+      this.keyControls(keys);
+    } else if (this.container) {
+      this.render();
+    }
   }
 
   public loadSpec(spec: MotionSpec): void {
@@ -319,17 +364,23 @@ export class MotionAuthorPanel {
 
   public tick(dt: number): void {
     if (!this.playing || !this.rig) return;
-    const dur = Math.max(0.05, this.spec.duration || 1);
-    let next = this.currentTime + dt;
-    if (next >= dur) {
-      if (this.spec.loop) {
-        next = next % dur;
-      } else {
-        next = dur;
-        this.playing = false;
+    const warped = this.phaseStepper?.(dt, this.spec);
+    if (warped) {
+      this.currentTime = warped.specTime;
+      if (warped.finished) this.playing = false;
+    } else {
+      const dur = Math.max(0.05, this.spec.duration || 1);
+      let next = this.currentTime + dt;
+      if (next >= dur) {
+        if (this.spec.loop) {
+          next = next % dur;
+        } else {
+          next = dur;
+          this.playing = false;
+        }
       }
+      this.currentTime = next;
     }
-    this.currentTime = next;
     this.dirty.clear();
     this.applyAt(this.currentTime);
     this.updatePlayheadDOM();

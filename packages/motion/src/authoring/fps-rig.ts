@@ -1,0 +1,439 @@
+/**
+ * First-person 56-bone skeleton profile (`fps-56`) and compact skeleton-only multi-clip GLB pack export.
+ *
+ * Matches `rusty-parahuman`'s `BoneProfile::FirstPerson`:
+ *   22 core humanoid bones (mixamo-22 equivalents) + 4 forearm twist bones + 30 finger bones = 56 bones.
+ */
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import {
+  AnimationClip,
+  Bone,
+  Group,
+  type Interpolant,
+  type KeyframeTrack,
+  type Object3D,
+  Quaternion,
+  QuaternionKeyframeTrack,
+  type Skeleton,
+  Vector3,
+  VectorKeyframeTrack,
+} from 'three';
+
+export type MotionBakeRigProfile = 'mpfb-123' | 'fps-56';
+
+/**
+ * Exact 56-bone FPS skeleton hierarchy in parent-before-child order:
+ * - 22 core body bones (matching `bone-map.json`'s `mixamo-22` runtime joints)
+ * - 4 forearm twist bones (`lowerarm_twist_01/02_{l,r}`)
+ * - 30 finger bones (`{thumb,index,middle,ring,pinky}_{01,02,03}_{l,r}`)
+ */
+export const FPS_56_BONE_SPECS: ReadonlyArray<{ name: string; parent: string | null }> = [
+  { name: 'pelvis', parent: null },
+  { name: 'spine_01', parent: 'pelvis' },
+  { name: 'spine_02', parent: 'spine_01' },
+  { name: 'spine_04', parent: 'spine_02' },
+  { name: 'neck_01', parent: 'spine_04' },
+  { name: 'head', parent: 'neck_01' },
+
+  { name: 'clavicle_l', parent: 'spine_04' },
+  { name: 'upperarm_l', parent: 'clavicle_l' },
+  { name: 'lowerarm_l', parent: 'upperarm_l' },
+  { name: 'lowerarm_twist_01_l', parent: 'lowerarm_l' },
+  { name: 'lowerarm_twist_02_l', parent: 'lowerarm_l' },
+  { name: 'hand_l', parent: 'lowerarm_l' },
+  { name: 'thumb_01_l', parent: 'hand_l' },
+  { name: 'thumb_02_l', parent: 'thumb_01_l' },
+  { name: 'thumb_03_l', parent: 'thumb_02_l' },
+  { name: 'index_01_l', parent: 'hand_l' },
+  { name: 'index_02_l', parent: 'index_01_l' },
+  { name: 'index_03_l', parent: 'index_02_l' },
+  { name: 'middle_01_l', parent: 'hand_l' },
+  { name: 'middle_02_l', parent: 'middle_01_l' },
+  { name: 'middle_03_l', parent: 'middle_02_l' },
+  { name: 'ring_01_l', parent: 'hand_l' },
+  { name: 'ring_02_l', parent: 'ring_01_l' },
+  { name: 'ring_03_l', parent: 'ring_02_l' },
+  { name: 'pinky_01_l', parent: 'hand_l' },
+  { name: 'pinky_02_l', parent: 'pinky_01_l' },
+  { name: 'pinky_03_l', parent: 'pinky_02_l' },
+
+  { name: 'clavicle_r', parent: 'spine_04' },
+  { name: 'upperarm_r', parent: 'clavicle_r' },
+  { name: 'lowerarm_r', parent: 'upperarm_r' },
+  { name: 'lowerarm_twist_01_r', parent: 'lowerarm_r' },
+  { name: 'lowerarm_twist_02_r', parent: 'lowerarm_r' },
+  { name: 'hand_r', parent: 'lowerarm_r' },
+  { name: 'thumb_01_r', parent: 'hand_r' },
+  { name: 'thumb_02_r', parent: 'thumb_01_r' },
+  { name: 'thumb_03_r', parent: 'thumb_02_r' },
+  { name: 'index_01_r', parent: 'hand_r' },
+  { name: 'index_02_r', parent: 'index_01_r' },
+  { name: 'index_03_r', parent: 'index_02_r' },
+  { name: 'middle_01_r', parent: 'hand_r' },
+  { name: 'middle_02_r', parent: 'middle_01_r' },
+  { name: 'middle_03_r', parent: 'middle_02_r' },
+  { name: 'ring_01_r', parent: 'hand_r' },
+  { name: 'ring_02_r', parent: 'ring_01_r' },
+  { name: 'ring_03_r', parent: 'ring_02_r' },
+  { name: 'pinky_01_r', parent: 'hand_r' },
+  { name: 'pinky_02_r', parent: 'pinky_01_r' },
+  { name: 'pinky_03_r', parent: 'pinky_02_r' },
+
+  { name: 'thigh_l', parent: 'pelvis' },
+  { name: 'calf_l', parent: 'thigh_l' },
+  { name: 'foot_l', parent: 'calf_l' },
+  { name: 'ball_l', parent: 'foot_l' },
+
+  { name: 'thigh_r', parent: 'pelvis' },
+  { name: 'calf_r', parent: 'thigh_r' },
+  { name: 'foot_r', parent: 'calf_r' },
+  { name: 'ball_r', parent: 'foot_r' },
+];
+
+export const FPS_56_BONE_NAMES: ReadonlySet<string> = new Set(FPS_56_BONE_SPECS.map((s) => s.name));
+
+export const DIGIT_BONE_NAMES: ReadonlySet<string> = new Set(
+  ['thumb', 'index', 'middle', 'ring', 'pinky'].flatMap((f) =>
+    ['01', '02', '03'].flatMap((seg) => [`${f}_${seg}_l`, `${f}_${seg}_r`]),
+  ),
+);
+
+export interface SkeletonPackClipInput {
+  clip: AnimationClip;
+  /** Optional glTF `animation.extras` metadata (e.g. `marks`, `events`, `id`). */
+  extras?: Record<string, unknown>;
+}
+
+export interface SkeletonPackExportOptions {
+  rig?: MotionBakeRigProfile;
+  /** Strip digit bone tracks so engine-side weapon grip shaping controls fingers (`digits: "Look"`). */
+  keepDigitsNeutral?: boolean;
+  /** Optional top-level glTF `asset.extras` metadata. */
+  assetExtras?: Record<string, unknown>;
+}
+
+/**
+ * Composes local transforms from `ancestor` (exclusive) down to `bone` (inclusive) in the current
+ * posed hierarchy, allowing intermediate omitted bones (e.g. `spine_03` between `spine_02` and `spine_04`,
+ * or `Root` above `pelvis`) to fold losslessly into the child's local transform.
+ */
+function relativeTransform(bone: Bone, ancestor: Bone | null): { pos: Vector3; quat: Quaternion; scale: Vector3 } {
+  const pos = new Vector3();
+  const quat = new Quaternion();
+  const scale = new Vector3(1, 1, 1);
+
+  if (!ancestor) {
+    bone.getWorldPosition(pos);
+    bone.getWorldQuaternion(quat);
+    bone.getWorldScale(scale);
+    return { pos, quat, scale };
+  }
+
+  const ancPos = new Vector3();
+  const ancQuat = new Quaternion();
+  const ancScale = new Vector3();
+  ancestor.getWorldPosition(ancPos);
+  ancestor.getWorldQuaternion(ancQuat);
+  ancestor.getWorldScale(ancScale);
+
+  const wPos = new Vector3();
+  const wQuat = new Quaternion();
+  const wScale = new Vector3();
+  bone.getWorldPosition(wPos);
+  bone.getWorldQuaternion(wQuat);
+  bone.getWorldScale(wScale);
+
+  const invAncQ = ancQuat.clone().invert();
+  pos.copy(wPos).sub(ancPos).applyQuaternion(invAncQ);
+  if (Math.abs(ancScale.x) > 1e-8) pos.x /= ancScale.x;
+  if (Math.abs(ancScale.y) > 1e-8) pos.y /= ancScale.y;
+  if (Math.abs(ancScale.z) > 1e-8) pos.z /= ancScale.z;
+  quat.copy(invAncQ).multiply(wQuat).normalize();
+  scale.set(
+    Math.abs(ancScale.x) > 1e-8 ? wScale.x / ancScale.x : 1,
+    Math.abs(ancScale.y) > 1e-8 ? wScale.y / ancScale.y : 1,
+    Math.abs(ancScale.z) > 1e-8 ? wScale.z / ancScale.z : 1,
+  );
+  return { pos, quat, scale };
+}
+
+/**
+ * Remaps an AnimationClip baked on the full MPFB2 skeleton onto the compact 56-bone FPS skeleton.
+ * Any skipped parent bones (such as `Root` above `pelvis` or `spine_03` between `spine_02` and
+ * `spine_04`) have their sampled keyframes folded cleanly into the kept child's local track.
+ */
+export function remapClipToFps56(
+  clip: AnimationClip,
+  sourceSkeleton: Skeleton,
+  options: { keepDigitsNeutral?: boolean } = {},
+): AnimationClip {
+  const keepSet = FPS_56_BONE_NAMES;
+  const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
+  const trackByKey = new Map<string, KeyframeTrack>();
+  for (const t of clip.tracks) trackByKey.set(t.name, t);
+
+  // Collect union of all keyframe times for bones whose ancestor is skipped
+  const composeBoneTrack = (
+    boneName: string,
+    targetParentName: string | null,
+  ): { q?: QuaternionKeyframeTrack; p?: VectorKeyframeTrack } => {
+    const srcBone = srcByName.get(boneName);
+    if (!srcBone) return {};
+
+    // Walk chain from targetParent (exclusive) down to srcBone (inclusive)
+    const chain: Bone[] = [];
+    let cur: Bone | null = srcBone;
+    while (cur && cur.name !== targetParentName) {
+      chain.unshift(cur);
+      const par: Object3D | null = cur.parent;
+      cur = par && (par as Bone).isBone ? (par as Bone) : null;
+    }
+
+    if (chain.length === 1 && targetParentName !== null) {
+      // Direct parent match — pass through untouched!
+      const q = trackByKey.get(`${boneName}.quaternion`) as QuaternionKeyframeTrack | undefined;
+      const p = trackByKey.get(`${boneName}.position`) as VectorKeyframeTrack | undefined;
+      return { q: q?.clone(), p: p?.clone() };
+    }
+
+    // Check if any bone in the chain is animated
+    const chainTracks = chain.map((b) => ({
+      bone: b,
+      q: trackByKey.get(`${b.name}.quaternion`) as QuaternionKeyframeTrack | undefined,
+      p: trackByKey.get(`${b.name}.position`) as VectorKeyframeTrack | undefined,
+    }));
+    const hasAnyQ = chainTracks.some((c) => c.q !== undefined);
+    const hasAnyP = chainTracks.some((c) => c.p !== undefined);
+    if (!hasAnyQ && !hasAnyP) return {};
+
+    const firstTimes =
+      chainTracks.find((c) => c.q)?.q?.times ??
+      chainTracks.find((c) => c.p)?.p?.times;
+    if (!firstTimes || firstTimes.length === 0) return {};
+
+    const times = Array.from(firstTimes);
+    const qVals: number[] = [];
+    const pVals: number[] = [];
+
+    const makeInterp = (tr: KeyframeTrack | undefined, size: number): Interpolant | undefined =>
+      tr ? (tr as unknown as { createInterpolant: (buf: Float32Array) => Interpolant }).createInterpolant(new Float32Array(size)) : undefined;
+    const qInterps = chainTracks.map((c) => makeInterp(c.q, 4));
+    const pInterps = chainTracks.map((c) => makeInterp(c.p, 3));
+    const accumQ = new Quaternion();
+    const accumP = new Vector3();
+    const stepQ = new Quaternion();
+    const stepP = new Vector3();
+
+    for (const t of times) {
+      accumQ.identity();
+      accumP.set(0, 0, 0);
+      for (let i = 0; i < chainTracks.length; i++) {
+        const ct = chainTracks[i];
+        if (qInterps[i]) {
+          const r = qInterps[i]!.evaluate(t);
+          stepQ.set(r[0], r[1], r[2], r[3]).normalize();
+        } else {
+          stepQ.copy(ct.bone.quaternion);
+        }
+        if (pInterps[i]) {
+          const r = pInterps[i]!.evaluate(t);
+          stepP.set(r[0], r[1], r[2]);
+        } else {
+          stepP.copy(ct.bone.position);
+        }
+        accumP.add(stepP.clone().applyQuaternion(accumQ));
+        accumQ.multiply(stepQ).normalize();
+      }
+      qVals.push(accumQ.x, accumQ.y, accumQ.z, accumQ.w);
+      pVals.push(accumP.x, accumP.y, accumP.z);
+    }
+
+    const out: { q?: QuaternionKeyframeTrack; p?: VectorKeyframeTrack } = {};
+    if (hasAnyQ) out.q = new QuaternionKeyframeTrack(`${boneName}.quaternion`, times, qVals);
+    if (hasAnyP) out.p = new VectorKeyframeTrack(`${boneName}.position`, times, pVals);
+    return out;
+  };
+
+  const tracks: KeyframeTrack[] = [];
+  for (const spec of FPS_56_BONE_SPECS) {
+    if (!keepSet.has(spec.name)) continue;
+    if (options.keepDigitsNeutral && DIGIT_BONE_NAMES.has(spec.name)) continue;
+    const composed = composeBoneTrack(spec.name, spec.parent);
+    if (composed.q) tracks.push(composed.q);
+    if (composed.p) tracks.push(composed.p);
+  }
+  return new AnimationClip(clip.name, clip.duration, tracks);
+}
+
+/**
+ * Strips finger bone tracks from an AnimationClip when `keepDigitsNeutral` is enabled.
+ */
+export function stripDigitTracks(clip: AnimationClip): AnimationClip {
+  const tracks = clip.tracks.filter((t) => {
+    const boneName = t.name.split('.')[0];
+    return !DIGIT_BONE_NAMES.has(boneName);
+  });
+  return new AnimationClip(clip.name, clip.duration, tracks);
+}
+
+/**
+ * Builds a clean bone-only `Group` for either `mpfb-123` (full skeleton) or `fps-56` (56-bone subset).
+ * Expects `sourceSkeleton` to be in its rest pose with up-to-date world matrices.
+ */
+export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeRigProfile = 'mpfb-123'): Group {
+  const rootGroup = new Group();
+  rootGroup.name = rig === 'fps-56' ? 'ParahumanFPS56Rig' : 'ParahumanMPFB123Rig';
+  const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
+  sourceSkeleton.bones[0]?.updateMatrixWorld(true);
+
+  if (rig === 'fps-56') {
+    const dstByName = new Map<string, Bone>();
+    for (const spec of FPS_56_BONE_SPECS) {
+      const src = srcByName.get(spec.name);
+      if (!src) continue;
+      const dst = new Bone();
+      dst.name = spec.name;
+      const srcAnc = spec.parent ? srcByName.get(spec.parent) ?? null : null;
+      const rel = relativeTransform(src, srcAnc);
+      dst.position.copy(rel.pos);
+      dst.quaternion.copy(rel.quat);
+      dst.scale.copy(rel.scale);
+      if (spec.parent && dstByName.has(spec.parent)) {
+        dstByName.get(spec.parent)!.add(dst);
+      } else {
+        rootGroup.add(dst);
+      }
+      dstByName.set(spec.name, dst);
+    }
+    rootGroup.updateMatrixWorld(true);
+    return rootGroup;
+  }
+
+  // Full mpfb-123 skeleton clone (bones only, zero meshes)
+  const dstBySrc = new Map<Bone, Bone>();
+  for (const src of sourceSkeleton.bones) {
+    const dst = new Bone();
+    dst.name = src.name;
+    dst.position.copy(src.position);
+    dst.quaternion.copy(src.quaternion);
+    dst.scale.copy(src.scale);
+    dstBySrc.set(src, dst);
+  }
+  for (const src of sourceSkeleton.bones) {
+    const dst = dstBySrc.get(src)!;
+    const par = src.parent;
+    if (par && (par as Bone).isBone && dstBySrc.has(par as Bone)) {
+      dstBySrc.get(par as Bone)!.add(dst);
+    } else {
+      rootGroup.add(dst);
+    }
+  }
+  rootGroup.updateMatrixWorld(true);
+  return rootGroup;
+}
+
+/**
+ * Patches a binary GLB's JSON chunk to attach `asset.extras` and/or per-animation `extras`
+ * (e.g. `marks`, `events`) cleanly without touching the BIN chunk.
+ */
+export function patchGlbExtras(
+  glbBuffer: ArrayBuffer,
+  options: {
+    assetExtras?: Record<string, unknown>;
+    animationExtras?: Array<Record<string, unknown> | undefined>;
+  },
+): ArrayBuffer {
+  if (!options.assetExtras && !options.animationExtras?.some(Boolean)) return glbBuffer;
+  const view = new DataView(glbBuffer);
+  if (glbBuffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
+    return glbBuffer;
+  }
+  const jsonLen = view.getUint32(12, true);
+  const jsonBytes = new Uint8Array(glbBuffer, 20, jsonLen);
+  const doc = JSON.parse(new TextDecoder().decode(jsonBytes)) as {
+    asset?: { extras?: Record<string, unknown> };
+    animations?: Array<{ extras?: Record<string, unknown> }>;
+  };
+
+  if (options.assetExtras) {
+    doc.asset = doc.asset ?? {};
+    doc.asset.extras = { ...(doc.asset.extras ?? {}), ...options.assetExtras };
+  }
+  if (options.animationExtras && Array.isArray(doc.animations)) {
+    for (let i = 0; i < doc.animations.length; i++) {
+      const ex = options.animationExtras[i];
+      if (ex && Object.keys(ex).length > 0) {
+        doc.animations[i].extras = { ...(doc.animations[i].extras ?? {}), ...ex };
+      }
+    }
+  }
+
+  const encoded = new TextEncoder().encode(JSON.stringify(doc));
+  const paddedJsonLen = (encoded.byteLength + 3) & ~3;
+  const restStart = 20 + jsonLen;
+  const restLen = glbBuffer.byteLength - restStart;
+  const totalLen = 20 + paddedJsonLen + restLen;
+
+  const out = new ArrayBuffer(totalLen);
+  const outBytes = new Uint8Array(out);
+  const outView = new DataView(out);
+  // Header
+  outView.setUint32(0, 0x46546c67, true); // 'glTF'
+  outView.setUint32(4, 2, true);
+  outView.setUint32(8, totalLen, true);
+  // JSON chunk header
+  outView.setUint32(12, paddedJsonLen, true);
+  outView.setUint32(16, 0x4e4f534a, true); // 'JSON'
+  outBytes.set(encoded, 20);
+  for (let i = encoded.byteLength; i < paddedJsonLen; i++) outBytes[20 + i] = 0x20;
+  // Remaining BIN chunk (if present)
+  if (restLen > 0) {
+    outBytes.set(new Uint8Array(glbBuffer, restStart, restLen), 20 + paddedJsonLen);
+  }
+  return out;
+}
+
+/**
+ * Exports one or more clips as a compact skeleton-only binary GLB (no mesh geometry).
+ * Ideal for multi-clip FPS animation packs (`--skeleton-only --rig fps-56 --clips ...`).
+ */
+export async function exportSkeletonOnlyClipsGlb(
+  sourceSkeleton: Skeleton,
+  clips: SkeletonPackClipInput[],
+  options: SkeletonPackExportOptions = {},
+): Promise<ArrayBuffer> {
+  const rig: MotionBakeRigProfile = options.rig ?? 'mpfb-123';
+  const skelRoot = buildSkeletonOnlyRoot(sourceSkeleton, rig);
+
+  const exportClips = clips.map((entry) => {
+    if (rig === 'fps-56') {
+      return remapClipToFps56(entry.clip, sourceSkeleton, {
+        keepDigitsNeutral: options.keepDigitsNeutral,
+      });
+    }
+    return options.keepDigitsNeutral ? stripDigitTracks(entry.clip) : entry.clip.clone();
+  });
+
+  const rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const exporter = new GLTFExporter();
+    exporter.parse(
+      skelRoot,
+      (result) => {
+        if (result instanceof ArrayBuffer) resolve(result);
+        else reject(new Error('Skeleton-only GLB export returned JSON; binary expected'));
+      },
+      (error) => reject(error instanceof Error ? error : new Error(String(error))),
+      { binary: true, animations: exportClips },
+    );
+  });
+
+  return patchGlbExtras(rawGlb, {
+    assetExtras: {
+      rigProfile: rig,
+      boneCount: rig === 'fps-56' ? FPS_56_BONE_SPECS.length : sourceSkeleton.bones.length,
+      skeletonOnly: true,
+      ...(options.assetExtras ?? {}),
+    },
+    animationExtras: clips.map((c) => c.extras),
+  });
+}

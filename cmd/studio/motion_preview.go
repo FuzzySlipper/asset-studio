@@ -22,22 +22,26 @@ import (
 )
 
 type motionPreviewJob struct {
-	Spec      map[string]any `json:"spec"`
-	PacksURL  string         `json:"packsUrl"`
-	Preset    string         `json:"preset,omitempty"`
-	Surface   string         `json:"surface,omitempty"`
-	Quality   string         `json:"quality,omitempty"`
-	Times     []float64      `json:"times"`
-	Views     []string       `json:"views,omitempty"`
-	Azimuth   *float64       `json:"azimuth,omitempty"`
-	Elevation *float64       `json:"elevation,omitempty"`
-	CellSize  int            `json:"cellSize,omitempty"`
-	Title     string         `json:"title,omitempty"`
-	FocusBone string         `json:"focusBone,omitempty"`
-	RefURL    string         `json:"refUrl,omitempty"`
-	RefClip   string         `json:"refClip,omitempty"`
-	RefMode   string         `json:"refMode,omitempty"`
-	ResultURL string         `json:"resultUrl"`
+	Spec             map[string]any `json:"spec"`
+	PacksURL         string         `json:"packsUrl"`
+	ParahumanDataURL string         `json:"parahumanDataUrl,omitempty"`
+	Recipe           map[string]any `json:"recipe,omitempty"`
+	Headless         *bool          `json:"headless,omitempty"`
+	FpsCamera        map[string]any `json:"fpsCamera,omitempty"`
+	Preset           string         `json:"preset,omitempty"`
+	Surface          string         `json:"surface,omitempty"`
+	Quality          string         `json:"quality,omitempty"`
+	Times            []float64      `json:"times"`
+	Views            []string       `json:"views,omitempty"`
+	Azimuth          *float64       `json:"azimuth,omitempty"`
+	Elevation        *float64       `json:"elevation,omitempty"`
+	CellSize         int            `json:"cellSize,omitempty"`
+	Title            string         `json:"title,omitempty"`
+	FocusBone        string         `json:"focusBone,omitempty"`
+	RefURL           string         `json:"refUrl,omitempty"`
+	RefClip          string         `json:"refClip,omitempty"`
+	RefMode          string         `json:"refMode,omitempty"`
+	ResultURL        string         `json:"resultUrl"`
 }
 
 type motionPreviewJobResult struct {
@@ -131,6 +135,9 @@ func runMotionPreview(args []string) error {
 		"--elevation": true, "-elevation": true,
 		"--surface": true, "-surface": true,
 		"--preset": true, "-preset": true,
+		"--recipe": true, "-recipe": true,
+		"--fps-fov": true, "-fps-fov": true,
+		"--fps-near": true, "-fps-near": true,
 		"--quality": true, "-quality": true,
 		"--size": true, "-size": true,
 		"--title": true, "-title": true,
@@ -146,11 +153,15 @@ func runMotionPreview(args []string) error {
 	outPath := fs.String("out", "", "Output contact sheet .png path (required)")
 	atTime := fs.Float64("at", 0, "Single timestamp in seconds")
 	timesStr := fs.String("times", "", "Comma-separated timestamps in seconds (filmstrip)")
-	viewsStr := fs.String("views", "", "Comma-separated view names or sets (turnaround, front, right, back, left, three-quarter-left, three-quarter-right, top)")
+	viewsStr := fs.String("views", "", "Comma-separated view names or sets (turnaround, fps, fps+side, side, front, right, back, left, three-quarter-left, three-quarter-right, top)")
 	azimuth := fs.Float64("azimuth", 0, "Custom camera azimuth in degrees (0 = facing camera, positive = camera moves to character's left)")
 	elevation := fs.Float64("elevation", 8, "Camera elevation in degrees above horizon")
 	surface := fs.String("surface", "mannequin", "Surface mode (stick|mannequin|blockout|styled)")
 	preset := fs.String("preset", "mpfb-wayfarer", "MPFB2 preset ID")
+	recipePath := fs.String("recipe", "", "Optional parahuman.json recipe file (loads body/outfit params, wardrobe, and garment textures)")
+	headless := fs.Bool("headless", false, "Hide head/neck skin & head wardrobe slots (auto-enabled on fps views)")
+	fpsFov := fs.Float64("fps-fov", 75, "Vertical FOV in degrees for fps views")
+	fpsNear := fs.Float64("fps-near", 0.05, "Near clip plane in metres for fps views")
 	quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
 	cellSize := fs.Int("size", 384, "Cell size in pixels")
 	title := fs.String("title", "", "Optional contact sheet title")
@@ -242,18 +253,49 @@ func runMotionPreview(args []string) error {
 	}
 	baseURL := "http://" + ln.Addr().String()
 
+	var recipeDoc map[string]any
+	if strings.TrimSpace(*recipePath) != "" {
+		rAbs, err := filepath.Abs(*recipePath)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(rAbs)
+		if err != nil {
+			return fmt.Errorf("read --recipe %s: %w", rAbs, err)
+		}
+		if err := json.Unmarshal(raw, &recipeDoc); err != nil {
+			return fmt.Errorf("parse --recipe %s: %w", rAbs, err)
+		}
+		if !visited["surface"] {
+			*surface = "styled"
+		}
+	}
+
+	dataRoot := filepath.Join(repoRoot, "packages", "parahuman-data")
 	job := motionPreviewJob{
-		Spec:      spec,
-		PacksURL:  baseURL + "/packs/",
-		Preset:    *preset,
-		Surface:   *surface,
-		Quality:   *quality,
-		Times:     times,
-		Views:     views,
-		CellSize:  *cellSize,
-		Title:     *title,
-		FocusBone: *focusBone,
-		ResultURL: baseURL + "/result",
+		Spec:             spec,
+		PacksURL:         baseURL + "/packs/",
+		ParahumanDataURL: baseURL + "/parahuman-data/",
+		Recipe:           recipeDoc,
+		Preset:           *preset,
+		Surface:          *surface,
+		Quality:          *quality,
+		Times:            times,
+		Views:            views,
+		CellSize:         *cellSize,
+		Title:            *title,
+		FocusBone:        *focusBone,
+		ResultURL:        baseURL + "/result",
+	}
+	if visited["headless"] {
+		h := *headless
+		job.Headless = &h
+	}
+	if visited["fps-fov"] || visited["fps-near"] {
+		job.FpsCamera = map[string]any{
+			"fovDeg": *fpsFov,
+			"nearM":  *fpsNear,
+		}
 	}
 	if refAbs != "" {
 		job.RefURL = baseURL + "/ref.glb"
@@ -294,6 +336,9 @@ func runMotionPreview(args []string) error {
 		http.ServeFile(w, r, bundlePath)
 	})
 	mux.Handle("/packs/", http.StripPrefix("/packs/", http.FileServer(http.Dir(pDir))))
+	if info, err := os.Stat(dataRoot); err == nil && info.IsDir() {
+		mux.Handle("/parahuman-data/", http.StripPrefix("/parahuman-data/", http.FileServer(http.Dir(dataRoot))))
+	}
 	if refAbs != "" {
 		mux.HandleFunc("/ref.glb", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "model/gltf-binary")

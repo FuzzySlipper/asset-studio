@@ -26,6 +26,12 @@ import {
   type Object3D,
 } from 'three';
 import { createCollisionChecker } from './collision.js';
+import {
+  computeFpsEyePosition,
+  defaultFpsCameraConfig,
+  fpsCameraBasis,
+  type FpsCameraConfig,
+} from './fps.js';
 import { compileMotion, evaluateMotionAt, type MotionSpec } from './spec.js';
 import type { ClampReport, ControlRig } from './control-rig.js';
 import type { ControlValues } from './types.js';
@@ -36,22 +42,27 @@ export interface PreviewView {
   azimuth: number;
   /** Degrees above the horizon. */
   elevation: number;
+  /** `'fps'` places the camera at the character's eye looking forward (`+Z`) with game FOV/near plane. */
+  mode?: 'orbit' | 'fps';
 }
 
 /** Named directions. Elevation 8 gives a slight look-down so the ground grid reads. */
-export const PREVIEW_VIEWS: Record<string, { azimuth: number; elevation: number }> = {
+export const PREVIEW_VIEWS: Record<string, { azimuth: number; elevation: number; mode?: 'orbit' | 'fps' }> = {
   front: { azimuth: 0, elevation: 8 },
   'three-quarter-left': { azimuth: 45, elevation: 8 },
   left: { azimuth: 90, elevation: 8 },
   back: { azimuth: 180, elevation: 8 },
   right: { azimuth: -90, elevation: 8 },
+  side: { azimuth: -90, elevation: 8 },
   'three-quarter-right': { azimuth: -45, elevation: 8 },
   top: { azimuth: 0, elevation: 89 },
+  fps: { azimuth: 0, elevation: 0, mode: 'fps' },
 };
 
 export const PREVIEW_VIEW_SETS: Record<string, string[]> = {
   turnaround: ['front', 'right', 'back', 'left'],
   'turnaround-8': ['front', 'three-quarter-right', 'right', 'back', 'left', 'three-quarter-left'],
+  'fps+side': ['fps', 'side'],
 };
 
 /**
@@ -67,7 +78,7 @@ export function resolvePreviewViews(names: string[] = [], azimuth?: number, elev
       const known = [...Object.keys(PREVIEW_VIEWS), ...Object.keys(PREVIEW_VIEW_SETS)].join(', ');
       throw new Error(`unknown preview view "${name}" (known: ${known})`);
     }
-    out.push({ label: name, azimuth: v.azimuth, elevation: elevation ?? v.elevation });
+    out.push({ label: name, azimuth: v.azimuth, elevation: v.mode === 'fps' ? v.elevation : (elevation ?? v.elevation), mode: v.mode });
   }
   if (azimuth !== undefined && Number.isFinite(azimuth)) {
     const el = elevation ?? 8;
@@ -94,6 +105,10 @@ export interface MotionPreviewOptions {
   renderer?: WebGLRenderer;
   /** Optional bone name to frame closely (e.g. `hand_r`, `head`) instead of full body. */
   focusBone?: string;
+  /** Optional game-matched FPS camera config for `fps` views. */
+  fpsCamera?: Partial<FpsCameraConfig>;
+  /** Optional explicit rest-space eye anchor for `fps` views. */
+  eyeAnchorRest?: Vector3;
   /** Optional reference clip rendered on a second character as a translucent overlay or side-by-side. */
   reference?: {
     root: Object3D;
@@ -294,27 +309,98 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
     views.forEach((view, viewIdx) => {
       const row = filmstrip ? Math.floor(timeIdx / cols) : timeIdx;
       const col = filmstrip ? timeIdx % cols : viewIdx;
-      const az = (view.azimuth * Math.PI) / 180;
-      const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
-      camera.position.set(
-        sphere.center.x + dist * Math.cos(el) * Math.sin(az),
-        sphere.center.y + dist * Math.sin(el),
-        sphere.center.z + dist * Math.cos(el) * Math.cos(az),
-      );
-      camera.up.set(0, 1, 0);
-      camera.lookAt(sphere.center);
-      camera.updateProjectionMatrix();
-      renderer.render(scene, camera);
       const x = col * cellSize;
       const y = HEADER + row * (cellSize + LABEL);
-      ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
+
+      let camFov = fov;
+      let camTarget = sphere.center.clone();
+      if (view.mode === 'fps') {
+        const fpsCfg = defaultFpsCameraConfig(options.fpsCamera);
+        const eye = computeFpsEyePosition(rig, fpsCfg, options.eyeAnchorRest);
+        const { forward, up } = fpsCameraBasis(fpsCfg);
+        camFov = fpsCfg.fovDeg;
+        camTarget = eye.clone().add(forward);
+
+        // Render true aspect-matched (16:9) FPS frame centered inside the square cell
+        const renderW = cellSize;
+        const renderH = Math.max(64, Math.min(cellSize, Math.round(cellSize / fpsCfg.aspect)));
+        const padY = Math.floor((cellSize - renderH) / 2);
+        renderer.setSize(renderW, renderH, false);
+        camera.fov = fpsCfg.fovDeg;
+        camera.aspect = renderW / renderH;
+        camera.near = fpsCfg.nearM;
+        camera.far = fpsCfg.farM;
+        camera.position.copy(eye);
+        camera.up.copy(up);
+        camera.lookAt(camTarget);
+        camera.updateProjectionMatrix();
+        renderer.render(scene, camera);
+
+        ctx.fillStyle = '#0d0f14';
+        ctx.fillRect(x, y, cellSize, cellSize);
+        ctx.drawImage(renderer.domElement, 0, 0, renderW, renderH, x, y + padY, renderW, renderH);
+
+        // 16:9 frame border + safe-zone + crosshair reticle
+        ctx.strokeStyle = 'rgba(99, 179, 237, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + padY + 0.5, renderW - 1, renderH - 1);
+        if (fpsCfg.safeZone) {
+          const sx = Math.round(renderW * 0.1);
+          const sy = Math.round(renderH * 0.1);
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+          ctx.strokeRect(x + sx + 0.5, y + padY + sy + 0.5, renderW - sx * 2 - 1, renderH - sy * 2 - 1);
+          ctx.restore();
+        }
+        if (fpsCfg.crosshair) {
+          const cx = x + renderW * 0.5;
+          const cy = y + padY + renderH * 0.5;
+          ctx.strokeStyle = 'rgba(120, 255, 160, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(cx - 8, cy); ctx.lineTo(cx - 2.5, cy);
+          ctx.moveTo(cx + 2.5, cy); ctx.lineTo(cx + 8, cy);
+          ctx.moveTo(cx, cy - 8); ctx.lineTo(cx, cy - 2.5);
+          ctx.moveTo(cx, cy + 2.5); ctx.lineTo(cx, cy + 8);
+          ctx.stroke();
+        }
+
+        // Restore square orbit renderer dimensions
+        renderer.setSize(cellSize, cellSize, false);
+        camera.fov = fov;
+        camera.aspect = 1;
+        camera.near = 0.01;
+        camera.far = 100;
+      } else {
+        const az = (view.azimuth * Math.PI) / 180;
+        const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
+        camera.fov = fov;
+        camera.aspect = 1;
+        camera.near = 0.01;
+        camera.far = 100;
+        camera.position.set(
+          sphere.center.x + dist * Math.cos(el) * Math.sin(az),
+          sphere.center.y + dist * Math.sin(el),
+          sphere.center.z + dist * Math.cos(el) * Math.cos(az),
+        );
+        camera.up.set(0, 1, 0);
+        camera.lookAt(sphere.center);
+        camera.updateProjectionMatrix();
+        renderer.render(scene, camera);
+        ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
+      }
 
       // Label strip under the cell.
       ctx.fillStyle = '#1f2228';
       ctx.fillRect(x, y + cellSize, cellSize, LABEL);
       ctx.font = '12px sans-serif';
       ctx.fillStyle = '#cfd3da';
-      ctx.fillText(`t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`, x + 6, y + cellSize + LABEL / 2);
+      const viewDesc =
+        view.mode === 'fps'
+          ? `t=${t.toFixed(2)}s · fps (fov ${fmt(camFov)}° 16:9)`
+          : `t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`;
+      ctx.fillText(viewDesc, x + 6, y + cellSize + LABEL / 2);
       if (pose.overlaps.length) {
         ctx.fillStyle = 'rgba(200,40,40,0.85)';
         ctx.fillRect(x, y, cellSize, 18);
@@ -331,7 +417,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         col,
         time: t,
         view,
-        camera: { position: r3(camera.position), target: r3(sphere.center), fov },
+        camera: { position: r3(camera.position), target: r3(camTarget), fov: camFov },
         values: pose.values,
         clamps: pose.clamps,
         overlaps: pose.overlaps,

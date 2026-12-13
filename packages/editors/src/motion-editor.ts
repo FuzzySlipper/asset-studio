@@ -53,10 +53,12 @@ import {
   MotionClothLab,
   renderClothLabPanel,
 } from './motion-cloth-lab.js';
+import { MotionFpsLab } from './motion-fps-lab.js';
+import { buildParahumanFromRecipe, type ParahumanRecipeInput } from './parahuman-recipe-loader.js';
 
 export type { MotionAuthorSavePayload } from './motion-author-panel.js';
 export type { MotionSpec } from '@asset-studio/motion';
-export type MotionEditorTab = 'rig' | 'weights' | 'animate' | 'author' | 'cloth' | 'compose';
+export type MotionEditorTab = 'rig' | 'weights' | 'animate' | 'author' | 'fps' | 'cloth' | 'compose';
 
 export interface MotionClipEntry {
   id: string;
@@ -89,6 +91,8 @@ export interface MotionEditorOptions {
   packsUrl?: string;
   /** Optional base URL to MPFB2 parahuman .aspack files (e.g. '/parahuman-data/packs'). */
   parahumanPacksUrl?: string;
+  /** Optional base URL to parahuman-data root (serves wardrobe/ and garments/ for full textured recipes). */
+  parahumanDataUrl?: string;
   /** Initial rig template when rigging an unskinned mesh. Defaults to Human. */
   skeletonType?: SkeletonType;
   /** Optional callback invoked when the user exports a rigged/animated GLB. */
@@ -105,6 +109,7 @@ export interface MotionEditorOptions {
 export interface MotionEditorHandle extends ViewportHandle {
   loadModel(source: string | ArrayBuffer, name?: string): Promise<void>;
   loadParahuman(presetId?: string, surfaceMode?: SurfaceMode): Promise<void>;
+  loadParahumanRecipe(recipe: ParahumanRecipeInput, label?: string): Promise<void>;
   setParahumanSurfaceMode(mode: SurfaceMode): void;
   loadProceduralMannequin(): void;
   importClips(source: string | ArrayBuffer, label?: string, onlyClipName?: string): Promise<number>;
@@ -170,6 +175,9 @@ export function mountMotionEditor(
   let parahumanHeadless = false;
   let fpsCamActive = false;
   const parahumanPacksUrl = options.parahumanPacksUrl?.replace(/\/+$/, '') ?? '';
+  const parahumanDataUrl =
+    options.parahumanDataUrl?.replace(/\/+$/, '') ??
+    (parahumanPacksUrl.endsWith('/packs') ? parahumanPacksUrl.slice(0, -'/packs'.length) : '');
 
   // Retarget diagnostics controls
   let rootCorrectionXDeg = 0;
@@ -337,6 +345,7 @@ export function mountMotionEditor(
             <button class="as-ed-tab" data-tab="weights">Weights</button>
             <button class="as-ed-tab" data-tab="animate">Animate</button>
             <button class="as-ed-tab" data-tab="author">Author</button>
+            <button class="as-ed-tab" data-tab="fps" title="First-person 16:9 PiP/Split camera, weapon mounting, off-hand IK lock, grips, marks & FPS staging">FPS Lab</button>
             <button class="as-ed-tab" data-tab="cloth" title="Live WebGPU NeDO cloth simulation & parameter lab">Cloth Lab</button>
             <button class="as-ed-tab" data-tab="compose">Compose &amp; Export</button>
           </div>
@@ -611,33 +620,17 @@ export function mountMotionEditor(
     fpsCamActive = Boolean(enabled);
     if (fpsCamActive && activeParahuman) {
       setMotionHeadless(true);
-      camera.fov = 72;
-      camera.near = 0.03;
-      camera.updateProjectionMatrix();
-      activeParahuman.root.updateMatrixWorld(true);
-      const eye = new THREE.Vector3();
-      try {
-        const eL = activeParahuman.getLandmarkWorld('eye.L');
-        const eR = activeParahuman.getLandmarkWorld('eye.R');
-        eye.copy(eL).add(eR).multiplyScalar(0.5);
-      } catch {
-        activeParahuman.getEyeAnchorRest(eye);
-      }
-      camera.position.set(eye.x, eye.y, eye.z + 0.06);
-      orbit.target.set(eye.x, eye.y - 0.22, eye.z + 0.58);
-      orbit.update();
+      fpsLab.setViewportMode(fpsLab.viewportMode === 'off' ? 'pip' : fpsLab.viewportMode);
     } else {
       fpsCamActive = false;
-      camera.fov = 42;
-      camera.near = 0.02;
-      camera.updateProjectionMatrix();
-      fitCamera();
+      fpsLab.setViewportMode('off');
     }
     syncParahumanToolbar();
   }
 
   function disposeActiveParahuman(): void {
     clothLab.stop();
+    fpsLab.detachProp();
     if (activeParahuman) {
       activeParahuman.root.removeFromParent();
       activeParahuman.dispose();
@@ -1057,6 +1050,103 @@ export function mountMotionEditor(
     }
   }
 
+  async function loadParahumanRecipe(recipe: ParahumanRecipeInput, label?: string): Promise<void> {
+    const title = label || recipe.preset || 'Parahuman Recipe';
+    setStatus(`Loading textured Parahuman recipe "${title}"...`, true);
+    try {
+      if (!isMpfbPackLoaded('mesh') || !isMpfbPackLoaded('skeleton')) {
+        if (!parahumanPacksUrl) {
+          setStatus('Parahuman packs URL not configured (pass parahuman-packs-url attribute)');
+          return;
+        }
+        await initMpfbPacksFromUrl(parahumanPacksUrl);
+      }
+
+      stopPlayback();
+      clothLab.stop();
+      authorPanel.dispose();
+      disposeActiveParahuman();
+      weightPaintManager.clear();
+
+      parahumanPresetId = recipe.preset || parahumanPresetId;
+      parahumanSurfaceMode = recipe.surface ?? 'styled';
+      if (recipe.headless !== undefined) parahumanHeadless = Boolean(recipe.headless);
+
+      const built = await buildParahumanFromRecipe(recipe, {
+        surfaceMode: parahumanSurfaceMode,
+        quality: recipe.quality ?? 'medium',
+        headless: parahumanHeadless,
+        wardrobeUrl: parahumanDataUrl ? `${parahumanDataUrl}/wardrobe` : undefined,
+        garmentsUrl: parahumanDataUrl ? `${parahumanDataUrl}/garments` : undefined,
+      });
+      const human = built.human;
+
+      activeParahuman = human;
+      modelName = title;
+      activeArmature = human.root;
+      activeSkeleton = human.skeleton.skeleton;
+      targetRestTransforms = RetargetUtils.capture_bone_rest_transforms(activeSkeleton);
+      skinnedMeshes = collectSkinnedMeshesFromRoot(human.root);
+      isSkinned = true;
+      importedRigNative = true;
+
+      clearGroup(modelGroup);
+      clearGroup(rigGroup);
+      clearGroup(skinnedGroup);
+      clearGroup(heatmapGroup);
+      skinnedGroup.add(human.root);
+      modelGroup.visible = false;
+      rigGroup.visible = false;
+      skinnedGroup.visible = true;
+      showWeightHeatmap = false;
+      toggleHeatmapBtn.classList.remove('active');
+      headPlaneHelper.visible = false;
+      gizmo.detach();
+      gizmo.getHelper().visible = false;
+
+      const builtinAuthored = buildBuiltinParahumanClips(human);
+      const authoredList: MotionClipEntry[] = builtinAuthored.map(({ spec, clip }) => ({
+        id: makeClipId(),
+        name: spec.name ?? clip.name,
+        clip,
+        source: 'builtin',
+        selectedForExport: true,
+        motionSpec: spec,
+      }));
+      if (authoredList.length > 0) {
+        clips = authoredList;
+        activeClipId = authoredList[0].id;
+      }
+      lastBoneMappingEntries = [];
+      lastRetargetSummary = `Recipe "${title}" (${built.appliedWardrobe.length} wardrobe, ${built.appliedTextures.length} textures)`;
+
+      selectedBoneName = activeSkeleton.bones.find((b) => b.name === 'pelvis')?.name ?? activeSkeleton.bones[0]?.name ?? '';
+      authorPanel.resetRigRef();
+      fpsLab.syncMountedProp();
+      syncParahumanToolbar();
+      rebuildSkeletonHelper();
+      applyWireframeFlag();
+      if (activeTab !== 'author' && activeTab !== 'fps') {
+        activeTab = 'animate';
+        syncTabButtons();
+      }
+      if (activeTab === 'author' || activeTab === 'fps') {
+        stopPlayback();
+        authorPanel.syncRig();
+      } else {
+        playActiveClip();
+      }
+      fitCamera();
+      setStatus(
+        `Loaded recipe "${title}" (${built.appliedWardrobe.length} wardrobe, ${built.appliedTextures.length} textures)${built.warnings.length ? ` · ${built.warnings.length} warning(s)` : ''}`,
+      );
+      renderSidebar();
+      notifyState();
+    } catch (err) {
+      setStatus(`Recipe load failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   function setParahumanSurfaceMode(mode: SurfaceMode): void {
     parahumanSurfaceMode = mode;
     if (!activeParahuman) return;
@@ -1378,7 +1468,7 @@ export function mountMotionEditor(
       } else {
         selectBone(selectedBoneName);
       }
-    } else if (tab === 'author') {
+    } else if (tab === 'author' || tab === 'fps') {
       clothLab.stop();
       stopPlayback();
       gizmo.detach();
@@ -1545,6 +1635,27 @@ export function mountMotionEditor(
     setStatus,
   });
 
+  const fpsLab = new MotionFpsLab({
+    viewportEl,
+    getHuman: () => activeParahuman,
+    getControlRig: () => authorPanel.getRig(),
+    getActiveSpec: () => authorPanel.getSpec(),
+    setActiveSpec: (spec) => authorPanel.loadSpec(spec),
+    getCurrentTime: () => authorPanel.getCurrentTime(),
+    applyAuthorControls: (patch, keyframe) => {
+      authorPanel.applyControlPatch(patch, keyframe);
+    },
+    getCurrentAuthorValues: () => (activeParahuman ? authorPanel.getCurrentValues() : null),
+    setHeadless: setMotionHeadless,
+    onStatus: setStatus,
+    onRefreshUI: () => {
+      fpsCamActive = fpsLab.viewportMode !== 'off';
+      syncParahumanToolbar();
+      if (activeTab === 'fps') renderSidebar();
+    },
+  });
+  authorPanel.setPhaseStepper((dt, spec) => fpsLab.stepPhaseWarpedTime(dt, spec));
+
   async function openClipInAuthor(entry: MotionClipEntry): Promise<void> {
     if (!activeParahuman) {
       await loadParahuman(parahumanPresetId, 'mannequin');
@@ -1598,6 +1709,10 @@ export function mountMotionEditor(
   function renderSidebar(): void {
     if (activeTab === 'author') {
       authorPanel.mount(sidebarEl);
+      return;
+    }
+    if (activeTab === 'fps') {
+      fpsLab.renderPanel(sidebarEl);
       return;
     }
     if (activeTab === 'cloth') {
@@ -2371,7 +2486,7 @@ export function mountMotionEditor(
     const dt = Math.min(clock.getDelta(), 0.1);
     orbit.update();
 
-    if (activeTab === 'author') {
+    if (activeTab === 'author' || activeTab === 'fps') {
       authorPanel.tick(dt);
     } else if (mixer && activeAction && isSkinned) {
       if (isPlaying) {
@@ -2394,7 +2509,7 @@ export function mountMotionEditor(
       skeletonHelper.updateMatrixWorld(true);
     }
 
-    renderer.render(scene, camera);
+    fpsLab.renderWithViewport(renderer, scene, camera, viewportEl.clientWidth, viewportEl.clientHeight);
   };
 
   // Boot initial scene
@@ -2411,6 +2526,7 @@ export function mountMotionEditor(
   return {
     loadModel,
     loadParahuman,
+    loadParahumanRecipe,
     setParahumanSurfaceMode,
     loadProceduralMannequin,
     importClips,
@@ -2455,6 +2571,7 @@ export function mountMotionEditor(
       window.removeEventListener('pointerup', onPointerUp);
       stopPlayback();
       clothLab.dispose();
+      fpsLab.dispose();
       authorPanel.dispose();
       disposeActiveParahuman();
       skeletonHelper?.dispose?.();
@@ -2470,7 +2587,7 @@ export class AsMotionEditorElement extends HTMLElement {
   private handle: MotionEditorHandle | null = null;
 
   static get observedAttributes(): string[] {
-    return ['src', 'skeleton-type', 'packs-url', 'parahuman-packs-url'];
+    return ['src', 'skeleton-type', 'packs-url', 'parahuman-packs-url', 'parahuman-data-url'];
   }
 
   get editor(): MotionEditorHandle | null {
@@ -2483,11 +2600,13 @@ export class AsMotionEditorElement extends HTMLElement {
     const src = this.getAttribute('src') ?? undefined;
     const packsUrl = this.getAttribute('packs-url') ?? undefined;
     const parahumanPacksUrl = this.getAttribute('parahuman-packs-url') ?? undefined;
+    const parahumanDataUrl = this.getAttribute('parahuman-data-url') ?? undefined;
     const skelAttr = (this.getAttribute('skeleton-type') as SkeletonType | null) ?? SkeletonType.Human;
     this.handle = mountMotionEditor(this, {
       modelSrc: src,
       packsUrl,
       parahumanPacksUrl,
+      parahumanDataUrl,
       skeletonType: skelAttr,
     });
   }

@@ -503,46 +503,80 @@ func runParahuman(args []string) error {
 		quality := fs.String("quality", "medium", "Mesh quality (low|medium|high)")
 		surface := fs.String("surface", "mannequin", "Surface mode (stick|mannequin|blockout|styled)")
 		pose := fs.String("pose", "portrait", "Pose preset name")
-		configJSON := fs.String("config-json", "", "Optional JSON file (e.g. orbit/rusty_human.json) with preset/params/pose/guide_surface")
+		configJSON := fs.String("config-json", "", "Optional JSON file (e.g. orbit/rusty_human.json or parahuman.json)")
+		recipeJSON := fs.String("recipe", "", "Optional parahuman.json recipe path (alias for --config-json)")
+		headless := fs.Bool("headless", false, "Hide head/neck skin & head attachments for first-person rigs")
+		onlyVisible := fs.Bool("only-visible", false, "Omit hidden meshes from exported GLB (auto-enabled by --headless)")
+		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex (e.g. 4 for JOINTS_0/WEIGHTS_0 only)")
 		outPath := fs.String("out", "", "Output .glb path")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(subArgs)
+
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
 		if *outPath == "" {
 			return fmt.Errorf("--out is required")
 		}
 		rpcParams := map[string]any{
-			"preset":  *preset,
-			"quality": *quality,
-			"surface": *surface,
-			"pose":    *pose,
-			"out":     *outPath,
+			"preset":   *preset,
+			"quality":  *quality,
+			"surface":  *surface,
+			"pose":     *pose,
+			"out":      *outPath,
+			"headless": *headless,
 		}
-		if *configJSON != "" {
-			raw, err := os.ReadFile(*configJSON)
+		if visited["only-visible"] {
+			rpcParams["onlyVisible"] = *onlyVisible
+		} else if *headless {
+			rpcParams["onlyVisible"] = true
+		}
+		if *maxWeights > 0 {
+			rpcParams["maxWeights"] = *maxWeights
+		}
+		cfgFile := *recipeJSON
+		if cfgFile == "" {
+			cfgFile = *configJSON
+		}
+		if cfgFile != "" {
+			raw, err := os.ReadFile(cfgFile)
 			if err != nil {
-				return fmt.Errorf("read --config-json %s: %w", *configJSON, err)
+				return fmt.Errorf("read recipe/config %s: %w", cfgFile, err)
 			}
 			var cfg map[string]any
 			if err := json.Unmarshal(raw, &cfg); err != nil {
-				return fmt.Errorf("parse --config-json %s: %w", *configJSON, err)
+				return fmt.Errorf("parse recipe/config %s: %w", cfgFile, err)
 			}
-			if p, ok := cfg["preset"].(string); ok && p != "" {
+			if p, ok := cfg["preset"].(string); ok && p != "" && !visited["preset"] {
 				rpcParams["preset"] = p
 			}
-			if q, ok := cfg["quality"].(string); ok && q != "" {
+			if q, ok := cfg["quality"].(string); ok && q != "" && !visited["quality"] {
 				rpcParams["quality"] = q
 			}
-			if gs, ok := cfg["guide_surface"].(string); ok && gs != "" {
-				rpcParams["surface"] = gs
-			} else if s, ok := cfg["surface"].(string); ok && s != "" {
-				rpcParams["surface"] = s
+			if cq, ok := cfg["clothQuality"].(string); ok && cq != "" {
+				rpcParams["clothQuality"] = cq
 			}
-			if po, ok := cfg["pose"]; ok && po != nil {
+			if g, ok := cfg["gender"].(string); ok && g != "" {
+				rpcParams["gender"] = g
+			}
+			if !visited["surface"] {
+				if gs, ok := cfg["guide_surface"].(string); ok && gs != "" {
+					rpcParams["surface"] = gs
+				} else if s, ok := cfg["surface"].(string); ok && s != "" {
+					rpcParams["surface"] = s
+				}
+			}
+			if po, ok := cfg["pose"]; ok && po != nil && !visited["pose"] {
 				rpcParams["pose"] = po
 			}
 			if pr, ok := cfg["params"]; ok && pr != nil {
 				rpcParams["params"] = pr
+			}
+			if hl, ok := cfg["headless"].(bool); ok && hl && !visited["headless"] {
+				rpcParams["headless"] = true
+				if !visited["only-visible"] {
+					rpcParams["onlyVisible"] = true
+				}
 			}
 		}
 		var out map[string]any
@@ -552,7 +586,8 @@ func runParahuman(args []string) error {
 		if *asJSON {
 			return writeJSON(out)
 		}
-		fmt.Printf("Exported Parahuman GLB -> %s (%v bytes)\n", out["out"], out["bytes"])
+		fmt.Printf("Exported Parahuman GLB -> %s (%v bytes, headless=%v, onlyVisible=%v, maxWeights=%v)\n",
+			out["out"], out["bytes"], out["headless"], out["onlyVisible"], out["maxWeights"])
 		return nil
 
 	case "export-vdtm":

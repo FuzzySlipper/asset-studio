@@ -170,9 +170,11 @@ async function getOrBuildHuman(req: Record<string, unknown>): Promise<HumanModel
       wig,
       textures: false,
       seed: 1,
+      headless: Boolean(req.headless),
     });
     cachedKey = key;
   }
+  cachedHuman.setHeadless(Boolean(req.headless));
   const pose = req.pose;
   if (typeof pose === 'string' && pose) {
     cachedHuman.setPose(pose as PoseName);
@@ -276,6 +278,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         const v = human.getLandmarkWorld(lm.id);
         landmarks[lm.id] = [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))];
       }
+      const fp = human.getFirstPersonAnchors();
       return {
         rigProfile: human.rigProfile,
         heightM: Number(human.anatomy.height.toFixed(4)),
@@ -284,7 +287,13 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         triangles: surf.faces.length / 3,
         surfaceMode: human.surfaceMode,
         quality: human.quality,
+        headless: human.headless,
         landmarks,
+        firstPersonAnchors: {
+          eyeAnchorRest: fp.eyeAnchorRest.toArray().map((n) => Number(n.toFixed(4))),
+          shoulderLRest: fp.shoulderLRest.toArray().map((n) => Number(n.toFixed(4))),
+          shoulderRRest: fp.shoulderRRest.toArray().map((n) => Number(n.toFixed(4))),
+        },
       };
     }
 
@@ -292,10 +301,20 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const outPath = String(params.out || '');
       if (!outPath) throw new Error('parahuman.export_glb requires params.out');
       const human = await getOrBuildHuman(params);
-      const glb = await human.exportGLB();
+      const onlyVisible =
+        typeof params.onlyVisible === 'boolean' ? params.onlyVisible : Boolean(params.headless);
+      const maxWeights =
+        typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : undefined;
+      const glb = await human.exportGLB({ onlyVisible, maxWeights });
       fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
       fs.writeFileSync(outPath, Buffer.from(glb));
-      return { out: path.resolve(outPath), bytes: glb.byteLength };
+      return {
+        out: path.resolve(outPath),
+        bytes: glb.byteLength,
+        headless: human.headless,
+        onlyVisible,
+        maxWeights: maxWeights ?? null,
+      };
     }
 
     case 'parahuman.export_vdtm': {

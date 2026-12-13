@@ -4,10 +4,12 @@
  */
 import { applyTwistAndHelperSolve, createHuman, initMpfbPacksFromUrl, presetParams, type SurfaceMode } from '@asset-studio/parahuman';
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
+import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '@asset-studio/editors';
 import {
   renderMotionPreviewSheet,
   resolvePreviewViews,
   runMotion,
+  type FpsCameraConfig,
   type MotionPreviewCell,
   type MotionReport,
   type MotionSpec,
@@ -17,6 +19,14 @@ export interface MotionPreviewJob {
   spec: MotionSpec;
   /** Base URL of the parahuman-data packs. */
   packsUrl: string;
+  /** Optional base URL of the parahuman-data root (serves wardrobe/ and garments/). */
+  parahumanDataUrl?: string;
+  /** Optional full `parahuman.json` recipe (params, wardrobe, garmentTextures, headless). */
+  recipe?: ParahumanRecipeInput;
+  /** Optional headless mode override (hides head/neck skin & head wardrobe slots). */
+  headless?: boolean;
+  /** Optional FPS camera configuration for `fps` views. */
+  fpsCamera?: Partial<FpsCameraConfig>;
   preset?: string;
   surface?: SurfaceMode;
   quality?: 'low' | 'medium' | 'high';
@@ -57,23 +67,41 @@ function humanParams(preset: string): Record<string, unknown> {
 export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<MotionPreviewJobResult> {
   try {
     await initMpfbPacksFromUrl(job.packsUrl);
-    const preset = job.preset || 'mpfb-wayfarer';
-    const human = createHuman({
-      params: humanParams(preset) as never,
-      surfaceMode: job.surface ?? 'mannequin',
-      quality: job.quality ?? 'medium',
-    });
+    const preset = job.preset || job.recipe?.preset || 'mpfb-wayfarer';
+    const dataBase = job.parahumanDataUrl?.replace(/\/+$/, '');
+    const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
+    const hasFpsView = views.some((v) => v.mode === 'fps');
+    const headless = job.headless ?? (hasFpsView ? true : Boolean(job.recipe?.headless));
+
+    let human;
+    if (job.recipe) {
+      const built = await buildParahumanFromRecipe(job.recipe, {
+        surfaceMode: job.surface ?? job.recipe.surface ?? 'styled',
+        quality: job.quality ?? job.recipe.quality ?? 'medium',
+        headless,
+        wardrobeUrl: dataBase ? `${dataBase}/wardrobe` : undefined,
+        garmentsUrl: dataBase ? `${dataBase}/garments` : undefined,
+      });
+      human = built.human;
+    } else {
+      human = createHuman({
+        params: humanParams(preset) as never,
+        surfaceMode: job.surface ?? 'mannequin',
+        quality: job.quality ?? 'medium',
+        headless,
+      });
+    }
     human.root.updateMatrixWorld(true);
     const rig = createParahumanControlRig(human);
     const { report } = runMotion(job.spec, rig, { diagnostics: false });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };
-    const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
     let reference: Parameters<typeof renderMotionPreviewSheet>[0]['reference'];
     if (job.refUrl) {
       const refHuman = createHuman({
         params: humanParams(preset) as never,
         surfaceMode: job.surface ?? 'mannequin',
         quality: job.quality ?? 'medium',
+        headless,
       });
       refHuman.root.updateMatrixWorld(true);
       const loaded = await loadClipForParahuman(job.refUrl, refHuman, { clipName: job.refClip });
@@ -94,6 +122,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       cellSize: job.cellSize,
       title: job.title,
       focusBone: job.focusBone,
+      fpsCamera: job.fpsCamera,
+      eyeAnchorRest: human.getEyeAnchorRest(),
       reference,
     });
     return {

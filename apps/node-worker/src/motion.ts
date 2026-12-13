@@ -7,9 +7,17 @@ import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-stu
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
   compareMotionToClip,
+  defaultFpsPropConfig,
+  exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
+  HAND_GRIP_PRESETS,
+  patchGlbExtras,
   runMotion,
+  stageMotionSpecForFps,
+  validateFpsMotion,
   type ControlRig,
+  type FpsPropPresetId,
+  type MotionBakeRigProfile,
   type MotionSpec,
 } from '@asset-studio/motion';
 
@@ -85,6 +93,7 @@ export async function handleMotion(
         sided: p.kind === 'crouch' ? false : Boolean(p.sided),
         params: p.params ?? {},
       })),
+      gripPresets: Object.values(HAND_GRIP_PRESETS),
     };
   }
 
@@ -110,11 +119,28 @@ export async function handleMotion(
       toleranceDeg: typeof params.tolerance === 'number' && params.tolerance >= 0 ? params.tolerance : 2.0,
       postSolve,
     });
+    let finalSpec = extracted.spec;
+    let fpsStageStats: ReturnType<typeof stageMotionSpecForFps>['stats'] | undefined;
+    if (params.fpsStage === true) {
+      const reachM = typeof params.fpsReach === 'number' && params.fpsReach > 0 ? params.fpsReach : 0.36;
+      const gain = typeof params.fpsGain === 'number' && params.fpsGain > 0 ? params.fpsGain : 0.65;
+      const minClear = typeof params.fpsClearance === 'number' && params.fpsClearance > 0 ? params.fpsClearance : 0.28;
+      const staged = stageMotionSpecForFps(finalSpec, rig, {
+        eyeAnchorRest: human.getEyeAnchorRest(),
+        gain,
+        rightAnchor: [16, -13, reachM],
+        leftAnchor: [-18, -14, reachM],
+        minElbowClearanceM: minClear,
+        toleranceDeg: typeof params.tolerance === 'number' && params.tolerance >= 0 ? params.tolerance : 1.5,
+      });
+      finalSpec = staged.spec;
+      fpsStageStats = staged.stats;
+    }
     let outAbs: string | undefined;
     if (typeof params.out === 'string' && params.out) {
       outAbs = path.resolve(params.out);
       fs.mkdirSync(path.dirname(outAbs), { recursive: true });
-      fs.writeFileSync(outAbs, JSON.stringify(extracted.spec, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(outAbs, JSON.stringify(finalSpec, null, 2) + '\n', 'utf8');
     }
     return {
       ok: extracted.comparison.report.ok,
@@ -125,8 +151,9 @@ export async function handleMotion(
       retargeted: loaded.retargeted,
       mappingSummary: loaded.mappingSummary,
       stats: extracted.stats,
+      fpsStageStats,
       comparison: extracted.comparison,
-      spec: extracted.spec,
+      spec: finalSpec,
     };
   }
 
@@ -158,49 +185,173 @@ export async function handleMotion(
     };
   }
 
-  const { spec, specPath } = readSpec(params);
   const strict = params.strict === true;
   const diagnostics = params.diagnostics !== false;
 
   if (method === 'motion.validate') {
+    const { spec, specPath } = readSpec(params);
     const human = await getHuman(humanReq);
-    const { report } = runMotion(spec, rigFor(human), { strict, diagnostics });
-    return { report, specPath };
+    const rig = rigFor(human);
+    const { report } = runMotion(spec, rig, { strict, diagnostics });
+    let fpsReport: ReturnType<typeof validateFpsMotion> | undefined;
+    if (params.fps === true) {
+      const propId = (typeof params.prop === 'string' ? params.prop : 'none') as FpsPropPresetId;
+      fpsReport = validateFpsMotion(spec, rig, {
+        eyeAnchorRest: human.getEyeAnchorRest(),
+        camera: {
+          fovDeg: typeof params.fpsFov === 'number' && params.fpsFov > 0 ? params.fpsFov : 75,
+          nearM: typeof params.fpsNear === 'number' && params.fpsNear > 0 ? params.fpsNear : 0.05,
+        },
+        prop: propId !== 'none' ? defaultFpsPropConfig(propId) : undefined,
+      });
+      if (strict && !fpsReport.ok) {
+        for (const iss of fpsReport.issues) {
+          if (iss.severity === 'error') report.errors.push(`fps: ${iss.message}`);
+        }
+        report.ok = report.errors.length === 0;
+      }
+    }
+    return { report, fpsReport, specPath };
   }
 
-  // motion.bake
+  // motion.bake (single spec or multi-clip pack)
   const projectDir = typeof params.projectDir === 'string' ? params.projectDir : '';
   let out = typeof params.out === 'string' ? params.out : '';
   if (!out && !projectDir) throw new Error('motion.bake requires params.out (GLB path) or params.projectDir');
-  const human = await getHuman({ ...params, surface: params.surface ?? 'mannequin', quality: params.quality ?? 'medium' });
+
+  const skeletonOnly = params.skeletonOnly === true;
+  const rigProfile: MotionBakeRigProfile = params.rig === 'fps-56' ? 'fps-56' : 'mpfb-123';
+  const keepDigitsNeutral = params.keepDigitsNeutral === true;
+
+  // Support multi-clip batch (`params.clips` = array of `{ spec, specPath }` or paths) or single spec
+  const clipSpecs: Array<{ spec: MotionSpec; specPath?: string }> = [];
+  if (Array.isArray(params.clips) && params.clips.length > 0) {
+    for (const item of params.clips) {
+      if (typeof item === 'string') {
+        const abs = path.resolve(item);
+        clipSpecs.push({ spec: JSON.parse(fs.readFileSync(abs, 'utf8')) as MotionSpec, specPath: abs });
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        if (obj.spec && typeof obj.spec === 'object') {
+          clipSpecs.push({
+            spec: obj.spec as MotionSpec,
+            specPath: typeof obj.specPath === 'string' ? obj.specPath : undefined,
+          });
+        } else {
+          clipSpecs.push({ spec: obj as unknown as MotionSpec });
+        }
+      }
+    }
+  } else {
+    clipSpecs.push(readSpec(params));
+  }
+
+  const human = await getHuman({
+    ...params,
+    surface: skeletonOnly ? 'stick' : (params.surface ?? 'mannequin'),
+    quality: skeletonOnly ? 'low' : (params.quality ?? 'medium'),
+  });
   const rig = rigFor(human);
-  const { report, clip } = runMotion(spec, rig, { strict, diagnostics, bake: true });
-  if (!report.ok || !clip) return { report, specPath };
-  // Project layout: <project>/motions/<id>.glb next to its source <id>.motion.json.
-  if (!out) out = path.join(projectDir, 'motions', `${report.id}.glb`);
-  if (projectDir && !params.specOut) params = { ...params, specOut: path.join(projectDir, 'motions', `${report.id}.motion.json`) };
+
+  const bakedClips: Array<{
+    spec: MotionSpec;
+    specPath?: string;
+    report: ReturnType<typeof runMotion>['report'];
+    clip: NonNullable<ReturnType<typeof runMotion>['clip']>;
+    extras?: Record<string, unknown>;
+  }> = [];
+
+  for (const entry of clipSpecs) {
+    const { report, clip } = runMotion(entry.spec, rig, {
+      strict,
+      diagnostics,
+      bake: true,
+      keepDigitsNeutral: keepDigitsNeutral || entry.spec.keepDigitsNeutral === true,
+    });
+    if (!report.ok || !clip) {
+      return { report, specPath: entry.specPath };
+    }
+    const extras: Record<string, unknown> = { id: report.id };
+    if (entry.spec.marks && Object.keys(entry.spec.marks).length > 0) extras.marks = entry.spec.marks;
+    if (Array.isArray(entry.spec.events) && entry.spec.events.length > 0) extras.events = entry.spec.events;
+    bakedClips.push({ spec: entry.spec, specPath: entry.specPath, report, clip, extras });
+  }
+
+  const primary = bakedClips[0];
+  if (!out) out = path.join(projectDir, 'motions', `${primary.report.id}.glb`);
+  if (projectDir && !params.specOut && bakedClips.length === 1) {
+    params = { ...params, specOut: path.join(projectDir, 'motions', `${primary.report.id}.motion.json`) };
+  }
 
   rig.reset();
   human.root.updateMatrixWorld(true);
-  const glb = await exportGLB(human.root, { animations: [clip] });
+
+  let glb: ArrayBuffer;
+  if (skeletonOnly) {
+    glb = await exportSkeletonOnlyClipsGlb(
+      human.skeleton.skeleton,
+      bakedClips.map((b) => ({ clip: b.clip, extras: b.extras })),
+      { rig: rigProfile, keepDigitsNeutral },
+    );
+  } else {
+    const rawGlb = await exportGLB(human.root, {
+      animations: bakedClips.map((b) => b.clip),
+      onlyVisible: Boolean(params.onlyVisible || params.headless),
+      maxWeights: typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : undefined,
+    });
+    glb = patchGlbExtras(rawGlb, {
+      animationExtras: bakedClips.map((b) => b.extras),
+    });
+  }
+
   const outAbs = path.resolve(out);
   fs.mkdirSync(path.dirname(outAbs), { recursive: true });
   fs.writeFileSync(outAbs, Buffer.from(glb));
 
+  // Write marks/events sidecar if any clip carries marks or events
+  let marksOut: string | undefined;
+  const hasMarksOrEvents = bakedClips.some(
+    (b) => (b.spec.marks && Object.keys(b.spec.marks).length > 0) || (b.spec.events && b.spec.events.length > 0),
+  );
+  if (hasMarksOrEvents) {
+    marksOut = outAbs.replace(/\.glb$/i, '.marks.json');
+    const sidecarDoc = {
+      schema: 'motion-marks/1',
+      rig: skeletonOnly ? rigProfile : primary.report.rig,
+      clips: bakedClips.map((b) => ({
+        id: b.report.id,
+        name: b.clip.name,
+        duration: b.clip.duration,
+        marks: b.spec.marks ?? {},
+        events: b.spec.events ?? [],
+      })),
+    };
+    fs.writeFileSync(marksOut, JSON.stringify(sidecarDoc, null, 2) + '\n', 'utf8');
+  }
+
   let specOut: string | undefined;
-  if (typeof params.specOut === 'string' && params.specOut) {
+  if (typeof params.specOut === 'string' && params.specOut && bakedClips.length === 1) {
     specOut = path.resolve(params.specOut);
-    if (specOut !== specPath) {
+    if (specOut !== primary.specPath) {
       fs.mkdirSync(path.dirname(specOut), { recursive: true });
-      fs.writeFileSync(specOut, JSON.stringify(spec, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(specOut, JSON.stringify(primary.spec, null, 2) + '\n', 'utf8');
     }
   }
   return {
-    report,
-    specPath,
+    report: primary.report,
+    specPath: primary.specPath,
     out: outAbs,
     specOut,
+    marksOut,
+    skeletonOnly,
+    rig: skeletonOnly ? rigProfile : primary.report.rig,
     bytes: glb.byteLength,
-    clip: { name: clip.name, duration: clip.duration, tracks: clip.tracks.length },
+    clip: { name: primary.clip.name, duration: primary.clip.duration, tracks: primary.clip.tracks.length },
+    clips: bakedClips.map((b) => ({
+      id: b.report.id,
+      name: b.clip.name,
+      duration: b.clip.duration,
+      tracks: b.clip.tracks.length,
+    })),
   };
 }

@@ -390,6 +390,72 @@ class MpfbHandCurlControl {
     }
     return new AnimationClip(`hand.spread.${this.side}`, 1, tracks);
   }
+
+  /**
+   * Additive clip for independent index-finger trigger control (`t=0` = -1 extended along guard,
+   * `t=0.5` = 0 neutral, `t=1` = +1 squeezed onto trigger).
+   */
+  toTriggerClip(): AnimationClip {
+    const s = this.side === 'L' ? 'l' : 'r';
+    const times = [0, 0.5, 1];
+    const extendDeg = [-75, -88, -60];
+    const pullDeg = [32, 52, 42];
+    const tracks: QuaternionKeyframeTrack[] = [];
+    for (let segIdx = 0; segIdx < 3; segIdx++) {
+      const bName = `index_${FINGER_SEGMENTS[segIdx]}_${s}`;
+      const axis = this.fingerFlexAxes.get(bName);
+      const lRest = this.rig.restLocalQuat.get(bName);
+      const wRest = this.rig.restWorldQuat.get(bName);
+      if (!axis || !lRest || !wRest) continue;
+      const vals: number[] = [];
+      for (const deg of [extendDeg[segIdx], 0, pullDeg[segIdx]]) {
+        const qModel = new Quaternion().setFromAxisAngle(axis, deg * DEG);
+        const qDeltaLocal = wRest.clone().invert().multiply(qModel).multiply(wRest);
+        const qLocal = lRest.clone().multiply(qDeltaLocal);
+        vals.push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
+      }
+      tracks.push(new QuaternionKeyframeTrack(`${bName}.quaternion`, times, vals));
+    }
+    return new AnimationClip(`hand.trigger.${this.side}`, 1, tracks);
+  }
+
+  /**
+   * Additive clip for independent thumb opposition / pinch (`t=0` = -1 abducted open,
+   * `t=0.5` = 0 neutral, `t=1` = +1 opposed/pinched across palm toward index).
+   */
+  toThumbOpposeClip(): AnimationClip {
+    const s = this.side === 'L' ? 'l' : 'r';
+    const times = [0, 0.5, 1];
+    const openFlexDeg = [-18, -22, -18];
+    const pinchFlexDeg = [26, 36, 32];
+    const openAdductDeg = -28;
+    const pinchAdductDeg = 34;
+    const tracks: QuaternionKeyframeTrack[] = [];
+    for (let segIdx = 0; segIdx < 3; segIdx++) {
+      const bName = `thumb_${FINGER_SEGMENTS[segIdx]}_${s}`;
+      const axis = this.fingerFlexAxes.get(bName);
+      const lRest = this.rig.restLocalQuat.get(bName);
+      const wRest = this.rig.restWorldQuat.get(bName);
+      if (!axis || !lRest || !wRest) continue;
+      const vals: number[] = [];
+      const states: Array<[number, number]> = [
+        [openFlexDeg[segIdx], segIdx === 0 ? openAdductDeg : 0],
+        [0, 0],
+        [pinchFlexDeg[segIdx], segIdx === 0 ? pinchAdductDeg : 0],
+      ];
+      for (const [flexDeg, adductDeg] of states) {
+        const qModel = new Quaternion().setFromAxisAngle(axis, flexDeg * DEG);
+        if (adductDeg !== 0) {
+          qModel.premultiply(new Quaternion().setFromAxisAngle(this.adductAxis, adductDeg * DEG));
+        }
+        const qDeltaLocal = wRest.clone().invert().multiply(qModel).multiply(wRest);
+        const qLocal = lRest.clone().multiply(qDeltaLocal);
+        vals.push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
+      }
+      tracks.push(new QuaternionKeyframeTrack(`${bName}.quaternion`, times, vals));
+    }
+    return new AnimationClip(`hand.thumb.${this.side}`, 1, tracks);
+  }
 }
 
 export interface MpfbBuildBundle {

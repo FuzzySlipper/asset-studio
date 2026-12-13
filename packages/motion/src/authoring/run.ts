@@ -1,12 +1,15 @@
 import { AnimationClip, type KeyframeTrack, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
 import type { ControlRig } from './control-rig.js';
 import { CollisionCollector, createCollisionChecker, type CollisionSummary } from './collision.js';
+import { DIGIT_BONE_NAMES } from './fps-rig.js';
 import {
   ClampCollector,
   compileMotion,
   evaluateMotionAt,
   frameTimes,
   type ClampSummary,
+  type MotionClipMarks,
+  type MotionEventCue,
   type MotionSpec,
 } from './spec.js';
 import type { ControlValues } from './types.js';
@@ -20,6 +23,8 @@ export interface MotionRunOptions {
   diagnostics?: boolean;
   /** Bones reported in diagnostics (defaults to hands, feet and head). */
   diagnosticBones?: Record<string, string>;
+  /** Omit finger bone tracks from baked AnimationClip so engine-side grip shaping controls digits. */
+  keepDigitsNeutral?: boolean;
 }
 
 export interface MotionDiagnosticsFrame {
@@ -40,6 +45,8 @@ export interface MotionReport {
   warnings: string[];
   clamps: ClampSummary[];
   collisions: CollisionSummary[];
+  marks?: MotionClipMarks;
+  events?: MotionEventCue[];
   diagnostics?: MotionDiagnosticsFrame[];
 }
 
@@ -82,6 +89,8 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
     warnings: [...compiled.warnings],
     clamps: [],
     collisions: [],
+    marks: spec?.marks ? { ...spec.marks } : undefined,
+    events: Array.isArray(spec?.events) ? spec.events.map((e) => ({ ...e })) : undefined,
   };
   if (report.errors.length) return { report };
 
@@ -143,9 +152,11 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
   report.ok = report.errors.length === 0;
 
   let clip: AnimationClip | undefined;
+  const keepDigitsNeutral = options.keepDigitsNeutral ?? spec.keepDigitsNeutral ?? false;
   if (options.bake && report.ok) {
     const tracks: KeyframeTrack[] = [];
     bones.forEach((b, i) => {
+      if (keepDigitsNeutral && DIGIT_BONE_NAMES.has(b.name)) return;
       const q = sampledQ[i];
       const p = sampledP[i];
       let qMoves = false;

@@ -45,6 +45,25 @@ export interface PrimitiveLayer {
 
 export type MotionLayer = TrackLayer | PrimitiveLayer;
 
+export interface MotionClipMarks {
+  start?: number;
+  strike?: number;
+  recover?: number;
+  end?: number;
+}
+
+export interface MotionEventCue {
+  time: number;
+  name: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface MotionPhaseTiming {
+  windup: number;
+  commit: number;
+  recovery: number;
+}
+
 export interface MotionSpec {
   schema: typeof MOTION_SPEC_SCHEMA;
   rig: string;
@@ -58,6 +77,12 @@ export interface MotionSpec {
   loop?: boolean;
   /** Base pose: a stance name (default `relaxed`) or a stance plus overrides. */
   stance?: string | { from?: string; values: Record<string, number> };
+  /** Optional gameplay action phase marks (`start`/`strike`/`recover`/`end`, in seconds). */
+  marks?: MotionClipMarks;
+  /** Optional named gameplay cue markers (`MagazineOut`, `Eject`, `Cock`, `Hit`, etc.). */
+  events?: MotionEventCue[];
+  /** When true, baking omits finger bone tracks so engine-side grip shaping owns digits (`digits: "Look"`). */
+  keepDigitsNeutral?: boolean;
   layers: MotionLayer[];
 }
 
@@ -157,6 +182,48 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     else if ('primitive' in layer) compilePrimitive(layer, where, i);
     else errors.push(`${where}: needs "track" or "primitive"`);
   });
+
+  // Validate optional action phase marks (`start`/`strike`/`recover`/`end`)
+  if (s.marks !== undefined) {
+    if (!s.marks || typeof s.marks !== 'object') {
+      errors.push('marks: must be an object with optional start/strike/recover/end timestamps');
+    } else {
+      const order: Array<keyof MotionClipMarks> = ['start', 'strike', 'recover', 'end'];
+      let prevKey: string | null = null;
+      let prevVal = -Infinity;
+      for (const k of order) {
+        const v = s.marks[k];
+        if (v === undefined) continue;
+        if (!isNum(v)) {
+          errors.push(`marks.${k}: must be a finite number`);
+          continue;
+        }
+        if (v < 0 || v > dur + 1e-9) warnings.push(`marks.${k}: time ${v} is outside 0..${dur}`);
+        if (v < prevVal - 1e-9 && prevKey) {
+          warnings.push(`marks.${k} (${v}) precedes marks.${prevKey} (${prevVal})`);
+        }
+        prevKey = k;
+        prevVal = v;
+      }
+    }
+  }
+
+  // Validate optional named event cues
+  if (s.events !== undefined) {
+    if (!Array.isArray(s.events)) {
+      errors.push('events: must be an array of { time, name } objects');
+    } else {
+      s.events.forEach((ev, idx) => {
+        if (!ev || typeof ev !== 'object') {
+          errors.push(`events[${idx}]: must be an object`);
+          return;
+        }
+        if (!isNum(ev.time)) errors.push(`events[${idx}].time: must be a finite number`);
+        else if (ev.time < 0 || ev.time > dur + 1e-9) warnings.push(`events[${idx}].time (${ev.time}) is outside 0..${dur}`);
+        if (typeof ev.name !== 'string' || !ev.name.trim()) errors.push(`events[${idx}].name: required non-empty string`);
+      });
+    }
+  }
 
   function compileTrack(l: TrackLayer, where: string, index: number) {
     if (!profile.controlById.has(l.track)) {
@@ -422,4 +489,38 @@ export class ClampCollector {
   list(): ClampSummary[] {
     return [...this.map.values()].sort((a, b) => a.from - b.from || a.control.localeCompare(b.control));
   }
+}
+
+/**
+ * Total warped playback duration for a gameplay `MotionPhaseTiming` (Windup + Commit + Recovery).
+ */
+export function phaseWarpedDuration(timing: MotionPhaseTiming): number {
+  return Math.max(0.02, Math.max(0, timing.windup) + Math.max(0, timing.commit) + Math.max(0, timing.recovery));
+}
+
+/**
+ * Maps a warped playback time `tPlay` (in `0..windup+commit+recovery`) onto the authored spec's
+ * timeline using its `marks` (`start`, `strike`, `recover`, `end`).
+ * Falls back cleanly to proportional splits if some marks are omitted.
+ */
+export function warpPhaseTime(spec: Pick<MotionSpec, 'duration' | 'marks'>, tPlay: number, timing: MotionPhaseTiming): number {
+  const dur = Math.max(0.02, spec.duration || 1);
+  const m = spec.marks ?? {};
+  const mStart = Math.max(0, Math.min(dur, m.start ?? 0));
+  const mEnd = Math.max(mStart, Math.min(dur, m.end ?? dur));
+  const mStrike = Math.max(mStart, Math.min(mEnd, m.strike ?? mStart + (mEnd - mStart) * 0.35));
+  const mRecover = Math.max(mStrike, Math.min(mEnd, m.recover ?? mStart + (mEnd - mStart) * 0.55));
+
+  const w = Math.max(1e-4, timing.windup);
+  const c = Math.max(1e-4, timing.commit);
+  const r = Math.max(1e-4, timing.recovery);
+  const t = Math.max(0, Math.min(w + c + r, tPlay));
+
+  if (t <= w) {
+    return mStart + (t / w) * (mStrike - mStart);
+  }
+  if (t <= w + c) {
+    return mStrike + ((t - w) / c) * (mRecover - mStrike);
+  }
+  return mRecover + ((t - w - c) / r) * (mEnd - mRecover);
 }

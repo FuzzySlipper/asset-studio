@@ -1,4 +1,12 @@
-export { createHuman, MPFB_RIG_PROFILE, type HumanModel, type HumanOptions, type LandmarkInfo } from './human';
+export {
+  createHuman,
+  MPFB_RIG_PROFILE,
+  type FirstPersonAnchors,
+  type HandGripFrame,
+  type HumanModel,
+  type HumanOptions,
+  type LandmarkInfo,
+} from './human';
 export type { HumanQuality, SurfaceMode, FaceBuild, BodySeam, Surfaces } from './surfaces';
 export {
   DEFAULT_PARAMS,
@@ -40,7 +48,7 @@ export { FINGERS, SIDES, type BoneId, type FingerId, type Side } from './rig/bon
 export { makeMaterials, makePalette, type HumanMaterials, type Palette } from './palette';
 export { readWigSurface, type WigSurface } from './mesh/wig';
 export { captureOutfit, readCapturedOutfit, type CapturedOutfit } from './capture';
-export { exportGLB } from './export';
+export { exportGLB, quantizeSkinWeightsMax4, type GLBExportOptions } from './export';
 export { exportVdtmProfile, VDTM_GARMENT_IDS, VDTM_RUNTIME_BONES, type VdtmExportResult } from './vdtm-export';
 export * from './kernel/index';
 export {

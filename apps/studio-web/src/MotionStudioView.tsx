@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { mediaUrl, type AssetRecord } from './api.js';
-import type { AsMotionEditorElement, MotionAuthorSavePayload, MotionSpec } from '@asset-studio/editors';
+import type { AsMotionEditorElement, MotionAuthorSavePayload, MotionSpec, ParahumanRecipeInput } from '@asset-studio/editors';
 
 interface SavedMotionEntry {
   id: string;
@@ -34,6 +34,7 @@ export function MotionStudioView({
 }) {
   const editorRef = useRef<AsMotionEditorElement | null>(null);
   const [selectedModelUrl, setSelectedModelUrl] = useState<string>('');
+  const [selectedRecipeUrl, setSelectedRecipeUrl] = useState<string>('');
   const [selectedClipUrl, setSelectedClipUrl] = useState<string>('');
   const [savedMotions, setSavedMotions] = useState<SavedMotionEntry[]>([]);
   const [selectedMotionId, setSelectedMotionId] = useState<string>('');
@@ -72,6 +73,42 @@ export function MotionStudioView({
     }
     return out.sort((a, b) => a.label.localeCompare(b.label));
   }, [projectId, records]);
+
+  const catalogRecipes = useMemo<CatalogGlbOption[]>(() => {
+    const out: CatalogGlbOption[] = [];
+    for (const rec of records) {
+      const files = [...rec.runtimeFiles, ...(rec.authoringFiles ?? [])];
+      const seen = new Set<string>();
+      for (const f of files) {
+        if (seen.has(f.path)) continue;
+        if (!/(^|\/)parahuman\.json$/i.test(f.path)) continue;
+        seen.add(f.path);
+        out.push({
+          label: rec.name,
+          name: rec.name,
+          url: mediaUrl(projectId, f),
+        });
+      }
+    }
+    return out.sort((a, b) => a.label.localeCompare(b.label));
+  }, [projectId, records]);
+
+  const handleLoadCatalogRecipe = async () => {
+    const entry = catalogRecipes.find((x) => x.url === selectedRecipeUrl);
+    if (!entry || !editorRef.current?.editor) return;
+    try {
+      const res = await fetch(entry.url);
+      if (!res.ok) {
+        onToast(`Failed to load recipe ${entry.name}: HTTP ${res.status}`);
+        return;
+      }
+      const recipe = (await res.json()) as ParahumanRecipeInput;
+      await editorRef.current.editor.loadParahumanRecipe(recipe, entry.name);
+      onToast(`Loaded textured Parahuman recipe "${entry.name}"`);
+    } catch (err) {
+      onToast(`Failed to load recipe: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   useEffect(() => {
     const el = editorRef.current;
@@ -173,6 +210,33 @@ export function MotionStudioView({
           Load Model
         </button>
 
+        {catalogRecipes.length > 0 && (
+          <>
+            <span class="as-ed-meta" style={{ marginLeft: '8px' }}>Parahuman Recipe:</span>
+            <select
+              class="as-ed-select"
+              value={selectedRecipeUrl}
+              onChange={(e) => setSelectedRecipeUrl((e.target as HTMLSelectElement).value)}
+              style={{ maxWidth: '180px' }}
+            >
+              <option value="">-- Character recipe --</option>
+              {catalogRecipes.map((r) => (
+                <option key={`recipe-${r.url}`} value={r.url}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              class="as-ed-btn"
+              disabled={!selectedRecipeUrl}
+              onClick={() => void handleLoadCatalogRecipe()}
+            >
+              Load Recipe
+            </button>
+          </>
+        )}
+
         <span class="as-ed-meta" style={{ marginLeft: '8px' }}>Catalog Clip GLB:</span>
         <select
           class="as-ed-select"
@@ -229,6 +293,7 @@ export function MotionStudioView({
           ref={editorRef}
           packs-url="/motion-data/packs"
           parahuman-packs-url="/parahuman-data/packs"
+          parahuman-data-url="/parahuman-data"
         ></as-motion-editor>
       </div>
     </div>

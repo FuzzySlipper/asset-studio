@@ -1,4 +1,4 @@
-import { AnimationClip, BufferAttribute, Group, Mesh, Object3D, Vector3 } from 'three';
+import { AnimationClip, BufferAttribute, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3 } from 'three';
 import type { Anatomy } from './anatomy';
 import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
 import { disposeSurfaces } from './surfaces';
@@ -14,7 +14,7 @@ import {
 import type { BoneId, Side } from './rig/bones';
 import type { BuiltSkeleton } from './rig/skeleton';
 import { applyPose, capturePose, groundSoles, resetPose, type CapturedPose, type PoseName, type PoseSpec } from './pose';
-import { exportGLB } from './export';
+import { exportGLB, type GLBExportOptions } from './export';
 import { readWigSurface, type WigSurface } from './mesh/wig';
 import { readCapturedOutfit, type CapturedOutfit } from './capture';
 import { PORTRAIT_STANCE, type PortraitStance } from './rig/portrait';
@@ -60,6 +60,29 @@ export interface LandmarkInfo {
   label: string;
 }
 
+export interface HandGripFrame {
+  /** Palm center in rest model space (or bone-local space for localOffset). */
+  position: Vector3;
+  /** Canonical grip orientation: +Z = weapon barrel/blade forward (along fingers/thumb-side), +Y = grip up, +X = palm-out/right. */
+  quaternion: Quaternion;
+  /** Local position offset inside `hand_l` / `hand_r` bone space for rigid weapon parenting. */
+  localPosition: Vector3;
+  /** Local rotation inside `hand_l` / `hand_r` bone space for rigid weapon parenting. */
+  localQuaternion: Quaternion;
+}
+
+/**
+ * Canonical rest-space first-person calibration & weapon-socket anchors (aligned with
+ * `rusty-parahuman`'s `FirstPersonAnchors` and `rusty-riders`'s `FirstPersonArms`).
+ */
+export interface FirstPersonAnchors {
+  eyeAnchorRest: Vector3;
+  shoulderLRest: Vector3;
+  shoulderRRest: Vector3;
+  palmL: HandGripFrame;
+  palmR: HandGripFrame;
+}
+
 export interface HumanModel {
   readonly root: Group;
   readonly params: HumanParams;
@@ -85,6 +108,8 @@ export interface HumanModel {
   setHeadless(enabled: boolean): void;
   /** Rest-space eye midpoint relative to root (camera tether offset for FPS headless rigs). */
   getEyeAnchorRest(target?: Vector3): Vector3;
+  /** Canonical rest-space FPS anchors (eye, shoulders, and palm/weapon grip frames). */
+  getFirstPersonAnchors(): FirstPersonAnchors;
   setEditLineStep(step: number | null): void;
   setSurfaceMode(mode: SurfaceMode): void;
   setWig(wig: WigSurface | null): void;
@@ -99,6 +124,8 @@ export interface HumanModel {
   getHandCurl(side: Side): number | null;
   getHandCurlClip(side: Side): AnimationClip;
   getHandSpreadClip(side: Side): AnimationClip;
+  getHandTriggerClip(side: Side): AnimationClip;
+  getThumbOpposeClip(side: Side): AnimationClip;
   setExpression(name: ExpressionName, value: number): void;
   setExpressions(weights: ExpressionWeights): void;
   getExpressions(): Record<ExpressionName, number>;
@@ -106,7 +133,7 @@ export interface HumanModel {
   getEyeLook(): EyeLookState;
   getPose(): CapturedPose;
   resetPose(): void;
-  exportGLB(): Promise<ArrayBuffer>;
+  exportGLB(options?: GLBExportOptions): Promise<ArrayBuffer>;
   getLandmarkWorld(id: LandmarkId, target?: Vector3): Vector3;
   serialize(): HumanParams;
   dispose(): void;
@@ -375,6 +402,57 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
         anatomy.head.boneOrigin.z + anatomy.head.eyeZ,
       );
     },
+    getFirstPersonAnchors() {
+      const rig = skeleton.mpfbRig;
+      const boneRestPos = (name: string): Vector3 => {
+        const col = rig?.restWorldCol.get(name);
+        if (col && col.length >= 15) return new Vector3(col[12], col[13], col[14]);
+        return (anatomy.joints.get(name as BoneId) ?? new Vector3()).clone();
+      };
+      const boneRestQuat = (name: string): Quaternion =>
+        (rig?.restWorldQuat.get(name) ?? new Quaternion()).clone();
+
+      const buildPalm = (side: 'l' | 'r'): HandGripFrame => {
+        const handPos = boneRestPos(`hand_${side}`);
+        const handQ = boneRestQuat(`hand_${side}`);
+        const idxPos = boneRestPos(`index_01_${side}`);
+        const midPos = boneRestPos(`middle_01_${side}`);
+        const pnkPos = boneRestPos(`pinky_01_${side}`);
+
+        const zAxis = midPos.clone().sub(handPos);
+        if (zAxis.lengthSq() < 1e-8) zAxis.set(0, -1, 0);
+        else zAxis.normalize();
+
+        const radial = idxPos.clone().sub(pnkPos);
+        if (radial.lengthSq() < 1e-8) radial.set(0, 0, 1);
+        const yAxis = radial.addScaledVector(zAxis, -radial.dot(zAxis));
+        if (yAxis.lengthSq() < 1e-8) yAxis.set(0, 0, 1);
+        else yAxis.normalize();
+
+        const xAxis = new Vector3().crossVectors(yAxis, zAxis).normalize();
+        yAxis.crossVectors(zAxis, xAxis).normalize();
+
+        // Palm center: 55% from wrist to middle knuckle, offset 1.4cm toward palm interior
+        const palmSign = side === 'r' ? 1 : -1;
+        const position = handPos.clone().lerp(midPos, 0.55).addScaledVector(xAxis, palmSign * 0.014);
+        const basis = new Matrix4().makeBasis(xAxis, yAxis, zAxis);
+        const quaternion = new Quaternion().setFromRotationMatrix(basis);
+
+        const invHandQ = handQ.clone().invert();
+        const localPosition = position.clone().sub(handPos).applyQuaternion(invHandQ);
+        const localQuaternion = invHandQ.clone().multiply(quaternion).normalize();
+
+        return { position, quaternion, localPosition, localQuaternion };
+      };
+
+      return {
+        eyeAnchorRest: api.getEyeAnchorRest(new Vector3()),
+        shoulderLRest: boneRestPos('upperarm_l'),
+        shoulderRRest: boneRestPos('upperarm_r'),
+        palmL: buildPalm('l'),
+        palmR: buildPalm('r'),
+      };
+    },
     get portraitStance() {
       return stillPortrait() ? { ...PORTRAIT_STANCE, ...portrait?.portrait } : undefined;
     },
@@ -446,6 +524,14 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       const hc = skeleton.handControls[side] as unknown as { toSpreadClip?: () => AnimationClip };
       return hc.toSpreadClip ? hc.toSpreadClip() : new AnimationClip(`hand.spread.${side}`, 1, []);
     },
+    getHandTriggerClip(side) {
+      const hc = skeleton.handControls[side] as unknown as { toTriggerClip?: () => AnimationClip };
+      return hc.toTriggerClip ? hc.toTriggerClip() : new AnimationClip(`hand.trigger.${side}`, 1, []);
+    },
+    getThumbOpposeClip(side) {
+      const hc = skeleton.handControls[side] as unknown as { toThumbOpposeClip?: () => AnimationClip };
+      return hc.toThumbOpposeClip ? hc.toThumbOpposeClip() : new AnimationClip(`hand.thumb.${side}`, 1, []);
+    },
     setExpression(name, value) {
       expressionWeights[name] = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
       syncExpressionsToMeshes();
@@ -482,8 +568,13 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       resetPose(skeleton);
       root.updateMatrixWorld(true);
     },
-    exportGLB() {
-      return exportGLB(root, { animations: [api.getHandCurlClip('L'), api.getHandCurlClip('R')] });
+    exportGLB(options?: GLBExportOptions) {
+      return exportGLB(root, {
+        animations: options?.animations ?? [api.getHandCurlClip('L'), api.getHandCurlClip('R')],
+        onlyVisible: options?.onlyVisible,
+        binary: options?.binary,
+        maxWeights: options?.maxWeights,
+      });
     },
     getLandmarkWorld(id, target = new Vector3()) {
       const anchor = anatomy.landmarks.get(id);

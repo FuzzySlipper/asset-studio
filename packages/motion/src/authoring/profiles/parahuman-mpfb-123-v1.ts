@@ -45,6 +45,8 @@ export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
     { id: '{S}.wrist.tilt', label: 'wrist tilt', group: 'hand', sided: true, unit: 'deg', min: -30, max: 20, positive: 'tilt toward the thumb' },
     { id: '{S}.hand.curl', label: 'hand curl', group: 'hand', sided: true, unit: 'norm', min: 0, max: 1, positive: 'close the hand (0 = open, 1 = fist)' },
     { id: '{S}.hand.spread', label: 'hand spread', group: 'hand', sided: true, unit: 'norm', min: -1, max: 1, neutral: 0, positive: 'splay fingers wide (-1 = fingers together, relaxed at side; 0 = rest; +1 = splayed)' },
+    { id: '{S}.hand.trigger', label: 'trigger finger', group: 'hand', sided: true, unit: 'norm', min: -1, max: 1, neutral: 0, positive: 'independent index finger (-1 = straight along guard, 0 = follows hand curl, +1 = squeezed on trigger)' },
+    { id: '{S}.hand.thumb', label: 'thumb oppose', group: 'hand', sided: true, unit: 'norm', min: -1, max: 1, neutral: 0, positive: 'thumb opposition (-1 = abducted open, 0 = follows hand curl, +1 = opposed/pinched across palm)' },
     // Legs
     { id: '{S}.leg.raise', label: 'leg raise', group: 'leg', sided: true, unit: 'deg', min: -30, max: 120, positive: 'thigh forward (negative = back)' },
     { id: '{S}.leg.out', label: 'leg out', group: 'leg', sided: true, unit: 'deg', min: -30, max: 45, positive: 'thigh out to the side' },
@@ -142,6 +144,8 @@ export const PARAHUMAN_MPFB_123_V1: ControlProfileDef = {
     },
     { kind: 'clip', sided: true, control: '{S}.hand.curl', clip: 'hand.close.{S}' },
     { kind: 'clip', sided: true, control: '{S}.hand.spread', clip: 'hand.spread.{S}', additive: true },
+    { kind: 'clip', sided: true, control: '{S}.hand.trigger', clip: 'hand.trigger.{S}', additive: true },
+    { kind: 'clip', sided: true, control: '{S}.hand.thumb', clip: 'hand.thumb.{S}', additive: true },
     {
       kind: 'swing',
       sided: true,

@@ -639,7 +639,17 @@ export function createControlRig(
         values[j.control] = j.min + ((lo + hi) / 2) * (j.max - j.min);
       }
     }
-    // Additive clip controls second: strip out the already-measured base clip rotation on shared bones.
+    // Additive clip controls second: strip out the already-measured base clip rotation on shared bones,
+    // and prefer bones exclusive to each additive clip so overlapping clips (e.g. spread vs trigger/thumb)
+    // never contaminate each other's readout.
+    const additiveBoneCount = new Map<Bone, number>();
+    for (const j of joints) {
+      if (j.kind === 'clip' && j.additive) {
+        for (const tr of j.tracks) {
+          additiveBoneCount.set(tr.bone, (additiveBoneCount.get(tr.bone) ?? 0) + 1);
+        }
+      }
+    }
     const baseClipByBone = new Map<Bone, Quaternion>();
     for (const j of joints) {
       if (j.kind === 'clip' && !j.additive && j.tracks.length) {
@@ -654,12 +664,14 @@ export function createControlRig(
     }
     for (const j of joints) {
       if (j.kind !== 'clip' || !j.additive || !j.tracks.length) continue;
+      const exclusive = j.tracks.filter((tr) => (additiveBoneCount.get(tr.bone) ?? 0) === 1);
+      const useTracks = exclusive.length > 0 ? exclusive : j.tracks;
       const qClip = new Quaternion();
       const qExpected = new Quaternion();
       const qRestInv = new Quaternion();
       const cost = (t: number) => {
         let c = 0;
-        for (const tr of j.tracks) {
+        for (const tr of useTracks) {
           const v = tr.interpolant.evaluate(t) as ArrayLike<number>;
           qClip.set(v[0], v[1], v[2], v[3]).normalize();
           const lRest = rest.get(tr.bone)!.localQuat;

@@ -22,17 +22,20 @@ func runMotion(args []string) error {
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
-  validate <spec.motion.json> [--preset P] [--strict] [--no-diagnostics] [--json]
-      Compile and run the spec; report errors, clamps, body overlaps and end-effector diagnostics.
-  bake <spec.motion.json> (--out FILE.glb | --project DIR) [--preset P] [--surface S] [--strict] [--json]
-      Validate and bake to a GLB clip. --project writes DIR/motions/<id>.glb and <id>.motion.json.
-  preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround]
-          [--azimuth DEG] [--elevation DEG] [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
+  validate <spec.motion.json> [--preset P] [--strict] [--fps] [--fps-fov 75] [--fps-near 0.05] [--prop sword|pistol|rifle] [--no-diagnostics] [--json]
+      Compile and run the spec; report errors, clamps, body overlaps, and optional FPS eye-clearance/framing checks.
+  bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
+       [--skeleton-only] [--rig mpfb-123|fps-56] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
+      Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
+  preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
+          [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless] [--fps-fov 75] [--fps-near 0.05]
+          [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
       Render the posed Parahuman to a labelled contact sheet (+ JSON sidecar) for visual checks.
-  extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--tolerance 2]
+  extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
+          [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
-      Retarget an existing animated GLB onto Parahuman, measure controls, and simplify to motion-spec/1.
+      Retarget an existing animated GLB onto Parahuman, measure controls, and simplify to motion-spec/1 (optionally camera-space staged for FPS).
   compare <spec.motion.json> --ref <clip.glb> [--clip NAME] [--fps 30] [--preset P] [--json]
       Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
@@ -73,34 +76,79 @@ func runMotion(args []string) error {
 		return nil
 
 	case "validate", "bake":
-		takes := map[string]bool{"--preset": true, "-preset": true, "--out": true, "-out": true, "--project": true, "-project": true, "--surface": true, "-surface": true, "--quality": true, "-quality": true}
+		takes := map[string]bool{
+			"--preset": true, "-preset": true,
+			"--out": true, "-out": true,
+			"--project": true, "-project": true,
+			"--surface": true, "-surface": true,
+			"--quality": true, "-quality": true,
+			"--rig": true, "-rig": true,
+			"--clips": true, "-clips": true,
+			"--prop": true, "-prop": true,
+			"--fps-fov": true, "-fps-fov": true,
+			"--fps-near": true, "-fps-near": true,
+			"--max-weights": true, "-max-weights": true,
+		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion "+sub, flag.ExitOnError)
 		preset := fs.String("preset", "", "MPFB2 preset ID")
-		strict := fs.Bool("strict", false, "Treat body overlaps as errors")
+		strict := fs.Bool("strict", false, "Treat body overlaps (and FPS near-plane clips) as errors")
 		noDiag := fs.Bool("no-diagnostics", false, "Skip per-frame end-effector diagnostics")
+		fpsCheck := fs.Bool("fps", false, "Run per-frame FPS eye-clearance & framing diagnostics (validate)")
+		fpsFov := fs.Float64("fps-fov", 75, "FPS vertical FOV in degrees (validate --fps)")
+		fpsNear := fs.Float64("fps-near", 0.05, "FPS near clip plane in metres (validate --fps)")
+		propPreset := fs.String("prop", "none", "Optional held weapon proxy for FPS validation (none|sword|pistol|rifle|axe|dagger)")
+		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for --skeleton-only bake (mpfb-123|fps-56)")
+		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
+		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
+		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex when baking with mesh (e.g. 4)")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		outPath := fs.String("out", "", "Output .glb path (bake)")
 		project := fs.String("project", "", "Project dir: write motions/<id>.glb + <id>.motion.json (bake)")
 		surface := fs.String("surface", "", "Surface mode for the baked GLB (stick|mannequin|blockout|styled)")
 		quality := fs.String("quality", "", "Mesh quality (low|medium|high)")
 		_ = fs.Parse(flags)
-		if len(pos) != 1 {
-			return fmt.Errorf("motion %s: expected one spec file\n\n%s", sub, usage)
-		}
-		specPath, err := filepath.Abs(pos[0])
-		if err != nil {
-			return err
-		}
-		spec, err := readMotionSpec(specPath)
-		if err != nil {
-			return err
-		}
+
 		params := map[string]any{
-			"spec":        spec,
-			"specPath":    specPath,
 			"strict":      *strict,
 			"diagnostics": !*noDiag,
+		}
+		if sub == "bake" && strings.TrimSpace(*clipsArg) != "" {
+			var clipEntries []map[string]any
+			for _, rawP := range strings.Split(*clipsArg, ",") {
+				p := strings.TrimSpace(rawP)
+				if p == "" {
+					continue
+				}
+				abs, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				sp, err := readMotionSpec(abs)
+				if err != nil {
+					return err
+				}
+				clipEntries = append(clipEntries, map[string]any{"spec": sp, "specPath": abs})
+			}
+			if len(clipEntries) == 0 {
+				return fmt.Errorf("motion bake: --clips contained no spec files")
+			}
+			params["clips"] = clipEntries
+		} else {
+			if len(pos) != 1 {
+				return fmt.Errorf("motion %s: expected one spec file\n\n%s", sub, usage)
+			}
+			specPath, err := filepath.Abs(pos[0])
+			if err != nil {
+				return err
+			}
+			spec, err := readMotionSpec(specPath)
+			if err != nil {
+				return err
+			}
+			params["spec"] = spec
+			params["specPath"] = specPath
 		}
 		if *preset != "" {
 			params["preset"] = *preset
@@ -111,9 +159,23 @@ func runMotion(args []string) error {
 		if *quality != "" {
 			params["quality"] = *quality
 		}
+		if *fpsCheck {
+			params["fps"] = true
+			params["fpsFov"] = *fpsFov
+			params["fpsNear"] = *fpsNear
+			if *propPreset != "" && *propPreset != "none" {
+				params["prop"] = *propPreset
+			}
+		}
 		method := "motion.validate"
 		if sub == "bake" {
 			method = "motion.bake"
+			params["skeletonOnly"] = *skeletonOnly
+			params["rig"] = *rigProfile
+			params["keepDigitsNeutral"] = *keepDigitsNeutral
+			if *maxWeights > 0 {
+				params["maxWeights"] = *maxWeights
+			}
 			switch {
 			case *outPath != "" && *project != "":
 				return fmt.Errorf("motion bake: pass --out or --project, not both")
@@ -151,18 +213,40 @@ func runMotion(args []string) error {
 			"--clip": true, "-clip": true,
 			"--name": true, "-name": true,
 			"--id": true, "-id": true,
-			"--fps": true, "-fps": true,
+			"--rate": true, "-rate": true,
+			"--fps-gain": true, "-fps-gain": true,
+			"--fps-reach": true, "-fps-reach": true,
+			"--fps-clearance": true, "-fps-clearance": true,
 			"--tolerance": true, "-tolerance": true,
 			"--stance": true, "-stance": true,
 			"--preset": true, "-preset": true,
 		}
-		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		// Allow `--fps` both as a boolean flag (FPS staging pass) and `--fps 30` (legacy numeric sample rate)
+		normalizedExtract := make([]string, 0, len(subArgs))
+		for i := 0; i < len(subArgs); i++ {
+			a := subArgs[i]
+			if (a == "--fps" || a == "-fps") && i+1 < len(subArgs) {
+				next := subArgs[i+1]
+				if len(next) > 0 && next[0] >= '0' && next[0] <= '9' {
+					normalizedExtract = append(normalizedExtract, "--rate", next)
+					i++
+					continue
+				}
+			}
+			normalizedExtract = append(normalizedExtract, a)
+		}
+		flags, pos := splitFlagsAndPositionals(normalizedExtract, takes)
 		fs := flag.NewFlagSet("motion extract", flag.ExitOnError)
 		outPath := fs.String("out", "", "Output .motion.json path")
 		clipName := fs.String("clip", "", "Clip name to extract (defaults to first clip)")
 		name := fs.String("name", "", "Motion display name")
 		id := fs.String("id", "", "Motion slug ID")
-		fps := fs.Float64("fps", 30, "Sample rate in FPS")
+		sampleRate := fs.Float64("rate", 30, "Sample rate in FPS")
+		fpsStage := fs.Bool("fps", false, "Apply camera-space FPS staging pass (zero lower body, remap hands to frustum band, elbow clearance)")
+		fpsStageAlias := fs.Bool("fps-stage", false, "Alias for --fps staging pass")
+		fpsGain := fs.Float64("fps-gain", 0.65, "Motion amplitude gain for FPS camera-space remapping")
+		fpsReach := fs.Float64("fps-reach", 0.44, "Target hand reach from eye in metres for FPS staging")
+		fpsClearance := fs.Float64("fps-clearance", 0.28, "Minimum elbow/forearm clearance from eye in metres")
 		tolerance := fs.Float64("tolerance", 2.0, "Simplification tolerance in degrees")
 		stance := fs.String("stance", "relaxed", "Base stance (relaxed|rest)")
 		preset := fs.String("preset", "", "MPFB2 preset ID")
@@ -177,9 +261,15 @@ func runMotion(args []string) error {
 		}
 		params := map[string]any{
 			"glbPath":   glbAbs,
-			"fps":       *fps,
+			"fps":       *sampleRate,
 			"tolerance": *tolerance,
 			"stance":    *stance,
+		}
+		if *fpsStage || *fpsStageAlias {
+			params["fpsStage"] = true
+			params["fpsGain"] = *fpsGain
+			params["fpsReach"] = *fpsReach
+			params["fpsClearance"] = *fpsClearance
 		}
 		if *outPath != "" {
 			abs, _ := filepath.Abs(*outPath)
@@ -429,17 +519,55 @@ type motionReport struct {
 	Diagnostics json.RawMessage   `json:"diagnostics,omitempty"`
 }
 
+type motionFpsValidation struct {
+	OK                         bool    `json:"ok"`
+	Frames                     int     `json:"frames"`
+	MinClearanceM              float64 `json:"minClearanceM"`
+	MinClearancePart           string  `json:"minClearancePart"`
+	MinClearanceTime           float64 `json:"minClearanceTime"`
+	NearClipCount              int     `json:"nearClipCount"`
+	ProximityWarnCount         int     `json:"proximityWarnCount"`
+	CrosshairObstructionFrames int     `json:"crosshairObstructionFrames"`
+	Issues                     []struct {
+		Severity  string  `json:"severity"`
+		Part      string  `json:"part"`
+		Time      float64 `json:"time"`
+		DistanceM float64 `json:"distanceM"`
+		Message   string  `json:"message"`
+	} `json:"issues"`
+	HandR struct {
+		OnScreenPct         float64 `json:"onScreenPct"`
+		MeanBearingRightDeg float64 `json:"meanBearingRightDeg"`
+		MeanBearingUpDeg    float64 `json:"meanBearingUpDeg"`
+	} `json:"handR"`
+	HandL struct {
+		OnScreenPct         float64 `json:"onScreenPct"`
+		MeanBearingRightDeg float64 `json:"meanBearingRightDeg"`
+		MeanBearingUpDeg    float64 `json:"meanBearingUpDeg"`
+	} `json:"handL"`
+}
+
 type motionRunOutput struct {
-	Report   motionReport `json:"report"`
-	SpecPath string       `json:"specPath,omitempty"`
-	Out      string       `json:"out,omitempty"`
-	SpecOut  string       `json:"specOut,omitempty"`
-	Bytes    int          `json:"bytes,omitempty"`
-	Clip     *struct {
+	Report       motionReport         `json:"report"`
+	FpsReport    *motionFpsValidation `json:"fpsReport,omitempty"`
+	SpecPath     string               `json:"specPath,omitempty"`
+	Out          string               `json:"out,omitempty"`
+	SpecOut      string               `json:"specOut,omitempty"`
+	MarksOut     string               `json:"marksOut,omitempty"`
+	SkeletonOnly bool                 `json:"skeletonOnly,omitempty"`
+	Rig          string               `json:"rig,omitempty"`
+	Bytes        int                  `json:"bytes,omitempty"`
+	Clip         *struct {
 		Name     string  `json:"name"`
 		Duration float64 `json:"duration"`
 		Tracks   int     `json:"tracks"`
 	} `json:"clip,omitempty"`
+	Clips []struct {
+		ID       string  `json:"id"`
+		Name     string  `json:"name"`
+		Duration float64 `json:"duration"`
+		Tracks   int     `json:"tracks"`
+	} `json:"clips,omitempty"`
 }
 
 func printMotionReport(o motionRunOutput) {
@@ -468,12 +596,30 @@ func printMotionReport(o motionRunOutput) {
 		fmt.Printf("  overlap: %s x %s %ss-%ss, %d frames; worst t=%ss depth %smm\n",
 			c.A, c.B, fmtNum(c.From), fmtNum(c.To), c.Frames, fmtNum(c.Worst.Time), fmtNum(c.Worst.Depth*1000))
 	}
+	if o.FpsReport != nil {
+		f := o.FpsReport
+		fmt.Printf("  fps: ok=%v  min clearance %.1fcm (%s at t=%ss)  R-hand on-screen %.0f%% (%.1f°, %.1f°)  L-hand on-screen %.0f%% (%.1f°, %.1f°)\n",
+			f.OK, f.MinClearanceM*100, f.MinClearancePart, fmtNum(f.MinClearanceTime),
+			f.HandR.OnScreenPct, f.HandR.MeanBearingRightDeg, f.HandR.MeanBearingUpDeg,
+			f.HandL.OnScreenPct, f.HandL.MeanBearingRightDeg, f.HandL.MeanBearingUpDeg)
+		for _, iss := range f.Issues {
+			fmt.Printf("  fps %s: %s\n", iss.Severity, iss.Message)
+		}
+	}
 	if o.Out != "" {
 		fmt.Printf("  wrote %s (%d bytes", o.Out, o.Bytes)
-		if o.Clip != nil {
+		if o.SkeletonOnly {
+			fmt.Printf(", skeleton-only %s", o.Rig)
+		}
+		if len(o.Clips) > 1 {
+			fmt.Printf(", %d clips", len(o.Clips))
+		} else if o.Clip != nil {
 			fmt.Printf(", clip %q %ss, %d tracks", o.Clip.Name, fmtNum(o.Clip.Duration), o.Clip.Tracks)
 		}
 		fmt.Println(")")
+	}
+	if o.MarksOut != "" {
+		fmt.Printf("  wrote %s\n", o.MarksOut)
 	}
 	if o.SpecOut != "" && o.SpecOut != o.SpecPath {
 		fmt.Printf("  wrote %s\n", o.SpecOut)

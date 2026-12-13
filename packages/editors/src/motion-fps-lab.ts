@@ -1,0 +1,964 @@
+/**
+ * Interactive First-Person Animation Lab for `<as-motion-editor>`:
+ * - True game-matched FPS camera (`fov`, `16:9` aspect, `near`, level `+Z` horizon, eye/carry offset)
+ * - Split / Picture-in-Picture (PiP) viewport rendering inside the single WebGL context + 2D HUD overlay
+ *   (crosshair, safe-zone, live eye clearance & bearing HUD, weapon-tip arc across commit window)
+ * - Held weapon/prop mounting (length-scaled proxies or custom GLB) using canonical `FirstPersonAnchors`
+ *   palm frames + two-bone off-hand socket IK lock (single pose or baked across clip)
+ * - Camera-space hand positioning, Hand Grip Presets (`pistol`, `sword-hilt`, etc.) + `hand.trigger`,
+ *   1-click FPS Stage, Action Phase Marks & Cues + Phase-Warped Playback Preview, and FPS Validation.
+ */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { HumanModel } from '@asset-studio/parahuman';
+import {
+  buildFpsWeaponProxy,
+  compileMotion,
+  computeFpsEyePosition,
+  defaultFpsCameraConfig,
+  defaultFpsPropConfig,
+  evaluateMotionAt,
+  fpsCameraBasis,
+  frameTimes,
+  HAND_GRIP_PRESETS,
+  handGripControls,
+  inspectFpsPose,
+  phaseWarpedDuration,
+  simplifyTrack,
+  solveHandToCameraBearing,
+  solveOffHandSocketLockPose,
+  stageMotionSpecForFps,
+  validateFpsMotion,
+  warpPhaseTime,
+  type ControlRig,
+  type ControlValues,
+  type FpsCameraConfig,
+  type FpsPropMountConfig,
+  type FpsPropPresetId,
+  type FpsValidationReport,
+  type HandGripPresetId,
+  type MotionClipMarks,
+  type MotionPhaseTiming,
+  type MotionSpec,
+  type Side,
+} from '@asset-studio/motion';
+
+export type FpsViewportMode = 'off' | 'pip' | 'split' | 'fullscreen';
+
+export interface MotionFpsLabHost {
+  viewportEl: HTMLElement;
+  getHuman: () => HumanModel | null;
+  getControlRig: () => ControlRig | null;
+  getActiveSpec: () => MotionSpec | null;
+  setActiveSpec: (spec: MotionSpec) => void;
+  getCurrentTime: () => number;
+  applyAuthorControls: (patch: Partial<ControlValues>, keyframe?: boolean) => void;
+  getCurrentAuthorValues: () => ControlValues | null;
+  setHeadless: (enabled: boolean) => void;
+  onStatus: (msg: string, busy?: boolean) => void;
+  onRefreshUI: () => void;
+}
+
+const DEG = Math.PI / 180;
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+export class MotionFpsLab {
+  private readonly host: MotionFpsLabHost;
+  public viewportMode: FpsViewportMode = 'off';
+  public cameraConfig: FpsCameraConfig = defaultFpsCameraConfig();
+  public propConfig: FpsPropMountConfig = defaultFpsPropConfig('none');
+  public offHandLockLive = false;
+  public phaseWarpEnabled = false;
+  public phaseTiming: MotionPhaseTiming = { windup: 0.18, commit: 0.08, recovery: 0.3 };
+
+  // Camera-space hand placement state
+  public aimHand: Side = 'R';
+  public aimBearingRightDeg = 16;
+  public aimBearingUpDeg = -13;
+  public aimReachM = 0.36;
+  public gripHand: Side = 'R';
+
+  // FPS staging params
+  public stageGain = 0.65;
+  public stageReachM = 0.36;
+  public stageClearanceM = 0.28;
+
+  // Dedicated FPS PerspectiveCamera + 2D HUD overlay canvas
+  private readonly fpsCamera = new THREE.PerspectiveCamera(75, 16 / 9, 0.05, 50);
+  private readonly hudCanvas: HTMLCanvasElement;
+  private readonly hudCtx: CanvasRenderingContext2D | null;
+
+  // Mounted prop attachment in hand bone local space
+  private propAnchor: THREE.Group | null = null;
+  private customPropScene: THREE.Object3D | null = null;
+  private customPropName = '';
+  private mountedHuman: HumanModel | null = null;
+
+  // Cached validation report & weapon-tip arc
+  public lastValidation: FpsValidationReport | null = null;
+  private phaseWarpPlayhead = 0;
+
+  constructor(host: MotionFpsLabHost) {
+    this.host = host;
+    this.hudCanvas = document.createElement('canvas');
+    this.hudCanvas.style.cssText =
+      'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5;display:none;';
+    this.host.viewportEl.appendChild(this.hudCanvas);
+    this.hudCtx = this.hudCanvas.getContext('2d');
+  }
+
+  public setViewportMode(mode: FpsViewportMode): void {
+    this.viewportMode = mode;
+    this.hudCanvas.style.display = mode === 'off' ? 'none' : 'block';
+    if (mode !== 'off') {
+      this.host.setHeadless(true);
+    }
+    this.host.onRefreshUI();
+  }
+
+  public resetPhasePlayhead(): void {
+    this.phaseWarpPlayhead = 0;
+  }
+
+  /**
+   * Advances phase-warped playback time when enabled and returns the mapped spec timestamp.
+   * Returns `null` when phase-warped playback is off.
+   */
+  public stepPhaseWarpedTime(dt: number, spec: MotionSpec): { specTime: number; finished: boolean } | null {
+    if (!this.phaseWarpEnabled) return null;
+    const total = phaseWarpedDuration(this.phaseTiming);
+    this.phaseWarpPlayhead += dt;
+    let finished = false;
+    if (this.phaseWarpPlayhead >= total) {
+      if (spec.loop) {
+        this.phaseWarpPlayhead %= total;
+      } else {
+        this.phaseWarpPlayhead = total;
+        finished = true;
+      }
+    }
+    return {
+      specTime: warpPhaseTime(spec, this.phaseWarpPlayhead, this.phaseTiming),
+      finished,
+    };
+  }
+
+  /** Rebuilds and attaches the weapon/prop mesh onto the active Parahuman's `hand_r` / `hand_l`. */
+  public syncMountedProp(): void {
+    this.detachProp();
+    const human = this.host.getHuman();
+    if (!human) return;
+    if (this.propConfig.preset === 'none' && !this.customPropScene) return;
+
+    const handBoneName = this.propConfig.hand === 'R' ? 'hand_r' : 'hand_l';
+    const handBone = human.skeleton.skeleton.bones.find((b) => b.name === handBoneName);
+    if (!handBone) return;
+
+    const anchors = human.getFirstPersonAnchors();
+    const palm = this.propConfig.hand === 'R' ? anchors.palmR : anchors.palmL;
+
+    const anchor = new THREE.Group();
+    anchor.name = 'fps_weapon_mount_anchor';
+    anchor.position.copy(palm.localPosition);
+    anchor.quaternion.copy(palm.localQuaternion);
+
+    const inner = new THREE.Group();
+    inner.position.set(...this.propConfig.gripOffset);
+    inner.rotation.set(
+      this.propConfig.gripRotationDeg[0] * DEG,
+      this.propConfig.gripRotationDeg[1] * DEG,
+      this.propConfig.gripRotationDeg[2] * DEG,
+      'XYZ',
+    );
+    if (this.customPropScene) {
+      inner.add(this.customPropScene.clone(true));
+    } else if (this.propConfig.preset !== 'none') {
+      inner.add(buildFpsWeaponProxy(this.propConfig));
+    }
+    anchor.add(inner);
+    handBone.add(anchor);
+    this.propAnchor = anchor;
+    this.mountedHuman = human;
+    human.root.updateMatrixWorld(true);
+  }
+
+  public detachProp(): void {
+    if (this.propAnchor) {
+      this.propAnchor.removeFromParent();
+      this.propAnchor = null;
+    }
+    this.mountedHuman = null;
+  }
+
+  public async loadCustomPropGlb(file: File): Promise<void> {
+    this.host.onStatus(`Loading weapon GLB "${file.name}"...`, true);
+    try {
+      const buf = await file.arrayBuffer();
+      const loader = new GLTFLoader();
+      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        loader.parse(buf, '', (res) => resolve(res as { scene: THREE.Group }), reject);
+      });
+      this.customPropScene = gltf.scene;
+      this.customPropName = file.name;
+      if (this.propConfig.preset === 'none') {
+        this.propConfig = { ...defaultFpsPropConfig('sword'), preset: 'sword' };
+      }
+      this.syncMountedProp();
+      this.host.onStatus(`Mounted custom prop "${file.name}" on ${this.propConfig.hand} palm`);
+      this.host.onRefreshUI();
+    } catch (err) {
+      this.host.onStatus(`Prop GLB load failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  public clearCustomProp(): void {
+    this.customPropScene = null;
+    this.customPropName = '';
+    this.syncMountedProp();
+    this.host.onRefreshUI();
+  }
+
+  /**
+   * Renders the main 3rd-person orbit camera AND (when enabled) the locked 16:9 FPS game viewport
+   * inside the same WebGLRenderer pass using scissor/viewport regions, then draws the 2D HUD overlay.
+   */
+  public renderWithViewport(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    mainCamera: THREE.PerspectiveCamera,
+    viewportW: number,
+    viewportH: number,
+  ): void {
+    const w = Math.max(1, Math.floor(viewportW));
+    const h = Math.max(1, Math.floor(viewportH));
+    const human = this.host.getHuman();
+    if (human && this.mountedHuman !== human && (this.propConfig.preset !== 'none' || this.customPropScene)) {
+      this.syncMountedProp();
+    }
+
+    if (this.viewportMode === 'off' || !human) {
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, w, h);
+      if (mainCamera.aspect !== w / h) {
+        mainCamera.aspect = w / h;
+        mainCamera.updateProjectionMatrix();
+      }
+      renderer.render(scene, mainCamera);
+      if (this.hudCtx) {
+        this.hudCtx.clearRect(0, 0, this.hudCanvas.width, this.hudCanvas.height);
+      }
+      return;
+    }
+
+    // Update FPS camera from rest/live eye anchor + FpsCameraConfig
+    const rig = this.host.getControlRig();
+    const eyeRest = human.getEyeAnchorRest(new THREE.Vector3());
+    const eyeWorld = eyeRest
+      .clone()
+      .add(new THREE.Vector3(...this.cameraConfig.eyeOffset))
+      .applyMatrix4(human.root.matrixWorld);
+    const { forward, up } = fpsCameraBasis(this.cameraConfig);
+    const targetWorld = eyeWorld.clone().add(forward);
+
+    this.fpsCamera.fov = this.cameraConfig.fovDeg;
+    this.fpsCamera.near = this.cameraConfig.nearM;
+    this.fpsCamera.far = this.cameraConfig.farM;
+    this.fpsCamera.position.copy(eyeWorld);
+    this.fpsCamera.up.copy(up);
+    this.fpsCamera.lookAt(targetWorld);
+
+    // Compute CSS-pixel rectangle for the FPS 16:9 lens
+    let fpsRect = { x: 0, y: 0, w, h };
+
+    if (this.viewportMode === 'fullscreen') {
+      const boxH = Math.min(h, Math.round(w / this.cameraConfig.aspect));
+      const boxW = Math.round(boxH * this.cameraConfig.aspect);
+      fpsRect = { x: Math.floor((w - boxW) / 2), y: Math.floor((h - boxH) / 2), w: boxW, h: boxH };
+
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, w, h);
+      renderer.clear();
+      renderer.setScissorTest(true);
+      const glY = h - (fpsRect.y + fpsRect.h);
+      renderer.setViewport(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      renderer.setScissor(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      this.fpsCamera.aspect = fpsRect.w / Math.max(1, fpsRect.h);
+      this.fpsCamera.updateProjectionMatrix();
+      renderer.render(scene, this.fpsCamera);
+      renderer.setScissorTest(false);
+    } else if (this.viewportMode === 'split') {
+      const halfW = Math.max(1, Math.floor(w / 2));
+      const rightW = Math.max(1, w - halfW);
+
+      // Left half: free-orbit 3rd-person camera
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, halfW, h);
+      renderer.setScissor(0, 0, halfW, h);
+      mainCamera.aspect = halfW / h;
+      mainCamera.updateProjectionMatrix();
+      renderer.render(scene, mainCamera);
+
+      // Right half: letterboxed 16:9 FPS game lens
+      const boxH = Math.min(h - 16, Math.round((rightW - 16) / this.cameraConfig.aspect));
+      const boxW = Math.max(1, Math.round(boxH * this.cameraConfig.aspect));
+      fpsRect = {
+        x: halfW + Math.floor((rightW - boxW) / 2),
+        y: Math.floor((h - boxH) / 2),
+        w: boxW,
+        h: boxH,
+      };
+      // Clear right half backdrop first
+      renderer.setViewport(halfW, 0, rightW, h);
+      renderer.setScissor(halfW, 0, rightW, h);
+      renderer.clear();
+
+      const glY = h - (fpsRect.y + fpsRect.h);
+      renderer.setViewport(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      renderer.setScissor(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      this.fpsCamera.aspect = fpsRect.w / Math.max(1, fpsRect.h);
+      this.fpsCamera.updateProjectionMatrix();
+      renderer.render(scene, this.fpsCamera);
+      renderer.setScissorTest(false);
+    } else {
+      // PiP mode: full 3rd-person orbit + bottom-right 16:9 FPS PiP window
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, w, h);
+      mainCamera.aspect = w / h;
+      mainCamera.updateProjectionMatrix();
+      renderer.render(scene, mainCamera);
+
+      const pipW = Math.max(200, Math.min(Math.round(w * 0.36), 440));
+      const pipH = Math.max(112, Math.round(pipW / this.cameraConfig.aspect));
+      const pad = 12;
+      fpsRect = { x: Math.max(0, w - pipW - pad), y: Math.max(0, h - pipH - pad), w: pipW, h: pipH };
+      const glY = h - (fpsRect.y + fpsRect.h);
+
+      renderer.setScissorTest(true);
+      renderer.setViewport(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      renderer.setScissor(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      renderer.clearDepth();
+      this.fpsCamera.aspect = fpsRect.w / Math.max(1, fpsRect.h);
+      this.fpsCamera.updateProjectionMatrix();
+      renderer.render(scene, this.fpsCamera);
+      renderer.setScissorTest(false);
+    }
+
+    this.drawHudOverlay(w, h, fpsRect, rig, eyeRest);
+  }
+
+  private drawHudOverlay(
+    w: number,
+    h: number,
+    rect: { x: number; y: number; w: number; h: number },
+    rig: ControlRig | null,
+    eyeRest: THREE.Vector3,
+  ): void {
+    const ctx = this.hudCtx;
+    if (!ctx) return;
+    if (this.hudCanvas.width !== w || this.hudCanvas.height !== h) {
+      this.hudCanvas.width = w;
+      this.hudCanvas.height = h;
+    }
+    ctx.clearRect(0, 0, w, h);
+
+    // Split divider line
+    if (this.viewportMode === 'split') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.floor(w / 2) + 0.5, 0);
+      ctx.lineTo(Math.floor(w / 2) + 0.5, h);
+      ctx.stroke();
+    }
+
+    // 16:9 frame border
+    ctx.strokeStyle = 'rgba(99, 179, 237, 0.78)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
+
+    // Dashed safe-zone guide (10% inset)
+    if (this.cameraConfig.safeZone) {
+      const sx = Math.round(rect.w * 0.1);
+      const sy = Math.round(rect.h * 0.1);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rect.x + sx + 0.5, rect.y + sy + 0.5, rect.w - sx * 2 - 1, rect.h - sy * 2 - 1);
+      ctx.restore();
+    }
+
+    // Weapon-tip arc overlay (from last FPS validation)
+    if (this.lastValidation?.weaponArc && this.lastValidation.weaponArc.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      let started = false;
+      for (const pt of this.lastValidation.weaponArc) {
+        const px = rect.x + (pt.ndcX * 0.5 + 0.5) * rect.w;
+        const py = rect.y + (0.5 - pt.ndcY * 0.5) * rect.h;
+        if (!started) {
+          ctx.moveTo(px, py);
+          started = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Center crosshair reticle
+    if (this.cameraConfig.crosshair) {
+      const cx = rect.x + rect.w * 0.5;
+      const cy = rect.y + rect.h * 0.5;
+      ctx.strokeStyle = 'rgba(110, 231, 183, 0.9)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 9, cy);
+      ctx.lineTo(cx - 3, cy);
+      ctx.moveTo(cx + 3, cy);
+      ctx.lineTo(cx + 9, cy);
+      ctx.moveTo(cx, cy - 9);
+      ctx.lineTo(cx, cy - 3);
+      ctx.moveTo(cx, cy + 3);
+      ctx.lineTo(cx, cy + 9);
+      ctx.stroke();
+    }
+
+    // Top badge + live clearance/bearing HUD
+    ctx.fillStyle = 'rgba(13, 17, 23, 0.78)';
+    ctx.fillRect(rect.x + 1, rect.y + 1, rect.w - 2, 18);
+    ctx.font = '11px monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#93c5fd';
+    ctx.fillText(
+      `FPS ${this.cameraConfig.fovDeg}° 16:9 · near ${(this.cameraConfig.nearM * 100).toFixed(0)}cm`,
+      rect.x + 6,
+      rect.y + 10,
+    );
+
+    if (rig) {
+      const snap = inspectFpsPose(rig, {
+        camera: this.cameraConfig,
+        eyeAnchorRest: eyeRest,
+        prop: this.propConfig.preset !== 'none' ? this.propConfig : undefined,
+      });
+      const color = snap.nearClipped ? '#f87171' : snap.proximityWarn ? '#fbbf24' : '#6ee7b7';
+      ctx.fillStyle = 'rgba(13, 17, 23, 0.78)';
+      ctx.fillRect(rect.x + 1, rect.y + rect.h - 19, rect.w - 2, 18);
+      ctx.fillStyle = color;
+      const rTxt = `R(${snap.handR.bearingRightDeg.toFixed(0)}°,${snap.handR.bearingUpDeg.toFixed(0)}°)`;
+      const lTxt = `L(${snap.handL.bearingRightDeg.toFixed(0)}°,${snap.handL.bearingUpDeg.toFixed(0)}°)`;
+      const obs = snap.crosshairObstructed ? ' · XHAIR!' : '';
+      ctx.fillText(
+        `clr ${(snap.minClearanceM * 100).toFixed(1)}cm(${snap.minClearancePart}) ${rTxt} ${lTxt}${obs}`,
+        rect.x + 6,
+        rect.y + rect.h - 10,
+        rect.w - 12,
+      );
+    }
+  }
+
+  /** Solves camera-space hand position into range-limited arm controls and applies to Author rig. */
+  public applyCameraSpaceHandAim(keyframe = false): void {
+    const rig = this.host.getControlRig();
+    const human = this.host.getHuman();
+    const vals = this.host.getCurrentAuthorValues();
+    if (!rig || !human || !vals) {
+      this.host.onStatus('Load a Parahuman character first to use FPS camera-space aiming');
+      return;
+    }
+    const res = solveHandToCameraBearing(
+      rig,
+      this.aimHand,
+      this.aimBearingRightDeg,
+      this.aimBearingUpDeg,
+      this.aimReachM,
+      vals,
+      this.cameraConfig,
+      human.getEyeAnchorRest(),
+    );
+    this.host.applyAuthorControls(res.controls, keyframe);
+    this.host.onStatus(
+      `FPS aim ${this.aimHand}: err ${res.errorMm}mm · elbow clearance ${(res.eyeClearanceM * 100).toFixed(1)}cm`,
+    );
+  }
+
+  /** Applies a named Hand Grip Preset to `gripHand`. */
+  public applyGripPreset(presetId: HandGripPresetId, keyframe = false): void {
+    const patch = handGripControls(this.gripHand, presetId);
+    this.host.applyAuthorControls(patch, keyframe);
+    this.host.onStatus(`Applied "${HAND_GRIP_PRESETS[presetId].label}" grip to ${this.gripHand} hand`);
+  }
+
+  /** Solves 2-bone off-hand socket lock on the current pose. */
+  public solveOffHandCurrentPose(keyframe = false): void {
+    const rig = this.host.getControlRig();
+    const human = this.host.getHuman();
+    const vals = this.host.getCurrentAuthorValues();
+    if (!rig || !human || !vals) {
+      this.host.onStatus('Load a Parahuman character first');
+      return;
+    }
+    if (this.propConfig.preset === 'none' && !this.customPropScene) {
+      this.host.onStatus('Mount a weapon proxy or GLB first to lock the off-hand');
+      return;
+    }
+    const res = solveOffHandSocketLockPose(rig, this.propConfig, vals, this.cameraConfig, human.getEyeAnchorRest());
+    this.host.applyAuthorControls(res.controls, keyframe);
+    this.host.onStatus(`Off-hand locked to socket (err ${res.errorMm}mm, clearance ${(res.eyeClearanceM * 100).toFixed(1)}cm)`);
+  }
+
+  /** Bakes 2-bone off-hand socket lock across every frame of the active authored MotionSpec. */
+  public bakeOffHandLockAcrossClip(): void {
+    const rig = this.host.getControlRig();
+    const human = this.host.getHuman();
+    const spec = this.host.getActiveSpec();
+    if (!rig || !human || !spec) {
+      this.host.onStatus('Load a Parahuman character & active motion spec first');
+      return;
+    }
+    if (this.propConfig.preset === 'none' && !this.customPropScene) {
+      this.host.onStatus('Mount a weapon proxy or GLB first');
+      return;
+    }
+    const compiled = compileMotion(spec, rig);
+    if (compiled.errors.length) {
+      this.host.onStatus(`Fix spec errors first: ${compiled.errors[0]}`);
+      return;
+    }
+    const offSide: Side = this.propConfig.hand === 'R' ? 'L' : 'R';
+    const armKeys = [`${offSide}.arm.raise`, `${offSide}.arm.direction`, `${offSide}.arm.twist`, `${offSide}.elbow.bend`];
+    const times = frameTimes(compiled);
+    const series: Record<string, number[]> = {};
+    for (const k of armKeys) series[k] = [];
+    const eyeRest = human.getEyeAnchorRest();
+    let maxErr = 0;
+
+    rig.reset();
+    for (const t of times) {
+      const raw = evaluateMotionAt(compiled, t);
+      const { values } = rig.apply(raw, raw);
+      const ik = solveOffHandSocketLockPose(rig, this.propConfig, values, this.cameraConfig, eyeRest);
+      maxErr = Math.max(maxErr, ik.errorMm);
+      for (const k of armKeys) series[k].push(ik.controls[k] ?? values[k] ?? 0);
+    }
+    rig.reset();
+
+    const filteredLayers = spec.layers.filter((l) => !('track' in l && armKeys.includes(l.track)));
+    for (const k of armKeys) {
+      filteredLayers.push({
+        track: k,
+        keys: simplifyTrack(times, series[k], 1.2),
+        ease: 'linear',
+        label: `Off-hand lock (${offSide})`,
+      });
+    }
+    this.host.setActiveSpec({ ...spec, layers: filteredLayers });
+    this.host.onStatus(`Baked ${offSide} off-hand socket lock across ${times.length} frames (max err ${maxErr.toFixed(1)}mm)`);
+    this.host.onRefreshUI();
+  }
+
+  /** Runs camera-space FPS staging on the active MotionSpec. */
+  public stageActiveSpecForFps(): void {
+    const rig = this.host.getControlRig();
+    const human = this.host.getHuman();
+    const spec = this.host.getActiveSpec();
+    if (!rig || !human || !spec) {
+      this.host.onStatus('Load a Parahuman character & motion spec first');
+      return;
+    }
+    this.host.onStatus('Staging clip into FPS camera space...', true);
+    try {
+      const staged = stageMotionSpecForFps(spec, rig, {
+        camera: this.cameraConfig,
+        eyeAnchorRest: human.getEyeAnchorRest(),
+        gain: this.stageGain,
+        rightAnchor: [16, -13, this.stageReachM],
+        leftAnchor: [-18, -14, this.stageReachM],
+        minElbowClearanceM: this.stageClearanceM,
+        lockOffHandProp: this.offHandLockLive && this.propConfig.preset !== 'none' ? this.propConfig : undefined,
+      });
+      this.host.setActiveSpec(staged.spec);
+      this.runValidation();
+      this.host.onStatus(
+        `FPS staged: ${staged.stats.activeTracks} tracks · min elbow clearance ${(staged.stats.minElbowClearanceM * 100).toFixed(1)}cm`,
+      );
+      this.host.onRefreshUI();
+    } catch (err) {
+      this.host.onStatus(`FPS stage failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Runs full per-frame FPS camera-clearance & framing validation on the active MotionSpec. */
+  public runValidation(): FpsValidationReport | null {
+    const rig = this.host.getControlRig();
+    const human = this.host.getHuman();
+    const spec = this.host.getActiveSpec();
+    if (!rig || !human || !spec) return null;
+    this.lastValidation = validateFpsMotion(spec, rig, {
+      camera: this.cameraConfig,
+      eyeAnchorRest: human.getEyeAnchorRest(),
+      prop: this.propConfig.preset !== 'none' ? this.propConfig : undefined,
+    });
+    this.host.onRefreshUI();
+    return this.lastValidation;
+  }
+
+  /** Renders the interactive FPS Authoring Lab controls into `containerEl`. */
+  public renderPanel(containerEl: HTMLElement): void {
+    const human = this.host.getHuman();
+    const spec = this.host.getActiveSpec();
+    const marks: MotionClipMarks = spec?.marks ?? {};
+    const events = spec?.events ?? [];
+    const val = this.lastValidation;
+    const tNow = this.host.getCurrentTime();
+
+    const modeBtn = (m: FpsViewportMode, label: string) =>
+      `<button type="button" class="as-ed-btn ${this.viewportMode === m ? 'active' : ''}" data-fps-vp="${m}" style="font-size:11px;padding:3px 7px;">${label}</button>`;
+
+    const markRow = (k: keyof MotionClipMarks, label: string) => {
+      const v = marks[k];
+      return `
+        <div style="display:flex;align-items:center;gap:4px;margin-top:3px;">
+          <span style="width:58px;font-size:11px;color:#b8c0cc;">${label}</span>
+          <input type="number" step="0.01" min="0" value="${v !== undefined ? v.toFixed(2) : ''}" placeholder="—" data-fps-mark="${k}" class="as-ed-input" style="width:66px;padding:2px 4px;font-size:11px;" />
+          <button type="button" class="as-ed-btn" data-fps-mark-now="${k}" style="font-size:10px;padding:2px 6px;">Set @ ${tNow.toFixed(2)}s</button>
+        </div>
+      `;
+    };
+
+    const gripButtons = (Object.keys(HAND_GRIP_PRESETS) as HandGripPresetId[])
+      .map(
+        (id) =>
+          `<button type="button" class="as-ed-btn" data-fps-grip="${id}" title="${esc(HAND_GRIP_PRESETS[id].description)}" style="font-size:10px;padding:3px 6px;">${esc(HAND_GRIP_PRESETS[id].label)}</button>`,
+      )
+      .join('');
+
+    const eventRows = events
+      .map(
+        (ev, idx) => `
+        <div style="display:flex;align-items:center;gap:4px;font-size:11px;margin-top:3px;">
+          <span style="color:#93c5fd;min-width:44px;">${ev.time.toFixed(2)}s</span>
+          <span style="flex:1;color:#e5e7eb;">${esc(ev.name)}</span>
+          <button type="button" class="as-ed-btn" data-fps-ev-del="${idx}" style="font-size:10px;padding:1px 5px;">×</button>
+        </div>`,
+      )
+      .join('');
+
+    const valHtml = val
+      ? `
+        <div style="margin-top:6px;padding:6px 8px;border-radius:4px;background:rgba(255,255,255,0.04);font-size:11px;">
+          <div style="font-weight:600;color:${val.ok ? '#6ee7b7' : '#f87171'};">
+            ${val.ok ? 'PASS' : 'NEAR-PLANE CLIP'} · min clr ${(val.minClearanceM * 100).toFixed(1)}cm (${esc(val.minClearancePart)} @ ${val.minClearanceTime.toFixed(2)}s)
+          </div>
+          <div style="color:#b8c0cc;margin-top:2px;">
+            R-Hand: ${val.handR.onScreenPct}% on-screen (${val.handR.meanBearingRightDeg}°, ${val.handR.meanBearingUpDeg}°) ·
+            L-Hand: ${val.handL.onScreenPct}% on-screen (${val.handL.meanBearingRightDeg}°, ${val.handL.meanBearingUpDeg}°)
+          </div>
+          ${val.issues.map((i) => `<div style="color:${i.severity === 'error' ? '#f87171' : '#fbbf24'};margin-top:2px;">• ${esc(i.message)}</div>`).join('')}
+        </div>`
+      : '';
+
+    containerEl.innerHTML = `
+      <div class="as-ed-section">
+        <div class="as-ed-section-title">1. Game-Matched FPS Camera &amp; Viewport</div>
+        ${!human ? `<div class="as-ed-meta" style="color:#fbbf24;margin-bottom:6px;">Load a Parahuman character or recipe first.</div>` : ''}
+        <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px;">
+          ${modeBtn('off', '3P Only')}
+          ${modeBtn('pip', 'PiP 16:9')}
+          ${modeBtn('split', 'Split 50/50')}
+          ${modeBtn('fullscreen', 'FPS Full')}
+        </div>
+        <div class="as-ed-field-row">
+          <label>FOV (°): <span data-fps-fov-lbl>${this.cameraConfig.fovDeg}</span></label>
+          <input type="range" min="50" max="110" step="1" value="${this.cameraConfig.fovDeg}" data-fps-fov />
+        </div>
+        <div class="as-ed-field-row">
+          <label>Near (cm): <span data-fps-near-lbl>${(this.cameraConfig.nearM * 100).toFixed(0)}</span></label>
+          <input type="range" min="2" max="15" step="1" value="${Math.round(this.cameraConfig.nearM * 100)}" data-fps-near />
+        </div>
+        <div class="as-ed-field-row">
+          <label>Horizon Pitch (°): <span data-fps-pitch-lbl>${this.cameraConfig.pitchDeg}</span></label>
+          <input type="range" min="-25" max="25" step="1" value="${this.cameraConfig.pitchDeg}" data-fps-pitch />
+        </div>
+        <div class="as-ed-row" style="gap:10px;margin-top:4px;">
+          <label style="font-size:11px;display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" ${this.cameraConfig.crosshair ? 'checked' : ''} data-fps-crosshair /> Crosshair
+          </label>
+          <label style="font-size:11px;display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" ${this.cameraConfig.safeZone ? 'checked' : ''} data-fps-safezone /> 16:9 Safe Zone
+          </label>
+        </div>
+      </div>
+
+      <div class="as-ed-section">
+        <div class="as-ed-section-title">2. Held Weapon / Prop &amp; Off-Hand Lock</div>
+        <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px;">
+          <select class="as-ed-select" data-fps-prop style="flex:1;">
+            ${(['none', 'sword', 'pistol', 'rifle', 'axe', 'dagger'] as FpsPropPresetId[])
+              .map((p) => `<option value="${p}" ${this.propConfig.preset === p ? 'selected' : ''}>${p === 'none' ? 'No prop' : p}</option>`)
+              .join('')}
+          </select>
+          <select class="as-ed-select" data-fps-prop-hand style="width:74px;">
+            <option value="R" ${this.propConfig.hand === 'R' ? 'selected' : ''}>Right</option>
+            <option value="L" ${this.propConfig.hand === 'L' ? 'selected' : ''}>Left</option>
+          </select>
+          <label class="as-ed-btn" style="font-size:11px;padding:3px 7px;cursor:pointer;">
+            GLB…<input type="file" accept=".glb,.gltf" data-fps-prop-file style="display:none;" />
+          </label>
+        </div>
+        ${this.customPropName ? `<div class="as-ed-meta" style="margin-bottom:4px;">Custom GLB: ${esc(this.customPropName)} <button type="button" class="as-ed-btn" data-fps-prop-clear style="font-size:10px;padding:1px 5px;">Clear</button></div>` : ''}
+        <div class="as-ed-field-row">
+          <label>Length (m): <span data-fps-plen-lbl>${this.propConfig.lengthM.toFixed(2)}</span></label>
+          <input type="range" min="0.18" max="1.30" step="0.02" value="${this.propConfig.lengthM}" data-fps-plen />
+        </div>
+        <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-top:6px;">
+          <button type="button" class="as-ed-btn" data-fps-lock-pose style="font-size:11px;">Lock Off-Hand (Pose)</button>
+          <button type="button" class="as-ed-btn primary" data-fps-lock-clip style="font-size:11px;">Bake Off-Hand Lock</button>
+        </div>
+      </div>
+
+      <div class="as-ed-section">
+        <div class="as-ed-section-title">3. Camera-Space Aim &amp; FPS Staging</div>
+        <div class="as-ed-row" style="gap:4px;margin-bottom:4px;">
+          <button type="button" class="as-ed-btn ${this.aimHand === 'R' ? 'active' : ''}" data-fps-aim-hand="R" style="font-size:11px;padding:2px 8px;">Right Hand</button>
+          <button type="button" class="as-ed-btn ${this.aimHand === 'L' ? 'active' : ''}" data-fps-aim-hand="L" style="font-size:11px;padding:2px 8px;">Left Hand</button>
+          <button type="button" class="as-ed-btn" data-fps-aim-key style="font-size:11px;padding:2px 8px;margin-left:auto;">Key @ ${tNow.toFixed(2)}s</button>
+        </div>
+        <div class="as-ed-field-row">
+          <label>Bearing Right (°): <span data-fps-br-lbl>${this.aimBearingRightDeg}</span></label>
+          <input type="range" min="-42" max="42" step="1" value="${this.aimBearingRightDeg}" data-fps-br />
+        </div>
+        <div class="as-ed-field-row">
+          <label>Bearing Up (°): <span data-fps-bu-lbl>${this.aimBearingUpDeg}</span></label>
+          <input type="range" min="-32" max="28" step="1" value="${this.aimBearingUpDeg}" data-fps-bu />
+        </div>
+        <div class="as-ed-field-row">
+          <label>Reach from Eye (m): <span data-fps-reach-lbl>${this.aimReachM.toFixed(2)}</span></label>
+          <input type="range" min="0.26" max="0.62" step="0.01" value="${this.aimReachM}" data-fps-reach />
+        </div>
+        <div class="as-ed-row" style="gap:6px;margin-top:6px;">
+          <button type="button" class="as-ed-btn primary" data-fps-stage style="flex:1;font-size:11px;">FPS Stage Active Clip</button>
+          <button type="button" class="as-ed-btn" data-fps-validate style="font-size:11px;">Validate FPS</button>
+        </div>
+        ${valHtml}
+      </div>
+
+      <div class="as-ed-section">
+        <div class="as-ed-section-title">4. Hand Grip Presets &amp; Trigger Finger</div>
+        <div class="as-ed-row" style="gap:4px;margin-bottom:5px;">
+          <button type="button" class="as-ed-btn ${this.gripHand === 'R' ? 'active' : ''}" data-fps-grip-hand="R" style="font-size:11px;padding:2px 8px;">Right</button>
+          <button type="button" class="as-ed-btn ${this.gripHand === 'L' ? 'active' : ''}" data-fps-grip-hand="L" style="font-size:11px;padding:2px 8px;">Left</button>
+          <label style="font-size:11px;margin-left:auto;display:flex;align-items:center;gap:4px;" title="Omit finger tracks on bake so engine grip shaping controls digits">
+            <input type="checkbox" ${spec?.keepDigitsNeutral ? 'checked' : ''} data-fps-neutral-digits /> Neutral digits on bake
+          </label>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;">${gripButtons}</div>
+      </div>
+
+      <div class="as-ed-section">
+        <div class="as-ed-section-title">5. Phase Marks, Cues &amp; Warped Playback</div>
+        ${markRow('start', 'Start')}
+        ${markRow('strike', 'Strike')}
+        ${markRow('recover', 'Recover')}
+        ${markRow('end', 'End')}
+        <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+          <label style="font-size:11px;display:flex;align-items:center;gap:5px;font-weight:600;">
+            <input type="checkbox" ${this.phaseWarpEnabled ? 'checked' : ''} data-fps-warp-en /> Phase-Warped Playback Preview
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:4px;font-size:10px;">
+            <label>Windup(s)<input type="number" step="0.02" min="0.02" value="${this.phaseTiming.windup}" data-fps-warp="windup" class="as-ed-input" style="width:100%;padding:2px;font-size:11px;" /></label>
+            <label>Commit(s)<input type="number" step="0.02" min="0.02" value="${this.phaseTiming.commit}" data-fps-warp="commit" class="as-ed-input" style="width:100%;padding:2px;font-size:11px;" /></label>
+            <label>Recov(s)<input type="number" step="0.02" min="0.02" value="${this.phaseTiming.recovery}" data-fps-warp="recovery" class="as-ed-input" style="width:100%;padding:2px;font-size:11px;" /></label>
+          </div>
+        </div>
+        <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+          <div style="font-size:11px;color:#b8c0cc;margin-bottom:3px;">Event Cues (${events.length})</div>
+          <div style="display:flex;gap:4px;">
+            <input type="text" placeholder="Hit / MagazineOut / Cock" data-fps-ev-name class="as-ed-input" style="flex:1;padding:2px 5px;font-size:11px;" />
+            <button type="button" class="as-ed-btn" data-fps-ev-add style="font-size:10px;padding:2px 7px;">+ @ ${tNow.toFixed(2)}s</button>
+          </div>
+          ${eventRows}
+        </div>
+      </div>
+    `;
+
+    this.bindPanelEvents(containerEl);
+  }
+
+  private bindPanelEvents(root: HTMLElement): void {
+    root.querySelectorAll<HTMLButtonElement>('[data-fps-vp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setViewportMode(btn.dataset.fpsVp as FpsViewportMode);
+      });
+    });
+
+    const fovIn = root.querySelector<HTMLInputElement>('[data-fps-fov]');
+    fovIn?.addEventListener('input', () => {
+      this.cameraConfig.fovDeg = Number(fovIn.value);
+      const lbl = root.querySelector('[data-fps-fov-lbl]');
+      if (lbl) lbl.textContent = String(this.cameraConfig.fovDeg);
+    });
+
+    const nearIn = root.querySelector<HTMLInputElement>('[data-fps-near]');
+    nearIn?.addEventListener('input', () => {
+      this.cameraConfig.nearM = Number(nearIn.value) / 100;
+      const lbl = root.querySelector('[data-fps-near-lbl]');
+      if (lbl) lbl.textContent = nearIn.value;
+    });
+
+    const pitchIn = root.querySelector<HTMLInputElement>('[data-fps-pitch]');
+    pitchIn?.addEventListener('input', () => {
+      this.cameraConfig.pitchDeg = Number(pitchIn.value);
+      const lbl = root.querySelector('[data-fps-pitch-lbl]');
+      if (lbl) lbl.textContent = pitchIn.value;
+    });
+
+    root.querySelector<HTMLInputElement>('[data-fps-crosshair]')?.addEventListener('change', (e) => {
+      this.cameraConfig.crosshair = (e.target as HTMLInputElement).checked;
+    });
+    root.querySelector<HTMLInputElement>('[data-fps-safezone]')?.addEventListener('change', (e) => {
+      this.cameraConfig.safeZone = (e.target as HTMLInputElement).checked;
+    });
+
+    const propSel = root.querySelector<HTMLSelectElement>('[data-fps-prop]');
+    propSel?.addEventListener('change', () => {
+      const next = defaultFpsPropConfig(propSel.value as FpsPropPresetId);
+      next.hand = this.propConfig.hand;
+      this.propConfig = next;
+      this.syncMountedProp();
+      this.host.onRefreshUI();
+    });
+    const handSel = root.querySelector<HTMLSelectElement>('[data-fps-prop-hand]');
+    handSel?.addEventListener('change', () => {
+      this.propConfig = { ...this.propConfig, hand: handSel.value as Side };
+      this.syncMountedProp();
+    });
+    root.querySelector<HTMLInputElement>('[data-fps-prop-file]')?.addEventListener('change', (e) => {
+      const f = (e.target as HTMLInputElement).files?.[0];
+      if (f) void this.loadCustomPropGlb(f);
+    });
+    root.querySelector('[data-fps-prop-clear]')?.addEventListener('click', () => this.clearCustomProp());
+    const plenIn = root.querySelector<HTMLInputElement>('[data-fps-plen]');
+    plenIn?.addEventListener('input', () => {
+      this.propConfig = { ...this.propConfig, lengthM: Number(plenIn.value) };
+      const lbl = root.querySelector('[data-fps-plen-lbl]');
+      if (lbl) lbl.textContent = this.propConfig.lengthM.toFixed(2);
+      this.syncMountedProp();
+    });
+    root.querySelector('[data-fps-lock-pose]')?.addEventListener('click', () => this.solveOffHandCurrentPose(false));
+    root.querySelector('[data-fps-lock-clip]')?.addEventListener('click', () => this.bakeOffHandLockAcrossClip());
+
+    root.querySelectorAll<HTMLButtonElement>('[data-fps-aim-hand]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.aimHand = b.dataset.fpsAimHand as Side;
+        this.host.onRefreshUI();
+      });
+    });
+    const brIn = root.querySelector<HTMLInputElement>('[data-fps-br]');
+    brIn?.addEventListener('input', () => {
+      this.aimBearingRightDeg = Number(brIn.value);
+      const lbl = root.querySelector('[data-fps-br-lbl]');
+      if (lbl) lbl.textContent = brIn.value;
+      this.applyCameraSpaceHandAim(false);
+    });
+    const buIn = root.querySelector<HTMLInputElement>('[data-fps-bu]');
+    buIn?.addEventListener('input', () => {
+      this.aimBearingUpDeg = Number(buIn.value);
+      const lbl = root.querySelector('[data-fps-bu-lbl]');
+      if (lbl) lbl.textContent = buIn.value;
+      this.applyCameraSpaceHandAim(false);
+    });
+    const reachIn = root.querySelector<HTMLInputElement>('[data-fps-reach]');
+    reachIn?.addEventListener('input', () => {
+      this.aimReachM = Number(reachIn.value);
+      const lbl = root.querySelector('[data-fps-reach-lbl]');
+      if (lbl) lbl.textContent = this.aimReachM.toFixed(2);
+      this.applyCameraSpaceHandAim(false);
+    });
+    root.querySelector('[data-fps-aim-key]')?.addEventListener('click', () => this.applyCameraSpaceHandAim(true));
+    root.querySelector('[data-fps-stage]')?.addEventListener('click', () => this.stageActiveSpecForFps());
+    root.querySelector('[data-fps-validate]')?.addEventListener('click', () => this.runValidation());
+
+    root.querySelectorAll<HTMLButtonElement>('[data-fps-grip-hand]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.gripHand = b.dataset.fpsGripHand as Side;
+        this.host.onRefreshUI();
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-fps-grip]').forEach((b) => {
+      b.addEventListener('click', () => this.applyGripPreset(b.dataset.fpsGrip as HandGripPresetId, false));
+    });
+    root.querySelector<HTMLInputElement>('[data-fps-neutral-digits]')?.addEventListener('change', (e) => {
+      const spec = this.host.getActiveSpec();
+      if (!spec) return;
+      this.host.setActiveSpec({ ...spec, keepDigitsNeutral: (e.target as HTMLInputElement).checked });
+    });
+
+    root.querySelectorAll<HTMLInputElement>('[data-fps-mark]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const spec = this.host.getActiveSpec();
+        if (!spec) return;
+        const k = inp.dataset.fpsMark as keyof MotionClipMarks;
+        const nextMarks: MotionClipMarks = { ...(spec.marks ?? {}) };
+        if (inp.value.trim() === '') delete nextMarks[k];
+        else nextMarks[k] = Number(inp.value);
+        this.host.setActiveSpec({ ...spec, marks: nextMarks });
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-fps-mark-now]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spec = this.host.getActiveSpec();
+        if (!spec) return;
+        const k = btn.dataset.fpsMarkNow as keyof MotionClipMarks;
+        const t = Math.round(this.host.getCurrentTime() * 100) / 100;
+        this.host.setActiveSpec({ ...spec, marks: { ...(spec.marks ?? {}), [k]: t } });
+        this.host.onRefreshUI();
+      });
+    });
+
+    root.querySelector<HTMLInputElement>('[data-fps-warp-en]')?.addEventListener('change', (e) => {
+      this.phaseWarpEnabled = (e.target as HTMLInputElement).checked;
+      this.phaseWarpPlayhead = 0;
+    });
+    root.querySelectorAll<HTMLInputElement>('[data-fps-warp]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const k = inp.dataset.fpsWarp as keyof MotionPhaseTiming;
+        const v = Math.max(0.02, Number(inp.value) || 0.1);
+        this.phaseTiming = { ...this.phaseTiming, [k]: v };
+      });
+    });
+
+    root.querySelector('[data-fps-ev-add]')?.addEventListener('click', () => {
+      const spec = this.host.getActiveSpec();
+      const nameIn = root.querySelector<HTMLInputElement>('[data-fps-ev-name]');
+      const name = nameIn?.value.trim() ?? '';
+      if (!spec || !name) return;
+      const t = Math.round(this.host.getCurrentTime() * 100) / 100;
+      const nextEvents = [...(spec.events ?? []), { time: t, name }].sort((a, b) => a.time - b.time);
+      this.host.setActiveSpec({ ...spec, events: nextEvents });
+      this.host.onRefreshUI();
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-fps-ev-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spec = this.host.getActiveSpec();
+        if (!spec) return;
+        const idx = Number(btn.dataset.fpsEvDel);
+        const nextEvents = (spec.events ?? []).filter((_, i) => i !== idx);
+        this.host.setActiveSpec({ ...spec, events: nextEvents });
+        this.host.onRefreshUI();
+      });
+    });
+  }
+
+  public dispose(): void {
+    this.detachProp();
+    this.hudCanvas.remove();
+  }
+}
