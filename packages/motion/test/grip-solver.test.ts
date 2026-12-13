@@ -13,11 +13,13 @@ import {
   detectWeaponHandle,
   GRIP_FINGER_NAMES,
   MOTION_SPEC_SCHEMA,
+  resolveGripRecipeId,
   runMotion,
   solveContactDrivenGrip,
   type ControlRig,
   type MotionSpec,
 } from '../src/authoring/index.js';
+import { loadGlbAsset, stripGlbTextures } from '../src/pack-loader.js';
 
 const PACKS = path.resolve(process.cwd(), 'packages/parahuman-data/packs');
 const hasPacks = fs.existsSync(path.join(PACKS, 'mesh.aspack'));
@@ -162,5 +164,169 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
 
     const standalone = buildGripAnimationClip(fist.handPose, 'grip');
     expect(standalone.tracks).toHaveLength(15);
+  });
+
+  it('seats handles flush against the central palm hollow (<= 2.5mm gap) and honors depthBiasM', () => {
+    const sword = buildFpsWeaponProxy(defaultFpsPropConfig('sword'));
+    const pistol = buildFpsWeaponProxy(defaultFpsPropConfig('pistol'));
+
+    rig.reset();
+    const swordRes = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', sword, {
+      recipe: 'sword',
+      autoSeat: true,
+    });
+    expect(swordRes.gripJson.fit.palmGapMm).not.toBeNull();
+    expect(swordRes.gripJson.fit.palmGapMm!).toBeLessThanOrEqual(2.5);
+    expect(swordRes.gripJson.handMetrics?.palmLengthMm).toBeGreaterThan(55);
+
+    rig.reset();
+    const pistolDefault = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', pistol, {
+      recipe: 'pistol',
+      autoSeat: true,
+    });
+    expect(pistolDefault.gripJson.fit.palmGapMm!).toBeLessThanOrEqual(2.5);
+
+    rig.reset();
+    const pistolDeeper = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', pistol, {
+      recipe: 'pistol',
+      autoSeat: true,
+      seat: { depthBiasM: -0.008 },
+    });
+    // Negative depthBiasM seats deeper along -palmIn (smaller +X gripOffset on R hand)
+    expect(pistolDeeper.mount!.gripOffset[0]).toBeLessThan(pistolDefault.mount!.gripOffset[0] - 0.004);
+  });
+
+  it('supports pitchDeg, handleAxisLocal overrides, and straight-stock longarm/shotgun recipe', () => {
+    expect(resolveGripRecipeId('shotgun')).toBe('longarm');
+    expect(resolveGripRecipeId('coach-gun')).toBe('longarm');
+
+    // Pitch override on pistol (e.g. leveling a swept-back dueling flintlock barrel)
+    const pistol = buildFpsWeaponProxy(defaultFpsPropConfig('pistol'));
+    rig.reset();
+    const basePistol = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', pistol, {
+      recipe: 'pistol',
+      autoSeat: true,
+    });
+    rig.reset();
+    const pitchedPistol = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', pistol, {
+      recipe: 'pistol',
+      autoSeat: true,
+      seat: { pitchDeg: 25 },
+    });
+    expect(pitchedPistol.score).toBeGreaterThanOrEqual(80);
+    // Quaternion angle between base and pitched mount should be ~25 deg
+    const qA = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        (basePistol.mount!.gripRotationDeg[0] * Math.PI) / 180,
+        (basePistol.mount!.gripRotationDeg[1] * Math.PI) / 180,
+        (basePistol.mount!.gripRotationDeg[2] * Math.PI) / 180,
+        'XYZ',
+      ),
+    );
+    const qB = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        (pitchedPistol.mount!.gripRotationDeg[0] * Math.PI) / 180,
+        (pitchedPistol.mount!.gripRotationDeg[1] * Math.PI) / 180,
+        (pitchedPistol.mount!.gripRotationDeg[2] * Math.PI) / 180,
+        'XYZ',
+      ),
+    );
+    const deltaDeg = (qA.angleTo(qB) * 180) / Math.PI;
+    expect(deltaDeg).toBeGreaterThan(20);
+    expect(deltaDeg).toBeLessThan(30);
+
+    // Inline straight-stock shotgun (horizontal along -Z) with explicit handleAxisLocal
+    const coachGun = new THREE.Group();
+    const stock = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.020, 0.34, 14));
+    stock.rotation.x = Math.PI / 2;
+    stock.position.set(0, 0, 0.08);
+    const barrels = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.56, 14));
+    barrels.rotation.x = Math.PI / 2;
+    barrels.position.set(0, 0.01, -0.34);
+    coachGun.add(stock, barrels);
+
+    const detected = detectWeaponHandle(coachGun, {
+      handleAxisLocal: [0, 0, -1],
+      recipe: 'longarm',
+    });
+    expect(detected.axis[2]).toBeCloseTo(-1, 3);
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.88);
+
+    rig.reset();
+    const longarmRes = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', coachGun, {
+      recipe: 'longarm',
+      handleAxisLocal: [0, 0, -1],
+      autoSeat: true,
+    });
+    expect(longarmRes.score).toBeGreaterThanOrEqual(75);
+    expect(longarmRes.gripJson.fit.palmGapMm!).toBeLessThanOrEqual(3.0);
+  });
+
+  it('loads GLBs with embedded textures in headless Node without throwing self is not defined', async () => {
+    // Build a minimal valid GLB v2 containing a triangle mesh AND an embedded 1x1 PNG image/texture/sampler
+    const pos = new Float32Array([0, 0, 0, 0.02, 0, 0, 0, 0.14, 0]);
+    const png1x1 = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+    );
+    const binLen = ((pos.byteLength + png1x1.byteLength + 3) & ~3);
+    const bin = new Uint8Array(binLen);
+    bin.set(new Uint8Array(pos.buffer), 0);
+    bin.set(png1x1, pos.byteLength);
+
+    const gltf = {
+      asset: { version: '2.0' },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: 'handle', mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+      materials: [
+        {
+          name: 'textured_hilt',
+          pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
+          normalTexture: { index: 0 },
+        },
+      ],
+      textures: [{ sampler: 0, source: 0 }],
+      samplers: [{ magFilter: 9729, minFilter: 9987 }],
+      images: [{ bufferView: 1, mimeType: 'image/png' }],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: pos.byteLength },
+        { buffer: 0, byteOffset: pos.byteLength, byteLength: png1x1.byteLength },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [0.02, 0.14, 0] },
+      ],
+      buffers: [{ byteLength: bin.byteLength }],
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(gltf));
+    const jsonPadded = (jsonBytes.byteLength + 3) & ~3;
+    const totalLen = 12 + 8 + jsonPadded + 8 + bin.byteLength;
+    const glb = new ArrayBuffer(totalLen);
+    const view = new DataView(glb);
+    const out = new Uint8Array(glb);
+    view.setUint32(0, 0x46546c67, true);
+    view.setUint32(4, 2, true);
+    view.setUint32(8, totalLen, true);
+    view.setUint32(12, jsonPadded, true);
+    view.setUint32(16, 0x4e4f534a, true);
+    out.set(jsonBytes, 20);
+    for (let i = jsonBytes.byteLength; i < jsonPadded; i++) out[20 + i] = 0x20;
+    const binHeaderOff = 20 + jsonPadded;
+    view.setUint32(binHeaderOff, bin.byteLength, true);
+    view.setUint32(binHeaderOff + 4, 0x004e4942, true);
+    out.set(bin, binHeaderOff + 8);
+
+    const stripped = stripGlbTextures(glb);
+    expect(stripped.byteLength).toBeLessThan(glb.byteLength);
+
+    const loaded = await loadGlbAsset(glb);
+    let meshCount = 0;
+    loaded.scene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) meshCount++;
+    });
+    expect(meshCount).toBe(1);
   });
 });

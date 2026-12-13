@@ -21,6 +21,7 @@ export type GripRecipeId =
   | 'pistol'
   | 'pistol-fire'
   | 'rifle'
+  | 'longarm'
   | 'staff'
   | 'torch'
   | 'fist'
@@ -106,7 +107,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     stopRule: 'guard',
     handlePitchDeg: 22,
     handleYawDeg: 0,
-    palmLineFrac: [0, 0.04, 0.05],
+    palmLineFrac: [0, 0.04, 0.0],
     triggerMode: 'wrap',
     thumbStyle: 'lock_over',
     thumbAbductDeg: 52,
@@ -128,7 +129,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     stopRule: 'butt',
     handlePitchDeg: 18,
     handleYawDeg: 0,
-    palmLineFrac: [0, 0.02, 0.06],
+    palmLineFrac: [0, 0.02, 0.01],
     triggerMode: 'wrap',
     thumbStyle: 'lock_over',
     thumbAbductDeg: 55,
@@ -150,7 +151,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     stopRule: 'guard',
     handlePitchDeg: 20,
     handleYawDeg: 0,
-    palmLineFrac: [0, 0.06, 0.04],
+    palmLineFrac: [0, 0.06, -0.01],
     triggerMode: 'wrap',
     thumbStyle: 'along_shaft',
     thumbAbductDeg: 46,
@@ -172,7 +173,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     stopRule: 'trigger',
     handlePitchDeg: 8,
     handleYawDeg: 0,
-    palmLineFrac: [0, 0.08, -0.02],
+    palmLineFrac: [0, 0.08, -0.06],
     triggerMode: 'guard',
     thumbStyle: 'along_shaft',
     thumbAbductDeg: 44,
@@ -194,7 +195,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     stopRule: 'trigger',
     handlePitchDeg: 8,
     handleYawDeg: 0,
-    palmLineFrac: [0, 0.08, -0.02],
+    palmLineFrac: [0, 0.08, -0.06],
     triggerMode: 'trigger',
     thumbStyle: 'along_shaft',
     thumbAbductDeg: 44,
@@ -216,7 +217,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     stopRule: 'trigger',
     handlePitchDeg: 10,
     handleYawDeg: 0,
-    palmLineFrac: [0, 0.06, 0],
+    palmLineFrac: [0, 0.06, -0.04],
     triggerMode: 'guard',
     thumbStyle: 'along_shaft',
     thumbAbductDeg: 46,
@@ -229,6 +230,28 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
       thumb: [48, 30, 32],
     },
     spreadDeg: { index: 5, middle: 0, ring: 2, pinky: 4, thumb: 14 },
+  },
+  longarm: {
+    id: 'longarm',
+    label: 'Longarm / Straight Stock',
+    description: 'Inline straight-stock shotgun or musket grip seated into the thumb-web with thumb locked over the top tang and index indexed along the trigger guard',
+    kind: 'weapon',
+    stopRule: 'mid',
+    handlePitchDeg: 58,
+    handleYawDeg: 0,
+    palmLineFrac: [0, 0.06, -0.03],
+    triggerMode: 'guard',
+    thumbStyle: 'lock_over',
+    thumbAbductDeg: 50,
+    thumbOpposeDeg: 34,
+    fingerCapsDeg: {
+      index: [18, 16, 10],
+      middle: [80, 94, 64],
+      ring: [84, 94, 64],
+      pinky: [86, 90, 62],
+      thumb: [52, 36, 44],
+    },
+    spreadDeg: { index: 6, middle: 0, ring: 2, pinky: 4, thumb: 16 },
   },
   staff: {
     id: 'staff',
@@ -348,23 +371,70 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
   },
 };
 
-/** Maps an FPS prop preset name (`sword`, `pistol`, `rifle`, `axe`, `dagger`) to its default GripRecipeId. */
+/** Maps a recipe name or common alias (`shotgun`, `coach-gun`, `maul`, `flintlock`, etc.) to a canonical GripRecipeId. */
+export function resolveGripRecipeId(raw?: string, fallbackProp?: string): GripRecipeId {
+  const key = (raw ?? '').trim().toLowerCase();
+  if (key && key in GRIP_RECIPES) return key as GripRecipeId;
+  switch (key) {
+    case 'shotgun':
+    case 'coach-gun':
+    case 'coachgun':
+    case 'musket':
+    case 'carbine':
+    case 'straight-stock':
+      return 'longarm';
+    case 'maul':
+    case 'hammer':
+    case 'mace':
+    case 'club':
+      return 'axe';
+    case 'flintlock':
+    case 'revolver':
+    case 'handgun':
+      return 'pistol';
+    case 'blade':
+    case 'saber':
+    case 'rapier':
+    case 'katana':
+      return 'sword';
+    case 'wand':
+    case 'scepter':
+    case 'baton':
+      return 'torch';
+    case 'polearm':
+    case 'spear':
+      return 'staff';
+    default:
+      return fallbackProp ? defaultGripRecipeForProp(fallbackProp) : 'sword';
+  }
+}
+
+/** Maps an FPS prop preset name (`sword`, `pistol`, `rifle`, `axe`, `dagger`, `shotgun`) to its default GripRecipeId. */
 export function defaultGripRecipeForProp(propPreset?: string): GripRecipeId {
   switch ((propPreset ?? '').toLowerCase()) {
     case 'sword':
       return 'sword';
     case 'axe':
+    case 'maul':
+    case 'hammer':
       return 'axe';
     case 'dagger':
       return 'dagger';
     case 'pistol':
+    case 'flintlock':
       return 'pistol';
     case 'rifle':
       return 'rifle';
+    case 'longarm':
+    case 'shotgun':
+    case 'coach-gun':
+    case 'musket':
+      return 'longarm';
     case 'staff':
     case 'polearm':
       return 'staff';
     case 'torch':
+    case 'wand':
       return 'torch';
     default:
       return 'sword';

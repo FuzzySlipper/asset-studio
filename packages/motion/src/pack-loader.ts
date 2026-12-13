@@ -69,18 +69,120 @@ export interface ResolvedMotionPack {
   manifest: MotionPackManifest;
 }
 
+const GLB_MAGIC = 0x46546c67; // "glTF"
+const GLB_JSON_CHUNK = 0x4e4f534a; // "JSON"
+const TEXTURE_EXT_RE = /^(KHR_texture_|EXT_texture_)/;
+
+function stripMaterialTextureRefs(node: unknown): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) stripMaterialTextureRefs(item);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key === 'texture' || /Texture$/i.test(key) || /Textures$/i.test(key)) {
+      delete obj[key];
+    } else {
+      stripMaterialTextureRefs(obj[key]);
+    }
+  }
+}
+
+function stripGltfJsonTextures(gltf: Record<string, unknown>): Record<string, unknown> {
+  delete gltf.images;
+  delete gltf.textures;
+  delete gltf.samplers;
+  if (Array.isArray(gltf.materials)) {
+    stripMaterialTextureRefs(gltf.materials);
+  }
+  if (Array.isArray(gltf.extensionsUsed)) {
+    gltf.extensionsUsed = gltf.extensionsUsed.filter((e) => typeof e !== 'string' || !TEXTURE_EXT_RE.test(e));
+    if ((gltf.extensionsUsed as unknown[]).length === 0) delete gltf.extensionsUsed;
+  }
+  if (Array.isArray(gltf.extensionsRequired)) {
+    gltf.extensionsRequired = gltf.extensionsRequired.filter((e) => typeof e !== 'string' || !TEXTURE_EXT_RE.test(e));
+    if ((gltf.extensionsRequired as unknown[]).length === 0) delete gltf.extensionsRequired;
+  }
+  return gltf;
+}
+
+/**
+ * Strips `images`, `textures`, `samplers`, and material texture references from an in-memory GLB
+ * (or JSON glTF) while preserving all meshes, nodes, skins, animations, and binary buffer chunks
+ * verbatim. Avoids Three.js `GLTFLoader` invoking browser-only `self`/`createImageBitmap` decoders
+ * when loading geometry or skeletons in headless Node.js.
+ */
+export function stripGlbTextures(buffer: ArrayBuffer): ArrayBuffer {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength >= 20) {
+    const view = new DataView(buffer);
+    const magic = view.getUint32(0, true);
+    const version = view.getUint32(4, true);
+    const chunk0Len = view.getUint32(12, true);
+    const chunk0Type = view.getUint32(16, true);
+    if (magic === GLB_MAGIC && version === 2 && chunk0Type === GLB_JSON_CHUNK && 20 + chunk0Len <= bytes.byteLength) {
+      const jsonText = new TextDecoder('utf-8').decode(bytes.subarray(20, 20 + chunk0Len));
+      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+      if (!parsed.images && !parsed.textures && !parsed.samplers) {
+        return buffer;
+      }
+      stripGltfJsonTextures(parsed);
+      const rawJson = new TextEncoder().encode(JSON.stringify(parsed));
+      const paddedLen = (rawJson.byteLength + 3) & ~3;
+      const tailOffset = 20 + chunk0Len;
+      const tailLen = bytes.byteLength - tailOffset;
+      const totalLen = 20 + paddedLen + tailLen;
+      const out = new ArrayBuffer(totalLen);
+      const outBytes = new Uint8Array(out);
+      const outView = new DataView(out);
+      outView.setUint32(0, GLB_MAGIC, true);
+      outView.setUint32(4, 2, true);
+      outView.setUint32(8, totalLen, true);
+      outView.setUint32(12, paddedLen, true);
+      outView.setUint32(16, GLB_JSON_CHUNK, true);
+      outBytes.set(rawJson, 20);
+      for (let i = rawJson.byteLength; i < paddedLen; i++) outBytes[20 + i] = 0x20;
+      if (tailLen > 0) outBytes.set(bytes.subarray(tailOffset), 20 + paddedLen);
+      return out;
+    }
+  }
+  // Plain JSON .gltf fallback
+  const trimmed = new TextDecoder('utf-8').decode(bytes).trimStart();
+  if (trimmed.startsWith('{')) {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed.images && !parsed.textures && !parsed.samplers) return buffer;
+    stripGltfJsonTextures(parsed);
+    const encoded = new TextEncoder().encode(JSON.stringify(parsed));
+    return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+  }
+  return buffer;
+}
+
+export interface LoadGlbAssetOptions {
+  /** Strip embedded textures before parsing (defaults to `true` in headless Node where `self`/`window` are absent). */
+  skipTextures?: boolean;
+}
+
 /**
  * Loads a GLB/GLTF from a URL or ArrayBuffer with Meshopt decoding and zero hardcoded endpoints.
  */
-export async function loadGlbAsset(source: string | ArrayBuffer): Promise<LoadedGlbAsset> {
+export async function loadGlbAsset(
+  source: string | ArrayBuffer,
+  options: LoadGlbAssetOptions = {},
+): Promise<LoadedGlbAsset> {
   await MeshoptDecoder.ready;
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
+  const isHeadlessNode = typeof window === 'undefined' && typeof self === 'undefined';
+  const skipTextures = options.skipTextures ?? isHeadlessNode;
+  const parsedSource =
+    typeof source !== 'string' && skipTextures ? stripGlbTextures(source) : source;
   const gltf = await new Promise<{ scene: Group; animations: AnimationClip[] }>((resolve, reject) => {
-    if (typeof source === 'string') {
-      loader.load(source, resolve, undefined, reject);
+    if (typeof parsedSource === 'string') {
+      loader.load(parsedSource, resolve, undefined, reject);
     } else {
-      loader.parse(source, '', resolve, reject);
+      loader.parse(parsedSource, '', resolve, reject);
     }
   });
 

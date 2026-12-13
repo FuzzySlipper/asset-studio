@@ -39,11 +39,12 @@ func runMotion(args []string) error {
       Retarget an existing animated GLB onto Parahuman, measure controls, and simplify to motion-spec/1 (optionally camera-space staged for FPS).
   compare <spec.motion.json> --ref <clip.glb> [--clip NAME] [--fps 30] [--preset P] [--json]
       Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.
-  grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|staff|torch|fist|relaxed|open]
-       [--hand R|L] [--flip] [--roll DEG] [--stop guard|butt|mid|trigger] [--pick x,y,z]
+  grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open]
+       [--hand R|L] [--flip] [--roll DEG] [--pitch DEG] [--slide M] [--depth M] [--stop guard|butt|mid|trigger]
+       [--pick x,y,z] [--handle-axis x,y,z] [--recipe-json parahuman.json] [--rig-glb character.glb]
        [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-glb grip.glb]
-       [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface mannequin|styled] [--json]
-      Auto-detect weapon handle, seat into palm, and solve contact-driven per-phalanx finger grip.`
+       [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
+      Auto-detect weapon handle, seat flush into palm, and solve contact-driven per-phalanx finger grip.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -366,11 +367,16 @@ func runMotion(args []string) error {
 		takes := map[string]bool{
 			"--prop": true, "-prop": true,
 			"--recipe": true, "-recipe": true,
+			"--recipe-json": true, "-recipe-json": true,
+			"--rig-glb": true, "-rig-glb": true,
 			"--hand": true, "-hand": true,
 			"--roll": true, "-roll": true,
+			"--pitch": true, "-pitch": true,
 			"--slide": true, "-slide": true,
+			"--depth": true, "-depth": true,
 			"--stop": true, "-stop": true,
 			"--pick": true, "-pick": true,
+			"--handle-axis": true, "-handle-axis": true,
 			"--spec": true, "-spec": true,
 			"--out-spec": true, "-out-spec": true,
 			"--out-grip": true, "-out-grip": true,
@@ -384,13 +390,18 @@ func runMotion(args []string) error {
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion grip", flag.ExitOnError)
 		propPreset := fs.String("prop", "", "Procedural weapon proxy preset (sword|pistol|rifle|axe|dagger)")
-		recipe := fs.String("recipe", "", "Grip recipe (sword|axe|dagger|pistol|pistol-fire|rifle|staff|torch|fist|relaxed|open)")
+		recipe := fs.String("recipe", "", "Grip recipe (sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open)")
+		recipeJSON := fs.String("recipe-json", "", "Optional parahuman.json character recipe file (solves against character's actual body/hand proportions)")
+		rigGLB := fs.String("rig-glb", "", "Optional exported rigged character .glb (solves directly against its exact hand mesh & skeleton)")
 		handSide := fs.String("hand", "R", "Hand side (R|L)")
 		flip := fs.Bool("flip", false, "Flip weapon 180 degrees around palm normal")
 		rollDeg := fs.Float64("roll", 0, "Extra roll around handle axis in degrees")
+		pitchDeg := fs.Float64("pitch", 0, "Extra forward pitch tilt in degrees added to recipe pitch (+ tilts tip/barrel forward-down, - tilts nose-up)")
 		slideM := fs.Float64("slide", 0, "Extra slide along handle axis in metres")
+		depthM := fs.Float64("depth", 0, "Extra palm-depth offset in metres (negative seats deeper into palm/thumb-web, positive pushes toward fingertips)")
 		stopRule := fs.String("stop", "", "Seating stop rule override (guard|butt|mid|trigger)")
 		pickStr := fs.String("pick", "", "Explicit handle pick point in prop-local metres: x,y,z")
+		handleAxisStr := fs.String("handle-axis", "", "Explicit handle axis in prop-local space pointing toward business end: x,y,z (overrides PCA)")
 		lengthM := fs.Float64("length", 0, "Optional weapon proxy length in metres")
 		specIn := fs.String("spec", "", "Optional input .motion.json spec to embed solved handGrips into")
 		outSpec := fs.String("out-spec", "", "Write .motion.json with solved handGrips embedded")
@@ -404,13 +415,15 @@ func runMotion(args []string) error {
 		_ = fs.Parse(flags)
 
 		params := map[string]any{
-			"hand":    *handSide,
-			"flip":    *flip,
-			"rollDeg": *rollDeg,
-			"slideM":  *slideM,
-			"rig":     *rigProfile,
-			"surface": *surface,
-			"quality": *quality,
+			"hand":     *handSide,
+			"flip":     *flip,
+			"rollDeg":  *rollDeg,
+			"pitchDeg": *pitchDeg,
+			"slideM":   *slideM,
+			"depthM":   *depthM,
+			"rig":      *rigProfile,
+			"surface":  *surface,
+			"quality":  *quality,
 		}
 		if len(pos) == 1 {
 			abs, err := filepath.Abs(pos[0])
@@ -427,6 +440,26 @@ func runMotion(args []string) error {
 		if *recipe != "" {
 			params["recipe"] = *recipe
 		}
+		if strings.TrimSpace(*recipeJSON) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*recipeJSON))
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(abs); err != nil {
+				return fmt.Errorf("motion grip: --recipe-json %s: %w", abs, err)
+			}
+			params["recipeJson"] = abs
+		}
+		if strings.TrimSpace(*rigGLB) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*rigGLB))
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(abs); err != nil {
+				return fmt.Errorf("motion grip: --rig-glb %s: %w", abs, err)
+			}
+			params["rigGlb"] = abs
+		}
 		if *stopRule != "" {
 			params["stop"] = *stopRule
 		}
@@ -439,6 +472,13 @@ func runMotion(args []string) error {
 				return fmt.Errorf("motion grip: --pick must be x,y,z (got %q)", *pickStr)
 			}
 			params["pick"] = pts
+		}
+		if strings.TrimSpace(*handleAxisStr) != "" {
+			vec, err := parseFloatList(*handleAxisStr)
+			if err != nil || len(vec) != 3 {
+				return fmt.Errorf("motion grip: --handle-axis must be x,y,z (got %q)", *handleAxisStr)
+			}
+			params["handleAxis"] = vec
 		}
 		if *specIn != "" {
 			abs, err := filepath.Abs(*specIn)
@@ -476,8 +516,15 @@ func runMotion(args []string) error {
 		if *asJSON {
 			return writeJSON(out)
 		}
-		fmt.Printf("Motion grip (%v, %v hand): fit %.0f/100 · %.0f/5 contact · max pen %.1fmm\n",
-			out["recipe"], out["side"], out["score"], out["touchingCount"], out["maxPenetrationMm"])
+		gapStr := ""
+		if g, ok := out["palmGapMm"].(float64); ok {
+			gapStr = fmt.Sprintf(" · palm gap %.1fmm", g)
+		}
+		fmt.Printf("Motion grip (%v, %v hand): fit %.0f/100 · %.0f/5 contact · max pen %.1fmm%s\n",
+			out["recipe"], out["side"], out["score"], out["touchingCount"], out["maxPenetrationMm"], gapStr)
+		if hm, ok := out["handMetrics"].(map[string]any); ok {
+			fmt.Printf("  hand: palm %.1fmm × %.1fmm\n", hm["palmWidthMm"], hm["palmLengthMm"])
+		}
 		if h, ok := out["handle"].(map[string]any); ok {
 			fmt.Printf("  handle: %v (conf %.0f%%) · len %.1fcm · radius %.1fmm\n",
 				h["source"], h["confidence"].(float64)*100, h["lengthM"].(float64)*100, h["radiusM"].(float64)*1000)

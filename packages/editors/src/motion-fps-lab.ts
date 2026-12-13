@@ -112,6 +112,8 @@ export class MotionFpsLab {
   public gripRecipeId: GripRecipeId = 'sword';
   public seatFlip = false;
   public seatRollDeg = 0;
+  public seatPitchDeg = 0;
+  public seatDepthMm = 0;
   public seatStopRule: GripStopRule | 'auto' = 'auto';
   public pickHandleActive = false;
   public pickPointLocal: [number, number, number] | null = null;
@@ -230,6 +232,8 @@ export class MotionFpsLab {
       this.pickPointLocal = null;
       this.seatFlip = false;
       this.seatRollDeg = 0;
+      this.seatPitchDeg = 0;
+      this.seatDepthMm = 0;
       this.fingerTweaks = {};
       if (this.propConfig.preset === 'none') {
         this.propConfig = { ...defaultFpsPropConfig('sword'), preset: 'sword', hand: this.propConfig.hand };
@@ -314,6 +318,8 @@ export class MotionFpsLab {
       seat: {
         flip: this.seatFlip,
         rollDeg: this.seatRollDeg,
+        pitchDeg: this.seatPitchDeg,
+        depthBiasM: this.seatDepthMm / 1000,
         stopRule: this.seatStopRule === 'auto' ? undefined : this.seatStopRule,
       },
       existingMount: this.propConfig,
@@ -965,6 +971,14 @@ export class MotionFpsLab {
             <button type="button" class="as-ed-btn" data-fps-seat-roll style="font-size:10px;padding:3px 6px;" title="Roll weapon +90° around handle">Roll ${this.seatRollDeg}°</button>
             <button type="button" class="as-ed-btn ${this.pickHandleActive ? 'active' : ''}" data-fps-pick-handle style="font-size:10px;padding:3px 6px;${lowConf ? 'border-color:#fbbf24;color:#fbbf24;' : ''}" title="Click the weapon handle in the 3D view">${this.pickHandleActive ? 'Click Handle…' : 'Pick Handle'}</button>
           </div>
+          <div class="as-ed-field-row" style="margin-top:4px;">
+            <label>Pitch (°): <span data-fps-seat-pitch-lbl>${this.seatPitchDeg}</span></label>
+            <input type="range" min="-45" max="45" step="1" value="${this.seatPitchDeg}" data-fps-seat-pitch title="Forward pitch offset (+ tilts tip/barrel forward-down, - tilts nose-up)" />
+          </div>
+          <div class="as-ed-field-row">
+            <label>Palm Depth (mm): <span data-fps-seat-depth-lbl>${this.seatDepthMm}</span></label>
+            <input type="range" min="-15" max="15" step="1" value="${this.seatDepthMm}" data-fps-seat-depth title="Palm seating depth (negative seats deeper into palm/thumb-web, positive pushes toward fingertips)" />
+          </div>
           ${gripStatusHtml}
         </div>
         <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-top:6px;">
@@ -1084,6 +1098,8 @@ export class MotionFpsLab {
       this.pickPointLocal = null;
       this.seatFlip = false;
       this.seatRollDeg = 0;
+      this.seatPitchDeg = 0;
+      this.seatDepthMm = 0;
       if (next.preset !== 'none') {
         this.gripRecipeId = defaultGripRecipeForProp(next.preset);
       }
@@ -1125,6 +1141,26 @@ export class MotionFpsLab {
     });
     root.querySelector('[data-fps-seat-roll]')?.addEventListener('click', () => {
       this.seatRollDeg = (this.seatRollDeg + 90) % 360;
+      this.runAutoGrip(true);
+    });
+    const seatPitchIn = root.querySelector<HTMLInputElement>('[data-fps-seat-pitch]');
+    seatPitchIn?.addEventListener('input', () => {
+      this.seatPitchDeg = Number(seatPitchIn.value);
+      const lbl = root.querySelector('[data-fps-seat-pitch-lbl]');
+      if (lbl) lbl.textContent = String(this.seatPitchDeg);
+    });
+    seatPitchIn?.addEventListener('change', () => {
+      this.seatPitchDeg = Number(seatPitchIn.value);
+      this.runAutoGrip(true);
+    });
+    const seatDepthIn = root.querySelector<HTMLInputElement>('[data-fps-seat-depth]');
+    seatDepthIn?.addEventListener('input', () => {
+      this.seatDepthMm = Number(seatDepthIn.value);
+      const lbl = root.querySelector('[data-fps-seat-depth-lbl]');
+      if (lbl) lbl.textContent = String(this.seatDepthMm);
+    });
+    seatDepthIn?.addEventListener('change', () => {
+      this.seatDepthMm = Number(seatDepthIn.value);
       this.runAutoGrip(true);
     });
     root.querySelector('[data-fps-pick-handle]')?.addEventListener('click', () => {

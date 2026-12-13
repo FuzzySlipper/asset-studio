@@ -146,6 +146,13 @@ export interface GripSocketExport {
     maxPenetrationMm: number;
     missedFingers: GripFingerName[];
     repairsTried: number;
+    palmGapMm?: number | null;
+  };
+  /** Measured dimensions of the solved hand (mm), useful when solving against custom character recipes/GLBs. */
+  handMetrics?: {
+    palmWidthMm: number;
+    palmLengthMm: number;
+    palmHollowOffsetMm: number;
   };
   handle?: DetectedWeaponHandle;
 }
@@ -155,9 +162,11 @@ export interface AutoSeatOptions {
   flip?: boolean;
   /** Extra roll angle around the handle axis in degrees (e.g. 90°, 180°, 270°). */
   rollDeg?: number;
+  /** Extra forward pitch tilt in degrees added to recipe pitch (+ pitches tip/barrel forward-down, - pitches nose-up). */
+  pitchDeg?: number;
   /** Extra slide along the handle axis in metres (+ toward blade/barrel). */
   slideM?: number;
-  /** Extra depth along the palm-inward normal in metres. */
+  /** Extra depth along the palm-inward normal in metres (negative seats deeper into palm/thumb-web, positive pushes toward fingertips). */
   depthBiasM?: number;
   /** Override stop rule (`guard` | `butt` | `mid` | `trigger`). */
   stopRule?: GripRecipe['stopRule'];
@@ -169,6 +178,8 @@ export interface SolveGripOptions {
   autoSeat?: boolean;
   /** Explicit handle pick point in prop-local space (overrides auto-detection). */
   pickPointLocal?: [number, number, number];
+  /** Explicit handle axis in prop-local space pointing toward the business end (overrides PCA axis). */
+  handleAxisLocal?: [number, number, number];
   /** Pre-detected handle to reuse without re-running PCA. */
   handle?: DetectedWeaponHandle;
   /** Seating adjustments (flip, roll, slide, stopRule). */
@@ -630,11 +641,20 @@ const HANDLE_NAME_RE = /\b(handle|hilt|grip|haft|shaft)\b/i;
  */
 export function detectWeaponHandle(
   propObject: Object3D,
-  options: { pickPointLocal?: [number, number, number]; recipe?: GripRecipeId } = {},
+  options: {
+    pickPointLocal?: [number, number, number];
+    handleAxisLocal?: [number, number, number];
+    recipe?: GripRecipeId;
+  } = {},
 ): DetectedWeaponHandle {
   const geom = extractPropGeometry(propObject);
   const allVerts = geom.vertices;
   const nAll = Math.floor(allVerts.length / 3);
+  const overrideAxis =
+    options.handleAxisLocal &&
+    Math.hypot(options.handleAxisLocal[0], options.handleAxisLocal[1], options.handleAxisLocal[2]) > 1e-6
+      ? new Vector3(...options.handleAxisLocal).normalize()
+      : null;
   if (nAll === 0) {
     return {
       source: 'pca-auto',
@@ -769,11 +789,11 @@ export function detectWeaponHandle(
     if (localPts.length >= 18) {
       const subPca = computePca(new Float32Array(localPts));
       handleCenter = pick.clone();
-      handleAxis = orientBusinessEnd(handleCenter, subPca.axes[0]);
+      handleAxis = overrideAxis ? overrideAxis.clone() : orientBusinessEnd(handleCenter, subPca.axes[0]);
       handleLen = Math.max(0.09, Math.min(0.18, subPca.extents[0]));
     } else {
       handleCenter = pick.clone();
-      handleAxis = orientBusinessEnd(handleCenter, fullPca.axes[0]);
+      handleAxis = overrideAxis ? overrideAxis.clone() : orientBusinessEnd(handleCenter, fullPca.axes[0]);
     }
     guardOffsetM = handleLen * 0.5;
     buttOffsetM = handleLen * 0.5;
@@ -787,7 +807,7 @@ export function detectWeaponHandle(
       matchedNodeName = namedHit.name;
       const subPca = computePca(namedHit.vertices);
       handleCenter = subPca.mean.clone();
-      handleAxis = orientBusinessEnd(handleCenter, subPca.axes[0]);
+      handleAxis = overrideAxis ? overrideAxis.clone() : orientBusinessEnd(handleCenter, subPca.axes[0]);
       handleLen = Math.max(0.08, Math.min(0.45, subPca.extents[0]));
       // Measure exact bounds of named handle along handleAxis
       let hMin = Infinity, hMax = -Infinity;
@@ -803,8 +823,8 @@ export function detectWeaponHandle(
       buttOffsetM = Math.max(0.04, -hMin);
       measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.45, 0.07));
     } else {
-      // Priority 3: Unlabelled weapon — slice along primary PCA axis to locate the grip band!
-      const u0 = fullPca.axes[0].clone().normalize();
+      // Priority 3: Unlabelled weapon — slice along overrideAxis (if provided) or primary PCA axis to locate the grip band!
+      const u0 = overrideAxis ? overrideAxis.clone() : fullPca.axes[0].clone().normalize();
       let minT = Infinity, maxT = -Infinity;
       for (let i = 0; i < nAll; i++) {
         const t =
@@ -889,7 +909,7 @@ export function detectWeaponHandle(
       handleCenter = binCounts[bestMidBin] > 0
         ? new Vector3(binCentroidX[bestMidBin], binCentroidY[bestMidBin], binCentroidZ[bestMidBin])
         : fullPca.mean.clone().addScaledVector(u0, bestMidT);
-      handleAxis = orientBusinessEnd(handleCenter, u0);
+      handleAxis = overrideAxis ? overrideAxis.clone() : orientBusinessEnd(handleCenter, u0);
       handleLen = Math.max(0.09, Math.min(0.24, winBins * binSize));
 
       // Detect guard & butt offsets from the cross-section profile along handleAxis
@@ -916,7 +936,7 @@ export function detectWeaponHandle(
         }
       }
       measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.42, 0.065));
-      confidence = bestScore > -1.2 ? 0.78 : 0.48;
+      confidence = overrideAxis ? Math.max(0.9, bestScore > -1.2 ? 0.92 : 0.88) : bestScore > -1.2 ? 0.78 : 0.48;
     }
   }
 
@@ -940,6 +960,8 @@ export function detectWeaponHandle(
   let offHandLocal: Vector3;
   if (recipe === 'rifle') {
     offHandLocal = handleCenter.clone().addScaledVector(forwardAxis, Math.min(0.26, overallLengthM * 0.3));
+  } else if (recipe === 'longarm') {
+    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, Math.min(0.28, overallLengthM * 0.32));
   } else if (recipe === 'pistol' || recipe === 'pistol-fire') {
     offHandLocal = handleCenter.clone().addScaledVector(handleAxis, -0.02).addScaledVector(forwardAxis, 0.035);
   } else {
@@ -1300,25 +1322,35 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
     }
   });
 
-  // Measure actual inner palm skin surface offset along palmIn relative to palmLocalPos!
+  // Measure actual inner central palm-hollow skin surface offset along palmIn relative to palmLocalPos.
+  // Restrict to the central palmar corridor (excluding the dorsal back-of-hand skin and the raised
+  // thenar thumb eminence) so handles seat snugly into the palm crease with zero air gap.
   let palmSkinSurfaceOffsetM = 0.0;
   if (palmPtsList.length >= 15) {
-    const innerSamples: number[] = [];
+    const innerHollow: number[] = [];
+    const fallbackInner: number[] = [];
     for (let i = 0; i < palmPtsList.length; i += 3) {
       const dx = palmPtsList[i] - palmLocalPos.x;
       const dy = palmPtsList[i + 1] - palmLocalPos.y;
       const dz = palmPtsList[i + 2] - palmLocalPos.z;
       const alongZ = dx * palmZ.x + dy * palmZ.y + dz * palmZ.z;
       const alongY = dx * palmY.x + dy * palmY.y + dz * palmY.z;
-      // Restrict to central palm pad region (away from wrist & thumb eminence)
+      const alongIn = dx * palmIn.x + dy * palmIn.y + dz * palmIn.z;
       if (Math.abs(alongZ) < palmLengthM * 0.35 && Math.abs(alongY) < palmWidthM * 0.45) {
-        innerSamples.push(dx * palmIn.x + dy * palmIn.y + dz * palmIn.z);
+        fallbackInner.push(alongIn);
+        // Inner half of hand (palmar side of metacarpal plane) within central palm hollow
+        if (alongIn > -0.014 && Math.abs(alongZ) < palmLengthM * 0.28 && Math.abs(alongY) < palmWidthM * 0.32) {
+          innerHollow.push(alongIn);
+        }
       }
     }
-    if (innerSamples.length >= 5) {
-      innerSamples.sort((a, b) => a - b);
-      // 85th percentile = palm inner skin surface
-      palmSkinSurfaceOffsetM = innerSamples[Math.floor(innerSamples.length * 0.85)];
+    if (innerHollow.length >= 4) {
+      innerHollow.sort((a, b) => a - b);
+      // 45th percentile of central palm-hollow skin = snug palmar crease surface (avoids thenar peak bias)
+      palmSkinSurfaceOffsetM = innerHollow[Math.floor(innerHollow.length * 0.45)];
+    } else if (fallbackInner.length >= 5) {
+      fallbackInner.sort((a, b) => a - b);
+      palmSkinSurfaceOffsetM = fallbackInner[Math.floor(fallbackInner.length * 0.72)];
     }
   }
 
@@ -1394,6 +1426,7 @@ export function autoSeatWeaponInPalm(
   const stopRule = options.stopRule ?? recipe.stopRule;
   const flip = options.flip === true;
   const rollRad = (options.rollDeg ?? 0) * DEG;
+  const effectivePitchDeg = recipe.handlePitchDeg + (options.pitchDeg ?? 0);
   const slideM = options.slideM ?? 0;
   const depthBiasM = options.depthBiasM ?? 0;
 
@@ -1414,9 +1447,9 @@ export function autoSeatWeaponInPalm(
 
   // Target orientation of the handle inside canonical palm frame:
   // Canonical palm frame has +Y = radial (pinky -> index), +Z = distal, +X = palm normal.
-  // Recipe pitch tilts +Y forward toward +Z (`rotation.x = +handlePitchDeg`), yaw tilts around Z.
+  // Recipe pitch (+ user pitchDeg) tilts +Y forward toward +Z (`rotation.x = +effectivePitchDeg`), yaw tilts around Z.
   const qTarget = new Quaternion().setFromEuler(
-    new Euler(recipe.handlePitchDeg * DEG, 0, recipe.handleYawDeg * DEG, 'XYZ'),
+    new Euler(effectivePitchDeg * DEG, 0, recipe.handleYawDeg * DEG, 'XYZ'),
   );
   if (Math.abs(rollRad) > 1e-6) {
     qTarget.multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rollRad));
@@ -1433,8 +1466,8 @@ export function autoSeatWeaponInPalm(
   const buttDist = flip ? handle.guardOffsetM : handle.buttOffsetM;
   if (stopRule === 'guard') {
     // Place upper (index/radial) side of palm cleanly below the crossguard thickness,
-    // compensating for the forward quillon drop when the sword is pitched forward (`handlePitchDeg`).
-    const pitchDrop = 0.065 * Math.sin(Math.abs(recipe.handlePitchDeg) * DEG);
+    // compensating for the forward quillon drop when the sword is pitched forward (`effectivePitchDeg`).
+    const pitchDrop = 0.065 * Math.sin(Math.abs(effectivePitchDeg) * DEG);
     axisSlide += (palmHalfW + 0.024 + pitchDrop) - guardDist;
     // Clamp so handle center stays within reasonable reach of palm
     axisSlide = Math.max(-handle.lengthM * 0.48, Math.min(handle.lengthM * 0.48, axisSlide));
@@ -1451,10 +1484,20 @@ export function autoSeatWeaponInPalm(
   // Desired point on handle (in prop-local space) that should land at palm target point
   const handlePointLocal = new Vector3(...handle.center).addScaledVector(hY, -axisSlide);
 
-  // Desired palm-frame target position:
-  // Palm-inward sign in canonical palm frame is +1 for R, -1 for L
+  // Compute oriented handle half-thickness facing the palm (oval cross-section support radius along palmIn),
+  // rather than isotropic mean radius, and seat with a subtle 3mm soft-tissue palmar crease cushion so
+  // handles hug the palm & thumb-web with zero floating air gap.
   const palmSign = hand.side === 'R' ? 1 : -1;
-  const palmSurfaceX = (hand.palmSkinSurfaceOffsetM + handle.radiusM + 0.0005 + depthBiasM) * palmSign;
+  const palmInInHandle = new Vector3(palmSign, 0, 0).applyQuaternion(qTarget.clone().invert());
+  const rx = handle.crossSectionM?.[0] ?? handle.radiusM;
+  const ry = handle.crossSectionM?.[1] ?? handle.radiusM;
+  const palmFacingRadiusM = Math.max(
+    Math.min(rx, ry),
+    Math.hypot(palmInInHandle.x * rx, palmInInHandle.z * ry),
+  );
+  const PALM_CREASE_CUSHION_M = -0.003;
+  const palmSurfaceX =
+    (hand.palmSkinSurfaceOffsetM + palmFacingRadiusM + PALM_CREASE_CUSHION_M + depthBiasM) * palmSign;
   const palmTarget = new Vector3(
     palmSurfaceX + recipe.palmLineFrac[0] * hand.palmWidthM * palmSign,
     recipe.palmLineFrac[1] * hand.palmWidthM,
@@ -2098,6 +2141,89 @@ function approximateScalarHandControls(
  * Works with any mounted weapon GLB, any procedural weapon proxy, OR `propObject = null`
  * for anatomical empty-hand shapes (`fist`, `relaxed`, `open`).
  */
+/**
+ * Refines `mount.gripOffset[0]` (palm-inward depth) using the actual prop geometry inside the grip
+ * corridor so curved, swept, or oval handles seat flush against the measured central palm hollow
+ * (+ caller `depthBiasM`) with zero floating air gap.
+ */
+function snapMountFlushToPalm(
+  propGeom: ExtractedPropGeometry,
+  hand: HandRigData,
+  mount: Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'>,
+  depthBiasM = 0,
+): Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'> {
+  const mPalm = new Matrix4().compose(hand.palmLocalPos, hand.palmLocalQuat, new Vector3(1, 1, 1));
+  const qGrip = new Quaternion().setFromEuler(
+    new Euler(
+      mount.gripRotationDeg[0] * DEG,
+      mount.gripRotationDeg[1] * DEG,
+      mount.gripRotationDeg[2] * DEG,
+      'XYZ',
+    ),
+  );
+  const mGrip = new Matrix4().compose(new Vector3(...mount.gripOffset), qGrip, new Vector3(1, 1, 1));
+  const mPropToHand = mPalm.multiply(mGrip);
+
+  const verts = propGeom.vertices;
+  const nVerts = Math.floor(verts.length / 3);
+  const v = new Vector3();
+  const inSamples: number[] = [];
+  const halfY = hand.palmWidthM * 0.65;
+  const halfZ = hand.palmLengthM * 0.65;
+
+  for (let i = 0; i < nVerts; i++) {
+    v.set(verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]).applyMatrix4(mPropToHand);
+    const dx = v.x - hand.palmLocalPos.x;
+    const dy = v.y - hand.palmLocalPos.y;
+    const dz = v.z - hand.palmLocalPos.z;
+    const aY = dx * hand.palmY.x + dy * hand.palmY.y + dz * hand.palmY.z;
+    const aZ = dx * hand.palmZ.x + dy * hand.palmZ.y + dz * hand.palmZ.z;
+    if (Math.abs(aY) <= halfY && Math.abs(aZ) <= halfZ) {
+      const aIn = dx * hand.palmIn.x + dy * hand.palmIn.y + dz * hand.palmIn.z;
+      if (aIn > -0.025 && aIn < 0.08) {
+        inSamples.push(aIn);
+      }
+    }
+  }
+  if (inSamples.length < 6) return mount;
+
+  inSamples.sort((a, b) => a - b);
+  const propBackIn = inSamples[Math.floor(inSamples.length * 0.06)];
+  const targetBackIn = hand.palmSkinSurfaceOffsetM - 0.0025 + depthBiasM;
+  const deltaIn = Math.max(-0.020, Math.min(0.018, targetBackIn - propBackIn));
+  if (Math.abs(deltaIn) < 0.0005) return mount;
+
+  const palmSign = hand.side === 'R' ? 1 : -1;
+  const r4 = (n: number) => Math.round(n * 10000) / 10000;
+  return {
+    ...mount,
+    gripOffset: [
+      r4(mount.gripOffset[0] + deltaIn * palmSign),
+      mount.gripOffset[1],
+      mount.gripOffset[2],
+    ],
+  };
+}
+
+function measurePalmToPropGapMm(hand: HandRigData, propSoup: TriSoup | null): number | null {
+  if (!propSoup || hand.palmSkinPts.length < 3) return null;
+  let minD = Infinity;
+  const pts = hand.palmSkinPts;
+  for (let i = 0; i < pts.length; i += 3) {
+    const dx = pts[i] - hand.palmLocalPos.x;
+    const dy = pts[i + 1] - hand.palmLocalPos.y;
+    const dz = pts[i + 2] - hand.palmLocalPos.z;
+    const aIn = dx * hand.palmIn.x + dy * hand.palmIn.y + dz * hand.palmIn.z;
+    if (aIn <= -0.014) continue;
+    const aY = dx * hand.palmY.x + dy * hand.palmY.y + dz * hand.palmY.z;
+    const aZ = dx * hand.palmZ.x + dy * hand.palmZ.y + dz * hand.palmZ.z;
+    if (Math.abs(aY) > hand.palmWidthM * 0.45 || Math.abs(aZ) > hand.palmLengthM * 0.42) continue;
+    const d = queryTriSoupMinDist(propSoup, pts[i], pts[i + 1], pts[i + 2], 0.06);
+    if (d < minD) minD = d;
+  }
+  return Number.isFinite(minD) ? Math.round(minD * 10000) / 10 : null;
+}
+
 export function solveContactDrivenGrip(
   root: Object3D,
   skeleton: Skeleton,
@@ -2119,11 +2245,13 @@ export function solveContactDrivenGrip(
     if (!handle) {
       handle = detectWeaponHandle(propObject, {
         pickPointLocal: options.pickPointLocal,
+        handleAxisLocal: options.handleAxisLocal,
         recipe: recipeId,
       });
     }
     if (options.autoSeat !== false || !mount) {
       mount = autoSeatWeaponInPalm(handle, hand, recipe, options.seat);
+      mount = snapMountFlushToPalm(propGeom, hand, mount, options.seat?.depthBiasM ?? 0);
     }
   }
 
@@ -2149,7 +2277,8 @@ export function solveContactDrivenGrip(
     ];
     for (const cand of candidates) {
       repairsTried++;
-      const candMount = autoSeatWeaponInPalm(handle, hand, recipe, cand);
+      let candMount = autoSeatWeaponInPalm(handle, hand, recipe, cand);
+      candMount = snapMountFlushToPalm(propGeom, hand, candMount, cand.depthBiasM ?? 0);
       const candSoup = buildPropTriSoupInHandSpace(propGeom, hand, candMount);
       const candSolve = solveFingerPoseAgainstObstacles(hand, recipe, candSoup, clearanceM, options.tweaks);
       if (
@@ -2210,6 +2339,7 @@ export function solveContactDrivenGrip(
     .add(new Vector3(...finalMount.gripOffset).applyQuaternion(hand.palmLocalQuat));
   const handLocalQuat = hand.palmLocalQuat.clone().multiply(qGrip).normalize();
   const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
+  const palmGapMm = measurePalmToPropGapMm(hand, bestPropSoup);
 
   const gripJson: GripSocketExport = {
     schema: 'asset-studio.grip/1',
@@ -2229,6 +2359,12 @@ export function solveContactDrivenGrip(
       maxPenetrationMm: bestSolve.maxPenetrationMm,
       missedFingers: bestSolve.missedFingers,
       repairsTried,
+      palmGapMm,
+    },
+    handMetrics: {
+      palmWidthMm: Math.round(hand.palmWidthM * 10000) / 10,
+      palmLengthMm: Math.round(hand.palmLengthM * 10000) / 10,
+      palmHollowOffsetMm: Math.round(hand.palmSkinSurfaceOffsetM * 10000) / 10,
     },
     handle,
   };
