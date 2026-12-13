@@ -1,0 +1,21 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "crouch",
+  "name": "Crouch",
+  "description": "Drop into a balanced crouch with arms slightly forward for balance, hold, and stand back up.",
+  "fps": 30,
+  "duration": 2.4,
+  "loop": false,
+  "stance": "relaxed",
+  "layers": [
+    { "primitive": "crouch", "start": 0.0, "end": 0.7, "params": { "drop": 0.15, "lean": 12 } },
+    { "track": "L.arm.raise", "keys": [[0.0, 8], [0.7, 24], [1.6, 24], [2.4, 8]] },
+    { "track": "R.arm.raise", "keys": [[0.0, 8], [0.7, 24], [1.6, 24], [2.4, 8]] },
+    { "track": "L.arm.direction", "keys": [[0.0, 0], [0.7, 45], [1.6, 45], [2.4, 0]] },
+    { "track": "R.arm.direction", "keys": [[0.0, 0], [0.7, 45], [1.6, 45], [2.4, 0]] },
+    { "track": "L.elbow.bend", "keys": [[0.0, 12], [0.7, 35], [1.6, 35], [2.4, 12]] },
+    { "track": "R.elbow.bend", "keys": [[0.0, 12], [0.7, 35], [1.6, 35], [2.4, 12]] },
+    { "primitive": "crouch", "start": 1.6, "end": 2.4, "params": { "drop": 0.0, "lean": 0 } }
+  ]
+}

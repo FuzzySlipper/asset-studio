@@ -1,0 +1,18 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "idle-breathe",
+  "name": "Idle Breathe",
+  "description": "Seamless looping standing idle with gentle breathing and subtle chest/arm float.",
+  "fps": 30,
+  "duration": 4.0,
+  "loop": true,
+  "stance": "relaxed",
+  "layers": [
+    { "primitive": "spine.breathe", "start": 0.0, "end": 4.0, "params": { "depth": 3.5, "hz": 0.25 } },
+    { "primitive": "oscillate", "start": 0.0, "end": 4.0, "mode": "add",
+      "params": { "control": "L.arm.raise", "from": 0, "to": 2.5, "hz": 0.25, "fade": 0 } },
+    { "primitive": "oscillate", "start": 0.0, "end": 4.0, "mode": "add",
+      "params": { "control": "R.arm.raise", "from": 0, "to": 2.5, "hz": 0.25, "fade": 0 } }
+  ]
+}

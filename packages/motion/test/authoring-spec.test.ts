@@ -196,4 +196,18 @@ describe.skipIf(!hasPacks)('motion authoring: motion spec', () => {
 
     expect(() => resolvePreviewViews(['sideways'])).toThrow(/unknown preview view/i);
   });
+
+  it('all bundled example specs in docs/motion/specs validate strictly with zero clamps or overlaps', () => {
+    const specsDir = path.resolve(process.cwd(), 'docs/motion/specs');
+    const files = fs.readdirSync(specsDir).filter((f) => f.endsWith('.motion.json')).sort();
+    expect(files.length).toBeGreaterThanOrEqual(6);
+    for (const file of files) {
+      const s = JSON.parse(fs.readFileSync(path.join(specsDir, file), 'utf8')) as MotionSpec;
+      const { report } = runMotion(s, rig, { strict: true, diagnostics: false });
+      expect(report.ok, `${file}: ${report.errors.join('; ')}`).toBe(true);
+      expect(report.warnings, `${file} warnings`).toEqual([]);
+      expect(report.clamps, `${file} clamps`).toEqual([]);
+      expect(report.collisions, `${file} collisions`).toEqual([]);
+    }
+  });
 });

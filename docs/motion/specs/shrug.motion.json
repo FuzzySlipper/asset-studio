@@ -1,0 +1,25 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "shrug",
+  "name": "Shrug",
+  "description": "Expressive shrug: shoulders lift, elbows bend out with open palms turned up, slight head tilt, then settle.",
+  "fps": 30,
+  "duration": 2.0,
+  "loop": false,
+  "stance": "relaxed",
+  "layers": [
+    { "primitive": "shrug", "start": 0.15, "end": 1.85, "params": { "height": 28 } },
+    { "track": "L.arm.raise", "keys": [[0.0, 8], [0.55, 34], [1.3, 34], [2.0, 8]] },
+    { "track": "R.arm.raise", "keys": [[0.0, 8], [0.55, 34], [1.3, 34], [2.0, 8]] },
+    { "track": "L.arm.twist", "keys": [[0.0, 0], [0.55, 35], [1.3, 35], [2.0, 0]] },
+    { "track": "R.arm.twist", "keys": [[0.0, 0], [0.55, 35], [1.3, 35], [2.0, 0]] },
+    { "track": "L.elbow.bend", "keys": [[0.0, 12], [0.55, 88], [1.3, 88], [2.0, 12]] },
+    { "track": "R.elbow.bend", "keys": [[0.0, 12], [0.55, 88], [1.3, 88], [2.0, 12]] },
+    { "track": "L.forearm.turn", "keys": [[0.0, 0], [0.55, 65], [1.3, 65], [2.0, 0]] },
+    { "track": "R.forearm.turn", "keys": [[0.0, 0], [0.55, 65], [1.3, 65], [2.0, 0]] },
+    { "track": "L.hand.curl", "keys": [[0.0, 0.2], [0.55, 0.05], [1.3, 0.05], [2.0, 0.2]] },
+    { "track": "R.hand.curl", "keys": [[0.0, 0.2], [0.55, 0.05], [1.3, 0.05], [2.0, 0.2]] },
+    { "track": "head.tilt", "keys": [[0.0, 0], [0.6, 12], [1.3, 12], [2.0, 0]] }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "point",
+  "name": "Point",
+  "description": "Raise the right arm straight forward to point at something ahead, with a subtle torso turn, then lower.",
+  "fps": 30,
+  "duration": 2.2,
+  "loop": false,
+  "stance": "relaxed",
+  "layers": [
+    { "primitive": "arm.raise", "side": "R", "start": 0.0, "end": 0.5, "params": { "raise": 92, "direction": 85 } },
+    { "primitive": "elbow.bend", "side": "R", "start": 0.0, "end": 0.5, "params": { "bend": 5 } },
+    { "track": "R.forearm.turn", "keys": [[0.0, 0], [0.5, -25], [1.5, -25], [2.2, 0]] },
+    { "track": "R.hand.curl", "keys": [[0.0, 0.2], [0.5, 0.1], [1.5, 0.1], [2.2, 0.2]] },
+    { "track": "spine.twist", "keys": [[0.0, 0], [0.5, 10], [1.5, 10], [2.2, 0]] },
+    { "track": "head.turn", "keys": [[0.0, 0], [0.5, -8], [1.5, -8], [2.2, 0]] },
+    { "primitive": "arm.lower", "side": "R", "start": 1.5, "end": 2.2 },
+    { "primitive": "elbow.bend", "side": "R", "start": 1.5, "end": 2.2, "params": { "bend": 12 } }
+  ]
+}

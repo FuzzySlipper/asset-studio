@@ -1,0 +1,15 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "nod",
+  "name": "Nod",
+  "description": "Two affirmative head nods with a slight matching upper-spine settle.",
+  "fps": 30,
+  "duration": 1.6,
+  "loop": false,
+  "stance": "relaxed",
+  "layers": [
+    { "primitive": "head.nod", "start": 0.1, "end": 1.4, "params": { "depth": 22, "hz": 1.6 } },
+    { "track": "spine.bend", "keys": [[0.0, 0], [0.4, 4], [1.1, 3], [1.6, 0]] }
+  ]
+}
