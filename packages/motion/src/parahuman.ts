@@ -2,7 +2,7 @@
  * Parahuman adapter for range-limited motion authoring.
  * Import from `@asset-studio/motion/parahuman` (keeps the main entry free of the Parahuman dependency).
  */
-import { Skeleton, type AnimationClip, type Bone } from 'three';
+import { Quaternion, Skeleton, type AnimationClip, type Bone } from 'three';
 import { applyTwistAndHelperSolve, type HumanModel } from '@asset-studio/parahuman';
 import { createControlRig, type ControlRig } from './authoring/control-rig.js';
 import { loadControlProfile } from './authoring/index.js';
@@ -71,14 +71,49 @@ export async function loadClipForParahuman(
     selected = (exact ?? partial)!;
   }
 
-  // Detect native MPFB2 tracks (already targets Parahuman bone names directly).
+  let srcSkel = asset.skeletons[0];
+  if (!srcSkel) {
+    const bones = Utility.bone_list_from_hierarchy(asset.scene);
+    if (bones.length) {
+      srcSkel = new Skeleton(bones);
+    }
+  }
+
+  // Detect genuine native MPFB2 tracks: matching bone names AND matching rest orientations.
+  // (UE5/Viggle MetaHuman rigs share names like pelvis/upperarm_l/thigh_l with MPFB2 but have
+  // completely different bone axes and MUST go through swing-twist retargeting!)
   const trackBones = new Set(selected.tracks.map((t) => t.name.split('.')[0]));
   const mpfbTargetNames = new Set(human.skeleton.skeleton.bones.map((b) => b.name));
-  const nativeHits = ['pelvis', 'spine_01', 'upperarm_l', 'upperarm_r', 'thigh_l', 'thigh_r'].filter(
-    (n) => trackBones.has(n) && mpfbTargetNames.has(n),
-  ).length;
+  const probeNames = ['pelvis', 'spine_01', 'upperarm_l', 'upperarm_r', 'thigh_l', 'thigh_r'];
+  const nativeHits = probeNames.filter((n) => trackBones.has(n) && mpfbTargetNames.has(n)).length;
 
+  let isNativeMpfb = false;
   if (nativeHits >= 2) {
+    if (!srcSkel) {
+      isNativeMpfb = true;
+    } else if (srcSkel.bones.length <= 160) {
+      asset.scene.updateMatrixWorld(true);
+      human.root.updateMatrixWorld(true);
+      const srcByName = new Map(srcSkel.bones.map((b) => [b.name, b]));
+      const dstByName = new Map(human.skeleton.skeleton.bones.map((b) => [b.name, b]));
+      const qa = new Quaternion();
+      const qb = new Quaternion();
+      let checked = 0;
+      let matched = 0;
+      for (const n of probeNames) {
+        const sb = srcByName.get(n);
+        const db = dstByName.get(n);
+        if (!sb || !db) continue;
+        checked++;
+        sb.getWorldQuaternion(qa);
+        db.getWorldQuaternion(qb);
+        if (Math.abs(qa.dot(qb)) > 0.985) matched++; // within ~10 deg
+      }
+      isNativeMpfb = checked >= 3 && matched === checked;
+    }
+  }
+
+  if (isNativeMpfb) {
     return {
       clip: selected.clone(),
       sourceClipName: selected.name || '(unnamed)',
@@ -88,13 +123,8 @@ export async function loadClipForParahuman(
     };
   }
 
-  let srcSkel = asset.skeletons[0];
   if (!srcSkel) {
-    const bones = Utility.bone_list_from_hierarchy(asset.scene);
-    if (!bones.length) {
-      throw new Error('Source GLB has no skeleton/bones to retarget from');
-    }
-    srcSkel = new Skeleton(bones);
+    throw new Error('Source GLB has no skeleton/bones to retarget from');
   }
   const res = retargetClipBetweenSkeletons(
     selected,
