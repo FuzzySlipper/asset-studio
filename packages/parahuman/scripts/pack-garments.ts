@@ -569,6 +569,19 @@ const GARMENT_SPECS: GarmentExportSpec[] = [
     softCapable: true,
     softPinMode: 'tabard',
   },
+  {
+    id: 'cloak:poncho',
+    garment: 'poncho',
+    slot: 'cloak',
+    variant: 'poncho',
+    meshName: 'garment.poncho',
+    params: { 'outfit.top': 'shirt', 'outfit.bottom': 'trousers', 'outfit.cloak': 'poncho', 'outfit.armor': 'none', 'outfit.belt': 'none', 'outfit.shoes': 'barefoot' },
+    allowedRegions: [0, 3, 4],
+    skinClearance: true,
+    solidified: false,
+    softCapable: true,
+    softPinMode: 'cloak',
+  },
 ];
 
 function buildMpfbToMixamoTable(

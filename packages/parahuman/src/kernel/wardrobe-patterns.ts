@@ -2488,10 +2488,15 @@ export function drapePatternApron(
     }
   };
 
-  // 1. Waist tie band wrapping cleanly from right hip edge around the back (-Z) to left hip edge
-  // Locate the draped apron's actual right & left waist anchor points so the band joins seamlessly
-  let rightAnchor: [number, number, number] = [waistHalfX, waistY, ridgeZ];
-  let leftAnchor: [number, number, number] = [-waistHalfX, waistY, ridgeZ];
+  // 1. Waist tie band wrapping snugly from right hip edge around the lower back (-Z) to left hip edge.
+  // Ray-march strictly onto the composite SDF (body + under-shirt/skirt) at ~4 mm clearance so the
+  // back tie hugs the lumbar back cleanly (especially in Low LOD) instead of floating 3–4 cm behind.
+  const waistCenterZ =
+    waistSec && waistSec.hull.length > 0
+      ? waistSec.hull.reduce((sum, pt) => sum + pt[1], 0) / waistSec.hull.length
+      : ridgeZ;
+  let rightAnchor: [number, number, number] = [waistHalfX, waistY, waistCenterZ];
+  let leftAnchor: [number, number, number] = [-waistHalfX, waistY, waistCenterZ];
   let bestR = -Infinity, bestL = Infinity;
   for (let i = 0; i < nVerts; i++) {
     const py = cloth.x[i * 3 + 1];
@@ -2500,34 +2505,64 @@ export function drapePatternApron(
     if (px > bestR) { bestR = px; rightAnchor = [px, py, pz]; }
     if (px < bestL) { bestL = px; leftAnchor = [px, py, pz]; }
   }
-  const angStart = Math.atan2(rightAnchor[2] - ridgeZ, rightAnchor[0]); // near 0 (+X side)
-  const rawEnd = Math.atan2(leftAnchor[2] - ridgeZ, leftAnchor[0]);     // near +/-PI (-X side)
-  const angEnd = rawEnd > 0 ? rawEnd - Math.PI * 2 : rawEnd;            // sweep negatively through -PI/2 (back -Z)
-  const waistRingPts: [number, number, number][] = [];
+  const angStart = Math.atan2(rightAnchor[2] - waistCenterZ, rightAnchor[0]); // near 0 (+X side)
+  const rawEnd = Math.atan2(leftAnchor[2] - waistCenterZ, leftAnchor[0]);     // near +/-PI (-X side)
+  const angEnd = rawEnd > 0 ? rawEnd - Math.PI * 2 : rawEnd;                  // sweep negatively through -PI/2 (back -Z)
   const nWaistSegs = 24;
   // Cap ray-march strictly inside torso waist radius so hanging sleeves/forearms at waistY are never hit
-  const rScanMax = Math.min(0.22 * (H / 1.68), Math.max(Math.abs(rightAnchor[0]), Math.abs(leftAnchor[0]), waistHalfX) * 1.18);
+  const rScanMax = Math.min(0.20 * (H / 1.68), Math.max(Math.abs(rightAnchor[0]), Math.abs(leftAnchor[0]), waistHalfX) * 1.12);
+  const waistRadii = new Float64Array(nWaistSegs + 1);
+  const waistAngles = new Float64Array(nWaistSegs + 1);
   for (let k = 0; k <= nWaistSegs; k++) {
     const t = k / nWaistSegs;
     const ang = angStart + (angEnd - angStart) * t;
+    waistAngles[k] = ang;
+    if (k === 0) {
+      waistRadii[k] = Math.hypot(rightAnchor[0], rightAnchor[2] - waistCenterZ);
+      continue;
+    }
+    if (k === nWaistSegs) {
+      waistRadii[k] = Math.hypot(leftAnchor[0], leftAnchor[2] - waistCenterZ);
+      continue;
+    }
     const dx = Math.cos(ang), dz = Math.sin(ang);
-    // Ray-march inward from torso envelope along (dx, dz) to hug the composite SDF (body + under-shirt)
-    let rBest = Math.max(waistHalfX * 0.72, 0.08);
-    for (let r = rScanMax; r >= 0.06; r -= 0.004) {
-      if (compDist(dx * r, waistY, ridgeZ + dz * r) <= 0.012) {
-        rBest = Math.min(rScanMax, r + 0.011);
+    // Ray-march inward from torso envelope to hug the actual composite surface (body + under-shirt/skirt)
+    let rBest = 0.05;
+    let hit = false;
+    for (let r = rScanMax; r >= 0.035; r -= 0.002) {
+      if (compDist(dx * r, waistY, waistCenterZ + dz * r) <= 0.003) {
+        rBest = Math.min(rScanMax, r + 0.004);
+        hit = true;
         break;
       }
     }
+    if (!hit) rBest = Math.min(rScanMax, waistHalfX * 0.65);
+    waistRadii[k] = rBest;
+  }
+  // Smooth the waist tie band gently along the back arc while clamping strictly outside the composite surface
+  for (let pass = 0; pass < 2; pass++) {
+    const nextR = Float64Array.from(waistRadii);
+    for (let k = 1; k < nWaistSegs; k++) {
+      const avg = 0.25 * waistRadii[k - 1] + 0.5 * waistRadii[k] + 0.25 * waistRadii[k + 1];
+      const dx = Math.cos(waistAngles[k]), dz = Math.sin(waistAngles[k]);
+      nextR[k] = compDist(dx * avg, waistY, waistCenterZ + dz * avg) >= 0.0025 ? avg : Math.max(avg, waistRadii[k]);
+    }
+    waistRadii.set(nextR);
+  }
+  const waistRingPts: [number, number, number][] = [];
+  for (let k = 0; k <= nWaistSegs; k++) {
     if (k === 0) waistRingPts.push(rightAnchor);
     else if (k === nWaistSegs) waistRingPts.push(leftAnchor);
-    else waistRingPts.push([dx * rBest, waistY, ridgeZ + dz * rBest]);
+    else {
+      const dx = Math.cos(waistAngles[k]), dz = Math.sin(waistAngles[k]);
+      waistRingPts.push([dx * waistRadii[k], waistY, waistCenterZ + dz * waistRadii[k]]);
+    }
   }
-  addRibbon(waistRingPts, 0.014 * H, 0.56, 0.68);
+  addRibbon(waistRingPts, 0.013 * H, 0.56, 0.68);
 
   // 2. Neck halter loop arching cleanly from draped bib top-right around the nape to draped bib top-left
-  let bibRight: [number, number, number] = [bibHalfTop, bibTopY, zFrontRow[nRows - 1] + 0.012];
-  let bibLeft: [number, number, number] = [-bibHalfTop, bibTopY, zFrontRow[nRows - 1] + 0.012];
+  let bibRight: [number, number, number] = [bibHalfTop, bibTopY, zFrontRow[nRows - 1] + 0.010];
+  let bibLeft: [number, number, number] = [-bibHalfTop, bibTopY, zFrontRow[nRows - 1] + 0.010];
   let bestBibR = -Infinity, bestBibL = Infinity;
   for (let i = 0; i < nVerts; i++) {
     if (all2D[i][1] < bibTopY - h * 1.1) continue;
@@ -2537,36 +2572,42 @@ export function drapePatternApron(
   }
   const neckLoopPts: [number, number, number][] = [];
   const nNeckSegs = 20;
-  const neckR = Math.max(0.062 * H, L.neckHalf + 0.022 * H);
+  const neckR = Math.max(0.056 * H, L.neckHalf + 0.014 * H);
   for (let k = 0; k <= nNeckSegs; k++) {
     const t = k / nNeckSegs;
     let px: number, py: number, pz: number;
     if (t < 0.30) {
       const u = t / 0.30;
       px = bibRight[0] * (1 - u) + neckR * u;
-      py = bibRight[1] * (1 - u) + (neckBaseY + 0.012 * H) * u;
-      pz = bibRight[2] * (1 - u) + (ridgeZ + 0.012 * H) * u;
+      py = bibRight[1] * (1 - u) + (neckBaseY + 0.008 * H) * u;
+      pz = bibRight[2] * (1 - u) + (ridgeZ + 0.008 * H) * u;
     } else if (t <= 0.70) {
       const u = (t - 0.30) / 0.40;
       const ang = -u * Math.PI; // right neck -> back nape (-Z) -> left neck
       px = Math.cos(ang) * neckR;
-      py = neckBaseY + 0.015 * H + Math.sin(u * Math.PI) * 0.008 * H;
-      pz = ridgeZ + Math.sin(ang) * neckR * 0.96;
+      py = neckBaseY + 0.010 * H + Math.sin(u * Math.PI) * 0.006 * H;
+      pz = ridgeZ + Math.sin(ang) * neckR * 0.92;
     } else {
       const u = (t - 0.70) / 0.30;
       px = -neckR * (1 - u) + bibLeft[0] * u;
-      py = (neckBaseY + 0.012 * H) * (1 - u) + bibLeft[1] * u;
-      pz = (ridgeZ + 0.012 * H) * (1 - u) + bibLeft[2] * u;
+      py = (neckBaseY + 0.008 * H) * (1 - u) + bibLeft[1] * u;
+      pz = (ridgeZ + 0.008 * H) * (1 - u) + bibLeft[2] * u;
+    }
+    // Gently pull front/side neck strap points inward toward chest/clavicle so the halter never floats forward
+    if (k > 0 && k < nNeckSegs && pz > ridgeZ) {
+      for (let step = 0; step < 10 && compDist(px, py, pz) > 0.007; step++) {
+        pz -= 0.003;
+      }
     }
     neckLoopPts.push([px, py, pz]);
   }
-  addRibbon(neckLoopPts, 0.011 * H, 0.74, 0.84);
+  addRibbon(neckLoopPts, 0.010 * H, 0.74, 0.84);
 
   const outP = new Float32Array(apronP);
-  // Push newly added strap vertices cleanly outside BodyField so straps sit on top of shirt/neck
+  // Push newly added strap vertices cleanly outside BodyField (tight 5mm clearance so straps hug shirt/back)
   const strapSlice = outP.subarray(nVerts * 3);
-  field.pushOut(strapSlice, 0.011);
-  field.exactOut(strapSlice, 0.010);
+  field.pushOut(strapSlice, 0.0055);
+  field.exactOut(strapSlice, 0.005);
 
   const outU = new Float32Array(apronU);
   const outSide = new Int8Array(apronSide);

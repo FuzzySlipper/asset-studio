@@ -2736,7 +2736,7 @@ export function drapePatternTunic(
       )
     : Math.min(
         shortSleeveCap,
-        Math.max(isRobe ? 0.080 * H : isShirt ? 0.068 * H : 0.060 * H, armHalfCirc * (isRobe ? 1.32 : isShirt ? 1.24 : 1.18)) * sleeveFullMul,
+        Math.max(isRobe ? 0.064 * H : isShirt ? 0.068 * H : 0.060 * H, armHalfCirc * (isRobe ? 1.20 : isShirt ? 1.24 : 1.18)) * sleeveFullMul,
       );
 
   const sleeveStart = isSleeveless
@@ -2766,10 +2766,15 @@ export function drapePatternTunic(
           : baseSleeveLen + ((sleeveLength - 1) / 0.35) * Math.max(0, wristSleeveLen - baseSleeveLen);
   const sleeveTipX = sleeveStart + sleeveLen;
 
-  // Tailored shoulder line: hugs the real clavicle/trapezius/deltoid without rising toward the chin
-  const shoulderAllowance = 0.016 * H;
+  // Tailored shoulder line: hugs the real clavicle/trapezius/deltoid without rising toward the chin.
+  // For full-length robes/day-dresses, slope gently from trapezius to deltoid so Low-LOD shoulders read round, never boxy.
+  const shoulderAllowance = (isRobe ? 0.010 : 0.016) * H;
+  const shoulderOuterAllowance = (isRobe ? 0.006 : 0.016) * H;
   const shoulderInnerY = Math.min(neckBaseY + 0.010 * H, shoulderTopAt(neckOpenX) + shoulderAllowance);
-  const shoulderOuterY = Math.min(shoulderInnerY, shoulderTopAt(Math.min(shHalfX, sleeveStart * 0.95)) + shoulderAllowance);
+  const rawOuterY = shoulderTopAt(Math.min(shHalfX, sleeveStart * 0.95)) + shoulderOuterAllowance;
+  const shoulderOuterY = isRobe
+    ? Math.min(shoulderInnerY - 0.012 * H, rawOuterY)
+    : Math.min(shoulderInnerY, rawOuterY);
 
   const topPts: Pt2[] = isSleeveless
     ? [
@@ -2779,10 +2784,10 @@ export function drapePatternTunic(
       ]
     : [
         [neckOpenX, shoulderInnerY],
-        [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * 0.55 + shoulderOuterY * 0.45],
+        [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * (isRobe ? 0.48 : 0.55) + shoulderOuterY * (isRobe ? 0.52 : 0.45)],
         [sleeveStart, shoulderOuterY],
-        [sleeveStart + sleeveLen * 0.5, shoulderOuterY - 0.008],
-        [sleeveTipX, shoulderOuterY - 0.016],
+        [sleeveStart + sleeveLen * 0.5, shoulderOuterY - (isRobe ? 0.013 : 0.008)],
+        [sleeveTipX, shoulderOuterY - (isRobe ? 0.024 : 0.016)],
       ];
 
   // Armhole closes cleanly below armpit and strictly above waistY;
@@ -2853,7 +2858,7 @@ export function drapePatternTunic(
   const P0 = placeTunic(mesh, outline, tab, {
     top: topPts,
     yRef,
-    lift: 0.020 * H,
+    lift: (isRobe ? 0.012 : 0.020) * H,
     field,
     clear: 0.014,
     ridgeZ: L.trunkMidChest[1],
@@ -2873,7 +2878,7 @@ export function drapePatternTunic(
     },
   );
   applyFlatRest(cloth, mesh.uv, mesh.T, mesh.n);
-  cloth.setIsoBend(mesh.uv, isRobe ? 0.018 : 0.015, 9.8);
+  cloth.setIsoBend(mesh.uv, isRobe ? 0.012 : 0.015, 9.8);
   if (sleeveInfo) {
     cloth.noBelt = new Uint8Array(mesh.n);
     for (let i = 0; i < mesh.n; i++) {
