@@ -199,6 +199,8 @@ export interface AssetRecord {
   contentHash: string;
   totalBytes: number;
   provenanceRefs?: string[];
+  editor?: string;
+  editorItemId?: string;
 }
 
 export interface CategorySummary {

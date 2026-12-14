@@ -100,6 +100,55 @@ function kindGlyph(kind: string): string {
   }
 }
 
+function categoryIcon(catId: string): string {
+  switch (catId) {
+    case 'vignettes': return '🎞';
+    case 'prefabs': return '🏛';
+    case 'attachments': return '⚔';
+    case 'fx': return '✨';
+    case 'sound-banks':
+    case 'sounds': return '🎵';
+    case 'puppets':
+    case 'characters': return '🧍';
+    case 'motions': return '🏃';
+    case 'portraits': return '🖼';
+    case 'icons': return '✦';
+    default: return '📦';
+  }
+}
+
+function resolveAssetEditor(rec: AssetRecord): { tab: NavTab; itemId: string; label: string; category: string } | null {
+  const ed =
+    rec.editor ||
+    (rec.category === 'vignettes'
+      ? 'editor-vignette'
+      : rec.category === 'prefabs'
+        ? 'editor-prefab'
+        : rec.category === 'attachments'
+          ? 'editor-attachment'
+          : rec.category === 'fx'
+            ? 'editor-fx'
+            : rec.category === 'sound-banks'
+              ? 'editor-soundbank'
+              : '');
+  if (!ed) return null;
+  const itemId = rec.editorItemId || rec.id.replace(new RegExp(`^${rec.category}/`), '');
+  const labels: Record<string, string> = {
+    'editor-vignette': 'Vignettes Editor',
+    'editor-prefab': 'Prefab Studio',
+    'editor-attachment': 'Socket Attachments',
+    'editor-fx': 'FX Studio',
+    'editor-soundbank': 'Sound Banks',
+    'editor-mannequin': '3D Mannequin',
+  };
+  return {
+    tab: ed as NavTab,
+    itemId,
+    label: labels[ed] || 'Editor',
+    category: rec.category,
+  };
+}
+
 function recordThumbUrl(projectId: string, rec: AssetRecord): string {
   const f = rec.thumbnailFile ?? (rec.primaryFile?.kind === 'image' ? rec.primaryFile : undefined);
   return f ? mediaUrl(projectId, f) : '';
@@ -639,17 +688,12 @@ export function App() {
     ...(showHubTab ? [{ id: 'hub' as NavTab, label: '🌐 Hub', badge: projectsMeta?.projects.length }] : []),
     { id: 'overview', label: 'Overview' },
     ...(tasksEnabled ? [{ id: 'tasks' as NavTab, label: 'Tasks', badge: taskCounts?.open ? taskCounts.open : undefined }] : []),
-    ...(docsEnabled ? [{ id: 'docs' as NavTab, label: 'Docs', badge: docsTotal > 0 ? docsTotal : undefined }] : []),
-    { id: 'catalog', label: 'Assets', badge: records.length },
     { id: 'feed', label: '📡 Feed' },
     { id: 'pipelines', label: 'Pipelines' },
     ...topBarPlugins.map((p) => ({
       id: `plugin:${p.id}` as NavTab,
       label: `${p.icon ? `${p.icon} ` : '🧩 '}${p.tabLabel || p.label}`,
     })),
-    { id: 'concepts', label: 'Concepts', badge: concepts.candidates.length },
-    { id: 'reviews', label: 'Review Queue', badge: totalOpenQueue, badgeTone: totalOpenQueue > 0 ? 'as-badge-warn' : 'as-badge-ok' },
-    { id: 'provenance', label: 'Provenance' },
   ];
   const liveStagePlugin = activeProjectSummary?.plugins?.find(
     (p) => p.slots?.includes('live-stage') || p.slots?.includes('fx-preview') || p.id === 'rusty-tales',
@@ -993,7 +1037,7 @@ export function App() {
               >
                 <span class="as-nav-left">
                   <span class="as-nav-thumb">
-                    {thumb ? <img src={thumb} alt="" class={samplingClass} loading="lazy" /> : '📦'}
+                    {thumb ? <img src={thumb} alt="" class={samplingClass} loading="lazy" /> : categoryIcon(cat.id)}
                   </span>
                   <span class="as-nav-label">{cat.label}</span>
                 </span>
@@ -1008,13 +1052,7 @@ export function App() {
               ['editor-style', '🎨', 'Style & Drift'],
               ['editor-imggen', '🪄', 'Image Gen'],
               ['editor-parahuman', '🧍', 'Parahuman (MPFB2)'],
-              ['editor-mannequin', '🦴', '3D Mannequin'],
               ['editor-motion', '🏃', 'Motion & Rigging'],
-              ['editor-prefab', '🏛', 'Prefab Studio'],
-              ['editor-attachment', '⚔', 'Socket Attachments'],
-              ['editor-fx', '✨', 'FX Studio'],
-              ['editor-soundbank', '🎵', 'Sound Banks'],
-              ['editor-vignette', '🎞', 'Vignettes'],
             ] as const
           ).map(([id, icon, label]) => (
             <button
@@ -1141,6 +1179,9 @@ export function App() {
                 setParahumanEditDir(dir);
                 navigate({ tab: 'editor-parahuman', assetId: '', pluginView: '' });
               }}
+              onOpenEditor={(editorTab, itemId) =>
+                navigate({ tab: editorTab, editorItem: itemId ?? '', assetId: '', pluginView: '' })
+              }
               onUpdateStagePrefs={updateStagePrefs}
               onBack={() => navigate({ tab: 'catalog', assetId: '' })}
               onSelectCategory={(cat) => navigate({ tab: 'catalog', category: cat, assetId: '' })}
@@ -1192,26 +1233,105 @@ export function App() {
               />
 
               <div class="as-stats-grid">
-                <div class="as-stat-card">
+                <button
+                  type="button"
+                  class="as-stat-card as-stat-card-btn"
+                  onClick={() => navigate({ tab: 'catalog', category: 'all', reviewFilter: 'all', assetId: '' })}
+                >
                   <div class="as-stat-val">{records.length}</div>
                   <div class="as-stat-lbl">Cataloged Assets</div>
-                </div>
-                <div class="as-stat-card">
+                </button>
+                <button
+                  type="button"
+                  class="as-stat-card as-stat-card-btn"
+                  onClick={() => navigate({ tab: 'catalog', category: 'all', reviewFilter: 'approved', assetId: '' })}
+                >
                   <div class="as-stat-val" style="color:var(--teal)">{approvedCount}</div>
                   <div class="as-stat-lbl">Approved</div>
-                </div>
-                <div class="as-stat-card">
+                </button>
+                <button
+                  type="button"
+                  class="as-stat-card as-stat-card-btn"
+                  onClick={() => navigate({ tab: 'catalog', category: 'all', reviewFilter: 'needs-fix', assetId: '' })}
+                >
                   <div class="as-stat-val" style="color:var(--red)">{needsFixCount}</div>
                   <div class="as-stat-lbl">Needs Fix</div>
-                </div>
-                <div class="as-stat-card">
+                </button>
+                <button
+                  type="button"
+                  class="as-stat-card as-stat-card-btn"
+                  onClick={() => navigate({ tab: 'catalog', category: 'all', reviewFilter: 'stale', assetId: '' })}
+                >
                   <div class="as-stat-val" style="color:var(--amber)">{staleCount}</div>
                   <div class="as-stat-lbl">Needs Re-Review</div>
-                </div>
-                <div class="as-stat-card">
+                </button>
+                <button
+                  type="button"
+                  class="as-stat-card as-stat-card-btn"
+                  onClick={() => navigate({ tab: 'reviews', assetId: '' })}
+                >
                   <div class="as-stat-val" style="color:var(--gold)">{totalOpenQueue}</div>
                   <div class="as-stat-lbl">Open Review Flags</div>
-                </div>
+                </button>
+              </div>
+
+              <div class="as-overview-tools-grid">
+                <button
+                  type="button"
+                  class="as-overview-tool-card"
+                  onClick={() => navigate({ tab: 'reviews', assetId: '' })}
+                >
+                  <div class="as-row-head">
+                    <strong>🚩 Review Queue</strong>
+                    <span class={`as-pill ${totalOpenQueue > 0 ? 'as-pill-warn' : 'as-pill-ok'}`}>
+                      {totalOpenQueue > 0 ? `${totalOpenQueue} open` : 'Clear'}
+                    </span>
+                  </div>
+                  <div class="as-muted" style="font-size:12px">
+                    {openAnnCount} annotations · {openFlagCount} review flags · {needsFixCount} needs-fix
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  class="as-overview-tool-card"
+                  onClick={() => navigate({ tab: 'concepts', assetId: '' })}
+                >
+                  <div class="as-row-head">
+                    <strong>🖼 Concepts</strong>
+                    <span class="as-pill as-pill-muted">{concepts.candidates.length} candidates</span>
+                  </div>
+                  <div class="as-muted" style="font-size:12px">
+                    {concepts.approvals.length} approved views across concept subjects
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  class="as-overview-tool-card"
+                  onClick={() => navigate({ tab: 'provenance', assetId: '' })}
+                >
+                  <div class="as-row-head">
+                    <strong>🔍 Provenance &amp; Coverage</strong>
+                    <span
+                      class={`as-pill ${
+                        (data?.catalog.provenance.danglingPaths.length ?? 0) > 0 ||
+                        (data?.catalog.provenance.unprovenanced.length ?? 0) > 0
+                          ? 'as-pill-warn'
+                          : 'as-pill-ok'
+                      }`}
+                    >
+                      {(data?.catalog.provenance.danglingPaths.length ?? 0) > 0
+                        ? `${data!.catalog.provenance.danglingPaths.length} dangling`
+                        : (data?.catalog.provenance.unprovenanced.length ?? 0) > 0
+                          ? `${data!.catalog.provenance.unprovenanced.length} unprovenanced`
+                          : 'Clean'}
+                    </span>
+                  </div>
+                  <div class="as-muted" style="font-size:12px">
+                    {data?.catalog.provenance.sourceFiles.length ?? 0} provenance manifests tracked
+                  </div>
+                </button>
               </div>
 
               {data?.styleDoc && (
@@ -1422,15 +1542,22 @@ export function App() {
                     const rev = reviews[rec.id];
                     const thumb = recordThumbUrl(route.project, rec);
                     const meshFile = thumb ? undefined : recordMeshFile(rec);
+                    const assetEd = resolveAssetEditor(rec);
                     return (
                       <div
                         key={rec.id}
                         class={`as-asset-card ${reviewCardClass(rev)}`}
-                        onClick={() => navigate({ tab: 'catalog', assetId: rec.id })}
+                        onClick={() => {
+                          if (assetEd) {
+                            navigate({ tab: assetEd.tab, editorItem: assetEd.itemId, assetId: '' });
+                          } else {
+                            navigate({ tab: 'catalog', assetId: rec.id });
+                          }
+                        }}
                       >
                         <div class="as-card-stage">
                           <div class="as-stage-badges">
-                            <span class="as-chip">{rec.kind}</span>
+                            <span class="as-chip">{assetEd ? 'edit ↗' : rec.kind}</span>
                             <div style="display:flex;gap:4px">
                               {rec.runtimeFiles.length > 1 && <span class="as-chip">{rec.runtimeFiles.length}f</span>}
                               {rev?.stale && <span class="as-chip as-chip-warn">stale</span>}
@@ -1750,9 +1877,25 @@ export function App() {
           ) : route.tab === 'editor-style' ? (
             <StyleStudioView projectId={route.project} onToast={showToast} />
           ) : route.tab === 'editor-soundbank' ? (
-            <SoundBankStudioView projectId={route.project} onToast={showToast} />
+            <div class="as-editor-context-wrap">
+              <div class="as-editor-context-bar">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'catalog', category: 'sound-banks', assetId: '' })}>
+                  ← Sound Banks
+                </button>
+                {route.editorItem && <span class="as-mono as-muted">{route.editorItem}</span>}
+              </div>
+              <SoundBankStudioView projectId={route.project} initialId={route.editorItem} onToast={showToast} />
+            </div>
           ) : route.tab === 'editor-vignette' ? (
-            <VignetteStudioView projectId={route.project} onToast={showToast} />
+            <div class="as-editor-context-wrap">
+              <div class="as-editor-context-bar">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'catalog', category: 'vignettes', assetId: '' })}>
+                  ← Vignettes
+                </button>
+                {route.editorItem && <span class="as-mono as-muted">{route.editorItem}</span>}
+              </div>
+              <VignetteStudioView projectId={route.project} initialId={route.editorItem} onToast={showToast} />
+            </div>
           ) : route.tab === 'editor-parahuman' ? (
             <ParahumanStudioView
               projectId={route.project}
@@ -1762,8 +1905,16 @@ export function App() {
               onToast={showToast}
             />
           ) : route.tab === 'editor-mannequin' ? (
-            <div class="as-editor-fill">
-              <as-mannequin-editor></as-mannequin-editor>
+            <div class="as-editor-context-wrap">
+              <div class="as-editor-context-bar">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'catalog', assetId: '' })}>
+                  ← Back to Assets
+                </button>
+                <span class="as-muted">3D Mannequin Editor</span>
+              </div>
+              <div class="as-editor-fill">
+                <as-mannequin-editor></as-mannequin-editor>
+              </div>
             </div>
           ) : route.tab === 'editor-motion' ? (
             <MotionStudioView projectId={route.project} records={records} onToast={showToast} />
@@ -1781,9 +1932,25 @@ export function App() {
               onToast={showToast}
             />
           ) : route.tab === 'editor-prefab' ? (
-            <PrefabStudioView projectId={route.project} onToast={showToast} />
+            <div class="as-editor-context-wrap">
+              <div class="as-editor-context-bar">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'catalog', category: 'prefabs', assetId: '' })}>
+                  ← Prefabs
+                </button>
+                {route.editorItem && <span class="as-mono as-muted">{route.editorItem}</span>}
+              </div>
+              <PrefabStudioView projectId={route.project} initialId={route.editorItem} onToast={showToast} />
+            </div>
           ) : route.tab === 'editor-attachment' ? (
-            <AttachmentStudioView projectId={route.project} records={records} onToast={showToast} />
+            <div class="as-editor-context-wrap">
+              <div class="as-editor-context-bar">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'catalog', category: 'attachments', assetId: '' })}>
+                  ← Socket Attachments
+                </button>
+                {route.editorItem && <span class="as-mono as-muted">{route.editorItem}</span>}
+              </div>
+              <AttachmentStudioView projectId={route.project} records={records} initialId={route.editorItem} onToast={showToast} />
+            </div>
           ) : route.tab.startsWith('plugin:') ? (
             <PluginTabView
               projectId={effectiveProject}
@@ -1826,7 +1993,15 @@ export function App() {
               onToast={showToast}
             />
           ) : (
-            <FxStudioView projectId={route.project} liveStagePluginId={liveStagePluginId} onToast={showToast} />
+            <div class="as-editor-context-wrap">
+              <div class="as-editor-context-bar">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'catalog', category: 'fx', assetId: '' })}>
+                  ← Spell &amp; Combat FX
+                </button>
+                {route.editorItem && <span class="as-mono as-muted">{route.editorItem}</span>}
+              </div>
+              <FxStudioView projectId={route.project} liveStagePluginId={liveStagePluginId} initialId={route.editorItem} onToast={showToast} />
+            </div>
           )}
         </main>
       </div>
@@ -1862,6 +2037,7 @@ function AssetDetailView({
   onOpenPipeline,
   onOpenDataRecord,
   onOpenParahumanEditor,
+  onOpenEditor,
   onUpdateStagePrefs,
   onBack,
   onSelectCategory,
@@ -1897,6 +2073,7 @@ function AssetDetailView({
   onOpenPipeline?: (dir: string) => void;
   onOpenDataRecord?: (collectionId: string, recordId?: string) => void;
   onOpenParahumanEditor?: (dir: string) => void;
+  onOpenEditor?: (editorTab: NavTab, itemId?: string) => void;
   onUpdateStagePrefs: (updater: (prev: StagePrefs) => StagePrefs) => void;
   onBack: () => void;
   onSelectCategory: (cat: string) => void;
@@ -3288,6 +3465,47 @@ function AssetDetailView({
         </div>
 
         <aside class="as-inspector">
+          {(() => {
+            const ed = resolveAssetEditor(record);
+            const showMannequin =
+              record.kind === 'mesh' ||
+              record.kind === 'vdtm' ||
+              record.category === 'characters' ||
+              record.category === 'puppets';
+            const showSoundBank = record.kind === 'audio' || record.category === 'sounds';
+            if (!onOpenEditor || (!ed && !showMannequin && !showSoundBank)) return null;
+            return (
+              <div class="as-btn-row" style="margin-bottom:10px">
+                {ed && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm as-btn-primary"
+                    onClick={() => onOpenEditor(ed.tab, ed.itemId)}
+                  >
+                    Open in {ed.label} ↗
+                  </button>
+                )}
+                {showMannequin && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm"
+                    onClick={() => onOpenEditor('editor-mannequin', record.id)}
+                  >
+                    🦴 Open in 3D Mannequin ↗
+                  </button>
+                )}
+                {showSoundBank && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm"
+                    onClick={() => onOpenEditor('editor-soundbank')}
+                  >
+                    🎵 Open in Sound Banks ↗
+                  </button>
+                )}
+              </div>
+            );
+          })()}
           <h3>Review Status</h3>
           {review?.stale && (
             <div class="as-stale-banner">

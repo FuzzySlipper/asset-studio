@@ -61,6 +61,7 @@ export interface RouteState {
   dataRecord?: string;
   docPath?: string;
   taskId?: number;
+  editorItem?: string;
   conceptSubject?: string;
   pipelineDir?: string;
   igTab?: ImageGenSubTab;
@@ -124,6 +125,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     dataRecord: params.get('rec') ?? '',
     docPath: params.get('doc') ?? '',
     taskId: Number.isFinite(rawTaskId) && rawTaskId > 0 ? rawTaskId : undefined,
+    editorItem: params.get('item') ?? '',
     conceptSubject: params.get('subject') ?? '',
     pipelineDir: params.get('dir') ?? '',
     igTab,
@@ -154,6 +156,9 @@ export function buildRouteURL(state: RouteState): string {
   }
   if (state.tab === 'tasks' && state.taskId && state.taskId > 0) {
     params.set('task', String(state.taskId));
+  }
+  if (state.tab.startsWith('editor-') && state.editorItem) {
+    params.set('item', state.editorItem);
   }
   if (state.tab === 'concepts' && state.conceptSubject) {
     params.set('subject', state.conceptSubject);

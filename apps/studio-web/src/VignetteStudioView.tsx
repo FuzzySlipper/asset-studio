@@ -41,9 +41,11 @@ function easeVal(t: number, mode?: string): number {
 
 export function VignetteStudioView({
   projectId,
+  initialId,
   onToast,
 }: {
   projectId: string;
+  initialId?: string;
   onToast: (msg: string) => void;
 }) {
   const [rawPack, setRawPack] = useState<Array<Record<string, unknown>>>([]);
@@ -59,7 +61,8 @@ export function VignetteStudioView({
       const res = await apiJson<{ data?: Array<Record<string, unknown>> }>(`${apiBase(projectId)}/packs?path=vignettes.json`);
       const arr = Array.isArray(res.data) ? res.data : [];
       setRawPack(arr);
-      const first = arr.find((x) => x.type === 'vignette');
+      const wanted = initialId && arr.find((x) => x.type === 'vignette' && x.id === initialId);
+      const first = wanted || arr.find((x) => x.type === 'vignette');
       if (first && typeof first.id === 'string') setSelectedId(first.id);
     } catch {
       setRawPack([]);
@@ -67,10 +70,10 @@ export function VignetteStudioView({
   };
 
   useEffect(() => {
-    setSelectedId('');
+    setSelectedId(initialId ?? '');
     if (!projectId) return;
     void load();
-  }, [projectId]);
+  }, [projectId, initialId]);
 
   const assetFileMap: Record<string, string> = {};
   const vignettes: VignetteDef[] = [];

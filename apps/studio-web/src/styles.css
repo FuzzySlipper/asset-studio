@@ -3323,3 +3323,61 @@ body.as-listen-doc #app {
   border-radius: 0 6px 6px 0;
   line-height: 1.4;
 }
+
+
+/* Overview Action Cards & Editor Context Bar */
+.as-stat-card-btn {
+  appearance: none;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.as-stat-card-btn:hover {
+  border-color: var(--gold);
+  background: var(--surface-2);
+}
+
+.as-overview-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.as-overview-tool-card {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 12px 14px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.as-overview-tool-card:hover {
+  border-color: var(--gold);
+  background: var(--surface-2);
+}
+
+.as-editor-context-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.as-editor-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  flex-shrink: 0;
+}

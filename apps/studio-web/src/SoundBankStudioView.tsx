@@ -15,9 +15,11 @@ interface SoundBankDef {
 
 export function SoundBankStudioView({
   projectId,
+  initialId,
   onToast,
 }: {
   projectId: string;
+  initialId?: string;
   onToast: (msg: string) => void;
 }) {
   const [packPath, setPackPath] = useState<string>('audio.json');
@@ -38,7 +40,8 @@ export function SoundBankStudioView({
         if (Array.isArray(res.data)) {
           setPackPath(cand);
           setRawPack(res.data);
-          const first = res.data.find((x) => x.type === 'sound_bank');
+          const wanted = initialId && res.data.find((x) => x.type === 'sound_bank' && x.id === initialId);
+          const first = wanted || res.data.find((x) => x.type === 'sound_bank');
           if (first && typeof first.id === 'string') setSelectedId(first.id);
           return;
         }
@@ -50,10 +53,10 @@ export function SoundBankStudioView({
   };
 
   useEffect(() => {
-    setSelectedId('');
+    setSelectedId(initialId ?? '');
     if (!projectId) return;
     void load();
-  }, [projectId]);
+  }, [projectId, initialId]);
 
   const clipMap: Record<string, string> = {};
   const banks: SoundBankDef[] = [];

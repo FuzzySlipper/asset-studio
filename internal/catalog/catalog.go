@@ -38,6 +38,8 @@ type AssetRecord struct {
 	ContentHash    string      `json:"contentHash"`
 	TotalBytes     int64       `json:"totalBytes"`
 	ProvenanceRefs []string    `json:"provenanceRefs,omitempty"`
+	Editor         string      `json:"editor,omitempty"`
+	EditorItemID   string      `json:"editorItemId,omitempty"`
 }
 
 // CategorySummary summarizes counts and sizes per category.
@@ -132,6 +134,10 @@ func (idx *Indexer) Build() (*Snapshot, error) {
 		recs := idx.scanDefaultMounts(claimed, provByPath, catLabels)
 		records = append(records, recs...)
 	}
+
+	// Discover pack-defined editor assets (vignettes, prefabs, attachments, sound banks, FX)
+	// and annotate directory-scanned records in those categories with their matching editor.
+	records = idx.enrichAndScanEditorPackAssets(records, claimed, provByPath, catLabels)
 
 	sort.Slice(records, func(i, j int) bool {
 		if records[i].Category != records[j].Category {

@@ -27,10 +27,12 @@ const HAND_POSES = ['auto', 'fist', 'open', 'hidden'] as const;
 export function AttachmentStudioView({
   projectId,
   records,
+  initialId,
   onToast,
 }: {
   projectId: string;
   records: AssetRecord[];
+  initialId?: string;
   onToast: (msg: string) => void;
 }) {
   const [rawPack, setRawPack] = useState<Array<Record<string, unknown>>>([]);
@@ -49,8 +51,9 @@ export function AttachmentStudioView({
       const res = await apiJson<{ data?: Array<Record<string, unknown>> }>(`${apiBase(projectId)}/packs?path=attachments.json`);
       const arr = Array.isArray(res.data) ? res.data : [];
       setRawPack(arr);
-      const firstAtt = arr.find((x) => x.type === 'attachment');
-      if (firstAtt && typeof firstAtt.id === 'string' && !arr.some((x) => x.type === 'attachment' && x.id === selectedIdRef.current)) {
+      const wanted = initialId && arr.find((x) => x.type === 'attachment' && x.id === initialId);
+      const firstAtt = wanted || arr.find((x) => x.type === 'attachment');
+      if (firstAtt && typeof firstAtt.id === 'string' && (wanted || !arr.some((x) => x.type === 'attachment' && x.id === selectedIdRef.current))) {
         setSelectedId(firstAtt.id);
       }
     } catch {
@@ -59,11 +62,11 @@ export function AttachmentStudioView({
   };
 
   useEffect(() => {
-    setSelectedId('');
+    setSelectedId(initialId ?? '');
     setCharacterMeshUrl('');
     if (!projectId) return;
     void load();
-  }, [projectId]);
+  }, [projectId, initialId]);
 
   // Discover candidate character GLBs (exclude attachments/ and prioritize puppets/characters first)
   const characterMeshes = records

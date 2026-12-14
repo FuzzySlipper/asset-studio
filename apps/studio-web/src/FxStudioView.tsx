@@ -219,10 +219,12 @@ function makeTemplateFx(id: string, template: string): FxRecipe {
 export function FxStudioView({
   projectId,
   liveStagePluginId,
+  initialId,
   onToast,
 }: {
   projectId: string;
   liveStagePluginId: string;
+  initialId?: string;
   onToast: (msg: string) => void;
 }) {
   const hasEnginePlugin = Boolean(liveStagePluginId);
@@ -346,6 +348,10 @@ export function FxStudioView({
     setPackAssets(assetMap);
     setItems(discovered);
     setSelectedKey((prev) => {
+      if (initialId) {
+        const hit = discovered.find((d) => d.id === initialId);
+        if (hit) return `${hit.source === 'workspace' ? 'ws' : 'pack'}:${hit.id}`;
+      }
       if (prev && discovered.some((d) => `${d.source === 'workspace' ? 'ws' : 'pack'}:${d.id}` === prev)) {
         return prev;
       }
@@ -358,7 +364,7 @@ export function FxStudioView({
     setDetail(null);
     setFx(null);
     void loadAllFx();
-  }, [projectId, liveStagePluginId]);
+  }, [projectId, liveStagePluginId, initialId]);
 
   const activeItem = useMemo(
     () => items.find((it) => `${it.source === 'workspace' ? 'ws' : 'pack'}:${it.id}` === selectedKey) ?? null,

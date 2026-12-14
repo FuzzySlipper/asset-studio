@@ -21,9 +21,11 @@ type PackEntry = Record<string, unknown> & { type?: string; id?: string };
 
 export function PrefabStudioView({
   projectId,
+  initialId,
   onToast,
 }: {
   projectId: string;
+  initialId?: string;
   onToast: (msg: string) => void;
 }) {
   const [allEntries, setAllEntries] = useState<PackEntry[]>([]);
@@ -77,7 +79,8 @@ export function PrefabStudioView({
       const loadedSheets = list.filter((e) => e.type === 'asset' && typeof e.id === 'string' && typeof e.file === 'string');
 
       if (loadedPrefabs.length > 0) {
-        setSelectedPrefabId((prev) => (loadedPrefabs.some((p) => p.id === prev) ? prev : String(loadedPrefabs[0].id)));
+        const want = initialId && loadedPrefabs.some((p) => p.id === initialId) ? initialId : '';
+        setSelectedPrefabId((prev) => (want || (loadedPrefabs.some((p) => p.id === prev) ? prev : String(loadedPrefabs[0].id))));
         setMode('prefabs');
       } else {
         setSelectedPrefabId('');
@@ -87,7 +90,11 @@ export function PrefabStudioView({
       }
 
       if (loadedSheets.length > 0) {
-        setSelectedSheetId((prev) => (loadedSheets.some((s) => s.id === prev) ? prev : String(loadedSheets[0].id)));
+        const wantSheet = initialId && loadedSheets.some((s) => s.id === initialId) ? initialId : '';
+        if (wantSheet && !loadedPrefabs.some((p) => p.id === initialId)) {
+          setMode('sheets');
+        }
+        setSelectedSheetId((prev) => (wantSheet || (loadedSheets.some((s) => s.id === prev) ? prev : String(loadedSheets[0].id))));
       } else {
         setSelectedSheetId('');
       }
@@ -97,10 +104,10 @@ export function PrefabStudioView({
   };
 
   useEffect(() => {
-    setSelectedPrefabId('');
-    setSelectedSheetId('');
+    setSelectedPrefabId(initialId ?? '');
+    setSelectedSheetId(initialId ?? '');
     void load();
-  }, [projectId]);
+  }, [projectId, initialId]);
 
   const activePrefab = prefabs.find((p) => p.id === selectedPrefabId) ?? null;
   const activeSheet = sheets.find((s) => s.id === selectedSheetId) ?? null;
