@@ -91,6 +91,30 @@ export interface ProjectSummary {
   dataCollections?: DataCollectionConfig[];
   linkifiers?: LinkifierRule[];
   freshnessCount?: number;
+  docsEnabled?: boolean;
+  docsWritable?: boolean;
+  projectManagement?: {
+    meta?: {
+      description?: string;
+      status?: string;
+      tags?: string[];
+      repoUrl?: string;
+      externalDenUrl?: string;
+    };
+    docs?: {
+      enabled?: boolean;
+      roots?: string[];
+      writable?: boolean;
+    };
+    tasks?: {
+      enabled?: boolean;
+      defaultReviewStatus?: boolean;
+    };
+    crew?: {
+      enabled?: boolean;
+      scope?: string;
+    };
+  };
 }
 
 export interface ReviewBatchItem {
@@ -828,4 +852,108 @@ export async function fetchParahumanArchetypes(
     archetypes: Array.isArray(doc.archetypes) ? doc.archetypes : [],
     dirs: Array.isArray(doc.dirs) ? doc.dirs : [],
   };
+}
+
+export interface DocFrontmatter {
+  title?: string;
+  type?: string;
+  status?: string;
+  tags?: string[];
+  summary?: string;
+  pinned?: boolean;
+  assets?: string[];
+  extra?: Record<string, string>;
+}
+
+export interface FrontmatterPatch {
+  title?: string;
+  type?: string;
+  status?: string;
+  tags?: string[];
+  summary?: string;
+  pinned?: boolean;
+  assets?: string[];
+}
+
+export interface DocHeading {
+  level: number;
+  text: string;
+  slug: string;
+  line: number;
+}
+
+export interface DocLink {
+  kind: 'doc' | 'asset' | 'task' | 'external' | 'anchor';
+  target: string;
+  raw: string;
+  label?: string;
+  line?: number;
+}
+
+export interface DocBacklink {
+  path: string;
+  title: string;
+  type: string;
+  label?: string;
+}
+
+export interface DocSummary {
+  path: string;
+  slug: string;
+  folder: string;
+  title: string;
+  type: string;
+  status: string;
+  tags?: string[];
+  summary?: string;
+  pinned?: boolean;
+  assets?: string[];
+  hasFrontmatter: boolean;
+  wordCount: number;
+  headingCount: number;
+  linkCount: number;
+  backlinkCount: number;
+  sizeBytes: number;
+  sha256: string;
+  updatedAt: string;
+  snippet?: string;
+  score?: number;
+}
+
+export interface DocDetail extends DocSummary {
+  frontmatter: DocFrontmatter;
+  raw: string;
+  body: string;
+  headings?: DocHeading[];
+  links?: DocLink[];
+  backlinks?: DocBacklink[];
+  writable: boolean;
+}
+
+export interface DocFacetCount {
+  value: string;
+  count: number;
+}
+
+export interface DocTemplateInfo {
+  id: string;
+  label: string;
+  type: string;
+  description: string;
+  defaultDir: string;
+  custom?: boolean;
+}
+
+export interface DocListResponse {
+  enabled: boolean;
+  writable: boolean;
+  total: number;
+  docs: DocSummary[];
+  facets: {
+    types: DocFacetCount[];
+    statuses: DocFacetCount[];
+    tags: DocFacetCount[];
+    folders: DocFacetCount[];
+  };
+  templates: DocTemplateInfo[];
 }

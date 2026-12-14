@@ -21,6 +21,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/docs"
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
 	"github.com/FuzzySlipper/asset-studio/internal/fxworkspace"
 	"github.com/FuzzySlipper/asset-studio/internal/imggen"
@@ -55,6 +56,7 @@ type ProjectRuntime struct {
 	Store         *store.Store
 	PackStore     *packstore.Store
 	ImageGen      *imggen.Repo
+	Docs          *docs.Repo
 	Plugins       *plugins.Manager
 	IsWorktree          bool
 	WorktreeID          string
@@ -184,6 +186,7 @@ func New(opts Options) (*Server, error) {
 			Store:     st,
 			PackStore: ps,
 			ImageGen:  igRepo,
+			Docs:      docs.NewRepo(cfg),
 			Plugins:   pm,
 		}
 		s.projects[cfg.Project] = rt
@@ -309,6 +312,9 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			"mountTextureBases":    mountTextureBases,
 			"categoryTextureBases": categoryTextureBases,
 			"worktreesEnabled":     rt.Config.Worktrees != nil && rt.Config.Worktrees.Enabled,
+			"docsEnabled":          rt.Docs != nil && rt.Docs.Enabled(),
+			"docsWritable":         rt.Docs != nil && rt.Docs.Writable(),
+			"projectManagement":    rt.Config.ProjectManagement,
 		}
 		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
 			entry["externalCms"] = rt.Config.ExternalCMS
@@ -753,6 +759,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 	if s.dispatchMotionRoutes(rt, sub, w, r) {
 		return
 	}
+	if s.dispatchDocRoutes(rt, sub, w, r) {
+		return
+	}
 	if s.dispatchExternalCMSRoutes(rt, sub, w, r) {
 		return
 	}
@@ -942,6 +951,7 @@ func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, 
 			Store:     storeRef,
 			PackStore: ps,
 			ImageGen:  igRepo,
+			Docs:      docs.NewRepo(nextCfg),
 			Plugins:   pm,
 		}
 		s.projects[projectID] = nextRT

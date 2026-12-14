@@ -18,6 +18,8 @@ import {
   type ConceptApproval,
   type ConceptCandidate,
   type DiskReviewFlag,
+  type DocListResponse,
+  type DocSummary,
   type IconAuditResult,
   type ImageGenLink,
   type ImageGenWorkflowListItem,
@@ -56,6 +58,7 @@ import { StageSurfaceBar, type StageSurfaceTab } from './StageSurfaceBar.js';
 import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js';
 import { TextFileView, isTextPreviewable } from './TextFileView.js';
 import { DataEditorView } from './DataEditorView.js';
+import { DocsView } from './DocsView.js';
 import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
 import type { FreshnessReport } from '@asset-studio/plugin-kit';
 
@@ -193,6 +196,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [docsTotal, setDocsTotal] = useState<number>(0);
+  const [pinnedDocs, setPinnedDocs] = useState<DocSummary[]>([]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -535,6 +540,28 @@ export function App() {
     if (!projectsMeta || !effectiveProject) return;
     registerProjectPlugins(effectiveProject, activeProjectSummary?.plugins ?? []);
   }, [projectsMeta, effectiveProject, activeProjectSummary]);
+  useEffect(() => {
+    if (!effectiveProject || activeProjectSummary?.docsEnabled === false) {
+      setDocsTotal(0);
+      setPinnedDocs([]);
+      return;
+    }
+    let alive = true;
+    void apiJson<DocListResponse>(`${apiBase(effectiveProject)}/docs`)
+      .then((res) => {
+        if (!alive) return;
+        setDocsTotal(res.total);
+        setPinnedDocs(res.docs.filter((d) => d.pinned));
+      })
+      .catch(() => {
+        if (!alive) return;
+        setDocsTotal(0);
+        setPinnedDocs([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [effectiveProject, activeProjectSummary?.docsEnabled]);
   const openAnnCount = annotations.filter((a) => a.status === 'open').length;
   const openFlagCount = diskFlags.filter((f) => f.status !== 'resolved').length;
   const totalOpenQueue = openAnnCount + openFlagCount;
@@ -583,8 +610,10 @@ export function App() {
         .sort((a, b) => (a.scope + '/' + a.assetId).localeCompare(b.scope + '/' + b.assetId)),
     [reviews, catalogIdSet],
   );
+  const docsEnabled = activeProjectSummary?.docsEnabled !== false;
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     { id: 'overview', label: 'Overview' },
+    ...(docsEnabled ? [{ id: 'docs' as NavTab, label: 'Docs', badge: docsTotal > 0 ? docsTotal : undefined }] : []),
     { id: 'catalog', label: 'Assets', badge: records.length },
     { id: 'feed', label: '📡 Feed' },
     { id: 'pipelines', label: 'Pipelines' },
@@ -680,6 +709,7 @@ export function App() {
                   tab: 'overview',
                   category: 'all',
                   assetId: '',
+                  docPath: '',
                   search: '',
                 })
               }
@@ -858,6 +888,32 @@ export function App() {
               ✕
             </button>
           </div>
+          {docsEnabled && (
+            <>
+              <div class="as-nav-section">Project</div>
+              <button
+                type="button"
+                class={`as-nav-item ${route.tab === 'overview' && !selectedAsset ? 'active' : ''}`}
+                onClick={() => navigateFromSidebar({ tab: 'overview', assetId: '' })}
+              >
+                <span class="as-nav-left">
+                  <span class="as-nav-thumb">🏠</span>
+                  <span class="as-nav-label">Overview</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                class={`as-nav-item ${route.tab === 'docs' && !selectedAsset ? 'active' : ''}`}
+                onClick={() => navigateFromSidebar({ tab: 'docs', assetId: '' })}
+              >
+                <span class="as-nav-left">
+                  <span class="as-nav-thumb">📄</span>
+                  <span class="as-nav-label">Docs</span>
+                </span>
+                {docsTotal > 0 && <span class="as-badge">{docsTotal}</span>}
+              </button>
+            </>
+          )}
           <div class="as-nav-section">Asset Categories</div>
           <button
             type="button"
@@ -1075,6 +1131,34 @@ export function App() {
                   <div class="as-stat-lbl">Open Review Flags</div>
                 </div>
               </div>
+
+              {pinnedDocs.length > 0 && (
+                <div class="as-style-card">
+                  <div class="as-row-head" style="margin-bottom:8px">
+                    <strong>★ Pinned Docs</strong>
+                    <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'docs', assetId: '' })}>
+                      Browse All {docsTotal} Docs →
+                    </button>
+                  </div>
+                  <div class="as-docs-pinned-grid">
+                    {pinnedDocs.map((d) => (
+                      <button
+                        key={d.path}
+                        type="button"
+                        class="as-docs-pinned-card"
+                        onClick={() => navigate({ tab: 'docs', docPath: d.path, assetId: '' })}
+                      >
+                        <div class="as-docs-pinned-title">
+                          <span>{d.title}</span>
+                          <span class="as-pill as-pill-muted">{d.type}</span>
+                        </div>
+                        {d.summary && <div class="as-muted as-docs-pinned-sum">{d.summary}</div>}
+                        <div class="as-mono as-muted" style="font-size:11px">{d.path}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {data?.styleDoc && (
                 <div class="as-style-card">
@@ -1379,6 +1463,19 @@ export function App() {
                 </div>
               </section>
             </>
+          ) : route.tab === 'docs' ? (
+            <DocsView
+              projectId={effectiveProject}
+              selectedDocPath={route.docPath ?? ''}
+              linkifiers={projectLinkifiers}
+              onSelectDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
+              onOpenAsset={(assetId) => navigate({ assetId })}
+              onDocsCountChange={(total, pinned) => {
+                setDocsTotal(total);
+                setPinnedDocs(pinned);
+              }}
+              onToast={showToast}
+            />
           ) : route.tab === 'feed' ? (
             <FeedReviewView
               projectId={route.project}

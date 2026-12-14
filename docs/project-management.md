@@ -1,0 +1,58 @@
+---
+title: Studio Project Management (Mini-Den)
+type: spec
+status: active
+tags: [project-management, docs, tasks, crew]
+summary: Lightweight per-project Markdown docs, SQLite task tracking, handoff notes, and opt-in crew-services nudges for Asset Studio.
+pinned: true
+---
+
+# Studio Project Management (Mini-Den)
+
+Asset Studio provides an opt-in, lightweight project management layer inspired by `den-services`, tailored for Studio-only projects that do not run a separate Postgres/Den stack.
+
+## Design Principles
+
+1. **Disk-first Markdown docs** — `.md` files remain plain git-tracked files in the repo, progressively enhanced with optional YAML frontmatter (`title`, `type`, `status`, `tags`, `summary`, `pinned`, `assets`).
+2. **SQLite-backed tasks** — Tasks, dependencies, milestones, optional review records, and activity events live in the project's pure-Go SQLite store (`internal/store`) so thousands of metadata/pointer updates never create git churn.
+3. **Strictly opt-in per project** — Configured under `projectManagement` in `asset-studio.json`, so Den-backed repos never sprout a competing task tracker.
+4. **Optional, unmandated `review` status** — Tasks support `backlog | planned | in_progress | review | blocked | done | cancelled` and optional review records (linked to Studio `ReviewBatch` drops), without blocking direct `in_progress -> done` transitions.
+5. **Opt-in crew-services fabric (Phase 4)** — Task actor/assignee/reviewer fields accept plain names or Crew addresses (`<scope>.<seat>` and `s/<hex>`), backed by a single committed `TaskEvent` boundary and an idempotent `crew_deliveries` log so replays never double-nudge.
+
+## Configuration (`asset-studio.json`)
+
+```json
+{
+  "projectManagement": {
+    "meta": {
+      "description": "Project summary",
+      "status": "active",
+      "tags": ["game"]
+    },
+    "docs": {
+      "enabled": true,
+      "roots": ["docs"],
+      "includeRootMarkdown": true,
+      "writable": true,
+      "templatesDir": "docs/_templates"
+    },
+    "tasks": {
+      "enabled": true,
+      "defaultReviewStatus": true
+    },
+    "crew": {
+      "enabled": false,
+      "scope": "my-project",
+      "sender": "my-project.studio",
+      "defaultPolicy": "next_turn"
+    }
+  }
+}
+```
+
+## Phased Rollout
+
+- [x] **Phase 1 — Docs, Frontmatter & In-Browser Editor**: `internal/docs` scanner/frontmatter/backlinks/search, `/api/v1/.../docs*` routes, `studio doc` CLI (`--json`), `<MarkdownView>`, `DocsView.tsx` (folders/types/tags, split editor, frontmatter bar, outline, backlinks), and Markdown preview in `TextFileView.tsx`.
+- [ ] **Phase 2 — Tasks, Milestones, Optional Reviews & Studio Links**: SQLite `tasks`, `task_deps`, `task_links`, `task_reviews`, `task_events`, `milestones`, `studio task` CLI (including `studio task next`), Kanban/List UI + Asset Inspector integration.
+- [ ] **Phase 3 — Project Home, Handoff Scratchpad & Hub Rollup**: Upgraded `Overview` tab with pinned `project_handoff` note, active work snapshot, milestone progress bars, and cross-project Hub rollup.
+- [ ] **Phase 4 — Opt-In Crew-Services Integration**: `CrewNotifier` listener on `TaskEventBus`, `crew_deliveries` idempotency table, seat/session nudges on assignment/review/unblock via `crew-agy send`, and optional ReviewBatch → task review bridge.

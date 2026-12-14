@@ -284,27 +284,78 @@ type ToolJobConfig struct {
 	Args           []ToolJobArgConfig `json:"args,omitempty"`
 }
 
+// ProjectMetaConfig stores optional descriptive metadata for a project.
+type ProjectMetaConfig struct {
+	Description    string   `json:"description,omitempty"`
+	Status         string   `json:"status,omitempty"`         // active | paused | archived
+	Tags           []string `json:"tags,omitempty"`
+	RepoURL        string   `json:"repoUrl,omitempty"`
+	ExternalDenURL string   `json:"externalDenUrl,omitempty"`
+}
+
+// DocsConfig configures Markdown document discovery, frontmatter, and in-browser editing.
+type DocsConfig struct {
+	Enabled             *bool    `json:"enabled,omitempty"`             // nil = auto-enable when markdown docs exist
+	Roots               []string `json:"roots,omitempty"`               // default ["docs"]
+	IncludeRootMarkdown *bool    `json:"includeRootMarkdown,omitempty"` // default true (top-level *.md like README.md)
+	Ignore              []string `json:"ignore,omitempty"`              // additional project-relative ignore globs
+	Writable            *bool    `json:"writable,omitempty"`            // default true
+	TemplatesDir        string   `json:"templatesDir,omitempty"`        // optional custom templates directory
+}
+
+// TasksConfig configures opt-in project-scoped SQLite task tracking (Phase 2).
+type TasksConfig struct {
+	Enabled             bool `json:"enabled,omitempty"`
+	DefaultReviewStatus bool `json:"defaultReviewStatus,omitempty"`
+}
+
+// CrewNotifyRuleConfig configures one crew notification routing rule (Phase 4).
+type CrewNotifyRuleConfig struct {
+	ToAssignee bool     `json:"toAssignee,omitempty"`
+	ToReviewer bool     `json:"toReviewer,omitempty"`
+	Addresses  []string `json:"addresses,omitempty"`
+	Policy     string   `json:"policy,omitempty"` // no_wake | next_turn
+}
+
+// CrewConfig configures optional Phase 4 crew-services messaging integration.
+type CrewConfig struct {
+	Enabled       bool                            `json:"enabled,omitempty"`
+	Scope         string                          `json:"scope,omitempty"`
+	Sender        string                          `json:"sender,omitempty"`
+	DefaultPolicy string                          `json:"defaultPolicy,omitempty"` // no_wake | next_turn
+	Notify        map[string]CrewNotifyRuleConfig `json:"notify,omitempty"`
+}
+
+// ProjectManagementConfig configures Studio's mini-Den docs, tasks, handoff, and crew hooks.
+type ProjectManagementConfig struct {
+	Meta  *ProjectMetaConfig `json:"meta,omitempty"`
+	Docs  *DocsConfig        `json:"docs,omitempty"`
+	Tasks *TasksConfig       `json:"tasks,omitempty"`
+	Crew  *CrewConfig        `json:"crew,omitempty"`
+}
+
 // ProjectConfig represents an `asset-studio.json` project manifest.
 type ProjectConfig struct {
-	Schema          string                   `json:"schema"`
-	Project         string                   `json:"project"`
-	Title           string                   `json:"title,omitempty"`
-	Mounts          map[string]MountConfig   `json:"mounts,omitempty"`
-	Stores          StoresConfig             `json:"stores,omitempty"`
-	Style           string                   `json:"style,omitempty"`
-	Feed            *FeedConfig              `json:"feed,omitempty"`
-	ExternalCMS     *ExternalCMSConfig       `json:"externalCms,omitempty"`
-	Catalog         CatalogConfig            `json:"catalog,omitempty"`
-	Pipelines       PipelinesConfig          `json:"pipelines,omitempty"`
-	Parahuman       *ParahumanConfig         `json:"parahuman,omitempty"`
-	ImageGen        ImageGenConfig           `json:"imggen,omitempty"`
-	Services        map[string]ServiceConfig `json:"services,omitempty"`
-	Worktrees       *WorktreesConfig         `json:"worktrees,omitempty"`
-	Plugins         []PluginConfig           `json:"plugins,omitempty"`
-	DataCollections []DataCollectionConfig   `json:"dataCollections,omitempty"`
-	Linkifiers      []LinkifierConfig        `json:"linkifiers,omitempty"`
-	Freshness       []FreshnessCheckConfig   `json:"freshness,omitempty"`
-	ToolJobs        []ToolJobConfig          `json:"toolJobs,omitempty"`
+	Schema            string                   `json:"schema"`
+	Project           string                   `json:"project"`
+	Title             string                   `json:"title,omitempty"`
+	Mounts            map[string]MountConfig   `json:"mounts,omitempty"`
+	Stores            StoresConfig             `json:"stores,omitempty"`
+	Style             string                   `json:"style,omitempty"`
+	Feed              *FeedConfig              `json:"feed,omitempty"`
+	ExternalCMS       *ExternalCMSConfig       `json:"externalCms,omitempty"`
+	Catalog           CatalogConfig            `json:"catalog,omitempty"`
+	Pipelines         PipelinesConfig          `json:"pipelines,omitempty"`
+	Parahuman         *ParahumanConfig         `json:"parahuman,omitempty"`
+	ImageGen          ImageGenConfig           `json:"imggen,omitempty"`
+	Services          map[string]ServiceConfig `json:"services,omitempty"`
+	Worktrees         *WorktreesConfig         `json:"worktrees,omitempty"`
+	Plugins           []PluginConfig           `json:"plugins,omitempty"`
+	DataCollections   []DataCollectionConfig   `json:"dataCollections,omitempty"`
+	Linkifiers        []LinkifierConfig        `json:"linkifiers,omitempty"`
+	Freshness         []FreshnessCheckConfig   `json:"freshness,omitempty"`
+	ToolJobs          []ToolJobConfig          `json:"toolJobs,omitempty"`
+	ProjectManagement *ProjectManagementConfig `json:"projectManagement,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)
 	RootDir    string `json:"-"`

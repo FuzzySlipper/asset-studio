@@ -8,12 +8,17 @@ import {
   type LinkifierRule,
 } from '@asset-studio/editor-data';
 import { LinkifiedText } from './DataEditorView.js';
+import { MarkdownView } from './MarkdownView.js';
 
 const MAX_INITIAL_CHARS = 180_000;
 
 function isJsonPath(path: string): boolean {
   const lower = path.toLowerCase();
   return lower.endsWith('.json') || lower.endsWith('.geojson') || lower.endsWith('.gltf');
+}
+
+function isMarkdownPath(path: string): boolean {
+  return path.toLowerCase().endsWith('.md');
 }
 
 function escapeHtml(s: string): string {
@@ -302,7 +307,8 @@ export function TextFileView({
   );
 
   const canInspect = jsonInfo.valid && jsonInfo.parsed !== null && typeof jsonInfo.parsed === 'object' && raw.length <= 450_000;
-  const effectiveMode = canInspect ? mode : 'raw';
+  const canPreviewMd = isMarkdownPath(path) && raw.length <= 450_000;
+  const effectiveMode = canInspect ? mode : canPreviewMd ? (mode === 'raw' ? 'raw' : 'markdown') : 'raw';
 
   const activeText = pretty && jsonInfo.valid ? jsonInfo.formatted : raw;
   const totalLines = useMemo(() => (activeText ? activeText.split('\n').length : 0), [activeText]);
@@ -346,6 +352,7 @@ export function TextFileView({
             </span>
           )}
           {jsonInfo.valid && <span class="as-pill as-pill-teal">JSON</span>}
+          {canPreviewMd && <span class="as-pill as-pill-teal">Markdown</span>}
           {jsonInfo.jsonc && <span class="as-pill as-pill-warn">JSONC</span>}
           {isJsonPath(path) && status === 'ready' && !jsonInfo.valid && !jsonInfo.jsonc && (
             <span class="as-pill as-pill-warn" title={jsonInfo.parseError}>
@@ -371,14 +378,14 @@ export function TextFileView({
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
-          {canInspect && (
+          {(canInspect || canPreviewMd) && (
             <>
               <button
                 type="button"
-                class={`as-btn as-btn-sm ${effectiveMode === 'inspector' ? 'active' : ''}`}
+                class={`as-btn as-btn-sm ${effectiveMode === 'inspector' || effectiveMode === 'markdown' ? 'active' : ''}`}
                 onClick={() => setMode('inspector')}
               >
-                Inspector
+                {canPreviewMd ? 'Preview' : 'Inspector'}
               </button>
               <button
                 type="button"
@@ -412,6 +419,14 @@ export function TextFileView({
           <div class="as-muted as-mono" style="padding:18px">Loading {path}…</div>
         ) : status === 'error' ? (
           <div class="as-stale-banner" style="margin:14px">Failed to load file: {errMsg}</div>
+        ) : effectiveMode === 'markdown' ? (
+          <div style="padding:18px 22px;overflow:auto">
+            <MarkdownView
+              markdown={raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')}
+              docPath={path}
+              linkifiers={linkifiers ?? []}
+            />
+          </div>
         ) : effectiveMode === 'inspector' ? (
           <div class="as-json-inspector-wrap">
             {Object.keys(jsonInfo.docHeader).length > 0 && (

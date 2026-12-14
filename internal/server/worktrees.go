@@ -18,6 +18,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/docs"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/plugins"
 )
@@ -774,6 +775,7 @@ func (s *Server) buildWorktreeRuntime(
 		Store:               mainRT.Store,              // shared read-only against main
 		PackStore:           wtPS,
 		ImageGen:            mainRT.ImageGen,
+		Docs:                docs.NewRepo(wtCfg),
 		Plugins:             pm,
 		IsWorktree:          true,
 		WorktreeID:          wtID,

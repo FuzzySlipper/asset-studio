@@ -1,5 +1,6 @@
 export type NavTab =
   | 'overview'
+  | 'docs'
   | 'catalog'
   | 'feed'
   | 'pipelines'
@@ -21,6 +22,7 @@ export type NavTab =
 
 const VALID_TABS = new Set<string>([
   'overview',
+  'docs',
   'catalog',
   'feed',
   'pipelines',
@@ -53,6 +55,7 @@ export interface RouteState {
   reviewFilter: ReviewFilter;
   pluginView?: string;
   dataRecord?: string;
+  docPath?: string;
   conceptSubject?: string;
   pipelineDir?: string;
   igTab?: ImageGenSubTab;
@@ -113,6 +116,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     reviewFilter,
     pluginView: params.get('view') ?? '',
     dataRecord: params.get('rec') ?? '',
+    docPath: params.get('doc') ?? '',
     conceptSubject: params.get('subject') ?? '',
     pipelineDir: params.get('dir') ?? '',
     igTab,
@@ -137,6 +141,9 @@ export function buildRouteURL(state: RouteState): string {
   }
   if (state.tab.startsWith('data:') && state.dataRecord) {
     params.set('rec', state.dataRecord);
+  }
+  if (state.tab === 'docs' && state.docPath) {
+    params.set('doc', state.docPath);
   }
   if (state.tab === 'concepts' && state.conceptSubject) {
     params.set('subject', state.conceptSubject);
