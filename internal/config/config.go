@@ -12,26 +12,38 @@ import (
 
 const ProjectSchema = "asset-studio/1"
 
+// MountUploadRule explicitly allowlists a mount-relative subdirectory for browser file uploads
+// via POST /api/v1/p/:project/mounts/:mount/upload.
+type MountUploadRule struct {
+	Path        string   `json:"path"`                  // mount-relative subdir (e.g. "music/masters" or "." for mount root)
+	Extensions  []string `json:"extensions,omitempty"`  // allowed extensions (case-insensitive, e.g. [".wav", ".flac", ".ogg", ".mp3"])
+	MaxSizeMB   int64    `json:"maxSizeMB,omitempty"`   // per-file size cap in MiB (default 100 MiB if <= 0)
+	AllowSubdir bool     `json:"allowSubdir,omitempty"` // allow nested subdirectories beneath Path (default false)
+}
+
 // MountConfig maps a named URL mount (/media/<name>/) to a directory inside a project.
 type MountConfig struct {
-	Path        string `json:"path"`
-	ReadOnly    bool   `json:"readonly,omitempty"`
-	TextureBase string `json:"textureBase,omitempty"` // explicit mount-relative texture base (e.g. "." for mount root) for .prop-mesh.json
+	Path        string            `json:"path"`
+	ReadOnly    bool              `json:"readonly,omitempty"`
+	TextureBase string            `json:"textureBase,omitempty"` // explicit mount-relative texture base (e.g. "." for mount root) for .prop-mesh.json
+	UploadDirs  []MountUploadRule `json:"uploadDirs,omitempty"`  // explicit allowlist of mount-relative dirs permitted for browser uploads
 }
 
 // UnmarshalJSON accepts both "readonly" and "readOnly" spellings in asset-studio.json.
 func (m *MountConfig) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Path          string `json:"path"`
-		ReadOnlyLower *bool  `json:"readonly"`
-		ReadOnlyCamel *bool  `json:"readOnly"`
-		TextureBase   string `json:"textureBase"`
+		Path          string            `json:"path"`
+		ReadOnlyLower *bool             `json:"readonly"`
+		ReadOnlyCamel *bool             `json:"readOnly"`
+		TextureBase   string            `json:"textureBase"`
+		UploadDirs    []MountUploadRule `json:"uploadDirs"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	m.Path = raw.Path
 	m.TextureBase = raw.TextureBase
+	m.UploadDirs = raw.UploadDirs
 	if raw.ReadOnlyLower != nil {
 		m.ReadOnly = *raw.ReadOnlyLower
 	} else if raw.ReadOnlyCamel != nil {

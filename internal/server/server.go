@@ -872,6 +872,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleFeedPublish(rt, w, r)
 	case strings.HasPrefix(sub, "media/"):
 		s.serveProjectMedia(rt, strings.TrimPrefix(sub, "media/"), w, r)
+	case strings.HasPrefix(sub, "mounts/") && strings.HasSuffix(sub, "/upload") && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		mountName := strings.TrimSuffix(strings.TrimPrefix(sub, "mounts/"), "/upload")
+		s.handleMountUpload(rt, mountName, w, r)
 	case strings.HasPrefix(sub, "concept-images/"):
 		rel := strings.TrimPrefix(sub, "concept-images/")
 		serveConfinedFile(w, r, rt.Config.ResolvePath(rt.Config.Stores.ConceptImages), rel)

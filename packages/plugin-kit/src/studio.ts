@@ -227,3 +227,79 @@ export async function runStudioToolJob(
   );
   return res.job;
 }
+
+export interface MountUploadRuleInfo {
+  path: string;
+  extensions?: string[];
+  maxSizeMB: number;
+  allowSubdir?: boolean;
+}
+
+export interface MountUploadStatus {
+  mount: string;
+  canWrite: boolean;
+  writeReason?: string;
+  mainCheckoutGuard: boolean;
+  worktreeId?: string;
+  uploadDirs: MountUploadRuleInfo[];
+}
+
+export interface UploadMountFileOptions {
+  /** Allow replacing an existing file at `relPath` (default false -> HTTP 409 Conflict). */
+  overwrite?: boolean;
+  /** Explicitly opt into writing on the shared main checkout when worktrees are enabled. */
+  allowMainEdit?: boolean;
+  /** Optional filename hint when uploading a plain `Blob` (defaults to basename of `relPath`). */
+  fileName?: string;
+  signal?: AbortSignal;
+}
+
+export interface UploadMountFileResult {
+  ok: boolean;
+  mount: string;
+  path: string;
+  size: number;
+  sha256: string;
+  overwritten: boolean;
+  mediaUrl: string;
+  worktreeId?: string;
+}
+
+/** Queries upload allowlist rules and worktree write-guard status for a named project mount. */
+export async function getMountUploadStatus(
+  mount: string,
+  opts?: { allowMainEdit?: boolean; signal?: AbortSignal },
+): Promise<MountUploadStatus> {
+  const headers: Record<string, string> = {};
+  if (opts?.allowMainEdit) headers['X-Studio-Allow-Main-Edit'] = 'true';
+  return studioRequest<MountUploadStatus>(
+    `/mounts/${encodeURIComponent(mount)}/upload`,
+    { method: 'GET', headers, signal: opts?.signal },
+  );
+}
+
+/**
+ * Uploads a browser `File` or `Blob` into an explicitly allowlisted `uploadDirs` path
+ * under a project's named mount via `POST /api/v1/p/:project/mounts/:mount/upload`.
+ */
+export async function uploadMountFile(
+  mount: string,
+  relPath: string,
+  file: Blob | File,
+  opts?: UploadMountFileOptions,
+): Promise<UploadMountFileResult> {
+  const form = new FormData();
+  form.append('path', relPath);
+  if (opts?.overwrite) form.append('overwrite', 'true');
+  const fallbackName = relPath.split('/').pop() || 'upload.bin';
+  const name = opts?.fileName || (typeof File !== 'undefined' && file instanceof File && file.name ? file.name : fallbackName);
+  form.append('file', file, name);
+
+  const headers: Record<string, string> = {};
+  if (opts?.allowMainEdit) headers['X-Studio-Allow-Main-Edit'] = 'true';
+
+  return studioRequest<UploadMountFileResult>(
+    `/mounts/${encodeURIComponent(mount)}/upload`,
+    { method: 'POST', body: form, headers, signal: opts?.signal },
+  );
+}
