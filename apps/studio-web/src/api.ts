@@ -93,6 +93,7 @@ export interface ProjectSummary {
   freshnessCount?: number;
   docsEnabled?: boolean;
   docsWritable?: boolean;
+  tasksEnabled?: boolean;
   projectManagement?: {
     meta?: {
       description?: string;
@@ -956,4 +957,122 @@ export interface DocListResponse {
     folders: DocFacetCount[];
   };
   templates: DocTemplateInfo[];
+}
+
+export type TaskStatus = 'backlog' | 'planned' | 'in_progress' | 'review' | 'blocked' | 'done' | 'cancelled';
+export type TaskLinkKind = 'asset' | 'doc' | 'batch' | 'concept' | 'workflow' | 'data' | 'url';
+export type ReviewVerdict = 'pending' | 'approved' | 'changes_requested' | 'comment';
+
+export interface CrewNotifyTarget {
+  address: string;
+  policy?: 'no_wake' | 'next_turn';
+  event?: string;
+}
+
+export interface MilestoneSummary {
+  id: number;
+  slug: string;
+  title: string;
+  description?: string;
+  status: 'open' | 'done' | 'archived';
+  dueDate?: string;
+  docPath?: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  totalTasks: number;
+  doneTasks: number;
+  inProgressTasks: number;
+  reviewTasks: number;
+  blockedTasks: number;
+}
+
+export interface TaskLink {
+  id: number;
+  taskId: number;
+  targetKind: TaskLinkKind;
+  targetRef: string;
+  label?: string;
+  createdAt: string;
+}
+
+export interface TaskDepInfo {
+  taskId: number;
+  title: string;
+  status: TaskStatus;
+  priority: number;
+}
+
+export interface TaskReview {
+  id: number;
+  taskId: number;
+  requestedBy?: string;
+  reviewer?: string;
+  verdict: ReviewVerdict;
+  summary?: string;
+  batchId?: string;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+export interface TaskEvent {
+  id: number;
+  taskId: number;
+  kind: string;
+  actor?: string;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface TaskSummary {
+  id: number;
+  parentId?: number;
+  milestoneId?: number;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  priority: number;
+  assignee?: string;
+  assigneeKind?: '' | 'seat' | 'session';
+  tags?: string[];
+  blockerNote?: string;
+  notify?: CrewNotifyTarget[];
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  availability: 'available' | 'waiting_on_dependencies';
+  dependencyCount: number;
+  unfinishedDependencyCount: number;
+  subtaskCount: number;
+  doneSubtaskCount: number;
+  pendingReviewCount: number;
+  links?: TaskLink[];
+}
+
+export interface TaskDetail extends TaskSummary {
+  dependencies?: TaskDepInfo[];
+  dependents?: TaskDepInfo[];
+  subtasks?: TaskSummary[];
+  reviews?: TaskReview[];
+  events?: TaskEvent[];
+}
+
+export interface TaskCounts {
+  total: number;
+  open: number;
+  available: number;
+  backlog: number;
+  planned: number;
+  inProgress: number;
+  review: number;
+  blocked: number;
+  done: number;
+  cancelled: number;
+}
+
+export interface TaskListResponse {
+  enabled: boolean;
+  counts: TaskCounts;
+  milestones: MilestoneSummary[];
+  tasks: TaskSummary[];
 }

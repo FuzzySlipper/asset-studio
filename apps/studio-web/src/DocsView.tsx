@@ -16,6 +16,7 @@ export interface DocsViewProps {
   linkifiers?: LinkifierRule[];
   onSelectDoc: (path: string) => void;
   onOpenAsset: (assetId: string) => void;
+  onOpenTask?: (taskId: number) => void;
   onDocsCountChange?: (total: number, pinned: DocSummary[]) => void;
   onToast: (msg: string) => void;
 }
@@ -59,6 +60,7 @@ export function DocsView({
   linkifiers = [],
   onSelectDoc,
   onOpenAsset,
+  onOpenTask,
   onDocsCountChange,
   onToast,
 }: DocsViewProps) {
@@ -807,6 +809,7 @@ export function DocsView({
                       linkifiers={linkifiers}
                       onOpenDoc={handleOpenDocLink}
                       onOpenAsset={onOpenAsset}
+                      onOpenTask={onOpenTask}
                     />
                   </div>
                 )}

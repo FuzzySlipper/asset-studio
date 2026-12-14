@@ -53,6 +53,6 @@ Asset Studio provides an opt-in, lightweight project management layer inspired b
 ## Phased Rollout
 
 - [x] **Phase 1 — Docs, Frontmatter & In-Browser Editor**: `internal/docs` scanner/frontmatter/backlinks/search, `/api/v1/.../docs*` routes, `studio doc` CLI (`--json`), `<MarkdownView>`, `DocsView.tsx` (folders/types/tags, split editor, frontmatter bar, outline, backlinks), and Markdown preview in `TextFileView.tsx`.
-- [ ] **Phase 2 — Tasks, Milestones, Optional Reviews & Studio Links**: SQLite `tasks`, `task_deps`, `task_links`, `task_reviews`, `task_events`, `milestones`, `studio task` CLI (including `studio task next`), Kanban/List UI + Asset Inspector integration.
+- [x] **Phase 2 — Tasks, Milestones, Optional Reviews & Studio Links**: SQLite `tasks`, `task_deps`, `task_links`, `task_reviews`, `task_events`, `crew_deliveries`, `milestones`, REST + SSE `/api/v1/.../tasks*`, `studio task` CLI (including `studio task next`), Kanban/List UI + slide-over Task Detail drawer + Asset Inspector bridge.
 - [ ] **Phase 3 — Project Home, Handoff Scratchpad & Hub Rollup**: Upgraded `Overview` tab with pinned `project_handoff` note, active work snapshot, milestone progress bars, and cross-project Hub rollup.
 - [ ] **Phase 4 — Opt-In Crew-Services Integration**: `CrewNotifier` listener on `TaskEventBus`, `crew_deliveries` idempotency table, seat/session nudges on assignment/review/unblock via `crew-agy send`, and optional ReviewBatch → task review bridge.

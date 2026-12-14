@@ -1,5 +1,6 @@
 export type NavTab =
   | 'overview'
+  | 'tasks'
   | 'docs'
   | 'catalog'
   | 'feed'
@@ -22,6 +23,7 @@ export type NavTab =
 
 const VALID_TABS = new Set<string>([
   'overview',
+  'tasks',
   'docs',
   'catalog',
   'feed',
@@ -56,6 +58,7 @@ export interface RouteState {
   pluginView?: string;
   dataRecord?: string;
   docPath?: string;
+  taskId?: number;
   conceptSubject?: string;
   pipelineDir?: string;
   igTab?: ImageGenSubTab;
@@ -104,6 +107,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
   const igTab: ImageGenSubTab | undefined =
     rawIgTab === 'workflows' || rawIgTab === 'runs' || rawIgTab === 'training' ? rawIgTab : undefined;
   const rawWfv = Number(params.get('wfv') ?? '');
+  const rawTaskId = Number(params.get('task') ?? '');
 
   return {
     project: params.get('p') ?? fallbackProject,
@@ -117,6 +121,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     pluginView: params.get('view') ?? '',
     dataRecord: params.get('rec') ?? '',
     docPath: params.get('doc') ?? '',
+    taskId: Number.isFinite(rawTaskId) && rawTaskId > 0 ? rawTaskId : undefined,
     conceptSubject: params.get('subject') ?? '',
     pipelineDir: params.get('dir') ?? '',
     igTab,
@@ -144,6 +149,9 @@ export function buildRouteURL(state: RouteState): string {
   }
   if (state.tab === 'docs' && state.docPath) {
     params.set('doc', state.docPath);
+  }
+  if (state.tab === 'tasks' && state.taskId && state.taskId > 0) {
+    params.set('task', String(state.taskId));
   }
   if (state.tab === 'concepts' && state.conceptSubject) {
     params.set('subject', state.conceptSubject);

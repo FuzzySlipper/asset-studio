@@ -97,6 +97,7 @@ type Server struct {
 	localAPIURL       string
 	batches           *store.BatchStore
 	imggenHub         *imggenEventHub
+	pmHub             *pmEventHub
 	scheduler         *jobs.Scheduler
 	pipelines         *pipelines.Runner
 	startedAt         time.Time
@@ -155,6 +156,7 @@ func New(opts Options) (*Server, error) {
 		publicURL:         publicURL,
 		localAPIURL:       localAPIURL,
 		imggenHub:         newImageGenEventHub(),
+		pmHub:             newPMEventHub(),
 		scheduler:         sched,
 		pipelines:         pipelines.NewRunner(repoRoot, sched),
 		startedAt:         time.Now().UTC(),
@@ -167,6 +169,10 @@ func New(opts Options) (*Server, error) {
 			s.Close()
 			return nil, fmt.Errorf("open store for project %q: %w", cfg.Project, err)
 		}
+		projectIDForEvents := cfg.Project
+		st.AddTaskEventListener(func(ev store.TaskEvent) {
+			s.pmHub.publish(projectIDForEvents, ev)
+		})
 		ps := packstore.New(cfg.RootDir)
 		ps.SetReadOnlyPaths(cfg.ReadOnlyPaths())
 		igRepo := imggen.NewRepo(cfg.RootDir, cfg.ImageGen.Dir, ps)
@@ -314,6 +320,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			"worktreesEnabled":     rt.Config.Worktrees != nil && rt.Config.Worktrees.Enabled,
 			"docsEnabled":          rt.Docs != nil && rt.Docs.Enabled(),
 			"docsWritable":         rt.Docs != nil && rt.Docs.Writable(),
+			"tasksEnabled":         tasksEnabledFor(rt.Config),
 			"projectManagement":    rt.Config.ProjectManagement,
 		}
 		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
@@ -760,6 +767,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchDocRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchPMRoutes(rt, sub, w, r) {
 		return
 	}
 	if s.dispatchExternalCMSRoutes(rt, sub, w, r) {

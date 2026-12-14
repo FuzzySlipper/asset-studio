@@ -10,6 +10,7 @@ export interface MarkdownViewProps {
   linkifiers?: LinkifierRule[];
   onOpenDoc?: (target: string) => void;
   onOpenAsset?: (assetId: string) => void;
+  onOpenTask?: (taskId: number) => void;
   onToggleCheckbox?: (lineIndex: number, checked: boolean) => void;
 }
 
@@ -76,10 +77,11 @@ interface InlineCtx {
   linkifiers: LinkifierRule[];
   onOpenDoc?: (target: string) => void;
   onOpenAsset?: (assetId: string) => void;
+  onOpenTask?: (taskId: number) => void;
 }
 
 const INLINE_TOKEN_RE =
-  /(`[^`]+`|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|\b(doc|asset):([A-Za-z0-9_./-]+))/g;
+  /(`[^`]+`|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|\b(doc|asset):([A-Za-z0-9_./-]+)|(?<![A-Za-z0-9_])#(\d+)\b)/g;
 
 function renderInline(text: string, ctx: InlineCtx, keyPrefix: string): ComponentChildren[] {
   const nodes: ComponentChildren[] = [];
@@ -267,6 +269,26 @@ function renderInline(text: string, ctx: InlineCtx, keyPrefix: string): Componen
         nodes.push(<code key={k} class="as-md-code-inline">{kind}:{target}</code>);
       }
       if (trail) nodes.push(trail);
+    } else if (match[17] !== undefined) {
+      const tid = Number(match[17]);
+      if (ctx.onOpenTask && Number.isFinite(tid) && tid > 0) {
+        nodes.push(
+          <a
+            key={k}
+            href={`#task:${tid}`}
+            class="as-md-ref-pill as-md-ref-task"
+            title={`Open task #${tid}`}
+            onClick={(e) => {
+              e.preventDefault();
+              ctx.onOpenTask?.(tid);
+            }}
+          >
+            #{tid}
+          </a>,
+        );
+      } else {
+        pushPlain(full);
+      }
     }
 
     lastIdx = re.lastIndex;
@@ -315,10 +337,11 @@ export function MarkdownView({
   linkifiers = [],
   onOpenDoc,
   onOpenAsset,
+  onOpenTask,
   onToggleCheckbox,
 }: MarkdownViewProps) {
   const rendered = useMemo(() => {
-    const ctx: InlineCtx = { docPath, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset };
+    const ctx: InlineCtx = { docPath, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onOpenTask };
     const lines = markdown.replace(/\r\n/g, '\n').split('\n');
     const blocks: ComponentChildren[] = [];
     const slugCounts = new Map<string, number>();
@@ -542,7 +565,7 @@ export function MarkdownView({
     }
 
     return blocks;
-  }, [markdown, docPath, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onToggleCheckbox]);
+  }, [markdown, docPath, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onOpenTask, onToggleCheckbox]);
 
   return <div class="as-md-body">{rendered}</div>;
 }

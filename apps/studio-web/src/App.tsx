@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { arrayBufferToBase64, extractComfyMetadata } from '@asset-studio/core';
 import type { CameraPresetName } from '@asset-studio/viewer-core';
 import { mountReviewAnnotator } from '@asset-studio/viewer-media';
@@ -23,8 +23,13 @@ import {
   type IconAuditResult,
   type ImageGenLink,
   type ImageGenWorkflowListItem,
+  type MilestoneSummary,
   type ProjectsResponse,
   type ReviewItem,
+  type TaskCounts,
+  type TaskDetail,
+  type TaskListResponse,
+  type TaskSummary,
   type WorktreeListResponse,
   type WorktreeStatus,
 } from './api.js';
@@ -59,6 +64,7 @@ import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js
 import { TextFileView, isTextPreviewable } from './TextFileView.js';
 import { DataEditorView } from './DataEditorView.js';
 import { DocsView } from './DocsView.js';
+import { TasksView } from './TasksView.js';
 import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
 import type { FreshnessReport } from '@asset-studio/plugin-kit';
 
@@ -198,6 +204,8 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [docsTotal, setDocsTotal] = useState<number>(0);
   const [pinnedDocs, setPinnedDocs] = useState<DocSummary[]>([]);
+  const [taskCounts, setTaskCounts] = useState<TaskCounts | null>(null);
+  const [taskMilestones, setTaskMilestones] = useState<MilestoneSummary[]>([]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -562,6 +570,28 @@ export function App() {
       alive = false;
     };
   }, [effectiveProject, activeProjectSummary?.docsEnabled]);
+  useEffect(() => {
+    if (!effectiveProject || !activeProjectSummary?.tasksEnabled) {
+      setTaskCounts(null);
+      setTaskMilestones([]);
+      return;
+    }
+    let alive = true;
+    void apiJson<TaskListResponse>(`${apiBase(effectiveProject)}/tasks`)
+      .then((res) => {
+        if (!alive) return;
+        setTaskCounts(res.counts);
+        setTaskMilestones(res.milestones ?? []);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setTaskCounts(null);
+        setTaskMilestones([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [effectiveProject, activeProjectSummary?.tasksEnabled]);
   const openAnnCount = annotations.filter((a) => a.status === 'open').length;
   const openFlagCount = diskFlags.filter((f) => f.status !== 'resolved').length;
   const totalOpenQueue = openAnnCount + openFlagCount;
@@ -611,8 +641,10 @@ export function App() {
     [reviews, catalogIdSet],
   );
   const docsEnabled = activeProjectSummary?.docsEnabled !== false;
+  const tasksEnabled = Boolean(activeProjectSummary?.tasksEnabled);
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     { id: 'overview', label: 'Overview' },
+    ...(tasksEnabled ? [{ id: 'tasks' as NavTab, label: 'Tasks', badge: taskCounts?.open ? taskCounts.open : undefined }] : []),
     ...(docsEnabled ? [{ id: 'docs' as NavTab, label: 'Docs', badge: docsTotal > 0 ? docsTotal : undefined }] : []),
     { id: 'catalog', label: 'Assets', badge: records.length },
     { id: 'feed', label: '📡 Feed' },
@@ -710,6 +742,7 @@ export function App() {
                   category: 'all',
                   assetId: '',
                   docPath: '',
+                  taskId: undefined,
                   search: '',
                 })
               }
@@ -888,7 +921,7 @@ export function App() {
               ✕
             </button>
           </div>
-          {docsEnabled && (
+          {(docsEnabled || tasksEnabled) && (
             <>
               <div class="as-nav-section">Project</div>
               <button
@@ -901,17 +934,32 @@ export function App() {
                   <span class="as-nav-label">Overview</span>
                 </span>
               </button>
-              <button
-                type="button"
-                class={`as-nav-item ${route.tab === 'docs' && !selectedAsset ? 'active' : ''}`}
-                onClick={() => navigateFromSidebar({ tab: 'docs', assetId: '' })}
-              >
-                <span class="as-nav-left">
-                  <span class="as-nav-thumb">📄</span>
-                  <span class="as-nav-label">Docs</span>
-                </span>
-                {docsTotal > 0 && <span class="as-badge">{docsTotal}</span>}
-              </button>
+              {tasksEnabled && (
+                <button
+                  type="button"
+                  class={`as-nav-item ${route.tab === 'tasks' && !selectedAsset ? 'active' : ''}`}
+                  onClick={() => navigateFromSidebar({ tab: 'tasks', assetId: '' })}
+                >
+                  <span class="as-nav-left">
+                    <span class="as-nav-thumb">☑</span>
+                    <span class="as-nav-label">Tasks</span>
+                  </span>
+                  {(taskCounts?.open ?? 0) > 0 && <span class="as-badge">{taskCounts!.open}</span>}
+                </button>
+              )}
+              {docsEnabled && (
+                <button
+                  type="button"
+                  class={`as-nav-item ${route.tab === 'docs' && !selectedAsset ? 'active' : ''}`}
+                  onClick={() => navigateFromSidebar({ tab: 'docs', assetId: '' })}
+                >
+                  <span class="as-nav-left">
+                    <span class="as-nav-thumb">📄</span>
+                    <span class="as-nav-label">Docs</span>
+                  </span>
+                  {docsTotal > 0 && <span class="as-badge">{docsTotal}</span>}
+                </button>
+              )}
             </>
           )}
           <div class="as-nav-section">Asset Categories</div>
@@ -1072,6 +1120,9 @@ export function App() {
               categoryTextureBases={activeProjectSummary?.categoryTextureBases}
               dataCollections={projectDataCollections}
               linkifiers={projectLinkifiers}
+              tasksEnabled={tasksEnabled}
+              readOnlyTasks={Boolean(activeWorktree && !activeWorktree.isMain)}
+              onOpenTask={(taskId) => navigate({ tab: 'tasks', taskId, assetId: '' })}
               inspectorPlugins={(activeProjectSummary?.plugins ?? []).filter((p) => p.slots?.includes('inspector'))}
               onPluginNavigate={(pluginId, path) => navigate({ tab: `plugin:${pluginId}` as NavTab, assetId: '', pluginView: path })}
               onOpenConcept={(subject) => navigate({ tab: 'concepts', conceptSubject: subject, assetId: '', pluginView: '' })}
@@ -1131,6 +1182,48 @@ export function App() {
                   <div class="as-stat-lbl">Open Review Flags</div>
                 </div>
               </div>
+
+              {tasksEnabled && taskCounts && (
+                <div class="as-style-card">
+                  <div class="as-row-head" style="margin-bottom:8px">
+                    <strong>☑ Active Tasks</strong>
+                    <div class="as-toolbar-group">
+                      <span class="as-pill as-pill-teal">{taskCounts.available} available</span>
+                      <span class="as-pill as-pill-gold">{taskCounts.inProgress} in progress</span>
+                      {taskCounts.review > 0 && <span class="as-pill as-pill-violet">{taskCounts.review} in review</span>}
+                      {taskCounts.blocked > 0 && <span class="as-pill as-pill-bad">{taskCounts.blocked} blocked</span>}
+                      <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'tasks', assetId: '' })}>
+                        Open Tasks Board →
+                      </button>
+                    </div>
+                  </div>
+                  {taskMilestones.length > 0 && (
+                    <div class="as-docs-pinned-grid">
+                      {taskMilestones.map((m) => {
+                        const pct = m.totalTasks > 0 ? Math.round((m.doneTasks / m.totalTasks) * 100) : 0;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            class="as-docs-pinned-card"
+                            onClick={() => navigate({ tab: 'tasks', assetId: '' })}
+                          >
+                            <div class="as-docs-pinned-title">
+                              <span>{m.title}</span>
+                              <span class="as-mono as-muted" style="font-size:11px">
+                                {m.doneTasks}/{m.totalTasks} ({pct}%)
+                              </span>
+                            </div>
+                            <div class="as-ms-bar">
+                              <div class="as-ms-bar-fill" style={`width:${pct}%`} />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {pinnedDocs.length > 0 && (
                 <div class="as-style-card">
@@ -1463,6 +1556,24 @@ export function App() {
                 </div>
               </section>
             </>
+          ) : route.tab === 'tasks' ? (
+            <TasksView
+              projectId={effectiveProject}
+              readOnly={Boolean(activeWorktree && !activeWorktree.isMain)}
+              selectedTaskId={route.taskId}
+              allRecords={records}
+              reviews={reviews}
+              linkifiers={projectLinkifiers}
+              onSelectTask={(taskId) => navigate({ tab: 'tasks', taskId, assetId: '' })}
+              onOpenAsset={(assetId) => navigate({ assetId })}
+              onOpenDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
+              onOpenBatch={(batchId) => navigate({ tab: 'feed', batchId, assetId: '' })}
+              onCountsChange={(counts, ms) => {
+                setTaskCounts(counts);
+                setTaskMilestones(ms);
+              }}
+              onToast={showToast}
+            />
           ) : route.tab === 'docs' ? (
             <DocsView
               projectId={effectiveProject}
@@ -1470,6 +1581,7 @@ export function App() {
               linkifiers={projectLinkifiers}
               onSelectDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
               onOpenAsset={(assetId) => navigate({ assetId })}
+              onOpenTask={tasksEnabled ? (taskId) => navigate({ tab: 'tasks', taskId, assetId: '' }) : undefined}
               onDocsCountChange={(total, pinned) => {
                 setDocsTotal(total);
                 setPinnedDocs(pinned);
@@ -1781,6 +1893,9 @@ function AssetDetailView({
   categoryTextureBases,
   dataCollections,
   linkifiers,
+  tasksEnabled,
+  readOnlyTasks,
+  onOpenTask,
   inspectorPlugins,
   onPluginNavigate,
   onOpenConcept,
@@ -1813,6 +1928,9 @@ function AssetDetailView({
   categoryTextureBases?: Record<string, string>;
   dataCollections?: DataCollectionConfig[];
   linkifiers?: LinkifierRule[];
+  tasksEnabled?: boolean;
+  readOnlyTasks?: boolean;
+  onOpenTask?: (taskId: number) => void;
   inspectorPlugins: Array<{ id: string; label: string; uiModule?: string; slots?: string[] }>;
   onPluginNavigate: (pluginId: string, path: string) => void;
   onOpenConcept?: (subject: string) => void;
@@ -1853,6 +1971,49 @@ function AssetDetailView({
   const [imggenLinks, setImggenLinks] = useState<ImageGenLink[]>([]);
   const [imggenWorkflows, setImggenWorkflows] = useState<ImageGenWorkflowListItem[]>([]);
   const [quickLinkWf, setQuickLinkWf] = useState('');
+  const [assetTasks, setAssetTasks] = useState<TaskSummary[]>([]);
+  const [creatingAssetTask, setCreatingAssetTask] = useState(false);
+
+  const loadAssetTasks = useCallback(() => {
+    if (!tasksEnabled) {
+      setAssetTasks([]);
+      return;
+    }
+    void apiJson<TaskListResponse>(
+      `${apiBase(projectId)}/tasks?targetKind=asset&targetRef=${encodeURIComponent(record.id)}&includeClosed=1`,
+    )
+      .then((res) => setAssetTasks(res.tasks ?? []))
+      .catch(() => setAssetTasks([]));
+  }, [projectId, record.id, tasksEnabled]);
+
+  useEffect(() => {
+    loadAssetTasks();
+  }, [loadAssetTasks]);
+
+  const promoteToTask = async (title: string, description?: string) => {
+    if (!tasksEnabled || readOnlyTasks || creatingAssetTask) return;
+    setCreatingAssetTask(true);
+    try {
+      const created = await apiJson<TaskDetail>(`${apiBase(projectId)}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          description: description || undefined,
+          status: 'planned',
+          priority: 2,
+          tags: [record.category],
+          links: [{ targetKind: 'asset', targetRef: record.id, label: record.name }],
+        }),
+      });
+      onToast(`Created task #${created.id}`);
+      loadAssetTasks();
+    } catch (e) {
+      onToast(`Create task failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCreatingAssetTask(false);
+    }
+  };
 
   // Live metadata emitted by the active 3D viewer's `as:ready` event
   const [viewerStatus, setViewerStatus] = useState<string>('');
@@ -3344,16 +3505,67 @@ function AssetDetailView({
             )}
           </div>
 
+          {tasksEnabled && (
+            <>
+              <div class="as-row-head" style="margin-top:14px">
+                <h3 style="margin:0">Tasks ({assetTasks.length})</h3>
+                {!readOnlyTasks && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm"
+                    disabled={creatingAssetTask}
+                    onClick={() =>
+                      void promoteToTask(
+                        `Update ${record.name}`,
+                        review?.note ? `Review note: ${review.note}` : undefined,
+                      )
+                    }
+                  >
+                    + Create Task
+                  </button>
+                )}
+              </div>
+              {assetTasks.length > 0 && (
+                <div class="as-list" style="margin-top:6px">
+                  {assetTasks.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      class="as-task-mini-row"
+                      onClick={() => onOpenTask?.(t.id)}
+                    >
+                      <span class="as-mono as-muted">#{t.id}</span>
+                      <span class="as-pill as-pill-muted">{t.status}</span>
+                      <span style="flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        {t.title}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
           {annotations.length > 0 && (
             <>
               <h3>Annotations ({annotations.length})</h3>
               <div class="as-list">
                 {annotations.map((a) => (
-                  <div key={a.id} class="as-list-row" style="padding:6px 8px;font-size:11.5px">
-                    <span>
+                  <div key={a.id} class="as-list-row" style="padding:6px 8px;font-size:11.5px;gap:6px">
+                    <span style="flex:1">
                       <strong>[{a.tag}]</strong> {a.note}
                     </span>
                     <span class="as-muted">{a.status}</span>
+                    {tasksEnabled && !readOnlyTasks && a.status === 'open' && (
+                      <button
+                        type="button"
+                        class="as-btn as-btn-sm"
+                        title="Promote this annotation into a linked task"
+                        onClick={() => void promoteToTask(`[${a.tag}] ${record.name}`, a.note)}
+                      >
+                        → Task
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>

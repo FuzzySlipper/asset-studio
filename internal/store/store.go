@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -87,6 +88,9 @@ type ConceptApproval struct {
 type Store struct {
 	db            *sql.DB
 	conceptImgDir string
+
+	taskEventMu   sync.RWMutex
+	taskListeners []func(TaskEvent)
 }
 
 // Open initializes or opens the project SQLite database with WAL mode and schema migrations.
@@ -214,7 +218,10 @@ CREATE INDEX IF NOT EXISTS idx_imggen_runs_wf ON imggen_runs(workflow_id, workfl
 CREATE INDEX IF NOT EXISTS idx_imggen_runs_recent ON imggen_runs(started_at DESC);
 `
 	_, err := s.db.Exec(ddl)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateTasks()
 }
 
 // UpsertReview creates or updates a review, enforcing optimistic content-hash locking when expectedHash is given.

@@ -95,6 +95,8 @@ func main() {
 		err = runImageGen(args)
 	case "doc":
 		err = runDoc(args)
+	case "task":
+		err = runTask(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -141,6 +143,7 @@ Commands:
   comfy          Submit ComfyUI workflows, upload refs, and download outputs (--json)
   imggen         Manage versioned ComfyUI workflows, style prompts, image links, runs & LoRA training (--json)
   doc            Browse, search, create, and update YAML frontmatter on project Markdown docs (--json)
+  task           Manage project SQLite tasks, milestones, dependencies, Studio links & optional reviews (--json)
   version        Print studio CLI version`)
 }
 
