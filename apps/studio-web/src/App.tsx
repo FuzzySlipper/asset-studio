@@ -714,6 +714,76 @@ export function App() {
   );
   const liveStagePluginId = liveStagePlugin?.id ?? '';
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const base = 'Asset Studio';
+    if (route.tab === 'hub') {
+      document.title = `Hub · ${base}`;
+      return;
+    }
+    if (route.tab === 'settings') {
+      document.title = `Settings · ${base}`;
+      return;
+    }
+    if (route.tab === 'feed') {
+      document.title = `Feed · ${base}`;
+      return;
+    }
+    const projectLabel = activeProjectSummary?.title || route.project || '';
+    if (!projectLabel) {
+      document.title = base;
+      return;
+    }
+    const wtSuffix = activeWorktree?.branch
+      ? ` [${activeWorktree.branch}]`
+      : route.wt
+        ? ` [${route.wt}]`
+        : '';
+    let section = '';
+    if (route.tab.startsWith('plugin:')) {
+      const pid = route.tab.slice('plugin:'.length);
+      const p = activeProjectSummary?.plugins?.find((item) => item.id === pid);
+      section = p?.tabLabel || p?.label || pid;
+    } else if (route.tab.startsWith('data:')) {
+      const cid = route.tab.slice('data:'.length);
+      const col = projectDataCollections.find((c) => c.id === cid);
+      section = col?.label || cid || 'Data';
+    } else {
+      const tabNames: Record<string, string> = {
+        overview: 'Overview',
+        catalog: 'Assets',
+        tasks: 'Tasks',
+        docs: 'Docs',
+        pipelines: 'Pipelines',
+        playtest: 'Playtest',
+        concepts: 'Concepts',
+        reviews: 'Reviews',
+        provenance: 'Provenance',
+        'editor-style': 'Style',
+        'editor-fx': 'FX Studio',
+        'editor-prefab': 'Prefabs',
+        'editor-attachment': 'Attachments',
+        'editor-vignette': 'Vignettes',
+        'editor-soundbank': 'Sound Banks',
+        'editor-imggen': 'Image Gen',
+        'editor-parahuman': 'Parahuman',
+        'editor-motion': 'Motion',
+        'editor-mannequin': 'Mannequin',
+      };
+      section = tabNames[route.tab] || '';
+    }
+    document.title = section
+      ? `${projectLabel}${wtSuffix} — ${section} · ${base}`
+      : `${projectLabel}${wtSuffix} · ${base}`;
+  }, [
+    activeProjectSummary,
+    activeWorktree,
+    projectDataCollections,
+    route.project,
+    route.tab,
+    route.wt,
+  ]);
+
   return (
     <div class="as-app">
       <header class="as-topbar">
