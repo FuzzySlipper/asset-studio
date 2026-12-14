@@ -1521,6 +1521,7 @@ export function App() {
             <TasksView
               projectId={effectiveProject}
               readOnly={Boolean(activeWorktree && !activeWorktree.isMain)}
+              crewEnabled={Boolean(activeProjectSummary?.crewEnabled)}
               selectedTaskId={route.taskId}
               allRecords={records}
               reviews={reviews}

@@ -234,8 +234,9 @@ type TaskDetail struct {
 	Dependencies []TaskDepInfo `json:"dependencies,omitempty"`
 	Dependents   []TaskDepInfo `json:"dependents,omitempty"`
 	Subtasks     []TaskSummary `json:"subtasks,omitempty"`
-	Reviews      []TaskReview  `json:"reviews,omitempty"`
-	Events       []TaskEvent   `json:"events,omitempty"`
+	Reviews      []TaskReview   `json:"reviews,omitempty"`
+	Events       []TaskEvent    `json:"events,omitempty"`
+	Deliveries   []CrewDelivery `json:"deliveries,omitempty"`
 }
 
 // TaskCounts summarizes open/closed task counts across statuses.
@@ -1261,6 +1262,11 @@ FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT 80`, taskID)
 	}
 	_ = eRows.Close()
 
+	deliveries, err := s.ListCrewDeliveriesForTask(taskID, 30)
+	if err != nil {
+		return nil, err
+	}
+
 	return &TaskDetail{
 		TaskSummary:  sum,
 		Dependencies: deps,
@@ -1268,6 +1274,7 @@ FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT 80`, taskID)
 		Subtasks:     subtasks,
 		Reviews:      reviews,
 		Events:       events,
+		Deliveries:   deliveries,
 	}, nil
 }
 

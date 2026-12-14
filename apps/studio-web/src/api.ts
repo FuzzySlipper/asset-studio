@@ -94,6 +94,8 @@ export interface ProjectSummary {
   docsEnabled?: boolean;
   docsWritable?: boolean;
   tasksEnabled?: boolean;
+  crewEnabled?: boolean;
+  crewScope?: string;
   projectManagement?: {
     meta?: {
       description?: string;
@@ -1049,12 +1051,40 @@ export interface TaskSummary {
   links?: TaskLink[];
 }
 
+export interface CrewDelivery {
+  eventId: number;
+  taskId?: number;
+  eventKind?: string;
+  targetAddress: string;
+  policy: string;
+  status: 'sending' | 'sent' | 'failed' | 'skipped';
+  error?: string;
+  sentAt: string;
+}
+
+export interface CrewSeatInfo {
+  address: string;
+  scope?: string;
+  state?: string;
+  holder?: string;
+}
+
+export interface CrewStatusResponse {
+  enabled: boolean;
+  available: boolean;
+  scope?: string;
+  sender?: string;
+  defaultPolicy?: 'no_wake' | 'next_turn';
+  seats: CrewSeatInfo[];
+}
+
 export interface TaskDetail extends TaskSummary {
   dependencies?: TaskDepInfo[];
   dependents?: TaskDepInfo[];
   subtasks?: TaskSummary[];
   reviews?: TaskReview[];
   events?: TaskEvent[];
+  deliveries?: CrewDelivery[];
 }
 
 export interface TaskCounts {

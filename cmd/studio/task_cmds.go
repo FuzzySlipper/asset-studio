@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -9,10 +10,11 @@ import (
 	"strings"
 
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/crew"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 )
 
-func openProjectStoreForCLI(projectDir string) (*config.ProjectConfig, *store.Store, error) {
+func openProjectStoreForCLI(projectDir string) (*config.ProjectConfig, *store.Store, *crew.Notifier, error) {
 	if strings.TrimSpace(projectDir) == "" {
 		projectDir = "."
 	}
@@ -20,11 +22,11 @@ func openProjectStoreForCLI(projectDir string) (*config.ProjectConfig, *store.St
 	if err != nil {
 		absDir, absErr := filepath.Abs(projectDir)
 		if absErr != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		info, statErr := os.Stat(absDir)
 		if statErr != nil || !info.IsDir() {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		cfg = &config.ProjectConfig{
 			Schema:  config.ProjectSchema,
@@ -39,9 +41,23 @@ func openProjectStoreForCLI(projectDir string) (*config.ProjectConfig, *store.St
 	}
 	st, err := store.Open(cfg.ResolvePath(cfg.Stores.SQLite), cfg.ResolvePath(cfg.Stores.ConceptImages))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return cfg, st, nil
+	var crewCfg *config.CrewConfig
+	if cfg.ProjectManagement != nil {
+		crewCfg = cfg.ProjectManagement.Crew
+	}
+	publicURL := strings.TrimSpace(os.Getenv("ASSET_STUDIO_PUBLIC_URL"))
+	if publicURL == "" {
+		publicURL = strings.TrimSpace(os.Getenv("ASSET_STUDIO_HUB_URL"))
+	}
+	notifier := crew.NewNotifier(cfg.Project, cfg.Title, publicURL, crewCfg, st, nil)
+	if notifier.Enabled() {
+		st.AddTaskEventListener(func(ev store.TaskEvent) {
+			notifier.HandleEventSync(context.Background(), ev)
+		})
+	}
+	return cfg, st, notifier, nil
 }
 
 func runTask(args []string) error {
@@ -78,6 +94,8 @@ func runTask(args []string) error {
 		return runTaskReviewRequest(rest)
 	case "review-submit":
 		return runTaskReviewSubmit(rest)
+	case "nudge":
+		return runTaskNudge(rest)
 	case "milestone", "milestones":
 		return runTaskMilestone(rest)
 	case "help", "-h", "--help":
@@ -106,6 +124,7 @@ Usage:
   studio task comment        <id> <text...> [--dir .] [--actor A] [--json]
   studio task review-request <id> [--reviewer R] [--batch ID] [--note "..."] [--actor A] [--dir .] [--json]
   studio task review-submit  <id> --verdict approved|changes_requested|comment [--note "..."] [--reviewer R] [--complete] [--dir .] [--json]
+  studio task nudge          <id> --to <seat|session> [--policy next_turn|no_wake] [--note "..."] [--actor A] [--dir .] [--json]
   studio task milestone      list|create|update [--dir .] [--json]`)
 }
 
@@ -160,7 +179,7 @@ func runTaskList(args []string) error {
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -221,7 +240,7 @@ func runTaskNext(args []string) error {
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -264,7 +283,7 @@ func runTaskGet(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -387,7 +406,7 @@ func runTaskCreate(args []string) error {
 		in.MilestoneID = &v
 	}
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -482,7 +501,7 @@ func runTaskUpdate(args []string) error {
 		}
 	}
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -514,7 +533,7 @@ func runTaskQuickStatus(args []string, nextStatus string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -549,7 +568,7 @@ func runTaskBlock(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -581,7 +600,7 @@ func runTaskDelete(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -620,7 +639,7 @@ func runTaskDep(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -667,7 +686,7 @@ func runTaskLink(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -716,7 +735,7 @@ func runTaskComment(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -754,7 +773,7 @@ func runTaskReviewRequest(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -799,7 +818,7 @@ func runTaskReviewSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -822,6 +841,54 @@ func runTaskReviewSubmit(args []string) error {
 	return nil
 }
 
+func runTaskNudge(args []string) error {
+	fs := flag.NewFlagSet("task nudge", flag.ExitOnError)
+	projectDir := fs.String("dir", ".", "Project directory")
+	to := fs.String("to", "", "Target crew seat (scope.name) or session (s/<hex>); defaults to task assignee")
+	policy := fs.String("policy", "", "Delivery policy (next_turn|no_wake)")
+	note := fs.String("note", "", "Optional nudge note")
+	actor := fs.String("actor", "", "Actor sending the nudge")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
+		"--dir": true, "-dir": true, "--to": true, "-to": true,
+		"--policy": true, "-policy": true, "--note": true, "-note": true, "--actor": true, "-actor": true,
+	})
+	_ = fs.Parse(flagArgs)
+	posArgs = append(posArgs, fs.Args()...)
+	if len(posArgs) == 0 {
+		return fmt.Errorf("task id is required")
+	}
+	tid, err := parseTaskIDArg(posArgs[0])
+	if err != nil {
+		return err
+	}
+	_, st, notifier, err := openProjectStoreForCLI(*projectDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+
+	target := strings.TrimSpace(*to)
+	if target == "" {
+		if d, err := st.GetTaskDetail(tid); err == nil && d != nil {
+			target = d.Assignee
+		}
+	}
+	if target == "" {
+		return fmt.Errorf("--to is required (task has no assignee)")
+	}
+	deliv, sendErr := notifier.SendManualNudge(context.Background(), tid, *actor, target, *policy, *note)
+	if *asJSON {
+		_ = writeJSON(map[string]any{"delivery": deliv, "error": errString(sendErr)})
+		return sendErr
+	}
+	if sendErr != nil {
+		return sendErr
+	}
+	fmt.Printf("Nudged %s (%s) about task #%d\n", deliv.TargetAddress, deliv.Policy, tid)
+	return nil
+}
+
 func runTaskMilestone(args []string) error {
 	if len(args) == 0 {
 		args = []string{"list"}
@@ -834,7 +901,7 @@ func runTaskMilestone(args []string) error {
 		projectDir := fs.String("dir", ".", "Project directory")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(rest)
-		_, st, err := openProjectStoreForCLI(*projectDir)
+		_, st, _, err := openProjectStoreForCLI(*projectDir)
 		if err != nil {
 			return err
 		}
@@ -874,7 +941,7 @@ func runTaskMilestone(args []string) error {
 		if finalTitle == "" && len(posArgs) > 0 {
 			finalTitle = strings.Join(posArgs, " ")
 		}
-		_, st, err := openProjectStoreForCLI(*projectDir)
+		_, st, _, err := openProjectStoreForCLI(*projectDir)
 		if err != nil {
 			return err
 		}
@@ -935,7 +1002,7 @@ func runTaskMilestone(args []string) error {
 		if visited["doc"] {
 			patch.DocPath = docPath
 		}
-		_, st, err := openProjectStoreForCLI(*projectDir)
+		_, st, _, err := openProjectStoreForCLI(*projectDir)
 		if err != nil {
 			return err
 		}

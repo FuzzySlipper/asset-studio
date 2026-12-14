@@ -63,6 +63,13 @@ func tasksEnabledFor(cfg *config.ProjectConfig) bool {
 	return cfg != nil && cfg.ProjectManagement != nil && cfg.ProjectManagement.Tasks != nil && cfg.ProjectManagement.Tasks.Enabled
 }
 
+func crewScopeFor(cfg *config.ProjectConfig) string {
+	if cfg != nil && cfg.ProjectManagement != nil && cfg.ProjectManagement.Crew != nil {
+		return strings.TrimSpace(cfg.ProjectManagement.Crew.Scope)
+	}
+	return ""
+}
+
 func (s *Server) dispatchPMRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
 	if sub == "handoff" {
 		switch r.Method {
@@ -77,6 +84,10 @@ func (s *Server) dispatchPMRoutes(rt *ProjectRuntime, sub string, w http.Respons
 	}
 	if sub == "pm-overview" && r.Method == http.MethodGet {
 		s.handlePMOverview(rt, w)
+		return true
+	}
+	if sub == "crew/status" && r.Method == http.MethodGet {
+		s.handleCrewStatus(rt, w, r)
 		return true
 	}
 
@@ -373,6 +384,38 @@ func (s *Server) handleSingleTaskRoutes(rt *ProjectRuntime, rest string, w http.
 		}
 		writeJSON(w, http.StatusOK, detail)
 
+	case action == "nudge" && len(parts) == 2 && r.Method == http.MethodPost:
+		if rt.Crew == nil || !rt.Crew.Enabled() {
+			writeError(w, http.StatusForbidden, "crew integration is not enabled for this project (set projectManagement.crew.enabled: true)")
+			return
+		}
+		var body struct {
+			To     string `json:"to"`
+			Policy string `json:"policy"`
+			Note   string `json:"note"`
+			Actor  string `json:"actor"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+			return
+		}
+		deliv, sendErr := rt.Crew.SendManualNudge(r.Context(), taskID, body.Actor, body.To, body.Policy, body.Note)
+		if deliv == nil && sendErr != nil {
+			writeError(w, http.StatusBadRequest, sendErr.Error())
+			return
+		}
+		detail, _ := rt.Store.GetTaskDetail(taskID)
+		resp := map[string]any{
+			"delivery": deliv,
+			"task":     detail,
+		}
+		if sendErr != nil {
+			resp["error"] = sendErr.Error()
+			writeJSON(w, http.StatusBadGateway, resp)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+
 	default:
 		writeError(w, http.StatusNotFound, "unknown task sub-route")
 	}
@@ -480,6 +523,27 @@ func (s *Server) handleTaskEventsSSE(rt *ProjectRuntime, w http.ResponseWriter, 
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) handleCrewStatus(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	if rt.Crew == nil || !rt.Crew.Enabled() {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled":   false,
+			"available": false,
+			"seats":     []any{},
+		})
+		return
+	}
+	cfg := rt.Crew.Config()
+	seats := rt.Crew.ListSeats(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":       true,
+		"available":     rt.Crew.Available(),
+		"scope":         cfg.Scope,
+		"sender":        cfg.Sender,
+		"defaultPolicy": rt.Crew.DefaultPolicy(),
+		"seats":         seats,
+	})
 }
 
 func writePMError(w http.ResponseWriter, err error) {

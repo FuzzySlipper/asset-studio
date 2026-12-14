@@ -21,6 +21,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/crew"
 	"github.com/FuzzySlipper/asset-studio/internal/docs"
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
 	"github.com/FuzzySlipper/asset-studio/internal/fxworkspace"
@@ -57,6 +58,7 @@ type ProjectRuntime struct {
 	PackStore     *packstore.Store
 	ImageGen      *imggen.Repo
 	Docs          *docs.Repo
+	Crew          *crew.Notifier
 	Plugins       *plugins.Manager
 	IsWorktree          bool
 	WorktreeID          string
@@ -169,9 +171,17 @@ func New(opts Options) (*Server, error) {
 			s.Close()
 			return nil, fmt.Errorf("open store for project %q: %w", cfg.Project, err)
 		}
+		var crewCfg *config.CrewConfig
+		if cfg.ProjectManagement != nil {
+			crewCfg = cfg.ProjectManagement.Crew
+		}
+		crewNotifier := crew.NewNotifier(cfg.Project, cfg.Title, s.publicURL, crewCfg, st, nil)
 		projectIDForEvents := cfg.Project
 		st.AddTaskEventListener(func(ev store.TaskEvent) {
 			s.pmHub.publish(projectIDForEvents, ev)
+			if crewNotifier.Enabled() {
+				crewNotifier.HandleEventAsync(ev)
+			}
 		})
 		ps := packstore.New(cfg.RootDir)
 		ps.SetReadOnlyPaths(cfg.ReadOnlyPaths())
@@ -193,6 +203,7 @@ func New(opts Options) (*Server, error) {
 			PackStore: ps,
 			ImageGen:  igRepo,
 			Docs:      docs.NewRepo(cfg),
+			Crew:      crewNotifier,
 			Plugins:   pm,
 		}
 		s.projects[cfg.Project] = rt
@@ -322,6 +333,8 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			"docsEnabled":          rt.Docs != nil && rt.Docs.Enabled(),
 			"docsWritable":         rt.Docs != nil && rt.Docs.Writable(),
 			"tasksEnabled":         tasksEnabledFor(rt.Config),
+			"crewEnabled":          rt.Crew != nil && rt.Crew.Enabled(),
+			"crewScope":            crewScopeFor(rt.Config),
 			"projectManagement":    rt.Config.ProjectManagement,
 		}
 		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
@@ -956,6 +969,11 @@ func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, 
 		}
 		pm := plugins.NewManagerWithServices(nextCfg.Project, nextCfg.RootDir, nextCfg.Services, nextCfg.Plugins)
 		pm.SetStudioURLs(s.localAPIURL, s.publicURL)
+		var nextCrewCfg *config.CrewConfig
+		if nextCfg.ProjectManagement != nil {
+			nextCrewCfg = nextCfg.ProjectManagement.Crew
+		}
+		nextCrew := crew.NewNotifier(nextCfg.Project, nextCfg.Title, s.publicURL, nextCrewCfg, storeRef, nil)
 		nextRT := &ProjectRuntime{
 			Config:    nextCfg,
 			Indexer:   catalog.NewIndexer(nextCfg),
@@ -963,6 +981,7 @@ func (s *Server) handleReloadProject(rt *ProjectRuntime, w http.ResponseWriter, 
 			PackStore: ps,
 			ImageGen:  igRepo,
 			Docs:      docs.NewRepo(nextCfg),
+			Crew:      nextCrew,
 			Plugins:   pm,
 		}
 		s.projects[projectID] = nextRT

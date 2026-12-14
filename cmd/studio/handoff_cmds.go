@@ -44,7 +44,7 @@ func runHandoffGet(args []string) error {
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func runHandoffSet(args []string) error {
 		return fmt.Errorf("provide handoff text, --file <path>, or --stdin")
 	}
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}
@@ -134,7 +134,7 @@ func runHandoffClear(args []string) error {
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(args)
 
-	_, st, err := openProjectStoreForCLI(*projectDir)
+	_, st, _, err := openProjectStoreForCLI(*projectDir)
 	if err != nil {
 		return err
 	}

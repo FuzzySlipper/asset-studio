@@ -108,4 +108,16 @@ func TestPMRoutesOptInAndLifecycle(t *testing.T) {
 	if done.Status != store.TaskStatusDone {
 		t.Fatalf("expected status done, got %q", done.Status)
 	}
+
+	// Crew status reports enabled=false when crew is not opted in, and manual nudge returns 403
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/studio-solo/crew/status", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled": false`) {
+		t.Fatalf("expected crew disabled status, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/p/studio-solo/tasks/1/nudge", strings.NewReader(`{"to":"solo.artist"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on disabled crew nudge, got %d", rec.Code)
+	}
 }

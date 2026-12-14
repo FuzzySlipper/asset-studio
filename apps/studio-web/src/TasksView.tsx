@@ -5,6 +5,7 @@ import {
   apiJson,
   mediaUrl,
   type AssetRecord,
+  type CrewStatusResponse,
   type MilestoneSummary,
   type ReviewItem,
   type ReviewVerdict,
@@ -20,6 +21,7 @@ import { MarkdownView } from './MarkdownView.js';
 export interface TasksViewProps {
   projectId: string;
   readOnly?: boolean;
+  crewEnabled?: boolean;
   selectedTaskId?: number;
   allRecords: AssetRecord[];
   reviews: Record<string, ReviewItem>;
@@ -111,6 +113,8 @@ function formatEventLine(ev: { kind: string; actor?: string; payload?: Record<st
       return `unblocked (dependency #${String(p.unblockedBy ?? '')} finished)`;
     case 'comment':
       return String(p.body ?? '');
+    case 'crew_nudge':
+      return `nudged ${String(p.to ?? '')} (${String(p.policy ?? '')})${p.note ? ` — "${String(p.note)}"` : ''}`;
     default:
       return ev.kind;
   }
@@ -119,6 +123,7 @@ function formatEventLine(ev: { kind: string; actor?: string; payload?: Record<st
 export function TasksView({
   projectId,
   readOnly = false,
+  crewEnabled = false,
   selectedTaskId,
   allRecords,
   reviews,
@@ -169,6 +174,14 @@ export function TasksView({
   const [revSubVerdict, setRevSubVerdict] = useState<ReviewVerdict>('approved');
   const [revSubNote, setRevSubNote] = useState('');
   const [revSubReviewer, setRevSubReviewer] = useState('');
+
+  // Phase 4 Crew integration state
+  const [crewStatus, setCrewStatus] = useState<CrewStatusResponse | null>(null);
+  const [nudgeOpen, setNudgeOpen] = useState(false);
+  const [nudgeTo, setNudgeTo] = useState('');
+  const [nudgePolicy, setNudgePolicy] = useState<'next_turn' | 'no_wake'>('next_turn');
+  const [nudgeNote, setNudgeNote] = useState('');
+  const [nudging, setNudging] = useState(false);
 
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
@@ -251,7 +264,28 @@ export function TasksView({
 
   useEffect(() => {
     void fetchDetail(selectedTaskId);
+    setNudgeOpen(false);
   }, [selectedTaskId, fetchDetail]);
+
+  useEffect(() => {
+    if (!projectId || !crewEnabled) {
+      setCrewStatus(null);
+      return;
+    }
+    let alive = true;
+    void apiJson<CrewStatusResponse>(`${apiBase(projectId)}/crew/status`)
+      .then((res) => {
+        if (!alive) return;
+        setCrewStatus(res);
+        if (res.defaultPolicy) setNudgePolicy(res.defaultPolicy);
+      })
+      .catch(() => {
+        if (alive) setCrewStatus(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, crewEnabled]);
 
   // Live SSE sync
   useEffect(() => {
@@ -532,6 +566,33 @@ export function TasksView({
     }
   };
 
+  const handleSendNudge = async (e: Event) => {
+    e.preventDefault();
+    if (!detail || !nudgeTo.trim() || nudging || readOnly) return;
+    setNudging(true);
+    try {
+      const res = await apiJson<{ task?: TaskDetail }>(`${apiBase(projectId)}/tasks/${detail.id}/nudge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: nudgeTo.trim(),
+          policy: nudgePolicy,
+          note: nudgeNote.trim() || undefined,
+          actor: 'studio-web',
+        }),
+      });
+      if (res.task) setDetail(res.task);
+      setNudgeOpen(false);
+      setNudgeNote('');
+      onToast(`Nudged ${nudgeTo.trim()} (${nudgePolicy})`);
+    } catch (err) {
+      onToast(`Nudge failed: ${err instanceof Error ? err.message : String(err)}`);
+      void fetchDetail(detail.id);
+    } finally {
+      setNudging(false);
+    }
+  };
+
   const handleDeleteTask = async () => {
     if (!detail || readOnly) return;
     if (!window.confirm(`Delete task #${detail.id} ("${detail.title}")?`)) return;
@@ -668,6 +729,18 @@ export function TasksView({
           </div>
 
           <div class="as-toolbar-group">
+            {crewEnabled && (
+              <span
+                class={`as-pill ${crewStatus?.available ? 'as-pill-teal' : 'as-pill-muted'}`}
+                title={
+                  crewStatus?.available
+                    ? `Crew messaging active${crewStatus.scope ? ` (scope: ${crewStatus.scope})` : ''} · ${crewStatus.seats.length} seats`
+                    : 'Crew integration enabled in config (crew-agy CLI not detected on PATH)'
+                }
+              >
+                🛰 Crew{crewStatus?.scope ? `: ${crewStatus.scope}` : ''}
+              </span>
+            )}
             <button type="button" class="as-btn as-btn-sm" onClick={() => void handlePickNext()} title="Jump to highest-priority unblocked planned task">
               Next →
             </button>
@@ -920,6 +993,23 @@ export function TasksView({
                   )}
                 </div>
                 <div class="as-toolbar-group">
+                  {crewEnabled && !readOnly && (
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${nudgeOpen ? 'active' : ''}`}
+                      title="Send a Crew nudge about this task"
+                      onClick={() => {
+                        if (!nudgeOpen) {
+                          const defaultAddr =
+                            detail.reviews?.find((r) => r.verdict === 'pending')?.reviewer || detail.assignee || '';
+                          setNudgeTo(defaultAddr);
+                        }
+                        setNudgeOpen((v) => !v);
+                      }}
+                    >
+                      🛰 Nudge
+                    </button>
+                  )}
                   {!readOnly && (
                     <button type="button" class="as-btn as-btn-sm" title="Delete task" onClick={() => void handleDeleteTask()}>
                       🗑
@@ -932,6 +1022,49 @@ export function TasksView({
               </div>
 
               <div class="as-task-drawer-body">
+                {/* Optional inline manual Crew Nudge box */}
+                {nudgeOpen && crewEnabled && !readOnly && (
+                  <form class="as-task-review-box" style="margin-bottom:12px" onSubmit={handleSendNudge}>
+                    <div style="font-size:11.5px;color:var(--teal);font-weight:600">🛰 Send Crew Nudge</div>
+                    <div style="display:flex;gap:6px">
+                      <input
+                        type="text"
+                        class="as-search"
+                        style="flex:2;font-size:12px"
+                        list="as-crew-seats-datalist"
+                        required
+                        placeholder="scope.seat or s/<hex>"
+                        value={nudgeTo}
+                        onInput={(e) => setNudgeTo((e.target as HTMLInputElement).value)}
+                      />
+                      <select
+                        class="as-select"
+                        style="flex:1;font-size:12px"
+                        value={nudgePolicy}
+                        onChange={(e) => setNudgePolicy((e.target as HTMLSelectElement).value as 'next_turn' | 'no_wake')}
+                      >
+                        <option value="next_turn">next_turn</option>
+                        <option value="no_wake">no_wake</option>
+                      </select>
+                    </div>
+                    <input
+                      type="text"
+                      class="as-search"
+                      placeholder="Optional note…"
+                      value={nudgeNote}
+                      onInput={(e) => setNudgeNote((e.target as HTMLInputElement).value)}
+                    />
+                    <div class="as-toolbar-group">
+                      <button type="submit" class="as-btn as-btn-sm as-btn-primary" disabled={nudging || !nudgeTo.trim()}>
+                        {nudging ? 'Sending…' : 'Send Nudge'}
+                      </button>
+                      <button type="button" class="as-btn as-btn-sm" onClick={() => setNudgeOpen(false)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                )}
+
                 {/* Title */}
                 {editingTitle && !readOnly ? (
                   <div style="display:flex;gap:6px;margin-bottom:10px">
@@ -1023,6 +1156,7 @@ export function TasksView({
                       type="text"
                       class="as-search"
                       disabled={readOnly}
+                      list={crewEnabled ? 'as-crew-seats-datalist' : undefined}
                       placeholder="patch or scope.seat"
                       value={assigneeDraft}
                       onInput={(e) => setAssigneeDraft((e.target as HTMLInputElement).value)}
@@ -1370,6 +1504,7 @@ export function TasksView({
                       <input
                         type="text"
                         class="as-search"
+                        list={crewEnabled ? 'as-crew-seats-datalist' : undefined}
                         placeholder="Reviewer (name or crew seat, e.g. game.critic)"
                         value={revReqReviewer}
                         onInput={(e) => setRevReqReviewer((e.target as HTMLInputElement).value)}
@@ -1472,6 +1607,49 @@ export function TasksView({
                   )}
                 </div>
 
+                {/* Crew Nudges Log */}
+                {(detail.deliveries?.length ?? 0) > 0 && (
+                  <div class="as-task-section">
+                    <div class="as-row-head" style="margin-bottom:6px">
+                      <strong>🛰 Crew Nudges ({detail.deliveries!.length})</strong>
+                    </div>
+                    <div class="as-task-events">
+                      {detail.deliveries!.slice(0, 12).map((d) => (
+                        <div
+                          key={`${d.eventId}:${d.targetAddress}`}
+                          class="as-task-event"
+                          title={d.error || undefined}
+                        >
+                          <div class="as-row-head" style="gap:6px">
+                            <span class="as-mono" style="font-size:11.5px">
+                              → {d.targetAddress}
+                            </span>
+                            <div style="display:flex;gap:4px;align-items:center">
+                              <span class="as-pill as-pill-muted" style="font-size:10px">{d.policy}</span>
+                              <span
+                                class={`as-pill ${
+                                  d.status === 'sent'
+                                    ? 'as-pill-ok'
+                                    : d.status === 'failed'
+                                      ? 'as-pill-bad'
+                                      : 'as-pill-muted'
+                                }`}
+                                style="font-size:10px"
+                              >
+                                {d.status}
+                              </span>
+                            </div>
+                          </div>
+                          <div class="as-muted as-mono" style="font-size:10.5px;margin-top:2px">
+                            {d.eventKind || 'event'} · {new Date(d.sentAt).toLocaleString()}
+                            {d.error ? ` · ${d.error}` : ''}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Activity & Comments */}
                 <div class="as-task-section">
                   <div class="as-row-head" style="margin-bottom:6px">
@@ -1558,6 +1736,7 @@ export function TasksView({
                 <input
                   type="text"
                   class="as-search"
+                  list={crewEnabled ? 'as-crew-seats-datalist' : undefined}
                   value={newAssignee}
                   onInput={(e) => setNewAssignee((e.target as HTMLInputElement).value)}
                   placeholder="patch or game.artist"
@@ -1650,6 +1829,16 @@ export function TasksView({
             </div>
           </form>
         </div>
+      )}
+      {/* Shared Crew Seat Autocomplete Datalist */}
+      {crewEnabled && (crewStatus?.seats?.length ?? 0) > 0 && (
+        <datalist id="as-crew-seats-datalist">
+          {crewStatus!.seats.map((s) => (
+            <option key={s.address} value={s.address}>
+              {s.state ? `${s.address} (${s.state})` : s.address}
+            </option>
+          ))}
+        </datalist>
       )}
     </div>
   );
