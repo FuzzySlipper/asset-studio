@@ -123,6 +123,7 @@ export interface AuditGlbOptions {
 interface RawGlbDoc {
   nodes?: Array<{ name?: string; children?: number[]; translation?: number[]; rotation?: number[]; scale?: number[] }>;
   animations?: Array<{ name?: string }>;
+  skins?: Array<{ name?: string; joints?: number[]; skeleton?: number; inverseBindMatrices?: number }>;
 }
 
 function readRawGlbDoc(buffer: ArrayBuffer): RawGlbDoc | null {
@@ -321,6 +322,14 @@ export async function auditGlbAnimation(
       severity: 'warn',
       code: 'joint-prefix-mismatch',
       message: `${prefixMismatchJoints.length} Mixamo joints have non-canonical names/prefix (e.g. ${prefixMismatchJoints.slice(0, 3).join(', ')})`,
+    });
+  }
+  const hasSkinJoints = Boolean(rawDoc?.skins?.some((s) => Array.isArray(s.joints) && s.joints.length > 0));
+  if (rawDoc && !hasSkinJoints) {
+    issues.push({
+      severity: 'warn',
+      code: 'missing-skin-joints',
+      message: `GLB has no skins[] joint list; Rusty Engine Characters.CreateBody(..., restFrom) requires skins[0] listing joints (re-export via 'studio motion retarget --rig ${targetRig}')`,
     });
   }
 

@@ -295,6 +295,7 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(doc.animations?.length).toBe(2);
       expect(doc.animations?.[0]?.extras?.marks?.strike).toBe(0.3);
       expect(doc.animations?.[0]?.extras?.events?.[0]?.name).toBe('Hit');
-    });
+      expect((doc as { skins?: Array<{ joints: number[] }> }).skins?.[0]?.joints?.length).toBe(57);
+    }, 20_000);
   });
 });

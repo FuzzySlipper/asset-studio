@@ -15,6 +15,7 @@ import {
   Group,
   type Interpolant,
   type KeyframeTrack,
+  Matrix4,
   type Object3D,
   Quaternion,
   QuaternionKeyframeTrack,
@@ -385,8 +386,9 @@ export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeR
 }
 
 /**
- * Patches a binary GLB's JSON chunk to attach `asset.extras` and/or per-animation `extras`
- * (e.g. `marks`, `events`) cleanly without touching the BIN chunk.
+ * Patches a binary GLB's JSON (and optionally appends inverseBindMatrices to the BIN chunk) to
+ * attach `asset.extras`, per-animation `extras` (e.g. `marks`, `events`), exact node name
+ * restorations, and/or a synthesized `skins[0]` block for skeleton-only exports.
  */
 export function patchGlbExtras(
   glbBuffer: ArrayBuffer,
@@ -395,10 +397,24 @@ export function patchGlbExtras(
     animationExtras?: Array<Record<string, unknown> | undefined>;
     /** Optional exact node name restorations (`sanitizedName -> canonicalName`, e.g. `mixamorigHips -> mixamorig:Hips`). */
     nodeRenames?: Record<string, string>;
+    /**
+     * Synthesizes `skins[0]` (joints + column-major MAT4 `inverseBindMatrices`) when the GLB has no
+     * `skins` array — needed for skeleton-only exports consumed by engines (e.g. Rusty Engine's
+     * `Characters.CreateBody(..., restFrom)`) that read joint rest poses from `doc.skins`.
+     */
+    synthesizeSkin?: {
+      name: string;
+      jointNames: string[];
+      skeletonRootName?: string;
+      inverseBindMatrices: Float32Array;
+    };
   },
 ): ArrayBuffer {
   const hasRenames = Boolean(options.nodeRenames && Object.keys(options.nodeRenames).length > 0);
-  if (!options.assetExtras && !options.animationExtras?.some(Boolean) && !hasRenames) return glbBuffer;
+  const hasSkin = Boolean(options.synthesizeSkin && options.synthesizeSkin.jointNames.length > 0);
+  if (!options.assetExtras && !options.animationExtras?.some(Boolean) && !hasRenames && !hasSkin) {
+    return glbBuffer;
+  }
   const view = new DataView(glbBuffer);
   if (glbBuffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
     return glbBuffer;
@@ -409,6 +425,21 @@ export function patchGlbExtras(
     asset?: { extras?: Record<string, unknown> };
     animations?: Array<{ extras?: Record<string, unknown> }>;
     nodes?: Array<{ name?: string }>;
+    buffers?: Array<{ byteLength: number; uri?: string }>;
+    bufferViews?: Array<{ buffer: number; byteOffset?: number; byteLength: number; target?: number }>;
+    accessors?: Array<{
+      bufferView?: number;
+      byteOffset?: number;
+      componentType: number;
+      count: number;
+      type: string;
+    }>;
+    skins?: Array<{
+      name?: string;
+      skeleton?: number;
+      joints: number[];
+      inverseBindMatrices?: number;
+    }>;
   };
 
   if (options.assetExtras) {
@@ -431,28 +462,118 @@ export function patchGlbExtras(
     }
   }
 
+  const restStart = 20 + jsonLen;
+  let existingBinBytes: Uint8Array = new Uint8Array(0);
+  if (restStart + 8 <= glbBuffer.byteLength && view.getUint32(restStart + 4, true) === 0x004e4942) {
+    const binLen = view.getUint32(restStart, true);
+    existingBinBytes = new Uint8Array(glbBuffer, restStart + 8, Math.min(binLen, glbBuffer.byteLength - (restStart + 8)));
+  }
+  let appendedBytes: Uint8Array | null = null;
+  let appendedOffset = 0;
+
+  if (hasSkin && Array.isArray(doc.nodes) && (!doc.skins || doc.skins.length === 0)) {
+    const synth = options.synthesizeSkin!;
+    const nodeIdxByName = new Map<string, number>();
+    for (let i = 0; i < doc.nodes.length; i++) {
+      const nm = doc.nodes[i].name;
+      if (nm && !nodeIdxByName.has(nm)) nodeIdxByName.set(nm, i);
+    }
+    const jointIndices: number[] = [];
+    const matchedMats: number[] = [];
+    for (let j = 0; j < synth.jointNames.length; j++) {
+      const nIdx = nodeIdxByName.get(synth.jointNames[j]);
+      if (nIdx === undefined) continue;
+      jointIndices.push(nIdx);
+      const base = j * 16;
+      for (let k = 0; k < 16; k++) {
+        matchedMats.push(synth.inverseBindMatrices[base + k] ?? (k % 5 === 0 ? 1 : 0));
+      }
+    }
+    if (jointIndices.length > 0) {
+      const ibmF32 = new Float32Array(matchedMats);
+      appendedBytes = new Uint8Array(ibmF32.buffer, ibmF32.byteOffset, ibmF32.byteLength);
+      const curBufLen = doc.buffers?.[0]?.byteLength ?? existingBinBytes.byteLength;
+      appendedOffset = (curBufLen + 3) & ~3;
+      const newBufLen = appendedOffset + appendedBytes.byteLength;
+      if (!doc.buffers || doc.buffers.length === 0) {
+        doc.buffers = [{ byteLength: newBufLen }];
+      } else {
+        doc.buffers[0].byteLength = newBufLen;
+      }
+      doc.bufferViews = doc.bufferViews ?? [];
+      const bvIdx = doc.bufferViews.length;
+      doc.bufferViews.push({
+        buffer: 0,
+        byteOffset: appendedOffset,
+        byteLength: appendedBytes.byteLength,
+      });
+      doc.accessors = doc.accessors ?? [];
+      const accIdx = doc.accessors.length;
+      doc.accessors.push({
+        bufferView: bvIdx,
+        componentType: 5126, // FLOAT
+        count: jointIndices.length,
+        type: 'MAT4',
+      });
+      const skelRootIdx = synth.skeletonRootName
+        ? nodeIdxByName.get(synth.skeletonRootName)
+        : jointIndices[0];
+      doc.skins = [
+        {
+          name: synth.name,
+          ...(skelRootIdx !== undefined ? { skeleton: skelRootIdx } : {}),
+          joints: jointIndices,
+          inverseBindMatrices: accIdx,
+        },
+      ];
+    }
+  }
+
   const encoded = new TextEncoder().encode(JSON.stringify(doc));
   const paddedJsonLen = (encoded.byteLength + 3) & ~3;
-  const restStart = 20 + jsonLen;
-  const restLen = glbBuffer.byteLength - restStart;
-  const totalLen = 20 + paddedJsonLen + restLen;
 
+  if (!appendedBytes) {
+    const restLen = glbBuffer.byteLength - restStart;
+    const totalLen = 20 + paddedJsonLen + restLen;
+    const out = new ArrayBuffer(totalLen);
+    const outBytes = new Uint8Array(out);
+    const outView = new DataView(out);
+    outView.setUint32(0, 0x46546c67, true); // 'glTF'
+    outView.setUint32(4, 2, true);
+    outView.setUint32(8, totalLen, true);
+    outView.setUint32(12, paddedJsonLen, true);
+    outView.setUint32(16, 0x4e4f534a, true); // 'JSON'
+    outBytes.set(encoded, 20);
+    for (let i = encoded.byteLength; i < paddedJsonLen; i++) outBytes[20 + i] = 0x20;
+    if (restLen > 0) {
+      outBytes.set(new Uint8Array(glbBuffer, restStart, restLen), 20 + paddedJsonLen);
+    }
+    return out;
+  }
+
+  const rawBinLen = appendedOffset + appendedBytes.byteLength;
+  const paddedBinLen = (rawBinLen + 3) & ~3;
+  const totalLen = 20 + paddedJsonLen + 8 + paddedBinLen;
   const out = new ArrayBuffer(totalLen);
   const outBytes = new Uint8Array(out);
   const outView = new DataView(out);
-  // Header
+  // GLB Header
   outView.setUint32(0, 0x46546c67, true); // 'glTF'
   outView.setUint32(4, 2, true);
   outView.setUint32(8, totalLen, true);
-  // JSON chunk header
+  // JSON chunk
   outView.setUint32(12, paddedJsonLen, true);
   outView.setUint32(16, 0x4e4f534a, true); // 'JSON'
   outBytes.set(encoded, 20);
   for (let i = encoded.byteLength; i < paddedJsonLen; i++) outBytes[20 + i] = 0x20;
-  // Remaining BIN chunk (if present)
-  if (restLen > 0) {
-    outBytes.set(new Uint8Array(glbBuffer, restStart, restLen), 20 + paddedJsonLen);
+  // BIN chunk
+  const binChunkStart = 20 + paddedJsonLen;
+  outView.setUint32(binChunkStart, paddedBinLen, true);
+  outView.setUint32(binChunkStart + 4, 0x004e4942, true); // 'BIN\0'
+  if (existingBinBytes.byteLength > 0) {
+    outBytes.set(existingBinBytes, binChunkStart + 8);
   }
+  outBytes.set(appendedBytes, binChunkStart + 8 + appendedOffset);
   return out;
 }
 
@@ -584,6 +705,22 @@ export async function exportSkeletonOnlyClipsGlb(
     });
   }
 
+  // Collect ordered bone names + column-major inverseBindMatrices for synthesizing `skins[0]`
+  // (Three.js GLTFExporter omits `skins[]` when exporting a skeleton-only scene with no mesh,
+  // but engines like Rusty Engine read joint rest poses from `doc.skins[0].joints`).
+  skelRoot.updateMatrixWorld(true);
+  const skinBones: Bone[] = [];
+  skelRoot.traverse((o) => {
+    if ((o as Bone).isBone) skinBones.push(o as Bone);
+  });
+  const skinJointNames = skinBones.map((b) => nodeRenames?.[b.name] ?? b.name);
+  const skinIbm = new Float32Array(skinBones.length * 16);
+  const invMat = new Matrix4();
+  for (let i = 0; i < skinBones.length; i++) {
+    invMat.copy(skinBones[i].matrixWorld).invert();
+    skinIbm.set(invMat.elements, i * 16);
+  }
+
   const rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {
     const exporter = new GLTFExporter();
     exporter.parse(
@@ -599,6 +736,15 @@ export async function exportSkeletonOnlyClipsGlb(
 
   return patchGlbExtras(rawGlb, {
     nodeRenames,
+    synthesizeSkin:
+      skinJointNames.length > 0
+        ? {
+            name: rig,
+            jointNames: skinJointNames,
+            skeletonRootName: skinJointNames[0],
+            inverseBindMatrices: skinIbm,
+          }
+        : undefined,
     assetExtras: {
       rigProfile: rig,
       boneCount: exportedBoneCount,

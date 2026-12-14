@@ -184,6 +184,7 @@ describe('mixamo-22 bake, retarget, and audit-glb', () => {
     expect(codes.has('rest-pose-divergence')).toBe(true);
     expect(codes.has('loop-seam-jump')).toBe(true);
     expect(codes.has('antipodal-quat-flips')).toBe(true);
+    expect(codes.has('missing-skin-joints')).toBe(true);
   });
 
   it('retargets a cm-scaled (S=0.01) + -90deg Y pivoted GLB cleanly onto canonical mixamo-22', async () => {
@@ -226,6 +227,32 @@ describe('mixamo-22 bake, retarget, and audit-glb', () => {
     expect(audit.armature.rootScale).toEqual([1, 1, 1]);
     expect(audit.armature.rootRotationDeg).toBe(0);
     expect(audit.clips[0].antipodalFlips).toBe(0);
+    expect(audit.issues.some((i) => i.code === 'missing-skin-joints')).toBe(false);
+
+    // Verify synthesized skins[0] + MAT4 inverseBindMatrices in raw GLB JSON chunk
+    const dv = new DataView(fixedGlb);
+    const jLen = dv.getUint32(12, true);
+    const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(fixedGlb, 20, jLen))) as {
+      nodes: Array<{ name?: string; translation?: number[] }>;
+      skins?: Array<{ name?: string; skeleton?: number; joints: number[]; inverseBindMatrices?: number }>;
+      accessors?: Array<{ bufferView?: number; componentType: number; count: number; type: string }>;
+      bufferViews?: Array<{ buffer: number; byteOffset?: number; byteLength: number }>;
+    };
+    expect(doc.skins?.length).toBe(1);
+    const skin = doc.skins![0];
+    expect(skin.joints.length).toBe(22);
+    expect(doc.nodes[skin.skeleton!].name).toBe('mixamorig:Hips');
+    expect(doc.nodes[skin.joints[0]].name).toBe('mixamorig:Hips');
+    const ibmAcc = doc.accessors![skin.inverseBindMatrices!];
+    expect(ibmAcc.type).toBe('MAT4');
+    expect(ibmAcc.componentType).toBe(5126);
+    expect(ibmAcc.count).toBe(22);
+    const ibmBv = doc.bufferViews![ibmAcc.bufferView!];
+    expect(ibmBv.byteLength).toBe(22 * 16 * 4);
+    // Verify Hips inverse bind matrix actually undoes Hips rest Y translation (~ -1.043)
+    const binStart = 20 + jLen + 8 + (ibmBv.byteOffset ?? 0);
+    const hipsIbmY = new DataView(fixedGlb, binStart, 64).getFloat32(13 * 4, true);
+    expect(hipsIbmY).toBeCloseTo(-1.043, 2);
   });
 
   it('downgrades cancelling Blender +90/-90 X Z-up pair to warn and matches Mixamo X-Bot rest frames to <1deg', async () => {
