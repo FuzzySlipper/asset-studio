@@ -86,11 +86,16 @@ func (n *Notifier) ListSeats(ctx context.Context) []SeatInfo {
 	if err != nil {
 		return []SeatInfo{}
 	}
+	if seats == nil {
+		seats = []SeatInfo{}
+	}
 	n.seatMu.Lock()
 	n.cachedSeats = seats
 	n.seatsAt = time.Now()
 	n.seatMu.Unlock()
-	return append([]SeatInfo(nil), seats...)
+	out := make([]SeatInfo, len(seats))
+	copy(out, seats)
+	return out
 }
 
 // HandleEventAsync schedules nudge evaluation in the background so HTTP writes never block.

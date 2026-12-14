@@ -734,7 +734,7 @@ export function TasksView({
                 class={`as-pill ${crewStatus?.available ? 'as-pill-teal' : 'as-pill-muted'}`}
                 title={
                   crewStatus?.available
-                    ? `Crew messaging active${crewStatus.scope ? ` (scope: ${crewStatus.scope})` : ''} · ${crewStatus.seats.length} seats`
+                    ? `Crew messaging active${crewStatus.scope ? ` (scope: ${crewStatus.scope})` : ''} · ${crewStatus.seats?.length ?? 0} seats`
                     : 'Crew integration enabled in config (crew-agy CLI not detected on PATH)'
                 }
               >
