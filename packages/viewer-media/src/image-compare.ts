@@ -13,7 +13,7 @@ export class AsImageCompareElement extends HTMLElement {
   }
 
   private mode: ImageCompareMode = 'single';
-  private pixelated = false;
+  private pixelated = true;
   private zoom = 1;
   private panX = 0;
   private panY = 0;
@@ -24,12 +24,12 @@ export class AsImageCompareElement extends HTMLElement {
     if (this.rendered) return;
     this.rendered = true;
     this.classList.add('as-media-host');
-    this.pixelated = this.hasAttribute('pixelated') && this.getAttribute('pixelated') !== 'false';
+    this.pixelated = this.getAttribute('pixelated') !== 'false';
     const attrMode = this.getAttribute('mode');
     if (attrMode === 'side-by-side' || attrMode === 'swipe' || attrMode === 'single') {
       this.mode = attrMode;
-    } else if (this.getAttribute('compare-src')) {
-      this.mode = 'swipe';
+    } else {
+      this.mode = 'single';
     }
     this.render();
   }
@@ -41,7 +41,7 @@ export class AsImageCompareElement extends HTMLElement {
       this.panX = 0;
       this.panY = 0;
     }
-    this.pixelated = this.hasAttribute('pixelated') && this.getAttribute('pixelated') !== 'false';
+    this.pixelated = this.getAttribute('pixelated') !== 'false';
     const attrMode = this.getAttribute('mode');
     if (attrMode === 'side-by-side' || attrMode === 'swipe' || attrMode === 'single') {
       this.mode = attrMode;
@@ -92,9 +92,9 @@ export class AsImageCompareElement extends HTMLElement {
           ${
             cmp
               ? `
-                <button type="button" class="as-media-btn ${this.mode === 'swipe' ? 'active' : ''}" data-mode="swipe">Swipe</button>
-                <button type="button" class="as-media-btn ${this.mode === 'side-by-side' ? 'active' : ''}" data-mode="side-by-side">Side by Side</button>
                 <button type="button" class="as-media-btn ${this.mode === 'single' ? 'active' : ''}" data-mode="single">Single</button>
+                <button type="button" class="as-media-btn ${this.mode === 'side-by-side' ? 'active' : ''}" data-mode="side-by-side">Side by Side</button>
+                <button type="button" class="as-media-btn ${this.mode === 'swipe' ? 'active' : ''}" data-mode="swipe">Swipe</button>
               `
               : ''
           }

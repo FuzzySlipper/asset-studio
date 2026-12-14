@@ -74,7 +74,7 @@ export function FeedReviewView({
     try {
       const res = await apiJson<{ batch: ReviewBatch }>(`/api/v1/review-batches/${encodeURIComponent(id)}`);
       setActiveBatch(res.batch);
-      setViewMode(res.batch.mode || 'single');
+      setViewMode('single');
       const items = res.batch.items ?? [];
       if (items.length > 0) {
         const keep = items.find((i) => i.name === activeItemName) ?? items[0];

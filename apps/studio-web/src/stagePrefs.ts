@@ -64,7 +64,7 @@ export const DEFAULT_STAGE_PREFS: StagePrefs = {
   image: {
     mode: 'auto',
     spriteFrameSize: 64,
-    pixelated: false,
+    pixelated: true,
   },
   review: {
     paintMode: 'off',
