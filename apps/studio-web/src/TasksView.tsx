@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { LinkifierRule } from '@asset-studio/editor-data';
 import {
   apiBase,
@@ -205,6 +205,11 @@ export function TasksView({
     return m;
   }, [allRecords]);
 
+  const onCountsChangeRef = useRef(onCountsChange);
+  onCountsChangeRef.current = onCountsChange;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+
   const fetchTasks = useCallback(async () => {
     if (!projectId) return;
     setLoading(true);
@@ -221,13 +226,13 @@ export function TasksView({
       const qs = params.toString();
       const res = await apiJson<TaskListResponse>(`${apiBase(projectId)}/tasks${qs ? `?${qs}` : ''}`);
       setListData(res);
-      onCountsChange?.(res.counts, res.milestones);
+      onCountsChangeRef.current?.(res.counts, res.milestones);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [projectId, query, availableOnly, filterMilestone, filterPriority, filterTag, filterAssignee, includeClosed, onCountsChange]);
+  }, [projectId, query, availableOnly, filterMilestone, filterPriority, filterTag, filterAssignee, includeClosed]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -253,13 +258,13 @@ export function TasksView({
         setEditingTitle(false);
         setEditingDesc(false);
       } catch (e) {
-        onToast(`Failed to load task #${taskId}: ${e instanceof Error ? e.message : String(e)}`);
+        onToastRef.current(`Failed to load task #${taskId}: ${e instanceof Error ? e.message : String(e)}`);
         setDetail(null);
       } finally {
         setLoadingDetail(false);
       }
     },
-    [projectId, onToast],
+    [projectId],
   );
 
   useEffect(() => {
@@ -287,20 +292,28 @@ export function TasksView({
     };
   }, [projectId, crewEnabled]);
 
-  // Live SSE sync
+  const fetchTasksRef = useRef(fetchTasks);
+  fetchTasksRef.current = fetchTasks;
+  const fetchDetailRef = useRef(fetchDetail);
+  fetchDetailRef.current = fetchDetail;
+  const selectedTaskIdRef = useRef(selectedTaskId);
+  selectedTaskIdRef.current = selectedTaskId;
+
+  // Live SSE sync (only reconnect when project or enabled state changes)
   useEffect(() => {
     if (!projectId || listData?.enabled === false) return;
     const es = new EventSource(`${apiBase(projectId)}/tasks/events`);
     const onTaskEv = () => {
-      void fetchTasks();
-      if (selectedTaskId) void fetchDetail(selectedTaskId);
+      void fetchTasksRef.current();
+      const curId = selectedTaskIdRef.current;
+      if (curId) void fetchDetailRef.current(curId);
     };
     es.addEventListener('task', onTaskEv);
     return () => {
       es.removeEventListener('task', onTaskEv);
       es.close();
     };
-  }, [projectId, listData?.enabled, fetchTasks, fetchDetail, selectedTaskId]);
+  }, [projectId, listData?.enabled]);
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
