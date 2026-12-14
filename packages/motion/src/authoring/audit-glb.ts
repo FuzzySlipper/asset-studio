@@ -349,6 +349,28 @@ export async function auditGlbAnimation(
   const hipsWorldPos = new Vector3();
   hipsBone.getWorldPosition(hipsWorldPos);
   const hipsRestY = r3(hipsWorldPos.y);
+  const hipsWorldQuat = new Quaternion();
+  hipsBone.getWorldQuaternion(hipsWorldQuat);
+  const hipsWorldRotDeg = 2 * Math.acos(Math.min(1, Math.abs(hipsWorldQuat.w))) * RAD;
+
+  // Estimate rest facing direction from LeftUpLeg -> RightUpLeg cross +Y
+  let facingDotZ: number | null = null;
+  const lHip = matchedBones.get('mixamorig:LeftUpLeg') ?? matchedBones.get('thigh_l');
+  const rHip = matchedBones.get('mixamorig:RightUpLeg') ?? matchedBones.get('thigh_r');
+  if (lHip && rHip) {
+    const lp = new Vector3();
+    const rp = new Vector3();
+    lHip.getWorldPosition(lp);
+    rHip.getWorldPosition(rp);
+    const leftToRight = rp.sub(lp);
+    leftToRight.y = 0;
+    if (leftToRight.lengthSq() > 1e-5) {
+      leftToRight.normalize();
+      // In right-handed +Y up, +Z forward: Left is +X, Right is -X, so (Right - Left) = -X; (+Y × (-X)) = +Z
+      const fwd = new Vector3(0, 1, 0).cross(leftToRight).normalize();
+      facingDotZ = r3(fwd.z);
+    }
+  }
 
   // Check cm-scale trap (S ≈ 0.01) or non-unit armature scale
   const avgS = (Math.abs(ancScale.x) + Math.abs(ancScale.y) + Math.abs(ancScale.z)) / 3;
@@ -366,19 +388,41 @@ export async function auditGlbAnimation(
     });
   }
 
-  // Check rotated root pivot trap (Viggle -90° Y, Blender ±90° X Z-up)
+  // Check rotated root pivot trap (Viggle -90° Y, Blender ±90° X Z-up).
+  // Blender-exported Mixamo packs carry a cancelling +90° X on Armature paired with -90° X on
+  // mixamorig:Hips so world Hips is upright (+Z facing); Rusty Engine's `fold_channel` absorbs
+  // that pair automatically, so downgrade cancelling Blender Z-up pairs to `warn` and reserve
+  // `error` for uncancelled root pivots (e.g. Viggle -90° Y or flat-lying Z-up).
   if (rootRotationDeg > 2) {
-    let hint = '';
-    if (Math.abs(Math.abs(rootEulerDeg[1]) - 90) < 12 && Math.abs(rootEulerDeg[0]) < 15) {
-      hint = ' (Viggle-style ±90° Y root yaw pivot)';
-    } else if (Math.abs(Math.abs(rootEulerDeg[0]) - 90) < 12) {
-      hint = ' (Z-up ±90° X axis-conversion residual)';
+    const isBlenderZUp =
+      Math.abs(Math.abs(rootEulerDeg[0]) - 90) < 12 &&
+      Math.abs(rootEulerDeg[1]) < 10 &&
+      Math.abs(rootEulerDeg[2]) < 10;
+    const hipsUprightWorld =
+      hipsWorldRotDeg < 15 &&
+      (facingDotZ === null || facingDotZ >= 0.5) &&
+      hipsRestY >= 0.55 &&
+      hipsRestY <= 1.35;
+
+    if (isBlenderZUp && hipsUprightWorld) {
+      issues.push({
+        severity: 'warn',
+        code: 'root-pivot-rotation',
+        message: `Armature ancestor carries cancelling ${rootRotationDeg}° Z-up rotation (Euler [${rootEulerDeg.join(', ')}]°; world Hips upright, absorbed by Rusty Engine fold_channel — run 'studio motion retarget --rig mixamo-22' to normalize to 0°)`,
+      });
+    } else {
+      let hint = '';
+      if (Math.abs(Math.abs(rootEulerDeg[1]) - 90) < 12 && Math.abs(rootEulerDeg[0]) < 15) {
+        hint = ' (Viggle-style ±90° Y root yaw pivot)';
+      } else if (Math.abs(Math.abs(rootEulerDeg[0]) - 90) < 12) {
+        hint = ' (uncancelled Z-up ±90° X axis-conversion residual)';
+      }
+      issues.push({
+        severity: 'error',
+        code: 'root-pivot-rotation',
+        message: `Armature ancestor carries ${rootRotationDeg}° rotation (Euler [${rootEulerDeg.join(', ')}]°)${hint}`,
+      });
     }
-    issues.push({
-      severity: 'error',
-      code: 'root-pivot-rotation',
-      message: `Armature ancestor carries ${rootRotationDeg}° rotation (Euler [${rootEulerDeg.join(', ')}]°)${hint}`,
-    });
   }
 
   // Check raw Hips rest position (e.g. unscaled -104 cm or collapsed/floating)
@@ -397,30 +441,12 @@ export async function auditGlbAnimation(
     });
   }
 
-  // Estimate rest facing direction from LeftUpLeg -> RightUpLeg cross +Y
-  let facingDotZ: number | null = null;
-  const lHip = matchedBones.get('mixamorig:LeftUpLeg') ?? matchedBones.get('thigh_l');
-  const rHip = matchedBones.get('mixamorig:RightUpLeg') ?? matchedBones.get('thigh_r');
-  if (lHip && rHip) {
-    const lp = new Vector3();
-    const rp = new Vector3();
-    lHip.getWorldPosition(lp);
-    rHip.getWorldPosition(rp);
-    const leftToRight = rp.sub(lp);
-    leftToRight.y = 0;
-    if (leftToRight.lengthSq() > 1e-5) {
-      leftToRight.normalize();
-      // In right-handed +Y up, +Z forward: Left is +X, Right is -X, so (Right - Left) = -X; (+Y × (-X)) = +Z
-      const fwd = new Vector3(0, 1, 0).cross(leftToRight).normalize();
-      facingDotZ = r3(fwd.z);
-      if (facingDotZ < 0.5) {
-        issues.push({
-          severity: 'error',
-          code: 'wrong-facing-axis',
-          message: `Rest skeleton does not face +Z (facing dot +Z = ${facingDotZ}; check Y-pivot or -Z export)`,
-        });
-      }
-    }
+  if (facingDotZ !== null && facingDotZ < 0.5) {
+    issues.push({
+      severity: 'error',
+      code: 'wrong-facing-axis',
+      message: `Rest skeleton does not face +Z (facing dot +Z = ${facingDotZ}; check Y-pivot or -Z export)`,
+    });
   }
 
   // ── 3. Per-Joint Rest-Pose Orientation Divergence ─────────────────────────────────────────

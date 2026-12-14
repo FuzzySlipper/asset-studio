@@ -227,4 +227,20 @@ describe('mixamo-22 bake, retarget, and audit-glb', () => {
     expect(audit.armature.rootRotationDeg).toBe(0);
     expect(audit.clips[0].antipodalFlips).toBe(0);
   });
+
+  it('downgrades cancelling Blender +90/-90 X Z-up pair to warn and matches Mixamo X-Bot rest frames to <1deg', async () => {
+    const standingPath = path.resolve(process.cwd(), 'packages/motion-data/packs/mixamo/standing-idle.glb');
+    if (!fs.existsSync(standingPath)) return;
+    const raw = fs.readFileSync(standingPath);
+    const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+
+    const audit = await auditGlbAnimation(buf, { targetRig: 'mixamo-22', loop: true });
+    expect(audit.ok).toBe(true);
+    expect(audit.status).toBe('warn');
+    expect(audit.joints.exactNameCount).toBe(22);
+    expect(audit.restPose.maxDirectionDeltaDeg).toBeLessThan(1.0);
+    expect(audit.restPose.maxQuatDeltaDeg).toBeLessThan(1.0);
+    const pivotIssue = audit.issues.find((i) => i.code === 'root-pivot-rotation');
+    expect(pivotIssue?.severity).toBe('warn');
+  });
 });

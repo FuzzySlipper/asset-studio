@@ -37,39 +37,45 @@ export interface MixamoBoneSpec {
 /**
  * Exact 22-joint Mixamo runtime skeleton matching `packages/parahuman-data/bone-map.json`
  * (`targetProfile: "mixamo-22+eyes"`, core joints `0..21`) in strict parent-before-child order.
+ *
+ * World positions and rest orientations match standard Mixamo X-Bot/Y-Bot in pure metres
+ * (`S = [1, 1, 1]`, identity Armature root, floor at `Y = 0`, facing `+Z`, `+Y` up):
+ * - Arms carry Mixamo's canonical `+Y` along humerus/forearm and `+Z` pointing down (`[0, -1, 0]`),
+ *   so clips baked/retargeted with `--rig mixamo-22` bind directly via `AssociateAnimationClipPackByJointNames`
+ *   onto any Parahuman body fitted to standard Mixamo clip packs (`townsfolk.clips.glb`, `mixamo/*.glb`).
  */
 export const MIXAMO_22_BONE_SPECS: readonly MixamoBoneSpec[] = [
   // Torso & head (6)
-  { index: 0,  name: 'mixamorig:Hips',          parent: null,                      mpfb: ['pelvis', 'Root'],                   worldPos: [ 0.000, 0.960, 0.000], boneDir: [ 0,  1,  0], forwardHint: [0, 0, 1] },
-  { index: 1,  name: 'mixamorig:Spine',         parent: 'mixamorig:Hips',          mpfb: ['spine_01'],                         worldPos: [ 0.000, 1.060, 0.000], boneDir: [ 0,  1,  0], forwardHint: [0, 0, 1] },
-  { index: 2,  name: 'mixamorig:Spine1',        parent: 'mixamorig:Spine',         mpfb: ['spine_02', 'spine_03'],             worldPos: [ 0.000, 1.190, 0.000], boneDir: [ 0,  1,  0], forwardHint: [0, 0, 1] },
-  { index: 3,  name: 'mixamorig:Spine2',        parent: 'mixamorig:Spine1',        mpfb: ['spine_04', 'breast_l', 'breast_r'], worldPos: [ 0.000, 1.330, 0.000], boneDir: [ 0,  1,  0], forwardHint: [0, 0, 1] },
-  { index: 4,  name: 'mixamorig:Neck',          parent: 'mixamorig:Spine2',        mpfb: ['neck_01'],                          worldPos: [ 0.000, 1.480, 0.000], boneDir: [ 0,  1,  0], forwardHint: [0, 0, 1] },
-  { index: 5,  name: 'mixamorig:Head',          parent: 'mixamorig:Neck',          mpfb: ['head'],                             worldPos: [ 0.000, 1.570, 0.000], boneDir: [ 0,  1,  0], forwardHint: [0, 0, 1] },
+  { index: 0,  name: 'mixamorig:Hips',          parent: null,                      mpfb: ['pelvis', 'Root'],                   worldPos: [ 0.000, 1.043,  0.016], boneDir: [ 0.000,  1.000,  0.013], forwardHint: [ 0.000, -0.013,  1.000] },
+  { index: 1,  name: 'mixamorig:Spine',         parent: 'mixamorig:Hips',          mpfb: ['spine_01'],                         worldPos: [ 0.000, 1.145,  0.017], boneDir: [ 0.000,  0.989, -0.147], forwardHint: [ 0.000,  0.147,  0.989] },
+  { index: 2,  name: 'mixamorig:Spine1',        parent: 'mixamorig:Spine',         mpfb: ['spine_02', 'spine_03'],             worldPos: [ 0.000, 1.244,  0.002], boneDir: [ 0.000,  0.989, -0.147], forwardHint: [ 0.000,  0.147,  0.989] },
+  { index: 3,  name: 'mixamorig:Spine2',        parent: 'mixamorig:Spine1',        mpfb: ['spine_04', 'breast_l', 'breast_r'], worldPos: [ 0.000, 1.336, -0.012], boneDir: [ 0.000,  0.993, -0.121], forwardHint: [ 0.000,  0.121,  0.993] },
+  { index: 4,  name: 'mixamorig:Neck',          parent: 'mixamorig:Spine2',        mpfb: ['neck_01'],                          worldPos: [ 0.000, 1.503, -0.032], boneDir: [ 0.000,  0.993, -0.121], forwardHint: [ 0.000,  0.121,  0.993] },
+  { index: 5,  name: 'mixamorig:Head',          parent: 'mixamorig:Neck',          mpfb: ['head'],                             worldPos: [ 0.000, 1.599, -0.015], boneDir: [ 0.000,  0.993, -0.121], forwardHint: [ 0.000,  0.121,  0.993] },
 
-  // Left arm (4) — canonical Mixamo T-pose along +X
-  { index: 6,  name: 'mixamorig:LeftShoulder',  parent: 'mixamorig:Spine2',        mpfb: ['clavicle_l'],                       worldPos: [ 0.055, 1.420, 0.000], boneDir: [ 1,  0,  0], forwardHint: [0, 0, 1] },
-  { index: 7,  name: 'mixamorig:LeftArm',       parent: 'mixamorig:LeftShoulder',  mpfb: ['upperarm_l'],                       worldPos: [ 0.175, 1.420, 0.000], boneDir: [ 1,  0,  0], forwardHint: [0, 0, 1] },
-  { index: 8,  name: 'mixamorig:LeftForeArm',   parent: 'mixamorig:LeftArm',       mpfb: ['lowerarm_l'],                       worldPos: [ 0.445, 1.420, 0.000], boneDir: [ 1,  0,  0], forwardHint: [0, 0, 1] },
-  { index: 9,  name: 'mixamorig:LeftHand',      parent: 'mixamorig:LeftForeArm',   mpfb: ['hand_l'],                           worldPos: [ 0.695, 1.420, 0.000], boneDir: [ 1,  0,  0], forwardHint: [0, 0, 1] },
+  // Left arm (4) — canonical Mixamo X-Bot T-pose (+Y along +X, +Z pointing down -Y)
+  { index: 6,  name: 'mixamorig:LeftShoulder',  parent: 'mixamorig:Spine2',        mpfb: ['clavicle_l'],                       worldPos: [ 0.046, 1.446, -0.033], boneDir: [ 0.977, -0.048, -0.206], forwardHint: [-0.049, -0.999,  0.000] },
+  { index: 7,  name: 'mixamorig:LeftArm',       parent: 'mixamorig:LeftShoulder',  mpfb: ['upperarm_l'],                       worldPos: [ 0.152, 1.441, -0.055], boneDir: [ 1.000,  0.000,  0.000], forwardHint: [ 0.000, -1.000,  0.000] },
+  { index: 8,  name: 'mixamorig:LeftForeArm',   parent: 'mixamorig:LeftArm',       mpfb: ['lowerarm_l'],                       worldPos: [ 0.430, 1.441, -0.055], boneDir: [ 1.000,  0.000,  0.000], forwardHint: [ 0.000, -1.000,  0.000] },
+  { index: 9,  name: 'mixamorig:LeftHand',      parent: 'mixamorig:LeftForeArm',   mpfb: ['hand_l'],                           worldPos: [ 0.713, 1.441, -0.055], boneDir: [ 1.000,  0.000,  0.000], forwardHint: [ 0.000, -1.000,  0.000] },
 
-  // Right arm (4) — canonical Mixamo T-pose along -X
-  { index: 10, name: 'mixamorig:RightShoulder', parent: 'mixamorig:Spine2',        mpfb: ['clavicle_r'],                       worldPos: [-0.055, 1.420, 0.000], boneDir: [-1,  0,  0], forwardHint: [0, 0, 1] },
-  { index: 11, name: 'mixamorig:RightArm',      parent: 'mixamorig:RightShoulder', mpfb: ['upperarm_r'],                       worldPos: [-0.175, 1.420, 0.000], boneDir: [-1,  0,  0], forwardHint: [0, 0, 1] },
-  { index: 12, name: 'mixamorig:RightForeArm',  parent: 'mixamorig:RightArm',      mpfb: ['lowerarm_r'],                       worldPos: [-0.445, 1.420, 0.000], boneDir: [-1,  0,  0], forwardHint: [0, 0, 1] },
-  { index: 13, name: 'mixamorig:RightHand',     parent: 'mixamorig:RightForeArm',  mpfb: ['hand_r'],                           worldPos: [-0.695, 1.420, 0.000], boneDir: [-1,  0,  0], forwardHint: [0, 0, 1] },
+  // Right arm (4) — canonical Mixamo X-Bot T-pose (+Y along -X, +Z pointing down -Y)
+  { index: 10, name: 'mixamorig:RightShoulder', parent: 'mixamorig:Spine2',        mpfb: ['clavicle_r'],                       worldPos: [-0.046, 1.446, -0.033], boneDir: [-0.977, -0.048, -0.206], forwardHint: [ 0.049, -0.999,  0.000] },
+  { index: 11, name: 'mixamorig:RightArm',      parent: 'mixamorig:RightShoulder', mpfb: ['upperarm_r'],                       worldPos: [-0.152, 1.441, -0.055], boneDir: [-1.000,  0.000,  0.000], forwardHint: [ 0.000, -1.000,  0.000] },
+  { index: 12, name: 'mixamorig:RightForeArm',  parent: 'mixamorig:RightArm',      mpfb: ['lowerarm_r'],                       worldPos: [-0.430, 1.441, -0.055], boneDir: [-1.000,  0.000,  0.000], forwardHint: [ 0.000, -1.000,  0.000] },
+  { index: 13, name: 'mixamorig:RightHand',     parent: 'mixamorig:RightForeArm',  mpfb: ['hand_r'],                           worldPos: [-0.713, 1.441, -0.055], boneDir: [-1.000,  0.000,  0.000], forwardHint: [ 0.000, -1.000,  0.000] },
 
   // Left leg (4)
-  { index: 14, name: 'mixamorig:LeftUpLeg',     parent: 'mixamorig:Hips',          mpfb: ['thigh_l'],                          worldPos: [ 0.095, 0.900, 0.000], boneDir: [ 0, -1,  0], forwardHint: [0, 0, 1] },
-  { index: 15, name: 'mixamorig:LeftLeg',       parent: 'mixamorig:LeftUpLeg',     mpfb: ['calf_l'],                           worldPos: [ 0.095, 0.490, 0.000], boneDir: [ 0, -1,  0], forwardHint: [0, 0, 1] },
-  { index: 16, name: 'mixamorig:LeftFoot',      parent: 'mixamorig:LeftLeg',       mpfb: ['foot_l'],                           worldPos: [ 0.095, 0.085, 0.000], boneDir: [ 0, -0.41, 0.91], forwardHint: [0, 1, 0] },
-  { index: 17, name: 'mixamorig:LeftToeBase',   parent: 'mixamorig:LeftFoot',      mpfb: ['ball_l'],                           worldPos: [ 0.095, 0.020, 0.145], boneDir: [ 0,  0,  1], forwardHint: [0, 1, 0] },
+  { index: 14, name: 'mixamorig:LeftUpLeg',     parent: 'mixamorig:Hips',          mpfb: ['thigh_l'],                          worldPos: [ 0.082, 0.975,  0.000], boneDir: [ 0.000, -1.000,  0.008], forwardHint: [ 0.000,  0.008,  1.000] },
+  { index: 15, name: 'mixamorig:LeftLeg',       parent: 'mixamorig:LeftUpLeg',     mpfb: ['calf_l'],                           worldPos: [ 0.082, 0.532,  0.003], boneDir: [ 0.000, -0.998, -0.068], forwardHint: [ 0.000, -0.068,  0.998] },
+  { index: 16, name: 'mixamorig:LeftFoot',      parent: 'mixamorig:LeftLeg',       mpfb: ['foot_l'],                           worldPos: [ 0.082, 0.087, -0.027], boneDir: [ 0.000, -0.632,  0.775], forwardHint: [ 0.000,  0.775,  0.632] },
+  { index: 17, name: 'mixamorig:LeftToeBase',   parent: 'mixamorig:LeftFoot',      mpfb: ['ball_l'],                           worldPos: [ 0.082, 0.000,  0.080], boneDir: [ 0.000,  0.000,  1.000], forwardHint: [ 0.000,  1.000,  0.000] },
 
   // Right leg (4)
-  { index: 18, name: 'mixamorig:RightUpLeg',    parent: 'mixamorig:Hips',          mpfb: ['thigh_r'],                          worldPos: [-0.095, 0.900, 0.000], boneDir: [ 0, -1,  0], forwardHint: [0, 0, 1] },
-  { index: 19, name: 'mixamorig:RightLeg',      parent: 'mixamorig:RightUpLeg',    mpfb: ['calf_r'],                           worldPos: [-0.095, 0.490, 0.000], boneDir: [ 0, -1,  0], forwardHint: [0, 0, 1] },
-  { index: 20, name: 'mixamorig:RightFoot',     parent: 'mixamorig:RightLeg',      mpfb: ['foot_r'],                           worldPos: [-0.095, 0.085, 0.000], boneDir: [ 0, -0.41, 0.91], forwardHint: [0, 1, 0] },
-  { index: 21, name: 'mixamorig:RightToeBase',  parent: 'mixamorig:RightFoot',     mpfb: ['ball_r'],                           worldPos: [-0.095, 0.020, 0.145], boneDir: [ 0,  0,  1], forwardHint: [0, 1, 0] },
+  { index: 18, name: 'mixamorig:RightUpLeg',    parent: 'mixamorig:Hips',          mpfb: ['thigh_r'],                          worldPos: [-0.082, 0.975,  0.000], boneDir: [ 0.000, -1.000,  0.008], forwardHint: [ 0.000,  0.008,  1.000] },
+  { index: 19, name: 'mixamorig:RightLeg',      parent: 'mixamorig:RightUpLeg',    mpfb: ['calf_r'],                           worldPos: [-0.082, 0.532,  0.003], boneDir: [ 0.000, -0.998, -0.068], forwardHint: [ 0.000, -0.068,  0.998] },
+  { index: 20, name: 'mixamorig:RightFoot',     parent: 'mixamorig:RightLeg',      mpfb: ['foot_r'],                           worldPos: [-0.082, 0.087, -0.027], boneDir: [ 0.000, -0.632,  0.775], forwardHint: [ 0.000,  0.775,  0.632] },
+  { index: 21, name: 'mixamorig:RightToeBase',  parent: 'mixamorig:RightFoot',     mpfb: ['ball_r'],                           worldPos: [-0.082, 0.000,  0.080], boneDir: [ 0.000,  0.000,  1.000], forwardHint: [ 0.000,  1.000,  0.000] },
 ];
 
 export const MIXAMO_22_BONE_NAMES: ReadonlySet<string> = new Set(MIXAMO_22_BONE_SPECS.map((s) => s.name));
