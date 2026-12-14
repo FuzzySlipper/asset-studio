@@ -3259,3 +3259,67 @@ body.as-listen-doc #app {
     box-shadow: -8px 0 32px rgba(0, 0, 0, 0.55);
   }
 }
+
+
+/* ========================================================================
+   Project Home & Hub Overview Rollup (Phase 3 Mini-Den)
+   ======================================================================== */
+.as-home-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.as-home-handoff-body {
+  padding: 6px 2px 2px;
+}
+
+.as-home-work-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.as-home-work-col {
+  min-width: 0;
+}
+
+.as-home-recent-docs {
+  display: flex;
+  flex-direction: column;
+}
+
+.as-hub-task-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.as-hub-project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.as-hub-project-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.as-hub-project-card.current {
+  border-color: var(--gold);
+}
+
+.as-hub-handoff-snippet {
+  font-size: 12px;
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border-left: 2px solid var(--gold);
+  padding: 6px 9px;
+  border-radius: 0 6px 6px 0;
+  line-height: 1.4;
+}

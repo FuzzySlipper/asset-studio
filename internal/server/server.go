@@ -252,6 +252,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
+	s.mux.HandleFunc("/api/v1/hub/overview", s.handleHubOverview)
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
 	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)

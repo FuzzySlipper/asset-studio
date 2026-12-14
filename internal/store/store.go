@@ -221,7 +221,10 @@ CREATE INDEX IF NOT EXISTS idx_imggen_runs_recent ON imggen_runs(started_at DESC
 	if err != nil {
 		return err
 	}
-	return s.migrateTasks()
+	if err := s.migrateTasks(); err != nil {
+		return err
+	}
+	return s.migrateHandoff()
 }
 
 // UpsertReview creates or updates a review, enforcing optimistic content-hash locking when expectedHash is given.

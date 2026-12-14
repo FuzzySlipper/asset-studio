@@ -1076,3 +1076,75 @@ export interface TaskListResponse {
   milestones: MilestoneSummary[];
   tasks: TaskSummary[];
 }
+
+export interface ProjectMeta {
+  description?: string;
+  status?: string;
+  tags?: string[];
+  repoUrl?: string;
+  externalDenUrl?: string;
+}
+
+export interface ProjectHandoff {
+  content: string;
+  updatedBy?: string;
+  updatedAt?: string;
+  writable?: boolean;
+}
+
+export interface ProjectPMOverview {
+  project: string;
+  title: string;
+  meta?: ProjectMeta;
+  handoff: ProjectHandoff;
+  handoffWritable: boolean;
+  docsEnabled: boolean;
+  docsTotal: number;
+  pinnedDocs: DocSummary[];
+  recentDocs: DocSummary[];
+  tasksEnabled: boolean;
+  taskCounts: TaskCounts;
+  milestones: MilestoneSummary[];
+  inProgress: TaskSummary[];
+  inReview: TaskSummary[];
+  blocked: TaskSummary[];
+  nextAvailable: TaskSummary[];
+}
+
+export interface HubProjectOverview {
+  id: string;
+  title: string;
+  rootDir: string;
+  meta?: ProjectMeta;
+  docsEnabled: boolean;
+  docsTotal: number;
+  pinnedDocsCount: number;
+  tasksEnabled: boolean;
+  taskCounts: TaskCounts;
+  milestones: MilestoneSummary[];
+  handoffSnippet?: string;
+  handoffUpdatedAt?: string;
+  handoffUpdatedBy?: string;
+}
+
+export interface HubTaskItem {
+  projectId: string;
+  projectTitle: string;
+  task: TaskSummary;
+}
+
+export interface HubOverviewResponse {
+  hubMode: boolean;
+  totals: {
+    projects: number;
+    tasksEnabledProjects: number;
+    openTasks: number;
+    inProgress: number;
+    review: number;
+    blocked: number;
+    available: number;
+    totalDocs: number;
+  };
+  projects: HubProjectOverview[];
+  activeTasks: HubTaskItem[];
+}

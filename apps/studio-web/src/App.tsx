@@ -19,11 +19,9 @@ import {
   type ConceptCandidate,
   type DiskReviewFlag,
   type DocListResponse,
-  type DocSummary,
   type IconAuditResult,
   type ImageGenLink,
   type ImageGenWorkflowListItem,
-  type MilestoneSummary,
   type ProjectsResponse,
   type ReviewItem,
   type TaskCounts,
@@ -65,6 +63,8 @@ import { TextFileView, isTextPreviewable } from './TextFileView.js';
 import { DataEditorView } from './DataEditorView.js';
 import { DocsView } from './DocsView.js';
 import { TasksView } from './TasksView.js';
+import { ProjectHomeSection } from './ProjectHomeSection.js';
+import { HubOverviewView } from './HubOverviewView.js';
 import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
 import type { FreshnessReport } from '@asset-studio/plugin-kit';
 
@@ -203,9 +203,7 @@ export function App() {
   const [toast, setToast] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [docsTotal, setDocsTotal] = useState<number>(0);
-  const [pinnedDocs, setPinnedDocs] = useState<DocSummary[]>([]);
   const [taskCounts, setTaskCounts] = useState<TaskCounts | null>(null);
-  const [taskMilestones, setTaskMilestones] = useState<MilestoneSummary[]>([]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -551,7 +549,6 @@ export function App() {
   useEffect(() => {
     if (!effectiveProject || activeProjectSummary?.docsEnabled === false) {
       setDocsTotal(0);
-      setPinnedDocs([]);
       return;
     }
     let alive = true;
@@ -559,12 +556,10 @@ export function App() {
       .then((res) => {
         if (!alive) return;
         setDocsTotal(res.total);
-        setPinnedDocs(res.docs.filter((d) => d.pinned));
       })
       .catch(() => {
         if (!alive) return;
         setDocsTotal(0);
-        setPinnedDocs([]);
       });
     return () => {
       alive = false;
@@ -573,7 +568,6 @@ export function App() {
   useEffect(() => {
     if (!effectiveProject || !activeProjectSummary?.tasksEnabled) {
       setTaskCounts(null);
-      setTaskMilestones([]);
       return;
     }
     let alive = true;
@@ -581,12 +575,10 @@ export function App() {
       .then((res) => {
         if (!alive) return;
         setTaskCounts(res.counts);
-        setTaskMilestones(res.milestones ?? []);
       })
       .catch(() => {
         if (!alive) return;
         setTaskCounts(null);
-        setTaskMilestones([]);
       });
     return () => {
       alive = false;
@@ -642,7 +634,9 @@ export function App() {
   );
   const docsEnabled = activeProjectSummary?.docsEnabled !== false;
   const tasksEnabled = Boolean(activeProjectSummary?.tasksEnabled);
+  const showHubTab = Boolean(projectsMeta?.hubMode || (projectsMeta?.projects.length ?? 0) > 1);
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
+    ...(showHubTab ? [{ id: 'hub' as NavTab, label: '🌐 Hub', badge: projectsMeta?.projects.length }] : []),
     { id: 'overview', label: 'Overview' },
     ...(tasksEnabled ? [{ id: 'tasks' as NavTab, label: 'Tasks', badge: taskCounts?.open ? taskCounts.open : undefined }] : []),
     ...(docsEnabled ? [{ id: 'docs' as NavTab, label: 'Docs', badge: docsTotal > 0 ? docsTotal : undefined }] : []),
@@ -921,9 +915,22 @@ export function App() {
               ✕
             </button>
           </div>
-          {(docsEnabled || tasksEnabled) && (
+          {(docsEnabled || tasksEnabled || showHubTab) && (
             <>
               <div class="as-nav-section">Project</div>
+              {showHubTab && (
+                <button
+                  type="button"
+                  class={`as-nav-item ${route.tab === 'hub' && !selectedAsset ? 'active' : ''}`}
+                  onClick={() => navigateFromSidebar({ tab: 'hub', assetId: '' })}
+                >
+                  <span class="as-nav-left">
+                    <span class="as-nav-thumb">🌐</span>
+                    <span class="as-nav-label">Hub Overview</span>
+                  </span>
+                  <span class="as-badge">{projectsMeta?.projects.length ?? 0}</span>
+                </button>
+              )}
               <button
                 type="button"
                 class={`as-nav-item ${route.tab === 'overview' && !selectedAsset ? 'active' : ''}`}
@@ -1144,6 +1151,21 @@ export function App() {
               onAnnotated={() => void reloadProject(route.project)}
               onToast={showToast}
             />
+          ) : route.tab === 'hub' ? (
+            <HubOverviewView
+              activeProjectId={route.project}
+              onJumpProject={(projectId, tab, extra) =>
+                navigate({
+                  project: projectId,
+                  wt: '',
+                  tab,
+                  assetId: '',
+                  docPath: extra?.docPath ?? '',
+                  taskId: extra?.taskId,
+                  search: '',
+                })
+              }
+            />
           ) : route.tab === 'overview' ? (
             <section class="as-page">
               <div class="as-row-head">
@@ -1159,6 +1181,15 @@ export function App() {
                   Browse All {records.length} Assets →
                 </button>
               </div>
+
+              <ProjectHomeSection
+                projectId={effectiveProject}
+                linkifiers={projectLinkifiers}
+                onOpenTasks={(taskId) => navigate({ tab: 'tasks', taskId, assetId: '' })}
+                onOpenDocs={(docPath) => navigate({ tab: 'docs', docPath: docPath ?? '', assetId: '' })}
+                onOpenAsset={(assetId) => navigate({ assetId })}
+                onToast={showToast}
+              />
 
               <div class="as-stats-grid">
                 <div class="as-stat-card">
@@ -1182,76 +1213,6 @@ export function App() {
                   <div class="as-stat-lbl">Open Review Flags</div>
                 </div>
               </div>
-
-              {tasksEnabled && taskCounts && (
-                <div class="as-style-card">
-                  <div class="as-row-head" style="margin-bottom:8px">
-                    <strong>☑ Active Tasks</strong>
-                    <div class="as-toolbar-group">
-                      <span class="as-pill as-pill-teal">{taskCounts.available} available</span>
-                      <span class="as-pill as-pill-gold">{taskCounts.inProgress} in progress</span>
-                      {taskCounts.review > 0 && <span class="as-pill as-pill-violet">{taskCounts.review} in review</span>}
-                      {taskCounts.blocked > 0 && <span class="as-pill as-pill-bad">{taskCounts.blocked} blocked</span>}
-                      <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'tasks', assetId: '' })}>
-                        Open Tasks Board →
-                      </button>
-                    </div>
-                  </div>
-                  {taskMilestones.length > 0 && (
-                    <div class="as-docs-pinned-grid">
-                      {taskMilestones.map((m) => {
-                        const pct = m.totalTasks > 0 ? Math.round((m.doneTasks / m.totalTasks) * 100) : 0;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            class="as-docs-pinned-card"
-                            onClick={() => navigate({ tab: 'tasks', assetId: '' })}
-                          >
-                            <div class="as-docs-pinned-title">
-                              <span>{m.title}</span>
-                              <span class="as-mono as-muted" style="font-size:11px">
-                                {m.doneTasks}/{m.totalTasks} ({pct}%)
-                              </span>
-                            </div>
-                            <div class="as-ms-bar">
-                              <div class="as-ms-bar-fill" style={`width:${pct}%`} />
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {pinnedDocs.length > 0 && (
-                <div class="as-style-card">
-                  <div class="as-row-head" style="margin-bottom:8px">
-                    <strong>★ Pinned Docs</strong>
-                    <button type="button" class="as-btn as-btn-sm" onClick={() => navigate({ tab: 'docs', assetId: '' })}>
-                      Browse All {docsTotal} Docs →
-                    </button>
-                  </div>
-                  <div class="as-docs-pinned-grid">
-                    {pinnedDocs.map((d) => (
-                      <button
-                        key={d.path}
-                        type="button"
-                        class="as-docs-pinned-card"
-                        onClick={() => navigate({ tab: 'docs', docPath: d.path, assetId: '' })}
-                      >
-                        <div class="as-docs-pinned-title">
-                          <span>{d.title}</span>
-                          <span class="as-pill as-pill-muted">{d.type}</span>
-                        </div>
-                        {d.summary && <div class="as-muted as-docs-pinned-sum">{d.summary}</div>}
-                        <div class="as-mono as-muted" style="font-size:11px">{d.path}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {data?.styleDoc && (
                 <div class="as-style-card">
@@ -1568,9 +1529,8 @@ export function App() {
               onOpenAsset={(assetId) => navigate({ assetId })}
               onOpenDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
               onOpenBatch={(batchId) => navigate({ tab: 'feed', batchId, assetId: '' })}
-              onCountsChange={(counts, ms) => {
+              onCountsChange={(counts) => {
                 setTaskCounts(counts);
-                setTaskMilestones(ms);
               }}
               onToast={showToast}
             />
@@ -1582,9 +1542,8 @@ export function App() {
               onSelectDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
               onOpenAsset={(assetId) => navigate({ assetId })}
               onOpenTask={tasksEnabled ? (taskId) => navigate({ tab: 'tasks', taskId, assetId: '' }) : undefined}
-              onDocsCountChange={(total, pinned) => {
+              onDocsCountChange={(total) => {
                 setDocsTotal(total);
-                setPinnedDocs(pinned);
               }}
               onToast={showToast}
             />

@@ -64,6 +64,22 @@ func tasksEnabledFor(cfg *config.ProjectConfig) bool {
 }
 
 func (s *Server) dispatchPMRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
+	if sub == "handoff" {
+		switch r.Method {
+		case http.MethodGet:
+			s.handleGetHandoff(rt, w)
+		case http.MethodPut, http.MethodPost:
+			s.handleSetHandoff(rt, w, r)
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "unsupported handoff method")
+		}
+		return true
+	}
+	if sub == "pm-overview" && r.Method == http.MethodGet {
+		s.handlePMOverview(rt, w)
+		return true
+	}
+
 	isTasks := sub == "tasks" || strings.HasPrefix(sub, "tasks/")
 	isMilestones := sub == "milestones" || strings.HasPrefix(sub, "milestones/")
 	if !isTasks && !isMilestones {

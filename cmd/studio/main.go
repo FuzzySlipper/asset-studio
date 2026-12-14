@@ -97,6 +97,8 @@ func main() {
 		err = runDoc(args)
 	case "task":
 		err = runTask(args)
+	case "handoff":
+		err = runHandoff(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -144,6 +146,7 @@ Commands:
   imggen         Manage versioned ComfyUI workflows, style prompts, image links, runs & LoRA training (--json)
   doc            Browse, search, create, and update YAML frontmatter on project Markdown docs (--json)
   task           Manage project SQLite tasks, milestones, dependencies, Studio links & optional reviews (--json)
+  handoff        Read or update the project's pinned Markdown handoff / focus scratchpad (--json)
   version        Print studio CLI version`)
 }
 
