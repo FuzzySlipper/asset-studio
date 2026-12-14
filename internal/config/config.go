@@ -351,6 +351,7 @@ type ProjectConfig struct {
 	Schema            string                   `json:"schema"`
 	Project           string                   `json:"project"`
 	Title             string                   `json:"title,omitempty"`
+	ShortTitle        string                   `json:"shortTitle,omitempty"` // optional compact name for browser tabs & project switcher
 	Mounts            map[string]MountConfig   `json:"mounts,omitempty"`
 	Stores            StoresConfig             `json:"stores,omitempty"`
 	Style             string                   `json:"style,omitempty"`

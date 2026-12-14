@@ -340,6 +340,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 		entry := map[string]any{
 			"id":                      rt.Config.Project,
 			"title":                   rt.Config.Title,
+			"shortTitle":              rt.Config.ShortTitle,
 			"rootDir":                 rt.Config.RootDir,
 			"style":                   rt.Config.Style,
 			"plugins":                 rt.Config.Plugins,

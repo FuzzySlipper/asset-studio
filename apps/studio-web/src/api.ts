@@ -158,6 +158,7 @@ export interface PlaytestCommandResult {
 export interface ProjectSummary {
   id: string;
   title: string;
+  shortTitle?: string;
   rootDir: string;
   style?: string;
   hasFeed: boolean;

@@ -717,28 +717,29 @@ export function App() {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const base = 'Asset Studio';
-    if (route.tab === 'hub') {
-      document.title = `Hub · ${base}`;
-      return;
-    }
-    if (route.tab === 'settings') {
-      document.title = `Settings · ${base}`;
-      return;
-    }
-    if (route.tab === 'feed') {
-      document.title = `Feed · ${base}`;
-      return;
-    }
-    const projectLabel = activeProjectSummary?.title || route.project || '';
-    if (!projectLabel) {
-      document.title = base;
-      return;
-    }
+    const projectLabel = activeProjectSummary?.shortTitle || activeProjectSummary?.title || route.project || '';
     const wtSuffix = activeWorktree?.branch
       ? ` [${activeWorktree.branch}]`
       : route.wt
         ? ` [${route.wt}]`
         : '';
+    const projectTag = projectLabel ? `${projectLabel}${wtSuffix}` : '';
+    if (route.tab === 'hub') {
+      document.title = projectTag ? `Hub (${projectTag}) · ${base}` : `Hub · ${base}`;
+      return;
+    }
+    if (route.tab === 'settings') {
+      document.title = projectTag ? `Settings (${projectTag}) · ${base}` : `Settings · ${base}`;
+      return;
+    }
+    if (route.tab === 'feed') {
+      document.title = projectTag ? `Feed (${projectTag}) · ${base}` : `Feed · ${base}`;
+      return;
+    }
+    if (!projectTag) {
+      document.title = base;
+      return;
+    }
     let section = '';
     if (route.tab.startsWith('plugin:')) {
       const pid = route.tab.slice('plugin:'.length);
@@ -773,8 +774,8 @@ export function App() {
       section = tabNames[route.tab] || '';
     }
     document.title = section
-      ? `${projectLabel}${wtSuffix} — ${section} · ${base}`
-      : `${projectLabel}${wtSuffix} · ${base}`;
+      ? `${projectTag} — ${section} · ${base}`
+      : `${projectTag} · ${base}`;
   }, [
     activeProjectSummary,
     activeWorktree,
@@ -871,8 +872,8 @@ export function App() {
               aria-label="Project Switcher"
             >
               {projectsMeta.projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
+                <option key={p.id} value={p.id} title={p.title}>
+                  {p.shortTitle || p.title}
                 </option>
               ))}
             </select>
