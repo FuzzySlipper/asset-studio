@@ -4,6 +4,10 @@ import { defineAllMediaElements } from '@asset-studio/viewer-media';
 import { registerPluginKitElements } from '@asset-studio/plugin-kit';
 import { App } from './App.js';
 import { ListenPage } from './ListenPage.js';
+import { applyStudioTheme } from './themes.js';
+
+// Apply saved theme before initial render to prevent theme flash.
+applyStudioTheme();
 
 defineMeshViewerElement();
 defineAllMediaElements();

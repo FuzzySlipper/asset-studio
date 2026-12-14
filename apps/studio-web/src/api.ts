@@ -172,10 +172,59 @@ export interface ReviewBatch {
   thumbKind?: string;
 }
 
+export interface HubThemeConfig {
+  theme?: string;
+  overrides?: Record<string, string>;
+}
+
 export interface ProjectsResponse {
   hubMode: boolean;
   defaultProject: string;
   projects: ProjectSummary[];
+  hubTheme?: HubThemeConfig;
+}
+
+export interface HubSettingsResponse {
+  hubMode: boolean;
+  defaultProject: string;
+  uptimeSec: number;
+  startedAt: string;
+  platform: string;
+  goVersion: string;
+  publicUrl: string;
+  localApiUrl: string;
+  hubFile: string;
+  repoRoot: string;
+  hubStoreDir: string;
+  imageGenHubDir: string;
+  parahumanPacks: string;
+  motionPacks: string;
+  theme: {
+    defaultTheme: string;
+    overrides?: Record<string, string>;
+  };
+  scanDirs: Array<{
+    path: string;
+    titlePrefix?: string;
+    kinds?: string[];
+    includeMediaModules: boolean;
+    storeDir?: string;
+  }>;
+  projects: Array<{
+    id: string;
+    title: string;
+    rootDir: string;
+    configPath?: string;
+    worktreesEnabled: boolean;
+    activeWorktrees: number;
+    pluginCount: number;
+    dataCollectionCount: number;
+    docsEnabled: boolean;
+    tasksEnabled: boolean;
+    crewEnabled: boolean;
+    crewScope?: string;
+    services?: string[];
+  }>;
 }
 
 export interface AssetFile {

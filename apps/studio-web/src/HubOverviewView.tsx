@@ -5,6 +5,7 @@ import type { NavTab } from './history.js';
 export interface HubOverviewViewProps {
   activeProjectId: string;
   onJumpProject: (projectId: string, tab: NavTab, extra?: { taskId?: number; docPath?: string }) => void;
+  onOpenSettings: () => void;
 }
 
 type HubTaskFilter = 'all' | 'blocked' | 'in_progress' | 'review' | 'planned';
@@ -19,7 +20,7 @@ function statusPillClass(s: string): string {
   }
 }
 
-export function HubOverviewView({ activeProjectId, onJumpProject }: HubOverviewViewProps) {
+export function HubOverviewView({ activeProjectId, onJumpProject, onOpenSettings }: HubOverviewViewProps) {
   const [data, setData] = useState<HubOverviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -67,9 +68,14 @@ export function HubOverviewView({ activeProjectId, onJumpProject }: HubOverviewV
           <h2 style="margin:0">🌐 Hub Projects &amp; Active Work</h2>
           <div class="as-muted">Cross-project rollup of Studio-managed docs, handoffs, milestones, and active tasks.</div>
         </div>
-        <button type="button" class="as-btn as-btn-sm" disabled={loading} onClick={() => void load()}>
-          {loading ? 'Refreshing…' : '↻ Refresh Hub'}
-        </button>
+        <div class="as-btn-row">
+          <button type="button" class="as-btn as-btn-sm" onClick={onOpenSettings}>
+            ⚙ Settings
+          </button>
+          <button type="button" class="as-btn as-btn-sm" disabled={loading} onClick={() => void load()}>
+            {loading ? 'Refreshing…' : '↻ Refresh Hub'}
+          </button>
+        </div>
       </div>
 
       {error && <div class="as-error">{error}</div>}

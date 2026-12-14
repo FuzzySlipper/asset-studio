@@ -381,9 +381,11 @@ type HubScanDir struct {
 
 // HubConfig defines multiple projects served under one `studio serve --hub` instance.
 type HubConfig struct {
-	Schema   string            `json:"schema"`
-	Projects []HubProjectEntry `json:"projects,omitempty"`
-	ScanDirs []HubScanDir      `json:"scanDirs,omitempty"`
+	Schema         string            `json:"schema"`
+	Theme          string            `json:"theme,omitempty"`
+	ThemeOverrides map[string]string `json:"themeOverrides,omitempty"`
+	Projects       []HubProjectEntry `json:"projects,omitempty"`
+	ScanDirs       []HubScanDir      `json:"scanDirs,omitempty"`
 }
 
 type talesModuleManifest struct {
@@ -533,18 +535,24 @@ func LoadProject(dir string) (*ProjectConfig, error) {
 
 // LoadHub loads a hub.json file and resolves every listed project and scanned module root.
 func LoadHub(hubFile string) ([]*ProjectConfig, error) {
+	_, projects, err := LoadHubWithConfig(hubFile)
+	return projects, err
+}
+
+// LoadHubWithConfig loads a hub.json file and returns both the parsed HubConfig and all resolved projects.
+func LoadHubWithConfig(hubFile string) (*HubConfig, []*ProjectConfig, error) {
 	absHub, err := filepath.Abs(hubFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	raw, err := os.ReadFile(absHub)
 	if err != nil {
-		return nil, fmt.Errorf("read hub config %s: %w", absHub, err)
+		return nil, nil, fmt.Errorf("read hub config %s: %w", absHub, err)
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	var hub HubConfig
 	if err := json.Unmarshal(raw, &hub); err != nil {
-		return nil, fmt.Errorf("parse hub config %s: %w", absHub, err)
+		return nil, nil, fmt.Errorf("parse hub config %s: %w", absHub, err)
 	}
 	hubDir := filepath.Dir(absHub)
 	seen := map[string]bool{}
@@ -557,13 +565,13 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 		}
 		proj, err := LoadProject(p)
 		if err != nil {
-			return nil, fmt.Errorf("load hub project %q (%s): %w", entry.ID, p, err)
+			return nil, nil, fmt.Errorf("load hub project %q (%s): %w", entry.ID, p, err)
 		}
 		if entry.ID != "" {
 			proj.Project = sanitizeID(entry.ID)
 		}
 		if seen[proj.Project] {
-			return nil, fmt.Errorf("duplicate project id %q in hub %s", proj.Project, absHub)
+			return nil, nil, fmt.Errorf("duplicate project id %q in hub %s", proj.Project, absHub)
 		}
 		seen[proj.Project] = true
 		out = append(out, proj)
@@ -579,7 +587,7 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return nil, fmt.Errorf("scan hub dir %s: %w", scanPath, err)
+			return nil, nil, fmt.Errorf("scan hub dir %s: %w", scanPath, err)
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 
@@ -616,7 +624,7 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 			}
 			proj, err := LoadProject(subDir)
 			if err != nil {
-				return nil, fmt.Errorf("load scanned project %s: %w", subDir, err)
+				return nil, nil, fmt.Errorf("load scanned project %s: %w", subDir, err)
 			}
 			if seen[proj.Project] {
 				continue
@@ -670,9 +678,9 @@ func LoadHub(hubFile string) ([]*ProjectConfig, error) {
 	}
 
 	if len(out) == 0 {
-		return nil, fmt.Errorf("hub config %s resolved no projects", absHub)
+		return nil, nil, fmt.Errorf("hub config %s resolved no projects", absHub)
 	}
-	return out, nil
+	return &hub, out, nil
 }
 
 // ResolvePath resolves a project-relative path inside cfg.RootDir.

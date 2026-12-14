@@ -79,6 +79,8 @@ type Options struct {
 	PublicURL      string // Optional canonical public base URL for review/feed receipt links (e.g. http://192.168.1.10:7860)
 	LocalAPIURL    string // Optional local loopback origin (e.g. http://127.0.0.1:7860) passed to sidecars as ASSET_STUDIO_API
 	HubMode        bool
+	HubFile        string
+	HubConfig      *config.HubConfig
 }
 
 // Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
@@ -88,6 +90,9 @@ type Server struct {
 	projectOrder      []string
 	defaultProject    string
 	hubMode           bool
+	hubFile           string
+	hubConfig         *config.HubConfig
+	hubStoreDir       string
 	repoRoot          string
 	devWebDir         string
 	parahumanPacks    string
@@ -148,6 +153,8 @@ func New(opts Options) (*Server, error) {
 		projectOrder:      make([]string, 0, len(opts.Projects)),
 		defaultProject:    opts.Projects[0].Project,
 		hubMode:           opts.HubMode || len(opts.Projects) > 1,
+		hubFile:           opts.HubFile,
+		hubConfig:         opts.HubConfig,
 		repoRoot:          repoRoot,
 		devWebDir:         opts.DevWebDir,
 		parahumanPacks:    opts.ParahumanPacks,
@@ -221,6 +228,7 @@ func New(opts Options) (*Server, error) {
 			hubStoreDir = filepath.Join(opts.Projects[0].RootDir, ".asset-studio", "reviews")
 		}
 	}
+	s.hubStoreDir = hubStoreDir
 	bs, err := store.OpenBatchStore(filepath.Join(hubStoreDir, "batches.sqlite3"), filepath.Join(hubStoreDir, "media"))
 	if err != nil {
 		s.Close()
@@ -264,6 +272,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
 	s.mux.HandleFunc("/api/v1/hub/overview", s.handleHubOverview)
+	s.mux.HandleFunc("/api/v1/hub/settings", s.handleHubSettings)
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
 	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)
@@ -343,11 +352,18 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 		list = append(list, entry)
 	}
 	s.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"hubMode":        s.hubMode,
 		"defaultProject": s.defaultProject,
 		"projects":       list,
-	})
+	}
+	if s.hubConfig != nil && (strings.TrimSpace(s.hubConfig.Theme) != "" || len(s.hubConfig.ThemeOverrides) > 0) {
+		resp["hubTheme"] = map[string]any{
+			"theme":     strings.TrimSpace(s.hubConfig.Theme),
+			"overrides": s.hubConfig.ThemeOverrides,
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleParahumanPack(w http.ResponseWriter, r *http.Request) {

@@ -3382,3 +3382,113 @@ body.as-listen-doc #app {
   font-size: 12px;
   flex-shrink: 0;
 }
+
+/* Hub Settings & Theme Picker */
+.as-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+.as-theme-card {
+  appearance: none;
+  background: var(--bg);
+  border: 1.5px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s, transform 0.12s;
+}
+.as-theme-card:hover {
+  border-color: var(--border-hi);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+.as-theme-card.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px var(--gold-dim);
+  background: var(--surface-2);
+}
+.as-theme-swatches {
+  display: flex;
+  height: 16px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid var(--border-hi);
+}
+.as-theme-swatches > span {
+  flex: 1;
+}
+.as-theme-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+}
+.as-settings-code {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-x: auto;
+}
+.as-settings-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.as-settings-row {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.as-settings-k {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.as-settings-v {
+  color: var(--text);
+  word-break: break-all;
+}
+.as-settings-table-wrap {
+  overflow-x: auto;
+}
+.as-settings-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.as-settings-table th,
+.as-settings-table td {
+  text-align: left;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.as-settings-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+@media (max-width: 720px) {
+  .as-settings-row {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}

@@ -65,6 +65,8 @@ import { DocsView } from './DocsView.js';
 import { TasksView } from './TasksView.js';
 import { ProjectHomeSection } from './ProjectHomeSection.js';
 import { HubOverviewView } from './HubOverviewView.js';
+import { HubSettingsView } from './HubSettingsView.js';
+import { applyStudioTheme } from './themes.js';
 import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
 import type { FreshnessReport } from '@asset-studio/plugin-kit';
 
@@ -196,6 +198,12 @@ export function App() {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  useEffect(() => {
+    if (projectsMeta?.hubTheme) {
+      applyStudioTheme(projectsMeta.hubTheme);
+    }
+  }, [projectsMeta?.hubTheme]);
 
   useEffect(() => {
     if (!isNarrowViewport || !sidebarOpen) return;
@@ -863,6 +871,15 @@ export function App() {
               )}
             </div>
           )}
+          <button
+            type="button"
+            class={`as-icon-btn ${route.tab === 'settings' && !selectedAsset ? 'active' : ''}`}
+            title="Hub Settings & Theme"
+            aria-label="Hub Settings & Theme"
+            onClick={() => navigate({ tab: 'settings', assetId: '' })}
+          >
+            ⚙
+          </button>
           <button type="button" class="as-btn as-btn-primary" onClick={() => void reloadProject(effectiveProject)}>
             {loading ? '…' : '↻ Reload'}
           </button>
@@ -1195,6 +1212,7 @@ export function App() {
           ) : route.tab === 'hub' ? (
             <HubOverviewView
               activeProjectId={route.project}
+              onOpenSettings={() => navigate({ tab: 'settings', assetId: '' })}
               onJumpProject={(projectId, tab, extra) =>
                 navigate({
                   project: projectId,
@@ -1206,6 +1224,20 @@ export function App() {
                   search: '',
                 })
               }
+            />
+          ) : route.tab === 'settings' ? (
+            <HubSettingsView
+              hubThemeDefault={projectsMeta?.hubTheme}
+              onJumpProject={(projectId, tab = 'overview') =>
+                navigate({
+                  project: projectId,
+                  wt: '',
+                  tab,
+                  assetId: '',
+                  search: '',
+                })
+              }
+              onToast={showToast}
             />
           ) : route.tab === 'overview' ? (
             <section class="as-page">

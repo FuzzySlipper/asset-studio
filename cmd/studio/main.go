@@ -210,10 +210,13 @@ func runServe(args []string) error {
 	posArgs = append(posArgs, fs.Args()...)
 
 	var projects []*config.ProjectConfig
+	var hubCfg *config.HubConfig
+	var absHubFile string
 	var err error
 	hubMode := false
 	if *hubFile != "" {
-		projects, err = config.LoadHub(*hubFile)
+		absHubFile, _ = filepath.Abs(*hubFile)
+		hubCfg, projects, err = config.LoadHubWithConfig(*hubFile)
 		hubMode = true
 	} else {
 		dir := "."
@@ -259,6 +262,8 @@ func runServe(args []string) error {
 		PublicURL:      pub,
 		LocalAPIURL:    localAPI,
 		HubMode:        hubMode,
+		HubFile:        absHubFile,
+		HubConfig:      hubCfg,
 	})
 	if err != nil {
 		return err
