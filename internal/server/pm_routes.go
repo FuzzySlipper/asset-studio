@@ -60,7 +60,10 @@ func (h *pmEventHub) publish(projectID string, ev store.TaskEvent) {
 }
 
 func tasksEnabledFor(cfg *config.ProjectConfig) bool {
-	return cfg != nil && cfg.ProjectManagement != nil && cfg.ProjectManagement.Tasks != nil && cfg.ProjectManagement.Tasks.Enabled
+	if cfg != nil && cfg.ProjectManagement != nil && cfg.ProjectManagement.Tasks != nil && cfg.ProjectManagement.Tasks.Enabled != nil {
+		return *cfg.ProjectManagement.Tasks.Enabled
+	}
+	return true
 }
 
 func crewScopeFor(cfg *config.ProjectConfig) string {
@@ -105,7 +108,7 @@ func (s *Server) dispatchPMRoutes(rt *ProjectRuntime, sub string, w http.Respons
 	}
 	if !enabled {
 		if isWrite {
-			writeError(w, http.StatusForbidden, "tasks are not enabled for this project (set projectManagement.tasks.enabled: true in asset-studio.json)")
+			writeError(w, http.StatusForbidden, "tasks are disabled for this project (projectManagement.tasks.enabled is false in asset-studio.json)")
 			return true
 		}
 		if sub == "tasks" && r.Method == http.MethodGet {

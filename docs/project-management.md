@@ -15,7 +15,7 @@ Asset Studio provides an opt-in, lightweight project management layer inspired b
 
 1. **Disk-first Markdown docs** — `.md` files remain plain git-tracked files in the repo, progressively enhanced with optional YAML frontmatter (`title`, `type`, `status`, `tags`, `summary`, `pinned`, `assets`).
 2. **SQLite-backed tasks** — Tasks, dependencies, milestones, optional review records, and activity events live in the project's pure-Go SQLite store (`internal/store`) so thousands of metadata/pointer updates never create git churn.
-3. **Strictly opt-in per project** — Configured under `projectManagement` in `asset-studio.json`, so Den-backed repos never sprout a competing task tracker.
+3. **Enabled by default (opt-out for external trackers)** — Docs, tasks, milestones, and handoff are enabled out of the box for all Studio projects so external users get full project management with zero config. Den-backed repos can opt out via `projectManagement.tasks.enabled: false` in `asset-studio.json`. Crew-services integration remains opt-in (`projectManagement.crew.enabled: true`).
 4. **Optional, unmandated `review` status** — Tasks support `backlog | planned | in_progress | review | blocked | done | cancelled` and optional review records (linked to Studio `ReviewBatch` drops), without blocking direct `in_progress -> done` transitions.
 5. **Opt-in crew-services fabric (Phase 4)** — Task actor/assignee/reviewer fields accept plain names or Crew addresses (`<scope>.<seat>` and `s/<hex>`), backed by a single committed `TaskEvent` boundary and an idempotent `crew_deliveries` log so replays never double-nudge.
 

@@ -625,9 +625,9 @@ export function TasksView({
     return (
       <section class="as-page">
         <div class="as-panel" style="max-width:600px">
-          <h3 style="margin-top:0">Tasks are opt-in for Studio projects</h3>
+          <h3 style="margin-top:0">Tasks are disabled for this project</h3>
           <p class="as-muted">
-            Enable project-scoped SQLite tasks in <code>asset-studio.json</code> so Studio-only projects get task tracking without conflicting with Den-managed repos:
+            Studio tasks are enabled by default, and this project opted out via <code>asset-studio.json</code> (for example, when using an external tracker like Den). Remove the opt-out or set <code>enabled: true</code> to re-enable:
           </p>
           <pre class="as-md-code-block" style="padding:12px">{`"projectManagement": {\n  "tasks": { "enabled": true }\n}`}</pre>
         </div>

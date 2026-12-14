@@ -12,8 +12,9 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 )
 
-func TestPMRoutesOptInAndLifecycle(t *testing.T) {
+func TestPMRoutesOptOutAndLifecycle(t *testing.T) {
 	tmp := t.TempDir()
+	disabled := false
 	cfgDisabled := &config.ProjectConfig{
 		Schema:  config.ProjectSchema,
 		Project: "den-managed",
@@ -23,7 +24,11 @@ func TestPMRoutesOptInAndLifecycle(t *testing.T) {
 			SQLite:        filepath.Join(tmp, ".asset-studio", "den.sqlite3"),
 			ConceptImages: filepath.Join(tmp, ".asset-studio", "concepts-den"),
 		},
+		ProjectManagement: &config.ProjectManagementConfig{
+			Tasks: &config.TasksConfig{Enabled: &disabled},
+		},
 	}
+	// Default zero-config project: tasks are enabled by default (opt-out).
 	cfgEnabled := &config.ProjectConfig{
 		Schema:  config.ProjectSchema,
 		Project: "studio-solo",
@@ -32,9 +37,6 @@ func TestPMRoutesOptInAndLifecycle(t *testing.T) {
 		Stores: config.StoresConfig{
 			SQLite:        filepath.Join(tmp, ".asset-studio", "solo.sqlite3"),
 			ConceptImages: filepath.Join(tmp, ".asset-studio", "concepts-solo"),
-		},
-		ProjectManagement: &config.ProjectManagementConfig{
-			Tasks: &config.TasksConfig{Enabled: true, DefaultReviewStatus: true},
 		},
 	}
 

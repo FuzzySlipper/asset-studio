@@ -303,10 +303,10 @@ type DocsConfig struct {
 	TemplatesDir        string   `json:"templatesDir,omitempty"`        // optional custom templates directory
 }
 
-// TasksConfig configures opt-in project-scoped SQLite task tracking (Phase 2).
+// TasksConfig configures project-scoped SQLite task tracking (enabled by default; set enabled: false to opt out).
 type TasksConfig struct {
-	Enabled             bool `json:"enabled,omitempty"`
-	DefaultReviewStatus bool `json:"defaultReviewStatus,omitempty"`
+	Enabled             *bool `json:"enabled,omitempty"` // nil = enabled by default; false = opt out
+	DefaultReviewStatus bool  `json:"defaultReviewStatus,omitempty"`
 }
 
 // CrewNotifyRuleConfig configures one crew notification routing rule (Phase 4).

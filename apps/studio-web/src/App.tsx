@@ -682,7 +682,7 @@ export function App() {
     [reviews, catalogIdSet],
   );
   const docsEnabled = activeProjectSummary?.docsEnabled !== false;
-  const tasksEnabled = Boolean(activeProjectSummary?.tasksEnabled);
+  const tasksEnabled = activeProjectSummary?.tasksEnabled !== false;
   const showHubTab = Boolean(projectsMeta?.hubMode || (projectsMeta?.projects.length ?? 0) > 1);
   const topTabs: Array<{ id: NavTab; label: string; badge?: number; badgeTone?: string }> = [
     ...(showHubTab ? [{ id: 'hub' as NavTab, label: '🌐 Hub', badge: projectsMeta?.projects.length }] : []),

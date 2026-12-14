@@ -26,6 +26,7 @@ func TestHandoffPMOverviewAndHubRollup(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	disabled := false
 	cfgA := &config.ProjectConfig{
 		Schema:  config.ProjectSchema,
 		Project: "proj-a",
@@ -36,8 +37,7 @@ func TestHandoffPMOverviewAndHubRollup(t *testing.T) {
 			ConceptImages: filepath.Join(dirA, ".asset-studio", "concepts"),
 		},
 		ProjectManagement: &config.ProjectManagementConfig{
-			Meta:  &config.ProjectMetaConfig{Description: "Primary solo game", Status: "active", Tags: []string{"game"}},
-			Tasks: &config.TasksConfig{Enabled: true},
+			Meta: &config.ProjectMetaConfig{Description: "Primary solo game", Status: "active", Tags: []string{"game"}},
 		},
 	}
 	cfgB := &config.ProjectConfig{
@@ -48,6 +48,9 @@ func TestHandoffPMOverviewAndHubRollup(t *testing.T) {
 		Stores: config.StoresConfig{
 			SQLite:        filepath.Join(dirB, ".asset-studio", "studio.sqlite3"),
 			ConceptImages: filepath.Join(dirB, ".asset-studio", "concepts"),
+		},
+		ProjectManagement: &config.ProjectManagementConfig{
+			Tasks: &config.TasksConfig{Enabled: &disabled},
 		},
 	}
 
