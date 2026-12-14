@@ -29,6 +29,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
+	"github.com/FuzzySlipper/asset-studio/internal/playtest"
 	"github.com/FuzzySlipper/asset-studio/internal/plugins"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 	"github.com/FuzzySlipper/asset-studio/internal/style"
@@ -81,6 +82,7 @@ type Options struct {
 	HubMode        bool
 	HubFile        string
 	HubConfig      *config.HubConfig
+	Playtest       *playtest.Manager // Optional override for Hub Playtest manager (defaults to XDG dirs)
 }
 
 // Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
@@ -107,6 +109,7 @@ type Server struct {
 	pmHub             *pmEventHub
 	scheduler         *jobs.Scheduler
 	pipelines         *pipelines.Runner
+	playtest          *playtest.Manager
 	startedAt         time.Time
 	mux               *http.ServeMux
 
@@ -148,6 +151,10 @@ func New(opts Options) (*Server, error) {
 		localAPIURL = publicURL
 	}
 	sched := jobs.NewScheduler(2)
+	ptMgr := opts.Playtest
+	if ptMgr == nil {
+		ptMgr = playtest.NewManager()
+	}
 	s := &Server{
 		projects:          make(map[string]*ProjectRuntime, len(opts.Projects)),
 		projectOrder:      make([]string, 0, len(opts.Projects)),
@@ -168,6 +175,7 @@ func New(opts Options) (*Server, error) {
 		pmHub:             newPMEventHub(),
 		scheduler:         sched,
 		pipelines:         pipelines.NewRunner(repoRoot, sched),
+		playtest:          ptMgr,
 		startedAt:         time.Now().UTC(),
 		mux:               http.NewServeMux(),
 	}
@@ -248,8 +256,11 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
-// Close shuts down all SQLite stores, plugin sidecars, worktrees, and background jobs cleanly.
+// Close shuts down all SQLite stores, plugin sidecars, worktrees, playtest hosts, and background jobs cleanly.
 func (s *Server) Close() {
+	if s.playtest != nil {
+		s.playtest.Close()
+	}
 	s.closeAllWorktrees()
 	if s.scheduler != nil {
 		s.scheduler.Close()
@@ -273,6 +284,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
 	s.mux.HandleFunc("/api/v1/hub/overview", s.handleHubOverview)
 	s.mux.HandleFunc("/api/v1/hub/settings", s.handleHubSettings)
+	s.registerPlaytestRoutes()
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
 	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)
@@ -324,27 +336,32 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 		sort.Strings(roMounts)
+		ptInfo := playtest.DetectProject(rt.Config.RootDir)
 		entry := map[string]any{
-			"id":                   rt.Config.Project,
-			"title":                rt.Config.Title,
-			"rootDir":              rt.Config.RootDir,
-			"style":                rt.Config.Style,
-			"plugins":              rt.Config.Plugins,
-			"dataCollections":      rt.Config.DataCollections,
-			"linkifiers":           rt.Config.Linkifiers,
-			"freshnessCount":       len(rt.Config.Freshness),
-			"toolJobs":             rt.Config.ToolJobs,
-			"hasFeed":              true,
-			"readOnlyMounts":       roMounts,
-			"mountTextureBases":    mountTextureBases,
-			"categoryTextureBases": categoryTextureBases,
-			"worktreesEnabled":     rt.Config.Worktrees != nil && rt.Config.Worktrees.Enabled,
-			"docsEnabled":          rt.Docs != nil && rt.Docs.Enabled(),
-			"docsWritable":         rt.Docs != nil && rt.Docs.Writable(),
-			"tasksEnabled":         tasksEnabledFor(rt.Config),
-			"crewEnabled":          rt.Crew != nil && rt.Crew.Enabled(),
-			"crewScope":            crewScopeFor(rt.Config),
-			"projectManagement":    rt.Config.ProjectManagement,
+			"id":                      rt.Config.Project,
+			"title":                   rt.Config.Title,
+			"rootDir":                 rt.Config.RootDir,
+			"style":                   rt.Config.Style,
+			"plugins":                 rt.Config.Plugins,
+			"dataCollections":         rt.Config.DataCollections,
+			"linkifiers":              rt.Config.Linkifiers,
+			"freshnessCount":          len(rt.Config.Freshness),
+			"toolJobs":                rt.Config.ToolJobs,
+			"hasFeed":                 true,
+			"readOnlyMounts":          roMounts,
+			"mountTextureBases":       mountTextureBases,
+			"categoryTextureBases":    categoryTextureBases,
+			"worktreesEnabled":        rt.Config.Worktrees != nil && rt.Config.Worktrees.Enabled,
+			"docsEnabled":             rt.Docs != nil && rt.Docs.Enabled(),
+			"docsWritable":            rt.Docs != nil && rt.Docs.Writable(),
+			"tasksEnabled":            tasksEnabledFor(rt.Config),
+			"crewEnabled":             rt.Crew != nil && rt.Crew.Enabled(),
+			"crewScope":               crewScopeFor(rt.Config),
+			"projectManagement":       rt.Config.ProjectManagement,
+			"playtestEnabled":         ptInfo.Enabled,
+			"playtestWorkspace":       ptInfo.WorkspaceRoot,
+			"playtestDefaultCampaign": ptInfo.DefaultCampaign,
+			"playtestCampaigns":       ptInfo.Campaigns,
 		}
 		if rt.Config.ExternalCMS != nil && rt.Config.ExternalCMS.BaseURL != "" {
 			entry["externalCms"] = rt.Config.ExternalCMS

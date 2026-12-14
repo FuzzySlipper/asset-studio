@@ -66,6 +66,7 @@ import { TasksView } from './TasksView.js';
 import { ProjectHomeSection } from './ProjectHomeSection.js';
 import { HubOverviewView } from './HubOverviewView.js';
 import { HubSettingsView } from './HubSettingsView.js';
+import { PlaytestView } from './PlaytestView.js';
 import { applyStudioTheme } from './themes.js';
 import type { DataCollectionConfig, LinkifierRule } from '@asset-studio/editor-data';
 import type { FreshnessReport } from '@asset-studio/plugin-kit';
@@ -649,8 +650,12 @@ export function App() {
   const staleCount = Object.values(reviews).filter((r) => r.stale).length;
   const samplingClass = pixelated ? 'sampling-nearest' : 'sampling-linear';
 
+  const playtestEnabled = Boolean(activeProjectSummary?.playtestEnabled);
   const tabPlugins = (activeProjectSummary?.plugins ?? []).filter(
-    (p) => Boolean(p.uiModule) && (!p.slots || p.slots.some((s) => s === 'tab' || s === 'sidebar-tab' || s === 'playtest' || s === 'page')),
+    (p) =>
+      Boolean(p.uiModule) &&
+      !(playtestEnabled && p.id === 'rusty-tales') &&
+      (!p.slots || p.slots.some((s) => s === 'tab' || s === 'sidebar-tab' || s === 'playtest' || s === 'page')),
   );
   // S-A2: Keep top bar uncluttered on multi-plugin projects (3+ plugins stay grouped in sidebar unless pinToTopBar: true).
   const topBarPlugins = tabPlugins.filter((p) => {
@@ -698,6 +703,7 @@ export function App() {
     ...(tasksEnabled ? [{ id: 'tasks' as NavTab, label: 'Tasks', badge: taskCounts?.open ? taskCounts.open : undefined }] : []),
     { id: 'feed', label: '📡 Feed' },
     { id: 'pipelines', label: 'Pipelines' },
+    ...(playtestEnabled ? [{ id: 'playtest' as NavTab, label: '🎮 Playtest' }] : []),
     ...topBarPlugins.map((p) => ({
       id: `plugin:${p.id}` as NavTab,
       label: `${p.icon ? `${p.icon} ` : '🧩 '}${p.tabLabel || p.label}`,
@@ -1983,6 +1989,8 @@ export function App() {
               </div>
               <AttachmentStudioView projectId={route.project} records={records} initialId={route.editorItem} onToast={showToast} />
             </div>
+          ) : (route.tab === 'playtest' || (playtestEnabled && route.tab === 'plugin:rusty-tales')) && activeProjectSummary ? (
+            <PlaytestView project={activeProjectSummary} onToast={showToast} />
           ) : route.tab.startsWith('plugin:') ? (
             <PluginTabView
               projectId={effectiveProject}

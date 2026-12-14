@@ -7,6 +7,7 @@ export type NavTab =
   | 'catalog'
   | 'feed'
   | 'pipelines'
+  | 'playtest'
   | 'concepts'
   | 'reviews'
   | 'provenance'
@@ -32,6 +33,7 @@ const VALID_TABS = new Set<string>([
   'catalog',
   'feed',
   'pipelines',
+  'playtest',
   'concepts',
   'reviews',
   'provenance',

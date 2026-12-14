@@ -70,6 +70,91 @@ export function effectiveProjectId(projectId: string, wt?: string): string {
   return `${projectId}@${cleanWt}`;
 }
 
+export interface PlaytestCampaignInfo {
+  id: string;
+  name?: string;
+  dir?: string;
+  builtIn?: boolean;
+}
+
+export interface PlaytestStageMetadata {
+  StagedAtUtc?: string;
+  GitCommit?: string;
+  GameProject?: string;
+  BindHost?: string;
+  Configuration?: string;
+  HostBinary?: string;
+}
+
+export interface PlaytestStageStatus {
+  ready: boolean;
+  stageDir: string;
+  productJson: string;
+  hostBinary?: string;
+  metadata?: PlaytestStageMetadata;
+  error?: string;
+  canRefresh?: boolean;
+  refreshSource?: string;
+}
+
+export interface PlaytestSessionSummary {
+  id: string;
+  instance: string;
+  label: string;
+  source: 'hub-warm' | 'hub-isolated' | 'staged' | 'rusty-dev';
+  hubManaged: boolean;
+  pid: number;
+  port: number;
+  originUrl: string;
+  streamUrl: string;
+  workspaces?: string[];
+  persistenceRoot?: string;
+  logPath?: string;
+  startedAtUtc?: string;
+  projectId?: string;
+  campaign?: string;
+}
+
+export interface PlaytestStatusPayload {
+  stage: PlaytestStageStatus;
+  warmSession?: PlaytestSessionSummary;
+  sessions: PlaytestSessionSummary[];
+  project?: {
+    enabled: boolean;
+    workspaceRoot?: string;
+    defaultCampaign?: string;
+    campaigns?: PlaytestCampaignInfo[];
+  };
+  activeCampaigns?: string[];
+  activeState?: unknown;
+  activeWorkspace?: unknown;
+  refreshingStage?: boolean;
+  lastStageOutput?: string;
+  lastStageError?: string;
+}
+
+export interface PlaytestStartResult {
+  session: PlaytestSessionSummary;
+  streamUrl: string;
+  reusedWarmHost: boolean;
+  elapsedMs: number;
+  campaigns?: string[];
+  activeCampaign?: string;
+  workspace?: unknown;
+  state?: unknown;
+  startOutput?: unknown;
+  warning?: string;
+}
+
+export interface PlaytestCommandResult {
+  ok: boolean;
+  instance: string;
+  command: string;
+  output?: unknown;
+  raw?: string;
+  error?: string;
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -96,6 +181,10 @@ export interface ProjectSummary {
   tasksEnabled?: boolean;
   crewEnabled?: boolean;
   crewScope?: string;
+  playtestEnabled?: boolean;
+  playtestWorkspace?: string;
+  playtestDefaultCampaign?: string;
+  playtestCampaigns?: PlaytestCampaignInfo[];
   projectManagement?: {
     meta?: {
       description?: string;
