@@ -2,6 +2,10 @@
 
 Modular, multi-project asset viewing, parametric authoring, CMS/review, and pipeline orchestration workbench built on **TypeScript + Go** (with optional Rust `crates/rvdtm` GPU batch baking and quarantined stateless `workers/py/` compute kernels).
 
+Built to integrate directly with **[Rusty Tales](https://github.com/FuzzySlipper/rusty-tales)** — serving multi-project Hub overviews, active work/tasks, docs, review feeds, and live playtest tabs for Tales module repositories (`asset-studio.json`), alongside zero-server Web Component viewers embedded into `tales workbench`.
+
+![Asset Studio Hub — Multi-project overview, active work, and Rusty Tales module editors](docs/images/asset-studio-hub.jpg)
+
 ## Workspace Layout
 
 - `packages/` — Independently importable TypeScript packages (`@asset-studio/*`):
