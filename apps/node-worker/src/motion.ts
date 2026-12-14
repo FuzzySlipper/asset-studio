@@ -6,6 +6,7 @@ import path from 'node:path';
 import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-studio/parahuman';
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
+  auditGlbAnimation,
   buildFpsWeaponProxy,
   buildGripAnimationClip,
   compareMotionToClip,
@@ -13,6 +14,7 @@ import {
   defaultGripRecipeForProp,
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
+  extractSkeletonFromGlbScene,
   GRIP_RECIPES,
   HAND_GRIP_PRESETS,
   loadGlbAsset,
@@ -84,6 +86,8 @@ export const MOTION_METHODS = new Set([
   'motion.extract',
   'motion.compare',
   'motion.grip',
+  'motion.auditGlb',
+  'motion.retarget',
 ]);
 
 export async function handleMotion(
@@ -344,6 +348,124 @@ export async function handleMotion(
     };
   }
 
+  if (method === 'motion.auditGlb') {
+    const glbPath = typeof params.glbPath === 'string' ? params.glbPath.trim() : '';
+    if (!glbPath) throw new Error('motion.auditGlb requires params.glbPath');
+    const { abs, buffer } = readFileArrayBuffer(glbPath);
+    let referenceGlbBuffer: ArrayBuffer | undefined;
+    let referenceRigAbs: string | undefined;
+    if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+      const ref = readFileArrayBuffer(params.referenceRig.trim());
+      referenceRigAbs = ref.abs;
+      referenceGlbBuffer = ref.buffer;
+    }
+    const report = await withSilentStdout(() =>
+      auditGlbAnimation(buffer, {
+        targetRig: typeof params.targetRig === 'string' && params.targetRig.trim() ? params.targetRig.trim() : 'mixamo-22',
+        clipName: typeof params.clip === 'string' && params.clip.trim() ? params.clip.trim() : undefined,
+        loop: params.loop === true,
+        fps: typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30,
+        referenceGlbBuffer,
+      }),
+    );
+    return {
+      ...report,
+      glbPath: abs,
+      referenceRig: referenceRigAbs,
+    };
+  }
+
+  if (method === 'motion.retarget') {
+    const inGlb = typeof params.inGlb === 'string' ? params.inGlb.trim() : '';
+    const outPath = typeof params.out === 'string' ? params.out.trim() : '';
+    if (!inGlb) throw new Error('motion.retarget requires params.inGlb');
+    if (!outPath) throw new Error('motion.retarget requires params.out');
+
+    const { abs: inAbs, buffer } = readFileArrayBuffer(inGlb);
+    const loaded = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+    const extracted = extractSkeletonFromGlbScene(loaded.scene, loaded.skeletons, loaded.animations);
+    if (!extracted) {
+      throw new Error(`motion.retarget: ${inAbs} contains no skeleton or animated bone hierarchy`);
+    }
+    if (loaded.animations.length === 0) {
+      throw new Error(`motion.retarget: ${inAbs} contains no animation clips`);
+    }
+
+    const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
+      typeof params.rig === 'string' && params.rig.trim() ? params.rig : 'mixamo-22',
+    );
+    const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
+
+    // Select clips: explicit --clips list, single --clip name, --all-clips, or first clip
+    let chosen = loaded.animations;
+    if (Array.isArray(params.clips) && params.clips.length > 0) {
+      const want = new Set(params.clips.map((c) => String(c).trim().toLowerCase()).filter(Boolean));
+      chosen = loaded.animations.filter((c) => want.has(c.name.toLowerCase()));
+      if (chosen.length === 0) {
+        throw new Error(
+          `motion.retarget: none of --clips matched in ${inAbs} (available: ${loaded.animations.map((c) => c.name).join(', ')})`,
+        );
+      }
+    } else if (typeof params.clip === 'string' && params.clip.trim()) {
+      const targetName = params.clip.trim().toLowerCase();
+      chosen = loaded.animations.filter((c) => c.name.toLowerCase() === targetName);
+      if (chosen.length === 0) {
+        throw new Error(
+          `motion.retarget: clip "${params.clip}" not found in ${inAbs} (available: ${loaded.animations.map((c) => c.name).join(', ')})`,
+        );
+      }
+    } else if (params.allClips !== true && loaded.animations.length > 1) {
+      chosen = [loaded.animations[0]];
+    }
+
+    let referenceSkeleton: import('three').Skeleton | undefined;
+    let referenceGlbBuffer: ArrayBuffer | undefined;
+    if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+      const ref = readFileArrayBuffer(params.referenceRig.trim());
+      referenceGlbBuffer = ref.buffer;
+      const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
+      const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
+      if (refExt) referenceSkeleton = refExt.skeleton;
+    }
+
+    const outGlb = await withSilentStdout(() =>
+      exportSkeletonOnlyClipsGlb(
+        extracted.skeleton,
+        chosen.map((clip) => ({ clip })),
+        {
+          rig: rigProfile,
+          fps,
+          keepDigitsNeutral: params.keepDigitsNeutral === true,
+          referenceSkeleton,
+          assetExtras: { sourceGlb: path.basename(inAbs) },
+        },
+      ),
+    );
+
+    const outAbs = path.resolve(outPath);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    fs.writeFileSync(outAbs, Buffer.from(outGlb));
+
+    const audit = await withSilentStdout(() =>
+      auditGlbAnimation(outGlb, {
+        targetRig: rigProfile,
+        fps,
+        referenceGlbBuffer,
+      }),
+    );
+
+    return {
+      ok: audit.ok,
+      inGlb: inAbs,
+      out: outAbs,
+      rig: rigProfile,
+      bytes: outGlb.byteLength,
+      clips: chosen.map((c) => ({ name: c.name, duration: Math.round(c.duration * 1000) / 1000 })),
+      availableClips: loaded.animations.map((c) => c.name),
+      audit,
+    };
+  }
+
   if (method === 'motion.extract') {
     const glbPath = typeof params.glbPath === 'string' ? params.glbPath : '';
     if (!glbPath) throw new Error('motion.extract requires params.glbPath');
@@ -466,8 +588,8 @@ export async function handleMotion(
   let out = typeof params.out === 'string' ? params.out : '';
   if (!out && !projectDir) throw new Error('motion.bake requires params.out (GLB path) or params.projectDir');
 
-  const skeletonOnly = params.skeletonOnly === true;
   const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(typeof params.rig === 'string' ? params.rig : undefined);
+  const skeletonOnly = params.skeletonOnly === true || rigProfile === 'mixamo-22';
   const keepDigitsNeutral = params.keepDigitsNeutral === true;
 
   // Support multi-clip batch (`params.clips` = array of `{ spec, specPath }` or paths) or single spec
@@ -535,10 +657,19 @@ export async function handleMotion(
 
   let glb: ArrayBuffer;
   if (skeletonOnly) {
-    glb = await exportSkeletonOnlyClipsGlb(
-      human.skeleton.skeleton,
-      bakedClips.map((b) => ({ clip: b.clip, extras: b.extras })),
-      { rig: rigProfile, keepDigitsNeutral },
+    let referenceSkeleton: import('three').Skeleton | undefined;
+    if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+      const ref = readFileArrayBuffer(params.referenceRig.trim());
+      const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
+      const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
+      if (refExt) referenceSkeleton = refExt.skeleton;
+    }
+    glb = await withSilentStdout(() =>
+      exportSkeletonOnlyClipsGlb(
+        human.skeleton.skeleton,
+        bakedClips.map((b) => ({ clip: b.clip, extras: b.extras })),
+        { rig: rigProfile, keepDigitsNeutral, fps: primary.spec.fps ?? 30, referenceSkeleton },
+      ),
     );
   } else {
     const rawGlb = await exportGLB(human.root, {

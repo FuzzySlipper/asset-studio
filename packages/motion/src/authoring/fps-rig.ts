@@ -18,17 +18,37 @@ import {
   type Object3D,
   Quaternion,
   QuaternionKeyframeTrack,
-  type Skeleton,
+  Skeleton,
   Vector3,
   VectorKeyframeTrack,
 } from 'three';
 
-export type MotionBakeRigProfile = 'mpfb-123' | 'mpfb-57-fps' | 'fps-57' | 'fps-56' | 'first-person';
+import {
+  buildCanonicalMixamo22Skeleton,
+  ensureQuaternionContinuity,
+  MIXAMO_22_BONE_NAMES,
+  MIXAMO_22_BONE_SPECS,
+  normalizeSourceRigForRetarget,
+} from './mixamo-rig.js';
+import { retargetClipBetweenSkeletons } from '../pack-loader.js';
 
-export function normalizeBakeRigProfile(rig?: string): 'mpfb-123' | 'mpfb-57-fps' {
+export type MotionBakeRigProfile =
+  | 'mpfb-123'
+  | 'mpfb-57-fps'
+  | 'fps-57'
+  | 'fps-56'
+  | 'first-person'
+  | 'mixamo-22'
+  | 'mixamo-22+eyes'
+  | 'mixamo';
+
+export function normalizeBakeRigProfile(rig?: string): 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22' {
   const r = (rig ?? '').trim().toLowerCase();
   if (r === 'mpfb-57-fps' || r === 'fps-57' || r === 'fps-56' || r === 'first-person' || r === 'fps') {
     return 'mpfb-57-fps';
+  }
+  if (r === 'mixamo-22' || r === 'mixamo-22+eyes' || r === 'mixamo' || r === 'mixamo22') {
+    return 'mixamo-22';
   }
   return 'mpfb-123';
 }
@@ -128,6 +148,10 @@ export interface SkeletonPackExportOptions {
   rig?: MotionBakeRigProfile;
   /** Strip digit bone tracks so engine-side weapon grip shaping controls fingers (`digits: "Look"`). */
   keepDigitsNeutral?: boolean;
+  /** Target sample rate when retargeting to `mixamo-22` (default 30). */
+  fps?: number;
+  /** Optional custom reference skeleton (e.g. a project Mixamo GLB) to target when exporting `mixamo-22`. */
+  referenceSkeleton?: Skeleton;
   /** Optional top-level glTF `asset.extras` metadata. */
   assetExtras?: Record<string, unknown>;
 }
@@ -306,6 +330,9 @@ export function stripDigitTracks(clip: AnimationClip): AnimationClip {
  */
 export function buildSkeletonOnlyRoot(sourceSkeleton: Skeleton, rig: MotionBakeRigProfile = 'mpfb-123'): Group {
   const norm = normalizeBakeRigProfile(rig);
+  if (norm === 'mixamo-22') {
+    return buildCanonicalMixamo22Skeleton().root;
+  }
   const rootGroup = new Group();
   rootGroup.name = norm === 'mpfb-57-fps' ? 'ParahumanMPFB57FPSRig' : 'ParahumanMPFB123Rig';
   const srcByName = new Map<string, Bone>(sourceSkeleton.bones.map((b) => [b.name, b]));
@@ -366,9 +393,12 @@ export function patchGlbExtras(
   options: {
     assetExtras?: Record<string, unknown>;
     animationExtras?: Array<Record<string, unknown> | undefined>;
+    /** Optional exact node name restorations (`sanitizedName -> canonicalName`, e.g. `mixamorigHips -> mixamorig:Hips`). */
+    nodeRenames?: Record<string, string>;
   },
 ): ArrayBuffer {
-  if (!options.assetExtras && !options.animationExtras?.some(Boolean)) return glbBuffer;
+  const hasRenames = Boolean(options.nodeRenames && Object.keys(options.nodeRenames).length > 0);
+  if (!options.assetExtras && !options.animationExtras?.some(Boolean) && !hasRenames) return glbBuffer;
   const view = new DataView(glbBuffer);
   if (glbBuffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
     return glbBuffer;
@@ -378,6 +408,7 @@ export function patchGlbExtras(
   const doc = JSON.parse(new TextDecoder().decode(jsonBytes)) as {
     asset?: { extras?: Record<string, unknown> };
     animations?: Array<{ extras?: Record<string, unknown> }>;
+    nodes?: Array<{ name?: string }>;
   };
 
   if (options.assetExtras) {
@@ -389,6 +420,13 @@ export function patchGlbExtras(
       const ex = options.animationExtras[i];
       if (ex && Object.keys(ex).length > 0) {
         doc.animations[i].extras = { ...(doc.animations[i].extras ?? {}), ...ex };
+      }
+    }
+  }
+  if (hasRenames && Array.isArray(doc.nodes)) {
+    for (const node of doc.nodes) {
+      if (node.name && options.nodeRenames![node.name]) {
+        node.name = options.nodeRenames![node.name];
       }
     }
   }
@@ -428,16 +466,123 @@ export async function exportSkeletonOnlyClipsGlb(
   options: SkeletonPackExportOptions = {},
 ): Promise<ArrayBuffer> {
   const rig = normalizeBakeRigProfile(options.rig);
-  const skelRoot = buildSkeletonOnlyRoot(sourceSkeleton, rig);
+  let skelRoot: Group;
+  let exportClips: AnimationClip[];
+  let nodeRenames: Record<string, string> | undefined;
+  let exportedBoneCount = sourceSkeleton.bones.length;
 
-  const exportClips = clips.map((entry) => {
-    if (rig === 'mpfb-57-fps') {
-      return remapClipToFps57(entry.clip, sourceSkeleton, {
-        keepDigitsNeutral: options.keepDigitsNeutral,
-      });
+  if (rig === 'mixamo-22') {
+    const built = buildCanonicalMixamo22Skeleton();
+    skelRoot = built.root;
+    const targetSkel = options.referenceSkeleton ?? built.skeleton;
+    exportedBoneCount = MIXAMO_22_BONE_SPECS.length;
+
+    // If a custom referenceSkeleton was provided, clone its 22 Mixamo joints onto skelRoot
+    if (options.referenceSkeleton) {
+      skelRoot = new Group();
+      skelRoot.name = 'Mixamo22Rig';
+      const refByNorm = new Map<string, Bone>();
+      for (const b of options.referenceSkeleton.bones) {
+        refByNorm.set(b.name.replace(/:/g, '').toLowerCase(), b);
+      }
+      const clonedByName = new Map<string, Bone>();
+      for (const spec of MIXAMO_22_BONE_SPECS) {
+        const refB = refByNorm.get(spec.name.replace(/:/g, '').toLowerCase());
+        const dst = new Bone();
+        dst.name = spec.name;
+        if (refB) {
+          const refPar = spec.parent ? refByNorm.get(spec.parent.replace(/:/g, '').toLowerCase()) ?? null : null;
+          const rel = relativeTransform(refB, refPar);
+          dst.position.copy(rel.pos);
+          dst.quaternion.copy(rel.quat);
+          dst.scale.set(1, 1, 1);
+        } else {
+          const fb = built.bones[spec.index];
+          dst.position.copy(fb.position);
+          dst.quaternion.copy(fb.quaternion);
+        }
+        if (spec.parent && clonedByName.has(spec.parent)) {
+          clonedByName.get(spec.parent)!.add(dst);
+        } else {
+          skelRoot.add(dst);
+        }
+        clonedByName.set(spec.name, dst);
+      }
+      skelRoot.updateMatrixWorld(true);
     }
-    return options.keepDigitsNeutral ? stripDigitTracks(entry.clip) : entry.clip.clone();
-  });
+
+    // Build a clean Skeleton directly on skelRoot's bones for swing-twist retargeting
+    const dstBones: Bone[] = [];
+    skelRoot.traverse((o) => {
+      if ((o as Bone).isBone) dstBones.push(o as Bone);
+    });
+    const dstSkel = new Skeleton(dstBones);
+    dstSkel.calculateInverses();
+
+    // Retarget every clip onto the Mixamo-22 bind skeleton (using normalized world-metres source)
+    const fps = options.fps && options.fps > 0 ? options.fps : 30;
+    const retargetedClips: AnimationClip[] = [];
+    for (const entry of clips) {
+      const norm = normalizeSourceRigForRetarget(sourceSkeleton, entry.clip);
+      const srcTop = norm.skeleton.bones[0]?.parent ?? norm.skeleton.bones[0] ?? skelRoot;
+      const ret = retargetClipBetweenSkeletons(
+        norm.clip,
+        srcTop,
+        norm.skeleton,
+        skelRoot,
+        dstSkel,
+        { fps, clipName: entry.clip.name },
+      );
+      const smooth = ensureQuaternionContinuity(ret.clip);
+      // Keep only tracks belonging to the 22 Mixamo joints (strip any stray non-Mixamo tracks)
+      const keptTracks = smooth.tracks.filter((tr) => {
+        const dot = tr.name.lastIndexOf('.');
+        const bName = dot > 0 ? tr.name.slice(0, dot) : tr.name;
+        return MIXAMO_22_BONE_NAMES.has(bName);
+      });
+      retargetedClips.push(new AnimationClip(smooth.name, smooth.duration, keptTracks));
+    }
+
+    // Three.js GLTFExporter's PropertyBinding.parseTrackName treats ':' as a namespace separator and
+    // silently drops "mixamorig:Hips.quaternion" tracks! Export with sanitized names ("mixamorigHips")
+    // and restore exact "mixamorig:Hips" node names in the GLB JSON chunk via patchGlbExtras.
+    nodeRenames = {};
+    for (const b of dstBones) {
+      const safe = b.name.replace(/:/g, '');
+      if (safe !== b.name) {
+        nodeRenames[safe] = b.name;
+        b.name = safe;
+      }
+    }
+    exportClips = retargetedClips.map((c) => {
+      const renamed = c.tracks.map((tr) => {
+        const cloned = tr.clone();
+        const dot = cloned.name.lastIndexOf('.');
+        if (dot > 0) {
+          const bName = cloned.name.slice(0, dot);
+          const prop = cloned.name.slice(dot);
+          cloned.name = `${bName.replace(/:/g, '')}${prop}`;
+        }
+        return cloned;
+      });
+      return new AnimationClip(c.name, c.duration, renamed);
+    });
+    void targetSkel;
+  } else {
+    skelRoot = buildSkeletonOnlyRoot(sourceSkeleton, rig);
+    exportedBoneCount = rig === 'mpfb-57-fps' ? MPFB_57_FPS_BONE_SPECS.length : sourceSkeleton.bones.length;
+    exportClips = clips.map((entry) => {
+      if (rig === 'mpfb-57-fps') {
+        return ensureQuaternionContinuity(
+          remapClipToFps57(entry.clip, sourceSkeleton, {
+            keepDigitsNeutral: options.keepDigitsNeutral,
+          }),
+        );
+      }
+      const base = options.keepDigitsNeutral ? stripDigitTracks(entry.clip) : entry.clip.clone();
+      return ensureQuaternionContinuity(base);
+    });
+  }
 
   const rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {
     const exporter = new GLTFExporter();
@@ -453,9 +598,10 @@ export async function exportSkeletonOnlyClipsGlb(
   });
 
   return patchGlbExtras(rawGlb, {
+    nodeRenames,
     assetExtras: {
       rigProfile: rig,
-      boneCount: rig === 'mpfb-57-fps' ? MPFB_57_FPS_BONE_SPECS.length : sourceSkeleton.bones.length,
+      boneCount: exportedBoneCount,
       skeletonOnly: true,
       ...(options.assetExtras ?? {}),
     },

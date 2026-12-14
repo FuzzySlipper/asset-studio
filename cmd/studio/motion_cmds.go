@@ -18,14 +18,14 @@ import (
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare|grip> [flags]
+	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare|grip|audit-glb|retarget> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
   validate <spec.motion.json> [--preset P] [--strict] [--fps] [--fps-fov 75] [--fps-near 0.05] [--prop sword|pistol|rifle] [--no-diagnostics] [--json]
       Compile and run the spec; report errors, clamps, body overlaps, and optional FPS eye-clearance/framing checks.
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
-       [--skeleton-only] [--rig mpfb-123|mpfb-57-fps] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
+       [--skeleton-only] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
       Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
   preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
           [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless] [--fps-fov 75] [--fps-near 0.05]
@@ -44,7 +44,11 @@ func runMotion(args []string) error {
        [--pick x,y,z] [--handle-axis x,y,z] [--recipe-json parahuman.json] [--rig-glb character.glb]
        [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-glb grip.glb]
        [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
-      Auto-detect weapon handle, seat flush into palm, and solve contact-driven per-phalanx finger grip.`
+      Auto-detect weapon handle, seat flush into palm, and solve contact-driven per-phalanx finger grip.
+  audit-glb <clip.glb> [--clip NAME] [--target-rig mixamo-22|mpfb-57-fps|mpfb-123] [--reference-rig ref.glb] [--loop] [--fps 30] [--json]
+      Audit any imported or baked GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, foot-floor clipping, loop seams, and angular spikes.
+  retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips] [--rig mixamo-22|mpfb-57-fps|mpfb-123] [--reference-rig ref.glb] [--fps 30] [--json]
+      Retarget clips directly from any humanoid GLB (UAL, Mixamo-FBX, Viggle, MPFB2) onto a clean runtime skeleton pack (default mixamo-22) and audit the result.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -90,6 +94,7 @@ func runMotion(args []string) error {
 			"--surface": true, "-surface": true,
 			"--quality": true, "-quality": true,
 			"--rig": true, "-rig": true,
+			"--reference-rig": true, "-reference-rig": true,
 			"--clips": true, "-clips": true,
 			"--prop": true, "-prop": true,
 			"--fps-fov": true, "-fps-fov": true,
@@ -106,7 +111,8 @@ func runMotion(args []string) error {
 		fpsNear := fs.Float64("fps-near", 0.05, "FPS near clip plane in metres (validate --fps)")
 		propPreset := fs.String("prop", "none", "Optional held weapon proxy for FPS validation (none|sword|pistol|rifle|axe|dagger)")
 		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
-		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for --skeleton-only bake (mpfb-123|mpfb-57-fps; aliases: first-person, fps-57, fps-56)")
+		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for bake (mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
+		referenceRig := fs.String("reference-rig", "", "Optional reference Mixamo GLB bind pose when baking --rig mixamo-22")
 		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
 		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex when baking with mesh (e.g. 4)")
@@ -180,6 +186,13 @@ func runMotion(args []string) error {
 			params["skeletonOnly"] = *skeletonOnly
 			params["rig"] = *rigProfile
 			params["keepDigitsNeutral"] = *keepDigitsNeutral
+			if strings.TrimSpace(*referenceRig) != "" {
+				abs, err := filepath.Abs(strings.TrimSpace(*referenceRig))
+				if err != nil {
+					return err
+				}
+				params["referenceRig"] = abs
+			}
 			if *maxWeights > 0 {
 				params["maxWeights"] = *maxWeights
 			}
@@ -540,6 +553,153 @@ func runMotion(args []string) error {
 		}
 		if p, ok := out["outGlb"].(string); ok && p != "" {
 			fmt.Printf("  grip.glb: %s\n", p)
+		}
+		return nil
+
+	case "audit-glb":
+		takes := map[string]bool{
+			"--clip": true, "-clip": true,
+			"--target-rig": true, "-target-rig": true,
+			"--rig": true, "-rig": true,
+			"--reference-rig": true, "-reference-rig": true,
+			"--fps": true, "-fps": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion audit-glb", flag.ExitOnError)
+		clipName := fs.String("clip", "", "Optional single clip name to audit (default: all clips)")
+		targetRig := fs.String("target-rig", "mixamo-22", "Target runtime skeleton (mixamo-22|mpfb-57-fps|mpfb-123)")
+		rigAlias := fs.String("rig", "", "Alias for --target-rig")
+		referenceRig := fs.String("reference-rig", "", "Optional reference GLB whose rest pose overrides canonical bind pose")
+		loopCheck := fs.Bool("loop", false, "Force loop seam checks on all audited clips")
+		fps := fs.Float64("fps", 30, "Sampling FPS for FK checks")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 {
+			return fmt.Errorf("motion audit-glb: expected one GLB path")
+		}
+		glbAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(glbAbs); err != nil {
+			return fmt.Errorf("motion audit-glb: %w", err)
+		}
+		rigVal := *targetRig
+		if strings.TrimSpace(*rigAlias) != "" {
+			rigVal = *rigAlias
+		}
+		params := map[string]any{
+			"glbPath":   glbAbs,
+			"targetRig": rigVal,
+			"loop":      *loopCheck,
+			"fps":       *fps,
+		}
+		if strings.TrimSpace(*clipName) != "" {
+			params["clip"] = strings.TrimSpace(*clipName)
+		}
+		if strings.TrimSpace(*referenceRig) != "" {
+			refAbs, err := filepath.Abs(strings.TrimSpace(*referenceRig))
+			if err != nil {
+				return err
+			}
+			params["referenceRig"] = refAbs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.auditGlb", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			if err := writeJSON(out); err != nil {
+				return err
+			}
+		} else {
+			printMotionAuditGlb(out)
+		}
+		if ok, _ := out["ok"].(bool); !ok {
+			os.Exit(1)
+		}
+		return nil
+
+	case "retarget":
+		takes := map[string]bool{
+			"--out": true, "-out": true,
+			"--clip": true, "-clip": true,
+			"--clips": true, "-clips": true,
+			"--rig": true, "-rig": true,
+			"--reference-rig": true, "-reference-rig": true,
+			"--fps": true, "-fps": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion retarget", flag.ExitOnError)
+		outPath := fs.String("out", "", "Output skeleton-only GLB path (required)")
+		clipName := fs.String("clip", "", "Single clip name to retarget (default: first clip)")
+		clipsArg := fs.String("clips", "", "Comma-separated clip names to retarget into one pack")
+		allClips := fs.Bool("all-clips", false, "Retarget every clip in the input GLB")
+		rigProfile := fs.String("rig", "mixamo-22", "Target skeleton profile (mixamo-22|mpfb-57-fps|mpfb-123)")
+		referenceRig := fs.String("reference-rig", "", "Optional reference Mixamo GLB bind pose")
+		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Strip digit bone tracks")
+		fps := fs.Float64("fps", 30, "Target sample FPS")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 {
+			return fmt.Errorf("motion retarget: expected one input GLB path")
+		}
+		if strings.TrimSpace(*outPath) == "" {
+			return fmt.Errorf("motion retarget: --out FILE.glb is required")
+		}
+		inAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		outAbs, err := filepath.Abs(*outPath)
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"inGlb":             inAbs,
+			"out":               outAbs,
+			"rig":               *rigProfile,
+			"allClips":          *allClips,
+			"keepDigitsNeutral": *keepDigitsNeutral,
+			"fps":               *fps,
+		}
+		if strings.TrimSpace(*clipName) != "" {
+			params["clip"] = strings.TrimSpace(*clipName)
+		}
+		if strings.TrimSpace(*clipsArg) != "" {
+			var list []string
+			for _, c := range strings.Split(*clipsArg, ",") {
+				if s := strings.TrimSpace(c); s != "" {
+					list = append(list, s)
+				}
+			}
+			params["clips"] = list
+		}
+		if strings.TrimSpace(*referenceRig) != "" {
+			refAbs, err := filepath.Abs(strings.TrimSpace(*referenceRig))
+			if err != nil {
+				return err
+			}
+			params["referenceRig"] = refAbs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.retarget", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		clipsList, _ := out["clips"].([]any)
+		fmt.Printf("Retargeted %d clip(s) -> %s (rig %v, %.1f KB)\n",
+			len(clipsList), out["out"], out["rig"], out["bytes"].(float64)/1024.0)
+		if aud, ok := out["audit"].(map[string]any); ok {
+			printMotionAuditGlb(aud)
 		}
 		return nil
 
@@ -915,5 +1075,63 @@ func printMotionComparison(sourceClip, mapping string, c motionComparison) {
 	}
 	if len(c.Report.Collisions) > 0 {
 		fmt.Printf("  overlaps: %d body overlap(s) detected\n", len(c.Report.Collisions))
+	}
+}
+
+func printMotionAuditGlb(out map[string]any) {
+	status := strings.ToUpper(fmt.Sprint(out["status"]))
+	if status == "" || status == "<NIL>" {
+		status = "OK"
+	}
+	targetRig := fmt.Sprint(out["targetRig"])
+	fmt.Printf("%s  audit-glb (target %s)\n", status, targetRig)
+	if j, ok := out["joints"].(map[string]any); ok {
+		fmt.Printf("  joints: %.0f/%.0f matched (%.0f exact names, %.0f extra)\n",
+			j["matchedCount"], j["expectedCount"], j["exactNameCount"], j["extraJointCount"])
+	}
+	if a, ok := out["armature"].(map[string]any); ok {
+		fmt.Printf("  armature: root=%v scale=%v rot=%.1fdeg hipsY=%vm facingZ=%v\n",
+			a["rootBoneName"], a["rootScale"], a["rootRotationDeg"], a["hipsRestY"], a["facingDotZ"])
+	}
+	if r, ok := out["restPose"].(map[string]any); ok {
+		dirJoint := ""
+		if s, ok := r["worstDirectionJoint"].(string); ok && s != "" {
+			dirJoint = " (" + s + ")"
+		}
+		quatJoint := ""
+		if s, ok := r["worstQuatJoint"].(string); ok && s != "" {
+			quatJoint = " (" + s + ")"
+		}
+		fmt.Printf("  rest pose: max dir delta %.1fdeg%s · max quat delta %.1fdeg%s\n",
+			r["maxDirectionDeltaDeg"], dirJoint, r["maxQuatDeltaDeg"], quatJoint)
+	}
+	if clips, ok := out["clips"].([]any); ok {
+		for _, ci := range clips {
+			c, ok := ci.(map[string]any)
+			if !ok {
+				continue
+			}
+			loopStr := ""
+			if checked, _ := c["loopChecked"].(bool); checked {
+				loopStr = fmt.Sprintf(" · loop %vdeg/%vcm", c["loopMaxJointDeltaDeg"], c["loopHipsJumpCm"])
+			}
+			fmt.Printf("  clip %-24q %.2fs (%v tracks) · hipsY=[%v,%v]m drift=%vm · minFootY=%vm · maxSpike=%vdeg%s\n",
+				c["name"], c["duration"], c["trackCount"], c["hipsMinY"], c["hipsMaxY"],
+				c["hipsHorizontalDriftM"], c["minFootY"], c["maxFrameSpikeDeg"], loopStr)
+		}
+	}
+	if issues, ok := out["issues"].([]any); ok && len(issues) > 0 {
+		for _, ii := range issues {
+			iss, ok := ii.(map[string]any)
+			if !ok {
+				continue
+			}
+			prefix := strings.ToUpper(fmt.Sprint(iss["severity"]))
+			clipTag := ""
+			if cn, ok := iss["clip"].(string); ok && cn != "" {
+				clipTag = " [" + cn + "]"
+			}
+			fmt.Printf("  %s%s (%v): %v\n", prefix, clipTag, iss["code"], iss["message"])
+		}
 	}
 }

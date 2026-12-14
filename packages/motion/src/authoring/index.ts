@@ -17,6 +17,8 @@ export * from './preview.js';
 export * from './extract.js';
 export * from './fps.js';
 export * from './fps-rig.js';
+export * from './mixamo-rig.js';
+export * from './audit-glb.js';
 export * from './grip-reference.js';
 export * from './grip-solver.js';
 export { BUILTIN_PARAHUMAN_SPECS } from './builtin-specs.js';
