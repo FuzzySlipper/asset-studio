@@ -395,6 +395,18 @@ func (m *Manager) LastActive() time.Time {
 	return time.Unix(0, latest)
 }
 
+// HasTarget reports whether a plugin or shared service with this ID has an API proxy / sidecar configured.
+func (m *Manager) HasTarget(targetID string) bool {
+	if m == nil {
+		return false
+	}
+	if _, ok := m.sidecars[targetID]; ok {
+		return true
+	}
+	_, ok := m.services[targetID]
+	return ok
+}
+
 // ServePlugin proxies `/api/v1/p/<project>/ext/<pluginOrServiceId>/<rest>` to the TargetURL or supervised sidecar.
 func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r *http.Request) {
 	sc, ok := m.sidecars[pluginID]
@@ -419,6 +431,18 @@ func (m *Manager) ServePlugin(pluginID, subPath string, w http.ResponseWriter, r
 	r2 := r.Clone(r.Context())
 	if !strings.HasPrefix(subPath, "/") {
 		subPath = "/" + subPath
+	}
+	if r2.Header.Get("X-Forwarded-Prefix") == "" {
+		origPath := r.URL.Path
+		var prefix string
+		if subPath == "/" {
+			prefix = strings.TrimRight(origPath, "/")
+		} else if strings.HasSuffix(origPath, subPath) {
+			prefix = strings.TrimRight(strings.TrimSuffix(origPath, subPath), "/")
+		}
+		if prefix != "" {
+			r2.Header.Set("X-Forwarded-Prefix", prefix)
+		}
 	}
 	r2.URL.Path = subPath
 	proxy.ServeHTTP(w, r2)

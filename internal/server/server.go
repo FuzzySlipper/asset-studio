@@ -27,6 +27,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/fxworkspace"
 	"github.com/FuzzySlipper/asset-studio/internal/imggen"
 	"github.com/FuzzySlipper/asset-studio/internal/jobs"
+	"github.com/FuzzySlipper/asset-studio/internal/novelist"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/pipelines"
 	"github.com/FuzzySlipper/asset-studio/internal/playtest"
@@ -59,6 +60,7 @@ type ProjectRuntime struct {
 	PackStore     *packstore.Store
 	ImageGen      *imggen.Repo
 	Docs          *docs.Repo
+	Councils      *novelist.Runner
 	Crew          *crew.Notifier
 	Plugins       *plugins.Manager
 	IsWorktree          bool
@@ -218,6 +220,7 @@ func New(opts Options) (*Server, error) {
 			PackStore: ps,
 			ImageGen:  igRepo,
 			Docs:      docs.NewRepo(cfg),
+			Councils:  novelist.NewRunner(cfg.RootDir),
 			Crew:      crewNotifier,
 			Plugins:   pm,
 		}
@@ -815,6 +818,9 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		return
 	}
 	if s.dispatchDocRoutes(rt, sub, w, r) {
+		return
+	}
+	if s.dispatchCouncilRoutes(rt, sub, w, r) {
 		return
 	}
 	if s.dispatchPMRoutes(rt, sub, w, r) {

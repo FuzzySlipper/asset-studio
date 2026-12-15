@@ -62,6 +62,7 @@ import { loadStagePrefs, saveStagePrefs, type StagePrefs } from './stagePrefs.js
 import { TextFileView, isTextPreviewable } from './TextFileView.js';
 import { DataEditorView } from './DataEditorView.js';
 import { DocsView } from './DocsView.js';
+import { CouncilsView } from './CouncilsView.js';
 import { TasksView } from './TasksView.js';
 import { ProjectHomeSection } from './ProjectHomeSection.js';
 import { HubOverviewView } from './HubOverviewView.js';
@@ -263,6 +264,7 @@ export function App() {
   const [toast, setToast] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [docsTotal, setDocsTotal] = useState<number>(0);
+  const [councilSeedDoc, setCouncilSeedDoc] = useState<string>('');
   const [taskCounts, setTaskCounts] = useState<TaskCounts | null>(null);
 
   const showToast = (msg: string) => {
@@ -1107,6 +1109,16 @@ export function App() {
                   {docsTotal > 0 && <span class="as-badge">{docsTotal}</span>}
                 </button>
               )}
+              <button
+                type="button"
+                class={`as-nav-item ${route.tab === 'councils' && !selectedAsset ? 'active' : ''}`}
+                onClick={() => navigateFromSidebar({ tab: 'councils', assetId: '' })}
+              >
+                <span class="as-nav-left">
+                  <span class="as-nav-thumb">⚖</span>
+                  <span class="as-nav-label">Councils</span>
+                </span>
+              </button>
             </>
           )}
           <div class="as-nav-section">Asset Categories</div>
@@ -1784,9 +1796,27 @@ export function App() {
               onOpenAsset={(assetId) => navigate({ assetId })}
               onOpenTask={tasksEnabled ? (taskId) => navigate({ tab: 'tasks', taskId, assetId: '' }) : undefined}
               onOpenImageGen={(wf) => navigate({ tab: 'editor-imggen', igTab: 'workflows', wf: wf ?? '', assetId: '' })}
+              onRunCouncil={(docPath) => {
+                setCouncilSeedDoc(docPath);
+                navigate({ tab: 'councils', assetId: '' });
+              }}
               onDocsCountChange={(total) => {
                 setDocsTotal(total);
               }}
+              onToast={showToast}
+            />
+          ) : route.tab === 'councils' ? (
+            <CouncilsView
+              projectId={effectiveProject}
+              selectedCouncilId={route.councilId ?? ''}
+              seedDocPath={councilSeedDoc}
+              tasksEnabled={tasksEnabled}
+              linkifiers={projectLinkifiers}
+              onSelectCouncil={(councilId) => navigate({ tab: 'councils', councilId, assetId: '' })}
+              onConsumeSeedDoc={() => setCouncilSeedDoc('')}
+              onOpenDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
+              onOpenAsset={(assetId) => navigate({ assetId })}
+              onOpenTask={tasksEnabled ? (taskId) => navigate({ tab: 'tasks', taskId, assetId: '' }) : undefined}
               onToast={showToast}
             />
           ) : route.tab === 'feed' ? (

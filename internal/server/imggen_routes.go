@@ -19,6 +19,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/imggen"
+	"github.com/FuzzySlipper/asset-studio/internal/novelist"
 	"github.com/FuzzySlipper/asset-studio/internal/store"
 )
 
@@ -598,6 +599,8 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 		var body struct {
 			Vars      map[string]any `json:"vars"`
 			Concepts  []string       `json:"concepts,omitempty"`
+			Book      string         `json:"book,omitempty"`
+			CanonAt   string         `json:"canonAt,omitempty"`
 			Seed      *int64         `json:"seed,omitempty"`
 			Overrides map[string]any `json:"overrides,omitempty"`
 		}
@@ -609,6 +612,55 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 		}
 		apiGraph, _ := rt.ImageGen.GetAPIGraph(wfID, vNum)
 		mergedVars, conceptRefs, unresolvedConcepts := imggen.ResolveConceptVars(ver.PromptTemplate, body.Vars, body.Concepts, rt.Docs)
+
+		// Optional novelist sidecar enrichment: inject {{canon.state}}, {{canon.voice}}, {{canon.<id>.state}}
+		var canonRev string
+		if targetID, ok := findNovelistTarget(rt); ok {
+			wantsCanon := strings.TrimSpace(body.CanonAt) != "" || strings.TrimSpace(body.Book) != "" || templateUsesCanonPlaceholder(ver.PromptTemplate, mergedVars)
+			if wantsCanon {
+				client := novelist.NewSidecarClient(targetID, rt.Plugins.CallJSON)
+				book := strings.TrimSpace(body.Book)
+				if book == "" {
+					if books, berr := client.Books(r.Context()); berr == nil && len(books) > 0 {
+						book = books[0].Name
+					}
+				}
+				if book != "" {
+					primaryID := ""
+					if len(conceptRefs) > 0 {
+						primaryID = conceptRefs[0].ID
+					} else if len(body.Concepts) > 0 {
+						primaryID = strings.TrimSpace(body.Concepts[0])
+					}
+					if ents, eerr := client.Entities(r.Context(), book, "", primaryID, strings.TrimSpace(body.CanonAt), "HEAD"); eerr == nil && ents != nil {
+						canonRev = ents.Canon
+						for i, ent := range ents.Entities {
+							stateText := novelist.FormatEntityState(ent.State)
+							if ent.ID != "" {
+								if stateText != "" {
+									mergedVars["canon."+ent.ID+".state"] = stateText
+								}
+								if ent.Voice != "" {
+									mergedVars["canon."+ent.ID+".voice"] = ent.Voice
+								}
+								if ent.Summary != "" {
+									mergedVars["canon."+ent.ID+".summary"] = ent.Summary
+								}
+							}
+							if i == 0 {
+								if stateText != "" {
+									mergedVars["canon.state"] = stateText
+								}
+								if ent.Voice != "" {
+									mergedVars["canon.voice"] = ent.Voice
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		full, neg, byTarget, missing := imggen.RenderPrompt(ver.PromptTemplate, mergedVars)
 		resp := map[string]any{
 			"workflowId":         wfID,
@@ -619,6 +671,9 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 			"missingVars":        missing,
 			"conceptRefs":        conceptRefs,
 			"unresolvedConcepts": unresolvedConcepts,
+		}
+		if canonRev != "" {
+			resp["canonRev"] = canonRev
 		}
 		if len(apiGraph) > 0 && len(missing) == 0 {
 			hubRef := ""

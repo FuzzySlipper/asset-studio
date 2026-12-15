@@ -327,8 +327,15 @@ export function PluginTabView({
 
     const moduleUrl = resolvePluginModuleUrl(projectId, plugin);
     if (!moduleUrl) {
+      if (plugin.apiProxy) {
+        // Server-rendered sidecar UI (e.g. novelist serve) — rendered via same-origin iframe below.
+        setStatus('ready');
+        setErrorMsg('');
+        void refreshSidecarStatus();
+        return;
+      }
       setStatus('error');
-      setErrorMsg(`Plugin "${plugin.id}" does not declare a uiModule.`);
+      setErrorMsg(`Plugin "${plugin.id}" does not declare a uiModule or apiProxy.`);
       return;
     }
 
@@ -471,6 +478,17 @@ export function PluginTabView({
             {pluginRoute && <span class="as-muted as-mono" style="font-size:11px">{pluginRoute}</span>}
           </div>
           <div class="as-toolbar-group">
+            {!plugin.uiModule && plugin.apiProxy && (
+              <a
+                class="as-btn as-btn-sm"
+                href={`${apiBase(projectId)}/ext/${encodeURIComponent(plugin.id)}/`}
+                target="_blank"
+                rel="noreferrer"
+                title="Open proxied sidecar UI in a new browser tab"
+              >
+                ↗ Open Tab
+              </a>
+            )}
             {sidecarStatus && sidecarStatus.state !== 'ui-only' && (
               <button
                 type="button"
@@ -544,10 +562,21 @@ export function PluginTabView({
           Loading plugin {plugin?.label ?? ''}…
         </div>
       )}
-      <div
-        ref={hostRef}
-        style={`flex:1;min-height:0;display:${status === 'ready' ? 'flex' : 'none'};flex-direction:column`}
-      />
+      {plugin && !plugin.uiModule && plugin.apiProxy ? (
+        <iframe
+          key={`${projectId}:${plugin.id}:${retrySeq}`}
+          class="as-plugin-iframe"
+          src={`${apiBase(projectId)}/ext/${encodeURIComponent(plugin.id)}${
+            pluginRoute ? (pluginRoute.startsWith('/') ? pluginRoute : `/${pluginRoute}`) : '/'
+          }`}
+          title={plugin.label || plugin.id}
+        />
+      ) : (
+        <div
+          ref={hostRef}
+          style={`flex:1;min-height:0;display:${status === 'ready' ? 'flex' : 'none'};flex-direction:column`}
+        />
+      )}
     </div>
   );
 }

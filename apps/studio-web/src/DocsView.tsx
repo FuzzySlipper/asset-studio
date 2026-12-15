@@ -26,6 +26,7 @@ export interface DocsViewProps {
   onOpenAsset: (assetId: string) => void;
   onOpenTask?: (taskId: number) => void;
   onOpenImageGen?: (workflowId?: string) => void;
+  onRunCouncil?: (docPath: string) => void;
   onDocsCountChange?: (total: number, pinned: DocSummary[]) => void;
   onToast: (msg: string) => void;
 }
@@ -112,6 +113,7 @@ export function DocsView({
   onOpenAsset,
   onOpenTask,
   onOpenImageGen,
+  onRunCouncil,
   onDocsCountChange,
   onToast,
 }: DocsViewProps) {
@@ -977,6 +979,16 @@ export function DocsView({
                       {saving ? 'Saving…' : 'Save (⌘S)'}
                     </button>
                   </>
+                )}
+                {onRunCouncil && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm"
+                    title="Send this page to a blind multi-provider Design Council"
+                    onClick={() => onRunCouncil(detail.path)}
+                  >
+                    ⚖ Council
+                  </button>
                 )}
                 <button
                   type="button"

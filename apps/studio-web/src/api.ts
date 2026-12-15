@@ -1455,3 +1455,76 @@ export interface HubOverviewResponse {
   projects: HubProjectOverview[];
   activeTasks: HubTaskItem[];
 }
+
+export interface NovelistBookInfo {
+  name: string;
+  title?: string;
+  canon?: string;
+  store?: string;
+  error?: string;
+}
+
+export interface CouncilMember {
+  name: string;
+  runner: string;
+  model?: string;
+  settings?: Record<string, string>;
+  prompt?: string;
+}
+
+export interface CouncilConfig {
+  rounds?: number;
+  scene?: string;
+  runs?: string[];
+  pages?: string[];
+  files?: string[];
+  topic?: string;
+  members?: CouncilMember[];
+  shepherd?: CouncilMember;
+}
+
+export interface CouncilSummary {
+  id: string;
+  book?: string;
+  source?: 'book' | 'local';
+  created?: string;
+  config: CouncilConfig;
+}
+
+export interface CouncilActionItem {
+  index: number;
+  title: string;
+  description?: string;
+  section?: string;
+}
+
+export interface CouncilDetail extends CouncilSummary {
+  brief?: string;
+  transcript: string;
+  actionItems?: CouncilActionItem[];
+}
+
+export interface CouncilJob {
+  id: string;
+  book?: string;
+  source: 'book' | 'local';
+  topic: string;
+  files?: string[];
+  pages?: string[];
+  rounds: number;
+  status: 'running' | 'completed' | 'failed';
+  councilId?: string;
+  startedAt: string;
+  finishedAt?: string;
+  output?: string;
+  error?: string;
+}
+
+export interface CouncilListResponse {
+  novelistAvailable: boolean;
+  sidecarConfigured: boolean;
+  sidecarPluginId?: string;
+  books?: NovelistBookInfo[];
+  councils: CouncilSummary[];
+  jobs: CouncilJob[];
+}

@@ -2793,6 +2793,47 @@ body.as-listen-doc #app {
   word-break: break-word;
 }
 
+.as-plugin-iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: var(--bg);
+}
+
+.as-councils-job-card {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 6px;
+  padding: 7px 9px;
+  margin: 0 6px 6px;
+}
+
+.as-councils-file-picker {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.as-councils-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.as-councils-file-row:hover {
+  background: var(--surface-2);
+}
+
 .as-md-code-inline {
   font-family: var(--font-mono);
   font-size: 0.88em;
