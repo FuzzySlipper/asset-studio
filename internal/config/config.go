@@ -408,6 +408,7 @@ type talesModuleManifest struct {
 }
 
 var talesStandardCategories = []CategoryRule{
+	{ID: "concept-art", Label: "Concept Art", Runtime: "concept-art", Authoring: "source/concept-art"},
 	{ID: "puppets", Label: "Puppets & VDTM", Runtime: "puppets", Authoring: "source/puppets"},
 	{ID: "portraits", Label: "Portraits", Runtime: "portraits"},
 	{ID: "icons", Label: "Icons", Runtime: "icons", Authoring: "source/icons"},

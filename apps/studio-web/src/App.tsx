@@ -115,6 +115,8 @@ function categoryIcon(catId: string): string {
     case 'characters': return '🧍';
     case 'motions': return '🏃';
     case 'portraits': return '🖼';
+    case 'concept-art':
+    case 'concepts': return '🎨';
     case 'icons': return '✦';
     default: return '📦';
   }

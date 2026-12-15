@@ -95,6 +95,35 @@ export function ImageGenStudioView({
   const [compareV1, setCompareV1] = useState<number>(1);
   const [compareV2, setCompareV2] = useState<number>(2);
   const [inspectedLink, setInspectedLink] = useState<ImageGenLink | null>(null);
+  const [lightbox, setLightbox] = useState<{ items: ImageGenLink[]; index: number } | null>(null);
+  const [lightboxPixel, setLightboxPixel] = useState(false);
+
+  const openExampleLightbox = (ex: ImageGenLink, list?: ImageGenLink[]) => {
+    setInspectedLink(ex);
+    if (!ex.imageUrl) return;
+    const pool = (list && list.length > 0 ? list : [ex]).filter((item) => Boolean(item.imageUrl));
+    const idx = Math.max(0, pool.findIndex((item) => item.id === ex.id));
+    setLightbox({ items: pool.length > 0 ? pool : [ex], index: idx });
+  };
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightbox(null);
+      } else if (e.key === 'ArrowLeft' && lightbox.items.length > 1) {
+        e.preventDefault();
+        setLightbox((cur) =>
+          cur ? { ...cur, index: (cur.index - 1 + cur.items.length) % cur.items.length } : null,
+        );
+      } else if (e.key === 'ArrowRight' && lightbox.items.length > 1) {
+        e.preventDefault();
+        setLightbox((cur) => (cur ? { ...cur, index: (cur.index + 1) % cur.items.length } : null));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
 
   // Prompt previewer state
   const [previewVars, setPreviewVars] = useState<Record<string, string>>({});
@@ -1189,10 +1218,8 @@ export function ImageGenStudioView({
                                 key={ex.id}
                                 type="button"
                                 class="as-ig-mini-thumb"
-                                onClick={() => {
-                                  setInspectedLink(ex);
-                                  setDetailPane('examples');
-                                }}
+                                title={`Click to view full screen — ${ex.targetRef}`}
+                                onClick={() => openExampleLightbox(ex, wfDetail.examples)}
                               >
                                 {ex.imageUrl ? <img src={ex.imageUrl} alt="" loading="lazy" /> : <span>🖼</span>}
                                 <span class="as-ig-mini-tag">v{ex.workflowVersion}{ex.featured ? ' ★' : ''}</span>
@@ -1268,7 +1295,7 @@ export function ImageGenStudioView({
                                   <div class="as-muted">No linked images for v{side.val}.</div>
                                 ) : (
                                   list.map((ex) => (
-                                    <div key={ex.id} class="as-asset-card" onClick={() => setInspectedLink(ex)}>
+                                    <div key={ex.id} class="as-asset-card" onClick={() => openExampleLightbox(ex, list)}>
                                       <div class="as-card-stage">
                                         {ex.imageUrl ? <img src={ex.imageUrl} alt="" loading="lazy" /> : <span>🖼</span>}
                                       </div>
@@ -1293,7 +1320,7 @@ export function ImageGenStudioView({
                             <div
                               key={ex.id}
                               class={`as-asset-card ${ex.featured ? 'pin-marked' : ''}`}
-                              onClick={() => setInspectedLink(ex)}
+                              onClick={() => openExampleLightbox(ex, filteredExamples)}
                             >
                               <div class="as-card-stage">
                                 <div class="as-stage-badges">
@@ -1344,9 +1371,20 @@ export function ImageGenStudioView({
                           <strong>
                             Provenance: {inspectedLink.targetRef} (v{inspectedLink.workflowVersion})
                           </strong>
-                          <button type="button" class="as-btn as-btn-sm" onClick={() => setInspectedLink(null)}>
-                            Close
-                          </button>
+                          <div class="as-btn-row">
+                            {inspectedLink.imageUrl && (
+                              <button
+                                type="button"
+                                class="as-btn as-btn-sm"
+                                onClick={() => openExampleLightbox(inspectedLink, filteredExamples)}
+                              >
+                                ⛶ Full Screen
+                              </button>
+                            )}
+                            <button type="button" class="as-btn as-btn-sm" onClick={() => setInspectedLink(null)}>
+                              Close
+                            </button>
+                          </div>
                         </div>
                         <div class="as-muted as-mono" style="font-size:11px;margin:4px 0">
                           seed={inspectedLink.seed || '—'} · source={inspectedLink.matchSource} · sha={inspectedLink.sha256?.slice(0, 12) || '—'}
@@ -2215,6 +2253,125 @@ export function ImageGenStudioView({
           </div>
         </div>
       )}
+
+      {lightbox && (() => {
+        const cur = lightbox.items[lightbox.index] ?? lightbox.items[0];
+        if (!cur) return null;
+        const multi = lightbox.items.length > 1;
+        return (
+          <div
+            class="as-ig-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={cur.targetRef}
+            onClick={() => setLightbox(null)}
+          >
+            <div class="as-ig-lightbox-bar" onClick={(e) => e.stopPropagation()}>
+              <div class="as-ig-lightbox-title">
+                <strong>{cur.targetRef}</strong>
+                <span class="as-chip">v{cur.workflowVersion}</span>
+                {cur.seed ? <span class="as-muted as-mono">seed {cur.seed}</span> : null}
+                {multi && (
+                  <span class="as-muted as-mono">
+                    {lightbox.index + 1} / {lightbox.items.length}
+                  </span>
+                )}
+              </div>
+              <div class="as-btn-row">
+                <button
+                  type="button"
+                  class={`as-btn as-btn-sm ${cur.featured ? 'as-btn-primary' : ''}`}
+                  title="Toggle Featured"
+                  onClick={() => {
+                    void toggleFeaturedLink(cur);
+                    setLightbox((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            items: prev.items.map((it) =>
+                              it.id === cur.id ? { ...it, featured: !it.featured } : it,
+                            ),
+                          }
+                        : null,
+                    );
+                  }}
+                >
+                  {cur.featured ? '★ Featured' : '☆ Feature'}
+                </button>
+                <button
+                  type="button"
+                  class={`as-btn as-btn-sm ${lightboxPixel ? 'as-btn-primary' : ''}`}
+                  onClick={() => setLightboxPixel((p) => !p)}
+                >
+                  Pixel
+                </button>
+                {cur.imageUrl && (
+                  <a
+                    class="as-btn as-btn-sm"
+                    href={cur.imageUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open ↗
+                  </a>
+                )}
+                <button type="button" class="as-btn as-btn-sm" onClick={() => setLightbox(null)}>
+                  ✕ Close
+                </button>
+              </div>
+            </div>
+
+            <div class="as-ig-lightbox-stage" onClick={() => setLightbox(null)}>
+              {multi && (
+                <button
+                  type="button"
+                  class="as-ig-lightbox-nav prev"
+                  aria-label="Previous image"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox((prev) =>
+                      prev
+                        ? { ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length }
+                        : null,
+                    );
+                  }}
+                >
+                  ‹
+                </button>
+              )}
+              {cur.imageUrl && (
+                <img
+                  src={cur.imageUrl}
+                  alt={cur.targetRef}
+                  class={`as-ig-lightbox-img ${lightboxPixel ? 'pixelated' : ''}`}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              )}
+              {multi && (
+                <button
+                  type="button"
+                  class="as-ig-lightbox-nav next"
+                  aria-label="Next image"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLightbox((prev) =>
+                      prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,
+                    );
+                  }}
+                >
+                  ›
+                </button>
+              )}
+            </div>
+
+            {cur.renderedPrompt && (
+              <div class="as-ig-lightbox-caption" onClick={(e) => e.stopPropagation()}>
+                {cur.renderedPrompt}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </section>
   );
 }
