@@ -12,7 +12,8 @@ import (
 
 type docDetailResponse struct {
 	*docs.DocDetail
-	LinkedTasks []store.TaskSummary `json:"linkedTasks,omitempty"`
+	LinkedTasks     []store.TaskSummary    `json:"linkedTasks,omitempty"`
+	GeneratedImages []enrichedImageGenLink `json:"generatedImages,omitempty"`
 }
 
 func (s *Server) dispatchDocRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
@@ -144,33 +145,70 @@ func (s *Server) handleLinkMention(rt *ProjectRuntime, w http.ResponseWriter, r 
 
 func (s *Server) enrichDocDetail(rt *ProjectRuntime, detail *docs.DocDetail) docDetailResponse {
 	resp := docDetailResponse{DocDetail: detail}
-	if rt == nil || rt.Store == nil || detail == nil || !tasksEnabledFor(rt.Config) {
+	if rt == nil || rt.Store == nil || detail == nil {
 		return resp
 	}
-	seen := map[int64]bool{}
-	appendMatches := func(kind, ref string) {
-		if strings.TrimSpace(ref) == "" {
-			return
-		}
-		tasks, _, err := rt.Store.ListTasks(store.TaskFilter{
-			TargetKind:      kind,
-			TargetRef:       ref,
-			IncludeTerminal: true,
-		})
-		if err != nil {
-			return
-		}
-		for _, t := range tasks {
-			if seen[t.ID] {
-				continue
+	if tasksEnabledFor(rt.Config) {
+		seen := map[int64]bool{}
+		appendMatches := func(kind, ref string) {
+			if strings.TrimSpace(ref) == "" {
+				return
 			}
-			seen[t.ID] = true
-			resp.LinkedTasks = append(resp.LinkedTasks, t)
+			tasks, _, err := rt.Store.ListTasks(store.TaskFilter{
+				TargetKind:      kind,
+				TargetRef:       ref,
+				IncludeTerminal: true,
+			})
+			if err != nil {
+				return
+			}
+			for _, t := range tasks {
+				if seen[t.ID] {
+					continue
+				}
+				seen[t.ID] = true
+				resp.LinkedTasks = append(resp.LinkedTasks, t)
+			}
+		}
+		appendMatches("doc", detail.Path)
+		if detail.ID != "" {
+			appendMatches("concept", detail.ID)
 		}
 	}
-	appendMatches("doc", detail.Path)
+
+	// Reverse-lookup Image Gen outputs tied to this canonical concept or its declared assets
+	seenLinks := map[string]bool{}
+	var rawLinks []store.ImageGenLink
+	addLinks := func(list []store.ImageGenLink) {
+		for _, l := range list {
+			if seenLinks[l.ID] {
+				continue
+			}
+			seenLinks[l.ID] = true
+			rawLinks = append(rawLinks, l)
+		}
+	}
 	if detail.ID != "" {
-		appendMatches("concept", detail.ID)
+		if list, err := rt.Store.ListImageGenLinks(store.ImageGenLinkFilter{ConceptRef: detail.ID, Limit: 40}); err == nil {
+			addLinks(list)
+		}
+	}
+	if detail.Path != "" {
+		if list, err := rt.Store.ListImageGenLinks(store.ImageGenLinkFilter{ConceptRef: detail.Path, Limit: 40}); err == nil {
+			addLinks(list)
+		}
+	}
+	for _, assetID := range detail.Assets {
+		if list, err := rt.Store.ListImageGenLinks(store.ImageGenLinkFilter{TargetKind: "catalog_asset", TargetRef: assetID, Limit: 10}); err == nil {
+			addLinks(list)
+		}
+	}
+	if len(rawLinks) > 0 {
+		snap, _ := rt.Indexer.Build()
+		resp.GeneratedImages = make([]enrichedImageGenLink, 0, len(rawLinks))
+		for _, l := range rawLinks {
+			resp.GeneratedImages = append(resp.GeneratedImages, s.enrichImageGenLink(rt, l, snap))
+		}
 	}
 	return resp
 }

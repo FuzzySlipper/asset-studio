@@ -83,10 +83,56 @@ func writeImageGenErr(w http.ResponseWriter, err error) {
 
 type enrichedImageGenLink struct {
 	store.ImageGenLink
-	ImageURL      string `json:"imageUrl,omitempty"`
-	WorkflowName  string `json:"workflowName,omitempty"`
-	ActiveVersion int    `json:"activeVersion,omitempty"`
-	IsOutdated    bool   `json:"isOutdated,omitempty"`
+	ImageURL      string                    `json:"imageUrl,omitempty"`
+	WorkflowName  string                    `json:"workflowName,omitempty"`
+	ActiveVersion int                       `json:"activeVersion,omitempty"`
+	IsOutdated    bool                      `json:"isOutdated,omitempty"`
+	ConceptStale  bool                      `json:"conceptStale,omitempty"`
+	StaleConcepts []imggen.StaleConceptInfo `json:"staleConcepts,omitempty"`
+}
+
+func storeConceptRefsToImggen(in []store.ConceptRef) []imggen.ConceptRef {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]imggen.ConceptRef, len(in))
+	for i, r := range in {
+		out[i] = imggen.ConceptRef{ID: r.ID, Path: r.Path, Title: r.Title, SHA256: r.SHA256}
+	}
+	return out
+}
+
+func imggenConceptRefsToStore(in []imggen.ConceptRef) []store.ConceptRef {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]store.ConceptRef, len(in))
+	for i, r := range in {
+		out[i] = store.ConceptRef{ID: r.ID, Path: r.Path, Title: r.Title, SHA256: r.SHA256}
+	}
+	return out
+}
+
+func (s *Server) enrichImageGenLink(rt *ProjectRuntime, l store.ImageGenLink, snap *catalog.Snapshot) enrichedImageGenLink {
+	el := enrichedImageGenLink{
+		ImageGenLink: l,
+		ImageURL:     s.resolveLinkImageURL(rt, l, snap),
+	}
+	if rt.ImageGen != nil {
+		if wf, err := rt.ImageGen.GetWorkflow(l.WorkflowID); err == nil && wf != nil {
+			el.WorkflowName = wf.Name
+			el.ActiveVersion = wf.ActiveVersion
+			el.IsOutdated = l.WorkflowVersion < wf.ActiveVersion
+		}
+	}
+	if rt.Docs != nil && len(l.ConceptRefs) > 0 {
+		stale := imggen.CheckConceptStaleness(storeConceptRefsToImggen(l.ConceptRefs), rt.Docs)
+		if len(stale) > 0 {
+			el.ConceptStale = true
+			el.StaleConcepts = stale
+		}
+	}
+	return el
 }
 
 func (s *Server) resolveLinkImageURL(rt *ProjectRuntime, link store.ImageGenLink, snap *catalog.Snapshot) string {
@@ -551,6 +597,7 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 		}
 		var body struct {
 			Vars      map[string]any `json:"vars"`
+			Concepts  []string       `json:"concepts,omitempty"`
 			Seed      *int64         `json:"seed,omitempty"`
 			Overrides map[string]any `json:"overrides,omitempty"`
 		}
@@ -561,21 +608,24 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 			return
 		}
 		apiGraph, _ := rt.ImageGen.GetAPIGraph(wfID, vNum)
-		full, neg, byTarget, missing := imggen.RenderPrompt(ver.PromptTemplate, body.Vars)
+		mergedVars, conceptRefs, unresolvedConcepts := imggen.ResolveConceptVars(ver.PromptTemplate, body.Vars, body.Concepts, rt.Docs)
+		full, neg, byTarget, missing := imggen.RenderPrompt(ver.PromptTemplate, mergedVars)
 		resp := map[string]any{
-			"workflowId":     wfID,
-			"version":        ver.Version,
-			"renderedPrompt": full,
-			"negativePrompt": neg,
-			"byTarget":       byTarget,
-			"missingVars":    missing,
+			"workflowId":         wfID,
+			"version":            ver.Version,
+			"renderedPrompt":     full,
+			"negativePrompt":     neg,
+			"byTarget":           byTarget,
+			"missingVars":        missing,
+			"conceptRefs":        conceptRefs,
+			"unresolvedConcepts": unresolvedConcepts,
 		}
 		if len(apiGraph) > 0 && len(missing) == 0 {
 			hubRef := ""
 			if wf, werr := rt.ImageGen.GetWorkflow(wfID); werr == nil {
 				hubRef = wf.HubRef
 			}
-			rendered, _, _, extra, rerr := imggen.RenderGraph(apiGraph, ver, body.Vars, body.Seed, body.Overrides, &imggen.PNGTag{
+			rendered, _, _, extra, rerr := imggen.RenderGraph(apiGraph, ver, mergedVars, body.Seed, body.Overrides, &imggen.PNGTag{
 				Schema:      1,
 				Project:     rt.Config.Project,
 				Workflow:    wfID,
@@ -583,6 +633,7 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 				VersionHash: ver.ContentHash,
 				Hub:         hubRef,
 				Vars:        body.Vars,
+				Concepts:    conceptRefs,
 			})
 			if rerr == nil {
 				resp["apiGraph"] = rendered
@@ -628,10 +679,7 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 		snap, _ := rt.Indexer.Build()
 		out := make([]enrichedImageGenLink, 0, len(links))
 		for _, l := range links {
-			el := enrichedImageGenLink{
-				ImageGenLink: l,
-				ImageURL:     s.resolveLinkImageURL(rt, l, snap),
-			}
+			el := s.enrichImageGenLink(rt, l, snap)
 			if wf != nil {
 				el.WorkflowName = wf.Name
 				el.ActiveVersion = wf.ActiveVersion
@@ -647,13 +695,16 @@ func (s *Server) handleWorkflowSubroute(rt *ProjectRuntime, tail string, w http.
 }
 
 func (s *Server) handleListImageGenLinks(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
-	vNum, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Query().Get("version"), "v"))
+	q := r.URL.Query()
+	vNum, _ := strconv.Atoi(strings.TrimPrefix(q.Get("version"), "v"))
+	staleOnly := q.Get("stale") == "true" || q.Get("stale") == "1"
 	links, err := rt.Store.ListImageGenLinks(store.ImageGenLinkFilter{
-		WorkflowID:   r.URL.Query().Get("workflowId"),
+		WorkflowID:   q.Get("workflowId"),
 		Version:      vNum,
-		TargetKind:   r.URL.Query().Get("targetKind"),
-		TargetRef:    r.URL.Query().Get("targetRef"),
-		FeaturedOnly: r.URL.Query().Get("featured") == "true",
+		TargetKind:   q.Get("targetKind"),
+		TargetRef:    q.Get("targetRef"),
+		ConceptRef:   q.Get("concept"),
+		FeaturedOnly: q.Get("featured") == "true",
 	})
 	if err != nil {
 		writeImageGenErr(w, err)
@@ -662,10 +713,11 @@ func (s *Server) handleListImageGenLinks(rt *ProjectRuntime, w http.ResponseWrit
 	snap, _ := rt.Indexer.Build()
 	out := make([]enrichedImageGenLink, 0, len(links))
 	for _, l := range links {
-		out = append(out, enrichedImageGenLink{
-			ImageGenLink: l,
-			ImageURL:     s.resolveLinkImageURL(rt, l, snap),
-		})
+		el := s.enrichImageGenLink(rt, l, snap)
+		if staleOnly && !el.ConceptStale {
+			continue
+		}
+		out = append(out, el)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"links": out})
 }
@@ -704,15 +756,10 @@ func (s *Server) handleLinksByAsset(rt *ProjectRuntime, w http.ResponseWriter, r
 		}
 	}
 
+	snap, _ := rt.Indexer.Build()
 	out := make([]enrichedImageGenLink, 0, len(merged))
 	for _, l := range merged {
-		el := enrichedImageGenLink{ImageGenLink: l}
-		if wf, err := rt.ImageGen.GetWorkflow(l.WorkflowID); err == nil {
-			el.WorkflowName = wf.Name
-			el.ActiveVersion = wf.ActiveVersion
-			el.IsOutdated = l.WorkflowVersion < wf.ActiveVersion
-		}
-		out = append(out, el)
+		out = append(out, s.enrichImageGenLink(rt, l, snap))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"links": out})
 }
@@ -720,8 +767,9 @@ func (s *Server) handleLinksByAsset(rt *ProjectRuntime, w http.ResponseWriter, r
 func (s *Server) handleCreateImageGenLink(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		store.ImageGenLink
-		ImageBase64 string `json:"imageBase64,omitempty"`
-		Filename    string `json:"filename,omitempty"`
+		ImageBase64 string   `json:"imageBase64,omitempty"`
+		Filename    string   `json:"filename,omitempty"`
+		Concepts    []string `json:"concepts,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
@@ -778,6 +826,9 @@ func (s *Server) handleCreateImageGenLink(rt *ProjectRuntime, w http.ResponseWri
 				if len(link.Vars) == 0 && len(prov.Tag.Vars) > 0 {
 					link.Vars = prov.Tag.Vars
 				}
+				if len(link.ConceptRefs) == 0 && len(prov.Tag.Concepts) > 0 {
+					link.ConceptRefs = imggenConceptRefsToStore(prov.Tag.Concepts)
+				}
 				if link.MatchSource == "" || link.MatchSource == "manual" {
 					link.MatchSource = "png_tag"
 				}
@@ -803,6 +854,53 @@ func (s *Server) handleCreateImageGenLink(rt *ProjectRuntime, w http.ResponseWri
 			link.WorkflowVersion = wf.ActiveVersion
 		}
 	}
+	if rt.Docs != nil {
+		// Normalize any ConceptRefs missing SHA256/Path and resolve body.Concepts shortcuts
+		seen := map[string]bool{}
+		var resolved []store.ConceptRef
+		addRef := func(ref string, recordedSHA string) {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				return
+			}
+			if d, err := rt.Docs.Get(ref); err == nil && d != nil {
+				if seen[d.Path] {
+					return
+				}
+				seen[d.Path] = true
+				sha := recordedSHA
+				if sha == "" {
+					sha = d.SHA256
+				}
+				resolved = append(resolved, store.ConceptRef{
+					ID:     d.ID,
+					Path:   d.Path,
+					Title:  d.Title,
+					SHA256: sha,
+				})
+			}
+		}
+		for _, cr := range link.ConceptRefs {
+			key := cr.Path
+			if key == "" {
+				key = cr.ID
+			}
+			if cr.SHA256 != "" && cr.Path != "" && cr.ID != "" {
+				if !seen[cr.Path] {
+					seen[cr.Path] = true
+					resolved = append(resolved, cr)
+				}
+			} else {
+				addRef(key, cr.SHA256)
+			}
+		}
+		for _, c := range body.Concepts {
+			addRef(c, "")
+		}
+		if len(resolved) > 0 {
+			link.ConceptRefs = resolved
+		}
+	}
 
 	saved, err := rt.Store.UpsertImageGenLink(link)
 	if err != nil {
@@ -812,10 +910,7 @@ func (s *Server) handleCreateImageGenLink(rt *ProjectRuntime, w http.ResponseWri
 	snap, _ := rt.Indexer.Build()
 	s.imggenHub.publish(imggenEvent{Kind: "link", Project: rt.Config.Project, WorkflowID: saved.WorkflowID, ID: saved.ID})
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"link": enrichedImageGenLink{
-			ImageGenLink: *saved,
-			ImageURL:     s.resolveLinkImageURL(rt, *saved, snap),
-		},
+		"link": s.enrichImageGenLink(rt, *saved, snap),
 	})
 }
 

@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS imggen_links (
 	vars_json TEXT NOT NULL DEFAULT '{}',
 	rendered_prompt TEXT NOT NULL DEFAULT '',
 	input_refs_json TEXT NOT NULL DEFAULT '[]',
+	concept_refs_json TEXT NOT NULL DEFAULT '[]',
 	match_source TEXT NOT NULL DEFAULT 'manual',
 	featured INTEGER NOT NULL DEFAULT 0,
 	note TEXT NOT NULL DEFAULT '',
@@ -207,6 +208,7 @@ CREATE TABLE IF NOT EXISTS imggen_runs (
 	seeds_json TEXT NOT NULL DEFAULT '[]',
 	inputs_json TEXT NOT NULL DEFAULT '[]',
 	outputs_json TEXT NOT NULL DEFAULT '[]',
+	concept_refs_json TEXT NOT NULL DEFAULT '[]',
 	review_batch_id TEXT NOT NULL DEFAULT '',
 	duration_ms INTEGER NOT NULL DEFAULT 0,
 	error TEXT NOT NULL DEFAULT '',
@@ -224,7 +226,10 @@ CREATE INDEX IF NOT EXISTS idx_imggen_runs_recent ON imggen_runs(started_at DESC
 	if err := s.migrateTasks(); err != nil {
 		return err
 	}
-	return s.migrateHandoff()
+	if err := s.migrateHandoff(); err != nil {
+		return err
+	}
+	return s.migrateImageGenConcepts()
 }
 
 // UpsertReview creates or updates a review, enforcing optimistic content-hash locking when expectedHash is given.

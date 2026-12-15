@@ -25,6 +25,7 @@ export interface DocsViewProps {
   onSelectDoc: (path: string) => void;
   onOpenAsset: (assetId: string) => void;
   onOpenTask?: (taskId: number) => void;
+  onOpenImageGen?: (workflowId?: string) => void;
   onDocsCountChange?: (total: number, pinned: DocSummary[]) => void;
   onToast: (msg: string) => void;
 }
@@ -110,6 +111,7 @@ export function DocsView({
   onSelectDoc,
   onOpenAsset,
   onOpenTask,
+  onOpenImageGen,
   onDocsCountChange,
   onToast,
 }: DocsViewProps) {
@@ -615,7 +617,8 @@ export function DocsView({
         detail.topic ||
         (detail.aliases?.length ?? 0) > 0 ||
         structuredRelations.length > 0 ||
-        conceptAssets.length > 0,
+        conceptAssets.length > 0 ||
+        (detail.generatedImages?.length ?? 0) > 0,
     );
   }, [detail, structuredRelations, conceptAssets]);
 
@@ -1355,6 +1358,61 @@ export function DocsView({
                                   </button>
                                 );
                               })}
+                            </div>
+                          </div>
+                        )}
+
+                        {(detail.generatedImages?.length ?? 0) > 0 && (
+                          <div class="as-wiki-infobox-gallery-wrap">
+                            <div class="as-row-head" style="margin-bottom:6px">
+                              <span class="as-wiki-infobox-label" style="padding-top:0">
+                                Generated Art ({detail.generatedImages!.length})
+                              </span>
+                              {detail.generatedImages!.some((g) => g.conceptStale) && (
+                                <span
+                                  class="as-pill as-pill-warn"
+                                  title="One or more generated images were created before this canonical page was edited"
+                                >
+                                  ⚠ Stale renders
+                                </span>
+                              )}
+                            </div>
+                            <div class="as-wiki-asset-gallery">
+                              {detail.generatedImages!.map((img) => (
+                                <button
+                                  key={img.id}
+                                  type="button"
+                                  class={`as-wiki-asset-card ${img.conceptStale ? 'as-wiki-rel-unresolved' : ''}`}
+                                  title={
+                                    img.conceptStale
+                                      ? `Stale: canonical concept changed since ${img.workflowId}@v${img.workflowVersion} generated this image`
+                                      : `${img.workflowName || img.workflowId}@v${img.workflowVersion} (${img.targetRef})`
+                                  }
+                                  onClick={() => {
+                                    if (img.targetKind === 'catalog_asset') {
+                                      onOpenAsset(img.targetRef);
+                                    } else {
+                                      onOpenImageGen?.(img.workflowId);
+                                    }
+                                  }}
+                                >
+                                  <div class="as-wiki-asset-thumb">
+                                    {img.imageUrl ? (
+                                      <img src={img.imageUrl} alt={img.targetRef} loading="lazy" />
+                                    ) : (
+                                      <span class="as-muted" style="font-size:11px">
+                                        {img.workflowId}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div class="as-wiki-asset-meta">
+                                    <span class="as-wiki-asset-name as-mono">
+                                      {img.workflowId}@v{img.workflowVersion}
+                                    </span>
+                                    {img.conceptStale && <span class="as-pill as-pill-warn">⚠ Stale</span>}
+                                  </div>
+                                </button>
+                              ))}
                             </div>
                           </div>
                         )}

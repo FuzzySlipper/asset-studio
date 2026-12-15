@@ -15,6 +15,7 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
 	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/docs"
 	"github.com/FuzzySlipper/asset-studio/internal/imggen"
 	"github.com/FuzzySlipper/asset-studio/internal/packstore"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
@@ -22,13 +23,14 @@ import (
 )
 
 func runImageGen(args []string) error {
-	const usage = `usage: studio imggen <workflow|run|link|scan|examples|runs|hosts|dataset|training|hub> [args] [--hub-dir DIR]
+	const usage = `usage: studio imggen <workflow|run|link|scan|stale|examples|runs|hosts|dataset|training|hub> [args] [--hub-dir DIR]
 
 Subcommands:
   workflow   Manage versioned image-gen workflows (list|show|create|update|diff|render|export|pin)
   run        Render & execute a workflow version on ComfyUI with full observability & PNG tagging
   link       Tie image files or catalog assets to a workflow[@vN]
   scan       Scan project PNGs for asset_studio tags or ComfyUI graph fingerprints
+  stale      List linked images whose canonical Wiki concept pages changed since generation
   examples   List linked example images for a workflow[@vN]
   runs       List or record observable generation runs (list|record)
   hosts      Read-only ComfyUI host status, queue depth, and LoRA presence check
@@ -58,6 +60,8 @@ Migrating existing image-gen tooling: asset-studio/docs/imggen/migrating.md`
 		return runImageGenLink(rest)
 	case "scan":
 		return runImageGenScan(rest)
+	case "stale":
+		return runImageGenStale(rest)
 	case "examples":
 		return runImageGenExamples(rest)
 	case "runs":
@@ -737,15 +741,16 @@ func runImageGenWorkflow(args []string) error {
 		seed := fs.Int64("seed", 1, "Seed to inject")
 		outPath := fs.String("out", "", "Optional output file for rendered ComfyUI API graph JSON")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
-		var kvVars multiStringFlag
+		var kvVars, conceptFlags multiStringFlag
 		fs.Var(&kvVars, "var", "Variable assignment key=value (repeatable)")
+		fs.Var(&conceptFlags, "concept", "Bind canonical Wiki concept ID/alias/path for {{concept.*}} (repeatable)")
 		flagArgs, posArgs := splitFlagsAndPositionals(rest, map[string]bool{
-			"--project": true, "--seed": true, "--out": true, "--var": true,
+			"--project": true, "--seed": true, "--out": true, "--var": true, "--concept": true,
 		})
 		_ = fs.Parse(flagArgs)
 		posArgs = append(posArgs, fs.Args()...)
 		if len(posArgs) < 1 {
-			return fmt.Errorf("usage: studio imggen workflow render <slug>[@vN] [--var k=v ...]")
+			return fmt.Errorf("usage: studio imggen workflow render <slug>[@vN] [--concept id] [--var k=v ...]")
 		}
 		wfID, verNum, err := parseWorkflowRef(posArgs[0])
 		if err != nil {
@@ -764,19 +769,24 @@ func runImageGenWorkflow(args []string) error {
 			return err
 		}
 		vars := parseKVFlags(kvVars)
+		docsRepo := docs.NewRepo(cfg)
+		mergedVars, conceptRefs, unresolvedConcepts := imggen.ResolveConceptVars(ver.PromptTemplate, vars, conceptFlags, docsRepo)
+		if len(unresolvedConcepts) > 0 {
+			return fmt.Errorf("unresolved wiki concepts: %s", strings.Join(unresolvedConcepts, ", "))
+		}
 		apiGraph, _ := repo.GetAPIGraph(wfID, ver.Version)
-		tag := &imggen.PNGTag{Schema: 1, Project: cfg.Project, Workflow: wfID, Version: ver.Version, VersionHash: ver.ContentHash, Hub: pngTagHub(repo, wfID), Vars: vars}
+		tag := &imggen.PNGTag{Schema: 1, Project: cfg.Project, Workflow: wfID, Version: ver.Version, VersionHash: ver.ContentHash, Hub: pngTagHub(repo, wfID), Vars: vars, Concepts: conceptRefs}
 		var renderedGraph map[string]any
 		var extra map[string]any
 		var fullPrompt, negPrompt string
 		if len(apiGraph) > 0 {
-			renderedGraph, fullPrompt, negPrompt, extra, err = imggen.RenderGraph(apiGraph, ver, vars, seed, nil, tag)
+			renderedGraph, fullPrompt, negPrompt, extra, err = imggen.RenderGraph(apiGraph, ver, mergedVars, seed, nil, tag)
 			if err != nil {
 				return err
 			}
 		} else {
 			var missing []string
-			fullPrompt, negPrompt, _, missing = imggen.RenderPrompt(ver.PromptTemplate, vars)
+			fullPrompt, negPrompt, _, missing = imggen.RenderPrompt(ver.PromptTemplate, mergedVars)
 			if len(missing) > 0 {
 				return fmt.Errorf("missing required variables: %s", strings.Join(missing, ", "))
 			}
@@ -793,6 +803,7 @@ func runImageGenWorkflow(args []string) error {
 				"version":        ver.Version,
 				"renderedPrompt": fullPrompt,
 				"negativePrompt": negPrompt,
+				"conceptRefs":    conceptRefs,
 				"apiGraph":       renderedGraph,
 				"extraPngInfo":   extra,
 			})
@@ -863,17 +874,18 @@ func runImageGenExecute(args []string) error {
 	featured := fs.Bool("featured", false, "Mark linked outputs as featured")
 	timeoutSec := fs.Int("timeout", 600, "Per-seed ComfyUI timeout seconds")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	var kvVars, uploads multiStringFlag
+	var kvVars, uploads, conceptFlags multiStringFlag
 	fs.Var(&kvVars, "var", "Prompt variable key=value (repeatable)")
 	fs.Var(&uploads, "upload", "Input image file to upload before queueing (repeatable)")
+	fs.Var(&conceptFlags, "concept", "Bind canonical Wiki concept ID/alias/path for {{concept.*}} & staleness tracking (repeatable)")
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
 		"--project": true, "--host": true, "--seeds": true, "--out-dir": true,
-		"--prefix": true, "--timeout": true, "--var": true, "--upload": true,
+		"--prefix": true, "--timeout": true, "--var": true, "--upload": true, "--concept": true,
 	})
 	_ = fs.Parse(flagArgs)
 	posArgs = append(posArgs, fs.Args()...)
 	if len(posArgs) < 1 {
-		return fmt.Errorf("usage: studio imggen run <slug>[@vN] [--var k=v ...] [--seeds 1-4] [--host ...] [--out-dir ...]")
+		return fmt.Errorf("usage: studio imggen run <slug>[@vN] [--concept id] [--var k=v ...] [--seeds 1-4] [--host ...] [--out-dir ...]")
 	}
 	wfID, verNum, err := parseWorkflowRef(posArgs[0])
 	if err != nil {
@@ -902,12 +914,21 @@ func runImageGenExecute(args []string) error {
 
 	hostID, hostURL := resolveRunHost(cfg, *hostOpt)
 	vars := parseKVFlags(kvVars)
+	docsRepo := docs.NewRepo(cfg)
+	mergedVars, conceptRefs, unresolvedConcepts := imggen.ResolveConceptVars(ver.PromptTemplate, vars, conceptFlags, docsRepo)
+	if len(unresolvedConcepts) > 0 {
+		return fmt.Errorf("unresolved wiki concepts: %s", strings.Join(unresolvedConcepts, ", "))
+	}
+	storeConceptRefs := make([]store.ConceptRef, len(conceptRefs))
+	for i, c := range conceptRefs {
+		storeConceptRefs[i] = store.ConceptRef{ID: c.ID, Path: c.Path, Title: c.Title, SHA256: c.SHA256}
+	}
 	seedStrs := make([]string, len(seeds))
 	for i, s := range seeds {
 		seedStrs[i] = strconv.FormatInt(s, 10)
 	}
 
-	fullPrompt, _, _, missing := imggen.RenderPrompt(ver.PromptTemplate, vars)
+	fullPrompt, _, _, missing := imggen.RenderPrompt(ver.PromptTemplate, mergedVars)
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required variables: %s", strings.Join(missing, ", "))
 	}
@@ -923,6 +944,7 @@ func runImageGenExecute(args []string) error {
 		RenderedPrompt:  fullPrompt,
 		Seeds:           seedStrs,
 		Inputs:          uploads,
+		ConceptRefs:     storeConceptRefs,
 		TriggeredBy:     "cli",
 		StartedAt:       started.Format(time.RFC3339),
 	})
@@ -967,8 +989,9 @@ func runImageGenExecute(args []string) error {
 			RunID:       runRec.ID,
 			Hub:         tagHub,
 			Vars:        vars,
+			Concepts:    conceptRefs,
 		}
-		g, renderedPrompt, _, extra, rerr := imggen.RenderGraph(apiGraph, ver, vars, &s, nil, tag)
+		g, renderedPrompt, _, extra, rerr := imggen.RenderGraph(apiGraph, ver, mergedVars, &s, nil, tag)
 		if rerr != nil {
 			runRec.Status = "failed"
 			runRec.Error = rerr.Error()
@@ -1021,7 +1044,7 @@ func runImageGenExecute(args []string) error {
 
 			var linkID string
 			if *link {
-				l, _ := linkFileIntoStudio(cfg, st, wfID, ver.Version, runRec.ID, dst, "", strconv.FormatInt(seedVal, 10), vars, renderedPrompt, "run", *featured, "")
+				l, _ := linkFileIntoStudio(cfg, st, wfID, ver.Version, runRec.ID, dst, "", strconv.FormatInt(seedVal, 10), vars, renderedPrompt, storeConceptRefs, "run", *featured, "")
 				if l != nil {
 					linkID = l.ID
 				}
@@ -1081,6 +1104,7 @@ func linkFileIntoStudio(
 	seed string,
 	vars map[string]any,
 	prompt string,
+	conceptRefs []store.ConceptRef,
 	matchSource string,
 	featured bool,
 	note string,
@@ -1101,6 +1125,12 @@ func linkFileIntoStudio(
 		}
 		if len(vars) == 0 && prov.Tag != nil && len(prov.Tag.Vars) > 0 {
 			vars = prov.Tag.Vars
+		}
+		if len(conceptRefs) == 0 && prov.Tag != nil && len(prov.Tag.Concepts) > 0 {
+			conceptRefs = make([]store.ConceptRef, len(prov.Tag.Concepts))
+			for i, c := range prov.Tag.Concepts {
+				conceptRefs[i] = store.ConceptRef{ID: c.ID, Path: c.Path, Title: c.Title, SHA256: c.SHA256}
+			}
 		}
 	}
 
@@ -1159,13 +1189,14 @@ func linkFileIntoStudio(
 		Seed:            seed,
 		Vars:            vars,
 		RenderedPrompt:  prompt,
+		ConceptRefs:     conceptRefs,
 		MatchSource:     matchSource,
 		Featured:        featured,
 		Note:            note,
 	})
 }
 
-// --- Link / Scan / Examples / Runs / Hosts ---
+// --- Link / Scan / Stale / Examples / Runs / Hosts ---
 
 func runImageGenLink(args []string) error {
 	fs := flag.NewFlagSet("imggen link", flag.ExitOnError)
@@ -1175,10 +1206,11 @@ func runImageGenLink(args []string) error {
 	note := fs.String("note", "", "Optional note")
 	featured := fs.Bool("featured", false, "Feature this example on the workflow")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
-	var kvVars multiStringFlag
+	var kvVars, conceptFlags multiStringFlag
 	fs.Var(&kvVars, "var", "Variable assignment key=value (repeatable)")
+	fs.Var(&conceptFlags, "concept", "Attach canonical Wiki concept ID/alias/path for staleness tracking (repeatable)")
 	flagArgs, posArgs := splitFlagsAndPositionals(args, map[string]bool{
-		"--project": true, "--asset-id": true, "--seed": true, "--note": true, "--var": true,
+		"--project": true, "--asset-id": true, "--seed": true, "--note": true, "--var": true, "--concept": true,
 	})
 	_ = fs.Parse(flagArgs)
 	posArgs = append(posArgs, fs.Args()...)
@@ -1202,9 +1234,25 @@ func runImageGenLink(args []string) error {
 		return err
 	}
 	vars := parseKVFlags(kvVars)
+	var conceptRefs []store.ConceptRef
+	if len(conceptFlags) > 0 {
+		docsRepo := docs.NewRepo(cfg)
+		for _, cf := range conceptFlags {
+			d, derr := docsRepo.Get(cf)
+			if derr != nil {
+				return fmt.Errorf("concept %q: %w", cf, derr)
+			}
+			conceptRefs = append(conceptRefs, store.ConceptRef{
+				ID:     d.ID,
+				Path:   d.Path,
+				Title:  d.Title,
+				SHA256: d.SHA256,
+			})
+		}
+	}
 	linked := make([]*store.ImageGenLink, 0, len(posArgs)-1)
 	for _, fpath := range posArgs[1:] {
-		l, err := linkFileIntoStudio(cfg, st, wfID, ver.Version, "", fpath, *assetID, *seed, vars, "", "manual", *featured, *note)
+		l, err := linkFileIntoStudio(cfg, st, wfID, ver.Version, "", fpath, *assetID, *seed, vars, "", conceptRefs, "manual", *featured, *note)
 		if err != nil {
 			return err
 		}
@@ -1216,6 +1264,68 @@ func runImageGenLink(args []string) error {
 	for _, l := range linked {
 		fmt.Printf("Linked %s -> %s@v%d (%s)\n", l.TargetRef, l.WorkflowID, l.WorkflowVersion, l.ID)
 	}
+	return nil
+}
+
+func runImageGenStale(args []string) error {
+	fs := flag.NewFlagSet("imggen stale", flag.ExitOnError)
+	proj := fs.String("project", ".", "Project directory")
+	concept := fs.String("concept", "", "Filter to a specific concept ID or path")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(args)
+
+	cfg, _, st, err := openImageGenEnv(*proj)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	docsRepo := docs.NewRepo(cfg)
+	links, err := st.ListImageGenLinks(store.ImageGenLinkFilter{ConceptRef: *concept, Limit: 2000})
+	if err != nil {
+		return err
+	}
+
+	type staleItem struct {
+		Link          store.ImageGenLink        `json:"link"`
+		StaleConcepts []imggen.StaleConceptInfo `json:"staleConcepts"`
+	}
+	staleList := make([]staleItem, 0)
+	for _, l := range links {
+		if len(l.ConceptRefs) == 0 {
+			continue
+		}
+		igRefs := make([]imggen.ConceptRef, len(l.ConceptRefs))
+		for i, c := range l.ConceptRefs {
+			igRefs[i] = imggen.ConceptRef{ID: c.ID, Path: c.Path, Title: c.Title, SHA256: c.SHA256}
+		}
+		stale := imggen.CheckConceptStaleness(igRefs, docsRepo)
+		if len(stale) > 0 {
+			staleList = append(staleList, staleItem{Link: l, StaleConcepts: stale})
+		}
+	}
+	if *asJSON {
+		return writeJSON(map[string]any{"stale": staleList, "count": len(staleList)})
+	}
+	if len(staleList) == 0 {
+		fmt.Println("No stale concept-linked images found.")
+		return nil
+	}
+	for _, item := range staleList {
+		names := make([]string, 0, len(item.StaleConcepts))
+		for _, sc := range item.StaleConcepts {
+			tag := sc.ID
+			if tag == "" {
+				tag = sc.Path
+			}
+			if sc.Missing {
+				tag += " (deleted)"
+			}
+			names = append(names, tag)
+		}
+		fmt.Printf("%-28s %s@v%d  stale concepts: %s\n", item.Link.TargetRef, item.Link.WorkflowID, item.Link.WorkflowVersion, strings.Join(names, ", "))
+	}
+	fmt.Printf("\n%d stale image(s)\n", len(staleList))
 	return nil
 }
 
@@ -1419,7 +1529,7 @@ func runImageGenRuns(args []string) error {
 			if p == "" {
 				continue
 			}
-			l, _ := linkFileIntoStudio(cfg, st, wfID, ver.Version, "", p, "", "", vars, fullPrompt, "run", false, "")
+			l, _ := linkFileIntoStudio(cfg, st, wfID, ver.Version, "", p, "", "", vars, fullPrompt, nil, "run", false, "")
 			o := store.ImageGenRunOutput{Path: p}
 			if l != nil {
 				o.LinkID = l.ID

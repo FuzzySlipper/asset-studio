@@ -220,6 +220,7 @@ type PNGTag struct {
 	RunID       string         `json:"runId,omitempty"`
 	Hub         string         `json:"hub,omitempty"` // hub workflow ID when generated through a hub-backed entry
 	Vars        map[string]any `json:"vars,omitempty"`
+	Concepts    []ConceptRef   `json:"concepts,omitempty"`
 }
 
 // ExtractedPNGProvenance holds everything parsed from a PNG's tEXt/iTXt metadata chunks.

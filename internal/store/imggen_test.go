@@ -23,6 +23,7 @@ func TestImageGenLinksAndRuns(t *testing.T) {
 		Vars:            map[string]any{"brief": "Breton scholar"},
 		RenderedPrompt:  "rd_gouache, Breton scholar",
 		Seeds:           []string{"1", "2"},
+		ConceptRefs:     []ConceptRef{{ID: "mara", Path: "wiki/characters/mara.md", Title: "Mara Solis", SHA256: "sha-mara-1"}},
 	})
 	if err != nil {
 		t.Fatalf("SaveImageGenRun: %v", err)
@@ -36,7 +37,7 @@ func TestImageGenLinksAndRuns(t *testing.T) {
 	}
 
 	gotRun, err := st.GetImageGenRun(run.ID)
-	if err != nil || gotRun.Status != "completed" || len(gotRun.Outputs) != 1 {
+	if err != nil || gotRun.Status != "completed" || len(gotRun.Outputs) != 1 || len(gotRun.ConceptRefs) != 1 || gotRun.ConceptRefs[0].ID != "mara" {
 		t.Fatalf("unexpected run: %+v (err=%v)", gotRun, err)
 	}
 
@@ -51,6 +52,7 @@ func TestImageGenLinksAndRuns(t *testing.T) {
 		Seed:            "1",
 		Vars:            map[string]any{"brief": "Breton scholar"},
 		RenderedPrompt:  "rd_gouache, Breton scholar",
+		ConceptRefs:     []ConceptRef{{ID: "mara", Path: "wiki/characters/mara.md", Title: "Mara Solis", SHA256: "sha-mara-1"}},
 		MatchSource:     "run",
 		Featured:        true,
 	})
@@ -62,6 +64,16 @@ func TestImageGenLinksAndRuns(t *testing.T) {
 	byAsset, err := st.ListImageGenLinks(ImageGenLinkFilter{TargetKind: "catalog_asset", TargetRef: "portraits/scholar"})
 	if err != nil || len(byAsset) != 1 || byAsset[0].WorkflowID != "rd-character-front" {
 		t.Fatalf("unexpected reverse lookup: %+v (err=%v)", byAsset, err)
+	}
+
+	// Reverse lookup by canonical concept ID and path
+	byConceptID, err := st.ListImageGenLinks(ImageGenLinkFilter{ConceptRef: "mara"})
+	if err != nil || len(byConceptID) != 1 || byConceptID[0].ConceptRefs[0].SHA256 != "sha-mara-1" {
+		t.Fatalf("unexpected concept ID lookup: %+v (err=%v)", byConceptID, err)
+	}
+	byConceptPath, err := st.ListImageGenLinks(ImageGenLinkFilter{ConceptRef: "wiki/characters/mara.md"})
+	if err != nil || len(byConceptPath) != 1 {
+		t.Fatalf("unexpected concept path lookup: %+v (err=%v)", byConceptPath, err)
 	}
 
 	// Stats summary

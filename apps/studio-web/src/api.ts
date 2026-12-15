@@ -698,6 +698,22 @@ export interface ImageGenWorkflowVersion {
   preferredHosts?: string[];
 }
 
+export interface ConceptRef {
+  id: string;
+  path: string;
+  title?: string;
+  sha256: string;
+}
+
+export interface StaleConceptInfo {
+  id: string;
+  path: string;
+  title?: string;
+  recordedSha256: string;
+  currentSha256?: string;
+  missing?: boolean;
+}
+
 export interface ImageGenLink {
   id: string;
   workflowId: string;
@@ -711,6 +727,7 @@ export interface ImageGenLink {
   vars?: Record<string, unknown>;
   renderedPrompt?: string;
   inputRefs?: string[];
+  conceptRefs?: ConceptRef[];
   matchSource: string;
   featured: boolean;
   note?: string;
@@ -719,6 +736,8 @@ export interface ImageGenLink {
   workflowName?: string;
   activeVersion?: number;
   isOutdated?: boolean;
+  conceptStale?: boolean;
+  staleConcepts?: StaleConceptInfo[];
 }
 
 export interface ImageGenVersionDiff {
@@ -764,6 +783,7 @@ export interface ImageGenRun {
   seeds?: string[];
   inputs?: string[];
   outputs?: Array<{ path: string; sha256?: string; seed?: string; linkId?: string }>;
+  conceptRefs?: ConceptRef[];
   reviewBatchId?: string;
   durationMs?: number;
   error?: string;
@@ -1182,6 +1202,7 @@ export interface DocDetail extends DocSummary {
   unlinkedMentions?: DocUnlinkedMention[];
   taxonomy?: DocTaxonomy;
   linkedTasks?: TaskSummary[];
+  generatedImages?: ImageGenLink[];
   writable: boolean;
 }
 

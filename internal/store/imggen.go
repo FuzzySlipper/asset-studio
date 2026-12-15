@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+// ConceptRef records one canonical Wiki/Doc page (and its content SHA-256) that fed an image generation.
+type ConceptRef struct {
+	ID     string `json:"id"`
+	Path   string `json:"path"`
+	Title  string `json:"title,omitempty"`
+	SHA256 string `json:"sha256"`
+}
+
 // ImageGenLink ties any Studio image (catalog asset, concept candidate, review batch item, or example)
 // to a specific versioned Image Gen workflow and optional run.
 type ImageGenLink struct {
@@ -25,6 +33,7 @@ type ImageGenLink struct {
 	Vars            map[string]any `json:"vars,omitempty"`
 	RenderedPrompt  string         `json:"renderedPrompt,omitempty"`
 	InputRefs       []string       `json:"inputRefs,omitempty"`
+	ConceptRefs     []ConceptRef   `json:"conceptRefs,omitempty"`
 	MatchSource     string         `json:"matchSource"` // run | png_tag | fingerprint | sidecar | manual
 	Featured        bool           `json:"featured"`
 	Note            string         `json:"note,omitempty"`
@@ -39,6 +48,7 @@ type ImageGenLinkFilter struct {
 	TargetRef    string
 	FilePath     string
 	SHA256       string
+	ConceptRef   string // matches ConceptRef.ID or ConceptRef.Path
 	FeaturedOnly bool
 	Limit        int
 }
@@ -72,12 +82,41 @@ type ImageGenRun struct {
 	Seeds           []string            `json:"seeds,omitempty"`
 	Inputs          []string            `json:"inputs,omitempty"`
 	Outputs         []ImageGenRunOutput `json:"outputs,omitempty"`
+	ConceptRefs     []ConceptRef        `json:"conceptRefs,omitempty"`
 	ReviewBatchID   string              `json:"reviewBatchId,omitempty"`
 	DurationMS      int64               `json:"durationMs,omitempty"`
 	Error           string              `json:"error,omitempty"`
 	TriggeredBy     string              `json:"triggeredBy,omitempty"` // cli | external | import
 	StartedAt       string              `json:"startedAt"`
 	FinishedAt      string              `json:"finishedAt,omitempty"`
+}
+
+func (s *Store) migrateImageGenConcepts() error {
+	ensureCol := func(table, col, colDef string) error {
+		rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				return err
+			}
+			if name == col {
+				return nil
+			}
+		}
+		_, err = s.db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, col, colDef))
+		return err
+	}
+	if err := ensureCol("imggen_links", "concept_refs_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	return ensureCol("imggen_runs", "concept_refs_json", "TEXT NOT NULL DEFAULT '[]'")
 }
 
 func newImageGenID(prefix string) string {
@@ -124,6 +163,12 @@ func (s *Store) UpsertImageGenLink(in ImageGenLink) (*ImageGenLink, error) {
 			inputsJSON = string(b)
 		}
 	}
+	conceptsJSON := "[]"
+	if len(in.ConceptRefs) > 0 {
+		if b, err := json.Marshal(in.ConceptRefs); err == nil {
+			conceptsJSON = string(b)
+		}
+	}
 	featInt := 0
 	if in.Featured {
 		featInt = 1
@@ -133,8 +178,8 @@ func (s *Store) UpsertImageGenLink(in ImageGenLink) (*ImageGenLink, error) {
 		INSERT INTO imggen_links (
 			id, workflow_id, workflow_version, run_id, target_kind, target_ref,
 			file_path, sha256, seed, vars_json, rendered_prompt, input_refs_json,
-			match_source, featured, note, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			concept_refs_json, match_source, featured, note, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(workflow_id, workflow_version, target_kind, target_ref) DO UPDATE SET
 			run_id = CASE WHEN excluded.run_id != '' THEN excluded.run_id ELSE imggen_links.run_id END,
 			file_path = CASE WHEN excluded.file_path != '' THEN excluded.file_path ELSE imggen_links.file_path END,
@@ -143,12 +188,13 @@ func (s *Store) UpsertImageGenLink(in ImageGenLink) (*ImageGenLink, error) {
 			vars_json = CASE WHEN excluded.vars_json != '{}' THEN excluded.vars_json ELSE imggen_links.vars_json END,
 			rendered_prompt = CASE WHEN excluded.rendered_prompt != '' THEN excluded.rendered_prompt ELSE imggen_links.rendered_prompt END,
 			input_refs_json = CASE WHEN excluded.input_refs_json != '[]' THEN excluded.input_refs_json ELSE imggen_links.input_refs_json END,
+			concept_refs_json = CASE WHEN excluded.concept_refs_json != '[]' THEN excluded.concept_refs_json ELSE imggen_links.concept_refs_json END,
 			match_source = excluded.match_source,
 			featured = CASE WHEN excluded.featured != 0 THEN 1 ELSE imggen_links.featured END,
 			note = CASE WHEN excluded.note != '' THEN excluded.note ELSE imggen_links.note END
 	`, in.ID, in.WorkflowID, in.WorkflowVersion, in.RunID, in.TargetKind, in.TargetRef,
 		in.FilePath, in.SHA256, in.Seed, varsJSON, in.RenderedPrompt, inputsJSON,
-		in.MatchSource, featInt, in.Note, in.CreatedAt)
+		conceptsJSON, in.MatchSource, featInt, in.Note, in.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +245,7 @@ func (s *Store) SetImageGenLinkFeatured(id string, featured bool) error {
 func (s *Store) ListImageGenLinks(f ImageGenLinkFilter) ([]ImageGenLink, error) {
 	q := `SELECT id, workflow_id, workflow_version, run_id, target_kind, target_ref,
 		file_path, sha256, seed, vars_json, rendered_prompt, input_refs_json,
-		match_source, featured, note, created_at
+		concept_refs_json, match_source, featured, note, created_at
 		FROM imggen_links WHERE 1=1`
 	var args []any
 	if f.WorkflowID != "" {
@@ -229,13 +275,19 @@ func (s *Store) ListImageGenLinks(f ImageGenLinkFilter) ([]ImageGenLink, error) 
 	if f.FeaturedOnly {
 		q += ` AND featured != 0`
 	}
+	conceptNeedle := strings.ToLower(strings.TrimSpace(f.ConceptRef))
+	if conceptNeedle != "" {
+		q += ` AND concept_refs_json != '[]'`
+	}
 	q += ` ORDER BY featured DESC, created_at DESC`
 	limit := f.Limit
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
-	q += ` LIMIT ?`
-	args = append(args, limit)
+	if conceptNeedle == "" {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -246,12 +298,12 @@ func (s *Store) ListImageGenLinks(f ImageGenLinkFilter) ([]ImageGenLink, error) 
 	out := make([]ImageGenLink, 0)
 	for rows.Next() {
 		var l ImageGenLink
-		var varsStr, inputsStr string
+		var varsStr, inputsStr, conceptsStr string
 		var feat int
 		if err := rows.Scan(
 			&l.ID, &l.WorkflowID, &l.WorkflowVersion, &l.RunID, &l.TargetKind, &l.TargetRef,
 			&l.FilePath, &l.SHA256, &l.Seed, &varsStr, &l.RenderedPrompt, &inputsStr,
-			&l.MatchSource, &feat, &l.Note, &l.CreatedAt,
+			&conceptsStr, &l.MatchSource, &feat, &l.Note, &l.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -262,7 +314,25 @@ func (s *Store) ListImageGenLinks(f ImageGenLinkFilter) ([]ImageGenLink, error) 
 		if inputsStr != "" && inputsStr != "[]" {
 			_ = json.Unmarshal([]byte(inputsStr), &l.InputRefs)
 		}
+		if conceptsStr != "" && conceptsStr != "[]" {
+			_ = json.Unmarshal([]byte(conceptsStr), &l.ConceptRefs)
+		}
+		if conceptNeedle != "" {
+			matched := false
+			for _, cr := range l.ConceptRefs {
+				if strings.ToLower(cr.ID) == conceptNeedle || strings.ToLower(cr.Path) == conceptNeedle {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
 		out = append(out, l)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }
@@ -331,13 +401,19 @@ func (s *Store) SaveImageGenRun(in ImageGenRun) (*ImageGenRun, error) {
 			outputsJSON = string(b)
 		}
 	}
+	conceptsJSON := "[]"
+	if len(in.ConceptRefs) > 0 {
+		if b, err := json.Marshal(in.ConceptRefs); err == nil {
+			conceptsJSON = string(b)
+		}
+	}
 
 	_, err := s.db.Exec(`
 		INSERT INTO imggen_runs (
 			id, workflow_id, workflow_version, status, host_id, host_url, comfy_prompt_id,
-			vars_json, rendered_prompt, seeds_json, inputs_json, outputs_json,
+			vars_json, rendered_prompt, seeds_json, inputs_json, outputs_json, concept_refs_json,
 			review_batch_id, duration_ms, error, triggered_by, started_at, finished_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			status = excluded.status,
 			host_id = excluded.host_id,
@@ -348,12 +424,13 @@ func (s *Store) SaveImageGenRun(in ImageGenRun) (*ImageGenRun, error) {
 			seeds_json = excluded.seeds_json,
 			inputs_json = excluded.inputs_json,
 			outputs_json = excluded.outputs_json,
+			concept_refs_json = CASE WHEN excluded.concept_refs_json != '[]' THEN excluded.concept_refs_json ELSE imggen_runs.concept_refs_json END,
 			review_batch_id = excluded.review_batch_id,
 			duration_ms = excluded.duration_ms,
 			error = excluded.error,
 			finished_at = excluded.finished_at
 	`, in.ID, in.WorkflowID, in.WorkflowVersion, in.Status, in.HostID, in.HostURL, in.ComfyPromptID,
-		varsJSON, in.RenderedPrompt, seedsJSON, inputsJSON, outputsJSON,
+		varsJSON, in.RenderedPrompt, seedsJSON, inputsJSON, outputsJSON, conceptsJSON,
 		in.ReviewBatchID, in.DurationMS, in.Error, in.TriggeredBy, in.StartedAt, in.FinishedAt)
 	if err != nil {
 		return nil, err
@@ -365,20 +442,20 @@ func (s *Store) SaveImageGenRun(in ImageGenRun) (*ImageGenRun, error) {
 func (s *Store) GetImageGenRun(id string) (*ImageGenRun, error) {
 	row := s.db.QueryRow(`
 		SELECT id, workflow_id, workflow_version, status, host_id, host_url, comfy_prompt_id,
-			vars_json, rendered_prompt, seeds_json, inputs_json, outputs_json,
+			vars_json, rendered_prompt, seeds_json, inputs_json, outputs_json, concept_refs_json,
 			review_batch_id, duration_ms, error, triggered_by, started_at, finished_at
 		FROM imggen_runs WHERE id = ?
 	`, id)
 	var r ImageGenRun
-	var varsStr, seedsStr, inputsStr, outputsStr string
+	var varsStr, seedsStr, inputsStr, outputsStr, conceptsStr string
 	if err := row.Scan(
 		&r.ID, &r.WorkflowID, &r.WorkflowVersion, &r.Status, &r.HostID, &r.HostURL, &r.ComfyPromptID,
-		&varsStr, &r.RenderedPrompt, &seedsStr, &inputsStr, &outputsStr,
+		&varsStr, &r.RenderedPrompt, &seedsStr, &inputsStr, &outputsStr, &conceptsStr,
 		&r.ReviewBatchID, &r.DurationMS, &r.Error, &r.TriggeredBy, &r.StartedAt, &r.FinishedAt,
 	); err != nil {
 		return nil, err
 	}
-	decodeRunJSON(&r, varsStr, seedsStr, inputsStr, outputsStr)
+	decodeRunJSON(&r, varsStr, seedsStr, inputsStr, outputsStr, conceptsStr)
 	return &r, nil
 }
 
@@ -388,7 +465,7 @@ func (s *Store) ListImageGenRuns(workflowID string, version int, limit int) ([]I
 		limit = 100
 	}
 	q := `SELECT id, workflow_id, workflow_version, status, host_id, host_url, comfy_prompt_id,
-		vars_json, rendered_prompt, seeds_json, inputs_json, outputs_json,
+		vars_json, rendered_prompt, seeds_json, inputs_json, outputs_json, concept_refs_json,
 		review_batch_id, duration_ms, error, triggered_by, started_at, finished_at
 		FROM imggen_runs WHERE 1=1`
 	var args []any
@@ -412,21 +489,21 @@ func (s *Store) ListImageGenRuns(workflowID string, version int, limit int) ([]I
 	out := make([]ImageGenRun, 0)
 	for rows.Next() {
 		var r ImageGenRun
-		var varsStr, seedsStr, inputsStr, outputsStr string
+		var varsStr, seedsStr, inputsStr, outputsStr, conceptsStr string
 		if err := rows.Scan(
 			&r.ID, &r.WorkflowID, &r.WorkflowVersion, &r.Status, &r.HostID, &r.HostURL, &r.ComfyPromptID,
-			&varsStr, &r.RenderedPrompt, &seedsStr, &inputsStr, &outputsStr,
+			&varsStr, &r.RenderedPrompt, &seedsStr, &inputsStr, &outputsStr, &conceptsStr,
 			&r.ReviewBatchID, &r.DurationMS, &r.Error, &r.TriggeredBy, &r.StartedAt, &r.FinishedAt,
 		); err != nil {
 			return nil, err
 		}
-		decodeRunJSON(&r, varsStr, seedsStr, inputsStr, outputsStr)
+		decodeRunJSON(&r, varsStr, seedsStr, inputsStr, outputsStr, conceptsStr)
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
-func decodeRunJSON(r *ImageGenRun, varsStr, seedsStr, inputsStr, outputsStr string) {
+func decodeRunJSON(r *ImageGenRun, varsStr, seedsStr, inputsStr, outputsStr, conceptsStr string) {
 	if varsStr != "" && varsStr != "{}" {
 		_ = json.Unmarshal([]byte(varsStr), &r.Vars)
 	}
@@ -438,5 +515,8 @@ func decodeRunJSON(r *ImageGenRun, varsStr, seedsStr, inputsStr, outputsStr stri
 	}
 	if outputsStr != "" && outputsStr != "[]" {
 		_ = json.Unmarshal([]byte(outputsStr), &r.Outputs)
+	}
+	if conceptsStr != "" && conceptsStr != "[]" {
+		_ = json.Unmarshal([]byte(conceptsStr), &r.ConceptRefs)
 	}
 }

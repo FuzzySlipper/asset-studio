@@ -263,3 +263,152 @@ The Ledger Clerk steps off the ferry and looks for [[missing-dock]].
 		t.Fatalf("expected inbound relation after linking mention")
 	}
 }
+
+func TestWikiConceptImageGenRenderAndStaleness(t *testing.T) {
+	tmp := t.TempDir()
+	charDir := filepath.Join(tmp, "wiki", "characters")
+	if err := os.MkdirAll(charDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	maraMD := `---
+id: mara
+title: Mara Solis
+type: character
+summary: Customs clerk in a heavy wool coat.
+---
+
+# Mara Solis
+
+## Appearance
+
+Dark braided hair and brass spectacles.
+`
+	if err := os.WriteFile(filepath.Join(charDir, "mara.md"), []byte(maraMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.ProjectConfig{
+		Schema:  config.ProjectSchema,
+		Project: "novel",
+		Title:   "Novel",
+		RootDir: tmp,
+		Stores: config.StoresConfig{
+			SQLite:        filepath.Join(tmp, ".asset-studio", "studio.sqlite3"),
+			ConceptImages: filepath.Join(tmp, ".asset-studio", "concepts"),
+		},
+		ImageGen: config.ImageGenConfig{
+			Dir:         filepath.Join(tmp, "imggen"),
+			ExamplesDir: filepath.Join(tmp, ".asset-studio", "examples"),
+		},
+	}
+
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		HubStoreDir: filepath.Join(tmp, ".hub-reviews"),
+	})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Create an imggen workflow using {{concept.title}} and {{concept.section.appearance}}
+	wfPayload := `{
+		"id": "portrait-gouache",
+		"name": "Gouache Portrait",
+		"engine": "comfyui",
+		"promptTemplate": {
+			"joiner": ", ",
+			"sections": [
+				{"id": "style", "role": "generic", "text": "painterly gouache"},
+				{"id": "subject", "role": "variable", "text": "{{concept.title}}, {{concept.section.appearance}}"}
+			]
+		}
+	}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/p/novel/imggen/workflows", strings.NewReader(wfPayload)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST workflow = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Render v1 bound to concept "mara"
+	renderPayload := `{"concepts": ["mara"], "vars": {}}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/p/novel/imggen/workflows/portrait-gouache/versions/1/render", strings.NewReader(renderPayload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST render = %d: %s", rec.Code, rec.Body.String())
+	}
+	var renderResp struct {
+		RenderedPrompt string `json:"renderedPrompt"`
+		ConceptRefs    []struct {
+			ID     string `json:"id"`
+			Path   string `json:"path"`
+			SHA256 string `json:"sha256"`
+		} `json:"conceptRefs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &renderResp); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(renderResp.RenderedPrompt, "Mara Solis") || !strings.Contains(renderResp.RenderedPrompt, "brass spectacles") {
+		t.Fatalf("expected concept prompt interpolation, got: %q", renderResp.RenderedPrompt)
+	}
+	if len(renderResp.ConceptRefs) != 1 || renderResp.ConceptRefs[0].ID != "mara" || renderResp.ConceptRefs[0].SHA256 == "" {
+		t.Fatalf("unexpected conceptRefs: %#v", renderResp.ConceptRefs)
+	}
+
+	// 3. Link an example image with concepts: ["mara"]
+	linkPayload := `{"workflowId":"portrait-gouache","workflowVersion":1,"targetKind":"example","targetRef":"mara-v1.png","renderedPrompt":"painterly gouache, Mara Solis","concepts":["mara"]}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/p/novel/imggen/links", strings.NewReader(linkPayload)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST link = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. GET doc mara -> generatedImages should contain our link and NOT be stale yet
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/novel/docs/get?id=mara", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET doc mara = %d: %s", rec.Code, rec.Body.String())
+	}
+	var docResp struct {
+		SHA256          string `json:"sha256"`
+		GeneratedImages []struct {
+			TargetRef    string `json:"targetRef"`
+			ConceptStale bool   `json:"conceptStale"`
+		} `json:"generatedImages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &docResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(docResp.GeneratedImages) != 1 || docResp.GeneratedImages[0].TargetRef != "mara-v1.png" || docResp.GeneratedImages[0].ConceptStale {
+		t.Fatalf("expected 1 fresh generatedImage on mara, got: %#v", docResp.GeneratedImages)
+	}
+
+	// 5. Edit Mara's canonical page -> image becomes stale!
+	updatedRaw := strings.Replace(maraMD, "brass spectacles", "silver spectacles", 1)
+	saveBody, _ := json.Marshal(map[string]string{
+		"path":           "wiki/characters/mara.md",
+		"raw":            updatedRaw,
+		"expectedSha256": docResp.SHA256,
+	})
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/p/novel/docs/save", bytes.NewReader(saveBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT doc save = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &docResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(docResp.GeneratedImages) != 1 || !docResp.GeneratedImages[0].ConceptStale {
+		t.Fatalf("expected generatedImage to be flagged stale after concept edit, got: %#v", docResp.GeneratedImages)
+	}
+
+	// 6. GET /imggen/links?stale=1 returns the stale link
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/p/novel/imggen/links?stale=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET stale links = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"mara-v1.png"`) || !strings.Contains(rec.Body.String(), `"conceptStale": true`) {
+		t.Fatalf("expected stale link in ?stale=1 response, got: %s", rec.Body.String())
+	}
+}

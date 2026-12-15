@@ -1783,6 +1783,7 @@ export function App() {
               onSelectDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
               onOpenAsset={(assetId) => navigate({ assetId })}
               onOpenTask={tasksEnabled ? (taskId) => navigate({ tab: 'tasks', taskId, assetId: '' }) : undefined}
+              onOpenImageGen={(wf) => navigate({ tab: 'editor-imggen', igTab: 'workflows', wf: wf ?? '', assetId: '' })}
               onDocsCountChange={(total) => {
                 setDocsTotal(total);
               }}
@@ -2042,6 +2043,7 @@ export function App() {
               onNavigateSub={(patch) => navigate({ tab: 'editor-imggen', assetId: '', ...patch })}
               onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId })}
               onOpenBatch={(batchId) => navigate({ tab: 'feed', batchId, assetId: '' })}
+              onOpenDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
               onToast={showToast}
             />
           ) : route.tab === 'editor-prefab' ? (

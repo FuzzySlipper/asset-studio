@@ -4,6 +4,9 @@ import {
   apiBase,
   apiJson,
   type AssetRecord,
+  type ConceptIndexEntry,
+  type ConceptRef,
+  type DocListResponse,
   type ImageGenDataset,
   type ImageGenDatasetValidation,
   type ImageGenDatasetVersion,
@@ -42,12 +45,13 @@ function formatDuration(sec?: number): string {
   return `${h}h ${m % 60}m`;
 }
 
-function buildCliRunSnippet(wfId: string, ver: ImageGenWorkflowVersion): string {
+function buildCliRunSnippet(wfId: string, ver: ImageGenWorkflowVersion, boundConcept?: string): string {
   const vars = (ver.promptTemplate.variables ?? [])
     .map((v) => `--var ${v.name}=${JSON.stringify(v.example || v.default || '...')}`)
     .join(' ');
+  const conceptArg = boundConcept ? ` --concept ${JSON.stringify(boundConcept)}` : '';
   const host = ver.preferredHosts?.[0] ? ` --host ${ver.preferredHosts[0]}` : '';
-  return `studio imggen run ${wfId}@v${ver.version}${vars ? ' ' + vars : ''} --seeds 1-4${host} --out-dir ./out --link`;
+  return `studio imggen run ${wfId}@v${ver.version}${conceptArg}${vars ? ' ' + vars : ''} --seeds 1-4${host} --out-dir ./out --link`;
 }
 
 export function ImageGenStudioView({
@@ -60,6 +64,7 @@ export function ImageGenStudioView({
   onNavigateSub,
   onOpenAsset,
   onOpenBatch,
+  onOpenDoc,
   onToast,
 }: {
   projectId: string;
@@ -71,6 +76,7 @@ export function ImageGenStudioView({
   onNavigateSub: (patch: { igTab?: ImageGenSubTab; wf?: string; wfv?: number; tr?: string }) => void;
   onOpenAsset: (assetId: string) => void;
   onOpenBatch: (batchId: string) => void;
+  onOpenDoc?: (docPath: string) => void;
   onToast: (msg: string) => void;
 }) {
   const [dirLabel, setDirLabel] = useState('');
@@ -126,8 +132,30 @@ export function ImageGenStudioView({
   }, [lightbox]);
 
   // Prompt previewer state
+  const [wikiConcepts, setWikiConcepts] = useState<ConceptIndexEntry[]>([]);
+  const [previewConcept, setPreviewConcept] = useState('');
   const [previewVars, setPreviewVars] = useState<Record<string, string>>({});
-  const [previewResult, setPreviewResult] = useState<{ renderedPrompt: string; negativePrompt?: string; missingVars?: string[] } | null>(null);
+  const [previewResult, setPreviewResult] = useState<{
+    renderedPrompt: string;
+    negativePrompt?: string;
+    missingVars?: string[];
+    conceptRefs?: ConceptRef[];
+    unresolvedConcepts?: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiJson<DocListResponse>(`${apiBase(projectId)}/docs`)
+      .then((res) => {
+        if (!cancelled) setWikiConcepts(res.concepts ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setWikiConcepts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
 
   // Diff state
   const [diffFrom, setDiffFrom] = useState<number>(1);
@@ -407,11 +435,21 @@ export function ImageGenStudioView({
   const runPreviewRender = async () => {
     if (!wfDetail || !activeVersionObj) return;
     try {
-      const res = await apiJson<{ renderedPrompt: string; negativePrompt?: string; missingVars?: string[] }>(
+      const res = await apiJson<{
+        renderedPrompt: string;
+        negativePrompt?: string;
+        missingVars?: string[];
+        conceptRefs?: ConceptRef[];
+        unresolvedConcepts?: string[];
+      }>(
         `${apiBase(projectId)}/imggen/workflows/${encodeURIComponent(wfDetail.workflow.id)}/versions/${activeVersionObj.version}/render`,
         {
           method: 'POST',
-          body: JSON.stringify({ vars: previewVars, seed: 1 }),
+          body: JSON.stringify({
+            vars: previewVars,
+            concepts: previewConcept ? [previewConcept] : undefined,
+            seed: 1,
+          }),
         },
       );
       setPreviewResult(res);
@@ -919,7 +957,7 @@ export function ImageGenStudioView({
                         type="button"
                         class="as-btn as-btn-sm"
                         onClick={() => {
-                          const cmd = buildCliRunSnippet(wfDetail.workflow.id, activeVersionObj);
+                          const cmd = buildCliRunSnippet(wfDetail.workflow.id, activeVersionObj, previewConcept || undefined);
                           void navigator.clipboard?.writeText(cmd);
                           onToast('Copied CLI run command');
                         }}
@@ -1074,8 +1112,10 @@ export function ImageGenStudioView({
                         </div>
                       )}
 
-                      {/* Live Dry-Run Prompt Previewer */}
-                      {(activeVersionObj.promptTemplate.variables?.length ?? 0) > 0 && (
+                      {/* Live Dry-Run Prompt Previewer (Variables + Wiki Concepts) */}
+                      {((activeVersionObj.promptTemplate.variables?.length ?? 0) > 0 ||
+                        wikiConcepts.length > 0 ||
+                        (activeVersionObj.promptTemplate.sections ?? []).some((s) => s.text.includes('{{concept.'))) && (
                         <div class="as-ig-previewer">
                           <div class="as-row-head">
                             <strong style="font-size:12px">Dry-Run Prompt Previewer</strong>
@@ -1084,6 +1124,25 @@ export function ImageGenStudioView({
                             </button>
                           </div>
                           <div style="display:grid;gap:6px;margin-top:6px">
+                            {wikiConcepts.length > 0 && (
+                              <label style="display:grid;gap:3px;font-size:11.5px">
+                                <span class="as-mono">
+                                  Bind Wiki Concept (<code>{'{{concept.title}}'}</code>, <code>{'{{concept.summary}}'}</code>, <code>{'{{concept.section.*}}'}</code>)
+                                </span>
+                                <select
+                                  class="as-select"
+                                  value={previewConcept}
+                                  onChange={(e) => setPreviewConcept((e.target as HTMLSelectElement).value)}
+                                >
+                                  <option value="">(none — use explicit {'{{concept.<id>.*}}'} if any)</option>
+                                  {wikiConcepts.map((c) => (
+                                    <option key={c.path} value={c.id || c.path}>
+                                      [{c.type}] {c.title} ({c.id || c.path})
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
                             {(activeVersionObj.promptTemplate.variables ?? []).map((v) => (
                               <label key={v.name} style="display:grid;gap:3px;font-size:11.5px">
                                 <span class="as-mono">
@@ -1102,6 +1161,27 @@ export function ImageGenStudioView({
                           </div>
                           {previewResult && (
                             <div style="margin-top:8px">
+                              {(previewResult.conceptRefs?.length ?? 0) > 0 && (
+                                <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;align-items:center">
+                                  <span class="as-muted" style="font-size:11px">Canon refs:</span>
+                                  {previewResult.conceptRefs!.map((cr) => (
+                                    <button
+                                      key={cr.path}
+                                      type="button"
+                                      class="as-md-ref-pill as-md-ref-doc"
+                                      title={`${cr.path} (sha ${cr.sha256.slice(0, 10)})`}
+                                      onClick={() => onOpenDoc?.(cr.path)}
+                                    >
+                                      concept:{cr.id || cr.title} · {cr.sha256.slice(0, 7)}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              {(previewResult.unresolvedConcepts?.length ?? 0) > 0 && (
+                                <div class="as-pill as-pill-warn" style="margin-bottom:6px">
+                                  ⚠ Unresolved concepts: {previewResult.unresolvedConcepts!.join(', ')}
+                                </div>
+                              )}
                               <div class="as-muted" style="font-size:11px">Assembled Prompt:</div>
                               <pre class="as-ig-pre">{previewResult.renderedPrompt}</pre>
                             </div>
@@ -1326,6 +1406,11 @@ export function ImageGenStudioView({
                                 <div class="as-stage-badges">
                                   <span class="as-chip">v{ex.workflowVersion}</span>
                                   <span class="as-chip">{ex.matchSource}</span>
+                                  {ex.conceptStale && (
+                                    <span class="as-chip" style="background:rgba(240,173,78,0.25);color:#f0ad4e">
+                                      ⚠ stale canon
+                                    </span>
+                                  )}
                                 </div>
                                 {ex.imageUrl ? (
                                   <img src={ex.imageUrl} alt={ex.targetRef} loading="lazy" />
@@ -1390,6 +1475,31 @@ export function ImageGenStudioView({
                           seed={inspectedLink.seed || '—'} · source={inspectedLink.matchSource} · sha={inspectedLink.sha256?.slice(0, 12) || '—'}
                           {inspectedLink.runId ? ` · run=${inspectedLink.runId}` : ''}
                         </div>
+                        {(inspectedLink.conceptRefs?.length ?? 0) > 0 && (
+                          <div style="display:flex;flex-wrap:wrap;gap:5px;margin:6px 0;align-items:center">
+                            <span class="as-muted" style="font-size:11px">Wiki concepts:</span>
+                            {inspectedLink.conceptRefs!.map((cr) => {
+                              const isStale = (inspectedLink.staleConcepts ?? []).some(
+                                (sc) => sc.path === cr.path || (sc.id && sc.id === cr.id),
+                              );
+                              return (
+                                <button
+                                  key={cr.path}
+                                  type="button"
+                                  class={`as-md-ref-pill ${isStale ? 'as-md-ref-broken' : 'as-md-ref-doc'}`}
+                                  title={
+                                    isStale
+                                      ? `Stale: ${cr.path} changed since this image was generated (recorded sha ${cr.sha256.slice(0, 10)})`
+                                      : `${cr.path} (sha ${cr.sha256.slice(0, 10)})`
+                                  }
+                                  onClick={() => onOpenDoc?.(cr.path)}
+                                >
+                                  {isStale ? '⚠ ' : ''}concept:{cr.id || cr.title}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {inspectedLink.vars && Object.keys(inspectedLink.vars).length > 0 && (
                           <pre class="as-ig-pre">{JSON.stringify(inspectedLink.vars, null, 2)}</pre>
                         )}
