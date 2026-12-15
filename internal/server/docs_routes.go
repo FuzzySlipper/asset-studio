@@ -7,7 +7,13 @@ import (
 	"strings"
 
 	"github.com/FuzzySlipper/asset-studio/internal/docs"
+	"github.com/FuzzySlipper/asset-studio/internal/store"
 )
+
+type docDetailResponse struct {
+	*docs.DocDetail
+	LinkedTasks []store.TaskSummary `json:"linkedTasks,omitempty"`
+}
 
 func (s *Server) dispatchDocRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
 	if sub != "docs" && !strings.HasPrefix(sub, "docs/") {
@@ -24,6 +30,15 @@ func (s *Server) dispatchDocRoutes(rt *ProjectRuntime, sub string, w http.Respon
 		return true
 	case sub == "docs/get" && r.Method == http.MethodGet:
 		s.handleGetDoc(rt, w, r)
+		return true
+	case sub == "docs/lint" && r.Method == http.MethodGet:
+		s.handleLintDocs(rt, w, r)
+		return true
+	case sub == "docs/taxonomy" && r.Method == http.MethodGet:
+		s.handleDocsTaxonomy(rt, w, r)
+		return true
+	case sub == "docs/link-mention" && r.Method == http.MethodPost:
+		s.handleLinkMention(rt, w, r)
 		return true
 	case sub == "docs/save" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
 		s.handleSaveDoc(rt, w, r)
@@ -51,6 +66,7 @@ func (s *Server) handleListDocs(rt *ProjectRuntime, w http.ResponseWriter, r *ht
 		Query:      q.Get("q"),
 		Type:       q.Get("type"),
 		Status:     q.Get("status"),
+		Topic:      q.Get("topic"),
 		Tag:        q.Get("tag"),
 		Folder:     q.Get("folder"),
 		PinnedOnly: pinned,
@@ -64,17 +80,99 @@ func (s *Server) handleListDocs(rt *ProjectRuntime, w http.ResponseWriter, r *ht
 }
 
 func (s *Server) handleGetDoc(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
-	relPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	if relPath == "" {
-		writeError(w, http.StatusBadRequest, "path query parameter is required")
+	q := r.URL.Query()
+	ref := strings.TrimSpace(q.Get("path"))
+	if ref == "" {
+		ref = strings.TrimSpace(q.Get("id"))
+	}
+	if ref == "" {
+		ref = strings.TrimSpace(q.Get("ref"))
+	}
+	if ref == "" {
+		writeError(w, http.StatusBadRequest, "path, id, or ref query parameter is required")
 		return
 	}
-	detail, err := rt.Docs.Get(relPath)
+	detail, err := rt.Docs.Get(ref)
 	if err != nil {
 		writeDocError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, detail)
+	writeJSON(w, http.StatusOK, s.enrichDocDetail(rt, detail))
+}
+
+func (s *Server) handleLintDocs(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
+	report, err := rt.Docs.Lint()
+	if err != nil {
+		writeDocError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleDocsTaxonomy(rt *ProjectRuntime, w http.ResponseWriter, _ *http.Request) {
+	tax, err := rt.Docs.Taxonomy()
+	if err != nil {
+		writeDocError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"taxonomy": tax,
+	})
+}
+
+func (s *Server) handleLinkMention(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SourcePath  string `json:"sourcePath"`
+		Target      string `json:"target"`
+		MatchedTerm string `json:"matchedTerm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(body.SourcePath) == "" || strings.TrimSpace(body.Target) == "" {
+		writeError(w, http.StatusBadRequest, "sourcePath and target are required")
+		return
+	}
+	detail, err := rt.Docs.LinkMention(body.SourcePath, body.Target, body.MatchedTerm)
+	if err != nil {
+		writeDocError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.enrichDocDetail(rt, detail))
+}
+
+func (s *Server) enrichDocDetail(rt *ProjectRuntime, detail *docs.DocDetail) docDetailResponse {
+	resp := docDetailResponse{DocDetail: detail}
+	if rt == nil || rt.Store == nil || detail == nil || !tasksEnabledFor(rt.Config) {
+		return resp
+	}
+	seen := map[int64]bool{}
+	appendMatches := func(kind, ref string) {
+		if strings.TrimSpace(ref) == "" {
+			return
+		}
+		tasks, _, err := rt.Store.ListTasks(store.TaskFilter{
+			TargetKind:      kind,
+			TargetRef:       ref,
+			IncludeTerminal: true,
+		})
+		if err != nil {
+			return
+		}
+		for _, t := range tasks {
+			if seen[t.ID] {
+				continue
+			}
+			seen[t.ID] = true
+			resp.LinkedTasks = append(resp.LinkedTasks, t)
+		}
+	}
+	appendMatches("doc", detail.Path)
+	if detail.ID != "" {
+		appendMatches("concept", detail.ID)
+	}
+	return resp
 }
 
 func (s *Server) handleSaveDoc(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
@@ -96,7 +194,7 @@ func (s *Server) handleSaveDoc(rt *ProjectRuntime, w http.ResponseWriter, r *htt
 		writeDocError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, detail)
+	writeJSON(w, http.StatusOK, s.enrichDocDetail(rt, detail))
 }
 
 func (s *Server) handlePatchDocMeta(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
@@ -118,7 +216,7 @@ func (s *Server) handlePatchDocMeta(rt *ProjectRuntime, w http.ResponseWriter, r
 		writeDocError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, detail)
+	writeJSON(w, http.StatusOK, s.enrichDocDetail(rt, detail))
 }
 
 func (s *Server) handleCreateDoc(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {
@@ -132,7 +230,7 @@ func (s *Server) handleCreateDoc(rt *ProjectRuntime, w http.ResponseWriter, r *h
 		writeDocError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, detail)
+	writeJSON(w, http.StatusCreated, s.enrichDocDetail(rt, detail))
 }
 
 func (s *Server) handleDocMediaAsset(rt *ProjectRuntime, w http.ResponseWriter, r *http.Request) {

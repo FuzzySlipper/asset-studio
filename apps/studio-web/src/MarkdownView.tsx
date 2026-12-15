@@ -1,11 +1,13 @@
 import type { ComponentChildren } from 'preact';
 import { useMemo } from 'preact/hooks';
 import type { LinkifierRule } from '@asset-studio/editor-data';
+import type { ConceptIndexEntry } from './api.js';
 import { LinkifiedText } from './DataEditorView.js';
 
 export interface MarkdownViewProps {
   markdown: string;
   docPath?: string;
+  concepts?: ConceptIndexEntry[];
   resolveMediaUrl?: (ref: string) => string;
   linkifiers?: LinkifierRule[];
   onOpenDoc?: (target: string) => void;
@@ -71,8 +73,69 @@ function normalizeRelPath(p: string): string {
   return out.join('/');
 }
 
+interface ConceptLookup {
+  resolve: (raw: string) => ConceptIndexEntry | undefined;
+}
+
+function buildConceptLookup(concepts?: ConceptIndexEntry[]): ConceptLookup | undefined {
+  if (!concepts || concepts.length === 0) return undefined;
+  const byPath = new Map<string, ConceptIndexEntry>();
+  const byID = new Map<string, ConceptIndexEntry>();
+  const byTitle = new Map<string, ConceptIndexEntry>();
+  const byAlias = new Map<string, ConceptIndexEntry>();
+  const byBase = new Map<string, ConceptIndexEntry[]>();
+
+  for (const c of concepts) {
+    const lp = c.path.toLowerCase();
+    byPath.set(lp, c);
+    byPath.set(lp.replace(/\.md$/, ''), c);
+    if (c.id) byID.set(c.id.toLowerCase(), c);
+    if (c.title) byTitle.set(c.title.trim().toLowerCase(), c);
+    for (const a of c.aliases ?? []) {
+      const la = a.trim().toLowerCase();
+      if (la && !byAlias.has(la)) byAlias.set(la, c);
+    }
+    const base = lp.split('/').pop()?.replace(/\.md$/, '') ?? '';
+    if (base) {
+      const list = byBase.get(base) ?? [];
+      list.push(c);
+      byBase.set(base, list);
+    }
+  }
+
+  return {
+    resolve(raw: string): ConceptIndexEntry | undefined {
+      const clean = raw
+        .trim()
+        .replace(/^(concept|doc):/i, '')
+        .split('#')[0]
+        .replace(/^\/+/, '')
+        .toLowerCase();
+      if (!clean) return undefined;
+      return (
+        byPath.get(clean) ??
+        byPath.get(`${clean}.md`) ??
+        byID.get(clean) ??
+        byTitle.get(clean) ??
+        byAlias.get(clean) ??
+        (() => {
+          const base = clean.split('/').pop()?.replace(/\.md$/, '') ?? '';
+          const cands = byBase.get(base);
+          return cands && cands.length === 1 ? cands[0] : undefined;
+        })()
+      );
+    },
+  };
+}
+
+function conceptTooltip(c: ConceptIndexEntry): string {
+  const head = `[${c.type}] ${c.title}`;
+  return c.summary ? `${head} — ${c.summary}` : `${head} (${c.path})`;
+}
+
 interface InlineCtx {
   docPath?: string;
+  conceptLookup?: ConceptLookup;
   resolveMediaUrl?: (ref: string) => string;
   linkifiers: LinkifierRule[];
   onOpenDoc?: (target: string) => void;
@@ -81,7 +144,7 @@ interface InlineCtx {
 }
 
 const INLINE_TOKEN_RE =
-  /(`[^`]+`|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|\b(doc|asset):([A-Za-z0-9_./-]+)|(?<![A-Za-z0-9_])#(\d+)\b)/g;
+  /(`[^`]+`|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|\b(doc|asset|concept):([A-Za-z0-9_./-]+)|(?<![A-Za-z0-9_])#(\d+)\b)/g;
 
 function renderInline(text: string, ctx: InlineCtx, keyPrefix: string): ComponentChildren[] {
   const nodes: ComponentChildren[] = [];
@@ -148,17 +211,19 @@ function renderInline(text: string, ctx: InlineCtx, keyPrefix: string): Componen
             {label}
           </a>,
         );
-      } else if (href.startsWith('doc:') && ctx.onOpenDoc) {
-        const target = href.slice('doc:'.length);
+      } else if ((href.startsWith('doc:') || href.startsWith('concept:')) && ctx.onOpenDoc) {
+        const target = href.replace(/^(doc|concept):/, '');
+        const resolved = ctx.conceptLookup?.resolve(target);
+        const broken = Boolean(ctx.conceptLookup && !resolved);
         nodes.push(
           <a
             key={k}
-            href={`#doc:${target}`}
-            class="as-md-link"
-            title={title || target}
+            href={`#doc:${resolved?.path ?? target}`}
+            class={broken ? 'as-md-ref-pill as-md-ref-broken' : 'as-md-link'}
+            title={title || (resolved ? conceptTooltip(resolved) : broken ? `Unresolved concept/page: ${target}` : target)}
             onClick={(e) => {
               e.preventDefault();
-              ctx.onOpenDoc?.(target);
+              ctx.onOpenDoc?.(resolved?.path ?? target);
             }}
           >
             {label}
@@ -206,24 +271,26 @@ function renderInline(text: string, ctx: InlineCtx, keyPrefix: string): Componen
     } else if (match[8] !== undefined) {
       // Wikilink [[target|label]]
       const target = match[8].trim();
-      const label = (match[9] ?? target).trim();
+      const resolved = ctx.conceptLookup?.resolve(target);
+      const label = (match[9] ?? resolved?.title ?? target).trim();
+      const broken = Boolean(ctx.conceptLookup && !resolved);
       if (ctx.onOpenDoc) {
         nodes.push(
           <a
             key={k}
-            href={`#doc:${target}`}
-            class="as-md-ref-pill as-md-ref-doc"
-            title={`Open doc ${target}`}
+            href={`#doc:${resolved?.path ?? target}`}
+            class={`as-md-ref-pill ${broken ? 'as-md-ref-broken' : 'as-md-ref-doc'}`}
+            title={resolved ? conceptTooltip(resolved) : broken ? `Unresolved wikilink: ${target}` : `Open doc ${target}`}
             onClick={(e) => {
               e.preventDefault();
-              ctx.onOpenDoc?.(target);
+              ctx.onOpenDoc?.(resolved?.path ?? target);
             }}
           >
             {label}
           </a>,
         );
       } else {
-        nodes.push(<span key={k} class="as-md-ref-pill">{label}</span>);
+        nodes.push(<span key={k} class={`as-md-ref-pill ${broken ? 'as-md-ref-broken' : ''}`}>{label}</span>);
       }
     } else if (match[10] !== undefined || match[11] !== undefined) {
       const inner = match[10] ?? match[11];
@@ -251,18 +318,21 @@ function renderInline(text: string, ctx: InlineCtx, keyPrefix: string): Componen
             asset:{target}
           </a>,
         );
-      } else if (kind === 'doc' && ctx.onOpenDoc) {
+      } else if ((kind === 'doc' || kind === 'concept') && ctx.onOpenDoc) {
+        const resolved = ctx.conceptLookup?.resolve(target);
+        const broken = Boolean(ctx.conceptLookup && !resolved);
         nodes.push(
           <a
             key={k}
-            href={`#doc:${target}`}
-            class="as-md-ref-pill as-md-ref-doc"
+            href={`#doc:${resolved?.path ?? target}`}
+            class={`as-md-ref-pill ${broken ? 'as-md-ref-broken' : 'as-md-ref-doc'}`}
+            title={resolved ? conceptTooltip(resolved) : broken ? `Unresolved ${kind}: ${target}` : `Open ${kind} ${target}`}
             onClick={(e) => {
               e.preventDefault();
-              ctx.onOpenDoc?.(target);
+              ctx.onOpenDoc?.(resolved?.path ?? target);
             }}
           >
-            doc:{target}
+            {resolved ? resolved.title : `${kind}:${target}`}
           </a>,
         );
       } else {
@@ -333,6 +403,7 @@ function isHorizontalRule(trimmed: string): boolean {
 export function MarkdownView({
   markdown,
   docPath,
+  concepts,
   resolveMediaUrl,
   linkifiers = [],
   onOpenDoc,
@@ -340,8 +411,9 @@ export function MarkdownView({
   onOpenTask,
   onToggleCheckbox,
 }: MarkdownViewProps) {
+  const conceptLookup = useMemo(() => buildConceptLookup(concepts), [concepts]);
   const rendered = useMemo(() => {
-    const ctx: InlineCtx = { docPath, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onOpenTask };
+    const ctx: InlineCtx = { docPath, conceptLookup, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onOpenTask };
     const lines = markdown.replace(/\r\n/g, '\n').split('\n');
     const blocks: ComponentChildren[] = [];
     const slugCounts = new Map<string, number>();
@@ -565,7 +637,7 @@ export function MarkdownView({
     }
 
     return blocks;
-  }, [markdown, docPath, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onOpenTask, onToggleCheckbox]);
+  }, [markdown, docPath, conceptLookup, resolveMediaUrl, linkifiers, onOpenDoc, onOpenAsset, onOpenTask, onToggleCheckbox]);
 
   return <div class="as-md-body">{rendered}</div>;
 }

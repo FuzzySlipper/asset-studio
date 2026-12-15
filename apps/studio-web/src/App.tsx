@@ -1777,6 +1777,8 @@ export function App() {
             <DocsView
               projectId={effectiveProject}
               selectedDocPath={route.docPath ?? ''}
+              allRecords={records}
+              reviews={reviews}
               linkifiers={projectLinkifiers}
               onSelectDoc={(docPath) => navigate({ tab: 'docs', docPath, assetId: '' })}
               onOpenAsset={(assetId) => navigate({ assetId })}

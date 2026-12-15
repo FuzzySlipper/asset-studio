@@ -37,7 +37,7 @@ var (
 	reHeadingLine = regexp.MustCompile(`^(#{1,6})\s+(.+?)(?:\s+#+\s*)?$`)
 	reMDLink      = regexp.MustCompile(`(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
 	reWikiLink    = regexp.MustCompile(`\[\[([^\]|]+)(?:\|([^\]]+))?\]\]`)
-	reExplicitRef = regexp.MustCompile(`\b(doc|asset):([A-Za-z0-9_./-]+)`)
+	reExplicitRef = regexp.MustCompile(`\b(doc|asset|concept):([A-Za-z0-9_./-]+)`)
 	reInlineCode  = regexp.MustCompile("`[^`]*`")
 )
 
@@ -170,6 +170,8 @@ func ExtractBodyMetadata(relPath, body string, bodyStartLine int) (headings []He
 				addLink(DocLink{Kind: "asset", Target: strings.TrimPrefix(rawTarget, "asset:"), Raw: rawTarget, Label: label, Line: lineNo})
 			case strings.HasPrefix(rawTarget, "doc:"):
 				addLink(DocLink{Kind: "doc", Target: strings.TrimPrefix(rawTarget, "doc:"), Raw: rawTarget, Label: label, Line: lineNo})
+			case strings.HasPrefix(rawTarget, "concept:"):
+				addLink(DocLink{Kind: "doc", Target: strings.TrimPrefix(rawTarget, "concept:"), Raw: rawTarget, Label: label, Line: lineNo})
 			default:
 				cleanTarget := rawTarget
 				if hashIdx := strings.IndexByte(cleanTarget, '#'); hashIdx >= 0 {
@@ -198,9 +200,12 @@ func ExtractBodyMetadata(relPath, body string, bodyStartLine int) (headings []He
 			addLink(DocLink{Kind: "doc", Target: rawTarget, Raw: rawTarget, Label: label, Line: lineNo})
 		}
 
-		// Explicit inline refs `doc:path` and `asset:id`
+		// Explicit inline refs `doc:path`, `concept:id`, and `asset:id`
 		for _, m := range reExplicitRef.FindAllStringSubmatch(scanLine, -1) {
 			kind := m[1]
+			if kind == "concept" {
+				kind = "doc"
+			}
 			target := strings.TrimRight(m[2], ".,;:!?)")
 			if target == "" {
 				continue

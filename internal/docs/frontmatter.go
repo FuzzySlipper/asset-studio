@@ -5,30 +5,51 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// Frontmatter represents normalized YAML frontmatter metadata for a Markdown document.
+// StoryRef captures a structured entity reference extracted from nested/custom frontmatter
+// (such as novel-crew's pov, place, present, or start.at) without mutating those keys.
+type StoryRef struct {
+	Kind   string `json:"kind"` // pov | place | present | starts_at | parent
+	Target string `json:"target"`
+}
+
+// Frontmatter represents normalized YAML frontmatter metadata for a Markdown doc or canonical wiki page.
 type Frontmatter struct {
-	Title   string            `json:"title,omitempty"`
-	Type    string            `json:"type,omitempty"`
-	Status  string            `json:"status,omitempty"`
-	Tags    []string          `json:"tags,omitempty"`
-	Summary string            `json:"summary,omitempty"`
-	Pinned  bool              `json:"pinned,omitempty"`
-	Assets  []string          `json:"assets,omitempty"`
-	Extra   map[string]string `json:"extra,omitempty"`
+	ID          string            `json:"id,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	Type        string            `json:"type,omitempty"`
+	Status      string            `json:"status,omitempty"`
+	Topic       string            `json:"topic,omitempty"`
+	Aliases     []string          `json:"aliases,omitempty"`
+	Tags        []string          `json:"tags,omitempty"`
+	Summary     string            `json:"summary,omitempty"`
+	Pinned      bool              `json:"pinned,omitempty"`
+	Related     []string          `json:"related,omitempty"`
+	Contradicts []string          `json:"contradicts,omitempty"`
+	Assets      []string          `json:"assets,omitempty"`
+	Updated     string            `json:"updated,omitempty"`
+	Extra       map[string]string `json:"extra,omitempty"`
+	StoryRefs   []StoryRef        `json:"storyRefs,omitempty"`
 }
 
 // FrontmatterPatch selectively updates managed frontmatter fields.
 // Nil pointer fields are left untouched; empty strings clear optional scalar fields.
 type FrontmatterPatch struct {
-	Title   *string   `json:"title,omitempty"`
-	Type    *string   `json:"type,omitempty"`
-	Status  *string   `json:"status,omitempty"`
-	Tags    *[]string `json:"tags,omitempty"`
-	Summary *string   `json:"summary,omitempty"`
-	Pinned  *bool     `json:"pinned,omitempty"`
-	Assets  *[]string `json:"assets,omitempty"`
+	ID          *string   `json:"id,omitempty"`
+	Title       *string   `json:"title,omitempty"`
+	Type        *string   `json:"type,omitempty"`
+	Status      *string   `json:"status,omitempty"`
+	Topic       *string   `json:"topic,omitempty"`
+	Aliases     *[]string `json:"aliases,omitempty"`
+	Tags        *[]string `json:"tags,omitempty"`
+	Summary     *string   `json:"summary,omitempty"`
+	Pinned      *bool     `json:"pinned,omitempty"`
+	Related     *[]string `json:"related,omitempty"`
+	Contradicts *[]string `json:"contradicts,omitempty"`
+	Assets      *[]string `json:"assets,omitempty"`
+	Updated     *string   `json:"updated,omitempty"`
 }
 
 // ParsedFrontmatter holds the extracted frontmatter and Markdown body.
@@ -92,6 +113,20 @@ func ParseFrontmatter(raw string) ParsedFrontmatter {
 func parseFrontmatterLines(lines []string) Frontmatter {
 	var fm Frontmatter
 	extra := map[string]string{}
+	var storyRefs []StoryRef
+	seenStory := map[string]bool{}
+	addStoryRef := func(kind, target string) {
+		target = strings.TrimSpace(target)
+		if target == "" {
+			return
+		}
+		k := kind + "|" + target
+		if seenStory[k] {
+			return
+		}
+		seenStory[k] = true
+		storyRefs = append(storyRefs, StoryRef{Kind: kind, Target: target})
+	}
 
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
@@ -99,7 +134,6 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		// Skip indented continuation lines if orphaned.
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 			continue
 		}
@@ -111,8 +145,8 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 		key := strings.ToLower(rawKey)
 		val := strings.TrimSpace(line[colon+1:])
 
-		// Handle YAML block lists (`key:\n  - a\n  - b`) or block scalars (`key: |` / `key: >`).
 		var listItems []string
+		var nestedLines []string
 		if val == "" {
 			for i+1 < len(lines) {
 				next := lines[i+1]
@@ -122,18 +156,15 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 					continue
 				}
 				if strings.HasPrefix(next, " ") || strings.HasPrefix(next, "\t") || strings.HasPrefix(nt, "- ") {
+					nestedLines = append(nestedLines, next)
 					if strings.HasPrefix(nt, "- ") {
 						item := unquoteYAML(strings.TrimSpace(nt[2:]))
 						if item != "" {
 							listItems = append(listItems, item)
 						}
-						i++
-						continue
 					}
-					if strings.HasPrefix(next, " ") || strings.HasPrefix(next, "\t") {
-						i++
-						continue
-					}
+					i++
+					continue
 				}
 				break
 			}
@@ -161,12 +192,18 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 		}
 
 		switch key {
+		case "id":
+			fm.ID = normalizeSlugToken(unquoteYAML(val))
 		case "title":
 			fm.Title = unquoteYAML(val)
 		case "type", "doc_type", "doctype":
 			fm.Type = normalizeSlugToken(unquoteYAML(val))
 		case "status":
 			fm.Status = normalizeStatus(unquoteYAML(val))
+		case "topic":
+			fm.Topic = normalizeSlugToken(unquoteYAML(val))
+		case "updated":
+			fm.Updated = unquoteYAML(val)
 		case "summary", "description":
 			if fm.Summary == "" || key == "summary" {
 				fm.Summary = unquoteYAML(val)
@@ -175,11 +212,29 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 			if b, err := strconv.ParseBool(strings.ToLower(unquoteYAML(val))); err == nil {
 				fm.Pinned = b
 			}
+		case "aliases":
+			if len(listItems) > 0 {
+				fm.Aliases = normalizePreserveCaseList(listItems)
+			} else {
+				fm.Aliases = normalizePreserveCaseList(parseInlineYAMLList(val))
+			}
 		case "tags":
 			if len(listItems) > 0 {
 				fm.Tags = normalizeStringList(listItems, true)
 			} else {
 				fm.Tags = normalizeStringList(parseInlineYAMLList(val), true)
+			}
+		case "related":
+			if len(listItems) > 0 {
+				fm.Related = normalizeStringList(listItems, false)
+			} else {
+				fm.Related = normalizeStringList(parseInlineYAMLList(val), false)
+			}
+		case "contradicts":
+			if len(listItems) > 0 {
+				fm.Contradicts = normalizeStringList(listItems, false)
+			} else {
+				fm.Contradicts = normalizeStringList(parseInlineYAMLList(val), false)
 			}
 		case "assets":
 			if len(listItems) > 0 {
@@ -188,6 +243,31 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 				fm.Assets = normalizeStringList(parseInlineYAMLList(val), false)
 			}
 		default:
+			// Extract structured story/entity refs (e.g. novel-crew canon keys) read-only while preserving them in Extra.
+			switch key {
+			case "pov":
+				addStoryRef("pov", unquoteYAML(val))
+			case "place":
+				addStoryRef("place", unquoteYAML(val))
+			case "parent":
+				addStoryRef("parent", unquoteYAML(val))
+			case "present":
+				items := listItems
+				if len(items) == 0 {
+					items = parseInlineYAMLList(val)
+				}
+				for _, p := range items {
+					addStoryRef("present", p)
+				}
+			case "start":
+				for _, nl := range nestedLines {
+					nt := strings.TrimSpace(nl)
+					if strings.HasPrefix(strings.ToLower(nt), "at:") {
+						addStoryRef("starts_at", unquoteYAML(strings.TrimSpace(nt[3:])))
+					}
+				}
+			}
+
 			if len(listItems) > 0 {
 				extra[rawKey] = strings.Join(listItems, ", ")
 			} else if val != "" {
@@ -199,10 +279,13 @@ func parseFrontmatterLines(lines []string) Frontmatter {
 	if len(extra) > 0 {
 		fm.Extra = extra
 	}
+	if len(storyRefs) > 0 {
+		fm.StoryRefs = storyRefs
+	}
 	return fm
 }
 
-// ApplyFrontmatterPatch updates managed frontmatter keys while preserving unknown keys and the Markdown body.
+// ApplyFrontmatterPatch updates managed frontmatter keys while preserving unknown/nested keys and the Markdown body.
 func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 	hasBOM := strings.HasPrefix(raw, "\uFEFF")
 	text := strings.TrimPrefix(raw, "\uFEFF")
@@ -211,15 +294,16 @@ func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 
 	parsed := ParseFrontmatter(norm)
 
-	// Extract preserved non-managed blocks from existing frontmatter (if any).
 	type kvEntry struct {
 		key   string
 		lines []string
 	}
 	var preserved []kvEntry
 	managedKeys := map[string]bool{
-		"title": true, "type": true, "doc_type": true, "doctype": true,
-		"status": true, "tags": true, "summary": true, "pinned": true, "assets": true,
+		"id": true, "title": true, "type": true, "doc_type": true, "doctype": true,
+		"status": true, "topic": true, "aliases": true, "tags": true,
+		"summary": true, "pinned": true, "related": true, "contradicts": true,
+		"assets": true, "updated": true,
 	}
 
 	if parsed.HasFrontmatter {
@@ -262,6 +346,9 @@ func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 	}
 
 	fm := parsed.Frontmatter
+	if patch.ID != nil {
+		fm.ID = normalizeSlugToken(*patch.ID)
+	}
 	if patch.Title != nil {
 		fm.Title = strings.TrimSpace(*patch.Title)
 	}
@@ -270,6 +357,12 @@ func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 	}
 	if patch.Status != nil {
 		fm.Status = normalizeStatus(*patch.Status)
+	}
+	if patch.Topic != nil {
+		fm.Topic = normalizeSlugToken(*patch.Topic)
+	}
+	if patch.Aliases != nil {
+		fm.Aliases = normalizePreserveCaseList(*patch.Aliases)
 	}
 	if patch.Tags != nil {
 		fm.Tags = normalizeStringList(*patch.Tags, true)
@@ -280,11 +373,25 @@ func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 	if patch.Pinned != nil {
 		fm.Pinned = *patch.Pinned
 	}
+	if patch.Related != nil {
+		fm.Related = normalizeStringList(*patch.Related, false)
+	}
+	if patch.Contradicts != nil {
+		fm.Contradicts = normalizeStringList(*patch.Contradicts, false)
+	}
 	if patch.Assets != nil {
 		fm.Assets = normalizeStringList(*patch.Assets, false)
 	}
+	if patch.Updated != nil {
+		fm.Updated = strings.TrimSpace(*patch.Updated)
+	} else if fm.Updated != "" {
+		fm.Updated = time.Now().UTC().Format("2006-01-02")
+	}
 
 	var outLines []string
+	if fm.ID != "" {
+		outLines = append(outLines, "id: "+formatYAMLScalar(fm.ID))
+	}
 	if fm.Title != "" {
 		outLines = append(outLines, "title: "+formatYAMLScalar(fm.Title))
 	}
@@ -293,6 +400,12 @@ func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 	}
 	if fm.Status != "" {
 		outLines = append(outLines, "status: "+formatYAMLScalar(fm.Status))
+	}
+	if fm.Topic != "" {
+		outLines = append(outLines, "topic: "+formatYAMLScalar(fm.Topic))
+	}
+	if len(fm.Aliases) > 0 {
+		outLines = append(outLines, "aliases: "+formatYAMLInlineList(fm.Aliases))
 	}
 	if len(fm.Tags) > 0 {
 		outLines = append(outLines, "tags: "+formatYAMLInlineList(fm.Tags))
@@ -303,8 +416,17 @@ func ApplyFrontmatterPatch(raw string, patch FrontmatterPatch) string {
 	if fm.Pinned {
 		outLines = append(outLines, "pinned: true")
 	}
+	if len(fm.Related) > 0 {
+		outLines = append(outLines, "related: "+formatYAMLInlineList(fm.Related))
+	}
+	if len(fm.Contradicts) > 0 {
+		outLines = append(outLines, "contradicts: "+formatYAMLInlineList(fm.Contradicts))
+	}
 	if len(fm.Assets) > 0 {
 		outLines = append(outLines, "assets: "+formatYAMLInlineList(fm.Assets))
+	}
+	if fm.Updated != "" {
+		outLines = append(outLines, "updated: "+formatYAMLScalar(fm.Updated))
 	}
 	for _, entry := range preserved {
 		outLines = append(outLines, entry.lines...)
@@ -428,7 +550,6 @@ func unquoteYAML(s string) string {
 			return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
 		}
 	}
-	// Strip inline YAML comment if preceded by whitespace (`active # note`).
 	if idx := strings.Index(s, " #"); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
@@ -453,6 +574,21 @@ func normalizeStringList(items []string, lowercase bool) []string {
 	return out
 }
 
+func normalizePreserveCaseList(items []string) []string {
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		v := strings.TrimSpace(raw)
+		key := strings.ToLower(v)
+		if v == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, v)
+	}
+	return out
+}
+
 func normalizeSlugToken(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, "_", "-")
@@ -473,13 +609,19 @@ func normalizeStatus(s string) string {
 // RenderFrontmatterBlock builds a canonical YAML frontmatter block for newly created docs.
 func RenderFrontmatterBlock(fm Frontmatter) string {
 	patch := FrontmatterPatch{
-		Title:   &fm.Title,
-		Type:    &fm.Type,
-		Status:  &fm.Status,
-		Tags:    &fm.Tags,
-		Summary: &fm.Summary,
-		Pinned:  &fm.Pinned,
-		Assets:  &fm.Assets,
+		ID:          &fm.ID,
+		Title:       &fm.Title,
+		Type:        &fm.Type,
+		Status:      &fm.Status,
+		Topic:       &fm.Topic,
+		Aliases:     &fm.Aliases,
+		Tags:        &fm.Tags,
+		Summary:     &fm.Summary,
+		Pinned:      &fm.Pinned,
+		Related:     &fm.Related,
+		Contradicts: &fm.Contradicts,
+		Assets:      &fm.Assets,
+		Updated:     &fm.Updated,
 	}
 	return ApplyFrontmatterPatch("", patch)
 }

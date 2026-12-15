@@ -31,7 +31,7 @@ Asset Studio provides an opt-in, lightweight project management layer inspired b
     },
     "docs": {
       "enabled": true,
-      "roots": ["docs"],
+      "roots": ["wiki", "docs"],
       "includeRootMarkdown": true,
       "writable": true,
       "templatesDir": "docs/_templates"
@@ -56,3 +56,4 @@ Asset Studio provides an opt-in, lightweight project management layer inspired b
 - [x] **Phase 2 — Tasks, Milestones, Optional Reviews & Studio Links**: SQLite `tasks`, `task_deps`, `task_links`, `task_reviews`, `task_events`, `crew_deliveries`, `milestones`, REST + SSE `/api/v1/.../tasks*`, `studio task` CLI (including `studio task next`), Kanban/List UI + slide-over Task Detail drawer + Asset Inspector bridge.
 - [x] **Phase 3 — Project Home, Handoff Scratchpad & Hub Rollup**: SQLite `project_handoff`, `studio handoff get|set|clear` CLI, `GET .../pm-overview` & `GET /api/v1/hub/overview`, upgraded `Overview` tab with inline editable Handoff card, Active Work / Next Available / Milestone cards, Pinned & Recent Docs, and cross-project Hub Rollup view (`?tab=hub`).
 - [x] **Phase 4 — Opt-In Crew-Services Integration**: `internal/crew` (`CLISender` via `crew-agy send` & `crew-agy seat list`), `CrewNotifier` listener on committed `TaskEvent`s, atomic `crew_deliveries` idempotency table, self-nudge suppression, `GET .../crew/status`, `POST .../tasks/{id}/nudge`, `studio task nudge` CLI, live seat autocomplete, and delivery log badges in `TasksView`.
+- [x] **Wiki Phase A — Project-Scoped Wiki & Canon Concepts**: Unified `wiki/` + `docs/` scanning with optional `den-wiki` / `novel-crew` compatible `taxonomy.yml` (`types`, `tags`, `topics`), canonical concept `id`, `topic`, `aliases`, `related`, `contradicts`, and read-only story refs (`pov`, `place`, `present`, `start.at`, `parent`). Direct edits are canonical immediately (no approval gating), with alias-aware `[[wikilinks]]` and `concept:<id>` pills, canonical concept infobox + visual asset reference gallery, typed outbound/inbound relationships, 1-click unlinked-mention linking (`POST .../docs/link-mention`), and advisory-only Wiki Health lint (`GET .../docs/lint` / `studio doc lint`).

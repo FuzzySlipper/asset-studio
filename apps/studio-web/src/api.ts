@@ -998,24 +998,75 @@ export async function fetchParahumanArchetypes(
   };
 }
 
+export interface DocTaxonomyEntry {
+  name: string;
+  description?: string;
+  parent?: string;
+}
+
+export interface DocTaxonomyTopic {
+  name: string;
+  description?: string;
+  parent?: string;
+  overview?: string;
+}
+
+export interface DocTaxonomy {
+  path: string;
+  version: number;
+  types: DocTaxonomyEntry[];
+  tags: DocTaxonomyEntry[];
+  topics: DocTaxonomyTopic[];
+}
+
+export interface ConceptIndexEntry {
+  id: string;
+  path: string;
+  title: string;
+  type: string;
+  topic?: string;
+  summary?: string;
+  aliases?: string[];
+}
+
+export interface DocStoryRefs {
+  pov?: string;
+  place?: string;
+  present?: string[];
+  startsAt?: string;
+  parent?: string;
+}
+
 export interface DocFrontmatter {
+  id?: string;
   title?: string;
   type?: string;
   status?: string;
+  topic?: string;
+  aliases?: string[];
   tags?: string[];
   summary?: string;
   pinned?: boolean;
+  related?: string[];
+  contradicts?: string[];
   assets?: string[];
+  updated?: string;
+  storyRefs?: DocStoryRefs;
   extra?: Record<string, string>;
 }
 
 export interface FrontmatterPatch {
+  id?: string;
   title?: string;
   type?: string;
   status?: string;
+  topic?: string;
+  aliases?: string[];
   tags?: string[];
   summary?: string;
   pinned?: boolean;
+  related?: string[];
+  contradicts?: string[];
   assets?: string[];
 }
 
@@ -1041,16 +1092,71 @@ export interface DocBacklink {
   label?: string;
 }
 
+export interface DocRelation {
+  kind: 'related' | 'contradicts' | 'links_to' | 'pov' | 'place' | 'present' | 'starts_at' | 'parent';
+  targetPath?: string;
+  targetId?: string;
+  targetTitle?: string;
+  targetType?: string;
+  raw: string;
+  resolved: boolean;
+}
+
+export interface DocInboundRelation {
+  sourcePath: string;
+  sourceId?: string;
+  sourceTitle: string;
+  sourceType: string;
+  kind: 'related' | 'contradicts' | 'links_to' | 'pov' | 'place' | 'present' | 'starts_at' | 'parent';
+  label?: string;
+}
+
+export interface DocUnlinkedMention {
+  sourcePath: string;
+  sourceTitle: string;
+  sourceType: string;
+  matchedTerm: string;
+  snippet: string;
+}
+
+export interface DocLintIssue {
+  kind:
+    | 'broken_link'
+    | 'duplicate_id'
+    | 'duplicate_alias'
+    | 'taxonomy_type'
+    | 'taxonomy_tag'
+    | 'taxonomy_topic'
+    | 'orphan';
+  severity: 'warning' | 'info';
+  path: string;
+  title?: string;
+  message: string;
+  target?: string;
+}
+
+export interface DocLintReport {
+  totalIssues: number;
+  warnings: number;
+  infos: number;
+  issues: DocLintIssue[];
+}
+
 export interface DocSummary {
+  id?: string;
   path: string;
   slug: string;
   folder: string;
   title: string;
   type: string;
   status: string;
+  topic?: string;
+  aliases?: string[];
   tags?: string[];
   summary?: string;
   pinned?: boolean;
+  related?: string[];
+  contradicts?: string[];
   assets?: string[];
   hasFrontmatter: boolean;
   wordCount: number;
@@ -1071,6 +1177,11 @@ export interface DocDetail extends DocSummary {
   headings?: DocHeading[];
   links?: DocLink[];
   backlinks?: DocBacklink[];
+  relations?: DocRelation[];
+  inbound?: DocInboundRelation[];
+  unlinkedMentions?: DocUnlinkedMention[];
+  taxonomy?: DocTaxonomy;
+  linkedTasks?: TaskSummary[];
   writable: boolean;
 }
 
@@ -1093,9 +1204,13 @@ export interface DocListResponse {
   writable: boolean;
   total: number;
   docs: DocSummary[];
+  concepts?: ConceptIndexEntry[];
+  taxonomy?: DocTaxonomy;
+  lintCount?: number;
   facets: {
     types: DocFacetCount[];
     statuses: DocFacetCount[];
+    topics?: DocFacetCount[];
     tags: DocFacetCount[];
     folders: DocFacetCount[];
   };

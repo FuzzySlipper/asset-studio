@@ -3,16 +3,24 @@ import type { LinkifierRule } from '@asset-studio/editor-data';
 import {
   apiBase,
   apiJson,
+  mediaUrl,
+  type AssetRecord,
   type DocDetail,
+  type DocInboundRelation,
+  type DocLintReport,
   type DocListResponse,
+  type DocRelation,
   type DocSummary,
   type FrontmatterPatch,
+  type ReviewItem,
 } from './api.js';
 import { MarkdownView } from './MarkdownView.js';
 
 export interface DocsViewProps {
   projectId: string;
   selectedDocPath: string;
+  allRecords?: AssetRecord[];
+  reviews?: Record<string, ReviewItem>;
   linkifiers?: LinkifierRule[];
   onSelectDoc: (path: string) => void;
   onOpenAsset: (assetId: string) => void;
@@ -21,10 +29,21 @@ export interface DocsViewProps {
   onToast: (msg: string) => void;
 }
 
-type BrowseGroup = 'folders' | 'types' | 'tags';
+type BrowseGroup = 'topics' | 'folders' | 'types' | 'tags';
 type ViewMode = 'preview' | 'split' | 'edit';
 
-const DOC_TYPES = ['note', 'spec', 'design', 'adr', 'art-direction', 'lore', 'reference', 'playbook'];
+const DEFAULT_DOC_TYPES = [
+  'concept',
+  'entity',
+  'note',
+  'spec',
+  'design',
+  'adr',
+  'art-direction',
+  'lore',
+  'reference',
+  'playbook',
+];
 const DOC_STATUSES = ['active', 'draft', 'superseded', 'archived'];
 
 function statusPillClass(status: string): string {
@@ -39,6 +58,34 @@ function statusPillClass(status: string): string {
     default:
       return 'as-pill-muted';
   }
+}
+
+function relationLabel(kind: DocRelation['kind'] | DocInboundRelation['kind'], inbound: boolean): string {
+  switch (kind) {
+    case 'related':
+      return 'Related';
+    case 'contradicts':
+      return 'Contradicts';
+    case 'pov':
+      return inbound ? 'POV of' : 'POV';
+    case 'place':
+      return inbound ? 'Setting for' : 'Place';
+    case 'present':
+      return inbound ? 'Appears in' : 'Present';
+    case 'starts_at':
+      return inbound ? 'Starts here' : 'Starts at';
+    case 'parent':
+      return inbound ? 'Child' : 'Parent';
+    case 'links_to':
+    default:
+      return inbound ? 'Referenced by' : 'Links to';
+  }
+}
+
+function assetThumbUrl(projectId: string, rec?: AssetRecord): string {
+  if (!rec) return '';
+  const f = rec.thumbnailFile ?? (rec.primaryFile?.kind === 'image' ? rec.primaryFile : undefined);
+  return f ? mediaUrl(projectId, f) : '';
 }
 
 function stripFrontmatterClient(raw: string): string {
@@ -57,6 +104,8 @@ function stripFrontmatterClient(raw: string): string {
 export function DocsView({
   projectId,
   selectedDocPath,
+  allRecords = [],
+  reviews = {},
   linkifiers = [],
   onSelectDoc,
   onOpenAsset,
@@ -70,8 +119,10 @@ export function DocsView({
 
   const [query, setQuery] = useState('');
   const [browseGroup, setBrowseGroup] = useState<BrowseGroup>('folders');
+  const userPickedGroupRef = useRef(false);
   const [filterType, setFilterType] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
+  const [filterTopic, setFilterTopic] = useState('');
   const [filterTag, setFilterTag] = useState('');
   const [filterFolder, setFilterFolder] = useState('');
   const [pinnedOnly, setPinnedOnly] = useState(false);
@@ -86,16 +137,25 @@ export function DocsView({
   const [conflictMsg, setConflictMsg] = useState('');
   const [showOutline, setShowOutline] = useState(true);
 
+  // Wiki lint drawer
+  const [lintOpen, setLintOpen] = useState(false);
+  const [lintReport, setLintReport] = useState<DocLintReport | null>(null);
+  const [loadingLint, setLoadingLint] = useState(false);
+  const [linkingMentionKey, setLinkingMentionKey] = useState('');
+
   // Frontmatter inline editing helpers
   const [tagInput, setTagInput] = useState('');
+  const [aliasInput, setAliasInput] = useState('');
   const [editingSummary, setEditingSummary] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState('');
 
   // Create doc modal
   const [createOpen, setCreateOpen] = useState(false);
-  const [newTemplate, setNewTemplate] = useState('spec');
-  const [newPath, setNewPath] = useState('docs/specs/new-doc.md');
+  const [newTemplate, setNewTemplate] = useState('concept');
+  const [newPath, setNewPath] = useState('wiki/concepts/untitled.md');
   const [newTitle, setNewTitle] = useState('');
+  const [newTopic, setNewTopic] = useState('');
+  const [newAliases, setNewAliases] = useState('');
   const [newTags, setNewTags] = useState('');
   const [newSummary, setNewSummary] = useState('');
   const [newPinned, setNewPinned] = useState(false);
@@ -104,6 +164,18 @@ export function DocsView({
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const isDirty = detail !== null && draftRaw !== detail.raw;
+
+  const recordMap = useMemo(() => {
+    const m = new Map<string, AssetRecord>();
+    for (const r of allRecords) m.set(r.id, r);
+    return m;
+  }, [allRecords]);
+
+  useEffect(() => {
+    userPickedGroupRef.current = false;
+    setLintOpen(false);
+    setLintReport(null);
+  }, [projectId]);
 
   const fetchList = useCallback(
     async (refresh = false) => {
@@ -115,6 +187,7 @@ export function DocsView({
         if (query.trim()) params.set('q', query.trim());
         if (filterType !== 'all') params.set('type', filterType);
         if (filterStatus !== 'all') params.set('status', filterStatus);
+        if (filterTopic) params.set('topic', filterTopic);
         if (filterTag) params.set('tag', filterTag);
         if (filterFolder) params.set('folder', filterFolder);
         if (pinnedOnly) params.set('pinned', '1');
@@ -122,13 +195,23 @@ export function DocsView({
         const qs = params.toString();
         const res = await apiJson<DocListResponse>(`${apiBase(projectId)}/docs${qs ? `?${qs}` : ''}`);
         setListData(res);
-        if (!query.trim() && filterType === 'all' && filterStatus === 'all' && !filterTag && !filterFolder && !pinnedOnly) {
+        if (!userPickedGroupRef.current && (res.taxonomy?.topics?.length ?? 0) > 0) {
+          setBrowseGroup('topics');
+        }
+        if (
+          !query.trim() &&
+          filterType === 'all' &&
+          filterStatus === 'all' &&
+          !filterTopic &&
+          !filterTag &&
+          !filterFolder &&
+          !pinnedOnly
+        ) {
           onDocsCountChange?.(
             res.total,
             res.docs.filter((d) => d.pinned),
           );
         }
-        // Auto-select first doc if none selected yet
         if (!selectedDocPath && res.docs.length > 0) {
           onSelectDoc(res.docs[0].path);
         }
@@ -138,7 +221,19 @@ export function DocsView({
         setLoadingList(false);
       }
     },
-    [projectId, query, filterType, filterStatus, filterTag, filterFolder, pinnedOnly, selectedDocPath, onSelectDoc, onDocsCountChange],
+    [
+      projectId,
+      query,
+      filterType,
+      filterStatus,
+      filterTopic,
+      filterTag,
+      filterFolder,
+      pinnedOnly,
+      selectedDocPath,
+      onSelectDoc,
+      onDocsCountChange,
+    ],
   );
 
   useEffect(() => {
@@ -147,6 +242,27 @@ export function DocsView({
     }, query ? 140 : 0);
     return () => clearTimeout(t);
   }, [fetchList, query]);
+
+  const fetchLint = useCallback(async () => {
+    if (!projectId) return;
+    setLoadingLint(true);
+    try {
+      const rep = await apiJson<DocLintReport>(`${apiBase(projectId)}/docs/lint`);
+      setLintReport(rep);
+    } catch (e) {
+      onToast(`Lint check failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLoadingLint(false);
+    }
+  }, [projectId, onToast]);
+
+  const toggleLint = () => {
+    setLintOpen((prev) => {
+      const next = !prev;
+      if (next) void fetchLint();
+      return next;
+    });
+  };
 
   const fetchDoc = useCallback(
     async (docPath: string) => {
@@ -200,6 +316,7 @@ export function DocsView({
         setDraftRaw(updated.raw);
         onToast(`Saved ${updated.path}`);
         void fetchList(false);
+        if (lintOpen) void fetchLint();
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (msg.includes('409') || msg.toLowerCase().includes('modified on disk')) {
@@ -211,7 +328,7 @@ export function DocsView({
         setSaving(false);
       }
     },
-    [detail, draftRaw, projectId, saving, fetchList, onToast],
+    [detail, draftRaw, projectId, saving, fetchList, fetchLint, lintOpen, onToast],
   );
 
   // Cmd/Ctrl+S shortcut in edit/split mode
@@ -249,12 +366,39 @@ export function DocsView({
         setSummaryDraft(updated.summary ?? '');
         onToast('Updated frontmatter');
         void fetchList(false);
+        if (lintOpen) void fetchLint();
       } catch (e) {
         onToast(`Frontmatter update failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
-    [detail, isDirty, projectId, fetchList, onToast],
+    [detail, isDirty, projectId, fetchList, fetchLint, lintOpen, onToast],
   );
+
+  const handleLinkMention = async (sourcePath: string, matchedTerm: string) => {
+    if (!detail || !detail.writable) return;
+    const key = `${sourcePath}::${matchedTerm}`;
+    setLinkingMentionKey(key);
+    try {
+      const updated = await apiJson<DocDetail>(`${apiBase(projectId)}/docs/link-mention`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourcePath,
+          target: detail.id || detail.path,
+          matchedTerm,
+        }),
+      });
+      setDetail(updated);
+      setDraftRaw(updated.raw);
+      onToast(`Linked "${matchedTerm}" in ${sourcePath}`);
+      void fetchList(false);
+      if (lintOpen) void fetchLint();
+    } catch (e) {
+      onToast(`Link mention failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLinkingMentionKey('');
+    }
+  };
 
   const handleCreateDoc = async (e: Event) => {
     e.preventDefault();
@@ -265,12 +409,18 @@ export function DocsView({
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean);
+      const aliases = newAliases
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean);
       const created = await apiJson<DocDetail>(`${apiBase(projectId)}/docs/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           path: newPath.trim(),
           title: newTitle.trim() || undefined,
+          topic: newTopic.trim() || undefined,
+          aliases: aliases.length > 0 ? aliases : undefined,
           template: newTemplate,
           tags,
           summary: newSummary.trim() || undefined,
@@ -279,6 +429,8 @@ export function DocsView({
       });
       setCreateOpen(false);
       setNewTitle('');
+      setNewTopic('');
+      setNewAliases('');
       setNewTags('');
       setNewSummary('');
       setNewPinned(false);
@@ -305,14 +457,25 @@ export function DocsView({
 
   const handleOpenDocLink = useCallback(
     (target: string) => {
+      const lower = target
+        .trim()
+        .replace(/^(concept|doc):/i, '')
+        .split('#')[0]
+        .toLowerCase()
+        .replace(/^\/+/, '');
+      const concepts = listData?.concepts ?? [];
+      const matchedConcept =
+        concepts.find((c) => c.path.toLowerCase() === lower || c.path.toLowerCase() === `${lower}.md`) ??
+        concepts.find((c) => c.id.toLowerCase() === lower) ??
+        concepts.find((c) => c.title.trim().toLowerCase() === lower) ??
+        concepts.find((c) => (c.aliases ?? []).some((a) => a.trim().toLowerCase() === lower));
       const docsList = listData?.docs ?? [];
-      const lower = target.toLowerCase().replace(/^\/+/, '');
-      const exact =
-        docsList.find((d) => d.path.toLowerCase() === lower) ??
-        docsList.find((d) => d.path.toLowerCase() === `${lower}.md`) ??
+      const exactDoc =
+        matchedConcept ??
+        docsList.find((d) => d.path.toLowerCase() === lower || d.path.toLowerCase() === `${lower}.md`) ??
         docsList.find((d) => d.slug.toLowerCase() === lower) ??
         docsList.find((d) => d.path.toLowerCase().endsWith(`/${lower}.md`) || d.path.toLowerCase().endsWith(`/${lower}`));
-      const nextPath = exact ? exact.path : target.endsWith('.md') ? target : `${target}.md`;
+      const nextPath = exactDoc ? exactDoc.path : target;
       if (isDirty && !window.confirm('Discard unsaved changes to this document?')) return;
       onSelectDoc(nextPath);
     },
@@ -330,11 +493,63 @@ export function DocsView({
     return isDirty ? stripFrontmatterClient(draftRaw) : detail.body;
   }, [detail, isDirty, draftRaw]);
 
+  const taxonomy = detail?.taxonomy ?? listData?.taxonomy;
+
+  const hasTopics = useMemo(() => {
+    return Boolean((taxonomy?.topics?.length ?? 0) > 0 || (listData?.facets.topics?.length ?? 0) > 0);
+  }, [taxonomy, listData]);
+
+  const topicInfoMap = useMemo(() => {
+    const m = new Map<string, { description?: string; parent?: string; overview?: string }>();
+    for (const t of taxonomy?.topics ?? []) {
+      m.set(t.name, { description: t.description, parent: t.parent, overview: t.overview });
+    }
+    return m;
+  }, [taxonomy]);
+
+  const availableTypes = useMemo(() => {
+    const out: Array<{ name: string; description?: string }> = [];
+    const seen = new Set<string>();
+    for (const t of taxonomy?.types ?? []) {
+      if (!seen.has(t.name)) {
+        seen.add(t.name);
+        out.push({ name: t.name, description: t.description });
+      }
+    }
+    for (const t of DEFAULT_DOC_TYPES) {
+      if (!seen.has(t)) {
+        seen.add(t);
+        out.push({ name: t });
+      }
+    }
+    if (detail?.type && !seen.has(detail.type)) {
+      out.unshift({ name: detail.type });
+    }
+    return out;
+  }, [taxonomy, detail?.type]);
+
+  const suggestedTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of taxonomy?.tags ?? []) set.add(t.name);
+    for (const f of listData?.facets.tags ?? []) set.add(f.value);
+    return Array.from(set).sort();
+  }, [taxonomy, listData]);
+
   const groupedDocs = useMemo(() => {
     const docs = listData?.docs ?? [];
     const map = new Map<string, DocSummary[]>();
+    if (browseGroup === 'topics') {
+      for (const t of taxonomy?.topics ?? []) {
+        if (!map.has(t.name)) map.set(t.name, []);
+      }
+    }
     for (const d of docs) {
-      if (browseGroup === 'folders') {
+      if (browseGroup === 'topics') {
+        const key = d.topic || '(unassigned)';
+        const arr = map.get(key) ?? [];
+        arr.push(d);
+        map.set(key, arr);
+      } else if (browseGroup === 'folders') {
         const key = d.folder || '(root)';
         const arr = map.get(key) ?? [];
         arr.push(d);
@@ -353,13 +568,69 @@ export function DocsView({
         }
       }
     }
-    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [listData, browseGroup]);
+    return Array.from(map.entries())
+      .filter(([, arr]) => arr.length > 0 || browseGroup === 'topics')
+      .sort((a, b) => {
+        if (a[0].startsWith('(') && !b[0].startsWith('(')) return 1;
+        if (!a[0].startsWith('(') && b[0].startsWith('(')) return -1;
+        return a[0].localeCompare(b[0]);
+      });
+  }, [listData, browseGroup, taxonomy]);
+
+  const groupedInbound = useMemo(() => {
+    const map = new Map<DocInboundRelation['kind'], DocInboundRelation[]>();
+    for (const inb of detail?.inbound ?? []) {
+      const arr = map.get(inb.kind) ?? [];
+      arr.push(inb);
+      map.set(inb.kind, arr);
+    }
+    return Array.from(map.entries());
+  }, [detail?.inbound]);
+
+  const conceptAssets = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const add = (id: string) => {
+      const c = id.trim();
+      if (!c || seen.has(c)) return;
+      seen.add(c);
+      ids.push(c);
+    };
+    for (const a of detail?.assets ?? []) add(a);
+    for (const l of detail?.links ?? []) {
+      if (l.kind === 'asset') add(l.target);
+    }
+    return ids;
+  }, [detail]);
+
+  const structuredRelations = useMemo(() => {
+    return (detail?.relations ?? []).filter((r) => r.kind !== 'links_to');
+  }, [detail?.relations]);
+
+  const showInfobox = useMemo(() => {
+    if (!detail) return false;
+    return Boolean(
+      detail.frontmatter?.id ||
+        detail.path.startsWith('wiki/') ||
+        detail.topic ||
+        (detail.aliases?.length ?? 0) > 0 ||
+        structuredRelations.length > 0 ||
+        conceptAssets.length > 0,
+    );
+  }, [detail, structuredRelations, conceptAssets]);
 
   const openCreateModal = () => {
-    const tpl = (listData?.templates ?? []).find((t) => t.id === newTemplate);
-    const dir = tpl?.defaultDir || 'docs';
-    setNewPath(`${dir}/untitled.md`);
+    const templates = listData?.templates ?? [];
+    const defaultTpl =
+      templates.find((t) => t.id === newTemplate) ??
+      templates.find((t) => t.id === 'concept') ??
+      templates[0];
+    if (defaultTpl) {
+      setNewTemplate(defaultTpl.id);
+      setNewPath(`${defaultTpl.defaultDir || 'docs'}/untitled.md`);
+    } else {
+      setNewPath('wiki/concepts/untitled.md');
+    }
     setCreateOpen(true);
   };
 
@@ -387,25 +658,55 @@ export function DocsView({
     void handlePatchMeta({ tags: next });
   };
 
+  const addAlias = () => {
+    const clean = aliasInput.trim();
+    if (!clean || !detail) return;
+    const current = detail.aliases ?? [];
+    if (!current.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+      void handlePatchMeta({ aliases: [...current, clean] });
+    }
+    setAliasInput('');
+  };
+
+  const removeAlias = (alias: string) => {
+    if (!detail) return;
+    const next = (detail.aliases ?? []).filter((a) => a !== alias);
+    void handlePatchMeta({ aliases: next });
+  };
+
   const clearFilters = () => {
     setQuery('');
     setFilterType('all');
     setFilterStatus('all');
+    setFilterTopic('');
     setFilterTag('');
     setFilterFolder('');
     setPinnedOnly(false);
   };
 
-  const hasFilters = Boolean(query.trim() || filterType !== 'all' || filterStatus !== 'all' || filterTag || filterFolder || pinnedOnly);
+  const hasFilters = Boolean(
+    query.trim() || filterType !== 'all' || filterStatus !== 'all' || filterTopic || filterTag || filterFolder || pinnedOnly,
+  );
+
+  const browseTabs: BrowseGroup[] = hasTopics ? ['topics', 'folders', 'types', 'tags'] : ['folders', 'types', 'tags'];
+  const lintCount = lintReport?.totalIssues ?? listData?.lintCount ?? 0;
 
   return (
     <div class="as-docs-shell">
-      {/* Left pane: search, grouping, filters, and doc list */}
+      {/* Left pane: search, grouping, filters, and doc/wiki list */}
       <aside class="as-docs-sidebar">
         <div class="as-docs-sidebar-head">
           <div class="as-row-head" style="margin-bottom:8px">
-            <strong>Docs ({listData?.total ?? 0})</strong>
+            <strong>{taxonomy ? 'Wiki & Docs' : 'Docs'} ({listData?.total ?? 0})</strong>
             <div class="as-toolbar-group">
+              <button
+                type="button"
+                class={`as-btn as-btn-sm ${lintOpen ? 'active' : ''}`}
+                title="Wiki health check (broken links, duplicate IDs/aliases, orphans)"
+                onClick={toggleLint}
+              >
+                {lintCount > 0 ? `⚠ ${lintCount}` : '✓'}
+              </button>
               <button type="button" class="as-btn as-btn-sm" title="Refresh docs index" onClick={() => void fetchList(true)}>
                 ↻
               </button>
@@ -421,20 +722,23 @@ export function DocsView({
             type="search"
             class="as-search"
             style="width:100%;margin-bottom:8px"
-            placeholder="Search docs, tags, headings…"
+            placeholder="Search pages, aliases, tags, headings…"
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
           />
 
           <div class="as-docs-seg">
-            {(['folders', 'types', 'tags'] as const).map((g) => (
+            {browseTabs.map((g) => (
               <button
                 key={g}
                 type="button"
                 class={`as-btn as-btn-sm ${browseGroup === g ? 'active' : ''}`}
-                onClick={() => setBrowseGroup(g)}
+                onClick={() => {
+                  userPickedGroupRef.current = true;
+                  setBrowseGroup(g);
+                }}
               >
-                {g === 'folders' ? 'Folders' : g === 'types' ? 'Types' : 'Tags'}
+                {g === 'topics' ? 'Topics' : g === 'folders' ? 'Folders' : g === 'types' ? 'Types' : 'Tags'}
               </button>
             ))}
           </div>
@@ -449,7 +753,9 @@ export function DocsView({
             >
               <option value="all">All statuses</option>
               {DOC_STATUSES.map((s) => (
-                <option key={s} value={s}>{s}</option>
+                <option key={s} value={s}>
+                  {s}
+                </option>
               ))}
             </select>
             <button
@@ -467,8 +773,13 @@ export function DocsView({
             )}
           </div>
 
-          {(filterTag || filterType !== 'all' || filterFolder) && (
+          {(filterTopic || filterTag || filterType !== 'all' || filterFolder) && (
             <div class="as-docs-active-chips">
+              {filterTopic && (
+                <button type="button" class="as-pill as-pill-gold" onClick={() => setFilterTopic('')}>
+                  topic:{filterTopic} ×
+                </button>
+              )}
               {filterType !== 'all' && (
                 <button type="button" class="as-pill as-pill-gold" onClick={() => setFilterType('all')}>
                   type:{filterType} ×
@@ -494,62 +805,130 @@ export function DocsView({
             <div class="as-muted" style="padding:14px">Scanning markdown docs…</div>
           ) : (listData?.docs.length ?? 0) === 0 ? (
             <div class="as-muted" style="padding:14px">
-              {hasFilters ? 'No docs match the current filters.' : 'No Markdown docs found yet.'}
+              {hasFilters ? 'No docs match the current filters.' : 'No Markdown docs or wiki pages found yet.'}
             </div>
           ) : (
-            groupedDocs.map(([groupName, docs]) => (
-              <div key={groupName} class="as-docs-group">
-                <div class="as-docs-group-hdr">
-                  <span>{groupName}</span>
-                  <span class="as-badge">{docs.length}</span>
-                </div>
-                {docs.map((d) => (
-                  <button
-                    key={`${groupName}:${d.path}`}
-                    type="button"
-                    class={`as-docs-item ${selectedDocPath === d.path ? 'active' : ''}`}
-                    onClick={() => handleSwitchDoc(d.path)}
-                  >
-                    <div class="as-docs-item-title">
-                      {d.pinned && <span class="as-docs-pin" title="Pinned">★</span>}
-                      <span>{d.title}</span>
-                    </div>
-                    <div class="as-docs-item-meta">
-                      <span class="as-mono">{d.path}</span>
-                    </div>
-                    <div class="as-docs-item-badges">
-                      <span class="as-pill as-pill-muted">{d.type}</span>
-                      {d.status !== 'active' && (
-                        <span class={`as-pill ${statusPillClass(d.status)}`}>{d.status}</span>
+            groupedDocs.map(([groupName, docs]) => {
+              const topicMeta = browseGroup === 'topics' ? topicInfoMap.get(groupName) : undefined;
+              return (
+                <div key={groupName} class="as-docs-group">
+                  <div class="as-docs-group-hdr">
+                    <span>{groupName}</span>
+                    <div class="as-toolbar-group" style="gap:4px">
+                      {topicMeta?.overview && (
+                        <button
+                          type="button"
+                          class="as-docs-inline-edit-btn"
+                          title={`Open ${groupName} overview (${topicMeta.overview})`}
+                          onClick={() => handleSwitchDoc(topicMeta.overview!)}
+                        >
+                          Overview
+                        </button>
                       )}
-                      {(d.tags ?? []).slice(0, 3).map((t) => (
-                        <span key={t} class="as-docs-tag-mini">#{t}</span>
-                      ))}
+                      <span class="as-badge">{docs.length}</span>
                     </div>
-                    {d.snippet && <div class="as-docs-snippet">{d.snippet}</div>}
-                  </button>
-                ))}
-              </div>
-            ))
+                  </div>
+                  {topicMeta?.description && <div class="as-wiki-topic-desc">{topicMeta.description}</div>}
+                  {docs.map((d) => (
+                    <button
+                      key={`${groupName}:${d.path}`}
+                      type="button"
+                      class={`as-docs-item ${selectedDocPath === d.path ? 'active' : ''}`}
+                      onClick={() => handleSwitchDoc(d.path)}
+                    >
+                      <div class="as-docs-item-title">
+                        {d.pinned && <span class="as-docs-pin" title="Pinned">★</span>}
+                        <span>{d.title}</span>
+                      </div>
+                      <div class="as-docs-item-meta">
+                        <span class="as-mono">{d.path}</span>
+                      </div>
+                      <div class="as-docs-item-badges">
+                        <span class="as-pill as-pill-muted">{d.type}</span>
+                        {d.status !== 'active' && <span class={`as-pill ${statusPillClass(d.status)}`}>{d.status}</span>}
+                        {(d.aliases?.length ?? 0) > 0 && (
+                          <span class="as-docs-tag-mini" title={`Aliases: ${d.aliases!.join(', ')}`}>
+                            aka:{d.aliases!.length}
+                          </span>
+                        )}
+                        {(d.tags ?? []).slice(0, 3).map((t) => (
+                          <span key={t} class="as-docs-tag-mini">
+                            #{t}
+                          </span>
+                        ))}
+                      </div>
+                      {d.snippet && <div class="as-docs-snippet">{d.snippet}</div>}
+                    </button>
+                  ))}
+                </div>
+              );
+            })
           )}
         </div>
       </aside>
 
-      {/* Main pane: viewer / split editor / frontmatter */}
+      {/* Main pane: viewer / split editor / frontmatter / infobox */}
       <section class="as-docs-main">
+        {/* Advisory Wiki Health Panel */}
+        {lintOpen && (
+          <div class="as-wiki-lint-panel">
+            <div class="as-row-head" style="margin-bottom:6px">
+              <strong>
+                Wiki Health (Advisory)
+                {lintReport ? ` — ${lintReport.warnings} warning(s), ${lintReport.infos} info(s)` : ''}
+              </strong>
+              <div class="as-toolbar-group">
+                <button type="button" class="as-btn as-btn-sm" onClick={() => void fetchLint()} disabled={loadingLint}>
+                  {loadingLint ? 'Checking…' : 'Re-check'}
+                </button>
+                <button type="button" class="as-btn as-btn-sm" onClick={() => setLintOpen(false)}>
+                  Close
+                </button>
+              </div>
+            </div>
+            {loadingLint && !lintReport ? (
+              <div class="as-muted" style="font-size:12px">Running wiki health checks…</div>
+            ) : !lintReport || lintReport.issues.length === 0 ? (
+              <div class="as-muted" style="font-size:12px">
+                ✓ Clean! No broken wikilinks, duplicate IDs/aliases, taxonomy mismatches, or orphan wiki pages found.
+              </div>
+            ) : (
+              <div class="as-wiki-lint-list">
+                {lintReport.issues.map((iss, idx) => (
+                  <button
+                    key={`${iss.kind}-${iss.path}-${idx}`}
+                    type="button"
+                    class="as-wiki-lint-row"
+                    onClick={() => handleSwitchDoc(iss.path)}
+                  >
+                    <span class={`as-pill ${iss.severity === 'warning' ? 'as-pill-warn' : 'as-pill-muted'}`}>
+                      {iss.kind.replace(/_/g, ' ')}
+                    </span>
+                    <span class="as-mono" style="font-size:11.5px;color:var(--gold)">
+                      {iss.path}
+                    </span>
+                    <span style="font-size:12px;flex:1;text-align:left">{iss.message}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {loadingDoc && !detail ? (
           <div class="as-muted" style="padding:24px">Loading document…</div>
         ) : docError ? (
           <div class="as-error" style="margin:18px">{docError}</div>
         ) : !detail ? (
           <div class="as-docs-empty">
-            <h3>Select or create a Markdown doc</h3>
+            <h3>Select or create a Wiki page or Doc</h3>
             <p class="as-muted">
-              Browse project specs, ADRs, art-direction guides, and notes with YAML frontmatter, tags, backlinks, and live image previews.
+              Organize canonical concepts, lore, specs, ADRs, and art-direction guides with YAML frontmatter, aliases,
+              typed relationships, visual asset galleries, and unlinked-mention detection.
             </p>
             {listData?.writable && (
               <button type="button" class="as-btn as-btn-primary" onClick={openCreateModal}>
-                + Create First Doc
+                + Create First Page
               </button>
             )}
           </div>
@@ -558,6 +937,11 @@ export function DocsView({
             <div class="as-docs-topbar">
               <div class="as-docs-breadcrumb">
                 <span class="as-mono">{detail.path}</span>
+                {detail.id && (
+                  <span class="as-pill as-pill-muted" title="Canonical concept ID">
+                    id:{detail.id}
+                  </span>
+                )}
                 <span class="as-muted">· {detail.wordCount} words</span>
                 {isDirty && <span class="as-pill as-pill-warn">Unsaved</span>}
               </div>
@@ -595,9 +979,14 @@ export function DocsView({
                   type="button"
                   class={`as-btn as-btn-sm ${showOutline ? 'active' : ''}`}
                   onClick={() => setShowOutline((v) => !v)}
-                  title="Toggle Outline & Backlinks"
+                  title="Toggle Outline, Relationships & Unlinked Mentions"
                 >
-                  Outline
+                  Context
+                  {(detail.unlinkedMentions?.length ?? 0) > 0 && (
+                    <span class="as-badge" style="margin-left:4px">
+                      {detail.unlinkedMentions!.length}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
@@ -628,9 +1017,10 @@ export function DocsView({
                         value={detail.type}
                         onChange={(e) => void handlePatchMeta({ type: (e.target as HTMLSelectElement).value })}
                       >
-                        {!DOC_TYPES.includes(detail.type) && <option value={detail.type}>{detail.type}</option>}
-                        {DOC_TYPES.map((t) => (
-                          <option key={t} value={t}>{t}</option>
+                        {availableTypes.map((t) => (
+                          <option key={t.name} value={t.name} title={t.description}>
+                            {t.name}
+                          </option>
                         ))}
                       </select>
                     </label>
@@ -642,10 +1032,32 @@ export function DocsView({
                         onChange={(e) => void handlePatchMeta({ status: (e.target as HTMLSelectElement).value })}
                       >
                         {DOC_STATUSES.map((s) => (
-                          <option key={s} value={s}>{s}</option>
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
                         ))}
                       </select>
                     </label>
+                    {(taxonomy?.topics?.length ?? 0) > 0 ? (
+                      <label class="as-docs-fm-field">
+                        <span>Topic</span>
+                        <select
+                          class="as-select as-docs-fm-select"
+                          value={detail.topic ?? ''}
+                          onChange={(e) => void handlePatchMeta({ topic: (e.target as HTMLSelectElement).value })}
+                        >
+                          <option value="">(none)</option>
+                          {detail.topic && !taxonomy!.topics.some((t) => t.name === detail.topic) && (
+                            <option value={detail.topic}>{detail.topic}</option>
+                          )}
+                          {taxonomy!.topics.map((t) => (
+                            <option key={t.name} value={t.name}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
                     <button
                       type="button"
                       class={`as-btn as-btn-sm ${detail.pinned ? 'active' : ''}`}
@@ -659,6 +1071,11 @@ export function DocsView({
                   <>
                     <span class="as-pill as-pill-muted">{detail.type}</span>
                     <span class={`as-pill ${statusPillClass(detail.status)}`}>{detail.status}</span>
+                    {detail.topic && (
+                      <button type="button" class="as-pill as-pill-gold" onClick={() => setFilterTopic(detail.topic!)}>
+                        topic:{detail.topic}
+                      </button>
+                    )}
                     {detail.pinned && <span class="as-pill as-pill-gold">★ Pinned</span>}
                   </>
                 )}
@@ -682,21 +1099,61 @@ export function DocsView({
                     </span>
                   ))}
                   {detail.writable && (
-                    <input
-                      type="text"
-                      class="as-docs-tag-input"
-                      placeholder="+ tag"
-                      value={tagInput}
-                      onInput={(e) => setTagInput((e.target as HTMLInputElement).value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ',') {
-                          e.preventDefault();
-                          addTag();
-                        }
-                      }}
-                    />
+                    <>
+                      <input
+                        type="text"
+                        list="as-wiki-tag-suggestions"
+                        class="as-docs-tag-input"
+                        placeholder="+ tag"
+                        value={tagInput}
+                        onInput={(e) => setTagInput((e.target as HTMLInputElement).value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ',') {
+                            e.preventDefault();
+                            addTag();
+                          }
+                        }}
+                      />
+                      <datalist id="as-wiki-tag-suggestions">
+                        {suggestedTags.map((t) => (
+                          <option key={t} value={t} />
+                        ))}
+                      </datalist>
+                    </>
                   )}
                 </div>
+
+                {/* Aliases inline editor */}
+                {((detail.aliases?.length ?? 0) > 0 || detail.writable) && (
+                  <div class="as-docs-tags-row">
+                    {(detail.aliases ?? []).map((a) => (
+                      <span key={a} class="as-docs-tag-chip as-wiki-alias-chip" title="Canonical alias (matches wikilinks & mentions)">
+                        <span class="as-docs-tag-btn">aka: {a}</span>
+                        {detail.writable && (
+                          <button type="button" class="as-docs-tag-x" title="Remove alias" onClick={() => removeAlias(a)}>
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                    {detail.writable && (
+                      <input
+                        type="text"
+                        class="as-docs-tag-input"
+                        style="width:88px"
+                        placeholder="+ alias"
+                        value={aliasInput}
+                        onInput={(e) => setAliasInput((e.target as HTMLInputElement).value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ',') {
+                            e.preventDefault();
+                            addAlias();
+                          }
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
 
               {(detail.summary || detail.writable) && (
@@ -707,7 +1164,7 @@ export function DocsView({
                         type="text"
                         class="as-search"
                         style="flex:1"
-                        placeholder="One-line document summary…"
+                        placeholder="One-line canonical summary…"
                         value={summaryDraft}
                         onInput={(e) => setSummaryDraft((e.target as HTMLInputElement).value)}
                         onKeyDown={(e) => {
@@ -760,17 +1217,6 @@ export function DocsView({
                   )}
                 </div>
               )}
-
-              {(detail.assets?.length ?? 0) > 0 && (
-                <div class="as-docs-assets-row">
-                  <span class="as-muted" style="font-size:11px">Linked assets:</span>
-                  {detail.assets!.map((a) => (
-                    <button key={a} type="button" class="as-md-ref-pill as-md-ref-asset" onClick={() => onOpenAsset(a)}>
-                      asset:{a}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
 
             {/* Document Workspace Body */}
@@ -802,9 +1248,123 @@ export function DocsView({
                 )}
                 {(viewMode === 'preview' || viewMode === 'split') && (
                   <div class="as-docs-preview-pane">
+                    {/* Canonical Concept Infobox */}
+                    {showInfobox && (
+                      <div class="as-wiki-infobox">
+                        <div class="as-wiki-infobox-head">
+                          <div class="as-wiki-infobox-title-row">
+                            <span class="as-pill as-pill-gold">{detail.type}</span>
+                            {detail.id && <code class="as-md-code-inline">concept:{detail.id}</code>}
+                            {detail.topic && (
+                              <button
+                                type="button"
+                                class="as-pill as-pill-teal"
+                                style="cursor:pointer;border:none"
+                                onClick={() => setFilterTopic(detail.topic!)}
+                                title={`Filter wiki by topic "${detail.topic}"`}
+                              >
+                                {detail.topic}
+                              </button>
+                            )}
+                          </div>
+                          {detail.frontmatter.updated && (
+                            <span class="as-muted" style="font-size:11px">
+                              Updated {detail.frontmatter.updated}
+                            </span>
+                          )}
+                        </div>
+
+                        {(detail.aliases?.length ?? 0) > 0 && (
+                          <div class="as-wiki-infobox-row">
+                            <span class="as-wiki-infobox-label">Aliases</span>
+                            <div class="as-wiki-infobox-vals">
+                              {detail.aliases!.map((a) => (
+                                <span key={a} class="as-pill as-pill-muted">
+                                  {a}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {structuredRelations.length > 0 && (
+                          <div class="as-wiki-infobox-row">
+                            <span class="as-wiki-infobox-label">Relations</span>
+                            <div class="as-wiki-infobox-vals">
+                              {structuredRelations.map((r, idx) => (
+                                <button
+                                  key={`${r.kind}-${r.raw}-${idx}`}
+                                  type="button"
+                                  class={`as-md-ref-pill ${
+                                    !r.resolved
+                                      ? 'as-md-ref-broken'
+                                      : r.kind === 'contradicts'
+                                        ? 'as-wiki-rel-contra'
+                                        : 'as-md-ref-doc'
+                                  }`}
+                                  title={
+                                    r.resolved
+                                      ? `${relationLabel(r.kind, false)} → ${r.targetPath}`
+                                      : `Unresolved ${r.kind}: ${r.raw}`
+                                  }
+                                  onClick={() => handleOpenDocLink(r.targetPath || r.raw)}
+                                >
+                                  <span class="as-wiki-rel-kind">{relationLabel(r.kind, false)}</span>{' '}
+                                  {r.targetTitle || r.raw}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {conceptAssets.length > 0 && (
+                          <div class="as-wiki-infobox-gallery-wrap">
+                            <div class="as-wiki-infobox-label" style="margin-bottom:6px">
+                              Visual References ({conceptAssets.length})
+                            </div>
+                            <div class="as-wiki-asset-gallery">
+                              {conceptAssets.map((assetId) => {
+                                const rec = recordMap.get(assetId);
+                                const thumb = assetThumbUrl(projectId, rec);
+                                const rev = reviews[assetId];
+                                return (
+                                  <button
+                                    key={assetId}
+                                    type="button"
+                                    class="as-wiki-asset-card"
+                                    onClick={() => onOpenAsset(assetId)}
+                                    title={`Open asset ${assetId}`}
+                                  >
+                                    <div class="as-wiki-asset-thumb">
+                                      {thumb ? (
+                                        <img src={thumb} alt={rec?.name || assetId} loading="lazy" />
+                                      ) : (
+                                        <span class="as-muted" style="font-size:11px">
+                                          {rec?.kind || 'asset'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div class="as-wiki-asset-meta">
+                                      <span class="as-wiki-asset-name">{rec?.name || assetId}</span>
+                                      {rev?.status && (
+                                        <span class={`as-pill ${rev.status === 'approved' ? 'as-pill-ok' : 'as-pill-warn'}`}>
+                                          {rev.status}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <MarkdownView
                       markdown={previewBody}
                       docPath={detail.path}
+                      concepts={listData?.concepts}
                       resolveMediaUrl={resolveMediaUrl}
                       linkifiers={linkifiers}
                       onOpenDoc={handleOpenDocLink}
@@ -840,43 +1400,130 @@ export function DocsView({
                     )}
                   </div>
 
+                  {/* Outbound Relations */}
+                  {(detail.relations?.length ?? 0) > 0 && (
+                    <div class="as-docs-outline-section">
+                      <div class="as-docs-outline-hdr">Outbound ({detail.relations!.length})</div>
+                      <div class="as-docs-backlinks">
+                        {detail.relations!.map((r, idx) => (
+                          <button
+                            key={`${r.kind}-${r.raw}-${idx}`}
+                            type="button"
+                            class={`as-docs-backlink-item ${!r.resolved ? 'as-wiki-rel-unresolved' : ''}`}
+                            onClick={() => handleOpenDocLink(r.targetPath || r.raw)}
+                          >
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px">
+                              <strong>{r.targetTitle || r.raw}</strong>
+                              <span
+                                class={`as-pill ${
+                                  !r.resolved
+                                    ? 'as-pill-warn'
+                                    : r.kind === 'contradicts'
+                                      ? 'as-pill-warn'
+                                      : 'as-pill-muted'
+                                }`}
+                              >
+                                {relationLabel(r.kind, false)}
+                              </span>
+                            </div>
+                            <span class="as-mono as-muted">
+                              {r.resolved ? r.targetPath : `unresolved: ${r.raw}`}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Inbound Relations grouped by kind */}
                   <div class="as-docs-outline-section">
-                    <div class="as-docs-outline-hdr">Backlinks ({detail.backlinks?.length ?? 0})</div>
-                    {(detail.backlinks?.length ?? 0) === 0 ? (
-                      <div class="as-muted" style="font-size:11.5px">No docs link here yet</div>
+                    <div class="as-docs-outline-hdr">
+                      Inbound ({detail.inbound?.length ?? detail.backlinks?.length ?? 0})
+                    </div>
+                    {groupedInbound.length === 0 ? (
+                      <div class="as-muted" style="font-size:11.5px">No pages reference this yet</div>
                     ) : (
                       <div class="as-docs-backlinks">
-                        {detail.backlinks!.map((b) => (
-                          <button
-                            key={b.path}
-                            type="button"
-                            class="as-docs-backlink-item"
-                            onClick={() => handleSwitchDoc(b.path)}
-                          >
-                            <strong>{b.title}</strong>
-                            <span class="as-mono as-muted">{b.path}</span>
-                          </button>
+                        {groupedInbound.map(([kind, items]) => (
+                          <div key={kind} class="as-wiki-rel-group">
+                            <div class="as-wiki-rel-group-hdr">
+                              {relationLabel(kind, true)} ({items.length})
+                            </div>
+                            {items.map((b) => (
+                              <button
+                                key={`${kind}:${b.sourcePath}`}
+                                type="button"
+                                class="as-docs-backlink-item"
+                                onClick={() => handleSwitchDoc(b.sourcePath)}
+                              >
+                                <strong>{b.sourceTitle}</strong>
+                                <span class="as-mono as-muted">{b.sourcePath}</span>
+                              </button>
+                            ))}
+                          </div>
                         ))}
                       </div>
                     )}
                   </div>
 
-                  {(detail.links ?? []).some((l) => l.kind === 'asset') && (
+                  {/* Unlinked Mentions */}
+                  {(detail.unlinkedMentions?.length ?? 0) > 0 && (
                     <div class="as-docs-outline-section">
-                      <div class="as-docs-outline-hdr">Asset Refs</div>
+                      <div class="as-docs-outline-hdr">
+                        Unlinked Mentions ({detail.unlinkedMentions!.length})
+                      </div>
                       <div class="as-docs-backlinks">
-                        {(detail.links ?? [])
-                          .filter((l) => l.kind === 'asset')
-                          .map((l) => (
-                            <button
-                              key={l.target}
-                              type="button"
-                              class="as-docs-backlink-item"
-                              onClick={() => onOpenAsset(l.target)}
-                            >
-                              <span class="as-mono">{l.target}</span>
-                            </button>
-                          ))}
+                        {detail.unlinkedMentions!.map((m) => {
+                          const key = `${m.sourcePath}::${m.matchedTerm}`;
+                          return (
+                            <div key={key} class="as-wiki-mention-card">
+                              <div class="as-row-head" style="margin-bottom:4px">
+                                <button
+                                  type="button"
+                                  class="as-docs-inline-edit-btn"
+                                  style="font-weight:600;color:var(--text);padding:0"
+                                  onClick={() => handleSwitchDoc(m.sourcePath)}
+                                >
+                                  {m.sourceTitle}
+                                </button>
+                                {detail.writable && (
+                                  <button
+                                    type="button"
+                                    class="as-btn as-btn-sm as-btn-primary"
+                                    disabled={linkingMentionKey === key}
+                                    onClick={() => void handleLinkMention(m.sourcePath, m.matchedTerm)}
+                                    title={`Convert "${m.matchedTerm}" to a wikilink in ${m.sourcePath}`}
+                                  >
+                                    {linkingMentionKey === key ? '…' : 'Link'}
+                                  </button>
+                                )}
+                              </div>
+                              <div class="as-wiki-mention-snippet">{m.snippet}</div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Linked Tasks */}
+                  {(detail.linkedTasks?.length ?? 0) > 0 && onOpenTask && (
+                    <div class="as-docs-outline-section">
+                      <div class="as-docs-outline-hdr">Linked Tasks ({detail.linkedTasks!.length})</div>
+                      <div class="as-docs-backlinks">
+                        {detail.linkedTasks!.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            class="as-docs-backlink-item"
+                            onClick={() => onOpenTask(t.id)}
+                          >
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:4px">
+                              <strong>#{t.id} {t.title}</strong>
+                              <span class="as-pill as-pill-muted">{t.status.replace('_', ' ')}</span>
+                            </div>
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -887,13 +1534,15 @@ export function DocsView({
         )}
       </section>
 
-      {/* Create New Doc Modal */}
+      {/* Create New Doc / Wiki Page Modal */}
       {createOpen && (
         <div class="as-modal-backdrop" onClick={() => setCreateOpen(false)}>
           <form class="as-modal as-docs-modal" onClick={(e) => e.stopPropagation()} onSubmit={handleCreateDoc}>
             <div class="as-row-head" style="margin-bottom:12px">
-              <h3 style="margin:0">New Markdown Document</h3>
-              <button type="button" class="as-icon-btn" onClick={() => setCreateOpen(false)}>✕</button>
+              <h3 style="margin:0">New Wiki Page / Document</h3>
+              <button type="button" class="as-icon-btn" onClick={() => setCreateOpen(false)}>
+                ✕
+              </button>
             </div>
 
             <label class="as-docs-form-field">
@@ -919,7 +1568,7 @@ export function DocsView({
                 required
                 value={newPath}
                 onInput={(e) => setNewPath((e.target as HTMLInputElement).value)}
-                placeholder="docs/specs/my-feature.md"
+                placeholder="wiki/concepts/my-concept.md"
               />
             </label>
 
@@ -931,6 +1580,47 @@ export function DocsView({
                 value={newTitle}
                 onInput={(e) => setNewTitle((e.target as HTMLInputElement).value)}
                 placeholder="Leave blank to infer from filename"
+              />
+            </label>
+
+            {(taxonomy?.topics?.length ?? 0) > 0 ? (
+              <label class="as-docs-form-field">
+                <span>Topic</span>
+                <select
+                  class="as-select"
+                  value={newTopic}
+                  onChange={(e) => setNewTopic((e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">(none)</option>
+                  {taxonomy!.topics.map((t) => (
+                    <option key={t.name} value={t.name}>
+                      {t.name}
+                      {t.description ? ` — ${t.description}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label class="as-docs-form-field">
+                <span>Topic (optional)</span>
+                <input
+                  type="text"
+                  class="as-search"
+                  value={newTopic}
+                  onInput={(e) => setNewTopic((e.target as HTMLInputElement).value)}
+                  placeholder="world, cast, systems…"
+                />
+              </label>
+            )}
+
+            <label class="as-docs-form-field">
+              <span>Aliases (comma-separated, optional)</span>
+              <input
+                type="text"
+                class="as-search"
+                value={newAliases}
+                onInput={(e) => setNewAliases((e.target as HTMLInputElement).value)}
+                placeholder="Alternative names that resolve wikilinks & mentions"
               />
             </label>
 
@@ -952,7 +1642,7 @@ export function DocsView({
                 class="as-search"
                 value={newSummary}
                 onInput={(e) => setNewSummary((e.target as HTMLInputElement).value)}
-                placeholder="Optional one-line summary"
+                placeholder="Optional one-line canonical summary"
               />
             </label>
 
@@ -970,7 +1660,7 @@ export function DocsView({
                 Cancel
               </button>
               <button type="submit" class="as-btn as-btn-primary" disabled={creating || !newPath.trim()}>
-                {creating ? 'Creating…' : 'Create Document'}
+                {creating ? 'Creating…' : 'Create Page'}
               </button>
             </div>
           </form>

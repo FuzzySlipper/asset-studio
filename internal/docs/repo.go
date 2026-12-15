@@ -63,38 +63,47 @@ var allowedDocMediaExts = map[string]bool{
 
 // DocSummary is the lightweight metadata card returned in listings and search results.
 type DocSummary struct {
-	Path           string      `json:"path"`
-	Slug           string      `json:"slug"`
-	Folder         string      `json:"folder"`
-	Title          string      `json:"title"`
-	Type           string      `json:"type"`
-	Status         string      `json:"status"`
-	Tags           []string    `json:"tags,omitempty"`
-	Summary        string      `json:"summary,omitempty"`
-	Pinned         bool        `json:"pinned,omitempty"`
-	Assets         []string    `json:"assets,omitempty"`
-	HasFrontmatter bool        `json:"hasFrontmatter"`
-	WordCount      int         `json:"wordCount"`
-	HeadingCount   int         `json:"headingCount"`
-	LinkCount      int         `json:"linkCount"`
-	BacklinkCount  int         `json:"backlinkCount"`
-	SizeBytes      int64       `json:"sizeBytes"`
-	SHA256         string      `json:"sha256"`
-	UpdatedAt      string      `json:"updatedAt"`
-	Snippet        string      `json:"snippet,omitempty"`
-	Score          int         `json:"score,omitempty"`
+	ID             string   `json:"id"`
+	Path           string   `json:"path"`
+	Slug           string   `json:"slug"`
+	Folder         string   `json:"folder"`
+	Title          string   `json:"title"`
+	Type           string   `json:"type"`
+	Status         string   `json:"status"`
+	Topic          string   `json:"topic,omitempty"`
+	Aliases        []string `json:"aliases,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	Pinned         bool     `json:"pinned,omitempty"`
+	Related        []string `json:"related,omitempty"`
+	Contradicts    []string `json:"contradicts,omitempty"`
+	Assets         []string `json:"assets,omitempty"`
+	HasFrontmatter bool     `json:"hasFrontmatter"`
+	WordCount      int      `json:"wordCount"`
+	HeadingCount   int      `json:"headingCount"`
+	LinkCount      int      `json:"linkCount"`
+	BacklinkCount  int      `json:"backlinkCount"`
+	SizeBytes      int64    `json:"sizeBytes"`
+	SHA256         string   `json:"sha256"`
+	UpdatedAt      string   `json:"updatedAt"`
+	Snippet        string   `json:"snippet,omitempty"`
+	Score          int      `json:"score,omitempty"`
 }
 
-// DocDetail is the full document payload including raw markdown, body, headings, links, and backlinks.
+// DocDetail is the full document payload including raw markdown, body, headings, links, relations, and mentions.
 type DocDetail struct {
 	DocSummary
-	Frontmatter Frontmatter `json:"frontmatter"`
-	Raw         string      `json:"raw"`
-	Body        string      `json:"body"`
-	Headings    []Heading   `json:"headings,omitempty"`
-	Links       []DocLink   `json:"links,omitempty"`
-	Backlinks   []Backlink  `json:"backlinks,omitempty"`
-	Writable    bool        `json:"writable"`
+	Frontmatter      Frontmatter       `json:"frontmatter"`
+	Raw              string            `json:"raw"`
+	Body             string            `json:"body"`
+	Headings         []Heading         `json:"headings,omitempty"`
+	Links            []DocLink         `json:"links,omitempty"`
+	Relations        []Relation        `json:"relations,omitempty"`
+	Inbound          []InboundRelation `json:"inbound,omitempty"`
+	Backlinks        []Backlink        `json:"backlinks,omitempty"`
+	UnlinkedMentions []UnlinkedMention `json:"unlinkedMentions,omitempty"`
+	Taxonomy         *Taxonomy         `json:"taxonomy,omitempty"`
+	Writable         bool              `json:"writable"`
 }
 
 // FacetCount pairs a facet value with its document count.
@@ -107,6 +116,7 @@ type FacetCount struct {
 type DocFacets struct {
 	Types    []FacetCount `json:"types"`
 	Statuses []FacetCount `json:"statuses"`
+	Topics   []FacetCount `json:"topics"`
 	Tags     []FacetCount `json:"tags"`
 	Folders  []FacetCount `json:"folders"`
 }
@@ -126,6 +136,7 @@ type ListFilter struct {
 	Query      string
 	Type       string
 	Status     string
+	Topic      string
 	Tag        string
 	Folder     string
 	PinnedOnly bool
@@ -134,20 +145,26 @@ type ListFilter struct {
 
 // ListResult is returned by Repo.List.
 type ListResult struct {
-	Enabled   bool           `json:"enabled"`
-	Writable  bool           `json:"writable"`
-	Total     int            `json:"total"`
-	Docs      []DocSummary   `json:"docs"`
-	Facets    DocFacets      `json:"facets"`
-	Templates []TemplateInfo `json:"templates"`
+	Enabled   bool                `json:"enabled"`
+	Writable  bool                `json:"writable"`
+	Total     int                 `json:"total"`
+	Docs      []DocSummary        `json:"docs"`
+	Concepts  []ConceptIndexEntry `json:"concepts"`
+	Taxonomy  *Taxonomy           `json:"taxonomy,omitempty"`
+	LintCount int                 `json:"lintCount"`
+	Facets    DocFacets           `json:"facets"`
+	Templates []TemplateInfo      `json:"templates"`
 }
 
-// CreateDocRequest defines inputs for creating a new Markdown document.
+// CreateDocRequest defines inputs for creating a new Markdown document or wiki page.
 type CreateDocRequest struct {
+	ID       string   `json:"id,omitempty"`
 	Path     string   `json:"path"`
 	Title    string   `json:"title,omitempty"`
 	Type     string   `json:"type,omitempty"`
 	Status   string   `json:"status,omitempty"`
+	Topic    string   `json:"topic,omitempty"`
+	Aliases  []string `json:"aliases,omitempty"`
 	Tags     []string `json:"tags,omitempty"`
 	Summary  string   `json:"summary,omitempty"`
 	Pinned   bool     `json:"pinned,omitempty"`
@@ -194,7 +211,7 @@ func NewRepo(cfg *config.ProjectConfig) *Repo {
 	if cfg != nil && strings.TrimSpace(cfg.RootDir) != "" {
 		rootDir = cfg.RootDir
 	}
-	roots := []string{"docs"}
+	roots := []string{"wiki", "docs"}
 	includeRootMD := true
 	writable := true
 	var enabledExplicit *bool
@@ -241,27 +258,33 @@ func (r *Repo) Writable() bool {
 	return r.Enabled() && r.writable
 }
 
-// List scans/refreshes Markdown docs, builds facets and backlinks, and applies filters.
+// List scans/refreshes Markdown docs, builds taxonomy/concepts/facets/relations, and applies filters.
 func (r *Repo) List(filter ListFilter) (ListResult, error) {
 	if !r.Enabled() {
 		return ListResult{
 			Enabled:   false,
 			Writable:  false,
 			Docs:      []DocSummary{},
-			Facets:    DocFacets{Types: []FacetCount{}, Statuses: []FacetCount{}, Tags: []FacetCount{}, Folders: []FacetCount{}},
+			Concepts:  []ConceptIndexEntry{},
+			Facets:    DocFacets{Types: []FacetCount{}, Statuses: []FacetCount{}, Topics: []FacetCount{}, Tags: []FacetCount{}, Folders: []FacetCount{}},
 			Templates: []TemplateInfo{},
 		}, nil
 	}
 
-	items, backlinksMap, err := r.scanAll(filter.Refresh)
+	items, resolver, outbound, inbound, backlinksMap, tax, err := r.scanGraph(filter.Refresh)
 	if err != nil {
 		return ListResult{}, err
 	}
+	_ = resolver
 
 	facets := buildFacets(items)
+	concepts := buildConceptIndex(items)
+	lintRep := computeWikiLint(items, tax, outbound, inbound)
+
 	qTokens := tokenizeQuery(filter.Query)
 	wantType := normalizeSlugToken(filter.Type)
 	wantStatus := normalizeStatus(filter.Status)
+	wantTopic := normalizeSlugToken(filter.Topic)
 	wantTag := strings.ToLower(strings.TrimSpace(filter.Tag))
 	wantFolder := strings.Trim(filepath.ToSlash(strings.TrimSpace(filter.Folder)), "/")
 
@@ -277,6 +300,9 @@ func (r *Repo) List(filter ListFilter) (ListResult, error) {
 			continue
 		}
 		if wantStatus != "" && wantStatus != "all" && sum.Status != wantStatus {
+			continue
+		}
+		if wantTopic != "" && wantTopic != "all" && sum.Topic != wantTopic {
 			continue
 		}
 		if wantTag != "" && !containsString(sum.Tags, wantTag) {
@@ -317,66 +343,143 @@ func (r *Repo) List(filter ListFilter) (ListResult, error) {
 		Writable:  r.Writable(),
 		Total:     len(items),
 		Docs:      out,
+		Concepts:  concepts,
+		Taxonomy:  tax,
+		LintCount: lintRep.TotalIssues,
 		Facets:    facets,
-		Templates: r.listTemplates(),
+		Templates: r.listTemplates(tax),
 	}, nil
 }
 
-// Get loads a single Markdown document with full content, headings, links, and backlinks.
-func (r *Repo) Get(relPath string) (*DocDetail, error) {
+// Taxonomy returns the project's optional taxonomy.yml (nil if absent).
+func (r *Repo) Taxonomy() (*Taxonomy, error) {
+	if !r.Enabled() {
+		return nil, nil
+	}
+	return LoadTaxonomy(r.rootDir)
+}
+
+// Lint runs non-blocking advisory wiki health checks (broken links, alias/id collisions, taxonomy hints, orphans).
+func (r *Repo) Lint() (LintReport, error) {
+	if !r.Enabled() {
+		return LintReport{Issues: []LintIssue{}}, nil
+	}
+	items, _, outbound, inbound, _, tax, err := r.scanGraph(false)
+	if err != nil {
+		return LintReport{}, err
+	}
+	return computeWikiLint(items, tax, outbound, inbound), nil
+}
+
+// Get loads a single Markdown document by relative path OR canonical ID/slug/alias,
+// returning full content, headings, typed relations, inbound links, and unlinked mentions.
+func (r *Repo) Get(pathOrRef string) (*DocDetail, error) {
 	if !r.Enabled() {
 		return nil, ErrNotFound
 	}
-	cleanRel, absPath, err := r.confineDocPath(relPath)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(absPath); err != nil {
-		if os.IsNotExist(err) {
-			return nil, ErrNotFound
-		}
-		return nil, err
-	}
-
-	// Ensure index is fresh so backlinks are accurate.
-	items, backlinksMap, err := r.scanAll(false)
+	items, resolver, outbound, inbound, backlinksMap, tax, err := r.scanGraph(false)
 	if err != nil {
 		return nil, err
 	}
 
 	var found *cachedDoc
-	for _, it := range items {
-		if it.relPath == cleanRel {
-			found = it
-			break
+	var cleanRel string
+
+	// Try direct confined path first when it ends in .md, then fall back to canonical concept resolution.
+	trimmed := strings.TrimSpace(pathOrRef)
+	if strings.HasSuffix(strings.ToLower(trimmed), ".md") {
+		if cr, absPath, cerr := r.confineDocPath(trimmed); cerr == nil {
+			cleanRel = cr
+			for _, it := range items {
+				if it.relPath == cleanRel {
+					found = it
+					break
+				}
+			}
+			if found == nil {
+				if info, serr := os.Stat(absPath); serr == nil && !info.IsDir() {
+					if loaded, lerr := loadDocFile(cleanRel, absPath, info); lerr == nil {
+						found = loaded
+					}
+				}
+			}
+		} else if !strings.Contains(trimmed, "..") {
+			// Fall through to resolver
+		} else {
+			return nil, cerr
+		}
+	}
+
+	if found == nil {
+		if resolved := resolver.resolve(trimmed); resolved != nil {
+			found = resolved
+			cleanRel = resolved.relPath
 		}
 	}
 	if found == nil {
-		// Document exists inside project root even if outside default roots (e.g. opened directly).
-		info, err := os.Stat(absPath)
-		if err != nil {
-			return nil, err
+		if strings.Contains(trimmed, "..") {
+			return nil, ErrInvalidPath
 		}
-		loaded, err := loadDocFile(cleanRel, absPath, info)
-		if err != nil {
-			return nil, err
-		}
-		found = loaded
+		return nil, ErrNotFound
 	}
 
 	bl := backlinksMap[cleanRel]
+	inRels := inbound[cleanRel]
+	outRels := outbound[cleanRel]
+	mentions := computeUnlinkedMentions(found, items, inRels)
+
 	sum := found.summary
 	sum.BacklinkCount = len(bl)
 	return &DocDetail{
-		DocSummary:  sum,
-		Frontmatter: found.fm,
-		Raw:         found.raw,
-		Body:        found.body,
-		Headings:    found.headings,
-		Links:       found.links,
-		Backlinks:   bl,
-		Writable:    r.Writable(),
+		DocSummary:       sum,
+		Frontmatter:      found.fm,
+		Raw:              found.raw,
+		Body:             found.body,
+		Headings:         found.headings,
+		Links:            found.links,
+		Relations:        outRels,
+		Inbound:          inRels,
+		Backlinks:        bl,
+		UnlinkedMentions: mentions,
+		Taxonomy:         tax,
+		Writable:         r.Writable(),
 	}, nil
+}
+
+// LinkMention wraps the first unlinked occurrence of matchedTerm inside sourcePath with a [[wikilink]]
+// pointing to targetPathOrID, saving atomically.
+func (r *Repo) LinkMention(sourcePath, targetPathOrID, matchedTerm string) (*DocDetail, error) {
+	if !r.Writable() {
+		return nil, ErrReadOnly
+	}
+	targetDoc, err := r.Get(targetPathOrID)
+	if err != nil {
+		return nil, err
+	}
+	cleanSrc, absSrc, err := r.confineDocPath(sourcePath)
+	if err != nil {
+		return nil, err
+	}
+	rawBytes, err := os.ReadFile(absSrc)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	term := strings.TrimSpace(matchedTerm)
+	if term == "" {
+		term = targetDoc.Title
+	}
+	updated, ok := replaceFirstUnlinkedMention(string(rawBytes), targetDoc.Title, term)
+	if !ok {
+		return nil, fmt.Errorf("no unlinked mention of %q found in %s", term, cleanSrc)
+	}
+	if err := writeFileAtomic(absSrc, []byte(updated)); err != nil {
+		return nil, err
+	}
+	r.invalidatePath(cleanSrc)
+	return r.Get(targetDoc.Path)
 }
 
 // Save writes full Markdown content atomically with optimistic SHA-256 conflict detection.
@@ -476,12 +579,19 @@ func (r *Repo) Create(req CreateDocRequest) (*DocDetail, error) {
 	}
 
 	fm := Frontmatter{
+		ID:      normalizeSlugToken(req.ID),
 		Title:   title,
 		Type:    docType,
 		Status:  status,
+		Topic:   normalizeSlugToken(req.Topic),
+		Aliases: normalizePreserveCaseList(req.Aliases),
 		Tags:    normalizeStringList(req.Tags, true),
 		Summary: strings.TrimSpace(req.Summary),
 		Pinned:  req.Pinned,
+		Updated: time.Now().UTC().Format("2006-01-02"),
+	}
+	if fm.ID == "" && strings.HasPrefix(cleanRel, "wiki/") {
+		fm.ID = normalizeSlugToken(strings.TrimSuffix(path.Base(cleanRel), ".md"))
 	}
 	full := RenderFrontmatterBlock(fm) + "\n" + body + "\n"
 
@@ -578,10 +688,21 @@ func (r *Repo) invalidatePath(cleanRel string) {
 	r.mu.Unlock()
 }
 
-func (r *Repo) scanAll(forceRefresh bool) ([]*cachedDoc, map[string][]Backlink, error) {
+func (r *Repo) scanGraph(forceRefresh bool) ([]*cachedDoc, *conceptResolver, map[string][]Relation, map[string][]InboundRelation, map[string][]Backlink, *Taxonomy, error) {
+	items, err := r.scanItems(forceRefresh)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, err
+	}
+	tax, _ := LoadTaxonomy(r.rootDir)
+	resolver := newConceptResolver(items)
+	outbound, inbound, backlinks := computeRelationsGraph(items, resolver)
+	return items, resolver, outbound, inbound, backlinks, tax, nil
+}
+
+func (r *Repo) scanItems(forceRefresh bool) ([]*cachedDoc, error) {
 	rootAbs, err := filepath.Abs(r.rootDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	discovered := map[string]fs.FileInfo{}
@@ -683,8 +804,7 @@ func (r *Repo) scanAll(forceRefresh bool) ([]*cachedDoc, map[string][]Backlink, 
 		return items[i].relPath < items[j].relPath
 	})
 
-	backlinks := computeBacklinks(items)
-	return items, backlinks, nil
+	return items, nil
 }
 
 func (r *Repo) isIgnored(relSlash string) bool {
@@ -754,19 +874,28 @@ func loadDocFile(relSlash, absPath string, info fs.FileInfo) (*cachedDoc, error)
 		folder = ""
 	}
 	slug := strings.TrimSuffix(relSlash, path.Ext(relSlash))
+	canonicalID := parsed.Frontmatter.ID
+	if canonicalID == "" {
+		canonicalID = normalizeSlugToken(strings.TrimSuffix(path.Base(relSlash), path.Ext(relSlash)))
+	}
 	hash := sha256Hex(rawBytes)
 	modTime := info.ModTime().UTC()
 
 	sum := DocSummary{
+		ID:             canonicalID,
 		Path:           relSlash,
 		Slug:           slug,
 		Folder:         folder,
 		Title:          title,
 		Type:           docType,
 		Status:         status,
+		Topic:          parsed.Frontmatter.Topic,
+		Aliases:        parsed.Frontmatter.Aliases,
 		Tags:           parsed.Frontmatter.Tags,
 		Summary:        summaryText,
 		Pinned:         parsed.Frontmatter.Pinned,
+		Related:        parsed.Frontmatter.Related,
+		Contradicts:    parsed.Frontmatter.Contradicts,
 		Assets:         parsed.Frontmatter.Assets,
 		HasFrontmatter: parsed.HasFrontmatter,
 		WordCount:      wordCount,
@@ -793,77 +922,19 @@ func loadDocFile(relSlash, absPath string, info fs.FileInfo) (*cachedDoc, error)
 	}, nil
 }
 
-func computeBacklinks(items []*cachedDoc) map[string][]Backlink {
-	byPath := make(map[string]string, len(items))
-	bySlug := make(map[string]string, len(items))
-	byBase := make(map[string][]string, len(items))
-
-	for _, it := range items {
-		lp := strings.ToLower(it.relPath)
-		byPath[lp] = it.relPath
-		bySlug[strings.ToLower(it.summary.Slug)] = it.relPath
-		base := strings.ToLower(strings.TrimSuffix(path.Base(it.relPath), ".md"))
-		byBase[base] = append(byBase[base], it.relPath)
-	}
-
-	resolveTarget := func(target string) string {
-		lt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(target), "/"))
-		if p, ok := byPath[lt]; ok {
-			return p
-		}
-		if p, ok := byPath[lt+".md"]; ok {
-			return p
-		}
-		if p, ok := bySlug[lt]; ok {
-			return p
-		}
-		if p, ok := bySlug[strings.TrimSuffix(lt, ".md")]; ok {
-			return p
-		}
-		base := strings.TrimSuffix(path.Base(lt), ".md")
-		if cands := byBase[base]; len(cands) == 1 {
-			return cands[0]
-		}
-		return ""
-	}
-
-	out := make(map[string][]Backlink)
-	for _, src := range items {
-		seenTargets := map[string]bool{}
-		for _, link := range src.links {
-			if link.Kind != "doc" {
-				continue
-			}
-			dest := resolveTarget(link.Target)
-			if dest == "" || dest == src.relPath || seenTargets[dest] {
-				continue
-			}
-			seenTargets[dest] = true
-			out[dest] = append(out[dest], Backlink{
-				Path:  src.relPath,
-				Title: src.summary.Title,
-				Type:  src.summary.Type,
-				Label: link.Label,
-			})
-		}
-	}
-	for k := range out {
-		sort.Slice(out[k], func(i, j int) bool {
-			return out[k][i].Path < out[k][j].Path
-		})
-	}
-	return out
-}
-
 func buildFacets(items []*cachedDoc) DocFacets {
 	types := map[string]int{}
 	statuses := map[string]int{}
+	topics := map[string]int{}
 	tags := map[string]int{}
 	folders := map[string]int{}
 
 	for _, it := range items {
 		types[it.summary.Type]++
 		statuses[it.summary.Status]++
+		if it.summary.Topic != "" {
+			topics[it.summary.Topic]++
+		}
 		for _, t := range it.summary.Tags {
 			tags[t]++
 		}
@@ -877,6 +948,7 @@ func buildFacets(items []*cachedDoc) DocFacets {
 	return DocFacets{
 		Types:    sortFacets(types),
 		Statuses: sortFacets(statuses),
+		Topics:   sortFacets(topics),
 		Tags:     sortFacets(tags),
 		Folders:  sortFacets(folders),
 	}
@@ -909,9 +981,12 @@ func tokenizeQuery(q string) []string {
 
 func scoreDoc(it *cachedDoc, tokens []string) (int, string) {
 	titleLower := strings.ToLower(it.summary.Title)
+	idLower := strings.ToLower(it.summary.ID)
+	aliasesLower := strings.ToLower(strings.Join(it.summary.Aliases, " "))
 	pathLower := strings.ToLower(it.summary.Path)
 	summaryLower := strings.ToLower(it.summary.Summary)
 	typeLower := strings.ToLower(it.summary.Type)
+	topicLower := strings.ToLower(it.summary.Topic)
 	tagsJoined := strings.ToLower(strings.Join(it.summary.Tags, " "))
 
 	var headingText strings.Builder
@@ -925,13 +1000,16 @@ func scoreDoc(it *cachedDoc, tokens []string) (int, string) {
 	firstBodyIdx := -1
 	for _, tok := range tokens {
 		tokScore := 0
-		if strings.Contains(titleLower, tok) {
+		if strings.Contains(titleLower, tok) || (idLower != "" && strings.Contains(idLower, tok)) {
 			tokScore += 40
+		}
+		if aliasesLower != "" && strings.Contains(aliasesLower, tok) {
+			tokScore += 36
 		}
 		if strings.Contains(pathLower, tok) {
 			tokScore += 25
 		}
-		if strings.Contains(tagsJoined, tok) || strings.Contains(typeLower, tok) {
+		if strings.Contains(tagsJoined, tok) || strings.Contains(typeLower, tok) || (topicLower != "" && strings.Contains(topicLower, tok)) {
 			tokScore += 30
 		}
 		if strings.Contains(summaryLower, tok) {
@@ -1027,6 +1105,8 @@ func writeFileAtomic(absPath string, data []byte) error {
 }
 
 var builtinTemplates = []TemplateInfo{
+	{ID: "concept", Label: "Concept", Type: "concept", Description: "Canonical definition of a concept, mechanic, or rule", DefaultDir: "wiki/concepts"},
+	{ID: "entity", Label: "Entity", Type: "entity", Description: "Character, place, faction, or item canon page", DefaultDir: "wiki/entities"},
 	{ID: "note", Label: "Note", Type: "note", Description: "General working note or scratchpad", DefaultDir: "docs"},
 	{ID: "spec", Label: "Design Spec", Type: "spec", Description: "Feature or system specification with goals and plan", DefaultDir: "docs/specs"},
 	{ID: "adr", Label: "Decision (ADR)", Type: "adr", Description: "Architecture or art-direction decision record", DefaultDir: "docs/adr"},
@@ -1035,8 +1115,39 @@ var builtinTemplates = []TemplateInfo{
 	{ID: "playbook", Label: "Playbook", Type: "playbook", Description: "Operational workflow, commands, and dev log", DefaultDir: "docs/pipelines"},
 }
 
-func (r *Repo) listTemplates() []TemplateInfo {
-	out := append([]TemplateInfo(nil), builtinTemplates...)
+func (r *Repo) listTemplates(tax *Taxonomy) []TemplateInfo {
+	out := make([]TemplateInfo, 0, len(builtinTemplates)+8)
+	seen := map[string]int{}
+
+	// Taxonomy types appear first so wiki/novel-crew projects get first-class templates for character, place, world, etc.
+	if tax != nil {
+		for _, t := range tax.Types {
+			if t.Name == "" {
+				continue
+			}
+			dir := "wiki/" + t.Name + "s"
+			if strings.HasSuffix(t.Name, "s") || t.Name == "world" || t.Name == "style" || t.Name == "timeline" || t.Name == "outline" {
+				dir = "wiki"
+			}
+			info := TemplateInfo{
+				ID:          t.Name,
+				Label:       humanizeFilename(t.Name + ".md"),
+				Type:        t.Name,
+				Description: t.Description,
+				DefaultDir:  dir,
+			}
+			seen[t.Name] = len(out)
+			out = append(out, info)
+		}
+	}
+
+	for _, b := range builtinTemplates {
+		if _, ok := seen[b.ID]; !ok {
+			seen[b.ID] = len(out)
+			out = append(out, b)
+		}
+	}
+
 	if r.templatesDir == "" {
 		return out
 	}
@@ -1048,10 +1159,6 @@ func (r *Repo) listTemplates() []TemplateInfo {
 	entries, err := os.ReadDir(tplAbs)
 	if err != nil {
 		return out
-	}
-	seen := map[string]int{}
-	for idx, t := range out {
-		seen[t.ID] = idx
 	}
 	for _, ent := range entries {
 		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
@@ -1069,6 +1176,7 @@ func (r *Repo) listTemplates() []TemplateInfo {
 		if idx, ok := seen[id]; ok {
 			out[idx] = info
 		} else {
+			seen[id] = len(out)
 			out = append(out, info)
 		}
 	}
@@ -1089,6 +1197,12 @@ func (r *Repo) renderTemplateBody(tplID, title string) string {
 	}
 
 	switch tplID {
+	case "concept":
+		return fmt.Sprintf("# %s\n\n## Canonical Definition\n\n## Rules & Constraints\n\n- \n\n## Related Concepts\n\n- ", title)
+	case "entity", "character":
+		return fmt.Sprintf("# %s\n\n## Overview\n\n## Appearance & Visual Cues\n\n- \n\n## Relationships & Role\n\n- ", title)
+	case "place", "world":
+		return fmt.Sprintf("# %s\n\n## Overview\n\n## Atmosphere & Visual Notes\n\n- \n\n## Connected Locations\n\n- ", title)
 	case "spec":
 		return fmt.Sprintf("# %s\n\n## Goals\n\n- \n\n## Non-Goals\n\n- \n\n## Design\n\n## Open Questions\n\n- ", title)
 	case "adr":
