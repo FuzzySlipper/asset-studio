@@ -186,12 +186,15 @@ const SLOT_LABELS: Record<string, string> = {
   belt: 'Belt',
   helmet: 'Helmet',
   hat: 'Hat (Keep Hair)',
+  horns: 'Horns',
   hair: 'Hair (Wig)',
   beard: 'Beard (3D)',
   neck: 'Neck / Kerchief',
   pack: 'Pack / Rucksack',
   satchel: 'Satchel / Pouch',
   bandolier: 'Bandolier / Strap',
+  wings: 'Wings',
+  tail: 'Tail',
 };
 
 function labelForWardrobeSlot(slot: string): string {
@@ -1921,7 +1924,7 @@ export function mountParahumanEditor(
     controlsEl.appendChild(filterRow);
 
     // Slot filter pills
-    const slotSet = new Set<string>(['all', 'top', 'bottom', 'cloak', 'armor', 'hat', 'boots', 'belt', 'hair', 'beard', 'faces']);
+    const slotSet = new Set<string>(['all', 'top', 'bottom', 'cloak', 'armor', 'hat', 'horns', 'wings', 'tail', 'boots', 'belt', 'hair', 'beard', 'faces']);
     for (const p of wardrobeIndex?.pieces ?? []) slotSet.add(p.slot);
     const pillBar = document.createElement('div');
     pillBar.style.display = 'flex';

@@ -10,12 +10,15 @@ export const WARDROBE_SLOTS = [
   'belt',
   'helmet',
   'hat',
+  'horns',
   'hair',
   'beard',
   'neck',
   'pack',
   'satchel',
   'bandolier',
+  'wings',
+  'tail',
 ] as const;
 export type BuiltinWardrobeSlot = (typeof WARDROBE_SLOTS)[number];
 /** Open wardrobe slot name (built-in or product-defined via piece `attach` metadata). */
@@ -25,7 +28,7 @@ export type HairPolicy = 'hide' | 'keep' | 'tuck-crown';
 
 export interface WardrobeAttachSpec {
   /** Fitting mode; defaults to `'bone-box'` for frontier & custom product slots. */
-  mode?: 'bone-box' | 'head' | 'neck' | 'back-pack' | 'satchel' | 'bandolier';
+  mode?: 'bone-box' | 'head' | 'neck' | 'back-pack' | 'satchel' | 'bandolier' | 'horns' | 'wings' | 'tail';
   /** Skeleton bone to parent this piece to (e.g. `'head'`, `'neck'`, `'chest'`, `'spine'`, `'hips'`, `'upperarm.L'`). */
   bone?: BoneId;
   /** Target bounding box min in metres relative to the anchor bone at 1.68 m height. */
@@ -863,6 +866,22 @@ const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
     bone: 'head',
     boxMinM: [-0.078, 0.068, -0.022],
     boxMaxM: [0.078, 0.114, 0.110],
+  },
+  horns: {
+    bone: 'head',
+    boxMinM: [-0.22, 0.085, -0.14],
+    boxMaxM: [0.22, 0.34, 0.14],
+    defaultHairPolicy: 'keep',
+  },
+  wings: {
+    bone: 'chest',
+    boxMinM: [-0.68, -0.34, -0.46],
+    boxMaxM: [0.68, 0.44, -0.08],
+  },
+  tail: {
+    bone: 'hips',
+    boxMinM: [-0.14, -0.52, -0.62],
+    boxMaxM: [0.14, 0.08, -0.07],
   },
 };
 
@@ -1775,10 +1794,13 @@ export function collectAttachpoints(human: HumanModel): AttachpointDescriptor[] 
     ['attach.belt', 'hips'],
     ['attach.helmet', 'head'],
     ['attach.hat', 'head'],
+    ['attach.horns', 'head'],
     ['attach.neck', 'neck'],
     ['attach.pack', 'chest'],
     ['attach.satchel', 'hips'],
     ['attach.bandolier', 'chest'],
+    ['attach.wings', 'chest'],
+    ['attach.tail', 'hips'],
   ];
   for (const [id, boneId] of wardrobeBones) {
     const b = human.skeleton.bones.get(boneId);

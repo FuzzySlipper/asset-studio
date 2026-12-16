@@ -829,6 +829,45 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     }
   });
 
+  it('extends and tapers fingertips bilaterally via body.handClaws morph target', () => {
+    const base = createHuman({
+      params: { ...presetParams('mpfb-neutral'), 'body.handClaws': 0 },
+      quality: 'medium',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    const clawed = createHuman({
+      params: { ...presetParams('mpfb-neutral'), 'body.handClaws': 1 },
+      quality: 'medium',
+      surfaceMode: 'styled',
+      textures: false,
+      seed: 1,
+    });
+    const p0 = base.meshes['body.skin'].geometry.getAttribute('position');
+    const p1 = clawed.meshes['body.skin'].geometry.getAttribute('position');
+    const regs = base.meshes['body.skin'].geometry.userData.mpfbRegions as Uint8Array;
+    let maxHandL = 0;
+    let maxHandR = 0;
+    let maxNonHand = 0;
+    for (let i = 0; i < p0.count; i++) {
+      const d = Math.hypot(
+        p1.getX(i) - p0.getX(i),
+        p1.getY(i) - p0.getY(i),
+        p1.getZ(i) - p0.getZ(i),
+      );
+      if (regs[i] === 5) maxHandL = Math.max(maxHandL, d);
+      else if (regs[i] === 6) maxHandR = Math.max(maxHandR, d);
+      else maxNonHand = Math.max(maxNonHand, d);
+    }
+    expect(maxHandL).toBeGreaterThan(0.02);
+    expect(maxHandR).toBeGreaterThan(0.02);
+    expect(Math.abs(maxHandL - maxHandR)).toBeLessThan(0.0015);
+    expect(maxNonHand).toBeLessThan(0.002);
+    base.dispose();
+    clawed.dispose();
+  });
+
   it('places chest.front, waist.L/R, and belly.front landmarks at anatomically ordered torso heights', () => {
     const human = createHuman({
       params: presetParams('mpfb-wayfarer'),

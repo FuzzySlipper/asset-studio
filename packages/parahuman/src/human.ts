@@ -234,7 +234,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   const stillPortrait = () =>
     Boolean(portrait && sampleLocalPose().every((v, i) => Math.abs(v - portraitSample[i]) < 1e-8));
 
-  const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat']);
+  const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns']);
 
   function getHeadNeckBoneIndices(): Set<number> {
     const out = new Set<number>();

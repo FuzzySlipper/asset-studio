@@ -22,8 +22,8 @@ const (
 // ValidSlots lists the built-in wardrobe equipment slots (custom product-defined slots
 // using lowercase slug names are also accepted by IsValidSlot).
 var ValidSlots = []string{
-	"boots", "pauldrons", "bracers", "belt", "helmet", "hat", "hair", "beard",
-	"neck", "pack", "satchel", "bandolier",
+	"boots", "pauldrons", "bracers", "belt", "helmet", "hat", "horns", "hair", "beard",
+	"neck", "pack", "satchel", "bandolier", "wings", "tail",
 }
 
 // ValidBackends lists every supported local ComfyUI 3D generation backend for `studio wardrobe generate`.

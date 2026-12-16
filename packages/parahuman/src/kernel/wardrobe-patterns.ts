@@ -3727,6 +3727,7 @@ const DETAIL_TRANSFER_KEYS: readonly (keyof HumanParams)[] = [
   'body.handSize',
   'body.fingerLength',
   'body.fingerGirth',
+  'body.handClaws',
   'body.footSize',
   'body.footWidth',
   'body.footLength',

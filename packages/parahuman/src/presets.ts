@@ -75,6 +75,7 @@ export function summarizePresetNotes(params: HumanParams): string {
   if (cat === 'bare') {
     const parts = [height, 'bare', params['body.archetype']];
     if (params['head.earPointed'] >= 0.4) parts.push('pointed ears');
+    if (params['body.handClaws'] >= 0.4) parts.push('clawed hands');
     return parts.join(' · ');
   }
   const pieces: string[] = [];
@@ -113,6 +114,7 @@ export function inferPresetTags(params: HumanParams): string[] {
 
   if (params['body.archetype'] !== 'neutral') tags.add(params['body.archetype']);
   if (params['head.earPointed'] >= 0.4) tags.add('pointed-ears');
+  if (params['body.handClaws'] >= 0.4) tags.add('clawed-hands');
 
   if (params['outfit.armor'] !== 'none') tags.add(params['outfit.armor']);
   if (params['outfit.top'] !== 'none') tags.add(params['outfit.top']);

@@ -159,6 +159,7 @@ export interface HumanParams {
   'body.handSize': number;
   'body.fingerLength': number;
   'body.fingerGirth': number;
+  'body.handClaws': number;
   'body.footSize': number;
   'body.footWidth': number;
   'body.footLength': number;
@@ -622,6 +623,10 @@ export const PARAMS: readonly ParamDef[] = [
   n('body.fingerGirth', 'Finger girth', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
     'Thickness of the fingers.',
     'Fingers and thumb.',
+    { display: 'percent' }),
+  n('body.handClaws', 'Hand claws', 'body', 'Hands & feet', 0, 0, 1, 0.01,
+    'Tapers and extends the distal fingertips into hooked predatory claws/talons while preserving finger bones and weapon grips.',
+    'All ten fingertips and distal phalanges.',
     { display: 'percent' }),
   n('body.footSize', 'Foot size', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
     'Overall size of the feet.',

@@ -782,6 +782,25 @@ DEFAULT_SLOT_ATTACH_PRESETS: dict[str, dict] = {
         "boxMinM": [-0.078, 0.068, -0.022],
         "boxMaxM": [0.078, 0.114, 0.110],
     },
+    "horns": {
+        "bone": "head",
+        "joint": "head",
+        "boxMinM": [-0.22, 0.085, -0.14],
+        "boxMaxM": [0.22, 0.34, 0.14],
+        "hairPolicy": "keep",
+    },
+    "wings": {
+        "bone": "spine_03",
+        "joint": "chest",
+        "boxMinM": [-0.68, -0.34, -0.46],
+        "boxMaxM": [0.68, 0.44, -0.08],
+    },
+    "tail": {
+        "bone": "pelvis",
+        "joint": "hips",
+        "boxMinM": [-0.14, -0.52, -0.62],
+        "boxMaxM": [0.14, 0.08, -0.07],
+    },
 }
 
 PUBLIC_BONE_TO_PROXY_BONE: dict[str, str] = {

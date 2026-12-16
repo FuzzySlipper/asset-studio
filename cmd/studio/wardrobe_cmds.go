@@ -99,7 +99,7 @@ func parseOptFloatFlag(s string) (*float64, error) {
 func runWardrobeImport(args []string) error {
 	fs := flag.NewFlagSet("wardrobe import", flag.ExitOnError)
 	src := fs.String("src", "", "Source .glb/.gltf/.obj mesh")
-	slot := fs.String("slot", "", "Slot name (e.g. boots, pauldrons, bracers, belt, helmet, hat, hair, beard, neck, pack, satchel, bandolier, or custom slug)")
+	slot := fs.String("slot", "", "Slot name (e.g. boots, pauldrons, bracers, belt, helmet, hat, horns, hair, beard, neck, pack, satchel, bandolier, wings, tail, or custom slug)")
 	id := fs.String("id", "", "Catalog ID (e.g. riding-cuffed)")
 	wardrobeDir := fs.String("wardrobe-dir", "", "Target wardrobe directory (defaults to packages/parahuman-data/wardrobe; point at a product overlay dir to author product-local pieces)")
 	label := fs.String("label", "", "Human-readable label")
@@ -295,12 +295,15 @@ func runWardrobeApply(args []string) error {
 	belt := fs.String("belt", "", "Belt piece ID")
 	helmet := fs.String("helmet", "", "Helmet piece ID")
 	hat := fs.String("hat", "", "Hat piece ID (keeps hair visible via hairPolicy)")
+	horns := fs.String("horns", "", "Horns piece ID (head-anchored, keeps hair visible)")
 	hair := fs.String("hair", "", "Hair wig piece ID")
 	beard := fs.String("beard", "", "Sculpted beard piece ID")
 	neck := fs.String("neck", "", "Neckwear piece ID (kerchief, cravat, scarf)")
 	pack := fs.String("pack", "", "Back pack / rucksack piece ID")
 	satchel := fs.String("satchel", "", "Hip satchel piece ID")
 	bandolier := fs.String("bandolier", "", "Bandolier / chest strap piece ID")
+	wings := fs.String("wings", "", "Wings piece ID (chest/upper-back anchored)")
+	tail := fs.String("tail", "", "Tail piece ID (hips/lower-back anchored)")
 	wardrobeDir := fs.String("wardrobe-dir", "", "Base wardrobe directory")
 	var overlays stringSliceFlag
 	fs.Var(&overlays, "overlay", "Optional product overlay wardrobe directory (repeatable, later wins)")
@@ -339,6 +342,9 @@ func runWardrobeApply(args []string) error {
 	if *hat != "" {
 		slots["hat"] = *hat
 	}
+	if *horns != "" {
+		slots["horns"] = *horns
+	}
 	if *hair != "" {
 		slots["hair"] = *hair
 	}
@@ -356,6 +362,12 @@ func runWardrobeApply(args []string) error {
 	}
 	if *bandolier != "" {
 		slots["bandolier"] = *bandolier
+	}
+	if *wings != "" {
+		slots["wings"] = *wings
+	}
+	if *tail != "" {
+		slots["tail"] = *tail
 	}
 	for _, kv := range extraSlots {
 		k, v, ok := strings.Cut(kv, "=")

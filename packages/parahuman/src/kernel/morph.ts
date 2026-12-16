@@ -338,6 +338,9 @@ function buildDetailStack(params: HumanParams): TargetWeight[] {
   pushBipolar(out, 'hand.scale.decr', 'hand.scale.incr', (params['body.handSize'] - 1) / 0.12);
   pushBipolar(out, 'hand.fingerLength.decr', 'hand.fingerLength.incr', (params['body.fingerLength'] - 1) / 0.15);
   pushBipolar(out, 'hand.fingerGirth.decr', 'hand.fingerGirth.incr', (params['body.fingerGirth'] - 1) / 0.15);
+  if (params['body.handClaws'] > 1e-4) {
+    out.push({ id: 'hand.claws', weight: clamp01(params['body.handClaws']) });
+  }
   pushBipolar(out, 'foot.scale.decr', 'foot.scale.incr', (params['body.footSize'] - 1) / 0.12);
   pushBipolar(out, 'foot.width.decr', 'foot.width.incr', (params['body.footWidth'] - 1) / 0.15);
   pushBipolar(out, 'foot.length.decr', 'foot.length.incr', (params['body.footLength'] - 1) / 0.15);

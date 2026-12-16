@@ -55,7 +55,7 @@ export interface BuiltRecipeHuman {
   warnings: string[];
 }
 
-const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'eyewear']);
+const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns', 'eyewear']);
 
 /** Resolves a recipe's params with preset defaults, sanitization, and binary gender snap. */
 export function resolveRecipeParams(recipe: ParahumanRecipeInput): Partial<HumanParams> {

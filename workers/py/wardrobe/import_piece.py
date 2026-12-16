@@ -17,8 +17,8 @@ import bpy
 import bmesh
 
 VALID_SLOTS = (
-    "boots", "pauldrons", "bracers", "belt", "helmet", "hat", "hair", "beard",
-    "neck", "pack", "satchel", "bandolier", "eyewear",
+    "boots", "pauldrons", "bracers", "belt", "helmet", "hat", "horns", "hair", "beard",
+    "neck", "pack", "satchel", "bandolier", "eyewear", "wings", "tail",
 )
 
 GENERIC_SLOT_DEFAULT = {
@@ -168,6 +168,59 @@ SLOT_DEFAULTS = {
         "mirror": False,
         "fit": {"rotDeg": [0.0, 0.0, 0.0], "scaleMult": [1.0, 1.0, 1.0], "offsetM": [0.0, 0.0, 0.0]},
         "attach": {"mode": "bone-box", "bone": "head", "boxMinM": [-0.078, 0.018, 0.045], "boxMaxM": [0.078, 0.068, 0.125]},
+    },
+    "horns": {
+        "target_tris": 2400,
+        "voxel_size": 0.007,
+        "mirror": False,
+        "fit": {
+            "rotDeg": [0.0, 0.0, 0.0],
+            "scaleMult": [1.0, 1.0, 1.0],
+            "offsetM": [0.0, 0.0, 0.0],
+            "hairPolicy": "keep",
+            "tintable": True,
+        },
+        "attach": {
+            "mode": "bone-box",
+            "bone": "head",
+            "boxMinM": [-0.22, 0.085, -0.14],
+            "boxMaxM": [0.22, 0.34, 0.14],
+            "hairPolicy": "keep",
+        },
+    },
+    "wings": {
+        "target_tris": 4200,
+        "voxel_size": 0.010,
+        "mirror": False,
+        "fit": {
+            "rotDeg": [0.0, 0.0, 0.0],
+            "scaleMult": [1.0, 1.0, 1.0],
+            "offsetM": [0.0, 0.0, 0.0],
+            "tintable": True,
+        },
+        "attach": {
+            "mode": "bone-box",
+            "bone": "chest",
+            "boxMinM": [-0.68, -0.34, -0.46],
+            "boxMaxM": [0.68, 0.44, -0.08],
+        },
+    },
+    "tail": {
+        "target_tris": 2400,
+        "voxel_size": 0.008,
+        "mirror": False,
+        "fit": {
+            "rotDeg": [0.0, 0.0, 0.0],
+            "scaleMult": [1.0, 1.0, 1.0],
+            "offsetM": [0.0, 0.0, 0.0],
+            "tintable": True,
+        },
+        "attach": {
+            "mode": "bone-box",
+            "bone": "hips",
+            "boxMinM": [-0.14, -0.52, -0.62],
+            "boxMaxM": [0.14, 0.08, -0.07],
+        },
     },
 }
 

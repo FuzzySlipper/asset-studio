@@ -202,7 +202,7 @@ func TestMultiview3DBackendGraphsAndViewPrep(t *testing.T) {
 }
 
 func TestOpenSlotsAndOverlayMerge(t *testing.T) {
-	for _, good := range []string{"boots", "hat", "neck", "pack", "satchel", "bandolier", "holster", "cloak-pin", "slot_2"} {
+	for _, good := range []string{"boots", "hat", "horns", "neck", "pack", "satchel", "bandolier", "wings", "tail", "holster", "cloak-pin", "slot_2"} {
 		if !IsValidSlot(good) {
 			t.Fatalf("expected slot %q to be valid", good)
 		}
