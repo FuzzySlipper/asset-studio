@@ -12,19 +12,23 @@ export type { Side } from './rig/bones';
 export type ParamGroupId = 'frame' | 'body' | 'head' | 'style' | 'outfit';
 
 export type HairStyle =
+  | 'bald'
   | 'buzz'
-  | 'crop'
-  | 'bob'
-  | 'long'
-  | 'ponytail'
-  | 'braid'
-  | 'twin-braids'
-  | 'half-up'
-  | 'bun'
-  | 'topknot'
-  | 'curly'
-  | 'mohawk'
-  | 'bald';
+  | 'crop';
+
+/** Legacy floating/hanging procedural hair styles removed in favor of sculpted wardrobe wigs. */
+const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
+  'bob',
+  'long',
+  'half-up',
+  'ponytail',
+  'braid',
+  'twin-braids',
+  'bun',
+  'topknot',
+  'curly',
+  'mohawk',
+]);
 
 export type HairPart = 'center' | 'left' | 'right' | 'swept';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
@@ -785,29 +789,19 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'style.hairStyle', label: 'Hair style', group: 'style', section: 'Hair',
     default: 'crop',
-    description: 'Hair silhouette template. Long, ponytail, braid, and half-up styles drape over clothes and armor.',
-    affects: 'Cap coverage, sculpted locks, draped strands, braids, ties and the nape line.',
+    description: 'Tight-to-skull procedural scalp style (bald, buzz, crop). For longer or styled hair, attach a sculpted wig in Wardrobe -> Hair instead.',
+    affects: 'Tight scalp cap and short skull-hugging locks.',
     options: [
+      { value: 'bald', label: 'Bald' },
       { value: 'buzz', label: 'Buzz' },
       { value: 'crop', label: 'Crop' },
-      { value: 'bob', label: 'Bob' },
-      { value: 'long', label: 'Long' },
-      { value: 'half-up', label: 'Half-up' },
-      { value: 'ponytail', label: 'Ponytail' },
-      { value: 'braid', label: 'Braid' },
-      { value: 'twin-braids', label: 'Twin braids' },
-      { value: 'bun', label: 'Bun' },
-      { value: 'topknot', label: 'Topknot' },
-      { value: 'curly', label: 'Curly' },
-      { value: 'mohawk', label: 'Mohawk' },
-      { value: 'bald', label: 'Bald' },
     ],
   },
   {
     kind: 'enum', id: 'style.hairPart', label: 'Parting', group: 'style', section: 'Hair',
     default: 'left',
-    description: 'Controls the crown part direction on parted and draped styles.',
-    affects: 'Part line azimuth and front framing sweep on bob, long, half-up, twin-braids and crop.',
+    description: 'Controls the crown sweep direction on cropped scalp hair.',
+    affects: 'Front framing sweep on crop and bangs.',
     options: [
       { value: 'left', label: 'Left part' },
       { value: 'center', label: 'Center' },
@@ -818,7 +812,7 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'style.hairBangs', label: 'Bangs / fringe', group: 'style', section: 'Hair',
     default: 'none',
-    description: 'Adds layered sculpted forehead bangs over any hairstyle.',
+    description: 'Adds skull-hugging forehead bangs over buzz or crop.',
     affects: 'Forehead framing locks conforming to brow ridge and skull curvature.',
     options: [
       { value: 'none', label: 'None' },
@@ -828,12 +822,12 @@ export const PARAMS: readonly ParamDef[] = [
     ],
   },
   n('style.hairLength', 'Hair length', 'style', 'Hair', 1.0, 0.55, 1.40, 0.02,
-    'Scales strand and braid drop length from shoulder-grazing to waist-length.',
-    'Long, half-up, bob, ponytail, braid, twin-braids, curly and mohawk lengths.',
+    'Legacy procedural hair length factor (retained for recipe compatibility; use sculpted wardrobe wigs for longer hair).',
+    'Unused on tight-to-skull styles.',
     { display: 'percent' }),
   n('style.hairVolume', 'Hair volume', 'style', 'Hair', 0.5, 0, 1, 0.01,
-    'Lift of the hair mass away from the skull.',
-    'Cap offset, fringe thickness, ponytail girth, braid thickness and bun size.',
+    'Lift of the tight scalp cap and beard fullness.',
+    'Buzz/crop scalp loft and facial hair drop.',
     { display: 'percent' }),
   {
     kind: 'enum', id: 'style.facialHair', label: 'Facial hair', group: 'style', section: 'Hair',
@@ -1160,6 +1154,9 @@ export function sanitizeParamPatch(patch: unknown): {
     } else {
       if (def.options.some((option) => option.value === value)) {
         params[id] = value as string;
+      } else if (id === 'style.hairStyle' && typeof value === 'string' && REMOVED_FLOATING_HAIR_STYLES.has(value)) {
+        params[id] = 'bald';
+        adjusted.push(`${id}: removed legacy floating procedural style "${value}" -> "bald" (attach a sculpted wardrobe wig instead)`);
       } else {
         adjusted.push(`${id}: unknown option "${String(value)}" (ignored)`);
       }

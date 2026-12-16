@@ -369,9 +369,6 @@ export function randomParams(seed: number, base?: HumanParams): RandomizedHuman 
   const cloak = random() > 0.55 ? pick(['short', 'long', 'tabard'] as const) : 'none';
   const armor = random() > 0.78 ? pick(['scout', 'plate'] as const) : 'none';
 
-  const nameNoise = random();
-  const styleBias = nameNoise > 0.6 ? 'long' : nameNoise > 0.25 ? 'short' : 'up';
-
   const params: HumanParams = {
     ...(base ?? createDefaultParams()),
     'frame.basis': 'mpfb',
@@ -420,12 +417,7 @@ export function randomParams(seed: number, base?: HumanParams): RandomizedHuman 
     'style.skinTone': pick(SKIN_SWATCHES),
     'style.hairColor': pick(HAIR_SWATCHES),
     'style.eyeColor': pick(['#4d3626', '#6a4b34', '#5b7b62', '#47708d', '#6e7f88']),
-    'style.hairStyle':
-      styleBias === 'long'
-        ? pick(['long', 'bob', 'braid', 'half-up'] as const)
-        : styleBias === 'up'
-          ? pick(['bun', 'ponytail', 'topknot', 'twin-braids'] as const)
-          : pick(['crop', 'curly', 'bob', 'buzz'] as const),
+    'style.hairStyle': pick(['bald', 'buzz', 'crop'] as const),
     'style.hairVolume': range(0.25, 0.85),
     'style.facialHair': gender > 0.65 && random() > 0.45 ? pick(['stubble', 'moustache', 'beard'] as const) : 'none',
     'outfit.top': top,

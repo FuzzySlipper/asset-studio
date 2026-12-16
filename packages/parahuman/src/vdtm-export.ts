@@ -2058,7 +2058,6 @@ export async function exportVdtmProfile(
     }
     if (
       range.garmentName === 'hair' &&
-      ['long', 'ponytail', 'braid', 'twin-braids', 'half-up'].includes(human.params['style.hairStyle']) &&
       rMinY < jNeck[1] - 0.02
     ) {
       collectPiece('long_hair_hood', range, 'head', (_x, y) => smoothstep(jNeck[1] + 0.02, rMinY, y));

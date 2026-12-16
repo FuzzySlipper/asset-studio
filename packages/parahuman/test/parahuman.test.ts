@@ -4,6 +4,7 @@ import {
   EXPRESSION_NAMES,
   exportVdtmProfile,
   MPFB_RIG_PROFILE,
+  PARAM_BY_ID,
   PRESETS,
   presetParams,
   resolveArchetype,
@@ -799,6 +800,33 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     const resolved = resolveParams(presetParams('mpfb-wayfarer'), params);
     expect(resolved['outfit.bootHeight']).toBe(0.55);
     expect(resolved['body.shoulderWidth']).toBe(1.18);
+  });
+
+  it('restricts procedural hairStyle to tight-to-skull styles and sanitizes legacy floating styles to bald', () => {
+    const def = PARAM_BY_ID.get('style.hairStyle');
+    expect(def?.kind).toBe('enum');
+    if (def?.kind === 'enum') {
+      expect(def.options.map((o) => o.value)).toEqual(['bald', 'buzz', 'crop']);
+    }
+
+    for (const legacy of ['bob', 'long', 'ponytail', 'braid', 'twin-braids', 'half-up', 'bun', 'topknot', 'curly', 'mohawk']) {
+      const { params, adjusted } = sanitizeParamPatch({ 'style.hairStyle': legacy });
+      expect(params['style.hairStyle']).toBe('bald');
+      expect(adjusted.some((msg) => msg.includes(legacy) && msg.includes('bald'))).toBe(true);
+      expect(() => resolveParams(presetParams('mpfb-neutral'), params)).not.toThrow();
+    }
+
+    for (const style of ['bald', 'buzz', 'crop'] as const) {
+      const human = createHuman({
+        params: { ...presetParams('mpfb-neutral'), 'style.hairStyle': style },
+        quality: 'low',
+        surfaceMode: 'styled',
+        textures: false,
+        seed: 1,
+      });
+      expect(human.params['style.hairStyle']).toBe(style);
+      human.dispose();
+    }
   });
 
   it('places chest.front, waist.L/R, and belly.front landmarks at anatomically ordered torso heights', () => {
