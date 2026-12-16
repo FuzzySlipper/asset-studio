@@ -8,13 +8,15 @@
 # bound-r0-data) beside the approved bake: the bound step only (distil, clean and clips still read RUN/NNN/X/bound/bound/).
 # BOUND_DATA=pv-data BIND_VIEWS=0:40:1 bakes from painted views (painted/painted_views.py: Nano Banana 3 paintings of the scaffold at
 # 40 exact cameras, no clip, solve or repaint rings); BIND_VIEWS is the views that colour the start points (first:last:step; the
-# default 0:72:3 is every third of an orbit's 72).
+# default 0:72:3 is every third of an orbit's 72). A character with no orbit bake takes its transform from painted_views.py frame
+# in place of the score step.
 # The scaffold is the character folder's 02-guide/scaffold/scaffold.glb (CHAR=id overrides the folder name NNN).
 #
 #   score              fit the scaffold to the bake and score its outline against the cut-outs (score_outline.py) -> bound/score
 #   bound              the full-size bound bake: 200,000 start points on the scaffold coloured from the pictures, the distance grid
 #                      (2.5 cm reach, 2.4 times that round the hands), round 1's pictures, cameras and trainer settings on the GPU lab,
-#                      review sheets (round 1 above, bound below), binding to the rig -> bound/bound, bound/binding.npz
+#                      review sheets (round 1 above, bound below; the bound bake alone when there is no free fit), binding to the rig
+#                      -> bound/bound, bound/binding.npz
 #   csize [N]          a non-humanoid creature's runtime body (BOUND_NAME=bound-ROUTE SCAFFOLD=FINAL/scaffold.glb CHAR=creature-NNN; creature_size.py)
 #   distil [N] [SHARE] a runtime body of N Gaussians (default 16000) with SHARE of the seed on the face (default 0.25): 252 renders of
 #                      the full bake at 2176 px, seed with a face share, 15000 steps held to the same shell, binding
@@ -59,7 +61,13 @@ export -f rx; export GPU L
 CLIPS=${CLIPS:-${DAGGER_CHAR_ROOT:-local/art/generated/people/dagger-characters}/385/09-game/bound/clips}   # absolute under static-npc/studio (cwd asset-studio; npc-075 2026-12-09)
 [ -f $SC ] || { echo "bound_run.sh: no scaffold at $SC" >&2; exit 2; }
 mkdir -p $BD
-reach() { python3 -c "import json;print(round(${SHELL_M:-0.025}*json.load(open('$TR'))['scale'],5))"; }   # 2.5 cm in the bake's units (the scaffold is in metres); SHELL_M=0.06: a static NPC whose mesher missed the robe's real shape by 6 cm (017, 2026-11-22)
+# The shell's reach in the bake's units (the scaffold is in metres): SHELL_M, else the character's npc.json "shell_m", else 2.5 cm.
+# 0.06: a static NPC whose mesher missed the robe's real shape by 6 cm (017, 2026-11-22). painted_views.py split reads it the same way.
+reach() { python3 -c "
+import json, os
+npc = '$CH/00-brief/npc.json'
+m = float('${SHELL_M:-0}') or (json.load(open(npc)).get('shell_m', 0.025) if os.path.exists(npc) else 0.025)
+print(round(m * json.load(open('$TR'))['scale'], 5))"; }
 lab() {   # lab PURPOSE PUT_DIR PUT_FILES SCRIPT LOG FETCH: tar PUT_FILES (under PUT_DIR) to the GPU host's folder, run SCRIPT there, fetch FETCH into bound/
   local purpose=$1 pd=$2 put=$3 script=$4 log=$5 fetch=$6
   export BD LAB L pd put script log fetch purpose GPU
@@ -89,8 +97,10 @@ score)
   FIT=r1; [ -f $D/r1/splat.npz ] || FIT=r0   # NO_R1 bakes (pipeline.sh ... r1data) have no free round-1 fit: round 0 lines the scaffold up
   python3 $T/score_outline.py $SC $D/r1-data $D/$FIT/splat.npz $BD/score --views 0:72:6 ${YAW:+--yaw $YAW} | tail -n 1 ;;   # YAW=: paintings drawn at an angle (static_rig.py --view-yaw)
 bound)
-  [ -f $TR ] || { echo "bound_run.sh: run the score step first" >&2; exit 2; }
+  [ -f $TR ] || { echo "bound_run.sh: run the score step first (a bake from painted views with no orbit bake: painted_views.py frame)" >&2; exit 2; }
   REACH=$(reach); echo "reach $REACH bake units" > $BD/bound.log; FIT=r1; [ -f $D/r1/splat.npz ] || FIT=r0; FITL=$( [ $FIT = r1 ] && echo 'Round 1' || echo 'Round 0' )
+  # a bake from painted views on a character with no orbit bake has no free fit to compare with: the sheets show the bound bake alone
+  ROUNDS="'$FITL=$FIT' 'Bound=$BN'"; [ -f $D/$FIT/splat.npz ] || { FIT=; ROUNDS="'Bound=$BN'"; }
   python3 $T/bind_colours.py $SC $TR x $BD/init.bin --count 200000 --frames $D/$DATA --views ${BIND_VIEWS:-0:72:3} >> $BD/bound.log 2>&1 || exit 2
   mkdir -p $BD/$BN-data; python3 $T/bound_data.py $BD/init.bin $SC $TR $BD/$BN-data --loose-bones $LOOSE --loose-factor $LOOSE_FACTOR >> $BD/bound.log 2>&1 || exit 3
   cat > $BD/lab-bound.sh <<EOF
@@ -101,7 +111,7 @@ cp ../tools/*.py . ; ln -sfn ../$DATA/images $BN-data/images; [ -d $DATA/ignore 
 \$PY -u ${VRAM_PEAK:+vram_peak.py} train_loop_splat.py $BN-data $BN --steps 15000 --cap 400000 --ring 0 --pose-lr 2e-5 --anchor-weight 4 --opacity-reg 0 --shell $BN-data/shell.npz --shell-reach $REACH > $BN.log 2>&1
 rc=\$?; grep -E 'SCORE|rror|Traceback|shell |VRAM_PEAK' $BN.log; [ \$rc = 0 ] || exit \$rc
 \$PY splat_to_cloud.py $BN/splat.npz $BN/cloud.ply --report-only | cut -c1-300
-\$PY loop_review.py review-$BN '$FITL=$FIT' 'Bound=$BN' --detail Face:0,0.39,0.06:0:5:6 --detail Face-above:0,0.39,0.04:0:40:8 --detail Crown:0,0.42,0:150:55:9 --detail Legs-side:0,-0.32,0:90:5:16 --detail Legs-back:0,-0.32,0:180:5:16 --detail Shoes-below:0,-0.47,0:0:-40:14 --detail Hem-below:0,-0.2,0:20:-50:18 --detail Shoulders-above:0,0.25,0:30:65:16 | grep -c wrote
+\$PY loop_review.py review-$BN $ROUNDS --detail Face:0,0.39,0.06:0:5:6 --detail Face-above:0,0.39,0.04:0:40:8 --detail Crown:0,0.42,0:150:55:9 --detail Legs-side:0,-0.32,0:90:5:16 --detail Legs-back:0,-0.32,0:180:5:16 --detail Shoes-below:0,-0.47,0:0:-40:14 --detail Hem-below:0,-0.2,0:20:-50:18 --detail Shoulders-above:0,0.25,0:30:65:16 | grep -c wrote
 EOF
   # without a free round-1 fit nothing has put the training data on the lab yet: send it (about 600 MB) under the lab lock. A stamp of
   # the local files (names, sizes, times) must match the staged copy's: 395's capelet rebake was once bound to the long-cape bake's
@@ -110,7 +120,7 @@ EOF
   flock -w ${LOCK_WAIT:-7200} $LOCKF bash -c "[ \"\$(rx 'cat $LAB/$DATA/.stamp' 2>/dev/null | grep -v Container)\" = $STAMP ] || { rx 'mkdir -p $LAB' 2>&1 | grep -v Container; rx 'rm -rf $LAB/$DATA' 2>&1 | grep -v Container; tar czf - -C $D $DATA | rx 'tar xzf - -C $LAB' 2>&1 | grep -v Container; echo 'staged $DATA ($STAMP) to $GPU'; }" >> $BD/bound.log
   [ -n "${VRAM_PEAK:-}" ] && cp $T/vram_peak.py $BD/   # VRAM_PEAK=1: the trainer's peak GPU memory in the log (vram_peak.py)
   # the review compares with the free fit ($FIT), which a host that never ran it (a fresh RunPod pod, npc-023 2026-11-22) lacks
-  [ "$GPU" != gpu-lab ] && { rx "test -f $LAB/$FIT/splat.npz" || tar czf - -C $D $FIT/splat.npz | rx "mkdir -p $LAB && tar xzf - --no-same-owner -C $LAB"; }
+  [ "$GPU" != gpu-lab ] && [ -n "$FIT" ] && { rx "test -f $LAB/$FIT/splat.npz" || tar czf - -C $D $FIT/splat.npz | rx "mkdir -p $LAB && tar xzf - --no-same-owner -C $LAB"; }
   lab "Villager $ID bound bake on the scaffold" $BD "lab-bound.sh $BN-data/shell.npz $BN-data/init_points.npz${VRAM_PEAK:+ vram_peak.py}" lab-bound.sh $BD/bound.log "$BN/splat.npz $BN/score.json $BN/poses.npz $BN.log review-$BN" || exit 4
   [ -f $BD/$BN/splat.npz ] || exit 5
   python3 $T/export_bound.py $BD/$BN/splat.npz $SC $TR $BD/discs.bin --binding $BD/binding.npz --loose-bones $LOOSE --loose-factor $LOOSE_FACTOR > $BD/binding.json 2>> $BD/bound.log || exit 6

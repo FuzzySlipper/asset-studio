@@ -15,11 +15,13 @@ the cameras are the ones the clay was rendered from, and the outline is the scaf
 CHAR_DIR is the character's folder (02-guide/scaffold/scaffold.glb, 01-concept/approved) and RUN its work/NNN/A, as static-npc
 names it. 00-brief/painted.json holds what the painter is told: "who" (one sentence naming the hair, every garment and what is
 worn on which side), and optionally "note" (a correction added to every prompt, e.g. a lump of the clay that is not a second
-satchel), "refs" (the approved paintings, default 01-concept/approved/front.png and back.png, or their -key.png) and "shell_m"
-(the bake's reach from the scaffold in metres; default npc.json's, else 0.025).
+satchel) and "refs" (the approved paintings, default 01-concept/approved/front.png and back.png, or their -key.png). The bake's
+reach from the scaffold is read as bound_run.sh reads it: SHELL_M, else 00-brief/npc.json's "shell_m", else 0.025 metres.
 
 Then bake as any bound run, on a Strix Halo GPU, naming the data and the views that colour the start points:
-  BOUND_DATA=pv-data BIND_VIEWS=0:40:1 GPU=den-m5 scaffold/bound_run.sh CHAR_DIR/work NNN-A bound   (then distil, clean, ...)
+  BOUND_DATA=pv-data BIND_VIEWS=0:40:1 GPU=den-m5 scaffold/bound_run.sh CHAR_DIR/work NNN-A bound
+  GPU=den-m5 scaffold/bound_run.sh CHAR_DIR/work NNN-A distil 16000 0.25     (a static NPC: distil 32000 0.35)
+  scaffold/bound_run.sh CHAR_DIR/work NNN-A clean 16k-face-share             (the size distil made: 32k-face-share; then skirt, clips, ...)
 
 Run with Asset Studio's Open3D python (.runtime/tools/splat-mesh/bin/python). Everything is in the bake's frame (y up, the
 figure facing +z, about 1 unit tall), where RUN/bound/score/transform.json places the scaffold, so the shell, the binding and
@@ -29,6 +31,7 @@ them as held back (paint it by name: `paint CHAR_DIR check`).
 """
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -52,7 +55,7 @@ def character(char_dir):
         [next((ap / f for f in (f'{v}.png', f'{v}-key.png') if (ap / f).exists()), None) for v in ('front', 'back')]
     return {'ch': ch, 'run': run, 'out': run / 'painted', 'scaffold': ch / '02-guide/scaffold/scaffold.glb', 'refs': [r for r in refs if r],
             'who': cfg.get('who'), 'note': (' ' + cfg['note'].strip()) if cfg.get('note') else '',
-            'shell_m': float(cfg.get('shell_m', npc.get('shell_m', 0.025)))}
+            'shell_m': float(os.environ.get('SHELL_M') or npc.get('shell_m', 0.025))}
 
 
 def transform(c):

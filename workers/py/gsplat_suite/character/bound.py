@@ -136,8 +136,15 @@ def painted(r, k, who='his'):
     r['working'] = [('07-refine', 'painted views: clay renders, painted grids, tiles and scores', f'{k}/painted', "the scaffold's clay at each camera, Nano Banana 3's 2x2 grids, the tiles cut to the shell's reach, split.json"),
                     ('07-refine', 'painted views: the bake\'s dataset', f'{k}/bake/pv-data', 'the tiles as the trainer reads them, with their cameras'),
                     ('08-final', 'bound bake working files', f'{k}/bound', "start points, distance grid, training log, review sheets, the distil's logs")]
-    r['final_review_name'] = 'the orbit-clip fit against the painted-views bound bake'
-    r['final_review_what'] = 'review sheets: the free fit of the orbit clip above, the bound bake from painted views below (whole figure, steep views, close-ups)'
+    from PIL import Image
+    views = Path(r['run']) / k / 'bound/review-bound/views.png'
+    if views.exists() and Image.open(views).height < 2 * 1080:   # one row of loop_review.py's 1080 px tiles: no orbit bake to compare with
+        r['final_review'] = [(f'{k}/bound/review-bound/{n}.png', f'bound-{n}.png') for n in ('views', 'steep', 'details')]
+        r['final_review_name'] = 'the painted-views bound bake'
+        r['final_review_what'] = 'review sheets of the bound bake from painted views (whole figure, steep views, close-ups)'
+    else:
+        r['final_review_name'] = 'the orbit-clip fit against the painted-views bound bake'
+        r['final_review_what'] = 'review sheets: the free fit of the orbit clip above, the bound bake from painted views below (whole figure, steep views, close-ups)'
     return r
 
 
@@ -355,10 +362,14 @@ def run_of(cid):
         # since 2026-11-22 (Patch) a new character is named by its CMS id, npc-NNN; the run under work/ keeps the bare number, NNN/A,
         # because the batch scripts read a run id as NNN-X
         cfg = json.loads(npc.read_text()); k = f"{run_num(cid)}/A"
+        from_paintings = (dc.char_dir(cid) / 'work' / k / 'bake/pv-data/views.json').exists()
         if cfg.get('walker'):
-            RUNS[cid] = walker_npc(cid, cfg, k); return RUNS[cid]
+            RUNS[cid] = walker_npc(cid, cfg, k)
+            if from_paintings:
+                painted(RUNS[cid], k)
+            return RUNS[cid]
         r = static_npc(cid, str(dc.char_dir(cid) / 'work'), k, f"the stick-guided {cfg.get('size', 1920)} px clip (static-npc)")
-        if (dc.char_dir(cid) / 'work' / k / 'bake/pv-data/views.json').exists():
+        if from_paintings:
             painted(r, k)
         if cfg.get('static_clips'):   # npc.json "static_clips": static_idle.py's clips to make, e.g. idle, look and cast (npc-123's raised arms)
             r['clips'] = {c: (f'static_idle.py {c}', None) for c in cfg['static_clips']}
