@@ -2,6 +2,7 @@
 """Trim a hybrid's base mesh into a backdrop the splats always cover (rusty-dagger splat polish, 2026-11-28).
 
     trim_base.py ID.glb BASE_DIR OUT_DIR [--drop-joints LeftHand,RightHand] [--inset 0.004] [--cover 0.5] [--views 72] [--split-legs] [--keep-weapon 0.14 [--weapon-hand RightHand]]
+                 [--paintings DATA_DIR TRANSFORM.json]
 
 Patch, 2026-11-28: the splats' hands far outshine the mesh's even at a distance, so take the best of both. The splats
 lead at every distance and the base mesh only fills what they leave open (see-through holes, odd angles) and casts the
@@ -19,6 +20,13 @@ shadow. Where the mesh stood outside the splats it showed as dark shards round t
    see-through hole is where the mesh is wanted), widened by --margin pixels. The triangles of a vertex outside it in
    --outside-views views or more go. Pulling such vertices toward the splats instead folded 383-A's skirt in on itself,
    and fewer than about 8 views took a skirt's front panel where it flares past its splats (2026-11-28).
+
+   --paintings DATA TRANSFORM, for a bake from painted views (painted/painted_views.py), tests the paintings' own outlines
+   as well: each view's alpha, widened by --paint-margin pixels, and a vertex that stands outside it in --paint-views views
+   or more goes with its triangles. The splats' outline fills every enclosed gap, so a clay lump the painter drew as thin
+   strands (454's hair by her neck: ringlets over a lump of the mesh) passed step 3 whole and showed between them, painted
+   with whatever lay behind (rusty-dagger #11811; 3 views and 6 pixels left shreds of it, 2 and 3 took it whole). The paintings were rendered from the scaffold at TRANSFORM's own
+   placement, so their outline is exact where the splats' is soft.
 
 4. --split-legs, for bare legs that touch at rest (creature-010's thighs, painted touching from crotch to knee): the remesh
    is one solid between them, skinned to both legs, and stretched into a web as she walked ("her legs are attached to each
@@ -79,6 +87,8 @@ def main():
     ap.add_argument('--split-legs', action='store_true', help='cut the mesh between legs that touch at rest (step 4)')
     ap.add_argument('--keep-weapon', type=float, default=0.0, help='drop the weapon hand only within this many metres of its joint (step 1)')
     ap.add_argument('--weapon-hand', default='RightHand')
+    ap.add_argument('--paintings', nargs=2, metavar=('DATA', 'TRANSFORM'), help='painted views and the scaffold placement they were rendered at (step 3)')
+    ap.add_argument('--paint-views', type=int, default=2); ap.add_argument('--paint-margin', type=int, default=3, help='in the paintings\' pixels')
     a = ap.parse_args()
     _, s = splats_of(a.glb)
     B = dict(np.load(a.base / 'base.npz'))
@@ -115,6 +125,24 @@ def main():
         inside = np.zeros(len(V), bool); inside[ok] = C[iy[ok], ix[ok]]
         outside += ~inside
     gone = (outside >= a.outside_views) & used
+    n_paint = 0
+    if a.paintings:
+        import json
+        from PIL import Image
+        data = Path(a.paintings[0]); T = json.load(open(a.paintings[1])); cams = np.load(data / 'cameras.npz')
+        X = T['scale'] * V @ np.array(T['rotation']).T + np.array(T['translation'])
+        roles = [v.get('role') for v in json.load(open(data / 'views.json'))['views']]
+        beyond = np.zeros(len(V), int)
+        for i, (vm, K) in enumerate(zip(cams['viewmats'].astype(np.float64), cams['Ks'].astype(np.float64))):
+            if roles[i] != 'anchor':   # a held-back check view was never trained on, and may disagree with the rest
+                continue
+            A = ndimage.binary_dilation(np.asarray(Image.open(data / 'images' / f'{i:03d}.png').convert('RGBA'))[..., 3] > 24, iterations=a.paint_margin)
+            c = X @ vm[:3, :3].T + vm[:3, 3]; z = np.maximum(c[:, 2], 1e-6)
+            ix = np.round(K[0, 0] * c[:, 0] / z + K[0, 2]).astype(int); iy = np.round(K[1, 1] * c[:, 1] / z + K[1, 2]).astype(int)
+            ok = (c[:, 2] > 0) & (ix >= 0) & (iy >= 0) & (ix < A.shape[1]) & (iy < A.shape[0])   # outside the frame: a close view that does not show it
+            beyond[ok] += ~A[iy[ok], ix[ok]]
+        painted_out = (beyond >= a.paint_views) & used & ~gone
+        n_paint = int(painted_out.sum()); gone |= painted_out
     F = F[~gone[F].any(1)]
 
     # 4. Legs apart.
@@ -152,7 +180,8 @@ def main():
     for t in a.base.glob('*.png'):
         if t.parent.resolve() != a.out.resolve():
             shutil.copy(t, a.out / t.name)
-    print(f'triangles {n0} -> {len(F)}: hands {n_hands}, {int(gone.sum())} vertices outside the outline in {a.outside_views}+ views{split}')
+    print(f"triangles {n0} -> {len(F)}: hands {n_hands}, {int(gone.sum()) - n_paint} vertices outside the outline in {a.outside_views}+ views"
+          + (f', {n_paint} outside the paintings in {a.paint_views}+ views' if a.paintings else '') + split)
 
 
 if __name__ == '__main__':

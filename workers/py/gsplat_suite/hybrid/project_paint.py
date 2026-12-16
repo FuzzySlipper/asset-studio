@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Texture a hybrid base mesh by projecting the paintings the splats were trained on (rusty-engine #11211 visual round, experiment).
 
-    project_paint.py BASE_DIR DATA_DIR TRANSFORM.json [--tex 2048] [--match ID.glb] [--sharp 4]
+    project_paint.py BASE_DIR DATA_DIR TRANSFORM.json [--tex 2048] [--match ID.glb] [--sharp 4] [--placement after_icp|final]
 
 BASE_DIR/base.npz is the base mesh in the Engine GLB's bind frame with a usable atlas (base_mesh.py --keep-uv on the Meshy
 rigged GLB). DATA_DIR is the bake's training data (images/NNN.png RGBA cut-outs, cameras.npz viewmats and Ks in OpenCV
@@ -11,6 +11,9 @@ mesh itself (a ray from the camera), inside the cut-out away from its fringe, ou
 the view's pixels per metre squared, so square, close views (the rings) lead. Unseen texels take the nearest seen one;
 BASE_DIR/seen.png marks the texels some painting saw (255) and the rest (0), which write_hybrid.py --unseen-dark darkens
 by the mesh's own occlusion.
+
+--placement final places the mesh by TRANSFORM's own scale and translation, not its after_icp ones: painted views
+(painted/painted_views.py) are rendered from the scaffold at exactly that placement, so nothing else lines up with them.
 
 --match GLB keeps the paintings' detail but takes the splats' low-frequency colour: the paintings carry painted light, the
 splats' _ALBEDO does not, so the mesh would otherwise read brighter or darker than its own splats at the fade.
@@ -53,9 +56,11 @@ def main():
     ap.add_argument('--match'); ap.add_argument('--fringe', type=int, default=4, help='cut-out pixels to skip at its edge')
     ap.add_argument('--tol', type=float, default=0.006, help='visibility tolerance, GLB metres')
     ap.add_argument('--views', help='only these view indices, a:b')
+    ap.add_argument('--placement', choices=['after_icp', 'final'], default='after_icp')
     a = ap.parse_args()
     B = np.load(a.base / 'base.npz'); V, N, F, UV = B['V'].astype(np.float64), B['N'].astype(np.float64), B['F'].astype(np.int64), B['UV']
-    T = json.load(open(a.transform)); R = np.array(T['rotation']); s = T['after_icp']['scale']; t = np.array(T['after_icp']['translation'])
+    T = json.load(open(a.transform)); R = np.array(T['rotation']); P = T if a.placement == 'final' else T['after_icp']
+    s = P['scale']; t = np.array(P['translation'])
     tri, bary = rasterize(UV, F, a.tex); hit = tri >= 0; Ti, Bc = tri[hit], bary[hit]
     pts = (Bc[:, :, None] * V[F[Ti]]).sum(1); nrm = (Bc[:, :, None] * N[F[Ti]]).sum(1)
     nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)

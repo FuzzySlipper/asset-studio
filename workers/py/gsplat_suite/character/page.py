@@ -102,7 +102,8 @@ def key_number(st, k, bound=False):
         if k == '02-guide' and num('rigged scaffold'):
             return f"outline IoU {num('rigged scaffold').get('outline_iou')}"
         if k == '08-final' and num('bound bake'):
-            return f"bound, held back {num('bound bake').get('held_back_db'):.2f} dB"
+            n = num('bound bake')   # a painted-views bake that held no view back states its trained views' score (bound.py adopt)
+            return f"bound, held back {n['held_back_db']:.2f} dB" if 'held_back_db' in n else f"bound, trained views {n.get('trained_views_db'):.2f} dB"
         if k == '09-game' and st.get('bound_final'):
             return f"runtime body: {st['bound_final']['size'].replace('-', ' ')}"
     marked = [x for x in r if x['mark'] in ('good', 'bad', 'maybe')]

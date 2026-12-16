@@ -126,9 +126,26 @@ def own_run(cid, run, k, clip_what, sizes=None, who='his'):
     }
 
 
+def painted(r, k, who='his'):
+    """A run baked from painted views (painted/painted_views.py; rusty-dagger #11801, Patch 2026-12-16: "It does look a lot more
+    stable"): Nano Banana 3 paintings of the scaffold at 40 exact cameras take the place of the clip, the cut-outs, the camera
+    solve, the first fit and the repaint rings. The run folder holds K/painted (clay renders, painted grids, tiles),
+    K/bake/pv-data (the dataset) and K/bound as any bound run's."""
+    r['bake_what'] = (f"400,000 Gaussians held within the shell's reach of {who} scaffold, trained on 40 Nano Banana 3 paintings of that scaffold "
+                      'at exact cameras (painted_views.py): no clip, camera solve or repaint rings. Every runtime size is made from it')
+    r['working'] = [('07-refine', 'painted views: clay renders, painted grids, tiles and scores', f'{k}/painted', "the scaffold's clay at each camera, Nano Banana 3's 2x2 grids, the tiles cut to the shell's reach, split.json"),
+                    ('07-refine', 'painted views: the bake\'s dataset', f'{k}/bake/pv-data', 'the tiles as the trainer reads them, with their cameras'),
+                    ('08-final', 'bound bake working files', f'{k}/bound', "start points, distance grid, training log, review sheets, the distil's logs")]
+    r['final_review_name'] = 'the orbit-clip fit against the painted-views bound bake'
+    r['final_review_what'] = 'review sheets: the free fit of the orbit clip above, the bound bake from painted views below (whole figure, steep views, close-ups)'
+    return r
+
+
 RUNS['381'] = own_run('381', 'villager381-bound-20261115-r01', '381/A', 'the stick-guided 1088 px clip')
 RUNS['381']['default_size'] = '16k-face-share'   # his first playable set opened on the body as baked
-RUNS['454'] = own_run('454', 'villager454-bound-20261116-r01', '454/A', 'the stick-guided 1920 px clip', who='her')
+# Baked again from painted views in her own work/ folder and shipped so (Patch 2026-12-16: "ship both of them since 454 does look
+# better"); the orbit-clip run she first shipped from is live-evidence/villager454-bound-20261116-r01.
+RUNS['454'] = painted(own_run('454', str(dc.char_dir('454') / 'work'), '454/A', 'painted views', who='her'), '454/A', who='her')
 # her long skirt is rebound (bound_run.sh skirt): the full bake and the 16k body with the skirt shared between the legs
 RUNS['454']['bake'] = ('454/A/bound/bound-cleaned-skirt', '454/A/bound/bound-cleaned-skirt/binding.npz', '454/A/bound/bound-data/shell.npz')
 RUNS['454']['sizes']['16k-face-share-skirt'] = ('454/A/bound/sizes/16k-face-share-cleaned-skirt', 'the cleaned 16k body with the skirt rebound (skirt_weights.py): each skirt Gaussian follows a share of both legs, so the skirt stretches between them instead of tearing')
@@ -341,6 +358,8 @@ def run_of(cid):
         if cfg.get('walker'):
             RUNS[cid] = walker_npc(cid, cfg, k); return RUNS[cid]
         r = static_npc(cid, str(dc.char_dir(cid) / 'work'), k, f"the stick-guided {cfg.get('size', 1920)} px clip (static-npc)")
+        if (dc.char_dir(cid) / 'work' / k / 'bake/pv-data/views.json').exists():
+            painted(r, k)
         if cfg.get('static_clips'):   # npc.json "static_clips": static_idle.py's clips to make, e.g. idle, look and cast (npc-123's raised arms)
             r['clips'] = {c: (f'static_idle.py {c}', None) for c in cfg['static_clips']}
         names = [f'{n // 1000}k-face-share-cleaned' for n in cfg.get('sizes', [32000])]
@@ -406,10 +425,13 @@ def adopt(cid):
     for src, name in r['final_review']:
         _link(E / src, f / 'review' / name)
     sc = json.load(open(f / 'score.json'))
+    # a bake from painted views that kept no check grid trains on every view: its score is of the views it trained on
+    held = ({'held_back_db': sc['heldout']['psnr']}, f"{sc['heldout']['psnr']:.2f} dB held back") if 'heldout' in sc else \
+           ({'trained_views_db': sc['anchor']['psnr']}, f"{sc['anchor']['psnr']:.2f} dB on its trained views (none held back)")
     if r.get('free_final') and (d / r['free_final'][0]).exists():
         ff, fw, fn = r['free_final']; it('08-final', 'final splat (free bake)', 'source', d / ff, fw, route='free', numbers=fn)
     it('08-final', 'bound bake', 'source', f / 'splat.npz', r['bake_what'],
-       numbers={'gaussians': sc['gaussians'], 'held_back_db': sc['heldout']['psnr']}, made_from='07-refine round 1 data and settings; 02-guide rigged scaffold')
+       numbers={'gaussians': sc['gaussians'], **held[0]}, made_from='07-refine round 1 data and settings; 02-guide rigged scaffold')
     it('08-final', 'binding to the scaffold\'s rig', 'intermediate', f / 'binding.npz', 'bones and weights of every Gaussian (export_bound.py); shell.npz is the distance grid the bake was held to')
     if (f / 'review').exists():
         it('08-final', r.get('final_review_name', 'free and bound on the same clips'), 'evidence', f / 'review', r.get('final_review_what', 'stills of the comparison videos'),
@@ -459,10 +481,10 @@ def adopt(cid):
                      f"(the finished splat's own: {oj['splat']['iou']})", by='bound adopt', approved_by='its outline score (not one of Patch\'s gates)')
     said, on = r.get('bake_said') or (None, None)
     if not said and m['stages']['08-final']['state'] in ('empty', 'running'):   # Patch's gate: his look comes with a review batch
-        dc.set_state(m, '08-final', 'needs-check', f'bound bake made, {sc["gaussians"]:,} Gaussians, {sc["heldout"]["psnr"]:.2f} dB held back; not yet in front of Patch',
+        dc.set_state(m, '08-final', 'needs-check', f'bound bake made, {sc["gaussians"]:,} Gaussians, {held[1]}; not yet in front of Patch',
                      by='bound adopt', why='to put in front of Patch')
     if said and 'bound' not in (m['stages']['08-final'].get('note') or ''):
-        dc.set_state(m, '08-final', 'approved', f'bound bake, {sc["gaussians"]:,} Gaussians, {sc["heldout"]["psnr"]:.2f} dB held back - Patch ({on}): "{said}"',
+        dc.set_state(m, '08-final', 'approved', f'bound bake, {sc["gaussians"]:,} Gaussians, {held[1]} - Patch ({on}): "{said}"',
                      by='bound adopt', approved_by=f'Patch, {on} (his words on the side-by-side videos)')
     try:
         e_disp = str(E.relative_to(REPO))

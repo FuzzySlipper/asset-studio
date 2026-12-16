@@ -6,6 +6,9 @@
 # Without a free round-1 fit (bake run to r1data only) score and the bound review use round 0 instead.
 # BOUND_DATA=data bakes from round 0's data (no repaint rings) and BOUND_NAME=bound-r0 writes RUN/NNN/X/bound-r0 (lab: bound-r0,
 # bound-r0-data) beside the approved bake: the bound step only (distil, clean and clips still read RUN/NNN/X/bound/bound/).
+# BOUND_DATA=pv-data BIND_VIEWS=0:40:1 bakes from painted views (painted/painted_views.py: Nano Banana 3 paintings of the scaffold at
+# 40 exact cameras, no clip, solve or repaint rings); BIND_VIEWS is the views that colour the start points (first:last:step; the
+# default 0:72:3 is every third of an orbit's 72).
 # The scaffold is the character folder's 02-guide/scaffold/scaffold.glb (CHAR=id overrides the folder name NNN).
 #
 #   score              fit the scaffold to the bake and score its outline against the cut-outs (score_outline.py) -> bound/score
@@ -88,7 +91,7 @@ score)
 bound)
   [ -f $TR ] || { echo "bound_run.sh: run the score step first" >&2; exit 2; }
   REACH=$(reach); echo "reach $REACH bake units" > $BD/bound.log; FIT=r1; [ -f $D/r1/splat.npz ] || FIT=r0; FITL=$( [ $FIT = r1 ] && echo 'Round 1' || echo 'Round 0' )
-  python3 $T/bind_colours.py $SC $TR x $BD/init.bin --count 200000 --frames $D/$DATA --views 0:72:3 >> $BD/bound.log 2>&1 || exit 2
+  python3 $T/bind_colours.py $SC $TR x $BD/init.bin --count 200000 --frames $D/$DATA --views ${BIND_VIEWS:-0:72:3} >> $BD/bound.log 2>&1 || exit 2
   mkdir -p $BD/$BN-data; python3 $T/bound_data.py $BD/init.bin $SC $TR $BD/$BN-data --loose-bones $LOOSE --loose-factor $LOOSE_FACTOR >> $BD/bound.log 2>&1 || exit 3
   cat > $BD/lab-bound.sh <<EOF
 #!/bin/bash

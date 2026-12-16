@@ -92,6 +92,10 @@ HOST=den-m5 build_hybrid.sh ID OUT [--metal steel] [--split-legs] [--weapon] [--
   unwrapping). `build_hybrid.sh` takes this route by itself when the remesh is missing, decimating the scaffold to 200k
   (`TRIS_SCAFFOLD`). An unlit figure (no `_ALBEDO`: the own-rig creatures draw their baked `_COLOR`) is coloured from
   `_COLOR`, and `splat_material.py` passes it through unchanged.
+- A bake from painted views (`painted/painted_views.py`, data in `work/NNN/A/bake/pv-data`): `build_hybrid.sh` paints the
+  base from those paintings at the transform's final placement (they were rendered there; the orbit data keeps `after_icp`),
+  and `trim_base.py --paintings` also drops what stands outside the paintings' own outlines in 2 or more views. The
+  splats' filled outline let a lump of the mesh through where the painter drew thin strands over it (454's hair by her neck).
 - rusty-dagger's `authoring/tools/people/splat-hybrids.py OUT` puts each `ID-hyb.glb` in the art pack.
 
 
