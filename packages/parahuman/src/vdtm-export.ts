@@ -16,6 +16,10 @@ import {
 import { exportGLB } from './export';
 import { getSkinnedVertex8 } from './kernel/builder';
 import { loadMpfbMesh } from './kernel/pack-reader';
+import {
+  extractClothConstraints,
+  type ClothConstraintsSpec,
+} from './kernel/cloth-constraints';
 import type { HumanModel } from './human';
 
 /** Exact 14-bone articulated runtime rig expected by Puppet Studio's VDTM pipeline (`orbit_vdtm.py`). */
@@ -111,6 +115,8 @@ export interface VdtmPartRange {
    * painted in the mesh pack's layout, say) lands in `uvRect` by mapping these bounds onto it.
    */
   uvSource?: [number, number, number, number];
+  /** Structural cloth physics metadata (layer order, seam pairs, fold/pleat hinges, tack closures) for NeDO drape. */
+  clothConstraints?: ClothConstraintsSpec;
 }
 
 export interface VdtmExportStats {
@@ -2067,6 +2073,36 @@ export async function exportVdtmProfile(
   // Pass 5b: pack every part's canonical UVs into non-overlapping atlas tiles in [0, 1] x [0, 1].
   // Preserves MPFB2 skin UVs and pattern garment 2D UVs while preventing cross-part UV overlap.
   packPartRangesAtlasUvs(allPos, allUv, allIdx, partRanges);
+
+  // Pass 5c: attach structural cloth constraints (layerOrder, UV seam pairs, fold/pleat hinges, tacks)
+  // onto every soft cloth part for GPU `nedo_drape` & Cloth Lab fidelity.
+  const SOFT_CLOTH_PARTS = new Set<VdtmGarmentName>([
+    'bottom',
+    'top',
+    'cloak',
+    'tabard',
+    'poncho',
+    'coat',
+    'waistcoat',
+    'apron',
+  ]);
+  for (const range of partRanges) {
+    if (!SOFT_CLOTH_PARTS.has(range.garmentName) || range.vertCount <= 0 || range.triCount <= 0) continue;
+    const vs = range.vertStart;
+    const vc = range.vertCount;
+    const ts = range.triStart * 3;
+    const tc = range.triCount * 3;
+    const pPos = new Float32Array(vc * 3);
+    for (let i = 0; i < vc * 3; i++) pPos[i] = allPos[vs * 3 + i]!;
+    const pTri = new Uint32Array(tc);
+    for (let i = 0; i < tc; i++) pTri[i] = allIdx[ts + i]! - vs;
+    const label =
+      range.garmentName === 'bottom' &&
+      (human.params['outfit.bottom'] === 'skirt' || human.params['outfit.bottom'] === 'long-skirt')
+        ? `${range.name}:skirt`
+        : range.name || range.garmentName;
+    range.clothConstraints = extractClothConstraints(pPos, pTri, label);
+  }
 
   // Pass 6: assemble single-sided Three.js SkinnedMesh on the 14-bone VDTM runtime skeleton and export GLB
   const positions = new Float32Array(allPos);

@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import {
+  extractClothConstraints,
+  garmentLayerOrder,
+  weldPatternMesh,
+} from '@asset-studio/parahuman';
+import {
   createWorld,
   probeCapabilities,
   weldSurfaceMesh,
@@ -8,6 +13,7 @@ import {
   type ClothMaterial,
   type Collider,
   type SpringHandle,
+  type StitchHandle,
   type World,
   type WorldDiagnostics,
 } from 'nedo-web-sim';
@@ -129,6 +135,12 @@ export interface ClothLabConfig {
   fixedHz: 180 | 240 | 300;
   colliderMode: ClothLabColliderMode;
   selfContact: boolean;
+  /** Preserve collar/lapel folds & skirt pleat hinges during simulation. */
+  preserveFolds: boolean;
+  /** Enable point-to-point closure/tie tack stitches & cross-layer shoulder pins. */
+  enableTacks: boolean;
+  /** Minimum layer-to-layer cloth contact clearance in mm (for multi-layer outfits). */
+  layerClearanceMm: number;
   /** Optional garment mesh names explicitly enabled; empty = auto-detect cloth meshes. */
   selectedMeshes: string[];
 }
@@ -146,6 +158,9 @@ export function defaultClothLabConfig(): ClothLabConfig {
     fixedHz: 240,
     colliderMode: 'capsule',
     selfContact: true,
+    preserveFolds: true,
+    enableTacks: true,
+    layerClearanceMm: 6,
     selectedMeshes: [],
   };
 }
@@ -219,14 +234,18 @@ export function buildNedoDrapeCliCommand(config: ClothLabConfig, assetDir = '<as
     `--damping ${config.dampingRate.toFixed(2)}`,
     `--strain-damping ${config.strainDamping.toFixed(4)}`,
     `--bodice-spring ${Math.round(config.bodiceSpringStiffness)}`,
+    `--layer-clearance-mm ${config.layerClearanceMm.toFixed(1)}`,
     `--iters ${Math.max(4, Math.min(20, config.solverIterations * 2))}`,
   ];
+  if (!config.preserveFolds) parts.push('--no-preserve-folds');
+  if (!config.enableTacks) parts.push('--tack-stiffness 0');
   return parts.join(' ');
 }
 
 interface ActiveGarmentSim {
   name: string;
   role: GarmentRole;
+  layerOrder: number;
   sourceMesh: THREE.SkinnedMesh;
   overlayMesh: THREE.Mesh;
   body: ClothBody;
@@ -235,6 +254,9 @@ interface ActiveGarmentSim {
   simToRender: Uint32Array;
   simVertCount: number;
   weldedSeams: number;
+  blockedFoldWelds: number;
+  foldHinges: number;
+  tackStitches: StitchHandle[];
   pinSimIndices: Uint32Array;
   pinTargetsBuf: Float32Array;
   springSimIndices: Uint32Array;
@@ -274,6 +296,9 @@ export interface ClothLabSummary {
   garmentCount: number;
   simVerts: number;
   weldedSeams: number;
+  blockedFoldWelds: number;
+  foldHinges: number;
+  tackStitches: number;
   springCount: number;
   colliderCount: number;
   webgpuNotice: string | null;
@@ -474,10 +499,16 @@ export class MotionClothLab {
   getSummary(): ClothLabSummary {
     let simVerts = 0;
     let weldedSeams = 0;
+    let blockedFoldWelds = 0;
+    let foldHinges = 0;
+    let tackStitches = 0;
     let springCount = 0;
     for (const g of this.garments) {
       simVerts += g.simVertCount;
       weldedSeams += g.weldedSeams;
+      blockedFoldWelds += g.blockedFoldWelds;
+      foldHinges += g.foldHinges;
+      tackStitches += g.tackStitches.length;
       springCount += g.springHandles.length;
     }
     return {
@@ -488,6 +519,9 @@ export class MotionClothLab {
       garmentCount: this.garments.length,
       simVerts,
       weldedSeams,
+      blockedFoldWelds,
+      foldHinges,
+      tackStitches,
       springCount,
       colliderCount: this.capsules.length + (this.trimeshBody ? 1 : 0) + (this.world ? 1 : 0),
       webgpuNotice: this.getWebGpuNotice(),
@@ -577,7 +611,8 @@ export class MotionClothLab {
       );
 
       const contactRadiusM = Math.max(0.002, this.config.bodyContactRadiusMm / 1000);
-      const queryRadiusM = Math.max(0.014, contactRadiusM + 0.006);
+      const clothContactRadiusM = Math.max(0.002, this.config.layerClearanceMm / 1000);
+      const queryRadiusM = Math.max(0.014, Math.max(contactRadiusM, clothContactRadiusM) + 0.006);
       const world = await createWorld({
         backend,
         precision: useWebGPU ? 'auto' : 'fp32',
@@ -591,8 +626,8 @@ export class MotionClothLab {
           selfContact: this.config.selfContact,
           bodyContactRadius: contactRadiusM,
           bodyContactStiffness: 1200,
-          clothContactRadius: 0.0025,
-          clothContactStiffness: 1000,
+          clothContactRadius: clothContactRadiusM,
+          clothContactStiffness: 1400,
           queryRadius: queryRadiusM,
           restExclusionRadius: queryRadiusM + 0.002,
         },
@@ -626,22 +661,25 @@ export class MotionClothLab {
       const material = this.resolvedMaterial();
       const bindings: ThreeBinding[] = [];
 
-      for (const sm of clothMeshes) {
+      // Sort garments inner -> outer (`layerOrder` 0..3) so multi-layer contact & cross-layer pins apply cleanly
+      const orderedMeshes = clothMeshes
+        .slice()
+        .sort((a, b) => garmentLayerOrder(a.name) - garmentLayerOrder(b.name));
+
+      for (const sm of orderedMeshes) {
         const role = classifyMeshRole(sm.name);
+        const layerOrder = garmentLayerOrder(sm.name);
         const worldPos = sampleSkinnedWorldPositions(sm);
         const rawTris = extractTriangleIndices(sm.geometry);
-        const welded = weldSurfaceMesh(worldPos, rawTris, 1e-4);
+        const constraints = extractClothConstraints(worldPos, rawTris, sm.name || role);
+        const welded = weldPatternMesh(worldPos, rawTris, {
+          toleranceM: 0.0005,
+          normalMinDot: 0.25,
+          seamPairs: constraints.seamPairs,
+        });
         const simVertCount = welded.simPositions.length / 3;
-        const rawVertCount = worldPos.length / 3;
-        const weldedSeams = Math.max(0, rawVertCount - simVertCount);
-
-        // Map each unique sim vertex back to one canonical render vertex for LBS target sampling
-        const simToRender = new Uint32Array(simVertCount);
-        simToRender.fill(0xffffffff);
-        for (let r = 0; r < welded.renderToSim.length; r++) {
-          const s = welded.renderToSim[r];
-          if (simToRender[s] === 0xffffffff) simToRender[s] = r;
-        }
+        const weldedSeams = welded.weldedSeams;
+        const simToRender = welded.simToRender;
 
         // Compute garment vertical bounds in posed world space
         let yMin = Infinity;
@@ -679,10 +717,11 @@ export class MotionClothLab {
           label: sm.name || 'garment',
         });
 
-        // Graded AnimDrive bodice springs: smoothly cubic-feathered to 0 across the waist/mid-garment
+        // Graded AnimDrive bodice springs + crease-preserving fold/pleat ridge springs
         const springSimList: number[] = [];
         const springWeightList: number[] = [];
         const springHandles: SpringHandle[] = [];
+        const springAdded = new Uint8Array(simVertCount);
         const featherHeight = height * Math.max(0.05, Math.min(0.85, this.config.bodiceFeatherFrac));
         const applyBodice = role === 'top' || role === 'tabard' || role === 'bottom';
         if (applyBodice && this.config.bodiceSpringStiffness > 0) {
@@ -711,6 +750,105 @@ export class MotionClothLab {
             springSimList.push(v);
             springWeightList.push(w);
             springHandles.push(h);
+            springAdded[v] = 1;
+          }
+        }
+
+        // Preserve folded collar/lapel ridges & skirt pleat lines via targeted crease springs
+        const foldHinges = this.config.preserveFolds ? constraints.folds.length : 0;
+        if (this.config.preserveFolds && constraints.folds.length > 0) {
+          const foldVerts = new Set<number>();
+          for (const f of constraints.folds) {
+            if (f.kind === 'collar' || f.kind === 'lapel') {
+              foldVerts.add(welded.renderToSim[f.e0]);
+              foldVerts.add(welded.renderToSim[f.e1]);
+              foldVerts.add(welded.renderToSim[f.opp0]);
+              foldVerts.add(welded.renderToSim[f.opp1]);
+            }
+          }
+          for (const v of foldVerts) {
+            if (isPinned[v] || springAdded[v]) continue;
+            const w = 0.85;
+            const h = world.addSpring({
+              body,
+              vertexIndex: v,
+              target: [
+                welded.simPositions[v * 3],
+                welded.simPositions[v * 3 + 1],
+                welded.simPositions[v * 3 + 2],
+              ],
+              stiffness: Math.max(85, this.config.bodiceSpringStiffness * w),
+              maxForce: 5.0,
+              damping: 0.35,
+            });
+            springSimList.push(v);
+            springWeightList.push(w);
+            springHandles.push(h);
+            springAdded[v] = 1;
+          }
+        }
+
+        // Native WebGPU/CPU point-to-point tack stitches (fastened waistcoat/apron closures)
+        const tackStitches: StitchHandle[] = [];
+        if (this.config.enableTacks && constraints.tacks.length > 0) {
+          for (const tk of constraints.tacks) {
+            const sa = welded.renderToSim[tk.vA];
+            const sb = welded.renderToSim[tk.vB];
+            if (sa === sb) continue;
+            tackStitches.push(
+              world.addStitch({
+                bodyA: body,
+                vertexA: sa,
+                bodyB: body,
+                edgeVertexB0: sb,
+                edgeVertexB1: sb,
+                ratio: 0,
+                stiffness: tk.stiffness,
+              }),
+            );
+          }
+        }
+
+        // Cross-layer shoulder/collar tack stitches coupling outer layer (coat/waistcoat/tabard) to inner layer (top)
+        if (this.config.enableTacks && layerOrder >= 2) {
+          const innerTop = this.garments.find((g) => g.layerOrder === 1);
+          if (innerTop) {
+            const innerPos = sampleSkinnedWorldPositions(innerTop.sourceMesh);
+            let addedCross = 0;
+            for (let v = 0; v < simVertCount && addedCross < 12; v += Math.max(1, Math.floor(simVertCount / 80))) {
+              if (isPinned[v]) continue;
+              const py = welded.simPositions[v * 3 + 1];
+              if (py < yMax - 0.14 || py > yMax - pinBandM) continue;
+              const px = welded.simPositions[v * 3];
+              const pz = welded.simPositions[v * 3 + 2];
+              let bestIn = -1;
+              let bestD2 = 0.032 * 0.032;
+              for (let iv = 0; iv < innerTop.simVertCount; iv++) {
+                const ri = innerTop.simToRender[iv];
+                const dx = innerPos[ri * 3] - px;
+                const dy = innerPos[ri * 3 + 1] - py;
+                const dz = innerPos[ri * 3 + 2] - pz;
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestD2) {
+                  bestD2 = d2;
+                  bestIn = iv;
+                }
+              }
+              if (bestIn >= 0) {
+                tackStitches.push(
+                  world.addStitch({
+                    bodyA: body,
+                    vertexA: v,
+                    bodyB: innerTop.body,
+                    edgeVertexB0: bestIn,
+                    edgeVertexB1: bestIn,
+                    ratio: 0,
+                    stiffness: 220,
+                  }),
+                );
+                addedCross++;
+              }
+            }
           }
         }
 
@@ -731,6 +869,7 @@ export class MotionClothLab {
         this.garments.push({
           name: sm.name || 'garment',
           role,
+          layerOrder,
           sourceMesh: sm,
           overlayMesh,
           body,
@@ -739,6 +878,9 @@ export class MotionClothLab {
           simToRender,
           simVertCount,
           weldedSeams,
+          blockedFoldWelds: welded.blockedFoldWelds,
+          foldHinges,
+          tackStitches,
           pinSimIndices,
           pinTargetsBuf: new Float32Array(pinSimIndices.length * 3),
           springSimIndices: new Uint32Array(springSimList),
@@ -1258,8 +1400,8 @@ export function renderClothLabPanel(
         <h4>Live Telemetry</h4>
         <div class="as-ed-meta" style="font-family:monospace;font-size:11px;line-height:1.5">
           backend: ${sum.backend} (${sum.precision})<br/>
-          garments: ${sum.garmentCount} · simVerts: ${sum.simVerts} · weldedSeams: ${sum.weldedSeams}<br/>
-          bodiceSprings: ${sum.springCount} · colliders: ${sum.colliderCount}<br/>
+          garments: ${sum.garmentCount} · simVerts: ${sum.simVerts} · weldedSeams: ${sum.weldedSeams} (blockedFolds: ${sum.blockedFoldWelds})<br/>
+          folds: ${sum.foldHinges} · tackStitches: ${sum.tackStitches} · bodiceSprings: ${sum.springCount} · colliders: ${sum.colliderCount}<br/>
           ${
             diag
               ? `encode: ${diag.lastEncodeMs.toFixed(2)}ms · maxSpeed: ${diag.maxSpeed.toFixed(2)} m/s<br/>VT/EE: ${diag.activeVtPairs}/${diag.activeEePairs} · NaN: ${diag.nanDetected ? 'YES' : 'no'} · overflow: ${diag.vtOverflow + diag.eeOverflow}`
@@ -1366,6 +1508,19 @@ export function renderClothLabPanel(
         <input type="checkbox" data-act="cloth-self-contact" ${cfg.selfContact ? 'checked' : ''} />
         Self &amp; Multi-Layer Contact (DAT)
       </label>
+      <label class="as-ed-inline">
+        <input type="checkbox" data-act="cloth-preserve-folds" ${cfg.preserveFolds ? 'checked' : ''} />
+        Preserve Collar/Lapel Folds &amp; Skirt Pleats
+      </label>
+      <label class="as-ed-inline">
+        <input type="checkbox" data-act="cloth-enable-tacks" ${cfg.enableTacks ? 'checked' : ''} />
+        Closure Tacks &amp; Multi-Layer Shoulder Pins
+      </label>
+      <label class="as-ed-meta" style="display:flex;justify-content:space-between">
+        <span>Layer-to-Layer Clearance</span>
+        <span>${cfg.layerClearanceMm.toFixed(1)} mm</span>
+      </label>
+      <input type="range" min="2" max="14" step="0.5" value="${cfg.layerClearanceMm}" data-act="cloth-layer-mm" />
     </div>
 
     <div class="as-motion-section">
@@ -1443,6 +1598,15 @@ export function renderClothLabPanel(
   });
   containerEl.querySelector<HTMLInputElement>('[data-act="cloth-self-contact"]')?.addEventListener('change', (ev) => {
     clothLab.updateConfig({ selfContact: (ev.target as HTMLInputElement).checked });
+  });
+  containerEl.querySelector<HTMLInputElement>('[data-act="cloth-preserve-folds"]')?.addEventListener('change', (ev) => {
+    clothLab.updateConfig({ preserveFolds: (ev.target as HTMLInputElement).checked });
+  });
+  containerEl.querySelector<HTMLInputElement>('[data-act="cloth-enable-tacks"]')?.addEventListener('change', (ev) => {
+    clothLab.updateConfig({ enableTacks: (ev.target as HTMLInputElement).checked });
+  });
+  containerEl.querySelector<HTMLInputElement>('[data-act="cloth-layer-mm"]')?.addEventListener('input', (ev) => {
+    clothLab.updateConfig({ layerClearanceMm: Number((ev.target as HTMLInputElement).value) });
   });
   containerEl.querySelectorAll<HTMLInputElement>('[data-cloth-mesh]').forEach((cb) => {
     cb.addEventListener('change', () => {

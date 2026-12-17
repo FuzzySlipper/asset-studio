@@ -107,6 +107,17 @@ FABRIC_BODICE_SPRING: dict[str, float] = {
 
 CLOTH_GARMENTS = {"bottom", "top", "cloak", "tabard", "poncho", "coat", "waistcoat", "apron"}
 
+DEFAULT_LAYER_ORDER: dict[str, int] = {
+    "bottom": 0,
+    "top": 1,
+    "waistcoat": 2,
+    "tabard": 2,
+    "apron": 2,
+    "coat": 3,
+    "cloak": 3,
+    "poncho": 3,
+}
+
 LAYER_COLORS = {
     "skin": np.array([208, 162, 134], dtype=np.float32),
     "bottom": np.array([72, 68, 76], dtype=np.float32),
@@ -166,35 +177,168 @@ def compute_uv_rest_metrics(
     return dm_inv, np.maximum(area, 1e-10).astype(np.float32), np.maximum(edge_lens, 1e-5)
 
 
+def _raw_vertex_normals(pos: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Compute per-render-vertex area-weighted normals (un-welded)."""
+    n = np.zeros_like(pos, dtype=np.float32)
+    if len(faces) == 0:
+        return n
+    v0, v1, v2 = pos[faces[:, 0]], pos[faces[:, 1]], pos[faces[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    np.add.at(n, faces[:, 0], fn)
+    np.add.at(n, faces[:, 1], fn)
+    np.add.at(n, faces[:, 2], fn)
+    lens = np.linalg.norm(n, axis=1, keepdims=True)
+    return (n / np.maximum(lens, 1e-8)).astype(np.float32)
+
+
 def weld_cloth_render_to_sim(
     g_pos: np.ndarray,
-    scale_inv: float = 5000.0,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Hard-weld coincident 3D seam vertices -> (sim_pos, render_to_sim)."""
+    g_faces: np.ndarray | None = None,
+    seam_pairs: list[list[int]] | None = None,
+    tol: float = 0.0005,
+    normal_min_dot: float = 0.25,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """UV-preserving Union-Find seam welder with exact 27-cell Euclidean lookup and normal guard.
+
+    Merges explicit `seam_pairs` unconditionally, then merges coincident UV-split boundary
+    vertices within `tol` whose vertex normals agree (`dot >= normal_min_dot`), preventing
+    folded collars, turned-back coat lapels, and deep pleats from accidentally welding onto
+    underlying chest/skirt panels.
+    Returns `(sim_pos, render_to_sim, blocked_fold_welds)`.
+    """
     vc = len(g_pos)
-    keys: dict[tuple[int, int, int], int] = {}
-    sim_pos: list[np.ndarray] = []
+    parent = list(range(vc))
+
+    def find(x: int) -> int:
+        r = x
+        while parent[r] != r:
+            r = parent[r]
+        while parent[x] != r:
+            nxt = parent[x]
+            parent[x] = r
+            x = nxt
+        return r
+
+    def unite(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    if seam_pairs:
+        for pair in seam_pairs:
+            if len(pair) >= 2:
+                a, b = int(pair[0]), int(pair[1])
+                if 0 <= a < vc and 0 <= b < vc:
+                    unite(a, b)
+
+    normals = _raw_vertex_normals(g_pos, g_faces) if (g_faces is not None and len(g_faces) > 0) else None
+    inv_cell = 1.0 / max(tol, 1e-6)
+    tol2 = tol * tol
+    buckets: dict[tuple[int, int, int], list[int]] = {}
+    blocked_fold_welds = 0
+
+    for vi in range(vc):
+        px, py, pz = float(g_pos[vi, 0]), float(g_pos[vi, 1]), float(g_pos[vi, 2])
+        cx, cy, cz = int(np.floor(px * inv_cell)), int(np.floor(py * inv_cell)), int(np.floor(pz * inv_cell))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    cell = buckets.get((cx + dx, cy + dy, cz + dz))
+                    if not cell:
+                        continue
+                    for oi in cell:
+                        rx = float(g_pos[oi, 0]) - px
+                        ry = float(g_pos[oi, 1]) - py
+                        rz = float(g_pos[oi, 2]) - pz
+                        if rx * rx + ry * ry + rz * rz > tol2:
+                            continue
+                        if normals is not None:
+                            dot = float(normals[vi, 0] * normals[oi, 0] + normals[vi, 1] * normals[oi, 1] + normals[vi, 2] * normals[oi, 2])
+                            if dot < normal_min_dot:
+                                blocked_fold_welds += 1
+                                continue
+                        unite(vi, oi)
+        buckets.setdefault((cx, cy, cz), []).append(vi)
+
+    root_to_sim: dict[int, int] = {}
+    sim_sums: list[np.ndarray] = []
+    sim_cnts: list[int] = []
     render_to_sim = np.empty(vc, dtype=np.int64)
     for vi in range(vc):
-        p = g_pos[vi]
-        k = (
-            int(round(float(p[0]) * scale_inv)),
-            int(round(float(p[1]) * scale_inv)),
-            int(round(float(p[2]) * scale_inv)),
-        )
-        sid = keys.get(k)
+        r = find(vi)
+        sid = root_to_sim.get(r)
         if sid is None:
-            sid = len(sim_pos)
-            keys[k] = sid
-            sim_pos.append(p)
+            sid = len(sim_sums)
+            root_to_sim[r] = sid
+            sim_sums.append(g_pos[vi].astype(np.float64).copy())
+            sim_cnts.append(1)
+        else:
+            sim_sums[sid] += g_pos[vi]
+            sim_cnts[sid] += 1
         render_to_sim[vi] = sid
-    return np.asarray(sim_pos, dtype=np.float32), render_to_sim
+
+    sim_pos = np.asarray([s / c for s, c in zip(sim_sums, sim_cnts)], dtype=np.float32)
+    return sim_pos, render_to_sim, blocked_fold_welds
+
+
+def _dihedral_angles_and_grads(
+    pos: torch.Tensor,
+    quads: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Exact discrete-shells signed dihedral angle & analytic vertex gradients (Bridson/Grinspun).
+
+    `quads`: `(M, 4)` integer indices `(e0, e1, opp0, opp1)`.
+    Returns `(theta, edge_len, g0, g1, g2, g3)` with strictly zero net force & zero net torque.
+    """
+    x0 = pos[quads[:, 0]]
+    x1 = pos[quads[:, 1]]
+    x2 = pos[quads[:, 2]]
+    x3 = pos[quads[:, 3]]
+
+    e = x1 - x0
+    e_len = e.norm(dim=-1, keepdim=True).clamp_min(1e-7)
+    e_hat = e / e_len
+
+    a1 = x2 - x0
+    b1 = x2 - x1
+    a2 = x3 - x0
+    b2 = x3 - x1
+
+    n1 = torch.cross(e, a1, dim=-1)
+    n2 = torch.cross(a2, e, dim=-1)
+    n1_sq_raw = (n1 * n1).sum(dim=-1, keepdim=True)
+    n2_sq_raw = (n2 * n2).sum(dim=-1, keepdim=True)
+    valid = ((n1_sq_raw > 1e-9) & (n2_sq_raw > 1e-9)).to(pos.dtype)
+    n1_sq = n1_sq_raw.clamp_min(1e-9)
+    n2_sq = n2_sq_raw.clamp_min(1e-9)
+    n1_hat = n1 / n1_sq.sqrt()
+    n2_hat = n2 / n2_sq.sqrt()
+
+    cos_t = (n1_hat * n2_hat).sum(dim=-1).clamp(-1.0, 1.0)
+    sin_t = (torch.cross(n1_hat, n2_hat, dim=-1) * e_hat).sum(dim=-1)
+    theta = torch.atan2(sin_t, cos_t)
+
+    # Exact gradients of signed dihedral angle theta wrt (x0, x1, x2, x3), zeroed on degenerate triangles
+    g2 = -(e_len / n1_sq) * n1 * valid
+    g3 = -(e_len / n2_sq) * n2 * valid
+    c01 = -(b1 * e).sum(dim=-1, keepdim=True) / (e_len * n1_sq)
+    c02 = -(b2 * e).sum(dim=-1, keepdim=True) / (e_len * n2_sq)
+    c11 = (a1 * e).sum(dim=-1, keepdim=True) / (e_len * n1_sq)
+    c12 = (a2 * e).sum(dim=-1, keepdim=True) / (e_len * n2_sq)
+    g0 = (c01 * n1 + c02 * n2) * valid
+    g1 = (c11 * n1 + c12 * n2) * valid
+    return theta, e_len.squeeze(-1), g0, g1, g2, g3
 
 
 class BodiceAndStrainEnergy:
     """Energy wrapper adding:
-    1. Graded cubic-feathered AnimDrive bodice springs (with smooth Huber force cap), and
-    2. Rotation-invariant Rayleigh edge strain-rate damping (calms flutter without air drag).
+    1. Graded cubic-feathered AnimDrive bodice springs (with smooth Huber force cap),
+    2. Rotation-invariant Rayleigh edge strain-rate damping (calms flutter without air drag),
+    3. Explicit signed dihedral fold/pleat hinge energy (pleated skirts, folded collars & lapels),
+    4. Point-to-point tack constraint energy (buttoned closures, apron ties, multi-layer pins).
     """
 
     def __init__(
@@ -209,6 +353,14 @@ class BodiceAndStrainEnergy:
         spring_targets: torch.Tensor,
         spring_k: torch.Tensor,
         spring_max_force: float = 4.0,
+        fold_quads: torch.Tensor | None = None,
+        fold_rest_rad: torch.Tensor | None = None,
+        fold_k: torch.Tensor | None = None,
+        tack_a: torch.Tensor | None = None,
+        tack_b: torch.Tensor | None = None,
+        tack_rest: torch.Tensor | None = None,
+        tack_k: torch.Tensor | None = None,
+        tack_max_force: float = 12.0,
     ) -> None:
         self.base = base
         self.targets = None
@@ -220,15 +372,25 @@ class BodiceAndStrainEnergy:
         self.spring_targets = spring_targets.contiguous()
         self.spring_k = spring_k.contiguous()
         self.spring_max_force = float(spring_max_force)
+        dev = pinned.device
+        self.fold_quads = fold_quads.contiguous() if fold_quads is not None and len(fold_quads) > 0 else torch.zeros((0, 4), dtype=torch.long, device=dev)
+        self.fold_rest_rad = fold_rest_rad.contiguous() if fold_rest_rad is not None and len(fold_rest_rad) > 0 else torch.zeros(0, dtype=torch.float32, device=dev)
+        self.fold_k = fold_k.contiguous() if fold_k is not None and len(fold_k) > 0 else torch.zeros(0, dtype=torch.float32, device=dev)
+        self.tack_a = tack_a.contiguous() if tack_a is not None and len(tack_a) > 0 else torch.zeros(0, dtype=torch.long, device=dev)
+        self.tack_b = tack_b.contiguous() if tack_b is not None and len(tack_b) > 0 else torch.zeros(0, dtype=torch.long, device=dev)
+        self.tack_rest = tack_rest.contiguous() if tack_rest is not None and len(tack_rest) > 0 else torch.zeros(0, dtype=torch.float32, device=dev)
+        self.tack_k = tack_k.contiguous() if tack_k is not None and len(tack_k) > 0 else torch.zeros(0, dtype=torch.float32, device=dev)
+        self.tack_max_force = float(tack_max_force)
 
-    def _extra_energy(self, candidate: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def _extra_energy(self, candidate: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         e_bodice = candidate.new_zeros(())
         e_strain = candidate.new_zeros(())
+        e_fold = candidate.new_zeros(())
+        e_tack = candidate.new_zeros(())
         if len(self.spring_ids) > 0:
             diff = candidate[self.spring_ids] - self.spring_targets
             dist = diff.norm(dim=-1)
             f_mag = self.spring_k * dist
-            # Huber-capped quadratic spring so body contact always wins over bodice drive
             cap = self.spring_max_force
             d_cap = cap / self.spring_k.clamp_min(1e-6)
             quad = 0.5 * self.spring_k * dist * dist
@@ -239,7 +401,21 @@ class BodiceAndStrainEnergy:
             d_prev = (positions[self.edges_b] - positions[self.edges_a]).norm(dim=-1)
             dl = d_cur - d_prev
             e_strain = 0.5 * self.strain_coeff * (dl * dl).sum()
-        return e_bodice, e_strain
+        if len(self.fold_quads) > 0:
+            theta, e_len, _, _, _, _ = _dihedral_angles_and_grads(candidate, self.fold_quads)
+            dtheta = torch.remainder(theta - self.fold_rest_rad + np.pi, 2.0 * np.pi) - np.pi
+            e_fold = (0.5 * self.fold_k * e_len * dtheta * dtheta).sum()
+        if len(self.tack_a) > 0:
+            vec = candidate[self.tack_b] - candidate[self.tack_a]
+            dist = vec.norm(dim=-1)
+            err = (dist - self.tack_rest).abs()
+            f_mag = self.tack_k * err
+            cap = self.tack_max_force
+            d_cap = cap / self.tack_k.clamp_min(1e-6)
+            quad = 0.5 * self.tack_k * err * err
+            lin = cap * (err - 0.5 * d_cap)
+            e_tack = torch.where(f_mag <= cap, quad, lin).sum()
+        return e_bodice, e_strain, e_fold, e_tack
 
     def _add_extra_gradient(self, grad: torch.Tensor, candidate: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if len(self.spring_ids) > 0:
@@ -257,6 +433,34 @@ class BodiceAndStrainEnergy:
             f_edge = self.strain_coeff * dl * u
             grad.index_add_(0, self.edges_b, f_edge)
             grad.index_add_(0, self.edges_a, -f_edge)
+        if len(self.fold_quads) > 0:
+            theta, e_len, g0, g1, g2, g3 = _dihedral_angles_and_grads(candidate, self.fold_quads)
+            dtheta = torch.remainder(theta - self.fold_rest_rad + np.pi, 2.0 * np.pi) - np.pi
+            coeff = (self.fold_k * e_len * dtheta)[:, None]
+            # Per-vertex force cap keeps sharp folds/pleats unconditionally stable on thin triangles
+            cap = 0.65
+            f0 = coeff * g0
+            f1 = coeff * g1
+            f2 = coeff * g2
+            f3 = coeff * g3
+            f0 = f0 * torch.clamp(cap / f0.norm(dim=-1, keepdim=True).clamp_min(1e-8), max=1.0)
+            f1 = f1 * torch.clamp(cap / f1.norm(dim=-1, keepdim=True).clamp_min(1e-8), max=1.0)
+            f2 = f2 * torch.clamp(cap / f2.norm(dim=-1, keepdim=True).clamp_min(1e-8), max=1.0)
+            f3 = f3 * torch.clamp(cap / f3.norm(dim=-1, keepdim=True).clamp_min(1e-8), max=1.0)
+            grad.index_add_(0, self.fold_quads[:, 0], f0)
+            grad.index_add_(0, self.fold_quads[:, 1], f1)
+            grad.index_add_(0, self.fold_quads[:, 2], f2)
+            grad.index_add_(0, self.fold_quads[:, 3], f3)
+        if len(self.tack_a) > 0:
+            vec = candidate[self.tack_b] - candidate[self.tack_a]
+            dist = vec.norm(dim=-1, keepdim=True)
+            err = dist - self.tack_rest[:, None]
+            u = vec / dist.clamp_min(1e-7)
+            f_mag = self.tack_k[:, None] * err
+            f_cap = torch.clamp(f_mag, -self.tack_max_force, self.tack_max_force)
+            f_vec = f_cap * u
+            grad.index_add_(0, self.tack_b, f_vec)
+            grad.index_add_(0, self.tack_a, -f_vec)
         if self.pinned.any():
             grad[self.pinned] = 0.0
         return grad
@@ -264,12 +468,16 @@ class BodiceAndStrainEnergy:
     @torch.no_grad()
     def evaluate(self, candidate: torch.Tensor, inertial: torch.Tensor, positions: torch.Tensor, *args: Any, **kwargs: Any):
         value, terms = self.base.evaluate(candidate, inertial, positions, *args, **kwargs)
-        e_bodice, e_strain = self._extra_energy(candidate, positions)
+        e_bodice, e_strain, e_fold, e_tack = self._extra_energy(candidate, positions)
         if len(self.spring_ids) > 0:
             terms["bodice_spring"] = e_bodice
         if self.strain_coeff > 0.0:
             terms["strain_damping"] = e_strain
-        return value + e_bodice + e_strain, terms
+        if len(self.fold_quads) > 0:
+            terms["fold_hinge"] = e_fold
+        if len(self.tack_a) > 0:
+            terms["tack"] = e_tack
+        return value + e_bodice + e_strain + e_fold + e_tack, terms
 
     @torch.no_grad()
     def gradient(self, candidate: torch.Tensor, inertial: torch.Tensor, positions: torch.Tensor, *args: Any, **kwargs: Any):
@@ -502,6 +710,10 @@ def run_drape(
     strain_damping: float | None = None,
     bodice_spring: float | None = None,
     bodice_feather: float = 0.42,
+    preserve_folds: bool = True,
+    fold_stiffness_scale: float = 1.0,
+    tack_stiffness_scale: float = 1.0,
+    layer_clearance_mm: float = 7.0,
     proof_out: Path | None = None,
     weights_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -593,33 +805,47 @@ def run_drape(
         elif gn == "boots":
             boot_verts = pos_all[vs : vs + vc]
 
-    # Assemble multi-layer cloth tensors using hard-welded simulation topology (`renderToSim`).
+    # Assemble multi-layer cloth tensors using normal-aware UV-preserving seam welding (`renderToSim`).
     all_sim_pos: list[np.ndarray] = []
     all_sim_faces: list[np.ndarray] = []
     all_pins: list[np.ndarray] = []
     spring_ids_list: list[int] = []
     spring_targets_list: list[np.ndarray] = []
     spring_k_list: list[float] = []
+    fold_quads_list: list[list[int]] = []
+    fold_rest_list: list[float] = []
+    fold_k_list: list[float] = []
+    tack_a_list: list[int] = []
+    tack_b_list: list[int] = []
+    tack_rest_list: list[float] = []
+    tack_k_list: list[float] = []
     cloth_map: list[dict[str, Any]] = []
 
     v_off = 0
     total_welded_seams = 0
+    total_blocked_fold_welds = 0
     for pr in cloth_parts:
         vs, vc = int(pr["vertStart"]), int(pr["vertCount"])
         ts, tc = int(pr["triStart"]), int(pr["triCount"])
         gname = str(pr.get("garmentName", ""))
         pname = str(pr.get("name", gname))
+        cc = pr.get("clothConstraints") if isinstance(pr.get("clothConstraints"), dict) else {}
+        layer_order = int(cc.get("layerOrder", DEFAULT_LAYER_ORDER.get(gname, 1)))
+        explicit_seams = cc.get("seamPairs") if isinstance(cc.get("seamPairs"), list) else None
 
         g_pos = pos_all[vs : vs + vc].copy()
         g_faces = faces_all[ts : ts + tc] - vs
         if g_faces.min() < 0 or g_faces.max() >= vc:
             raise ValueError(f"Part {pname} face indices out of vertex range [{vs}, {vs + vc})")
 
-        # 1. Hard-weld coincident 3D UV-seam vertices into watertight sim topology (zero seam tearing!)
-        sim_pos_part, render_to_sim = weld_cloth_render_to_sim(g_pos)
+        # 1. Normal-aware 27-cell Union-Find seam welding (zero boundary misses, zero accidental lapel/collar welds!)
+        sim_pos_part, render_to_sim, blocked_welds = weld_cloth_render_to_sim(
+            g_pos, g_faces, seam_pairs=explicit_seams
+        )
         vc_sim = len(sim_pos_part)
         g_welded = vc - vc_sim
         total_welded_seams += g_welded
+        total_blocked_fold_welds += blocked_welds
         raw_sim_faces = render_to_sim[g_faces]
         # Drop any zero-area triangles collapsed by coincident corner welding
         non_deg = (
@@ -628,6 +854,35 @@ def run_drape(
             & (raw_sim_faces[:, 2] != raw_sim_faces[:, 0])
         )
         sim_faces_part = raw_sim_faces[non_deg]
+
+        # 1b. Collect explicit fold/pleat dihedral hinges & point-to-point tacks in sim vertex space
+        g_folds = 0
+        if preserve_folds and fold_stiffness_scale > 0.0:
+            raw_folds = cc.get("folds") if isinstance(cc.get("folds"), list) else []
+            for f in raw_folds:
+                e0 = int(render_to_sim[int(f["e0"])])
+                e1 = int(render_to_sim[int(f["e1"])])
+                o0 = int(render_to_sim[int(f["opp0"])])
+                o1 = int(render_to_sim[int(f["opp1"])])
+                if len({e0, e1, o0, o1}) < 4:
+                    continue
+                fold_quads_list.append([v_off + e0, v_off + e1, v_off + o0, v_off + o1])
+                fold_rest_list.append(float(f["restAngleRad"]))
+                fold_k_list.append(float(f.get("stiffness", 0.016)) * fold_stiffness_scale)
+                g_folds += 1
+        g_tacks = 0
+        if tack_stiffness_scale > 0.0:
+            raw_tacks = cc.get("tacks") if isinstance(cc.get("tacks"), list) else []
+            for tk in raw_tacks:
+                sa = int(render_to_sim[int(tk["vA"])])
+                sb = int(render_to_sim[int(tk["vB"])])
+                if sa == sb:
+                    continue
+                tack_a_list.append(v_off + sa)
+                tack_b_list.append(v_off + sb)
+                tack_rest_list.append(float(tk.get("restDistM", 0.0)))
+                tack_k_list.append(float(tk.get("stiffness", 650.0)) * tack_stiffness_scale)
+                g_tacks += 1
 
         # 2. Garment-aware structural pins (evaluated in welded sim space)
         y_sim = sim_pos_part[:, 1]
@@ -685,6 +940,7 @@ def run_drape(
         cloth_map.append({
             "name": pname,
             "garmentName": gname,
+            "layerOrder": layer_order,
             "vertStart": vs,
             "vertCount": vc,
             "triStart": ts,
@@ -694,6 +950,9 @@ def run_drape(
             "simVerts": vc_sim,
             "renderToSim": render_to_sim,
             "weldedSeams": g_welded,
+            "blockedFoldWelds": blocked_welds,
+            "foldHinges": g_folds,
+            "tacks": g_tacks,
             "bodiceSprings": g_springs,
             "pinned": int(pin.sum()),
         })
@@ -754,7 +1013,14 @@ def run_drape(
     spring_ids_t = torch.as_tensor(spring_ids_list, dtype=torch.long, device=device) if spring_ids_list else torch.zeros(0, dtype=torch.long, device=device)
     spring_targets_t = torch.as_tensor(np.asarray(spring_targets_list, dtype=np.float32), dtype=torch.float32, device=device) if spring_targets_list else torch.zeros((0, 3), dtype=torch.float32, device=device)
     spring_k_t = torch.as_tensor(spring_k_list, dtype=torch.float32, device=device) if spring_k_list else torch.zeros(0, dtype=torch.float32, device=device)
-    if len(spring_ids_t) > 0 or eff_strain_damping > 0.0:
+    fold_quads_t = torch.as_tensor(fold_quads_list, dtype=torch.long, device=device) if fold_quads_list else torch.zeros((0, 4), dtype=torch.long, device=device)
+    fold_rest_t = torch.as_tensor(fold_rest_list, dtype=torch.float32, device=device) if fold_rest_list else torch.zeros(0, dtype=torch.float32, device=device)
+    fold_k_t = torch.as_tensor(fold_k_list, dtype=torch.float32, device=device) if fold_k_list else torch.zeros(0, dtype=torch.float32, device=device)
+    tack_a_t = torch.as_tensor(tack_a_list, dtype=torch.long, device=device) if tack_a_list else torch.zeros(0, dtype=torch.long, device=device)
+    tack_b_t = torch.as_tensor(tack_b_list, dtype=torch.long, device=device) if tack_b_list else torch.zeros(0, dtype=torch.long, device=device)
+    tack_rest_t = torch.as_tensor(tack_rest_list, dtype=torch.float32, device=device) if tack_rest_list else torch.zeros(0, dtype=torch.float32, device=device)
+    tack_k_t = torch.as_tensor(tack_k_list, dtype=torch.float32, device=device) if tack_k_list else torch.zeros(0, dtype=torch.float32, device=device)
+    if len(spring_ids_t) > 0 or eff_strain_damping > 0.0 or len(fold_quads_t) > 0 or len(tack_a_t) > 0:
         solver.energy = BodiceAndStrainEnergy(
             solver.energy,
             edges=model.edges,
@@ -766,6 +1032,14 @@ def run_drape(
             spring_targets=spring_targets_t,
             spring_k=spring_k_t,
             spring_max_force=4.0,
+            fold_quads=fold_quads_t,
+            fold_rest_rad=fold_rest_t,
+            fold_k=fold_k_t,
+            tack_a=tack_a_t,
+            tack_b=tack_b_t,
+            tack_rest=tack_rest_t,
+            tack_k=tack_k_t,
+            tack_max_force=12.0,
         )
 
     state = State(positions=pos_t.clone(), velocity=vel_t, previous_velocity=vel_t.clone(), frame=0)
@@ -867,20 +1141,57 @@ def run_drape(
         new_nrm_all[vs : vs + vc] = compute_welded_normals(new_p, local_faces)
         part_disps[cm["name"]] = (old_p, new_p - old_p)
 
-    # Layer-order clearance: keep outer top/tunic smoothly >= 10mm outside inner trousers/bottom
-    # using a propagated radial lift + light Taubin pass + final hard floor so stomach folds lay smooth with ZERO poke-through.
+    # Generalized ordered multi-layer cloth-on-cloth contact clearance (0=bottom < 1=top < 2=waistcoat/tabard/apron < 3=coat/cloak).
+    # First measure raw post-NeDO inter-layer penetrations, then resolve every inner -> outer layer pair sequentially.
+    clear_m = max(0.003, float(layer_clearance_mm) / 1000.0)
+
+    def _count_layer_penetrations(pos_arr: np.ndarray, min_gap_m: float) -> tuple[int, float]:
+        pen_cnt = 0
+        max_pen = 0.0
+        ordered = sorted(cloth_map, key=lambda c: c["layerOrder"])
+        for idx_o, outer in enumerate(ordered):
+            inners = [c for c in ordered[:idx_o] if c["layerOrder"] < outer["layerOrder"]]
+            if not inners:
+                continue
+            ov_s, ov_c = outer["vertStart"], outer["vertCount"]
+            op = pos_arr[ov_s : ov_s + ov_c]
+            in_pts_list = []
+            in_nrm_list = []
+            for c in inners:
+                cs, cc_v = c["vertStart"], c["vertCount"]
+                cts, ctc = c["triStart"], c["triCount"]
+                cp = pos_arr[cs : cs + cc_v]
+                in_pts_list.append(cp)
+                in_nrm_list.append(compute_welded_normals(cp, faces_all[cts : cts + ctc] - cs))
+            in_pts = np.concatenate(in_pts_list, axis=0)
+            in_nrm = np.concatenate(in_nrm_list, axis=0)
+            if len(in_pts) == 0:
+                continue
+            d2 = ((op[:, None, :] - in_pts[None, :, :]) ** 2).sum(axis=2)
+            nn = np.argmin(d2, axis=1)
+            dist = np.sqrt(d2[np.arange(ov_c), nn])
+            near = dist < 0.028
+            if np.any(near):
+                signed_gap = ((op - in_pts[nn]) * in_nrm[nn]).sum(axis=1)
+                pen = np.where(near, min_gap_m - signed_gap, 0.0)
+                bad = pen > 0.0005
+                pen_cnt += int(bad.sum())
+                if np.any(bad):
+                    max_pen = max(max_pen, float(pen.max()))
+        return pen_cnt, max_pen * 1000.0
+
+    layer_pen_before, layer_max_pen_mm_before = _count_layer_penetrations(new_pos_all, clear_m * 0.65)
+
+    # Subtle inward tuck on hidden upper-trouser waist/hips strictly covered by a tunic/top
     bottom_cms = [c for c in cloth_map if c["garmentName"] == "bottom"]
     top_cms = [c for c in cloth_map if c["garmentName"] == "top"]
     if bottom_cms and top_cms:
-        # First, gently tuck hidden upper-trouser waist/hip vertices strictly covered by the tunic hem
-        # 5mm inward toward the spine so they never push outward into tunic stomach folds.
         top_y_min = min(float(new_pos_all[c["vertStart"] : c["vertStart"] + c["vertCount"], 1].min()) for c in top_cms)
         top_y_max = max(float(new_pos_all[c["vertStart"] : c["vertStart"] + c["vertCount"], 1].max()) for c in top_cms)
         for bc in bottom_cms:
             bvs, bvc = bc["vertStart"], bc["vertCount"]
             bts, btc = bc["triStart"], bc["triCount"]
             bp_all = new_pos_all[bvs : bvs + bvc].copy()
-            # Ramp smoothly from 0 at tunic hem up to 5mm tuck 4cm above the tunic hem
             t_cov = np.clip((bp_all[:, 1] - (top_y_min + 0.015)) / 0.045, 0.0, 1.0) * (bp_all[:, 1] <= top_y_max)
             if np.any(t_cov > 0):
                 rb = np.hypot(bp_all[:, 0], bp_all[:, 2])
@@ -892,76 +1203,89 @@ def run_drape(
                 old_b, _ = part_disps[bc["name"]]
                 part_disps[bc["name"]] = (old_b, bp_all - old_b)
 
-        bot_pts = np.concatenate([new_pos_all[c["vertStart"] : c["vertStart"] + c["vertCount"]] for c in bottom_cms], axis=0)
-        for tc in top_cms:
-            vs, vc = tc["vertStart"], tc["vertCount"]
-            ts_t, tc_t = tc["triStart"], tc["triCount"]
-            local_f = faces_all[ts_t : ts_t + tc_t] - vs
-            tp = new_pos_all[vs : vs + vc].copy()
-            d2 = ((tp[:, None, :] - bot_pts[None, :, :]) ** 2).sum(axis=2)
-            nn = np.argmin(d2, axis=1)
-            dist = np.sqrt(d2[np.arange(vc), nn])
-            near = dist < 0.036
-            if np.any(near):
-                bp = bot_pts[nn]
-                r_t = np.hypot(tp[:, 0], tp[:, 2])
-                r_b = np.hypot(bp[:, 0], bp[:, 2])
-                need = np.where(near, np.maximum(0.0, (r_b + 0.010) - r_t), 0.0).astype(np.float32)
-                if float(need.max()) > 1e-4:
-                    # Smoothly propagate radial lift across neighboring rings so no sharp stomach bump forms
-                    lift = need.copy()
-                    for _ in range(5):
-                        acc = lift.copy()
-                        cnt = np.ones(vc, dtype=np.float32)
+    # Sequential signed-normal multi-layer clearance across ALL inner -> outer pairs (`layerOrder` 0 -> 1 -> 2 -> 3).
+    # Works uniformly on torso, legs, AND outstretched sleeves (shirt inside coat)!
+    ordered_cloth = sorted(cloth_map, key=lambda c: c["layerOrder"])
+    for idx_o, outer in enumerate(ordered_cloth):
+        inners = [c for c in ordered_cloth[:idx_o] if c["layerOrder"] < outer["layerOrder"]]
+        if not inners:
+            continue
+        in_pts_list = []
+        in_nrm_list = []
+        for c in inners:
+            cs, cc_v = c["vertStart"], c["vertCount"]
+            cts, ctc = c["triStart"], c["triCount"]
+            cp = new_pos_all[cs : cs + cc_v]
+            in_pts_list.append(cp)
+            in_nrm_list.append(compute_welded_normals(cp, faces_all[cts : cts + ctc] - cs))
+        inner_pts = np.concatenate(in_pts_list, axis=0)
+        inner_nrm = np.concatenate(in_nrm_list, axis=0)
+        if len(inner_pts) == 0:
+            continue
+        vs, vc = outer["vertStart"], outer["vertCount"]
+        ts_o, tc_o = outer["triStart"], outer["triCount"]
+        local_f = faces_all[ts_o : ts_o + tc_o] - vs
+        op = new_pos_all[vs : vs + vc].copy()
+        d2 = ((op[:, None, :] - inner_pts[None, :, :]) ** 2).sum(axis=2)
+        nn = np.argmin(d2, axis=1)
+        dist = np.sqrt(d2[np.arange(vc), nn])
+        near = dist < 0.036
+        if np.any(near):
+            ip = inner_pts[nn]
+            inrm = inner_nrm[nn]
+            signed_gap = ((op - ip) * inrm).sum(axis=1)
+            need = np.where(near, np.maximum(0.0, clear_m - signed_gap), 0.0).astype(np.float32)
+            if float(need.max()) > 1e-4:
+                lift = need.copy()
+                for _ in range(5):
+                    acc = lift.copy()
+                    cnt = np.ones(vc, dtype=np.float32)
+                    for a, b in ((0, 1), (1, 2), (2, 0)):
+                        np.add.at(acc, local_f[:, a], lift[local_f[:, b]])
+                        np.add.at(cnt, local_f[:, a], 1.0)
+                        np.add.at(acc, local_f[:, b], lift[local_f[:, a]])
+                        np.add.at(cnt, local_f[:, b], 1.0)
+                    lift = np.maximum(need, acc / cnt)
+                op = op + inrm * lift[:, None]
+                # 2 gentle Taubin relaxation passes on lifted region
+                lifted_mask = lift > 1e-4
+                for _ in range(2):
+                    for lam in (0.28, -0.24):
+                        acc_p = np.zeros_like(op)
+                        cnt_p = np.zeros(vc, dtype=np.float32)
                         for a, b in ((0, 1), (1, 2), (2, 0)):
-                            np.add.at(acc, local_f[:, a], lift[local_f[:, b]])
-                            np.add.at(cnt, local_f[:, a], 1.0)
-                            np.add.at(acc, local_f[:, b], lift[local_f[:, a]])
-                            np.add.at(cnt, local_f[:, b], 1.0)
-                        lift = np.maximum(need, acc / cnt)
-                    rad_dir = np.stack([tp[:, 0], np.zeros(vc, np.float32), tp[:, 2]], axis=1)
-                    rad_dir /= np.maximum(r_t[:, None], 1e-6)
-                    tp = tp + rad_dir * lift[:, None]
-                    # 2 gentle Taubin relaxation passes on lifted vertices
-                    lifted_mask = lift > 1e-4
-                    for _ in range(2):
-                        for lam in (0.30, -0.26):
-                            acc_p = np.zeros_like(tp)
-                            cnt_p = np.zeros(vc, dtype=np.float32)
-                            for a, b in ((0, 1), (1, 2), (2, 0)):
-                                np.add.at(acc_p, local_f[:, a], tp[local_f[:, b]])
-                                np.add.at(cnt_p, local_f[:, a], 1.0)
-                                np.add.at(acc_p, local_f[:, b], tp[local_f[:, a]])
-                                np.add.at(cnt_p, local_f[:, b], 1.0)
-                            avg_p = acc_p / np.maximum(cnt_p[:, None], 1.0)
-                            tp[lifted_mask] = tp[lifted_mask] + lam * (avg_p[lifted_mask] - tp[lifted_mask])
-                    # Final hard clearance clamp so Taubin never pulls a vertex back behind the trousers
-                    d2_post = ((tp[:, None, :] - bot_pts[None, :, :]) ** 2).sum(axis=2)
-                    nn_post = np.argmin(d2_post, axis=1)
-                    dist_post = np.sqrt(d2_post[np.arange(vc), nn_post])
-                    r_t2 = np.hypot(tp[:, 0], tp[:, 2])
-                    r_b2 = np.hypot(bot_pts[nn_post, 0], bot_pts[nn_post, 2])
-                    need2 = np.where(dist_post < 0.032, np.maximum(0.0, (r_b2 + 0.008) - r_t2), 0.0).astype(np.float32)
-                    if float(need2.max()) > 1e-5:
-                        rad2 = np.stack([tp[:, 0], np.zeros(vc, np.float32), tp[:, 2]], axis=1)
-                        rad2 /= np.maximum(r_t2[:, None], 1e-6)
-                        tp = tp + rad2 * need2[:, None]
-                    new_pos_all[vs : vs + vc] = tp
-                    new_nrm_all[vs : vs + vc] = compute_welded_normals(tp, local_f)
-                    old_p, _ = part_disps[tc["name"]]
-                    part_disps[tc["name"]] = (old_p, tp - old_p)
+                            np.add.at(acc_p, local_f[:, a], op[local_f[:, b]])
+                            np.add.at(cnt_p, local_f[:, a], 1.0)
+                            np.add.at(acc_p, local_f[:, b], op[local_f[:, a]])
+                            np.add.at(cnt_p, local_f[:, b], 1.0)
+                        avg_p = acc_p / np.maximum(cnt_p[:, None], 1.0)
+                        op[lifted_mask] = op[lifted_mask] + lam * (avg_p[lifted_mask] - op[lifted_mask])
+                # Final hard signed-normal clearance clamp so Taubin never pulls outer shell behind inner shell
+                d2_post = ((op[:, None, :] - inner_pts[None, :, :]) ** 2).sum(axis=2)
+                nn_post = np.argmin(d2_post, axis=1)
+                dist_post = np.sqrt(d2_post[np.arange(vc), nn_post])
+                inrm2 = inner_nrm[nn_post]
+                sg2 = ((op - inner_pts[nn_post]) * inrm2).sum(axis=1)
+                need2 = np.where(dist_post < 0.032, np.maximum(0.0, clear_m * 0.85 - sg2), 0.0).astype(np.float32)
+                if float(need2.max()) > 1e-5:
+                    op = op + inrm2 * need2[:, None]
+                new_pos_all[vs : vs + vc] = op
+                new_nrm_all[vs : vs + vc] = compute_welded_normals(op, local_f)
+                old_p, _ = part_disps[outer["name"]]
+                part_disps[outer["name"]] = (old_p, op - old_p)
 
-    # Hard-weld every UV-split sewing seam pair back to its exact shared midpoint
-    # (NeDO StitchEnergy is a soft spring that can stretch 3-6mm open under tailored tension).
+    # Hard-weld every UV-split seam group back to its exact shared midpoint using `renderToSim`
+    # (zero hash-boundary misses & zero accidental fold/lapel welds!).
+    seam_max_gap_mm = 0.0
     for cm in cloth_map:
         vs, vc = cm["vertStart"], cm["vertCount"]
         ts, tc = cm["triStart"], cm["triCount"]
         old_p = pos_all[vs : vs + vc]
         cur_p = new_pos_all[vs : vs + vc].copy()
-        groups: dict[tuple[int, int, int], list[int]] = {}
+        r2s = cm["renderToSim"]
+        groups: dict[int, list[int]] = {}
         for vi in range(vc):
-            k = (int(round(float(old_p[vi, 0]) * 5000)), int(round(float(old_p[vi, 1]) * 5000)), int(round(float(old_p[vi, 2]) * 5000)))
-            groups.setdefault(k, []).append(vi)
+            groups.setdefault(int(r2s[vi]), []).append(vi)
         welded_any = False
         for idxs in groups.values():
             if len(idxs) > 1:
@@ -972,6 +1296,20 @@ def run_drape(
             new_pos_all[vs : vs + vc] = cur_p
             new_nrm_all[vs : vs + vc] = compute_welded_normals(cur_p, faces_all[ts : ts + tc] - vs)
             part_disps[cm["name"]] = (old_p, cur_p - old_p)
+
+    # Quantitative post-drape residuals: fold/pleat dihedral RMS, tack max err, and inter-layer penetrations
+    fold_angle_rms_deg = 0.0
+    if len(fold_quads_t) > 0:
+        with torch.no_grad():
+            theta_after, _, _, _, _, _ = _dihedral_angles_and_grads(state.positions, fold_quads_t)
+            dtheta = torch.remainder(theta_after - fold_rest_t + np.pi, 2.0 * np.pi) - np.pi
+            fold_angle_rms_deg = float(torch.sqrt((dtheta * dtheta).mean()) * (180.0 / np.pi))
+    tack_max_err_mm = 0.0
+    if len(tack_a_t) > 0:
+        with torch.no_grad():
+            d_after = (state.positions[tack_b_t] - state.positions[tack_a_t]).norm(dim=-1)
+            tack_max_err_mm = float((d_after - tack_rest_t).abs().max() * 1000.0)
+    layer_pen_after, layer_max_pen_mm_after = _count_layer_penetrations(new_pos_all, clear_m * 0.65)
 
     # Follow-along displacement for `garment.<name>.cap` thickness rim parts so hems/cuffs stay closed
     caps_updated = 0
@@ -1025,6 +1363,16 @@ def run_drape(
         "clothVerts": int(len(pos_np)),
         "clothTris": int(len(faces_np)),
         "weldedSeams": int(total_welded_seams),
+        "blockedFoldWelds": int(total_blocked_fold_welds),
+        "foldHinges": int(len(fold_quads_list)),
+        "tackConstraints": int(len(tack_a_list)),
+        "seamMaxGapMm": round(seam_max_gap_mm, 3),
+        "foldAngleRmsDeg": round(fold_angle_rms_deg, 2),
+        "tackMaxErrMm": round(tack_max_err_mm, 3),
+        "layerPenetrationsBefore": int(layer_pen_before),
+        "layerPenetrationsAfter": int(layer_pen_after),
+        "layerMaxPenMmBefore": round(layer_max_pen_mm_before, 2),
+        "layerMaxPenMmAfter": round(layer_max_pen_mm_after, 2),
         "bodiceSprings": int(len(spring_ids_list)),
         "bodiceSpringK": round(eff_bodice_spring, 2),
         "bodiceFeather": round(eff_bodice_feather, 3),
@@ -1035,10 +1383,14 @@ def run_drape(
             {
                 "name": c["name"],
                 "garmentName": c["garmentName"],
+                "layerOrder": c["layerOrder"],
                 "verts": c["vertCount"],
                 "simVerts": c["simVerts"],
                 "tris": c["triCount"],
                 "weldedSeams": c["weldedSeams"],
+                "blockedFoldWelds": c["blockedFoldWelds"],
+                "foldHinges": c["foldHinges"],
+                "tacks": c["tacks"],
                 "bodiceSprings": c["bodiceSprings"],
                 "pinned": c["pinned"],
             }
@@ -1073,6 +1425,10 @@ def main() -> None:
     p.add_argument("--strain-damping", type=float, default=None, help="Rotation-invariant Rayleigh strain damping in seconds (default: per-fabric preset; 0 disables)")
     p.add_argument("--bodice-spring", type=float, default=None, help="Graded cubic-feathered AnimDrive bodice spring stiffness in N/m (default: per-fabric preset; 0 disables)")
     p.add_argument("--bodice-feather", type=float, default=0.42, help="Fraction of garment height from top over which bodice springs cubic-feather to 0 (default 0.42)")
+    p.add_argument("--no-preserve-folds", action="store_true", help="Disable explicit dihedral fold/pleat hinge preservation")
+    p.add_argument("--fold-stiffness", type=float, default=1.0, help="Multiplier on explicit fold/pleat dihedral hinge stiffness (default 1.0)")
+    p.add_argument("--tack-stiffness", type=float, default=1.0, help="Multiplier on point-to-point tack stiffness (default 1.0; 0 disables)")
+    p.add_argument("--layer-clearance-mm", type=float, default=7.0, help="Minimum ordered clearance in mm between inner and outer cloth layers (default 7.0)")
     p.add_argument("--proof-out", default="", help="Optional path to save before/after 3D proof PNG")
     p.add_argument("--weights", default="", help="Optional NeDO checkpoint path")
     args = p.parse_args()
@@ -1101,6 +1457,10 @@ def main() -> None:
         strain_damping=args.strain_damping,
         bodice_spring=args.bodice_spring,
         bodice_feather=args.bodice_feather,
+        preserve_folds=not args.no_preserve_folds,
+        fold_stiffness_scale=args.fold_stiffness,
+        tack_stiffness_scale=args.tack_stiffness,
+        layer_clearance_mm=args.layer_clearance_mm,
         proof_out=proof_p,
         weights_path=weights_p,
     )

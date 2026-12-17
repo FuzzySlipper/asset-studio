@@ -1,4 +1,20 @@
 export {
+  computeDihedralAngle,
+  extractClothConstraints,
+  garmentLayerOrder,
+  measureClothResiduals,
+  scatterAndComputeNormals,
+  weldPatternMesh,
+  type ClothConstraintKind,
+  type ClothConstraintsSpec,
+  type ClothFoldHinge,
+  type ClothResidualReport,
+  type ClothTackConstraint,
+  type ClothTackKind,
+  type WeldedPatternResult,
+  type WeldPatternOptions,
+} from './cloth-constraints';
+export {
   MPFB_SKIN_VERTS,
   REGION_NAMES,
   bustFeminineWeight,
