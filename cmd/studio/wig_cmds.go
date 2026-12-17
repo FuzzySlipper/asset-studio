@@ -13,11 +13,12 @@ import (
 
 	"github.com/FuzzySlipper/asset-studio/internal/formats/imgops"
 	"github.com/FuzzySlipper/asset-studio/internal/providers/comfy"
+	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
 func runWig(args []string) error {
 	if len(args) == 0 || isHelpFlag(args[0]) {
-		fmt.Println("Usage: studio wig <list|import|generate> [flags]")
+		fmt.Println("Usage: studio wig <list|import|generate|to-cards> [flags]")
 		return nil
 	}
 	sub := args[0]
@@ -29,8 +30,10 @@ func runWig(args []string) error {
 		return runWigImport(rest)
 	case "generate":
 		return runWigGenerate(rest)
+	case "to-cards":
+		return runWigToCards(rest)
 	default:
-		return fmt.Errorf("unknown wig subcommand %q (want list, import, or generate)", sub)
+		return fmt.Errorf("unknown wig subcommand %q (want list, import, generate, or to-cards)", sub)
 	}
 }
 
@@ -221,4 +224,89 @@ func runWigGenerate(args []string) error {
 		importArgs = append(importArgs, "--json")
 	}
 	return runWigImport(importArgs)
+}
+
+func runWigToCards(args []string) error {
+	fs := flag.NewFlagSet("wig to-cards", flag.ExitOnError)
+	inPath := fs.String("in", "", "Input sculpted wig GLB path")
+	outPath := fs.String("out", "", "Output hair-cards GLB path")
+	metaPath := fs.String("meta", "", "Optional source wardrobe JSON metadata to clone fit/attach settings")
+	outMeta := fs.String("out-meta", "", "Optional output wardrobe piece JSON metadata path")
+	atlasOut := fs.String("atlas-out", "", "Optional path to save procedural 4-column RGBA hair-card atlas PNG")
+	normalOut := fs.String("normal-out", "", "Optional path to save tangent-space normal atlas PNG")
+	strands := fs.Int("strands", 156, "Number of geodesic guide strands to trace")
+	segments := fs.Int("segments", 9, "Lengthwise segments per hair card")
+	profile := fs.String("profile", "v-lock", "Card cross-section profile (v-lock|flat)")
+	widthScale := fs.Float64("width-scale", 1.0, "Card width multiplier")
+	atlasSize := fs.Int("atlas-size", 512, "Procedural hair-card atlas resolution in pixels")
+	noUnderCap := fs.Bool("no-under-cap", false, "Omit opaque root-shadowed inner scalp under-cap")
+	alphaCutoff := fs.Float64("alpha-cutoff", 0.42, "glTF alphaMode MASK cutoff (0..1)")
+	seed := fs.Int("seed", 11827, "Deterministic PRNG seed")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(args)
+
+	if *inPath == "" || *outPath == "" {
+		return fmt.Errorf("both --in and --out are required")
+	}
+	// Auto-detect adjacent <stem>.json wardrobe metadata when --meta is omitted
+	srcMeta := *metaPath
+	if srcMeta == "" {
+		cand := strings.TrimSuffix(*inPath, filepath.Ext(*inPath)) + ".json"
+		if _, err := os.Stat(cand); err == nil {
+			srcMeta = cand
+		}
+	}
+
+	repoRoot := findRepoRoot()
+	worker := nodeworker.New(repoRoot)
+	defer func() { _ = worker.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	rpcParams := map[string]any{
+		"in":          *inPath,
+		"out":         *outPath,
+		"strands":     *strands,
+		"segments":    *segments,
+		"profile":     *profile,
+		"widthScale":  *widthScale,
+		"atlasSize":   *atlasSize,
+		"underCap":    !*noUnderCap,
+		"alphaCutoff": *alphaCutoff,
+		"seed":        *seed,
+	}
+	if srcMeta != "" {
+		rpcParams["meta"] = srcMeta
+	}
+	if *outMeta != "" {
+		rpcParams["outMeta"] = *outMeta
+	}
+	if *atlasOut != "" {
+		rpcParams["atlasOut"] = *atlasOut
+	}
+	if *normalOut != "" {
+		rpcParams["normalOut"] = *normalOut
+	}
+
+	var out map[string]any
+	if err := worker.Call(ctx, "parahuman.wig_to_cards", rpcParams, &out); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(out)
+	}
+	stats, _ := out["stats"].(map[string]any)
+	fmt.Printf("Baked hair cards (%v) -> %s\n", out["profile"], out["out"])
+	if stats != nil {
+		fmt.Printf("  Input: %v tris -> Output: %v tris (%v strands, %v card tris + %v cap tris, %v bytes)\n",
+			stats["inputTris"], stats["totalTris"], stats["guideStrands"], stats["cardTris"], stats["underCapTris"], stats["glbBytes"])
+	}
+	if a, ok := out["atlasOut"].(string); ok && a != "" {
+		fmt.Printf("  Atlas: %s\n", a)
+	}
+	if m, ok := out["outMeta"].(string); ok && m != "" {
+		fmt.Printf("  Meta:  %s\n", m)
+	}
+	return nil
 }

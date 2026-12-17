@@ -1,4 +1,17 @@
 export {
+  bakeHairCardsFromWig,
+  extractWigGuideStrands,
+  generateHairCardAtlas,
+  parseGlbMesh,
+  writeHairCardsGlb,
+  type BakedHairCardsResult,
+  type HairCardAtlasBundle,
+  type HairCardProfile,
+  type HairCardsBakeOptions,
+  type SimpleMeshData,
+  type WigGuideStrand,
+} from './hair-cards';
+export {
   computeDihedralAngle,
   extractClothConstraints,
   garmentLayerOrder,

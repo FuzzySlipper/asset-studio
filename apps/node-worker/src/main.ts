@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import {
+  bakeHairCardsFromWig,
   createHuman,
   exportVdtmProfile,
   fitReferenceImages,
   PARAM_BY_ID,
+  parseGlbMesh,
   PORTRAIT_STANCE,
   PRESETS,
   presetParams,
@@ -13,6 +15,7 @@ import {
   sanitizeParamPatch,
   snapshot,
   type BodyBasisId,
+  type HairCardProfile,
   type HumanModel,
   type HumanParams,
   type HumanQuality,
@@ -586,6 +589,90 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         params: result.params,
         out: outRecipePath,
         diagOut: diagOutPath,
+      };
+    }
+
+    case 'parahuman.wig_to_cards': {
+      const inPath = String(params.in || '');
+      const outPath = String(params.out || '');
+      if (!inPath || !outPath) {
+        throw new Error('parahuman.wig_to_cards requires both params.in and params.out');
+      }
+      const rawBytes = new Uint8Array(fs.readFileSync(inPath));
+      const mesh = parseGlbMesh(rawBytes);
+      const baseName = path.basename(outPath, path.extname(outPath));
+      const profile: HairCardProfile = params.profile === 'flat' ? 'flat' : 'v-lock';
+      const baked = bakeHairCardsFromWig(mesh.positions, mesh.indices, baseName, {
+        strandCount: typeof params.strands === 'number' ? params.strands : 120,
+        segmentsPerCard: typeof params.segments === 'number' ? params.segments : 7,
+        profile,
+        widthScale: typeof params.widthScale === 'number' ? params.widthScale : 1.0,
+        atlasSize: typeof params.atlasSize === 'number' ? params.atlasSize : 512,
+        includeUnderCap: params.underCap !== false,
+        alphaCutoff: typeof params.alphaCutoff === 'number' ? params.alphaCutoff : 0.42,
+        seed: typeof params.seed === 'number' ? params.seed : 11827,
+      });
+
+      const outGlb = writeFileEnsuringDir(outPath, baked.glb);
+      let atlasOut: string | undefined;
+      if (typeof params.atlasOut === 'string' && params.atlasOut) {
+        atlasOut = writeFileEnsuringDir(params.atlasOut, baked.atlas.albedoAlphaPng);
+      }
+      let normalOut: string | undefined;
+      if (typeof params.normalOut === 'string' && params.normalOut) {
+        normalOut = writeFileEnsuringDir(params.normalOut, baked.atlas.normalMapPng);
+      }
+
+      // Optional wardrobe piece metadata JSON (cloning fit/attach from source meta if provided)
+      let metaOut: string | undefined;
+      if (typeof params.outMeta === 'string' && params.outMeta) {
+        let srcMeta: Record<string, unknown> = {};
+        if (typeof params.meta === 'string' && params.meta && fs.existsSync(params.meta)) {
+          srcMeta = JSON.parse(fs.readFileSync(params.meta, 'utf8')) as Record<string, unknown>;
+        }
+        const srcFit = (srcMeta.fit && typeof srcMeta.fit === 'object' ? srcMeta.fit : {}) as Record<string, unknown>;
+        const srcTags = Array.isArray(srcMeta.tags) ? (srcMeta.tags as string[]) : [];
+        const tags = Array.from(new Set([...srcTags, 'hair-cards', profile, 'tintable', 'alpha-mask']));
+        const id = baseName;
+        const metaDoc = {
+          ...srcMeta,
+          schema: 'parahuman-wardrobe-piece/1',
+          id,
+          slot: 'hair',
+          label: typeof srcMeta.label === 'string' ? `${srcMeta.label} (Hair Cards)` : `${id} (Hair Cards)`,
+          tags,
+          file: `hair/${path.basename(outPath)}`,
+          source: `hair-cards/${profile}`,
+          tris: baked.stats.totalTris,
+          verts: baked.stats.totalVerts,
+          glbBytes: baked.stats.glbBytes,
+          boundsMin: baked.stats.boundsMin,
+          boundsMax: baked.stats.boundsMax,
+          fit: {
+            ...srcFit,
+            tintable: true,
+            hairPolicy: srcFit.hairPolicy ?? 'tuck-crown',
+          },
+          hairCards: {
+            profile,
+            guideStrands: baked.stats.guideStrands,
+            cardTris: baked.stats.cardTris,
+            underCapTris: baked.stats.underCapTris,
+            alphaMode: 'MASK',
+            alphaCutoff: typeof params.alphaCutoff === 'number' ? params.alphaCutoff : 0.42,
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        metaOut = writeFileEnsuringDir(params.outMeta, JSON.stringify(metaDoc, null, 2) + '\n');
+      }
+
+      return {
+        out: outGlb,
+        outMeta: metaOut,
+        atlasOut,
+        normalOut,
+        profile,
+        stats: baked.stats,
       };
     }
 
