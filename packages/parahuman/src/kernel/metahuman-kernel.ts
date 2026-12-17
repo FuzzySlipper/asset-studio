@@ -15,6 +15,7 @@ import {
   type ExternalBodyLodMesh,
   type ExternalBodyPack,
   type ExternalBoneSpec,
+  type ExternalMacroGrid,
   type ExternalSliderBinding,
   type ExternalSparseTarget,
 } from './external-body-kernel';
@@ -28,6 +29,14 @@ export const METAHUMAN_LOD_REL_PATHS: Record<'low' | 'high', string> = {
   low: 'bases/metahuman-low.aspack',
   high: 'bases/metahuman-high.aspack',
 };
+
+interface ExternalMacroGridMeta {
+  unit: number;
+  eyeDeltas?: {
+    left: Vector3Tuple[];
+    right: Vector3Tuple[];
+  };
+}
 
 interface ExternalBodyPackMeta {
   format?: string;
@@ -45,6 +54,7 @@ interface ExternalBodyPackMeta {
   bones: ExternalBoneSpec[];
   sliderBindings?: ExternalSliderBinding[];
   targets?: Array<{ name: string; offset: number; count: number }>;
+  macroGrid?: ExternalMacroGridMeta;
 }
 
 interface ExternalBodyLodMeta {
@@ -53,6 +63,7 @@ interface ExternalBodyLodMeta {
   quality: HumanQuality;
   skinVerts: number;
   renderVerts: number;
+  macroGrid?: ExternalMacroGridMeta;
 }
 
 function readTypedChunk<T extends ArrayBufferView>(
@@ -133,6 +144,16 @@ export function unpackExternalBodyPack(bytes: Uint8Array): ExternalBodyPack {
     }
   }
 
+  let macroGrid: ExternalMacroGrid | undefined;
+  if (meta.macroGrid && chunks.macroDeltasQ) {
+    macroGrid = {
+      unit: meta.macroGrid.unit,
+      deltasQ: readTypedChunk(raw, chunks, 'macroDeltasQ', Int16Array, 2),
+      boneDeltas: chunks.macroBoneDeltas ? readTypedChunk(raw, chunks, 'macroBoneDeltas', Float32Array, 4) : undefined,
+      eyeDeltas: meta.macroGrid.eyeDeltas,
+    };
+  }
+
   return {
     id: meta.id,
     label: meta.label,
@@ -145,6 +166,7 @@ export function unpackExternalBodyPack(bytes: Uint8Array): ExternalBodyPack {
     landmarks: meta.landmarks,
     browVerts: meta.browVerts,
     bones: meta.bones,
+    macroGrid,
     targets,
     sliderBindings: meta.sliderBindings,
   };
@@ -160,6 +182,12 @@ export function unpackExternalBodyLod(bytes: Uint8Array): { id: string; quality:
     );
   }
   const mesh = readGeometryChunks(parsed.raw, parsed.chunks, meta.skinVerts, meta.renderVerts);
+  if (meta.macroGrid && parsed.chunks.macroDeltasQ) {
+    mesh.macroGrid = {
+      unit: meta.macroGrid.unit,
+      deltasQ: readTypedChunk(parsed.raw, parsed.chunks, 'macroDeltasQ', Int16Array, 2),
+    };
+  }
   return { id: meta.id, quality: meta.quality, mesh };
 }
 

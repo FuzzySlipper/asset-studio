@@ -35,6 +35,7 @@ export {
   type ExternalBodyLodMesh,
   type ExternalBodyPack,
   type ExternalBoneSpec,
+  type ExternalMacroGrid,
   type ExternalSliderBinding,
   type ExternalSparseTarget,
 } from './external-body-kernel';

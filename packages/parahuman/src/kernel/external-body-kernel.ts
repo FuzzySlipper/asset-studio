@@ -72,6 +72,21 @@ export interface ExternalBoneSpec {
   world: number[];
 }
 
+/** Dense quantized 2x3 macro morph grid (`[gender, fat_f, fat_m, slim_f, slim_m]`) from scanned archetypes. */
+export interface ExternalMacroGrid {
+  /** Quantization step in metres per Int16 unit (e.g. `0.0001` = 0.1 mm). */
+  unit: number;
+  /** Flattened `5 * skinVerts * 3` Int16 deltas in metres / `unit`. */
+  deltasQ: Int16Array;
+  /** Optional `5 * bones.length * 3` Float32 rest-bone translation deltas in metres. */
+  boneDeltas?: Float32Array;
+  /** Optional `5` eye center deltas (`left` and `right`) in metres. */
+  eyeDeltas?: {
+    left: readonly Vector3Tuple[];
+    right: readonly Vector3Tuple[];
+  };
+}
+
 /** Optional alternate mesh density (`low` or `high` cinema LOD0) sharing the same skeleton & landmarks. */
 export interface ExternalBodyLodMesh {
   skinVerts: number;
@@ -84,6 +99,7 @@ export interface ExternalBodyLodMesh {
   regions: Uint8Array;
   skinIdx8: Uint16Array;
   skinW8: Float32Array;
+  macroGrid?: ExternalMacroGrid;
 }
 
 export interface ExternalBodyPack {
@@ -117,6 +133,8 @@ export interface ExternalBodyPack {
   /** Per-skin-vertex 8-bone skinning indices & weights (4-weight rigs pad slots 4..7 with 0). */
   skinIdx8: Uint16Array;
   skinW8: Float32Array;
+  /** Optional native scanned 2x3 macro grid (`gender` x `fat/slim`) for this body. */
+  macroGrid?: ExternalMacroGrid;
   /** Optional companion LOD meshes (`low`, `high`) sharing the same skeleton & deformation field. */
   lods?: Partial<Record<HumanQuality, ExternalBodyLodMesh>>;
   /** Optional native sparse morph targets (e.g. MetaHuman DNA / MHR PCA shapes). */
@@ -279,16 +297,106 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     browVerts: pack.browVerts,
   };
 
-  // Exact deformation context from the most recent `evaluateMorph` so `fitSkeleton` and
-  // multi-LOD `buildSkinGeometry` share bit-identical stature scale & floor grounding.
+  // Exact deformation context & macro weights from the most recent `evaluateMorph` so `fitSkeleton`
+  // and multi-LOD `buildSkinGeometry` share bit-identical macro deltas, stature scale, & grounding.
   let lastCtx: ExternalDeformContext | null = null;
+  let lastMacroW: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+
+  const LANDMARK_BONE_MAP: Record<string, string> = {
+    pelvis: 'pelvis',
+    spine: 'spine_02',
+    chest: 'spine_04',
+    neck: 'neck_01',
+    head: 'head',
+    shoulderL: 'upperarm_l',
+    shoulderR: 'upperarm_r',
+    elbowL: 'lowerarm_l',
+    elbowR: 'lowerarm_r',
+    wristL: 'hand_l',
+    wristR: 'hand_r',
+    hipL: 'thigh_l',
+    hipR: 'thigh_r',
+    kneeL: 'calf_l',
+    kneeR: 'calf_r',
+    ankleL: 'foot_l',
+    ankleR: 'foot_r',
+    toeL: 'ball_l',
+    toeR: 'ball_r',
+  };
+  const boneIndexByName = new Map<string, number>();
+  pack.bones.forEach((b, idx) => boneIndexByName.set(b.name, idx));
+
+  function computeMacroWeights(params: HumanParams): [number, number, number, number, number] {
+    const g = clamp01(params['body.gender'] ?? 0.5);
+    let f = clamp01(params['body.fat'] ?? 0.25);
+    const arch = params['body.archetype'];
+    if (arch === 'stout-innkeeper') f = clamp01(f + 0.35);
+    else if (arch === 'heroic-fae' || arch === 'heroic-dancer') f = clamp01(f - 0.15);
+    const wGender = g - 0.5; // -0.5 (f_nrw) .. +0.5 (m_nrw)
+    const fatPos = Math.max(0, (f - 0.25) / 0.75); // 0 .. 1 (ovw)
+    const fatNeg = Math.max(0, (0.25 - f) / 0.25); // 0 .. 1 (unw)
+    return [wGender, (1 - g) * fatPos, g * fatPos, (1 - g) * fatNeg, g * fatNeg];
+  }
+
+  function applyMacroGridToPositions(
+    P: Float32Array,
+    grid: ExternalMacroGrid | undefined,
+    weights: readonly number[],
+    skinVerts: number,
+  ): void {
+    if (!grid) return;
+    const stride = skinVerts * 3;
+    const { deltasQ, unit } = grid;
+    for (let t = 0; t < 5; t++) {
+      const w = weights[t];
+      if (Math.abs(w) < 1e-5) continue;
+      const scale = w * unit;
+      const base = t * stride;
+      if (base + stride > deltasQ.length) break;
+      for (let i = 0; i < stride; i++) {
+        P[i] += deltasQ[base + i] * scale;
+      }
+    }
+  }
+
+  function macroBoneDeltaAt(boneIdx: number, weights: readonly number[]): Vector3Tuple {
+    const bd = pack.macroGrid?.boneDeltas;
+    if (!bd) return [0, 0, 0];
+    const stride = pack.bones.length * 3;
+    let dx = 0, dy = 0, dz = 0;
+    for (let t = 0; t < 5; t++) {
+      const w = weights[t];
+      if (Math.abs(w) < 1e-5) continue;
+      const off = t * stride + boneIdx * 3;
+      if (off + 2 >= bd.length) break;
+      dx += bd[off] * w;
+      dy += bd[off + 1] * w;
+      dz += bd[off + 2] * w;
+    }
+    return [dx, dy, dz];
+  }
 
   function evaluateMorph(params: HumanParams, _options?: EvaluateMorphOptions): MorphEvaluation {
     const P = new Float32Array(pack.skinVerts * 3);
     P.set(pack.basePositions);
 
-    // 1. Optional native sparse targets (e.g. MetaHuman DNA / MHR PCA shapes)
     const targetsApplied: TargetWeight[] = [];
+    const hasNativeMacro = Boolean(pack.macroGrid);
+    const macroW = hasNativeMacro ? computeMacroWeights(params) : ([0, 0, 0, 0, 0] as [number, number, number, number, number]);
+    lastMacroW = macroW;
+
+    // 0. Native scanned 2x3 macro body grid (e.g. MetaHuman f/m x unw/nrw/ovw)
+    if (pack.macroGrid) {
+      applyMacroGridToPositions(P, pack.macroGrid, macroW, pack.skinVerts);
+      const names = ['mh.gender', 'mh.fat_f', 'mh.fat_m', 'mh.slim_f', 'mh.slim_m'];
+      for (let t = 0; t < 5; t++) {
+        if (Math.abs(macroW[t]) > 1e-4) {
+          targetsApplied.push({ id: names[t], weight: Number(macroW[t].toFixed(4)) });
+        }
+      }
+    }
+
+    // 1. Optional native sparse targets (e.g. MetaHuman DNA / MHR PCA shapes)
     if (pack.targets && pack.sliderBindings) {
       for (const bind of pack.sliderBindings) {
         const raw = Number(params[bind.param]);
@@ -324,8 +432,11 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       }
     }
 
-    // 2. Universal anatomical parametric deformation across all 94 frame/body/head sliders
-    const ctx = createExternalDeformContext(metrics, params);
+    // 2. Universal anatomical parametric deformation across remaining detail & proportion sliders
+    const ctx = createExternalDeformContext(metrics, params, {
+      hasNativeGender: hasNativeMacro,
+      hasNativeFat: hasNativeMacro,
+    });
     let minY = Infinity;
     let maxY = -Infinity;
     for (let i = 0; i < pack.skinVerts; i++) {
@@ -367,17 +478,46 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
 
     const landmarks: Record<string, Vector3Tuple> = {};
     for (const [k, pt] of Object.entries(pack.landmarks)) {
-      landmarks[k] = xformLm(pt, regionForLandmarkName(k));
+      let mx = pt[0], my = pt[1], mz = pt[2];
+      if (hasNativeMacro) {
+        const bName = LANDMARK_BONE_MAP[k] ?? (/crown|jaw|nose/i.test(k) ? 'head' : undefined);
+        const bi = bName ? boneIndexByName.get(bName) : undefined;
+        if (bi !== undefined) {
+          const [dx, dy, dz] = macroBoneDeltaAt(bi, macroW);
+          mx += dx; my += dy; mz += dz;
+        }
+      }
+      landmarks[k] = xformLm([mx, my, mz], regionForLandmarkName(k));
+    }
+
+    let eyeLBase: Vector3Tuple = [...pack.eyeL.center];
+    let eyeRBase: Vector3Tuple = [...pack.eyeR.center];
+    if (pack.macroGrid?.eyeDeltas) {
+      const { left, right } = pack.macroGrid.eyeDeltas;
+      for (let t = 0; t < 5; t++) {
+        const w = macroW[t];
+        if (Math.abs(w) < 1e-5) continue;
+        if (left[t]) {
+          eyeLBase[0] += left[t][0] * w;
+          eyeLBase[1] += left[t][1] * w;
+          eyeLBase[2] += left[t][2] * w;
+        }
+        if (right[t]) {
+          eyeRBase[0] += right[t][0] * w;
+          eyeRBase[1] += right[t][1] * w;
+          eyeRBase[2] += right[t][2] * w;
+        }
+      }
     }
 
     const eyeSizeScale = clamp(params['head.eyeSize'] ?? 1, 0.80, 1.25);
     const eyeRadiusScale = ctx.finalScale * ctx.headScale * (1 + (eyeSizeScale - 1) * 0.35);
     const eyeL: EyePlacement = {
-      center: xformLm(pack.eyeL.center, 1, true),
+      center: xformLm(eyeLBase, 1, true),
       radius: pack.eyeL.radius * eyeRadiusScale,
     };
     const eyeR: EyePlacement = {
-      center: xformLm(pack.eyeR.center, 1, true),
+      center: xformLm(eyeRBase, 1, true),
       radius: pack.eyeR.radius * eyeRadiusScale,
     };
 
@@ -440,11 +580,18 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
   }
 
   function fitSkeleton(_morph: MorphEvaluation, params: HumanParams): FittedMpfbSkeleton {
-    const ctx = lastCtx ?? createExternalDeformContext(metrics, params);
-    const bones: FittedBone[] = pack.bones.map((b) => {
+    const ctx =
+      lastCtx ??
+      createExternalDeformContext(metrics, params, {
+        hasNativeGender: Boolean(pack.macroGrid),
+        hasNativeFat: Boolean(pack.macroGrid),
+      });
+    const macroW = pack.macroGrid ? lastMacroW : [0, 0, 0, 0, 0];
+    const bones: FittedBone[] = pack.bones.map((b, idx) => {
       const m = b.world.slice();
+      const [dx, dy, dz] = macroBoneDeltaAt(idx, macroW);
       const reg = regionForBoneName(b.name);
-      const [nx, ny, nz] = applyFinalStature(ctx, deformPointPreScale(ctx, m[12], m[13], m[14], reg));
+      const [nx, ny, nz] = applyFinalStature(ctx, deformPointPreScale(ctx, m[12] + dx, m[13] + dy, m[14] + dz, reg));
       m[12] = nx;
       m[13] = ny;
       m[14] = nz;
@@ -609,14 +756,22 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     // Use companion Low (e.g. LOD2 9k tris) or High (e.g. LOD0 cinema 109k tris!) mesh when loaded
     const lod = quality !== 'medium' ? pack.lods?.[quality] : undefined;
     if (lod) {
-      const ctx = lastCtx ?? createExternalDeformContext(metrics, params);
-      const skinP = new Float32Array(lod.skinVerts * 3);
+      const ctx =
+        lastCtx ??
+        createExternalDeformContext(metrics, params, {
+          hasNativeGender: Boolean(pack.macroGrid),
+          hasNativeFat: Boolean(pack.macroGrid),
+        });
+      const skinP = Float32Array.from(lod.basePositions);
+      if (lod.macroGrid) {
+        applyMacroGridToPositions(skinP, lod.macroGrid, lastMacroW, lod.skinVerts);
+      }
       for (let i = 0; i < lod.skinVerts; i++) {
         const pre = deformPointPreScale(
           ctx,
-          lod.basePositions[i * 3],
-          lod.basePositions[i * 3 + 1],
-          lod.basePositions[i * 3 + 2],
+          skinP[i * 3],
+          skinP[i * 3 + 1],
+          skinP[i * 3 + 2],
           lod.regions[i],
         );
         const [x, y, z] = applyFinalStature(ctx, pre);

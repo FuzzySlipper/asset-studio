@@ -196,15 +196,32 @@ const ARCHETYPE_MACROS: Record<
   'agile-rogue': { muscle: 0.15, fat: -0.15, sh: 0.02, waist: -0.05 },
 };
 
-export function createExternalDeformContext(m: BaseBodyMetrics, params: HumanParams): ExternalDeformContext {
+export interface ExternalDeformOptions {
+  /** Skip analytic gender approximation when native scanned male/female targets drive `body.gender`. */
+  hasNativeGender?: boolean;
+  /** Skip analytic fat approximation when native scanned slim/heavy targets drive `body.fat`. */
+  hasNativeFat?: boolean;
+}
+
+export function createExternalDeformContext(
+  m: BaseBodyMetrics,
+  params: HumanParams,
+  options: ExternalDeformOptions = {},
+): ExternalDeformContext {
   const arch = ARCHETYPE_MACROS[params['body.archetype'] ?? 'neutral'] ?? {};
   const gender = clamp01(params['body.gender'] ?? 0.5);
-  const genderDelta = (gender - m.baseGenderBias) * 1.45;
+  const genderDelta = options.hasNativeGender ? 0 : (gender - m.baseGenderBias) * 1.45;
   const ageDelta = ((params['body.age'] ?? 0.5) - 0.5) * 2;
   const muscleEff = clamp((params['body.muscle'] ?? 0.5) - 0.5 + (params['body.heroicMuscle'] ?? 0) * 0.75 + (arch.muscle ?? 0), -0.6, 1.4);
-  const fatEff = clamp((params['body.fat'] ?? 0.25) - 0.25 + (arch.fat ?? 0) + Math.max(0, ageDelta) * 0.08, -0.4, 1.1);
+  const fatEff = options.hasNativeFat
+    ? 0
+    : clamp((params['body.fat'] ?? 0.25) - 0.25 + (arch.fat ?? 0) + Math.max(0, ageDelta) * 0.08, -0.4, 1.1);
   const propDelta = (params['body.proportions'] ?? 0.5) - 0.5;
-  const bustVol = (params['body.chestShape'] ?? 0.18) - 0.18 + (params['body.hourglass'] ?? 0) * 0.35 - Math.max(0, genderDelta) * 0.22;
+  const bustVol =
+    (params['body.chestShape'] ?? 0.18) -
+    0.18 +
+    (params['body.hourglass'] ?? 0) * 0.35 -
+    (options.hasNativeGender ? 0 : Math.max(0, genderDelta) * 0.22);
 
   // Vertical segment length multipliers (piecewise-linear Y warp)
   const legM = clamp(params['frame.legLength'] ?? 1, 0.85, 1.15) * (1 + propDelta * 0.04);
