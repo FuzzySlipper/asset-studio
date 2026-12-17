@@ -9,7 +9,6 @@
 
 import type { BodyField } from './drape';
 import { measureFaceAnchors } from './expressions';
-import { loadMpfbMesh } from './pack-reader';
 import type { HumanParams } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { MorphEvaluation } from './types';
@@ -82,9 +81,8 @@ export interface SkullSampler {
 }
 
 export function buildSkullSampler(morph: MorphEvaluation): SkullSampler {
-  const mesh = loadMpfbMesh();
   const P = morph.skinPositions;
-  const regions = mesh.regions;
+  const regions = morph.topology.regions;
   const eyeY = (morph.eyeL.center[1] + morph.eyeR.center[1]) * 0.5;
   const eyeZ = (morph.eyeL.center[2] + morph.eyeR.center[2]) * 0.5;
   const crownY = morph.landmarks.crown[1];
@@ -107,10 +105,11 @@ export function buildSkullSampler(morph: MorphEvaluation): SkullSampler {
   const cy = eyeY + headH * 0.06;
   const cz = (minZ + maxZ) * 0.5 - headD * 0.06;
 
-  // Ear landmark (HM08 left ear helix outer vertex 12038)
-  const earX = Math.max(0.068, Math.abs(P[12038 * 3]));
-  const earY = P[12038 * 3 + 1];
-  const earZ = P[12038 * 3 + 2];
+  // Ear landmark (HM08 vertex 12038 on mpfb, or measured head lateral bounds on alternate bases)
+  const hasHm08Ear = morph.topology.basisId === 'mpfb' && morph.topology.skinVerts > 12038;
+  const earX = hasHm08Ear ? Math.max(0.068, Math.abs(P[12038 * 3])) : Math.max(0.068, headW * 0.92);
+  const earY = hasHm08Ear ? P[12038 * 3 + 1] : eyeY - headH * 0.04;
+  const earZ = hasHm08Ear ? P[12038 * 3 + 2] : cz;
 
   // Build spherical radius lookup grid R[iel * nAz + iaz] excluding protruding ear geometry
   const nAz = 48;
@@ -487,10 +486,7 @@ class HairGeomBuilder {
   }
 }
 
-// ── 3. Sculpted MPFB Eyebrows (Exact HM08 Brow-Ridge Anchors) ────────────────
-
-const BROW_LEFT_VERTS = [6983, 6980, 6996, 7004, 11868, 10411] as const;
-const BROW_RIGHT_VERTS = [208, 205, 222, 231, 5260, 3743] as const;
+// ── 3. Sculpted Eyebrows (Basis Brow-Ridge Chains or Geometric Anchor Fallback) ──
 
 export function buildMpfbEyebrows(
   morph: MorphEvaluation,
@@ -509,50 +505,81 @@ export function buildMpfbEyebrows(
   const baseThick = (0.0014 + gender * 0.0005) * headScale;
   const archLift = (1 - gender) * 0.0014 * headScale;
 
-  for (const chain of [BROW_LEFT_VERTS, BROW_RIGHT_VERTS]) {
-    const rawPts: [number, number, number][] = [];
-    const rawNrm: [number, number, number][] = [];
-    for (let i = 0; i < chain.length; i++) {
-      const v = chain[i];
-      const t = i / (chain.length - 1);
-      const nx = N[v * 3], ny = N[v * 3 + 1], nz = N[v * 3 + 2];
-      // Embed inner edge gently into skin while proud outer ridge sits +1.5mm outside
-      const lift = 0.0012 * headScale;
-      const arch = Math.sin(t * Math.PI) * archLift;
-      rawPts.push([
-        P[v * 3] + nx * lift,
-        P[v * 3 + 1] + ny * lift + arch,
-        P[v * 3 + 2] + nz * lift,
-      ]);
-      rawNrm.push([nx, ny, nz]);
-    }
+  const chains = morph.topology.browVerts
+    ? [morph.topology.browVerts.left, morph.topology.browVerts.right]
+    : null;
 
-    // Subdivide brow polyline once with smooth midpoint interpolation for silky arch curve
-    const pts: [number, number, number][] = [];
-    const nrms: [number, number, number][] = [];
+  if (chains) {
+    for (const chain of chains) {
+      const rawPts: [number, number, number][] = [];
+      const rawNrm: [number, number, number][] = [];
+      for (let i = 0; i < chain.length; i++) {
+        const v = chain[i];
+        const t = i / (chain.length - 1);
+        const nx = N[v * 3], ny = N[v * 3 + 1], nz = N[v * 3 + 2];
+        // Embed inner edge gently into skin while proud outer ridge sits +1.5mm outside
+        const lift = 0.0012 * headScale;
+        const arch = Math.sin(t * Math.PI) * archLift;
+        rawPts.push([
+          P[v * 3] + nx * lift,
+          P[v * 3 + 1] + ny * lift + arch,
+          P[v * 3 + 2] + nz * lift,
+        ]);
+        rawNrm.push([nx, ny, nz]);
+      }
+
+      // Subdivide brow polyline once with smooth midpoint interpolation for silky arch curve
+      const pts: [number, number, number][] = [];
+      const nrms: [number, number, number][] = [];
+      const steps = quality === 'low' ? 7 : 11;
+      for (let k = 0; k < steps; k++) {
+        const u = (k / (steps - 1)) * (rawPts.length - 1);
+        const i0 = Math.min(rawPts.length - 2, Math.floor(u));
+        const f = u - i0;
+        const a = rawPts[i0], b = rawPts[i0 + 1];
+        const na = rawNrm[i0], nb = rawNrm[i0 + 1];
+        pts.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]);
+        const nx = na[0] + (nb[0] - na[0]) * f;
+        const ny = na[1] + (nb[1] - na[1]) * f;
+        const nz = na[2] + (nb[2] - na[2]) * f;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nrms.push([nx / nl, ny / nl, nz / nl]);
+      }
+
+      builder.addSculptedLock({
+        pts,
+        outNormals: nrms,
+        width: (t) => baseWidth * (0.55 + 0.65 * Math.sin(Math.pow(t, 0.72) * Math.PI)) * (1 - 0.52 * t * t),
+        thickness: (t) => baseThick * (0.65 + 0.55 * Math.sin(t * Math.PI)),
+        sides,
+        toneShift: 0.92,
+      });
+    }
+  } else {
+    // Topology-agnostic fallback for alternate base bodies without explicit brow vertex chains
+    const anchors = measureFaceAnchors(P, morph);
     const steps = quality === 'low' ? 7 : 11;
-    for (let k = 0; k < steps; k++) {
-      const u = (k / (steps - 1)) * (rawPts.length - 1);
-      const i0 = Math.min(rawPts.length - 2, Math.floor(u));
-      const f = u - i0;
-      const a = rawPts[i0], b = rawPts[i0 + 1];
-      const na = rawNrm[i0], nb = rawNrm[i0 + 1];
-      pts.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]);
-      const nx = na[0] + (nb[0] - na[0]) * f;
-      const ny = na[1] + (nb[1] - na[1]) * f;
-      const nz = na[2] + (nb[2] - na[2]) * f;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      nrms.push([nx / nl, ny / nl, nz / nl]);
+    const browY = anchors.eyeY + anchors.headH * 0.088;
+    for (const side of [1, -1] as const) {
+      const pts: [number, number, number][] = [];
+      const nrms: [number, number, number][] = [];
+      for (let k = 0; k < steps; k++) {
+        const t = k / (steps - 1);
+        const x = side * (anchors.eyeX * (0.38 + t * 1.18));
+        const y = browY + Math.sin(t * Math.PI) * (0.0045 * headScale + archLift);
+        const z = anchors.eyeZ + (0.016 - t * t * 0.014) * headScale;
+        pts.push([x, y, z]);
+        nrms.push([side * 0.25 * t, 0.15, 0.95]);
+      }
+      builder.addSculptedLock({
+        pts,
+        outNormals: nrms,
+        width: (t) => baseWidth * (0.55 + 0.65 * Math.sin(Math.pow(t, 0.72) * Math.PI)) * (1 - 0.52 * t * t),
+        thickness: (t) => baseThick * (0.65 + 0.55 * Math.sin(t * Math.PI)),
+        sides,
+        toneShift: 0.92,
+      });
     }
-
-    builder.addSculptedLock({
-      pts,
-      outNormals: nrms,
-      width: (t) => baseWidth * (0.55 + 0.65 * Math.sin(Math.pow(t, 0.72) * Math.PI)) * (1 - 0.52 * t * t),
-      thickness: (t) => baseThick * (0.65 + 0.55 * Math.sin(t * Math.PI)),
-      sides,
-      toneShift: 0.92,
-    });
   }
 
   return builder.finish('hair.eyebrows', 'brow');
@@ -569,7 +596,7 @@ export function buildMpfbFacialHair(
   const style = params['style.facialHair'];
   if (style === 'none') return null;
 
-  const mesh = loadMpfbMesh();
+  const mesh = morph.topology;
   const P = morph.skinPositions;
   const N = morph.skinNormals;
   const builder = new HairGeomBuilder();
@@ -579,7 +606,7 @@ export function buildMpfbFacialHair(
   // Exact scanned face anchors (adapt automatically to jawWidth, chin, nose, mouthWidth, headSize)
   const anchors = measureFaceAnchors(P, morph);
   const chinY = anchors.jawY;
-  const chinZ = P[5162 * 3 + 2];
+  const chinZ = mesh.basisId === 'mpfb' && mesh.skinVerts > 5162 ? P[5162 * 3 + 2] : morph.landmarks.jaw[2];
   const lipY = anchors.upperLipY;
   const lipZ = anchors.mouthZ;
   const mouthY = anchors.mouthSlitY;

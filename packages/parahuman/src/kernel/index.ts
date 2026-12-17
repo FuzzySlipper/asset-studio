@@ -3,6 +3,8 @@ export {
   REGION_NAMES,
   bustFeminineWeight,
   type ArchetypeDelta,
+  type BodyBasisId,
+  type BodyTopology,
   type BoundsSummary,
   type EditLine,
   type EditLineStage,
@@ -12,6 +14,28 @@ export {
   type RegionId,
   type TargetWeight,
 } from './types';
+export {
+  MPFB_BROW_LEFT_VERTS,
+  MPFB_BROW_RIGHT_VERTS,
+  getBodyKernel,
+  getSupportedParamsForBasis,
+  hasBodyKernel,
+  listBodyKernels,
+  mpfbBodyKernel,
+  registerBodyKernel,
+  resolveBasisId,
+  unregisterBodyKernel,
+  type BodyKernel,
+  type BodyKernelCapabilities,
+  type BodyKernelSkinMaps,
+} from './body-kernel';
+export {
+  createExternalBodyKernel,
+  type ExternalBodyPack,
+  type ExternalBoneSpec,
+  type ExternalSliderBinding,
+  type ExternalSparseTarget,
+} from './external-body-kernel';
 export {
   loadMpfbDetailTargets,
   loadMpfbLowProxy,

@@ -25,12 +25,10 @@ import type { Surfaces, SurfaceMode, HumanQuality } from '../surfaces';
 import { buildWig, type WigSurface } from '../mesh/wig';
 import type { CapturedOutfit, CapturedPart } from '../capture';
 import { buildMannequinSurfaces } from '../mesh/mannequin';
-import { loadMpfbMesh } from './pack-reader';
-import { buildMpfbLodSkinGeometry } from './lod';
+import { getBodyKernel, type BodyKernel } from './body-kernel';
 import { buildMpfbHair, buildSkullSampler, type HairMeshData, type SkullSampler } from './hair';
-import { attachFacialExpressions, buildMouthInteriorMesh } from './expressions';
+import { buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
-import { evaluateMpfbMorph } from './morph';
 import { transferGarmentWeights } from './garments';
 import type { DrapedGarmentResult, PatternBootStyle, PatternBottomStyle, PatternTunicStyle } from './pattern-garments';
 import {
@@ -42,16 +40,13 @@ import {
 import {
   BONE_ID_TO_MPFB,
   applyTwistAndHelperSolve,
-  buildLiveMpfbRig,
-  fitMpfbSkeleton,
   getMpfbBoneModelRotation,
-  refitLiveMpfbRig,
   resetLiveMpfbRig,
   setMpfbBoneModelRotation,
   type FittedMpfbSkeleton,
   type LiveMpfbRig,
 } from './rig';
-import type { EditLine, MorphEvaluation } from './types';
+import type { BodyTopology, EditLine, MorphEvaluation } from './types';
 
 const DEG = Math.PI / 180;
 
@@ -459,6 +454,7 @@ class MpfbHandCurlControl {
 }
 
 export interface MpfbBuildBundle {
+  kernel: BodyKernel;
   morph: MorphEvaluation;
   fitted: FittedMpfbSkeleton;
   liveRig: LiveMpfbRig;
@@ -466,14 +462,6 @@ export interface MpfbBuildBundle {
   anatomy: Anatomy;
   surfaces: Surfaces;
   editLine: EditLine;
-}
-
-function breastInfluenceFor(params: HumanParams): number {
-  const fem = 1 - Math.min(1, Math.max(0, params['body.gender']));
-  const bust = Math.min(1, Math.max(0, params['body.chestShape']));
-  const femaleFactor = Math.max(fem, bust > 0.25 ? Math.min(1, (bust - 0.25) / 0.45) : 0);
-  if (femaleFactor <= 0.05) return 0;
-  return Math.min(1, femaleFactor * (0.25 + 0.75 * bust));
 }
 
 function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRig: LiveMpfbRig): Anatomy {
@@ -525,8 +513,7 @@ function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRi
   addLm('neck', 'neck', lm.neck);
   addLm('shoulder.L', 'upperarm.L', lm.shoulderL);
   addLm('shoulder.R', 'upperarm.R', lm.shoulderR);
-  const mpfbMesh = loadMpfbMesh();
-  const bodyRegions = mpfbMesh.regions;
+  const bodyRegions = morph.topology.regions;
   const skinP = morph.skinPositions;
   const sampleTorsoSlice = (targetY: number, fallbackZ: number, fallbackHalfX: number) => {
     let frontZ = -Infinity;
@@ -593,12 +580,12 @@ function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRi
   addLm('toe.L', 'toe.L', lm.toeL);
   addLm('toe.R', 'toe.R', lm.toeR);
 
-  const headPos = joints.get('head')!;
+  const headPos = joints.get('head') ?? new Vector3(...lm.head);
   const crownY = lm.crown[1];
   const headH = Math.max(0.18, (crownY - lm.jaw[1]) * 1.1);
   const makeHandStub = (side: Side) => {
-    const w = joints.get(`hand.${side}`)!;
-    const mid1 = joints.get(`middle.01.${side}`)!;
+    const w = joints.get(`hand.${side}`) ?? new Vector3(...(side === 'L' ? lm.wristL : lm.wristR));
+    const mid1 = joints.get(`middle.01.${side}`) ?? w.clone().add(new Vector3(side === 'L' ? 0.03 : -0.03, -0.07, 0.02));
     const dir = mid1.clone().sub(w).normalize();
     const palmNormal = new Vector3(side === 'L' ? -0.6 : 0.6, -0.3, 0.7).normalize();
     const widthAxis = new Vector3().crossVectors(dir, palmNormal).normalize();
@@ -610,8 +597,8 @@ function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRi
     };
   };
   const makeFootStub = (side: Side) => {
-    const a = joints.get(`foot.${side}`)!;
-    const t = joints.get(`toe.${side}`)!;
+    const a = joints.get(`foot.${side}`) ?? new Vector3(...(side === 'L' ? lm.ankleL : lm.ankleR));
+    const t = joints.get(`toe.${side}`) ?? new Vector3(...(side === 'L' ? lm.toeL : lm.toeR));
     return {
       ankle: a.clone(),
       heel: new Vector3(a.x, 0, a.z - 0.05),
@@ -620,7 +607,7 @@ function buildAnatomyAdapter(params: HumanParams, morph: MorphEvaluation, liveRi
   };
   const neckBaseY = lm.neck[1] - 0.04;
   const hipY = (lm.hipL[1] + lm.hipR[1]) * 0.5;
-  const ankleY = (joints.get('foot.L')!.y + joints.get('foot.R')!.y) * 0.5;
+  const ankleY = ((joints.get('foot.L')?.y ?? lm.ankleL[1]) + (joints.get('foot.R')?.y ?? lm.ankleR[1])) * 0.5;
   const eyeWorldY = (morph.eyeL.center[1] + morph.eyeR.center[1]) * 0.5;
   const headHalfWidth = headH * 0.36;
   const headHalfDepth = headH * 0.44;
@@ -773,15 +760,14 @@ function buildMpfbEyes(
 }
 
 const cachedRegionTris = new Map<string, Uint32Array>();
-function getMpfbRegionTriangles(allowed: readonly number[]): Uint32Array {
-  const key = allowed.join(',');
+function getRegionTriangles(topology: BodyTopology, allowed: readonly number[]): Uint32Array {
+  const key = `${topology.basisId}:${topology.skinVerts}:${allowed.join(',')}`;
   const existing = cachedRegionTris.get(key);
   if (existing) return existing;
-  const mesh = loadMpfbMesh();
   const out: number[] = [];
-  for (let t = 0; t < mesh.skinTri.length; t += 3) {
-    const a = mesh.skinTri[t], b = mesh.skinTri[t + 1], c = mesh.skinTri[t + 2];
-    if (allowed.includes(mesh.regions[a]) && allowed.includes(mesh.regions[b]) && allowed.includes(mesh.regions[c])) {
+  for (let t = 0; t < topology.skinTri.length; t += 3) {
+    const a = topology.skinTri[t], b = topology.skinTri[t + 1], c = topology.skinTri[t + 2];
+    if (allowed.includes(topology.regions[a]) && allowed.includes(topology.regions[b]) && allowed.includes(topology.regions[c])) {
       out.push(a, b, c);
     }
   }
@@ -980,7 +966,7 @@ function buildDrapedGarmentMesh(
   settings: { castShadow: boolean; receiveShadow: boolean },
   residual?: { part: CapturedPart; ease: number; drapedField?: BodyField; outfitQuality?: HumanQuality; meshQuality?: HumanQuality },
 ): SkinnedMesh {
-  const mesh = loadMpfbMesh();
+  const mesh = morph.topology;
   const nv = garment.positions.length / 3;
   let transferredIdx: Uint16Array;
   let transferredW: Float32Array;
@@ -1009,9 +995,9 @@ function buildDrapedGarmentMesh(
     transferredW = new Float32Array(nv * 4);
     const isBoots = garment.kind === 'boots' || garment.kind === 'sneakers';
     const buckets: { flag: number; tris: Uint32Array; smooth: number }[] = [
-      { flag: 1, tris: getMpfbRegionTriangles(isBoots ? [7, 9] : [7, 0]), smooth: isBoots ? 4 : 5 },
-      { flag: -1, tris: getMpfbRegionTriangles(isBoots ? [8, 10] : [8, 0]), smooth: isBoots ? 4 : 5 },
-      { flag: 0, tris: getMpfbRegionTriangles([0, 7, 8]), smooth: 6 },
+      { flag: 1, tris: getRegionTriangles(morph.topology, isBoots ? [7, 9] : [7, 0]), smooth: isBoots ? 4 : 5 },
+      { flag: -1, tris: getRegionTriangles(morph.topology, isBoots ? [8, 10] : [8, 0]), smooth: isBoots ? 4 : 5 },
+      { flag: 0, tris: getRegionTriangles(morph.topology, [0, 7, 8]), smooth: 6 },
     ];
     for (const bucket of buckets) {
       const verts: number[] = [];
@@ -1086,13 +1072,13 @@ function buildDrapedGarmentMesh(
       return new Uint32Array(out);
     };
     const sourceTris = torsoOnly
-      ? getMpfbRegionTriangles([0])
+      ? getRegionTriangles(mesh, [0])
       : upperBodyOnly
         ? getPonchoUpperBodyTriangles()
         : isShoulderArmor
-          ? getMpfbRegionTriangles([0, garment.name.endsWith('.R') ? 4 : 3])
+          ? getRegionTriangles(mesh, [0, garment.name.endsWith('.R') ? 4 : 3])
           : isTop
-            ? getMpfbRegionTriangles([0, 3, 4, 7, 8])
+            ? getRegionTriangles(mesh, [0, 3, 4, 7, 8])
             : mesh.skinTri;
     const transferred = transferGarmentWeights(
       { P: morph.skinPositions, T: sourceTris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
@@ -1279,10 +1265,21 @@ export function buildMpfbSurfaces(
   quality: HumanQuality = 'medium',
   drapedField?: BodyField,
   outfit?: CapturedOutfit,
+  kernel?: BodyKernel,
 ): Surfaces {
+  const activeKernel = kernel ?? getBodyKernel(params['frame.basis']);
   const blockout = mode === 'blockout';
   const palette = makePalette(params);
   const materials = makeMaterials(palette, settings.seed, settings.textures && !blockout);
+  if (!blockout && activeKernel.resolveSkinMaps) {
+    const customSkin = activeKernel.resolveSkinMaps(params, morph);
+    if (customSkin) {
+      if (customSkin.map !== undefined) materials.skin.map = customSkin.map;
+      if (customSkin.normalMap !== undefined) materials.skin.normalMap = customSkin.normalMap;
+      if (customSkin.roughnessMap !== undefined) materials.skin.roughnessMap = customSkin.roughnessMap;
+      materials.skin.needsUpdate = true;
+    }
+  }
   for (const m of [materials.skin, materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent]) {
     m.vertexColors = false;
   }
@@ -1340,12 +1337,13 @@ export function buildMpfbSurfaces(
   const headDetails = new Group();
   headDetails.name = 'head-details';
 
-  const skinGeom = buildMpfbLodSkinGeometry(morph, fitted, params, quality);
-  const exprDict = attachFacialExpressions(skinGeom, morph);
+  const skinGeom = activeKernel.buildSkinGeometry(morph, fitted, params, quality);
+  const exprDict = activeKernel.attachExpressions(skinGeom, morph);
   const skinMesh = new SkinnedMesh(skinGeom, materials.skin);
   skinMesh.name = 'body.skin';
   skinMesh.userData.part = 'skin';
-  skinMesh.userData.kernel = 'mpfb-morph-v1';
+  skinMesh.userData.kernel = morph.editLine.kernel;
+  skinMesh.userData.basis = activeKernel.id;
   skinMesh.userData.quality = quality;
   skinMesh.updateMorphTargets();
   skinMesh.morphTargetDictionary = exprDict;
@@ -1494,6 +1492,7 @@ export function buildMpfbSurfaces(
 }
 
 function resolveDrapedGarments(
+  kernel: BodyKernel,
   morph: MorphEvaluation,
   params: HumanParams,
   quality: HumanQuality = 'medium',
@@ -1532,7 +1531,7 @@ function resolveDrapedGarments(
   if (topStyle === 'none' && bottomStyle === 'none' && cloakStyle === 'none' && armorStyle === 'none' && bootStyle === 'none') {
     return { garments: [] };
   }
-  const mesh = loadMpfbMesh();
+  const mesh = morph.topology;
   const wardrobeReq = {
     bottomStyle,
     topStyle,
@@ -1557,8 +1556,8 @@ function resolveDrapedGarments(
 
   let garments: DrapedGarmentResult[];
   let field: BodyField | undefined;
-  if (hasDetailMorphOverrides(params)) {
-    const baseMorph = evaluateMpfbMorph(stripDetailMorphOverrides(params), { maxStep });
+  if (kernel.id === 'mpfb' && hasDetailMorphOverrides(params)) {
+    const baseMorph = kernel.evaluateMorph(stripDetailMorphOverrides(params), { maxStep });
     const baseBundle = drapeFullWardrobe(baseMorph, mesh.skinTri, wardrobeReq);
     garments = transferWardrobeToMorph(baseBundle, baseMorph, morph, mesh.skinTri, mesh.regions);
     field = needsField ? new BodyField(morph.skinPositions, mesh.skinTri, 0.018, 0.14) : undefined;
@@ -1621,14 +1620,23 @@ function buildMpfbEditLine(
 
   const steps = [...morph.editLine.steps, rigStep, ...garmentSteps];
   return {
-    kernel: 'mpfb-morph-v1',
+    kernel: morph.editLine.kernel,
     totalSteps: Math.max(7, steps.length),
     evaluatedSteps: steps.length,
     steps,
   };
 }
 
-/** Full initial build of an MPFB morph-kernel human (morphology + 123-bone rig + surfaces). */
+function diagnosticBreastInfluence(params: HumanParams, fitted: FittedMpfbSkeleton): number {
+  if (!fitted.bones.some((b) => b.kind === 'breast')) return 0;
+  const fem = 1 - Math.min(1, Math.max(0, params['body.gender']));
+  const bust = Math.min(1, Math.max(0, params['body.chestShape']));
+  const femaleFactor = Math.max(fem, bust > 0.25 ? Math.min(1, (bust - 0.25) / 0.45) : 0);
+  if (femaleFactor <= 0.05) return 0;
+  return Math.min(1, femaleFactor * (0.25 + 0.75 * bust));
+}
+
+/** Full initial build of a parametric human using the `BodyKernel` selected by `params['frame.basis']`. */
 export function buildMpfbHuman(
   params: HumanParams,
   mode: SurfaceMode,
@@ -1637,25 +1645,26 @@ export function buildMpfbHuman(
 ): MpfbBuildBundle {
   const quality: HumanQuality = options.quality ?? 'medium';
   const clothQuality: HumanQuality = options.clothQuality ?? quality;
-  const morph = evaluateMpfbMorph(params, { maxStep: options.maxStep });
-  const breastInf = breastInfluenceFor(params);
-  const fitted = fitMpfbSkeleton(morph.skinPositions, breastInf);
-  const liveRig = buildLiveMpfbRig(fitted, morph.heightM);
+  const kernel = getBodyKernel(params['frame.basis']);
+  const morph = kernel.evaluateMorph(params, { maxStep: options.maxStep });
+  const fitted = kernel.fitSkeleton(morph, params);
+  const breastInf = diagnosticBreastInfluence(params, fitted);
+  const liveRig = kernel.buildLiveRig(fitted, morph.heightM);
   const skeleton = buildMpfbBuiltSkeleton(liveRig);
   const anatomy = buildAnatomyAdapter(params, morph, liveRig);
   const isGuide = mode === 'mannequin' || mode === 'stick';
   const { garments: drapedGarments, field: drapedField } = isGuide
     ? { garments: [] as DrapedGarmentResult[], field: undefined }
-    : resolveDrapedGarments(morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
+    : resolveDrapedGarments(kernel, morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
   const surfaces = isGuide
     ? buildMannequinSurfaces(anatomy, skeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
-    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit);
+    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit, kernel);
   const editLine = buildMpfbEditLine(morph, fitted, breastInf, drapedGarments);
 
-  return { morph, fitted, liveRig, skeleton, anatomy, surfaces, editLine };
+  return { kernel, morph, fitted, liveRig, skeleton, anatomy, surfaces, editLine };
 }
 
-/** Rebuild an existing MPFB human in-place on parameter change, keeping the persistent 123-bone skeleton & pose. */
+/** Rebuild an existing human in-place on parameter change within the same `BodyKernel`, preserving pose. */
 export function rebuildMpfbHuman(
   liveRig: LiveMpfbRig,
   existingSkeleton: BuiltSkeleton,
@@ -1666,10 +1675,11 @@ export function rebuildMpfbHuman(
 ): Omit<MpfbBuildBundle, 'liveRig' | 'skeleton'> & { skeleton: BuiltSkeleton } {
   const quality: HumanQuality = options.quality ?? 'medium';
   const clothQuality: HumanQuality = options.clothQuality ?? quality;
-  const morph = evaluateMpfbMorph(params, { maxStep: options.maxStep });
-  const breastInf = breastInfluenceFor(params);
-  const fitted = fitMpfbSkeleton(morph.skinPositions, breastInf);
-  refitLiveMpfbRig(liveRig, fitted, morph.heightM);
+  const kernel = getBodyKernel(params['frame.basis']);
+  const morph = kernel.evaluateMorph(params, { maxStep: options.maxStep });
+  const fitted = kernel.fitSkeleton(morph, params);
+  const breastInf = diagnosticBreastInfluence(params, fitted);
+  kernel.refitLiveRig(liveRig, fitted, morph.heightM);
 
   // Sync rest positions on the BuiltSkeleton view
   for (const [bid, mName] of Object.entries(BONE_ID_TO_MPFB) as [BoneId, string][]) {
@@ -1689,13 +1699,13 @@ export function rebuildMpfbHuman(
   const isGuide = mode === 'mannequin' || mode === 'stick';
   const { garments: drapedGarments, field: drapedField } = isGuide
     ? { garments: [] as DrapedGarmentResult[], field: undefined }
-    : resolveDrapedGarments(morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
+    : resolveDrapedGarments(kernel, morph, params, clothQuality, options.maxStep, Boolean(options.outfit));
   const surfaces = isGuide
     ? buildMannequinSurfaces(anatomy, existingSkeleton, quality, mode, settings, { morph, enableSkin8: enable8WeightSkinning })
-    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit);
+    : buildMpfbSurfaces(morph, fitted, liveRig, params, mode, settings, anatomy, options.wig, drapedGarments, quality, drapedField, options.outfit, kernel);
   const editLine = buildMpfbEditLine(morph, fitted, breastInf, drapedGarments);
 
-  return { morph, fitted, skeleton: existingSkeleton, anatomy, surfaces, editLine };
+  return { kernel, morph, fitted, skeleton: existingSkeleton, anatomy, surfaces, editLine };
 }
 
 /** Apply Euler degrees in model-space to a public BoneId on the 123-bone MPFB rig. */

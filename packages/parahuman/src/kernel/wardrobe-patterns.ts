@@ -13,7 +13,6 @@
 
 import { BodyField, Cloth } from './drape';
 import { inspectGarmentCoverage, type GarmentCoverageReport } from './cover';
-import { loadMpfbMesh } from './pack-reader';
 import { DEFAULT_PARAMS, type HumanParams } from '../params';
 import {
   alongArc,
@@ -181,8 +180,7 @@ export function drapePatternTrousers(
   const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
 
   const crotchY = L.crotchY;
   const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
@@ -677,8 +675,7 @@ export function drapePatternSkirt(
   const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
 
   const crotchY = L.crotchY;
   const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
@@ -956,8 +953,7 @@ export function drapePatternTabard(
 
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
 
   const crotchY = L.crotchY;
   const torsoBounds = measureTorsoBounds(bodyP, regions);
@@ -1367,8 +1363,7 @@ export function drapePatternPoncho(
 
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
 
   const crotchY = L.crotchY;
   const torsoBounds = measureTorsoBounds(bodyP, regions);
@@ -1947,8 +1942,7 @@ export function drapePatternOpenCoat(
 
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
   const hasRegions = regions.length === bodyP.length / 3;
 
   const crotchY = L.crotchY;
@@ -2278,8 +2272,7 @@ export function drapePatternApron(
 
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
   const torsoBounds = measureTorsoBounds(bodyP, regions);
   const neckBaseY = Math.min(torsoBounds ? torsoBounds.maxY : L.neckY, lm.neck[1] - 0.014 * H);
   const shoulderY = (lm.shoulderL[1] + lm.shoulderR[1]) * 0.5;
@@ -2673,8 +2666,7 @@ export function buildPatternBelt(
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
   const lm = morph.landmarks;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
   const bodyP = morph.skinPositions;
   const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
   const centerY = beltBandY
@@ -2888,8 +2880,7 @@ export function buildPatternBoots(
   const t0 = performance.now();
   const bodyP = morph.skinPositions;
   const lm = morph.landmarks;
-  const mpfb = loadMpfbMesh();
-  const regions = mpfb.regions;
+  const regions = morph.topology.regions;
   const H = morph.heightM;
 
   const style = opts.style ?? 'riding-boots';

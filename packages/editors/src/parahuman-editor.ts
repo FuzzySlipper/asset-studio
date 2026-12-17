@@ -6,6 +6,7 @@ import {
   exportVdtmProfile,
   initMpfbPacksFromUrl,
   isMpfbPackLoaded,
+  listBodyKernels,
   PARAMS,
   PARAM_GROUPS,
   POSE_PRESETS,
@@ -2315,6 +2316,46 @@ export function mountParahumanEditor(
 
     const defs = PARAMS.filter((p) => p.group === activeGroup && p.id !== 'frame.basis');
     const curParams = human ? human.params : state.params;
+
+    if (activeGroup === 'frame') {
+      const kernels = listBodyKernels();
+      if (kernels.length > 1) {
+        const kSec = document.createElement('details');
+        kSec.className = 'as-ed-section';
+        kSec.open = true;
+        const kSum = document.createElement('summary');
+        kSum.className = 'as-ed-section-title';
+        kSum.textContent = `Body Kernel (${kernels.length} registered)`;
+        const kBody = document.createElement('div');
+        kBody.className = 'as-ed-section-body';
+        const row = document.createElement('label');
+        row.className = 'as-ed-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'as-ed-label';
+        lbl.textContent = 'Anatomical basis';
+        const sel = document.createElement('select');
+        sel.className = 'as-ed-select';
+        for (const k of kernels) {
+          const opt = document.createElement('option');
+          opt.value = k.id;
+          opt.textContent = k.label;
+          opt.disabled = !k.isReady();
+          sel.appendChild(opt);
+        }
+        sel.value = human ? human.basis : String(curParams['frame.basis'] ?? 'mpfb');
+        sel.addEventListener('change', () => {
+          human?.set('frame.basis', sel.value);
+          remountWardrobe();
+          reapplyVisualOverlays();
+          renderInspector();
+          notifyChange();
+        });
+        row.append(lbl, sel);
+        kBody.appendChild(row);
+        kSec.append(kSum, kBody);
+        controlsEl.appendChild(kSec);
+      }
+    }
 
     if (activeGroup === 'style' && options.facesUrl) {
       const fSec = document.createElement('details');

@@ -8,6 +8,27 @@
  */
 
 export type { Side } from './rig/bones';
+export type { BodyBasisId } from './kernel/types';
+import type { BodyBasisId } from './kernel/types';
+
+/** Registered `frame.basis` identifiers accepted by `parameterIssues` / `coerceParam` / `sanitizeParamPatch`. */
+const VALID_BASIS_IDS = new Set<string>(['mpfb', 'hm08', 'procedural']);
+
+/** Called by `registerBodyKernel` so newly registered bases validate cleanly on `frame.basis`. */
+export function registerValidBasisId(id: string): void {
+  if (id) VALID_BASIS_IDS.add(id);
+}
+
+/** Called by `unregisterBodyKernel` when a non-builtin kernel is removed. */
+export function unregisterValidBasisId(id: string): void {
+  if (id !== 'mpfb' && id !== 'hm08' && id !== 'procedural') {
+    VALID_BASIS_IDS.delete(id);
+  }
+}
+
+function isValidBasisValue(value: unknown): value is string {
+  return typeof value === 'string' && VALID_BASIS_IDS.has(value);
+}
 
 export type ParamGroupId = 'frame' | 'body' | 'head' | 'style' | 'outfit';
 
@@ -94,7 +115,7 @@ export type ArchetypeId =
   | 'agile-rogue';
 
 export interface HumanParams {
-  'frame.basis': 'mpfb' | 'hm08' | 'procedural';
+  'frame.basis': BodyBasisId;
   'frame.height': number;
   'frame.headSize': number;
   'frame.legLength': number;
@@ -1075,6 +1096,9 @@ export function coerceParam(id: ParamId, value: unknown): ParamValue {
   if (def.kind === 'color') {
     return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : def.default;
   }
+  if (id === 'frame.basis' && isValidBasisValue(value)) {
+    return value;
+  }
   const allowed = def.options.some((option) => option.value === value);
   return allowed ? (value as string) : def.default;
 }
@@ -1105,8 +1129,17 @@ export function parameterIssues(patch: unknown): string[] {
       issues.push(`${id}: expected a number from ${def.min} to ${def.max}`);
     } else if (def.kind === 'color' && (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value))) {
       issues.push(`${id}: expected #RRGGBB`);
-    } else if (def.kind === 'enum' && !def.options.some(option => option.value === value)) {
-      issues.push(`${id}: expected ${def.options.map(option => option.value).join(', ')}`);
+    } else if (def.kind === 'enum') {
+      const valid =
+        (id === 'frame.basis' && isValidBasisValue(value)) ||
+        def.options.some((option) => option.value === value);
+      if (!valid) {
+        const expected =
+          id === 'frame.basis'
+            ? [...VALID_BASIS_IDS].join(', ')
+            : def.options.map((option) => option.value).join(', ');
+        issues.push(`${id}: expected ${expected}`);
+      }
     }
   }
   return issues;
@@ -1157,7 +1190,7 @@ export function sanitizeParamPatch(patch: unknown): {
         adjusted.push(`${id}: invalid color "${String(value)}" (ignored)`);
       }
     } else {
-      if (def.options.some((option) => option.value === value)) {
+      if ((id === 'frame.basis' && isValidBasisValue(value)) || def.options.some((option) => option.value === value)) {
         params[id] = value as string;
       } else if (id === 'style.hairStyle' && typeof value === 'string' && REMOVED_FLOATING_HAIR_STYLES.has(value)) {
         params[id] = 'bald';

@@ -3,6 +3,31 @@ import type { HumanParams } from '../params';
 
 export const MPFB_SKIN_VERTS = 13380;
 
+/**
+ * Identifier for an anatomical base-body kernel behind `frame.basis`.
+ * Built-in default is `'mpfb'`; additional kernels (e.g. `'metahuman'`, `'mhr'`,
+ * or custom studio bases) plug in via `registerBodyKernel(...)`.
+ */
+export type BodyBasisId = 'mpfb' | 'metahuman' | (string & {});
+
+/**
+ * Topology & region metadata carried on every `MorphEvaluation` so downstream
+ * cloth draping, facial expressions, hair/brow sculpting, and garment weight
+ * transfer never need to hardcode MPFB2 vertex counts or singleton pack loaders.
+ */
+export interface BodyTopology {
+  readonly basisId: BodyBasisId;
+  readonly skinVerts: number;
+  readonly renderVerts: number;
+  readonly skinTri: Uint16Array | Uint32Array;
+  readonly regions: Uint8Array;
+  /** Optional brow-ridge skin vertex chains (falls back to geometric anchors when absent). */
+  readonly browVerts?: {
+    readonly left: readonly number[];
+    readonly right: readonly number[];
+  };
+}
+
 export type EditLineStage =
   | 'base'
   | 'archetype'
@@ -38,7 +63,7 @@ export interface EditLineStep {
 }
 
 export interface EditLine {
-  kernel: 'mpfb-morph-v1';
+  kernel: string;
   totalSteps: number;
   evaluatedSteps: number;
   steps: EditLineStep[];
@@ -59,11 +84,13 @@ export interface EyePlacement {
 }
 
 export interface MorphEvaluation {
-  /** Logical 13,380 skin vertex positions (metres, Y-up, +Z front, grounded at Y=0). */
+  /** Basis topology & region metadata for this evaluation (eliminates hardcoded vertex counts downstream). */
+  topology: BodyTopology;
+  /** Logical skin vertex positions (metres, Y-up, +Z front, grounded at Y=0; length = topology.skinVerts * 3). */
   skinPositions: Float32Array;
-  /** Welded smooth normals on the 13,380 skin vertices. */
+  /** Welded smooth normals on the logical skin vertices. */
   skinNormals: Float32Array;
-  /** UV-split render positions (length = renderVerts * 3). */
+  /** UV-split render positions (length = topology.renderVerts * 3). */
   renderPositions: Float32Array;
   /** UV-split render normals copied from welded skin normals (no UV shading seams). */
   renderNormals: Float32Array;

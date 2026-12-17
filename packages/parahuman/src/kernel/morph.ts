@@ -1,5 +1,6 @@
 import type { Vector3Tuple } from 'three';
 import type { HumanParams } from '../params';
+import { MPFB_BROW_LEFT_VERTS, MPFB_BROW_RIGHT_VERTS } from './body-kernel';
 import { ensureBuiltinArchetypes } from './archetypes';
 import {
   loadMpfbDetailTargets,
@@ -968,6 +969,17 @@ export function evaluateMpfbMorph(params: HumanParams, options: EvaluateMorphOpt
   }
 
   return {
+    topology: {
+      basisId: 'mpfb',
+      skinVerts: mesh.skinVerts,
+      renderVerts: mesh.renderVerts,
+      skinTri: mesh.skinTri,
+      regions: mesh.regions,
+      browVerts: {
+        left: MPFB_BROW_LEFT_VERTS,
+        right: MPFB_BROW_RIGHT_VERTS,
+      },
+    },
     skinPositions,
     skinNormals,
     renderPositions,

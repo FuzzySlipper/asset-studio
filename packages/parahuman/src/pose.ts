@@ -312,7 +312,7 @@ export function groundSoles(root: Group, skeleton: BuiltSkeleton): void {
   const p = new Vector3();
   let lowest = Infinity;
   if (skeleton.mpfbRig) {
-    const mpfbMesh = loadMpfbMesh();
+    let fallbackMpfb: ReturnType<typeof loadMpfbMesh> | null = null;
     root.traverse((mesh) => {
       if (!(mesh instanceof SkinnedMesh)) return;
       if (mesh.userData.part === 'mannequin-foot') {
@@ -325,8 +325,9 @@ export function groundSoles(root: Group, skeleton: BuiltSkeleton): void {
       if (mesh.name !== 'body.skin') return;
       const vCount = mesh.geometry.getAttribute('position').count;
       const regions = mesh.geometry.userData.mpfbRegions as Uint8Array | undefined;
+      if (!regions && !fallbackMpfb) fallbackMpfb = loadMpfbMesh();
       for (let r = 0; r < vCount; r++) {
-        const reg = regions ? regions[r] : mpfbMesh.regions[mpfbMesh.uvMap[r]];
+        const reg = regions ? regions[r] : fallbackMpfb!.regions[fallbackMpfb!.uvMap[r]];
         if (reg !== 9 && reg !== 10) continue;
         lowest = Math.min(lowest, getSkinnedVertex8(mesh, r, p).y);
       }

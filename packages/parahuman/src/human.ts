@@ -32,7 +32,8 @@ import {
   type ExpressionWeights,
   type EyeLookState,
 } from './kernel/expressions';
-import type { EditLine } from './kernel/types';
+import { resolveBasisId, type BodyKernel } from './kernel/body-kernel';
+import type { BodyBasisId, EditLine } from './kernel/types';
 
 export type { HumanQuality, SurfaceMode } from './surfaces';
 export const MPFB_RIG_PROFILE = 'parahuman-mpfb-123-v1' as const;
@@ -100,7 +101,9 @@ export interface HumanModel {
   readonly wig?: WigSurface;
   readonly outfit?: CapturedOutfit;
   readonly portraitStance?: PortraitStance;
-  readonly rigProfile: typeof MPFB_RIG_PROFILE;
+  readonly basis: BodyBasisId;
+  readonly kernel: BodyKernel;
+  readonly rigProfile: string;
   readonly seams: readonly BodySeam[];
   readonly editLine?: EditLine;
   readonly editLineStep: number | null;
@@ -151,7 +154,8 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     receiveShadow: options.receiveShadow ?? true,
   };
   const defaults = createDefaultParams();
-  let params = resolveParams(defaults, { ...options.params, 'frame.basis': 'mpfb' });
+  const requestedBasis = resolveBasisId(options.params?.['frame.basis']);
+  let params = resolveParams(defaults, { ...options.params, 'frame.basis': requestedBasis });
   let quality: HumanQuality = options.quality ?? 'medium';
   let clothQuality: HumanQuality | undefined = options.clothQuality;
   let mode: SurfaceMode = options.surfaceMode ?? 'styled';
@@ -167,31 +171,41 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     quality,
     clothQuality,
   });
+  let activeKernel: BodyKernel = built.kernel;
   let anatomy: Anatomy = built.anatomy;
-  const skeleton: BuiltSkeleton = built.skeleton;
+  let skeleton: BuiltSkeleton = built.skeleton;
   let surfaces: Surfaces = built.surfaces;
   let editLine: EditLine | undefined = built.editLine;
 
   const root = new Group();
   root.name = 'Parahuman';
-  root.userData.rigProfile = MPFB_RIG_PROFILE;
+  root.userData.rigProfile = activeKernel.capabilities.rigProfile;
+  root.userData.bodyBasis = activeKernel.id;
   root.add(skeleton.rootBone);
 
+  const SOCKET_DEFS: readonly { id: string; bone: BoneId; x: number; y: number; z: number }[] = [
+    { id: 'hand.L', bone: 'hand.L', x: 0.02, y: 0.03, z: 0.03 },
+    { id: 'hand.R', bone: 'hand.R', x: -0.02, y: 0.03, z: 0.03 },
+    { id: 'head', bone: 'head', x: 0, y: 0.08, z: 0.01 },
+    { id: 'chest', bone: 'chest', x: 0, y: 0.03, z: 0.05 },
+  ];
   const sockets: Record<string, Object3D> = {};
-  const addSocket = (id: string, bone: BoneId, x: number, y: number, z: number) => {
+  for (const def of SOCKET_DEFS) {
     const socket = new Object3D();
-    socket.name = 'socket.' + id;
-    socket.position.set(x, y, z);
-    skeleton.bones.get(bone)?.add(socket);
-    sockets[id] = socket;
-  };
-  for (const side of ['L', 'R'] as const) {
-    addSocket('hand.' + side, `hand.${side}`, side === 'L' ? 0.02 : -0.02, 0.03, 0.03);
+    socket.name = 'socket.' + def.id;
+    socket.position.set(def.x, def.y, def.z);
+    sockets[def.id] = socket;
   }
-  addSocket('head', 'head', 0, 0.08, 0.01);
-  addSocket('chest', 'chest', 0, 0.03, 0.05);
+  function parentSocketsToSkeleton() {
+    for (const def of SOCKET_DEFS) {
+      const socket = sockets[def.id];
+      socket.removeFromParent();
+      (skeleton.bones.get(def.bone) ?? skeleton.rootBone).add(socket);
+    }
+  }
+  parentSocketsToSkeleton();
 
-  const landmarks: LandmarkInfo[] = [...anatomy.landmarks].map(([id, anchor]) => ({
+  let landmarks: LandmarkInfo[] = [...anatomy.landmarks].map(([id, anchor]) => ({
     id,
     bone: anchor.bone,
     label: id.replace(/\./g, ' '),
@@ -341,17 +355,48 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     nextEditLineStep: number | null = editLineStep,
   ) {
     const refitPortrait = stillPortrait();
-    const rebuilt = rebuildMpfbHuman(skeleton.mpfbRig!, skeleton, nextParams, nextMode, settings, {
-      maxStep: nextEditLineStep ?? undefined,
-      wig: nextWig ?? undefined,
-      outfit: nextOutfit ?? undefined,
-      quality: nextQuality,
-      clothQuality,
-    });
-    disposeSurfaces(surfaces);
-    surfaces = rebuilt.surfaces;
-    anatomy = rebuilt.anatomy;
-    editLine = rebuilt.editLine;
+    const nextBasis = resolveBasisId(nextParams['frame.basis']);
+    const basisChanged = nextBasis !== activeKernel.id;
+
+    if (basisChanged) {
+      const rebuilt = buildMpfbHuman(nextParams, nextMode, settings, {
+        maxStep: nextEditLineStep ?? undefined,
+        wig: nextWig ?? undefined,
+        outfit: nextOutfit ?? undefined,
+        quality: nextQuality,
+        clothQuality,
+      });
+      disposeSurfaces(surfaces);
+      skeleton.rootBone.removeFromParent();
+      skeleton.skeleton.dispose();
+      activeKernel = rebuilt.kernel;
+      skeleton = rebuilt.skeleton;
+      surfaces = rebuilt.surfaces;
+      anatomy = rebuilt.anatomy;
+      editLine = rebuilt.editLine;
+      root.userData.rigProfile = activeKernel.capabilities.rigProfile;
+      root.userData.bodyBasis = activeKernel.id;
+      root.add(skeleton.rootBone);
+      parentSocketsToSkeleton();
+      landmarks = [...anatomy.landmarks].map(([id, anchor]) => ({
+        id,
+        bone: anchor.bone,
+        label: id.replace(/\./g, ' '),
+      }));
+    } else {
+      const rebuilt = rebuildMpfbHuman(skeleton.mpfbRig!, skeleton, nextParams, nextMode, settings, {
+        maxStep: nextEditLineStep ?? undefined,
+        wig: nextWig ?? undefined,
+        outfit: nextOutfit ?? undefined,
+        quality: nextQuality,
+        clothQuality,
+      });
+      disposeSurfaces(surfaces);
+      surfaces = rebuilt.surfaces;
+      anatomy = rebuilt.anatomy;
+      editLine = rebuilt.editLine;
+    }
+
     params = nextParams;
     quality = nextQuality;
     mode = nextMode;
@@ -373,7 +418,9 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     sockets,
     get skeleton() { return skeleton; },
     get landmarks() { return landmarks; },
-    rigProfile: MPFB_RIG_PROFILE,
+    get basis() { return activeKernel.id; },
+    get kernel() { return activeKernel; },
+    get rigProfile() { return activeKernel.capabilities.rigProfile; },
     get params() { return { ...params }; },
     get materials() { return surfaces.materials; },
     get palette() { return surfaces.palette; },
@@ -464,8 +511,12 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       api.update({ [id]: value } as Partial<HumanParams>);
     },
     update(patch) {
-      const next = resolveParams(params, { ...patch, 'frame.basis': 'mpfb' });
-      const changed = (Object.keys(patch) as ParamId[]).filter((id) => params[id] !== next[id]);
+      const normalizedPatch: Partial<HumanParams> =
+        patch['frame.basis'] !== undefined
+          ? { ...patch, 'frame.basis': resolveBasisId(patch['frame.basis']) }
+          : patch;
+      const next = resolveParams(params, normalizedPatch);
+      const changed = (Object.keys(normalizedPatch) as ParamId[]).filter((id) => params[id] !== next[id]);
       if (!changed.length) return;
       if (changed.every((id) => MATERIAL_ONLY_PARAMS.has(id))) {
         params = next;

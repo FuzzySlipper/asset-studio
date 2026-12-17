@@ -1,12 +1,11 @@
 /**
  * Pure-TypeScript garment weight transfer, bone-folding, and 3-vertex barycentric
- * surface binding (`mhclo`-style) for the MPFB morph kernel.
+ * surface binding (`mhclo`-style) for any `BodyKernel` surface mesh.
  *
  * Adapted from MeshTailor's `rig_core.js` (MIT license) so external garments
  * (e.g., cut with MeshShears) or modular wardrobe assets rig and grade cleanly
  * across any morphed body without inflating skin tubes.
  */
-import { MPFB_SKIN_VERTS } from './types';
 
 export interface BodySurfaceIndex {
   P: Float32Array;
@@ -340,11 +339,11 @@ function triangleFrame(P: Float32Array, ia: number, ib: number, ic: number) {
 /** Bind a garment mesh to a reference 13,380-vert body so it grades automatically onto any morphed body. */
 export function bindGarmentToBody(
   refSkinPositions: Float32Array,
-  skinTri: Uint16Array,
+  skinTri: Uint16Array | Uint32Array,
   garmentPositions: Float32Array,
 ): GarmentBinding {
-  if (refSkinPositions.length !== MPFB_SKIN_VERTS * 3) {
-    throw new Error(`Expected ${MPFB_SKIN_VERTS} skin vertices`);
+  if (refSkinPositions.length === 0 || refSkinPositions.length % 3 !== 0) {
+    throw new Error(`Expected non-empty xyz skin positions (got length ${refSkinPositions.length})`);
   }
   const S = buildBodySurfaceIndex(refSkinPositions, skinTri);
   const n = garmentPositions.length / 3;

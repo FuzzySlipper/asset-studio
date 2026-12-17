@@ -623,7 +623,7 @@ export interface LiveMpfbRig {
   restWorldQuat: ReadonlyMap<string, Quaternion>;
   /** World rest matrix per bone (column-major). */
   restWorldCol: ReadonlyMap<string, number[]>;
-  compiledRules: CompiledRules;
+  compiledRules: CompiledRules | null;
   bodyHeightM: number;
   fitted: FittedMpfbSkeleton;
 }
@@ -797,6 +797,7 @@ export function resetLiveMpfbRig(live: LiveMpfbRig): void {
  */
 export function applyTwistAndHelperSolve(live: LiveMpfbRig): void {
   live.rootBone.updateMatrixWorld(true);
+  if (!live.compiledRules) return;
   // Work in character-local space (factor out any parent/scene transform above rootBone)
   const rootParentInv = live.rootBone.parent
     ? live.rootBone.parent.matrixWorld.clone().invert()
