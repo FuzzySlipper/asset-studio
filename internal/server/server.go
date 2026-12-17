@@ -393,6 +393,7 @@ func (s *Server) handleParahumanPack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/packs/")
+	w.Header().Set("Cache-Control", "no-cache")
 	serveConfinedFile(w, r, s.parahumanPacks, rel)
 }
 

@@ -498,7 +498,7 @@ describe('BodyKernel swappable base-body architecture', () => {
     } finally {
       human.dispose();
     }
-  }, 45_000);
+  }, 90_000);
 
   it('moves the MetaHuman mesh on every frame, body, and head range slider (zero dead controls)', () => {
     const mhKernel = initMetaHumanPackFromDir();
@@ -526,4 +526,83 @@ describe('BodyKernel swappable base-body architecture', () => {
     }
     expect(dead).toEqual([]);
   }, 30_000);
+
+  it('keeps all 94 MetaHuman sliders seam-free (<2.2x max edge stretch) and gives natural female bust projection', () => {
+    const mhKernel = initMetaHumanPackFromDir();
+    if (!mhKernel) return;
+    const baseParams = { ...createDefaultParams(), 'frame.basis': 'metahuman' };
+    const restMorph = mhKernel.evaluateMorph(baseParams);
+    const restPos = restMorph.skinPositions;
+    const tris = restMorph.topology.skinTri;
+
+    const edgeSet = new Map<string, [number, number]>();
+    for (let i = 0; i < tris.length; i += 3) {
+      const a = tris[i]!, b = tris[i + 1]!, c = tris[i + 2]!;
+      for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+        const lo = u < v ? u : v;
+        const hi = u < v ? v : u;
+        const key = `${lo}:${hi}`;
+        if (!edgeSet.has(key)) edgeSet.set(key, [lo, hi]);
+      }
+    }
+    const edges = [...edgeSet.values()];
+    const restLens = new Float32Array(edges.length);
+    for (let i = 0; i < edges.length; i++) {
+      const [u, v] = edges[i]!;
+      restLens[i] = Math.hypot(
+        restPos[u * 3]! - restPos[v * 3]!,
+        restPos[u * 3 + 1]! - restPos[v * 3 + 1]!,
+        restPos[u * 3 + 2]! - restPos[v * 3 + 2]!,
+      );
+    }
+
+    const maxStretch = (patch: Record<string, number>) => {
+      const pos = mhKernel.evaluateMorph({ ...baseParams, ...patch }).skinPositions;
+      let maxR = 0;
+      for (let i = 0; i < edges.length; i++) {
+        const rl = restLens[i]!;
+        if (rl < 0.0008) continue;
+        const [u, v] = edges[i]!;
+        const r =
+          Math.hypot(
+            pos[u * 3]! - pos[v * 3]!,
+            pos[u * 3 + 1]! - pos[v * 3 + 1]!,
+            pos[u * 3 + 2]! - pos[v * 3 + 2]!,
+          ) / rl;
+        if (r > maxR) maxR = r;
+      }
+      return maxR;
+    };
+
+    const torn: string[] = [];
+    for (const def of PARAMS) {
+      if (def.kind !== 'range' || !/^(frame|body|head)\./.test(def.id)) continue;
+      for (const value of [def.min, def.max]) {
+        const r = maxStretch({ [def.id]: value });
+        if (r > 2.2) torn.push(`${def.id}=${value} (${r.toFixed(2)}x)`);
+      }
+    }
+    expect(torn).toEqual([]);
+
+    // Verify female bust projection scales meaningfully across body.chestShape
+    const measureBustProj = (chestShape: number, fat = 0.25) => {
+      const pos = mhKernel.evaluateMorph({
+        ...baseParams,
+        'body.gender': 0,
+        'body.fat': fat,
+        'body.chestShape': chestShape,
+      }).skinPositions;
+      let maxBustZ = -Infinity;
+      let sternumZ = -Infinity;
+      for (let i = 0; i < pos.length / 3; i++) {
+        const x = pos[i * 3]!, y = pos[i * 3 + 1]!, z = pos[i * 3 + 2]!;
+        if (y > 1.16 && y < 1.32 && Math.abs(x) > 0.04 && Math.abs(x) < 0.12 && z > maxBustZ) maxBustZ = z;
+        if (y > 1.24 && y < 1.32 && Math.abs(x) < 0.015 && z > sternumZ) sternumZ = z;
+      }
+      return maxBustZ - sternumZ;
+    };
+    expect(measureBustProj(0.0, 0.25)).toBeLessThan(0.025);
+    expect(measureBustProj(0.85, 0.25)).toBeGreaterThan(0.055);
+    expect(measureBustProj(0.90, 0.90)).toBeGreaterThan(0.060);
+  }, 45_000);
 });

@@ -686,6 +686,21 @@ for (let v = 0; v < medTopo.skinVerts; v++) {
 }
 
 const shoulderHalfW = Math.abs(shL[0] - shR[0]) * 0.5;
+// Measure true female breast apex directly from f_med_nrw front chest surface (instead of spine_04 guess!)
+const fChestPos = hasMacroGrid ? archetypes.f_nrw.lodPos[1] : medData.basePositions;
+let bestBreastZ = -Infinity;
+let breastApexL = [shoulderHalfW * 0.42, chestPos[1] + 0.09, chestPos[2] + 0.11];
+for (let v = 0; v < medTopo.skinVerts; v++) {
+  const x = fChestPos[v * 3];
+  const y = fChestPos[v * 3 + 1];
+  const z = fChestPos[v * 3 + 2];
+  if (x > 0.045 && x < 0.135 && y > chestPos[1] + 0.01 && y < shL[1] - 0.03 && z > bestBreastZ) {
+    bestBreastZ = z;
+    breastApexL = [x, y, z];
+  }
+}
+const breastApexR = [-breastApexL[0], breastApexL[1], breastApexL[2]];
+
 const landmarks = {
   pelvis: pelvisPos,
   spine: spinePos,
@@ -709,8 +724,8 @@ const landmarks = {
   ankleR: bonePos('foot_r'),
   toeL: bonePos('ball_l'),
   toeR: bonePos('ball_r'),
-  breastL: [shoulderHalfW * 0.52, chestPos[1] + 0.03, chestPos[2] + 0.11],
-  breastR: [-shoulderHalfW * 0.52, chestPos[1] + 0.03, chestPos[2] + 0.11],
+  breastL: breastApexL,
+  breastR: breastApexR,
 };
 
 const medOut = path.join(outDir, 'metahuman.aspack');
