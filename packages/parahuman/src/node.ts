@@ -7,6 +7,11 @@ import {
   setSyncMpfbPackLoader,
   type MpfbPackName,
 } from './kernel/pack-reader.js';
+import {
+  METAHUMAN_PACK_REL_PATH,
+  registerExternalBodyPack,
+} from './kernel/metahuman-kernel.js';
+import type { BodyKernel } from './kernel/body-kernel.js';
 import { readWigSurface, type WigSurface } from './mesh/wig.js';
 
 export interface ReferenceWigEntry {
@@ -131,4 +136,30 @@ export async function initMpfbPacksFromDir(
     }
   }
   return resolvedDir;
+}
+
+/**
+ * Node.js loader reading an external body `.aspack` (`parahuman-external-body/1`)
+ * from an explicit file path and registering its `BodyKernel`.
+ */
+export function initExternalBodyPackFromFile(filePath: string): BodyKernel {
+  const bytes = new Uint8Array(fs.readFileSync(path.resolve(filePath)));
+  return registerExternalBodyPack(bytes);
+}
+
+/**
+ * Probe and register the optional local MetaHuman `.aspack` (`bases/metahuman.aspack`)
+ * from the resolved packs directory. Returns `null` if not extracted yet.
+ */
+export function initMetaHumanPackFromDir(dir?: string): BodyKernel | null {
+  let resolvedDir: string;
+  try {
+    resolvedDir = resolveNodePackDir(dir);
+  } catch {
+    if (!dir) return null;
+    resolvedDir = path.resolve(dir);
+  }
+  const cand = path.join(resolvedDir, METAHUMAN_PACK_REL_PATH);
+  if (!fs.existsSync(cand)) return null;
+  return initExternalBodyPackFromFile(cand);
 }

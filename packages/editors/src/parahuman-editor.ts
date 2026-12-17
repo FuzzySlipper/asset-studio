@@ -4,6 +4,7 @@ import {
   createHuman,
   EXPRESSION_NAMES,
   exportVdtmProfile,
+  initMetaHumanPackFromUrl,
   initMpfbPacksFromUrl,
   isMpfbPackLoaded,
   listBodyKernels,
@@ -2869,6 +2870,9 @@ export function mountParahumanEditor(
       if (!isMpfbPackLoaded('mesh') && options.packsUrl) {
         statusEl.textContent = 'Fetching MPFB2 binary packs…';
         await initMpfbPacksFromUrl(options.packsUrl);
+      }
+      if (options.packsUrl) {
+        await initMetaHumanPackFromUrl(options.packsUrl).catch(() => null);
       }
       if (disposed) return;
       human = createHuman({

@@ -100,7 +100,21 @@ human.set('frame.basis', 'metahuman');         // switch right back
 Even before binding every slider to a native morph target, `createExternalBodyKernel` automatically applies landmark- and region-aware proportion deformations for `frame.height`, `frame.headSize`, `frame.legLength`, `frame.torsoLength`, `frame.armLength`, `body.shoulderWidth`, `body.chestWidth`, `body.chestDepth`, `body.waistWidth`, and `body.hipWidth`, and scales the skeleton rest pose to match.
 
 ### Parahuman Editor UI Integration
-When only the built-in `mpfb` kernel is registered, the Parahuman Editor hides the basis picker to avoid clutter. As soon as a second kernel is registered via `registerBodyKernel(...)`, a **Body Kernel** selector automatically appears at the top of the **Frame** tab for live A/B inspection.
+When only the built-in `mpfb` kernel is registered, the Parahuman Editor hides the basis picker to avoid clutter. As soon as a second kernel is registered via `registerBodyKernel(...)` — including auto-discovery of the optional local `bases/metahuman.aspack` pack via `initMetaHumanPackFromUrl(packsUrl)` — a **Body Kernel** selector automatically appears at the top of the **Frame** tab for live A/B inspection.
+
+---
+
+## MetaHuman Base Extraction (Local UE Install)
+
+If Unreal Engine 5.6+ is installed locally (with the `MetaHumanCoreTechLib` plugin), extract its unified archetype DNA (`body_head_combined.dna`, LOD1 = 13,575 verts / 84 anatomical bones) into a local gitignored `.aspack` with pure Node:
+
+```bash
+pnpm --filter @asset-studio/parahuman extract-metahuman
+# or pass an explicit DNA path:
+pnpm --filter @asset-studio/parahuman extract-metahuman -- --dna /path/to/body_head_combined.dna --lod 1
+```
+
+This writes `packages/parahuman-data/packs/bases/metahuman.aspack` (gitignored under `packages/parahuman-data/packs/`). Load it in Node with `initMetaHumanPackFromDir()` from `@asset-studio/parahuman/node` or over HTTP with `initMetaHumanPackFromUrl('/parahuman-data/packs')`.
 
 ---
 

@@ -18,7 +18,7 @@ import {
   type ExternalBoneSpec,
   type ExternalSparseTarget,
 } from '../src/index.js';
-import { initMpfbPacksFromDir } from '../src/node.js';
+import { initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node.js';
 
 // Polyfill minimal FileReader for Three.js GLTFExporter in Node
 if (typeof globalThis.FileReader === 'undefined') {
@@ -271,6 +271,7 @@ describe('BodyKernel swappable base-body architecture', () => {
 
   afterEach(() => {
     unregisterBodyKernel('synthetic-alt');
+    unregisterBodyKernel('metahuman');
   });
 
   it('registers MPFB2 as default kernel and resolves legacy basis aliases cleanly', () => {
@@ -418,4 +419,62 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(hasBodyKernel('synthetic-alt')).toBe(false);
     expect(parameterIssues({ 'frame.basis': 'synthetic-alt' }).length).toBeGreaterThan(0);
   }, 20_000);
+
+  it('loads real extracted MetaHuman DNA pack (when present), drapes full outfit, poses, and exports GLB', async () => {
+    const mhKernel = initMetaHumanPackFromDir();
+    if (!mhKernel) return; // Optional local UE pack not present on this machine
+
+    expect(mhKernel.id).toBe('metahuman');
+    expect(hasBodyKernel('metahuman')).toBe(true);
+
+    const human = createHuman({
+      quality: 'low',
+      textures: false,
+      params: {
+        'frame.basis': 'metahuman',
+        'frame.height': 1.78,
+        'body.shoulderWidth': 1.06,
+        'outfit.top': 'tunic',
+        'outfit.bottom': 'trousers',
+        'outfit.shoes': 'boots',
+      },
+    });
+
+    try {
+      expect(human.basis).toBe('metahuman');
+      expect(human.rigProfile).toMatch(/^parahuman-metahuman-\d+-v1$/);
+      const skinVertCount = human.meshes['body.skin'].geometry.getAttribute('position').count;
+      expect(skinVertCount).toBeGreaterThan(10000);
+      expect(skinVertCount).not.toBe(MPFB_SKIN_VERTS);
+
+      const crown = human.getLandmarkWorld('crown');
+      expect(crown.y).toBeGreaterThan(1.72);
+      expect(crown.y).toBeLessThan(1.84);
+
+      const clothKeys = Object.keys(human.meshes).filter((k) => k.startsWith('garment.'));
+      expect(clothKeys.length).toBeGreaterThanOrEqual(3);
+      for (const k of clothKeys) {
+        const attr = human.meshes[k].geometry.getAttribute('position');
+        expect(attr.count).toBeGreaterThan(50);
+        for (let i = 0; i < Math.min(attr.count, 100); i++) {
+          expect(Number.isFinite(attr.getX(i))).toBe(true);
+          expect(Number.isFinite(attr.getY(i))).toBe(true);
+          expect(Number.isFinite(attr.getZ(i))).toBe(true);
+        }
+      }
+
+      human.setPose('a-pose');
+      human.setExpression('mouth_smile', 0.6);
+      const glb = await human.exportGLB();
+      expect(glb.byteLength).toBeGreaterThan(100_000);
+      expect(new TextDecoder().decode(new Uint8Array(glb, 0, 4))).toBe('glTF');
+
+      // Live A/B switch MetaHuman -> MPFB2
+      human.set('frame.basis', 'mpfb');
+      expect(human.basis).toBe('mpfb');
+      expect(human.rigProfile).toBe(MPFB_RIG_PROFILE);
+    } finally {
+      human.dispose();
+    }
+  }, 30_000);
 });

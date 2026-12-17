@@ -37,6 +37,14 @@ export {
   type ExternalSparseTarget,
 } from './external-body-kernel';
 export {
+  EXTERNAL_BODY_PACK_FORMAT,
+  METAHUMAN_PACK_REL_PATH,
+  initExternalBodyPackFromUrl,
+  initMetaHumanPackFromUrl,
+  registerExternalBodyPack,
+  unpackExternalBodyPack,
+} from './metahuman-kernel';
+export {
   loadMpfbDetailTargets,
   loadMpfbLowProxy,
   loadMpfbMacroTargets,

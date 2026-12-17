@@ -556,10 +556,42 @@ export function buildMpfbEyebrows(
       });
     }
   } else {
-    // Topology-agnostic fallback for alternate base bodies without explicit brow vertex chains
+    // Topology-agnostic fallback for alternate base bodies without explicit brow vertex chains:
+    // snap each arch station directly onto the front-facing head skin surface + subtle loft.
     const anchors = measureFaceAnchors(P, morph);
+    const regions = morph.topology.regions;
+    const nVerts = morph.topology.skinVerts;
+    const headFrontVerts: number[] = [];
+    for (let v = 0; v < nVerts; v++) {
+      if (regions[v] === 1 && P[v * 3 + 2] > anchors.eyeZ - 0.025 && N[v * 3 + 2] > 0.25) {
+        headFrontVerts.push(v);
+      }
+    }
+    const snapBrow = (tx: number, ty: number, fallbackZ: number, side: number): { p: [number, number, number]; n: [number, number, number] } => {
+      let best = -1;
+      let bestD2 = Infinity;
+      for (const v of headFrontVerts) {
+        const dx = P[v * 3] - tx;
+        const dy = P[v * 3 + 1] - ty;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = v;
+        }
+      }
+      if (best < 0 || bestD2 > 0.0004) {
+        return { p: [tx, ty, fallbackZ], n: [side * 0.25, 0.15, 0.95] };
+      }
+      const nx = N[best * 3], ny = N[best * 3 + 1], nz = N[best * 3 + 2];
+      const lift = 0.0014 * headScale;
+      return {
+        p: [tx + nx * lift, ty + ny * lift, P[best * 3 + 2] + nz * lift],
+        n: [nx, ny, nz],
+      };
+    };
+
     const steps = quality === 'low' ? 7 : 11;
-    const browY = anchors.eyeY + anchors.headH * 0.088;
+    const browY = anchors.eyeY + anchors.headH * 0.095;
     for (const side of [1, -1] as const) {
       const pts: [number, number, number][] = [];
       const nrms: [number, number, number][] = [];
@@ -567,9 +599,10 @@ export function buildMpfbEyebrows(
         const t = k / (steps - 1);
         const x = side * (anchors.eyeX * (0.38 + t * 1.18));
         const y = browY + Math.sin(t * Math.PI) * (0.0045 * headScale + archLift);
-        const z = anchors.eyeZ + (0.016 - t * t * 0.014) * headScale;
-        pts.push([x, y, z]);
-        nrms.push([side * 0.25 * t, 0.15, 0.95]);
+        const fallbackZ = anchors.eyeZ + (0.024 - t * t * 0.014) * headScale;
+        const hit = snapBrow(x, y, fallbackZ, side);
+        pts.push(hit.p);
+        nrms.push(hit.n);
       }
       builder.addSculptedLock({
         pts,
