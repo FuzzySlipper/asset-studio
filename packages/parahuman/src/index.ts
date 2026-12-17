@@ -80,3 +80,18 @@ export {
   type WeightedChoice,
 } from './archetype';
 export * from './orbit/index';
+export {
+  extractForegroundMask,
+  fitReferenceImages,
+  renderFitDiagnostic,
+  renderSyntheticReferenceView,
+  type DiagnosticPanelData,
+  type ExtractedSilhouette,
+  type GapSample,
+  type RefFitOptions,
+  type RefFitResult,
+  type RefLandmark2D,
+  type RefViewFitMetrics,
+  type RefViewInput,
+  type RefViewKind,
+} from './ref-fit';

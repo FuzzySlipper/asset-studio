@@ -4,20 +4,31 @@ import readline from 'node:readline';
 import {
   createHuman,
   exportVdtmProfile,
+  fitReferenceImages,
   PARAM_BY_ID,
   PORTRAIT_STANCE,
   PRESETS,
   presetParams,
+  renderFitDiagnostic,
   sanitizeParamPatch,
   snapshot,
+  type BodyBasisId,
   type HumanModel,
   type HumanParams,
   type HumanQuality,
+  type ParamId,
   type PoseName,
   type PoseSpec,
+  type RefLandmark2D,
+  type RefViewInput,
   type SurfaceMode,
 } from '@asset-studio/parahuman';
-import { initMpfbPacksFromDir, listReferenceWigs, loadReferenceWig } from '@asset-studio/parahuman/node';
+import {
+  initMetaHumanPackFromDir,
+  initMpfbPacksFromDir,
+  listReferenceWigs,
+  loadReferenceWig,
+} from '@asset-studio/parahuman/node';
 import {
   blendArtOverSkin,
   decodeLineSet,
@@ -86,6 +97,11 @@ let cachedHuman: HumanModel | null = null;
 async function ensurePacks(explicitDir?: string): Promise<string> {
   if (!packsDir) {
     packsDir = await initMpfbPacksFromDir(explicitDir);
+    try {
+      initMetaHumanPackFromDir(packsDir);
+    } catch {
+      // Optional MetaHuman pack not present
+    }
   }
   return packsDir;
 }
@@ -449,6 +465,128 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         shadeEdges: measured.shadeEdges,
       };
       return { out: writeFileEnsuringDir(outPath, JSON.stringify(next, null, 2) + '\n'), definition: measured.definition, fieldScales: measured.fieldScales };
+    }
+
+    case 'parahuman.fit_ref': {
+      await ensurePacks(typeof params.packsDir === 'string' ? params.packsDir : undefined);
+      const views: RefViewInput[] = [];
+      let lmByView: Record<string, Record<string, RefLandmark2D>> = {};
+      if (typeof params.landmarksPath === 'string' && params.landmarksPath) {
+        const rawLm = JSON.parse(fs.readFileSync(params.landmarksPath, 'utf8')) as Record<string, unknown>;
+        if (rawLm.front || rawLm.side || rawLm.back) {
+          lmByView = rawLm as Record<string, Record<string, RefLandmark2D>>;
+        } else {
+          lmByView = { front: rawLm as Record<string, RefLandmark2D> };
+        }
+      }
+      const addView = (kind: 'front' | 'side' | 'back', filePath: unknown) => {
+        if (typeof filePath !== 'string' || !filePath) return;
+        const bytes = new Uint8Array(fs.readFileSync(filePath));
+        const img = decodePng(bytes);
+        views.push({
+          kind,
+          image: img,
+          facing:
+            kind === 'side' && (params.sideFacing === 'left' || params.sideFacing === 'right')
+              ? params.sideFacing
+              : 'auto',
+          landmarks: lmByView[kind],
+        });
+      };
+      addView('front', params.front);
+      addView('side', params.side);
+      addView('back', params.back);
+      if (views.length === 0) {
+        throw new Error('parahuman.fit_ref requires at least one of params.front, params.side, or params.back');
+      }
+
+      const cfg = resolveRequestedParams(params);
+      const baseMerged: Record<string, unknown> = { ...cfg.params };
+      const pinnedIds: ParamId[] = [];
+      if (params.pins && typeof params.pins === 'object') {
+        const pinObj = params.pins as Record<string, unknown>;
+        const sanitizedPins = sanitizeParamPatch(pinObj);
+        for (const [k, v] of Object.entries(sanitizedPins.params)) {
+          baseMerged[k] = v;
+          pinnedIds.push(k as ParamId);
+        }
+      }
+      if (Array.isArray(params.pinned)) {
+        for (const k of params.pinned) {
+          if (typeof k === 'string' && PARAM_BY_ID.has(k as ParamId) && !pinnedIds.includes(k as ParamId)) {
+            pinnedIds.push(k as ParamId);
+          }
+        }
+      }
+      const basis =
+        typeof params.basis === 'string' && params.basis
+          ? (params.basis as BodyBasisId)
+          : (baseMerged['frame.basis'] as BodyBasisId | undefined);
+      const fitQuality: 1 | 2 | 3 =
+        params.fitQuality === 1 || params.fitQuality === 3 ? params.fitQuality : 2;
+      const result = fitReferenceImages(views, {
+        basis,
+        baseParams: baseMerged as Partial<HumanParams>,
+        pinned: pinnedIds,
+        clothed: Boolean(params.clothed),
+        projection: params.projection === 'perspective' ? 'perspective' : 'ortho',
+        fovDeg: typeof params.fovDeg === 'number' ? params.fovDeg : undefined,
+        quality: fitQuality,
+        fitHead: params.fitHead !== false,
+      });
+
+      let outRecipePath: string | undefined;
+      if (typeof params.out === 'string' && params.out) {
+        const recipeDoc = {
+          version: 1,
+          preset: cfg.preset,
+          basis: result.basis,
+          params: result.params,
+          fitMeta: {
+            overallIou: result.overallIou,
+            meanGapMm: result.meanGapMm,
+            within4mmPct: result.within4mmPct,
+            fittedPose: result.fittedPose,
+            views: result.views.map((v) => ({
+              kind: v.kind,
+              iou: v.iou,
+              headIou: v.headIou,
+              meanGapMm: v.meanGapMm,
+              p95GapMm: v.p95GapMm,
+              within4mmPct: v.within4mmPct,
+            })),
+          },
+        };
+        outRecipePath = writeFileEnsuringDir(params.out, JSON.stringify(recipeDoc, null, 2) + '\n');
+      }
+
+      let diagOutPath: string | undefined;
+      if (typeof params.diagOut === 'string' && params.diagOut) {
+        const diagImg = renderFitDiagnostic(result, 512);
+        diagOutPath = writeFileEnsuringDir(params.diagOut, encodePng(diagImg));
+      }
+
+      return {
+        basis: result.basis,
+        overallIou: result.overallIou,
+        meanGapMm: result.meanGapMm,
+        within4mmPct: result.within4mmPct,
+        fittedPose: result.fittedPose,
+        evaluations: result.evaluations,
+        elapsedMs: result.elapsedMs,
+        views: result.views.map((v) => ({
+          kind: v.kind,
+          iou: v.iou,
+          headIou: v.headIou,
+          meanGapMm: v.meanGapMm,
+          p95GapMm: v.p95GapMm,
+          within4mmPct: v.within4mmPct,
+        })),
+        deltaParams: result.deltaParams,
+        params: result.params,
+        out: outRecipePath,
+        diagOut: diagOutPath,
+      };
     }
 
     case 'proc_mesh.build': {

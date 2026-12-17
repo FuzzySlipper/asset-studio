@@ -450,7 +450,7 @@ func runFeed(args []string) error {
 }
 
 func runParahuman(args []string) error {
-	const usage = "usage: studio parahuman <presets|inspect|export-glb|export-vdtm> [flags]"
+	const usage = "usage: studio parahuman <presets|inspect|export-glb|export-vdtm|fit-ref> [flags]"
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -639,8 +639,127 @@ func runParahuman(args []string) error {
 			out["out"], out["glbBytes"], out["triangles"], out["bones"])
 		return nil
 
+	case "fit-ref":
+		fs := flag.NewFlagSet("parahuman fit-ref", flag.ExitOnError)
+		frontPath := fs.String("front", "", "Front reference/concept PNG path")
+		sidePath := fs.String("side", "", "Optional side profile reference PNG path")
+		backPath := fs.String("back", "", "Optional back reference PNG path")
+		sideFacing := fs.String("side-facing", "auto", "Side view facing direction (auto|right|left)")
+		basis := fs.String("basis", "", "Body kernel basis (mpfb|metahuman; defaults to recipe/mpfb)")
+		preset := fs.String("preset", "mpfb-wayfarer", "Starting Parahuman preset ID")
+		recipeJSON := fs.String("recipe", "", "Optional starting parahuman.json recipe")
+		landmarksPath := fs.String("landmarks", "", "Optional 2D landmarks JSON file")
+		pinsRaw := fs.String("pin", "", "Comma-separated pinned params (e.g. frame.height=1.72,body.gender=0)")
+		clothed := fs.Bool("clothed", false, "Clothed concept-art mode (tolerates garment/hair volume)")
+		projection := fs.String("projection", "ortho", "Camera projection (ortho|perspective)")
+		fovDeg := fs.Float64("fov", 35, "Perspective FOV degrees (when --projection perspective)")
+		fitQuality := fs.Int("quality", 2, "Optimizer thoroughness (1=fast, 2=balanced, 3=thorough)")
+		noHead := fs.Bool("no-head", false, "Skip Stage 3 head/face slider fitting")
+		outPath := fs.String("out", "", "Output fitted recipe JSON path")
+		diagOut := fs.String("diag-out", "", "Optional diagnostic mm-gap overlay PNG path")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(subArgs)
+
+		if *frontPath == "" && *sidePath == "" && *backPath == "" {
+			return fmt.Errorf("at least one of --front, --side, or --back is required")
+		}
+		rpcParams := map[string]any{
+			"preset":     *preset,
+			"sideFacing": *sideFacing,
+			"clothed":    *clothed,
+			"projection": *projection,
+			"fovDeg":     *fovDeg,
+			"fitQuality": *fitQuality,
+			"fitHead":    !*noHead,
+		}
+		if *frontPath != "" {
+			rpcParams["front"] = *frontPath
+		}
+		if *sidePath != "" {
+			rpcParams["side"] = *sidePath
+		}
+		if *backPath != "" {
+			rpcParams["back"] = *backPath
+		}
+		if *basis != "" {
+			rpcParams["basis"] = *basis
+		}
+		if *landmarksPath != "" {
+			rpcParams["landmarksPath"] = *landmarksPath
+		}
+		if *outPath != "" {
+			rpcParams["out"] = *outPath
+		}
+		if *diagOut != "" {
+			rpcParams["diagOut"] = *diagOut
+		}
+		if *recipeJSON != "" {
+			raw, err := os.ReadFile(*recipeJSON)
+			if err != nil {
+				return fmt.Errorf("read recipe %s: %w", *recipeJSON, err)
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				return fmt.Errorf("parse recipe %s: %w", *recipeJSON, err)
+			}
+			if p, ok := cfg["preset"].(string); ok && p != "" {
+				rpcParams["preset"] = p
+			}
+			if pr, ok := cfg["params"]; ok && pr != nil {
+				rpcParams["params"] = pr
+			}
+		}
+		if strings.TrimSpace(*pinsRaw) != "" {
+			pins := map[string]any{}
+			var pinnedKeys []string
+			for _, tok := range strings.Split(*pinsRaw, ",") {
+				tok = strings.TrimSpace(tok)
+				if tok == "" {
+					continue
+				}
+				if eq := strings.IndexByte(tok, '='); eq > 0 {
+					k := strings.TrimSpace(tok[:eq])
+					vStr := strings.TrimSpace(tok[eq+1:])
+					var fv float64
+					if _, err := fmt.Sscanf(vStr, "%f", &fv); err == nil {
+						pins[k] = fv
+					} else {
+						pins[k] = vStr
+					}
+					pinnedKeys = append(pinnedKeys, k)
+				} else {
+					pinnedKeys = append(pinnedKeys, tok)
+				}
+			}
+			rpcParams["pins"] = pins
+			rpcParams["pinned"] = pinnedKeys
+		}
+
+		var out map[string]any
+		if err := worker.Call(ctx, "parahuman.fit_ref", rpcParams, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		asFloat := func(v any) float64 {
+			if f, ok := v.(float64); ok {
+				return f
+			}
+			return 0
+		}
+		fmt.Printf("Fitted Parahuman (%v): IoU=%.1f%% | meanGap=%.1fmm | <4mm=%.1f%% (%v evals, %vms)\n",
+			out["basis"], asFloat(out["overallIou"])*100, asFloat(out["meanGapMm"]), asFloat(out["within4mmPct"]), out["evaluations"], out["elapsedMs"])
+		if p, ok := out["out"].(string); ok && p != "" {
+			fmt.Printf("  Recipe:     %s\n", p)
+		}
+		if d, ok := out["diagOut"].(string); ok && d != "" {
+			fmt.Printf("  Diagnostic: %s\n", d)
+		}
+		return nil
+
 	default:
-		return fmt.Errorf("unknown parahuman subcommand %q (expected presets|inspect|export-vdtm)", sub)
+		return fmt.Errorf("unknown parahuman subcommand %q (expected presets|inspect|export-glb|export-vdtm|fit-ref)", sub)
 	}
 }
 

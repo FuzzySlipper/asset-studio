@@ -14,6 +14,7 @@ import {
   PRESETS,
   presetParams,
   sanitizeParamPatch,
+  type BodyBasisId,
   type ExpressionName,
   type ExpressionWeights,
   type HumanModel,
@@ -46,6 +47,10 @@ import {
 
 export { applyHatCrownTuck, fetchMergedWardrobeIndex, fetchWardrobeIndex, loadWardrobePiece, mountWardrobeOnHuman, WARDROBE_SLOTS };
 export type { BuiltinWardrobeSlot, HairPolicy, WardrobeAttachSpec, WardrobeIndex, WardrobeIndexEntry, WardrobeSlot } from './parahuman-wardrobe';
+import {
+  createRefFitPanelState,
+  renderRefFitPanel,
+} from './parahuman-ref-fit-panel';
 import {
   applyFaceLayersLive,
   createFaceCompositorState,
@@ -434,6 +439,7 @@ export function mountParahumanEditor(
   let disposed = false;
   let rafId = 0;
 
+  const refFitState = createRefFitPanelState();
   // Embedded NeDO WebGPU Cloth Testing Lab (mirrors Motion Studio's Cloth Lab)
   let clothSwayEnabled = false;
   let clothServerRunner: ParahumanClothLabServerRunner | null = null;
@@ -2246,6 +2252,7 @@ export function mountParahumanEditor(
     tabsEl.innerHTML = '';
     const extraTabs = [
       { id: 'closet', label: 'Closet' },
+      { id: 'reffit', label: 'Ref Fit' },
       { id: 'cloth', label: 'Cloth Lab' },
       { id: 'portrait', label: 'Portrait' },
       { id: 'wardrobe', label: 'Wardrobe' },
@@ -2269,6 +2276,29 @@ export function mountParahumanEditor(
     controlsEl.innerHTML = '';
     if (activeGroup === 'closet') {
       renderClosetTab();
+      return;
+    }
+    if (activeGroup === 'reffit') {
+      renderRefFitPanel(controlsEl, refFitState, {
+        getBasis: () => (human?.basis ?? state.params['frame.basis'] ?? 'mpfb') as BodyBasisId,
+        getCurrentParams: () => ({ ...(human?.params ?? state.params) } as HumanParams),
+        referenceUrl: options.referenceUrl,
+        onApplyPatch: (patch) => {
+          if (!human) return;
+          human.update(patch);
+          state.params = { ...human.params };
+          remountWardrobe();
+          reapplyVisualOverlays();
+          notifyChange();
+        },
+        onStatus: (msg) => {
+          statusEl.textContent = msg;
+          statusEl.style.display = '';
+        },
+        onRerender: () => {
+          if (activeGroup === 'reffit') renderInspector();
+        },
+      });
       return;
     }
     if (activeGroup === 'cloth') {
