@@ -304,7 +304,8 @@ export function mountParahumanEditor(
   container.innerHTML = `
     <div class="as-ed-shell">
       <div class="as-ed-toolbar">
-        <strong class="as-ed-title">Parahuman (MPFB2)</strong>
+        <strong class="as-ed-title">Parahuman</strong>
+        <select class="as-ed-select" data-role="basis" aria-label="Body Kernel" title="Switch anatomical body kernel"></select>
         <select class="as-ed-select" data-role="preset" aria-label="Preset"></select>
         <select class="as-ed-select" data-role="surface" aria-label="Surface">
           <option value="styled">Styled</option>
@@ -339,7 +340,7 @@ export function mountParahumanEditor(
         <div class="as-ed-viewport" data-role="stage">
           <img class="as-ed-ref" data-role="ref" style="display:none" alt="Reference overlay" />
           <div class="as-ed-labels" data-role="labels"></div>
-          <div class="as-ed-status" data-role="status">Loading MPFB2 packs…</div>
+          <div class="as-ed-status" data-role="status">Loading body packs…</div>
         </div>
         <aside class="as-ed-sidebar">
           <div class="as-ed-tabs" data-role="tabs"></div>
@@ -353,6 +354,7 @@ export function mountParahumanEditor(
   const labelsEl = container.querySelector<HTMLDivElement>('[data-role="labels"]')!;
   const statusEl = container.querySelector<HTMLDivElement>('[data-role="status"]')!;
   const refImg = container.querySelector<HTMLImageElement>('[data-role="ref"]')!;
+  const basisEl = container.querySelector<HTMLSelectElement>('[data-role="basis"]')!;
   const presetEl = container.querySelector<HTMLSelectElement>('[data-role="preset"]')!;
   const surfaceEl = container.querySelector<HTMLSelectElement>('[data-role="surface"]')!;
   const qualityEl = container.querySelector<HTMLSelectElement>('[data-role="quality"]')!;
@@ -2318,46 +2320,6 @@ export function mountParahumanEditor(
     const defs = PARAMS.filter((p) => p.group === activeGroup && p.id !== 'frame.basis');
     const curParams = human ? human.params : state.params;
 
-    if (activeGroup === 'frame') {
-      const kernels = listBodyKernels();
-      if (kernels.length > 1) {
-        const kSec = document.createElement('details');
-        kSec.className = 'as-ed-section';
-        kSec.open = true;
-        const kSum = document.createElement('summary');
-        kSum.className = 'as-ed-section-title';
-        kSum.textContent = `Body Kernel (${kernels.length} registered)`;
-        const kBody = document.createElement('div');
-        kBody.className = 'as-ed-section-body';
-        const row = document.createElement('label');
-        row.className = 'as-ed-row';
-        const lbl = document.createElement('span');
-        lbl.className = 'as-ed-label';
-        lbl.textContent = 'Anatomical basis';
-        const sel = document.createElement('select');
-        sel.className = 'as-ed-select';
-        for (const k of kernels) {
-          const opt = document.createElement('option');
-          opt.value = k.id;
-          opt.textContent = k.label;
-          opt.disabled = !k.isReady();
-          sel.appendChild(opt);
-        }
-        sel.value = human ? human.basis : String(curParams['frame.basis'] ?? 'mpfb');
-        sel.addEventListener('change', () => {
-          human?.set('frame.basis', sel.value);
-          remountWardrobe();
-          reapplyVisualOverlays();
-          renderInspector();
-          notifyChange();
-        });
-        row.append(lbl, sel);
-        kBody.appendChild(row);
-        kSec.append(kSum, kBody);
-        controlsEl.appendChild(kSec);
-      }
-    }
-
     if (activeGroup === 'style' && options.facesUrl) {
       const fSec = document.createElement('details');
       fSec.className = 'as-ed-section';
@@ -2865,16 +2827,32 @@ export function mountParahumanEditor(
     }
   };
 
+  const refreshBasisDropdown = () => {
+    const kernels = listBodyKernels();
+    basisEl.innerHTML = '';
+    for (const k of kernels) {
+      const opt = document.createElement('option');
+      opt.value = k.id;
+      opt.textContent = k.id === 'mpfb' ? 'MPFB2' : k.id === 'metahuman' ? 'MetaHuman' : k.label;
+      opt.title = k.label;
+      opt.disabled = !k.isReady();
+      basisEl.appendChild(opt);
+    }
+    basisEl.value = human ? human.basis : String(state.params['frame.basis'] ?? 'mpfb');
+  };
+  refreshBasisDropdown();
+
   async function boot(): Promise<void> {
     try {
       if (!isMpfbPackLoaded('mesh') && options.packsUrl) {
-        statusEl.textContent = 'Fetching MPFB2 binary packs…';
+        statusEl.textContent = 'Fetching body packs…';
         await initMpfbPacksFromUrl(options.packsUrl);
       }
       if (options.packsUrl) {
         await initMetaHumanPackFromUrl(options.packsUrl).catch(() => null);
       }
       if (disposed) return;
+      refreshBasisDropdown();
       human = createHuman({
         params: state.params,
         quality: state.quality,
@@ -2883,6 +2861,7 @@ export function mountParahumanEditor(
         textures: true,
         seed: 1,
       });
+      refreshBasisDropdown();
       human.setPose(state.pose);
       scene.add(human.root);
       frameView('full');
@@ -2910,12 +2889,25 @@ export function mountParahumanEditor(
   }
   void boot();
 
+  basisEl.addEventListener('change', () => {
+    stopClothLab();
+    const nextBasis = basisEl.value;
+    state.params = { ...state.params, 'frame.basis': nextBasis };
+    human?.set('frame.basis', nextBasis);
+    remountWardrobe();
+    reapplyVisualOverlays();
+    renderInspector();
+    notifyChange();
+  });
+
   presetEl.addEventListener('change', () => {
     stopClothLab();
     setClothesHidden(false, { skipUpdate: true });
     state.preset = presetEl.value;
-    const p = presetParams(presetEl.value);
+    const activeBasis = human ? human.basis : state.params['frame.basis'];
+    const p = { ...presetParams(presetEl.value), 'frame.basis': activeBasis };
     human?.update(p);
+    refreshBasisDropdown();
     remountWardrobe();
     reapplyVisualOverlays();
     renderInspector();
@@ -3181,6 +3173,7 @@ export function mountParahumanEditor(
         };
         state.params = merged;
         human?.update(merged);
+        refreshBasisDropdown();
       }
       state.garmentTextures = next.garmentTextures ? { ...next.garmentTextures } : undefined;
       state.garmentTints = next.garmentTints ? { ...next.garmentTints } : undefined;

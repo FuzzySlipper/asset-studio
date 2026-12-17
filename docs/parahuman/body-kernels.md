@@ -100,7 +100,7 @@ human.set('frame.basis', 'metahuman');         // switch right back
 Even before binding every slider to a native morph target, `createExternalBodyKernel` automatically applies landmark- and region-aware proportion deformations for `frame.height`, `frame.headSize`, `frame.legLength`, `frame.torsoLength`, `frame.armLength`, `body.shoulderWidth`, `body.chestWidth`, `body.chestDepth`, `body.waistWidth`, and `body.hipWidth`, and scales the skeleton rest pose to match.
 
 ### Parahuman Editor UI Integration
-When only the built-in `mpfb` kernel is registered, the Parahuman Editor hides the basis picker to avoid clutter. As soon as a second kernel is registered via `registerBodyKernel(...)` — including auto-discovery of the optional local `bases/metahuman.aspack` pack via `initMetaHumanPackFromUrl(packsUrl)` — a **Body Kernel** selector automatically appears at the top of the **Frame** tab for live A/B inspection.
+The upper-left toolbar of the Parahuman Editor displays a **Body Kernel** dropdown (`MPFB2`, `MetaHuman`, etc.) populated from `listBodyKernels()`. On boot, the editor automatically probes `<packsUrl>/bases/metahuman.aspack` via `initMetaHumanPackFromUrl(packsUrl)` so users can live-toggle between MPFB2 and MetaHuman from any tab.
 
 ---
 

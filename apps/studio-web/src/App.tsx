@@ -1159,7 +1159,7 @@ export function App() {
             [
               ['editor-style', '🎨', 'Style & Drift'],
               ['editor-imggen', '🪄', 'Image Gen'],
-              ['editor-parahuman', '🧍', 'Parahuman (MPFB2)'],
+              ['editor-parahuman', '🧍', 'Parahuman'],
               ['editor-motion', '🏃', 'Motion & Rigging'],
             ] as const
           ).map(([id, icon, label]) => (
