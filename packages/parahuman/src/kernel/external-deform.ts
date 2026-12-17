@@ -570,6 +570,42 @@ export function deformPointPreScale(
       }
     }
 
+    // Continuous pelvis/hip/waist/belly/glutes field across BOTH torso (region 0) AND upper legs (regions 7/8)
+    // so there is zero step/shelf along the pelvis-to-thigh bone boundary at high fat/belly/glutes!
+    if (region === 0 || isLegL || isLegR) {
+      const wHip = gauss(py - m.pelvisY, m.baseHeightM * 0.11);
+      const wWaist = gauss(py - effWaistY, m.baseHeightM * 0.085);
+      const wChest = region === 0 ? gauss(py - m.chestY, m.baseHeightM * 0.095) : 0;
+      const torsoMidZ = m.headCenterZ;
+
+      const xScale =
+        1 +
+        (hipW - 1) * wHip +
+        (waistW - 1) * wWaist +
+        (chWidth - 1) * wChest * (1 - lateralMask * 0.45);
+      const zScale =
+        1 +
+        (hipD - 1) * wHip +
+        (waistW - 1) * 0.65 * wWaist +
+        (chDepth - 1) * wChest * (1 - lateralMask * 0.45);
+      px *= xScale;
+      pz = torsoMidZ + (pz - torsoMidZ) * zScale;
+
+      // Belly & stomach tone (anterior lower torso, fades smoothly onto upper front thigh)
+      const bellyY = (m.pelvisY + effWaistY) * 0.5;
+      if (Math.abs(belly) > 1e-4 || Math.abs(stomachTone) > 1e-4) {
+        const wB = gauss(py - bellyY, m.baseHeightM * 0.085) * gauss(rawX, 0.14) * smoothstep(0.0, 0.08, rawZ);
+        pz += belly * 0.085 * wB - stomachTone * 0.022 * wB;
+      }
+
+      // Glutes (posterior pelvis, fades smoothly onto upper rear thigh)
+      if (Math.abs(glutes) > 1e-4) {
+        const wG = gauss(py - (m.pelvisY - 0.02), m.baseHeightM * 0.09) * gauss(rawX, 0.17) * smoothstep(0.0, -0.07, rawZ);
+        pz -= glutes * 0.055 * wG;
+        px *= 1 + glutes * 0.06 * wG;
+      }
+    }
+
     if (isNeck || (isHead && bodyMask > 1e-4)) {
       const nGirth = clamp(params['body.neckGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.genderDelta * 0.06 + ctx.muscleEff * 0.06 + ctx.fatEff * 0.08);
       const nW = clamp(params['body.neckWidth'] ?? 1, 0.80, 1.25) * nGirth;
@@ -582,39 +618,6 @@ export function deformPointPreScale(
         pz -= nape * 0.022 * wN;
       }
     } else if (region === 0) {
-      // Torso bands (chest/waist/hip width & depth; shoulder width handled continuously above)
-      const wHip = gauss(py - m.pelvisY, m.baseHeightM * 0.10);
-      const wWaist = gauss(py - effWaistY, m.baseHeightM * 0.085);
-      const wChest = gauss(py - m.chestY, m.baseHeightM * 0.095);
-      const torsoMidZ = m.headCenterZ;
-
-      const xScale =
-        1 +
-        (hipW - 1) * wHip +
-        (waistW - 1) * wWaist +
-        (chWidth - 1) * wChest * (1 - lateralMask * 0.45);
-      const zScale =
-        1 +
-        (hipD - 1) * wHip +
-        (waistW - 1) * 0.65 * wWaist +
-        (chDepth - 1) * wChest;
-      px *= xScale;
-      pz = torsoMidZ + (pz - torsoMidZ) * zScale;
-
-      // Belly & stomach tone (anterior lower torso)
-      const bellyY = (m.pelvisY + effWaistY) * 0.5;
-      if (Math.abs(belly) > 1e-4 || Math.abs(stomachTone) > 1e-4) {
-        const wB = gauss(py - bellyY, m.baseHeightM * 0.085) * gauss(rawX, 0.13) * smoothstep(0.0, 0.08, rawZ);
-        pz += belly * 0.085 * wB - stomachTone * 0.022 * wB;
-      }
-
-      // Glutes (posterior pelvis)
-      if (Math.abs(glutes) > 1e-4) {
-        const wG = gauss(py - (m.pelvisY - 0.02), m.baseHeightM * 0.085) * gauss(rawX, 0.16) * smoothstep(0.0, -0.07, rawZ);
-        pz -= glutes * 0.055 * wG;
-        px *= 1 + glutes * 0.06 * wG;
-      }
-
       // Pectorals (upper anterior chest)
       if (Math.abs(pecs) > 1e-4) {
         const wP = gauss(py - (m.chestY + 0.045), m.baseHeightM * 0.060) * gauss(rawX, 0.14) * smoothstep(0.02, 0.09, rawZ);
@@ -735,9 +738,6 @@ export function deformPointPreScale(
       const hi = side > 0 ? m.hipL : m.hipR;
       const kn = side > 0 ? m.kneeL : m.kneeR;
       const an = side > 0 ? m.ankleL : m.ankleR;
-
-      const hipShiftX = side * (hipW - 1) * Math.abs(hi[0]) * smoothstep(m.kneeY, m.hipY, py);
-      px += hipShiftX;
 
       if (isLegL || isLegR) {
         const legGirth = clamp(params['body.legGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.16 + ctx.muscleEff * 0.10);
