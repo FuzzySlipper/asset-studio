@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
+  createDefaultParams,
   createExternalBodyKernel,
   createHuman,
   getBodyKernel,
@@ -9,6 +10,7 @@ import {
   MPFB_RIG_PROFILE,
   MPFB_SKIN_VERTS,
   mpfbBodyKernel,
+  PARAMS,
   parameterIssues,
   registerBodyKernel,
   resolveBasisId,
@@ -298,11 +300,7 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(sanitizeParamPatch({ 'frame.basis': 'synthetic-alt' }).params['frame.basis']).toBe('synthetic-alt');
 
     const supported = getSupportedParamsForBasis('synthetic-alt');
-    expect(supported).not.toBe('all');
-    if (supported !== 'all') {
-      expect(supported.has('body.muscle')).toBe(true);
-      expect(supported.has('frame.height')).toBe(true);
-    }
+    expect(supported).toBe('all');
 
     const human = createHuman({
       quality: 'low',
@@ -443,9 +441,33 @@ describe('BodyKernel swappable base-body architecture', () => {
     try {
       expect(human.basis).toBe('metahuman');
       expect(human.rigProfile).toMatch(/^parahuman-metahuman-\d+-v1$/);
-      const skinVertCount = human.meshes['body.skin'].geometry.getAttribute('position').count;
-      expect(skinVertCount).toBeGreaterThan(10000);
-      expect(skinVertCount).not.toBe(MPFB_SKIN_VERTS);
+      const lowTriCount = (human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3;
+      expect(lowTriCount).toBe(9190);
+
+      // Verify medium (27k tris) and full raw MetaHuman LOD0 high (108.8k tris!) quality switching
+      human.setQuality('medium');
+      const medTriCount = (human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3;
+      expect(medTriCount).toBe(27146);
+
+      human.setQuality('high');
+      const highTriCount = (human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3;
+      expect(highTriCount).toBe(108820);
+
+      // Switch back to low for fast assertions + GLB export
+      human.setQuality('low');
+
+      // Verify head.size keeps eyes locked to head bone with zero vertical drift
+      const eyeOffsetAt = (hs: number) => {
+        human.set('frame.headSize', hs);
+        const eyeW = human.getLandmarkWorld('eye.L');
+        const headW = human.getLandmarkWorld('head.center');
+        return eyeW.y - headW.y;
+      };
+      const dySmall = eyeOffsetAt(0.86);
+      const dyLarge = eyeOffsetAt(1.14);
+      // Scaled head should keep eye-to-head-center ratio strictly proportional (no pop-out drift)
+      expect(Math.abs(dyLarge - dySmall)).toBeLessThan(0.015);
+      human.set('frame.headSize', 1.0);
 
       const crown = human.getLandmarkWorld('crown');
       expect(crown.y).toBeGreaterThan(1.72);
@@ -476,5 +498,32 @@ describe('BodyKernel swappable base-body architecture', () => {
     } finally {
       human.dispose();
     }
+  }, 45_000);
+
+  it('moves the MetaHuman mesh on every frame, body, and head range slider (zero dead controls)', () => {
+    const mhKernel = initMetaHumanPackFromDir();
+    if (!mhKernel) return;
+    const baseParams = { ...createDefaultParams(), 'frame.basis': 'metahuman' };
+    const baseP = mhKernel.evaluateMorph(baseParams).skinPositions;
+
+    const maxMove = (patch: Record<string, number>) => {
+      const P = mhKernel.evaluateMorph({ ...baseParams, ...patch }).skinPositions;
+      let max = 0;
+      for (let i = 0; i < P.length; i += 3) {
+        const d = Math.hypot(P[i] - baseP[i], P[i + 1] - baseP[i + 1], P[i + 2] - baseP[i + 2]);
+        if (d > max) max = d;
+      }
+      return max;
+    };
+
+    const dead: string[] = [];
+    for (const def of PARAMS) {
+      if (def.kind !== 'range' || !/^(frame|body|head)\./.test(def.id)) continue;
+      const ends = def.default === def.min ? [def.max] : [def.min, def.max];
+      for (const value of ends) {
+        if (maxMove({ [def.id]: value }) < 0.0005) dead.push(`${def.id}=${value}`);
+      }
+    }
+    expect(dead).toEqual([]);
   }, 30_000);
 });

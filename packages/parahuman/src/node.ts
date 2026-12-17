@@ -8,9 +8,12 @@ import {
   type MpfbPackName,
 } from './kernel/pack-reader.js';
 import {
+  METAHUMAN_LOD_REL_PATHS,
   METAHUMAN_PACK_REL_PATH,
   registerExternalBodyPack,
+  unpackExternalBodyLod,
 } from './kernel/metahuman-kernel.js';
+import { attachExternalKernelLod } from './kernel/external-body-kernel.js';
 import type { BodyKernel } from './kernel/body-kernel.js';
 import { readWigSurface, type WigSurface } from './mesh/wig.js';
 
@@ -149,7 +152,8 @@ export function initExternalBodyPackFromFile(filePath: string): BodyKernel {
 
 /**
  * Probe and register the optional local MetaHuman `.aspack` (`bases/metahuman.aspack`)
- * from the resolved packs directory. Returns `null` if not extracted yet.
+ * along with its companion Low (LOD2) and High (LOD0 cinema) `.aspack` meshes when present.
+ * Returns `null` if not extracted yet.
  */
 export function initMetaHumanPackFromDir(dir?: string): BodyKernel | null {
   let resolvedDir: string;
@@ -161,5 +165,13 @@ export function initMetaHumanPackFromDir(dir?: string): BodyKernel | null {
   }
   const cand = path.join(resolvedDir, METAHUMAN_PACK_REL_PATH);
   if (!fs.existsSync(cand)) return null;
-  return initExternalBodyPackFromFile(cand);
+  const kernel = initExternalBodyPackFromFile(cand);
+  for (const q of ['low', 'high'] as const) {
+    const lodPath = path.join(resolvedDir, METAHUMAN_LOD_REL_PATHS[q]);
+    if (fs.existsSync(lodPath)) {
+      const unpacked = unpackExternalBodyLod(new Uint8Array(fs.readFileSync(lodPath)));
+      attachExternalKernelLod(kernel, unpacked.quality, unpacked.mesh);
+    }
+  }
+  return kernel;
 }

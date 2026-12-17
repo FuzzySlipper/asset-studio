@@ -1,0 +1,840 @@
+/**
+ * Universal anatomical landmark-driven parametric deformation engine for any `ExternalBodyPack`
+ * (MetaHuman LOD0–2, MHR, or custom studio base bodies).
+ *
+ * Translates all 94 canonical `frame.*`, `body.*`, and `head.*` sliders using the exact same
+ * deterministic `deformPoint()` transform for:
+ *   - canonical skin positions (`evaluateMorph`),
+ *   - multi-LOD render meshes (`low` / `medium` / `high` in `buildSkinGeometry`),
+ *   - landmarks & eye centers (`eyeL` / `eyeR`), and
+ *   - fitted skeleton rest matrices (`fitSkeleton`),
+ * guaranteeing zero eyeball/socket drift and full bone-to-skin alignment across every slider.
+ */
+import type { Vector3Tuple } from 'three';
+import type { HumanParams } from '../params';
+import type { EyePlacement } from './types';
+
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const smoothstep = (e0: number, e1: number, x: number): number => {
+  const t = clamp01((x - e0) / (e1 - e0 || 1e-6));
+  return t * t * (3 - 2 * t);
+};
+const gauss = (d: number, sigma: number): number => {
+  const s = sigma > 1e-6 ? sigma : 1e-6;
+  const r = d / s;
+  return Math.exp(-r * r);
+};
+
+export interface BaseBodyMetrics {
+  baseMinY: number;
+  baseHeightM: number;
+  // Grounded (y - baseMinY) canonical landmark coordinates
+  ankleY: number;
+  kneeY: number;
+  hipY: number;
+  pelvisY: number;
+  waistY: number;
+  chestY: number;
+  neckY: number;
+  headY: number;
+  crownY: number;
+  headCenterZ: number;
+  headH: number;
+  headHalfW: number;
+  eyeL: Vector3Tuple;
+  eyeR: Vector3Tuple;
+  eyeY: number;
+  eyeX: number;
+  eyeZ: number;
+  noseTip: Vector3Tuple;
+  jaw: Vector3Tuple;
+  breastL: Vector3Tuple;
+  breastR: Vector3Tuple;
+  shoulderL: Vector3Tuple;
+  shoulderR: Vector3Tuple;
+  elbowL: Vector3Tuple;
+  elbowR: Vector3Tuple;
+  wristL: Vector3Tuple;
+  wristR: Vector3Tuple;
+  hipL: Vector3Tuple;
+  hipR: Vector3Tuple;
+  kneeL: Vector3Tuple;
+  kneeR: Vector3Tuple;
+  ankleL: Vector3Tuple;
+  ankleR: Vector3Tuple;
+  toeL: Vector3Tuple;
+  toeR: Vector3Tuple;
+  baseGenderBias: number;
+}
+
+export function measureBaseBodyMetrics(
+  basePositions: Float32Array,
+  skinVerts: number,
+  landmarks: Record<string, Vector3Tuple>,
+  eyeL: EyePlacement,
+  eyeR: EyePlacement,
+  basisId: string,
+): BaseBodyMetrics {
+  let baseMinY = Infinity;
+  let baseMaxY = -Infinity;
+  for (let i = 0; i < skinVerts; i++) {
+    const y = basePositions[i * 3 + 1];
+    if (y < baseMinY) baseMinY = y;
+    if (y > baseMaxY) baseMaxY = y;
+  }
+  const baseHeightM = Math.max(0.5, baseMaxY - baseMinY);
+  const g = (pt: Vector3Tuple | undefined, fb: Vector3Tuple): Vector3Tuple =>
+    pt ? [pt[0], pt[1] - baseMinY, pt[2]] : fb;
+
+  const ankleL = g(landmarks.ankleL, [0.1, baseHeightM * 0.045, 0]);
+  const ankleR = g(landmarks.ankleR, [-0.1, baseHeightM * 0.045, 0]);
+  const kneeL = g(landmarks.kneeL, [0.1, baseHeightM * 0.27, 0]);
+  const kneeR = g(landmarks.kneeR, [-0.1, baseHeightM * 0.27, 0]);
+  const hipL = g(landmarks.hipL, [0.095, baseHeightM * 0.52, 0]);
+  const hipR = g(landmarks.hipR, [-0.095, baseHeightM * 0.52, 0]);
+  const pelvis = g(landmarks.pelvis, [0, baseHeightM * 0.54, 0]);
+  const spine = g(landmarks.spine, [0, baseHeightM * 0.62, 0]);
+  const chest = g(landmarks.chest, [0, baseHeightM * 0.74, 0]);
+  const neck = g(landmarks.neck, [0, baseHeightM * 0.83, 0]);
+  const head = g(landmarks.head, [0, baseHeightM * 0.92, 0]);
+  const crown = g(landmarks.crown, [0, baseHeightM, 0]);
+  const jaw = g(landmarks.jaw, [0, neck[1] + baseHeightM * 0.03, 0.08]);
+  const eL = g(eyeL.center, [0.031, neck[1] + baseHeightM * 0.09, 0.08]);
+  const eR = g(eyeR.center, [-0.031, neck[1] + baseHeightM * 0.09, 0.08]);
+  const noseTip = g(landmarks.noseTip, [0, (eL[1] + jaw[1]) * 0.52, Math.max(eL[2], eR[2]) + 0.03]);
+  const shoulderL = g(landmarks.shoulderL, [0.16, baseHeightM * 0.80, 0]);
+  const shoulderR = g(landmarks.shoulderR, [-0.16, baseHeightM * 0.80, 0]);
+  const elbowL = g(landmarks.elbowL, [0.30, baseHeightM * 0.67, 0]);
+  const elbowR = g(landmarks.elbowR, [-0.30, baseHeightM * 0.67, 0]);
+  const wristL = g(landmarks.wristL, [0.42, baseHeightM * 0.58, 0.08]);
+  const wristR = g(landmarks.wristR, [-0.42, baseHeightM * 0.58, 0.08]);
+  const toeL = g(landmarks.toeL, [0.12, 0.01, 0.12]);
+  const toeR = g(landmarks.toeR, [-0.12, 0.01, 0.12]);
+  const breastL = g(landmarks.breastL, [0.075, chest[1] + 0.02, chest[2] + 0.11]);
+  const breastR = g(landmarks.breastR, [-0.075, chest[1] + 0.02, chest[2] + 0.11]);
+
+  const headH = Math.max(0.14, crown[1] - jaw[1]);
+  const headHalfW = headH * 0.38;
+
+  return {
+    baseMinY,
+    baseHeightM,
+    ankleY: (ankleL[1] + ankleR[1]) * 0.5,
+    kneeY: (kneeL[1] + kneeR[1]) * 0.5,
+    hipY: (hipL[1] + hipR[1]) * 0.5,
+    pelvisY: pelvis[1],
+    waistY: Math.max(pelvis[1] + 0.05, Math.min(chest[1] - 0.05, (pelvis[1] + chest[1]) * 0.52)),
+    chestY: chest[1],
+    neckY: neck[1],
+    headY: head[1],
+    crownY: crown[1],
+    headCenterZ: head[2],
+    headH,
+    headHalfW,
+    eyeL: eL,
+    eyeR: eR,
+    eyeY: (eL[1] + eR[1]) * 0.5,
+    eyeX: Math.abs(eL[0] - eR[0]) * 0.5,
+    eyeZ: (eL[2] + eR[2]) * 0.5,
+    noseTip,
+    jaw,
+    breastL,
+    breastR,
+    shoulderL,
+    shoulderR,
+    elbowL,
+    elbowR,
+    wristL,
+    wristR,
+    hipL,
+    hipR,
+    kneeL,
+    kneeR,
+    ankleL,
+    ankleR,
+    toeL,
+    toeR,
+    // MetaHuman archetype base is neutral/feminine (~0.35), synthetic bases ~0.5
+    baseGenderBias: basisId === 'metahuman' ? 0.35 : 0.5,
+  };
+}
+
+export interface ExternalDeformContext {
+  m: BaseBodyMetrics;
+  params: HumanParams;
+  // Vertical piecewise-linear knot arrays (strictly increasing in Y)
+  yIn: number[];
+  yOut: number[];
+  warpedNeckY: number;
+  headScale: number;
+  // Effective macro-derived offsets
+  genderDelta: number; // -1 (fem) .. +1 (masc)
+  muscleEff: number;
+  fatEff: number;
+  ageDelta: number;
+  bustVol: number;
+  // Arm segment multipliers
+  upperArmScale: number;
+  forearmScale: number;
+  // Final uniform stature normalization (filled after canonical skin pass)
+  finalMinY: number;
+  finalScale: number;
+  targetHeightM: number;
+}
+
+const ARCHETYPE_MACROS: Record<
+  string,
+  { muscle?: number; fat?: number; sh?: number; hip?: number; waist?: number; head?: number }
+> = {
+  neutral: {},
+  'heroic-warrior': { muscle: 0.45, sh: 0.08, waist: -0.05, head: -0.03 },
+  'stout-innkeeper': { fat: 0.42, waist: 0.12, hip: 0.08, sh: 0.04 },
+  soldier: { muscle: 0.25, sh: 0.04, waist: -0.03 },
+  'heroic-dancer': { muscle: 0.12, fat: -0.18, waist: -0.08, hip: 0.04 },
+  'heroic-fae': { fat: -0.22, sh: -0.05, waist: -0.08, head: 0.03 },
+  'agile-rogue': { muscle: 0.15, fat: -0.15, sh: 0.02, waist: -0.05 },
+};
+
+export function createExternalDeformContext(m: BaseBodyMetrics, params: HumanParams): ExternalDeformContext {
+  const arch = ARCHETYPE_MACROS[params['body.archetype'] ?? 'neutral'] ?? {};
+  const gender = clamp01(params['body.gender'] ?? 0.5);
+  const genderDelta = (gender - m.baseGenderBias) * 1.45;
+  const ageDelta = ((params['body.age'] ?? 0.5) - 0.5) * 2;
+  const muscleEff = clamp((params['body.muscle'] ?? 0.5) - 0.5 + (params['body.heroicMuscle'] ?? 0) * 0.75 + (arch.muscle ?? 0), -0.6, 1.4);
+  const fatEff = clamp((params['body.fat'] ?? 0.25) - 0.25 + (arch.fat ?? 0) + Math.max(0, ageDelta) * 0.08, -0.4, 1.1);
+  const propDelta = (params['body.proportions'] ?? 0.5) - 0.5;
+  const bustVol = (params['body.chestShape'] ?? 0.18) - 0.18 + (params['body.hourglass'] ?? 0) * 0.35 - Math.max(0, genderDelta) * 0.22;
+
+  // Vertical segment length multipliers (piecewise-linear Y warp)
+  const legM = clamp(params['frame.legLength'] ?? 1, 0.85, 1.15) * (1 + propDelta * 0.04);
+  const shinM = legM * clamp(params['frame.shinLength'] ?? 1, 0.85, 1.15);
+  const thighM = legM * clamp(params['frame.thighLength'] ?? 1, 0.85, 1.15);
+  const pelvisM = clamp(params['frame.pelvisHeight'] ?? 1, 0.85, 1.15);
+  const torsoM = clamp(params['frame.torsoLength'] ?? 1, 0.85, 1.15);
+  const lowTorsoM = torsoM * clamp(params['frame.lowerTorsoLength'] ?? 1, 0.85, 1.15);
+  const upTorsoM = torsoM * clamp(params['frame.upperTorsoLength'] ?? 1, 0.85, 1.15);
+  const neckM = clamp(params['frame.neckLength'] ?? 1, 0.80, 1.20);
+
+  // Ensure strictly monotone base knots
+  const k0 = 0;
+  const k1 = Math.max(k0 + 0.02, m.ankleY);
+  const k2 = Math.max(k1 + 0.05, m.kneeY);
+  const k3 = Math.max(k2 + 0.05, m.hipY);
+  const k4 = Math.max(k3 + 0.02, m.pelvisY);
+  const k5 = Math.max(k4 + 0.04, m.waistY);
+  const k6 = Math.max(k5 + 0.05, m.chestY);
+  const k7 = Math.max(k6 + 0.04, m.neckY);
+  const k8 = Math.max(k7 + 0.08, m.crownY);
+
+  const yIn = [k0, k1, k2, k3, k4, k5, k6, k7, k8];
+  const yOut = [0];
+  const segM = [1.0, shinM, thighM, pelvisM, lowTorsoM, upTorsoM, neckM, 1.0];
+  for (let i = 0; i < segM.length; i++) {
+    yOut.push(yOut[i] + (yIn[i + 1] - yIn[i]) * segM[i]);
+  }
+
+  const headScale = clamp(
+    (params['frame.headSize'] ?? 1) * (1 - propDelta * 0.06 + (arch.head ?? 0)),
+    0.80,
+    1.22,
+  );
+  const armM = clamp(params['frame.armLength'] ?? 1, 0.85, 1.15);
+  const upperArmScale = armM * clamp(params['frame.upperArmLength'] ?? 1, 0.85, 1.15);
+  const forearmScale = armM * clamp(params['frame.forearmLength'] ?? 1, 0.85, 1.15);
+
+  const targetHeightM = clamp(params['frame.height'] ?? m.baseHeightM, 1.35, 2.25);
+
+  return {
+    m,
+    params,
+    yIn,
+    yOut,
+    warpedNeckY: yOut[7],
+    headScale,
+    genderDelta,
+    muscleEff,
+    fatEff,
+    ageDelta,
+    bustVol,
+    upperArmScale,
+    forearmScale,
+    finalMinY: 0,
+    finalScale: targetHeightM / m.baseHeightM,
+    targetHeightM,
+  };
+}
+
+function warpY(ctx: ExternalDeformContext, y: number): number {
+  const { yIn, yOut } = ctx;
+  if (y <= yIn[0]) return yOut[0] + (y - yIn[0]);
+  const last = yIn.length - 1;
+  if (y >= yIn[last]) return yOut[last] + (y - yIn[last]);
+  for (let i = 0; i < last; i++) {
+    if (y <= yIn[i + 1]) {
+      const t = (y - yIn[i]) / (yIn[i + 1] - yIn[i] || 1e-6);
+      return yOut[i] + (yOut[i + 1] - yOut[i]) * t;
+    }
+  }
+  return y;
+}
+
+/** Project a point onto segment AB, returning parameter `t` (unclamped) and perpendicular offset `(dx, dy, dz)`. */
+function projectOnSegment(
+  px: number,
+  py: number,
+  pz: number,
+  a: Vector3Tuple,
+  b: Vector3Tuple,
+): { t: number; rx: number; ry: number; rz: number; rDist: number; segLen: number } {
+  const vx = b[0] - a[0], vy = b[1] - a[1], vz = b[2] - a[2];
+  const len2 = vx * vx + vy * vy + vz * vz || 1e-6;
+  const t = ((px - a[0]) * vx + (py - a[1]) * vy + (pz - a[2]) * vz) / len2;
+  const tc = clamp01(t);
+  const cx = a[0] + vx * tc;
+  const cy = a[1] + vy * tc;
+  const cz = a[2] + vz * tc;
+  const rx = px - cx, ry = py - cy, rz = pz - cz;
+  return { t, rx, ry, rz, rDist: Math.hypot(rx, ry, rz), segLen: Math.sqrt(len2) };
+}
+
+/**
+ * Evaluate the pre-stature deformed position (grounded coordinates, before `finalMinY` & `finalScale`).
+ */
+export function deformPointPreScale(
+  ctx: ExternalDeformContext,
+  rawX: number,
+  rawY: number,
+  rawZ: number,
+  region: number,
+  isEyeCenter = false,
+): Vector3Tuple {
+  const { m, params } = ctx;
+  const arch = ARCHETYPE_MACROS[params['body.archetype'] ?? 'neutral'] ?? {};
+  let px = rawX;
+  let py = rawY - m.baseMinY;
+  let pz = rawZ;
+
+  const isHead = region === 1;
+  const isNeck = region === 2;
+  const isArmL = region === 3;
+  const isArmR = region === 4;
+  const isHandL = region === 5;
+  const isHandR = region === 6;
+  const isLegL = region === 7;
+  const isLegR = region === 8;
+  const isFootL = region === 9;
+  const isFootR = region === 10;
+  const isArmOrHand = isArmL || isArmR || isHandL || isHandR;
+  const isLegOrFoot = isLegL || isLegR || isFootL || isFootR;
+
+  // ── 1. Continuous Head & Facial Sculpt (smooth Y-blend across neck/chin seam) ──
+  const headMask =
+    isEyeCenter
+      ? 1
+      : isHead || isNeck
+        ? smoothstep(m.neckY - 0.005, m.neckY + 0.065, py)
+        : 0;
+
+  if (headMask > 1e-4) {
+    const hW = clamp(params['head.width'] ?? 1, 0.82, 1.18);
+    const hH = clamp(params['head.height'] ?? 1, 0.84, 1.16);
+    const hD = clamp(params['head.depth'] ?? 1, 0.82, 1.18);
+    const hBack = (params['head.backDepth'] ?? 1) - 1;
+    const hFull = (params['head.fullness'] ?? 0.5) - 0.5 + ctx.fatEff * 0.25;
+    const hMat = (params['head.maturity'] ?? 0.5) - 0.5 + ctx.ageDelta * 0.2;
+    const jawW = clamp(params['head.jawWidth'] ?? 1, 0.80, 1.22) * (1 + ctx.genderDelta * 0.05);
+    const chinS = (params['head.chin'] ?? 1) - 1;
+    const dblChin = clamp01(params['head.doubleChin'] ?? 0);
+    const cheek = (params['head.cheekbones'] ?? 0.5) - 0.5 + hMat * 0.2;
+    const brow = (params['head.brow'] ?? 0.5) - 0.5 + ctx.genderDelta * 0.25;
+    const noseW = (params['head.noseWidth'] ?? 1) - 1;
+    const noseL = (params['head.noseLength'] ?? 1) - 1;
+    const noseTipS = (params['head.noseTip'] ?? 0.5) - 0.5;
+    const eyeSize = (params['head.eyeSize'] ?? 1) - 1;
+    const eyeSpace = (params['head.eyeSpacing'] ?? 1) - 1;
+    const eyeTilt = ((params['head.eyeTilt'] ?? 0) * Math.PI) / 180;
+    const mouthW = (params['head.mouthWidth'] ?? 1) - 1;
+    const lipT = (params['head.lipThickness'] ?? 1) - 1;
+    const earSize = (params['head.earSize'] ?? 1) - 1;
+    const earPoint = clamp01(params['head.earPointed'] ?? 0);
+
+    // 7 face-shape weights
+    const sRound = clamp01(params['head.shapeRound'] ?? 0);
+    const sOval = clamp01(params['head.shapeOval'] ?? 0);
+    const sSquare = clamp01(params['head.shapeSquare'] ?? 0);
+    const sRect = clamp01(params['head.shapeRectangular'] ?? 0);
+    const sTri = clamp01(params['head.shapeTriangular'] ?? 0);
+    const sInvTri = clamp01(params['head.shapeInvertedTriangular'] ?? 0);
+    const sDiam = clamp01(params['head.shapeDiamond'] ?? 0);
+
+    const headPivotY = m.eyeY;
+    const headPivotZ = m.headCenterZ;
+    const dyH = py - headPivotY;
+    const dzH = pz - headPivotZ;
+    const uY = clamp((py - m.jaw[1]) / m.headH, -0.2, 1.2); // 0=chin, ~0.48=eye, 1=crown
+
+    // Global cranium + face shape envelopes
+    const wForehead = gauss(uY - 0.72, 0.24);
+    const wCheekBand = gauss(uY - 0.42, 0.22);
+    const wJawBand = gauss(uY - 0.14, 0.20);
+    const shapeX =
+      1 +
+      sRound * (0.09 * wCheekBand + 0.05 * wJawBand) +
+      sOval * (-0.04 * wJawBand + 0.03 * wForehead) +
+      sSquare * (0.11 * wJawBand + 0.06 * wForehead) +
+      sRect * (0.07 * wJawBand + 0.05 * wForehead) +
+      sTri * (0.12 * wJawBand - 0.08 * wForehead) +
+      sInvTri * (-0.11 * wJawBand + 0.09 * wForehead) +
+      sDiam * (0.11 * wCheekBand - 0.09 * wJawBand - 0.07 * wForehead);
+    const shapeY = 1 - sRound * 0.05 + sOval * 0.04 + sRect * 0.07 - sSquare * 0.03;
+
+    const frontMask = smoothstep(-0.02, 0.04, dzH);
+    const backMask = smoothstep(0.02, -0.04, dzH);
+
+    // Cranium width/height/depth + backDepth blended smoothly into upper neck
+    const mH = headMask;
+    px *= 1 + (hW * shapeX - 1) * mH;
+    py = headPivotY + dyH * (1 + (hH * shapeY - 1) * mH);
+    pz = headPivotZ + dzH * (1 + (hD + hBack * 0.65 * backMask - 1) * mH);
+
+    if (!isEyeCenter) {
+      // Fullness & maturity (cheeks + lower face)
+      if (Math.abs(hFull) > 1e-4) {
+        const wF = gauss(uY - 0.28, 0.22) * smoothstep(-0.01, 0.06, dzH) * mH;
+        px *= 1 + hFull * 0.14 * wF;
+        pz += hFull * 0.012 * wF;
+      }
+      if (Math.abs(hMat) > 1e-4) {
+        const wM = gauss(uY - 0.22, 0.18) * frontMask * mH;
+        px *= 1 - hMat * 0.06 * wM;
+        py -= hMat * 0.004 * gauss(uY - 0.12, 0.14) * mH;
+      }
+
+      // Jaw width & chin & double chin
+      if (Math.abs(jawW - 1) > 1e-4) {
+        const wJ = smoothstep(0.45, 0.08, uY) * smoothstep(-0.04, 0.04, dzH) * mH;
+        px *= 1 + (jawW - 1) * wJ;
+      }
+      if (Math.abs(chinS) > 1e-4) {
+        const wC = gauss(rawX, m.headHalfW * 0.42) * gauss(rawY - m.baseMinY - m.jaw[1], m.headH * 0.14) * frontMask * mH;
+        pz += chinS * 0.028 * wC;
+        py -= chinS * 0.016 * wC;
+      }
+      if (dblChin > 1e-4) {
+        const wDC = gauss(rawX, m.headHalfW * 0.58) * gauss(rawY - m.baseMinY - (m.jaw[1] - 0.01), m.headH * 0.14) * smoothstep(-0.02, 0.06, dzH) * mH;
+        py -= dblChin * 0.024 * wDC;
+        pz += dblChin * 0.018 * wDC;
+      }
+
+      // Cheekbones
+      if (Math.abs(cheek) > 1e-4) {
+        const wCh =
+          gauss(Math.abs(rawX) - m.headHalfW * 0.62, m.headHalfW * 0.34) *
+          gauss(rawY - m.baseMinY - (m.eyeY - m.headH * 0.12), m.headH * 0.12) *
+          frontMask * mH;
+        px += Math.sign(px) * cheek * 0.014 * wCh;
+        pz += cheek * 0.012 * wCh;
+      }
+
+      // Brow ridge
+      if (Math.abs(brow) > 1e-4) {
+        const wBr =
+          gauss(rawX, m.headHalfW * 0.72) *
+          gauss(rawY - m.baseMinY - (m.eyeY + m.headH * 0.10), m.headH * 0.08) *
+          frontMask * mH;
+        pz += brow * 0.014 * wBr;
+        py -= brow * 0.004 * wBr;
+      }
+
+      // Nose (width, length, tip)
+      if (Math.abs(noseW) > 1e-4 || Math.abs(noseL) > 1e-4 || Math.abs(noseTipS) > 1e-4) {
+        const dNoseX = rawX;
+        const dNoseY = rawY - m.baseMinY - m.noseTip[1];
+        const dNoseZ = rawZ - m.noseTip[2];
+        const wNose = gauss(dNoseX, 0.024) * gauss(dNoseY, 0.028) * smoothstep(-0.045, -0.005, dNoseZ) * mH;
+        const wTip = gauss(dNoseX, 0.016) * gauss(dNoseY, 0.016) * smoothstep(-0.025, 0.0, dNoseZ) * mH;
+        px += rawX * noseW * 0.45 * wNose;
+        py -= noseL * 0.018 * wNose;
+        pz += noseL * 0.014 * wTip;
+        py += noseTipS * 0.012 * wTip;
+        pz += noseTipS * 0.014 * wTip;
+      }
+
+      // Eye socket size, spacing & tilt
+      if (Math.abs(eyeSize) > 1e-4 || Math.abs(eyeSpace) > 1e-4 || Math.abs(eyeTilt) > 1e-4) {
+        const side = rawX >= 0 ? 1 : -1;
+        const eRef = side > 0 ? m.eyeL : m.eyeR;
+        const ex = rawX - eRef[0];
+        const ey = rawY - m.baseMinY - eRef[1];
+        const ez = rawZ - eRef[2];
+        const wEye = gauss(ex, 0.022) * gauss(ey, 0.018) * smoothstep(-0.03, 0.005, ez) * mH;
+        if (Math.abs(eyeSpace) > 1e-4) {
+          px += side * eyeSpace * m.eyeX * 0.28 * wEye;
+        }
+        if (Math.abs(eyeSize) > 1e-4) {
+          px += ex * eyeSize * 0.32 * wEye;
+          py += ey * eyeSize * 0.45 * wEye;
+        }
+        if (Math.abs(eyeTilt) > 1e-4) {
+          const ang = side * eyeTilt * wEye;
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          const rx = ex * ca - ey * sa - ex;
+          const ry = ex * sa + ey * ca - ey;
+          px += rx;
+          py += ry;
+        }
+      }
+
+      // Mouth & lips
+      if (Math.abs(mouthW) > 1e-4 || Math.abs(lipT) > 1e-4) {
+        const mouthY = m.jaw[1] + (m.noseTip[1] - m.jaw[1]) * 0.46;
+        const mouthZ = m.noseTip[2] - 0.018;
+        const dmy = rawY - m.baseMinY - mouthY;
+        const dmz = rawZ - mouthZ;
+        const wMouth = gauss(rawX, 0.036) * gauss(dmy, 0.016) * smoothstep(-0.035, 0.0, dmz) * mH;
+        px += rawX * mouthW * 0.35 * wMouth;
+        py += dmy * lipT * 0.55 * wMouth;
+        pz += lipT * 0.008 * wMouth;
+      }
+
+      // Ears (size + pointed elf/fae helix)
+      if (Math.abs(earSize) > 1e-4 || earPoint > 1e-4) {
+        const side = rawX >= 0 ? 1 : -1;
+        const earBaseX = side * m.headHalfW * 0.92;
+        const earBaseY = (m.eyeY + m.noseTip[1]) * 0.5;
+        const earBaseZ = m.headCenterZ - 0.005;
+        const isOut = smoothstep(m.headHalfW * 0.78, m.headHalfW * 0.96, Math.abs(rawX));
+        const wEar = isOut * gauss(rawY - m.baseMinY - earBaseY, 0.038) * gauss(rawZ - earBaseZ, 0.034) * mH;
+        if (wEar > 1e-4) {
+          if (Math.abs(earSize) > 1e-4) {
+            px += (rawX - earBaseX) * earSize * 0.85 * wEar + side * earSize * 0.008 * wEar;
+            py += (rawY - m.baseMinY - earBaseY) * earSize * 0.65 * wEar;
+            pz += (rawZ - earBaseZ) * earSize * 0.65 * wEar;
+          }
+          if (earPoint > 1e-4) {
+            const upperEar = smoothstep(earBaseY - 0.005, earBaseY + 0.025, rawY - m.baseMinY);
+            const wTip = wEar * upperEar;
+            px += side * earPoint * 0.034 * wTip;
+            py += earPoint * 0.026 * wTip;
+            pz -= earPoint * 0.020 * wTip;
+          }
+        }
+      }
+    } else {
+      // Eye center follows head.eyeSpacing in exact lockstep with orbital socket
+      const side = rawX >= 0 ? 1 : -1;
+      px += side * eyeSpace * m.eyeX * 0.28;
+    }
+  }
+
+  // ── 2. Neck, Torso, Bust & Limb Sculpt (continuous across armpit & hip seams) ──
+  if (!isEyeCenter && headMask < 0.999) {
+    const bodyMask = 1 - headMask;
+    const hourglass = clamp01(params['body.hourglass'] ?? 0);
+    const shWidth = clamp(params['body.shoulderWidth'] ?? 1, 0.80, 1.25) * (1 + ctx.genderDelta * 0.06 + ctx.muscleEff * 0.06 + (arch.sh ?? 0));
+    const chWidth = clamp(params['body.chestWidth'] ?? 1, 0.80, 1.25) * (1 + ctx.genderDelta * 0.05 + ctx.muscleEff * 0.06 + ctx.fatEff * 0.08);
+    const chDepth = clamp(params['body.chestDepth'] ?? 1, 0.80, 1.25) * (1 + ctx.muscleEff * 0.05 + ctx.fatEff * 0.09);
+    const waistW = clamp(params['body.waistWidth'] ?? 1, 0.78, 1.32) * (1 + ctx.genderDelta * 0.04 - hourglass * 0.14 - ctx.muscleEff * 0.04 + ctx.fatEff * 0.22 + (arch.waist ?? 0));
+    const waistShift = ((params['body.waistHeight'] ?? 0.5) - 0.5) * 0.08 * m.baseHeightM;
+    const effWaistY = m.waistY + waistShift;
+    const hipW = clamp(params['body.hipWidth'] ?? 1, 0.80, 1.25) * (1 - ctx.genderDelta * 0.05 + hourglass * 0.09 + ctx.fatEff * 0.16 + (arch.hip ?? 0));
+    const hipD = clamp(params['body.hipDepth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.15);
+    const shSlope = (params['body.shoulderSlope'] ?? 0.5) - 0.5;
+    const belly = clamp01(params['body.belly'] ?? 0.08) - 0.08 + ctx.fatEff * 0.45;
+    const glutes = (params['body.glutes'] ?? 0.42) - 0.42 + ctx.fatEff * 0.25 + ctx.muscleEff * 0.15;
+    const stomachTone = (params['body.stomachTone'] ?? 0.5) - 0.5;
+    const pecs = (params['body.pectorals'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.45;
+    const lats = (params['body.lats'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.45;
+    const delts = (params['body.deltoids'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.45;
+
+    // Continuous shoulder-width & shoulder-slope field across BOTH upper torso and arms (zero armpit step!)
+    const shX = Math.max(0.11, Math.abs(m.shoulderL[0]));
+    const upperTorsoYMask = isArmOrHand ? 1 : gauss(py - m.shoulderL[1], m.baseHeightM * 0.085);
+    const lateralMask = smoothstep(0.04, shX, Math.abs(rawX));
+    const shCarry = upperTorsoYMask * lateralMask * bodyMask;
+    if (shCarry > 1e-4) {
+      px += Math.sign(rawX) * (shWidth - 1) * shX * 0.92 * shCarry;
+      py -= shSlope * 0.042 * shCarry;
+    }
+
+    // Continuous deltoid cap across outer shoulder/upper-arm transition
+    if (Math.abs(delts) > 1e-4 && (region === 0 || isArmL || isArmR)) {
+      const side = rawX >= 0 ? 1 : -1;
+      const sh = side > 0 ? m.shoulderL : m.shoulderR;
+      const wD = gauss(Math.hypot(rawX - sh[0], py - sh[1], rawZ - sh[2]), 0.075) * smoothstep(shX * 0.65, shX * 0.95, Math.abs(rawX));
+      if (wD > 1e-4) {
+        px += side * delts * 0.020 * wD;
+        py += delts * 0.010 * wD;
+        pz += (rawZ - sh[2]) * delts * 0.16 * wD;
+      }
+    }
+
+    if (isNeck || (isHead && bodyMask > 1e-4)) {
+      const nGirth = clamp(params['body.neckGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.genderDelta * 0.06 + ctx.muscleEff * 0.06 + ctx.fatEff * 0.08);
+      const nW = clamp(params['body.neckWidth'] ?? 1, 0.80, 1.25) * nGirth;
+      const nD = clamp(params['body.neckDepth'] ?? 1, 0.80, 1.25) * nGirth;
+      const nape = (params['body.nape'] ?? 0.5) - 0.5;
+      const wN = gauss(py - m.neckY, m.baseHeightM * 0.055) * bodyMask;
+      px *= 1 + (nW - 1) * wN;
+      pz = m.headCenterZ + (pz - m.headCenterZ) * (1 + (nD - 1) * wN);
+      if (Math.abs(nape) > 1e-4 && pz < m.headCenterZ) {
+        pz -= nape * 0.022 * wN;
+      }
+    } else if (region === 0) {
+      // Torso bands (chest/waist/hip width & depth; shoulder width handled continuously above)
+      const wHip = gauss(py - m.pelvisY, m.baseHeightM * 0.10);
+      const wWaist = gauss(py - effWaistY, m.baseHeightM * 0.085);
+      const wChest = gauss(py - m.chestY, m.baseHeightM * 0.095);
+      const torsoMidZ = m.headCenterZ;
+
+      const xScale =
+        1 +
+        (hipW - 1) * wHip +
+        (waistW - 1) * wWaist +
+        (chWidth - 1) * wChest * (1 - lateralMask * 0.45);
+      const zScale =
+        1 +
+        (hipD - 1) * wHip +
+        (waistW - 1) * 0.65 * wWaist +
+        (chDepth - 1) * wChest;
+      px *= xScale;
+      pz = torsoMidZ + (pz - torsoMidZ) * zScale;
+
+      // Belly & stomach tone (anterior lower torso)
+      const bellyY = (m.pelvisY + effWaistY) * 0.5;
+      if (Math.abs(belly) > 1e-4 || Math.abs(stomachTone) > 1e-4) {
+        const wB = gauss(py - bellyY, m.baseHeightM * 0.085) * gauss(rawX, 0.13) * smoothstep(0.0, 0.08, rawZ);
+        pz += belly * 0.085 * wB - stomachTone * 0.022 * wB;
+      }
+
+      // Glutes (posterior pelvis)
+      if (Math.abs(glutes) > 1e-4) {
+        const wG = gauss(py - (m.pelvisY - 0.02), m.baseHeightM * 0.085) * gauss(rawX, 0.16) * smoothstep(0.0, -0.07, rawZ);
+        pz -= glutes * 0.055 * wG;
+        px *= 1 + glutes * 0.06 * wG;
+      }
+
+      // Pectorals (upper anterior chest)
+      if (Math.abs(pecs) > 1e-4) {
+        const wP = gauss(py - (m.chestY + 0.045), m.baseHeightM * 0.060) * gauss(rawX, 0.14) * smoothstep(0.02, 0.09, rawZ);
+        pz += pecs * 0.024 * wP;
+      }
+
+      // Lats (lateral mid-upper back)
+      if (Math.abs(lats) > 1e-4) {
+        const wL = gauss(py - (m.chestY - 0.02), m.baseHeightM * 0.085) * smoothstep(0.07, 0.14, Math.abs(rawX)) * smoothstep(0.04, -0.06, rawZ);
+        px += Math.sign(px) * lats * 0.024 * wL;
+        pz -= lats * 0.012 * wL;
+      }
+
+      // Bust sculpt + masculine chest flattening on female archetype base
+      const bustLift = (params['body.bustLift'] ?? 0.5) - 0.5;
+      const bustSpace = (params['body.bustSpacing'] ?? 0.5) - 0.5;
+      const bustPoint = (params['body.bustPoint'] ?? 0.5) - 0.5;
+      const bustVert = (params['body.bustVertical'] ?? 0.5) - 0.5;
+      const bustRoot = (params['body.bustRootBlend'] ?? 0.5) - 0.5;
+      const nipProj = (params['body.nippleProjection'] ?? 0.35) - 0.35;
+      const mascFlat = Math.max(0, ctx.genderDelta) * (1 - clamp01((params['body.chestShape'] ?? 0.18) * 1.4));
+      if (
+        Math.abs(ctx.bustVol) > 1e-4 ||
+        mascFlat > 1e-4 ||
+        Math.abs(bustLift) > 1e-4 ||
+        Math.abs(bustSpace) > 1e-4 ||
+        Math.abs(bustPoint) > 1e-4 ||
+        Math.abs(bustVert) > 1e-4 ||
+        Math.abs(bustRoot) > 1e-4 ||
+        Math.abs(nipProj) > 1e-4
+      ) {
+        const side = rawX >= 0 ? 1 : -1;
+        const bRef = side > 0 ? m.breastL : m.breastR;
+        const bx = rawX - bRef[0];
+        const by = py - (bRef[1] + bustVert * 0.025);
+        const bz = rawZ - bRef[2];
+        const frontBust = smoothstep(-0.085, -0.005, bz);
+        const radius = 0.078 * (1 + bustRoot * 0.25);
+        const wBust = gauss(Math.hypot(bx, by), radius) * frontBust;
+        const wNip = gauss(Math.hypot(bx, by), 0.024) * frontBust;
+        if (wBust > 1e-4) {
+          const flatPull = mascFlat * 0.048;
+          pz += (ctx.bustVol * 0.055 - flatPull) * wBust + bustPoint * 0.022 * wNip + nipProj * 0.012 * wNip;
+          py += (bustLift * 0.028 + bustVert * 0.022 + flatPull * 0.38 - Math.max(0, ctx.bustVol) * 0.008) * wBust;
+          px += side * bustSpace * 0.022 * wBust + bx * bustRoot * 0.14 * wBust;
+        }
+      }
+    } else if (isArmOrHand) {
+      const side = isArmL || isHandL ? 1 : -1;
+      const sh = side > 0 ? m.shoulderL : m.shoulderR;
+      const el = side > 0 ? m.elbowL : m.elbowR;
+      const wr = side > 0 ? m.wristL : m.wristR;
+
+      if (isArmL || isArmR) {
+        const armGirth = clamp(params['body.armGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.14 + ctx.muscleEff * 0.10);
+        const armFat = (params['body.armFat'] ?? 0.5) - 0.5;
+        const upMus = (params['body.upperArmMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const faMus = (params['body.forearmMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const wristG = clamp(params['body.wristGirth'] ?? 1, 0.80, 1.25);
+
+        const pUp = projectOnSegment(rawX, py, rawZ, sh, el);
+        const pFa = projectOnSegment(rawX, py, rawZ, el, wr);
+        const useUpper = pUp.rDist <= pFa.rDist;
+        const proj = useUpper ? pUp : pFa;
+        const t = clamp01(proj.t);
+        // Smooth fade-in from shoulder socket so armpit crease never steps
+        const rootFade = useUpper ? smoothstep(0.05, 0.28, t) : 1;
+
+        let rScale = armGirth + armFat * 0.16;
+        if (useUpper) {
+          rScale += upMus * 0.22 * gauss(t - 0.52, 0.32);
+        } else {
+          rScale += faMus * 0.22 * gauss(t - 0.32, 0.32) + (wristG - 1) * smoothstep(0.55, 1.0, t);
+        }
+        const dr = (clamp(rScale, 0.72, 1.48) - 1) * rootFade;
+        px += proj.rx * dr;
+        py += proj.ry * dr;
+        pz += proj.rz * dr;
+      } else {
+        // Hands & fingers (including handClaws!)
+        const handS = clamp(params['body.handSize'] ?? 1, 0.82, 1.20);
+        const finLen = clamp(params['body.fingerLength'] ?? 1, 0.82, 1.20);
+        const finGirth = clamp(params['body.fingerGirth'] ?? 1, 0.80, 1.22);
+        const claws = clamp01(params['body.handClaws'] ?? 0);
+
+        const hx = rawX - wr[0];
+        const hy = py - wr[1];
+        const hz = rawZ - wr[2];
+        const ax = wr[0] - el[0], ay = wr[1] - el[1], az = wr[2] - el[2];
+        const al = Math.hypot(ax, ay, az) || 1;
+        const ux = ax / al, uy = ay / al, uz = az / al;
+        const along = hx * ux + hy * uy + hz * uz;
+        const pxPerp = hx - ux * along;
+        const pyPerp = hy - uy * along;
+        const pzPerp = hz - uz * along;
+
+        const isFinger = smoothstep(0.065, 0.105, along);
+        const alongScaled = along * handS * (1 + (finLen - 1) * isFinger);
+        const perpScale = handS * (1 + (finGirth - 1) * isFinger);
+
+        let nx = wr[0] + ux * alongScaled + pxPerp * perpScale;
+        let ny = wr[1] + uy * alongScaled + pyPerp * perpScale;
+        let nz = wr[2] + uz * alongScaled + pzPerp * perpScale;
+
+        if (claws > 1e-4) {
+          const tip = smoothstep(0.115, 0.175, along);
+          const clawExt = claws * 0.032 * tip;
+          nx += ux * clawExt - pxPerp * (0.28 * claws * tip);
+          ny += uy * clawExt - pyPerp * (0.28 * claws * tip) - claws * 0.012 * tip * tip;
+          nz += uz * clawExt - pzPerp * (0.28 * claws * tip);
+        }
+        px = nx + (px - rawX);
+        py = ny + (py - (rawY - m.baseMinY));
+        pz = nz;
+      }
+    } else if (isLegOrFoot) {
+      const side = isLegL || isFootL ? 1 : -1;
+      const hi = side > 0 ? m.hipL : m.hipR;
+      const kn = side > 0 ? m.kneeL : m.kneeR;
+      const an = side > 0 ? m.ankleL : m.ankleR;
+
+      const hipShiftX = side * (hipW - 1) * Math.abs(hi[0]) * smoothstep(m.kneeY, m.hipY, py);
+      px += hipShiftX;
+
+      if (isLegL || isLegR) {
+        const legGirth = clamp(params['body.legGirth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.16 + ctx.muscleEff * 0.10);
+        const legFat = (params['body.legFat'] ?? 0.5) - 0.5;
+        const thGirth = clamp(params['body.thighGirth'] ?? 1, 0.80, 1.25);
+        const thMus = (params['body.thighMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const knGirth = clamp(params['body.kneeGirth'] ?? 1, 0.80, 1.25);
+        const cfGirth = clamp(params['body.calfGirth'] ?? 1, 0.80, 1.25);
+        const cfMus = (params['body.calfMuscle'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.35;
+        const anGirth = clamp(params['body.ankleGirth'] ?? 1, 0.80, 1.25);
+        const valgus = (params['body.legValgus'] ?? 0.5) - 0.5;
+
+        const pTh = projectOnSegment(rawX, py, rawZ, hi, kn);
+        const pCf = projectOnSegment(rawX, py, rawZ, kn, an);
+        const useThigh = py >= kn[1];
+        const proj = useThigh ? pTh : pCf;
+        const t = clamp01(proj.t);
+        const hipFade = useThigh ? smoothstep(0.03, 0.22, t) : 1;
+
+        let rScale = legGirth + legFat * 0.16;
+        if (useThigh) {
+          rScale += (thGirth - 1) * gauss(t - 0.48, 0.38) + thMus * 0.22 * gauss(t - 0.48, 0.34) + (knGirth - 1) * smoothstep(0.75, 1.0, t);
+        } else {
+          rScale += (knGirth - 1) * smoothstep(0.25, 0.0, t) + (cfGirth - 1) * gauss(t - 0.38, 0.35) + cfMus * 0.24 * gauss(t - 0.35, 0.32) + (anGirth - 1) * smoothstep(0.65, 1.0, t);
+        }
+        const dr = (clamp(rScale, 0.72, 1.48) - 1) * hipFade;
+        px += proj.rx * dr;
+        pz += proj.rz * dr;
+
+        if (Math.abs(valgus) > 1e-4) {
+          const wV = gauss(py - kn[1], m.baseHeightM * 0.16);
+          px -= side * valgus * 0.045 * wV;
+        }
+      } else {
+        const fSize = clamp(params['body.footSize'] ?? 1, 0.84, 1.18);
+        const fWidth = clamp(params['body.footWidth'] ?? 1, 0.84, 1.18) * fSize;
+        const fLength = clamp(params['body.footLength'] ?? 1, 0.84, 1.18) * fSize;
+        px = an[0] + (rawX - an[0]) * fWidth;
+        pz = an[2] + (rawZ - an[2]) * fLength;
+        py = py * (1 + (fSize - 1) * 0.5);
+      }
+    }
+  }
+
+  // ── 3. Segmental Frame Warping (Vertical chain + Head size + Arm segments) ─
+  const pyBefore = py;
+  py = warpY(ctx, py);
+
+  // Scale head isotropically around the warped neck pivot using smooth headMask (zero chin seam!)
+  if (headMask > 1e-4 && Math.abs(ctx.headScale - 1) > 1e-4) {
+    const s = 1 + (ctx.headScale - 1) * headMask;
+    px *= s;
+    py = ctx.warpedNeckY + (py - ctx.warpedNeckY) * s;
+    pz = m.headCenterZ + (pz - m.headCenterZ) * s;
+  }
+
+  // Arm segment length warp (upper arm & forearm)
+  if (isArmOrHand && (Math.abs(ctx.upperArmScale - 1) > 1e-4 || Math.abs(ctx.forearmScale - 1) > 1e-4)) {
+    const side = isArmL || isHandL ? 1 : -1;
+    const sh = side > 0 ? m.shoulderL : m.shoulderR;
+    const el = side > 0 ? m.elbowL : m.elbowR;
+    const wr = side > 0 ? m.wristL : m.wristR;
+    const uVec: Vector3Tuple = [el[0] - sh[0], warpY(ctx, el[1]) - warpY(ctx, sh[1]), el[2] - sh[2]];
+    const fVec: Vector3Tuple = [wr[0] - el[0], warpY(ctx, wr[1]) - warpY(ctx, el[1]), wr[2] - el[2]];
+    const du = ctx.upperArmScale - 1;
+    const df = ctx.forearmScale - 1;
+    if (isHandL || isHandR) {
+      px += uVec[0] * du + fVec[0] * df;
+      py += uVec[1] * du + fVec[1] * df;
+      pz += uVec[2] * du + fVec[2] * df;
+    } else {
+      const pUp = projectOnSegment(rawX, pyBefore, rawZ, sh, el);
+      const pFa = projectOnSegment(rawX, pyBefore, rawZ, el, wr);
+      if (pUp.rDist <= pFa.rDist) {
+        const t = clamp01(pUp.t);
+        px += uVec[0] * du * t;
+        py += uVec[1] * du * t;
+        pz += uVec[2] * du * t;
+      } else {
+        const t = clamp01(pFa.t);
+        px += uVec[0] * du + fVec[0] * df * t;
+        py += uVec[1] * du + fVec[1] * df * t;
+        pz += uVec[2] * du + fVec[2] * df * t;
+      }
+    }
+  }
+
+  return [px, py, pz];
+}
+
+export function finalizeDeformContext(ctx: ExternalDeformContext, minY: number, maxY: number): void {
+  const rawH = Math.max(0.5, maxY - minY);
+  ctx.finalMinY = minY;
+  ctx.finalScale = ctx.targetHeightM / rawH;
+}
+
+export function applyFinalStature(ctx: ExternalDeformContext, pt: Vector3Tuple): Vector3Tuple {
+  const s = ctx.finalScale;
+  return [pt[0] * s, (pt[1] - ctx.finalMinY) * s, pt[2] * s];
+}

@@ -2838,7 +2838,21 @@ export function mountParahumanEditor(
       opt.disabled = !k.isReady();
       basisEl.appendChild(opt);
     }
-    basisEl.value = human ? human.basis : String(state.params['frame.basis'] ?? 'mpfb');
+    const activeId = human ? human.basis : String(state.params['frame.basis'] ?? 'mpfb');
+    basisEl.value = activeId;
+    // Update Body quality labels to reflect the active kernel's real triangle densities
+    const lowOpt = qualityEl.querySelector<HTMLOptionElement>('option[value="low"]');
+    const medOpt = qualityEl.querySelector<HTMLOptionElement>('option[value="medium"]');
+    const highOpt = qualityEl.querySelector<HTMLOptionElement>('option[value="high"]');
+    if (activeId === 'metahuman') {
+      if (lowOpt) lowOpt.textContent = 'Body: Low (9k)';
+      if (medOpt) medOpt.textContent = 'Body: Med (27k)';
+      if (highOpt) highOpt.textContent = 'Body: High (109k LOD0)';
+    } else {
+      if (lowOpt) lowOpt.textContent = 'Body: Low (3k)';
+      if (medOpt) medOpt.textContent = 'Body: Med (26k)';
+      if (highOpt) highOpt.textContent = 'Body: High (107k)';
+    }
   };
   refreshBasisDropdown();
 
@@ -2894,6 +2908,7 @@ export function mountParahumanEditor(
     const nextBasis = basisEl.value;
     state.params = { ...state.params, 'frame.basis': nextBasis };
     human?.set('frame.basis', nextBasis);
+    refreshBasisDropdown();
     remountWardrobe();
     reapplyVisualOverlays();
     renderInspector();

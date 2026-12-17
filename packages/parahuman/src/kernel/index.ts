@@ -30,18 +30,23 @@ export {
   type BodyKernelSkinMaps,
 } from './body-kernel';
 export {
+  attachExternalKernelLod,
   createExternalBodyKernel,
+  type ExternalBodyLodMesh,
   type ExternalBodyPack,
   type ExternalBoneSpec,
   type ExternalSliderBinding,
   type ExternalSparseTarget,
 } from './external-body-kernel';
 export {
+  EXTERNAL_BODY_LOD_FORMAT,
   EXTERNAL_BODY_PACK_FORMAT,
+  METAHUMAN_LOD_REL_PATHS,
   METAHUMAN_PACK_REL_PATH,
   initExternalBodyPackFromUrl,
   initMetaHumanPackFromUrl,
   registerExternalBodyPack,
+  unpackExternalBodyLod,
   unpackExternalBodyPack,
 } from './metahuman-kernel';
 export {

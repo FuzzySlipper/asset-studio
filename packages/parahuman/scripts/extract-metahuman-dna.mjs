@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /**
- * Extract a local Unreal Engine MetaHuman `.dna` archetype (e.g. `body_head_combined.dna`)
- * into a compact, gitignored `@asset-studio/parahuman` external body pack (`bases/metahuman.aspack`).
+ * Extract a local Unreal Engine MetaHuman `.dna` archetype (`body_head_combined.dna`)
+ * into gitignored `@asset-studio/parahuman` external body packs:
+ *   - `bases/metahuman.aspack`      (Medium = LOD1, 13,575 verts / 27,146 tris + skeleton + landmarks)
+ *   - `bases/metahuman-low.aspack`  (Low    = LOD2,  4,597 verts /  9,190 tris)
+ *   - `bases/metahuman-high.aspack` (High   = LOD0, 54,412 verts / 108,820 tris — full raw MetaHuman LOD0)
  *
- * Pure Node/ESM — requires no running Unreal Editor or Python. Never commit the generated
- * `.aspack` file to a public repository; `packages/parahuman-data/packs/` is gitignored.
+ * Pure Node/ESM — requires no running Unreal Editor or Python. Never commit generated
+ * `.aspack` files to a public repository; `packages/parahuman-data/packs/` is gitignored.
  *
  * Usage:
  *   node packages/parahuman/scripts/extract-metahuman-dna.mjs \
  *     [--dna /path/to/body_head_combined.dna] \
  *     [--face-dna /path/to/SKM_Face.dna] \
- *     [--lod 1] \
- *     [--out packages/parahuman-data/packs/bases/metahuman.aspack]
+ *     [--out-dir packages/parahuman-data/packs/bases]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,13 +27,12 @@ const DEG = Math.PI / 180;
 
 // ── CLI arg parsing ──────────────────────────────────────────────────────────
 function parseArgs(argv) {
-  const args = { dna: '', faceDna: '', lod: 1, out: '' };
+  const args = { dna: '', faceDna: '', outDir: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dna' && argv[i + 1]) args.dna = argv[++i];
     else if (a === '--face-dna' && argv[i + 1]) args.faceDna = argv[++i];
-    else if (a === '--lod' && argv[i + 1]) args.lod = Number(argv[++i]);
-    else if (a === '--out' && argv[i + 1]) args.out = argv[++i];
+    else if (a === '--out-dir' && argv[i + 1]) args.outDir = argv[++i];
   }
   return args;
 }
@@ -61,8 +62,8 @@ function discoverDefaultDna() {
   return '';
 }
 
-// ── Binary DNA v2.x reader (desc + defn + geom) ──────────────────────────────
-function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
+// ── Binary DNA v2.x reader (desc + defn + selected geom meshes) ──────────────
+function parseDnaBinary(buf, { meshIndices = [] } = {}) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let off = 0;
   const u16 = () => {
@@ -145,18 +146,18 @@ function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
   // Definition
   off = defnSec.offset;
   const lodMap = () => ({ lods: vec(u16), indices: vec(() => vec(u16)) });
-  lodMap(); // lodJointMapping
-  lodMap(); // lodBlendShapeMapping
-  lodMap(); // lodAnimatedMapMapping
+  lodMap();
+  lodMap();
+  lodMap();
   const lodMesh = lodMap();
-  vec(str); // guiControlNames
-  vec(str); // rawControlNames
+  vec(str);
+  vec(str);
   const jointNames = vec(str);
-  vec(str); // blendShapeChannelNames
-  vec(str); // animatedMapNames
+  vec(str);
+  vec(str);
   const meshNames = vec(str);
-  u16vec(); // meshBlendShapeChannelMapping.from
-  u16vec(); // meshBlendShapeChannelMapping.to
+  u16vec();
+  u16vec();
   const jointHierarchy = u16vec();
   const jtx = fvec();
   const jty = fvec();
@@ -184,15 +185,15 @@ function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
     worldMats[i] = m;
   }
 
-  let mesh = null;
-  if (readGeom && geomSec) {
+  const wantSet = new Set(meshIndices);
+  const meshes = new Map();
+  if (wantSet.size > 0 && geomSec) {
     off = geomSec.offset;
     const meshCount = u32();
-    const chosen = Math.max(0, Math.min(meshCount - 1, targetMeshIndex));
     for (let m = 0; m < meshCount; m++) {
       const mSize = u32();
       const start = off;
-      if (m === chosen) {
+      if (wantSet.has(m)) {
         const px = fvec();
         const py = fvec();
         const pz = fvec();
@@ -200,7 +201,7 @@ function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
         const tv = fvec();
         fvec();
         fvec();
-        fvec(); // normals (we recompute welded normals downstream)
+        fvec(); // normals (recomputed from welded skin geometry)
         const lp = u32vec();
         const lt = u32vec();
         u32vec(); // ln
@@ -220,7 +221,7 @@ function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
           const jointIndices = u16vec();
           skinWeights[i] = { weights, jointIndices };
         }
-        mesh = {
+        meshes.set(m, {
           name: meshNames[m] || `mesh_${m}`,
           px,
           py,
@@ -232,8 +233,7 @@ function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
           faces,
           maxInf,
           skinWeights,
-        };
-        break;
+        });
       }
       off = start + mSize;
     }
@@ -256,7 +256,7 @@ function parseDnaBinary(buf, { readGeom = true, targetMeshIndex = 1 } = {}) {
     jointHierarchy,
     worldMats,
     meshNames,
-    mesh,
+    meshes,
   };
 }
 
@@ -272,11 +272,10 @@ function canonicalBoneName(name) {
   return name === 'root' ? 'Root' : name;
 }
 
-// Map kept anatomical bone name -> Parahuman RegionId (0..10)
 function regionForBoneName(name) {
   const n = name.toLowerCase();
-  if (n === 'head' || n.startsWith('facial_')) return 1; // head
-  if (n.startsWith('neck_')) return 2; // neck
+  if (n === 'head' || n.startsWith('facial_')) return 1;
+  if (n.startsWith('neck_')) return 2;
   const isL = n.endsWith('_l');
   const isR = n.endsWith('_r');
   if (
@@ -287,21 +286,20 @@ function regionForBoneName(name) {
     n.startsWith('ring_') ||
     n.startsWith('pinky_')
   ) {
-    return isL ? 5 : isR ? 6 : 0; // handL / handR
+    return isL ? 5 : isR ? 6 : 0;
   }
   if (n.startsWith('upperarm_') || n.startsWith('lowerarm_')) {
-    return isL ? 3 : isR ? 4 : 0; // armL / armR
+    return isL ? 3 : isR ? 4 : 0;
   }
   if (n.startsWith('foot_') || n.startsWith('ball_') || n.includes('toe_')) {
-    return isL ? 9 : isR ? 10 : 0; // footL / footR
+    return isL ? 9 : isR ? 10 : 0;
   }
   if (n.startsWith('thigh_') || n.startsWith('calf_')) {
-    return isL ? 7 : isR ? 8 : 0; // legL / legR
+    return isL ? 7 : isR ? 8 : 0;
   }
-  return 0; // torso (root, pelvis, spine_*, clavicle_*)
+  return 0;
 }
 
-// ── .aspack v1 writer (exact mirror of parseAspack in pack-reader.ts) ────────
 function writeAspack(outPath, meta, chunkBuffers) {
   const chunks = {};
   const parts = [];
@@ -334,6 +332,96 @@ function writeAspack(outPath, meta, chunkBuffers) {
   return { rawBytes: raw.byteLength, packedBytes: 16 + headerJson.byteLength + compressed.byteLength };
 }
 
+function buildMeshBuffers(m, unitScale, minY, foldOldToNew, bones) {
+  const skinVerts = m.px.length;
+  const basePositions = new Float32Array(skinVerts * 3);
+  for (let i = 0; i < skinVerts; i++) {
+    basePositions[i * 3] = m.px[i] * unitScale;
+    basePositions[i * 3 + 1] = m.py[i] * unitScale - minY;
+    basePositions[i * 3 + 2] = m.pz[i] * unitScale;
+  }
+
+  const skinIdx8 = new Uint16Array(skinVerts * 8);
+  const skinW8 = new Float32Array(skinVerts * 8);
+  const regions = new Uint8Array(skinVerts);
+
+  for (let v = 0; v < skinVerts; v++) {
+    const sw = m.skinWeights[v];
+    const acc = new Map();
+    for (let k = 0; k < sw.jointIndices.length; k++) {
+      const w = sw.weights[k];
+      if (w <= 1e-6) continue;
+      const nb = foldOldToNew[sw.jointIndices[k]];
+      acc.set(nb, (acc.get(nb) || 0) + w);
+    }
+    const sorted = [...acc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    let sum = 0;
+    for (const [, w] of sorted) sum += w;
+    if (sum <= 1e-6) {
+      skinIdx8[v * 8] = 1;
+      skinW8[v * 8] = 1;
+      regions[v] = 0;
+    } else {
+      for (let k = 0; k < sorted.length; k++) {
+        skinIdx8[v * 8 + k] = sorted[k][0];
+        skinW8[v * 8 + k] = sorted[k][1] / sum;
+      }
+      regions[v] = regionForBoneName(bones[sorted[0][0]].name);
+    }
+  }
+
+  let maxU = 1;
+  for (let i = 0; i < m.tu.length; i++) if (m.tu[i] > maxU) maxU = m.tu[i];
+  const uTiles = Math.max(1, Math.ceil(maxU - 1e-4));
+
+  const renderVertKeyToIdx = new Map();
+  const uvMapList = [];
+  const uvList = [];
+  const layoutToRender = new Uint32Array(m.lp.length);
+  for (let l = 0; l < m.lp.length; l++) {
+    const pIdx = m.lp[l];
+    const tIdx = m.lt[l];
+    const key = `${pIdx}:${tIdx}`;
+    let rIdx = renderVertKeyToIdx.get(key);
+    if (rIdx === undefined) {
+      rIdx = uvMapList.length;
+      renderVertKeyToIdx.set(key, rIdx);
+      uvMapList.push(pIdx);
+      uvList.push(m.tu[tIdx] / uTiles, m.tv[tIdx]);
+    }
+    layoutToRender[l] = rIdx;
+  }
+
+  const triList = [];
+  const skinTriList = [];
+  for (const face of m.faces) {
+    for (let k = 1; k + 1 < face.length; k++) {
+      const r0 = layoutToRender[face[0]];
+      const r1 = layoutToRender[face[k]];
+      const r2 = layoutToRender[face[k + 1]];
+      triList.push(r0, r1, r2);
+      skinTriList.push(uvMapList[r0], uvMapList[r1], uvMapList[r2]);
+    }
+  }
+
+  const renderVerts = uvMapList.length;
+  const IdxCtor = renderVerts > 65535 || skinVerts > 65535 ? Uint32Array : Uint16Array;
+  return {
+    skinVerts,
+    renderVerts,
+    triangles: triList.length / 3,
+    uTiles,
+    basePositions,
+    uvMap: new IdxCtor(uvMapList),
+    uv: new Float32Array(uvList),
+    tri: new IdxCtor(triList),
+    skinTri: new IdxCtor(skinTriList),
+    regions,
+    skinIdx8,
+    skinW8,
+  };
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────────
 const args = parseArgs(process.argv.slice(2));
 const dnaPath = args.dna || discoverDefaultDna();
@@ -344,26 +432,24 @@ if (!dnaPath || !fs.existsSync(dnaPath)) {
   process.exit(1);
 }
 
-const outPath =
-  args.out || path.join(REPO_ROOT, 'packages', 'parahuman-data', 'packs', 'bases', 'metahuman.aspack');
-const faceDnaPath =
-  args.faceDna || path.join(path.dirname(dnaPath), 'SKM_Face.dna');
+const outDir = args.outDir || path.join(REPO_ROOT, 'packages', 'parahuman-data', 'packs', 'bases');
+const faceDnaPath = args.faceDna || path.join(path.dirname(dnaPath), 'SKM_Face.dna');
 
-console.log(`[metahuman] reading ${dnaPath} (LOD ${args.lod})...`);
-const dna = parseDnaBinary(fs.readFileSync(dnaPath), { readGeom: true, targetMeshIndex: args.lod });
-if (!dna.mesh) throw new Error(`Mesh index ${args.lod} not found in ${dnaPath}`);
+console.log(`[metahuman] reading ${dnaPath} (LOD0=high, LOD1=medium, LOD2=low)...`);
+const dna = parseDnaBinary(fs.readFileSync(dnaPath), { meshIndices: [0, 1, 2] });
+const medRaw = dna.meshes.get(1);
+if (!medRaw) throw new Error(`LOD1 mesh not found in ${dnaPath}`);
 
-// Optional sibling SKM_Face.dna for exact eye/jaw/nose joint coordinates
 let faceJointPos = new Map();
 if (fs.existsSync(faceDnaPath)) {
-  const faceDna = parseDnaBinary(fs.readFileSync(faceDnaPath), { readGeom: false });
+  const faceDna = parseDnaBinary(fs.readFileSync(faceDnaPath), { meshIndices: [] });
   for (let i = 0; i < faceDna.jointNames.length; i++) {
     const p = new THREE.Vector3().setFromMatrixPosition(faceDna.worldMats[i]);
     faceJointPos.set(faceDna.jointNames[i], [p.x, p.y, p.z]);
   }
 }
 
-// 1. Prune corrective/helper bones and fold every dropped joint to its nearest kept ancestor
+// Prune corrective/helper bones and fold weights to nearest kept ancestor
 const keptOldIndices = [];
 const oldToNewBone = new Int32Array(dna.jointNames.length).fill(-1);
 for (let i = 0; i < dna.jointNames.length; i++) {
@@ -381,113 +467,31 @@ for (let i = 0; i < dna.jointNames.length; i++) {
   foldOldToNew[i] = Math.max(0, oldToNewBone[cur]);
 }
 
-const bones = keptOldIndices.map((oldIdx, newIdx) => {
-  let pOld = dna.jointHierarchy[oldIdx];
-  let parentNew = -1;
-  if (newIdx > 0 && pOld !== oldIdx) {
-    parentNew = foldOldToNew[pOld];
-  }
-  const name = canonicalBoneName(dna.jointNames[oldIdx]);
-  return {
-    name,
-    parent: parentNew,
-    kind: 'main',
-    world: Array.from(dna.worldMats[oldIdx].elements),
-  };
-});
-
-// 2. Build welded skin mesh positions (in metres, grounded so minY = 0)
-const m = dna.mesh;
-const skinVerts = m.px.length;
-const basePositions = new Float32Array(skinVerts * 3);
+// Shared floor minY & maxY from canonical LOD1 mesh
 let minY = Infinity;
 let maxY = -Infinity;
-for (let i = 0; i < skinVerts; i++) {
-  const x = m.px[i] * dna.unitScale;
-  const y = m.py[i] * dna.unitScale;
-  const z = m.pz[i] * dna.unitScale;
-  basePositions[i * 3] = x;
-  basePositions[i * 3 + 1] = y;
-  basePositions[i * 3 + 2] = z;
+for (let i = 0; i < medRaw.py.length; i++) {
+  const y = medRaw.py[i] * dna.unitScale;
   if (y < minY) minY = y;
   if (y > maxY) maxY = y;
 }
-for (let i = 0; i < skinVerts; i++) basePositions[i * 3 + 1] -= minY;
-for (const b of bones) b.world[13] -= minY;
 
-// 3. Fold & normalize per-skin-vertex 8-bone skinning weights + anatomical region classification
-const skinIdx8 = new Uint16Array(skinVerts * 8);
-const skinW8 = new Float32Array(skinVerts * 8);
-const regions = new Uint8Array(skinVerts);
+const bones = keptOldIndices.map((oldIdx, newIdx) => {
+  const pOld = dna.jointHierarchy[oldIdx];
+  const parentNew = newIdx > 0 && pOld !== oldIdx ? foldOldToNew[pOld] : -1;
+  const world = Array.from(dna.worldMats[oldIdx].elements);
+  world[13] -= minY;
+  return {
+    name: canonicalBoneName(dna.jointNames[oldIdx]),
+    parent: parentNew,
+    kind: 'main',
+    world,
+  };
+});
 
-for (let v = 0; v < skinVerts; v++) {
-  const sw = m.skinWeights[v];
-  const acc = new Map();
-  for (let k = 0; k < sw.jointIndices.length; k++) {
-    const w = sw.weights[k];
-    if (w <= 1e-6) continue;
-    const nb = foldOldToNew[sw.jointIndices[k]];
-    acc.set(nb, (acc.get(nb) || 0) + w);
-  }
-  const sorted = [...acc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-  let sum = 0;
-  for (const [, w] of sorted) sum += w;
-  if (sum <= 1e-6) {
-    skinIdx8[v * 8] = 1; // pelvis fallback
-    skinW8[v * 8] = 1;
-    regions[v] = 0;
-  } else {
-    for (let k = 0; k < sorted.length; k++) {
-      skinIdx8[v * 8 + k] = sorted[k][0];
-      skinW8[v * 8 + k] = sorted[k][1] / sum;
-    }
-    regions[v] = regionForBoneName(bones[sorted[0][0]].name);
-  }
-}
+// Build primary Medium (LOD1) pack
+const med = buildMeshBuffers(medRaw, dna.unitScale, minY, foldOldToNew, bones);
 
-// 4. Deduplicate render vertices by (posIdx, uvIdx) and triangulate faces
-let maxU = 1;
-for (let i = 0; i < m.tu.length; i++) if (m.tu[i] > maxU) maxU = m.tu[i];
-const uTiles = Math.max(1, Math.ceil(maxU - 1e-4));
-
-const renderVertKeyToIdx = new Map();
-const uvMapList = [];
-const uvList = [];
-const layoutToRender = new Uint32Array(m.lp.length);
-for (let l = 0; l < m.lp.length; l++) {
-  const pIdx = m.lp[l];
-  const tIdx = m.lt[l];
-  const key = `${pIdx}:${tIdx}`;
-  let rIdx = renderVertKeyToIdx.get(key);
-  if (rIdx === undefined) {
-    rIdx = uvMapList.length;
-    renderVertKeyToIdx.set(key, rIdx);
-    uvMapList.push(pIdx);
-    // Pack UDIM tiles (e.g. head tile 1001 + body tile 1002) cleanly into [0..1]x[0..1]
-    uvList.push(m.tu[tIdx] / uTiles, m.tv[tIdx]);
-  }
-  layoutToRender[l] = rIdx;
-}
-
-const triList = [];
-const skinTriList = [];
-for (const face of m.faces) {
-  for (let k = 1; k + 1 < face.length; k++) {
-    const r0 = layoutToRender[face[0]];
-    const r1 = layoutToRender[face[k]];
-    const r2 = layoutToRender[face[k + 1]];
-    triList.push(r0, r1, r2);
-    skinTriList.push(uvMapList[r0], uvMapList[r1], uvMapList[r2]);
-  }
-}
-
-const renderVerts = uvMapList.length;
-const uvMap = new Uint16Array(uvMapList);
-const uv = new Float32Array(uvList);
-const tri = new Uint16Array(triList);
-const skinTri = new Uint16Array(skinTriList);
-
-// 5. Measure canonical landmarks from grounded skeleton + surface bounds
 const bonePos = (name) => {
   const b = bones.find((x) => x.name === name);
   return b ? [b.world[12], b.world[13], b.world[14]] : [0, 0, 0];
@@ -508,14 +512,13 @@ const eyeLCenter = eyeFromFace('FACIAL_L_Eye', [0.0305, headPos[1] + 0.059, head
 const eyeRCenter = eyeFromFace('FACIAL_R_Eye', [-0.0305, headPos[1] + 0.059, headPos[2] + 0.081]);
 const noseTipPos = eyeFromFace('FACIAL_C_NoseTip', [0, headPos[1] + 0.025, headPos[2] + 0.117]);
 
-// Measure chin/jaw bottom from head region front vertices
 let chinY = headPos[1] - 0.04;
 let chinZ = headPos[2] + 0.085;
-for (let v = 0; v < skinVerts; v++) {
-  if (regions[v] !== 1) continue;
-  const x = basePositions[v * 3];
-  const y = basePositions[v * 3 + 1];
-  const z = basePositions[v * 3 + 2];
+for (let v = 0; v < med.skinVerts; v++) {
+  if (med.regions[v] !== 1) continue;
+  const x = med.basePositions[v * 3];
+  const y = med.basePositions[v * 3 + 1];
+  const z = med.basePositions[v * 3 + 2];
   if (Math.abs(x) < 0.02 && z > headPos[2] + 0.05 && y < chinY) {
     chinY = y;
     chinZ = z;
@@ -551,37 +554,67 @@ const landmarks = {
   breastR: [-shoulderHalfW * 0.52, chestPos[1] + 0.03, chestPos[2] + 0.11],
 };
 
-const meta = {
+const medOut = path.join(outDir, 'metahuman.aspack');
+const medMeta = {
   format: 'parahuman-external-body/1',
   id: 'metahuman',
-  label: 'MetaHuman Base (Archetype LOD1)',
-  description: `Extracted from ${path.basename(dnaPath)} (${m.name}, ${skinVerts} verts, ${bones.length} bones).`,
+  label: 'MetaHuman Base (Archetype LOD0–2)',
+  description: `Extracted from ${path.basename(dnaPath)} (LOD2 9k / LOD1 27k / LOD0 109k tris, ${bones.length} bones).`,
   rigProfile: `parahuman-metahuman-${bones.length}-v1`,
   skinStrategy: 'solid-palette',
-  skinVerts,
-  renderVerts,
-  triangles: tri.length / 3,
-  uTiles,
+  skinVerts: med.skinVerts,
+  renderVerts: med.renderVerts,
+  triangles: med.triangles,
+  uTiles: med.uTiles,
   eyeL: { center: eyeLCenter, radius: 0.012 },
   eyeR: { center: eyeRCenter, radius: 0.012 },
   landmarks,
   bones,
 };
-
-const stats = writeAspack(outPath, meta, {
-  basePositions,
-  uvMap,
-  uv,
-  tri,
-  skinTri,
-  regions,
-  skinIdx8,
-  skinW8,
+const medStats = writeAspack(medOut, medMeta, {
+  basePositions: med.basePositions,
+  uvMap: med.uvMap,
+  uv: med.uv,
+  tri: med.tri,
+  skinTri: med.skinTri,
+  regions: med.regions,
+  skinIdx8: med.skinIdx8,
+  skinW8: med.skinW8,
 });
+console.log(
+  `[metahuman] medium (LOD1): ${medOut} — ${med.skinVerts} verts, ${med.triangles} tris, ${(medStats.packedBytes / 1024).toFixed(1)} KB`,
+);
 
-console.log(
-  `[metahuman] wrote ${outPath} (${(stats.packedBytes / 1024).toFixed(1)} KB compressed from ${(stats.rawBytes / 1024).toFixed(1)} KB)`,
-);
-console.log(
-  `[metahuman] skinVerts=${skinVerts}, renderVerts=${renderVerts}, tris=${tri.length / 3}, bones=${bones.length}, height=${heightM.toFixed(3)}m, uTiles=${uTiles}`,
-);
+// Build Low (LOD2) and High (LOD0 = full cinema 54.4k verts / 108.8k tris!) companion LOD packs
+for (const { meshIdx, quality, file } of [
+  { meshIdx: 2, quality: 'low', file: 'metahuman-low.aspack' },
+  { meshIdx: 0, quality: 'high', file: 'metahuman-high.aspack' },
+]) {
+  const raw = dna.meshes.get(meshIdx);
+  if (!raw) continue;
+  const built = buildMeshBuffers(raw, dna.unitScale, minY, foldOldToNew, bones);
+  const lodOut = path.join(outDir, file);
+  const lodMeta = {
+    format: 'parahuman-external-lod/1',
+    id: 'metahuman',
+    quality,
+    meshName: raw.name,
+    skinVerts: built.skinVerts,
+    renderVerts: built.renderVerts,
+    triangles: built.triangles,
+    uTiles: built.uTiles,
+  };
+  const lodStats = writeAspack(lodOut, lodMeta, {
+    basePositions: built.basePositions,
+    uvMap: built.uvMap,
+    uv: built.uv,
+    tri: built.tri,
+    skinTri: built.skinTri,
+    regions: built.regions,
+    skinIdx8: built.skinIdx8,
+    skinW8: built.skinW8,
+  });
+  console.log(
+    `[metahuman] ${quality.padEnd(6)} (${raw.name}): ${lodOut} — ${built.skinVerts} verts, ${built.triangles} tris, ${(lodStats.packedBytes / 1024).toFixed(1)} KB`,
+  );
+}

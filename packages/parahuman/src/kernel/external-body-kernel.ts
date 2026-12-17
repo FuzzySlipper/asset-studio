@@ -2,14 +2,13 @@
  * Generic swappable `BodyKernel` factory for alternate base bodies (e.g., MetaHuman /
  * Momentum Human Rig / custom studio humanoid meshes) plugged in behind `frame.basis`.
  *
- * Translates canonical semantic `HumanParams` sliders (`frame.*`, `body.*`, `head.*`)
+ * Translates all canonical semantic `HumanParams` sliders (`frame.*`, `body.*`, `head.*`)
  * via:
  * 1. Declarative `sliderBindings` into native sparse morph / DNA / PCA targets (when supplied), AND
- * 2. Universal landmark- and region-aware proportion deformations (`frame.height`,
- *    `frame.headSize`, `body.shoulderWidth`, `body.chestWidth`, `body.chestDepth`,
- *    `body.waistWidth`, `body.hipWidth`, `frame.legLength`, `frame.torsoLength`,
- *    `frame.armLength`) so any external humanoid base body responds smoothly out of the box
- *    and feeds `BodyField` cloth draping, modular wardrobe, posing, expressions, and GLB export.
+ * 2. The full universal anatomical deformation engine (`external-deform.ts`) applied identically
+ *    to canonical skin, multi-LOD meshes (`low` / `medium` / `high`), landmarks, eye centers,
+ *    and fitted skeleton bones — keeping eyeballs locked in sockets and feeding `BodyField`
+ *    cloth draping, modular wardrobe, posing, expressions, and GLB export seamlessly.
  */
 import {
   Bone,
@@ -25,6 +24,14 @@ import type { HumanParams, ParamId } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { BodyKernel, BodyKernelSkinMaps } from './body-kernel';
 import { attachFacialExpressions, EXPRESSION_NAMES, type ExpressionName } from './expressions';
+import {
+  applyFinalStature,
+  createExternalDeformContext,
+  deformPointPreScale,
+  finalizeDeformContext,
+  measureBaseBodyMetrics,
+  type ExternalDeformContext,
+} from './external-deform';
 import type { EvaluateMorphOptions } from './morph';
 import { applyTwistAndHelperSolve, type FittedBone, type FittedMpfbSkeleton, type LiveMpfbRig } from './rig';
 import type { BodyBasisId, BodyTopology, BoundsSummary, EyePlacement, MorphEvaluation, TargetWeight } from './types';
@@ -65,6 +72,20 @@ export interface ExternalBoneSpec {
   world: number[];
 }
 
+/** Optional alternate mesh density (`low` or `high` cinema LOD0) sharing the same skeleton & landmarks. */
+export interface ExternalBodyLodMesh {
+  skinVerts: number;
+  renderVerts: number;
+  basePositions: Float32Array;
+  uvMap: Uint16Array | Uint32Array;
+  uv: Float32Array;
+  tri: Uint16Array | Uint32Array;
+  skinTri: Uint16Array | Uint32Array;
+  regions: Uint8Array;
+  skinIdx8: Uint16Array;
+  skinW8: Float32Array;
+}
+
 export interface ExternalBodyPack {
   id: BodyBasisId;
   label: string;
@@ -89,13 +110,15 @@ export interface ExternalBodyPack {
   eyeR: EyePlacement;
   /** Base rest landmarks (pelvis, spine, chest, neck, head, jaw, crown, shoulderL/R, elbowL/R, wristL/R, hipL/R, kneeL/R, ankleL/R, toeL/R). */
   landmarks: Record<string, Vector3Tuple>;
-  /** Optional brow-ridge skin vertex chains; omitted falls back to geometric brow anchor. */
+  /** Optional brow-ridge skin vertex chains; omitted falls back to surface-snapped geometric brows. */
   browVerts?: { left: readonly number[]; right: readonly number[] };
-  /** Skeleton bones in parent-before-child order (using canonical `BONE_ID_TO_MPFB` bone names such as `Root`, `pelvis`, `spine_02`, `spine_04`, `neck_01`, `head`, `upperarm_l`, etc.). */
+  /** Skeleton bones in parent-before-child order (using canonical `BONE_ID_TO_MPFB` bone names). */
   bones: readonly ExternalBoneSpec[];
   /** Per-skin-vertex 8-bone skinning indices & weights (4-weight rigs pad slots 4..7 with 0). */
   skinIdx8: Uint16Array;
   skinW8: Float32Array;
+  /** Optional companion LOD meshes (`low`, `high`) sharing the same skeleton & deformation field. */
+  lods?: Partial<Record<HumanQuality, ExternalBodyLodMesh>>;
   /** Optional native sparse morph targets (e.g. MetaHuman DNA / MHR PCA shapes). */
   targets?: ReadonlyMap<string, ExternalSparseTarget>;
   /** Optional semantic `HumanParams` -> native target bindings. */
@@ -106,26 +129,8 @@ export interface ExternalBodyPack {
   resolveSkinMaps?: (params: HumanParams, morph: MorphEvaluation) => BodyKernelSkinMaps | null;
 }
 
-const UNIVERSAL_PROPORTION_PARAMS: readonly ParamId[] = [
-  'frame.basis',
-  'frame.height',
-  'frame.headSize',
-  'frame.legLength',
-  'frame.torsoLength',
-  'frame.armLength',
-  'body.shoulderWidth',
-  'body.chestWidth',
-  'body.chestDepth',
-  'body.waistWidth',
-  'body.hipWidth',
-];
-
-const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
-const smoothstep = (e0: number, e1: number, x: number): number => {
-  const t = clamp01((x - e0) / (e1 - e0 || 1e-6));
-  return t * t * (3 - 2 * t);
-};
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 function computeSkinNormals(pos: Float32Array, skinTri: Uint16Array | Uint32Array, skinVerts: number): Float32Array {
   const n = new Float32Array(skinVerts * 3);
@@ -153,7 +158,7 @@ function computeSkinNormals(pos: Float32Array, skinTri: Uint16Array | Uint32Arra
   return n;
 }
 
-function measureSkinBounds(P: Float64Array, skinVerts: number): BoundsSummary {
+function measureSkinBounds(P: Float32Array, skinVerts: number): BoundsSummary {
   let x0 = Infinity, y0 = Infinity, z0 = Infinity;
   let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
   for (let i = 0; i < skinVerts; i++) {
@@ -196,24 +201,74 @@ function top4From8(skinIdx8: Uint16Array, skinW8: Float32Array, skinVerts: numbe
   return { skinIdx4, skinW4 };
 }
 
+function regionForBoneName(name: string): number {
+  const n = name.toLowerCase();
+  if (n === 'head' || n.startsWith('facial_') || n.includes('eye')) return 1;
+  if (n.startsWith('neck')) return 2;
+  const isL = n.endsWith('_l') || n.endsWith('.l');
+  const isR = n.endsWith('_r') || n.endsWith('.r');
+  if (
+    n.startsWith('hand_') ||
+    n.startsWith('thumb_') ||
+    n.startsWith('index_') ||
+    n.startsWith('middle_') ||
+    n.startsWith('ring_') ||
+    n.startsWith('pinky_')
+  ) {
+    return isL ? 5 : isR ? 6 : 0;
+  }
+  if (n.startsWith('upperarm_') || n.startsWith('lowerarm_') || n.startsWith('forearm_')) {
+    return isL ? 3 : isR ? 4 : 0;
+  }
+  if (n.startsWith('foot_') || n.startsWith('ball_') || n.includes('toe_')) {
+    return isL ? 9 : isR ? 10 : 0;
+  }
+  if (n.startsWith('thigh_') || n.startsWith('calf_') || n.startsWith('shin_')) {
+    return isL ? 7 : isR ? 8 : 0;
+  }
+  return 0;
+}
+
+function regionForLandmarkName(name: string): number {
+  if (/crown|jaw|head|nose|eye/i.test(name)) return 1;
+  if (/neck/i.test(name)) return 2;
+  if (/wrist|hand/i.test(name)) return name.endsWith('R') ? 6 : 5;
+  if (/shoulder|elbow/i.test(name)) return name.endsWith('R') ? 4 : 3;
+  if (/ankle|toe|foot/i.test(name)) return name.endsWith('R') ? 10 : 9;
+  if (/hip|knee|calf/i.test(name)) return name.endsWith('R') ? 8 : 7;
+  return 0;
+}
+
+/** Attachable live pack lookup keyed by `BodyKernel` instance so companion LODs can load lazily. */
+const kernelPackMap = new WeakMap<BodyKernel, ExternalBodyPack>();
+
+/** Attach a companion LOD mesh (`low` or `high`) onto an already-created external `BodyKernel`. */
+export function attachExternalKernelLod(
+  kernel: BodyKernel,
+  quality: HumanQuality,
+  lodMesh: ExternalBodyLodMesh,
+): boolean {
+  const pack = kernelPackMap.get(kernel);
+  if (!pack) return false;
+  if (!pack.lods) pack.lods = {};
+  pack.lods[quality] = lodMesh;
+  return true;
+}
+
 /**
  * Construct a pluggable `BodyKernel` from an `ExternalBodyPack` (such as an imported
  * MetaHuman / Momentum Human Rig pack or custom studio humanoid mesh).
  */
 export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
-  const supported = new Set<ParamId>(UNIVERSAL_PROPORTION_PARAMS);
-  for (const b of pack.sliderBindings ?? []) supported.add(b.param);
   const { skinIdx4, skinW4 } = top4From8(pack.skinIdx8, pack.skinW8, pack.skinVerts);
-
-  // Measure base height & floor offset once
-  let baseMinY = Infinity;
-  let baseMaxY = -Infinity;
-  for (let i = 0; i < pack.skinVerts; i++) {
-    const y = pack.basePositions[i * 3 + 1];
-    if (y < baseMinY) baseMinY = y;
-    if (y > baseMaxY) baseMaxY = y;
-  }
-  const baseHeightM = Math.max(0.5, baseMaxY - baseMinY);
+  const metrics = measureBaseBodyMetrics(
+    pack.basePositions,
+    pack.skinVerts,
+    pack.landmarks,
+    pack.eyeL,
+    pack.eyeR,
+    pack.id,
+  );
 
   const topology: BodyTopology = {
     basisId: pack.id,
@@ -224,65 +279,15 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     browVerts: pack.browVerts,
   };
 
-  function transformPoint(
-    x: number,
-    y: number,
-    z: number,
-    region: number,
-    params: HumanParams,
-    scaleY: number,
-    hipY: number,
-    waistY: number,
-    chestY: number,
-    neckY: number,
-  ): Vector3Tuple {
-    let px = x;
-    let py = y - baseMinY;
-    let pz = z;
-
-    // 1. Torso / hip / shoulder width & chest depth bands
-    const shScale = clamp(params['body.shoulderWidth'] ?? 1, 0.82, 1.18);
-    const chW = clamp(params['body.chestWidth'] ?? 1, 0.82, 1.18);
-    const chD = clamp(params['body.chestDepth'] ?? 1, 0.82, 1.18);
-    const waistW = clamp(params['body.waistWidth'] ?? 1, 0.82, 1.18);
-    const hipW = clamp(params['body.hipWidth'] ?? 1, 0.82, 1.18);
-
-    const wHip = Math.exp(-Math.pow((py - hipY) / (baseHeightM * 0.10), 2));
-    const wWaist = Math.exp(-Math.pow((py - waistY) / (baseHeightM * 0.08), 2));
-    const wChest = Math.exp(-Math.pow((py - chestY) / (baseHeightM * 0.09), 2));
-    const isArm = region === 3 || region === 4 || region === 5 || region === 6;
-    const isHead = region === 1 || region === 2;
-
-    if (!isHead) {
-      const xScale =
-        1 +
-        (hipW - 1) * wHip +
-        (waistW - 1) * wWaist +
-        (chW - 1) * wChest * (isArm ? 0.35 : 1) +
-        (shScale - 1) * (isArm ? 0.65 : wChest * 0.55);
-      const zScale = 1 + (chD - 1) * wChest * (isArm ? 0.25 : 1);
-      px *= xScale;
-      pz *= zScale;
-    }
-
-    // 2. Head size scale around neck pivot
-    const headSize = clamp(params['frame.headSize'] ?? 1, 0.86, 1.14);
-    if (isHead && Math.abs(headSize - 1) > 1e-4) {
-      const hBlend = region === 1 ? 1 : smoothstep(neckY - 0.03, neckY + 0.04, py);
-      const s = 1 + (headSize - 1) * hBlend;
-      px *= s;
-      py = neckY + (py - neckY) * s;
-      pz *= s;
-    }
-
-    // 3. Stature scaling (keep grounded at y = 0)
-    return [px * scaleY, py * scaleY, pz * scaleY];
-  }
+  // Exact deformation context from the most recent `evaluateMorph` so `fitSkeleton` and
+  // multi-LOD `buildSkinGeometry` share bit-identical stature scale & floor grounding.
+  let lastCtx: ExternalDeformContext | null = null;
 
   function evaluateMorph(params: HumanParams, _options?: EvaluateMorphOptions): MorphEvaluation {
-    const P = new Float64Array(pack.skinVerts * 3);
-    for (let i = 0; i < pack.skinVerts * 3; i++) P[i] = pack.basePositions[i];
+    const P = new Float32Array(pack.skinVerts * 3);
+    P.set(pack.basePositions);
 
+    // 1. Optional native sparse targets (e.g. MetaHuman DNA / MHR PCA shapes)
     const targetsApplied: TargetWeight[] = [];
     if (pack.targets && pack.sliderBindings) {
       for (const bind of pack.sliderBindings) {
@@ -319,100 +324,83 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       }
     }
 
-    const targetH = clamp(params['frame.height'] ?? baseHeightM, 1.35, 2.25);
-    const scaleY = targetH / baseHeightM;
-    const hipY = (pack.landmarks.pelvis?.[1] ?? baseMinY + baseHeightM * 0.52) - baseMinY;
-    const waistY = (pack.landmarks.spine?.[1] ?? baseMinY + baseHeightM * 0.62) - baseMinY;
-    const chestY = (pack.landmarks.chest?.[1] ?? baseMinY + baseHeightM * 0.74) - baseMinY;
-    const neckY = (pack.landmarks.neck?.[1] ?? baseMinY + baseHeightM * 0.83) - baseMinY;
-
-    for (let i = 0; i < pack.skinVerts; i++) {
-      const [nx, ny, nz] = transformPoint(
-        P[i * 3],
-        P[i * 3 + 1],
-        P[i * 3 + 2],
-        pack.regions[i],
-        params,
-        scaleY,
-        hipY,
-        waistY,
-        chestY,
-        neckY,
-      );
-      P[i * 3] = nx;
-      P[i * 3 + 1] = ny;
-      P[i * 3 + 2] = nz;
-    }
-
-    // Re-ground strictly at y = 0
+    // 2. Universal anatomical parametric deformation across all 94 frame/body/head sliders
+    const ctx = createExternalDeformContext(metrics, params);
     let minY = Infinity;
     let maxY = -Infinity;
     for (let i = 0; i < pack.skinVerts; i++) {
-      const y = P[i * 3 + 1];
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      const [nx, ny, nz] = deformPointPreScale(ctx, P[i * 3], P[i * 3 + 1], P[i * 3 + 2], pack.regions[i]);
+      P[i * 3] = nx;
+      P[i * 3 + 1] = ny;
+      P[i * 3 + 2] = nz;
+      if (ny < minY) minY = ny;
+      if (ny > maxY) maxY = ny;
     }
-    for (let i = 0; i < pack.skinVerts; i++) P[i * 3 + 1] -= minY;
-    const heightM = Math.max(0.5, maxY - minY);
 
-    const skinPositions = Float32Array.from(P);
+    finalizeDeformContext(ctx, minY, maxY);
+    lastCtx = ctx;
+
+    const s = ctx.finalScale;
+    for (let i = 0; i < pack.skinVerts; i++) {
+      P[i * 3] *= s;
+      P[i * 3 + 1] = (P[i * 3 + 1] - ctx.finalMinY) * s;
+      P[i * 3 + 2] *= s;
+    }
+    const heightM = ctx.targetHeightM;
+
+    const skinPositions = P;
     const skinNormals = computeSkinNormals(skinPositions, pack.skinTri, pack.skinVerts);
     const renderPositions = new Float32Array(pack.renderVerts * 3);
     const renderNormals = new Float32Array(pack.renderVerts * 3);
     for (let r = 0; r < pack.renderVerts; r++) {
-      const s = pack.uvMap[r];
-      renderPositions[r * 3] = skinPositions[s * 3];
-      renderPositions[r * 3 + 1] = skinPositions[s * 3 + 1];
-      renderPositions[r * 3 + 2] = skinPositions[s * 3 + 2];
-      renderNormals[r * 3] = skinNormals[s * 3];
-      renderNormals[r * 3 + 1] = skinNormals[s * 3 + 1];
-      renderNormals[r * 3 + 2] = skinNormals[s * 3 + 2];
+      const sv = pack.uvMap[r];
+      renderPositions[r * 3] = skinPositions[sv * 3];
+      renderPositions[r * 3 + 1] = skinPositions[sv * 3 + 1];
+      renderPositions[r * 3 + 2] = skinPositions[sv * 3 + 2];
+      renderNormals[r * 3] = skinNormals[sv * 3];
+      renderNormals[r * 3 + 1] = skinNormals[sv * 3 + 1];
+      renderNormals[r * 3 + 2] = skinNormals[sv * 3 + 2];
     }
 
-    const headSize = clamp(params['frame.headSize'] ?? 1, 0.86, 1.14);
-    const xformLm = (pt: Vector3Tuple, reg: number): Vector3Tuple => {
-      const [x, y, z] = transformPoint(pt[0], pt[1], pt[2], reg, params, scaleY, hipY, waistY, chestY, neckY);
-      return [x, y - minY, z];
-    };
+    const xformLm = (pt: Vector3Tuple, reg: number, isEye = false): Vector3Tuple =>
+      applyFinalStature(ctx, deformPointPreScale(ctx, pt[0], pt[1], pt[2], reg, isEye));
+
     const landmarks: Record<string, Vector3Tuple> = {};
     for (const [k, pt] of Object.entries(pack.landmarks)) {
-      const reg =
-        /crown|jaw|head|nose|eye/i.test(k) ? 1
-          : /neck/i.test(k) ? 2
-            : /shoulder|elbow|wrist|hand/i.test(k) ? 3
-              : 0;
-      landmarks[k] = xformLm(pt, reg);
+      landmarks[k] = xformLm(pt, regionForLandmarkName(k));
     }
 
+    const eyeSizeScale = clamp(params['head.eyeSize'] ?? 1, 0.80, 1.25);
+    const eyeRadiusScale = ctx.finalScale * ctx.headScale * (1 + (eyeSizeScale - 1) * 0.35);
     const eyeL: EyePlacement = {
-      center: xformLm(pack.eyeL.center, 1),
-      radius: pack.eyeL.radius * scaleY * headSize,
+      center: xformLm(pack.eyeL.center, 1, true),
+      radius: pack.eyeL.radius * eyeRadiusScale,
     };
     const eyeR: EyePlacement = {
-      center: xformLm(pack.eyeR.center, 1),
-      radius: pack.eyeR.radius * scaleY * headSize,
+      center: xformLm(pack.eyeR.center, 1, true),
+      radius: pack.eyeR.radius * eyeRadiusScale,
     };
 
     // Synthesize any optional landmarks expected by downstream cloth draping / face anchoring
     const pelvisLm = landmarks.pelvis ?? ([0, heightM * 0.52, 0] as Vector3Tuple);
     const chestLm = landmarks.chest ?? ([0, heightM * 0.74, 0] as Vector3Tuple);
     const neckLm = landmarks.neck ?? ([0, heightM * 0.83, 0] as Vector3Tuple);
-    const jawLm = landmarks.jaw ?? ([0, heightM * 0.88, 0.06 * scaleY] as Vector3Tuple);
+    const jawLm = landmarks.jaw ?? ([0, heightM * 0.88, 0.06 * s] as Vector3Tuple);
     const shoulderW =
       landmarks.shoulderL && landmarks.shoulderR
         ? Math.abs(landmarks.shoulderL[0] - landmarks.shoulderR[0]) * 0.5
-        : 0.18 * scaleY;
+        : 0.18 * s;
     if (!landmarks.breastL) {
-      landmarks.breastL = [shoulderW * 0.45, chestLm[1] - 0.03 * heightM, chestLm[2] + 0.11 * scaleY];
+      landmarks.breastL = [shoulderW * 0.45, chestLm[1] - 0.03 * heightM, chestLm[2] + 0.11 * s];
     }
     if (!landmarks.breastR) {
-      landmarks.breastR = [-shoulderW * 0.45, chestLm[1] - 0.03 * heightM, chestLm[2] + 0.11 * scaleY];
+      landmarks.breastR = [-shoulderW * 0.45, chestLm[1] - 0.03 * heightM, chestLm[2] + 0.11 * s];
     }
     if (!landmarks.noseTip) {
       landmarks.noseTip = [
         (eyeL.center[0] + eyeR.center[0]) * 0.5,
         (eyeL.center[1] + jawLm[1]) * 0.52,
-        Math.max(eyeL.center[2], eyeR.center[2]) + 0.028 * scaleY * headSize,
+        Math.max(eyeL.center[2], eyeR.center[2]) + 0.028 * s * ctx.headScale,
       ];
     }
     if (!landmarks.spine) {
@@ -421,7 +409,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     if (!landmarks.chest) landmarks.chest = chestLm;
     if (!landmarks.neck) landmarks.neck = neckLm;
 
-    const bounds = measureSkinBounds(P, pack.skinVerts);
+    const bounds = measureSkinBounds(skinPositions, pack.skinVerts);
     return {
       topology,
       skinPositions,
@@ -441,7 +429,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
             index: 0,
             stage: 'proportions',
             label: `${pack.label} morph & proportions`,
-            params: { 'frame.basis': pack.id, 'frame.height': targetH },
+            params: { 'frame.basis': pack.id, 'frame.height': heightM },
             targetsApplied,
             maxDisplacementMm: 0,
             bounds,
@@ -451,22 +439,12 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     };
   }
 
-  function fitSkeleton(morph: MorphEvaluation, params: HumanParams): FittedMpfbSkeleton {
-    const targetH = morph.heightM;
-    const scaleY = targetH / baseHeightM;
-    const hipY = (pack.landmarks.pelvis?.[1] ?? baseMinY + baseHeightM * 0.52) - baseMinY;
-    const waistY = (pack.landmarks.spine?.[1] ?? baseMinY + baseHeightM * 0.62) - baseMinY;
-    const chestY = (pack.landmarks.chest?.[1] ?? baseMinY + baseHeightM * 0.74) - baseMinY;
-    const neckY = (pack.landmarks.neck?.[1] ?? baseMinY + baseHeightM * 0.83) - baseMinY;
-
+  function fitSkeleton(_morph: MorphEvaluation, params: HumanParams): FittedMpfbSkeleton {
+    const ctx = lastCtx ?? createExternalDeformContext(metrics, params);
     const bones: FittedBone[] = pack.bones.map((b) => {
       const m = b.world.slice();
-      const reg =
-        /head|eye/i.test(b.name) ? 1
-          : /neck/i.test(b.name) ? 2
-            : /clavicle|upperarm|lowerarm|hand|thumb|index|middle|ring|pinky/i.test(b.name) ? 3
-              : 0;
-      const [nx, ny, nz] = transformPoint(m[12], m[13], m[14], reg, params, scaleY, hipY, waistY, chestY, neckY);
+      const reg = regionForBoneName(b.name);
+      const [nx, ny, nz] = applyFinalStature(ctx, deformPointPreScale(ctx, m[12], m[13], m[14], reg));
       m[12] = nx;
       m[13] = ny;
       m[14] = nz;
@@ -484,7 +462,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       skinW8: pack.skinW8,
       skinIdx4,
       skinW4,
-      scale: scaleY,
+      scale: ctx.finalScale,
       knucklesMoved: [],
       breastInfluence: 0,
     };
@@ -543,7 +521,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       restWorldQuat,
       restWorldCol,
       compiledRules: null,
-      bodyHeightM: bodyHeightM || baseHeightM,
+      bodyHeightM: bodyHeightM || metrics.baseHeightM,
       fitted,
     };
   }
@@ -566,50 +544,52 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       localMat.decompose(lp, lq, ls);
       const wp = new Vector3(), wq = new Quaternion(), ws = new Vector3();
       worldMats[i].decompose(wp, wq, ws);
+      bone.position.copy(lp);
+      bone.quaternion.copy(lq);
       restLocalPos.set(spec.name, lp.clone());
       restLocalQuat.set(spec.name, lq.clone());
       restWorldQuat.set(spec.name, wq.clone());
       restWorldCol.set(spec.name, spec.world.slice());
-      bone.position.copy(lp);
-      bone.quaternion.copy(lq);
-      live.skeleton.boneInverses[i].copy(worldInvs[i]);
     }
+    live.bodyHeightM = bodyHeightM || metrics.baseHeightM;
     live.fitted = fitted;
-    live.bodyHeightM = bodyHeightM || baseHeightM;
+    live.rootBone.updateMatrixWorld(true);
+    live.skeleton.calculateInverses();
     applyTwistAndHelperSolve(live);
   }
 
-  function buildSkinGeometry(
-    morph: MorphEvaluation,
-    fitted: FittedMpfbSkeleton,
-    _params: HumanParams,
-    _quality: HumanQuality,
+  function buildGeometryFromBuffers(
+    renderVerts: number,
+    renderPositions: Float32Array,
+    renderNormals: Float32Array,
+    uv: Float32Array,
+    tri: Uint16Array | Uint32Array,
+    uvMap: Uint16Array | Uint32Array,
+    regions: Uint8Array,
+    sIdx8: Uint16Array,
+    sW8: Float32Array,
   ): BufferGeometry {
-    const rv = pack.renderVerts;
-    const idx0 = new Uint16Array(rv * 4);
-    const w0 = new Float32Array(rv * 4);
-    const idx1 = new Uint16Array(rv * 4);
-    const w1 = new Float32Array(rv * 4);
-    const renderRegions = new Uint8Array(rv);
-    for (let r = 0; r < rv; r++) {
-      const s = pack.uvMap[r];
-      renderRegions[r] = pack.regions[s];
-      for (let j = 0; j < 4; j++) {
-        idx0[r * 4 + j] = fitted.skinIdx8[s * 8 + j];
-        w0[r * 4 + j] = fitted.skinW8[s * 8 + j];
-        idx1[r * 4 + j] = fitted.skinIdx8[s * 8 + 4 + j];
-        w1[r * 4 + j] = fitted.skinW8[s * 8 + 4 + j];
+    const geom = new BufferGeometry();
+    geom.setAttribute('position', new BufferAttribute(renderPositions, 3));
+    geom.setAttribute('normal', new BufferAttribute(renderNormals, 3));
+    geom.setAttribute('uv', new BufferAttribute(Float32Array.from(uv), 2));
+    geom.setIndex(new BufferAttribute(tri instanceof Uint32Array ? Uint32Array.from(tri) : Uint16Array.from(tri), 1));
+
+    const idx0 = new Uint16Array(renderVerts * 4);
+    const w0 = new Float32Array(renderVerts * 4);
+    const idx1 = new Uint16Array(renderVerts * 4);
+    const w1 = new Float32Array(renderVerts * 4);
+    const renderRegions = new Uint8Array(renderVerts);
+    for (let r = 0; r < renderVerts; r++) {
+      const s = uvMap[r];
+      renderRegions[r] = regions[s];
+      for (let k = 0; k < 4; k++) {
+        idx0[r * 4 + k] = sIdx8[s * 8 + k];
+        w0[r * 4 + k] = sW8[s * 8 + k];
+        idx1[r * 4 + k] = sIdx8[s * 8 + 4 + k];
+        w1[r * 4 + k] = sW8[s * 8 + 4 + k];
       }
     }
-    const geom = new BufferGeometry();
-    geom.setAttribute('position', new BufferAttribute(Float32Array.from(morph.renderPositions), 3));
-    geom.setAttribute('normal', new BufferAttribute(Float32Array.from(morph.renderNormals), 3));
-    geom.setAttribute('uv', new BufferAttribute(Float32Array.from(pack.uv), 2));
-    geom.setIndex(
-      pack.tri instanceof Uint32Array
-        ? new BufferAttribute(Uint32Array.from(pack.tri), 1)
-        : new BufferAttribute(Uint16Array.from(pack.tri), 1),
-    );
     geom.setAttribute('skinIndex', new BufferAttribute(idx0, 4));
     geom.setAttribute('skinWeight', new BufferAttribute(w0, 4));
     geom.setAttribute('JOINTS_1', new BufferAttribute(idx1, 4));
@@ -620,18 +600,80 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     return geom;
   }
 
+  function buildSkinGeometry(
+    morph: MorphEvaluation,
+    fitted: FittedMpfbSkeleton,
+    params: HumanParams,
+    quality: HumanQuality,
+  ): BufferGeometry {
+    // Use companion Low (e.g. LOD2 9k tris) or High (e.g. LOD0 cinema 109k tris!) mesh when loaded
+    const lod = quality !== 'medium' ? pack.lods?.[quality] : undefined;
+    if (lod) {
+      const ctx = lastCtx ?? createExternalDeformContext(metrics, params);
+      const skinP = new Float32Array(lod.skinVerts * 3);
+      for (let i = 0; i < lod.skinVerts; i++) {
+        const pre = deformPointPreScale(
+          ctx,
+          lod.basePositions[i * 3],
+          lod.basePositions[i * 3 + 1],
+          lod.basePositions[i * 3 + 2],
+          lod.regions[i],
+        );
+        const [x, y, z] = applyFinalStature(ctx, pre);
+        skinP[i * 3] = x;
+        skinP[i * 3 + 1] = y;
+        skinP[i * 3 + 2] = z;
+      }
+      const skinN = computeSkinNormals(skinP, lod.skinTri, lod.skinVerts);
+      const renderP = new Float32Array(lod.renderVerts * 3);
+      const renderN = new Float32Array(lod.renderVerts * 3);
+      for (let r = 0; r < lod.renderVerts; r++) {
+        const sv = lod.uvMap[r];
+        renderP[r * 3] = skinP[sv * 3];
+        renderP[r * 3 + 1] = skinP[sv * 3 + 1];
+        renderP[r * 3 + 2] = skinP[sv * 3 + 2];
+        renderN[r * 3] = skinN[sv * 3];
+        renderN[r * 3 + 1] = skinN[sv * 3 + 1];
+        renderN[r * 3 + 2] = skinN[sv * 3 + 2];
+      }
+      return buildGeometryFromBuffers(
+        lod.renderVerts,
+        renderP,
+        renderN,
+        lod.uv,
+        lod.tri,
+        lod.uvMap,
+        lod.regions,
+        lod.skinIdx8,
+        lod.skinW8,
+      );
+    }
+
+    return buildGeometryFromBuffers(
+      pack.renderVerts,
+      Float32Array.from(morph.renderPositions),
+      Float32Array.from(morph.renderNormals),
+      pack.uv,
+      pack.tri,
+      pack.uvMap,
+      pack.regions,
+      fitted.skinIdx8,
+      fitted.skinW8,
+    );
+  }
+
   function attachExpressions(skinGeom: BufferGeometry, morph: MorphEvaluation): Record<string, number> {
-    // Use native expression targets when provided; fill any remaining canonical expressions geometrically
     const dict = attachFacialExpressions(skinGeom, morph);
     if (!pack.expressionTargets) return dict;
+    const posAttr = skinGeom.getAttribute('position');
+    if (!posAttr || posAttr.count !== pack.renderVerts) return dict;
     const morphPos = skinGeom.morphAttributes.position as BufferAttribute[] | undefined;
     if (!morphPos) return dict;
-    const scaleY = morph.heightM / baseHeightM;
+    const scaleY = morph.heightM / metrics.baseHeightM;
     for (const name of EXPRESSION_NAMES) {
       const target: ExternalSparseTarget | undefined = pack.expressionTargets[name];
       const slot = dict[name];
       if (!target || slot === undefined || !morphPos[slot]) continue;
-      // Convert logical skin-vertex sparse delta onto UV-split render vertices
       const skinDelta = new Float32Array(pack.skinVerts * 3);
       for (let j = 0; j < target.indices.length; j++) {
         const vi = target.indices[j] * 3;
@@ -653,13 +695,13 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     return dict;
   }
 
-  return {
+  const kernel: BodyKernel = {
     id: pack.id,
     label: pack.label,
-    description: pack.description ?? `External swappable BodyKernel "${pack.id}" (${pack.skinVerts} verts, ${pack.bones.length} bones).`,
+    description: pack.description ?? `External BodyKernel (${pack.skinVerts} verts, ${pack.bones.length} bones).`,
     capabilities: {
-      supportedParams: supported,
-      skinStrategy: pack.skinStrategy ?? (pack.resolveSkinMaps ? 'external-maps' : 'solid-palette'),
+      supportedParams: 'all',
+      skinStrategy: pack.skinStrategy ?? 'solid-palette',
       rigProfile: pack.rigProfile ?? `parahuman-${pack.id}-v1`,
     },
     isReady: () => true,
@@ -671,4 +713,6 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     attachExpressions,
     resolveSkinMaps: pack.resolveSkinMaps,
   };
+  kernelPackMap.set(kernel, pack);
+  return kernel;
 }
