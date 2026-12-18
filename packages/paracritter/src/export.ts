@@ -146,6 +146,25 @@ export async function exportCritterGLB(
         sm.geometry = replacement;
       }
     });
+  } else {
+    // Opt-in 8-weight GLB export: expand retained normalized 8-weight channels without affecting live SkinnedMesh
+    root.traverse((obj) => {
+      const sm = obj as SkinnedMesh;
+      if (!sm.isSkinnedMesh || !sm.geometry) return;
+      const g = sm.geometry;
+      const s8 = (g.userData as {
+        critterSkin8?: { idx0: Uint16Array; w0: Float32Array; idx1: Uint16Array; w1: Float32Array };
+      }).critterSkin8;
+      if (s8) {
+        const replacement = g.clone();
+        replacement.setAttribute('skinIndex', new BufferAttribute(Uint16Array.from(s8.idx0), 4));
+        replacement.setAttribute('skinWeight', new BufferAttribute(Float32Array.from(s8.w0), 4));
+        replacement.setAttribute('JOINTS_1', new BufferAttribute(Uint16Array.from(s8.idx1), 4));
+        replacement.setAttribute('WEIGHTS_1', new BufferAttribute(Float32Array.from(s8.w1), 4));
+        swapped.push({ mesh: sm, original: g, replacement });
+        sm.geometry = replacement;
+      }
+    });
   }
 
   const restore = () => {

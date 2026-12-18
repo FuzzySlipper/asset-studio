@@ -14,6 +14,7 @@
 import {
   AnimationClip,
   AnimationMixer,
+  Bone,
   Euler,
   Group,
   LoopOnce,
@@ -400,6 +401,39 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     return nextSockets;
   }
 
+  function buildModelLocalRestBones(curRig: CritterLiveRig): Bone[] {
+    const fittedBones = curRig.fitted.bones;
+    const worldMats = fittedBones.map((b) => new Matrix4().fromArray(b.world));
+    const worldInvs = worldMats.map((m) => m.clone().invert());
+    const restGroup = new Group();
+    const restBones: Bone[] = [];
+    const lp = new Vector3();
+    const lq = new Quaternion();
+    const ls = new Vector3();
+
+    for (let i = 0; i < fittedBones.length; i++) {
+      const spec = fittedBones[i];
+      const bone = new Bone();
+      bone.name = spec.name;
+      const localMat =
+        spec.parent >= 0
+          ? worldInvs[spec.parent].clone().multiply(worldMats[i])
+          : worldMats[i].clone();
+      localMat.decompose(lp, lq, ls);
+      bone.position.copy(lp);
+      bone.quaternion.copy(lq);
+      bone.scale.set(1, 1, 1);
+      restBones.push(bone);
+    }
+    for (let i = 0; i < fittedBones.length; i++) {
+      const p = fittedBones[i].parent;
+      if (p >= 0) restBones[p].add(restBones[i]);
+      else restGroup.add(restBones[i]);
+    }
+    restGroup.updateMatrixWorld(true);
+    return restBones;
+  }
+
   function buildManifestForCurrentState(): CritterManifest {
     const cap = activeKernel.capabilities;
     const speciesKey = sanitizeManifestSpeciesId(activeKernel.id);
@@ -442,9 +476,12 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
           : fs?.hind && fs.hind !== 'none'
             ? fs.hind
             : 'digitigrade';
+      // Always compute rest contacts & support metrics from immutable model-local rest data,
+      // never from live posed/animated bones or a world-transformed scene root.
+      const restBones = buildModelLocalRestBones(rig);
       const support = measureCreatureSupportMetrics(
         profile,
-        rig.skeleton.bones,
+        restBones,
         primaryFootStyle,
       );
       const built = buildParacritterManifest({
@@ -453,7 +490,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         backend: activeKernel.provenance?.generator ?? 'paracritter-kernel',
         footStyle: primaryFootStyle,
         posture: fs?.posture ?? 'parasagittal',
-        bones: rig.skeleton.bones,
+        bones: restBones,
         support,
         clips: bakedClips,
       });
@@ -912,7 +949,17 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
     async exportGLB(exportOptions: CritterGLBExportOptions = {}) {
       const poseMode = exportOptions.poseMode ?? 'rest';
-      const savedPose = poseMode === 'rest' ? captureCurrentPose() : null;
+      // Preserve exact per-bone local TRS (positions, rotations, and scales — including
+      // animated non-root tracks like `pelvis.position` or breathing scale) across rest export.
+      const savedBoneTrs =
+        poseMode === 'rest'
+          ? rig.skeleton.bones.map((bone) => ({
+              bone,
+              position: bone.position.clone(),
+              quaternion: bone.quaternion.clone(),
+              scale: bone.scale.clone(),
+            }))
+          : null;
       if (poseMode === 'rest') {
         restoreRestPoseInternal();
       }
@@ -936,8 +983,13 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
           },
         );
       } finally {
-        if (savedPose) {
-          applyCapturedPose(savedPose);
+        if (savedBoneTrs) {
+          for (const entry of savedBoneTrs) {
+            entry.bone.position.copy(entry.position);
+            entry.bone.quaternion.copy(entry.quaternion);
+            entry.bone.scale.copy(entry.scale);
+          }
+          root.updateMatrixWorld(true);
         }
       }
     },

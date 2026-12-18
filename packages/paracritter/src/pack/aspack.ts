@@ -138,6 +138,12 @@ interface SerializedSpeciesPackMeta {
   restPose?: Partial<SpeciesRestPoseInfo>;
   skinVerts: number;
   renderVerts: number;
+  /** Explicit per-chunk element byte width (2 = Uint16Array, 4 = Uint32Array) so 32-bit index arrays on small meshes round-trip losslessly. */
+  chunkWidths?: {
+    uvMap?: 2 | 4;
+    tri?: 2 | 4;
+    skinTri?: 2 | 4;
+  };
   eyeL?: CritterEyePlacement | null;
   eyeR?: CritterEyePlacement | null;
   landmarks?: Record<string, Vector3Tuple>;
@@ -199,6 +205,11 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     restPose: pack.restPose,
     skinVerts: pack.skinVerts,
     renderVerts: pack.renderVerts,
+    chunkWidths: {
+      uvMap: pack.uvMap.BYTES_PER_ELEMENT === 4 ? 4 : 2,
+      tri: pack.tri.BYTES_PER_ELEMENT === 4 ? 4 : 2,
+      skinTri: pack.skinTri.BYTES_PER_ELEMENT === 4 ? 4 : 2,
+    },
     eyeL: pack.eyeL,
     eyeR: pack.eyeR,
     landmarks: pack.landmarks,
@@ -247,19 +258,22 @@ export function unpackSpeciesPack(
   const uv = readTypedChunk(raw, chunks, 'uv', Float32Array, 4);
   const regions = readTypedChunk(raw, chunks, 'regions', Uint8Array, 1);
 
-  const uvMapRef = chunks.uvMap;
-  const uvMap =
-    uvMapRef && uvMapRef.length === meta.renderVerts * 4
-      ? readTypedChunk(raw, chunks, 'uvMap', Uint32Array, 4)
-      : readTypedChunk(raw, chunks, 'uvMap', Uint16Array, 2);
+  const readIndexChunk = (
+    key: 'uvMap' | 'tri' | 'skinTri',
+    legacyUseU32: boolean,
+  ): Uint16Array | Uint32Array => {
+    const recorded = meta.chunkWidths?.[key];
+    const useU32 = recorded ? recorded === 4 : legacyUseU32;
+    return useU32
+      ? readTypedChunk(raw, chunks, key, Uint32Array, 4)
+      : readTypedChunk(raw, chunks, key, Uint16Array, 2);
+  };
 
-  const useU32Tri = meta.renderVerts > 65535 || meta.skinVerts > 65535;
-  const tri = useU32Tri
-    ? readTypedChunk(raw, chunks, 'tri', Uint32Array, 4)
-    : readTypedChunk(raw, chunks, 'tri', Uint16Array, 2);
-  const skinTri = useU32Tri
-    ? readTypedChunk(raw, chunks, 'skinTri', Uint32Array, 4)
-    : readTypedChunk(raw, chunks, 'skinTri', Uint16Array, 2);
+  const uvMapRef = chunks.uvMap;
+  const uvMap = readIndexChunk('uvMap', Boolean(uvMapRef && uvMapRef.length === meta.renderVerts * 4));
+  const legacyUseU32Tri = meta.renderVerts > 65535 || meta.skinVerts > 65535;
+  const tri = readIndexChunk('tri', legacyUseU32Tri);
+  const skinTri = readIndexChunk('skinTri', legacyUseU32Tri);
 
   const skinIdx4 = chunks.skinIdx4 ? readTypedChunk(raw, chunks, 'skinIdx4', Uint16Array, 2) : undefined;
   const skinW4 = chunks.skinW4 ? readTypedChunk(raw, chunks, 'skinW4', Float32Array, 4) : undefined;

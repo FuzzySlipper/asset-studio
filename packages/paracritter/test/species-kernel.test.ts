@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BoxGeometry, Vector3 } from 'three';
+import { AnimationClip, BoxGeometry, SkinnedMesh, Vector3, VectorKeyframeTrack } from 'three';
 import { auditGlbAnimation } from '@asset-studio/motion';
 import {
   coerceParam,
@@ -526,5 +526,233 @@ describe('Paracritter SpeciesKernel, registry, 4-stream RNG recipes, and Critter
       large.dispose();
       adopted.dispose();
     }
+  });
+
+  it('keeps CritterTopology and rendered geometry in exact sync across LOD switches (R11908-1)', () => {
+    const pack = buildSyntheticDigitigradeQuadPack('test-canid');
+    pack.lods = {
+      low: {
+        skinVerts: 3,
+        renderVerts: 3,
+        basePositions: new Float32Array([0, 0, 0.32, 0.1, 0.54, 0, -0.1, 0.54, -0.32]),
+        uvMap: new Uint16Array([0, 1, 2]),
+        uv: new Float32Array([0, 0, 1, 0, 0.5, 1]),
+        tri: new Uint16Array([0, 1, 2]),
+        skinTri: new Uint16Array([0, 1, 2]),
+        regions: new Uint8Array([4, 0, 6]),
+        skinIdx4: new Uint16Array([0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+        skinW4: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+      },
+    };
+    registerSpeciesKernel(createSpeciesKernel(pack));
+
+    const critter = createCritter({ species: 'test-canid', quality: 'low' });
+    try {
+      expect(critter.morph.quality).toBe('low');
+      expect(critter.topology.skinVerts).toBe(3);
+      expect(critter.topology.renderVerts).toBe(3);
+      expect(critter.topology.skinTri.length).toBe(3);
+      expect(critter.topology.regions.length).toBe(3);
+      expect(Array.from(critter.topology.regions)).toEqual([4, 0, 6]);
+      expect(critter.meshes['body.skin'].geometry.getAttribute('position').count).toBe(3);
+
+      // Switching back to medium updates both topology and rendered geometry in lockstep
+      critter.setQuality('medium');
+      expect(critter.morph.quality).toBe('medium');
+      expect(critter.topology.skinVerts).toBe(pack.skinVerts);
+      expect(critter.topology.renderVerts).toBe(pack.renderVerts);
+      expect(critter.meshes['body.skin'].geometry.getAttribute('position').count).toBe(pack.renderVerts);
+    } finally {
+      critter.dispose();
+    }
+  });
+
+  it('computes manifest rest contacts from model-local rest data even when posed or translated before addClip (R11908-2)', async () => {
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticDigitigradeQuadPack('test-canid')));
+    const critter = createCritter({ species: 'test-canid' });
+    try {
+      const restFl = critter.manifest.ikLegs?.find((l) => l.id === 'fl')?.restContactMetres;
+      expect(restFl).toBeDefined();
+      const restBody = structuredClone(critter.manifest.body);
+
+      // Pose forelimb strongly AND move scene root away from origin before adding a clip
+      critter.setBoneRotation('front_upperarm_l', [50, 0, 0]);
+      critter.root.position.set(4.5, 1.2, -3.0);
+      critter.root.updateMatrixWorld(true);
+
+      const extraClip = new AnimationClip('alert', 1.0, []);
+      critter.addClip(extraClip, { loops: true, plantsFeet: true });
+
+      const flAfterAdd = critter.manifest.ikLegs?.find((l) => l.id === 'fl')?.restContactMetres;
+      expect(flAfterAdd).toEqual(restFl);
+      expect(critter.manifest.body).toEqual(restBody);
+
+      const glb = await critter.exportGLB();
+      const extras = readGlbAssetExtras(glb);
+      const embedded = extras?.paracritterManifest as {
+        ikLegs?: Array<{ id: string; restContactMetres?: number[] }>;
+        body?: Record<string, unknown>;
+      };
+      expect(embedded.ikLegs?.find((l) => l.id === 'fl')?.restContactMetres).toEqual(restFl);
+      expect(embedded.body).toEqual(restBody);
+    } finally {
+      critter.dispose();
+    }
+  });
+
+  it('keeps eight-weight species undeformed at rest on live SkinnedMesh while retaining full 8-weight export data (R11908-3)', async () => {
+    const pack = buildSyntheticDigitigradeQuadPack('test-canid-8w');
+    const skinIdx8 = new Uint16Array(pack.skinVerts * 8);
+    const skinW8 = new Float32Array(pack.skinVerts * 8);
+    for (let v = 0; v < pack.skinVerts; v++) {
+      for (let k = 0; k < 8; k++) {
+        skinIdx8[v * 8 + k] = k % pack.bones.length;
+        skinW8[v * 8 + k] = 0.125;
+      }
+    }
+    delete pack.skinIdx4;
+    delete pack.skinW4;
+    pack.skinIdx8 = skinIdx8;
+    pack.skinW8 = skinW8;
+    registerSpeciesKernel(createSpeciesKernel(pack));
+
+    const critter = createCritter({ species: 'test-canid-8w' });
+    try {
+      const skinMesh = critter.meshes['body.skin'] as SkinnedMesh;
+      const geom = skinMesh.geometry;
+      const posAttr = geom.getAttribute('position');
+      const wAttr = geom.getAttribute('skinWeight');
+
+      // Live skinWeight sums to 1.0 (no JOINTS_1/WEIGHTS_1 half-weight shrinkage on stock Three.js SkinnedMesh)
+      expect(geom.getAttribute('JOINTS_1')).toBeUndefined();
+      expect(geom.getAttribute('WEIGHTS_1')).toBeUndefined();
+      const wSum = wAttr.getX(0) + wAttr.getY(0) + wAttr.getZ(0) + wAttr.getW(0);
+      expect(wSum).toBeCloseTo(1.0, 5);
+
+      // Applying Three.js bone skinning at rest leaves vertex 0 at its exact rest position
+      skinMesh.skeleton.update();
+      const restV0 = new Vector3().fromBufferAttribute(posAttr, 0);
+      const skinnedV0 = restV0.clone();
+      skinMesh.applyBoneTransform(0, skinnedV0);
+      expect(skinnedV0.distanceTo(restV0)).toBeLessThan(1e-5);
+
+      // Opt-in 8-weight GLB export writes JOINTS_1/WEIGHTS_1 and restores live 4-weight geometry afterwards
+      const glb8 = await critter.exportGLB({ maxWeights: 8 });
+      const view = new DataView(glb8);
+      const jsonLen = view.getUint32(12, true);
+      const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glb8, 20, jsonLen))) as {
+        meshes?: Array<{ primitives?: Array<{ attributes?: Record<string, number> }> }>;
+      };
+      const attrs = doc.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
+      expect(attrs.JOINTS_0).toBeDefined();
+      expect(attrs.WEIGHTS_0).toBeDefined();
+      expect(attrs.JOINTS_1).toBeDefined();
+      expect(attrs.WEIGHTS_1).toBeDefined();
+      expect(skinMesh.geometry.getAttribute('JOINTS_1')).toBeUndefined();
+    } finally {
+      critter.dispose();
+    }
+  });
+
+  it('derives reroll entropy per stream so locking one stream never changes other streams (R11908-4)', () => {
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticDigitigradeQuadPack('test-canid')));
+    const base = createCritterRecipe('test-canid', { seed: 42 });
+    const lockedAnatomy = setRecipeStreamLock(base, 'anatomy', true);
+
+    const unlockedReroll = rerollCritterRecipe(base, {
+      streams: ['anatomy', 'color', 'pattern'],
+      entropy: 999,
+    });
+    const lockedReroll = rerollCritterRecipe(lockedAnatomy, {
+      streams: ['anatomy', 'color', 'pattern'],
+      entropy: 999,
+    });
+    const colorOnlyReroll = rerollCritterRecipe(base, {
+      streams: ['color'],
+      entropy: 999,
+    });
+
+    // Locking anatomy leaves anatomy untouched while giving color & pattern bit-identical rerolls
+    expect(lockedReroll.seeds.anatomy).toBe(base.seeds.anatomy);
+    expect(lockedReroll.seeds.color).toBe(unlockedReroll.seeds.color);
+    expect(lockedReroll.seeds.pattern).toBe(unlockedReroll.seeds.pattern);
+    expect(colorOnlyReroll.seeds.color).toBe(unlockedReroll.seeds.color);
+
+    const evalUnlocked = evaluateCritterRecipe(unlockedReroll).params;
+    const evalLocked = evaluateCritterRecipe(lockedReroll).params;
+    expect(evalLocked['coat.tint']).toBe(evalUnlocked['coat.tint']);
+    for (const def of [...critterParamsInStream('color'), ...critterParamsInStream('pattern')]) {
+      expect(evalLocked[def.id]).toBe(evalUnlocked[def.id]);
+    }
+  });
+
+  it('preserves live animated bone translations and scales across rest-mode GLB export (R11908-5)', async () => {
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticDigitigradeQuadPack('test-canid')));
+    const critter = createCritter({ species: 'test-canid' });
+    try {
+      const pelvisBone = critter.rig.bonesByName.get('pelvis')!;
+      const chestBone = critter.rig.bonesByName.get('chest')!;
+      const restPelvisLocal = pelvisBone.position.clone();
+
+      const jumpClip = new AnimationClip('jump_test', 1.0, [
+        new VectorKeyframeTrack(
+          'pelvis.position',
+          [0, 0.5, 1.0],
+          [
+            restPelvisLocal.x, restPelvisLocal.y, restPelvisLocal.z,
+            restPelvisLocal.x, restPelvisLocal.y + 0.20, restPelvisLocal.z,
+            restPelvisLocal.x, restPelvisLocal.y, restPelvisLocal.z,
+          ],
+        ),
+        new VectorKeyframeTrack(
+          'chest.scale',
+          [0, 0.5, 1.0],
+          [1, 1, 1, 1.08, 1.04, 1.06, 1, 1, 1],
+        ),
+      ]);
+
+      critter.addClip(jumpClip, { loops: false, plantsFeet: false });
+      expect(critter.sampleClip('jump_test', 0.5)).toBe(true);
+
+      const pelvisWorldBefore = critter.getBoneWorldPosition('pelvis')!;
+      expect(pelvisWorldBefore.y).toBeCloseTo(0.74, 3);
+      expect(chestBone.scale.x).toBeCloseTo(1.08, 4);
+
+      const glb = await critter.exportGLB();
+      expect(glb.byteLength).toBeGreaterThan(1024);
+
+      // Live animated translation and scale remain completely intact after rest-mode export
+      const pelvisWorldAfter = critter.getBoneWorldPosition('pelvis')!;
+      expect(pelvisWorldAfter.y).toBeCloseTo(pelvisWorldBefore.y, 5);
+      expect(chestBone.scale.x).toBeCloseTo(1.08, 5);
+      expect(chestBone.scale.y).toBeCloseTo(1.04, 5);
+      expect(chestBone.scale.z).toBeCloseTo(1.06, 5);
+    } finally {
+      critter.dispose();
+    }
+  });
+
+  it('round-trips 32-bit triangle and uvMap index arrays losslessly on small meshes in .aspack (R11908-6)', () => {
+    const pack = buildSyntheticDigitigradeQuadPack('test-canid-u32');
+    expect(pack.renderVerts).toBeLessThan(65535);
+    const tri32 = Uint32Array.from(pack.tri);
+    const skinTri32 = Uint32Array.from(pack.skinTri);
+    const uvMap32 = Uint32Array.from(pack.uvMap);
+    pack.tri = tri32;
+    pack.skinTri = skinTri32;
+    pack.uvMap = uvMap32;
+
+    const bytes = packSpeciesPack(pack);
+    const unpacked = unpackSpeciesPack(bytes);
+
+    expect(unpacked.tri).toBeInstanceOf(Uint32Array);
+    expect(unpacked.skinTri).toBeInstanceOf(Uint32Array);
+    expect(unpacked.uvMap).toBeInstanceOf(Uint32Array);
+    expect(unpacked.tri.length).toBe(tri32.length);
+    expect(unpacked.skinTri.length).toBe(skinTri32.length);
+    expect(unpacked.uvMap.length).toBe(uvMap32.length);
+    expect(Array.from(unpacked.tri.slice(0, 12))).toEqual(Array.from(tri32.slice(0, 12)));
+    expect(Array.from(unpacked.skinTri.slice(0, 12))).toEqual(Array.from(skinTri32.slice(0, 12)));
+    expect(Array.from(unpacked.uvMap.slice(0, 12))).toEqual(Array.from(uvMap32.slice(0, 12)));
   });
 });

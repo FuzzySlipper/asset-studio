@@ -168,6 +168,32 @@ function normalizeSkinWeights4(
   return { skinIdx4: outIdx, skinW4: outW };
 }
 
+function normalizeSkinWeights8(
+  skinIdx8: Uint16Array,
+  skinW8: Float32Array,
+  skinVerts: number,
+): { skinIdx8: Uint16Array; skinW8: Float32Array } {
+  const outIdx = new Uint16Array(skinVerts * 8);
+  const outW = new Float32Array(skinVerts * 8);
+  for (let v = 0; v < skinVerts; v++) {
+    let sum = 0;
+    for (let k = 0; k < 8; k++) {
+      outIdx[v * 8 + k] = skinIdx8[v * 8 + k];
+      const w = Math.max(0, skinW8[v * 8 + k]);
+      outW[v * 8 + k] = w;
+      sum += w;
+    }
+    if (sum > 1e-6) {
+      const inv = 1 / sum;
+      for (let k = 0; k < 8; k++) outW[v * 8 + k] *= inv;
+    } else {
+      outIdx[v * 8] = 0;
+      outW[v * 8] = 1;
+    }
+  }
+  return { skinIdx8: outIdx, skinW8: outW };
+}
+
 function inferRestPose(pack: SpeciesPack, boneNames: ReadonlySet<string>): SpeciesRestPoseInfo {
   const famSummary = getCreatureFamilyContract(pack.family);
   const hasWings = boneNames.has('wing_upper_l') || boneNames.has('wing_upper_r');
@@ -358,13 +384,97 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     supportedTackSlots,
   };
 
-  const topology: CritterTopology = {
-    speciesId: pack.id,
+  interface ActiveSurfaceBuffers {
+    quality: CritterQuality;
+    isLod: boolean;
+    skinVerts: number;
+    renderVerts: number;
+    basePositions: Float32Array;
+    uvMap: Uint16Array | Uint32Array;
+    uv: Float32Array;
+    tri: Uint16Array | Uint32Array;
+    skinTri: Uint16Array | Uint32Array;
+    regions: Uint8Array;
+    skinIdx4: Uint16Array;
+    skinW4: Float32Array;
+    skinIdx8?: Uint16Array;
+    skinW8?: Float32Array;
+    topology: CritterTopology;
+  }
+
+  const baseNorm8 =
+    pack.skinIdx8 && pack.skinW8
+      ? normalizeSkinWeights8(pack.skinIdx8, pack.skinW8, pack.skinVerts)
+      : null;
+
+  const baseSurface: ActiveSurfaceBuffers = {
+    quality: 'medium',
+    isLod: false,
     skinVerts: pack.skinVerts,
     renderVerts: pack.renderVerts,
+    basePositions: pack.basePositions,
+    uvMap: pack.uvMap,
+    uv: pack.uv,
+    tri: pack.tri,
     skinTri: pack.skinTri,
     regions: pack.regions,
+    skinIdx4: normalized4.skinIdx4,
+    skinW4: normalized4.skinW4,
+    ...(baseNorm8 ? { skinIdx8: baseNorm8.skinIdx8, skinW8: baseNorm8.skinW8 } : {}),
+    topology: {
+      speciesId: pack.id,
+      skinVerts: pack.skinVerts,
+      renderVerts: pack.renderVerts,
+      skinTri: pack.skinTri,
+      regions: pack.regions,
+    },
   };
+
+  const lodSurfaceCache = new Map<CritterQuality, ActiveSurfaceBuffers>();
+
+  function selectActiveSurface(quality: CritterQuality = 'medium'): ActiveSurfaceBuffers {
+    if (quality === 'medium' || !pack.lods?.[quality]) {
+      return baseSurface;
+    }
+    const cached = lodSurfaceCache.get(quality);
+    if (cached) return cached;
+    const lod = pack.lods[quality]!;
+    const lodNorm4 = normalizeSkinWeights4(
+      lod.skinIdx4,
+      lod.skinW4,
+      lod.skinIdx8,
+      lod.skinW8,
+      lod.skinVerts,
+    );
+    const lodNorm8 =
+      lod.skinIdx8 && lod.skinW8
+        ? normalizeSkinWeights8(lod.skinIdx8, lod.skinW8, lod.skinVerts)
+        : null;
+    const surf: ActiveSurfaceBuffers = {
+      quality,
+      isLod: true,
+      skinVerts: lod.skinVerts,
+      renderVerts: lod.renderVerts,
+      basePositions: lod.basePositions,
+      uvMap: lod.uvMap,
+      uv: lod.uv,
+      tri: lod.tri,
+      skinTri: lod.skinTri,
+      regions: lod.regions,
+      skinIdx4: lodNorm4.skinIdx4,
+      skinW4: lodNorm4.skinW4,
+      ...(lodNorm8 ? { skinIdx8: lodNorm8.skinIdx8, skinW8: lodNorm8.skinW8 } : {}),
+      topology: {
+        speciesId: pack.id,
+        skinVerts: lod.skinVerts,
+        renderVerts: lod.renderVerts,
+        skinTri: lod.skinTri,
+        regions: lod.regions,
+      },
+    };
+    lodSurfaceCache.set(quality, surf);
+    return surf;
+  }
 
   function computeFittedBonesForScale(scale: number, groundShiftY: number): CritterFittedBone[] {
     return pack.bones.map((b) => {
@@ -389,15 +499,18 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
 
   function evaluateMorph(
     params: CritterParams,
-    _options?: EvaluateCritterMorphOptions,
+    options?: EvaluateCritterMorphOptions,
   ): CritterMorphEvaluation {
-    const P = new Float32Array(pack.skinVerts * 3);
-    P.set(pack.basePositions);
+    const requestedQuality: CritterQuality = options?.quality ?? 'medium';
+    const surf = selectActiveSurface(requestedQuality);
+
+    const P = new Float32Array(surf.skinVerts * 3);
+    P.set(surf.basePositions);
 
     const targetsApplied: CritterTargetWeight[] = [];
 
-    // 1. Apply optional sparse morph targets driven by semantic `CritterParams`
-    if (pack.targets && pack.sliderBindings) {
+    // 1. Apply optional sparse morph targets (base topology indices map to base skinVerts)
+    if (!surf.isLod && pack.targets && pack.sliderBindings) {
       for (const bind of pack.sliderBindings) {
         const raw = Number(params[bind.param]);
         if (!Number.isFinite(raw)) continue;
@@ -435,7 +548,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     // 2. Apply uniform overall scale (`frame.scale`), preserving rest ground plane when grounded
     const scale = clamp(Number.isFinite(params['frame.scale']) ? params['frame.scale'] : 1.0, 0.4, 2.2);
     let minYBeforeGround = Infinity;
-    for (let i = 0; i < pack.skinVerts; i++) {
+    for (let i = 0; i < surf.skinVerts; i++) {
       P[i * 3] *= scale;
       P[i * 3 + 1] *= scale;
       P[i * 3 + 2] *= scale;
@@ -448,17 +561,17 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
         ? -minYBeforeGround
         : 0;
     if (groundShiftY !== 0) {
-      for (let i = 0; i < pack.skinVerts; i++) {
+      for (let i = 0; i < surf.skinVerts; i++) {
         P[i * 3 + 1] += groundShiftY;
       }
     }
 
     const skinPositions = P;
-    const skinNormals = computeSkinNormals(skinPositions, pack.skinTri, pack.skinVerts);
-    const renderPositions = new Float32Array(pack.renderVerts * 3);
-    const renderNormals = new Float32Array(pack.renderVerts * 3);
-    for (let r = 0; r < pack.renderVerts; r++) {
-      const sv = pack.uvMap[r];
+    const skinNormals = computeSkinNormals(skinPositions, surf.skinTri, surf.skinVerts);
+    const renderPositions = new Float32Array(surf.renderVerts * 3);
+    const renderNormals = new Float32Array(surf.renderVerts * 3);
+    for (let r = 0; r < surf.renderVerts; r++) {
+      const sv = surf.uvMap[r];
       renderPositions[r * 3] = skinPositions[sv * 3];
       renderPositions[r * 3 + 1] = skinPositions[sv * 3 + 1];
       renderPositions[r * 3 + 2] = skinPositions[sv * 3 + 2];
@@ -467,7 +580,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       renderNormals[r * 3 + 2] = skinNormals[sv * 3 + 2];
     }
 
-    const bounds = measureSkinBounds(skinPositions, pack.skinVerts);
+    const bounds = measureSkinBounds(skinPositions, surf.skinVerts);
     const fittedBones = computeFittedBonesForScale(scale, groundShiftY);
 
     // Transform any explicit pack landmarks & eyes in lockstep with scale/grounding
@@ -502,7 +615,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       explicit: explicitLandmarks,
       bones: fittedBones,
       skinPositions,
-      skinVerts: pack.skinVerts,
+      skinVerts: surf.skinVerts,
       bounds,
       eyeL: scaledEyeL,
       eyeR: scaledEyeR,
@@ -512,7 +625,8 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     const supportHeightM = computeSupportHeightFromBones(pack.family, fittedBones, bounds);
 
     return {
-      topology,
+      quality: surf.quality,
+      topology: surf.topology,
       skinPositions,
       skinNormals,
       renderPositions,
@@ -530,13 +644,14 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
   }
 
   function fitSkeleton(morph: CritterMorphEvaluation, params: CritterParams): CritterFittedSkeleton {
+    const surf = selectActiveSurface(morph.quality);
     const scale = clamp(Number.isFinite(params['frame.scale']) ? params['frame.scale'] : morph.scale, 0.4, 2.2);
     const bones = computeFittedBonesForScale(scale, morph.groundShiftY);
     return {
       bones,
-      skinIdx4: normalized4.skinIdx4,
-      skinW4: normalized4.skinW4,
-      ...(pack.skinIdx8 && pack.skinW8 ? { skinIdx8: pack.skinIdx8, skinW8: pack.skinW8 } : {}),
+      skinIdx4: surf.skinIdx4,
+      skinW4: surf.skinW4,
+      ...(surf.skinIdx8 && surf.skinW8 ? { skinIdx8: surf.skinIdx8, skinW8: surf.skinW8 } : {}),
       scale,
     };
   }
@@ -696,32 +811,40 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     const w0 = new Float32Array(renderVerts * 4);
     const renderRegions = new Uint8Array(renderVerts);
     const has8 = Boolean(skinIdx8 && skinW8);
-    const idx1 = has8 ? new Uint16Array(renderVerts * 4) : null;
-    const w1 = has8 ? new Float32Array(renderVerts * 4) : null;
+    const idx8_0 = has8 ? new Uint16Array(renderVerts * 4) : null;
+    const w8_0 = has8 ? new Float32Array(renderVerts * 4) : null;
+    const idx8_1 = has8 ? new Uint16Array(renderVerts * 4) : null;
+    const w8_1 = has8 ? new Float32Array(renderVerts * 4) : null;
 
+    // Always feed stock Three.js SkinnedMesh normalized top-4 weights summing to 1.0
+    // so live rendering never shrinks/deforms at rest; retain full 8-weight channels
+    // separately in userData for opt-in 8-weight GLB export.
     for (let r = 0; r < renderVerts; r++) {
       const s = uvMap[r];
       renderRegions[r] = regions[s];
-      if (has8 && skinIdx8 && skinW8 && idx1 && w1) {
+      for (let k = 0; k < 4; k++) {
+        idx0[r * 4 + k] = skinIdx4[s * 4 + k];
+        w0[r * 4 + k] = skinW4[s * 4 + k];
+      }
+      if (has8 && skinIdx8 && skinW8 && idx8_0 && w8_0 && idx8_1 && w8_1) {
         for (let k = 0; k < 4; k++) {
-          idx0[r * 4 + k] = skinIdx8[s * 8 + k];
-          w0[r * 4 + k] = skinW8[s * 8 + k];
-          idx1[r * 4 + k] = skinIdx8[s * 8 + 4 + k];
-          w1[r * 4 + k] = skinW8[s * 8 + 4 + k];
-        }
-      } else {
-        for (let k = 0; k < 4; k++) {
-          idx0[r * 4 + k] = skinIdx4[s * 4 + k];
-          w0[r * 4 + k] = skinW4[s * 4 + k];
+          idx8_0[r * 4 + k] = skinIdx8[s * 8 + k];
+          w8_0[r * 4 + k] = skinW8[s * 8 + k];
+          idx8_1[r * 4 + k] = skinIdx8[s * 8 + 4 + k];
+          w8_1[r * 4 + k] = skinW8[s * 8 + 4 + k];
         }
       }
     }
 
     geom.setAttribute('skinIndex', new BufferAttribute(idx0, 4));
     geom.setAttribute('skinWeight', new BufferAttribute(w0, 4));
-    if (idx1 && w1) {
-      geom.setAttribute('JOINTS_1', new BufferAttribute(idx1, 4));
-      geom.setAttribute('WEIGHTS_1', new BufferAttribute(w1, 4));
+    if (idx8_0 && w8_0 && idx8_1 && w8_1) {
+      geom.userData.critterSkin8 = {
+        idx0: idx8_0,
+        w0: w8_0,
+        idx1: idx8_1,
+        w1: w8_1,
+      };
     }
     geom.userData.critterRegions = renderRegions;
     geom.userData.speciesId = pack.id;
@@ -734,63 +857,28 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     morph: CritterMorphEvaluation,
     fitted: CritterFittedSkeleton,
     params: CritterParams,
-    quality: CritterQuality = 'medium',
+    quality?: CritterQuality,
   ): BufferGeometry {
-    const lod = quality !== 'medium' ? pack.lods?.[quality] : undefined;
-    if (lod) {
-      const scale = clamp(Number.isFinite(params['frame.scale']) ? params['frame.scale'] : morph.scale, 0.4, 2.2);
-      const skinP = Float32Array.from(lod.basePositions);
-      for (let i = 0; i < lod.skinVerts; i++) {
-        skinP[i * 3] *= scale;
-        skinP[i * 3 + 1] = skinP[i * 3 + 1] * scale + morph.groundShiftY;
-        skinP[i * 3 + 2] *= scale;
-      }
-      const skinN = computeSkinNormals(skinP, lod.skinTri, lod.skinVerts);
-      const renderP = new Float32Array(lod.renderVerts * 3);
-      const renderN = new Float32Array(lod.renderVerts * 3);
-      for (let r = 0; r < lod.renderVerts; r++) {
-        const sv = lod.uvMap[r];
-        renderP[r * 3] = skinP[sv * 3];
-        renderP[r * 3 + 1] = skinP[sv * 3 + 1];
-        renderP[r * 3 + 2] = skinP[sv * 3 + 2];
-        renderN[r * 3] = skinN[sv * 3];
-        renderN[r * 3 + 1] = skinN[sv * 3 + 1];
-        renderN[r * 3 + 2] = skinN[sv * 3 + 2];
-      }
-      const lodNorm = normalizeSkinWeights4(
-        lod.skinIdx4,
-        lod.skinW4,
-        lod.skinIdx8,
-        lod.skinW8,
-        lod.skinVerts,
-      );
-      return buildGeometryFromBuffers(
-        lod.renderVerts,
-        renderP,
-        renderN,
-        lod.uv,
-        lod.tri,
-        lod.uvMap,
-        lod.regions,
-        lodNorm.skinIdx4,
-        lodNorm.skinW4,
-        lod.skinIdx8,
-        lod.skinW8,
-      );
-    }
+    const requestedQuality = quality ?? morph.quality;
+    const surf = selectActiveSurface(requestedQuality);
+    const activeMorph = surf.quality === morph.quality ? morph : evaluateMorph(params, { quality: surf.quality });
+    const activeFitted =
+      surf.quality === morph.quality && fitted.skinIdx4.length === surf.skinVerts * 4
+        ? fitted
+        : fitSkeleton(activeMorph, params);
 
     return buildGeometryFromBuffers(
-      pack.renderVerts,
-      Float32Array.from(morph.renderPositions),
-      Float32Array.from(morph.renderNormals),
-      pack.uv,
-      pack.tri,
-      pack.uvMap,
-      pack.regions,
-      fitted.skinIdx4,
-      fitted.skinW4,
-      fitted.skinIdx8,
-      fitted.skinW8,
+      surf.renderVerts,
+      Float32Array.from(activeMorph.renderPositions),
+      Float32Array.from(activeMorph.renderNormals),
+      surf.uv,
+      surf.tri,
+      surf.uvMap,
+      surf.regions,
+      activeFitted.skinIdx4,
+      activeFitted.skinW4,
+      activeFitted.skinIdx8,
+      activeFitted.skinW8,
     );
   }
 

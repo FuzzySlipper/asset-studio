@@ -180,6 +180,8 @@ export interface CritterLiveRig {
 }
 
 export interface CritterMorphEvaluation {
+  /** Mesh quality / LOD selected during this evaluation (matches `topology` and `buildSkinGeometry`). */
+  quality: CritterQuality;
   topology: CritterTopology;
   /** Logical skin vertex positions (metres, +Y up, +Z forward, +X left; length = skinVerts * 3). */
   skinPositions: Float32Array;

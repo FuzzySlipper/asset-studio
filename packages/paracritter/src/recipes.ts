@@ -286,9 +286,18 @@ export interface RerollCritterRecipeOptions {
   clearUnlockedOverrides?: boolean;
 }
 
+const STREAM_REROLL_SALTS: Record<RecipeStreamId, number> = {
+  anatomy: 0x13579bdf,
+  color: 0x2468ace1,
+  pattern: 0x369cf258,
+  motion: 0x48bf36ad,
+};
+
 /**
  * Return a new `CritterRecipe` with unlocked target streams rerolled:
  * - Locked streams (`recipe.locks.streams[s] === true`) keep their exact seed and values.
+ * - Reroll entropy is derived per stream identity (never a shared loop counter), so locking
+ *   or selecting one stream never alters the reroll seeds produced for any other stream.
  * - Locked individual traits (`recipe.locks.traits[id] === true`) inside a rerolled stream
  *   preserve their exact pre-reroll evaluated value in `overrides` while sibling unlocked
  *   traits reroll with zero draw-count drift.
@@ -304,16 +313,12 @@ export function rerollCritterRecipe(
   const nextSeeds: Record<RecipeStreamId, number> = { ...recipe.seeds };
   const nextOverrides: Partial<CritterParams> = { ...recipe.overrides };
 
-  let stepCounter = 1;
-  const nextSalt = (): number => {
-    if (typeof options.entropy === 'function') {
-      return normalizeSeed(Math.floor(options.entropy() * 0xffffffff));
-    }
-    if (typeof options.entropy === 'number' && Number.isFinite(options.entropy)) {
-      return normalizeSeed(options.entropy + stepCounter++ * 0x9e3779b9);
-    }
-    return normalizeSeed(0x51f15e5 + stepCounter++ * 0x27d4eb2d);
-  };
+  const baseEntropy: number =
+    typeof options.entropy === 'function'
+      ? normalizeSeed(Math.floor(options.entropy() * 0xffffffff))
+      : typeof options.entropy === 'number' && Number.isFinite(options.entropy)
+        ? normalizeSeed(options.entropy)
+        : 0x51f15e5;
 
   for (const stream of targetStreams) {
     if (recipe.locks.streams[stream]) continue;
@@ -328,7 +333,8 @@ export function rerollCritterRecipe(
       }
     }
 
-    nextSeeds[stream] = nextDeterministicSeed(recipe.seeds[stream], nextSalt());
+    const streamSalt = (baseEntropy ^ STREAM_REROLL_SALTS[stream]) >>> 0;
+    nextSeeds[stream] = nextDeterministicSeed(recipe.seeds[stream], streamSalt);
   }
 
   return {
