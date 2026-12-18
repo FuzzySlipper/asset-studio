@@ -1,0 +1,248 @@
+{
+  "schema": "paracritter-rig-contract/1",
+  "contractVersion": "creature-v1",
+  "status": "draft-for-review",
+  "coordinateSystem": {
+    "handedness": "right-handed",
+    "units": "meters",
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "groundPlaneY": 0,
+    "originRule": "Ground plane directly beneath the longitudinal midpoint between fore and hind foot support centroids (or pelvis projection for legless/aerial families)."
+  },
+  "boneFrame": {
+    "origin": "head_joint",
+    "primaryAxis": "+Y along bone (head -> tail)",
+    "lateralAxis": "+X closest to animal left (+X world), fallback +Z when bone aligns with X",
+    "normalAxis": "+Z = (+X) cross (+Y)",
+    "rootDeforms": false,
+    "leafDeforms": false,
+    "leafPolicy": "Terminal bones end in explicit non-deforming *_tip Bone nodes in the glTF hierarchy (zero vertex weights) so bone lengths, toe tips, and snout/tail endpoints survive glTF export without Blender metadata."
+  },
+  "naming": {
+    "case": "snake_case",
+    "clipIds": "lowercase",
+    "sideSuffixes": {
+      "left": "_l",
+      "right": "_r",
+      "center": "_c"
+    },
+    "chainIndexing": {
+      "base": 1,
+      "padWidth": 2,
+      "pattern": "{stem}_{index:02d}[_{side}]",
+      "direction": {
+        "spine": "posterior_to_anterior (pelvis -> chest)",
+        "neck": "posterior_to_anterior (chest -> head)",
+        "tail": "proximal_to_distal (pelvis -> tail_tip)",
+        "trunk": "proximal_to_distal (head -> trunk_tip)",
+        "body": "anterior_to_posterior (first post-cranial segment -> tail_tip, serpent-v1)",
+        "ear": "proximal_to_distal (head -> ear_tip)",
+        "wing_digit": "proximal_to_distal per digit k=01..05 (wing_hand -> wing_digit_k_tip)"
+      }
+    },
+    "forbiddenCharacters": [".", ":", " "]
+  },
+  "restPose": {
+    "defaultPosture": "Neutral symmetric standing pose on y=0 facing +Z, all feet planted cleanly with left/right separation, spine level, tail clear of thighs/buttocks.",
+    "declaredProperties": {
+      "jawState": ["closed", "parted"],
+      "wingState": ["none", "spread", "semi_folded", "folded"]
+    }
+  },
+  "conformanceLevels": {
+    "conformant": "Uses creature-v1 canonical bone names, axes (+Y up, +Z forward, +X left), metres, declared chains, and dual IK declarations. Eligible for shared family clip specs, cross-species tooling, tack slots, and strict audit.",
+    "adopted": "Retains a foreign convention skeleton plus a bone-map adapter. Eligible for viewer/editor, tack slots (on mapped slots), coat variety, and audit warnings/gap reports while keeping its existing clips."
+  },
+  "canonicalSlots": {
+    "core": {
+      "root": { "bone": "root", "deform": false, "required": true, "role": "Ground-plane motion and placement reference" },
+      "pelvis": { "bone": "pelvis", "parent": "root", "deform": true, "required": true, "role": "Primary sacral/pelvic root of hindquarters, spine, and tail" },
+      "spine": { "chain": "spine_{01..N}", "parent": "pelvis", "deform": true, "minCount": 0, "defaultCount": 3, "role": "Declared-length lumbar and thoracic trunk chain" },
+      "chest": { "bone": "chest", "parent": "last(spine) | pelvis", "deform": true, "required": true, "role": "Anterior thoracic girdle anchor for forelimbs, wings, neck, collar, and primary ragdoll hit bone" },
+      "neck": { "chain": "neck_{01..M}", "parent": "chest", "deform": true, "minCount": 0, "defaultCount": 2, "role": "Declared-length cervical chain" },
+      "head": { "bone": "head", "parent": "last(neck) | chest", "deform": true, "required": true, "leaf": "head_tip", "role": "Cranium / occiput-to-snout bone" }
+    },
+    "optionalAxialAndCranial": {
+      "tail": { "chain": "tail_{01..T}", "parent": "pelvis", "deform": true, "minCount": 0, "defaultCount": 5, "leaf": "tail_tip", "role": "Declared-length caudal chain (0 for tailless species)" },
+      "jaw": { "bone": "jaw", "parent": "head", "deform": true, "leaf": "jaw_tip", "role": "Mandible hinge" },
+      "tongue": { "chain": "tongue_{01..K}", "parent": "jaw", "deform": true, "minCount": 0, "leaf": "tongue_tip", "role": "Articulated or flicking tongue" },
+      "eye_l": { "bone": "eye_l", "parent": "head", "deform": true, "role": "Left ocular gaze joint" },
+      "eye_r": { "bone": "eye_r", "parent": "head", "deform": true, "role": "Right ocular gaze joint" },
+      "ear_l": { "chain": "ear_{01..K}_l", "parent": "head", "deform": true, "minCount": 1, "defaultCount": 1, "leaf": "ear_tip_l", "role": "Left pinna / ear-fan chain" },
+      "ear_r": { "chain": "ear_{01..K}_r", "parent": "head", "deform": true, "minCount": 1, "defaultCount": 1, "leaf": "ear_tip_r", "role": "Right pinna / ear-fan chain" },
+      "trunk": { "chain": "trunk_{01..K}", "parent": "head", "deform": true, "minCount": 0, "leaf": "trunk_tip", "role": "Graviportal proboscis chain" },
+      "crest": { "bone": "crest", "parent": "chest", "deform": true, "leaf": "crest_tip", "role": "Dorsal folding crest or sail anchor" }
+    },
+    "quadrupedLimb": {
+      "fore": {
+        "parent": "chest",
+        "segments": [
+          { "slot": "girdle", "bone": "front_scapula_{s}", "optional": true, "recommended": true, "anatomy": "Scapula (shoulder blade); recommended for mammals/dragons, optional on low-slung/armored" },
+          { "slot": "upper", "bone": "front_upperarm_{s}", "optional": false, "anatomy": "Humerus (shoulder -> elbow)" },
+          { "slot": "lower", "bone": "front_forearm_{s}", "optional": false, "anatomy": "Radius/ulna (elbow -> carpus/wrist)" },
+          { "slot": "metapodial", "bone": "front_metacarpus_{s}", "optional": false, "anatomy": "Metacarpus / fore cannon / palm (carpus -> mcp/fetlock)" },
+          { "slot": "paw", "bone": "front_paw_{s}", "optional": false, "anatomy": "Digits/paw or ungulate pastern (mcp/fetlock -> toe_tip or coffin)" },
+          { "slot": "distal", "bone": "front_hoof_{s}", "optional": true, "anatomy": "Optional distal phalanx: ungulate hoof (coffin -> toe_tip) or articulated giant-sloth claw" },
+          { "slot": "tip", "bone": "front_toe_tip_{s}", "optional": false, "deform": false, "leaf": true, "anatomy": "Anterior ground-contact / toe tip leaf" }
+        ]
+      },
+      "hind": {
+        "parent": "pelvis",
+        "segments": [
+          { "slot": "upper", "bone": "hind_thigh_{s}", "optional": false, "anatomy": "Femur (hip -> stifle/knee)" },
+          { "slot": "lower", "bone": "hind_shin_{s}", "optional": false, "anatomy": "Tibia/fibula (stifle/knee -> hock/ankle)" },
+          { "slot": "metapodial", "bone": "hind_metatarsus_{s}", "optional": false, "anatomy": "Metatarsus / hind cannon / sole (hock/ankle -> mtp/fetlock)" },
+          { "slot": "paw", "bone": "hind_paw_{s}", "optional": false, "anatomy": "Hind digits/paw or ungulate pastern (mtp/fetlock -> toe_tip or coffin)" },
+          { "slot": "distal", "bone": "hind_hoof_{s}", "optional": true, "anatomy": "Optional distal phalanx: ungulate hoof (coffin -> toe_tip) or articulated claw" },
+          { "slot": "tip", "bone": "hind_toe_tip_{s}", "optional": false, "deform": false, "leaf": true, "anatomy": "Posterior ground-contact / toe tip leaf" }
+        ]
+      }
+    },
+    "wing": {
+      "parent": "chest",
+      "note": "Wings are first-class contract joints (not a tack slot) so takeoff, flap, glide, and fold clips have canonical bones to drive.",
+      "segments": [
+        { "slot": "wing_upper", "bone": "wing_upper_{s}", "optional": false, "anatomy": "Wing humerus (wing_shoulder -> wing_elbow)" },
+        { "slot": "wing_fore", "bone": "wing_fore_{s}", "optional": false, "anatomy": "Wing radius/ulna (wing_elbow -> wing_wrist)" },
+        { "slot": "wing_hand", "bone": "wing_hand_{s}", "optional": false, "anatomy": "Carpometacarpus / leading-edge spar (wing_wrist -> wing_tip)" },
+        { "slot": "wing_tip", "bone": "wing_tip_{s}", "optional": false, "deform": false, "leaf": true, "anatomy": "Distal wingtip leaf" }
+      ],
+      "optionalExtensions": {
+        "wing_digits": { "pattern": "wing_digit_{k:02d}_{seg:02d}_{s}", "parent": "wing_hand_{s}", "leaf": "wing_digit_{k:02d}_tip_{s}", "role": "Bat/dragon patagium finger spars (k=01..05)" },
+        "wing_primaries": { "pattern": "wing_primary_{k:02d}_{s}", "parent": "wing_hand_{s}", "role": "Individual primary flight-feather bones" },
+        "wing_secondaries": { "pattern": "wing_secondary_{k:02d}_{s}", "parent": "wing_fore_{s}", "role": "Individual secondary flight-feather bones" },
+        "tail_feathers": { "pattern": "tail_feather_{k:02d}_{s}", "parent": "last(tail)", "role": "Individual rectrix tail-fan feather bones" }
+      }
+    }
+  },
+  "footStyleProfiles": {
+    "digitigrade": {
+      "examples": ["wolf", "dog", "fox", "cat", "lion", "cheetah", "dragon"],
+      "distalBoneExpected": false,
+      "fore": {
+        "runtimeIkChain": ["front_forearm_{s}", "front_metacarpus_{s}", "front_paw_{s}"],
+        "bendJoint": "carpus",
+        "poleDirection": [0, 0, 1],
+        "groundContactBone": "front_paw_{s}"
+      },
+      "hind": {
+        "runtimeIkChain": ["hind_shin_{s}", "hind_metatarsus_{s}", "hind_paw_{s}"],
+        "bendJoint": "hock",
+        "poleDirection": [0, 0, -1],
+        "groundContactBone": "hind_paw_{s}"
+      }
+    },
+    "unguligrade": {
+      "examples": ["horse", "deer", "goat", "sheep", "cow", "pig", "boar", "camel"],
+      "distalBoneExpected": true,
+      "distalBoneNote": "front_hoof_{s}/hind_hoof_{s} enables fetlock sink under load while keeping the hoof flat; if omitted, runtimeIkChain still ends on front_paw_{s}/hind_paw_{s}.",
+      "fore": {
+        "runtimeIkChain": ["front_forearm_{s}", "front_metacarpus_{s}", "front_paw_{s}"],
+        "bendJoint": "carpus",
+        "poleDirection": [0, 0, 1],
+        "groundContactBone": "front_hoof_{s} | front_paw_{s}"
+      },
+      "hind": {
+        "runtimeIkChain": ["hind_shin_{s}", "hind_metatarsus_{s}", "hind_paw_{s}"],
+        "bendJoint": "hock",
+        "poleDirection": [0, 0, -1],
+        "groundContactBone": "hind_hoof_{s} | hind_paw_{s}"
+      }
+    },
+    "plantigrade": {
+      "examples": ["bear", "sloth", "badger", "glyptodon", "beaver", "lizard", "monitor"],
+      "distalBoneExpected": false,
+      "note": "Metacarpus/metatarsus lies flat or near-flat on the ground during stance, so the active 2-bone runtime IK chain shifts one segment proximally onto upperarm+forearm (elbow back) and thigh+shin (knee forward).",
+      "fore": {
+        "runtimeIkChain": ["front_upperarm_{s}", "front_forearm_{s}", "front_metacarpus_{s}"],
+        "bendJoint": "elbow",
+        "poleDirection": [0, 0, -1],
+        "poleDirectionSprawling": { "l": [1, 0, -0.35], "r": [-1, 0, -0.35] },
+        "groundContactBone": "front_metacarpus_{s}"
+      },
+      "hind": {
+        "runtimeIkChain": ["hind_thigh_{s}", "hind_shin_{s}", "hind_metatarsus_{s}"],
+        "bendJoint": "knee",
+        "poleDirection": [0, 0, 1],
+        "poleDirectionSprawling": { "l": [1, 0, 0.35], "r": [-1, 0, 0.35] },
+        "groundContactBone": "hind_metatarsus_{s}"
+      }
+    },
+    "graviportal": {
+      "examples": ["mammoth", "elephant", "rhino", "hippo"],
+      "distalBoneExpected": false,
+      "note": "Columnar limbs with small bend angles; uses the upper 2-bone runtime IK pair like plantigrade with reduced swing clearance.",
+      "fore": {
+        "runtimeIkChain": ["front_upperarm_{s}", "front_forearm_{s}", "front_metacarpus_{s}"],
+        "bendJoint": "elbow",
+        "poleDirection": [0, 0, -1],
+        "groundContactBone": "front_paw_{s}"
+      },
+      "hind": {
+        "runtimeIkChain": ["hind_thigh_{s}", "hind_shin_{s}", "hind_metatarsus_{s}"],
+        "bendJoint": "knee",
+        "poleDirection": [0, 0, 1],
+        "groundContactBone": "hind_paw_{s}"
+      }
+    }
+  },
+  "attachmentSlots": {
+    "formulaSpec": "Reference-space anchor resolved as lerp(landmark[from], landmark[to], t) + offset (metres, +X left, +Y up, +Z forward). Evaluated AFTER spatial proportion warps (warp.js), then converted into parent bone local coordinates.",
+    "tackSlots": {
+      "saddle": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Draped or rigid saddle over thoracic back (e.g. T12-T14 behind withers)" },
+      "saddlebags": { "defaultBoneSlot": "mid_spine | pelvis", "purpose": "Paired packs slung behind saddle over flanks" },
+      "collar": { "defaultBoneSlot": "neck_01 | chest", "purpose": "Neck collar, bell, or yoke ring" },
+      "bridle": { "defaultBoneSlot": "head", "purpose": "Headstall, noseband, blinkers, and bit assembly" },
+      "horns": { "defaultBoneSlot": "head", "purpose": "Paired horns or antlers anchored at skull crown (or individual horns_l / horns_r)" },
+      "mane_crest": { "defaultBoneSlot": "neck_01 | chest", "purpose": "Grown or modular mane, ruff, or dorsal crest" },
+      "barding": { "defaultBoneSlot": "chest", "purpose": "Rigid/segmented chest, neck, or crupper armor plates" },
+      "harness": { "defaultBoneSlot": "chest", "purpose": "Breastcollar/yoke harness for cart shafts (mutually selectable with saddle)" }
+    },
+    "riderAndMountAnchors": {
+      "rider_seat": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Rider pelvis contact point above saddle" },
+      "stirrup_l": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Left stirrup tread position" },
+      "stirrup_r": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Right stirrup tread position" },
+      "bit_l": { "defaultBoneSlot": "head", "purpose": "Left bridle bit ring at mouth corner (typically lerp(jaw_hinge, jaw_tip, ~0.76) + left offset)" },
+      "bit_r": { "defaultBoneSlot": "head", "purpose": "Right bridle bit ring at mouth corner" },
+      "rein_hand_l": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Target where first-person rider left hand holds reins" },
+      "rein_hand_r": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Target where first-person rider right hand holds reins" },
+      "cart_shaft_l": { "defaultBoneSlot": "chest", "purpose": "Left cart shaft tug loop on harness" },
+      "cart_shaft_r": { "defaultBoneSlot": "chest", "purpose": "Right cart shaft tug loop on harness" },
+      "mouth_hold": { "defaultBoneSlot": "head", "purpose": "Carried prop / prey grip point between jaws" },
+      "back_carry": { "defaultBoneSlot": "mid_spine | chest", "purpose": "Generic dorsal carry point for non-mount packs or worn shells" }
+    }
+  },
+  "ragdollSlotTable": {
+    "note": "Carried forward from rusty-wandering ragdoll.py and generalized to creature-v1 canonical slots. Limits in radians; hinges rotate about animal +X (left) axis where positive swings a hanging bone backward.",
+    "hitBoneSlot": "chest",
+    "hitBoneFallback": "mid(body)",
+    "unsimulatedSlots": [
+      "root", "jaw", "tongue", "ear", "eye", "crest",
+      "front_paw", "hind_paw", "front_hoof", "hind_hoof",
+      "wing_hand", "wing_digits", "wing_primaries", "wing_secondaries", "tail_feathers",
+      "leaf"
+    ],
+    "cones": {
+      "spine": { "swingRad": 0.30, "twistRad": 0.15 },
+      "chest": { "swingRad": 0.30, "twistRad": 0.15 },
+      "neck": { "swingRad": 0.70, "twistRad": 0.30 },
+      "head": { "swingRad": 0.60, "twistRad": 0.30 },
+      "tail": { "swingRad": 0.70, "twistRad": 0.30 },
+      "body": { "swingRad": 0.60, "twistRad": 0.20 },
+      "trunk": { "swingRad": 0.70, "twistRad": 0.30 },
+      "front_scapula": { "swingRad": 0.25, "twistRad": 0.10 },
+      "front_upperarm": { "swingRad": 0.90, "twistRad": 0.25 },
+      "hind_thigh": { "swingRad": 1.00, "twistRad": 0.25 },
+      "wing_upper": { "swingRad": 0.80, "twistRad": 0.25 }
+    },
+    "hinges": {
+      "front_forearm": { "minRad": -2.20, "maxRad": 0.10 },
+      "front_metacarpus": { "minRad": -0.10, "maxRad": 2.30 },
+      "hind_shin": { "minRad": -0.10, "maxRad": 2.20 },
+      "hind_metatarsus": { "minRad": -2.20, "maxRad": 0.10 },
+      "wing_fore": { "minRad": -2.10, "maxRad": 0.15 }
+    }
+  }
+}

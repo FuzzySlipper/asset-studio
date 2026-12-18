@@ -1,0 +1,179 @@
+{
+  "schema": "paracritter-families/1",
+  "contractVersion": "creature-v1",
+  "families": {
+    "quad-v1": {
+      "label": "Quadruped (Unified Tetrapod)",
+      "description": "Primary four-legged vertebrate contract covering digitigrade carnivores (wolf, dog, fox, cat, lion), unguligrade herbivores/mounts (horse, deer, goat, sheep, cow, pig, camel), plantigrade quadrupeds (bear, sloth), graviportals (mammoth), hoppers (rabbit), sprawling saurians (lizard, monitor, quadruped dinosaur), and winged quadrupeds (dragon, griffin, pegasus).",
+      "coreBones": ["root", "pelvis", "chest", "head"],
+      "declaredChains": {
+        "spine": { "pattern": "spine_{01..N}", "parent": "pelvis", "child": "chest", "min": 1, "max": 6, "default": 3 },
+        "neck": { "pattern": "neck_{01..M}", "parent": "chest", "child": "head", "min": 1, "max": 6, "default": 2 },
+        "tail": { "pattern": "tail_{01..T}", "parent": "pelvis", "min": 0, "max": 16, "default": 5, "leaf": "tail_tip" }
+      },
+      "legs": {
+        "fl": { "side": "l", "kind": "fore", "parent": "chest", "bones": ["front_scapula_l?", "front_upperarm_l", "front_forearm_l", "front_metacarpus_l", "front_paw_l", "front_hoof_l?"], "leaf": "front_toe_tip_l" },
+        "fr": { "side": "r", "kind": "fore", "parent": "chest", "bones": ["front_scapula_r?", "front_upperarm_r", "front_forearm_r", "front_metacarpus_r", "front_paw_r", "front_hoof_r?"], "leaf": "front_toe_tip_r" },
+        "hl": { "side": "l", "kind": "hind", "parent": "pelvis", "bones": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l", "hind_paw_l", "hind_hoof_l?"], "leaf": "hind_toe_tip_l" },
+        "hr": { "side": "r", "kind": "hind", "parent": "pelvis", "bones": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r", "hind_paw_r", "hind_hoof_r?"], "leaf": "hind_toe_tip_r" }
+      },
+      "supportedFootStyles": ["digitigrade", "unguligrade", "plantigrade", "graviportal"],
+      "supportedPostures": ["parasagittal", "columnar", "sprawling"],
+      "optionalFeatures": [
+        "front_scapula_{l,r}",
+        "front_hoof_{l,r}",
+        "hind_hoof_{l,r}",
+        "jaw",
+        "tongue_{01..K}",
+        "ear_{01..K}_{l,r}",
+        "eye_{l,r}",
+        "trunk_{01..K}",
+        "crest",
+        "wing_{upper,fore,hand}_{l,r}",
+        "wing_digit_{01..05}_{01..M}_{l,r}",
+        "wing_primary_{01..P}_{l,r}",
+        "wing_secondary_{01..S}_{l,r}"
+      ],
+      "targetClipVocabulary": [
+        "rest", "idle", "walk", "trot", "canter", "gallop", "run",
+        "graze", "eat", "drink", "sit", "lie", "sleep",
+        "alert", "threat", "attack", "bite", "kick", "rear", "jump",
+        "hurt", "die", "swim", "takeoff", "flap", "glide", "land"
+      ]
+    },
+    "avian-v1": {
+      "label": "Bipedal Bird / Theropod / Strider",
+      "description": "Two-legged digitigrade creatures with an elevated horizontal or pitched trunk, S-curved neck, bipedal hind legs (femur/tibia/tarsometatarsus/foot), and optional wings (birds) or grasping forelimbs (theropods, striders).",
+      "coreBones": ["root", "pelvis", "chest", "head"],
+      "declaredChains": {
+        "spine": { "pattern": "spine_{01..N}", "parent": "pelvis", "child": "chest", "min": 0, "max": 3, "default": 1 },
+        "neck": { "pattern": "neck_{01..M}", "parent": "chest", "child": "head", "min": 1, "max": 6, "default": 3 },
+        "tail": { "pattern": "tail_{01..T}", "parent": "pelvis", "min": 0, "max": 10, "default": 1, "leaf": "tail_tip" }
+      },
+      "legs": {
+        "hl": { "side": "l", "kind": "hind", "parent": "pelvis", "bones": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l", "hind_paw_l"], "leaf": "hind_toe_tip_l" },
+        "hr": { "side": "r", "kind": "hind", "parent": "pelvis", "bones": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r", "hind_paw_r"], "leaf": "hind_toe_tip_r" }
+      },
+      "supportedFootStyles": ["digitigrade"],
+      "optionalFeatures": [
+        "jaw",
+        "eye_{l,r}",
+        "wing_{upper,fore,hand}_{l,r}",
+        "wing_primary_{01..P}_{l,r}",
+        "wing_secondary_{01..S}_{l,r}",
+        "tail_feather_{01..R}_{l,r}",
+        "front_upperarm_{l,r}",
+        "front_forearm_{l,r}",
+        "front_paw_{l,r}",
+        "front_claw_{l,r}",
+        "hind_toe_{01..04}_{01..02}_{l,r}"
+      ],
+      "targetClipVocabulary": [
+        "rest", "idle", "walk", "run", "hop", "stalk",
+        "peck", "eat", "drink", "perch", "sit", "sleep",
+        "alert", "threat", "attack", "hurt", "die",
+        "takeoff", "flap", "glide", "land"
+      ]
+    },
+    "flyer-v1": {
+      "label": "Aerial Flyer (No Ground Legs)",
+      "description": "Hovering or soaring winged creatures whose primary locomotion is flight without ground-planted walking legs (bats, hovering dragonlings, soaring birds with tucked legs).",
+      "coreBones": ["root", "pelvis", "chest", "head"],
+      "declaredChains": {
+        "spine": { "pattern": "spine_{01..N}", "parent": "pelvis", "child": "chest", "min": 0, "max": 3, "default": 0 },
+        "neck": { "pattern": "neck_{01..M}", "parent": "chest", "child": "head", "min": 1, "max": 4, "default": 1 },
+        "tail": { "pattern": "tail_{01..T}", "parent": "pelvis", "min": 0, "max": 10, "default": 1, "leaf": "tail_tip" }
+      },
+      "wingsRequired": true,
+      "legs": {},
+      "optionalFeatures": [
+        "jaw",
+        "ear_{01..K}_{l,r}",
+        "eye_{l,r}",
+        "wing_digit_{01..05}_{01..M}_{l,r}",
+        "wing_primary_{01..P}_{l,r}",
+        "wing_secondary_{01..S}_{l,r}",
+        "streamer_{01..K}_{l,r}",
+        "hind_thigh_{l,r}",
+        "hind_shin_{l,r}",
+        "hind_paw_{l,r}"
+      ],
+      "targetClipVocabulary": ["rest", "hover", "flap", "glide", "dive", "attack", "hurt", "die"]
+    },
+    "serpent-v1": {
+      "label": "Serpent / Legless Swimmer",
+      "description": "Legless axial-wave bodies (snakes, eels, worms, fish/swimmers) using a head-led declared-length body chain starting behind the occiput so path-following and travelling-wave locomotion work cleanly.",
+      "coreBones": ["root", "body_01", "head"],
+      "declaredChains": {
+        "body": { "pattern": "body_{01..N}", "parent": "root", "min": 4, "max": 64, "default": 20, "leaf": "tail_tip", "direction": "anterior_to_posterior" }
+      },
+      "headParent": "body_01",
+      "legs": {},
+      "optionalFeatures": [
+        "jaw",
+        "tongue_{01..02}",
+        "fang_{l,r}",
+        "eye_{l,r}",
+        "fin_pectoral_{l,r}",
+        "fin_pelvic_{l,r}",
+        "operculum_{l,r}"
+      ],
+      "targetClipVocabulary": ["rest", "idle", "slither", "swim", "coil", "strike", "threat", "eat", "hang", "drop", "hurt", "die"]
+    },
+    "arachnid-v1": {
+      "label": "Arachnid / Radial Arthropod",
+      "description": "Multi-legged arthropod bodies (spiders, scorpions) with prosoma/cephalothorax, abdomen, chelicerae/pedipalps, and P paired multi-segment splayed legs.",
+      "coreBones": ["root", "pelvis", "head"],
+      "declaredChains": {
+        "abdomen": { "pattern": "abdomen_{01..N}", "parent": "pelvis", "min": 1, "max": 4, "default": 1, "leaf": "abdomen_tip" },
+        "tail": { "pattern": "tail_{01..T}", "parent": "last(abdomen)", "min": 0, "max": 8, "default": 0, "leaf": "tail_tip" }
+      },
+      "legPairs": {
+        "countRange": [3, 6],
+        "defaultCount": 4,
+        "pattern": "leg_{p:02d}_{seg}_{s}",
+        "segments": ["coxa", "femur", "tibia", "tarsus"],
+        "optionalSegments": ["trochanter", "patella", "metatarsus"],
+        "leaf": "leg_{p:02d}_tip_{s}",
+        "runtimeIk": { "chain": ["leg_{p:02d}_femur_{s}", "leg_{p:02d}_tibia_{s}", "leg_{p:02d}_tarsus_{s}"], "poleDirection": [0, 1, 0] }
+      },
+      "optionalFeatures": ["chelicera_{l,r}", "fang_{l,r}", "pedipalp_{01..06}_{l,r}", "spinnerets"],
+      "targetClipVocabulary": ["rest", "idle", "walk", "run", "threat", "attack", "bite", "hurt", "die"]
+    },
+    "tripod-v1": {
+      "label": "Tripod (Two Fore + One Centerline Hind)",
+      "description": "Exotic three-legged body plan carried forward from rusty-wandering (two mirrored front legs + one centerline rear leg using _c suffix).",
+      "coreBones": ["root", "pelvis", "chest", "head"],
+      "declaredChains": {
+        "spine": { "pattern": "spine_{01..N}", "parent": "pelvis", "child": "chest", "min": 1, "max": 3, "default": 1 },
+        "neck": { "pattern": "neck_{01..M}", "parent": "chest", "child": "head", "min": 1, "max": 3, "default": 1 }
+      },
+      "legs": {
+        "fl": { "side": "l", "kind": "fore", "parent": "chest", "bones": ["front_upperarm_l", "front_forearm_l", "front_metacarpus_l", "front_paw_l"], "leaf": "front_toe_tip_l" },
+        "fr": { "side": "r", "kind": "fore", "parent": "chest", "bones": ["front_upperarm_r", "front_forearm_r", "front_metacarpus_r", "front_paw_r"], "leaf": "front_toe_tip_r" },
+        "hc": { "side": "c", "kind": "hind", "parent": "pelvis", "bones": ["hind_thigh_c", "hind_shin_c", "hind_metatarsus_c", "hind_paw_c"], "leaf": "hind_toe_tip_c" }
+      },
+      "optionalFeatures": ["whip_{01..K}", "fan"],
+      "targetClipVocabulary": ["rest", "idle", "walk", "run", "feed", "threat", "attack", "hurt", "die"]
+    },
+    "polypod-v1": {
+      "label": "Polypod (Many-Limbed 4/6-Legged + Optional Handling Arms)",
+      "description": "Exotic multi-pair walker body plan carried forward from rusty-wandering (2-3 walking leg pairs along trunk + optional 1-3 handling arm pairs under chest).",
+      "coreBones": ["root", "pelvis", "chest", "head"],
+      "declaredChains": {
+        "spine": { "pattern": "spine_{01..N}", "parent": "pelvis", "child": "chest", "min": 1, "max": 4, "default": 1 },
+        "neck": { "pattern": "neck_{01..M}", "parent": "chest", "child": "head", "min": 1, "max": 2, "default": 1 }
+      },
+      "legPairs": {
+        "countRange": [2, 4],
+        "defaultCount": 3,
+        "pattern": "leg_{p:02d}_{seg}_{s}",
+        "segments": ["thigh", "shin", "paw"],
+        "leaf": "leg_{p:02d}_tip_{s}",
+        "runtimeIk": { "chain": ["leg_{p:02d}_thigh_{s}", "leg_{p:02d}_shin_{s}", "leg_{p:02d}_paw_{s}"], "poleDirection": [0, 0, 1] }
+      },
+      "optionalFeatures": ["arm_{01..03}_{upper,fore,paw}_{l,r}"],
+      "targetClipVocabulary": ["rest", "idle", "walk", "run", "feed", "threat", "hurt", "die"]
+    }
+  }
+}

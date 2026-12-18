@@ -1,0 +1,743 @@
+{
+  "schema": "paracritter-bone-maps/1",
+  "contractVersion": "creature-v1",
+  "rollupPolicy": "walk-parent-chain",
+  "notes": "Canonical mapping tables from all five surveyed conventions onto creature-v1 canonical bones/slots. Each convention records its coordinate transform, chain rules, bone mappings, and explicit unmapped bones (what does not map and why). External backends (e.g. threejs-procedural-animals) consume these maps inside their own silo.",
+  "conventions": {
+    "rusty-wandering": {
+      "label": "rusty-wandering (authoring/tools/creatures/families.py)",
+      "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters", "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left." },
+      "facingOffsetDeg": 0,
+      "originMode": "ground-midpoint",
+      "sideNotation": ".L / .R / .C",
+      "profiles": {
+        "ungulate": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "unguligrade", "hind": "unguligrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine": "spine_01",
+            "chest": "chest",
+            "neck": "neck_01",
+            "neck2": "neck_02",
+            "head": "head",
+            "jaw": "jaw",
+            "tail1": "tail_01",
+            "tail2": "tail_02",
+            "tail3": "tail_03",
+            "ear.L": "ear_01_l",
+            "ear.R": "ear_01_r",
+            "crest": "crest",
+            "upperarm.L": "front_upperarm_l",
+            "forearm.L": "front_forearm_l",
+            "fcannon.L": "front_metacarpus_l",
+            "fhoof.L": "front_paw_l",
+            "upperarm.R": "front_upperarm_r",
+            "forearm.R": "front_forearm_r",
+            "fcannon.R": "front_metacarpus_r",
+            "fhoof.R": "front_paw_r",
+            "thigh.L": "hind_thigh_l",
+            "shin.L": "hind_shin_l",
+            "cannon.L": "hind_metatarsus_l",
+            "hoof.L": "hind_paw_l",
+            "thigh.R": "hind_thigh_r",
+            "shin.R": "hind_shin_r",
+            "cannon.R": "hind_metatarsus_r",
+            "hoof.R": "hind_paw_r"
+          },
+          "missingContractBones": [
+            "front_scapula_l", "front_scapula_r",
+            "front_hoof_l", "front_hoof_r",
+            "hind_hoof_l", "hind_hoof_r",
+            "eye_l", "eye_r",
+            "leaf *_tip bones (glTF exported with export_leaf_bone=False)"
+          ],
+          "unmappedSourceBones": []
+        },
+        "plantigrade-graviportal-lowslung-saurian": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "plantigrade", "hind": "plantigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine": "spine_01",
+            "spine2": "spine_02",
+            "chest": "chest",
+            "neck": "neck_01",
+            "neck2": "neck_02",
+            "head": "head",
+            "jaw": "jaw",
+            "tongue": "tongue_01",
+            "ear.L": "ear_01_l",
+            "ear.R": "ear_01_r",
+            "upperarm.L": "front_upperarm_l",
+            "forearm.L": "front_forearm_l",
+            "hand.L": "front_metacarpus_l",
+            "claw.L": "front_paw_l",
+            "upperarm.R": "front_upperarm_r",
+            "forearm.R": "front_forearm_r",
+            "hand.R": "front_metacarpus_r",
+            "claw.R": "front_paw_r",
+            "thigh.L": "hind_thigh_l",
+            "shin.L": "hind_shin_l",
+            "foot.L": "hind_paw_l",
+            "thigh.R": "hind_thigh_r",
+            "shin.R": "hind_shin_r",
+            "foot.R": "hind_paw_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^tail(\\d+)$", "targetPattern": "tail_{01..N}" },
+            { "sourcePattern": "^trunk(\\d+)$", "targetPattern": "trunk_{01..N}" }
+          ],
+          "missingContractBones": [
+            "front_scapula_l", "front_scapula_r",
+            "hind_metatarsus_l", "hind_metatarsus_r (plantigrade/low-slung/saurian fuse sole+toes into foot.L/R)",
+            "front_paw_l", "front_paw_r (when claw.L/R absent, hand.L/R serves as combined palm+paw)"
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "dome.L / dome.R", "reason": "Species-specific split carapace halves (hummock); preserved as custom species-owned optional bones on spine_01" },
+            { "pattern": "ruff1..ruffN", "reason": "Species-specific neck frill ring (plume-neck); preserved as custom species-owned optional bones on head" }
+          ]
+        },
+        "bird-theropod-strider": {
+          "targetFamily": "avian-v1",
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine": "spine_01",
+            "chest": "chest",
+            "neck": "neck_01",
+            "neck2": "neck_02",
+            "neck3": "neck_03",
+            "head": "head",
+            "jaw": "jaw",
+            "wing.L": "wing_upper_l",
+            "wing.R": "wing_upper_r",
+            "upperarm.L": "front_upperarm_l",
+            "forearm.L": "front_forearm_l",
+            "hand.L": "front_paw_l",
+            "claw.L": "front_claw_l",
+            "upperarm.R": "front_upperarm_r",
+            "forearm.R": "front_forearm_r",
+            "hand.R": "front_paw_r",
+            "claw.R": "front_claw_r",
+            "thigh.L": "hind_thigh_l",
+            "shin.L": "hind_shin_l",
+            "cannon.L": "hind_metatarsus_l",
+            "hoof.L": "hind_paw_l",
+            "thigh.R": "hind_thigh_r",
+            "shin.R": "hind_shin_r",
+            "cannon.R": "hind_metatarsus_r",
+            "hoof.R": "hind_paw_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^tail(\\d+)$", "targetPattern": "tail_{01..N}" }
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "bladeupper.L/R, bladefore.L/R, blade.L/R", "reason": "Species-specific dorsal scythe limbs (strider-bladed / reaper); preserved as custom species-owned extra chains on spine_01" }
+          ]
+        },
+        "flyer": {
+          "targetFamily": "flyer-v1",
+          "boneMap": {
+            "root": "root",
+            "body": "pelvis",
+            "chest": "chest",
+            "neck": "neck_01",
+            "head": "head",
+            "tail": "tail_01",
+            "wing1.L": "wing_upper_l",
+            "wing2.L": "wing_fore_l",
+            "wing3.L": "wing_hand_l",
+            "wing1.R": "wing_upper_r",
+            "wing2.R": "wing_fore_r",
+            "wing3.R": "wing_hand_r",
+            "streamer1.L": "streamer_01_l",
+            "streamer2.L": "streamer_02_l",
+            "streamer1.R": "streamer_01_r",
+            "streamer2.R": "streamer_02_r"
+          },
+          "unmappedSourceBones": []
+        },
+        "serpent-floater": {
+          "targetFamily": "serpent-v1",
+          "boneMap": {
+            "root": "root",
+            "head": "head",
+            "jaw": "jaw"
+          },
+          "chainRules": [
+            {
+              "sourcePattern": "^body(\\d+)$",
+              "targetPattern": "body_{01..N}",
+              "directionNote": "rusty-wandering serpent parents body1 (tail) -> ... -> bodyN -> neck -> head (tail-led). Converting to conformant serpent-v1 reverses parent chain to anterior-led body_01 (post-cranial, including neck) -> ... -> body_NN; adopted mode preserves tail-led hierarchy directly."
+            }
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "gulper / fixture species_bones", "reason": "Bespoke non-anatomical geometry rigs (gulper jaw rails, ruin fixture tubes); stay outside creature-v1 conformance" }
+          ]
+        },
+        "tripod": {
+          "targetFamily": "tripod-v1",
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine": "spine_01",
+            "chest": "chest",
+            "neck": "neck_01",
+            "head": "head",
+            "thigh.L": "front_upperarm_l",
+            "shin.L": "front_forearm_l",
+            "cannon.L": "front_metacarpus_l",
+            "hoof.L": "front_paw_l",
+            "thigh.R": "front_upperarm_r",
+            "shin.R": "front_forearm_r",
+            "cannon.R": "front_metacarpus_r",
+            "hoof.R": "front_paw_r",
+            "thigh.C": "hind_thigh_c",
+            "shin.C": "hind_shin_c",
+            "cannon.C": "hind_metatarsus_c",
+            "hoof.C": "hind_paw_c",
+            "fan": "fan"
+          },
+          "chainRules": [
+            { "sourcePattern": "^whip(\\d+)$", "targetPattern": "whip_{01..N}" }
+          ],
+          "unmappedSourceBones": []
+        },
+        "many-limbed": {
+          "targetFamily": "polypod-v1",
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine": "spine_01",
+            "chest": "chest",
+            "neck": "neck_01",
+            "head": "head"
+          },
+          "chainRules": [
+            { "sourcePattern": "^(thigh|shin|foot)([1-3])\\.(L|R)$", "targetPattern": "leg_0{k}_{thigh|shin|paw}_{l|r}" },
+            { "sourcePattern": "^(arm|forearm|pad)([1-3])\\.(L|R)$", "targetPattern": "arm_0{k}_{upper|fore|paw}_{l|r}" }
+          ],
+          "unmappedSourceBones": []
+        }
+      }
+    },
+    "asset-pipeline-anymove": {
+      "label": "asset-pipeline (anymove wolf/dragon rig + flyer_rig.py + hand_rig.py)",
+      "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters", "note": "Authoring rig.json is Blender Z-up -Y forward, +X left; exported glTF is +Y up, +Z forward, +X left." },
+      "facingOffsetDeg": 0,
+      "originMode": "ground-midpoint",
+      "sideNotation": "_L / _R",
+      "profiles": {
+        "wolf-quadruped": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "digitigrade", "hind": "digitigrade" },
+          "boneMap": {
+            "pelvis": "pelvis",
+            "spine1": "spine_01",
+            "spine2": "spine_02",
+            "chest": "chest",
+            "neck1": "neck_01",
+            "neck2": "neck_02",
+            "neck3": "neck_03",
+            "head": "head",
+            "ear_L": "ear_01_l",
+            "ear_R": "ear_01_r",
+            "crest": "crest",
+            "scapula_L": "front_scapula_l",
+            "upperarm_L": "front_upperarm_l",
+            "forearm_L": "front_forearm_l",
+            "metacarpus_L": "front_metacarpus_l",
+            "fpaw_L": "front_paw_l",
+            "scapula_R": "front_scapula_r",
+            "upperarm_R": "front_upperarm_r",
+            "forearm_R": "front_forearm_r",
+            "metacarpus_R": "front_metacarpus_r",
+            "fpaw_R": "front_paw_r",
+            "thigh_L": "hind_thigh_l",
+            "shin_L": "hind_shin_l",
+            "metatarsus_L": "hind_metatarsus_l",
+            "hpaw_L": "hind_paw_l",
+            "thigh_R": "hind_thigh_r",
+            "shin_R": "hind_shin_r",
+            "metatarsus_R": "hind_metatarsus_r",
+            "hpaw_R": "hind_paw_r",
+            "wing_arm_L": "wing_upper_l",
+            "wing_fore_L": "wing_fore_l",
+            "finger1_L": "wing_digit_01_01_l",
+            "finger2_L": "wing_digit_02_01_l",
+            "finger3_L": "wing_digit_03_01_l",
+            "wing_arm_R": "wing_upper_r",
+            "wing_fore_R": "wing_fore_r",
+            "finger1_R": "wing_digit_01_01_r",
+            "finger2_R": "wing_digit_02_01_r",
+            "finger3_R": "wing_digit_03_01_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^tail(\\d+)$", "targetPattern": "tail_{01..N}" }
+          ],
+          "missingContractBones": [
+            "root (pelvis is root node in anymove rig.json; adapter synthesizes identity root at origin)",
+            "jaw (absent in anymove wolf/dragon)",
+            "wing_hand_l / wing_hand_r (anymove dragon fans finger1..3 directly off wing_fore; finger1 doubles as leading edge or wing_hand is synthesized)"
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "ruff_upper/mid/lower_L/R, chest_tuft, belly_L/R (fur.json spring jiggle bones)", "reason": "Secondary fur-spring dynamics metadata rather than anatomical joints; rolled up to parent bone (neck_01, chest, spine_02)" },
+            { "pattern": "centaur human arms/spear (no bones, weighted onto neck2)", "reason": "Non-quadruped composite geometry; not part of quad-v1" }
+          ]
+        },
+        "flyer-rig": {
+          "targetFamily": "flyer-v1",
+          "boneMap": {
+            "spine_0": "pelvis",
+            "spine_1": "chest",
+            "spine_2": "neck_01",
+            "spine_3": "head",
+            "wing_L_0": "wing_upper_l",
+            "wing_L_1": "wing_fore_l",
+            "wing_L_2": "wing_hand_l",
+            "wing_R_0": "wing_upper_r",
+            "wing_R_1": "wing_fore_r",
+            "wing_R_2": "wing_hand_r",
+            "leg_L_0": "hind_thigh_l",
+            "leg_L_1": "hind_shin_l",
+            "leg_L_2": "hind_paw_l",
+            "leg_R_0": "hind_thigh_r",
+            "leg_R_1": "hind_shin_r",
+            "leg_R_2": "hind_paw_r",
+            "arm_L_0": "front_upperarm_l",
+            "arm_L_1": "front_forearm_l",
+            "arm_L_2": "front_paw_l",
+            "arm_R_0": "front_upperarm_r",
+            "arm_R_1": "front_forearm_r",
+            "arm_R_2": "front_paw_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^tail_(\\d+)$", "targetPattern": "tail_{01..N}" }
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "hand_rig.py Mixamo biped + custom chains (wereboar, gargoyle, wraith, lamia, dreugh, slaughterfish)", "reason": "Mixamo-named bipeds map through humanoid profiles; custom tentacle/wisp chains remain adopted species-owned chains" }
+          ]
+        }
+      }
+    },
+    "rusty-dagger-horse": {
+      "label": "rusty-dagger (authoring/tools/mounts/horse.py)",
+      "sourceAxes": { "up": "+Y", "forward": "-Z", "left": "-X", "units": "meters", "note": "Built nose-along-+Y in Blender so glTF exports nose-along--Z for first-person viewmodel alignment, with origin placed under rider seat rather than mid-body." },
+      "facingOffsetDeg": 180,
+      "originMode": "rider-seat",
+      "sideNotation": "l / r prefix (lf_*, rf_*, lh_*, rh_*)",
+      "profiles": {
+        "horse": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "unguligrade", "hind": "unguligrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine": "chest",
+            "neck_1": "neck_01",
+            "neck_2": "neck_02",
+            "head": "head",
+            "tail_1": "tail_01",
+            "tail_2": "tail_02",
+            "tail_3": "tail_03",
+            "lf_1": "front_upperarm_l",
+            "lf_2": "front_forearm_l",
+            "lf_3": "front_metacarpus_l",
+            "lf_4": "front_paw_l",
+            "rf_1": "front_upperarm_r",
+            "rf_2": "front_forearm_r",
+            "rf_3": "front_metacarpus_r",
+            "rf_4": "front_paw_r",
+            "lh_1": "hind_thigh_l",
+            "lh_2": "hind_shin_l",
+            "lh_3": "hind_metatarsus_l",
+            "lh_4": "hind_paw_l",
+            "rh_1": "hind_thigh_r",
+            "rh_2": "hind_shin_r",
+            "rh_3": "hind_metatarsus_r",
+            "rh_4": "hind_paw_r"
+          },
+          "missingContractBones": [
+            "spine_01 (single spine bone carries both thoracic saddle and forelimbs, mapped to chest)",
+            "front_scapula_l", "front_scapula_r",
+            "front_hoof_l", "front_hoof_r", "hind_hoof_l", "hind_hoof_r",
+            "jaw", "ear_01_l", "ear_01_r", "eye_l", "eye_r",
+            "leaf *_tip bones"
+          ],
+          "unmappedSourceBones": [],
+          "adapterNotes": [
+            "Rotate armature +180 deg about Y on convert (or apply facingOffsetDeg=180 in adopted viewer) so nose faces +Z and animal left is +X.",
+            "Note left/right handedness swap caused by +Y facing in Blender: lf_* sits at x < 0 in Blender (+X left when facing -Y, so in glTF -Z forward lf_* is animal left; after 180 deg Y rotation lf_* lands at +X).",
+            "Origin is shifted along longitudinal axis by -seat_y; restore ground midpoint on convert and record rider_seat / rein_hand_l / rein_hand_r / bit_l / bit_r in manifest anchors."
+          ]
+        }
+      }
+    },
+    "mesh2motion": {
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES",
+      "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
+      "facingOffsetDeg": 0,
+      "originMode": "ground-midpoint",
+      "sideNotation": "_l / _r (bird uses _L / _R)",
+      "profiles": {
+        "fox": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "digitigrade", "hind": "digitigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_1": "spine_01",
+            "spine_2": "spine_02",
+            "spine_3": "chest",
+            "spine_4": "neck_01",
+            "spine_5": "neck_02",
+            "head": "head",
+            "head_tip": "head_tip",
+            "mouth": "jaw",
+            "mouth_tip": "jaw_tip",
+            "ear_1_l": "ear_01_l",
+            "ear_2_l": "ear_02_l",
+            "ear_tip_l": "ear_tip_l",
+            "ear_1_r": "ear_01_r",
+            "ear_2_r": "ear_02_r",
+            "ear_tip_r": "ear_tip_r",
+            "tail_1": "tail_01",
+            "tail_2": "tail_02",
+            "tail_3": "tail_03",
+            "tail_4": "tail_04",
+            "tail_tip": "tail_tip",
+            "front_leg_shoulder_l": "front_scapula_l",
+            "front_leg_upper_l": "front_upperarm_l",
+            "front_leg_lower_l": "front_forearm_l",
+            "front_leg_ankle_l": "front_metacarpus_l",
+            "front_leg_foot_l": "front_paw_l",
+            "front_leg_tip_l": "front_toe_tip_l",
+            "front_leg_shoulder_r": "front_scapula_r",
+            "front_leg_upper_r": "front_upperarm_r",
+            "front_leg_lower_r": "front_forearm_r",
+            "front_leg_ankle_r": "front_metacarpus_r",
+            "front_leg_foot_r": "front_paw_r",
+            "front_leg_tip_r": "front_toe_tip_r",
+            "back_leg_upper_l": "hind_thigh_l",
+            "back_leg_lower_l": "hind_shin_l",
+            "back_leg_ankle_l": "hind_metatarsus_l",
+            "back_leg_foot_l": "hind_paw_l",
+            "back_leg_tip_l": "hind_toe_tip_l",
+            "back_leg_upper_r": "hind_thigh_r",
+            "back_leg_lower_r": "hind_shin_r",
+            "back_leg_ankle_r": "hind_metatarsus_r",
+            "back_leg_foot_r": "hind_paw_r",
+            "back_leg_tip_r": "hind_toe_tip_r"
+          },
+          "rollupToCanonical": {
+            "chest": "spine_02",
+            "chest_tip": "spine_02",
+            "stomach": "spine_02",
+            "stomach_tip": "spine_02",
+            "nose": "head",
+            "back_leg_pelvis_l": "pelvis",
+            "back_leg_pelvis_r": "pelvis",
+            "back_leg_toe_l": "hind_paw_l",
+            "back_leg_toe_r": "hind_paw_r"
+          },
+          "unmappedSourceBones": [
+            { "pattern": "chest / chest_tip, stomach / stomach_tip", "reason": "Mesh2Motion ventral ribcage/belly helper spurs; roll weights up to spine_02" },
+            { "pattern": "back_leg_pelvis_l/r", "reason": "Helper hip-offset link between hips and femur; rolls up to pelvis" },
+            { "pattern": "nose (intermediate between head and head_tip/ear/mouth)", "reason": "Mesh2Motion parents ears and jaw under nose; roll nose up to head and re-parent ears/jaw to head" }
+          ]
+        },
+        "horse": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "unguligrade", "hind": "unguligrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_1": "spine_01",
+            "spine_2": "spine_02",
+            "spine_3": "spine_03",
+            "spine_4": "chest",
+            "spine_5": "neck_01",
+            "spine_6": "neck_02",
+            "head": "head",
+            "head_leaf": "head_tip",
+            "mouth": "jaw",
+            "mouth_tip": "jaw_tip",
+            "ear_1_l": "ear_01_l",
+            "ear_2_l": "ear_02_l",
+            "ear_leaf_l": "ear_tip_l",
+            "ear_1_r": "ear_01_r",
+            "ear_2_r": "ear_02_r",
+            "ear_leaf_r": "ear_tip_r",
+            "tail_1": "tail_01",
+            "tail_2": "tail_02",
+            "tail_3": "tail_03",
+            "tail_4": "tail_04",
+            "tail_leaf": "tail_tip",
+            "front_scapula_l": "front_scapula_l",
+            "front_humerus_l": "front_upperarm_l",
+            "front_leg_upper_l": "front_forearm_l",
+            "front_leg_lower_l": "front_metacarpus_l",
+            "front_leg_ankle_l": "front_paw_l",
+            "front_leg_foot_l": "front_hoof_l",
+            "front_leg_leaf_l": "front_toe_tip_l",
+            "front_scapula_r": "front_scapula_r",
+            "front_humerus_r": "front_upperarm_r",
+            "front_leg_upper_r": "front_forearm_r",
+            "front_leg_lower_r": "front_metacarpus_r",
+            "front_leg_ankle_r": "front_paw_r",
+            "front_leg_foot_r": "front_hoof_r",
+            "front_leg_leaf_r": "front_toe_tip_r",
+            "back_leg_upper_l": "hind_thigh_l",
+            "back_leg_lower_l": "hind_shin_l",
+            "back_leg_ankle_l": "hind_metatarsus_l",
+            "back_leg_foot_l": "hind_paw_l",
+            "back_leg_toe_l": "hind_hoof_l",
+            "back_leg_leaf_l": "hind_toe_tip_l",
+            "back_leg_upper_r": "hind_thigh_r",
+            "back_leg_lower_r": "hind_shin_r",
+            "back_leg_ankle_r": "hind_metatarsus_r",
+            "back_leg_foot_r": "hind_paw_r",
+            "back_leg_toe_r": "hind_hoof_r",
+            "back_leg_leaf_r": "hind_toe_tip_r"
+          },
+          "rollupToCanonical": {
+            "ribcage_middle": "spine_03",
+            "ribcage_leaf": "spine_03",
+            "ribcage_front": "chest",
+            "ribcage_front_leaf": "chest",
+            "nose": "head",
+            "back_leg_pelvis_l": "pelvis",
+            "back_leg_pelvis_r": "pelvis"
+          },
+          "unmappedSourceBones": [
+            { "pattern": "ribcage_middle/leaf, ribcage_front/leaf", "reason": "Ventral thorax helper spurs; roll weights up to spine_03 / chest" },
+            { "pattern": "back_leg_pelvis_l/r", "reason": "Hip offset link; rolls up to pelvis" },
+            { "pattern": "nose", "reason": "Intermediate snout bone; rolls up to head" }
+          ]
+        },
+        "dragon": {
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "digitigrade", "hind": "digitigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_0": "spine_01",
+            "spine_1": "chest",
+            "spine_2": "neck_01",
+            "spine_3": "neck_02",
+            "spine_4": "neck_03",
+            "head": "head",
+            "mouth_upper_tip": "head_tip",
+            "mouth_lower": "jaw",
+            "mouth_lower_tip": "jaw_tip",
+            "tail_1": "tail_01",
+            "tail_2": "tail_02",
+            "tail_3": "tail_03",
+            "tail_4": "tail_04",
+            "tail_5": "tail_05",
+            "tail_6": "tail_06",
+            "tail_tip": "tail_tip",
+            "front_leg_collar_l": "front_scapula_l",
+            "front_leg_l": "front_upperarm_l",
+            "front_ankle_l": "front_forearm_l",
+            "front_foot_l": "front_metacarpus_l",
+            "front_toes_l": "front_paw_l",
+            "front_toes_tip_l": "front_toe_tip_l",
+            "front_leg_collar_r": "front_scapula_r",
+            "front_leg_r": "front_upperarm_r",
+            "front_ankle_r": "front_forearm_r",
+            "front_foot_r": "front_metacarpus_r",
+            "front_toes_r": "front_paw_r",
+            "front_toes_tip_r": "front_toe_tip_r",
+            "back_leg_hip_l": "hind_thigh_l",
+            "back_leg_l": "hind_shin_l",
+            "back_ankle_l": "hind_metatarsus_l",
+            "back_foot_l": "hind_paw_l",
+            "back_toes_tip_l": "hind_toe_tip_l",
+            "back_leg_hip_r": "hind_thigh_r",
+            "back_leg_r": "hind_shin_r",
+            "back_ankle_r": "hind_metatarsus_r",
+            "back_foot_r": "hind_paw_r",
+            "back_toes_tip_r": "hind_toe_tip_r",
+            "wing_1_l": "wing_upper_l",
+            "wing_2_l": "wing_fore_l",
+            "wing_4_l": "wing_hand_l",
+            "wing_tip_l": "wing_tip_l",
+            "wing_1_r": "wing_upper_r",
+            "wing_2_r": "wing_fore_r",
+            "wing_4_r": "wing_hand_r",
+            "wing_tip_r": "wing_tip_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^wing_feather_([1-5])_([01])_(l|r)$", "targetPattern": "wing_digit_0{k}_0{seg+1}_{s}" },
+            { "sourcePattern": "^wing_feather_([1-5])_tip_(l|r)$", "targetPattern": "wing_digit_0{k}_tip_{s}" }
+          ],
+          "rollupToCanonical": {
+            "hips_anchor_l": "pelvis",
+            "hips_anchor_r": "pelvis",
+            "collar_anchor_l": "chest",
+            "collar_anchor_r": "chest",
+            "shoulder_l": "chest",
+            "shoulder_r": "chest",
+            "wing_3_l": "wing_fore_l",
+            "wing_5_l": "wing_hand_l",
+            "wing_3_r": "wing_fore_r",
+            "wing_5_r": "wing_hand_r",
+            "mouth_upper": "head",
+            "back_toes_l": "hind_paw_l",
+            "back_toes_r": "hind_paw_r",
+            "stomach": "spine_01",
+            "stomach_tip": "spine_01"
+          },
+          "unmappedSourceBones": [
+            { "pattern": "horn_base_l/r, horn_l/r, horn_tip_L/R", "reason": "Static horn bones parented to spine_4; in Paracritter horns are either rigid head weights or a tack/anatomy slot on head" },
+            { "pattern": "hips_anchor_*, collar_anchor_*, shoulder_*, stomach/*", "reason": "Mesh2Motion structural anchor/belly spurs; roll up to pelvis/chest/spine_01" },
+            { "pattern": "wing_3_*, wing_5_* (extra 5-segment wing arm)", "reason": "Resampled/collapsed onto 3-segment wing_upper/wing_fore/wing_hand during retarget or conversion" }
+          ]
+        },
+        "bird-snake-spider-and-rig-templates": {
+          "targetFamily": "avian-v1 | serpent-v1 | arachnid-v1 | quad-v1",
+          "notes": "Mesh2Motion bird maps onto avian-v1 (spine_0/1 -> spine_01/chest, spine_2/3 -> neck_01/02, UpperLeg/LowerLeg/AnkleLeg/Foot -> hind_thigh/shin/metatarsus/paw, wing_1..5 -> wing_upper/fore/hand + wing_feather_* -> wing_primary/secondary_*); snake maps onto serpent-v1 (head + neck/tail01..20 -> head + body_01..21); spider maps onto arachnid-v1 (hips/spine_1/2 -> pelvis, tail_1..3 -> abdomen_01..03, leg_{a..d}_{1..3}_{l,r} -> leg_{01..04}_{coxa,femur,tibia,tarsus}_{l,r}, teeth_* -> chelicera_*). In-repo RIG_TEMPLATES (Fox, Bird, Dragon, Snake) use simplified 3-bone legs without metacarpus/metatarsus and map via the same convention with missing metapodial flagged in audit."
+        }
+      }
+    },
+    "threejs-procedural-animals": {
+      "label": "majidmanzarpour/threejs-procedural-animals (MIT, commit c95ae49; siloed backend mapping)",
+      "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
+      "facingOffsetDeg": 0,
+      "originMode": "ground-midpoint",
+      "sideNotation": "L / R suffix (camelCase)",
+      "profiles": {
+        "quadruped": {
+          "targetFamily": "quad-v1",
+          "note": "Exact 1-to-1 anatomical match with quad-v1! In threejs-procedural-animals, pelvis points backward (lumbosacral -> tailBase) and bones are written as unparented world matrices; the siloed backend adapter converts world matrices into hierarchical local TRS under root -> pelvis -> spine_01..03 -> chest.",
+          "boneMap": {
+            "pelvis": "pelvis",
+            "spine1": "spine_01",
+            "spine2": "spine_02",
+            "spine3": "spine_03",
+            "chest": "chest",
+            "neck1": "neck_01",
+            "neck2": "neck_02",
+            "head": "head",
+            "jaw": "jaw",
+            "earL": "ear_01_l",
+            "earR": "ear_01_r",
+            "scapulaL": "front_scapula_l",
+            "humerusL": "front_upperarm_l",
+            "radiusL": "front_forearm_l",
+            "metacarpusL": "front_metacarpus_l",
+            "fpawL": "front_paw_l",
+            "fhoofL": "front_hoof_l",
+            "scapulaR": "front_scapula_r",
+            "humerusR": "front_upperarm_r",
+            "radiusR": "front_forearm_r",
+            "metacarpusR": "front_metacarpus_r",
+            "fpawR": "front_paw_r",
+            "fhoofR": "front_hoof_r",
+            "femurL": "hind_thigh_l",
+            "tibiaL": "hind_shin_l",
+            "metatarsusL": "hind_metatarsus_l",
+            "hpawL": "hind_paw_l",
+            "hhoofL": "hind_hoof_l",
+            "femurR": "hind_thigh_r",
+            "tibiaR": "hind_shin_r",
+            "metatarsusR": "hind_metatarsus_r",
+            "hpawR": "hind_paw_r",
+            "hhoofR": "hind_hoof_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^tail(\\d+)$", "targetPattern": "tail_{01..N}", "indexOffset": 1, "note": "tail0..tail(N-1) maps 0-based -> 1-based tail_01..tail_NN" }
+          ],
+          "jointLandmarkMap": {
+            "nose": "head_tip",
+            "jawTip": "jaw_tip",
+            "ftoeL": "front_toe_tip_l",
+            "ftoeR": "front_toe_tip_r",
+            "htoeL": "hind_toe_tip_l",
+            "htoeR": "hind_toe_tip_r",
+            "earTipL": "ear_tip_l",
+            "earTipR": "ear_tip_r"
+          },
+          "missingContractBones": [
+            "root (threejs-procedural-animals stores world position/heading on Animal state; baker emits root at origin and strips XZ travel for in-place loops)",
+            "eye_l / eye_r (driven by separate procedural EyeRig mesh rather than skeleton joints)"
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "species extra bones (goat udder, goat beard, cow dewlap, etc.)", "reason": "Species-specific soft-tissue extras; preserved as optional species-owned bones on their declared parent or rolled up to parent" }
+          ]
+        },
+        "bird": {
+          "targetFamily": "avian-v1",
+          "boneMap": {
+            "pelvis": "pelvis",
+            "chest": "chest",
+            "head": "head",
+            "jaw": "jaw",
+            "tail": "tail_01",
+            "humerusL": "wing_upper_l",
+            "ulnaL": "wing_fore_l",
+            "handL": "wing_hand_l",
+            "humerusR": "wing_upper_r",
+            "ulnaR": "wing_fore_r",
+            "handR": "wing_hand_r",
+            "femurL": "hind_thigh_l",
+            "tibiaL": "hind_shin_l",
+            "tarsusL": "hind_metatarsus_l",
+            "toe3aL": "hind_paw_l",
+            "femurR": "hind_thigh_r",
+            "tibiaR": "hind_shin_r",
+            "tarsusR": "hind_metatarsus_r",
+            "toe3aR": "hind_paw_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^neck(\\d+)$", "targetPattern": "neck_{01..M}", "indexOffset": 1 },
+            { "sourcePattern": "^pri(\\d+)(L|R)$", "targetPattern": "wing_primary_{01..P}_{l|r}" },
+            { "sourcePattern": "^sec(\\d+)(L|R)$", "targetPattern": "wing_secondary_{01..S}_{l|r}" },
+            { "sourcePattern": "^rec(\\d+)(L|R)$", "targetPattern": "tail_feather_{01..R}_{l|r}" },
+            { "sourcePattern": "^toe([1-4])([ab])(L|R)$", "targetPattern": "hind_toe_0{j}_0{1|2}_{l|r}" }
+          ],
+          "unmappedSourceBones": []
+        },
+        "snake": {
+          "targetFamily": "serpent-v1",
+          "boneMap": {
+            "head": "head",
+            "jaw": "jaw",
+            "tongue": "tongue_01",
+            "tongueTip": "tongue_02",
+            "fang": "fang_l"
+          },
+          "chainRules": [
+            { "sourcePattern": "^spine(\\d+)$", "targetPattern": "body_{01..N}", "indexOffset": 1 }
+          ],
+          "unmappedSourceBones": [
+            { "pattern": "swimmer (fish/shark)", "reason": "Swimmer body plan maps similarly to serpent-v1 with fin_pectoral/pelvic/operculum optional bones; aquatic-only motion deferred" }
+          ]
+        },
+        "spider": {
+          "targetFamily": "arachnid-v1",
+          "boneMap": {
+            "prosoma": "pelvis",
+            "head": "head",
+            "pedicel": "abdomen_01",
+            "abdomen": "abdomen_02",
+            "spinnerets": "spinnerets",
+            "cheliceraL": "chelicera_l",
+            "cheliceraR": "chelicera_r",
+            "fangL": "fang_l",
+            "fangR": "fang_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^(coxa|troch|femur|patella|tibia|meta|tarsus)([1-4])(L|R)$", "targetPattern": "leg_0{p}_{coxa|trochanter|femur|patella|tibia|metatarsus|tarsus}_{l|r}" },
+            { "sourcePattern": "^palp(Coxa|Troch|Femur|Patella|Tibia|Tarsus)(L|R)$", "targetPattern": "pedipalp_{01..06}_{l|r}" }
+          ],
+          "unmappedSourceBones": []
+        }
+      }
+    }
+  }
+}

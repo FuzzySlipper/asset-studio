@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-studio.local/schemas/paracritter-manifest/1",
+  "title": "Paracritter Creature Build Manifest (paracritter-manifest/1)",
+  "description": "Per-built-creature manifest carrying forward rusty-wandering / Rusty Engine CreatureManifest.cs fields as a backwards-compatible superset, extended with rig-contract version, conformance level, dual baker/runtime IK declarations, chain counts, foot styles, landmark-derived anchors, and support height.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contractVersion",
+    "species",
+    "family",
+    "conformance",
+    "body",
+    "legs",
+    "clips"
+  ],
+  "properties": {
+    "schema": {
+      "const": "paracritter-manifest/1"
+    },
+    "contractVersion": {
+      "type": "string",
+      "const": "creature-v1"
+    },
+    "species": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "Lowercase species identifier (e.g. wolf, horse, bear, dragon)."
+    },
+    "family": {
+      "type": "string",
+      "description": "Versioned family profile id for conformant creatures (e.g. quad-v1, avian-v1, flyer-v1, serpent-v1, arachnid-v1, tripod-v1, polypod-v1) or source family name for adopted creatures."
+    },
+    "rigProfile": {
+      "type": "string",
+      "description": "Canonical rig profile id (e.g. quad-v1) or adopted:<convention>/<profile>."
+    },
+    "conformance": {
+      "type": "string",
+      "enum": ["conformant", "adopted"]
+    },
+    "axes": {
+      "type": "object",
+      "required": ["up", "forward", "left", "units"],
+      "properties": {
+        "up": { "const": "+Y" },
+        "forward": { "const": "+Z" },
+        "left": { "const": "+X" },
+        "units": { "const": "meters" }
+      }
+    },
+    "restPose": {
+      "type": "object",
+      "properties": {
+        "grounded": { "type": "boolean" },
+        "facing": { "enum": ["+Z", "-Z"] },
+        "jawState": { "enum": ["closed", "parted"] },
+        "wingState": { "enum": ["none", "spread", "semi_folded", "folded"] }
+      }
+    },
+    "footStyle": {
+      "type": "object",
+      "properties": {
+        "front": { "enum": ["digitigrade", "unguligrade", "plantigrade", "graviportal", "none"] },
+        "hind": { "enum": ["digitigrade", "unguligrade", "plantigrade", "graviportal", "none"] },
+        "posture": { "enum": ["parasagittal", "columnar", "sprawling", "bipedal", "aerial", "serpentine", "radial"] },
+        "plantRestHind": { "type": "boolean" }
+      }
+    },
+    "body": {
+      "type": "object",
+      "description": "Backwards-compatible with Rusty Engine CreatureManifest.cs (hindMetres, foreMetres), plus supportHeightMetres derived from rest chest/hips above mean rest feet (never tail-inclusive bbox).",
+      "required": ["hindMetres", "foreMetres"],
+      "properties": {
+        "hindMetres": {
+          "type": "number",
+          "description": "Longitudinal coordinate (+Z forward from origin, metres) where hind feet stand."
+        },
+        "foreMetres": {
+          "type": "number",
+          "description": "Longitudinal coordinate (+Z forward from origin, metres) where fore feet stand (equals hindMetres for bipeds)."
+        },
+        "supportHeightMetres": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Mean vertical height of rest chest/shoulder and pelvis/hip above mean rest ground-contact foot height (metres)."
+        },
+        "meanLegLengthMetres": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Characteristic leg-chain length S (metres) used for scale-normalized audit thresholds and Froude scaling."
+        },
+        "shoulderHeightMetres": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "bodyLengthMetres": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "chains": {
+      "type": "object",
+      "description": "Declared segment counts for variable-length bone chains.",
+      "properties": {
+        "spine": { "type": "integer", "minimum": 0 },
+        "neck": { "type": "integer", "minimum": 0 },
+        "tail": { "type": "integer", "minimum": 0 },
+        "body": { "type": "integer", "minimum": 0 },
+        "trunk": { "type": "integer", "minimum": 0 },
+        "ear": { "type": "integer", "minimum": 0 },
+        "wingDigits": { "type": "integer", "minimum": 0 },
+        "wingPrimaries": { "type": "integer", "minimum": 0 },
+        "wingSecondaries": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "optionalJoints": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Canonical optional bones present on this species skeleton (e.g. front_scapula_l, front_hoof_l, jaw, ear_01_l, eye_l, wing_upper_l)."
+    },
+    "legs": {
+      "type": "array",
+      "description": "Backwards-compatible with Rusty Engine CreatureManifest.cs: each entry is a 3-bone [root, mid, end] tuple for 2-bone runtime terrain foot IK.",
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          { "type": "string" },
+          { "type": "string" },
+          { "type": "string" }
+        ],
+        "minItems": 3,
+        "maxItems": 3
+      }
+    },
+    "ikLegs": {
+      "type": "array",
+      "description": "Full dual-IK declaration per leg: full anatomical baker chain + 2-bone runtime IK sub-chain + pole bend direction + rest contact point.",
+      "items": {
+        "type": "object",
+        "required": ["id", "side", "kind", "bakerChain", "runtimeIk"],
+        "properties": {
+          "id": { "type": "string" },
+          "side": { "enum": ["l", "r", "c"] },
+          "kind": { "enum": ["fore", "hind", "radial"] },
+          "footStyle": { "enum": ["digitigrade", "unguligrade", "plantigrade", "graviportal", "radial"] },
+          "bakerChain": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 2
+          },
+          "runtimeIk": {
+            "type": "object",
+            "required": ["chain", "bendJoint", "poleDirection"],
+            "properties": {
+              "chain": {
+                "type": "array",
+                "prefixItems": [
+                  { "type": "string" },
+                  { "type": "string" },
+                  { "type": "string" }
+                ],
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "bendJoint": { "type": "string" },
+              "poleDirection": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          },
+          "restContactMetres": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    },
+    "anchors": {
+      "type": "object",
+      "description": "Tack, rider, harness, and prop attachment points resolved in reference space (and carried through spatial proportion warps before baking into parent bone local frames).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["bone"],
+        "properties": {
+          "bone": { "type": "string" },
+          "formula": {
+            "type": "object",
+            "required": ["from"],
+            "properties": {
+              "from": { "type": "string" },
+              "to": { "type": "string" },
+              "t": { "type": "number", "minimum": 0, "maximum": 1 },
+              "offset": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          },
+          "localPosition": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "localRotation": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
+    },
+    "clips": {
+      "type": "object",
+      "description": "Clip metadata keyed by lowercase clip id (backwards-compatible with Rusty Engine CreatureManifest.cs).",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["seconds", "loops", "plantsFeet"],
+        "properties": {
+          "seconds": { "type": "number", "exclusiveMinimum": 0 },
+          "loops": { "type": "boolean" },
+          "plantsFeet": { "type": "boolean" },
+          "speed": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Slide-free ground speed (m/s) at which planted feet do not slide when playing this in-place clip."
+          },
+          "gait": { "type": "string" },
+          "backend": { "type": "string" },
+          "auditStatus": { "enum": ["pass", "warn", "fail", "untested"] }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "source": { "type": "string" },
+        "generator": { "type": "string" },
+        "license": { "type": "string" },
+        "adapter": { "type": "string" }
+      }
+    }
+  }
+}
