@@ -38,7 +38,10 @@ import {
   type RigProfileDefinition,
 } from '../authoring/rig-registry.js';
 import { ensureQuaternionContinuity } from '../authoring/mixamo-rig.js';
-import { classifyCreatureRootTranslation } from '../authoring/creature-audit.js';
+import {
+  classifyCreatureRootTranslation,
+  measureCreatureBodyScaleM,
+} from '../authoring/creature-audit.js';
 
 export interface CreatureRetargetFootSlideSummary {
   slideMaxPctS: number;
@@ -923,36 +926,20 @@ function evaluateSampledFootSlide(
   };
   targetRoot.updateMatrixWorld(true);
 
-  const legLens: number[] = [];
   const bindContactYByLeg: number[] = [];
   const bindLeafYByLeg: number[] = [];
   const tmpA = new Vector3();
   const tmpB = new Vector3();
 
   for (const ik of ikLegs) {
-    const legSpec = profile.ikLegs.find((l) => l.id === ik.legId);
-    const chainNames = (legSpec?.bones ?? ik.chain).filter((bn) => boneByName.has(bn));
-    let len = 0;
-    for (let i = 0; i < chainNames.length - 1; i++) {
-      boneByName.get(chainNames[i])!.getWorldPosition(tmpA);
-      boneByName.get(chainNames[i + 1])!.getWorldPosition(tmpB);
-      len += tmpA.distanceTo(tmpB);
-    }
     const lb = boneByName.get(ik.leaf);
-    if (lb && chainNames.length > 0) {
-      boneByName.get(chainNames[chainNames.length - 1])!.getWorldPosition(tmpA);
-      lb.getWorldPosition(tmpB);
-      len += tmpA.distanceTo(tmpB);
-    }
-    if (len > 1e-5) legLens.push(len);
-
     const cb = boneByName.get(ik.groundContactBone) ?? boneByName.get(ik.chain[2]);
     cb?.getWorldPosition(tmpA);
     (lb ?? cb)?.getWorldPosition(tmpB);
     bindContactYByLeg.push(cb ? tmpA.y : 0);
     bindLeafYByLeg.push(lb ? tmpB.y : cb ? tmpA.y : 0);
   }
-  const scaleS = legLens.length > 0 ? Math.max(1e-5, legLens.reduce((a, b) => a + b, 0) / legLens.length) : 0.8;
+  const scaleS = measureCreatureBodyScaleM(profile, targetBones);
 
   const bindGroundYByLeg = bindContactYByLeg.map((cy, idx) => Math.min(cy, bindLeafYByLeg[idx] ?? cy));
   // Use global ground-plane reference across all legs (clamped near y = 0) rather than per-leg rest Y,
@@ -1023,7 +1010,7 @@ function evaluateSampledFootSlide(
   restoreRest();
 
   const rootClass = classifyCreatureRootTranslation(rootWorldXZ, scaleS);
-  const rootTravelM = rootClass.netTravelM;
+  const rootPathLenM = rootClass.pathLenM;
   const isInPlace = !rootClass.isTranslating;
 
   // Detect per-leg stance intervals (with cyclic wrap merge for looping clips!)
@@ -1103,7 +1090,7 @@ function evaluateSampledFootSlide(
 
   const slideFreeSpeedMps =
     !isInPlace && duration > 1e-4
-      ? rootTravelM / duration
+      ? rootPathLenM / duration
       : isLocomotion && sweepSpeeds.length > 0
         ? median(sweepSpeeds)
         : 0;
@@ -1514,41 +1501,37 @@ export function retargetCreatureClip(
   }
 
   targetRoot.updateMatrixWorld(true);
-  const estLegLens: number[] = [];
-  const tmpL0 = new Vector3();
-  const tmpL1 = new Vector3();
-  for (const ik of resolvedLegs) {
-    const legSpec = profile.ikLegs.find((l) => l.id === ik.legId);
-    const chainNames = (legSpec?.bones ?? ik.chain).filter((bn) => dstBoneByName.has(bn));
-    let len = 0;
-    for (let i = 0; i < chainNames.length - 1; i++) {
-      dstBoneByName.get(chainNames[i])!.getWorldPosition(tmpL0);
-      dstBoneByName.get(chainNames[i + 1])!.getWorldPosition(tmpL1);
-      len += tmpL0.distanceTo(tmpL1);
-    }
-    const lb = dstBoneByName.get(ik.leaf);
-    if (lb && chainNames.length > 0) {
-      dstBoneByName.get(chainNames[chainNames.length - 1])!.getWorldPosition(tmpL0);
-      lb.getWorldPosition(tmpL1);
-      len += tmpL0.distanceTo(tmpL1);
-    }
-    if (len > 1e-5) estLegLens.push(len);
-  }
-  const targetScaleS =
-    estLegLens.length > 0
-      ? Math.max(1e-5, estLegLens.reduce((a, b) => a + b, 0) / estLegLens.length)
-      : Math.max(0.05, dstPelvisRestP?.y ?? 0.8);
+  const targetScaleS = measureCreatureBodyScaleM(profile, targetBones);
 
   // Detect whether the clip translates across world XZ (root-motion locomotion) BEFORE loop closure!
-  // Never rewind a translating root's XZ position back to frame 0 on the final frame.
+  // Sample primaryRoot world XZ identically to `evaluateSampledFootSlide` and `auditCreatureClip`,
+  // and never rewind a translating straight or smooth curved root's XZ position back to frame 0.
   const isLoop = inferLoops(clipName, options.loop);
   const isLocomotion = inferIsLocomotion(clipName);
   const plantsFeet = inferPlantsFeet(clipName, options.plantsFeet);
-  const primaryRootKey = dstPelvisBone?.name ?? profile.primaryRoot;
-  const rawRootXZFrames: Array<[number, number]> = boneLocalPosFrames.map((m) => {
-    const p = m.get(primaryRootKey);
-    return p ? [p.x, p.z] : [0, 0];
-  });
+  const primaryRootBone = dstBoneByName.get(profile.primaryRoot) ?? dstBoneByName.get('pelvis') ?? targetBones[0];
+  const primaryRootKey = primaryRootBone?.name ?? profile.primaryRoot;
+  const rawRootXZFrames: Array<[number, number]> = [];
+  const tmpRootWorld = new Vector3();
+  for (let f = 0; f < frameCount; f++) {
+    const qMap = boneLocalQuatFrames[f];
+    const pMap = boneLocalPosFrames[f];
+    for (const db of targetBones) {
+      const q = qMap.get(db.name);
+      if (q) db.quaternion.copy(q);
+      const p = pMap.get(db.name);
+      if (p) db.position.copy(p);
+    }
+    targetRoot.updateMatrixWorld(true);
+    primaryRootBone.getWorldPosition(tmpRootWorld);
+    rawRootXZFrames.push([tmpRootWorld.x, tmpRootWorld.z]);
+  }
+  for (const db of targetBones) {
+    db.position.copy(dstRestLocalP.get(db.name)!);
+    db.quaternion.copy(dstRestLocalQ.get(db.name)!);
+  }
+  targetRoot.updateMatrixWorld(true);
+
   const isTranslatingRoot = classifyCreatureRootTranslation(rawRootXZFrames, targetScaleS).isTranslating;
 
   if (isLoop && frameCount >= 2) {

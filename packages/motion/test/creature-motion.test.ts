@@ -5,11 +5,13 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
   auditGlbAnimation,
+  classifyCreatureRootTranslation,
   exportCreatureClipsGlb,
   extractSkeletonFromGlbScene,
   getRigProfile,
   isCreatureRigProfile,
   listRigProfiles,
+  measureCreatureBodyScaleM,
   normalizeBakeRigProfile,
   registerRigProfile,
   resolveCreatureProfileForBones,
@@ -617,7 +619,7 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
   });
 });
 
-describe('Review regression guards (R11906-1..R11906-9)', () => {
+describe('Review regression guards (R11906-1..R11906-11)', () => {
   it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
     // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
     const sRoot = new THREE.Group();
@@ -1121,5 +1123,244 @@ describe('Review regression guards (R11906-1..R11906-9)', () => {
     const teleAudit = await auditGlbAnimation(teleGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
     expect(teleAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
     expect(teleAudit.ok).toBe(false);
+  });
+
+  it('R11906-10: legless serpent uses one canonical body scale across loop closure, retarget speed, and audit', async () => {
+    // 6-bone serpent-v1 rig (root, body_01..body_04, head): target rig extent produces S = 0.56 m
+    // (0.025 * 0.56 = 14 mm < 15 mm < 0.025 * 0.80 = 20 mm), with primary root height y = 0.05 m.
+    const rootGroup = new THREE.Group();
+    const bones: THREE.Bone[] = [];
+    const addBone = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      bones.push(b);
+      return b;
+    };
+    const bRoot = addBone('root', rootGroup, 0, 0, 0);
+    const b1 = addBone('body_01', bRoot, 0, 0.05, 0.25);
+    const b2 = addBone('body_02', b1, 0, 0, -0.25);
+    const b3 = addBone('body_03', b2, 0, 0, -0.25);
+    addBone('body_04', b3, 0, 0, -0.25);
+    addBone('head', b1, 0, 0.02, 0.15);
+
+    rootGroup.updateMatrixWorld(true);
+    const skeleton = new THREE.Skeleton(bones);
+    skeleton.calculateInverses();
+    const serpentProfile = getRigProfile('serpent-v1');
+
+    // 15 mm translation over 0.4 s: above 0.025 * 0.56 (14 mm) and below 0.025 * 0.80 (20 mm)
+    const distM = 0.015;
+    const dur = 0.4;
+    const p0 = b1.position.clone();
+    const slitherClip = new THREE.AnimationClip('Walk', dur, [
+      new THREE.VectorKeyframeTrack('body_01.position', [0, dur], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + distM,
+      ]),
+    ]);
+
+    const retarget = retargetCreatureClip(skeleton, slitherClip, {
+      targetRig: 'serpent-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      plantsFeet: false,
+      replantFeet: false,
+    });
+    const exp = await exportCreatureClipsGlb(skeleton, [{ clip: slitherClip }], {
+      rig: 'serpent-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      plantsFeet: false,
+      replantFeet: false,
+    });
+    const audit = await auditGlbAnimation(exp.glb, {
+      targetRig: 'serpent-v1',
+      plantsFeet: false,
+      fps: 30,
+    });
+
+    const targetScaleS = measureCreatureBodyScaleM(serpentProfile, retarget.targetSkeleton.bones);
+    expect(targetScaleS).toBeCloseTo(0.56, 2);
+
+    // Audit, retarget loop closure, and retarget speed report all agree on S, travel, and speed!
+    expect(audit.creature!.bodyScaleM).toBeCloseTo(targetScaleS, 4);
+    expect(audit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(distM, 3);
+    expect(audit.clips[0].creature!.isInPlace).toBe(false);
+    expect(retarget.footSlideBefore.slideFreeSpeedMps).toBeCloseTo(distM / dur, 2);
+    expect(retarget.footSlideAfter.slideFreeSpeedMps).toBeCloseTo(distM / dur, 2);
+    expect(exp.clips[0].footSlideAfter.slideFreeSpeedMps).toBeCloseTo(distM / dur, 2);
+    expect(audit.clips[0].creature!.slideFreeSpeedMps).toBeCloseTo(retarget.footSlideAfter.slideFreeSpeedMps, 2);
+    expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+    expect(audit.ok).toBe(true);
+
+    // Sub-threshold 8 mm drift (< 2.5% S) on the same serpent is consistently treated as in-place
+    const tinyClip = new THREE.AnimationClip('Walk', dur, [
+      new THREE.VectorKeyframeTrack('body_01.position', [0, dur], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + 0.008,
+      ]),
+    ]);
+    const tinyRetarget = retargetCreatureClip(skeleton, tinyClip, {
+      targetRig: 'serpent-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      plantsFeet: false,
+      replantFeet: false,
+    });
+    const tinyExp = await exportCreatureClipsGlb(skeleton, [{ clip: tinyClip }], {
+      rig: 'serpent-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      plantsFeet: false,
+      replantFeet: false,
+    });
+    const tinyAudit = await auditGlbAnimation(tinyExp.glb, {
+      targetRig: 'serpent-v1',
+      plantsFeet: false,
+      fps: 30,
+    });
+    expect(tinyRetarget.footSlideAfter.slideFreeSpeedMps).toBe(0);
+    expect(tinyAudit.clips[0].creature!.isInPlace).toBe(true);
+    expect(tinyAudit.clips[0].creature!.slideFreeSpeedMps).toBe(0);
+    expect(tinyAudit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(0, 3);
+    expect(tinyAudit.ok).toBe(true);
+  });
+
+  it('R11906-11: preserves smooth curved WalkTurn trajectories (90°, 180°, 270° arcs) without final-frame rewind while still rejecting reversals', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+    const q0 = bonesByName.get('pelvis')!.quaternion.clone();
+    const R = 0.5;
+    const dur = 2.0;
+    const fps = 30;
+    const nF = Math.round(dur * fps) + 1;
+
+    for (const [arcDeg, withYaw] of [
+      [90, false],
+      [180, false],
+      [180, true],
+      [270, true],
+    ] as const) {
+      const arcRad = (arcDeg * Math.PI) / 180;
+      const times = new Float32Array(nF);
+      const posVals = new Float32Array(nF * 3);
+      const quatVals = new Float32Array(nF * 4);
+      const xzFrames: Array<[number, number]> = [];
+
+      for (let f = 0; f < nF; f++) {
+        const u = f / (nF - 1);
+        const theta = u * arcRad;
+        times[f] = u * dur;
+        const x = p0.x + R * (1 - Math.cos(theta));
+        const z = p0.z + R * Math.sin(theta);
+        posVals[f * 3] = x;
+        posVals[f * 3 + 1] = p0.y;
+        posVals[f * 3 + 2] = z;
+        xzFrames.push([x, z]);
+
+        const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), withYaw ? theta : 0);
+        const q = yawQ.multiply(q0.clone()).normalize();
+        quatVals[f * 4] = q.x;
+        quatVals[f * 4 + 1] = q.y;
+        quatVals[f * 4 + 2] = q.z;
+        quatVals[f * 4 + 3] = q.w;
+      }
+
+      // Confirm 180° arc specifically falls below the old 0.65 linearity cutoff (2/pi ≈ 0.637)
+      const cls = classifyCreatureRootTranslation(xzFrames, 0.8);
+      if (arcDeg === 180) {
+        expect(cls.linearityRatio).toBeLessThan(0.65);
+        expect(cls.linearityRatio).toBeCloseTo(2 / Math.PI, 2);
+      }
+      expect(cls.isTranslating).toBe(true);
+      expect(cls.smoothCurve).toBe(true);
+
+      const tracks: THREE.KeyframeTrack[] = [
+        new THREE.VectorKeyframeTrack('pelvis.position', times, posVals),
+      ];
+      if (withYaw) {
+        tracks.push(new THREE.QuaternionKeyframeTrack('pelvis.quaternion', times, quatVals));
+      }
+      const turnClip = new THREE.AnimationClip('WalkTurn', dur, tracks);
+
+      const retarget = retargetCreatureClip(skeleton, turnClip, {
+        targetRig: 'quad-v1',
+        sourceConvention: 'creature-v1',
+        fps,
+        plantsFeet: false,
+        replantFeet: false,
+      });
+      const exp = await exportCreatureClipsGlb(skeleton, [{ clip: turnClip }], {
+        rig: 'quad-v1',
+        sourceConvention: 'creature-v1',
+        fps,
+        plantsFeet: false,
+        replantFeet: false,
+      });
+      const audit = await auditGlbAnimation(exp.glb, {
+        targetRig: 'quad-v1',
+        plantsFeet: false,
+        fps,
+      });
+
+      const expectedChord = 2 * R * Math.sin(arcRad / 2);
+      const expectedArcSpeed = (R * arcRad) / dur;
+      expect(audit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(expectedChord, 2);
+      expect(audit.clips[0].creature!.isInPlace).toBe(false);
+      expect(retarget.footSlideAfter.slideFreeSpeedMps).toBeCloseTo(expectedArcSpeed, 2);
+      expect(audit.clips[0].creature!.slideFreeSpeedMps).toBeCloseTo(expectedArcSpeed, 2);
+      expect(audit.clips[0].loopHipsJumpCm!).toBeLessThan(1.0);
+      expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+      expect(audit.issues.some((i) => i.code === 'loop-seam-jump')).toBe(false);
+      expect(audit.ok).toBe(true);
+    }
+
+    // Negative check 1: oscillating 1D sway cut mid-cycle (sharp reversal, NOT smooth curved locomotion)
+    const swayTimes = new Float32Array(31);
+    const swayPos = new Float32Array(31 * 3);
+    for (let f = 0; f < 31; f++) {
+      const u = f / 30;
+      swayTimes[f] = u * 1.0;
+      swayPos[f * 3] = p0.x + 0.08 * Math.sin(1.5 * Math.PI * u); // 0 -> +0.08 -> -0.08 (reverses!)
+      swayPos[f * 3 + 1] = p0.y;
+      swayPos[f * 3 + 2] = p0.z;
+    }
+    const swayClip = new THREE.AnimationClip('Walk', 1.0, [
+      new THREE.VectorKeyframeTrack('pelvis.position', swayTimes, swayPos),
+    ]);
+    const swayGlb = await exportSceneGlb(root, [swayClip]);
+    const swayAudit = await auditGlbAnimation(swayGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    expect(swayAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
+    expect(swayAudit.ok).toBe(false);
+
+    // Negative check 2: 180° WalkTurn with a 35° pitch tilt discontinuity still fails `loop-seam-jump`
+    const badTimes = new Float32Array(nF);
+    const badPos = new Float32Array(nF * 3);
+    const badQuat = new Float32Array(nF * 4);
+    for (let f = 0; f < nF; f++) {
+      const u = f / (nF - 1);
+      const theta = u * Math.PI;
+      badTimes[f] = u * dur;
+      badPos[f * 3] = p0.x + R * (1 - Math.cos(theta));
+      badPos[f * 3 + 1] = p0.y;
+      badPos[f * 3 + 2] = p0.z + R * Math.sin(theta);
+      const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), theta);
+      const pitchQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), u * ((35 * Math.PI) / 180));
+      const q = yawQ.multiply(pitchQ).multiply(q0.clone()).normalize();
+      badQuat[f * 4] = q.x;
+      badQuat[f * 4 + 1] = q.y;
+      badQuat[f * 4 + 2] = q.z;
+      badQuat[f * 4 + 3] = q.w;
+    }
+    const badTurnClip = new THREE.AnimationClip('WalkTurn', dur, [
+      new THREE.VectorKeyframeTrack('pelvis.position', badTimes, badPos),
+      new THREE.QuaternionKeyframeTrack('pelvis.quaternion', badTimes, badQuat),
+    ]);
+    const badTurnGlb = await exportSceneGlb(root, [badTurnClip]);
+    const badTurnAudit = await auditGlbAnimation(badTurnGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    expect(badTurnAudit.issues.some((i) => i.code === 'loop-seam-jump')).toBe(true);
+    expect(badTurnAudit.ok).toBe(false);
   });
 });

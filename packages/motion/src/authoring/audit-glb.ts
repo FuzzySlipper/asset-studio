@@ -733,6 +733,7 @@ export async function auditGlbAnimation(
     let hipsStartPos: Vector3 | null = null;
     let hipsEndPos: Vector3 | null = null;
     const hipsPosFrames: Vector3[] = [];
+    const hipsWorldQuatFrames: Quaternion[] = [];
     let minFootY = Infinity;
     let maxLowestFootY = -Infinity;
 
@@ -744,6 +745,7 @@ export async function auditGlbAnimation(
     const prevQuats = new Map<string, Quaternion>();
     const lastQuats = new Map<string, Quaternion>();
     const tmpPos = new Vector3();
+    const tmpQuat = new Quaternion();
 
     for (let f = 0; f < frameCount; f++) {
       const t = frameCount > 1 ? (f / (frameCount - 1)) * duration : 0;
@@ -763,6 +765,8 @@ export async function auditGlbAnimation(
         hipsEndXZ = [tmpPos.x, tmpPos.z];
         hipsEndPos = tmpPos.clone();
         hipsPosFrames.push(tmpPos.clone());
+        sceneHips.getWorldQuaternion(tmpQuat);
+        hipsWorldQuatFrames.push(tmpQuat.clone().normalize());
         const rXZ = Math.hypot(tmpPos.x - hipsStartXZ[0], tmpPos.z - hipsStartXZ[1]);
         if (rXZ > hipsMaxXZRadiusM) hipsMaxXZRadiusM = rXZ;
       }
@@ -805,21 +809,10 @@ export async function auditGlbAnimation(
     let loopHipsJumpCm: number | null = null;
 
     if (loopChecked && frameCount >= 2) {
-      let maxLD = 0;
-      for (const [name, q0] of firstQuats.entries()) {
-        const q1 = lastQuats.get(name);
-        if (!q1) continue;
-        const d = quatAngleDeg(q0, q1);
-        if (d > maxLD) {
-          maxLD = d;
-          loopWorstJoint = name;
-        }
-      }
-      loopMaxJointDeltaDeg = r1(maxLD);
       // For translating creature root-motion loops (using the shared root translation classifier so
-      // retarget, speed measurement, and loop seam evaluation never disagree on short strides!),
-      // evaluate seam continuity relative to continuous stride displacement (vertical Y seam +
-      // start-vs-end step velocity continuity) rather than penalizing intentional stride travel.
+      // retarget, speed measurement, and loop seam evaluation never disagree on straight strides or
+      // smooth curved WalkTurn arcs), evaluate seam continuity relative to continuous stride motion
+      // (vertical Y seam + start-vs-end speed continuity + constant-curvature final-step continuity).
       const creatureRootClass =
         isCreature && creatureBody !== undefined && hipsPosFrames.length >= 3
           ? classifyCreatureRootTranslation(
@@ -829,10 +822,58 @@ export async function auditGlbAnimation(
           : null;
       const isTranslatingCreatureLoop = Boolean(creatureRootClass?.isTranslating);
 
+      // Detect smooth continuous world-Y heading turns on translating creature root-motion clips
+      // (e.g. 90°/180° WalkTurn) so intentional root heading yaw is not misflagged as a seam jump,
+      // while pitch/roll seam jumps, limb seam jumps, and sudden yaw snaps still fail `loop-seam-jump`.
+      let isSmoothRootYawTurn = false;
+      const hipsAnimName = sceneHips ? (rawNameBySanitized.get(sceneHips.name) ?? sceneHips.name) : undefined;
+      if (isTranslatingCreatureLoop && hipsWorldQuatFrames.length >= 3) {
+        let totalRotDeg = 0;
+        let maxRotDeg = 0;
+        for (let i = 1; i < hipsWorldQuatFrames.length; i++) {
+          const stepDeg = quatAngleDeg(hipsWorldQuatFrames[i - 1], hipsWorldQuatFrames[i]);
+          totalRotDeg += stepDeg;
+          if (stepDeg > maxRotDeg) maxRotDeg = stepDeg;
+        }
+        const meanRotDeg = totalRotDeg / (hipsWorldQuatFrames.length - 1);
+        isSmoothRootYawTurn =
+          totalRotDeg >= 10 &&
+          maxRotDeg <= 4 * meanRotDeg + 1 &&
+          maxRotDeg < 0.75 * totalRotDeg + 1;
+      }
+
+      let maxLD = 0;
+      for (const [name, q0] of firstQuats.entries()) {
+        const q1 = lastQuats.get(name);
+        if (!q1) continue;
+        let d = quatAngleDeg(q0, q1);
+        if (
+          isSmoothRootYawTurn &&
+          hipsAnimName &&
+          name === hipsAnimName &&
+          hipsWorldQuatFrames.length >= 2
+        ) {
+          const wq0 = hipsWorldQuatFrames[0];
+          const wq1 = hipsWorldQuatFrames[hipsWorldQuatFrames.length - 1];
+          const dq = wq1.clone().multiply(wq0.clone().invert()).normalize();
+          const qYaw = new Quaternion(0, dq.y, 0, dq.w);
+          if (qYaw.lengthSq() > 1e-8) qYaw.normalize();
+          else qYaw.identity();
+          const qTilt = qYaw.invert().multiply(dq).normalize();
+          d = 2 * Math.acos(Math.min(1, Math.abs(qTilt.w))) * (180 / Math.PI);
+        }
+        if (d > maxLD) {
+          maxLD = d;
+          loopWorstJoint = name;
+        }
+      }
+      loopMaxJointDeltaDeg = r1(maxLD);
+
       if (hipsStartPos && hipsEndPos) {
         if (isTranslatingCreatureLoop && creatureRootClass) {
           const seamYErrM = Math.abs(hipsEndPos.y - hipsStartPos.y);
-          loopHipsJumpCm = r1(Math.hypot(seamYErrM, creatureRootClass.seamVelErrM) * 100);
+          const seamMotionErrM = Math.max(creatureRootClass.seamSpeedErrM, creatureRootClass.endAccelErrM);
+          loopHipsJumpCm = r1(Math.hypot(seamYErrM, seamMotionErrM) * 100);
         } else {
           loopHipsJumpCm = r1(hipsStartPos.distanceTo(hipsEndPos) * 100);
         }

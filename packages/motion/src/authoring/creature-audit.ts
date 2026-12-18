@@ -277,19 +277,88 @@ export interface CreatureRootTranslationClassification {
   isTranslating: boolean;
   /** Net XZ travel from first to last sampled frame (m). */
   netTravelM: number;
-  /** Net XZ displacement divided by total XZ path length (`1.0` = steady linear travel; `~0` = in-place sway). */
+  /** Cumulative XZ path length along the sampled root trajectory (m). */
+  pathLenM: number;
+  /** Net XZ displacement divided by total XZ path length (`1.0` = steady linear travel; `2/pi ≈ 0.637` = half-circle). */
   linearityRatio: number;
-  /** Start-vs-end XZ step velocity discontinuity `|(p[N-1]-p[N-2]) - (p[1]-p[0])|` (m). */
+  /** Start-vs-end XZ step velocity discontinuity `|(p[N-1]-p[N-2]) - (p[1]-p[0])|` (m/frame). */
   seamVelErrM: number;
+  /** Start-vs-end XZ step speed magnitude discontinuity `| ||v_end|| - ||v_start|| |` (m/frame). */
+  seamSpeedErrM: number;
+  /** Final-step curvature-predicted velocity discontinuity `||v_{n-2} - v_pred||` (m/frame). */
+  endAccelErrM: number;
+  /** True when consecutive significant steps advance along a smooth curve without abrupt reversals. */
+  smoothCurve: boolean;
+}
+
+/**
+ * Measures the canonical creature body scale `S` (metres) from rest-pose world bone positions:
+ * - Mean leg-chain length across all present contract IK legs (exact positive value, scale-invariant
+ *   down to tiny mice/insects).
+ * - For legless families (`serpent-v1`, wing-only `flyer-v1`, etc.), falls back to the rest-pose
+ *   vertical/longitudinal bounding extent `max(maxY - minY, 0.5 * (maxZ - minZ))` (or `0.8` if degenerate).
+ *
+ * Shared across `analyseCreatureRestBody`, `retargetCreatureClip` loop closure, and
+ * `evaluateSampledFootSlide` so legged and legless rigs always classify root translation and compute
+ * slide-free speed against the exact same `S`.
+ */
+export function measureCreatureBodyScaleM(
+  profile: RigProfileDefinition,
+  bones: readonly Bone[],
+): number {
+  const boneByName = new Map<string, Bone>();
+  for (const b of bones) boneByName.set(b.name, b);
+
+  const legLengths: number[] = [];
+  const pA = new Vector3();
+  const pB = new Vector3();
+  for (const leg of profile.ikLegs) {
+    const presentChain = leg.bones.filter((bn) => boneByName.has(bn));
+    if (presentChain.length >= 2) {
+      let totalLen = 0;
+      for (let i = 0; i < presentChain.length - 1; i++) {
+        boneByName.get(presentChain[i])!.getWorldPosition(pA);
+        boneByName.get(presentChain[i + 1])!.getWorldPosition(pB);
+        totalLen += pA.distanceTo(pB);
+      }
+      const leafBone = boneByName.get(leg.leaf);
+      if (leafBone) {
+        boneByName.get(presentChain[presentChain.length - 1])!.getWorldPosition(pA);
+        leafBone.getWorldPosition(pB);
+        totalLen += pA.distanceTo(pB);
+      }
+      if (totalLen > 1e-5) legLengths.push(totalLen);
+    }
+  }
+
+  let bodyScaleM = legLengths.length > 0 ? legLengths.reduce((a, b) => a + b, 0) / legLengths.length : 0;
+  if (bodyScaleM <= 1e-5) {
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const b of bones) {
+      b.getWorldPosition(pA);
+      if (pA.y < minY) minY = pA.y;
+      if (pA.y > maxY) maxY = pA.y;
+      if (pA.z < minZ) minZ = pA.z;
+      if (pA.z > maxZ) maxZ = pA.z;
+    }
+    const bboxScale = Math.max(maxY - minY, 0.5 * (maxZ - minZ));
+    bodyScaleM = bboxScale > 1e-4 ? bboxScale : 0.8;
+  }
+  return bodyScaleM >= 1e-3 ? r4(bodyScaleM) : bodyScaleM;
 }
 
 /**
  * Single source of truth classifying whether a creature root trajectory is continuous horizontal
  * locomotion (`isTranslating = true`) vs an in-place cycle (`isTranslating = false`).
  *
- * Uses a 2.5% S minimum travel threshold (strictly below the 3% S warn / 8% S fail in-place loop
- * seam thresholds, closing any classification gap), while requiring monotonic path linearity
- * (`linearityRatio >= 0.65`) and rejecting single-frame teleports (`maxStep <= max(0.5*net, 4*mean)`).
+ * Uses a 2.5% S minimum net travel threshold (strictly below the 3% S warn / 8% S fail in-place loop
+ * seam thresholds, closing any classification gap), rejects single-frame/abrupt teleports, and accepts
+ * both straight strides (`linearityRatio >= 0.65`) and smooth curved locomotion (e.g. 90°/180°/270°
+ * `WalkTurn` arcs and serpentine S-curves where consecutive step tangents evolve smoothly without
+ * sharp directional reversals).
  */
 export function classifyCreatureRootTranslation(
   rootXZFrames: ReadonlyArray<readonly [number, number]>,
@@ -297,7 +366,16 @@ export function classifyCreatureRootTranslation(
 ): CreatureRootTranslationClassification {
   const n = rootXZFrames.length;
   if (n < 2) {
-    return { isTranslating: false, netTravelM: 0, linearityRatio: 0, seamVelErrM: 0 };
+    return {
+      isTranslating: false,
+      netTravelM: 0,
+      pathLenM: 0,
+      linearityRatio: 0,
+      seamVelErrM: 0,
+      seamSpeedErrM: 0,
+      endAccelErrM: 0,
+      smoothCurve: false,
+    };
   }
   const s = scaleS > 1e-5 ? scaleS : 0.8;
   const dxNet = rootXZFrames[n - 1][0] - rootXZFrames[0][0];
@@ -306,30 +384,106 @@ export function classifyCreatureRootTranslation(
 
   let pathLenM = 0;
   let maxStepM = 0;
+  const stepDx: number[] = new Array(n - 1);
+  const stepDz: number[] = new Array(n - 1);
+  const stepLen: number[] = new Array(n - 1);
   for (let i = 1; i < n; i++) {
-    const step = Math.hypot(
-      rootXZFrames[i][0] - rootXZFrames[i - 1][0],
-      rootXZFrames[i][1] - rootXZFrames[i - 1][1],
-    );
-    pathLenM += step;
-    if (step > maxStepM) maxStepM = step;
+    const dx = rootXZFrames[i][0] - rootXZFrames[i - 1][0];
+    const dz = rootXZFrames[i][1] - rootXZFrames[i - 1][1];
+    const d = Math.hypot(dx, dz);
+    stepDx[i - 1] = dx;
+    stepDz[i - 1] = dz;
+    stepLen[i - 1] = d;
+    pathLenM += d;
+    if (d > maxStepM) maxStepM = d;
   }
   const linearityRatio = pathLenM > 1e-8 ? netTravelM / pathLenM : 0;
-  const meanStepM = netTravelM / (n - 1);
+  const meanStepM = pathLenM / (n - 1);
 
   let seamVelErrM = 0;
+  let seamSpeedErrM = 0;
+  let endAccelErrM = 0;
   if (n >= 3) {
-    const v0x = rootXZFrames[1][0] - rootXZFrames[0][0];
-    const v0z = rootXZFrames[1][1] - rootXZFrames[0][1];
-    const v1x = rootXZFrames[n - 1][0] - rootXZFrames[n - 2][0];
-    const v1z = rootXZFrames[n - 1][1] - rootXZFrames[n - 2][1];
+    const v0x = stepDx[0];
+    const v0z = stepDz[0];
+    const v1x = stepDx[n - 2];
+    const v1z = stepDz[n - 2];
     seamVelErrM = Math.hypot(v1x - v0x, v1z - v0z);
+    seamSpeedErrM = Math.abs(stepLen[n - 2] - stepLen[0]);
+
+    // Constant-curvature second-order tangent prediction for the final step:
+    // Exact (0 error) on circular WalkTurn arcs (90°/180°/270°) and straight strides,
+    // while immediately exposing any final-frame rewind, kink, or velocity snap.
+    if (n === 3) {
+      endAccelErrM = seamVelErrM;
+    } else {
+      const ux = stepDx[n - 3];
+      const uz = stepDz[n - 3];
+      const uLen = stepLen[n - 3];
+      let predX = ux;
+      let predZ = uz;
+      if (n >= 5 && uLen > 1e-6 && stepLen[n - 4] > 1e-6) {
+        const tx = stepDx[n - 4] / stepLen[n - 4];
+        const tz = stepDz[n - 4] / stepLen[n - 4];
+        const unx = ux / uLen;
+        const unz = uz / uLen;
+        const cosPhi = tx * unx + tz * unz;
+        const sinPhi = tx * unz - tz * unx;
+        predX = ux * cosPhi - uz * sinPhi;
+        predZ = ux * sinPhi + uz * cosPhi;
+      }
+      endAccelErrM = Math.hypot(v1x - predX, v1z - predZ);
+    }
   }
 
-  const continuousSteps = n === 2 || maxStepM <= Math.max(0.5 * netTravelM, 4 * meanStepM + 1e-6);
-  const isTranslating = netTravelM >= 0.025 * s && linearityRatio >= 0.65 && continuousSteps;
+  // Reject single-frame / abrupt teleports where one step spikes far above the path mean.
+  const continuousSteps =
+    n === 2 || (maxStepM <= 4 * meanStepM + 1e-6 && maxStepM < 0.75 * pathLenM + 1e-6);
 
-  return { isTranslating, netTravelM, linearityRatio, seamVelErrM };
+  // Tangent smoothness across consecutive significant steps:
+  // Smooth straight strides, 90°/180°/270° curved WalkTurns, and serpentine S-curves maintain
+  // positive direction cosines without abrupt reversals, whereas oscillating 1D sway cut mid-cycle
+  // or sudden final-frame rewinds produce sharp negative cosines (`cos < 0`).
+  const sigMin = Math.max(1e-6, 0.1 * meanStepM);
+  let prevUx = 0;
+  let prevUz = 0;
+  let hasPrev = false;
+  let minDirCos = 1;
+  let cosSum = 0;
+  let cosWeightSum = 0;
+  let sigCount = 0;
+  for (let i = 0; i < stepLen.length; i++) {
+    const d = stepLen[i];
+    if (d < sigMin) continue;
+    const ux = stepDx[i] / d;
+    const uz = stepDz[i] / d;
+    sigCount++;
+    if (hasPrev) {
+      const c = prevUx * ux + prevUz * uz;
+      if (c < minDirCos) minDirCos = c;
+      cosSum += d * c;
+      cosWeightSum += d;
+    }
+    prevUx = ux;
+    prevUz = uz;
+    hasPrev = true;
+  }
+  const meanDirCos = cosWeightSum > 1e-8 ? cosSum / cosWeightSum : 1;
+  const smoothCurve = sigCount >= 2 && minDirCos >= 0.25 && meanDirCos >= 0.5;
+
+  const isTranslating =
+    netTravelM >= 0.025 * s && continuousSteps && (linearityRatio >= 0.65 || smoothCurve);
+
+  return {
+    isTranslating,
+    netTravelM,
+    pathLenM,
+    linearityRatio,
+    seamVelErrM,
+    seamSpeedErrM,
+    endAccelErrM,
+    smoothCurve,
+  };
 }
 
 function median(vals: number[]): number {
@@ -465,32 +619,15 @@ export function analyseCreatureRestBody(
     }
   }
 
-  // Resolve contract IK legs & compute mean leg-chain length S (m)
+  // Resolve contract IK legs & longitudinal foot positions
   const resolvedIkLegs: ResolvedLegIk[] = [];
-  const legLengths: number[] = [];
   const foreZs: number[] = [];
   const hindZs: number[] = [];
   const radialZs: number[] = [];
   const pA = new Vector3();
-  const pB = new Vector3();
 
   for (const leg of profile.ikLegs) {
     const presentChain = leg.bones.filter((bn) => boneByName.has(bn));
-    if (presentChain.length >= 2) {
-      let totalLen = 0;
-      for (let i = 0; i < presentChain.length - 1; i++) {
-        boneByName.get(presentChain[i])!.getWorldPosition(pA);
-        boneByName.get(presentChain[i + 1])!.getWorldPosition(pB);
-        totalLen += pA.distanceTo(pB);
-      }
-      const leafBone = boneByName.get(leg.leaf);
-      if (leafBone) {
-        boneByName.get(presentChain[presentChain.length - 1])!.getWorldPosition(pA);
-        leafBone.getWorldPosition(pB);
-        totalLen += pA.distanceTo(pB);
-      }
-      if (totalLen > 1e-5) legLengths.push(totalLen);
-    }
 
     // For variable-pair radial families (`arachnid-v1`, `polypod-v1`), only resolve legs actually present on this rig
     if (leg.kind === 'radial' && presentChain.length < 2) continue;
@@ -507,24 +644,8 @@ export function analyseCreatureRestBody(
     }
   }
 
-  // Exact positive mean leg length for legged rigs (scale-invariant down to tiny mice/insects!).
-  // Only fall back to bounding-box extent when no legs are present (e.g. serpent-v1 / flyer-v1).
-  let bodyScaleM = legLengths.length > 0 ? legLengths.reduce((a, b) => a + b, 0) / legLengths.length : 0;
-  if (bodyScaleM <= 1e-5) {
-    let minY = Infinity;
-    let maxY = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (const b of bones) {
-      b.getWorldPosition(pA);
-      if (pA.y < minY) minY = pA.y;
-      if (pA.y > maxY) maxY = pA.y;
-      if (pA.z < minZ) minZ = pA.z;
-      if (pA.z > maxZ) maxZ = pA.z;
-    }
-    const bboxScale = Math.max(maxY - minY, 0.5 * (maxZ - minZ));
-    bodyScaleM = bboxScale > 1e-4 ? bboxScale : 0.8;
-  }
+  // Canonical body scale S (shared across audit, retarget loop closure, and retarget speed evaluation)
+  const bodyScaleM = measureCreatureBodyScaleM(profile, bones);
 
   // Longitudinal origin invariant per family contactLayout
   const meanOf = (arr: number[]): number | null =>
@@ -577,7 +698,7 @@ export function analyseCreatureRestBody(
     family: profile.id,
     contactLayout: profile.contactLayout,
     footStyle,
-    bodyScaleM: r4(bodyScaleM),
+    bodyScaleM,
     foreMetres: foreMetres !== null ? r4(foreMetres) : null,
     hindMetres: hindMetres !== null ? r4(hindMetres) : null,
     originZMidM: originZMidM !== null ? r4(originZMidM) : null,
@@ -1143,7 +1264,7 @@ export async function auditCreatureClip(
 
   // Determine whether root continuously translates across world XZ using the shared classifier
   const rootClass = classifyCreatureRootTranslation(rootWorldXZ, S);
-  const rootTravelM = rootClass.netTravelM;
+  const rootPathLenM = rootClass.pathLenM;
   const isInPlace = !rootClass.isTranslating;
 
   // Detect per-leg stance intervals and estimate slide-free speed + stance sweep direction
@@ -1200,7 +1321,7 @@ export async function auditCreatureClip(
 
   let slideFreeSpeedMps = 0;
   if (!isInPlace && duration > 1e-4) {
-    slideFreeSpeedMps = rootTravelM / duration;
+    slideFreeSpeedMps = rootPathLenM / duration;
   } else if (isLocomotion && backwardSweepSpeeds.length > 0) {
     slideFreeSpeedMps = median(backwardSweepSpeeds);
   }
