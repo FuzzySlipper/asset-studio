@@ -1,0 +1,75 @@
+{
+  "schema": "parabot-part/1",
+  "id": "forelimb-scythe-l",
+  "label": "Raptorial Mantis Scythe (L)",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "forelimb_l",
+  "attachTo": "pedipalp_l",
+  "source": {
+    "kind": "glb",
+    "uri": "forelimb-scythe-l.glb",
+    "nodeName": "forelimb_scythe_l",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/forelimb-scythe-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:dorsalChitin": "dorsalChitin",
+      "zone:ventralPlates": "ventralPlates",
+      "zone:emissiveAccents": "emissiveAccents"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.023023,
+      -0.019847,
+      0.184942
+    ],
+    "halfExtents": [
+      0.071206,
+      0.079617,
+      0.173577
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "medium",
+    "hpRatio": 0.14,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 3.2,
+    "vfxTag": "chitin_shatter_small",
+    "sfxTag": "chitin_crack_medium",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sealed-chitin-cup",
+      "recessedDepthM": 0.014
+    },
+    "debrisPivotLocal": [
+      0.023023,
+      -0.019847,
+      0.184942
+    ]
+  },
+  "budget": {
+    "vertices": 42,
+    "triangles": 72
+  },
+  "mirrorable": true
+}

@@ -1,0 +1,74 @@
+{
+  "schema": "parabot-part/1",
+  "id": "hand-clamp-l",
+  "label": "Industrial Manipulator Clamp (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "hand_l",
+  "attachTo": "wrist_l",
+  "source": {
+    "kind": "glb",
+    "uri": "hand-clamp-l.glb",
+    "nodeName": "hand_clamp_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/hand-clamp-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:frameJoints": "frameJoints",
+      "zone:secondaryTrim": "secondaryTrim"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0645,
+      0.0,
+      0.0
+    ],
+    "halfExtents": [
+      0.065,
+      0.0275,
+      0.0375
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "light",
+    "hpRatio": 0.08,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 1.6,
+    "vfxTag": "sparks_small",
+    "sfxTag": "metal_snap_small",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.012
+    },
+    "debrisPivotLocal": [
+      0.0645,
+      0.0,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 72,
+    "triangles": 132
+  },
+  "mirrorable": true
+}

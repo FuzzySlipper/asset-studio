@@ -1,0 +1,76 @@
+{
+  "schema": "parabot-part/1",
+  "id": "forearm-cannon-r",
+  "label": "Heavy Plasma Forearm Cannon (R)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "arm_lower_r",
+  "attachTo": "elbow_r",
+  "source": {
+    "kind": "glb",
+    "uri": "forearm-cannon-r.glb",
+    "nodeName": "forearm_cannon_r",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/forearm-cannon-r.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints",
+      "zone:emissiveOptics": "emissiveOptics"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      -0.175,
+      0.0,
+      0.0
+    ],
+    "halfExtents": [
+      0.175,
+      0.065,
+      0.0625
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "medium",
+    "hpRatio": 0.16,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 7.4,
+    "vfxTag": "sparks_medium",
+    "sfxTag": "metal_snap_heavy",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sparking-hydraulic-port",
+      "recessedDepthM": 0.016
+    },
+    "debrisPivotLocal": [
+      -0.175,
+      0.0,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 104,
+    "triangles": 188
+  },
+  "mirrorable": false
+}

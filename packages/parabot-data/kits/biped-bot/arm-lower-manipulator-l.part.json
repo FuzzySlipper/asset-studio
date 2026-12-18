@@ -1,0 +1,86 @@
+{
+  "schema": "parabot-part/1",
+  "id": "arm-lower-manipulator-l",
+  "label": "Armored Forearm (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "arm_lower_l",
+  "attachTo": "elbow_l",
+  "source": {
+    "kind": "glb",
+    "uri": "arm-lower-manipulator-l.glb",
+    "nodeName": "arm_lower_manipulator_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/arm-lower-manipulator-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "wrist_l": {
+      "position": [
+        0.27,
+        0.0,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.036
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints",
+      "zone:secondaryTrim": "secondaryTrim"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.135,
+      0.0,
+      0.0075
+    ],
+    "halfExtents": [
+      0.13,
+      0.0575,
+      0.0575
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "medium",
+    "hpRatio": 0.14,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 4.8,
+    "vfxTag": "sparks_medium",
+    "sfxTag": "limb_shear_medium",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.014
+    },
+    "debrisPivotLocal": [
+      0.135,
+      0.0,
+      0.0075
+    ]
+  },
+  "budget": {
+    "vertices": 64,
+    "triangles": 116
+  },
+  "mirrorable": true
+}

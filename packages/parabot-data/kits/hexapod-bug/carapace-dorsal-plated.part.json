@@ -1,0 +1,68 @@
+{
+  "schema": "parabot-part/1",
+  "id": "carapace-dorsal-plated",
+  "label": "Ridged Dorsal Carapace Plate",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "carapace_dorsal",
+  "attachTo": "carapace_dorsal",
+  "source": {
+    "kind": "glb",
+    "uri": "carapace-dorsal-plated.glb",
+    "nodeName": "carapace_dorsal_plated",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/carapace-dorsal-plated.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:ventralPlates": "ventralPlates",
+      "zone:dorsalChitin": "dorsalChitin"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      0.031,
+      0.0
+    ],
+    "halfExtents": [
+      0.13775,
+      0.056,
+      0.171
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "armor",
+    "armorTier": "heavy",
+    "hpRatio": 0.18,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 5.5,
+    "vfxTag": "chitin_plate_shatter",
+    "sfxTag": "chitin_crack_heavy",
+    "debrisPivotLocal": [
+      0.0,
+      0.031,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 46,
+    "triangles": 84
+  }
+}

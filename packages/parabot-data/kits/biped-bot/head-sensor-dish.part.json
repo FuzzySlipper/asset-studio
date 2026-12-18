@@ -1,0 +1,87 @@
+{
+  "schema": "parabot-part/1",
+  "id": "head-sensor-dish",
+  "label": "Cyclops Sensor Head",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "head",
+  "attachTo": "neck",
+  "source": {
+    "kind": "glb",
+    "uri": "head-sensor-dish.glb",
+    "nodeName": "head_sensor_dish",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/head-sensor-dish.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:frameJoints": "frameJoints",
+      "zone:emissiveOptics": "emissiveOptics",
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:primaryArmor": "primaryArmor"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      0.105,
+      0.009174
+    ],
+    "halfExtents": [
+      0.101627,
+      0.105,
+      0.105826
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "sensor",
+    "armorTier": "light",
+    "hpRatio": 0.12,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 3.5,
+    "vfxTag": "sparks_small",
+    "sfxTag": "metal_snap_small",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.015
+    },
+    "debrisPivotLocal": [
+      0.0,
+      0.105,
+      0.009174
+    ]
+  },
+  "budget": {
+    "vertices": 122,
+    "triangles": 224
+  },
+  "owningBoneLocal": [
+    0.0,
+    0.06,
+    0.005
+  ],
+  "passThroughBones": {
+    "mixamorig:Neck": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

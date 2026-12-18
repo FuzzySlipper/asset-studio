@@ -1,0 +1,74 @@
+{
+  "schema": "parabot-part/1",
+  "id": "forelimb-pincer-r",
+  "label": "Heavy Crusher Pincer (R)",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "forelimb_r",
+  "attachTo": "pedipalp_r",
+  "source": {
+    "kind": "glb",
+    "uri": "forelimb-pincer-r.glb",
+    "nodeName": "forelimb_pincer_r",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/forelimb-pincer-r.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:dorsalChitin": "dorsalChitin",
+      "zone:ventralPlates": "ventralPlates"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      -0.038124,
+      -0.010002,
+      0.174781
+    ],
+    "halfExtents": [
+      0.086178,
+      0.049998,
+      0.172567
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "heavy",
+    "hpRatio": 0.16,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 4.4,
+    "vfxTag": "chitin_shatter_medium",
+    "sfxTag": "chitin_crack_heavy",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sealed-chitin-cup",
+      "recessedDepthM": 0.014
+    },
+    "debrisPivotLocal": [
+      -0.038124,
+      -0.010002,
+      0.174781
+    ]
+  },
+  "budget": {
+    "vertices": 78,
+    "triangles": 140
+  },
+  "mirrorable": false
+}

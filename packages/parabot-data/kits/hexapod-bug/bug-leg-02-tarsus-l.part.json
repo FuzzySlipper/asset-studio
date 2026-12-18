@@ -1,0 +1,74 @@
+{
+  "schema": "parabot-part/1",
+  "id": "bug-leg-02-tarsus-l",
+  "label": "Mid Bug Tarsus Claw (L)",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "leg_02_foot_l",
+  "attachTo": "leg_02_ankle_l",
+  "source": {
+    "kind": "glb",
+    "uri": "bug-leg-02-tarsus-l.glb",
+    "nodeName": "bug_leg_02_tarsus_l",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/bug-leg-02-tarsus-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:jointMembrane": "jointMembrane",
+      "zone:ventralPlates": "ventralPlates"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.023768,
+      -0.1083,
+      0.0
+    ],
+    "halfExtents": [
+      0.041056,
+      0.113015,
+      0.01792
+    ]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "mobility",
+    "armorTier": "light",
+    "hpRatio": 0.05,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 0.8,
+    "debrisPivotLocal": [
+      0.023768,
+      -0.1083,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 34,
+    "triangles": 60
+  },
+  "mirrorable": true,
+  "passThroughBones": {
+    "leg_02_tip_l": [
+      0.06,
+      -0.22,
+      0.0
+    ]
+  }
+}

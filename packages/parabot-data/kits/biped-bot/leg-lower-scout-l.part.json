@@ -1,0 +1,85 @@
+{
+  "schema": "parabot-part/1",
+  "id": "leg-lower-scout-l",
+  "label": "Lightweight Scout Shin (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "leg_lower_l",
+  "attachTo": "knee_l",
+  "source": {
+    "kind": "glb",
+    "uri": "leg-lower-scout-l.glb",
+    "nodeName": "leg_lower_scout_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/leg-lower-scout-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "ankle_l": {
+      "position": [
+        0.0,
+        -0.44,
+        -0.01
+      ],
+      "role": "structural",
+      "jointStyle": "clevis-hinge",
+      "jointRadiusM": 0.04
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      -0.22,
+      0.015
+    ],
+    "halfExtents": [
+      0.0475,
+      0.215,
+      0.0575
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "mobility",
+    "armorTier": "light",
+    "hpRatio": 0.13,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 5.2,
+    "vfxTag": "sparks_medium",
+    "sfxTag": "limb_shear_medium",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.015
+    },
+    "debrisPivotLocal": [
+      0.0,
+      -0.22,
+      0.015
+    ]
+  },
+  "budget": {
+    "vertices": 40,
+    "triangles": 72
+  },
+  "mirrorable": true
+}

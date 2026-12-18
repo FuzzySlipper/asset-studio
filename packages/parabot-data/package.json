@@ -7,6 +7,7 @@
     "./families.json": "./families.json",
     "./joints.json": "./joints.json",
     "./material-zones.json": "./material-zones.json",
+    "./kits/*": "./kits/*",
     "./samples/*": "./samples/*",
     "./schemas/*": "./schemas/*"
   },

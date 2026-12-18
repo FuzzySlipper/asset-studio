@@ -13,6 +13,8 @@ export default defineConfig({
       '@asset-studio/parahuman': path.resolve(__dirname, 'packages/parahuman/src/index.ts'),
       '@asset-studio/paracritter/node': path.resolve(__dirname, 'packages/paracritter/src/node.ts'),
       '@asset-studio/paracritter': path.resolve(__dirname, 'packages/paracritter/src/index.ts'),
+      '@asset-studio/parabot/node': path.resolve(__dirname, 'packages/parabot/src/node.ts'),
+      '@asset-studio/parabot': path.resolve(__dirname, 'packages/parabot/src/index.ts'),
       '@asset-studio/proc-mesh': path.resolve(__dirname, 'packages/proc-mesh/src/index.ts'),
       '@asset-studio/motion/parahuman': path.resolve(__dirname, 'packages/motion/src/parahuman.ts'),
       '@asset-studio/motion': path.resolve(__dirname, 'packages/motion/src/index.ts'),

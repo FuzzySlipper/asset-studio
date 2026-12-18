@@ -1,0 +1,20 @@
+{
+  "schema": "parabot-kit-index/1",
+  "parts": [
+    "abdomen-segmented.part.json",
+    "bug-leg-01-femur-l.part.json",
+    "bug-leg-01-tarsus-l.part.json",
+    "bug-leg-01-tibia-l.part.json",
+    "bug-leg-02-femur-l.part.json",
+    "bug-leg-02-tarsus-l.part.json",
+    "bug-leg-02-tibia-l.part.json",
+    "bug-leg-03-femur-l.part.json",
+    "bug-leg-03-tarsus-l.part.json",
+    "bug-leg-03-tibia-l.part.json",
+    "carapace-dorsal-plated.part.json",
+    "forelimb-pincer-r.part.json",
+    "forelimb-scythe-l.part.json",
+    "head-mandible-bug.part.json",
+    "thorax-hexapod-carapace.part.json"
+  ]
+}

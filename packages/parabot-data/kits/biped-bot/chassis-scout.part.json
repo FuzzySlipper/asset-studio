@@ -1,0 +1,175 @@
+{
+  "schema": "parabot-part/1",
+  "id": "chassis-scout",
+  "label": "Recon Scout Chassis",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "chassis",
+  "attachTo": "waist",
+  "source": {
+    "kind": "glb",
+    "uri": "chassis-scout.glb",
+    "nodeName": "chassis_scout",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/chassis-scout.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "neck": {
+      "position": [
+        0.0,
+        0.44,
+        -0.01
+      ],
+      "role": "structural",
+      "jointStyle": "turret-ring",
+      "jointRadiusM": 0.05
+    },
+    "shoulder_l": {
+      "position": [
+        0.18,
+        0.34,
+        -0.02
+      ],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.05
+    },
+    "shoulder_r": {
+      "position": [
+        -0.18,
+        0.34,
+        -0.02
+      ],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.05
+    },
+    "armor_chest_front": {
+      "position": [
+        0.0,
+        0.25,
+        0.12
+      ],
+      "role": "armor"
+    },
+    "armor_chest_back": {
+      "position": [
+        0.0,
+        0.28,
+        -0.175
+      ],
+      "role": "armor"
+    },
+    "hardpoint_shoulder_l": {
+      "position": [
+        0.14,
+        0.43,
+        -0.02
+      ],
+      "role": "hardpoint",
+      "jointStyle": "turret-ring",
+      "jointRadiusM": 0.036
+    },
+    "hardpoint_shoulder_r": {
+      "position": [
+        -0.14,
+        0.43,
+        -0.02
+      ],
+      "role": "hardpoint",
+      "jointStyle": "turret-ring",
+      "jointRadiusM": 0.036
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:primaryArmor": "primaryArmor",
+      "zone:emissiveOptics": "emissiveOptics",
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:frameJoints": "frameJoints"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      0.21,
+      -0.0285
+    ],
+    "halfExtents": [
+      0.16,
+      0.21,
+      0.1465
+    ]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "chassis",
+    "armorTier": "medium",
+    "hpRatio": 0.4,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 30.0,
+    "exposeWeakpoint": {
+      "id": "core_chest",
+      "protectedBySockets": [
+        "armor_chest_front"
+      ],
+      "damageMultiplier": 2.5,
+      "style": "reactor-core",
+      "localPosition": [
+        0.0,
+        0.0,
+        0.115
+      ],
+      "collider": {
+        "shape": "sphere",
+        "center": [
+          0.0,
+          0.0,
+          0.115
+        ],
+        "radius": 0.055
+      },
+      "vfxTag": "plasma_core_crit"
+    },
+    "debrisPivotLocal": [
+      0.0,
+      0.21,
+      -0.0285
+    ]
+  },
+  "budget": {
+    "vertices": 80,
+    "triangles": 144
+  },
+  "owningBoneLocal": [
+    0.0,
+    0.25,
+    -0.01
+  ],
+  "passThroughBones": {
+    "mixamorig:Spine": [
+      0.0,
+      0.06,
+      0.0
+    ],
+    "mixamorig:Spine1": [
+      0.0,
+      0.16,
+      -0.005
+    ]
+  }
+}

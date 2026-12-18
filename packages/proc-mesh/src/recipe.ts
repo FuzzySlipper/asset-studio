@@ -10,6 +10,11 @@ import {
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { buildSectionLoft, type LoftStation } from './loft.js';
 import { buildProfileLathe, buildTaperedTube } from './tube.js';
+import {
+  buildBevelBox,
+  buildCarapaceShell,
+  buildExtrudePlate,
+} from './hard-surface.js';
 
 export interface ProcMeshPartTransform {
   position?: [number, number, number];
@@ -28,6 +33,8 @@ export interface ProcMeshMaterialSpec {
 export type ProcMeshPartSpec = ProcMeshPartTransform & {
   id: string;
   material?: ProcMeshMaterialSpec;
+  /** Optional semantic material zone tag (e.g. `armor_primary`, `optics_emissive`) preserved on `mesh.userData.materialZone`. */
+  materialZone?: string;
 } & (
     | {
         kind: 'loft';
@@ -65,6 +72,30 @@ export type ProcMeshPartSpec = ProcMeshPartTransform & {
         radiusBottom: number;
         height: number;
         radialSegments?: number;
+      }
+    | {
+        kind: 'bevel-box';
+        size: [number, number, number];
+        bevel?: number;
+        segments?: number;
+      }
+    | {
+        kind: 'extrude-plate';
+        contour: Array<[number, number]>;
+        thickness: number;
+        bevel?: number;
+      }
+    | {
+        kind: 'carapace-shell';
+        length: number;
+        width: number;
+        domeHeight: number;
+        thickness?: number;
+        taperFront?: number;
+        taperBack?: number;
+        ridgeHeight?: number;
+        segmentsU?: number;
+        segmentsV?: number;
       }
   );
 
@@ -113,6 +144,22 @@ function buildPartGeometry(part: ProcMeshPartSpec): BufferGeometry {
       return new SphereGeometry(part.radius, part.widthSegments ?? 16, part.heightSegments ?? 12);
     case 'cylinder':
       return new CylinderGeometry(part.radiusTop, part.radiusBottom, part.height, part.radialSegments ?? 16);
+    case 'bevel-box':
+      return buildBevelBox({ size: part.size, bevel: part.bevel, segments: part.segments });
+    case 'extrude-plate':
+      return buildExtrudePlate({ contour: part.contour, thickness: part.thickness, bevel: part.bevel });
+    case 'carapace-shell':
+      return buildCarapaceShell({
+        length: part.length,
+        width: part.width,
+        domeHeight: part.domeHeight,
+        thickness: part.thickness,
+        taperFront: part.taperFront,
+        taperBack: part.taperBack,
+        ridgeHeight: part.ridgeHeight,
+        segmentsU: part.segmentsU,
+        segmentsV: part.segmentsV,
+      });
   }
 }
 
@@ -138,6 +185,9 @@ export function buildProcMesh(recipe: ProcMeshRecipe): BuiltProcMesh {
     });
     const mesh = new Mesh(geo, mat);
     mesh.name = part.id;
+    if (part.materialZone) {
+      mesh.userData.materialZone = part.materialZone;
+    }
     if (part.position) mesh.position.set(part.position[0], part.position[1], part.position[2]);
     if (part.rotationDeg) {
       mesh.rotation.set(part.rotationDeg[0] * DEG, part.rotationDeg[1] * DEG, part.rotationDeg[2] * DEG);

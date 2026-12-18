@@ -1,0 +1,83 @@
+{
+  "schema": "parabot-part/1",
+  "id": "abdomen-segmented",
+  "label": "Segmented Armored Abdomen",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "abdomen",
+  "attachTo": "thorax_back",
+  "source": {
+    "kind": "glb",
+    "uri": "abdomen-segmented.glb",
+    "nodeName": "abdomen_segmented",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/abdomen-segmented.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "carapace_abdomen": {
+      "position": [
+        0.0,
+        0.14,
+        -0.24
+      ],
+      "role": "armor"
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:dorsalChitin": "dorsalChitin",
+      "zone:ventralPlates": "ventralPlates",
+      "zone:emissiveAccents": "emissiveAccents"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      0.0316,
+      -0.26254
+    ],
+    "halfExtents": [
+      0.1438,
+      0.1316,
+      0.277362
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "appendage",
+    "armorTier": "heavy",
+    "hpRatio": 0.22,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 12.0,
+    "vfxTag": "chitin_shatter_large",
+    "sfxTag": "chitin_crack_heavy",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "luminescent-chitin-vent",
+      "recessedDepthM": 0.018
+    },
+    "debrisPivotLocal": [
+      0.0,
+      0.0316,
+      -0.26254
+    ]
+  },
+  "budget": {
+    "vertices": 146,
+    "triangles": 272
+  }
+}

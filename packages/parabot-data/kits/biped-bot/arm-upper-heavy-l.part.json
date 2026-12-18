@@ -1,0 +1,101 @@
+{
+  "schema": "parabot-part/1",
+  "id": "arm-upper-heavy-l",
+  "label": "Heavy Upper Arm (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "arm_upper_l",
+  "attachTo": "shoulder_l",
+  "source": {
+    "kind": "glb",
+    "uri": "arm-upper-heavy-l.glb",
+    "nodeName": "arm_upper_heavy_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/arm-upper-heavy-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "elbow_l": {
+      "position": [
+        0.28,
+        0.0,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "clevis-hinge",
+      "jointRadiusM": 0.046
+    },
+    "pauldron_l": {
+      "position": [
+        0.05,
+        0.065,
+        0.0
+      ],
+      "role": "armor"
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.14,
+      0.0,
+      0.0
+    ],
+    "halfExtents": [
+      0.135,
+      0.061,
+      0.06
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "medium",
+    "hpRatio": 0.16,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 6.0,
+    "vfxTag": "sparks_medium",
+    "sfxTag": "limb_shear_heavy",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.016
+    },
+    "debrisPivotLocal": [
+      0.14,
+      0.0,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 64,
+    "triangles": 116
+  },
+  "mirrorable": true,
+  "passThroughBones": {
+    "mixamorig:LeftShoulder": [
+      -0.09,
+      0.005,
+      0.015
+    ]
+  }
+}

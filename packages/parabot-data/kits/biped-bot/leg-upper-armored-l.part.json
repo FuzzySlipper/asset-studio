@@ -1,0 +1,86 @@
+{
+  "schema": "parabot-part/1",
+  "id": "leg-upper-armored-l",
+  "label": "Armored Thigh Assembly (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "leg_upper_l",
+  "attachTo": "hip_l",
+  "source": {
+    "kind": "glb",
+    "uri": "leg-upper-armored-l.glb",
+    "nodeName": "leg_upper_armored_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/leg-upper-armored-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "knee_l": {
+      "position": [
+        0.0,
+        -0.44,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "clevis-hinge",
+      "jointRadiusM": 0.056
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      -0.22,
+      0.0125
+    ],
+    "halfExtents": [
+      0.0725,
+      0.215,
+      0.0925
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "mobility",
+    "armorTier": "heavy",
+    "hpRatio": 0.18,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 9.5,
+    "vfxTag": "sparks_medium",
+    "sfxTag": "limb_shear_heavy",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sparking-hydraulic-port",
+      "recessedDepthM": 0.018
+    },
+    "debrisPivotLocal": [
+      0.0,
+      -0.22,
+      0.0125
+    ]
+  },
+  "budget": {
+    "vertices": 64,
+    "triangles": 116
+  },
+  "mirrorable": true
+}

@@ -1,0 +1,98 @@
+{
+  "schema": "parabot-part/1",
+  "id": "pelvis-industrial",
+  "label": "Industrial Pelvis Block",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "pelvis",
+  "attachTo": null,
+  "source": {
+    "kind": "glb",
+    "uri": "pelvis-industrial.glb",
+    "nodeName": "pelvis_industrial",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/pelvis-industrial.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "waist": {
+      "position": [
+        0.0,
+        0.08,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "corrugated-sleeve",
+      "jointRadiusM": 0.068
+    },
+    "hip_l": {
+      "position": [
+        0.1,
+        -0.04,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.055
+    },
+    "hip_r": {
+      "position": [
+        -0.1,
+        -0.04,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.055
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:frameJoints": "frameJoints",
+      "zone:primaryArmor": "primaryArmor",
+      "zone:secondaryTrim": "secondaryTrim"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      -0.0025,
+      0.0
+    ],
+    "halfExtents": [
+      0.12,
+      0.0975,
+      0.095
+    ]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "chassis",
+    "armorTier": "heavy",
+    "hpRatio": 0.25,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 18.0,
+    "debrisPivotLocal": [
+      0.0,
+      -0.0025,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 80,
+    "triangles": 144
+  }
+}

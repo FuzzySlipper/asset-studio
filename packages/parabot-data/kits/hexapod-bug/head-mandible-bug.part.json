@@ -1,0 +1,75 @@
+{
+  "schema": "parabot-part/1",
+  "id": "head-mandible-bug",
+  "label": "Armored Mandible Bug Head",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "head",
+  "attachTo": "neck",
+  "source": {
+    "kind": "glb",
+    "uri": "head-mandible-bug.glb",
+    "nodeName": "head_mandible_bug",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/head-mandible-bug.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:emissiveAccents": "emissiveAccents",
+      "zone:dorsalChitin": "dorsalChitin",
+      "zone:jointMembrane": "jointMembrane",
+      "zone:ventralPlates": "ventralPlates"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      0.01,
+      0.110978
+    ],
+    "halfExtents": [
+      0.09863,
+      0.07,
+      0.125364
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "sensor",
+    "armorTier": "medium",
+    "hpRatio": 0.15,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 3.4,
+    "vfxTag": "chitin_shatter_small",
+    "sfxTag": "chitin_crack_small",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sealed-chitin-cup",
+      "recessedDepthM": 0.015
+    },
+    "debrisPivotLocal": [
+      0.0,
+      0.01,
+      0.110978
+    ]
+  },
+  "budget": {
+    "vertices": 204,
+    "triangles": 380
+  }
+}

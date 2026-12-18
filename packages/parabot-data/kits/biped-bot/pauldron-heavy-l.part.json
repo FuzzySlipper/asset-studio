@@ -1,0 +1,69 @@
+{
+  "schema": "parabot-part/1",
+  "id": "pauldron-heavy-l",
+  "label": "Heavy Sloped Pauldron (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "pauldron_l",
+  "attachTo": "pauldron_l",
+  "source": {
+    "kind": "glb",
+    "uri": "pauldron-heavy-l.glb",
+    "nodeName": "pauldron_heavy_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/pauldron-heavy-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:primaryArmor": "primaryArmor",
+      "zone:secondaryTrim": "secondaryTrim"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.030336,
+      0.032458,
+      0.0
+    ],
+    "halfExtents": [
+      0.087633,
+      0.061477,
+      0.095
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "armor",
+    "armorTier": "heavy",
+    "hpRatio": 0.12,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 3.8,
+    "vfxTag": "armor_plate_blast",
+    "sfxTag": "plate_shear_medium",
+    "debrisPivotLocal": [
+      0.030336,
+      0.032458,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 48,
+    "triangles": 88
+  },
+  "mirrorable": true
+}

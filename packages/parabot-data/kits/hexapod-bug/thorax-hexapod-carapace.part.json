@@ -1,0 +1,220 @@
+{
+  "schema": "parabot-part/1",
+  "id": "thorax-hexapod-carapace",
+  "label": "Hexapod Armored Thorax",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "thorax",
+  "attachTo": null,
+  "source": {
+    "kind": "glb",
+    "uri": "thorax-hexapod-carapace.glb",
+    "nodeName": "thorax_hexapod_carapace",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/thorax-hexapod-carapace.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "neck": {
+      "position": [
+        0.0,
+        0.01,
+        0.18
+      ],
+      "role": "structural",
+      "jointStyle": "socket-condyle",
+      "jointRadiusM": 0.05
+    },
+    "thorax_back": {
+      "position": [
+        0.0,
+        0.01,
+        -0.17
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.065
+    },
+    "pedipalp_l": {
+      "position": [
+        0.1,
+        -0.02,
+        0.15
+      ],
+      "role": "weapon",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.036
+    },
+    "pedipalp_r": {
+      "position": [
+        -0.1,
+        -0.02,
+        0.15
+      ],
+      "role": "weapon",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.036
+    },
+    "leg_01_hip_l": {
+      "position": [
+        0.14,
+        -0.02,
+        0.11
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.042
+    },
+    "leg_01_hip_r": {
+      "position": [
+        -0.14,
+        -0.02,
+        0.11
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.042
+    },
+    "leg_02_hip_l": {
+      "position": [
+        0.15,
+        -0.02,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.042
+    },
+    "leg_02_hip_r": {
+      "position": [
+        -0.15,
+        -0.02,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.042
+    },
+    "leg_03_hip_l": {
+      "position": [
+        0.14,
+        -0.02,
+        -0.11
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.042
+    },
+    "leg_03_hip_r": {
+      "position": [
+        -0.14,
+        -0.02,
+        -0.11
+      ],
+      "role": "structural",
+      "jointStyle": "chitin-overlap-collar",
+      "jointRadiusM": 0.042
+    },
+    "carapace_dorsal": {
+      "position": [
+        0.0,
+        0.125,
+        0.0
+      ],
+      "role": "armor"
+    },
+    "wing_mount_l": {
+      "position": [
+        0.08,
+        0.1,
+        -0.04
+      ],
+      "role": "hardpoint",
+      "jointStyle": "socket-condyle",
+      "jointRadiusM": 0.03
+    },
+    "wing_mount_r": {
+      "position": [
+        -0.08,
+        0.1,
+        -0.04
+      ],
+      "role": "hardpoint",
+      "jointStyle": "socket-condyle",
+      "jointRadiusM": 0.03
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:jointMembrane": "jointMembrane",
+      "zone:emissiveAccents": "emissiveAccents",
+      "zone:dorsalChitin": "dorsalChitin",
+      "zone:ventralPlates": "ventralPlates"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      0.0425,
+      0.0
+    ],
+    "halfExtents": [
+      0.175,
+      0.1025,
+      0.17
+    ]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "chassis",
+    "armorTier": "heavy",
+    "hpRatio": 0.42,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 26.0,
+    "exposeWeakpoint": {
+      "id": "core_thorax_sac",
+      "protectedBySockets": [
+        "carapace_dorsal"
+      ],
+      "damageMultiplier": 2.4,
+      "style": "biolum-sac",
+      "localPosition": [
+        0.0,
+        0.11,
+        0.0
+      ],
+      "collider": {
+        "shape": "sphere",
+        "center": [
+          0.0,
+          0.11,
+          0.0
+        ],
+        "radius": 0.07
+      },
+      "vfxTag": "ichor_biolum_burst"
+    },
+    "debrisPivotLocal": [
+      0.0,
+      0.0425,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 208,
+    "triangles": 380
+  }
+}

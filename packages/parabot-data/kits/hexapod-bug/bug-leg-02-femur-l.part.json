@@ -1,0 +1,97 @@
+{
+  "schema": "parabot-part/1",
+  "id": "bug-leg-02-femur-l",
+  "label": "Mid Bug Femur (L)",
+  "domain": "bug",
+  "families": [
+    "hexapod-bug"
+  ],
+  "slot": "leg_02_upper_l",
+  "attachTo": "leg_02_hip_l",
+  "source": {
+    "kind": "glb",
+    "uri": "bug-leg-02-femur-l.glb",
+    "nodeName": "bug_leg_02_femur_l",
+    "sourceScript": "packages/parabot-data/sources/hexapod-bug/bug-leg-02-femur-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "leg_02_knee_l": {
+      "position": [
+        0.19,
+        0.2,
+        0.0
+      ],
+      "role": "structural",
+      "jointStyle": "segmented-membrane-bellows",
+      "jointRadiusM": 0.032
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:ventralPlates": "ventralPlates",
+      "zone:dorsalChitin": "dorsalChitin"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.090621,
+      0.09584,
+      0.0
+    ],
+    "halfExtents": [
+      0.118229,
+      0.122068,
+      0.03808
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "mobility",
+    "armorTier": "medium",
+    "hpRatio": 0.11,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 2.4,
+    "vfxTag": "chitin_shatter_small",
+    "sfxTag": "chitin_crack_medium",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sealed-chitin-cup",
+      "recessedDepthM": 0.014
+    },
+    "debrisPivotLocal": [
+      0.090621,
+      0.09584,
+      0.0
+    ]
+  },
+  "budget": {
+    "vertices": 34,
+    "triangles": 60
+  },
+  "mirrorable": true,
+  "owningBoneLocal": [
+    0.05,
+    0.04,
+    0.0
+  ],
+  "passThroughBones": {
+    "leg_02_coxa_l": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "schema": "parabot-part/1",
+  "id": "leg-lower-hydraulic-l",
+  "label": "Hydraulic Armored Shin (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "leg_lower_l",
+  "attachTo": "knee_l",
+  "source": {
+    "kind": "glb",
+    "uri": "leg-lower-hydraulic-l.glb",
+    "nodeName": "leg_lower_hydraulic_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/leg-lower-hydraulic-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {
+    "ankle_l": {
+      "position": [
+        0.0,
+        -0.44,
+        -0.01
+      ],
+      "role": "structural",
+      "jointStyle": "clevis-hinge",
+      "jointRadiusM": 0.044
+    }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      -0.22,
+      -0.00025
+    ],
+    "halfExtents": [
+      0.065,
+      0.215,
+      0.08275
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "mobility",
+    "armorTier": "heavy",
+    "hpRatio": 0.16,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 8.2,
+    "vfxTag": "sparks_medium",
+    "sfxTag": "limb_shear_heavy",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sparking-hydraulic-port",
+      "recessedDepthM": 0.016
+    },
+    "debrisPivotLocal": [
+      0.0,
+      -0.22,
+      -0.00025
+    ]
+  },
+  "budget": {
+    "vertices": 56,
+    "triangles": 100
+  },
+  "mirrorable": true
+}

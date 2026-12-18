@@ -1,0 +1,87 @@
+{
+  "schema": "parabot-part/1",
+  "id": "head-visor-box",
+  "label": "Armored Visor Head",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "head",
+  "attachTo": "neck",
+  "source": {
+    "kind": "glb",
+    "uri": "head-visor-box.glb",
+    "nodeName": "head_visor_box",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/head-visor-box.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:primaryArmor": "primaryArmor",
+      "zone:frameJoints": "frameJoints",
+      "zone:emissiveOptics": "emissiveOptics"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.002,
+      0.145,
+      0.01
+    ],
+    "halfExtents": [
+      0.092,
+      0.145,
+      0.11
+    ]
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "sensor",
+    "armorTier": "medium",
+    "hpRatio": 0.14,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 4.2,
+    "vfxTag": "sparks_small",
+    "sfxTag": "metal_snap_small",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.015
+    },
+    "debrisPivotLocal": [
+      0.002,
+      0.145,
+      0.01
+    ]
+  },
+  "budget": {
+    "vertices": 88,
+    "triangles": 156
+  },
+  "owningBoneLocal": [
+    0.0,
+    0.06,
+    0.005
+  ],
+  "passThroughBones": {
+    "mixamorig:Neck": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

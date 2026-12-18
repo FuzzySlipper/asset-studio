@@ -163,6 +163,25 @@ importers:
         specifier: 0.187.0
         version: 0.187.0
 
+  packages/parabot:
+    dependencies:
+      '@asset-studio/motion':
+        specifier: workspace:*
+        version: link:../motion
+      '@asset-studio/parabot-data':
+        specifier: workspace:*
+        version: link:../parabot-data
+      '@asset-studio/proc-mesh':
+        specifier: workspace:*
+        version: link:../proc-mesh
+      three:
+        specifier: 0.187.0
+        version: 0.187.0
+    devDependencies:
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+
   packages/parabot-data:
     devDependencies:
       ajv:

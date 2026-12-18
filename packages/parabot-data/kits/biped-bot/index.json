@@ -1,0 +1,20 @@
+{
+  "schema": "parabot-kit-index/1",
+  "parts": [
+    "arm-lower-manipulator-l.part.json",
+    "arm-upper-heavy-l.part.json",
+    "armor-chest-reactive.part.json",
+    "chassis-industrial.part.json",
+    "chassis-scout.part.json",
+    "foot-tread-l.part.json",
+    "forearm-cannon-r.part.json",
+    "hand-clamp-l.part.json",
+    "head-sensor-dish.part.json",
+    "head-visor-box.part.json",
+    "leg-lower-hydraulic-l.part.json",
+    "leg-lower-scout-l.part.json",
+    "leg-upper-armored-l.part.json",
+    "pauldron-heavy-l.part.json",
+    "pelvis-industrial.part.json"
+  ]
+}

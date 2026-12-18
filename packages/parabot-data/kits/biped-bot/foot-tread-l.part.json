@@ -1,0 +1,74 @@
+{
+  "schema": "parabot-part/1",
+  "id": "foot-tread-l",
+  "label": "Armored Tread Foot (L)",
+  "domain": "robot",
+  "families": [
+    "biped-bot"
+  ],
+  "slot": "foot_l",
+  "attachTo": "ankle_l",
+  "source": {
+    "kind": "glb",
+    "uri": "foot-tread-l.glb",
+    "nodeName": "foot_tread_l",
+    "sourceScript": "packages/parabot-data/sources/biped-bot/foot-tread-l.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 8
+  },
+  "mountTransform": {
+    "position": [
+      0,
+      0,
+      0
+    ]
+  },
+  "childSockets": {},
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:primaryArmor": "primaryArmor",
+      "zone:secondaryTrim": "secondaryTrim"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [
+      0.0,
+      -0.039,
+      0.045
+    ],
+    "halfExtents": [
+      0.0625,
+      0.041,
+      0.12
+    ]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "mobility",
+    "armorTier": "heavy",
+    "hpRatio": 0.08,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 3.5,
+    "debrisPivotLocal": [
+      0.0,
+      -0.039,
+      0.045
+    ]
+  },
+  "budget": {
+    "vertices": 72,
+    "triangles": 132
+  },
+  "mirrorable": true,
+  "passThroughBones": {
+    "mixamorig:LeftToeBase": [
+      0.0,
+      -0.08,
+      0.105
+    ]
+  }
+}
