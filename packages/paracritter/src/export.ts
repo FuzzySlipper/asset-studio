@@ -12,9 +12,12 @@ import { clone as cloneSkeletonScene } from 'three/examples/jsm/utils/SkeletonUt
 import {
   AnimationClip,
   BufferAttribute,
+  ClampToEdgeWrapping,
   MeshStandardMaterial,
+  MirroredRepeatWrapping,
   NearestFilter,
   PropertyBinding,
+  RepeatWrapping,
   type BufferGeometry,
   type Material,
   type Mesh,
@@ -109,11 +112,47 @@ export type GlbMaterialTextureSlot =
   | 'normalTexture'
   | 'metallicRoughnessTexture';
 
+export interface GlbTextureTransform {
+  offset?: [number, number];
+  rotation?: number;
+  scale?: [number, number];
+}
+
 export interface GlbEmbeddedTextureEntry {
   slot: GlbMaterialTextureSlot;
   pngBytes: Uint8Array;
   nearest?: boolean;
+  wrapS?: number;
+  wrapT?: number;
+  texCoord?: number;
+  normalScale?: number;
+  transform?: GlbTextureTransform;
   materialName?: string;
+}
+
+function toGltfWrapMode(threeWrap: number): number {
+  if (threeWrap === ClampToEdgeWrapping) return 33071;
+  if (threeWrap === MirroredRepeatWrapping) return 33648;
+  if (threeWrap === RepeatWrapping) return 10497;
+  return 10497;
+}
+
+function extractTextureTransform(tex: Texture): GlbTextureTransform | undefined {
+  const tr: GlbTextureTransform = {};
+  let hasAny = false;
+  if (tex.offset.x !== 0 || tex.offset.y !== 0) {
+    tr.offset = [tex.offset.x, tex.offset.y];
+    hasAny = true;
+  }
+  if (tex.rotation !== 0) {
+    tr.rotation = tex.rotation;
+    hasAny = true;
+  }
+  if (tex.repeat.x !== 1 || tex.repeat.y !== 1) {
+    tr.scale = [tex.repeat.x, tex.repeat.y];
+    hasAny = true;
+  }
+  return hasAny ? tr : undefined;
 }
 
 function flipRgbaRowsVertical(src: Uint8Array, width: number, height: number): Uint8Array {
@@ -126,13 +165,23 @@ function flipRgbaRowsVertical(src: Uint8Array, width: number, height: number): U
   return out;
 }
 
-function encodeRawDataTextureToPng(tex: Texture): Uint8Array | null {
+function encodeRawDataTextureToPng(
+  tex: Texture,
+  normalFlip?: { flipX: boolean; flipY: boolean },
+): Uint8Array | null {
   const img = tex.image as { width?: number; height?: number; data?: ArrayBufferView } | undefined;
   if (!img?.data || !img.width || !img.height || img.data.byteLength < img.width * img.height * 4) {
     return null;
   }
   const raw = new Uint8Array(img.data.buffer, img.data.byteOffset, img.width * img.height * 4);
-  const oriented = tex.flipY ? flipRgbaRowsVertical(raw, img.width, img.height) : raw;
+  const oriented = tex.flipY ? flipRgbaRowsVertical(raw, img.width, img.height) : Uint8Array.from(raw);
+  // Match Three.js GLTFExporter.buildNormalMapTextureAsync tangent-space channel inversion (R11910-12)
+  if (normalFlip && (normalFlip.flipX || normalFlip.flipY)) {
+    for (let i = 0; i < oriented.length; i += 4) {
+      if (normalFlip.flipX) oriented[i] = 255 - oriented[i];
+      if (normalFlip.flipY) oriented[i + 1] = 255 - oriented[i + 1];
+    }
+  }
   return encodeRgbaToPng(oriented, img.width, img.height);
 }
 
@@ -176,6 +225,9 @@ export function embedGlbTexturePngs(
   const samplers = (Array.isArray(doc.samplers) ? doc.samplers : []) as Array<Record<string, unknown>>;
   const textures = (Array.isArray(doc.textures) ? doc.textures : []) as Array<Record<string, unknown>>;
   const materials = (Array.isArray(doc.materials) ? doc.materials : []) as Array<Record<string, unknown>>;
+  const extensionsUsed = new Set<string>(
+    Array.isArray(doc.extensionsUsed) ? (doc.extensionsUsed as string[]) : [],
+  );
 
   // Pre-compute aligned offsets for every appended PNG in one contiguous BIN allocation
   const placements: Array<{ entry: GlbEmbeddedTextureEntry; byteOffset: number }> = [];
@@ -206,10 +258,12 @@ export function embedGlbTexturePngs(
     });
 
     const samplerIdx = samplers.length;
+    const wrapS = entry.wrapS ?? 10497;
+    const wrapT = entry.wrapT ?? 10497;
     samplers.push(
       entry.nearest
-        ? { magFilter: 9728, minFilter: 9728, wrapS: 10497, wrapT: 10497 }
-        : { magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 },
+        ? { magFilter: 9728, minFilter: 9728, wrapS, wrapT }
+        : { magFilter: 9729, minFilter: 9987, wrapS, wrapT },
     );
 
     const texIdx = textures.length;
@@ -227,14 +281,25 @@ export function embedGlbTexturePngs(
       materials.push({ name: entry.materialName ?? 'coat', pbrMetallicRoughness: {} });
     }
     const mat = materials[targetMatIdx];
+    const bindingDef: Record<string, unknown> = { index: texIdx };
+    if (typeof entry.texCoord === 'number' && entry.texCoord !== 0) {
+      bindingDef.texCoord = entry.texCoord;
+    }
+    if (entry.slot === 'normalTexture' && typeof entry.normalScale === 'number' && entry.normalScale !== 1) {
+      bindingDef.scale = entry.normalScale;
+    }
+    if (entry.transform) {
+      bindingDef.extensions = { KHR_texture_transform: entry.transform };
+      extensionsUsed.add('KHR_texture_transform');
+    }
     if (entry.slot === 'baseColorTexture' || entry.slot === 'metallicRoughnessTexture') {
       const pbr = (mat.pbrMetallicRoughness && typeof mat.pbrMetallicRoughness === 'object'
         ? mat.pbrMetallicRoughness
         : {}) as Record<string, unknown>;
-      pbr[entry.slot] = { index: texIdx };
+      pbr[entry.slot] = bindingDef;
       mat.pbrMetallicRoughness = pbr;
     } else {
-      mat[entry.slot] = { index: texIdx };
+      mat[entry.slot] = bindingDef;
     }
   }
 
@@ -245,6 +310,9 @@ export function embedGlbTexturePngs(
   doc.samplers = samplers;
   doc.textures = textures;
   doc.materials = materials;
+  if (extensionsUsed.size > 0) {
+    doc.extensionsUsed = [...extensionsUsed];
+  }
 
   const newJsonRaw = new TextEncoder().encode(JSON.stringify(doc));
   const jsonPadLen = (newJsonRaw.byteLength + 3) & ~3;
@@ -552,6 +620,10 @@ export async function exportCritterGLB(
                 slot: 'baseColorTexture',
                 pngBytes: png,
                 nearest: options.baseColorNearest ?? mat.map.magFilter === NearestFilter,
+                wrapS: toGltfWrapMode(mat.map.wrapS),
+                wrapT: toGltfWrapMode(mat.map.wrapT),
+                texCoord: mat.map.channel,
+                transform: extractTextureTransform(mat.map),
                 materialName: mat.name || undefined,
               });
               ensureClone().map = null;
@@ -559,6 +631,7 @@ export async function exportCritterGLB(
           }
 
           if (headlessNoDom) {
+            const hasTangent = Boolean(mesh.geometry?.getAttribute('tangent'));
             const extraSlots: Array<{
               prop: 'emissiveMap' | 'normalMap' | 'roughnessMap';
               slot: GlbMaterialTextureSlot;
@@ -570,12 +643,26 @@ export async function exportCritterGLB(
             for (const { prop, slot } of extraSlots) {
               const t = mat[prop];
               if (!t) continue;
-              const png = encodeRawDataTextureToPng(t);
+              // Match Three.js GLTFExporter's tangent-space normal convention (R11910-12):
+              // invert R when normalScale.x < 0, and invert G when !hasTangent ? normalScale.y > 0 : normalScale.y < 0.
+              const normalFlip =
+                slot === 'normalTexture'
+                  ? {
+                      flipX: mat.normalScale.x < 0,
+                      flipY: hasTangent ? mat.normalScale.y < 0 : mat.normalScale.y > 0,
+                    }
+                  : undefined;
+              const png = encodeRawDataTextureToPng(t, normalFlip);
               if (png) {
                 pendingEmbeddedTextures.push({
                   slot,
                   pngBytes: png,
                   nearest: t.magFilter === NearestFilter,
+                  wrapS: toGltfWrapMode(t.wrapS),
+                  wrapT: toGltfWrapMode(t.wrapT),
+                  texCoord: t.channel,
+                  normalScale: slot === 'normalTexture' ? Math.abs(mat.normalScale.x) : undefined,
+                  transform: extractTextureTransform(t),
                   materialName: mat.name || undefined,
                 });
                 ensureClone()[prop] = null;

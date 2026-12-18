@@ -5,6 +5,7 @@ import {
   Color,
   DataTexture,
   MeshStandardMaterial,
+  RepeatWrapping,
   RGBAFormat,
   UnsignedByteType,
   Vector3,
@@ -965,19 +966,38 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
     baseTex.flipY = true;
 
     const emissiveData = new Uint8Array(16 * 16 * 4);
-    for (let i = 0; i < 16 * 16; i++) {
-      emissiveData[i * 4] = 255;
-      emissiveData[i * 4 + 1] = 170;
-      emissiveData[i * 4 + 2] = 35;
-      emissiveData[i * 4 + 3] = 255;
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const off = (y * 16 + x) * 4;
+        const leftHalf = x < 8;
+        emissiveData[off] = leftHalf ? 240 : 20;
+        emissiveData[off + 1] = 40;
+        emissiveData[off + 2] = leftHalf ? 20 : 240;
+        emissiveData[off + 3] = 255;
+      }
     }
     const emissiveTex = new DataTexture(emissiveData, 16, 16, RGBAFormat, UnsignedByteType);
+    emissiveTex.wrapS = RepeatWrapping;
+    emissiveTex.wrapT = RepeatWrapping;
+    emissiveTex.offset.set(0.5, 0);
+
+    // R11910-12: non-neutral normal map pixel [128, 180, 240, 255] on tangent-free mesh with normalScale=[1,1]
+    // must invert G -> [128, 75, 240, 255] in headless GLB export to match Three.js GLTFExporter.
+    const normalData = new Uint8Array(8 * 8 * 4);
+    for (let i = 0; i < 8 * 8; i++) {
+      normalData[i * 4] = 128;
+      normalData[i * 4 + 1] = 180;
+      normalData[i * 4 + 2] = 240;
+      normalData[i * 4 + 3] = 255;
+    }
+    const normalTex = new DataTexture(normalData, 8, 8, RGBAFormat, UnsignedByteType);
 
     const pack = {
       ...buildSyntheticUnguligradeEquidPack('flipy-emissive-equid'),
       resolveSkinMaps: () => ({
         map: baseTex,
         emissiveMap: emissiveTex,
+        normalMap: normalTex,
         emissive: '#ffaa22',
         emissiveIntensity: 1.2,
       }),
@@ -1026,12 +1046,18 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
       const dv = new DataView(glbBuf);
       const jsonLen = dv.getUint32(12, true);
       const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glbBuf, 20, jsonLen))) as {
+        extensionsUsed?: string[];
+        samplers?: Array<{ wrapS?: number; wrapT?: number }>;
         materials?: Array<{
           pbrMetallicRoughness?: { baseColorTexture?: { index?: number } };
-          emissiveTexture?: { index?: number };
+          emissiveTexture?: {
+            index?: number;
+            extensions?: { KHR_texture_transform?: { offset?: number[] } };
+          };
+          normalTexture?: { index?: number };
           emissiveFactor?: number[];
         }>;
-        textures?: Array<{ source?: number }>;
+        textures?: Array<{ source?: number; sampler?: number }>;
         images?: Array<{ bufferView?: number }>;
         bufferViews?: Array<{ byteOffset?: number; byteLength?: number }>;
       };
@@ -1039,8 +1065,16 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
       const mat0 = doc.materials![0];
       expect(mat0.pbrMetallicRoughness?.baseColorTexture?.index).toBeDefined();
       expect(mat0.emissiveTexture?.index).toBeDefined();
+      expect(mat0.normalTexture?.index).toBeDefined();
       expect(mat0.emissiveFactor).toBeDefined();
       expect(mat0.emissiveFactor![0]).toBeGreaterThan(0.5);
+
+      // R11910-13: emissiveTexture preserves KHR_texture_transform offset=[0.5, 0] and RepeatWrapping sampler
+      expect(doc.extensionsUsed).toContain('KHR_texture_transform');
+      expect(mat0.emissiveTexture!.extensions?.KHR_texture_transform?.offset).toEqual([0.5, 0]);
+      const emTexObj = doc.textures![mat0.emissiveTexture!.index!];
+      expect(doc.samplers![emTexObj.sampler!].wrapS).toBe(10497);
+      expect(doc.samplers![emTexObj.sampler!].wrapT).toBe(10497);
 
       // Extract & decode baseColor PNG: row 0 must be BLUE (flipped from bottom), row 63 must be RED (flipped from top)
       const bctImgIdx = doc.textures![mat0.pbrMetallicRoughness!.baseColorTexture!.index!].source!;
@@ -1057,15 +1091,23 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
       expect(botR).toBeGreaterThan(botB + 100); // row 63 is RED
 
       // Emissive texture is a distinct valid PNG image
-      const emImgIdx = doc.textures![mat0.emissiveTexture!.index!].source!;
+      const emImgIdx = emTexObj.source!;
       expect(emImgIdx).not.toBe(bctImgIdx);
       const emBv = doc.bufferViews![doc.images![emImgIdx].bufferView!];
       const emPng = new Uint8Array(glbBuf, binOff + (emBv.byteOffset ?? 0), emBv.byteLength ?? 0);
       expect(Array.from(emPng.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+
+      // R11910-12: normalTexture green channel was inverted [128, 180, 240, 255] -> [128, 75, 240, 255]
+      const nrmImgIdx = doc.textures![mat0.normalTexture!.index!].source!;
+      const nrmBv = doc.bufferViews![doc.images![nrmImgIdx].bufferView!];
+      const nrmPng = new Uint8Array(glbBuf, binOff + (nrmBv.byteOffset ?? 0), nrmBv.byteLength ?? 0);
+      const decodedNrm = decodeSimplePngRgba(nrmPng);
+      expect(Array.from(decodedNrm.rgba.subarray(0, 4))).toEqual([128, 75, 240, 255]);
     } finally {
       critter.dispose();
       baseTex.dispose();
       emissiveTex.dispose();
+      normalTex.dispose();
     }
   });
 
