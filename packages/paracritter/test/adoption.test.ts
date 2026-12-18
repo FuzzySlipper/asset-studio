@@ -1,4 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   AnimationClip,
   Bone,
@@ -21,6 +24,7 @@ import {
   auditCreatureGlb,
   convertCreatureGlbToConformant,
   createCritter,
+  createSpeciesKernel,
   getCreatureAdapter,
   listCreatureAdapters,
   listSpeciesKernels,
@@ -33,6 +37,8 @@ import {
   type CritterManifest,
   type SourceCreatureManifest,
 } from '../src/index.js';
+import { initSpeciesPackFromFile } from '../src/node.js';
+import { handleParacritter } from '../../../apps/node-worker/src/paracritter.js';
 
 beforeAll(() => {
   if (typeof globalThis.FileReader === 'undefined') {
@@ -75,6 +81,7 @@ interface TestForeignBoneDef {
 async function buildForeignCreatureGlb(opts: {
   bones: readonly TestForeignBoneDef[];
   facingDegY?: number;
+  armatureScale?: [number, number, number];
   clips?: Array<{
     name: string;
     duration: number;
@@ -88,6 +95,12 @@ async function buildForeignCreatureGlb(opts: {
 
   const rootGroup = new Group();
   rootGroup.name = 'ForeignCreature';
+  const armatureParent = new Group();
+  armatureParent.name = 'Armature';
+  if (opts.armatureScale) {
+    armatureParent.scale.set(opts.armatureScale[0], opts.armatureScale[1], opts.armatureScale[2]);
+  }
+  rootGroup.add(armatureParent);
 
   const worldPositions = opts.bones.map((b) => new Vector3(...b.pos).applyQuaternion(rotQ));
   const bones: Bone[] = [];
@@ -100,7 +113,7 @@ async function buildForeignCreatureGlb(opts: {
       bones[def.parent].add(b);
     } else {
       b.position.copy(worldPositions[i]);
-      rootGroup.add(b);
+      armatureParent.add(b);
     }
     bones.push(b);
   }
@@ -393,18 +406,29 @@ describe('Paracritter C: bone-map adapters, adoption, conformance-aware audit, a
     expect(rwAdopted.manifest.body.hindMetres).toBe(-0.70);
     expect(rwAdopted.manifest.clips.walk?.speed).toBe(1.2);
 
-    // Round-trip through .aspack and verify SpeciesKernel + CritterModel + sockets + clip playback
+    // Round-trip through .aspack and verify the RELOADED SpeciesKernel + CritterModel preserves
+    // boneMap, clipMeta, and all native clips with live animated playback (R11909-4)
     const rwRepacked = unpackSpeciesPack(packSpeciesPack(rwAdopted.pack));
     expect(rwRepacked.boneMap?.['hips']).toBe('pelvis');
-    registerSpeciesKernel(rwAdopted.kernel);
+    expect(rwRepacked.clips?.map((c) => c.name)).toEqual(['idle', 'walk']);
+    expect(rwRepacked.clipMeta?.walk?.speed).toBe(1.2);
+    const rwReloadedKernel = createSpeciesKernel(rwRepacked);
+    registerSpeciesKernel(rwReloadedKernel);
     const rwCritter = createCritter({ species: rwAdopted.species });
     try {
       expect(rwCritter.rigProfile).toBe('adopted:rusty-wandering-ungulate');
       expect(rwCritter.getSocket('saddle')).not.toBeNull();
       expect(rwCritter.getSocket('bridle')).not.toBeNull();
       expect(rwCritter.getLandmarkWorld('withers')).not.toBeNull();
+      expect(rwCritter.listClips()).toEqual(['idle', 'walk']);
+      expect(rwCritter.manifest.clips.walk?.speed).toBe(1.2);
+
+      const upperL = rwCritter.rig.bonesByName.get('upperarmL')!;
+      const restQuat = upperL.quaternion.clone();
       expect(rwCritter.sampleClip('idle', 0.25)).toBe(true);
       expect(rwCritter.sampleClip('walk', 0.25)).toBe(true);
+      // Sampling the reloaded walk clip at t=0.25s genuinely moves the animated foreleg bone
+      expect(upperL.quaternion.angleTo(restQuat)).toBeGreaterThan(0.05);
     } finally {
       rwCritter.dispose();
     }
@@ -589,5 +613,150 @@ describe('Paracritter C: bone-map adapters, adoption, conformance-aware audit, a
     expect(rwConv.ok).toBe(true);
     expect(rwConv.after.missingRequiredSlots).toEqual([]);
     expect(Math.abs(rwConv.after.originZMidM ?? 99)).toBeLessThanOrEqual(0.005);
+  }, 20_000);
+
+  it('downgrades non-unit armature scale to warnings on adopted rigs while keeping conformant scale checks strict (R11909-1)', async () => {
+    const scaledGlb = await buildForeignCreatureGlb({
+      bones: buildRustyWanderingUngulateBones(),
+      armatureScale: [2, 2, 2],
+      clips: [
+        { name: 'rest', duration: 1.0, tracks: [{ boneName: 'head', kind: 'rotX', amplitude: 0.02 }] },
+      ],
+    });
+
+    // Default adopted audit: non-unit-root-scale is a warning with measured [2, 2, 2], not a hard fail
+    const defaultAudit = await auditCreatureGlb(scaledGlb);
+    expect(defaultAudit.conformance).toBe('adopted');
+    expect(defaultAudit.ok).toBe(true);
+    expect(defaultAudit.status).toBe('warn');
+    expect(defaultAudit.gaps.axes.rootScale).toEqual([2, 2, 2]);
+    expect(defaultAudit.gaps.axes.matchesContract).toBe(false);
+    expect(defaultAudit.warnings.some((w) => w.code === 'non-unit-root-scale' && w.message.includes('2, 2, 2'))).toBe(true);
+    expect(defaultAudit.errors).toEqual([]);
+
+    // Opting into gait-only enforcement still keeps scale as a contract-gap warning
+    const gaitOnlyAudit = await auditCreatureGlb(scaledGlb, { failOnAdoptedGait: true });
+    expect(gaitOnlyAudit.ok).toBe(true);
+    expect(gaitOnlyAudit.warnings.some((w) => w.code === 'non-unit-root-scale')).toBe(true);
+    expect(gaitOnlyAudit.errors).toEqual([]);
+
+    // Strict conformant audit on a non-unit scaled rig still fails hard on non-unit-root-scale
+    const strictAudit = await auditGlbAnimation(scaledGlb, {
+      targetRig: 'quad-v1',
+      conformance: 'conformant',
+    });
+    expect(strictAudit.ok).toBe(false);
+    expect(strictAudit.issues.some((i) => i.severity === 'error' && i.code === 'non-unit-root-scale')).toBe(true);
+  });
+
+  it('never overwrites a source sidecar manifest on adopt, preserves clips via initSpeciesPackFromFile, and audits converted manifests as conformant (R11909-2, R11909-3, R11909-4)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paracritter-adopt-rpc-'));
+    try {
+      // R11909-2 & R11909-4: adopt into same directory as source GLB + source manifest
+      const rwGlb = await buildForeignCreatureGlb({
+        bones: buildRustyWanderingUngulateBones(),
+        clips: [
+          { name: 'idle', duration: 1.0, tracks: [{ boneName: 'head', kind: 'rotX', amplitude: 0.08 }] },
+          { name: 'walk', duration: 1.0, tracks: [{ boneName: 'upperarm.L', kind: 'rotX', amplitude: 0.20 }] },
+        ],
+      });
+      const glbPath = path.join(tmpDir, 'hipparion.glb');
+      const srcManifestPath = path.join(tmpDir, 'hipparion.manifest.json');
+      const originalSourceManifest = JSON.stringify(
+        {
+          species: 'hipparion',
+          family: 'ungulate',
+          body: { hindMetres: -0.7, foreMetres: 0.14 },
+          clips: {
+            idle: { seconds: 1.0, loops: true, plantsFeet: true },
+            walk: { seconds: 1.0, loops: true, plantsFeet: true, speed: 1.4 },
+          },
+        },
+        null,
+        2,
+      );
+      fs.writeFileSync(glbPath, Buffer.from(rwGlb));
+      fs.writeFileSync(srcManifestPath, originalSourceManifest, 'utf-8');
+
+      // Default outManifest in same dir avoids colliding with hipparion.manifest.json
+      const adoptRes = (await handleParacritter('paracritter.adopt', {
+        glbPath,
+        species: 'hipparion',
+        outDir: tmpDir,
+      })) as {
+        outManifest: string;
+        outPack: string;
+        warnings: string[];
+        verified: { reloadedFromPack: boolean; reloadedClipCount: number; clipsPlayable: boolean };
+      };
+      expect(fs.readFileSync(srcManifestPath, 'utf-8')).toBe(originalSourceManifest);
+      expect(path.basename(adoptRes.outManifest)).toBe('hipparion.paracritter.manifest.json');
+      expect(adoptRes.warnings.some((w) => w.includes('Avoided overwriting source manifest'))).toBe(true);
+      expect(adoptRes.verified.reloadedFromPack).toBe(true);
+      expect(adoptRes.verified.reloadedClipCount).toBe(2);
+      expect(adoptRes.verified.clipsPlayable).toBe(true);
+
+      // Explicit --out-manifest pointing at the source sidecar MUST fail rather than overwrite it
+      await expect(
+        handleParacritter('paracritter.adopt', {
+          glbPath,
+          species: 'hipparion',
+          outManifest: srcManifestPath,
+          outDir: tmpDir,
+        }),
+      ).rejects.toThrow(/would overwrite the source creature manifest/);
+      expect(fs.readFileSync(srcManifestPath, 'utf-8')).toBe(originalSourceManifest);
+
+      // Reloading the written .aspack via initSpeciesPackFromFile preserves native clips & playback (R11909-4)
+      const loadedKernel = initSpeciesPackFromFile(adoptRes.outPack);
+      const reloadedCritter = createCritter({ species: loadedKernel.id });
+      try {
+        expect(reloadedCritter.listClips()).toEqual(['idle', 'walk']);
+        const upperL = reloadedCritter.rig.bonesByName.get('upperarmL')!;
+        const restQ = upperL.quaternion.clone();
+        expect(reloadedCritter.sampleClip('walk', 0.25)).toBe(true);
+        expect(upperL.quaternion.angleTo(restQ)).toBeGreaterThan(0.05);
+      } finally {
+        reloadedCritter.dispose();
+      }
+
+      // R11909-3: convert rusty-dagger horse, then audit BOTH output .glb AND output .manifest.json
+      const rdGlb = await buildForeignCreatureGlb({
+        bones: buildRustyDaggerHorseBones(),
+        facingDegY: 180,
+        clips: [
+          { name: 'Stand', duration: 1.0, tracks: [{ boneName: 'head', kind: 'rotX', amplitude: 0.05 }] },
+        ],
+      });
+      const rdPath = path.join(tmpDir, 'rd-horse.glb');
+      const convGlbPath = path.join(tmpDir, 'rd-horse-conformant.glb');
+      fs.writeFileSync(rdPath, Buffer.from(rdGlb));
+
+      const convRes = (await handleParacritter('paracritter.convert', {
+        creaturePath: rdPath,
+        to: 'conformant',
+        out: convGlbPath,
+      })) as { ok: boolean; out: string; manifestOut: string };
+      expect(convRes.ok).toBe(true);
+
+      const glbAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: convRes.out,
+      })) as { conformance: string; ok: boolean; status: string; adapter: { id: string } };
+      const manifestAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: convRes.manifestOut,
+      })) as { conformance: string; ok: boolean; status: string; adapter: { id: string } };
+
+      expect(glbAudit.conformance).toBe('conformant');
+      expect(glbAudit.adapter.id).toBe('creature-v1');
+      expect(glbAudit.ok).toBe(true);
+      expect(glbAudit.status).toBe('pass');
+
+      expect(manifestAudit.conformance).toBe('conformant');
+      expect(manifestAudit.adapter.id).toBe('creature-v1');
+      expect(manifestAudit.ok).toBe(true);
+      expect(manifestAudit.status).toBe('pass');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }, 20_000);
 });

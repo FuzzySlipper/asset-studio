@@ -8,17 +8,20 @@ import {
   auditCreatureGlb,
   convertCreatureGlbToConformant,
   createCritter,
+  createSpeciesKernel,
   listCreatureAdapters,
   packSpeciesPack,
   parseCustomBoneMap,
   registerSpeciesKernel,
   unregisterSpeciesKernel,
   type CreatureBoneMapAdapter,
+  type CritterConformanceLevel,
   type SourceCreatureManifest,
 } from '@asset-studio/paracritter';
 import {
   loadCustomBoneMapFile,
   loadSourceManifestFile,
+  readSpeciesPackFile,
   resolveCompanionManifestPath,
 } from '@asset-studio/paracritter/node';
 import type { CreatureFamilyId, FootStyleId } from '@asset-studio/motion';
@@ -76,10 +79,24 @@ interface AdoptedBundleDescriptor {
   clipNames: string[];
 }
 
+function sameFilePath(a: string, b: string): boolean {
+  const pa = path.resolve(a);
+  const pb = path.resolve(b);
+  if (pa === pb) return true;
+  try {
+    const ra = fs.existsSync(pa) ? fs.realpathSync(pa) : pa;
+    const rb = fs.existsSync(pb) ? fs.realpathSync(pb) : pb;
+    return ra === rb;
+  } catch {
+    return false;
+  }
+}
+
 interface ResolvedCreatureInput {
   glbPath: string;
   adapter?: string;
   boneMap?: CreatureBoneMapAdapter;
+  conformanceHint?: CritterConformanceLevel;
   sourceManifest?: SourceCreatureManifest | null;
   sourceManifestPath?: string;
   extraClipPaths: string[];
@@ -96,6 +113,7 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
   let glbPath = abs;
   let adapter = typeof params.adapter === 'string' && params.adapter.trim() ? params.adapter.trim() : undefined;
   let boneMap: CreatureBoneMapAdapter | undefined;
+  let conformanceHint: CritterConformanceLevel | undefined;
   let sourceManifestPath =
     typeof params.sourceManifest === 'string' && params.sourceManifest.trim()
       ? path.resolve(params.sourceManifest.trim())
@@ -110,6 +128,7 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
 
   if (/\.adopted\.json$/i.test(abs)) {
     bundlePath = abs;
+    conformanceHint = 'adopted';
     const desc = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Partial<AdoptedBundleDescriptor>;
     if (!desc.sourceGlb) {
       throw new Error(`${abs} is missing sourceGlb`);
@@ -135,7 +154,7 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     }
   } else if (/\.manifest\.json$/i.test(abs)) {
     const manifestObj = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
-    const stemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
+    const stemGlb = abs.replace(/(\.paracritter)?\.manifest\.json$/i, '.glb');
     if (fs.existsSync(stemGlb)) {
       glbPath = stemGlb;
     } else if (typeof manifestObj.sourceGlb === 'string' && fs.existsSync(manifestObj.sourceGlb)) {
@@ -145,8 +164,25 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     }
     if (!sourceManifestPath) sourceManifestPath = abs;
     if (!speciesHint && typeof manifestObj.species === 'string') speciesHint = manifestObj.species;
+    const declaredConformance =
+      manifestObj.conformance === 'conformant' || manifestObj.conformance === 'adopted'
+        ? manifestObj.conformance
+        : undefined;
+    if (declaredConformance) {
+      conformanceHint = declaredConformance;
+    }
+    // Only forward provenance.adapter as an active adoption mapping when the manifest itself
+    // represents an adopted (foreign-rigged) creature — never when conformance is 'conformant'
+    // (where provenance.adapter records the historical pre-conversion source convention).
     const prov = manifestObj.provenance as { adapter?: string } | undefined;
-    if (!adapter && !boneMap && typeof prov?.adapter === 'string' && prov.adapter) {
+    if (
+      declaredConformance === 'adopted' &&
+      !adapter &&
+      !boneMap &&
+      typeof prov?.adapter === 'string' &&
+      prov.adapter &&
+      prov.adapter !== 'creature-v1'
+    ) {
       adapter = prov.adapter;
     }
   }
@@ -175,6 +211,7 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     glbPath,
     adapter,
     boneMap,
+    conformanceHint,
     sourceManifest,
     sourceManifestPath,
     extraClipPaths,
@@ -215,35 +252,15 @@ export async function handleParacritter(
       }),
     );
 
-    // Verify end-to-end load through SpeciesKernel + CritterModel + native clip sampling
-    const tempId = `__adopt_verify_${adopted.species}_${Date.now()}`;
-    const verifyKernel = { ...adopted.kernel, id: tempId };
-    let verifiedClipsPlayable = false;
-    let verifiedSockets: string[] = [];
-    registerSpeciesKernel(verifyKernel);
-    try {
-      const critter = createCritter({ species: tempId });
-      try {
-        verifiedSockets = Object.keys(critter.sockets).sort();
-        if (adopted.clips.length > 0) {
-          verifiedClipsPlayable = critter.sampleClip(adopted.clips[0].name, Math.min(0.25, adopted.clips[0].duration * 0.5));
-        } else {
-          verifiedClipsPlayable = true;
-        }
-      } finally {
-        critter.dispose();
-      }
-    } finally {
-      unregisterSpeciesKernel(tempId);
-    }
-
-    // Determine output file paths (defaulting into --out-dir or current working directory, never mutating source repo)
+    // Determine output file paths (defaulting into --out-dir or current working directory,
+    // never silently overwriting the source creature GLB or its authoring sidecar manifest).
     const outDirRaw = typeof params.outDir === 'string' && params.outDir.trim() ? path.resolve(params.outDir.trim()) : '';
     const defaultDir = outDirRaw || process.cwd();
-    const manifestOut =
+    const explicitOutManifest =
       typeof params.outManifest === 'string' && params.outManifest.trim()
         ? path.resolve(params.outManifest.trim())
-        : path.join(defaultDir, `${adopted.species}.manifest.json`);
+        : null;
+    let manifestOut = explicitOutManifest ?? path.join(defaultDir, `${adopted.species}.manifest.json`);
     const packOut =
       typeof params.outPack === 'string' && params.outPack.trim()
         ? path.resolve(params.outPack.trim())
@@ -253,12 +270,60 @@ export async function handleParacritter(
         ? path.resolve(params.outBundle.trim())
         : path.join(defaultDir, `${adopted.species}.adopted.json`);
 
+    const protectedSourceManifest = resolved.sourceManifestPath ?? resolveCompanionManifestPath(glbAbs);
+    if (protectedSourceManifest && sameFilePath(manifestOut, protectedSourceManifest)) {
+      if (explicitOutManifest) {
+        throw new Error(
+          `paracritter.adopt: --out-manifest (${manifestOut}) would overwrite the source creature manifest (${protectedSourceManifest}); specify a different output path or --out-dir`,
+        );
+      }
+      manifestOut = path.join(defaultDir, `${adopted.species}.paracritter.manifest.json`);
+      adopted.warnings.push(
+        `Avoided overwriting source manifest ${protectedSourceManifest}; wrote Paracritter manifest to ${manifestOut}.`,
+      );
+    }
+    if (sameFilePath(manifestOut, glbAbs) || sameFilePath(packOut, glbAbs) || sameFilePath(bundleOut, glbAbs)) {
+      throw new Error(`paracritter.adopt: output path collides with source GLB (${glbAbs})`);
+    }
+    if (protectedSourceManifest && (sameFilePath(packOut, protectedSourceManifest) || sameFilePath(bundleOut, protectedSourceManifest))) {
+      throw new Error(
+        `paracritter.adopt: output path collides with source manifest (${protectedSourceManifest})`,
+      );
+    }
+
     fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
     fs.writeFileSync(manifestOut, JSON.stringify(adopted.manifest, null, 2) + '\n', 'utf-8');
 
     const packBytes = packSpeciesPack(adopted.pack);
     fs.mkdirSync(path.dirname(packOut), { recursive: true });
     fs.writeFileSync(packOut, Buffer.from(packBytes));
+
+    // Verify end-to-end reload from the WRITTEN .aspack through SpeciesKernel + CritterModel + native clip sampling
+    const tempId = `__adopt_verify_${adopted.species}_${Date.now()}`;
+    const reloadedPack = readSpeciesPackFile(packOut);
+    const verifyKernel = createSpeciesKernel({ ...reloadedPack, id: tempId });
+    let verifiedClipsPlayable = false;
+    let verifiedSockets: string[] = [];
+    let verifiedClipCount = 0;
+    registerSpeciesKernel(verifyKernel);
+    try {
+      const critter = createCritter({ species: tempId });
+      try {
+        verifiedSockets = Object.keys(critter.sockets).sort();
+        verifiedClipCount = critter.listClips().length;
+        if (adopted.clips.length > 0) {
+          verifiedClipsPlayable =
+            verifiedClipCount === adopted.clips.length &&
+            critter.sampleClip(adopted.clips[0].name, Math.min(0.25, adopted.clips[0].duration * 0.5));
+        } else {
+          verifiedClipsPlayable = true;
+        }
+      } finally {
+        critter.dispose();
+      }
+    } finally {
+      unregisterSpeciesKernel(tempId);
+    }
 
     const bundleDoc: AdoptedBundleDescriptor = {
       schema: 'paracritter-adopted/1',
@@ -304,6 +369,8 @@ export async function handleParacritter(
       clips: adopted.clips.map((c) => ({ name: c.name, seconds: Number(c.duration.toFixed(3)), tracks: c.tracks.length })),
       verified: {
         loadedThroughSpeciesKernel: true,
+        reloadedFromPack: true,
+        reloadedClipCount: verifiedClipCount,
         clipsPlayable: verifiedClipsPlayable,
         sockets: verifiedSockets,
       },
@@ -332,6 +399,9 @@ export async function handleParacritter(
         loop: params.loop === true ? true : undefined,
         sourceManifest: resolved.sourceManifest,
         failOnAdoptedGait: params.failOnAdoptedGait === true,
+        ...(!resolved.adapter && !resolved.boneMap && resolved.conformanceHint
+          ? { conformance: resolved.conformanceHint }
+          : {}),
       }),
     );
 

@@ -417,6 +417,11 @@ export async function auditCreatureGlb(
   // Build actionable conversion cost / plan
   const conversionSteps: string[] = [];
   if (conformance === 'adopted') {
+    if (!unitScale) {
+      conversionSteps.push(
+        `Normalize non-unit armature root scale [${rootScale.join(', ')}] to [1, 1, 1] metres.`,
+      );
+    }
     if (facing === '-Z' || Math.abs(resolvedAdapter.facingOffsetDeg % 360) === 180) {
       conversionSteps.push('Rotate armature and mesh +180° about Y (-Z -> +Z canonical forward).');
     }

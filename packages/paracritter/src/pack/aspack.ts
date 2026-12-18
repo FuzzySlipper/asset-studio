@@ -8,7 +8,19 @@
  * outdated channels.
  */
 import { unzlibSync, zlibSync } from 'fflate';
-import type { Vector3Tuple } from 'three';
+import {
+  AnimationClip,
+  BooleanKeyframeTrack,
+  ColorKeyframeTrack,
+  KeyframeTrack,
+  NumberKeyframeTrack,
+  QuaternionKeyframeTrack,
+  StringKeyframeTrack,
+  VectorKeyframeTrack,
+  type AnimationBlendMode,
+  type InterpolationModes,
+  type Vector3Tuple,
+} from 'three';
 import { createSpeciesKernel } from '../kernel/create-species-kernel.js';
 import { registerSpeciesKernel, type SpeciesKernel } from '../kernel/species-kernel.js';
 import type {
@@ -16,16 +28,17 @@ import type {
   CritterBoneSpec,
   CritterConformanceLevel,
   CritterEyePlacement,
+  CritterManifest,
   CritterRenderPipeline,
   CritterSkinStrategy,
   CritterSliderBinding,
   CritterSparseTarget,
+  SpeciesClipMetadata,
   SpeciesFootStyleInfo,
   SpeciesPack,
   SpeciesPackIntegrity,
   SpeciesPackProvenance,
   SpeciesRestPoseInfo,
-  CritterManifest,
 } from '../kernel/types.js';
 
 export const SPECIES_PACK_FORMAT = 'paracritter-species-pack/1' as const;
@@ -125,6 +138,27 @@ function readTypedChunk<T extends ArrayBufferView>(
   return new Ctor(slice.buffer, 0, Math.floor(slice.byteLength / bytesPerElem));
 }
 
+type SerializedTrackKind = 'quaternion' | 'vector' | 'number' | 'color' | 'boolean' | 'string';
+
+interface SerializedClipTrackMeta {
+  name: string;
+  kind: SerializedTrackKind;
+  interpolation?: number;
+  timeOffset: number;
+  timeCount: number;
+  valueOffset?: number;
+  valueCount?: number;
+  rawValues?: Array<boolean | string>;
+}
+
+interface SerializedClipMeta {
+  name: string;
+  duration: number;
+  blendMode?: number;
+  userData?: Record<string, unknown>;
+  tracks: SerializedClipTrackMeta[];
+}
+
 interface SerializedSpeciesPackMeta {
   format: string;
   id: string;
@@ -152,11 +186,33 @@ interface SerializedSpeciesPackMeta {
   bones: CritterBoneSpec[];
   sliderBindings?: CritterSliderBinding[];
   targets?: Array<{ name: string; offset: number; count: number }>;
+  clips?: SerializedClipMeta[];
+  clipMeta?: Record<string, SpeciesClipMetadata>;
   provenance?: SpeciesPackProvenance;
   packIntegrity?: SpeciesPackIntegrity;
   boneMap?: Record<string, string>;
   facingOffsetDeg?: number;
   manifestOverrides?: Partial<CritterManifest>;
+}
+
+function classifyTrackKind(track: KeyframeTrack): SerializedTrackKind {
+  if (track instanceof QuaternionKeyframeTrack || track.ValueTypeName === 'quaternion') return 'quaternion';
+  if (track instanceof VectorKeyframeTrack || track.ValueTypeName === 'vector') return 'vector';
+  if (track instanceof ColorKeyframeTrack || track.ValueTypeName === 'color') return 'color';
+  if (track instanceof BooleanKeyframeTrack || track.ValueTypeName === 'bool') return 'boolean';
+  if (track instanceof StringKeyframeTrack || track.ValueTypeName === 'string') return 'string';
+  return 'number';
+}
+
+function cloneJsonObjectSafe(val: unknown): Record<string, unknown> | undefined {
+  if (!val || typeof val !== 'object' || Object.keys(val as Record<string, unknown>).length === 0) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(JSON.stringify(val)) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Pack an in-memory `SpeciesPack` into a provisional binary `.aspack` buffer. */
@@ -195,6 +251,69 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     chunks.push({ key: 'targetDelta', data: allDelta });
   }
 
+  // Serialize bundled AnimationClips (binary Float32Array chunks for times & numeric values)
+  const serializedClips: SerializedClipMeta[] = [];
+  if (pack.clips && pack.clips.length > 0) {
+    let totalTimes = 0;
+    let totalValues = 0;
+    for (const clip of pack.clips) {
+      for (const tr of clip.tracks) {
+        totalTimes += tr.times.length;
+        const kind = classifyTrackKind(tr);
+        if (kind !== 'boolean' && kind !== 'string') {
+          totalValues += tr.values.length;
+        }
+      }
+    }
+    const allTimes = new Float32Array(totalTimes);
+    const allValues = new Float32Array(totalValues);
+    let tOff = 0;
+    let vOff = 0;
+    for (const clip of pack.clips) {
+      const tracksMeta: SerializedClipTrackMeta[] = [];
+      for (const tr of clip.tracks) {
+        const kind = classifyTrackKind(tr);
+        const tCount = tr.times.length;
+        allTimes.set(tr.times as ArrayLike<number>, tOff);
+        const interp = typeof tr.getInterpolation === 'function' ? tr.getInterpolation() : undefined;
+        if (kind === 'boolean' || kind === 'string') {
+          tracksMeta.push({
+            name: tr.name,
+            kind,
+            ...(interp !== undefined ? { interpolation: interp } : {}),
+            timeOffset: tOff,
+            timeCount: tCount,
+            rawValues: Array.from(tr.values as unknown as ArrayLike<boolean | string>),
+          });
+        } else {
+          const vCount = tr.values.length;
+          allValues.set(tr.values as ArrayLike<number>, vOff);
+          tracksMeta.push({
+            name: tr.name,
+            kind,
+            ...(interp !== undefined ? { interpolation: interp } : {}),
+            timeOffset: tOff,
+            timeCount: tCount,
+            valueOffset: vOff,
+            valueCount: vCount,
+          });
+          vOff += vCount;
+        }
+        tOff += tCount;
+      }
+      const userData = cloneJsonObjectSafe(clip.userData);
+      serializedClips.push({
+        name: clip.name,
+        duration: clip.duration,
+        blendMode: clip.blendMode,
+        ...(userData ? { userData } : {}),
+        tracks: tracksMeta,
+      });
+    }
+    if (allTimes.length > 0) chunks.push({ key: 'clipTimes', data: allTimes });
+    if (allValues.length > 0) chunks.push({ key: 'clipValues', data: allValues });
+  }
+
   const meta: SerializedSpeciesPackMeta = {
     format: SPECIES_PACK_FORMAT,
     id: pack.id,
@@ -221,6 +340,8 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     bones: [...pack.bones],
     sliderBindings: pack.sliderBindings ? [...pack.sliderBindings] : undefined,
     targets: targetMeta.length > 0 ? targetMeta : undefined,
+    clips: serializedClips.length > 0 ? serializedClips : undefined,
+    clipMeta: pack.clipMeta,
     provenance: pack.provenance,
     packIntegrity: pack.packIntegrity,
     boneMap: pack.boneMap,
@@ -300,6 +421,53 @@ export function unpackSpeciesPack(
     }
   }
 
+  let clips: AnimationClip[] | undefined;
+  if (Array.isArray(meta.clips) && meta.clips.length > 0) {
+    const allTimes = chunks.clipTimes
+      ? readTypedChunk(raw, chunks, 'clipTimes', Float32Array, 4)
+      : new Float32Array(0);
+    const allValues = chunks.clipValues
+      ? readTypedChunk(raw, chunks, 'clipValues', Float32Array, 4)
+      : new Float32Array(0);
+    clips = meta.clips.map((cMeta) => {
+      const tracks: KeyframeTrack[] = cMeta.tracks.map((tMeta) => {
+        const times = Float32Array.from(
+          allTimes.subarray(tMeta.timeOffset, tMeta.timeOffset + tMeta.timeCount),
+        );
+        const interp = tMeta.interpolation as InterpolationModes | undefined;
+        if (tMeta.kind === 'boolean') {
+          return new BooleanKeyframeTrack(tMeta.name, times, (tMeta.rawValues ?? []).map(Boolean));
+        }
+        if (tMeta.kind === 'string') {
+          return new StringKeyframeTrack(tMeta.name, times, (tMeta.rawValues ?? []).map(String));
+        }
+        const vOff = tMeta.valueOffset ?? 0;
+        const vCount = tMeta.valueCount ?? 0;
+        const vals = Float32Array.from(allValues.subarray(vOff, vOff + vCount));
+        switch (tMeta.kind) {
+          case 'quaternion':
+            return new QuaternionKeyframeTrack(tMeta.name, times, vals, interp);
+          case 'vector':
+            return new VectorKeyframeTrack(tMeta.name, times, vals, interp);
+          case 'color':
+            return new ColorKeyframeTrack(tMeta.name, times, vals, interp);
+          default:
+            return new NumberKeyframeTrack(tMeta.name, times, vals, interp);
+        }
+      });
+      const clip = new AnimationClip(
+        cMeta.name,
+        cMeta.duration,
+        tracks,
+        cMeta.blendMode as AnimationBlendMode | undefined,
+      );
+      if (cMeta.userData && typeof cMeta.userData === 'object') {
+        clip.userData = { ...cMeta.userData };
+      }
+      return clip;
+    });
+  }
+
   return {
     id: meta.id,
     label: meta.label,
@@ -330,6 +498,8 @@ export function unpackSpeciesPack(
     anchors: meta.anchors,
     targets,
     sliderBindings: meta.sliderBindings,
+    ...(clips ? { clips } : {}),
+    ...(meta.clipMeta ? { clipMeta: meta.clipMeta } : {}),
     provenance: meta.provenance,
     packIntegrity: meta.packIntegrity,
     boneMap: meta.boneMap,

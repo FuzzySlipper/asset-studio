@@ -1178,6 +1178,8 @@ export async function auditGlbAnimation(
       'chain-over-max',
       'missing-skin-joints',
       'root-pivot-rotation',
+      'non-unit-root-scale',
+      'cm-scale-trap',
     ]);
     const adoptedGaitCodes = new Set([
       'foot-slide',
