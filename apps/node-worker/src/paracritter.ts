@@ -155,10 +155,10 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
   } else if (/\.manifest\.json$/i.test(abs)) {
     const manifestObj = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
     // Prefer exact companion GLB first (e.g. `horse.paracritter.manifest.json` -> `horse.paracritter.glb`),
-    // then explicit `sourceGlb`, and only fall back to stripping `.paracritter` for renamed adoption sidecars.
+    // then explicit `sourceGlb`, and only fall back to stripping adoption suffixes for renamed adoption sidecars.
     const exactStemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
-    const renamedAdoptionGlb = /\.paracritter\.manifest\.json$/i.test(abs)
-      ? abs.replace(/\.paracritter\.manifest\.json$/i, '.glb')
+    const renamedAdoptionGlb = /\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i.test(abs)
+      ? abs.replace(/\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i, '.glb')
       : null;
     if (fs.existsSync(exactStemGlb)) {
       glbPath = exactStemGlb;
@@ -289,25 +289,53 @@ export async function handleParacritter(
       protectedSourceManifests.push(actualCompanionManifest);
     }
 
-    const collidingManifest = protectedSourceManifests.find((p) => sameFilePath(manifestOut, p));
-    if (collidingManifest) {
+    const findProtectedCollision = (candidate: string): string | null => {
+      if (sameFilePath(candidate, glbAbs)) return glbAbs;
+      return protectedSourceManifests.find((p) => sameFilePath(candidate, p)) ?? null;
+    };
+
+    const initialManifestCollision = findProtectedCollision(manifestOut);
+    if (initialManifestCollision) {
       if (explicitOutManifest) {
         throw new Error(
-          `paracritter.adopt: --out-manifest (${manifestOut}) would overwrite the source creature manifest (${collidingManifest}); specify a different output path or --out-dir`,
+          `paracritter.adopt: --out-manifest (${manifestOut}) would overwrite the source creature manifest (${initialManifestCollision}); specify a different output path or --out-dir`,
         );
       }
-      manifestOut = path.join(defaultDir, `${adopted.species}.paracritter.manifest.json`);
+      const fallbackCandidates = [
+        path.join(defaultDir, `${adopted.species}.paracritter.manifest.json`),
+        path.join(defaultDir, `${adopted.species}.adopted.manifest.json`),
+      ];
+      let chosen: string | null = null;
+      for (const cand of fallbackCandidates) {
+        if (!findProtectedCollision(cand)) {
+          chosen = cand;
+          break;
+        }
+      }
+      for (let idx = 2; !chosen && idx < 1000; idx++) {
+        const cand = path.join(defaultDir, `${adopted.species}.paracritter-${idx}.manifest.json`);
+        if (!findProtectedCollision(cand)) {
+          chosen = cand;
+        }
+      }
+      if (!chosen || findProtectedCollision(chosen)) {
+        throw new Error(
+          `paracritter.adopt: unable to choose a non-colliding manifest path in ${defaultDir}; pass --out-manifest or a different --out-dir`,
+        );
+      }
+      manifestOut = chosen;
       adopted.warnings.push(
-        `Avoided overwriting source manifest ${collidingManifest}; wrote Paracritter manifest to ${manifestOut}.`,
+        `Avoided overwriting source manifest ${initialManifestCollision}; wrote Paracritter manifest to ${manifestOut}.`,
       );
     }
-    if (sameFilePath(manifestOut, glbAbs) || sameFilePath(packOut, glbAbs) || sameFilePath(bundleOut, glbAbs)) {
-      throw new Error(`paracritter.adopt: output path collides with source GLB (${glbAbs})`);
+    if (findProtectedCollision(manifestOut)) {
+      throw new Error(`paracritter.adopt: output manifest path collides with protected source file (${manifestOut})`);
     }
-    for (const prot of protectedSourceManifests) {
-      if (sameFilePath(packOut, prot) || sameFilePath(bundleOut, prot)) {
-        throw new Error(`paracritter.adopt: output path collides with source manifest (${prot})`);
-      }
+    if (findProtectedCollision(packOut)) {
+      throw new Error(`paracritter.adopt: output pack path collides with protected source file (${packOut})`);
+    }
+    if (findProtectedCollision(bundleOut)) {
+      throw new Error(`paracritter.adopt: output bundle path collides with protected source file (${bundleOut})`);
     }
 
     fs.mkdirSync(path.dirname(manifestOut), { recursive: true });

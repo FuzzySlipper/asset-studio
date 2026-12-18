@@ -806,6 +806,39 @@ describe('Paracritter C: bone-map adapters, adoption, conformance-aware audit, a
       expect(path.basename(adoptionSidecarAudit.glbPath)).toBe('hipparion.glb');
       expect(adoptionSidecarAudit.conformance).toBe('adopted');
       expect(adoptionSidecarAudit.adapter.id).toBe('rusty-wandering-ungulate');
+
+      // R11909-8: when BOTH hipparion.manifest.json AND an explicit hipparion.paracritter.manifest.json
+      // authoring variant exist as protected inputs, fallback MUST pick a third non-colliding path
+      const variantPath = path.join(tmpDir, 'hipparion.paracritter.manifest.json');
+      const variantContents = JSON.stringify(
+        {
+          species: 'hipparion',
+          family: 'ungulate',
+          authoringNote: 'keep-me-intact',
+          body: { hindMetres: -0.7, foreMetres: 0.14 },
+          clips: { idle: { seconds: 1.0, loops: true, plantsFeet: true } },
+        },
+        null,
+        2,
+      );
+      fs.writeFileSync(variantPath, variantContents, 'utf-8');
+      const twoManifestAdopt = (await handleParacritter('paracritter.adopt', {
+        glbPath,
+        species: 'hipparion',
+        sourceManifest: variantPath,
+        outDir: tmpDir,
+      })) as { outManifest: string; warnings: string[] };
+      expect(fs.readFileSync(srcManifestPath, 'utf-8')).toBe(originalSourceManifest);
+      expect(fs.readFileSync(variantPath, 'utf-8')).toBe(variantContents);
+      expect(path.basename(twoManifestAdopt.outManifest)).toBe('hipparion.adopted.manifest.json');
+
+      // The chosen fallback sidecar also resolves cleanly when audited
+      const fallbackAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: twoManifestAdopt.outManifest,
+      })) as { conformance: string; glbPath: string; adapter: { id: string } };
+      expect(path.basename(fallbackAudit.glbPath)).toBe('hipparion.glb');
+      expect(fallbackAudit.conformance).toBe('adopted');
+      expect(fallbackAudit.adapter.id).toBe('rusty-wandering-ungulate');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
