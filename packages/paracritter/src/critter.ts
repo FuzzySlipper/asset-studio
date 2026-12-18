@@ -479,30 +479,57 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     curRig: CritterLiveRig,
     curParams: CritterParams,
     curQuality: CritterQuality,
+    preserveRuntimeBasePaint = false,
   ): { group: Group; meshMap: Record<string, Mesh> } {
     const geom = kernel.buildSkinGeometry(curMorph, curRig.fitted, curParams, curQuality);
     const maps = kernel.resolveSkinMaps?.(curParams, curMorph) ?? null;
-    baseSkinTexture = maps?.map ?? null;
-    runtimeBasePaint = kernel.getBasePaint?.() ?? null;
-    if (ownedRuntimePaintTex) {
-      ownedRuntimePaintTex.dispose();
-      ownedRuntimePaintTex = null;
-    }
     if (ownedPatternPreviewTex) {
       ownedPatternPreviewTex.dispose();
       ownedPatternPreviewTex = null;
     }
-    if (maps?.map && kernel.capabilities.paint.sampler === 'nearest') {
-      maps.map.minFilter = NearestFilter;
-      maps.map.magFilter = NearestFilter;
-      maps.map.generateMipmaps = false;
-      maps.map.needsUpdate = true;
+    if (!preserveRuntimeBasePaint) {
+      runtimeBasePaint = kernel.getBasePaint?.() ?? null;
+      if (ownedRuntimePaintTex) {
+        ownedRuntimePaintTex.dispose();
+        ownedRuntimePaintTex = null;
+      }
+      baseSkinTexture = maps?.map ?? null;
+    } else if (runtimeBasePaint && ownedRuntimePaintTex) {
+      baseSkinTexture = ownedRuntimePaintTex;
+    } else if (runtimeBasePaint) {
+      const tex = new DataTexture(
+        Uint8Array.from(runtimeBasePaint.rgba),
+        runtimeBasePaint.width,
+        runtimeBasePaint.height,
+        RGBAFormat,
+        UnsignedByteType,
+      );
+      tex.colorSpace = SRGBColorSpace;
+      tex.flipY = false;
+      tex.wrapS = ClampToEdgeWrapping;
+      tex.wrapT = ClampToEdgeWrapping;
+      const useNearest = (runtimeBasePaint.sampler ?? kernel.capabilities.paint.sampler) === 'nearest';
+      tex.magFilter = useNearest ? NearestFilter : LinearFilter;
+      tex.minFilter = useNearest ? NearestFilter : LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      ownedRuntimePaintTex = tex;
+      baseSkinTexture = tex;
+    } else {
+      baseSkinTexture = maps?.map ?? null;
+    }
+    const effectiveMap = baseSkinTexture ?? maps?.map ?? null;
+    if (effectiveMap && !ownedRuntimePaintTex && kernel.capabilities.paint.sampler === 'nearest') {
+      effectiveMap.minFilter = NearestFilter;
+      effectiveMap.magFilter = NearestFilter;
+      effectiveMap.generateMipmaps = false;
+      effectiveMap.needsUpdate = true;
     }
     const mat = new MeshStandardMaterial({
       name: `${kernel.id}.coat`,
       roughness: 0.78,
       metalness: 0.0,
-      ...(maps?.map ? { map: maps.map } : {}),
+      ...(effectiveMap ? { map: effectiveMap } : {}),
       ...(maps?.normalMap ? { normalMap: maps.normalMap } : {}),
       ...(maps?.roughnessMap ? { roughnessMap: maps.roughnessMap } : {}),
       ...(maps?.emissiveMap ? { emissiveMap: maps.emissiveMap } : {}),
@@ -976,7 +1003,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     const fitted = activeKernel.fitSkeleton(morph, params);
     rig = activeKernel.buildLiveRig(fitted, morph.supportHeightM);
 
-    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality);
+    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality, true);
     bodyGroup = builtMesh.group;
     meshes = builtMesh.meshMap;
     tackGroup = new Group();
@@ -1017,7 +1044,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     clearAllMountedTackInternal(true);
     disposeMeshResources(meshes);
     bodyGroup.removeFromParent();
-    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality);
+    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality, true);
     bodyGroup = builtMesh.group;
     meshes = builtMesh.meshMap;
     root.add(bodyGroup);

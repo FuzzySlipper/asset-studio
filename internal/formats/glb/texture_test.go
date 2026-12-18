@@ -330,3 +330,105 @@ func TestBaseColorBindingIsolationAndMissingPaintReporting(t *testing.T) {
 		t.Fatalf("primitive material baseColorTexture does not point to new texture %d", defInfo.TextureIndex)
 	}
 }
+
+func encodeTestPNG(t *testing.T, w, h int, fill color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, fill)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestReplaceBaseColorPNGForTargetPreservesOtherMaterials(t *testing.T) {
+	eyePNG := encodeTestPNG(t, 2, 2, color.NRGBA{R: 220, G: 40, B: 40, A: 255})
+	bodyOldPNG := encodeTestPNG(t, 2, 2, color.NRGBA{R: 40, G: 200, B: 60, A: 255})
+	bodyNewPNG := encodeTestPNG(t, 2, 2, color.NRGBA{R: 40, G: 90, B: 230, A: 255})
+
+	// Build a multi-material GLB where material 0 ("eye") precedes material 1 ("body.coat")
+	padEye := (len(eyePNG) + 3) &^ 3
+	binBuf := make([]byte, padEye+len(bodyOldPNG))
+	copy(binBuf[0:], eyePNG)
+	copy(binBuf[padEye:], bodyOldPNG)
+
+	multiDoc := map[string]any{
+		"asset":   map[string]any{"version": "2.0"},
+		"buffers": []any{map[string]any{"byteLength": len(binBuf)}},
+		"bufferViews": []any{
+			map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": len(eyePNG)},
+			map[string]any{"buffer": 0, "byteOffset": padEye, "byteLength": len(bodyOldPNG)},
+		},
+		"images": []any{
+			map[string]any{"bufferView": 0, "mimeType": "image/png"},
+			map[string]any{"bufferView": 1, "mimeType": "image/png"},
+		},
+		"textures": []any{
+			map[string]any{"source": 0},
+			map[string]any{"source": 1},
+		},
+		"materials": []any{
+			map[string]any{
+				"name": "eye",
+				"pbrMetallicRoughness": map[string]any{
+					"baseColorTexture": map[string]any{"index": 0},
+				},
+			},
+			map[string]any{
+				"name": "body.coat",
+				"pbrMetallicRoughness": map[string]any{
+					"baseColorTexture": map[string]any{"index": 1},
+				},
+			},
+		},
+		"meshes": []any{
+			map[string]any{"name": "eye_mesh", "primitives": []any{map[string]any{"material": 0}}},
+			map[string]any{"name": "body.skin", "primitives": []any{map[string]any{"material": 1}}},
+		},
+	}
+	multiGLB := buildCustomDocGLB(t, multiDoc, binBuf)
+
+	replaced, info, err := ReplaceBaseColorPNGForTarget(multiGLB, bodyNewPNG, false, &BaseColorTarget{
+		MeshIndex:      1,
+		PrimitiveIndex: 0,
+		MaterialIndex:  1,
+		MaterialName:   "body.coat",
+	})
+	if err != nil {
+		t.Fatalf("ReplaceBaseColorPNGForTarget failed: %v", err)
+	}
+	if info.MaterialIndex != 1 {
+		t.Fatalf("expected body material index 1, got %d", info.MaterialIndex)
+	}
+
+	jc, bc, err := splitGLBChunks(replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outDoc map[string]any
+	if err := json.Unmarshal(jc, &outDoc); err != nil {
+		t.Fatal(err)
+	}
+	mats := outDoc["materials"].([]any)
+	// Material 0 ("eye") MUST still reference original texture 0 (red eye PNG)!
+	eyeBct := mats[0].(map[string]any)["pbrMetallicRoughness"].(map[string]any)["baseColorTexture"].(map[string]any)
+	if int(eyeBct["index"].(float64)) != 0 {
+		t.Fatalf("eye material texture was mutated to %v (expected 0)", eyeBct["index"])
+	}
+	// Material 1 ("body.coat") MUST reference the new texture pointing to bodyNewPNG!
+	bodyBct := mats[1].(map[string]any)["pbrMetallicRoughness"].(map[string]any)["baseColorTexture"].(map[string]any)
+	if int(bodyBct["index"].(float64)) != info.TextureIndex {
+		t.Fatalf("body material texture index=%v, want %d", bodyBct["index"], info.TextureIndex)
+	}
+	bv := outDoc["bufferViews"].([]any)[info.BufferViewIndex].(map[string]any)
+	off := int(bv["byteOffset"].(float64))
+	ln := int(bv["byteLength"].(float64))
+	if !bytes.Equal(bc[off:off+ln], bodyNewPNG) {
+		t.Fatalf("body material texture bytes do not match new baked PNG")
+	}
+}

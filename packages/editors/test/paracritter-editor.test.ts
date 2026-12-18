@@ -15,9 +15,12 @@ import {
   summarizeParacritterAudit,
 } from '../src/paracritter-editor.js';
 import {
+  decodePngToRgba,
   encodeRgbaToPng,
+  extractBaseColorPngFromGlb,
   packSpeciesPack,
   unregisterSpeciesKernel,
+  type CritterAdoptionAuditReport,
   type CritterBoneSpec,
   type SpeciesPack,
 } from '@asset-studio/paracritter';
@@ -443,18 +446,36 @@ describe('Paracritter Editor & zero-server embed bundle (#11912)', () => {
       expect(ctrl.getRecipe()!.seeds.pattern).not.toBe(beforePatternSeed);
 
       // 3. Stage 3 base-paint RGBA8 PNG ingestion feeds Workstream E coat layers cleanly
-      const stage3Rgba = new Uint8Array(32 * 32 * 4);
-      for (let i = 0; i < 32 * 32; i++) {
+      //    AND survives anatomy-locked pattern rerolls AND proportion warps (R11912-3)!
+      const stage3Rgba = new Uint8Array(4 * 4 * 4);
+      for (let i = 0; i < 4 * 4; i++) {
         stage3Rgba[i * 4] = 160;
         stage3Rgba[i * 4 + 1] = 104;
         stage3Rgba[i * 4 + 2] = 62;
         stage3Rgba[i * 4 + 3] = 255;
       }
-      const stage3Png = encodeRgbaToPng(stage3Rgba, 32, 32);
+      const stage3Png = encodeRgbaToPng(stage3Rgba, 4, 4);
       ctrl.setBasePaintPng(stage3Png);
-      expect(ctrl.getCritter()!.getBasePaint()?.width).toBe(32);
+      expect(ctrl.getCritter()!.getBasePaint()?.width).toBe(4);
       ctrl.setParam('coat.pattern', 'dappled');
       ctrl.setMarkings({ blaze: 0.5, socks: 0.6 });
+
+      // Reroll Pattern with anatomy locked -> imported Stage 3 paint MUST NOT be discarded!
+      ctrl.rerollStream('pattern');
+      expect(ctrl.getCritter()!.getBasePaint()?.width).toBe(4);
+      expect(ctrl.getCritter()!.getBasePaint()!.rgba[0]).toBe(160);
+      expect(ctrl.getCritter()!.getBasePaint()!.rgba[1]).toBe(104);
+      expect(ctrl.getCritter()!.getBasePaint()!.rgba[2]).toBe(62);
+
+      // Apply proportion warp -> imported Stage 3 paint MUST survive refitSameSpecies AND export into GLB!
+      ctrl.setParam('frame.barrelGirth', 1.25);
+      expect(ctrl.getCritter()!.getBasePaint()?.width).toBe(4);
+      const glbWithStage3 = await ctrl.exportGlb();
+      const exportedPaint = extractBaseColorPngFromGlb(glbWithStage3);
+      expect(exportedPaint).not.toBeNull();
+      const decodedExported = decodePngToRgba(exportedPaint!.png);
+      expect(decodedExported.width).toBe(4);
+      expect(decodedExported.height).toBe(4);
 
       // Equip tack on quad-v1
       const saddleRes = ctrl.equipTack({ slot: 'saddle' });
@@ -494,5 +515,230 @@ describe('Paracritter Editor & zero-server embed bundle (#11912)', () => {
     } finally {
       ctrl.dispose();
     }
+  });
+
+  it('mounts cleanly with a static species bundle (and on reopen), switches families/adopted rig, and keeps range inputs mounted during drag (R11912-1, R11912-2)', async () => {
+    const quadId = 'mount-steppe-equid';
+    const avianId = 'mount-plains-strider';
+    const adoptedId = 'mount-draft-horse';
+    registeredForCleanup.push(quadId, avianId, adoptedId);
+
+    const staticBundle: Uint8Array[] = [
+      packSpeciesPack(makeQuadSpeciesPack(quadId)),
+      packSpeciesPack(makeAvianSpeciesPack(avianId)),
+      packSpeciesPack(makeAdoptedHorsePack(adoptedId)),
+    ];
+
+    // Minimal Node DOM element shim that tracks real child references & innerHTML replacement counts
+    class MiniElement {
+      tagName: string;
+      className = '';
+      value = '';
+      textContent = '';
+      style: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      children: MiniElement[] = [];
+      listeners = new Map<string, Array<(ev: unknown) => void>>();
+      innerHTMLSetCount = 0;
+      private _html = '';
+      classList = {
+        set: new Set<string>(),
+        add: (...cls: string[]) => cls.forEach((c) => this.classList.set.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => this.classList.set.delete(c)),
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      get innerHTML(): string {
+        return this._html;
+      }
+      set innerHTML(v: string) {
+        this.innerHTMLSetCount += 1;
+        this._html = v;
+        this.children = [];
+        // Parse key interactive tags & data-* attributes so querySelector/querySelectorAll return real persistent node instances
+        const tagRe = /<(div|canvas|button|select|input|span)\b([^>]*)>/gi;
+        let m: RegExpExecArray | null;
+        while ((m = tagRe.exec(v)) !== null) {
+          const ch = new MiniElement(m[1]);
+          const attrStr = m[2] ?? '';
+          const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+          let am: RegExpExecArray | null;
+          while ((am = attrRe.exec(attrStr)) !== null) {
+            if (am[1] === 'class') ch.className = am[2];
+            else if (am[1] === 'value') ch.value = am[2];
+            else ch.attrs.set(am[1], am[2]);
+          }
+          this.children.push(ch);
+        }
+      }
+      getAttribute(k: string): string | null {
+        return this.attrs.get(k) ?? null;
+      }
+      appendChild(ch: MiniElement): MiniElement {
+        this.children.push(ch);
+        return ch;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      dispatchEvent(ev: { type: string; target?: unknown }): boolean {
+        for (const fn of this.listeners.get(ev.type) ?? []) fn(ev);
+        return true;
+      }
+      private matches(sel: string): boolean {
+        if (sel.startsWith('.')) {
+          return this.className.split(/\s+/).includes(sel.slice(1));
+        }
+        const eqM = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(sel);
+        if (eqM) return this.attrs.get(eqM[1]) === eqM[2];
+        const hasM = /^\[([a-zA-Z0-9_-]+)\]$/.exec(sel);
+        if (hasM) return this.attrs.has(hasM[1]);
+        return false;
+      }
+      querySelectorAll(sel: string): MiniElement[] {
+        const out: MiniElement[] = [];
+        const walk = (node: MiniElement) => {
+          for (const ch of node.children) {
+            if (ch.matches(sel)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel: string): MiniElement | null {
+        return this.querySelectorAll(sel)[0] ?? null;
+      }
+    }
+
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const prevCustomEvent = (globalThis as { CustomEvent?: unknown }).CustomEvent;
+    (globalThis as { document?: unknown }).document = {
+      createElement: (tag: string) => new MiniElement(tag),
+    };
+    if (typeof prevCustomEvent === 'undefined') {
+      (globalThis as { CustomEvent?: unknown }).CustomEvent = class {
+        type: string;
+        detail: unknown;
+        constructor(type: string, init?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      };
+    }
+
+    try {
+      const host = new MiniElement('div') as unknown as HTMLElement;
+      // 1. Mount directly with preloaded static packs (previously threw ReferenceError on controller TDZ!)
+      const editor = mountParacritterEditor(host, {
+        packs: staticBundle,
+        species: quadId,
+        headless: true,
+      });
+      try {
+        expect(editor.getSpecies()).toBe(quadId);
+        expect(editor.listAvailableSpecies().map((k) => k.id)).toEqual(
+          expect.arrayContaining([quadId, avianId, adoptedId]),
+        );
+
+        // 2. Drag range slider: active <input> node MUST stay mounted (bodyEl.innerHTML NOT replaced!)
+        const bodyEl = (host as unknown as MiniElement).querySelector('[data-el="body"]')!;
+        const girthInput = bodyEl.querySelector('[data-param="frame.barrelGirth"]')!;
+        expect(girthInput).toBeTruthy();
+        const rendersBeforeDrag = bodyEl.innerHTMLSetCount;
+
+        for (const nextVal of ['1.12', '1.20', '1.26']) {
+          girthInput.value = nextVal;
+          bodyEl.dispatchEvent({ type: 'input', target: girthInput });
+        }
+        expect(bodyEl.innerHTMLSetCount).toBe(rendersBeforeDrag);
+        expect(bodyEl.querySelector('[data-param="frame.barrelGirth"]')).toBe(girthInput);
+        expect(editor.getParams()!['frame.barrelGirth']).toBeCloseTo(1.26, 3);
+        expect(bodyEl.querySelector('[data-val-for="frame.barrelGirth"]')?.textContent).toBe('126%');
+
+        // 3. Switch across families & adopted creature through the mounted editor
+        await editor.setSpecies(avianId);
+        expect(editor.getSpecies()).toBe(avianId);
+        expect(editor.getCritter()!.capabilities.family).toBe('avian-v1');
+
+        await editor.setSpecies(adoptedId);
+        expect(editor.getSpecies()).toBe(adoptedId);
+        expect(editor.getCritter()!.capabilities.conformance).toBe('adopted');
+      } finally {
+        editor.dispose();
+      }
+
+      // 4. Reopen mount when species are already registered (Hub reopen path) must also succeed cleanly!
+      const host2 = new MiniElement('div') as unknown as HTMLElement;
+      const reopened = mountParacritterEditor(host2, { headless: true });
+      try {
+        expect(reopened.getSpecies()).toBeTruthy();
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDocument;
+      (globalThis as { CustomEvent?: unknown }).CustomEvent = prevCustomEvent;
+    }
+  });
+
+  it('reports active foot slide for both slow and fast gait audit reports (R11912-5)', () => {
+    const makeReport = (slideMaxPctS: number, slideFastMaxPctS: number): CritterAdoptionAuditReport =>
+      ({
+        ok: true,
+        status: 'warn',
+        conformance: 'conformant',
+        failOnAdoptedGait: false,
+        targetFamily: 'quad-v1',
+        adapter: { id: 'creature-v1', label: 'Canonical', autoDetected: false, facingOffsetDeg: 0, mappedBoneCount: 20, unmappedBoneCount: 0 },
+        gaps: {
+          missingRequiredSlots: [],
+          missingOptionalSlots: [],
+          unmappedSourceBones: [],
+          chainLengths: {},
+          ikLegs: { expectedCount: 4, resolvedCount: 4, legs: [] },
+          restPose: { grounded: true, minFootYM: 0, facing: '+Z', facingDotZ: 1, facingOffsetDeg: 0, originZMidM: 0, originZLimitM: 0.25, originZWithinLimit: true, hasRootBone: true, wingState: 'none', jawState: 'closed' },
+          axes: { up: '+Y', forward: '+Z', left: '+X', rootScale: [1, 1, 1], rootRotationDeg: 0, matchesContract: true },
+          conversionSteps: [],
+        },
+        motionAudit: {
+          ok: true,
+          status: 'warn',
+          clips: [
+            {
+              name: slideFastMaxPctS > 0 ? 'run' : 'walk',
+              creature: {
+                bodyScaleM: 1.0,
+                footStyle: 'unguligrade',
+                footSlide: {
+                  evaluated: true,
+                  stanceCount: 8,
+                  slideMaxPctS,
+                  slideMeanPctS: Math.max(slideMaxPctS, slideFastMaxPctS) * 0.5,
+                  slideFastMaxPctS,
+                  status: 'warn',
+                },
+                penetration: { jointsMaxPctS: 0, jointsMaxMm: 0, vertsMaxPctS: 0.2, vertsMaxMm: 2.0, vertsSampled: 100, status: 'pass' },
+                stretch: { trianglesMeasured: 100, posesSampled: 8, stretch15Pct: 0, stretch2Pct: 0, stretch3Pct: 0, compress2Pct: 0, compress3Pct: 0, worstStretchRatio: 1.05, worstClusters: [], status: 'pass' },
+                stanceSweep: { evaluated: true, stanceIntervals: 8, backwardCount: 8, forwardCount: 0, backwardRatio: 1, meanDeltaZBodyM: -0.25, status: 'pass' },
+              },
+            },
+          ],
+          issues: [],
+        },
+        warnings: [],
+        errors: [],
+      }) as unknown as CritterAdoptionAuditReport;
+
+    const slowSummary = summarizeParacritterAudit(makeReport(3.4, 0));
+    expect(slowSummary.scaleNormalizedFootSlide).toBeCloseTo(0.034, 4);
+    expect(slowSummary.maxFootSlideM).toBeCloseTo(0.034, 4);
+
+    const fastSummary = summarizeParacritterAudit(makeReport(0, 8.2));
+    expect(fastSummary.scaleNormalizedFootSlide).toBeCloseTo(0.082, 4);
+    expect(fastSummary.maxFootSlideM).toBeCloseTo(0.082, 4);
   });
 });

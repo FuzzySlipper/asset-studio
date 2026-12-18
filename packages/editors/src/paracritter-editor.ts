@@ -180,7 +180,10 @@ const HORN_STYLES: readonly { value: ParacritterHornStyle; label: string }[] = [
 export function summarizeParacritterAudit(report: CritterAdoptionAuditReport): ParacritterAuditMetricsSummary {
   const firstClip = report.motionAudit.clips[0];
   const cm = firstClip?.creature;
-  const slidePctS = cm?.footSlide?.evaluated ? cm.footSlide.slideMaxPctS : null;
+  // Use the active gait branch's measured foot slide (slow uses slideMaxPctS, fast uses slideFastMaxPctS, R11912-5).
+  const slidePctS = cm?.footSlide?.evaluated
+    ? Math.max(cm.footSlide.slideMaxPctS ?? 0, cm.footSlide.slideFastMaxPctS ?? 0)
+    : null;
   const scaleNormSlide = slidePctS !== null ? slidePctS / 100 : null;
   const worstSlideM =
     scaleNormSlide !== null && cm?.bodyScaleM && cm.bodyScaleM > 1e-4
@@ -262,15 +265,14 @@ export function createParacritterEditorController(
       (markings.dorsalStripe ?? 0) > 1e-4;
     if (p['coat.pattern'] !== 'solid' || hasMarkings) {
       const base = critter.getBasePaint();
-      const targetSize = base ? base.width : 512;
+      // Preserve imported Stage 3 base-paint pixels at their native dimensions so pattern preview
+      // never discards uploaded paint (R11912-3).
+      const targetWidth = base ? base.width : 512;
       const targetHeight = base ? base.height : 512;
       critter.bakePatternTexture({
-        width: Math.min(512, targetSize),
-        height: Math.min(512, targetHeight),
-        baseRgba:
-          base && base.width <= 512 && base.height <= 512
-            ? base.rgba
-            : undefined,
+        width: targetWidth,
+        height: targetHeight,
+        baseRgba: base ? base.rgba : undefined,
         markings: { ...markings },
         seed: recipe?.seeds.pattern ?? 1,
         applyPreview: true,
@@ -943,8 +945,8 @@ export function mountParacritterEditor(
     }
   };
 
-  const fitCamera = (azimuthDeg = 44, pitchDeg = 16) => {
-    const c = controller.getCritter();
+  const fitCamera = (azimuthDeg = 44, pitchDeg = 16, critterOverride?: CritterModel | null) => {
+    const c = critterOverride !== undefined ? critterOverride : controller.getCritter();
     if (!c) return;
     c.root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(c.root);
@@ -962,6 +964,11 @@ export function mountParacritterEditor(
     });
   };
 
+  // Defer UI/camera hooks until controller and renderUI are initialized (R11912-1),
+  // and suppress innerHTML rebuilds while an active range/color input is dragging (R11912-2).
+  let mountedReady = false;
+  let suppressDomRebuild = false;
+
   const controller = createParacritterEditorController(
     {
       ...options,
@@ -976,16 +983,22 @@ export function mountParacritterEditor(
     },
     {
       onModelRebuilt: (c) => {
+        if (!mountedReady) return;
         while (modelContainer.children.length > 0) {
           modelContainer.remove(modelContainer.children[0]);
         }
         modelContainer.add(c.root);
         rebuildOverlays(c);
-        fitCamera();
+        fitCamera(44, 16, c);
         setStatus(`Loaded ${c.species} (${c.capabilities.family}, ${c.capabilities.conformance})`);
         renderUI();
       },
       onStateChanged: () => {
+        if (!mountedReady) return;
+        if (suppressDomRebuild) {
+          syncLiveControlReadouts();
+          return;
+        }
         renderUI();
       },
     },
@@ -996,7 +1009,24 @@ export function mountParacritterEditor(
     if (c && !modelContainer.children.includes(c.root)) {
       modelContainer.add(c.root);
       rebuildOverlays(c);
-      fitCamera();
+      fitCamera(44, 16, c);
+      setStatus(`Loaded ${c.species} (${c.capabilities.family}, ${c.capabilities.conformance})`);
+    }
+  };
+
+  const syncLiveControlReadouts = () => {
+    const params = controller.getParams();
+    if (params) {
+      for (const def of CRITTER_PARAMS) {
+        if (def.id === 'frame.species') continue;
+        const readout = bodyEl.querySelector(`[data-val-for="${def.id}"]`);
+        if (readout) readout.textContent = formatParamValue(def, params[def.id]);
+      }
+    }
+    const mk = controller.getMarkings();
+    for (const key of ['blaze', 'socks', 'dorsalStripe'] as const) {
+      const el = bodyEl.querySelector(`[data-marking-val="${key}"]`);
+      if (el) el.textContent = `${Math.round((mk[key] ?? 0) * 100)}%`;
     }
   };
 
@@ -1158,17 +1188,17 @@ export function mountParacritterEditor(
           <label style="display:flex;align-items:center;gap:6px;">
             <span style="min-width:90px;">Blaze</span>
             <input type="range" data-marking="blaze" min="0" max="1" step="0.05" value="${mk.blaze ?? 0}" style="flex:1;" />
-            <span style="font-family:monospace;font-size:11px;">${Math.round((mk.blaze ?? 0) * 100)}%</span>
+            <span data-marking-val="blaze" style="font-family:monospace;font-size:11px;">${Math.round((mk.blaze ?? 0) * 100)}%</span>
           </label>
           <label style="display:flex;align-items:center;gap:6px;">
             <span style="min-width:90px;">Socks</span>
             <input type="range" data-marking="socks" min="0" max="1" step="0.05" value="${mk.socks ?? 0}" style="flex:1;" />
-            <span style="font-family:monospace;font-size:11px;">${Math.round((mk.socks ?? 0) * 100)}%</span>
+            <span data-marking-val="socks" style="font-family:monospace;font-size:11px;">${Math.round((mk.socks ?? 0) * 100)}%</span>
           </label>
           <label style="display:flex;align-items:center;gap:6px;">
             <span style="min-width:90px;">Dorsal Stripe</span>
             <input type="range" data-marking="dorsalStripe" min="0" max="1" step="0.05" value="${mk.dorsalStripe ?? 0}" style="flex:1;" />
-            <span style="font-family:monospace;font-size:11px;">${Math.round((mk.dorsalStripe ?? 0) * 100)}%</span>
+            <span data-marking-val="dorsalStripe" style="font-family:monospace;font-size:11px;">${Math.round((mk.dorsalStripe ?? 0) * 100)}%</span>
           </label>
         </div>
       `;
@@ -1516,24 +1546,44 @@ export function mountParacritterEditor(
     if (paramId) {
       const def = CRITTER_PARAMS.find((d) => d.id === paramId);
       const val = def?.kind === 'range' ? Number(el.value) : el.value;
-      controller.setParam(paramId, val as never);
+      suppressDomRebuild = true;
+      try {
+        controller.setParam(paramId, val as never);
+      } finally {
+        suppressDomRebuild = false;
+      }
       const readout = bodyEl.querySelector(`[data-val-for="${paramId}"]`);
       if (readout && def) readout.textContent = formatParamValue(def, val);
       return;
     }
     const markingKey = el.getAttribute('data-marking') as keyof CoatMarkingOverlays | null;
     if (markingKey) {
-      controller.setMarkings({ [markingKey]: Number(el.value) });
+      suppressDomRebuild = true;
+      try {
+        controller.setMarkings({ [markingKey]: Number(el.value) });
+      } finally {
+        suppressDomRebuild = false;
+      }
       return;
     }
     const tintKey = el.getAttribute('data-tack-tint') as keyof TackTintOptions | null;
     if (tintKey) {
-      controller.setTackTint({ [tintKey]: el.value });
+      suppressDomRebuild = true;
+      try {
+        controller.setTackTint({ [tintKey]: el.value });
+      } finally {
+        suppressDomRebuild = false;
+      }
       return;
     }
     const lifeKey = el.getAttribute('data-life') as keyof CritterLifePatch | null;
     if (lifeKey) {
-      controller.setLifeControls({ [lifeKey]: Number(el.value) });
+      suppressDomRebuild = true;
+      try {
+        controller.setLifeControls({ [lifeKey]: Number(el.value) });
+      } finally {
+        suppressDomRebuild = false;
+      }
       return;
     }
     if (el.getAttribute('data-el') === 'clip-scrub') {
@@ -1601,6 +1651,7 @@ export function mountParacritterEditor(
     renderer?.render(scene, camera);
   };
 
+  mountedReady = true;
   attachInitialModel();
   renderUI();
 

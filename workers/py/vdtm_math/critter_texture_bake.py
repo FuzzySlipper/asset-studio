@@ -149,10 +149,11 @@ def load_creature_body_mesh(path: Path) -> dict[str, Any]:
 
     best_score = -1
     best_mesh: dict[str, Any] | None = None
+    materials = doc.get("materials", [])
     for mi, mesh in enumerate(doc.get("meshes", [])):
         node_name, world_m = mesh_node_world.get(mi, (str(mesh.get("name", "")), np.eye(4)))
         is_body_named = node_name.lower() in ("body.skin", "body", "skin") or "body" in node_name.lower()
-        for prim in mesh.get("primitives", []):
+        for pi, prim in enumerate(mesh.get("primitives", [])):
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs or "TEXCOORD_0" not in attrs:
                 continue
@@ -184,8 +185,17 @@ def load_creature_body_mesh(path: Path) -> dict[str, Any]:
             else:
                 col = np.full((len(pos_w), 3), 0.72, dtype=np.float32)
             uvs = read_acc(attrs["TEXCOORD_0"]).astype(np.float32)
+            raw_mat_idx = prim.get("material", None)
+            mat_idx = int(raw_mat_idx) if isinstance(raw_mat_idx, (int, float)) else -1
+            mat_name = ""
+            if 0 <= mat_idx < len(materials) and isinstance(materials[mat_idx], dict):
+                mat_name = str(materials[mat_idx].get("name", "") or "")
             best_mesh = {
                 "name": node_name or f"mesh_{mi}",
+                "meshIndex": mi,
+                "primitiveIndex": pi,
+                "materialIndex": mat_idx,
+                "materialName": mat_name,
                 "positions": pos_w,
                 "normals": norm_w,
                 "colors": col,
@@ -441,6 +451,11 @@ def bake_creature_stage3_paint(
         "viewsDir": str(views_dir),
         "outPaint": str(out_paint),
         **({"proofOut": str(proof_out)} if proof_out is not None else {}),
+        "meshName": mesh["name"],
+        "meshIndex": int(mesh.get("meshIndex", 0)),
+        "primitiveIndex": int(mesh.get("primitiveIndex", 0)),
+        "materialIndex": int(mesh.get("materialIndex", -1)),
+        "materialName": str(mesh.get("materialName", "")),
         "width": tex_size,
         "height": tex_size,
         "format": "rgba8",

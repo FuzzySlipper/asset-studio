@@ -187,11 +187,71 @@ func ExtractBaseColorImage(glbData []byte) ([]byte, *TextureInfo, error) {
 	return raw, info, nil
 }
 
+// BaseColorTarget pins ReplaceBaseColorPNGForTarget to a specific baked mesh primitive/material
+// so multi-material GLBs (e.g. eye or tack material before body material) never bind the body
+// bake onto an unrelated material (R11912-4).
+type BaseColorTarget struct {
+	MeshIndex      int
+	PrimitiveIndex int
+	MaterialIndex  int
+	MaterialName   string
+}
+
+func resolveMaterialBaseColorBinding(doc map[string]any, matIdx int) baseColorBinding {
+	out := baseColorBinding{matIdx: matIdx, texIdx: -1, imgIdx: -1, samplerIdx: -1}
+	materials, _ := doc["materials"].([]any)
+	textures, _ := doc["textures"].([]any)
+	images, _ := doc["images"].([]any)
+	if matIdx < 0 || matIdx >= len(materials) {
+		return out
+	}
+	mat, ok := materials[matIdx].(map[string]any)
+	if !ok {
+		return out
+	}
+	pbr, ok := mat["pbrMetallicRoughness"].(map[string]any)
+	if !ok {
+		return out
+	}
+	bct, ok := pbr["baseColorTexture"].(map[string]any)
+	if !ok {
+		return out
+	}
+	if tc, ok := bct["texCoord"].(float64); ok {
+		v := tc
+		out.texCoord = &v
+	}
+	if texIdxFloat, ok := bct["index"].(float64); ok {
+		texIdx := int(texIdxFloat)
+		if texIdx >= 0 && texIdx < len(textures) {
+			out.texIdx = texIdx
+			if tex, ok := textures[texIdx].(map[string]any); ok {
+				if srcFloat, ok := tex["source"].(float64); ok {
+					imgIdx := int(srcFloat)
+					if imgIdx >= 0 && imgIdx < len(images) {
+						out.imgIdx = imgIdx
+					}
+				}
+				if sIdx, ok := tex["sampler"].(float64); ok {
+					out.samplerIdx = int(sIdx)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // ReplaceBaseColorPNG appends an isolated RGBA8 PNG bufferView + image + texture and binds it
 // to the target material's baseColorTexture without mutating any existing images, textures,
 // samplers, normal/emissive maps, or other materials (R11910-6). When no material currently
 // has a baseColorTexture binding, a new binding is created on the primary material.
 func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]byte, *TextureInfo, error) {
+	return ReplaceBaseColorPNGForTarget(glbData, pngBytes, setNearest, nil)
+}
+
+// ReplaceBaseColorPNGForTarget appends an isolated RGBA8 PNG bufferView + image + texture and
+// binds it strictly to the specified material/primitive target when provided (R11912-4).
+func ReplaceBaseColorPNGForTarget(glbData []byte, pngBytes []byte, setNearest bool, target *BaseColorTarget) ([]byte, *TextureInfo, error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
 	if err != nil {
 		return nil, nil, fmt.Errorf("glb: replacement image is not valid PNG: %w", err)
@@ -205,9 +265,38 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 		return nil, nil, fmt.Errorf("glb: invalid JSON chunk: %w", err)
 	}
 
-	binding, bindErr := findPrimaryBaseColorBinding(doc)
-	if bindErr != nil && !errors.Is(bindErr, ErrNoBaseColorTexture) {
-		return nil, nil, bindErr
+	materials, _ := doc["materials"].([]any)
+	explicitMatIdx := -1
+	explicitPrimOnly := false
+	if target != nil {
+		if target.MaterialIndex >= 0 && target.MaterialIndex < len(materials) {
+			explicitMatIdx = target.MaterialIndex
+		} else if target.MaterialName != "" {
+			for i, rawMat := range materials {
+				if m, ok := rawMat.(map[string]any); ok {
+					if name, _ := m["name"].(string); name == target.MaterialName {
+						explicitMatIdx = i
+						break
+					}
+				}
+			}
+		}
+		if explicitMatIdx < 0 && target.MeshIndex >= 0 && target.PrimitiveIndex >= 0 {
+			explicitPrimOnly = true
+		}
+	}
+
+	var binding baseColorBinding
+	if explicitMatIdx >= 0 {
+		binding = resolveMaterialBaseColorBinding(doc, explicitMatIdx)
+	} else if explicitPrimOnly {
+		binding = baseColorBinding{matIdx: -1, texIdx: -1, imgIdx: -1, samplerIdx: -1}
+	} else {
+		var bindErr error
+		binding, bindErr = findPrimaryBaseColorBinding(doc)
+		if bindErr != nil && !errors.Is(bindErr, ErrNoBaseColorTexture) {
+			return nil, nil, bindErr
+		}
 	}
 
 	bvs, _ := doc["bufferViews"].([]any)
@@ -215,7 +304,6 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 	images, _ := doc["images"].([]any)
 	textures, _ := doc["textures"].([]any)
 	samplers, _ := doc["samplers"].([]any)
-	materials, _ := doc["materials"].([]any)
 
 	// Append the replacement PNG at the 4-byte-aligned end of the BIN chunk so no existing offsets shift.
 	alignedOff := (len(binChunk) + 3) &^ 3
@@ -273,7 +361,22 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 
 	targetMatIdx := binding.matIdx
 	assignDefaultPrimitives := false
-	if targetMatIdx < 0 {
+	if explicitPrimOnly && target != nil {
+		// Target primitive omitted `material`: allocate a dedicated material for THAT primitive only.
+		targetMatIdx = len(materials)
+		materials = append(materials, map[string]any{"pbrMetallicRoughness": map[string]any{}})
+		meshes, _ := doc["meshes"].([]any)
+		if target.MeshIndex >= 0 && target.MeshIndex < len(meshes) {
+			if mObj, ok := meshes[target.MeshIndex].(map[string]any); ok {
+				prims, _ := mObj["primitives"].([]any)
+				if target.PrimitiveIndex >= 0 && target.PrimitiveIndex < len(prims) {
+					if pObj, ok := prims[target.PrimitiveIndex].(map[string]any); ok {
+						pObj["material"] = targetMatIdx
+					}
+				}
+			}
+		}
+	} else if targetMatIdx < 0 {
 		// Check whether existing primitives reference material 0 or omit `material` (implicit default material).
 		meshes, _ := doc["meshes"].([]any)
 		anyPrimReferencesMat0 := false

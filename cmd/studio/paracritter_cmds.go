@@ -1049,7 +1049,29 @@ func runParacritterBakePaint(args []string) error {
 		if readErr != nil {
 			return fmt.Errorf("paracritter bake-paint read paint: %w", readErr)
 		}
-		replaced, _, repErr := glb.ReplaceBaseColorPNG(glbBytes, pngBytes, false)
+		matIdx := -1
+		if v, ok := result["materialIndex"].(float64); ok {
+			matIdx = int(v)
+		}
+		matName, _ := result["materialName"].(string)
+		meshIdx := -1
+		if v, ok := result["meshIndex"].(float64); ok {
+			meshIdx = int(v)
+		}
+		primIdx := -1
+		if v, ok := result["primitiveIndex"].(float64); ok {
+			primIdx = int(v)
+		}
+		var target *glb.BaseColorTarget
+		if matIdx >= 0 || matName != "" || (meshIdx >= 0 && primIdx >= 0) {
+			target = &glb.BaseColorTarget{
+				MeshIndex:      meshIdx,
+				PrimitiveIndex: primIdx,
+				MaterialIndex:  matIdx,
+				MaterialName:   matName,
+			}
+		}
+		replaced, texInfo, repErr := glb.ReplaceBaseColorPNGForTarget(glbBytes, pngBytes, false, target)
 		if repErr != nil {
 			return fmt.Errorf("paracritter bake-paint apply: %w", repErr)
 		}
@@ -1060,6 +1082,9 @@ func runParacritterBakePaint(args []string) error {
 			return err
 		}
 		result["outGlb"] = outGlbAbs
+		if texInfo != nil {
+			result["boundMaterialIndex"] = texInfo.MaterialIndex
+		}
 	}
 
 	if *asJSON {
