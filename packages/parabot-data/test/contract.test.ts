@@ -286,6 +286,32 @@ describe('@asset-studio/parabot-data Draft 2020-12 JSON Schemas', () => {
     delete noFrame.frame;
     expect(validateRecipe(noFrame)).toBe(false);
 
+    // Opaque zone overrides in recipes MUST reject emissive / emissiveIntensity (R11940-12)
+    const emissiveStumpRecipe = cloneJson(baseRecipe);
+    ((emissiveStumpRecipe.finish as Record<string, unknown>).zones as Record<string, unknown>).stumpInterior = {
+      emissive: '#ff7a1a',
+      emissiveIntensity: 1,
+    };
+    expect(validateRecipe(emissiveStumpRecipe)).toBe(false);
+
+    const emissiveArmorRecipe = cloneJson(baseRecipe);
+    ((emissiveArmorRecipe.finish as Record<string, unknown>).zones as Record<string, unknown>).primaryArmor = {
+      emissive: '#ffffff',
+    };
+    expect(validateRecipe(emissiveArmorRecipe)).toBe(false);
+
+    // Non-emissive opaque zone override alongside emissiveOptics must pass
+    const validOpaqueOverrideRecipe = cloneJson(baseRecipe);
+    ((validOpaqueOverrideRecipe.finish as Record<string, unknown>).zones as Record<string, unknown>).stumpInterior = {
+      color: '#2f333a',
+      roughness: 0.5,
+      metalness: 0.78,
+    };
+    expect(
+      validateRecipe(validOpaqueOverrideRecipe),
+      ajv.errorsText(validateRecipe.errors),
+    ).toBe(true);
+
     // Manifest negative checks
     const baseManifest = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, 'biped-bot.manifest.json'));
     expect(validateManifest(baseManifest), ajv.errorsText(validateManifest.errors)).toBe(true);
@@ -813,13 +839,55 @@ describe('@asset-studio/parabot-data worked samples & semantic invariants', () =
     expect(spine1WorldY).toBeLessThan(spine2World[1]);
     expect(spine2World[1]).toBeLessThan(botManifest.sockets.neck.worldPosition[1]);
 
-    // Every Spine2-owned socket in biped-bot.manifest.json derives from that ONE Spine2 bind frame
-    for (const sockName of ['neck', 'shoulder_l', 'shoulder_r', 'armor_chest_front'] as const) {
-      const s = botManifest.sockets[sockName];
-      expect(s.bone).toBe('mixamorig:Spine2');
-      for (let axis = 0; axis < 3; axis++) {
-        expect(Math.abs(spine2World[axis] + s.localOffset[axis] - s.worldPosition[axis])).toBeLessThan(1e-6);
-      }
+    // Every socket in biped-bot.manifest.json reconstructs its worldPosition via exact canonical Mixamo R_bone rotation (R11940-11, R11940-13)
+    const norm3 = (v: readonly [number, number, number]): [number, number, number] => {
+      const l = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / l, v[1] / l, v[2] / l];
+    };
+    const cross3 = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const basisByBone = new Map<string, { x: [number, number, number]; y: [number, number, number]; z: [number, number, number] }>();
+    for (const sp of MIXAMO_22_BONE_SPECS) {
+      const y = norm3(sp.boneDir);
+      const zHint = norm3(sp.forwardHint);
+      const xRaw = cross3(y, zHint);
+      const x: [number, number, number] =
+        xRaw[0] * xRaw[0] + xRaw[1] * xRaw[1] + xRaw[2] * xRaw[2] < 1e-6 ? [1, 0, 0] : norm3(xRaw);
+      const z = norm3(cross3(x, y));
+      basisByBone.set(sp.name, { x, y, z });
+    }
+    const boneWorldOrigins: Record<string, number[]> = {
+      'mixamorig:Hips': [0, 0.98, 0],
+      'mixamorig:Spine2': spine2World,
+      'mixamorig:LeftArm': botManifest.sockets.shoulder_l.worldPosition,
+      'mixamorig:LeftForeArm': botManifest.sockets.elbow_l.worldPosition,
+      'mixamorig:RightArm': botManifest.sockets.shoulder_r.worldPosition,
+      'mixamorig:RightForeArm': botManifest.sockets.elbow_r.worldPosition,
+      'mixamorig:LeftUpLeg': botManifest.sockets.hip_l.worldPosition,
+      'mixamorig:LeftLeg': botManifest.sockets.knee_l.worldPosition,
+      'mixamorig:RightUpLeg': botManifest.sockets.hip_r.worldPosition,
+      'mixamorig:RightLeg': botManifest.sockets.knee_r.worldPosition,
+    };
+    for (const [sockName, s] of Object.entries(botManifest.sockets)) {
+      const bp = boneWorldOrigins[s.bone];
+      const basis = basisByBone.get(s.bone);
+      expect(bp, `missing bind origin for ${s.bone}`).toBeDefined();
+      expect(basis, `missing canonical Mixamo basis for ${s.bone}`).toBeDefined();
+      const [lx, ly, lz] = s.localOffset;
+      const recon = [
+        bp[0] + basis!.x[0] * lx + basis!.y[0] * ly + basis!.z[0] * lz,
+        bp[1] + basis!.x[1] * lx + basis!.y[1] * ly + basis!.z[1] * lz,
+        bp[2] + basis!.x[2] * lx + basis!.y[2] * ly + basis!.z[2] * lz,
+      ];
+      const err = Math.hypot(
+        recon[0] - s.worldPosition[0],
+        recon[1] - s.worldPosition[1],
+        recon[2] - s.worldPosition[2],
+      );
+      expect(err, `socket "${sockName}" on ${s.bone} failed canonical R_bone forward reconstruction`).toBeLessThan(1e-5);
     }
   });
 

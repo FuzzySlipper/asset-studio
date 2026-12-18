@@ -34,8 +34,19 @@
       "type": "string",
       "pattern": "^#[0-9a-fA-F]{6}$"
     },
-    "zoneOverride": {
+    "opaqueZoneOverride": {
       "type": "object",
+      "description": "PBR override for strictly non-emissive opaque LUT zones (no emissive or emissiveIntensity allowed).",
+      "additionalProperties": false,
+      "properties": {
+        "color": { "$ref": "#/$defs/hexColor" },
+        "roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "metalness": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "emissiveZoneOverride": {
+      "type": "object",
+      "description": "PBR override for emissive-bucket zones (emissiveOptics / emissiveAccents).",
       "additionalProperties": false,
       "properties": {
         "color": { "$ref": "#/$defs/hexColor" },
@@ -188,20 +199,18 @@
         "wear": { "type": "number", "minimum": 0, "maximum": 1 },
         "zones": {
           "type": "object",
-          "propertyNames": {
-            "enum": [
-              "primaryArmor",
-              "secondaryTrim",
-              "frameJoints",
-              "emissiveOptics",
-              "dorsalChitin",
-              "ventralPlates",
-              "jointMembrane",
-              "emissiveAccents",
-              "stumpInterior"
-            ]
-          },
-          "additionalProperties": { "$ref": "#/$defs/zoneOverride" }
+          "additionalProperties": false,
+          "properties": {
+            "primaryArmor": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "secondaryTrim": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "frameJoints": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "dorsalChitin": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "ventralPlates": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "jointMembrane": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "stumpInterior": { "$ref": "#/$defs/opaqueZoneOverride" },
+            "emissiveOptics": { "$ref": "#/$defs/emissiveZoneOverride" },
+            "emissiveAccents": { "$ref": "#/$defs/emissiveZoneOverride" }
+          }
         }
       }
     }
