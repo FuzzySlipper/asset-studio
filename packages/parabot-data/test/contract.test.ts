@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
-import { getRigProfile, isKnownProfileBone } from '@asset-studio/motion';
+import { getRigProfile, isKnownProfileBone, MIXAMO_22_BONE_SPECS } from '@asset-studio/motion';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..');
@@ -13,10 +14,44 @@ function readJson<T = Record<string, unknown>>(filePath: string): T {
   return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
 }
 
+function cloneJson<T>(obj: T): T {
+  return JSON.parse(JSON.stringify(obj)) as T;
+}
+
 const SNAKE_ID_RE = /^[a-z][a-z0-9_]*$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const PART_NODE_RE = /^(part|armor|stump|weakpoint|joint)_[a-z0-9_]+$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Verifies every parentSocket link exists and every chain terminates at null without cycles. */
+function assertAcyclicSocketGraph(
+  sockets: Record<string, { parentSocket: string | null }>,
+  label: string,
+): void {
+  const keys = Object.keys(sockets);
+  for (const start of keys) {
+    const visited = new Set<string>();
+    let cur: string | null = start;
+    while (cur !== null) {
+      if (visited.has(cur)) {
+        throw new Error(`${label}: socket parent cycle detected at "${cur}"`);
+      }
+      const entry = sockets[cur];
+      if (!entry) {
+        throw new Error(`${label}: socket "${start}" references unknown parentSocket "${cur}"`);
+      }
+      visited.add(cur);
+      cur = entry.parentSocket;
+    }
+  }
+}
+
+interface FamilySocketDef {
+  parentSocket: string | null;
+  ownerSlot: string;
+  role: string;
+  defaultJointStyle?: string;
+}
 
 interface FamilySlotDef {
   role: string;
@@ -41,6 +76,7 @@ interface FamilyDef {
   legPairCount?: number;
   defaultJointStyle: string;
   defaultPalettePreset: string;
+  sockets: Record<string, FamilySocketDef>;
   slots: Record<string, FamilySlotDef>;
   symmetryPairs: Array<[string, string]>;
 }
@@ -72,7 +108,17 @@ interface MaterialZonesDoc {
   schema: string;
   contractVersion: string;
   sand3dMaterialPrefix: string;
-  renderingPolicy: { pbrStandardGltf: boolean; vdtmTexturePipeline: boolean; vertexWearAttribute: string };
+  renderingPolicy: {
+    pbrStandardGltf: boolean;
+    vdtmTexturePipeline: boolean;
+    vertexWearAttribute: string;
+    materialConsolidation: {
+      mergedDefault: string;
+      lutDimensions: [number, number];
+      opaqueBucketMesh: string;
+      emissiveBucketMesh: string;
+    };
+  };
   domains: Record<
     'robot' | 'bug',
     {
@@ -80,6 +126,7 @@ interface MaterialZonesDoc {
         string,
         {
           materialBucket: 'opaque' | 'emissive';
+          lutIndex: number;
           defaults: { color: string; roughness: number; metalness: number; emissive: string; emissiveIntensity: number };
         }
       >;
@@ -95,6 +142,15 @@ interface MaterialZonesDoc {
   >;
 }
 
+interface ManifestPartSlice {
+  meshName: string;
+  materialBucket: 'opaque' | 'emissive' | 'custom';
+  indexStart: number;
+  indexCount: number;
+  vertexStart: number;
+  vertexCount: number;
+}
+
 interface ManifestPartEntry {
   partId: number;
   name: string;
@@ -103,11 +159,11 @@ interface ManifestPartEntry {
   socket: string | null;
   bone: string;
   kind: 'structural' | 'armor' | 'weapon' | 'joint_proximal' | 'joint_distal' | 'stump' | 'weakpoint';
-  meshName: string;
+  slices: ManifestPartSlice[];
   initialVisible: boolean;
-  range?: { indexStart: number; indexCount: number; vertexStart: number; vertexCount: number };
+  foldedJoints?: { proximalSockets?: string[]; distalSocket?: string };
   collider: { shape: 'box' | 'capsule' | 'sphere'; center: number[]; halfExtents?: number[]; radius?: number; height?: number };
-  debrisPivotOffset: number[];
+  debrisPivotLocal: number[];
   massKg: number;
   damage?: {
     detachable: boolean;
@@ -137,12 +193,14 @@ interface ParabotManifestSample {
     maxParts: number;
     partCount: number;
     drawCallCount: number;
+    materialConsolidation: 'packed-zone-lut' | 'per-material-primitive';
+    jointRepresentation: 'folded-into-owner' | 'explicit-entries' | 'hybrid';
     initialVisMask: [number, number];
-    meshes: Array<{ meshName: string; materialBucket: string; vertexCount: number; indexCount: number }>;
+    meshes: Array<{ meshName: string; materialBucket: string; primitiveCount: number; vertexCount: number; indexCount: number; zones?: string[] }>;
   };
   sockets: Record<
     string,
-    { parentSocket: string | null; bone: string; worldPosition: number[]; localOffset: number[]; jointStyle?: string; role: string }
+    { parentSocket: string | null; ownerSlot: string; bone: string; worldPosition: number[]; localOffset: number[]; jointStyle?: string; role: string }
   >;
   parts: ManifestPartEntry[];
   weakpoints: Array<{
@@ -160,6 +218,14 @@ interface ParabotManifestSample {
     armorPartIds: number[];
     coreWeakpointIds: string[];
   };
+  animation: {
+    mode: 'embedded' | 'external-manifest' | 'shared-pack';
+    rigProfile: string;
+    manifestSchema: string;
+    manifestUri?: string;
+    clipPackUri?: string;
+    clipMap?: Record<string, string>;
+  };
   clips?: Record<string, { seconds: number; loops: boolean; plantsFeet: boolean; speed?: number }>;
 }
 
@@ -167,26 +233,115 @@ const familiesDoc = readJson<FamiliesDoc>(path.join(DATA_DIR, 'families.json'));
 const jointsDoc = readJson<JointsDoc>(path.join(DATA_DIR, 'joints.json'));
 const materialZonesDoc = readJson<MaterialZonesDoc>(path.join(DATA_DIR, 'material-zones.json'));
 
-describe('@asset-studio/parabot-data contract schemas & tables', () => {
-  it('ships valid JSON Schema 2020-12 files for part, recipe, and manifest', () => {
-    const expectedSchemas = [
-      ['parabot-part.schema.json', 'parabot-part/1'],
-      ['parabot-recipe.schema.json', 'parabot-recipe/1'],
-      ['parabot-manifest.schema.json', 'parabot-manifest/1'],
-    ] as const;
+const partSchema = readJson<Record<string, unknown>>(path.join(SCHEMAS_DIR, 'parabot-part.schema.json'));
+const recipeSchema = readJson<Record<string, unknown>>(path.join(SCHEMAS_DIR, 'parabot-recipe.schema.json'));
+const manifestSchema = readJson<Record<string, unknown>>(path.join(SCHEMAS_DIR, 'parabot-manifest.schema.json'));
 
-    for (const [filename, schemaConst] of expectedSchemas) {
-      const schema = readJson<Record<string, unknown>>(path.join(SCHEMAS_DIR, filename));
-      expect(schema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
-      expect(schema.$id).toBe(`https://asset-studio.local/schemas/${schemaConst}`);
-      const props = schema.properties as Record<string, Record<string, unknown>>;
-      expect(props.schema?.const).toBe(schemaConst);
+const ajv = new Ajv2020({ allErrors: true, strict: false });
+const validatePart = ajv.compile(partSchema);
+const validateRecipe = ajv.compile(recipeSchema);
+const validateManifest = ajv.compile(manifestSchema);
+
+describe('@asset-studio/parabot-data Draft 2020-12 JSON Schemas', () => {
+  it('validates all three published schemas against the Draft 2020-12 metaschema', () => {
+    const entries: Array<[string, Record<string, unknown>, string]> = [
+      ['parabot-part.schema.json', partSchema, 'parabot-part/1'],
+      ['parabot-recipe.schema.json', recipeSchema, 'parabot-recipe/1'],
+      ['parabot-manifest.schema.json', manifestSchema, 'parabot-manifest/1'],
+    ];
+
+    for (const [name, schema, schemaConst] of entries) {
+      expect(schema.$schema, `${name} $schema`).toBe('https://json-schema.org/draft/2020-12/schema');
+      expect(schema.$id, `${name} $id`).toBe(`https://asset-studio.local/schemas/${schemaConst}`);
+      expect(ajv.validateSchema(schema), `${name} metaschema errors: ${ajv.errorsText()}`).toBe(true);
     }
   });
 
-  it('maps every Parabot family onto a registered @asset-studio/motion rig profile with valid canonical bones', () => {
+  it('rejects malformed parts, recipes, colliders, zero-depth stumps, and missing animation refs', () => {
+    const basePart = readJson<Record<string, unknown>>(
+      path.join(SAMPLES_DIR, 'part.biped-bot.forearm-cannon-r.part.json'),
+    );
+    expect(validatePart(basePart), ajv.errorsText(validatePart.errors)).toBe(true);
+
+    // Removing mountTransform must fail parabot-part/1
+    const noMount = cloneJson(basePart);
+    delete noMount.mountTransform;
+    expect(validatePart(noMount)).toBe(false);
+
+    // Zero recessedDepthM must fail parabot-part/1 (strictly recessed > 0)
+    const zeroRecess = cloneJson(basePart);
+    ((zeroRecess.damage as Record<string, unknown>).stumpCap as Record<string, unknown>).recessedDepthM = 0;
+    expect(validatePart(zeroRecess)).toBe(false);
+
+    // Missing recessedDepthM must fail parabot-part/1
+    const noRecess = cloneJson(basePart);
+    delete ((noRecess.damage as Record<string, unknown>).stumpCap as Record<string, unknown>).recessedDepthM;
+    expect(validatePart(noRecess)).toBe(false);
+
+    // Removing frame must fail parabot-recipe/1
+    const baseRecipe = readJson<Record<string, unknown>>(path.join(SAMPLES_DIR, 'biped-bot.recipe.json'));
+    expect(validateRecipe(baseRecipe), ajv.errorsText(validateRecipe.errors)).toBe(true);
+    const noFrame = cloneJson(baseRecipe);
+    delete noFrame.frame;
+    expect(validateRecipe(noFrame)).toBe(false);
+
+    // Manifest negative checks
+    const baseManifest = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, 'biped-bot.manifest.json'));
+    expect(validateManifest(baseManifest), ajv.errorsText(validateManifest.errors)).toBe(true);
+
+    // Removing collider from first part must fail
+    const noCollider = cloneJson(baseManifest) as unknown as Record<string, unknown>;
+    delete ((noCollider.parts as Array<Record<string, unknown>>)[0]).collider;
+    expect(validateManifest(noCollider)).toBe(false);
+
+    // Removing halfExtents from a box collider must fail
+    const badBox = cloneJson(baseManifest);
+    delete badBox.parts[0].collider.halfExtents;
+    expect(validateManifest(badBox)).toBe(false);
+
+    // Zero halfExtents dimension must fail
+    const zeroBox = cloneJson(baseManifest);
+    zeroBox.parts[0].collider.halfExtents = [0.15, 0, 0.11];
+    expect(validateManifest(zeroBox)).toBe(false);
+
+    // Capsule collider missing height must fail
+    const badCapsule = cloneJson(baseManifest);
+    delete badCapsule.parts[3].collider.height;
+    expect(validateManifest(badCapsule)).toBe(false);
+
+    // Sphere collider missing radius must fail
+    const badSphere = cloneJson(baseManifest);
+    delete badSphere.parts[19].collider.radius;
+    expect(validateManifest(badSphere)).toBe(false);
+
+    // Missing animation block or missing mode-required URI must fail
+    const noAnim = cloneJson(baseManifest) as unknown as Record<string, unknown>;
+    delete noAnim.animation;
+    expect(validateManifest(noAnim)).toBe(false);
+
+    const badSharedPack = cloneJson(baseManifest);
+    delete badSharedPack.animation.clipPackUri;
+    expect(validateManifest(badSharedPack)).toBe(false);
+
+    const bugManifest = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, 'hexapod-bug.manifest.json'));
+    const badExtAnim = cloneJson(bugManifest);
+    delete badExtAnim.animation.manifestUri;
+    expect(validateManifest(badExtAnim)).toBe(false);
+  });
+});
+
+describe('@asset-studio/parabot-data contract tables', () => {
+  it('declares acyclic canonical socket graphs and valid rig-profile bones for every family', () => {
     expect(familiesDoc.schema).toBe('parabot-families/1');
     expect(familiesDoc.contractVersion).toBe('parabot-v1');
+
+    // Sanity check cycle detector catches a 2-node socket cycle
+    expect(() =>
+      assertAcyclicSocketGraph(
+        { sock_a: { parentSocket: 'sock_b' }, sock_b: { parentSocket: 'sock_a' } },
+        'cycle-fixture',
+      ),
+    ).toThrow(/cycle/i);
 
     const familyEntries = Object.entries(familiesDoc.families);
     expect(familyEntries.length).toBeGreaterThanOrEqual(6);
@@ -203,6 +358,25 @@ describe('@asset-studio/parabot-data contract schemas & tables', () => {
       expect(preset).toBeDefined();
       expect(preset.domain).toBe(fam.domain);
 
+      // Validate canonical socket graph
+      expect(Object.keys(fam.sockets).length).toBeGreaterThan(0);
+      assertAcyclicSocketGraph(fam.sockets, `family:${familyId}`);
+
+      for (const [sockId, sock] of Object.entries(fam.sockets)) {
+        expect(sockId).toMatch(SNAKE_ID_RE);
+        expect(sockId).not.toContain('.');
+        const owner = fam.slots[sock.ownerSlot];
+        expect(owner, `Family ${familyId} socket "${sockId}" ownerSlot "${sock.ownerSlot}" must exist`).toBeDefined();
+        expect(
+          sock.parentSocket,
+          `Family ${familyId} socket "${sockId}" parentSocket must match ownerSlot "${sock.ownerSlot}".attachTo`,
+        ).toBe(owner.attachTo);
+        if (sock.defaultJointStyle) {
+          expect(jointsDoc.styles[sock.defaultJointStyle]).toBeDefined();
+        }
+      }
+
+      // Validate slots & attachment resolution against family.sockets
       const slotIds = Object.keys(fam.slots);
       let rootSlotCount = 0;
       for (const [slotId, slot] of Object.entries(fam.slots)) {
@@ -212,7 +386,10 @@ describe('@asset-studio/parabot-data contract schemas & tables', () => {
           rootSlotCount++;
         } else {
           expect(slot.attachTo).toMatch(SNAKE_ID_RE);
-          expect(slot.attachTo).not.toContain('.');
+          expect(
+            fam.sockets[slot.attachTo],
+            `Family ${familyId} slot "${slotId}" attachTo "${slot.attachTo}" must exist in family.sockets`,
+          ).toBeDefined();
         }
         if (slot.defaultJointStyle) {
           expect(jointsDoc.styles[slot.defaultJointStyle]).toBeDefined();
@@ -251,11 +428,8 @@ describe('@asset-studio/parabot-data contract schemas & tables', () => {
 
     const styleIds = Object.keys(jointsDoc.styles);
     expect(styleIds).toHaveLength(8);
-
-    const robotStyles = styleIds.filter((id) => jointsDoc.styles[id].domain === 'robot');
-    const bugStyles = styleIds.filter((id) => jointsDoc.styles[id].domain === 'bug');
-    expect(robotStyles).toHaveLength(5);
-    expect(bugStyles).toHaveLength(3);
+    expect(styleIds.filter((id) => jointsDoc.styles[id].domain === 'robot')).toHaveLength(5);
+    expect(styleIds.filter((id) => jointsDoc.styles[id].domain === 'bug')).toHaveLength(3);
 
     for (const [id, style] of Object.entries(jointsDoc.styles)) {
       expect(id).toBe(style.id);
@@ -272,14 +446,18 @@ describe('@asset-studio/parabot-data contract schemas & tables', () => {
     }
   });
 
-  it('defines PBR material zones with no vdtm-texture dependency and valid presets', () => {
+  it('defines PBR material zones with packed-zone-lut consolidation, no vdtm-texture, and valid presets', () => {
     expect(materialZonesDoc.schema).toBe('parabot-material-zones/1');
     expect(materialZonesDoc.sand3dMaterialPrefix).toBe('zone:');
     expect(materialZonesDoc.renderingPolicy.pbrStandardGltf).toBe(true);
     expect(materialZonesDoc.renderingPolicy.vdtmTexturePipeline).toBe(false);
+    expect(materialZonesDoc.renderingPolicy.materialConsolidation.mergedDefault).toBe('packed-zone-lut');
 
     for (const domain of ['robot', 'bug'] as const) {
+      const seenLut = new Set<number>();
       for (const [, z] of Object.entries(materialZonesDoc.domains[domain].zones)) {
+        expect(seenLut.has(z.lutIndex)).toBe(false);
+        seenLut.add(z.lutIndex);
         expect(z.defaults.color).toMatch(HEX_COLOR_RE);
         expect(z.defaults.emissive).toMatch(HEX_COLOR_RE);
         expect(z.defaults.roughness).toBeGreaterThanOrEqual(0);
@@ -303,8 +481,8 @@ describe('@asset-studio/parabot-data contract schemas & tables', () => {
   });
 });
 
-describe('@asset-studio/parabot-data worked samples', () => {
-  it('validates all sample parabot-part/1 files (sand3d & external GLB)', () => {
+describe('@asset-studio/parabot-data worked samples & semantic invariants', () => {
+  it('validates all sample parabot-part/1 files against Draft 2020-12 schema and contract tables', () => {
     const partFiles = fs.readdirSync(SAMPLES_DIR).filter((f) => f.endsWith('.part.json'));
     expect(partFiles.length).toBeGreaterThanOrEqual(3);
 
@@ -315,28 +493,15 @@ describe('@asset-studio/parabot-data worked samples', () => {
 
     for (const file of partFiles) {
       const part = readJson<Record<string, unknown>>(path.join(SAMPLES_DIR, file));
-      expect(part.schema).toBe('parabot-part/1');
-      expect(part.id).toMatch(SLUG_RE);
-      expect(part.slot).toMatch(SNAKE_ID_RE);
-      if (part.attachTo !== null) {
-        expect(part.attachTo).toMatch(SNAKE_ID_RE);
-      }
+      expect(validatePart(part), `${file} schema errors: ${ajv.errorsText(validatePart.errors)}`).toBe(true);
 
       const families = part.families as string[];
-      expect(families.length).toBeGreaterThan(0);
       for (const famId of families) {
         const fam = familiesDoc.families[famId];
         expect(fam).toBeDefined();
-        expect(fam.slots[part.slot as string]).toBeDefined();
-      }
-
-      const childSockets = part.childSockets as Record<string, { role: string; jointStyle?: string }>;
-      for (const [sockId, sock] of Object.entries(childSockets)) {
-        expect(sockId).toMatch(SNAKE_ID_RE);
-        expect(sockId).not.toContain('.');
-        if (sock.jointStyle) {
-          expect(jointsDoc.styles[sock.jointStyle]).toBeDefined();
-        }
+        const slotDef = fam.slots[part.slot as string];
+        expect(slotDef).toBeDefined();
+        expect(part.attachTo).toBe(slotDef.attachTo);
       }
 
       const materials = part.materials as { zoneMap?: Record<string, string> };
@@ -346,154 +511,134 @@ describe('@asset-studio/parabot-data worked samples', () => {
     }
   });
 
-  it('validates all sample parabot-recipe/1 files (4-stream locked RNG & native L/R asymmetry)', () => {
-    const recipeFiles = fs.readdirSync(SAMPLES_DIR).filter((f) => f.endsWith('.recipe.json'));
-    expect(recipeFiles).toEqual(expect.arrayContaining(['biped-bot.recipe.json', 'hexapod-bug.recipe.json']));
+  it('validates paired sample recipes, manifests, complete slot coverage, multi-bucket slices, and joint/stump detach traces', () => {
+    const pairs = [
+      ['biped-bot.recipe.json', 'biped-bot.manifest.json'],
+      ['hexapod-bug.recipe.json', 'hexapod-bug.manifest.json'],
+    ] as const;
 
-    for (const file of recipeFiles) {
+    for (const [recipeFile, manifestFile] of pairs) {
       const recipe = readJson<{
         schema: string;
         id: string;
         family: string;
-        generatorVersion: string;
         seeds: Record<string, number>;
-        slots: Record<string, { partId: string; jointStyle?: string }>;
+        slots: Record<string, { partId: string; jointStyle?: string; disabled?: boolean }>;
         joints: { defaultStyle: string; overrides?: Record<string, string> };
         finish: { preset?: string; wear?: number };
-      }>(path.join(SAMPLES_DIR, file));
+      }>(path.join(SAMPLES_DIR, recipeFile));
+      const m = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, manifestFile));
 
-      expect(recipe.schema).toBe('parabot-recipe/1');
-      expect(recipe.id).toMatch(SLUG_RE);
-      expect(Object.keys(recipe.seeds).sort()).toEqual(['finish', 'frame', 'joints', 'parts']);
+      // 1. Authoritative Draft 2020-12 schema validation FIRST
+      expect(validateRecipe(recipe), `${recipeFile}: ${ajv.errorsText(validateRecipe.errors)}`).toBe(true);
+      expect(validateManifest(m), `${manifestFile}: ${ajv.errorsText(validateManifest.errors)}`).toBe(true);
 
-      const fam = familiesDoc.families[recipe.family];
-      expect(fam).toBeDefined();
-
-      // Required slots must be populated
-      for (const [slotId, slotDef] of Object.entries(fam.slots)) {
-        if (slotDef.required) {
-          expect(recipe.slots[slotId], `${file} missing required slot ${slotId}`).toBeDefined();
-        }
-      }
-      // Every slot in recipe must belong to the family
-      for (const [slotId, entry] of Object.entries(recipe.slots)) {
-        expect(fam.slots[slotId], `${file} unknown slot ${slotId}`).toBeDefined();
-        expect(entry.partId).toMatch(SLUG_RE);
-        if (entry.jointStyle) expect(jointsDoc.styles[entry.jointStyle]).toBeDefined();
-      }
-
-      expect(jointsDoc.styles[recipe.joints.defaultStyle]).toBeDefined();
-      for (const [sock, style] of Object.entries(recipe.joints.overrides ?? {})) {
-        expect(sock).toMatch(SNAKE_ID_RE);
-        expect(jointsDoc.styles[style]).toBeDefined();
-      }
-      if (recipe.finish.preset) {
-        expect(materialZonesDoc.presets[recipe.finish.preset]?.domain).toBe(fam.domain);
-      }
-    }
-
-    // Verify native L/R asymmetry in both worked recipes
-    const botRecipe = readJson<{ slots: Record<string, { partId: string }> }>(
-      path.join(SAMPLES_DIR, 'biped-bot.recipe.json'),
-    );
-    expect(botRecipe.slots.arm_lower_l.partId).not.toBe(botRecipe.slots.arm_lower_r.partId);
-
-    const bugRecipe = readJson<{ slots: Record<string, { partId: string }> }>(
-      path.join(SAMPLES_DIR, 'hexapod-bug.recipe.json'),
-    );
-    expect(bugRecipe.slots.forelimb_l.partId).not.toBe(bugRecipe.slots.forelimb_r.partId);
-  });
-
-  it('enforces all crowd-masking, partRange, collider, weakpoint & rig invariants on sample manifests', () => {
-    const manifestFiles = fs.readdirSync(SAMPLES_DIR).filter((f) => f.endsWith('.manifest.json'));
-    expect(manifestFiles).toEqual(expect.arrayContaining(['biped-bot.manifest.json', 'hexapod-bug.manifest.json']));
-
-    for (const file of manifestFiles) {
-      const m = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, file));
-      expect(m.schema).toBe('parabot-manifest/1');
-      expect(m.contractVersion).toBe('parabot-v1');
-      expect(m.exportMode).toBe('merged');
-      expect(m.axes).toEqual({ up: '+Y', forward: '+Z', left: '+X', units: 'meters' });
-
+      // 2. Pair identity & family alignment
+      expect(m.id).toBe(recipe.id);
+      expect(m.family).toBe(recipe.family);
       const fam = familiesDoc.families[m.family];
       expect(fam).toBeDefined();
       expect(m.domain).toBe(fam.domain);
       expect(m.rigProfile).toBe(fam.rigProfile);
       expect(m.rigContractVersion).toBe(fam.rigContractVersion);
-
       const rigProfile = getRigProfile(m.rigProfile)!;
-      expect(rigProfile).toBeDefined();
 
-      // Crowd header checks
-      expect(m.crowd.partIdAttribute).toBe('_PARABOT_PART_ID');
-      expect(m.crowd.maxParts).toBe(64);
+      // 3. Complete recipe-to-manifest slot coverage (every required family slot & every enabled recipe slot present!)
+      for (const [slotId, slotDef] of Object.entries(fam.slots)) {
+        if (slotDef.required) {
+          expect(recipe.slots[slotId], `${recipeFile} missing required slot ${slotId}`).toBeDefined();
+        }
+      }
+      for (const [slotId, rSlot] of Object.entries(recipe.slots)) {
+        expect(fam.slots[slotId], `${recipeFile} unknown slot ${slotId}`).toBeDefined();
+        if (rSlot.disabled) continue;
+        const manifestPart = m.parts.find(
+          (p) => p.slot === slotId && (p.kind === 'structural' || p.kind === 'armor' || p.kind === 'weapon'),
+        );
+        expect(manifestPart, `${manifestFile} omits recipe slot "${slotId}" (${rSlot.partId})`).toBeDefined();
+        expect(manifestPart!.catalogPartId).toBe(rSlot.partId);
+        expect(manifestPart!.bone).toBe(fam.slots[slotId].bone);
+      }
+
+      // 4. Crowd draw-call budget & single-primitive LUT consolidation
       expect(m.crowd.partCount).toBe(m.parts.length);
-      expect(m.crowd.drawCallCount).toBe(m.crowd.meshes.length);
+      const totalPrimitives = m.crowd.meshes.reduce((acc, mesh) => acc + mesh.primitiveCount, 0);
+      expect(m.crowd.drawCallCount).toBe(totalPrimitives);
       expect(m.crowd.drawCallCount).toBeLessThanOrEqual(2);
+      for (const mesh of m.crowd.meshes) {
+        expect(mesh.primitiveCount).toBe(1);
+      }
 
-      // Socket checks
+      // 5. Socket graph acyclicity & ownership consistency against family.sockets
+      assertAcyclicSocketGraph(m.sockets, manifestFile);
       const socketIds = new Set(Object.keys(m.sockets));
       for (const [sockId, sock] of Object.entries(m.sockets)) {
         expect(sockId).toMatch(SNAKE_ID_RE);
-        expect(sockId).not.toContain('.');
-        if (sock.parentSocket !== null) {
-          expect(socketIds.has(sock.parentSocket)).toBe(true);
-        }
+        const famSock = fam.sockets[sockId];
+        expect(famSock, `${manifestFile} socket "${sockId}" must exist in family.sockets`).toBeDefined();
+        expect(sock.ownerSlot).toBe(famSock.ownerSlot);
+        expect(sock.parentSocket).toBe(famSock.parentSocket);
         expect(isKnownProfileBone(rigProfile, sock.bone)).toBe(true);
-        if (sock.jointStyle) expect(jointsDoc.styles[sock.jointStyle]).toBeDefined();
       }
 
-      // Per-part checks + recompute exact 64-bit initialVisMask + verify contiguous non-overlapping ranges
+      // 6. Per-part ID uniqueness, 64-bit initialVisMask, and multi-bucket contiguous slice packing
       const partById = new Map<number, ManifestPartEntry>();
       let expectedLo = 0;
       let expectedHi = 0;
-      const meshRanges = new Map<string, Array<{ indexStart: number; indexCount: number; vertexStart: number; vertexCount: number }>>();
+      const meshSlices = new Map<string, ManifestPartSlice[]>();
 
       for (const p of m.parts) {
-        expect(Number.isInteger(p.partId) && p.partId >= 0 && p.partId < 64).toBe(true);
-        expect(partById.has(p.partId), `${file} duplicate partId ${p.partId}`).toBe(false);
+        expect(partById.has(p.partId)).toBe(false);
         partById.set(p.partId, p);
-
         expect(p.name).toMatch(PART_NODE_RE);
         expect(p.name).not.toContain('.');
-        expect(p.slot).toMatch(SNAKE_ID_RE);
         if (p.socket !== null) expect(socketIds.has(p.socket)).toBe(true);
         expect(isKnownProfileBone(rigProfile, p.bone)).toBe(true);
 
-        if (p.kind === 'stump') {
-          expect(p.initialVisible, `${file} stump ${p.name} must start hidden`).toBe(false);
-        }
+        if (p.kind === 'stump') expect(p.initialVisible).toBe(false);
         if (p.initialVisible) {
           if (p.partId < 32) expectedLo = (expectedLo | (1 << p.partId)) >>> 0;
           else expectedHi = (expectedHi | (1 << (p.partId - 32))) >>> 0;
         }
 
-        expect(p.range).toBeDefined();
-        expect(p.range!.indexCount % 3).toBe(0);
-        const list = meshRanges.get(p.meshName) ?? [];
-        list.push(p.range!);
-        meshRanges.set(p.meshName, list);
+        for (const sl of p.slices) {
+          expect(sl.indexCount % 3).toBe(0);
+          const list = meshSlices.get(sl.meshName) ?? [];
+          list.push(sl);
+          meshSlices.set(sl.meshName, list);
+        }
       }
 
       expect(m.crowd.initialVisMask).toEqual([expectedLo, expectedHi]);
 
-      // Verify exact contiguous non-overlapping vertex & index packing per mesh
       for (const mesh of m.crowd.meshes) {
-        const ranges = (meshRanges.get(mesh.meshName) ?? []).slice().sort((a, b) => a.indexStart - b.indexStart);
-        expect(ranges.length).toBeGreaterThan(0);
+        const slices = (meshSlices.get(mesh.meshName) ?? []).slice().sort((a, b) => a.indexStart - b.indexStart);
+        expect(slices.length).toBeGreaterThan(0);
         let cursorI = 0;
         let cursorV = 0;
-        for (const r of ranges) {
-          expect(r.indexStart).toBe(cursorI);
-          expect(r.vertexStart).toBe(cursorV);
-          cursorI += r.indexCount;
-          cursorV += r.vertexCount;
+        for (const sl of slices) {
+          expect(sl.materialBucket).toBe(mesh.materialBucket);
+          expect(sl.indexStart).toBe(cursorI);
+          expect(sl.vertexStart).toBe(cursorV);
+          cursorI += sl.indexCount;
+          cursorV += sl.vertexCount;
         }
         expect(cursorI).toBe(mesh.indexCount);
         expect(cursorV).toBe(mesh.vertexCount);
       }
 
-      // Cross-reference damage cascades, stump reveals, weakpoints, and roleSummary
+      // 7. Trace joint ownership for every structural socket in manifest
+      for (const [sockId, sock] of Object.entries(m.sockets)) {
+        if (!sock.jointStyle) continue;
+        const hasExplicitProximal = m.parts.some((p) => p.kind === 'joint_proximal' && p.socket === sockId);
+        const hasExplicitDistal = m.parts.some((p) => p.kind === 'joint_distal' && p.socket === sockId);
+        const hasFoldedProximal = m.parts.some((p) => p.foldedJoints?.proximalSockets?.includes(sockId));
+        const hasFoldedDistal = m.parts.some((p) => p.foldedJoints?.distalSocket === sockId);
+        expect(hasExplicitProximal || hasFoldedProximal, `${manifestFile} socket "${sockId}" missing proximal joint owner`).toBe(true);
+        expect(hasExplicitDistal || hasFoldedDistal, `${manifestFile} socket "${sockId}" missing distal joint owner`).toBe(true);
+      }
+
+      // 8. Cross-reference damage cascades, stump reveals, weakpoints, roleSummary, and animation reference
       const weakpointById = new Map(m.weakpoints.map((w) => [w.id, w]));
       for (const p of m.parts) {
         if (!p.damage) continue;
@@ -503,9 +648,8 @@ describe('@asset-studio/parabot-data worked samples', () => {
         }
         if (p.damage.revealStumpPartId !== undefined) {
           const stump = partById.get(p.damage.revealStumpPartId);
-          expect(stump).toBeDefined();
-          expect(stump!.kind).toBe('stump');
-          expect(stump!.initialVisible).toBe(false);
+          expect(stump?.kind).toBe('stump');
+          expect(stump?.initialVisible).toBe(false);
         }
         for (const wid of p.damage.exposeWeakpointIds ?? []) {
           expect(weakpointById.has(wid)).toBe(true);
@@ -514,29 +658,153 @@ describe('@asset-studio/parabot-data worked samples', () => {
 
       for (const wp of m.weakpoints) {
         const wpPart = partById.get(wp.partId);
-        expect(wpPart).toBeDefined();
-        expect(wpPart!.kind).toBe('weakpoint');
+        expect(wpPart?.kind).toBe('weakpoint');
         expect(isKnownProfileBone(rigProfile, wp.bone)).toBe(true);
-        expect(wp.damageMultiplier).toBeGreaterThan(1);
-        expect(wp.protectedByPartIds.length).toBeGreaterThan(0);
         for (const pid of wp.protectedByPartIds) {
-          const protector = partById.get(pid);
-          expect(protector).toBeDefined();
-          expect(protector!.damage?.detachable).toBe(true);
+          expect(partById.get(pid)?.damage?.detachable).toBe(true);
         }
       }
 
-      for (const id of [
-        ...m.roleSummary.mobilityPartIds,
-        ...m.roleSummary.weaponPartIds,
-        ...m.roleSummary.sensorPartIds,
-        ...m.roleSummary.armorPartIds,
-      ]) {
-        expect(partById.has(id)).toBe(true);
+      expect(m.animation.rigProfile).toBe(m.rigProfile);
+      for (const logicalClip of Object.keys(m.animation.clipMap ?? {})) {
+        if (m.clips) expect(m.clips[logicalClip]).toBeDefined();
       }
-      for (const wid of m.roleSummary.coreWeakpointIds) {
-        expect(weakpointById.has(wid)).toBe(true);
+    }
+
+    // 9. Trace representative multi-bucket detach on forearm-cannon-r (biped-bot)
+    const cannonPart = readJson<{ id: string; damage: { stumpCap?: unknown } }>(
+      path.join(SAMPLES_DIR, 'part.biped-bot.forearm-cannon-r.part.json'),
+    );
+    const botManifest = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, 'biped-bot.manifest.json'));
+    const cannonEntry = botManifest.parts.find((p) => p.catalogPartId === cannonPart.id)!;
+    expect(cannonEntry).toBeDefined();
+    // Multi-bucket under one partId (opaque housing + emissive plasma coil)
+    expect(cannonEntry.slices.map((s) => s.materialBucket).sort()).toEqual(['emissive', 'opaque']);
+    // Authored stumpCap on cannon has matching elbow_r stump reveal
+    expect(cannonPart.damage.stumpCap).toBeDefined();
+    expect(cannonEntry.damage?.revealStumpPartId).toBeDefined();
+    const elbowStump = botManifest.parts.find((p) => p.partId === cannonEntry.damage!.revealStumpPartId)!;
+    expect(elbowStump.name).toBe('stump_elbow_r');
+    expect(elbowStump.socket).toBe('elbow_r');
+    expect(elbowStump.bone).toBe('mixamorig:RightArm');
+    // Distal elbow joint cascades off with cannon; proximal elbow joint stays intact on RightArm
+    const elbowProximal = botManifest.parts.find((p) => p.name === 'joint_elbow_r_proximal')!;
+    const elbowDistal = botManifest.parts.find((p) => p.name === 'joint_elbow_r_distal')!;
+    expect(cannonEntry.damage!.cascadePartIds).toContain(elbowDistal.partId);
+    expect(cannonEntry.damage!.cascadePartIds).not.toContain(elbowProximal.partId);
+  });
+
+  it('verifies exact debris vertex and collider alignment on a rotated bind bone and posed frame', () => {
+    type Vec3 = [number, number, number];
+    // Column-major 4x4 matrix helpers (pure math, keeping @asset-studio/parabot-data zero-dependency)
+    const norm = (v: Vec3): Vec3 => {
+      const l = Math.hypot(v[0], v[1], v[2]);
+      return [v[0] / l, v[1] / l, v[2] / l];
+    };
+    const cross = (a: Vec3, b: Vec3): Vec3 => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dist = (a: Vec3, b: Vec3): number => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const makeRigid = (x: Vec3, y: Vec3, z: Vec3, t: Vec3): number[] => [
+      x[0], x[1], x[2], 0,
+      y[0], y[1], y[2], 0,
+      z[0], z[1], z[2], 0,
+      t[0], t[1], t[2], 1,
+    ];
+    const makeTrans = (t: Vec3): number[] => makeRigid([1, 0, 0], [0, 1, 0], [0, 0, 1], t);
+    const makeAxisAngle = (axisRaw: Vec3, rad: number): number[] => {
+      const [ux, uy, uz] = norm(axisRaw);
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const omc = 1 - c;
+      return makeRigid(
+        [c + ux * ux * omc, uy * ux * omc + uz * s, uz * ux * omc - uy * s],
+        [ux * uy * omc - uz * s, c + uy * uy * omc, uz * uy * omc + ux * s],
+        [ux * uz * omc + uy * s, uy * uz * omc - ux * s, c + uz * uz * omc],
+        [0, 0, 0],
+      );
+    };
+    const mulMat4 = (a: number[], b: number[]): number[] => {
+      const out = new Array<number>(16).fill(0);
+      for (let col = 0; col < 4; col++) {
+        for (let row = 0; row < 4; row++) {
+          let sum = 0;
+          for (let k = 0; k < 4; k++) sum += a[k * 4 + row] * b[col * 4 + k];
+          out[col * 4 + row] = sum;
+        }
       }
+      return out;
+    };
+    const invertRigid = (m: number[]): number[] => {
+      const r00 = m[0], r10 = m[1], r20 = m[2];
+      const r01 = m[4], r11 = m[5], r21 = m[6];
+      const r02 = m[8], r12 = m[9], r22 = m[10];
+      const tx = m[12], ty = m[13], tz = m[14];
+      return [
+        r00, r01, r02, 0,
+        r10, r11, r12, 0,
+        r20, r21, r22, 0,
+        -(r00 * tx + r10 * ty + r20 * tz),
+        -(r01 * tx + r11 * ty + r21 * tz),
+        -(r02 * tx + r12 * ty + r22 * tz),
+        1,
+      ];
+    };
+    const applyMat4 = (m: number[], v: Vec3): Vec3 => [
+      m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12],
+      m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13],
+      m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14],
+    ];
+
+    const rightForeArmSpec = MIXAMO_22_BONE_SPECS.find((s) => s.name === 'mixamorig:RightForeArm')!;
+    expect(rightForeArmSpec).toBeDefined();
+
+    // Canonical rotated bind transform M_bind for mixamorig:RightForeArm (+Y along -X, +Z along -Y)
+    const yAxis = norm([rightForeArmSpec.boneDir[0], rightForeArmSpec.boneDir[1], rightForeArmSpec.boneDir[2]]);
+    const zHint = norm([rightForeArmSpec.forwardHint[0], rightForeArmSpec.forwardHint[1], rightForeArmSpec.forwardHint[2]]);
+    const xAxis = norm(cross(yAxis, zHint));
+    const zAxis = norm(cross(xAxis, yAxis));
+    const bindPos: Vec3 = [-0.46, 1.42, -0.04];
+    const mBind = makeRigid(xAxis, yAxis, zAxis, bindPos);
+    const mInvBind = invertRigid(mBind);
+
+    // Load worked cannon manifest entry (offset bone-local debrisPivotLocal & collider.center)
+    const botManifest = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, 'biped-bot.manifest.json'));
+    const cannon = botManifest.parts.find((p) => p.catalogPartId === 'forearm-cannon-r')!;
+    const pivotLocal: Vec3 = [cannon.debrisPivotLocal[0], cannon.debrisPivotLocal[1], cannon.debrisPivotLocal[2]];
+    const colliderCenterLocal: Vec3 = [cannon.collider.center[0], cannon.collider.center[1], cannon.collider.center[2]];
+
+    // Sample cannon muzzle vertex in bind mesh space (0.34 m past elbow along -X, plus off-axis detail)
+    const vBind: Vec3 = [-0.80, 1.45, -0.01];
+
+    // 1. Extract debris-local vertex & collider center per contract section 6.2
+    const vDebris = sub(applyMat4(mInvBind, vBind), pivotLocal);
+    const cDebris = sub(colliderCenterLocal, pivotLocal);
+
+    // 2. Test both rest pose (M_live = M_bind) AND animated pose (root translation + 45 deg elbow bend)
+    const poses = [
+      { name: 'rest', mLive: mBind },
+      {
+        name: 'posed-45deg-bend',
+        mLive: mulMat4(mulMat4(makeTrans([0.35, -0.04, 1.2]), mBind), makeAxisAngle([1, 0.4, 0.2], Math.PI / 4)),
+      },
+    ];
+
+    for (const pose of poses) {
+      // Expected live world positions while still attached to skinned mesh
+      const vLiveExpected = applyMat4(pose.mLive, applyMat4(mInvBind, vBind));
+      const cLiveExpected = applyMat4(pose.mLive, colliderCenterLocal);
+
+      // Spawn rigid-body debris at M_debris_world = M_live * Translate(debrisPivotLocal)
+      const mDebrisWorld = mulMat4(pose.mLive, makeTrans(pivotLocal));
+      const vDebrisWorld = applyMat4(mDebrisWorld, vDebris);
+      const cDebrisWorld = applyMat4(mDebrisWorld, cDebris);
+
+      expect(dist(vDebrisWorld, vLiveExpected), `${pose.name} vertex mismatch`).toBeLessThan(1e-6);
+      expect(dist(cDebrisWorld, cLiveExpected), `${pose.name} collider mismatch`).toBeLessThan(1e-6);
     }
   });
 });

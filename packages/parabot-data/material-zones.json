@@ -6,7 +6,13 @@
     "pbrStandardGltf": true,
     "vdtmTexturePipeline": false,
     "vertexWearAttribute": "COLOR_0",
-    "note": "Hard-surface robots and exoskeleton bugs render directly as PBR meshes using material-zone factors + optional vertex-color AO/edge-wear (COLOR_0) or authored GLB textures. Stage 3 vdtm-texture / sprite baking is intentionally excluded."
+    "materialConsolidation": {
+      "mergedDefault": "packed-zone-lut",
+      "lutDimensions": [16, 1],
+      "opaqueBucketMesh": "parabot_opaque",
+      "emissiveBucketMesh": "parabot_emissive",
+      "note": "In merged export mode, all opaque material zones pack into ONE single-primitive glTF material (parabot_opaque) via a 16x1 NEAREST baseColor + metallicRoughness LUT texture so distinct roughness/metalness values stay intact in 1 draw call while leaving COLOR_0 free for vertex-color AO/edge-wear. Emissive zones pack into at most ONE additional single-primitive material (parabot_emissive) for 2 draw calls total. External parts opting into preserveAuthoredMaterials=true emit one additional custom single-primitive mesh per distinct authored glTF material."
+    }
   },
   "domains": {
     "robot": {
@@ -14,32 +20,37 @@
         "primaryArmor": {
           "label": "Primary Armor",
           "materialBucket": "opaque",
+          "lutIndex": 0,
           "description": "Painted/enamel exterior chassis & armor plating.",
           "defaults": { "color": "#c88a2e", "roughness": 0.42, "metalness": 0.35, "emissive": "#000000", "emissiveIntensity": 0 }
         },
         "secondaryTrim": {
           "label": "Secondary Trim",
           "materialBucket": "opaque",
+          "lutIndex": 1,
           "description": "Accent stripes, hazard markings, yoke housings, and panel bevels.",
           "defaults": { "color": "#3a4048", "roughness": 0.5, "metalness": 0.45, "emissive": "#000000", "emissiveIntensity": 0 }
         },
         "frameJoints": {
           "label": "Frame & Joints",
           "materialBucket": "opaque",
+          "lutIndex": 2,
           "description": "Bare gunmetal/steel chassis struts, ball gimbals, pistons, and clevis hardware.",
           "defaults": { "color": "#555c66", "roughness": 0.34, "metalness": 0.85, "emissive": "#000000", "emissiveIntensity": 0 }
-        },
-        "emissiveOptics": {
-          "label": "Emissive Optics & Core",
-          "materialBucket": "emissive",
-          "description": "Visors, sensor lenses, reactor cores, and exhaust heat vents.",
-          "defaults": { "color": "#1c2630", "roughness": 0.18, "metalness": 0.1, "emissive": "#2de2ff", "emissiveIntensity": 2.2 }
         },
         "stumpInterior": {
           "label": "Sheared Conduit Stump",
           "materialBucket": "opaque",
+          "lutIndex": 3,
           "description": "Non-gore recessed sheared servo rings, copper coils, and severed conduits revealed on detach.",
           "defaults": { "color": "#2f333a", "roughness": 0.48, "metalness": 0.78, "emissive": "#ff7a1a", "emissiveIntensity": 0.45 }
+        },
+        "emissiveOptics": {
+          "label": "Emissive Optics & Core",
+          "materialBucket": "emissive",
+          "lutIndex": 8,
+          "description": "Visors, sensor lenses, reactor cores, plasma coils, and exhaust heat vents.",
+          "defaults": { "color": "#1c2630", "roughness": 0.18, "metalness": 0.1, "emissive": "#2de2ff", "emissiveIntensity": 2.2 }
         }
       }
     },
@@ -48,32 +59,37 @@
         "dorsalChitin": {
           "label": "Dorsal Chitin",
           "materialBucket": "opaque",
+          "lutIndex": 0,
           "description": "Hard matte or iridescent dorsal carapace shells and leg armor segments.",
           "defaults": { "color": "#2b5e3f", "roughness": 0.32, "metalness": 0.22, "emissive": "#000000", "emissiveIntensity": 0 }
         },
         "ventralPlates": {
           "label": "Ventral Plates",
           "materialBucket": "opaque",
+          "lutIndex": 1,
           "description": "Paler underside sternites, inner chitin cuffs, and segmented belly plates.",
           "defaults": { "color": "#6f7b58", "roughness": 0.52, "metalness": 0.08, "emissive": "#000000", "emissiveIntensity": 0 }
         },
         "jointMembrane": {
           "label": "Joint Membrane",
           "materialBucket": "opaque",
+          "lutIndex": 2,
           "description": "Dark leathery arthrodial membrane rings and condyles.",
           "defaults": { "color": "#25211e", "roughness": 0.68, "metalness": 0.04, "emissive": "#000000", "emissiveIntensity": 0 }
-        },
-        "emissiveAccents": {
-          "label": "Bioluminescent Accents",
-          "materialBucket": "emissive",
-          "description": "Glowing compound eyes, dorsal warning stripes, and exposed weakpoint sacs.",
-          "defaults": { "color": "#243818", "roughness": 0.24, "metalness": 0.05, "emissive": "#8cff3b", "emissiveIntensity": 2.0 }
         },
         "stumpInterior": {
           "label": "Sealed Chitin Socket",
           "materialBucket": "opaque",
+          "lutIndex": 3,
           "description": "Dry sealed inner exocuticle cup with subtle luminescent vent (strictly non-gore).",
           "defaults": { "color": "#3d352d", "roughness": 0.62, "metalness": 0.06, "emissive": "#5ad642", "emissiveIntensity": 0.35 }
+        },
+        "emissiveAccents": {
+          "label": "Bioluminescent Accents",
+          "materialBucket": "emissive",
+          "lutIndex": 8,
+          "description": "Glowing compound eyes, dorsal warning stripes, and exposed weakpoint sacs.",
+          "defaults": { "color": "#243818", "roughness": 0.24, "metalness": 0.05, "emissive": "#8cff3b", "emissiveIntensity": 2.0 }
         }
       }
     }

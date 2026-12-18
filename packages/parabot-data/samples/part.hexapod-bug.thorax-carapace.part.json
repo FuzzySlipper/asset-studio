@@ -56,7 +56,7 @@
     "cascadeChildren": false,
     "debrisMode": "whole-subtree",
     "massKg": 18.0,
-    "debrisPivotOffset": [0, 0, 0],
+    "debrisPivotLocal": [0, 0, 0],
     "vfxTag": "chitin-shatter",
     "sfxTag": "chitin-crack",
     "exposeWeakpoint": {

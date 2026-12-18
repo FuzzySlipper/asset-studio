@@ -11,154 +11,256 @@
   "crowd": {
     "partIdAttribute": "_PARABOT_PART_ID",
     "maxParts": 64,
-    "partCount": 16,
+    "partCount": 22,
     "drawCallCount": 2,
-    "initialVisMask": [36863, 0],
+    "materialConsolidation": "packed-zone-lut",
+    "jointRepresentation": "folded-into-owner",
+    "initialVisMask": [2359295, 0],
     "meshes": [
-      { "meshName": "parabot_opaque", "materialBucket": "opaque", "vertexCount": 1720, "indexCount": 7740 },
-      { "meshName": "parabot_emissive", "materialBucket": "emissive", "vertexCount": 64, "indexCount": 288 }
+      {
+        "meshName": "parabot_opaque",
+        "materialBucket": "opaque",
+        "primitiveCount": 1,
+        "vertexCount": 1940,
+        "indexCount": 8730,
+        "zones": ["dorsalChitin", "ventralPlates", "jointMembrane", "stumpInterior"]
+      },
+      {
+        "meshName": "parabot_emissive",
+        "materialBucket": "emissive",
+        "primitiveCount": 1,
+        "vertexCount": 84,
+        "indexCount": 378,
+        "zones": ["emissiveAccents"]
+      }
     ]
   },
   "sockets": {
-    "neck": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0, 0.3, 0.19], "localOffset": [0, 0.02, 0.19], "jointStyle": "socket-condyle", "role": "structural" },
-    "thorax_back": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0, 0.29, -0.17], "localOffset": [0, 0.01, -0.17], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "pedipalp_l": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0.09, 0.26, 0.16], "localOffset": [0.09, -0.02, 0.16], "jointStyle": "chitin-overlap-collar", "role": "weapon" },
-    "pedipalp_r": { "parentSocket": null, "bone": "pelvis", "worldPosition": [-0.09, 0.26, 0.16], "localOffset": [-0.09, -0.02, 0.16], "jointStyle": "chitin-overlap-collar", "role": "weapon" },
-    "leg_01_hip_l": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0.11, 0.25, 0.11], "localOffset": [0.11, -0.03, 0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "leg_01_hip_r": { "parentSocket": null, "bone": "pelvis", "worldPosition": [-0.11, 0.25, 0.11], "localOffset": [-0.11, -0.03, 0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "leg_02_hip_l": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0.12, 0.25, 0.0], "localOffset": [0.12, -0.03, 0.0], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "leg_02_hip_r": { "parentSocket": null, "bone": "pelvis", "worldPosition": [-0.12, 0.25, 0.0], "localOffset": [-0.12, -0.03, 0.0], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "leg_03_hip_l": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0.11, 0.25, -0.11], "localOffset": [0.11, -0.03, -0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "leg_03_hip_r": { "parentSocket": null, "bone": "pelvis", "worldPosition": [-0.11, 0.25, -0.11], "localOffset": [-0.11, -0.03, -0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
-    "carapace_dorsal": { "parentSocket": null, "bone": "pelvis", "worldPosition": [0, 0.37, 0.0], "localOffset": [0, 0.09, 0.0], "role": "armor" }
+    "neck": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0, 0.3, 0.19], "localOffset": [0, 0.02, 0.19], "jointStyle": "socket-condyle", "role": "structural" },
+    "thorax_back": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0, 0.29, -0.17], "localOffset": [0, 0.01, -0.17], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "pedipalp_l": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0.09, 0.26, 0.16], "localOffset": [0.09, -0.02, 0.16], "jointStyle": "chitin-overlap-collar", "role": "weapon" },
+    "pedipalp_r": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [-0.09, 0.26, 0.16], "localOffset": [-0.09, -0.02, 0.16], "jointStyle": "chitin-overlap-collar", "role": "weapon" },
+    "leg_01_hip_l": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0.11, 0.25, 0.11], "localOffset": [0.11, -0.03, 0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "leg_01_knee_l": { "parentSocket": "leg_01_hip_l", "ownerSlot": "leg_01_upper_l", "bone": "leg_01_femur_l", "worldPosition": [0.28, 0.38, 0.22], "localOffset": [0, 0.24, 0], "jointStyle": "segmented-membrane-bellows", "role": "structural" },
+    "leg_01_hip_r": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [-0.11, 0.25, 0.11], "localOffset": [-0.11, -0.03, 0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "leg_01_knee_r": { "parentSocket": "leg_01_hip_r", "ownerSlot": "leg_01_upper_r", "bone": "leg_01_femur_r", "worldPosition": [-0.28, 0.38, 0.22], "localOffset": [0, 0.24, 0], "jointStyle": "segmented-membrane-bellows", "role": "structural" },
+    "leg_02_hip_l": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0.12, 0.25, 0.0], "localOffset": [0.12, -0.03, 0.0], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "leg_02_knee_l": { "parentSocket": "leg_02_hip_l", "ownerSlot": "leg_02_upper_l", "bone": "leg_02_femur_l", "worldPosition": [0.3, 0.38, 0.0], "localOffset": [0, 0.24, 0], "jointStyle": "segmented-membrane-bellows", "role": "structural" },
+    "leg_02_hip_r": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [-0.12, 0.25, 0.0], "localOffset": [-0.12, -0.03, 0.0], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "leg_02_knee_r": { "parentSocket": "leg_02_hip_r", "ownerSlot": "leg_02_upper_r", "bone": "leg_02_femur_r", "worldPosition": [-0.3, 0.38, 0.0], "localOffset": [0, 0.24, 0], "jointStyle": "segmented-membrane-bellows", "role": "structural" },
+    "leg_03_hip_l": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0.11, 0.25, -0.11], "localOffset": [0.11, -0.03, -0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "leg_03_knee_l": { "parentSocket": "leg_03_hip_l", "ownerSlot": "leg_03_upper_l", "bone": "leg_03_femur_l", "worldPosition": [0.28, 0.38, -0.22], "localOffset": [0, 0.24, 0], "jointStyle": "segmented-membrane-bellows", "role": "structural" },
+    "leg_03_hip_r": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [-0.11, 0.25, -0.11], "localOffset": [-0.11, -0.03, -0.11], "jointStyle": "chitin-overlap-collar", "role": "structural" },
+    "leg_03_knee_r": { "parentSocket": "leg_03_hip_r", "ownerSlot": "leg_03_upper_r", "bone": "leg_03_femur_r", "worldPosition": [-0.28, 0.38, -0.22], "localOffset": [0, 0.24, 0], "jointStyle": "segmented-membrane-bellows", "role": "structural" },
+    "carapace_dorsal": { "parentSocket": null, "ownerSlot": "thorax", "bone": "pelvis", "worldPosition": [0, 0.37, 0.0], "localOffset": [0, 0.09, 0.0], "role": "armor" }
   },
   "parts": [
     {
-      "partId": 0, "name": "part_thorax", "catalogPartId": "thorax-hexapod-carapace", "slot": "thorax", "socket": null, "bone": "pelvis", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 0, "indexCount": 810, "vertexStart": 0, "vertexCount": 180 },
+      "partId": 0, "name": "part_thorax", "catalogPartId": "thorax-hexapod-carapace", "slot": "thorax", "socket": null, "bone": "pelvis", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 0, "indexCount": 810, "vertexStart": 0, "vertexCount": 180 }],
+      "foldedJoints": {
+        "proximalSockets": [
+          "neck", "thorax_back", "pedipalp_l", "pedipalp_r",
+          "leg_01_hip_l", "leg_01_hip_r", "leg_02_hip_l", "leg_02_hip_r", "leg_03_hip_l", "leg_03_hip_r"
+        ]
+      },
       "collider": { "shape": "box", "center": [0, 0, 0], "halfExtents": [0.13, 0.09, 0.19] },
-      "debrisPivotOffset": [0, 0.28, 0], "massKg": 18.0,
+      "debrisPivotLocal": [0, 0, 0], "massKg": 18.0,
       "damage": { "detachable": false, "roleTag": "chassis", "armorTier": "medium", "hpRatio": 1.0, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree" }
     },
     {
-      "partId": 1, "name": "part_head", "catalogPartId": "head-mandible-bug", "slot": "head", "socket": "neck", "bone": "head", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 810, "indexCount": 540, "vertexStart": 180, "vertexCount": 120 },
+      "partId": 1, "name": "part_head", "catalogPartId": "head-mandible-bug", "slot": "head", "socket": "neck", "bone": "head", "kind": "structural", "initialVisible": true,
+      "slices": [
+        { "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 810, "indexCount": 450, "vertexStart": 180, "vertexCount": 100 },
+        { "meshName": "parabot_emissive", "materialBucket": "emissive", "indexStart": 0, "indexCount": 90, "vertexStart": 0, "vertexCount": 20 }
+      ],
+      "foldedJoints": { "distalSocket": "neck" },
       "collider": { "shape": "sphere", "center": [0, 0.06, 0], "radius": 0.09 },
-      "debrisPivotOffset": [0, 0.29, 0.27], "massKg": 4.2,
-      "damage": { "detachable": true, "roleTag": "sensor", "armorTier": "light", "hpRatio": 0.2, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 12, "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "debrisPivotLocal": [0, 0.06, 0], "massKg": 4.2,
+      "damage": { "detachable": true, "roleTag": "sensor", "armorTier": "light", "hpRatio": 0.2, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 18, "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 2, "name": "part_abdomen", "catalogPartId": "abdomen-segmented", "slot": "abdomen", "socket": "thorax_back", "bone": "abdomen_01", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 1350, "indexCount": 810, "vertexStart": 300, "vertexCount": 180 },
+      "partId": 2, "name": "part_abdomen", "catalogPartId": "abdomen-segmented", "slot": "abdomen", "socket": "thorax_back", "bone": "abdomen_01", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 1260, "indexCount": 810, "vertexStart": 280, "vertexCount": 180 }],
+      "foldedJoints": { "distalSocket": "thorax_back" },
       "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.12, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [0, 0.31, -0.35], "massKg": 12.0,
+      "debrisPivotLocal": [0, 0.18, 0], "massKg": 12.0,
       "damage": { "detachable": true, "roleTag": "appendage", "armorTier": "medium", "hpRatio": 0.32, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "biolum-dust", "sfxTag": "chitin-crack" }
     },
     {
-      "partId": 3, "name": "part_forelimb_l", "catalogPartId": "forelimb-scythe-l", "slot": "forelimb_l", "socket": "pedipalp_l", "bone": "pedipalp_01_l", "kind": "weapon", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 2160, "indexCount": 495, "vertexStart": 480, "vertexCount": 110 },
+      "partId": 3, "name": "part_forelimb_l", "catalogPartId": "forelimb-scythe-l", "slot": "forelimb_l", "socket": "pedipalp_l", "bone": "pedipalp_01_l", "kind": "weapon", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 2070, "indexCount": 495, "vertexStart": 460, "vertexCount": 110 }],
+      "foldedJoints": { "distalSocket": "pedipalp_l" },
       "collider": { "shape": "capsule", "center": [0, 0.16, 0], "radius": 0.045, "height": 0.32, "axis": "y" },
-      "debrisPivotOffset": [0.16, 0.26, 0.32], "massKg": 3.5,
-      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "medium", "hpRatio": 0.18, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 13, "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "debrisPivotLocal": [0, 0.16, 0], "massKg": 3.5,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "medium", "hpRatio": 0.18, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 19, "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 4, "name": "part_forelimb_r", "catalogPartId": "forelimb-pincer-r", "slot": "forelimb_r", "socket": "pedipalp_r", "bone": "pedipalp_01_r", "kind": "weapon", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 2655, "indexCount": 540, "vertexStart": 590, "vertexCount": 120 },
+      "partId": 4, "name": "part_forelimb_r", "catalogPartId": "forelimb-pincer-r", "slot": "forelimb_r", "socket": "pedipalp_r", "bone": "pedipalp_01_r", "kind": "weapon", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 2565, "indexCount": 540, "vertexStart": 570, "vertexCount": 120 }],
+      "foldedJoints": { "distalSocket": "pedipalp_r" },
       "collider": { "shape": "capsule", "center": [0, 0.16, 0], "radius": 0.055, "height": 0.32, "axis": "y" },
-      "debrisPivotOffset": [-0.16, 0.26, 0.32], "massKg": 4.8,
-      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "heavy", "hpRatio": 0.24, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 14, "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "debrisPivotLocal": [0, 0.16, 0], "massKg": 4.8,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "heavy", "hpRatio": 0.24, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 20, "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 5, "name": "part_leg_01_l", "catalogPartId": "bug-leg-femur-l", "slot": "leg_01_upper_l", "socket": "leg_01_hip_l", "bone": "leg_01_femur_l", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 3195, "indexCount": 540, "vertexStart": 710, "vertexCount": 120 },
-      "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.04, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [0.28, 0.25, 0.22], "massKg": 2.4,
-      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "partId": 5, "name": "part_leg_01_upper_l", "catalogPartId": "bug-leg-femur-l", "slot": "leg_01_upper_l", "socket": "leg_01_hip_l", "bone": "leg_01_femur_l", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 3105, "indexCount": 360, "vertexStart": 690, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_01_hip_l", "proximalSockets": ["leg_01_knee_l"] },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.036, "height": 0.24, "axis": "y" },
+      "debrisPivotLocal": [0, 0.12, 0], "massKg": 1.3,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": true, "cascadePartIds": [6], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 6, "name": "part_leg_01_r", "catalogPartId": "bug-leg-femur-r", "slot": "leg_01_upper_r", "socket": "leg_01_hip_r", "bone": "leg_01_femur_r", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 3735, "indexCount": 540, "vertexStart": 830, "vertexCount": 120 },
-      "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.04, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [-0.28, 0.25, 0.22], "massKg": 2.4,
-      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "partId": 6, "name": "part_leg_01_lower_l", "catalogPartId": "bug-leg-tibia-l", "slot": "leg_01_lower_l", "socket": "leg_01_knee_l", "bone": "leg_01_tibia_l", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 3465, "indexCount": 360, "vertexStart": 770, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_01_knee_l" },
+      "collider": { "shape": "capsule", "center": [0, 0.19, 0], "radius": 0.028, "height": 0.38, "axis": "y" },
+      "debrisPivotLocal": [0, 0.19, 0], "massKg": 1.1,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.1, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 7, "name": "part_leg_02_l", "catalogPartId": "bug-leg-femur-l", "slot": "leg_02_upper_l", "socket": "leg_02_hip_l", "bone": "leg_02_femur_l", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 4275, "indexCount": 540, "vertexStart": 950, "vertexCount": 120 },
-      "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.04, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [0.3, 0.25, 0.0], "massKg": 2.4,
-      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "partId": 7, "name": "part_leg_01_upper_r", "catalogPartId": "bug-leg-femur-r", "slot": "leg_01_upper_r", "socket": "leg_01_hip_r", "bone": "leg_01_femur_r", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 3825, "indexCount": 360, "vertexStart": 850, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_01_hip_r", "proximalSockets": ["leg_01_knee_r"] },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.036, "height": 0.24, "axis": "y" },
+      "debrisPivotLocal": [0, 0.12, 0], "massKg": 1.3,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": true, "cascadePartIds": [8], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 8, "name": "part_leg_02_r", "catalogPartId": "bug-leg-femur-r", "slot": "leg_02_upper_r", "socket": "leg_02_hip_r", "bone": "leg_02_femur_r", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 4815, "indexCount": 540, "vertexStart": 1070, "vertexCount": 120 },
-      "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.04, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [-0.3, 0.25, 0.0], "massKg": 2.4,
-      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "partId": 8, "name": "part_leg_01_lower_r", "catalogPartId": "bug-leg-tibia-r", "slot": "leg_01_lower_r", "socket": "leg_01_knee_r", "bone": "leg_01_tibia_r", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 4185, "indexCount": 360, "vertexStart": 930, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_01_knee_r" },
+      "collider": { "shape": "capsule", "center": [0, 0.19, 0], "radius": 0.028, "height": 0.38, "axis": "y" },
+      "debrisPivotLocal": [0, 0.19, 0], "massKg": 1.1,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.1, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 9, "name": "part_leg_03_l", "catalogPartId": "bug-leg-femur-l", "slot": "leg_03_upper_l", "socket": "leg_03_hip_l", "bone": "leg_03_femur_l", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 5355, "indexCount": 540, "vertexStart": 1190, "vertexCount": 120 },
-      "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.04, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [0.28, 0.25, -0.22], "massKg": 2.4,
-      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "partId": 9, "name": "part_leg_02_upper_l", "catalogPartId": "bug-leg-femur-l", "slot": "leg_02_upper_l", "socket": "leg_02_hip_l", "bone": "leg_02_femur_l", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 4545, "indexCount": 360, "vertexStart": 1010, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_02_hip_l", "proximalSockets": ["leg_02_knee_l"] },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.036, "height": 0.24, "axis": "y" },
+      "debrisPivotLocal": [0, 0.12, 0], "massKg": 1.3,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": true, "cascadePartIds": [10], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 10, "name": "part_leg_03_r", "catalogPartId": "bug-leg-femur-r", "slot": "leg_03_upper_r", "socket": "leg_03_hip_r", "bone": "leg_03_femur_r", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 5895, "indexCount": 540, "vertexStart": 1310, "vertexCount": 120 },
-      "collider": { "shape": "capsule", "center": [0, 0.18, 0], "radius": 0.04, "height": 0.36, "axis": "y" },
-      "debrisPivotOffset": [-0.28, 0.25, -0.22], "massKg": 2.4,
-      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+      "partId": 10, "name": "part_leg_02_lower_l", "catalogPartId": "bug-leg-tibia-l", "slot": "leg_02_lower_l", "socket": "leg_02_knee_l", "bone": "leg_02_tibia_l", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 4905, "indexCount": 360, "vertexStart": 1090, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_02_knee_l" },
+      "collider": { "shape": "capsule", "center": [0, 0.19, 0], "radius": 0.028, "height": 0.38, "axis": "y" },
+      "debrisPivotLocal": [0, 0.19, 0], "massKg": 1.1,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.1, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
     },
     {
-      "partId": 11, "name": "armor_carapace_dorsal", "catalogPartId": "carapace-dorsal-plated", "slot": "carapace_dorsal", "socket": "carapace_dorsal", "bone": "pelvis", "kind": "armor", "meshName": "parabot_opaque", "initialVisible": true,
-      "range": { "indexStart": 6435, "indexCount": 630, "vertexStart": 1430, "vertexCount": 140 },
+      "partId": 11, "name": "part_leg_02_upper_r", "catalogPartId": "bug-leg-femur-r", "slot": "leg_02_upper_r", "socket": "leg_02_hip_r", "bone": "leg_02_femur_r", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 5265, "indexCount": 360, "vertexStart": 1170, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_02_hip_r", "proximalSockets": ["leg_02_knee_r"] },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.036, "height": 0.24, "axis": "y" },
+      "debrisPivotLocal": [0, 0.12, 0], "massKg": 1.3,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": true, "cascadePartIds": [12], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+    },
+    {
+      "partId": 12, "name": "part_leg_02_lower_r", "catalogPartId": "bug-leg-tibia-r", "slot": "leg_02_lower_r", "socket": "leg_02_knee_r", "bone": "leg_02_tibia_r", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 5625, "indexCount": 360, "vertexStart": 1250, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_02_knee_r" },
+      "collider": { "shape": "capsule", "center": [0, 0.19, 0], "radius": 0.028, "height": 0.38, "axis": "y" },
+      "debrisPivotLocal": [0, 0.19, 0], "massKg": 1.1,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.1, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+    },
+    {
+      "partId": 13, "name": "part_leg_03_upper_l", "catalogPartId": "bug-leg-femur-l", "slot": "leg_03_upper_l", "socket": "leg_03_hip_l", "bone": "leg_03_femur_l", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 5985, "indexCount": 360, "vertexStart": 1330, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_03_hip_l", "proximalSockets": ["leg_03_knee_l"] },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.036, "height": 0.24, "axis": "y" },
+      "debrisPivotLocal": [0, 0.12, 0], "massKg": 1.3,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": true, "cascadePartIds": [14], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+    },
+    {
+      "partId": 14, "name": "part_leg_03_lower_l", "catalogPartId": "bug-leg-tibia-l", "slot": "leg_03_lower_l", "socket": "leg_03_knee_l", "bone": "leg_03_tibia_l", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 6345, "indexCount": 360, "vertexStart": 1410, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_03_knee_l" },
+      "collider": { "shape": "capsule", "center": [0, 0.19, 0], "radius": 0.028, "height": 0.38, "axis": "y" },
+      "debrisPivotLocal": [0, 0.19, 0], "massKg": 1.1,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.1, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+    },
+    {
+      "partId": 15, "name": "part_leg_03_upper_r", "catalogPartId": "bug-leg-femur-r", "slot": "leg_03_upper_r", "socket": "leg_03_hip_r", "bone": "leg_03_femur_r", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 6705, "indexCount": 360, "vertexStart": 1490, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_03_hip_r", "proximalSockets": ["leg_03_knee_r"] },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.036, "height": 0.24, "axis": "y" },
+      "debrisPivotLocal": [0, 0.12, 0], "massKg": 1.3,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.14, "cascadeChildren": true, "cascadePartIds": [16], "debrisMode": "shatter-children", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+    },
+    {
+      "partId": 16, "name": "part_leg_03_lower_r", "catalogPartId": "bug-leg-tibia-r", "slot": "leg_03_lower_r", "socket": "leg_03_knee_r", "bone": "leg_03_tibia_r", "kind": "structural", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 7065, "indexCount": 360, "vertexStart": 1570, "vertexCount": 80 }],
+      "foldedJoints": { "distalSocket": "leg_03_knee_r" },
+      "collider": { "shape": "capsule", "center": [0, 0.19, 0], "radius": 0.028, "height": 0.38, "axis": "y" },
+      "debrisPivotLocal": [0, 0.19, 0], "massKg": 1.1,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "light", "hpRatio": 0.1, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "chitin-snap" }
+    },
+    {
+      "partId": 17, "name": "armor_carapace_dorsal", "catalogPartId": "carapace-dorsal-plated", "slot": "carapace_dorsal", "socket": "carapace_dorsal", "bone": "pelvis", "kind": "armor", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 7425, "indexCount": 630, "vertexStart": 1650, "vertexCount": 140 }],
       "collider": { "shape": "box", "center": [0, 0.1, 0], "halfExtents": [0.14, 0.04, 0.18] },
-      "debrisPivotOffset": [0, 0.38, 0], "massKg": 4.5,
+      "debrisPivotLocal": [0, 0.1, 0], "massKg": 4.5,
       "damage": { "detachable": true, "roleTag": "armor", "armorTier": "heavy", "hpRatio": 0.25, "cascadeChildren": false, "cascadePartIds": [], "exposeWeakpointIds": ["core_thorax_sac"], "debrisMode": "whole-subtree", "vfxTag": "chitin-shatter", "sfxTag": "carapace-pop" }
     },
     {
-      "partId": 12, "name": "stump_neck", "slot": "head", "socket": "neck", "bone": "pelvis", "kind": "stump", "meshName": "parabot_opaque", "initialVisible": false,
-      "range": { "indexStart": 7065, "indexCount": 225, "vertexStart": 1570, "vertexCount": 50 },
+      "partId": 18, "name": "stump_neck", "slot": "head", "socket": "neck", "bone": "pelvis", "kind": "stump", "initialVisible": false,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 8055, "indexCount": 225, "vertexStart": 1790, "vertexCount": 50 }],
       "collider": { "shape": "sphere", "center": [0, 0.02, 0.17], "radius": 0.04 },
-      "debrisPivotOffset": [0, 0.3, 0.17], "massKg": 0.3
+      "debrisPivotLocal": [0, 0.02, 0.17], "massKg": 0.3
     },
     {
-      "partId": 13, "name": "stump_pedipalp_l", "slot": "forelimb_l", "socket": "pedipalp_l", "bone": "pelvis", "kind": "stump", "meshName": "parabot_opaque", "initialVisible": false,
-      "range": { "indexStart": 7290, "indexCount": 225, "vertexStart": 1620, "vertexCount": 50 },
+      "partId": 19, "name": "stump_pedipalp_l", "slot": "forelimb_l", "socket": "pedipalp_l", "bone": "pelvis", "kind": "stump", "initialVisible": false,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 8280, "indexCount": 225, "vertexStart": 1840, "vertexCount": 50 }],
       "collider": { "shape": "sphere", "center": [0.085, -0.02, 0.15], "radius": 0.032 },
-      "debrisPivotOffset": [0.085, 0.26, 0.15], "massKg": 0.2
+      "debrisPivotLocal": [0.085, -0.02, 0.15], "massKg": 0.2
     },
     {
-      "partId": 14, "name": "stump_pedipalp_r", "slot": "forelimb_r", "socket": "pedipalp_r", "bone": "pelvis", "kind": "stump", "meshName": "parabot_opaque", "initialVisible": false,
-      "range": { "indexStart": 7515, "indexCount": 225, "vertexStart": 1670, "vertexCount": 50 },
+      "partId": 20, "name": "stump_pedipalp_r", "slot": "forelimb_r", "socket": "pedipalp_r", "bone": "pelvis", "kind": "stump", "initialVisible": false,
+      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 8505, "indexCount": 225, "vertexStart": 1890, "vertexCount": 50 }],
       "collider": { "shape": "sphere", "center": [-0.085, -0.02, 0.15], "radius": 0.032 },
-      "debrisPivotOffset": [-0.085, 0.26, 0.15], "massKg": 0.2
+      "debrisPivotLocal": [-0.085, -0.02, 0.15], "massKg": 0.2
     },
     {
-      "partId": 15, "name": "weakpoint_core_thorax_sac", "slot": "thorax", "socket": "carapace_dorsal", "bone": "pelvis", "kind": "weakpoint", "meshName": "parabot_emissive", "initialVisible": true,
-      "range": { "indexStart": 0, "indexCount": 288, "vertexStart": 0, "vertexCount": 64 },
+      "partId": 21, "name": "weakpoint_core_thorax_sac", "slot": "thorax", "socket": "carapace_dorsal", "bone": "pelvis", "kind": "weakpoint", "initialVisible": true,
+      "slices": [{ "meshName": "parabot_emissive", "materialBucket": "emissive", "indexStart": 90, "indexCount": 288, "vertexStart": 20, "vertexCount": 64 }],
       "collider": { "shape": "sphere", "center": [0, 0.072, -0.01], "radius": 0.055 },
-      "debrisPivotOffset": [0, 0.352, -0.01], "massKg": 1.2
+      "debrisPivotLocal": [0, 0.072, -0.01], "massKg": 1.2
     }
   ],
   "weakpoints": [
     {
       "id": "core_thorax_sac",
-      "partId": 15,
+      "partId": 21,
       "bone": "pelvis",
-      "protectedByPartIds": [11],
+      "protectedByPartIds": [17],
       "damageMultiplier": 2.25,
       "collider": { "shape": "sphere", "center": [0, 0.072, -0.01], "radius": 0.055 },
       "vfxTag": "biolum-dust"
     }
   ],
   "roleSummary": {
-    "mobilityPartIds": [5, 6, 7, 8, 9, 10],
+    "mobilityPartIds": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     "weaponPartIds": [3, 4],
     "sensorPartIds": [1],
-    "armorPartIds": [11],
+    "armorPartIds": [17],
     "coreWeakpointIds": ["core_thorax_sac"]
+  },
+  "animation": {
+    "mode": "external-manifest",
+    "rigProfile": "arachnid-v1",
+    "manifestSchema": "paracritter-manifest/1",
+    "manifestUri": "./animations/mantis-skitterer-01.creature-manifest.json",
+    "clipPackUri": "./animations/mantis-skitterer-01.clips.glb",
+    "clipMap": {
+      "rest": "rest",
+      "idle": "idle",
+      "walk": "walk",
+      "run": "run"
+    }
   },
   "clips": {
     "rest": { "seconds": 1.0, "loops": false, "plantsFeet": true, "source": "declarative-gait" },

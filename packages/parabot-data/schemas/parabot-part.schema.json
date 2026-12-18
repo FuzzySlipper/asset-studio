@@ -3,7 +3,7 @@
   "$id": "https://asset-studio.local/schemas/parabot-part/1",
   "title": "Parabot Modular Part Definition (parabot-part/1)",
   "description": "Unified socket-mounted part definition shared identically by sand3d-compiled GLBs, imported sculpted/AI/Dust GLBs, and procedural @asset-studio/proc-mesh modules.",
-  "$comment": "Semantic invariants enforced by validators: (1) All socket IDs, slot IDs, and weakpoint IDs follow ^[a-z][a-z0-9_]*$ (no dots); (2) attachTo is null only for root chassis/pelvis/thorax slots; (3) jointStyle references a valid style in parabot-joints/1; (4) every materialZoneMap target references a canonical zone in parabot-material-zones/1; (5) recessed stumpCap depth stays inside the parent socket envelope so generic glTF viewers show zero poke-through.",
+  "$comment": "Semantic invariants enforced by validators: (1) All socket IDs, slot IDs, and weakpoint IDs follow ^[a-z][a-z0-9_]*$ (no dots); (2) attachTo is null only for root chassis/pelvis/thorax slots; (3) jointStyle references a valid style in parabot-joints/1; (4) every materialZoneMap target references a canonical zone in parabot-material-zones/1; (5) stumpCap.recessedDepthM is strictly > 0 so recessed stumps sit inside the parent socket envelope with zero poke-through in generic glTF viewers.",
   "type": "object",
   "required": [
     "schema",
@@ -27,6 +27,12 @@
       "minItems": 3,
       "maxItems": 3
     },
+    "positiveVec3": {
+      "type": "array",
+      "items": { "type": "number", "exclusiveMinimum": 0 },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "transform": {
       "type": "object",
       "required": ["position"],
@@ -34,7 +40,7 @@
       "properties": {
         "position": { "$ref": "#/$defs/vec3" },
         "rotationDeg": { "$ref": "#/$defs/vec3" },
-        "scale": { "$ref": "#/$defs/vec3" }
+        "scale": { "$ref": "#/$defs/positiveVec3" }
       }
     },
     "collider": {
@@ -45,7 +51,7 @@
       "properties": {
         "shape": { "enum": ["box", "capsule", "sphere"] },
         "center": { "$ref": "#/$defs/vec3" },
-        "halfExtents": { "$ref": "#/$defs/vec3" },
+        "halfExtents": { "$ref": "#/$defs/positiveVec3" },
         "radius": { "type": "number", "exclusiveMinimum": 0 },
         "height": { "type": "number", "exclusiveMinimum": 0 },
         "axis": { "enum": ["x", "y", "z"] },
@@ -230,12 +236,16 @@
         "cascadeChildren": { "type": "boolean" },
         "debrisMode": { "enum": ["whole-subtree", "shatter-children"] },
         "massKg": { "type": "number", "exclusiveMinimum": 0 },
-        "debrisPivotOffset": { "$ref": "#/$defs/vec3" },
+        "debrisPivotLocal": {
+          "$ref": "#/$defs/vec3",
+          "description": "Center-of-mass / rigid-body pivot offset in the part's owning bone-local frame (metres), matching collider.center coordinates."
+        },
         "vfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
         "sfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
         "stumpCap": {
           "type": "object",
-          "required": ["kind", "style"],
+          "description": "Pre-authored non-gore interior cap recessed strictly inside the parent socket envelope (recessedDepthM > 0).",
+          "required": ["kind", "style", "recessedDepthM"],
           "additionalProperties": false,
           "properties": {
             "kind": { "enum": ["procedural", "glb"] },
@@ -248,7 +258,7 @@
               ]
             },
             "uri": { "type": "string" },
-            "recessedDepthM": { "type": "number", "minimum": 0 }
+            "recessedDepthM": { "type": "number", "exclusiveMinimum": 0 }
           }
         },
         "exposeWeakpoint": {

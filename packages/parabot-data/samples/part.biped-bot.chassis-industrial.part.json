@@ -87,7 +87,7 @@
   },
   "collider": {
     "shape": "box",
-    "center": [0, 0.22, 0],
+    "center": [0, 0.02, 0],
     "halfExtents": [0.19, 0.21, 0.13]
   },
   "damage": {
@@ -98,7 +98,7 @@
     "cascadeChildren": false,
     "debrisMode": "whole-subtree",
     "massKg": 48.0,
-    "debrisPivotOffset": [0, 0.22, 0],
+    "debrisPivotLocal": [0, 0.02, 0],
     "vfxTag": "metal-sparks",
     "sfxTag": "heavy-plate-impact",
     "exposeWeakpoint": {
@@ -106,10 +106,10 @@
       "protectedBySockets": ["armor_chest_front"],
       "damageMultiplier": 2.5,
       "style": "reactor-core",
-      "localPosition": [0, 0.24, 0.105],
+      "localPosition": [0, -0.02, 0.11],
       "collider": {
         "shape": "sphere",
-        "center": [0, 0.24, 0.105],
+        "center": [0, -0.02, 0.11],
         "radius": 0.065
       },
       "vfxTag": "reactor-plasma-vent"

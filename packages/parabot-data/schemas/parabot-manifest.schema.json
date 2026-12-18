@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://asset-studio.local/schemas/parabot-manifest/1",
   "title": "Parabot Runtime Export Manifest (parabot-manifest/1)",
-  "description": "Companion runtime manifest emitted alongside every assembled Parabot GLB for rusty-engine: crowd-fast 64-bit visibility bitmask + contiguous index/vertex partRanges, socket hierarchy, stump/weakpoint toggles, unified bone-local hitbox/debris colliders, debris pivots, and role tags.",
-  "$comment": "Semantic invariants enforced by validators: (1) Every parts[i].partId is unique in 0..63 and equals its bit index in crowd.initialVisMask [lo, hi]; (2) Bit k of crowd.initialVisMask is 1 iff parts[k].initialVisible === true (stumps always start false); (3) In merged mode, every part has a non-empty contiguous range inside its meshName with zero overlapping triangle ranges and total indices matching crowd.meshes; (4) Every cascadePartIds, revealStumpPartId, protectedByPartIds, and roleSummary ID references an existing partId; (5) All node/socket/part names forbid dots.",
+  "description": "Companion runtime manifest emitted alongside every assembled Parabot GLB for rusty-engine: crowd-fast 64-bit visibility bitmask, multi-bucket contiguous index/vertex slices per logical partId, canonical socket tree, joint ownership, stump/weakpoint toggles, unified bone-local hitbox/debris colliders, exact bone-local debris pivots, role tags, and animation manifest reference.",
+  "$comment": "Semantic invariants enforced by validators: (1) Every parts[i].partId is unique in 0..63 and equals its bit index in crowd.initialVisMask [lo, hi]; (2) Bit k of crowd.initialVisMask is 1 iff parts[k].initialVisible === true (stumps always start false); (3) In merged mode, every part has >=1 slice (allowing multi-bucket parts like opaque housing + emissive coil under one partId) with non-overlapping contiguous vertex/index ranges summing exactly to crowd.meshes[] (each mesh entry = 1 single-primitive draw call via packed-zone-lut); (4) Sockets form an acyclic tree terminating at null; (5) Every cascadePartIds, revealStumpPartId, protectedByPartIds, and roleSummary ID resolves cleanly; (6) Debris conversion uses v_debris = inv(M_bind(b)) * v_bind - debrisPivotLocal, c_debris = collider.center - debrisPivotLocal, and M_debris_world = M_live(b) * Translate(debrisPivotLocal) for exact rest/posed alignment.",
   "type": "object",
   "required": [
     "schema",
@@ -19,13 +19,20 @@
     "sockets",
     "parts",
     "weakpoints",
-    "roleSummary"
+    "roleSummary",
+    "animation"
   ],
   "additionalProperties": false,
   "$defs": {
     "vec3": {
       "type": "array",
       "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "positiveVec3": {
+      "type": "array",
+      "items": { "type": "number", "exclusiveMinimum": 0 },
       "minItems": 3,
       "maxItems": 3
     },
@@ -41,16 +48,45 @@
     },
     "collider": {
       "type": "object",
+      "description": "Unified bone-local collider used both for intact locational raycast hitboxes and detached tumbling rigid-body debris.",
       "required": ["shape", "center"],
       "additionalProperties": false,
       "properties": {
         "shape": { "enum": ["box", "capsule", "sphere"] },
         "center": { "$ref": "#/$defs/vec3" },
-        "halfExtents": { "$ref": "#/$defs/vec3" },
+        "halfExtents": { "$ref": "#/$defs/positiveVec3" },
         "radius": { "type": "number", "exclusiveMinimum": 0 },
         "height": { "type": "number", "exclusiveMinimum": 0 },
         "axis": { "enum": ["x", "y", "z"] },
         "rotationDeg": { "$ref": "#/$defs/vec3" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "shape": { "const": "box" } }, "required": ["shape"] },
+          "then": { "required": ["halfExtents"] }
+        },
+        {
+          "if": { "properties": { "shape": { "const": "capsule" } }, "required": ["shape"] },
+          "then": { "required": ["radius", "height"] }
+        },
+        {
+          "if": { "properties": { "shape": { "const": "sphere" } }, "required": ["shape"] },
+          "then": { "required": ["radius"] }
+        }
+      ]
+    },
+    "partSlice": {
+      "type": "object",
+      "description": "One contiguous triangle & vertex slice inside a merged mesh bucket (or split mesh node) belonging to a logical partId.",
+      "required": ["meshName", "materialBucket"],
+      "additionalProperties": false,
+      "properties": {
+        "meshName": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "materialBucket": { "enum": ["opaque", "emissive", "custom"] },
+        "indexStart": { "type": "integer", "minimum": 0 },
+        "indexCount": { "type": "integer", "minimum": 3 },
+        "vertexStart": { "type": "integer", "minimum": 0 },
+        "vertexCount": { "type": "integer", "minimum": 3 }
       }
     }
   },
@@ -92,6 +128,8 @@
         "maxParts",
         "partCount",
         "drawCallCount",
+        "materialConsolidation",
+        "jointRepresentation",
         "initialVisMask",
         "meshes"
       ],
@@ -101,6 +139,14 @@
         "maxParts": { "const": 64 },
         "partCount": { "type": "integer", "minimum": 1, "maximum": 64 },
         "drawCallCount": { "type": "integer", "minimum": 1 },
+        "materialConsolidation": {
+          "enum": ["packed-zone-lut", "per-material-primitive"],
+          "description": "packed-zone-lut consolidates all opaque zones into 1 single-primitive glTF material via a 16x1 LUT texture (plus at most 1 emissive primitive = 2 draw calls total, or +1 custom primitive per preserveAuthoredMaterials part)."
+        },
+        "jointRepresentation": {
+          "enum": ["folded-into-owner", "explicit-entries", "hybrid"],
+          "description": "How two-half rigid joint hardware is packed into partIds: folded-into-owner merges each proximal half into its parent partId and each distal half into its child partId; explicit-entries allocates separate joint_proximal/joint_distal partIds; hybrid folds standard joints and emits explicit entries for highlighted/independently-breakable joints."
+        },
         "initialVisMask": {
           "type": "array",
           "description": "Little-endian 64-bit visibility bitmask [lo_u32, hi_u32] for bits 0..63.",
@@ -113,13 +159,18 @@
           "minItems": 1,
           "items": {
             "type": "object",
-            "required": ["meshName", "materialBucket", "vertexCount", "indexCount"],
+            "required": ["meshName", "materialBucket", "primitiveCount", "vertexCount", "indexCount"],
             "additionalProperties": false,
             "properties": {
               "meshName": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
               "materialBucket": { "enum": ["opaque", "emissive", "custom"] },
+              "primitiveCount": { "type": "integer", "minimum": 1 },
               "vertexCount": { "type": "integer", "minimum": 3 },
-              "indexCount": { "type": "integer", "minimum": 3 }
+              "indexCount": { "type": "integer", "minimum": 3 },
+              "zones": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
             }
           }
         }
@@ -130,7 +181,7 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
       "additionalProperties": {
         "type": "object",
-        "required": ["parentSocket", "bone", "worldPosition", "localOffset", "role"],
+        "required": ["parentSocket", "ownerSlot", "bone", "worldPosition", "localOffset", "role"],
         "additionalProperties": false,
         "properties": {
           "parentSocket": {
@@ -139,6 +190,7 @@
               { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
             ]
           },
+          "ownerSlot": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
           "bone": { "type": "string", "minLength": 1 },
           "worldPosition": { "$ref": "#/$defs/vec3" },
           "localOffset": { "$ref": "#/$defs/vec3" },
@@ -170,10 +222,10 @@
           "slot",
           "bone",
           "kind",
-          "meshName",
+          "slices",
           "initialVisible",
           "collider",
-          "debrisPivotOffset",
+          "debrisPivotLocal",
           "massKg"
         ],
         "additionalProperties": false,
@@ -203,22 +255,30 @@
               "weakpoint"
             ]
           },
-          "meshName": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "slices": {
+            "type": "array",
+            "minItems": 1,
+            "description": "One or more geometry slices belonging to this logical partId (supports multi-bucket parts such as opaque armor + emissive coils under one detach bit).",
+            "items": { "$ref": "#/$defs/partSlice" }
+          },
           "initialVisible": { "type": "boolean" },
-          "range": {
+          "foldedJoints": {
             "type": "object",
-            "description": "Contiguous triangle & vertex slice inside meshName (mandatory in merged mode for zero-shader fallback & debris extraction).",
-            "required": ["indexStart", "indexCount", "vertexStart", "vertexCount"],
+            "description": "Traceability metadata when joint halves are folded into their owning parent/child partId.",
             "additionalProperties": false,
             "properties": {
-              "indexStart": { "type": "integer", "minimum": 0 },
-              "indexCount": { "type": "integer", "minimum": 3 },
-              "vertexStart": { "type": "integer", "minimum": 0 },
-              "vertexCount": { "type": "integer", "minimum": 3 }
+              "proximalSockets": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+              },
+              "distalSocket": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
             }
           },
           "collider": { "$ref": "#/$defs/collider" },
-          "debrisPivotOffset": { "$ref": "#/$defs/vec3" },
+          "debrisPivotLocal": {
+            "$ref": "#/$defs/vec3",
+            "description": "Rigid-body debris center-of-mass pivot in owning bone-local space (metres). Extraction: v_debris = inv(M_bind(b)) * v_bind - debrisPivotLocal; c_debris = collider.center - debrisPivotLocal; spawn at M_debris_world = M_live(b) * Translate(debrisPivotLocal)."
+          },
           "massKg": { "type": "number", "exclusiveMinimum": 0 },
           "damage": {
             "type": "object",
@@ -299,6 +359,38 @@
         }
       }
     },
+    "animation": {
+      "type": "object",
+      "description": "Authoritative reference telling engine consumers where to load animation clips and manifests for this character's rigProfile. Relative URIs resolve against the directory containing parabot.manifest.json.",
+      "required": ["mode", "rigProfile", "manifestSchema"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["embedded", "external-manifest", "shared-pack"] },
+        "rigProfile": {
+          "enum": ["mixamo-22", "arachnid-v1", "polypod-v1", "avian-v1", "quad-v1"]
+        },
+        "manifestSchema": {
+          "enum": ["paracritter-manifest/1", "asset-studio.motion-pack/1", "embedded-glb"]
+        },
+        "manifestUri": { "type": "string", "minLength": 1 },
+        "clipPackUri": { "type": "string", "minLength": 1 },
+        "clipMap": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "const": "external-manifest" } }, "required": ["mode"] },
+          "then": { "required": ["manifestUri"] }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "shared-pack" } }, "required": ["mode"] },
+          "then": { "required": ["clipPackUri"] }
+        }
+      ]
+    },
     "clips": {
       "type": "object",
       "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
@@ -325,8 +417,25 @@
       "if": { "properties": { "exportMode": { "const": "merged" } }, "required": ["exportMode"] },
       "then": {
         "properties": {
+          "crowd": {
+            "properties": {
+              "meshes": {
+                "items": {
+                  "properties": { "primitiveCount": { "const": 1 } }
+                }
+              }
+            }
+          },
           "parts": {
-            "items": { "required": ["range"] }
+            "items": {
+              "properties": {
+                "slices": {
+                  "items": {
+                    "required": ["indexStart", "indexCount", "vertexStart", "vertexCount"]
+                  }
+                }
+              }
+            }
           }
         }
       }
