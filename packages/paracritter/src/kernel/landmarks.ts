@@ -88,15 +88,22 @@ function sampleSurfaceYAtZ(
   halfBandZ: number,
   mode: 'max' | 'min',
   maxAbsX?: number,
+  regions?: Uint8Array,
+  allowedRegions?: ReadonlySet<number>,
+  minYClamp?: number,
+  maxYClamp?: number,
 ): number | null {
   let best = mode === 'max' ? -Infinity : Infinity;
   let found = false;
   for (let i = 0; i < skinVerts; i++) {
+    if (regions && allowedRegions && allowedRegions.size > 0 && !allowedRegions.has(regions[i])) continue;
     const x = positions[i * 3];
     const y = positions[i * 3 + 1];
     const z = positions[i * 3 + 2];
     if (Math.abs(z - targetZ) > halfBandZ) continue;
     if (maxAbsX !== undefined && Math.abs(x) > maxAbsX) continue;
+    if (minYClamp !== undefined && y < minYClamp) continue;
+    if (maxYClamp !== undefined && y > maxYClamp) continue;
     found = true;
     if (mode === 'max' ? y > best : y < best) best = y;
   }
@@ -112,8 +119,12 @@ export interface SynthesizeLandmarksInput {
   bounds: CritterBoundsSummary;
   eyeL: CritterEyePlacement | null;
   eyeR: CritterEyePlacement | null;
+  /** Optional per-skin-vertex region IDs (`0=torso, 1=head, 2=neck, ...`) to prevent limbs/neck contaminating torso landmarks. */
+  regions?: Uint8Array;
   /** Optional bone-map adapter (`sourceBoneName -> canonicalBoneName`) for adopted species. */
   boneMap?: Readonly<Record<string, string>>;
+  /** Forward axis sign in rest pose (`'+Z'` canonical, `'-Z'` for adopted rigs facing `-Z`). */
+  facing?: '+Z' | '-Z';
 }
 
 export interface SynthesizedLandmarksResult {
@@ -131,7 +142,11 @@ export interface SynthesizedLandmarksResult {
 export function synthesizeCanonicalLandmarks(
   input: SynthesizeLandmarksInput,
 ): SynthesizedLandmarksResult {
-  const { explicit, bones, skinPositions, skinVerts, bounds, boneMap } = input;
+  const { explicit, bones, skinPositions, skinVerts, bounds, regions, boneMap, facing } = input;
+  const TORSO_ONLY = new Set<number>([0]);
+  const HEAD_ONLY = new Set<number>([1]);
+  const facingSign = facing === '-Z' ? -1 : 1;
+  const leftSign = facingSign; // right-handed: up(+Y) x forward(facingSign*Z) = facingSign*X
   const bonesByName = new Map<string, CritterFittedBone>();
   const aliasedBones: CritterFittedBone[] = [];
   for (const b of bones) {
@@ -176,7 +191,7 @@ export function synthesizeCanonicalLandmarks(
   ensure('pelvis', () =>
     boneWorldPos(bonesByName, 'pelvis') ??
     (bodyChain.length > 0 ? boneWorldPos(bonesByName, bodyChain[0].name) : null) ??
-    tuple(cx, bounds.min[1] + H * 0.58, cz - L * 0.18),
+    tuple(cx, bounds.min[1] + H * 0.58, cz - facingSign * L * 0.18),
   );
 
   ensure('chest', () =>
@@ -185,7 +200,7 @@ export function synthesizeCanonicalLandmarks(
       ? boneWorldPos(bonesByName, bodyChain[Math.floor((bodyChain.length - 1) / 2)].name)
       : null) ??
     boneWorldPos(bonesByName, 'pelvis') ??
-    tuple(cx, bounds.min[1] + H * 0.62, cz + L * 0.16),
+    tuple(cx, bounds.min[1] + H * 0.62, cz + facingSign * L * 0.16),
   );
 
   ensure('spine_mid', () => {
@@ -204,26 +219,45 @@ export function synthesizeCanonicalLandmarks(
     }
     const headPos = boneWorldPos(bonesByName, 'head');
     if (headPos) return lerpTuple(out.chest, headPos, 0.5);
-    return tuple(out.chest[0], out.chest[1] + H * 0.08, out.chest[2] + L * 0.10);
+    return tuple(out.chest[0], out.chest[1] + H * 0.08, out.chest[2] + facingSign * L * 0.10);
   });
 
   ensure('head', () =>
     boneWorldPos(bonesByName, 'head') ??
-    tuple(cx, bounds.min[1] + H * 0.78, bounds.max[2] - L * 0.16),
+    tuple(cx, bounds.min[1] + H * 0.78, facingSign > 0 ? bounds.max[2] - L * 0.16 : bounds.min[2] + L * 0.16),
   );
 
-  ensure('snout_tip', () =>
-    boneWorldPos(bonesByName, 'head_tip') ??
-    out.head_tip ??
-    tuple(out.head[0], out.head[1] - H * 0.02, Math.max(out.head[2] + L * 0.10, bounds.max[2])),
-  );
+  ensure('snout_tip', () => {
+    const explicitTip = boneWorldPos(bonesByName, 'head_tip') ?? out.head_tip;
+    if (explicitTip) return explicitTip;
+    const forwardExtremeZ = facingSign > 0 ? bounds.max[2] : bounds.min[2];
+    const snoutZ =
+      facingSign > 0
+        ? Math.max(out.head[2] + L * 0.10, forwardExtremeZ)
+        : Math.min(out.head[2] - L * 0.10, forwardExtremeZ);
+    // Estimate muzzle height near the forward extreme of the mesh
+    const band = Math.max(0.05, L * 0.08);
+    let ySum = 0;
+    let yCnt = 0;
+    for (let i = 0; i < skinVerts; i++) {
+      const z = skinPositions[i * 3 + 2];
+      if (Math.abs(z - forwardExtremeZ) <= band) {
+        ySum += skinPositions[i * 3 + 1];
+        yCnt++;
+      }
+    }
+    const snoutY = yCnt > 0 ? ySum / yCnt : out.head[1] - H * 0.04;
+    return tuple(out.head[0], snoutY, snoutZ);
+  });
   if (!out.head_tip) {
     out.head_tip = [...out.snout_tip];
   }
 
   ensure('crown', () => {
-    const headBand = Math.max(0.04, L * 0.12);
-    const maxY = sampleSurfaceYAtZ(skinPositions, skinVerts, out.head[2], headBand, 'max', W * 0.4);
+    const headBand = Math.max(0.04, L * 0.10);
+    const maxY =
+      sampleSurfaceYAtZ(skinPositions, skinVerts, out.head[2], headBand, 'max', W * 0.35, regions, HEAD_ONLY) ??
+      sampleSurfaceYAtZ(skinPositions, skinVerts, out.head[2], headBand, 'max', W * 0.35);
     if (maxY !== null && maxY >= out.head[1]) {
       return tuple(out.head[0], maxY, out.head[2]);
     }
@@ -242,7 +276,7 @@ export function synthesizeCanonicalLandmarks(
     tuple(
       out.snout_tip[0],
       Math.min(out.jaw[1], out.snout_tip[1] - H * 0.025),
-      out.snout_tip[2] - L * 0.01,
+      out.snout_tip[2] - facingSign * L * 0.01,
     ),
   );
 
@@ -259,20 +293,48 @@ export function synthesizeCanonicalLandmarks(
   );
 
   const trunkBand = Math.max(0.05, Math.abs(out.chest[2] - out.pelvis[2]) * 0.35 + L * 0.06);
+  const trunkSpineMinY = Math.min(out.pelvis[1], out.chest[1], out.spine_mid[1]);
+  const trunkFloorClamp = Math.max(bounds.min[1] + H * 0.22, trunkSpineMinY - H * 0.34);
 
   ensure('withers', () => {
-    const topY = sampleSurfaceYAtZ(skinPositions, skinVerts, out.chest[2], trunkBand, 'max', W * 0.45);
+    const topY =
+      sampleSurfaceYAtZ(skinPositions, skinVerts, out.chest[2], trunkBand, 'max', W * 0.45, regions, TORSO_ONLY) ??
+      sampleSurfaceYAtZ(skinPositions, skinVerts, out.chest[2], trunkBand, 'max', W * 0.45);
     return tuple(out.chest[0], topY ?? out.chest[1] + H * 0.12, out.chest[2]);
   });
 
   ensure('back_mid', () => {
-    const topY = sampleSurfaceYAtZ(skinPositions, skinVerts, out.spine_mid[2], trunkBand, 'max', W * 0.45);
+    const topY =
+      sampleSurfaceYAtZ(skinPositions, skinVerts, out.spine_mid[2], trunkBand, 'max', W * 0.45, regions, TORSO_ONLY) ??
+      sampleSurfaceYAtZ(skinPositions, skinVerts, out.spine_mid[2], trunkBand, 'max', W * 0.45);
     return tuple(out.spine_mid[0], topY ?? out.spine_mid[1] + H * 0.10, out.spine_mid[2]);
   });
 
   ensure('belly', () => {
-    const minY = sampleSurfaceYAtZ(skinPositions, skinVerts, out.spine_mid[2], trunkBand, 'min', W * 0.32);
-    const fallbackY = Math.max(bounds.min[1] + H * 0.25, out.spine_mid[1] - H * 0.16);
+    const minY =
+      sampleSurfaceYAtZ(
+        skinPositions,
+        skinVerts,
+        out.spine_mid[2],
+        trunkBand,
+        'min',
+        W * 0.26,
+        regions,
+        TORSO_ONLY,
+        trunkFloorClamp,
+      ) ??
+      sampleSurfaceYAtZ(
+        skinPositions,
+        skinVerts,
+        out.spine_mid[2],
+        trunkBand,
+        'min',
+        W * 0.26,
+        undefined,
+        undefined,
+        trunkFloorClamp,
+      );
+    const fallbackY = Math.max(trunkFloorClamp, out.spine_mid[1] - H * 0.16);
     const y = minY !== null && minY < out.spine_mid[1] ? minY : fallbackY;
     return tuple(out.spine_mid[0], y, out.spine_mid[2]);
   });
@@ -310,13 +372,13 @@ export function synthesizeCanonicalLandmarks(
   const resolvedEyeL: CritterEyePlacement = input.eyeL
     ? { center: tuple(...input.eyeL.center), radius: input.eyeL.radius }
     : {
-        center: eyeLBonePos ?? tuple(eyeMid[0] + eyeOffsetX, eyeMid[1] + eyeOffsetY, eyeMid[2]),
+        center: eyeLBonePos ?? tuple(eyeMid[0] + leftSign * eyeOffsetX, eyeMid[1] + eyeOffsetY, eyeMid[2]),
         radius: defaultEyeRadius,
       };
   const resolvedEyeR: CritterEyePlacement = input.eyeR
     ? { center: tuple(...input.eyeR.center), radius: input.eyeR.radius }
     : {
-        center: eyeRBonePos ?? tuple(eyeMid[0] - eyeOffsetX, eyeMid[1] + eyeOffsetY, eyeMid[2]),
+        center: eyeRBonePos ?? tuple(eyeMid[0] - leftSign * eyeOffsetX, eyeMid[1] + eyeOffsetY, eyeMid[2]),
         radius: defaultEyeRadius,
       };
 
@@ -341,14 +403,28 @@ export function resolveCritterAnchors(
   landmarks: Readonly<Record<string, Vector3Tuple>>,
   bones: readonly CritterFittedBone[],
   scale = 1.0,
+  boneMap?: Readonly<Record<string, string>>,
 ): Record<string, CritterResolvedAnchor> {
   if (!anchorSpecs) return {};
   const bonesByName = new Map<string, CritterFittedBone>();
-  for (const b of bones) bonesByName.set(b.name, b);
+  const canonToActual = new Map<string, CritterFittedBone>();
+  for (const b of bones) {
+    bonesByName.set(b.name, b);
+    const canon = boneMap?.[b.name];
+    if (canon && !canonToActual.has(canon)) {
+      canonToActual.set(canon, b);
+    }
+  }
+
+  const resolveBone = (name: string): CritterFittedBone | null => {
+    return bonesByName.get(name) ?? canonToActual.get(name) ?? null;
+  };
 
   const resolvePoint = (key: string): Vector3Tuple | null => {
     if (landmarks[key]) return landmarks[key];
-    return boneWorldPos(bonesByName, key);
+    const b = resolveBone(key);
+    if (!b || b.world.length < 15) return null;
+    return tuple(b.world[12], b.world[13], b.world[14]);
   };
 
   const resolved: Record<string, CritterResolvedAnchor> = {};
@@ -357,7 +433,7 @@ export function resolveCritterAnchors(
   const v = new Vector3();
 
   for (const [id, spec] of Object.entries(anchorSpecs)) {
-    const targetBone = bonesByName.get(spec.bone);
+    const targetBone = resolveBone(spec.bone);
     if (!targetBone) continue; // guarded optional bone
 
     mat.fromArray(targetBone.world);
@@ -404,7 +480,7 @@ export function resolveCritterAnchors(
 
     resolved[id] = {
       id,
-      bone: spec.bone,
+      bone: targetBone.name,
       worldPosition: worldPos,
       localPosition: localPos,
       localRotation: [r4(q.x), r4(q.y), r4(q.z), r4(q.w)],

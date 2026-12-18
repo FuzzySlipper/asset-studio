@@ -30,6 +30,7 @@ import {
 import { createSpeciesKernel } from '../kernel/create-species-kernel.js';
 import { registerSpeciesKernel, type SpeciesKernel } from '../kernel/species-kernel.js';
 import type {
+  CritterAnchorSpec,
   CritterBoneSpec,
   CritterManifest,
   CritterManifestClipEntry,
@@ -87,6 +88,10 @@ export interface AdoptCreatureOptions {
   sourceLabel?: string;
   /** Inject an identity virtual `root` parent when the foreign skeleton has no `root` bone (default `true`). */
   injectVirtualRoot?: boolean;
+  /** Optional material names to exclude when extracting body geometry (e.g. legacy baked tack `['blanket', 'leather', 'strap']`). */
+  excludeMaterials?: readonly string[];
+  /** Optional explicit tack/rider/cart anchor overrides merged onto the adopted `SpeciesPack`. */
+  anchors?: Record<string, CritterAnchorSpec>;
   /** Register the created `SpeciesKernel` in the global registry immediately (default `false`). */
   register?: boolean;
 }
@@ -500,9 +505,19 @@ export async function adoptCreatureGlb(
     }
   }
 
-  // Extract mesh buffers
+  // Extract mesh buffers (optionally excluding legacy baked tack material primitives)
+  const excludeMatSet = options.excludeMaterials?.length
+    ? new Set(options.excludeMaterials.map((m) => m.trim().toLowerCase()))
+    : null;
+  const filteredMeshes = excludeMatSet
+    ? loaded.skinnedMeshes.filter((sm) => {
+        const mats = Array.isArray(sm.material) ? sm.material : [sm.material];
+        const names = mats.map((m) => (m?.name ?? '').trim().toLowerCase()).filter(Boolean);
+        return names.length === 0 || !names.every((n) => excludeMatSet.has(n));
+      })
+    : loaded.skinnedMeshes;
   const meshBufs = extractAdoptedMeshBuffers(
-    loaded.skinnedMeshes,
+    filteredMeshes.length > 0 ? filteredMeshes : loaded.skinnedMeshes,
     ordered.oldToNewIndex,
     boneIndexByName,
     packBoneNames,
@@ -708,6 +723,95 @@ export async function adoptCreatureGlb(
     },
   };
 
+  // Adapter-specific canonical mount/rider anchor formulas (e.g. rusty-dagger horse first-person
+  // rider hand coupling: seat over z=0, hands 0.36m ahead, 1.72m above ground, ±0.09m apart).
+  const adapterAnchors: Record<string, CritterAnchorSpec> = {};
+  if (
+    resolvedAdapter.adapterId === 'rusty-dagger-horse' ||
+    resolvedAdapter.adapterId === 'rusty-dagger/horse'
+  ) {
+    const spineBone = resolvedAdapter.canonToSrc.chest ?? 'spine';
+    const headBone = resolvedAdapter.canonToSrc.head ?? 'head';
+    const facingSign = restPose.facing === '-Z' ? -1 : 1;
+    const leftSign = facingSign;
+    // Measure dorsal saddle height near z=0 so rider_seat & rein_hand_l/r land accurately at rest
+    // while traveling cleanly through spatial warps via landmark formulas.
+    let seatTopY = 1.42;
+    let foundTop = -Infinity;
+    for (let i = 0; i < meshBufs.skinVerts; i++) {
+      const x = meshBufs.basePositions[i * 3];
+      const y = meshBufs.basePositions[i * 3 + 1];
+      const z = meshBufs.basePositions[i * 3 + 2];
+      if (Math.abs(x) < 0.14 && Math.abs(z) < 0.18 && y > foundTop) foundTop = y;
+    }
+    if (foundTop > 0.5) seatTopY = foundTop;
+    const reinRiseFromBack = Number((1.72 - seatTopY).toFixed(4));
+    adapterAnchors.saddle = {
+      bone: spineBone,
+      formula: { from: 'root', offset: [0, Number(seatTopY.toFixed(4)), 0] },
+    };
+    adapterAnchors.rider_seat = {
+      bone: spineBone,
+      formula: { from: 'root', offset: [0, Number((seatTopY + 0.045).toFixed(4)), 0] },
+    };
+    adapterAnchors.stirrup_l = {
+      bone: spineBone,
+      formula: {
+        from: 'root',
+        offset: [Number((leftSign * 0.36).toFixed(4)), Number((seatTopY - 0.54).toFixed(4)), Number((facingSign * 0.04).toFixed(4))],
+      },
+    };
+    adapterAnchors.stirrup_r = {
+      bone: spineBone,
+      formula: {
+        from: 'root',
+        offset: [Number((-leftSign * 0.36).toFixed(4)), Number((seatTopY - 0.54).toFixed(4)), Number((facingSign * 0.04).toFixed(4))],
+      },
+    };
+    adapterAnchors.rein_hand_l = {
+      bone: spineBone,
+      formula: {
+        from: 'root',
+        offset: [
+          Number((leftSign * 0.09).toFixed(4)),
+          Number((seatTopY + reinRiseFromBack).toFixed(4)),
+          Number((facingSign * 0.36).toFixed(4)),
+        ],
+      },
+    };
+    adapterAnchors.rein_hand_r = {
+      bone: spineBone,
+      formula: {
+        from: 'root',
+        offset: [
+          Number((-leftSign * 0.09).toFixed(4)),
+          Number((seatTopY + reinRiseFromBack).toFixed(4)),
+          Number((facingSign * 0.36).toFixed(4)),
+        ],
+      },
+    };
+    adapterAnchors.bit_l = {
+      bone: headBone,
+      formula: { from: 'head', to: 'snout_tip', t: 0.78, offset: [Number((leftSign * 0.075).toFixed(4)), -0.03, 0] },
+    };
+    adapterAnchors.bit_r = {
+      bone: headBone,
+      formula: { from: 'head', to: 'snout_tip', t: 0.78, offset: [Number((-leftSign * 0.075).toFixed(4)), -0.03, 0] },
+    };
+    adapterAnchors.cart_shaft_l = {
+      bone: spineBone,
+      formula: { from: 'root', offset: [Number((leftSign * 0.42).toFixed(4)), 1.04, Number((-facingSign * 0.08).toFixed(4))] },
+    };
+    adapterAnchors.cart_shaft_r = {
+      bone: spineBone,
+      formula: { from: 'root', offset: [Number((-leftSign * 0.42).toFixed(4)), 1.04, Number((-facingSign * 0.08).toFixed(4))] },
+    };
+  }
+  const mergedAnchors: Record<string, CritterAnchorSpec> | undefined =
+    Object.keys(adapterAnchors).length > 0 || options.anchors
+      ? { ...adapterAnchors, ...(options.anchors ?? {}) }
+      : undefined;
+
   const pack: SpeciesPack = {
     id: speciesId,
     label,
@@ -730,6 +834,7 @@ export async function adoptCreatureGlb(
     bones: ordered.specs,
     skinIdx4: meshBufs.skinIdx4,
     skinW4: meshBufs.skinW4,
+    ...(mergedAnchors ? { anchors: mergedAnchors } : {}),
     clips,
     clipMeta,
     boneMap: packBoneMap,
@@ -746,6 +851,51 @@ export async function adoptCreatureGlb(
   const kernel = createSpeciesKernel(pack);
   if (options.register) {
     registerSpeciesKernel(kernel);
+  }
+
+  // Carry resolved rider/cart & tack anchors onto the returned adopted manifest
+  const initialMorph = kernel.evaluateMorph(
+    {
+      'frame.species': speciesId,
+      'frame.scale': 1,
+      'frame.age': 0.5,
+      'frame.bodyLength': 1,
+      'frame.neckLength': 1,
+      'frame.legLength': 1,
+      'frame.barrelGirth': 1,
+      'frame.barrelDepth': 1,
+      'frame.headSize': 1,
+      'frame.snoutLength': 1,
+      'frame.tailLength': 1,
+      'frame.earSize': 1,
+      'coat.brightness': 1,
+      'coat.warmth': 0,
+      'coat.tint': '#ffffff',
+      'coat.secondaryColor': '#d8cfc2',
+      'coat.markingColor': '#3b3028',
+      'coat.eyeColor': '#b88836',
+      'coat.pattern': 'solid',
+      'coat.patternScale': 1,
+      'coat.patternCoverage': 0.35,
+      'coat.patternSoftness': 0.35,
+      'coat.countershading': 0.25,
+      'motion.gaitBias': 1,
+      'motion.energy': 0.5,
+      'motion.tailCarriage': 0,
+      'motion.earAlertness': 0,
+      'motion.headCarriage': 0,
+    },
+  );
+  if (Object.keys(initialMorph.anchors).length > 0) {
+    manifest.anchors = {};
+    for (const [id, anchor] of Object.entries(initialMorph.anchors)) {
+      manifest.anchors[id] = {
+        bone: anchor.bone,
+        ...(anchor.formula ? { formula: anchor.formula } : {}),
+        localPosition: [...anchor.localPosition],
+        localRotation: [...anchor.localRotation],
+      };
+    }
   }
 
   return {

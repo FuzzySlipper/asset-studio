@@ -57,6 +57,10 @@ export interface SpeciesKernelCapabilities {
   readonly restPose: SpeciesRestPoseInfo;
   /** Canonical tack slots supported by this species' present bones/anchors. */
   readonly supportedTackSlots: ReadonlySet<string>;
+  /** Canonical tack slots unsupported on this species with actionable reasons. */
+  readonly unsupportedTackSlots: Readonly<Record<string, string>>;
+  /** Canonical rider and cart attachment points supported by this species (`rider_seat`, `stirrup_l/r`, `bit_l/r`, `rein_hand_l/r`, `cart_shaft_l/r`, etc.). */
+  readonly supportedRiderAnchors: ReadonlySet<string>;
   /** Optional bone-map adapter (`sourceBoneName -> canonicalBoneName`) for `adopted` species. */
   readonly boneMap?: Readonly<Record<string, string>>;
   /** Optional facing offset in degrees (e.g. `180` for `-Z`-facing adopted rigs). */

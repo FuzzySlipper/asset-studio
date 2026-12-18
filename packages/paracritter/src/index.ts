@@ -15,4 +15,5 @@ export * from './utils/index.js';
 export * from './warp/index.js';
 export * from './life/index.js';
 export * from './coat/index.js';
+export * from './tack/index.js';
 export * from './adoption/index.js';

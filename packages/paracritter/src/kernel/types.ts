@@ -475,4 +475,6 @@ export interface SpeciesPack {
   variety?: Partial<SpeciesVarietyConfig>;
   /** Layer 5: coat surface capabilities (sculpted surface, grown pieces, opt-in procedural-coat hook). */
   coatSurface?: Partial<SpeciesCoatSurfaceCapabilities>;
+  /** Optional list of canonical tack slots explicitly disabled on this species pack. */
+  disabledTackSlots?: readonly string[];
 }

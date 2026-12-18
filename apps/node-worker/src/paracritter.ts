@@ -18,8 +18,10 @@ import {
   type CoatPatternId,
   type CreatureBoneMapAdapter,
   type CritterConformanceLevel,
+  type CritterParams,
   type PatternBakeMode,
   type SourceCreatureManifest,
+  type TackEquipResult,
 } from '@asset-studio/paracritter';
 import {
   loadCustomBoneMapFile,
@@ -35,6 +37,7 @@ export const PARACRITTER_METHODS = new Set([
   'paracritter.audit',
   'paracritter.convert',
   'paracritter.pattern',
+  'paracritter.tack',
 ]);
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
@@ -800,6 +803,227 @@ export async function handleParacritter(
       dilatedTexels: baked.dilatedTexels,
       sourceGlb: glbAbs,
     };
+  }
+
+  if (method === 'paracritter.tack') {
+    const rawIn = String(params.creaturePath ?? params.glbPath ?? '');
+    if (!rawIn) throw new Error('paracritter.tack: missing creaturePath');
+
+    const resolved = resolveCreatureInput(rawIn, params);
+    const { abs: glbAbs, buffer: glbBuf } = readFileArrayBuffer(resolved.glbPath);
+
+    // Extract primary baseColor PNG bytes from source GLB (if present) so exported GLB retains original coat paint
+    const extractSourceBaseColorPng = (buf: ArrayBuffer): { png: Uint8Array; nearest: boolean } | null => {
+      try {
+        const dv = new DataView(buf);
+        if (buf.byteLength < 20 || dv.getUint32(0, true) !== 0x46546c67) return null;
+        const jsonLen = dv.getUint32(12, true);
+        const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen))) as {
+          materials?: Array<{ pbrMetallicRoughness?: { baseColorTexture?: { index?: number } } }>;
+          textures?: Array<{ source?: number; sampler?: number }>;
+          samplers?: Array<{ magFilter?: number }>;
+          images?: Array<{ bufferView?: number; mimeType?: string }>;
+          bufferViews?: Array<{ byteOffset?: number; byteLength?: number }>;
+        };
+        const binChunkStart = 20 + jsonLen;
+        if (binChunkStart + 8 > buf.byteLength) return null;
+        const binStart = binChunkStart + 8;
+        for (const mat of doc.materials ?? []) {
+          const texIdx = mat?.pbrMetallicRoughness?.baseColorTexture?.index;
+          if (typeof texIdx !== 'number') continue;
+          const tex = doc.textures?.[texIdx];
+          if (!tex || typeof tex.source !== 'number') continue;
+          const img = doc.images?.[tex.source];
+          if (!img || typeof img.bufferView !== 'number' || img.mimeType !== 'image/png') continue;
+          const bv = doc.bufferViews?.[img.bufferView];
+          if (!bv || !bv.byteLength) continue;
+          const off = binStart + (bv.byteOffset ?? 0);
+          if (off + bv.byteLength > buf.byteLength) continue;
+          const sampler = typeof tex.sampler === 'number' ? doc.samplers?.[tex.sampler] : undefined;
+          return {
+            png: Uint8Array.from(new Uint8Array(buf, off, bv.byteLength)),
+            nearest: sampler?.magFilter === 9728,
+          };
+        }
+      } catch {
+        // Ignore non-PNG or malformed textures
+      }
+      return null;
+    };
+
+    const sourcePaint = extractSourceBaseColorPng(glbBuf);
+    const excludeMaterials = Array.isArray(params.excludeMaterials)
+      ? params.excludeMaterials.map((s) => String(s).trim()).filter(Boolean)
+      : undefined;
+
+    const rawSlots = Array.isArray(params.slots)
+      ? params.slots.map((s) => String(s).trim()).filter(Boolean)
+      : typeof params.equip === 'string' && params.equip.trim()
+        ? params.equip.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+
+    const warpPatch: Partial<CritterParams> = {};
+    const warpKeys: Array<[string, keyof CritterParams]> = [
+      ['scale', 'frame.scale'],
+      ['age', 'frame.age'],
+      ['bodyLength', 'frame.bodyLength'],
+      ['neckLength', 'frame.neckLength'],
+      ['legLength', 'frame.legLength'],
+      ['barrelGirth', 'frame.barrelGirth'],
+      ['barrelDepth', 'frame.barrelDepth'],
+      ['headSize', 'frame.headSize'],
+      ['snoutLength', 'frame.snoutLength'],
+      ['tailLength', 'frame.tailLength'],
+      ['earSize', 'frame.earSize'],
+    ];
+    for (const [k, paramId] of warpKeys) {
+      const val = params[k];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        (warpPatch as Record<string, number>)[paramId] = val;
+      }
+    }
+
+    const outPath = typeof params.out === 'string' && params.out.trim() ? path.resolve(params.out.trim()) : null;
+    const manifestOut =
+      typeof params.manifestOut === 'string' && params.manifestOut.trim()
+        ? path.resolve(params.manifestOut.trim())
+        : outPath
+          ? outPath.replace(/\.glb$/i, '.manifest.json')
+          : null;
+
+    const tint = {
+      ...(typeof params.tintPrimary === 'string' && params.tintPrimary.trim() ? { primary: params.tintPrimary.trim() } : {}),
+      ...(typeof params.tintSecondary === 'string' && params.tintSecondary.trim() ? { secondary: params.tintSecondary.trim() } : {}),
+      ...(typeof params.tintMetal === 'string' && params.tintMetal.trim() ? { metal: params.tintMetal.trim() } : {}),
+    };
+    const hornStyle =
+      typeof params.hornStyle === 'string' && ['curved', 'ram', 'straight', 'antlers'].includes(params.hornStyle)
+        ? (params.hornStyle as 'curved' | 'ram' | 'straight' | 'antlers')
+        : undefined;
+
+    const result = await withSilentStdout(async () => {
+      const adopted = await adoptCreatureGlb(glbBuf, {
+        sourceLabel: path.basename(glbAbs),
+        species: resolved.speciesHint,
+        adapter: resolved.adapter,
+        boneMap: resolved.boneMap,
+        sourceManifest: resolved.sourceManifest,
+        excludeMaterials,
+      });
+
+      const tempId = `__tack_${adopted.species}_${Date.now()}`;
+      const kernel = createSpeciesKernel({
+        ...adopted.pack,
+        id: tempId,
+        ...(sourcePaint?.nearest ? { paint: { ...adopted.pack.paint, sampler: 'nearest' } } : {}),
+      });
+      registerSpeciesKernel(kernel);
+      try {
+        const critter = createCritter({
+          species: tempId,
+          params: warpPatch,
+        });
+        try {
+          const equipResults: Array<{
+            slot: string;
+            canonicalSlot: string | null;
+            pieceId: string;
+            ok: boolean;
+            supported: boolean;
+            reason?: string;
+            replacedSlots: readonly string[];
+            clearanceAppliedM: number;
+            mountKind?: string;
+            bones?: readonly string[];
+            reinEndpoints?: NonNullable<TackEquipResult['piece']>['reinEndpoints'];
+          }> = [];
+
+          for (const slotToken of rawSlots) {
+            const res = critter.equipTack({
+              slot: slotToken,
+              tint: Object.keys(tint).length > 0 ? tint : undefined,
+              options: {
+                ...(hornStyle ? { hornStyle } : {}),
+                ...(params.noReins === true ? { includeReins: false } : {}),
+                ...(params.noStirrups === true ? { includeStirrups: false } : {}),
+              },
+            });
+            equipResults.push({
+              slot: res.slot,
+              canonicalSlot: res.canonicalSlot,
+              pieceId: res.pieceId,
+              ok: res.ok,
+              supported: res.supported,
+              ...(res.reason ? { reason: res.reason } : {}),
+              replacedSlots: res.replacedSlots,
+              clearanceAppliedM: res.clearanceAppliedM,
+              ...(res.piece
+                ? {
+                    mountKind: res.piece.mountKind,
+                    bones: res.piece.boneNames,
+                    ...(res.piece.reinEndpoints ? { reinEndpoints: res.piece.reinEndpoints } : {}),
+                  }
+                : {}),
+            });
+          }
+
+          let outBytes = 0;
+          if (outPath) {
+            const glbOut = await critter.exportGLB({
+              bakePattern: false,
+              ...(sourcePaint
+                ? {
+                    bakedBaseColorPng: sourcePaint.png,
+                    bakedBaseColorMaterialName: `${tempId}.coat`,
+                    baseColorNearest: sourcePaint.nearest,
+                  }
+                : {}),
+            });
+            fs.mkdirSync(path.dirname(outPath), { recursive: true });
+            fs.writeFileSync(outPath, Buffer.from(glbOut));
+            outBytes = glbOut.byteLength;
+          }
+
+          const cleanManifest = {
+            ...critter.manifest,
+            species: adopted.species,
+          };
+          if (manifestOut) {
+            fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
+            fs.writeFileSync(manifestOut, JSON.stringify(cleanManifest, null, 2) + '\n', 'utf-8');
+          }
+
+          return {
+            ok: equipResults.every((r) => r.ok),
+            species: adopted.species,
+            family: adopted.adapter.targetFamily,
+            conformance: adopted.conformance,
+            adapter: adopted.adapter.adapterId,
+            supportedTackSlots: [...critter.capabilities.supportedTackSlots].sort(),
+            unsupportedTackSlots: critter.capabilities.unsupportedTackSlots,
+            supportedRiderAnchors: [...critter.capabilities.supportedRiderAnchors].sort(),
+            equipped: equipResults,
+            activeTack: critter.listTack().map((p) => ({
+              id: p.id,
+              slot: p.slot,
+              mountKind: p.mountKind,
+              bones: p.boneNames,
+              clearanceAppliedM: p.clearanceAppliedM,
+              ...(p.reinEndpoints ? { reinEndpoints: p.reinEndpoints } : {}),
+            })),
+            ...(outPath ? { out: outPath, bytes: outBytes } : {}),
+            ...(manifestOut ? { manifestOut } : {}),
+            manifest: cleanManifest,
+          };
+        } finally {
+          critter.dispose();
+        }
+      } finally {
+        unregisterSpeciesKernel(tempId);
+      }
+    });
+
+    return result;
   }
 
   throw new Error(`Unknown paracritter RPC method "${method}"`);

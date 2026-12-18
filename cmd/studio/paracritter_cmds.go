@@ -12,11 +12,11 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
-// runParacritter implements `studio paracritter <adapters|adopt|audit|convert|paint>`:
+// runParacritter implements `studio paracritter <adapters|adopt|audit|convert|paint|tack>`:
 // smooth adoption, conformance gap/motion auditing, conversion to conformant `creature-v1`,
-// and chart-preserving coat paint tools.
+// chart-preserving coat paint tools, and canonical tack/anatomy slot equipping.
 func runParacritter(args []string) error {
-	const usage = `usage: studio paracritter <adapters|adopt|audit|convert|paint> [flags]
+	const usage = `usage: studio paracritter <adapters|adopt|audit|convert|paint|tack> [flags]
 
   adapters [--json]
       List built-in bone-map adapters shipped in packages/paracritter-data/adapters/.
@@ -36,9 +36,15 @@ func runParacritter(args []string) error {
           [--manifest-out FILE.json] [--pack-out FILE.aspack] [--json]
       Re-skeleton onto the canonical creature-v1 contract, transfer & renormalize mesh skin weights,
       retarget & foot-replant clips, write conformant GLB + manifest, and emit a before/after report.
-  paint <extract|apply|young|recolor|keep-band|tone-band|reduce> [flags]
+  paint <extract|apply|young|recolor|keep-band|tone-band|reduce|pattern> [flags]
       Chart-preserving coat paint tools (young variants, colourways, hue-band preservation/toning,
-      texel/palette reduction, and GLB texture extract/apply; zero UV changes, RGBA8 PNG output).`
+      texel/palette reduction, coatKit patterns, and GLB texture extract/apply; zero UV changes, RGBA8 PNG output).
+  tack <creature> [--equip saddle,bridle,collar,horns,...] [--out FILE.glb] [--manifest-out FILE.json]
+       [--adapter NAME | --bone-map FILE] [--exclude-materials strap,blanket,leather]
+       [--tint-primary #HEX] [--tint-secondary #HEX] [--tint-metal #HEX] [--horn-style curved|ram|straight|antlers]
+       [--scale N] [--body-length N] [--barrel-girth N] [--barrel-depth N] [--head-size N] [--no-reins] [--json]
+      Inspect supported/unsupported canonical tack slots & rider/cart anchors, fit rigid/skinned tack with
+      make_shells.py-style body clearance across neutral or warped proportions, and export GLB + manifest.`
 
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
@@ -448,6 +454,150 @@ func runParacritter(args []string) error {
 		}
 		return nil
 
+	case "tack":
+		takes := map[string]bool{
+			"--equip": true, "-equip": true,
+			"--out": true, "-out": true,
+			"--manifest-out": true, "-manifest-out": true,
+			"--adapter": true, "-adapter": true,
+			"--bone-map": true, "-bone-map": true,
+			"--exclude-materials": true, "-exclude-materials": true,
+			"--tint-primary": true, "-tint-primary": true,
+			"--tint-secondary": true, "-tint-secondary": true,
+			"--tint-metal": true, "-tint-metal": true,
+			"--horn-style": true, "-horn-style": true,
+			"--scale": true, "-scale": true,
+			"--age": true, "-age": true,
+			"--body-length": true, "-body-length": true,
+			"--barrel-girth": true, "-barrel-girth": true,
+			"--barrel-depth": true, "-barrel-depth": true,
+			"--leg-length": true, "-leg-length": true,
+			"--head-size": true, "-head-size": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("paracritter tack", flag.ExitOnError)
+		equip := fs.String("equip", "", "Comma-separated canonical tack slots to equip (saddle,harness,bridle,collar,horns,antlers,saddlebags,barding,mane_crest)")
+		outPath := fs.String("out", "", "Optional output GLB path")
+		manifestOut := fs.String("manifest-out", "", "Optional output paracritter-manifest/1 JSON path")
+		adapter := fs.String("adapter", "", "Optional built-in adapter name or alias")
+		boneMap := fs.String("bone-map", "", "Optional custom bone-map JSON path")
+		excludeMats := fs.String("exclude-materials", "", "Optional comma-separated legacy material names to exclude from body mesh")
+		tintPrimary := fs.String("tint-primary", "", "Primary tack dye hex (#RRGGBB)")
+		tintSecondary := fs.String("tint-secondary", "", "Secondary tack dye hex (#RRGGBB)")
+		tintMetal := fs.String("tint-metal", "", "Hardware metal tint hex (#RRGGBB)")
+		hornStyle := fs.String("horn-style", "", "Horn geometry variant (curved|ram|straight|antlers)")
+		scale := fs.Float64("scale", 0, "Optional frame.scale warp override")
+		age := fs.Float64("age", -1, "Optional frame.age warp override (0..1)")
+		bodyLength := fs.Float64("body-length", 0, "Optional frame.bodyLength warp override")
+		barrelGirth := fs.Float64("barrel-girth", 0, "Optional frame.barrelGirth warp override")
+		barrelDepth := fs.Float64("barrel-depth", 0, "Optional frame.barrelDepth warp override")
+		legLength := fs.Float64("leg-length", 0, "Optional frame.legLength warp override")
+		headSize := fs.Float64("head-size", 0, "Optional frame.headSize warp override")
+		noReins := fs.Bool("no-reins", false, "Omit skinned reins from bridle/harness")
+		noStirrups := fs.Bool("no-stirrups", false, "Omit stirrups from saddle")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 {
+			return fmt.Errorf("paracritter tack: expected one <creature> path\n\n%s", usage)
+		}
+		inAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(inAbs); err != nil {
+			return fmt.Errorf("paracritter tack: %w", err)
+		}
+
+		params := map[string]any{
+			"creaturePath": inAbs,
+			"noReins":      *noReins,
+			"noStirrups":   *noStirrups,
+		}
+		if strings.TrimSpace(*equip) != "" {
+			params["equip"] = strings.TrimSpace(*equip)
+		}
+		if strings.TrimSpace(*outPath) != "" {
+			oAbs, err := filepath.Abs(strings.TrimSpace(*outPath))
+			if err != nil {
+				return err
+			}
+			params["out"] = oAbs
+		}
+		if strings.TrimSpace(*manifestOut) != "" {
+			mAbs, err := filepath.Abs(strings.TrimSpace(*manifestOut))
+			if err != nil {
+				return err
+			}
+			params["manifestOut"] = mAbs
+		}
+		if strings.TrimSpace(*adapter) != "" {
+			params["adapter"] = strings.TrimSpace(*adapter)
+		}
+		if strings.TrimSpace(*boneMap) != "" {
+			bAbs, err := filepath.Abs(strings.TrimSpace(*boneMap))
+			if err != nil {
+				return err
+			}
+			params["boneMap"] = bAbs
+		}
+		if strings.TrimSpace(*excludeMats) != "" {
+			var list []string
+			for _, m := range strings.Split(*excludeMats, ",") {
+				if t := strings.TrimSpace(m); t != "" {
+					list = append(list, t)
+				}
+			}
+			if len(list) > 0 {
+				params["excludeMaterials"] = list
+			}
+		}
+		if strings.TrimSpace(*tintPrimary) != "" {
+			params["tintPrimary"] = strings.TrimSpace(*tintPrimary)
+		}
+		if strings.TrimSpace(*tintSecondary) != "" {
+			params["tintSecondary"] = strings.TrimSpace(*tintSecondary)
+		}
+		if strings.TrimSpace(*tintMetal) != "" {
+			params["tintMetal"] = strings.TrimSpace(*tintMetal)
+		}
+		if strings.TrimSpace(*hornStyle) != "" {
+			params["hornStyle"] = strings.TrimSpace(*hornStyle)
+		}
+		if *scale > 0 {
+			params["scale"] = *scale
+		}
+		if *age >= 0 {
+			params["age"] = *age
+		}
+		if *bodyLength > 0 {
+			params["bodyLength"] = *bodyLength
+		}
+		if *barrelGirth > 0 {
+			params["barrelGirth"] = *barrelGirth
+		}
+		if *barrelDepth > 0 {
+			params["barrelDepth"] = *barrelDepth
+		}
+		if *legLength > 0 {
+			params["legLength"] = *legLength
+		}
+		if *headSize > 0 {
+			params["headSize"] = *headSize
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "paracritter.tack", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		printParacritterTack(out)
+		return nil
+
 	default:
 		return fmt.Errorf("unknown paracritter subcommand %q\n\n%s", sub, usage)
 	}
@@ -575,5 +725,42 @@ func printParacritterConvert(out map[string]any) {
 			fmt.Printf("    clip %-14v slide: %v%% -> %v%% S (replanted=%v, audit=%v)\n",
 				cm["manifestId"], cm["footSlideBeforePctS"], cm["footSlideAfterPctS"], cm["replanted"], cm["afterAuditStatus"])
 		}
+	}
+}
+
+func printParacritterTack(out map[string]any) {
+	species, _ := out["species"].(string)
+	family, _ := out["family"].(string)
+	adapter, _ := out["adapter"].(string)
+	fmt.Printf("Paracritter tack: species=%q family=%s adapter=%s\n", species, family, adapter)
+	if sup, _ := out["supportedTackSlots"].([]any); len(sup) > 0 {
+		var s []string
+		for _, v := range sup {
+			s = append(s, fmt.Sprintf("%v", v))
+		}
+		fmt.Printf("  Supported slots:  %s\n", strings.Join(s, ", "))
+	}
+	if unsup, _ := out["unsupportedTackSlots"].(map[string]any); len(unsup) > 0 {
+		for k, v := range unsup {
+			fmt.Printf("  Unsupported slot: %s (%v)\n", k, v)
+		}
+	}
+	if eq, _ := out["equipped"].([]any); len(eq) > 0 {
+		for _, item := range eq {
+			m, _ := item.(map[string]any)
+			fmt.Printf("  Equip %-12v ok=%v kind=%v clearance=%vm bones=%v",
+				m["slot"], m["ok"], m["mountKind"], m["clearanceAppliedM"], m["bones"])
+			if r, _ := m["reason"].(string); r != "" {
+				fmt.Printf(" (%s)", r)
+			}
+			fmt.Println()
+		}
+	}
+	if outPath, _ := out["out"].(string); outPath != "" {
+		b, _ := out["bytes"].(float64)
+		fmt.Printf("  Output GLB:       %s (%.0f bytes)\n", outPath, b)
+	}
+	if mOut, _ := out["manifestOut"].(string); mOut != "" {
+		fmt.Printf("  Manifest:         %s\n", mOut)
 	}
 }

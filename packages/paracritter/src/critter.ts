@@ -93,6 +93,17 @@ import {
   type CritterLifePatch,
   type CritterLifeState,
 } from './life/life-controls.js';
+import {
+  disposeMountedTackPiece,
+  inspectTackSlotSupport,
+  mountTackPiece,
+  normalizeCanonicalTackSlot,
+  type CanonicalTackSlotId,
+  type MountedTackPiece,
+  type TackEquipResult,
+  type TackPieceSpec,
+  type TackSlotSupportInfo,
+} from './tack/index.js';
 import { computeVarietyTintColor } from './utils/tint.js';
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -150,6 +161,7 @@ export interface CritterModel {
   readonly meshes: Readonly<Record<string, Mesh>>;
   readonly sockets: Readonly<Record<string, Object3D>>;
   readonly anchors: Readonly<Record<string, CritterResolvedAnchor>>;
+  readonly tack: Readonly<Record<string, MountedTackPiece>>;
   readonly manifest: CritterManifest;
   /** Monotonic counter incremented each time a full species model rebuild executes. */
   readonly buildGeneration: number;
@@ -187,6 +199,14 @@ export interface CritterModel {
     blendStrength?: number;
     applyPreview?: boolean;
   }): BakedCritterPatternResult & { texture?: DataTexture };
+
+  // Canonical tack & anatomy slots (Workstream F: rigid/skinned fitting, clearance pass, guarded slots)
+  isTackSlotSupported(slotId: string): TackSlotSupportInfo;
+  equipTack(spec: TackPieceSpec): TackEquipResult;
+  unequipTack(slotOrId: string): boolean;
+  clearTack(): void;
+  listTack(): readonly MountedTackPiece[];
+  getRiderAnchorWorld(anchorId: string, target?: Vector3): Vector3 | null;
 
   // Guarded bone & socket queries
   hasBone(boneName: string): boolean;
@@ -325,8 +345,11 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   let morph!: CritterMorphEvaluation;
   let rig!: CritterLiveRig;
   let bodyGroup!: Group;
+  let tackGroup!: Group;
   let meshes: Record<string, Mesh> = {};
   let sockets: Record<string, Object3D> = {};
+  let mountedTack: Record<string, MountedTackPiece> = {};
+  const equippedTackSpecs = new Map<CanonicalTackSlotId, TackPieceSpec>();
   let landmarkBindings = new Map<string, { bone: Object3D; localOffset: Vector3 }>();
   let mixer!: AnimationMixer;
   let activeAction: AnimationAction | null = null;
@@ -793,6 +816,54 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
    * Full tear-down and fresh construction from `nextKernel` (used on initial build AND whenever
    * `frame.species` changes — never attempts live in-place rig refitting across different species).
    */
+  function clearAllMountedTackInternal(keepSpecs: boolean): void {
+    for (const piece of Object.values(mountedTack)) {
+      disposeMountedTackPiece(piece);
+    }
+    mountedTack = {};
+    if (!keepSpecs) {
+      equippedTackSpecs.clear();
+    }
+  }
+
+  function unequipSlotInternal(slot: CanonicalTackSlotId): boolean {
+    const existing = mountedTack[slot];
+    if (!existing) return false;
+    disposeMountedTackPiece(existing);
+    delete mountedTack[slot];
+    equippedTackSpecs.delete(slot);
+    return true;
+  }
+
+  function equipTackInternal(spec: TackPieceSpec): TackEquipResult {
+    const res = mountTackPiece({
+      spec,
+      capabilities: activeKernel.capabilities,
+      morph,
+      rig,
+      tackGroup,
+      castShadow: settings.castShadow,
+      receiveShadow: settings.receiveShadow,
+      unequipExistingSlot: (slot) => unequipSlotInternal(slot),
+    });
+    if (res.ok && res.piece) {
+      mountedTack[res.piece.slot] = res.piece;
+      equippedTackSpecs.set(res.piece.slot, res.piece.spec);
+      root.updateMatrixWorld(true);
+    }
+    return res;
+  }
+
+  function refitEquippedTackInternal(): void {
+    if (equippedTackSpecs.size === 0) return;
+    const specs = [...equippedTackSpecs.values()];
+    clearAllMountedTackInternal(false);
+    for (const spec of specs) {
+      // Guarded: unsupported slots on a newly switched species simply skip without throwing
+      equipTackInternal(spec);
+    }
+  }
+
   function fullBuildForSpecies(
     nextKernel: SpeciesKernel,
     nextParams: CritterParams,
@@ -808,8 +879,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
     }
+    clearAllMountedTackInternal(true);
     disposeMeshResources(meshes);
     if (bodyGroup) bodyGroup.removeFromParent();
+    if (tackGroup) tackGroup.removeFromParent();
     for (const s of Object.values(sockets)) s.removeFromParent();
     if (rig) {
       rig.rootBone.removeFromParent();
@@ -828,11 +901,15 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality);
     bodyGroup = builtMesh.group;
     meshes = builtMesh.meshMap;
+    tackGroup = new Group();
+    tackGroup.name = 'ParacritterTack';
 
     root.add(rig.rootBone);
     root.add(bodyGroup);
+    root.add(tackGroup);
     sockets = rebuildSockets(morph, rig);
     landmarkBindings = buildLandmarkBindings(morph, rig);
+    refitEquippedTackInternal();
 
     root.userData.species = activeKernel.id;
     root.userData.family = activeKernel.capabilities.family;
@@ -858,6 +935,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     const fitted = activeKernel.fitSkeleton(morph, params);
     activeKernel.refitLiveRig(rig, fitted, morph.supportHeightM);
 
+    clearAllMountedTackInternal(true);
     disposeMeshResources(meshes);
     bodyGroup.removeFromParent();
     const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality);
@@ -866,6 +944,8 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     root.add(bodyGroup);
     sockets = rebuildSockets(morph, rig);
     landmarkBindings = buildLandmarkBindings(morph, rig);
+    // Re-fit equipped tack pieces against the newly warped rest surface & anchors before reapplying pose
+    refitEquippedTackInternal();
     manifest = buildManifestForCurrentState();
     applyCapturedPose(savedPose);
     if (hasActiveLifeControls(lifeState)) {
@@ -989,6 +1069,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     get meshes() { return meshes; },
     get sockets() { return sockets; },
     get anchors() { return morph.anchors; },
+    get tack() { return { ...mountedTack }; },
     get manifest() { return manifest; },
     get buildGeneration() { return buildGeneration; },
 
@@ -1156,6 +1237,47 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         return { ...baked, texture: previewTex };
       }
       return baked;
+    },
+
+    isTackSlotSupported(slotId) {
+      return inspectTackSlotSupport(slotId, activeKernel.capabilities, morph, rig);
+    },
+
+    equipTack(spec) {
+      return equipTackInternal(spec);
+    },
+
+    unequipTack(slotOrId) {
+      const canon = normalizeCanonicalTackSlot(slotOrId);
+      if (canon && unequipSlotInternal(canon)) {
+        root.updateMatrixWorld(true);
+        return true;
+      }
+      const norm = slotOrId.trim().toLowerCase();
+      for (const [slot, piece] of Object.entries(mountedTack)) {
+        if (piece.id.toLowerCase() === norm) {
+          unequipSlotInternal(slot as CanonicalTackSlotId);
+          root.updateMatrixWorld(true);
+          return true;
+        }
+      }
+      return false;
+    },
+
+    clearTack() {
+      clearAllMountedTackInternal(false);
+      root.updateMatrixWorld(true);
+    },
+
+    listTack() {
+      return Object.values(mountedTack);
+    },
+
+    getRiderAnchorWorld(anchorId, target = new Vector3()) {
+      const sock = sockets[anchorId];
+      if (!sock) return null;
+      root.updateMatrixWorld(true);
+      return sock.getWorldPosition(target);
     },
 
     hasBone(boneName) {
@@ -1387,6 +1509,14 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
       // Export strictly from an isolated scene clone so overlapping exports never mutate live
       // bone transforms (pose/translations/scales) or live SkinnedMesh geometry.
+      const equippedTackSummary = Object.values(mountedTack).map((p) => ({
+        id: p.id,
+        slot: p.slot,
+        mountKind: p.mountKind,
+        bones: [...p.boneNames],
+        clearanceAppliedM: p.clearanceAppliedM,
+        ...(p.reinEndpoints ? { reinEndpoints: p.reinEndpoints } : {}),
+      }));
       return await exportCritterGLB(
         root,
         {
@@ -1401,6 +1531,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         },
         {
           ...exportOptions,
+          assetExtras: {
+            ...(equippedTackSummary.length > 0 ? { paracritterTack: equippedTackSummary } : {}),
+            ...(exportOptions.assetExtras ?? {}),
+          },
           animations: exportAnimations,
           bakedBaseColorPng,
           bakedBaseColorMaterialName,
@@ -1478,8 +1612,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       }
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
+      clearAllMountedTackInternal(false);
       disposeMeshResources(meshes);
       bodyGroup.removeFromParent();
+      if (tackGroup) tackGroup.removeFromParent();
       for (const s of Object.values(sockets)) s.removeFromParent();
       rig.rootBone.removeFromParent();
       rig.skeleton.dispose();

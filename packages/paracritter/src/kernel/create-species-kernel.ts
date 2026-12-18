@@ -19,8 +19,9 @@ import {
   Vector3,
 } from 'three';
 import { getRigProfile, isKnownProfileBone, type CreatureFamilyId, type FootStyleId } from '@asset-studio/motion';
-import { getContractTackSlots, getCreatureFamilyContract } from '../pack/contract-data.js';
+import { getCreatureFamilyContract } from '../pack/contract-data.js';
 import type { CritterParams } from '../params.js';
+import { synthesizeDefaultTackAndRiderAnchors } from '../tack/anchors.js';
 import { resolveCritterAnchors, synthesizeCanonicalLandmarks } from './landmarks.js';
 import type {
   EvaluateCritterMorphOptions,
@@ -245,23 +246,6 @@ function inferFootStyle(pack: SpeciesPack, boneNames: ReadonlySet<string>): Spec
   };
 }
 
-function resolveDefaultBoneForSlotSpec(
-  slotExpr: string,
-  boneNames: ReadonlySet<string>,
-  spineBones: readonly string[],
-): string | null {
-  const midSpine = spineBones.length > 0 ? spineBones[Math.floor((spineBones.length - 1) / 2)] : null;
-  for (const part of slotExpr.split('|')) {
-    const token = part.trim();
-    if (token === 'mid_spine') {
-      if (midSpine && boneNames.has(midSpine)) return midSpine;
-      continue;
-    }
-    if (boneNames.has(token)) return token;
-  }
-  return null;
-}
-
 function computeSupportHeightFromBones(
   family: string,
   bones: readonly CritterFittedBone[],
@@ -349,10 +333,6 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       if (boneNames.has(src)) canonicalBoneNames.add(canon);
     }
   }
-  const spineBones = [...canonicalBoneNames]
-    .filter((n) => /^spine_\d{2}$/.test(n))
-    .sort();
-
   const profile = getRigProfile(pack.rigProfile ?? pack.family);
   const optionalBonesSet = new Set<string>();
   for (const b of pack.bones) {
@@ -366,27 +346,41 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     }
   }
 
-  // Supported tack slots: union of explicit pack.anchors targeting present bones + contract slots whose default bone exists
-  const supportedTackSlots = new Set<string>();
-  const contractTackSlots = getContractTackSlots();
-  for (const [slotId, def] of Object.entries(contractTackSlots)) {
-    const explicitAnchor = pack.anchors?.[slotId];
-    if (explicitAnchor) {
-      if (boneNames.has(explicitAnchor.bone) || canonicalBoneNames.has(explicitAnchor.bone)) {
-        supportedTackSlots.add(slotId);
-      }
-    } else if (resolveDefaultBoneForSlotSpec(def.defaultBoneSlot, canonicalBoneNames, spineBones)) {
-      supportedTackSlots.add(slotId);
-    }
-  }
-  if (pack.anchors) {
-    for (const [anchorId, spec] of Object.entries(pack.anchors)) {
-      if (boneNames.has(spec.bone) || canonicalBoneNames.has(spec.bone)) supportedTackSlots.add(anchorId);
-    }
-  }
-
   const restPose = inferRestPose(pack, canonicalBoneNames);
   const footStyle = inferFootStyle(pack, canonicalBoneNames);
+
+  const baseBounds = measureSkinBounds(pack.basePositions, pack.skinVerts);
+  const baseFittedBones = transformRig(pack.bones, null, { groundShiftY: 0 });
+  const baseSynthesized = synthesizeCanonicalLandmarks({
+    explicit: pack.landmarks ?? {},
+    bones: baseFittedBones,
+    skinPositions: pack.basePositions,
+    skinVerts: pack.skinVerts,
+    bounds: baseBounds,
+    eyeL: pack.eyeL ?? null,
+    eyeR: pack.eyeR ?? null,
+    regions: pack.regions,
+    boneMap: pack.boneMap,
+    facing: restPose.facing,
+  });
+
+  // Synthesize canonical tack & rider/cart landmark-formula anchors + guarded support tables
+  const synthesizedTackCaps = synthesizeDefaultTackAndRiderAnchors({
+    family: pack.family,
+    bones: baseFittedBones,
+    landmarks: baseSynthesized.landmarks,
+    skinPositions: pack.basePositions,
+    skinVerts: pack.skinVerts,
+    bounds: baseBounds,
+    restPose,
+    boneMap: pack.boneMap,
+    explicitAnchors: pack.anchors,
+    disabledTackSlots: pack.disabledTackSlots,
+  });
+  const effectiveAnchorSpecs = synthesizedTackCaps.anchorSpecs;
+  const supportedTackSlots = synthesizedTackCaps.supportedTackSlots;
+  const unsupportedTackSlots = synthesizedTackCaps.unsupportedTackSlots;
+  const supportedRiderAnchors = synthesizedTackCaps.supportedRiderAnchors;
 
   const paint: Readonly<SpeciesPaintConventions> = {
     masterTexelsPerMetre: pack.paint?.masterTexelsPerMetre ?? 128,
@@ -420,6 +414,8 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     footStyle,
     restPose,
     supportedTackSlots,
+    unsupportedTackSlots,
+    supportedRiderAnchors,
     ...(pack.boneMap ? { boneMap: { ...pack.boneMap } } : {}),
     ...(typeof pack.facingOffsetDeg === 'number' ? { facingOffsetDeg: pack.facingOffsetDeg } : {}),
     paint,
@@ -427,23 +423,12 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     coatSurface,
   };
 
-  const baseBounds = measureSkinBounds(pack.basePositions, pack.skinVerts);
-  const baseFittedBones = transformRig(pack.bones, null, { groundShiftY: 0 });
-  const baseSynthesized = synthesizeCanonicalLandmarks({
-    explicit: pack.landmarks ?? {},
-    bones: baseFittedBones,
-    skinPositions: pack.basePositions,
-    skinVerts: pack.skinVerts,
-    bounds: baseBounds,
-    eyeL: pack.eyeL ?? null,
-    eyeR: pack.eyeR ?? null,
-    boneMap: pack.boneMap,
-  });
   const baseResolvedAnchors = resolveCritterAnchors(
-    pack.anchors,
+    effectiveAnchorSpecs,
     baseSynthesized.landmarks,
     baseFittedBones,
     1.0,
+    pack.boneMap,
   );
 
   interface ActiveSurfaceBuffers {
@@ -524,13 +509,16 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       bounds: lodBounds,
       eyeL: pack.eyeL ?? null,
       eyeR: pack.eyeR ?? null,
+      regions: lod.regions,
       boneMap: pack.boneMap,
+      facing: restPose.facing,
     });
     const lodResolvedAnchors = resolveCritterAnchors(
-      pack.anchors,
+      effectiveAnchorSpecs,
       lodSynth.landmarks,
       baseFittedBones,
       1.0,
+      pack.boneMap,
     );
     const surf: ActiveSurfaceBuffers = {
       quality,
@@ -610,7 +598,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     // 1b. Resolve pre-warp anchors on the active surface (including authored LODs, R11910-9)
     //     so nonlinear spatial warps transform every attachment anchor in exact lockstep with its surface (R11910-7).
     let preWarpAnchors = surf.resolvedAnchors;
-    if (targetsApplied.length > 0 && pack.anchors && Object.keys(pack.anchors).length > 0) {
+    if (targetsApplied.length > 0 && Object.keys(effectiveAnchorSpecs).length > 0) {
       const preWarpBounds = measureSkinBounds(P, surf.skinVerts);
       const preWarpSynth = synthesizeCanonicalLandmarks({
         explicit: pack.landmarks ?? {},
@@ -620,13 +608,16 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
         bounds: preWarpBounds,
         eyeL: pack.eyeL ?? null,
         eyeR: pack.eyeR ?? null,
+        regions: surf.regions,
         boneMap: pack.boneMap,
+        facing: restPose.facing,
       });
       preWarpAnchors = resolveCritterAnchors(
-        pack.anchors,
+        effectiveAnchorSpecs,
         preWarpSynth.landmarks,
         baseFittedBones,
         1.0,
+        pack.boneMap,
       );
     }
 
@@ -694,7 +685,9 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       bounds,
       eyeL: scaledEyeL,
       eyeR: scaledEyeR,
+      regions: surf.regions,
       boneMap: pack.boneMap,
+      facing: restPose.facing,
     });
 
     // Warp each fitted anchor's world position through the exact same spatial warp + grounding
