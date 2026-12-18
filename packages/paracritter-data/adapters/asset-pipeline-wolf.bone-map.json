@@ -1,0 +1,97 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "asset-pipeline-wolf",
+  "aliases": [
+    "asset-pipeline-anymove/wolf-quadruped",
+    "asset-pipeline/wolf",
+    "anymove-wolf"
+  ],
+  "convention": "asset-pipeline-anymove",
+  "profile": "wolf-quadruped",
+  "label": "asset-pipeline (anymove wolf/dragon rig + flyer_rig.py + hand_rig.py) [wolf-quadruped]",
+  "targetFamily": "quad-v1",
+  "footStyle": {
+    "front": "digitigrade",
+    "hind": "digitigrade"
+  },
+  "facingOffsetDeg": 0,
+  "originMode": "no-root-ground-plane (pelvis root; foot midpoint offset +0.045m on wolf, +0.50m on dragon; synthesize root and recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring rig.json is Blender Z-up -Y forward, +X left; exported glTF is +Y up, +Z forward, +X left."
+  },
+  "sideNotation": "_L / _R",
+  "sourceRestPose": {
+    "legs": "Grounded digitigrade stance with sloped scapula, bent elbow/knee/hock, flat fpaw/hpaw at y~0.02m",
+    "wings": "semi_folded and raised asymmetrically above back on dragon; spread per mesh on flyer_rig",
+    "jaw": "absent (closed mouth in head)",
+    "asymmetryNote": "anymove dragon bind pose has asymmetric curved tail (+X drift to 0.66m) and asymmetric wing coordinates"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "pelvis": "pelvis",
+    "spine1": "spine_01",
+    "spine2": "spine_02",
+    "chest": "chest",
+    "neck1": "neck_01",
+    "neck2": "neck_02",
+    "neck3": "neck_03",
+    "head": "head",
+    "ear_L": "ear_01_l",
+    "ear_R": "ear_01_r",
+    "crest": "crest",
+    "scapula_L": "front_scapula_l",
+    "upperarm_L": "front_upperarm_l",
+    "forearm_L": "front_forearm_l",
+    "metacarpus_L": "front_metacarpus_l",
+    "fpaw_L": "front_paw_l",
+    "scapula_R": "front_scapula_r",
+    "upperarm_R": "front_upperarm_r",
+    "forearm_R": "front_forearm_r",
+    "metacarpus_R": "front_metacarpus_r",
+    "fpaw_R": "front_paw_r",
+    "thigh_L": "hind_thigh_l",
+    "shin_L": "hind_shin_l",
+    "metatarsus_L": "hind_metatarsus_l",
+    "hpaw_L": "hind_paw_l",
+    "thigh_R": "hind_thigh_r",
+    "shin_R": "hind_shin_r",
+    "metatarsus_R": "hind_metatarsus_r",
+    "hpaw_R": "hind_paw_r",
+    "wing_arm_L": "wing_upper_l",
+    "wing_fore_L": "wing_fore_l",
+    "finger1_L": "wing_digit_01_01_l",
+    "finger2_L": "wing_digit_02_01_l",
+    "finger3_L": "wing_digit_03_01_l",
+    "wing_arm_R": "wing_upper_r",
+    "wing_fore_R": "wing_fore_r",
+    "finger1_R": "wing_digit_01_01_r",
+    "finger2_R": "wing_digit_02_01_r",
+    "finger3_R": "wing_digit_03_01_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^tail(\\d+)$",
+      "targetPattern": "tail_{01..N}"
+    }
+  ],
+  "missingContractBones": [
+    "root (pelvis is root node in anymove rig.json; adopted mode injects an identity virtual root at source origin so native clips play unchanged; conversion to conformant synthesizes root at (0,0,0) and translates mesh, pelvis rest offset, and pelvis.position tracks by dZ = -z_mid — e.g. -0.045m on wolf, -0.50m on dragon)",
+    "jaw (absent in anymove wolf/dragon)",
+    "wing_hand_l / wing_hand_r (anymove dragon fans finger1..3 directly off wing_fore; finger1 doubles as leading edge or wing_hand is synthesized)"
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "ruff_upper/mid/lower_L/R, chest_tuft, belly_L/R (fur.json spring jiggle bones)",
+      "reason": "Secondary fur-spring dynamics metadata rather than anatomical joints; rolled up to parent bone (neck_01, chest, spine_02)"
+    },
+    {
+      "pattern": "centaur human arms/spear (no bones, weighted onto neck2)",
+      "reason": "Non-quadruped composite geometry; not part of quad-v1"
+    }
+  ]
+}

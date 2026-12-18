@@ -25,6 +25,7 @@ import type {
   SpeciesPackIntegrity,
   SpeciesPackProvenance,
   SpeciesRestPoseInfo,
+  CritterManifest,
 } from '../kernel/types.js';
 
 export const SPECIES_PACK_FORMAT = 'paracritter-species-pack/1' as const;
@@ -153,6 +154,9 @@ interface SerializedSpeciesPackMeta {
   targets?: Array<{ name: string; offset: number; count: number }>;
   provenance?: SpeciesPackProvenance;
   packIntegrity?: SpeciesPackIntegrity;
+  boneMap?: Record<string, string>;
+  facingOffsetDeg?: number;
+  manifestOverrides?: Partial<CritterManifest>;
 }
 
 /** Pack an in-memory `SpeciesPack` into a provisional binary `.aspack` buffer. */
@@ -219,6 +223,9 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     targets: targetMeta.length > 0 ? targetMeta : undefined,
     provenance: pack.provenance,
     packIntegrity: pack.packIntegrity,
+    boneMap: pack.boneMap,
+    facingOffsetDeg: pack.facingOffsetDeg,
+    manifestOverrides: pack.manifestOverrides,
   };
 
   return encodeAspack(meta as unknown as Record<string, unknown>, chunks, 2);
@@ -325,6 +332,9 @@ export function unpackSpeciesPack(
     sliderBindings: meta.sliderBindings,
     provenance: meta.provenance,
     packIntegrity: meta.packIntegrity,
+    boneMap: meta.boneMap,
+    facingOffsetDeg: meta.facingOffsetDeg,
+    manifestOverrides: meta.manifestOverrides,
   };
 }
 

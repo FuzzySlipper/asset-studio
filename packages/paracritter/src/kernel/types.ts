@@ -393,4 +393,10 @@ export interface SpeciesPack {
   provenance?: SpeciesPackProvenance;
   /** Optional provisional `.aspack` v2 freshness integrity header. */
   packIntegrity?: SpeciesPackIntegrity;
+  /** Optional bone-map adapter (`sourceBoneName -> canonicalBoneName`) for `adopted` species. */
+  boneMap?: Record<string, string>;
+  /** Optional facing offset in degrees (e.g. `180` for `-Z`-facing adopted rigs). */
+  facingOffsetDeg?: number;
+  /** Optional partial manifest overrides carried by adopted species packs (e.g. source `body`/`legs`). */
+  manifestOverrides?: Partial<CritterManifest>;
 }

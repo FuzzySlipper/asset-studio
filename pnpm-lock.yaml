@@ -32,6 +32,9 @@ importers:
       '@asset-studio/motion':
         specifier: workspace:*
         version: link:../../packages/motion
+      '@asset-studio/paracritter':
+        specifier: workspace:*
+        version: link:../../packages/paracritter
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../../packages/parahuman

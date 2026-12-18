@@ -13,6 +13,11 @@ import {
   type UnpackSpeciesPackOptions,
 } from './pack/aspack.js';
 import type { SpeciesPack } from './kernel/types.js';
+import {
+  parseCustomBoneMap,
+  type CreatureBoneMapAdapter,
+} from './adoption/adapters.js';
+import type { SourceCreatureManifest } from './adoption/adopt.js';
 
 export interface SpeciesRegistryEntry {
   id: string;
@@ -107,4 +112,26 @@ export function initSpeciesPackFromFile(
 ): SpeciesKernel {
   const bytes = new Uint8Array(fs.readFileSync(path.resolve(filePath)));
   return registerSpeciesPack(bytes, options);
+}
+
+/** Load and parse a custom `--bone-map` JSON file from disk. */
+export function loadCustomBoneMapFile(filePath: string): CreatureBoneMapAdapter {
+  const abs = path.resolve(filePath);
+  const raw = JSON.parse(fs.readFileSync(abs, 'utf-8')) as unknown;
+  const stem = path.basename(abs).replace(/(\.bone-map)?\.json$/i, '');
+  return parseCustomBoneMap(raw, stem || 'custom-bone-map');
+}
+
+/** Look for a sibling `<stem>.manifest.json` beside a creature GLB (e.g. rusty-wandering per-build manifest). */
+export function resolveCompanionManifestPath(glbPath: string): string | null {
+  const abs = path.resolve(glbPath);
+  const cand = abs.replace(/\.glb$/i, '.manifest.json');
+  if (cand !== abs && fs.existsSync(cand)) return cand;
+  return null;
+}
+
+/** Load a rusty-wandering / Paracritter `.manifest.json` file from disk. */
+export function loadSourceManifestFile(filePath: string): SourceCreatureManifest {
+  const abs = path.resolve(filePath);
+  return JSON.parse(fs.readFileSync(abs, 'utf-8')) as SourceCreatureManifest;
 }

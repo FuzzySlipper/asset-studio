@@ -112,6 +112,8 @@ export interface SynthesizeLandmarksInput {
   bounds: CritterBoundsSummary;
   eyeL: CritterEyePlacement | null;
   eyeR: CritterEyePlacement | null;
+  /** Optional bone-map adapter (`sourceBoneName -> canonicalBoneName`) for adopted species. */
+  boneMap?: Readonly<Record<string, string>>;
 }
 
 export interface SynthesizedLandmarksResult {
@@ -129,9 +131,19 @@ export interface SynthesizedLandmarksResult {
 export function synthesizeCanonicalLandmarks(
   input: SynthesizeLandmarksInput,
 ): SynthesizedLandmarksResult {
-  const { explicit, bones, skinPositions, skinVerts, bounds } = input;
+  const { explicit, bones, skinPositions, skinVerts, bounds, boneMap } = input;
   const bonesByName = new Map<string, CritterFittedBone>();
-  for (const b of bones) bonesByName.set(b.name, b);
+  const aliasedBones: CritterFittedBone[] = [];
+  for (const b of bones) {
+    bonesByName.set(b.name, b);
+    const canon = boneMap?.[b.name];
+    if (canon && !bonesByName.has(canon)) {
+      bonesByName.set(canon, b);
+      aliasedBones.push({ ...b, name: canon });
+    } else {
+      aliasedBones.push(b);
+    }
+  }
 
   const out: Record<string, Vector3Tuple> = {};
   for (const [k, v] of Object.entries(explicit)) {
@@ -154,10 +166,10 @@ export function synthesizeCanonicalLandmarks(
   const cy = 0.5 * (bounds.min[1] + bounds.max[1]);
   const cz = 0.5 * (bounds.min[2] + bounds.max[2]);
 
-  const spineChain = findChainBones(bones, /^spine_\d{2}$/);
-  const neckChain = findChainBones(bones, /^neck_\d{2}$/);
-  const tailChain = findChainBones(bones, /^tail_\d{2}$/);
-  const bodyChain = findChainBones(bones, /^body_\d{2}$/);
+  const spineChain = findChainBones(aliasedBones, /^spine_\d{2}$/);
+  const neckChain = findChainBones(aliasedBones, /^neck_\d{2}$/);
+  const tailChain = findChainBones(aliasedBones, /^tail_\d{2}$/);
+  const bodyChain = findChainBones(aliasedBones, /^body_\d{2}$/);
 
   ensure('root', () => boneWorldPos(bonesByName, 'root') ?? tuple(cx, bounds.min[1], cz));
 

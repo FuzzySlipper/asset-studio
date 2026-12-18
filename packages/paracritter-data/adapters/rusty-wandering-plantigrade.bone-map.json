@@ -1,0 +1,94 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-wandering-plantigrade",
+  "aliases": [
+    "rusty-wandering/plantigrade-graviportal-lowslung-saurian",
+    "rusty-wandering/plantigrade",
+    "rw-plantigrade"
+  ],
+  "convention": "rusty-wandering",
+  "profile": "plantigrade-graviportal-lowslung-saurian",
+  "label": "rusty-wandering (authoring/tools/creatures/families.py) [plantigrade-graviportal-lowslung-saurian]",
+  "targetFamily": "quad-v1",
+  "footStyle": {
+    "front": "plantigrade",
+    "hind": "plantigrade"
+  },
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left."
+  },
+  "sideNotation": ".L / .R / .C",
+  "sourceRestPose": {
+    "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+    "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+    "jaw": "closed"
+  },
+  "sidecarManifest": {
+    "pattern": "{stem}.manifest.json",
+    "format": "rusty-wandering"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine": "spine_01",
+    "spine2": "spine_02",
+    "chest": "chest",
+    "neck": "neck_01",
+    "neck2": "neck_02",
+    "head": "head",
+    "jaw": "jaw",
+    "tongue": "tongue_01",
+    "ear.L": "ear_01_l",
+    "ear.R": "ear_01_r",
+    "upperarm.L": "front_upperarm_l",
+    "forearm.L": "front_forearm_l",
+    "hand.L": "front_metacarpus_l",
+    "claw.L": "front_paw_l",
+    "upperarm.R": "front_upperarm_r",
+    "forearm.R": "front_forearm_r",
+    "hand.R": "front_metacarpus_r",
+    "claw.R": "front_paw_r",
+    "thigh.L": "hind_thigh_l",
+    "shin.L": "hind_shin_l",
+    "foot.L": "hind_paw_l",
+    "thigh.R": "hind_thigh_r",
+    "shin.R": "hind_shin_r",
+    "foot.R": "hind_paw_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^tail(\\d+)$",
+      "targetPattern": "tail_{01..N}"
+    },
+    {
+      "sourcePattern": "^trunk(\\d+)$",
+      "targetPattern": "trunk_{01..N}"
+    }
+  ],
+  "missingContractBones": [
+    "front_scapula_l",
+    "front_scapula_r",
+    "hind_metatarsus_l",
+    "hind_metatarsus_r (plantigrade/low-slung/saurian fuse sole+toes into foot.L/R)",
+    "front_paw_l",
+    "front_paw_r (when claw.L/R absent, hand.L/R serves as combined palm+paw)"
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "dome.L / dome.R",
+      "reason": "Species-specific split carapace halves (hummock); preserved as custom species-owned optional bones on spine_01"
+    },
+    {
+      "pattern": "ruff1..ruffN",
+      "reason": "Species-specific neck frill ring (plume-neck); preserved as custom species-owned optional bones on head"
+    }
+  ]
+}

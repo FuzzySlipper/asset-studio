@@ -1,0 +1,81 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-wandering-ungulate",
+  "aliases": [
+    "rusty-wandering/ungulate",
+    "rw-ungulate"
+  ],
+  "convention": "rusty-wandering",
+  "profile": "ungulate",
+  "label": "rusty-wandering (authoring/tools/creatures/families.py) [ungulate]",
+  "targetFamily": "quad-v1",
+  "footStyle": {
+    "front": "unguligrade",
+    "hind": "unguligrade"
+  },
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left."
+  },
+  "sideNotation": ".L / .R / .C",
+  "sourceRestPose": {
+    "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+    "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+    "jaw": "closed"
+  },
+  "sidecarManifest": {
+    "pattern": "{stem}.manifest.json",
+    "format": "rusty-wandering"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine": "spine_01",
+    "chest": "chest",
+    "neck": "neck_01",
+    "neck2": "neck_02",
+    "head": "head",
+    "jaw": "jaw",
+    "tail1": "tail_01",
+    "tail2": "tail_02",
+    "tail3": "tail_03",
+    "ear.L": "ear_01_l",
+    "ear.R": "ear_01_r",
+    "crest": "crest",
+    "upperarm.L": "front_upperarm_l",
+    "forearm.L": "front_forearm_l",
+    "fcannon.L": "front_metacarpus_l",
+    "fhoof.L": "front_paw_l",
+    "upperarm.R": "front_upperarm_r",
+    "forearm.R": "front_forearm_r",
+    "fcannon.R": "front_metacarpus_r",
+    "fhoof.R": "front_paw_r",
+    "thigh.L": "hind_thigh_l",
+    "shin.L": "hind_shin_l",
+    "cannon.L": "hind_metatarsus_l",
+    "hoof.L": "hind_paw_l",
+    "thigh.R": "hind_thigh_r",
+    "shin.R": "hind_shin_r",
+    "cannon.R": "hind_metatarsus_r",
+    "hoof.R": "hind_paw_r"
+  },
+  "missingContractBones": [
+    "front_scapula_l",
+    "front_scapula_r",
+    "front_hoof_l",
+    "front_hoof_r",
+    "hind_hoof_l",
+    "hind_hoof_r",
+    "eye_l",
+    "eye_r",
+    "leaf *_tip bones (glTF exported with export_leaf_bone=False)"
+  ],
+  "unmappedSourceBones": []
+}

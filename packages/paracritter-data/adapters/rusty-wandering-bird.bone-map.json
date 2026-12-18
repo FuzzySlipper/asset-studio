@@ -1,0 +1,75 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-wandering-bird",
+  "aliases": [
+    "rusty-wandering/bird-theropod-strider",
+    "rusty-wandering/bird",
+    "rw-bird"
+  ],
+  "convention": "rusty-wandering",
+  "profile": "bird-theropod-strider",
+  "label": "rusty-wandering (authoring/tools/creatures/families.py) [bird-theropod-strider]",
+  "targetFamily": "avian-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left."
+  },
+  "sideNotation": ".L / .R / .C",
+  "sourceRestPose": {
+    "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+    "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+    "jaw": "closed"
+  },
+  "sidecarManifest": {
+    "pattern": "{stem}.manifest.json",
+    "format": "rusty-wandering"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine": "spine_01",
+    "chest": "chest",
+    "neck": "neck_01",
+    "neck2": "neck_02",
+    "neck3": "neck_03",
+    "head": "head",
+    "jaw": "jaw",
+    "wing.L": "wing_upper_l",
+    "wing.R": "wing_upper_r",
+    "upperarm.L": "front_upperarm_l",
+    "forearm.L": "front_forearm_l",
+    "hand.L": "front_paw_l",
+    "claw.L": "front_claw_l",
+    "upperarm.R": "front_upperarm_r",
+    "forearm.R": "front_forearm_r",
+    "hand.R": "front_paw_r",
+    "claw.R": "front_claw_r",
+    "thigh.L": "hind_thigh_l",
+    "shin.L": "hind_shin_l",
+    "cannon.L": "hind_metatarsus_l",
+    "hoof.L": "hind_paw_l",
+    "thigh.R": "hind_thigh_r",
+    "shin.R": "hind_shin_r",
+    "cannon.R": "hind_metatarsus_r",
+    "hoof.R": "hind_paw_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^tail(\\d+)$",
+      "targetPattern": "tail_{01..N}"
+    }
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "bladeupper.L/R, bladefore.L/R, blade.L/R",
+      "reason": "Species-specific dorsal scythe limbs (strider-bladed / reaper); preserved as custom species-owned extra chains on spine_01"
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-wandering-serpent",
+  "aliases": [
+    "rusty-wandering/serpent-floater",
+    "rusty-wandering/serpent",
+    "rw-serpent"
+  ],
+  "convention": "rusty-wandering",
+  "profile": "serpent-floater",
+  "label": "rusty-wandering (authoring/tools/creatures/families.py) [serpent-floater]",
+  "targetFamily": "serpent-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left."
+  },
+  "sideNotation": ".L / .R / .C",
+  "sourceRestPose": {
+    "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+    "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+    "jaw": "closed"
+  },
+  "sidecarManifest": {
+    "pattern": "{stem}.manifest.json",
+    "format": "rusty-wandering"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "head": "head",
+    "jaw": "jaw"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^body(\\d+)$",
+      "targetPattern": "body_{01..N}",
+      "directionNote": "rusty-wandering serpent parents body1 (tail) -> ... -> bodyN -> neck -> head (tail-led). Converting to conformant serpent-v1 reverses parent chain to anterior-led body_01 (post-cranial, including neck) -> ... -> body_NN; adopted mode preserves tail-led hierarchy directly."
+    }
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "gulper / fixture species_bones",
+      "reason": "Bespoke non-anatomical geometry rigs (gulper jaw rails, ruin fixture tubes); stay outside creature-v1 conformance"
+    }
+  ]
+}

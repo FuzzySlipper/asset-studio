@@ -1,0 +1,97 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "mesh2motion-bird",
+  "aliases": [
+    "mesh2motion/bird",
+    "m2m-bird"
+  ],
+  "convention": "mesh2motion",
+  "profile": "bird",
+  "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [bird]",
+  "targetFamily": "avian-v1",
+  "footStyle": {
+    "front": "none",
+    "hind": "digitigrade"
+  },
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-near-body-center (pack foot midpoints slightly offset: fox -0.13m, horse -0.07m, dragon +0.07m; recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters"
+  },
+  "sideNotation": "_l / _r (bird pack uses _L / _R)",
+  "sourceRestPose": {
+    "legs": "Grounded standing pose (digitigrade fox/dragon/bird, unguligrade horse with separate hoof bone, elevated radial arches on spider); in-repo RIG_TEMPLATES use simplified 3-node legs omitting metapodials",
+    "wings": "spread horizontally in T-pose on dragon pack (span ~7.4m), bird pack (span ~3.15m), and in-repo RIG_TEMPLATES Bird/Dragon",
+    "jaw": "closed on fox/horse; slightly parted on bird/dragon packs; absent on in-repo RIG_TEMPLATES"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine_0": "spine_01",
+    "spine_1": "chest",
+    "spine_2": "neck_01",
+    "spine_3": "neck_02",
+    "head": "head",
+    "mouth_upper_tip": "head_tip",
+    "mouth_lower": "jaw",
+    "mouth_lower_tip": "jaw_tip",
+    "tail_1": "tail_01",
+    "tail_2": "tail_02",
+    "tail_3": "tail_03",
+    "tail_tip": "tail_tip",
+    "UpperLeg_L": "hind_thigh_l",
+    "LowerLeg_L": "hind_shin_l",
+    "AnkleLeg_L": "hind_metatarsus_l",
+    "Foot_L": "hind_paw_l",
+    "Toes_tip_L": "hind_toe_tip_l",
+    "UpperLeg_R": "hind_thigh_r",
+    "LowerLeg_R": "hind_shin_r",
+    "AnkleLeg_R": "hind_metatarsus_r",
+    "Foot_R": "hind_paw_r",
+    "Toes_tip_R": "hind_toe_tip_r",
+    "wing_1_L": "wing_upper_l",
+    "wing_2_L": "wing_fore_l",
+    "wing_4_L": "wing_hand_l",
+    "wing_tip_L": "wing_tip_l",
+    "wing_1_R": "wing_upper_r",
+    "wing_2_R": "wing_fore_r",
+    "wing_4_R": "wing_hand_r",
+    "wing_tip_R": "wing_tip_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^wing_feather_([1-2])_([1-2])_(L|R)$",
+      "targetPattern": "wing_secondary_0{k}_{l|r}",
+      "note": "Feathers attached to wing_2/wing_3 map to wing_secondary on wing_fore"
+    },
+    {
+      "sourcePattern": "^wing_feather_([3-4])_([1-2])_(L|R)$",
+      "targetPattern": "wing_primary_0{k-2}_{l|r}",
+      "note": "Feathers attached to wing_4/wing_5 map to wing_primary on wing_hand"
+    }
+  ],
+  "rollupToCanonical": {
+    "mouth_upper": "head",
+    "Toes_L": "hind_paw_l",
+    "Toes_R": "hind_paw_r",
+    "wing_3_L": "wing_fore_l",
+    "wing_5_L": "wing_hand_l",
+    "wing_3_R": "wing_fore_r",
+    "wing_5_R": "wing_hand_r"
+  },
+  "missingContractBones": [
+    "eye_l",
+    "eye_r"
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "wing_3_L/R, wing_5_L/R",
+      "reason": "5-segment wing arm resampled/collapsed onto canonical 3-segment wing_upper/wing_fore/wing_hand"
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-wandering-flyer",
+  "aliases": [
+    "rusty-wandering/flyer",
+    "rw-flyer"
+  ],
+  "convention": "rusty-wandering",
+  "profile": "flyer",
+  "label": "rusty-wandering (authoring/tools/creatures/families.py) [flyer]",
+  "targetFamily": "flyer-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left."
+  },
+  "sideNotation": ".L / .R / .C",
+  "sourceRestPose": {
+    "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+    "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+    "jaw": "closed"
+  },
+  "sidecarManifest": {
+    "pattern": "{stem}.manifest.json",
+    "format": "rusty-wandering"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "body": "pelvis",
+    "chest": "chest",
+    "neck": "neck_01",
+    "head": "head",
+    "tail": "tail_01",
+    "wing1.L": "wing_upper_l",
+    "wing2.L": "wing_fore_l",
+    "wing3.L": "wing_hand_l",
+    "wing1.R": "wing_upper_r",
+    "wing2.R": "wing_fore_r",
+    "wing3.R": "wing_hand_r",
+    "streamer1.L": "streamer_01_l",
+    "streamer2.L": "streamer_02_l",
+    "streamer1.R": "streamer_01_r",
+    "streamer2.R": "streamer_02_r"
+  },
+  "unmappedSourceBones": []
+}

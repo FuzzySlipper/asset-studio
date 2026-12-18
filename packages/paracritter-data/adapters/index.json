@@ -1,0 +1,251 @@
+{
+  "schema": "paracritter-adapter-index/1",
+  "contractVersion": "creature-v1",
+  "adapters": [
+    {
+      "id": "rusty-wandering-ungulate",
+      "file": "rusty-wandering-ungulate.bone-map.json",
+      "aliases": [
+        "rusty-wandering/ungulate",
+        "rw-ungulate"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "ungulate",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [ungulate]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 30,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "rusty-wandering-plantigrade",
+      "file": "rusty-wandering-plantigrade.bone-map.json",
+      "aliases": [
+        "rusty-wandering/plantigrade-graviportal-lowslung-saurian",
+        "rusty-wandering/plantigrade",
+        "rw-plantigrade"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "plantigrade-graviportal-lowslung-saurian",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [plantigrade-graviportal-lowslung-saurian]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 26,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "rusty-wandering-bird",
+      "file": "rusty-wandering-bird.bone-map.json",
+      "aliases": [
+        "rusty-wandering/bird-theropod-strider",
+        "rusty-wandering/bird",
+        "rw-bird"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "bird-theropod-strider",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [bird-theropod-strider]",
+      "targetFamily": "avian-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 27,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "rusty-wandering-flyer",
+      "file": "rusty-wandering-flyer.bone-map.json",
+      "aliases": [
+        "rusty-wandering/flyer",
+        "rw-flyer"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "flyer",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [flyer]",
+      "targetFamily": "flyer-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 16,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "rusty-wandering-serpent",
+      "file": "rusty-wandering-serpent.bone-map.json",
+      "aliases": [
+        "rusty-wandering/serpent-floater",
+        "rusty-wandering/serpent",
+        "rw-serpent"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "serpent-floater",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [serpent-floater]",
+      "targetFamily": "serpent-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 3,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "rusty-wandering-tripod",
+      "file": "rusty-wandering-tripod.bone-map.json",
+      "aliases": [
+        "rusty-wandering/tripod",
+        "rw-tripod"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "tripod",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [tripod]",
+      "targetFamily": "tripod-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 19,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "rusty-wandering-many-limbed",
+      "file": "rusty-wandering-many-limbed.bone-map.json",
+      "aliases": [
+        "rusty-wandering/many-limbed",
+        "rw-many-limbed"
+      ],
+      "convention": "rusty-wandering",
+      "profile": "many-limbed",
+      "label": "rusty-wandering (authoring/tools/creatures/families.py) [many-limbed]",
+      "targetFamily": "polypod-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 6,
+      "hasSidecarManifest": true
+    },
+    {
+      "id": "asset-pipeline-wolf",
+      "file": "asset-pipeline-wolf.bone-map.json",
+      "aliases": [
+        "asset-pipeline-anymove/wolf-quadruped",
+        "asset-pipeline/wolf",
+        "anymove-wolf"
+      ],
+      "convention": "asset-pipeline-anymove",
+      "profile": "wolf-quadruped",
+      "label": "asset-pipeline (anymove wolf/dragon rig + flyer_rig.py + hand_rig.py) [wolf-quadruped]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 39,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "asset-pipeline-flyer",
+      "file": "asset-pipeline-flyer.bone-map.json",
+      "aliases": [
+        "asset-pipeline-anymove/flyer-rig",
+        "asset-pipeline/flyer"
+      ],
+      "convention": "asset-pipeline-anymove",
+      "profile": "flyer-rig",
+      "label": "asset-pipeline (anymove wolf/dragon rig + flyer_rig.py + hand_rig.py) [flyer-rig]",
+      "targetFamily": "flyer-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 22,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "rusty-dagger-horse",
+      "file": "rusty-dagger-horse.bone-map.json",
+      "aliases": [
+        "rusty-dagger-horse/horse",
+        "rusty-dagger/horse",
+        "rd-horse"
+      ],
+      "convention": "rusty-dagger-horse",
+      "profile": "horse",
+      "label": "rusty-dagger (authoring/tools/mounts/horse.py) [horse]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 180,
+      "boneCount": 25,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "mesh2motion-fox",
+      "file": "mesh2motion-fox.bone-map.json",
+      "aliases": [
+        "mesh2motion/fox",
+        "m2m-fox"
+      ],
+      "convention": "mesh2motion",
+      "profile": "fox",
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [fox]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 44,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "mesh2motion-horse",
+      "file": "mesh2motion-horse.bone-map.json",
+      "aliases": [
+        "mesh2motion/horse",
+        "m2m-horse"
+      ],
+      "convention": "mesh2motion",
+      "profile": "horse",
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [horse]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 49,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "mesh2motion-dragon",
+      "file": "mesh2motion-dragon.bone-map.json",
+      "aliases": [
+        "mesh2motion/dragon",
+        "m2m-dragon"
+      ],
+      "convention": "mesh2motion",
+      "profile": "dragon",
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [dragon]",
+      "targetFamily": "quad-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 48,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "mesh2motion-bird",
+      "file": "mesh2motion-bird.bone-map.json",
+      "aliases": [
+        "mesh2motion/bird",
+        "m2m-bird"
+      ],
+      "convention": "mesh2motion",
+      "profile": "bird",
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [bird]",
+      "targetFamily": "avian-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 32,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "mesh2motion-snake",
+      "file": "mesh2motion-snake.bone-map.json",
+      "aliases": [
+        "mesh2motion/snake",
+        "m2m-snake"
+      ],
+      "convention": "mesh2motion",
+      "profile": "snake",
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [snake]",
+      "targetFamily": "serpent-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 7,
+      "hasSidecarManifest": false
+    },
+    {
+      "id": "mesh2motion-spider",
+      "file": "mesh2motion-spider.bone-map.json",
+      "aliases": [
+        "mesh2motion/spider",
+        "m2m-spider"
+      ],
+      "convention": "mesh2motion",
+      "profile": "spider",
+      "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [spider]",
+      "targetFamily": "arachnid-v1",
+      "facingOffsetDeg": 0,
+      "boneCount": 12,
+      "hasSidecarManifest": false
+    }
+  ]
+}

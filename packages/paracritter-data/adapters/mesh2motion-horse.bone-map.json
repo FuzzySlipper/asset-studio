@@ -1,0 +1,106 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "mesh2motion-horse",
+  "aliases": [
+    "mesh2motion/horse",
+    "m2m-horse"
+  ],
+  "convention": "mesh2motion",
+  "profile": "horse",
+  "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [horse]",
+  "targetFamily": "quad-v1",
+  "footStyle": {
+    "front": "unguligrade",
+    "hind": "unguligrade"
+  },
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-near-body-center (pack foot midpoints slightly offset: fox -0.13m, horse -0.07m, dragon +0.07m; recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters"
+  },
+  "sideNotation": "_l / _r (bird pack uses _L / _R)",
+  "sourceRestPose": {
+    "legs": "Grounded standing pose (digitigrade fox/dragon/bird, unguligrade horse with separate hoof bone, elevated radial arches on spider); in-repo RIG_TEMPLATES use simplified 3-node legs omitting metapodials",
+    "wings": "spread horizontally in T-pose on dragon pack (span ~7.4m), bird pack (span ~3.15m), and in-repo RIG_TEMPLATES Bird/Dragon",
+    "jaw": "closed on fox/horse; slightly parted on bird/dragon packs; absent on in-repo RIG_TEMPLATES"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine_1": "spine_01",
+    "spine_2": "spine_02",
+    "spine_3": "spine_03",
+    "spine_4": "chest",
+    "spine_5": "neck_01",
+    "spine_6": "neck_02",
+    "head": "head",
+    "head_leaf": "head_tip",
+    "mouth": "jaw",
+    "mouth_tip": "jaw_tip",
+    "ear_1_l": "ear_01_l",
+    "ear_2_l": "ear_02_l",
+    "ear_leaf_l": "ear_tip_l",
+    "ear_1_r": "ear_01_r",
+    "ear_2_r": "ear_02_r",
+    "ear_leaf_r": "ear_tip_r",
+    "tail_1": "tail_01",
+    "tail_2": "tail_02",
+    "tail_3": "tail_03",
+    "tail_4": "tail_04",
+    "tail_leaf": "tail_tip",
+    "front_scapula_l": "front_scapula_l",
+    "front_humerus_l": "front_upperarm_l",
+    "front_leg_upper_l": "front_forearm_l",
+    "front_leg_lower_l": "front_metacarpus_l",
+    "front_leg_ankle_l": "front_paw_l",
+    "front_leg_foot_l": "front_hoof_l",
+    "front_leg_leaf_l": "front_toe_tip_l",
+    "front_scapula_r": "front_scapula_r",
+    "front_humerus_r": "front_upperarm_r",
+    "front_leg_upper_r": "front_forearm_r",
+    "front_leg_lower_r": "front_metacarpus_r",
+    "front_leg_ankle_r": "front_paw_r",
+    "front_leg_foot_r": "front_hoof_r",
+    "front_leg_leaf_r": "front_toe_tip_r",
+    "back_leg_upper_l": "hind_thigh_l",
+    "back_leg_lower_l": "hind_shin_l",
+    "back_leg_ankle_l": "hind_metatarsus_l",
+    "back_leg_foot_l": "hind_paw_l",
+    "back_leg_toe_l": "hind_hoof_l",
+    "back_leg_leaf_l": "hind_toe_tip_l",
+    "back_leg_upper_r": "hind_thigh_r",
+    "back_leg_lower_r": "hind_shin_r",
+    "back_leg_ankle_r": "hind_metatarsus_r",
+    "back_leg_foot_r": "hind_paw_r",
+    "back_leg_toe_r": "hind_hoof_r",
+    "back_leg_leaf_r": "hind_toe_tip_r"
+  },
+  "rollupToCanonical": {
+    "ribcage_middle": "spine_03",
+    "ribcage_leaf": "spine_03",
+    "ribcage_front": "chest",
+    "ribcage_front_leaf": "chest",
+    "nose": "head",
+    "back_leg_pelvis_l": "pelvis",
+    "back_leg_pelvis_r": "pelvis"
+  },
+  "unmappedSourceBones": [
+    {
+      "pattern": "ribcage_middle/leaf, ribcage_front/leaf",
+      "reason": "Ventral thorax helper spurs; roll weights up to spine_03 / chest"
+    },
+    {
+      "pattern": "back_leg_pelvis_l/r",
+      "reason": "Hip offset link; rolls up to pelvis"
+    },
+    {
+      "pattern": "nose",
+      "reason": "Intermediate snout bone; rolls up to head"
+    }
+  ]
+}

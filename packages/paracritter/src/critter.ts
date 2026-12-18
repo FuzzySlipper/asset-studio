@@ -176,8 +176,21 @@ function sanitizeManifestClipId(name: string): string {
 function resolveDefaultSocketBone(
   slotExpr: string,
   bonesByName: ReadonlyMap<string, Object3D>,
+  canonToSrc?: ReadonlyMap<string, string>,
 ): string | null {
+  const resolveOne = (canonName: string): string | null => {
+    if (bonesByName.has(canonName)) return canonName;
+    const mapped = canonToSrc?.get(canonName);
+    if (mapped && bonesByName.has(mapped)) return mapped;
+    return null;
+  };
   const spineNames = [...bonesByName.keys()].filter((n) => /^spine_\d{2}$/.test(n)).sort();
+  if (spineNames.length === 0 && canonToSrc) {
+    for (const [canon, src] of canonToSrc.entries()) {
+      if (/^spine_\d{2}$/.test(canon) && bonesByName.has(src)) spineNames.push(src);
+    }
+    spineNames.sort();
+  }
   const midSpine = spineNames.length > 0 ? spineNames[Math.floor((spineNames.length - 1) / 2)] : null;
   for (const part of slotExpr.split('|')) {
     const token = part.trim();
@@ -185,7 +198,8 @@ function resolveDefaultSocketBone(
       if (midSpine && bonesByName.has(midSpine)) return midSpine;
       continue;
     }
-    if (bonesByName.has(token)) return token;
+    const found = resolveOne(token);
+    if (found) return found;
   }
   return null;
 }
@@ -288,13 +302,35 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     return { group, meshMap: { 'body.skin': skinMesh } };
   }
 
+  function buildCanonToSrcMap(): Map<string, string> {
+    const map = new Map<string, string>();
+    const bm = activeKernel.capabilities.boneMap;
+    if (bm) {
+      for (const [src, canon] of Object.entries(bm)) {
+        if (!map.has(canon)) map.set(canon, src);
+      }
+    }
+    return map;
+  }
+
   function buildLandmarkBindings(
     curMorph: CritterMorphEvaluation,
     curRig: CritterLiveRig,
   ): Map<string, { bone: Object3D; localOffset: Vector3 }> {
     const bindings = new Map<string, { bone: Object3D; localOffset: Vector3 }>();
+    const canonToSrc = buildCanonToSrcMap();
+    const resolveBone = (canon: string): { bone: Object3D; name: string } | null => {
+      const direct = curRig.bonesByName.get(canon);
+      if (direct) return { bone: direct, name: canon };
+      const mapped = canonToSrc.get(canon);
+      if (mapped) {
+        const b = curRig.bonesByName.get(mapped);
+        if (b) return { bone: b, name: mapped };
+      }
+      return null;
+    };
     const spineNames = [...curRig.bonesByName.keys()].filter((n) => /^spine_\d{2}$/.test(n)).sort();
-    const midSpine = spineNames.length > 0 ? spineNames[Math.floor((spineNames.length - 1) / 2)] : 'pelvis';
+    const midSpine = spineNames.length > 0 ? spineNames[Math.floor((spineNames.length - 1) / 2)] : 'spine_01';
     const tailNames = [...curRig.bonesByName.keys()].filter((n) => /^tail_\d{2}$/.test(n)).sort();
     const neckNames = [...curRig.bonesByName.keys()].filter((n) => /^neck_\d{2}$/.test(n)).sort();
 
@@ -341,10 +377,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       let owner: Object3D | null = null;
       let ownerRestCol: number[] | undefined;
       for (const cand of boneCandidatesForLandmark(id)) {
-        const b = curRig.bonesByName.get(cand);
-        if (b) {
-          owner = b;
-          ownerRestCol = curRig.restWorldCol.get(cand);
+        const hit = resolveBone(cand);
+        if (hit) {
+          owner = hit.bone;
+          ownerRestCol = curRig.restWorldCol.get(hit.name);
           break;
         }
       }
@@ -383,10 +419,11 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     }
 
     // 2. Canonical contract tack slots whose default bone exists on this species (skip if already placed by anchor)
+    const canonToSrc = buildCanonToSrcMap();
     const contractSlots = getContractTackSlots();
     for (const [slotId, def] of Object.entries(contractSlots)) {
       if (nextSockets[slotId]) continue;
-      const boneName = resolveDefaultSocketBone(def.defaultBoneSlot, curRig.bonesByName);
+      const boneName = resolveDefaultSocketBone(def.defaultBoneSlot, curRig.bonesByName, canonToSrc);
       if (boneName) {
         addSocket(slotId, boneName, [0, 0, 0]);
       }
@@ -394,8 +431,14 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
     // 3. Core bone convenience sockets (head, chest, pelvis) strictly when present
     for (const coreName of ['head', 'chest', 'pelvis'] as const) {
-      if (!nextSockets[coreName] && curRig.bonesByName.has(coreName)) {
-        addSocket(coreName, coreName, [0, 0, 0]);
+      if (nextSockets[coreName]) continue;
+      const actual = curRig.bonesByName.has(coreName)
+        ? coreName
+        : canonToSrc.get(coreName) && curRig.bonesByName.has(canonToSrc.get(coreName)!)
+          ? canonToSrc.get(coreName)!
+          : null;
+      if (actual) {
+        addSocket(coreName, actual, [0, 0, 0]);
       }
     }
 
@@ -509,6 +552,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     }
 
     // Adopted (foreign-rig) manifest
+    const overrides = activeKernel.getManifestOverrides?.();
     const clipEntries: Record<string, CritterManifestClipEntry> = {};
     for (const c of bakedClips) {
       clipEntries[c.id] = {
@@ -531,14 +575,21 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       restPose: { ...cap.restPose },
       ...(cap.footStyle ? { footStyle: { ...cap.footStyle } } : {}),
       body: {
-        hindMetres: 0,
-        foreMetres: 0,
-        ...(morph.supportHeightM > 0 ? { supportHeightMetres: morph.supportHeightM } : {}),
+        hindMetres: overrides?.body?.hindMetres ?? 0,
+        foreMetres: overrides?.body?.foreMetres ?? 0,
+        ...(overrides?.body?.supportHeightMetres
+          ? { supportHeightMetres: overrides.body.supportHeightMetres }
+          : morph.supportHeightM > 0
+            ? { supportHeightMetres: morph.supportHeightM }
+            : {}),
+        ...(overrides?.body?.meanLegLengthMetres
+          ? { meanLegLengthMetres: overrides.body.meanLegLengthMetres }
+          : {}),
       },
-      chains: {},
+      chains: overrides?.chains ?? {},
       optionalJoints: [...cap.optionalBones].sort(),
-      legs: [],
-      ikLegs: [],
+      legs: overrides?.legs ?? [],
+      ...(overrides?.ikLegs ? { ikLegs: overrides.ikLegs } : {}),
       ...(Object.keys(anchorsManifest).length > 0 ? { anchors: anchorsManifest } : {}),
       clips: clipEntries,
       ...(activeKernel.provenance ? { provenance: { ...activeKernel.provenance } } : {}),

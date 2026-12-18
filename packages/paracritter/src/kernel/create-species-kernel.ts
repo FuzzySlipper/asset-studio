@@ -334,20 +334,26 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     pack.skinVerts,
   );
   const boneNames = new Set(pack.bones.map((b) => b.name));
-  const spineBones = pack.bones
-    .map((b) => b.name)
+  const canonicalBoneNames = new Set(boneNames);
+  if (pack.boneMap) {
+    for (const [src, canon] of Object.entries(pack.boneMap)) {
+      if (boneNames.has(src)) canonicalBoneNames.add(canon);
+    }
+  }
+  const spineBones = [...canonicalBoneNames]
     .filter((n) => /^spine_\d{2}$/.test(n))
     .sort();
 
   const profile = getRigProfile(pack.rigProfile ?? pack.family);
   const optionalBonesSet = new Set<string>();
   for (const b of pack.bones) {
+    const canonName = pack.boneMap?.[b.name] ?? b.name;
     if (b.kind === 'optional' || b.kind === 'eye') {
-      optionalBonesSet.add(b.name);
+      optionalBonesSet.add(canonName);
       continue;
     }
-    if (profile && !profile.requiredJoints.includes(b.name) && isKnownProfileBone(profile, b.name)) {
-      optionalBonesSet.add(b.name);
+    if (profile && !profile.requiredJoints.includes(canonName) && isKnownProfileBone(profile, canonName)) {
+      optionalBonesSet.add(canonName);
     }
   }
 
@@ -357,19 +363,21 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
   for (const [slotId, def] of Object.entries(contractTackSlots)) {
     const explicitAnchor = pack.anchors?.[slotId];
     if (explicitAnchor) {
-      if (boneNames.has(explicitAnchor.bone)) supportedTackSlots.add(slotId);
-    } else if (resolveDefaultBoneForSlotSpec(def.defaultBoneSlot, boneNames, spineBones)) {
+      if (boneNames.has(explicitAnchor.bone) || canonicalBoneNames.has(explicitAnchor.bone)) {
+        supportedTackSlots.add(slotId);
+      }
+    } else if (resolveDefaultBoneForSlotSpec(def.defaultBoneSlot, canonicalBoneNames, spineBones)) {
       supportedTackSlots.add(slotId);
     }
   }
   if (pack.anchors) {
     for (const [anchorId, spec] of Object.entries(pack.anchors)) {
-      if (boneNames.has(spec.bone)) supportedTackSlots.add(anchorId);
+      if (boneNames.has(spec.bone) || canonicalBoneNames.has(spec.bone)) supportedTackSlots.add(anchorId);
     }
   }
 
-  const restPose = inferRestPose(pack, boneNames);
-  const footStyle = inferFootStyle(pack, boneNames);
+  const restPose = inferRestPose(pack, canonicalBoneNames);
+  const footStyle = inferFootStyle(pack, canonicalBoneNames);
 
   const capabilities: SpeciesKernelCapabilities = {
     supportedParams: pack.supportedParams ?? 'all',
@@ -382,6 +390,8 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     footStyle,
     restPose,
     supportedTackSlots,
+    ...(pack.boneMap ? { boneMap: { ...pack.boneMap } } : {}),
+    ...(typeof pack.facingOffsetDeg === 'number' ? { facingOffsetDeg: pack.facingOffsetDeg } : {}),
   };
 
   interface ActiveSurfaceBuffers {
@@ -619,6 +629,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       bounds,
       eyeL: scaledEyeL,
       eyeR: scaledEyeR,
+      boneMap: pack.boneMap,
     });
 
     const anchors = resolveCritterAnchors(pack.anchors, synthesized.landmarks, fittedBones, scale);
@@ -898,5 +909,6 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     resolveSkinMaps: pack.resolveSkinMaps,
     getDefaultClips: pack.clips ? () => pack.clips! : undefined,
     getClipMetadata: pack.clipMeta ? () => pack.clipMeta! : undefined,
+    getManifestOverrides: pack.manifestOverrides ? () => pack.manifestOverrides : undefined,
   };
 }

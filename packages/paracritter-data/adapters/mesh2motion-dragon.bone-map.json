@@ -1,0 +1,123 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "mesh2motion-dragon",
+  "aliases": [
+    "mesh2motion/dragon",
+    "m2m-dragon"
+  ],
+  "convention": "mesh2motion",
+  "profile": "dragon",
+  "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [dragon]",
+  "targetFamily": "quad-v1",
+  "footStyle": {
+    "front": "digitigrade",
+    "hind": "digitigrade"
+  },
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-near-body-center (pack foot midpoints slightly offset: fox -0.13m, horse -0.07m, dragon +0.07m; recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters"
+  },
+  "sideNotation": "_l / _r (bird pack uses _L / _R)",
+  "sourceRestPose": {
+    "legs": "Grounded standing pose (digitigrade fox/dragon/bird, unguligrade horse with separate hoof bone, elevated radial arches on spider); in-repo RIG_TEMPLATES use simplified 3-node legs omitting metapodials",
+    "wings": "spread horizontally in T-pose on dragon pack (span ~7.4m), bird pack (span ~3.15m), and in-repo RIG_TEMPLATES Bird/Dragon",
+    "jaw": "closed on fox/horse; slightly parted on bird/dragon packs; absent on in-repo RIG_TEMPLATES"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine_0": "spine_01",
+    "spine_1": "chest",
+    "spine_2": "neck_01",
+    "spine_3": "neck_02",
+    "spine_4": "neck_03",
+    "head": "head",
+    "mouth_upper_tip": "head_tip",
+    "mouth_lower": "jaw",
+    "mouth_lower_tip": "jaw_tip",
+    "tail_1": "tail_01",
+    "tail_2": "tail_02",
+    "tail_3": "tail_03",
+    "tail_4": "tail_04",
+    "tail_5": "tail_05",
+    "tail_6": "tail_06",
+    "tail_tip": "tail_tip",
+    "front_leg_collar_l": "front_scapula_l",
+    "front_leg_l": "front_upperarm_l",
+    "front_ankle_l": "front_forearm_l",
+    "front_foot_l": "front_metacarpus_l",
+    "front_toes_l": "front_paw_l",
+    "front_toes_tip_l": "front_toe_tip_l",
+    "front_leg_collar_r": "front_scapula_r",
+    "front_leg_r": "front_upperarm_r",
+    "front_ankle_r": "front_forearm_r",
+    "front_foot_r": "front_metacarpus_r",
+    "front_toes_r": "front_paw_r",
+    "front_toes_tip_r": "front_toe_tip_r",
+    "back_leg_hip_l": "hind_thigh_l",
+    "back_leg_l": "hind_shin_l",
+    "back_ankle_l": "hind_metatarsus_l",
+    "back_foot_l": "hind_paw_l",
+    "back_toes_tip_l": "hind_toe_tip_l",
+    "back_leg_hip_r": "hind_thigh_r",
+    "back_leg_r": "hind_shin_r",
+    "back_ankle_r": "hind_metatarsus_r",
+    "back_foot_r": "hind_paw_r",
+    "back_toes_tip_r": "hind_toe_tip_r",
+    "wing_1_l": "wing_upper_l",
+    "wing_2_l": "wing_fore_l",
+    "wing_4_l": "wing_hand_l",
+    "wing_tip_l": "wing_tip_l",
+    "wing_1_r": "wing_upper_r",
+    "wing_2_r": "wing_fore_r",
+    "wing_4_r": "wing_hand_r",
+    "wing_tip_r": "wing_tip_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^wing_feather_([1-5])_([01])_(l|r)$",
+      "targetPattern": "wing_digit_0{k}_0{seg+1}_{s}"
+    },
+    {
+      "sourcePattern": "^wing_feather_([1-5])_tip_(l|r)$",
+      "targetPattern": "wing_digit_0{k}_tip_{s}"
+    }
+  ],
+  "rollupToCanonical": {
+    "hips_anchor_l": "pelvis",
+    "hips_anchor_r": "pelvis",
+    "collar_anchor_l": "chest",
+    "collar_anchor_r": "chest",
+    "shoulder_l": "chest",
+    "shoulder_r": "chest",
+    "wing_3_l": "wing_fore_l",
+    "wing_5_l": "wing_hand_l",
+    "wing_3_r": "wing_fore_r",
+    "wing_5_r": "wing_hand_r",
+    "mouth_upper": "head",
+    "back_toes_l": "hind_paw_l",
+    "back_toes_r": "hind_paw_r",
+    "stomach": "spine_01",
+    "stomach_tip": "spine_01"
+  },
+  "unmappedSourceBones": [
+    {
+      "pattern": "horn_base_l/r, horn_l/r, horn_tip_L/R",
+      "reason": "Static horn bones parented to spine_4; in Paracritter horns are either rigid head weights or a tack/anatomy slot on head"
+    },
+    {
+      "pattern": "hips_anchor_*, collar_anchor_*, shoulder_*, stomach/*",
+      "reason": "Mesh2Motion structural anchor/belly spurs; roll up to pelvis/chest/spine_01"
+    },
+    {
+      "pattern": "wing_3_*, wing_5_* (extra 5-segment wing arm)",
+      "reason": "Resampled/collapsed onto 3-segment wing_upper/wing_fore/wing_hand during retarget or conversion"
+    }
+  ]
+}

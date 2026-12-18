@@ -302,12 +302,45 @@ export interface CreatureRootTranslationClassification {
  * `evaluateSampledFootSlide` so legged and legless rigs always classify root translation and compute
  * slide-free speed against the exact same `S`.
  */
+function buildBoneAliasLookup(
+  boneAliases?: Readonly<Record<string, string>>,
+): Map<string, string> | null {
+  if (!boneAliases) return null;
+  const map = new Map<string, string>();
+  for (const [src, canon] of Object.entries(boneAliases)) {
+    if (!src || !canon) continue;
+    map.set(src, canon);
+    map.set(src.toLowerCase(), canon);
+    const san = PropertyBinding.sanitizeNodeName(src);
+    map.set(san, canon);
+    map.set(san.toLowerCase(), canon);
+  }
+  return map.size > 0 ? map : null;
+}
+
+function resolveCanonicalAlias(name: string, aliasLookup: Map<string, string> | null): string {
+  if (!aliasLookup) return name;
+  return (
+    aliasLookup.get(name) ??
+    aliasLookup.get(name.toLowerCase()) ??
+    aliasLookup.get(PropertyBinding.sanitizeNodeName(name)) ??
+    aliasLookup.get(PropertyBinding.sanitizeNodeName(name).toLowerCase()) ??
+    name
+  );
+}
+
 export function measureCreatureBodyScaleM(
   profile: RigProfileDefinition,
   bones: readonly Bone[],
+  boneAliases?: Readonly<Record<string, string>>,
 ): number {
+  const aliasLookup = buildBoneAliasLookup(boneAliases);
   const boneByName = new Map<string, Bone>();
-  for (const b of bones) boneByName.set(b.name, b);
+  for (const b of bones) {
+    boneByName.set(b.name, b);
+    const canon = resolveCanonicalAlias(b.name, aliasLookup);
+    if (canon !== b.name && !boneByName.has(canon)) boneByName.set(canon, b);
+  }
 
   const legLengths: number[] = [];
   const pA = new Vector3();
@@ -567,11 +600,20 @@ export function analyseCreatureRestBody(
   profile: RigProfileDefinition,
   bones: readonly Bone[],
   issues: AuditIssue[],
-  options: { footStyle?: FootStyleId; thresholds?: Partial<CreatureAuditThresholds> } = {},
+  options: {
+    footStyle?: FootStyleId;
+    thresholds?: Partial<CreatureAuditThresholds>;
+    boneAliases?: Readonly<Record<string, string>>;
+  } = {},
 ): CreatureBodyAuditSummary {
   const th: CreatureAuditThresholds = { ...DEFAULT_CREATURE_AUDIT_THRESHOLDS, ...(options.thresholds ?? {}) };
+  const aliasLookup = buildBoneAliasLookup(options.boneAliases);
   const boneByName = new Map<string, Bone>();
-  for (const b of bones) boneByName.set(b.name, b);
+  for (const b of bones) {
+    const canon = resolveCanonicalAlias(b.name, aliasLookup);
+    if (!boneByName.has(canon)) boneByName.set(canon, b);
+    if (canon !== b.name && !boneByName.has(b.name)) boneByName.set(b.name, b);
+  }
   const presentSet = new Set(boneByName.keys());
 
   const footStyle = inferFootStyle(profile, boneByName, options.footStyle);
@@ -662,7 +704,7 @@ export function analyseCreatureRestBody(
   }
 
   // Canonical body scale S (shared across audit, retarget loop closure, and retarget speed evaluation)
-  const bodyScaleM = measureCreatureBodyScaleM(profile, bones);
+  const bodyScaleM = measureCreatureBodyScaleM(profile, bones, options.boneAliases);
 
   // Longitudinal origin invariant per family contactLayout
   const meanOf = (arr: number[]): number | null =>
@@ -912,11 +954,13 @@ export async function auditCreatureClip(
     plantsFeet?: boolean;
     clipSpeedMps?: number;
     thresholds?: Partial<CreatureAuditThresholds>;
+    boneAliases?: Readonly<Record<string, string>>;
     proofSheetHook?: (req: CreatureProofSheetRequest) => void | Promise<void>;
   },
   issues: AuditIssue[],
 ): Promise<CreatureClipAuditMetrics> {
   const th: CreatureAuditThresholds = { ...DEFAULT_CREATURE_AUDIT_THRESHOLDS, ...(opts.thresholds ?? {}) };
+  const aliasLookup = buildBoneAliasLookup(opts.boneAliases);
   const S = body.bodyScaleM > 1e-5 ? body.bodyScaleM : 0.8;
   const duration = Math.max(0, clip.duration);
   const sampleFps = Math.max(opts.fps, 30);
@@ -948,6 +992,10 @@ export async function auditCreatureClip(
     if (prev && (prev as Bone).isBone && !isBone) return;
     liveBoneByName.set(o.name, o);
     liveBoneByName.set(san, o);
+    const canon = resolveCanonicalAlias(o.name, aliasLookup);
+    if (canon !== o.name && !liveBoneByName.has(canon)) {
+      liveBoneByName.set(canon, o);
+    }
     if (!liveBoneIdx.has(o)) {
       liveBoneIdx.set(o, liveBones.length);
       liveBones.push(o);
@@ -956,7 +1004,9 @@ export async function auditCreatureClip(
   const parentIndices = liveBones.map((b) =>
     b.parent && liveBoneIdx.has(b.parent) ? (liveBoneIdx.get(b.parent) ?? -1) : -1,
   );
-  const isWingBone = liveBones.map((b) => /^wing_/.test(b.name));
+  const isWingBone = liveBones.map(
+    (b) => /^wing_/.test(b.name) || /^wing_/.test(resolveCanonicalAlias(b.name, aliasLookup)),
+  );
 
   // Snapshot rest positions for bind foot heights & toe forward directions
   opts.restoreSceneRest();

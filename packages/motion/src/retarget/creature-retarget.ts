@@ -21,6 +21,7 @@ import {
   LoopOnce,
   Matrix4,
   type Object3D,
+  PropertyBinding,
   Quaternion,
   QuaternionKeyframeTrack,
   Skeleton,
@@ -56,6 +57,15 @@ export interface CreatureChainResamplingInfo {
   targetCount: number;
 }
 
+export interface CreatureBoneMapOverride {
+  id?: string;
+  targetFamily?: string;
+  footStyle?: FootStyleId;
+  facingOffsetDeg?: number;
+  boneMap: Record<string, string>;
+  chainRules?: Array<{ sourcePattern: string; targetPattern: string; indexOffset?: number }>;
+}
+
 export interface CreatureRetargetOptions {
   /** Target creature profile ID (`quad-v1`, `avian-v1`, `creature-v1`, etc.). Default `'quad-v1'`. */
   targetRig?: string;
@@ -63,6 +73,8 @@ export interface CreatureRetargetOptions {
   targetSkeleton?: Skeleton;
   /** Optional explicit source convention key (`mesh2motion/fox`, `mesh2motion/horse`, `creature-v1`, etc.). */
   sourceConvention?: string;
+  /** Optional custom bone-map adapter override (used by `--bone-map` and `paracritter adopt/convert`). */
+  boneMapOverride?: CreatureBoneMapOverride;
   /** Optional foot-style override (`digitigrade` | `unguligrade` | `plantigrade` | `graviportal`). */
   footStyle?: FootStyleId;
   /** Sampling FPS for retargeted keyframes (default 30). */
@@ -94,7 +106,7 @@ export interface CreatureRetargetResult {
   replanted: boolean;
 }
 
-interface ConventionMatch {
+export interface ConventionMatch {
   key: string;
   targetFamily: string;
   footStyle: FootStyleId;
@@ -139,10 +151,60 @@ function inferIsLocomotion(clipName: string): boolean {
 export function detectSourceCreatureConvention(
   sourceBones: readonly Bone[],
   explicitKey?: string,
+  boneMapOverride?: CreatureBoneMapOverride,
 ): ConventionMatch {
   const srcNameSet = new Set(sourceBones.map((b) => b.name));
   const srcLowerToExact = new Map<string, string>();
-  for (const b of sourceBones) srcLowerToExact.set(b.name.toLowerCase(), b.name);
+  const srcSanLowerToExact = new Map<string, string>();
+  for (const b of sourceBones) {
+    srcLowerToExact.set(b.name.toLowerCase(), b.name);
+    const san = PropertyBinding.sanitizeNodeName(b.name).toLowerCase();
+    if (!srcSanLowerToExact.has(san)) srcSanLowerToExact.set(san, b.name);
+  }
+  const resolveSrcBone = (rawKey: string): string | undefined => {
+    if (srcNameSet.has(rawKey)) return rawKey;
+    const low = srcLowerToExact.get(rawKey.toLowerCase());
+    if (low) return low;
+    const sanLow = PropertyBinding.sanitizeNodeName(rawKey).toLowerCase();
+    return srcSanLowerToExact.get(sanLow);
+  };
+
+  if (boneMapOverride) {
+    const srcToCanon = new Map<string, string>();
+    const canonToSrc = new Map<string, string>();
+    for (const [srcName, canonName] of Object.entries(boneMapOverride.boneMap)) {
+      const exact = resolveSrcBone(srcName);
+      if (exact) {
+        srcToCanon.set(exact, canonName);
+        if (!canonToSrc.has(canonName)) canonToSrc.set(canonName, exact);
+      }
+    }
+    if (boneMapOverride.chainRules) {
+      for (const rule of boneMapOverride.chainRules) {
+        const re = new RegExp(rule.sourcePattern, 'i');
+        const offset = rule.indexOffset ?? 0;
+        for (const b of sourceBones) {
+          if (srcToCanon.has(b.name)) continue;
+          const m = b.name.match(re);
+          if (!m) continue;
+          const idx = parseInt(m[1], 10) + offset;
+          if (!Number.isFinite(idx)) continue;
+          const stem = rule.targetPattern.split('_')[0];
+          const canonName = `${stem}_${String(idx).padStart(2, '0')}`;
+          srcToCanon.set(b.name, canonName);
+          if (!canonToSrc.has(canonName)) canonToSrc.set(canonName, b.name);
+        }
+      }
+    }
+    return {
+      key: boneMapOverride.id ?? explicitKey ?? 'custom-bone-map',
+      targetFamily: boneMapOverride.targetFamily ?? 'quad-v1',
+      footStyle: boneMapOverride.footStyle ?? 'digitigrade',
+      facingOffsetDeg: boneMapOverride.facingOffsetDeg ?? 0,
+      srcToCanon,
+      canonToSrc,
+    };
+  }
 
   // Check if source is already native creature-v1 across any of the 7 contract families
   const nativeCreatureMarkers = [
@@ -165,7 +227,7 @@ export function detectSourceCreatureConvention(
           targetFamily: string;
           footStyle?: { front?: string; hind?: string };
           boneMap: Record<string, string>;
-          chainRules?: Array<{ sourcePattern: string; targetPattern: string }>;
+          chainRules?: Array<{ sourcePattern: string; targetPattern: string; indexOffset?: number }>;
         }
       >;
     }
@@ -202,14 +264,15 @@ export function detectSourceCreatureConvention(
   for (const [convId, conv] of Object.entries(conventions)) {
     for (const [profId, prof] of Object.entries(conv.profiles)) {
       const fullKey = `${convId}/${profId}`;
-      if (explicitKey && explicitKey !== fullKey && explicitKey !== profId) continue;
+      const dashKey = `${convId}-${profId}`;
+      if (explicitKey && explicitKey !== fullKey && explicitKey !== dashKey && explicitKey !== profId) continue;
 
       const srcToCanon = new Map<string, string>();
       const canonToSrc = new Map<string, string>();
       let hits = 0;
 
       for (const [srcName, canonName] of Object.entries(prof.boneMap)) {
-        const exact = srcNameSet.has(srcName) ? srcName : srcLowerToExact.get(srcName.toLowerCase());
+        const exact = resolveSrcBone(srcName);
         if (exact) {
           srcToCanon.set(exact, canonName);
           if (!canonToSrc.has(canonName)) canonToSrc.set(canonName, exact);
@@ -221,11 +284,12 @@ export function detectSourceCreatureConvention(
       if (prof.chainRules) {
         for (const rule of prof.chainRules) {
           const re = new RegExp(rule.sourcePattern, 'i');
+          const offset = rule.indexOffset ?? 0;
           for (const b of sourceBones) {
             if (srcToCanon.has(b.name)) continue;
             const m = b.name.match(re);
             if (!m) continue;
-            const idx = parseInt(m[1], 10);
+            const idx = parseInt(m[1], 10) + offset;
             if (!Number.isFinite(idx)) continue;
             const stem = rule.targetPattern.split('_')[0];
             const canonName = `${stem}_${String(idx).padStart(2, '0')}`;
@@ -546,7 +610,11 @@ export function buildConformantTargetFromMappedSource(
     }
   } else if (pelvisP) {
     // Pelvis-rooted families (`quad-v1`, `avian-v1`, `flyer-v1`, `arachnid-v1`, `tripod-v1`, `polypod-v1`)
-    const spine = resolveChainPoints('spine', undefined, undefined, options.chainCounts?.spine);
+    let spine = resolveChainPoints('spine', undefined, undefined, options.chainCounts?.spine);
+    if (spine.names.length === 0 && (profile.declaredChains.spine?.min ?? 0) >= 1 && chestP) {
+      // Synthesize missing required `spine_01` midway between pelvis and chest (e.g. rusty-dagger horse)
+      spine = { names: ['spine_01'], positions: [pelvisP.clone().lerp(chestP, 0.5)], leafPos: undefined };
+    }
     const pelvisTail = spine.positions[0] ?? chestP ?? headP ?? pelvisP.clone().add(new Vector3(0, 0, 0.2));
     addSpecUnique('pelvis', 'root', pelvisP, pelvisTail);
 
@@ -558,7 +626,10 @@ export function buildConformantTargetFromMappedSource(
     }
 
     if (chestP) {
-      const neck = resolveChainPoints('neck', undefined, undefined, options.chainCounts?.neck);
+      let neck = resolveChainPoints('neck', undefined, undefined, options.chainCounts?.neck);
+      if (neck.names.length === 0 && (profile.declaredChains.neck?.min ?? 0) >= 1 && headP) {
+        neck = { names: ['neck_01'], positions: [chestP.clone().lerp(headP, 0.5)], leafPos: undefined };
+      }
       const chestTail = neck.positions[0] ?? headP ?? chestP.clone().add(new Vector3(0, 0.1, 0.15));
       addSpecUnique('chest', prevAxial, chestP, chestTail);
       prevAxial = 'chest';
@@ -609,16 +680,42 @@ export function buildConformantTargetFromMappedSource(
 
     // Legs (fore + hind + all radial pairs declared in `profile.ikLegs`)
     for (const leg of profile.ikLegs) {
-      const present = leg.bones.filter((bn) => posByCanon.has(bn));
+      // Synthesize any missing required intermediate leg bone (e.g. collapsed hind_metatarsus on plantigrade rigs)
+      const reqSet = new Set(leg.requiredBones);
+      const legPositions = new Map<string, Vector3>();
+      for (const bn of leg.bones) {
+        const p = posByCanon.get(bn);
+        if (p) legPositions.set(bn, p);
+      }
+      if (legPositions.size >= 2) {
+        for (let i = 0; i < leg.bones.length; i++) {
+          const bn = leg.bones[i];
+          if (legPositions.has(bn) || !reqSet.has(bn)) continue;
+          let prevP: Vector3 | undefined;
+          for (let j = i - 1; j >= 0; j--) {
+            if (legPositions.has(leg.bones[j])) { prevP = legPositions.get(leg.bones[j]); break; }
+          }
+          let nextP: Vector3 | undefined;
+          for (let j = i + 1; j < leg.bones.length; j++) {
+            if (legPositions.has(leg.bones[j])) { nextP = legPositions.get(leg.bones[j]); break; }
+          }
+          if (prevP && nextP) {
+            legPositions.set(bn, prevP.clone().lerp(nextP, 0.55));
+          } else if (prevP) {
+            legPositions.set(bn, prevP.clone().add(new Vector3(0, -0.06, 0.04)));
+          }
+        }
+      }
+      const present = leg.bones.filter((bn) => legPositions.has(bn));
       if (present.length === 0) continue;
       let prevLeg = addedNames.has(leg.parent) ? leg.parent : 'pelvis';
       const leafP = posByCanon.get(leg.leaf);
       for (let i = 0; i < present.length; i++) {
         const curName = present[i];
-        const curP = posByCanon.get(curName)!;
+        const curP = legPositions.get(curName)!;
         const nextP =
           i + 1 < present.length
-            ? posByCanon.get(present[i + 1])!
+            ? legPositions.get(present[i + 1])!
             : leafP ?? curP.clone().add(new Vector3(0, -0.02, 0.06));
         addSpecUnique(curName, prevLeg, curP, nextP);
         prevLeg = curName;
@@ -946,7 +1043,12 @@ function evaluateSampledFootSlide(
   // because imported animation GLBs (e.g. Mesh2Motion walk.glb) often store frame 0 as rest pose with
   // swing legs raised 10–25 cm off the floor!
   const minRestLegY = bindGroundYByLeg.length > 0 ? Math.min(...bindGroundYByLeg) : 0;
-  const groundRefY = Math.max(0, Math.min(minRestLegY, 0.02 * scaleS));
+  // Preserve genuine grounded rest contact joint heights (e.g. 0.05..0.19 m when export_leaf_bone=False
+  // omits distal *_tip bones so the sole extends below the ankle/fetlock joint); only clamp floating mid-air rigs.
+  const groundRefY =
+    minRestLegY > 0 && minRestLegY <= 0.30 * scaleS
+      ? minRestLegY
+      : Math.max(0, Math.min(minRestLegY, 0.02 * scaleS));
 
   const primaryRoot = boneByName.get(profile.primaryRoot) ?? boneByName.get('pelvis') ?? targetBones[0];
   const torsoAnchor = boneByName.get(profile.torsoAnchor) ?? boneByName.get('chest') ?? primaryRoot;
@@ -1137,7 +1239,9 @@ function evaluateSampledFootSlide(
     }
   }
 
-  const uniformGroundYByLeg = ikLegs.map(() => groundRefY);
+  const uniformGroundYByLeg = bindGroundYByLeg.map((y) =>
+    y > 0 && y <= 0.30 * scaleS ? y : groundRefY,
+  );
 
   return {
     scaleS,
@@ -1168,7 +1272,11 @@ export function retargetCreatureClip(
 ): CreatureRetargetResult {
   const fps = options.fps && options.fps > 0 ? options.fps : 30;
   const clipName = options.clipName ?? sourceClip.name;
-  const match = detectSourceCreatureConvention(sourceSkeleton.bones, options.sourceConvention);
+  const match = detectSourceCreatureConvention(
+    sourceSkeleton.bones,
+    options.sourceConvention,
+    options.boneMapOverride,
+  );
 
   // Resolve target profile (`quad-v1` / `avian-v1` / `flyer-v1` / `serpent-v1` / etc.)
   const requestedRig = options.targetRig ?? match.targetFamily ?? 'quad-v1';
@@ -1603,7 +1711,13 @@ export function retargetCreatureClip(
   const shouldReplant = (options.replantFeet ?? true) && plantsFeet && resolvedLegs.length > 0 && frameCount >= 2;
   let replanted = false;
 
+  let preIkQuatsSnapshot: Array<Map<string, Quaternion>> | null = null;
   if (shouldReplant) {
+    preIkQuatsSnapshot = boneLocalQuatFrames.map((m) => {
+      const snap = new Map<string, Quaternion>();
+      for (const [k, q] of m) snap.set(k, q.clone());
+      return snap;
+    });
     const dt = duration / (frameCount - 1);
     const evalSpeed = options.clipSpeedMps !== undefined && options.clipSpeedMps >= 0 ? options.clipSpeedMps : beforeEval.slideFreeSpeedMps;
     const primaryRoot = dstBoneByName.get(profile.primaryRoot) ?? dstBoneByName.get('pelvis') ?? targetBones[0];
@@ -1787,7 +1901,7 @@ export function retargetCreatureClip(
   }
 
   // Evaluate foot slide AFTER IK re-planting (using the same 0.015*S contact band & speed baseline for apples-to-apples comparison!)
-  const afterEval = replanted
+  let afterEval = replanted
     ? evaluateSampledFootSlide(
         targetRoot,
         targetBones,
@@ -1802,6 +1916,20 @@ export function retargetCreatureClip(
         0.015,
       )
     : beforeMeasure;
+
+  // Never keep an IK replant that degrades an already-clean (< 2% S) clip's foot slide
+  if (
+    replanted &&
+    preIkQuatsSnapshot &&
+    beforeMeasure.slideMaxPctS <= 2.0 &&
+    afterEval.slideMaxPctS > beforeMeasure.slideMaxPctS + 0.15
+  ) {
+    for (let f = 0; f < frameCount; f++) {
+      boneLocalQuatFrames[f] = preIkQuatsSnapshot[f];
+    }
+    replanted = false;
+    afterEval = beforeMeasure;
+  }
 
   // Restore target skeleton to pristine rest pose AFTER all evaluations so exported bind matrices are exact!
   for (const db of targetBones) {

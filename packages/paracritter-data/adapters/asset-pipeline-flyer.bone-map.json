@@ -1,0 +1,66 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "asset-pipeline-flyer",
+  "aliases": [
+    "asset-pipeline-anymove/flyer-rig",
+    "asset-pipeline/flyer"
+  ],
+  "convention": "asset-pipeline-anymove",
+  "profile": "flyer-rig",
+  "label": "asset-pipeline (anymove wolf/dragon rig + flyer_rig.py + hand_rig.py) [flyer-rig]",
+  "targetFamily": "flyer-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "no-root-ground-plane (pelvis root; foot midpoint offset +0.045m on wolf, +0.50m on dragon; synthesize root and recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring rig.json is Blender Z-up -Y forward, +X left; exported glTF is +Y up, +Z forward, +X left."
+  },
+  "sideNotation": "_L / _R",
+  "sourceRestPose": {
+    "legs": "Grounded digitigrade stance with sloped scapula, bent elbow/knee/hock, flat fpaw/hpaw at y~0.02m",
+    "wings": "semi_folded and raised asymmetrically above back on dragon; spread per mesh on flyer_rig",
+    "jaw": "absent (closed mouth in head)",
+    "asymmetryNote": "anymove dragon bind pose has asymmetric curved tail (+X drift to 0.66m) and asymmetric wing coordinates"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "spine_0": "pelvis",
+    "spine_1": "chest",
+    "spine_2": "neck_01",
+    "spine_3": "head",
+    "wing_L_0": "wing_upper_l",
+    "wing_L_1": "wing_fore_l",
+    "wing_L_2": "wing_hand_l",
+    "wing_R_0": "wing_upper_r",
+    "wing_R_1": "wing_fore_r",
+    "wing_R_2": "wing_hand_r",
+    "leg_L_0": "hind_thigh_l",
+    "leg_L_1": "hind_shin_l",
+    "leg_L_2": "hind_paw_l",
+    "leg_R_0": "hind_thigh_r",
+    "leg_R_1": "hind_shin_r",
+    "leg_R_2": "hind_paw_r",
+    "arm_L_0": "front_upperarm_l",
+    "arm_L_1": "front_forearm_l",
+    "arm_L_2": "front_paw_l",
+    "arm_R_0": "front_upperarm_r",
+    "arm_R_1": "front_forearm_r",
+    "arm_R_2": "front_paw_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^tail_(\\d+)$",
+      "targetPattern": "tail_{01..N}"
+    }
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "hand_rig.py Mixamo biped + custom chains (wereboar, gargoyle, wraith, lamia, dreugh, slaughterfish)",
+      "reason": "Mixamo-named bipeds map through humanoid profiles; custom tentacle/wisp chains remain adopted species-owned chains"
+    }
+  ]
+}

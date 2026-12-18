@@ -1,0 +1,82 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-dagger-horse",
+  "aliases": [
+    "rusty-dagger-horse/horse",
+    "rusty-dagger/horse",
+    "rd-horse"
+  ],
+  "convention": "rusty-dagger-horse",
+  "profile": "horse",
+  "label": "rusty-dagger (authoring/tools/mounts/horse.py) [horse]",
+  "targetFamily": "quad-v1",
+  "footStyle": {
+    "front": "unguligrade",
+    "hind": "unguligrade"
+  },
+  "facingOffsetDeg": 180,
+  "originMode": "rider-seat",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "-Z",
+    "left": "-X",
+    "units": "meters",
+    "note": "Built nose-along-+Y in Blender so glTF exports nose-along--Z for first-person viewmodel alignment, with origin placed under rider seat rather than mid-body."
+  },
+  "sideNotation": "l / r prefix (lf_*, rf_*, lh_*, rh_*)",
+  "sourceRestPose": {
+    "legs": "Standing vertical column centroids sliced from mesh at fixed withers height shares (fore 2/13/33/58%, hind 2/13/40/62%); minimal carpus/hock pre-bend",
+    "wings": "none",
+    "jaw": "absent"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine": "chest",
+    "neck_1": "neck_01",
+    "neck_2": "neck_02",
+    "head": "head",
+    "tail_1": "tail_01",
+    "tail_2": "tail_02",
+    "tail_3": "tail_03",
+    "lf_1": "front_upperarm_l",
+    "lf_2": "front_forearm_l",
+    "lf_3": "front_metacarpus_l",
+    "lf_4": "front_paw_l",
+    "rf_1": "front_upperarm_r",
+    "rf_2": "front_forearm_r",
+    "rf_3": "front_metacarpus_r",
+    "rf_4": "front_paw_r",
+    "lh_1": "hind_thigh_l",
+    "lh_2": "hind_shin_l",
+    "lh_3": "hind_metatarsus_l",
+    "lh_4": "hind_paw_l",
+    "rh_1": "hind_thigh_r",
+    "rh_2": "hind_shin_r",
+    "rh_3": "hind_metatarsus_r",
+    "rh_4": "hind_paw_r"
+  },
+  "missingContractBones": [
+    "spine_01 (single spine bone carries both thoracic saddle and forelimbs, mapped to chest)",
+    "front_scapula_l",
+    "front_scapula_r",
+    "front_hoof_l",
+    "front_hoof_r",
+    "hind_hoof_l",
+    "hind_hoof_r",
+    "jaw",
+    "ear_01_l",
+    "ear_01_r",
+    "eye_l",
+    "eye_r",
+    "leaf *_tip bones"
+  ],
+  "unmappedSourceBones": [],
+  "adapterNotes": [
+    "Rotate armature +180 deg about Y on convert (or apply facingOffsetDeg=180 in adopted viewer) so nose faces +Z and animal left is +X.",
+    "Note left/right handedness swap caused by +Y facing in Blender: lf_* sits at x < 0 in Blender (+X left when facing -Y, so in glTF -Z forward lf_* is animal left; after 180 deg Y rotation lf_* lands at +X).",
+    "Origin is shifted along longitudinal axis by -seat_y; restore ground midpoint on convert and record rider_seat / rein_hand_l / rein_hand_r / bit_l / bit_r in manifest anchors."
+  ]
+}

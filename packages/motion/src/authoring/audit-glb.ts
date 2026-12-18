@@ -139,6 +139,17 @@ export interface AuditGlbOptions {
   clipSpeedMps?: number;
   /** Optional creature audit threshold overrides. */
   creatureThresholds?: Partial<CreatureAuditThresholds>;
+  /**
+   * Conformance level of the creature being audited (`'conformant'` default, or `'adopted'` for
+   * foreign-rigged creatures wrapped via a bone-map adapter). On `'adopted'` creatures, contract-gap
+   * checks always report as warnings, and gait-family / foot-slide checks report as warnings until
+   * `failOnAdoptedGait: true` is opted into.
+   */
+  conformance?: 'conformant' | 'adopted';
+  /** When `true` alongside `conformance: 'adopted'`, escalate gait-family & foot-slide warnings back to errors. */
+  failOnAdoptedGait?: boolean;
+  /** Optional bone-map adapter (`sourceBoneName -> canonicalBoneName`) for auditing adopted foreign rigs without mutating bone names. */
+  boneAliases?: Readonly<Record<string, string>>;
   /** Optional hook receiving deterministic side + 3/4 proof-sheet camera/frame plans per creature clip. */
   proofSheetHook?: (req: CreatureProofSheetRequest) => void | Promise<void>;
 }
@@ -283,7 +294,28 @@ export async function auditGlbAnimation(
     rawNameBySanitized.set(PropertyBinding.sanitizeNodeName(rn), rn);
     rawNameBySanitized.set(rn, rn);
   }
-  const canonicalRawName = (b: Bone): string => rawNameBySanitized.get(b.name) ?? b.name;
+  const aliasMap = new Map<string, string>();
+  if (options.boneAliases) {
+    for (const [src, canon] of Object.entries(options.boneAliases)) {
+      if (!src || !canon) continue;
+      aliasMap.set(src, canon);
+      aliasMap.set(src.toLowerCase(), canon);
+      const san = PropertyBinding.sanitizeNodeName(src);
+      aliasMap.set(san, canon);
+      aliasMap.set(san.toLowerCase(), canon);
+    }
+  }
+  const canonicalRawName = (b: Bone): string => {
+    const raw = rawNameBySanitized.get(b.name) ?? b.name;
+    if (aliasMap.size === 0) return raw;
+    return (
+      aliasMap.get(raw) ??
+      aliasMap.get(raw.toLowerCase()) ??
+      aliasMap.get(b.name) ??
+      aliasMap.get(b.name.toLowerCase()) ??
+      raw
+    );
+  };
 
   // Resolve umbrella `creature-v1` to the matching contract family if needed
   const profile =
@@ -526,6 +558,7 @@ export async function auditGlbAnimation(
     creatureBody = analyseCreatureRestBody(profile, bones, issues, {
       footStyle: options.footStyle,
       thresholds: options.creatureThresholds,
+      boneAliases: options.boneAliases,
     });
   }
 
@@ -1101,6 +1134,7 @@ export async function auditGlbAnimation(
           plantsFeet: options.plantsFeet,
           clipSpeedMps: options.clipSpeedMps,
           thresholds: options.creatureThresholds,
+          boneAliases: options.boneAliases,
           proofSheetHook: options.proofSheetHook,
         },
         issues,
@@ -1131,6 +1165,44 @@ export async function auditGlbAnimation(
   }
 
   restoreSceneRest();
+
+  // Adopted conformance policy: contract-gap issues are always warnings, and gait-family /
+  // foot-slide checks apply as warnings with full numbers until a project opts in via `failOnAdoptedGait`.
+  if (isCreature && options.conformance === 'adopted') {
+    const adoptedContractGapCodes = new Set([
+      'missing-joints',
+      'origin-z-offset',
+      'wrong-facing-axis',
+      'chain-index-gap',
+      'chain-under-min',
+      'chain-over-max',
+      'missing-skin-joints',
+      'root-pivot-rotation',
+    ]);
+    const adoptedGaitCodes = new Set([
+      'foot-slide',
+      'stance-sweep-backward',
+      'toe-facing-reversed',
+      'toe-facing-skewed',
+      'ik-bend-inverted',
+      'ik-bend-weak-pole',
+      'ground-penetration-joints',
+      'ground-penetration-surface',
+      'joint-jitter',
+      'angular-pop',
+      'mesh-triangle-stretch',
+      'loop-seam-jump',
+      'loop-hips-jump',
+    ]);
+    for (const issue of issues) {
+      if (issue.severity !== 'error') continue;
+      if (adoptedContractGapCodes.has(issue.code)) {
+        issue.severity = 'warn';
+      } else if (!options.failOnAdoptedGait && adoptedGaitCodes.has(issue.code)) {
+        issue.severity = 'warn';
+      }
+    }
+  }
 
   const hasError = issues.some((i) => i.severity === 'error');
   const hasWarn = issues.some((i) => i.severity === 'warn');

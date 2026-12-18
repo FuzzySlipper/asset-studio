@@ -1,0 +1,571 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
+)
+
+// runParacritter implements `studio paracritter <adapters|adopt|audit|convert>`:
+// smooth adoption, conformance gap/motion auditing, and conversion to conformant `creature-v1`.
+func runParacritter(args []string) error {
+	const usage = `usage: studio paracritter <adapters|adopt|audit|convert> [flags]
+
+  adapters [--json]
+      List built-in bone-map adapters shipped in packages/paracritter-data/adapters/.
+  adopt <creature.glb> [--adapter NAME | --bone-map FILE] [--species ID] [--label TEXT]
+        [--source-manifest FILE] [--clip-glb FILE[,FILE2]]
+        [--out-dir DIR] [--out-pack FILE.aspack] [--out-manifest FILE.json] [--out-bundle FILE.adopted.json] [--json]
+      Auto-detect or apply a bone-map convention, wrap a foreign-rigged GLB as an adopted species
+      with zero re-rigging, verify SpeciesKernel + clip playback, and write .aspack + paracritter-manifest/1.
+  audit <creature> [--adapter NAME | --bone-map FILE] [--source-manifest FILE] [--clip NAME]
+        [--target-rig FAMILY] [--foot-style STYLE] [--fps 30] [--loop] [--fail-on-gait] [--json]
+      Report conformance level (adopted|conformant), actionable contract gap report (missing slots,
+      chain lengths, IK legs, rest pose, axes), and creature motion audit as warnings with numbers.
+      Adopted creatures exit 0 unless --fail-on-gait is explicitly opted into.
+  convert <creature> --to conformant --out <out.glb> [--adapter NAME | --bone-map FILE]
+          [--source-manifest FILE] [--species ID] [--clip NAME | --clips a,b] [--clip-glb FILE[,FILE2]]
+          [--target-rig FAMILY] [--foot-style STYLE] [--fps 30] [--no-replant-feet]
+          [--manifest-out FILE.json] [--pack-out FILE.aspack] [--json]
+      Re-skeleton onto the canonical creature-v1 contract, transfer & renormalize mesh skin weights,
+      retarget & foot-replant clips, write conformant GLB + manifest, and emit a before/after report.`
+
+	if len(args) < 1 || isHelpFlag(args[0]) {
+		fmt.Println(usage)
+		return nil
+	}
+
+	sub := args[0]
+	subArgs := args[1:]
+
+	repoRoot := findRepoRoot()
+	worker := nodeworker.New(repoRoot)
+	defer func() { _ = worker.Close() }()
+
+	switch sub {
+	case "adapters":
+		fs := flag.NewFlagSet("paracritter adapters", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(subArgs)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "paracritter.adapters", map[string]any{}, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		printParacritterAdapters(out)
+		return nil
+
+	case "adopt":
+		takes := map[string]bool{
+			"--adapter": true, "-adapter": true,
+			"--bone-map": true, "-bone-map": true,
+			"--species": true, "-species": true,
+			"--label": true, "-label": true,
+			"--source-manifest": true, "-source-manifest": true,
+			"--clip-glb": true, "-clip-glb": true,
+			"--out-dir": true, "-out-dir": true,
+			"--out-pack": true, "-out-pack": true,
+			"--out-manifest": true, "-out-manifest": true,
+			"--out-bundle": true, "-out-bundle": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("paracritter adopt", flag.ExitOnError)
+		adapter := fs.String("adapter", "", "Built-in bone-map adapter name or alias (auto-detected if omitted)")
+		boneMap := fs.String("bone-map", "", "Path to custom bone-map JSON file")
+		species := fs.String("species", "", "Lowercase species ID slug (defaults to source manifest or file stem)")
+		label := fs.String("label", "", "Human-readable species label")
+		sourceManifest := fs.String("source-manifest", "", "Optional rusty-wandering .manifest.json (auto-discovered if beside GLB; pass 'none' to disable)")
+		clipGlb := fs.String("clip-glb", "", "Optional comma-separated companion clip GLB path(s)")
+		outDir := fs.String("out-dir", "", "Output directory for .aspack, .manifest.json, and .adopted.json (default: current directory)")
+		outPack := fs.String("out-pack", "", "Explicit output path for .aspack")
+		outManifest := fs.String("out-manifest", "", "Explicit output path for paracritter-manifest/1 JSON")
+		outBundle := fs.String("out-bundle", "", "Explicit output path for .adopted.json descriptor")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 {
+			return fmt.Errorf("paracritter adopt: expected one <creature.glb> path\n\n%s", usage)
+		}
+		glbAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(glbAbs); err != nil {
+			return fmt.Errorf("paracritter adopt: %w", err)
+		}
+
+		params := map[string]any{
+			"glbPath": glbAbs,
+		}
+		if strings.TrimSpace(*adapter) != "" {
+			params["adapter"] = strings.TrimSpace(*adapter)
+		}
+		if strings.TrimSpace(*boneMap) != "" {
+			bmAbs, err := filepath.Abs(strings.TrimSpace(*boneMap))
+			if err != nil {
+				return err
+			}
+			params["boneMap"] = bmAbs
+		}
+		if strings.TrimSpace(*species) != "" {
+			params["species"] = strings.TrimSpace(*species)
+		}
+		if strings.TrimSpace(*label) != "" {
+			params["label"] = strings.TrimSpace(*label)
+		}
+		if strings.TrimSpace(*sourceManifest) != "" {
+			if strings.EqualFold(strings.TrimSpace(*sourceManifest), "none") {
+				params["sourceManifest"] = "none"
+			} else {
+				smAbs, err := filepath.Abs(strings.TrimSpace(*sourceManifest))
+				if err != nil {
+					return err
+				}
+				params["sourceManifest"] = smAbs
+			}
+		}
+		if strings.TrimSpace(*clipGlb) != "" {
+			var clipPaths []string
+			for _, raw := range strings.Split(*clipGlb, ",") {
+				p := strings.TrimSpace(raw)
+				if p == "" {
+					continue
+				}
+				abs, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				clipPaths = append(clipPaths, abs)
+			}
+			if len(clipPaths) > 0 {
+				params["clipGlbs"] = clipPaths
+			}
+		}
+		if strings.TrimSpace(*outDir) != "" {
+			dirAbs, err := filepath.Abs(strings.TrimSpace(*outDir))
+			if err != nil {
+				return err
+			}
+			params["outDir"] = dirAbs
+		}
+		if strings.TrimSpace(*outPack) != "" {
+			pAbs, err := filepath.Abs(strings.TrimSpace(*outPack))
+			if err != nil {
+				return err
+			}
+			params["outPack"] = pAbs
+		}
+		if strings.TrimSpace(*outManifest) != "" {
+			mAbs, err := filepath.Abs(strings.TrimSpace(*outManifest))
+			if err != nil {
+				return err
+			}
+			params["outManifest"] = mAbs
+		}
+		if strings.TrimSpace(*outBundle) != "" {
+			bAbs, err := filepath.Abs(strings.TrimSpace(*outBundle))
+			if err != nil {
+				return err
+			}
+			params["outBundle"] = bAbs
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "paracritter.adopt", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		printParacritterAdopt(out)
+		return nil
+
+	case "audit":
+		takes := map[string]bool{
+			"--adapter": true, "-adapter": true,
+			"--bone-map": true, "-bone-map": true,
+			"--source-manifest": true, "-source-manifest": true,
+			"--clip": true, "-clip": true,
+			"--target-rig": true, "-target-rig": true,
+			"--foot-style": true, "-foot-style": true,
+			"--fps": true, "-fps": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("paracritter audit", flag.ExitOnError)
+		adapter := fs.String("adapter", "", "Built-in bone-map adapter name or alias (auto-detected if omitted)")
+		boneMap := fs.String("bone-map", "", "Path to custom bone-map JSON file")
+		sourceManifest := fs.String("source-manifest", "", "Optional source .manifest.json (pass 'none' to disable auto-discovery)")
+		clipName := fs.String("clip", "", "Optional single clip name to audit")
+		targetRig := fs.String("target-rig", "", "Optional target creature-v1 family override (quad-v1, avian-v1, ...)")
+		footStyle := fs.String("foot-style", "", "Optional foot-style override (digitigrade|unguligrade|plantigrade|graviportal)")
+		fps := fs.Float64("fps", 30, "Sampling FPS for motion audit")
+		loopCheck := fs.Bool("loop", false, "Force loop seam checks")
+		failOnGait := fs.Bool("fail-on-gait", false, "Opt in to failing on gait-family and foot-slide checks for adopted creatures")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 {
+			return fmt.Errorf("paracritter audit: expected one <creature> path (.glb, .adopted.json, or .manifest.json)\n\n%s", usage)
+		}
+		inAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(inAbs); err != nil {
+			return fmt.Errorf("paracritter audit: %w", err)
+		}
+
+		params := map[string]any{
+			"creaturePath":      inAbs,
+			"fps":               *fps,
+			"loop":              *loopCheck,
+			"failOnAdoptedGait": *failOnGait,
+		}
+		if strings.TrimSpace(*adapter) != "" {
+			params["adapter"] = strings.TrimSpace(*adapter)
+		}
+		if strings.TrimSpace(*boneMap) != "" {
+			bmAbs, err := filepath.Abs(strings.TrimSpace(*boneMap))
+			if err != nil {
+				return err
+			}
+			params["boneMap"] = bmAbs
+		}
+		if strings.TrimSpace(*sourceManifest) != "" {
+			if strings.EqualFold(strings.TrimSpace(*sourceManifest), "none") {
+				params["sourceManifest"] = "none"
+			} else {
+				smAbs, err := filepath.Abs(strings.TrimSpace(*sourceManifest))
+				if err != nil {
+					return err
+				}
+				params["sourceManifest"] = smAbs
+			}
+		}
+		if strings.TrimSpace(*clipName) != "" {
+			params["clip"] = strings.TrimSpace(*clipName)
+		}
+		if strings.TrimSpace(*targetRig) != "" {
+			params["targetRig"] = strings.TrimSpace(*targetRig)
+		}
+		if strings.TrimSpace(*footStyle) != "" {
+			params["footStyle"] = strings.TrimSpace(*footStyle)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "paracritter.audit", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			if err := writeJSON(out); err != nil {
+				return err
+			}
+		} else {
+			printParacritterAudit(out)
+		}
+		if ok, _ := out["ok"].(bool); !ok {
+			os.Exit(1)
+		}
+		return nil
+
+	case "convert":
+		takes := map[string]bool{
+			"--to": true, "-to": true,
+			"--out": true, "-out": true,
+			"--adapter": true, "-adapter": true,
+			"--bone-map": true, "-bone-map": true,
+			"--source-manifest": true, "-source-manifest": true,
+			"--species": true, "-species": true,
+			"--clip": true, "-clip": true,
+			"--clips": true, "-clips": true,
+			"--clip-glb": true, "-clip-glb": true,
+			"--target-rig": true, "-target-rig": true,
+			"--foot-style": true, "-foot-style": true,
+			"--fps": true, "-fps": true,
+			"--manifest-out": true, "-manifest-out": true,
+			"--pack-out": true, "-pack-out": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("paracritter convert", flag.ExitOnError)
+		toLevel := fs.String("to", "conformant", "Target conformance level (conformant)")
+		outPath := fs.String("out", "", "Output conformant .glb path (required)")
+		adapter := fs.String("adapter", "", "Built-in bone-map adapter name or alias (auto-detected if omitted)")
+		boneMap := fs.String("bone-map", "", "Path to custom bone-map JSON file")
+		sourceManifest := fs.String("source-manifest", "", "Optional source .manifest.json (pass 'none' to disable auto-discovery)")
+		species := fs.String("species", "", "Species ID slug for converted manifest")
+		clipName := fs.String("clip", "", "Optional single clip name to retarget")
+		clipsArg := fs.String("clips", "", "Optional comma-separated clip names to retarget (default: all clips)")
+		clipGlb := fs.String("clip-glb", "", "Optional comma-separated companion clip GLB path(s)")
+		targetRig := fs.String("target-rig", "", "Optional target creature-v1 family override")
+		footStyle := fs.String("foot-style", "", "Optional foot-style override (digitigrade|unguligrade|plantigrade|graviportal)")
+		fps := fs.Float64("fps", 30, "Target sampling FPS")
+		noReplantFeet := fs.Bool("no-replant-feet", false, "Disable 2-bone contract leg IK foot re-planting")
+		manifestOut := fs.String("manifest-out", "", "Output path for conformant paracritter-manifest/1 JSON (default: <out>.manifest.json)")
+		packOut := fs.String("pack-out", "", "Optional output path for conformant .aspack SpeciesPack")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if len(pos) != 1 {
+			return fmt.Errorf("paracritter convert: expected one <creature> path\n\n%s", usage)
+		}
+		if strings.TrimSpace(*outPath) == "" {
+			return fmt.Errorf("paracritter convert: --out FILE.glb is required")
+		}
+		inAbs, err := filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(inAbs); err != nil {
+			return fmt.Errorf("paracritter convert: %w", err)
+		}
+		outAbs, err := filepath.Abs(strings.TrimSpace(*outPath))
+		if err != nil {
+			return err
+		}
+
+		params := map[string]any{
+			"creaturePath": inAbs,
+			"to":           strings.TrimSpace(*toLevel),
+			"out":          outAbs,
+			"fps":          *fps,
+			"replantFeet":  !*noReplantFeet,
+		}
+		if strings.TrimSpace(*adapter) != "" {
+			params["adapter"] = strings.TrimSpace(*adapter)
+		}
+		if strings.TrimSpace(*boneMap) != "" {
+			bmAbs, err := filepath.Abs(strings.TrimSpace(*boneMap))
+			if err != nil {
+				return err
+			}
+			params["boneMap"] = bmAbs
+		}
+		if strings.TrimSpace(*sourceManifest) != "" {
+			if strings.EqualFold(strings.TrimSpace(*sourceManifest), "none") {
+				params["sourceManifest"] = "none"
+			} else {
+				smAbs, err := filepath.Abs(strings.TrimSpace(*sourceManifest))
+				if err != nil {
+					return err
+				}
+				params["sourceManifest"] = smAbs
+			}
+		}
+		if strings.TrimSpace(*species) != "" {
+			params["species"] = strings.TrimSpace(*species)
+		}
+		if strings.TrimSpace(*clipName) != "" {
+			params["clip"] = strings.TrimSpace(*clipName)
+		}
+		if strings.TrimSpace(*clipsArg) != "" {
+			var list []string
+			for _, part := range strings.Split(*clipsArg, ",") {
+				p := strings.TrimSpace(part)
+				if p != "" {
+					list = append(list, p)
+				}
+			}
+			if len(list) > 0 {
+				params["clips"] = list
+			}
+		}
+		if strings.TrimSpace(*clipGlb) != "" {
+			var clipPaths []string
+			for _, raw := range strings.Split(*clipGlb, ",") {
+				p := strings.TrimSpace(raw)
+				if p == "" {
+					continue
+				}
+				abs, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				clipPaths = append(clipPaths, abs)
+			}
+			if len(clipPaths) > 0 {
+				params["clipGlbs"] = clipPaths
+			}
+		}
+		if strings.TrimSpace(*targetRig) != "" {
+			params["targetRig"] = strings.TrimSpace(*targetRig)
+		}
+		if strings.TrimSpace(*footStyle) != "" {
+			params["footStyle"] = strings.TrimSpace(*footStyle)
+		}
+		if strings.TrimSpace(*manifestOut) != "" {
+			mAbs, err := filepath.Abs(strings.TrimSpace(*manifestOut))
+			if err != nil {
+				return err
+			}
+			params["manifestOut"] = mAbs
+		}
+		if strings.TrimSpace(*packOut) != "" {
+			pAbs, err := filepath.Abs(strings.TrimSpace(*packOut))
+			if err != nil {
+				return err
+			}
+			params["packOut"] = pAbs
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "paracritter.convert", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			if err := writeJSON(out); err != nil {
+				return err
+			}
+		} else {
+			printParacritterConvert(out)
+		}
+		if ok, _ := out["ok"].(bool); !ok {
+			os.Exit(1)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unknown paracritter subcommand %q\n\n%s", sub, usage)
+	}
+}
+
+func printParacritterAdapters(out map[string]any) {
+	list, _ := out["adapters"].([]any)
+	fmt.Printf("Paracritter bone-map adapters (%d built-in, contract creature-v1):\n", len(list))
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		id, _ := m["id"].(string)
+		fam, _ := m["targetFamily"].(string)
+		bc, _ := m["boneCount"].(float64)
+		rot, _ := m["facingOffsetDeg"].(float64)
+		label, _ := m["label"].(string)
+		rotStr := ""
+		if rot != 0 {
+			rotStr = fmt.Sprintf(", facing %+.0f°", rot)
+		}
+		fmt.Printf("  %-30s %-11s (%2.0f bones%s)  %s\n", id, fam, bc, rotStr, label)
+	}
+}
+
+func printParacritterAdopt(out map[string]any) {
+	species, _ := out["species"].(string)
+	conformance, _ := out["conformance"].(string)
+	rigProfile, _ := out["rigProfile"].(string)
+	targetFamily, _ := out["targetFamily"].(string)
+	adapter, _ := out["adapter"].(map[string]any)
+	stats, _ := out["stats"].(map[string]any)
+	verified, _ := out["verified"].(map[string]any)
+
+	fmt.Printf("Adopted %q (%s, rigProfile=%s, targetFamily=%s)\n", species, conformance, rigProfile, targetFamily)
+	fmt.Printf("  Adapter:   %s (auto=%v, mapped=%v, unmapped=%v, facingOffset=%v°)\n",
+		adapter["id"], adapter["autoDetected"], adapter["mappedBoneCount"], adapter["unmappedBoneCount"], adapter["facingOffsetDeg"])
+	fmt.Printf("  Geometry:  %v bones, %v verts, %v tris, %v clips\n",
+		stats["boneCount"], stats["skinVerts"], stats["triangleCount"], stats["clipCount"])
+	fmt.Printf("  Verified:  SpeciesKernel=%v, clipsPlayable=%v\n",
+		verified["loadedThroughSpeciesKernel"], verified["clipsPlayable"])
+	packBytes, _ := out["packBytes"].(float64)
+	fmt.Printf("  Manifest:  %s\n", out["outManifest"])
+	fmt.Printf("  Pack:      %s (%.0f bytes)\n", out["outPack"], packBytes)
+	fmt.Printf("  Bundle:    %s\n", out["outBundle"])
+	if warns, _ := out["warnings"].([]any); len(warns) > 0 {
+		for _, w := range warns {
+			fmt.Printf("  WARN: %v\n", w)
+		}
+	}
+}
+
+func printParacritterAudit(out map[string]any) {
+	conformance, _ := out["conformance"].(string)
+	status, _ := out["status"].(string)
+	targetFamily, _ := out["targetFamily"].(string)
+	adapter, _ := out["adapter"].(map[string]any)
+	gaps, _ := out["gaps"].(map[string]any)
+	restPose, _ := gaps["restPose"].(map[string]any)
+	axes, _ := gaps["axes"].(map[string]any)
+	ikLegs, _ := gaps["ikLegs"].(map[string]any)
+	warns, _ := out["warnings"].([]any)
+	errs, _ := out["errors"].([]any)
+
+	fmt.Printf("Paracritter audit [%s]: conformance=%s targetFamily=%s adapter=%s (auto=%v)\n",
+		strings.ToUpper(status), conformance, targetFamily, adapter["id"], adapter["autoDetected"])
+	if missingReq, _ := gaps["missingRequiredSlots"].([]any); len(missingReq) > 0 {
+		var parts []string
+		for _, s := range missingReq {
+			parts = append(parts, fmt.Sprintf("%v", s))
+		}
+		fmt.Printf("  Missing required slots (%d): %s\n", len(parts), strings.Join(parts, ", "))
+	} else {
+		fmt.Printf("  Missing required slots: 0\n")
+	}
+	fmt.Printf("  IK legs:   %v/%v resolved\n", ikLegs["resolvedCount"], ikLegs["expectedCount"])
+	fmt.Printf("  Rest pose: facing=%v (dotZ=%v), originZMid=%vm (limit ±%vm), hasRoot=%v, minFootY=%vm\n",
+		restPose["facing"], restPose["facingDotZ"], restPose["originZMidM"], restPose["originZLimitM"], restPose["hasRootBone"], restPose["minFootYM"])
+	fmt.Printf("  Axes:      up=%v forward=%v left=%v rootScale=%v rootRot=%v° matchesContract=%v\n",
+		axes["up"], axes["forward"], axes["left"], axes["rootScale"], axes["rootRotationDeg"], axes["matchesContract"])
+
+	if steps, _ := gaps["conversionSteps"].([]any); len(steps) > 0 {
+		fmt.Printf("  Conversion plan (%d steps):\n", len(steps))
+		for _, st := range steps {
+			fmt.Printf("    - %v\n", st)
+		}
+	}
+	fmt.Printf("  Issues:    %d error(s), %d warning(s)\n", len(errs), len(warns))
+	for _, e := range errs {
+		em, _ := e.(map[string]any)
+		fmt.Printf("  ERROR [%v] %v\n", em["code"], em["message"])
+	}
+	for _, w := range warns {
+		wm, _ := w.(map[string]any)
+		fmt.Printf("  WARN  [%v] %v\n", wm["code"], wm["message"])
+	}
+}
+
+func printParacritterConvert(out map[string]any) {
+	species, _ := out["species"].(string)
+	family, _ := out["family"].(string)
+	footStyle, _ := out["footStyle"].(string)
+	transforms, _ := out["transforms"].(map[string]any)
+	before, _ := out["before"].(map[string]any)
+	after, _ := out["after"].(map[string]any)
+
+	fmt.Printf("Converted %q -> conformant %s (footStyle=%s, status=%v, ok=%v)\n",
+		species, family, footStyle, after["status"], after["ok"])
+	glbBytes, _ := out["bytes"].(float64)
+	fmt.Printf("  Output GLB: %s (%.0f bytes)\n", out["out"], glbBytes)
+	fmt.Printf("  Manifest:   %s\n", out["manifestOut"])
+	if packOut, ok := out["packOut"].(string); ok && packOut != "" {
+		packBytes, _ := out["packBytes"].(float64)
+		fmt.Printf("  Pack:       %s (%.0f bytes)\n", packOut, packBytes)
+	}
+	fmt.Printf("  Transforms: adapter=%v facingRot=%v° offset=%v bones=%v->%v verts=%v tris=%v clips=%v\n",
+		transforms["adapterId"], transforms["facingRotationDeg"], transforms["worldOffsetM"],
+		transforms["sourceBoneCount"], transforms["targetBoneCount"],
+		transforms["vertexCount"], transforms["triangleCount"], transforms["clipsRetargeted"])
+	fmt.Printf("  Before:     conformance=%v status=%v originZMid=%v facingDotZ=%v warnings=%v errors=%v\n",
+		before["conformance"], before["status"], before["originZMidM"], before["facingDotZ"], before["warningCount"], before["errorCount"])
+	fmt.Printf("  After:      conformance=%v status=%v originZMid=%v facingDotZ=%v warnings=%v errors=%v\n",
+		after["conformance"], after["status"], after["originZMidM"], after["facingDotZ"], after["warningCount"], after["errorCount"])
+	if clips, _ := out["clips"].([]any); len(clips) > 0 {
+		for _, c := range clips {
+			cm, _ := c.(map[string]any)
+			fmt.Printf("    clip %-14v slide: %v%% -> %v%% S (replanted=%v, audit=%v)\n",
+				cm["manifestId"], cm["footSlideBeforePctS"], cm["footSlideAfterPctS"], cm["replanted"], cm["afterAuditStatus"])
+		}
+	}
+}

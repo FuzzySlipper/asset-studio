@@ -54,6 +54,10 @@ export interface SpeciesKernelCapabilities {
   readonly restPose: SpeciesRestPoseInfo;
   /** Canonical tack slots supported by this species' present bones/anchors. */
   readonly supportedTackSlots: ReadonlySet<string>;
+  /** Optional bone-map adapter (`sourceBoneName -> canonicalBoneName`) for `adopted` species. */
+  readonly boneMap?: Readonly<Record<string, string>>;
+  /** Optional facing offset in degrees (e.g. `180` for `-Z`-facing adopted rigs). */
+  readonly facingOffsetDeg?: number;
 }
 
 export interface EvaluateCritterMorphOptions {

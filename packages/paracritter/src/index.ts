@@ -12,3 +12,4 @@ export * from './critter.js';
 export * from './export.js';
 export * from './pack/index.js';
 export * from './utils/index.js';
+export * from './adoption/index.js';

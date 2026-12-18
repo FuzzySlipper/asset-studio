@@ -1,0 +1,52 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "rusty-wandering-many-limbed",
+  "aliases": [
+    "rusty-wandering/many-limbed",
+    "rw-many-limbed"
+  ],
+  "convention": "rusty-wandering",
+  "profile": "many-limbed",
+  "label": "rusty-wandering (authoring/tools/creatures/families.py) [many-limbed]",
+  "targetFamily": "polypod-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left."
+  },
+  "sideNotation": ".L / .R / .C",
+  "sourceRestPose": {
+    "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+    "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+    "jaw": "closed"
+  },
+  "sidecarManifest": {
+    "pattern": "{stem}.manifest.json",
+    "format": "rusty-wandering"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "spine": "spine_01",
+    "chest": "chest",
+    "neck": "neck_01",
+    "head": "head"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^(thigh|shin|foot)([1-3])\\.(L|R)$",
+      "targetPattern": "leg_0{k}_{thigh|shin|paw}_{l|r}"
+    },
+    {
+      "sourcePattern": "^(arm|forearm|pad)([1-3])\\.(L|R)$",
+      "targetPattern": "arm_0{k}_{upper|fore|paw}_{l|r}"
+    }
+  ],
+  "unmappedSourceBones": []
+}

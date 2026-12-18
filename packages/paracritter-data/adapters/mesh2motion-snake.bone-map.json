@@ -1,0 +1,59 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "mesh2motion-snake",
+  "aliases": [
+    "mesh2motion/snake",
+    "m2m-snake"
+  ],
+  "convention": "mesh2motion",
+  "profile": "snake",
+  "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [snake]",
+  "targetFamily": "serpent-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-near-body-center (pack foot midpoints slightly offset: fox -0.13m, horse -0.07m, dragon +0.07m; recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters"
+  },
+  "sideNotation": "_l / _r (bird pack uses _L / _R)",
+  "sourceRestPose": {
+    "legs": "Grounded standing pose (digitigrade fox/dragon/bird, unguligrade horse with separate hoof bone, elevated radial arches on spider); in-repo RIG_TEMPLATES use simplified 3-node legs omitting metapodials",
+    "wings": "spread horizontally in T-pose on dragon pack (span ~7.4m), bird pack (span ~3.15m), and in-repo RIG_TEMPLATES Bird/Dragon",
+    "jaw": "closed on fox/horse; slightly parted on bird/dragon packs; absent on in-repo RIG_TEMPLATES"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "head": "head",
+    "head_tip": "head_tip",
+    "mouth": "jaw",
+    "mouth_tip": "jaw_tip",
+    "neck": "body_01",
+    "tail_tip": "tail_tip"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^tail(\\d{2})$",
+      "targetPattern": "body_{02..21}",
+      "indexOffset": 1,
+      "note": "neck -> body_01, tail01..tail20 -> body_02..body_21; on convert, body_01 becomes root's child with head parented to body_01"
+    }
+  ],
+  "rollupToCanonical": {
+    "mouth_extension": "head"
+  },
+  "missingContractBones": [
+    "eye_l",
+    "eye_r",
+    "tongue_01"
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "mouth_extension",
+      "reason": "Upper-jaw spacer between head and mouth; rolls up to head"
+    }
+  ]
+}

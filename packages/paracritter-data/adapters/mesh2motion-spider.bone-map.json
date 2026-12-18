@@ -1,0 +1,80 @@
+{
+  "schema": "paracritter-bone-map/1",
+  "contractVersion": "creature-v1",
+  "id": "mesh2motion-spider",
+  "aliases": [
+    "mesh2motion/spider",
+    "m2m-spider"
+  ],
+  "convention": "mesh2motion",
+  "profile": "spider",
+  "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES [spider]",
+  "targetFamily": "arachnid-v1",
+  "facingOffsetDeg": 0,
+  "originMode": "ground-plane-near-body-center (pack foot midpoints slightly offset: fox -0.13m, horse -0.07m, dragon +0.07m; recenter Z on convert)",
+  "sourceAxes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters"
+  },
+  "sideNotation": "_l / _r (bird pack uses _L / _R)",
+  "sourceRestPose": {
+    "legs": "Grounded standing pose (digitigrade fox/dragon/bird, unguligrade horse with separate hoof bone, elevated radial arches on spider); in-repo RIG_TEMPLATES use simplified 3-node legs omitting metapodials",
+    "wings": "spread horizontally in T-pose on dragon pack (span ~7.4m), bird pack (span ~3.15m), and in-repo RIG_TEMPLATES Bird/Dragon",
+    "jaw": "closed on fox/horse; slightly parted on bird/dragon packs; absent on in-repo RIG_TEMPLATES"
+  },
+  "rollupPolicy": "walk-parent-chain",
+  "boneMap": {
+    "root": "root",
+    "hips": "pelvis",
+    "head": "head",
+    "head_tip": "head_tip",
+    "tail_1": "abdomen_01",
+    "tail_2": "abdomen_02",
+    "tail_3": "abdomen_03",
+    "tail_tip": "abdomen_tip",
+    "teeth_l": "chelicera_l",
+    "teeth_r": "chelicera_r",
+    "teeth_tip_l": "fang_l",
+    "teeth_tip_r": "fang_r"
+  },
+  "chainRules": [
+    {
+      "sourcePattern": "^legs_anchor_([1-4])_(l|r)$",
+      "targetPattern": "leg_0{p}_coxa_{s}"
+    },
+    {
+      "sourcePattern": "^leg_([a-d])_1_(l|r)$",
+      "targetPattern": "leg_0{ord(a->1..d->4)}_femur_{s}"
+    },
+    {
+      "sourcePattern": "^leg_([a-d])_2_(l|r)$",
+      "targetPattern": "leg_0{ord(a->1..d->4)}_tibia_{s}"
+    },
+    {
+      "sourcePattern": "^leg_([a-d])_3_(l|r)$",
+      "targetPattern": "leg_0{ord(a->1..d->4)}_tarsus_{s}"
+    },
+    {
+      "sourcePattern": "^leg_([a-d])_tip_(l|r)$",
+      "targetPattern": "leg_0{ord(a->1..d->4)}_tip_{s}"
+    }
+  ],
+  "rollupToCanonical": {
+    "spine_1": "pelvis",
+    "spine_2": "pelvis",
+    "legs_anchor_l": "pelvis",
+    "legs_anchor_r": "pelvis"
+  },
+  "missingContractBones": [
+    "pedipalp_01..06_l/r",
+    "spinnerets"
+  ],
+  "unmappedSourceBones": [
+    {
+      "pattern": "spine_1, spine_2, legs_anchor_l/r",
+      "reason": "Cephalothorax spacer nodes; roll up onto canonical pelvis (prosoma)"
+    }
+  ]
+}
