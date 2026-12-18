@@ -3,11 +3,92 @@ import { auditGlbAnimation, type AuditGlbOptions, type AuditGlbReport } from '@a
 import { getFamilySpec } from './data.js';
 import { parseGlbBinary } from './export.js';
 import type {
+  ParabotCollider,
   ParabotManifest,
   ParabotModel,
   ParabotValidationIssue,
   ParabotValidationReport,
 } from './types.js';
+
+function isFiniteVec3(v: unknown): v is [number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    typeof v[0] === 'number' &&
+    Number.isFinite(v[0]) &&
+    typeof v[1] === 'number' &&
+    Number.isFinite(v[1]) &&
+    typeof v[2] === 'number' &&
+    Number.isFinite(v[2])
+  );
+}
+
+function validateColliderSpec(
+  collider: ParabotCollider | undefined,
+  ownerLabel: string,
+  err: (code: string, message: string, extra?: { partId?: number; socket?: string }) => void,
+  extra?: { partId?: number },
+): void {
+  if (!collider || typeof collider !== 'object') {
+    err('INVALID_COLLIDER', `${ownerLabel} is missing a collider object`, extra);
+    return;
+  }
+  if (!isFiniteVec3(collider.center)) {
+    err('INVALID_COLLIDER', `${ownerLabel} collider.center must be a finite [x,y,z] vector`, extra);
+  }
+  if (collider.rotationDeg !== undefined && !isFiniteVec3(collider.rotationDeg)) {
+    err('INVALID_COLLIDER', `${ownerLabel} collider.rotationDeg must be a finite [rx,ry,rz] vector`, extra);
+  }
+  if (collider.axis !== undefined && collider.axis !== 'x' && collider.axis !== 'y' && collider.axis !== 'z') {
+    err('INVALID_COLLIDER', `${ownerLabel} collider.axis must be "x", "y", or "z"`, extra);
+  }
+
+  switch (collider.shape) {
+    case 'box': {
+      if (!isFiniteVec3(collider.halfExtents) || collider.halfExtents.some((h) => h <= 0)) {
+        err(
+          'INVALID_COLLIDER',
+          `${ownerLabel} box collider requires strictly positive finite halfExtents, got ${JSON.stringify(collider.halfExtents)}`,
+          extra,
+        );
+      }
+      break;
+    }
+    case 'capsule': {
+      if (typeof collider.radius !== 'number' || !Number.isFinite(collider.radius) || collider.radius <= 0) {
+        err(
+          'INVALID_COLLIDER',
+          `${ownerLabel} capsule collider requires strictly positive finite radius, got ${String(collider.radius)}`,
+          extra,
+        );
+      }
+      if (typeof collider.height !== 'number' || !Number.isFinite(collider.height) || collider.height <= 0) {
+        err(
+          'INVALID_COLLIDER',
+          `${ownerLabel} capsule collider requires strictly positive finite height, got ${String(collider.height)}`,
+          extra,
+        );
+      }
+      break;
+    }
+    case 'sphere': {
+      if (typeof collider.radius !== 'number' || !Number.isFinite(collider.radius) || collider.radius <= 0) {
+        err(
+          'INVALID_COLLIDER',
+          `${ownerLabel} sphere collider requires strictly positive finite radius, got ${String(collider.radius)}`,
+          extra,
+        );
+      }
+      break;
+    }
+    default:
+      err(
+        'INVALID_COLLIDER',
+        `${ownerLabel} collider has invalid shape "${String((collider as { shape?: unknown }).shape)}"`,
+        extra,
+      );
+  }
+}
 
 function getBit64(mask: readonly [number, number], bit: number): boolean {
   if (bit < 32) return ((mask[0] >>> bit) & 1) === 1;
@@ -530,18 +611,45 @@ export async function validateParabotModel(
         partId: p.partId,
       });
     }
+
+    validateColliderSpec(p.collider, `partId ${p.partId} (${p.slot})`, err, { partId: p.partId });
+    if (!isFiniteVec3(p.debrisPivotLocal)) {
+      err('INVALID_DEBRIS_PIVOT', `partId ${p.partId} (${p.slot}) debrisPivotLocal must be a finite [x,y,z] vector`, {
+        partId: p.partId,
+      });
+    }
+    if (typeof p.massKg !== 'number' || !Number.isFinite(p.massKg) || p.massKg <= 0) {
+      err('INVALID_PART_MASS', `partId ${p.partId} (${p.slot}) massKg must be > 0, got ${String(p.massKg)}`, {
+        partId: p.partId,
+      });
+    }
   }
 
   for (const wp of manifest.weakpoints) {
     if (!partById.has(wp.partId)) {
       err('INVALID_WEAKPOINT_OWNER', `Weakpoint "${wp.id}" partId=${wp.partId} not found`);
     }
-    for (const pid of wp.protectedByPartIds) {
+    if (!Array.isArray(wp.protectedByPartIds) || wp.protectedByPartIds.length === 0) {
+      err('INVALID_WEAKPOINT_PROTECTOR', `Weakpoint "${wp.id}" requires at least one protectedByPartId`);
+    }
+    for (const pid of wp.protectedByPartIds ?? []) {
       const blocker = partById.get(pid);
       if (!blocker || !blocker.damage?.detachable) {
         err('INVALID_WEAKPOINT_PROTECTOR', `Weakpoint "${wp.id}" protectedByPartId=${pid} must be a detachable part`);
       }
     }
+    if (typeof wp.damageMultiplier !== 'number' || !Number.isFinite(wp.damageMultiplier) || wp.damageMultiplier <= 1) {
+      err('INVALID_WEAKPOINT_MULTIPLIER', `Weakpoint "${wp.id}" damageMultiplier must be > 1, got ${String(wp.damageMultiplier)}`);
+    }
+    validateColliderSpec(wp.collider, `weakpoint "${wp.id}"`, err);
+  }
+
+  if (manifest.animation.mode === 'external-manifest') {
+    if (!manifest.animation.manifestUri || !manifest.animation.clipPackUri) {
+      err('INVALID_ANIMATION_REF', 'external-manifest animation mode requires both manifestUri and clipPackUri');
+    }
+  } else if (manifest.animation.mode === 'shared-pack' && !manifest.animation.clipPackUri) {
+    err('INVALID_ANIMATION_REF', 'shared-pack animation mode requires clipPackUri');
   }
 
   // 2. Contiguous slices[] and mesh totals check

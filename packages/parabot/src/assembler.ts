@@ -1219,43 +1219,146 @@ export async function assembleParabot(
       const ac = rec.authoredCollider;
       const colRotQ = ac.rotationDeg
         ? new Quaternion().setFromEuler(
-            new Euler(ac.rotationDeg[0] * DEG, ac.rotationDeg[1] * DEG, ac.rotationDeg[2] * DEG),
+            new Euler(ac.rotationDeg[0] * DEG, ac.rotationDeg[1] * DEG, ac.rotationDeg[2] * DEG, 'XYZ'),
           )
         : new Quaternion();
-      const sColX = axisScaleInBoneFrame(new Vector3(1, 0, 0).applyQuaternion(colRotQ));
-      const sColY = axisScaleInBoneFrame(new Vector3(0, 1, 0).applyQuaternion(colRotQ));
-      const sColZ = axisScaleInBoneFrame(new Vector3(0, 0, 1).applyQuaternion(colRotQ));
+      const invColRotQ = colRotQ.clone().invert();
+      const transformBoneDir = (v: Vector3): Vector3 =>
+        v
+          .clone()
+          .applyQuaternion(bQuat)
+          .applyQuaternion(invPartQuat)
+          .multiply(scaleVec)
+          .applyQuaternion(partQuat)
+          .applyQuaternion(invBQuat);
 
-      let scaledRadius: number | undefined;
-      let scaledHeight: number | undefined;
-      if (ac.shape === 'capsule') {
-        const ax = ac.axis ?? 'y';
-        const sLong = ax === 'x' ? sColX : ax === 'z' ? sColZ : sColY;
-        const sRad = ax === 'x' ? Math.max(sColY, sColZ) : ax === 'z' ? Math.max(sColX, sColY) : Math.max(sColX, sColZ);
-        if (ac.radius !== undefined) scaledRadius = round6(Math.max(0.004, ac.radius * sRad));
-        if (ac.height !== undefined) scaledHeight = round6(Math.max(0.004, ac.height * sLong));
-      } else if (ac.shape === 'sphere') {
-        const sMax = Math.max(sxB, syB, szB);
-        if (ac.radius !== undefined) scaledRadius = round6(Math.max(0.004, ac.radius * sMax));
-      }
+      if (ac.shape === 'box' && ac.halfExtents) {
+        const [hx, hy, hz] = ac.halfExtents;
+        const e0 = transformBoneDir(new Vector3(hx, 0, 0).applyQuaternion(colRotQ));
+        const e1 = transformBoneDir(new Vector3(0, hy, 0).applyQuaternion(colRotQ));
+        const e2 = transformBoneDir(new Vector3(0, 0, hz).applyQuaternion(colRotQ));
+        const l0 = e0.length();
+        const l1 = e1.length();
+        const l2 = e2.length();
+        const isOrthogonal =
+          Math.abs(e0.dot(e1)) <= 1e-5 * l0 * l1 &&
+          Math.abs(e0.dot(e2)) <= 1e-5 * l0 * l2 &&
+          Math.abs(e1.dot(e2)) <= 1e-5 * l1 * l2;
 
-      collider = {
-        shape: ac.shape,
-        center: scaleBoneLocalVec(ac.center),
-        ...(ac.halfExtents
-          ? {
-              halfExtents: [
-                round6(Math.max(0.004, ac.halfExtents[0] * sColX)),
-                round6(Math.max(0.004, ac.halfExtents[1] * sColY)),
-                round6(Math.max(0.004, ac.halfExtents[2] * sColZ)),
-              ] as Vec3,
+        if (isOrthogonal) {
+          // Zero oblique shear: retain authored orientation & exact scaled half-extents
+          collider = {
+            shape: 'box',
+            center: scaleBoneLocalVec(ac.center),
+            halfExtents: [
+              round6(Math.max(0.004, l0)),
+              round6(Math.max(0.004, l1)),
+              round6(Math.max(0.004, l2)),
+            ],
+            ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
+          };
+        } else {
+          // Oblique shear on a rotated box: transform all 8 corners and choose the tighter enclosing OBB/AABB
+          // so 100% of the transformed hitbox is contained with zero clipping.
+          let aaX = 0, aaY = 0, aaZ = 0;
+          let rotX = 0, rotY = 0, rotZ = 0;
+          for (const sx of [-1, 1]) {
+            for (const sy of [-1, 1]) {
+              for (const sz of [-1, 1]) {
+                const c = new Vector3()
+                  .addScaledVector(e0, sx)
+                  .addScaledVector(e1, sy)
+                  .addScaledVector(e2, sz);
+                aaX = Math.max(aaX, Math.abs(c.x));
+                aaY = Math.max(aaY, Math.abs(c.y));
+                aaZ = Math.max(aaZ, Math.abs(c.z));
+                const cr = c.clone().applyQuaternion(invColRotQ);
+                rotX = Math.max(rotX, Math.abs(cr.x));
+                rotY = Math.max(rotY, Math.abs(cr.y));
+                rotZ = Math.max(rotZ, Math.abs(cr.z));
+              }
             }
-          : {}),
-        ...(scaledRadius !== undefined ? { radius: scaledRadius } : {}),
-        ...(scaledHeight !== undefined ? { height: scaledHeight } : {}),
-        ...(ac.axis ? { axis: ac.axis } : {}),
-        ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
-      };
+          }
+          const volAA = aaX * aaY * aaZ;
+          const volRot = rotX * rotY * rotZ;
+          if (ac.rotationDeg && volRot <= volAA) {
+            collider = {
+              shape: 'box',
+              center: scaleBoneLocalVec(ac.center),
+              halfExtents: [
+                round6(Math.max(0.004, rotX)),
+                round6(Math.max(0.004, rotY)),
+                round6(Math.max(0.004, rotZ)),
+              ],
+              rotationDeg: [...ac.rotationDeg] as Vec3,
+            };
+          } else {
+            collider = {
+              shape: 'box',
+              center: scaleBoneLocalVec(ac.center),
+              halfExtents: [
+                round6(Math.max(0.004, aaX)),
+                round6(Math.max(0.004, aaY)),
+                round6(Math.max(0.004, aaZ)),
+              ],
+            };
+          }
+        }
+      } else if (ac.shape === 'capsule') {
+        const ax = ac.axis ?? 'y';
+        const baseAxis = ax === 'x' ? new Vector3(1, 0, 0) : ax === 'z' ? new Vector3(0, 0, 1) : new Vector3(0, 1, 0);
+        const origAxisDir = baseAxis.clone().applyQuaternion(colRotQ).normalize();
+        const scaledAxisVec = transformBoneDir(origAxisDir);
+        const sLong = Math.max(1e-4, scaledAxisVec.length());
+        const newAxisDir = scaledAxisVec.clone().divideScalar(sLong);
+        const tilted = Math.abs(newAxisDir.dot(origAxisDir)) < 1 - 1e-5;
+
+        if (!tilted) {
+          const sColX = axisScaleInBoneFrame(new Vector3(1, 0, 0).applyQuaternion(colRotQ));
+          const sColY = axisScaleInBoneFrame(new Vector3(0, 1, 0).applyQuaternion(colRotQ));
+          const sColZ = axisScaleInBoneFrame(new Vector3(0, 0, 1).applyQuaternion(colRotQ));
+          const sRad = ax === 'x' ? Math.max(sColY, sColZ) : ax === 'z' ? Math.max(sColX, sColY) : Math.max(sColX, sColZ);
+          collider = {
+            shape: 'capsule',
+            center: scaleBoneLocalVec(ac.center),
+            radius: round6(Math.max(0.004, (ac.radius ?? 0.04) * sRad)),
+            height: round6(Math.max(0.004, (ac.height ?? 0.1) * sLong)),
+            ...(ac.axis ? { axis: ac.axis } : {}),
+            ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
+          };
+        } else {
+          // Re-align capsule orientation to the sheared axis and bound radius conservatively
+          const rOrig = ac.radius ?? 0.04;
+          const hOrig = ac.height ?? 0.1;
+          const halfCyl = Math.max(0, hOrig * 0.5 - rOrig);
+          const sMax = Math.max(sxB, syB, szB);
+          const rScaled = rOrig * sMax;
+          const hScaled = Math.max(2 * rScaled, 2 * (halfCyl * sLong + rScaled));
+          const newQ = new Quaternion().setFromUnitVectors(baseAxis, newAxisDir);
+          const newE = new Euler().setFromQuaternion(newQ, 'XYZ');
+          collider = {
+            shape: 'capsule',
+            center: scaleBoneLocalVec(ac.center),
+            radius: round6(Math.max(0.004, rScaled)),
+            height: round6(Math.max(0.004, hScaled)),
+            ...(ac.axis ? { axis: ac.axis } : {}),
+            rotationDeg: [
+              round6(newE.x / DEG),
+              round6(newE.y / DEG),
+              round6(newE.z / DEG),
+            ],
+          };
+        }
+      } else {
+        // sphere
+        const sMax = Math.max(sxB, syB, szB);
+        collider = {
+          shape: 'sphere',
+          center: scaleBoneLocalVec(ac.center),
+          radius: round6(Math.max(0.004, (ac.radius ?? 0.05) * sMax)),
+          ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
+        };
+      }
     } else {
       const centerBL = Number.isFinite(minBL.x)
         ? new Vector3().addVectors(minBL, maxBL).multiplyScalar(0.5)

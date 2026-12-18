@@ -498,6 +498,67 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
     } finally {
       scaledModel.dispose();
     }
+
+    // Regression R11941-13: Rotated authored box under non-uniform slot scaling [2, 1, 1] must contain 100% of all 8 transformed corners!
+    const rotatedBoxArm: ParabotPartDef = {
+      ...structuredClone(origEntry.part),
+      id: 'arm-upper-rotbox-l',
+      mirrorable: false,
+      collider: {
+        shape: 'box',
+        center: [0, 0.15, 0],
+        halfExtents: [0.02, 0.12, 0.02],
+        rotationDeg: [0, 0, 45],
+      },
+      damage: {
+        ...structuredClone(origEntry.part.damage),
+        debrisPivotLocal: [0, 0.15, 0],
+      },
+    };
+    catalog.registerPart(rotatedBoxArm, origEntry.glbBuffer!);
+
+    const rotRecipe = createDefaultRecipe('biped-bot', catalog, { id: 'rotated-box-scaled-bot' });
+    rotRecipe.slots.arm_upper_l = { partId: 'arm-upper-rotbox-l', scale: [2, 1, 1] };
+    const rotModel = await assembleParabot(rotRecipe, catalog);
+    try {
+      expect(validateManifest(rotModel.manifest)).toBe(true);
+      expect((await validateParabotModel(rotModel)).ok).toBe(true);
+
+      const armPart = rotModel.manifest.parts.find((p) => p.slot === 'arm_upper_l')!;
+      expect(armPart.collider.shape).toBe('box');
+      expect(armPart.collider.center[1]).toBeCloseTo(0.3, 5);
+
+      // Verify ALL 8 authored corners transformed by bone-local scale diag(1, 2, 1) lie strictly inside the emitted box!
+      const DEG = Math.PI / 180;
+      const qOrig = new Quaternion().setFromEuler(new Euler(0, 0, 45 * DEG, 'XYZ'));
+      const qEmit = armPart.collider.rotationDeg
+        ? new Quaternion().setFromEuler(
+            new Euler(
+              armPart.collider.rotationDeg[0] * DEG,
+              armPart.collider.rotationDeg[1] * DEG,
+              armPart.collider.rotationDeg[2] * DEG,
+              'XYZ',
+            ),
+          )
+        : new Quaternion();
+      const invQEmit = qEmit.clone().invert();
+      const [ehx, ehy, ehz] = armPart.collider.halfExtents!;
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            // Corner in bone-local relative to authored center, rotated 45 deg Z, then scaled by bone-local diag(1, 2, 1)
+            const c = new Vector3(sx * 0.02, sy * 0.12, sz * 0.02).applyQuaternion(qOrig);
+            c.y *= 2;
+            const localInEmit = c.clone().applyQuaternion(invQEmit);
+            expect(Math.abs(localInEmit.x)).toBeLessThanOrEqual(ehx + 1e-5);
+            expect(Math.abs(localInEmit.y)).toBeLessThanOrEqual(ehy + 1e-5);
+            expect(Math.abs(localInEmit.z)).toBeLessThanOrEqual(ehz + 1e-5);
+          }
+        }
+      }
+    } finally {
+      rotModel.dispose();
+    }
   });
 
   it('validates split-assembled models immediately before export (regression R11941-9)', async () => {
@@ -595,6 +656,23 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
       // Restore & confirm clean again
       siAttr.setX(vCorrupt, origBone);
       pidAttr.setX(vCorrupt, origPid);
+      expect((await validateParabotModel(model)).ok).toBe(true);
+
+      // Mutation 4 (R11941-12): Invalid negative box halfExtent & non-positive weakpoint radius must fail validation!
+      const savedHalfX = armPart.collider.halfExtents![0];
+      armPart.collider.halfExtents![0] = -0.01;
+      const badBoxReport = await validateParabotModel(model);
+      expect(badBoxReport.ok).toBe(false);
+      expect(badBoxReport.issues.some((i) => i.code === 'INVALID_COLLIDER')).toBe(true);
+      armPart.collider.halfExtents![0] = savedHalfX;
+
+      const wp = model.manifest.weakpoints[0];
+      const savedWpRad = wp.collider.radius!;
+      wp.collider.radius = 0;
+      const badWpReport = await validateParabotModel(model);
+      expect(badWpReport.ok).toBe(false);
+      expect(badWpReport.issues.some((i) => i.code === 'INVALID_COLLIDER')).toBe(true);
+      wp.collider.radius = savedWpRad;
       expect((await validateParabotModel(model)).ok).toBe(true);
     } finally {
       model.dispose();
