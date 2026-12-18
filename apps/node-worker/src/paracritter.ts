@@ -884,12 +884,22 @@ export async function handleParacritter(
     }
 
     const outPath = typeof params.out === 'string' && params.out.trim() ? path.resolve(params.out.trim()) : null;
+    const defaultManifestOut = outPath
+      ? /\.glb$/i.test(outPath)
+        ? outPath.replace(/\.glb$/i, '.manifest.json')
+        : `${outPath}.manifest.json`
+      : null;
     const manifestOut =
       typeof params.manifestOut === 'string' && params.manifestOut.trim()
         ? path.resolve(params.manifestOut.trim())
-        : outPath
-          ? outPath.replace(/\.glb$/i, '.manifest.json')
-          : null;
+        : defaultManifestOut;
+    if (outPath && manifestOut && path.resolve(outPath) === path.resolve(manifestOut)) {
+      throw new Error(
+        `paracritter.tack: output GLB path and manifestOut path must be distinct (both resolved to "${outPath}")`,
+      );
+    }
+
+    const extraClipGlbs = resolved.extraClipPaths.map((p) => readFileArrayBuffer(p).buffer);
 
     const tint = {
       ...(typeof params.tintPrimary === 'string' && params.tintPrimary.trim() ? { primary: params.tintPrimary.trim() } : {}),
@@ -908,6 +918,7 @@ export async function handleParacritter(
         adapter: resolved.adapter,
         boneMap: resolved.boneMap,
         sourceManifest: resolved.sourceManifest,
+        extraClipGlbs,
         excludeMaterials,
       });
 

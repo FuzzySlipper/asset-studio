@@ -154,6 +154,33 @@ export function synthesizeDefaultTackAndRiderAnchors(
     return null;
   };
 
+  const canResolveFormulaPoint = (key: string): boolean => {
+    return Boolean(landmarks[key]) || resolveActualBone(key) !== null;
+  };
+
+  /** Validate that an explicit or synthesized anchor spec will actually resolve (R11911-3). */
+  const validateAnchorSpec = (spec: CritterAnchorSpec): { ok: true; bone: string } | { ok: false; reason: string } => {
+    const actualBone = resolveActualBone(spec.bone);
+    if (!actualBone) {
+      return { ok: false, reason: `anchor bone "${spec.bone}" is absent on this species` };
+    }
+    if (spec.formula) {
+      if (!canResolveFormulaPoint(spec.formula.from)) {
+        return {
+          ok: false,
+          reason: `anchor formula references absent landmark/bone "${spec.formula.from}"`,
+        };
+      }
+      if (spec.formula.to && !canResolveFormulaPoint(spec.formula.to)) {
+        return {
+          ok: false,
+          reason: `anchor formula references absent landmark/bone "${spec.formula.to}"`,
+        };
+      }
+    }
+    return { ok: true, bone: actualBone };
+  };
+
   const disabledSet = new Set((disabledTackSlots ?? []).map((s) => s.trim().toLowerCase()));
   const facingSign = restPose.facing === '-Z' ? -1 : 1;
   const leftSign = facingSign;
@@ -213,10 +240,14 @@ export function synthesizeDefaultTackAndRiderAnchors(
   const supportedRiderAnchors = new Set<string>();
 
   // 1. Resolve canonical tack slots with landmark-derived default formulas (explicit pack.anchors take precedence)
+  const hasNeckBone =
+    actualBoneNames.has('neck_01') || canonToSrc.has('neck_01');
   const defaultTackFormulas: Record<CanonicalTackSlotId, CritterAnchorSpec['formula']> = {
     saddle: { from: 'back_mid', to: 'withers', t: 0.22, offset: [0, 0, 0] },
     saddlebags: { from: 'back_mid', to: 'pelvis', t: 0.45, offset: [0, 0, 0] },
-    collar: { from: 'neck', to: 'chest', t: 0.25, offset: [0, 0, 0] },
+    collar: hasNeckBone
+      ? { from: 'neck', to: 'head', t: 0.18, offset: [0, 0, 0] }
+      : { from: 'chest', to: 'head', t: 0.35, offset: [0, 0, 0] },
     bridle: { from: 'head', to: 'snout_tip', t: 0.45, offset: [0, 0, 0] },
     horns: { from: 'crown', offset: [0, 0, r4(-facingSign * headSpan * 0.08)] },
     mane_crest: { from: 'withers', to: 'crown', t: 0.45, offset: [0, 0, 0] },
@@ -224,6 +255,7 @@ export function synthesizeDefaultTackAndRiderAnchors(
     harness: { from: 'chest', offset: [0, 0, r4(facingSign * spineSpan * 0.2)] },
   };
 
+  const canonicalSlotSet = new Set<string>(CANONICAL_TACK_SLOTS);
   for (const slotId of CANONICAL_TACK_SLOTS) {
     if (disabledSet.has(slotId)) {
       unsupportedTackSlots[slotId] = `slot "${slotId}" explicitly disabled by species pack`;
@@ -231,12 +263,12 @@ export function synthesizeDefaultTackAndRiderAnchors(
     }
     const explicit = explicitAnchors?.[slotId];
     if (explicit) {
-      const actualBone = resolveActualBone(explicit.bone);
-      if (actualBone) {
-        anchorSpecs[slotId] = { ...explicit, bone: actualBone };
+      const check = validateAnchorSpec(explicit);
+      if (check.ok) {
+        anchorSpecs[slotId] = { ...explicit, bone: check.bone };
         supportedTackSlots.add(slotId);
       } else {
-        unsupportedTackSlots[slotId] = `explicit anchor bone "${explicit.bone}" is absent on this species`;
+        unsupportedTackSlots[slotId] = `explicit ${check.reason}`;
       }
       continue;
     }
@@ -249,10 +281,17 @@ export function synthesizeDefaultTackAndRiderAnchors(
       continue;
     }
 
-    anchorSpecs[slotId] = {
+    const candidateSpec: CritterAnchorSpec = {
       bone,
       formula: defaultTackFormulas[slotId],
     };
+    const check = validateAnchorSpec(candidateSpec);
+    if (!check.ok) {
+      unsupportedTackSlots[slotId] = check.reason;
+      continue;
+    }
+
+    anchorSpecs[slotId] = candidateSpec;
     supportedTackSlots.add(slotId);
   }
 
@@ -378,26 +417,32 @@ export function synthesizeDefaultTackAndRiderAnchors(
   for (const [anchorId, defaultSpec] of Object.entries(defaultRiderSpecs)) {
     const explicit = explicitAnchors?.[anchorId];
     if (explicit) {
-      const actualBone = resolveActualBone(explicit.bone);
-      if (actualBone) {
-        anchorSpecs[anchorId] = { ...explicit, bone: actualBone };
+      const check = validateAnchorSpec(explicit);
+      if (check.ok) {
+        anchorSpecs[anchorId] = { ...explicit, bone: check.bone };
         supportedRiderAnchors.add(anchorId);
       }
       continue;
     }
     if (defaultSpec) {
-      anchorSpecs[anchorId] = defaultSpec;
-      supportedRiderAnchors.add(anchorId);
+      const check = validateAnchorSpec(defaultSpec);
+      if (check.ok) {
+        anchorSpecs[anchorId] = { ...defaultSpec, bone: check.bone };
+        supportedRiderAnchors.add(anchorId);
+      }
     }
   }
 
-  // 3. Preserve any extra custom anchors declared on the SpeciesPack
+  // 3. Preserve any extra custom non-canonical anchors declared on the SpeciesPack
+  //    (never resurrecting disabled or unresolved canonical tack slots — R11911-3)
   if (explicitAnchors) {
     for (const [anchorId, spec] of Object.entries(explicitAnchors)) {
       if (anchorSpecs[anchorId]) continue;
-      const actualBone = resolveActualBone(spec.bone);
-      if (actualBone) {
-        anchorSpecs[anchorId] = { ...spec, bone: actualBone };
+      if (canonicalSlotSet.has(anchorId) || disabledSet.has(anchorId.trim().toLowerCase())) continue;
+      if (anchorId in defaultRiderSpecs) continue;
+      const check = validateAnchorSpec(spec);
+      if (check.ok) {
+        anchorSpecs[anchorId] = { ...spec, bone: check.bone };
         supportedTackSlots.add(anchorId);
       }
     }

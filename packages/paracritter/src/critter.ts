@@ -350,6 +350,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   let sockets: Record<string, Object3D> = {};
   let mountedTack: Record<string, MountedTackPiece> = {};
   const equippedTackSpecs = new Map<CanonicalTackSlotId, TackPieceSpec>();
+  let baseRiderSeatAnchor: CritterResolvedAnchor | null = null;
   let landmarkBindings = new Map<string, { bone: Object3D; localOffset: Vector3 }>();
   let mixer!: AnimationMixer;
   let activeAction: AnimationAction | null = null;
@@ -816,6 +817,40 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
    * Full tear-down and fresh construction from `nextKernel` (used on initial build AND whenever
    * `frame.species` changes — never attempts live in-place rig refitting across different species).
    */
+  function syncRiderSeatToMountedSaddleInternal(): void {
+    const saddlePiece = mountedTack.saddle;
+    const baseSeat = baseRiderSeatAnchor;
+    if (!baseSeat) return;
+
+    const targetWorld = saddlePiece?.riderSeatWorld ?? baseSeat.worldPosition;
+    let nextLocal: [number, number, number] = [...baseSeat.localPosition];
+    const restCol = rig.restWorldCol.get(baseSeat.bone);
+    if (restCol) {
+      const invRest = new Matrix4().fromArray(restCol).invert();
+      const lv = new Vector3(targetWorld[0], targetWorld[1], targetWorld[2]).applyMatrix4(invRest);
+      nextLocal = [
+        Number(lv.x.toFixed(4)),
+        Number(lv.y.toFixed(4)),
+        Number(lv.z.toFixed(4)),
+      ];
+    }
+
+    morph.anchors.rider_seat = {
+      ...baseSeat,
+      worldPosition: [
+        Number(targetWorld[0].toFixed(4)),
+        Number(targetWorld[1].toFixed(4)),
+        Number(targetWorld[2].toFixed(4)),
+      ],
+      localPosition: nextLocal,
+    };
+    const seatSock = sockets.rider_seat;
+    if (seatSock) {
+      seatSock.position.set(nextLocal[0], nextLocal[1], nextLocal[2]);
+    }
+    manifest = buildManifestForCurrentState();
+  }
+
   function clearAllMountedTackInternal(keepSpecs: boolean): void {
     for (const piece of Object.values(mountedTack)) {
       disposeMountedTackPiece(piece);
@@ -832,16 +867,22 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     disposeMountedTackPiece(existing);
     delete mountedTack[slot];
     equippedTackSpecs.delete(slot);
+    if (slot === 'saddle') {
+      syncRiderSeatToMountedSaddleInternal();
+    }
     return true;
   }
 
   function equipTackInternal(spec: TackPieceSpec): TackEquipResult {
+    const bodySkin = meshes['body.skin'] as SkinnedMesh | undefined;
+    const restBindMatrix = bodySkin?.isSkinnedMesh ? bodySkin.bindMatrix : new Matrix4();
     const res = mountTackPiece({
       spec,
       capabilities: activeKernel.capabilities,
       morph,
       rig,
       tackGroup,
+      restBindMatrix,
       castShadow: settings.castShadow,
       receiveShadow: settings.receiveShadow,
       unequipExistingSlot: (slot) => unequipSlotInternal(slot),
@@ -849,6 +890,9 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     if (res.ok && res.piece) {
       mountedTack[res.piece.slot] = res.piece;
       equippedTackSpecs.set(res.piece.slot, res.piece.spec);
+      if (res.piece.slot === 'saddle' || res.replacedSlots.includes('saddle')) {
+        syncRiderSeatToMountedSaddleInternal();
+      }
       root.updateMatrixWorld(true);
     }
     return res;
@@ -895,6 +939,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     appliedLifeDeltas.clear();
 
     morph = activeKernel.evaluateMorph(params, { quality });
+    baseRiderSeatAnchor = morph.anchors.rider_seat ? structuredClone(morph.anchors.rider_seat) : null;
     const fitted = activeKernel.fitSkeleton(morph, params);
     rig = activeKernel.buildLiveRig(fitted, morph.supportHeightM);
 
@@ -932,6 +977,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     quality = nextQuality;
 
     morph = activeKernel.evaluateMorph(params, { quality });
+    baseRiderSeatAnchor = morph.anchors.rider_seat ? structuredClone(morph.anchors.rider_seat) : null;
     const fitted = activeKernel.fitSkeleton(morph, params);
     activeKernel.refitLiveRig(rig, fitted, morph.supportHeightM);
 
@@ -1265,7 +1311,11 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     },
 
     clearTack() {
+      const hadSaddle = Boolean(mountedTack.saddle);
       clearAllMountedTackInternal(false);
+      if (hadSaddle) {
+        syncRiderSeatToMountedSaddleInternal();
+      }
       root.updateMatrixWorld(true);
     },
 

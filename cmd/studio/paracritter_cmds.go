@@ -461,6 +461,7 @@ func runParacritter(args []string) error {
 			"--manifest-out": true, "-manifest-out": true,
 			"--adapter": true, "-adapter": true,
 			"--bone-map": true, "-bone-map": true,
+			"--clip-glb": true, "-clip-glb": true,
 			"--exclude-materials": true, "-exclude-materials": true,
 			"--tint-primary": true, "-tint-primary": true,
 			"--tint-secondary": true, "-tint-secondary": true,
@@ -481,6 +482,7 @@ func runParacritter(args []string) error {
 		manifestOut := fs.String("manifest-out", "", "Optional output paracritter-manifest/1 JSON path")
 		adapter := fs.String("adapter", "", "Optional built-in adapter name or alias")
 		boneMap := fs.String("bone-map", "", "Optional custom bone-map JSON path")
+		clipGlb := fs.String("clip-glb", "", "Optional comma-separated companion clip GLB path(s)")
 		excludeMats := fs.String("exclude-materials", "", "Optional comma-separated legacy material names to exclude from body mesh")
 		tintPrimary := fs.String("tint-primary", "", "Primary tack dye hex (#RRGGBB)")
 		tintSecondary := fs.String("tint-secondary", "", "Secondary tack dye hex (#RRGGBB)")
@@ -540,6 +542,23 @@ func runParacritter(args []string) error {
 				return err
 			}
 			params["boneMap"] = bAbs
+		}
+		if strings.TrimSpace(*clipGlb) != "" {
+			var clipPaths []string
+			for _, raw := range strings.Split(*clipGlb, ",") {
+				p := strings.TrimSpace(raw)
+				if p == "" {
+					continue
+				}
+				abs, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				clipPaths = append(clipPaths, abs)
+			}
+			if len(clipPaths) > 0 {
+				params["clipGlbs"] = clipPaths
+			}
 		}
 		if strings.TrimSpace(*excludeMats) != "" {
 			var list []string

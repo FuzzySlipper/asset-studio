@@ -166,6 +166,8 @@ export interface MountedTackPiece {
     handL: Vector3Tuple;
     handR: Vector3Tuple;
   };
+  /** Fitted world-space rider pelvis contact point directly above a mounted saddle seat (R11911-7). */
+  readonly riderSeatWorld?: Vector3Tuple;
   readonly spec: TackPieceSpec;
 }
 

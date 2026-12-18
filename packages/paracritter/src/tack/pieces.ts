@@ -27,8 +27,10 @@ import {
   applyTackBodyClearance,
   buildBodySurfaceCloud,
   buildTrunkBodyCloud,
+  enforceTriangleSurfaceClearance,
   sampleDorsalBodyHeight,
   sampleRadialBodyRadius,
+  transferBarycentricSkinWeights,
   type BodySurfaceCloud,
 } from './clearance.js';
 import { createTintableTackMaterial } from './materials.js';
@@ -77,6 +79,8 @@ export interface BuiltPresetResult {
     handL: Vector3Tuple;
     handR: Vector3Tuple;
   };
+  /** Fitted world-space rider pelvis contact point directly above the saddle seat (R11911-7). */
+  riderSeatWorld?: Vector3Tuple;
 }
 
 function v3(t: Vector3Tuple): Vector3 {
@@ -796,6 +800,56 @@ function buildSaddlePreset(ctx: BuildPresetContext): BuiltPresetResult {
     easeIters: 2,
   });
 
+  // Enforce exact triangle-surface clearance against trunk/neck triangles so coarse body faces
+  // never poke through the saddle blanket, leather, or girth (R11911-4), then transfer smooth
+  // barycentric skin weights so the saddle flexes cleanly with spine deformation across all phases.
+  const trunkRegions = new Set<number>([0, 1, 2]);
+  const torsoRegions = new Set<number>([0]);
+  const blanketTriClear = enforceTriangleSurfaceClearance(
+    blanketRes.geom,
+    morph,
+    trunkRegions,
+    Math.max(0.014, clearanceBlanket * 0.78),
+    Math.max(0.28, trunkHalfW * 1.1),
+  );
+  const leatherTriClear = enforceTriangleSurfaceClearance(
+    leatherRes.geom,
+    morph,
+    trunkRegions,
+    Math.max(0.018, clearanceBlanket + blanketThickness * 0.6),
+    Math.max(0.28, trunkHalfW * 1.1),
+  );
+  enforceTriangleSurfaceClearance(
+    girthGeom,
+    morph,
+    trunkRegions,
+    Math.max(0.014, clearanceBlanket * 0.78),
+    Math.max(0.28, trunkHalfW * 1.1),
+  );
+  transferBarycentricSkinWeights(blanketRes.geom, morph, ctx.rig, torsoRegions, ctx.primaryBone);
+  transferBarycentricSkinWeights(leatherRes.geom, morph, ctx.rig, torsoRegions, ctx.primaryBone);
+  transferBarycentricSkinWeights(girthGeom, morph, ctx.rig, torsoRegions, ctx.primaryBone);
+
+  // Measure the exact fitted top leather surface height directly at the seat pad so
+  // `rider_seat` sits cleanly above the fitted saddle leather (R11911-7).
+  const leatherPos = leatherRes.geom.getAttribute('position') as BufferAttribute;
+  let seatTopY = -Infinity;
+  const seatRadiusX = Math.max(0.09, leatherHalfW * 0.45);
+  const seatRadiusZ = Math.max(0.09, leatherHalfL * 0.45);
+  for (let i = 0; i < leatherPos.count; i++) {
+    const lx = leatherPos.getX(i);
+    const ly = leatherPos.getY(i);
+    const lz = leatherPos.getZ(i);
+    if (Math.abs(lx - backMid.x) <= seatRadiusX && Math.abs(lz - backMid.z) <= seatRadiusZ) {
+      if (ly > seatTopY) seatTopY = ly;
+    }
+  }
+  const riderSeatWorld: Vector3Tuple = [
+    Number(backMid.x.toFixed(4)),
+    Number(((seatTopY > -Infinity ? seatTopY : backMid.y + clearanceBlanket + blanketThickness + leatherThickness) + 0.006).toFixed(4)),
+    Number(backMid.z.toFixed(4)),
+  ];
+
   const leatherHex = ctx.tint?.primary ?? '#5c361e';
   const blanketHex = ctx.tint?.secondary ?? '#7d2820';
   const metalHex = ctx.tint?.metal ?? '#b8964c';
@@ -813,7 +867,8 @@ function buildSaddlePreset(ctx: BuildPresetContext): BuiltPresetResult {
         nearest: ctx.nearest,
       }),
       boneName: ctx.primaryBone,
-      clearanceAppliedM: blanketRes.clearanceAppliedM,
+      skinned: true,
+      clearanceAppliedM: Math.max(blanketRes.clearanceAppliedM, blanketTriClear),
     },
     {
       name: `tack.${ctx.pieceId}.leather`,
@@ -827,7 +882,8 @@ function buildSaddlePreset(ctx: BuildPresetContext): BuiltPresetResult {
         nearest: ctx.nearest,
       }),
       boneName: ctx.primaryBone,
-      clearanceAppliedM: leatherRes.clearanceAppliedM,
+      skinned: true,
+      clearanceAppliedM: Math.max(leatherRes.clearanceAppliedM, leatherTriClear),
     },
     {
       name: `tack.${ctx.pieceId}.girth`,
@@ -841,6 +897,7 @@ function buildSaddlePreset(ctx: BuildPresetContext): BuiltPresetResult {
         nearest: ctx.nearest,
       }),
       boneName: ctx.primaryBone,
+      skinned: true,
       clearanceAppliedM: clearanceBlanket * 0.9,
     },
   ];
@@ -903,14 +960,21 @@ function buildSaddlePreset(ctx: BuildPresetContext): BuiltPresetResult {
     }
 
     const mergedStraps = mergeGeometries(strapGeoms);
-    applyTackBodyClearance(mergedStraps, torsoCloud, {
-      ...ctx.clearance,
-      mode: 'surface-push',
-      clearanceM: Math.max(0.008, clearanceBlanket * 0.6),
-      reachM: Math.max(0.06, reachM),
-      easeIters: 2,
-    });
+    enforceTriangleSurfaceClearance(
+      mergedStraps,
+      morph,
+      trunkRegions,
+      Math.max(0.012, clearanceBlanket * 0.72),
+      Math.max(0.24, trunkHalfW),
+    );
     const mergedIrons = mergeGeometries(ironGeoms);
+    enforceTriangleSurfaceClearance(
+      mergedIrons,
+      morph,
+      trunkRegions,
+      Math.max(0.012, clearanceBlanket * 0.72),
+      Math.max(0.24, trunkHalfW),
+    );
     for (const g of strapGeoms) g.dispose();
     for (const g of ironGeoms) g.dispose();
 
@@ -942,7 +1006,7 @@ function buildSaddlePreset(ctx: BuildPresetContext): BuiltPresetResult {
     );
   }
 
-  return { parts };
+  return { parts, riderSeatWorld };
 }
 
 /** Build canonical neck collar + ventral brass ring/bell (`collar` slot). */
@@ -1004,6 +1068,18 @@ function buildCollarPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const primaryHex = ctx.tint?.primary ?? '#6d3a24';
   const metalHex = ctx.tint?.metal ?? '#c8a24a';
 
+  // Enforce exact triangle-surface clearance and transfer smooth barycentric neck/chest skin
+  // weights so the collar stays outside the animated neck/chest across all walk/run phases (R11911-4).
+  const collarRegions = new Set<number>([2, 0]);
+  const triClear = enforceTriangleSurfaceClearance(
+    ringGeom,
+    morph,
+    collarRegions,
+    Math.max(0.014, clearanceM * 0.9),
+    Math.max(0.28, maxR),
+  );
+  transferBarycentricSkinWeights(ringGeom, morph, ctx.rig, collarRegions, ctx.primaryBone);
+
   const parts: BuiltTackPart[] = [
     {
       name: `tack.${ctx.pieceId}.band`,
@@ -1017,7 +1093,8 @@ function buildCollarPreset(ctx: BuildPresetContext): BuiltPresetResult {
         nearest: ctx.nearest,
       }),
       boneName: ctx.primaryBone,
-      clearanceAppliedM: Math.max(clearanceM, clearanceApplied, surfPush),
+      skinned: true,
+      clearanceAppliedM: Math.max(clearanceM, clearanceApplied, surfPush, triClear),
     },
   ];
 
@@ -1046,6 +1123,14 @@ function buildCollarPreset(ctx: BuildPresetContext): BuiltPresetResult {
       6,
       { closedLoop: true },
     );
+    enforceTriangleSurfaceClearance(
+      bellGeom,
+      morph,
+      collarRegions,
+      Math.max(0.012, clearanceM * 0.75),
+      Math.max(0.24, maxR),
+    );
+    transferBarycentricSkinWeights(bellGeom, morph, ctx.rig, collarRegions, ctx.primaryBone);
     parts.push({
       name: `tack.${ctx.pieceId}.ring`,
       geometry: bellGeom,
@@ -1056,6 +1141,7 @@ function buildCollarPreset(ctx: BuildPresetContext): BuiltPresetResult {
         nearest: ctx.nearest,
       }),
       boneName: ctx.primaryBone,
+      skinned: true,
       clearanceAppliedM: clearanceM,
     });
   }
@@ -1410,13 +1496,20 @@ function buildHarnessPreset(ctx: BuildPresetContext): BuiltPresetResult {
 
   const H = Math.max(morph.bounds.heightM, 0.3);
   const chest = v3(morph.landmarks.chest ?? [0, H * 0.62, facingSign * 0.3]);
+  const neck = v3(morph.landmarks.neck ?? [chest.x, H * 0.74, chest.z + facingSign * 0.25]);
   const pelvis = v3(morph.landmarks.pelvis ?? [0, H * 0.58, -facingSign * 0.3]);
   const withers = v3(morph.landmarks.withers ?? [0, H * 0.78, chest.z]);
-  const backMid = v3(morph.anchors.saddle?.worldPosition ?? morph.landmarks.back_mid ?? [0, H * 0.74, 0]);
-  const rawBelly = v3(morph.landmarks.belly ?? [0, H * 0.42, backMid.z]);
+  const rawBackMid = v3(morph.anchors.saddle?.worldPosition ?? morph.landmarks.back_mid ?? [0, H * 0.74, 0]);
+  const rawBelly = v3(morph.landmarks.belly ?? [0, H * 0.42, rawBackMid.z]);
   const bellyY = Math.max(morph.bounds.min[1] + H * 0.26, Math.min(pelvis.y, chest.y) - H * 0.28, rawBelly.y);
+  const sampledBackY = sampleDorsalBodyHeight(torsoCloud, rawBackMid.x, rawBackMid.z, 0.12, bellyY + 0.1);
+  const backMid = new Vector3(
+    rawBackMid.x,
+    sampledBackY > -Infinity ? sampledBackY : rawBackMid.y,
+    rawBackMid.z,
+  );
   const belly = new Vector3(backMid.x, bellyY, backMid.z);
-  const barrelDepth = Math.max(0.16, Math.max(withers.y, backMid.y) - belly.y);
+  const barrelDepth = Math.max(0.16, Math.max(backMid.y, Math.min(withers.y, backMid.y + H * 0.12)) - belly.y);
   const spineSpan = Math.max(0.25, Math.abs(chest.z - pelvis.z));
   const clearanceM = ctx.clearance?.clearanceM ?? Math.max(0.016, H * 0.011);
   const strapW = Math.max(0.022, Math.min(0.042, H * 0.018));
@@ -1430,40 +1523,47 @@ function buildHarnessPreset(ctx: BuildPresetContext): BuiltPresetResult {
   for (let i = 0; i < torsoCloud.count; i++) {
     const by = torsoCloud.positions[i * 3 + 1];
     const bz = torsoCloud.positions[i * 3 + 2];
-    if (by >= belly.y && by <= withers.y + 0.05 && Math.abs(bz - backMid.z) <= spineSpan * 0.55) {
+    if (by >= belly.y && by <= backMid.y + 0.12 && Math.abs(bz - backMid.z) <= spineSpan * 0.55) {
       const ax = Math.abs(torsoCloud.positions[i * 3] - chest.x);
       if (ax > trunkWEst) trunkWEst = ax;
     }
   }
   trunkWEst = Math.max(0.10, trunkWEst || morph.bounds.widthM * 0.36);
 
-  // 1. Surcingle / harness pad band circling the thorax right behind withers (NO saddle!)
+  // 1. Surcingle / harness pad band circling the thorax cleanly at backMid (tight Z slice avoids high neck/mane!)
   const surcOrigin: Vector3Tuple = [
     backMid.x,
     (backMid.y + belly.y) * 0.5,
-    backMid.z + facingSign * spineSpan * 0.08,
+    backMid.z,
   ];
-  const surcMaxR = Math.max(trunkWEst * 1.14, barrelDepth * 0.56);
+  const surcMaxR = Math.max(trunkWEst * 1.15, barrelDepth * 0.56);
   const surcProfile = measureClosedRingProfile(
     torsoCloud,
     surcOrigin,
     [0, 0, facingSign],
-    28,
-    Math.max(0.06, spineSpan * 0.18),
+    32,
+    Math.max(0.04, spineSpan * 0.09),
     clearanceM + strapT * 1.15,
-    Math.min(trunkWEst, barrelDepth * 0.50),
+    Math.min(trunkWEst, barrelDepth * 0.48),
     surcMaxR,
   );
-  strapGeoms.push(
-    buildSweptTubeGeometry(
-      surcProfile.pts,
-      surcProfile.pts.map(() => [strapT * 1.15, strapW * 1.35]),
-      6,
-      { closedLoop: true },
-    ),
+  const surcGeom = buildSweptTubeGeometry(
+    surcProfile.pts,
+    surcProfile.pts.map(() => [strapT * 1.15, strapW * 1.35]),
+    6,
+    { closedLoop: true },
   );
+  const trunkRegions = new Set<number>([0, 2, 3, 4]);
+  enforceTriangleSurfaceClearance(
+    surcGeom,
+    morph,
+    trunkRegions,
+    Math.max(0.012, clearanceM * 0.8),
+    Math.max(0.28, trunkWEst * 1.1),
+  );
+  strapGeoms.push(surcGeom);
 
-  // 2. Breastcollar U-strap wrapping the front of the chest back to the surcingle / cart shaft loops
+  // 2. Breastcollar U-strap hugging the horizontal shoulder/brisket contour from shaftR around front chest to shaftL
   const shaftL = v3(
     morph.anchors.cart_shaft_l?.worldPosition ?? [
       chest.x + leftSign * (trunkWEst + 0.06),
@@ -1479,42 +1579,83 @@ function buildHarnessPreset(ctx: BuildPresetContext): BuiltPresetResult {
     ],
   );
 
-  // Find forward-most TORSO chest skin coordinate strictly within chest band (never neck/head/nose!)
-  const maxChestReach = spineSpan * 0.62;
-  let frontChestZ = chest.z + facingSign * spineSpan * 0.24;
-  for (let i = 0; i < torsoCloud.count; i++) {
-    const bx = torsoCloud.positions[i * 3];
-    const by = torsoCloud.positions[i * 3 + 1];
-    const bz = torsoCloud.positions[i * 3 + 2];
-    const dzFwd = (bz - chest.z) * facingSign;
-    if (
-      Math.abs(bx - chest.x) < trunkWEst * 0.65 &&
-      by >= belly.y &&
-      by <= chest.y + barrelDepth * 0.18 &&
-      dzFwd > 0 &&
-      dzFwd <= maxChestReach
-    ) {
-      if (facingSign > 0 ? bz > frontChestZ : bz < frontChestZ) frontChestZ = bz;
-    }
-  }
-  const breastFront = new Vector3(
-    chest.x,
-    Math.max(belly.y + barrelDepth * 0.22, (chest.y + belly.y) * 0.52),
-    frontChestZ + facingSign * (clearanceM + 0.015),
+  // Horizontal radial ray-sweep around the chest/shoulders at shaft height (excludes head & tail regions)
+  const pivotX = backMid.x;
+  const pivotZ = (shaftL.z + shaftR.z) * 0.5;
+  const breastY = Math.max(
+    belly.y + barrelDepth * 0.22,
+    Math.min(backMid.y - barrelDepth * 0.16, (shaftL.y + shaftR.y) * 0.5),
   );
+  const refFwdZ = facingSign > 0 ? Math.max(chest.z, neck.z) : Math.min(chest.z, neck.z);
+  const maxFwdFromPivot = Math.max(0.24, (refFwdZ - pivotZ) * facingSign + barrelDepth * 0.44);
+  const bandHalfH = Math.max(0.09, barrelDepth * 0.16);
+  const halfSpanX = Math.max(trunkWEst + 0.04, Math.abs(shaftL.x - pivotX), Math.abs(shaftR.x - pivotX));
+  const baselineFwd = Math.max(0.22, (refFwdZ - pivotZ) * facingSign + barrelDepth * 0.22);
+
+  const breastSteps = 24;
+  const measuredRadii: number[] = [];
+  const smoothRadii: number[] = [];
+  for (let i = 0; i <= breastSteps; i++) {
+    const u = (i / breastSteps) * 2 - 1; // -1 (shaftR) .. 0 (front brisket) .. +1 (shaftL)
+    const theta = u * Math.PI * 0.5;
+    const rx = leftSign * Math.sin(theta);
+    const rz = facingSign * Math.cos(theta);
+    const fallbackR = 1 / Math.hypot(Math.sin(theta) / halfSpanX, Math.cos(theta) / baselineFwd);
+
+    let maxProj = 0;
+    for (let k = 0; k < trunkCloud.count; k++) {
+      const by = trunkCloud.positions[k * 3 + 1];
+      if (Math.abs(by - breastY) > bandHalfH) continue;
+      const dx = trunkCloud.positions[k * 3] - pivotX;
+      const dz = trunkCloud.positions[k * 3 + 2] - pivotZ;
+      const dzFwd = dz * facingSign;
+      if (dzFwd < -0.08 || dzFwd > maxFwdFromPivot) continue;
+      const distXZ = Math.hypot(dx, dz);
+      if (distXZ < 0.03) continue;
+      const proj = dx * rx + dz * rz;
+      if (proj / distXZ >= 0.94 && proj > maxProj) {
+        maxProj = proj;
+      }
+    }
+    const r = maxProj > 0.05 ? maxProj + clearanceM + strapT + 0.012 : fallbackR;
+    measuredRadii.push(r);
+    smoothRadii.push(r);
+  }
+  // Smooth radial contour while never shrinking inside measured body surface
+  for (let pass = 0; pass < 3; pass++) {
+    const next = [...smoothRadii];
+    for (let i = 1; i < breastSteps; i++) {
+      const avg = 0.25 * smoothRadii[i - 1] + 0.5 * smoothRadii[i] + 0.25 * smoothRadii[i + 1];
+      next[i] = Math.max(measuredRadii[i], avg);
+    }
+    for (let i = 1; i < breastSteps; i++) smoothRadii[i] = next[i];
+  }
 
   const breastPts: Vector3[] = [];
-  const breastSteps = 16;
   for (let i = 0; i <= breastSteps; i++) {
-    const u = (i / breastSteps) * 2 - 1; // -1 (shaftR) .. 0 (front chest) .. +1 (shaftL)
-    const ang = u * Math.PI * 0.5;
+    if (i === 0) {
+      breastPts.push(shaftR.clone());
+      continue;
+    }
+    if (i === breastSteps) {
+      breastPts.push(shaftL.clone());
+      continue;
+    }
+    const u = (i / breastSteps) * 2 - 1;
+    const theta = u * Math.PI * 0.5;
+    const rx = leftSign * Math.sin(theta);
+    const rz = facingSign * Math.cos(theta);
+    const r = smoothRadii[i];
     const targetSide = u >= 0 ? shaftL : shaftR;
-    const x =
-      chest.x +
-      Math.sin(ang) * Math.abs(targetSide.x - chest.x) * (u >= 0 ? Math.sign(shaftL.x - chest.x || 1) : Math.sign(shaftR.x - chest.x || -1));
-    const z = shaftL.z + (breastFront.z - shaftL.z) * Math.cos(ang);
-    const y = shaftL.y + (breastFront.y - shaftL.y) * Math.cos(ang);
-    breastPts.push(new Vector3(x, y, z));
+    const sideY = targetSide.y * Math.abs(Math.sin(theta)) + breastY * (1 - Math.abs(Math.sin(theta)));
+    const pt = new Vector3(pivotX + rx * r, sideY, pivotZ + rz * r);
+    // Smoothly blend the last 2 samples near each shaft into the exact shaft anchor (R11911-6)
+    const edgeSteps = Math.min(i, breastSteps - i);
+    if (edgeSteps <= 2) {
+      const blend = edgeSteps === 1 ? 0.55 : 0.22;
+      pt.lerp(targetSide, blend);
+    }
+    breastPts.push(pt);
   }
   const breastGeom = buildSweptTubeGeometry(
     breastPts,
@@ -1523,35 +1664,63 @@ function buildHarnessPreset(ctx: BuildPresetContext): BuiltPresetResult {
   );
   applyTackBodyClearance(
     breastGeom,
-    torsoCloud,
-    { ...ctx.clearance, mode: 'surface-push', clearanceM, reachM: Math.max(0.06, H * 0.05) },
+    trunkCloud,
+    { ...ctx.clearance, mode: 'surface-push', clearanceM, reachM: Math.max(0.08, H * 0.06) },
+  );
+  enforceTriangleSurfaceClearance(
+    breastGeom,
+    morph,
+    trunkRegions,
+    Math.max(0.012, clearanceM * 0.8),
+    Math.max(0.28, trunkWEst * 1.1),
   );
   strapGeoms.push(breastGeom);
 
-  // 3. Neck/wither support strap holding breastcollar up + iron tug loops at exact `cart_shaft_l/r`
-  const witherZ = surcOrigin[2];
-  const witherTopY =
-    sampleDorsalBodyHeight(torsoCloud, backMid.x, witherZ, 0.09, backMid.y - 0.15) || backMid.y;
-  const witherPeak = new Vector3(
-    backMid.x,
-    Math.min(backMid.y + barrelDepth * 0.16, Math.max(backMid.y, witherTopY)) + clearanceM + strapT,
-    witherZ,
+  // 3. Wither support strap rising smoothly from the upper breastcollar sides over the torso withers
+  const witherZ = surcOrigin[2] + facingSign * spineSpan * 0.14;
+  const witherOrigin: Vector3Tuple = [backMid.x, (backMid.y + belly.y) * 0.5, witherZ];
+  const witherRing = measureClosedRingProfile(
+    torsoCloud,
+    witherOrigin,
+    [0, 0, facingSign],
+    32,
+    Math.max(0.04, spineSpan * 0.09),
+    clearanceM + strapT,
+    Math.min(trunkWEst, barrelDepth * 0.46),
+    Math.max(trunkWEst * 1.15, barrelDepth * 0.58),
   );
-  const supportL = new Vector3(shaftL.x * 0.92, (shaftL.y + witherPeak.y) * 0.55, (shaftL.z + breastFront.z) * 0.52);
-  const supportR = new Vector3(shaftR.x * 0.92, (shaftR.y + witherPeak.y) * 0.55, (shaftR.z + breastFront.z) * 0.52);
-  strapGeoms.push(
-    buildSweptTubeGeometry(
-      [shaftL, supportL, witherPeak, supportR, shaftR],
-      [
-        [strapT * 0.8, strapW],
-        [strapT * 0.8, strapW],
-        [strapT * 0.8, strapW],
-        [strapT * 0.8, strapW],
-        [strapT * 0.8, strapW],
-      ],
-      6,
-    ),
+  // Extract the dorsal half of the wither ring (from left breastcollar height over the withers to right)
+  const attachL = breastPts[Math.round(breastSteps * 0.78)].clone();
+  const attachR = breastPts[Math.round(breastSteps * 0.22)].clone();
+  const upperArc = witherRing.pts
+    .filter((p) => p.y >= Math.min(attachL.y, attachR.y) + 0.02)
+    .sort((a, b) => (a.x - b.x) * leftSign);
+  const supportPts: Vector3[] =
+    upperArc.length >= 3
+      ? [attachR, ...upperArc, attachL]
+      : [
+          attachR,
+          new Vector3(backMid.x, backMid.y + clearanceM + strapT, witherZ),
+          attachL,
+        ];
+  const supportGeom = buildSweptTubeGeometry(
+    supportPts,
+    supportPts.map(() => [strapT * 0.85, strapW * 1.05]),
+    6,
   );
+  applyTackBodyClearance(
+    supportGeom,
+    trunkCloud,
+    { ...ctx.clearance, mode: 'surface-push', clearanceM, reachM: Math.max(0.07, H * 0.05) },
+  );
+  enforceTriangleSurfaceClearance(
+    supportGeom,
+    morph,
+    trunkRegions,
+    Math.max(0.012, clearanceM * 0.8),
+    Math.max(0.28, trunkWEst * 1.1),
+  );
+  strapGeoms.push(supportGeom);
 
   const loopR = Math.max(0.036, H * 0.03);
   for (const shaftPt of [shaftL, shaftR]) {
@@ -1936,6 +2105,7 @@ export function instantiateTackPartMesh(
   rig: CritterLiveRig,
   castShadow: boolean,
   receiveShadow: boolean,
+  restBindMatrix?: Matrix4,
 ): Mesh {
   if (part.skinned) {
     part.geometry.name = part.name;
@@ -1943,7 +2113,9 @@ export function instantiateTackPartMesh(
     sm.name = part.name;
     sm.castShadow = castShadow;
     sm.receiveShadow = receiveShadow;
-    sm.bind(rig.skeleton);
+    // Pass explicit rest bindMatrix so Three.js NEVER calls `skeleton.calculateInverses()`
+    // from a live animated pose and corrupts `body.skin`'s shared inverse bind pose (R11911-2).
+    sm.bind(rig.skeleton, restBindMatrix ? restBindMatrix.clone() : new Matrix4());
     sm.userData.tackMountKind = 'skinned';
     return sm;
   }

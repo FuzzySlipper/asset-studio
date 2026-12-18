@@ -13,7 +13,7 @@
  *    skinned attachment (under `tackGroup` bound to `rig.skeleton`), both exporting
  *    natively to binary GLB.
  */
-import { Group, Mesh, Vector3, type BufferGeometry, type Material } from 'three';
+import { Group, Matrix4, Mesh, Vector3, type BufferGeometry, type Material, type Vector3Tuple } from 'three';
 import type { SpeciesKernelCapabilities } from '../kernel/species-kernel.js';
 import type { CritterLiveRig, CritterMorphEvaluation } from '../kernel/types.js';
 import { fitBoneBoxGeometries, type BoneBoxFitSpec } from '../utils/bone-box.js';
@@ -166,6 +166,8 @@ export interface MountTackContext {
   morph: CritterMorphEvaluation;
   rig: CritterLiveRig;
   tackGroup: Group;
+  /** Established rest bind matrix from `body.skin` so skinned tack never recalculates boneInverses (R11911-2). */
+  restBindMatrix?: Matrix4;
   castShadow: boolean;
   receiveShadow: boolean;
   /** Callback to unequip an existing conflicting/same-slot piece before mounting. */
@@ -227,6 +229,7 @@ export function mountTackPiece(ctx: MountTackContext): TackEquipResult {
 
   let builtParts: BuiltTackPart[] = [];
   let reinEndpoints: MountedTackPiece['reinEndpoints'];
+  let riderSeatWorld: Vector3Tuple | undefined;
 
   if (spec.geometries && spec.geometries.length > 0) {
     // Custom bone-box fitted geometry path + make_shells.py body-clearance pass + tintable material
@@ -275,6 +278,22 @@ export function mountTackPiece(ctx: MountTackContext): TackEquipResult {
         clearanceAppliedM: applied,
       };
     });
+    if (slot === 'saddle') {
+      let maxY = -Infinity;
+      for (const part of builtParts) {
+        part.geometry.computeBoundingBox();
+        if (part.geometry.boundingBox && part.geometry.boundingBox.max.y > maxY) {
+          maxY = part.geometry.boundingBox.max.y;
+        }
+      }
+      if (Number.isFinite(maxY)) {
+        riderSeatWorld = [
+          Number(anchorOrigin.x.toFixed(4)),
+          Number((maxY + 0.005).toFixed(4)),
+          Number(anchorOrigin.z.toFixed(4)),
+        ];
+      }
+    }
   } else {
     const preset: BuiltinTackPresetId =
       spec.preset ??
@@ -295,6 +314,7 @@ export function mountTackPiece(ctx: MountTackContext): TackEquipResult {
     });
     builtParts = presetRes.parts;
     reinEndpoints = presetRes.reinEndpoints;
+    riderSeatWorld = presetRes.riderSeatWorld;
   }
 
   // Instantiate & attach every part (rigid parts parented directly under their owning bone;
@@ -310,7 +330,7 @@ export function mountTackPiece(ctx: MountTackContext): TackEquipResult {
   let maxClearance = 0;
 
   for (const part of builtParts) {
-    const mesh = instantiateTackPartMesh(part, rig, castShadow, receiveShadow);
+    const mesh = instantiateTackPartMesh(part, rig, castShadow, receiveShadow, ctx.restBindMatrix);
     mesh.userData.tackSlot = slot;
     mesh.userData.tackId = pieceId;
     meshes.push(mesh);
@@ -343,6 +363,7 @@ export function mountTackPiece(ctx: MountTackContext): TackEquipResult {
     meshes,
     clearanceAppliedM: Number(maxClearance.toFixed(4)),
     ...(reinEndpoints ? { reinEndpoints } : {}),
+    ...(riderSeatWorld ? { riderSeatWorld } : {}),
     spec: { ...spec, id: pieceId },
   };
 

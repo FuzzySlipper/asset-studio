@@ -14,7 +14,8 @@
  * - `trunkRegionsOnly`: ignores limb regions (`4..9`) when fitting torso tack so swinging
  *   limbs never distort a saddle, harness, or barding rim (directly following `make_shells.py`).
  */
-import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Vector3Tuple } from 'three';
+import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Triangle, Vector3, type Vector3Tuple } from 'three';
+import type { CritterLiveRig, CritterMorphEvaluation } from '../kernel/types.js';
 import type { TackBodyClearanceReport, TackClearanceOptions } from './types.js';
 
 /** Trunk + neck + head region IDs (`CritterRegionId`: 0=torso, 1=head, 2=neck). */
@@ -580,4 +581,272 @@ export function measureTackWorldClearance(
     minClearanceM: evaluated > 0 ? Number(minC.toFixed(4)) : 0,
     meanClearanceM: evaluated > 0 ? Number((sumC / evaluated).toFixed(4)) : 0,
   };
+}
+
+/**
+ * Enforce strict minimum clearance against the actual morphed body **triangle surface**
+ * (never missing the interior of coarse triangles between sparse vertex rings, R11911-4).
+ * Uses AABB-accelerated `Triangle.closestPointToPoint` and interpolated outward skin normals.
+ */
+export function enforceTriangleSurfaceClearance(
+  geom: BufferGeometry,
+  morph: CritterMorphEvaluation,
+  allowedRegions: ReadonlySet<number>,
+  clearanceM: number,
+  maxSearchDistM = 0.25,
+): number {
+  const posAttr = geom.getAttribute('position') as BufferAttribute | undefined;
+  if (!posAttr || posAttr.count === 0) return 0;
+
+  const skinPos = morph.skinPositions;
+  const skinNrm = morph.skinNormals;
+  const skinTri = morph.topology.skinTri;
+  const regions = morph.topology.regions;
+
+  const candTris: number[] = [];
+  for (let t = 0; t + 2 < skinTri.length; t += 3) {
+    const a = skinTri[t], b = skinTri[t + 1], c = skinTri[t + 2];
+    if (
+      allowedRegions.size === 0 ||
+      allowedRegions.has(regions[a]) ||
+      allowedRegions.has(regions[b]) ||
+      allowedRegions.has(regions[c])
+    ) {
+      candTris.push(a, b, c);
+    }
+  }
+  const useTris = candTris.length >= 3 ? candTris : Array.from(skinTri);
+  const triCount = Math.floor(useTris.length / 3);
+  if (triCount === 0) return 0;
+
+  const triBounds = new Float32Array(triCount * 6);
+  for (let t = 0; t < triCount; t++) {
+    const a = useTris[t * 3] * 3;
+    const b = useTris[t * 3 + 1] * 3;
+    const c = useTris[t * 3 + 2] * 3;
+    const ax = skinPos[a], ay = skinPos[a + 1], az = skinPos[a + 2];
+    const bx = skinPos[b], by = skinPos[b + 1], bz = skinPos[b + 2];
+    const cx = skinPos[c], cy = skinPos[c + 1], cz = skinPos[c + 2];
+    const o = t * 6;
+    triBounds[o] = Math.min(ax, bx, cx);
+    triBounds[o + 1] = Math.max(ax, bx, cx);
+    triBounds[o + 2] = Math.min(ay, by, cy);
+    triBounds[o + 3] = Math.max(ay, by, cy);
+    triBounds[o + 4] = Math.min(az, bz, cz);
+    triBounds[o + 5] = Math.max(az, bz, cz);
+  }
+
+  const maxD2 = maxSearchDistM * maxSearchDistM;
+  const triObj = new Triangle();
+  const pt = new Vector3();
+  const closest = new Vector3();
+  const bestClosest = new Vector3();
+  const bary = new Vector3();
+  const bestBary = new Vector3();
+  const nrm = new Vector3();
+  let maxPush = 0;
+
+  for (let i = 0; i < posAttr.count; i++) {
+    pt.fromBufferAttribute(posAttr, i);
+    const px = pt.x, py = pt.y, pz = pt.z;
+    let bestD2 = maxD2;
+    let bestA = -1, bestB = -1, bestC = -1;
+
+    for (let t = 0; t < triCount; t++) {
+      const o = t * 6;
+      const dx = px < triBounds[o] ? triBounds[o] - px : px > triBounds[o + 1] ? px - triBounds[o + 1] : 0;
+      const dy = py < triBounds[o + 2] ? triBounds[o + 2] - py : py > triBounds[o + 3] ? py - triBounds[o + 3] : 0;
+      const dz = pz < triBounds[o + 4] ? triBounds[o + 4] - pz : pz > triBounds[o + 5] ? pz - triBounds[o + 5] : 0;
+      if (dx * dx + dy * dy + dz * dz >= bestD2) continue;
+
+      const a = useTris[t * 3];
+      const b = useTris[t * 3 + 1];
+      const c = useTris[t * 3 + 2];
+      triObj.a.set(skinPos[a * 3], skinPos[a * 3 + 1], skinPos[a * 3 + 2]);
+      triObj.b.set(skinPos[b * 3], skinPos[b * 3 + 1], skinPos[b * 3 + 2]);
+      triObj.c.set(skinPos[c * 3], skinPos[c * 3 + 1], skinPos[c * 3 + 2]);
+      triObj.closestPointToPoint(pt, closest);
+      const d2 = pt.distanceToSquared(closest);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestA = a;
+        bestB = b;
+        bestC = c;
+        bestClosest.copy(closest);
+        triObj.getBarycoord(closest, bary);
+        bestBary.copy(bary);
+      }
+    }
+
+    if (bestA < 0) continue;
+    const wa = Math.max(0, bestBary.x);
+    const wb = Math.max(0, bestBary.y);
+    const wc = Math.max(0, bestBary.z);
+    nrm.set(
+      skinNrm[bestA * 3] * wa + skinNrm[bestB * 3] * wb + skinNrm[bestC * 3] * wc,
+      skinNrm[bestA * 3 + 1] * wa + skinNrm[bestB * 3 + 1] * wb + skinNrm[bestC * 3 + 1] * wc,
+      skinNrm[bestA * 3 + 2] * wa + skinNrm[bestB * 3 + 2] * wb + skinNrm[bestC * 3 + 2] * wc,
+    );
+    if (nrm.lengthSq() < 1e-8) continue;
+    nrm.normalize();
+
+    const signed =
+      (px - bestClosest.x) * nrm.x +
+      (py - bestClosest.y) * nrm.y +
+      (pz - bestClosest.z) * nrm.z;
+    if (signed < clearanceM) {
+      const need = clearanceM - signed;
+      posAttr.setXYZ(i, px + nrm.x * need, py + nrm.y * need, pz + nrm.z * need);
+      if (need > maxPush) maxPush = need;
+    }
+  }
+
+  if (maxPush > 1e-5) {
+    posAttr.needsUpdate = true;
+    geom.computeVertexNormals();
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+  }
+  return maxPush;
+}
+
+/**
+ * Transfer smooth barycentric skin weights (`skinIndex`, `skinWeight`, top-4 normalized)
+ * from the creature's morphed body triangles onto a world-space tack `BufferGeometry`
+ * so multi-bone torso/neck tack (`saddle`, `collar`) flexes in exact lockstep with the
+ * underlying body surface across all locomotion phases with zero poke-through (R11911-4).
+ */
+export function transferBarycentricSkinWeights(
+  geom: BufferGeometry,
+  morph: CritterMorphEvaluation,
+  rig: CritterLiveRig,
+  allowedRegions: ReadonlySet<number>,
+  fallbackBoneName: string,
+): void {
+  const posAttr = geom.getAttribute('position') as BufferAttribute | undefined;
+  if (!posAttr || posAttr.count === 0) return;
+
+  const skinPos = morph.skinPositions;
+  const skinTri = morph.topology.skinTri;
+  const regions = morph.topology.regions;
+  const srcIdx4 = rig.fitted.skinIdx4;
+  const srcW4 = rig.fitted.skinW4;
+  const fallbackBoneIdx = rig.indexByName.get(fallbackBoneName) ?? 0;
+
+  // Pre-filter candidate body triangles belonging to the allowed anatomical regions
+  const candTris: number[] = [];
+  for (let t = 0; t + 2 < skinTri.length; t += 3) {
+    const a = skinTri[t], b = skinTri[t + 1], c = skinTri[t + 2];
+    if (
+      allowedRegions.size === 0 ||
+      allowedRegions.has(regions[a]) ||
+      allowedRegions.has(regions[b]) ||
+      allowedRegions.has(regions[c])
+    ) {
+      candTris.push(a, b, c);
+    }
+  }
+
+  // Fallback to all triangles if region filter yielded nothing
+  const useTris = candTris.length >= 3 ? candTris : Array.from(skinTri);
+  const triCount = Math.floor(useTris.length / 3);
+  const triBounds = new Float32Array(triCount * 6);
+  for (let t = 0; t < triCount; t++) {
+    const a = useTris[t * 3] * 3;
+    const b = useTris[t * 3 + 1] * 3;
+    const c = useTris[t * 3 + 2] * 3;
+    const ax = skinPos[a], ay = skinPos[a + 1], az = skinPos[a + 2];
+    const bx = skinPos[b], by = skinPos[b + 1], bz = skinPos[b + 2];
+    const cx = skinPos[c], cy = skinPos[c + 1], cz = skinPos[c + 2];
+    const o = t * 6;
+    triBounds[o] = Math.min(ax, bx, cx);
+    triBounds[o + 1] = Math.max(ax, bx, cx);
+    triBounds[o + 2] = Math.min(ay, by, cy);
+    triBounds[o + 3] = Math.max(ay, by, cy);
+    triBounds[o + 4] = Math.min(az, bz, cz);
+    triBounds[o + 5] = Math.max(az, bz, cz);
+  }
+
+  const outIdx = new Uint16Array(posAttr.count * 4);
+  const outW = new Float32Array(posAttr.count * 4);
+
+  const triObj = new Triangle();
+  const pt = new Vector3();
+  const closest = new Vector3();
+  const bary = new Vector3();
+  const bestBary = new Vector3();
+  const accum = new Map<number, number>();
+
+  for (let i = 0; i < posAttr.count; i++) {
+    pt.fromBufferAttribute(posAttr, i);
+    const px = pt.x, py = pt.y, pz = pt.z;
+    let bestD2 = Infinity;
+    let bestA = -1, bestB = -1, bestC = -1;
+
+    for (let t = 0; t < triCount; t++) {
+      const o = t * 6;
+      const dx = px < triBounds[o] ? triBounds[o] - px : px > triBounds[o + 1] ? px - triBounds[o + 1] : 0;
+      const dy = py < triBounds[o + 2] ? triBounds[o + 2] - py : py > triBounds[o + 3] ? py - triBounds[o + 3] : 0;
+      const dz = pz < triBounds[o + 4] ? triBounds[o + 4] - pz : pz > triBounds[o + 5] ? pz - triBounds[o + 5] : 0;
+      if (dx * dx + dy * dy + dz * dz >= bestD2) continue;
+
+      const a = useTris[t * 3];
+      const b = useTris[t * 3 + 1];
+      const c = useTris[t * 3 + 2];
+      triObj.a.set(skinPos[a * 3], skinPos[a * 3 + 1], skinPos[a * 3 + 2]);
+      triObj.b.set(skinPos[b * 3], skinPos[b * 3 + 1], skinPos[b * 3 + 2]);
+      triObj.c.set(skinPos[c * 3], skinPos[c * 3 + 1], skinPos[c * 3 + 2]);
+      triObj.closestPointToPoint(pt, closest);
+      const d2 = pt.distanceToSquared(closest);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestA = a;
+        bestB = b;
+        bestC = c;
+        triObj.getBarycoord(closest, bary);
+        bestBary.copy(bary);
+      }
+    }
+
+    const base = i * 4;
+    if (bestA < 0) {
+      outIdx[base] = fallbackBoneIdx;
+      outW[base] = 1;
+      continue;
+    }
+
+    accum.clear();
+    const verts: [number, number][] = [
+      [bestA, Math.max(0, bestBary.x)],
+      [bestB, Math.max(0, bestBary.y)],
+      [bestC, Math.max(0, bestBary.z)],
+    ];
+    for (const [vi, bw] of verts) {
+      if (bw <= 1e-6) continue;
+      const vBase = vi * 4;
+      for (let k = 0; k < 4; k++) {
+        const w = srcW4[vBase + k] * bw;
+        if (w <= 1e-6) continue;
+        const bi = srcIdx4[vBase + k];
+        accum.set(bi, (accum.get(bi) ?? 0) + w);
+      }
+    }
+
+    const pairs = [...accum.entries()].sort((x, y) => y[1] - x[1]).slice(0, 4);
+    let sum = 0;
+    for (const [, w] of pairs) sum += w;
+    if (pairs.length === 0 || sum <= 1e-6) {
+      outIdx[base] = fallbackBoneIdx;
+      outW[base] = 1;
+    } else {
+      const inv = 1 / sum;
+      for (let k = 0; k < pairs.length; k++) {
+        outIdx[base + k] = pairs[k][0];
+        outW[base + k] = pairs[k][1] * inv;
+      }
+    }
+  }
+
+  geom.setAttribute('skinIndex', new BufferAttribute(outIdx, 4));
+  geom.setAttribute('skinWeight', new BufferAttribute(outW, 4));
 }
