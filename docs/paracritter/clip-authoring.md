@@ -2,11 +2,13 @@
 
 **Task:** `#11907` (Workstream B2 of `#11829`)  
 **Depends on:** `#11905` (`creature-v1` rig contract — [rig-contract.md](./rig-contract.md)), `#11906` (rig-profile registry, creature audit & import retargeter)  
-**Status:** Active (recommendation implemented; awaiting Patch sign-off on ADR-001)
+**Status:** Accepted (ADR-001 signed off by Patch on 2026-12-18)
 
 ---
 
 ## ADR-001: Shared Parametric Specs Baked Per Species (Not Shared Baked Clips)
+
+> **Decision Status:** **Accepted** — signed off by Patch (2026-12-18).
 
 ### Decision
 
@@ -64,7 +66,7 @@ creature-clip-spec/1 JSON  +  CreatureRigTarget (optional external GLB or specie
 ### Strict Silo Invariant (`backends/procedural-animals/`)
 
 - **Zero leakage:** No internal joint name (`scapTopL`, `mcpL`, `fcoffinL`, `hhoofR`, etc.), internal class (`QuadrupedMotion`, `ActionLayer`), or runtime assumption from `threejs-procedural-animals` may appear outside `packages/motion/src/authoring/creature-clip/backends/procedural-animals/`.
-- **Single registration point:** Dropping `backends/procedural-animals/` requires removing only its single registration line in `packages/motion/src/authoring/creature-clip/backends/index.ts`.
+- **Single-line registration & self-contained tests:** Backends self-register on module import, and backend-specific tests live inside `backends/procedural-animals/procedural-animals.test.ts`. Dropping `backends/procedural-animals/` requires removing only its folder and the single side-effect import line `import './procedural-animals/index.js';` in `packages/motion/src/authoring/creature-clip/backends/index.ts`, with zero other edits to `src/` or shared tests.
 - **Zero SDF / rendering dependencies:** The ported motion engine imports only `three` math/skeleton primitives (`Vector3`, `Quaternion`, `Matrix4`, `Euler`, `Bone`).
 - **Hierarchical glTF conversion:** `QuadrupedMotion` writes unparented world `Matrix4` transforms. Inside `adapter.ts`, posed world transforms are converted directly into standard hierarchical local TRS keyframes on the `#11905` `creature-v1` bone tree (`root -> pelvis -> spine_01..N -> chest -> ...`) via exact `M_local[c] = inv(M_world[parent]) * M_world[c]` in topological parent-before-child order (emitting `.position` tracks only on bones translating `> 0.5 mm` relative to rest, such as `pelvis`, sliding scapulae, and lumbar `spine_03` when compression scale is stripped). Forward root XZ travel is stripped into manifest `speed` for loop-clean in-place clips, longitudinal origin recentering (`dZ = -0.5 * (z_fore + z_hind)`) enforces the ±5 mm origin invariant, species paw/hoof pad ground clearance is preserved (`0.0 mm` ground penetration), and non-uniform torso breathing scale is stripped by default (`stripBreathingScale: true`) for strict rigid-bone engines.
 
