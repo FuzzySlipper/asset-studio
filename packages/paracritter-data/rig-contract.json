@@ -36,7 +36,7 @@
         "families": ["serpent-v1", "flyer-v1"],
         "foreMetres": "0.0",
         "hindMetres": "0.0",
-        "originInvariant": "root at (0, 0, 0) on y=0 beneath family.slotResolution.torsoAnchor ground projection (mid(body) on serpent-v1, pelvis on flyer-v1)",
+        "originInvariant": "root at (0, 0, 0) on y=0 beneath family.slotResolution.torsoAnchor ground projection (abs(torsoAnchor.z) <= 0.005: mid(body) on serpent-v1, chest on flyer-v1)",
         "supportHeightRule": "optional (no ground-contact ikLegs)"
       }
     }
