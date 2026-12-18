@@ -249,8 +249,47 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 	return ReplaceBaseColorPNGForTarget(glbData, pngBytes, setNearest, nil)
 }
 
+func cloneJSONMap(src map[string]any) map[string]any {
+	if src == nil {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func isMaterialSharedOutsidePrimitive(doc map[string]any, matIdx, targetMeshIdx, targetPrimIdx int) bool {
+	meshes, _ := doc["meshes"].([]any)
+	for mi, rawMesh := range meshes {
+		mObj, ok := rawMesh.(map[string]any)
+		if !ok {
+			continue
+		}
+		prims, _ := mObj["primitives"].([]any)
+		for pi, rawPrim := range prims {
+			if mi == targetMeshIdx && pi == targetPrimIdx {
+				continue
+			}
+			pObj, ok := rawPrim.(map[string]any)
+			if !ok {
+				continue
+			}
+			if mIdx, hasMat := pObj["material"].(float64); hasMat && int(mIdx) == matIdx {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ReplaceBaseColorPNGForTarget appends an isolated RGBA8 PNG bufferView + image + texture and
-// binds it strictly to the specified material/primitive target when provided (R11912-4).
+// binds it strictly to the specified material/primitive target when provided (R11912-4, R11912-8).
 func ReplaceBaseColorPNGForTarget(glbData []byte, pngBytes []byte, setNearest bool, target *BaseColorTarget) ([]byte, *TextureInfo, error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
 	if err != nil {
@@ -268,10 +307,25 @@ func ReplaceBaseColorPNGForTarget(glbData []byte, pngBytes []byte, setNearest bo
 	materials, _ := doc["materials"].([]any)
 	explicitMatIdx := -1
 	explicitPrimOnly := false
+	var targetPrim map[string]any
 	if target != nil {
+		if target.MeshIndex >= 0 && target.PrimitiveIndex >= 0 {
+			if meshes, ok := doc["meshes"].([]any); ok && target.MeshIndex < len(meshes) {
+				if mObj, ok := meshes[target.MeshIndex].(map[string]any); ok {
+					if prims, ok := mObj["primitives"].([]any); ok && target.PrimitiveIndex < len(prims) {
+						targetPrim, _ = prims[target.PrimitiveIndex].(map[string]any)
+					}
+				}
+			}
+		}
 		if target.MaterialIndex >= 0 && target.MaterialIndex < len(materials) {
 			explicitMatIdx = target.MaterialIndex
-		} else if target.MaterialName != "" {
+		} else if targetPrim != nil {
+			if mIdx, hasMat := targetPrim["material"].(float64); hasMat && int(mIdx) >= 0 && int(mIdx) < len(materials) {
+				explicitMatIdx = int(mIdx)
+			}
+		}
+		if explicitMatIdx < 0 && target.MaterialName != "" {
 			for i, rawMat := range materials {
 				if m, ok := rawMat.(map[string]any); ok {
 					if name, _ := m["name"].(string); name == target.MaterialName {
@@ -281,7 +335,7 @@ func ReplaceBaseColorPNGForTarget(glbData []byte, pngBytes []byte, setNearest bo
 				}
 			}
 		}
-		if explicitMatIdx < 0 && target.MeshIndex >= 0 && target.PrimitiveIndex >= 0 {
+		if explicitMatIdx < 0 && targetPrim != nil {
 			explicitPrimOnly = true
 		}
 	}
@@ -361,21 +415,22 @@ func ReplaceBaseColorPNGForTarget(glbData []byte, pngBytes []byte, setNearest bo
 
 	targetMatIdx := binding.matIdx
 	assignDefaultPrimitives := false
-	if explicitPrimOnly && target != nil {
+	if explicitPrimOnly && targetPrim != nil {
 		// Target primitive omitted `material`: allocate a dedicated material for THAT primitive only.
 		targetMatIdx = len(materials)
 		materials = append(materials, map[string]any{"pbrMetallicRoughness": map[string]any{}})
-		meshes, _ := doc["meshes"].([]any)
-		if target.MeshIndex >= 0 && target.MeshIndex < len(meshes) {
-			if mObj, ok := meshes[target.MeshIndex].(map[string]any); ok {
-				prims, _ := mObj["primitives"].([]any)
-				if target.PrimitiveIndex >= 0 && target.PrimitiveIndex < len(prims) {
-					if pObj, ok := prims[target.PrimitiveIndex].(map[string]any); ok {
-						pObj["material"] = targetMatIdx
-					}
-				}
-			}
+		targetPrim["material"] = targetMatIdx
+	} else if targetMatIdx >= 0 && target != nil && targetPrim != nil {
+		// R11912-8: if another unbaked primitive shares targetMatIdx (e.g. eye/tack + body sharing material 0),
+		// clone the material into a dedicated entry and rebind ONLY the baked primitive so unbaked primitives
+		// keep their original material binding and appearance intact.
+		if isMaterialSharedOutsidePrimitive(doc, targetMatIdx, target.MeshIndex, target.PrimitiveIndex) {
+			origMat, _ := materials[targetMatIdx].(map[string]any)
+			clonedMat := cloneJSONMap(origMat)
+			targetMatIdx = len(materials)
+			materials = append(materials, clonedMat)
 		}
+		targetPrim["material"] = targetMatIdx
 	} else if targetMatIdx < 0 {
 		// Check whether existing primitives reference material 0 or omit `material` (implicit default material).
 		meshes, _ := doc["meshes"].([]any)

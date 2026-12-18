@@ -432,3 +432,94 @@ func TestReplaceBaseColorPNGForTargetPreservesOtherMaterials(t *testing.T) {
 		t.Fatalf("body material texture bytes do not match new baked PNG")
 	}
 }
+
+func TestReplaceBaseColorPNGForTargetIsolatesSharedMaterial(t *testing.T) {
+	sharedOldPNG := encodeTestPNG(t, 2, 2, color.NRGBA{R: 210, G: 60, B: 50, A: 255})
+	bodyNewPNG := encodeTestPNG(t, 2, 2, color.NRGBA{R: 50, G: 110, B: 235, A: 255})
+
+	// Build a GLB where BOTH body.skin (mesh 0, prim 0) and eye_mesh (mesh 1, prim 0) share material 0.
+	doc := map[string]any{
+		"asset":   map[string]any{"version": "2.0"},
+		"buffers": []any{map[string]any{"byteLength": len(sharedOldPNG)}},
+		"bufferViews": []any{
+			map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": len(sharedOldPNG)},
+		},
+		"images": []any{
+			map[string]any{"bufferView": 0, "mimeType": "image/png"},
+		},
+		"textures": []any{
+			map[string]any{"source": 0},
+		},
+		"materials": []any{
+			map[string]any{
+				"name": "shared.mat",
+				"pbrMetallicRoughness": map[string]any{
+					"roughnessFactor":  0.65,
+					"baseColorTexture": map[string]any{"index": 0},
+				},
+			},
+		},
+		"meshes": []any{
+			map[string]any{"name": "body.skin", "primitives": []any{map[string]any{"material": 0}}},
+			map[string]any{"name": "eye_mesh", "primitives": []any{map[string]any{"material": 0}}},
+		},
+	}
+	sharedGLB := buildCustomDocGLB(t, doc, sharedOldPNG)
+
+	replaced, info, err := ReplaceBaseColorPNGForTarget(sharedGLB, bodyNewPNG, false, &BaseColorTarget{
+		MeshIndex:      0,
+		PrimitiveIndex: 0,
+		MaterialIndex:  0,
+		MaterialName:   "shared.mat",
+	})
+	if err != nil {
+		t.Fatalf("ReplaceBaseColorPNGForTarget failed: %v", err)
+	}
+	if info.MaterialIndex == 0 {
+		t.Fatalf("expected isolated cloned material index != 0 when material 0 is shared with eye_mesh, got 0")
+	}
+
+	jc, bc, err := splitGLBChunks(replaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outDoc map[string]any
+	if err := json.Unmarshal(jc, &outDoc); err != nil {
+		t.Fatal(err)
+	}
+	meshes := outDoc["meshes"].([]any)
+	bodyPrim := meshes[0].(map[string]any)["primitives"].([]any)[0].(map[string]any)
+	eyePrim := meshes[1].(map[string]any)["primitives"].([]any)[0].(map[string]any)
+
+	// Eye primitive MUST still point to material 0, and material 0 MUST keep original texture 0 (sharedOldPNG)
+	if int(eyePrim["material"].(float64)) != 0 {
+		t.Fatalf("eye primitive material changed to %v (expected 0)", eyePrim["material"])
+	}
+	mats := outDoc["materials"].([]any)
+	origMat := mats[0].(map[string]any)
+	origBct := origMat["pbrMetallicRoughness"].(map[string]any)["baseColorTexture"].(map[string]any)
+	if int(origBct["index"].(float64)) != 0 {
+		t.Fatalf("shared material 0 baseColorTexture was mutated to %v (expected 0)", origBct["index"])
+	}
+
+	// Body primitive MUST point to the newly cloned material with bodyNewPNG + preserved roughnessFactor
+	bodyMatIdx := int(bodyPrim["material"].(float64))
+	if bodyMatIdx != info.MaterialIndex {
+		t.Fatalf("body primitive material=%d, want %d", bodyMatIdx, info.MaterialIndex)
+	}
+	bodyMat := mats[bodyMatIdx].(map[string]any)
+	bodyPbr := bodyMat["pbrMetallicRoughness"].(map[string]any)
+	if bodyPbr["roughnessFactor"].(float64) != 0.65 {
+		t.Fatalf("cloned body material lost roughnessFactor: %v", bodyPbr["roughnessFactor"])
+	}
+	bodyBct := bodyPbr["baseColorTexture"].(map[string]any)
+	if int(bodyBct["index"].(float64)) != info.TextureIndex {
+		t.Fatalf("cloned body material texture=%v, want %d", bodyBct["index"], info.TextureIndex)
+	}
+	bv := outDoc["bufferViews"].([]any)[info.BufferViewIndex].(map[string]any)
+	off := int(bv["byteOffset"].(float64))
+	ln := int(bv["byteLength"].(float64))
+	if !bytes.Equal(bc[off:off+ln], bodyNewPNG) {
+		t.Fatalf("cloned body material texture bytes do not match new baked PNG")
+	}
+}

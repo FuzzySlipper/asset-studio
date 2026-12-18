@@ -151,8 +151,10 @@ def load_creature_body_mesh(path: Path) -> dict[str, Any]:
     best_mesh: dict[str, Any] | None = None
     materials = doc.get("materials", [])
     for mi, mesh in enumerate(doc.get("meshes", [])):
-        node_name, world_m = mesh_node_world.get(mi, (str(mesh.get("name", "")), np.eye(4)))
-        is_body_named = node_name.lower() in ("body.skin", "body", "skin") or "body" in node_name.lower()
+        mesh_name = str(mesh.get("name", "") or "")
+        node_name, world_m = mesh_node_world.get(mi, (mesh_name, np.eye(4)))
+        effective_name = node_name or mesh_name
+        is_body_named = effective_name.lower() in ("body.skin", "body", "skin") or "body" in effective_name.lower()
         for pi, prim in enumerate(mesh.get("primitives", [])):
             attrs = prim.get("attributes", {})
             if "POSITION" not in attrs or "TEXCOORD_0" not in attrs:

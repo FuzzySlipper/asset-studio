@@ -483,17 +483,40 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   ): { group: Group; meshMap: Record<string, Mesh> } {
     const geom = kernel.buildSkinGeometry(curMorph, curRig.fitted, curParams, curQuality);
     const maps = kernel.resolveSkinMaps?.(curParams, curMorph) ?? null;
-    if (ownedPatternPreviewTex) {
-      ownedPatternPreviewTex.dispose();
-      ownedPatternPreviewTex = null;
-    }
     if (!preserveRuntimeBasePaint) {
+      if (ownedPatternPreviewTex) {
+        ownedPatternPreviewTex.dispose();
+        ownedPatternPreviewTex = null;
+      }
       runtimeBasePaint = kernel.getBasePaint?.() ?? null;
       if (ownedRuntimePaintTex) {
         ownedRuntimePaintTex.dispose();
         ownedRuntimePaintTex = null;
       }
-      baseSkinTexture = maps?.map ?? null;
+      if (maps?.map) {
+        baseSkinTexture = maps.map;
+      } else if (runtimeBasePaint) {
+        const tex = new DataTexture(
+          Uint8Array.from(runtimeBasePaint.rgba),
+          runtimeBasePaint.width,
+          runtimeBasePaint.height,
+          RGBAFormat,
+          UnsignedByteType,
+        );
+        tex.colorSpace = SRGBColorSpace;
+        tex.flipY = false;
+        tex.wrapS = ClampToEdgeWrapping;
+        tex.wrapT = ClampToEdgeWrapping;
+        const useNearest = (runtimeBasePaint.sampler ?? kernel.capabilities.paint.sampler) === 'nearest';
+        tex.magFilter = useNearest ? NearestFilter : LinearFilter;
+        tex.minFilter = useNearest ? NearestFilter : LinearFilter;
+        tex.generateMipmaps = false;
+        tex.needsUpdate = true;
+        ownedRuntimePaintTex = tex;
+        baseSkinTexture = tex;
+      } else {
+        baseSkinTexture = null;
+      }
     } else if (runtimeBasePaint && ownedRuntimePaintTex) {
       baseSkinTexture = ownedRuntimePaintTex;
     } else if (runtimeBasePaint) {
@@ -518,8 +541,13 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     } else {
       baseSkinTexture = maps?.map ?? null;
     }
-    const effectiveMap = baseSkinTexture ?? maps?.map ?? null;
-    if (effectiveMap && !ownedRuntimePaintTex && kernel.capabilities.paint.sampler === 'nearest') {
+    const effectiveMap = ownedPatternPreviewTex ?? baseSkinTexture ?? maps?.map ?? null;
+    if (
+      effectiveMap &&
+      !ownedPatternPreviewTex &&
+      !ownedRuntimePaintTex &&
+      kernel.capabilities.paint.sampler === 'nearest'
+    ) {
       effectiveMap.minFilter = NearestFilter;
       effectiveMap.magFilter = NearestFilter;
       effectiveMap.generateMipmaps = false;
@@ -1003,7 +1031,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     const fitted = activeKernel.fitSkeleton(morph, params);
     rig = activeKernel.buildLiveRig(fitted, morph.supportHeightM);
 
-    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality, true);
+    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality, false);
     bodyGroup = builtMesh.group;
     meshes = builtMesh.meshMap;
     tackGroup = new Group();
@@ -1306,6 +1334,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
       const skinMesh = meshes['body.skin'];
       if (paintOpts.applyPreview !== false && skinMesh?.material instanceof MeshStandardMaterial) {
+        if (ownedPatternPreviewTex) {
+          ownedPatternPreviewTex.dispose();
+          ownedPatternPreviewTex = null;
+        }
         skinMesh.material.map = tex;
         skinMesh.material.needsUpdate = true;
       }

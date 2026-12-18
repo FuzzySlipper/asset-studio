@@ -256,14 +256,19 @@ export function createParacritterEditorController(
     hooks?.onStateChanged?.();
   };
 
-  const applyCoatPatternIfActive = () => {
-    if (!critter) return;
+  const hasActiveCoatPatternOrMarkings = (): boolean => {
+    if (!critter) return false;
     const p = critter.params;
     const hasMarkings =
       (markings.blaze ?? 0) > 1e-4 ||
       (markings.socks ?? 0) > 1e-4 ||
       (markings.dorsalStripe ?? 0) > 1e-4;
-    if (p['coat.pattern'] !== 'solid' || hasMarkings) {
+    return p['coat.pattern'] !== 'solid' || hasMarkings;
+  };
+
+  const applyCoatPatternIfActive = () => {
+    if (!critter) return;
+    if (hasActiveCoatPatternOrMarkings()) {
       const base = critter.getBasePaint();
       // Preserve imported Stage 3 base-paint pixels at their native dimensions so pattern preview
       // never discards uploaded paint (R11912-3).
@@ -392,7 +397,14 @@ export function createParacritterEditorController(
       }
       recipe = setRecipeOverride(recipe, id, value);
       critter.set(id, value);
-      if (id.startsWith('coat.pattern') || id === 'coat.countershading' || id === 'coat.tint' || id === 'coat.secondaryColor' || id === 'coat.markingColor') {
+      if (
+        hasActiveCoatPatternOrMarkings() ||
+        id.startsWith('coat.pattern') ||
+        id === 'coat.countershading' ||
+        id === 'coat.tint' ||
+        id === 'coat.secondaryColor' ||
+        id === 'coat.markingColor'
+      ) {
         applyCoatPatternIfActive();
       }
       emitChange();
@@ -420,7 +432,7 @@ export function createParacritterEditorController(
       }
       recipe = nextRec;
       critter.update(patch);
-      if (touchPattern) applyCoatPatternIfActive();
+      if (touchPattern || hasActiveCoatPatternOrMarkings()) applyCoatPatternIfActive();
       emitChange();
     },
 
@@ -449,7 +461,7 @@ export function createParacritterEditorController(
         entropy: (rerollCounter * 0x9e3779b1) >>> 0,
       });
       critter.applyRecipe(recipe);
-      if (stream === 'color' || stream === 'pattern') {
+      if (stream === 'color' || stream === 'pattern' || hasActiveCoatPatternOrMarkings()) {
         applyCoatPatternIfActive();
       }
       emitChange();
@@ -463,7 +475,7 @@ export function createParacritterEditorController(
         entropy: (rerollCounter * 0x85ebca77) >>> 0,
       });
       critter.applyRecipe(recipe);
-      if (!recipe.locks.streams.color || !recipe.locks.streams.pattern) {
+      if (!recipe.locks.streams.color || !recipe.locks.streams.pattern || hasActiveCoatPatternOrMarkings()) {
         applyCoatPatternIfActive();
       }
       emitChange();

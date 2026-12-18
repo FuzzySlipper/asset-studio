@@ -3,6 +3,8 @@ import path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   AnimationClip,
+  DataTexture,
+  MeshStandardMaterial,
   Quaternion,
   QuaternionKeyframeTrack,
   Vector3,
@@ -15,10 +17,13 @@ import {
   summarizeParacritterAudit,
 } from '../src/paracritter-editor.js';
 import {
+  createCritter,
+  createCritterRecipe,
   decodePngToRgba,
   encodeRgbaToPng,
   extractBaseColorPngFromGlb,
   packSpeciesPack,
+  registerSpeciesPackBundle,
   unregisterSpeciesKernel,
   type CritterAdoptionAuditReport,
   type CritterBoneSpec,
@@ -740,5 +745,115 @@ describe('Paracritter Editor & zero-server embed bundle (#11912)', () => {
     const fastSummary = summarizeParacritterAudit(makeReport(0, 8.2));
     expect(fastSummary.scaleNormalizedFootSlide).toBeCloseTo(0.082, 4);
     expect(fastSummary.maxFootSlideM).toBeCloseTo(0.082, 4);
+  });
+
+  it('resets runtime base paint on direct CritterModel species switch via set() and applyRecipe() (R11912-6)', async () => {
+    const quadId = 'switch-quad-equid';
+    const unpaintedAvianId = 'switch-unpainted-avian';
+    const paintedAdoptedId = 'switch-painted-horse';
+    registeredForCleanup.push(quadId, unpaintedAvianId, paintedAdoptedId);
+
+    registerSpeciesPackBundle([
+      packSpeciesPack(makeQuadSpeciesPack(quadId)),
+      packSpeciesPack(makeAvianSpeciesPack(unpaintedAvianId)),
+      packSpeciesPack(makeAdoptedHorsePack(paintedAdoptedId)),
+    ]);
+
+    const paint32 = new Uint8Array(32 * 32 * 4);
+    for (let i = 0; i < 32 * 32; i++) {
+      paint32[i * 4] = 180;
+      paint32[i * 4 + 1] = 75;
+      paint32[i * 4 + 2] = 45;
+      paint32[i * 4 + 3] = 255;
+    }
+
+    const model = createCritter({ species: quadId });
+    try {
+      model.setBasePaintRgba(paint32, 32, 32);
+      expect(model.getBasePaint()?.width).toBe(32);
+
+      // 1. Direct set('frame.species', unpaintedAvianId) MUST reset paint to target kernel (null)
+      model.set('frame.species', unpaintedAvianId);
+      expect(model.species).toBe(unpaintedAvianId);
+      expect(model.getBasePaint()).toBeNull();
+      const avianMat = model.meshes['body.skin'].material as MeshStandardMaterial;
+      expect(avianMat.map).toBeNull();
+      const avianGlb = await model.exportGLB();
+      expect(extractBaseColorPngFromGlb(avianGlb)).toBeNull();
+
+      // 2. Reload 32x32 paint on avian, then switch via applyRecipe() to paintedAdoptedId (16x16 kernel paint)
+      model.setBasePaintRgba(paint32, 32, 32);
+      expect(model.getBasePaint()?.width).toBe(32);
+      model.applyRecipe(createCritterRecipe(paintedAdoptedId));
+      expect(model.species).toBe(paintedAdoptedId);
+      expect(model.getBasePaint()?.width).toBe(16);
+      expect(model.getBasePaint()?.height).toBe(16);
+
+      // 3. Switch via applyRecipe() back to unpainted quadId -> paint resets to null
+      model.applyRecipe(createCritterRecipe(quadId));
+      expect(model.species).toBe(quadId);
+      expect(model.getBasePaint()).toBeNull();
+    } finally {
+      model.dispose();
+    }
+  });
+
+  it('preserves and refreshes the active coat pattern in the viewport across proportion edits and anatomy/motion rerolls (R11912-7)', () => {
+    const quadId = 'pattern-refit-equid';
+    registeredForCleanup.push(quadId);
+
+    const ctrl = createParacritterEditorController({
+      packs: [packSpeciesPack(makeQuadSpeciesPack(quadId))],
+      species: quadId,
+    });
+
+    const countDiffChannels = (plain: Uint8Array): number => {
+      const mat = ctrl.getCritter()!.meshes['body.skin'].material as MeshStandardMaterial;
+      const tex = mat.map as DataTexture | null;
+      expect(tex).not.toBeNull();
+      const data = tex!.image.data as Uint8Array;
+      expect(data.byteLength).toBe(plain.byteLength);
+      let diff = 0;
+      for (let i = 0; i < plain.byteLength; i++) {
+        if (Math.abs(data[i] - plain[i]) > 2) diff++;
+      }
+      return diff;
+    };
+
+    try {
+      const plain32 = new Uint8Array(32 * 32 * 4);
+      for (let i = 0; i < 32 * 32; i++) {
+        plain32[i * 4] = 148;
+        plain32[i * 4 + 1] = 104;
+        plain32[i * 4 + 2] = 68;
+        plain32[i * 4 + 3] = 255;
+      }
+      ctrl.setParam('coat.pattern', 'solid');
+      ctrl.setMarkings({ blaze: 0, socks: 0, dorsalStripe: 0 });
+      ctrl.setBasePaintPng(encodeRgbaToPng(plain32, 32, 32));
+      expect(countDiffChannels(plain32)).toBe(0);
+
+      // Enable Striped pattern + markings -> viewport map differs from plain imported paint
+      ctrl.setParam('coat.pattern', 'striped');
+      ctrl.setMarkings({ blaze: 0.7, socks: 0.6, dorsalStripe: 0.5 });
+      const initialDiff = countDiffChannels(plain32);
+      expect(initialDiff).toBeGreaterThan(200);
+
+      // Proportion edit (same-species refit) MUST keep the composed coat pattern on the viewport mesh
+      ctrl.setParam('frame.barrelGirth', 1.25);
+      expect(countDiffChannels(plain32)).toBeGreaterThan(200);
+
+      // Lock color & pattern, reroll anatomy & motion independently -> viewport MUST retain composed coat pattern
+      ctrl.toggleStreamLock('color', true);
+      ctrl.toggleStreamLock('pattern', true);
+      ctrl.rerollStream('anatomy');
+      expect(countDiffChannels(plain32)).toBeGreaterThan(200);
+      ctrl.rerollStream('motion');
+      expect(countDiffChannels(plain32)).toBeGreaterThan(200);
+      ctrl.rerollUnlocked();
+      expect(countDiffChannels(plain32)).toBeGreaterThan(200);
+    } finally {
+      ctrl.dispose();
+    }
   });
 });
