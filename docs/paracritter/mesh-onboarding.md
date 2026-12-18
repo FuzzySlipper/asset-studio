@@ -3,7 +3,7 @@
 > **Status:** Recommendation & empirical evidence for Patch review (`#11904`, split out of `#11829`).  
 > **Deliverable scope:** Written recommendation, quantitative benchmarks, visual proof sheets, and siloed `threejs-procedural-animals` side experiment — **not** shipped production runtime code. Nothing in `#11829`'s onboarding workstream or `#11906` starts until Patch reviews this document.  
 > **Rig contract baseline:** [`docs/paracritter/rig-contract.md`](./rig-contract.md) (`creature-v1`, `#11905` — accepted) and [`packages/paracritter-data/`](../../packages/paracritter-data/README.md).  
-> **Visual proof batch (Studio Hub Feed):** [`fd-20261218-075628-2627aa64`](https://asset-studio.dragonden.stream/?p=asset-studio&tab=feed&batch=fd-20261218-075628-2627aa64) (embedded offline in [`images/proof_skinning_routes.jpg`](./images/proof_skinning_routes.jpg) and [`images/proof_tpa_pbr_comparison.jpg`](./images/proof_tpa_pbr_comparison.jpg)).
+> **Visual proof batch (Studio Hub Feed):** [`fd-20261218-080904-61f3bf7b`](https://asset-studio.dragonden.stream/?p=asset-studio&tab=feed&batch=fd-20261218-080904-61f3bf7b) (embedded offline in [`images/proof_prior_workflows.jpg`](./images/proof_prior_workflows.jpg), [`images/proof_skinning_routes.jpg`](./images/proof_skinning_routes.jpg), and [`images/proof_tpa_pbr_comparison.jpg`](./images/proof_tpa_pbr_comparison.jpg)).
 
 ---
 
@@ -12,10 +12,10 @@
 | Topic | Recommendation |
 |---|---|
 | **Primary onboarding route** | **Hybrid two-tier pipeline:** Browser interactive joint-fitting editor (seeded optionally by orthographic slice heuristics) using **Route B (Pure-TS Graph-Harmonic)** for instant 30–158 ms live preview → offline **`studio paracritter onboard/rebuild`** invoking a quarantined headless Blender worker (`workers/py/paracritter_bake/`) running **Route C (Watertight Voxel-Proxy Bone-Heat + `POLYINTERP_NEAREST` weight transfer)** to produce the final UV-preserving `SpeciesPack`. |
-| **Skinning verdict** | **Retire Route A** (`packages/motion` closest-bone: 13–18% torn tris, crashes on `pelvis`). **Adopt Route B** in `@asset-studio/motion` for zero-server interactive preview (0% cross-leg / 0% tail-hind leaks, 30–158 ms). **Standardize on Route C Voxel-Proxy** for offline production species bakes (`p95` stretch `1.58–2.01x`, `>2x` tris `1.17–5.11%`, `0.00%` missed across all 4 benchmark animals, preserves UVs & loose details, handles TRELLIS.2 double-walled meshes). |
+| **Skinning verdict** | **Retire Route A** (`packages/motion` closest-bone: throws on unmodified `Fox`/`Horse` `pelvis`, yields `13.2%–18.4%` torn tris under `Fox` + tracking-name alias `pelvis→hips`, and drops all pelvis weights under `Human` headless default). **Adopt Route B** in `@asset-studio/motion` for zero-server interactive preview (0% cross-leg / 0% tail-hind leaks, 30–158 ms). **Standardize on Route C Voxel-Proxy** for offline production species bakes (`p95` stretch `1.58–2.01x`, `>2x` tris `1.17–5.11%`, `0.00%` missed across all 4 benchmark animals, preserves UVs & loose details, handles TRELLIS.2 double-walled meshes). |
 | **Landmark / joint format** | Adopt `rusty-wandering`'s **`[side, forward, up]` metres** recipe (left side mirrored to right, with explicit asymmetric overrides allowed) inside a checked-in `species.onboard.json`, fitted visually in the browser editor with live Route B posing + orthographic slice overlays. |
 | **Input hygiene & topology** | Enforce a strict **Fix / Warn / Reject** gate before baking. New empirical discovery: TRELLIS.2 meshes frequently contain **hidden hollow interior cavity shells** (~30% of vertices) that break naive island-pinning and tear on pose — auto-strip interior cavities and restrict centroid pinning to small rigid scraps (`< 2%` vertices). |
-| **Pack storage & staleness** | Check `species.onboard.json`, `provenance.json`, and `rig-manifest.json` into Git; store raw high-poly source meshes and compiled `.aspack` binaries in PackStore (gitignored). Embed `{ packSchemaVersion, contractVersion, family, builderVersion, inputSha256 }` inside every `.aspack` header so stale packs **fail loudly with an exact rebuild command** rather than silently producing dead sliders (as happened in Parahuman). |
+| **Pack storage & staleness** | Check `species.onboard.json`, `provenance.json`, and `rig-manifest.json` into Git; store raw high-poly source meshes and compiled `.aspack` binaries in PackStore (gitignored). Embed `{ packSchemaVersion, contractVersion, family, builderVersion, inputSha256 }` inside every `.aspack` header and verify it against **`liveInputSha256` derived directly from current build inputs** across CLI/CI, `studio serve`, zero-server Vite HMR, static `export-embed` packaging, and in-browser edits — so editing a recipe without rebuilding **always** fails loudly with an exact rebuild command rather than silently producing Parahuman-style dead sliders. |
 | **Quality gate** | Numeric hard-stop (`missedVerts == 0%`, `stretchP95 ≤ 2.25x`, `stretchP99 ≤ 4.00x`, `torn20Pct ≤ 7.5%`, `interiorCavity == 0`, `|z_mid| ≤ 5 mm`, valid non-overlapping UVs) plus mandatory visual contact-sheet sign-off in Art Proof Viewer before registering a species. |
 | **Side experiment (`threejs-procedural-animals`)** | **Part A (Standard PBR UV bake, no shells):** Bakes cleanly in ~2 s to a 1-draw-call, 8k-tri, ~1.25 MB standard LBS GLB, and works well for stylized / crowd / LODs, but lacks sculpted mane, muscle, and facial anatomy compared to Tripo/TRELLIS PBR meshes — **not** a replacement for hero species. **Part B (`rusty-engine` procedural-coat / shell-fur):** Spec'd below as a strictly opt-in, siloed alternative capability (`AS_procedural_coat` + DQS + instanced shells/fins + procedural `EyeRig`) with zero complexity cost to standard PBR consumers. |
 | **Stand-in bodies** | **Do NOT build a rough procedural stand-in body.** First real species wait for real generated, sculpted, or CC0 meshes. If family bring-up ever needs a visual aid before art exists, render a wireframe bone-stick / capsule **debug overlay** strictly inside the rig inspector — never an exported mesh, never registered in the species list, never a default, never a bug-fix target. |
@@ -38,7 +38,34 @@ Four internal codebases and two permissive open-source references were audited f
 | **Key Strengths** | Battle-tested across 55 species; clean `[side, fwd, up]` joint recipe; `xatlas` UV hygiene; explicit failure catalogue & species region overrides | Zero manual clicking for canonical standing horse; fast repeatable rebuild | Quantitative mesh-IoU rig-fit scoring; `bind_check` pose stress verification | Zero server / runs in browser in ~10–30 ms | `image-to-3dlab`: 0% missed weights on messy AI topology while preserving UVs. `TPA`: 0% cross-leg/tail bleed in pure JS |
 | **Key Limitations** | Manual CLI-only slice iteration (no interactive browser rig drag); loose-island handling assumes small scraps; Blender-only | Breaks on non-equids, bent knees, crouching/plantigrade limbs, or missing scapula/hoof breaks | Rigid single wolf topology stretched onto bears/cows; video-captured clips rather than reusable rig contract | **Unusable deformation** (`13–18%` torn tris in benchmark); hardcodes `'hips'` (breaks `creature-v1` `pelvis`) | `TPA` harmonic solver assumes clean connected manifold without interior double-shells; struggles slightly more than 3D volumetric heat on broad ventral bellies |
 
-### 1.2 Consolidated Failure Catalogue ("What a Body Can Get Wrong")
+### 1.2 Head-to-Head Comparison of the Three Prior Onboarding Workflows on 3 Shared Quadrupeds
+
+To evaluate how each prior workflow's **distinctive skeleton-fitting AND binding choices** behave on common inputs (not just on their historical source assets), we executed all three workflows end-to-end on the **exact same three shared quadruped meshes** (`trellis-horse`, `tripo-bear`, `tripo-dog`) under identical 5-pose high-flexion locomotion Euler angles (`rest`, `walk_stride`, `gallop_reach`, `high_flex_crouch`, `tail_sweep`):
+
+- **W1 (`rusty-wandering`: `fit.py` + `build_creature.py`):** Per-family topology fitted via measured slices (`[side, fwd, up]`, left mirrored) — `ungulate` 4-segment legs without `scapula` on horse/dog, `plantigrade` 3-segment legs omitting separate metapodials on bear — bound with direct Blender `ARMATURE_AUTO` bone-heat + nearest-bone fallback (watertight voxel fallback only triggers on total heat failure).
+- **W2 (`rusty-dagger`: `mounts/horse.py`):** Verbatim `skeleton(obj)` auto-slicer tracing vertical leg columns from the 4 foot clusters at fixed withers-height shares (`WITHERS = 0.78`, fore `2/13/33/58%`, hind `2/13/40/62%`) and hardcoded equine spine/neck/tail offsets (`hips = hind_y - 0.12`, `tail_points = y < hips.y - 0.34`), bound with verbatim `weigh(obj, armature)` = `(1 / (d + 0.012))⁵` top-3 weights with hard side/midline/belly/tail distance masks. Verbatim crashes are recorded directly; a minimal tail-empty guard was added only to measure post-crash leg fit and deformation on stub-tailed animals.
+- **W3 (`asset-pipeline`: `anymove` fixed wolf-template + `blender/build_rig.py`):** Fixed 36-joint wolf topology (`scapula` + 5-seg fore + 4-seg hind + forced 5-bone `tail1..5`, no `root`, no ears/jaw/hooves) — using `asset-pipeline`'s actual hand-placed `bear/rig.json` and `dog/rig.json` on those shared Tripo meshes, and transferring `horse/rig.json` onto `trellis-horse` via template bounding-box scaling to test cross-mesh template transfer — bound with verbatim `build_rig.py` (`remove_doubles(1e-5)` → `ARMATURE_AUTO` → nearest-bone fallback → 3-pass `0.5` mesh-edge Laplacian weight smooth → top-4 normalize).
+
+| Shared Animal | Workflow | Bones | Outer-Shell Inside (%) | Landmark Drift mean / max | Min IK Bend | `p95` Stretch | Torn `>2x` (%) | Cross-Leg / Tail-Hind | Missed (%) | Unsupported Cases / Verbatim Failures |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **TRELLIS.2 Horse**<br>`unguligrade` · 5,190v / 7,996t<br>*(double interior shell)* | **W1 (`rusty-wandering`)** | 27 | 73.1% | **0.0 / 0.0 cm** | 9.0° | **2.01x** | **5.07%** | 254v / 196v | 0.25% | No scapula (reduces shoulder pitch travel vs `quad-v1`); direct heat leaks inner-shell cracks (`<5%` missed so voxel fallback never triggers) |
+| | **W2 (`rusty-dagger`)** | 25 | 75.0% | 5.9 / 58.5 cm | 9.9° | 2.69x | 6.95% | **0v / 0v** | 0.00% | Hard `belly` mask tears sharp chest/thigh cliff; no scapula/ears/jaw; faces `-Z` with seat origin |
+| | **W3 (`asset-pipeline`)** | 30 | 33.3% | 29.0 / 49.9 cm | 10.0° | 2.45x | 9.25% | 324v / 114v | 0.00% | Template bbox transfer misses cannons/ankles (`29 cm` drift, red lower-leg tears); no `root`/ears/jaw/hooves |
+| **Tripo H3.1 Bear**<br>`plantigrade` · 4,002v / 8,000t<br>*(14 cm stub tail)* | **W1 (`rusty-wandering`)** | 24 | **100.0%** | 4.4 / 18.7 cm | 35.9° | **1.78x** | **2.55%** | 127v / 84v | 0.00% | No scapula; 3-seg `plantigrade` omits metacarpus/metatarsus (`18.7 cm` ankle omission; fewer flexing joints than `quad-v1`) |
+| | **W2 (`rusty-dagger`)** | 25 | 62.5% | 28.0 / 63.3 cm | 10.9° | **3.94x** | **14.30%** | 0v / 56v | 0.00% | **CRASHES verbatim (`ValueError`: `tail_points` empty at `y < hips.y - 0.34`)**; equine height shares completely miss flat plantigrade wrists/heels |
+| | **W3 (`asset-pipeline`)** | 30 | 93.3% | 5.0 / 8.5 cm | 29.6° | 1.94x | 4.29% | 143v / 130v | 0.00% | No `root`/ears/jaw; forces all 5 tail bones crammed into a 14 cm bear stub |
+| **Tripo H3.1 Dog**<br>`digitigrade` · 4,002v / 8,000t<br>*(tucked rest tail)* | **W1 (`rusty-wandering`)** | 28 | **88.9%** | **0.0 / 0.0 cm** | 9.3° | **1.65x** | **1.09%** | 26v / 129v | 0.00% | No scapula (omits `-16°` scapular reach in `gallop_reach`, explaining lower raw stretch vs full `quad-v1` in §2) |
+| | **W2 (`rusty-dagger`)** | 25 | 70.8% | 12.0 / 40.3 cm | **6.6°** | 3.44x | 7.96% | **0v / 0v** | 0.00% | Equine shares miss angled digitigrade hock/stifle (`40.3 cm` max drift, near-straight `6.6°` bend); hard `belly` mask tears flanks |
+| | **W3 (`asset-pipeline`)** | 30 | 66.7% | 6.9 / 7.3 cm | 9.3° | 1.85x | 3.84% | 1v / **227v** | 0.00% | No `root`/ears/jaw; 3-pass Laplacian smoothing blurs tucked tail into hind thighs (`227v` bleed vs `129v` unsmoothed) |
+
+![Head-to-Head Comparison of the 3 Prior Onboarding Workflows](./images/proof_prior_workflows.jpg)
+
+**Direct Takeaways from the Shared-Animal Workflow Test:**
+1. **`rusty-dagger`'s `mounts/horse.py` auto-slicer & distance weighting do not generalize past a standing horse.** It crashes verbatim on stub-tailed bears (`tail_points` empty), drifts `12–28 cm` mean (`40–63 cm` max) on non-equid limbs, and its hard `belly` distance cliff (`1e6`) rips red bands across the ribcage and thighs even on `trellis-horse` (`p95 2.69x`, `6.95%` torn). Only its **leg-column centroid seed idea** is worth salvaging (as an interactive starting guess, never a final rig).
+2. **`asset-pipeline`'s `anymove` wolf-template workflow fails on blind cross-mesh transfer (`trellis-horse`: 29 cm drift, 9.25% torn) and forces one rigid bone count across species**, cramming 5 tail bones into a 14 cm bear stub while omitting `root`, jaw, ears, and hooves. Its 3-pass edge smoothing slightly smooths clean-mesh torso heat (`tripo-bear` `1.94x`, `tripo-dog` `1.85x`) at the cost of nearly doubling tucked-tail bleed (`129v → 227v`).
+3. **`rusty-wandering`'s per-species `[side, fwd, up]` slice-fitted joints are clearly the strongest fitting baseline** (`0.0 cm` landmark drift when fitted to the mesh, `89–100%` containment on clean meshes), **but** two gaps must be fixed for Paracritter: (a) keep full `quad-v1` osteology (including `front_scapula` and plantigrade metapodials rather than dropping joints per family), and (b) run **watertight voxel-proxy bone-heat unconditionally** rather than only on total direct-heat failure, since TRELLIS.2's double-walled mesh passed direct heat with `0.25%` missed yet still poked black inner-shell cracks through the torso (`W1` on `trellis-horse`).
+
+### 1.3 Consolidated Failure Catalogue ("What a Body Can Get Wrong")
 
 Synthesizing `rusty-wandering`'s 55-species field log, `asset-pipeline`'s failure record, and our own benchmark findings on real TRELLIS.2 / Tripo meshes yields 10 recurring body failure modes that onboarding tooling **must** detect:
 
@@ -66,9 +93,20 @@ To decide where skinning should run and which solver clears the quality bar, we 
 3. **`tripo-dog`** — Tripo H3.1 multiview dog (`digitigrade`, decimated 198k → 4,002 verts / 8,000 tris, **tucked rest tail hanging close between hind thighs**).
 4. **`rw-draft-hound`** — Tripo + `xatlas` textured PBR creature (`unguligrade`, 2,936 verts / 5,999 tris, **large thin veined ear-fans**).
 
-### 2.1 Solvers Benchmarked
+### 2.1 Solvers Benchmarked & Route A Configuration Record
 
-- **Route A (`routeA_tsClosest`):** Actual in-repo `packages/motion/src/solvers/SkinningAlgorithm.ts` (closest-bone distance + smoothing), bundled via esbuild and executed unmodified on the same skeletons.
+- **Route A (`routeA_tsClosest`):** In-repo `packages/motion/src/solvers/SkinningAlgorithm.ts` (bundled via esbuild from `main` @ `52da376`; run scripts `bench_skinning.mjs` and `bench_route_a_configs.mjs`, artifacts `results/benchmark-summary.json` and `results/route-a-configs.json`). Because `WeightCalculator.ts:114-123` looks up `getRigMetadata(skeletonType).position_tracking_bone_name` (`packages/motion/src/types.ts:48`), **we tested all three configurations** on the canonical `creature-v1` (`pelvis`) skeletons:
+  - **`A0` (`SkeletonType.Fox` / `SkeletonType.Horse`, unmodified `pelvis` skeleton):** Throws `Error: Position tracking bone not found` at `WeightCalculator.ts:122` during `initialize_caches()` because both quadruped presets hardcode `position_tracking_bone_name: 'hips'`.
+  - **`A1` (`SkeletonType.Fox` with tracking-name-only alias `pelvis → hips` — the exact configuration reported as Route A in Table 2.3 and `proof_skinning_routes.jpg`):** Runs `new SkinningAlgorithm(rootObj, SkeletonType.Fox)` with only the bone-name alias `pelvis → hips` so `WeightCalculator` initializes without triggering the Human-only pelvis exclusion (`WeightCalculator.ts:85-92`).
+  - **`A2` (`SkeletonType.Human`, unmodified `pelvis` skeleton — the actual headless default of `autoSkinMeshes()` in `packages/motion/src/solvers/skin-mesh.ts:41`):** Initializes without aliasing because `Human` matches `pelvis`, **but** triggers the human-only pelvis/crotch exclusion (`distance_to_bottom < vertex_position.y`), which excludes `pelvis` from **100% of vertices (`pelvisVerts = 0`) on all 4 quadrupeds** and degrades stretch further:
+
+| Route A Configuration (`SkinningAlgorithm.ts`) | `trellis-horse` (`p95` / `>2x` / `pelvis` verts) | `tripo-bear` | `tripo-dog` | `rw-draft-hound` |
+|---|---|---|---|---|
+| **`A0` (`Fox` / `Horse`, unmodified `pelvis`)** | **Throws** (`Position tracking bone not found`) | **Throws** | **Throws** | **Throws** |
+| **`A1` (`Fox` + `pelvis→hips` alias; Table 2.3 baseline)** | `3.46x` / `13.99%` / `190v` | `3.80x` / `18.35%` / `271v` | `3.22x` / `15.04%` / `476v` | `2.86x` / `13.20%` / `474v` |
+| **`A2` (`Human`, `skin-mesh.ts:41` headless default)** | `3.46x` / `13.91%` / **`0v`** | `3.80x` / `18.73%` / **`0v`** | `3.27x` / `16.00%` / **`0v`** | `3.52x` / `17.39%` / **`0v`** |
+
+  This isolates both failure modes cleanly: `A0` proves the hardcoded `'hips'` bug (`types.ts:48`), `A2` exposes the silent `0`-pelvis-vertex bug in `autoSkinMeshes`'s `Human` default (`skin-mesh.ts:41`), and **`A1` proves that even with the tracking-name bug bypassed cleanly on the quadruped `Fox` preset, midpoint closest-bone segmentation itself produces `13.2%–18.4%` torn triangles and must be retired.**
 - **Route B (`routeB_tsHarmonic`):** Pure-TypeScript adaptation of `threejs-procedural-animals`'s `weights.js` graph-harmonic solver driven purely by arbitrary mesh topology + bone-capsule distances (no SDF primitives): SOR Laplace relaxation (`ω = 1.65`) solving limb membership `m ∈ [0,1]` between limb bone cores (`1`) and torso/midline (`0`), `kd = m⁴` proximal-only shoulder/hip blend collar, midline X-guard (`±1.5 cm`), tail-vs-hind barrier, and smoothstep axial weighting along spine/neck/tail chains.
 - **Route C Direct (`routeC_blenderDirect`):** Headless Blender 5.2.2 `ARMATURE_AUTO` bone-heat directly on the mesh + nearest-bone fallback for missed vertices.
 - **Route C Voxel-Proxy (`routeC_blenderVoxel`):** Headless Blender 5.2.2 disposable watertight voxel remesh proxy (`VOXEL` remesh at `~0.6%` bbox + smooth) → `ARMATURE_AUTO` bone-heat on the clean single-manifold proxy → `DATA_TRANSFER` (`POLYINTERP_NEAREST`) back to the original UV'd mesh + centroid pinning strictly for small rigid scraps (`< 2%` verts).
@@ -82,22 +120,22 @@ Each skinned mesh was evaluated with identical Linear Blend Skinning (LBS, top-4
 
 | Animal (Foot Style & Trap) | Solver Route | `p95` Stretch | `p99` Stretch | `max` Stretch | Torn `>2x` (%) | Cross-Leg Bleed | Tail-Hind Bleed | Missed (%) | Runtime |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **TRELLIS.2 Horse**<br>`unguligrade` · 5,190v / 7,996t<br>*(14 islands, double shell)* | Route A (TS Closest-Bone) | 3.46x | 9.39x | 72.85x | 13.99% | 19v | 113v | 0.00% | 32 ms |
+| **TRELLIS.2 Horse**<br>`unguligrade` · 5,190v / 7,996t<br>*(14 islands, double shell)* | Route A (`A1`: `Fox` + `pelvis→hips`) | 3.46x | 9.39x | 72.85x | 13.99% | 19v | 113v | 0.00% | 32 ms |
 | | **Route B (TS Graph-Harmonic)** | **2.00x** | 3.84x | 31.92x | **4.96%** | **0v** | **0v** | 0.00% | **158 ms** |
 | | Route C Direct Bone-Heat | 2.23x | 3.88x | 10.41x | 7.32% | 268v | 198v | 0.25% | 100 ms |
 | | **Route C Voxel-Proxy Heat** | **1.93x** | **2.71x** | **9.55x** | **3.91%** | 150v | 20v | **0.00%** | **1,355 ms** |
 | | Route C Voxel + Hard Clamp | 2.12x | 5.11x | 18.54x | 5.74% | 0v | 0v | 0.00% | 1,356 ms |
-| **Tripo H3.1 Bear**<br>`plantigrade` · 4,002v / 8,000t<br>*(broad deep ribcage)* | Route A (TS Closest-Bone) | 3.80x | 7.00x | 18.93x | 18.35% | 11v | 127v | 0.00% | 16 ms |
+| **Tripo H3.1 Bear**<br>`plantigrade` · 4,002v / 8,000t<br>*(broad deep ribcage)* | Route A (`A1`: `Fox` + `pelvis→hips`) | 3.80x | 7.00x | 18.93x | 18.35% | 11v | 127v | 0.00% | 16 ms |
 | | **Route B (TS Graph-Harmonic)** | 2.40x | 4.02x | 11.10x | 8.14% | **0v** | **0v** | 0.00% | **53 ms** |
 | | Route C Direct Bone-Heat | 2.01x | 3.09x | 8.14x | 5.11% | 159v | 84v | 0.00% | 90 ms |
 | | **Route C Voxel-Proxy Heat** | **2.01x** | **3.00x** | **8.03x** | **5.11%** | 167v | 87v | **0.00%** | **2,102 ms** |
 | | Route C Voxel + Hard Clamp | 2.12x | 4.37x | 11.97x | 5.99% | 0v | 1v | 0.00% | 2,102 ms |
-| **Tripo H3.1 Dog**<br>`digitigrade` · 4,002v / 8,000t<br>*(tucked rest tail)* | Route A (TS Closest-Bone) | 3.22x | 6.39x | 14.34x | 15.04% | 0v | 86v | 0.00% | 10 ms |
+| **Tripo H3.1 Dog**<br>`digitigrade` · 4,002v / 8,000t<br>*(tucked rest tail)* | Route A (`A1`: `Fox` + `pelvis→hips`) | 3.22x | 6.39x | 14.34x | 15.04% | 0v | 86v | 0.00% | 10 ms |
 | | **Route B (TS Graph-Harmonic)** | 2.16x | 3.54x | 13.44x | 6.28% | **0v** | **0v** | 0.00% | **57 ms** |
 | | Route C Direct Bone-Heat | 1.96x | 2.87x | **8.40x** | 4.63% | 13v | 129v | 0.00% | 84 ms |
 | | **Route C Voxel-Proxy Heat** | **1.93x** | **2.90x** | 9.86x | **4.38%** | 11v | 164v | **0.00%** | **1,204 ms** |
 | | Route C Voxel + Hard Clamp | 2.05x | 3.89x | 10.06x | 5.33% | 0v | 0v | 0.00% | 1,204 ms |
-| **RW Draft-Hound**<br>`unguligrade` · 2,936v / 5,999t<br>*(thin veined ear-fans)* | Route A (TS Closest-Bone) | 2.86x | 5.13x | 11.74x | 13.20% | 9v | 97v | 0.00% | 8 ms |
+| **RW Draft-Hound**<br>`unguligrade` · 2,936v / 5,999t<br>*(thin veined ear-fans)* | Route A (`A1`: `Fox` + `pelvis→hips`) | 2.86x | 5.13x | 11.74x | 13.20% | 9v | 97v | 0.00% | 8 ms |
 | | **Route B (TS Graph-Harmonic)** | **1.67x** | 2.37x | **5.16x** | **2.07%** | **0v** | **0v** | 0.00% | **30 ms** |
 | | Route C Direct Bone-Heat | 1.59x | 2.31x | 7.33x | 1.95% | 30v | 55v | 0.00% | 56 ms |
 | | **Route C Voxel-Proxy Heat** | **1.58x** | **2.18x** | 7.88x | **1.17%** | 33v | 55v | **0.00%** | **771 ms** |
@@ -107,7 +145,7 @@ Each skinned mesh was evaluated with identical Linear Blend Skinning (LBS, top-4
 
 ### 2.4 Critical Engineering Findings from the Benchmark
 
-1. **Route A (`packages/motion` closest-bone) is unusable for quadrupeds.** Even on clean meshes it produces `13.2%–18.4%` severely torn triangles (`p95 2.86–3.80x`), rips thin veined ears apart (`rw-draft-hound`), collapses ribcages, and hardcodes `position_tracking_bone_name: 'hips'` in `WeightCalculator.ts` (breaking `creature-v1`'s `pelvis`).
+1. **Route A (`packages/motion` closest-bone) is unusable for quadrupeds regardless of preset.** On canonical `creature-v1` skeletons, `SkeletonType.Fox` and `Horse` throw immediately (`WeightCalculator.ts:122`), the `autoSkinMeshes` default `SkeletonType.Human` (`skin-mesh.ts:41`) silently zeroes every `pelvis` vertex (`0v`), and even with a clean tracking-name-only alias (`A1`: `Fox` + `pelvis→hips`), midpoint closest-bone produces `13.2%–18.4%` severely torn triangles (`p95 2.86–3.80x`), rips thin veined ears apart (`rw-draft-hound`), and collapses ribcages.
 2. **Route B (Pure-TS Graph-Harmonic) is a massive win for zero-server interactive preview.** Porting `threejs-procedural-animals`'s harmonic boundary idea onto arbitrary meshes cuts torn triangles by **3x–6x** over Route A (`4.96%` horse, `2.07%` draft-hound), keeps the entire veined ear-fan pristine teal (`1.0x`), achieves **0 cross-leg bleed and 0 tail-hind bleed across all 4 animals**, and runs in **30–158 ms** in pure JS. Its only weakness relative to 3D volumetric heat is on broad ventral bellies far below the dorsal spine (`tripo-bear` `p95 2.40x` vs `2.01x`) and on unstripped interior cavity shells (`trellis-horse` cracks poking through).
 3. **Route C Voxel-Proxy Bone-Heat wins offline production quality on all 4 animals.** It achieves the lowest `p95` (`1.58–2.01x`), lowest `p99` (`2.18–3.00x`), lowest `>2x` tear rate (`1.17–5.11%`), and **`0.00%` missed vertices** even on TRELLIS.2's messy 14-island double-walled mesh (where direct Blender heat missed 13 vertices and tore `7.32%`). Wall-clock time is `0.8–2.1 s` per species — trivial for an offline CLI bake, too heavy for live browser joint dragging.
 4. **Why post-hoc hard clamping (`routeC_voxelGuarded`) hurt stretch:** Zeroing cross-midline/tail bleed weights *after* heat solve created sharp step seams at `x = ±2 cm`, degrading `p99` from `2.71x → 5.11x` on horse and `3.00x → 4.37x` on bear. The proper fix for bleed in Route C is **pre-solve** (separating a tucked tail cleanly or adding a thin midline/tail harmonic barrier weight blend, plus stripping hidden interior shells) — never a sharp post-clamp.
@@ -219,7 +257,7 @@ Auditing `packages/parahuman/scripts/pack-mpfb-data.mjs` and `packages/parahuman
 packages/paracritter-data/
   rig-contract.json                  # [git] creature-v1 canonical contract
   families.json                      # [git] versioned family profiles
-  species-registry.json              # [git] approved species index + expected inputSha256 per species
+  species-registry.json              # [git] approved species index + last built builtInputSha256 per species
   species/
     <species-id>/
       species.onboard.json           # [git] joint coordinates, chains, weightOverrides, prep params
@@ -232,7 +270,7 @@ packages/paracritter-data/
   packs/<species-id>-<hash12>.aspack # compiled binary SpeciesPack (mesh + weights + baked atlas + rig)
 ```
 
-- **Small, human-diffable truth lives in Git:** `species.onboard.json`, `provenance.json`, `rig-manifest.json`, and `species-registry.json` (which pins the expected `inputSha256` for every registered species).
+- **Small, human-diffable truth lives in Git:** `species.onboard.json`, `provenance.json`, `rig-manifest.json`, and `species-registry.json` (which records the last built `builtInputSha256` per approved species for diff/audit history — **never** treated as the sole source of truth for freshness, because an un-rebuilt local edit to `species.onboard.json` leaves both the old `.aspack` and `species-registry.json` matching!).
 - **Heavy binary artifacts live in PackStore (gitignored):** Raw high-poly meshes and compiled `.aspack` bundles never bloat Git history, and are synced or deterministically rebuilt from checked-in recipes + immutable content-addressed sources.
 
 ### 5.3 Provenance Manifest (`provenance.json`)
@@ -263,22 +301,34 @@ Every compiled `SpeciesPack` (`.aspack` v2 header) embeds a mandatory integrity 
   "family": "quad-v1",
   "speciesId": "timber_wolf",
   "builderVersion": "paracritter-bake/1.0.0",
-  "inputSha256": "sha256(rig-contract.json + families.json + species.onboard.json + sourceAsset.sha256 + builderVersion)",
+  "inputSha256": "sha256(canonicalJson(rig-contract.json, families.json, species.onboard.json, provenance.json.sourceAsset.sha256, builderVersion))",
   "builtAt": "2026-12-18T00:00:00Z"
 }
 ```
 
-**Fail-loud runtime & CI staleness rule:**
-- When `SpeciesPackReader` loads `<species-id>.aspack`, it compares `pack.meta.contractVersion` and `pack.meta.inputSha256` against the checked-in `species-registry.json` entry.
-- On **any mismatch**, the loader refuses to silently mount stale data and surfaces an explicit banner / CLI error:
-  > `Stale SpeciesPack for "timber_wolf" (pack inputSha256=a1b2c3d4, expected=f9e8d7c6 — recipe or contract changed). Run: ./bin/studio paracritter rebuild timber_wolf`
+#### Closing the Un-Rebuilt Edit Gap (Three-Digest Model Across Every Workflow)
+
+Comparing `pack.meta.inputSha256` only against the checked-in `species-registry.json` is **insufficient**: if a developer edits a joint in `species.onboard.json` and forgets to run `studio paracritter rebuild`, both the old `.aspack` and the untouched `species-registry.json` still hold the old hash!
+
+To guarantee that **any** input edit without a rebuild is detected immediately — including in zero-server browser/embed workflows (`AGENTS.md` rule 2) — Paracritter enforces a **single shared deterministic digest function** (`computeSpeciesInputSha256`, implemented identically in Go and pure TS WebCrypto SHA-256 over canonical sorted-key JSON of `rig-contract.json`, `families.json`, `species/<id>/species.onboard.json`, `provenance.json.sourceAsset.sha256`, and `BUILDER_VERSION`) and tracks three digests (`liveInputSha256`, `pack.meta.inputSha256`, and `registry[id].builtInputSha256`):
+
+| Workflow / Runtime Environment | Where `liveInputSha256` Is Derived | Staleness Gate & Behaviour on Un-Rebuilt Edit |
+|---|---|---|
+| **Offline CLI & CI (`studio paracritter verify` / `rebuild --stale`)** | Computed live from current workspace files on disk (`rig-contract.json`, `families.json`, `species/<id>/species.onboard.json`, `provenance.json`, `BUILDER_VERSION`, plus optional `--verify-source` hash of the raw PackStore mesh). | Asserts **`liveInputSha256 === pack.meta.inputSha256 === registry[id].builtInputSha256`**. Editing `species.onboard.json` without rebuilding immediately fails `verify` (`live != pack` and `live != registry`) and queues the species in `rebuild --stale`. |
+| **Local Studio server (`studio serve`)** | Computed on demand (and invalidated by `fsnotify` file watcher) directly from live workspace input files on disk; exposed via `/api/paracritter/digests`. | Refuses to silently serve a stale `.aspack`: returns `stale: true` with `liveInputSha256`, `packInputSha256`, and exact rebuild command (`./bin/studio paracritter rebuild <id>`). |
+| **Zero-server Vite dev / browser editor (no `studio` server)** | A build-time / HMR Vite virtual module (`virtual:paracritter-live-digests`) hashes the workspace's live `rig-contract.json`, `families.json`, `species/*/species.onboard.json`, `provenance.json`, and `BUILDER_VERSION` on startup and recomputes on every file save via Vite HMR. | `SpeciesPackReader` always checks **`pack.meta.inputSha256 === liveInputSha256`** (never trusting `species-registry.json` alone). Saving a joint edit to `species.onboard.json` in any editor immediately triggers the fail-loud stale-pack banner in the browser with zero `studio` server running. |
+| **Zero-server in-browser joint editing** | Pure-TS `computeSpeciesInputSha256(inMemoryRecipe, ...)` runs via `crypto.subtle.digest('SHA-256', ...)` on every joint drag / recipe mutation. | As soon as `editedInputSha256 !== pack.meta.inputSha256`, the editor flags the baked Route C `.aspack` as **`STALE (previewing Route B live weights — export recipe & run studio paracritter rebuild <id>)`**. |
+| **Zero-server static embed / production bundle (`studio export-embed` / `packages/embed`)** | The embed packager computes `liveInputSha256` from current workspace inputs at bundle time and bakes `bundledLiveInputSha256` into the static JS bundle. | **Build-time hard gate:** `export-embed` refuses to package if any included `.aspack` or `species-registry.json` disagrees with `liveInputSha256` (stale packs cannot ship). **Runtime guard:** `SpeciesPackReader` also checks `pack.meta.inputSha256 === bundledLiveInputSha256` so an externally swapped stale `.aspack` on a CDN/static host still fails loudly. |
+
+When any staleness check trips, `SpeciesPackReader` refuses to silently bind outdated channels and displays the exact fix:
+> `Stale SpeciesPack for "timber_wolf" (pack inputSha256=a1b2c3d4, live inputs=f9e8d7c6 — recipe or contract changed). Run: ./bin/studio paracritter rebuild timber_wolf`
 
 **Unified `studio` CLI surface (`--json` on every subcommand per `AGENTS.md` rule 1):**
 - `studio paracritter ingest <mesh.glb> --species <id> --family quad-v1 --source-type ... --license ...` — hashes source into PackStore, runs pre-flight hygiene (weld, interior cavity strip, orientation check, UV/texel report), writes `provenance.json`.
 - `studio paracritter seed-joints <species-id>` — writes initial `species.onboard.json` via orthographic slice heuristics.
-- `studio paracritter onboard <species-id>` — runs quarantined Blender worker (`workers/py/paracritter_bake/`) for decimation/`xatlas` bake (if needed) + Route C Voxel-Proxy skinning + `rig-manifest.json` generation + 5-pose stress evaluation + diagnostic contact sheet + `.aspack` compilation.
-- `studio paracritter rebuild [<species-id> | --stale | --all]` — deterministically rebuilds stale or specified packs and refreshes `inputSha256`.
-- `studio paracritter verify [<species-id> | --all]` — runs contract validator, staleness digest check, and numeric quality gate (CI-friendly, exits non-zero on failure).
+- `studio paracritter onboard <species-id>` — runs quarantined Blender worker (`workers/py/paracritter_bake/`) for decimation/`xatlas` bake (if needed) + Route C Voxel-Proxy skinning + `rig-manifest.json` generation + 5-pose stress evaluation + diagnostic contact sheet + `.aspack` compilation + updates `species-registry.json` `builtInputSha256` to match `liveInputSha256`.
+- `studio paracritter rebuild [<species-id> | --stale | --all]` — computes `liveInputSha256` from current inputs, deterministically rebuilds any pack where `live !== pack` or `live !== registry`, and updates `.aspack` + `species-registry.json` atomically.
+- `studio paracritter verify [<species-id> | --all] [--verify-source]` — computes `liveInputSha256` from current inputs, runs contract validator, asserts three-way digest equality (`live === pack === registry`), and checks numeric quality gates (CI-friendly, exits non-zero on failure).
 
 ---
 
@@ -292,7 +342,7 @@ A body **cannot** be registered in `species-registry.json` (and therefore will n
 | **G2. Mesh & UV Hygiene** | Interior cavity count, disconnected component check, tri count (`4k–16k`), UV overlap `< 1%`, texel density `≥ 64 px/m`, draw calls `≤ 4` (`1` target) | Automated | Enclosed interior shell present, `> 1%` UV overlap, missing/broken textures, or `> 4` draw calls |
 | **G3. Skinning Stress Metrics** | 5-pose `creature-v1` LBS stress test (`rest`, `walk_stride`, `gallop_reach`, `high_flex_crouch`, `tail_and_ear_sweep`) | Automated | `missedVerts > 0%`, `stretchP95 > 2.25x`, `stretchP99 > 4.00x`, `torn20Pct > 7.5%`, `crossLegBleed > 3.0%`, or `tailHindBleed > 3.5%` |
 | **G4. Provenance & Licensing** | `provenance.json` complete, source SHA-256 present in PackStore, license on allowlist | Automated | Missing provenance, unverified source hash, or disallowed license (`GPL`, `unknown`) |
-| **G5. Staleness Integrity** | `.aspack` header `inputSha256` matches live recipe + contract + builder digest | Automated | Any digest mismatch |
+| **G5. Staleness Integrity** | Three-way digest equality: `liveInputSha256` (derived from current workspace contract + recipe + provenance + builder version) `=== pack.meta.inputSha256 === registry[id].builtInputSha256` (enforced by `verify`, `export-embed`, `studio serve`, and zero-server Vite HMR) | Automated | Any mismatch between live inputs, compiled `.aspack`, and `species-registry.json` |
 | **G6. Visual Proof Sign-Off** | Auto-generated 6-panel contact sheet (ortho joint overlay front/side/top + textured rest 3/4 + `gallop_reach` stretch heatmap + `high_flex_crouch` textured pose) published to Art Proof Viewer | Human review (`Good` rating in Studio Hub) | Any obvious visual defect (floating claws, crushed ears, clipping limbs, blurry texture seam) blocks registration |
 
 ---
@@ -421,7 +471,7 @@ If bringing up an exotic new family (e.g., `arachnid-v1` or `polypod-v1`) before
 
 **Two non-breaking boundary clarifications to preserve cleanly downstream:**
 1. **Keep onboarding recipes out of runtime manifests:** Species-only skinning hints (`weightOverrides: { pins, shell, mouthCutPlane }`, `interiorShellPolicy`, `targetTris`, `texelDensityPxPerM`, `facingFixDeg`) belong strictly in `species.onboard.json` (used only by the offline baker), keeping `creature-manifest.schema.json` lean and runtime-focused.
-2. **Note for `#11906` (`@asset-studio/motion` refactor):** `packages/motion/src/solvers/WeightCalculator.ts` currently hardcodes `position_tracking_bone_name: 'hips'` for `SkeletonType.Fox`, which crashes on `creature-v1`'s `pelvis`. When `#11906` wires `creature-v1` into `@asset-studio/motion` and replaces Route A with Route B, bone roles must be read dynamically from `packages/paracritter-data/rig-contract.json` rather than hardcoded enum names.
+2. **Note for `#11906` (`@asset-studio/motion` refactor):** `packages/motion/src/types.ts:48` hardcodes `position_tracking_bone_name: 'hips'` for `SkeletonType.Fox` and `Horse` (throwing at `WeightCalculator.ts:122` on `creature-v1`'s `pelvis`), while `autoSkinMeshes` (`skin-mesh.ts:41`) defaults to `SkeletonType.Human` (whose pelvis exclusion at `WeightCalculator.ts:85-92` drops all quadruped `pelvis` weights to `0`). When `#11906` wires `creature-v1` into `@asset-studio/motion` and replaces Route A with Route B, bone roles must be read dynamically from `packages/paracritter-data/rig-contract.json` rather than hardcoded enum names.
 
 ### 9.2 Proposed Follow-Up Implementation Tasks (Pending Patch Review)
 
@@ -429,7 +479,7 @@ Once Patch reviews and approves this recommendation (and unblocks `#11906` and t
 
 1. **Task O1 — Pure-TS Graph-Harmonic Preview Solver (`@asset-studio/motion`):** Port our benchmarked Route B solver (bone-capsule radius estimation, SOR Laplace limb-membership relaxation, `kd = m⁴` proximal collar, midline & tail-hind guards, contract-driven root/pelvis lookup) into `packages/motion/src/solvers/` to replace Route A for browser quadruped preview (`< 200 ms`, zero server).
 2. **Task O2 — Quarantined Blender Bake Worker (`workers/py/paracritter_bake/`):** Implement the stateless typed-JSON I/O worker covering pre-flight hygiene (weld, raycast interior-cavity stripper, mirror-IoU & foot-cluster checks), optional decimation + `xatlas` UV/texture re-bake, Route C Watertight Voxel-Proxy Bone-Heat (`POLYINTERP_NEAREST` + `< 2%` scrap pinning + `pins`/`shell`/`mouth` overrides), 5-pose LBS stretch evaluation, and diagnostic 6-panel contact sheet renderer.
-3. **Task O3 — `SpeciesPack` v2 Format, Provenance Schema & `studio paracritter` CLI:** Define `species.onboard.json` + `provenance.json` + `species-registry.json` schemas, extend `.aspack` reader/writer with mandatory `{ packSchemaVersion, contractVersion, family, builderVersion, inputSha256 }` fail-loud staleness checks, and ship `studio paracritter ingest | seed-joints | onboard | rebuild | verify` (with `--json`).
+3. **Task O3 — `SpeciesPack` v2 Format, Provenance Schema & `studio paracritter` CLI:** Define `species.onboard.json` + `provenance.json` + `species-registry.json` schemas, implement shared canonical `computeSpeciesInputSha256` (Go + pure-TS WebCrypto + zero-server Vite `virtual:paracritter-live-digests` / `export-embed` live-input gate), extend `.aspack` reader/writer with mandatory `{ packSchemaVersion, contractVersion, family, builderVersion, inputSha256 }` fail-loud checks against live inputs, and ship `studio paracritter ingest | seed-joints | onboard | rebuild | verify` (with `--json`).
 4. **Task O4 — Browser Interactive Joint-Fitting Editor (`packages/editor-paracritter/`):** Zero-server Web Component loading a prepared mesh + seeded `species.onboard.json`, mirrored joint gizmos, live Route B skinning + 5-pose stress scrubber + real-time stretch heatmap, exporting updated `species.onboard.json` for offline bake.
 5. **Task O5 — Pilot Onboarding of First 3 Real Species:** Onboard 1 unguligrade (`horse`), 1 digitigrade (`wolf` or `dog`), and 1 plantigrade (`bear`) end-to-end through Gates G1–G6 to validate the production tooling against real meshes before scaling the roster.
 6. **Task O6 *(Optional, Strictly Siloed — Separate Epic)* — `rusty-engine` Procedural-Coat / Shell-Fur Capability (`AS_procedural_coat`):** Only if/when a target game project opts into the procedural-coat style, implement the gated `DQSkin` + 3-pass WGSL coat/shell/fin + `EyeRig` renderer and siloed `packages/paracritter-coat/` exporter per §7.2.
