@@ -892,6 +892,9 @@ func runMotion(args []string) error {
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(flags)
 
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+
 		if strings.TrimSpace(*outPath) == "" {
 			return fmt.Errorf("motion creature-bake: --out FILE.glb is required")
 		}
@@ -900,11 +903,19 @@ func runMotion(args []string) error {
 			return err
 		}
 		params := map[string]any{
-			"out":                 outAbs,
-			"fps":                 *fps,
-			"seed":                *seed,
-			"stripBreathingScale": !*keepBreathingScale,
-			"audit":               *runAudit,
+			"out":   outAbs,
+			"audit": *runAudit,
+		}
+		// Only forward CLI overrides when explicitly provided so spec-file fps, seed, and
+		// stripBreathingScale choices are never silently overwritten by CLI defaults.
+		if visited["fps"] {
+			params["fps"] = *fps
+		}
+		if visited["seed"] {
+			params["seed"] = *seed
+		}
+		if visited["keep-breathing-scale"] {
+			params["stripBreathingScale"] = !*keepBreathingScale
 		}
 		if len(pos) == 1 {
 			specAbs, err := filepath.Abs(pos[0])
@@ -924,6 +935,9 @@ func runMotion(args []string) error {
 			mAbs, err := filepath.Abs(strings.TrimSpace(*manifestOut))
 			if err != nil {
 				return err
+			}
+			if mAbs == outAbs {
+				return fmt.Errorf("motion creature-bake: --manifest-out (%s) must differ from --out (%s)", mAbs, outAbs)
 			}
 			params["manifestOut"] = mAbs
 		}

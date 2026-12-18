@@ -786,6 +786,7 @@ function sampleProceduralClip(params: {
 
   const subDt = 1 / 120;
   let duration = entry.seconds && entry.seconds > 0 ? entry.seconds : plan.defaultSeconds;
+  let simDuration = duration;
   let measuredSpeed = 0;
 
   // Warm up engine to deterministic starting state
@@ -810,7 +811,22 @@ function sampleProceduralClip(params: {
 
     const freq = Math.max(0.2, Number(engine.state?.stats?.freq) || 1.0);
     const naturalCycle = 1 / freq;
-    duration = entry.seconds && entry.seconds > 0 ? entry.seconds : naturalCycle;
+    if (entry.seconds && entry.seconds > 0) {
+      duration = entry.seconds;
+      // For looping gaits with an explicit non-native duration, always sample an exact integer
+      // number of complete natural cycles (`K * naturalCycle`) and time-scale onto `duration`,
+      // scaling the manifest slide-free speed by `simDuration / duration` so feet remain 100%
+      // grounded, periodic, and slide-free without loop-closure warp!
+      if (loops) {
+        const wholeCycles = Math.max(1, Math.round(duration / naturalCycle));
+        simDuration = wholeCycles * naturalCycle;
+      } else {
+        simDuration = duration;
+      }
+    } else {
+      duration = naturalCycle;
+      simDuration = naturalCycle;
+    }
     measuredSpeed = Number(engine.state?.speed) || reqSpeed;
   } else if (plan.mode === 'idle') {
     engine.input.speed = 0;
@@ -840,7 +856,8 @@ function sampleProceduralClip(params: {
   }
 
   const frameCount = Math.max(2, Math.round(duration * fps) + 1);
-  const dtFrame = duration / (frameCount - 1);
+  const dtOut = duration / (frameCount - 1);
+  const dtSim = simDuration / (frameCount - 1);
   const times = new Float32Array(frameCount);
 
   const startOriginX = Number(engine.pos?.x) || 0;
@@ -889,8 +906,8 @@ function sampleProceduralClip(params: {
   };
 
   for (let f = 0; f < frameCount; f++) {
-    times[f] = f * dtFrame;
-    if (f > 0) advanceTo(dtFrame);
+    times[f] = f * dtOut;
+    if (f > 0) advanceTo(dtSim);
 
     if (plan.mode === 'gait') {
       speedAccum += Number(engine.state?.speed) || 0;
@@ -1096,7 +1113,10 @@ function sampleProceduralClip(params: {
     }
   }
 
-  const finalSpeed = plan.mode === 'gait' ? (speedSamples > 0 ? speedAccum / speedSamples : measuredSpeed) : 0;
+  const rawSimSpeed = plan.mode === 'gait' ? (speedSamples > 0 ? speedAccum / speedSamples : measuredSpeed) : 0;
+  // Preserve exact stride-distance / clip-duration consistency when a looping gait was resampled onto explicit `seconds`
+  const timeScale = duration > 1e-6 ? simDuration / duration : 1;
+  const finalSpeed = plan.mode === 'gait' ? rawSimSpeed * timeScale : 0;
 
   return {
     id: entry.id,

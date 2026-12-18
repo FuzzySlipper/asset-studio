@@ -190,9 +190,14 @@ export async function handleMotion(
         sizeScale: typeof params.sizeScale === 'number' && params.sizeScale > 0 ? params.sizeScale : undefined,
         fps: typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30,
         seed: typeof params.seed === 'number' ? params.seed : 1,
-        stripBreathingScale: params.stripBreathingScale === false ? false : true,
+        stripBreathingScale: typeof params.stripBreathingScale === 'boolean' ? params.stripBreathingScale : true,
         clips,
       };
+    }
+
+    // Apply explicit seed override only when provided (preserving spec.seed otherwise)
+    if (typeof params.seed === 'number' && Number.isFinite(params.seed)) {
+      spec = { ...spec, seed: params.seed };
     }
 
     // Optional external conformant reference rig GLB
@@ -234,6 +239,21 @@ export async function handleMotion(
     const outPath = typeof params.out === 'string' ? params.out.trim() : '';
     if (!outPath) throw new Error('motion.creatureBake requires params.out (.glb path)');
 
+    const outAbs = path.resolve(outPath);
+    const defaultManifestPath = /\.glb$/i.test(outAbs)
+      ? outAbs.replace(/\.glb$/i, '.manifest.json')
+      : `${outAbs}.manifest.json`;
+    const manifestOutRaw =
+      typeof params.manifestOut === 'string' && params.manifestOut.trim()
+        ? params.manifestOut.trim()
+        : defaultManifestPath;
+    const manifestAbs = path.resolve(manifestOutRaw);
+    if (manifestAbs === outAbs) {
+      throw new Error(
+        `motion.creatureBake: manifest output path (${manifestAbs}) must differ from GLB output path (${outAbs})`,
+      );
+    }
+
     const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : (spec.fps ?? 30);
     const stripBreathingScale =
       typeof params.stripBreathingScale === 'boolean'
@@ -252,15 +272,9 @@ export async function handleMotion(
       }),
     );
 
-    const outAbs = path.resolve(outPath);
     fs.mkdirSync(path.dirname(outAbs), { recursive: true });
     fs.writeFileSync(outAbs, Buffer.from(glb));
 
-    const manifestOutRaw =
-      typeof params.manifestOut === 'string' && params.manifestOut.trim()
-        ? params.manifestOut.trim()
-        : outAbs.replace(/\.glb$/i, '.manifest.json');
-    const manifestAbs = path.resolve(manifestOutRaw);
     fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
     fs.writeFileSync(manifestAbs, JSON.stringify(baked.manifest, null, 2) + '\n', 'utf8');
 

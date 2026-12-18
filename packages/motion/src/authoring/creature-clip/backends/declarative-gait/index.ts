@@ -22,6 +22,7 @@ import {
   type FootStyleId,
   type ResolvedLegIk,
 } from '../../../rig-registry.js';
+import { registerCreatureClipGenerator } from '../../registry.js';
 import {
   buildConformantCreatureRig,
   buildParacritterManifest,
@@ -946,3 +947,5 @@ export function createDeclarativeGaitBackend(): CreatureClipGenerator {
     },
   };
 }
+
+registerCreatureClipGenerator(createDeclarativeGaitBackend());

@@ -12,7 +12,14 @@ import type { CreatureFamilyId, FootStyleId, ResolvedLegIk } from '../rig-regist
 export const CREATURE_CLIP_SPEC_SCHEMA = 'creature-clip-spec/1';
 export const PARACRITTER_MANIFEST_SCHEMA = 'paracritter-manifest/1';
 
-export type CreaturePostureMode = 'parasagittal' | 'columnar' | 'sprawling';
+export type CreaturePostureMode =
+  | 'parasagittal'
+  | 'columnar'
+  | 'sprawling'
+  | 'bipedal'
+  | 'aerial'
+  | 'serpentine'
+  | 'radial';
 
 /**
  * Per-leg lift override or fore/hind pair (metres).
@@ -173,6 +180,8 @@ export interface CreatureManifestClipEntry {
   speed?: number;
   /** Semantic gait/action kind. */
   gait?: string;
+  /** Clip authoring backend that generated this clip. */
+  backend?: string;
 }
 
 export interface ParacritterManifest {
@@ -184,17 +193,23 @@ export interface ParacritterManifest {
   backend: string;
   conformance: 'conformant';
   axes: { up: '+Y'; forward: '+Z'; left: '+X'; units: 'meters' };
+  restPose: {
+    grounded: boolean;
+    facing: '+Z';
+    jawState: 'closed' | 'parted';
+    wingState: 'none' | 'spread' | 'semi_folded' | 'folded';
+  };
   footStyle: {
-    front: FootStyleId;
-    hind: FootStyleId;
+    front: FootStyleId | 'none';
+    hind: FootStyleId | 'none';
     posture: CreaturePostureMode;
   };
   body: {
-    hindMetres: number | null;
-    foreMetres: number | null;
-    supportHeightMetres: number;
-    meanLegLengthMetres: number;
-    originZMidMetres: number | null;
+    hindMetres: number;
+    foreMetres: number;
+    supportHeightMetres?: number;
+    meanLegLengthMetres?: number;
+    originZMidMetres?: number;
   };
   chains: Record<string, number>;
   optionalJoints: string[];
@@ -203,7 +218,8 @@ export interface ParacritterManifest {
     id: string;
     side: 'l' | 'r' | 'c';
     kind: 'fore' | 'hind' | 'radial';
-    footStyle: FootStyleId;
+    footStyle: FootStyleId | 'radial';
+    bakerChain: string[];
     runtimeIk: {
       chain: [string, string, string];
       bendJoint: string;
@@ -212,6 +228,12 @@ export interface ParacritterManifest {
     restContactMetres: [number, number, number];
   }>;
   clips: Record<string, CreatureManifestClipEntry>;
+  provenance?: {
+    source?: string;
+    generator?: string;
+    license?: string;
+    adapter?: string;
+  };
 }
 
 export interface CreatureBakedClipInfo {

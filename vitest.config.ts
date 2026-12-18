@@ -23,7 +23,10 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['packages/*/test/**/*.test.ts'],
+    include: [
+      'packages/*/test/**/*.test.ts',
+      'packages/motion/src/authoring/creature-clip/backends/**/*.test.ts',
+    ],
     environment: 'node',
   },
 });

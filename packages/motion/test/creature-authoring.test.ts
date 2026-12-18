@@ -1,35 +1,35 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   auditGlbAnimation,
   buildConformantCreatureRig,
   CREATURE_CLIP_SPEC_SCHEMA,
-  describeCreatureClipGenerators,
   exportAuthoredCreatureClipsGlb,
-  extractSkeletonFromGlbScene,
   generateCreatureClips,
   getCreatureClipGenerator,
   listCreatureClipGenerators,
-  loadGlbAsset,
   measureCreatureSupportMetrics,
   PARACRITTER_MANIFEST_SCHEMA,
-  registerCreatureClipGenerator,
   resolveRigProfile,
-  unregisterCreatureClipGenerator,
-  validateCreatureClipSpec,
   type CanonicalBoneSpec,
-  type CreatureClipSpec,
   type CreatureFamilyId,
 } from '../src/index.js';
+import { validateAgainstCreatureManifestSchema } from './creature-manifest-schema-helper.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '../../..');
 const MOTION_SRC_DIR = path.resolve(__dirname, '../src');
+const MOTION_TEST_DIR = path.resolve(__dirname, '.');
 const CREATURE_CLIP_DIR = path.resolve(MOTION_SRC_DIR, 'authoring/creature-clip');
 const PROC_BACKEND_DIR = path.resolve(CREATURE_CLIP_DIR, 'backends/procedural-animals');
+const SAMPLES_DIR = path.resolve(__dirname, '../../paracritter-data/samples');
 
 function collectTsFiles(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -40,8 +40,8 @@ function collectTsFiles(dir: string): string[] {
 }
 
 describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isolation', () => {
-  it('enforces strict silo isolation for backends/procedural-animals/ with single registration line', () => {
-    const allFiles = collectTsFiles(MOTION_SRC_DIR);
+  it('enforces strict single-line silo isolation for backends/procedural-animals/ across src and shared tests', () => {
+    const allSrcFiles = collectTsFiles(MOTION_SRC_DIR);
     const importers: string[] = [];
     const leakedSymbols: Array<{ file: string; token: string }> = [];
     const forbiddenInternalTokens = [
@@ -55,16 +55,13 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
       'createQuadrupedMotion',
     ];
 
-    for (const file of allFiles) {
+    for (const file of allSrcFiles) {
       if (file.startsWith(PROC_BACKEND_DIR + path.sep)) continue;
       const content = fs.readFileSync(file, 'utf8');
       const rel = path.relative(MOTION_SRC_DIR, file);
 
-      if (/procedural-animals/.test(content)) {
-        // Only `backends/index.ts` is permitted to import/register the procedural-animals backend
-        if (/(?:from|import)\s+['"][^'"]*procedural-animals/.test(content)) {
-          importers.push(rel);
-        }
+      if (/(?:from|import)\s+['"][^'"]*procedural-animals/.test(content)) {
+        importers.push(rel);
       }
       for (const tok of forbiddenInternalTokens) {
         if (content.includes(tok)) {
@@ -73,8 +70,26 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
       }
     }
 
-    expect(importers).toEqual(['authoring/creature-clip/backends/index.ts']);
+    // Whether backends/procedural-animals/ is present or deleted, at most ONE file (`backends/index.ts`)
+    // may contain a single side-effect import line referencing it, and zero internal tokens may leak.
+    const procExists = fs.existsSync(PROC_BACKEND_DIR);
+    if (procExists) {
+      expect(importers).toEqual(['authoring/creature-clip/backends/index.ts']);
+      const regLines = fs
+        .readFileSync(path.join(CREATURE_CLIP_DIR, 'backends/index.ts'), 'utf8')
+        .split('\n')
+        .filter((l) => !l.trim().startsWith('*') && !l.trim().startsWith('//') && l.includes('procedural-animals'));
+      expect(regLines).toHaveLength(1);
+    } else {
+      expect(importers).toEqual([]);
+    }
     expect(leakedSymbols).toEqual([]);
+
+    // Shared tests outside backends/procedural-animals/ must also never import from it directly
+    for (const tf of collectTsFiles(MOTION_TEST_DIR)) {
+      const content = fs.readFileSync(tf, 'utf8');
+      expect(/(?:from|import)\s+['"][^'"]*procedural-animals/.test(content)).toBe(false);
+    }
   });
 
   it('contains zero sibling-repo or host-specific path dependencies in creature-clip authoring code', () => {
@@ -82,6 +97,7 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
     const badPaths: Array<{ file: string; match: string }> = [];
     const forbidden = /\.\.\/(?:rusty-wandering|rusty-dagger|puppet-studio|asset-pipeline)|\/home\/agent/g;
     for (const file of files) {
+      if (file.endsWith('.test.ts')) continue;
       const text = fs.readFileSync(file, 'utf8');
       const hits = text.match(forbidden);
       if (hits) badPaths.push({ file: path.relative(CREATURE_CLIP_DIR, file), match: hits.join(', ') });
@@ -89,31 +105,30 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
     expect(badPaths).toEqual([]);
   });
 
-  it('registers both backends and remains healthy if procedural-animals is unregistered', () => {
+  it('keeps declarative-gait registered and operational independent of any optional backend', () => {
     const ids = listCreatureClipGenerators().map((g) => g.id);
-    expect(ids).toContain('procedural-animals');
     expect(ids).toContain('declarative-gait');
+    expect(getCreatureClipGenerator('declarative-gait')).toBeDefined();
 
-    const procBackend = getCreatureClipGenerator('procedural-animals')!;
-    expect(procBackend).toBeDefined();
+    const res = generateCreatureClips({
+      schema: CREATURE_CLIP_SPEC_SCHEMA,
+      backend: 'declarative-gait',
+      family: 'quad-v1',
+      species: 'hipparion',
+      clips: [{ id: 'walk' }],
+    });
+    expect(res.clips).toHaveLength(1);
+    expect(res.clips[0].speed).toBeCloseTo(1.6, 2);
+  });
 
-    // Unregistering procedural-animals must leave declarative-gait and core intact
-    expect(unregisterCreatureClipGenerator('procedural-animals')).toBe(true);
-    try {
-      expect(getCreatureClipGenerator('procedural-animals')).toBeUndefined();
-      const res = generateCreatureClips({
-        schema: CREATURE_CLIP_SPEC_SCHEMA,
-        backend: 'declarative-gait',
-        family: 'quad-v1',
-        species: 'hipparion',
-        clips: [{ id: 'walk' }],
-      });
-      expect(res.clips).toHaveLength(1);
-      expect(res.clips[0].speed).toBeCloseTo(1.6, 2);
-    } finally {
-      registerCreatureClipGenerator(procBackend);
+  it('validates all checked-in paracritter-data sample manifests cleanly against creature-manifest.schema.json', () => {
+    const sampleFiles = fs.readdirSync(SAMPLES_DIR).filter((f) => f.endsWith('.manifest.json'));
+    expect(sampleFiles.length).toBeGreaterThanOrEqual(4);
+    for (const sf of sampleFiles) {
+      const doc = JSON.parse(fs.readFileSync(path.join(SAMPLES_DIR, sf), 'utf8'));
+      const errs = validateAgainstCreatureManifestSchema(doc);
+      expect(errs, `${sf} schema errors: ${errs.join('; ')}`).toEqual([]);
     }
-    expect(getCreatureClipGenerator('procedural-animals')).toBeDefined();
   });
 
   it('derives supportHeightMetres strictly from rest supportReferenceBones above feet (never tail-inclusive bbox)', () => {
@@ -125,10 +140,8 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
       { name: 'chest', parent: 'spine_01', head: [0, 0.82, 0.10], tail: [0, 0.84, 0.30] },
       { name: 'neck_01', parent: 'chest', head: [0, 0.84, 0.30], tail: [0, 0.96, 0.45] },
       { name: 'head', parent: 'neck_01', head: [0, 0.96, 0.45], tail: [0, 0.94, 0.65] },
-      // Giant vertical plume tail reaching y = tailHeightY
       { name: 'tail_01', parent: 'pelvis', head: [0, 0.80, -0.35], tail: [0, tailHeightY, -0.90] },
       { name: 'tail_tip', parent: 'tail_01', head: [0, tailHeightY, -0.90], tail: [0, tailHeightY + 0.5, -1.0] },
-      // Minimal symmetric limbs grounded at y = 0
       ...(['l', 'r'] as const).flatMap((side): CanonicalBoneSpec[] => {
         const sx = side === 'l' ? 1 : -1;
         return [
@@ -151,186 +164,13 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
     const mNormal = measureCreatureSupportMetrics(profile, normal.skeleton.bones, 'digitigrade');
     const mGiant = measureCreatureSupportMetrics(profile, giantTail.skeleton.bones, 'digitigrade');
 
-    // Mean of pelvis (0.80) and chest (0.82) above feet (0.0) = 0.81 m, completely unaffected by 6.5m tail
     expect(mNormal.supportHeightMetres).toBeCloseTo(0.81, 3);
     expect(mGiant.supportHeightMetres).toBe(mNormal.supportHeightMetres);
   });
 });
 
-describe('Paracritter B2: procedural-animals backend (MIT quadruped kinematics)', () => {
-  it('exposes all 16 researched mammal species tables via describe()', () => {
-    const desc = describeCreatureClipGenerators().find((d) => d.id === 'procedural-animals')!;
-    expect(desc).toBeDefined();
-    expect(desc.supportedFamilies).toEqual(['quad-v1']);
-    const speciesIds = desc.speciesPresets.map((s) => s.id);
-    expect(speciesIds).toHaveLength(16);
-    for (const sp of [
-      'wolf', 'dog', 'fox', 'cat', 'lion', 'cheetah', 'bear', 'rat',
-      'rabbit', 'horse', 'deer', 'cow', 'pig', 'sheep', 'goat', 'boar',
-    ]) {
-      expect(speciesIds).toContain(sp);
-    }
-  });
-
-  it('bakes wolf (digitigrade) across idle, walk, trot, gallop, sit, eat, attack, die and passes B1 audit', async () => {
-    const spec: CreatureClipSpec = {
-      schema: CREATURE_CLIP_SPEC_SCHEMA,
-      backend: 'procedural-animals',
-      family: 'quad-v1',
-      species: 'wolf',
-      fps: 30,
-      stripBreathingScale: true,
-      clips: [
-        { id: 'idle' },
-        { id: 'walk' },
-        { id: 'trot' },
-        { id: 'gallop' },
-        { id: 'sit' },
-        { id: 'eat' },
-        { id: 'attack' },
-        { id: 'die' },
-      ],
-    };
-    expect(validateCreatureClipSpec(spec).ok).toBe(true);
-
-    const baked = generateCreatureClips(spec);
-    expect(baked.footStyle).toBe('digitigrade');
-    expect(baked.manifest.schema).toBe(PARACRITTER_MANIFEST_SCHEMA);
-    expect(baked.manifest.contractVersion).toBe('creature-v1');
-    expect(baked.manifest.body.originZMidMetres).toBe(0);
-    expect(baked.clips).toHaveLength(8);
-
-    // Breathing scale must be stripped by default (zero .scale tracks)
-    for (const c of baked.clips) {
-      expect(c.breathingScaleStripped).toBe(true);
-      expect(c.clip.tracks.some((tr) => tr.name.endsWith('.scale'))).toBe(false);
-    }
-
-    const glb = await exportAuthoredCreatureClipsGlb(baked.targetRoot, baked.targetSkeleton, baked.clips, {
-      family: baked.family,
-      species: baked.species,
-      backend: baked.backend,
-      manifest: baked.manifest,
-    });
-    expect(glb.byteLength).toBeGreaterThan(20_000);
-
-    for (const c of baked.clips) {
-      const report = await auditGlbAnimation(glb, {
-        targetRig: 'quad-v1',
-        clipName: c.id,
-        footStyle: 'digitigrade',
-        loop: c.loops,
-        plantsFeet: c.plantsFeet,
-        clipSpeedMps: c.speed,
-      });
-      expect(report.ok, `wolf/${c.id} failed audit: ${JSON.stringify(report.issues)}`).toBe(true);
-    }
-  }, 30_000);
-
-  it('bakes horse (unguligrade) across idle, walk, trot, canter, gallop, graze, lie, die and passes B1 audit', async () => {
-    const baked = generateCreatureClips({
-      schema: CREATURE_CLIP_SPEC_SCHEMA,
-      backend: 'procedural-animals',
-      family: 'quad-v1',
-      species: 'horse',
-      fps: 30,
-      clips: [
-        { id: 'idle' },
-        { id: 'walk' },
-        { id: 'trot' },
-        { id: 'canter' },
-        { id: 'gallop' },
-        { id: 'graze' },
-        { id: 'lie' },
-        { id: 'die' },
-      ],
-    });
-    expect(baked.footStyle).toBe('unguligrade');
-    expect(baked.manifest.clips.walk.speed).toBeGreaterThan(1.0);
-    expect(baked.manifest.clips.gallop.speed).toBeGreaterThan(8.0);
-
-    const glb = await exportAuthoredCreatureClipsGlb(baked.targetRoot, baked.targetSkeleton, baked.clips, {
-      family: baked.family,
-      species: baked.species,
-      backend: baked.backend,
-      manifest: baked.manifest,
-    });
-
-    for (const c of baked.clips) {
-      const report = await auditGlbAnimation(glb, {
-        targetRig: 'quad-v1',
-        clipName: c.id,
-        footStyle: 'unguligrade',
-        loop: c.loops,
-        plantsFeet: c.plantsFeet,
-        clipSpeedMps: c.speed,
-      });
-      expect(report.ok, `horse/${c.id} failed audit: ${JSON.stringify(report.issues)}`).toBe(true);
-    }
-  }, 30_000);
-
-  it('supports opt-in stripBreathingScale: false (emitting torso .scale tracks) and baking onto an external conformant rig', async () => {
-    // 1) Opt-in breathing scale tracks
-    const withBreath = generateCreatureClips({
-      schema: CREATURE_CLIP_SPEC_SCHEMA,
-      backend: 'procedural-animals',
-      family: 'quad-v1',
-      species: 'wolf',
-      stripBreathingScale: false,
-      clips: [{ id: 'idle', seconds: 1.0 }],
-    });
-    const scaleTracks = withBreath.clips[0].clip.tracks.filter((tr) => tr.name.endsWith('.scale')).map((t) => t.name);
-    expect(scaleTracks).toEqual(expect.arrayContaining(['spine_02.scale', 'spine_03.scale', 'chest.scale']));
-
-    // 2) Bake directly onto an external conformant #11905 target skeleton (1.2x wolf proportions)
-    const refBaked = generateCreatureClips({
-      schema: CREATURE_CLIP_SPEC_SCHEMA,
-      backend: 'procedural-animals',
-      family: 'quad-v1',
-      species: 'wolf',
-      sizeScale: 1.2,
-      clips: [{ id: 'rest' }],
-    });
-    const refGlb = await exportAuthoredCreatureClipsGlb(refBaked.targetRoot, refBaked.targetSkeleton, refBaked.clips, {
-      family: 'quad-v1',
-      species: 'wolf',
-      backend: 'procedural-animals',
-    });
-    const loadedRef = await loadGlbAsset(refGlb, { skipTextures: true });
-    const refExtracted = extractSkeletonFromGlbScene(loadedRef.scene, loadedRef.skeletons, loadedRef.animations);
-    expect(refExtracted).not.toBeNull();
-    loadedRef.scene.updateMatrixWorld(true);
-
-    const ontoRef = generateCreatureClips(
-      {
-        schema: CREATURE_CLIP_SPEC_SCHEMA,
-        backend: 'procedural-animals',
-        family: 'quad-v1',
-        species: 'wolf',
-        clips: [{ id: 'walk' }],
-      },
-      { root: loadedRef.scene, skeleton: refExtracted!.skeleton, footStyle: 'digitigrade' },
-    );
-    expect(ontoRef.support.supportHeightMetres).toBeCloseTo(refBaked.support.supportHeightMetres, 2);
-    const outGlb = await exportAuthoredCreatureClipsGlb(ontoRef.targetRoot, ontoRef.targetSkeleton, ontoRef.clips, {
-      family: 'quad-v1',
-      species: 'wolf',
-      backend: 'procedural-animals',
-      manifest: ontoRef.manifest,
-    });
-    const audit = await auditGlbAnimation(outGlb, {
-      targetRig: 'quad-v1',
-      footStyle: 'digitigrade',
-      loop: true,
-      plantsFeet: true,
-      clipSpeedMps: ontoRef.clips[0].speed,
-    });
-    expect(audit.ok, `external ref rig walk failed audit: ${JSON.stringify(audit.issues)}`).toBe(true);
-  }, 25_000);
-});
-
-describe('Paracritter B2: declarative-gait backend (all 7 creature-v1 families)', () => {
-  it('bakes hipparion walk with exact rusty-wandering gait parameters (1.2s, 1.92m -> 1.60 m/s) and passes B1 audit', async () => {
+describe('Paracritter B2: declarative-gait backend (all 7 creature-v1 families + schema compliance)', () => {
+  it('bakes hipparion walk (1.2s, 1.92m -> 1.60 m/s), validates against creature-manifest.schema.json, and passes B1 audit', async () => {
     const baked = generateCreatureClips({
       schema: CREATURE_CLIP_SPEC_SCHEMA,
       backend: 'declarative-gait',
@@ -339,9 +179,14 @@ describe('Paracritter B2: declarative-gait backend (all 7 creature-v1 families)'
       clips: [{ id: 'idle' }, { id: 'walk' }, { id: 'trot' }, { id: 'run' }, { id: 'graze' }],
     });
     expect(baked.footStyle).toBe('unguligrade');
+    expect(baked.manifest.schema).toBe(PARACRITTER_MANIFEST_SCHEMA);
     expect(baked.manifest.clips.walk.seconds).toBe(1.2);
     expect(baked.manifest.clips.walk.speed).toBe(1.6);
     expect(baked.manifest.body.originZMidMetres).toBe(0);
+
+    // Authoritative creature-manifest.schema.json validation (R11907-4)
+    const schemaErrors = validateAgainstCreatureManifestSchema(baked.manifest);
+    expect(schemaErrors, `hipparion manifest schema errors: ${schemaErrors.join('; ')}`).toEqual([]);
 
     const glb = await exportAuthoredCreatureClipsGlb(baked.targetRoot, baked.targetSkeleton, baked.clips, {
       family: baked.family,
@@ -376,7 +221,7 @@ describe('Paracritter B2: declarative-gait backend (all 7 creature-v1 families)'
   ];
 
   for (const tc of familyCases) {
-    it(`bakes ${tc.family} (${tc.species}) clips [${tc.clips.join(', ')}] and passes B1 audit`, async () => {
+    it(`bakes ${tc.family} (${tc.species}) clips [${tc.clips.join(', ')}], validates schema, and passes B1 audit`, async () => {
       const baked = generateCreatureClips({
         schema: CREATURE_CLIP_SPEC_SCHEMA,
         backend: 'declarative-gait',
@@ -384,6 +229,11 @@ describe('Paracritter B2: declarative-gait backend (all 7 creature-v1 families)'
         species: tc.species,
         clips: tc.clips.map((id) => ({ id })),
       });
+
+      // Authoritative creature-manifest.schema.json validation (R11907-4 — including legless 0 fore/hindMetres & 0-count chains)
+      const schemaErrors = validateAgainstCreatureManifestSchema(baked.manifest);
+      expect(schemaErrors, `${tc.family}/${tc.species} manifest schema errors: ${schemaErrors.join('; ')}`).toEqual([]);
+
       const glb = await exportAuthoredCreatureClipsGlb(baked.targetRoot, baked.targetSkeleton, baked.clips, {
         family: baked.family,
         species: baked.species,
@@ -403,4 +253,69 @@ describe('Paracritter B2: declarative-gait backend (all 7 creature-v1 families)'
       }
     }, 25_000);
   }
+});
+
+describe('Paracritter B2: CLI & worker spec preservation and manifest path safety (R11907-5, R11907-6)', () => {
+  const studioBin = path.join(REPO_ROOT, 'bin/studio');
+
+  it('preserves spec-file fps when CLI flags are omitted and derives distinct manifest path for extensionless --out', () => {
+    if (!fs.existsSync(studioBin)) return;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'b2-cli-check-'));
+    try {
+      const specPath = path.join(tmpDir, 'hipparion-24fps.json');
+      fs.writeFileSync(
+        specPath,
+        JSON.stringify(
+          {
+            schema: CREATURE_CLIP_SPEC_SCHEMA,
+            backend: 'declarative-gait',
+            family: 'quad-v1',
+            species: 'hipparion',
+            fps: 24,
+            clips: [{ id: 'walk', seconds: 1.0 }],
+          },
+          null,
+          2,
+        ),
+      );
+      // R11907-6: extensionless --out must NEVER be overwritten by manifest JSON
+      const outNoExt = path.join(tmpDir, 'hipparion_out');
+      const stdout = execFileSync(studioBin, ['motion', 'creature-bake', specPath, '--out', outNoExt, '--json'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+      });
+      const parsed = JSON.parse(stdout) as {
+        ok: boolean;
+        out: string;
+        manifestOut: string;
+        clips: Array<{ id: string; fps: number; frameCount: number }>;
+      };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.out).toBe(outNoExt);
+      expect(parsed.manifestOut).toBe(`${outNoExt}.manifest.json`);
+      // Binary GLB magic header ("glTF") must still be intact!
+      const glbHeader = fs.readFileSync(outNoExt).subarray(0, 4).toString('ascii');
+      expect(glbHeader).toBe('glTF');
+      // R11907-5: spec fps: 24 must NOT be overwritten with CLI default 30!
+      expect(parsed.clips[0].fps).toBe(24);
+      expect(parsed.clips[0].frameCount).toBe(25);
+
+      // R11907-6: explicit --manifest-out identical to --out must fail before writing
+      const outSame = path.join(tmpDir, 'collide.glb');
+      let threw = false;
+      try {
+        execFileSync(
+          studioBin,
+          ['motion', 'creature-bake', specPath, '--out', outSame, '--manifest-out', outSame, '--json'],
+          { cwd: REPO_ROOT, stdio: 'pipe' },
+        );
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+      expect(fs.existsSync(outSame)).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

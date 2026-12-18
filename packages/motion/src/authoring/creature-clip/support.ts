@@ -481,7 +481,8 @@ export function ensureClipQuatContinuity(clip: AnimationClip): AnimationClip {
 }
 
 /**
- * Builds a conformant `paracritter-manifest/1` object from a baked skeleton, support metrics, and clips.
+ * Builds a conformant `paracritter-manifest/1` object matching the authoritative
+ * `packages/paracritter-data/schemas/creature-manifest.schema.json` contract across all 7 families.
  */
 export function buildParacritterManifest(params: {
   family: CreatureFamilyId;
@@ -496,7 +497,8 @@ export function buildParacritterManifest(params: {
   const profile = resolveRigProfile(params.family);
   const presentSet = new Set(params.bones.map((b) => b.name));
 
-  // Declared chain counts
+  // Declared chain counts — emit EVERY chain declared by the family contract (including 0-count
+  // chains like `tail: 0` on arachnid-v1 or `spine: 0` on flyer-v1) so family `allOf` schema rules pass.
   const chains: Record<string, number> = {};
   for (const [cid, cspec] of Object.entries(profile.declaredChains)) {
     const suffix = cspec.side ? `_${cspec.side}` : '';
@@ -505,7 +507,7 @@ export function buildParacritterManifest(params: {
     for (const bn of presentSet) {
       if (re.test(bn)) count++;
     }
-    if (count > 0) chains[cid] = count;
+    chains[cid] = count;
   }
 
   // Optional joints present
@@ -520,54 +522,104 @@ export function buildParacritterManifest(params: {
   const clipMap: Record<string, CreatureManifestClipEntry> = {};
   for (const c of params.clips) {
     const entry: CreatureManifestClipEntry = {
-      seconds: r3(c.seconds),
+      seconds: Math.max(0.001, r3(c.seconds)),
       loops: c.loops,
       plantsFeet: c.plantsFeet,
       gait: c.kind,
+      backend: params.backend,
     };
     if (c.speed > 1e-4) {
       entry.speed = r3(c.speed);
     }
-    clipMap[c.id] = entry;
+    clipMap[c.id.toLowerCase()] = entry;
   }
 
-  return {
-    schema: PARACRITTER_MANIFEST_SCHEMA,
-    contractVersion: 'creature-v1',
-    species: params.species,
-    family: params.family,
-    rigProfile: params.family,
-    backend: params.backend,
-    conformance: 'conformant',
-    axes: { up: '+Y', forward: '+Z', left: '+X', units: 'meters' },
-    footStyle: {
-      front: params.footStyle,
-      hind: params.footStyle,
-      posture: params.posture,
-    },
-    body: {
-      hindMetres: params.support.hindMetres,
-      foreMetres: params.support.foreMetres,
-      supportHeightMetres: params.support.supportHeightMetres,
-      meanLegLengthMetres: params.support.meanLegLengthMetres,
-      originZMidMetres: params.support.originZMidMetres,
-    },
-    chains,
-    optionalJoints,
-    legs: params.support.resolvedIkLegs.map((ik) => [...ik.chain] as [string, string, string]),
-    ikLegs: params.support.resolvedIkLegs.map((ik) => ({
+  // Contract restPose (required on all conformant manifests)
+  const hasWings = presentSet.has('wing_upper_l') || presentSet.has('wing_upper_r');
+  const wingState: 'none' | 'spread' | 'semi_folded' | 'folded' =
+    params.family === 'flyer-v1' ? 'spread' : hasWings ? 'folded' : 'none';
+  const restPose: ParacritterManifest['restPose'] = {
+    grounded: params.family !== 'flyer-v1',
+    facing: '+Z',
+    jawState: 'closed',
+    wingState,
+  };
+
+  // Family-accurate footStyle (`none` for absent girdles)
+  const hasFore = params.support.resolvedIkLegs.some((ik) => ik.kind === 'fore');
+  const hasHind = params.support.resolvedIkLegs.some((ik) => ik.kind === 'hind');
+  const defaultPosture: CreaturePostureMode =
+    params.family === 'avian-v1'
+      ? 'bipedal'
+      : params.family === 'flyer-v1'
+        ? 'aerial'
+        : params.family === 'serpent-v1'
+          ? 'serpentine'
+          : params.family === 'arachnid-v1' || params.family === 'polypod-v1'
+            ? 'radial'
+            : 'parasagittal';
+
+  // Authoritative contract body metrics: numeric 0 (never null) for legless/aerial hindMetres/foreMetres
+  const body: ParacritterManifest['body'] = {
+    hindMetres: params.support.hindMetres ?? 0,
+    foreMetres: params.support.foreMetres ?? 0,
+    ...(params.support.supportHeightMetres > 0
+      ? { supportHeightMetres: params.support.supportHeightMetres }
+      : {}),
+    ...(params.support.meanLegLengthMetres > 0
+      ? { meanLegLengthMetres: params.support.meanLegLengthMetres }
+      : {}),
+    ...(params.support.originZMidMetres !== null
+      ? { originZMidMetres: params.support.originZMidMetres }
+      : {}),
+  };
+
+  // Dual bakerChain + runtimeIk per leg matching creature-manifest.schema.json
+  const legDefById = new Map(profile.ikLegs.map((l) => [l.id, l]));
+  const ikLegs: ParacritterManifest['ikLegs'] = params.support.resolvedIkLegs.map((ik) => {
+    const legDef = legDefById.get(ik.legId);
+    const rawBaker = legDef ? [...legDef.bones, legDef.leaf] : [...ik.chain];
+    const presentBaker = rawBaker.filter((bn, i) => presentSet.has(bn) && rawBaker.indexOf(bn) === i);
+    const bakerChain = presentBaker.length >= 2 ? presentBaker : [...ik.chain];
+    return {
       id: ik.legId,
       side: ik.side,
       kind: ik.kind,
-      footStyle: params.footStyle,
+      footStyle: ik.kind === 'radial' ? 'radial' : params.footStyle,
+      bakerChain,
       runtimeIk: {
         chain: [...ik.chain] as [string, string, string],
         bendJoint: ik.bendJoint,
         poleDirection: [...ik.poleDirection] as [number, number, number],
       },
       restContactMetres: params.support.restContactByLeg[ik.legId] ?? [0, 0, 0],
-    })),
+    };
+  });
+
+  return {
+    schema: PARACRITTER_MANIFEST_SCHEMA,
+    contractVersion: 'creature-v1',
+    species: params.species.toLowerCase(),
+    family: params.family,
+    rigProfile: params.family,
+    backend: params.backend,
+    conformance: 'conformant',
+    axes: { up: '+Y', forward: '+Z', left: '+X', units: 'meters' },
+    restPose,
+    footStyle: {
+      front: hasFore ? params.footStyle : 'none',
+      hind: hasHind ? params.footStyle : 'none',
+      posture: params.posture ?? defaultPosture,
+    },
+    body,
+    chains,
+    optionalJoints,
+    legs: ikLegs.map((leg) => [...leg.runtimeIk.chain] as [string, string, string]),
+    ikLegs,
     clips: clipMap,
+    provenance: {
+      generator: params.backend,
+    },
   };
 }
 
