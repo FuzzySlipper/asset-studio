@@ -55,13 +55,91 @@ export interface ParabotEditorHandle extends ViewportHandle {
   loadKitUrl(url: string): Promise<void>;
 }
 
-interface ActiveDebrisBody {
+export interface ParabotDebrisBody {
   piece: ParabotDebrisPiece;
   velocity: THREE.Vector3;
   angularVel: THREE.Vector3;
   floorRadius: number;
   settled: boolean;
   age: number;
+}
+
+const _debrisStepQuat = new THREE.Quaternion();
+const _debrisStepEuler = new THREE.Euler();
+
+/**
+ * Prepares a detached `ParabotDebrisPiece` mesh for interactive ballistic preview:
+ * re-enables `matrixAutoUpdate` (assembler emits static matrix-locked debris meshes),
+ * decomposes `worldMatrix` into TRS, and assigns an outward + upward tumble impulse.
+ */
+export function createParabotDebrisBody(
+  piece: ParabotDebrisPiece,
+  center: THREE.Vector3,
+  rng: () => number = Math.random,
+): ParabotDebrisBody {
+  piece.mesh.castShadow = true;
+  piece.mesh.receiveShadow = true;
+  piece.mesh.geometry.computeBoundingBox();
+  const bb = piece.mesh.geometry.boundingBox;
+
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  piece.worldMatrix.decompose(pos, quat, scl);
+  const floorRadius = Math.max(
+    0.03,
+    (bb ? Math.max(Math.abs(bb.min.y), (bb.max.y - bb.min.y) * 0.35) : 0.06) * Math.abs(scl.y),
+  );
+
+  // Assembler returns debris meshes with matrixAutoUpdate = false; re-enable so TRS drives matrixWorld.
+  piece.mesh.matrixAutoUpdate = true;
+  piece.mesh.position.copy(pos);
+  piece.mesh.quaternion.copy(quat);
+  piece.mesh.scale.copy(scl);
+  piece.mesh.updateMatrix();
+  piece.mesh.updateMatrixWorld(true);
+
+  const outward = pos.clone().sub(center);
+  outward.y = 0;
+  if (outward.lengthSq() < 1e-4) outward.set((rng() - 0.5) * 2, 0, 1);
+  outward.normalize();
+  const speed = 1.2 + rng() * 1.1;
+  const velocity = outward.multiplyScalar(speed);
+  velocity.y = 1.4 + rng() * 0.9;
+
+  const angularVel = new THREE.Vector3((rng() - 0.5) * 8, (rng() - 0.5) * 7, (rng() - 0.5) * 8);
+  return { piece, velocity, angularVel, floorRadius, settled: false, age: 0 };
+}
+
+/** Steps one detached debris body under gravity with bounce and settling onto `y = 0`. */
+export function stepParabotDebrisBody(body: ParabotDebrisBody, dt: number): void {
+  if (body.settled) return;
+  body.age += dt;
+  body.velocity.y -= 9.81 * dt;
+  body.piece.mesh.position.addScaledVector(body.velocity, dt);
+
+  _debrisStepEuler.set(body.angularVel.x * dt, body.angularVel.y * dt, body.angularVel.z * dt);
+  _debrisStepQuat.setFromEuler(_debrisStepEuler);
+  body.piece.mesh.quaternion.premultiply(_debrisStepQuat);
+
+  if (body.piece.mesh.position.y < body.floorRadius) {
+    body.piece.mesh.position.y = body.floorRadius;
+    if (Math.abs(body.velocity.y) > 0.35) {
+      body.velocity.y = -body.velocity.y * 0.32;
+      body.velocity.x *= 0.68;
+      body.velocity.z *= 0.68;
+      body.angularVel.multiplyScalar(0.55);
+    } else {
+      body.velocity.y = 0;
+      body.velocity.x *= 0.78;
+      body.velocity.z *= 0.78;
+      body.angularVel.multiplyScalar(0.7);
+      if (body.velocity.lengthSq() < 0.002 && body.angularVel.lengthSq() < 0.02) {
+        body.settled = true;
+      }
+    }
+  }
+  body.piece.mesh.updateMatrix();
 }
 
 interface ColliderVisual {
@@ -196,7 +274,7 @@ export function mountParabotEditor(
   let playbackSpeed = 1.0;
   let assembleSeq = 0;
   let lastDetachSummary = 'Click any armor plate or limb in Damage Preview to pop it off.';
-  const activeDebris: ActiveDebrisBody[] = [];
+  const activeDebris: ParabotDebrisBody[] = [];
   const colliderVisuals: ColliderVisual[] = [];
 
   container.innerHTML = `
@@ -595,36 +673,10 @@ export function mountParabotEditor(
     if (!currentModel) return;
     const center = new THREE.Vector3(0, currentModel.family === 'hexapod-bug' ? 0.35 : 0.9, 0);
     for (const piece of pieces) {
-      piece.mesh.castShadow = true;
-      piece.mesh.receiveShadow = true;
-      piece.mesh.geometry.computeBoundingBox();
-      const bb = piece.mesh.geometry.boundingBox;
-      const floorRadius = bb ? Math.max(0.03, Math.abs(bb.min.y)) : 0.06;
-
-      const pos = new THREE.Vector3();
-      const quat = new THREE.Quaternion();
-      const scl = new THREE.Vector3();
-      piece.worldMatrix.decompose(pos, quat, scl);
-      piece.mesh.position.copy(pos);
-      piece.mesh.quaternion.copy(quat);
-      piece.mesh.scale.copy(scl);
+      const body = createParabotDebrisBody(piece, center);
       debrisGroup.add(piece.mesh);
-
-      const outward = pos.clone().sub(center);
-      outward.y = 0;
-      if (outward.lengthSq() < 1e-4) outward.set((Math.random() - 0.5) * 2, 0, 1);
-      outward.normalize();
-      const speed = 1.2 + Math.random() * 1.1;
-      const velocity = outward.multiplyScalar(speed);
-      velocity.y = 1.4 + Math.random() * 0.9;
-
-      const angularVel = new THREE.Vector3(
-        (Math.random() - 0.5) * 8,
-        (Math.random() - 0.5) * 7,
-        (Math.random() - 0.5) * 8,
-      );
-
-      activeDebris.push({ piece, velocity, angularVel, floorRadius, settled: false, age: 0 });
+      piece.mesh.updateMatrixWorld(true);
+      activeDebris.push(body);
     }
   }
 
@@ -1280,8 +1332,6 @@ export function mountParabotEditor(
   let disposed = false;
   let rafId = 0;
   let lastTs = performance.now();
-  const _dQuat = new THREE.Quaternion();
-  const _dEuler = new THREE.Euler();
 
   function tick(ts: number): void {
     if (disposed) return;
@@ -1300,32 +1350,7 @@ export function mountParabotEditor(
 
     // Step detached debris pieces under gravity with bounce & floor settling on y = 0
     for (const body of activeDebris) {
-      if (body.settled) continue;
-      body.age += dt;
-      body.velocity.y -= 9.81 * dt;
-      body.piece.mesh.position.addScaledVector(body.velocity, dt);
-
-      _dEuler.set(body.angularVel.x * dt, body.angularVel.y * dt, body.angularVel.z * dt);
-      _dQuat.setFromEuler(_dEuler);
-      body.piece.mesh.quaternion.premultiply(_dQuat);
-
-      if (body.piece.mesh.position.y < body.floorRadius) {
-        body.piece.mesh.position.y = body.floorRadius;
-        if (Math.abs(body.velocity.y) > 0.35) {
-          body.velocity.y = -body.velocity.y * 0.32;
-          body.velocity.x *= 0.68;
-          body.velocity.z *= 0.68;
-          body.angularVel.multiplyScalar(0.55);
-        } else {
-          body.velocity.y = 0;
-          body.velocity.x *= 0.78;
-          body.velocity.z *= 0.78;
-          body.angularVel.multiplyScalar(0.7);
-          if (body.velocity.lengthSq() < 0.002 && body.angularVel.lengthSq() < 0.02) {
-            body.settled = true;
-          }
-        }
-      }
+      stepParabotDebrisBody(body, dt);
     }
 
     updateColliderOverlayTransforms();

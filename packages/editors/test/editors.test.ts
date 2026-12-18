@@ -8,10 +8,16 @@ import {
 } from '../src/motion-cloth-lab.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AnimationMixer, BoxGeometry, BufferAttribute, BufferGeometry, MeshStandardMaterial, Skeleton, Vector3 } from 'three';
+import { AnimationMixer, BoxGeometry, BufferAttribute, BufferGeometry, MeshStandardMaterial, Quaternion, Skeleton, Vector3 } from 'three';
 import { DEFAULT_FX_SPEC, normalizeFxSpec } from '../src/fx-editor.js';
 import { DEFAULT_PREFAB_SPEC } from '../src/prefab-editor.js';
-import { defineParabotEditorElement, mountParabotEditor } from '../src/parabot-editor.js';
+import {
+  createParabotDebrisBody,
+  defineParabotEditorElement,
+  mountParabotEditor,
+  stepParabotDebrisBody,
+} from '../src/parabot-editor.js';
+import { assembleParabot, createDefaultRecipe, loadBundledStarterKits } from '@asset-studio/parabot';
 import {
   applyHatCrownTuck,
   mountWardrobeOnHuman,
@@ -549,6 +555,47 @@ describe('Parabot Editor & zero-server embed bundle', () => {
       };
       expect(manifest.bundles?.['parabot-editor']?.js).toBe('parabot-editor.bundle.mjs');
       expect(manifest.bundles?.['parabot-editor']?.css).toBe('parabot-editor.css');
+    }
+  });
+
+  it('detaches head on biped-bot and hexapod-bug and updates debris matrixWorld through tumble & floor settle (regression R11942-2)', async () => {
+    const catalog = loadBundledStarterKits();
+    for (const family of ['biped-bot', 'hexapod-bug'] as const) {
+      const recipe = createDefaultRecipe(family, catalog, { id: `debris-sim-${family}` });
+      const model = await assembleParabot(recipe, catalog);
+      try {
+        const res = model.detachPart('head');
+        expect(res.debris.length).toBeGreaterThan(0);
+
+        const center = new Vector3(0, family === 'hexapod-bug' ? 0.35 : 0.9, 0);
+        const body = createParabotDebrisBody(res.debris[0], center, () => 0.7);
+        expect(body.piece.mesh.matrixAutoUpdate).toBe(true);
+
+        const startPos = new Vector3();
+        const startQuat = new Quaternion();
+        const startScl = new Vector3();
+        body.piece.mesh.updateMatrixWorld(true);
+        body.piece.mesh.matrixWorld.decompose(startPos, startQuat, startScl);
+
+        for (let frame = 0; frame < 360; frame++) {
+          stepParabotDebrisBody(body, 1 / 60);
+        }
+        body.piece.mesh.updateMatrixWorld(true);
+
+        const endPos = new Vector3();
+        const endQuat = new Quaternion();
+        const endScl = new Vector3();
+        body.piece.mesh.matrixWorld.decompose(endPos, endQuat, endScl);
+
+        expect(endPos.distanceTo(startPos)).toBeGreaterThan(0.2);
+        expect(endQuat.angleTo(startQuat)).toBeGreaterThan(0.1);
+        expect(body.settled).toBe(true);
+        expect(Math.abs(endPos.y - body.floorRadius)).toBeLessThan(1e-3);
+
+        for (const d of res.debris) d.mesh.geometry.dispose();
+      } finally {
+        model.dispose();
+      }
     }
   });
 });

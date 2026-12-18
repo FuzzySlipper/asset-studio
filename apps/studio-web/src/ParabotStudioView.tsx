@@ -72,6 +72,9 @@ export function ParabotStudioView({
   onToast,
 }: ParabotStudioViewProps) {
   const hostRef = useRef<ParabotEditorElementLike | null>(null);
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const loadedRecipeKeyRef = useRef<string>('');
   const [editorReady, setEditorReady] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -98,7 +101,14 @@ export function ParabotStudioView({
     [parabotAssets, selectedAssetId],
   );
 
-  // Wire custom element lifecycle events
+  // Stable primitive key so notification/toast rerenders or records array churn never reload the open recipe.
+  const activeAssetKey = activeAsset
+    ? `${projectId}::${activeAsset.assetId}::${activeAsset.file.mount}::${activeAsset.file.mountPath}`
+    : '';
+  const activeAssetRef = useRef<ParabotRecipeAsset | null>(activeAsset);
+  activeAssetRef.current = activeAsset;
+
+  // Wire custom element lifecycle events once (reads latest onToast via ref)
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
@@ -123,7 +133,7 @@ export function ParabotStudioView({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setDirty(false);
       setStatusNote(`Exported ${recipe.id || 'parabot'}.recipe.json`);
-      onToast(`Saved ${recipe.id || 'parabot'}.recipe.json (downloaded + copied to clipboard)`);
+      onToastRef.current(`Saved ${recipe.id || 'parabot'}.recipe.json (downloaded + copied to clipboard)`);
     };
     el.addEventListener('as:ready', onReady);
     el.addEventListener('as:change', onChange);
@@ -134,17 +144,23 @@ export function ParabotStudioView({
       el.removeEventListener('as:change', onChange);
       el.removeEventListener('as:save', onSave);
     };
-  }, [onToast]);
+  }, []);
 
-  // Load selected project recipe into <as-parabot-editor>
+  // Load selected project recipe into <as-parabot-editor> strictly when (projectId, activeAssetKey) changes
   useEffect(() => {
-    if (!editorReady || !activeAsset) return;
+    if (!editorReady) return;
+    if (!activeAssetKey) {
+      loadedRecipeKeyRef.current = '';
+      return;
+    }
+    if (loadedRecipeKeyRef.current === activeAssetKey) return;
+    const targetAsset = activeAssetRef.current;
     const ed = hostRef.current?.editor;
-    if (!ed) return;
+    if (!targetAsset || !ed) return;
     let cancelled = false;
     setLoading(true);
-    setStatusNote(`Loading ${activeAsset.file.path}…`);
-    void fetch(mediaUrl(projectId, activeAsset.file), { cache: 'no-cache' })
+    setStatusNote(`Loading ${targetAsset.file.path}…`);
+    void fetch(mediaUrl(projectId, targetAsset.file), { cache: 'no-cache' })
       .then(async (res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const parsed = (await res.json()) as ParabotRecipe;
@@ -153,14 +169,15 @@ export function ParabotStudioView({
         }
         if (cancelled) return;
         await ed.setRecipe(parsed);
+        loadedRecipeKeyRef.current = activeAssetKey;
         setDirty(false);
-        setStatusNote(`Loaded ${activeAsset.file.path}`);
+        setStatusNote(`Loaded ${targetAsset.file.path}`);
       })
       .catch((err) => {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : String(err);
         setStatusNote(`Load failed: ${msg}`);
-        onToast(`Failed to load Parabot recipe: ${msg}`);
+        onToastRef.current(`Failed to load Parabot recipe: ${msg}`);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -168,7 +185,7 @@ export function ParabotStudioView({
     return () => {
       cancelled = true;
     };
-  }, [editorReady, activeAsset, projectId, onToast]);
+  }, [editorReady, projectId, activeAssetKey]);
 
   async function handleLoadProjectKit(baseUrl: string): Promise<void> {
     if (!baseUrl) return;

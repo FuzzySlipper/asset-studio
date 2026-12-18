@@ -117,6 +117,9 @@ interface DecodedMeshData {
   skinWeights: Float32Array; // 4 floats per vertex
   partIds: Float32Array | null;
   indices: Uint32Array;
+  skinBoneIdxByName: Map<string, number> | null;
+  skinJointCount: number;
+  skinBindingError?: string;
 }
 
 interface GltfAccessor {
@@ -266,7 +269,29 @@ function extractLiveMeshData(sm: SkinnedMesh): DecodedMeshData {
     for (let i = 0; i < count; i++) indices[i] = i;
   }
 
-  return { name: sm.name, vertexCount: count, positions, skinIndices0, skinWeights, partIds, indices };
+  let skinBoneIdxByName: Map<string, number> | null = null;
+  let skinJointCount = 0;
+  let skinBindingError: string | undefined;
+  if (sm.skeleton && sm.skeleton.bones.length > 0) {
+    skinBoneIdxByName = new Map<string, number>();
+    sm.skeleton.bones.forEach((b, idx) => skinBoneIdxByName!.set(b.name, idx));
+    skinJointCount = sm.skeleton.bones.length;
+  } else {
+    skinBindingError = 'has no bound skeleton';
+  }
+
+  return {
+    name: sm.name,
+    vertexCount: count,
+    positions,
+    skinIndices0,
+    skinWeights,
+    partIds,
+    indices,
+    skinBoneIdxByName,
+    skinJointCount,
+    skinBindingError,
+  };
 }
 
 export interface ValidateParabotGlbOptions {
@@ -285,6 +310,7 @@ export interface ValidateParabotGlbOptions {
 interface GltfNodeRaw {
   name?: string;
   mesh?: number;
+  skin?: number;
   children?: number[];
   matrix?: number[];
   translation?: [number, number, number];
@@ -344,14 +370,30 @@ function extractGlbMeshes(glb: ArrayBuffer): {
   const nodes = (json.nodes as GltfNodeRaw[]) ?? [];
   const nodeWorldMatrices = computeGltfNodeWorldMatrices(nodes);
   const skins = (json.skins as Array<{ joints?: number[] }>) ?? [];
+
+  const skinBoneMaps: Array<Map<string, number>> = skins.map((sk) => {
+    const map = new Map<string, number>();
+    if (Array.isArray(sk?.joints)) {
+      sk.joints.forEach((nodeIdx, jointIdx) => {
+        const n = nodes[nodeIdx]?.name;
+        if (n) map.set(n, jointIdx);
+      });
+    }
+    return map;
+  });
+
   const boneIndexByName = new Map<string, number>();
   const boneWorldMatrixByName = new Map<string, Matrix4>();
-  if (skins.length > 0 && Array.isArray(skins[0].joints)) {
-    skins[0].joints.forEach((nodeIdx, jointIdx) => {
+  for (let sIdx = 0; sIdx < skins.length; sIdx++) {
+    const sk = skins[sIdx];
+    if (!Array.isArray(sk?.joints)) continue;
+    sk.joints.forEach((nodeIdx, jointIdx) => {
       const n = nodes[nodeIdx]?.name;
       if (n) {
-        boneIndexByName.set(n, jointIdx);
-        boneWorldMatrixByName.set(n, nodeWorldMatrices[nodeIdx] ?? new Matrix4());
+        if (sIdx === 0 || !boneIndexByName.has(n)) boneIndexByName.set(n, jointIdx);
+        if (!boneWorldMatrixByName.has(n)) {
+          boneWorldMatrixByName.set(n, nodeWorldMatrices[nodeIdx] ?? new Matrix4());
+        }
       }
     });
   }
@@ -362,10 +404,16 @@ function extractGlbMeshes(glb: ArrayBuffer): {
       primitives?: Array<{ attributes?: Record<string, number>; indices?: number }>;
     }>) ?? [];
 
+  const nodesByMesh = new Map<number, GltfNodeRaw[]>();
   const nodeNameByMesh = new Map<number, string>();
   for (const n of nodes) {
-    if (n.mesh !== undefined && n.name) {
-      nodeNameByMesh.set(n.mesh, n.name);
+    if (n.mesh !== undefined) {
+      const list = nodesByMesh.get(n.mesh) ?? [];
+      list.push(n);
+      nodesByMesh.set(n.mesh, list);
+      if (n.name && !nodeNameByMesh.has(n.mesh)) {
+        nodeNameByMesh.set(n.mesh, n.name);
+      }
     }
   }
 
@@ -403,7 +451,53 @@ function extractGlbMeshes(glb: ArrayBuffer): {
       for (let i = 0; i < vertexCount; i++) indices[i] = i;
     }
 
-    meshesByName.set(name, { name, vertexCount, positions, skinIndices0, skinWeights, partIds, indices });
+    // Validate the actual glTF node(s) drawing this mesh have a valid skin binding and capture that skin's joint table
+    const refNodes = nodesByMesh.get(mIdx) ?? [];
+    let skinBoneIdxByName: Map<string, number> | null = null;
+    let skinJointCount = 0;
+    let skinBindingError: string | undefined;
+
+    if (refNodes.length === 0) {
+      skinBindingError = 'is not referenced by any glTF node';
+    } else {
+      let resolvedSkinIdx: number | null = null;
+      for (const rn of refNodes) {
+        if (rn.skin === undefined || !Number.isInteger(rn.skin) || rn.skin < 0 || rn.skin >= skins.length) {
+          skinBindingError = `node "${rn.name ?? name}" has no valid skin binding (node.skin=${String(rn.skin)})`;
+          resolvedSkinIdx = null;
+          break;
+        }
+        const skJoints = skins[rn.skin]?.joints;
+        if (!Array.isArray(skJoints) || skJoints.length === 0) {
+          skinBindingError = `node "${rn.name ?? name}" binds to empty skin ${rn.skin}`;
+          resolvedSkinIdx = null;
+          break;
+        }
+        if (resolvedSkinIdx !== null && resolvedSkinIdx !== rn.skin) {
+          skinBindingError = `is referenced by multiple nodes with conflicting skin indices (${resolvedSkinIdx} vs ${rn.skin})`;
+          resolvedSkinIdx = null;
+          break;
+        }
+        resolvedSkinIdx = rn.skin;
+      }
+      if (resolvedSkinIdx !== null) {
+        skinBoneIdxByName = skinBoneMaps[resolvedSkinIdx];
+        skinJointCount = skins[resolvedSkinIdx].joints!.length;
+      }
+    }
+
+    meshesByName.set(name, {
+      name,
+      vertexCount,
+      positions,
+      skinIndices0,
+      skinWeights,
+      partIds,
+      indices,
+      skinBoneIdxByName,
+      skinJointCount,
+      skinBindingError,
+    });
   });
 
   const animations = Array.isArray(json.animations) ? json.animations : [];
@@ -819,16 +913,30 @@ async function runCoreValidation(params: {
   for (const set of auditMeshSets) {
     const prefix = set.source === 'glb' ? 'GLB_' : '';
 
-    // 3a. Per-mesh rigid weights, exact integer _PARABOT_PART_ID, and per-triangle homogeneity
+    // 3a. Per-mesh skin binding, rigid weights, exact integer _PARABOT_PART_ID, and per-triangle homogeneity
     for (const m of set.meshesByName.values()) {
+      if (!m.skinBoneIdxByName) {
+        err(
+          `${prefix}MISSING_SKIN_BINDING`,
+          `Mesh "${m.name}" (${set.source}) ${m.skinBindingError ?? 'has no valid skin binding'}`,
+        );
+      }
       if (!m.partIds) {
         err(`${prefix}MISSING_PART_ID_ATTR`, `Mesh "${m.name}" (${set.source}) missing _PARABOT_PART_ID attribute`);
       }
       let reportedNonRigid = false;
+      let reportedOobJoint = false;
       let reportedNonIntPid = false;
       let reportedUnknownPid = false;
 
       for (let i = 0; i < m.vertexCount; i++) {
+        if (!reportedOobJoint && m.skinBoneIdxByName && (m.skinIndices0[i] < 0 || m.skinIndices0[i] >= m.skinJointCount)) {
+          err(
+            `${prefix}INVALID_JOINT_INDEX`,
+            `Vertex ${i} on "${m.name}" (${set.source}) references joint index ${m.skinIndices0[i]} outside bound skin joint range [0..${m.skinJointCount})`,
+          );
+          reportedOobJoint = true;
+        }
         const w0 = m.skinWeights[i * 4 + 0];
         const w1 = m.skinWeights[i * 4 + 1];
         const w2 = m.skinWeights[i * 4 + 2];
@@ -902,9 +1010,8 @@ async function runCoreValidation(params: {
       }
     }
 
-    // 3b. Per-slice exact vertex partId (exact integer, zero rounding), bone ownership, and index containment
+    // 3b. Per-slice exact vertex partId (exact integer, zero rounding), per-mesh skin bone ownership, and index containment
     for (const part of manifest.parts) {
-      const expectedBoneIdx = set.boneIdxByName.get(part.bone);
       for (const sl of part.slices) {
         const m = set.meshesByName.get(sl.meshName);
         if (!m) {
@@ -914,6 +1021,14 @@ async function runCoreValidation(params: {
             { partId: part.partId },
           );
           continue;
+        }
+        const expectedBoneIdx = m.skinBoneIdxByName?.get(part.bone);
+        if (m.skinBoneIdxByName && expectedBoneIdx === undefined) {
+          err(
+            `${prefix}SLICE_BONE_MISSING_IN_SKIN`,
+            `partId ${part.partId} (${part.slot}) bone "${part.bone}" is absent from mesh "${m.name}"'s bound skin (${set.source})`,
+            { partId: part.partId },
+          );
         }
         if (sl.vertexStart + sl.vertexCount > m.vertexCount) {
           err(
@@ -1037,9 +1152,32 @@ async function runCoreValidation(params: {
   }
 
   for (const part of manifest.parts) {
-    if (!part.socket || part.kind === 'stump') continue;
+    const slotSpec = family.slots[part.slot];
+    const isSlottedPart = part.kind === 'structural' || part.kind === 'armor' || part.kind === 'weapon';
+    const expectedSocket = part.socket ?? (isSlottedPart ? slotSpec?.attachTo : undefined);
+    if (!expectedSocket) continue;
+
+    if (!part.socket) {
+      err(
+        'MISSING_MOUNT_SOCKET',
+        `Part "${part.slot}" (partId=${part.partId}) is missing required mount socket "${expectedSocket}"`,
+        { partId: part.partId, socket: expectedSocket },
+      );
+      continue;
+    }
+
     const sock = manifest.sockets[part.socket];
-    if (!sock) continue;
+    if (!sock) {
+      err(
+        'MISSING_MOUNT_SOCKET',
+        `Part "${part.slot}" (partId=${part.partId}) references unresolved mount socket "${part.socket}" absent from manifest.sockets`,
+        { partId: part.partId, socket: part.socket },
+      );
+      continue;
+    }
+
+    if (part.kind === 'stump') continue;
+
     const sockPt = new Vector3(sock.worldPosition[0], sock.worldPosition[1], sock.worldPosition[2]);
     const childTris = trisByPartId.get(part.partId) ?? [];
 
@@ -1057,8 +1195,15 @@ async function runCoreValidation(params: {
 
     // 4b. Check TRUE surface-to-surface triangle interface sealing between parent side and child side!
     const parentPart = partBySlot.get(sock.ownerSlot);
-    const parentTris: WorldTri[] = [];
-    if (parentPart) parentTris.push(...(trisByPartId.get(parentPart.partId) ?? []));
+    if (!parentPart) {
+      err(
+        'MISSING_SOCKET_OWNER',
+        `Mount socket "${part.socket}" declares ownerSlot "${sock.ownerSlot}" which is absent from manifest.parts`,
+        { partId: part.partId, socket: part.socket },
+      );
+      continue;
+    }
+    const parentTris: WorldTri[] = [...(trisByPartId.get(parentPart.partId) ?? [])];
 
     if (part.kind !== 'joint_proximal') {
       const jp = jointProxBySocket.get(part.socket);

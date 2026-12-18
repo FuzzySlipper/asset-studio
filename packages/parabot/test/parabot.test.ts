@@ -1244,4 +1244,72 @@ def BUILD():
       }
     }
   });
+
+  it('rejects missing mount sockets and unskinned mesh nodes in standalone GLB validation (regressions R11942-1, R11942-4)', async () => {
+    const repackGlb = (jsonObj: Record<string, unknown>, bin: Uint8Array): ArrayBuffer => {
+      const jsonRaw = Buffer.from(JSON.stringify(jsonObj), 'utf8');
+      const jsonPad = (4 - (jsonRaw.length % 4)) % 4;
+      const jsonChunkLen = jsonRaw.length + jsonPad;
+      const binPad = (4 - (bin.byteLength % 4)) % 4;
+      const binChunkLen = bin.byteLength + binPad;
+      const total = 12 + 8 + jsonChunkLen + 8 + binChunkLen;
+      const out = new Uint8Array(total);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, 0x46546c67, true);
+      dv.setUint32(4, 2, true);
+      dv.setUint32(8, total, true);
+      dv.setUint32(12, jsonChunkLen, true);
+      dv.setUint32(16, 0x4e4f534a, true);
+      out.set(jsonRaw, 20);
+      for (let i = 0; i < jsonPad; i++) out[20 + jsonRaw.length + i] = 0x20;
+      const binOff = 20 + jsonChunkLen;
+      dv.setUint32(binOff, binChunkLen, true);
+      dv.setUint32(binOff + 4, 0x004e4942, true);
+      out.set(bin, binOff + 8);
+      return out.buffer;
+    };
+
+    const browserCatalog = loadBundledStarterKits();
+    const recipe = createDefaultRecipe('biped-bot', browserCatalog, { id: 'reg-11942-bot' });
+    const bot = await assembleParabot(recipe, browserCatalog);
+    try {
+      const clips = await buildBuiltinClipsForParabot(bot);
+      bot.skeleton.pose();
+      bot.root.updateMatrixWorld(true);
+      const exported = await exportParabotGLB(bot, { exportMode: 'merged', animations: clips });
+
+      // Sanity: unmodified animated GLB passes full validation + motion audit
+      const okReport = await validateParabotGlb(exported.glb, { rig: 'mixamo-22', runMotionAudit: true });
+      expect(okReport.ok).toBe(true);
+
+      // R11942-1: Deleting the referenced 'waist' socket from asset.extras.parabot must fail seam validation
+      const parsed1 = parseGlbBinary(exported.glb);
+      const json1 = structuredClone(parsed1.json) as {
+        asset?: { extras?: { parabot?: { sockets?: Record<string, unknown> } } };
+      };
+      delete json1.asset!.extras!.parabot!.sockets!.waist;
+      const missingSockGlb = repackGlb(json1 as unknown as Record<string, unknown>, parsed1.bin);
+      const sockReport = await validateParabotGlb(missingSockGlb, { runMotionAudit: false });
+      expect(sockReport.ok).toBe(false);
+      expect(sockReport.issues.some((i) => i.code === 'MISSING_MOUNT_SOCKET' && i.socket === 'waist')).toBe(true);
+
+      // R11942-4: Removing node.skin from parabot_opaque while keeping skins[0] must fail skin binding validation
+      const parsed2 = parseGlbBinary(exported.glb);
+      const json2 = structuredClone(parsed2.json) as {
+        nodes?: Array<{ name?: string; mesh?: number; skin?: number }>;
+        meshes?: Array<{ name?: string }>;
+      };
+      const opaqueMeshIdx = json2.meshes!.findIndex((m) => m.name === 'parabot_opaque');
+      expect(opaqueMeshIdx).toBeGreaterThanOrEqual(0);
+      const opaqueNode = json2.nodes!.find((n) => n.mesh === opaqueMeshIdx)!;
+      expect(opaqueNode).toBeDefined();
+      delete opaqueNode.skin;
+      const unskinnedGlb = repackGlb(json2 as unknown as Record<string, unknown>, parsed2.bin);
+      const skinReport = await validateParabotGlb(unskinnedGlb, { rig: 'mixamo-22', runMotionAudit: true });
+      expect(skinReport.ok).toBe(false);
+      expect(skinReport.issues.some((i) => i.code === 'GLB_MISSING_SKIN_BINDING')).toBe(true);
+    } finally {
+      bot.dispose();
+    }
+  });
 });
