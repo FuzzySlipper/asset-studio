@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { unzlibSync } from 'fflate';
 import {
   AnimationClip,
   Color,
@@ -940,6 +941,181 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
       impEquidWarped.dispose();
       impAvianBase.dispose();
       impAvianWarped.dispose();
+    }
+  });
+
+  it('normalizes flipY base paint alignment and preserves emissiveMap DataTextures in headless patterned exportGLB (R11910-10, R11910-11)', async () => {
+    // 64x64 asymmetric base texture: top rows (0..31) pure RED, bottom rows (32..63) pure BLUE, with flipY=true.
+    // Live Three.js WebGL sampling with flipY=true samples BLUE at v=0 and RED at v=1, so the exported
+    // glTF PNG (flipY=false) must start BLUE at row 0 and end RED at row 63!
+    const w = 64;
+    const h = 64;
+    const baseData = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const isTop = y < h / 2;
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        baseData[off] = isTop ? 220 : 30;
+        baseData[off + 1] = 40;
+        baseData[off + 2] = isTop ? 30 : 220;
+        baseData[off + 3] = 255;
+      }
+    }
+    const baseTex = new DataTexture(baseData, w, h, RGBAFormat, UnsignedByteType);
+    baseTex.flipY = true;
+
+    const emissiveData = new Uint8Array(16 * 16 * 4);
+    for (let i = 0; i < 16 * 16; i++) {
+      emissiveData[i * 4] = 255;
+      emissiveData[i * 4 + 1] = 170;
+      emissiveData[i * 4 + 2] = 35;
+      emissiveData[i * 4 + 3] = 255;
+    }
+    const emissiveTex = new DataTexture(emissiveData, 16, 16, RGBAFormat, UnsignedByteType);
+
+    const pack = {
+      ...buildSyntheticUnguligradeEquidPack('flipy-emissive-equid'),
+      resolveSkinMaps: () => ({
+        map: baseTex,
+        emissiveMap: emissiveTex,
+        emissive: '#ffaa22',
+        emissiveIntensity: 1.2,
+      }),
+    };
+    registerSpeciesKernel(createSpeciesKernel(pack));
+
+    // Use `solid` with a tiny countershading + `bakePattern: true` (or `spotted` with low coverage) so
+    // non-patterned top/bottom background pixels clearly prove flipY row order while emissiveMap survives!
+    const critter = createCritter({
+      species: 'flipy-emissive-equid',
+      params: {
+        'coat.pattern': 'spotted',
+        'coat.patternCoverage': 0.25,
+        'coat.countershading': 0.0,
+        'coat.markingColor': '#222222',
+      },
+    });
+
+    const decodeSimplePngRgba = (png: Uint8Array): { width: number; height: number; rgba: Uint8Array } => {
+      const dv = new DataView(png.buffer, png.byteOffset, png.byteLength);
+      const width = dv.getUint32(16, false);
+      const height = dv.getUint32(20, false);
+      let off = 8;
+      const idats: Uint8Array[] = [];
+      while (off + 8 <= png.byteLength) {
+        const len = dv.getUint32(off, false);
+        const type = String.fromCharCode(png[off + 4], png[off + 5], png[off + 6], png[off + 7]);
+        if (type === 'IDAT') idats.push(png.subarray(off + 8, off + 8 + len));
+        off += 12 + len;
+      }
+      const total = idats.reduce((s, a) => s + a.byteLength, 0);
+      const joined = new Uint8Array(total);
+      let p = 0;
+      for (const a of idats) { joined.set(a, p); p += a.byteLength; }
+      const raw = unzlibSync(joined);
+      const rgba = new Uint8Array(width * height * 4);
+      const stride = width * 4;
+      for (let y = 0; y < height; y++) {
+        rgba.set(raw.subarray(y * (1 + stride) + 1, (y + 1) * (1 + stride)), y * stride);
+      }
+      return { width, height, rgba };
+    };
+
+    try {
+      const glbBuf = await critter.exportGLB();
+      const dv = new DataView(glbBuf);
+      const jsonLen = dv.getUint32(12, true);
+      const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glbBuf, 20, jsonLen))) as {
+        materials?: Array<{
+          pbrMetallicRoughness?: { baseColorTexture?: { index?: number } };
+          emissiveTexture?: { index?: number };
+          emissiveFactor?: number[];
+        }>;
+        textures?: Array<{ source?: number }>;
+        images?: Array<{ bufferView?: number }>;
+        bufferViews?: Array<{ byteOffset?: number; byteLength?: number }>;
+      };
+      const binOff = 20 + jsonLen + 8;
+      const mat0 = doc.materials![0];
+      expect(mat0.pbrMetallicRoughness?.baseColorTexture?.index).toBeDefined();
+      expect(mat0.emissiveTexture?.index).toBeDefined();
+      expect(mat0.emissiveFactor).toBeDefined();
+      expect(mat0.emissiveFactor![0]).toBeGreaterThan(0.5);
+
+      // Extract & decode baseColor PNG: row 0 must be BLUE (flipped from bottom), row 63 must be RED (flipped from top)
+      const bctImgIdx = doc.textures![mat0.pbrMetallicRoughness!.baseColorTexture!.index!].source!;
+      const bctBv = doc.bufferViews![doc.images![bctImgIdx].bufferView!];
+      const bctPng = new Uint8Array(glbBuf, binOff + (bctBv.byteOffset ?? 0), bctBv.byteLength ?? 0);
+      const decoded = decodeSimplePngRgba(bctPng);
+      expect(decoded.width).toBe(64);
+      expect(decoded.height).toBe(64);
+      // Sample unpatterned corner texel at row 0 (top of PNG -> v=0) vs row 63 (bottom of PNG -> v=1)
+      const topR = decoded.rgba[0], topB = decoded.rgba[2];
+      const botOff = (63 * 64 + 63) * 4;
+      const botR = decoded.rgba[botOff], botB = decoded.rgba[botOff + 2];
+      expect(topB).toBeGreaterThan(topR + 100); // row 0 is BLUE
+      expect(botR).toBeGreaterThan(botB + 100); // row 63 is RED
+
+      // Emissive texture is a distinct valid PNG image
+      const emImgIdx = doc.textures![mat0.emissiveTexture!.index!].source!;
+      expect(emImgIdx).not.toBe(bctImgIdx);
+      const emBv = doc.bufferViews![doc.images![emImgIdx].bufferView!];
+      const emPng = new Uint8Array(glbBuf, binOff + (emBv.byteOffset ?? 0), emBv.byteLength ?? 0);
+      expect(Array.from(emPng.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    } finally {
+      critter.dispose();
+      baseTex.dispose();
+      emissiveTex.dispose();
+    }
+  });
+
+  it('resolves surface-derived attachment anchors against the active authored LOD surface (R11910-9)', () => {
+    const basePack = buildSyntheticUnguligradeEquidPack('lod-anchor-equid');
+    // Build a low LOD whose head/crown vertices sit ~0.04 m lower than the medium base mesh
+    const lowPos = Float32Array.from(basePack.basePositions);
+    for (let v = 0; v < basePack.skinVerts; v++) {
+      if (basePack.regions[v] === 1) {
+        lowPos[v * 3 + 1] -= 0.04;
+      }
+    }
+    const packWithLodAnchor = {
+      ...basePack,
+      anchors: {
+        ...(basePack.anchors ?? {}),
+        crown_crest: {
+          bone: 'head',
+          formula: { from: 'crown', offset: [0, 0, 0] as [number, number, number] },
+        },
+      },
+      lods: {
+        low: {
+          skinVerts: basePack.skinVerts,
+          renderVerts: basePack.renderVerts,
+          basePositions: lowPos,
+          uvMap: Uint16Array.from(basePack.uvMap),
+          uv: Float32Array.from(basePack.uv),
+          tri: Uint16Array.from(basePack.tri),
+          skinTri: Uint16Array.from(basePack.skinTri),
+          regions: Uint8Array.from(basePack.regions),
+          skinIdx4: Uint16Array.from(basePack.skinIdx4!),
+          skinW4: Float32Array.from(basePack.skinW4!),
+        },
+      },
+    };
+    registerSpeciesKernel(createSpeciesKernel(packWithLodAnchor));
+
+    const med = createCritter({ species: 'lod-anchor-equid', quality: 'medium' });
+    const low = createCritter({ species: 'lod-anchor-equid', quality: 'low' });
+    try {
+      const medCrownY = med.morph.landmarks.crown[1];
+      const lowCrownY = low.morph.landmarks.crown[1];
+      expect(medCrownY - lowCrownY).toBeGreaterThan(0.03);
+      // Low LOD anchor must match the LOW LOD's synthesized crown (NOT medium's!)
+      expect(low.anchors.crown_crest.worldPosition[1]).toBeCloseTo(lowCrownY, 3);
+      expect(med.anchors.crown_crest.worldPosition[1]).toBeCloseTo(medCrownY, 3);
+    } finally {
+      med.dispose();
+      low.dispose();
     }
   });
 });

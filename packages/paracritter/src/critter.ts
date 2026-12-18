@@ -344,6 +344,16 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     appliedLifeDeltas.clear();
   }
 
+  function flipRgbaRowsVertical(src: Uint8Array, w: number, h: number): Uint8Array {
+    const out = new Uint8Array(w * h * 4);
+    const stride = w * 4;
+    for (let y = 0; y < h; y++) {
+      const srcOff = (h - 1 - y) * stride;
+      out.set(src.subarray(srcOff, srcOff + stride), y * stride);
+    }
+    return out;
+  }
+
   function extractBaseTextureRgba(tex: Texture | null): { width: number; height: number; rgba: Uint8Array } | null {
     if (!tex) return null;
     const img = tex.image as
@@ -357,13 +367,18 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     const h = Number((img as { height?: number }).height || 0);
     if (w <= 0 || h <= 0) return null;
 
+    // Normalize into glTF 2.0 PNG row order (v=0 at row 0, matching GLTFExporter's flipY handling, R11910-10).
+    const normalizeFlipY = (buf: Uint8Array): Uint8Array =>
+      tex.flipY ? flipRgbaRowsVertical(buf, w, h) : buf;
+
     // Headless & browser DataTexture / raw RGBA buffer
     const rawData = (img as { data?: ArrayBufferView }).data;
     if (rawData && rawData.byteLength >= w * h * 4) {
+      const copied = Uint8Array.from(new Uint8Array(rawData.buffer, rawData.byteOffset, w * h * 4));
       return {
         width: w,
         height: h,
-        rgba: Uint8Array.from(new Uint8Array(rawData.buffer, rawData.byteOffset, w * h * 4)),
+        rgba: normalizeFlipY(copied),
       };
     }
 
@@ -375,6 +390,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       const ctx = canvas.getContext('2d');
       if (ctx) {
         try {
+          if (tex.flipY) {
+            ctx.translate(0, h);
+            ctx.scale(1, -1);
+          }
           ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
           const id = ctx.getImageData(0, 0, w, h);
           return { width: w, height: h, rgba: Uint8Array.from(id.data) };

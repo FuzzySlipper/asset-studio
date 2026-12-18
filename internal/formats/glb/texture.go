@@ -272,11 +272,49 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 	doc["textures"] = textures
 
 	targetMatIdx := binding.matIdx
+	assignDefaultPrimitives := false
 	if targetMatIdx < 0 {
+		// Check whether existing primitives reference material 0 or omit `material` (implicit default material).
+		meshes, _ := doc["meshes"].([]any)
+		anyPrimReferencesMat0 := false
+		anyPrimOmitsMaterial := false
+		for _, rawMesh := range meshes {
+			mObj, ok := rawMesh.(map[string]any)
+			if !ok {
+				continue
+			}
+			prims, _ := mObj["primitives"].([]any)
+			for _, rawPrim := range prims {
+				pObj, ok := rawPrim.(map[string]any)
+				if !ok {
+					continue
+				}
+				if mIdx, hasMat := pObj["material"].(float64); hasMat {
+					if int(mIdx) == 0 {
+						anyPrimReferencesMat0 = true
+					}
+				} else {
+					anyPrimOmitsMaterial = true
+				}
+			}
+		}
 		if len(materials) == 0 {
 			materials = []any{map[string]any{"pbrMetallicRoughness": map[string]any{}}}
+			targetMatIdx = 0
+			assignDefaultPrimitives = anyPrimOmitsMaterial
+		} else if anyPrimOmitsMaterial && !anyPrimReferencesMat0 {
+			// Allocate a dedicated material for default-material primitives without mutating unrelated materials.
+			targetMatIdx = len(materials)
+			materials = append(materials, map[string]any{"pbrMetallicRoughness": map[string]any{}})
+			assignDefaultPrimitives = true
+		} else if anyPrimOmitsMaterial {
+			// Some primitives omit `material` while others already reference material 0: bind fresh material to omitted primitives.
+			targetMatIdx = len(materials)
+			materials = append(materials, map[string]any{"pbrMetallicRoughness": map[string]any{}})
+			assignDefaultPrimitives = true
+		} else {
+			targetMatIdx = 0
 		}
-		targetMatIdx = 0
 	}
 	matObj, ok := materials[targetMatIdx].(map[string]any)
 	if !ok {
@@ -294,6 +332,28 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 	}
 	pbr["baseColorTexture"] = bctObj
 	doc["materials"] = materials
+
+	// R11910-8: bind newly created paint material onto mesh primitives that omitted `material`
+	// so the primitive renders the baked/applied albedo instead of glTF's implicit untextured default.
+	if assignDefaultPrimitives {
+		meshes, _ := doc["meshes"].([]any)
+		for _, rawMesh := range meshes {
+			mObj, ok := rawMesh.(map[string]any)
+			if !ok {
+				continue
+			}
+			prims, _ := mObj["primitives"].([]any)
+			for _, rawPrim := range prims {
+				pObj, ok := rawPrim.(map[string]any)
+				if !ok {
+					continue
+				}
+				if _, hasMat := pObj["material"]; !hasMat {
+					pObj["material"] = targetMatIdx
+				}
+			}
+		}
+	}
 
 	newJSON, err := json.Marshal(doc)
 	if err != nil {

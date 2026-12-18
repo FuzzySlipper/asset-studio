@@ -285,4 +285,48 @@ func TestBaseColorBindingIsolationAndMissingPaintReporting(t *testing.T) {
 	if !bytes.Equal(extAlbedo, albedoPNG) {
 		t.Fatalf("extracted baseColor does not match replacement PNG")
 	}
+
+	// Case 3 (R11910-8): GLB whose mesh primitive has TEXCOORD_0 but omits `material` (implicit default material).
+	// ReplaceBaseColorPNG must assign the newly created material to that primitive so it renders the paint!
+	defaultMatDoc := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"buffers":     []any{map[string]any{"byteLength": 16}},
+		"bufferViews": []any{map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": 16}},
+		"meshes": []any{
+			map[string]any{
+				"primitives": []any{
+					map[string]any{
+						"attributes": map[string]any{"POSITION": 0, "TEXCOORD_0": 0},
+						// intentionally omits "material"
+					},
+				},
+			},
+		},
+	}
+	defaultMatGLB := buildCustomDocGLB(t, defaultMatDoc, make([]byte, 16))
+	paintedDefault, defInfo, err := ReplaceBaseColorPNG(defaultMatGLB, albedoPNG, true)
+	if err != nil {
+		t.Fatalf("ReplaceBaseColorPNG on default-material primitive GLB failed: %v", err)
+	}
+	jc3, _, err := splitGLBChunks(paintedDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc3 map[string]any
+	if err := json.Unmarshal(jc3, &doc3); err != nil {
+		t.Fatal(err)
+	}
+	prim0 := doc3["meshes"].([]any)[0].(map[string]any)["primitives"].([]any)[0].(map[string]any)
+	primMatFloat, hasMat := prim0["material"].(float64)
+	if !hasMat {
+		t.Fatalf("expected primitive to be assigned the new paint material, but `material` field remained absent")
+	}
+	if int(primMatFloat) != defInfo.MaterialIndex {
+		t.Fatalf("expected primitive material %d, got %d", defInfo.MaterialIndex, int(primMatFloat))
+	}
+	boundMat := doc3["materials"].([]any)[int(primMatFloat)].(map[string]any)
+	boundBct := boundMat["pbrMetallicRoughness"].(map[string]any)["baseColorTexture"].(map[string]any)
+	if int(boundBct["index"].(float64)) != defInfo.TextureIndex {
+		t.Fatalf("primitive material baseColorTexture does not point to new texture %d", defInfo.TextureIndex)
+	}
 }

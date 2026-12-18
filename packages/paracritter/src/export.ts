@@ -13,6 +13,7 @@ import {
   AnimationClip,
   BufferAttribute,
   MeshStandardMaterial,
+  NearestFilter,
   PropertyBinding,
   type BufferGeometry,
   type Material,
@@ -20,6 +21,7 @@ import {
   type Object3D,
   type Skeleton,
   type SkinnedMesh,
+  type Texture,
 } from 'three';
 import { patchGlbExtras } from '@asset-studio/motion';
 import type { CoatMarkingOverlays } from './coat/patterns.js';
@@ -101,18 +103,51 @@ export function encodeRgbaToPng(
   return out;
 }
 
+export type GlbMaterialTextureSlot =
+  | 'baseColorTexture'
+  | 'emissiveTexture'
+  | 'normalTexture'
+  | 'metallicRoughnessTexture';
+
+export interface GlbEmbeddedTextureEntry {
+  slot: GlbMaterialTextureSlot;
+  pngBytes: Uint8Array;
+  nearest?: boolean;
+  materialName?: string;
+}
+
+function flipRgbaRowsVertical(src: Uint8Array, width: number, height: number): Uint8Array {
+  const out = new Uint8Array(width * height * 4);
+  const stride = width * 4;
+  for (let y = 0; y < height; y++) {
+    const srcOff = (height - 1 - y) * stride;
+    out.set(src.subarray(srcOff, srcOff + stride), y * stride);
+  }
+  return out;
+}
+
+function encodeRawDataTextureToPng(tex: Texture): Uint8Array | null {
+  const img = tex.image as { width?: number; height?: number; data?: ArrayBufferView } | undefined;
+  if (!img?.data || !img.width || !img.height || img.data.byteLength < img.width * img.height * 4) {
+    return null;
+  }
+  const raw = new Uint8Array(img.data.buffer, img.data.byteOffset, img.width * img.height * 4);
+  const oriented = tex.flipY ? flipRgbaRowsVertical(raw, img.width, img.height) : raw;
+  return encodeRgbaToPng(oriented, img.width, img.height);
+}
+
 /**
- * Append an isolated RGBA8 PNG `image` + `texture` + `sampler` to a binary GLB and bind it
- * to the target PBR material's `baseColorTexture` without overwriting any other image/texture uses.
+ * Append one or more isolated RGBA8 PNG `image` + `texture` + `sampler` entries to a binary GLB
+ * and bind each onto its target PBR material slot without mutating unrelated textures or materials.
  */
-export function embedGlbBaseColorPng(
+export function embedGlbTexturePngs(
   glbBuffer: ArrayBuffer,
-  pngBytes: Uint8Array,
-  options?: { nearest?: boolean; materialName?: string },
+  entries: readonly GlbEmbeddedTextureEntry[],
 ): ArrayBuffer {
+  if (!entries.length) return glbBuffer;
   const view = new DataView(glbBuffer);
   if (glbBuffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
-    throw new Error('embedGlbBaseColorPng: invalid GLB header');
+    throw new Error('embedGlbTexturePngs: invalid GLB header');
   }
   const declaredLen = view.getUint32(8, true);
   let jsonBytes: Uint8Array | null = null;
@@ -131,7 +166,7 @@ export function embedGlbBaseColorPng(
     offset += chunkLen;
   }
   if (!jsonBytes) {
-    throw new Error('embedGlbBaseColorPng: missing JSON chunk');
+    throw new Error('embedGlbTexturePngs: missing JSON chunk');
   }
 
   const doc = JSON.parse(new TextDecoder().decode(jsonBytes)) as Record<string, unknown>;
@@ -142,55 +177,68 @@ export function embedGlbBaseColorPng(
   const textures = (Array.isArray(doc.textures) ? doc.textures : []) as Array<Record<string, unknown>>;
   const materials = (Array.isArray(doc.materials) ? doc.materials : []) as Array<Record<string, unknown>>;
 
-  const alignedOff = (binBytes.byteLength + 3) & ~3;
-  const newBinLen = (alignedOff + pngBytes.byteLength + 3) & ~3;
+  // Pre-compute aligned offsets for every appended PNG in one contiguous BIN allocation
+  const placements: Array<{ entry: GlbEmbeddedTextureEntry; byteOffset: number }> = [];
+  let cursor = binBytes.byteLength;
+  for (const entry of entries) {
+    cursor = (cursor + 3) & ~3;
+    placements.push({ entry, byteOffset: cursor });
+    cursor += entry.pngBytes.byteLength;
+  }
+  const newBinLen = (cursor + 3) & ~3;
   const newBin = new Uint8Array(newBinLen);
   newBin.set(binBytes, 0);
-  newBin.set(pngBytes, alignedOff);
 
-  const bvIdx = bufferViews.length;
-  bufferViews.push({
-    buffer: 0,
-    byteOffset: alignedOff,
-    byteLength: pngBytes.byteLength,
-  });
+  for (const { entry, byteOffset } of placements) {
+    newBin.set(entry.pngBytes, byteOffset);
+
+    const bvIdx = bufferViews.length;
+    bufferViews.push({
+      buffer: 0,
+      byteOffset,
+      byteLength: entry.pngBytes.byteLength,
+    });
+
+    const imgIdx = images.length;
+    images.push({
+      bufferView: bvIdx,
+      mimeType: 'image/png',
+    });
+
+    const samplerIdx = samplers.length;
+    samplers.push(
+      entry.nearest
+        ? { magFilter: 9728, minFilter: 9728, wrapS: 10497, wrapT: 10497 }
+        : { magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 },
+    );
+
+    const texIdx = textures.length;
+    textures.push({
+      source: imgIdx,
+      sampler: samplerIdx,
+    });
+
+    let targetMatIdx = 0;
+    if (entry.materialName) {
+      const named = materials.findIndex((m) => m.name === entry.materialName);
+      if (named >= 0) targetMatIdx = named;
+    }
+    if (materials.length === 0) {
+      materials.push({ name: entry.materialName ?? 'coat', pbrMetallicRoughness: {} });
+    }
+    const mat = materials[targetMatIdx];
+    if (entry.slot === 'baseColorTexture' || entry.slot === 'metallicRoughnessTexture') {
+      const pbr = (mat.pbrMetallicRoughness && typeof mat.pbrMetallicRoughness === 'object'
+        ? mat.pbrMetallicRoughness
+        : {}) as Record<string, unknown>;
+      pbr[entry.slot] = { index: texIdx };
+      mat.pbrMetallicRoughness = pbr;
+    } else {
+      mat[entry.slot] = { index: texIdx };
+    }
+  }
+
   buffers[0] = { ...(buffers[0] ?? {}), byteLength: newBinLen };
-
-  const imgIdx = images.length;
-  images.push({
-    bufferView: bvIdx,
-    mimeType: 'image/png',
-  });
-
-  const samplerIdx = samplers.length;
-  samplers.push(
-    options?.nearest
-      ? { magFilter: 9728, minFilter: 9728, wrapS: 10497, wrapT: 10497 }
-      : { magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 },
-  );
-
-  const texIdx = textures.length;
-  textures.push({
-    source: imgIdx,
-    sampler: samplerIdx,
-  });
-
-  // Select target material by optional name, else first material
-  let targetMatIdx = 0;
-  if (options?.materialName) {
-    const named = materials.findIndex((m) => m.name === options.materialName);
-    if (named >= 0) targetMatIdx = named;
-  }
-  if (materials.length === 0) {
-    materials.push({ name: options?.materialName ?? 'coat', pbrMetallicRoughness: {} });
-  }
-  const mat = materials[targetMatIdx];
-  const pbr = (mat.pbrMetallicRoughness && typeof mat.pbrMetallicRoughness === 'object'
-    ? mat.pbrMetallicRoughness
-    : {}) as Record<string, unknown>;
-  pbr.baseColorTexture = { index: texIdx };
-  mat.pbrMetallicRoughness = pbr;
-
   doc.buffers = buffers;
   doc.bufferViews = bufferViews;
   doc.images = images;
@@ -216,6 +264,25 @@ export function embedGlbBaseColorPng(
   outView.setUint32(binHdr + 4, 0x004e4942, true);
   outBytes.set(newBin, binHdr + 8);
   return out;
+}
+
+/**
+ * Append an isolated RGBA8 PNG `image` + `texture` + `sampler` to a binary GLB and bind it
+ * to the target PBR material's `baseColorTexture` without overwriting any other image/texture uses.
+ */
+export function embedGlbBaseColorPng(
+  glbBuffer: ArrayBuffer,
+  pngBytes: Uint8Array,
+  options?: { nearest?: boolean; materialName?: string },
+): ArrayBuffer {
+  return embedGlbTexturePngs(glbBuffer, [
+    {
+      slot: 'baseColorTexture',
+      pngBytes,
+      nearest: options?.nearest,
+      materialName: options?.materialName,
+    },
+  ]);
 }
 
 export interface CritterGLBExportOptions {
@@ -429,8 +496,16 @@ export async function exportCritterGLB(
   };
 
   let rawGlb: ArrayBuffer;
-  let finalBakedPng = options.bakedBaseColorPng;
-  let finalBakedMatName = options.bakedBaseColorMaterialName;
+  const pendingEmbeddedTextures: GlbEmbeddedTextureEntry[] = [];
+  if (options.bakedBaseColorPng && options.bakedBaseColorPng.byteLength > 0) {
+    pendingEmbeddedTextures.push({
+      slot: 'baseColorTexture',
+      pngBytes: options.bakedBaseColorPng,
+      nearest: options.baseColorNearest,
+      materialName: options.bakedBaseColorMaterialName,
+    });
+  }
+  const hasExplicitBakedBaseColor = pendingEmbeddedTextures.length > 0;
   try {
     // Isolate boneInverses arrays on cloned skeletons and collect them for disposal
     exportRoot.traverse((obj) => {
@@ -444,37 +519,70 @@ export async function exportCritterGLB(
       options.prepareExportRoot(exportRoot);
     }
 
-    // Isolate materials whose baseColorTexture will be embedded via pure-TS PNG encoding
-    // (prevents duplicate texture serialization in browser and avoids GLTFExporter's
-    // `document.createElement('canvas')` crash on DataTexture maps in headless Node).
+    // Isolate materials whose textures will be embedded via pure-TS PNG encoding:
+    // - Prevents duplicate baseColor serialization when a baked pattern PNG is supplied.
+    // - Preserves baseColor, emissive, normal, and roughness DataTextures in headless Node
+    //   without hitting GLTFExporter's `document.createElement('canvas')` crash (R11910-10, R11910-11).
     const headlessNoDom = typeof document === 'undefined';
-    if (finalBakedPng || headlessNoDom) {
+    if (hasExplicitBakedBaseColor || headlessNoDom) {
       exportRoot.traverse((obj) => {
         const mesh = obj as Mesh;
         if (!mesh.isMesh || !mesh.material) return;
         const replaceOne = (mat: Material): Material => {
-          if (!(mat instanceof MeshStandardMaterial) || !mat.map) return mat;
-          const matchesTarget =
-            !finalBakedMatName || mat.name === finalBakedMatName || mesh.name === 'body.skin';
-          if (finalBakedPng && matchesTarget) {
-            const cloned = mat.clone();
-            cloned.map = null;
-            tempMats.push(cloned);
-            return cloned;
-          }
-          if (headlessNoDom && !finalBakedPng) {
-            const img = mat.map.image as { width?: number; height?: number; data?: ArrayBufferView } | undefined;
-            if (img?.data && img.width && img.height && img.data.byteLength >= img.width * img.height * 4) {
-              const rawBytes = new Uint8Array(img.data.buffer, img.data.byteOffset, img.width * img.height * 4);
-              finalBakedPng = encodeRgbaToPng(rawBytes, img.width, img.height);
-              finalBakedMatName = mat.name || undefined;
-              const cloned = mat.clone();
-              cloned.map = null;
+          if (!(mat instanceof MeshStandardMaterial)) return mat;
+          const matchesBakedTarget =
+            !options.bakedBaseColorMaterialName ||
+            mat.name === options.bakedBaseColorMaterialName ||
+            mesh.name === 'body.skin';
+          let cloned: MeshStandardMaterial | null = null;
+          const ensureClone = (): MeshStandardMaterial => {
+            if (!cloned) {
+              cloned = mat.clone();
               tempMats.push(cloned);
-              return cloned;
+            }
+            return cloned;
+          };
+
+          if (hasExplicitBakedBaseColor && matchesBakedTarget && mat.map) {
+            ensureClone().map = null;
+          } else if (headlessNoDom && mat.map) {
+            const png = encodeRawDataTextureToPng(mat.map);
+            if (png) {
+              pendingEmbeddedTextures.push({
+                slot: 'baseColorTexture',
+                pngBytes: png,
+                nearest: options.baseColorNearest ?? mat.map.magFilter === NearestFilter,
+                materialName: mat.name || undefined,
+              });
+              ensureClone().map = null;
             }
           }
-          return mat;
+
+          if (headlessNoDom) {
+            const extraSlots: Array<{
+              prop: 'emissiveMap' | 'normalMap' | 'roughnessMap';
+              slot: GlbMaterialTextureSlot;
+            }> = [
+              { prop: 'emissiveMap', slot: 'emissiveTexture' },
+              { prop: 'normalMap', slot: 'normalTexture' },
+              { prop: 'roughnessMap', slot: 'metallicRoughnessTexture' },
+            ];
+            for (const { prop, slot } of extraSlots) {
+              const t = mat[prop];
+              if (!t) continue;
+              const png = encodeRawDataTextureToPng(t);
+              if (png) {
+                pendingEmbeddedTextures.push({
+                  slot,
+                  pngBytes: png,
+                  nearest: t.magFilter === NearestFilter,
+                  materialName: mat.name || undefined,
+                });
+                ensureClone()[prop] = null;
+              }
+            }
+          }
+          return cloned ?? mat;
         };
         if (Array.isArray(mesh.material)) {
           mesh.material = mesh.material.map(replaceOne);
@@ -561,11 +669,8 @@ export async function exportCritterGLB(
   };
 
   const patched = patchGlbExtras(rawGlb, { assetExtras });
-  if (finalBakedPng && finalBakedPng.byteLength > 0) {
-    return embedGlbBaseColorPng(patched, finalBakedPng, {
-      nearest: options.baseColorNearest,
-      materialName: finalBakedMatName,
-    });
+  if (pendingEmbeddedTextures.length > 0) {
+    return embedGlbTexturePngs(patched, pendingEmbeddedTextures);
   }
   return patched;
 }

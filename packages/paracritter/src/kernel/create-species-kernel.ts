@@ -462,6 +462,8 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     skinIdx8?: Uint16Array;
     skinW8?: Float32Array;
     topology: CritterTopology;
+    /** Pre-warp anchors resolved against this specific LOD surface (R11910-9). */
+    resolvedAnchors: typeof baseResolvedAnchors;
   }
 
   const baseNorm8 =
@@ -490,6 +492,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       skinTri: pack.skinTri,
       regions: pack.regions,
     },
+    resolvedAnchors: baseResolvedAnchors,
   };
 
   const lodSurfaceCache = new Map<CritterQuality, ActiveSurfaceBuffers>();
@@ -512,6 +515,23 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       lod.skinIdx8 && lod.skinW8
         ? normalizeSkinWeights8(lod.skinIdx8, lod.skinW8, lod.skinVerts)
         : null;
+    const lodBounds = measureSkinBounds(lod.basePositions, lod.skinVerts);
+    const lodSynth = synthesizeCanonicalLandmarks({
+      explicit: pack.landmarks ?? {},
+      bones: baseFittedBones,
+      skinPositions: lod.basePositions,
+      skinVerts: lod.skinVerts,
+      bounds: lodBounds,
+      eyeL: pack.eyeL ?? null,
+      eyeR: pack.eyeR ?? null,
+      boneMap: pack.boneMap,
+    });
+    const lodResolvedAnchors = resolveCritterAnchors(
+      pack.anchors,
+      lodSynth.landmarks,
+      baseFittedBones,
+      1.0,
+    );
     const surf: ActiveSurfaceBuffers = {
       quality,
       isLod: true,
@@ -533,6 +553,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
         skinTri: lod.skinTri,
         regions: lod.regions,
       },
+      resolvedAnchors: lodResolvedAnchors,
     };
     lodSurfaceCache.set(quality, surf);
     return surf;
@@ -586,9 +607,9 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       }
     }
 
-    // 1b. Resolve pre-warp anchors on the morphed-but-unwarped surface so nonlinear spatial warps
-    //     transform every attachment anchor in exact lockstep with the surface it was fitted to (R11910-7).
-    let preWarpAnchors = baseResolvedAnchors;
+    // 1b. Resolve pre-warp anchors on the active surface (including authored LODs, R11910-9)
+    //     so nonlinear spatial warps transform every attachment anchor in exact lockstep with its surface (R11910-7).
+    let preWarpAnchors = surf.resolvedAnchors;
     if (targetsApplied.length > 0 && pack.anchors && Object.keys(pack.anchors).length > 0) {
       const preWarpBounds = measureSkinBounds(P, surf.skinVerts);
       const preWarpSynth = synthesizeCanonicalLandmarks({
