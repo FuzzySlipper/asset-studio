@@ -45,10 +45,15 @@ func runMotion(args []string) error {
        [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-glb grip.glb]
        [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
       Auto-detect weapon handle, seat flush into palm, and solve contact-driven per-phalanx finger grip.
-  audit-glb <clip.glb> [--clip NAME] [--target-rig mixamo-22|mpfb-57-fps|mpfb-123] [--reference-rig ref.glb] [--loop] [--fps 30] [--json]
-      Audit any imported or baked GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, foot-floor clipping, loop seams, and angular spikes.
-  retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips] [--rig mixamo-22|mpfb-57-fps|mpfb-123] [--reference-rig ref.glb] [--fps 30] [--json]
-      Retarget clips directly from any humanoid GLB (UAL, Mixamo-FBX, Viggle, MPFB2) onto a clean runtime skeleton pack (default mixamo-22) and audit the result.`
+  audit-glb <clip.glb> [--clip NAME] [--target-rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
+            [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
+            [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
+      Audit any humanoid or creature GLB clip for joint coverage, root scale/pivot traps, rest-pose divergence, scale-normalized foot slide, ground penetration (joints + skinned surface), jitter/pops, stance sweep, IK bend, triangle stretch, and loop seams.
+  retarget <in.glb> --out <out.glb> [--clip NAME | --clips a,b | --all-clips]
+           [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
+           [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
+           [--no-replant-feet] [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
+      Retarget clips from humanoid (UAL, Mixamo, MPFB2) or creature (Mesh2Motion fox/horse/dragon, creature-v1) GLBs onto a clean runtime skeleton pack with synthesized skins[0] and audit the result.`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -562,14 +567,20 @@ func runMotion(args []string) error {
 			"--target-rig": true, "-target-rig": true,
 			"--rig": true, "-rig": true,
 			"--reference-rig": true, "-reference-rig": true,
+			"--foot-style": true, "-foot-style": true,
+			"--plants-feet": true, "-plants-feet": true,
+			"--clip-speed": true, "-clip-speed": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion audit-glb", flag.ExitOnError)
 		clipName := fs.String("clip", "", "Optional single clip name to audit (default: all clips)")
-		targetRig := fs.String("target-rig", "mixamo-22", "Target runtime skeleton (mixamo-22|mpfb-57-fps|mpfb-123)")
+		targetRig := fs.String("target-rig", "mixamo-22", "Target runtime skeleton (mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
 		rigAlias := fs.String("rig", "", "Alias for --target-rig")
 		referenceRig := fs.String("reference-rig", "", "Optional reference GLB whose rest pose overrides canonical bind pose")
+		footStyle := fs.String("foot-style", "", "Creature foot style override (digitigrade|unguligrade|plantigrade|graviportal)")
+		plantsFeet := fs.String("plants-feet", "auto", "Creature foot-planting audit override (auto|true|false)")
+		clipSpeed := fs.Float64("clip-speed", 0, "Optional creature forward locomotion speed (m/s) for in-place foot-slide checks")
 		loopCheck := fs.Bool("loop", false, "Force loop seam checks on all audited clips")
 		fps := fs.Float64("fps", 30, "Sampling FPS for FK checks")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -605,6 +616,18 @@ func runMotion(args []string) error {
 			}
 			params["referenceRig"] = refAbs
 		}
+		if strings.TrimSpace(*footStyle) != "" {
+			params["footStyle"] = strings.TrimSpace(*footStyle)
+		}
+		switch strings.ToLower(strings.TrimSpace(*plantsFeet)) {
+		case "true", "1", "yes":
+			params["plantsFeet"] = true
+		case "false", "0", "no":
+			params["plantsFeet"] = false
+		}
+		if *clipSpeed > 0 {
+			params["clipSpeedMps"] = *clipSpeed
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		var out map[string]any
@@ -629,7 +652,12 @@ func runMotion(args []string) error {
 			"--clip": true, "-clip": true,
 			"--clips": true, "-clips": true,
 			"--rig": true, "-rig": true,
+			"--target-rig": true, "-target-rig": true,
 			"--reference-rig": true, "-reference-rig": true,
+			"--source-convention": true, "-source-convention": true,
+			"--foot-style": true, "-foot-style": true,
+			"--plants-feet": true, "-plants-feet": true,
+			"--clip-speed": true, "-clip-speed": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
@@ -638,8 +666,15 @@ func runMotion(args []string) error {
 		clipName := fs.String("clip", "", "Single clip name to retarget (default: first clip)")
 		clipsArg := fs.String("clips", "", "Comma-separated clip names to retarget into one pack")
 		allClips := fs.Bool("all-clips", false, "Retarget every clip in the input GLB")
-		rigProfile := fs.String("rig", "mixamo-22", "Target skeleton profile (mixamo-22|mpfb-57-fps|mpfb-123)")
-		referenceRig := fs.String("reference-rig", "", "Optional reference Mixamo GLB bind pose")
+		rigProfile := fs.String("rig", "mixamo-22", "Target skeleton profile (mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		targetRigAlias := fs.String("target-rig", "", "Alias for --rig")
+		referenceRig := fs.String("reference-rig", "", "Optional reference GLB bind pose")
+		sourceConvention := fs.String("source-convention", "", "Optional creature source bone-map convention (e.g. mesh2motion/fox, mesh2motion/horse, creature-v1)")
+		footStyle := fs.String("foot-style", "", "Creature foot style override (digitigrade|unguligrade|plantigrade|graviportal)")
+		noReplantFeet := fs.Bool("no-replant-feet", false, "Disable 2-bone contract leg IK foot re-planting on creature retargets")
+		plantsFeet := fs.String("plants-feet", "auto", "Creature foot-planting mode override (auto|true|false)")
+		clipSpeed := fs.Float64("clip-speed", 0, "Optional creature forward locomotion speed (m/s) for in-place foot re-planting")
+		loopCheck := fs.Bool("loop", false, "Treat clip(s) as seamless loops during retargeting and audit")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Strip digit bone tracks")
 		fps := fs.Float64("fps", 30, "Target sample FPS")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -659,13 +694,39 @@ func runMotion(args []string) error {
 		if err != nil {
 			return err
 		}
+		rigVal := *rigProfile
+		if strings.TrimSpace(*targetRigAlias) != "" {
+			rigVal = strings.TrimSpace(*targetRigAlias)
+		}
 		params := map[string]any{
 			"inGlb":             inAbs,
 			"out":               outAbs,
-			"rig":               *rigProfile,
+			"rig":               rigVal,
+			"targetRig":         rigVal,
 			"allClips":          *allClips,
 			"keepDigitsNeutral": *keepDigitsNeutral,
 			"fps":               *fps,
+		}
+		if *noReplantFeet {
+			params["replantFeet"] = false
+		}
+		if *loopCheck {
+			params["loop"] = true
+		}
+		if strings.TrimSpace(*sourceConvention) != "" {
+			params["sourceConvention"] = strings.TrimSpace(*sourceConvention)
+		}
+		if strings.TrimSpace(*footStyle) != "" {
+			params["footStyle"] = strings.TrimSpace(*footStyle)
+		}
+		switch strings.ToLower(strings.TrimSpace(*plantsFeet)) {
+		case "true", "1", "yes":
+			params["plantsFeet"] = true
+		case "false", "0", "no":
+			params["plantsFeet"] = false
+		}
+		if *clipSpeed > 0 {
+			params["clipSpeedMps"] = *clipSpeed
 		}
 		if strings.TrimSpace(*clipName) != "" {
 			params["clip"] = strings.TrimSpace(*clipName)
@@ -698,6 +759,36 @@ func runMotion(args []string) error {
 		clipsList, _ := out["clips"].([]any)
 		fmt.Printf("Retargeted %d clip(s) -> %s (rig %v, %.1f KB)\n",
 			len(clipsList), out["out"], out["rig"], out["bytes"].(float64)/1024.0)
+		if ret, ok := out["retarget"].(map[string]any); ok {
+			fmt.Printf("  creature retarget: source=%v footStyle=%v bones=%v\n",
+				ret["sourceConvention"], ret["footStyle"], ret["boneCount"])
+			if rClips, ok := ret["clips"].([]any); ok {
+				for _, rci := range rClips {
+					rc, ok := rci.(map[string]any)
+					if !ok {
+						continue
+					}
+					before, _ := rc["footSlideBefore"].(map[string]any)
+					after, _ := rc["footSlideAfter"].(map[string]any)
+					if before != nil && after != nil {
+						fmt.Printf("  foot slide %-20q before=%v%% S (mean %v%%) -> after=%v%% S (mean %v%%) @ %vm/s replanted=%v\n",
+							rc["name"], before["slideMaxPctS"], before["slideMeanPctS"],
+							after["slideMaxPctS"], after["slideMeanPctS"], after["slideFreeSpeedMps"], rc["replanted"])
+					}
+					if resamps, ok := rc["chainResamplings"].([]any); ok && len(resamps) > 0 {
+						parts := make([]string, 0, len(resamps))
+						for _, ri := range resamps {
+							if rm, ok := ri.(map[string]any); ok {
+								parts = append(parts, fmt.Sprintf("%v(%v->%v)", rm["chain"], rm["sourceCount"], rm["targetCount"]))
+							}
+						}
+						if len(parts) > 0 {
+							fmt.Printf("  resampled chains: %s\n", strings.Join(parts, ", "))
+						}
+					}
+				}
+			}
+		}
 		if aud, ok := out["audit"].(map[string]any); ok {
 			printMotionAuditGlb(aud)
 		}
@@ -1105,6 +1196,14 @@ func printMotionAuditGlb(out map[string]any) {
 		fmt.Printf("  rest pose: max dir delta %.1fdeg%s · max quat delta %.1fdeg%s\n",
 			r["maxDirectionDeltaDeg"], dirJoint, r["maxQuatDeltaDeg"], quatJoint)
 	}
+	if cr, ok := out["creature"].(map[string]any); ok {
+		zStr := "n/a"
+		if zm, ok := cr["originZMidM"].(float64); ok {
+			zStr = fmt.Sprintf("%.1fmm", zm*1000.0)
+		}
+		fmt.Printf("  creature: family=%v footStyle=%v scaleS=%vm originZMid=%s\n",
+			cr["family"], cr["footStyle"], cr["bodyScaleM"], zStr)
+	}
 	if clips, ok := out["clips"].([]any); ok {
 		for _, ci := range clips {
 			c, ok := ci.(map[string]any)
@@ -1118,6 +1217,40 @@ func printMotionAuditGlb(out map[string]any) {
 			fmt.Printf("  clip %-24q %.2fs (%v tracks) · hipsY=[%v,%v]m drift=%vm · minFootY=%vm · maxSpike=%vdeg%s\n",
 				c["name"], c["duration"], c["trackCount"], c["hipsMinY"], c["hipsMaxY"],
 				c["hipsHorizontalDriftM"], c["minFootY"], c["maxFrameSpikeDeg"], loopStr)
+			if cc, ok := c["creature"].(map[string]any); ok {
+				fsMap, _ := cc["footSlide"].(map[string]any)
+				penMap, _ := cc["penetration"].(map[string]any)
+				jpMap, _ := cc["jitterPops"].(map[string]any)
+				swMap, _ := cc["stanceSweep"].(map[string]any)
+				ikMap, _ := cc["ikBend"].(map[string]any)
+				stMap, _ := cc["stretch"].(map[string]any)
+				parts := []string{}
+				if fsMap != nil {
+					parts = append(parts, fmt.Sprintf("slide=%v%%S@%vm/s[%v]", fsMap["slideMaxPctS"], cc["slideFreeSpeedMps"], fsMap["status"]))
+				}
+				if penMap != nil {
+					vStr := "n/a"
+					if vp, ok := penMap["vertsMaxPctS"].(float64); ok {
+						vStr = fmt.Sprintf("%v%%S", vp)
+					}
+					parts = append(parts, fmt.Sprintf("pen=j:%v%%S/v:%s[%v]", penMap["jointsMaxPctS"], vStr, penMap["status"]))
+				}
+				if jpMap != nil {
+					parts = append(parts, fmt.Sprintf("jit=%v%%S pop=%v@%vHz[%v]", jpMap["jitterMaxPctS"], jpMap["popAngAcc"], jpMap["sampleHz"], jpMap["status"]))
+				}
+				if swMap != nil {
+					parts = append(parts, fmt.Sprintf("sweep=%v[%v]", swMap["backwardRatio"], swMap["status"]))
+				}
+				if ikMap != nil {
+					parts = append(parts, fmt.Sprintf("ik=%v", ikMap["status"]))
+				}
+				if stMap != nil {
+					parts = append(parts, fmt.Sprintf("stretch15=%v%%[%v]", stMap["stretch15Pct"], stMap["status"]))
+				}
+				if len(parts) > 0 {
+					fmt.Printf("    creature: %s\n", strings.Join(parts, " · "))
+				}
+			}
 		}
 	}
 	if issues, ok := out["issues"].([]any); ok && len(issues) > 0 {

@@ -31,27 +31,37 @@ import {
   MIXAMO_22_BONE_SPECS,
   normalizeSourceRigForRetarget,
 } from './mixamo-rig.js';
+import {
+  type CanonicalRigProfileId,
+  type FootStyleId,
+  getRigProfile,
+  isCreatureRigProfile,
+  resolveRigProfile,
+} from './rig-registry.js';
+import {
+  retargetCreatureClip,
+  type CreatureRetargetResult,
+} from '../retarget/creature-retarget.js';
 import { retargetClipBetweenSkeletons } from '../pack-loader.js';
 
 export type MotionBakeRigProfile =
-  | 'mpfb-123'
-  | 'mpfb-57-fps'
+  | CanonicalRigProfileId
   | 'fps-57'
   | 'fps-56'
   | 'first-person'
-  | 'mixamo-22'
   | 'mixamo-22+eyes'
-  | 'mixamo';
+  | 'mixamo'
+  | 'creature-v1'
+  | 'creature'
+  | 'paracritter'
+  | (string & {});
 
-export function normalizeBakeRigProfile(rig?: string): 'mpfb-123' | 'mpfb-57-fps' | 'mixamo-22' {
-  const r = (rig ?? '').trim().toLowerCase();
-  if (r === 'mpfb-57-fps' || r === 'fps-57' || r === 'fps-56' || r === 'first-person' || r === 'fps') {
-    return 'mpfb-57-fps';
-  }
-  if (r === 'mixamo-22' || r === 'mixamo-22+eyes' || r === 'mixamo' || r === 'mixamo22') {
-    return 'mixamo-22';
-  }
-  return 'mpfb-123';
+export function normalizeBakeRigProfile(rig?: string): CanonicalRigProfileId {
+  const raw = (rig ?? '').trim();
+  if (!raw) return 'mpfb-123';
+  const hit = getRigProfile(raw);
+  if (hit) return hit.id as CanonicalRigProfileId;
+  return resolveRigProfile(raw, 'mpfb-123').id as CanonicalRigProfileId;
 }
 
 /**
@@ -149,12 +159,33 @@ export interface SkeletonPackExportOptions {
   rig?: MotionBakeRigProfile;
   /** Strip digit bone tracks so engine-side weapon grip shaping controls fingers (`digits: "Look"`). */
   keepDigitsNeutral?: boolean;
-  /** Target sample rate when retargeting to `mixamo-22` (default 30). */
+  /** Target sample rate when retargeting to `mixamo-22` or `creature-v1` (default 30). */
   fps?: number;
-  /** Optional custom reference skeleton (e.g. a project Mixamo GLB) to target when exporting `mixamo-22`. */
+  /** Optional custom reference skeleton (e.g. a project Mixamo or conformant creature GLB) to target. */
   referenceSkeleton?: Skeleton;
   /** Optional top-level glTF `asset.extras` metadata. */
   assetExtras?: Record<string, unknown>;
+  /** Creature retarget: optional explicit source convention (`mesh2motion/fox`, `creature-v1`, etc.). */
+  sourceConvention?: string;
+  /** Creature retarget: optional foot-style override (`digitigrade` | `unguligrade` | `plantigrade` | `graviportal`). */
+  footStyle?: FootStyleId;
+  /** Creature retarget: enable 2-bone contract leg IK foot re-planting (default true for grounded clips). */
+  replantFeet?: boolean;
+  /** Creature retarget: explicit override for whether clips plant feet during stance. */
+  plantsFeet?: boolean;
+  /** Creature retarget: explicit override for whether clips loop seamlessly. */
+  loop?: boolean;
+  /** Creature retarget: optional explicit ground speed (m/s) for in-place foot re-planting. */
+  clipSpeedMps?: number;
+}
+
+export interface CreatureGlbExportResult {
+  glb: ArrayBuffer;
+  rigProfile: string;
+  footStyle: FootStyleId;
+  sourceConvention: string;
+  boneCount: number;
+  clips: CreatureRetargetResult[];
 }
 
 /**
@@ -578,14 +609,124 @@ export function patchGlbExtras(
 }
 
 /**
+ * Retargets one or more imported creature clips onto a contract-conformant `creature-v1` skeleton
+ * and exports a compact skeleton-only binary GLB with synthesized `skins[0]` + `inverseBindMatrices`.
+ * Returns both the binary GLB and per-clip retarget diagnostics (foot slide before/after IK re-planting,
+ * chain resamplings, source convention, foot style).
+ */
+export async function exportCreatureClipsGlb(
+  sourceSkeleton: Skeleton,
+  clips: SkeletonPackClipInput[],
+  options: SkeletonPackExportOptions = {},
+): Promise<CreatureGlbExportResult> {
+  if (clips.length === 0) {
+    throw new Error('exportCreatureClipsGlb requires at least one clip');
+  }
+  const fps = options.fps && options.fps > 0 ? options.fps : 30;
+  const rawRequestedRig = (options.rig ?? 'quad-v1').trim() || 'quad-v1';
+
+  const retargeted: CreatureRetargetResult[] = [];
+  let sharedTargetRoot: Group | null = null;
+  let sharedTargetSkeleton: Skeleton | undefined = options.referenceSkeleton;
+
+  for (const entry of clips) {
+    const res = retargetCreatureClip(sourceSkeleton, entry.clip, {
+      targetRig: rawRequestedRig,
+      targetSkeleton: sharedTargetSkeleton,
+      sourceConvention: options.sourceConvention,
+      footStyle: options.footStyle,
+      fps,
+      replantFeet: options.replantFeet,
+      plantsFeet: options.plantsFeet,
+      loop: options.loop,
+      clipSpeedMps: options.clipSpeedMps,
+    });
+    if (!sharedTargetRoot) {
+      sharedTargetRoot = res.targetRoot;
+      sharedTargetSkeleton = res.targetSkeleton;
+    }
+    retargeted.push(res);
+  }
+
+  const primary = retargeted[0];
+  const skelRoot = sharedTargetRoot!;
+  skelRoot.updateMatrixWorld(true);
+  const skinBones: Bone[] = [];
+  skelRoot.traverse((o) => {
+    if ((o as Bone).isBone) skinBones.push(o as Bone);
+  });
+  const skinJointNames = skinBones.map((b) => b.name);
+  const skinIbm = new Float32Array(skinBones.length * 16);
+  const invMat = new Matrix4();
+  for (let i = 0; i < skinBones.length; i++) {
+    invMat.copy(skinBones[i].matrixWorld).invert();
+    skinIbm.set(invMat.elements, i * 16);
+  }
+
+  const rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const exporter = new GLTFExporter();
+    exporter.parse(
+      skelRoot,
+      (result) => {
+        if (result instanceof ArrayBuffer) resolve(result);
+        else reject(new Error('Creature skeleton-only GLB export returned JSON; binary expected'));
+      },
+      (error) => reject(error instanceof Error ? error : new Error(String(error))),
+      { binary: true, animations: retargeted.map((r) => r.clip) },
+    );
+  });
+
+  const glb = patchGlbExtras(rawGlb, {
+    synthesizeSkin:
+      skinJointNames.length > 0
+        ? {
+            name: primary.targetProfileId,
+            jointNames: skinJointNames,
+            skeletonRootName: skinJointNames[0],
+            inverseBindMatrices: skinIbm,
+          }
+        : undefined,
+    assetExtras: {
+      rigProfile: primary.targetProfileId,
+      contractVersion: 'creature-v1',
+      footStyle: primary.footStyle,
+      sourceConvention: primary.sourceConvention,
+      boneCount: skinBones.length,
+      skeletonOnly: true,
+      ...(options.assetExtras ?? {}),
+    },
+    animationExtras: clips.map((c, idx) => ({
+      ...(c.extras ?? {}),
+      footSlideBefore: retargeted[idx].footSlideBefore,
+      footSlideAfter: retargeted[idx].footSlideAfter,
+      replanted: retargeted[idx].replanted,
+    })),
+  });
+
+  return {
+    glb,
+    rigProfile: primary.targetProfileId,
+    footStyle: primary.footStyle,
+    sourceConvention: primary.sourceConvention,
+    boneCount: skinBones.length,
+    clips: retargeted,
+  };
+}
+
+/**
  * Exports one or more clips as a compact skeleton-only binary GLB (no mesh geometry).
- * Ideal for multi-clip FPS animation packs (`--skeleton-only --rig mpfb-57-fps --clips ...`).
+ * Ideal for multi-clip FPS animation packs (`--skeleton-only --rig mpfb-57-fps --clips ...`),
+ * Mixamo-22 runtime packs, and Paracritter `creature-v1` family packs.
  */
 export async function exportSkeletonOnlyClipsGlb(
   sourceSkeleton: Skeleton,
   clips: SkeletonPackClipInput[],
   options: SkeletonPackExportOptions = {},
 ): Promise<ArrayBuffer> {
+  if (isCreatureRigProfile(options.rig)) {
+    const res = await exportCreatureClipsGlb(sourceSkeleton, clips, options);
+    return res.glb;
+  }
   const rig = normalizeBakeRigProfile(options.rig);
   let skelRoot: Group;
   let exportClips: AnimationClip[];

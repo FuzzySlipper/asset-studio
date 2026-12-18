@@ -17,6 +17,7 @@
     }
   },
   "dependencies": {
+    "@asset-studio/paracritter-data": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
     "three": "0.187.0"
   },

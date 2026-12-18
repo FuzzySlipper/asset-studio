@@ -1,0 +1,13 @@
+{
+  "name": "@asset-studio/paracritter-data",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./rig-contract.json": "./rig-contract.json",
+    "./families.json": "./families.json",
+    "./bone-maps.json": "./bone-maps.json",
+    "./samples/*": "./samples/*",
+    "./schemas/*": "./schemas/*"
+  }
+}

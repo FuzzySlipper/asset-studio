@@ -12,11 +12,13 @@ import {
   compareMotionToClip,
   defaultFpsPropConfig,
   defaultGripRecipeForProp,
+  exportCreatureClipsGlb,
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
   extractSkeletonFromGlbScene,
   GRIP_RECIPES,
   HAND_GRIP_PRESETS,
+  isCreatureRigProfile,
   loadGlbAsset,
   MOTION_SPEC_SCHEMA,
   normalizeBakeRigProfile,
@@ -27,6 +29,7 @@ import {
   stageMotionSpecForFps,
   validateFpsMotion,
   type ControlRig,
+  type FootStyleId,
   type FpsPropPresetId,
   type GripRecipeId,
   type GripStopRule,
@@ -359,6 +362,19 @@ export async function handleMotion(
       referenceRigAbs = ref.abs;
       referenceGlbBuffer = ref.buffer;
     }
+    const footStyleRaw = typeof params.footStyle === 'string' ? params.footStyle.trim().toLowerCase() : '';
+    const footStyle: FootStyleId | undefined =
+      footStyleRaw === 'digitigrade' ||
+      footStyleRaw === 'unguligrade' ||
+      footStyleRaw === 'plantigrade' ||
+      footStyleRaw === 'graviportal'
+        ? footStyleRaw
+        : undefined;
+    const plantsFeet = typeof params.plantsFeet === 'boolean' ? params.plantsFeet : undefined;
+    const clipSpeedMps =
+      typeof params.clipSpeedMps === 'number' && Number.isFinite(params.clipSpeedMps) && params.clipSpeedMps > 0
+        ? params.clipSpeedMps
+        : undefined;
     const report = await withSilentStdout(() =>
       auditGlbAnimation(buffer, {
         targetRig: typeof params.targetRig === 'string' && params.targetRig.trim() ? params.targetRig.trim() : 'mixamo-22',
@@ -366,6 +382,9 @@ export async function handleMotion(
         loop: params.loop === true,
         fps: typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30,
         referenceGlbBuffer,
+        footStyle,
+        plantsFeet,
+        clipSpeedMps,
       }),
     );
     return {
@@ -391,9 +410,10 @@ export async function handleMotion(
       throw new Error(`motion.retarget: ${inAbs} contains no animation clips`);
     }
 
-    const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(
-      typeof params.rig === 'string' && params.rig.trim() ? params.rig : 'mixamo-22',
-    );
+    const rawRigParam =
+      (typeof params.targetRig === 'string' && params.targetRig.trim() ? params.targetRig.trim() : '') ||
+      (typeof params.rig === 'string' && params.rig.trim() ? params.rig.trim() : '') ||
+      'mixamo-22';
     const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
 
     // Select clips: explicit --clips list, single --clip name, --all-clips, or first clip
@@ -428,6 +448,89 @@ export async function handleMotion(
       if (refExt) referenceSkeleton = refExt.skeleton;
     }
 
+    if (isCreatureRigProfile(rawRigParam)) {
+      const footStyleRaw = typeof params.footStyle === 'string' ? params.footStyle.trim().toLowerCase() : '';
+      const footStyle: FootStyleId | undefined =
+        footStyleRaw === 'digitigrade' ||
+        footStyleRaw === 'unguligrade' ||
+        footStyleRaw === 'plantigrade' ||
+        footStyleRaw === 'graviportal'
+          ? footStyleRaw
+          : undefined;
+      const sourceConvention =
+        typeof params.sourceConvention === 'string' && params.sourceConvention.trim()
+          ? params.sourceConvention.trim()
+          : undefined;
+      const replantFeet = params.replantFeet === false ? false : true;
+      const plantsFeet = typeof params.plantsFeet === 'boolean' ? params.plantsFeet : undefined;
+      const loopOpt = typeof params.loop === 'boolean' ? params.loop : undefined;
+      const clipSpeedMps =
+        typeof params.clipSpeedMps === 'number' && Number.isFinite(params.clipSpeedMps) && params.clipSpeedMps > 0
+          ? params.clipSpeedMps
+          : undefined;
+
+      const exported = await withSilentStdout(() =>
+        exportCreatureClipsGlb(
+          extracted.skeleton,
+          chosen.map((clip) => ({ clip })),
+          {
+            rig: rawRigParam,
+            fps,
+            referenceSkeleton,
+            sourceConvention,
+            footStyle,
+            replantFeet,
+            plantsFeet,
+            loop: loopOpt,
+            clipSpeedMps,
+            assetExtras: { sourceGlb: path.basename(inAbs) },
+          },
+        ),
+      );
+
+      const outAbs = path.resolve(outPath);
+      fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+      fs.writeFileSync(outAbs, Buffer.from(exported.glb));
+
+      const audit = await withSilentStdout(() =>
+        auditGlbAnimation(exported.glb, {
+          targetRig: exported.rigProfile,
+          fps,
+          referenceGlbBuffer,
+          footStyle: exported.footStyle,
+          plantsFeet,
+          loop: loopOpt === true,
+          clipSpeedMps,
+        }),
+      );
+
+      return {
+        ok: audit.ok,
+        inGlb: inAbs,
+        out: outAbs,
+        rig: exported.rigProfile,
+        bytes: exported.glb.byteLength,
+        clips: chosen.map((c) => ({ name: c.name, duration: Math.round(c.duration * 1000) / 1000 })),
+        availableClips: loaded.animations.map((c) => c.name),
+        retarget: {
+          sourceConvention: exported.sourceConvention,
+          footStyle: exported.footStyle,
+          boneCount: exported.boneCount,
+          clips: exported.clips.map((rc) => ({
+            name: rc.clip.name,
+            mappedBoneCount: rc.mappedBoneCount,
+            unmappedSourceBones: rc.unmappedSourceBones,
+            chainResamplings: rc.chainResamplings,
+            footSlideBefore: rc.footSlideBefore,
+            footSlideAfter: rc.footSlideAfter,
+            replanted: rc.replanted,
+          })),
+        },
+        audit,
+      };
+    }
+
+    const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(rawRigParam);
     const outGlb = await withSilentStdout(() =>
       exportSkeletonOnlyClipsGlb(
         extracted.skeleton,

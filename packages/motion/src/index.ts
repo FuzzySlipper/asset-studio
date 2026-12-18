@@ -59,6 +59,7 @@ export { Pose } from './retarget/human-retargeting/Pose.js';
 export { RetargetUtils } from './retarget/RetargetUtils.js';
 export type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
 export { AnimationRetargetService } from './retarget/AnimationRetargetService.js';
+export * from './retarget/creature-retarget.js';
 
 // Export cleanup & headless GLB export
 export { ExportBoneNamingService } from './export/ExportBoneNamingService.js';

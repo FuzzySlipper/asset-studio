@@ -1,0 +1,5 @@
+# Pipeline `motion`
+
+## Dev Log
+
+- 2026-12-18: Paracritter B1 (#11906): replaced hardcoded humanoid rig ternaries in @asset-studio/motion with data-driven rig-profile registry (3 humanoid + 7 creature-v1 families loaded from @asset-studio/paracritter-data), added scale-normalized creature audit metrics (foot slide % S, joint + CPU-skinned surface ground penetration, dynamically-similar jitter/angular pops, posed triangle stretch/compression, stance-sweep direction, toe forward, high-flexion IK bend pole, proof-sheet hook), added chain-based creature retargeter with arc-length chain resampling + cyclic 2-bone contract leg IK foot re-planting + synthesized skins[0] on studio motion audit-glb/retarget. Measured on real Mesh2Motion CC0 clips: fox walk.glb -> quad-v1 (digitigrade, S=1.309m) foot slide 19.04% S -> 1.28% S (audit 1.28% S, 0mm pen, sweep=1.0, ik=pass); horse walk.glb -> quad-v1 (unguligrade, S=1.413m) foot slide 10.73% S -> 8.50% S retarget / 0.34% S audit (0mm pen, sweep=1.0, ik=pass); fox 2-spine/2-neck/4-tail -> 4-spine/3-neck/7-tail chain resampling passes audit with 1.28% S slide.

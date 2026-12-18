@@ -1,15 +1,10 @@
 /**
- * Headless GLB animation clip auditor (`studio motion audit-glb`) for Parahuman runtime rigs.
+ * Headless GLB animation clip auditor (`studio motion audit-glb`) for Parahuman & Paracritter rigs.
  *
- * Audits any imported or baked GLB against the canonical `mixamo-22` runtime skeleton (or
- * `mpfb-57-fps` / `mpfb-123` / an explicit `--reference-rig` GLB) for:
- * 1. Core joint coverage (22/22 `mixamorig:*` joints, prefix mismatches, optional eyes)
- * 2. Armature root pivot / axis-up / scale traps (cm `S=0.01`, `-104` Hips, Viggle `-90° Y`, Z-up)
- * 3. Per-joint rest-pose orientation & bone-direction divergence vs canonical bind pose
- * 4. Hips height & horizontal root drift across frames
- * 5. Foot/toe floor clipping and floating across frames
- * 6. Loop seam jumps (max joint rotation delta + Hips position jump at `t=0` vs `t=duration`)
- * 7. Frame-to-frame angular spikes and raw antipodal quaternion sign flips (gimbal flips)
+ * Driven by the data-driven rig-profile registry (`rig-registry.ts`):
+ * - Humanoid profiles: `mixamo-22`, `mpfb-57-fps`, `mpfb-123` (or explicit `--reference-rig` GLB)
+ * - Creature profiles (`creature-v1`): `quad-v1`, `avian-v1`, `flyer-v1`, `serpent-v1`,
+ *   `arachnid-v1`, `tripod-v1`, `polypod-v1` (loaded from `@asset-studio/paracritter-data`)
  */
 import {
   type AnimationClip,
@@ -20,17 +15,28 @@ import {
   PropertyBinding,
   Quaternion,
   QuaternionKeyframeTrack,
-  type Skeleton,
   Vector3,
 } from 'three';
 import { loadGlbAsset } from '../pack-loader.js';
-import { MPFB_57_FPS_BONE_SPECS, normalizeBakeRigProfile } from './fps-rig.js';
+import {
+  analyseCreatureRestBody,
+  auditCreatureClip,
+  type CreatureAuditThresholds,
+  type CreatureBodyAuditSummary,
+  type CreatureClipAuditMetrics,
+  type CreatureProofSheetRequest,
+} from './creature-audit.js';
 import {
   buildCanonicalMixamo22Skeleton,
   extractSkeletonFromGlbScene,
   MIXAMO_22_BONE_SPECS,
-  MIXAMO_22_OPTIONAL_EYES,
 } from './mixamo-rig.js';
+import {
+  type FootStyleId,
+  isKnownProfileBone,
+  resolveCreatureProfileForBones,
+  resolveRigProfile,
+} from './rig-registry.js';
 
 const RAD = 180 / Math.PI;
 const GLB_MAGIC = 0x46546c67;
@@ -71,12 +77,15 @@ export interface ClipAuditSummary {
   worstSpikeJoint?: string;
   worstSpikeTime?: number;
   antipodalFlips: number;
+  /** Scale-normalized creature audit metrics (populated when `targetRig` is a `creature-v1` profile). */
+  creature?: CreatureClipAuditMetrics;
 }
 
 export interface AuditGlbReport {
   ok: boolean;
   status: 'pass' | 'warn' | 'fail';
-  targetRig: 'mixamo-22' | 'mpfb-57-fps' | 'mpfb-123';
+  targetRig: string;
+  rigKind: 'humanoid' | 'creature';
   armature: {
     rootBoneName: string | null;
     rootScale: [number, number, number];
@@ -104,20 +113,32 @@ export interface AuditGlbReport {
     divergentJoints: JointDivergenceEntry[];
   };
   clips: ClipAuditSummary[];
+  /** Creature body & contract summary (populated when `targetRig` is a `creature-v1` profile). */
+  creature?: CreatureBodyAuditSummary;
   issues: AuditIssue[];
 }
 
 export interface AuditGlbOptions {
-  /** Target runtime rig profile (default `'mixamo-22'`). */
+  /** Target runtime rig profile (default `'mixamo-22'`; accepts any registered humanoid or `creature-v1` family). */
   targetRig?: string;
   /** Optional single clip name to audit (default: all clips in GLB). */
   clipName?: string;
-  /** Force loop seam checks on all audited clips (auto-enabled for `*Loop*`/`Idle`/`Walk`/`Run` names). */
+  /** Force loop seam checks on all audited clips (auto-enabled for `*Loop*`/`Idle`/`Walk`/`Run`/`Trot`/`Gallop` names). */
   loop?: boolean;
   /** Sampling FPS for FK motion checks (default 30). */
   fps?: number;
-  /** Optional reference GLB buffer whose rest pose overrides the built-in canonical Mixamo-22 reference. */
+  /** Optional reference GLB buffer whose rest pose overrides the built-in canonical reference. */
   referenceGlbBuffer?: ArrayBuffer;
+  /** Optional creature foot-style override (`digitigrade` | `unguligrade` | `plantigrade` | `graviportal`). */
+  footStyle?: FootStyleId;
+  /** Optional override for whether the audited clip(s) plant feet during stance. */
+  plantsFeet?: boolean;
+  /** Optional manifest/expected ground speed (m/s) for foot-slide & Froude normalization. */
+  clipSpeedMps?: number;
+  /** Optional creature audit threshold overrides. */
+  creatureThresholds?: Partial<CreatureAuditThresholds>;
+  /** Optional hook receiving deterministic side + 3/4 proof-sheet camera/frame plans per creature clip. */
+  proofSheetHook?: (req: CreatureProofSheetRequest) => void | Promise<void>;
 }
 
 interface RawGlbDoc {
@@ -204,7 +225,8 @@ export async function auditGlbAnimation(
   glbBuffer: ArrayBuffer,
   options: AuditGlbOptions = {},
 ): Promise<AuditGlbReport> {
-  const targetRig = normalizeBakeRigProfile(options.targetRig ?? 'mixamo-22');
+  const requestedRig = options.targetRig ?? 'mixamo-22';
+  const initialProfile = resolveRigProfile(requestedRig, 'mixamo-22');
   const fps = options.fps && options.fps > 0 ? options.fps : 30;
   const issues: AuditIssue[] = [];
 
@@ -219,7 +241,8 @@ export async function auditGlbAnimation(
     return {
       ok: false,
       status: 'fail',
-      targetRig,
+      targetRig: initialProfile.id,
+      rigKind: initialProfile.kind,
       armature: {
         rootBoneName: null,
         rootScale: [1, 1, 1],
@@ -230,10 +253,10 @@ export async function auditGlbAnimation(
         hasSkinnedMesh: loaded.skinnedMeshes.length > 0,
       },
       joints: {
-        expectedCount: targetRig === 'mixamo-22' ? 22 : targetRig === 'mpfb-57-fps' ? 57 : 123,
+        expectedCount: initialProfile.expectedJointCount,
         matchedCount: 0,
         exactNameCount: 0,
-        missingJoints: targetRig === 'mixamo-22' ? MIXAMO_22_BONE_SPECS.map((s) => s.name) : [],
+        missingJoints: [...initialProfile.requiredJoints],
         prefixMismatchJoints: [],
         optionalPresent: [],
         extraJointCount: 0,
@@ -260,13 +283,16 @@ export async function auditGlbAnimation(
   }
   const canonicalRawName = (b: Bone): string => rawNameBySanitized.get(b.name) ?? b.name;
 
-  // ── 1. Joint Coverage Audit ───────────────────────────────────────────────────────────────
-  const expectedNames: string[] =
-    targetRig === 'mixamo-22'
-      ? MIXAMO_22_BONE_SPECS.map((s) => s.name)
-      : targetRig === 'mpfb-57-fps'
-        ? MPFB_57_FPS_BONE_SPECS.map((s) => s.name)
-        : MPFB_57_FPS_BONE_SPECS.map((s) => s.name); // core coverage check for mpfb-123
+  // Resolve umbrella `creature-v1` to the matching contract family if needed
+  const profile =
+    initialProfile.kind === 'creature'
+      ? resolveCreatureProfileForBones(requestedRig, bones.map(canonicalRawName))
+      : initialProfile;
+  const targetRig = profile.id;
+  const isCreature = profile.kind === 'creature';
+
+  // ── 1. Joint Coverage Audit (data-driven from rig-registry) ───────────────────────────────
+  const expectedNames: readonly string[] = profile.requiredJoints;
 
   const boneByExactRaw = new Map<string, Bone>();
   const boneByStripped = new Map<string, Bone>();
@@ -289,7 +315,7 @@ export async function auditGlbAnimation(
       exactNameCount++;
       continue;
     }
-    if (targetRig === 'mixamo-22') {
+    if (profile.allowPrefixStripping) {
       const loose = boneByStripped.get(stripMixamoPrefix(exp));
       if (loose) {
         matchedBones.set(exp, loose);
@@ -301,15 +327,25 @@ export async function auditGlbAnimation(
   }
 
   const optionalPresent: string[] = [];
-  if (targetRig === 'mixamo-22') {
-    for (const opt of MIXAMO_22_OPTIONAL_EYES) {
-      if (boneByExactRaw.has(opt) || boneByStripped.has(stripMixamoPrefix(opt))) {
-        optionalPresent.push(opt);
+  const optionalMatchedSet = new Set<Bone>();
+  for (const b of bones) {
+    const rn = canonicalRawName(b);
+    if (matchedBones.has(rn)) continue;
+    if (profile.allowPrefixStripping) {
+      for (const opt of profile.optionalJoints) {
+        if (rn === opt || stripMixamoPrefix(rn) === stripMixamoPrefix(opt)) {
+          if (!optionalPresent.includes(opt)) optionalPresent.push(opt);
+          optionalMatchedSet.add(b);
+        }
       }
+    } else if (isKnownProfileBone(profile, rn)) {
+      optionalPresent.push(rn);
+      optionalMatchedSet.add(b);
     }
   }
+  optionalPresent.sort();
 
-  const extraJointCount = Math.max(0, bones.length - matchedBones.size - optionalPresent.length);
+  const extraJointCount = Math.max(0, bones.length - matchedBones.size - optionalMatchedSet.size);
   if (missingJoints.length > 0) {
     issues.push({
       severity: 'error',
@@ -334,21 +370,26 @@ export async function auditGlbAnimation(
   }
 
   // ── 2. Armature Root Pivot / Axis-Up / Scale Traps ────────────────────────────────────────
-  const hipsBone =
-    matchedBones.get('mixamorig:Hips') ??
-    matchedBones.get('pelvis') ??
+  const rootCheckBone =
+    matchedBones.get(profile.rootBone) ??
+    matchedBones.get(profile.primaryRoot) ??
     bones.find((b) => !b.parent || !(b.parent as Bone).isBone) ??
     bones[0];
+  const hipsBone =
+    matchedBones.get(profile.primaryRoot) ??
+    matchedBones.get('mixamorig:Hips') ??
+    matchedBones.get('pelvis') ??
+    rootCheckBone;
 
-  let topObj: Object3D = hipsBone;
+  let topObj: Object3D = rootCheckBone;
   while (topObj.parent) topObj = topObj.parent;
   topObj.updateMatrixWorld(true);
 
   const ancScale = new Vector3(1, 1, 1);
   const ancQuat = new Quaternion();
-  if (hipsBone.parent) {
-    hipsBone.parent.getWorldScale(ancScale);
-    hipsBone.parent.getWorldQuaternion(ancQuat);
+  if (rootCheckBone.parent) {
+    rootCheckBone.parent.getWorldScale(ancScale);
+    rootCheckBone.parent.getWorldQuaternion(ancQuat);
   }
   const rootScale: [number, number, number] = [r3(ancScale.x), r3(ancScale.y), r3(ancScale.z)];
   const rootRotationDeg = r1(2 * Math.acos(Math.min(1, Math.abs(ancQuat.w))) * RAD);
@@ -362,22 +403,42 @@ export async function auditGlbAnimation(
   hipsBone.getWorldQuaternion(hipsWorldQuat);
   const hipsWorldRotDeg = 2 * Math.acos(Math.min(1, Math.abs(hipsWorldQuat.w))) * RAD;
 
-  // Estimate rest facing direction from LeftUpLeg -> RightUpLeg cross +Y
+  // Estimate rest facing direction (+Z):
+  // - On creature profiles: prefer axial vector (chest/head - pelvis) projected onto XZ, falling back to L/R pair.
+  // - On humanoid profiles: LeftUpLeg -> RightUpLeg cross +Y.
   let facingDotZ: number | null = null;
-  const lHip = matchedBones.get('mixamorig:LeftUpLeg') ?? matchedBones.get('thigh_l');
-  const rHip = matchedBones.get('mixamorig:RightUpLeg') ?? matchedBones.get('thigh_r');
-  if (lHip && rHip) {
-    const lp = new Vector3();
-    const rp = new Vector3();
-    lHip.getWorldPosition(lp);
-    rHip.getWorldPosition(rp);
-    const leftToRight = rp.sub(lp);
-    leftToRight.y = 0;
-    if (leftToRight.lengthSq() > 1e-5) {
-      leftToRight.normalize();
-      // In right-handed +Y up, +Z forward: Left is +X, Right is -X, so (Right - Left) = -X; (+Y × (-X)) = +Z
-      const fwd = new Vector3(0, 1, 0).cross(leftToRight).normalize();
-      facingDotZ = r3(fwd.z);
+  if (isCreature) {
+    const pAnchor = matchedBones.get(profile.primaryRoot) ?? matchedBones.get('pelvis');
+    const aAnchor = matchedBones.get(profile.torsoAnchor) ?? matchedBones.get('chest') ?? matchedBones.get('head');
+    if (pAnchor && aAnchor && pAnchor !== aAnchor) {
+      const p0 = new Vector3();
+      const p1 = new Vector3();
+      pAnchor.getWorldPosition(p0);
+      aAnchor.getWorldPosition(p1);
+      const fwd = p1.sub(p0);
+      fwd.y = 0;
+      if (fwd.lengthSq() > 1e-5) {
+        fwd.normalize();
+        facingDotZ = r3(fwd.z);
+      }
+    }
+  }
+  if (facingDotZ === null && profile.expectedRest.facingCheckPair) {
+    const [lName, rName] = profile.expectedRest.facingCheckPair;
+    const lHip = matchedBones.get(lName);
+    const rHip = matchedBones.get(rName);
+    if (lHip && rHip) {
+      const lp = new Vector3();
+      const rp = new Vector3();
+      lHip.getWorldPosition(lp);
+      rHip.getWorldPosition(rp);
+      const leftToRight = rp.sub(lp);
+      leftToRight.y = 0;
+      if (leftToRight.lengthSq() > 1e-5) {
+        leftToRight.normalize();
+        const fwd = new Vector3(0, 1, 0).cross(leftToRight).normalize();
+        facingDotZ = r3(fwd.z);
+      }
     }
   }
 
@@ -387,7 +448,7 @@ export async function auditGlbAnimation(
     issues.push({
       severity: 'error',
       code: 'cm-scale-trap',
-      message: `Armature root uses centimetre scale [${rootScale.join(', ')}] (S≈0.01 Mixamo-FBX trap); normalize to S=1.0 m`,
+      message: `Armature root uses centimetre scale [${rootScale.join(', ')}] (S≈0.01 FBX trap); normalize to S=1.0 m`,
     });
   } else if (Math.abs(ancScale.x - 1) > 0.02 || Math.abs(ancScale.y - 1) > 0.02 || Math.abs(ancScale.z - 1) > 0.02) {
     issues.push({
@@ -398,26 +459,22 @@ export async function auditGlbAnimation(
   }
 
   // Check rotated root pivot trap (Viggle -90° Y, Blender ±90° X Z-up).
-  // Blender-exported Mixamo packs carry a cancelling +90° X on Armature paired with -90° X on
-  // mixamorig:Hips so world Hips is upright (+Z facing); Rusty Engine's `fold_channel` absorbs
-  // that pair automatically, so downgrade cancelling Blender Z-up pairs to `warn` and reserve
-  // `error` for uncancelled root pivots (e.g. Viggle -90° Y or flat-lying Z-up).
   if (rootRotationDeg > 2) {
     const isBlenderZUp =
       Math.abs(Math.abs(rootEulerDeg[0]) - 90) < 12 &&
       Math.abs(rootEulerDeg[1]) < 10 &&
       Math.abs(rootEulerDeg[2]) < 10;
+    const heightBounds = profile.expectedRest.hipsHeightBoundsM;
     const hipsUprightWorld =
       hipsWorldRotDeg < 15 &&
       (facingDotZ === null || facingDotZ >= 0.5) &&
-      hipsRestY >= 0.55 &&
-      hipsRestY <= 1.35;
+      (!heightBounds || (hipsRestY >= heightBounds[0] && hipsRestY <= heightBounds[1]));
 
     if (isBlenderZUp && hipsUprightWorld) {
       issues.push({
         severity: 'warn',
         code: 'root-pivot-rotation',
-        message: `Armature ancestor carries cancelling ${rootRotationDeg}° Z-up rotation (Euler [${rootEulerDeg.join(', ')}]°; world Hips upright, absorbed by Rusty Engine fold_channel — run 'studio motion retarget --rig mixamo-22' to normalize to 0°)`,
+        message: `Armature ancestor carries cancelling ${rootRotationDeg}° Z-up rotation (Euler [${rootEulerDeg.join(', ')}]°; world Hips upright, absorbed by Rusty Engine fold_channel — run 'studio motion retarget --rig ${targetRig}' to normalize to 0°)`,
       });
     } else {
       let hint = '';
@@ -434,13 +491,16 @@ export async function auditGlbAnimation(
     }
   }
 
-  // Check raw Hips rest position (e.g. unscaled -104 cm or collapsed/floating)
-  if (hipsRestY < 0.55 || hipsRestY > 1.35) {
-    issues.push({
-      severity: 'error',
-      code: 'hips-rest-height',
-      message: `Rest Hips world Y is ${hipsRestY} m (expected ~0.75–1.15 m; check cm-vs-m scaling or inverted Y)`,
-    });
+  // Check raw Hips rest position on profiles with fixed humanoid bounds
+  if (profile.expectedRest.hipsHeightBoundsM) {
+    const [loH, hiH] = profile.expectedRest.hipsHeightBoundsM;
+    if (hipsRestY < loH || hipsRestY > hiH) {
+      issues.push({
+        severity: 'error',
+        code: 'hips-rest-height',
+        message: `Rest Hips world Y is ${hipsRestY} m (expected ~0.75–1.15 m; check cm-vs-m scaling or inverted Y)`,
+      });
+    }
   }
   if (Math.abs(hipsBone.position.y) > 5) {
     issues.push({
@@ -458,6 +518,15 @@ export async function auditGlbAnimation(
     });
   }
 
+  // Creature-specific rest-body analysis (scale S, declared chains, optional coverage, originZMid)
+  let creatureBody: CreatureBodyAuditSummary | undefined;
+  if (isCreature) {
+    creatureBody = analyseCreatureRestBody(profile, bones, issues, {
+      footStyle: options.footStyle,
+      thresholds: options.creatureThresholds,
+    });
+  }
+
   // ── 3. Per-Joint Rest-Pose Orientation Divergence ─────────────────────────────────────────
   let refBones: Bone[] = [];
   if (options.referenceGlbBuffer) {
@@ -470,28 +539,10 @@ export async function auditGlbAnimation(
   }
 
   const childMap = new Map<string, string>();
-  if (targetRig === 'mixamo-22') {
-    // Primary chain child for direction check (skip Hips -> Spine vs Legs ambiguity by checking Spine, arms, legs, feet)
-    const pairs: Array<[string, string]> = [
-      ['mixamorig:Hips', 'mixamorig:Spine'],
-      ['mixamorig:Spine', 'mixamorig:Spine1'],
-      ['mixamorig:Spine1', 'mixamorig:Spine2'],
-      ['mixamorig:Spine2', 'mixamorig:Neck'],
-      ['mixamorig:Neck', 'mixamorig:Head'],
-      ['mixamorig:LeftShoulder', 'mixamorig:LeftArm'],
-      ['mixamorig:LeftArm', 'mixamorig:LeftForeArm'],
-      ['mixamorig:LeftForeArm', 'mixamorig:LeftHand'],
-      ['mixamorig:RightShoulder', 'mixamorig:RightArm'],
-      ['mixamorig:RightArm', 'mixamorig:RightForeArm'],
-      ['mixamorig:RightForeArm', 'mixamorig:RightHand'],
-      ['mixamorig:LeftUpLeg', 'mixamorig:LeftLeg'],
-      ['mixamorig:LeftLeg', 'mixamorig:LeftFoot'],
-      ['mixamorig:LeftFoot', 'mixamorig:LeftToeBase'],
-      ['mixamorig:RightUpLeg', 'mixamorig:RightLeg'],
-      ['mixamorig:RightLeg', 'mixamorig:RightFoot'],
-      ['mixamorig:RightFoot', 'mixamorig:RightToeBase'],
-    ];
-    for (const [p, c] of pairs) childMap.set(stripMixamoPrefix(p), stripMixamoPrefix(c));
+  if (profile.restChildPairs) {
+    for (const [p, c] of profile.restChildPairs) {
+      childMap.set(profile.allowPrefixStripping ? stripMixamoPrefix(p) : p, profile.allowPrefixStripping ? stripMixamoPrefix(c) : c);
+    }
   }
 
   const divergentJoints: JointDivergenceEntry[] = [];
@@ -597,29 +648,23 @@ export async function auditGlbAnimation(
     sceneNodeByStripped.get(stripMixamoPrefix(canonicalName));
 
   const sceneHips =
+    resolveSceneNode(profile.primaryRoot) ??
     resolveSceneNode('mixamorig:Hips') ??
     resolveSceneNode('pelvis') ??
     resolveSceneNode(hipsBone.name);
   const footNodes: Array<{ node: Object3D; soleOffsetM: number }> = [];
-  const footSpecs: Array<[string, number]> =
-    targetRig === 'mixamo-22'
-      ? [
-          ['mixamorig:LeftToeBase', 0.02],
-          ['mixamorig:RightToeBase', 0.02],
-          ['mixamorig:LeftFoot', 0.085],
-          ['mixamorig:RightFoot', 0.085],
-        ]
-      : [
-          ['ball_l', 0.02],
-          ['ball_r', 0.02],
-          ['foot_l', 0.085],
-          ['foot_r', 0.085],
-        ];
-  for (const [fn, off] of footSpecs) {
-    const node = resolveSceneNode(fn);
-    if (node) footNodes.push({ node, soleOffsetM: off });
+  if (profile.footNodes) {
+    for (const fn of profile.footNodes) {
+      const node = resolveSceneNode(fn.name);
+      if (node) footNodes.push({ node, soleOffsetM: fn.soleOffsetM });
+    }
+  } else if (isCreature && creatureBody) {
+    for (const leg of creatureBody.resolvedIkLegs) {
+      const node = resolveSceneNode(leg.leaf) ?? resolveSceneNode(leg.groundContactBone);
+      if (node) footNodes.push({ node, soleOffsetM: 0 });
+    }
   }
-  const hasToeNodes = footNodes.some((f) => f.soleOffsetM <= 0.03);
+  const hasToeNodes = !isCreature && footNodes.some((f) => f.soleOffsetM <= 0.03);
   const activeFootNodes = hasToeNodes ? footNodes.filter((f) => f.soleOffsetM <= 0.03) : footNodes;
 
   // Snapshot original local transforms of all scene nodes so each clip starts from pristine rest pose
@@ -751,7 +796,7 @@ export async function auditGlbAnimation(
 
     const hipsHorizontalDriftM =
       hipsStartXZ && hipsEndXZ ? r3(Math.hypot(hipsEndXZ[0] - hipsStartXZ[0], hipsEndXZ[1] - hipsStartXZ[1])) : null;
-    const loopChecked = Boolean(options.loop) || /loop|idle|walk|run/i.test(clip.name);
+    const loopChecked = Boolean(options.loop) || /loop|idle|walk|run|trot|canter|gallop/i.test(clip.name);
     let loopMaxJointDeltaDeg: number | null = null;
     let loopWorstJoint: string | undefined;
     let loopHipsJumpCm: number | null = null;
@@ -789,32 +834,38 @@ export async function auditGlbAnimation(
           message: `Loop seam rotation jump ${loopMaxJointDeltaDeg}° on ${loopWorstJoint}`,
         });
       }
-      if (loopHipsJumpCm !== null && loopHipsJumpCm > 6) {
+      // Scale-normalized root jump threshold for creatures (8% S fail, 3% S warn); fixed 6/2 cm for humanoids
+      const jumpFailCm = isCreature && creatureBody ? Math.max(2, creatureBody.bodyScaleM * 8) : 6;
+      const jumpWarnCm = isCreature && creatureBody ? Math.max(0.8, creatureBody.bodyScaleM * 3) : 2;
+      if (loopHipsJumpCm !== null && loopHipsJumpCm > jumpFailCm) {
         issues.push({
           severity: 'error',
           code: 'loop-hips-jump',
           clip: clip.name,
-          message: `Loop seam Hips position jump ${loopHipsJumpCm} cm (non-in-place drift or unclosed cycle)`,
+          message: `Loop seam root position jump ${loopHipsJumpCm} cm (non-in-place drift or unclosed cycle)`,
         });
-      } else if (loopHipsJumpCm !== null && loopHipsJumpCm > 2) {
+      } else if (loopHipsJumpCm !== null && loopHipsJumpCm > jumpWarnCm) {
         issues.push({
           severity: 'warn',
           code: 'loop-hips-jump',
           clip: clip.name,
-          message: `Loop seam Hips position jump ${loopHipsJumpCm} cm`,
+          message: `Loop seam root position jump ${loopHipsJumpCm} cm`,
         });
       }
     }
 
-    if (Number.isFinite(hipsMinY) && (hipsMinY < 0.20 || hipsMaxY > 1.55)) {
-      issues.push({
-        severity: 'error',
-        code: 'hips-height-range',
-        clip: clip.name,
-        message: `Hips world Y range [${r3(hipsMinY)}, ${r3(hipsMaxY)}] m out of humanoid bounds`,
-      });
+    if (profile.expectedRest.hipsMotionBoundsM && Number.isFinite(hipsMinY)) {
+      const [loM, hiM] = profile.expectedRest.hipsMotionBoundsM;
+      if (hipsMinY < loM || hipsMaxY > hiM) {
+        issues.push({
+          severity: 'error',
+          code: 'hips-height-range',
+          clip: clip.name,
+          message: `Hips world Y range [${r3(hipsMinY)}, ${r3(hipsMaxY)}] m out of humanoid bounds`,
+        });
+      }
     }
-    if (Number.isFinite(minFootY)) {
+    if (!isCreature && Number.isFinite(minFootY)) {
       if (minFootY < -0.05) {
         issues.push({
           severity: 'error',
@@ -838,22 +889,46 @@ export async function auditGlbAnimation(
         });
       }
     }
-    if (maxFrameSpikeDeg > 60) {
-      issues.push({
-        severity: 'error',
-        code: 'angular-spike',
-        clip: clip.name,
-        joint: worstSpikeJoint,
-        message: `Frame-to-frame angular spike ${r1(maxFrameSpikeDeg)}° on ${worstSpikeJoint} at t=${worstSpikeTime}s (possible gimbal flip)`,
-      });
-    } else if (maxFrameSpikeDeg > 35) {
-      issues.push({
-        severity: 'warn',
-        code: 'angular-spike',
-        clip: clip.name,
-        joint: worstSpikeJoint,
-        message: `Frame-to-frame angular jump ${r1(maxFrameSpikeDeg)}° on ${worstSpikeJoint} at t=${worstSpikeTime}s`,
-      });
+    if (!isCreature) {
+      if (maxFrameSpikeDeg > 60) {
+        issues.push({
+          severity: 'error',
+          code: 'angular-spike',
+          clip: clip.name,
+          joint: worstSpikeJoint,
+          message: `Frame-to-frame angular spike ${r1(maxFrameSpikeDeg)}° on ${worstSpikeJoint} at t=${worstSpikeTime}s (possible gimbal flip)`,
+        });
+      } else if (maxFrameSpikeDeg > 35) {
+        issues.push({
+          severity: 'warn',
+          code: 'angular-spike',
+          clip: clip.name,
+          joint: worstSpikeJoint,
+          message: `Frame-to-frame angular jump ${r1(maxFrameSpikeDeg)}° on ${worstSpikeJoint} at t=${worstSpikeTime}s`,
+        });
+      }
+    }
+
+    let creatureClipMetrics: CreatureClipAuditMetrics | undefined;
+    if (isCreature && creatureBody) {
+      creatureClipMetrics = await auditCreatureClip(
+        clip,
+        creatureBody,
+        {
+          profile,
+          scene: loaded.scene,
+          bones,
+          skinnedMeshes: loaded.skinnedMeshes,
+          restoreSceneRest,
+          fps,
+          footStyle: options.footStyle,
+          plantsFeet: options.plantsFeet,
+          clipSpeedMps: options.clipSpeedMps,
+          thresholds: options.creatureThresholds,
+          proofSheetHook: options.proofSheetHook,
+        },
+        issues,
+      );
     }
 
     clipSummaries.push({
@@ -875,6 +950,7 @@ export async function auditGlbAnimation(
       worstSpikeJoint,
       worstSpikeTime,
       antipodalFlips,
+      creature: creatureClipMetrics,
     });
   }
 
@@ -886,8 +962,9 @@ export async function auditGlbAnimation(
     ok: !hasError,
     status: hasError ? 'fail' : hasWarn ? 'warn' : 'pass',
     targetRig,
+    rigKind: profile.kind,
     armature: {
-      rootBoneName: canonicalRawName(hipsBone),
+      rootBoneName: canonicalRawName(rootCheckBone),
       rootScale,
       rootRotationDeg,
       rootEulerDeg,
@@ -913,6 +990,7 @@ export async function auditGlbAnimation(
       divergentJoints: divergentJoints.slice(0, 12),
     },
     clips: clipSummaries,
+    creature: creatureBody,
     issues,
   };
 }
