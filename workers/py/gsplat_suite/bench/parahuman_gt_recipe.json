@@ -1,0 +1,55 @@
+{
+  "schema": "parahuman/1",
+  "preset": "mpfb-wayfarer",
+  "gender": "female",
+  "quality": "medium",
+  "surfaceMode": "styled",
+  "pose": "portrait",
+  "seed": 42,
+  "params": {
+    "body.age": 0.42,
+    "body.chestShape": 0.46,
+    "body.gender": 0.0,
+    "body.height": 1.62,
+    "body.muscle": 0.44,
+    "body.proportions": 0.62,
+    "body.weight": 0.48,
+    "head.cheekbones": 0.22,
+    "head.jawWidth": -0.24,
+    "head.noseLength": 0.26,
+    "head.noseWidth": -0.18,
+    "style.eyeColor": "#473524",
+    "style.hairColor": "#6e341c",
+    "style.skinTone": "#b87f5a"
+  },
+  "faceLayers": {
+    "skinMode": "amiga-pixel",
+    "eyes": "amiga-monk",
+    "brows": "amiga-merchant",
+    "lips": "amiga-merchant",
+    "nose": "amiga-mercenary",
+    "complexion": "war-paint",
+    "facialHair": "",
+    "irises": "painterly-soft",
+    "browColor": "#5a321d",
+    "lipColor": "",
+    "complexionColor": "",
+    "facialHairColor": "",
+    "nearest": true,
+    "irisPx": null
+  },
+  "garmentTextures": {
+    "bottom": "amiga-ochre-pleated",
+    "top": "amiga-mercenary-gambeson"
+  },
+  "garmentTints": {},
+  "wardrobe": {
+    "belt": "leather-simple",
+    "boots": "corsair-cuffed-amiga",
+    "bracers": "acolyte-copper-cuff-amiga",
+    "hair": "braid-crown-auburn-amiga",
+    "pauldrons": "watchman-blackened-3plate-amiga"
+  },
+  "wardrobeTints": {},
+  "softSlots": []
+}

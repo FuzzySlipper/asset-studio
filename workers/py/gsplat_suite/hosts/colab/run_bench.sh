@@ -27,6 +27,7 @@ LABEL="baseline"
 OUT_DIR=""
 CHARS_ROOT="${ASSET_STUDIO_CHARS_ROOT:-${DAGGER_CHAR_ROOT:-}}"
 SYNTH_ROOT="$REPO/workspace/splat-bench/synthetic-gt"
+SYNTH_GLB=""
 SUBJECTS_CSV=""
 RENDER_SIZE=768
 RUN_CRITIC=0
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
         --out) OUT_DIR=$(realpath -m "$2"); shift 2 ;;
         --chars-root) CHARS_ROOT=$(realpath -m "$2"); shift 2 ;;
         --synthetic-root) SYNTH_ROOT=$(realpath -m "$2"); shift 2 ;;
+        --synthetic-glb) SYNTH_GLB=$(realpath -m "$2"); shift 2 ;;
         --subjects) SUBJECTS_CSV="$2"; shift 2 ;;
         --size) RENDER_SIZE="$2"; shift 2 ;;
         --critic) RUN_CRITIC=1; shift ;;
@@ -67,7 +69,8 @@ if [ -z "$SUBJECTS_CSV" ] || [[ ",$SUBJECTS_CSV," == *",synthetic-gt,"* ]]; then
         echo "== building synthetic-gt into $SYNTH_ROOT"
         PY_O3D="$REPO/.runtime/tools/splat-mesh/bin/python"
         [ -x "$PY_O3D" ] || PY_O3D=python3
-        "$PY_O3D" "$BENCH/build_synthetic_gt.py" "$SYNTH_ROOT" --size 1024
+        GLB_ARGS=(); [ -n "$SYNTH_GLB" ] && GLB_ARGS=(--glb "$SYNTH_GLB")
+        "$PY_O3D" "$BENCH/build_synthetic_gt.py" "$SYNTH_ROOT" "${GLB_ARGS[@]}" --size 1024
     fi
 fi
 
@@ -344,7 +347,12 @@ import panel as P
 import visual_critic as VC
 
 _, subjects = P.load_panel('all')
-by_id = {s['id']: P.resolve_subject(s, chars_root or None, synth_root or None) for s in subjects}
+by_id = {}
+for s in subjects:
+    try:
+        by_id[s['id']] = P.resolve_subject(s, chars_root or None, synth_root or None)
+    except ValueError:
+        pass
 
 for score_file in sorted(Path(res_root).glob('*/benchmark_score.json')):
     doc = json.loads(score_file.read_text())

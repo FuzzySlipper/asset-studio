@@ -12,11 +12,11 @@
     {
       "id": "synthetic-gt",
       "kind": "synthetic",
-      "archetype": "Rigged fantasy sentinel (exact Blender PBR GT + controlled jittered-source twin)",
+      "archetype": "Rigged Parahuman adventurer (exact PBR albedo/depth/normal GT + controlled jittered-source twin)",
       "preferred_dataset": "pv-data",
       "eval_split": "check",
       "target_budget": 16000,
-      "focus_notes": "Exact ground truth for depth/normal/albedo/novel-view error; clean vs jittered separates algorithmic ceiling from generative-source drift. Face features, heraldic tunic ink lines, gold trim, pauldrons, and held staff."
+      "focus_notes": "Real MPFB2 humanoid face & 5-finger hand anatomy with painted eyes/brows/war-paint, braided auburn hair, quilted gambeson, pleated skirt, steel pauldrons, copper bracers, and boots. Clean vs jittered isolates algorithmic ceiling from generative-source drift."
     },
     {
       "id": "454",

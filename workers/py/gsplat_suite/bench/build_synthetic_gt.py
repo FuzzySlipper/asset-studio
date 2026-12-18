@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Build the deterministic rigged synthetic ground-truth benchmark asset (`synthetic-gt`).
 
-Produces a complete rigged fantasy sentinel with exact flat PBR albedo, world-space
-depth, outward normals, exact painted_views-matched cameras (40 train + 4 held-out check),
-canonical approved portraits, and a controlled `jittered` training twin simulating
-generative multi-view warp/exposure drift.
+Supports two mesh sources:
+  1. **Parahuman / external textured rigged GLB (`--glb PATH`, recommended):**
+     Consumes any multi-material rigged GLB with embedded PBR baseColor textures
+     (e.g. exported from `rusty-parahuman` or `studio parahuman export-glb`) so
+     `synthetic-gt` has real humanoid face/hand anatomy, real draped cloth, and
+     Mixamo-22 skinning.
+  2. **Procedural Blender fallback (default when `--glb` is omitted):**
+     Builds a procedural 22-bone rigged fantasy sentinel in Blender 5.x.
 
-Usage (one command — automatically invokes Blender 5.x for GLB authoring and Open3D for rendering):
+Produces exact flat PBR albedo, `float32` world-space depth, exact outward normals,
+40 `painted_views`-matched train cameras + 4 held-out `check` cameras, canonical
+portraits, and a controlled `jittered` training twin simulating generative multi-view drift.
+
+Usage:
     .runtime/tools/splat-mesh/bin/python workers/py/gsplat_suite/bench/build_synthetic_gt.py \\
-        local/bench/synthetic-gt [--size 1024] [--warp-px 3.5]
-
-Individual stages (for testing/debugging):
-    blender -b -P build_synthetic_gt.py -- --stage mesh OUT_DIR
-    .runtime/tools/splat-mesh/bin/python build_synthetic_gt.py --stage render OUT_DIR [--size 1024]
+        workspace/splat-bench/synthetic-gt --glb /path/to/parahuman.glb [--size 1024] [--warp-px 3.5]
 """
 import argparse
+import io
 import json
 import math
 import os
@@ -595,8 +600,24 @@ def stage_mesh(out_dir):
     print(f'wrote {glb_path}: {len(mesh.vertices)} verts, {len(mesh.polygons)} tris, {len(BONES)} bones')
 
 
-def read_glb_mesh_uv(path):
-    """Read (V, N, F, UV) from a single-mesh GLB in bind space (metres, +Y up, +Z forward)."""
+def _lin_to_srgb(c):
+    c = np.clip(np.asarray(c, dtype=np.float32), 0.0, 1.0)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * (c ** (1.0 / 2.4)) - 0.055)
+
+
+def read_glb_textured(path, fallback_albedo_path=None):
+    """Read multi-mesh, multi-material GLB with embedded baseColorTextures and vertex colors.
+
+    Returns (V, N, F, UV, VCOL, MAT_ID, MATERIALS) where:
+      - V, N: (Nv, 3) float64 in bind/world metres (+Y up, +Z forward)
+      - F: (Nf, 3) int64
+      - UV: (Nv, 2) float64
+      - VCOL: (Nv, 3) float32 sRGB multiplier (ones when COLOR_0 absent)
+      - MAT_ID: (Nf,) int32 index into MATERIALS
+      - MATERIALS: list of dicts {'name': str, 'tex': (H,W,3) float32 sRGB or None, 'factor': (3,) float32 sRGB}
+    """
+    from PIL import Image
+
     CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
     NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
     raw = Path(path).read_bytes()
@@ -611,21 +632,129 @@ def read_glb_mesh_uv(path):
         off = bv.get('byteOffset', 0) + a.get('byteOffset', 0)
         stride = bv.get('byteStride') or n * dt.itemsize
         if stride == n * dt.itemsize:
-            return np.frombuffer(blob, dt, a['count'] * n, off).reshape(a['count'], n).copy()
-        return np.stack([np.frombuffer(blob, dt, n, off + k * stride) for k in range(a['count'])])
+            arr = np.frombuffer(blob, dt, a['count'] * n, off).reshape(a['count'], n).copy()
+        else:
+            arr = np.stack([np.frombuffer(blob, dt, n, off + k * stride) for k in range(a['count'])])
+        if a.get('normalized'):
+            arr = arr.astype(np.float64) / np.iinfo(dt).max
+        return arr
 
-    V_all, N_all, UV_all, F_all = [], [], [], []
+    # Decode embedded GLB images once
+    decoded_images = {}
+    for idx, im_meta in enumerate(g.get('images', [])):
+        if 'bufferView' in im_meta:
+            bv = g['bufferViews'][im_meta['bufferView']]
+            off = bv.get('byteOffset', 0)
+            img_bytes = blob[off:off + bv['byteLength']]
+            im = Image.open(io.BytesIO(img_bytes)).convert('RGB')
+            decoded_images[idx] = np.asarray(im, dtype=np.float32) / 255.0
+
+    # Decode materials (baseColorTexture in sRGB, baseColorFactor converted linear -> sRGB)
+    materials = []
+    for m_meta in g.get('materials', []):
+        pbr = m_meta.get('pbrMetallicRoughness', {})
+        fac_lin = np.array(pbr.get('baseColorFactor', [1.0, 1.0, 1.0, 1.0])[:3], dtype=np.float32)
+        tex = None
+        if 'baseColorTexture' in pbr:
+            t_idx = pbr['baseColorTexture']['index']
+            src_idx = g['textures'][t_idx]['source']
+            tex = decoded_images.get(src_idx)
+            # When texture is present, glTF multiplies tex_lin * factor_lin; approximate in sRGB with factor_srgb
+            fac = _lin_to_srgb(fac_lin) if not np.allclose(fac_lin, 1.0) else np.ones(3, np.float32)
+        else:
+            fac = _lin_to_srgb(fac_lin)
+        materials.append({'name': m_meta.get('name') or f'mat_{len(materials)}', 'tex': tex, 'factor': fac})
+
+    if not materials:
+        fb_tex = None
+        if fallback_albedo_path and Path(fallback_albedo_path).exists():
+            fb_tex = np.asarray(Image.open(fallback_albedo_path).convert('RGB'), dtype=np.float32) / 255.0
+        materials.append({'name': 'default', 'tex': fb_tex, 'factor': np.ones(3, np.float32)})
+    elif all(m['tex'] is None for m in materials) and fallback_albedo_path and Path(fallback_albedo_path).exists():
+        fb_tex = np.asarray(Image.open(fallback_albedo_path).convert('RGB'), dtype=np.float32) / 255.0
+        for m in materials:
+            m['tex'] = fb_tex
+
+    def local_mat(nd):
+        if 'matrix' in nd:
+            return np.array(nd['matrix'], float).reshape(4, 4).T
+        m = np.eye(4)
+        x, y, z, w = nd.get('rotation', [0, 0, 0, 1])
+        R = np.array([
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ])
+        m[:3, :3] = R * np.array(nd.get('scale', [1, 1, 1]), float)[None, :]
+        m[:3, 3] = nd.get('translation', [0, 0, 0])
+        return m
+
+    V_all, N_all, UV_all, VC_all, F_all, MID_all = [], [], [], [], [], []
     base = 0
-    for mesh in g['meshes']:
-        for pr in mesh['primitives']:
-            at = pr['attributes']
-            v = acc(at['POSITION']).astype(np.float64)
-            n = acc(at['NORMAL']).astype(np.float64)
-            uv = acc(at['TEXCOORD_0']).astype(np.float64)
-            f = acc(pr['indices']).astype(np.int64).reshape(-1, 3) + base if 'indices' in pr else np.arange(len(v)).reshape(-1, 3) + base
-            V_all.append(v); N_all.append(n); UV_all.append(uv); F_all.append(f)
-            base += len(v)
-    return np.concatenate(V_all), np.concatenate(N_all), np.concatenate(F_all), np.concatenate(UV_all)
+
+    def walk(ni, parent):
+        nonlocal base
+        nd = g['nodes'][ni]
+        M = parent @ local_mat(nd)
+        if 'mesh' in nd:
+            skinned = 'skin' in nd
+            R_n = np.linalg.inv(M[:3, :3]).T if not skinned else np.eye(3)
+            for pr in g['meshes'][nd['mesh']]['primitives']:
+                at = pr['attributes']
+                v = acc(at['POSITION']).astype(np.float64)
+                n = acc(at['NORMAL']).astype(np.float64) if 'NORMAL' in at else np.zeros_like(v)
+                if not skinned:
+                    v = v @ M[:3, :3].T + M[:3, 3]
+                    n = n @ R_n.T
+                n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+                uv = acc(at['TEXCOORD_0']).astype(np.float64) if 'TEXCOORD_0' in at else np.zeros((len(v), 2), np.float64)
+                if 'COLOR_0' in at:
+                    vc = acc(at['COLOR_0']).astype(np.float32)[:, :3]
+                    vc = _lin_to_srgb(vc)
+                else:
+                    vc = np.ones((len(v), 3), dtype=np.float32)
+                f = acc(pr['indices']).astype(np.int64).reshape(-1, 3) + base if 'indices' in pr else np.arange(len(v)).reshape(-1, 3) + base
+                mid = int(pr.get('material', 0)) if pr.get('material') is not None else 0
+                V_all.append(v); N_all.append(n); UV_all.append(uv); VC_all.append(vc)
+                F_all.append(f); MID_all.append(np.full(len(f), mid, dtype=np.int32))
+                base += len(v)
+        for ch in nd.get('children', []):
+            walk(ch, M)
+
+    for root in g['scenes'][g.get('scene', 0)]['nodes']:
+        walk(root, np.eye(4))
+
+    return (np.concatenate(V_all), np.concatenate(N_all), np.concatenate(F_all),
+            np.concatenate(UV_all), np.concatenate(VC_all), np.concatenate(MID_all), materials)
+
+
+def read_glb_mesh_uv(path):
+    """Backwards-compatible wrapper returning (V, N, F, UV)."""
+    V, N, F, UV, _, _, _ = read_glb_textured(path)
+    return V, N, F, UV
+
+
+def sample_materials(materials, mat_ids, uv, vcol=None):
+    """Sample per-point/pixel sRGB albedo from multi-material embedded textures + factors + optional vertex colors."""
+    shape = mat_ids.shape
+    m_flat = mat_ids.reshape(-1)
+    uv_flat = uv.reshape(-1, 2)
+    out = np.zeros((len(m_flat), 3), dtype=np.float32)
+    for mid, mat in enumerate(materials):
+        sel = m_flat == mid
+        if not sel.any():
+            continue
+        if mat['tex'] is not None:
+            # Wrap/clamp UVs cleanly (glTF default wrap = REPEAT; clamp near [0,1] avoids edge seams)
+            u = np.where((uv_flat[sel, 0] >= 0) & (uv_flat[sel, 0] <= 1), uv_flat[sel, 0], np.mod(uv_flat[sel, 0], 1.0))
+            v = np.where((uv_flat[sel, 1] >= 0) & (uv_flat[sel, 1] <= 1), uv_flat[sel, 1], np.mod(uv_flat[sel, 1], 1.0))
+            col = bilinear_sample(mat['tex'], u, v) * mat['factor'][None, :]
+        else:
+            col = np.broadcast_to(mat['factor'], (int(sel.sum()), 3))
+        out[sel] = col
+    if vcol is not None:
+        out *= vcol.reshape(-1, 3)
+    return np.clip(out.reshape(shape + (3,)), 0.0, 1.0)
 
 
 def bilinear_sample(img, u, v):
@@ -696,25 +825,21 @@ def apply_generative_jitter(rgba, view_idx, warp_px=3.5, exposure_std=0.05, chro
     return out, meta
 
 
-def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
-    """Open3D stage: exact raycasted flat albedo, depth, normals, clean & jittered datasets, and canonical portraits."""
+def stage_render(out_dir, size=1024, ss=2, warp_px=3.5, source_label='procedural-blender'):
+    """Open3D stage: exact raycasted flat albedo, float32 depth, normals, clean & jittered datasets, and portraits."""
     import open3d as o3d
     from PIL import Image
 
     sys.path.insert(0, str(SUITE / 'painted'))
-    sys.path.insert(0, str(SUITE / 'scaffold'))
     import painted_views as pv
-    from score_outline import surface_points
 
     out = Path(out_dir).resolve()
     glb_path = out / '02-guide/scaffold/scaffold.glb'
     albedo_path = out / 'gt/albedo.png'
-    if not albedo_path.exists():
-        build_albedo_atlas(albedo_path)
     if not glb_path.exists():
-        raise SystemExit(f'missing {glb_path}: run --stage mesh first')
+        raise SystemExit(f'missing {glb_path}: run --stage mesh or pass --glb PATH first')
 
-    V_m, N_m, F, UV = read_glb_mesh_uv(glb_path)
+    V_m, N_m, F, UV, VCOL, MAT_ID, MATERIALS = read_glb_textured(glb_path, fallback_albedo_path=albedo_path if albedo_path.exists() else None)
     lo, hi = V_m.min(0), V_m.max(0)
     scale = 1.0 / float(hi[1] - lo[1])
     trans = (-scale * (lo + hi) / 2.0)
@@ -725,7 +850,7 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
         'start_scale': float(scale),
         'yaw_deg': 0.0,
         'after_icp': {'scale': float(scale), 'rotation': np.eye(3).tolist(), 'translation': trans.tolist()},
-        'source': 'build_synthetic_gt.py',
+        'source': f'build_synthetic_gt.py ({source_label})',
     }
     tr_path = out / 'work/sgt/A/bound/score/transform.json'
     tr_path.parent.mkdir(parents=True, exist_ok=True)
@@ -735,13 +860,13 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
     # Write minimal npc.json + painted.json so existing tools recognize synthetic-gt seamlessly.
     (out / '00-brief').mkdir(parents=True, exist_ok=True)
     (out / '00-brief/npc.json').write_text(json.dumps({
-        'name': 'Synthetic Sentinel GT',
+        'name': f'Synthetic GT ({source_label})',
         'shell_m': 0.025,
         'loose': 'Head,LeftHand,RightHand',
         'loose_factor': 2.0,
     }, indent=1) + '\n')
     (out / '00-brief/painted.json').write_text(json.dumps({
-        'who': 'a rigged fantasy sentinel in a navy and gold heraldic surcoat, fur mantle, crimson cloak, steel pauldrons, and iron staff',
+        'who': f'a rigged fantasy RPG character ({source_label}) with painted facial features, hair, tunic, armor, and boots',
     }, indent=1) + '\n')
 
     V_bake = (scale * V_m + trans).astype(np.float32)
@@ -750,9 +875,8 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.core.Tensor(V_bake), o3d.core.Tensor(F.astype(np.uint32)))
     ao = pv.occlusion(scene, V_bake, N_bake, rays=64, reach=0.28)
-    tex = np.asarray(Image.open(albedo_path).convert('RGB'), dtype=np.float32) / 255.0
 
-    # Sample 100k exact surface init points with ground-truth albedo colors.
+    # Sample 8k exact surface init points with ground-truth albedo colors (active MCMC grows cleanly to 16k/32k cap).
     rng = np.random.default_rng(0)
     a_v, b_v, c_v = V_bake[F[:, 0]], V_bake[F[:, 1]], V_bake[F[:, 2]]
     area = 0.5 * np.linalg.norm(np.cross(b_v - a_v, c_v - a_v), axis=1)
@@ -763,7 +887,8 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
     b0, b1, b2 = 1.0 - s_r, s_r * (1.0 - w_r), s_r * w_r
     init_pts = (a_v[ti_idx] * b0[:, None] + b_v[ti_idx] * b1[:, None] + c_v[ti_idx] * b2[:, None]).astype(np.float32)
     init_uv = UV[F[ti_idx, 0]] * b0[:, None] + UV[F[ti_idx, 1]] * b1[:, None] + UV[F[ti_idx, 2]] * b2[:, None]
-    init_cols = bilinear_sample(tex, init_uv[:, 0], init_uv[:, 1]).astype(np.float32)
+    init_vc = VCOL[F[ti_idx, 0]] * b0[:, None] + VCOL[F[ti_idx, 1]] * b1[:, None] + VCOL[F[ti_idx, 2]] * b2[:, None]
+    init_cols = sample_materials(MATERIALS, MAT_ID[ti_idx], init_uv, init_vc).astype(np.float32)
     spacing = float(math.sqrt(float(area.sum()) / n_init))
 
     grids = pv.plan(V_bake)
@@ -784,12 +909,15 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
         hit = np.isfinite(t_hit)
         pid = ans['primitive_ids'].numpy()
         puv = ans['primitive_uvs'].numpy()
-        tri = F[np.where(hit, pid, 0)]
+        safe_pid = np.where(hit, pid, 0)
+        tri = F[safe_pid]
         bary = np.stack([1.0 - puv[..., 0] - puv[..., 1], puv[..., 0], puv[..., 1]], -1)
 
-        # Interpolated UV -> exact flat albedo
+        # Interpolated UV & vertex color -> exact multi-material flat albedo
         uv_hit = (UV[tri] * bary[..., None]).sum(-2)
-        alb_hi = bilinear_sample(tex, uv_hit[..., 0], uv_hit[..., 1])
+        vc_hit = (VCOL[tri] * bary[..., None]).sum(-2).astype(np.float32)
+        hit_mat = np.where(hit, MAT_ID[safe_pid], -1)
+        alb_hi = sample_materials(MATERIALS, hit_mat, uv_hit, vc_hit)
         # Subtle ambient crease (12%) for natural studio RGB; pure albedo kept separately.
         ao_hi = (ao[tri] * bary).sum(-1)
         studio_hi = np.clip(alb_hi * (0.88 + 0.12 * ao_hi)[..., None], 0.0, 1.0)
@@ -797,7 +925,7 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
         n_hi = (N_bake[tri] * bary[..., None]).sum(-2)
         n_hi /= np.maximum(np.linalg.norm(n_hi, axis=-1, keepdims=True), 1e-9)
         n_hi = np.where(((n_hi * d).sum(-1) > 0)[..., None], -n_hi, n_hi)
-        # Camera-space Z depth along optical axis
+        # Camera-space Z depth along optical axis (float32 avoids float16 normal discretization!)
         w_pts = cam_pos + d * np.where(hit, t_hit, 0.0)[..., None]
         z_cam = ((w_pts - cam_pos) @ Rm[2]) * hit
 
@@ -817,7 +945,7 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
 
         rgba = np.concatenate([np.clip(studio * 255, 0, 255), np.clip(cov * 255, 0, 255)[..., None]], -1).round().astype(np.uint8)
         alb_u8 = np.clip(alb * 255, 0, 255).round().astype(np.uint8)
-        return vm, K, rgba, alb_u8, depth.astype(np.float16), nrm.astype(np.float16)
+        return vm, K, rgba, alb_u8, depth.astype(np.float32), nrm.astype(np.float16)
 
     clean_dir = out / 'gt/clean'
     check_dir = out / 'gt/clean-check'
@@ -879,11 +1007,13 @@ def stage_render(out_dir, size=1024, ss=2, warp_px=3.5):
     (jit_dir / 'jitter_manifest.json').write_text(json.dumps({'size': size, 'warp_px': scaled_warp, 'views': jit_log}, indent=1) + '\n')
     summary = {
         'out': str(out),
+        'source': source_label,
         'size': size,
         'train_views': len(tr_meta),
         'check_views': len(ck_meta),
         'scaffold_verts': int(len(V_m)),
         'scaffold_tris': int(len(F)),
+        'materials': [m['name'] for m in MATERIALS],
         'height_m': round(float(hi[1] - lo[1]), 4),
         'scale_units_per_m': round(float(scale), 4),
         'jitter_warp_px': round(float(scaled_warp), 3),
@@ -897,6 +1027,8 @@ def main():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else sys.argv[1:]
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out', type=Path)
+    ap.add_argument('--glb', type=Path, help='use an existing rigged textured GLB (e.g. Parahuman export) instead of building in Blender')
+    ap.add_argument('--source-label', default='', help='label recorded in summary.json (default: basename of --glb or procedural-blender)')
     ap.add_argument('--stage', choices=('all', 'mesh', 'render'), default='all')
     ap.add_argument('--size', type=int, default=1024, help='render resolution (square px; default 1024)')
     ap.add_argument('--ss', type=int, default=2, help='supersampling factor for Open3D GT renders')
@@ -904,20 +1036,29 @@ def main():
     ap.add_argument('--blender', default=shutil.which('blender') or 'blender')
     a = ap.parse_args(argv)
 
+    src_label = a.source_label or (f'parahuman:{a.glb.stem}' if a.glb else 'procedural-blender')
     if a.stage == 'mesh':
         stage_mesh(a.out)
     elif a.stage == 'render':
-        stage_render(a.out, size=a.size, ss=a.ss, warp_px=a.warp_px)
+        stage_render(a.out, size=a.size, ss=a.ss, warp_px=a.warp_px, source_label=src_label)
     else:
-        # 1) Paint crisp albedo atlas first so Blender embeds it cleanly into scaffold.glb
-        albedo_path = a.out.resolve() / 'gt/albedo.png'
-        build_albedo_atlas(albedo_path)
-        # 2) Build rigged scaffold.glb in Blender
-        cmd_mesh = [a.blender, '-b', '-P', str(Path(__file__).resolve()), '--', '--stage', 'mesh', str(a.out)]
-        subprocess.run(cmd_mesh, check=True)
-        # 3) Render exact clean + jittered GT views via Open3D
+        out = a.out.resolve()
+        if a.glb:
+            scaf = out / '02-guide/scaffold/scaffold.glb'
+            scaf.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(a.glb.resolve(), scaf)
+            # Clear stale procedural albedo so embedded GLB textures take priority
+            old_alb = out / 'gt/albedo.png'
+            if old_alb.exists():
+                old_alb.unlink()
+        else:
+            albedo_path = out / 'gt/albedo.png'
+            build_albedo_atlas(albedo_path)
+            cmd_mesh = [a.blender, '-b', '-P', str(Path(__file__).resolve()), '--', '--stage', 'mesh', str(out)]
+            subprocess.run(cmd_mesh, check=True)
         o3d_py = str(DEFAULT_OPEN3D_PY) if DEFAULT_OPEN3D_PY.exists() else sys.executable
-        cmd_ren = [o3d_py, str(Path(__file__).resolve()), str(a.out), '--stage', 'render',
+        cmd_ren = [o3d_py, str(Path(__file__).resolve()), str(out), '--stage', 'render',
+                   '--source-label', src_label,
                    '--size', str(a.size), '--ss', str(a.ss), '--warp-px', str(a.warp_px)]
         subprocess.run(cmd_ren, check=True)
 

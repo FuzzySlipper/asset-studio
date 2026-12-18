@@ -69,6 +69,26 @@ class TestSyntheticGTUtilities(unittest.TestCase):
         # Jittered image should differ noticeably from clean input.
         self.assertGreater(float(np.abs(j1.astype(float) - rgba.astype(float)).mean()), 0.5)
 
+    def test_parahuman_recipe_and_multi_material_sampling(self):
+        recipe = json.loads((BENCH / 'parahuman_gt_recipe.json').read_text())
+        self.assertEqual(recipe['schema'], 'parahuman/1')
+        self.assertIn('hair', recipe['wardrobe'])
+        self.assertIn('complexion', recipe['faceLayers'])
+
+        # Verify sample_materials mixes embedded texture + solid factor materials + vertex colors cleanly.
+        tex = np.zeros((8, 8, 3), dtype=np.float32)
+        tex[:, :, 0] = 0.8
+        tex[:, :, 1] = 0.4
+        mats = [
+            {'name': 'textured', 'tex': tex, 'factor': np.array([1.0, 1.0, 1.0], np.float32)},
+            {'name': 'solid', 'tex': None, 'factor': np.array([0.2, 0.6, 0.9], np.float32)},
+        ]
+        mids = np.array([0, 1], dtype=np.int32)
+        uvs = np.array([[0.5, 0.5], [0.0, 0.0]], dtype=np.float64)
+        cols = SGT.sample_materials(mats, mids, uvs)
+        self.assertAlmostEqual(float(cols[0, 0]), 0.8, places=4)
+        self.assertAlmostEqual(float(cols[1, 2]), 0.9, places=4)
+
 
 class TestMetrics(unittest.TestCase):
     def test_structural_health_npz_and_vsplat(self):
