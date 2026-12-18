@@ -224,9 +224,20 @@ def stage_difix_clean_inproc(manifest_path, out_dir, *, model_id='nvidia/difix_r
     elapsed = time.time() - t0
     Path(manifest_path).write_text(json.dumps(manifest, indent=2) + '\n')
 
-    # Build 2D before/after contact strip (4 diverse rows: 2 orbit + 2 tight face; cols: Raw | Ref | Difix3D+)
-    pick_names = {'novel-orbit-00', 'novel-orbit-05', 'face-00', 'face-p35'}
-    picked = [m for m in manifest if m['name'] in pick_names][:4]
+    # Build 2D before/after contact strip (2 body + 2 tight face rows; cols: Raw | Ref | Difix3D+)
+    bodies = [m for m in manifest if m.get('kind') == 'body']
+    faces = [m for m in manifest if m.get('kind') == 'face']
+    picked = []
+    if bodies:
+        picked.append(bodies[0])
+        if len(bodies) > 1:
+            picked.append(bodies[len(bodies) // 2])
+    if faces:
+        picked.append(faces[0])
+        if len(faces) > 3:
+            picked.append(faces[3])
+        elif len(faces) > 1:
+            picked.append(faces[-1])
     if len(picked) < 4:
         picked = manifest[:4]
     tw, th = 320, 320

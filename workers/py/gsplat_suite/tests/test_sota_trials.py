@@ -145,12 +145,48 @@ class SotaHarnessTests(unittest.TestCase):
     def test_scripts_parse_cleanly(self):
         for rel in (
             'sota/ply_io.py', 'sota/mesh2gs.py', 'sota/difix_distill.py',
-            'sota/triposplat_eval.py', 'sota/worldmirror_eval.py',
+            'sota/triposplat_eval.py', 'sota/worldmirror_eval.py', 'sota/tripo_difix_hybrid.py',
         ):
             r = subprocess.run([sys.executable, '-m', 'py_compile', str(SUITE / rel)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f'{rel} syntax error: {r.stderr}')
         r = subprocess.run(['bash', '-n', str(SUITE / 'hosts/colab/run_sota.sh')], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, f'run_sota.sh bash -n error: {r.stderr}')
+
+    def test_hybrid_portrait_matting_and_head_split(self):
+        from PIL import Image
+        import tripo_difix_hybrid as TDH
+
+        # Synthetic portrait: dark blue backdrop with bright centered character silhouette
+        arr = np.full((300, 200, 3), [30, 40, 50], dtype=np.uint8)
+        arr[40:260, 75:125] = [210, 140, 110]
+        arr[40:90, 82:118] = [235, 195, 165]
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td) / 'portraits'
+            pdir.mkdir()
+            Image.fromarray(arr, 'RGB').save(pdir / 'front.png')
+            refs = TDH.prepare_portrait_refs(pdir, Path(td) / 'out', size=128)
+            self.assertIn('body_front', refs)
+            self.assertIn('head_front', refs)
+            # Corners of matted square body ref must be neutral studio grey [122,122,122]
+            b_arr = np.asarray(Image.open(refs['body_front']))
+            self.assertEqual(b_arr.shape, (128, 128, 3))
+            np.testing.assert_allclose(b_arr[0, 0], [122, 122, 122], atol=2)
+
+            # Face-boosted head split guarantees >= min_head_splats while respecting budget
+            rng = np.random.default_rng(3)
+            n = 2000
+            means = np.column_stack([rng.uniform(-0.2, 0.2, n), rng.uniform(-0.5, 0.5, n), rng.uniform(-0.15, 0.15, n)]).astype(np.float32)
+            npz_p = Path(td) / 'init.npz'
+            PIO.save_splat_npz({
+                'means': means,
+                'scales': np.full((n, 3), -4.5, np.float32),
+                'quats': np.tile([1.0, 0.0, 0.0, 0.0], (n, 1)).astype(np.float32),
+                'opacities': np.full((n,), 2.0, np.float32),
+                'rgb': np.full((n, 3), 0.6, np.float32),
+            }, npz_p)
+            sp_out, meta = TDH.prepare_face_boosted_splat(npz_p, budget=2500, min_head_splats=600)
+            self.assertLessEqual(len(sp_out['means']), 2500)
+            self.assertGreaterEqual(meta['head_splats'], 600)
 
     def test_triposplat_deterministic_rotation_maps_up_and_front(self):
         import triposplat_eval as TE

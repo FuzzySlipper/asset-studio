@@ -114,7 +114,7 @@ for entry in subjects:
         'focus_notes': subj['focus_notes'], 'target_budget': subj.get('target_budget', 16000),
     }
 
-    for vk in ('front', 'back'):
+    for vk in ('front', 'back', 'left', 'right'):
         if vk in subj['portraits']:
             copy_f(subj['portraits'][vk], sdir / 'portraits' / f'{vk}.png')
     if subj['transform']:
@@ -237,6 +237,16 @@ for entry in subjects:
         if reval_items:
             rec['reval_items'] = reval_items
 
+    # Optional pre-baked upright TripoSplat .npz for tripo-difix portrait-only hybrid
+    if 'tripo-difix' in trials and reval_dir:
+        for cand_tag in ('triposplat-128k', 'triposplat-32k'):
+            nf = Path(reval_dir) / f'{cid}-{cand_tag}' / 'splat.npz'
+            if nf.exists():
+                copy_f(nf, sdir / 'triposplat_init.npz')
+                rec['triposplat_init'] = 'triposplat_init.npz'
+                rec['triposplat_src'] = cand_tag
+                break
+
     manifest.append(rec)
 
 (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -320,7 +330,7 @@ if has triposplat; then
     ) || echo "WARN: TripoSplat setup failed"
 fi
 
-if has difix3d; then
+if has difix3d || has tripo-difix; then
     (
         echo "== setup Difix3D+ (isolated diffusers==0.25.1 side-packages)"
         [ -d "$ROOT/Difix3D" ] || git clone --depth 1 https://github.com/nv-tlabs/Difix3D.git "$ROOT/Difix3D"
@@ -374,6 +384,7 @@ import eval_splat as ES
 import mesh2gs as M2G
 import difix_distill as DX
 import ply_io as PIO
+import tripo_difix_hybrid as TDH
 
 manifest = json.loads((RDIR / 'stage/manifest.json').read_text())
 out_root = RDIR / 'out'
@@ -571,6 +582,51 @@ if 'worldmirror' in TRIALS:
         errors['worldmirror'] = traceback.format_exc()
         print(f'ERROR worldmirror: {e}\n{errors["worldmirror"]}', flush=True)
 
+# --- Trial S6: TripoSplat + Iterative Difix3D+ Portrait-Only Hybrid ---
+if 'tripo-difix' in TRIALS:
+    print('\n========== TRIAL S6: TRIPOSPLAT + ITERATIVE DIFIX3D+ HYBRID ==========', flush=True)
+    try:
+        for item in manifest:
+            cid = item['id']
+            sdir = stage_root / cid
+            init_f = sdir / item['triposplat_init'] if item.get('triposplat_init') else None
+            if not init_f or not init_f.exists():
+                print(f'WARN: skipping tripo-difix for {cid} (missing triposplat_init.npz)', flush=True)
+                continue
+            budget = max(24000, int(item.get('target_budget', 24000)))
+            out_hyb = out_root / f'{cid}-tripo-difix-hybrid'
+            print(f'== TripoSplat+Difix3D+ hybrid on {cid} (src={item.get("triposplat_src")}, budget={budget}) ...', flush=True)
+            ref_npz, hmeta = TDH.run_hybrid(
+                init_f, sdir / 'portraits', out_hyb / 'fit',
+                budget=budget, min_head_splats=4500, passes=2, size=512,
+            )
+            import shutil
+            for p_i in (1, 2):
+                sp_img = out_hyb / f'fit/hybrid_pass{p_i}_2d_strip.png'
+                if sp_img.exists():
+                    shutil.copy2(sp_img, out_hyb / f'hybrid_pass{p_i}_2d_strip.png')
+
+            subj = {
+                'id': cid, 'kind': item['kind'], 'archetype': item['archetype'], 'focus_notes': item['focus_notes'],
+                'transform': sdir / 'transform.json' if (sdir / 'transform.json').exists() else None, 'surface_json': None,
+                'check_data': sdir / 'heldout' if (sdir / 'heldout/views.json').exists() else None,
+                'portraits': {k: sdir / 'portraits' / f'{k}.png' for k in ('front', 'back') if (sdir / 'portraits' / f'{k}.png').exists()},
+                'clip_dirs': [],
+            }
+            res_h = ES.evaluate_subject(
+                subj, ref_npz, out_hyb,
+                label=f'tripo-difix-{budget // 1000}k', render_size=RENDER_SIZE, run_critic=False, cpu_ok=False,
+            )
+            res_h['sota_meta'] = {**hmeta, 'triposplat_src': item.get('triposplat_src')}
+            for p_i in (1, 2):
+                if (out_hyb / f'hybrid_pass{p_i}_2d_strip.png').exists():
+                    res_h['sheets'][f'hybrid_pass{p_i}_2d_strip'] = str(out_hyb / f'hybrid_pass{p_i}_2d_strip.png')
+            (out_hyb / 'benchmark_score.json').write_text(json.dumps(res_h, indent=2) + '\n')
+            print(f'EVAL {cid} (tripo-difix-hybrid): heldout={res_h["heldout"]} meta={hmeta}', flush=True)
+    except Exception as e:
+        errors['tripo-difix'] = traceback.format_exc()
+        print(f'ERROR tripo-difix: {e}\n{errors["tripo-difix"]}', flush=True)
+
 if errors:
     (out_root / 'trial_errors.json').write_text(json.dumps(errors, indent=2) + '\n')
     print(f'COMPLETED WITH PARTIAL ERRORS in: {list(errors.keys())}', flush=True)
@@ -579,7 +635,7 @@ REMOTE_RUN
 # 6) Pull outputs back locally (skip giant raw .ply / _work caches to keep download fast; keep splat.npz & sheets!)
 echo "== pulling SOTA trial outputs back to $OUT_DIR/results"
 ssh -o BatchMode=yes "${SSH_OPTS[@]}" "$TARGET" \
-    "tar czf - --exclude='_raw' --exclude='_work' --exclude='difix_work' -C $RDIR/out ." \
+    "tar czf - --exclude='_raw' --exclude='_work' --exclude='difix_work' --exclude='hybrid_work' -C $RDIR/out ." \
     | tar xzf - -C "$OUT_DIR/results"
 
 # 7) Release Colab early BEFORE running local gemini-4-hydrogen visual critic
