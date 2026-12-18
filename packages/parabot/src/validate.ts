@@ -19,7 +19,7 @@ export interface ValidateParabotOptions {
   glb?: ArrayBuffer;
   /** Optional manifest override (e.g. `splitExport.manifest` when auditing a split GLB). */
   manifest?: ParabotManifest;
-  /** Maximum permitted Euclidean distance from a socket point to attached part geometry (default 0.05 m). */
+  /** Maximum permitted surface-to-surface interface gap across a sealed parent-child socket seam (default 0.008 m). */
   maxSocketSealingGapM?: number;
   /** Run `@asset-studio/motion` `auditGlbAnimation` against the family's target rig profile when `glb` is supplied. */
   runMotionAudit?: boolean;
@@ -50,6 +50,18 @@ interface GltfBufferView {
   byteOffset?: number;
   byteLength: number;
   byteStride?: number;
+}
+
+interface WorldTri {
+  a: Vector3;
+  b: Vector3;
+  c: Vector3;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
 }
 
 function typeComponentCount(t: string): number {
@@ -161,7 +173,6 @@ function extractLiveMeshData(sm: SkinnedMesh): DecodedMeshData {
     }
   }
 
-  // Always audit the full contiguous slice index buffer if present (else active index buffer)
   const fullIdx = sm.userData.__parabotFullIndices as number[] | undefined;
   let indices: Uint32Array;
   if (fullIdx && fullIdx.length > 0) {
@@ -198,7 +209,6 @@ function extractGlbMeshes(glb: ArrayBuffer): {
       primitives?: Array<{ attributes?: Record<string, number>; indices?: number }>;
     }>) ?? [];
 
-  // Map mesh index -> node name fallback if mesh.name is omitted
   const nodeNameByMesh = new Map<number, string>();
   for (const n of nodes) {
     if (n.mesh !== undefined && n.name) {
@@ -246,31 +256,197 @@ function extractGlbMeshes(glb: ArrayBuffer): {
   return { meshesByName, boneIndexByName, primitiveCountByMeshName };
 }
 
-function minDistancePointToSliceTriangles(
-  point: Vector3,
-  mesh: DecodedMeshData,
-  indexStart: number,
-  indexCount: number,
-): number {
-  const tri = new Triangle();
-  const closest = new Vector3();
-  const a = new Vector3();
-  const b = new Vector3();
-  const c = new Vector3();
-  let bestSq = Infinity;
+function collectPartTriangles(
+  part: ParabotManifest['parts'][number],
+  meshMap: Map<string, DecodedMeshData>,
+): WorldTri[] {
+  const tris: WorldTri[] = [];
+  for (const sl of part.slices) {
+    const m = meshMap.get(sl.meshName);
+    if (!m) continue;
+    const end = Math.min(m.indices.length, sl.indexStart + sl.indexCount);
+    for (let k = sl.indexStart; k + 2 < end; k += 3) {
+      const i0 = m.indices[k];
+      const i1 = m.indices[k + 1];
+      const i2 = m.indices[k + 2];
+      if (i0 >= m.vertexCount || i1 >= m.vertexCount || i2 >= m.vertexCount) continue;
+      const a = new Vector3(m.positions[i0 * 3], m.positions[i0 * 3 + 1], m.positions[i0 * 3 + 2]);
+      const b = new Vector3(m.positions[i1 * 3], m.positions[i1 * 3 + 1], m.positions[i1 * 3 + 2]);
+      const c = new Vector3(m.positions[i2 * 3], m.positions[i2 * 3 + 1], m.positions[i2 * 3 + 2]);
+      tris.push({
+        a,
+        b,
+        c,
+        minX: Math.min(a.x, b.x, c.x),
+        minY: Math.min(a.y, b.y, c.y),
+        minZ: Math.min(a.z, b.z, c.z),
+        maxX: Math.max(a.x, b.x, c.x),
+        maxY: Math.max(a.y, b.y, c.y),
+        maxZ: Math.max(a.z, b.z, c.z),
+      });
+    }
+  }
+  return tris;
+}
 
-  const end = Math.min(mesh.indices.length, indexStart + indexCount);
-  for (let k = indexStart; k + 2 < end; k += 3) {
-    const i0 = mesh.indices[k];
-    const i1 = mesh.indices[k + 1];
-    const i2 = mesh.indices[k + 2];
-    if (i0 >= mesh.vertexCount || i1 >= mesh.vertexCount || i2 >= mesh.vertexCount) continue;
-    a.set(mesh.positions[i0 * 3], mesh.positions[i0 * 3 + 1], mesh.positions[i0 * 3 + 2]);
-    b.set(mesh.positions[i1 * 3], mesh.positions[i1 * 3 + 1], mesh.positions[i1 * 3 + 2]);
-    c.set(mesh.positions[i2 * 3], mesh.positions[i2 * 3 + 1], mesh.positions[i2 * 3 + 2]);
-    tri.set(a, b, c);
-    tri.closestPointToPoint(point, closest);
-    const dSq = closest.distanceToSquared(point);
+function triAabbDistSq(t1: WorldTri, t2: WorldTri): number {
+  const dx = t1.maxX < t2.minX ? t2.minX - t1.maxX : t2.maxX < t1.minX ? t1.minX - t2.maxX : 0;
+  const dy = t1.maxY < t2.minY ? t2.minY - t1.maxY : t2.maxY < t1.minY ? t1.minY - t2.maxY : 0;
+  const dz = t1.maxZ < t2.minZ ? t2.minZ - t1.maxZ : t2.maxZ < t1.minZ ? t1.minZ - t2.maxZ : 0;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function triAabbDistSqToPoint(t: WorldTri, p: Vector3): number {
+  const dx = p.x < t.minX ? t.minX - p.x : p.x > t.maxX ? p.x - t.maxX : 0;
+  const dy = p.y < t.minY ? t.minY - p.y : p.y > t.maxY ? p.y - t.maxY : 0;
+  const dz = p.z < t.minZ ? t.minZ - p.z : p.z > t.maxZ ? p.z - t.maxZ : 0;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/** Exact Möller–Trumbore segment-triangle intersection test. */
+function segmentIntersectsTriangle(p0: Vector3, p1: Vector3, t: WorldTri): boolean {
+  const dir = new Vector3().subVectors(p1, p0);
+  const e1 = new Vector3().subVectors(t.b, t.a);
+  const e2 = new Vector3().subVectors(t.c, t.a);
+  const h = new Vector3().crossVectors(dir, e2);
+  const det = e1.dot(h);
+  if (Math.abs(det) < 1e-10) return false;
+  const invDet = 1 / det;
+  const s = new Vector3().subVectors(p0, t.a);
+  const u = s.dot(h) * invDet;
+  if (u < -1e-6 || u > 1 + 1e-6) return false;
+  const q = new Vector3().crossVectors(s, e1);
+  const v = dir.dot(q) * invDet;
+  if (v < -1e-6 || u + v > 1 + 1e-6) return false;
+  const param = e2.dot(q) * invDet;
+  return param >= -1e-6 && param <= 1 + 1e-6;
+}
+
+/** Exact 3D segment-to-segment squared distance (Ericson, Real-Time Collision Detection §5.1.9). */
+function segmentSegmentDistSq(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3): number {
+  const d1 = new Vector3().subVectors(q1, p1);
+  const d2 = new Vector3().subVectors(q2, p2);
+  const r = new Vector3().subVectors(p1, p2);
+  const a = d1.dot(d1);
+  const e = d2.dot(d2);
+  const f = d2.dot(r);
+  let s = 0;
+  let t = 0;
+  if (a <= 1e-12 && e <= 1e-12) return r.lengthSq();
+  if (a <= 1e-12) {
+    t = Math.max(0, Math.min(1, f / e));
+  } else {
+    const c = d1.dot(r);
+    if (e <= 1e-12) {
+      s = Math.max(0, Math.min(1, -c / a));
+    } else {
+      const b = d1.dot(d2);
+      const denom = a * e - b * b;
+      s = denom !== 0 ? Math.max(0, Math.min(1, (b * f - c * e) / denom)) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = Math.max(0, Math.min(1, -c / a));
+      } else if (t > 1) {
+        t = 1;
+        s = Math.max(0, Math.min(1, (b - c) / a));
+      }
+    }
+  }
+  const c1 = p1.clone().addScaledVector(d1, s);
+  const c2 = p2.clone().addScaledVector(d2, t);
+  return c1.distanceToSquared(c2);
+}
+
+const _triTmp = new Triangle();
+const _closestTmp = new Vector3();
+
+function triangleTriangleDistSq(t1: WorldTri, t2: WorldTri): number {
+  // Fast intersection check (returns 0 immediately for touching/overlapping joint collars!)
+  if (
+    segmentIntersectsTriangle(t1.a, t1.b, t2) ||
+    segmentIntersectsTriangle(t1.b, t1.c, t2) ||
+    segmentIntersectsTriangle(t1.c, t1.a, t2) ||
+    segmentIntersectsTriangle(t2.a, t2.b, t1) ||
+    segmentIntersectsTriangle(t2.b, t2.c, t1) ||
+    segmentIntersectsTriangle(t2.c, t2.a, t1)
+  ) {
+    return 0;
+  }
+
+  let best = Infinity;
+  // 6 vertex-to-triangle distances
+  _triTmp.set(t2.a, t2.b, t2.c);
+  for (const v of [t1.a, t1.b, t1.c]) {
+    _triTmp.closestPointToPoint(v, _closestTmp);
+    const d = v.distanceToSquared(_closestTmp);
+    if (d < best) best = d;
+  }
+  _triTmp.set(t1.a, t1.b, t1.c);
+  for (const v of [t2.a, t2.b, t2.c]) {
+    _triTmp.closestPointToPoint(v, _closestTmp);
+    const d = v.distanceToSquared(_closestTmp);
+    if (d < best) best = d;
+  }
+
+  // 9 edge-to-edge distances
+  const e1: Array<[Vector3, Vector3]> = [
+    [t1.a, t1.b],
+    [t1.b, t1.c],
+    [t1.c, t1.a],
+  ];
+  const e2: Array<[Vector3, Vector3]> = [
+    [t2.a, t2.b],
+    [t2.b, t2.c],
+    [t2.c, t2.a],
+  ];
+  for (const [p1, q1] of e1) {
+    for (const [p2, q2] of e2) {
+      const d = segmentSegmentDistSq(p1, q1, p2, q2);
+      if (d < best) best = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * Computes exact minimum Euclidean surface-to-surface distance between two sets of triangles
+ * focused around `sockPt` (returns `0` when the parent and child meshes touch or overlap).
+ */
+function minInterfaceGapBetweenTriSets(
+  parentTrisAll: readonly WorldTri[],
+  childTrisAll: readonly WorldTri[],
+  sockPt: Vector3,
+): number {
+  if (parentTrisAll.length === 0 || childTrisAll.length === 0) return Infinity;
+  // Local seam filter for speed; fall back to full set if no triangles are near the socket
+  const rSq = 0.22 * 0.22;
+  const nearParent = parentTrisAll.filter((t) => triAabbDistSqToPoint(t, sockPt) <= rSq);
+  const nearChild = childTrisAll.filter((t) => triAabbDistSqToPoint(t, sockPt) <= rSq);
+  const pSet = nearParent.length > 0 ? nearParent : parentTrisAll;
+  const cSet = nearChild.length > 0 ? nearChild : childTrisAll;
+
+  let bestSq = Infinity;
+  for (const t1 of pSet) {
+    for (const t2 of cSet) {
+      if (triAabbDistSq(t1, t2) >= bestSq) continue;
+      const dSq = triangleTriangleDistSq(t1, t2);
+      if (dSq < bestSq) {
+        bestSq = dSq;
+        if (bestSq <= 1e-10) return 0;
+      }
+    }
+  }
+  return Number.isFinite(bestSq) ? Math.sqrt(bestSq) : Infinity;
+}
+
+function minPointToTrisDist(pt: Vector3, tris: readonly WorldTri[]): number {
+  let bestSq = Infinity;
+  for (const t of tris) {
+    if (triAabbDistSqToPoint(t, pt) >= bestSq) continue;
+    _triTmp.set(t.a, t.b, t.c);
+    _triTmp.closestPointToPoint(pt, _closestTmp);
+    const dSq = pt.distanceToSquared(_closestTmp);
     if (dSq < bestSq) bestSq = dSq;
   }
   return Number.isFinite(bestSq) ? Math.sqrt(bestSq) : Infinity;
@@ -278,12 +454,11 @@ function minDistancePointToSliceTriangles(
 
 /**
  * Validates a `ParabotModel` (and optional exported GLB/manifest) against all `parabot-v1` contract invariants:
- * - Unique `partId` in `0..63`, exact `initialVisMask` bit agreement, valid cascade/stump/weakpoint references.
+ * - Unique integer `partId` in `0..63`, exact `initialVisMask` bit agreement, valid cascade/stump/weakpoint refs.
  * - Single-primitive buckets (`primitiveCount === 1`), contiguous non-overlapping `slices[]` matching actual meshes.
- * - Strict 1-bone rigid weights (`WEIGHTS_0 === [1,0,0,0]`), per-slice bone & `_PARABOT_PART_ID` ownership,
- *   per-slice index containment, and zero cross-bone or cross-part triangles (both live and in exported GLB!).
- * - True geometric socket-sealing distance from socket pivot to attached part & parent part triangles
- *   (catches floating geometry even when bone origins haven't moved!).
+ * - Strict 1-bone rigid weights (`WEIGHTS_0 === [1,0,0,0]`), exact non-rounded integer `_PARABOT_PART_ID`,
+ *   per-slice bone/partId/index containment, and zero cross-bone or cross-part triangles (both live and GLB).
+ * - Exact triangle-to-triangle parent↔child interface sealing across every socket seam (catches floating gaps!).
  * - Optional `@asset-studio/motion` `auditGlbAnimation` pass on the family's rig profile.
  */
 export async function validateParabotModel(
@@ -293,7 +468,7 @@ export async function validateParabotModel(
   const issues: ParabotValidationIssue[] = [];
   const manifest: ParabotManifest = options.manifest ?? model.manifest;
   const family = getFamilySpec(model.family);
-  const maxAllowedSealingGapM = options.maxSocketSealingGapM ?? 0.05;
+  const maxAllowedSealingGapM = options.maxSocketSealingGapM ?? 0.008;
 
   const err = (code: string, message: string, extra?: { partId?: number; socket?: string }) =>
     issues.push({ severity: 'error', code, message, ...extra });
@@ -417,7 +592,7 @@ export async function validateParabotModel(
     }
   }
 
-  // 3. Build mesh audit set (use decoded GLB meshes when options.glb is supplied, else live meshes)
+  // 3. Build mesh audit set (live meshes matching manifest.exportMode, plus decoded GLB meshes when provided)
   const liveBoneIdxByName = new Map<string, number>();
   model.bones.forEach((b, i) => liveBoneIdxByName.set(b.name, i));
 
@@ -453,11 +628,15 @@ export async function validateParabotModel(
   for (const set of auditMeshSets) {
     const prefix = set.source === 'glb' ? 'GLB_' : '';
 
-    // 3a. Per-mesh rigid weight & per-triangle homogeneity (zero cross-bone / cross-part triangles)
+    // 3a. Per-mesh rigid weights, exact integer _PARABOT_PART_ID, and per-triangle homogeneity
     for (const m of set.meshesByName.values()) {
       if (!m.partIds) {
         err(`${prefix}MISSING_PART_ID_ATTR`, `Mesh "${m.name}" (${set.source}) missing _PARABOT_PART_ID attribute`);
       }
+      let reportedNonRigid = false;
+      let reportedNonIntPid = false;
+      let reportedUnknownPid = false;
+
       for (let i = 0; i < m.vertexCount; i++) {
         const w0 = m.skinWeights[i * 4 + 0];
         const w1 = m.skinWeights[i * 4 + 1];
@@ -469,20 +648,32 @@ export async function validateParabotModel(
         if (w2 > 1e-6) active++;
         if (w3 > 1e-6) active++;
         if (active > maxWeightsPerVertex) maxWeightsPerVertex = active;
-        if (Math.abs(w0 - 1) > 1e-5 || w1 > 1e-6 || w2 > 1e-6 || w3 > 1e-6) {
+        if (!reportedNonRigid && (Math.abs(w0 - 1) > 1e-5 || w1 > 1e-6 || w2 > 1e-6 || w3 > 1e-6)) {
           err(`${prefix}NON_RIGID_WEIGHT`, `Vertex ${i} on "${m.name}" (${set.source}) violates strict [1,0,0,0] rigid weight`);
-          break;
+          reportedNonRigid = true;
         }
-        if (m.partIds && !seenIds.has(Math.round(m.partIds[i]))) {
-          err(
-            `${prefix}UNKNOWN_VERTEX_PART_ID`,
-            `Vertex ${i} on "${m.name}" (${set.source}) carries unknown _PARABOT_PART_ID=${m.partIds[i]}`,
-          );
-          break;
+        if (m.partIds) {
+          const rawPid = m.partIds[i];
+          if (!Number.isInteger(rawPid)) {
+            if (!reportedNonIntPid) {
+              err(
+                `${prefix}NON_INTEGER_PART_ID`,
+                `Vertex ${i} on "${m.name}" (${set.source}) carries non-integer _PARABOT_PART_ID=${rawPid}`,
+              );
+              reportedNonIntPid = true;
+            }
+          } else if (!seenIds.has(rawPid)) {
+            if (!reportedUnknownPid) {
+              err(
+                `${prefix}UNKNOWN_VERTEX_PART_ID`,
+                `Vertex ${i} on "${m.name}" (${set.source}) carries unknown _PARABOT_PART_ID=${rawPid}`,
+              );
+              reportedUnknownPid = true;
+            }
+          }
         }
       }
 
-      // Check every indexed triangle for cross-bone or cross-part mixing
       let reportedCrossBone = false;
       let reportedCrossPart = false;
       for (let k = 0; k + 2 < m.indices.length; k += 3) {
@@ -506,9 +697,9 @@ export async function validateParabotModel(
           }
         }
         if (!reportedCrossPart && m.partIds) {
-          const p0 = Math.round(m.partIds[i0]);
-          const p1 = Math.round(m.partIds[i1]);
-          const p2 = Math.round(m.partIds[i2]);
+          const p0 = m.partIds[i0];
+          const p1 = m.partIds[i1];
+          const p2 = m.partIds[i2];
           if (p0 !== p1 || p0 !== p2) {
             err(
               `${prefix}CROSS_PART_TRIANGLE`,
@@ -520,7 +711,7 @@ export async function validateParabotModel(
       }
     }
 
-    // 3b. Per-slice exact vertex partId, bone ownership, and index range containment
+    // 3b. Per-slice exact vertex partId (exact integer, zero rounding), bone ownership, and index containment
     for (const part of manifest.parts) {
       const expectedBoneIdx = set.boneIdxByName.get(part.bone);
       for (const sl of part.slices) {
@@ -550,11 +741,10 @@ export async function validateParabotModel(
           continue;
         }
 
-        // Verify every vertex in slice carries part.partId and part.bone
         let reportedSlicePid = false;
         let reportedSliceBone = false;
         for (let v = sl.vertexStart; v < sl.vertexStart + sl.vertexCount; v++) {
-          if (!reportedSlicePid && m.partIds && Math.round(m.partIds[v]) !== part.partId) {
+          if (!reportedSlicePid && m.partIds && m.partIds[v] !== part.partId) {
             err(
               `${prefix}SLICE_PART_ID_MISMATCH`,
               `partId ${part.partId} (${part.slot}) slice vertex ${v} in "${m.name}" (${set.source}) has _PARABOT_PART_ID=${m.partIds[v]}`,
@@ -573,7 +763,6 @@ export async function validateParabotModel(
           if (reportedSlicePid && reportedSliceBone) break;
         }
 
-        // Verify every index in slice targets a vertex inside [vertexStart .. vertexStart + vertexCount)
         for (let k = sl.indexStart; k < sl.indexStart + sl.indexCount; k++) {
           const vi = m.indices[k];
           if (vi < sl.vertexStart || vi >= sl.vertexStart + sl.vertexCount) {
@@ -589,11 +778,10 @@ export async function validateParabotModel(
     }
   }
 
-  // 4. Socket reconstruction AND geometric triangle-to-socket sealing check
+  // 4. Socket reconstruction AND true parent↔child triangle-to-triangle interface sealing check
   model.root.updateMatrixWorld(true);
   let maxSocketGapM = 0;
 
-  // Use the authoritative geometry set (GLB if provided, else live) for geometric sealing checks
   const sealingMeshMap = auditMeshSets[auditMeshSets.length - 1].meshesByName;
 
   for (const [sockName, sock] of Object.entries(manifest.sockets)) {
@@ -636,47 +824,71 @@ export async function validateParabotModel(
     }
   }
 
-  // Geometric sealing: verify every mounted part's actual triangles sit sealed against its parent socket!
-  const minDistPartToPoint = (part: ParabotManifest['parts'][number], pt: Vector3): number => {
-    let best = Infinity;
-    for (const sl of part.slices) {
-      const m = sealingMeshMap.get(sl.meshName);
-      if (!m) continue;
-      const d = minDistancePointToSliceTriangles(pt, m, sl.indexStart, sl.indexCount);
-      if (d < best) best = d;
+  // Precompute world-space triangles per partId for exact interface sealing checks
+  const trisByPartId = new Map<number, WorldTri[]>();
+  for (const p of manifest.parts) {
+    trisByPartId.set(p.partId, collectPartTriangles(p, sealingMeshMap));
+  }
+
+  // Group explicit joint parts by socket for explicit-entries / hybrid representations
+  const jointProxBySocket = new Map<string, WorldTri[]>();
+  const jointDistBySocket = new Map<string, WorldTri[]>();
+  for (const p of manifest.parts) {
+    if (!p.socket) continue;
+    if (p.kind === 'joint_proximal') {
+      const list = jointProxBySocket.get(p.socket) ?? [];
+      list.push(...(trisByPartId.get(p.partId) ?? []));
+      jointProxBySocket.set(p.socket, list);
+    } else if (p.kind === 'joint_distal') {
+      const list = jointDistBySocket.get(p.socket) ?? [];
+      list.push(...(trisByPartId.get(p.partId) ?? []));
+      jointDistBySocket.set(p.socket, list);
     }
-    return best;
-  };
+  }
 
   for (const part of manifest.parts) {
     if (!part.socket || part.kind === 'stump') continue;
     const sock = manifest.sockets[part.socket];
     if (!sock) continue;
     const sockPt = new Vector3(sock.worldPosition[0], sock.worldPosition[1], sock.worldPosition[2]);
+    const childTris = trisByPartId.get(part.partId) ?? [];
 
-    const childDist = minDistPartToPoint(part, sockPt);
-    if (Number.isFinite(childDist) && childDist > maxSocketGapM) {
-      maxSocketGapM = childDist;
-    }
-    if (!Number.isFinite(childDist) || childDist > maxAllowedSealingGapM) {
+    // 4a. Check proximity of part geometry to its mount socket pivot (prevents far-off accidental contact)
+    const sockDist = minPointToTrisDist(sockPt, childTris);
+    if (!Number.isFinite(sockDist) || sockDist > 0.08) {
+      if (Number.isFinite(sockDist) && sockDist > maxSocketGapM) maxSocketGapM = sockDist;
       err(
         'FLOATING_PART_GEOMETRY',
-        `Part "${part.slot}" (partId=${part.partId}) geometry is ${(childDist * 1000).toFixed(1)}mm away from mount socket "${part.socket}" (limit ${(maxAllowedSealingGapM * 1000).toFixed(1)}mm)`,
+        `Part "${part.slot}" (partId=${part.partId}) geometry is ${(sockDist * 1000).toFixed(1)}mm away from mount socket "${part.socket}"`,
         { partId: part.partId, socket: part.socket },
       );
+      continue;
     }
 
+    // 4b. Check TRUE surface-to-surface triangle interface sealing between parent side and child side!
     const parentPart = partBySlot.get(sock.ownerSlot);
-    if (parentPart) {
-      const parentDist = minDistPartToPoint(parentPart, sockPt);
-      if (Number.isFinite(parentDist) && parentDist > maxSocketGapM) {
-        maxSocketGapM = parentDist;
+    const parentTris: WorldTri[] = [];
+    if (parentPart) parentTris.push(...(trisByPartId.get(parentPart.partId) ?? []));
+
+    if (part.kind !== 'joint_proximal') {
+      const jp = jointProxBySocket.get(part.socket);
+      if (jp) parentTris.push(...jp);
+    }
+    if (part.kind !== 'joint_proximal' && part.kind !== 'joint_distal') {
+      const jd = jointDistBySocket.get(part.socket);
+      if (jd) parentTris.push(...jd);
+    }
+
+    if (parentTris.length > 0) {
+      const interfaceGap = minInterfaceGapBetweenTriSets(parentTris, childTris, sockPt);
+      if (Number.isFinite(interfaceGap) && interfaceGap > maxSocketGapM) {
+        maxSocketGapM = interfaceGap;
       }
-      if (!Number.isFinite(parentDist) || parentDist > maxAllowedSealingGapM) {
+      if (!Number.isFinite(interfaceGap) || interfaceGap > maxAllowedSealingGapM) {
         err(
-          'FLOATING_PARENT_SOCKET',
-          `Parent part "${parentPart.slot}" geometry is ${(parentDist * 1000).toFixed(1)}mm away from child socket "${part.socket}" (limit ${(maxAllowedSealingGapM * 1000).toFixed(1)}mm)`,
-          { partId: parentPart.partId, socket: part.socket },
+          'FLOATING_PART_GEOMETRY',
+          `Part "${part.slot}" (partId=${part.partId}) has a ${(interfaceGap * 1000).toFixed(2)}mm surface gap to parent interface at socket "${part.socket}" (limit ${(maxAllowedSealingGapM * 1000).toFixed(1)}mm)`,
+          { partId: part.partId, socket: part.socket },
         );
       }
     }

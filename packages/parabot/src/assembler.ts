@@ -162,6 +162,7 @@ interface LogicalPartBuildRecord {
   authoredCollider?: ParabotCollider;
   authoredPivotLocal?: Vec3;
   scaleVec?: Vector3;
+  partWorldQuat?: Quaternion;
   foldedProximalSockets: string[];
   foldedDistalSocket?: string;
   contributions: GeometryContribution[];
@@ -799,6 +800,7 @@ export async function assembleParabot(
       authoredCollider: placed.part.collider,
       authoredPivotLocal: placed.part.damage.debrisPivotLocal,
       scaleVec: placed.scaleVec,
+      partWorldQuat: placed.worldQuat,
       foldedProximalSockets: [],
       contributions: [],
     };
@@ -1058,6 +1060,12 @@ export async function assembleParabot(
     if (bData.positions.length === 0) continue;
     bucketDataByMeshName.set(bData.meshName, bData);
     const sm = buildSkinnedMeshFromBucket(bData, skeleton);
+    sm.userData.__parabotMergedMeta = {
+      bucket: bData.bucket,
+      zones: Array.from(bData.zones).sort(),
+      partSlices: Array.from(bData.partSlices.entries()),
+      indexCount: bData.indices.length,
+    };
     root.add(sm);
     skinnedMeshes.push(sm);
     if (!allMaterials.includes(bData.material)) {
@@ -1179,28 +1187,72 @@ export async function assembleParabot(
       }
     }
 
-    const sAvg = rec.scaleVec
-      ? (rec.scaleVec.x + rec.scaleVec.y + rec.scaleVec.z) / 3
-      : 1.0;
+    // Exact non-uniform linear map transforming owning bone-local offsets/axes through the
+    // part's local scale frame: L = R_bone^T * R_part * diag(scaleVec) * R_part^T * R_bone
+    const scaleVec = rec.scaleVec ?? new Vector3(1, 1, 1);
+    const partQuat = rec.partWorldQuat ?? new Quaternion();
+    const invPartQuat = partQuat.clone().invert();
+    const scaleBoneLocalVec = (v: Vec3): Vec3 => {
+      const vec = new Vector3(v[0], v[1], v[2])
+        .applyQuaternion(bQuat)
+        .applyQuaternion(invPartQuat)
+        .multiply(scaleVec)
+        .applyQuaternion(partQuat)
+        .applyQuaternion(invBQuat);
+      return toVec3(vec);
+    };
+    const axisScaleInBoneFrame = (axisVec: Vector3): number => {
+      const scaled = axisVec
+        .clone()
+        .applyQuaternion(bQuat)
+        .applyQuaternion(invPartQuat)
+        .multiply(scaleVec);
+      return Math.max(1e-4, scaled.length());
+    };
+    const sxB = axisScaleInBoneFrame(new Vector3(1, 0, 0));
+    const syB = axisScaleInBoneFrame(new Vector3(0, 1, 0));
+    const szB = axisScaleInBoneFrame(new Vector3(0, 0, 1));
 
     let collider: ParabotCollider;
     if (rec.authoredCollider) {
-      // Authored collider in parabot-part/1 is already in owning bone-local space — honor shape & offsets!
+      // Authored collider in parabot-part/1 is already in owning bone-local space — honor shape & non-uniform scale!
       const ac = rec.authoredCollider;
+      const colRotQ = ac.rotationDeg
+        ? new Quaternion().setFromEuler(
+            new Euler(ac.rotationDeg[0] * DEG, ac.rotationDeg[1] * DEG, ac.rotationDeg[2] * DEG),
+          )
+        : new Quaternion();
+      const sColX = axisScaleInBoneFrame(new Vector3(1, 0, 0).applyQuaternion(colRotQ));
+      const sColY = axisScaleInBoneFrame(new Vector3(0, 1, 0).applyQuaternion(colRotQ));
+      const sColZ = axisScaleInBoneFrame(new Vector3(0, 0, 1).applyQuaternion(colRotQ));
+
+      let scaledRadius: number | undefined;
+      let scaledHeight: number | undefined;
+      if (ac.shape === 'capsule') {
+        const ax = ac.axis ?? 'y';
+        const sLong = ax === 'x' ? sColX : ax === 'z' ? sColZ : sColY;
+        const sRad = ax === 'x' ? Math.max(sColY, sColZ) : ax === 'z' ? Math.max(sColX, sColY) : Math.max(sColX, sColZ);
+        if (ac.radius !== undefined) scaledRadius = round6(Math.max(0.004, ac.radius * sRad));
+        if (ac.height !== undefined) scaledHeight = round6(Math.max(0.004, ac.height * sLong));
+      } else if (ac.shape === 'sphere') {
+        const sMax = Math.max(sxB, syB, szB);
+        if (ac.radius !== undefined) scaledRadius = round6(Math.max(0.004, ac.radius * sMax));
+      }
+
       collider = {
         shape: ac.shape,
-        center: [round6(ac.center[0] * sAvg), round6(ac.center[1] * sAvg), round6(ac.center[2] * sAvg)],
+        center: scaleBoneLocalVec(ac.center),
         ...(ac.halfExtents
           ? {
               halfExtents: [
-                round6(Math.max(0.004, ac.halfExtents[0] * sAvg)),
-                round6(Math.max(0.004, ac.halfExtents[1] * sAvg)),
-                round6(Math.max(0.004, ac.halfExtents[2] * sAvg)),
+                round6(Math.max(0.004, ac.halfExtents[0] * sColX)),
+                round6(Math.max(0.004, ac.halfExtents[1] * sColY)),
+                round6(Math.max(0.004, ac.halfExtents[2] * sColZ)),
               ] as Vec3,
             }
           : {}),
-        ...(ac.radius !== undefined ? { radius: round6(Math.max(0.004, ac.radius * sAvg)) } : {}),
-        ...(ac.height !== undefined ? { height: round6(Math.max(0.004, ac.height * sAvg)) } : {}),
+        ...(scaledRadius !== undefined ? { radius: scaledRadius } : {}),
+        ...(scaledHeight !== undefined ? { height: scaledHeight } : {}),
         ...(ac.axis ? { axis: ac.axis } : {}),
         ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
       };
@@ -1219,13 +1271,9 @@ export async function assembleParabot(
       };
     }
 
-    // Authored debrisPivotLocal in parabot-part/1 is already in owning bone-local space — honor verbatim!
+    // Authored debrisPivotLocal is in owning bone-local space — transform through exact bone-local scale map!
     const debrisPivotLocal: Vec3 = rec.authoredPivotLocal
-      ? [
-          round6(rec.authoredPivotLocal[0] * sAvg),
-          round6(rec.authoredPivotLocal[1] * sAvg),
-          round6(rec.authoredPivotLocal[2] * sAvg),
-        ]
+      ? scaleBoneLocalVec(rec.authoredPivotLocal)
       : [...collider.center];
 
     const slices: ParabotManifestSlice[] = [];
@@ -1376,7 +1424,7 @@ export async function assembleParabot(
       maxParts: 64,
       partCount: manifestParts.length,
       drawCallCount: crowdMeshes.reduce((acc, m) => acc + m.primitiveCount, 0),
-      materialConsolidation: exportMode === 'merged' ? 'packed-zone-lut' : 'per-material-primitive',
+      materialConsolidation: 'packed-zone-lut',
       jointRepresentation: jointRep,
       initialVisMask: [initialVisMask[0], initialVisMask[1]],
       meshes: crowdMeshes,
@@ -1388,6 +1436,14 @@ export async function assembleParabot(
     animation: options.animation ?? buildDefaultAnimationBlock(family),
     ...(options.embedRecipeInManifest ? { recipe: structuredClone(recipe) } : {}),
   };
+
+  const mergedSlicesByPartId = new Map<number, ParabotManifestSlice[]>(
+    manifestParts.map((mp) => [mp.partId, mp.slices.map((s) => ({ ...s }))]),
+  );
+
+  if (exportMode === 'split') {
+    applySplitManifestLayout(manifest, splitMeshes);
+  }
 
   for (const rec of records) {
     for (const c of rec.contributions) {
@@ -1472,7 +1528,7 @@ export async function assembleParabot(
       const vTransform = invMDebrisWorld.clone().multiply(mLivePart).multiply(mInvBindPart);
       normalMat.extractRotation(vTransform);
 
-      for (const sl of mp.slices) {
+      for (const sl of mergedSlicesByPartId.get(pid) ?? mp.slices) {
         const bData = bucketDataByMeshName.get(sl.meshName);
         if (!bData) continue;
         const db = ensureDebrisBucket(bData.material);
@@ -1654,6 +1710,103 @@ export async function assembleParabot(
       root.clear();
     },
   };
+}
+
+/**
+ * Rewrites `manifest.crowd` and `manifest.parts[].slices[]` to match the actual per-part/per-bucket
+ * split `SkinnedMesh`es. Used both during `assembleParabot(..., { exportMode: 'split' })` and
+ * during `exportParabotGLB(model, { exportMode: 'split' })`.
+ */
+export function applySplitManifestLayout(
+  manifest: ParabotManifest,
+  splitMeshes: readonly SkinnedMesh[],
+): void {
+  manifest.exportMode = 'split';
+  manifest.crowd.materialConsolidation = 'per-material-primitive';
+  const slicesByPartId = new Map<number, ParabotManifestSlice[]>();
+  manifest.crowd.meshes = splitMeshes.map((sm) => {
+    const meta = sm.userData.__parabotSplitMeta as
+      | { partId: number; bucket: ParabotMaterialBucket; zones: string[] }
+      | undefined;
+    const bucket = meta?.bucket ?? 'opaque';
+    const vertexCount = sm.geometry.getAttribute('position').count;
+    const indexCount = sm.geometry.index?.count ?? vertexCount;
+    if (meta) {
+      const list = slicesByPartId.get(meta.partId) ?? [];
+      list.push({
+        meshName: sm.name,
+        materialBucket: bucket,
+        indexStart: 0,
+        indexCount,
+        vertexStart: 0,
+        vertexCount,
+      });
+      slicesByPartId.set(meta.partId, list);
+    }
+    return {
+      meshName: sm.name,
+      materialBucket: bucket,
+      primitiveCount: 1,
+      vertexCount,
+      indexCount,
+      ...(meta?.zones?.length ? { zones: [...meta.zones] } : {}),
+    };
+  });
+  manifest.crowd.drawCallCount = manifest.crowd.meshes.length;
+  for (const mp of manifest.parts) {
+    const splitSlices = slicesByPartId.get(mp.partId);
+    if (splitSlices && splitSlices.length > 0) {
+      mp.slices = splitSlices;
+    }
+  }
+}
+
+/**
+ * Rewrites `manifest.crowd` and `manifest.parts[].slices[]` to match the merged crowd-fast
+ * `SkinnedMesh`es (needed when a model assembled in `split` mode is subsequently exported `merged`).
+ */
+export function applyMergedManifestLayout(
+  manifest: ParabotManifest,
+  skinnedMeshes: readonly SkinnedMesh[],
+): void {
+  manifest.exportMode = 'merged';
+  manifest.crowd.materialConsolidation = 'packed-zone-lut';
+  const slicesByPartId = new Map<number, ParabotManifestSlice[]>();
+  manifest.crowd.meshes = skinnedMeshes.map((sm) => {
+    const meta = sm.userData.__parabotMergedMeta as
+      | {
+          bucket: ParabotMaterialBucket;
+          zones: string[];
+          partSlices: Array<[number, ParabotManifestSlice]>;
+          indexCount: number;
+        }
+      | undefined;
+    const bucket = meta?.bucket ?? 'opaque';
+    const vertexCount = sm.geometry.getAttribute('position').count;
+    const indexCount = meta?.indexCount ?? sm.geometry.index?.count ?? vertexCount;
+    if (meta) {
+      for (const [pid, sl] of meta.partSlices) {
+        const list = slicesByPartId.get(pid) ?? [];
+        list.push({ ...sl });
+        slicesByPartId.set(pid, list);
+      }
+    }
+    return {
+      meshName: sm.name,
+      materialBucket: bucket,
+      primitiveCount: 1,
+      vertexCount,
+      indexCount,
+      ...(meta?.zones?.length ? { zones: [...meta.zones] } : {}),
+    };
+  });
+  manifest.crowd.drawCallCount = manifest.crowd.meshes.length;
+  for (const mp of manifest.parts) {
+    const mergedSlices = slicesByPartId.get(mp.partId);
+    if (mergedSlices && mergedSlices.length > 0) {
+      mp.slices = mergedSlices;
+    }
+  }
 }
 
 /**

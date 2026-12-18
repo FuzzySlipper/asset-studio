@@ -437,11 +437,10 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
     }
   });
 
-  it('honors authored bone-local hitboxes and debrisPivotLocal verbatim (regression R11941-3)', async () => {
+  it('honors authored bone-local hitboxes and debrisPivotLocal under unit and non-uniform slot scaling (regressions R11941-3, R11941-11)', async () => {
     const validateManifest = await loadSchemaValidator('parabot-manifest.schema.json');
     const catalog = await loadStarterKit('biped-bot');
 
-    // Clone arm-upper-heavy-l with an explicit bone-local capsule collider & debrisPivotLocal
     const origEntry = catalog.getEntry('arm-upper-heavy-l')!;
     const customArm: ParabotPartDef = {
       ...structuredClone(origEntry.part),
@@ -461,9 +460,9 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
     };
     catalog.registerPart(customArm, origEntry.glbBuffer!);
 
+    // Unit scale: verbatim preservation
     const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'authored-hitbox-bot' });
     recipe.slots.arm_upper_l = { partId: 'arm-upper-capsule-l' };
-
     const model = await assembleParabot(recipe, catalog);
     try {
       expect(validateManifest(model.manifest)).toBe(true);
@@ -479,44 +478,109 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
     } finally {
       model.dispose();
     }
+
+    // Non-uniform slot scale [2, 1, 1] along character X (= bone-local +Y for mixamorig:LeftArm)
+    const scaledRecipe = createDefaultRecipe('biped-bot', catalog, { id: 'scaled-hitbox-bot' });
+    scaledRecipe.slots.arm_upper_l = { partId: 'arm-upper-capsule-l', scale: [2, 1, 1] };
+    const scaledModel = await assembleParabot(scaledRecipe, catalog);
+    try {
+      expect(validateManifest(scaledModel.manifest)).toBe(true);
+      const armPart = scaledModel.manifest.parts.find((p) => p.slot === 'arm_upper_l')!;
+      expect(armPart.collider.shape).toBe('capsule');
+      expect(armPart.collider.center[0]).toBeCloseTo(0, 5);
+      expect(armPart.collider.center[1]).toBeCloseTo(0.3, 5);
+      expect(armPart.collider.center[2]).toBeCloseTo(0, 5);
+      expect(armPart.collider.height).toBeCloseTo(0.56, 5);
+      expect(armPart.collider.radius).toBeCloseTo(0.055, 5);
+      expect(armPart.debrisPivotLocal[0]).toBeCloseTo(0, 5);
+      expect(armPart.debrisPivotLocal[1]).toBeCloseTo(0.3, 5);
+      expect(armPart.debrisPivotLocal[2]).toBeCloseTo(0, 5);
+    } finally {
+      scaledModel.dispose();
+    }
   });
 
-  it('rejects floating geometry, cross-bone triangles, and misassigned slice part IDs in validator (regression R11941-2)', async () => {
+  it('validates split-assembled models immediately before export (regression R11941-9)', async () => {
+    const validateManifest = await loadSchemaValidator('parabot-manifest.schema.json');
+    const catalog = await loadStarterKit('biped-bot');
+    const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'split-assembled-bot' });
+    recipe.slots.arm_lower_r = { partId: 'forearm-cannon-r' };
+    delete recipe.slots.hand_r;
+
+    const splitModel = await assembleParabot(recipe, catalog, { exportMode: 'split' });
+    try {
+      expect(splitModel.manifest.exportMode).toBe('split');
+      expect(validateManifest(splitModel.manifest)).toBe(true);
+      const preExportReport = await validateParabotModel(splitModel);
+      if (!preExportReport.ok) {
+        throw new Error(`split pre-export validation failed: ${JSON.stringify(preExportReport.issues, null, 2)}`);
+      }
+      expect(preExportReport.ok).toBe(true);
+
+      // Exporting a split-assembled model in merged mode also produces a valid merged manifest/GLB
+      const mergedFromSplit = await exportParabotGLB(splitModel, { exportMode: 'merged' });
+      expect(mergedFromSplit.manifest.exportMode).toBe('merged');
+      expect(mergedFromSplit.drawCallCount).toBeLessThanOrEqual(2);
+      expect(validateManifest(mergedFromSplit.manifest)).toBe(true);
+      const mergedReport = await validateParabotModel(splitModel, {
+        glb: mergedFromSplit.glb,
+        manifest: mergedFromSplit.manifest,
+      });
+      expect(mergedReport.ok).toBe(true);
+    } finally {
+      splitModel.dispose();
+    }
+  });
+
+  it('rejects visibly detached shoulders (+0.10m), fractional part IDs (+0.25), cross-bone triangles, and misassigned slice part IDs (regressions R11941-2, R11941-7, R11941-8)', async () => {
     const catalog = await loadStarterKit('biped-bot');
     const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'validator-mutation-bot' });
     const model = await assembleParabot(recipe, catalog);
 
     try {
       const cleanReport = await validateParabotModel(model);
+      if (!cleanReport.ok) {
+        throw new Error(`clean model failed validation: ${JSON.stringify(cleanReport.issues, null, 2)}`);
+      }
       expect(cleanReport.ok).toBe(true);
 
       const armPart = model.manifest.parts.find((p) => p.slot === 'arm_upper_l')!;
       const armSlice = armPart.slices[0];
       const opaqueMesh = model.skinnedMeshes.find((m) => m.name === armSlice.meshName)!;
 
-      // Mutation 1: Translate arm_upper_l's slice vertices by +1.0m without moving bones
+      // Mutation 1 (R11941-7): Shift arm_upper_l's slice vertices ONLY +0.10 m along X (visibly detached ~25.8mm gap!)
       const posAttr = opaqueMesh.geometry.getAttribute('position');
       const savedX: number[] = [];
       for (let v = armSlice.vertexStart; v < armSlice.vertexStart + armSlice.vertexCount; v++) {
         savedX.push(posAttr.getX(v));
-        posAttr.setX(v, posAttr.getX(v) + 1.0);
+        posAttr.setX(v, posAttr.getX(v) + 0.1);
       }
-      const floatReport = await validateParabotModel(model);
-      expect(floatReport.ok).toBe(false);
-      expect(floatReport.issues.some((i) => i.code === 'FLOATING_PART_GEOMETRY')).toBe(true);
-      expect(floatReport.stats.maxSocketGapM).toBeGreaterThan(0.8);
+      const detachedShoulderReport = await validateParabotModel(model);
+      expect(detachedShoulderReport.ok).toBe(false);
+      expect(detachedShoulderReport.issues.some((i) => i.code === 'FLOATING_PART_GEOMETRY')).toBe(true);
+      expect(detachedShoulderReport.stats.maxSocketGapM).toBeGreaterThan(0.02);
 
       // Restore positions
       for (let i = 0; i < savedX.length; i++) {
         posAttr.setX(armSlice.vertexStart + i, savedX[i]);
       }
 
-      // Mutation 2: Corrupt ONE vertex of an indexed triangle to another valid bone and another valid partId
-      const siAttr = opaqueMesh.geometry.getAttribute('skinIndex');
+      // Mutation 2 (R11941-8): Fractional _PARABOT_PART_ID (+0.25) must NOT round into a valid integer ID
       const pidAttr = opaqueMesh.geometry.getAttribute('_PARABOT_PART_ID');
       const vCorrupt = armSlice.vertexStart;
-      const origBone = siAttr.getX(vCorrupt);
       const origPid = pidAttr.getX(vCorrupt);
+      pidAttr.setX(vCorrupt, origPid + 0.25);
+
+      const fracReport = await validateParabotModel(model);
+      expect(fracReport.ok).toBe(false);
+      const fracCodes = new Set(fracReport.issues.map((i) => i.code));
+      expect(fracCodes.has('NON_INTEGER_PART_ID')).toBe(true);
+      expect(fracCodes.has('SLICE_PART_ID_MISMATCH')).toBe(true);
+      pidAttr.setX(vCorrupt, origPid);
+
+      // Mutation 3 (R11941-2): Corrupt ONE vertex of an indexed triangle to another valid bone and another valid partId
+      const siAttr = opaqueMesh.geometry.getAttribute('skinIndex');
+      const origBone = siAttr.getX(vCorrupt);
       siAttr.setX(vCorrupt, origBone === 0 ? 1 : 0);
       pidAttr.setX(vCorrupt, origPid === 0 ? 1 : 0);
 
@@ -537,7 +601,7 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
     }
   });
 
-  it('preserves full 4x4 mount and child socket frame rotations in compile_sand3d_part.py (regression R11941-6)', async () => {
+  it('preserves full 4x4 mount and compound child socket frame rotations in compile_sand3d_part.py (regressions R11941-6, R11941-10)', async () => {
     const blenderBin = '/usr/local/bin/blender';
     const sand3dPath = '/home/agent/.local/lib/sand3d-py313';
     if (!existsSync(blenderBin) || !existsSync(sand3dPath)) return;
@@ -571,12 +635,11 @@ PART_META = {
 def BUILD():
     s3d.units("m")
     s3d.facets(8)
-    # Bar along +X in Blender (0..0.3m), mounted on a frame rotated +90 deg around Z (so in mount space it runs along -Y -> +Z in glTF!)
     bar = s3d.box("bar", 0.30, 0.04, 0.04)
     s3d.at(bar, x=0.15, z=-0.02)
     tag_zone(bar, "primaryArmor")
     mount_frame = s3d.Frame((0.0, 0.0, 0.0)).turn(rz=90)
-    child_frame = s3d.Frame((0.30, 0.0, 0.0)).turn(rz=90).turn(rx=30)
+    child_frame = s3d.Frame((0.30, 0.0, 0.0)).turn(rz=90).turn(rx=25).turn(ry=35)
     return {
         "root": bar,
         "mount": mount_frame,
@@ -607,20 +670,34 @@ def BUILD():
       );
 
       const partJson = JSON.parse(await readFile(path.join(tmpDir, 'rotated-bracket.part.json'), 'utf-8')) as ParabotPartDef;
-      // In mount frame (rotated +90 deg Z), Blender (0.30, 0, 0) becomes local (0, -0.30, 0),
-      // which converts to glTF Y-up as (0, 0, +0.30)!
       const sock = partJson.childSockets.elbow_l;
       expect(sock.position[0]).toBeCloseTo(0, 4);
       expect(sock.position[1]).toBeCloseTo(0, 4);
       expect(sock.position[2]).toBeCloseTo(0.3, 4);
-      // Relative rotation rx=30 deg around mount's X -> glTF rotationDeg[0] ~= 30 deg!
       expect(sock.rotationDeg).toBeDefined();
-      expect(Math.abs(sock.rotationDeg![0] - 30)).toBeLessThan(0.1);
+
+      // Reconstruct the 3x3 basis in Three.js using the exact Euler('XYZ') convention used by assembler.ts
+      const DEG = Math.PI / 180;
+      const qThree = new Quaternion().setFromEuler(
+        new Euler(sock.rotationDeg![0] * DEG, sock.rotationDeg![1] * DEG, sock.rotationDeg![2] * DEG, 'XYZ'),
+      );
+      // Expected glTF relative rotation for Blender `turn(rx=25).turn(ry=35)`:
+      // Blender X -> glTF X, Blender Y -> glTF -Z, Blender Z -> glTF Y
+      // So Blender intrinsic Rx(25) * Ry(35) equals glTF intrinsic Rx(25) * Rz(-35)!
+      const qExpected = new Quaternion()
+        .setFromAxisAngle(new Vector3(1, 0, 0), 25 * DEG)
+        .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, -1), 35 * DEG));
+
+      for (const axis of [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)]) {
+        const got = axis.clone().applyQuaternion(qThree);
+        const exp = axis.clone().applyQuaternion(qExpected);
+        expect(got.distanceTo(exp)).toBeLessThan(1e-3);
+      }
+
       // Compiler must NOT emit fake mesh-space collider when unauthored
       expect(partJson.collider).toBeUndefined();
       expect(partJson.damage.debrisPivotLocal).toBeUndefined();
 
-      // Verify compiled GLB mesh vertices were also rotated by mount_frame.inverted()!
       const glbBuf = await readFile(path.join(tmpDir, 'rotated-bracket.glb'));
       const loaded = await loadGlbAsset(
         glbBuf.buffer.slice(glbBuf.byteOffset, glbBuf.byteOffset + glbBuf.byteLength),
@@ -636,7 +713,6 @@ def BUILD():
           }
         }
       });
-      // Bar extended along +Z to 0.30m (NOT +X 0.30m!) because mount_frame rotation was applied!
       expect(maxZ).toBeCloseTo(0.3, 2);
       expect(maxX).toBeLessThan(0.05);
     } finally {

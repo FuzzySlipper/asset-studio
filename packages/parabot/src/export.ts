@@ -13,6 +13,10 @@ import {
   PACKED_ZONE_LUT_HEIGHT,
   PACKED_ZONE_LUT_WIDTH,
 } from './materials.js';
+import {
+  applyMergedManifestLayout,
+  applySplitManifestLayout,
+} from './assembler.js';
 import type {
   ParabotExportOptions,
   ParabotExportResult,
@@ -419,6 +423,7 @@ export async function exportParabotGLB(
 
   try {
     if (exportMode === 'merged') {
+      applyMergedManifestLayout(manifest, model.skinnedMeshes);
       for (const sm of model.skinnedMeshes) {
         const fullIdx = sm.userData.__parabotFullIndices as number[] | undefined;
         if (fullIdx) {
@@ -430,43 +435,7 @@ export async function exportParabotGLB(
         }
       }
     } else {
-      manifest.crowd.materialConsolidation = 'per-material-primitive';
-      const slicesByPartId = new Map<number, ParabotManifest['parts'][number]['slices']>();
-      manifest.crowd.meshes = model.splitMeshes.map((sm) => {
-        const meta = sm.userData.__parabotSplitMeta as
-          | { partId: number; bucket: 'opaque' | 'emissive' | 'custom'; zones: string[] }
-          | undefined;
-        const bucket = meta?.bucket ?? 'opaque';
-        const vertexCount = sm.geometry.getAttribute('position').count;
-        const indexCount = sm.geometry.index?.count ?? vertexCount;
-        if (meta) {
-          const list = slicesByPartId.get(meta.partId) ?? [];
-          list.push({
-            meshName: sm.name,
-            materialBucket: bucket,
-            indexStart: 0,
-            indexCount,
-            vertexStart: 0,
-            vertexCount,
-          });
-          slicesByPartId.set(meta.partId, list);
-        }
-        return {
-          meshName: sm.name,
-          materialBucket: bucket,
-          primitiveCount: 1,
-          vertexCount,
-          indexCount,
-          ...(meta?.zones?.length ? { zones: [...meta.zones] } : {}),
-        };
-      });
-      manifest.crowd.drawCallCount = manifest.crowd.meshes.length;
-      for (const mp of manifest.parts) {
-        const splitSlices = slicesByPartId.get(mp.partId);
-        if (splitSlices && splitSlices.length > 0) {
-          mp.slices = splitSlices;
-        }
-      }
+      applySplitManifestLayout(manifest, model.splitMeshes);
 
       tempSplitGroup = new Group();
       tempSplitGroup.name = model.root.name;

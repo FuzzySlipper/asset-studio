@@ -237,11 +237,14 @@ def _relative_frame_to_gltf_pos_rot(
     sock_mat_b: Matrix,
     mount_inv_b: Matrix,
 ) -> tuple[list[float], list[float] | None]:
-    """Convert a child socket's full 4x4 Blender frame relative to `MOUNT` into glTF Y-up position & XYZ Euler deg."""
+    """Convert a child socket's full 4x4 Blender frame relative to `MOUNT` into glTF Y-up position & Euler deg.
+
+    Uses Blender's extrinsic `ZYX` (`Rx(x) @ Ry(y) @ Rz(z)`), which matches Three.js intrinsic `Euler(x, y, z, 'XYZ')`.
+    """
     rel_b = mount_inv_b @ sock_mat_b
     rel_g = C_BLENDER_TO_GLTF @ rel_b @ C_GLTF_TO_BLENDER
     pos_g = _round3(rel_g.to_translation())
-    euler = rel_g.to_3x3().to_euler("XYZ")
+    euler = rel_g.to_3x3().to_euler("ZYX")
     rot_deg = [
         round(math.degrees(float(euler.x)), 4) + 0.0,
         round(math.degrees(float(euler.y)), 4) + 0.0,
