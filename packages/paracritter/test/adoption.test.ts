@@ -832,13 +832,30 @@ describe('Paracritter C: bone-map adapters, adoption, conformance-aware audit, a
       expect(fs.readFileSync(variantPath, 'utf-8')).toBe(variantContents);
       expect(path.basename(twoManifestAdopt.outManifest)).toBe('hipparion.adopted.manifest.json');
 
-      // The chosen fallback sidecar also resolves cleanly when audited
+      // R11909-9: even if an unrelated decoy GLB sits at `hipparion.adopted.glb` (e.g. rusty-dagger horse),
+      // auditing `hipparion.adopted.manifest.json` MUST resolve to the adopted source `hipparion.glb`
+      const decoyGlbPath = path.join(tmpDir, 'hipparion.adopted.glb');
+      fs.writeFileSync(decoyGlbPath, Buffer.from(rdGlb));
       const fallbackAudit = (await handleParacritter('paracritter.audit', {
         creaturePath: twoManifestAdopt.outManifest,
       })) as { conformance: string; glbPath: string; adapter: { id: string } };
       expect(path.basename(fallbackAudit.glbPath)).toBe('hipparion.glb');
       expect(fallbackAudit.conformance).toBe('adopted');
       expect(fallbackAudit.adapter.id).toBe('rusty-wandering-ungulate');
+
+      // R11909-9: adoption into a separate --out-dir emits a manifest that audits cleanly against the source GLB
+      const separateOutDir = path.join(tmpDir, 'adopted-separate');
+      const sepAdopt = (await handleParacritter('paracritter.adopt', {
+        glbPath,
+        outDir: separateOutDir,
+      })) as { outManifest: string };
+      const sepManifestAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: sepAdopt.outManifest,
+      })) as { conformance: string; glbPath: string; ok: boolean; adapter: { id: string } };
+      expect(path.resolve(sepManifestAudit.glbPath)).toBe(path.resolve(glbPath));
+      expect(sepManifestAudit.conformance).toBe('adopted');
+      expect(sepManifestAudit.adapter.id).toBe('rusty-wandering-ungulate');
+      expect(sepManifestAudit.ok).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

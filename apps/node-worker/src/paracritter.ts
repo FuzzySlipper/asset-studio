@@ -154,27 +154,71 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     }
   } else if (/\.manifest\.json$/i.test(abs)) {
     const manifestObj = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
-    // Prefer exact companion GLB first (e.g. `horse.paracritter.manifest.json` -> `horse.paracritter.glb`),
-    // then explicit `sourceGlb`, and only fall back to stripping adoption suffixes for renamed adoption sidecars.
-    const exactStemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
-    const renamedAdoptionGlb = /\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i.test(abs)
-      ? abs.replace(/\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i, '.glb')
-      : null;
-    if (fs.existsSync(exactStemGlb)) {
-      glbPath = exactStemGlb;
-    } else if (typeof manifestObj.sourceGlb === 'string' && fs.existsSync(manifestObj.sourceGlb)) {
-      glbPath = manifestObj.sourceGlb;
-    } else if (renamedAdoptionGlb && fs.existsSync(renamedAdoptionGlb)) {
-      glbPath = renamedAdoptionGlb;
-    } else {
-      throw new Error(`Could not locate companion .glb beside manifest ${abs}`);
-    }
-    if (!sourceManifestPath) sourceManifestPath = abs;
-    if (!speciesHint && typeof manifestObj.species === 'string') speciesHint = manifestObj.species;
     const declaredConformance =
       manifestObj.conformance === 'conformant' || manifestObj.conformance === 'adopted'
         ? manifestObj.conformance
         : undefined;
+    const resolveManifestGlbRef = (rawRef: unknown): string | null => {
+      if (typeof rawRef !== 'string' || !rawRef.trim()) return null;
+      const cand = path.isAbsolute(rawRef) ? rawRef : path.resolve(path.dirname(abs), rawRef);
+      return fs.existsSync(cand) ? cand : null;
+    };
+    const exactStemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
+    const renamedAdoptionGlb = /\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i.test(abs)
+      ? abs.replace(/\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i, '.glb')
+      : null;
+
+    // Optional sibling `<species>.adopted.json` bundle matching this manifest
+    let siblingBundle: Partial<AdoptedBundleDescriptor> | null = null;
+    if (declaredConformance === 'adopted' && typeof manifestObj.species === 'string' && manifestObj.species.trim()) {
+      const candBundle = path.join(path.dirname(abs), `${manifestObj.species.trim()}.adopted.json`);
+      if (fs.existsSync(candBundle)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(candBundle, 'utf-8')) as Partial<AdoptedBundleDescriptor>;
+          if (!parsed.manifestPath || sameFilePath(parsed.manifestPath, abs)) {
+            siblingBundle = parsed;
+          }
+        } catch {
+          // ignore malformed sibling bundle
+        }
+      }
+    }
+
+    if (declaredConformance === 'adopted') {
+      // Adopted manifests always prefer their explicit recorded sourceGlb (avoiding unrelated
+      // same-stem decoys like `<species>.adopted.glb` and working from separate `--out-dir` folders).
+      const explicitSource =
+        resolveManifestGlbRef(manifestObj.sourceGlb) ??
+        resolveManifestGlbRef(siblingBundle?.sourceGlb);
+      if (explicitSource) {
+        glbPath = explicitSource;
+      } else if (fs.existsSync(exactStemGlb)) {
+        glbPath = exactStemGlb;
+      } else if (renamedAdoptionGlb && fs.existsSync(renamedAdoptionGlb)) {
+        glbPath = renamedAdoptionGlb;
+      } else {
+        throw new Error(`Could not locate companion .glb beside manifest ${abs}`);
+      }
+    } else {
+      // Conformant / legacy manifests prefer their recorded exported glbPath, then exact companion
+      // `<stem>.glb` (e.g. `horse.paracritter.manifest.json` -> `horse.paracritter.glb`), then fallback.
+      const explicitExported = resolveManifestGlbRef(manifestObj.glbPath);
+      const explicitSource = resolveManifestGlbRef(manifestObj.sourceGlb);
+      if (explicitExported) {
+        glbPath = explicitExported;
+      } else if (fs.existsSync(exactStemGlb)) {
+        glbPath = exactStemGlb;
+      } else if (explicitSource) {
+        glbPath = explicitSource;
+      } else if (renamedAdoptionGlb && fs.existsSync(renamedAdoptionGlb)) {
+        glbPath = renamedAdoptionGlb;
+      } else {
+        throw new Error(`Could not locate companion .glb beside manifest ${abs}`);
+      }
+    }
+
+    if (!sourceManifestPath) sourceManifestPath = abs;
+    if (!speciesHint && typeof manifestObj.species === 'string') speciesHint = manifestObj.species;
     if (declaredConformance) {
       conformanceHint = declaredConformance;
     }
@@ -182,15 +226,24 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     // represents an adopted (foreign-rigged) creature — never when conformance is 'conformant'
     // (where provenance.adapter records the historical pre-conversion source convention).
     const prov = manifestObj.provenance as { adapter?: string } | undefined;
-    if (
-      declaredConformance === 'adopted' &&
-      !adapter &&
-      !boneMap &&
-      typeof prov?.adapter === 'string' &&
-      prov.adapter &&
-      prov.adapter !== 'creature-v1'
-    ) {
-      adapter = prov.adapter;
+    if (declaredConformance === 'adopted' && !adapter && !boneMap) {
+      if (siblingBundle?.boneMapPath && fs.existsSync(siblingBundle.boneMapPath)) {
+        boneMap = loadCustomBoneMapFile(siblingBundle.boneMapPath);
+      } else if (
+        siblingBundle?.boneMap &&
+        Object.keys(siblingBundle.boneMap).length > 0 &&
+        typeof siblingBundle.adapter === 'string' &&
+        siblingBundle.adapter.startsWith('custom')
+      ) {
+        boneMap = parseCustomBoneMap({
+          id: siblingBundle.adapter,
+          targetFamily: siblingBundle.targetFamily,
+          facingOffsetDeg: siblingBundle.facingOffsetDeg,
+          boneMap: siblingBundle.boneMap,
+        });
+      } else if (typeof prov?.adapter === 'string' && prov.adapter && prov.adapter !== 'creature-v1') {
+        adapter = prov.adapter;
+      }
     }
   }
 
@@ -338,8 +391,13 @@ export async function handleParacritter(
       throw new Error(`paracritter.adopt: output bundle path collides with protected source file (${bundleOut})`);
     }
 
+    const relSourceGlb = path.relative(path.dirname(manifestOut), glbAbs) || path.basename(glbAbs);
+    const writtenManifest = {
+      ...adopted.manifest,
+      sourceGlb: relSourceGlb,
+    };
     fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
-    fs.writeFileSync(manifestOut, JSON.stringify(adopted.manifest, null, 2) + '\n', 'utf-8');
+    fs.writeFileSync(manifestOut, JSON.stringify(writtenManifest, null, 2) + '\n', 'utf-8');
 
     const packBytes = packSpeciesPack(adopted.pack);
     fs.mkdirSync(path.dirname(packOut), { recursive: true });
@@ -518,8 +576,13 @@ export async function handleParacritter(
     fs.mkdirSync(path.dirname(outAbs), { recursive: true });
     fs.writeFileSync(outAbs, Buffer.from(converted.glb));
 
+    const relExportedGlb = path.relative(path.dirname(manifestOut), outAbs) || path.basename(outAbs);
+    const writtenConvertedManifest = {
+      ...converted.manifest,
+      glbPath: relExportedGlb,
+    };
     fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
-    fs.writeFileSync(manifestOut, JSON.stringify(converted.manifest, null, 2) + '\n', 'utf-8');
+    fs.writeFileSync(manifestOut, JSON.stringify(writtenConvertedManifest, null, 2) + '\n', 'utf-8');
 
     let packBytes: number | undefined;
     if (packOut && converted.pack) {
