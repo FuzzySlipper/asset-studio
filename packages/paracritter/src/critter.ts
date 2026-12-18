@@ -23,6 +23,7 @@ import {
   MeshStandardMaterial,
   Object3D,
   Quaternion,
+  Skeleton,
   SkinnedMesh,
   Vector3,
   type AnimationAction,
@@ -951,9 +952,18 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       const poseMode = exportOptions.poseMode ?? 'rest';
       const restLocalPosSnapshot = new Map<string, Vector3>();
       const restLocalQuatSnapshot = new Map<string, Quaternion>();
+      const restWorldQuatSnapshot = new Map<string, Quaternion>();
+      const restWorldColSnapshot = new Map<string, number[]>();
+      const indexByNameSnapshot = new Map<string, number>(rig.indexByName);
+      const compiledRulesSnapshot = rig.compiledRules;
+      const rootBoneNameSnapshot = rig.rootBone.name;
+      const supportHeightSnapshot = rig.supportHeightM;
+      const fittedSnapshot = rig.fitted;
       if (poseMode === 'rest') {
         for (const [name, p] of rig.restLocalPos.entries()) restLocalPosSnapshot.set(name, p.clone());
         for (const [name, q] of rig.restLocalQuat.entries()) restLocalQuatSnapshot.set(name, q.clone());
+        for (const [name, q] of rig.restWorldQuat.entries()) restWorldQuatSnapshot.set(name, q.clone());
+        for (const [name, col] of rig.restWorldCol.entries()) restWorldColSnapshot.set(name, col.slice());
       }
       const userPrepare = exportOptions.prepareExportRoot;
       const exportAnimations = exportOptions.animations ?? [...clips.values()];
@@ -977,16 +987,56 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
           animations: exportAnimations,
           prepareExportRoot: (exportRoot) => {
             if (poseMode === 'rest') {
+              const clonedBonesByName = new Map<string, Bone>();
+              let clonedRootBone: Bone | null = null;
+              let clonedSkeleton: Skeleton | null = null;
+
               exportRoot.traverse((obj) => {
-                if (!(obj as Bone).isBone) return;
-                const b = obj as Bone;
-                const rp = restLocalPosSnapshot.get(b.name);
-                const rq = restLocalQuatSnapshot.get(b.name);
-                if (rp) b.position.copy(rp);
-                if (rq) b.quaternion.copy(rq);
-                b.scale.set(1, 1, 1);
+                if ((obj as Bone).isBone) {
+                  const b = obj as Bone;
+                  const rp = restLocalPosSnapshot.get(b.name);
+                  const rq = restLocalQuatSnapshot.get(b.name);
+                  if (rp) b.position.copy(rp);
+                  if (rq) b.quaternion.copy(rq);
+                  b.scale.set(1, 1, 1);
+                  clonedBonesByName.set(b.name, b);
+                  if (b.name === rootBoneNameSnapshot && !clonedRootBone) {
+                    clonedRootBone = b;
+                  }
+                } else if ((obj as SkinnedMesh).isSkinnedMesh && !clonedSkeleton) {
+                  clonedSkeleton = (obj as SkinnedMesh).skeleton ?? null;
+                }
               });
+
               exportRoot.updateMatrixWorld(true);
+
+              // Run optional twist/helper solver on the isolated rest clone so rest exports
+              // match the species' solved rest pose (identical to live resetPose()).
+              if (compiledRulesSnapshot && clonedRootBone) {
+                const orderedBones = fittedSnapshot.bones
+                  .map((spec) => clonedBonesByName.get(spec.name))
+                  .filter((b): b is Bone => Boolean(b));
+                const tempSkel = clonedSkeleton ? null : new Skeleton(orderedBones);
+                try {
+                  const isolatedRig: CritterLiveRig = {
+                    rootBone: clonedRootBone,
+                    skeleton: clonedSkeleton ?? tempSkel!,
+                    bonesByName: clonedBonesByName,
+                    indexByName: indexByNameSnapshot,
+                    restLocalPos: restLocalPosSnapshot,
+                    restLocalQuat: restLocalQuatSnapshot,
+                    restWorldQuat: restWorldQuatSnapshot,
+                    restWorldCol: restWorldColSnapshot,
+                    compiledRules: compiledRulesSnapshot,
+                    supportHeightM: supportHeightSnapshot,
+                    fitted: fittedSnapshot,
+                  };
+                  compiledRulesSnapshot.solve(isolatedRig);
+                  exportRoot.updateMatrixWorld(true);
+                } finally {
+                  tempSkel?.dispose();
+                }
+              }
             }
             if (userPrepare) userPrepare(exportRoot);
           },

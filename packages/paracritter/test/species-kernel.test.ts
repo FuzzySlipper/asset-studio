@@ -849,4 +849,101 @@ describe('Paracritter SpeciesKernel, registry, 4-stream RNG recipes, and Critter
       critter.dispose();
     }
   }, 20_000);
+
+  it('remaps UUID-targeted animation tracks across isolated GLB export clones (R11908-8)', async () => {
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticDigitigradeQuadPack('test-canid')));
+    const critter = createCritter({ species: 'test-canid' });
+    try {
+      const headBone = critter.rig.bonesByName.get('head')!;
+      const restHeadLocal = headBone.position.clone();
+      const uuidTrackName = `${headBone.uuid}.position`;
+      const uuidClip = new AnimationClip('uuid_nod', 1.0, [
+        new VectorKeyframeTrack(
+          uuidTrackName,
+          [0, 0.5, 1.0],
+          [
+            restHeadLocal.x, restHeadLocal.y, restHeadLocal.z,
+            restHeadLocal.x, restHeadLocal.y + 0.04, restHeadLocal.z,
+            restHeadLocal.x, restHeadLocal.y, restHeadLocal.z,
+          ],
+        ),
+      ]);
+
+      critter.addClip(uuidClip, { loops: true, plantsFeet: true });
+      // Track plays live on the CritterModel
+      expect(critter.sampleClip('uuid_nod', 0.5)).toBe(true);
+      expect(headBone.position.y).toBeCloseTo(restHeadLocal.y + 0.04, 4);
+
+      const glb = await critter.exportGLB({ animations: [uuidClip] });
+      const dv = new DataView(glb);
+      const jsonLen = dv.getUint32(12, true);
+      const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, jsonLen))) as {
+        nodes?: Array<{ name?: string }>;
+        animations?: Array<{ name?: string; channels?: Array<{ target?: { node?: number; path?: string } }> }>;
+      };
+
+      // Original clip track name was not mutated
+      expect(uuidClip.tracks[0].name).toBe(uuidTrackName);
+      // Exported GLB preserves the animation channel targeting the `head` node
+      const exportedAnim = doc.animations?.find((a) => a.name === 'uuid_nod');
+      expect(exportedAnim).toBeDefined();
+      expect(exportedAnim!.channels?.length).toBe(1);
+      const targetNodeIdx = exportedAnim!.channels![0].target?.node;
+      expect(targetNodeIdx).toBeDefined();
+      expect(doc.nodes?.[targetNodeIdx!]?.name).toBe('head');
+      expect(exportedAnim!.channels![0].target?.path).toBe('translation');
+    } finally {
+      critter.dispose();
+    }
+  });
+
+  it('applies optional compiledRules helper solver to default rest-mode GLB exports without mutating live rig (R11908-9)', async () => {
+    const pack = buildSyntheticDigitigradeQuadPack('test-canid-rules');
+    const ruleOffsetY = 0.035;
+    pack.compiledRules = {
+      solve: (liveRig) => {
+        const head = liveRig.bonesByName.get('head');
+        const restPos = liveRig.restLocalPos.get('head');
+        if (head && restPos) {
+          head.position.set(restPos.x, restPos.y + ruleOffsetY, restPos.z);
+        }
+      },
+    };
+    registerSpeciesKernel(createSpeciesKernel(pack));
+
+    const critter = createCritter({ species: 'test-canid-rules' });
+    try {
+      const restLocalHead = critter.rig.restLocalPos.get('head')!;
+      const solvedRestHeadY = restLocalHead.y + ruleOffsetY;
+
+      // Live rest pose applies the helper rule
+      expect(critter.rig.bonesByName.get('head')!.position.y).toBeCloseTo(solvedRestHeadY, 5);
+
+      // Pose head away from rest before running default rest-mode export
+      critter.setBoneRotation('head', [28, 0, 0]);
+      const restGlb = await critter.exportGLB();
+
+      // Exported rest GLB carries the exact solved helper offset (+0.035 m) on `head`
+      const readHeadTranslationY = (glb: ArrayBuffer): number => {
+        const dv = new DataView(glb);
+        const len = dv.getUint32(12, true);
+        const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, len))) as {
+          nodes?: Array<{ name?: string; translation?: [number, number, number] }>;
+        };
+        const headNode = doc.nodes?.find((n) => n.name === 'head');
+        expect(headNode?.translation).toBeDefined();
+        return headNode!.translation![1];
+      };
+
+      expect(readHeadTranslationY(restGlb)).toBeCloseTo(solvedRestHeadY, 4);
+
+      // Live rotation remained completely untouched by default rest export
+      expect(critter.getBoneRotation('head')![0]).toBeCloseTo(28, 3);
+      critter.resetPose();
+      const currentGlb = await critter.exportGLB({ poseMode: 'current' });
+      expect(readHeadTranslationY(restGlb)).toBeCloseTo(readHeadTranslationY(currentGlb), 5);
+    } finally {
+      critter.dispose();
+    }
+  });
 });

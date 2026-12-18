@@ -9,8 +9,9 @@
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { clone as cloneSkeletonScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
+  AnimationClip,
   BufferAttribute,
-  type AnimationClip,
+  PropertyBinding,
   type BufferGeometry,
   type Object3D,
   type Skeleton,
@@ -128,12 +129,56 @@ export interface ExportCritterMetadata {
   recipe?: CritterRecipe | null;
 }
 
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+function collectSourceToCloneUuidMap(source: Object3D, clone: Object3D, out: Map<string, string>): void {
+  out.set(source.uuid, clone.uuid);
+  out.set(source.uuid.toLowerCase(), clone.uuid);
+  const count = Math.min(source.children.length, clone.children.length);
+  for (let i = 0; i < count; i++) {
+    collectSourceToCloneUuidMap(source.children[i], clone.children[i], out);
+  }
+}
+
+function remapTrackNameForClone(trackName: string, uuidMap: ReadonlyMap<string, string>): string {
+  // First replace any standard UUID tokens (covers `${uuid}.prop`, `a/${uuid}.prop`, `.bones[${uuid}].prop`)
+  let remapped = trackName.replace(UUID_PATTERN, (match) => {
+    return uuidMap.get(match) ?? uuidMap.get(match.toLowerCase()) ?? match;
+  });
+  // Also handle non-standard custom `.uuid` strings targeted via Three.js track nodeName
+  const parsed = PropertyBinding.parseTrackName(remapped);
+  if (parsed.nodeName) {
+    const mapped = uuidMap.get(parsed.nodeName) ?? uuidMap.get(parsed.nodeName.toLowerCase());
+    if (mapped && mapped !== parsed.nodeName) {
+      remapped = remapped.replace(parsed.nodeName, mapped);
+    }
+  }
+  return remapped;
+}
+
+function remapAnimationsForClone(
+  animations: readonly AnimationClip[],
+  uuidMap: ReadonlyMap<string, string>,
+): AnimationClip[] {
+  return animations.map((clip) => {
+    const remappedTracks = clip.tracks.map((track) => {
+      const nextName = remapTrackNameForClone(track.name, uuidMap);
+      if (nextName === track.name) return track;
+      const clonedTrack = track.clone();
+      clonedTrack.name = nextName;
+      return clonedTrack;
+    });
+    return new AnimationClip(clip.name, clip.duration, remappedTracks, clip.blendMode);
+  });
+}
+
 /**
  * Export a rigged creature `Object3D` tree to a binary GLB with `asset.extras` metadata.
  *
  * Operates strictly on an isolated `SkeletonUtils.clone(root)` snapshot so concurrent or
  * overlapping exports (e.g. default 4-weight alongside opt-in 8-weight) never interfere with
  * each other or mutate the live creature's pose, skeleton, or `SkinnedMesh` geometry.
+ * Any animation tracks targeting source node UUIDs are remapped onto export-owned clip copies.
  */
 export async function exportCritterGLB(
   root: Object3D,
@@ -142,6 +187,9 @@ export async function exportCritterGLB(
 ): Promise<ArrayBuffer> {
   root.updateMatrixWorld(true);
   const exportRoot = cloneSkeletonScene(root);
+  const uuidMap = new Map<string, string>();
+  collectSourceToCloneUuidMap(root, exportRoot, uuidMap);
+  const exportAnimations = remapAnimationsForClone(options.animations ?? [], uuidMap);
   const tempGeoms: BufferGeometry[] = [];
   const tempSkeletons: Skeleton[] = [];
 
@@ -219,7 +267,7 @@ export async function exportCritterGLB(
         {
           binary: options.binary ?? true,
           onlyVisible: options.onlyVisible ?? false,
-          animations: options.animations ?? [],
+          animations: exportAnimations,
         },
       );
     });
