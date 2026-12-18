@@ -9,6 +9,7 @@ import {
   convertCreatureGlbToConformant,
   createCritter,
   createSpeciesKernel,
+  getCreatureAdapter,
   listCreatureAdapters,
   packSpeciesPack,
   parseCustomBoneMap,
@@ -126,72 +127,113 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     boneMap = loadCustomBoneMapFile(params.boneMap.trim());
   }
 
+  const parseFileRef = (rawRef: unknown, baseDir: string): { resolved: string; exists: boolean } | null => {
+    if (typeof rawRef !== 'string' || !rawRef.trim()) return null;
+    const resolved = path.isAbsolute(rawRef) ? rawRef : path.resolve(baseDir, rawRef);
+    return { resolved, exists: fs.existsSync(resolved) };
+  };
+
   if (/\.adopted\.json$/i.test(abs)) {
     bundlePath = abs;
     conformanceHint = 'adopted';
     const desc = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Partial<AdoptedBundleDescriptor>;
-    if (!desc.sourceGlb) {
+    const descGlbRef = parseFileRef(desc.sourceGlb, path.dirname(abs));
+    if (!descGlbRef) {
       throw new Error(`${abs} is missing sourceGlb`);
     }
-    glbPath = path.isAbsolute(desc.sourceGlb) ? desc.sourceGlb : path.resolve(path.dirname(abs), desc.sourceGlb);
+    if (!descGlbRef.exists) {
+      throw new Error(`Recorded sourceGlb for adopted bundle ${abs} was not found: ${descGlbRef.resolved}`);
+    }
+    glbPath = descGlbRef.resolved;
     if (!adapter && !boneMap && typeof desc.adapter === 'string' && desc.adapter && desc.adapter !== 'unmapped-foreign') {
-      if (desc.boneMapPath && fs.existsSync(desc.boneMapPath)) {
-        boneMap = loadCustomBoneMapFile(desc.boneMapPath);
-      } else if (desc.boneMap && Object.keys(desc.boneMap).length > 0 && desc.adapter.startsWith('custom')) {
-        boneMap = parseCustomBoneMap({ id: desc.adapter, targetFamily: desc.targetFamily, facingOffsetDeg: desc.facingOffsetDeg, boneMap: desc.boneMap });
+      const descBoneMapRef = parseFileRef(desc.boneMapPath, path.dirname(abs));
+      if (descBoneMapRef?.exists) {
+        boneMap = loadCustomBoneMapFile(descBoneMapRef.resolved);
+      } else if (desc.boneMap && Object.keys(desc.boneMap).length > 0 && !getCreatureAdapter(desc.adapter)) {
+        boneMap = parseCustomBoneMap({
+          id: desc.adapter,
+          targetFamily: desc.targetFamily,
+          facingOffsetDeg: desc.facingOffsetDeg,
+          boneMap: desc.boneMap,
+        });
       } else {
         adapter = desc.adapter;
       }
     }
-    if (!sourceManifestPath && desc.sourceManifestPath && fs.existsSync(desc.sourceManifestPath)) {
-      sourceManifestPath = desc.sourceManifestPath;
+    if (!sourceManifestPath && desc.sourceManifestPath) {
+      const smRef = parseFileRef(desc.sourceManifestPath, path.dirname(abs));
+      if (smRef?.exists) sourceManifestPath = smRef.resolved;
     }
     if (!speciesHint && desc.species) speciesHint = desc.species;
     if (Array.isArray(desc.clipGlbs)) {
       for (const cp of desc.clipGlbs) {
-        if (typeof cp === 'string' && fs.existsSync(cp)) extraClipPaths.push(cp);
+        const clipRef = parseFileRef(cp, path.dirname(abs));
+        if (clipRef?.exists) extraClipPaths.push(clipRef.resolved);
       }
     }
   } else if (/\.manifest\.json$/i.test(abs)) {
     const manifestObj = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
+    const manifestDir = path.dirname(abs);
     const declaredConformance =
       manifestObj.conformance === 'conformant' || manifestObj.conformance === 'adopted'
         ? manifestObj.conformance
         : undefined;
-    const resolveManifestGlbRef = (rawRef: unknown): string | null => {
-      if (typeof rawRef !== 'string' || !rawRef.trim()) return null;
-      const cand = path.isAbsolute(rawRef) ? rawRef : path.resolve(path.dirname(abs), rawRef);
-      return fs.existsSync(cand) ? cand : null;
-    };
     const exactStemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
     const renamedAdoptionGlb = /\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i.test(abs)
       ? abs.replace(/\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i, '.glb')
       : null;
 
-    // Optional sibling `<species>.adopted.json` bundle matching this manifest
-    let siblingBundle: Partial<AdoptedBundleDescriptor> | null = null;
-    if (declaredConformance === 'adopted' && typeof manifestObj.species === 'string' && manifestObj.species.trim()) {
-      const candBundle = path.join(path.dirname(abs), `${manifestObj.species.trim()}.adopted.json`);
-      if (fs.existsSync(candBundle)) {
+    // Optional linked `.adopted.json` bundle: check recorded `adoptedBundle` first (supporting
+    // `--out-bundle` anywhere on disk), then fall back to sibling `<species>.adopted.json`.
+    let linkedBundle: Partial<AdoptedBundleDescriptor> | null = null;
+    let linkedBundleDir = manifestDir;
+    if (declaredConformance === 'adopted') {
+      const bundleCandidates: string[] = [];
+      const explicitBundleRef = parseFileRef(manifestObj.adoptedBundle, manifestDir);
+      if (explicitBundleRef?.exists) {
+        bundleCandidates.push(explicitBundleRef.resolved);
+      }
+      if (typeof manifestObj.species === 'string' && manifestObj.species.trim()) {
+        const siblingCandidate = path.join(manifestDir, `${manifestObj.species.trim()}.adopted.json`);
+        if (
+          fs.existsSync(siblingCandidate) &&
+          !bundleCandidates.some((c) => sameFilePath(c, siblingCandidate))
+        ) {
+          bundleCandidates.push(siblingCandidate);
+        }
+      }
+      for (const candBundle of bundleCandidates) {
         try {
           const parsed = JSON.parse(fs.readFileSync(candBundle, 'utf-8')) as Partial<AdoptedBundleDescriptor>;
-          if (!parsed.manifestPath || sameFilePath(parsed.manifestPath, abs)) {
-            siblingBundle = parsed;
+          const parsedManifestRef = parseFileRef(parsed.manifestPath, path.dirname(candBundle));
+          if (!parsedManifestRef || sameFilePath(parsedManifestRef.resolved, abs)) {
+            linkedBundle = parsed;
+            linkedBundleDir = path.dirname(candBundle);
+            break;
           }
         } catch {
-          // ignore malformed sibling bundle
+          // ignore malformed bundle descriptor
         }
       }
     }
 
     if (declaredConformance === 'adopted') {
-      // Adopted manifests always prefer their explicit recorded sourceGlb (avoiding unrelated
-      // same-stem decoys like `<species>.adopted.glb` and working from separate `--out-dir` folders).
-      const explicitSource =
-        resolveManifestGlbRef(manifestObj.sourceGlb) ??
-        resolveManifestGlbRef(siblingBundle?.sourceGlb);
-      if (explicitSource) {
-        glbPath = explicitSource;
+      // Adopted manifests with a recorded sourceGlb association must resolve through those
+      // recorded associations and fail explicitly if missing — never silently falling back
+      // to filename guessing (e.g. a decoy `<species>.adopted.glb`). Name-based discovery is
+      // preserved for manifests without any recorded sourceGlb association.
+      const recordedSourceRefs = [
+        parseFileRef(manifestObj.sourceGlb, manifestDir),
+        parseFileRef(linkedBundle?.sourceGlb, linkedBundleDir),
+      ].filter((r): r is { resolved: string; exists: boolean } => r !== null);
+      if (recordedSourceRefs.length > 0) {
+        const existingSource = recordedSourceRefs.find((r) => r.exists);
+        if (existingSource) {
+          glbPath = existingSource.resolved;
+        } else {
+          const missingList = [...new Set(recordedSourceRefs.map((r) => r.resolved))].join(', ');
+          throw new Error(`Recorded sourceGlb for adopted manifest ${abs} was not found: ${missingList}`);
+        }
       } else if (fs.existsSync(exactStemGlb)) {
         glbPath = exactStemGlb;
       } else if (renamedAdoptionGlb && fs.existsSync(renamedAdoptionGlb)) {
@@ -200,16 +242,24 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
         throw new Error(`Could not locate companion .glb beside manifest ${abs}`);
       }
     } else {
-      // Conformant / legacy manifests prefer their recorded exported glbPath, then exact companion
-      // `<stem>.glb` (e.g. `horse.paracritter.manifest.json` -> `horse.paracritter.glb`), then fallback.
-      const explicitExported = resolveManifestGlbRef(manifestObj.glbPath);
-      const explicitSource = resolveManifestGlbRef(manifestObj.sourceGlb);
-      if (explicitExported) {
-        glbPath = explicitExported;
+      // Conformant / legacy manifests honor recorded `glbPath` / `sourceGlb` strictly when present,
+      // and fall back to name-based discovery when no explicit path is recorded.
+      const recordedExported = parseFileRef(manifestObj.glbPath, manifestDir);
+      const recordedSource = parseFileRef(manifestObj.sourceGlb, manifestDir);
+      if (recordedExported) {
+        if (recordedExported.exists) {
+          glbPath = recordedExported.resolved;
+        } else {
+          throw new Error(`Recorded glbPath for manifest ${abs} was not found: ${recordedExported.resolved}`);
+        }
+      } else if (recordedSource) {
+        if (recordedSource.exists) {
+          glbPath = recordedSource.resolved;
+        } else {
+          throw new Error(`Recorded sourceGlb for manifest ${abs} was not found: ${recordedSource.resolved}`);
+        }
       } else if (fs.existsSync(exactStemGlb)) {
         glbPath = exactStemGlb;
-      } else if (explicitSource) {
-        glbPath = explicitSource;
       } else if (renamedAdoptionGlb && fs.existsSync(renamedAdoptionGlb)) {
         glbPath = renamedAdoptionGlb;
       } else {
@@ -222,27 +272,45 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     if (declaredConformance) {
       conformanceHint = declaredConformance;
     }
-    // Only forward provenance.adapter as an active adoption mapping when the manifest itself
-    // represents an adopted (foreign-rigged) creature — never when conformance is 'conformant'
-    // (where provenance.adapter records the historical pre-conversion source convention).
+    if (Array.isArray(linkedBundle?.clipGlbs)) {
+      for (const cp of linkedBundle.clipGlbs) {
+        const clipRef = parseFileRef(cp, linkedBundleDir);
+        if (clipRef?.exists) extraClipPaths.push(clipRef.resolved);
+      }
+    }
+    // Only forward provenance.adapter / custom bone maps as an active adoption mapping when the
+    // manifest itself represents an adopted (foreign-rigged) creature — never when conformance is
+    // 'conformant' (where provenance.adapter records the historical pre-conversion source convention).
     const prov = manifestObj.provenance as { adapter?: string } | undefined;
     if (declaredConformance === 'adopted' && !adapter && !boneMap) {
-      if (siblingBundle?.boneMapPath && fs.existsSync(siblingBundle.boneMapPath)) {
-        boneMap = loadCustomBoneMapFile(siblingBundle.boneMapPath);
+      const manifestBoneMapRef = parseFileRef(manifestObj.boneMapPath, manifestDir);
+      const bundleBoneMapRef = parseFileRef(linkedBundle?.boneMapPath, linkedBundleDir);
+      if (manifestBoneMapRef?.exists) {
+        boneMap = loadCustomBoneMapFile(manifestBoneMapRef.resolved);
+      } else if (bundleBoneMapRef?.exists) {
+        boneMap = loadCustomBoneMapFile(bundleBoneMapRef.resolved);
       } else if (
-        siblingBundle?.boneMap &&
-        Object.keys(siblingBundle.boneMap).length > 0 &&
-        typeof siblingBundle.adapter === 'string' &&
-        siblingBundle.adapter.startsWith('custom')
+        linkedBundle?.boneMap &&
+        Object.keys(linkedBundle.boneMap).length > 0 &&
+        typeof linkedBundle.adapter === 'string' &&
+        !getCreatureAdapter(linkedBundle.adapter)
       ) {
         boneMap = parseCustomBoneMap({
-          id: siblingBundle.adapter,
-          targetFamily: siblingBundle.targetFamily,
-          facingOffsetDeg: siblingBundle.facingOffsetDeg,
-          boneMap: siblingBundle.boneMap,
+          id: linkedBundle.adapter,
+          targetFamily: linkedBundle.targetFamily,
+          facingOffsetDeg: linkedBundle.facingOffsetDeg,
+          boneMap: linkedBundle.boneMap,
         });
-      } else if (typeof prov?.adapter === 'string' && prov.adapter && prov.adapter !== 'creature-v1') {
-        adapter = prov.adapter;
+      } else if (typeof prov?.adapter === 'string' && prov.adapter && prov.adapter !== 'creature-v1' && prov.adapter !== 'unmapped-foreign') {
+        if (getCreatureAdapter(prov.adapter)) {
+          adapter = prov.adapter;
+        } else if (manifestBoneMapRef) {
+          throw new Error(
+            `Recorded boneMapPath for adopted manifest ${abs} was not found: ${manifestBoneMapRef.resolved} (adapter "${prov.adapter}")`,
+          );
+        } else {
+          adapter = prov.adapter;
+        }
       }
     }
   }
@@ -391,10 +459,17 @@ export async function handleParacritter(
       throw new Error(`paracritter.adopt: output bundle path collides with protected source file (${bundleOut})`);
     }
 
-    const relSourceGlb = path.relative(path.dirname(manifestOut), glbAbs) || path.basename(glbAbs);
-    const writtenManifest = {
+    const relFromManifest = (targetAbs: string): string =>
+      path.relative(path.dirname(manifestOut), targetAbs) || path.basename(targetAbs);
+    const boneMapAbs =
+      typeof params.boneMap === 'string' && params.boneMap.trim()
+        ? path.resolve(params.boneMap.trim())
+        : undefined;
+    const writtenManifest: Record<string, unknown> = {
       ...adopted.manifest,
-      sourceGlb: relSourceGlb,
+      sourceGlb: relFromManifest(glbAbs),
+      adoptedBundle: relFromManifest(bundleOut),
+      ...(boneMapAbs ? { boneMapPath: relFromManifest(boneMapAbs) } : {}),
     };
     fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
     fs.writeFileSync(manifestOut, JSON.stringify(writtenManifest, null, 2) + '\n', 'utf-8');

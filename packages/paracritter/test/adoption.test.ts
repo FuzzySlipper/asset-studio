@@ -856,6 +856,114 @@ describe('Paracritter C: bone-map adapters, adoption, conformance-aware audit, a
       expect(sepManifestAudit.conformance).toBe('adopted');
       expect(sepManifestAudit.adapter.id).toBe('rusty-wandering-ungulate');
       expect(sepManifestAudit.ok).toBe(true);
+
+      // R11909-11: When the recorded sourceGlb on an emitted adoption manifest is missing,
+      // auditing the manifest MUST fail explicitly instead of silently redirecting to a same-stem decoy GLB.
+      const movedGlbPath = path.join(tmpDir, 'hipparion.moved.glb');
+      fs.renameSync(glbPath, movedGlbPath);
+      await expect(
+        handleParacritter('paracritter.audit', { creaturePath: twoManifestAdopt.outManifest }),
+      ).rejects.toThrow(/Recorded sourceGlb for adopted manifest .* was not found/i);
+
+      // Restore hipparion.glb and confirm manifests WITHOUT a recorded sourceGlb/glbPath still use name-based discovery
+      fs.renameSync(movedGlbPath, glbPath);
+      const legacyAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: srcManifestPath,
+      })) as { glbPath: string; ok: boolean; adapter: { id: string } };
+      expect(path.resolve(legacyAudit.glbPath)).toBe(path.resolve(glbPath));
+      expect(legacyAudit.adapter.id).toBe('rusty-wandering-ungulate');
+      expect(legacyAudit.ok).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it('audits a generated manifest for a custom unregistered --bone-map when --out-bundle is placed elsewhere (R11909-10)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paracritter-custom-map-'));
+    try {
+      const glbBuf = await buildForeignCreatureGlb({
+        bones: buildRustyWanderingUngulateBones(),
+        clips: [
+          { name: 'idle', duration: 1.0, tracks: [{ boneName: 'head', kind: 'rotX', amplitude: 0.05 }] },
+        ],
+      });
+      const glbPath = path.join(tmpDir, 'hipparion.glb');
+      fs.writeFileSync(glbPath, Buffer.from(glbBuf));
+
+      // Custom unregistered mapping ID (`my-game-ungulate`)
+      const builtInUngulate = getCreatureAdapter('rusty-wandering-ungulate')!;
+      const customMapPath = path.join(tmpDir, 'my-game-ungulate.bone-map.json');
+      const customMapDoc = {
+        ...builtInUngulate,
+        id: 'my-game-ungulate',
+        label: 'My Game Ungulate',
+        aliases: [],
+      };
+      fs.writeFileSync(customMapPath, JSON.stringify(customMapDoc, null, 2));
+
+      const outDir = path.join(tmpDir, 'adoption');
+      const outBundle = path.join(tmpDir, 'bundles', 'hipparion.adopted.json');
+      const adoptRes = (await handleParacritter('paracritter.adopt', {
+        glbPath,
+        boneMap: customMapPath,
+        outDir,
+        outBundle,
+      })) as {
+        ok: boolean;
+        outManifest: string;
+        outBundle: string;
+        adapter: { id: string };
+        verified: { clipsPlayable: boolean };
+      };
+      expect(adoptRes.ok).toBe(true);
+      expect(adoptRes.adapter.id).toBe('my-game-ungulate');
+      expect(adoptRes.verified.clipsPlayable).toBe(true);
+      expect(path.resolve(adoptRes.outBundle)).toBe(path.resolve(outBundle));
+
+      // Emitted manifest records relative sourceGlb, adoptedBundle, and boneMapPath
+      const emittedManifest = JSON.parse(fs.readFileSync(adoptRes.outManifest, 'utf-8')) as Record<string, unknown>;
+      expect(emittedManifest.schema).toBe('paracritter-manifest/1');
+      expect(emittedManifest.conformance).toBe('adopted');
+      expect(emittedManifest.sourceGlb).toBe(path.relative(outDir, glbPath));
+      expect(emittedManifest.adoptedBundle).toBe(path.relative(outDir, outBundle));
+      expect(emittedManifest.boneMapPath).toBe(path.relative(outDir, customMapPath));
+
+      // Auditing the bundle in bundles/ works
+      const bundleAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: adoptRes.outBundle,
+      })) as { ok: boolean; conformance: string; glbPath: string; adapter: { id: string } };
+      expect(bundleAudit.ok).toBe(true);
+      expect(bundleAudit.conformance).toBe('adopted');
+      expect(bundleAudit.adapter.id).toBe('my-game-ungulate');
+      expect(path.resolve(bundleAudit.glbPath)).toBe(path.resolve(glbPath));
+
+      // Auditing the emitted manifest in adoption/ also resolves custom map `my-game-ungulate`
+      const manifestAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: adoptRes.outManifest,
+      })) as { ok: boolean; conformance: string; glbPath: string; adapter: { id: string } };
+      expect(manifestAudit.ok).toBe(true);
+      expect(manifestAudit.conformance).toBe('adopted');
+      expect(manifestAudit.adapter.id).toBe('my-game-ungulate');
+      expect(path.resolve(manifestAudit.glbPath)).toBe(path.resolve(glbPath));
+
+      // Even if the original custom map file is removed, auditing the manifest follows `adoptedBundle`
+      // to bundles/hipparion.adopted.json and recovers its inline boneMap!
+      const savedCustomMapText = fs.readFileSync(customMapPath, 'utf-8');
+      fs.unlinkSync(customMapPath);
+      const manifestViaBundleAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: adoptRes.outManifest,
+      })) as { ok: boolean; adapter: { id: string } };
+      expect(manifestViaBundleAudit.ok).toBe(true);
+      expect(manifestViaBundleAudit.adapter.id).toBe('my-game-ungulate');
+
+      // Conversely, if the bundle is removed while the custom map file exists, manifest `boneMapPath` recovers it!
+      fs.writeFileSync(customMapPath, savedCustomMapText);
+      fs.unlinkSync(adoptRes.outBundle);
+      const manifestViaBoneMapAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: adoptRes.outManifest,
+      })) as { ok: boolean; adapter: { id: string } };
+      expect(manifestViaBoneMapAudit.ok).toBe(true);
+      expect(manifestViaBoneMapAudit.adapter.id).toBe('my-game-ungulate');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
