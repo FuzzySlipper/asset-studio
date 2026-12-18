@@ -21,6 +21,7 @@ import { loadGlbAsset } from '../pack-loader.js';
 import {
   analyseCreatureRestBody,
   auditCreatureClip,
+  classifyCreatureRootTranslation,
   type CreatureAuditThresholds,
   type CreatureBodyAuditSummary,
   type CreatureClipAuditMetrics,
@@ -815,26 +816,23 @@ export async function auditGlbAnimation(
         }
       }
       loopMaxJointDeltaDeg = r1(maxLD);
-      // For translating creature root-motion loops (stride >= 10% S), evaluate seam continuity
-      // relative to the continuous stride displacement (vertical Y seam + start-vs-end step velocity
-      // continuity) rather than penalizing the intentional stride travel as a root teleport!
-      const isTranslatingCreatureLoop =
-        isCreature &&
-        creatureBody !== undefined &&
-        hipsHorizontalDriftM !== null &&
-        hipsHorizontalDriftM >= 0.1 * creatureBody.bodyScaleM &&
-        hipsPosFrames.length >= 3;
+      // For translating creature root-motion loops (using the shared root translation classifier so
+      // retarget, speed measurement, and loop seam evaluation never disagree on short strides!),
+      // evaluate seam continuity relative to continuous stride displacement (vertical Y seam +
+      // start-vs-end step velocity continuity) rather than penalizing intentional stride travel.
+      const creatureRootClass =
+        isCreature && creatureBody !== undefined && hipsPosFrames.length >= 3
+          ? classifyCreatureRootTranslation(
+              hipsPosFrames.map((p): [number, number] => [p.x, p.z]),
+              creatureBody.bodyScaleM,
+            )
+          : null;
+      const isTranslatingCreatureLoop = Boolean(creatureRootClass?.isTranslating);
 
       if (hipsStartPos && hipsEndPos) {
-        if (isTranslatingCreatureLoop) {
-          const nP = hipsPosFrames.length;
+        if (isTranslatingCreatureLoop && creatureRootClass) {
           const seamYErrM = Math.abs(hipsEndPos.y - hipsStartPos.y);
-          const v0x = hipsPosFrames[1].x - hipsPosFrames[0].x;
-          const v0z = hipsPosFrames[1].z - hipsPosFrames[0].z;
-          const v1x = hipsPosFrames[nP - 1].x - hipsPosFrames[nP - 2].x;
-          const v1z = hipsPosFrames[nP - 1].z - hipsPosFrames[nP - 2].z;
-          const seamVelErrM = Math.hypot(v1x - v0x, v1z - v0z);
-          loopHipsJumpCm = r1(Math.hypot(seamYErrM, seamVelErrM) * 100);
+          loopHipsJumpCm = r1(Math.hypot(seamYErrM, creatureRootClass.seamVelErrM) * 100);
         } else {
           loopHipsJumpCm = r1(hipsStartPos.distanceTo(hipsEndPos) * 100);
         }

@@ -617,7 +617,7 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
   });
 });
 
-describe('Review regression guards (R11906-1..R11906-8)', () => {
+describe('Review regression guards (R11906-1..R11906-9)', () => {
   it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
     // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
     const sRoot = new THREE.Group();
@@ -1073,5 +1073,53 @@ describe('Review regression guards (R11906-1..R11906-8)', () => {
     const rewindAudit = await auditGlbAnimation(rewindGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
     expect(rewindAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
     expect(rewindAudit.ok).toBe(false);
+  });
+
+  it('R11906-9: classifies continuous short strides (0.04m, 0.06m, 0.08m over 0.4s) consistently across retarget, speed, and audit without a cutoff gap', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+
+    for (const distM of [0.04, 0.06, 0.08]) {
+      const dur = 0.4;
+      const expectedSpeed = distM / dur;
+      const walkClip = new THREE.AnimationClip('Walk', dur, [
+        new THREE.VectorKeyframeTrack('pelvis.position', [0, dur], [
+          p0.x, p0.y, p0.z,
+          p0.x, p0.y, p0.z + distM,
+        ]),
+      ]);
+      const exp = await exportCreatureClipsGlb(skeleton, [{ clip: walkClip }], {
+        rig: 'quad-v1',
+        sourceConvention: 'creature-v1',
+        fps: 30,
+        replantFeet: false,
+        plantsFeet: false,
+      });
+      const audit = await auditGlbAnimation(exp.glb, {
+        targetRig: 'quad-v1',
+        plantsFeet: false,
+        fps: 30,
+      });
+      expect(audit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(distM, 3);
+      expect(audit.clips[0].creature!.isInPlace).toBe(false);
+      expect(audit.clips[0].creature!.slideFreeSpeedMps).toBeCloseTo(expectedSpeed, 2);
+      expect(audit.clips[0].loopHipsJumpCm!).toBeLessThan(0.5);
+      expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+      expect(audit.ok).toBe(true);
+    }
+
+    // Negative check: a single-frame 0.06 m teleport at the end of an in-place walk must NOT be
+    // misclassified as continuous locomotion — it must still fail `loop-hips-jump`!
+    const teleportClip = new THREE.AnimationClip('Walk', 0.4, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 11 / 30, 0.4], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + 0.06,
+      ]),
+    ]);
+    const teleGlb = await exportSceneGlb(root, [teleportClip]);
+    const teleAudit = await auditGlbAnimation(teleGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    expect(teleAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
+    expect(teleAudit.ok).toBe(false);
   });
 });

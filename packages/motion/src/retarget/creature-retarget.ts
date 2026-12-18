@@ -38,6 +38,7 @@ import {
   type RigProfileDefinition,
 } from '../authoring/rig-registry.js';
 import { ensureQuaternionContinuity } from '../authoring/mixamo-rig.js';
+import { classifyCreatureRootTranslation } from '../authoring/creature-audit.js';
 
 export interface CreatureRetargetFootSlideSummary {
   slideMaxPctS: number;
@@ -1021,11 +1022,9 @@ function evaluateSampledFootSlide(
   }
   restoreRest();
 
-  const rootTravelM =
-    nF >= 2
-      ? Math.hypot(rootWorldXZ[nF - 1][0] - rootWorldXZ[0][0], rootWorldXZ[nF - 1][1] - rootWorldXZ[0][1])
-      : 0;
-  const isInPlace = rootTravelM < 0.1 * scaleS;
+  const rootClass = classifyCreatureRootTranslation(rootWorldXZ, scaleS);
+  const rootTravelM = rootClass.netTravelM;
+  const isInPlace = !rootClass.isTranslating;
 
   // Detect per-leg stance intervals (with cyclic wrap merge for looping clips!)
   const intervalsByLeg: Array<Array<{ frames: number[]; cyclic: boolean }>> = ikLegs.map(() => []);
@@ -1502,20 +1501,55 @@ export function retargetCreatureClip(
   mixer.stopAllAction();
   void facingInvQ;
 
+  // Resolve contract IK legs & target body scale S BEFORE loop closure so root-translation
+  // classification uses the exact same `classifyCreatureRootTranslation(rootXZ, scaleS)` criterion
+  // as speed measurement (`evaluateSampledFootSlide`) and audit (`auditGlbAnimation` / `auditCreatureClip`)!
+  const presentTargetSet = new Set(targetBones.map((b) => b.name));
+  const resolvedLegs: ResolvedLegIk[] = [];
+  for (const leg of profile.ikLegs) {
+    const ik = resolveLegRuntimeIk(leg, footStyle, presentTargetSet);
+    if (ik && presentTargetSet.has(ik.chain[0]) && presentTargetSet.has(ik.chain[1]) && presentTargetSet.has(ik.chain[2])) {
+      resolvedLegs.push(ik);
+    }
+  }
+
+  targetRoot.updateMatrixWorld(true);
+  const estLegLens: number[] = [];
+  const tmpL0 = new Vector3();
+  const tmpL1 = new Vector3();
+  for (const ik of resolvedLegs) {
+    const legSpec = profile.ikLegs.find((l) => l.id === ik.legId);
+    const chainNames = (legSpec?.bones ?? ik.chain).filter((bn) => dstBoneByName.has(bn));
+    let len = 0;
+    for (let i = 0; i < chainNames.length - 1; i++) {
+      dstBoneByName.get(chainNames[i])!.getWorldPosition(tmpL0);
+      dstBoneByName.get(chainNames[i + 1])!.getWorldPosition(tmpL1);
+      len += tmpL0.distanceTo(tmpL1);
+    }
+    const lb = dstBoneByName.get(ik.leaf);
+    if (lb && chainNames.length > 0) {
+      dstBoneByName.get(chainNames[chainNames.length - 1])!.getWorldPosition(tmpL0);
+      lb.getWorldPosition(tmpL1);
+      len += tmpL0.distanceTo(tmpL1);
+    }
+    if (len > 1e-5) estLegLens.push(len);
+  }
+  const targetScaleS =
+    estLegLens.length > 0
+      ? Math.max(1e-5, estLegLens.reduce((a, b) => a + b, 0) / estLegLens.length)
+      : Math.max(0.05, dstPelvisRestP?.y ?? 0.8);
+
   // Detect whether the clip translates across world XZ (root-motion locomotion) BEFORE loop closure!
   // Never rewind a translating root's XZ position back to frame 0 on the final frame.
   const isLoop = inferLoops(clipName, options.loop);
   const isLocomotion = inferIsLocomotion(clipName);
   const plantsFeet = inferPlantsFeet(clipName, options.plantsFeet);
   const primaryRootKey = dstPelvisBone?.name ?? profile.primaryRoot;
-  const pStartRoot = boneLocalPosFrames[0]?.get(primaryRootKey);
-  const pEndRoot = boneLocalPosFrames[frameCount - 1]?.get(primaryRootKey);
-  const rootTravelXZ =
-    pStartRoot && pEndRoot
-      ? Math.hypot(pEndRoot.x - pStartRoot.x, pEndRoot.z - pStartRoot.z)
-      : 0;
-  const approxBodyHeight = Math.max(0.01, dstPelvisRestP?.y ?? 0.5);
-  const isTranslatingRoot = rootTravelXZ > 0.05 * approxBodyHeight;
+  const rawRootXZFrames: Array<[number, number]> = boneLocalPosFrames.map((m) => {
+    const p = m.get(primaryRootKey);
+    return p ? [p.x, p.z] : [0, 0];
+  });
+  const isTranslatingRoot = classifyCreatureRootTranslation(rawRootXZFrames, targetScaleS).isTranslating;
 
   if (isLoop && frameCount >= 2) {
     if (!isTranslatingRoot) {
@@ -1536,16 +1570,6 @@ export function retargetCreatureClip(
           boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
         }
       }
-    }
-  }
-
-  // Resolve contract IK legs present on target skeleton
-  const presentTargetSet = new Set(targetBones.map((b) => b.name));
-  const resolvedLegs: ResolvedLegIk[] = [];
-  for (const leg of profile.ikLegs) {
-    const ik = resolveLegRuntimeIk(leg, footStyle, presentTargetSet);
-    if (ik && presentTargetSet.has(ik.chain[0]) && presentTargetSet.has(ik.chain[1]) && presentTargetSet.has(ik.chain[2])) {
-      resolvedLegs.push(ik);
     }
   }
 

@@ -272,6 +272,66 @@ function resolveTorsoAnchorName(profile: RigProfileDefinition, presentNames: Ite
   return bodyIndices[Math.floor((bodyIndices.length - 1) / 2)].name;
 }
 
+export interface CreatureRootTranslationClassification {
+  /** True when the root undergoes continuous horizontal locomotion travel across the clip (not an in-place cycle). */
+  isTranslating: boolean;
+  /** Net XZ travel from first to last sampled frame (m). */
+  netTravelM: number;
+  /** Net XZ displacement divided by total XZ path length (`1.0` = steady linear travel; `~0` = in-place sway). */
+  linearityRatio: number;
+  /** Start-vs-end XZ step velocity discontinuity `|(p[N-1]-p[N-2]) - (p[1]-p[0])|` (m). */
+  seamVelErrM: number;
+}
+
+/**
+ * Single source of truth classifying whether a creature root trajectory is continuous horizontal
+ * locomotion (`isTranslating = true`) vs an in-place cycle (`isTranslating = false`).
+ *
+ * Uses a 2.5% S minimum travel threshold (strictly below the 3% S warn / 8% S fail in-place loop
+ * seam thresholds, closing any classification gap), while requiring monotonic path linearity
+ * (`linearityRatio >= 0.65`) and rejecting single-frame teleports (`maxStep <= max(0.5*net, 4*mean)`).
+ */
+export function classifyCreatureRootTranslation(
+  rootXZFrames: ReadonlyArray<readonly [number, number]>,
+  scaleS: number,
+): CreatureRootTranslationClassification {
+  const n = rootXZFrames.length;
+  if (n < 2) {
+    return { isTranslating: false, netTravelM: 0, linearityRatio: 0, seamVelErrM: 0 };
+  }
+  const s = scaleS > 1e-5 ? scaleS : 0.8;
+  const dxNet = rootXZFrames[n - 1][0] - rootXZFrames[0][0];
+  const dzNet = rootXZFrames[n - 1][1] - rootXZFrames[0][1];
+  const netTravelM = Math.hypot(dxNet, dzNet);
+
+  let pathLenM = 0;
+  let maxStepM = 0;
+  for (let i = 1; i < n; i++) {
+    const step = Math.hypot(
+      rootXZFrames[i][0] - rootXZFrames[i - 1][0],
+      rootXZFrames[i][1] - rootXZFrames[i - 1][1],
+    );
+    pathLenM += step;
+    if (step > maxStepM) maxStepM = step;
+  }
+  const linearityRatio = pathLenM > 1e-8 ? netTravelM / pathLenM : 0;
+  const meanStepM = netTravelM / (n - 1);
+
+  let seamVelErrM = 0;
+  if (n >= 3) {
+    const v0x = rootXZFrames[1][0] - rootXZFrames[0][0];
+    const v0z = rootXZFrames[1][1] - rootXZFrames[0][1];
+    const v1x = rootXZFrames[n - 1][0] - rootXZFrames[n - 2][0];
+    const v1z = rootXZFrames[n - 1][1] - rootXZFrames[n - 2][1];
+    seamVelErrM = Math.hypot(v1x - v0x, v1z - v0z);
+  }
+
+  const continuousSteps = n === 2 || maxStepM <= Math.max(0.5 * netTravelM, 4 * meanStepM + 1e-6);
+  const isTranslating = netTravelM >= 0.025 * s && linearityRatio >= 0.65 && continuousSteps;
+
+  return { isTranslating, netTravelM, linearityRatio, seamVelErrM };
+}
+
 function median(vals: number[]): number {
   if (vals.length === 0) return 0;
   const s = [...vals].sort((a, b) => a - b);
@@ -1081,11 +1141,10 @@ export async function auditCreatureClip(
   }
   mixer.stopAllAction();
 
-  // Determine whether root actually translates across world XZ or clip is in-place
-  const rootStart = rootWorldXZ[0] ?? [0, 0];
-  const rootEnd = rootWorldXZ[rootWorldXZ.length - 1] ?? [0, 0];
-  const rootTravelM = Math.hypot(rootEnd[0] - rootStart[0], rootEnd[1] - rootStart[1]);
-  const isInPlace = rootTravelM < 0.1 * S;
+  // Determine whether root continuously translates across world XZ using the shared classifier
+  const rootClass = classifyCreatureRootTranslation(rootWorldXZ, S);
+  const rootTravelM = rootClass.netTravelM;
+  const isInPlace = !rootClass.isTranslating;
 
   // Detect per-leg stance intervals and estimate slide-free speed + stance sweep direction
   interface StanceInterval {
