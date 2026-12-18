@@ -324,8 +324,9 @@ export function createParacritterEditorController(
       pendingPatternRefreshTimer = null;
       if (!critter || !coatPatternRefreshPending) return;
       coatPatternRefreshPending = false;
+      // R11912-10: preview-only texture refresh updates body.skin.material.map in place
+      // without firing onStateChanged/renderUI(), so held/focused sliders survive mid-drag pauses.
       applyCoatPatternIfActive();
-      hooks?.onStateChanged?.();
     }, COAT_REFRESH_DEBOUNCE_MS);
   };
 
@@ -535,13 +536,12 @@ export function createParacritterEditorController(
 
     refreshCoatPreview() {
       applyCoatPatternIfActive();
-      hooks?.onStateChanged?.();
     },
 
     flushCoatPreview() {
       if (!coatPatternRefreshPending) return false;
+      // R11912-10: preview-only texture flush must not trigger renderUI() on slider change events.
       applyCoatPatternIfActive();
-      hooks?.onStateChanged?.();
       return true;
     },
 
@@ -1735,14 +1735,25 @@ export function mountParacritterEditor(
   if (options.packUrl) {
     bootTasks.push(controller.loadPackUrl(options.packUrl).catch(() => null));
   }
-  void Promise.all(bootTasks).finally(() => {
-    attachInitialModel();
-    renderUI();
-    dispatchStudioEvent(host, 'as:ready', {
-      species: controller.getSpecies(),
-      availableSpecies: controller.listAvailableSpecies().map((k) => k.id),
+  if (bootTasks.length > 0) {
+    void Promise.all(bootTasks).finally(() => {
+      if (disposed) return;
+      attachInitialModel();
+      renderUI();
+      dispatchStudioEvent(host, 'as:ready', {
+        species: controller.getSpecies(),
+        availableSpecies: controller.listAvailableSpecies().map((k) => k.id),
+      });
     });
-  });
+  } else {
+    void Promise.resolve().then(() => {
+      if (disposed) return;
+      dispatchStudioEvent(host, 'as:ready', {
+        species: controller.getSpecies(),
+        availableSpecies: controller.listAvailableSpecies().map((k) => k.id),
+      });
+    });
+  }
 
   if (renderer) tick();
 

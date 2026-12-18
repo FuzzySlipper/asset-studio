@@ -649,7 +649,10 @@ describe('Paracritter Editor & zero-server embed bundle (#11912)', () => {
           expect.arrayContaining([quadId, avianId, adoptedId]),
         );
 
-        // 2. Drag range slider: active <input> node MUST stay mounted (bodyEl.innerHTML NOT replaced!)
+        // 2. Enable Striped coat pattern and drag range slider: active <input> node MUST stay mounted
+        //    during rapid input events, across a >90ms mid-drag debounce pause, AND on pointer-release change flush (R11912-2, R11912-10)!
+        editor.setParam('coat.pattern', 'striped');
+        editor.setMarkings({ blaze: 0.6, socks: 0.5 });
         const bodyEl = (host as unknown as MiniElement).querySelector('[data-el="body"]')!;
         const girthInput = bodyEl.querySelector('[data-param="frame.barrelGirth"]')!;
         expect(girthInput).toBeTruthy();
@@ -663,6 +666,20 @@ describe('Paracritter Editor & zero-server embed bundle (#11912)', () => {
         expect(bodyEl.querySelector('[data-param="frame.barrelGirth"]')).toBe(girthInput);
         expect(editor.getParams()!['frame.barrelGirth']).toBeCloseTo(1.26, 3);
         expect(bodyEl.querySelector('[data-val-for="frame.barrelGirth"]')?.textContent).toBe('126%');
+
+        // Mid-drag pause (>90ms debounce window): deferred coat refresh runs without replacing bodyEl.innerHTML
+        await new Promise((resolve) => setTimeout(resolve, 140));
+        expect(bodyEl.innerHTMLSetCount).toBe(rendersBeforeDrag);
+        expect(bodyEl.querySelector('[data-param="frame.barrelGirth"]')).toBe(girthInput);
+
+        // Resume drag and release (`change` event consumes pending bake): slider node STILL survives untouched
+        girthInput.value = '1.30';
+        bodyEl.dispatchEvent({ type: 'input', target: girthInput });
+        bodyEl.dispatchEvent({ type: 'change', target: girthInput });
+        expect(bodyEl.innerHTMLSetCount).toBe(rendersBeforeDrag);
+        expect(bodyEl.querySelector('[data-param="frame.barrelGirth"]')).toBe(girthInput);
+        expect(editor.getParams()!['frame.barrelGirth']).toBeCloseTo(1.3, 3);
+        expect(bodyEl.querySelector('[data-val-for="frame.barrelGirth"]')?.textContent).toBe('130%');
 
         // 3. Switch across families & adopted creature through the mounted editor
         await editor.setSpecies(avianId);
