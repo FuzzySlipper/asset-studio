@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-studio.local/schemas/parabot-recipe/1",
+  "title": "Parabot Deterministic Assembly Recipe (parabot-recipe/1)",
+  "description": "Compact reproducible assembly recipe choosing a body family, per-slot modular parts (with native L/R asymmetry), joint hardware styles, PBR finish zones, and 4-stream locked RNG seeds.",
+  "$comment": "Semantic invariants: (1) Locking any stream in seeds/locks (frame, parts, joints, finish) preserves bit-identical draws for that stream when sibling streams reroll; (2) slots keys must belong to the chosen family in parabot-families/1; (3) symmetry is an editor/RNG convenience (frame.mirrorLR), while recipes always record explicit per-slot part IDs so L/R asymmetry is native.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "family",
+    "generatorVersion",
+    "seeds",
+    "locks",
+    "frame",
+    "slots",
+    "joints",
+    "finish"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "uint32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "zoneOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": { "$ref": "#/$defs/hexColor" },
+        "roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "metalness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "emissive": { "$ref": "#/$defs/hexColor" },
+        "emissiveIntensity": { "type": "number", "minimum": 0, "maximum": 20 }
+      }
+    }
+  },
+  "properties": {
+    "schema": { "const": "parabot-recipe/1" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "label": { "type": "string" },
+    "family": {
+      "enum": [
+        "biped-bot",
+        "biped-bug",
+        "hexapod-bug",
+        "arachnid-bug",
+        "reverse-joint-mech",
+        "quad-walker"
+      ]
+    },
+    "generatorVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "seeds": {
+      "type": "object",
+      "required": ["frame", "parts", "joints", "finish"],
+      "additionalProperties": false,
+      "properties": {
+        "frame": { "$ref": "#/$defs/uint32" },
+        "parts": { "$ref": "#/$defs/uint32" },
+        "joints": { "$ref": "#/$defs/uint32" },
+        "finish": { "$ref": "#/$defs/uint32" }
+      }
+    },
+    "locks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "streams": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "frame": { "type": "boolean" },
+            "parts": { "type": "boolean" },
+            "joints": { "type": "boolean" },
+            "finish": { "type": "boolean" }
+          }
+        },
+        "slots": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+          "additionalProperties": { "type": "boolean" }
+        },
+        "traits": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["scale"],
+      "additionalProperties": false,
+      "properties": {
+        "scale": { "type": "number", "exclusiveMinimum": 0.1, "maximum": 10.0 },
+        "mirrorLR": { "type": "boolean" },
+        "proportions": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+          "additionalProperties": { "type": "number", "minimum": 0.5, "maximum": 2.0 }
+        }
+      }
+    },
+    "slots": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["partId"],
+        "additionalProperties": false,
+        "properties": {
+          "partId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "scale": { "$ref": "#/$defs/vec3" },
+          "jointStyle": {
+            "type": "string",
+            "enum": [
+              "ball-gimbal",
+              "clevis-hinge",
+              "hydraulic-piston",
+              "corrugated-sleeve",
+              "turret-ring",
+              "chitin-overlap-collar",
+              "segmented-membrane-bellows",
+              "socket-condyle"
+            ]
+          },
+          "disabled": { "type": "boolean" }
+        }
+      }
+    },
+    "joints": {
+      "type": "object",
+      "required": ["defaultStyle"],
+      "additionalProperties": false,
+      "properties": {
+        "defaultStyle": {
+          "enum": [
+            "ball-gimbal",
+            "clevis-hinge",
+            "hydraulic-piston",
+            "corrugated-sleeve",
+            "turret-ring",
+            "chitin-overlap-collar",
+            "segmented-membrane-bellows",
+            "socket-condyle"
+          ]
+        },
+        "overrides": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+          "additionalProperties": {
+            "enum": [
+              "ball-gimbal",
+              "clevis-hinge",
+              "hydraulic-piston",
+              "corrugated-sleeve",
+              "turret-ring",
+              "chitin-overlap-collar",
+              "segmented-membrane-bellows",
+              "socket-condyle"
+            ]
+          }
+        }
+      }
+    },
+    "finish": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preset": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "wear": { "type": "number", "minimum": 0, "maximum": 1 },
+        "zones": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "primaryArmor",
+              "secondaryTrim",
+              "frameJoints",
+              "emissiveOptics",
+              "dorsalChitin",
+              "ventralPlates",
+              "jointMembrane",
+              "emissiveAccents",
+              "stumpInterior"
+            ]
+          },
+          "additionalProperties": { "$ref": "#/$defs/zoneOverride" }
+        }
+      }
+    }
+  }
+}

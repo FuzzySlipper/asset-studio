@@ -1,0 +1,127 @@
+{
+  "schema": "parabot-part/1",
+  "id": "chassis-industrial",
+  "label": "Industrial Box Chassis",
+  "domain": "robot",
+  "families": ["biped-bot"],
+  "slot": "chassis",
+  "attachTo": "waist",
+  "mirrorable": false,
+  "source": {
+    "kind": "glb",
+    "uri": "kits/biped-bot/chassis-industrial.glb",
+    "nodeName": "part_chassis",
+    "sourceScript": "sources/biped-bot/chassis_industrial.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [0, 0, 0],
+    "rotationDeg": [0, 0, 0],
+    "scale": [1, 1, 1]
+  },
+  "childSockets": {
+    "neck": {
+      "position": [0, 0.42, -0.02],
+      "rotationDeg": [0, 0, 0],
+      "role": "structural",
+      "jointStyle": "turret-ring",
+      "jointRadiusM": 0.06,
+      "targetBone": "mixamorig:Head",
+      "axisLimitsDeg": { "x": [-25, 25], "y": [-120, 120], "z": [-15, 15] }
+    },
+    "shoulder_l": {
+      "position": [0.22, 0.34, -0.04],
+      "rotationDeg": [0, 0, 0],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.06,
+      "targetBone": "mixamorig:LeftArm"
+    },
+    "shoulder_r": {
+      "position": [-0.22, 0.34, -0.04],
+      "rotationDeg": [0, 0, 0],
+      "role": "structural",
+      "jointStyle": "ball-gimbal",
+      "jointRadiusM": 0.06,
+      "targetBone": "mixamorig:RightArm"
+    },
+    "armor_chest_front": {
+      "position": [0, 0.24, 0.14],
+      "rotationDeg": [0, 0, 0],
+      "role": "armor"
+    },
+    "armor_chest_back": {
+      "position": [0, 0.24, -0.14],
+      "rotationDeg": [0, 180, 0],
+      "role": "armor"
+    },
+    "hardpoint_shoulder_l": {
+      "position": [0.16, 0.43, -0.03],
+      "rotationDeg": [0, 0, 0],
+      "role": "hardpoint",
+      "jointStyle": "turret-ring",
+      "jointRadiusM": 0.045
+    },
+    "hardpoint_shoulder_r": {
+      "position": [-0.16, 0.43, -0.03],
+      "rotationDeg": [0, 0, 0],
+      "role": "hardpoint",
+      "jointStyle": "turret-ring",
+      "jointRadiusM": 0.045
+    }
+  },
+  "passThroughBones": {
+    "mixamorig:Spine": [0, 0.06, 0.0],
+    "mixamorig:Spine1": [0, 0.16, -0.01]
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:primaryArmor": "primaryArmor",
+      "zone:secondaryTrim": "secondaryTrim",
+      "zone:frameJoints": "frameJoints",
+      "zone:emissiveOptics": "emissiveOptics"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [0, 0.22, 0],
+    "halfExtents": [0.19, 0.21, 0.13]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "chassis",
+    "armorTier": "heavy",
+    "hpRatio": 1.0,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 48.0,
+    "debrisPivotOffset": [0, 0.22, 0],
+    "vfxTag": "metal-sparks",
+    "sfxTag": "heavy-plate-impact",
+    "exposeWeakpoint": {
+      "id": "core_chest",
+      "protectedBySockets": ["armor_chest_front"],
+      "damageMultiplier": 2.5,
+      "style": "reactor-core",
+      "localPosition": [0, 0.24, 0.105],
+      "collider": {
+        "shape": "sphere",
+        "center": [0, 0.24, 0.105],
+        "radius": 0.065
+      },
+      "vfxTag": "reactor-plasma-vent"
+    }
+  },
+  "budget": {
+    "vertices": 240,
+    "triangles": 360
+  },
+  "provenance": {
+    "author": "asset-studio",
+    "license": "MIT",
+    "generator": "sand3d"
+  }
+}

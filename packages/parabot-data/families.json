@@ -1,0 +1,536 @@
+{
+  "schema": "parabot-families/1",
+  "contractVersion": "parabot-v1",
+  "namingRules": {
+    "socketIdPattern": "^[a-z][a-z0-9_]*$",
+    "partNodePattern": "^[a-z][a-z0-9_]*$",
+    "hardpointBonePattern": "^[a-z][a-z0-9_]*$",
+    "catalogSlugPattern": "^[a-z0-9][a-z0-9_-]*$",
+    "sideSuffixes": ["_l", "_r"],
+    "forbidDotsInNodeNames": true,
+    "canonicalMixamoPrefix": "mixamorig:"
+  },
+  "coordinateSystem": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X",
+    "units": "meters",
+    "groundPlaneY": 0
+  },
+  "families": {
+    "biped-bot": {
+      "label": "Bipedal Modular Robot",
+      "domain": "robot",
+      "description": "Humanoid-proportioned hard-surface robot/android bound in canonical Mixamo-22 T-pose at human scale (hips Y in 0.55..1.35 m) for zero-retarget reuse of @asset-studio/motion humanoid clips.",
+      "rigProfile": "mixamo-22",
+      "rigContractVersion": "humanoid-v1",
+      "defaultJointStyle": "ball-gimbal",
+      "defaultPalettePreset": "industrial-ochre",
+      "defaultClipSource": "humanoid-mixamo-22",
+      "restPose": {
+        "stance": "mixamo_t_pose",
+        "facing": "+Z",
+        "grounded": true,
+        "hipsHeightBoundsM": [0.55, 1.35],
+        "defaultHipsHeightM": 0.98
+      },
+      "slots": {
+        "pelvis": {
+          "role": "structural",
+          "required": true,
+          "attachTo": null,
+          "bone": "mixamorig:Hips",
+          "defaultRoleTag": "chassis",
+          "detachableDefault": false
+        },
+        "chassis": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "waist",
+          "bone": "mixamorig:Spine2",
+          "passThroughBones": ["mixamorig:Spine", "mixamorig:Spine1"],
+          "defaultRoleTag": "chassis",
+          "detachableDefault": false
+        },
+        "head": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "neck",
+          "bone": "mixamorig:Head",
+          "passThroughBones": ["mixamorig:Neck"],
+          "defaultJointStyle": "turret-ring",
+          "defaultRoleTag": "sensor",
+          "detachableDefault": true
+        },
+        "arm_upper_l": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "shoulder_l",
+          "bone": "mixamorig:LeftArm",
+          "passThroughBones": ["mixamorig:LeftShoulder"],
+          "defaultJointStyle": "ball-gimbal",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "arm_upper_r": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "shoulder_r",
+          "bone": "mixamorig:RightArm",
+          "passThroughBones": ["mixamorig:RightShoulder"],
+          "defaultJointStyle": "ball-gimbal",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "arm_lower_l": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "elbow_l",
+          "bone": "mixamorig:LeftForeArm",
+          "defaultJointStyle": "clevis-hinge",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "arm_lower_r": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "elbow_r",
+          "bone": "mixamorig:RightForeArm",
+          "defaultJointStyle": "clevis-hinge",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "hand_l": {
+          "role": "structural",
+          "required": false,
+          "attachTo": "wrist_l",
+          "bone": "mixamorig:LeftHand",
+          "optionalVirtualLeaf": true,
+          "defaultJointStyle": "ball-gimbal",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "hand_r": {
+          "role": "structural",
+          "required": false,
+          "attachTo": "wrist_r",
+          "bone": "mixamorig:RightHand",
+          "optionalVirtualLeaf": true,
+          "defaultJointStyle": "ball-gimbal",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "leg_upper_l": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "hip_l",
+          "bone": "mixamorig:LeftUpLeg",
+          "defaultJointStyle": "ball-gimbal",
+          "defaultRoleTag": "mobility",
+          "detachableDefault": true
+        },
+        "leg_upper_r": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "hip_r",
+          "bone": "mixamorig:RightUpLeg",
+          "defaultJointStyle": "ball-gimbal",
+          "defaultRoleTag": "mobility",
+          "detachableDefault": true
+        },
+        "leg_lower_l": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "knee_l",
+          "bone": "mixamorig:LeftLeg",
+          "defaultJointStyle": "clevis-hinge",
+          "defaultRoleTag": "mobility",
+          "detachableDefault": true
+        },
+        "leg_lower_r": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "knee_r",
+          "bone": "mixamorig:RightLeg",
+          "defaultJointStyle": "clevis-hinge",
+          "defaultRoleTag": "mobility",
+          "detachableDefault": true
+        },
+        "foot_l": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "ankle_l",
+          "bone": "mixamorig:LeftFoot",
+          "passThroughBones": ["mixamorig:LeftToeBase"],
+          "defaultJointStyle": "clevis-hinge",
+          "defaultRoleTag": "mobility",
+          "detachableDefault": false
+        },
+        "foot_r": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "ankle_r",
+          "bone": "mixamorig:RightFoot",
+          "passThroughBones": ["mixamorig:RightToeBase"],
+          "defaultJointStyle": "clevis-hinge",
+          "defaultRoleTag": "mobility",
+          "detachableDefault": false
+        },
+        "armor_chest_front": {
+          "role": "armor",
+          "required": false,
+          "attachTo": "armor_chest_front",
+          "bone": "mixamorig:Spine2",
+          "defaultRoleTag": "armor",
+          "detachableDefault": true
+        },
+        "armor_chest_back": {
+          "role": "armor",
+          "required": false,
+          "attachTo": "armor_chest_back",
+          "bone": "mixamorig:Spine2",
+          "defaultRoleTag": "armor",
+          "detachableDefault": true
+        },
+        "pauldron_l": {
+          "role": "armor",
+          "required": false,
+          "attachTo": "pauldron_l",
+          "bone": "mixamorig:LeftArm",
+          "defaultRoleTag": "armor",
+          "detachableDefault": true
+        },
+        "pauldron_r": {
+          "role": "armor",
+          "required": false,
+          "attachTo": "pauldron_r",
+          "bone": "mixamorig:RightArm",
+          "defaultRoleTag": "armor",
+          "detachableDefault": true
+        },
+        "hardpoint_shoulder_l": {
+          "role": "hardpoint",
+          "required": false,
+          "attachTo": "hardpoint_shoulder_l",
+          "bone": "mixamorig:Spine2",
+          "optionalChildBone": "hardpoint_shoulder_l",
+          "defaultJointStyle": "turret-ring",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "hardpoint_shoulder_r": {
+          "role": "hardpoint",
+          "required": false,
+          "attachTo": "hardpoint_shoulder_r",
+          "bone": "mixamorig:Spine2",
+          "optionalChildBone": "hardpoint_shoulder_r",
+          "defaultJointStyle": "turret-ring",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        }
+      },
+      "symmetryPairs": [
+        ["arm_upper_l", "arm_upper_r"],
+        ["arm_lower_l", "arm_lower_r"],
+        ["hand_l", "hand_r"],
+        ["leg_upper_l", "leg_upper_r"],
+        ["leg_lower_l", "leg_lower_r"],
+        ["foot_l", "foot_r"],
+        ["pauldron_l", "pauldron_r"],
+        ["hardpoint_shoulder_l", "hardpoint_shoulder_r"]
+      ]
+    },
+    "biped-bug": {
+      "label": "Bipedal Exoskeleton Insectoid",
+      "domain": "bug",
+      "description": "Upright mantis/warrior insectoid bound on Mixamo-22 T-pose for direct humanoid combat clip reuse, with optional dorsal carapace, rear abdomen, mandibles, and wings.",
+      "rigProfile": "mixamo-22",
+      "rigContractVersion": "humanoid-v1",
+      "defaultJointStyle": "chitin-overlap-collar",
+      "defaultPalettePreset": "obsidian-scarab",
+      "defaultClipSource": "humanoid-mixamo-22",
+      "restPose": {
+        "stance": "mixamo_t_pose",
+        "facing": "+Z",
+        "grounded": true,
+        "hipsHeightBoundsM": [0.55, 1.35],
+        "defaultHipsHeightM": 0.96
+      },
+      "slots": {
+        "pelvis": { "role": "structural", "required": true, "attachTo": null, "bone": "mixamorig:Hips", "defaultRoleTag": "chassis", "detachableDefault": false },
+        "chassis": { "role": "structural", "required": true, "attachTo": "waist", "bone": "mixamorig:Spine2", "passThroughBones": ["mixamorig:Spine", "mixamorig:Spine1"], "defaultRoleTag": "chassis", "detachableDefault": false },
+        "head": { "role": "structural", "required": true, "attachTo": "neck", "bone": "mixamorig:Head", "passThroughBones": ["mixamorig:Neck"], "defaultJointStyle": "socket-condyle", "defaultRoleTag": "sensor", "detachableDefault": true },
+        "arm_upper_l": { "role": "structural", "required": true, "attachTo": "shoulder_l", "bone": "mixamorig:LeftArm", "passThroughBones": ["mixamorig:LeftShoulder"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "arm_upper_r": { "role": "structural", "required": true, "attachTo": "shoulder_r", "bone": "mixamorig:RightArm", "passThroughBones": ["mixamorig:RightShoulder"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "arm_lower_l": { "role": "structural", "required": true, "attachTo": "elbow_l", "bone": "mixamorig:LeftForeArm", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "arm_lower_r": { "role": "structural", "required": true, "attachTo": "elbow_r", "bone": "mixamorig:RightForeArm", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "hand_l": { "role": "structural", "required": false, "attachTo": "wrist_l", "bone": "mixamorig:LeftHand", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "hand_r": { "role": "structural", "required": false, "attachTo": "wrist_r", "bone": "mixamorig:RightHand", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "leg_upper_l": { "role": "structural", "required": true, "attachTo": "hip_l", "bone": "mixamorig:LeftUpLeg", "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_upper_r": { "role": "structural", "required": true, "attachTo": "hip_r", "bone": "mixamorig:RightUpLeg", "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_lower_l": { "role": "structural", "required": true, "attachTo": "knee_l", "bone": "mixamorig:LeftLeg", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_lower_r": { "role": "structural", "required": true, "attachTo": "knee_r", "bone": "mixamorig:RightLeg", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_l": { "role": "structural", "required": true, "attachTo": "ankle_l", "bone": "mixamorig:LeftFoot", "passThroughBones": ["mixamorig:LeftToeBase"], "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "foot_r": { "role": "structural", "required": true, "attachTo": "ankle_r", "bone": "mixamorig:RightFoot", "passThroughBones": ["mixamorig:RightToeBase"], "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "carapace_dorsal": { "role": "armor", "required": false, "attachTo": "carapace_dorsal", "bone": "mixamorig:Spine2", "defaultRoleTag": "armor", "detachableDefault": true },
+        "abdomen_back": { "role": "hardpoint", "required": false, "attachTo": "thorax_back", "bone": "mixamorig:Hips", "optionalChildBone": "abdomen_01", "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "appendage", "detachableDefault": true }
+      },
+      "symmetryPairs": [
+        ["arm_upper_l", "arm_upper_r"],
+        ["arm_lower_l", "arm_lower_r"],
+        ["hand_l", "hand_r"],
+        ["leg_upper_l", "leg_upper_r"],
+        ["leg_lower_l", "leg_lower_r"],
+        ["foot_l", "foot_r"]
+      ]
+    },
+    "hexapod-bug": {
+      "label": "Six-Legged Exoskeleton Bug",
+      "domain": "bug",
+      "description": "Six-legged alien arthropod/insectoid mapped cleanly onto canonical creature-v1 arachnid-v1 (3 leg pairs with upward-arched knees [0,1,0], thorax mapped to pelvis, segmented abdomen, swappable pedipalp scythe/pincer forelimbs, and optional wings) baked with @asset-studio/motion declarative-gait.",
+      "rigProfile": "arachnid-v1",
+      "rigContractVersion": "creature-v1",
+      "legPairCount": 3,
+      "defaultJointStyle": "chitin-overlap-collar",
+      "defaultPalettePreset": "emerald-mantis",
+      "defaultClipSource": "declarative-gait",
+      "restPose": {
+        "stance": "radial_arched",
+        "facing": "+Z",
+        "grounded": true,
+        "originZMaxM": 0.005
+      },
+      "slots": {
+        "thorax": {
+          "role": "structural",
+          "required": true,
+          "attachTo": null,
+          "bone": "pelvis",
+          "virtualRootBone": "root",
+          "defaultRoleTag": "chassis",
+          "detachableDefault": false
+        },
+        "head": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "neck",
+          "bone": "head",
+          "leafBone": "head_tip",
+          "defaultJointStyle": "socket-condyle",
+          "defaultRoleTag": "sensor",
+          "detachableDefault": true
+        },
+        "abdomen": {
+          "role": "structural",
+          "required": true,
+          "attachTo": "thorax_back",
+          "bone": "abdomen_01",
+          "leafBone": "abdomen_tip",
+          "defaultJointStyle": "chitin-overlap-collar",
+          "defaultRoleTag": "appendage",
+          "detachableDefault": true
+        },
+        "forelimb_l": {
+          "role": "structural",
+          "required": false,
+          "attachTo": "pedipalp_l",
+          "bone": "pedipalp_01_l",
+          "defaultJointStyle": "chitin-overlap-collar",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "forelimb_r": {
+          "role": "structural",
+          "required": false,
+          "attachTo": "pedipalp_r",
+          "bone": "pedipalp_01_r",
+          "defaultJointStyle": "chitin-overlap-collar",
+          "defaultRoleTag": "weapon",
+          "detachableDefault": true
+        },
+        "leg_01_upper_l": { "role": "structural", "required": true, "attachTo": "leg_01_hip_l", "bone": "leg_01_femur_l", "passThroughBones": ["leg_01_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_lower_l": { "role": "structural", "required": true, "attachTo": "leg_01_knee_l", "bone": "leg_01_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_foot_l": { "role": "structural", "required": false, "attachTo": "leg_01_ankle_l", "bone": "leg_01_tarsus_l", "leafBone": "leg_01_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_01_upper_r": { "role": "structural", "required": true, "attachTo": "leg_01_hip_r", "bone": "leg_01_femur_r", "passThroughBones": ["leg_01_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_lower_r": { "role": "structural", "required": true, "attachTo": "leg_01_knee_r", "bone": "leg_01_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_foot_r": { "role": "structural", "required": false, "attachTo": "leg_01_ankle_r", "bone": "leg_01_tarsus_r", "leafBone": "leg_01_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_02_upper_l": { "role": "structural", "required": true, "attachTo": "leg_02_hip_l", "bone": "leg_02_femur_l", "passThroughBones": ["leg_02_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_lower_l": { "role": "structural", "required": true, "attachTo": "leg_02_knee_l", "bone": "leg_02_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_foot_l": { "role": "structural", "required": false, "attachTo": "leg_02_ankle_l", "bone": "leg_02_tarsus_l", "leafBone": "leg_02_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_02_upper_r": { "role": "structural", "required": true, "attachTo": "leg_02_hip_r", "bone": "leg_02_femur_r", "passThroughBones": ["leg_02_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_lower_r": { "role": "structural", "required": true, "attachTo": "leg_02_knee_r", "bone": "leg_02_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_foot_r": { "role": "structural", "required": false, "attachTo": "leg_02_ankle_r", "bone": "leg_02_tarsus_r", "leafBone": "leg_02_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_03_upper_l": { "role": "structural", "required": true, "attachTo": "leg_03_hip_l", "bone": "leg_03_femur_l", "passThroughBones": ["leg_03_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_lower_l": { "role": "structural", "required": true, "attachTo": "leg_03_knee_l", "bone": "leg_03_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_foot_l": { "role": "structural", "required": false, "attachTo": "leg_03_ankle_l", "bone": "leg_03_tarsus_l", "leafBone": "leg_03_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_03_upper_r": { "role": "structural", "required": true, "attachTo": "leg_03_hip_r", "bone": "leg_03_femur_r", "passThroughBones": ["leg_03_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_lower_r": { "role": "structural", "required": true, "attachTo": "leg_03_knee_r", "bone": "leg_03_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_foot_r": { "role": "structural", "required": false, "attachTo": "leg_03_ankle_r", "bone": "leg_03_tarsus_r", "leafBone": "leg_03_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "carapace_dorsal": { "role": "armor", "required": false, "attachTo": "carapace_dorsal", "bone": "pelvis", "defaultRoleTag": "armor", "detachableDefault": true },
+        "carapace_abdomen": { "role": "armor", "required": false, "attachTo": "carapace_abdomen", "bone": "abdomen_01", "defaultRoleTag": "armor", "detachableDefault": true },
+        "wing_l": { "role": "hardpoint", "required": false, "attachTo": "wing_mount_l", "bone": "wing_upper_l", "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "wing_r": { "role": "hardpoint", "required": false, "attachTo": "wing_mount_r", "bone": "wing_upper_r", "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": true }
+      },
+      "symmetryPairs": [
+        ["forelimb_l", "forelimb_r"],
+        ["leg_01_upper_l", "leg_01_upper_r"],
+        ["leg_01_lower_l", "leg_01_lower_r"],
+        ["leg_01_foot_l", "leg_01_foot_r"],
+        ["leg_02_upper_l", "leg_02_upper_r"],
+        ["leg_02_lower_l", "leg_02_lower_r"],
+        ["leg_02_foot_l", "leg_02_foot_r"],
+        ["leg_03_upper_l", "leg_03_upper_r"],
+        ["leg_03_lower_l", "leg_03_lower_r"],
+        ["leg_03_foot_l", "leg_03_foot_r"],
+        ["wing_l", "wing_r"]
+      ]
+    },
+    "arachnid-bug": {
+      "label": "Eight-Legged Arachnid Bug",
+      "domain": "bug",
+      "description": "Eight-legged spider/scorpion exoskeleton bug mapped onto canonical arachnid-v1 (4 leg pairs + optional scorpion tail chain).",
+      "rigProfile": "arachnid-v1",
+      "rigContractVersion": "creature-v1",
+      "legPairCount": 4,
+      "defaultJointStyle": "chitin-overlap-collar",
+      "defaultPalettePreset": "obsidian-scarab",
+      "defaultClipSource": "declarative-gait",
+      "restPose": {
+        "stance": "radial_arched",
+        "facing": "+Z",
+        "grounded": true,
+        "originZMaxM": 0.005
+      },
+      "slots": {
+        "thorax": { "role": "structural", "required": true, "attachTo": null, "bone": "pelvis", "virtualRootBone": "root", "defaultRoleTag": "chassis", "detachableDefault": false },
+        "head": { "role": "structural", "required": true, "attachTo": "neck", "bone": "head", "leafBone": "head_tip", "defaultJointStyle": "socket-condyle", "defaultRoleTag": "sensor", "detachableDefault": true },
+        "abdomen": { "role": "structural", "required": true, "attachTo": "thorax_back", "bone": "abdomen_01", "leafBone": "abdomen_tip", "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "appendage", "detachableDefault": true },
+        "tail": { "role": "structural", "required": false, "attachTo": "abdomen_back", "bone": "tail_01", "leafBone": "tail_tip", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "forelimb_l": { "role": "structural", "required": false, "attachTo": "pedipalp_l", "bone": "pedipalp_01_l", "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "forelimb_r": { "role": "structural", "required": false, "attachTo": "pedipalp_r", "bone": "pedipalp_01_r", "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "leg_01_upper_l": { "role": "structural", "required": true, "attachTo": "leg_01_hip_l", "bone": "leg_01_femur_l", "passThroughBones": ["leg_01_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_lower_l": { "role": "structural", "required": true, "attachTo": "leg_01_knee_l", "bone": "leg_01_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_foot_l": { "role": "structural", "required": false, "attachTo": "leg_01_ankle_l", "bone": "leg_01_tarsus_l", "leafBone": "leg_01_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_01_upper_r": { "role": "structural", "required": true, "attachTo": "leg_01_hip_r", "bone": "leg_01_femur_r", "passThroughBones": ["leg_01_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_lower_r": { "role": "structural", "required": true, "attachTo": "leg_01_knee_r", "bone": "leg_01_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_01_foot_r": { "role": "structural", "required": false, "attachTo": "leg_01_ankle_r", "bone": "leg_01_tarsus_r", "leafBone": "leg_01_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_02_upper_l": { "role": "structural", "required": true, "attachTo": "leg_02_hip_l", "bone": "leg_02_femur_l", "passThroughBones": ["leg_02_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_lower_l": { "role": "structural", "required": true, "attachTo": "leg_02_knee_l", "bone": "leg_02_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_foot_l": { "role": "structural", "required": false, "attachTo": "leg_02_ankle_l", "bone": "leg_02_tarsus_l", "leafBone": "leg_02_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_02_upper_r": { "role": "structural", "required": true, "attachTo": "leg_02_hip_r", "bone": "leg_02_femur_r", "passThroughBones": ["leg_02_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_lower_r": { "role": "structural", "required": true, "attachTo": "leg_02_knee_r", "bone": "leg_02_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_02_foot_r": { "role": "structural", "required": false, "attachTo": "leg_02_ankle_r", "bone": "leg_02_tarsus_r", "leafBone": "leg_02_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_03_upper_l": { "role": "structural", "required": true, "attachTo": "leg_03_hip_l", "bone": "leg_03_femur_l", "passThroughBones": ["leg_03_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_lower_l": { "role": "structural", "required": true, "attachTo": "leg_03_knee_l", "bone": "leg_03_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_foot_l": { "role": "structural", "required": false, "attachTo": "leg_03_ankle_l", "bone": "leg_03_tarsus_l", "leafBone": "leg_03_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_03_upper_r": { "role": "structural", "required": true, "attachTo": "leg_03_hip_r", "bone": "leg_03_femur_r", "passThroughBones": ["leg_03_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_lower_r": { "role": "structural", "required": true, "attachTo": "leg_03_knee_r", "bone": "leg_03_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_03_foot_r": { "role": "structural", "required": false, "attachTo": "leg_03_ankle_r", "bone": "leg_03_tarsus_r", "leafBone": "leg_03_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_04_upper_l": { "role": "structural", "required": true, "attachTo": "leg_04_hip_l", "bone": "leg_04_femur_l", "passThroughBones": ["leg_04_coxa_l"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_04_lower_l": { "role": "structural", "required": true, "attachTo": "leg_04_knee_l", "bone": "leg_04_tibia_l", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_04_foot_l": { "role": "structural", "required": false, "attachTo": "leg_04_ankle_l", "bone": "leg_04_tarsus_l", "leafBone": "leg_04_tip_l", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_04_upper_r": { "role": "structural", "required": true, "attachTo": "leg_04_hip_r", "bone": "leg_04_femur_r", "passThroughBones": ["leg_04_coxa_r"], "defaultJointStyle": "chitin-overlap-collar", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_04_lower_r": { "role": "structural", "required": true, "attachTo": "leg_04_knee_r", "bone": "leg_04_tibia_r", "defaultJointStyle": "segmented-membrane-bellows", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_04_foot_r": { "role": "structural", "required": false, "attachTo": "leg_04_ankle_r", "bone": "leg_04_tarsus_r", "leafBone": "leg_04_tip_r", "optionalVirtualLeaf": true, "defaultJointStyle": "socket-condyle", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "carapace_dorsal": { "role": "armor", "required": false, "attachTo": "carapace_dorsal", "bone": "pelvis", "defaultRoleTag": "armor", "detachableDefault": true },
+        "carapace_abdomen": { "role": "armor", "required": false, "attachTo": "carapace_abdomen", "bone": "abdomen_01", "defaultRoleTag": "armor", "detachableDefault": true }
+      },
+      "symmetryPairs": [
+        ["forelimb_l", "forelimb_r"],
+        ["leg_01_upper_l", "leg_01_upper_r"],
+        ["leg_01_lower_l", "leg_01_lower_r"],
+        ["leg_01_foot_l", "leg_01_foot_r"],
+        ["leg_02_upper_l", "leg_02_upper_r"],
+        ["leg_02_lower_l", "leg_02_lower_r"],
+        ["leg_02_foot_l", "leg_02_foot_r"],
+        ["leg_03_upper_l", "leg_03_upper_r"],
+        ["leg_03_lower_l", "leg_03_lower_r"],
+        ["leg_03_foot_l", "leg_03_foot_r"],
+        ["leg_04_upper_l", "leg_04_upper_r"],
+        ["leg_04_lower_l", "leg_04_lower_r"],
+        ["leg_04_foot_l", "leg_04_foot_r"]
+      ]
+    },
+    "reverse-joint-mech": {
+      "label": "Reverse-Joint Bipedal Mech",
+      "domain": "robot",
+      "description": "Chicken-walker / digitigrade combat mech mapped onto canonical creature-v1 avian-v1 (2 backward-bending hock hind legs, swivel torso/cockpit, optional weapon pods).",
+      "rigProfile": "avian-v1",
+      "rigContractVersion": "creature-v1",
+      "defaultJointStyle": "clevis-hinge",
+      "defaultPalettePreset": "crimson-siege",
+      "defaultClipSource": "declarative-gait",
+      "restPose": {
+        "stance": "digitigrade_biped",
+        "facing": "+Z",
+        "grounded": true,
+        "originZMaxM": 0.005
+      },
+      "slots": {
+        "pelvis": { "role": "structural", "required": true, "attachTo": null, "bone": "pelvis", "virtualRootBone": "root", "defaultRoleTag": "chassis", "detachableDefault": false },
+        "chassis": { "role": "structural", "required": true, "attachTo": "waist", "bone": "chest", "passThroughBones": ["spine_01"], "defaultJointStyle": "turret-ring", "defaultRoleTag": "chassis", "detachableDefault": false },
+        "head": { "role": "structural", "required": true, "attachTo": "neck", "bone": "head", "passThroughBones": ["neck_01"], "leafBone": "head_tip", "defaultJointStyle": "turret-ring", "defaultRoleTag": "sensor", "detachableDefault": true },
+        "weapon_pod_l": { "role": "weapon", "required": false, "attachTo": "shoulder_l", "bone": "front_upperarm_l", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "weapon_pod_r": { "role": "weapon", "required": false, "attachTo": "shoulder_r", "bone": "front_upperarm_r", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "weapon", "detachableDefault": true },
+        "leg_thigh_l": { "role": "structural", "required": true, "attachTo": "hip_l", "bone": "hind_thigh_l", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_shin_l": { "role": "structural", "required": true, "attachTo": "knee_l", "bone": "hind_shin_l", "defaultJointStyle": "hydraulic-piston", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_meta_l": { "role": "structural", "required": true, "attachTo": "hock_l", "bone": "hind_metatarsus_l", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_l": { "role": "structural", "required": true, "attachTo": "ankle_l", "bone": "hind_paw_l", "leafBone": "hind_toe_tip_l", "defaultJointStyle": "ball-gimbal", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_thigh_r": { "role": "structural", "required": true, "attachTo": "hip_r", "bone": "hind_thigh_r", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_shin_r": { "role": "structural", "required": true, "attachTo": "knee_r", "bone": "hind_shin_r", "defaultJointStyle": "hydraulic-piston", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_meta_r": { "role": "structural", "required": true, "attachTo": "hock_r", "bone": "hind_metatarsus_r", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_r": { "role": "structural", "required": true, "attachTo": "ankle_r", "bone": "hind_paw_r", "leafBone": "hind_toe_tip_r", "defaultJointStyle": "ball-gimbal", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "armor_chest_front": { "role": "armor", "required": false, "attachTo": "armor_chest_front", "bone": "chest", "defaultRoleTag": "armor", "detachableDefault": true }
+      },
+      "symmetryPairs": [
+        ["weapon_pod_l", "weapon_pod_r"],
+        ["leg_thigh_l", "leg_thigh_r"],
+        ["leg_shin_l", "leg_shin_r"],
+        ["leg_meta_l", "leg_meta_r"],
+        ["foot_l", "foot_r"]
+      ]
+    },
+    "quad-walker": {
+      "label": "Quadruped Walker Mech",
+      "domain": "robot",
+      "description": "Four-legged robotic walker/mule/siege-tank mapped onto canonical creature-v1 quad-v1 with dorsal turret and ablative hull plating.",
+      "rigProfile": "quad-v1",
+      "rigContractVersion": "creature-v1",
+      "defaultJointStyle": "hydraulic-piston",
+      "defaultPalettePreset": "arctic-scout",
+      "defaultClipSource": "declarative-gait",
+      "restPose": {
+        "stance": "quad_digitigrade",
+        "facing": "+Z",
+        "grounded": true,
+        "originZMaxM": 0.005
+      },
+      "slots": {
+        "pelvis": { "role": "structural", "required": true, "attachTo": null, "bone": "pelvis", "virtualRootBone": "root", "defaultRoleTag": "chassis", "detachableDefault": false },
+        "chassis": { "role": "structural", "required": true, "attachTo": "waist", "bone": "chest", "passThroughBones": ["spine_01"], "defaultJointStyle": "corrugated-sleeve", "defaultRoleTag": "chassis", "detachableDefault": false },
+        "head": { "role": "structural", "required": true, "attachTo": "neck", "bone": "head", "passThroughBones": ["neck_01"], "leafBone": "head_tip", "defaultJointStyle": "turret-ring", "defaultRoleTag": "sensor", "detachableDefault": true },
+        "leg_fl_upper": { "role": "structural", "required": true, "attachTo": "shoulder_l", "bone": "front_upperarm_l", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_fl_lower": { "role": "structural", "required": true, "attachTo": "elbow_fl", "bone": "front_forearm_l", "passThroughBones": ["front_metacarpus_l"], "defaultJointStyle": "hydraulic-piston", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_fl": { "role": "structural", "required": true, "attachTo": "ankle_fl", "bone": "front_paw_l", "leafBone": "front_toe_tip_l", "defaultJointStyle": "ball-gimbal", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_fr_upper": { "role": "structural", "required": true, "attachTo": "shoulder_r", "bone": "front_upperarm_r", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_fr_lower": { "role": "structural", "required": true, "attachTo": "elbow_fr", "bone": "front_forearm_r", "passThroughBones": ["front_metacarpus_r"], "defaultJointStyle": "hydraulic-piston", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_fr": { "role": "structural", "required": true, "attachTo": "ankle_fr", "bone": "front_paw_r", "leafBone": "front_toe_tip_r", "defaultJointStyle": "ball-gimbal", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_hl_upper": { "role": "structural", "required": true, "attachTo": "hip_l", "bone": "hind_thigh_l", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_hl_lower": { "role": "structural", "required": true, "attachTo": "knee_hl", "bone": "hind_shin_l", "passThroughBones": ["hind_metatarsus_l"], "defaultJointStyle": "hydraulic-piston", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_hl": { "role": "structural", "required": true, "attachTo": "ankle_hl", "bone": "hind_paw_l", "leafBone": "hind_toe_tip_l", "defaultJointStyle": "ball-gimbal", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "leg_hr_upper": { "role": "structural", "required": true, "attachTo": "hip_r", "bone": "hind_thigh_r", "defaultJointStyle": "clevis-hinge", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "leg_hr_lower": { "role": "structural", "required": true, "attachTo": "knee_hr", "bone": "hind_shin_r", "passThroughBones": ["hind_metatarsus_r"], "defaultJointStyle": "hydraulic-piston", "defaultRoleTag": "mobility", "detachableDefault": true },
+        "foot_hr": { "role": "structural", "required": true, "attachTo": "ankle_hr", "bone": "hind_paw_r", "leafBone": "hind_toe_tip_r", "defaultJointStyle": "ball-gimbal", "defaultRoleTag": "mobility", "detachableDefault": false },
+        "armor_dorsal": { "role": "armor", "required": false, "attachTo": "armor_dorsal", "bone": "chest", "defaultRoleTag": "armor", "detachableDefault": true }
+      },
+      "symmetryPairs": [
+        ["leg_fl_upper", "leg_fr_upper"],
+        ["leg_fl_lower", "leg_fr_lower"],
+        ["foot_fl", "foot_fr"],
+        ["leg_hl_upper", "leg_hr_upper"],
+        ["leg_hl_lower", "leg_hr_lower"],
+        ["foot_hl", "foot_hr"]
+      ]
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "schema": "parabot-part/1",
+  "id": "thorax-hexapod-carapace",
+  "label": "Hexapod Segmented Thorax",
+  "domain": "bug",
+  "families": ["hexapod-bug"],
+  "slot": "thorax",
+  "attachTo": null,
+  "mirrorable": false,
+  "source": {
+    "kind": "glb",
+    "uri": "kits/hexapod-bug/thorax-hexapod-carapace.glb",
+    "nodeName": "part_thorax",
+    "sourceScript": "sources/hexapod-bug/thorax_carapace.sand3d.py",
+    "compiler": "sand3d",
+    "facets": 10
+  },
+  "mountTransform": {
+    "position": [0, 0.28, 0],
+    "rotationDeg": [0, 0, 0],
+    "scale": [1, 1, 1]
+  },
+  "childSockets": {
+    "neck": { "position": [0, 0.02, 0.19], "role": "structural", "jointStyle": "socket-condyle", "jointRadiusM": 0.04, "targetBone": "head" },
+    "thorax_back": { "position": [0, 0.01, -0.17], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.055, "targetBone": "abdomen_01" },
+    "pedipalp_l": { "position": [0.09, -0.02, 0.16], "role": "weapon", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.035, "targetBone": "pedipalp_01_l" },
+    "pedipalp_r": { "position": [-0.09, -0.02, 0.16], "role": "weapon", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.035, "targetBone": "pedipalp_01_r" },
+    "leg_01_hip_l": { "position": [0.11, -0.03, 0.11], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.038, "targetBone": "leg_01_femur_l" },
+    "leg_01_hip_r": { "position": [-0.11, -0.03, 0.11], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.038, "targetBone": "leg_01_femur_r" },
+    "leg_02_hip_l": { "position": [0.12, -0.03, 0.0], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.038, "targetBone": "leg_02_femur_l" },
+    "leg_02_hip_r": { "position": [-0.12, -0.03, 0.0], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.038, "targetBone": "leg_02_femur_r" },
+    "leg_03_hip_l": { "position": [0.11, -0.03, -0.11], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.038, "targetBone": "leg_03_femur_l" },
+    "leg_03_hip_r": { "position": [-0.11, -0.03, -0.11], "role": "structural", "jointStyle": "chitin-overlap-collar", "jointRadiusM": 0.038, "targetBone": "leg_03_femur_r" },
+    "carapace_dorsal": { "position": [0, 0.09, 0.0], "role": "armor" }
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "zone:dorsalChitin": "dorsalChitin",
+      "zone:ventralPlates": "ventralPlates",
+      "zone:jointMembrane": "jointMembrane",
+      "zone:emissiveAccents": "emissiveAccents"
+    }
+  },
+  "collider": {
+    "shape": "box",
+    "center": [0, 0, 0],
+    "halfExtents": [0.13, 0.09, 0.19]
+  },
+  "damage": {
+    "detachable": false,
+    "roleTag": "chassis",
+    "armorTier": "medium",
+    "hpRatio": 1.0,
+    "cascadeChildren": false,
+    "debrisMode": "whole-subtree",
+    "massKg": 18.0,
+    "debrisPivotOffset": [0, 0, 0],
+    "vfxTag": "chitin-shatter",
+    "sfxTag": "chitin-crack",
+    "exposeWeakpoint": {
+      "id": "core_thorax_sac",
+      "protectedBySockets": ["carapace_dorsal"],
+      "damageMultiplier": 2.25,
+      "style": "biolum-sac",
+      "localPosition": [0, 0.072, -0.01],
+      "collider": {
+        "shape": "sphere",
+        "center": [0, 0.072, -0.01],
+        "radius": 0.055
+      },
+      "vfxTag": "biolum-dust"
+    }
+  },
+  "budget": {
+    "vertices": 180,
+    "triangles": 270
+  },
+  "provenance": {
+    "author": "asset-studio",
+    "license": "MIT",
+    "generator": "sand3d"
+  }
+}

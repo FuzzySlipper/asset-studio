@@ -1,0 +1,13 @@
+{
+  "name": "@asset-studio/parabot-data",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./families.json": "./families.json",
+    "./joints.json": "./joints.json",
+    "./material-zones.json": "./material-zones.json",
+    "./samples/*": "./samples/*",
+    "./schemas/*": "./schemas/*"
+  }
+}

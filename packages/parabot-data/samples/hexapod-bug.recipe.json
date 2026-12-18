@@ -1,0 +1,61 @@
+{
+  "schema": "parabot-recipe/1",
+  "id": "mantis-skitterer-01",
+  "label": "Emerald Hexapod Skitterer (Asymmetric Forelimbs)",
+  "family": "hexapod-bug",
+  "generatorVersion": "1.0.0",
+  "seeds": {
+    "frame": 5001,
+    "parts": 6002,
+    "joints": 7003,
+    "finish": 8004
+  },
+  "locks": {
+    "streams": { "finish": true },
+    "slots": { "forelimb_l": true, "forelimb_r": true }
+  },
+  "frame": {
+    "scale": 1.0,
+    "mirrorLR": false,
+    "proportions": {
+      "thorax_length": 1.05,
+      "leg_span": 1.1
+    }
+  },
+  "slots": {
+    "thorax": { "partId": "thorax-hexapod-carapace" },
+    "head": { "partId": "head-mandible-bug" },
+    "abdomen": { "partId": "abdomen-segmented" },
+    "forelimb_l": { "partId": "forelimb-scythe-l" },
+    "forelimb_r": { "partId": "forelimb-pincer-r" },
+    "leg_01_upper_l": { "partId": "bug-leg-femur-l" },
+    "leg_01_lower_l": { "partId": "bug-leg-tibia-l" },
+    "leg_01_upper_r": { "partId": "bug-leg-femur-r" },
+    "leg_01_lower_r": { "partId": "bug-leg-tibia-r" },
+    "leg_02_upper_l": { "partId": "bug-leg-femur-l" },
+    "leg_02_lower_l": { "partId": "bug-leg-tibia-l" },
+    "leg_02_upper_r": { "partId": "bug-leg-femur-r" },
+    "leg_02_lower_r": { "partId": "bug-leg-tibia-r" },
+    "leg_03_upper_l": { "partId": "bug-leg-femur-l" },
+    "leg_03_lower_l": { "partId": "bug-leg-tibia-l" },
+    "leg_03_upper_r": { "partId": "bug-leg-femur-r" },
+    "leg_03_lower_r": { "partId": "bug-leg-tibia-r" },
+    "carapace_dorsal": { "partId": "carapace-dorsal-plated" }
+  },
+  "joints": {
+    "defaultStyle": "chitin-overlap-collar",
+    "overrides": {
+      "neck": "socket-condyle",
+      "leg_01_knee_l": "segmented-membrane-bellows",
+      "leg_01_knee_r": "segmented-membrane-bellows",
+      "leg_02_knee_l": "segmented-membrane-bellows",
+      "leg_02_knee_r": "segmented-membrane-bellows",
+      "leg_03_knee_l": "segmented-membrane-bellows",
+      "leg_03_knee_r": "segmented-membrane-bellows"
+    }
+  },
+  "finish": {
+    "preset": "emerald-mantis",
+    "wear": 0.14
+  }
+}

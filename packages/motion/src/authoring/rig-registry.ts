@@ -356,11 +356,11 @@ export function expandChainBones(stem: string, count: number, side?: 'l' | 'r'):
 /** Build a regex matching an optional feature pattern from `families.json`. */
 function optionalFeatureToRegex(expr: string): RegExp | null {
   const escaped = expr
-    .replace(/[.+^$()|[\]\\]/g, '\\$&')
+    .replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')
     .replace(/\\\{l,r\\\}/g, '(?:l|r)')
     .replace(/\\\{upper,fore,hand\\\}/g, '(?:upper|fore|hand|tip)')
     .replace(/\\\{upper,fore,paw\\\}/g, '(?:upper|fore|paw|tip)')
-    .replace(/\\\{01\.\.[A-Z0-9]+\\\}/g, '\\d{2}');
+    .replace(/\\\{01\\\.\\\.[A-Z0-9]+\\\}/g, '\\d{2}');
   try {
     return new RegExp(`^${escaped}$`);
   } catch {

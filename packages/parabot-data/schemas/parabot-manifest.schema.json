@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-studio.local/schemas/parabot-manifest/1",
+  "title": "Parabot Runtime Export Manifest (parabot-manifest/1)",
+  "description": "Companion runtime manifest emitted alongside every assembled Parabot GLB for rusty-engine: crowd-fast 64-bit visibility bitmask + contiguous index/vertex partRanges, socket hierarchy, stump/weakpoint toggles, unified bone-local hitbox/debris colliders, debris pivots, and role tags.",
+  "$comment": "Semantic invariants enforced by validators: (1) Every parts[i].partId is unique in 0..63 and equals its bit index in crowd.initialVisMask [lo, hi]; (2) Bit k of crowd.initialVisMask is 1 iff parts[k].initialVisible === true (stumps always start false); (3) In merged mode, every part has a non-empty contiguous range inside its meshName with zero overlapping triangle ranges and total indices matching crowd.meshes; (4) Every cascadePartIds, revealStumpPartId, protectedByPartIds, and roleSummary ID references an existing partId; (5) All node/socket/part names forbid dots.",
+  "type": "object",
+  "required": [
+    "schema",
+    "contractVersion",
+    "id",
+    "family",
+    "domain",
+    "rigProfile",
+    "rigContractVersion",
+    "exportMode",
+    "axes",
+    "crowd",
+    "sockets",
+    "parts",
+    "weakpoints",
+    "roleSummary"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "uint32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "partId": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 63
+    },
+    "collider": {
+      "type": "object",
+      "required": ["shape", "center"],
+      "additionalProperties": false,
+      "properties": {
+        "shape": { "enum": ["box", "capsule", "sphere"] },
+        "center": { "$ref": "#/$defs/vec3" },
+        "halfExtents": { "$ref": "#/$defs/vec3" },
+        "radius": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
+        "axis": { "enum": ["x", "y", "z"] },
+        "rotationDeg": { "$ref": "#/$defs/vec3" }
+      }
+    }
+  },
+  "properties": {
+    "schema": { "const": "parabot-manifest/1" },
+    "contractVersion": { "const": "parabot-v1" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+    "family": {
+      "enum": [
+        "biped-bot",
+        "biped-bug",
+        "hexapod-bug",
+        "arachnid-bug",
+        "reverse-joint-mech",
+        "quad-walker"
+      ]
+    },
+    "domain": { "enum": ["robot", "bug"] },
+    "rigProfile": {
+      "enum": ["mixamo-22", "arachnid-v1", "polypod-v1", "avian-v1", "quad-v1"]
+    },
+    "rigContractVersion": { "enum": ["humanoid-v1", "creature-v1"] },
+    "exportMode": { "enum": ["merged", "split"] },
+    "axes": {
+      "type": "object",
+      "required": ["up", "forward", "left", "units"],
+      "additionalProperties": false,
+      "properties": {
+        "up": { "const": "+Y" },
+        "forward": { "const": "+Z" },
+        "left": { "const": "+X" },
+        "units": { "const": "meters" }
+      }
+    },
+    "crowd": {
+      "type": "object",
+      "required": [
+        "partIdAttribute",
+        "maxParts",
+        "partCount",
+        "drawCallCount",
+        "initialVisMask",
+        "meshes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "partIdAttribute": { "const": "_PARABOT_PART_ID" },
+        "maxParts": { "const": 64 },
+        "partCount": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "drawCallCount": { "type": "integer", "minimum": 1 },
+        "initialVisMask": {
+          "type": "array",
+          "description": "Little-endian 64-bit visibility bitmask [lo_u32, hi_u32] for bits 0..63.",
+          "prefixItems": [{ "$ref": "#/$defs/uint32" }, { "$ref": "#/$defs/uint32" }],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "meshes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["meshName", "materialBucket", "vertexCount", "indexCount"],
+            "additionalProperties": false,
+            "properties": {
+              "meshName": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+              "materialBucket": { "enum": ["opaque", "emissive", "custom"] },
+              "vertexCount": { "type": "integer", "minimum": 3 },
+              "indexCount": { "type": "integer", "minimum": 3 }
+            }
+          }
+        }
+      }
+    },
+    "sockets": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["parentSocket", "bone", "worldPosition", "localOffset", "role"],
+        "additionalProperties": false,
+        "properties": {
+          "parentSocket": {
+            "oneOf": [
+              { "type": "null" },
+              { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+            ]
+          },
+          "bone": { "type": "string", "minLength": 1 },
+          "worldPosition": { "$ref": "#/$defs/vec3" },
+          "localOffset": { "$ref": "#/$defs/vec3" },
+          "jointStyle": {
+            "enum": [
+              "ball-gimbal",
+              "clevis-hinge",
+              "hydraulic-piston",
+              "corrugated-sleeve",
+              "turret-ring",
+              "chitin-overlap-collar",
+              "segmented-membrane-bellows",
+              "socket-condyle"
+            ]
+          },
+          "role": { "enum": ["structural", "armor", "weapon", "hardpoint", "weakpoint"] }
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "partId",
+          "name",
+          "slot",
+          "bone",
+          "kind",
+          "meshName",
+          "initialVisible",
+          "collider",
+          "debrisPivotOffset",
+          "massKg"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "partId": { "$ref": "#/$defs/partId" },
+          "name": {
+            "type": "string",
+            "pattern": "^(part|armor|stump|weakpoint|joint)_[a-z0-9_]+$"
+          },
+          "catalogPartId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "slot": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "socket": {
+            "oneOf": [
+              { "type": "null" },
+              { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+            ]
+          },
+          "bone": { "type": "string", "minLength": 1 },
+          "kind": {
+            "enum": [
+              "structural",
+              "armor",
+              "weapon",
+              "joint_proximal",
+              "joint_distal",
+              "stump",
+              "weakpoint"
+            ]
+          },
+          "meshName": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "initialVisible": { "type": "boolean" },
+          "range": {
+            "type": "object",
+            "description": "Contiguous triangle & vertex slice inside meshName (mandatory in merged mode for zero-shader fallback & debris extraction).",
+            "required": ["indexStart", "indexCount", "vertexStart", "vertexCount"],
+            "additionalProperties": false,
+            "properties": {
+              "indexStart": { "type": "integer", "minimum": 0 },
+              "indexCount": { "type": "integer", "minimum": 3 },
+              "vertexStart": { "type": "integer", "minimum": 0 },
+              "vertexCount": { "type": "integer", "minimum": 3 }
+            }
+          },
+          "collider": { "$ref": "#/$defs/collider" },
+          "debrisPivotOffset": { "$ref": "#/$defs/vec3" },
+          "massKg": { "type": "number", "exclusiveMinimum": 0 },
+          "damage": {
+            "type": "object",
+            "required": [
+              "detachable",
+              "roleTag",
+              "armorTier",
+              "hpRatio",
+              "cascadeChildren",
+              "cascadePartIds",
+              "debrisMode"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "detachable": { "type": "boolean" },
+              "roleTag": {
+                "enum": ["chassis", "mobility", "weapon", "sensor", "armor", "core", "appendage"]
+              },
+              "armorTier": { "enum": ["light", "medium", "heavy"] },
+              "hpRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+              "cascadeChildren": { "type": "boolean" },
+              "cascadePartIds": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/partId" }
+              },
+              "revealStumpPartId": { "$ref": "#/$defs/partId" },
+              "exposeWeakpointIds": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+              },
+              "debrisMode": { "enum": ["whole-subtree", "shatter-children"] },
+              "vfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "sfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" }
+            }
+          }
+        }
+      }
+    },
+    "weakpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "partId", "bone", "protectedByPartIds", "damageMultiplier", "collider"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "partId": { "$ref": "#/$defs/partId" },
+          "bone": { "type": "string", "minLength": 1 },
+          "protectedByPartIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/partId" }
+          },
+          "damageMultiplier": { "type": "number", "exclusiveMinimum": 1 },
+          "collider": { "$ref": "#/$defs/collider" },
+          "vfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" }
+        }
+      }
+    },
+    "roleSummary": {
+      "type": "object",
+      "required": [
+        "mobilityPartIds",
+        "weaponPartIds",
+        "sensorPartIds",
+        "armorPartIds",
+        "coreWeakpointIds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mobilityPartIds": { "type": "array", "items": { "$ref": "#/$defs/partId" } },
+        "weaponPartIds": { "type": "array", "items": { "$ref": "#/$defs/partId" } },
+        "sensorPartIds": { "type": "array", "items": { "$ref": "#/$defs/partId" } },
+        "armorPartIds": { "type": "array", "items": { "$ref": "#/$defs/partId" } },
+        "coreWeakpointIds": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+        }
+      }
+    },
+    "clips": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["seconds", "loops", "plantsFeet"],
+        "additionalProperties": false,
+        "properties": {
+          "seconds": { "type": "number", "exclusiveMinimum": 0 },
+          "loops": { "type": "boolean" },
+          "plantsFeet": { "type": "boolean" },
+          "speed": { "type": "number", "minimum": 0 },
+          "source": { "type": "string" }
+        }
+      }
+    },
+    "recipe": {
+      "type": "object",
+      "description": "Optional embedded parabot-recipe/1 provenance snapshot."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "exportMode": { "const": "merged" } }, "required": ["exportMode"] },
+      "then": {
+        "properties": {
+          "parts": {
+            "items": { "required": ["range"] }
+          }
+        }
+      }
+    }
+  ]
+}

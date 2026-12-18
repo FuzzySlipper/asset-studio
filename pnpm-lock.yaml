@@ -160,6 +160,8 @@ importers:
         specifier: 0.187.0
         version: 0.187.0
 
+  packages/parabot-data: {}
+
   packages/paracritter:
     dependencies:
       '@asset-studio/motion':

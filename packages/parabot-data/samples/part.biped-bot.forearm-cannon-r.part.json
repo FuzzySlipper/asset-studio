@@ -1,0 +1,75 @@
+{
+  "schema": "parabot-part/1",
+  "id": "forearm-cannon-r",
+  "label": "Right Forearm Plasma Cannon (Sculpted GLB)",
+  "domain": "robot",
+  "families": ["biped-bot"],
+  "slot": "arm_lower_r",
+  "attachTo": "elbow_r",
+  "mirrorable": true,
+  "source": {
+    "kind": "glb",
+    "uri": "kits/biped-bot/forearm-cannon-r.glb",
+    "nodeName": "part_arm_lower_r",
+    "compiler": "external"
+  },
+  "mountTransform": {
+    "position": [0, 0, 0],
+    "rotationDeg": [0, 0, 0],
+    "scale": [1, 1, 1]
+  },
+  "childSockets": {
+    "muzzle_r": {
+      "position": [-0.36, 0, 0],
+      "rotationDeg": [0, 0, 0],
+      "role": "weapon"
+    }
+  },
+  "passThroughBones": {
+    "mixamorig:RightHand": [-0.30, 0, 0]
+  },
+  "materials": {
+    "preserveAuthoredMaterials": false,
+    "supportsVertexWear": true,
+    "zoneMap": {
+      "CannonHousing": "primaryArmor",
+      "HeatShroud": "secondaryTrim",
+      "BarrelRail": "frameJoints",
+      "PlasmaCoil": "emissiveOptics"
+    }
+  },
+  "collider": {
+    "shape": "capsule",
+    "center": [-0.17, 0, 0],
+    "radius": 0.065,
+    "height": 0.34,
+    "axis": "x"
+  },
+  "damage": {
+    "detachable": true,
+    "roleTag": "weapon",
+    "armorTier": "medium",
+    "hpRatio": 0.24,
+    "cascadeChildren": true,
+    "debrisMode": "whole-subtree",
+    "massKg": 11.5,
+    "debrisPivotOffset": [-0.16, 0, 0],
+    "vfxTag": "metal-sparks",
+    "sfxTag": "servo-shear",
+    "stumpCap": {
+      "kind": "procedural",
+      "style": "sheared-conduit-servo",
+      "recessedDepthM": 0.025
+    }
+  },
+  "budget": {
+    "vertices": 180,
+    "triangles": 270
+  },
+  "provenance": {
+    "author": "asset-studio",
+    "license": "MIT",
+    "generator": "external-blender",
+    "notes": "Replaces forearm + hand while emitting virtual pass-through mixamorig:RightHand at [-0.30, 0, 0]."
+  }
+}

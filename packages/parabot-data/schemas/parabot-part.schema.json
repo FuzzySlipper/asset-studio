@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-studio.local/schemas/parabot-part/1",
+  "title": "Parabot Modular Part Definition (parabot-part/1)",
+  "description": "Unified socket-mounted part definition shared identically by sand3d-compiled GLBs, imported sculpted/AI/Dust GLBs, and procedural @asset-studio/proc-mesh modules.",
+  "$comment": "Semantic invariants enforced by validators: (1) All socket IDs, slot IDs, and weakpoint IDs follow ^[a-z][a-z0-9_]*$ (no dots); (2) attachTo is null only for root chassis/pelvis/thorax slots; (3) jointStyle references a valid style in parabot-joints/1; (4) every materialZoneMap target references a canonical zone in parabot-material-zones/1; (5) recessed stumpCap depth stays inside the parent socket envelope so generic glTF viewers show zero poke-through.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "label",
+    "domain",
+    "families",
+    "slot",
+    "attachTo",
+    "source",
+    "mountTransform",
+    "childSockets",
+    "materials",
+    "damage"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "transform": {
+      "type": "object",
+      "required": ["position"],
+      "additionalProperties": false,
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "rotationDeg": { "$ref": "#/$defs/vec3" },
+        "scale": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "collider": {
+      "type": "object",
+      "description": "Unified bone-local collider used both for intact locational raycast hitboxes and detached tumbling rigid-body debris.",
+      "required": ["shape", "center"],
+      "additionalProperties": false,
+      "properties": {
+        "shape": { "enum": ["box", "capsule", "sphere"] },
+        "center": { "$ref": "#/$defs/vec3" },
+        "halfExtents": { "$ref": "#/$defs/vec3" },
+        "radius": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 },
+        "axis": { "enum": ["x", "y", "z"] },
+        "rotationDeg": { "$ref": "#/$defs/vec3" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "shape": { "const": "box" } }, "required": ["shape"] },
+          "then": { "required": ["halfExtents"] }
+        },
+        {
+          "if": { "properties": { "shape": { "const": "capsule" } }, "required": ["shape"] },
+          "then": { "required": ["radius", "height"] }
+        },
+        {
+          "if": { "properties": { "shape": { "const": "sphere" } }, "required": ["shape"] },
+          "then": { "required": ["radius"] }
+        }
+      ]
+    },
+    "childSocket": {
+      "type": "object",
+      "required": ["position", "role"],
+      "additionalProperties": false,
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "rotationDeg": { "$ref": "#/$defs/vec3" },
+        "role": { "enum": ["structural", "armor", "weapon", "hardpoint", "weakpoint"] },
+        "jointStyle": {
+          "type": "string",
+          "enum": [
+            "ball-gimbal",
+            "clevis-hinge",
+            "hydraulic-piston",
+            "corrugated-sleeve",
+            "turret-ring",
+            "chitin-overlap-collar",
+            "segmented-membrane-bellows",
+            "socket-condyle"
+          ]
+        },
+        "jointRadiusM": { "type": "number", "exclusiveMinimum": 0 },
+        "targetBone": { "type": "string" },
+        "axisLimitsDeg": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+            "y": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+            "z": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema": { "const": "parabot-part/1" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Unique catalog part slug (e.g. chassis-industrial, forearm-cannon-r, thorax-mantis)."
+    },
+    "label": { "type": "string", "minLength": 1 },
+    "domain": { "enum": ["robot", "bug", "shared"] },
+    "families": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "biped-bot",
+          "biped-bug",
+          "hexapod-bug",
+          "arachnid-bug",
+          "reverse-joint-mech",
+          "quad-walker"
+        ]
+      }
+    },
+    "slot": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Target family slot ID (lowercase snake_case, no dots)."
+    },
+    "attachTo": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+      ],
+      "description": "Proximal parent socket ID this part mounts onto, or null for the root pelvic/thorax part."
+    },
+    "mirrorable": {
+      "type": "boolean",
+      "description": "True if the assembler may mirror this part across X for the opposite L/R slot."
+    },
+    "mirrorOf": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Optional explicit L/R counterpart part ID in the catalog."
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "uri"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "glb" },
+            "uri": { "type": "string", "minLength": 1 },
+            "nodeName": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+            "sourceScript": { "type": "string" },
+            "compiler": { "enum": ["sand3d", "blender", "dust", "external"] },
+            "facets": { "type": "integer", "minimum": 4, "maximum": 64 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "recipe"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "proc-mesh" },
+            "recipe": {
+              "type": "object",
+              "required": ["schema", "parts"],
+              "properties": {
+                "schema": { "const": "proc-mesh/1" },
+                "name": { "type": "string" },
+                "parts": { "type": "array", "minItems": 1 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "mountTransform": { "$ref": "#/$defs/transform" },
+    "childSockets": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/childSocket" }
+    },
+    "passThroughBones": {
+      "type": "object",
+      "description": "Optional explicit local positions for intermediate/leaf canonical rig bones spanned by this single rigid part (auto-interpolated when omitted).",
+      "additionalProperties": { "$ref": "#/$defs/vec3" }
+    },
+    "materials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "preserveAuthoredMaterials": { "type": "boolean" },
+        "supportsVertexWear": { "type": "boolean" },
+        "zoneMap": {
+          "type": "object",
+          "description": "Maps source material/mesh names (e.g. 'zone:primaryArmor' or authored GLB material names) onto canonical material zones.",
+          "additionalProperties": {
+            "enum": [
+              "primaryArmor",
+              "secondaryTrim",
+              "frameJoints",
+              "emissiveOptics",
+              "dorsalChitin",
+              "ventralPlates",
+              "jointMembrane",
+              "emissiveAccents",
+              "stumpInterior"
+            ]
+          }
+        }
+      }
+    },
+    "collider": { "$ref": "#/$defs/collider" },
+    "damage": {
+      "type": "object",
+      "required": ["detachable", "roleTag", "armorTier", "hpRatio", "cascadeChildren", "debrisMode"],
+      "additionalProperties": false,
+      "properties": {
+        "detachable": { "type": "boolean" },
+        "roleTag": {
+          "enum": ["chassis", "mobility", "weapon", "sensor", "armor", "core", "appendage"]
+        },
+        "armorTier": { "enum": ["light", "medium", "heavy"] },
+        "hpRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "cascadeChildren": { "type": "boolean" },
+        "debrisMode": { "enum": ["whole-subtree", "shatter-children"] },
+        "massKg": { "type": "number", "exclusiveMinimum": 0 },
+        "debrisPivotOffset": { "$ref": "#/$defs/vec3" },
+        "vfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "sfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "stumpCap": {
+          "type": "object",
+          "required": ["kind", "style"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["procedural", "glb"] },
+            "style": {
+              "enum": [
+                "sheared-conduit-servo",
+                "sparking-hydraulic-port",
+                "sealed-chitin-cup",
+                "luminescent-chitin-vent"
+              ]
+            },
+            "uri": { "type": "string" },
+            "recessedDepthM": { "type": "number", "minimum": 0 }
+          }
+        },
+        "exposeWeakpoint": {
+          "type": "object",
+          "description": "Recessed crit weakpoint physically housed in this part and uncovered once every socket in protectedBySockets has detached.",
+          "required": ["id", "protectedBySockets", "damageMultiplier"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+            "protectedBySockets": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+            },
+            "damageMultiplier": { "type": "number", "exclusiveMinimum": 1 },
+            "style": {
+              "enum": ["reactor-core", "radiator-cells", "biolum-sac", "soft-underchitin"]
+            },
+            "uri": { "type": "string" },
+            "localPosition": { "$ref": "#/$defs/vec3" },
+            "collider": { "$ref": "#/$defs/collider" },
+            "vfxTag": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" }
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vertices": { "type": "integer", "minimum": 4 },
+        "triangles": { "type": "integer", "minimum": 2 }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "author": { "type": "string" },
+        "license": { "type": "string" },
+        "generator": { "type": "string" },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

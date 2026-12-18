@@ -1,0 +1,176 @@
+{
+  "schema": "parabot-manifest/1",
+  "contractVersion": "parabot-v1",
+  "id": "industrial-gunner-01",
+  "family": "biped-bot",
+  "domain": "robot",
+  "rigProfile": "mixamo-22",
+  "rigContractVersion": "humanoid-v1",
+  "exportMode": "merged",
+  "axes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
+  "crowd": {
+    "partIdAttribute": "_PARABOT_PART_ID",
+    "maxParts": 64,
+    "partCount": 17,
+    "drawCallCount": 2,
+    "initialVisMask": [73727, 0],
+    "meshes": [
+      { "meshName": "parabot_opaque", "materialBucket": "opaque", "vertexCount": 2020, "indexCount": 9090 },
+      { "meshName": "parabot_emissive", "materialBucket": "emissive", "vertexCount": 64, "indexCount": 288 }
+    ]
+  },
+  "sockets": {
+    "waist": { "parentSocket": null, "bone": "mixamorig:Hips", "worldPosition": [0, 1.08, 0], "localOffset": [0, 0.1, 0], "jointStyle": "corrugated-sleeve", "role": "structural" },
+    "neck": { "parentSocket": "waist", "bone": "mixamorig:Spine2", "worldPosition": [0, 1.5, -0.02], "localOffset": [0, 0.16, -0.01], "jointStyle": "turret-ring", "role": "structural" },
+    "shoulder_l": { "parentSocket": "waist", "bone": "mixamorig:Spine2", "worldPosition": [0.22, 1.42, -0.04], "localOffset": [0.22, 0.08, -0.03], "jointStyle": "ball-gimbal", "role": "structural" },
+    "elbow_l": { "parentSocket": "shoulder_l", "bone": "mixamorig:LeftArm", "worldPosition": [0.46, 1.42, -0.04], "localOffset": [0, 0.24, 0], "jointStyle": "clevis-hinge", "role": "structural" },
+    "wrist_l": { "parentSocket": "elbow_l", "bone": "mixamorig:LeftForeArm", "worldPosition": [0.72, 1.42, -0.04], "localOffset": [0, 0.26, 0], "jointStyle": "ball-gimbal", "role": "structural" },
+    "shoulder_r": { "parentSocket": "waist", "bone": "mixamorig:Spine2", "worldPosition": [-0.22, 1.42, -0.04], "localOffset": [-0.22, 0.08, -0.03], "jointStyle": "ball-gimbal", "role": "structural" },
+    "elbow_r": { "parentSocket": "shoulder_r", "bone": "mixamorig:RightArm", "worldPosition": [-0.46, 1.42, -0.04], "localOffset": [0, 0.24, 0], "jointStyle": "clevis-hinge", "role": "structural" },
+    "hip_l": { "parentSocket": null, "bone": "mixamorig:Hips", "worldPosition": [0.11, 0.96, 0], "localOffset": [0.11, -0.02, 0], "jointStyle": "ball-gimbal", "role": "structural" },
+    "hip_r": { "parentSocket": null, "bone": "mixamorig:Hips", "worldPosition": [-0.11, 0.96, 0], "localOffset": [-0.11, -0.02, 0], "jointStyle": "ball-gimbal", "role": "structural" },
+    "armor_chest_front": { "parentSocket": "waist", "bone": "mixamorig:Spine2", "worldPosition": [0, 1.32, 0.14], "localOffset": [0, -0.02, 0.15], "role": "armor" },
+    "pauldron_l": { "parentSocket": "shoulder_l", "bone": "mixamorig:LeftArm", "worldPosition": [0.24, 1.48, -0.04], "localOffset": [0, 0.02, -0.06], "role": "armor" },
+    "pauldron_r": { "parentSocket": "shoulder_r", "bone": "mixamorig:RightArm", "worldPosition": [-0.24, 1.48, -0.04], "localOffset": [0, 0.02, -0.06], "role": "armor" }
+  },
+  "parts": [
+    {
+      "partId": 0, "name": "part_pelvis", "catalogPartId": "pelvis-industrial", "slot": "pelvis", "socket": null, "bone": "mixamorig:Hips", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 0, "indexCount": 540, "vertexStart": 0, "vertexCount": 120 },
+      "collider": { "shape": "box", "center": [0, 0, 0], "halfExtents": [0.15, 0.09, 0.11] },
+      "debrisPivotOffset": [0, 0.98, 0], "massKg": 22.0,
+      "damage": { "detachable": false, "roleTag": "chassis", "armorTier": "heavy", "hpRatio": 1.0, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree" }
+    },
+    {
+      "partId": 1, "name": "part_chassis", "catalogPartId": "chassis-industrial", "slot": "chassis", "socket": "waist", "bone": "mixamorig:Spine2", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 540, "indexCount": 1080, "vertexStart": 120, "vertexCount": 240 },
+      "collider": { "shape": "box", "center": [0, 0.02, 0], "halfExtents": [0.19, 0.21, 0.13] },
+      "debrisPivotOffset": [0, 1.32, 0], "massKg": 48.0,
+      "damage": { "detachable": false, "roleTag": "chassis", "armorTier": "heavy", "hpRatio": 1.0, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree" }
+    },
+    {
+      "partId": 2, "name": "part_head", "catalogPartId": "head-visor-box", "slot": "head", "socket": "neck", "bone": "mixamorig:Head", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 1620, "indexCount": 540, "vertexStart": 360, "vertexCount": 120 },
+      "collider": { "shape": "box", "center": [0, 0.09, 0.01], "halfExtents": [0.095, 0.095, 0.105] },
+      "debrisPivotOffset": [0, 1.62, -0.01], "massKg": 6.5,
+      "damage": { "detachable": true, "roleTag": "sensor", "armorTier": "medium", "hpRatio": 0.18, "cascadeChildren": false, "cascadePartIds": [], "revealStumpPartId": 13, "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "sensor-shatter" }
+    },
+    {
+      "partId": 3, "name": "part_arm_upper_l", "catalogPartId": "arm-upper-heavy-l", "slot": "arm_upper_l", "socket": "shoulder_l", "bone": "mixamorig:LeftArm", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 2160, "indexCount": 450, "vertexStart": 480, "vertexCount": 100 },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.06, "height": 0.24, "axis": "y" },
+      "debrisPivotOffset": [0.34, 1.42, -0.04], "massKg": 9.0,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "medium", "hpRatio": 0.26, "cascadeChildren": true, "cascadePartIds": [4, 5, 11], "revealStumpPartId": 14, "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "servo-shear" }
+    },
+    {
+      "partId": 4, "name": "part_arm_lower_l", "catalogPartId": "arm-lower-manipulator-l", "slot": "arm_lower_l", "socket": "elbow_l", "bone": "mixamorig:LeftForeArm", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 2610, "indexCount": 450, "vertexStart": 580, "vertexCount": 100 },
+      "collider": { "shape": "capsule", "center": [0, 0.13, 0], "radius": 0.055, "height": 0.26, "axis": "y" },
+      "debrisPivotOffset": [0.59, 1.42, -0.04], "massKg": 7.0,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "light", "hpRatio": 0.18, "cascadeChildren": true, "cascadePartIds": [5], "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "servo-shear" }
+    },
+    {
+      "partId": 5, "name": "part_hand_l", "catalogPartId": "hand-clamp-l", "slot": "hand_l", "socket": "wrist_l", "bone": "mixamorig:LeftHand", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 3060, "indexCount": 360, "vertexStart": 680, "vertexCount": 80 },
+      "collider": { "shape": "box", "center": [0, 0.06, 0], "halfExtents": [0.05, 0.07, 0.045] },
+      "debrisPivotOffset": [0.78, 1.42, -0.04], "massKg": 3.2,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "light", "hpRatio": 0.12, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "clamp-snap" }
+    },
+    {
+      "partId": 6, "name": "part_arm_upper_r", "catalogPartId": "arm-upper-heavy-r", "slot": "arm_upper_r", "socket": "shoulder_r", "bone": "mixamorig:RightArm", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 3420, "indexCount": 450, "vertexStart": 760, "vertexCount": 100 },
+      "collider": { "shape": "capsule", "center": [0, 0.12, 0], "radius": 0.06, "height": 0.24, "axis": "y" },
+      "debrisPivotOffset": [-0.34, 1.42, -0.04], "massKg": 9.0,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "medium", "hpRatio": 0.26, "cascadeChildren": true, "cascadePartIds": [7, 12], "revealStumpPartId": 15, "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "servo-shear" }
+    },
+    {
+      "partId": 7, "name": "part_arm_lower_r", "catalogPartId": "forearm-cannon-r", "slot": "arm_lower_r", "socket": "elbow_r", "bone": "mixamorig:RightForeArm", "kind": "weapon", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 3870, "indexCount": 810, "vertexStart": 860, "vertexCount": 180 },
+      "collider": { "shape": "capsule", "center": [0, 0.17, 0], "radius": 0.065, "height": 0.34, "axis": "y" },
+      "debrisPivotOffset": [-0.63, 1.42, -0.04], "massKg": 11.5,
+      "damage": { "detachable": true, "roleTag": "weapon", "armorTier": "medium", "hpRatio": 0.24, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "servo-shear" }
+    },
+    {
+      "partId": 8, "name": "part_leg_l", "catalogPartId": "leg-upper-armored-l", "slot": "leg_upper_l", "socket": "hip_l", "bone": "mixamorig:LeftUpLeg", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 4680, "indexCount": 1080, "vertexStart": 1040, "vertexCount": 240 },
+      "collider": { "shape": "capsule", "center": [0, 0.45, 0], "radius": 0.08, "height": 0.9, "axis": "y" },
+      "debrisPivotOffset": [0.11, 0.5, 0], "massKg": 19.0,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "heavy", "hpRatio": 0.35, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "hydraulic-vent", "sfxTag": "servo-shear" }
+    },
+    {
+      "partId": 9, "name": "part_leg_r", "catalogPartId": "leg-upper-armored-r", "slot": "leg_upper_r", "socket": "hip_r", "bone": "mixamorig:RightUpLeg", "kind": "structural", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 5760, "indexCount": 1080, "vertexStart": 1280, "vertexCount": 240 },
+      "collider": { "shape": "capsule", "center": [0, 0.45, 0], "radius": 0.08, "height": 0.9, "axis": "y" },
+      "debrisPivotOffset": [-0.11, 0.5, 0], "massKg": 19.0,
+      "damage": { "detachable": true, "roleTag": "mobility", "armorTier": "heavy", "hpRatio": 0.35, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "hydraulic-vent", "sfxTag": "servo-shear" }
+    },
+    {
+      "partId": 10, "name": "armor_chest_front", "catalogPartId": "armor-chest-reactive", "slot": "armor_chest_front", "socket": "armor_chest_front", "bone": "mixamorig:Spine2", "kind": "armor", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 6840, "indexCount": 540, "vertexStart": 1520, "vertexCount": 120 },
+      "collider": { "shape": "box", "center": [0, -0.02, 0.16], "halfExtents": [0.16, 0.14, 0.035] },
+      "debrisPivotOffset": [0, 1.32, 0.16], "massKg": 8.0,
+      "damage": { "detachable": true, "roleTag": "armor", "armorTier": "heavy", "hpRatio": 0.22, "cascadeChildren": false, "cascadePartIds": [], "exposeWeakpointIds": ["core_chest"], "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "armor-plate-pop" }
+    },
+    {
+      "partId": 11, "name": "armor_pauldron_l", "catalogPartId": "pauldron-heavy-l", "slot": "pauldron_l", "socket": "pauldron_l", "bone": "mixamorig:LeftArm", "kind": "armor", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 7380, "indexCount": 450, "vertexStart": 1640, "vertexCount": 100 },
+      "collider": { "shape": "box", "center": [0, 0.03, -0.06], "halfExtents": [0.09, 0.07, 0.09] },
+      "debrisPivotOffset": [0.24, 1.48, -0.04], "massKg": 4.2,
+      "damage": { "detachable": true, "roleTag": "armor", "armorTier": "medium", "hpRatio": 0.15, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "armor-plate-pop" }
+    },
+    {
+      "partId": 12, "name": "armor_pauldron_r", "catalogPartId": "pauldron-heavy-r", "slot": "pauldron_r", "socket": "pauldron_r", "bone": "mixamorig:RightArm", "kind": "armor", "meshName": "parabot_opaque", "initialVisible": true,
+      "range": { "indexStart": 7830, "indexCount": 450, "vertexStart": 1740, "vertexCount": 100 },
+      "collider": { "shape": "box", "center": [0, 0.03, -0.06], "halfExtents": [0.09, 0.07, 0.09] },
+      "debrisPivotOffset": [-0.24, 1.48, -0.04], "massKg": 4.2,
+      "damage": { "detachable": true, "roleTag": "armor", "armorTier": "medium", "hpRatio": 0.15, "cascadeChildren": false, "cascadePartIds": [], "debrisMode": "whole-subtree", "vfxTag": "metal-sparks", "sfxTag": "armor-plate-pop" }
+    },
+    {
+      "partId": 13, "name": "stump_neck", "slot": "head", "socket": "neck", "bone": "mixamorig:Spine2", "kind": "stump", "meshName": "parabot_opaque", "initialVisible": false,
+      "range": { "indexStart": 8280, "indexCount": 270, "vertexStart": 1840, "vertexCount": 60 },
+      "collider": { "shape": "sphere", "center": [0, 0.15, -0.01], "radius": 0.05 },
+      "debrisPivotOffset": [0, 1.49, -0.02], "massKg": 0.5
+    },
+    {
+      "partId": 14, "name": "stump_shoulder_l", "slot": "arm_upper_l", "socket": "shoulder_l", "bone": "mixamorig:Spine2", "kind": "stump", "meshName": "parabot_opaque", "initialVisible": false,
+      "range": { "indexStart": 8550, "indexCount": 270, "vertexStart": 1900, "vertexCount": 60 },
+      "collider": { "shape": "sphere", "center": [0.2, 0.08, -0.03], "radius": 0.055 },
+      "debrisPivotOffset": [0.2, 1.42, -0.04], "massKg": 0.5
+    },
+    {
+      "partId": 15, "name": "stump_shoulder_r", "slot": "arm_upper_r", "socket": "shoulder_r", "bone": "mixamorig:Spine2", "kind": "stump", "meshName": "parabot_opaque", "initialVisible": false,
+      "range": { "indexStart": 8820, "indexCount": 270, "vertexStart": 1960, "vertexCount": 60 },
+      "collider": { "shape": "sphere", "center": [-0.2, 0.08, -0.03], "radius": 0.055 },
+      "debrisPivotOffset": [-0.2, 1.42, -0.04], "massKg": 0.5
+    },
+    {
+      "partId": 16, "name": "weakpoint_core_chest", "slot": "chassis", "socket": "armor_chest_front", "bone": "mixamorig:Spine2", "kind": "weakpoint", "meshName": "parabot_emissive", "initialVisible": true,
+      "range": { "indexStart": 0, "indexCount": 288, "vertexStart": 0, "vertexCount": 64 },
+      "collider": { "shape": "sphere", "center": [0, -0.02, 0.11], "radius": 0.065 },
+      "debrisPivotOffset": [0, 1.32, 0.11], "massKg": 2.0
+    }
+  ],
+  "weakpoints": [
+    {
+      "id": "core_chest",
+      "partId": 16,
+      "bone": "mixamorig:Spine2",
+      "protectedByPartIds": [10],
+      "damageMultiplier": 2.5,
+      "collider": { "shape": "sphere", "center": [0, -0.02, 0.11], "radius": 0.065 },
+      "vfxTag": "reactor-plasma-vent"
+    }
+  ],
+  "roleSummary": {
+    "mobilityPartIds": [8, 9],
+    "weaponPartIds": [3, 4, 5, 6, 7],
+    "sensorPartIds": [2],
+    "armorPartIds": [10, 11, 12],
+    "coreWeakpointIds": ["core_chest"]
+  },
+  "clips": {
+    "idle": { "seconds": 3.0, "loops": true, "plantsFeet": true, "source": "mixamo-22" },
+    "walk": { "seconds": 1.1, "loops": true, "plantsFeet": true, "speed": 1.4, "source": "mixamo-22" },
+    "run": { "seconds": 0.72, "loops": true, "plantsFeet": true, "speed": 3.8, "source": "mixamo-22" }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "schema": "parabot-recipe/1",
+  "id": "industrial-gunner-01",
+  "label": "Industrial Asymmetric Gunner Bot",
+  "family": "biped-bot",
+  "generatorVersion": "1.0.0",
+  "seeds": {
+    "frame": 1042,
+    "parts": 2084,
+    "joints": 3126,
+    "finish": 4168
+  },
+  "locks": {
+    "streams": { "frame": true },
+    "slots": { "arm_lower_r": true }
+  },
+  "frame": {
+    "scale": 1.0,
+    "mirrorLR": false,
+    "proportions": {
+      "torso_width": 1.08,
+      "arm_length": 1.0,
+      "leg_length": 1.0
+    }
+  },
+  "slots": {
+    "pelvis": { "partId": "pelvis-industrial" },
+    "chassis": { "partId": "chassis-industrial" },
+    "head": { "partId": "head-visor-box" },
+    "arm_upper_l": { "partId": "arm-upper-heavy-l" },
+    "arm_lower_l": { "partId": "arm-lower-manipulator-l" },
+    "hand_l": { "partId": "hand-clamp-l" },
+    "arm_upper_r": { "partId": "arm-upper-heavy-r" },
+    "arm_lower_r": { "partId": "forearm-cannon-r" },
+    "leg_upper_l": { "partId": "leg-upper-armored-l" },
+    "leg_lower_l": { "partId": "leg-lower-hydraulic-l" },
+    "foot_l": { "partId": "foot-tread-l" },
+    "leg_upper_r": { "partId": "leg-upper-armored-r" },
+    "leg_lower_r": { "partId": "leg-lower-hydraulic-r" },
+    "foot_r": { "partId": "foot-tread-r" },
+    "armor_chest_front": { "partId": "armor-chest-reactive" },
+    "pauldron_l": { "partId": "pauldron-heavy-l" },
+    "pauldron_r": { "partId": "pauldron-heavy-r" }
+  },
+  "joints": {
+    "defaultStyle": "ball-gimbal",
+    "overrides": {
+      "neck": "turret-ring",
+      "elbow_l": "clevis-hinge",
+      "elbow_r": "clevis-hinge",
+      "knee_l": "hydraulic-piston",
+      "knee_r": "hydraulic-piston"
+    }
+  },
+  "finish": {
+    "preset": "industrial-ochre",
+    "wear": 0.28,
+    "zones": {
+      "emissiveOptics": { "emissive": "#2de2ff", "emissiveIntensity": 2.3 }
+    }
+  }
+}

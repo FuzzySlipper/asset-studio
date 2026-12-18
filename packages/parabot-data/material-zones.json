@@ -1,0 +1,155 @@
+{
+  "schema": "parabot-material-zones/1",
+  "contractVersion": "parabot-v1",
+  "sand3dMaterialPrefix": "zone:",
+  "renderingPolicy": {
+    "pbrStandardGltf": true,
+    "vdtmTexturePipeline": false,
+    "vertexWearAttribute": "COLOR_0",
+    "note": "Hard-surface robots and exoskeleton bugs render directly as PBR meshes using material-zone factors + optional vertex-color AO/edge-wear (COLOR_0) or authored GLB textures. Stage 3 vdtm-texture / sprite baking is intentionally excluded."
+  },
+  "domains": {
+    "robot": {
+      "zones": {
+        "primaryArmor": {
+          "label": "Primary Armor",
+          "materialBucket": "opaque",
+          "description": "Painted/enamel exterior chassis & armor plating.",
+          "defaults": { "color": "#c88a2e", "roughness": 0.42, "metalness": 0.35, "emissive": "#000000", "emissiveIntensity": 0 }
+        },
+        "secondaryTrim": {
+          "label": "Secondary Trim",
+          "materialBucket": "opaque",
+          "description": "Accent stripes, hazard markings, yoke housings, and panel bevels.",
+          "defaults": { "color": "#3a4048", "roughness": 0.5, "metalness": 0.45, "emissive": "#000000", "emissiveIntensity": 0 }
+        },
+        "frameJoints": {
+          "label": "Frame & Joints",
+          "materialBucket": "opaque",
+          "description": "Bare gunmetal/steel chassis struts, ball gimbals, pistons, and clevis hardware.",
+          "defaults": { "color": "#555c66", "roughness": 0.34, "metalness": 0.85, "emissive": "#000000", "emissiveIntensity": 0 }
+        },
+        "emissiveOptics": {
+          "label": "Emissive Optics & Core",
+          "materialBucket": "emissive",
+          "description": "Visors, sensor lenses, reactor cores, and exhaust heat vents.",
+          "defaults": { "color": "#1c2630", "roughness": 0.18, "metalness": 0.1, "emissive": "#2de2ff", "emissiveIntensity": 2.2 }
+        },
+        "stumpInterior": {
+          "label": "Sheared Conduit Stump",
+          "materialBucket": "opaque",
+          "description": "Non-gore recessed sheared servo rings, copper coils, and severed conduits revealed on detach.",
+          "defaults": { "color": "#2f333a", "roughness": 0.48, "metalness": 0.78, "emissive": "#ff7a1a", "emissiveIntensity": 0.45 }
+        }
+      }
+    },
+    "bug": {
+      "zones": {
+        "dorsalChitin": {
+          "label": "Dorsal Chitin",
+          "materialBucket": "opaque",
+          "description": "Hard matte or iridescent dorsal carapace shells and leg armor segments.",
+          "defaults": { "color": "#2b5e3f", "roughness": 0.32, "metalness": 0.22, "emissive": "#000000", "emissiveIntensity": 0 }
+        },
+        "ventralPlates": {
+          "label": "Ventral Plates",
+          "materialBucket": "opaque",
+          "description": "Paler underside sternites, inner chitin cuffs, and segmented belly plates.",
+          "defaults": { "color": "#6f7b58", "roughness": 0.52, "metalness": 0.08, "emissive": "#000000", "emissiveIntensity": 0 }
+        },
+        "jointMembrane": {
+          "label": "Joint Membrane",
+          "materialBucket": "opaque",
+          "description": "Dark leathery arthrodial membrane rings and condyles.",
+          "defaults": { "color": "#25211e", "roughness": 0.68, "metalness": 0.04, "emissive": "#000000", "emissiveIntensity": 0 }
+        },
+        "emissiveAccents": {
+          "label": "Bioluminescent Accents",
+          "materialBucket": "emissive",
+          "description": "Glowing compound eyes, dorsal warning stripes, and exposed weakpoint sacs.",
+          "defaults": { "color": "#243818", "roughness": 0.24, "metalness": 0.05, "emissive": "#8cff3b", "emissiveIntensity": 2.0 }
+        },
+        "stumpInterior": {
+          "label": "Sealed Chitin Socket",
+          "materialBucket": "opaque",
+          "description": "Dry sealed inner exocuticle cup with subtle luminescent vent (strictly non-gore).",
+          "defaults": { "color": "#3d352d", "roughness": 0.62, "metalness": 0.06, "emissive": "#5ad642", "emissiveIntensity": 0.35 }
+        }
+      }
+    }
+  },
+  "presets": {
+    "industrial-ochre": {
+      "domain": "robot",
+      "label": "Industrial Ochre",
+      "wear": 0.25,
+      "zones": {
+        "primaryArmor": { "color": "#d48b28", "roughness": 0.44, "metalness": 0.32 },
+        "secondaryTrim": { "color": "#2c3138", "roughness": 0.52, "metalness": 0.42 },
+        "frameJoints": { "color": "#58606a", "roughness": 0.34, "metalness": 0.86 },
+        "emissiveOptics": { "color": "#18242e", "emissive": "#2de2ff", "emissiveIntensity": 2.2 },
+        "stumpInterior": { "color": "#2f333a", "emissive": "#ff7a1a", "emissiveIntensity": 0.5 }
+      }
+    },
+    "arctic-scout": {
+      "domain": "robot",
+      "label": "Arctic Scout",
+      "wear": 0.12,
+      "zones": {
+        "primaryArmor": { "color": "#dce4ec", "roughness": 0.36, "metalness": 0.25 },
+        "secondaryTrim": { "color": "#456b8c", "roughness": 0.42, "metalness": 0.35 },
+        "frameJoints": { "color": "#424a54", "roughness": 0.32, "metalness": 0.88 },
+        "emissiveOptics": { "color": "#1a2028", "emissive": "#ffb42d", "emissiveIntensity": 2.0 },
+        "stumpInterior": { "color": "#2d3238", "emissive": "#ff7a1a", "emissiveIntensity": 0.45 }
+      }
+    },
+    "crimson-siege": {
+      "domain": "robot",
+      "label": "Crimson Siege",
+      "wear": 0.4,
+      "zones": {
+        "primaryArmor": { "color": "#942b2b", "roughness": 0.46, "metalness": 0.4 },
+        "secondaryTrim": { "color": "#252528", "roughness": 0.48, "metalness": 0.52 },
+        "frameJoints": { "color": "#4c5057", "roughness": 0.36, "metalness": 0.88 },
+        "emissiveOptics": { "color": "#261616", "emissive": "#ff4526", "emissiveIntensity": 2.4 },
+        "stumpInterior": { "color": "#2a2828", "emissive": "#ff8822", "emissiveIntensity": 0.55 }
+      }
+    },
+    "emerald-mantis": {
+      "domain": "bug",
+      "label": "Emerald Mantis",
+      "wear": 0.15,
+      "zones": {
+        "dorsalChitin": { "color": "#2a6342", "roughness": 0.3, "metalness": 0.24 },
+        "ventralPlates": { "color": "#7c8a5e", "roughness": 0.52, "metalness": 0.08 },
+        "jointMembrane": { "color": "#24211c", "roughness": 0.68, "metalness": 0.04 },
+        "emissiveAccents": { "color": "#223818", "emissive": "#9bff3b", "emissiveIntensity": 2.1 },
+        "stumpInterior": { "color": "#3d362d", "emissive": "#6be048", "emissiveIntensity": 0.4 }
+      }
+    },
+    "obsidian-scarab": {
+      "domain": "bug",
+      "label": "Obsidian Scarab",
+      "wear": 0.2,
+      "zones": {
+        "dorsalChitin": { "color": "#222638", "roughness": 0.24, "metalness": 0.38 },
+        "ventralPlates": { "color": "#454152", "roughness": 0.46, "metalness": 0.16 },
+        "jointMembrane": { "color": "#19171c", "roughness": 0.66, "metalness": 0.05 },
+        "emissiveAccents": { "color": "#221836", "emissive": "#c25cff", "emissiveIntensity": 2.3 },
+        "stumpInterior": { "color": "#302b36", "emissive": "#9b4de0", "emissiveIntensity": 0.4 }
+      }
+    },
+    "amber-wasp": {
+      "domain": "bug",
+      "label": "Amber Wasp",
+      "wear": 0.18,
+      "zones": {
+        "dorsalChitin": { "color": "#b8741e", "roughness": 0.28, "metalness": 0.26 },
+        "ventralPlates": { "color": "#382a1e", "roughness": 0.48, "metalness": 0.12 },
+        "jointMembrane": { "color": "#211a14", "roughness": 0.66, "metalness": 0.04 },
+        "emissiveAccents": { "color": "#382410", "emissive": "#ffcf2e", "emissiveIntensity": 2.0 },
+        "stumpInterior": { "color": "#3a2e22", "emissive": "#f0a820", "emissiveIntensity": 0.35 }
+      }
+    }
+  }
+}
