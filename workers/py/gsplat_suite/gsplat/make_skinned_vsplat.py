@@ -38,11 +38,13 @@ def read_glb(path):
     return doc, accessor
 
 
-def write_vsplat(path, means, scales, quats, opacities, rgb, bones, infl, palette, joint_pos, *, scale_bounds=None):
+def write_vsplat(path, means, scales, quats, opacities, rgb, bones, infl, palette, joint_pos, *, scale_bounds=None, max_log_scale_span=7.5):
     """Write VIGGCHAR v1. The palette maps bone indices to the rig.
 
     For a matched pair, pass the per-axis log-scale bounds of both bodies together
-    so identical Gaussians get identical encoded scales.
+    so identical Gaussians get identical encoded scales. When scale_bounds is omitted,
+    max_log_scale_span clamps extreme collapsed-axis outliers (e.g. log_scale ~ -20 from
+    --scale-reg) to hi - max_log_scale_span so active scales keep 8-bit precision.
     """
     n = len(means)
     blocks, payload = {}, []
@@ -62,12 +64,20 @@ def write_vsplat(path, means, scales, quats, opacities, rgb, bones, infl, palett
 
     def quantize(values, levels, bounds=None):
         lo, hi = (values.min(0), values.max(0)) if bounds is None else bounds
+        lo = np.asarray(lo, dtype=np.float64); hi = np.asarray(hi, dtype=np.float64)
         span = np.where(hi > lo, hi - lo, 1.0)
-        q = np.rint((values - lo) / span * levels)
+        q = np.clip(np.rint((values - lo) / span * levels), 0, levels)
         return [q[:, c] for c in range(values.shape[1])], {'min': lo.tolist(), 'max': hi.tolist()}
 
     planes, mm = quantize(means, 65535); add('position', planes, np.uint16, mm)
-    planes, mm = quantize(scales.astype(np.float64), 255, scale_bounds); add('scale', planes, np.uint8, mm)
+    sc = scales.astype(np.float64)
+    if scale_bounds is None and max_log_scale_span is not None:
+        s_lo, s_hi = sc.min(0), sc.max(0)
+        s_lo = np.maximum(s_lo, s_hi - float(max_log_scale_span))
+        eff_scale_bounds = (s_lo, s_hi)
+    else:
+        eff_scale_bounds = scale_bounds
+    planes, mm = quantize(sc, 255, eff_scale_bounds); add('scale', planes, np.uint8, mm)
     q = quats.astype(np.float64)                       # wxyz
     q = q * np.where(q[:, :1] < 0, -1, 1)                   # positive w is reconstructed
     add('rotation', [np.rint((q[:, c] + 1) / 2 * 255) for c in (1, 2, 3)], np.uint8)

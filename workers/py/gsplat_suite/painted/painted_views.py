@@ -37,7 +37,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 STUDIO = Path(__file__).resolve().parents[1]
 SIZE = 1920
@@ -53,9 +53,15 @@ def character(char_dir):
     ap = ch / '01-concept/approved'
     refs = [ch / r for r in cfg['refs']] if cfg.get('refs') else \
         [next((ap / f for f in (f'{v}.png', f'{v}-key.png') if (ap / f).exists()), None) for v in ('front', 'back')]
+    loose_raw = os.environ.get('LOOSE')
+    if loose_raw is None:
+        loose_raw = npc.get('loose', 'LeftHand,RightHand')
+    loose_bones = [b.strip() for b in str(loose_raw).split(',') if b.strip()] if loose_raw else []
+    loose_factor = float(os.environ.get('LOOSE_FACTOR') or npc.get('loose_factor', 2.4))
     return {'ch': ch, 'run': run, 'out': run / 'painted', 'scaffold': ch / '02-guide/scaffold/scaffold.glb', 'refs': [r for r in refs if r],
             'who': cfg.get('who'), 'note': (' ' + cfg['note'].strip()) if cfg.get('note') else '',
-            'shell_m': float(os.environ.get('SHELL_M') or npc.get('shell_m', 0.025))}
+            'shell_m': float(os.environ.get('SHELL_M') or npc.get('shell_m', 0.025)),
+            'loose_bones': loose_bones, 'loose_factor': loose_factor}
 
 
 def transform(c):
@@ -78,7 +84,7 @@ def cmd_frame(c):
     s = 1.0 / float(hi[1] - lo[1]); t = (-s * (lo + hi) / 2).tolist()
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({'scale': s, 'rotation': np.eye(3).tolist(), 'translation': t, 'start_scale': s, 'yaw_deg': 0.0,
-                             'after_icp': {'scale': s, 'translation': t}, 'source': 'painted_views.py frame'}, indent=1))
+                             'after_icp': {'scale': s, 'rotation': np.eye(3).tolist(), 'translation': t}, 'source': 'painted_views.py frame'}, indent=1))
     print(f'wrote {f}: scale {s:.4f} ({1 / s:.3f} m tall)')
 
 
@@ -256,6 +262,73 @@ def gemini(prompt, inputs, out, previous=None):
     return json.loads(r.stdout)
 
 
+def select_prev_grid(name, log):
+    """Choose which earlier painted grid this turn continues from (cardinal -> upper -> face -> head)."""
+    if name == 'cardinal':
+        return None
+    if name == 'face' and 'upper' in log:
+        return log['upper']['response_id']
+    if name == 'head':
+        if 'face' in log:
+            return log['face']['response_id']
+        if 'upper' in log:
+            return log['upper']['response_id']
+    return log['cardinal']['response_id']
+
+
+def load_loose_triangles(c, T):
+    """Return (V_bake, F_loose) for loose_bones present on the rigged scaffold, or (None, None)."""
+    bones = c.get('loose_bones') or []
+    if not bones or c.get('loose_factor', 1.0) <= 1.0 or not c['scaffold'].exists():
+        return None, None
+    sys.path.insert(0, str(STUDIO / 'scaffold'))
+    from retarget_clip import read_glb
+    from transplant_hands import led_by, rig
+    doc, acc = read_glb(c['scaffold'])
+    if not doc.get('skins'):
+        return None, None
+    names, _, _ = rig(doc, acc)
+    present = [b for b in bones if (b[:-1] if b.endswith('=') else b) in names]
+    if not present:
+        return None, None
+    V, F, led = led_by(c['scaffold'], present)
+    if not led.any():
+        return None, None
+    V_bake = T['scale'] * np.asarray(V, np.float64) @ np.array(T['rotation'], np.float64).T + np.array(T['translation'], np.float64)
+    return V_bake, np.asarray(F[led], np.int64)
+
+
+def project_loose_mask(V_bake, F_loose, vm, K, size=SIZE):
+    """Rasterize loose-bone triangles into a boolean (size, size) mask in this tile's camera."""
+    vm = np.asarray(vm, np.float64); K = np.asarray(K, np.float64)
+    cam = V_bake @ vm[:3, :3].T + vm[:3, 3]
+    z = cam[:, 2]
+    ok = (z[F_loose] > 1e-4).all(1)
+    if not ok.any():
+        return np.zeros((size, size), bool)
+    f_ok = F_loose[ok]
+    inv_z = 1.0 / np.maximum(z, 1e-6)
+    uv = np.stack([K[0, 0] * cam[:, 0] * inv_z + K[0, 2], K[1, 1] * cam[:, 1] * inv_z + K[1, 2]], 1)
+    tri = uv[f_ok]
+    in_view = (tri[..., 0].max(1) >= 0) & (tri[..., 0].min(1) < size) & (tri[..., 1].max(1) >= 0) & (tri[..., 1].min(1) < size)
+    im = Image.new('L', (size, size), 0)
+    draw = ImageDraw.Draw(im)
+    for t in tri[in_view]:
+        draw.polygon([(float(t[0, 0]), float(t[0, 1])), (float(t[1, 0]), float(t[1, 1])), (float(t[2, 0]), float(t[2, 1]))], fill=255)
+    return np.asarray(im) > 0
+
+
+def compute_keep_mask(gt, reach_px, loose_mask=None, loose_factor=1.0):
+    """Soft alpha multiplier keeping paint within reach_px of gt, or reach_px * loose_factor of loose_mask."""
+    from scipy import ndimage
+    far = ndimage.distance_transform_edt(~gt)
+    keep = np.clip((reach_px + 1.5 - far) / 3, 0, 1)
+    if loose_mask is not None and loose_factor > 1.0 and loose_mask.any():
+        far_loose = ndimage.distance_transform_edt(~loose_mask)
+        keep = np.maximum(keep, np.clip((reach_px * loose_factor + 1.5 - far_loose) / 3, 0, 1))
+    return keep
+
+
 def cmd_paint(c, names):
     if not c['who'] or not c['refs']:
         raise SystemExit(f"paint needs 00-brief/painted.json with \"who\" and the approved paintings in 01-concept/approved ({c['ch']})")
@@ -268,8 +341,8 @@ def cmd_paint(c, names):
         first = g['name'] == 'cardinal'
         if not first and 'cardinal' not in log:
             raise SystemExit('paint the cardinal grid first: every other grid continues from its turn')
-        # the face grids continue from the upper grid when it exists, so the head they zoom into has already been painted close
-        prev = None if first else log.get('face' if g['name'] == 'head' and 'face' in log else 'cardinal')['response_id']
+        # the face grid continues from upper when present; head continues from face (else upper, else cardinal)
+        prev = select_prev_grid(g['name'], log)
         prompt = prompt_for(c, g, first)
         dst = out / f"grid-{g['name']}.png"
         res = gemini(prompt, (c['refs'] if first else []) + [clay / f"grid-{g['name']}.png"], dst, prev)
@@ -284,12 +357,14 @@ def cmd_paint(c, names):
 
 def cmd_split(c):
     """Tiles from the painted grids. Paint farther from the clay than the bound bake's shell reach is cut away (alpha): the bake
-    holds every Gaussian within that reach of the scaffold, so it could only smear toward it ('reach' is each bake's own, in its
-    bound.log). The scores are of the paint as it came, before the cut."""
-    from scipy import ndimage
+    holds every Gaussian within that reach of the scaffold (or reach * loose_factor around loose bones such as Head/Hands), so
+    it could only smear toward it ('reach' is each bake's own, in its bound.log). The scores are of the paint as it came, before the cut."""
     clay = c['out'] / 'clay'; painted = c['out'] / 'painted'; out = c['out'] / 'views'; out.mkdir(parents=True, exist_ok=True)
     grids = json.loads((clay / 'plan.json').read_text())['grids']
-    reach = c['shell_m'] * transform(c)['scale']   # bound_run.sh's reach: the shell in the bake's units
+    T = transform(c)
+    reach = c['shell_m'] * T['scale']   # bound_run.sh's reach: the shell in the bake's units
+    loose_V, loose_F = load_loose_triangles(c, T)
+    loose_factor = c.get('loose_factor', 1.0) if loose_V is not None else 1.0
     rows = []; marks = []
     for g in grids:
         src = painted / f"grid-{g['name']}.png"
@@ -305,8 +380,8 @@ def cmd_split(c):
             gt = np.asarray(Image.open(clay / f"{g['name']}-{ti}-mask.png")) > 128
             py, px = np.where(pa); gy, gx = np.where(gt)
             reach_px = reach * t['K'][0][0] / t['dist'] + 2
-            far = ndimage.distance_transform_edt(~gt)
-            keep = np.clip((reach_px + 1.5 - far) / 3, 0, 1)
+            loose_mask = project_loose_mask(loose_V, loose_F, t['viewmat'], t['K'], SIZE) if loose_V is not None else None
+            keep = compute_keep_mask(gt, reach_px, loose_mask, loose_factor)
             cut = float((tile[..., 3] / 255 * (1 - keep)).sum() / max(1.0, (tile[..., 3] / 255).sum()))
             tile[..., 3] = (tile[..., 3] * keep).round().astype(np.uint8)
             row = {'view': f"{g['name']}-{ti}", 'az': t['az'], 'el': t['el'],
@@ -314,6 +389,7 @@ def cmd_split(c):
                    'covered': round(float((pa & gt).sum() / max(1, gt.sum())), 4),      # share of the clay the paint covers
                    'spill': round(float((pa & ~gt).sum() / max(1, pa.sum())), 4),       # share of the paint outside the clay
                    'cut': round(cut, 4), 'reach_px': round(reach_px, 1),                # share of the paint beyond the shell reach, cut away
+                   **({'loose_reach_px': round(reach_px * loose_factor, 1)} if loose_V is not None else {}),
                    'dx': round(float(px.mean() - gx.mean()), 2) if len(px) else None,
                    'dy': round(float(py.mean() - gy.mean()), 2) if len(py) else None}
             Image.fromarray(tile, 'RGBA').save(out / f"{g['name']}-{ti}.png")

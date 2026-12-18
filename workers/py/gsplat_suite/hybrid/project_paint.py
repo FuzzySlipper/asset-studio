@@ -25,12 +25,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import open3d as o3d
 from PIL import Image
 from scipy import ndimage
 from scipy.spatial import cKDTree
-
-from base_mesh import rasterize, splats_of
 
 
 def srgb_to_lin(c):
@@ -49,7 +46,16 @@ def bilinear(img, x, y):
     return ((img[y0, x0] * (1 - fx) + img[y0, x0 + 1] * fx) * (1 - fy) + (img[y0 + 1, x0] * (1 - fx) + img[y0 + 1, x0 + 1] * fx) * fy)
 
 
+def resolve_placement(T, placement):
+    """Return (scale, rotation_3x3, translation_3) for --placement final|after_icp."""
+    P = T if placement == 'final' else T['after_icp']
+    R = np.array(P.get('rotation', T['rotation']), dtype=np.float64)
+    return float(P['scale']), R, np.array(P['translation'], dtype=np.float64)
+
+
 def main():
+    import open3d as o3d
+    from base_mesh import rasterize, splats_of
     ap = argparse.ArgumentParser()
     ap.add_argument('base', type=Path); ap.add_argument('data', type=Path); ap.add_argument('transform', type=Path)
     ap.add_argument('--tex', type=int, default=2048); ap.add_argument('--sharp', type=float, default=4.0)
@@ -59,8 +65,8 @@ def main():
     ap.add_argument('--placement', choices=['after_icp', 'final'], default='after_icp')
     a = ap.parse_args()
     B = np.load(a.base / 'base.npz'); V, N, F, UV = B['V'].astype(np.float64), B['N'].astype(np.float64), B['F'].astype(np.int64), B['UV']
-    T = json.load(open(a.transform)); R = np.array(T['rotation']); P = T if a.placement == 'final' else T['after_icp']
-    s = P['scale']; t = np.array(P['translation'])
+    T = json.load(open(a.transform))
+    s, R, t = resolve_placement(T, a.placement)
     tri, bary = rasterize(UV, F, a.tex); hit = tri >= 0; Ti, Bc = tri[hit], bary[hit]
     pts = (Bc[:, :, None] * V[F[Ti]]).sum(1); nrm = (Bc[:, :, None] * N[F[Ti]]).sum(1)
     nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)

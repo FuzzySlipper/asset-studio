@@ -29,6 +29,19 @@ sys.path.insert(0, str(Path(__file__).parent))
 from retarget_clip import load_rig   # noqa: E402
 
 
+def key_channels(key):
+    """Return boolean (hi, lo) channel masks for an R,G,B key (0..255 or 0..1), or (None, None) if near-neutral."""
+    k = np.asarray(key, dtype=np.float64)
+    min_range = 20.0 if k.max() > 1.0 else 20.0 / 255.0
+    if k.max() - k.min() < min_range:
+        return None, None
+    hi = k > k.min() + (k.max() - k.min()) / 4
+    lo = ~hi
+    if not hi.any() or not lo.any():
+        return None, None
+    return hi, lo
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("splat", type=Path); ap.add_argument("binding", type=Path); ap.add_argument("scaffold", type=Path); ap.add_argument("out", type=Path)
@@ -70,8 +83,9 @@ def main():
         report["crown_recoloured"] = int(stray.sum()); report["crown_gaussians"] = int(top.sum())
     if a.key:   # chroma-key spill baked into Gaussians (npc-468, 2026-11-23: magenta specks inside his robe; 4,700 of 400k): the excess of the
         # key's strong channels over its weak ones, as orbit_views.py --despill measures it. Pick the key absent from the palette (OKLab)
-        k = np.array([float(v) for v in a.key.split(",")]); hi = k > 128; lo = ~hi
-        if hi.any() and lo.any():
+        k = np.array([float(v) for v in a.key.split(",")])
+        hi, lo = key_channels(k)
+        if hi is not None:
             spill = (rgb[:, hi].min(1) - rgb[:, lo].max(1)) > a.key_excess
             drop |= spill; report["key_removed"] = int(spill.sum())
     keep = ~drop

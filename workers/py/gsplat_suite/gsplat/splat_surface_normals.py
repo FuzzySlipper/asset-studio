@@ -130,15 +130,32 @@ def surface_normals(surface_pts, points, views, pixel, smooth, tolerance, neighb
     return out.astype(np.float64), hits / views, seen_any
 
 
-def fit_shading(rgb_lin, normals, occ, materials, fit_rows, shade_range):
+def fit_shading(rgb_lin, normals, occ, materials, fit_rows, shade_range, *, min_r2=0.15, min_light_y=-0.25):
     """Fit log Y = level[material] + b . n + c occ on fit_rows; returns (shading for every row, report).
 
     Occlusion can only darken: if its fitted gain comes out positive (more enclosed, brighter), it is a confound
-    (material, interior Gaussians), and the fit is redone without it."""
+    (material, interior Gaussians), and the fit is redone without it.
+    When directional shading explains less than min_r2 of within-material luminance variance, or places the light
+    below min_light_y (underground hallucination), shading stays 1.0 so _ALBEDO is not corrupted by noise fitting."""
     Y = rgb_lin @ np.array([0.2126, 0.7152, 0.0722])
     use = fit_rows & (Y > 1e-3)
     logY = np.log(np.maximum(Y, 1e-3))
-    m = materials.max() + 1
+    m = int(materials.max()) + 1 if len(materials) else 0
+    if int(use.sum()) < max(m + 8, 20):
+        shading = np.ones(len(Y), dtype=np.float64)
+        return shading, {
+            'fitted_on': int(use.sum()),
+            'light_direction_source_frame': [0.0, 0.0, 0.0],
+            'directional_log_gain': 0.0,
+            'lit_to_unlit_side_ratio': 1.0,
+            'occlusion_log_gain': 0.0, 'occlusion_used': False,
+            'materials': int(m),
+            'within_material_luminance_variance_explained': 0.0,
+            'shading_applied': False,
+            'skip_reason': f'insufficient_fit_rows ({int(use.sum())} < {max(m + 8, 20)})',
+            'min_r2': float(min_r2), 'min_light_y': float(min_light_y),
+            'shading_percentiles_1_50_99': [1.0, 1.0, 1.0],
+        }
 
     def solve(with_occ):
         X = np.zeros((len(Y), m + 4))
@@ -157,18 +174,35 @@ def fit_shading(rgb_lin, normals, occ, materials, fit_rows, shade_range):
     if not occlusion_used:
         X, beta = solve(False)
     b = beta[m:m + 3]; c = beta[m + 3] if occlusion_used else 0.0
-    log_shade = normals @ b + c * occ
-    log_shade -= np.average(log_shade[use], weights=Y[use])
-    shading = np.clip(np.exp(log_shade), *shade_range)
+    b_norm = float(np.linalg.norm(b))
+    light_dir = b / max(b_norm, 1e-12)
     within = logY - X[:, :m] @ beta[:m]            # what is left after the material levels
-    explained = 1 - np.var((within - X[:, m:] @ beta[m:])[use]) / np.var(within[use])
+    within_var = float(np.var(within[use]))
+    explained = 1.0 - float(np.var((within - X[:, m:] @ beta[m:])[use])) / within_var if within_var > 1e-12 else 0.0
+    skip_reason = None
+    if within_var <= 1e-12:
+        skip_reason = 'zero_luminance_variance'
+    elif not np.isfinite(explained) or explained < min_r2:
+        skip_reason = f'r2_below_threshold ({explained:.4f} < {min_r2})'
+    elif b_norm > 1e-6 and float(light_dir[1]) < min_light_y:
+        skip_reason = f'light_below_horizon (y={float(light_dir[1]):.4f} < {min_light_y})'
+    shading_applied = skip_reason is None
+    if shading_applied:
+        log_shade = normals @ b + c * occ
+        log_shade -= np.average(log_shade[use], weights=Y[use])
+        shading = np.clip(np.exp(log_shade), *shade_range)
+    else:
+        shading = np.ones(len(Y), dtype=np.float64)
     report = {'fitted_on': int(use.sum()),
-              'light_direction_source_frame': (b / max(np.linalg.norm(b), 1e-12)).round(4).tolist(),
-              'directional_log_gain': round(float(np.linalg.norm(b)), 4),
-              'lit_to_unlit_side_ratio': round(float(np.exp(2 * np.linalg.norm(b))), 3),
+              'light_direction_source_frame': light_dir.round(4).tolist(),
+              'directional_log_gain': round(b_norm, 4),
+              'lit_to_unlit_side_ratio': round(float(np.exp(2 * b_norm)), 3),
               'occlusion_log_gain': round(float(c), 4), 'occlusion_used': bool(occlusion_used),
               'materials': int(m),
               'within_material_luminance_variance_explained': round(float(explained), 4),
+              'shading_applied': bool(shading_applied),
+              'skip_reason': skip_reason,
+              'min_r2': float(min_r2), 'min_light_y': float(min_light_y),
               'shading_percentiles_1_50_99': np.percentile(shading, [1, 50, 99]).round(3).tolist()}
     return shading, report
 
@@ -251,6 +285,8 @@ def main():
     ap.add_argument('--neighbours', type=int, default=6, help='seen neighbours averaged for an unseen Gaussian')
     ap.add_argument('--materials', type=int, default=12, help='chromaticity clusters (each also split by dominant bone)')
     ap.add_argument('--shade-range', type=float, nargs=2, default=(0.5, 2.0))
+    ap.add_argument('--min-r2', type=float, default=0.15, help='minimum within-material luminance R^2 required to apply shading removal')
+    ap.add_argument('--min-light-y', type=float, default=-0.25, help='minimum fitted light direction Y (reject underground hallucinated lights)')
     ap.add_argument('--png')
     a = ap.parse_args()
 
@@ -279,13 +315,14 @@ def main():
     # Albedo: the fitted baked shading divided out, in the source frame (where the bake's lighting is fixed).
     rgb = D['rgb'].astype(np.float64); lin = srgb_to_linear(rgb)
     occ = 1 - seen
-    chroma = rgb / np.maximum(rgb.sum(1, keepdims=True), 1e-3)
+    chroma = lin / np.maximum(lin.sum(1, keepdims=True), 1e-6)
     _, cluster = kmeans2(chroma[:, :2], a.materials, seed=385, minit='++')
     heavy = G['bones'][np.arange(n), np.argmax(G['weights'], 1)]
     bone = np.unique(heavy, return_inverse=True)[1]
     materials = np.unique(cluster * (bone.max() + 1) + bone, return_inverse=True)[1]
     fit_rows = (seen >= 0.1) & (alpha >= 0.5)
-    shading, shade_report = fit_shading(lin, n_src, occ, materials, fit_rows, tuple(a.shade_range))
+    shading, shade_report = fit_shading(lin, n_src, occ, materials, fit_rows, tuple(a.shade_range),
+                                        min_r2=a.min_r2, min_light_y=a.min_light_y)
     albedo = np.rint(255 * linear_to_srgb(lin / shading[:, None])).astype(np.uint8)
 
     report = {

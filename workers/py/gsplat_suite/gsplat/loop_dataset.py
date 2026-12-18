@@ -33,6 +33,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from anchor_dataset import key_alpha  # noqa: E402
 
 
+def ring_label(ring_path):
+    """Short unique label for a ring folder: 'r0/ring' -> 'r0', 'rings-1920/body' -> 'body'."""
+    clean = ring_path.rstrip('/\\')
+    base = os.path.basename(clean)
+    return os.path.basename(os.path.dirname(clean)) if base == 'ring' else base
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out'); ap.add_argument('--anchors', required=True); ap.add_argument('--poses', required=True)
@@ -42,6 +49,7 @@ def main():
     ap.add_argument('--fill-holes', type=int, default=0)
     ap.add_argument('--background-from-alpha', action='store_true')
     ap.add_argument('--keep-solid', type=int, default=0, metavar='PX')
+    ap.add_argument('--no-loss-scale', action='store_true', help='do not emit loss_scale when upscaling smaller VACE frames')
     a = ap.parse_args()
     os.makedirs(a.out + '/images', exist_ok=True)
     meta = json.load(open(a.anchors + '/views.json'))
@@ -60,6 +68,7 @@ def main():
         for f in frames:
             j = int(os.path.splitext(f)[0])   # the ring frame number, so a repaint folder with dropped frames keeps cameras and alphas aligned
             rgb = np.asarray(Image.open(f'{vace}/frames/{f}').convert('RGB'))
+            src_h, src_w = rgb.shape[:2]
             bound = Image.open(f'{ring}/alpha/{j:03d}.png').point(lambda x: 255 if x > 25 else 0)
             bound = np.asarray(bound.filter(ImageFilter.MaxFilter(2 * (a.dilate // 2) + 1)), np.float32) / 255
             if bound.shape != rgb.shape[:2]:
@@ -90,7 +99,11 @@ def main():
                 os.makedirs(a.out + '/ignore', exist_ok=True)
                 Image.open(f'{vace}/ignore/{f}').convert('L').resize(bound.shape[::-1], Image.NEAREST).save(f'{a.out}/ignore/{k:03d}.png')
             viewmats.append(cams['viewmats'][j]); Ks.append(cams['Ks'][j])
-            rows.append({'index': k, 'name': f'{os.path.basename(os.path.dirname(ring))}-ring-{j:03d}', 'role': 'exact' if a.exact_every and j % a.exact_every == a.exact_every // 2 else 'ring', 'source': f'{vace}/frames/{f}'})
+            row = {'index': k, 'name': f'{ring_label(ring)}-ring-{j:03d}', 'role': 'exact' if a.exact_every and j % a.exact_every == a.exact_every // 2 else 'ring', 'source': f'{vace}/frames/{f}'}
+            loss_scale = min(1.0, min(src_w / bound.shape[1], src_h / bound.shape[0]))
+            if not a.no_loss_scale and loss_scale < 0.999:
+                row['loss_scale'] = round(float(loss_scale), 4)
+            rows.append(row)
             k += 1
     np.savez_compressed(a.out + '/cameras.npz', viewmats=np.array(viewmats, np.float32), Ks=np.array(Ks, np.float32))
     s = np.load(a.init)

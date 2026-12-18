@@ -206,8 +206,8 @@ def despill(image, alpha, width):
     green key, red and blue (by their shared part) for magenta."""
     pix = np.asarray(image).astype(np.float32)
     border = np.concatenate([pix[:8].reshape(-1, 3), pix[-8:].reshape(-1, 3), pix[:, :8].reshape(-1, 3), pix[:, -8:].reshape(-1, 3)])
-    k = np.median(border, 0); hi = k > 128; lo = ~hi
-    if not hi.any() or not lo.any():
+    k = np.median(border, 0); hi = k > k.min() + (k.max() - k.min()) / 4; lo = ~hi
+    if not hi.any() or not lo.any() or k.max() - k.min() < 20:
         return image
     inside = alpha > 0.5
     zone = inside & ~ndimage.binary_erosion(inside, iterations=max(1, round(width * pix.shape[1] / 1088)))

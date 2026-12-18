@@ -4,13 +4,15 @@
   python train_loop_splat.py DATA_DIR OUT_DIR [--steps 6000] [--cap 48000]
       [--anchor-weight 3] [--ring 81] [--ring-elevation 8] [--ring-fov 30 --ring-distance 3]
       [--ring-sweep=LOW,HIGH] [--flat] [--freeze-poses] [--pose-lr 1e-3]
-      [--opacity-reg 0.01] [--scale-reg 0.01] [--firm 0 --firm-from 0.6] [--pin --pin-opacity 0.95]
+      [--opacity-reg 0.01] [--scale-reg 0.01] [--min-log-scale -9.0] [--max-log-scale 0.0]
+      [--firm 0 --firm-from 0.6] [--pin --pin-opacity 0.95]
       [--shell SHELL.npz --shell-reach 0.015]
 
 DATA_DIR (anchor_dataset.py / loop_dataset.py) holds images/NNN.png (RGBA), optionally ignore/NNN.png (pixels not judged),
 cameras.npz, init_points.npz and views.json with a role per image:
   anchor   a directional sprite; trained with its pose refined (rotation,
-           translation, focal scale), sampled ANCHOR_WEIGHT times as often.
+           translation; gsplat 1.5.3 fully_fused_projection has no backward pass
+           to Ks so focal scale stays fixed), sampled ANCHOR_WEIGHT times as often.
            Anchor 0 (front) is never moved, which fixes the frame.
   ring     a repainted view from the previous round on an exact camera.
   heldout  never trained on. Scored after training by fitting only its pose
@@ -25,12 +27,12 @@ a penalty on half-transparent Gaussians, o * (1 - o), over the last part of
 training from --firm-from, so the splat settles into fewer, more opaque ones.
 --pin keeps every Gaussian where init_points.npz puts it, as a flat disc of fixed
 --pin-opacity (lower values blend neighbouring discs and hide per-disc noise)
-on the given `quats` (authoring/tools/people/splat/mesh-splat/mesh_seed.py). Only colour and disc size
+on the given `quats` (workers/py/gsplat_suite/mesh-splat/mesh_seed.py). Only colour and disc size
 are learned, and only inside each picture's subject, so a picture that disagrees
 with the shape cannot bend it. splat.npz then also holds `seen`, how often each
 disc received a colour gradient.
 --shell holds every Gaussian centre within --shell-reach (scene units) of a scaffold surface while it trains as usual
-(authoring/tools/people/splat/scaffold/bound_data.py writes SHELL.npz: `dist`, an unsigned distance grid indexed [z, y, x], with `origin`
+(workers/py/gsplat_suite/scaffold/bound_data.py writes SHELL.npz: `dist`, an unsigned distance grid indexed [z, y, x], with `origin`
 and `voxel`). After each step a centre farther out than the reach is moved back to it along the grid's gradient, so
 pictures that disagree cannot grow shape away from the scaffold; inside the reach the fit is free. score.json then
 records the reach and how far the centres ended from the surface.
@@ -103,6 +105,10 @@ def main():
     ap.add_argument('--freeze-poses', action='store_true', help='train on the given anchor cameras, without refining them')
     ap.add_argument('--pose-lr', type=float, default=1e-3)
     ap.add_argument('--opacity-reg', type=float, default=0.01); ap.add_argument('--scale-reg', type=float, default=0.01)
+    ap.add_argument('--min-log-scale', type=float, default=-9.0,
+                    help='lower clamp on learned log-scales so --scale-reg cannot crush thin axes to ~1nm needles and blow out 8-bit .vsplat scale bounds (-inf disables)')
+    ap.add_argument('--max-log-scale', type=float, default=0.0,
+                    help='upper clamp on learned log-scales (inf disables)')
     ap.add_argument('--firm', type=float, default=0.0); ap.add_argument('--firm-from', type=float, default=0.6)
     ap.add_argument('--pin', action='store_true', help='fixed opaque discs on the init surface; learn colour and size only')
     ap.add_argument('--pin-opacity', type=float, default=0.95)
@@ -173,7 +179,8 @@ def main():
     pose = torch.nn.ParameterDict({
         'rot': torch.nn.Parameter(torch.zeros(n, 3, device='cuda')),
         'trans': torch.nn.Parameter(torch.zeros(n, 3, device='cuda')),
-        'logf': torch.nn.Parameter(torch.zeros(n, 1, device='cuda')),
+        # gsplat 1.5.3 fully_fused_projection has no backward pass to Ks; keep logf fixed at 0 so poses.npz schema is unchanged
+        'logf': torch.nn.Parameter(torch.zeros(n, 1, device='cuda'), requires_grad=False),
     })
     movable = torch.zeros(n, 1, device='cuda')
     for i in anchors + held:
@@ -182,7 +189,7 @@ def main():
     scene_scale = float((p.max(0).values - p.min(0).values).norm() / 2)
     lrs = {'means': 1.6e-4 * scene_scale, 'scales': 5e-3, 'quats': 1e-3, 'opacities': 5e-2, 'sh0': 2.5e-3}
     opts = {k: torch.optim.Adam([{'params': [params[k]], 'name': k}], lr=lrs[k], eps=1e-15) for k in params}
-    pose_opt = torch.optim.Adam(pose.parameters(), lr=a.pose_lr)
+    pose_opt = torch.optim.Adam([pose['rot'], pose['trans']], lr=a.pose_lr)
     mean_sched = torch.optim.lr_scheduler.ExponentialLR(opts['means'], gamma=0.01 ** (1.0 / a.steps))
     strategy = MCMCStrategy(cap_max=a.cap, refine_start_iter=300, refine_stop_iter=int(a.steps * 0.8), refine_every=100)
     strategy.check_sanity(params, opts)
@@ -273,12 +280,22 @@ def main():
             o.zero_grad(set_to_none=True)
         if a.pin:   # a disc may grow to close gaps, not to paint beyond the surface
             params['scales'].data.clamp_(max=math.log(1.6 * spacing))
+        if math.isfinite(a.min_log_scale) or math.isfinite(a.max_log_scale):
+            params['scales'].data.clamp_(
+                min=a.min_log_scale if math.isfinite(a.min_log_scale) else None,
+                max=a.max_log_scale if math.isfinite(a.max_log_scale) else None,
+            )
         if step > 200:
             pose_opt.step()
         pose_opt.zero_grad(set_to_none=True)
         mean_sched.step()
         if not a.pin:
             strategy.step_post_backward(params, opts, state, step, info, lr=mean_sched.get_last_lr()[0])
+            if math.isfinite(a.min_log_scale) or math.isfinite(a.max_log_scale):
+                params['scales'].data.clamp_(
+                    min=a.min_log_scale if math.isfinite(a.min_log_scale) else None,
+                    max=a.max_log_scale if math.isfinite(a.max_log_scale) else None,
+                )
         if shell is not None:
             hold_in_shell()
         if step % 1000 == 0:
@@ -298,7 +315,7 @@ def main():
         d = shell_at(params['means'])[0]
         score['shell'] = {'reach': a.shell_reach, 'median': round(float(d.median()), 5), 'p99': round(float(d.quantile(0.99)), 5), 'max': round(float(d.max()), 5)}
     for i in held:
-        fit = torch.optim.Adam([pose['rot'], pose['trans'], pose['logf']], lr=2e-3)
+        fit = torch.optim.Adam([pose['rot'], pose['trans']], lr=2e-3)
         for _ in range(400):
             view, K = camera(i)
             bg = torch.rand(3, device='cuda')

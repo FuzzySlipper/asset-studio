@@ -134,7 +134,7 @@ distil)
 # lab side of $ID's distil to $NAME, run in $LAB
 PY=$GPY
 [ -f $DD/views.json ] || \$PY distill_dataset.py $BN/splat.npz $DD --size 2176 --distance 2.25 --elevations=-55,-35,-15,0,15,35,60 > dist.log 2>&1 || { tail -n 5 dist.log; exit 2; }
-echo "dataset \$(ls dist-data/images | wc -l) views"
+echo "dataset \$(ls $DD/images | wc -l) views"
 \$PY budget_seed.py $DD $BN/splat.npz $NAME-data --count $N --link --region face.npy --share $SH > $NAME.seed.json || { cat $NAME.seed.json; exit 3; }
 \$PY -u ${VRAM_PEAK:+vram_peak.py} train_loop_splat.py $NAME-data $NAME --cap $N --steps 15000 --ring 0 --freeze-poses --anchor-weight 1 --opacity-reg 0 --shell $BN-data/shell.npz --shell-reach $REACH > $NAME.train.log 2>&1 || { tail -n 5 $NAME.train.log; exit 4; }
 grep -E 'SCORE|shell |VRAM_PEAK' $NAME.train.log

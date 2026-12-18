@@ -140,7 +140,7 @@ def main():
     cams = np.load(a.fit / "cameras.npz")
     b, e, st = (int(x) for x in a.views.split(":"))
     ids, size = range(b, e, st), a.size
-    icp = {"scale": float(scale), "translation": trans.tolist()}
+    icp = {"scale": float(scale), "rotation": rot.tolist(), "translation": trans.tolist()}
     if not a.no_refine:
         # ICP pulls a surface towards splat centres that sit just inside it, so finish on the outlines
         # themselves: scale, shift and turn about the vertical to the best mean overlap, using a

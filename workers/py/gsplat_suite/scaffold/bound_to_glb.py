@@ -2,6 +2,7 @@
 """Write a bound splat character as the Engine's skinned splat GLB (Mixamo body bones).
 
     bound_to_glb.py FINAL_DIR OUT.glb [--mixamo-reference MIXAMO.glb] [--surface SURFACE.npz]
+                    [--splat-npz SPLAT.npz [--transform TRANSFORM.json]]
 
 FINAL_DIR is a character's 09-game/bound/final/ (dagger-char bound ID --step choose): character.json names the body
 .vsplat and its rig, the scaffold GLB the body was bound to (export_workbench.py). The bound route's .vsplat holds the
@@ -133,16 +134,48 @@ def static_limbs(P):
     return out
 
 
+def apply_splat_npz(v, splat_npz, transform=None):
+    """Replace 8-bit quantized .vsplat log_scale and quat_xyzw with lossless float32 values from splat.npz.
+
+    If transform is provided (score_outline.py transform.json), splat.npz is converted from bake units to
+    scaffold metres before checking alignment against the .vsplat's decoded positions.
+    """
+    sp = np.load(splat_npz)
+    means = sp['means'].astype(np.float64)
+    if len(means) != v['n']:
+        raise SystemExit(f'{splat_npz}: {len(means)} splats, .vsplat has {v["n"]}')
+    log_scale = sp['scales'].astype(np.float64)
+    q_xyzw = sp['quats'][:, [1, 2, 3, 0]].astype(np.float64)
+    q_xyzw /= np.maximum(np.linalg.norm(q_xyzw, axis=1, keepdims=True), 1e-12)
+    if transform is not None:
+        T = json.loads(Path(transform).read_text())
+        s = float(T['scale']); R = np.array(T['rotation'], np.float64); t = np.array(T['translation'], np.float64)
+        pos = (means - t) @ R / s
+        log_scale = log_scale - np.log(s)
+        q_xyzw = (Rot.from_matrix(R.T) * Rot.from_quat(q_xyzw)).as_quat()
+    else:
+        pos = means
+    err = float(np.abs(pos - v['position']).max())
+    if err > 2e-3:
+        raise SystemExit(f'{splat_npz}: positions differ from .vsplat by {err:.4f} m (> 2 mm); pass matching --transform or check ordering')
+    v['log_scale'] = np.maximum(log_scale, -15.0)
+    v['quat_xyzw'] = q_xyzw
+    return err
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('final', type=Path); ap.add_argument('out')
     ap.add_argument('--mixamo-reference', default=V.MIXAMO_REFERENCE)
     ap.add_argument('--surface', help="splat_surface_normals.py's npz for this .vsplat: adds _NORMAL and _ALBEDO")
     ap.add_argument('--skirt', type=Path, help="skirt_bones.py rig's skirt.json: the skirt driver's data in the GLB extras")
+    ap.add_argument('--splat-npz', type=Path, help='optional high-precision splat.npz (overrides 8-bit .vsplat scale and rotation in the GLB)')
+    ap.add_argument('--transform', type=Path, help='transform.json if --splat-npz is in bake units rather than scaffold metres')
     a = ap.parse_args()
     man = json.loads((a.final / 'character.json').read_text())
     vs = a.final / man['body']; rig = a.final / man['rig']
     v = V.read_vsplat(str(vs))
+    precision_err = apply_splat_npz(v, a.splat_npz, a.transform) if a.splat_npz else None
     if a.surface:
         V.read_surface(a.surface, v)
     skin = bound_skin(v, rig, a.mixamo_reference)
@@ -151,6 +184,8 @@ def main():
               + (f', {len(skin["skirt_joints"])} skirt bones after the 22' if skin['skirt_joints'] else '')
               + (f', {len(skin["extra_joints"]) - len(skin["skirt_joints"])} breast bones under Spine2 after them' if len(skin['extra_joints']) > len(skin['skirt_joints']) else '') + ')',
               'splats': int(v['n']), 'spec': 'asset-pipeline #10813 / rusty-engine #10805'}
+    if a.splat_npz:
+        extras['precision_source'] = a.splat_npz.name
     if skin['static']:
         armed = 'LeftArm' in skin['scaffold_joints']
         extras['from_rig'] = (f'static NPC short chain ({len(skin["scaffold_joints"])} joints: Hips..Head'
@@ -172,6 +207,8 @@ def main():
     os.replace(tmp, a.out)
     report.update({'out': a.out, 'bytes': len(data), 'rig': 'mixamo', 'joint_names': skin['names'], 'skirt_joints': len(skin['skirt_joints']), 'extra_joints': skin['extra_joints'], 'static': skin['static'],
                    'hips_height_over_reference': skin['hips_height_ratio']})
+    if precision_err is not None:
+        report['splat_npz_position_max_diff_m'] = round(precision_err, 6)
     print(json.dumps(report, indent=1))
 
 

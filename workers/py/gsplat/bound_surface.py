@@ -22,6 +22,8 @@ from scipy.spatial import cKDTree
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parent / 'gsplat'))
+if (HERE.parent / 'gsplat_suite' / 'gsplat').is_dir():
+    sys.path.insert(0, str(HERE.parent / 'gsplat_suite' / 'gsplat'))
 from retarget_clip import read_glb                                              # noqa: E402
 import vsplat_to_glb as V                                                       # noqa: E402
 from splat_surface_normals import fit_shading, srgb_to_linear, linear_to_srgb  # noqa: E402
@@ -32,6 +34,8 @@ def main():
     ap.add_argument('final', type=Path); ap.add_argument('out', type=Path)
     ap.add_argument('--neighbours', type=int, default=32, help='mesh vertices averaged (32: neighbour agreement 0.90 on 389 against 0.82 at 8; the small folds of a Meshy mesh otherwise speckle the lighting)'); ap.add_argument('--materials', type=int, default=12)
     ap.add_argument('--shade-range', type=float, nargs=2, default=(0.5, 1.6))
+    ap.add_argument('--min-r2', type=float, default=0.15, help='minimum within-material luminance R^2 required to apply shading removal')
+    ap.add_argument('--min-light-y', type=float, default=-0.25, help='minimum fitted light direction Y (reject underground hallucinated lights)')
     a = ap.parse_args()
     man = json.loads((a.final / 'character.json').read_text())
     v = V.read_vsplat(str(a.final / man['body']))
@@ -49,7 +53,8 @@ def main():
     _, cluster = kmeans2(chroma[:, :2], a.materials, seed=385, minit='++')
     bone = v['bones'][np.arange(len(v['bones'])), np.argmax(v['weights'], 1)]
     materials = np.unique(cluster * (bone.max() + 1) + bone, return_inverse=True)[1]
-    shading, rep = fit_shading(lin, n, np.zeros(len(n)), materials, alpha >= 0.5, tuple(a.shade_range))
+    shading, rep = fit_shading(lin, n, np.zeros(len(n)), materials, alpha >= 0.5, tuple(a.shade_range),
+                               min_r2=a.min_r2, min_light_y=a.min_light_y)
     albedo = np.rint(255 * linear_to_srgb(lin / shading[:, None])).astype(np.uint8)
     np.savez_compressed(a.out, normal=n.astype(np.float16), albedo=albedo, shading=shading.astype(np.float16))
     report = {'gaussians': int(v['n']), 'scaffold_vertices': len(vp), 'nearest_vertex_mm_p50_p99': (np.percentile(d[:, 0], [50, 99]) * 1000).round(1).tolist(),

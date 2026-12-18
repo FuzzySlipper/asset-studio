@@ -69,6 +69,16 @@ def load(path):
     return np.asarray(Image.open(path).convert('RGB')).astype(np.float32)
 
 
+def extend_ignore_seeds(seeds, raw):
+    """Extend opened seed blobs into every connected component of the un-opened difference map they touch."""
+    if not (seeds & raw).any():
+        return seeds.copy()
+    rlab, _ = ndimage.label(raw)
+    hit = np.unique(rlab[seeds & raw])
+    hit = hit[hit > 0]
+    return np.isin(rlab, hit) | seeds
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('ring'); p.add_argument('vace'); p.add_argument('out')
@@ -141,8 +151,7 @@ def main():
         ignore = None
         if len(keep):   # seeds = the opened blobs; each extends into the un-opened difference map it touches (follows a streak
             seeds = np.isin(labels, keep)   # through its thin parts), then grows GROW px
-            rlab, _ = ndimage.label(raw)
-            ext = np.isin(rlab, np.unique(rlab[seeds & raw])[1:] if (seeds & raw).any() else []) | seeds
+            ext = extend_ignore_seeds(seeds, raw)
             ignore = ndimage.binary_dilation(ext, iterations=max(1, round(a.grow * scale ** 0.5)))
         subject = int((alpha > 127).sum())
         ignore_share = float((ignore & (alpha > 127)).sum() / max(subject, 1)) if ignore is not None else 0.0

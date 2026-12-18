@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build_hybrid.sh <CHAR_DIR|ID> [OUT_ROOT] [--out OUT_ROOT] [--host HOST] [--metal steel] [--split-legs] [--weapon] [--tight]
+# build_hybrid.sh <CHAR_DIR|ID> [OUT_ROOT] [--out OUT_ROOT] [--host HOST] [--metal steel] [--split-legs] [--weapon] [--tight] [--match]
 #
 # One splat character's backdrop hybrid: its shipped splats over a base mesh that
 # only fills what they leave open and casts the shadow. Writes OUT_ROOT/ID/ (base, paint, trim, logs) and OUT_ROOT/ID-hyb.glb.
@@ -25,7 +25,7 @@
 # are skipped, so a rerun resumes.
 set -euo pipefail
 if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    echo "usage: build_hybrid.sh <CHAR_DIR|ID> [OUT_ROOT] [--out OUT_ROOT] [--host HOST] [--metal steel] [--split-legs] [--weapon] [--tight]"
+    echo "usage: build_hybrid.sh <CHAR_DIR|ID> [OUT_ROOT] [--out OUT_ROOT] [--host HOST] [--metal steel] [--split-legs] [--weapon] [--tight] [--match]"
     exit 0
 fi
 TARGET=$1; shift
@@ -33,7 +33,7 @@ OUT=""
 if [ $# -gt 0 ] && [[ "$1" != -* ]]; then
     OUT=$(realpath -m "$1"); shift
 fi
-METAL=(); TRIM=; WRITE=
+METAL=(); TRIM=; WRITE=; MATCH=0
 while [ $# -gt 0 ]; do
     case $1 in
         --out) OUT=$(realpath -m "$2"); shift 2 ;;
@@ -42,6 +42,7 @@ while [ $# -gt 0 ]; do
         --split-legs) TRIM="$TRIM --split-legs"; shift ;;
         --weapon) TRIM="$TRIM --keep-weapon 0.14"; WRITE="--hide-weapon 0.14"; shift ;;
         --tight) TRIM="$TRIM --outside-views 4 --margin 2"; shift ;;
+        --match) MATCH=1; shift ;;
         *) echo "build_hybrid.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -88,14 +89,22 @@ KEEP_UV=--keep-uv; TRIS=0
 if [ $ROUTE = scaffold ]; then KEEP_UV=; TRIS=${TRIS_SCAFFOLD:-200000}; else python3 -c 'import json,struct,sys; d=open(sys.argv[1],"rb").read(); g=json.loads(d[20:20+struct.unpack_from("<I",d,12)[0]]); sys.exit(0 if "TEXCOORD_0" in g["meshes"][0]["primitives"][0]["attributes"] else 1)' "$MESHY" || { KEEP_UV=; TRIS=${TRIS_NO_UV:-200000}; }; fi
 
 steps() {   # IN W TOOLS SCAFFOLD_TOOLS PY ...: the steps, wherever they run; IN holds glb, scaffold and (remesh) meshy, transform, data/
-    local IN=$1 W=$2 T=$3; export SPLAT_SCAFFOLD_TOOLS=$4; local PY=$5 KEEP_UV=$6 TRIS=$7 TRIM=$8 WRITE=$9 ROUTE=${10} PLACE=${11}; shift 11
-    local DENSE="--dense $IN/meshy" COLOUR="--texture paint-raw"
+    local IN=$1 W=$2 T=$3; export SPLAT_SCAFFOLD_TOOLS=$4; local PY=$5 KEEP_UV=$6 TRIS=$7 TRIM=$8 WRITE=$9 ROUTE=${10} PLACE=${11} MATCH=${12}; shift 12
+    local DENSE="--dense $IN/meshy" COLOUR="--texture paint-raw" MATCH_ARGS="" PAINT_DONE="$W/base/paint-raw.png"
+    if [ "$MATCH" = 1 ]; then
+        COLOUR="--texture paint"
+        MATCH_ARGS="--match $IN/glb"
+        PAINT_DONE="$W/base/.paint-matched"
+    fi
     [ $ROUTE = remesh ] || { DENSE=; COLOUR="--under-colour 0.025"; }
     cd "$T"
     [ -f "$W/base/base.npz" ] || $PY base_mesh.py "$IN/glb" "$IN/scaffold" "$W/base" --source direct $DENSE $KEEP_UV \
         --no-bake --tris $TRIS --beneath 0.006 --wrap-clamp 0.010 --wrap-smooth 6 --wrap-rounds 5 --safety-rounds 0 > "$W/base.log" 2>&1
     [ -f "$W/base/occlusion.png" ] || $PY ambient_occlusion.py "$W/base" --tex 2048 > "$W/ao.log" 2>&1
-    [ $ROUTE != remesh ] || [ -f "$W/base/paint-raw.png" ] || $PY project_paint.py "$W/base" "$IN/data" "$IN/transform" --tex 2048 --placement $PLACE > "$W/paint.log" 2>&1
+    if [ $ROUTE = remesh ] && [ ! -f "$PAINT_DONE" ]; then
+        $PY project_paint.py "$W/base" "$IN/data" "$IN/transform" --tex 2048 --placement $PLACE $MATCH_ARGS > "$W/paint.log" 2>&1
+        [ "$MATCH" != 1 ] || touch "$W/base/.paint-matched"
+    fi
     [ $PLACE != final ] || TRIM="$TRIM --paintings $IN/data $IN/transform"   # painted views: their own outlines trim the mesh too
     [ -f "$W/trim/base.npz" ] || $PY trim_base.py "$IN/glb" "$W/base" "$W/trim" $TRIM > "$W/trim.log" 2>&1
     $PY write_hybrid.py "$IN/glb" "$W/trim" "$W/plain.glb" $COLOUR --roughness 0.95 $WRITE > "$W/write.log" 2>&1
@@ -109,7 +118,7 @@ if [ -z "${HOST:-}" ]; then
     if [ $ROUTE = remesh ] || [ $PLACE = final ]; then   # the paintings: a remesh's texture, and a painted bake's trim
         ln -sfn "$C/02-guide/scaffold/transform.json" "$IN/transform"; ln -sfn "$DATA" "$IN/data"
     fi
-    steps "$IN" "$OUT/$ID" "$HERE" "$SCAFFOLD_TOOLS" "$OPEN3D_PY" "$KEEP_UV" "$TRIS" "$TRIM" "$WRITE" $ROUTE $PLACE "${METAL[@]}"
+    steps "$IN" "$OUT/$ID" "$HERE" "$SCAFFOLD_TOOLS" "$OPEN3D_PY" "$KEEP_UV" "$TRIS" "$TRIM" "$WRITE" $ROUTE $PLACE $MATCH "${METAL[@]}"
 else
     R=.local/state/asset-cpu/work/splat-hybrid
     ssh -o BatchMode=yes "$HOST" "mkdir -p $R/tools/hybrid $R/tools/scaffold $R/$ID/in $R/$ID/w"
@@ -122,7 +131,7 @@ else
         rsync -aL --delete --exclude '*.mp4' "$DATA/" "$HOST:$R/$ID/in/data/"
     fi
     rsync -a "$OUT/$ID/" "$HOST:$R/$ID/w/" --exclude in   # resume from whatever came back before
-    ssh -o BatchMode=yes "$HOST" "cd ~/$R && OMP_NUM_THREADS=\${OMP_NUM_THREADS:-6} nice -n 10 bash -c $(printf '%q' "$(declare -f steps); steps ~/$R/$ID/in ~/$R/$ID/w ~/$R/tools/hybrid ~/$R/tools/scaffold ~/.local/state/asset-cpu/venv-o3d/bin/python '$KEEP_UV' '$TRIS' '$TRIM' '$WRITE' $ROUTE $PLACE ${METAL[*]}")"
+    ssh -o BatchMode=yes "$HOST" "cd ~/$R && OMP_NUM_THREADS=\${OMP_NUM_THREADS:-6} nice -n 10 bash -c $(printf '%q' "$(declare -f steps); steps ~/$R/$ID/in ~/$R/$ID/w ~/$R/tools/hybrid ~/$R/tools/scaffold ~/.local/state/asset-cpu/venv-o3d/bin/python '$KEEP_UV' '$TRIS' '$TRIM' '$WRITE' $ROUTE $PLACE $MATCH ${METAL[*]}")"
     rsync -a "$HOST:$R/$ID/w/" "$OUT/$ID/"
 fi
 cp "$OUT/$ID/hyb.glb" "$OUT/$ID-hyb.glb"
