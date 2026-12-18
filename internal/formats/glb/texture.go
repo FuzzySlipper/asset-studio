@@ -10,8 +10,13 @@ import (
 	"os"
 )
 
+// ErrNoBaseColorTexture is returned when a GLB has no material with a baseColorTexture binding.
+var ErrNoBaseColorTexture = errors.New("glb: no material baseColorTexture binding found")
+
 // TextureInfo summarizes the extracted or replaced baseColor texture in a GLB.
 type TextureInfo struct {
+	MaterialIndex   int    `json:"materialIndex"`
+	TextureIndex    int    `json:"textureIndex"`
 	ImageIndex      int    `json:"imageIndex"`
 	BufferViewIndex int    `json:"bufferViewIndex"`
 	MimeType        string `json:"mimeType"`
@@ -55,15 +60,23 @@ func splitGLBChunks(data []byte) (jsonChunk []byte, binChunk []byte, err error) 
 	return jsonChunk, binChunk, nil
 }
 
-func findPrimaryBaseColorImage(doc map[string]any) (imageIdx int, samplerIdx int, err error) {
-	samplerIdx = -1
+type baseColorBinding struct {
+	matIdx     int
+	texIdx     int
+	imgIdx     int
+	samplerIdx int
+	texCoord   *float64
+}
+
+// findPrimaryBaseColorBinding strictly resolves the first material carrying an explicit
+// pbrMetallicRoughness.baseColorTexture binding. Never falls back to unrelated images[0]
+// (such as a normalTexture or emissiveTexture) when no baseColorTexture is bound (R11910-6).
+func findPrimaryBaseColorBinding(doc map[string]any) (baseColorBinding, error) {
+	out := baseColorBinding{matIdx: -1, texIdx: -1, imgIdx: -1, samplerIdx: -1}
 	materials, _ := doc["materials"].([]any)
 	textures, _ := doc["textures"].([]any)
 	images, _ := doc["images"].([]any)
-	if len(images) == 0 {
-		return -1, -1, errors.New("glb: no embedded images found")
-	}
-	for _, rawMat := range materials {
+	for mIdx, rawMat := range materials {
 		mat, ok := rawMat.(map[string]any)
 		if !ok {
 			continue
@@ -81,25 +94,39 @@ func findPrimaryBaseColorImage(doc map[string]any) (imageIdx int, samplerIdx int
 			continue
 		}
 		texIdx := int(texIdxFloat)
-		if texIdx >= 0 && texIdx < len(textures) {
-			if tex, ok := textures[texIdx].(map[string]any); ok {
-				if sIdx, ok := tex["sampler"].(float64); ok {
-					samplerIdx = int(sIdx)
-				}
-				if srcFloat, ok := tex["source"].(float64); ok {
-					srcIdx := int(srcFloat)
-					if srcIdx >= 0 && srcIdx < len(images) {
-						return srcIdx, samplerIdx, nil
-					}
-				}
-			}
+		if texIdx < 0 || texIdx >= len(textures) {
+			continue
 		}
+		tex, ok := textures[texIdx].(map[string]any)
+		if !ok {
+			continue
+		}
+		srcFloat, ok := tex["source"].(float64)
+		if !ok {
+			continue
+		}
+		imgIdx := int(srcFloat)
+		if imgIdx < 0 || imgIdx >= len(images) {
+			continue
+		}
+		out.matIdx = mIdx
+		out.texIdx = texIdx
+		out.imgIdx = imgIdx
+		if sIdx, ok := tex["sampler"].(float64); ok {
+			out.samplerIdx = int(sIdx)
+		}
+		if tc, ok := bct["texCoord"].(float64); ok {
+			v := tc
+			out.texCoord = &v
+		}
+		return out, nil
 	}
-	return 0, samplerIdx, nil
+	return out, ErrNoBaseColorTexture
 }
 
 // ExtractBaseColorImage returns the raw encoded image bytes (PNG/JPEG) of the primary
-// baseColorTexture embedded in a GLB file.
+// material's baseColorTexture embedded in a GLB file. Returns ErrNoBaseColorTexture if
+// no material binds a baseColorTexture (never silently returning normal/emissive maps).
 func ExtractBaseColorImage(glbData []byte) ([]byte, *TextureInfo, error) {
 	jsonChunk, binChunk, err := splitGLBChunks(glbData)
 	if err != nil {
@@ -109,18 +136,18 @@ func ExtractBaseColorImage(glbData []byte) ([]byte, *TextureInfo, error) {
 	if err := json.Unmarshal(jsonChunk, &doc); err != nil {
 		return nil, nil, fmt.Errorf("glb: invalid JSON chunk: %w", err)
 	}
-	imgIdx, _, err := findPrimaryBaseColorImage(doc)
+	binding, err := findPrimaryBaseColorBinding(doc)
 	if err != nil {
 		return nil, nil, err
 	}
 	images, _ := doc["images"].([]any)
-	imgObj, ok := images[imgIdx].(map[string]any)
+	imgObj, ok := images[binding.imgIdx].(map[string]any)
 	if !ok {
-		return nil, nil, fmt.Errorf("glb: image %d is not an object", imgIdx)
+		return nil, nil, fmt.Errorf("glb: image %d is not an object", binding.imgIdx)
 	}
 	bvFloat, ok := imgObj["bufferView"].(float64)
 	if !ok {
-		return nil, nil, fmt.Errorf("glb: image %d is not stored in an embedded bufferView", imgIdx)
+		return nil, nil, fmt.Errorf("glb: image %d is not stored in an embedded bufferView", binding.imgIdx)
 	}
 	bvIdx := int(bvFloat)
 	bvs, _ := doc["bufferViews"].([]any)
@@ -146,7 +173,9 @@ func ExtractBaseColorImage(glbData []byte) ([]byte, *TextureInfo, error) {
 	copy(raw, binChunk[byteOffset:byteOffset+byteLength])
 	mime, _ := imgObj["mimeType"].(string)
 	info := &TextureInfo{
-		ImageIndex:      imgIdx,
+		MaterialIndex:   binding.matIdx,
+		TextureIndex:    binding.texIdx,
+		ImageIndex:      binding.imgIdx,
 		BufferViewIndex: bvIdx,
 		MimeType:        mime,
 		ByteLength:      byteLength,
@@ -158,8 +187,10 @@ func ExtractBaseColorImage(glbData []byte) ([]byte, *TextureInfo, error) {
 	return raw, info, nil
 }
 
-// ReplaceBaseColorPNG swaps a GLB's primary baseColor image with pngBytes while preserving
-// every mesh, UV chart, bone, skin weight, and animation track intact.
+// ReplaceBaseColorPNG appends an isolated RGBA8 PNG bufferView + image + texture and binds it
+// to the target material's baseColorTexture without mutating any existing images, textures,
+// samplers, normal/emissive maps, or other materials (R11910-6). When no material currently
+// has a baseColorTexture binding, a new binding is created on the primary material.
 func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]byte, *TextureInfo, error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
 	if err != nil {
@@ -173,28 +204,32 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 	if err := json.Unmarshal(jsonChunk, &doc); err != nil {
 		return nil, nil, fmt.Errorf("glb: invalid JSON chunk: %w", err)
 	}
-	imgIdx, samplerIdx, err := findPrimaryBaseColorImage(doc)
-	if err != nil {
-		return nil, nil, err
-	}
-	images, _ := doc["images"].([]any)
-	imgObj, ok := images[imgIdx].(map[string]any)
-	if !ok {
-		return nil, nil, fmt.Errorf("glb: image %d is not an object", imgIdx)
-	}
-	bvs, _ := doc["bufferViews"].([]any)
-	buffers, _ := doc["buffers"].([]any)
-	if len(buffers) == 0 {
-		return nil, nil, errors.New("glb: missing buffers array")
+
+	binding, bindErr := findPrimaryBaseColorBinding(doc)
+	if bindErr != nil && !errors.Is(bindErr, ErrNoBaseColorTexture) {
+		return nil, nil, bindErr
 	}
 
-	// Append the replacement PNG at the 4-byte-aligned end of the BIN chunk and point a fresh bufferView at it.
-	// This avoids shifting any existing vertex/skin/animation bufferView offsets.
+	bvs, _ := doc["bufferViews"].([]any)
+	buffers, _ := doc["buffers"].([]any)
+	images, _ := doc["images"].([]any)
+	textures, _ := doc["textures"].([]any)
+	samplers, _ := doc["samplers"].([]any)
+	materials, _ := doc["materials"].([]any)
+
+	// Append the replacement PNG at the 4-byte-aligned end of the BIN chunk so no existing offsets shift.
 	alignedOff := (len(binChunk) + 3) &^ 3
 	newBinLen := (alignedOff + len(pngBytes) + 3) &^ 3
 	newBin := make([]byte, newBinLen)
 	copy(newBin, binChunk)
 	copy(newBin[alignedOff:], pngBytes)
+
+	if len(buffers) == 0 {
+		buffers = []any{map[string]any{"byteLength": newBinLen}}
+	} else if buf0, ok := buffers[0].(map[string]any); ok {
+		buf0["byteLength"] = newBinLen
+	}
+	doc["buffers"] = buffers
 
 	newBVIdx := len(bvs)
 	bvs = append(bvs, map[string]any{
@@ -203,23 +238,62 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 		"byteLength": len(pngBytes),
 	})
 	doc["bufferViews"] = bvs
-	imgObj["bufferView"] = newBVIdx
-	imgObj["mimeType"] = "image/png"
-	delete(imgObj, "uri")
 
-	if buf0, ok := buffers[0].(map[string]any); ok {
-		buf0["byteLength"] = newBinLen
-	}
+	// Create a fresh isolated image entry so shared images (e.g. reused by emissive/other materials) stay intact.
+	newImgIdx := len(images)
+	images = append(images, map[string]any{
+		"bufferView": newBVIdx,
+		"mimeType":   "image/png",
+	})
+	doc["images"] = images
 
+	// Create an isolated sampler if NEAREST is requested; otherwise preserve read-only reference to existing sampler if any.
+	newSamplerIdx := -1
 	if setNearest {
-		samplers, _ := doc["samplers"].([]any)
-		if samplerIdx >= 0 && samplerIdx < len(samplers) {
-			if sObj, ok := samplers[samplerIdx].(map[string]any); ok {
-				sObj["magFilter"] = 9728 // NEAREST
-				sObj["minFilter"] = 9728 // NEAREST
-			}
-		}
+		newSamplerIdx = len(samplers)
+		samplers = append(samplers, map[string]any{
+			"magFilter": 9728, // NEAREST
+			"minFilter": 9728, // NEAREST
+		})
+		doc["samplers"] = samplers
+	} else if binding.samplerIdx >= 0 && binding.samplerIdx < len(samplers) {
+		newSamplerIdx = binding.samplerIdx
 	}
+
+	// Create a fresh isolated texture entry bound only to the target material's baseColorTexture.
+	newTexObj := map[string]any{
+		"source": newImgIdx,
+	}
+	if newSamplerIdx >= 0 {
+		newTexObj["sampler"] = newSamplerIdx
+	}
+	newTexIdx := len(textures)
+	textures = append(textures, newTexObj)
+	doc["textures"] = textures
+
+	targetMatIdx := binding.matIdx
+	if targetMatIdx < 0 {
+		if len(materials) == 0 {
+			materials = []any{map[string]any{"pbrMetallicRoughness": map[string]any{}}}
+		}
+		targetMatIdx = 0
+	}
+	matObj, ok := materials[targetMatIdx].(map[string]any)
+	if !ok {
+		matObj = map[string]any{}
+		materials[targetMatIdx] = matObj
+	}
+	pbr, ok := matObj["pbrMetallicRoughness"].(map[string]any)
+	if !ok {
+		pbr = map[string]any{}
+		matObj["pbrMetallicRoughness"] = pbr
+	}
+	bctObj := map[string]any{"index": newTexIdx}
+	if binding.texCoord != nil {
+		bctObj["texCoord"] = *binding.texCoord
+	}
+	pbr["baseColorTexture"] = bctObj
+	doc["materials"] = materials
 
 	newJSON, err := json.Marshal(doc)
 	if err != nil {
@@ -247,7 +321,9 @@ func ReplaceBaseColorPNG(glbData []byte, pngBytes []byte, setNearest bool) ([]by
 	copy(out[binHdr+8:], newBin)
 
 	return out, &TextureInfo{
-		ImageIndex:      imgIdx,
+		MaterialIndex:   targetMatIdx,
+		TextureIndex:    newTexIdx,
+		ImageIndex:      newImgIdx,
 		BufferViewIndex: newBVIdx,
 		MimeType:        "image/png",
 		Width:           cfg.Width,

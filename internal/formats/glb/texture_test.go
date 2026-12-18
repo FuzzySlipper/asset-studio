@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -128,5 +129,160 @@ func TestExtractAndReplaceBaseColorPNG(t *testing.T) {
 	r2, g2, b2, _ := dec2.At(1, 1).RGBA()
 	if uint8(r2>>8) != 40 || uint8(g2>>8) != 180 || uint8(b2>>8) != 210 {
 		t.Fatalf("expected (40,180,210), got (%d,%d,%d)", r2>>8, g2>>8, b2>>8)
+	}
+}
+
+func makeSolidPNGBytes(t *testing.T, fill color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			img.SetNRGBA(x, y, fill)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func buildCustomDocGLB(t *testing.T, doc map[string]any, binRaw []byte) []byte {
+	t.Helper()
+	binLen := (len(binRaw) + 3) &^ 3
+	binChunk := make([]byte, binLen)
+	copy(binChunk, binRaw)
+	if bufs, ok := doc["buffers"].([]any); ok && len(bufs) > 0 {
+		if b0, ok := bufs[0].(map[string]any); ok {
+			b0["byteLength"] = binLen
+		}
+	}
+	jsonRaw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonPad := (len(jsonRaw) + 3) &^ 3
+	paddedJSON := make([]byte, jsonPad)
+	copy(paddedJSON, jsonRaw)
+	for i := len(jsonRaw); i < jsonPad; i++ {
+		paddedJSON[i] = 0x20
+	}
+	total := 12 + 8 + jsonPad + 8 + binLen
+	out := make([]byte, total)
+	binary.LittleEndian.PutUint32(out[0:4], magicGLTF)
+	binary.LittleEndian.PutUint32(out[4:8], 2)
+	binary.LittleEndian.PutUint32(out[8:12], uint32(total))
+	binary.LittleEndian.PutUint32(out[12:16], uint32(jsonPad))
+	binary.LittleEndian.PutUint32(out[16:20], chunkJSON)
+	copy(out[20:20+jsonPad], paddedJSON)
+	binOff := 20 + jsonPad
+	binary.LittleEndian.PutUint32(out[binOff:binOff+4], uint32(binLen))
+	binary.LittleEndian.PutUint32(out[binOff+4:binOff+8], chunkBIN)
+	copy(out[binOff+8:], binChunk)
+	return out
+}
+
+func TestBaseColorBindingIsolationAndMissingPaintReporting(t *testing.T) {
+	normalPNG := makeSolidPNGBytes(t, color.NRGBA{R: 128, G: 128, B: 255, A: 255})
+	albedoPNG := makeSolidPNGBytes(t, color.NRGBA{R: 200, G: 140, B: 90, A: 255})
+
+	// Case 1 (R11910-6): GLB has ONLY a normalTexture (no baseColorTexture).
+	// ExtractBaseColorImage must report ErrNoBaseColorTexture (never return the normal map),
+	// and ReplaceBaseColorPNG must create a fresh baseColorTexture binding while preserving normalTexture!
+	normalOnlyDoc := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"buffers":     []any{map[string]any{"byteLength": len(normalPNG)}},
+		"bufferViews": []any{map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": len(normalPNG)}},
+		"images":      []any{map[string]any{"bufferView": 0, "mimeType": "image/png"}},
+		"textures":    []any{map[string]any{"source": 0}},
+		"materials": []any{
+			map[string]any{
+				"pbrMetallicRoughness": map[string]any{},
+				"normalTexture":        map[string]any{"index": 0},
+			},
+		},
+	}
+	normalOnlyGLB := buildCustomDocGLB(t, normalOnlyDoc, normalPNG)
+	if _, _, err := ExtractBaseColorImage(normalOnlyGLB); !errors.Is(err, ErrNoBaseColorTexture) {
+		t.Fatalf("expected ErrNoBaseColorTexture on normal-only GLB, got %v", err)
+	}
+
+	withAlbedo, info, err := ReplaceBaseColorPNG(normalOnlyGLB, albedoPNG, true)
+	if err != nil {
+		t.Fatalf("ReplaceBaseColorPNG on normal-only GLB failed: %v", err)
+	}
+	if info.ImageIndex != 1 || info.TextureIndex != 1 {
+		t.Fatalf("expected fresh isolated image/texture index 1, got %+v", info)
+	}
+	jsonChunk, binChunk, err := splitGLBChunks(withAlbedo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outDoc map[string]any
+	if err := json.Unmarshal(jsonChunk, &outDoc); err != nil {
+		t.Fatal(err)
+	}
+	mats := outDoc["materials"].([]any)
+	mat0 := mats[0].(map[string]any)
+	if int(mat0["normalTexture"].(map[string]any)["index"].(float64)) != 0 {
+		t.Fatalf("normalTexture binding was mutated")
+	}
+	if int(mat0["pbrMetallicRoughness"].(map[string]any)["baseColorTexture"].(map[string]any)["index"].(float64)) != 1 {
+		t.Fatalf("baseColorTexture was not bound to new texture 1")
+	}
+	// Original normal map at images[0] remains untouched
+	bvs := outDoc["bufferViews"].([]any)
+	bv0 := bvs[0].(map[string]any)
+	origNormalOut := binChunk[int(bv0["byteOffset"].(float64)) : int(bv0["byteOffset"].(float64))+int(bv0["byteLength"].(float64))]
+	if !bytes.Equal(origNormalOut, normalPNG) {
+		t.Fatalf("original normal map bytes were overwritten")
+	}
+
+	// Case 2 (R11910-6): Shared image between baseColorTexture and emissiveTexture.
+	// Replacing baseColorTexture must isolate the new image/texture and leave emissiveTexture on images[0].
+	sharedDoc := map[string]any{
+		"asset":       map[string]any{"version": "2.0"},
+		"buffers":     []any{map[string]any{"byteLength": len(normalPNG)}},
+		"bufferViews": []any{map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": len(normalPNG)}},
+		"images":      []any{map[string]any{"bufferView": 0, "mimeType": "image/png"}},
+		"textures":    []any{map[string]any{"source": 0}},
+		"materials": []any{
+			map[string]any{
+				"pbrMetallicRoughness": map[string]any{
+					"baseColorTexture": map[string]any{"index": 0},
+				},
+				"emissiveTexture": map[string]any{"index": 0},
+			},
+		},
+	}
+	sharedGLB := buildCustomDocGLB(t, sharedDoc, normalPNG)
+	replacedShared, repInfo, err := ReplaceBaseColorPNG(sharedGLB, albedoPNG, false)
+	if err != nil {
+		t.Fatalf("ReplaceBaseColorPNG on shared-image GLB failed: %v", err)
+	}
+	if repInfo.ImageIndex != 1 || repInfo.TextureIndex != 1 {
+		t.Fatalf("expected isolated new image/texture 1, got %+v", repInfo)
+	}
+	jc2, _, err := splitGLBChunks(replacedShared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc2 map[string]any
+	if err := json.Unmarshal(jc2, &doc2); err != nil {
+		t.Fatal(err)
+	}
+	m0 := doc2["materials"].([]any)[0].(map[string]any)
+	if int(m0["emissiveTexture"].(map[string]any)["index"].(float64)) != 0 {
+		t.Fatalf("emissiveTexture was redirected away from original texture 0")
+	}
+	if int(doc2["textures"].([]any)[0].(map[string]any)["source"].(float64)) != 0 {
+		t.Fatalf("original texture 0 source image was overwritten")
+	}
+	extAlbedo, _, err := ExtractBaseColorImage(replacedShared)
+	if err != nil {
+		t.Fatalf("ExtractBaseColorImage after replacement failed: %v", err)
+	}
+	if !bytes.Equal(extAlbedo, albedoPNG) {
+		t.Fatalf("extracted baseColor does not match replacement PNG")
 	}
 }

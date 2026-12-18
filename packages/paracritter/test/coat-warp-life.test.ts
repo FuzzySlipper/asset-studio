@@ -1,6 +1,16 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { Color, DataTexture, MeshStandardMaterial, RGBAFormat, UnsignedByteType, Vector3 } from 'three';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
+  AnimationClip,
+  Color,
+  DataTexture,
+  MeshStandardMaterial,
+  RGBAFormat,
+  UnsignedByteType,
+  Vector3,
+  VectorKeyframeTrack,
+} from 'three';
+import {
+  adoptCreatureGlb,
   attachGrownPiecesToSpeciesPack,
   buildProportionWarps,
   buildVertexNeighbors,
@@ -25,6 +35,28 @@ import {
   buildSyntheticDigitigradeQuadPack,
   buildSyntheticUnguligradeEquidPack,
 } from './fixtures/synthetic-species.js';
+
+beforeAll(() => {
+  if (typeof globalThis.FileReader === 'undefined') {
+    class NodeFileReader {
+      result: ArrayBuffer | string | null = null;
+      onloadend: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      onerror: ((err: unknown) => void) | null = null;
+      readAsArrayBuffer(blob: Blob) {
+        blob
+          .arrayBuffer()
+          .then((buf) => {
+            this.result = buf;
+            this.onload?.();
+            this.onloadend?.();
+          })
+          .catch((err) => this.onerror?.(err));
+      }
+    }
+    (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReader;
+  }
+});
 
 afterEach(() => {
   for (const k of listSpeciesKernels()) {
@@ -567,6 +599,347 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
       equid.dispose();
       equidAlt.dispose();
       avian.dispose();
+    }
+  });
+
+  it('bakes configured coat patterns into baseColorTexture during default exportGLB without requiring applyPreview (R11910-1)', async () => {
+    const baseData = new Uint8Array(64 * 64 * 4);
+    for (let i = 0; i < 64 * 64; i++) {
+      baseData[i * 4] = 185;
+      baseData[i * 4 + 1] = 148;
+      baseData[i * 4 + 2] = 112;
+      baseData[i * 4 + 3] = 255;
+    }
+    const baseTex = new DataTexture(baseData, 64, 64, RGBAFormat, UnsignedByteType);
+    const pack = {
+      ...buildSyntheticUnguligradeEquidPack('export-pattern-equid'),
+      resolveSkinMaps: () => ({ map: baseTex }),
+    };
+    registerSpeciesKernel(createSpeciesKernel(pack));
+
+    const spotted = createCritter({
+      species: 'export-pattern-equid',
+      params: {
+        'coat.pattern': 'spotted',
+        'coat.patternCoverage': 0.6,
+        'coat.markingColor': '#281d15',
+      },
+    });
+    const striped = createCritter({
+      species: 'export-pattern-equid',
+      params: {
+        'coat.pattern': 'striped',
+        'coat.patternCoverage': 0.55,
+        'coat.markingColor': '#281d15',
+      },
+    });
+
+    const parseGlbJsonAndImagePng = (buf: ArrayBuffer) => {
+      const dv = new DataView(buf);
+      const jsonLen = dv.getUint32(12, true);
+      const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen))) as {
+        images?: Array<{ bufferView?: number; mimeType?: string }>;
+        textures?: Array<{ source?: number }>;
+        materials?: Array<{ pbrMetallicRoughness?: { baseColorTexture?: { index?: number } } }>;
+        bufferViews?: Array<{ byteOffset?: number; byteLength?: number }>;
+      };
+      const binOff = 20 + jsonLen + 8;
+      const bctIdx = doc.materials?.[0]?.pbrMetallicRoughness?.baseColorTexture?.index;
+      expect(bctIdx).toBeDefined();
+      const imgIdx = doc.textures?.[bctIdx!]?.source;
+      expect(imgIdx).toBeDefined();
+      const bvIdx = doc.images?.[imgIdx!]?.bufferView;
+      expect(bvIdx).toBeDefined();
+      const bv = doc.bufferViews![bvIdx!];
+      const png = new Uint8Array(buf, binOff + (bv.byteOffset ?? 0), bv.byteLength ?? 0);
+      return { doc, png };
+    };
+
+    try {
+      // Never called bakePatternTexture({ applyPreview: true }) — default exportGLB must still bake & embed!
+      const spotGlb = await spotted.exportGLB();
+      const stripeGlb = await striped.exportGLB();
+
+      const spotParsed = parseGlbJsonAndImagePng(spotGlb);
+      const stripeParsed = parseGlbJsonAndImagePng(stripeGlb);
+      expect(spotParsed.doc.images?.length).toBeGreaterThanOrEqual(1);
+      expect(spotParsed.doc.textures?.length).toBeGreaterThanOrEqual(1);
+      // Verify valid PNG magic header (\x89PNG\r\n\x1a\n)
+      expect(Array.from(spotParsed.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+      expect(Array.from(stripeParsed.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+      // Spotted and striped PNG payloads must differ (pattern genuinely baked into baseColorTexture)
+      expect(Buffer.from(spotParsed.png).equals(Buffer.from(stripeParsed.png))).toBe(false);
+    } finally {
+      spotted.dispose();
+      striped.dispose();
+      baseTex.dispose();
+    }
+  });
+
+  it('keeps life-control offsets stable over successive animation frames and clears cleanly at zero (R11910-3)', () => {
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticDigitigradeQuadPack('life-anim-wolf')));
+    const wolf = createCritter({ species: 'life-anim-wolf' });
+    try {
+      // Clip that ONLY keys root.position, leaving jaw.quaternion completely unkeyed
+      const rootOnlyClip = new AnimationClip('bob', 1.0, [
+        new VectorKeyframeTrack('root.position', [0, 0.5, 1.0], [0, 0, 0, 0, 0.05, 0, 0, 0, 0]),
+      ]);
+      wolf.addClip(rootOnlyClip);
+      expect(wolf.playClip('bob', { loop: true })).toBe(true);
+
+      wolf.setLifeControls({ jawOpen: 0.5 });
+      const jawReadings: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        wolf.updateAnimation(0.05);
+        jawReadings.push(wolf.getBoneRotation('jaw')![0]);
+      }
+      // Every frame must hold steady near +19° (never drifting to 38°, 57°, 76°, 95°)
+      for (const deg of jawReadings) {
+        expect(deg).toBeCloseTo(19, 1);
+      }
+
+      // Zeroing jawOpen during playback clears the offset cleanly back to 0°
+      wolf.setLifeControls({ jawOpen: 0 });
+      expect(Math.abs(wolf.getBoneRotation('jaw')![0])).toBeLessThan(0.05);
+      wolf.updateAnimation(0.05);
+      expect(Math.abs(wolf.getBoneRotation('jaw')![0])).toBeLessThan(0.05);
+    } finally {
+      wolf.dispose();
+    }
+  });
+
+  it('prevents head scaleAbout folding at juvenile slider extremes and warps attachment anchors in lockstep (R11910-5, R11910-7)', () => {
+    // R11910-5: Juvenile extreme frame.age=0 + frame.headSize=1.30 (k=1.69) must stay strictly monotonic
+    const wolfPack = buildSyntheticDigitigradeQuadPack('juv-monotonic-wolf');
+    registerSpeciesKernel(createSpeciesKernel(wolfPack));
+    const wolf = createCritter({
+      species: 'juv-monotonic-wolf',
+      params: { 'frame.age': 0.0, 'frame.headSize': 1.3 },
+    });
+    try {
+      const derived = buildProportionWarps({
+        params: wolf.params,
+        bones: wolfPack.bones,
+        bounds: {
+          min: [-0.3, 0, -0.8],
+          max: [0.3, 1.1, 0.8],
+          heightM: 1.1,
+          widthM: 0.6,
+          depthM: 1.6,
+        },
+        restPose: wolf.capabilities.restPose,
+        landmarks: wolfPack.landmarks,
+      });
+      expect(derived.warp).not.toBeNull();
+      const headBone = wolfPack.bones.find((b) => b.name === 'head')!;
+      const hx = headBone.world[12];
+      const hy = headBone.world[13];
+      const hz = headBone.world[14];
+      // Sweep ascending Y samples outward from head center through the entire falloff shell
+      let prevY = -Infinity;
+      for (let i = 0; i <= 80; i++) {
+        const sampleY = hy + i * 0.01;
+        const out = derived.warp!([hx, sampleY, hz]);
+        expect(out[1]).toBeGreaterThan(prevY);
+        prevY = out[1];
+      }
+      // Normal quality remains clean (unit length, zero NaN, outward alignment)
+      const nq = measureNormalAlignmentAgainstTriangles(
+        wolf.morph.skinPositions,
+        wolf.morph.skinNormals,
+        wolf.topology.skinTri,
+      );
+      expect(nq.nanCount).toBe(0);
+      expect(nq.minLen).toBeGreaterThan(0.999);
+      expect(nq.meanFaceDot).toBeGreaterThan(0.85);
+    } finally {
+      wolf.dispose();
+    }
+
+    // R11910-7: Attachment anchors (e.g. equid bit_l) warp in exact lockstep with nonlinear head+snout warps
+    const equidPack = buildSyntheticUnguligradeEquidPack('anchor-warp-equid');
+    registerSpeciesKernel(createSpeciesKernel(equidPack));
+    const equidBase = createCritter({ species: 'anchor-warp-equid' });
+    const equidWarped = createCritter({
+      species: 'anchor-warp-equid',
+      params: { 'frame.headSize': 1.3, 'frame.snoutLength': 1.25 },
+    });
+    try {
+      const baseBit = equidBase.anchors.bit_l.worldPosition;
+      const derived = buildProportionWarps({
+        params: equidWarped.params,
+        bones: equidPack.bones,
+        bounds: equidBase.morph.bounds,
+        restPose: equidWarped.capabilities.restPose,
+        landmarks: equidPack.landmarks,
+      });
+      const expectedBit = derived.warp!([baseBit[0], baseBit[1], baseBit[2]]);
+      const actualBit = equidWarped.anchors.bit_l.worldPosition;
+      expect(actualBit[0]).toBeCloseTo(expectedBit[0], 3);
+      expect(actualBit[1]).toBeCloseTo(expectedBit[1] + equidWarped.morph.groundShiftY, 3);
+      expect(actualBit[2]).toBeCloseTo(expectedBit[2], 3);
+      // Live socket world position matches the exact warped anchor too
+      const sockWorld = equidWarped.getSocket('bit_l')!.getWorldPosition(new Vector3());
+      expect(sockWorld.x).toBeCloseTo(expectedBit[0], 3);
+      expect(sockWorld.y).toBeCloseTo(expectedBit[1] + equidWarped.morph.groundShiftY, 3);
+      expect(sockWorld.z).toBeCloseTo(expectedBit[2], 3);
+    } finally {
+      equidBase.dispose();
+      equidWarped.dispose();
+    }
+  });
+
+  it('preserves body 8-weight skinning and authored LODs when attaching grown pieces (R11910-4)', async () => {
+    const basePack = buildSyntheticDigitigradeQuadPack('lod8-wolf');
+    // Populate distinct 8-weight influences on vertex 0 + explicit low/high LOD surfaces
+    const skinIdx8 = new Uint16Array(basePack.skinVerts * 8);
+    const skinW8 = new Float32Array(basePack.skinVerts * 8);
+    for (let v = 0; v < basePack.skinVerts; v++) {
+      skinIdx8[v * 8] = basePack.skinIdx4![v * 4];
+      skinW8[v * 8] = 0.7;
+      skinIdx8[v * 8 + 1] = 1;
+      skinW8[v * 8 + 1] = 0.1;
+      skinIdx8[v * 8 + 2] = 2;
+      skinW8[v * 8 + 2] = 0.08;
+      skinIdx8[v * 8 + 3] = 3;
+      skinW8[v * 8 + 3] = 0.06;
+      skinIdx8[v * 8 + 4] = 4;
+      skinW8[v * 8 + 4] = 0.06;
+    }
+    const lowLod = {
+      skinVerts: basePack.skinVerts,
+      renderVerts: basePack.renderVerts,
+      basePositions: Float32Array.from(basePack.basePositions),
+      uvMap: Uint16Array.from(basePack.uvMap),
+      uv: Float32Array.from(basePack.uv),
+      tri: Uint16Array.from(basePack.tri),
+      skinTri: Uint16Array.from(basePack.skinTri),
+      regions: Uint8Array.from(basePack.regions),
+      skinIdx4: Uint16Array.from(basePack.skinIdx4!),
+      skinW4: Float32Array.from(basePack.skinW4!),
+      skinIdx8: Uint16Array.from(skinIdx8),
+      skinW8: Float32Array.from(skinW8),
+    };
+    const packWith8AndLod = {
+      ...basePack,
+      skinIdx8,
+      skinW8,
+      lods: { low: lowLod },
+    };
+
+    const grown = attachGrownPiecesToSpeciesPack(packWith8AndLod, [
+      { kind: 'crest', count: 2, lengthM: 0.12, widthM: 0.03 },
+    ]);
+    expect(grown.pack.skinIdx8).toBeDefined();
+    expect(grown.pack.skinW8).toBeDefined();
+    // Body 5th bone weight preserved intact
+    expect(grown.pack.skinIdx8![4]).toBe(4);
+    expect(grown.pack.skinW8![4]).toBeCloseTo(0.06, 5);
+    // Grown piece vertices carry rigid weight 1.0 in 8-weight buffer too
+    expect(grown.pack.skinIdx8![basePack.skinVerts * 8]).toBe(basePack.bones.length);
+    expect(grown.pack.skinW8![basePack.skinVerts * 8]).toBe(1);
+    // Authored low LOD preserved with grown pieces appended
+    expect(grown.pack.lods?.low).toBeDefined();
+    expect(grown.pack.lods!.low!.skinVerts).toBe(lowLod.skinVerts + grown.addedVertices);
+    expect(grown.pack.lods!.low!.skinIdx8).toBeDefined();
+
+    // 8-weight GLB export preserves JOINTS_1/WEIGHTS_1 & low quality uses the authored low LOD
+    registerSpeciesKernel(createSpeciesKernel(grown.pack));
+    const critter = createCritter({ species: 'lod8-wolf', quality: 'low' });
+    try {
+      expect(critter.morph.quality).toBe('low');
+      expect(critter.topology.skinVerts).toBe(lowLod.skinVerts + grown.addedVertices);
+      const glb8 = await critter.exportGLB({ maxWeights: 8 });
+      const dv = new DataView(glb8);
+      const jsonText = new TextDecoder().decode(new Uint8Array(glb8, 20, dv.getUint32(12, true)));
+      expect(jsonText).toContain('JOINTS_1');
+      expect(jsonText).toContain('WEIGHTS_1');
+    } finally {
+      critter.dispose();
+    }
+  });
+
+  it('runs warp.js proportion sliders with normal quality and joint/landmark lockstep on two imported GLB meshes of different families (R11910-2)', async () => {
+    // Export two distinct families (quad-v1 unguligrade equid + avian-v1 bipedal bird) to real binary GLBs,
+    // then import both back through adoptCreatureGlb() -> createSpeciesKernel() -> createCritter().
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticUnguligradeEquidPack('src-imp-equid')));
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticAvianPack('src-imp-avian')));
+    const srcEquid = createCritter({ species: 'src-imp-equid' });
+    const srcAvian = createCritter({ species: 'src-imp-avian' });
+    let equidGlb: ArrayBuffer;
+    let avianGlb: ArrayBuffer;
+    try {
+      equidGlb = await srcEquid.exportGLB();
+      avianGlb = await srcAvian.exportGLB();
+    } finally {
+      srcEquid.dispose();
+      srcAvian.dispose();
+    }
+
+    const adoptedEquid = await adoptCreatureGlb(equidGlb, { species: 'imported-equid' });
+    const adoptedAvian = await adoptCreatureGlb(avianGlb, { species: 'imported-avian' });
+    registerSpeciesKernel(adoptedEquid.kernel);
+    registerSpeciesKernel(adoptedAvian.kernel);
+
+    const impEquidBase = createCritter({ species: 'imported-equid' });
+    const impEquidWarped = createCritter({
+      species: 'imported-equid',
+      params: {
+        'frame.scale': 1.12,
+        'frame.legLength': 1.18,
+        'frame.bodyLength': 1.15,
+        'frame.neckLength': 1.2,
+        'frame.headSize': 1.18,
+        'frame.barrelGirth': 1.2,
+      },
+    });
+    const impAvianBase = createCritter({ species: 'imported-avian' });
+    const impAvianWarped = createCritter({
+      species: 'imported-avian',
+      params: {
+        'frame.scale': 1.08,
+        'frame.age': 0.15,
+        'frame.legLength': 1.15,
+        'frame.neckLength': 1.2,
+        'frame.headSize': 1.2,
+      },
+    });
+
+    try {
+      // Imported quad-v1 equid: lockstep bones, landmarks, grounding, and outward unit normals
+      expect(impEquidWarped.morph.supportHeightM).toBeGreaterThan(impEquidBase.morph.supportHeightM * 1.2);
+      expect(impEquidWarped.getBoneWorldPosition('root')!.length()).toBeCloseTo(0, 4);
+      const eqHeadBone = impEquidWarped.getBoneWorldPosition('head', new Vector3())!;
+      const eqHeadLm = impEquidWarped.getLandmarkWorld('head', new Vector3());
+      expect(eqHeadLm.distanceTo(eqHeadBone)).toBeLessThan(1e-3);
+      const eqNormQ = measureNormalAlignmentAgainstTriangles(
+        impEquidWarped.morph.skinPositions,
+        impEquidWarped.morph.skinNormals,
+        impEquidWarped.topology.skinTri,
+      );
+      expect(eqNormQ.nanCount).toBe(0);
+      expect(eqNormQ.minLen).toBeGreaterThan(0.999);
+      expect(eqNormQ.meanFaceDot).toBeGreaterThan(0.85);
+
+      // Imported avian-v1 bipedal bird: lockstep bones, landmarks, grounding, and outward unit normals
+      expect(impAvianWarped.getBoneWorldPosition('root')!.length()).toBeCloseTo(0, 4);
+      const avHeadBone = impAvianWarped.getBoneWorldPosition('head', new Vector3())!;
+      const avHeadLm = impAvianWarped.getLandmarkWorld('head', new Vector3());
+      expect(avHeadLm.distanceTo(avHeadBone)).toBeLessThan(1e-3);
+      expect(impAvianWarped.morph.bounds.heightM).toBeLessThan(impAvianBase.morph.bounds.heightM); // juvenile age=0.15 shrinks stature
+      const avNormQ = measureNormalAlignmentAgainstTriangles(
+        impAvianWarped.morph.skinPositions,
+        impAvianWarped.morph.skinNormals,
+        impAvianWarped.topology.skinTri,
+      );
+      expect(avNormQ.nanCount).toBe(0);
+      expect(avNormQ.minLen).toBeGreaterThan(0.999);
+      expect(avNormQ.meanFaceDot).toBeGreaterThan(0.85);
+    } finally {
+      impEquidBase.dispose();
+      impEquidWarped.dispose();
+      impAvianBase.dispose();
+      impAvianWarped.dispose();
     }
   });
 });

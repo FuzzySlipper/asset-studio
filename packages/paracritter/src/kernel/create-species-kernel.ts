@@ -428,6 +428,23 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
   };
 
   const baseBounds = measureSkinBounds(pack.basePositions, pack.skinVerts);
+  const baseFittedBones = transformRig(pack.bones, null, { groundShiftY: 0 });
+  const baseSynthesized = synthesizeCanonicalLandmarks({
+    explicit: pack.landmarks ?? {},
+    bones: baseFittedBones,
+    skinPositions: pack.basePositions,
+    skinVerts: pack.skinVerts,
+    bounds: baseBounds,
+    eyeL: pack.eyeL ?? null,
+    eyeR: pack.eyeR ?? null,
+    boneMap: pack.boneMap,
+  });
+  const baseResolvedAnchors = resolveCritterAnchors(
+    pack.anchors,
+    baseSynthesized.landmarks,
+    baseFittedBones,
+    1.0,
+  );
 
   interface ActiveSurfaceBuffers {
     quality: CritterQuality;
@@ -569,6 +586,29 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       }
     }
 
+    // 1b. Resolve pre-warp anchors on the morphed-but-unwarped surface so nonlinear spatial warps
+    //     transform every attachment anchor in exact lockstep with the surface it was fitted to (R11910-7).
+    let preWarpAnchors = baseResolvedAnchors;
+    if (targetsApplied.length > 0 && pack.anchors && Object.keys(pack.anchors).length > 0) {
+      const preWarpBounds = measureSkinBounds(P, surf.skinVerts);
+      const preWarpSynth = synthesizeCanonicalLandmarks({
+        explicit: pack.landmarks ?? {},
+        bones: baseFittedBones,
+        skinPositions: P,
+        skinVerts: surf.skinVerts,
+        bounds: preWarpBounds,
+        eyeL: pack.eyeL ?? null,
+        eyeR: pack.eyeR ?? null,
+        boneMap: pack.boneMap,
+      });
+      preWarpAnchors = resolveCritterAnchors(
+        pack.anchors,
+        preWarpSynth.landmarks,
+        baseFittedBones,
+        1.0,
+      );
+    }
+
     // 2. Compute smooth pre-warp normals, then apply composable C2 spatial warps (Layer 6, MIT warp.js)
     //    warping positions + analytical Jacobian inverse-transpose normals in lockstep.
     const skinNormals = computeSkinNormals(P, surf.skinTri, surf.skinVerts);
@@ -636,7 +676,40 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       boneMap: pack.boneMap,
     });
 
-    const anchors = resolveCritterAnchors(pack.anchors, synthesized.landmarks, fittedBones, scale);
+    // Warp each fitted anchor's world position through the exact same spatial warp + grounding
+    // and re-derive its bone-local offset against the warped parent bone (R11910-7).
+    const fittedByName = new Map<string, CritterFittedBone>();
+    for (const b of fittedBones) fittedByName.set(b.name, b);
+    const invBoneMat = new Matrix4();
+    const tmpAnchorVec = new Vector3();
+    const anchors: typeof baseResolvedAnchors = {};
+    for (const [anchorId, baseAnchor] of Object.entries(preWarpAnchors)) {
+      const wp0 = baseAnchor.worldPosition;
+      const wpWarped = derivedWarps.warp
+        ? derivedWarps.warp([wp0[0], wp0[1], wp0[2]])
+        : ([wp0[0], wp0[1], wp0[2]] as [number, number, number]);
+      const worldPosition: [number, number, number] = [
+        Number(wpWarped[0].toFixed(4)),
+        Number((wpWarped[1] + groundShiftY).toFixed(4)),
+        Number(wpWarped[2].toFixed(4)),
+      ];
+      let localPosition: [number, number, number] = [...worldPosition];
+      const ownerBone = fittedByName.get(baseAnchor.bone);
+      if (ownerBone) {
+        invBoneMat.fromArray(ownerBone.world).invert();
+        tmpAnchorVec.set(worldPosition[0], worldPosition[1], worldPosition[2]).applyMatrix4(invBoneMat);
+        localPosition = [
+          Number(tmpAnchorVec.x.toFixed(4)),
+          Number(tmpAnchorVec.y.toFixed(4)),
+          Number(tmpAnchorVec.z.toFixed(4)),
+        ];
+      }
+      anchors[anchorId] = {
+        ...baseAnchor,
+        worldPosition,
+        localPosition,
+      };
+    }
     const supportHeightM = computeSupportHeightFromBones(pack.family, fittedBones, bounds);
 
     return {

@@ -108,13 +108,39 @@ function compileSingleWarp(w: SpatialWarpSpec): SpatialWarpFn {
       return (p) => [p[0], p[1], p[2] + (k - 1) * (t(p[2]) - tc)];
     }
     case 'scaleAbout': {
-      const { c, k, r0, r1 } = w;
+      const { c, k } = w;
+      const r0 = Math.max(1e-4, w.r0);
+      // Enforce Fritsch-Carlson cubic Hermite radial monotonicity (R'(r) > 0 strictly everywhere)
+      // so combined warps (e.g. juvenile frame.age=0 + frame.headSize=1.30 => k=1.69) never fold
+      // geometry or invert normals in the transition shell [r0, effR1].
+      const minSpan = k > 1 ? r0 * Math.max(0.5, 1.85 * k * (k - 1)) : r0 * 0.5;
+      const effR1 = Math.max(w.r1, r0 + minSpan);
+      const span = effR1 - r0;
+      const y0 = k * r0;
+      const y1 = effR1;
+      const m0 = k * span;
+      const m1 = span;
       return (p) => {
         const dx = p[0] - c[0];
         const dy = p[1] - c[1];
         const dz = p[2] - c[2];
         const r = Math.hypot(dx, dy, dz);
-        const f = 1 + (k - 1) * (1 - smoothstep(r0, r1, r));
+        if (r <= 1e-10) return [c[0], c[1], c[2]];
+        if (r <= r0) {
+          return [c[0] + dx * k, c[1] + dy * k, c[2] + dz * k];
+        }
+        if (r >= effR1) {
+          return [p[0], p[1], p[2]];
+        }
+        const u = (r - r0) / span;
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1;
+        const h10 = u3 - 2 * u2 + u;
+        const h01 = -2 * u3 + 3 * u2;
+        const h11 = u3 - u2;
+        const R = h00 * y0 + h10 * m0 + h01 * y1 + h11 * m1;
+        const f = R / r;
         return [c[0] + dx * f, c[1] + dy * f, c[2] + dz * f];
       };
     }

@@ -32,6 +32,7 @@ import {
   type DataTexture,
   type Material,
   type Mesh,
+  type Texture,
 } from 'three';
 import {
   buildParacritterManifest,
@@ -53,7 +54,7 @@ import {
   type EvaluatedCritterPatternMasks,
   type PatternBakeMode,
 } from './coat/index.js';
-import { exportCritterGLB, type CritterGLBExportOptions } from './export.js';
+import { encodeRgbaToPng, exportCritterGLB, type CritterGLBExportOptions } from './export.js';
 import { getSpeciesKernel, type SpeciesKernel, type SpeciesKernelCapabilities } from './kernel/species-kernel.js';
 import type {
   CritterConformanceLevel,
@@ -85,6 +86,7 @@ import {
 } from './recipes.js';
 import {
   applyCritterLifeControls,
+  clearCritterLifeDeltas,
   createDefaultCritterLifeState,
   resolveCritterLifeState,
   type CritterLifeApplyResult,
@@ -333,6 +335,56 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   let manifest!: CritterManifest;
   let buildGeneration = 0;
   let disposed = false;
+  let appliedLifeDeltas = new Map<string, Quaternion>();
+  let baseSkinTexture: Texture | null = null;
+
+  function clearAppliedLifeDeltasInternal(): void {
+    if (appliedLifeDeltas.size === 0) return;
+    clearCritterLifeDeltas(rig, appliedLifeDeltas);
+    appliedLifeDeltas.clear();
+  }
+
+  function extractBaseTextureRgba(tex: Texture | null): { width: number; height: number; rgba: Uint8Array } | null {
+    if (!tex) return null;
+    const img = tex.image as
+      | { width?: number; height?: number; data?: ArrayBufferView }
+      | HTMLImageElement
+      | HTMLCanvasElement
+      | ImageBitmap
+      | undefined;
+    if (!img) return null;
+    const w = Number((img as { width?: number }).width || 0);
+    const h = Number((img as { height?: number }).height || 0);
+    if (w <= 0 || h <= 0) return null;
+
+    // Headless & browser DataTexture / raw RGBA buffer
+    const rawData = (img as { data?: ArrayBufferView }).data;
+    if (rawData && rawData.byteLength >= w * h * 4) {
+      return {
+        width: w,
+        height: h,
+        rgba: Uint8Array.from(new Uint8Array(rawData.buffer, rawData.byteOffset, w * h * 4)),
+      };
+    }
+
+    // Browser HTMLImageElement / HTMLCanvasElement / ImageBitmap
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        try {
+          ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+          const id = ctx.getImageData(0, 0, w, h);
+          return { width: w, height: h, rgba: Uint8Array.from(id.data) };
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
 
   function applyVarietyMaterial(material: MeshStandardMaterial, p: CritterParams): void {
     // Modulate ONLY the base albedo factor — never alter emissive / emissiveMap / emissiveIntensity
@@ -363,6 +415,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   ): { group: Group; meshMap: Record<string, Mesh> } {
     const geom = kernel.buildSkinGeometry(curMorph, curRig.fitted, curParams, curQuality);
     const maps = kernel.resolveSkinMaps?.(curParams, curMorph) ?? null;
+    baseSkinTexture = maps?.map ?? null;
     if (maps?.map && kernel.capabilities.paint.sampler === 'nearest') {
       maps.map.minFilter = NearestFilter;
       maps.map.magFilter = NearestFilter;
@@ -747,6 +800,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     activeKernel = nextKernel;
     params = nextParams;
     quality = nextQuality;
+    appliedLifeDeltas.clear();
 
     morph = activeKernel.evaluateMorph(params, { quality });
     const fitted = activeKernel.fitSkeleton(morph, params);
@@ -776,6 +830,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
   /** Same-species refit when anatomy/quality sliders change without switching species. */
   function refitSameSpecies(nextParams: CritterParams, nextQuality: CritterQuality): void {
+    clearAppliedLifeDeltasInternal();
     const savedPose = captureCurrentPose();
     params = nextParams;
     quality = nextQuality;
@@ -794,6 +849,13 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     landmarkBindings = buildLandmarkBindings(morph, rig);
     manifest = buildManifestForCurrentState();
     applyCapturedPose(savedPose);
+    if (hasActiveLifeControls(lifeState)) {
+      const res = applyCritterLifeControls(rig, lifeState, {
+        boneMap: activeKernel.capabilities.boneMap,
+        mode: activeAction ? 'additive' : 'fromRest',
+      });
+      appliedLifeDeltas = new Map(res.appliedDeltas);
+    }
     root.updateMatrixWorld(true);
   }
 
@@ -804,6 +866,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   }
 
   function restoreRestPoseInternal(): void {
+    appliedLifeDeltas.clear();
     for (const [name, bone] of rig.bonesByName.entries()) {
       const rp = rig.restLocalPos.get(name);
       const rq = rig.restLocalQuat.get(name);
@@ -876,7 +939,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   // Initial build
   fullBuildForSpecies(activeKernel, params, quality, options.clips, options.clipMeta);
   if (hasActiveLifeControls(lifeState)) {
-    applyCritterLifeControls(rig, lifeState, {
+    const initLifeRes = applyCritterLifeControls(rig, lifeState, {
       boneMap: activeKernel.capabilities.boneMap,
       carriage: {
         headCarriage: params['motion.headCarriage'],
@@ -885,6 +948,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       },
       mode: 'fromRest',
     });
+    appliedLifeDeltas = new Map(initLifeRes.appliedDeltas);
   }
 
   const api: CritterModel = {
@@ -963,24 +1027,36 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     },
 
     setLifeControls(patch, lifeOptions) {
+      // Remove any previously applied life delta before re-applying so unkeyed bones never accumulate
+      // across calls and zeroing a control cleanly restores the underlying pose (R11910-3).
+      clearAppliedLifeDeltasInternal();
       lifeState = resolveCritterLifeState(lifeState, patch);
-      return applyCritterLifeControls(rig, lifeState, {
+      const mode = lifeOptions?.mode ?? (activeAction ? 'additive' : 'fromRest');
+      const res = applyCritterLifeControls(rig, lifeState, {
         boneMap: activeKernel.capabilities.boneMap,
-        carriage: {
-          headCarriage: params['motion.headCarriage'],
-          earAlertness: params['motion.earAlertness'],
-          tailCarriage: params['motion.tailCarriage'],
-        },
-        mode: lifeOptions?.mode ?? (activeAction ? 'additive' : 'fromRest'),
+        carriage:
+          mode === 'fromRest'
+            ? {
+                headCarriage: params['motion.headCarriage'],
+                earAlertness: params['motion.earAlertness'],
+                tailCarriage: params['motion.tailCarriage'],
+              }
+            : undefined,
+        mode,
       });
+      appliedLifeDeltas = new Map(res.appliedDeltas);
+      return res;
     },
 
     resetLifeControls() {
+      clearAppliedLifeDeltasInternal();
       lifeState = createDefaultCritterLifeState();
-      applyCritterLifeControls(rig, lifeState, {
-        boneMap: activeKernel.capabilities.boneMap,
-        mode: 'fromRest',
-      });
+      if (!activeAction) {
+        applyCritterLifeControls(rig, lifeState, {
+          boneMap: activeKernel.capabilities.boneMap,
+          mode: 'fromRest',
+        });
+      }
     },
 
     evaluatePatternMasks(patOpts = {}) {
@@ -1102,6 +1178,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       const bone = rig.bonesByName.get(boneName);
       const restQ = rig.restLocalQuat.get(boneName);
       if (!bone || !restQ) return false;
+      appliedLifeDeltas.delete(boneName);
       const deltaQ = new Quaternion().setFromEuler(
         new Euler(
           eulerDeg[0] * DEG_TO_RAD,
@@ -1184,8 +1261,16 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       activeAction = action;
       if (typeof playOptions.time === 'number' && Number.isFinite(playOptions.time)) {
         mixer.setTime(playOptions.time);
-        applyOptionalRules();
-        root.updateMatrixWorld(true);
+        if (hasActiveLifeControls(lifeState)) {
+          const res = applyCritterLifeControls(rig, lifeState, {
+            boneMap: activeKernel.capabilities.boneMap,
+            mode: 'additive',
+          });
+          appliedLifeDeltas = new Map(res.appliedDeltas);
+        } else {
+          applyOptionalRules();
+          root.updateMatrixWorld(true);
+        }
       }
       return true;
     },
@@ -1201,12 +1286,16 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
     updateAnimation(deltaSec) {
       if (!activeAction) return;
+      // Undo the previous frame's life deltas before stepping the mixer so unkeyed bones stay at
+      // their clean base pose instead of accumulating life rotations across frames (R11910-3).
+      clearAppliedLifeDeltasInternal();
       mixer.update(deltaSec);
       if (hasActiveLifeControls(lifeState)) {
-        applyCritterLifeControls(rig, lifeState, {
+        const res = applyCritterLifeControls(rig, lifeState, {
           boneMap: activeKernel.capabilities.boneMap,
           mode: 'additive',
         });
+        appliedLifeDeltas = new Map(res.appliedDeltas);
       } else {
         applyOptionalRules();
         root.updateMatrixWorld(true);
@@ -1241,6 +1330,42 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       const userPrepare = exportOptions.prepareExportRoot;
       const exportAnimations = exportOptions.animations ?? [...clips.values()];
 
+      // Layer 4 default export path (R11910-1): bake configured coat pattern/markings over the
+      // species' base paint into a standard RGBA8 PNG albedo texture bound on the exported PBR
+      // material (works identically in browser and headless Node without requiring applyPreview).
+      let bakedBaseColorPng = exportOptions.bakedBaseColorPng;
+      let bakedBaseColorMaterialName = exportOptions.bakedBaseColorMaterialName;
+      const hasMarkings = Boolean(
+        exportOptions.patternMarkings &&
+          ((exportOptions.patternMarkings.blaze ?? 0) > 1e-4 ||
+            (exportOptions.patternMarkings.socks ?? 0) > 1e-4 ||
+            (exportOptions.patternMarkings.dorsalStripe ?? 0) > 1e-4),
+      );
+      const patternActive = params['coat.pattern'] !== 'solid' || hasMarkings;
+      const shouldBakePattern =
+        !bakedBaseColorPng &&
+        exportOptions.bakePattern !== false &&
+        (exportOptions.bakePattern === true || patternActive);
+      if (shouldBakePattern) {
+        const skinMesh = meshes['body.skin'];
+        const mat = skinMesh?.material instanceof MeshStandardMaterial ? skinMesh.material : null;
+        const baseTex = extractBaseTextureRgba(baseSkinTexture);
+        const targetW = exportOptions.patternWidth ?? baseTex?.width ?? 512;
+        const targetH = exportOptions.patternHeight ?? baseTex?.height ?? 512;
+        const baked = api.bakePatternTexture({
+          width: targetW,
+          height: targetH,
+          baseRgba: baseTex && baseTex.width === targetW && baseTex.height === targetH ? baseTex.rgba : null,
+          mode: 'per-texel',
+          gutterPx: 3,
+          markings: exportOptions.patternMarkings,
+          seed: exportOptions.patternSeed,
+          applyPreview: false,
+        });
+        bakedBaseColorPng = encodeRgbaToPng(baked.rgba, baked.width, baked.height);
+        bakedBaseColorMaterialName = mat?.name || `${activeKernel.id}.coat`;
+      }
+
       // Export strictly from an isolated scene clone so overlapping exports never mutate live
       // bone transforms (pose/translations/scales) or live SkinnedMesh geometry.
       return await exportCritterGLB(
@@ -1258,6 +1383,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         {
           ...exportOptions,
           animations: exportAnimations,
+          bakedBaseColorPng,
+          bakedBaseColorMaterialName,
+          baseColorNearest:
+            exportOptions.baseColorNearest ?? activeKernel.capabilities.paint.sampler === 'nearest',
           prepareExportRoot: (exportRoot) => {
             if (poseMode === 'rest') {
               const clonedBonesByName = new Map<string, Bone>();

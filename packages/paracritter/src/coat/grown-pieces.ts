@@ -10,7 +10,13 @@
  *   and zero UV chart disruption on the base body.
  */
 import type { Vector3Tuple } from 'three';
-import type { CritterBoneSpec, CritterRegionId, SpeciesPack } from '../kernel/types.js';
+import type {
+  CritterBoneSpec,
+  CritterQuality,
+  CritterRegionId,
+  SpeciesLodMesh,
+  SpeciesPack,
+} from '../kernel/types.js';
 
 export type GrownPieceKind = 'ruff' | 'crest' | 'mane';
 
@@ -221,13 +227,12 @@ export function attachGrownPiecesToSpeciesPack(
   const extraRegions: number[] = [];
   const extraSkinIdx4: number[] = [];
   const extraSkinW4: number[] = [];
-  const extraTri: number[] = [];
-  const extraSkinTri: number[] = [];
-  const extraUvMap: number[] = [];
+  const extraSkinIdx8: number[] = [];
+  const extraSkinW8: number[] = [];
+  const extraLocalTri: number[] = [];
 
   const facingSign = pack.restPose?.facing === '-Z' ? -1 : 1;
-  let curSkinVert = pack.skinVerts;
-  let curRenderVert = pack.renderVerts;
+  let extraVertCount = 0;
 
   for (const spec of specs) {
     const groupId = (spec.id?.trim() || spec.kind).toLowerCase();
@@ -323,76 +328,141 @@ export function attachGrownPiecesToSpeciesPack(
         extraRegions.push(regionId);
         extraSkinIdx4.push(newBoneIdx, 0, 0, 0);
         extraSkinW4.push(1, 0, 0, 0);
-        extraUvMap.push(curSkinVert + v);
+        extraSkinIdx8.push(newBoneIdx, 0, 0, 0, 0, 0, 0, 0);
+        extraSkinW8.push(1, 0, 0, 0, 0, 0, 0, 0);
       }
       for (let t = 0; t < leaf.triangles.length; t++) {
-        extraTri.push(curRenderVert + leaf.triangles[t]);
-        extraSkinTri.push(curSkinVert + leaf.triangles[t]);
+        extraLocalTri.push(extraVertCount + leaf.triangles[t]);
       }
-      curSkinVert += localVerts;
-      curRenderVert += localVerts;
+      extraVertCount += localVerts;
     }
   }
 
-  const addedVertices = curSkinVert - pack.skinVerts;
-  const addedTriangles = extraTri.length / 3;
+  const addedVertices = extraVertCount;
+  const addedTriangles = extraLocalTri.length / 3;
 
-  const basePositions = new Float32Array(curSkinVert * 3);
-  basePositions.set(pack.basePositions, 0);
-  basePositions.set(extraPositions, pack.skinVerts * 3);
+  const appendToSurface = (surf: SpeciesLodMesh): SpeciesLodMesh => {
+    const nextSkinVerts = surf.skinVerts + extraVertCount;
+    const nextRenderVerts = surf.renderVerts + extraVertCount;
 
-  const uv = new Float32Array(curRenderVert * 2);
-  uv.set(pack.uv, 0);
-  uv.set(extraUvs, pack.renderVerts * 2);
+    const basePositions = new Float32Array(nextSkinVerts * 3);
+    basePositions.set(surf.basePositions, 0);
+    basePositions.set(extraPositions, surf.skinVerts * 3);
 
-  const regions = new Uint8Array(curSkinVert);
-  regions.set(pack.regions, 0);
-  regions.set(extraRegions, pack.skinVerts);
+    const uv = new Float32Array(nextRenderVerts * 2);
+    uv.set(surf.uv, 0);
+    uv.set(extraUvs, surf.renderVerts * 2);
 
-  const useU32 = curSkinVert > 65535 || curRenderVert > 65535;
-  const uvMap = useU32 ? new Uint32Array(curRenderVert) : new Uint16Array(curRenderVert);
-  uvMap.set(pack.uvMap, 0);
-  uvMap.set(extraUvMap, pack.renderVerts);
+    const regions = new Uint8Array(nextSkinVerts);
+    regions.set(surf.regions, 0);
+    regions.set(extraRegions, surf.skinVerts);
 
-  const tri = useU32
-    ? new Uint32Array(pack.tri.length + extraTri.length)
-    : new Uint16Array(pack.tri.length + extraTri.length);
-  tri.set(pack.tri, 0);
-  tri.set(extraTri, pack.tri.length);
+    const useU32 = nextSkinVerts > 65535 || nextRenderVerts > 65535;
+    const uvMap = useU32 ? new Uint32Array(nextRenderVerts) : new Uint16Array(nextRenderVerts);
+    uvMap.set(surf.uvMap, 0);
+    for (let i = 0; i < extraVertCount; i++) {
+      uvMap[surf.renderVerts + i] = surf.skinVerts + i;
+    }
 
-  const skinTri = useU32
-    ? new Uint32Array(pack.skinTri.length + extraSkinTri.length)
-    : new Uint16Array(pack.skinTri.length + extraSkinTri.length);
-  skinTri.set(pack.skinTri, 0);
-  skinTri.set(extraSkinTri, pack.skinTri.length);
+    const tri = useU32
+      ? new Uint32Array(surf.tri.length + extraLocalTri.length)
+      : new Uint16Array(surf.tri.length + extraLocalTri.length);
+    tri.set(surf.tri, 0);
+    for (let i = 0; i < extraLocalTri.length; i++) {
+      tri[surf.tri.length + i] = surf.renderVerts + extraLocalTri[i];
+    }
 
-  const skinIdx4 = new Uint16Array(curSkinVert * 4);
-  const skinW4 = new Float32Array(curSkinVert * 4);
-  if (pack.skinIdx4 && pack.skinW4) {
-    skinIdx4.set(pack.skinIdx4, 0);
-    skinW4.set(pack.skinW4, 0);
-  } else {
-    for (let v = 0; v < pack.skinVerts; v++) skinW4[v * 4] = 1;
+    const skinTri = useU32
+      ? new Uint32Array(surf.skinTri.length + extraLocalTri.length)
+      : new Uint16Array(surf.skinTri.length + extraLocalTri.length);
+    skinTri.set(surf.skinTri, 0);
+    for (let i = 0; i < extraLocalTri.length; i++) {
+      skinTri[surf.skinTri.length + i] = surf.skinVerts + extraLocalTri[i];
+    }
+
+    let skinIdx4: Uint16Array | undefined;
+    let skinW4: Float32Array | undefined;
+    if (surf.skinIdx4 && surf.skinW4) {
+      skinIdx4 = new Uint16Array(nextSkinVerts * 4);
+      skinW4 = new Float32Array(nextSkinVerts * 4);
+      skinIdx4.set(surf.skinIdx4, 0);
+      skinW4.set(surf.skinW4, 0);
+      skinIdx4.set(extraSkinIdx4, surf.skinVerts * 4);
+      skinW4.set(extraSkinW4, surf.skinVerts * 4);
+    } else if (!surf.skinIdx8 || !surf.skinW8) {
+      skinIdx4 = new Uint16Array(nextSkinVerts * 4);
+      skinW4 = new Float32Array(nextSkinVerts * 4);
+      for (let v = 0; v < surf.skinVerts; v++) skinW4[v * 4] = 1;
+      skinIdx4.set(extraSkinIdx4, surf.skinVerts * 4);
+      skinW4.set(extraSkinW4, surf.skinVerts * 4);
+    }
+
+    let skinIdx8: Uint16Array | undefined;
+    let skinW8: Float32Array | undefined;
+    if (surf.skinIdx8 && surf.skinW8) {
+      skinIdx8 = new Uint16Array(nextSkinVerts * 8);
+      skinW8 = new Float32Array(nextSkinVerts * 8);
+      skinIdx8.set(surf.skinIdx8, 0);
+      skinW8.set(surf.skinW8, 0);
+      skinIdx8.set(extraSkinIdx8, surf.skinVerts * 8);
+      skinW8.set(extraSkinW8, surf.skinVerts * 8);
+    }
+
+    return {
+      skinVerts: nextSkinVerts,
+      renderVerts: nextRenderVerts,
+      basePositions,
+      uvMap,
+      uv,
+      tri,
+      skinTri,
+      regions,
+      ...(skinIdx4 && skinW4 ? { skinIdx4, skinW4 } : {}),
+      ...(skinIdx8 && skinW8 ? { skinIdx8, skinW8 } : {}),
+    };
+  };
+
+  const nextBase = appendToSurface({
+    skinVerts: pack.skinVerts,
+    renderVerts: pack.renderVerts,
+    basePositions: pack.basePositions,
+    uvMap: pack.uvMap,
+    uv: pack.uv,
+    tri: pack.tri,
+    skinTri: pack.skinTri,
+    regions: pack.regions,
+    skinIdx4: pack.skinIdx4,
+    skinW4: pack.skinW4,
+    skinIdx8: pack.skinIdx8,
+    skinW8: pack.skinW8,
+  });
+
+  let nextLods: Partial<Record<CritterQuality, SpeciesLodMesh>> | undefined;
+  if (pack.lods) {
+    nextLods = {};
+    for (const [q, lodSurf] of Object.entries(pack.lods) as Array<[CritterQuality, SpeciesLodMesh | undefined]>) {
+      if (lodSurf) {
+        nextLods[q] = appendToSurface(lodSurf);
+      }
+    }
   }
-  skinIdx4.set(extraSkinIdx4, pack.skinVerts * 4);
-  skinW4.set(extraSkinW4, pack.skinVerts * 4);
 
   const nextPack: SpeciesPack = {
     ...pack,
-    skinVerts: curSkinVert,
-    renderVerts: curRenderVert,
-    basePositions,
-    uvMap,
-    uv,
-    tri,
-    skinTri,
-    regions,
+    skinVerts: nextBase.skinVerts,
+    renderVerts: nextBase.renderVerts,
+    basePositions: nextBase.basePositions,
+    uvMap: nextBase.uvMap,
+    uv: nextBase.uv,
+    tri: nextBase.tri,
+    skinTri: nextBase.skinTri,
+    regions: nextBase.regions,
     bones: nextBones,
-    skinIdx4,
-    skinW4,
-    skinIdx8: undefined,
-    skinW8: undefined,
-    lods: undefined,
+    skinIdx4: nextBase.skinIdx4,
+    skinW4: nextBase.skinW4,
+    skinIdx8: nextBase.skinIdx8,
+    skinW8: nextBase.skinW8,
+    lods: nextLods,
     coatSurface: {
       sculptedSurface: pack.coatSurface?.sculptedSurface ?? true,
       grownPieces: [...addedGroupIds],

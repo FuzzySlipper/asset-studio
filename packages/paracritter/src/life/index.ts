@@ -1,5 +1,6 @@
 export {
   applyCritterLifeControls,
+  clearCritterLifeDeltas,
   createDefaultCritterLifeState,
   resolveCritterLifeState,
   type ApplyCritterLifeOptions,

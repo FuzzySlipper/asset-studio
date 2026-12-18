@@ -6,20 +6,217 @@
  * (using `@asset-studio/motion`'s `patchGlbExtras`), with optional top-4 skin-weight
  * quantization for Rusty Engine admission.
  */
+import { zlibSync } from 'fflate';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { clone as cloneSkeletonScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   AnimationClip,
   BufferAttribute,
+  MeshStandardMaterial,
   PropertyBinding,
   type BufferGeometry,
+  type Material,
+  type Mesh,
   type Object3D,
   type Skeleton,
   type SkinnedMesh,
 } from 'three';
 import { patchGlbExtras } from '@asset-studio/motion';
+import type { CoatMarkingOverlays } from './coat/patterns.js';
 import type { CritterManifest } from './kernel/types.js';
 import type { CritterRecipe } from './recipes.js';
+
+// Precomputed IEEE 802.3 CRC32 table for pure-TS RGBA8 PNG encoding (browser + headless Node).
+const PNG_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function pngCrc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = PNG_CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length, false);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const crc = pngCrc32(out.subarray(4, 8 + data.length));
+  dv.setUint32(8 + data.length, crc, false);
+  return out;
+}
+
+/**
+ * Pure-TS RGBA8 PNG encoder (zero DOM/canvas dependency; works identically in browser & headless Node).
+ */
+export function encodeRgbaToPng(
+  rgba: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+): Uint8Array {
+  const w = Math.max(1, Math.round(width));
+  const h = Math.max(1, Math.round(height));
+  const stride = w * 4;
+  const raw = new Uint8Array(h * (1 + stride));
+  for (let y = 0; y < h; y++) {
+    const dstOff = y * (1 + stride);
+    raw[dstOff] = 0; // filter type 0 (None)
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), dstOff + 1);
+  }
+  const compressed = zlibSync(raw, { level: 6 });
+
+  const ihdrData = new Uint8Array(13);
+  const idv = new DataView(ihdrData.buffer);
+  idv.setUint32(0, w, false);
+  idv.setUint32(4, h, false);
+  ihdrData[8] = 8; // bit depth
+  ihdrData[9] = 6; // color type RGBA
+  ihdrData[10] = 0;
+  ihdrData[11] = 0;
+  ihdrData[12] = 0;
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = makePngChunk('IHDR', ihdrData);
+  const idat = makePngChunk('IDAT', compressed);
+  const iend = makePngChunk('IEND', new Uint8Array(0));
+
+  const out = new Uint8Array(sig.length + ihdr.length + idat.length + iend.length);
+  let off = 0;
+  out.set(sig, off); off += sig.length;
+  out.set(ihdr, off); off += ihdr.length;
+  out.set(idat, off); off += idat.length;
+  out.set(iend, off);
+  return out;
+}
+
+/**
+ * Append an isolated RGBA8 PNG `image` + `texture` + `sampler` to a binary GLB and bind it
+ * to the target PBR material's `baseColorTexture` without overwriting any other image/texture uses.
+ */
+export function embedGlbBaseColorPng(
+  glbBuffer: ArrayBuffer,
+  pngBytes: Uint8Array,
+  options?: { nearest?: boolean; materialName?: string },
+): ArrayBuffer {
+  const view = new DataView(glbBuffer);
+  if (glbBuffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
+    throw new Error('embedGlbBaseColorPng: invalid GLB header');
+  }
+  const declaredLen = view.getUint32(8, true);
+  let jsonBytes: Uint8Array | null = null;
+  let binBytes: Uint8Array = new Uint8Array(0);
+  let offset = 12;
+  while (offset + 8 <= declaredLen) {
+    const chunkLen = view.getUint32(offset, true);
+    const chunkType = view.getUint32(offset + 4, true);
+    offset += 8;
+    if (offset + chunkLen > declaredLen) break;
+    if (chunkType === 0x4e4f534a) {
+      jsonBytes = new Uint8Array(glbBuffer, offset, chunkLen);
+    } else if (chunkType === 0x004e4942) {
+      binBytes = new Uint8Array(glbBuffer, offset, chunkLen);
+    }
+    offset += chunkLen;
+  }
+  if (!jsonBytes) {
+    throw new Error('embedGlbBaseColorPng: missing JSON chunk');
+  }
+
+  const doc = JSON.parse(new TextDecoder().decode(jsonBytes)) as Record<string, unknown>;
+  const buffers = (Array.isArray(doc.buffers) ? doc.buffers : [{ byteLength: binBytes.byteLength }]) as Array<Record<string, unknown>>;
+  const bufferViews = (Array.isArray(doc.bufferViews) ? doc.bufferViews : []) as Array<Record<string, unknown>>;
+  const images = (Array.isArray(doc.images) ? doc.images : []) as Array<Record<string, unknown>>;
+  const samplers = (Array.isArray(doc.samplers) ? doc.samplers : []) as Array<Record<string, unknown>>;
+  const textures = (Array.isArray(doc.textures) ? doc.textures : []) as Array<Record<string, unknown>>;
+  const materials = (Array.isArray(doc.materials) ? doc.materials : []) as Array<Record<string, unknown>>;
+
+  const alignedOff = (binBytes.byteLength + 3) & ~3;
+  const newBinLen = (alignedOff + pngBytes.byteLength + 3) & ~3;
+  const newBin = new Uint8Array(newBinLen);
+  newBin.set(binBytes, 0);
+  newBin.set(pngBytes, alignedOff);
+
+  const bvIdx = bufferViews.length;
+  bufferViews.push({
+    buffer: 0,
+    byteOffset: alignedOff,
+    byteLength: pngBytes.byteLength,
+  });
+  buffers[0] = { ...(buffers[0] ?? {}), byteLength: newBinLen };
+
+  const imgIdx = images.length;
+  images.push({
+    bufferView: bvIdx,
+    mimeType: 'image/png',
+  });
+
+  const samplerIdx = samplers.length;
+  samplers.push(
+    options?.nearest
+      ? { magFilter: 9728, minFilter: 9728, wrapS: 10497, wrapT: 10497 }
+      : { magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 },
+  );
+
+  const texIdx = textures.length;
+  textures.push({
+    source: imgIdx,
+    sampler: samplerIdx,
+  });
+
+  // Select target material by optional name, else first material
+  let targetMatIdx = 0;
+  if (options?.materialName) {
+    const named = materials.findIndex((m) => m.name === options.materialName);
+    if (named >= 0) targetMatIdx = named;
+  }
+  if (materials.length === 0) {
+    materials.push({ name: options?.materialName ?? 'coat', pbrMetallicRoughness: {} });
+  }
+  const mat = materials[targetMatIdx];
+  const pbr = (mat.pbrMetallicRoughness && typeof mat.pbrMetallicRoughness === 'object'
+    ? mat.pbrMetallicRoughness
+    : {}) as Record<string, unknown>;
+  pbr.baseColorTexture = { index: texIdx };
+  mat.pbrMetallicRoughness = pbr;
+
+  doc.buffers = buffers;
+  doc.bufferViews = bufferViews;
+  doc.images = images;
+  doc.samplers = samplers;
+  doc.textures = textures;
+  doc.materials = materials;
+
+  const newJsonRaw = new TextEncoder().encode(JSON.stringify(doc));
+  const jsonPadLen = (newJsonRaw.byteLength + 3) & ~3;
+  const totalLen = 12 + 8 + jsonPadLen + 8 + newBinLen;
+  const out = new ArrayBuffer(totalLen);
+  const outView = new DataView(out);
+  const outBytes = new Uint8Array(out);
+  outView.setUint32(0, 0x46546c67, true);
+  outView.setUint32(4, 2, true);
+  outView.setUint32(8, totalLen, true);
+  outView.setUint32(12, jsonPadLen, true);
+  outView.setUint32(16, 0x4e4f534a, true);
+  outBytes.set(newJsonRaw, 20);
+  for (let i = newJsonRaw.byteLength; i < jsonPadLen; i++) outBytes[20 + i] = 0x20;
+  const binHdr = 20 + jsonPadLen;
+  outView.setUint32(binHdr, newBinLen, true);
+  outView.setUint32(binHdr + 4, 0x004e4942, true);
+  outBytes.set(newBin, binHdr + 8);
+  return out;
+}
 
 export interface CritterGLBExportOptions {
   /** Animation clips to embed (defaults to all clips registered on the CritterModel). */
@@ -38,6 +235,26 @@ export interface CritterGLBExportOptions {
    * animations and `audit-glb`) or freeze the current live pose (`'current'`).
    */
   poseMode?: 'rest' | 'current';
+  /**
+   * Whether to automatically bake configured Layer 4 coat patterns into the exported PBR
+   * `baseColorTexture` (default `true` whenever a non-solid pattern or marking overlay is active;
+   * pass `false` to skip automatic pattern baking).
+   */
+  bakePattern?: boolean;
+  /** Optional texture width for automatic export pattern baking (defaults to base paint width or `512`). */
+  patternWidth?: number;
+  /** Optional texture height for automatic export pattern baking (defaults to base paint height or `512`). */
+  patternHeight?: number;
+  /** Optional composable marking overlays (`blaze`, `socks`, `dorsalStripe`) for export pattern baking. */
+  patternMarkings?: CoatMarkingOverlays;
+  /** Optional pattern RNG seed override (defaults to active recipe's `pattern` seed or `1`). */
+  patternSeed?: number;
+  /** Internal: pre-encoded RGBA8 PNG bytes to bind as the exported coat `baseColorTexture`. */
+  bakedBaseColorPng?: Uint8Array;
+  /** Internal: target material name for `bakedBaseColorPng`. */
+  bakedBaseColorMaterialName?: string;
+  /** Internal: set NEAREST sampler filtering when embedding `bakedBaseColorPng`. */
+  baseColorNearest?: boolean;
   /** Optional additional key/value metadata merged into glTF `asset.extras`. */
   assetExtras?: Record<string, unknown>;
   /**
@@ -203,13 +420,17 @@ export async function exportCritterGLB(
   const exportAnimations = remapAnimationsForClone(options.animations ?? [], uuidMap);
   const tempGeoms: BufferGeometry[] = [];
   const tempSkeletons: Skeleton[] = [];
+  const tempMats: Material[] = [];
 
   const cleanup = () => {
     for (const g of tempGeoms) g.dispose();
     for (const s of tempSkeletons) s.dispose();
+    for (const m of tempMats) m.dispose();
   };
 
   let rawGlb: ArrayBuffer;
+  let finalBakedPng = options.bakedBaseColorPng;
+  let finalBakedMatName = options.bakedBaseColorMaterialName;
   try {
     // Isolate boneInverses arrays on cloned skeletons and collect them for disposal
     exportRoot.traverse((obj) => {
@@ -221,6 +442,46 @@ export async function exportCritterGLB(
 
     if (options.prepareExportRoot) {
       options.prepareExportRoot(exportRoot);
+    }
+
+    // Isolate materials whose baseColorTexture will be embedded via pure-TS PNG encoding
+    // (prevents duplicate texture serialization in browser and avoids GLTFExporter's
+    // `document.createElement('canvas')` crash on DataTexture maps in headless Node).
+    const headlessNoDom = typeof document === 'undefined';
+    if (finalBakedPng || headlessNoDom) {
+      exportRoot.traverse((obj) => {
+        const mesh = obj as Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+        const replaceOne = (mat: Material): Material => {
+          if (!(mat instanceof MeshStandardMaterial) || !mat.map) return mat;
+          const matchesTarget =
+            !finalBakedMatName || mat.name === finalBakedMatName || mesh.name === 'body.skin';
+          if (finalBakedPng && matchesTarget) {
+            const cloned = mat.clone();
+            cloned.map = null;
+            tempMats.push(cloned);
+            return cloned;
+          }
+          if (headlessNoDom && !finalBakedPng) {
+            const img = mat.map.image as { width?: number; height?: number; data?: ArrayBufferView } | undefined;
+            if (img?.data && img.width && img.height && img.data.byteLength >= img.width * img.height * 4) {
+              const rawBytes = new Uint8Array(img.data.buffer, img.data.byteOffset, img.width * img.height * 4);
+              finalBakedPng = encodeRgbaToPng(rawBytes, img.width, img.height);
+              finalBakedMatName = mat.name || undefined;
+              const cloned = mat.clone();
+              cloned.map = null;
+              tempMats.push(cloned);
+              return cloned;
+            }
+          }
+          return mat;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(replaceOne);
+        } else {
+          mesh.material = replaceOne(mesh.material);
+        }
+      });
     }
 
     const maxWeights = options.maxWeights ?? 4;
@@ -299,7 +560,14 @@ export async function exportCritterGLB(
     ...(options.assetExtras ?? {}),
   };
 
-  return patchGlbExtras(rawGlb, { assetExtras });
+  const patched = patchGlbExtras(rawGlb, { assetExtras });
+  if (finalBakedPng && finalBakedPng.byteLength > 0) {
+    return embedGlbBaseColorPng(patched, finalBakedPng, {
+      nearest: options.baseColorNearest,
+      materialName: finalBakedMatName,
+    });
+  }
+  return patched;
 }
 
 /**

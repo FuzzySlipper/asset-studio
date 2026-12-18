@@ -69,6 +69,30 @@ export interface CritterLifeApplyResult {
   skipped: string[];
   /** Concrete bone names whose local rotation was modified. */
   affectedBones: string[];
+  /** Exact per-bone delta quaternions applied during this pass (used to cleanly undo/re-apply over animation frames). */
+  appliedDeltas: ReadonlyMap<string, Quaternion>;
+}
+
+/**
+ * Undo a previously recorded map of per-bone life delta quaternions (`R11910-3`),
+ * restoring unkeyed or animated joints to their clean base pose before re-sampling or clearing.
+ */
+export function clearCritterLifeDeltas(
+  rig: CritterLiveRig,
+  deltas: ReadonlyMap<string, Quaternion>,
+): void {
+  if (deltas.size === 0) return;
+  const inv = new Quaternion();
+  for (const [boneName, deltaQ] of deltas.entries()) {
+    const bone = rig.bonesByName.get(boneName);
+    if (!bone) continue;
+    inv.copy(deltaQ).invert();
+    bone.quaternion.multiply(inv).normalize();
+  }
+  if (rig.compiledRules) {
+    rig.compiledRules.solve(rig);
+  }
+  rig.rootBone.updateMatrixWorld(true);
 }
 
 export function createDefaultCritterLifeState(): CritterLifeState {
@@ -188,10 +212,15 @@ export function applyCritterLifeControls(
   const applied = new Set<string>();
   const skipped = new Set<string>();
   const affectedBones = new Set<string>();
+  const appliedDeltas = new Map<string, Quaternion>();
   const euler = new Euler(0, 0, 0, 'XYZ');
   const deltaQ = new Quaternion();
 
   const applyEulerDeg = (target: { name: string; bone: Bone }, rxDeg: number, ryDeg: number, rzDeg: number): void => {
+    const hasRotation = Math.abs(rxDeg) > 1e-6 || Math.abs(ryDeg) > 1e-6 || Math.abs(rzDeg) > 1e-6;
+    if (mode === 'additive' && !hasRotation) {
+      return;
+    }
     euler.set(rxDeg * DEG_TO_RAD, ryDeg * DEG_TO_RAD, rzDeg * DEG_TO_RAD, 'XYZ');
     deltaQ.setFromEuler(euler);
     if (mode === 'fromRest') {
@@ -201,8 +230,18 @@ export function applyCritterLifeControls(
       } else {
         target.bone.quaternion.multiply(deltaQ).normalize();
       }
+      if (hasRotation) {
+        appliedDeltas.set(target.name, deltaQ.clone());
+      } else {
+        appliedDeltas.delete(target.name);
+      }
     } else {
       target.bone.quaternion.multiply(deltaQ).normalize();
+      const prev = appliedDeltas.get(target.name);
+      appliedDeltas.set(
+        target.name,
+        prev ? prev.clone().multiply(deltaQ).normalize() : deltaQ.clone(),
+      );
     }
     affectedBones.add(target.name);
   };
@@ -221,30 +260,32 @@ export function applyCritterLifeControls(
   // 2. Ears (`ear_01_l`, `ear_01_r`): flatten + twitch + resting earAlertness
   const earL = findBone('ear_01_l', 'ear_l');
   const earR = findBone('ear_01_r', 'ear_r');
-  const earAlertness = carriage?.earAlertness !== undefined ? clamp(carriage.earAlertness, 0, 1) : 0.6;
-  const alertnessPin = (1 - earAlertness) * 14; // relaxed ears tilt gently back
+  const alertnessPin =
+    carriage?.earAlertness !== undefined ? (1 - clamp(carriage.earAlertness, 0, 1)) * 14 : 0;
   const hasEarRequest =
     state.earFlatten > EPS ||
     Math.abs(state.earTwitchL) > EPS ||
     Math.abs(state.earTwitchR) > EPS;
   if (earL || earR) {
-    const flattenPitch = -(state.earFlatten * 48 + alertnessPin);
-    const flattenRoll = state.earFlatten * 22;
-    if (earL) {
-      applyEulerDeg(
-        earL,
-        flattenPitch - Math.abs(state.earTwitchL) * 6,
-        state.earTwitchL * 24,
-        flattenRoll + state.earTwitchL * 14,
-      );
-    }
-    if (earR) {
-      applyEulerDeg(
-        earR,
-        flattenPitch - Math.abs(state.earTwitchR) * 6,
-        -state.earTwitchR * 24,
-        -(flattenRoll + state.earTwitchR * 14),
-      );
+    if (hasEarRequest || alertnessPin > EPS || mode === 'fromRest') {
+      const flattenPitch = -(state.earFlatten * 48 + alertnessPin);
+      const flattenRoll = state.earFlatten * 22;
+      if (earL) {
+        applyEulerDeg(
+          earL,
+          flattenPitch - Math.abs(state.earTwitchL) * 6,
+          state.earTwitchL * 24,
+          flattenRoll + state.earTwitchL * 14,
+        );
+      }
+      if (earR) {
+        applyEulerDeg(
+          earR,
+          flattenPitch - Math.abs(state.earTwitchR) * 6,
+          -state.earTwitchR * 24,
+          -(flattenRoll + state.earTwitchR * 14),
+        );
+      }
     }
     if (state.earFlatten > EPS) applied.add('earFlatten');
     if (Math.abs(state.earTwitchL) > EPS || Math.abs(state.earTwitchR) > EPS) applied.add('earTwitch');
@@ -327,5 +368,6 @@ export function applyCritterLifeControls(
     applied: [...applied],
     skipped: [...skipped],
     affectedBones: [...affectedBones],
+    appliedDeltas,
   };
 }
