@@ -160,6 +160,21 @@ importers:
         specifier: 0.187.0
         version: 0.187.0
 
+  packages/paracritter:
+    dependencies:
+      '@asset-studio/motion':
+        specifier: workspace:*
+        version: link:../motion
+      '@asset-studio/paracritter-data':
+        specifier: workspace:*
+        version: link:../paracritter-data
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
+      three:
+        specifier: 0.187.0
+        version: 0.187.0
+
   packages/paracritter-data: {}
 
   packages/parahuman:

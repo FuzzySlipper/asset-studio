@@ -1,0 +1,968 @@
+/**
+ * `CritterModel` and `createCritter()` — species-agnostic live creature instance.
+ *
+ * Key invariants:
+ * - Requires an explicitly registered `SpeciesKernel` (`params['frame.species']` or `options.species`
+ *   or `options.recipe.species`); never falls back to a synthetic default body.
+ * - **Species change rebuilds the model:** changing `frame.species` tears down and disposes the
+ *   previous skeleton, meshes, sockets, mixer, and clip state, then rebuilds cleanly from the new
+ *   `SpeciesKernel` (live in-place species swapping is intentionally deferred).
+ * - **Guarded optional bones & sockets:** posing, rotating, or querying absent optional bones
+ *   (wings, ears, jaw, eyes, hooves, scapula, tail) returns `false`/`null` without throwing.
+ * - **Zero backend leakage:** works identically with clips from any authoring backend or imported GLB.
+ */
+import {
+  AnimationClip,
+  AnimationMixer,
+  Euler,
+  Group,
+  LoopOnce,
+  LoopRepeat,
+  Matrix4,
+  MeshStandardMaterial,
+  Object3D,
+  Quaternion,
+  SkinnedMesh,
+  Vector3,
+  type AnimationAction,
+  type Material,
+  type Mesh,
+} from 'three';
+import {
+  buildParacritterManifest,
+  getRigProfile,
+  measureCreatureSupportMetrics,
+  PARACRITTER_MANIFEST_SCHEMA,
+  type CreatureBakedClipInfo,
+  type CreatureFamilyId,
+  type FootStyleId,
+} from '@asset-studio/motion';
+import { exportCritterGLB, type CritterGLBExportOptions } from './export.js';
+import { getSpeciesKernel, type SpeciesKernel, type SpeciesKernelCapabilities } from './kernel/species-kernel.js';
+import type {
+  CritterConformanceLevel,
+  CritterLiveRig,
+  CritterManifest,
+  CritterManifestAnchorEntry,
+  CritterManifestClipEntry,
+  CritterMorphEvaluation,
+  CritterQuality,
+  CritterRenderPipeline,
+  CritterResolvedAnchor,
+  CritterTopology,
+  SpeciesClipMetadata,
+} from './kernel/types.js';
+import { getContractTackSlots } from './pack/contract-data.js';
+import {
+  createDefaultCritterParams,
+  MATERIAL_ONLY_CRITTER_PARAMS,
+  resolveCritterParams,
+  type CritterParamId,
+  type CritterParams,
+  type SpeciesId,
+} from './params.js';
+import { evaluateCritterRecipe, type CritterRecipe } from './recipes.js';
+import { computeVarietyTintColor } from './utils/tint.js';
+
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+export interface CritterOptions {
+  /** Registered species ID (optional when supplied via `params['frame.species']` or `recipe.species`). */
+  species?: SpeciesId;
+  /** Optional deterministic 4-stream recipe evaluated as the initial parameter baseline. */
+  recipe?: CritterRecipe;
+  /** Semantic parameter overrides layered over defaults (and over `recipe` if both are passed). */
+  params?: Partial<CritterParams>;
+  quality?: CritterQuality;
+  /** Additional contract animation clips registered onto the model on creation. */
+  clips?: readonly AnimationClip[];
+  /** Optional per-clip metadata (loop, plantsFeet, slide-free speed, gait) keyed by clip name. */
+  clipMeta?: Record<string, SpeciesClipMetadata>;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+}
+
+export interface CapturedCritterPose {
+  /** Local Euler deltas (XYZ degrees) relative to rest pose, keyed by bone name. */
+  boneRotationsDeg: Record<string, [number, number, number]>;
+  /** Root local translation delta relative to rest pose (metres). */
+  rootOffsetM: [number, number, number];
+}
+
+export interface PlayClipOptions {
+  loop?: boolean;
+  timeScale?: number;
+  time?: number;
+}
+
+export interface CritterModel {
+  readonly root: Group;
+  readonly species: SpeciesId;
+  readonly kernel: SpeciesKernel;
+  readonly capabilities: SpeciesKernelCapabilities;
+  readonly rigProfile: string;
+  readonly family: string;
+  readonly conformance: CritterConformanceLevel;
+  readonly renderPipeline: CritterRenderPipeline;
+  readonly quality: CritterQuality;
+  readonly params: CritterParams;
+  readonly recipe: CritterRecipe | null;
+  readonly topology: CritterTopology;
+  readonly morph: CritterMorphEvaluation;
+  readonly rig: CritterLiveRig;
+  readonly meshes: Readonly<Record<string, Mesh>>;
+  readonly sockets: Readonly<Record<string, Object3D>>;
+  readonly anchors: Readonly<Record<string, CritterResolvedAnchor>>;
+  readonly manifest: CritterManifest;
+  /** Monotonic counter incremented each time a full species model rebuild executes. */
+  readonly buildGeneration: number;
+
+  set<K extends CritterParamId>(id: K, value: CritterParams[K]): void;
+  update(patch: Partial<CritterParams>): void;
+  applyRecipe(recipe: CritterRecipe): void;
+  setQuality(quality: CritterQuality): void;
+
+  // Guarded bone & socket queries
+  hasBone(boneName: string): boolean;
+  getBoneWorldPosition(boneName: string, target?: Vector3): Vector3 | null;
+  getSocket(slotId: string): Object3D | null;
+  hasLandmark(id: string): boolean;
+  getLandmarkWorld(id: string, target?: Vector3): Vector3;
+  tryGetLandmarkWorld(id: string, target?: Vector3): Vector3 | null;
+
+  // Guarded posing (returns false/null cleanly for absent optional bones)
+  setBoneRotation(boneName: string, eulerDeg: [number, number, number]): boolean;
+  getBoneRotation(boneName: string): [number, number, number] | null;
+  getPose(): CapturedCritterPose;
+  setPose(pose: CapturedCritterPose): void;
+  resetPose(): void;
+
+  // Contract clip playback & headless sampling
+  addClip(clip: AnimationClip, meta?: SpeciesClipMetadata): void;
+  getClip(name: string): AnimationClip | undefined;
+  listClips(): readonly string[];
+  playClip(nameOrClip: string | AnimationClip, options?: PlayClipOptions): boolean;
+  sampleClip(nameOrClip: string | AnimationClip, timeSec: number): boolean;
+  updateAnimation(deltaSec: number): void;
+  stopClip(): void;
+
+  // Export & lifecycle
+  exportGLB(options?: CritterGLBExportOptions): Promise<ArrayBuffer>;
+  serialize(): CritterParams;
+  dispose(): void;
+}
+
+function sanitizeManifestSpeciesId(id: string): string {
+  const clean = id
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || 'creature';
+}
+
+function sanitizeManifestClipId(name: string): string {
+  const clean = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^[_-]+|[_-]+$/g, '');
+  return clean || 'clip';
+}
+
+function resolveDefaultSocketBone(
+  slotExpr: string,
+  bonesByName: ReadonlyMap<string, Object3D>,
+): string | null {
+  const spineNames = [...bonesByName.keys()].filter((n) => /^spine_\d{2}$/.test(n)).sort();
+  const midSpine = spineNames.length > 0 ? spineNames[Math.floor((spineNames.length - 1) / 2)] : null;
+  for (const part of slotExpr.split('|')) {
+    const token = part.trim();
+    if (token === 'mid_spine') {
+      if (midSpine && bonesByName.has(midSpine)) return midSpine;
+      continue;
+    }
+    if (bonesByName.has(token)) return token;
+  }
+  return null;
+}
+
+function disposeMeshResources(meshes: Record<string, Mesh>): void {
+  for (const m of Object.values(meshes)) {
+    m.removeFromParent();
+    m.geometry.dispose();
+    const mats: Material[] = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) mat.dispose();
+  }
+}
+
+/**
+ * Create a live `CritterModel` backed by a registered `SpeciesKernel`.
+ */
+export function createCritter(options: CritterOptions = {}): CritterModel {
+  const settings = {
+    castShadow: options.castShadow ?? true,
+    receiveShadow: options.receiveShadow ?? true,
+  };
+
+  let activeRecipe: CritterRecipe | null = options.recipe ? structuredClone(options.recipe) : null;
+  const recipeEval = activeRecipe ? evaluateCritterRecipe(activeRecipe) : null;
+
+  const initialSpecies = (
+    options.species ??
+    options.params?.['frame.species'] ??
+    activeRecipe?.species ??
+    ''
+  ).trim();
+  if (!initialSpecies) {
+    throw new Error(
+      'createCritter() requires a registered species ID via options.species, options.params["frame.species"], or options.recipe.species (Paracritter has no synthetic default species).',
+    );
+  }
+
+  // Validate kernel exists before resolving params
+  let activeKernel = getSpeciesKernel(initialSpecies);
+  const defaults = createDefaultCritterParams(initialSpecies);
+  const mergedInitial: Partial<CritterParams> = {
+    ...(recipeEval ? recipeEval.params : {}),
+    ...(options.params ?? {}),
+    'frame.species': initialSpecies,
+  };
+  let params = resolveCritterParams(defaults, mergedInitial);
+  let quality: CritterQuality = options.quality ?? 'medium';
+
+  const root = new Group();
+  root.name = 'Paracritter';
+
+  let morph!: CritterMorphEvaluation;
+  let rig!: CritterLiveRig;
+  let bodyGroup!: Group;
+  let meshes: Record<string, Mesh> = {};
+  let sockets: Record<string, Object3D> = {};
+  let landmarkBindings = new Map<string, { bone: Object3D; localOffset: Vector3 }>();
+  let mixer!: AnimationMixer;
+  let activeAction: AnimationAction | null = null;
+  let clips = new Map<string, AnimationClip>();
+  let clipMetaMap = new Map<string, SpeciesClipMetadata>();
+  let manifest!: CritterManifest;
+  let buildGeneration = 0;
+  let disposed = false;
+
+  function applyVarietyMaterial(material: MeshStandardMaterial, p: CritterParams): void {
+    const tint = computeVarietyTintColor(p['coat.tint'], p['coat.brightness'], p['coat.warmth']);
+    material.color.copy(tint);
+    material.needsUpdate = true;
+  }
+
+  function buildBodyMesh(
+    kernel: SpeciesKernel,
+    curMorph: CritterMorphEvaluation,
+    curRig: CritterLiveRig,
+    curParams: CritterParams,
+    curQuality: CritterQuality,
+  ): { group: Group; meshMap: Record<string, Mesh> } {
+    const geom = kernel.buildSkinGeometry(curMorph, curRig.fitted, curParams, curQuality);
+    const maps = kernel.resolveSkinMaps?.(curParams, curMorph) ?? null;
+    const mat = new MeshStandardMaterial({
+      name: `${kernel.id}.coat`,
+      roughness: 0.78,
+      metalness: 0.0,
+      ...(maps?.map ? { map: maps.map } : {}),
+      ...(maps?.normalMap ? { normalMap: maps.normalMap } : {}),
+      ...(maps?.roughnessMap ? { roughnessMap: maps.roughnessMap } : {}),
+    });
+    applyVarietyMaterial(mat, curParams);
+
+    const skinMesh = new SkinnedMesh(geom, mat);
+    skinMesh.name = 'body.skin';
+    skinMesh.castShadow = settings.castShadow;
+    skinMesh.receiveShadow = settings.receiveShadow;
+    skinMesh.bind(curRig.skeleton);
+
+    const group = new Group();
+    group.name = 'ParacritterBody';
+    group.add(skinMesh);
+    return { group, meshMap: { 'body.skin': skinMesh } };
+  }
+
+  function buildLandmarkBindings(
+    curMorph: CritterMorphEvaluation,
+    curRig: CritterLiveRig,
+  ): Map<string, { bone: Object3D; localOffset: Vector3 }> {
+    const bindings = new Map<string, { bone: Object3D; localOffset: Vector3 }>();
+    const spineNames = [...curRig.bonesByName.keys()].filter((n) => /^spine_\d{2}$/.test(n)).sort();
+    const midSpine = spineNames.length > 0 ? spineNames[Math.floor((spineNames.length - 1) / 2)] : 'pelvis';
+    const tailNames = [...curRig.bonesByName.keys()].filter((n) => /^tail_\d{2}$/.test(n)).sort();
+    const neckNames = [...curRig.bonesByName.keys()].filter((n) => /^neck_\d{2}$/.test(n)).sort();
+
+    const boneCandidatesForLandmark = (id: string): readonly string[] => {
+      switch (id) {
+        case 'root': return ['root'];
+        case 'pelvis': return ['pelvis', 'body_01'];
+        case 'spine_mid':
+        case 'back_mid':
+        case 'belly': return [midSpine, 'chest', 'pelvis'];
+        case 'chest':
+        case 'withers': return ['chest', midSpine, 'pelvis'];
+        case 'neck': return [...neckNames.slice(0, 1), 'chest', 'head'];
+        case 'head':
+        case 'crown':
+        case 'snout_tip':
+        case 'head_tip': return ['head'];
+        case 'jaw':
+        case 'jaw_tip': return ['jaw', 'head'];
+        case 'eye_l': return ['eye_l', 'head'];
+        case 'eye_r': return ['eye_r', 'head'];
+        case 'ear_l': return ['ear_01_l', 'head'];
+        case 'ear_r': return ['ear_01_r', 'head'];
+        case 'tail_base': return [...tailNames.slice(0, 1), 'pelvis'];
+        case 'tail_tip': return ['tail_tip', ...tailNames.slice(-1), 'pelvis'];
+        case 'shoulder_l': return ['front_upperarm_l', 'front_scapula_l', 'chest'];
+        case 'shoulder_r': return ['front_upperarm_r', 'front_scapula_r', 'chest'];
+        case 'hip_l': return ['hind_thigh_l', 'pelvis'];
+        case 'hip_r': return ['hind_thigh_r', 'pelvis'];
+        case 'fore_foot_l': return ['front_toe_tip_l', 'front_hoof_l', 'front_paw_l'];
+        case 'fore_foot_r': return ['front_toe_tip_r', 'front_hoof_r', 'front_paw_r'];
+        case 'hind_foot_l': return ['hind_toe_tip_l', 'hind_hoof_l', 'hind_paw_l'];
+        case 'hind_foot_r': return ['hind_toe_tip_r', 'hind_hoof_r', 'hind_paw_r'];
+        case 'wing_root_l': return ['wing_upper_l', 'chest'];
+        case 'wing_root_r': return ['wing_upper_r', 'chest'];
+        case 'wing_tip_l': return ['wing_tip_l', 'wing_hand_l', 'chest'];
+        case 'wing_tip_r': return ['wing_tip_r', 'wing_hand_r', 'chest'];
+        default: return [id];
+      }
+    };
+
+    const invMat = new Matrix4();
+    for (const [id, pt] of Object.entries(curMorph.landmarks)) {
+      let owner: Object3D | null = null;
+      let ownerRestCol: number[] | undefined;
+      for (const cand of boneCandidatesForLandmark(id)) {
+        const b = curRig.bonesByName.get(cand);
+        if (b) {
+          owner = b;
+          ownerRestCol = curRig.restWorldCol.get(cand);
+          break;
+        }
+      }
+      if (owner && ownerRestCol) {
+        invMat.fromArray(ownerRestCol).invert();
+        const localOffset = new Vector3(pt[0], pt[1], pt[2]).applyMatrix4(invMat);
+        bindings.set(id, { bone: owner, localOffset });
+      } else {
+        bindings.set(id, { bone: root, localOffset: new Vector3(pt[0], pt[1], pt[2]) });
+      }
+    }
+    return bindings;
+  }
+
+  function rebuildSockets(curMorph: CritterMorphEvaluation, curRig: CritterLiveRig): Record<string, Object3D> {
+    // Detach any old sockets cleanly
+    for (const s of Object.values(sockets)) s.removeFromParent();
+
+    const nextSockets: Record<string, Object3D> = {};
+    const addSocket = (id: string, boneName: string, localPos: [number, number, number], localRot?: [number, number, number, number]) => {
+      const bone = curRig.bonesByName.get(boneName);
+      if (!bone) return; // guarded optional bone
+      const obj = new Object3D();
+      obj.name = `socket.${id}`;
+      obj.position.set(localPos[0], localPos[1], localPos[2]);
+      if (localRot) obj.quaternion.set(localRot[0], localRot[1], localRot[2], localRot[3]).normalize();
+      obj.userData.slotId = id;
+      obj.userData.attachBone = boneName;
+      bone.add(obj);
+      nextSockets[id] = obj;
+    };
+
+    // 1. Explicit resolved anchors from SpeciesPack (landmark formulas / local offsets)
+    for (const anchor of Object.values(curMorph.anchors)) {
+      addSocket(anchor.id, anchor.bone, anchor.localPosition, anchor.localRotation);
+    }
+
+    // 2. Canonical contract tack slots whose default bone exists on this species (skip if already placed by anchor)
+    const contractSlots = getContractTackSlots();
+    for (const [slotId, def] of Object.entries(contractSlots)) {
+      if (nextSockets[slotId]) continue;
+      const boneName = resolveDefaultSocketBone(def.defaultBoneSlot, curRig.bonesByName);
+      if (boneName) {
+        addSocket(slotId, boneName, [0, 0, 0]);
+      }
+    }
+
+    // 3. Core bone convenience sockets (head, chest, pelvis) strictly when present
+    for (const coreName of ['head', 'chest', 'pelvis'] as const) {
+      if (!nextSockets[coreName] && curRig.bonesByName.has(coreName)) {
+        addSocket(coreName, coreName, [0, 0, 0]);
+      }
+    }
+
+    return nextSockets;
+  }
+
+  function buildManifestForCurrentState(): CritterManifest {
+    const cap = activeKernel.capabilities;
+    const speciesKey = sanitizeManifestSpeciesId(activeKernel.id);
+
+    const bakedClips: CreatureBakedClipInfo[] = [];
+    for (const [clipName, clip] of clips.entries()) {
+      const meta = clipMetaMap.get(clipName) ?? {};
+      const firstTrackFrames = clip.tracks[0]?.times.length ?? 2;
+      const seconds = Math.max(0.001, clip.duration || 1.0);
+      bakedClips.push({
+        id: sanitizeManifestClipId(clipName),
+        kind: meta.gait ?? clipName,
+        clip,
+        seconds,
+        fps: Math.max(1, Math.round((firstTrackFrames - 1) / seconds)),
+        frameCount: firstTrackFrames,
+        loops: meta.loops ?? true,
+        plantsFeet: meta.plantsFeet ?? cap.restPose.grounded,
+        speed: meta.speed ?? 0,
+        breathingScaleStripped: false,
+      });
+    }
+
+    const anchorsManifest: Record<string, CritterManifestAnchorEntry> = {};
+    for (const [id, anchor] of Object.entries(morph.anchors)) {
+      anchorsManifest[id] = {
+        bone: anchor.bone,
+        ...(anchor.formula ? { formula: anchor.formula } : {}),
+        localPosition: [...anchor.localPosition],
+        localRotation: [...anchor.localRotation],
+      };
+    }
+
+    const profile = getRigProfile(cap.family);
+    if (cap.conformance === 'conformant' && profile && profile.kind === 'creature') {
+      const fs = cap.footStyle;
+      const primaryFootStyle: FootStyleId =
+        fs?.front && fs.front !== 'none'
+          ? fs.front
+          : fs?.hind && fs.hind !== 'none'
+            ? fs.hind
+            : 'digitigrade';
+      const support = measureCreatureSupportMetrics(
+        profile,
+        rig.skeleton.bones,
+        primaryFootStyle,
+      );
+      const built = buildParacritterManifest({
+        family: profile.family as CreatureFamilyId,
+        species: speciesKey,
+        backend: activeKernel.provenance?.generator ?? 'paracritter-kernel',
+        footStyle: primaryFootStyle,
+        posture: fs?.posture ?? 'parasagittal',
+        bones: rig.skeleton.bones,
+        support,
+        clips: bakedClips,
+      });
+      const out: CritterManifest = {
+        ...built,
+        rigProfile: cap.rigProfile,
+        restPose: { ...cap.restPose, facing: '+Z' },
+        ...(fs ? { footStyle: { ...fs } } : {}),
+        ...(Object.keys(anchorsManifest).length > 0 ? { anchors: anchorsManifest } : {}),
+        ...(activeKernel.provenance
+          ? { provenance: { ...built.provenance, ...activeKernel.provenance } }
+          : {}),
+      };
+      return out;
+    }
+
+    // Adopted (foreign-rig) manifest
+    const clipEntries: Record<string, CritterManifestClipEntry> = {};
+    for (const c of bakedClips) {
+      clipEntries[c.id] = {
+        seconds: Number(c.seconds.toFixed(3)),
+        loops: c.loops,
+        plantsFeet: c.plantsFeet,
+        ...(c.speed > 1e-4 ? { speed: Number(c.speed.toFixed(3)) } : {}),
+        gait: c.kind,
+      };
+    }
+    return {
+      schema: PARACRITTER_MANIFEST_SCHEMA,
+      contractVersion: 'creature-v1',
+      species: speciesKey,
+      family: cap.family,
+      rigProfile: cap.rigProfile,
+      backend: activeKernel.provenance?.generator ?? 'paracritter-adopted',
+      conformance: 'adopted',
+      axes: { up: '+Y', forward: '+Z', left: '+X', units: 'meters' },
+      restPose: { ...cap.restPose },
+      ...(cap.footStyle ? { footStyle: { ...cap.footStyle } } : {}),
+      body: {
+        hindMetres: 0,
+        foreMetres: 0,
+        ...(morph.supportHeightM > 0 ? { supportHeightMetres: morph.supportHeightM } : {}),
+      },
+      chains: {},
+      optionalJoints: [...cap.optionalBones].sort(),
+      legs: [],
+      ikLegs: [],
+      ...(Object.keys(anchorsManifest).length > 0 ? { anchors: anchorsManifest } : {}),
+      clips: clipEntries,
+      ...(activeKernel.provenance ? { provenance: { ...activeKernel.provenance } } : {}),
+    };
+  }
+
+  function registerKernelDefaultClips(
+    extraClips?: readonly AnimationClip[],
+    extraMeta?: Record<string, SpeciesClipMetadata>,
+  ): void {
+    clips = new Map();
+    clipMetaMap = new Map();
+    const kernelMeta = activeKernel.getClipMetadata?.() ?? {};
+    for (const [k, v] of Object.entries(kernelMeta)) {
+      clipMetaMap.set(k, { ...v });
+    }
+    for (const c of activeKernel.getDefaultClips?.() ?? []) {
+      clips.set(c.name, c);
+    }
+    if (extraMeta) {
+      for (const [k, v] of Object.entries(extraMeta)) {
+        clipMetaMap.set(k, { ...(clipMetaMap.get(k) ?? {}), ...v });
+      }
+    }
+    if (extraClips) {
+      for (const c of extraClips) {
+        clips.set(c.name, c);
+      }
+    }
+  }
+
+  /**
+   * Full tear-down and fresh construction from `nextKernel` (used on initial build AND whenever
+   * `frame.species` changes — never attempts live in-place rig refitting across different species).
+   */
+  function fullBuildForSpecies(
+    nextKernel: SpeciesKernel,
+    nextParams: CritterParams,
+    nextQuality: CritterQuality,
+    extraClips?: readonly AnimationClip[],
+    extraMeta?: Record<string, SpeciesClipMetadata>,
+  ): void {
+    if (activeAction) {
+      activeAction.stop();
+      activeAction = null;
+    }
+    if (mixer) {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(root);
+    }
+    disposeMeshResources(meshes);
+    if (bodyGroup) bodyGroup.removeFromParent();
+    for (const s of Object.values(sockets)) s.removeFromParent();
+    if (rig) {
+      rig.rootBone.removeFromParent();
+      rig.skeleton.dispose();
+    }
+
+    activeKernel = nextKernel;
+    params = nextParams;
+    quality = nextQuality;
+
+    morph = activeKernel.evaluateMorph(params, { quality });
+    const fitted = activeKernel.fitSkeleton(morph, params);
+    rig = activeKernel.buildLiveRig(fitted, morph.supportHeightM);
+
+    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality);
+    bodyGroup = builtMesh.group;
+    meshes = builtMesh.meshMap;
+
+    root.add(rig.rootBone);
+    root.add(bodyGroup);
+    sockets = rebuildSockets(morph, rig);
+    landmarkBindings = buildLandmarkBindings(morph, rig);
+
+    root.userData.species = activeKernel.id;
+    root.userData.family = activeKernel.capabilities.family;
+    root.userData.rigProfile = activeKernel.capabilities.rigProfile;
+    root.userData.conformance = activeKernel.capabilities.conformance;
+    root.userData.renderPipeline = activeKernel.capabilities.renderPipeline;
+
+    mixer = new AnimationMixer(root);
+    registerKernelDefaultClips(extraClips, extraMeta);
+    root.updateMatrixWorld(true);
+    manifest = buildManifestForCurrentState();
+    buildGeneration++;
+  }
+
+  /** Same-species refit when anatomy/quality sliders change without switching species. */
+  function refitSameSpecies(nextParams: CritterParams, nextQuality: CritterQuality): void {
+    const savedPose = captureCurrentPose();
+    params = nextParams;
+    quality = nextQuality;
+
+    morph = activeKernel.evaluateMorph(params, { quality });
+    const fitted = activeKernel.fitSkeleton(morph, params);
+    activeKernel.refitLiveRig(rig, fitted, morph.supportHeightM);
+
+    disposeMeshResources(meshes);
+    bodyGroup.removeFromParent();
+    const builtMesh = buildBodyMesh(activeKernel, morph, rig, params, quality);
+    bodyGroup = builtMesh.group;
+    meshes = builtMesh.meshMap;
+    root.add(bodyGroup);
+    sockets = rebuildSockets(morph, rig);
+    landmarkBindings = buildLandmarkBindings(morph, rig);
+    manifest = buildManifestForCurrentState();
+    applyCapturedPose(savedPose);
+    root.updateMatrixWorld(true);
+  }
+
+  function applyOptionalRules(): void {
+    if (rig.compiledRules) {
+      rig.compiledRules.solve(rig);
+    }
+  }
+
+  function restoreRestPoseInternal(): void {
+    for (const [name, bone] of rig.bonesByName.entries()) {
+      const rp = rig.restLocalPos.get(name);
+      const rq = rig.restLocalQuat.get(name);
+      if (rp) bone.position.copy(rp);
+      if (rq) bone.quaternion.copy(rq);
+      bone.scale.set(1, 1, 1);
+    }
+    applyOptionalRules();
+    root.updateMatrixWorld(true);
+  }
+
+  function captureCurrentPose(): CapturedCritterPose {
+    const boneRotationsDeg: Record<string, [number, number, number]> = {};
+    const invRest = new Quaternion();
+    const deltaQ = new Quaternion();
+    const euler = new Euler(0, 0, 0, 'XYZ');
+
+    for (const [name, bone] of rig.bonesByName.entries()) {
+      const rq = rig.restLocalQuat.get(name);
+      if (!rq) continue;
+      invRest.copy(rq).invert();
+      deltaQ.copy(invRest).multiply(bone.quaternion).normalize();
+      if (Math.abs(deltaQ.w) < 0.9999999) {
+        euler.setFromQuaternion(deltaQ, 'XYZ');
+        boneRotationsDeg[name] = [
+          Number((euler.x * RAD_TO_DEG).toFixed(4)),
+          Number((euler.y * RAD_TO_DEG).toFixed(4)),
+          Number((euler.z * RAD_TO_DEG).toFixed(4)),
+        ];
+      }
+    }
+
+    const rootRest = rig.restLocalPos.get(rig.rootBone.name) ?? new Vector3();
+    const rootOffsetM: [number, number, number] = [
+      Number((rig.rootBone.position.x - rootRest.x).toFixed(5)),
+      Number((rig.rootBone.position.y - rootRest.y).toFixed(5)),
+      Number((rig.rootBone.position.z - rootRest.z).toFixed(5)),
+    ];
+
+    return { boneRotationsDeg, rootOffsetM };
+  }
+
+  function applyCapturedPose(pose: CapturedCritterPose): void {
+    restoreRestPoseInternal();
+    const rootRest = rig.restLocalPos.get(rig.rootBone.name) ?? new Vector3();
+    rig.rootBone.position.set(
+      rootRest.x + (pose.rootOffsetM[0] ?? 0),
+      rootRest.y + (pose.rootOffsetM[1] ?? 0),
+      rootRest.z + (pose.rootOffsetM[2] ?? 0),
+    );
+    const deltaQ = new Quaternion();
+    const euler = new Euler(0, 0, 0, 'XYZ');
+    for (const [boneName, deg] of Object.entries(pose.boneRotationsDeg)) {
+      const bone = rig.bonesByName.get(boneName);
+      const rq = rig.restLocalQuat.get(boneName);
+      if (!bone || !rq) continue; // guarded optional bone
+      euler.set(deg[0] * DEG_TO_RAD, deg[1] * DEG_TO_RAD, deg[2] * DEG_TO_RAD, 'XYZ');
+      deltaQ.setFromEuler(euler);
+      bone.quaternion.copy(rq).multiply(deltaQ).normalize();
+    }
+    applyOptionalRules();
+    root.updateMatrixWorld(true);
+  }
+
+  function resolveClip(nameOrClip: string | AnimationClip): AnimationClip | null {
+    if (typeof nameOrClip !== 'string') return nameOrClip;
+    return clips.get(nameOrClip) ?? clips.get(nameOrClip.toLowerCase()) ?? null;
+  }
+
+  // Initial build
+  fullBuildForSpecies(activeKernel, params, quality, options.clips, options.clipMeta);
+
+  const api: CritterModel = {
+    root,
+    get species() { return activeKernel.id; },
+    get kernel() { return activeKernel; },
+    get capabilities() { return activeKernel.capabilities; },
+    get rigProfile() { return activeKernel.capabilities.rigProfile; },
+    get family() { return activeKernel.capabilities.family; },
+    get conformance() { return activeKernel.capabilities.conformance; },
+    get renderPipeline() { return activeKernel.capabilities.renderPipeline; },
+    get quality() { return quality; },
+    get params() { return { ...params }; },
+    get recipe() { return activeRecipe ? structuredClone(activeRecipe) : null; },
+    get topology() { return morph.topology; },
+    get morph() { return morph; },
+    get rig() { return rig; },
+    get meshes() { return meshes; },
+    get sockets() { return sockets; },
+    get anchors() { return morph.anchors; },
+    get manifest() { return manifest; },
+    get buildGeneration() { return buildGeneration; },
+
+    set(id, value) {
+      api.update({ [id]: value } as Partial<CritterParams>);
+    },
+
+    update(patch) {
+      const next = resolveCritterParams(params, patch);
+      const changed = (Object.keys(patch) as CritterParamId[]).filter((id) => params[id] !== next[id]);
+      if (!changed.length) return;
+
+      const speciesChanged = next['frame.species'] !== activeKernel.id;
+      if (speciesChanged) {
+        const nextKernel = getSpeciesKernel(next['frame.species']);
+        activeRecipe = null;
+        fullBuildForSpecies(nextKernel, next, quality);
+        return;
+      }
+
+      if (changed.every((id) => MATERIAL_ONLY_CRITTER_PARAMS.has(id))) {
+        params = next;
+        const skinMesh = meshes['body.skin'];
+        if (skinMesh && skinMesh.material instanceof MeshStandardMaterial) {
+          applyVarietyMaterial(skinMesh.material, params);
+        }
+        return;
+      }
+
+      refitSameSpecies(next, quality);
+    },
+
+    applyRecipe(recipe) {
+      const evaluated = evaluateCritterRecipe(recipe);
+      const nextKernel = getSpeciesKernel(recipe.species);
+      const nextParams = resolveCritterParams(createDefaultCritterParams(recipe.species), evaluated.params);
+      activeRecipe = structuredClone(recipe);
+      if (nextKernel.id !== activeKernel.id) {
+        fullBuildForSpecies(nextKernel, nextParams, quality);
+      } else {
+        refitSameSpecies(nextParams, quality);
+      }
+    },
+
+    setQuality(nextQuality) {
+      if (nextQuality !== quality) {
+        refitSameSpecies(params, nextQuality);
+      }
+    },
+
+    hasBone(boneName) {
+      return rig.bonesByName.has(boneName);
+    },
+
+    getBoneWorldPosition(boneName, target = new Vector3()) {
+      const bone = rig.bonesByName.get(boneName);
+      if (!bone) return null;
+      root.updateMatrixWorld(true);
+      return bone.getWorldPosition(target);
+    },
+
+    getSocket(slotId) {
+      return sockets[slotId] ?? null;
+    },
+
+    hasLandmark(id) {
+      return Boolean(morph.landmarks[id]);
+    },
+
+    getLandmarkWorld(id, target = new Vector3()) {
+      const binding = landmarkBindings.get(id);
+      if (!binding) {
+        throw new Error(`Unknown critter landmark "${id}" on species "${activeKernel.id}"`);
+      }
+      root.updateMatrixWorld(true);
+      return binding.bone.localToWorld(target.copy(binding.localOffset));
+    },
+
+    tryGetLandmarkWorld(id, target = new Vector3()) {
+      const binding = landmarkBindings.get(id);
+      if (!binding) return null;
+      root.updateMatrixWorld(true);
+      return binding.bone.localToWorld(target.copy(binding.localOffset));
+    },
+
+    setBoneRotation(boneName, eulerDeg) {
+      const bone = rig.bonesByName.get(boneName);
+      const restQ = rig.restLocalQuat.get(boneName);
+      if (!bone || !restQ) return false;
+      const deltaQ = new Quaternion().setFromEuler(
+        new Euler(
+          eulerDeg[0] * DEG_TO_RAD,
+          eulerDeg[1] * DEG_TO_RAD,
+          eulerDeg[2] * DEG_TO_RAD,
+          'XYZ',
+        ),
+      );
+      bone.quaternion.copy(restQ).multiply(deltaQ).normalize();
+      applyOptionalRules();
+      root.updateMatrixWorld(true);
+      return true;
+    },
+
+    getBoneRotation(boneName) {
+      const bone = rig.bonesByName.get(boneName);
+      const restQ = rig.restLocalQuat.get(boneName);
+      if (!bone || !restQ) return null;
+      const deltaQ = restQ.clone().invert().multiply(bone.quaternion).normalize();
+      const euler = new Euler(0, 0, 0, 'XYZ').setFromQuaternion(deltaQ, 'XYZ');
+      return [
+        Number((euler.x * RAD_TO_DEG).toFixed(4)),
+        Number((euler.y * RAD_TO_DEG).toFixed(4)),
+        Number((euler.z * RAD_TO_DEG).toFixed(4)),
+      ];
+    },
+
+    getPose() {
+      return captureCurrentPose();
+    },
+
+    setPose(pose) {
+      if (activeAction) {
+        activeAction.stop();
+        activeAction = null;
+      }
+      applyCapturedPose(pose);
+    },
+
+    resetPose() {
+      if (activeAction) {
+        activeAction.stop();
+        activeAction = null;
+      }
+      mixer.stopAllAction();
+      restoreRestPoseInternal();
+    },
+
+    addClip(clip, meta) {
+      clips.set(clip.name, clip);
+      if (meta) clipMetaMap.set(clip.name, { ...(clipMetaMap.get(clip.name) ?? {}), ...meta });
+      manifest = buildManifestForCurrentState();
+    },
+
+    getClip(name) {
+      return clips.get(name);
+    },
+
+    listClips() {
+      return [...clips.keys()];
+    },
+
+    playClip(nameOrClip, playOptions = {}) {
+      const clip = resolveClip(nameOrClip);
+      if (!clip) return false;
+      if (!clips.has(clip.name)) {
+        clips.set(clip.name, clip);
+        manifest = buildManifestForCurrentState();
+      }
+      mixer.stopAllAction();
+      restoreRestPoseInternal();
+      const action = mixer.clipAction(clip, root);
+      const meta = clipMetaMap.get(clip.name);
+      const loop = playOptions.loop ?? meta?.loops ?? true;
+      action.setLoop(loop ? LoopRepeat : LoopOnce, loop ? Infinity : 1);
+      action.clampWhenFinished = !loop;
+      action.timeScale = playOptions.timeScale ?? params['motion.gaitBias'] ?? 1.0;
+      action.reset();
+      action.play();
+      activeAction = action;
+      if (typeof playOptions.time === 'number' && Number.isFinite(playOptions.time)) {
+        mixer.setTime(playOptions.time);
+        applyOptionalRules();
+        root.updateMatrixWorld(true);
+      }
+      return true;
+    },
+
+    sampleClip(nameOrClip, timeSec) {
+      const clip = resolveClip(nameOrClip);
+      if (!clip) return false;
+      const dur = Math.max(0, clip.duration);
+      const t = dur > 0 ? Math.max(0, Math.min(dur, timeSec)) : 0;
+      const ok = api.playClip(clip, { timeScale: 1.0, time: t });
+      return ok;
+    },
+
+    updateAnimation(deltaSec) {
+      if (!activeAction) return;
+      mixer.update(deltaSec);
+      applyOptionalRules();
+      root.updateMatrixWorld(true);
+    },
+
+    stopClip() {
+      if (activeAction) {
+        activeAction.stop();
+        activeAction = null;
+      }
+      mixer.stopAllAction();
+    },
+
+    async exportGLB(exportOptions: CritterGLBExportOptions = {}) {
+      const poseMode = exportOptions.poseMode ?? 'rest';
+      const savedPose = poseMode === 'rest' ? captureCurrentPose() : null;
+      if (poseMode === 'rest') {
+        restoreRestPoseInternal();
+      }
+      try {
+        const exportAnimations = exportOptions.animations ?? [...clips.values()];
+        return await exportCritterGLB(
+          root,
+          {
+            species: activeKernel.id,
+            family: activeKernel.capabilities.family,
+            rigProfile: activeKernel.capabilities.rigProfile,
+            conformance: activeKernel.capabilities.conformance,
+            renderPipeline: activeKernel.capabilities.renderPipeline,
+            boneCount: rig.skeleton.bones.length,
+            manifest,
+            recipe: activeRecipe,
+          },
+          {
+            ...exportOptions,
+            animations: exportAnimations,
+          },
+        );
+      } finally {
+        if (savedPose) {
+          applyCapturedPose(savedPose);
+        }
+      }
+    },
+
+    serialize() {
+      return { ...params };
+    },
+
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (activeAction) {
+        activeAction.stop();
+        activeAction = null;
+      }
+      mixer.stopAllAction();
+      mixer.uncacheRoot(root);
+      disposeMeshResources(meshes);
+      bodyGroup.removeFromParent();
+      for (const s of Object.values(sockets)) s.removeFromParent();
+      rig.rootBone.removeFromParent();
+      rig.skeleton.dispose();
+      root.removeFromParent();
+    },
+  };
+
+  return api;
+}

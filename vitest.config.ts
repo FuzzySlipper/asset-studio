@@ -11,6 +11,8 @@ export default defineConfig({
       '@asset-studio/viewer-splat': path.resolve(__dirname, 'packages/viewer-splat/src/index.ts'),
       '@asset-studio/viewer-media': path.resolve(__dirname, 'packages/viewer-media/src/index.ts'),
       '@asset-studio/parahuman': path.resolve(__dirname, 'packages/parahuman/src/index.ts'),
+      '@asset-studio/paracritter/node': path.resolve(__dirname, 'packages/paracritter/src/node.ts'),
+      '@asset-studio/paracritter': path.resolve(__dirname, 'packages/paracritter/src/index.ts'),
       '@asset-studio/proc-mesh': path.resolve(__dirname, 'packages/proc-mesh/src/index.ts'),
       '@asset-studio/motion/parahuman': path.resolve(__dirname, 'packages/motion/src/parahuman.ts'),
       '@asset-studio/motion': path.resolve(__dirname, 'packages/motion/src/index.ts'),

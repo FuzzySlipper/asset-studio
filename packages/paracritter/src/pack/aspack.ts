@@ -1,0 +1,343 @@
+/**
+ * Thin `.aspack` (v1 / provisional v2) binary reader/writer for `@asset-studio/paracritter`.
+ *
+ * One-time copied & adapted from Parahuman's `.aspack` container parser (zero cross-dependency
+ * on `@asset-studio/parahuman`), keeping the on-disk format intentionally thin and provisional
+ * while carrying `#11904`'s optional `packIntegrity` freshness block (`inputSha256`,
+ * `contractVersion`, `builderVersion`) so stale packs fail loudly instead of silently binding
+ * outdated channels.
+ */
+import { unzlibSync, zlibSync } from 'fflate';
+import type { Vector3Tuple } from 'three';
+import { createSpeciesKernel } from '../kernel/create-species-kernel.js';
+import { registerSpeciesKernel, type SpeciesKernel } from '../kernel/species-kernel.js';
+import type {
+  CritterAnchorSpec,
+  CritterBoneSpec,
+  CritterConformanceLevel,
+  CritterEyePlacement,
+  CritterRenderPipeline,
+  CritterSkinStrategy,
+  CritterSliderBinding,
+  CritterSparseTarget,
+  SpeciesFootStyleInfo,
+  SpeciesPack,
+  SpeciesPackIntegrity,
+  SpeciesPackProvenance,
+  SpeciesRestPoseInfo,
+} from '../kernel/types.js';
+
+export const SPECIES_PACK_FORMAT = 'paracritter-species-pack/1' as const;
+
+export interface AspackChunkRef {
+  offset: number;
+  length: number;
+}
+
+export interface ParsedAspack {
+  version: number;
+  meta: Record<string, unknown>;
+  chunks: Record<string, AspackChunkRef>;
+  raw: Uint8Array;
+}
+
+/** Parse a binary `.aspack` v1 or v2 buffer (`ASPK` magic + JSON header + zlib payload). */
+export function parseAspack(bytes: Uint8Array): ParsedAspack {
+  if (
+    bytes.byteLength < 16 ||
+    bytes[0] !== 0x41 || // 'A'
+    bytes[1] !== 0x53 || // 'S'
+    bytes[2] !== 0x50 || // 'P'
+    bytes[3] !== 0x4b || // 'K'
+    (bytes[4] !== 1 && bytes[4] !== 2)
+  ) {
+    throw new Error('Invalid .aspack v1/v2 header');
+  }
+  const version = bytes[4];
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerLen = dv.getUint32(8, true);
+  const payloadLen = dv.getUint32(12, true);
+  if (16 + headerLen + payloadLen > bytes.byteLength) {
+    throw new Error('Truncated .aspack file');
+  }
+  const header = JSON.parse(
+    new TextDecoder().decode(bytes.subarray(16, 16 + headerLen)),
+  ) as {
+    chunks: Record<string, AspackChunkRef>;
+    meta: Record<string, unknown>;
+  };
+  const compressed = bytes.subarray(16 + headerLen, 16 + headerLen + payloadLen);
+  const raw = unzlibSync(compressed);
+  return { version, meta: header.meta ?? {}, chunks: header.chunks ?? {}, raw };
+}
+
+/** Encode arbitrary typed chunks + metadata into a binary `.aspack` buffer. */
+export function encodeAspack(
+  meta: Record<string, unknown>,
+  namedChunks: ReadonlyArray<{ key: string; data: ArrayBufferView }>,
+  version: 1 | 2 = 2,
+): Uint8Array {
+  let totalRaw = 0;
+  const alignedRefs: Array<{ key: string; offset: number; length: number; bytes: Uint8Array }> = [];
+  for (const ch of namedChunks) {
+    // 4-byte align each chunk for clean typed-array views
+    if (totalRaw % 4 !== 0) totalRaw += 4 - (totalRaw % 4);
+    const bytes = new Uint8Array(ch.data.buffer, ch.data.byteOffset, ch.data.byteLength);
+    alignedRefs.push({ key: ch.key, offset: totalRaw, length: bytes.byteLength, bytes });
+    totalRaw += bytes.byteLength;
+  }
+
+  const raw = new Uint8Array(totalRaw);
+  const chunks: Record<string, AspackChunkRef> = {};
+  for (const ref of alignedRefs) {
+    raw.set(ref.bytes, ref.offset);
+    chunks[ref.key] = { offset: ref.offset, length: ref.length };
+  }
+
+  const headerBytes = new TextEncoder().encode(JSON.stringify({ meta, chunks }));
+  const payload = zlibSync(raw, { level: 6 });
+
+  const out = new Uint8Array(16 + headerBytes.byteLength + payload.byteLength);
+  out[0] = 0x41; // 'A'
+  out[1] = 0x53; // 'S'
+  out[2] = 0x50; // 'P'
+  out[3] = 0x4b; // 'K'
+  out[4] = version;
+  const dv = new DataView(out.buffer);
+  dv.setUint32(8, headerBytes.byteLength, true);
+  dv.setUint32(12, payload.byteLength, true);
+  out.set(headerBytes, 16);
+  out.set(payload, 16 + headerBytes.byteLength);
+  return out;
+}
+
+function readTypedChunk<T extends ArrayBufferView>(
+  raw: Uint8Array,
+  chunks: Record<string, AspackChunkRef>,
+  key: string,
+  Ctor: new (buffer: ArrayBuffer, byteOffset: number, length: number) => T,
+  bytesPerElem: number,
+): T {
+  const ref = chunks[key];
+  if (!ref) throw new Error(`SpeciesPack .aspack missing chunk "${key}"`);
+  const slice = raw.slice(ref.offset, ref.offset + ref.length);
+  return new Ctor(slice.buffer, 0, Math.floor(slice.byteLength / bytesPerElem));
+}
+
+interface SerializedSpeciesPackMeta {
+  format: string;
+  id: string;
+  label: string;
+  description?: string;
+  family: string;
+  rigProfile?: string;
+  conformance?: CritterConformanceLevel;
+  skinStrategy?: CritterSkinStrategy;
+  renderPipeline?: CritterRenderPipeline;
+  footStyle?: SpeciesFootStyleInfo;
+  restPose?: Partial<SpeciesRestPoseInfo>;
+  skinVerts: number;
+  renderVerts: number;
+  eyeL?: CritterEyePlacement | null;
+  eyeR?: CritterEyePlacement | null;
+  landmarks?: Record<string, Vector3Tuple>;
+  anchors?: Record<string, CritterAnchorSpec>;
+  bones: CritterBoneSpec[];
+  sliderBindings?: CritterSliderBinding[];
+  targets?: Array<{ name: string; offset: number; count: number }>;
+  provenance?: SpeciesPackProvenance;
+  packIntegrity?: SpeciesPackIntegrity;
+}
+
+/** Pack an in-memory `SpeciesPack` into a provisional binary `.aspack` buffer. */
+export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
+  const chunks: Array<{ key: string; data: ArrayBufferView }> = [
+    { key: 'basePositions', data: pack.basePositions },
+    { key: 'uvMap', data: pack.uvMap },
+    { key: 'uv', data: pack.uv },
+    { key: 'tri', data: pack.tri },
+    { key: 'skinTri', data: pack.skinTri },
+    { key: 'regions', data: pack.regions },
+  ];
+  if (pack.skinIdx4 && pack.skinW4) {
+    chunks.push({ key: 'skinIdx4', data: pack.skinIdx4 });
+    chunks.push({ key: 'skinW4', data: pack.skinW4 });
+  }
+  if (pack.skinIdx8 && pack.skinW8) {
+    chunks.push({ key: 'skinIdx8', data: pack.skinIdx8 });
+    chunks.push({ key: 'skinW8', data: pack.skinW8 });
+  }
+
+  const targetMeta: Array<{ name: string; offset: number; count: number }> = [];
+  if (pack.targets && pack.targets.size > 0) {
+    let total = 0;
+    for (const t of pack.targets.values()) total += t.indices.length;
+    const allIdx = new Uint32Array(total);
+    const allDelta = new Float32Array(total * 3);
+    let offset = 0;
+    for (const [name, t] of pack.targets.entries()) {
+      allIdx.set(t.indices, offset);
+      allDelta.set(t.deltas, offset * 3);
+      targetMeta.push({ name, offset, count: t.indices.length });
+      offset += t.indices.length;
+    }
+    chunks.push({ key: 'targetIdx', data: allIdx });
+    chunks.push({ key: 'targetDelta', data: allDelta });
+  }
+
+  const meta: SerializedSpeciesPackMeta = {
+    format: SPECIES_PACK_FORMAT,
+    id: pack.id,
+    label: pack.label,
+    description: pack.description,
+    family: pack.family,
+    rigProfile: pack.rigProfile,
+    conformance: pack.conformance,
+    skinStrategy: pack.skinStrategy,
+    renderPipeline: pack.renderPipeline,
+    footStyle: pack.footStyle,
+    restPose: pack.restPose,
+    skinVerts: pack.skinVerts,
+    renderVerts: pack.renderVerts,
+    eyeL: pack.eyeL,
+    eyeR: pack.eyeR,
+    landmarks: pack.landmarks,
+    anchors: pack.anchors,
+    bones: [...pack.bones],
+    sliderBindings: pack.sliderBindings ? [...pack.sliderBindings] : undefined,
+    targets: targetMeta.length > 0 ? targetMeta : undefined,
+    provenance: pack.provenance,
+    packIntegrity: pack.packIntegrity,
+  };
+
+  return encodeAspack(meta as unknown as Record<string, unknown>, chunks, 2);
+}
+
+export interface UnpackSpeciesPackOptions {
+  /**
+   * Optional expected live `inputSha256` digest. When provided, unpack fails loudly if the
+   * `.aspack` header's `packIntegrity.inputSha256` is missing or differs (preventing silent stale packs).
+   */
+  expectedInputSha256?: string;
+}
+
+/** Decode a binary `paracritter-species-pack/1` `.aspack` buffer into an in-memory `SpeciesPack`. */
+export function unpackSpeciesPack(
+  bytes: Uint8Array,
+  options: UnpackSpeciesPackOptions = {},
+): SpeciesPack {
+  const parsed = parseAspack(bytes);
+  const meta = parsed.meta as unknown as SerializedSpeciesPackMeta;
+  if (meta.format !== SPECIES_PACK_FORMAT) {
+    throw new Error(
+      `Unsupported SpeciesPack format "${String(meta.format)}" (expected "${SPECIES_PACK_FORMAT}")`,
+    );
+  }
+  if (options.expectedInputSha256) {
+    const actual = meta.packIntegrity?.inputSha256;
+    if (!actual || actual !== options.expectedInputSha256) {
+      throw new Error(
+        `Stale SpeciesPack for "${meta.id}" (pack inputSha256=${actual ?? '(missing)'}, expected=${options.expectedInputSha256}). Rebuild the species pack before loading.`,
+      );
+    }
+  }
+
+  const { raw, chunks } = parsed;
+  const basePositions = readTypedChunk(raw, chunks, 'basePositions', Float32Array, 4);
+  const uv = readTypedChunk(raw, chunks, 'uv', Float32Array, 4);
+  const regions = readTypedChunk(raw, chunks, 'regions', Uint8Array, 1);
+
+  const uvMapRef = chunks.uvMap;
+  const uvMap =
+    uvMapRef && uvMapRef.length === meta.renderVerts * 4
+      ? readTypedChunk(raw, chunks, 'uvMap', Uint32Array, 4)
+      : readTypedChunk(raw, chunks, 'uvMap', Uint16Array, 2);
+
+  const useU32Tri = meta.renderVerts > 65535 || meta.skinVerts > 65535;
+  const tri = useU32Tri
+    ? readTypedChunk(raw, chunks, 'tri', Uint32Array, 4)
+    : readTypedChunk(raw, chunks, 'tri', Uint16Array, 2);
+  const skinTri = useU32Tri
+    ? readTypedChunk(raw, chunks, 'skinTri', Uint32Array, 4)
+    : readTypedChunk(raw, chunks, 'skinTri', Uint16Array, 2);
+
+  const skinIdx4 = chunks.skinIdx4 ? readTypedChunk(raw, chunks, 'skinIdx4', Uint16Array, 2) : undefined;
+  const skinW4 = chunks.skinW4 ? readTypedChunk(raw, chunks, 'skinW4', Float32Array, 4) : undefined;
+  const skinIdx8 = chunks.skinIdx8 ? readTypedChunk(raw, chunks, 'skinIdx8', Uint16Array, 2) : undefined;
+  const skinW8 = chunks.skinW8 ? readTypedChunk(raw, chunks, 'skinW8', Float32Array, 4) : undefined;
+
+  let targets: Map<string, CritterSparseTarget> | undefined;
+  if (Array.isArray(meta.targets) && meta.targets.length > 0 && chunks.targetIdx && chunks.targetDelta) {
+    const allIdx = readTypedChunk(raw, chunks, 'targetIdx', Uint32Array, 4);
+    const allDelta = readTypedChunk(raw, chunks, 'targetDelta', Float32Array, 4);
+    targets = new Map();
+    for (const entry of meta.targets) {
+      targets.set(entry.name, {
+        indices: allIdx.subarray(entry.offset, entry.offset + entry.count),
+        deltas: allDelta.subarray(entry.offset * 3, (entry.offset + entry.count) * 3),
+      });
+    }
+  }
+
+  return {
+    id: meta.id,
+    label: meta.label,
+    description: meta.description,
+    family: meta.family,
+    rigProfile: meta.rigProfile,
+    conformance: meta.conformance,
+    skinStrategy: meta.skinStrategy,
+    renderPipeline: meta.renderPipeline,
+    footStyle: meta.footStyle,
+    restPose: meta.restPose,
+    skinVerts: meta.skinVerts,
+    renderVerts: meta.renderVerts,
+    basePositions,
+    uvMap,
+    uv,
+    tri,
+    skinTri,
+    regions,
+    bones: meta.bones,
+    skinIdx4,
+    skinW4,
+    skinIdx8,
+    skinW8,
+    eyeL: meta.eyeL,
+    eyeR: meta.eyeR,
+    landmarks: meta.landmarks,
+    anchors: meta.anchors,
+    targets,
+    sliderBindings: meta.sliderBindings,
+    provenance: meta.provenance,
+    packIntegrity: meta.packIntegrity,
+  };
+}
+
+/** Decode a binary `.aspack` buffer, construct its `SpeciesKernel`, and register it globally. */
+export function registerSpeciesPack(
+  bytes: Uint8Array,
+  options?: UnpackSpeciesPackOptions,
+): SpeciesKernel {
+  const pack = unpackSpeciesPack(bytes, options);
+  const kernel = createSpeciesKernel(pack);
+  registerSpeciesKernel(kernel);
+  return kernel;
+}
+
+/**
+ * Fetch and register a `SpeciesPack` `.aspack` over HTTP (browser/studio).
+ * Returns `null` on HTTP 404 so editors can probe optional packs safely.
+ */
+export async function initSpeciesPackFromUrl(
+  url: string,
+  options?: UnpackSpeciesPackOptions,
+): Promise<SpeciesKernel | null> {
+  const res = await fetch(url);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Failed to fetch SpeciesPack ${url}: HTTP ${res.status}`);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return registerSpeciesPack(bytes, options);
+}
