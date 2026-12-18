@@ -30,7 +30,8 @@
     "zoneMap": {
       "zone:dorsalChitin": "dorsalChitin",
       "zone:ventralPlates": "ventralPlates",
-      "zone:emissiveAccents": "emissiveAccents"
+      "zone:emissiveAccents": "emissiveAccents",
+      "zone:jointMembrane": "jointMembrane"
     }
   },
   "damage": {
@@ -50,8 +51,8 @@
     }
   },
   "budget": {
-    "vertices": 42,
-    "triangles": 72
+    "vertices": 68,
+    "triangles": 120
   },
   "mirrorable": true
 }

@@ -8,6 +8,12 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { buildProcMesh } from '@asset-studio/proc-mesh';
+import {
+  packGlbBinary,
+  parseGlbBinary,
+  type AuthoredMaterialTextures,
+  type AuthoredTexturePayload,
+} from './export.js';
 import { isEmissiveZone, resolveZoneName } from './materials.js';
 import type {
   ParabotChildSocketDef,
@@ -210,11 +216,94 @@ function normalizeChunkGeometry(rawGeo: BufferGeometry, worldMatrix: Matrix4, mi
   return { geometry: g, hasVertexWear };
 }
 
+function extractGlbAuthoredTextures(buffer: ArrayBuffer): Map<string, AuthoredMaterialTextures> {
+  const out = new Map<string, AuthoredMaterialTextures>();
+  let parsed: { json: Record<string, unknown>; bin: Uint8Array };
+  try {
+    parsed = parseGlbBinary(buffer);
+  } catch {
+    return out;
+  }
+  const { json, bin } = parsed;
+  const materials = (json.materials as Array<Record<string, unknown>>) ?? [];
+  const textures = (json.textures as Array<{ source?: number; sampler?: number; name?: string }>) ?? [];
+  const images = (json.images as Array<{ bufferView?: number; mimeType?: string; name?: string }>) ?? [];
+  const bufferViews = (json.bufferViews as Array<{ byteOffset?: number; byteLength: number }>) ?? [];
+  const samplers =
+    (json.samplers as Array<{ magFilter?: number; minFilter?: number; wrapS?: number; wrapT?: number }>) ?? [];
+
+  const resolveTex = (ref: unknown): AuthoredTexturePayload | undefined => {
+    if (!ref || typeof ref !== 'object') return undefined;
+    const r = ref as { index?: number; scale?: number; strength?: number };
+    if (typeof r.index !== 'number') return undefined;
+    const tex = textures[r.index];
+    if (!tex || typeof tex.source !== 'number') return undefined;
+    const img = images[tex.source];
+    if (!img || typeof img.bufferView !== 'number') return undefined;
+    const bv = bufferViews[img.bufferView];
+    if (!bv) return undefined;
+    const off = bv.byteOffset ?? 0;
+    const bytes = new Uint8Array(bin.slice(off, off + bv.byteLength));
+    const smp = typeof tex.sampler === 'number' ? samplers[tex.sampler] : undefined;
+    return {
+      bytes,
+      mimeType: img.mimeType || 'image/png',
+      name: img.name || tex.name,
+      sampler: smp ? { ...smp } : undefined,
+      ...(typeof r.scale === 'number' ? { scale: r.scale } : {}),
+      ...(typeof r.strength === 'number' ? { strength: r.strength } : {}),
+    };
+  };
+
+  materials.forEach((m, idx) => {
+    const pbr = (m.pbrMetallicRoughness as Record<string, unknown>) ?? {};
+    const entry: AuthoredMaterialTextures = {};
+    const base = resolveTex(pbr.baseColorTexture);
+    const mr = resolveTex(pbr.metallicRoughnessTexture);
+    const norm = resolveTex(m.normalTexture);
+    const emis = resolveTex(m.emissiveTexture);
+    const occ = resolveTex(m.occlusionTexture);
+    if (base) entry.baseColorTexture = base;
+    if (mr) entry.metallicRoughnessTexture = mr;
+    if (norm) entry.normalTexture = norm;
+    if (emis) entry.emissiveTexture = emis;
+    if (occ) entry.occlusionTexture = occ;
+    if (Object.keys(entry).length > 0) {
+      const mName = typeof m.name === 'string' && m.name ? m.name : `mat_${idx}`;
+      out.set(mName, entry);
+    }
+  });
+  return out;
+}
+
+function stripTexturesForNodeGlbLoad(buffer: ArrayBuffer): ArrayBuffer {
+  const { json, bin } = parseGlbBinary(buffer);
+  if (!Array.isArray(json.images) || json.images.length === 0) return buffer;
+  const copy = structuredClone(json);
+  delete copy.images;
+  delete copy.textures;
+  delete copy.samplers;
+  const mats = (copy.materials as Array<Record<string, unknown>>) ?? [];
+  for (const m of mats) {
+    const pbr = m.pbrMetallicRoughness as Record<string, unknown> | undefined;
+    if (pbr) {
+      delete pbr.baseColorTexture;
+      delete pbr.metallicRoughnessTexture;
+    }
+    delete m.normalTexture;
+    delete m.emissiveTexture;
+    delete m.occlusionTexture;
+  }
+  return packGlbBinary(copy, bin);
+}
+
 function parseGlbBuffer(buffer: ArrayBuffer): Promise<{ scene: { updateMatrixWorld(force?: boolean): void; traverse(cb: (obj: unknown) => void): void } }> {
   const loader = new GLTFLoader();
+  const isNodeNoImage = typeof createImageBitmap === 'undefined' && typeof Image === 'undefined';
+  const loadBuf = isNodeNoImage ? stripTexturesForNodeGlbLoad(buffer) : buffer.slice(0);
   return new Promise((resolve, reject) => {
     loader.parse(
-      buffer.slice(0),
+      loadBuf,
       '',
       (gltf) => resolve(gltf),
       (err) => reject(err instanceof Error ? err : new Error(String(err))),
@@ -301,6 +390,11 @@ export class PartCatalog {
     const preserveAuthored = Boolean(part.materials?.preserveAuthoredMaterials);
     const chunks: ExtractedPartChunk[] = [];
 
+    const authoredTexturesByMat =
+      preserveAuthored && part.source.kind === 'glb' && glbBuffer
+        ? extractGlbAuthoredTextures(glbBuffer)
+        : new Map<string, AuthoredMaterialTextures>();
+
     const collectFromMesh = (mesh: Mesh, index: number) => {
       const matList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const primaryMat = matList[0];
@@ -317,9 +411,16 @@ export class PartCatalog {
         return;
       }
 
-      if (preserveAuthored && primaryMat) {
+      if (preserveAuthored && primaryMat && !matName.startsWith('zone:')) {
         const clonedMat = primaryMat.clone();
-        const key = `${part.id}__${matName || `mat_${index}`}`;
+        const isSharedMat = matName.startsWith('tex:') || matName.startsWith('shared:');
+        const key = isSharedMat ? matName : `${part.id}__${matName || `mat_${index}`}`;
+        const safeKey = key.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+        clonedMat.name = `parabot_custom_${safeKey}`;
+        const authoredTex = authoredTexturesByMat.get(matName);
+        if (authoredTex) {
+          clonedMat.userData = { ...(clonedMat.userData ?? {}), __parabotAuthoredTextures: authoredTex };
+        }
         chunks.push({
           geometry,
           zone,

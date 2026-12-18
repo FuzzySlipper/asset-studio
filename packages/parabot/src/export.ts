@@ -175,7 +175,29 @@ export function parseGlbBinary(glb: ArrayBuffer): ParsedGlb {
   return { json, bin };
 }
 
-function packGlbBinary(json: Record<string, unknown>, bin: Uint8Array): ArrayBuffer {
+export interface AuthoredTexturePayload {
+  bytes: Uint8Array;
+  mimeType: string;
+  name?: string;
+  sampler?: {
+    magFilter?: number;
+    minFilter?: number;
+    wrapS?: number;
+    wrapT?: number;
+  };
+  scale?: number;
+  strength?: number;
+}
+
+export interface AuthoredMaterialTextures {
+  baseColorTexture?: AuthoredTexturePayload;
+  metallicRoughnessTexture?: AuthoredTexturePayload;
+  normalTexture?: AuthoredTexturePayload;
+  emissiveTexture?: AuthoredTexturePayload;
+  occlusionTexture?: AuthoredTexturePayload;
+}
+
+export function packGlbBinary(json: Record<string, unknown>, bin: Uint8Array): ArrayBuffer {
   const jsonBytesRaw = new TextEncoder().encode(JSON.stringify(json));
   const jsonPad = (4 - (jsonBytesRaw.length % 4)) % 4;
   const jsonChunkLen = jsonBytesRaw.length + jsonPad;
@@ -213,6 +235,7 @@ function finalizeParabotGlb(
   rawGlb: ArrayBuffer,
   manifest: ParabotManifest,
   textures: readonly DataTexture[],
+  authoredByMatName: ReadonlyMap<string, AuthoredMaterialTextures>,
   embedManifestInExtras: boolean,
 ): ArrayBuffer {
   const { json, bin } = parseGlbBinary(rawGlb);
@@ -242,8 +265,23 @@ function finalizeParabotGlb(
     }
   }
 
+  // Helper to append binary chunks cleanly onto nextBin with 4-byte alignment
+  const align4 = (n: number) => (n + 3) & ~3;
+  const pendingBinChunks: Uint8Array[] = [bin];
+  let totalBinLen = align4(bin.length);
+  const appendBinBytes = (bytes: Uint8Array): { byteOffset: number; byteLength: number } => {
+    const byteOffset = totalBinLen;
+    pendingBinChunks.push(bytes);
+    totalBinLen = align4(byteOffset + bytes.length);
+    return { byteOffset, byteLength: bytes.length };
+  };
+
+  const bufferViews = (json.bufferViews as Array<Record<string, unknown>>) ?? [];
+  const images = (json.images as Array<Record<string, unknown>>) ?? [];
+  const samplers = (json.samplers as Array<Record<string, unknown>>) ?? [];
+  const gltfTextures = (json.textures as Array<Record<string, unknown>>) ?? [];
+
   // 2. Embed 16x1 NEAREST PNG LUT textures for `parabot_opaque_lut`
-  let nextBin = bin;
   const materials = (json.materials as Array<Record<string, unknown>>) ?? [];
   const opaqueMat = materials.find((m) => m.name === 'parabot_opaque_lut');
   const colorTex = textures.find((t) => t.name === 'parabot_zone_base_color_lut');
@@ -255,49 +293,26 @@ function finalizeParabotGlb(
     const colorPng = encodeRgbaPng(PACKED_ZONE_LUT_WIDTH, PACKED_ZONE_LUT_HEIGHT, colorBytes);
     const mrPng = encodeRgbaPng(PACKED_ZONE_LUT_WIDTH, PACKED_ZONE_LUT_HEIGHT, mrBytes);
 
-    const align4 = (n: number) => (n + 3) & ~3;
-    const off0 = align4(nextBin.length);
-    const off1 = align4(off0 + colorPng.length);
-    const endLen = align4(off1 + mrPng.length);
+    const loc0 = appendBinBytes(colorPng);
+    const loc1 = appendBinBytes(mrPng);
 
-    const grown = new Uint8Array(endLen);
-    grown.set(nextBin, 0);
-    grown.set(colorPng, off0);
-    grown.set(mrPng, off1);
-    nextBin = grown;
-
-    const buffers = (json.buffers as Array<{ byteLength: number }>) ?? [];
-    if (buffers.length > 0) {
-      buffers[0].byteLength = nextBin.length;
-    } else {
-      json.buffers = [{ byteLength: nextBin.length }];
-    }
-
-    const bufferViews = (json.bufferViews as Array<Record<string, unknown>>) ?? [];
     const bvColorIdx = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: off0, byteLength: colorPng.length });
+    bufferViews.push({ buffer: 0, byteOffset: loc0.byteOffset, byteLength: loc0.byteLength });
     const bvMrIdx = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: off1, byteLength: mrPng.length });
-    json.bufferViews = bufferViews;
+    bufferViews.push({ buffer: 0, byteOffset: loc1.byteOffset, byteLength: loc1.byteLength });
 
-    const images = (json.images as Array<Record<string, unknown>>) ?? [];
     const imgColorIdx = images.length;
     images.push({ name: 'parabot_zone_base_color_lut', mimeType: 'image/png', bufferView: bvColorIdx });
     const imgMrIdx = images.length;
     images.push({ name: 'parabot_zone_mr_lut', mimeType: 'image/png', bufferView: bvMrIdx });
-    json.images = images;
 
-    const samplers = (json.samplers as Array<Record<string, unknown>>) ?? [];
     const samplerIdx = samplers.length;
     samplers.push({ magFilter: 9728, minFilter: 9728, wrapS: 33071, wrapT: 33071 });
-    json.samplers = samplers;
 
-    const gltfTextures = (json.textures as Array<Record<string, unknown>>) ?? [];
     const texColorIdx = gltfTextures.length;
     gltfTextures.push({ name: 'parabot_zone_base_color_lut', sampler: samplerIdx, source: imgColorIdx });
     const texMrIdx = gltfTextures.length;
     gltfTextures.push({ name: 'parabot_zone_mr_lut', sampler: samplerIdx, source: imgMrIdx });
-    json.textures = gltfTextures;
 
     const pbr = (opaqueMat.pbrMetallicRoughness as Record<string, unknown>) ?? {};
     pbr.baseColorFactor = [1, 1, 1, 1];
@@ -307,6 +322,98 @@ function finalizeParabotGlb(
     pbr.metallicRoughnessTexture = { index: texMrIdx };
     opaqueMat.pbrMetallicRoughness = pbr;
     opaqueMat.emissiveFactor = [0, 0, 0];
+  }
+
+  // 2b. Re-embed lossless authored textures for `preserveAuthoredMaterials: true` custom materials (zero <canvas>!)
+  if (authoredByMatName.size > 0) {
+    const imgIdxByDedupKey = new Map<string, number>();
+    const samplerIdxByKey = new Map<string, number>();
+
+    const ensureAuthoredTexture = (payload: AuthoredTexturePayload): number => {
+      const dedupKey = `${payload.mimeType}:${payload.bytes.byteLength}:${crc32(payload.bytes)}`;
+      let imgIdx = imgIdxByDedupKey.get(dedupKey);
+      if (imgIdx === undefined) {
+        const loc = appendBinBytes(payload.bytes);
+        const bvIdx = bufferViews.length;
+        bufferViews.push({ buffer: 0, byteOffset: loc.byteOffset, byteLength: loc.byteLength });
+        imgIdx = images.length;
+        images.push({
+          ...(payload.name ? { name: payload.name } : {}),
+          mimeType: payload.mimeType,
+          bufferView: bvIdx,
+        });
+        imgIdxByDedupKey.set(dedupKey, imgIdx);
+      }
+
+      const smp = {
+        magFilter: payload.sampler?.magFilter ?? 9729,
+        minFilter: payload.sampler?.minFilter ?? 9987,
+        wrapS: payload.sampler?.wrapS ?? 10497,
+        wrapT: payload.sampler?.wrapT ?? 10497,
+      };
+      const smpKey = `${smp.magFilter}:${smp.minFilter}:${smp.wrapS}:${smp.wrapT}`;
+      let smpIdx = samplerIdxByKey.get(smpKey);
+      if (smpIdx === undefined) {
+        smpIdx = samplers.length;
+        samplers.push(smp);
+        samplerIdxByKey.set(smpKey, smpIdx);
+      }
+
+      const texIdx = gltfTextures.length;
+      gltfTextures.push({
+        ...(payload.name ? { name: payload.name } : {}),
+        sampler: smpIdx,
+        source: imgIdx,
+      });
+      return texIdx;
+    };
+
+    for (const gm of materials) {
+      const mName = typeof gm.name === 'string' ? gm.name : '';
+      const authored = authoredByMatName.get(mName);
+      if (!authored) continue;
+      const pbr = (gm.pbrMetallicRoughness as Record<string, unknown>) ?? {};
+      if (authored.baseColorTexture) {
+        pbr.baseColorTexture = { index: ensureAuthoredTexture(authored.baseColorTexture) };
+      }
+      if (authored.metallicRoughnessTexture) {
+        pbr.metallicRoughnessTexture = { index: ensureAuthoredTexture(authored.metallicRoughnessTexture) };
+      }
+      gm.pbrMetallicRoughness = pbr;
+      if (authored.normalTexture) {
+        gm.normalTexture = {
+          index: ensureAuthoredTexture(authored.normalTexture),
+          ...(authored.normalTexture.scale !== undefined ? { scale: authored.normalTexture.scale } : {}),
+        };
+      }
+      if (authored.emissiveTexture) {
+        gm.emissiveTexture = { index: ensureAuthoredTexture(authored.emissiveTexture) };
+      }
+      if (authored.occlusionTexture) {
+        gm.occlusionTexture = {
+          index: ensureAuthoredTexture(authored.occlusionTexture),
+          ...(authored.occlusionTexture.strength !== undefined ? { strength: authored.occlusionTexture.strength } : {}),
+        };
+      }
+    }
+  }
+
+  let nextBin = bin;
+  if (pendingBinChunks.length > 1) {
+    const grown = new Uint8Array(totalBinLen);
+    let cursor = 0;
+    for (const chunk of pendingBinChunks) {
+      grown.set(chunk, cursor);
+      cursor = align4(cursor + chunk.length);
+    }
+    nextBin = grown;
+    const buffers = (json.buffers as Array<{ byteLength: number }>) ?? [];
+    if (buffers.length > 0) buffers[0].byteLength = nextBin.length;
+    else json.buffers = [{ byteLength: nextBin.length }];
+    if (bufferViews.length > 0) json.bufferViews = bufferViews;
+    if (images.length > 0) json.images = images;
+    if (samplers.length > 0) json.samplers = samplers;
+    if (gltfTextures.length > 0) json.textures = gltfTextures;
   }
 
   // 3. Embed parabot manifest in glTF asset.extras
@@ -366,19 +473,39 @@ export async function exportParabotGLB(
     map: MeshStandardMaterial['map'];
     roughnessMap: MeshStandardMaterial['roughnessMap'];
     metalnessMap: MeshStandardMaterial['metalnessMap'];
+    normalMap: MeshStandardMaterial['normalMap'];
+    emissiveMap: MeshStandardMaterial['emissiveMap'];
+    aoMap: MeshStandardMaterial['aoMap'];
+    authoredTextures?: AuthoredMaterialTextures;
   }> = [];
+  const authoredByMatName = new Map<string, AuthoredMaterialTextures>();
 
   for (const m of model.materials) {
-    if (m instanceof MeshStandardMaterial && m.name === 'parabot_opaque_lut') {
+    if (!(m instanceof MeshStandardMaterial)) continue;
+    const authored = m.userData?.__parabotAuthoredTextures as AuthoredMaterialTextures | undefined;
+    if (m.name === 'parabot_opaque_lut' || authored) {
+      if (authored && m.name) {
+        authoredByMatName.set(m.name, authored);
+      }
       detachedMats.push({
         mat: m,
         map: m.map,
         roughnessMap: m.roughnessMap,
         metalnessMap: m.metalnessMap,
+        normalMap: m.normalMap,
+        emissiveMap: m.emissiveMap,
+        aoMap: m.aoMap,
+        authoredTextures: authored,
       });
       m.map = null;
       m.roughnessMap = null;
       m.metalnessMap = null;
+      m.normalMap = null;
+      m.emissiveMap = null;
+      m.aoMap = null;
+      if (authored && m.userData) {
+        delete m.userData.__parabotAuthoredTextures;
+      }
     }
   }
 
@@ -467,7 +594,13 @@ export async function exportParabotGLB(
       );
     });
 
-    const finalGlb = finalizeParabotGlb(rawGlb, manifest, model.textures, embedManifestInExtras);
+    const finalGlb = finalizeParabotGlb(
+      rawGlb,
+      manifest,
+      model.textures,
+      authoredByMatName,
+      embedManifestInExtras,
+    );
 
     let vertexCount = 0;
     let triangleCount = 0;
@@ -491,6 +624,12 @@ export async function exportParabotGLB(
       dm.mat.map = dm.map;
       dm.mat.roughnessMap = dm.roughnessMap;
       dm.mat.metalnessMap = dm.metalnessMap;
+      dm.mat.normalMap = dm.normalMap;
+      dm.mat.emissiveMap = dm.emissiveMap;
+      dm.mat.aoMap = dm.aoMap;
+      if (dm.authoredTextures) {
+        dm.mat.userData = { ...(dm.mat.userData ?? {}), __parabotAuthoredTextures: dm.authoredTextures };
+      }
     }
     for (const si of savedIndices) {
       si.mesh.geometry.setIndex(si.index);

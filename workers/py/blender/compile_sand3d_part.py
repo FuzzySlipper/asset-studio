@@ -144,6 +144,36 @@ def _get_or_create_zone_material(zone_name: str) -> bpy.types.Material:
     return mat
 
 
+def _get_or_create_textured_material(
+    mat_name: str,
+    image_path: Path,
+    roughness: float = 0.45,
+    metalness: float = 0.25,
+) -> bpy.types.Material:
+    existing = bpy.data.materials.get(mat_name)
+    if existing is not None:
+        return existing
+    mat = bpy.data.materials.new(name=mat_name)
+    if mat.node_tree is None:
+        mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None:
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    tex_node = nt.nodes.new("ShaderNodeTexImage")
+    img = bpy.data.images.load(str(image_path.resolve()), check_existing=True)
+    try:
+        img.colorspace_settings.name = "sRGB"
+    except Exception:
+        pass
+    img.pack()
+    tex_node.image = img
+    nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Metallic"].default_value = float(metalness)
+    bsdf.inputs["Roughness"].default_value = float(roughness)
+    return mat
+
+
 def _find_inherited_zone(obj: bpy.types.Object) -> str | None:
     cur: bpy.types.Object | None = obj
     while cur is not None:
@@ -305,6 +335,9 @@ def compile_script(
     *,
     repo_root: Path | None = None,
     uri_prefix: str = "",
+    id_prefix: str = "",
+    texture_overrides: dict[str, tuple[str, Path, float, float]] | None = None,
+    uv_scale_override: float | None = None,
 ) -> dict[str, Any]:
     _reset_scene()
 
@@ -334,7 +367,7 @@ def compile_script(
         mount_val = getattr(mod, "MOUNT", None)
         sockets_val = getattr(mod, "SOCKETS", {})
 
-    part_id = str(meta["id"])
+    part_id = f"{id_prefix}{meta['id']}"
     if not SLUG_RE.match(part_id):
         raise ValueError(f"{script_path}: invalid part id {part_id!r}")
     slot = str(meta["slot"])
@@ -385,6 +418,12 @@ def compile_script(
 
     depsgraph = bpy.context.evaluated_depsgraph_get()
 
+    def resolve_zone_mat(zone_name: str) -> bpy.types.Material:
+        if texture_overrides and zone_name in texture_overrides:
+            t_name, t_path, t_rough, t_metal = texture_overrides[zone_name]
+            return _get_or_create_textured_material(t_name, t_path, t_rough, t_metal)
+        return _get_or_create_zone_material(zone_name)
+
     for obj in mesh_objs:
         inherited_zone = _find_inherited_zone(obj)
         eval_obj = obj.evaluated_get(depsgraph)
@@ -399,19 +438,19 @@ def compile_script(
             # Map face material indices to merged material slots
             slot_remap: dict[int, int] = {}
             if inherited_zone is not None:
-                zmat = _get_or_create_zone_material(inherited_zone)
+                zmat = resolve_zone_mat(inherited_zone)
                 target_idx = ensure_mat_slot(zmat)
                 for f in temp_bm.faces:
                     f.material_index = target_idx
             elif len(eval_mesh.materials) > 0:
                 for orig_i, m in enumerate(eval_mesh.materials):
                     if m is None:
-                        m = _get_or_create_zone_material(default_zone)
+                        m = resolve_zone_mat(default_zone)
                     slot_remap[orig_i] = ensure_mat_slot(m)
                 for f in temp_bm.faces:
-                    f.material_index = slot_remap.get(f.material_index, ensure_mat_slot(_get_or_create_zone_material(default_zone)))
+                    f.material_index = slot_remap.get(f.material_index, ensure_mat_slot(resolve_zone_mat(default_zone)))
             else:
-                zmat = _get_or_create_zone_material(default_zone)
+                zmat = resolve_zone_mat(default_zone)
                 target_idx = ensure_mat_slot(zmat)
                 for f in temp_bm.faces:
                     f.material_index = target_idx
@@ -420,13 +459,25 @@ def compile_script(
             tmp_mesh = bpy.data.meshes.new("_parabot_tmp")
             temp_bm.to_mesh(tmp_mesh)
             temp_bm.free()
-            # Ensure UV layer exists
+            # Ensure clean triplanar cubic-box UV layer exists for textured PBR materials
             if not tmp_mesh.uv_layers:
                 uv_layer = tmp_mesh.uv_layers.new(name="UVMap")
+                uv_scale = float(
+                    uv_scale_override
+                    if uv_scale_override is not None
+                    else (meta.get("materials") or {}).get("uvScale", 2.0)
+                )
                 for poly in tmp_mesh.polygons:
+                    n = poly.normal
+                    ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
                     for li in poly.loop_indices:
                         v = tmp_mesh.vertices[tmp_mesh.loops[li].vertex_index].co
-                        uv_layer.data[li].uv = (v.x * 0.5 + 0.5, v.z * 0.5 + 0.5)
+                        if az >= ax and az >= ay:
+                            uv_layer.data[li].uv = (v.x * uv_scale + 0.5, v.y * uv_scale + 0.5)
+                        elif ay >= ax:
+                            uv_layer.data[li].uv = (v.x * uv_scale + 0.5, v.z * uv_scale + 0.5)
+                        else:
+                            uv_layer.data[li].uv = (v.y * uv_scale + 0.5, v.z * uv_scale + 0.5)
             merged_bm.from_mesh(tmp_mesh)
             bpy.data.meshes.remove(tmp_mesh)
         finally:
@@ -515,8 +566,9 @@ def compile_script(
 
     glb_uri = f"{uri_prefix}{part_id}.glb"
     materials_meta = dict(meta.get("materials") or {})
+    has_textured = bool(texture_overrides and any(m.name.startswith("tex:") or m.name.startswith("shared:") for m in merged_materials))
     materials_block: dict[str, Any] = {
-        "preserveAuthoredMaterials": bool(materials_meta.get("preserveAuthoredMaterials", False)),
+        "preserveAuthoredMaterials": bool(materials_meta.get("preserveAuthoredMaterials", False) or has_textured),
         "supportsVertexWear": bool(supports_wear),
         "zoneMap": zone_map,
     }
@@ -577,8 +629,37 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--repo-root", type=Path, default=None, help="Repository root for relative sourceScript paths")
     parser.add_argument("--uri-prefix", type=str, default="", help="Optional prefix for source.uri in .part.json")
     parser.add_argument("--index", type=Path, default=None, help="Optional kit index.json path to write in batch mode")
+    parser.add_argument("--id-prefix", type=str, default="", help="Optional prefix for compiled part IDs (e.g. 'tex-')")
+    parser.add_argument(
+        "--texture-override",
+        action="append",
+        default=[],
+        help="Repeatable zone texture binding: <zone>=<mat_name>:<image_path>[:<roughness>[:<metalness>]]",
+    )
+    parser.add_argument("--uv-scale", type=float, default=None, help="Optional triplanar UV scale override (cycles/metre)")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary to stdout")
     args = parser.parse_args(argv)
+
+    tex_overrides: dict[str, tuple[str, Path, float, float]] = {}
+    for raw in args.texture_override:
+        if "=" not in raw:
+            raise SystemExit(f"Invalid --texture-override {raw!r}: expected zone=mat_name:image_path[:rough:metal]")
+        z_name, rest = raw.split("=", 1)
+        parts_r = rest.split(":")
+        if len(parts_r) < 2:
+            raise SystemExit(f"Invalid --texture-override {raw!r}: expected mat_name:image_path")
+        # Support mat_name with 'tex:' or 'shared:' prefix (e.g. tex:mecha_armor:/path/img.png:0.4:0.3)
+        if parts_r[0] in ("tex", "shared") and len(parts_r) >= 3:
+            mat_name = f"{parts_r[0]}:{parts_r[1]}"
+            img_path = Path(parts_r[2])
+            rough = float(parts_r[3]) if len(parts_r) > 3 and parts_r[3] else 0.45
+            metal = float(parts_r[4]) if len(parts_r) > 4 and parts_r[4] else 0.25
+        else:
+            mat_name = parts_r[0]
+            img_path = Path(parts_r[1])
+            rough = float(parts_r[2]) if len(parts_r) > 2 and parts_r[2] else 0.45
+            metal = float(parts_r[3]) if len(parts_r) > 3 and parts_r[3] else 0.25
+        tex_overrides[z_name.strip()] = (mat_name.strip(), img_path, rough, metal)
 
     repo_root = args.repo_root
     if repo_root is None:
@@ -595,6 +676,9 @@ def main(argv: list[str]) -> int:
                 args.out_dir.resolve(),
                 repo_root=repo_root,
                 uri_prefix=args.uri_prefix,
+                id_prefix=args.id_prefix,
+                texture_overrides=tex_overrides or None,
+                uv_scale_override=args.uv_scale,
             )
         )
     else:
@@ -608,6 +692,9 @@ def main(argv: list[str]) -> int:
                     args.out_dir.resolve(),
                     repo_root=repo_root,
                     uri_prefix=args.uri_prefix,
+                    id_prefix=args.id_prefix,
+                    texture_overrides=tex_overrides or None,
+                    uv_scale_override=args.uv_scale,
                 )
             )
         if args.index is not None:

@@ -32,20 +32,23 @@ def BUILD():
     s3d.units("m")
     s3d.facets(8)
 
-    arm = s3d.cylinder("pincer_arm", 0.056, 0.16)
-    s3d.at(arm, x=-0.02, y=-0.01, z=-0.01, rx=82, rz=15)
+    # Extends forward (-Y Blender -> +Z glTF) and outward (-X for R side)
+    # Note: rx=+82 tilts +Z -> -Y; rz=-18 tilts -Y -> -X.
+    arm = s3d.cylinder("pincer_arm", 0.058, 0.165)
+    s3d.at(arm, x=0.0, y=0.0, z=-0.01, rx=82, rz=-18)
     tag_zone(arm, "dorsalChitin")
 
-    palm = s3d.sphere("pincer_palm", 0.11)
-    s3d.at(palm, x=-0.06, y=-0.18, z=-0.06, scale=(0.85, 1.35, 0.72))
+    # Palm centered right around arm tip (~(-0.050, -0.155, 0.013))
+    palm = s3d.sphere("pincer_palm", 0.115)
+    s3d.at(palm, x=-0.052, y=-0.175, z=-0.035, scale=(0.88, 1.32, 0.76))
     tag_zone(palm, "dorsalChitin")
 
-    outer_claw = s3d.cone("pincer_outer", 0.044, 0.13, d2=0.01)
-    s3d.at(outer_claw, x=-0.088, y=-0.22, z=-0.01, rx=90, rz=-14)
+    outer_claw = s3d.cone("pincer_outer", 0.048, 0.14, d2=0.01)
+    s3d.at(outer_claw, x=-0.080, y=-0.215, z=0.012, rx=90, rz=-14)
     tag_zone(outer_claw, "ventralPlates")
 
-    inner_claw = s3d.cone("pincer_inner", 0.036, 0.11, d2=0.01)
-    s3d.at(inner_claw, x=-0.032, y=-0.22, z=-0.01, rx=90, rz=18)
+    inner_claw = s3d.cone("pincer_inner", 0.040, 0.12, d2=0.01)
+    s3d.at(inner_claw, x=-0.028, y=-0.215, z=0.012, rx=90, rz=18)
     tag_zone(inner_claw, "ventralPlates")
 
     root = s3d.group("forelimb_pincer_r", arm, palm, outer_claw, inner_claw)

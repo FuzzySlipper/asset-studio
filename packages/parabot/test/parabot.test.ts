@@ -1312,4 +1312,79 @@ def BUILD():
       bot.dispose();
     }
   });
+
+  it('preserves embedded PBR image textures losslessly on preserveAuthoredMaterials parts in Node with zero JSON extras bloat', async () => {
+    const catalog = loadBundledStarterKits();
+    const tinyPng = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196,
+      137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 1, 99, 248, 207, 192, 240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0,
+      0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+
+    // Take an existing compiled armor plate GLB and inject an authored baseColorTexture PNG + tex:shared_armor material
+    const srcEntry = catalog.getEntry('armor-chest-reactive')!;
+    const parsed = parseGlbBinary(srcEntry.glbBuffer!);
+    const json = structuredClone(parsed.json) as Record<string, unknown>;
+    const align4 = (n: number) => (n + 3) & ~3;
+    const imgOff = align4(parsed.bin.length);
+    const grown = new Uint8Array(align4(imgOff + tinyPng.length));
+    grown.set(parsed.bin, 0);
+    grown.set(tinyPng, imgOff);
+    const bvs = (json.bufferViews as Array<Record<string, unknown>>) ?? [];
+    const bvIdx = bvs.length;
+    bvs.push({ buffer: 0, byteOffset: imgOff, byteLength: tinyPng.length });
+    json.bufferViews = bvs;
+    (json.buffers as Array<{ byteLength: number }>)[0].byteLength = grown.length;
+    json.images = [{ name: 'test_armor_tex', mimeType: 'image/png', bufferView: bvIdx }];
+    json.samplers = [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }];
+    json.textures = [{ name: 'test_armor_tex', sampler: 0, source: 0 }];
+    const mats = json.materials as Array<Record<string, unknown>>;
+    mats[0].name = 'tex:shared_armor';
+    mats[0].pbrMetallicRoughness = {
+      baseColorFactor: [1, 1, 1, 1],
+      baseColorTexture: { index: 0 },
+      roughnessFactor: 0.4,
+      metallicFactor: 0.3,
+    };
+
+    const jsonRaw = Buffer.from(JSON.stringify(json), 'utf8');
+    const jPad = (4 - (jsonRaw.length % 4)) % 4;
+    const jLen = jsonRaw.length + jPad;
+    const total = 12 + 8 + jLen + 8 + grown.length;
+    const texPartGlb = new Uint8Array(total);
+    const dv = new DataView(texPartGlb.buffer);
+    dv.setUint32(0, 0x46546c67, true);
+    dv.setUint32(4, 2, true);
+    dv.setUint32(8, total, true);
+    dv.setUint32(12, jLen, true);
+    dv.setUint32(16, 0x4e4f534a, true);
+    texPartGlb.set(jsonRaw, 20);
+    for (let i = 0; i < jPad; i++) texPartGlb[20 + jsonRaw.length + i] = 0x20;
+    dv.setUint32(20 + jLen, grown.length, true);
+    dv.setUint32(24 + jLen, 0x004e4942, true);
+    texPartGlb.set(grown, 28 + jLen);
+
+    const texPartDef: ParabotPartDef = {
+      ...structuredClone(srcEntry.part),
+      id: 'tex-armor-chest-reactive',
+      materials: { preserveAuthoredMaterials: true, supportsVertexWear: true, zoneMap: {} },
+    };
+    catalog.registerPart(texPartDef, texPartGlb.buffer);
+
+    const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'textured-test-bot' });
+    recipe.slots.armor_chest_front = { partId: 'tex-armor-chest-reactive' };
+    const bot = await assembleParabot(recipe, catalog);
+    try {
+      const exported = await exportParabotGLB(bot, { exportMode: 'merged' });
+      const outParsed = parseGlbBinary(exported.glb);
+      const outImages = (outParsed.json.images as Array<{ name?: string; mimeType?: string }>) ?? [];
+      expect(outImages.some((img) => img.name === 'test_armor_tex' && img.mimeType === 'image/png')).toBe(true);
+      const outJsonText = JSON.stringify(outParsed.json);
+      expect(outJsonText).not.toContain('__parabotAuthoredTextures');
+      const report = await validateParabotGlb(exported.glb, { runMotionAudit: false });
+      expect(report.ok).toBe(true);
+    } finally {
+      bot.dispose();
+    }
+  });
 });
