@@ -521,6 +521,9 @@ export function buildParacritterManifest(params: {
 
   const clipMap: Record<string, CreatureManifestClipEntry> = {};
   for (const c of params.clips) {
+    if (Object.prototype.hasOwnProperty.call(clipMap, c.id)) {
+      throw new Error(`buildParacritterManifest: duplicate clip id "${c.id}"`);
+    }
     const entry: CreatureManifestClipEntry = {
       seconds: Math.max(0.001, r3(c.seconds)),
       loops: c.loops,
@@ -531,7 +534,7 @@ export function buildParacritterManifest(params: {
     if (c.speed > 1e-4) {
       entry.speed = r3(c.speed);
     }
-    clipMap[c.id.toLowerCase()] = entry;
+    clipMap[c.id] = entry;
   }
 
   // Contract restPose (required on all conformant manifests)
@@ -599,7 +602,7 @@ export function buildParacritterManifest(params: {
   return {
     schema: PARACRITTER_MANIFEST_SCHEMA,
     contractVersion: 'creature-v1',
-    species: params.species.toLowerCase(),
+    species: params.species,
     family: params.family,
     rigProfile: params.family,
     backend: params.backend,

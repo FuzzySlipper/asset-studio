@@ -15,6 +15,7 @@ import {
   measureCreatureSupportMetrics,
   PARACRITTER_MANIFEST_SCHEMA,
   resolveRigProfile,
+  validateCreatureClipSpec,
   type CanonicalBoneSpec,
   type CreatureFamilyId,
 } from '../src/index.js';
@@ -166,6 +167,59 @@ describe('Paracritter B2: CreatureClipGenerator architecture & strict silo isola
 
     expect(mNormal.supportHeightMetres).toBeCloseTo(0.81, 3);
     expect(mGiant.supportHeightMetres).toBe(mNormal.supportHeightMetres);
+  });
+
+  it('R11907-7: enforces creature-manifest clip/species ID grammar and rejects case-colliding or invalid clip IDs before baking', () => {
+    const caseCollision = validateCreatureClipSpec({
+      schema: CREATURE_CLIP_SPEC_SCHEMA,
+      backend: 'declarative-gait',
+      family: 'quad-v1',
+      species: 'hipparion',
+      clips: [
+        { id: 'Walk', kind: 'walk' },
+        { id: 'walk', kind: 'walk', seconds: 2 },
+      ],
+    });
+    expect(caseCollision.ok).toBe(false);
+    expect(caseCollision.errors.some((e) => /Invalid clip id "Walk"/.test(e))).toBe(true);
+    expect(caseCollision.errors.some((e) => /Duplicate clip id "walk"/.test(e))).toBe(true);
+
+    const spacesId = validateCreatureClipSpec({
+      schema: CREATURE_CLIP_SPEC_SCHEMA,
+      backend: 'declarative-gait',
+      family: 'quad-v1',
+      species: 'hipparion',
+      clips: [{ id: 'Horse Walk', kind: 'walk' }],
+    });
+    expect(spacesId.ok).toBe(false);
+    expect(spacesId.errors.some((e) => /Invalid clip id "Horse Walk"/.test(e))).toBe(true);
+
+    const upperSpecies = validateCreatureClipSpec({
+      schema: CREATURE_CLIP_SPEC_SCHEMA,
+      backend: 'declarative-gait',
+      family: 'quad-v1',
+      species: 'Hipparion',
+      clips: [{ id: 'walk' }],
+    });
+    expect(upperSpecies.ok).toBe(false);
+    expect(upperSpecies.errors.some((e) => /Invalid species id "Hipparion"/.test(e))).toBe(true);
+
+    // Valid distinct schema-conformant clip IDs preserve exact 1-to-1 clip <-> manifest parity
+    const valid = generateCreatureClips({
+      schema: CREATURE_CLIP_SPEC_SCHEMA,
+      backend: 'declarative-gait',
+      family: 'quad-v1',
+      species: 'hipparion',
+      clips: [
+        { id: 'walk', kind: 'walk' },
+        { id: 'walk_slow', kind: 'walk', seconds: 2.0 },
+      ],
+    });
+    expect(valid.clips.map((c) => c.clip.name)).toEqual(['walk', 'walk_slow']);
+    expect(Object.keys(valid.manifest.clips)).toEqual(['walk', 'walk_slow']);
+    expect(valid.manifest.clips.walk.seconds).toBe(1.2);
+    expect(valid.manifest.clips.walk_slow.seconds).toBe(2);
+    expect(validateAgainstCreatureManifestSchema(valid.manifest)).toEqual([]);
   });
 });
 

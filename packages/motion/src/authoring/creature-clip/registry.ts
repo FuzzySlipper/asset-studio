@@ -17,6 +17,12 @@ import {
 
 const GENERATORS = new Map<string, CreatureClipGenerator>();
 
+/** Matches `creature-manifest.schema.json` `species` pattern (`^[a-z0-9][a-z0-9-]*$`). */
+export const CREATURE_SPECIES_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Matches `creature-manifest.schema.json` `clips` propertyNames pattern (`^[a-z0-9][a-z0-9_-]*$`). */
+export const CREATURE_CLIP_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
 export function registerCreatureClipGenerator(generator: CreatureClipGenerator): void {
   GENERATORS.set(generator.id, generator);
 }
@@ -66,20 +72,35 @@ export function validateCreatureClipSpec(
   }
   if (!spec.species || typeof spec.species !== 'string') {
     errors.push('Spec requires a "species" name');
+  } else if (!CREATURE_SPECIES_ID_PATTERN.test(spec.species)) {
+    errors.push(
+      `Invalid species id "${spec.species}" (must match creature-manifest schema pattern ${CREATURE_SPECIES_ID_PATTERN.source})`,
+    );
   }
   if (!Array.isArray(spec.clips) || spec.clips.length === 0) {
     errors.push('Spec requires a non-empty "clips" array');
   } else {
     const seen = new Set<string>();
+    const seenLower = new Set<string>();
     for (const c of spec.clips) {
       if (!c || typeof c.id !== 'string' || !c.id.trim()) {
         errors.push('Every clip entry must have a non-empty string "id"');
         continue;
       }
-      if (seen.has(c.id)) {
-        errors.push(`Duplicate clip id "${c.id}" in spec`);
+      if (!CREATURE_CLIP_ID_PATTERN.test(c.id)) {
+        errors.push(
+          `Invalid clip id "${c.id}" (must match creature-manifest schema pattern ${CREATURE_CLIP_ID_PATTERN.source})`,
+        );
+      }
+      if (c.seconds !== undefined && (typeof c.seconds !== 'number' || !Number.isFinite(c.seconds) || c.seconds <= 0)) {
+        errors.push(`Clip "${c.id}" has invalid duration seconds=${String(c.seconds)} (must be a finite positive number)`);
+      }
+      const lower = c.id.toLowerCase();
+      if (seen.has(c.id) || seenLower.has(lower)) {
+        errors.push(`Duplicate clip id "${c.id}" in spec (case-insensitive collision with an earlier clip)`);
       }
       seen.add(c.id);
+      seenLower.add(lower);
     }
   }
 
