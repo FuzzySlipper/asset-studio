@@ -114,10 +114,10 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
   let adapter = typeof params.adapter === 'string' && params.adapter.trim() ? params.adapter.trim() : undefined;
   let boneMap: CreatureBoneMapAdapter | undefined;
   let conformanceHint: CritterConformanceLevel | undefined;
+  const rawSourceManifest = typeof params.sourceManifest === 'string' ? params.sourceManifest.trim() : '';
+  const skipSourceManifest = rawSourceManifest.toLowerCase() === 'none';
   let sourceManifestPath =
-    typeof params.sourceManifest === 'string' && params.sourceManifest.trim()
-      ? path.resolve(params.sourceManifest.trim())
-      : undefined;
+    rawSourceManifest && !skipSourceManifest ? path.resolve(rawSourceManifest) : undefined;
   let speciesHint = typeof params.species === 'string' && params.species.trim() ? params.species.trim() : undefined;
   let bundlePath: string | undefined;
   const extraClipPaths: string[] = [];
@@ -154,11 +154,18 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     }
   } else if (/\.manifest\.json$/i.test(abs)) {
     const manifestObj = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
-    const stemGlb = abs.replace(/(\.paracritter)?\.manifest\.json$/i, '.glb');
-    if (fs.existsSync(stemGlb)) {
-      glbPath = stemGlb;
+    // Prefer exact companion GLB first (e.g. `horse.paracritter.manifest.json` -> `horse.paracritter.glb`),
+    // then explicit `sourceGlb`, and only fall back to stripping `.paracritter` for renamed adoption sidecars.
+    const exactStemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
+    const renamedAdoptionGlb = /\.paracritter\.manifest\.json$/i.test(abs)
+      ? abs.replace(/\.paracritter\.manifest\.json$/i, '.glb')
+      : null;
+    if (fs.existsSync(exactStemGlb)) {
+      glbPath = exactStemGlb;
     } else if (typeof manifestObj.sourceGlb === 'string' && fs.existsSync(manifestObj.sourceGlb)) {
       glbPath = manifestObj.sourceGlb;
+    } else if (renamedAdoptionGlb && fs.existsSync(renamedAdoptionGlb)) {
+      glbPath = renamedAdoptionGlb;
     } else {
       throw new Error(`Could not locate companion .glb beside manifest ${abs}`);
     }
@@ -197,7 +204,7 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
 
   // Auto-discover sibling `<stem>.manifest.json` beside GLB unless explicitly disabled (`none`)
   let sourceManifest: SourceCreatureManifest | null = null;
-  if (params.sourceManifest !== 'none') {
+  if (!skipSourceManifest) {
     if (!sourceManifestPath) {
       const comp = resolveCompanionManifestPath(glbPath);
       if (comp) sourceManifestPath = comp;
@@ -270,25 +277,37 @@ export async function handleParacritter(
         ? path.resolve(params.outBundle.trim())
         : path.join(defaultDir, `${adopted.species}.adopted.json`);
 
-    const protectedSourceManifest = resolved.sourceManifestPath ?? resolveCompanionManifestPath(glbAbs);
-    if (protectedSourceManifest && sameFilePath(manifestOut, protectedSourceManifest)) {
+    // Protect BOTH any explicitly supplied source manifest AND the actual sibling `<stem>.manifest.json`
+    // beside the source GLB (even when `--source-manifest none` opted out of reading it).
+    const protectedSourceManifests: string[] = [];
+    if (resolved.sourceManifestPath) protectedSourceManifests.push(resolved.sourceManifestPath);
+    const actualCompanionManifest = resolveCompanionManifestPath(glbAbs);
+    if (
+      actualCompanionManifest &&
+      !protectedSourceManifests.some((p) => sameFilePath(p, actualCompanionManifest))
+    ) {
+      protectedSourceManifests.push(actualCompanionManifest);
+    }
+
+    const collidingManifest = protectedSourceManifests.find((p) => sameFilePath(manifestOut, p));
+    if (collidingManifest) {
       if (explicitOutManifest) {
         throw new Error(
-          `paracritter.adopt: --out-manifest (${manifestOut}) would overwrite the source creature manifest (${protectedSourceManifest}); specify a different output path or --out-dir`,
+          `paracritter.adopt: --out-manifest (${manifestOut}) would overwrite the source creature manifest (${collidingManifest}); specify a different output path or --out-dir`,
         );
       }
       manifestOut = path.join(defaultDir, `${adopted.species}.paracritter.manifest.json`);
       adopted.warnings.push(
-        `Avoided overwriting source manifest ${protectedSourceManifest}; wrote Paracritter manifest to ${manifestOut}.`,
+        `Avoided overwriting source manifest ${collidingManifest}; wrote Paracritter manifest to ${manifestOut}.`,
       );
     }
     if (sameFilePath(manifestOut, glbAbs) || sameFilePath(packOut, glbAbs) || sameFilePath(bundleOut, glbAbs)) {
       throw new Error(`paracritter.adopt: output path collides with source GLB (${glbAbs})`);
     }
-    if (protectedSourceManifest && (sameFilePath(packOut, protectedSourceManifest) || sameFilePath(bundleOut, protectedSourceManifest))) {
-      throw new Error(
-        `paracritter.adopt: output path collides with source manifest (${protectedSourceManifest})`,
-      );
+    for (const prot of protectedSourceManifests) {
+      if (sameFilePath(packOut, prot) || sameFilePath(bundleOut, prot)) {
+        throw new Error(`paracritter.adopt: output path collides with source manifest (${prot})`);
+      }
     }
 
     fs.mkdirSync(path.dirname(manifestOut), { recursive: true });

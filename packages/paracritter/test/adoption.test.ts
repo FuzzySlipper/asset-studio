@@ -755,8 +755,167 @@ describe('Paracritter C: bone-map adapters, adoption, conformance-aware audit, a
       expect(manifestAudit.adapter.id).toBe('creature-v1');
       expect(manifestAudit.ok).toBe(true);
       expect(manifestAudit.status).toBe('pass');
+
+      // R11909-7: --source-manifest none MUST still protect sibling hipparion.manifest.json from overwrite
+      const optOutAdoptRes = (await handleParacritter('paracritter.adopt', {
+        glbPath,
+        species: 'hipparion',
+        sourceManifest: 'none',
+        outDir: tmpDir,
+      })) as { outManifest: string; warnings: string[] };
+      expect(fs.readFileSync(srcManifestPath, 'utf-8')).toBe(originalSourceManifest);
+      expect(path.basename(optOutAdoptRes.outManifest)).toBe('hipparion.paracritter.manifest.json');
+      expect(optOutAdoptRes.warnings.some((w) => w.includes('Avoided overwriting source manifest'))).toBe(true);
+      await expect(
+        handleParacritter('paracritter.adopt', {
+          glbPath,
+          species: 'hipparion',
+          sourceManifest: 'none',
+          outManifest: srcManifestPath,
+          outDir: tmpDir,
+        }),
+      ).rejects.toThrow(/would overwrite the source creature manifest/);
+      expect(fs.readFileSync(srcManifestPath, 'utf-8')).toBe(originalSourceManifest);
+
+      // R11909-5: converting horse.glb -> horse.paracritter.glb in the same folder generates
+      // horse.paracritter.manifest.json which MUST resolve to horse.paracritter.glb (NOT horse.glb)
+      const horsePath = path.join(tmpDir, 'horse.glb');
+      const horseParacritterGlb = path.join(tmpDir, 'horse.paracritter.glb');
+      fs.writeFileSync(horsePath, Buffer.from(rdGlb));
+      const horseConv = (await handleParacritter('paracritter.convert', {
+        creaturePath: horsePath,
+        to: 'conformant',
+        out: horseParacritterGlb,
+      })) as { ok: boolean; out: string; manifestOut: string };
+      expect(horseConv.ok).toBe(true);
+      expect(path.basename(horseConv.manifestOut)).toBe('horse.paracritter.manifest.json');
+
+      const horseSidecarAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: horseConv.manifestOut,
+      })) as { conformance: string; ok: boolean; status: string; glbPath: string; adapter: { id: string } };
+      expect(path.basename(horseSidecarAudit.glbPath)).toBe('horse.paracritter.glb');
+      expect(horseSidecarAudit.conformance).toBe('conformant');
+      expect(horseSidecarAudit.adapter.id).toBe('creature-v1');
+      expect(horseSidecarAudit.ok).toBe(true);
+      expect(horseSidecarAudit.status).toBe('pass');
+
+      // Renamed adoption sidecar (no hipparion.paracritter.glb) still falls back to hipparion.glb
+      const adoptionSidecarAudit = (await handleParacritter('paracritter.audit', {
+        creaturePath: adoptRes.outManifest,
+      })) as { conformance: string; glbPath: string; adapter: { id: string } };
+      expect(path.basename(adoptionSidecarAudit.glbPath)).toBe('hipparion.glb');
+      expect(adoptionSidecarAudit.conformance).toBe('adopted');
+      expect(adoptionSidecarAudit.adapter.id).toBe('rusty-wandering-ungulate');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it('preserves glTF CUBICSPLINE animation tracks accurately across .aspack pack/unpack reload (R11909-6)', async () => {
+    // Build a hipparion GLB, then inject a valid glTF 2.0 CUBICSPLINE quaternion track on `head`
+    const baseGlb = await buildForeignCreatureGlb({
+      bones: buildRustyWanderingUngulateBones(),
+    });
+    const dv = new DataView(baseGlb);
+    const jsonLen = dv.getUint32(12, true);
+    const jsonText = new TextDecoder().decode(new Uint8Array(baseGlb, 20, jsonLen));
+    const doc = JSON.parse(jsonText) as {
+      nodes: Array<{ name?: string }>;
+      buffers: Array<{ byteLength: number }>;
+      bufferViews: Array<{ buffer: number; byteOffset: number; byteLength: number }>;
+      accessors: Array<Record<string, unknown>>;
+      animations?: Array<Record<string, unknown>>;
+    };
+    const headIdx = doc.nodes.findIndex((n) => n.name === 'head');
+    expect(headIdx).toBeGreaterThanOrEqual(0);
+
+    // Original binary chunk bytes
+    const binHeaderOff = 20 + jsonLen;
+    const oldBinLen = dv.getUint32(binHeaderOff, true);
+    const oldBin = new Uint8Array(baseGlb, binHeaderOff + 8, oldBinLen);
+
+    // Append 2-keyframe CUBICSPLINE times [0, 1] and 2 * 3 * 4 floats:
+    // t=0: inTangent=[0,0,0,0], value=[0,0,0,1], outTangent=[0,0,0,0]
+    // t=1: inTangent=[0,0,0,0], value=[0,0,sin(pi/4),cos(pi/4)], outTangent=[0,0,0,0]
+    // At t=0.5, Hermite cubic evaluates to normalized [0, 0, sin(pi/8), cos(pi/8)] ≈ [0, 0, 0.3827, 0.9239]
+    const timesF32 = new Float32Array([0, 1]);
+    const s45 = Math.SQRT1_2;
+    const valsF32 = new Float32Array([
+      0, 0, 0, 0,  0, 0, 0, 1,    0, 0, 0, 0,
+      0, 0, 0, 0,  0, 0, s45, s45, 0, 0, 0, 0,
+    ]);
+    const pad4 = (n: number) => (n + 3) & ~3;
+    const timesOff = pad4(oldBinLen);
+    const valsOff = pad4(timesOff + timesF32.byteLength);
+    const newBinLen = pad4(valsOff + valsF32.byteLength);
+    const newBin = new Uint8Array(newBinLen);
+    newBin.set(oldBin, 0);
+    newBin.set(new Uint8Array(timesF32.buffer), timesOff);
+    newBin.set(new Uint8Array(valsF32.buffer), valsOff);
+
+    const timesBv = doc.bufferViews.length;
+    doc.bufferViews.push({ buffer: 0, byteOffset: timesOff, byteLength: timesF32.byteLength });
+    const valsBv = doc.bufferViews.length;
+    doc.bufferViews.push({ buffer: 0, byteOffset: valsOff, byteLength: valsF32.byteLength });
+
+    const timesAcc = doc.accessors.length;
+    doc.accessors.push({ bufferView: timesBv, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] });
+    const valsAcc = doc.accessors.length;
+    doc.accessors.push({ bufferView: valsBv, componentType: 5126, count: 6, type: 'VEC4' });
+    doc.buffers[0].byteLength = newBinLen;
+    doc.animations = [
+      {
+        name: 'cubic_head',
+        samplers: [{ input: timesAcc, output: valsAcc, interpolation: 'CUBICSPLINE' }],
+        channels: [{ sampler: 0, target: { node: headIdx, path: 'rotation' } }],
+      },
+    ];
+
+    const newJsonRaw = new TextEncoder().encode(JSON.stringify(doc));
+    const newJsonPadLen = pad4(newJsonRaw.byteLength);
+    const newGlb = new ArrayBuffer(12 + 8 + newJsonPadLen + 8 + newBinLen);
+    const outView = new DataView(newGlb);
+    const outBytes = new Uint8Array(newGlb);
+    outView.setUint32(0, 0x46546c67, true);
+    outView.setUint32(4, 2, true);
+    outView.setUint32(8, newGlb.byteLength, true);
+    outView.setUint32(12, newJsonPadLen, true);
+    outView.setUint32(16, 0x4e4f534a, true);
+    outBytes.set(newJsonRaw, 20);
+    for (let i = newJsonRaw.byteLength; i < newJsonPadLen; i++) outBytes[20 + i] = 0x20;
+    const binOff = 20 + newJsonPadLen;
+    outView.setUint32(binOff, newBinLen, true);
+    outView.setUint32(binOff + 4, 0x004e4942, true);
+    outBytes.set(newBin, binOff + 8);
+
+    // Adopt from GLB, sample at t=0.5 in-memory, then pack -> unpack -> sample at t=0.5 from reloaded pack
+    const adopted = await adoptCreatureGlb(newGlb, { species: 'cubic-hipparion' });
+    registerSpeciesKernel(adopted.kernel);
+    const inMemCritter = createCritter({ species: 'cubic-hipparion' });
+    let expectedQuat: Quaternion;
+    try {
+      expect(inMemCritter.sampleClip('cubic_head', 0.5)).toBe(true);
+      expectedQuat = inMemCritter.rig.bonesByName.get('head')!.quaternion.clone();
+      expect(expectedQuat.z).toBeCloseTo(Math.sin(Math.PI / 8), 4);
+      expect(expectedQuat.w).toBeCloseTo(Math.cos(Math.PI / 8), 4);
+    } finally {
+      inMemCritter.dispose();
+    }
+
+    const repacked = unpackSpeciesPack(packSpeciesPack(adopted.pack));
+    const reloadedKernel = createSpeciesKernel({ ...repacked, id: 'cubic-hipparion-reloaded' });
+    registerSpeciesKernel(reloadedKernel);
+    const reloadedCritter = createCritter({ species: 'cubic-hipparion-reloaded' });
+    try {
+      expect(reloadedCritter.sampleClip('cubic_head', 0.5)).toBe(true);
+      const actualQuat = reloadedCritter.rig.bonesByName.get('head')!.quaternion;
+      expect(actualQuat.x).toBeCloseTo(expectedQuat.x, 4);
+      expect(actualQuat.y).toBeCloseTo(expectedQuat.y, 4);
+      expect(actualQuat.z).toBeCloseTo(expectedQuat.z, 4);
+      expect(actualQuat.w).toBeCloseTo(expectedQuat.w, 4);
+      expect(actualQuat.length()).toBeCloseTo(1.0, 4);
+    } finally {
+      reloadedCritter.dispose();
+    }
+  });
 });

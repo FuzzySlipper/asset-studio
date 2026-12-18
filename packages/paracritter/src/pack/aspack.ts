@@ -12,8 +12,10 @@ import {
   AnimationClip,
   BooleanKeyframeTrack,
   ColorKeyframeTrack,
+  Interpolant,
   KeyframeTrack,
   NumberKeyframeTrack,
+  Quaternion,
   QuaternionKeyframeTrack,
   StringKeyframeTrack,
   VectorKeyframeTrack,
@@ -144,6 +146,8 @@ interface SerializedClipTrackMeta {
   name: string;
   kind: SerializedTrackKind;
   interpolation?: number;
+  /** True when the track carries glTF 2.0 `CUBICSPLINE` `[inTangent, value, outTangent]` layout. */
+  cubicSpline?: boolean;
   timeOffset: number;
   timeCount: number;
   valueOffset?: number;
@@ -193,6 +197,84 @@ interface SerializedSpeciesPackMeta {
   boneMap?: Record<string, string>;
   facingOffsetDeg?: number;
   manifestOverrides?: Partial<CritterManifest>;
+}
+
+const _cubicSplineQuat = new Quaternion();
+
+/**
+ * glTF 2.0 CUBICSPLINE Hermite interpolant matching Three.js `GLTFLoader`'s
+ * `GLTFCubicSplineInterpolant` for `[inTangent, value, outTangent]` track value layouts.
+ */
+class AspackCubicSplineInterpolant extends Interpolant {
+  copySampleValue_(index: number): Float32Array {
+    const result = this.resultBuffer as Float32Array;
+    const values = this.sampleValues;
+    const valueSize = this.valueSize;
+    const offset = index * valueSize * 3 + valueSize;
+    for (let i = 0; i !== valueSize; i++) {
+      result[i] = values[offset + i];
+    }
+    return result;
+  }
+
+  interpolate_(i1: number, t0: number, t: number, t1: number): Float32Array {
+    const result = this.resultBuffer as Float32Array;
+    const values = this.sampleValues;
+    const stride = this.valueSize;
+    const stride2 = stride * 2;
+    const stride3 = stride * 3;
+    const td = t1 - t0;
+    const p = (t - t0) / td;
+    const pp = p * p;
+    const ppp = pp * p;
+    const offset1 = i1 * stride3;
+    const offset0 = offset1 - stride3;
+    const s2 = -2 * ppp + 3 * pp;
+    const s3 = ppp - pp;
+    const s0 = 1 - s2;
+    const s1 = s3 - pp + p;
+    for (let i = 0; i !== stride; i++) {
+      const p0 = values[offset0 + i + stride];
+      const m0 = values[offset0 + i + stride2] * td;
+      const p1 = values[offset1 + i + stride];
+      const m1 = values[offset1 + i] * td;
+      result[i] = s0 * p0 + s1 * m0 + s2 * p1 + s3 * m1;
+    }
+    return result;
+  }
+}
+
+class AspackCubicSplineQuaternionInterpolant extends AspackCubicSplineInterpolant {
+  override interpolate_(i1: number, t0: number, t: number, t1: number): Float32Array {
+    const result = super.interpolate_(i1, t0, t, t1);
+    _cubicSplineQuat.fromArray(result).normalize().toArray(result);
+    return result;
+  }
+}
+
+type CubicSplineInterpolantFactory = ((this: KeyframeTrack, result?: Float32Array) => Interpolant) & {
+  isInterpolantFactoryMethodGLTFCubicSpline?: boolean;
+};
+
+interface KeyframeTrackWithInterpolant extends KeyframeTrack {
+  createInterpolant?: CubicSplineInterpolantFactory;
+}
+
+function attachGltfCubicSplineInterpolant(track: KeyframeTrack): void {
+  const factory: CubicSplineInterpolantFactory = function (this: KeyframeTrack, result?: Float32Array) {
+    const Ctor =
+      this instanceof QuaternionKeyframeTrack
+        ? AspackCubicSplineQuaternionInterpolant
+        : AspackCubicSplineInterpolant;
+    return new Ctor(this.times, this.values, this.getValueSize() / 3, result);
+  };
+  factory.isInterpolantFactoryMethodGLTFCubicSpline = true;
+  (track as KeyframeTrackWithInterpolant).createInterpolant = factory;
+}
+
+function isGltfCubicSplineTrack(track: KeyframeTrack): boolean {
+  const fn = (track as KeyframeTrackWithInterpolant).createInterpolant;
+  return Boolean(fn?.isInterpolantFactoryMethodGLTFCubicSpline);
 }
 
 function classifyTrackKind(track: KeyframeTrack): SerializedTrackKind {
@@ -275,7 +357,8 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
         const kind = classifyTrackKind(tr);
         const tCount = tr.times.length;
         allTimes.set(tr.times as ArrayLike<number>, tOff);
-        const interp = typeof tr.getInterpolation === 'function' ? tr.getInterpolation() : undefined;
+        const cubicSpline = isGltfCubicSplineTrack(tr);
+        const interp = !cubicSpline && typeof tr.getInterpolation === 'function' ? tr.getInterpolation() : undefined;
         if (kind === 'boolean' || kind === 'string') {
           tracksMeta.push({
             name: tr.name,
@@ -292,6 +375,7 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
             name: tr.name,
             kind,
             ...(interp !== undefined ? { interpolation: interp } : {}),
+            ...(cubicSpline ? { cubicSpline: true } : {}),
             timeOffset: tOff,
             timeCount: tCount,
             valueOffset: vOff,
@@ -444,16 +528,25 @@ export function unpackSpeciesPack(
         const vOff = tMeta.valueOffset ?? 0;
         const vCount = tMeta.valueCount ?? 0;
         const vals = Float32Array.from(allValues.subarray(vOff, vOff + vCount));
+        let track: KeyframeTrack;
         switch (tMeta.kind) {
           case 'quaternion':
-            return new QuaternionKeyframeTrack(tMeta.name, times, vals, interp);
+            track = new QuaternionKeyframeTrack(tMeta.name, times, vals, interp);
+            break;
           case 'vector':
-            return new VectorKeyframeTrack(tMeta.name, times, vals, interp);
+            track = new VectorKeyframeTrack(tMeta.name, times, vals, interp);
+            break;
           case 'color':
-            return new ColorKeyframeTrack(tMeta.name, times, vals, interp);
+            track = new ColorKeyframeTrack(tMeta.name, times, vals, interp);
+            break;
           default:
-            return new NumberKeyframeTrack(tMeta.name, times, vals, interp);
+            track = new NumberKeyframeTrack(tMeta.name, times, vals, interp);
+            break;
         }
+        if (tMeta.cubicSpline) {
+          attachGltfCubicSplineInterpolant(track);
+        }
+        return track;
       });
       const clip = new AnimationClip(
         cMeta.name,
