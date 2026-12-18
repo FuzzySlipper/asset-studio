@@ -276,6 +276,7 @@ export interface ProjectsResponse {
 
 export interface HubSettingsResponse {
   hubMode: boolean;
+  canRestart?: boolean;
   defaultProject: string;
   uptimeSec: number;
   startedAt: string;

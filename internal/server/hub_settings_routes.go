@@ -107,6 +107,7 @@ func (s *Server) handleHubSettings(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hubMode":        hubMode,
+		"canRestart":     s.onRestart != nil,
 		"defaultProject": defaultProject,
 		"uptimeSec":      int(time.Since(s.startedAt).Seconds()),
 		"startedAt":      s.startedAt.Format(time.RFC3339),
@@ -127,4 +128,37 @@ func (s *Server) handleHubSettings(w http.ResponseWriter, r *http.Request) {
 		"scanDirs": scanDirs,
 		"projects": projects,
 	})
+}
+
+func (s *Server) handleHubRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if s.onRestart == nil {
+		writeError(w, http.StatusNotImplemented, "hub self-restart is not enabled for this server instance")
+		return
+	}
+	if !s.restarting.CompareAndSwap(false, true) {
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":         true,
+			"restarting": true,
+			"message":    "Hub restart already in progress",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":         true,
+		"restarting": true,
+		"message":    "Hub restart initiated",
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.onRestart()
+	}()
 }

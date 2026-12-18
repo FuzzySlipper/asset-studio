@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/catalog"
@@ -85,6 +86,7 @@ type Options struct {
 	HubFile        string
 	HubConfig      *config.HubConfig
 	Playtest       *playtest.Manager // Optional override for Hub Playtest manager (defaults to XDG dirs)
+	OnRestart      func()            // Optional callback invoked when POST /api/v1/hub/restart is requested
 }
 
 // Server serves one project (`studio serve ./dir`) or many (`studio serve --hub hub.json`).
@@ -112,6 +114,8 @@ type Server struct {
 	scheduler         *jobs.Scheduler
 	pipelines         *pipelines.Runner
 	playtest          *playtest.Manager
+	onRestart         func()
+	restarting        atomic.Bool
 	startedAt         time.Time
 	mux               *http.ServeMux
 
@@ -178,6 +182,7 @@ func New(opts Options) (*Server, error) {
 		scheduler:         sched,
 		pipelines:         pipelines.NewRunner(repoRoot, sched),
 		playtest:          ptMgr,
+		onRestart:         opts.OnRestart,
 		startedAt:         time.Now().UTC(),
 		mux:               http.NewServeMux(),
 	}
@@ -287,6 +292,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/projects", s.handleProjects)
 	s.mux.HandleFunc("/api/v1/hub/overview", s.handleHubOverview)
 	s.mux.HandleFunc("/api/v1/hub/settings", s.handleHubSettings)
+	s.mux.HandleFunc("/api/v1/hub/restart", s.handleHubRestart)
 	s.registerPlaytestRoutes()
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)

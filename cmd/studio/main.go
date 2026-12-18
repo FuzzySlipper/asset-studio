@@ -254,6 +254,7 @@ func runServe(args []string) error {
 	}
 	localAPI := fmt.Sprintf("http://%s:%d", localHost, *port)
 
+	restartCh := make(chan struct{}, 1)
 	srv, err := server.New(server.Options{
 		Projects:       projects,
 		RepoRoot:       findRepoRoot(),
@@ -264,11 +265,24 @@ func runServe(args []string) error {
 		HubMode:        hubMode,
 		HubFile:        absHubFile,
 		HubConfig:      hubCfg,
+		OnRestart: func() {
+			select {
+			case restartCh <- struct{}{}:
+			default:
+			}
+		},
 	})
 	if err != nil {
 		return err
 	}
-	defer srv.Close()
+	closed := false
+	closeSrv := func() {
+		if !closed {
+			closed = true
+			srv.Close()
+		}
+	}
+	defer closeSrv()
 
 	addr := fmt.Sprintf("%s:%d", *host, *port)
 	httpSrv := &http.Server{
@@ -277,13 +291,23 @@ func runServe(args []string) error {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	restartRequested := false
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		<-sigCh
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
+		select {
+		case <-sigCh:
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(ctx)
+		case <-restartCh:
+			restartRequested = true
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := httpSrv.Shutdown(ctx); err != nil {
+				_ = httpSrv.Close()
+			}
+		}
 	}()
 
 	names := make([]string, len(projects))
@@ -293,6 +317,11 @@ func runServe(args []string) error {
 	fmt.Printf("Asset Studio listening on http://%s (projects: %s)\n", addr, strings.Join(names, ", "))
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
+	}
+	if restartRequested {
+		fmt.Println("Asset Studio restarting...")
+		closeSrv()
+		return reexecSelf()
 	}
 	return nil
 }

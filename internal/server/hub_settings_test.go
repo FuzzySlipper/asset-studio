@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/config"
 )
@@ -110,5 +111,66 @@ func TestHubSettingsAndThemeConfig(t *testing.T) {
 	}
 	if len(settings.Projects) != 1 || settings.Projects[0].ID != "demo" {
 		t.Fatalf("unexpected projects: %+v", settings.Projects)
+	}
+}
+
+func TestHubRestartEndpoint(t *testing.T) {
+	tmp := t.TempDir()
+	projDir := filepath.Join(tmp, "demo-proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "asset-studio.json"), []byte(`{"project":"demo","title":"Demo"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := make(chan struct{}, 1)
+	srv, err := New(Options{
+		Projects:    []*config.ProjectConfig{cfg},
+		HubMode:     true,
+		HubStoreDir: filepath.Join(tmp, "hub-reviews"),
+		OnRestart: func() {
+			restarted <- struct{}{}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// GET /api/v1/hub/settings advertises canRestart: true
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hub/settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/hub/settings status=%d", rec.Code)
+	}
+	var meta struct {
+		CanRestart bool `json:"canRestart"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil || !meta.CanRestart {
+		t.Fatalf("expected canRestart=true, got %+v err=%v", meta, err)
+	}
+
+	// GET /api/v1/hub/restart is rejected (405)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hub/restart", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET restart, got %d", rec.Code)
+	}
+
+	// POST /api/v1/hub/restart returns 202 Accepted and invokes OnRestart
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/hub/restart", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted for POST restart, got %d: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnRestart callback")
 	}
 }

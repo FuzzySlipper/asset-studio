@@ -32,6 +32,8 @@ function formatUptime(sec: number): string {
 export function HubSettingsView({ hubThemeDefault, onJumpProject, onToast }: HubSettingsViewProps) {
   const [settings, setSettings] = useState<HubSettingsResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [restartStatus, setRestartStatus] = useState('');
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<ThemeSelection>(() => loadThemeSelection());
 
@@ -75,6 +77,42 @@ export function HubSettingsView({ hubThemeDefault, onJumpProject, onToast }: Hub
     2,
   );
 
+  const handleRestartHub = async () => {
+    if (restarting) return;
+    if (!window.confirm('Restart the Asset Studio Hub now? Open tabs will briefly reconnect and reload hub.json.')) {
+      return;
+    }
+    const prevStartedAt = settings?.startedAt ?? '';
+    setRestarting(true);
+    setRestartStatus('Sending restart signal…');
+    setError('');
+    try {
+      await apiJson<{ ok: boolean; restarting: boolean }>('/api/v1/hub/restart', { method: 'POST' });
+    } catch {
+      // Connection may drop immediately as the server shuts down; continue polling.
+    }
+    setRestartStatus('Waiting for Hub to come back online…');
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 600));
+      try {
+        const next = await apiJson<HubSettingsResponse>('/api/v1/hub/settings');
+        if (!prevStartedAt || next.startedAt !== prevStartedAt) {
+          setSettings(next);
+          setRestarting(false);
+          setRestartStatus('');
+          onToast('Hub restarted and back online');
+          return;
+        }
+      } catch {
+        // Still restarting; keep polling.
+      }
+    }
+    setRestarting(false);
+    setRestartStatus('');
+    setError('Hub did not respond within 20s after restart — try refreshing the page.');
+  };
+
   return (
     <section class="as-page">
       <div class="as-row-head">
@@ -84,10 +122,29 @@ export function HubSettingsView({ hubThemeDefault, onJumpProject, onToast }: Hub
             Global appearance themes (saved per browser or defaulted in <code>hub.json</code>) and live read-only Hub runtime configuration.
           </div>
         </div>
-        <button type="button" class="as-btn as-btn-sm" disabled={loading} onClick={() => void load()}>
-          {loading ? 'Refreshing…' : '↻ Refresh'}
-        </button>
+        <div class="as-btn-row">
+          {settings?.canRestart && (
+            <button
+              type="button"
+              class="as-btn as-btn-sm"
+              disabled={restarting}
+              title="Gracefully restart the Asset Studio Hub process and reload hub.json"
+              onClick={() => void handleRestartHub()}
+            >
+              {restarting ? '⟳ Restarting…' : '⟳ Restart Hub'}
+            </button>
+          )}
+          <button type="button" class="as-btn as-btn-sm" disabled={loading || restarting} onClick={() => void load()}>
+            {loading ? 'Refreshing…' : '↻ Refresh'}
+          </button>
+        </div>
       </div>
+
+      {restartStatus && (
+        <div class="as-panel" style="border-color:var(--gold);background:var(--gold-dim)">
+          <strong>⟳ {restartStatus}</strong>
+        </div>
+      )}
 
       {error && <div class="as-error">{error}</div>}
 
