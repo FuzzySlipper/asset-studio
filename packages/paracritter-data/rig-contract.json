@@ -56,13 +56,14 @@
     "adopted": "Retains a foreign convention skeleton plus a bone-map adapter. Eligible for viewer/editor, tack slots (on mapped slots), coat variety, and audit warnings/gap reports while keeping its existing clips."
   },
   "canonicalSlots": {
+    "ownershipRule": "rig-contract.json defines the universal canonical slot vocabulary and vertebrate default topology. Only root and head are required in every family; families.json is authoritative for per-family requiredCoreBones, omittedCoreSlots, headParent, and semantic slotResolution (primaryRoot, torsoAnchor, hitBone).",
     "core": {
-      "root": { "bone": "root", "deform": false, "required": true, "role": "Ground-plane motion and placement reference" },
-      "pelvis": { "bone": "pelvis", "parent": "root", "deform": true, "required": true, "role": "Primary sacral/pelvic root of hindquarters, spine, and tail" },
-      "spine": { "chain": "spine_{01..N}", "parent": "pelvis", "deform": true, "minCount": 0, "defaultCount": 3, "role": "Declared-length lumbar and thoracic trunk chain" },
-      "chest": { "bone": "chest", "parent": "last(spine) | pelvis", "deform": true, "required": true, "role": "Anterior thoracic girdle anchor for forelimbs, wings, neck, collar, and primary ragdoll hit bone" },
-      "neck": { "chain": "neck_{01..M}", "parent": "chest", "deform": true, "minCount": 0, "defaultCount": 2, "role": "Declared-length cervical chain" },
-      "head": { "bone": "head", "parent": "last(neck) | chest", "deform": true, "required": true, "leaf": "head_tip", "role": "Cranium / occiput-to-snout bone" }
+      "root": { "bone": "root", "deform": false, "requiredInAllFamilies": true, "role": "Ground-plane motion and placement reference" },
+      "pelvis": { "bone": "pelvis", "parent": "root", "deform": true, "requiredInAllFamilies": false, "requiredInFamilies": ["quad-v1", "avian-v1", "flyer-v1", "arachnid-v1", "tripod-v1", "polypod-v1"], "omittedInFamilies": ["serpent-v1"], "role": "Primary sacral/pelvic root of hindquarters, spine, and tail (or prosoma/cephalothorax on arachnid-v1)" },
+      "spine": { "chain": "spine_{01..N}", "parent": "pelvis", "deform": true, "minCount": 0, "defaultCount": 3, "omittedInFamilies": ["serpent-v1", "arachnid-v1"], "role": "Declared-length lumbar and thoracic trunk chain" },
+      "chest": { "bone": "chest", "parent": "last(spine) | pelvis", "deform": true, "requiredInAllFamilies": false, "requiredInFamilies": ["quad-v1", "avian-v1", "flyer-v1", "tripod-v1", "polypod-v1"], "omittedInFamilies": ["serpent-v1", "arachnid-v1"], "role": "Anterior thoracic girdle anchor for forelimbs, wings, neck, collar, and vertebrate ragdoll hitBone" },
+      "neck": { "chain": "neck_{01..M}", "parent": "chest", "deform": true, "minCount": 0, "defaultCount": 2, "omittedInFamilies": ["serpent-v1", "arachnid-v1"], "role": "Declared-length cervical chain" },
+      "head": { "bone": "head", "parent": "per-family via families.json slotResolution.headParent (default: last(neck) | chest; body_01 on serpent-v1; pelvis on arachnid-v1)", "deform": true, "requiredInAllFamilies": true, "leaf": "head_tip", "role": "Cranium / occiput-to-snout bone (or cephalic mouthparts anchor on arachnid-v1)" }
     },
     "optionalAxialAndCranial": {
       "tail": { "chain": "tail_{01..T}", "parent": "pelvis", "deform": true, "minCount": 0, "defaultCount": 5, "leaf": "tail_tip", "role": "Declared-length caudal chain (0 for tailless species)" },
@@ -215,13 +216,15 @@
     }
   },
   "ragdollSlotTable": {
-    "note": "Carried forward from rusty-wandering ragdoll.py and generalized to creature-v1 canonical slots. Limits in radians; hinges rotate about animal +X (left) axis where positive swings a hanging bone backward.",
-    "hitBoneSlot": "chest",
-    "hitBoneFallback": "mid(body)",
+    "note": "Carried forward from rusty-wandering ragdoll.py and generalized to creature-v1 canonical slots across all 7 families. Limits in radians; hinges rotate about animal +X (left) axis where positive swings a hanging bone backward.",
+    "hitBoneSlot": "family.slotResolution.hitBone",
+    "hitBoneResolutionOrder": ["family.slotResolution.hitBone", "chest", "pelvis", "mid(body)"],
     "unsimulatedSlots": [
       "root", "jaw", "tongue", "ear", "eye", "crest",
       "front_paw", "hind_paw", "front_hoof", "hind_hoof",
       "wing_hand", "wing_digits", "wing_primaries", "wing_secondaries", "tail_feathers",
+      "chelicera", "fang", "pedipalp", "spinnerets",
+      "leg_tarsus", "leg_paw",
       "leaf"
     ],
     "cones": {
@@ -231,18 +234,24 @@
       "head": { "swingRad": 0.60, "twistRad": 0.30 },
       "tail": { "swingRad": 0.70, "twistRad": 0.30 },
       "body": { "swingRad": 0.60, "twistRad": 0.20 },
+      "abdomen": { "swingRad": 0.45, "twistRad": 0.15 },
       "trunk": { "swingRad": 0.70, "twistRad": 0.30 },
       "front_scapula": { "swingRad": 0.25, "twistRad": 0.10 },
       "front_upperarm": { "swingRad": 0.90, "twistRad": 0.25 },
       "hind_thigh": { "swingRad": 1.00, "twistRad": 0.25 },
-      "wing_upper": { "swingRad": 0.80, "twistRad": 0.25 }
+      "wing_upper": { "swingRad": 0.80, "twistRad": 0.25 },
+      "leg_coxa": { "swingRad": 0.50, "twistRad": 0.20 },
+      "leg_femur": { "swingRad": 0.90, "twistRad": 0.25 },
+      "leg_thigh": { "swingRad": 0.90, "twistRad": 0.25 }
     },
     "hinges": {
       "front_forearm": { "minRad": -2.20, "maxRad": 0.10 },
       "front_metacarpus": { "minRad": -0.10, "maxRad": 2.30 },
       "hind_shin": { "minRad": -0.10, "maxRad": 2.20 },
       "hind_metatarsus": { "minRad": -2.20, "maxRad": 0.10 },
-      "wing_fore": { "minRad": -2.10, "maxRad": 0.15 }
+      "wing_fore": { "minRad": -2.10, "maxRad": 0.15 },
+      "leg_tibia": { "minRad": -2.00, "maxRad": 0.20 },
+      "leg_shin": { "minRad": -0.15, "maxRad": 2.10 }
     }
   }
 }

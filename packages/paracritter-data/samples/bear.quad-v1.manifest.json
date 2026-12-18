@@ -9,8 +9,8 @@
   "restPose": { "grounded": true, "facing": "+Z", "jawState": "closed", "wingState": "none" },
   "footStyle": { "front": "plantigrade", "hind": "plantigrade", "posture": "parasagittal", "plantRestHind": true },
   "body": {
-    "hindMetres": -0.28,
-    "foreMetres": 0.38,
+    "hindMetres": -0.33,
+    "foreMetres": 0.33,
     "supportHeightMetres": 0.68,
     "meanLegLengthMetres": 0.78,
     "shoulderHeightMetres": 1.00,
@@ -39,25 +39,25 @@
       "id": "fl", "side": "l", "kind": "fore", "footStyle": "plantigrade",
       "bakerChain": ["front_scapula_l", "front_upperarm_l", "front_forearm_l", "front_metacarpus_l", "front_paw_l", "front_toe_tip_l"],
       "runtimeIk": { "chain": ["front_upperarm_l", "front_forearm_l", "front_metacarpus_l"], "bendJoint": "elbow", "poleDirection": [0, 0, -1] },
-      "restContactMetres": [0.157, 0.0, 0.38]
+      "restContactMetres": [0.157, 0.0, 0.33]
     },
     {
       "id": "fr", "side": "r", "kind": "fore", "footStyle": "plantigrade",
       "bakerChain": ["front_scapula_r", "front_upperarm_r", "front_forearm_r", "front_metacarpus_r", "front_paw_r", "front_toe_tip_r"],
       "runtimeIk": { "chain": ["front_upperarm_r", "front_forearm_r", "front_metacarpus_r"], "bendJoint": "elbow", "poleDirection": [0, 0, -1] },
-      "restContactMetres": [-0.157, 0.0, 0.38]
+      "restContactMetres": [-0.157, 0.0, 0.33]
     },
     {
       "id": "hl", "side": "l", "kind": "hind", "footStyle": "plantigrade",
       "bakerChain": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l", "hind_paw_l", "hind_toe_tip_l"],
       "runtimeIk": { "chain": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l"], "bendJoint": "knee", "poleDirection": [0, 0, 1] },
-      "restContactMetres": [0.157, 0.0, -0.28]
+      "restContactMetres": [0.157, 0.0, -0.33]
     },
     {
       "id": "hr", "side": "r", "kind": "hind", "footStyle": "plantigrade",
       "bakerChain": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r", "hind_paw_r", "hind_toe_tip_r"],
       "runtimeIk": { "chain": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r"], "bendJoint": "knee", "poleDirection": [0, 0, 1] },
-      "restContactMetres": [-0.157, 0.0, -0.28]
+      "restContactMetres": [-0.157, 0.0, -0.33]
     }
   ],
   "anchors": {

@@ -3,6 +3,7 @@
   "$id": "https://asset-studio.local/schemas/paracritter-manifest/1",
   "title": "Paracritter Creature Build Manifest (paracritter-manifest/1)",
   "description": "Per-built-creature manifest carrying forward rusty-wandering / Rusty Engine CreatureManifest.cs fields as a backwards-compatible superset, extended with rig-contract version, conformance level, dual baker/runtime IK declarations, chain counts, foot styles, landmark-derived anchors, and support height.",
+  "$comment": "Semantic invariants enforced by Paracritter validators beyond structural JSON Schema: (1) Whenever ikLegs is present, legs.length === ikLegs.length and legs[i] equals ikLegs[i].runtimeIk.chain element-for-element; (2) For conformant ground-legged families, abs((body.hindMetres + body.foreMetres) / 2) <= 0.005 (root Z=0 under fore/hind foot midpoint), and body.foreMetres / body.hindMetres match the mean Z of fore / hind ikLegs[].restContactMetres.",
   "type": "object",
   "required": [
     "schema",
@@ -123,7 +124,7 @@
     },
     "legs": {
       "type": "array",
-      "description": "Backwards-compatible with Rusty Engine CreatureManifest.cs: each entry is a 3-bone [root, mid, end] tuple for 2-bone runtime terrain foot IK.",
+      "description": "Backwards-compatible with Rusty Engine CreatureManifest.cs: each entry is a 3-bone [root, mid, end] tuple for 2-bone runtime terrain foot IK. Semantic invariant: when ikLegs is present (mandatory on conformant ground-legged families), legs[i] MUST equal ikLegs[i].runtimeIk.chain in the exact same order.",
       "items": {
         "type": "array",
         "prefixItems": [
@@ -254,5 +255,222 @@
         "adapter": { "type": "string" }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "conformance": { "const": "conformant" } },
+        "required": ["conformance"]
+      },
+      "then": {
+        "required": ["axes", "restPose", "chains"],
+        "properties": {
+          "family": {
+            "enum": ["quad-v1", "avian-v1", "flyer-v1", "serpent-v1", "arachnid-v1", "tripod-v1", "polypod-v1"]
+          },
+          "restPose": {
+            "required": ["grounded", "facing", "jawState", "wingState"],
+            "properties": {
+              "facing": { "const": "+Z" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "enum": ["quad-v1", "avian-v1", "arachnid-v1", "tripod-v1", "polypod-v1"] }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "required": ["ikLegs"],
+        "properties": {
+          "body": {
+            "required": ["hindMetres", "foreMetres", "supportHeightMetres", "meanLegLengthMetres"]
+          },
+          "ikLegs": {
+            "minItems": 2,
+            "items": {
+              "required": ["id", "side", "kind", "bakerChain", "runtimeIk", "restContactMetres"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "quad-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "required": ["footStyle", "chains", "ikLegs"],
+        "properties": {
+          "footStyle": {
+            "required": ["front", "hind", "posture"]
+          },
+          "chains": {
+            "required": ["spine", "neck", "tail"],
+            "properties": {
+              "spine": { "type": "integer", "minimum": 1 },
+              "neck": { "type": "integer", "minimum": 1 },
+              "tail": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "legs": { "minItems": 4, "maxItems": 4 },
+          "ikLegs": {
+            "minItems": 4,
+            "maxItems": 4,
+            "items": { "required": ["footStyle"] }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "avian-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "required": ["footStyle", "chains", "ikLegs"],
+        "properties": {
+          "footStyle": {
+            "required": ["hind", "posture"]
+          },
+          "chains": {
+            "required": ["spine", "neck", "tail"],
+            "properties": {
+              "spine": { "type": "integer", "minimum": 0 },
+              "neck": { "type": "integer", "minimum": 1 },
+              "tail": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "legs": { "minItems": 2, "maxItems": 2 },
+          "ikLegs": {
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "required": ["footStyle"] }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "tripod-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "properties": {
+          "chains": {
+            "required": ["spine", "neck"],
+            "properties": {
+              "spine": { "type": "integer", "minimum": 1 },
+              "neck": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "legs": { "minItems": 3, "maxItems": 3 },
+          "ikLegs": { "minItems": 3, "maxItems": 3 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "arachnid-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "properties": {
+          "chains": {
+            "required": ["abdomen", "tail"],
+            "properties": {
+              "abdomen": { "type": "integer", "minimum": 1 },
+              "tail": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "legs": { "minItems": 6, "maxItems": 12 },
+          "ikLegs": { "minItems": 6, "maxItems": 12 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "polypod-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "properties": {
+          "chains": {
+            "required": ["spine", "neck"],
+            "properties": {
+              "spine": { "type": "integer", "minimum": 1 },
+              "neck": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "legs": { "minItems": 4, "maxItems": 8 },
+          "ikLegs": { "minItems": 4, "maxItems": 8 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "serpent-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "properties": {
+          "chains": {
+            "required": ["body"],
+            "properties": {
+              "body": { "type": "integer", "minimum": 4 }
+            }
+          },
+          "legs": { "maxItems": 0 },
+          "ikLegs": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "conformance": { "const": "conformant" },
+          "family": { "const": "flyer-v1" }
+        },
+        "required": ["conformance", "family"]
+      },
+      "then": {
+        "properties": {
+          "chains": {
+            "required": ["spine", "neck", "tail"],
+            "properties": {
+              "spine": { "type": "integer", "minimum": 0 },
+              "neck": { "type": "integer", "minimum": 1 },
+              "tail": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "legs": { "maxItems": 0 },
+          "ikLegs": { "maxItems": 0 }
+        }
+      }
+    }
+  ]
 }

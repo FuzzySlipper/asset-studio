@@ -33,6 +33,18 @@ Five creature rigging conventions were audited from source before designing `cre
 | **IK & Gait Model** | Per-family `gait.py` → Blender 2-bone IK on lower 2 segments (ungulate) or upper 2 segments (plantigrade); baked plain keys + `.manifest.json` | Video-captured walks (`anymove` 2-view DINOv2 + per-species joint limits) cut to seamless loops; scripted wing-beat / wave / spider gaits | Direct Euler `GAITS` table (`Stand`, `Walk`, `Trot`, `Gallop`); no IK | Pre-baked CC0 glTF animation packs per skeleton | Real-time JS quadruped engine (Froude scaling, pantograph hind IK, sliding-scapula foreleg IK, carpal lock, fetlock sink, 10+ actions) writing unparented world matrices |
 | **Tack / Rider / Ragdoll** | `make_shells.py` (joint-frame rigid props + clearance), universal `ragdoll.py` table | None | Draped saddle, harness variant, reins from `head` to rider `RIDE_HAND`, cart shaft coupling | None | `motion.attachments` (`{ bone, from, to?, t?, offset? }`) warped with body: `back`, `seat`, `stirrupL/R`, `bitL/R` |
 
+### 2.1 Source Rest-Pose Comparison & Conversion Impact
+
+Because retargeters, IK pole checks, and wing solvers compute pose deltas relative to each skeleton's **bind/rest pose**, the five conventions were compared on foot loading, origin placement, limb pre-bend, jaw posture, and wing state at bind:
+
+| Convention | Grounding & Origin at Bind | Leg Loading & Joint Placement at Bind | Wing Bind State | Jaw / Head & Conversion Impact |
+|---|---|---|---|---|
+| **1. `rusty-wandering`** | Grounded on `y = 0`; `root` at `(0,0,0)`. Origin varies by species: near foot midpoint on `hipparion` (`-0.85..+0.33`), but at `hips = 0` on `sloth` (`0.0..1.85`) and `salt-monitor` (`0.0..0.97`). | Pre-bent standing poses per family so Blender 2-bone IK resolves cleanly: upright `ungulate` (`stifle` fwd, `hock` back, vertical `cannon`); flat-footed `plantigrade` (`elbow` back, `knee` fwd, `hand`/`foot` horizontal on ground); laterally **sprawling** `saurian` (`shoulder/hip` `x=0.20` → `elbow/knee` `x=0.37..0.38`). | **`spread`** horizontally along `±X` on `flyer` (`glade-parrot-flying`); single **`folded`** stub on `bird` (`axe-beak`). | Closed jaw (`jaw → jaw_tip` beneath `head`). Conversion must recenter longitudinal `Z` to fore/hind foot midpoint on `hips`-at-0 species and flag omitted `hind_metatarsus` on `plantigrade`/`saurian`. |
+| **2. `asset-pipeline`** (`anymove` + `flyer_rig`) | Grounded on `y = 0` (`ftoe`/`htoe` `y = 0.02..0.03`), no `root` node (`pelvis` is root). Foot midpoint sits forward of `0` (`wolf` `+0.045 m`, `dragon` `+0.50 m`). | Natural standing digitigrade stance: sloped `scapula`, bent `elbow`/`knee`/`hock`, steep metapodial, flat `fpaw`/`hpaw`. Same limb layout across species; `dragon` widens stance (`x = 0.27..0.38`) and has an **asymmetric curved bind tail** (`+X` to `0.66 m`). | **`semi_folded` & raised asymmetrically** above the back on `anymove` dragon (`wroot` → `welbow` → `wwrist` lifted to `y = 1.82`); **`spread`** per input mesh on `flyer_rig`. | No jaw bone (mouth closed in `head`). Conversion must synthesize `root`, recenter `Z` to foot midpoint, declare `wingState: "semi_folded"` on dragon, and avoid assuming L/R mirror symmetry when adopting asymmetric bind rigs. |
+| **3. `rusty-dagger`** (`horse.py`) | Normalized to `y = 0`, then shifted by `-seat_y` so `root` sits under the rider's seat and faces **`-Z`**. | Column centroids sliced vertically from standing horse mesh at fixed withers height shares (`fore`: `2/13/33/58%`, `hind`: `2/13/40/62%`) — near-collinear vertical leg columns with minimal carpus/hock pre-bend and no scapula or hoof break. | None (`"none"`). | No jaw; neck arched high to poll (`0.9 × H`), head pitched downward. Conversion rotates `+180°` about `Y`, recenters origin from seat to foot midpoint, and checks IK pole pre-bend on near-straight legs. |
+| **4. `Mesh2Motion` CC0 packs + `RIG_TEMPLATES`** | Grounded on `y ≈ 0` (`*_tip`/`*_leaf` `y = 0.01..0.045`), `root` at `(0,0,0)` near trunk center (pack foot midpoints offset: `fox` `-0.13 m`, `horse` `-0.07 m`, `dragon` `+0.07 m`). | Standing poses with anatomical flexion: digitigrade `fox`/`dragon`/`bird`; unguligrade `horse` with distinct hoof segment; elevated radial arches on `spider` (`leg_a_2` `y = 0.68` down to tips at `0.01`); straight horizontal `snake` along `-Z`. In-repo `RIG_TEMPLATES` (`Fox`/`Bird`/`Dragon`) use simplified 3-node legs omitting metapodials. | **`spread`** horizontal T-pose on `dragon` pack (span `~7.4 m`), `bird` pack (span `~3.15 m`), and in-repo `RIG_TEMPLATES` `Bird`/`Dragon` (`±0.68 m` / `±1.16 m`). | Closed jaw on `fox`/`horse`, slightly parted on `bird`/`dragon` packs, absent on `RIG_TEMPLATES`. Wide wing bind disparity (`spread` here vs `semi_folded` in `anymove` & `threejs-procedural-animals`) makes explicit `restPose.wingState` mandatory. |
+| **5. `threejs-procedural-animals`** (`c95ae49`) | Grounded on `y = 0` facing `+Z`, toes at `y = 0.004..0.02 m`. No `root` node; trunk sits near `z = 0` so foot midpoint is offset (`wolf` `+0.02 m`, `bear` `+0.05 m`, `horse` `+0.16 m`). | **All quadrupeds share one limb tree**, encoding posture solely in bind joint angles/heights: digitigrade `wolf` (scapula `57°`, metacarpus `80°`, hock `135°`); unguligrade `horse` (columnar cannon, `55°` pastern, flat distal `fhoof`/`hhoof`); plantigrade `bear` (`132°` elbow = `91.5%` reach, low wrist/heel `y = 0.08..0.09` with flat metapodials); hopper `rabbit` (**half-extended mid-range hind bind** `REAR_LIFT +0.037 m`, knee `77°`, heel up `16.5°` — engine lowers into loaf at rest). `bird` tucks femur inside torso; `spider` arches femur `+30..34°`. | **`semi_folded` mid-range Z-fold** on `bird` (`elev -5..-30°`, `alpha 35..50°`, `elbow 95°`, `wrist 100°`, `bindFan 0.2`) — halfway between folded flank (`elbow 152..171°`) and soaring glide (`elbow 18..24°`) to prevent skin/feather stretching. | Closed jaw; `horse` binds poll at `37°` (mid-range between alert `55°` and grazing). Directly validates unified `quad-v1`; siloed baker shifts `Z` by `-0.5·(z_fore + z_hind)` so `conformant` exports obey the canonical foot-midpoint origin. |
+
 ### Key Takeaways from the Survey
 
 1. **Four of five conventions already share `+Y` up, `+Z` forward, `+X` left, metres.** Only `rusty-dagger/horse.py` faces `-Z` (and places origin under the seat), which is cleanly isolated as an adapter transform (`facingOffsetDeg: 180`).
@@ -59,10 +71,10 @@ Five creature rigging conventions were audited from source before designing `cre
 
 ### D2. Coordinate Frame, Origin, Bone Local Frame & Rest Pose
 - **Axes:** Right-handed glTF Y-up: **`+Y` up, `+Z` forward, `+X` animal's left**, units in **metres** at adult reference size (`size = 1.0`).
-- **Origin:** `root` sits at `(0, 0, 0)` on the ground plane (`y = 0`), directly under the longitudinal midpoint between fore and hind foot support centroids (matching `rusty-wandering` capsule centering and `threejs-procedural-animals`).
+- **Origin:** `root` sits at `(0, 0, 0)` on the ground plane (`y = 0`), directly under the longitudinal midpoint between fore and hind foot support centroids (`|(body.hindMetres + body.foreMetres) / 2| ≤ 0.005 m` for conformant ground-legged species, or pelvis/body projection for legless/aerial families). Source conventions whose bind origin sits at the hips, trunk center, or rider seat (`rusty-wandering` sloth/saurian, `anymove`, `rusty-dagger`, `Mesh2Motion`, `threejs-procedural-animals`) apply a longitudinal `-0.5 · (z_fore + z_hind)` translation during conversion to `conformant`.
 - **Bone local frame:** Origin at head joint, **`+Y` along bone (`head → tail`)**, **`+X` closest to world `+X` (animal left)**, `+Z = (+X) × (+Y)`.
-- **Non-deforming root & explicit `*_tip` leaves:** `root` (`deform: false`) carries placement/root-motion; `pelvis` is the first deforming body bone. Every terminal chain ends in a non-deforming `*_tip` `Bone` node (`head_tip`, `jaw_tip`, `tail_tip`, `front_toe_tip_{l,r}`, `hind_toe_tip_{l,r}`, `ear_tip_{l,r}`, `wing_tip_{l,r}`) with zero skin weight so exact bone lengths and contact tips survive glTF export.
-- **Rest pose:** Symmetric neutral stance standing on `y = 0`, all feet separated cleanly, tail clear of thighs/buttocks (preventing thigh-to-tail skin bridges). Species explicitly declare `restPose.jawState` (`"closed" | "parted"`) and `restPose.wingState` (`"none" | "spread" | "semi_folded" | "folded"`).
+- **Non-deforming root & explicit `*_tip` leaves:** `root` (`deform: false`) carries placement/root-motion; `pelvis` (or `body_01` on `serpent-v1`) is the first deforming body bone. Every terminal chain ends in a non-deforming `*_tip` `Bone` node (`head_tip`, `jaw_tip`, `tail_tip`, `front_toe_tip_{l,r}`, `hind_toe_tip_{l,r}`, `ear_tip_{l,r}`, `wing_tip_{l,r}`) with zero skin weight so exact bone lengths and contact tips survive glTF export.
+- **Rest pose:** Symmetric neutral stance standing on `y = 0`, all feet separated cleanly, tail clear of thighs/buttocks (preventing thigh-to-tail skin bridges), with modest anatomical flexion at knees/elbows/carpi/hocks so runtime 2-bone IK never starts in a collinear singularity (and hoppers like rabbits may bind half-extended with `footStyle.plantRestHind: true`). Species explicitly declare `restPose.jawState` (`"closed" | "parted"`) and `restPose.wingState` (`"none" | "spread" | "semi_folded" | "folded"`) so wing solvers convert cleanly across spread-bound and Z-fold-bound rigs.
 
 ### D3. Naming Convention (Settled Once)
 - **Lowercase `snake_case`** everywhere; no `.`, `:`, or spaces (prevents Three.js `PropertyBinding` track-splitting issues and aligns with `@asset-studio/parahuman` and `RIG_TEMPLATES`).
@@ -105,12 +117,15 @@ Tack slots (`saddle`, `saddlebags`, `collar`, `bridle`, `horns`, `mane_crest`, `
 When spatial proportion warps (`warp.js`, `#11910`) stretch legs, barrel, neck, or head, anchor endpoints warp with the mesh and skeleton before resolving into `localPosition` / `localRotation` on their parent `bone`. Unsupported slots on a species are simply omitted and reported cleanly in `capabilities`.
 
 ### D9. Universal Ragdoll Slot Physics Table
-Carried directly from `rusty-wandering/ragdoll.py` into [`rig-contract.json`](../../packages/paracritter-data/rig-contract.json) (`ragdollSlotTable`), keyed by canonical slot (`spine`, `chest`, `neck`, `head`, `tail`, `hind_thigh`, `front_upperarm`, `wing_upper` as cones; `front_forearm`, `front_metacarpus`, `hind_shin`, `hind_metatarsus`, `wing_fore` as hinges about `+X`; `root`, `jaw`, `ear`, `eye`, paws/hooves, wing hands/digits/feathers, and all `*_tip` leaves unsimulated). `chest` is the default `hitBoneSlot` (fallback: middle `body` segment on `serpent-v1`).
+Carried directly from `rusty-wandering/ragdoll.py` into [`rig-contract.json`](../../packages/paracritter-data/rig-contract.json) (`ragdollSlotTable`), keyed by canonical slot across all seven families (`spine`, `chest`, `neck`, `head`, `tail`, `body`, `abdomen`, `trunk`, `front_scapula`, `front_upperarm`, `hind_thigh`, `wing_upper`, `leg_coxa`, `leg_femur`, `leg_thigh` as cones; `front_forearm`, `front_metacarpus`, `hind_shin`, `hind_metatarsus`, `wing_fore`, `leg_tibia`, `leg_shin` as hinges about `+X`; `root`, `jaw`, `tongue`, `ear`, `eye`, `crest`, paws/hooves, wing hands/digits/feathers, `chelicera`/`fang`/`pedipalp`/`spinnerets`/`leg_tarsus`/`leg_paw`, and all `*_tip` leaves unsimulated). The primary hit bone resolves deterministically via `hitBoneResolutionOrder`: `family.slotResolution.hitBone` → `chest` → `pelvis` → `mid(body)` (resolving to `chest` on vertebrate families, `pelvis` on `arachnid-v1`, and `mid(body)` on `serpent-v1`).
 
 ### D10. Build Manifest Schema (`paracritter-manifest/1`)
 Formalized in [`packages/paracritter-data/schemas/creature-manifest.schema.json`](../../packages/paracritter-data/schemas/creature-manifest.schema.json) as a **strict backwards-compatible superset** of `rusty-wandering`'s `CreatureManifest.cs`:
-- Preserves top-level `species`, `family`, `body.{hindMetres, foreMetres}`, `legs: [[root, mid, end], ...]`, and `clips.<id>.{seconds, loops, plantsFeet, speed?}` unchanged so existing Rusty Engine code reads Paracritter manifests directly.
-- Adds `schema`, `contractVersion`, `rigProfile`, `conformance`, `axes`, `restPose`, `footStyle`, `body.supportHeightMetres` (derived from rest chest/hips above mean rest feet — never tail-inclusive bbox), `body.meanLegLengthMetres` (`S`, for scale-normalized audits and Froude scaling), `chains`, `optionalJoints`, `ikLegs`, `anchors`, and optional `provenance`.
+- **Universal fields (both `conformant` and `adopted`):** Preserves top-level `species`, `family`, `body.{hindMetres, foreMetres}`, `legs: [[root, mid, end], ...]`, and `clips.<id>.{seconds, loops, plantsFeet, speed?}` unchanged so existing Rusty Engine code reads Paracritter manifests directly, while keeping `adopted` rigs with incomplete mappings valid.
+- **Strict `conformant` enforcement (Draft 2020-12 `if/then`):** Every `conformant` manifest MUST declare a versioned family ID, `axes`, `restPose` (`grounded`, `facing: "+Z"`, `jawState`, `wingState`), and `chains` meeting the family's minimum counts. Every conformant **ground-legged** family (`quad-v1`, `avian-v1`, `arachnid-v1`, `tripod-v1`, `polypod-v1`) MUST additionally declare `body.supportHeightMetres` (derived from rest chest/hips above mean rest feet — never tail-inclusive bbox), `body.meanLegLengthMetres` (`S`), and full `ikLegs` entries (`bakerChain`, `runtimeIk`, `restContactMetres`, plus `footStyle` on `quad-v1`/`avian-v1`) with exact family leg counts (`4` on `quad-v1`, `2` on `avian-v1`, `3` on `tripod-v1`, `6..12` on `arachnid-v1`, `4..8` on `polypod-v1`; `0` on `serpent-v1`/`flyer-v1`).
+- **Semantic invariants (enforced by validators in `#11906`/`#11908`):**
+  1. Whenever `ikLegs` is present, `legs.length === ikLegs.length` and `legs[i]` equals `ikLegs[i].runtimeIk.chain` in the exact same order.
+  2. For conformant ground-legged families, `|(body.hindMetres + body.foreMetres) / 2| ≤ 0.005 m` (canonical `root` origin at `Z = 0`), and `body.foreMetres` / `body.hindMetres` match the mean `restContactMetres[2]` of fore / hind legs.
 
 ### D11. Conformance Levels & Silo Boundary
 - **`conformant`:** Canonical `creature-v1` skeleton, axes, chains, dual IK, and manifest. Full access to shared family clip specs, cross-species tooling, tack slots, and strict audits.
@@ -162,7 +177,19 @@ flowchart TD
     tail --> tail_tip["tail_tip (leaf)"]
 ```
 
-Non-quadruped families (`avian-v1`, `flyer-v1`, `serpent-v1`, `arachnid-v1`, `tripod-v1`, `polypod-v1`) reuse the exact same core bones, naming rules, wing joints, and manifest schema; see [`packages/paracritter-data/families.json`](../../packages/paracritter-data/families.json) for each family's exact chains and leg specs.
+### 4.1 Per-Family Core Slot Ownership & Resolution
+
+**Ownership rule:** [`rig-contract.json`](../../packages/paracritter-data/rig-contract.json) defines the universal slot vocabulary, where only **`root`** and **`head`** are required across all seven families. [`families.json`](../../packages/paracritter-data/families.json) is authoritative for each family's `coreBones`, `omittedCoreSlots`, `headParent`, and semantic `slotResolution` (`primaryRoot`, `torsoAnchor`, `hitBone`) so generic authoring, tack, and ragdoll consumers never see conflicting requirements:
+
+| Family | Required `coreBones` | `omittedCoreSlots` | `headParent` | `primaryRoot` / `torsoAnchor` / `hitBone` | Ground Legs (`ikLegs`) |
+|---|---|---|---|---|---|
+| `quad-v1` | `root`, `pelvis`, `chest`, `head` | *(none)* | `last(neck) \| chest` | `pelvis` / `chest` / `chest` | 4 (`fl, fr, hl, hr`) |
+| `avian-v1` | `root`, `pelvis`, `chest`, `head` | *(none)* | `last(neck) \| chest` | `pelvis` / `chest` / `chest` | 2 (`hl, hr`) |
+| `flyer-v1` | `root`, `pelvis`, `chest`, `head` | *(none)* | `last(neck) \| chest` | `pelvis` / `chest` / `chest` | 0 (wings required) |
+| `serpent-v1` | `root`, `body_01`, `head` | `pelvis`, `spine`, `chest`, `neck` | `body_01` | `body_01` / `mid(body)` / `mid(body)` | 0 (`body_01..N`, `N ≥ 4`) |
+| `arachnid-v1` | `root`, `pelvis`, `head` | `spine`, `chest`, `neck` | `pelvis` | `pelvis` / `pelvis` / `pelvis` | 6–12 (`3–6` pairs on `pelvis`) |
+| `tripod-v1` | `root`, `pelvis`, `chest`, `head` | *(none)* | `last(neck) \| chest` | `pelvis` / `chest` / `chest` | 3 (`fl, fr, hc`) |
+| `polypod-v1` | `root`, `pelvis`, `chest`, `head` | *(none)* | `last(neck) \| chest` | `pelvis` / `chest` / `chest` | 4–8 (`2–4` pairs) |
 
 ---
 
@@ -245,33 +272,36 @@ Machine-readable tables live in [`packages/paracritter-data/bone-maps.json`](../
 | `head` / `head_tip` | `head` (+ `nose` rollup) / `head_tip` | `head` (+ `nose` rollup) / `head_leaf` | `head` (+ `mouth_upper` rollup) / `mouth_upper_tip` | `head` / `head_leaf` |
 | `jaw` / `jaw_tip` | `mouth` / `mouth_tip` | `mouth` / `mouth_tip` | `mouth_lower` / `mouth_lower_tip` | *(absent)* |
 | `ear_01..02_l/r` + tip | `ear_1_l/r`, `ear_2_l/r`, `ear_tip_l/r` | `ear_1_l/r`, `ear_2_l/r`, `ear_leaf_l/r` | *(absent)* | *(absent)* |
-| `tail_01..TT` + tip | `tail_1..4`, `tail_tip` | `tail_1..4`, `tail_leaf` | `tail_1..6`, `tail_tip` | `tail_01..02/03`, `tail_leaf` |
+| `tail_01..TT` + tip | `tail_1..4`, `tail_tip` | `tail_1..4`, `tail_leaf` | `tail_1..6`, `tail_tip` | Fox: `tail_01..02`, `tail_leaf`; Dragon: `tail_01..03` *(no `tail_leaf`)* |
 | `front_scapula_l/r` | `front_leg_shoulder_l/r` | `front_scapula_l/r` | `front_leg_collar_l/r` | *(absent)* |
 | `front_upperarm_l/r` | `front_leg_upper_l/r` | `front_humerus_l/r` | `front_leg_l/r` | `front_upperarm_l/r` |
 | `front_forearm_l/r` | `front_leg_lower_l/r` | `front_leg_upper_l/r` | `front_ankle_l/r` | `front_lowerarm_l/r` |
-| `front_metacarpus_l/r` | `front_leg_ankle_l/r` | `front_leg_lower_l/r` | `front_foot_l/r` | *(absent)* |
+| `front_metacarpus_l/r` | `front_leg_ankle_l/r` | `front_leg_lower_l/r` | `front_foot_l/r` | *(collapsed into `front_lowerarm_l/r`)* |
 | `front_paw_l/r` | `front_leg_foot_l/r` | `front_leg_ankle_l/r` | `front_toes_l/r` | `front_foot_l/r` |
 | `front_hoof_l/r` | *(absent)* | `front_leg_foot_l/r` | *(absent)* | *(absent)* |
 | `front_toe_tip_l/r` | `front_leg_tip_l/r` | `front_leg_leaf_l/r` | `front_toes_tip_l/r` | *(absent)* |
 | `hind_thigh_l/r` | `back_leg_upper_l/r` | `back_leg_upper_l/r` | `back_leg_hip_l/r` | `thigh_l/r` |
 | `hind_shin_l/r` | `back_leg_lower_l/r` | `back_leg_lower_l/r` | `back_leg_l/r` | `calf_l/r` |
-| `hind_metatarsus_l/r` | `back_leg_ankle_l/r` | `back_leg_ankle_l/r` | `back_ankle_l/r` | *(absent)* |
+| `hind_metatarsus_l/r` | `back_leg_ankle_l/r` | `back_leg_ankle_l/r` | `back_ankle_l/r` | *(collapsed into `calf_l/r`)* |
 | `hind_paw_l/r` | `back_leg_foot_l/r` (+ `toe` rollup) | `back_leg_foot_l/r` | `back_foot_l/r` (+ `toes` rollup) | `foot_l/r` |
 | `hind_hoof_l/r` | *(absent)* | `back_leg_toe_l/r` | *(absent)* | *(absent)* |
 | `hind_toe_tip_l/r` | `back_leg_tip_l/r` | `back_leg_leaf_l/r` | `back_toes_tip_l/r` | *(absent)* |
-| `wing_upper/fore/hand_l/r` | *(absent)* | *(absent)* | `wing_1`, `wing_2` (+ `wing_3`), `wing_4` (+ `wing_5`), `wing_tip` | `wing_upper`, `wing_mid`, `wing_tip` |
+| `wing_upper/fore/hand/tip_l/r` | *(absent)* | *(absent)* | `wing_1`, `wing_2` (+ `wing_3`), `wing_4` (+ `wing_5`), `wing_tip` | Dragon: `wing_upper`, `wing_mid` → `wing_fore` *(`wing_hand` collapsed)*, `wing_tip` |
 | `wing_digit_01..05` | *(absent)* | *(absent)* | `wing_feather_1..5_{0,1,tip}_l/r` | *(absent)* |
 
-- **Non-quadruped packs:** Mesh2Motion `bird` → `avian-v1`; `snake` → `serpent-v1`; `spider` → `arachnid-v1` (details in `bone-maps.json`).
+- **Non-quadruped packs & structured in-repo template adapters:** Machine-readable mappings for all non-quadruped CC0 packs (`bird` → `avian-v1`, `snake` → `serpent-v1`, `spider` → `arachnid-v1`) AND distinct structured profiles for every in-repo `RIG_TEMPLATES` entry (`rig-template-fox` 22/22 bones, `rig-template-dragon` 29/29 bones, `rig-template-bird` 20/20 bones, `rig-template-snake` 8/8 bones) live explicitly in [`bone-maps.json`](../../packages/paracritter-data/bone-maps.json) under `conventions.mesh2motion.profiles`.
 - **What does NOT map:**
-  - Structural helper/anchor spurs roll up cleanly to nearest canonical ancestor: `chest/chest_tip`, `stomach/stomach_tip`, `ribcage_middle/front`, `back_leg_pelvis_l/r`, `hips_anchor_l/r`, `collar_anchor_l/r`, `shoulder_l/r`, `nose`, `mouth_upper`.
+  - Structural helper/anchor spurs in CC0 packs roll up cleanly to nearest canonical ancestor: `chest/chest_tip`, `stomach/stomach_tip`, `ribcage_middle/front`, `back_leg_pelvis_l/r`, `hips_anchor_l/r`, `collar_anchor_l/r`, `shoulder_l/r`, `nose`, `mouth_upper`, `mouth_extension`, spider `spine_1/2` & `legs_anchor_l/r`.
   - Dragon `horn_base/horn/horn_tip_L/R` (parented to `spine_4` in Mesh2Motion) do not map to contract joints; in Paracritter horns are either rigid `head` weights or modular tack on the `horns` slot.
-  - Dragon/Bird 5-segment wing arm (`wing_1..5`) resamples onto the canonical 3-segment `wing_upper/wing_fore/wing_hand` arm.
-  - In-repo `RIG_TEMPLATES` (`Fox`, `Dragon`, `Bird`) omit `metacarpus`/`metatarsus`, `jaw`, `scapula`, and foot tips; they require `Horse` template removal/replacement by the data-driven registry in `#11906`.
+  - Dragon/Bird CC0 5-segment wing arms (`wing_1..5`) resample onto the canonical 3-segment `wing_upper/wing_fore/wing_hand` arm.
+  - **In-repo `RIG_TEMPLATES` (`packages/motion/src/rig-templates.ts`) collapsed & missing targets:**
+    - `Fox` (22 bones) and `Dragon` (29 bones) collapse `front_metacarpus_l/r` into `front_lowerarm_l/r` and `hind_metatarsus_l/r` into `calf_l/r`; both omit `front_scapula_l/r`, `front_toe_tip_l/r`, `hind_toe_tip_l/r`, `jaw`, `jaw_tip`, `ear_01_l/r`, and `eye_l/r`.
+    - `Dragon` additionally lacks `tail_tip` (terminates at `tail_03` with no `tail_leaf`), collapses `wing_hand_l/r` into `wing_mid_l/r` (2-segment / 3-node wing `wing_upper → wing_mid → wing_tip`), and omits `wing_digit_*`.
+    - `Bird` (20 bones) similarly collapses `hind_metatarsus_l/r` and `wing_hand_l/r`; `Snake` (8 bones) parents `spine_01` under `head` (requiring reparenting `body_01` under `root` on conversion) and omits `head_tip`, `jaw`, `tongue_01`, and `eye_l/r`. These simplified placeholders will be replaced by the data-driven registry in `#11906`.
 
 ### 5.5 `majidmanzarpour/threejs-procedural-animals` (MIT, commit `c95ae49` — Siloed Backend)
 
-- **Axes / Origin:** Exact match (`+Y` up, `+Z` forward, `+X` left, metres, ground `y = 0`).
+- **Axes / Origin:** Matches axes (`+Y` up, `+Z` forward, `+X` left, metres, ground `y = 0`). Trunk sits near `z = 0` so fore/hind foot midpoints are offset per species (`wolf` `+0.02 m`, `bear` `+0.05 m`, `horse` `+0.16 m`); when emitting `conformant` `creature-v1` rigs and clips, the siloed adapter shifts `Z` by `-0.5 · (z_fore + z_hind)` so `root` sits at the exact canonical foot midpoint (`(hindMetres + foreMetres) / 2 = 0`).
 - **Hierarchy Note:** At runtime `threejs-procedural-animals` writes unparented `matrixWorld` directly (with `pelvis` pointing backward `lumbosacral → tailBase` and small non-uniform breathing scale on `spine2`/`spine3`/`chest`). The siloed clip-baker adapter (`#11907`) synthesizes `root` at `(0,0,0)` (stripping forward XZ travel for in-place loops), converts world matrices into hierarchical parent-local TRS (`M_parent⁻¹ · M_child`), and optionally strips non-uniform breathing scale.
 
 | `threejs-procedural-animals` bone | `creature-v1` canonical bone | Notes |

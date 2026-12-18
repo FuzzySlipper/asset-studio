@@ -8,8 +8,13 @@
       "label": "rusty-wandering (authoring/tools/creatures/families.py)",
       "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters", "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left." },
       "facingOffsetDeg": 0,
-      "originMode": "ground-midpoint",
+      "originMode": "ground-plane (per-species: midpoint on ungulate/hipparion, hips-at-zero on sloth/saurian; recenter Z to foot midpoint on convert)",
       "sideNotation": ".L / .R / .C",
+      "sourceRestPose": {
+        "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
+        "wings": "spread horizontally along +/-X on flyer; single folded stub on bird",
+        "jaw": "closed"
+      },
       "profiles": {
         "ungulate": {
           "targetFamily": "quad-v1",
@@ -228,8 +233,14 @@
       "label": "asset-pipeline (anymove wolf/dragon rig + flyer_rig.py + hand_rig.py)",
       "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters", "note": "Authoring rig.json is Blender Z-up -Y forward, +X left; exported glTF is +Y up, +Z forward, +X left." },
       "facingOffsetDeg": 0,
-      "originMode": "ground-midpoint",
+      "originMode": "no-root-ground-plane (pelvis root; foot midpoint offset +0.045m on wolf, +0.50m on dragon; synthesize root and recenter Z on convert)",
       "sideNotation": "_L / _R",
+      "sourceRestPose": {
+        "legs": "Grounded digitigrade stance with sloped scapula, bent elbow/knee/hock, flat fpaw/hpaw at y~0.02m",
+        "wings": "semi_folded and raised asymmetrically above back on dragon; spread per mesh on flyer_rig",
+        "jaw": "absent (closed mouth in head)",
+        "asymmetryNote": "anymove dragon bind pose has asymmetric curved tail (+X drift to 0.66m) and asymmetric wing coordinates"
+      },
       "profiles": {
         "wolf-quadruped": {
           "targetFamily": "quad-v1",
@@ -329,6 +340,11 @@
       "facingOffsetDeg": 180,
       "originMode": "rider-seat",
       "sideNotation": "l / r prefix (lf_*, rf_*, lh_*, rh_*)",
+      "sourceRestPose": {
+        "legs": "Standing vertical column centroids sliced from mesh at fixed withers height shares (fore 2/13/33/58%, hind 2/13/40/62%); minimal carpus/hock pre-bend",
+        "wings": "none",
+        "jaw": "absent"
+      },
       "profiles": {
         "horse": {
           "targetFamily": "quad-v1",
@@ -380,8 +396,13 @@
       "label": "Mesh2Motion CC0 packs + in-repo RIG_TEMPLATES",
       "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
       "facingOffsetDeg": 0,
-      "originMode": "ground-midpoint",
-      "sideNotation": "_l / _r (bird uses _L / _R)",
+      "originMode": "ground-plane-near-body-center (pack foot midpoints slightly offset: fox -0.13m, horse -0.07m, dragon +0.07m; recenter Z on convert)",
+      "sideNotation": "_l / _r (bird pack uses _L / _R)",
+      "sourceRestPose": {
+        "legs": "Grounded standing pose (digitigrade fox/dragon/bird, unguligrade horse with separate hoof bone, elevated radial arches on spider); in-repo RIG_TEMPLATES use simplified 3-node legs omitting metapodials",
+        "wings": "spread horizontally in T-pose on dragon pack (span ~7.4m), bird pack (span ~3.15m), and in-repo RIG_TEMPLATES Bird/Dragon",
+        "jaw": "closed on fox/horse; slightly parted on bird/dragon packs; absent on in-repo RIG_TEMPLATES"
+      },
       "profiles": {
         "fox": {
           "targetFamily": "quad-v1",
@@ -598,9 +619,262 @@
             { "pattern": "wing_3_*, wing_5_* (extra 5-segment wing arm)", "reason": "Resampled/collapsed onto 3-segment wing_upper/wing_fore/wing_hand during retarget or conversion" }
           ]
         },
-        "bird-snake-spider-and-rig-templates": {
-          "targetFamily": "avian-v1 | serpent-v1 | arachnid-v1 | quad-v1",
-          "notes": "Mesh2Motion bird maps onto avian-v1 (spine_0/1 -> spine_01/chest, spine_2/3 -> neck_01/02, UpperLeg/LowerLeg/AnkleLeg/Foot -> hind_thigh/shin/metatarsus/paw, wing_1..5 -> wing_upper/fore/hand + wing_feather_* -> wing_primary/secondary_*); snake maps onto serpent-v1 (head + neck/tail01..20 -> head + body_01..21); spider maps onto arachnid-v1 (hips/spine_1/2 -> pelvis, tail_1..3 -> abdomen_01..03, leg_{a..d}_{1..3}_{l,r} -> leg_{01..04}_{coxa,femur,tibia,tarsus}_{l,r}, teeth_* -> chelicera_*). In-repo RIG_TEMPLATES (Fox, Bird, Dragon, Snake) use simplified 3-bone legs without metacarpus/metatarsus and map via the same convention with missing metapodial flagged in audit."
+        "bird": {
+          "targetFamily": "avian-v1",
+          "footStyle": { "front": "none", "hind": "digitigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_0": "spine_01",
+            "spine_1": "chest",
+            "spine_2": "neck_01",
+            "spine_3": "neck_02",
+            "head": "head",
+            "mouth_upper_tip": "head_tip",
+            "mouth_lower": "jaw",
+            "mouth_lower_tip": "jaw_tip",
+            "tail_1": "tail_01",
+            "tail_2": "tail_02",
+            "tail_3": "tail_03",
+            "tail_tip": "tail_tip",
+            "UpperLeg_L": "hind_thigh_l",
+            "LowerLeg_L": "hind_shin_l",
+            "AnkleLeg_L": "hind_metatarsus_l",
+            "Foot_L": "hind_paw_l",
+            "Toes_tip_L": "hind_toe_tip_l",
+            "UpperLeg_R": "hind_thigh_r",
+            "LowerLeg_R": "hind_shin_r",
+            "AnkleLeg_R": "hind_metatarsus_r",
+            "Foot_R": "hind_paw_r",
+            "Toes_tip_R": "hind_toe_tip_r",
+            "wing_1_L": "wing_upper_l",
+            "wing_2_L": "wing_fore_l",
+            "wing_4_L": "wing_hand_l",
+            "wing_tip_L": "wing_tip_l",
+            "wing_1_R": "wing_upper_r",
+            "wing_2_R": "wing_fore_r",
+            "wing_4_R": "wing_hand_r",
+            "wing_tip_R": "wing_tip_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^wing_feather_([1-2])_([1-2])_(L|R)$", "targetPattern": "wing_secondary_0{k}_{l|r}", "note": "Feathers attached to wing_2/wing_3 map to wing_secondary on wing_fore" },
+            { "sourcePattern": "^wing_feather_([3-4])_([1-2])_(L|R)$", "targetPattern": "wing_primary_0{k-2}_{l|r}", "note": "Feathers attached to wing_4/wing_5 map to wing_primary on wing_hand" }
+          ],
+          "rollupToCanonical": {
+            "mouth_upper": "head",
+            "Toes_L": "hind_paw_l",
+            "Toes_R": "hind_paw_r",
+            "wing_3_L": "wing_fore_l",
+            "wing_5_L": "wing_hand_l",
+            "wing_3_R": "wing_fore_r",
+            "wing_5_R": "wing_hand_r"
+          },
+          "missingContractBones": ["eye_l", "eye_r"],
+          "unmappedSourceBones": [
+            { "pattern": "wing_3_L/R, wing_5_L/R", "reason": "5-segment wing arm resampled/collapsed onto canonical 3-segment wing_upper/wing_fore/wing_hand" }
+          ]
+        },
+        "snake": {
+          "targetFamily": "serpent-v1",
+          "boneMap": {
+            "root": "root",
+            "head": "head",
+            "head_tip": "head_tip",
+            "mouth": "jaw",
+            "mouth_tip": "jaw_tip",
+            "neck": "body_01",
+            "tail_tip": "tail_tip"
+          },
+          "chainRules": [
+            { "sourcePattern": "^tail(\\d{2})$", "targetPattern": "body_{02..21}", "indexOffset": 1, "note": "neck -> body_01, tail01..tail20 -> body_02..body_21; on convert, body_01 becomes root's child with head parented to body_01" }
+          ],
+          "rollupToCanonical": {
+            "mouth_extension": "head"
+          },
+          "missingContractBones": ["eye_l", "eye_r", "tongue_01"],
+          "unmappedSourceBones": [
+            { "pattern": "mouth_extension", "reason": "Upper-jaw spacer between head and mouth; rolls up to head" }
+          ]
+        },
+        "spider": {
+          "targetFamily": "arachnid-v1",
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "head": "head",
+            "head_tip": "head_tip",
+            "tail_1": "abdomen_01",
+            "tail_2": "abdomen_02",
+            "tail_3": "abdomen_03",
+            "tail_tip": "abdomen_tip",
+            "teeth_l": "chelicera_l",
+            "teeth_r": "chelicera_r",
+            "teeth_tip_l": "fang_l",
+            "teeth_tip_r": "fang_r"
+          },
+          "chainRules": [
+            { "sourcePattern": "^legs_anchor_([1-4])_(l|r)$", "targetPattern": "leg_0{p}_coxa_{s}" },
+            { "sourcePattern": "^leg_([a-d])_1_(l|r)$", "targetPattern": "leg_0{ord(a->1..d->4)}_femur_{s}" },
+            { "sourcePattern": "^leg_([a-d])_2_(l|r)$", "targetPattern": "leg_0{ord(a->1..d->4)}_tibia_{s}" },
+            { "sourcePattern": "^leg_([a-d])_3_(l|r)$", "targetPattern": "leg_0{ord(a->1..d->4)}_tarsus_{s}" },
+            { "sourcePattern": "^leg_([a-d])_tip_(l|r)$", "targetPattern": "leg_0{ord(a->1..d->4)}_tip_{s}" }
+          ],
+          "rollupToCanonical": {
+            "spine_1": "pelvis",
+            "spine_2": "pelvis",
+            "legs_anchor_l": "pelvis",
+            "legs_anchor_r": "pelvis"
+          },
+          "missingContractBones": ["pedipalp_01..06_l/r", "spinnerets"],
+          "unmappedSourceBones": [
+            { "pattern": "spine_1, spine_2, legs_anchor_l/r", "reason": "Cephalothorax spacer nodes; roll up onto canonical pelvis (prosoma)" }
+          ]
+        },
+        "rig-template-fox": {
+          "sourceRef": "packages/motion/src/rig-templates.ts (SkeletonType.Fox, 22 bones)",
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "digitigrade", "hind": "digitigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_01": "spine_01",
+            "spine_02": "chest",
+            "neck_01": "neck_01",
+            "head": "head",
+            "head_leaf": "head_tip",
+            "tail_01": "tail_01",
+            "tail_02": "tail_02",
+            "tail_leaf": "tail_tip",
+            "front_upperarm_l": "front_upperarm_l",
+            "front_lowerarm_l": "front_forearm_l",
+            "front_foot_l": "front_paw_l",
+            "front_upperarm_r": "front_upperarm_r",
+            "front_lowerarm_r": "front_forearm_r",
+            "front_foot_r": "front_paw_r",
+            "thigh_l": "hind_thigh_l",
+            "calf_l": "hind_shin_l",
+            "foot_l": "hind_paw_l",
+            "thigh_r": "hind_thigh_r",
+            "calf_r": "hind_shin_r",
+            "foot_r": "hind_paw_r"
+          },
+          "collapsedJoints": [
+            { "canonical": ["front_metacarpus_l", "front_metacarpus_r"], "collapsedInto": ["front_lowerarm_l", "front_lowerarm_r"], "reason": "In-repo Fox template uses 3-node forelegs (upperarm -> lowerarm -> foot) with no separate metacarpus/wrist segment" },
+            { "canonical": ["hind_metatarsus_l", "hind_metatarsus_r"], "collapsedInto": ["calf_l", "calf_r"], "reason": "In-repo Fox template uses 3-node hindlegs (thigh -> calf -> foot) with no separate metatarsus/hock segment" }
+          ],
+          "missingContractBones": [
+            "front_scapula_l", "front_scapula_r",
+            "front_metacarpus_l", "front_metacarpus_r",
+            "front_toe_tip_l", "front_toe_tip_r",
+            "hind_metatarsus_l", "hind_metatarsus_r",
+            "hind_toe_tip_l", "hind_toe_tip_r",
+            "jaw", "jaw_tip", "ear_01_l", "ear_01_r", "eye_l", "eye_r"
+          ],
+          "unmappedSourceBones": []
+        },
+        "rig-template-dragon": {
+          "sourceRef": "packages/motion/src/rig-templates.ts (SkeletonType.Dragon, 29 bones)",
+          "targetFamily": "quad-v1",
+          "footStyle": { "front": "digitigrade", "hind": "digitigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_01": "spine_01",
+            "spine_02": "chest",
+            "neck_01": "neck_01",
+            "neck_02": "neck_02",
+            "head": "head",
+            "head_leaf": "head_tip",
+            "tail_01": "tail_01",
+            "tail_02": "tail_02",
+            "tail_03": "tail_03",
+            "wing_upper_l": "wing_upper_l",
+            "wing_mid_l": "wing_fore_l",
+            "wing_tip_l": "wing_tip_l",
+            "wing_upper_r": "wing_upper_r",
+            "wing_mid_r": "wing_fore_r",
+            "wing_tip_r": "wing_tip_r",
+            "front_upperarm_l": "front_upperarm_l",
+            "front_lowerarm_l": "front_forearm_l",
+            "front_foot_l": "front_paw_l",
+            "front_upperarm_r": "front_upperarm_r",
+            "front_lowerarm_r": "front_forearm_r",
+            "front_foot_r": "front_paw_r",
+            "thigh_l": "hind_thigh_l",
+            "calf_l": "hind_shin_l",
+            "foot_l": "hind_paw_l",
+            "thigh_r": "hind_thigh_r",
+            "calf_r": "hind_shin_r",
+            "foot_r": "hind_paw_r"
+          },
+          "collapsedJoints": [
+            { "canonical": ["front_metacarpus_l", "front_metacarpus_r"], "collapsedInto": ["front_lowerarm_l", "front_lowerarm_r"], "reason": "In-repo Dragon template uses 3-node forelegs omitting metacarpus" },
+            { "canonical": ["hind_metatarsus_l", "hind_metatarsus_r"], "collapsedInto": ["calf_l", "calf_r"], "reason": "In-repo Dragon template uses 3-node hindlegs omitting metatarsus" },
+            { "canonical": ["wing_hand_l", "wing_hand_r"], "collapsedInto": ["wing_mid_l", "wing_mid_r"], "reason": "In-repo Dragon template uses a 2-segment / 3-node wing (wing_upper -> wing_mid -> wing_tip) fusing forearm and hand before the distal tip" }
+          ],
+          "missingContractBones": [
+            "tail_tip (in-repo Dragon template terminates at tail_03 with no tail_leaf node)",
+            "front_scapula_l", "front_scapula_r",
+            "front_metacarpus_l", "front_metacarpus_r",
+            "front_toe_tip_l", "front_toe_tip_r",
+            "hind_metatarsus_l", "hind_metatarsus_r",
+            "hind_toe_tip_l", "hind_toe_tip_r",
+            "wing_hand_l", "wing_hand_r", "wing_digit_*",
+            "jaw", "jaw_tip", "eye_l", "eye_r"
+          ],
+          "unmappedSourceBones": []
+        },
+        "rig-template-bird": {
+          "sourceRef": "packages/motion/src/rig-templates.ts (SkeletonType.Bird, 20 bones)",
+          "targetFamily": "avian-v1",
+          "footStyle": { "front": "none", "hind": "digitigrade" },
+          "boneMap": {
+            "root": "root",
+            "hips": "pelvis",
+            "spine_01": "chest",
+            "neck_01": "neck_01",
+            "head": "head",
+            "head_leaf": "head_tip",
+            "tail_01": "tail_01",
+            "tail_leaf": "tail_tip",
+            "wing_upper_l": "wing_upper_l",
+            "wing_mid_l": "wing_fore_l",
+            "wing_tip_l": "wing_tip_l",
+            "wing_upper_r": "wing_upper_r",
+            "wing_mid_r": "wing_fore_r",
+            "wing_tip_r": "wing_tip_r",
+            "thigh_l": "hind_thigh_l",
+            "calf_l": "hind_shin_l",
+            "foot_l": "hind_paw_l",
+            "thigh_r": "hind_thigh_r",
+            "calf_r": "hind_shin_r",
+            "foot_r": "hind_paw_r"
+          },
+          "collapsedJoints": [
+            { "canonical": ["hind_metatarsus_l", "hind_metatarsus_r"], "collapsedInto": ["calf_l", "calf_r"], "reason": "3-node hindleg omits tarsometatarsus" },
+            { "canonical": ["wing_hand_l", "wing_hand_r"], "collapsedInto": ["wing_mid_l", "wing_mid_r"], "reason": "2-segment wing fuses forearm and hand" }
+          ],
+          "missingContractBones": ["hind_metatarsus_l", "hind_metatarsus_r", "hind_toe_tip_l", "hind_toe_tip_r", "wing_hand_l", "wing_hand_r", "jaw", "eye_l", "eye_r"],
+          "unmappedSourceBones": []
+        },
+        "rig-template-snake": {
+          "sourceRef": "packages/motion/src/rig-templates.ts (SkeletonType.Snake, 8 bones)",
+          "targetFamily": "serpent-v1",
+          "boneMap": {
+            "root": "root",
+            "head": "head",
+            "spine_01": "body_01",
+            "spine_02": "body_02",
+            "spine_03": "body_03",
+            "spine_04": "body_04",
+            "tail_01": "body_05",
+            "tail_leaf": "tail_tip"
+          },
+          "missingContractBones": ["head_tip", "jaw", "tongue_01", "eye_l", "eye_r"],
+          "unmappedSourceBones": [],
+          "adapterNotes": [
+            "Template parents spine_01 under head; on convert to conformant serpent-v1, reparent body_01 under root with head and body_02 attached to body_01."
+          ]
         }
       }
     },
@@ -608,8 +882,13 @@
       "label": "majidmanzarpour/threejs-procedural-animals (MIT, commit c95ae49; siloed backend mapping)",
       "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
       "facingOffsetDeg": 0,
-      "originMode": "ground-midpoint",
+      "originMode": "trunk-centered-ground-plane (foot midpoint offset per species: wolf ~+0.02m, bear +0.05m, horse +0.16m; siloed baker translates Z by -0.5*(z_fore+z_hind) so root Z=0 sits at canonical foot midpoint)",
       "sideNotation": "L / R suffix (camelCase)",
+      "sourceRestPose": {
+        "legs": "Unified anatomical quadruped limb tree encoding posture in bind coordinates: digitigrade wolf (steep metacarpus ~80 deg, elevated hock), unguligrade horse (columnar cannon + angled pastern + flat distal hoof bone), plantigrade bear (91.5% elbow reach ~132 deg, low wrist/heel with flat metapodial), hopper rabbit (half-extended mid-range hind pose REAR_LIFT +0.037m, knee ~77 deg, heel lifted 16.5 deg); bird binds femur tucked inside body; spider binds elevated radial arches",
+        "wings": "semi_folded mid-range Z-fold on bird plan (elev -5..-30 deg, elbow 95 deg, wrist 100 deg, bindFan 0.2) to avoid feather/skin stretching between full fold and glide",
+        "jaw": "closed; horse poll pre-pitched 37 deg nose-down (mid-range between alert 55 deg and grazing)"
+      },
       "profiles": {
         "quadruped": {
           "targetFamily": "quad-v1",
