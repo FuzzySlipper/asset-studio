@@ -889,22 +889,35 @@ export async function auditGlbAnimation(
           const seamYErrM = Math.abs(hipsEndPos.y - hipsStartPos.y);
           const seamMotionErrM = Math.max(creatureRootClass.seamSpeedErrM, creatureRootClass.endAccelErrM);
           loopHipsJumpCm = r1(Math.hypot(seamYErrM, seamMotionErrM) * 100);
-        } else {
+        } else if (isCreature) {
           const endpointDistM = hipsStartPos.distanceTo(hipsEndPos);
+          // Creature-only seam step anomaly check (preserves exact legacy humanoid seam behavior!):
           // Even when endpoints coincide (`hipsEndPos === hipsStartPos`, e.g. from a final-frame
-          // rewind back to start), measure periodic 3rd-order step anomalies at the last and first
-          // steps (`s_{n-1} - 0.5*(s_{n-2} + s_1)` and `s_1 - 0.5*(s_{n-1} + s_2)`): O(dt^3) ≈ 0 on
-          // smooth periodic cycles, yet equals the full jump magnitude on a real single-frame rewind.
+          // rewind back to start), compare the periodic 3rd-order step anomaly at the seam against
+          // purely interior steps so smooth low-fps sinusoidal cycles evaluate to 0 while a genuine
+          // single-frame rewind back to start reports the full jump magnitude.
           let seamStepAnomalyM = 0;
           const m = hipsPosFrames.length;
           if (m >= 4) {
-            const s1 = hipsPosFrames[1].clone().sub(hipsPosFrames[0]);
-            const s2 = hipsPosFrames[2].clone().sub(hipsPosFrames[1]);
-            const sPrev = hipsPosFrames[m - 2].clone().sub(hipsPosFrames[m - 3]);
-            const sLast = hipsPosFrames[m - 1].clone().sub(hipsPosFrames[m - 2]);
-            const lastAnom = sLast.clone().sub(sPrev.clone().add(s1).multiplyScalar(0.5)).length();
-            const firstAnom = s1.clone().sub(sLast.clone().add(s2).multiplyScalar(0.5)).length();
-            seamStepAnomalyM = Math.max(lastAnom, firstAnom);
+            const L = m - 1;
+            const steps: Vector3[] = new Array(L);
+            for (let k = 0; k < L; k++) {
+              steps[k] = hipsPosFrames[k + 1].clone().sub(hipsPosFrames[k]);
+            }
+            const lastAnom = steps[L - 1].clone().sub(steps[L - 2].clone().add(steps[0]).multiplyScalar(0.5)).length();
+            const firstAnom = steps[0].clone().sub(steps[L - 1].clone().add(steps[1]).multiplyScalar(0.5)).length();
+            const rawSeamAnom = Math.max(lastAnom, firstAnom);
+
+            let interiorMaxAnom = 0;
+            if (L >= 5) {
+              const kStart = L >= 7 ? 3 : 2;
+              const kEnd = L >= 7 ? L - 4 : L - 3;
+              for (let k = kStart; k <= kEnd; k++) {
+                const a = steps[k].clone().sub(steps[k - 1].clone().add(steps[k + 1]).multiplyScalar(0.5)).length();
+                if (a > interiorMaxAnom) interiorMaxAnom = a;
+              }
+            }
+            seamStepAnomalyM = Math.max(0, rawSeamAnom - 1.5 * interiorMaxAnom);
           } else if (m === 3) {
             const s1 = hipsPosFrames[1].clone().sub(hipsPosFrames[0]);
             const sLast = hipsPosFrames[2].clone().sub(hipsPosFrames[1]);
@@ -913,6 +926,9 @@ export async function auditGlbAnimation(
           const jumpM = Math.max(endpointDistM, seamStepAnomalyM);
           seamStepJumpDetected = seamStepAnomalyM > endpointDistM + 1e-4;
           loopHipsJumpCm = r1(jumpM * 100);
+        } else {
+          // Legacy humanoid seam check: exact start-to-end hips distance (zero behavior change!)
+          loopHipsJumpCm = r1(hipsStartPos.distanceTo(hipsEndPos) * 100);
         }
       }
 

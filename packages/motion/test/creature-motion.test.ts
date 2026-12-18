@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
   auditGlbAnimation,
+  buildCanonicalMixamo22Skeleton,
   classifyCreatureRootTranslation,
   exportCreatureClipsGlb,
   extractSkeletonFromGlbScene,
@@ -13,6 +14,7 @@ import {
   listRigProfiles,
   measureCreatureBodyScaleM,
   normalizeBakeRigProfile,
+  patchGlbExtras,
   registerRigProfile,
   resolveCreatureProfileForBones,
   resolveLegRuntimeIk,
@@ -619,7 +621,7 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
   });
 });
 
-describe('Review regression guards (R11906-1..R11906-12)', () => {
+describe('Review regression guards (R11906-1..R11906-13)', () => {
   it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
     // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
     const sRoot = new THREE.Group();
@@ -1489,6 +1491,72 @@ describe('Review regression guards (R11906-1..R11906-12)', () => {
       expect(snappedAudit.clips[0].loopHipsJumpCm!).toBeGreaterThan(60);
       expect(snappedAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
       expect(snappedAudit.ok).toBe(false);
+    }
+  });
+
+  it('R11906-13: preserves legacy humanoid seam checks (Mixamo Run_Loop at 10/15/30 fps) and avoids low-fps false positives on sinusoidal creature loops', async () => {
+    // 1. Canonical Mixamo-22 Run_Loop with smooth 2 Hz sinusoidal pelvis bounce & lateral sway
+    const mix = buildCanonicalMixamo22Skeleton();
+    const renames: Record<string, string> = {};
+    mix.root.traverse((o) => {
+      if (o.name.includes(':')) {
+        const safe = o.name.replace(/:/g, '');
+        renames[safe] = o.name;
+        o.name = safe;
+      }
+    });
+    const hips = mix.bones.find((b) => /hips/i.test(b.name))!;
+    const h0 = hips.position.clone();
+    const dur = 1.0;
+    const nKeys = 61;
+    const times = new Float32Array(nKeys);
+    const posVals = new Float32Array(nKeys * 3);
+    for (let i = 0; i < nKeys; i++) {
+      const u = i / (nKeys - 1);
+      times[i] = u * dur;
+      // Matching endpoint positions and velocities across the 1.0 s cycle (2 full bounces, feet above floor)
+      posVals[i * 3] = h0.x + 0.08 * Math.sin(4 * Math.PI * u);
+      posVals[i * 3 + 1] = h0.y + 0.04 * (1 - Math.cos(4 * Math.PI * u));
+      posVals[i * 3 + 2] = h0.z;
+    }
+    const runClip = new THREE.AnimationClip('Run_Loop', dur, [
+      new THREE.VectorKeyframeTrack(`${hips.name}.position`, times, posVals),
+    ]);
+    const mixGlb = patchGlbExtras(await exportSceneGlb(mix.root, [runClip]), { nodeRenames: renames });
+
+    for (const fps of [10, 15, 30]) {
+      const audit = await auditGlbAnimation(mixGlb, { targetRig: 'mixamo-22', fps });
+      expect(audit.clips[0].loopHipsJumpCm).toBe(0);
+      expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+      expect(audit.ok).toBe(true);
+    }
+
+    // 2. Smooth sinusoidal creature quad-v1 Run_Loop at 10, 15, and 30 fps also stays clean (0 cm excess)
+    const { skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+    const qPosVals = new Float32Array(nKeys * 3);
+    for (let i = 0; i < nKeys; i++) {
+      const u = i / (nKeys - 1);
+      qPosVals[i * 3] = p0.x + 0.08 * Math.sin(4 * Math.PI * u);
+      qPosVals[i * 3 + 1] = p0.y + 0.04 * (1 - Math.cos(4 * Math.PI * u));
+      qPosVals[i * 3 + 2] = p0.z;
+    }
+    const quadRunClip = new THREE.AnimationClip('Run_Loop', dur, [
+      new THREE.VectorKeyframeTrack('pelvis.position', times, qPosVals),
+    ]);
+    const quadExp = await exportCreatureClipsGlb(skeleton, [{ clip: quadRunClip }], {
+      rig: 'quad-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      plantsFeet: false,
+      replantFeet: false,
+    });
+
+    for (const fps of [10, 15, 30]) {
+      const audit = await auditGlbAnimation(quadExp.glb, { targetRig: 'quad-v1', plantsFeet: false, fps });
+      expect(audit.clips[0].loopHipsJumpCm).toBe(0);
+      expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+      expect(audit.ok).toBe(true);
     }
   });
 });
