@@ -559,6 +559,138 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
     } finally {
       rotModel.dispose();
     }
+
+    // Regression R11941-14: Tilted capsule, obliquely scaled sphere, and rolled untilted capsule containment!
+    const DEG = Math.PI / 180;
+    const sampleCapsuleSurface = (r: number, h: number): Vector3[] => {
+      const halfCyl = Math.max(0, h * 0.5 - r);
+      const pts: Vector3[] = [];
+      for (const endSign of [-1, 1]) {
+        for (let i = 0; i <= 6; i++) {
+          const phi = (i / 6) * (Math.PI / 2);
+          const y = endSign * (halfCyl + r * Math.sin(phi));
+          const ringR = r * Math.cos(phi);
+          for (let j = 0; j < 12; j++) {
+            const th = (j / 12) * Math.PI * 2;
+            pts.push(new Vector3(ringR * Math.cos(th), y, ringR * Math.sin(th)));
+          }
+        }
+      }
+      return pts;
+    };
+    const pointDistToCapsuleSpine = (
+      pt: Vector3,
+      col: { radius?: number; height?: number; axis?: 'x' | 'y' | 'z'; rotationDeg?: [number, number, number] },
+    ): number => {
+      const r = col.radius!;
+      const halfCyl = Math.max(0, col.height! * 0.5 - r);
+      const baseAx =
+        col.axis === 'x' ? new Vector3(1, 0, 0) : col.axis === 'z' ? new Vector3(0, 0, 1) : new Vector3(0, 1, 0);
+      const q = col.rotationDeg
+        ? new Quaternion().setFromEuler(
+            new Euler(col.rotationDeg[0] * DEG, col.rotationDeg[1] * DEG, col.rotationDeg[2] * DEG, 'XYZ'),
+          )
+        : new Quaternion();
+      const axDir = baseAx.applyQuaternion(q).normalize();
+      const t = Math.max(-halfCyl, Math.min(halfCyl, pt.dot(axDir)));
+      return pt.distanceTo(axDir.clone().multiplyScalar(t));
+    };
+
+    // Case 1: Tilted capsule (mountTransform.rotationDeg = [0, 0, 45], slot scale = [2, 1, 1])
+    const tiltedCapArm: ParabotPartDef = {
+      ...structuredClone(origEntry.part),
+      id: 'arm-upper-tilted-cap-l',
+      mirrorable: false,
+      mountTransform: { position: [0, 0, 0], rotationDeg: [0, 0, 45] },
+      collider: { shape: 'capsule', center: [0, 0.15, 0], radius: 0.055, height: 0.28, axis: 'y' },
+    };
+    catalog.registerPart(tiltedCapArm, origEntry.glbBuffer!);
+    const tiltedCapRecipe = createDefaultRecipe('biped-bot', catalog, { id: 'tilted-cap-bot' });
+    tiltedCapRecipe.slots.arm_upper_l = { partId: 'arm-upper-tilted-cap-l', scale: [2, 1, 1] };
+    const tiltedCapModel = await assembleParabot(tiltedCapRecipe, catalog);
+    try {
+      const armPart = tiltedCapModel.manifest.parts.find((p) => p.slot === 'arm_upper_l')!;
+      const armBone = tiltedCapModel.boneByName.get('mixamorig:LeftArm')!;
+      tiltedCapModel.root.updateMatrixWorld(true);
+      const bQ = armBone.getWorldQuaternion(new Quaternion());
+      const invBQ = bQ.clone().invert();
+      const partQ = new Quaternion().setFromEuler(new Euler(0, 0, 45 * DEG, 'XYZ'));
+      const invPartQ = partQ.clone().invert();
+      const sVec = new Vector3(2, 1, 1);
+
+      expect(armPart.collider.radius).toBeCloseTo(0.11, 4);
+      for (const localPt of sampleCapsuleSurface(0.055, 0.28)) {
+        const transformed = localPt
+          .clone()
+          .applyQuaternion(bQ)
+          .applyQuaternion(invPartQ)
+          .multiply(sVec)
+          .applyQuaternion(partQ)
+          .applyQuaternion(invBQ);
+        expect(pointDistToCapsuleSpine(transformed, armPart.collider)).toBeLessThanOrEqual(
+          armPart.collider.radius! + 1e-4,
+        );
+      }
+    } finally {
+      tiltedCapModel.dispose();
+    }
+
+    // Case 2: Obliquely scaled sphere (mountTransform.rotationDeg = [0, 0, 45], slot scale = [2, 1, 1], r = 0.055 -> 0.110)
+    const tiltedSphereArm: ParabotPartDef = {
+      ...structuredClone(origEntry.part),
+      id: 'arm-upper-tilted-sphere-l',
+      mirrorable: false,
+      mountTransform: { position: [0, 0, 0], rotationDeg: [0, 0, 45] },
+      collider: { shape: 'sphere', center: [0, 0.15, 0], radius: 0.055 },
+    };
+    catalog.registerPart(tiltedSphereArm, origEntry.glbBuffer!);
+    const tiltedSphereRecipe = createDefaultRecipe('biped-bot', catalog, { id: 'tilted-sphere-bot' });
+    tiltedSphereRecipe.slots.arm_upper_l = { partId: 'arm-upper-tilted-sphere-l', scale: [2, 1, 1] };
+    const tiltedSphereModel = await assembleParabot(tiltedSphereRecipe, catalog);
+    try {
+      const armPart = tiltedSphereModel.manifest.parts.find((p) => p.slot === 'arm_upper_l')!;
+      expect(armPart.collider.shape).toBe('sphere');
+      expect(armPart.collider.radius).toBeCloseTo(0.11, 4);
+    } finally {
+      tiltedSphereModel.dispose();
+    }
+
+    // Case 3: Rolled untilted capsule (slot scale = [1, 2, 1], rotationDeg = [0, 45, 0] around unchanged Y axis -> r = 0.110)
+    const rolledCapArm: ParabotPartDef = {
+      ...structuredClone(origEntry.part),
+      id: 'arm-upper-rolled-cap-l',
+      mirrorable: false,
+      collider: {
+        shape: 'capsule',
+        center: [0, 0.15, 0],
+        radius: 0.055,
+        height: 0.28,
+        axis: 'y',
+        rotationDeg: [0, 45, 0],
+      },
+    };
+    catalog.registerPart(rolledCapArm, origEntry.glbBuffer!);
+    const rolledCapRecipe = createDefaultRecipe('biped-bot', catalog, { id: 'rolled-cap-bot' });
+    rolledCapRecipe.slots.arm_upper_l = { partId: 'arm-upper-rolled-cap-l', scale: [1, 2, 1] };
+    const rolledCapModel = await assembleParabot(rolledCapRecipe, catalog);
+    try {
+      const armPart = rolledCapModel.manifest.parts.find((p) => p.slot === 'arm_upper_l')!;
+      expect(armPart.collider.shape).toBe('capsule');
+      expect(armPart.collider.radius).toBeCloseTo(0.11, 4);
+      const armBone = rolledCapModel.boneByName.get('mixamorig:LeftArm')!;
+      rolledCapModel.root.updateMatrixWorld(true);
+      const bQ = armBone.getWorldQuaternion(new Quaternion());
+      const invBQ = bQ.clone().invert();
+      const sVec = new Vector3(1, 2, 1);
+      for (const localPt of sampleCapsuleSurface(0.055, 0.28)) {
+        const transformed = localPt.clone().applyQuaternion(bQ).multiply(sVec).applyQuaternion(invBQ);
+        expect(pointDistToCapsuleSpine(transformed, armPart.collider)).toBeLessThanOrEqual(
+          armPart.collider.radius! + 1e-4,
+        );
+      }
+    } finally {
+      rolledCapModel.dispose();
+    }
   });
 
   it('validates split-assembled models immediately before export (regression R11941-9)', async () => {

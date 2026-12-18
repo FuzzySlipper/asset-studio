@@ -1201,17 +1201,6 @@ export async function assembleParabot(
         .applyQuaternion(invBQuat);
       return toVec3(vec);
     };
-    const axisScaleInBoneFrame = (axisVec: Vector3): number => {
-      const scaled = axisVec
-        .clone()
-        .applyQuaternion(bQuat)
-        .applyQuaternion(invPartQuat)
-        .multiply(scaleVec);
-      return Math.max(1e-4, scaled.length());
-    };
-    const sxB = axisScaleInBoneFrame(new Vector3(1, 0, 0));
-    const syB = axisScaleInBoneFrame(new Vector3(0, 1, 0));
-    const szB = axisScaleInBoneFrame(new Vector3(0, 0, 1));
 
     let collider: ParabotCollider;
     if (rec.authoredCollider) {
@@ -1312,35 +1301,50 @@ export async function assembleParabot(
         const sLong = Math.max(1e-4, scaledAxisVec.length());
         const newAxisDir = scaledAxisVec.clone().divideScalar(sLong);
         const tilted = Math.abs(newAxisDir.dot(origAxisDir)) < 1 - 1e-5;
+        const rOrig = ac.radius ?? 0.04;
+        const hOrig = ac.height ?? 0.1;
+        const halfCyl = Math.max(0, hOrig * 0.5 - rOrig);
+        // Exact operator norm (max singular value) of L = Q^T * diag(scaleVec) * Q is always max(|sx|,|sy|,|sz|)
+        const sigmaMax = Math.max(Math.abs(scaleVec.x), Math.abs(scaleVec.y), Math.abs(scaleVec.z));
 
         if (!tilted) {
-          const sColX = axisScaleInBoneFrame(new Vector3(1, 0, 0).applyQuaternion(colRotQ));
-          const sColY = axisScaleInBoneFrame(new Vector3(0, 1, 0).applyQuaternion(colRotQ));
-          const sColZ = axisScaleInBoneFrame(new Vector3(0, 0, 1).applyQuaternion(colRotQ));
-          const sRad = ax === 'x' ? Math.max(sColY, sColZ) : ax === 'z' ? Math.max(sColX, sColY) : Math.max(sColX, sColZ);
+          // Exact 2x2 largest singular value of L restricted to the plane perpendicular to origAxisDir
+          // (100% invariant to rolling the capsule around its axis!)
+          const ref = Math.abs(origAxisDir.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+          const p1 = new Vector3().crossVectors(origAxisDir, ref).normalize();
+          const p2 = new Vector3().crossVectors(origAxisDir, p1).normalize();
+          const aVec = transformBoneDir(p1);
+          const bVec = transformBoneDir(p2);
+          const m00 = aVec.dot(aVec);
+          const m11 = bVec.dot(bVec);
+          const m01 = aVec.dot(bVec);
+          const disc = Math.sqrt((m00 - m11) * (m00 - m11) + 4 * m01 * m01);
+          const sPerp = Math.sqrt(Math.max(1e-8, 0.5 * (m00 + m11 + disc)));
+
+          const rScaled = rOrig * sPerp;
+          const hScaled =
+            sLong > sPerp ? hOrig * sLong : 2 * (halfCyl * sLong + rScaled);
+
           collider = {
             shape: 'capsule',
             center: scaleBoneLocalVec(ac.center),
-            radius: round6(Math.max(0.004, (ac.radius ?? 0.04) * sRad)),
-            height: round6(Math.max(0.004, (ac.height ?? 0.1) * sLong)),
+            radius: round6(Math.max(0.004, rScaled)),
+            height: round6(Math.max(2 * rScaled, hScaled)),
             ...(ac.axis ? { axis: ac.axis } : {}),
             ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
           };
         } else {
-          // Re-align capsule orientation to the sheared axis and bound radius conservatively
-          const rOrig = ac.radius ?? 0.04;
-          const hOrig = ac.height ?? 0.1;
-          const halfCyl = Math.max(0, hOrig * 0.5 - rOrig);
-          const sMax = Math.max(sxB, syB, szB);
-          const rScaled = rOrig * sMax;
-          const hScaled = Math.max(2 * rScaled, 2 * (halfCyl * sLong + rScaled));
+          // Re-align capsule orientation to the sheared axis and use exact operator norm sigmaMax for radius
+          // so every point t*(L*u) + L*w is within rOrig*sigmaMax of the transformed spine segment.
+          const rScaled = rOrig * sigmaMax;
+          const hScaled = 2 * (halfCyl * sLong + rScaled);
           const newQ = new Quaternion().setFromUnitVectors(baseAxis, newAxisDir);
           const newE = new Euler().setFromQuaternion(newQ, 'XYZ');
           collider = {
             shape: 'capsule',
             center: scaleBoneLocalVec(ac.center),
             radius: round6(Math.max(0.004, rScaled)),
-            height: round6(Math.max(0.004, hScaled)),
+            height: round6(Math.max(2 * rScaled, hScaled)),
             ...(ac.axis ? { axis: ac.axis } : {}),
             rotationDeg: [
               round6(newE.x / DEG),
@@ -1350,12 +1354,12 @@ export async function assembleParabot(
           };
         }
       } else {
-        // sphere
-        const sMax = Math.max(sxB, syB, szB);
+        // sphere: exact operator norm (max singular value) of L = Q^T * diag(scaleVec) * Q
+        const sigmaMax = Math.max(Math.abs(scaleVec.x), Math.abs(scaleVec.y), Math.abs(scaleVec.z));
         collider = {
           shape: 'sphere',
           center: scaleBoneLocalVec(ac.center),
-          radius: round6(Math.max(0.004, (ac.radius ?? 0.05) * sMax)),
+          radius: round6(Math.max(0.004, (ac.radius ?? 0.05) * sigmaMax)),
           ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
         };
       }
