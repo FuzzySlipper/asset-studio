@@ -731,6 +731,7 @@ export async function auditGlbAnimation(
     let hipsMaxXZRadiusM = 0;
     let hipsStartPos: Vector3 | null = null;
     let hipsEndPos: Vector3 | null = null;
+    const hipsPosFrames: Vector3[] = [];
     let minFootY = Infinity;
     let maxLowestFootY = -Infinity;
 
@@ -760,6 +761,7 @@ export async function auditGlbAnimation(
         }
         hipsEndXZ = [tmpPos.x, tmpPos.z];
         hipsEndPos = tmpPos.clone();
+        hipsPosFrames.push(tmpPos.clone());
         const rXZ = Math.hypot(tmpPos.x - hipsStartXZ[0], tmpPos.z - hipsStartXZ[1]);
         if (rXZ > hipsMaxXZRadiusM) hipsMaxXZRadiusM = rXZ;
       }
@@ -813,8 +815,29 @@ export async function auditGlbAnimation(
         }
       }
       loopMaxJointDeltaDeg = r1(maxLD);
+      // For translating creature root-motion loops (stride >= 10% S), evaluate seam continuity
+      // relative to the continuous stride displacement (vertical Y seam + start-vs-end step velocity
+      // continuity) rather than penalizing the intentional stride travel as a root teleport!
+      const isTranslatingCreatureLoop =
+        isCreature &&
+        creatureBody !== undefined &&
+        hipsHorizontalDriftM !== null &&
+        hipsHorizontalDriftM >= 0.1 * creatureBody.bodyScaleM &&
+        hipsPosFrames.length >= 3;
+
       if (hipsStartPos && hipsEndPos) {
-        loopHipsJumpCm = r1(hipsStartPos.distanceTo(hipsEndPos) * 100);
+        if (isTranslatingCreatureLoop) {
+          const nP = hipsPosFrames.length;
+          const seamYErrM = Math.abs(hipsEndPos.y - hipsStartPos.y);
+          const v0x = hipsPosFrames[1].x - hipsPosFrames[0].x;
+          const v0z = hipsPosFrames[1].z - hipsPosFrames[0].z;
+          const v1x = hipsPosFrames[nP - 1].x - hipsPosFrames[nP - 2].x;
+          const v1z = hipsPosFrames[nP - 1].z - hipsPosFrames[nP - 2].z;
+          const seamVelErrM = Math.hypot(v1x - v0x, v1z - v0z);
+          loopHipsJumpCm = r1(Math.hypot(seamYErrM, seamVelErrM) * 100);
+        } else {
+          loopHipsJumpCm = r1(hipsStartPos.distanceTo(hipsEndPos) * 100);
+        }
       }
 
       if (loopMaxJointDeltaDeg > 20) {
@@ -835,21 +858,25 @@ export async function auditGlbAnimation(
         });
       }
       // Scale-normalized root jump threshold for creatures (8% S fail, 3% S warn); fixed 6/2 cm for humanoids
-      const jumpFailCm = isCreature && creatureBody ? Math.max(2, creatureBody.bodyScaleM * 8) : 6;
-      const jumpWarnCm = isCreature && creatureBody ? Math.max(0.8, creatureBody.bodyScaleM * 3) : 2;
+      const jumpFailCm = isCreature && creatureBody ? Math.max(0.1, creatureBody.bodyScaleM * 8) : 6;
+      const jumpWarnCm = isCreature && creatureBody ? Math.max(0.04, creatureBody.bodyScaleM * 3) : 2;
       if (loopHipsJumpCm !== null && loopHipsJumpCm > jumpFailCm) {
         issues.push({
           severity: 'error',
           code: 'loop-hips-jump',
           clip: clip.name,
-          message: `Loop seam root position jump ${loopHipsJumpCm} cm (non-in-place drift or unclosed cycle)`,
+          message: isTranslatingCreatureLoop
+            ? `Translating loop seam discontinuity ${loopHipsJumpCm} cm (vertical drop or velocity snap relative to ${hipsHorizontalDriftM} m stride)`
+            : `Loop seam root position jump ${loopHipsJumpCm} cm (non-in-place drift or unclosed cycle)`,
         });
       } else if (loopHipsJumpCm !== null && loopHipsJumpCm > jumpWarnCm) {
         issues.push({
           severity: 'warn',
           code: 'loop-hips-jump',
           clip: clip.name,
-          message: `Loop seam root position jump ${loopHipsJumpCm} cm`,
+          message: isTranslatingCreatureLoop
+            ? `Translating loop seam discontinuity ${loopHipsJumpCm} cm`
+            : `Loop seam root position jump ${loopHipsJumpCm} cm`,
         });
       }
     }

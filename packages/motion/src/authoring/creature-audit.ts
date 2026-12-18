@@ -532,8 +532,8 @@ interface CpuSkinSurface {
   mesh: SkinnedMesh;
   boneIndices: number[]; // maps skeleton bone index -> scene bone index
   positions: Float32Array; // rest vertex positions in mesh local space
-  skinIndex: ArrayLike<number>;
-  skinWeight: ArrayLike<number>;
+  skinIndex: Uint32Array;
+  skinWeight: Float32Array;
   indices: ArrayLike<number>;
   sampleVerts: Int32Array;
   restEdgeLengths: Float32Array;
@@ -554,16 +554,32 @@ function prepareCpuSkinSurfaces(skinnedMeshes: readonly SkinnedMesh[]): CpuSkinS
     if (nV === 0) continue;
 
     const positions = new Float32Array(nV * 3);
+    const skinIndex = new Uint32Array(nV * 4);
+    const skinWeight = new Float32Array(nV * 4);
     for (let i = 0; i < nV; i++) {
       positions[i * 3] = posAttr.getX(i);
       positions[i * 3 + 1] = posAttr.getY(i);
       positions[i * 3 + 2] = posAttr.getZ(i);
+      // Decode via Three.js BufferAttribute accessors so normalized Uint8/Uint16 weights (e.g. glTF
+      // UNSIGNED_BYTE WEIGHTS_0) and InterleavedBufferAttributes match WebGL/SkinnedMesh rendering exactly.
+      skinIndex[i * 4] = siAttr.getX(i);
+      skinIndex[i * 4 + 1] = siAttr.getY(i);
+      skinIndex[i * 4 + 2] = siAttr.getZ(i);
+      skinIndex[i * 4 + 3] = siAttr.getW(i);
+      skinWeight[i * 4] = swAttr.getX(i);
+      skinWeight[i * 4 + 1] = swAttr.getY(i);
+      skinWeight[i * 4 + 2] = swAttr.getZ(i);
+      skinWeight[i * 4 + 3] = swAttr.getW(i);
     }
 
     const idxAttr = geom.index;
-    const indices: number[] = idxAttr
-      ? Array.from(idxAttr.array)
-      : Array.from({ length: nV }, (_, i) => i);
+    let indices: number[];
+    if (idxAttr) {
+      indices = new Array<number>(idxAttr.count);
+      for (let i = 0; i < idxAttr.count; i++) indices[i] = idxAttr.getX(i);
+    } else {
+      indices = Array.from({ length: nV }, (_, i) => i);
+    }
     const nT = Math.floor(indices.length / 3);
     // Compute bind-pose world edge lengths using mesh.bindMatrix so stretch ratios stay accurate
     // even when bindMatrix carries a non-unit scale or offset (and without clobbering GLB inverseBindMatrices!).
@@ -615,8 +631,8 @@ function prepareCpuSkinSurfaces(skinnedMeshes: readonly SkinnedMesh[]): CpuSkinS
       mesh: sm,
       boneIndices: sm.skeleton.bones.map((_, i) => i),
       positions,
-      skinIndex: siAttr.array,
-      skinWeight: swAttr.array,
+      skinIndex,
+      skinWeight,
       indices,
       sampleVerts: Int32Array.from(sampleList),
       restEdgeLengths,

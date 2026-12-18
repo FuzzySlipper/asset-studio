@@ -849,7 +849,9 @@ function solveTwoBoneLegIk(
   rootBone.quaternion.copy(rParentQ.invert()).multiply(dq0).multiply(rWorldQ).normalize();
   rootBone.updateMatrixWorld(true);
 
-  // Rotate midBone so (p1_cur -> p2_cur) aligns with (p1_cur -> p2New)
+  // Rotate midBone so (p1_cur -> p2_cur) aligns with (p1_cur -> p2New).
+  // Use midBone's ACTUAL parent (not rootBone!) so intermediate optional joints like arachnid
+  // `patella` (between femur and tibia) preserve exact local-to-world orientation!
   midBone.getWorldPosition(p1);
   endBone.getWorldPosition(p2);
   const curV = p2.clone().sub(p1);
@@ -858,16 +860,17 @@ function solveTwoBoneLegIk(
     const dq1 = new Quaternion().setFromUnitVectors(curV.normalize(), newV.normalize());
     const mWorldQ = new Quaternion();
     midBone.getWorldQuaternion(mWorldQ);
-    rootBone.getWorldQuaternion(rWorldQ);
-    midBone.quaternion.copy(rWorldQ.invert()).multiply(dq1).multiply(mWorldQ).normalize();
+    const mParentQ = new Quaternion();
+    if (midBone.parent) midBone.parent.getWorldQuaternion(mParentQ);
+    midBone.quaternion.copy(mParentQ.invert()).multiply(dq1).multiply(mWorldQ).normalize();
     midBone.updateMatrixWorld(true);
   }
 
-  // Counter-rotate endBone (`front_paw` / `hind_paw`) to preserve its world orientation during stance
-  // so the hoof/paw stays level on the floor and `contactOffsetWorld` remains invariant!
-  const midFinalQ = new Quaternion();
-  midBone.getWorldQuaternion(midFinalQ);
-  endBone.quaternion.copy(midFinalQ.invert()).multiply(rawEndWorldQ).normalize();
+  // Counter-rotate endBone (`front_paw` / `hind_paw` / `tarsus`) to preserve its world orientation during stance
+  // using endBone's ACTUAL parent (handles intermediate optional joints like arachnid `metatarsus`!)
+  const endParentQ = new Quaternion();
+  if (endBone.parent) endBone.parent.getWorldQuaternion(endParentQ);
+  endBone.quaternion.copy(endParentQ.invert()).multiply(rawEndWorldQ).normalize();
   endBone.updateMatrixWorld(true);
 }
 

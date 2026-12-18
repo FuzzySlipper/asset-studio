@@ -617,7 +617,7 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
   });
 });
 
-describe('Review regression guards (R11906-1..R11906-5)', () => {
+describe('Review regression guards (R11906-1..R11906-8)', () => {
   it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
     // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
     const sRoot = new THREE.Group();
@@ -902,5 +902,176 @@ describe('Review regression guards (R11906-1..R11906-5)', () => {
     expect(pen.status).toBe('fail');
     expect(audit.issues.some((i) => i.code === 'ground-penetration-surface')).toBe(true);
     expect(audit.ok).toBe(false);
+  });
+
+  it('R11906-6: decodes normalized Uint8 skinWeight attributes via Three.js accessors (no 255x blowup)', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const smOrig = attachSkinnedTorsoMesh(root, skeleton, { bellyBottomY: 0.04 });
+    // Re-encode skinWeight as normalized UNSIGNED_BYTE ([255, 0, 0, 0] = weight 1.0)
+    const oldSw = smOrig.geometry.attributes.skinWeight as THREE.BufferAttribute;
+    const u8 = new Uint8Array(oldSw.count * 4);
+    for (let i = 0; i < oldSw.count * 4; i++) {
+      u8[i] = Math.round(oldSw.array[i] * 255);
+    }
+    smOrig.geometry.setAttribute('skinWeight', new THREE.Uint8BufferAttribute(u8, 4, true));
+
+    // Pose belly -150mm below standing bind -> belly sits at -110mm while joints stay above y = 0
+    const pelvis = bonesByName.get('pelvis')!;
+    pelvis.position.y -= 0.15;
+    for (const s of ['l', 'r'] as const) {
+      const qLift = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), s === 'l' ? 1.4 : -1.4);
+      bonesByName.get(`front_upperarm_${s}`)!.quaternion.copy(qLift);
+      bonesByName.get(`hind_thigh_${s}`)!.quaternion.copy(qLift);
+    }
+    root.updateMatrixWorld(true);
+
+    const pHeld = pelvis.position.clone();
+    const heldClip = new THREE.AnimationClip('held_u8_weights', 0.5, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 0.5], [
+        pHeld.x, pHeld.y, pHeld.z,
+        pHeld.x, pHeld.y, pHeld.z,
+      ]),
+    ]);
+    const glb = await exportSceneGlb(root, [heldClip]);
+
+    // Verify loaded GLB actually uses normalized Uint8 weights and evaluates to -110mm in Three.js
+    const reloaded = await loadGlbAsset(glb, { skipTextures: true });
+    reloaded.scene.updateMatrixWorld(true);
+    const sm = reloaded.skinnedMeshes[0];
+    const swLoaded = sm.geometry.attributes.skinWeight as THREE.BufferAttribute;
+    expect(swLoaded.normalized).toBe(true);
+    expect(swLoaded.array).toBeInstanceOf(Uint8Array);
+
+    const audit = await auditGlbAnimation(glb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    const pen = audit.clips[0].creature!.penetration;
+    const stretch = audit.clips[0].creature!.stretch!;
+    expect(pen.vertsMaxMm!).toBeGreaterThan(100);
+    expect(pen.vertsMaxMm!).toBeLessThan(120); // ~110mm, NOT 28,050mm (255 * 110)!
+    expect(stretch.worstStretchRatio).toBeLessThan(1.05); // rigid translation, NOT 255x stretch!
+  });
+
+  it('R11906-7: preserves arachnid tarsus world orientation during IK replanting when optional patella & metatarsus separate IK bones', () => {
+    const aRoot = new THREE.Group();
+    const aBones: THREE.Bone[] = [];
+    const aAdd = (name: string, parent: THREE.Object3D, x: number, y: number, z: number, rotZ = 0) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      if (rotZ !== 0) b.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), rotZ);
+      parent.add(b);
+      aBones.push(b);
+      return b;
+    };
+    const rB = aAdd('root', aRoot, 0, 0, 0);
+    const pel = aAdd('pelvis', rB, 0, 0.28, 0);
+    aAdd('head', pel, 0, 0.01, 0.14);
+    aAdd('abdomen_01', pel, 0, 0.02, -0.18);
+    // Include ALL optional arachnid joints (`trochanter`, `patella`, `metatarsus`) with non-identity local rotations!
+    for (let p = 1; p <= 4; p++) {
+      const pp = String(p).padStart(2, '0');
+      const zOff = (2.5 - p) * 0.09;
+      for (const side of ['l', 'r'] as const) {
+        const sx = side === 'l' ? 1 : -1;
+        const coxa = aAdd(`leg_${pp}_coxa_${side}`, pel, sx * 0.08, 0, zOff);
+        const troch = aAdd(`leg_${pp}_trochanter_${side}`, coxa, sx * 0.04, 0.01, 0, sx * 0.15);
+        const femur = aAdd(`leg_${pp}_femur_${side}`, troch, sx * 0.14, 0.1, 0, sx * -0.35);
+        const pat = aAdd(`leg_${pp}_patella_${side}`, femur, sx * 0.06, 0.02, 0, sx * -0.5);
+        const tibia = aAdd(`leg_${pp}_tibia_${side}`, pat, sx * 0.14, -0.12, 0, sx * -0.4);
+        const meta = aAdd(`leg_${pp}_metatarsus_${side}`, tibia, sx * 0.08, -0.12, 0, sx * 0.35);
+        const tarsus = aAdd(`leg_${pp}_tarsus_${side}`, meta, sx * 0.04, -0.11, 0, sx * 0.25);
+        aAdd(`leg_${pp}_tip_${side}`, tarsus, sx * 0.02, -0.06, 0);
+      }
+    }
+    aRoot.updateMatrixWorld(true);
+    const aSkel = new THREE.Skeleton(aBones);
+    aSkel.calculateInverses();
+
+    // Small translating stride with fixed source joint rotations so IK actively replants stance legs
+    const walkClip = new THREE.AnimationClip('Walk', 0.5, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 0.5], [0, 0.28, 0, 0, 0.28, 0.12]),
+    ]);
+    const res = retargetCreatureClip(aSkel, walkClip, {
+      targetRig: 'arachnid-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      replantFeet: true,
+    });
+    expect(res.replanted).toBe(true);
+
+    // Measure stance tarsus world orientation vs target rest world orientation (must stay level, << 5 deg, NOT ~53 deg!)
+    const tarsus = res.targetSkeleton.bones.find((b) => b.name === 'leg_01_tarsus_l')!;
+    res.targetRoot.updateMatrixWorld(true);
+    const restWorldQ = new THREE.Quaternion();
+    tarsus.getWorldQuaternion(restWorldQ);
+
+    const mixer = new THREE.AnimationMixer(res.targetRoot);
+    const action = mixer.clipAction(res.clip);
+    action.play();
+    let maxTarsusTiltDeg = 0;
+    const curQ = new THREE.Quaternion();
+    for (let f = 0; f <= 15; f++) {
+      mixer.setTime((f / 15) * res.clip.duration * 0.999);
+      res.targetRoot.updateMatrixWorld(true);
+      tarsus.getWorldQuaternion(curQ);
+      const angDeg = 2 * Math.acos(Math.min(1, Math.abs(restWorldQ.dot(curQ)))) * (180 / Math.PI);
+      if (angDeg > maxTarsusTiltDeg) maxTarsusTiltDeg = angDeg;
+    }
+    expect(maxTarsusTiltDeg).toBeLessThan(2.0);
+  });
+
+  it('R11906-8: passes auditGlbAnimation on exported continuous translating Walk while still catching vertical drops and rewinds', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+    const walkClip = new THREE.AnimationClip('Walk', 1.0, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 1.0], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + 1.0,
+      ]),
+    ]);
+
+    const exp = await exportCreatureClipsGlb(skeleton, [{ clip: walkClip }], {
+      rig: 'quad-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      replantFeet: false,
+      plantsFeet: false,
+    });
+    const audit = await auditGlbAnimation(exp.glb, {
+      targetRig: 'quad-v1',
+      plantsFeet: false,
+      fps: 30,
+    });
+    expect(audit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(1.0, 2);
+    expect(audit.clips[0].creature!.slideFreeSpeedMps).toBeCloseTo(1.0, 1);
+    expect(audit.clips[0].loopChecked).toBe(true);
+    expect(audit.clips[0].loopHipsJumpCm!).toBeLessThan(1.0);
+    expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+    expect(audit.ok).toBe(true);
+
+    // Negative check 1: translating walk with a sudden vertical drop at the end must still fail `loop-hips-jump`
+    const dropClip = new THREE.AnimationClip('Walk', 1.0, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 0.9, 1.0], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + 0.9,
+        p0.x, p0.y - 0.12, p0.z + 1.0,
+      ]),
+    ]);
+    const dropGlb = await exportSceneGlb(root, [dropClip]);
+    const dropAudit = await auditGlbAnimation(dropGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    expect(dropAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
+    expect(dropAudit.ok).toBe(false);
+
+    // Negative check 2: translating walk that rewinds backward on the final frame must still fail `loop-hips-jump`
+    const rewindClip = new THREE.AnimationClip('Walk', 1.0, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 29 / 30, 1.0], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + 29 / 30,
+        p0.x, p0.y, p0.z + 0.4,
+      ]),
+    ]);
+    const rewindGlb = await exportSceneGlb(root, [rewindClip]);
+    const rewindAudit = await auditGlbAnimation(rewindGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    expect(rewindAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
+    expect(rewindAudit.ok).toBe(false);
   });
 });
