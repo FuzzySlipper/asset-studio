@@ -949,49 +949,49 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
     async exportGLB(exportOptions: CritterGLBExportOptions = {}) {
       const poseMode = exportOptions.poseMode ?? 'rest';
-      // Preserve exact per-bone local TRS (positions, rotations, and scales — including
-      // animated non-root tracks like `pelvis.position` or breathing scale) across rest export.
-      const savedBoneTrs =
-        poseMode === 'rest'
-          ? rig.skeleton.bones.map((bone) => ({
-              bone,
-              position: bone.position.clone(),
-              quaternion: bone.quaternion.clone(),
-              scale: bone.scale.clone(),
-            }))
-          : null;
+      const restLocalPosSnapshot = new Map<string, Vector3>();
+      const restLocalQuatSnapshot = new Map<string, Quaternion>();
       if (poseMode === 'rest') {
-        restoreRestPoseInternal();
+        for (const [name, p] of rig.restLocalPos.entries()) restLocalPosSnapshot.set(name, p.clone());
+        for (const [name, q] of rig.restLocalQuat.entries()) restLocalQuatSnapshot.set(name, q.clone());
       }
-      try {
-        const exportAnimations = exportOptions.animations ?? [...clips.values()];
-        return await exportCritterGLB(
-          root,
-          {
-            species: activeKernel.id,
-            family: activeKernel.capabilities.family,
-            rigProfile: activeKernel.capabilities.rigProfile,
-            conformance: activeKernel.capabilities.conformance,
-            renderPipeline: activeKernel.capabilities.renderPipeline,
-            boneCount: rig.skeleton.bones.length,
-            manifest,
-            recipe: activeRecipe,
+      const userPrepare = exportOptions.prepareExportRoot;
+      const exportAnimations = exportOptions.animations ?? [...clips.values()];
+
+      // Export strictly from an isolated scene clone so overlapping exports never mutate live
+      // bone transforms (pose/translations/scales) or live SkinnedMesh geometry.
+      return await exportCritterGLB(
+        root,
+        {
+          species: activeKernel.id,
+          family: activeKernel.capabilities.family,
+          rigProfile: activeKernel.capabilities.rigProfile,
+          conformance: activeKernel.capabilities.conformance,
+          renderPipeline: activeKernel.capabilities.renderPipeline,
+          boneCount: rig.skeleton.bones.length,
+          manifest: structuredClone(manifest),
+          recipe: activeRecipe ? structuredClone(activeRecipe) : null,
+        },
+        {
+          ...exportOptions,
+          animations: exportAnimations,
+          prepareExportRoot: (exportRoot) => {
+            if (poseMode === 'rest') {
+              exportRoot.traverse((obj) => {
+                if (!(obj as Bone).isBone) return;
+                const b = obj as Bone;
+                const rp = restLocalPosSnapshot.get(b.name);
+                const rq = restLocalQuatSnapshot.get(b.name);
+                if (rp) b.position.copy(rp);
+                if (rq) b.quaternion.copy(rq);
+                b.scale.set(1, 1, 1);
+              });
+              exportRoot.updateMatrixWorld(true);
+            }
+            if (userPrepare) userPrepare(exportRoot);
           },
-          {
-            ...exportOptions,
-            animations: exportAnimations,
-          },
-        );
-      } finally {
-        if (savedBoneTrs) {
-          for (const entry of savedBoneTrs) {
-            entry.bone.position.copy(entry.position);
-            entry.bone.quaternion.copy(entry.quaternion);
-            entry.bone.scale.copy(entry.scale);
-          }
-          root.updateMatrixWorld(true);
-        }
-      }
+        },
+      );
     },
 
     serialize() {

@@ -755,4 +755,98 @@ describe('Paracritter SpeciesKernel, registry, 4-stream RNG recipes, and Critter
     expect(Array.from(unpacked.skinTri.slice(0, 12))).toEqual(Array.from(skinTri32.slice(0, 12)));
     expect(Array.from(unpacked.uvMap.slice(0, 12))).toEqual(Array.from(uvMap32.slice(0, 12)));
   });
+
+  it('isolates overlapping GLB exports so mixed weight/pose modes never interfere or corrupt live mesh/pose (R11908-7)', async () => {
+    const pack = buildSyntheticDigitigradeQuadPack('test-canid-concurrent');
+    const skinIdx8 = new Uint16Array(pack.skinVerts * 8);
+    const skinW8 = new Float32Array(pack.skinVerts * 8);
+    for (let v = 0; v < pack.skinVerts; v++) {
+      for (let k = 0; k < 8; k++) {
+        skinIdx8[v * 8 + k] = k % pack.bones.length;
+        skinW8[v * 8 + k] = 0.125;
+      }
+    }
+    delete pack.skinIdx4;
+    delete pack.skinW4;
+    pack.skinIdx8 = skinIdx8;
+    pack.skinW8 = skinW8;
+    registerSpeciesKernel(createSpeciesKernel(pack));
+
+    const critter = createCritter({ species: 'test-canid-concurrent' });
+    try {
+      const skinMesh = critter.meshes['body.skin'] as SkinnedMesh;
+      const liveGeomBefore = skinMesh.geometry;
+      const pelvisBone = critter.rig.bonesByName.get('pelvis')!;
+      const restPelvisLocal = pelvisBone.position.clone();
+
+      // Apply live pose + animated translation before firing overlapping exports
+      const shiftClip = new AnimationClip('shift', 1.0, [
+        new VectorKeyframeTrack(
+          'pelvis.position',
+          [0, 1.0],
+          [
+            restPelvisLocal.x, restPelvisLocal.y + 0.15, restPelvisLocal.z,
+            restPelvisLocal.x, restPelvisLocal.y + 0.15, restPelvisLocal.z,
+          ],
+        ),
+      ]);
+      critter.addClip(shiftClip, { loops: false, plantsFeet: false });
+      critter.sampleClip('shift', 0.5);
+      critter.setBoneRotation('head', [33, 0, 0]);
+      const pelvisYBefore = critter.getBoneWorldPosition('pelvis')!.y;
+
+      // Start four overlapping exports without awaiting between them
+      const p4 = critter.exportGLB();
+      const p8a = critter.exportGLB({ maxWeights: 8 });
+      const p8b = critter.exportGLB({ maxWeights: 8 });
+      const pCurrent = critter.exportGLB({ poseMode: 'current' });
+
+      const [glb4, glb8a, glb8b, glbCurrent] = await Promise.all([p4, p8a, p8b, pCurrent]);
+
+      const readPrimAttrs = (glb: ArrayBuffer): Record<string, number> => {
+        const dv = new DataView(glb);
+        const len = dv.getUint32(12, true);
+        const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, len))) as {
+          meshes?: Array<{ primitives?: Array<{ attributes?: Record<string, number> }> }>;
+        };
+        return doc.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
+      };
+
+      // Default 4-weight exports MUST NOT leak JOINTS_1/WEIGHTS_1 from overlapping 8-weight exports
+      const attrs4 = readPrimAttrs(glb4);
+      expect(attrs4.JOINTS_0).toBeDefined();
+      expect(attrs4.WEIGHTS_0).toBeDefined();
+      expect(attrs4.JOINTS_1).toBeUndefined();
+      expect(attrs4.WEIGHTS_1).toBeUndefined();
+
+      const attrsCurrent = readPrimAttrs(glbCurrent);
+      expect(attrsCurrent.JOINTS_1).toBeUndefined();
+      expect(attrsCurrent.WEIGHTS_1).toBeUndefined();
+
+      // Both overlapping 8-weight exports MUST contain full JOINTS_1/WEIGHTS_1
+      for (const glb8 of [glb8a, glb8b]) {
+        const attrs8 = readPrimAttrs(glb8);
+        expect(attrs8.JOINTS_0).toBeDefined();
+        expect(attrs8.WEIGHTS_0).toBeDefined();
+        expect(attrs8.JOINTS_1).toBeDefined();
+        expect(attrs8.WEIGHTS_1).toBeDefined();
+      }
+
+      // Live pose, animated translation, and live geometry remain 100% untouched (never disposed or mutated)
+      expect(critter.getBoneRotation('head')![0]).toBeCloseTo(33, 3);
+      expect(critter.getBoneWorldPosition('pelvis')!.y).toBeCloseTo(pelvisYBefore, 5);
+      expect(skinMesh.geometry).toBe(liveGeomBefore);
+      expect(skinMesh.geometry.getAttribute('JOINTS_1')).toBeUndefined();
+      expect(skinMesh.geometry.getAttribute('WEIGHTS_1')).toBeUndefined();
+      const wAttr = skinMesh.geometry.getAttribute('skinWeight');
+      expect(wAttr.getX(0) + wAttr.getY(0) + wAttr.getZ(0) + wAttr.getW(0)).toBeCloseTo(1.0, 5);
+
+      // Rest-mode 4-weight GLB still passes full @asset-studio/motion creature audit
+      const audit = await auditGlbAnimation(glb4, { targetRig: 'quad-v1' });
+      expect(audit.ok).toBe(true);
+      expect(audit.joints.missingJoints).toEqual([]);
+    } finally {
+      critter.dispose();
+    }
+  }, 20_000);
 });

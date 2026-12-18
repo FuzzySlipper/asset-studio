@@ -7,11 +7,13 @@
  * quantization for Rusty Engine admission.
  */
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { clone as cloneSkeletonScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   BufferAttribute,
   type AnimationClip,
   type BufferGeometry,
   type Object3D,
+  type Skeleton,
   type SkinnedMesh,
 } from 'three';
 import { patchGlbExtras } from '@asset-studio/motion';
@@ -37,6 +39,11 @@ export interface CritterGLBExportOptions {
   poseMode?: 'rest' | 'current';
   /** Optional additional key/value metadata merged into glTF `asset.extras`. */
   assetExtras?: Record<string, unknown>;
+  /**
+   * Internal hook invoked synchronously on the isolated export scene clone before serialization
+   * (e.g. resetting cloned bones to rest pose without mutating the live rig).
+   */
+  prepareExportRoot?: (exportRoot: Object3D) => void;
 }
 
 /**
@@ -121,81 +128,104 @@ export interface ExportCritterMetadata {
   recipe?: CritterRecipe | null;
 }
 
-/** Export a rigged creature `Object3D` tree to a binary GLB with `asset.extras` metadata. */
+/**
+ * Export a rigged creature `Object3D` tree to a binary GLB with `asset.extras` metadata.
+ *
+ * Operates strictly on an isolated `SkeletonUtils.clone(root)` snapshot so concurrent or
+ * overlapping exports (e.g. default 4-weight alongside opt-in 8-weight) never interfere with
+ * each other or mutate the live creature's pose, skeleton, or `SkinnedMesh` geometry.
+ */
 export async function exportCritterGLB(
   root: Object3D,
   metadata: ExportCritterMetadata,
   options: CritterGLBExportOptions = {},
 ): Promise<ArrayBuffer> {
-  const maxWeights = options.maxWeights ?? 4;
-  const swapped: Array<{ mesh: SkinnedMesh; original: BufferGeometry; replacement: BufferGeometry }> = [];
-  if (typeof maxWeights === 'number' && maxWeights > 0 && maxWeights <= 4) {
-    root.traverse((obj) => {
-      const sm = obj as SkinnedMesh;
-      if (!sm.isSkinnedMesh || !sm.geometry) return;
-      const g = sm.geometry;
-      if (
-        g.getAttribute('JOINTS_1') ||
-        g.getAttribute('WEIGHTS_1') ||
-        g.getAttribute('skinIndex1') ||
-        g.getAttribute('skinWeight1') ||
-        (g.getAttribute('skinIndex')?.itemSize ?? 0) > 4
-      ) {
-        const replacement = quantizeSkinWeightsMax4(g);
-        swapped.push({ mesh: sm, original: g, replacement });
-        sm.geometry = replacement;
-      }
-    });
-  } else {
-    // Opt-in 8-weight GLB export: expand retained normalized 8-weight channels without affecting live SkinnedMesh
-    root.traverse((obj) => {
-      const sm = obj as SkinnedMesh;
-      if (!sm.isSkinnedMesh || !sm.geometry) return;
-      const g = sm.geometry;
-      const s8 = (g.userData as {
-        critterSkin8?: { idx0: Uint16Array; w0: Float32Array; idx1: Uint16Array; w1: Float32Array };
-      }).critterSkin8;
-      if (s8) {
-        const replacement = g.clone();
-        replacement.setAttribute('skinIndex', new BufferAttribute(Uint16Array.from(s8.idx0), 4));
-        replacement.setAttribute('skinWeight', new BufferAttribute(Float32Array.from(s8.w0), 4));
-        replacement.setAttribute('JOINTS_1', new BufferAttribute(Uint16Array.from(s8.idx1), 4));
-        replacement.setAttribute('WEIGHTS_1', new BufferAttribute(Float32Array.from(s8.w1), 4));
-        swapped.push({ mesh: sm, original: g, replacement });
-        sm.geometry = replacement;
-      }
-    });
-  }
+  root.updateMatrixWorld(true);
+  const exportRoot = cloneSkeletonScene(root);
+  const tempGeoms: BufferGeometry[] = [];
+  const tempSkeletons: Skeleton[] = [];
 
-  const restore = () => {
-    for (const s of swapped) {
-      s.mesh.geometry = s.original;
-      s.replacement.dispose();
-    }
+  const cleanup = () => {
+    for (const g of tempGeoms) g.dispose();
+    for (const s of tempSkeletons) s.dispose();
   };
 
-  root.updateMatrixWorld(true);
+  let rawGlb: ArrayBuffer;
+  try {
+    // Isolate boneInverses arrays on cloned skeletons and collect them for disposal
+    exportRoot.traverse((obj) => {
+      const sm = obj as SkinnedMesh;
+      if (!sm.isSkinnedMesh || !sm.skeleton) return;
+      sm.skeleton.boneInverses = sm.skeleton.boneInverses.map((m) => m.clone());
+      tempSkeletons.push(sm.skeleton);
+    });
 
-  const rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {
-    const exporter = new GLTFExporter();
-    exporter.parse(
-      root,
-      (result) => {
-        restore();
-        if (result instanceof ArrayBuffer) resolve(result);
-        else reject(new Error('GLB export returned JSON; binary export was expected.'));
-      },
-      (error) => {
-        restore();
-        reject(error instanceof Error ? error : new Error(String(error)));
-      },
-      {
-        binary: options.binary ?? true,
-        onlyVisible: options.onlyVisible ?? false,
-        animations: options.animations ?? [],
-      },
-    );
-  });
+    if (options.prepareExportRoot) {
+      options.prepareExportRoot(exportRoot);
+    }
+
+    const maxWeights = options.maxWeights ?? 4;
+    if (typeof maxWeights === 'number' && maxWeights > 0 && maxWeights <= 4) {
+      exportRoot.traverse((obj) => {
+        const sm = obj as SkinnedMesh;
+        if (!sm.isSkinnedMesh || !sm.geometry) return;
+        const g = sm.geometry;
+        if (
+          g.getAttribute('JOINTS_1') ||
+          g.getAttribute('WEIGHTS_1') ||
+          g.getAttribute('skinIndex1') ||
+          g.getAttribute('skinWeight1') ||
+          (g.getAttribute('skinIndex')?.itemSize ?? 0) > 4
+        ) {
+          const replacement = quantizeSkinWeightsMax4(g);
+          tempGeoms.push(replacement);
+          sm.geometry = replacement;
+        }
+      });
+    } else {
+      // Opt-in 8-weight GLB export: expand retained normalized 8-weight channels strictly on the clone
+      exportRoot.traverse((obj) => {
+        const sm = obj as SkinnedMesh;
+        if (!sm.isSkinnedMesh || !sm.geometry) return;
+        const g = sm.geometry;
+        const s8 = (g.userData as {
+          critterSkin8?: { idx0: Uint16Array; w0: Float32Array; idx1: Uint16Array; w1: Float32Array };
+        }).critterSkin8;
+        if (s8) {
+          const replacement = g.clone();
+          replacement.setAttribute('skinIndex', new BufferAttribute(Uint16Array.from(s8.idx0), 4));
+          replacement.setAttribute('skinWeight', new BufferAttribute(Float32Array.from(s8.w0), 4));
+          replacement.setAttribute('JOINTS_1', new BufferAttribute(Uint16Array.from(s8.idx1), 4));
+          replacement.setAttribute('WEIGHTS_1', new BufferAttribute(Float32Array.from(s8.w1), 4));
+          tempGeoms.push(replacement);
+          sm.geometry = replacement;
+        }
+      });
+    }
+
+    exportRoot.updateMatrixWorld(true);
+
+    rawGlb = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const exporter = new GLTFExporter();
+      exporter.parse(
+        exportRoot,
+        (result) => {
+          if (result instanceof ArrayBuffer) resolve(result);
+          else reject(new Error('GLB export returned JSON; binary export was expected.'));
+        },
+        (error) => {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+        {
+          binary: options.binary ?? true,
+          onlyVisible: options.onlyVisible ?? false,
+          animations: options.animations ?? [],
+        },
+      );
+    });
+  } finally {
+    cleanup();
+  }
 
   const assetExtras: Record<string, unknown> = {
     rigProfile: metadata.rigProfile,
