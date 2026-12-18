@@ -34,19 +34,6 @@
       "zone:primaryArmor": "primaryArmor"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      0.105,
-      0.009174
-    ],
-    "halfExtents": [
-      0.101627,
-      0.105,
-      0.105826
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "sensor",
@@ -61,12 +48,7 @@
       "kind": "procedural",
       "style": "sheared-conduit-servo",
       "recessedDepthM": 0.015
-    },
-    "debrisPivotLocal": [
-      0.0,
-      0.105,
-      0.009174
-    ]
+    }
   },
   "budget": {
     "vertices": 122,

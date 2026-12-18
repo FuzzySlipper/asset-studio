@@ -26,6 +26,7 @@ packages/motion-data/raw/*
 !packages/motion-data/raw/.gitkeep
 *.aspack
 *.glb
+!packages/parabot-data/kits/*/*.glb
 *.gltf
 *.rvdtm
 *.vsplat

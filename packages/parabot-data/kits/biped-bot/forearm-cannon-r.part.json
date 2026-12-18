@@ -34,19 +34,6 @@
       "zone:emissiveOptics": "emissiveOptics"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      -0.175,
-      0.0,
-      0.0
-    ],
-    "halfExtents": [
-      0.175,
-      0.065,
-      0.0625
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "weapon",
@@ -61,12 +48,7 @@
       "kind": "procedural",
       "style": "sparking-hydraulic-port",
       "recessedDepthM": 0.016
-    },
-    "debrisPivotLocal": [
-      -0.175,
-      0.0,
-      0.0
-    ]
+    }
   },
   "budget": {
     "vertices": 104,

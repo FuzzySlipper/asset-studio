@@ -34,19 +34,6 @@
       "zone:ventralPlates": "ventralPlates"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      0.01,
-      0.110978
-    ],
-    "halfExtents": [
-      0.09863,
-      0.07,
-      0.125364
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "sensor",
@@ -61,12 +48,7 @@
       "kind": "procedural",
       "style": "sealed-chitin-cup",
       "recessedDepthM": 0.015
-    },
-    "debrisPivotLocal": [
-      0.0,
-      0.01,
-      0.110978
-    ]
+    }
   },
   "budget": {
     "vertices": 204,

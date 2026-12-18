@@ -43,19 +43,6 @@
       "zone:dorsalChitin": "dorsalChitin"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.074796,
-      -0.146762,
-      -0.049565
-    ],
-    "halfExtents": [
-      0.099803,
-      0.16232,
-      0.075682
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "mobility",
@@ -70,12 +57,7 @@
       "kind": "procedural",
       "style": "sealed-chitin-cup",
       "recessedDepthM": 0.012
-    },
-    "debrisPivotLocal": [
-      0.074796,
-      -0.146762,
-      -0.049565
-    ]
+    }
   },
   "budget": {
     "vertices": 52,

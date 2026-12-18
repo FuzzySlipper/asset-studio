@@ -1,4 +1,5 @@
 import {
+  AnimationClip,
   Bone,
   BufferGeometry,
   Euler,
@@ -158,8 +159,9 @@ interface LogicalPartBuildRecord {
   massKg: number;
   vfxTag?: string;
   sfxTag?: string;
+  authoredCollider?: ParabotCollider;
   authoredPivotLocal?: Vec3;
-  partWorldMatrix?: Matrix4;
+  scaleVec?: Vector3;
   foldedProximalSockets: string[];
   foldedDistalSocket?: string;
   contributions: GeometryContribution[];
@@ -329,6 +331,7 @@ function appendContributionToBucket(
 
 function buildSkinnedMeshFromBucket(bucketData: BucketVertexData, skeleton: Skeleton): SkinnedMesh {
   const geo = new BufferGeometry();
+  geo.name = bucketData.meshName;
   geo.setAttribute('position', new Float32BufferAttribute(bucketData.positions, 3));
   geo.setAttribute('normal', new Float32BufferAttribute(bucketData.normals, 3));
   geo.setAttribute('uv', new Float32BufferAttribute(bucketData.uvs, 2));
@@ -793,8 +796,9 @@ export async function assembleParabot(
       massKg: Math.max(0.1, placed.part.damage.massKg ?? 2.0),
       vfxTag: placed.part.damage.vfxTag,
       sfxTag: placed.part.damage.sfxTag,
+      authoredCollider: placed.part.collider,
       authoredPivotLocal: placed.part.damage.debrisPivotLocal,
-      partWorldMatrix: placed.worldMatrix,
+      scaleVec: placed.scaleVec,
       foldedProximalSockets: [],
       contributions: [],
     };
@@ -900,7 +904,7 @@ export async function assembleParabot(
           name: makeManifestPartName('joint_proximal', `${socketName}_prox`),
           kind: 'joint_proximal',
           bone: parentRec.bone,
-          parentSocket: parentRec.parentSocket,
+          parentSocket: socketName,
           parentPartId: parentRec.partId,
           roleTag: parentRec.roleTag,
           armorTier: parentRec.armorTier,
@@ -1072,21 +1076,56 @@ export async function assembleParabot(
   const splitMeshes: SkinnedMesh[] = [];
   for (const rec of records) {
     if (rec.contributions.length === 0) continue;
-    const first = rec.contributions[0];
-    const mat =
-      first.bucket === 'emissive'
-        ? lutBundle.emissiveMaterial
-        : first.bucket === 'custom' && first.customMaterial
-          ? first.customMaterial
-          : lutBundle.opaqueMaterial;
-    const splitBucket = createBucketData(rec.name, first.bucket, mat);
-    const bIdx = boneIndexByName.get(rec.bone) ?? 0;
+    // Group contributions per distinct material bucket/custom material so multi-bucket parts
+    // (e.g. opaque housing + emissive plasma coils) preserve every material cleanly in split export!
+    const grouped = new Map<
+      string,
+      { bucket: ParabotMaterialBucket; mat: Material; contribs: GeometryContribution[] }
+    >();
     for (const c of rec.contributions) {
-      appendContributionToBucket(splitBucket, c, bIdx, palette.wear);
+      const key =
+        c.bucket === 'custom'
+          ? `custom_${sanitizeSnake(c.customMaterialKey ?? String(rec.partId))}`
+          : c.bucket;
+      let g = grouped.get(key);
+      if (!g) {
+        const mat =
+          c.bucket === 'emissive'
+            ? lutBundle.emissiveMaterial
+            : c.bucket === 'custom' && c.customMaterial
+              ? c.customMaterial
+              : lutBundle.opaqueMaterial;
+        g = { bucket: c.bucket, mat, contribs: [] };
+        grouped.set(key, g);
+      }
+      g.contribs.push(c);
     }
-    const sm = buildSkinnedMeshFromBucket(splitBucket, skeleton);
-    sm.visible = rec.initialVisible;
-    splitMeshes.push(sm);
+
+    const bIdx = boneIndexByName.get(rec.bone) ?? 0;
+    const multiBucket = grouped.size > 1;
+    const orderedKeys = Array.from(grouped.keys()).sort((a, b) => {
+      if (a === 'opaque') return -1;
+      if (b === 'opaque') return 1;
+      if (a === 'emissive') return -1;
+      if (b === 'emissive') return 1;
+      return a.localeCompare(b);
+    });
+    for (const key of orderedKeys) {
+      const grp = grouped.get(key)!;
+      const splitName = multiBucket ? `${rec.name}_${key}` : rec.name;
+      const splitBucket = createBucketData(splitName, grp.bucket, grp.mat);
+      for (const c of grp.contribs) {
+        appendContributionToBucket(splitBucket, c, bIdx, palette.wear);
+      }
+      const sm = buildSkinnedMeshFromBucket(splitBucket, skeleton);
+      sm.userData.__parabotSplitMeta = {
+        partId: rec.partId,
+        bucket: grp.bucket,
+        zones: Array.from(splitBucket.zones).sort(),
+      };
+      sm.visible = rec.initialVisible;
+      splitMeshes.push(sm);
+    }
   }
 
   // 9. Build manifest sockets (with worldPosition + exact canonical bone-local localOffset)
@@ -1140,29 +1179,54 @@ export async function assembleParabot(
       }
     }
 
-    const centerBL = Number.isFinite(minBL.x)
-      ? new Vector3().addVectors(minBL, maxBL).multiplyScalar(0.5)
-      : new Vector3(0, 0, 0);
-    const halfBL = Number.isFinite(minBL.x)
-      ? new Vector3().subVectors(maxBL, minBL).multiplyScalar(0.5).max(new Vector3(0.008, 0.008, 0.008))
-      : new Vector3(0.02, 0.02, 0.02);
+    const sAvg = rec.scaleVec
+      ? (rec.scaleVec.x + rec.scaleVec.y + rec.scaleVec.z) / 3
+      : 1.0;
 
-    const collider: ParabotCollider = {
-      shape: 'box',
-      center: toVec3(centerBL),
-      halfExtents: toVec3(halfBL),
-    };
+    let collider: ParabotCollider;
+    if (rec.authoredCollider) {
+      // Authored collider in parabot-part/1 is already in owning bone-local space — honor shape & offsets!
+      const ac = rec.authoredCollider;
+      collider = {
+        shape: ac.shape,
+        center: [round6(ac.center[0] * sAvg), round6(ac.center[1] * sAvg), round6(ac.center[2] * sAvg)],
+        ...(ac.halfExtents
+          ? {
+              halfExtents: [
+                round6(Math.max(0.004, ac.halfExtents[0] * sAvg)),
+                round6(Math.max(0.004, ac.halfExtents[1] * sAvg)),
+                round6(Math.max(0.004, ac.halfExtents[2] * sAvg)),
+              ] as Vec3,
+            }
+          : {}),
+        ...(ac.radius !== undefined ? { radius: round6(Math.max(0.004, ac.radius * sAvg)) } : {}),
+        ...(ac.height !== undefined ? { height: round6(Math.max(0.004, ac.height * sAvg)) } : {}),
+        ...(ac.axis ? { axis: ac.axis } : {}),
+        ...(ac.rotationDeg ? { rotationDeg: [...ac.rotationDeg] as Vec3 } : {}),
+      };
+    } else {
+      const centerBL = Number.isFinite(minBL.x)
+        ? new Vector3().addVectors(minBL, maxBL).multiplyScalar(0.5)
+        : new Vector3(0, 0, 0);
+      const halfBL = Number.isFinite(minBL.x)
+        ? new Vector3().subVectors(maxBL, minBL).multiplyScalar(0.5).max(new Vector3(0.008, 0.008, 0.008))
+        : new Vector3(0.02, 0.02, 0.02);
 
-    let debrisPivotLocal: Vec3 = toVec3(centerBL);
-    if (rec.authoredPivotLocal && rec.partWorldMatrix) {
-      const pivotWorld = new Vector3(
-        rec.authoredPivotLocal[0],
-        rec.authoredPivotLocal[1],
-        rec.authoredPivotLocal[2],
-      ).applyMatrix4(rec.partWorldMatrix);
-      const pivotBL = pivotWorld.sub(bPos).applyQuaternion(invBQuat);
-      debrisPivotLocal = toVec3(pivotBL);
+      collider = {
+        shape: 'box',
+        center: toVec3(centerBL),
+        halfExtents: toVec3(halfBL),
+      };
     }
+
+    // Authored debrisPivotLocal in parabot-part/1 is already in owning bone-local space — honor verbatim!
+    const debrisPivotLocal: Vec3 = rec.authoredPivotLocal
+      ? [
+          round6(rec.authoredPivotLocal[0] * sAvg),
+          round6(rec.authoredPivotLocal[1] * sAvg),
+          round6(rec.authoredPivotLocal[2] * sAvg),
+        ]
+      : [...collider.center];
 
     const slices: ParabotManifestSlice[] = [];
     for (const key of orderedBucketKeys) {
@@ -1352,9 +1416,9 @@ export async function assembleParabot(
       );
       sm.geometry.index!.needsUpdate = true;
     }
-    for (let i = 0; i < splitMeshes.length; i++) {
-      const mp = manifestParts[i];
-      if (mp) splitMeshes[i].visible = getBit64(liveVisMask, mp.partId);
+    for (const sm of splitMeshes) {
+      const meta = sm.userData.__parabotSplitMeta as { partId: number } | undefined;
+      if (meta) sm.visible = getBit64(liveVisMask, meta.partId);
     }
   };
 
@@ -1590,4 +1654,29 @@ export async function assembleParabot(
       root.clear();
     },
   };
+}
+
+/**
+ * Binds any external `AnimationClip` (including `GLTFLoader`-loaded `mixamo-22` shared-pack clips
+ * whose `:` characters were stripped by Three.js `PropertyBinding.sanitizeNodeName`) onto a live
+ * `ParabotModel` for immediate `AnimationMixer` playback without mutating bone names.
+ */
+export function bindClipToParabot(model: ParabotModel, clip: AnimationClip): AnimationClip {
+  const uuidByKey = new Map<string, string>();
+  for (const b of model.bones) {
+    uuidByKey.set(b.name, b.uuid);
+    uuidByKey.set(b.name.replaceAll(':', ''), b.uuid);
+  }
+  const cloned = clip.clone();
+  for (const tr of cloned.tracks) {
+    const dot = tr.name.lastIndexOf('.');
+    if (dot <= 0) continue;
+    const target = tr.name.slice(0, dot);
+    const prop = tr.name.slice(dot + 1);
+    const uuid = uuidByKey.get(target);
+    if (uuid) {
+      tr.name = `${uuid}.${prop}`;
+    }
+  }
+  return cloned;
 }

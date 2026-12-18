@@ -34,19 +34,6 @@
       "zone:emissiveOptics": "emissiveOptics"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.002,
-      0.145,
-      0.01
-    ],
-    "halfExtents": [
-      0.092,
-      0.145,
-      0.11
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "sensor",
@@ -61,12 +48,7 @@
       "kind": "procedural",
       "style": "sheared-conduit-servo",
       "recessedDepthM": 0.015
-    },
-    "debrisPivotLocal": [
-      0.002,
-      0.145,
-      0.01
-    ]
+    }
   },
   "budget": {
     "vertices": 88,

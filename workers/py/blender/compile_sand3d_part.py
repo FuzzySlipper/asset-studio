@@ -215,46 +215,81 @@ def _bake_vertex_wear(bm: bmesh.types.BMesh) -> None:
             loop[color_layer] = (c, c, c, 1.0)
 
 
-def _extract_frame_origin_blender(val: Any) -> Vector:
+C_BLENDER_TO_GLTF = Matrix.Rotation(-math.pi / 2.0, 4, "X")
+C_GLTF_TO_BLENDER = C_BLENDER_TO_GLTF.inverted()
+
+
+def _extract_frame_matrix_blender(val: Any) -> Matrix:
     if val is None:
-        return Vector((0.0, 0.0, 0.0))
+        return Matrix.Identity(4)
     if isinstance(val, s3d.Frame):
-        return Vector((float(val.origin.x), float(val.origin.y), float(val.origin.z)))
-    if isinstance(val, Vector):
+        return val.matrix.copy()
+    if isinstance(val, Matrix):
         return val.copy()
+    if isinstance(val, Vector):
+        return Matrix.Translation(val)
     if isinstance(val, (list, tuple)) and len(val) == 3:
-        return Vector((float(val[0]), float(val[1]), float(val[2])))
+        return Matrix.Translation(Vector((float(val[0]), float(val[1]), float(val[2]))))
     raise ValueError(f"Unsupported frame/origin value: {val!r}")
 
 
-def _resolve_socket_entry(name: str, spec: Any, mount_origin_b: Vector) -> dict[str, Any]:
+def _relative_frame_to_gltf_pos_rot(
+    sock_mat_b: Matrix,
+    mount_inv_b: Matrix,
+) -> tuple[list[float], list[float] | None]:
+    """Convert a child socket's full 4x4 Blender frame relative to `MOUNT` into glTF Y-up position & XYZ Euler deg."""
+    rel_b = mount_inv_b @ sock_mat_b
+    rel_g = C_BLENDER_TO_GLTF @ rel_b @ C_GLTF_TO_BLENDER
+    pos_g = _round3(rel_g.to_translation())
+    euler = rel_g.to_3x3().to_euler("XYZ")
+    rot_deg = [
+        round(math.degrees(float(euler.x)), 4) + 0.0,
+        round(math.degrees(float(euler.y)), 4) + 0.0,
+        round(math.degrees(float(euler.z)), 4) + 0.0,
+    ]
+    has_rot = any(abs(a) > 1e-4 for a in rot_deg)
+    return pos_g, (rot_deg if has_rot else None)
+
+
+def _resolve_socket_entry(name: str, spec: Any, mount_inv_b: Matrix) -> dict[str, Any]:
     if not SNAKE_RE.match(name):
         raise ValueError(f"Socket name {name!r} violates lowercase snake_case contract (no dots)")
     if isinstance(spec, s3d.Frame):
-        rel_b = _extract_frame_origin_blender(spec) - mount_origin_b
-        return {"position": _blender_to_gltf_vec(rel_b), "role": "structural"}
+        pos, rot_deg = _relative_frame_to_gltf_pos_rot(spec.matrix, mount_inv_b)
+        out: dict[str, Any] = {"position": pos, "role": "structural"}
+        if rot_deg is not None:
+            out["rotationDeg"] = rot_deg
+        return out
     if isinstance(spec, (list, tuple)) and len(spec) == 3:
-        rel_b = Vector((float(spec[0]), float(spec[1]), float(spec[2]))) - mount_origin_b
-        return {"position": _blender_to_gltf_vec(rel_b), "role": "structural"}
+        pos, _ = _relative_frame_to_gltf_pos_rot(
+            Matrix.Translation(Vector((float(spec[0]), float(spec[1]), float(spec[2])))),
+            mount_inv_b,
+        )
+        return {"position": pos, "role": "structural"}
     if isinstance(spec, dict):
         space = spec.get("space", "blender")
+        derived_rot: list[float] | None = None
         if "frame" in spec:
-            rel_b = _extract_frame_origin_blender(spec["frame"]) - mount_origin_b
-            pos = _blender_to_gltf_vec(rel_b)
+            sock_mat_b = _extract_frame_matrix_blender(spec["frame"])
+            pos, derived_rot = _relative_frame_to_gltf_pos_rot(sock_mat_b, mount_inv_b)
         elif "position" in spec:
             p = spec["position"]
             if space == "gltf":
                 pos = _round3(p)
             else:
-                rel_b = Vector((float(p[0]), float(p[1]), float(p[2]))) - mount_origin_b
-                pos = _blender_to_gltf_vec(rel_b)
+                sock_mat_b = Matrix.Translation(Vector((float(p[0]), float(p[1]), float(p[2]))))
+                pos, derived_rot = _relative_frame_to_gltf_pos_rot(sock_mat_b, mount_inv_b)
         else:
             raise ValueError(f"Socket {name!r} dict must specify 'frame' or 'position'")
-        out: dict[str, Any] = {
+        out = {
             "position": pos,
             "role": spec.get("role", "structural"),
         }
-        for key in ("rotationDeg", "jointStyle", "jointRadiusM", "targetBone", "axisLimitsDeg"):
+        if spec.get("rotationDeg") is not None:
+            out["rotationDeg"] = [round(float(a), 4) + 0.0 for a in spec["rotationDeg"]]
+        elif derived_rot is not None:
+            out["rotationDeg"] = derived_rot
+        for key in ("jointStyle", "jointRadiusM", "targetBone", "axisLimitsDeg"):
             if key in spec and spec[key] is not None:
                 out[key] = spec[key]
         return out
@@ -310,7 +345,8 @@ def compile_script(
     if not SNAKE_RE.match(node_name):
         raise ValueError(f"{script_path}: invalid nodeName {node_name!r}")
 
-    mount_origin_b = _extract_frame_origin_blender(mount_val)
+    mount_mat_b = _extract_frame_matrix_blender(mount_val)
+    mount_inv_b = mount_mat_b.inverted()
 
     # Resolve any sand3d materials before merging
     if hasattr(s3d, "materials") and hasattr(s3d.materials, "resolve"):
@@ -344,7 +380,6 @@ def compile_script(
                 zone_map[mat.name] = z
         return idx
 
-    shift_mat = Matrix.Translation(-mount_origin_b)
     depsgraph = bpy.context.evaluated_depsgraph_get()
 
     for obj in mesh_objs:
@@ -354,7 +389,7 @@ def compile_script(
         try:
             temp_bm = bmesh.new()
             temp_bm.from_mesh(eval_mesh)
-            world_m = shift_mat @ obj.matrix_world
+            world_m = mount_inv_b @ obj.matrix_world
             bmesh.ops.transform(temp_bm, matrix=world_m, verts=temp_bm.verts)
             bmesh.ops.triangulate(temp_bm, faces=temp_bm.faces)
 
@@ -457,28 +492,16 @@ def compile_script(
 
     bpy.ops.export_scene.gltf(**export_kwargs)
 
-    # Build childSockets dict in glTF Y-up space
+    # Build childSockets dict in glTF Y-up space preserving full relative frame rotations
     child_sockets: dict[str, Any] = {}
     if isinstance(sockets_val, dict):
         for s_name, s_spec in sockets_val.items():
-            child_sockets[s_name] = _resolve_socket_entry(s_name, s_spec, mount_origin_b)
+            child_sockets[s_name] = _resolve_socket_entry(s_name, s_spec, mount_inv_b)
 
-    # Derive tight bounding-box collider in glTF Y-up part-local space (or keep explicit override)
-    bbox_center = [(min_g[i] + max_g[i]) * 0.5 for i in range(3)]
-    bbox_half = [max(0.008, (max_g[i] - min_g[i]) * 0.5) for i in range(3)]
-
+    # Preserve explicitly authored bone-local collider & debrisPivotLocal verbatim;
+    # omit when unauthored so the assembler derives exact canonical bone-local bounds & pivots.
     collider = meta.get("collider")
-    if collider is None:
-        collider = {
-            "shape": "box",
-            "center": _round3(bbox_center),
-            "halfExtents": _round3(bbox_half),
-        }
-
-    # Build damage block (ensuring debrisPivotLocal defaults to collider center if omitted)
     damage = json.loads(json.dumps(meta["damage"]))
-    if "debrisPivotLocal" not in damage:
-        damage["debrisPivotLocal"] = _round3(collider["center"])
 
     source_script_rel = str(script_path)
     if repo_root is not None:
@@ -514,13 +537,14 @@ def compile_script(
         "mountTransform": meta.get("mountTransform") or {"position": [0, 0, 0]},
         "childSockets": child_sockets,
         "materials": materials_block,
-        "collider": collider,
         "damage": damage,
         "budget": {
             "vertices": int(vert_count),
             "triangles": int(tri_count),
         },
     }
+    if collider is not None:
+        part_doc["collider"] = collider
 
     for optional_key in ("mirrorable", "mirrorOf", "owningBoneLocal", "passThroughBones", "provenance"):
         if optional_key in meta and meta[optional_key] is not None:

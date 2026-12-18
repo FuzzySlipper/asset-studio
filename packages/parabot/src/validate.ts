@@ -1,4 +1,4 @@
-import { Vector3 } from 'three';
+import { Triangle, Vector3, type SkinnedMesh } from 'three';
 import { auditGlbAnimation, type AuditGlbOptions, type AuditGlbReport } from '@asset-studio/motion';
 import { getFamilySpec } from './data.js';
 import { parseGlbBinary } from './export.js';
@@ -15,30 +15,295 @@ function getBit64(mask: readonly [number, number], bit: number): boolean {
 }
 
 export interface ValidateParabotOptions {
+  /** Exported GLB binary to audit directly (verifies real GLB accessors, triangles, slices, and LUT). */
   glb?: ArrayBuffer;
+  /** Optional manifest override (e.g. `splitExport.manifest` when auditing a split GLB). */
+  manifest?: ParabotManifest;
+  /** Maximum permitted Euclidean distance from a socket point to attached part geometry (default 0.05 m). */
+  maxSocketSealingGapM?: number;
+  /** Run `@asset-studio/motion` `auditGlbAnimation` against the family's target rig profile when `glb` is supplied. */
   runMotionAudit?: boolean;
+  /** Extra options forwarded to `auditGlbAnimation`. */
   motionAuditOptions?: Omit<AuditGlbOptions, 'targetRig'>;
 }
 
+interface DecodedMeshData {
+  name: string;
+  vertexCount: number;
+  positions: Float32Array;
+  skinIndices0: Int32Array;
+  skinWeights: Float32Array; // 4 floats per vertex
+  partIds: Float32Array | null;
+  indices: Uint32Array;
+}
+
+interface GltfAccessor {
+  bufferView?: number;
+  byteOffset?: number;
+  componentType: number;
+  count: number;
+  type: string;
+}
+
+interface GltfBufferView {
+  buffer: number;
+  byteOffset?: number;
+  byteLength: number;
+  byteStride?: number;
+}
+
+function typeComponentCount(t: string): number {
+  switch (t) {
+    case 'SCALAR':
+      return 1;
+    case 'VEC2':
+      return 2;
+    case 'VEC3':
+      return 3;
+    case 'VEC4':
+      return 4;
+    default:
+      return 1;
+  }
+}
+
+function componentByteSize(ct: number): number {
+  switch (ct) {
+    case 5120:
+    case 5121:
+      return 1;
+    case 5122:
+    case 5123:
+      return 2;
+    case 5125:
+    case 5126:
+      return 4;
+    default:
+      return 4;
+  }
+}
+
+function readGltfAccessorAsFloat32(
+  json: Record<string, unknown>,
+  bin: Uint8Array,
+  accessorIndex: number,
+): Float32Array {
+  const accessors = (json.accessors as GltfAccessor[]) ?? [];
+  const bufferViews = (json.bufferViews as GltfBufferView[]) ?? [];
+  const acc = accessors[accessorIndex];
+  if (!acc || acc.bufferView === undefined) return new Float32Array(0);
+  const bv = bufferViews[acc.bufferView];
+  if (!bv) return new Float32Array(0);
+
+  const comps = typeComponentCount(acc.type);
+  const compBytes = componentByteSize(acc.componentType);
+  const stride = bv.byteStride ?? comps * compBytes;
+  const baseOff = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+  const dv = new DataView(bin.buffer, bin.byteOffset, bin.byteLength);
+  const out = new Float32Array(acc.count * comps);
+
+  for (let i = 0; i < acc.count; i++) {
+    const elemOff = baseOff + i * stride;
+    for (let c = 0; c < comps; c++) {
+      const o = elemOff + c * compBytes;
+      let val = 0;
+      switch (acc.componentType) {
+        case 5120:
+          val = dv.getInt8(o);
+          break;
+        case 5121:
+          val = dv.getUint8(o);
+          break;
+        case 5122:
+          val = dv.getInt16(o, true);
+          break;
+        case 5123:
+          val = dv.getUint16(o, true);
+          break;
+        case 5125:
+          val = dv.getUint32(o, true);
+          break;
+        case 5126:
+          val = dv.getFloat32(o, true);
+          break;
+      }
+      out[i * comps + c] = val;
+    }
+  }
+  return out;
+}
+
+function extractLiveMeshData(sm: SkinnedMesh): DecodedMeshData {
+  const posAttr = sm.geometry.getAttribute('position');
+  const siAttr = sm.geometry.getAttribute('skinIndex');
+  const swAttr = sm.geometry.getAttribute('skinWeight');
+  const pidAttr = sm.geometry.getAttribute('_PARABOT_PART_ID');
+  const count = posAttr?.count ?? 0;
+
+  const positions = new Float32Array(count * 3);
+  const skinIndices0 = new Int32Array(count);
+  const skinWeights = new Float32Array(count * 4);
+  const partIds = pidAttr ? new Float32Array(count) : null;
+
+  for (let i = 0; i < count; i++) {
+    positions[i * 3 + 0] = posAttr.getX(i);
+    positions[i * 3 + 1] = posAttr.getY(i);
+    positions[i * 3 + 2] = posAttr.getZ(i);
+    skinIndices0[i] = siAttr ? Math.round(siAttr.getX(i)) : -1;
+    if (swAttr) {
+      skinWeights[i * 4 + 0] = swAttr.getX(i);
+      skinWeights[i * 4 + 1] = swAttr.getY(i);
+      skinWeights[i * 4 + 2] = swAttr.getZ(i);
+      skinWeights[i * 4 + 3] = swAttr.getW(i);
+    }
+    if (partIds && pidAttr) {
+      partIds[i] = pidAttr.getX(i);
+    }
+  }
+
+  // Always audit the full contiguous slice index buffer if present (else active index buffer)
+  const fullIdx = sm.userData.__parabotFullIndices as number[] | undefined;
+  let indices: Uint32Array;
+  if (fullIdx && fullIdx.length > 0) {
+    indices = Uint32Array.from(fullIdx);
+  } else if (sm.geometry.index) {
+    indices = Uint32Array.from(sm.geometry.index.array);
+  } else {
+    indices = new Uint32Array(count);
+    for (let i = 0; i < count; i++) indices[i] = i;
+  }
+
+  return { name: sm.name, vertexCount: count, positions, skinIndices0, skinWeights, partIds, indices };
+}
+
+function extractGlbMeshes(glb: ArrayBuffer): {
+  meshesByName: Map<string, DecodedMeshData>;
+  boneIndexByName: Map<string, number>;
+  primitiveCountByMeshName: Map<string, number>;
+} {
+  const { json, bin } = parseGlbBinary(glb);
+  const nodes = (json.nodes as Array<{ name?: string; mesh?: number }>) ?? [];
+  const skins = (json.skins as Array<{ joints?: number[] }>) ?? [];
+  const boneIndexByName = new Map<string, number>();
+  if (skins.length > 0 && Array.isArray(skins[0].joints)) {
+    skins[0].joints.forEach((nodeIdx, jointIdx) => {
+      const n = nodes[nodeIdx]?.name;
+      if (n) boneIndexByName.set(n, jointIdx);
+    });
+  }
+
+  const gltfMeshes =
+    (json.meshes as Array<{
+      name?: string;
+      primitives?: Array<{ attributes?: Record<string, number>; indices?: number }>;
+    }>) ?? [];
+
+  // Map mesh index -> node name fallback if mesh.name is omitted
+  const nodeNameByMesh = new Map<number, string>();
+  for (const n of nodes) {
+    if (n.mesh !== undefined && n.name) {
+      nodeNameByMesh.set(n.mesh, n.name);
+    }
+  }
+
+  const meshesByName = new Map<string, DecodedMeshData>();
+  const primitiveCountByMeshName = new Map<string, number>();
+
+  gltfMeshes.forEach((gm, mIdx) => {
+    const name = gm.name || nodeNameByMesh.get(mIdx) || `mesh_${mIdx}`;
+    const prims = gm.primitives ?? [];
+    primitiveCountByMeshName.set(name, prims.length);
+    if (prims.length === 0) return;
+
+    const prim = prims[0];
+    const attrs = prim.attributes ?? {};
+    const positions = attrs.POSITION !== undefined ? readGltfAccessorAsFloat32(json, bin, attrs.POSITION) : new Float32Array(0);
+    const vertexCount = positions.length / 3;
+    const jointsRaw = attrs.JOINTS_0 !== undefined ? readGltfAccessorAsFloat32(json, bin, attrs.JOINTS_0) : new Float32Array(0);
+    const skinWeights =
+      attrs.WEIGHTS_0 !== undefined ? readGltfAccessorAsFloat32(json, bin, attrs.WEIGHTS_0) : new Float32Array(vertexCount * 4);
+    const partIds =
+      attrs['_PARABOT_PART_ID'] !== undefined ? readGltfAccessorAsFloat32(json, bin, attrs['_PARABOT_PART_ID']) : null;
+
+    const skinIndices0 = new Int32Array(vertexCount);
+    for (let i = 0; i < vertexCount; i++) {
+      skinIndices0[i] = jointsRaw.length >= (i + 1) * 4 ? Math.round(jointsRaw[i * 4]) : -1;
+    }
+
+    let indices: Uint32Array;
+    if (prim.indices !== undefined) {
+      const idxF = readGltfAccessorAsFloat32(json, bin, prim.indices);
+      indices = new Uint32Array(idxF.length);
+      for (let i = 0; i < idxF.length; i++) indices[i] = Math.round(idxF[i]);
+    } else {
+      indices = new Uint32Array(vertexCount);
+      for (let i = 0; i < vertexCount; i++) indices[i] = i;
+    }
+
+    meshesByName.set(name, { name, vertexCount, positions, skinIndices0, skinWeights, partIds, indices });
+  });
+
+  return { meshesByName, boneIndexByName, primitiveCountByMeshName };
+}
+
+function minDistancePointToSliceTriangles(
+  point: Vector3,
+  mesh: DecodedMeshData,
+  indexStart: number,
+  indexCount: number,
+): number {
+  const tri = new Triangle();
+  const closest = new Vector3();
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  let bestSq = Infinity;
+
+  const end = Math.min(mesh.indices.length, indexStart + indexCount);
+  for (let k = indexStart; k + 2 < end; k += 3) {
+    const i0 = mesh.indices[k];
+    const i1 = mesh.indices[k + 1];
+    const i2 = mesh.indices[k + 2];
+    if (i0 >= mesh.vertexCount || i1 >= mesh.vertexCount || i2 >= mesh.vertexCount) continue;
+    a.set(mesh.positions[i0 * 3], mesh.positions[i0 * 3 + 1], mesh.positions[i0 * 3 + 2]);
+    b.set(mesh.positions[i1 * 3], mesh.positions[i1 * 3 + 1], mesh.positions[i1 * 3 + 2]);
+    c.set(mesh.positions[i2 * 3], mesh.positions[i2 * 3 + 1], mesh.positions[i2 * 3 + 2]);
+    tri.set(a, b, c);
+    tri.closestPointToPoint(point, closest);
+    const dSq = closest.distanceToSquared(point);
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return Number.isFinite(bestSq) ? Math.sqrt(bestSq) : Infinity;
+}
+
 /**
- * Validates a `ParabotModel` (and optional exported GLB) against all `parabot-v1` contract invariants.
+ * Validates a `ParabotModel` (and optional exported GLB/manifest) against all `parabot-v1` contract invariants:
+ * - Unique `partId` in `0..63`, exact `initialVisMask` bit agreement, valid cascade/stump/weakpoint references.
+ * - Single-primitive buckets (`primitiveCount === 1`), contiguous non-overlapping `slices[]` matching actual meshes.
+ * - Strict 1-bone rigid weights (`WEIGHTS_0 === [1,0,0,0]`), per-slice bone & `_PARABOT_PART_ID` ownership,
+ *   per-slice index containment, and zero cross-bone or cross-part triangles (both live and in exported GLB!).
+ * - True geometric socket-sealing distance from socket pivot to attached part & parent part triangles
+ *   (catches floating geometry even when bone origins haven't moved!).
+ * - Optional `@asset-studio/motion` `auditGlbAnimation` pass on the family's rig profile.
  */
 export async function validateParabotModel(
   model: ParabotModel,
   options: ValidateParabotOptions = {},
 ): Promise<ParabotValidationReport> {
   const issues: ParabotValidationIssue[] = [];
-  const manifest: ParabotManifest = model.manifest;
+  const manifest: ParabotManifest = options.manifest ?? model.manifest;
   const family = getFamilySpec(model.family);
+  const maxAllowedSealingGapM = options.maxSocketSealingGapM ?? 0.05;
 
   const err = (code: string, message: string, extra?: { partId?: number; socket?: string }) =>
     issues.push({ severity: 'error', code, message, ...extra });
 
-  // 1. Part IDs, visMask, cascade/stump/weakpoint references
   const partById = new Map(manifest.parts.map((p) => [p.partId, p]));
+  const partBySlot = new Map(manifest.parts.map((p) => [p.slot, p]));
   const seenIds = new Set<number>();
   let stumpCount = 0;
 
+  // 1. Part IDs, visMask, cascade/stump/weakpoint references
   for (const p of manifest.parts) {
     if (p.partId < 0 || p.partId > 63 || !Number.isInteger(p.partId)) {
       err('PART_ID_RANGE', `Invalid partId ${p.partId} on "${p.slot}" (must be integer 0..63)`, { partId: p.partId });
@@ -104,84 +369,233 @@ export async function validateParabotModel(
     }
   }
 
-  // 2. Contiguous slices[] and primitiveCount === 1 in merged mode
-  if (manifest.exportMode === 'merged') {
-    const drawSum = manifest.crowd.meshes.reduce((acc, m) => acc + m.primitiveCount, 0);
-    if (drawSum !== manifest.crowd.drawCallCount) {
-      err('DRAW_CALL_SUM_MISMATCH', `drawCallCount=${manifest.crowd.drawCallCount} !== sum(primitiveCount)=${drawSum}`);
-    }
-    for (const cm of manifest.crowd.meshes) {
-      if (cm.primitiveCount !== 1) {
-        err('NON_SINGLE_PRIMITIVE', `Merged mesh "${cm.meshName}" must have primitiveCount=1, got ${cm.primitiveCount}`);
-      }
-      const bucketSlices = manifest.parts
-        .flatMap((p) => p.slices.filter((s) => s.meshName === cm.meshName))
-        .sort((a, b) => a.indexStart - b.indexStart);
-      let cursorI = 0;
-      let cursorV = 0;
-      for (const sl of bucketSlices) {
-        if (sl.indexCount % 3 !== 0) {
-          err('SLICE_INDEX_MOD3', `Slice on "${cm.meshName}" has indexCount=${sl.indexCount} not divisible by 3`);
-        }
-        if (sl.indexStart !== cursorI) {
-          err('SLICE_INDEX_GAP', `Slice gap/overlap on "${cm.meshName}": expected indexStart=${cursorI}, got ${sl.indexStart}`);
-        }
-        if (sl.vertexStart !== cursorV) {
-          err('SLICE_VERTEX_GAP', `Slice gap/overlap on "${cm.meshName}": expected vertexStart=${cursorV}, got ${sl.vertexStart}`);
-        }
-        cursorI += sl.indexCount;
-        cursorV += sl.vertexCount;
-      }
-      if (cursorI !== cm.indexCount || cursorV !== cm.vertexCount) {
+  // 2. Contiguous slices[] and mesh totals check
+  const drawSum = manifest.crowd.meshes.reduce((acc, m) => acc + m.primitiveCount, 0);
+  if (drawSum !== manifest.crowd.drawCallCount) {
+    err('DRAW_CALL_SUM_MISMATCH', `drawCallCount=${manifest.crowd.drawCallCount} !== sum(primitiveCount)=${drawSum}`);
+  }
+  const declaredMeshNames = new Set(manifest.crowd.meshes.map((m) => m.meshName));
+  for (const p of manifest.parts) {
+    for (const sl of p.slices) {
+      if (!declaredMeshNames.has(sl.meshName)) {
         err(
-          'SLICE_TOTAL_MISMATCH',
-          `Merged mesh "${cm.meshName}" slices sum to (${cursorV}v, ${cursorI}i) !== crowd.meshes (${cm.vertexCount}v, ${cm.indexCount}i)`,
+          'STALE_SLICE_MESH',
+          `partId ${p.partId} (${p.slot}) slice references mesh "${sl.meshName}" absent from crowd.meshes`,
+          { partId: p.partId },
         );
       }
     }
   }
 
-  // 3. Strict 1-bone rigid weights + _PARABOT_PART_ID check on live SkinnedMeshes
-  let maxWeightsPerVertex = 0;
-  for (const sm of model.skinnedMeshes) {
-    const sw = sm.geometry.getAttribute('skinWeight');
-    const si = sm.geometry.getAttribute('skinIndex');
-    const pidAttr = sm.geometry.getAttribute('_PARABOT_PART_ID');
-    if (!sw || !si) {
-      err('MISSING_SKIN_ATTRS', `SkinnedMesh "${sm.name}" missing skinIndex/skinWeight attributes`);
-      continue;
+  for (const cm of manifest.crowd.meshes) {
+    if (manifest.exportMode === 'merged' && cm.primitiveCount !== 1) {
+      err('NON_SINGLE_PRIMITIVE', `Merged mesh "${cm.meshName}" must have primitiveCount=1, got ${cm.primitiveCount}`);
     }
-    if (!pidAttr) {
-      err('MISSING_PART_ID_ATTR', `SkinnedMesh "${sm.name}" missing _PARABOT_PART_ID attribute`);
-    }
-    for (let i = 0; i < sw.count; i++) {
-      let active = 0;
-      const w0 = sw.getX(i);
-      const w1 = sw.getY(i);
-      const w2 = sw.getZ(i);
-      const w3 = sw.getW(i);
-      if (w0 > 1e-6) active++;
-      if (w1 > 1e-6) active++;
-      if (w2 > 1e-6) active++;
-      if (w3 > 1e-6) active++;
-      if (active > maxWeightsPerVertex) maxWeightsPerVertex = active;
-      if (Math.abs(w0 - 1) > 1e-5 || w1 > 1e-6 || w2 > 1e-6 || w3 > 1e-6) {
-        err('NON_RIGID_WEIGHT', `Vertex ${i} on "${sm.name}" violates strict [1,0,0,0] rigid skin weight`);
-        break;
+    const bucketSlices = manifest.parts
+      .flatMap((p) => p.slices.filter((s) => s.meshName === cm.meshName))
+      .sort((a, b) => a.indexStart - b.indexStart);
+    let cursorI = 0;
+    let cursorV = 0;
+    for (const sl of bucketSlices) {
+      if (sl.indexCount % 3 !== 0) {
+        err('SLICE_INDEX_MOD3', `Slice on "${cm.meshName}" has indexCount=${sl.indexCount} not divisible by 3`);
       }
-      if (pidAttr) {
-        const pid = pidAttr.getX(i);
-        if (!seenIds.has(pid)) {
-          err('UNKNOWN_VERTEX_PART_ID', `Vertex ${i} on "${sm.name}" carries unknown _PARABOT_PART_ID=${pid}`);
+      if (sl.indexStart !== cursorI) {
+        err('SLICE_INDEX_GAP', `Slice gap/overlap on "${cm.meshName}": expected indexStart=${cursorI}, got ${sl.indexStart}`);
+      }
+      if (sl.vertexStart !== cursorV) {
+        err('SLICE_VERTEX_GAP', `Slice gap/overlap on "${cm.meshName}": expected vertexStart=${cursorV}, got ${sl.vertexStart}`);
+      }
+      cursorI += sl.indexCount;
+      cursorV += sl.vertexCount;
+    }
+    if (cursorI !== cm.indexCount || cursorV !== cm.vertexCount) {
+      err(
+        'SLICE_TOTAL_MISMATCH',
+        `Mesh "${cm.meshName}" slices sum to (${cursorV}v, ${cursorI}i) !== crowd.meshes (${cm.vertexCount}v, ${cm.indexCount}i)`,
+      );
+    }
+  }
+
+  // 3. Build mesh audit set (use decoded GLB meshes when options.glb is supplied, else live meshes)
+  const liveBoneIdxByName = new Map<string, number>();
+  model.bones.forEach((b, i) => liveBoneIdxByName.set(b.name, i));
+
+  const auditMeshSets: Array<{
+    source: 'live' | 'glb';
+    meshesByName: Map<string, DecodedMeshData>;
+    boneIdxByName: Map<string, number>;
+  }> = [];
+
+  const liveMeshMap = new Map<string, DecodedMeshData>();
+  const sourceLiveMeshes = manifest.exportMode === 'split' ? model.splitMeshes : model.skinnedMeshes;
+  for (const sm of sourceLiveMeshes) {
+    liveMeshMap.set(sm.name, extractLiveMeshData(sm));
+  }
+  auditMeshSets.push({ source: 'live', meshesByName: liveMeshMap, boneIdxByName: liveBoneIdxByName });
+
+  if (options.glb) {
+    const glbExtracted = extractGlbMeshes(options.glb);
+    for (const [mName, primCount] of glbExtracted.primitiveCountByMeshName.entries()) {
+      if (manifest.exportMode === 'merged' && primCount !== 1) {
+        err('GLB_MULTI_PRIMITIVE', `Exported GLB mesh "${mName}" has ${primCount} primitives (expected 1)`);
+      }
+    }
+    auditMeshSets.push({
+      source: 'glb',
+      meshesByName: glbExtracted.meshesByName,
+      boneIdxByName: glbExtracted.boneIndexByName.size > 0 ? glbExtracted.boneIndexByName : liveBoneIdxByName,
+    });
+  }
+
+  let maxWeightsPerVertex = 0;
+
+  for (const set of auditMeshSets) {
+    const prefix = set.source === 'glb' ? 'GLB_' : '';
+
+    // 3a. Per-mesh rigid weight & per-triangle homogeneity (zero cross-bone / cross-part triangles)
+    for (const m of set.meshesByName.values()) {
+      if (!m.partIds) {
+        err(`${prefix}MISSING_PART_ID_ATTR`, `Mesh "${m.name}" (${set.source}) missing _PARABOT_PART_ID attribute`);
+      }
+      for (let i = 0; i < m.vertexCount; i++) {
+        const w0 = m.skinWeights[i * 4 + 0];
+        const w1 = m.skinWeights[i * 4 + 1];
+        const w2 = m.skinWeights[i * 4 + 2];
+        const w3 = m.skinWeights[i * 4 + 3];
+        let active = 0;
+        if (w0 > 1e-6) active++;
+        if (w1 > 1e-6) active++;
+        if (w2 > 1e-6) active++;
+        if (w3 > 1e-6) active++;
+        if (active > maxWeightsPerVertex) maxWeightsPerVertex = active;
+        if (Math.abs(w0 - 1) > 1e-5 || w1 > 1e-6 || w2 > 1e-6 || w3 > 1e-6) {
+          err(`${prefix}NON_RIGID_WEIGHT`, `Vertex ${i} on "${m.name}" (${set.source}) violates strict [1,0,0,0] rigid weight`);
           break;
+        }
+        if (m.partIds && !seenIds.has(Math.round(m.partIds[i]))) {
+          err(
+            `${prefix}UNKNOWN_VERTEX_PART_ID`,
+            `Vertex ${i} on "${m.name}" (${set.source}) carries unknown _PARABOT_PART_ID=${m.partIds[i]}`,
+          );
+          break;
+        }
+      }
+
+      // Check every indexed triangle for cross-bone or cross-part mixing
+      let reportedCrossBone = false;
+      let reportedCrossPart = false;
+      for (let k = 0; k + 2 < m.indices.length; k += 3) {
+        const i0 = m.indices[k];
+        const i1 = m.indices[k + 1];
+        const i2 = m.indices[k + 2];
+        if (i0 >= m.vertexCount || i1 >= m.vertexCount || i2 >= m.vertexCount) {
+          err(`${prefix}INDEX_OUT_OF_BOUNDS`, `Triangle at index ${k} on "${m.name}" (${set.source}) references OOB vertex`);
+          break;
+        }
+        if (!reportedCrossBone) {
+          const b0 = m.skinIndices0[i0];
+          const b1 = m.skinIndices0[i1];
+          const b2 = m.skinIndices0[i2];
+          if (b0 !== b1 || b0 !== b2) {
+            err(
+              `${prefix}CROSS_BONE_TRIANGLE`,
+              `Triangle at index ${k} on "${m.name}" (${set.source}) mixes bones [${b0}, ${b1}, ${b2}] (must be 100% single-bone rigid)`,
+            );
+            reportedCrossBone = true;
+          }
+        }
+        if (!reportedCrossPart && m.partIds) {
+          const p0 = Math.round(m.partIds[i0]);
+          const p1 = Math.round(m.partIds[i1]);
+          const p2 = Math.round(m.partIds[i2]);
+          if (p0 !== p1 || p0 !== p2) {
+            err(
+              `${prefix}CROSS_PART_TRIANGLE`,
+              `Triangle at index ${k} on "${m.name}" (${set.source}) mixes _PARABOT_PART_ID [${p0}, ${p1}, ${p2}]`,
+            );
+            reportedCrossPart = true;
+          }
+        }
+      }
+    }
+
+    // 3b. Per-slice exact vertex partId, bone ownership, and index range containment
+    for (const part of manifest.parts) {
+      const expectedBoneIdx = set.boneIdxByName.get(part.bone);
+      for (const sl of part.slices) {
+        const m = set.meshesByName.get(sl.meshName);
+        if (!m) {
+          err(
+            `${prefix}MISSING_SLICE_MESH`,
+            `partId ${part.partId} (${part.slot}) references missing ${set.source} mesh "${sl.meshName}"`,
+            { partId: part.partId },
+          );
+          continue;
+        }
+        if (sl.vertexStart + sl.vertexCount > m.vertexCount) {
+          err(
+            `${prefix}SLICE_VERTEX_OOB`,
+            `partId ${part.partId} slice [${sl.vertexStart}..${sl.vertexStart + sl.vertexCount}) exceeds "${m.name}" vertexCount=${m.vertexCount}`,
+            { partId: part.partId },
+          );
+          continue;
+        }
+        if (sl.indexStart + sl.indexCount > m.indices.length) {
+          err(
+            `${prefix}SLICE_INDEX_OOB`,
+            `partId ${part.partId} slice indices [${sl.indexStart}..${sl.indexStart + sl.indexCount}) exceed "${m.name}" indexCount=${m.indices.length}`,
+            { partId: part.partId },
+          );
+          continue;
+        }
+
+        // Verify every vertex in slice carries part.partId and part.bone
+        let reportedSlicePid = false;
+        let reportedSliceBone = false;
+        for (let v = sl.vertexStart; v < sl.vertexStart + sl.vertexCount; v++) {
+          if (!reportedSlicePid && m.partIds && Math.round(m.partIds[v]) !== part.partId) {
+            err(
+              `${prefix}SLICE_PART_ID_MISMATCH`,
+              `partId ${part.partId} (${part.slot}) slice vertex ${v} in "${m.name}" (${set.source}) has _PARABOT_PART_ID=${m.partIds[v]}`,
+              { partId: part.partId },
+            );
+            reportedSlicePid = true;
+          }
+          if (!reportedSliceBone && expectedBoneIdx !== undefined && m.skinIndices0[v] !== expectedBoneIdx) {
+            err(
+              `${prefix}SLICE_BONE_MISMATCH`,
+              `partId ${part.partId} (${part.slot}) slice vertex ${v} in "${m.name}" (${set.source}) binds to boneIndex=${m.skinIndices0[v]}, expected ${expectedBoneIdx} ("${part.bone}")`,
+              { partId: part.partId },
+            );
+            reportedSliceBone = true;
+          }
+          if (reportedSlicePid && reportedSliceBone) break;
+        }
+
+        // Verify every index in slice targets a vertex inside [vertexStart .. vertexStart + vertexCount)
+        for (let k = sl.indexStart; k < sl.indexStart + sl.indexCount; k++) {
+          const vi = m.indices[k];
+          if (vi < sl.vertexStart || vi >= sl.vertexStart + sl.vertexCount) {
+            err(
+              `${prefix}SLICE_INDEX_OWNERSHIP`,
+              `partId ${part.partId} (${part.slot}) slice index ${k} references vertex ${vi} outside slice [${sl.vertexStart}..${sl.vertexStart + sl.vertexCount}) in "${m.name}" (${set.source})`,
+              { partId: part.partId },
+            );
+            break;
+          }
         }
       }
     }
   }
 
-  // 4. Socket sealing & exact canonical reconstruction check
+  // 4. Socket reconstruction AND geometric triangle-to-socket sealing check
   model.root.updateMatrixWorld(true);
   let maxSocketGapM = 0;
+
+  // Use the authoritative geometry set (GLB if provided, else live) for geometric sealing checks
+  const sealingMeshMap = auditMeshSets[auditMeshSets.length - 1].meshesByName;
+
   for (const [sockName, sock] of Object.entries(manifest.sockets)) {
     const b = model.boneByName.get(sock.bone);
     if (!b) {
@@ -202,7 +616,7 @@ export async function validateParabotModel(
 
     for (const [slotName, slotSpec] of Object.entries(family.slots)) {
       if (slotSpec.attachTo === sockName && slotSpec.definesBoneOrigin && !slotSpec.passThroughBones) {
-        const childPart = manifest.parts.find((p) => p.slot === slotName);
+        const childPart = partBySlot.get(slotName);
         if (childPart) {
           const cb = model.boneByName.get(childPart.bone);
           if (cb) {
@@ -222,31 +636,65 @@ export async function validateParabotModel(
     }
   }
 
-  // 5. Optional exported GLB inspection + @asset-studio/motion auditGlbAnimation
-  let motionAudit: AuditGlbReport | undefined;
-  if (options.glb) {
-    const parsed = parseGlbBinary(options.glb);
-    const gltfMeshes = (parsed.json.meshes as Array<{ name?: string; primitives?: Array<{ attributes?: Record<string, number> }> }>) ?? [];
-    for (const gm of gltfMeshes) {
-      for (const prim of gm.primitives ?? []) {
-        if (prim.attributes?.['_PARABOT_PART_ID'] === undefined) {
-          err('GLB_MISSING_PART_ID_ATTR', `Exported GLB mesh "${gm.name ?? '(unnamed)'}" primitive missing _PARABOT_PART_ID`);
-        }
-      }
+  // Geometric sealing: verify every mounted part's actual triangles sit sealed against its parent socket!
+  const minDistPartToPoint = (part: ParabotManifest['parts'][number], pt: Vector3): number => {
+    let best = Infinity;
+    for (const sl of part.slices) {
+      const m = sealingMeshMap.get(sl.meshName);
+      if (!m) continue;
+      const d = minDistancePointToSliceTriangles(pt, m, sl.indexStart, sl.indexCount);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  for (const part of manifest.parts) {
+    if (!part.socket || part.kind === 'stump') continue;
+    const sock = manifest.sockets[part.socket];
+    if (!sock) continue;
+    const sockPt = new Vector3(sock.worldPosition[0], sock.worldPosition[1], sock.worldPosition[2]);
+
+    const childDist = minDistPartToPoint(part, sockPt);
+    if (Number.isFinite(childDist) && childDist > maxSocketGapM) {
+      maxSocketGapM = childDist;
+    }
+    if (!Number.isFinite(childDist) || childDist > maxAllowedSealingGapM) {
+      err(
+        'FLOATING_PART_GEOMETRY',
+        `Part "${part.slot}" (partId=${part.partId}) geometry is ${(childDist * 1000).toFixed(1)}mm away from mount socket "${part.socket}" (limit ${(maxAllowedSealingGapM * 1000).toFixed(1)}mm)`,
+        { partId: part.partId, socket: part.socket },
+      );
     }
 
-    if (options.runMotionAudit) {
-      motionAudit = await auditGlbAnimation(options.glb, {
-        targetRig: family.rigProfile,
-        ...options.motionAuditOptions,
-      });
-      if (!motionAudit.ok) {
-        const failMsgs = motionAudit.issues
-          .filter((i) => i.severity === 'error')
-          .map((i) => `[${i.code}] ${i.message}`)
-          .join('; ');
-        err('MOTION_AUDIT_FAILED', `auditGlbAnimation(${family.rigProfile}) failed: ${failMsgs || motionAudit.status}`);
+    const parentPart = partBySlot.get(sock.ownerSlot);
+    if (parentPart) {
+      const parentDist = minDistPartToPoint(parentPart, sockPt);
+      if (Number.isFinite(parentDist) && parentDist > maxSocketGapM) {
+        maxSocketGapM = parentDist;
       }
+      if (!Number.isFinite(parentDist) || parentDist > maxAllowedSealingGapM) {
+        err(
+          'FLOATING_PARENT_SOCKET',
+          `Parent part "${parentPart.slot}" geometry is ${(parentDist * 1000).toFixed(1)}mm away from child socket "${part.socket}" (limit ${(maxAllowedSealingGapM * 1000).toFixed(1)}mm)`,
+          { partId: parentPart.partId, socket: part.socket },
+        );
+      }
+    }
+  }
+
+  // 5. Optional @asset-studio/motion auditGlbAnimation
+  let motionAudit: AuditGlbReport | undefined;
+  if (options.glb && options.runMotionAudit) {
+    motionAudit = await auditGlbAnimation(options.glb, {
+      targetRig: family.rigProfile,
+      ...options.motionAuditOptions,
+    });
+    if (!motionAudit.ok) {
+      const failMsgs = motionAudit.issues
+        .filter((i) => i.severity === 'error')
+        .map((i) => `[${i.code}] ${i.message}`)
+        .join('; ');
+      err('MOTION_AUDIT_FAILED', `auditGlbAnimation(${family.rigProfile}) failed: ${failMsgs || motionAudit.status}`);
     }
   }
 

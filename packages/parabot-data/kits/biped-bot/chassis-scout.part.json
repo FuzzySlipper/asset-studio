@@ -101,19 +101,6 @@
       "zone:frameJoints": "frameJoints"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      0.21,
-      -0.0285
-    ],
-    "halfExtents": [
-      0.16,
-      0.21,
-      0.1465
-    ]
-  },
   "damage": {
     "detachable": false,
     "roleTag": "chassis",
@@ -144,12 +131,7 @@
         "radius": 0.055
       },
       "vfxTag": "plasma_core_crit"
-    },
-    "debrisPivotLocal": [
-      0.0,
-      0.21,
-      -0.0285
-    ]
+    }
   },
   "budget": {
     "vertices": 80,

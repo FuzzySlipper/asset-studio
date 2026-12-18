@@ -44,19 +44,6 @@
       "zone:frameJoints": "frameJoints"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      -0.22,
-      0.0125
-    ],
-    "halfExtents": [
-      0.0725,
-      0.215,
-      0.0925
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "mobility",
@@ -71,12 +58,7 @@
       "kind": "procedural",
       "style": "sparking-hydraulic-port",
       "recessedDepthM": 0.018
-    },
-    "debrisPivotLocal": [
-      0.0,
-      -0.22,
-      0.0125
-    ]
+    }
   },
   "budget": {
     "vertices": 64,

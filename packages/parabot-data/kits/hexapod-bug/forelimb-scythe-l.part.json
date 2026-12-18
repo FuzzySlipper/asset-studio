@@ -33,19 +33,6 @@
       "zone:emissiveAccents": "emissiveAccents"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.023023,
-      -0.019847,
-      0.184942
-    ],
-    "halfExtents": [
-      0.071206,
-      0.079617,
-      0.173577
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "weapon",
@@ -60,12 +47,7 @@
       "kind": "procedural",
       "style": "sealed-chitin-cup",
       "recessedDepthM": 0.014
-    },
-    "debrisPivotLocal": [
-      0.023023,
-      -0.019847,
-      0.184942
-    ]
+    }
   },
   "budget": {
     "vertices": 42,

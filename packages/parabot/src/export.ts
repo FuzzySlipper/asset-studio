@@ -213,16 +213,19 @@ function finalizeParabotGlb(
 ): ArrayBuffer {
   const { json, bin } = parseGlbBinary(rawGlb);
 
-  // 0. Restore `:` in bone node names (e.g. `mixamorig:Hips`) that were temporarily escaped for Three's PropertyBinding
-  const nodes = (json.nodes as Array<{ name?: string }>) ?? [];
+  // 0. Restore `:` in bone node names (e.g. `mixamorig:Hips`) and copy node.name onto unnamed glTF meshes
+  const nodes = (json.nodes as Array<{ name?: string; mesh?: number }>) ?? [];
+  const meshes = (json.meshes as Array<{ name?: string; primitives?: Array<{ attributes?: Record<string, number> }> }>) ?? [];
   for (const n of nodes) {
     if (typeof n.name === 'string' && n.name.includes(COLON_TOKEN)) {
       n.name = n.name.replaceAll(COLON_TOKEN, ':');
     }
+    if (n.mesh !== undefined && n.name && meshes[n.mesh] && !meshes[n.mesh].name) {
+      meshes[n.mesh].name = n.name;
+    }
   }
 
   // 1. Ensure exact `_PARABOT_PART_ID` attribute name on every mesh primitive
-  const meshes = (json.meshes as Array<{ primitives?: Array<{ attributes?: Record<string, number> }> }>) ?? [];
   for (const m of meshes) {
     for (const prim of m.primitives ?? []) {
       if (!prim.attributes) continue;
@@ -376,17 +379,32 @@ export async function exportParabotGLB(
   }
 
   // Temporarily escape `:` in bone names & clip track names so Three.js GLTFExporter's PropertyBinding
-  // resolves `mixamorig:*` tracks cleanly without dropping them.
+  // resolves `mixamorig:*` tracks (and GLTFLoader colon-stripped `mixamorig*` tracks) cleanly without dropping them.
   const escapedBones: Array<{ bone: (typeof model.bones)[number]; origName: string }> = [];
+  const escapedNameBySanitized = new Map<string, string>();
   for (const b of model.bones) {
+    const escaped = b.name.includes(':') ? b.name.replaceAll(':', COLON_TOKEN) : b.name;
+    escapedNameBySanitized.set(b.name, escaped);
+    escapedNameBySanitized.set(b.name.replaceAll(':', ''), escaped);
+    escapedNameBySanitized.set(b.uuid, escaped);
     if (b.name.includes(':')) {
       escapedBones.push({ bone: b, origName: b.name });
-      b.name = b.name.replaceAll(':', COLON_TOKEN);
+      b.name = escaped;
     }
   }
   const exportAnimations: AnimationClip[] = rawAnimations.map((clip) => {
     const cloned = clip.clone();
     for (const tr of cloned.tracks) {
+      const dot = tr.name.lastIndexOf('.');
+      if (dot > 0) {
+        const target = tr.name.slice(0, dot);
+        const prop = tr.name.slice(dot + 1);
+        const mapped = escapedNameBySanitized.get(target);
+        if (mapped) {
+          tr.name = `${mapped}.${prop}`;
+          continue;
+        }
+      }
       if (tr.name.includes(':')) {
         tr.name = tr.name.replaceAll(':', COLON_TOKEN);
       }
@@ -413,14 +431,42 @@ export async function exportParabotGLB(
       }
     } else {
       manifest.crowd.materialConsolidation = 'per-material-primitive';
-      manifest.crowd.meshes = model.splitMeshes.map((sm, idx) => ({
-        meshName: sm.name,
-        materialBucket: model.manifest.parts[idx]?.slices[0]?.materialBucket ?? 'opaque',
-        primitiveCount: 1,
-        vertexCount: sm.geometry.getAttribute('position').count,
-        indexCount: sm.geometry.index?.count ?? sm.geometry.getAttribute('position').count,
-      }));
+      const slicesByPartId = new Map<number, ParabotManifest['parts'][number]['slices']>();
+      manifest.crowd.meshes = model.splitMeshes.map((sm) => {
+        const meta = sm.userData.__parabotSplitMeta as
+          | { partId: number; bucket: 'opaque' | 'emissive' | 'custom'; zones: string[] }
+          | undefined;
+        const bucket = meta?.bucket ?? 'opaque';
+        const vertexCount = sm.geometry.getAttribute('position').count;
+        const indexCount = sm.geometry.index?.count ?? vertexCount;
+        if (meta) {
+          const list = slicesByPartId.get(meta.partId) ?? [];
+          list.push({
+            meshName: sm.name,
+            materialBucket: bucket,
+            indexStart: 0,
+            indexCount,
+            vertexStart: 0,
+            vertexCount,
+          });
+          slicesByPartId.set(meta.partId, list);
+        }
+        return {
+          meshName: sm.name,
+          materialBucket: bucket,
+          primitiveCount: 1,
+          vertexCount,
+          indexCount,
+          ...(meta?.zones?.length ? { zones: [...meta.zones] } : {}),
+        };
+      });
       manifest.crowd.drawCallCount = manifest.crowd.meshes.length;
+      for (const mp of manifest.parts) {
+        const splitSlices = slicesByPartId.get(mp.partId);
+        if (splitSlices && splitSlices.length > 0) {
+          mp.slices = splitSlices;
+        }
+      }
 
       tempSplitGroup = new Group();
       tempSplitGroup.name = model.root.name;

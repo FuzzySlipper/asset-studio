@@ -32,19 +32,6 @@
       "zone:dorsalChitin": "dorsalChitin"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      0.031,
-      0.0
-    ],
-    "halfExtents": [
-      0.13775,
-      0.056,
-      0.171
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "armor",
@@ -54,12 +41,7 @@
     "debrisMode": "whole-subtree",
     "massKg": 5.5,
     "vfxTag": "chitin_plate_shatter",
-    "sfxTag": "chitin_crack_heavy",
-    "debrisPivotLocal": [
-      0.0,
-      0.031,
-      0.0
-    ]
+    "sfxTag": "chitin_crack_heavy"
   },
   "budget": {
     "vertices": 46,

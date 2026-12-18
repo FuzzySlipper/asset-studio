@@ -32,19 +32,6 @@
       "zone:secondaryTrim": "secondaryTrim"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      0.0,
-      0.02625
-    ],
-    "halfExtents": [
-      0.14,
-      0.11,
-      0.02875
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "armor",
@@ -54,12 +41,7 @@
     "debrisMode": "whole-subtree",
     "massKg": 6.8,
     "vfxTag": "armor_plate_blast",
-    "sfxTag": "plate_shear_heavy",
-    "debrisPivotLocal": [
-      0.0,
-      0.0,
-      0.02625
-    ]
+    "sfxTag": "plate_shear_heavy"
   },
   "budget": {
     "vertices": 48,

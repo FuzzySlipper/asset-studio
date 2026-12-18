@@ -44,19 +44,6 @@
       "zone:secondaryTrim": "secondaryTrim"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.135,
-      0.0,
-      0.0075
-    ],
-    "halfExtents": [
-      0.13,
-      0.0575,
-      0.0575
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "weapon",
@@ -71,12 +58,7 @@
       "kind": "procedural",
       "style": "sheared-conduit-servo",
       "recessedDepthM": 0.014
-    },
-    "debrisPivotLocal": [
-      0.135,
-      0.0,
-      0.0075
-    ]
+    }
   },
   "budget": {
     "vertices": 64,

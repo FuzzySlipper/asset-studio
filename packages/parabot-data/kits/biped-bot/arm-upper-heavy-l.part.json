@@ -52,19 +52,6 @@
       "zone:frameJoints": "frameJoints"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.14,
-      0.0,
-      0.0
-    ],
-    "halfExtents": [
-      0.135,
-      0.061,
-      0.06
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "weapon",
@@ -79,12 +66,7 @@
       "kind": "procedural",
       "style": "sheared-conduit-servo",
       "recessedDepthM": 0.016
-    },
-    "debrisPivotLocal": [
-      0.14,
-      0.0,
-      0.0
-    ]
+    }
   },
   "budget": {
     "vertices": 64,

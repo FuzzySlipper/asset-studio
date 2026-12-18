@@ -32,19 +32,6 @@
       "zone:ventralPlates": "ventralPlates"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.023829,
-      -0.107848,
-      -0.018829
-    ],
-    "halfExtents": [
-      0.040947,
-      0.113818,
-      0.035947
-    ]
-  },
   "damage": {
     "detachable": false,
     "roleTag": "mobility",
@@ -52,12 +39,7 @@
     "hpRatio": 0.05,
     "cascadeChildren": false,
     "debrisMode": "whole-subtree",
-    "massKg": 0.8,
-    "debrisPivotLocal": [
-      0.023829,
-      -0.107848,
-      -0.018829
-    ]
+    "massKg": 0.8
   },
   "budget": {
     "vertices": 34,

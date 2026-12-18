@@ -32,19 +32,6 @@
       "zone:ventralPlates": "ventralPlates"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      -0.038124,
-      -0.010002,
-      0.174781
-    ],
-    "halfExtents": [
-      0.086178,
-      0.049998,
-      0.172567
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "weapon",
@@ -59,12 +46,7 @@
       "kind": "procedural",
       "style": "sealed-chitin-cup",
       "recessedDepthM": 0.014
-    },
-    "debrisPivotLocal": [
-      -0.038124,
-      -0.010002,
-      0.174781
-    ]
+    }
   },
   "budget": {
     "vertices": 78,

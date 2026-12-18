@@ -64,19 +64,6 @@
       "zone:secondaryTrim": "secondaryTrim"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      -0.0025,
-      0.0
-    ],
-    "halfExtents": [
-      0.12,
-      0.0975,
-      0.095
-    ]
-  },
   "damage": {
     "detachable": false,
     "roleTag": "chassis",
@@ -84,12 +71,7 @@
     "hpRatio": 0.25,
     "cascadeChildren": false,
     "debrisMode": "whole-subtree",
-    "massKg": 18.0,
-    "debrisPivotLocal": [
-      0.0,
-      -0.0025,
-      0.0
-    ]
+    "massKg": 18.0
   },
   "budget": {
     "vertices": 80,

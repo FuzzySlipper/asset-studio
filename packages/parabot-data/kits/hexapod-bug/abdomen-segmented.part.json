@@ -42,19 +42,6 @@
       "zone:emissiveAccents": "emissiveAccents"
     }
   },
-  "collider": {
-    "shape": "box",
-    "center": [
-      0.0,
-      0.0316,
-      -0.26254
-    ],
-    "halfExtents": [
-      0.1438,
-      0.1316,
-      0.277362
-    ]
-  },
   "damage": {
     "detachable": true,
     "roleTag": "appendage",
@@ -69,12 +56,7 @@
       "kind": "procedural",
       "style": "luminescent-chitin-vent",
       "recessedDepthM": 0.018
-    },
-    "debrisPivotLocal": [
-      0.0,
-      0.0316,
-      -0.26254
-    ]
+    }
   },
   "budget": {
     "vertices": 146,
