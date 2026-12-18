@@ -946,4 +946,82 @@ describe('Paracritter SpeciesKernel, registry, 4-stream RNG recipes, and Critter
       critter.dispose();
     }
   });
+
+  it('preserves animation-level userData extras on both named and UUID-remapped exported clips (R11908-10)', async () => {
+    registerSpeciesKernel(createSpeciesKernel(buildSyntheticDigitigradeQuadPack('test-canid')));
+    const critter = createCritter({ species: 'test-canid' });
+    try {
+      const headBone = critter.rig.bonesByName.get('head')!;
+      const restHeadLocal = headBone.position.clone();
+
+      const namedClip = new AnimationClip('named_nod', 1.0, [
+        new VectorKeyframeTrack(
+          'head.position',
+          [0, 0.5, 1.0],
+          [
+            restHeadLocal.x, restHeadLocal.y, restHeadLocal.z,
+            restHeadLocal.x, restHeadLocal.y + 0.03, restHeadLocal.z,
+            restHeadLocal.x, restHeadLocal.y, restHeadLocal.z,
+          ],
+        ),
+      ]);
+      namedClip.userData = {
+        contactMarkers: [{ time: 0.5, foot: 'front_paw_l' }],
+        source: 'paracritter-named',
+      };
+
+      const uuidTrackName = `${headBone.uuid}.position`;
+      const uuidClip = new AnimationClip('uuid_nod_extras', 1.0, [
+        new VectorKeyframeTrack(
+          uuidTrackName,
+          [0, 0.5, 1.0],
+          [
+            restHeadLocal.x, restHeadLocal.y, restHeadLocal.z,
+            restHeadLocal.x, restHeadLocal.y + 0.05, restHeadLocal.z,
+            restHeadLocal.x, restHeadLocal.y, restHeadLocal.z,
+          ],
+        ),
+      ]);
+      uuidClip.userData = {
+        contactMarkers: [{ time: 0.25, foot: 'hind_paw_r' }, { time: 0.75, foot: 'front_paw_r' }],
+        source: 'paracritter-uuid',
+      };
+
+      const glb = await critter.exportGLB({ animations: [namedClip, uuidClip] });
+      const dv = new DataView(glb);
+      const jsonLen = dv.getUint32(12, true);
+      const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, jsonLen))) as {
+        nodes?: Array<{ name?: string }>;
+        animations?: Array<{
+          name?: string;
+          extras?: Record<string, unknown>;
+          channels?: Array<{ target?: { node?: number; path?: string } }>;
+        }>;
+      };
+
+      const exportedNamed = doc.animations?.find((a) => a.name === 'named_nod');
+      expect(exportedNamed).toBeDefined();
+      expect(exportedNamed!.channels?.length).toBe(1);
+      expect(doc.nodes?.[exportedNamed!.channels![0].target!.node!]?.name).toBe('head');
+      expect(exportedNamed!.extras).toEqual({
+        contactMarkers: [{ time: 0.5, foot: 'front_paw_l' }],
+        source: 'paracritter-named',
+      });
+
+      const exportedUuid = doc.animations?.find((a) => a.name === 'uuid_nod_extras');
+      expect(exportedUuid).toBeDefined();
+      expect(exportedUuid!.channels?.length).toBe(1);
+      expect(doc.nodes?.[exportedUuid!.channels![0].target!.node!]?.name).toBe('head');
+      expect(exportedUuid!.extras).toEqual({
+        contactMarkers: [{ time: 0.25, foot: 'hind_paw_r' }, { time: 0.75, foot: 'front_paw_r' }],
+        source: 'paracritter-uuid',
+      });
+
+      // Live clips remain unmutated
+      expect(uuidClip.tracks[0].name).toBe(uuidTrackName);
+      expect(namedClip.userData.source).toBe('paracritter-named');
+    } finally {
+      critter.dispose();
+    }
+  });
 });

@@ -156,6 +156,15 @@ function remapTrackNameForClone(trackName: string, uuidMap: ReadonlyMap<string, 
   return remapped;
 }
 
+function cloneClipUserData(userData: unknown): Record<string, unknown> {
+  if (!userData || typeof userData !== 'object') return {};
+  try {
+    return JSON.parse(JSON.stringify(userData)) as Record<string, unknown>;
+  } catch {
+    return { ...(userData as Record<string, unknown>) };
+  }
+}
+
 function remapAnimationsForClone(
   animations: readonly AnimationClip[],
   uuidMap: ReadonlyMap<string, string>,
@@ -168,7 +177,9 @@ function remapAnimationsForClone(
       clonedTrack.name = nextName;
       return clonedTrack;
     });
-    return new AnimationClip(clip.name, clip.duration, remappedTracks, clip.blendMode);
+    const copy = new AnimationClip(clip.name, clip.duration, remappedTracks, clip.blendMode);
+    copy.userData = cloneClipUserData(clip.userData);
+    return copy;
   });
 }
 
