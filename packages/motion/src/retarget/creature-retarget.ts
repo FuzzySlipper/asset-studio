@@ -1532,17 +1532,22 @@ export function retargetCreatureClip(
   }
   targetRoot.updateMatrixWorld(true);
 
-  const isTranslatingRoot = classifyCreatureRootTranslation(rawRootXZFrames, targetScaleS).isTranslating;
+  const rawRootClass = classifyCreatureRootTranslation(rawRootXZFrames, targetScaleS);
+  const isTranslatingRoot = rawRootClass.isTranslating;
+  // Only close primaryRoot's final-frame position to frame 0 when the clip is genuinely in-place
+  // (sub-2.5% S drift). Never overwrite primaryRoot position across a >= 2.5% S displacement,
+  // which would inject a large single-frame rewind discontinuity!
+  const canCloseRootPosition = !isTranslatingRoot && rawRootClass.netTravelM < 0.025 * targetScaleS;
 
   if (isLoop && frameCount >= 2) {
-    if (!isTranslatingRoot) {
+    if (canCloseRootPosition) {
       // In-place loop: enforce exact seam closure on both rotations and positions
       for (const db of targetBones) {
         boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
         boneLocalPosFrames[frameCount - 1].set(db.name, boneLocalPosFrames[0].get(db.name)!.clone());
       }
     } else {
-      // Translating locomotion clip: preserve continuous XZ (and full trajectory) displacement through the
+      // Translating or large-displacement clip: preserve authored root XZ trajectory through the
       // final sample; only close cyclic limb/spine rotations if root heading itself did not turn sharply.
       const q0Root = boneLocalQuatFrames[0].get(primaryRootKey);
       const qEndRoot = boneLocalQuatFrames[frameCount - 1].get(primaryRootKey);
@@ -1770,9 +1775,9 @@ export function retargetCreatureClip(
       applyBoundaryFade(edge.endFrame, 1);
     }
 
-    // Re-enforce exact loop seam match after IK re-planting (for in-place loops only;
-    // preserve translating root trajectory on root-motion walks!)
-    if (isLoop && !isTranslatingRoot && frameCount >= 2) {
+    // Re-enforce exact loop seam match after IK re-planting (for sub-threshold in-place loops only;
+    // preserve translating or large-displacement root trajectories without injecting a rewind!)
+    if (isLoop && canCloseRootPosition && frameCount >= 2) {
       for (const db of targetBones) {
         boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
         boneLocalPosFrames[frameCount - 1].set(db.name, boneLocalPosFrames[0].get(db.name)!.clone());

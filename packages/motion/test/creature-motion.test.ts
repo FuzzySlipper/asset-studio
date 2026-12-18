@@ -619,7 +619,7 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
   });
 });
 
-describe('Review regression guards (R11906-1..R11906-11)', () => {
+describe('Review regression guards (R11906-1..R11906-12)', () => {
   it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
     // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
     const sRoot = new THREE.Group();
@@ -1362,5 +1362,133 @@ describe('Review regression guards (R11906-1..R11906-11)', () => {
     const badTurnAudit = await auditGlbAnimation(badTurnGlb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
     expect(badTurnAudit.issues.some((i) => i.code === 'loop-seam-jump')).toBe(true);
     expect(badTurnAudit.ok).toBe(false);
+  });
+
+  it('R11906-12: preserves cubic-eased root travel through stationary holds and flags last-step rewinds even when endpoints coincide', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+    const q0 = bonesByName.get('pelvis')!.quaternion.clone();
+    const fps = 30;
+    const distM = 0.65;
+    const moveDur = 0.8;
+
+    const buildCubicEasedWalk = (totalDur: number, startHold: number, snapEndToStart = false) => {
+      const nF = Math.round(totalDur * fps) + 1;
+      const times = new Float32Array(nF);
+      const posVals = new Float32Array(nF * 3);
+      for (let f = 0; f < nF; f++) {
+        const t = (f / (nF - 1)) * totalDur;
+        times[f] = t;
+        const u = Math.max(0, Math.min(1, (t - startHold) / moveDur));
+        const eased = u * u * (3 - 2 * u);
+        const z = snapEndToStart && f === nF - 1 ? p0.z : p0.z + distM * eased;
+        posVals[f * 3] = p0.x;
+        posVals[f * 3 + 1] = p0.y;
+        posVals[f * 3 + 2] = z;
+      }
+      return new THREE.AnimationClip('Walk', totalDur, [
+        new THREE.VectorKeyframeTrack('pelvis.position', times, posVals),
+      ]);
+    };
+
+    // 1. Compare 0.8s cubic-eased Walk without holds vs padded to 3.5s with stationary start & end holds
+    for (const [totalDur, startHold] of [
+      [0.8, 0.0],
+      [3.5, 1.35],
+    ] as const) {
+      const clip = buildCubicEasedWalk(totalDur, startHold, false);
+      const retarget = retargetCreatureClip(skeleton, clip, {
+        targetRig: 'quad-v1',
+        sourceConvention: 'creature-v1',
+        fps,
+        plantsFeet: false,
+        replantFeet: false,
+      });
+      const exp = await exportCreatureClipsGlb(skeleton, [{ clip }], {
+        rig: 'quad-v1',
+        sourceConvention: 'creature-v1',
+        fps,
+        plantsFeet: false,
+        replantFeet: false,
+      });
+      const audit = await auditGlbAnimation(exp.glb, {
+        targetRig: 'quad-v1',
+        plantsFeet: false,
+        fps,
+      });
+
+      const expectedSpeed = distM / totalDur;
+      expect(audit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(distM, 2);
+      expect(audit.clips[0].creature!.isInPlace).toBe(false);
+      expect(retarget.footSlideBefore.slideFreeSpeedMps).toBeCloseTo(expectedSpeed, 2);
+      expect(retarget.footSlideAfter.slideFreeSpeedMps).toBeCloseTo(expectedSpeed, 2);
+      expect(audit.clips[0].creature!.slideFreeSpeedMps).toBeCloseTo(expectedSpeed, 2);
+      expect(audit.clips[0].loopHipsJumpCm!).toBeLessThan(1.0);
+      expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+      expect(audit.ok).toBe(true);
+    }
+
+    // 2. Curved 180° WalkTurn with pelvis yaw padded with stationary holds to 3.5s also passes cleanly
+    const holdDur = 3.5;
+    const holdStart = 1.0;
+    const turnDur = 1.5;
+    const nTurnF = Math.round(holdDur * fps) + 1;
+    const turnTimes = new Float32Array(nTurnF);
+    const turnPos = new Float32Array(nTurnF * 3);
+    const turnQuat = new Float32Array(nTurnF * 4);
+    for (let f = 0; f < nTurnF; f++) {
+      const t = (f / (nTurnF - 1)) * holdDur;
+      turnTimes[f] = t;
+      const u = Math.max(0, Math.min(1, (t - holdStart) / turnDur));
+      const eased = u * u * (3 - 2 * u);
+      const theta = eased * Math.PI;
+      turnPos[f * 3] = p0.x + 0.5 * (1 - Math.cos(theta));
+      turnPos[f * 3 + 1] = p0.y;
+      turnPos[f * 3 + 2] = p0.z + 0.5 * Math.sin(theta);
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), theta).multiply(q0.clone()).normalize();
+      turnQuat[f * 4] = q.x;
+      turnQuat[f * 4 + 1] = q.y;
+      turnQuat[f * 4 + 2] = q.z;
+      turnQuat[f * 4 + 3] = q.w;
+    }
+    const paddedTurnClip = new THREE.AnimationClip('WalkTurn', holdDur, [
+      new THREE.VectorKeyframeTrack('pelvis.position', turnTimes, turnPos),
+      new THREE.QuaternionKeyframeTrack('pelvis.quaternion', turnTimes, turnQuat),
+    ]);
+    const paddedTurnExp = await exportCreatureClipsGlb(skeleton, [{ clip: paddedTurnClip }], {
+      rig: 'quad-v1',
+      sourceConvention: 'creature-v1',
+      fps,
+      plantsFeet: false,
+      replantFeet: false,
+    });
+    const paddedTurnAudit = await auditGlbAnimation(paddedTurnExp.glb, {
+      targetRig: 'quad-v1',
+      plantsFeet: false,
+      fps,
+    });
+    expect(paddedTurnAudit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(1.0, 2);
+    expect(paddedTurnAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+    expect(paddedTurnAudit.issues.some((i) => i.code === 'loop-seam-jump')).toBe(false);
+    expect(paddedTurnAudit.ok).toBe(true);
+
+    // 3. Negative check: a clip with a 65 cm final-frame rewind back to start (so endpoints coincide!)
+    // MUST still be flagged as `loop-hips-jump` and fail audit (`audit.ok === false`).
+    for (const [totalDur, startHold] of [
+      [0.8, 0.0],
+      [3.5, 1.35],
+    ] as const) {
+      const snappedClip = buildCubicEasedWalk(totalDur, startHold, true);
+      const snappedGlb = await exportSceneGlb(root, [snappedClip]);
+      const snappedAudit = await auditGlbAnimation(snappedGlb, {
+        targetRig: 'quad-v1',
+        plantsFeet: false,
+        fps,
+      });
+      expect(snappedAudit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(0, 2);
+      expect(snappedAudit.clips[0].loopHipsJumpCm!).toBeGreaterThan(60);
+      expect(snappedAudit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
+      expect(snappedAudit.ok).toBe(false);
+    }
   });
 });

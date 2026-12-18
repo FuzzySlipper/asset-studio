@@ -398,7 +398,19 @@ export function classifyCreatureRootTranslation(
     if (d > maxStepM) maxStepM = d;
   }
   const linearityRatio = pathLenM > 1e-8 ? netTravelM / pathLenM : 0;
-  const meanStepM = pathLenM / (n - 1);
+
+  // Compute active-motion step mean over non-stationary moving frames so stationary starting or
+  // ending holds (e.g. cubic-eased Walk padded with holds) never dilute the continuity denominator.
+  const activeMin = Math.max(1e-6, 0.05 * maxStepM);
+  let activeCount = 0;
+  let activePathLenM = 0;
+  for (let i = 0; i < stepLen.length; i++) {
+    if (stepLen[i] >= activeMin) {
+      activeCount++;
+      activePathLenM += stepLen[i];
+    }
+  }
+  const activeMeanStepM = activeCount > 0 ? activePathLenM / activeCount : 0;
 
   let seamVelErrM = 0;
   let seamSpeedErrM = 0;
@@ -436,15 +448,20 @@ export function classifyCreatureRootTranslation(
     }
   }
 
-  // Reject single-frame / abrupt teleports where one step spikes far above the path mean.
+  // Reject single-frame / abrupt teleports where 1–2 frames dominate the motion, while keeping
+  // smooth straight, curved, or eased travel through arbitrary stationary holds intact.
   const continuousSteps =
-    n === 2 || (maxStepM <= 4 * meanStepM + 1e-6 && maxStepM < 0.75 * pathLenM + 1e-6);
+    n === 2 ||
+    (activeCount >= 2 &&
+      maxStepM <= 4 * activeMeanStepM + 1e-6 &&
+      maxStepM < 0.75 * pathLenM + 1e-6 &&
+      !(n >= 5 && activeCount <= 2 && maxStepM >= 0.35 * pathLenM));
 
-  // Tangent smoothness across consecutive significant steps:
+  // Tangent smoothness across consecutive significant active steps:
   // Smooth straight strides, 90°/180°/270° curved WalkTurns, and serpentine S-curves maintain
-  // positive direction cosines without abrupt reversals, whereas oscillating 1D sway cut mid-cycle
-  // or sudden final-frame rewinds produce sharp negative cosines (`cos < 0`).
-  const sigMin = Math.max(1e-6, 0.1 * meanStepM);
+  // positive direction cosines without abrupt reversals (even when padded with stationary holds),
+  // whereas oscillating 1D sway cut mid-cycle or sudden final-frame rewinds produce negative cosines.
+  const sigMin = Math.max(1e-6, 0.1 * activeMeanStepM);
   let prevUx = 0;
   let prevUz = 0;
   let hasPrev = false;

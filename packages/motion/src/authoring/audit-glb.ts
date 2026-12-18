@@ -823,23 +823,37 @@ export async function auditGlbAnimation(
       const isTranslatingCreatureLoop = Boolean(creatureRootClass?.isTranslating);
 
       // Detect smooth continuous world-Y heading turns on translating creature root-motion clips
-      // (e.g. 90°/180° WalkTurn) so intentional root heading yaw is not misflagged as a seam jump,
-      // while pitch/roll seam jumps, limb seam jumps, and sudden yaw snaps still fail `loop-seam-jump`.
+      // (e.g. 90°/180° WalkTurn, including clips padded with stationary holds) so intentional root
+      // heading yaw is not misflagged as a seam jump, while pitch/roll seam jumps, limb seam jumps,
+      // and sudden yaw snaps still fail `loop-seam-jump`.
       let isSmoothRootYawTurn = false;
       const hipsAnimName = sceneHips ? (rawNameBySanitized.get(sceneHips.name) ?? sceneHips.name) : undefined;
       if (isTranslatingCreatureLoop && hipsWorldQuatFrames.length >= 3) {
+        const rotSteps: number[] = [];
         let totalRotDeg = 0;
         let maxRotDeg = 0;
         for (let i = 1; i < hipsWorldQuatFrames.length; i++) {
           const stepDeg = quatAngleDeg(hipsWorldQuatFrames[i - 1], hipsWorldQuatFrames[i]);
+          rotSteps.push(stepDeg);
           totalRotDeg += stepDeg;
           if (stepDeg > maxRotDeg) maxRotDeg = stepDeg;
         }
-        const meanRotDeg = totalRotDeg / (hipsWorldQuatFrames.length - 1);
+        const activeRotMin = Math.max(0.05, 0.05 * maxRotDeg);
+        let activeRotCount = 0;
+        let activeRotSum = 0;
+        for (const sd of rotSteps) {
+          if (sd >= activeRotMin) {
+            activeRotCount++;
+            activeRotSum += sd;
+          }
+        }
+        const activeMeanRotDeg = activeRotCount > 0 ? activeRotSum / activeRotCount : 0;
         isSmoothRootYawTurn =
           totalRotDeg >= 10 &&
-          maxRotDeg <= 4 * meanRotDeg + 1 &&
-          maxRotDeg < 0.75 * totalRotDeg + 1;
+          activeRotCount >= 2 &&
+          maxRotDeg <= 4 * activeMeanRotDeg + 1 &&
+          maxRotDeg < 0.75 * totalRotDeg + 1 &&
+          !(hipsWorldQuatFrames.length >= 5 && activeRotCount <= 2 && maxRotDeg >= 0.35 * totalRotDeg);
       }
 
       let maxLD = 0;
@@ -869,13 +883,36 @@ export async function auditGlbAnimation(
       }
       loopMaxJointDeltaDeg = r1(maxLD);
 
+      let seamStepJumpDetected = false;
       if (hipsStartPos && hipsEndPos) {
         if (isTranslatingCreatureLoop && creatureRootClass) {
           const seamYErrM = Math.abs(hipsEndPos.y - hipsStartPos.y);
           const seamMotionErrM = Math.max(creatureRootClass.seamSpeedErrM, creatureRootClass.endAccelErrM);
           loopHipsJumpCm = r1(Math.hypot(seamYErrM, seamMotionErrM) * 100);
         } else {
-          loopHipsJumpCm = r1(hipsStartPos.distanceTo(hipsEndPos) * 100);
+          const endpointDistM = hipsStartPos.distanceTo(hipsEndPos);
+          // Even when endpoints coincide (`hipsEndPos === hipsStartPos`, e.g. from a final-frame
+          // rewind back to start), measure periodic 3rd-order step anomalies at the last and first
+          // steps (`s_{n-1} - 0.5*(s_{n-2} + s_1)` and `s_1 - 0.5*(s_{n-1} + s_2)`): O(dt^3) ≈ 0 on
+          // smooth periodic cycles, yet equals the full jump magnitude on a real single-frame rewind.
+          let seamStepAnomalyM = 0;
+          const m = hipsPosFrames.length;
+          if (m >= 4) {
+            const s1 = hipsPosFrames[1].clone().sub(hipsPosFrames[0]);
+            const s2 = hipsPosFrames[2].clone().sub(hipsPosFrames[1]);
+            const sPrev = hipsPosFrames[m - 2].clone().sub(hipsPosFrames[m - 3]);
+            const sLast = hipsPosFrames[m - 1].clone().sub(hipsPosFrames[m - 2]);
+            const lastAnom = sLast.clone().sub(sPrev.clone().add(s1).multiplyScalar(0.5)).length();
+            const firstAnom = s1.clone().sub(sLast.clone().add(s2).multiplyScalar(0.5)).length();
+            seamStepAnomalyM = Math.max(lastAnom, firstAnom);
+          } else if (m === 3) {
+            const s1 = hipsPosFrames[1].clone().sub(hipsPosFrames[0]);
+            const sLast = hipsPosFrames[2].clone().sub(hipsPosFrames[1]);
+            seamStepAnomalyM = sLast.clone().sub(s1).length();
+          }
+          const jumpM = Math.max(endpointDistM, seamStepAnomalyM);
+          seamStepJumpDetected = seamStepAnomalyM > endpointDistM + 1e-4;
+          loopHipsJumpCm = r1(jumpM * 100);
         }
       }
 
@@ -906,7 +943,9 @@ export async function auditGlbAnimation(
           clip: clip.name,
           message: isTranslatingCreatureLoop
             ? `Translating loop seam discontinuity ${loopHipsJumpCm} cm (vertical drop or velocity snap relative to ${hipsHorizontalDriftM} m stride)`
-            : `Loop seam root position jump ${loopHipsJumpCm} cm (non-in-place drift or unclosed cycle)`,
+            : seamStepJumpDetected
+              ? `Loop seam root step jump ${loopHipsJumpCm} cm (abrupt final/first-frame root rewind despite matching endpoints)`
+              : `Loop seam root position jump ${loopHipsJumpCm} cm (non-in-place drift or unclosed cycle)`,
         });
       } else if (loopHipsJumpCm !== null && loopHipsJumpCm > jumpWarnCm) {
         issues.push({
@@ -915,7 +954,9 @@ export async function auditGlbAnimation(
           clip: clip.name,
           message: isTranslatingCreatureLoop
             ? `Translating loop seam discontinuity ${loopHipsJumpCm} cm`
-            : `Loop seam root position jump ${loopHipsJumpCm} cm`,
+            : seamStepJumpDetected
+              ? `Loop seam root step jump ${loopHipsJumpCm} cm`
+              : `Loop seam root position jump ${loopHipsJumpCm} cm`,
         });
       }
     }
