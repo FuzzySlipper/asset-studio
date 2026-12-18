@@ -55,6 +55,7 @@ import {
 } from '@asset-studio/parahuman/skin';
 import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-studio/proc-mesh';
 import { handleMotion, MOTION_METHODS } from './motion.js';
+import { handleParabot, PARABOT_METHODS } from './parabot.js';
 import { handleParacritter, PARACRITTER_METHODS } from './paracritter.js';
 
 // Minimal FileReader polyfill for Three.js GLTFExporter in Node.js
@@ -250,6 +251,7 @@ function readSquareRgb(file: string): { size: number; rgb: Uint8Array } {
 
 async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
   if (MOTION_METHODS.has(method)) return handleMotion(method, params, getOrBuildHuman);
+  if (PARABOT_METHODS.has(method)) return handleParabot(method, params);
   if (PARACRITTER_METHODS.has(method)) return handleParacritter(method, params);
   switch (method) {
     case 'ping':

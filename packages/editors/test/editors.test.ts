@@ -11,6 +11,7 @@ import path from 'node:path';
 import { AnimationMixer, BoxGeometry, BufferAttribute, BufferGeometry, MeshStandardMaterial, Skeleton, Vector3 } from 'three';
 import { DEFAULT_FX_SPEC, normalizeFxSpec } from '../src/fx-editor.js';
 import { DEFAULT_PREFAB_SPEC } from '../src/prefab-editor.js';
+import { defineParabotEditorElement, mountParabotEditor } from '../src/parabot-editor.js';
 import {
   applyHatCrownTuck,
   mountWardrobeOnHuman,
@@ -529,5 +530,25 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     expect(cli).toContain('--fabric tailored');
     expect(cli).toContain('--strain-damping 0.0028');
     expect(cli).toContain('--bodice-spring 120');
+  });
+});
+
+describe('Parabot Editor & zero-server embed bundle', () => {
+  it('exports mountParabotEditor + defineParabotEditorElement and ships a zero-server parabot-editor embed bundle', () => {
+    expect(typeof mountParabotEditor).toBe('function');
+    expect(typeof defineParabotEditorElement).toBe('function');
+
+    const bundlePath = path.resolve(process.cwd(), 'dist/embed/parabot-editor.bundle.mjs');
+    const manifestPath = path.resolve(process.cwd(), 'dist/embed/embed-manifest.json');
+    if (fs.existsSync(bundlePath) && fs.existsSync(manifestPath)) {
+      const code = fs.readFileSync(bundlePath, 'utf8');
+      expect(code).not.toMatch(/\.\.\/(api|media)\//);
+      expect(code).not.toContain('importmap');
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+        bundles?: Record<string, { js: string; css: string }>;
+      };
+      expect(manifest.bundles?.['parabot-editor']?.js).toBe('parabot-editor.bundle.mjs');
+      expect(manifest.bundles?.['parabot-editor']?.css).toBe('parabot-editor.css');
+    }
   });
 });

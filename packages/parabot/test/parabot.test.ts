@@ -31,15 +31,18 @@ import { buildProcMesh, exportProcMeshGLB } from '@asset-studio/proc-mesh';
 import {
   assembleParabot,
   bindClipToParabot,
+  buildBuiltinClipsForParabot,
   buildStumpCapGeometry,
   buildTwoHalfJointGeometry,
   createDefaultRecipe,
   exportParabotGLB,
   loadAllStarterKits,
+  loadBundledStarterKits,
   loadStarterKit,
   PARABOT_JOINT_STYLE_IDS,
   parseGlbBinary,
   randomizeRecipe,
+  validateParabotGlb,
   validateParabotModel,
   type ParabotPartDef,
   type ParabotStumpStyle,
@@ -1193,6 +1196,52 @@ def BUILD():
       for (const d of legDetach.debris) d.mesh.geometry.dispose();
     } finally {
       bug.dispose();
+    }
+  });
+
+  it('validateParabotGlb validates standalone merged and split GLBs without a live model', async () => {
+    const catalog = await loadAllStarterKits();
+    const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'standalone-glb-test' });
+    const bot = await assembleParabot(recipe, catalog);
+    try {
+      const merged = await exportParabotGLB(bot, { exportMode: 'merged' });
+      const mergedReport = await validateParabotGlb(merged.glb, { rig: 'mixamo-22', runMotionAudit: false });
+      expect(mergedReport.ok).toBe(true);
+      expect(mergedReport.stats.maxWeightsPerVertex).toBe(1);
+      expect(mergedReport.stats.boneCount).toBe(22);
+
+      const badRig = await validateParabotGlb(merged.glb, { rig: 'creature-v1', runMotionAudit: false });
+      expect(badRig.ok).toBe(false);
+      expect(badRig.issues.some((i) => i.code === 'RIG_PROFILE_MISMATCH')).toBe(true);
+
+      const split = await exportParabotGLB(bot, { exportMode: 'split' });
+      const splitReport = await validateParabotGlb(split.glb, { runMotionAudit: false });
+      expect(splitReport.ok).toBe(true);
+    } finally {
+      bot.dispose();
+    }
+  });
+
+  it('loadBundledStarterKits + buildBuiltinClipsForParabot work zero-server for biped-bot and hexapod-bug', async () => {
+    const browserCatalog = loadBundledStarterKits();
+    expect(browserCatalog.listParts({ includeMirrors: false }).length).toBe(30);
+
+    for (const family of ['biped-bot', 'hexapod-bug'] as const) {
+      const recipe = createDefaultRecipe(family, browserCatalog, { id: `bundled-${family}` });
+      const model = await assembleParabot(recipe, browserCatalog);
+      try {
+        const clips = await buildBuiltinClipsForParabot(model);
+        if (family === 'biped-bot') {
+          expect(clips.map((c) => c.name).sort()).toEqual(['Combat_Strike', 'Idle_Breathing', 'Walk_Cycle']);
+        } else {
+          expect(clips.map((c) => c.name).sort()).toEqual(['idle', 'walk']);
+        }
+        const exported = await exportParabotGLB(model, { exportMode: 'merged', animations: clips });
+        const report = await validateParabotGlb(exported.glb, { runMotionAudit: false });
+        expect(report.ok).toBe(true);
+      } finally {
+        model.dispose();
+      }
     }
   });
 });

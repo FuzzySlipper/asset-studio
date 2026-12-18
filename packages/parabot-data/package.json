@@ -7,9 +7,13 @@
     "./families.json": "./families.json",
     "./joints.json": "./joints.json",
     "./material-zones.json": "./material-zones.json",
+    "./starter-kits.bundle.json": "./starter-kits.bundle.json",
     "./kits/*": "./kits/*",
     "./samples/*": "./samples/*",
     "./schemas/*": "./schemas/*"
+  },
+  "scripts": {
+    "build": "node scripts/pack-starter-kits.mjs"
   },
   "devDependencies": {
     "ajv": "^8.20.0"

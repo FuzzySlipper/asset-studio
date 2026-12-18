@@ -32,6 +32,9 @@ importers:
       '@asset-studio/motion':
         specifier: workspace:*
         version: link:../../packages/motion
+      '@asset-studio/parabot':
+        specifier: workspace:*
+        version: link:../../packages/parabot
       '@asset-studio/paracritter':
         specifier: workspace:*
         version: link:../../packages/paracritter
@@ -56,6 +59,9 @@ importers:
       '@asset-studio/editors':
         specifier: workspace:*
         version: link:../../packages/editors
+      '@asset-studio/parabot':
+        specifier: workspace:*
+        version: link:../../packages/parabot
       '@asset-studio/plugin-kit':
         specifier: workspace:*
         version: link:../../packages/plugin-kit
@@ -90,6 +96,9 @@ importers:
       '@asset-studio/motion':
         specifier: workspace:*
         version: link:../motion
+      '@asset-studio/parabot':
+        specifier: workspace:*
+        version: link:../parabot
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman
@@ -120,6 +129,9 @@ importers:
       '@asset-studio/motion':
         specifier: workspace:*
         version: link:../motion
+      '@asset-studio/parabot':
+        specifier: workspace:*
+        version: link:../parabot
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman

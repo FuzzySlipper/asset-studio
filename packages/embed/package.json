@@ -11,6 +11,7 @@
     "@asset-studio/viewer-splat": "workspace:*",
     "@asset-studio/viewer-media": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
+    "@asset-studio/parabot": "workspace:*",
     "@asset-studio/motion": "workspace:*",
     "@asset-studio/editors": "workspace:*",
     "@asset-studio/editor-data": "workspace:*",

@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PartCatalog } from './catalog.js';
 import type { ParabotPartDef } from './types.js';
 
@@ -14,8 +16,21 @@ function toArrayBuffer(buf: Buffer): ArrayBuffer {
 
 /** Resolves the absolute directory path of a checked-in `@asset-studio/parabot-data` starter kit. */
 export function resolveStarterKitDir(kit: StarterKitName): string {
-  const familiesPath = require.resolve('@asset-studio/parabot-data/families.json');
-  return path.join(path.dirname(familiesPath), 'kits', kit);
+  try {
+    const familiesPath = require.resolve('@asset-studio/parabot-data/families.json');
+    return path.join(path.dirname(familiesPath), 'kits', kit);
+  } catch {
+    // Fallback when bundled (e.g. apps/node-worker/dist/main.js): walk up to repo root.
+    let dir = path.dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 8; i++) {
+      const cand = path.join(dir, 'packages', 'parabot-data', 'kits', kit);
+      if (existsSync(cand)) return cand;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    throw new Error(`Could not locate @asset-studio/parabot-data starter kit "${kit}"`);
+  }
 }
 
 /** Loads a single `.part.json` (and its referenced `.glb`, if `source.kind === 'glb'`) into a `PartCatalog`. */

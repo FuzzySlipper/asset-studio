@@ -61,6 +61,8 @@ func main() {
 		err = runExportParahumanData(args)
 	case "parahuman":
 		err = runParahuman(args)
+	case "parabot":
+		err = runParabot(args)
 	case "paracritter":
 		err = runParacritter(args)
 	case "motion":
@@ -130,6 +132,7 @@ Commands:
   export-embed           Sync standalone zero-server Web Component bundles to a consumer directory
   export-parahuman-data  Export versioned parahuman-data/1 runtime packs, bone-map, and catalogs (--json)
   parahuman      Run MPFB2 parametric human commands via the warm Node compute worker
+  parabot        List/compile sand3d parts, assemble, export GLB+clips, and validate modular bots/bugs (--json)
   paracritter    Adopt, audit, and convert foreign-rigged creatures onto creature-v1 (--json)
   motion         Author range-limited motions on a Parahuman: describe, validate, bake, preview (--json)
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
@@ -797,7 +800,7 @@ func runParahuman(args []string) error {
 
 func runExportEmbed(args []string) error {
 	fs := flag.NewFlagSet("export-embed", flag.ExitOnError)
-	only := fs.String("only", "", "Comma-separated bundle IDs (e.g. vdtm,mesh,splat,media,character-editor,all)")
+	only := fs.String("only", "", "Comma-separated bundle IDs (e.g. vdtm,mesh,splat,media,character-editor,parabot-editor,all)")
 	sourceDir := fs.String("source", "", "Path to dist/embed (defaults to <repo>/dist/embed)")
 	includeMaps := fs.Bool("maps", false, "Also copy .mjs.map sourcemaps")
 	runBuild := fs.Bool("build", false, "Run pnpm build:embed before exporting")

@@ -1,9 +1,10 @@
-import { Triangle, Vector3, type SkinnedMesh } from 'three';
+import { Matrix4, Quaternion, Triangle, Vector3, type SkinnedMesh } from 'three';
 import { auditGlbAnimation, type AuditGlbOptions, type AuditGlbReport } from '@asset-studio/motion';
 import { getFamilySpec } from './data.js';
 import { parseGlbBinary } from './export.js';
 import type {
   ParabotCollider,
+  ParabotFamilyId,
   ParabotManifest,
   ParabotModel,
   ParabotValidationIssue,
@@ -268,19 +269,90 @@ function extractLiveMeshData(sm: SkinnedMesh): DecodedMeshData {
   return { name: sm.name, vertexCount: count, positions, skinIndices0, skinWeights, partIds, indices };
 }
 
+export interface ValidateParabotGlbOptions {
+  /** Optional explicit manifest (otherwise extracted from `gltf.asset.extras.parabot`). */
+  manifest?: ParabotManifest;
+  /** Optional expected rig profile (`mixamo-22`, `creature-v1`, etc.); defaults to the manifest family's rigProfile. */
+  rig?: string;
+  /** Maximum permitted surface-to-surface interface gap across a sealed parent-child socket seam (default 0.008 m). */
+  maxSocketSealingGapM?: number;
+  /** Run `@asset-studio/motion` `auditGlbAnimation` against the target rig profile (defaults to `true` when GLB contains animations or `false` otherwise unless explicitly set). */
+  runMotionAudit?: boolean;
+  /** Extra options forwarded to `auditGlbAnimation`. */
+  motionAuditOptions?: Omit<AuditGlbOptions, 'targetRig'>;
+}
+
+interface GltfNodeRaw {
+  name?: string;
+  mesh?: number;
+  children?: number[];
+  matrix?: number[];
+  translation?: [number, number, number];
+  rotation?: [number, number, number, number];
+  scale?: [number, number, number];
+}
+
+function computeGltfNodeLocalMatrix(n: GltfNodeRaw): Matrix4 {
+  const m = new Matrix4();
+  if (Array.isArray(n.matrix) && n.matrix.length === 16) {
+    m.fromArray(n.matrix);
+    return m;
+  }
+  const t = n.translation ? new Vector3(n.translation[0], n.translation[1], n.translation[2]) : new Vector3(0, 0, 0);
+  const q = n.rotation
+    ? new Quaternion(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3])
+    : new Quaternion(0, 0, 0, 1);
+  const s = n.scale ? new Vector3(n.scale[0], n.scale[1], n.scale[2]) : new Vector3(1, 1, 1);
+  m.compose(t, q, s);
+  return m;
+}
+
+function computeGltfNodeWorldMatrices(nodes: GltfNodeRaw[]): Matrix4[] {
+  const local = nodes.map(computeGltfNodeLocalMatrix);
+  const world: Matrix4[] = nodes.map(() => new Matrix4());
+  const parentOf = new Int32Array(nodes.length).fill(-1);
+  for (let i = 0; i < nodes.length; i++) {
+    for (const c of nodes[i].children ?? []) {
+      if (c >= 0 && c < nodes.length) parentOf[c] = i;
+    }
+  }
+  const visited = new Uint8Array(nodes.length);
+  const visit = (idx: number) => {
+    if (visited[idx]) return;
+    visited[idx] = 1;
+    const p = parentOf[idx];
+    if (p >= 0) {
+      visit(p);
+      world[idx].multiplyMatrices(world[p], local[idx]);
+    } else {
+      world[idx].copy(local[idx]);
+    }
+  };
+  for (let i = 0; i < nodes.length; i++) visit(i);
+  return world;
+}
+
 function extractGlbMeshes(glb: ArrayBuffer): {
+  json: Record<string, unknown>;
   meshesByName: Map<string, DecodedMeshData>;
   boneIndexByName: Map<string, number>;
+  boneWorldMatrixByName: Map<string, Matrix4>;
   primitiveCountByMeshName: Map<string, number>;
+  animationCount: number;
 } {
   const { json, bin } = parseGlbBinary(glb);
-  const nodes = (json.nodes as Array<{ name?: string; mesh?: number }>) ?? [];
+  const nodes = (json.nodes as GltfNodeRaw[]) ?? [];
+  const nodeWorldMatrices = computeGltfNodeWorldMatrices(nodes);
   const skins = (json.skins as Array<{ joints?: number[] }>) ?? [];
   const boneIndexByName = new Map<string, number>();
+  const boneWorldMatrixByName = new Map<string, Matrix4>();
   if (skins.length > 0 && Array.isArray(skins[0].joints)) {
     skins[0].joints.forEach((nodeIdx, jointIdx) => {
       const n = nodes[nodeIdx]?.name;
-      if (n) boneIndexByName.set(n, jointIdx);
+      if (n) {
+        boneIndexByName.set(n, jointIdx);
+        boneWorldMatrixByName.set(n, nodeWorldMatrices[nodeIdx] ?? new Matrix4());
+      }
     });
   }
 
@@ -334,7 +406,16 @@ function extractGlbMeshes(glb: ArrayBuffer): {
     meshesByName.set(name, { name, vertexCount, positions, skinIndices0, skinWeights, partIds, indices });
   });
 
-  return { meshesByName, boneIndexByName, primitiveCountByMeshName };
+  const animations = Array.isArray(json.animations) ? json.animations : [];
+
+  return {
+    json,
+    meshesByName,
+    boneIndexByName,
+    boneWorldMatrixByName,
+    primitiveCountByMeshName,
+    animationCount: animations.length,
+  };
 }
 
 function collectPartTriangles(
@@ -533,26 +614,50 @@ function minPointToTrisDist(pt: Vector3, tris: readonly WorldTri[]): number {
   return Number.isFinite(bestSq) ? Math.sqrt(bestSq) : Infinity;
 }
 
-/**
- * Validates a `ParabotModel` (and optional exported GLB/manifest) against all `parabot-v1` contract invariants:
- * - Unique integer `partId` in `0..63`, exact `initialVisMask` bit agreement, valid cascade/stump/weakpoint refs.
- * - Single-primitive buckets (`primitiveCount === 1`), contiguous non-overlapping `slices[]` matching actual meshes.
- * - Strict 1-bone rigid weights (`WEIGHTS_0 === [1,0,0,0]`), exact non-rounded integer `_PARABOT_PART_ID`,
- *   per-slice bone/partId/index containment, and zero cross-bone or cross-part triangles (both live and GLB).
- * - Exact triangle-to-triangle parent↔child interface sealing across every socket seam (catches floating gaps!).
- * - Optional `@asset-studio/motion` `auditGlbAnimation` pass on the family's rig profile.
- */
-export async function validateParabotModel(
-  model: ParabotModel,
-  options: ValidateParabotOptions = {},
-): Promise<ParabotValidationReport> {
+interface AuditMeshSet {
+  source: 'live' | 'glb';
+  meshesByName: Map<string, DecodedMeshData>;
+  boneIdxByName: Map<string, number>;
+}
+
+async function runCoreValidation(params: {
+  manifest: ParabotManifest;
+  familyId: ParabotFamilyId;
+  boneWorldMatrixByName: Map<string, Matrix4>;
+  boneCount: number;
+  auditMeshSets: AuditMeshSet[];
+  glbPrimitiveCountByMeshName?: Map<string, number>;
+  glb?: ArrayBuffer;
+  rigOverride?: string;
+  maxSocketSealingGapM: number;
+  runMotionAudit: boolean;
+  motionAuditOptions?: Omit<AuditGlbOptions, 'targetRig'>;
+}): Promise<ParabotValidationReport> {
+  const {
+    manifest,
+    familyId,
+    boneWorldMatrixByName,
+    boneCount,
+    auditMeshSets,
+    glbPrimitiveCountByMeshName,
+    glb,
+    rigOverride,
+    maxSocketSealingGapM: maxAllowedSealingGapM,
+    runMotionAudit,
+    motionAuditOptions,
+  } = params;
   const issues: ParabotValidationIssue[] = [];
-  const manifest: ParabotManifest = options.manifest ?? model.manifest;
-  const family = getFamilySpec(model.family);
-  const maxAllowedSealingGapM = options.maxSocketSealingGapM ?? 0.008;
+  const family = getFamilySpec(familyId);
 
   const err = (code: string, message: string, extra?: { partId?: number; socket?: string }) =>
     issues.push({ severity: 'error', code, message, ...extra });
+
+  if (rigOverride && manifest.rigProfile !== rigOverride) {
+    err(
+      'RIG_PROFILE_MISMATCH',
+      `Manifest rigProfile "${manifest.rigProfile}" does not match requested --rig "${rigOverride}"`,
+    );
+  }
 
   const partById = new Map(manifest.parts.map((p) => [p.partId, p]));
   const partBySlot = new Map(manifest.parts.map((p) => [p.slot, p]));
@@ -606,7 +711,7 @@ export async function validateParabotModel(
       }
     }
 
-    if (!model.boneByName.has(p.bone)) {
+    if (!boneWorldMatrixByName.has(p.bone)) {
       err('UNKNOWN_PART_BONE', `partId ${p.partId} (${p.slot}) references unknown bone "${p.bone}"`, {
         partId: p.partId,
       });
@@ -700,35 +805,13 @@ export async function validateParabotModel(
     }
   }
 
-  // 3. Build mesh audit set (live meshes matching manifest.exportMode, plus decoded GLB meshes when provided)
-  const liveBoneIdxByName = new Map<string, number>();
-  model.bones.forEach((b, i) => liveBoneIdxByName.set(b.name, i));
-
-  const auditMeshSets: Array<{
-    source: 'live' | 'glb';
-    meshesByName: Map<string, DecodedMeshData>;
-    boneIdxByName: Map<string, number>;
-  }> = [];
-
-  const liveMeshMap = new Map<string, DecodedMeshData>();
-  const sourceLiveMeshes = manifest.exportMode === 'split' ? model.splitMeshes : model.skinnedMeshes;
-  for (const sm of sourceLiveMeshes) {
-    liveMeshMap.set(sm.name, extractLiveMeshData(sm));
-  }
-  auditMeshSets.push({ source: 'live', meshesByName: liveMeshMap, boneIdxByName: liveBoneIdxByName });
-
-  if (options.glb) {
-    const glbExtracted = extractGlbMeshes(options.glb);
-    for (const [mName, primCount] of glbExtracted.primitiveCountByMeshName.entries()) {
+  // 3. GLB single-primitive and per-mesh rigid weights / _PARABOT_PART_ID / slice checks
+  if (glbPrimitiveCountByMeshName) {
+    for (const [mName, primCount] of glbPrimitiveCountByMeshName.entries()) {
       if (manifest.exportMode === 'merged' && primCount !== 1) {
         err('GLB_MULTI_PRIMITIVE', `Exported GLB mesh "${mName}" has ${primCount} primitives (expected 1)`);
       }
     }
-    auditMeshSets.push({
-      source: 'glb',
-      meshesByName: glbExtracted.meshesByName,
-      boneIdxByName: glbExtracted.boneIndexByName.size > 0 ? glbExtracted.boneIndexByName : liveBoneIdxByName,
-    });
   }
 
   let maxWeightsPerVertex = 0;
@@ -887,18 +970,17 @@ export async function validateParabotModel(
   }
 
   // 4. Socket reconstruction AND true parent↔child triangle-to-triangle interface sealing check
-  model.root.updateMatrixWorld(true);
   let maxSocketGapM = 0;
 
   const sealingMeshMap = auditMeshSets[auditMeshSets.length - 1].meshesByName;
 
   for (const [sockName, sock] of Object.entries(manifest.sockets)) {
-    const b = model.boneByName.get(sock.bone);
-    if (!b) {
+    const bMat = boneWorldMatrixByName.get(sock.bone);
+    if (!bMat) {
       err('UNKNOWN_SOCKET_BONE', `Socket "${sockName}" references unknown bone "${sock.bone}"`, { socket: sockName });
       continue;
     }
-    const worldP = new Vector3(sock.localOffset[0], sock.localOffset[1], sock.localOffset[2]).applyMatrix4(b.matrixWorld);
+    const worldP = new Vector3(sock.localOffset[0], sock.localOffset[1], sock.localOffset[2]).applyMatrix4(bMat);
     const declP = new Vector3(sock.worldPosition[0], sock.worldPosition[1], sock.worldPosition[2]);
     const reconErr = worldP.distanceTo(declP);
     if (reconErr > maxSocketGapM) maxSocketGapM = reconErr;
@@ -914,9 +996,9 @@ export async function validateParabotModel(
       if (slotSpec.attachTo === sockName && slotSpec.definesBoneOrigin && !slotSpec.passThroughBones) {
         const childPart = partBySlot.get(slotName);
         if (childPart) {
-          const cb = model.boneByName.get(childPart.bone);
-          if (cb) {
-            const cbPos = new Vector3().setFromMatrixPosition(cb.matrixWorld);
+          const cbMat = boneWorldMatrixByName.get(childPart.bone);
+          if (cbMat) {
+            const cbPos = new Vector3().setFromMatrixPosition(cbMat);
             const gap = cbPos.distanceTo(worldP);
             if (gap > maxSocketGapM) maxSocketGapM = gap;
             if (gap > 0.002) {
@@ -1004,17 +1086,18 @@ export async function validateParabotModel(
 
   // 5. Optional @asset-studio/motion auditGlbAnimation
   let motionAudit: AuditGlbReport | undefined;
-  if (options.glb && options.runMotionAudit) {
-    motionAudit = await auditGlbAnimation(options.glb, {
-      targetRig: family.rigProfile,
-      ...options.motionAuditOptions,
+  if (glb && runMotionAudit) {
+    const targetRig = rigOverride ?? family.rigProfile;
+    motionAudit = await auditGlbAnimation(glb, {
+      targetRig,
+      ...motionAuditOptions,
     });
     if (!motionAudit.ok) {
       const failMsgs = motionAudit.issues
         .filter((i) => i.severity === 'error')
         .map((i) => `[${i.code}] ${i.message}`)
         .join('; ');
-      err('MOTION_AUDIT_FAILED', `auditGlbAnimation(${family.rigProfile}) failed: ${failMsgs || motionAudit.status}`);
+      err('MOTION_AUDIT_FAILED', `auditGlbAnimation(${targetRig}) failed: ${failMsgs || motionAudit.status}`);
     }
   }
 
@@ -1023,7 +1106,7 @@ export async function validateParabotModel(
     issues,
     stats: {
       partCount: manifest.parts.length,
-      boneCount: model.bones.length,
+      boneCount,
       drawCallCount: manifest.crowd.drawCallCount,
       maxWeightsPerVertex,
       maxSocketGapM,
@@ -1032,4 +1115,127 @@ export async function validateParabotModel(
     },
     ...(motionAudit ? { motionAudit } : {}),
   };
+}
+
+/**
+ * Validates a `ParabotModel` (and optional exported GLB/manifest) against all `parabot-v1` contract invariants:
+ * - Unique integer `partId` in `0..63`, exact `initialVisMask` bit agreement, valid cascade/stump/weakpoint refs.
+ * - Single-primitive buckets (`primitiveCount === 1`), contiguous non-overlapping `slices[]` matching actual meshes.
+ * - Strict 1-bone rigid weights (`WEIGHTS_0 === [1,0,0,0]`), exact non-rounded integer `_PARABOT_PART_ID`,
+ *   per-slice bone/partId/index containment, and zero cross-bone or cross-part triangles (both live and GLB).
+ * - Exact triangle-to-triangle parent↔child interface sealing across every socket seam (catches floating gaps!).
+ * - Optional `@asset-studio/motion` `auditGlbAnimation` pass on the family's rig profile.
+ */
+export async function validateParabotModel(
+  model: ParabotModel,
+  options: ValidateParabotOptions = {},
+): Promise<ParabotValidationReport> {
+  const manifest: ParabotManifest = options.manifest ?? model.manifest;
+  const maxAllowedSealingGapM = options.maxSocketSealingGapM ?? 0.008;
+
+  model.root.updateMatrixWorld(true);
+  const boneWorldMatrixByName = new Map<string, Matrix4>();
+  const liveBoneIdxByName = new Map<string, number>();
+  model.bones.forEach((b, i) => {
+    liveBoneIdxByName.set(b.name, i);
+    boneWorldMatrixByName.set(b.name, b.matrixWorld.clone());
+  });
+
+  const liveMeshMap = new Map<string, DecodedMeshData>();
+  const sourceLiveMeshes = manifest.exportMode === 'split' ? model.splitMeshes : model.skinnedMeshes;
+  for (const sm of sourceLiveMeshes) {
+    liveMeshMap.set(sm.name, extractLiveMeshData(sm));
+  }
+
+  const auditMeshSets: AuditMeshSet[] = [
+    { source: 'live', meshesByName: liveMeshMap, boneIdxByName: liveBoneIdxByName },
+  ];
+
+  let glbPrimitiveCountByMeshName: Map<string, number> | undefined;
+  if (options.glb) {
+    const glbExtracted = extractGlbMeshes(options.glb);
+    glbPrimitiveCountByMeshName = glbExtracted.primitiveCountByMeshName;
+    auditMeshSets.push({
+      source: 'glb',
+      meshesByName: glbExtracted.meshesByName,
+      boneIdxByName: glbExtracted.boneIndexByName.size > 0 ? glbExtracted.boneIndexByName : liveBoneIdxByName,
+    });
+  }
+
+  return runCoreValidation({
+    manifest,
+    familyId: model.family,
+    boneWorldMatrixByName,
+    boneCount: model.bones.length,
+    auditMeshSets,
+    glbPrimitiveCountByMeshName,
+    glb: options.glb,
+    maxSocketSealingGapM: maxAllowedSealingGapM,
+    runMotionAudit: Boolean(options.runMotionAudit),
+    motionAuditOptions: options.motionAuditOptions,
+  });
+}
+
+/**
+ * Standalone validator for any exported Parabot `.glb` binary (used by `studio parabot validate`).
+ * Extracts the manifest from `options.manifest` or `gltf.asset.extras.parabot`, reconstructs the GLB
+ * skeleton world transforms, and executes every contract invariant (part IDs, `initialVisMask`,
+ * colliders, stumps, weakpoints, single-primitive buckets, contiguous `slices[]`, strict 1-bone rigid
+ * weights, exact integer `_PARABOT_PART_ID`, exact triangle-to-triangle socket sealing, and optional
+ * `@asset-studio/motion` `auditGlbAnimation`).
+ */
+export async function validateParabotGlb(
+  glb: ArrayBuffer,
+  options: ValidateParabotGlbOptions = {},
+): Promise<ParabotValidationReport> {
+  const glbExtracted = extractGlbMeshes(glb);
+  const embeddedManifest = (
+    glbExtracted.json.asset as { extras?: { parabot?: ParabotManifest } } | undefined
+  )?.extras?.parabot;
+  const manifest = options.manifest ?? embeddedManifest;
+
+  if (!manifest || manifest.schema !== 'parabot-manifest/1') {
+    return {
+      ok: false,
+      issues: [
+        {
+          severity: 'error',
+          code: 'MISSING_MANIFEST',
+          message:
+            'GLB does not contain an embedded parabot-manifest/1 in asset.extras.parabot and no --manifest file was supplied',
+        },
+      ],
+      stats: {
+        partCount: 0,
+        boneCount: glbExtracted.boneIndexByName.size,
+        drawCallCount: glbExtracted.meshesByName.size,
+        maxWeightsPerVertex: 0,
+        maxSocketGapM: 0,
+        stumpCount: 0,
+        weakpointCount: 0,
+      },
+    };
+  }
+
+  const runMotionAudit = options.runMotionAudit ?? glbExtracted.animationCount > 0;
+
+  return runCoreValidation({
+    manifest,
+    familyId: manifest.family,
+    boneWorldMatrixByName: glbExtracted.boneWorldMatrixByName,
+    boneCount: glbExtracted.boneIndexByName.size,
+    auditMeshSets: [
+      {
+        source: 'glb',
+        meshesByName: glbExtracted.meshesByName,
+        boneIdxByName: glbExtracted.boneIndexByName,
+      },
+    ],
+    glbPrimitiveCountByMeshName: glbExtracted.primitiveCountByMeshName,
+    glb,
+    rigOverride: options.rig,
+    maxSocketSealingGapM: options.maxSocketSealingGapM ?? 0.008,
+    runMotionAudit,
+    motionAuditOptions: options.motionAuditOptions,
+  });
 }

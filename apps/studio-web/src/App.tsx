@@ -54,6 +54,7 @@ import {
 } from './PluginTabView.js';
 import { MotionStudioView } from './MotionStudioView.js';
 import { ParahumanStudioView } from './ParahumanStudioView.js';
+import { ParabotStudioView } from './ParabotStudioView.js';
 import { FeedReviewView } from './FeedReviewView.js';
 import { ImageGenStudioView } from './ImageGenStudioView.js';
 import { MeshThumb, recordMeshFile } from './MeshThumb.js';
@@ -772,6 +773,7 @@ export function App() {
         'editor-soundbank': 'Sound Banks',
         'editor-imggen': 'Image Gen',
         'editor-parahuman': 'Parahuman',
+        'editor-parabot': 'Parabot',
         'editor-motion': 'Motion',
         'editor-mannequin': 'Mannequin',
       };
@@ -1160,6 +1162,7 @@ export function App() {
               ['editor-style', '🎨', 'Style & Drift'],
               ['editor-imggen', '🪄', 'Image Gen'],
               ['editor-parahuman', '🧍', 'Parahuman'],
+              ['editor-parabot', '🤖', 'Parabot'],
               ['editor-motion', '🏃', 'Motion & Rigging'],
             ] as const
           ).map(([id, icon, label]) => (
@@ -2045,6 +2048,13 @@ export function App() {
               projectId={route.project}
               records={records}
               initialAssetDir={parahumanEditDir}
+              onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId })}
+              onToast={showToast}
+            />
+          ) : route.tab === 'editor-parabot' ? (
+            <ParabotStudioView
+              projectId={route.project}
+              records={records}
               onOpenAsset={(assetId) => navigate({ tab: 'catalog', assetId })}
               onToast={showToast}
             />

@@ -10,6 +10,7 @@ declare namespace preact.JSX {
     'as-audio-compare': Record<string, unknown>;
     'as-video-player': Record<string, unknown>;
     'as-parahuman-editor': Record<string, unknown>;
+    'as-parabot-editor': Record<string, unknown>;
     'as-mannequin-editor': Record<string, unknown>;
     'as-prefab-editor': Record<string, unknown>;
     'as-attachment-editor': Record<string, unknown>;
