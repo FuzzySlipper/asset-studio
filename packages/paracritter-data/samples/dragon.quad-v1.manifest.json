@@ -1,0 +1,86 @@
+{
+  "schema": "paracritter-manifest/1",
+  "contractVersion": "creature-v1",
+  "species": "dragon",
+  "family": "quad-v1",
+  "rigProfile": "quad-v1",
+  "conformance": "conformant",
+  "axes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
+  "restPose": { "grounded": true, "facing": "+Z", "jawState": "parted", "wingState": "spread" },
+  "footStyle": { "front": "digitigrade", "hind": "digitigrade", "posture": "parasagittal", "plantRestHind": false },
+  "body": {
+    "hindMetres": -0.45,
+    "foreMetres": 0.85,
+    "supportHeightMetres": 0.92,
+    "meanLegLengthMetres": 1.05,
+    "shoulderHeightMetres": 1.18,
+    "bodyLengthMetres": 2.15
+  },
+  "chains": {
+    "spine": 3,
+    "neck": 3,
+    "tail": 6,
+    "wingDigits": 4
+  },
+  "optionalJoints": [
+    "front_scapula_l", "front_scapula_r",
+    "jaw",
+    "eye_l", "eye_r",
+    "wing_upper_l", "wing_fore_l", "wing_hand_l", "wing_tip_l",
+    "wing_upper_r", "wing_fore_r", "wing_hand_r", "wing_tip_r",
+    "wing_digit_01_01_l", "wing_digit_02_01_l", "wing_digit_03_01_l", "wing_digit_04_01_l",
+    "wing_digit_01_01_r", "wing_digit_02_01_r", "wing_digit_03_01_r", "wing_digit_04_01_r"
+  ],
+  "legs": [
+    ["front_forearm_l", "front_metacarpus_l", "front_paw_l"],
+    ["front_forearm_r", "front_metacarpus_r", "front_paw_r"],
+    ["hind_shin_l", "hind_metatarsus_l", "hind_paw_l"],
+    ["hind_shin_r", "hind_metatarsus_r", "hind_paw_r"]
+  ],
+  "ikLegs": [
+    {
+      "id": "fl", "side": "l", "kind": "fore", "footStyle": "digitigrade",
+      "bakerChain": ["front_scapula_l", "front_upperarm_l", "front_forearm_l", "front_metacarpus_l", "front_paw_l", "front_toe_tip_l"],
+      "runtimeIk": { "chain": ["front_forearm_l", "front_metacarpus_l", "front_paw_l"], "bendJoint": "carpus", "poleDirection": [0, 0, 1] },
+      "restContactMetres": [0.32, 0.0, 0.85]
+    },
+    {
+      "id": "fr", "side": "r", "kind": "fore", "footStyle": "digitigrade",
+      "bakerChain": ["front_scapula_r", "front_upperarm_r", "front_forearm_r", "front_metacarpus_r", "front_paw_r", "front_toe_tip_r"],
+      "runtimeIk": { "chain": ["front_forearm_r", "front_metacarpus_r", "front_paw_r"], "bendJoint": "carpus", "poleDirection": [0, 0, 1] },
+      "restContactMetres": [-0.32, 0.0, 0.85]
+    },
+    {
+      "id": "hl", "side": "l", "kind": "hind", "footStyle": "digitigrade",
+      "bakerChain": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l", "hind_paw_l", "hind_toe_tip_l"],
+      "runtimeIk": { "chain": ["hind_shin_l", "hind_metatarsus_l", "hind_paw_l"], "bendJoint": "hock", "poleDirection": [0, 0, -1] },
+      "restContactMetres": [0.30, 0.0, -0.45]
+    },
+    {
+      "id": "hr", "side": "r", "kind": "hind", "footStyle": "digitigrade",
+      "bakerChain": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r", "hind_paw_r", "hind_toe_tip_r"],
+      "runtimeIk": { "chain": ["hind_shin_r", "hind_metatarsus_r", "hind_paw_r"], "bendJoint": "hock", "poleDirection": [0, 0, -1] },
+      "restContactMetres": [-0.30, 0.0, -0.45]
+    }
+  ],
+  "anchors": {
+    "horns": { "bone": "head", "formula": { "from": "head", "to": "head_tip", "t": 0.12, "offset": [0, 0.14, -0.05] } },
+    "saddle": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.35, "offset": [0, 0.24, 0] } },
+    "rider_seat": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.35, "offset": [0, 0.36, 0] } },
+    "collar": { "bone": "neck_01", "formula": { "from": "neck_01", "to": "neck_02", "t": 0.3, "offset": [0, 0, 0] } },
+    "mouth_hold": { "bone": "head", "formula": { "from": "jaw_tip", "to": "head_tip", "t": 0.5, "offset": [0, 0, 0] } }
+  },
+  "clips": {
+    "rest": { "seconds": 1.0, "loops": false, "plantsFeet": true },
+    "idle": { "seconds": 4.0, "loops": true, "plantsFeet": true },
+    "walk": { "seconds": 1.25, "loops": true, "plantsFeet": true, "speed": 2.2, "gait": "walk" },
+    "run": { "seconds": 0.65, "loops": true, "plantsFeet": true, "speed": 8.0, "gait": "gallop" },
+    "takeoff": { "seconds": 1.4, "loops": false, "plantsFeet": false },
+    "flap": { "seconds": 0.9, "loops": true, "plantsFeet": false, "speed": 14.0, "gait": "flap" },
+    "glide": { "seconds": 2.0, "loops": true, "plantsFeet": false, "speed": 18.0, "gait": "glide" },
+    "land": { "seconds": 1.2, "loops": false, "plantsFeet": false },
+    "threat": { "seconds": 2.2, "loops": false, "plantsFeet": true },
+    "bite": { "seconds": 1.0, "loops": false, "plantsFeet": true },
+    "die": { "seconds": 2.6, "loops": false, "plantsFeet": false }
+  }
+}

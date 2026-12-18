@@ -1,0 +1,76 @@
+{
+  "schema": "paracritter-manifest/1",
+  "contractVersion": "creature-v1",
+  "species": "bear",
+  "family": "quad-v1",
+  "rigProfile": "quad-v1",
+  "conformance": "conformant",
+  "axes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
+  "restPose": { "grounded": true, "facing": "+Z", "jawState": "closed", "wingState": "none" },
+  "footStyle": { "front": "plantigrade", "hind": "plantigrade", "posture": "parasagittal", "plantRestHind": true },
+  "body": {
+    "hindMetres": -0.28,
+    "foreMetres": 0.38,
+    "supportHeightMetres": 0.68,
+    "meanLegLengthMetres": 0.78,
+    "shoulderHeightMetres": 1.00,
+    "bodyLengthMetres": 1.70
+  },
+  "chains": {
+    "spine": 3,
+    "neck": 2,
+    "tail": 2,
+    "ear": 1
+  },
+  "optionalJoints": [
+    "front_scapula_l", "front_scapula_r",
+    "jaw",
+    "ear_01_l", "ear_01_r",
+    "eye_l", "eye_r"
+  ],
+  "legs": [
+    ["front_upperarm_l", "front_forearm_l", "front_metacarpus_l"],
+    ["front_upperarm_r", "front_forearm_r", "front_metacarpus_r"],
+    ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l"],
+    ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r"]
+  ],
+  "ikLegs": [
+    {
+      "id": "fl", "side": "l", "kind": "fore", "footStyle": "plantigrade",
+      "bakerChain": ["front_scapula_l", "front_upperarm_l", "front_forearm_l", "front_metacarpus_l", "front_paw_l", "front_toe_tip_l"],
+      "runtimeIk": { "chain": ["front_upperarm_l", "front_forearm_l", "front_metacarpus_l"], "bendJoint": "elbow", "poleDirection": [0, 0, -1] },
+      "restContactMetres": [0.157, 0.0, 0.38]
+    },
+    {
+      "id": "fr", "side": "r", "kind": "fore", "footStyle": "plantigrade",
+      "bakerChain": ["front_scapula_r", "front_upperarm_r", "front_forearm_r", "front_metacarpus_r", "front_paw_r", "front_toe_tip_r"],
+      "runtimeIk": { "chain": ["front_upperarm_r", "front_forearm_r", "front_metacarpus_r"], "bendJoint": "elbow", "poleDirection": [0, 0, -1] },
+      "restContactMetres": [-0.157, 0.0, 0.38]
+    },
+    {
+      "id": "hl", "side": "l", "kind": "hind", "footStyle": "plantigrade",
+      "bakerChain": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l", "hind_paw_l", "hind_toe_tip_l"],
+      "runtimeIk": { "chain": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l"], "bendJoint": "knee", "poleDirection": [0, 0, 1] },
+      "restContactMetres": [0.157, 0.0, -0.28]
+    },
+    {
+      "id": "hr", "side": "r", "kind": "hind", "footStyle": "plantigrade",
+      "bakerChain": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r", "hind_paw_r", "hind_toe_tip_r"],
+      "runtimeIk": { "chain": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r"], "bendJoint": "knee", "poleDirection": [0, 0, 1] },
+      "restContactMetres": [-0.157, 0.0, -0.28]
+    }
+  ],
+  "anchors": {
+    "collar": { "bone": "neck_01", "formula": { "from": "neck_01", "to": "neck_02", "t": 0.4, "offset": [0, 0, 0] } },
+    "back_carry": { "bone": "spine_03", "formula": { "from": "spine_03", "offset": [0, 0.16, 0] } }
+  },
+  "clips": {
+    "rest": { "seconds": 1.0, "loops": false, "plantsFeet": true },
+    "idle": { "seconds": 4.5, "loops": true, "plantsFeet": true },
+    "walk": { "seconds": 1.15, "loops": true, "plantsFeet": true, "speed": 1.35, "gait": "walk" },
+    "run": { "seconds": 0.55, "loops": true, "plantsFeet": true, "speed": 6.5, "gait": "gallop" },
+    "rear": { "seconds": 2.4, "loops": false, "plantsFeet": false },
+    "bite": { "seconds": 1.1, "loops": false, "plantsFeet": true },
+    "die": { "seconds": 2.2, "loops": false, "plantsFeet": false }
+  }
+}

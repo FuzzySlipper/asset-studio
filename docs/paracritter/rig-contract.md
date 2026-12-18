@@ -1,7 +1,7 @@
 # Paracritter Creature Rig Contract (`creature-v1`)
 
 > **Status:** Draft for Patch review (`#11905`, Workstream A of `#11829`).  
-> **Machine-readable contract files:** [`packages/paracritter-data/`](../../packages/paracritter-data/README.md) (`rig-contract.json`, `families.json`, `bone-maps.json`, `schemas/creature-manifest.schema.json`, `examples/*.json`).  
+> **Machine-readable contract files:** [`packages/paracritter-data/`](../../packages/paracritter-data/README.md) (`rig-contract.json`, `families.json`, `bone-maps.json`, `schemas/creature-manifest.schema.json`, `samples/*.manifest.json`).  
 > **Rule:** No downstream Paracritter workstream (`#11906`–`#11912`) freezes code against this contract until Patch has reviewed and accepted it.
 
 ---
@@ -294,9 +294,9 @@ Machine-readable tables live in [`packages/paracritter-data/bone-maps.json`](../
 
 ## 6. On-Paper Species Verification (Zero Special Cases)
 
-Four diverse species — spanning **three distinct limb/foot styles** plus a **winged quadruped** — are fully described under `quad-v1` with **zero special cases** in [`packages/paracritter-data/examples/`](../../packages/paracritter-data/examples/):
+Four diverse species — spanning **three distinct limb/foot styles** plus a **winged quadruped** — are fully described under `quad-v1` with **zero special cases** in [`packages/paracritter-data/samples/`](../../packages/paracritter-data/samples/):
 
-| Property | **Wolf** ([`wolf.quad-v1.example.json`](../../packages/paracritter-data/examples/wolf.quad-v1.example.json)) | **Horse** ([`horse.quad-v1.example.json`](../../packages/paracritter-data/examples/horse.quad-v1.example.json)) | **Bear** ([`bear.quad-v1.example.json`](../../packages/paracritter-data/examples/bear.quad-v1.example.json)) | **Dragon** ([`dragon.quad-v1.example.json`](../../packages/paracritter-data/examples/dragon.quad-v1.example.json)) |
+| Property | **Wolf** ([`wolf.quad-v1.manifest.json`](../../packages/paracritter-data/samples/wolf.quad-v1.manifest.json)) | **Horse** ([`horse.quad-v1.manifest.json`](../../packages/paracritter-data/samples/horse.quad-v1.manifest.json)) | **Bear** ([`bear.quad-v1.manifest.json`](../../packages/paracritter-data/samples/bear.quad-v1.manifest.json)) | **Dragon** ([`dragon.quad-v1.manifest.json`](../../packages/paracritter-data/samples/dragon.quad-v1.manifest.json)) |
 |---|---|---|---|---|
 | **Family / Foot Style** | `quad-v1` / **digitigrade** | `quad-v1` / **unguligrade** | `quad-v1` / **plantigrade** | `quad-v1` / **digitigrade + wings** |
 | **Declared Chains** | `spine: 3, neck: 2, tail: 8, ear: 1` | `spine: 3, neck: 2, tail: 10, ear: 1` | `spine: 3, neck: 2, tail: 2, ear: 1` | `spine: 3, neck: 3, tail: 6, wingDigits: 4` |

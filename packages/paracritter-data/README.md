@@ -12,7 +12,7 @@ This directory contains **pure contract data and JSON schemas** (no runtime code
 | [`families.json`](./families.json) | `paracritter-families/1` | Versioned body-plan family profiles (`quad-v1`, `avian-v1`, `flyer-v1`, `serpent-v1`, `arachnid-v1`, `tripod-v1`, `polypod-v1`). |
 | [`bone-maps.json`](./bone-maps.json) | `paracritter-bone-maps/1` | Machine-readable convention mappings (plus axis transforms, chain-resampling rules, and explicit unmapped lists) for all five surveyed conventions (`rusty-wandering`, `asset-pipeline-anymove`, `rusty-dagger-horse`, `mesh2motion`, `threejs-procedural-animals`). |
 | [`schemas/creature-manifest.schema.json`](./schemas/creature-manifest.schema.json) | JSON Schema 2020-12 | Formal schema for `paracritter-manifest/1`, a backwards-compatible superset of Rusty Engine / `rusty-wandering`'s `CreatureManifest`. |
-| [`examples/`](./examples/) | `paracritter-manifest/1` | Worked on-paper species contract examples: digitigrade wolf, unguligrade horse (with hoof bone & full tack/rider anchors), plantigrade bear, and winged quadruped dragon. |
+| [`samples/`](./samples/) | `paracritter-manifest/1` | Worked on-paper species contract manifests: digitigrade wolf, unguligrade horse (with hoof bone & full tack/rider anchors), plantigrade bear, and winged quadruped dragon. |
 
 ## Specification
 

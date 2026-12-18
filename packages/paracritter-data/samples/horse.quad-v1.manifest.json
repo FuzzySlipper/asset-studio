@@ -1,0 +1,93 @@
+{
+  "schema": "paracritter-manifest/1",
+  "contractVersion": "creature-v1",
+  "species": "horse",
+  "family": "quad-v1",
+  "rigProfile": "quad-v1",
+  "conformance": "conformant",
+  "axes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters" },
+  "restPose": { "grounded": true, "facing": "+Z", "jawState": "closed", "wingState": "none" },
+  "footStyle": { "front": "unguligrade", "hind": "unguligrade", "posture": "parasagittal", "plantRestHind": false },
+  "body": {
+    "hindMetres": -0.46,
+    "foreMetres": 0.78,
+    "supportHeightMetres": 1.18,
+    "meanLegLengthMetres": 1.14,
+    "shoulderHeightMetres": 1.63,
+    "bodyLengthMetres": 1.70
+  },
+  "chains": {
+    "spine": 3,
+    "neck": 2,
+    "tail": 10,
+    "ear": 1
+  },
+  "optionalJoints": [
+    "front_scapula_l", "front_scapula_r",
+    "front_hoof_l", "front_hoof_r",
+    "hind_hoof_l", "hind_hoof_r",
+    "jaw",
+    "ear_01_l", "ear_01_r",
+    "eye_l", "eye_r"
+  ],
+  "legs": [
+    ["front_forearm_l", "front_metacarpus_l", "front_paw_l"],
+    ["front_forearm_r", "front_metacarpus_r", "front_paw_r"],
+    ["hind_shin_l", "hind_metatarsus_l", "hind_paw_l"],
+    ["hind_shin_r", "hind_metatarsus_r", "hind_paw_r"]
+  ],
+  "ikLegs": [
+    {
+      "id": "fl", "side": "l", "kind": "fore", "footStyle": "unguligrade",
+      "bakerChain": ["front_scapula_l", "front_upperarm_l", "front_forearm_l", "front_metacarpus_l", "front_paw_l", "front_hoof_l", "front_toe_tip_l"],
+      "runtimeIk": { "chain": ["front_forearm_l", "front_metacarpus_l", "front_paw_l"], "bendJoint": "carpus", "poleDirection": [0, 0, 1] },
+      "restContactMetres": [0.125, 0.0, 0.78]
+    },
+    {
+      "id": "fr", "side": "r", "kind": "fore", "footStyle": "unguligrade",
+      "bakerChain": ["front_scapula_r", "front_upperarm_r", "front_forearm_r", "front_metacarpus_r", "front_paw_r", "front_hoof_r", "front_toe_tip_r"],
+      "runtimeIk": { "chain": ["front_forearm_r", "front_metacarpus_r", "front_paw_r"], "bendJoint": "carpus", "poleDirection": [0, 0, 1] },
+      "restContactMetres": [-0.125, 0.0, 0.78]
+    },
+    {
+      "id": "hl", "side": "l", "kind": "hind", "footStyle": "unguligrade",
+      "bakerChain": ["hind_thigh_l", "hind_shin_l", "hind_metatarsus_l", "hind_paw_l", "hind_hoof_l", "hind_toe_tip_l"],
+      "runtimeIk": { "chain": ["hind_shin_l", "hind_metatarsus_l", "hind_paw_l"], "bendJoint": "hock", "poleDirection": [0, 0, -1] },
+      "restContactMetres": [0.12, 0.0, -0.46]
+    },
+    {
+      "id": "hr", "side": "r", "kind": "hind", "footStyle": "unguligrade",
+      "bakerChain": ["hind_thigh_r", "hind_shin_r", "hind_metatarsus_r", "hind_paw_r", "hind_hoof_r", "hind_toe_tip_r"],
+      "runtimeIk": { "chain": ["hind_shin_r", "hind_metatarsus_r", "hind_paw_r"], "bendJoint": "hock", "poleDirection": [0, 0, -1] },
+      "restContactMetres": [-0.12, 0.0, -0.46]
+    }
+  ],
+  "anchors": {
+    "saddle": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.5, "offset": [0, 0.21, 0] } },
+    "rider_seat": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.45, "offset": [0, 0.33, 0] } },
+    "stirrup_l": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.55, "offset": [0.30, -0.40, 0] } },
+    "stirrup_r": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.55, "offset": [-0.30, -0.40, 0] } },
+    "bit_l": { "bone": "head", "formula": { "from": "jaw", "to": "jaw_tip", "t": 0.76, "offset": [0.047, 0, 0] } },
+    "bit_r": { "bone": "head", "formula": { "from": "jaw", "to": "jaw_tip", "t": 0.76, "offset": [-0.047, 0, 0] } },
+    "rein_hand_l": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.45, "offset": [0.09, 0.31, 0.36] } },
+    "rein_hand_r": { "bone": "spine_03", "formula": { "from": "spine_03", "to": "chest", "t": 0.45, "offset": [-0.09, 0.31, 0.36] } },
+    "bridle": { "bone": "head", "formula": { "from": "head", "to": "head_tip", "t": 0.5, "offset": [0, 0, 0] } },
+    "harness": { "bone": "chest", "formula": { "from": "chest", "to": "neck_01", "t": 0.5, "offset": [0, -0.15, 0.22] } },
+    "cart_shaft_l": { "bone": "chest", "formula": { "from": "chest", "offset": [0.42, -0.25, 0.05] } },
+    "cart_shaft_r": { "bone": "chest", "formula": { "from": "chest", "offset": [-0.42, -0.25, 0.05] } },
+    "saddlebags": { "bone": "spine_02", "formula": { "from": "spine_02", "offset": [0, 0.14, -0.12] } },
+    "barding": { "bone": "chest", "formula": { "from": "chest", "offset": [0, 0.0, 0.12] } }
+  },
+  "clips": {
+    "rest": { "seconds": 1.0, "loops": false, "plantsFeet": true },
+    "idle": { "seconds": 4.0, "loops": true, "plantsFeet": true },
+    "walk": { "seconds": 1.05, "loops": true, "plantsFeet": true, "speed": 1.5, "gait": "walk" },
+    "trot": { "seconds": 0.71, "loops": true, "plantsFeet": true, "speed": 3.6, "gait": "trot" },
+    "canter": { "seconds": 0.56, "loops": true, "plantsFeet": true, "speed": 6.2, "gait": "canter" },
+    "gallop": { "seconds": 0.46, "loops": true, "plantsFeet": true, "speed": 13.0, "gait": "gallop" },
+    "graze": { "seconds": 3.5, "loops": true, "plantsFeet": true },
+    "lie": { "seconds": 2.4, "loops": false, "plantsFeet": false },
+    "kick": { "seconds": 1.0, "loops": false, "plantsFeet": false },
+    "die": { "seconds": 2.2, "loops": false, "plantsFeet": false }
+  }
+}
