@@ -139,6 +139,16 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
     return { resolved, exists: fs.existsSync(resolved) };
   };
 
+  const isParacritterManifestJson = (filePath: string): boolean => {
+    if (!/\.json$/i.test(filePath) || /\.adopted\.json$/i.test(filePath)) return false;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Record<string, unknown>;
+      return parsed?.schema === 'paracritter-manifest/1';
+    } catch {
+      return false;
+    }
+  };
+
   if (/\.adopted\.json$/i.test(abs)) {
     bundlePath = abs;
     conformanceHint = 'adopted';
@@ -177,14 +187,16 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
         if (clipRef?.exists) extraClipPaths.push(clipRef.resolved);
       }
     }
-  } else if (/\.manifest\.json$/i.test(abs)) {
+  } else if (/\.manifest\.json$/i.test(abs) || isParacritterManifestJson(abs)) {
     const manifestObj = JSON.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown>;
     const manifestDir = path.dirname(abs);
     const declaredConformance =
       manifestObj.conformance === 'conformant' || manifestObj.conformance === 'adopted'
         ? manifestObj.conformance
         : undefined;
-    const exactStemGlb = abs.replace(/\.manifest\.json$/i, '.glb');
+    const exactStemGlb = /\.manifest\.json$/i.test(abs)
+      ? abs.replace(/\.manifest\.json$/i, '.glb')
+      : abs.replace(/\.json$/i, '.glb');
     const renamedAdoptionGlb = /\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i.test(abs)
       ? abs.replace(/\.(paracritter(-\d+)?|adopted)\.manifest\.json$/i, '.glb')
       : null;
@@ -223,7 +235,17 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
       }
     }
 
-    if (declaredConformance === 'adopted') {
+    // Honor an explicit exported `glbPath` first for both adopted and conformant manifests so
+    // extensionless (`--out outfitted`) or separately named (`--manifest-out ...`) tack/convert
+    // manifests always reopen the exact exported GLB (R11911-9).
+    const recordedExported = parseFileRef(manifestObj.glbPath, manifestDir);
+    if (recordedExported) {
+      if (recordedExported.exists) {
+        glbPath = recordedExported.resolved;
+      } else {
+        throw new Error(`Recorded glbPath for manifest ${abs} was not found: ${recordedExported.resolved}`);
+      }
+    } else if (declaredConformance === 'adopted') {
       // Adopted manifests with a recorded sourceGlb association must resolve through those
       // recorded associations and fail explicitly if missing — never silently falling back
       // to filename guessing (e.g. a decoy `<species>.adopted.glb`). Name-based discovery is
@@ -248,17 +270,10 @@ function resolveCreatureInput(inputPath: string, params: Record<string, unknown>
         throw new Error(`Could not locate companion .glb beside manifest ${abs}`);
       }
     } else {
-      // Conformant / legacy manifests honor recorded `glbPath` / `sourceGlb` strictly when present,
+      // Conformant / legacy manifests honor recorded `sourceGlb` strictly when present,
       // and fall back to name-based discovery when no explicit path is recorded.
-      const recordedExported = parseFileRef(manifestObj.glbPath, manifestDir);
       const recordedSource = parseFileRef(manifestObj.sourceGlb, manifestDir);
-      if (recordedExported) {
-        if (recordedExported.exists) {
-          glbPath = recordedExported.resolved;
-        } else {
-          throw new Error(`Recorded glbPath for manifest ${abs} was not found: ${recordedExported.resolved}`);
-        }
-      } else if (recordedSource) {
+      if (recordedSource) {
         if (recordedSource.exists) {
           glbPath = recordedSource.resolved;
         } else {
@@ -995,11 +1010,23 @@ export async function handleParacritter(
             outBytes = glbOut.byteLength;
           }
 
-          const cleanManifest = {
+          const cleanManifest: Record<string, unknown> = {
             ...critter.manifest,
             species: adopted.species,
           };
           if (manifestOut) {
+            const relFromManifest = (targetAbs: string): string =>
+              path.relative(path.dirname(manifestOut), targetAbs) || path.basename(targetAbs);
+            // Record the actual exported GLB (or source GLB if manifest-only) so the sidecar can
+            // reopen extensionless (`--out outfitted`) and separately named (`--manifest-out`) exports (R11911-9).
+            if (outPath) {
+              cleanManifest.glbPath = relFromManifest(outPath);
+            } else {
+              cleanManifest.sourceGlb = relFromManifest(glbAbs);
+            }
+            if (typeof params.boneMap === 'string' && params.boneMap.trim()) {
+              cleanManifest.boneMapPath = relFromManifest(path.resolve(params.boneMap.trim()));
+            }
             fs.mkdirSync(path.dirname(manifestOut), { recursive: true });
             fs.writeFileSync(manifestOut, JSON.stringify(cleanManifest, null, 2) + '\n', 'utf-8');
           }

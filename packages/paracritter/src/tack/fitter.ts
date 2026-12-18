@@ -334,7 +334,11 @@ export function mountTackPiece(ctx: MountTackContext): TackEquipResult {
     mesh.userData.tackSlot = slot;
     mesh.userData.tackId = pieceId;
     meshes.push(mesh);
-    boneSet.add(part.boneName);
+    if (part.boneNames && part.boneNames.length > 0) {
+      for (const bn of part.boneNames) boneSet.add(bn);
+    } else {
+      boneSet.add(part.boneName);
+    }
     if (part.clearanceAppliedM > maxClearance) maxClearance = part.clearanceAppliedM;
 
     if (part.skinned) {

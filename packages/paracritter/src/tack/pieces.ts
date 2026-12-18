@@ -50,6 +50,8 @@ export interface BuiltTackPart {
   material: MeshStandardMaterial;
   /** Target actual bone name in `rig.bonesByName` (for rigid parts). */
   boneName: string;
+  /** Optional full list of owning bones for multi-bone skinned parts (e.g., independent left/right reins). */
+  boneNames?: readonly string[];
   /** When `true`, `geometry` already carries `skinIndex`/`skinWeight` attributes bound to `rig.skeleton`. */
   skinned?: boolean;
   /** Maximum clearance displacement applied to this part (metres). */
@@ -493,8 +495,10 @@ function buildSkinnedReinsPart(
   const handRAnchor = ctx.morph.anchors.rein_hand_r;
   if (!bitLAnchor || !bitRAnchor || !handLAnchor || !handRAnchor) return null;
 
-  const headBoneIdx = resolveActualBoneIndex(ctx.rig, bitLAnchor.bone, ctx.boneMap);
-  const handBoneIdx = resolveActualBoneIndex(ctx.rig, handLAnchor.bone, ctx.boneMap);
+  const bitLBoneIdx = resolveActualBoneIndex(ctx.rig, bitLAnchor.bone, ctx.boneMap);
+  const handLBoneIdx = resolveActualBoneIndex(ctx.rig, handLAnchor.bone, ctx.boneMap);
+  const bitRBoneIdx = resolveActualBoneIndex(ctx.rig, bitRAnchor.bone, ctx.boneMap);
+  const handRBoneIdx = resolveActualBoneIndex(ctx.rig, handRAnchor.bone, ctx.boneMap);
   const leftSign = ctx.restPose.facing === '-Z' ? -1 : 1;
   const H = Math.max(ctx.morph.bounds.heightM, 0.25);
   const neckClear = Math.max(0.06, Math.min(0.16, H * 0.072));
@@ -507,7 +511,12 @@ function buildSkinnedReinsPart(
   const handL = v3(handLAnchor.worldPosition);
   const handR = v3(handRAnchor.worldPosition);
 
-  const buildOneRein = (start: Vector3, end: Vector3, sideSign: number): BufferGeometry => {
+  const buildOneRein = (
+    start: Vector3,
+    end: Vector3,
+    sideSign: number,
+    skinBones: [number, number],
+  ): BufferGeometry => {
     const steps = 14;
     const pts: Vector3[] = [];
     const radii: [number, number][] = [];
@@ -549,13 +558,14 @@ function buildSkinnedReinsPart(
       closedLoop: false,
       capEnds: true,
       upHint: new Vector3(0, 1, 0),
-      skinBones: [headBoneIdx, handBoneIdx],
+      skinBones,
       skinT,
     });
   };
 
-  const leftGeom = buildOneRein(bitL, handL, leftSign);
-  const rightGeom = buildOneRein(bitR, handR, -leftSign);
+  // Weight each rein with its own bit and hand anchor bones so independent anchor parents track accurately (R11911-8).
+  const leftGeom = buildOneRein(bitL, handL, leftSign, [bitLBoneIdx, handLBoneIdx]);
+  const rightGeom = buildOneRein(bitR, handR, -leftSign, [bitRBoneIdx, handRBoneIdx]);
   const merged = mergeGeometries([leftGeom, rightGeom]);
   leftGeom.dispose();
   rightGeom.dispose();
@@ -569,12 +579,15 @@ function buildSkinnedReinsPart(
     nearest: ctx.nearest,
   });
 
+  const reinBones = [...new Set([bitLAnchor.bone, bitRAnchor.bone, handLAnchor.bone, handRAnchor.bone])];
+
   return {
     part: {
       name: `tack.${ctx.pieceId}.reins`,
       geometry: merged,
       material: mat,
       boneName: handLAnchor.bone,
+      boneNames: reinBones,
       skinned: true,
       clearanceAppliedM: 0.032,
     },

@@ -1238,7 +1238,43 @@ describe('Paracritter F: tack & anatomy slots (#11911)', () => {
       expect(animNames).toContain('TrotExtra');
       expect(tackRes.manifest.clips.trotextra).toBeDefined();
 
-      // 2. Explicit out === manifestOut collision must fail before writing either artifact
+      // 2. Reopen extensionless `outfitted.manifest.json` directly in paracritter.tack (R11911-9)
+      const writtenManifestJson = JSON.parse(fs.readFileSync(tackRes.manifestOut, 'utf8')) as {
+        glbPath?: string;
+      };
+      expect(writtenManifestJson.glbPath).toBe('outfitted');
+      const reopenedOut = path.join(tmpDir, 'reopened.glb');
+      const reopenRes = (await handleParacritter('paracritter.tack', {
+        creaturePath: tackRes.manifestOut,
+        equip: 'collar',
+        out: reopenedOut,
+      })) as { ok: boolean; out: string; manifest: { clips: Record<string, unknown> } };
+      expect(reopenRes.ok).toBe(true);
+      expect(fs.existsSync(reopenedOut)).toBe(true);
+      expect(reopenRes.manifest.clips.trotextra).toBeDefined();
+
+      // 3. Separately named --manifest-out in another directory records relative glbPath & reopens cleanly (R11911-9)
+      const sepGlbOut = path.join(tmpDir, 'exports', 'mounted_horse.glb');
+      const sepManifestOut = path.join(tmpDir, 'meta', 'horse_custom.json');
+      const sepRes = (await handleParacritter('paracritter.tack', {
+        creaturePath: adoptRes.outBundle,
+        equip: 'saddle,bridle',
+        out: sepGlbOut,
+        manifestOut: sepManifestOut,
+      })) as { ok: boolean; out: string; manifestOut: string };
+      expect(sepRes.ok).toBe(true);
+      const sepManifestJson = JSON.parse(fs.readFileSync(sepManifestOut, 'utf8')) as {
+        glbPath?: string;
+      };
+      expect(sepManifestJson.glbPath).toBe(path.relative(path.dirname(sepManifestOut), sepGlbOut));
+      const sepReopen = (await handleParacritter('paracritter.tack', {
+        creaturePath: sepManifestOut,
+        equip: 'collar',
+      })) as { ok: boolean; manifest: { clips: Record<string, unknown> } };
+      expect(sepReopen.ok).toBe(true);
+      expect(sepReopen.manifest.clips.trotextra).toBeDefined();
+
+      // 4. Explicit out === manifestOut collision must fail before writing either artifact
       const collidePath = path.join(tmpDir, 'collide.glb');
       await expect(
         handleParacritter('paracritter.tack', {
@@ -1251,6 +1287,66 @@ describe('Paracritter F: tack & anatomy slots (#11911)', () => {
       expect(fs.existsSync(collidePath)).toBe(false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('weights left and right reins independently to their own bit and hand anchor parent bones (R11911-8)', () => {
+    const basePack = makeQuadUngulatePack('split-rein-parents-quad');
+    const customId = registerTemp({
+      ...basePack,
+      anchors: {
+        ...(basePack.anchors ?? {}),
+        bit_l: { bone: 'head', formula: { from: 'head', to: 'snout_tip', t: 0.72, offset: [0.09, -0.02, 0] } },
+        bit_r: { bone: 'neck_01', formula: { from: 'head', to: 'snout_tip', t: 0.72, offset: [-0.09, -0.02, 0] } },
+        rein_hand_l: { bone: 'spine_01', formula: { from: 'chest', offset: [0.10, 0.42, 0.04] } },
+        rein_hand_r: { bone: 'chest', formula: { from: 'chest', offset: [-0.10, 0.42, 0.04] } },
+      },
+    });
+    const critter = createCritter({ species: customId });
+    try {
+      const bridleRes = critter.equipTack({ slot: 'bridle' });
+      expect(bridleRes.ok).toBe(true);
+      expect(bridleRes.piece!.boneNames).toEqual(
+        expect.arrayContaining(['head', 'neck_01', 'spine_01', 'chest']),
+      );
+
+      // Sample mid-run where spine_01, chest, neck_01, and head rotate independently
+      expect(critter.sampleClip('run', 0.15)).toBe(true);
+      critter.root.updateMatrixWorld(true);
+      critter.rig.skeleton.update();
+
+      const bitLAnim = critter.getRiderAnchorWorld('bit_l')!;
+      const bitRAnim = critter.getRiderAnchorWorld('bit_r')!;
+      const handLAnim = critter.getRiderAnchorWorld('rein_hand_l')!;
+      const handRAnim = critter.getRiderAnchorWorld('rein_hand_r')!;
+
+      // Sanity check that the distinct parent bones actually separated in world space
+      const mirroredHandL = new Vector3(-handLAnim.x, handLAnim.y, handLAnim.z);
+      expect(mirroredHandL.distanceTo(handRAnim)).toBeGreaterThan(0.015);
+
+      const reinsMesh = bridleRes.piece!.meshes.find((m) => m.name.endsWith('.reins')) as SkinnedMesh;
+      expect(reinsMesh).toBeDefined();
+      const rPos = reinsMesh.geometry.getAttribute('position') as BufferAttribute;
+      const vTmp = new Vector3();
+      let minBitL = Infinity;
+      let minBitR = Infinity;
+      let minHandL = Infinity;
+      let minHandR = Infinity;
+      for (let i = 0; i < rPos.count; i++) {
+        vTmp.fromBufferAttribute(rPos, i);
+        reinsMesh.applyBoneTransform(i, vTmp);
+        vTmp.applyMatrix4(reinsMesh.matrixWorld);
+        minBitL = Math.min(minBitL, vTmp.distanceTo(bitLAnim));
+        minBitR = Math.min(minBitR, vTmp.distanceTo(bitRAnim));
+        minHandL = Math.min(minHandL, vTmp.distanceTo(handLAnim));
+        minHandR = Math.min(minHandR, vTmp.distanceTo(handRAnim));
+      }
+      expect(minBitL).toBeLessThan(0.005);
+      expect(minBitR).toBeLessThan(0.005);
+      expect(minHandL).toBeLessThan(0.005);
+      expect(minHandR).toBeLessThan(0.005);
+    } finally {
+      critter.dispose();
     }
   });
 });
