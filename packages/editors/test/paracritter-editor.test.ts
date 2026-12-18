@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   AnimationClip,
   DataTexture,
@@ -852,6 +852,69 @@ describe('Paracritter Editor & zero-server embed bundle (#11912)', () => {
       expect(countDiffChannels(plain32)).toBeGreaterThan(200);
       ctrl.rerollUnlocked();
       expect(countDiffChannels(plain32)).toBeGreaterThan(200);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  it('retains the composed coat map during rapid proportion drags without synchronous atlas rebaking and coalesces the final rebake (R11912-9)', async () => {
+    const quadId = 'perf-drag-equid';
+    registeredForCleanup.push(quadId);
+
+    const ctrl = createParacritterEditorController({
+      packs: [packSpeciesPack(makeQuadSpeciesPack(quadId))],
+      species: quadId,
+    });
+
+    try {
+      // Load a 512x512 Stage 3 paint atlas and enable Striped + markings
+      const w = 512;
+      const h = 512;
+      const plain512 = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        plain512[i * 4] = 148;
+        plain512[i * 4 + 1] = 104;
+        plain512[i * 4 + 2] = 68;
+        plain512[i * 4 + 3] = 255;
+      }
+      ctrl.setBasePaintRgba(plain512, w, h);
+      ctrl.setParam('coat.pattern', 'striped');
+      ctrl.setMarkings({ blaze: 0.7, socks: 0.6, dorsalStripe: 0.5 });
+
+      const critter = ctrl.getCritter()!;
+      const matBefore = critter.meshes['body.skin'].material as MeshStandardMaterial;
+      const composedTexBefore = matBefore.map as DataTexture;
+      expect(composedTexBefore).not.toBeNull();
+
+      const bakeSpy = vi.spyOn(critter, 'bakePatternTexture');
+      bakeSpy.mockClear();
+
+      // Five rapid proportion edits must NOT synchronously rebake the 512x512 atlas,
+      // must keep the composed texture bound on every edit, and must remain fast.
+      const t0 = performance.now();
+      for (const girth of [1.05, 1.1, 1.15, 1.2, 1.25]) {
+        ctrl.setParam('frame.barrelGirth', girth);
+        const curMat = critter.meshes['body.skin'].material as MeshStandardMaterial;
+        expect(curMat.map).toBe(composedTexBefore);
+      }
+      const elapsedMs = performance.now() - t0;
+      expect(bakeSpy).toHaveBeenCalledTimes(0);
+      expect(elapsedMs).toBeLessThan(150);
+
+      // Debounced coalesced rebake fires ONCE after interaction pauses and updates the texture for the final warp
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(bakeSpy).toHaveBeenCalledTimes(1);
+      const matAfterDebounce = critter.meshes['body.skin'].material as MeshStandardMaterial;
+      expect(matAfterDebounce.map).not.toBeNull();
+      expect(matAfterDebounce.map).not.toBe(composedTexBefore);
+
+      // Immediate flush on pointer-up (`change` -> flushCoatPreview) triggers 1 rebake and clears pending state
+      bakeSpy.mockClear();
+      ctrl.setParam('frame.barrelGirth', 0.9);
+      expect(bakeSpy).toHaveBeenCalledTimes(0);
+      expect(ctrl.flushCoatPreview()).toBe(true);
+      expect(bakeSpy).toHaveBeenCalledTimes(1);
+      expect(ctrl.flushCoatPreview()).toBe(false);
     } finally {
       ctrl.dispose();
     }

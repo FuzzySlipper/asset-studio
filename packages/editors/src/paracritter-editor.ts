@@ -113,6 +113,8 @@ export interface ParacritterEditorController {
   getMarkings(): CoatMarkingOverlays;
   setMarkings(patch: Partial<CoatMarkingOverlays>): void;
   refreshCoatPreview(): void;
+  /** Flush any coalesced deferred coat-pattern rebake scheduled during proportion slider drags. */
+  flushCoatPreview(): boolean;
   setBasePaintPng(pngBytes: Uint8Array, options?: { sampler?: CritterTextureSamplerMode }): void;
   setBasePaintRgba(
     rgba: Uint8Array | Uint8ClampedArray,
@@ -256,6 +258,18 @@ export function createParacritterEditorController(
     hooks?.onStateChanged?.();
   };
 
+  let pendingPatternRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let coatPatternRefreshPending = false;
+  const COAT_REFRESH_DEBOUNCE_MS = 90;
+
+  const cancelPendingCoatPatternRefresh = () => {
+    if (pendingPatternRefreshTimer !== null) {
+      clearTimeout(pendingPatternRefreshTimer);
+      pendingPatternRefreshTimer = null;
+    }
+    coatPatternRefreshPending = false;
+  };
+
   const hasActiveCoatPatternOrMarkings = (): boolean => {
     if (!critter) return false;
     const p = critter.params;
@@ -267,6 +281,7 @@ export function createParacritterEditorController(
   };
 
   const applyCoatPatternIfActive = () => {
+    cancelPendingCoatPatternRefresh();
     if (!critter) return;
     if (hasActiveCoatPatternOrMarkings()) {
       const base = critter.getBasePaint();
@@ -297,6 +312,21 @@ export function createParacritterEditorController(
         }
       }
     }
+  };
+
+  const scheduleCoatPatternRefresh = () => {
+    if (!critter || !hasActiveCoatPatternOrMarkings()) return;
+    coatPatternRefreshPending = true;
+    if (pendingPatternRefreshTimer !== null) {
+      clearTimeout(pendingPatternRefreshTimer);
+    }
+    pendingPatternRefreshTimer = setTimeout(() => {
+      pendingPatternRefreshTimer = null;
+      if (!critter || !coatPatternRefreshPending) return;
+      coatPatternRefreshPending = false;
+      applyCoatPatternIfActive();
+      hooks?.onStateChanged?.();
+    }, COAT_REFRESH_DEBOUNCE_MS);
   };
 
   const rebuildForRecipe = (nextRecipe: CritterRecipe): CritterModel => {
@@ -395,17 +425,20 @@ export function createParacritterEditorController(
         }
         return;
       }
-      recipe = setRecipeOverride(recipe, id, value);
-      critter.set(id, value);
-      if (
-        hasActiveCoatPatternOrMarkings() ||
+      const isCoatParam =
         id.startsWith('coat.pattern') ||
         id === 'coat.countershading' ||
         id === 'coat.tint' ||
         id === 'coat.secondaryColor' ||
-        id === 'coat.markingColor'
-      ) {
+        id === 'coat.markingColor';
+      recipe = setRecipeOverride(recipe, id, value);
+      critter.set(id, value);
+      if (isCoatParam) {
         applyCoatPatternIfActive();
+      } else if (hasActiveCoatPatternOrMarkings()) {
+        // R11912-9: critter.refitSameSpecies already preserves the active composed coat map on
+        // body.skin during slider drags without blocking the UI thread; coalesce the 3D-space rebake.
+        scheduleCoatPatternRefresh();
       }
       emitChange();
     },
@@ -432,7 +465,11 @@ export function createParacritterEditorController(
       }
       recipe = nextRec;
       critter.update(patch);
-      if (touchPattern || hasActiveCoatPatternOrMarkings()) applyCoatPatternIfActive();
+      if (touchPattern) {
+        applyCoatPatternIfActive();
+      } else if (hasActiveCoatPatternOrMarkings()) {
+        scheduleCoatPatternRefresh();
+      }
       emitChange();
     },
 
@@ -461,8 +498,10 @@ export function createParacritterEditorController(
         entropy: (rerollCounter * 0x9e3779b1) >>> 0,
       });
       critter.applyRecipe(recipe);
-      if (stream === 'color' || stream === 'pattern' || hasActiveCoatPatternOrMarkings()) {
+      if (stream === 'color' || stream === 'pattern') {
         applyCoatPatternIfActive();
+      } else if (hasActiveCoatPatternOrMarkings()) {
+        scheduleCoatPatternRefresh();
       }
       emitChange();
       return structuredClone(recipe);
@@ -475,8 +514,10 @@ export function createParacritterEditorController(
         entropy: (rerollCounter * 0x85ebca77) >>> 0,
       });
       critter.applyRecipe(recipe);
-      if (!recipe.locks.streams.color || !recipe.locks.streams.pattern || hasActiveCoatPatternOrMarkings()) {
+      if (!recipe.locks.streams.color || !recipe.locks.streams.pattern) {
         applyCoatPatternIfActive();
+      } else if (hasActiveCoatPatternOrMarkings()) {
+        scheduleCoatPatternRefresh();
       }
       emitChange();
       return structuredClone(recipe);
@@ -495,6 +536,13 @@ export function createParacritterEditorController(
     refreshCoatPreview() {
       applyCoatPatternIfActive();
       hooks?.onStateChanged?.();
+    },
+
+    flushCoatPreview() {
+      if (!coatPatternRefreshPending) return false;
+      applyCoatPatternIfActive();
+      hooks?.onStateChanged?.();
+      return true;
     },
 
     setBasePaintPng(pngBytes, paintOpts) {
@@ -700,6 +748,7 @@ export function createParacritterEditorController(
     },
 
     dispose() {
+      cancelPendingCoatPatternRefresh();
       if (critter) {
         critter.dispose();
         critter = null;
@@ -1378,6 +1427,7 @@ export function mountParacritterEditor(
 
   const captureCanvasBlob = async (type = 'image/png'): Promise<Blob | null> => {
     if (!renderer) return null;
+    controller.flushCoatPreview();
     renderer.render(scene, camera);
     return new Promise((resolve) => canvasEl.toBlob((b) => resolve(b), type));
   };
@@ -1618,6 +1668,10 @@ export function mountParacritterEditor(
 
   bodyEl.addEventListener('change', (ev) => {
     const el = ev.target as HTMLSelectElement;
+    if (el.getAttribute('data-param')) {
+      controller.flushCoatPreview();
+      return;
+    }
     if (el.getAttribute('data-el') === 'horn-style') {
       controller.setHornStyle(el.value as ParacritterHornStyle);
     } else if (el.getAttribute('data-el') === 'clip-select') {
