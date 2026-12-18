@@ -869,6 +869,7 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       };
     }
     geom.userData.critterRegions = renderRegions;
+    geom.userData.critterUvMap = uvMap;
     geom.userData.speciesId = pack.id;
     geom.computeBoundingSphere();
     geom.computeBoundingBox();

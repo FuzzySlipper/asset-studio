@@ -29,6 +29,7 @@ import {
   SkinnedMesh,
   Vector3,
   type AnimationAction,
+  type DataTexture,
   type Material,
   type Mesh,
 } from 'three';
@@ -41,6 +42,17 @@ import {
   type CreatureFamilyId,
   type FootStyleId,
 } from '@asset-studio/motion';
+import {
+  bakeCritterPatternRgba,
+  coatPatternConfigFromParams,
+  createCritterPatternPreviewTexture,
+  evaluateCritterPatternMasks,
+  type BakedCritterPatternResult,
+  type CoatMarkingOverlays,
+  type CoatPatternConfig,
+  type EvaluatedCritterPatternMasks,
+  type PatternBakeMode,
+} from './coat/index.js';
 import { exportCritterGLB, type CritterGLBExportOptions } from './export.js';
 import { getSpeciesKernel, type SpeciesKernel, type SpeciesKernelCapabilities } from './kernel/species-kernel.js';
 import type {
@@ -149,6 +161,30 @@ export interface CritterModel {
   // Guarded life controls (Layer 7: jaw, ears, tail, eyes — safe no-op on species lacking those joints)
   setLifeControls(patch: CritterLifePatch, options?: { mode?: 'fromRest' | 'additive' }): CritterLifeApplyResult;
   resetLifeControls(): void;
+
+  // Surface-space coat pattern masks & baked UV albedo (Layer 4: coatKit)
+  evaluatePatternMasks(options?: {
+    config?: Partial<CoatPatternConfig>;
+    markings?: CoatMarkingOverlays;
+    seed?: number;
+    smoothIters?: number;
+  }): EvaluatedCritterPatternMasks;
+  bakePatternTexture(options?: {
+    width?: number;
+    height?: number;
+    baseRgba?: Uint8Array | Uint8ClampedArray | null;
+    primaryColor?: string;
+    secondaryColor?: string;
+    markingColor?: string;
+    config?: Partial<CoatPatternConfig>;
+    markings?: CoatMarkingOverlays;
+    seed?: number;
+    mode?: PatternBakeMode;
+    gutterPx?: number;
+    flipV?: boolean;
+    blendStrength?: number;
+    applyPreview?: boolean;
+  }): BakedCritterPatternResult & { texture?: DataTexture };
 
   // Guarded bone & socket queries
   hasBone(boneName: string): boolean;
@@ -945,6 +981,86 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         boneMap: activeKernel.capabilities.boneMap,
         mode: 'fromRest',
       });
+    },
+
+    evaluatePatternMasks(patOpts = {}) {
+      const baseCfg = coatPatternConfigFromParams(params, {
+        seed: patOpts.seed ?? activeRecipe?.seeds.pattern ?? 1,
+        markings: patOpts.markings,
+      });
+      const cfg: CoatPatternConfig = {
+        ...baseCfg,
+        ...(patOpts.config ?? {}),
+        markings: patOpts.markings ?? patOpts.config?.markings ?? baseCfg.markings,
+      };
+      return evaluateCritterPatternMasks(
+        {
+          skinPositions: morph.skinPositions,
+          skinNormals: morph.skinNormals,
+          skinTri: morph.topology.skinTri,
+          regions: morph.topology.regions,
+          bounds: morph.bounds,
+          landmarks: morph.landmarks,
+          restPose: activeKernel.capabilities.restPose,
+        },
+        cfg,
+        { smoothIters: patOpts.smoothIters },
+      );
+    },
+
+    bakePatternTexture(bakeOpts = {}) {
+      const skinMesh = meshes['body.skin'];
+      const geom = skinMesh?.geometry;
+      const uvAttr = geom?.getAttribute('uv');
+      const idxAttr = geom?.getIndex();
+      const uvMap = geom?.userData?.critterUvMap as Uint16Array | Uint32Array | undefined;
+      if (!uvAttr || !idxAttr || !uvMap) {
+        throw new Error(`CritterModel "${activeKernel.id}" body mesh is missing UV/index/uvMap buffers for pattern baking`);
+      }
+      const baseCfg = coatPatternConfigFromParams(params, {
+        seed: bakeOpts.seed ?? activeRecipe?.seeds.pattern ?? 1,
+        markings: bakeOpts.markings,
+      });
+      const cfg: CoatPatternConfig = {
+        ...baseCfg,
+        ...(bakeOpts.config ?? {}),
+        markings: bakeOpts.markings ?? bakeOpts.config?.markings ?? baseCfg.markings,
+      };
+      const baked = bakeCritterPatternRgba({
+        width: bakeOpts.width ?? 512,
+        height: bakeOpts.height ?? 512,
+        baseRgba: bakeOpts.baseRgba ?? null,
+        primaryColor: bakeOpts.primaryColor ?? params['coat.tint'],
+        secondaryColor: bakeOpts.secondaryColor ?? params['coat.secondaryColor'],
+        markingColor: bakeOpts.markingColor ?? params['coat.markingColor'],
+        config: cfg,
+        skinPositions: morph.skinPositions,
+        skinNormals: morph.skinNormals,
+        skinTri: morph.topology.skinTri,
+        regions: morph.topology.regions,
+        uvMap,
+        uv: uvAttr.array as Float32Array,
+        tri: idxAttr.array as Uint16Array | Uint32Array,
+        bounds: morph.bounds,
+        landmarks: morph.landmarks,
+        restPose: activeKernel.capabilities.restPose,
+        mode: bakeOpts.mode ?? 'per-texel',
+        gutterPx: bakeOpts.gutterPx,
+        flipV: bakeOpts.flipV,
+        blendStrength: bakeOpts.blendStrength,
+      });
+      if (bakeOpts.applyPreview) {
+        const previewTex = createCritterPatternPreviewTexture(baked, {
+          sampler: activeKernel.capabilities.paint.sampler,
+          flipY: bakeOpts.flipV ?? false,
+        });
+        if (skinMesh.material instanceof MeshStandardMaterial) {
+          skinMesh.material.map = previewTex;
+          skinMesh.material.needsUpdate = true;
+        }
+        return { ...baked, texture: previewTex };
+      }
+      return baked;
     },
 
     hasBone(boneName) {

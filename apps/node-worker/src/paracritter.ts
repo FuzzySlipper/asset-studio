@@ -15,8 +15,10 @@ import {
   parseCustomBoneMap,
   registerSpeciesKernel,
   unregisterSpeciesKernel,
+  type CoatPatternId,
   type CreatureBoneMapAdapter,
   type CritterConformanceLevel,
+  type PatternBakeMode,
   type SourceCreatureManifest,
 } from '@asset-studio/paracritter';
 import {
@@ -32,6 +34,7 @@ export const PARACRITTER_METHODS = new Set([
   'paracritter.adopt',
   'paracritter.audit',
   'paracritter.convert',
+  'paracritter.pattern',
 ]);
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
@@ -700,6 +703,102 @@ export async function handleParacritter(
         issues: converted.after.audit.issues,
       },
       manifest: converted.manifest,
+    };
+  }
+
+  if (method === 'paracritter.pattern') {
+    const rawIn = String(params.creaturePath ?? params.glbPath ?? '');
+    if (!rawIn) throw new Error('paracritter.pattern: missing creaturePath');
+    const outRgbaPath = String(params.outRgbaPath ?? '');
+    if (!outRgbaPath) throw new Error('paracritter.pattern: missing outRgbaPath');
+    const width = Number(params.width ?? 512);
+    const height = Number(params.height ?? 512);
+    if (!(width > 0 && height > 0)) {
+      throw new Error(`paracritter.pattern: invalid texture dimensions ${width}x${height}`);
+    }
+
+    const resolved = resolveCreatureInput(rawIn, params);
+    const { abs: glbAbs, buffer: glbBuf } = readFileArrayBuffer(resolved.glbPath);
+    const baseRgbaPath = typeof params.baseRgbaPath === 'string' && params.baseRgbaPath.trim()
+      ? path.resolve(params.baseRgbaPath.trim())
+      : null;
+    const baseRgba = baseRgbaPath && fs.existsSync(baseRgbaPath)
+      ? new Uint8Array(fs.readFileSync(baseRgbaPath))
+      : null;
+
+    const patternId = String(params.pattern ?? 'spotted') as CoatPatternId;
+    const secondaryColor = typeof params.secondaryColor === 'string' && params.secondaryColor.trim()
+      ? params.secondaryColor.trim()
+      : '#e2d7c5';
+    const markingColor = typeof params.markingColor === 'string' && params.markingColor.trim()
+      ? params.markingColor.trim()
+      : '#3b2d24';
+    const primaryColor = typeof params.primaryColor === 'string' && params.primaryColor.trim()
+      ? params.primaryColor.trim()
+      : '#b89c7a';
+    const mode: PatternBakeMode = params.mode === 'per-vertex' ? 'per-vertex' : 'per-texel';
+
+    const baked = await withSilentStdout(async () => {
+      const adopted = await adoptCreatureGlb(glbBuf, {
+        sourceLabel: path.basename(glbAbs),
+        species: resolved.speciesHint,
+        adapter: resolved.adapter,
+        boneMap: resolved.boneMap,
+        sourceManifest: resolved.sourceManifest,
+      });
+      const tempId = `__pattern_bake_${adopted.species}_${Date.now()}`;
+      const kernel = createSpeciesKernel({ ...adopted.pack, id: tempId });
+      registerSpeciesKernel(kernel);
+      try {
+        const critter = createCritter({ species: tempId });
+        try {
+          return critter.bakePatternTexture({
+            width,
+            height,
+            baseRgba,
+            primaryColor,
+            secondaryColor,
+            markingColor,
+            mode,
+            gutterPx: typeof params.gutterPx === 'number' ? params.gutterPx : 3,
+            blendStrength: typeof params.blendStrength === 'number' ? params.blendStrength : 1.0,
+            seed: typeof params.seed === 'number' ? params.seed : 1,
+            config: {
+              pattern: patternId,
+              patternScale: typeof params.patternScale === 'number' ? params.patternScale : 1.0,
+              patternCoverage: typeof params.patternCoverage === 'number' ? params.patternCoverage : 0.45,
+              patternSoftness: typeof params.patternSoftness === 'number' ? params.patternSoftness : 0.35,
+              countershading: typeof params.countershading === 'number' ? params.countershading : 0.35,
+            },
+            markings: {
+              blaze: typeof params.blaze === 'number' ? params.blaze : 0,
+              socks: typeof params.socks === 'number' ? params.socks : 0,
+              dorsalStripe: typeof params.dorsalStripe === 'number' ? params.dorsalStripe : 0,
+            },
+          });
+        } finally {
+          critter.dispose();
+        }
+      } finally {
+        unregisterSpeciesKernel(tempId);
+      }
+    });
+
+    const outAbs = path.resolve(outRgbaPath);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    fs.writeFileSync(outAbs, Buffer.from(baked.rgba));
+
+    return {
+      ok: true,
+      width: baked.width,
+      height: baked.height,
+      mode: baked.mode,
+      pattern: patternId,
+      featureCount: baked.featureCount,
+      coveredTexels: baked.coveredTexels,
+      patternedTexels: baked.patternedTexels,
+      dilatedTexels: baked.dilatedTexels,
+      sourceGlb: glbAbs,
     };
   }
 

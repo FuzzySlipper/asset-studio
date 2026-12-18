@@ -3,13 +3,18 @@ import { Color, DataTexture, MeshStandardMaterial, RGBAFormat, UnsignedByteType,
 import {
   attachGrownPiecesToSpeciesPack,
   buildProportionWarps,
+  buildVertexNeighbors,
   composeWarps,
   createCritter,
   createSpeciesKernel,
+  distPolyline,
   evaluateSpeciesVariety,
+  featureDistance,
   listSpeciesKernels,
   packSpeciesPack,
+  poissonFeatures,
   registerSpeciesKernel,
+  smoothField,
   unpackSpeciesPack,
   unregisterSpeciesKernel,
   warpMesh,
@@ -408,6 +413,160 @@ describe('Paracritter E: coat paint conventions, variety, warp.js proportions, g
     } finally {
       wolf.dispose();
       bird.dispose();
+    }
+  });
+
+  it('runs Layer 4 surface-space coatKit patterns and barycentric UV albedo baking across quad-v1 and avian-v1 without custom shaders', () => {
+    // 1. Direct MIT coatKit primitives: distPolyline, smoothField, poissonFeatures, normal-gated featureDistance
+    expect(distPolyline([0, 0, 0.5], [[0, 0, 0], [0, 0, 1]], [0.1, 0.1])).toBeCloseTo(-0.1, 5);
+    expect(distPolyline([0.25, 0, 0.5], [[0, 0, 0], [0, 0, 1]], [0.1, 0.1])).toBeCloseTo(0.15, 5);
+
+    const tinyTri = new Uint16Array([0, 1, 2]);
+    const neighbors = buildVertexNeighbors(3, tinyTri);
+    const field = new Float32Array([1, 0, 0]);
+    smoothField(field, neighbors, 2, (v) => v === 0);
+    expect(field[0]).toBe(1);
+    expect(field[1]).toBeGreaterThan(0.2);
+
+    const pos2 = new Float32Array([0, 0, 0, 0, 0, 0.01]);
+    const nrm2 = new Float32Array([0, 1, 0, 0, -1, 0]);
+    let s = 123;
+    const rng = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    const pSet = poissonFeatures({
+      pos: pos2,
+      nrm: nrm2,
+      nV: 1, // seed only vertex 0 (upward normal +Y)
+      radius: () => 0.05,
+      rng,
+    });
+    expect(pSet.spots.length).toBe(1);
+    // Point on opposite side (normal -Y) is gated out so spots never bleed through thin limbs/ears
+    const [sameSideSd] = featureDistance(pSet, [0, 0, 0.01], [0, 1, 0]);
+    const [oppSideSd] = featureDistance(pSet, [0, 0, 0.01], [0, -1, 0]);
+    expect(sameSideSd).toBeLessThan(0);
+    expect(oppSideSd).toBeGreaterThan(1e5);
+
+    // 2. Full Layer 4 surface-space patterns + barycentric UV albedo bake on TWO families:
+    //    - quad-v1 unguligrade (`equid`)
+    //    - avian-v1 bipedal (`avian`)
+    const equidPack = buildSyntheticUnguligradeEquidPack('pat-equid');
+    const avianPack = buildSyntheticAvianPack('pat-avian');
+    // Also build a UV-rotated clone of equidPack to prove surface-space masks are 100% UV-independent
+    const equidAltUv = {
+      ...equidPack,
+      id: 'pat-equid-alt-uv',
+      uv: Float32Array.from(equidPack.uv, (val, idx) => (idx % 2 === 0 ? 1 - val : (val + 0.37) % 1)),
+    };
+    registerSpeciesKernel(createSpeciesKernel(equidPack));
+    registerSpeciesKernel(createSpeciesKernel(equidAltUv));
+    registerSpeciesKernel(createSpeciesKernel(avianPack));
+
+    const equid = createCritter({
+      species: 'pat-equid',
+      params: {
+        'coat.pattern': 'spotted',
+        'coat.patternScale': 1.2,
+        'coat.patternCoverage': 0.6,
+        'coat.patternSoftness': 0.25,
+        'coat.countershading': 0.45,
+        'coat.secondaryColor': '#ece6db',
+        'coat.markingColor': '#2f241d',
+      },
+    });
+    const equidAlt = createCritter({
+      species: 'pat-equid-alt-uv',
+      params: equid.params,
+    });
+    const avian = createCritter({
+      species: 'pat-avian',
+      params: {
+        'coat.pattern': 'striped',
+        'coat.patternScale': 1.3,
+        'coat.patternCoverage': 0.55,
+        'coat.patternSoftness': 0.25,
+        'coat.countershading': 0.4,
+        'coat.secondaryColor': '#e6dfd3',
+        'coat.markingColor': '#312b28',
+      },
+    });
+
+    try {
+      // Determinism & UV-independence on spotted equid
+      const eqSpotA = equid.evaluatePatternMasks({ seed: 42, markings: { blaze: 0.8, socks: 0.7 } });
+      const eqSpotB = equid.evaluatePatternMasks({ seed: 42, markings: { blaze: 0.8, socks: 0.7 } });
+      const eqSpotAltUv = equidAlt.evaluatePatternMasks({ seed: 42, markings: { blaze: 0.8, socks: 0.7 } });
+      expect(eqSpotA.featureCount).toBeGreaterThan(2);
+      expect(eqSpotA.markingMask).toEqual(eqSpotB.markingMask);
+      expect(eqSpotA.secondaryMask).toEqual(eqSpotB.secondaryMask);
+      expect(eqSpotA.markingMask).toEqual(eqSpotAltUv.markingMask); // 100% UV-independent!
+
+      // Multiple coatKit patterns work on BOTH quad-v1 and avian-v1
+      for (const pat of ['spotted', 'striped', 'dappled', 'piebald', 'bicolor', 'brindle', 'countershaded'] as const) {
+        const eqM = equid.evaluatePatternMasks({ config: { pattern: pat }, seed: 7 });
+        const avM = avian.evaluatePatternMasks({ config: { pattern: pat }, seed: 7 });
+        const eqActive = eqM.markingMask.reduce((acc, v, i) => acc + (v > 0.05 || eqM.secondaryMask[i] > 0.05 ? 1 : 0), 0);
+        const avActive = avM.markingMask.reduce((acc, v, i) => acc + (v > 0.05 || avM.secondaryMask[i] > 0.05 ? 1 : 0), 0);
+        expect(eqActive).toBeGreaterThan(0);
+        expect(avActive).toBeGreaterThan(0);
+      }
+
+      // Default per-texel barycentric UV albedo bake on BOTH species + preview DataTexture (standard MeshStandardMaterial, zero custom shader)
+      const baseTex = new Uint8Array(128 * 128 * 4);
+      for (let i = 0; i < 128 * 128; i++) {
+        baseTex[i * 4] = 172;
+        baseTex[i * 4 + 1] = 138;
+        baseTex[i * 4 + 2] = 104;
+        baseTex[i * 4 + 3] = 255;
+      }
+
+      const eqBaked = equid.bakePatternTexture({
+        width: 128,
+        height: 128,
+        baseRgba: baseTex,
+        seed: 42,
+        mode: 'per-texel',
+        gutterPx: 3,
+        markings: { blaze: 0.8, socks: 0.7 },
+        applyPreview: true,
+      });
+      expect(eqBaked.mode).toBe('per-texel');
+      expect(eqBaked.coveredTexels).toBeGreaterThan(1000);
+      expect(eqBaked.patternedTexels).toBeGreaterThan(100);
+      expect(eqBaked.texture).toBeDefined();
+      const eqMat = equid.meshes['body.skin'].material as MeshStandardMaterial;
+      expect(eqMat.map).toBe(eqBaked.texture);
+      expect(eqMat.type).toBe('MeshStandardMaterial');
+
+      // Fast per-vertex preview mode + per-texel mode on avian-v1 (striped)
+      const avBakedTexel = avian.bakePatternTexture({
+        width: 128,
+        height: 128,
+        baseRgba: baseTex,
+        seed: 19,
+        mode: 'per-texel',
+        gutterPx: 2,
+      });
+      const avBakedVertex = avian.bakePatternTexture({
+        width: 128,
+        height: 128,
+        baseRgba: baseTex,
+        seed: 19,
+        mode: 'per-vertex',
+        gutterPx: 2,
+      });
+      expect(avBakedTexel.coveredTexels).toBeGreaterThan(500);
+      expect(avBakedTexel.patternedTexels).toBeGreaterThan(50);
+      expect(avBakedVertex.patternedTexels).toBeGreaterThan(50);
+      // Output buffer is strictly opaque RGBA8
+      expect(avBakedTexel.rgba.length).toBe(128 * 128 * 4);
+      expect(avBakedTexel.rgba[3]).toBe(255);
+    } finally {
+      equid.dispose();
+      equidAlt.dispose();
+      avian.dispose();
     }
   });
 });

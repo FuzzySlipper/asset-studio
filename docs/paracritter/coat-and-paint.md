@@ -11,7 +11,7 @@
 | **1. Baked Paint** | Species base albedo + declared texel density (`128 → 64` texels/m, `300` tiny birds), RGBA8 PNG, palette & sampler conventions | 1 standard PBR texture | `SpeciesPack.paint` / `SpeciesKernelCapabilities.paint` |
 | **2. Per-Individual Variety** | Deterministic `size`, `brightness`, `warmth` per seed (`color` RNG stream) via material factors (**emission preserved**) | **0 extra textures** | `evaluateSpeciesVariety()`, `CritterModel.applyVariety()`, `computeVarietyTintColor()` |
 | **3. Chart-Preserving Recolours** | Young coats, colourways, hue-band keeping/toning, and palette reduction on the exact same UV charts | 1 RGBA8 PNG per colourway | `studio paracritter paint <extract\|apply\|young\|recolor\|keep-band\|tone-band\|reduce>` |
-| **4. Surface-Space Pattern Masks** | UV-independent `coatKit` patterns & markings (`solid`, `bicolor`, `piebald`, `spotted`, `dappled`, `striped`, `brindle`, `countershaded`, blazes, socks) | **Default:** baked UV albedo (0 custom shaders) | **Design below — awaiting Patch acceptance before implementation** |
+| **4. Surface-Space Pattern Masks** | UV-independent `coatKit` patterns & markings (`solid`, `bicolor`, `piebald`, `spotted`, `dappled`, `striped`, `brindle`, `countershaded`, blazes, socks, dorsal stripe) | **Default:** barycentric per-texel baked UV albedo (0 custom shaders) | `packages/paracritter/src/coat/{coat-kit,patterns,pattern-bake}.ts`, `studio paracritter paint pattern` |
 | **5. Coat Surface (Fur/Crests)** | (a) Sculpted body fur; (b) articulated grown pieces on dedicated bones (`ruff`, `crest`, `mane`); (c) opt-in `procedural-coat-v1` capability hook | (b) 1 bone/piece, rigid weight `1.0`; (c) opt-in only | `attachGrownPiecesToSpeciesPack()`, `SpeciesKernelCapabilities.coatSurface` |
 | **6. Proportion Sliders** | Ported MIT `warp.js` C2 spatial warps + analytical Jacobian normals + lockstep rig/landmark fit + `frame.age` juvenile composition | CPU rest-pose evaluation on slider change | `packages/paracritter/src/warp/spatial-warp.ts` |
 | **7. Guarded Life Controls** | `jawOpen`, `earTwitch`, `earFlatten`, `tailSway`, `eyeLook`, `eyeBlink` + resting carriage; safe no-op on absent joints | Per-joint quaternion delta | `packages/paracritter/src/life/life-controls.ts`, `CritterModel.setLifeControls()` |
@@ -87,9 +87,9 @@ Using `studio paracritter adopt` + `studio paracritter paint` + MIT `warp.js` (`
 
 ---
 
-## Layer 4 — Surface-Space Pattern & Marking Masks (Design Proposal for Patch Sign-Off)
+## Layer 4 — Surface-Space Pattern & Marking Masks (`coatKit` Port & UV-Albedo Baker)
 
-> **Status:** Written design submitted for Patch approval **before implementation** per `#11910`.
+> **Status:** Design accepted by Patch (2026-12-18) and implemented across `@asset-studio/paracritter` (`coat-kit.ts`, `patterns.ts`, `pattern-bake.ts`), `CritterModel`, and `studio paracritter paint pattern`.
 
 ### 4.1 Goals & Constraints
 
@@ -163,9 +163,29 @@ All patterns output two normalized scalar masks per sample point in `[0, 1]`:
    - No custom skinned coat shader is added to `@asset-studio/paracritter` core or Rusty Engine's default creature renderer.
    - If a future project enables the opt-in `procedural-coat-v1` path (`docs/paracritter/mesh-onboarding.md` §7.2), `evaluateCritterPatternMasks()` already produces the exact signed-distance & mask fields needed to populate `aCoat` / `aPat` — with zero changes to standard PBR exports.
 
-**Questions for Patch before building Layer 4:**
-1. Confirm the **baked-UV-albedo default + TS-only editor preview + siloed future shader boundary** above.
-2. Confirm whether `bakeCritterPatternTexture()` should run **barycentric per-texel 3D evaluation** (crisp spot/stripe edges even on low-poly ~3k–6k tri meshes!) as default, with per-vertex interpolation only for fast interactive preview. *(Recommended: yes — at 512²–1024² on 6k tris, barycentric rasterization runs in ~15–40 ms in TS/Go and avoids vertex-density aliasing on spots and stripes.)*
+**Accepted Design Decisions (Patch, 2026-12-18):**
+
+1. **Baked-UV-Albedo Default + TS-Only Editor Preview + Siloed Future Shader Boundary:** Approved and implemented. `CritterModel.bakePatternTexture()` and `studio paracritter paint pattern` bake standard RGBA8 UV albedo textures (shadow-preserving coat dye transfer, 3px gutter dilation, optional `--colors` palette reduction, zero custom skinned shaders in Rusty Engine).
+2. **Barycentric Per-Texel 3D Evaluation Default (`mode: 'per-texel'`):** Approved and implemented as default so spots, dapples, stripes, blazes, and socks stay razor-crisp on 3k–6k triangle meshes; `mode: 'per-vertex'` provides fast interactive editor preview, and `CritterModel.evaluatePatternMasks()` exposes raw per-vertex masks & signed distances for future opt-in `procedural-coat-v1` consumers.
+
+### 4.5 CLI Usage & Two-Species Verification Capture
+
+```bash
+# Dappled hipparion with facial blaze, lower-limb socks, and countershading
+./bin/studio paracritter paint pattern hipparion.glb \
+  --pattern dappled --marking "#eae4d8" --secondary "#ede7dc" \
+  --scale 1.0 --coverage 0.6 --softness 0.25 --countershading 0.35 \
+  --blaze 0.85 --socks 0.75 --seed 42 \
+  --out hipparion-dappled.png --out-glb hipparion-dappled.glb --nearest --json
+
+# Spotted giant ground sloth (preserving sculpted fur-tuft AO over rich chestnut hide)
+./bin/studio paracritter paint pattern sloth.glb \
+  --pattern spotted --marking "#2b1d14" --secondary "#ede3cf" \
+  --scale 0.85 --coverage 0.65 --softness 0.2 --countershading 0.45 --seed 19 \
+  --out sloth-spotted.png --out-glb sloth-spotted.glb --nearest --json
+```
+
+![Layer 4 coatKit Barycentric UV-Albedo Patterns on Two Species Families](./images/proof_coatkit_patterns.png)
 
 ---
 
