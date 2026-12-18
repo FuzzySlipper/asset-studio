@@ -1077,10 +1077,11 @@ function evaluateSampledFootSlide(
       }
     }
 
+    const wfLeg = footWorldFrames[li];
     for (const iv of intervalsByLeg[li]) {
       const f0 = iv.frames[0];
       const f1 = iv.frames[iv.frames.length - 1];
-      const dz = lf[f1].bz - lf[f0].bz;
+      const dz = isInPlace ? wfLeg[f1].z - wfLeg[f0].z : lf[f1].bz - lf[f0].bz;
       const dur = (iv.frames.length - 1) * dt;
       if (dz < -0.004 * scaleS && dur > 1e-4) {
         sweepSpeeds.push(-dz / dur);
@@ -1117,9 +1118,11 @@ function evaluateSampledFootSlide(
         let dx: number;
         let dz: number;
         if (isInPlace) {
-          const expectedBz = a0.bz - evalSpeed * (k * dt);
-          dx = c.bx - a0.bx;
-          dz = c.bz - expectedBz;
+          // Compare world treadmill foot travel against constant-speed moving ground belt (-evalSpeed along Z),
+          // matching `auditCreatureClip` so natural pelvic sway is never treated as foot slide.
+          const expectedWz = w0.z - evalSpeed * (k * dt);
+          dx = wc.x - w0.x;
+          dz = wc.z - expectedWz;
         } else {
           dx = wc.x - w0.x;
           dz = wc.z - w0.z;
@@ -1637,13 +1640,11 @@ export function retargetCreatureClip(
 
         for (let k = 0; k < len; k++) {
           const f = iv.frames[k];
-          const [rx, rz] = beforeEval.rootWorldXZ[f];
           let targetWorld: Vector3;
           if (beforeEval.isInPlace) {
-            const wantBx = midBodyX;
-            const wantBz = midBodyZ - evalSpeed * ((k - midK) * dt);
-            beltOffset.set(wantBx, 0, wantBz).applyQuaternion(beforeEval.bodyYawQFrames[f]);
-            targetWorld = new Vector3(rx + beltOffset.x, bindGroundY, rz + beltOffset.z);
+            // Plant feet cleanly on the world-space moving ground belt (-evalSpeed along Z), keeping
+            // X locked in world space so natural pelvic sway does not drag planted feet sideways.
+            targetWorld = new Vector3(midWorldX, bindGroundY, midWorldZ - evalSpeed * ((k - midK) * dt));
           } else {
             targetWorld = new Vector3(midWorldX, bindGroundY, midWorldZ);
           }

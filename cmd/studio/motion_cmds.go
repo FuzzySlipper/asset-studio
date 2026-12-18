@@ -18,7 +18,7 @@ import (
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare|grip|audit-glb|retarget> [flags]
+	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -27,12 +27,12 @@ func runMotion(args []string) error {
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
        [--skeleton-only] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
       Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
-  preview <spec.motion.json> --out sheet.png [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
+  preview (<spec.motion.json> | <clip.glb> | --glb <clip.glb>) --out sheet.png [--clip NAME] [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
           [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless] [--fps-fov 75] [--fps-near 0.05]
-          [--prop preset|weapon.glb] [--grip grip.json] [--focus BONE]
+          [--prop preset|weapon.glb] [--grip grip.json] [--focus BONE] [--skeleton] [--label TXT] [--ref-label TXT]
           [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
-      Render the posed Parahuman to a labelled contact sheet (+ JSON sidecar) for visual checks.
+      Render a posed Parahuman or animated creature/character GLB to a labelled contact sheet (+ JSON sidecar) for visual checks.
   extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
           [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
@@ -53,7 +53,14 @@ func runMotion(args []string) error {
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
            [--no-replant-feet] [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
-      Retarget clips from humanoid (UAL, Mixamo, MPFB2) or creature (Mesh2Motion fox/horse/dragon, creature-v1) GLBs onto a clean runtime skeleton pack with synthesized skins[0] and audit the result.`
+      Retarget clips from humanoid (UAL, Mixamo, MPFB2) or creature (Mesh2Motion fox/horse/dragon, creature-v1) GLBs onto a clean runtime skeleton pack with synthesized skins[0] and audit the result.
+  creature-describe [--backend procedural-animals|declarative-gait] [--family quad-v1|avian-v1|...] [--json]
+      List registered Paracritter clip authoring backends, supported creature-v1 families, species presets, and action vocabularies.
+  creature-bake [<spec.creature-clip.json>] --out <out.glb> [--backend procedural-animals|declarative-gait]
+                [--family quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1] [--species ID]
+                [--clips idle,walk,trot,...] [--foot-style STYLE] [--size-scale N] [--fps 30] [--seed 1]
+                [--keep-breathing-scale] [--reference-rig ref.glb] [--manifest-out FILE.json] [--audit] [--json]
+      Bake species-adapted Paracritter clips against the #11905 rig contract into a binary GLB + paracritter-manifest/1 JSON (and optional inline B1 audit).`
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
 		return nil
@@ -791,6 +798,226 @@ func runMotion(args []string) error {
 		}
 		if aud, ok := out["audit"].(map[string]any); ok {
 			printMotionAuditGlb(aud)
+		}
+		return nil
+
+	case "creature-describe":
+		fs := flag.NewFlagSet("motion creature-describe", flag.ExitOnError)
+		backend := fs.String("backend", "", "Filter by generator backend ID (procedural-animals|declarative-gait)")
+		family := fs.String("family", "", "Filter by creature-v1 family (quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(subArgs)
+		params := map[string]any{}
+		if strings.TrimSpace(*backend) != "" {
+			params["backend"] = strings.TrimSpace(*backend)
+		}
+		if strings.TrimSpace(*family) != "" {
+			params["family"] = strings.TrimSpace(*family)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.creatureDescribe", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		fmt.Printf("Paracritter Clip Authoring Backends (schema: %v)\n", out["schema"])
+		if backends, ok := out["backends"].([]any); ok {
+			for _, bi := range backends {
+				bm, ok := bi.(map[string]any)
+				if !ok {
+					continue
+				}
+				fams, _ := bm["supportedFamilies"].([]any)
+				famStrs := make([]string, 0, len(fams))
+				for _, f := range fams {
+					famStrs = append(famStrs, fmt.Sprint(f))
+				}
+				fmt.Printf("\n  [%v] %v\n", bm["id"], bm["label"])
+				fmt.Printf("    families: %s\n", strings.Join(famStrs, ", "))
+				if attr, ok := bm["attribution"].(string); ok && attr != "" {
+					fmt.Printf("    source:   %s\n", attr)
+				}
+				if presets, ok := bm["speciesPresets"].([]any); ok {
+					ids := make([]string, 0, len(presets))
+					for _, pi := range presets {
+						if pm, ok := pi.(map[string]any); ok {
+							ids = append(ids, fmt.Sprintf("%v(%v/%v)", pm["id"], pm["family"], pm["footStyle"]))
+						}
+					}
+					fmt.Printf("    species (%d): %s\n", len(ids), strings.Join(ids, ", "))
+				}
+				if acts, ok := bm["supportedActions"].([]any); ok {
+					actStrs := make([]string, 0, len(acts))
+					for _, a := range acts {
+						actStrs = append(actStrs, fmt.Sprint(a))
+					}
+					fmt.Printf("    actions:  %s\n", strings.Join(actStrs, ", "))
+				}
+			}
+		}
+		return nil
+
+	case "creature-bake":
+		takes := map[string]bool{
+			"--out": true, "-out": true,
+			"--manifest-out": true, "-manifest-out": true,
+			"--backend": true, "-backend": true,
+			"--family": true, "-family": true,
+			"--species": true, "-species": true,
+			"--clips": true, "-clips": true,
+			"--foot-style": true, "-foot-style": true,
+			"--size-scale": true, "-size-scale": true,
+			"--fps": true, "-fps": true,
+			"--seed": true, "-seed": true,
+			"--reference-rig": true, "-reference-rig": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion creature-bake", flag.ExitOnError)
+		outPath := fs.String("out", "", "Output binary GLB path (required)")
+		manifestOut := fs.String("manifest-out", "", "Optional paracritter-manifest/1 JSON path (defaults to <out>.manifest.json)")
+		backend := fs.String("backend", "", "Generator backend ID (procedural-animals|declarative-gait)")
+		family := fs.String("family", "", "Creature family (quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1)")
+		species := fs.String("species", "", "Species preset ID (e.g. wolf, horse, hipparion, axe-beak, channel-sifter, brood-bearer, root-adder, streamer, orb-weaver)")
+		clipsArg := fs.String("clips", "", "Comma-separated clip IDs to bake (default: idle,walk)")
+		footStyle := fs.String("foot-style", "", "Optional foot style override (digitigrade|unguligrade|plantigrade|graviportal)")
+		sizeScale := fs.Float64("size-scale", 0, "Optional uniform size scale multiplier")
+		fps := fs.Float64("fps", 30, "Sample rate in FPS")
+		seed := fs.Int("seed", 1, "Deterministic RNG seed")
+		keepBreathingScale := fs.Bool("keep-breathing-scale", false, "Emit torso breathing/compression .scale tracks instead of stripping them")
+		referenceRig := fs.String("reference-rig", "", "Optional conformant #11905 creature GLB skeleton to bake directly onto")
+		runAudit := fs.Bool("audit", false, "Run B1 auditGlbAnimation on every baked clip and fail non-zero on error")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		if strings.TrimSpace(*outPath) == "" {
+			return fmt.Errorf("motion creature-bake: --out FILE.glb is required")
+		}
+		outAbs, err := filepath.Abs(strings.TrimSpace(*outPath))
+		if err != nil {
+			return err
+		}
+		params := map[string]any{
+			"out":                 outAbs,
+			"fps":                 *fps,
+			"seed":                *seed,
+			"stripBreathingScale": !*keepBreathingScale,
+			"audit":               *runAudit,
+		}
+		if len(pos) == 1 {
+			specAbs, err := filepath.Abs(pos[0])
+			if err != nil {
+				return err
+			}
+			sp, err := readMotionSpec(specAbs)
+			if err != nil {
+				return err
+			}
+			params["spec"] = sp
+			params["specPath"] = specAbs
+		} else if len(pos) > 1 {
+			return fmt.Errorf("motion creature-bake: expected at most one creature-clip-spec/1 file")
+		}
+		if strings.TrimSpace(*manifestOut) != "" {
+			mAbs, err := filepath.Abs(strings.TrimSpace(*manifestOut))
+			if err != nil {
+				return err
+			}
+			params["manifestOut"] = mAbs
+		}
+		if strings.TrimSpace(*backend) != "" {
+			params["backend"] = strings.TrimSpace(*backend)
+		}
+		if strings.TrimSpace(*family) != "" {
+			params["family"] = strings.TrimSpace(*family)
+		}
+		if strings.TrimSpace(*species) != "" {
+			params["species"] = strings.TrimSpace(*species)
+		}
+		if strings.TrimSpace(*clipsArg) != "" {
+			var list []string
+			for _, c := range strings.Split(*clipsArg, ",") {
+				if s := strings.TrimSpace(c); s != "" {
+					list = append(list, s)
+				}
+			}
+			params["clips"] = list
+		}
+		if strings.TrimSpace(*footStyle) != "" {
+			params["footStyle"] = strings.TrimSpace(*footStyle)
+		}
+		if *sizeScale > 0 {
+			params["sizeScale"] = *sizeScale
+		}
+		if strings.TrimSpace(*referenceRig) != "" {
+			refAbs, err := filepath.Abs(strings.TrimSpace(*referenceRig))
+			if err != nil {
+				return err
+			}
+			params["referenceRig"] = refAbs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.creatureBake", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			if err := writeJSON(out); err != nil {
+				return err
+			}
+		} else {
+			if errs, ok := out["errors"].([]any); ok && len(errs) > 0 {
+				for _, e := range errs {
+					fmt.Printf("ERR: %v\n", e)
+				}
+			} else {
+				bytesVal, _ := out["bytes"].(float64)
+				fmt.Printf("Baked %v / %v (%v, %v) -> %v (%.1f KB, %v bones)\n",
+					out["backend"], out["species"], out["family"], out["footStyle"],
+					out["out"], bytesVal/1024.0, out["boneCount"])
+				if sup, ok := out["support"].(map[string]any); ok {
+					fmt.Printf("  body: supportH=%vm  S(meanLeg)=%vm  fore=%vm  hind=%vm  originZMid=%vm\n",
+						sup["supportHeightMetres"], sup["meanLegLengthMetres"], sup["foreMetres"], sup["hindMetres"], sup["originZMidMetres"])
+				}
+				fmt.Printf("  manifest: %v\n", out["manifestOut"])
+				if clipsList, ok := out["clips"].([]any); ok {
+					for _, ci := range clipsList {
+						cm, ok := ci.(map[string]any)
+						if !ok {
+							continue
+						}
+						fmt.Printf("  clip %-12q dur=%vs  v=%vm/s  loops=%v  plants=%v  tracks=%v\n",
+							cm["id"], cm["seconds"], cm["speed"], cm["loops"], cm["plantsFeet"], cm["tracks"])
+					}
+				}
+				if audits, ok := out["audits"].([]any); ok && len(audits) > 0 {
+					fmt.Println("  B1 audit:")
+					for _, ai := range audits {
+						am, ok := ai.(map[string]any)
+						if !ok {
+							continue
+						}
+						tag := "PASS"
+						if okv, _ := am["ok"].(bool); !okv {
+							tag = "FAIL"
+						} else if wc, _ := am["warnCount"].(float64); wc > 0 {
+							tag = "WARN"
+						}
+						slideStr := "n/a"
+						if sv, ok := am["slideMaxPctS"].(float64); ok {
+							slideStr = fmt.Sprintf("%v%%S", sv)
+						}
+						fmt.Printf("    [%s] %-12q slide=%s  pen=%vmm  sweep=%v  ik=%v\n",
+							tag, am["clip"], slideStr, am["penetrationMm"], am["stanceSweep"], am["ikBend"])
+					}
+				}
+			}
+		}
+		if okv, _ := out["ok"].(bool); !okv {
+			os.Exit(1)
 		}
 		return nil
 

@@ -10,11 +10,13 @@ import {
   defaultFpsPropConfig,
   loadGlbAsset,
   mountPropWithGrip,
+  renderGlbMotionPreviewSheet,
   renderMotionPreviewSheet,
   resolvePreviewViews,
   runMotion,
   type FpsCameraConfig,
   type FpsPropPresetId,
+  type GlbMotionPreviewCell,
   type GripSocketExport,
   type MotionPreviewCell,
   type MotionReport,
@@ -22,9 +24,19 @@ import {
 } from '@asset-studio/motion';
 
 export interface MotionPreviewJob {
-  spec: MotionSpec;
-  /** Base URL of the parahuman-data packs. */
-  packsUrl: string;
+  spec?: MotionSpec;
+  /** Optional direct animated/creature GLB URL (skips Parahuman packs — zero-server creature preview). */
+  glbUrl?: string;
+  /** Optional clip name inside `glbUrl` (defaults to first animation clip). */
+  clip?: string;
+  /** Force articulated bone-capsule visualization even when meshes exist. */
+  showSkeleton?: boolean;
+  /** Optional primary corner badge label in GLB mode. */
+  label?: string;
+  /** Optional reference corner badge label in GLB mode. */
+  refLabel?: string;
+  /** Base URL of the parahuman-data packs (required for Parahuman spec mode, optional for GLB mode). */
+  packsUrl?: string;
   /** Optional base URL of the parahuman-data root (serves wardrobe/ and garments/). */
   parahumanDataUrl?: string;
   /** Optional full `parahuman.json` recipe (params, wardrobe, garmentTextures, headless). */
@@ -64,7 +76,7 @@ export interface MotionPreviewJobResult {
   png?: string;
   width?: number;
   height?: number;
-  cells?: MotionPreviewCell[];
+  cells?: Array<MotionPreviewCell | GlbMotionPreviewCell>;
   report?: MotionReport;
 }
 
@@ -78,10 +90,55 @@ function humanParams(preset: string): Record<string, unknown> {
 
 export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<MotionPreviewJobResult> {
   try {
+    const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
+
+    // Direct animated / creature GLB preview mode (zero Parahuman packs required)
+    if (job.glbUrl) {
+      const loaded = await loadGlbAsset(job.glbUrl);
+      const pickClip = (clips: typeof loaded.animations, name?: string) => {
+        if (!clips.length) return undefined;
+        if (!name) return clips[0];
+        const lower = name.trim().toLowerCase();
+        return clips.find((c) => c.name.toLowerCase() === lower) ?? clips.find((c) => c.name.toLowerCase().includes(lower)) ?? clips[0];
+      };
+      const primaryClip = pickClip(loaded.animations, job.clip);
+      let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];
+      if (job.refUrl) {
+        const refLoaded = await loadGlbAsset(job.refUrl);
+        const refClip = pickClip(refLoaded.animations, job.refClip || job.clip);
+        reference = {
+          root: refLoaded.scene,
+          clip: refClip,
+          mode: job.refMode ?? 'side-by-side',
+          label: job.refLabel || refClip?.name || 'Reference',
+          showSkeleton: job.showSkeleton,
+        };
+      }
+      const sheet = renderGlbMotionPreviewSheet({
+        root: loaded.scene,
+        clip: primaryClip,
+        label: job.label || primaryClip?.name || 'Baked',
+        times: job.times,
+        views,
+        cellSize: job.cellSize,
+        title: job.title,
+        showSkeleton: job.showSkeleton,
+        reference,
+      });
+      return {
+        ok: true,
+        png: sheet.canvas.toDataURL('image/png'),
+        width: sheet.width,
+        height: sheet.height,
+        cells: sheet.cells,
+      };
+    }
+
+    if (!job.spec) return { ok: false, error: 'MotionPreviewJob requires either spec or glbUrl' };
+    if (!job.packsUrl) return { ok: false, error: 'MotionPreviewJob requires packsUrl in Parahuman spec mode' };
     await initMpfbPacksFromUrl(job.packsUrl);
     const preset = job.preset || job.recipe?.preset || 'mpfb-wayfarer';
     const dataBase = job.parahumanDataUrl?.replace(/\/+$/, '');
-    const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
     const hasFpsView = views.some((v) => v.mode === 'fps');
     const headless = job.headless ?? (hasFpsView ? true : Boolean(job.recipe?.headless));
 
@@ -211,4 +268,10 @@ export async function runMotionPreviewFromUrl(jobUrl: string): Promise<MotionPre
   return result;
 }
 
-export { renderMotionPreviewSheet, resolvePreviewViews, PREVIEW_VIEWS, PREVIEW_VIEW_SETS } from '@asset-studio/motion';
+export {
+  renderGlbMotionPreviewSheet,
+  renderMotionPreviewSheet,
+  resolvePreviewViews,
+  PREVIEW_VIEWS,
+  PREVIEW_VIEW_SETS,
+} from '@asset-studio/motion';

@@ -1024,6 +1024,12 @@ export async function auditCreatureClip(
     return null;
   };
 
+  let restRootWorldQInv = new Quaternion();
+  if (primaryRootNode) {
+    primaryRootNode.getWorldQuaternion(tmpQ);
+    restRootWorldQInv.copy(tmpQ).invert();
+  }
+
   const bodyForwardAtCurrentPose = (): { forward: Vector3; yawInvQ: Quaternion } => {
     const fwd = new Vector3(0, 0, 1);
     if (torsoAnchorNode && primaryRootNode && torsoAnchorNode !== primaryRootNode) {
@@ -1034,7 +1040,10 @@ export async function auditCreatureClip(
       if (fwd.lengthSq() > 1e-6) fwd.normalize();
       else fwd.set(0, 0, 1);
     } else if (primaryRootNode) {
+      // Rotate world +Z by the delta rotation from rest pose so the check is invariant to
+      // the bone's local axis convention (+Y-along-bone vs +Z-forward).
       primaryRootNode.getWorldQuaternion(tmpQ);
+      tmpQ.multiply(restRootWorldQInv);
       fwd.set(0, 0, 1).applyQuaternion(tmpQ);
       fwd.y = 0;
       if (fwd.lengthSq() > 1e-6) fwd.normalize();
@@ -1068,7 +1077,10 @@ export async function auditCreatureClip(
       bindLeafY = bindContactY;
     }
 
-    const restToeFwdDot = measureToeForwardDot(contactBone, endBone, leafBone, restFrame.forward);
+    // Skip vertebrate forward (+Z) toe alignment on radial arthropod/arachnid legs whose rear legs
+    // radiate diagonally backward (-Z) away from the body by anatomy.
+    const restToeFwdDot =
+      ik.kind === 'radial' ? null : measureToeForwardDot(contactBone, endBone, leafBone, restFrame.forward);
 
     trackedLegs.push({
       ik,
@@ -1104,11 +1116,14 @@ export async function auditCreatureClip(
   const stretchStride = Math.max(1, Math.ceil(frameCount / 60));
   let stretchPosesSampled = 0;
 
-  // Per-frame leg samples
+  // Per-frame leg samples (`tx, tz`: rest-heading-aligned world XZ for in-place treadmill evaluation;
+  // `bx, bz`: pelvis-relative body-fixed XZ for translating root-motion clips).
   interface LegFrameSample {
     wx: number;
     wy: number;
     wz: number;
+    tx: number;
+    tz: number;
     bx: number;
     bz: number;
     lift: number;
@@ -1181,9 +1196,13 @@ export async function auditCreatureClip(
       const gz = tmpA.z + (tmpB.z - tmpA.z) * w;
       const lift = gy - groundRefY;
 
-      // Body-fixed XZ coordinates (origin at primaryRoot, +Z along animal forward)
+      // Body-fixed XZ coordinates (origin at primaryRoot, +Z along animal forward) AND
+      // treadmill world XZ (rest-heading aligned, without subtracting pelvis sway/lumbar flexion).
       relVec.set(gx - rootPos.x, 0, gz - rootPos.z).applyQuaternion(frameBasis.yawInvQ);
-      legFrames[li].push({ wx: gx, wy: gy, wz: gz, bx: relVec.x, bz: relVec.z, lift });
+      const bx = relVec.x;
+      const bz = relVec.z;
+      relVec.set(gx, 0, gz).applyQuaternion(restFrame.yawInvQ);
+      legFrames[li].push({ wx: gx, wy: gy, wz: gz, tx: relVec.x, tz: relVec.z, bx, bz, lift });
 
       // Toe-vs-foot forward check during grounded stance frames (guarding vertical unguligrade hooves & breakover)
       if (tl.restToeFwdDot !== null && lift <= 0.02 * S) {
@@ -1203,7 +1222,10 @@ export async function auditCreatureClip(
         if (lu > 1e-5 && lv > 1e-5) {
           const cosBend = Math.max(-1, Math.min(1, u.dot(v) / (lu * lv)));
           const bendDeg = Math.acos(cosBend) * RAD;
-          if (bendDeg > tl.peakBendDeg) {
+          // Grounded mammalian wrists (`carpus`) naturally dorsiflex backward up to ~60° under
+          // weight-bearing crouch/lunge/eat; enforce forward palmar flexion pole during swing or >60°.
+          const isGroundedCarpalLoad = tl.ik.bendJoint === 'carpus' && lift <= 0.02 * S && bendDeg <= 60;
+          if (!isGroundedCarpalLoad && bendDeg > tl.peakBendDeg) {
             tl.peakBendDeg = bendDeg;
             tl.peakBendTimeSec = r3(t);
             // Apex offset perpendicular to chord (root -> end), rotated into body-local frame
@@ -1306,8 +1328,9 @@ export async function auditCreatureClip(
       if (s.lift > maxLift) maxLift = s.lift;
     }
     const liftRange = Math.max(0, maxLift - minLift);
-    // Stance band: foot within 1.5% S of ground plane (~1–2 cm, cleanly separating grounded stance from liftoff/touchdown)
-    const stanceThresh = Math.max(0, minLift) + Math.min(0.015 * S, Math.max(0.012 * S, 0.15 * liftRange));
+    // Stance band: foot within 0.8% S of its grounded minimum (cleanly separates planted stance from
+    // descending pre-touchdown swing frames while accommodating subtle terrain/pad compliance).
+    const stanceThresh = Math.max(0, minLift) + Math.min(0.008 * S, Math.max(0.005 * S, 0.08 * liftRange));
     const maxY = groundRefY + Math.max(0.035 * S, stanceThresh + 0.015 * S);
     const isStance = lf.map((s) => s.lift <= stanceThresh && s.wy <= maxY);
 
@@ -1318,16 +1341,63 @@ export async function auditCreatureClip(
       if (!on && start >= 0) {
         const end = f - 1;
         if (end - start >= 1) {
-          stanceIntervals.push({ legIdx: li, start, end });
-          const dzBody = lf[end].bz - lf[start].bz;
-          const dur = (end - start) * dt;
-          if (Math.abs(dzBody) > 0.004 * S) {
-            sweepDeltaZs.push(dzBody);
-            if (dzBody < 0) {
-              backwardSweepCount++;
-              if (dur > 1e-4) backwardSweepSpeeds.push(-dzBody / dur);
-            } else {
-              forwardSweepCount++;
+          let sIdx = start;
+          let eIdx = end;
+          const fullDz = isInPlace ? lf[eIdx].tz - lf[sIdx].tz : lf[eIdx].bz - lf[sIdx].bz;
+          // On in-place backward-sweeping locomotion stances, trim up to 2 leading/trailing boundary
+          // frames that are still finishing forward swing approach (dZ > 0) before ground contact
+          // lock-in (e.g. a horse hoof skimming 5–10 mm above ground right before touchdown). Never
+          // trims moonwalks (fullDz >= 0), stationary clips, or interior stance frames.
+          if (isInPlace && isLocomotion) {
+            if (fullDz < -0.004 * S && eIdx - sIdx >= 2) {
+              let trimmed = 0;
+              while (trimmed < 2 && eIdx - sIdx >= 2) {
+                const stepIn = sIdx > 0 ? lf[sIdx].tz - lf[sIdx - 1].tz : 0;
+                const stepOut = lf[sIdx + 1].tz - lf[sIdx].tz;
+                // Trim leading pre-touchdown / sub-frame-touchdown boundary frame when still
+                // approaching from forward swing (stepOut > 0, or arrived from forward swing stepIn > 0.2% S)
+                const arrivedFromForwardSwing = stepIn > 0.002 * S && (eIdx - sIdx >= 3 || lf[sIdx].lift > minLift + 0.002 * S);
+                if (stepOut > 0 || arrivedFromForwardSwing) {
+                  sIdx++;
+                  trimmed++;
+                } else {
+                  break;
+                }
+              }
+              let tailTrimmed = 0;
+              while (tailTrimmed < 1 && eIdx - sIdx >= 2) {
+                const lastStep = lf[eIdx].tz - lf[eIdx - 1].tz;
+                const nextLift = eIdx + 1 < lf.length ? lf[eIdx + 1].lift : lf[eIdx].lift;
+                const leavingIntoSwing =
+                  lf[eIdx].lift > minLift + 0.004 * S && nextLift > lf[eIdx].lift + 0.004 * S;
+                if ((lastStep > 0 && lf[eIdx].lift > minLift + 0.002 * S) || (leavingIntoSwing && eIdx - sIdx >= 3)) {
+                  eIdx--;
+                  tailTrimmed++;
+                } else {
+                  break;
+                }
+              }
+            } else if (eIdx - sIdx === 1 && eIdx === lf.length - 1) {
+              // Single-step touchdown fragment right at the clip wrap boundary (f = N-2 -> N-1)
+              // where f = N-2 is still finishing forward swing approach before landing at f = N-1.
+              const stepIn = sIdx > 0 ? lf[sIdx].tz - lf[sIdx - 1].tz : 0;
+              if (fullDz > 0 || (stepIn > 0.002 * S && lf[sIdx].lift > minLift + 0.002 * S)) {
+                sIdx = eIdx;
+              }
+            }
+          }
+          if (eIdx - sIdx >= 1) {
+            stanceIntervals.push({ legIdx: li, start: sIdx, end: eIdx });
+            const dzBody = isInPlace ? lf[eIdx].tz - lf[sIdx].tz : lf[eIdx].bz - lf[sIdx].bz;
+            const dur = (eIdx - sIdx) * dt;
+            if (Math.abs(dzBody) > 0.004 * S) {
+              sweepDeltaZs.push(dzBody);
+              if (dzBody < 0) {
+                backwardSweepCount++;
+                if (dur > 1e-4) backwardSweepSpeeds.push(-dzBody / dur);
+              } else {
+                forwardSweepCount++;
+              }
             }
           }
         }
@@ -1364,11 +1434,12 @@ export async function auditCreatureClip(
         let dx: number;
         let dz: number;
         if (isInPlace) {
-          // Compare body-fixed foot travel against constant-speed moving ground belt (-evalSpeedMps along Z)
+          // Compare world treadmill foot travel against constant-speed moving ground belt (-evalSpeedMps along Z),
+          // preserving natural pelvic sway and lumbar flexion without counting root oscillation as foot slide.
           const elapsed = (f - iv.start) * dt;
-          const expectedBz = a0.bz - evalSpeedMps * elapsed;
-          dx = c.bx - a0.bx;
-          dz = c.bz - expectedBz;
+          const expectedTz = a0.tz - evalSpeedMps * elapsed;
+          dx = c.tx - a0.tx;
+          dz = c.tz - expectedTz;
         } else {
           dx = c.wx - a0.wx;
           dz = c.wz - a0.wz;

@@ -108,6 +108,8 @@ export interface RigProfileDefinition {
   rootBone: string;
   primaryRoot: string;
   torsoAnchor: string;
+  /** Canonical bones whose rest world Y above mean feet defines non-tail-inclusive support height. */
+  supportReferenceBones?: readonly string[];
   /** Reported expected joint count when a GLB has no skeleton or for coverage denominator. */
   expectedJointCount: number;
   /** Static required joint names always expected on conformant rigs of this profile. */
@@ -586,6 +588,7 @@ function buildCreatureProfilesFromContract(): RigProfileDefinition[] {
       rootBone: 'root',
       primaryRoot: slotRes.primaryRoot ?? 'pelvis',
       torsoAnchor: slotRes.torsoAnchor ?? 'chest',
+      supportReferenceBones: (fam.supportReferenceBones as string[] | undefined) ?? [],
       expectedJointCount: uniqueRequired.length,
       requiredJoints: uniqueRequired,
       optionalJoints: uniqueOptional,

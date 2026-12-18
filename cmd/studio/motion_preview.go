@@ -22,8 +22,13 @@ import (
 )
 
 type motionPreviewJob struct {
-	Spec             map[string]any `json:"spec"`
-	PacksURL         string         `json:"packsUrl"`
+	Spec             map[string]any `json:"spec,omitempty"`
+	GlbURL           string         `json:"glbUrl,omitempty"`
+	Clip             string         `json:"clip,omitempty"`
+	ShowSkeleton     bool           `json:"showSkeleton,omitempty"`
+	Label            string         `json:"label,omitempty"`
+	RefLabel         string         `json:"refLabel,omitempty"`
+	PacksURL         string         `json:"packsUrl,omitempty"`
 	ParahumanDataURL string         `json:"parahumanDataUrl,omitempty"`
 	Recipe           map[string]any `json:"recipe,omitempty"`
 	Headless         *bool          `json:"headless,omitempty"`
@@ -131,6 +136,10 @@ func parseFloatList(s string) ([]float64, error) {
 func runMotionPreview(args []string) error {
 	takes := map[string]bool{
 		"--out": true, "-out": true,
+		"--glb": true, "-glb": true,
+		"--clip": true, "-clip": true,
+		"--label": true, "-label": true,
+		"--ref-label": true, "-ref-label": true,
 		"--at": true, "-at": true,
 		"--times": true, "-times": true,
 		"--views": true, "-views": true,
@@ -156,6 +165,11 @@ func runMotionPreview(args []string) error {
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("motion preview", flag.ExitOnError)
 	outPath := fs.String("out", "", "Output contact sheet .png path (required)")
+	glbFlag := fs.String("glb", "", "Optional animated/creature GLB path (zero-server GLB preview mode)")
+	clipName := fs.String("clip", "", "Clip name inside --glb (defaults to first animation clip)")
+	showSkeleton := fs.Bool("skeleton", false, "Overlay/force articulated bone-capsule rig visualization in GLB preview mode")
+	labelFlag := fs.String("label", "", "Optional primary label badge in GLB preview mode")
+	refLabelFlag := fs.String("ref-label", "", "Optional reference label badge in GLB preview mode")
 	atTime := fs.Float64("at", 0, "Single timestamp in seconds")
 	timesStr := fs.String("times", "", "Comma-separated timestamps in seconds (filmstrip)")
 	viewsStr := fs.String("views", "", "Comma-separated view names or sets (turnaround, fps, fps+side, side, front, right, back, left, three-quarter-left, three-quarter-right, top)")
@@ -185,24 +199,49 @@ func runMotionPreview(args []string) error {
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
-	if len(pos) != 1 {
-		return fmt.Errorf("motion preview: expected one spec file")
-	}
 	if *outPath == "" {
 		return fmt.Errorf("motion preview: --out FILE.png is required")
 	}
 
-	specPath, err := filepath.Abs(pos[0])
-	if err != nil {
-		return err
-	}
-	spec, err := readMotionSpec(specPath)
-	if err != nil {
-		return err
+	var specPath string
+	var spec map[string]any
+	var glbAbs string
+	if strings.TrimSpace(*glbFlag) != "" {
+		var err error
+		glbAbs, err = filepath.Abs(strings.TrimSpace(*glbFlag))
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(glbAbs); err != nil {
+			return fmt.Errorf("motion preview: --glb %s: %w", glbAbs, err)
+		}
+	} else if len(pos) == 1 && (strings.HasSuffix(strings.ToLower(pos[0]), ".glb") || strings.HasSuffix(strings.ToLower(pos[0]), ".gltf")) {
+		var err error
+		glbAbs, err = filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(glbAbs); err != nil {
+			return fmt.Errorf("motion preview: %s: %w", glbAbs, err)
+		}
+	} else {
+		if len(pos) != 1 {
+			return fmt.Errorf("motion preview: expected one spec file or --glb FILE.glb")
+		}
+		var err error
+		specPath, err = filepath.Abs(pos[0])
+		if err != nil {
+			return err
+		}
+		spec, err = readMotionSpec(specPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	var times []float64
 	if visited["times"] && strings.TrimSpace(*timesStr) != "" {
+		var err error
 		times, err = parseFloatList(*timesStr)
 		if err != nil {
 			return err
@@ -233,8 +272,10 @@ func runMotionPreview(args []string) error {
 	if pDir == "" {
 		pDir = filepath.Join(repoRoot, "packages", "parahuman-data", "packs")
 	}
-	if info, err := os.Stat(pDir); err != nil || !info.IsDir() {
-		return fmt.Errorf("parahuman packs dir not found at %s (pass --packs)", pDir)
+	if glbAbs == "" {
+		if info, err := os.Stat(pDir); err != nil || !info.IsDir() {
+			return fmt.Errorf("parahuman packs dir not found at %s (pass --packs)", pDir)
+		}
 	}
 
 	chromeBin, err := findChromium()
@@ -312,21 +353,29 @@ func runMotionPreview(args []string) error {
 
 	dataRoot := filepath.Join(repoRoot, "packages", "parahuman-data")
 	job := motionPreviewJob{
-		Spec:             spec,
-		PacksURL:         baseURL + "/packs/",
-		ParahumanDataURL: baseURL + "/parahuman-data/",
-		Recipe:           recipeDoc,
-		Preset:           *preset,
-		Surface:          *surface,
-		Quality:          *quality,
-		Times:            times,
-		Views:            views,
-		CellSize:         *cellSize,
-		Title:            *title,
-		FocusBone:        *focusBone,
-		PropPreset:       propPreset,
-		Grip:             gripDoc,
-		ResultURL:        baseURL + "/result",
+		Spec:         spec,
+		Clip:         strings.TrimSpace(*clipName),
+		ShowSkeleton: *showSkeleton,
+		Label:        strings.TrimSpace(*labelFlag),
+		RefLabel:     strings.TrimSpace(*refLabelFlag),
+		Recipe:       recipeDoc,
+		Preset:       *preset,
+		Surface:      *surface,
+		Quality:      *quality,
+		Times:        times,
+		Views:        views,
+		CellSize:     *cellSize,
+		Title:        *title,
+		FocusBone:    *focusBone,
+		PropPreset:   propPreset,
+		Grip:         gripDoc,
+		ResultURL:    baseURL + "/result",
+	}
+	if glbAbs != "" {
+		job.GlbURL = baseURL + "/model.glb"
+	} else {
+		job.PacksURL = baseURL + "/packs/"
+		job.ParahumanDataURL = baseURL + "/parahuman-data/"
 	}
 	if propAbs != "" {
 		job.PropURL = baseURL + "/prop.glb"
@@ -379,9 +428,16 @@ func runMotionPreview(args []string) error {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		http.ServeFile(w, r, bundlePath)
 	})
-	mux.Handle("/packs/", http.StripPrefix("/packs/", http.FileServer(http.Dir(pDir))))
-	if info, err := os.Stat(dataRoot); err == nil && info.IsDir() {
-		mux.Handle("/parahuman-data/", http.StripPrefix("/parahuman-data/", http.FileServer(http.Dir(dataRoot))))
+	if glbAbs != "" {
+		mux.HandleFunc("/model.glb", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "model/gltf-binary")
+			http.ServeFile(w, r, glbAbs)
+		})
+	} else {
+		mux.Handle("/packs/", http.StripPrefix("/packs/", http.FileServer(http.Dir(pDir))))
+		if info, err := os.Stat(dataRoot); err == nil && info.IsDir() {
+			mux.Handle("/parahuman-data/", http.StripPrefix("/parahuman-data/", http.FileServer(http.Dir(dataRoot))))
+		}
 	}
 	if refAbs != "" {
 		mux.HandleFunc("/ref.glb", func(w http.ResponseWriter, r *http.Request) {

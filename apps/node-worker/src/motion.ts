@@ -10,12 +10,17 @@ import {
   buildFpsWeaponProxy,
   buildGripAnimationClip,
   compareMotionToClip,
+  CREATURE_CLIP_SPEC_SCHEMA,
   defaultFpsPropConfig,
   defaultGripRecipeForProp,
+  describeCreatureClipGenerators,
+  exportAuthoredCreatureClipsGlb,
   exportCreatureClipsGlb,
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
   extractSkeletonFromGlbScene,
+  generateCreatureClips,
+  getCreatureClipGenerator,
   GRIP_RECIPES,
   HAND_GRIP_PRESETS,
   isCreatureRigProfile,
@@ -27,8 +32,13 @@ import {
   runMotion,
   solveContactDrivenGrip,
   stageMotionSpecForFps,
+  validateCreatureClipSpec,
   validateFpsMotion,
   type ControlRig,
+  type CreatureClipEntrySpec,
+  type CreatureClipSpec,
+  type CreatureFamilyId,
+  type CreatureRigTarget,
   type FootStyleId,
   type FpsPropPresetId,
   type GripRecipeId,
@@ -91,6 +101,9 @@ export const MOTION_METHODS = new Set([
   'motion.grip',
   'motion.auditGlb',
   'motion.retarget',
+  'motion.creatureDescribe',
+  'motion.creatureValidate',
+  'motion.creatureBake',
 ]);
 
 export async function handleMotion(
@@ -100,6 +113,238 @@ export async function handleMotion(
 ): Promise<unknown> {
   // Motion work defaults to a light stick figure unless a surface is asked for.
   const humanReq = { ...params, surface: params.surface ?? 'stick', quality: params.quality ?? 'low' };
+
+  if (method === 'motion.creatureDescribe') {
+    const allBackends = describeCreatureClipGenerators();
+    const filterBackend = typeof params.backend === 'string' ? params.backend.trim().toLowerCase() : '';
+    const filterFamily = typeof params.family === 'string' ? params.family.trim().toLowerCase() : '';
+    const backends = allBackends
+      .filter((b) => (!filterBackend || b.id.toLowerCase() === filterBackend))
+      .filter((b) => (!filterFamily || b.supportedFamilies.some((f) => f.toLowerCase() === filterFamily)))
+      .map((b) => ({
+        ...b,
+        speciesPresets: filterFamily
+          ? b.speciesPresets.filter((sp) => sp.family.toLowerCase() === filterFamily)
+          : b.speciesPresets,
+      }));
+    return {
+      schema: CREATURE_CLIP_SPEC_SCHEMA,
+      backends,
+    };
+  }
+
+  if (method === 'motion.creatureValidate' || method === 'motion.creatureBake') {
+    // Build CreatureClipSpec from spec/specPath OR CLI shorthand flags
+    let spec: CreatureClipSpec;
+    let specPath: string | undefined;
+    if (params.spec && typeof params.spec === 'object') {
+      spec = params.spec as CreatureClipSpec;
+      if (typeof params.specPath === 'string' && params.specPath) specPath = path.resolve(params.specPath);
+    } else if (typeof params.specPath === 'string' && params.specPath.trim()) {
+      specPath = path.resolve(params.specPath.trim());
+      spec = JSON.parse(fs.readFileSync(specPath, 'utf8')) as CreatureClipSpec;
+    } else {
+      const species = typeof params.species === 'string' ? params.species.trim() : '';
+      if (!species) {
+        throw new Error(`${method}: pass a creature-clip-spec/1 file or --species`);
+      }
+      const allDesc = describeCreatureClipGenerators();
+      let backend = typeof params.backend === 'string' ? params.backend.trim() : '';
+      let family = typeof params.family === 'string' ? params.family.trim() : '';
+
+      // Auto-infer backend & family from species preset if omitted
+      if (!backend || !family) {
+        for (const bd of allDesc) {
+          if (backend && bd.id !== backend) continue;
+          const hit = bd.speciesPresets.find((sp) => sp.id.toLowerCase() === species.toLowerCase());
+          if (hit) {
+            if (!backend) backend = bd.id;
+            if (!family) family = hit.family;
+            break;
+          }
+        }
+      }
+      if (!backend) backend = 'declarative-gait';
+      if (!family) family = 'quad-v1';
+
+      const rawClips = Array.isArray(params.clips) && params.clips.length > 0 ? params.clips : ['idle', 'walk'];
+      const clips: CreatureClipEntrySpec[] = rawClips.map((c) => {
+        if (typeof c === 'string') return { id: c.trim() };
+        return c as CreatureClipEntrySpec;
+      });
+      const footStyleRaw = typeof params.footStyle === 'string' ? params.footStyle.trim().toLowerCase() : '';
+      const footStyle: FootStyleId | undefined =
+        footStyleRaw === 'digitigrade' ||
+        footStyleRaw === 'unguligrade' ||
+        footStyleRaw === 'plantigrade' ||
+        footStyleRaw === 'graviportal'
+          ? footStyleRaw
+          : undefined;
+
+      spec = {
+        schema: CREATURE_CLIP_SPEC_SCHEMA,
+        backend,
+        family: family as CreatureFamilyId,
+        species,
+        footStyle,
+        sizeScale: typeof params.sizeScale === 'number' && params.sizeScale > 0 ? params.sizeScale : undefined,
+        fps: typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30,
+        seed: typeof params.seed === 'number' ? params.seed : 1,
+        stripBreathingScale: params.stripBreathingScale === false ? false : true,
+        clips,
+      };
+    }
+
+    // Optional external conformant reference rig GLB
+    let target: CreatureRigTarget | undefined;
+    let referenceRigAbs: string | undefined;
+    let referenceGlbBuffer: ArrayBuffer | undefined;
+    if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+      const ref = readFileArrayBuffer(params.referenceRig.trim());
+      referenceRigAbs = ref.abs;
+      referenceGlbBuffer = ref.buffer;
+      const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
+      const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
+      if (!refExt) {
+        throw new Error(`${method}: --reference-rig ${ref.abs} contains no skeleton`);
+      }
+      refLoaded.scene.updateMatrixWorld(true);
+      target = { root: refLoaded.scene, skeleton: refExt.skeleton, footStyle: spec.footStyle };
+    }
+
+    const validation = validateCreatureClipSpec(spec, target);
+    if (method === 'motion.creatureValidate') {
+      return {
+        ...validation,
+        specPath,
+        referenceRig: referenceRigAbs,
+        spec,
+      };
+    }
+
+    if (!validation.ok) {
+      return {
+        ok: false,
+        errors: validation.errors,
+        warnings: validation.warnings,
+        specPath,
+      };
+    }
+
+    const outPath = typeof params.out === 'string' ? params.out.trim() : '';
+    if (!outPath) throw new Error('motion.creatureBake requires params.out (.glb path)');
+
+    const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : (spec.fps ?? 30);
+    const stripBreathingScale =
+      typeof params.stripBreathingScale === 'boolean'
+        ? params.stripBreathingScale
+        : (spec.stripBreathingScale ?? true);
+
+    const baked = await withSilentStdout(async () =>
+      generateCreatureClips(spec, target, { fps, stripBreathingScale }),
+    );
+    const glb = await withSilentStdout(() =>
+      exportAuthoredCreatureClipsGlb(baked.targetRoot, baked.targetSkeleton, baked.clips, {
+        family: baked.family,
+        species: baked.species,
+        backend: baked.backend,
+        manifest: baked.manifest,
+      }),
+    );
+
+    const outAbs = path.resolve(outPath);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    fs.writeFileSync(outAbs, Buffer.from(glb));
+
+    const manifestOutRaw =
+      typeof params.manifestOut === 'string' && params.manifestOut.trim()
+        ? params.manifestOut.trim()
+        : outAbs.replace(/\.glb$/i, '.manifest.json');
+    const manifestAbs = path.resolve(manifestOutRaw);
+    fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
+    fs.writeFileSync(manifestAbs, JSON.stringify(baked.manifest, null, 2) + '\n', 'utf8');
+
+    // Optional inline B1 audit per baked clip (passing each clip's exact loops/plantsFeet/speed)
+    let clipAudits: Array<{
+      clip: string;
+      ok: boolean;
+      errorCount: number;
+      warnCount: number;
+      slideMaxPctS?: number;
+      penetrationMm?: number;
+      stanceSweep?: string;
+      ikBend?: string;
+      issues: unknown[];
+    }> | undefined;
+    let allAuditOk = true;
+    if (params.audit === true) {
+      clipAudits = [];
+      for (const c of baked.clips) {
+        const rep = await withSilentStdout(() =>
+          auditGlbAnimation(glb, {
+            targetRig: baked.family,
+            clipName: c.id,
+            footStyle: baked.footStyle,
+            loop: c.loops,
+            plantsFeet: c.plantsFeet,
+            clipSpeedMps: c.speed,
+            fps,
+            referenceGlbBuffer,
+          }),
+        );
+        const cm = rep.clips[0]?.creature;
+        if (!rep.ok) allAuditOk = false;
+        clipAudits.push({
+          clip: c.id,
+          ok: rep.ok,
+          errorCount: rep.issues.filter((i) => i.severity === 'error').length,
+          warnCount: rep.issues.filter((i) => i.severity === 'warn').length,
+          slideMaxPctS: cm?.footSlide?.evaluated ? cm.footSlide.slideMaxPctS : undefined,
+          penetrationMm: cm?.penetration?.jointsMaxMm,
+          stanceSweep: cm?.stanceSweep?.status,
+          ikBend: cm?.ikBend?.status,
+          issues: rep.issues,
+        });
+      }
+    }
+
+    const gen = getCreatureClipGenerator(baked.backend);
+    return {
+      ok: allAuditOk,
+      backend: baked.backend,
+      backendLabel: gen?.label,
+      family: baked.family,
+      species: baked.species,
+      footStyle: baked.footStyle,
+      out: outAbs,
+      manifestOut: manifestAbs,
+      referenceRig: referenceRigAbs,
+      bytes: glb.byteLength,
+      boneCount: baked.targetSkeleton.bones.length,
+      support: {
+        supportHeightMetres: baked.support.supportHeightMetres,
+        meanLegLengthMetres: baked.support.meanLegLengthMetres,
+        foreMetres: baked.support.foreMetres,
+        hindMetres: baked.support.hindMetres,
+        originZMidMetres: baked.support.originZMidMetres,
+      },
+      clips: baked.clips.map((c) => ({
+        id: c.id,
+        kind: c.kind,
+        seconds: Math.round(c.seconds * 1000) / 1000,
+        fps: c.fps,
+        frameCount: c.frameCount,
+        loops: c.loops,
+        plantsFeet: c.plantsFeet,
+        speed: c.speed,
+        tracks: c.clip.tracks.length,
+        breathingScaleStripped: c.breathingScaleStripped,
+      })),
+      manifest: baked.manifest,
+      warnings: [...validation.warnings, ...baked.warnings],
+      audits: clipAudits,
+    };
+  }
 
   if (method === 'motion.describe') {
     const human = await getHuman(humanReq);

@@ -20,6 +20,7 @@ export * from './fps-rig.js';
 export * from './mixamo-rig.js';
 export * from './rig-registry.js';
 export * from './creature-audit.js';
+export * from './creature-clip/index.js';
 export * from './audit-glb.js';
 export * from './grip-reference.js';
 export * from './grip-solver.js';

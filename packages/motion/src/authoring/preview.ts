@@ -8,16 +8,21 @@ import {
   AmbientLight,
   AnimationMixer,
   ArrowHelper,
+  Bone,
   Box3,
   Color,
+  CylinderGeometry,
   DirectionalLight,
   GridHelper,
+  Group,
   HemisphereLight,
   Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
+  Quaternion,
   Scene,
   Sphere,
+  SphereGeometry,
   Vector2,
   Vector3,
   WebGLRenderer,
@@ -467,5 +472,446 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
     renderer.setPixelRatio(prevRatio);
     renderer.setSize(prevSize.x, prevSize.y, false);
   }
+  return { canvas: sheet, width, height, cellSize, title, cells };
+}
+
+export interface GlbMotionPreviewOptions {
+  /** Primary loaded GLB scene root. */
+  root: Object3D;
+  /** Optional animation clip to play on `root` (when omitted, renders rest pose). */
+  clip?: AnimationClip;
+  /** Label shown in header / corner badge for primary asset. */
+  label?: string;
+  /** Timestamps (seconds) to sample. */
+  times: number[];
+  /** Views to render. */
+  views: PreviewView[];
+  /** Square cell size in pixels (default 384). */
+  cellSize?: number;
+  /** Contact sheet title. */
+  title?: string;
+  /** Background hex color (default `#232730`). */
+  background?: string;
+  /** Force articulated bone-capsule skeleton visualization even if meshes exist. */
+  showSkeleton?: boolean;
+  /** Optional reuse WebGLRenderer. */
+  renderer?: WebGLRenderer;
+  /** Optional second GLB asset for side-by-side or translucent overlay comparison. */
+  reference?: {
+    root: Object3D;
+    clip?: AnimationClip;
+    mode?: 'overlay' | 'side-by-side';
+    label?: string;
+    showSkeleton?: boolean;
+  };
+}
+
+export interface GlbMotionPreviewCell {
+  row: number;
+  col: number;
+  time: number;
+  view: PreviewView;
+  subject: 'primary' | 'reference' | 'overlay';
+  camera: { position: [number, number, number]; target: [number, number, number]; fov: number };
+}
+
+export interface GlbMotionPreviewResult {
+  canvas: HTMLCanvasElement;
+  width: number;
+  height: number;
+  cellSize: number;
+  title: string;
+  cells: GlbMotionPreviewCell[];
+}
+
+function classifyBoneVizRole(name: string): 'left' | 'right' | 'center' | 'torso' | 'foot' {
+  const n = name.toLowerCase();
+  if (/(?:_l$|\.l$|left$)/.test(n)) return 'left';
+  if (/(?:_r$|\.r$|right$)/.test(n)) return 'right';
+  if (/(?:_c$|\.c$)/.test(n)) return 'center';
+  if (/paw|hoof|toe|foot|tarsus/.test(n)) return 'foot';
+  return 'torso';
+}
+
+/**
+ * Attaches lightweight articulated capsule + joint-sphere proxy geometry directly onto a
+ * skeleton hierarchy so skeleton-only creature/humanoid GLBs render with razor-sharp anatomical
+ * readability (left = cyan, right = coral, spine/head/tail = warm sand, ground at y = 0).
+ */
+function attachBoneRigProxy(
+  root: Object3D,
+  palette: 'primary' | 'reference' = 'primary',
+): () => void {
+  const added: Array<{ parent: Object3D; child: Object3D }> = [];
+  const geos: Array<{ dispose(): void }> = [];
+  const mats: MeshStandardMaterial[] = [];
+
+  const mkMat = (hex: number, rough = 0.42) => {
+    const m = new MeshStandardMaterial({ color: hex, roughness: rough, metalness: 0.08 });
+    mats.push(m);
+    return m;
+  };
+
+  const roleMats =
+    palette === 'primary'
+      ? {
+          torso: mkMat(0xe6c88a),
+          left: mkMat(0x38bdf8),
+          right: mkMat(0xfb7185),
+          center: mkMat(0x34d399),
+          foot: mkMat(0xfbbf24),
+          joint: mkMat(0xf8fafc, 0.3),
+        }
+      : {
+          torso: mkMat(0x93c5fd),
+          left: mkMat(0x2dd4bf),
+          right: mkMat(0xfdba74),
+          center: mkMat(0xa78bfa),
+          foot: mkMat(0xfde047),
+          joint: mkMat(0xe2e8f0, 0.3),
+        };
+
+  const sphereGeo = new SphereGeometry(1, 10, 8);
+  const cylGeo = new CylinderGeometry(0.68, 1.0, 1, 10);
+  geos.push(sphereGeo, cylGeo);
+
+  const bones: Object3D[] = [];
+  root.traverse((o) => {
+    if ((o as Bone).isBone || (o !== root && o.children.some((c) => (c as Bone).isBone))) {
+      bones.push(o);
+    }
+  });
+  // Fallback when GLTFLoader imported bone nodes as plain Object3Ds (skeleton-only GLB without skin)
+  if (bones.length === 0) {
+    root.traverse((o) => {
+      if (o !== root && !(o as Mesh).isMesh && o.name) bones.push(o);
+    });
+  }
+
+  root.updateMatrixWorld(true);
+  const upY = new Vector3(0, 1, 0);
+  const dir = new Vector3();
+  const q = new Quaternion();
+
+  for (const b of bones) {
+    const isOriginRoot = b.name === 'root' || b.name === 'Armature';
+    const childJoints = b.children.filter((c) => !(c as Mesh).isMesh && c.name);
+    let maxLen = 0;
+
+    if (!isOriginRoot) {
+      for (const c of childJoints) {
+        const len = c.position.length();
+        if (len < 0.004) continue;
+        if (len > maxLen) maxLen = len;
+        const role = classifyBoneVizRole(c.name || b.name);
+        const isSpine = /pelvis|spine|chest|neck|head|body/.test((b.name + ' ' + c.name).toLowerCase());
+        const rad = Math.max(0.010, Math.min(isSpine ? 0.052 : 0.034, len * (isSpine ? 0.22 : 0.14)));
+
+        const seg = new Mesh(cylGeo, roleMats[role]);
+        seg.name = '__preview_bone_seg';
+        dir.copy(c.position).normalize();
+        q.setFromUnitVectors(upY, dir);
+        seg.position.copy(c.position).multiplyScalar(0.5);
+        seg.quaternion.copy(q);
+        seg.scale.set(rad, len, rad);
+        b.add(seg);
+        added.push({ parent: b, child: seg });
+      }
+      const jRad = Math.max(0.012, Math.min(0.044, (maxLen > 0 ? maxLen : 0.08) * 0.17));
+      const jMesh = new Mesh(sphereGeo, roleMats.joint);
+      jMesh.name = '__preview_joint_dot';
+      jMesh.scale.setScalar(jRad);
+      b.add(jMesh);
+      added.push({ parent: b, child: jMesh });
+    }
+  }
+
+  return () => {
+    for (const { parent, child } of added) parent.remove(child);
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
+  };
+}
+
+function hasVisibleMesh(obj: Object3D): boolean {
+  let found = false;
+  obj.traverse((o) => {
+    if ((o as Mesh).isMesh && o.visible) found = true;
+  });
+  return found;
+}
+
+function measureObjectBounds(obj: Object3D): Box3 {
+  const b = new Box3();
+  const tmp = new Box3();
+  const p = new Vector3();
+  obj.updateMatrixWorld(true);
+  obj.traverse((o) => {
+    if ((o as Mesh).isMesh && o.visible) {
+      tmp.setFromObject(o);
+      if (!tmp.isEmpty()) b.union(tmp);
+    } else if (o !== obj && o.name && o.name !== 'root') {
+      b.expandByPoint(o.getWorldPosition(p));
+    }
+  });
+  return b;
+}
+
+/**
+ * Renders a zero-server labelled contact sheet for ANY animated or static GLB (Paracritter creature,
+ * skeleton-only clip pack, or skinned mesh), with optional `side-by-side` paired exact-camera
+ * comparison against a second reference GLB!
+ */
+export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): GlbMotionPreviewResult {
+  const { root, clip } = options;
+  const cellSize = Math.max(96, Math.min(2048, Math.round(options.cellSize ?? 384)));
+  const times = options.times.length ? options.times : [0];
+  const views = options.views.length ? options.views : resolvePreviewViews(['side', 'three-quarter-right']);
+  const primaryLabel = options.label ?? clip?.name ?? 'Baked';
+  const title = options.title ?? (clip?.name ? `${primaryLabel} · ${clip.name}` : primaryLabel);
+
+  const prevParent = root.parent;
+  const prevRootPos = root.position.clone();
+
+  const ref = options.reference;
+  const refMode = ref?.mode ?? 'side-by-side';
+  const refPrevParent = ref?.root.parent ?? null;
+  const refPrevPos = ref?.root.position.clone() ?? null;
+  const refLabel = ref?.label ?? ref?.clip?.name ?? 'Reference';
+
+  const cleanups: Array<() => void> = [];
+  if (options.showSkeleton || !hasVisibleMesh(root)) {
+    cleanups.push(attachBoneRigProxy(root, 'primary'));
+  }
+  if (ref && (ref.showSkeleton || !hasVisibleMesh(ref.root))) {
+    cleanups.push(attachBoneRigProxy(ref.root, 'reference'));
+  }
+
+  const scene = new Scene();
+  scene.background = new Color(options.background ?? '#22262f');
+  scene.add(new HemisphereLight(0xe5eeff, 0x3b352c, 1.65));
+  scene.add(new AmbientLight(0xffffff, 0.28));
+  const key = new DirectionalLight(0xffffff, 2.2);
+  key.position.set(2.2, 4.0, 3.0);
+  scene.add(key);
+  const rim = new DirectionalLight(0xbfd4ff, 0.95);
+  rim.position.set(-2.5, 2.4, -2.8);
+  scene.add(rim);
+
+  const primaryGroup = new Group();
+  primaryGroup.add(root);
+  scene.add(primaryGroup);
+
+  const refGroup = new Group();
+  const refSavedMats = new Map<Mesh, Material | Material[]>();
+  let refGhostMat: MeshStandardMaterial | null = null;
+  if (ref) {
+    if (refMode === 'overlay') {
+      refGhostMat = new MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0c4a6e,
+        emissiveIntensity: 0.32,
+        roughness: 0.45,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
+      ref.root.traverse((o) => {
+        const m = o as Mesh;
+        if (m.isMesh) {
+          refSavedMats.set(m, m.material);
+          m.material = refGhostMat!;
+          m.renderOrder = 2;
+        }
+      });
+    }
+    refGroup.add(ref.root);
+    scene.add(refGroup);
+  }
+
+  const primaryMixer = clip ? new AnimationMixer(root) : null;
+  primaryMixer?.clipAction(clip!).play();
+  const refMixer = ref?.clip ? new AnimationMixer(ref.root) : null;
+  refMixer?.clipAction(ref!.clip!).play();
+
+  const evalClipTime = (mixer: AnimationMixer | null, c: AnimationClip | undefined, t: number) => {
+    if (!mixer || !c) return;
+    const dur = Math.max(0, c.duration);
+    if (dur <= 1e-5) {
+      mixer.setTime(0);
+    } else {
+      const clamped = t >= dur ? Math.max(0, dur - 1e-5) : Math.max(0, t);
+      mixer.setTime(clamped);
+    }
+  };
+
+  // Compute unified bounds across all timestamps so camera framing & scale stay locked 1:1
+  const bounds = new Box3();
+  for (const t of times) {
+    evalClipTime(primaryMixer, clip, t);
+    const b1 = measureObjectBounds(primaryGroup);
+    if (!b1.isEmpty()) bounds.union(b1);
+    if (ref) {
+      evalClipTime(refMixer, ref.clip, t);
+      const b2 = measureObjectBounds(refGroup);
+      if (!b2.isEmpty()) bounds.union(b2);
+    }
+  }
+  if (bounds.isEmpty()) bounds.set(new Vector3(-0.6, 0, -0.6), new Vector3(0.6, 1.4, 0.6));
+  // Anchor ground grid at exact y = 0 (creature-v1 floor invariant)
+  const floorY = Math.min(0, bounds.min.y);
+  const sphere = bounds.getBoundingSphere(new Sphere());
+  const fov = 30;
+  const dist = Math.max(1.2, (sphere.radius * 1.15) / Math.sin((fov * Math.PI) / 360));
+
+  const gridSize = Math.max(4, Math.ceil(sphere.radius * 4));
+  const grid = new GridHelper(gridSize, gridSize * 4, 0x6b7380, 0x3b414d);
+  grid.position.y = floorY;
+  scene.add(grid);
+  const facing = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, floorY + 0.004, 0), Math.max(0.35, sphere.radius * 0.55), 0xf0b429, 0.09, 0.055);
+  scene.add(facing);
+
+  const renderer = options.renderer ?? new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  const ownRenderer = !options.renderer;
+  const prevSize = renderer.getSize(new Vector2());
+  const prevRatio = renderer.getPixelRatio();
+  renderer.setPixelRatio(1);
+  renderer.setSize(cellSize, cellSize, false);
+
+  const camera = new PerspectiveCamera(fov, 1, 0.01, 200);
+  const sheet = document.createElement('canvas');
+
+  const isSideBySide = Boolean(ref && refMode === 'side-by-side');
+  const filmstrip = !isSideBySide && views.length === 1 && times.length > 1;
+  const cols = isSideBySide ? views.length * 2 : filmstrip ? Math.min(6, times.length) : views.length;
+  const rows = isSideBySide ? times.length : filmstrip ? Math.ceil(times.length / cols) : times.length;
+  const width = cols * cellSize;
+  const height = HEADER + rows * (cellSize + LABEL);
+  sheet.width = width;
+  sheet.height = height;
+  const ctx = sheet.getContext('2d');
+  if (!ctx) throw new Error('2D canvas unavailable');
+  ctx.fillStyle = '#14171d';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#eef1f6';
+  ctx.font = 'bold 15px sans-serif';
+  ctx.textBaseline = 'middle';
+  const hdr = isSideBySide
+    ? `${title}  ·  Left: ${primaryLabel}  |  Right: ${refLabel}`
+    : ref
+      ? `${title}  ·  Overlay: ${primaryLabel} + ${refLabel} (cyan)`
+      : title;
+  ctx.fillText(hdr, 10, HEADER / 2);
+
+  const cells: GlbMotionPreviewCell[] = [];
+
+  const renderCell = (
+    row: number,
+    col: number,
+    t: number,
+    view: PreviewView,
+    subject: 'primary' | 'reference' | 'overlay',
+    badge: string,
+    badgeColor: string,
+  ) => {
+    const x = col * cellSize;
+    const y = HEADER + row * (cellSize + LABEL);
+    const az = (view.azimuth * Math.PI) / 180;
+    const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
+    camera.position.set(
+      sphere.center.x + dist * Math.cos(el) * Math.sin(az),
+      sphere.center.y + dist * Math.sin(el),
+      sphere.center.z + dist * Math.cos(el) * Math.cos(az),
+    );
+    camera.up.set(0, 1, 0);
+    camera.lookAt(sphere.center);
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+    ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
+
+    // Top-left badge pill
+    if (badge) {
+      ctx.font = 'bold 11px sans-serif';
+      const tw = ctx.measureText(badge).width;
+      ctx.fillStyle = 'rgba(15, 18, 24, 0.78)';
+      ctx.fillRect(x + 6, y + 6, tw + 12, 20);
+      ctx.fillStyle = badgeColor;
+      ctx.fillText(badge, x + 12, y + 16);
+    }
+
+    // Label strip
+    ctx.fillStyle = '#1b1f27';
+    ctx.fillRect(x, y + cellSize, cellSize, LABEL);
+    ctx.font = '12px sans-serif';
+    ctx.fillStyle = '#cfd3da';
+    ctx.fillText(`t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`, x + 6, y + cellSize + LABEL / 2);
+    ctx.strokeStyle = '#090b0f';
+    ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize + LABEL - 1);
+
+    cells.push({
+      row,
+      col,
+      time: t,
+      view,
+      subject,
+      camera: { position: r3(camera.position), target: r3(sphere.center), fov },
+    });
+  };
+
+  times.forEach((t, timeIdx) => {
+    evalClipTime(primaryMixer, clip, t);
+    primaryGroup.updateMatrixWorld(true);
+    if (ref) {
+      evalClipTime(refMixer, ref.clip, t);
+      refGroup.updateMatrixWorld(true);
+    }
+
+    views.forEach((view, viewIdx) => {
+      if (isSideBySide) {
+        // Paired exact-camera comparison: left cell = primary, right cell = reference
+        primaryGroup.visible = true;
+        refGroup.visible = false;
+        renderCell(timeIdx, viewIdx * 2, t, view, 'primary', primaryLabel, '#fbbf24');
+
+        primaryGroup.visible = false;
+        refGroup.visible = true;
+        renderCell(timeIdx, viewIdx * 2 + 1, t, view, 'reference', refLabel, '#38bdf8');
+      } else {
+        primaryGroup.visible = true;
+        if (ref) refGroup.visible = true;
+        const row = filmstrip ? Math.floor(timeIdx / cols) : timeIdx;
+        const col = filmstrip ? timeIdx % cols : viewIdx;
+        renderCell(row, col, t, view, ref ? 'overlay' : 'primary', primaryLabel, '#fbbf24');
+      }
+    });
+  });
+
+  // Restore scene state & dispose temporary resources
+  primaryMixer?.stopAllAction();
+  refMixer?.stopAllAction();
+  for (const fn of cleanups) fn();
+  primaryGroup.remove(root);
+  root.position.copy(prevRootPos);
+  if (prevParent) prevParent.add(root);
+  if (ref) {
+    refGroup.remove(ref.root);
+    if (refPrevPos) ref.root.position.copy(refPrevPos);
+    for (const [m, mat] of refSavedMats) {
+      m.material = mat;
+      m.renderOrder = 0;
+    }
+    refGhostMat?.dispose();
+    if (refPrevParent) refPrevParent.add(ref.root);
+  }
+  grid.geometry.dispose();
+  (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((m) => m.dispose());
+  facing.dispose();
+  if (ownRenderer) renderer.dispose();
+  else {
+    renderer.setPixelRatio(prevRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+  }
+
   return { canvas: sheet, width, height, cellSize, title, cells };
 }
