@@ -1,0 +1,106 @@
+{
+  "schema": "splat-bench-panel/1",
+  "description": "Fixed non-circular 6-character core splat benchmark panel (plus extended stress-test pool) for asset-studio #11889.",
+  "critic_weights": {
+    "face_identity_score": 0.35,
+    "coherence_sealed_score": 0.30,
+    "art_style_shading_score": 0.15,
+    "multiview_consistency_score": 0.10,
+    "hands_silhouette_score": 0.10
+  },
+  "core": [
+    {
+      "id": "synthetic-gt",
+      "kind": "synthetic",
+      "archetype": "Rigged fantasy sentinel (exact Blender PBR GT + controlled jittered-source twin)",
+      "preferred_dataset": "pv-data",
+      "eval_split": "check",
+      "target_budget": 16000,
+      "focus_notes": "Exact ground truth for depth/normal/albedo/novel-view error; clean vs jittered separates algorithmic ceiling from generative-source drift. Face features, heraldic tunic ink lines, gold trim, pauldrons, and held staff."
+    },
+    {
+      "id": "454",
+      "kind": "walker",
+      "archetype": "Skirted inked village woman (painted_views canonical)",
+      "preferred_dataset": "pv-data",
+      "eval_split": "check",
+      "target_budget": 16000,
+      "focus_notes": "Crisp black ink contours, expressive blonde face & eyes, open hands, layered blue/gold skirt. Tests painted_views sharpness, face fidelity, and skirt locomotion."
+    },
+    {
+      "id": "npc-022",
+      "kind": "static",
+      "archetype": "Nobleman knight hero (painted_views + orbit r1 bridge)",
+      "preferred_dataset": "pv-data",
+      "alt_dataset": "r1-data",
+      "eval_split": "check",
+      "target_budget": 32000,
+      "focus_notes": "Stern face with wavy hair, thick fur shoulder mantle, gold filigree on navy surcoat, weathered red cloak, steel armor. Bridges pv-data vs r1-data on the same character."
+    },
+    {
+      "id": "npc-553",
+      "kind": "walker",
+      "archetype": "Witch-finder (dark palette + brimmed-hat face occlusion)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout_and_exact",
+      "target_budget": 32000,
+      "focus_notes": "Wide-brim pointed hat casting partial face occlusion, dark leather coat (black-crush & subtle tone separation), belt scrolls and hanging lantern. Highest scaffold mesh IoU (0.938) with 4-view concept art and walk clips."
+    },
+    {
+      "id": "npc-468",
+      "kind": "walker",
+      "archetype": "Hooded acolyte with tall iron staff (deep hood + held prop + BBSplat baseline)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout_and_exact",
+      "target_budget": 16000,
+      "focus_notes": "Shadowed face inside deep hood (face readability + sealed coherence), long teal robe, tall slender iron mace/staff. Existing BBSplat -cards.glb baseline on disk."
+    },
+    {
+      "id": "creature-015",
+      "kind": "creature-rigged",
+      "archetype": "Skeleton warrior with axe and round shield (hollow anatomy coherence stress test)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout_and_exact",
+      "target_budget": 16000,
+      "focus_notes": "Hollow ribcage and thin limb gaps (severe see-through/floater stress test), skull face clarity, metallic axe and painted wooden shield."
+    }
+  ],
+  "extended": [
+    {
+      "id": "npc-023",
+      "kind": "static",
+      "archetype": "Lady Brisienna (flowing wavy hair + intricate brocade gown)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout_and_exact",
+      "target_budget": 32000,
+      "focus_notes": "Detailed female face likeness, flowing auburn hair strands, intricate gold-trimmed gown."
+    },
+    {
+      "id": "npc-024",
+      "kind": "static",
+      "archetype": "The Underking (tattered filigree cloak + skeletal crown)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout_and_exact",
+      "target_budget": 32000,
+      "focus_notes": "Ragged torn cloak silhouette, fine crown spikes, ornate red/gold robes."
+    },
+    {
+      "id": "npc-075",
+      "kind": "walker",
+      "archetype": "Lysandus (spectral pale-blue armored ghost king)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout_and_exact",
+      "target_budget": 32000,
+      "focus_notes": "Low-contrast pale spectral palette, crown, cape and plate armor (high scaffold mesh IoU 0.935)."
+    },
+    {
+      "id": "creature-020",
+      "kind": "creature-free",
+      "archetype": "Giant Scorpion (non-humanoid 8-legged chitin carapace + curved tail)",
+      "preferred_dataset": "r1-data",
+      "eval_split": "heldout",
+      "target_budget": 32000,
+      "focus_notes": "Non-humanoid free-rig creature with 8 slender articulated legs, pincers, and raised stinger tail."
+    }
+  ]
+}
