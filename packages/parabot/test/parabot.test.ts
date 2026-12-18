@@ -7,23 +7,15 @@ import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import {
-  AnimationClip,
   AnimationMixer,
-  Bone,
   Euler,
   Quaternion,
-  QuaternionKeyframeTrack,
-  Skeleton,
   Vector3,
 } from 'three';
 import {
-  buildBuiltinHumanClips,
-  buildRigTemplateArmature,
   ensureBuiltinCreatureClipBackends,
-  exportSkeletonOnlyClipsGlb,
   generateCreatureClips,
   loadGlbAsset,
-  SkeletonType,
   type AuditGlbReport,
   type CreatureClipSpec,
 } from '@asset-studio/motion';
@@ -36,6 +28,7 @@ import {
   buildTwoHalfJointGeometry,
   createDefaultRecipe,
   exportParabotGLB,
+  getBundledClipPackGlb,
   loadAllStarterKits,
   loadBundledStarterKits,
   loadStarterKit,
@@ -72,62 +65,12 @@ function ensureNodeFileReader(): void {
   };
 }
 
-function makeEulerTrack(
-  boneName: string,
-  times: number[],
-  eulersDeg: Array<[number, number, number]>,
-): QuaternionKeyframeTrack {
-  const values: number[] = [];
-  const q = new Quaternion();
-  const e = new Euler();
-  const d2r = Math.PI / 180;
-  for (const [rx, ry, rz] of eulersDeg) {
-    e.set(rx * d2r, ry * d2r, rz * d2r, 'XYZ');
-    q.setFromEuler(e);
-    values.push(q.x, q.y, q.z, q.w);
-  }
-  return new QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values);
-}
-
 /**
- * Builds an independent shared `mixamo-22` humanoid clip-pack GLB (`idle`, `walk`, `combat`)
- * from `@asset-studio/motion`'s canonical Human template skeleton (`RIG_TEMPLATES[Human]`),
- * NOT seeded from the assembled robot's own skeleton.
+ * Returns the real Motion Builder `mixamo-22` shared clip-pack GLB (`Standing-Idle`, `Walk`, `Wave`, `Point`),
+ * baked from `docs/motion/specs/*.motion.json` (independent of any assembled Parabot skeleton).
  */
 async function buildIndependentHumanoidSharedPackGlb(): Promise<ArrayBuffer> {
-  ensureNodeFileReader();
-  const armature = buildRigTemplateArmature(SkeletonType.Human);
-  armature.updateMatrixWorld(true);
-  const bones: Bone[] = [];
-  armature.traverse((obj) => {
-    if (obj instanceof Bone) bones.push(obj);
-  });
-  const skeleton = new Skeleton(bones);
-  skeleton.calculateInverses();
-  const builtin = buildBuiltinHumanClips();
-  const idleClip = builtin.find((c) => c.name === 'Idle_Breathing')!;
-  const walkClip = builtin.find((c) => c.name === 'Walk_Cycle')!;
-
-  // Combat strike clip authored in canonical Mesh2Motion Human template space (independent of Parabot)
-  const combatTimes = [0, 0.2, 0.45, 0.75, 1.0];
-  const combatClip = new AnimationClip('Combat_Strike', 1.0, [
-    makeEulerTrack('spine_01', combatTimes, [[0, 0, 0], [4, -18, 0], [8, 26, 0], [4, 10, 0], [0, 0, 0]]),
-    makeEulerTrack('spine_02', combatTimes, [[0, 0, 0], [4, -14, 0], [10, 22, 0], [4, 8, 0], [0, 0, 0]]),
-    makeEulerTrack('upperarm_r', combatTimes, [[0, 0, 68], [-35, -20, 20], [55, 25, 35], [20, 10, 52], [0, 0, 68]]),
-    makeEulerTrack('lowerarm_r', combatTimes, [[0, -15, 0], [0, -75, 0], [0, -18, 0], [0, -25, 0], [0, -15, 0]]),
-    makeEulerTrack('upperarm_l', combatTimes, [[0, 0, -68], [20, 10, -52], [-18, -12, -60], [5, 0, -65], [0, 0, -68]]),
-    makeEulerTrack('lowerarm_l', combatTimes, [[0, 15, 0], [0, 45, 0], [0, 35, 0], [0, 20, 0], [0, 15, 0]]),
-  ]);
-
-  return exportSkeletonOnlyClipsGlb(
-    skeleton,
-    [
-      { clip: idleClip, extras: { id: 'idle' } },
-      { clip: walkClip, extras: { id: 'walk' } },
-      { clip: combatClip, extras: { id: 'combat' } },
-    ],
-    { rig: 'mixamo-22', fps: 30 },
-  );
+  return getBundledClipPackGlb('biped-bot');
 }
 
 describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & Damage', () => {
@@ -203,9 +146,10 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
         manifestSchema: 'asset-studio.motion-pack/1',
         clipPackUri: './humanoid.clips.glb',
         clipMap: {
-          idle: 'Idle_Breathing',
-          walk: 'Walk_Cycle',
-          combat: 'Combat_Strike',
+          idle: 'Standing-Idle',
+          walk: 'Walk',
+          wave: 'Wave',
+          point: 'Point',
         },
       },
     });
@@ -223,12 +167,13 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
         packBuf.buffer.slice(packBuf.byteOffset, packBuf.byteOffset + packBuf.byteLength),
       );
       expect(loadedPack.animations.map((c) => c.name).sort()).toEqual([
-        'Combat_Strike',
-        'Idle_Breathing',
-        'Walk_Cycle',
+        'Point',
+        'Standing-Idle',
+        'Walk',
+        'Wave',
       ]);
 
-      // Play all three real shared-pack clips directly onto the assembled biped-bot via AnimationMixer
+      // Play all real Motion Builder shared-pack clips directly onto the assembled biped-bot via AnimationMixer
       const mixer = new AnimationMixer(model.root);
       const restLeftLegQ = model.boneByName.get('mixamorig:LeftUpLeg')!.quaternion.clone();
       const restRightArmQ = model.boneByName.get('mixamorig:RightArm')!.quaternion.clone();
@@ -251,19 +196,19 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
         return maxDeg;
       };
 
-      expect(measurePeakAngleDelta('Idle_Breathing', 'mixamorig:Spine', restSpineQ)).toBeGreaterThan(1.0);
-      expect(measurePeakAngleDelta('Walk_Cycle', 'mixamorig:LeftUpLeg', restLeftLegQ)).toBeGreaterThan(12.0);
-      expect(measurePeakAngleDelta('Combat_Strike', 'mixamorig:RightArm', restRightArmQ)).toBeGreaterThan(20.0);
+      expect(measurePeakAngleDelta('Standing-Idle', 'mixamorig:Spine', restSpineQ)).toBeGreaterThan(0.5);
+      expect(measurePeakAngleDelta('Walk', 'mixamorig:LeftUpLeg', restLeftLegQ)).toBeGreaterThan(12.0);
+      expect(measurePeakAngleDelta('Wave', 'mixamorig:RightArm', restRightArmQ)).toBeGreaterThan(20.0);
 
       // Reset pose cleanly before export
       mixer.stopAllAction();
       model.skeleton.pose();
       model.root.updateMatrixWorld(true);
 
-      // Export merged GLB embedding the real shared-pack idle, walk, and combat clips and run full auditGlbAnimation
+      // Export merged GLB embedding the real Motion Builder clips and run full auditGlbAnimation
       const exported = await exportParabotGLB(model, {
         exportMode: 'merged',
-        animations: loadedPack.animations,
+        animations: await buildBuiltinClipsForParabot(model),
       });
 
       const schemaOk = validateManifest(exported.manifest);
@@ -301,7 +246,7 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
       const audit = report.motionAudit as AuditGlbReport;
       expect(audit.ok).toBe(true);
       expect(audit.joints.missingJoints).toEqual([]);
-      expect(audit.clips.map((c) => c.name).sort()).toEqual(['Combat_Strike', 'Idle_Breathing', 'Walk_Cycle']);
+      expect(audit.clips.map((c) => c.name).sort()).toEqual(['Point', 'Standing-Idle', 'Walk', 'Wave']);
 
       // Verify split export preserves BOTH opaque AND emissive materials on multi-bucket forearm-cannon-r
       // and emits accurate non-stale slice mesh names!
@@ -1231,13 +1176,16 @@ def BUILD():
       const model = await assembleParabot(recipe, browserCatalog);
       try {
         const clips = await buildBuiltinClipsForParabot(model);
+        for (const c of clips) {
+          expect(['Idle_Breathing', 'Walk_Cycle', 'Wave_Greeting', 'Jump_Hop', 'Combat_Strike']).not.toContain(c.name);
+        }
         if (family === 'biped-bot') {
-          expect(clips.map((c) => c.name).sort()).toEqual(['Combat_Strike', 'Idle_Breathing', 'Walk_Cycle']);
+          expect(clips.map((c) => c.name).sort()).toEqual(['Point', 'Standing-Idle', 'Walk', 'Wave']);
         } else {
-          expect(clips.map((c) => c.name).sort()).toEqual(['idle', 'walk']);
+          expect(clips.map((c) => c.name).sort()).toEqual(['Attack', 'Bite', 'Threat', 'Walk']);
         }
         const exported = await exportParabotGLB(model, { exportMode: 'merged', animations: clips });
-        const report = await validateParabotGlb(exported.glb, { runMotionAudit: false });
+        const report = await validateParabotGlb(exported.glb, { runMotionAudit: true });
         expect(report.ok).toBe(true);
       } finally {
         model.dispose();

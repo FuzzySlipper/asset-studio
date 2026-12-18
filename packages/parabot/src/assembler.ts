@@ -1921,21 +1921,48 @@ export function applyMergedManifestLayout(
  * whose `:` characters were stripped by Three.js `PropertyBinding.sanitizeNodeName`) onto a live
  * `ParabotModel` for immediate `AnimationMixer` playback without mutating bone names.
  */
-export function bindClipToParabot(model: ParabotModel, clip: AnimationClip): AnimationClip {
+export function bindClipToParabot(
+  model: ParabotModel,
+  clip: AnimationClip,
+  options?: { sourceRestRootY?: number },
+): AnimationClip {
   const uuidByKey = new Map<string, string>();
+  const boneByKey = new Map<string, Bone>();
   for (const b of model.bones) {
     uuidByKey.set(b.name, b.uuid);
     uuidByKey.set(b.name.replaceAll(':', ''), b.uuid);
+    boneByKey.set(b.name, b);
+    boneByKey.set(b.name.replaceAll(':', ''), b);
   }
   const cloned = clip.clone();
+  const srcRootY = options?.sourceRestRootY;
   for (const tr of cloned.tracks) {
     const dot = tr.name.lastIndexOf('.');
     if (dot <= 0) continue;
     const target = tr.name.slice(0, dot);
     const prop = tr.name.slice(dot + 1);
     const uuid = uuidByKey.get(target);
+    const bone = boneByKey.get(target);
     if (uuid) {
       tr.name = `${uuid}.${prop}`;
+    }
+    if (
+      prop === 'position' &&
+      bone &&
+      srcRootY !== undefined &&
+      srcRootY > 0.05 &&
+      /^(mixamorig:?Hips|pelvis)$/i.test(bone.name)
+    ) {
+      const targetY = bone.position.y;
+      if (targetY > 0.05) {
+        const scale = targetY / srcRootY;
+        if (Math.abs(scale - 1) > 1e-4) {
+          const vals = tr.values as Float32Array;
+          for (let i = 0; i < vals.length; i++) {
+            vals[i] *= scale;
+          }
+        }
+      }
     }
   }
   return cloned;

@@ -16,7 +16,6 @@ import {
   AnimationUtility,
   autoSkinMeshes,
   BoneNamingStructure,
-  buildBuiltinHumanClips,
   buildProceduralMannequinMesh,
   buildRigTemplateArmature,
   ComposerClipBuilder,
@@ -203,17 +202,12 @@ export function mountMotionEditor(
   const undoRedo = new UndoRedoSystem();
   undoRedo.set_skeleton(editableSkeleton);
 
-  // Animation & retarget state
+  // Animation & retarget state — no procedural placeholder clips by default;
+  // Parahuman loads canonical Motion Builder specs and external models load real pack/embedded clips.
   let clipCounter = 0;
   const makeClipId = () => `clip_${++clipCounter}`;
-  let clips: MotionClipEntry[] = buildBuiltinHumanClips().map((clip) => ({
-    id: makeClipId(),
-    name: clip.name,
-    clip,
-    source: 'builtin',
-    selectedForExport: true,
-  }));
-  let activeClipId = clips[0]?.id ?? '';
+  let clips: MotionClipEntry[] = [];
+  let activeClipId = '';
   let mixer: THREE.AnimationMixer | null = null;
   let activeAction: THREE.AnimationAction | null = null;
   let isPlaying = true;
@@ -888,43 +882,12 @@ export function mountMotionEditor(
           clips = [...added, ...clips.filter((c) => c.source === 'builtin')];
           activeClipId = added[0].id;
         } else {
-          // Retarget built-in Human clips onto this imported rigged model automatically!
-          const templateArm = buildRigTemplateArmature(SkeletonType.Human);
-          const templateSkel = new THREE.Skeleton(
-            Utility.bone_list_from_hierarchy(templateArm.children[0] ?? templateArm),
-          );
-          const builtinClips = buildBuiltinHumanClips();
-          const retargetedList: MotionClipEntry[] = [];
-          for (const bc of builtinClips) {
-            const res = retargetClipBetweenSkeletons(
-              bc,
-              templateArm,
-              templateSkel,
-              loaded.scene,
-              activeSkeleton,
-              {
-                fps: 30,
-                clipName: `${bc.name}_Retargeted`,
-                targetRestTransforms,
-                rootCorrectionXDegrees: rootCorrectionXDeg,
-              },
-            );
-            lastBoneMappingEntries = Array.from(res.boneMapping.entries());
-            lastRetargetSummary = `${res.mappingType} (${res.boneMapping.size} bones${res.usedSwingTwist ? ', swing-twist' : ''})`;
-            if (res.clip.tracks.length > 0) {
-              retargetedList.push({
-                id: makeClipId(),
-                name: res.clip.name,
-                clip: res.clip,
-                source: 'retargeted',
-                selectedForExport: true,
-              });
-            }
-          }
-          if (retargetedList.length > 0) {
-            clips = retargetedList;
-            activeClipId = retargetedList[0].id;
-          }
+          // Leave clip list clean until a real Motion Pack or authored Motion Builder spec is applied
+          // (no wonky procedural placeholder clips).
+          clips = [];
+          activeClipId = '';
+          lastBoneMappingEntries = [];
+          lastRetargetSummary = 'No embedded clips — pick a real clip from Motion Packs or Author';
         }
 
         selectedBoneName = activeSkeleton.bones[0]?.name ?? '';
@@ -2406,14 +2369,8 @@ export function mountMotionEditor(
     rigScale = 1.0;
     importedRigNative = false;
     weightPaintManager.clear();
-    clips = buildBuiltinHumanClips().map((clip) => ({
-      id: makeClipId(),
-      name: clip.name,
-      clip,
-      source: 'builtin',
-      selectedForExport: true,
-    }));
-    activeClipId = clips[0]?.id ?? '';
+    clips = [];
+    activeClipId = '';
     enterRigEditMode();
     fitCamera();
   }

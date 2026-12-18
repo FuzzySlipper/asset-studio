@@ -928,8 +928,8 @@ export function mountParabotEditor(
         <div class="as-pb-meta-note">
           ${
             recipe.family === 'biped-bot'
-              ? 'Plays shared <code>mixamo-22</code> humanoid clips from <code>@asset-studio/motion</code>.'
-              : 'Plays <code>declarative-gait</code> alternating tripod clips on 3-pair <code>arachnid-v1</code>.'
+              ? 'Plays Motion Builder <code>mixamo-22</code> clips (<code>Standing-Idle</code>, <code>Walk</code>, <code>Wave</code>, <code>Point</code>).'
+              : 'Plays CC0 Mesh2Motion <code>arachnid-v1</code> clips (<code>Threat</code>, <code>Walk</code>, <code>Attack</code>, <code>Bite</code>).'
           }
         </div>
         <div class="as-pb-clip-grid">${clipButtons}</div>

@@ -8,6 +8,7 @@
     "./joints.json": "./joints.json",
     "./material-zones.json": "./material-zones.json",
     "./starter-kits.bundle.json": "./starter-kits.bundle.json",
+    "./clips/*": "./clips/*",
     "./kits/*": "./kits/*",
     "./samples/*": "./samples/*",
     "./schemas/*": "./schemas/*"

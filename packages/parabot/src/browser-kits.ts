@@ -12,6 +12,7 @@ interface StarterKitBundle {
   schema: 'parabot-starter-kits-bundle/1';
   kits: ParabotFamilyId[];
   entries: StarterKitBundleEntry[];
+  clips?: Partial<Record<ParabotFamilyId, string>>;
 }
 
 const STARTER_KITS_BUNDLE = starterKitsRaw as unknown as StarterKitBundle;
@@ -49,6 +50,7 @@ export function loadBundledStarterKits(
   return catalog;
 }
 
+
 /**
  * Fetches an external Parabot kit directory (containing `index.json` and `*.part.json` / `*.glb`)
  * over HTTP(S) and registers its parts into `catalog`. Never called automatically by default, so
@@ -80,3 +82,17 @@ export async function loadKitFromUrl(baseUrl: string, catalog = new PartCatalog(
   }
   return catalog;
 }
+
+/**
+ * Returns the bundled, authored skeleton-only clip pack GLB for a Parabot family
+ * (`biped-bot` -> Motion Builder `Standing-Idle`/`Walk`/`Wave`/`Point`;
+ * `hexapod-bug` -> Mesh2Motion CC0 Spider `Threat`/`Walk`/`Attack`/`Bite`) with zero server calls.
+ */
+export function getBundledClipPackGlb(family: ParabotFamilyId): ArrayBuffer {
+  const b64 = STARTER_KITS_BUNDLE.clips?.[family];
+  if (!b64) {
+    throw new Error(`No bundled authored clip pack found for Parabot family "${family}"`);
+  }
+  return decodeBase64ToArrayBuffer(b64);
+}
+

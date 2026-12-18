@@ -16,6 +16,7 @@ examples/
 assets/
 workspace/
 packages/parahuman-data/packs/
+packages/paracritter-data/packs/
 packages/parahuman/.mpfb-json/
 packages/parahuman-data/wigs/sources/
 packages/parahuman-data/wardrobe/sources/
@@ -27,6 +28,7 @@ packages/motion-data/raw/*
 *.aspack
 *.glb
 !packages/parabot-data/kits/*/*.glb
+!packages/parabot-data/clips/*.glb
 *.gltf
 *.rvdtm
 *.vsplat

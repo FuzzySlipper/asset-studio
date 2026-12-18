@@ -26,13 +26,25 @@ for (const kit of KITS) {
   }
 }
 
+const clipsRoot = path.join(pkgRoot, 'clips');
+const clips = {};
+for (const kit of KITS) {
+  const clipPath = path.join(clipsRoot, `${kit}.clips.glb`);
+  if (fs.existsSync(clipPath)) {
+    clips[kit] = fs.readFileSync(clipPath).toString('base64');
+  }
+}
+
 const bundle = {
   schema: 'parabot-starter-kits-bundle/1',
   kits: KITS,
   entries,
+  clips,
 };
 
 const outPath = path.join(pkgRoot, 'starter-kits.bundle.json');
 fs.writeFileSync(outPath, JSON.stringify(bundle) + '\n', 'utf8');
 const kb = (fs.statSync(outPath).size / 1024).toFixed(1);
-console.log(`[parabot-data] packed ${entries.length} starter kit parts -> starter-kits.bundle.json (${kb} KB)`);
+console.log(
+  `[parabot-data] packed ${entries.length} starter kit parts + ${Object.keys(clips).length} authored clip packs -> starter-kits.bundle.json (${kb} KB)`,
+);
