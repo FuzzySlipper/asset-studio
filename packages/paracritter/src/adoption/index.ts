@@ -26,7 +26,9 @@ export {
 
 export {
   auditCreatureGlb,
+  auditLiveCritter,
   type AuditCreatureOptions,
+  type AuditLiveCritterOptions,
   type ChainLengthGap,
   type CreatureContractGapReport,
   type CritterAdoptionAuditReport,

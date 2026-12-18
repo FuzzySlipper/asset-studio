@@ -12,13 +12,18 @@ export {
 
 export {
   SPECIES_PACK_FORMAT,
+  SPECIES_PACK_INDEX_SCHEMA,
   parseAspack,
   encodeAspack,
   packSpeciesPack,
   unpackSpeciesPack,
   registerSpeciesPack,
+  registerSpeciesPackBundle,
   initSpeciesPackFromUrl,
+  initSpeciesPacksFromIndexUrl,
   type AspackChunkRef,
   type ParsedAspack,
   type UnpackSpeciesPackOptions,
+  type SpeciesPackIndex,
+  type SpeciesPackIndexEntry,
 } from './aspack.js';

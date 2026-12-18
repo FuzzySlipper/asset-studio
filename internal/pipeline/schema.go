@@ -323,6 +323,27 @@ var CanonicalStages = []StageDef{
 			"--size",
 		},
 	},
+	{
+		ID:        "paracritter-texture",
+		Order:     23,
+		Label:     "8c. Creature Multi-View Paint",
+		Track:     TrackShared,
+		Summary:   "Stage 3 multi-view orthographic texture bake for creature bodies feeding Workstream E's coat paint layer",
+		DependsOn: []string{"orbit-bank"},
+		Kernel:    "workers/py/vdtm_math/critter_texture_bake.py",
+		Doc:       "docs/pipelines/paracritter.md",
+		KeyFlags: []string{
+			"--glb",
+			"--views-dir",
+			"--guide-dir",
+			"--out",
+			"--proof-out",
+			"--size",
+			"--delight",
+			"--erode-px",
+			"--blend-power",
+		},
+	},
 
 	{
 		ID:        "skin-base",

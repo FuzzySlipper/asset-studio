@@ -29,6 +29,7 @@ import {
 } from '@asset-studio/motion';
 import { createSpeciesKernel } from '../kernel/create-species-kernel.js';
 import { registerSpeciesKernel, type SpeciesKernel } from '../kernel/species-kernel.js';
+import { decodePngToRgba, extractBaseColorPngFromGlb } from '../export.js';
 import type {
   CritterAnchorSpec,
   CritterBoneSpec,
@@ -36,6 +37,7 @@ import type {
   CritterManifestClipEntry,
   CritterManifestIkLeg,
   CritterRegionId,
+  SpeciesBasePaintData,
   SpeciesClipMetadata,
   SpeciesFootStyleInfo,
   SpeciesPack,
@@ -812,6 +814,24 @@ export async function adoptCreatureGlb(
       ? { ...adapterAnchors, ...(options.anchors ?? {}) }
       : undefined;
 
+  // Preserve embedded PNG base-coat paint (when present) inside the adopted SpeciesPack so
+  // zero-server editors and Workstream E coat layers render the real painted coat directly.
+  let embeddedBasePaint: SpeciesBasePaintData | undefined;
+  try {
+    const extracted = extractBaseColorPngFromGlb(glbBuffer, options.excludeMaterials);
+    if (extracted) {
+      const decoded = decodePngToRgba(extracted.png);
+      embeddedBasePaint = {
+        width: decoded.width,
+        height: decoded.height,
+        rgba: decoded.rgba,
+        sampler: extracted.nearest ? 'nearest' : 'linear',
+      };
+    }
+  } catch {
+    // Non-PNG or unsupported PNG variant: fall back gracefully to vertex/factor shading
+  }
+
   const pack: SpeciesPack = {
     id: speciesId,
     label,
@@ -845,6 +865,15 @@ export async function adoptCreatureGlb(
       legs: manifest.legs,
       ...(manifest.ikLegs ? { ikLegs: manifest.ikLegs } : {}),
     },
+    ...(embeddedBasePaint
+      ? {
+          basePaint: embeddedBasePaint,
+          paint: {
+            sampler: embeddedBasePaint.sampler,
+            format: 'rgba8',
+          },
+        }
+      : {}),
     provenance: manifest.provenance,
   };
 

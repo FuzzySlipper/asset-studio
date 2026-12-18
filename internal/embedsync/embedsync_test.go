@@ -101,3 +101,32 @@ func TestExportSelectedBundlesAndManifest(t *testing.T) {
 		t.Fatalf("expected error for unknown bundle")
 	}
 }
+
+func TestExportParacritterEditorBundle(t *testing.T) {
+	src := t.TempDir()
+	dst := filepath.Join(t.TempDir(), "vendor", "paracritter")
+	_ = os.WriteFile(filepath.Join(src, "paracritter-editor.bundle.mjs"), []byte("export const paracritter = 1;\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(src, "paracritter-editor.css"), []byte(".as-ed{}\n"), 0o644)
+	manifest := EmbedManifest{
+		Schema:  "asset-studio-embed/1",
+		BuiltAt: "2026-12-18T00:00:00Z",
+		Bundles: map[string]BundleInfo{
+			"paracritter-editor": {JS: "paracritter-editor.bundle.mjs", CSS: "paracritter-editor.css"},
+		},
+	}
+	raw, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(src, "embed-manifest.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Export(ExportOptions{SourceDir: src, TargetDir: dst, Only: []string{"paracritter-editor"}})
+	if err != nil {
+		t.Fatalf("paracritter-editor Export failed: %v", err)
+	}
+	if len(res.Bundles) != 1 || res.Bundles[0] != "paracritter-editor" || len(res.Files) != 2 {
+		t.Fatalf("unexpected export result: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "paracritter-editor.bundle.mjs")); err != nil {
+		t.Fatalf("missing exported bundle js: %v", err)
+	}
+}

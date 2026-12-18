@@ -2,21 +2,27 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/FuzzySlipper/asset-studio/internal/formats/glb"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
-// runParacritter implements `studio paracritter <adapters|adopt|audit|convert|paint|tack>`:
+// runParacritter implements `studio paracritter <adapters|adopt|audit|convert|paint|tack|bake-paint|packs>`:
 // smooth adoption, conformance gap/motion auditing, conversion to conformant `creature-v1`,
-// chart-preserving coat paint tools, and canonical tack/anatomy slot equipping.
+// chart-preserving coat paint tools, Stage 3 multi-view creature baking, canonical tack/anatomy
+// slot equipping, and Hub species pack catalog management.
 func runParacritter(args []string) error {
-	const usage = `usage: studio paracritter <adapters|adopt|audit|convert|paint|tack> [flags]
+	const usage = `usage: studio paracritter <adapters|adopt|audit|convert|paint|tack|bake-paint|packs> [flags]
 
   adapters [--json]
       List built-in bone-map adapters shipped in packages/paracritter-data/adapters/.
@@ -44,7 +50,14 @@ func runParacritter(args []string) error {
        [--tint-primary #HEX] [--tint-secondary #HEX] [--tint-metal #HEX] [--horn-style curved|ram|straight|antlers]
        [--scale N] [--body-length N] [--barrel-girth N] [--barrel-depth N] [--head-size N] [--no-reins] [--json]
       Inspect supported/unsupported canonical tack slots & rider/cart anchors, fit rigid/skinned tack with
-      make_shells.py-style body clearance across neutral or warped proportions, and export GLB + manifest.`
+      make_shells.py-style body clearance across neutral or warped proportions, and export GLB + manifest.
+  bake-paint <creature.glb> [--render-guide DIR] [--views 8] [--view-size 512]
+             [--views-dir DIR] [--guide-dir DIR] [--out paint.png] [--out-glb painted.glb]
+             [--proof-out proof.png] [--size 512] [--delight 0.65] [--erode-px 2] [--json]
+      Stage 3 multi-view orthographic texture baking for creature bodies, outputting an RGBA8 PNG paint
+      ready for Workstream E's coat layers (and optionally applying it onto --out-glb).
+  packs [--packs-dir DIR] [--rebuild-index] [--json]
+      List installed species .aspack files in packages/paracritter-data/packs and optionally rebuild index.json.`
 
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
@@ -56,6 +69,12 @@ func runParacritter(args []string) error {
 
 	if sub == "paint" {
 		return runParacritterPaint(subArgs)
+	}
+	if sub == "packs" {
+		return runParacritterPacks(subArgs)
+	}
+	if sub == "bake-paint" {
+		return runParacritterBakePaint(subArgs)
 	}
 
 	repoRoot := findRepoRoot()
@@ -782,4 +801,279 @@ func printParacritterTack(out map[string]any) {
 	if mOut, _ := out["manifestOut"].(string); mOut != "" {
 		fmt.Printf("  Manifest:         %s\n", mOut)
 	}
+}
+
+type paracritterPackIndexEntry struct {
+	ID          string `json:"id"`
+	Label       string `json:"label,omitempty"`
+	Family      string `json:"family,omitempty"`
+	Conformance string `json:"conformance,omitempty"`
+	File        string `json:"file"`
+	PaintFile   string `json:"paintFile,omitempty"`
+	Bytes       int64  `json:"bytes,omitempty"`
+}
+
+type paracritterPackIndexDoc struct {
+	Schema string                      `json:"schema"`
+	Packs  []paracritterPackIndexEntry `json:"packs"`
+}
+
+func readAspackHeaderMeta(path string) (map[string]any, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var prefix [16]byte
+	if _, err := f.Read(prefix[:]); err != nil {
+		return nil, err
+	}
+	if string(prefix[:4]) != "ASPK" || (prefix[4] != 1 && prefix[4] != 2) {
+		return nil, fmt.Errorf("invalid .aspack header in %s", path)
+	}
+	headerLen := binary.LittleEndian.Uint32(prefix[8:12])
+	if headerLen == 0 || headerLen > 16*1024*1024 {
+		return nil, fmt.Errorf("invalid .aspack header length %d in %s", headerLen, path)
+	}
+	headerBuf := make([]byte, headerLen)
+	if _, err := f.Read(headerBuf); err != nil {
+		return nil, err
+	}
+	var hdr struct {
+		Meta map[string]any `json:"meta"`
+	}
+	if err := json.Unmarshal(headerBuf, &hdr); err != nil {
+		return nil, err
+	}
+	return hdr.Meta, nil
+}
+
+func runParacritterPacks(args []string) error {
+	fs := flag.NewFlagSet("paracritter packs", flag.ExitOnError)
+	packsDir := fs.String("packs-dir", "", "Paracritter packs directory (default: packages/paracritter-data/packs)")
+	rebuildIndex := fs.Bool("rebuild-index", false, "Write/refresh index.json (paracritter-pack-index/1)")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(args)
+
+	dir := strings.TrimSpace(*packsDir)
+	if dir == "" {
+		dir = filepath.Join(findRepoRoot(), "packages", "paracritter-data", "packs")
+	}
+	dirAbs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dirAbs, 0o755); err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(dirAbs)
+	if err != nil {
+		return err
+	}
+	var packs []paracritterPackIndexEntry
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".aspack") {
+			continue
+		}
+		full := filepath.Join(dirAbs, ent.Name())
+		info, statErr := ent.Info()
+		meta, metaErr := readAspackHeaderMeta(full)
+		if metaErr != nil {
+			continue
+		}
+		if hidden, _ := meta["hidden"].(bool); hidden {
+			continue
+		}
+		id, _ := meta["id"].(string)
+		if id == "" {
+			id = strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		}
+		label, _ := meta["label"].(string)
+		family, _ := meta["family"].(string)
+		conf, _ := meta["conformance"].(string)
+		item := paracritterPackIndexEntry{
+			ID:          id,
+			Label:       label,
+			Family:      family,
+			Conformance: conf,
+			File:        ent.Name(),
+		}
+		if statErr == nil {
+			item.Bytes = info.Size()
+		}
+		// Optional companion sidecar paint PNG (<stem>.png)
+		stem := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		if _, err := os.Stat(filepath.Join(dirAbs, stem+".png")); err == nil {
+			item.PaintFile = stem + ".png"
+		}
+		packs = append(packs, item)
+	}
+	sort.Slice(packs, func(i, j int) bool { return packs[i].ID < packs[j].ID })
+
+	doc := paracritterPackIndexDoc{
+		Schema: "paracritter-pack-index/1",
+		Packs:  packs,
+	}
+	indexPath := filepath.Join(dirAbs, "index.json")
+	if *rebuildIndex {
+		raw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(indexPath, append(raw, '\n'), 0o644); err != nil {
+			return err
+		}
+	}
+
+	out := map[string]any{
+		"ok":           true,
+		"packsDir":     dirAbs,
+		"indexPath":    indexPath,
+		"indexWritten": *rebuildIndex,
+		"count":        len(packs),
+		"packs":        packs,
+	}
+	if *asJSON {
+		return writeJSON(out)
+	}
+	fmt.Printf("Paracritter packs (%s): %d real species pack(s)\n", dirAbs, len(packs))
+	for _, p := range packs {
+		fmt.Printf("  %-20s %-10s %-10s %s (%d bytes)\n", p.ID, p.Family, p.Conformance, p.File, p.Bytes)
+	}
+	if *rebuildIndex {
+		fmt.Printf("  Wrote %s\n", indexPath)
+	}
+	return nil
+}
+
+func runParacritterBakePaint(args []string) error {
+	takes := map[string]bool{
+		"--render-guide": true, "-render-guide": true,
+		"--views": true, "-views": true,
+		"--view-size": true, "-view-size": true,
+		"--views-dir": true, "-views-dir": true,
+		"--guide-dir": true, "-guide-dir": true,
+		"--out": true, "-out": true,
+		"--out-glb": true, "-out-glb": true,
+		"--proof-out": true, "-proof-out": true,
+		"--size": true, "-size": true,
+		"--delight": true, "-delight": true,
+		"--erode-px": true, "-erode-px": true,
+		"--blend-power": true, "-blend-power": true,
+	}
+	flags, pos := splitFlagsAndPositionals(args, takes)
+	fs := flag.NewFlagSet("paracritter bake-paint", flag.ExitOnError)
+	renderGuide := fs.String("render-guide", "", "Optional directory to render calibrated orthographic creature guide views")
+	views := fs.Int("views", 8, "Number of turnaround guide views (default 8)")
+	viewSize := fs.Int("view-size", 512, "Guide view resolution (default 512)")
+	viewsDir := fs.String("views-dir", "", "Calibrated multi-view directory (manifest.json + views/)")
+	guideDir := fs.String("guide-dir", "", "Optional guide.json + depth16/ directory (defaults to --views-dir)")
+	outPaint := fs.String("out", "", "Output RGBA8 PNG paint path (feeds Workstream E coat layers)")
+	outGlb := fs.String("out-glb", "", "Optional output GLB with baked paint applied via Workstream E")
+	proofOut := fs.String("proof-out", "", "Optional 5-panel visual proof PNG path")
+	size := fs.Int("size", 512, "Baked UV paint resolution (default 512)")
+	delight := fs.Float64("delight", 0.65, "SH1 directional delighting strength [0..1]")
+	erodePx := fs.Int("erode-px", 2, "Silhouette rim erosion pixels")
+	blendPower := fs.Float64("blend-power", 12.0, "Multi-view facing blend sharpness")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(flags)
+
+	if len(pos) != 1 {
+		return fmt.Errorf("paracritter bake-paint: expected one <creature.glb> path")
+	}
+	glbAbs, err := filepath.Abs(pos[0])
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(glbAbs); err != nil {
+		return fmt.Errorf("paracritter bake-paint: %w", err)
+	}
+
+	repoRoot := findRepoRoot()
+	pyScript := filepath.Join(repoRoot, "workers", "py", "vdtm_math", "critter_texture_bake.py")
+	pyArgs := []string{
+		pyScript,
+		"--glb", glbAbs,
+		"--size", fmt.Sprintf("%d", *size),
+		"--delight", fmt.Sprintf("%.4f", *delight),
+		"--erode-px", fmt.Sprintf("%d", *erodePx),
+		"--blend-power", fmt.Sprintf("%.4f", *blendPower),
+		"--views", fmt.Sprintf("%d", *views),
+		"--view-size", fmt.Sprintf("%d", *viewSize),
+	}
+	if strings.TrimSpace(*renderGuide) != "" {
+		abs, _ := filepath.Abs(strings.TrimSpace(*renderGuide))
+		pyArgs = append(pyArgs, "--render-guide", abs)
+	}
+	if strings.TrimSpace(*viewsDir) != "" {
+		abs, _ := filepath.Abs(strings.TrimSpace(*viewsDir))
+		pyArgs = append(pyArgs, "--views-dir", abs)
+	}
+	if strings.TrimSpace(*guideDir) != "" {
+		abs, _ := filepath.Abs(strings.TrimSpace(*guideDir))
+		pyArgs = append(pyArgs, "--guide-dir", abs)
+	}
+	var outPaintAbs string
+	if strings.TrimSpace(*outPaint) != "" {
+		outPaintAbs, _ = filepath.Abs(strings.TrimSpace(*outPaint))
+		pyArgs = append(pyArgs, "--out", outPaintAbs)
+	}
+	if strings.TrimSpace(*proofOut) != "" {
+		abs, _ := filepath.Abs(strings.TrimSpace(*proofOut))
+		pyArgs = append(pyArgs, "--proof-out", abs)
+	}
+
+	cmd := exec.Command("python3", pyArgs...)
+	rawOut, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("paracritter bake-paint failed: %w\n%s", err, strings.TrimSpace(string(rawOut)))
+	}
+
+	var result map[string]any
+	lines := strings.Split(strings.TrimSpace(string(rawOut)), "\n")
+	if len(lines) > 0 {
+		_ = json.Unmarshal([]byte(lines[len(lines)-1]), &result)
+	}
+	if result == nil {
+		result = map[string]any{"ok": true, "raw": strings.TrimSpace(string(rawOut))}
+	}
+
+	if strings.TrimSpace(*outGlb) != "" && outPaintAbs != "" {
+		outGlbAbs, _ := filepath.Abs(strings.TrimSpace(*outGlb))
+		glbBytes, readErr := os.ReadFile(glbAbs)
+		if readErr != nil {
+			return fmt.Errorf("paracritter bake-paint read glb: %w", readErr)
+		}
+		pngBytes, readErr := os.ReadFile(outPaintAbs)
+		if readErr != nil {
+			return fmt.Errorf("paracritter bake-paint read paint: %w", readErr)
+		}
+		replaced, _, repErr := glb.ReplaceBaseColorPNG(glbBytes, pngBytes, false)
+		if repErr != nil {
+			return fmt.Errorf("paracritter bake-paint apply: %w", repErr)
+		}
+		if err := os.MkdirAll(filepath.Dir(outGlbAbs), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(outGlbAbs, replaced, 0o644); err != nil {
+			return err
+		}
+		result["outGlb"] = outGlbAbs
+	}
+
+	if *asJSON {
+		return writeJSON(result)
+	}
+	fmt.Printf("Paracritter Stage 3 bake-paint complete:\n")
+	if op, _ := result["outPaint"].(string); op != "" {
+		fmt.Printf("  Paint PNG:  %s (%vx%v, seenCoverage=%v)\n", op, result["width"], result["height"], result["seenCoverage"])
+	}
+	if og, _ := result["outGlb"].(string); og != "" {
+		fmt.Printf("  Output GLB: %s\n", og)
+	}
+	if po, _ := result["proofOut"].(string); po != "" {
+		fmt.Printf("  Proof PNG:  %s\n", po)
+	}
+	return nil
 }

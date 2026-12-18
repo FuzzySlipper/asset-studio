@@ -269,6 +269,15 @@ export interface SpeciesCoatSurfaceCapabilities {
   readonly proceduralCoat: ProceduralCoatCapabilityHook | null;
 }
 
+export interface SpeciesBasePaintData {
+  width: number;
+  height: number;
+  /** Straight RGBA8 pixel buffer (`width * height * 4` bytes, top-left origin matching glTF UV v=0). */
+  rgba: Uint8Array;
+  /** Optional texture sampler override (`'nearest'` | `'linear'`). */
+  sampler?: CritterTextureSamplerMode;
+}
+
 export interface SpeciesKernelSkinMaps {
   map?: Texture | null;
   normalMap?: Texture | null;
@@ -477,4 +486,8 @@ export interface SpeciesPack {
   coatSurface?: Partial<SpeciesCoatSurfaceCapabilities>;
   /** Optional list of canonical tack slots explicitly disabled on this species pack. */
   disabledTackSlots?: readonly string[];
+  /** Optional embedded RGBA8 base-coat UV paint (from GLB adoption or Stage 3 multi-view texture baking). */
+  basePaint?: SpeciesBasePaintData;
+  /** When `true`, marks a test fixture or debug stand-in hidden from production editor species pickers (#11904/#11912). */
+  hidden?: boolean;
 }

@@ -62,6 +62,9 @@ importers:
       '@asset-studio/parabot':
         specifier: workspace:*
         version: link:../../packages/parabot
+      '@asset-studio/paracritter':
+        specifier: workspace:*
+        version: link:../../packages/paracritter
       '@asset-studio/plugin-kit':
         specifier: workspace:*
         version: link:../../packages/plugin-kit
@@ -99,6 +102,9 @@ importers:
       '@asset-studio/parabot':
         specifier: workspace:*
         version: link:../parabot
+      '@asset-studio/paracritter':
+        specifier: workspace:*
+        version: link:../paracritter
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman
@@ -132,6 +138,9 @@ importers:
       '@asset-studio/parabot':
         specifier: workspace:*
         version: link:../parabot
+      '@asset-studio/paracritter':
+        specifier: workspace:*
+        version: link:../paracritter
       '@asset-studio/parahuman':
         specifier: workspace:*
         version: link:../parahuman

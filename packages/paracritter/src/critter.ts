@@ -15,9 +15,12 @@ import {
   AnimationClip,
   AnimationMixer,
   Bone,
+  ClampToEdgeWrapping,
   Color,
+  DataTexture,
   Euler,
   Group,
+  LinearFilter,
   LoopOnce,
   LoopRepeat,
   Matrix4,
@@ -25,11 +28,13 @@ import {
   NearestFilter,
   Object3D,
   Quaternion,
+  RGBAFormat,
+  SRGBColorSpace,
   Skeleton,
   SkinnedMesh,
+  UnsignedByteType,
   Vector3,
   type AnimationAction,
-  type DataTexture,
   type Material,
   type Mesh,
   type Texture,
@@ -54,7 +59,7 @@ import {
   type EvaluatedCritterPatternMasks,
   type PatternBakeMode,
 } from './coat/index.js';
-import { encodeRgbaToPng, exportCritterGLB, type CritterGLBExportOptions } from './export.js';
+import { decodePngToRgba, encodeRgbaToPng, exportCritterGLB, type CritterGLBExportOptions } from './export.js';
 import { getSpeciesKernel, type SpeciesKernel, type SpeciesKernelCapabilities } from './kernel/species-kernel.js';
 import type {
   CritterConformanceLevel,
@@ -66,7 +71,9 @@ import type {
   CritterQuality,
   CritterRenderPipeline,
   CritterResolvedAnchor,
+  CritterTextureSamplerMode,
   CritterTopology,
+  SpeciesBasePaintData,
   SpeciesClipMetadata,
 } from './kernel/types.js';
 import { getContractTackSlots } from './pack/contract-data.js';
@@ -175,6 +182,19 @@ export interface CritterModel {
   // Guarded life controls (Layer 7: jaw, ears, tail, eyes — safe no-op on species lacking those joints)
   setLifeControls(patch: CritterLifePatch, options?: { mode?: 'fromRest' | 'additive' }): CritterLifeApplyResult;
   resetLifeControls(): void;
+
+  // Base coat UV paint (Layer 1 / Stage 3 multi-view texture baking -> feeds Layer 2-4 coat layers)
+  getBasePaint(): SpeciesBasePaintData | null;
+  setBasePaintRgba(
+    rgba: Uint8Array | Uint8ClampedArray,
+    width: number,
+    height: number,
+    options?: { sampler?: CritterTextureSamplerMode; applyPreview?: boolean },
+  ): DataTexture;
+  setBasePaintPng(
+    pngBytes: Uint8Array,
+    options?: { sampler?: CritterTextureSamplerMode; applyPreview?: boolean },
+  ): DataTexture;
 
   // Surface-space coat pattern masks & baked UV albedo (Layer 4: coatKit)
   evaluatePatternMasks(options?: {
@@ -449,6 +469,10 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     );
   }
 
+  let runtimeBasePaint: SpeciesBasePaintData | null = activeKernel.getBasePaint?.() ?? null;
+  let ownedRuntimePaintTex: DataTexture | null = null;
+  let ownedPatternPreviewTex: DataTexture | null = null;
+
   function buildBodyMesh(
     kernel: SpeciesKernel,
     curMorph: CritterMorphEvaluation,
@@ -459,6 +483,15 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     const geom = kernel.buildSkinGeometry(curMorph, curRig.fitted, curParams, curQuality);
     const maps = kernel.resolveSkinMaps?.(curParams, curMorph) ?? null;
     baseSkinTexture = maps?.map ?? null;
+    runtimeBasePaint = kernel.getBasePaint?.() ?? null;
+    if (ownedRuntimePaintTex) {
+      ownedRuntimePaintTex.dispose();
+      ownedRuntimePaintTex = null;
+    }
+    if (ownedPatternPreviewTex) {
+      ownedPatternPreviewTex.dispose();
+      ownedPatternPreviewTex = null;
+    }
     if (maps?.map && kernel.capabilities.paint.sampler === 'nearest') {
       maps.map.minFilter = NearestFilter;
       maps.map.magFilter = NearestFilter;
@@ -1205,6 +1238,58 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       }
     },
 
+    getBasePaint() {
+      if (runtimeBasePaint) return runtimeBasePaint;
+      const fromTex = extractBaseTextureRgba(baseSkinTexture);
+      if (fromTex) {
+        return {
+          width: fromTex.width,
+          height: fromTex.height,
+          rgba: fromTex.rgba,
+          sampler: activeKernel.capabilities.paint.sampler,
+        };
+      }
+      return null;
+    },
+
+    setBasePaintRgba(rgba, width, height, paintOpts = {}) {
+      const w = Math.max(1, Math.round(width));
+      const h = Math.max(1, Math.round(height));
+      if (rgba.byteLength < w * h * 4) {
+        throw new Error(`setBasePaintRgba: buffer too small (${rgba.byteLength} < ${w * h * 4})`);
+      }
+      const copied = Uint8Array.from(new Uint8Array(rgba.buffer, rgba.byteOffset, w * h * 4));
+      const sampler = paintOpts.sampler ?? activeKernel.capabilities.paint.sampler ?? 'linear';
+      runtimeBasePaint = { width: w, height: h, rgba: copied, sampler };
+
+      const tex = new DataTexture(Uint8Array.from(copied), w, h, RGBAFormat, UnsignedByteType);
+      tex.colorSpace = SRGBColorSpace;
+      tex.flipY = false;
+      tex.wrapS = ClampToEdgeWrapping;
+      tex.wrapT = ClampToEdgeWrapping;
+      const useNearest = sampler === 'nearest';
+      tex.magFilter = useNearest ? NearestFilter : LinearFilter;
+      tex.minFilter = useNearest ? NearestFilter : LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+
+      if (ownedRuntimePaintTex) ownedRuntimePaintTex.dispose();
+      ownedRuntimePaintTex = tex;
+      baseSkinTexture = tex;
+
+      const skinMesh = meshes['body.skin'];
+      if (paintOpts.applyPreview !== false && skinMesh?.material instanceof MeshStandardMaterial) {
+        skinMesh.material.map = tex;
+        skinMesh.material.needsUpdate = true;
+      }
+      return tex;
+    },
+
+    setBasePaintPng(pngBytes, paintOpts = {}) {
+      const decoded = decodePngToRgba(pngBytes);
+      return api.setBasePaintRgba(decoded.rgba, decoded.width, decoded.height, paintOpts);
+    },
+
     evaluatePatternMasks(patOpts = {}) {
       const baseCfg = coatPatternConfigFromParams(params, {
         seed: patOpts.seed ?? activeRecipe?.seeds.pattern ?? 1,
@@ -1248,10 +1333,22 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         ...(bakeOpts.config ?? {}),
         markings: bakeOpts.markings ?? bakeOpts.config?.markings ?? baseCfg.markings,
       };
+      const defaultBase =
+        bakeOpts.baseRgba !== undefined
+          ? null
+          : runtimeBasePaint ?? extractBaseTextureRgba(baseSkinTexture);
+      const targetWidth = bakeOpts.width ?? defaultBase?.width ?? 512;
+      const targetHeight = bakeOpts.height ?? defaultBase?.height ?? 512;
+      const resolvedBaseRgba =
+        bakeOpts.baseRgba !== undefined
+          ? bakeOpts.baseRgba
+          : defaultBase && defaultBase.width === targetWidth && defaultBase.height === targetHeight
+            ? defaultBase.rgba
+            : null;
       const baked = bakeCritterPatternRgba({
-        width: bakeOpts.width ?? 512,
-        height: bakeOpts.height ?? 512,
-        baseRgba: bakeOpts.baseRgba ?? null,
+        width: targetWidth,
+        height: targetHeight,
+        baseRgba: resolvedBaseRgba,
         primaryColor: bakeOpts.primaryColor ?? params['coat.tint'],
         secondaryColor: bakeOpts.secondaryColor ?? params['coat.secondaryColor'],
         markingColor: bakeOpts.markingColor ?? params['coat.markingColor'],
@@ -1273,9 +1370,11 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       });
       if (bakeOpts.applyPreview) {
         const previewTex = createCritterPatternPreviewTexture(baked, {
-          sampler: activeKernel.capabilities.paint.sampler,
+          sampler: runtimeBasePaint?.sampler ?? activeKernel.capabilities.paint.sampler,
           flipY: bakeOpts.flipV ?? false,
         });
+        if (ownedPatternPreviewTex) ownedPatternPreviewTex.dispose();
+        ownedPatternPreviewTex = previewTex;
         if (skinMesh.material instanceof MeshStandardMaterial) {
           skinMesh.material.map = previewTex;
           skinMesh.material.needsUpdate = true;
@@ -1540,7 +1639,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       if (shouldBakePattern) {
         const skinMesh = meshes['body.skin'];
         const mat = skinMesh?.material instanceof MeshStandardMaterial ? skinMesh.material : null;
-        const baseTex = extractBaseTextureRgba(baseSkinTexture);
+        const baseTex = runtimeBasePaint ?? extractBaseTextureRgba(baseSkinTexture);
         const targetW = exportOptions.patternWidth ?? baseTex?.width ?? 512;
         const targetH = exportOptions.patternHeight ?? baseTex?.height ?? 512;
         const baked = api.bakePatternTexture({
@@ -1555,6 +1654,14 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
         });
         bakedBaseColorPng = encodeRgbaToPng(baked.rgba, baked.width, baked.height);
         bakedBaseColorMaterialName = mat?.name || `${activeKernel.id}.coat`;
+      } else if (!bakedBaseColorPng) {
+        const baseTex = runtimeBasePaint ?? extractBaseTextureRgba(baseSkinTexture);
+        if (baseTex) {
+          const skinMesh = meshes['body.skin'];
+          const mat = skinMesh?.material instanceof MeshStandardMaterial ? skinMesh.material : null;
+          bakedBaseColorPng = encodeRgbaToPng(baseTex.rgba, baseTex.width, baseTex.height);
+          bakedBaseColorMaterialName = mat?.name || `${activeKernel.id}.coat`;
+        }
       }
 
       // Export strictly from an isolated scene clone so overlapping exports never mutate live
@@ -1663,6 +1770,14 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
       clearAllMountedTackInternal(false);
+      if (ownedRuntimePaintTex) {
+        ownedRuntimePaintTex.dispose();
+        ownedRuntimePaintTex = null;
+      }
+      if (ownedPatternPreviewTex) {
+        ownedPatternPreviewTex.dispose();
+        ownedPatternPreviewTex = null;
+      }
       disposeMeshResources(meshes);
       bodyGroup.removeFromParent();
       if (tackGroup) tackGroup.removeFromParent();

@@ -13,6 +13,8 @@ export {
   hasSpeciesKernel,
   getSpeciesKernel,
   listSpeciesKernels,
+  listRealSpeciesKernels,
+  isRealSpeciesKernel,
   getSupportedParamsForSpecies,
   type SpeciesKernel,
   type SpeciesKernelCapabilities,

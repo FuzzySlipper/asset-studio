@@ -878,6 +878,21 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 			OnComplete: onDone,
 		})
 
+	case "paracritter-texture":
+		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "critter_texture_bake.py")
+		cmd := append([]string{"python3", pyScript, "--asset-dir", absAsset}, req.ExtraArgs...)
+		return r.Scheduler.SubmitCommand(jobs.CommandSpec{
+			Project:    req.Project,
+			AssetID:    assetID,
+			Stage:      req.StageID,
+			Label:      def.Label,
+			Host:       "local",
+			WorkDir:    absAsset,
+			LogDir:     logDir,
+			Command:    cmd,
+			OnComplete: onDone,
+		})
+
 	case "splat-prep", "splat-export":
 		action := strings.TrimPrefix(req.StageID, "splat-")
 		pyScript := filepath.Join(r.RepoRoot, "workers", "py", "vdtm_math", "stage4_splat.py")

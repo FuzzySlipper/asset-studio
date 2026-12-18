@@ -25,6 +25,7 @@ import {
 } from 'three';
 import { createSpeciesKernel } from '../kernel/create-species-kernel.js';
 import { registerSpeciesKernel, type SpeciesKernel } from '../kernel/species-kernel.js';
+import { decodePngToRgba } from '../export.js';
 import type {
   CritterAnchorSpec,
   CritterBoneSpec,
@@ -35,6 +36,8 @@ import type {
   CritterSkinStrategy,
   CritterSliderBinding,
   CritterSparseTarget,
+  CritterTextureSamplerMode,
+  SpeciesBasePaintData,
   SpeciesClipMetadata,
   SpeciesCoatSurfaceCapabilities,
   SpeciesFootStyleInfo,
@@ -203,6 +206,9 @@ interface SerializedSpeciesPackMeta {
   paint?: SpeciesPaintConventions;
   variety?: Partial<SpeciesVarietyConfig>;
   coatSurface?: Partial<SpeciesCoatSurfaceCapabilities>;
+  disabledTackSlots?: string[];
+  basePaint?: { width: number; height: number; sampler?: CritterTextureSamplerMode };
+  hidden?: boolean;
 }
 
 const _cubicSplineQuat = new Quaternion();
@@ -403,6 +409,9 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     if (allTimes.length > 0) chunks.push({ key: 'clipTimes', data: allTimes });
     if (allValues.length > 0) chunks.push({ key: 'clipValues', data: allValues });
   }
+  if (pack.basePaint && pack.basePaint.width > 0 && pack.basePaint.height > 0 && pack.basePaint.rgba.byteLength >= pack.basePaint.width * pack.basePaint.height * 4) {
+    chunks.push({ key: 'basePaintRgba', data: pack.basePaint.rgba });
+  }
 
   const meta: SerializedSpeciesPackMeta = {
     format: SPECIES_PACK_FORMAT,
@@ -440,6 +449,17 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     paint: pack.paint,
     variety: pack.variety,
     coatSurface: pack.coatSurface,
+    ...(pack.disabledTackSlots ? { disabledTackSlots: [...pack.disabledTackSlots] } : {}),
+    ...(pack.basePaint
+      ? {
+          basePaint: {
+            width: pack.basePaint.width,
+            height: pack.basePaint.height,
+            ...(pack.basePaint.sampler ? { sampler: pack.basePaint.sampler } : {}),
+          },
+        }
+      : {}),
+    ...(pack.hidden ? { hidden: true } : {}),
   };
 
   return encodeAspack(meta as unknown as Record<string, unknown>, chunks, 2);
@@ -570,6 +590,19 @@ export function unpackSpeciesPack(
     });
   }
 
+  let basePaint: SpeciesBasePaintData | undefined;
+  if (meta.basePaint && parsed.chunks.basePaintRgba) {
+    const ref = parsed.chunks.basePaintRgba;
+    const rgba = new Uint8Array(ref.length);
+    rgba.set(parsed.raw.subarray(ref.offset, ref.offset + ref.length));
+    basePaint = {
+      width: meta.basePaint.width,
+      height: meta.basePaint.height,
+      rgba,
+      ...(meta.basePaint.sampler ? { sampler: meta.basePaint.sampler } : {}),
+    };
+  }
+
   return {
     id: meta.id,
     label: meta.label,
@@ -610,7 +643,101 @@ export function unpackSpeciesPack(
     paint: meta.paint,
     variety: meta.variety,
     coatSurface: meta.coatSurface,
+    ...(meta.disabledTackSlots ? { disabledTackSlots: meta.disabledTackSlots } : {}),
+    ...(basePaint ? { basePaint } : {}),
+    ...(meta.hidden ? { hidden: true } : {}),
   };
+}
+
+export const SPECIES_PACK_INDEX_SCHEMA = 'paracritter-pack-index/1' as const;
+
+export interface SpeciesPackIndexEntry {
+  id: string;
+  label?: string;
+  family?: string;
+  conformance?: CritterConformanceLevel;
+  /** Relative path to `.aspack` inside the pack directory. */
+  file: string;
+  /** Optional relative path to an RGBA8 base coat paint PNG (e.g. Stage 3 baked paint). */
+  paintFile?: string;
+  /** Optional sampler override (`'nearest'` | `'linear'`). */
+  sampler?: CritterTextureSamplerMode;
+}
+
+export interface SpeciesPackIndex {
+  schema: typeof SPECIES_PACK_INDEX_SCHEMA;
+  packs: SpeciesPackIndexEntry[];
+}
+
+/**
+ * Register a static zero-server bundle of pre-loaded `.aspack` buffers or `SpeciesPack` objects.
+ */
+export function registerSpeciesPackBundle(
+  entries: ReadonlyArray<Uint8Array | SpeciesPack>,
+  options?: UnpackSpeciesPackOptions,
+): SpeciesKernel[] {
+  const registered: SpeciesKernel[] = [];
+  for (const entry of entries) {
+    if (entry instanceof Uint8Array) {
+      registered.push(registerSpeciesPack(entry, options));
+    } else {
+      const kernel = createSpeciesKernel(entry);
+      registerSpeciesKernel(kernel);
+      registered.push(kernel);
+    }
+  }
+  return registered;
+}
+
+/**
+ * Fetch `<baseUrl>/index.json` (`paracritter-pack-index/1`), load every listed `.aspack`
+ * (and optional `paintFile` PNG), and register each `SpeciesKernel` globally.
+ * Returns an empty array on 404 so editors work cleanly with zero server.
+ */
+export async function initSpeciesPacksFromIndexUrl(
+  baseUrl: string,
+  options?: UnpackSpeciesPackOptions,
+): Promise<SpeciesKernel[]> {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const indexUrl = `${cleanBase}/index.json`;
+  const res = await fetch(indexUrl);
+  if (res.status === 404) return [];
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Paracritter pack index ${indexUrl}: HTTP ${res.status}`);
+  }
+  const index = (await res.json()) as Partial<SpeciesPackIndex>;
+  const entries = Array.isArray(index.packs) ? index.packs : [];
+  const loaded: SpeciesKernel[] = [];
+  for (const entry of entries) {
+    if (!entry?.file) continue;
+    const packUrl = `${cleanBase}/${entry.file.replace(/^\/+/, '')}`;
+    const packRes = await fetch(packUrl);
+    if (!packRes.ok) {
+      if (packRes.status === 404) continue;
+      throw new Error(`Failed to fetch SpeciesPack ${packUrl}: HTTP ${packRes.status}`);
+    }
+    const bytes = new Uint8Array(await packRes.arrayBuffer());
+    const pack = unpackSpeciesPack(bytes, options);
+    if (entry.paintFile && !pack.basePaint) {
+      const paintUrl = `${cleanBase}/${entry.paintFile.replace(/^\/+/, '')}`;
+      try {
+        const paintRes = await fetch(paintUrl);
+        if (paintRes.ok) {
+          const decoded = decodePngToRgba(new Uint8Array(await paintRes.arrayBuffer()));
+          pack.basePaint = {
+            ...decoded,
+            ...(entry.sampler ? { sampler: entry.sampler } : {}),
+          };
+        }
+      } catch {
+        // Optional paint overlay missing/corrupt; continue with pack geometry/paint defaults
+      }
+    }
+    const kernel = createSpeciesKernel(pack);
+    registerSpeciesKernel(kernel);
+    loaded.push(kernel);
+  }
+  return loaded;
 }
 
 /** Decode a binary `.aspack` buffer, construct its `SpeciesKernel`, and register it globally. */

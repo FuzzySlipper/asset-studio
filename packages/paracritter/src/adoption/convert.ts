@@ -45,7 +45,8 @@ import {
   type CreaturePostureMode,
   type FootStyleId,
 } from '@asset-studio/motion';
-import type { CritterManifest, SpeciesPack } from '../kernel/types.js';
+import { decodePngToRgba, extractBaseColorPngFromGlb } from '../export.js';
+import type { CritterManifest, SpeciesBasePaintData, SpeciesPack } from '../kernel/types.js';
 import {
   detectCreatureAdapter,
   extractRawGlbMetadata,
@@ -751,10 +752,37 @@ export async function convertCreatureGlbToConformant(
       sourceLabel: options.sourceLabel ?? `${speciesId}.conformant.glb`,
       injectVirtualRoot: false,
     });
+    let sourceBasePaint: SpeciesBasePaintData | undefined = adoptedPack.pack.basePaint;
+    if (!sourceBasePaint) {
+      try {
+        const extracted = extractBaseColorPngFromGlb(glbBuffer);
+        if (extracted) {
+          const decoded = decodePngToRgba(extracted.png);
+          sourceBasePaint = {
+            width: decoded.width,
+            height: decoded.height,
+            rgba: decoded.rgba,
+            sampler: extracted.nearest ? 'nearest' : 'linear',
+          };
+        }
+      } catch {
+        // Optional paint extraction fallback
+      }
+    }
     pack = {
       ...adoptedPack.pack,
       conformance: 'conformant',
       rigProfile: targetFamily,
+      ...(sourceBasePaint
+        ? {
+            basePaint: sourceBasePaint,
+            paint: {
+              ...(adoptedPack.pack.paint ?? {}),
+              sampler: sourceBasePaint.sampler,
+              format: 'rgba8',
+            },
+          }
+        : {}),
       provenance: manifest.provenance,
     };
   }

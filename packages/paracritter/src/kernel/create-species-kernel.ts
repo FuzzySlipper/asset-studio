@@ -13,9 +13,16 @@ import {
   Bone,
   BufferAttribute,
   BufferGeometry,
+  ClampToEdgeWrapping,
+  DataTexture,
+  LinearFilter,
   Matrix4,
+  NearestFilter,
   Quaternion,
+  RGBAFormat,
+  SRGBColorSpace,
   Skeleton,
+  UnsignedByteType,
   Vector3,
 } from 'three';
 import { getRigProfile, isKnownProfileBone, type CreatureFamilyId, type FootStyleId } from '@asset-studio/motion';
@@ -992,6 +999,36 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     );
   }
 
+  // Lazily construct a Three.js DataTexture from embedded `pack.basePaint` when no custom resolveSkinMaps is supplied
+  let cachedBasePaintTex: DataTexture | null = null;
+  const resolveEffectiveSkinMaps = pack.resolveSkinMaps
+    ? pack.resolveSkinMaps
+    : pack.basePaint
+      ? () => {
+          if (!cachedBasePaintTex && pack.basePaint) {
+            const bp = pack.basePaint;
+            const tex = new DataTexture(
+              new Uint8Array(bp.rgba),
+              bp.width,
+              bp.height,
+              RGBAFormat,
+              UnsignedByteType,
+            );
+            tex.colorSpace = SRGBColorSpace;
+            tex.flipY = false;
+            tex.wrapS = ClampToEdgeWrapping;
+            tex.wrapT = ClampToEdgeWrapping;
+            const useNearest = (bp.sampler ?? paint.sampler) === 'nearest';
+            tex.magFilter = useNearest ? NearestFilter : LinearFilter;
+            tex.minFilter = useNearest ? NearestFilter : LinearFilter;
+            tex.generateMipmaps = false;
+            tex.needsUpdate = true;
+            cachedBasePaintTex = tex;
+          }
+          return cachedBasePaintTex ? { map: cachedBasePaintTex } : null;
+        }
+      : undefined;
+
   return {
     id: pack.id,
     label: pack.label,
@@ -999,15 +1036,17 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     capabilities,
     provenance: pack.provenance,
     packIntegrity: pack.packIntegrity,
+    ...(pack.hidden ? { hidden: true } : {}),
     isReady: () => true,
     evaluateMorph,
     fitSkeleton,
     buildLiveRig,
     refitLiveRig,
     buildSkinGeometry,
-    resolveSkinMaps: pack.resolveSkinMaps,
+    resolveSkinMaps: resolveEffectiveSkinMaps,
     getDefaultClips: pack.clips ? () => pack.clips! : undefined,
     getClipMetadata: pack.clipMeta ? () => pack.clipMeta! : undefined,
     getManifestOverrides: pack.manifestOverrides ? () => pack.manifestOverrides : undefined,
+    getBasePaint: pack.basePaint ? () => pack.basePaint! : undefined,
   };
 }

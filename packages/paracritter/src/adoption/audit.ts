@@ -18,10 +18,12 @@ import {
   type CreatureFamilyId,
   type FootStyleId,
 } from '@asset-studio/motion';
+import type { CritterModel } from '../critter.js';
 import type { CritterConformanceLevel } from '../kernel/types.js';
 import {
   detectCreatureAdapter,
   extractRawGlbMetadata,
+  parseCustomBoneMap,
   type CreatureBoneMapAdapter,
   type ResolvedCreatureAdapter,
 } from './adapters.js';
@@ -532,4 +534,63 @@ export async function auditCreatureGlb(
     warnings,
     errors,
   };
+}
+
+export interface AuditLiveCritterOptions {
+  /** Optional single clip name to audit (omitting audits all bundled clips on the critter). */
+  clipName?: string;
+  /** Sampling FPS (default `30`). */
+  fps?: number;
+  /** Force loop seam check on audited clips. */
+  loop?: boolean;
+  /** Escalate adopted gait warnings to errors (default `false`). */
+  failOnAdoptedGait?: boolean;
+}
+
+/**
+ * Run the canonical conformance-aware `#11906` + `#11909` creature audit directly on a live
+ * browser/Node `CritterModel` (zero server required).
+ */
+export async function auditLiveCritter(
+  critter: CritterModel,
+  options: AuditLiveCritterOptions = {},
+): Promise<CritterAdoptionAuditReport> {
+  const clipsToExport = options.clipName
+    ? (() => {
+        const found = critter.getClip(options.clipName);
+        return found ? [found] : [];
+      })()
+    : undefined;
+
+  const glb = await critter.exportGLB({
+    bakePattern: false,
+    ...(clipsToExport ? { animations: clipsToExport } : {}),
+  });
+
+  const caps = critter.capabilities;
+  const rawAdapterId =
+    critter.manifest.provenance?.adapter ??
+    (caps.rigProfile.startsWith('adopted:') ? caps.rigProfile.slice('adopted:'.length) : undefined);
+
+  const customBoneMap: CreatureBoneMapAdapter | undefined =
+    caps.conformance === 'adopted' && caps.boneMap && Object.keys(caps.boneMap).length > 0
+      ? parseCustomBoneMap({
+          id: rawAdapterId || `adopted:${critter.species}`,
+          label: `Adopted ${critter.species}`,
+          targetFamily: caps.family as CreatureFamilyId,
+          facingOffsetDeg: caps.facingOffsetDeg ?? (caps.restPose.facing === '-Z' ? 180 : 0),
+          boneMap: { ...caps.boneMap },
+        })
+      : undefined;
+
+  return auditCreatureGlb(glb, {
+    targetRig: caps.family as CreatureFamilyId,
+    footStyle: caps.footStyle?.front !== 'none' ? caps.footStyle?.front : caps.footStyle?.hind !== 'none' ? caps.footStyle?.hind : undefined,
+    conformance: caps.conformance,
+    ...(customBoneMap ? { boneMap: customBoneMap } : {}),
+    ...(options.clipName ? { clipName: options.clipName } : {}),
+    fps: options.fps ?? 30,
+    ...(typeof options.loop === 'boolean' ? { loop: options.loop } : {}),
+    failOnAdoptedGait: options.failOnAdoptedGait === true,
+  });
 }

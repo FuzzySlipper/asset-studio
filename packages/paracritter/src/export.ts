@@ -6,7 +6,7 @@
  * (using `@asset-studio/motion`'s `patchGlbExtras`), with optional top-4 skin-weight
  * quantization for Rusty Engine admission.
  */
-import { zlibSync } from 'fflate';
+import { unzlibSync, zlibSync } from 'fflate';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { clone as cloneSkeletonScene } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
@@ -104,6 +104,220 @@ export function encodeRgbaToPng(
   out.set(idat, off); off += idat.length;
   out.set(iend, off);
   return out;
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
+}
+
+/**
+ * Pure-TS PNG -> RGBA8 decoder (zero DOM/canvas dependency; works identically in browser & Node).
+ * Supports non-interlaced 8-bit Grayscale (0), RGB (2), Indexed PLTE+tRNS (3), Gray+Alpha (4), and RGBA (6).
+ */
+export function decodePngToRgba(pngBytes: Uint8Array): {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+} {
+  if (
+    pngBytes.byteLength < 33 ||
+    pngBytes[0] !== 137 ||
+    pngBytes[1] !== 80 ||
+    pngBytes[2] !== 78 ||
+    pngBytes[3] !== 71 ||
+    pngBytes[4] !== 13 ||
+    pngBytes[5] !== 10 ||
+    pngBytes[6] !== 26 ||
+    pngBytes[7] !== 10
+  ) {
+    throw new Error('decodePngToRgba: invalid PNG signature');
+  }
+  const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let palette: Uint8Array | null = null;
+  let trns: Uint8Array | null = null;
+  const idatParts: Uint8Array[] = [];
+  let totalIdat = 0;
+
+  let off = 8;
+  while (off + 8 <= pngBytes.byteLength) {
+    const len = dv.getUint32(off, false);
+    const type = String.fromCharCode(
+      pngBytes[off + 4],
+      pngBytes[off + 5],
+      pngBytes[off + 6],
+      pngBytes[off + 7],
+    );
+    const dataStart = off + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > pngBytes.byteLength) break;
+    const chunk = pngBytes.subarray(dataStart, dataEnd);
+    if (type === 'IHDR' && len >= 13) {
+      width = dv.getUint32(dataStart, false);
+      height = dv.getUint32(dataStart + 4, false);
+      bitDepth = pngBytes[dataStart + 8];
+      colorType = pngBytes[dataStart + 9];
+      interlace = pngBytes[dataStart + 12];
+    } else if (type === 'PLTE') {
+      palette = chunk;
+    } else if (type === 'tRNS') {
+      trns = chunk;
+    } else if (type === 'IDAT') {
+      idatParts.push(chunk);
+      totalIdat += len;
+    } else if (type === 'IEND') {
+      break;
+    }
+    off = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0 || totalIdat === 0) {
+    throw new Error('decodePngToRgba: missing IHDR or IDAT');
+  }
+  if (bitDepth !== 8 || interlace !== 0) {
+    throw new Error(`decodePngToRgba: unsupported PNG bitDepth=${bitDepth} interlace=${interlace}`);
+  }
+  const bppByType: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+  const bpp = bppByType[colorType];
+  if (!bpp) {
+    throw new Error(`decodePngToRgba: unsupported PNG colorType=${colorType}`);
+  }
+
+  const combined = new Uint8Array(totalIdat);
+  let cursor = 0;
+  for (const part of idatParts) {
+    combined.set(part, cursor);
+    cursor += part.byteLength;
+  }
+  const inflated = unzlibSync(combined);
+  const stride = width * bpp;
+  if (inflated.byteLength < height * (stride + 1)) {
+    throw new Error('decodePngToRgba: truncated PNG scanline payload');
+  }
+
+  const recon = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const srcRow = y * (stride + 1);
+    const filter = inflated[srcRow];
+    const dstRow = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const raw = inflated[srcRow + 1 + x];
+      const a = x >= bpp ? recon[dstRow + x - bpp] : 0;
+      const b = y > 0 ? recon[dstRow - stride + x] : 0;
+      const c = x >= bpp && y > 0 ? recon[dstRow - stride + x - bpp] : 0;
+      let val = raw;
+      if (filter === 1) val = (raw + a) & 0xff;
+      else if (filter === 2) val = (raw + b) & 0xff;
+      else if (filter === 3) val = (raw + ((a + b) >>> 1)) & 0xff;
+      else if (filter === 4) val = (raw + paethPredictor(a, b, c)) & 0xff;
+      recon[dstRow + x] = val;
+    }
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  if (colorType === 6) {
+    rgba.set(recon);
+  } else if (colorType === 2) {
+    for (let i = 0, j = 0; i < width * height; i++, j += 3) {
+      rgba[i * 4] = recon[j];
+      rgba[i * 4 + 1] = recon[j + 1];
+      rgba[i * 4 + 2] = recon[j + 2];
+      rgba[i * 4 + 3] = 255;
+    }
+  } else if (colorType === 0) {
+    for (let i = 0; i < width * height; i++) {
+      const g = recon[i];
+      rgba[i * 4] = g;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = g;
+      rgba[i * 4 + 3] = 255;
+    }
+  } else if (colorType === 4) {
+    for (let i = 0, j = 0; i < width * height; i++, j += 2) {
+      const g = recon[j];
+      rgba[i * 4] = g;
+      rgba[i * 4 + 1] = g;
+      rgba[i * 4 + 2] = g;
+      rgba[i * 4 + 3] = recon[j + 1];
+    }
+  } else if (colorType === 3) {
+    if (!palette) throw new Error('decodePngToRgba: indexed PNG missing PLTE');
+    for (let i = 0; i < width * height; i++) {
+      const idx = recon[i];
+      const po = idx * 3;
+      rgba[i * 4] = po + 2 < palette.byteLength ? palette[po] : 0;
+      rgba[i * 4 + 1] = po + 2 < palette.byteLength ? palette[po + 1] : 0;
+      rgba[i * 4 + 2] = po + 2 < palette.byteLength ? palette[po + 2] : 0;
+      rgba[i * 4 + 3] = trns && idx < trns.byteLength ? trns[idx] : 255;
+    }
+  }
+
+  return { width, height, rgba };
+}
+
+/**
+ * Extract the primary body material's embedded PNG `baseColorTexture` (and nearest-sampler flag)
+ * directly from a binary GLB buffer (browser- and Node-safe, zero DOM dependency).
+ */
+export function extractBaseColorPngFromGlb(
+  glbBuffer: ArrayBuffer,
+  excludeMaterials?: readonly string[],
+): { png: Uint8Array; nearest: boolean } | null {
+  const view = new DataView(glbBuffer);
+  if (glbBuffer.byteLength < 28 || view.getUint32(0, true) !== 0x46546c67) return null;
+  const jsonLen = view.getUint32(12, true);
+  const binHeaderOff = 20 + jsonLen;
+  if (binHeaderOff + 8 > glbBuffer.byteLength) return null;
+  const binLen = view.getUint32(binHeaderOff, true);
+  const binStart = binHeaderOff + 8;
+  if (binStart + binLen > glbBuffer.byteLength) return null;
+
+  const doc = JSON.parse(
+    new TextDecoder().decode(new Uint8Array(glbBuffer, 20, jsonLen)),
+  ) as {
+    materials?: Array<{
+      name?: string;
+      pbrMetallicRoughness?: { baseColorTexture?: { index: number } };
+    }>;
+    textures?: Array<{ source?: number; sampler?: number }>;
+    samplers?: Array<{ magFilter?: number; minFilter?: number }>;
+    images?: Array<{ bufferView?: number; mimeType?: string }>;
+    bufferViews?: Array<{ byteOffset?: number; byteLength: number }>;
+  };
+
+  const excluded = new Set((excludeMaterials ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  for (const mat of doc.materials ?? []) {
+    const matName = (mat.name ?? '').trim().toLowerCase();
+    if (matName && excluded.has(matName)) continue;
+    const texIdx = mat.pbrMetallicRoughness?.baseColorTexture?.index;
+    if (typeof texIdx !== 'number') continue;
+    const tex = doc.textures?.[texIdx];
+    const img = typeof tex?.source === 'number' ? doc.images?.[tex.source] : undefined;
+    if (!img || typeof img.bufferView !== 'number') continue;
+    const bv = doc.bufferViews?.[img.bufferView];
+    if (!bv) continue;
+    const start = binStart + (bv.byteOffset ?? 0);
+    const end = start + bv.byteLength;
+    if (end > glbBuffer.byteLength) continue;
+    const bytes = new Uint8Array(glbBuffer.slice(start, end));
+    // Verify PNG magic signature before returning
+    if (bytes.byteLength < 8 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) {
+      continue;
+    }
+    const sampler = typeof tex?.sampler === 'number' ? doc.samplers?.[tex.sampler] : undefined;
+    const nearest = sampler?.magFilter === 9728 || sampler?.minFilter === 9728;
+    return { png: bytes, nearest };
+  }
+  return null;
 }
 
 export type GlbMaterialTextureSlot =

@@ -121,3 +121,44 @@ func TestDualModeServerCatalogReviewsConceptsAndMedia(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+func TestParacritterPacksServingAndConfinement(t *testing.T) {
+	projDir := t.TempDir()
+	packsDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(packsDir, "index.json"), []byte(`{"schema":"paracritter-pack-index/1","packs":[{"id":"hipparion","file":"hipparion.aspack"}]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(packsDir, "hipparion.aspack"), []byte("ASPK-test"), 0o644)
+
+	cfg, err := config.LoadProject(projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{
+		Projects:         []*config.ProjectConfig{cfg},
+		ParacritterPacks: packsDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/paracritter-data/packs/index.json")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET /paracritter-data/packs/index.json failed: status=%v err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = http.Get(ts.URL + "/paracritter-data/packs/hipparion.aspack")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET /paracritter-data/packs/hipparion.aspack failed: status=%v err=%v", resp.StatusCode, err)
+	}
+	_ = resp.Body.Close()
+
+	resp, err = http.Get(ts.URL + "/paracritter-data/packs/%2e%2e/%2e%2e/etc/passwd")
+	if err != nil || resp.StatusCode == 200 {
+		t.Fatalf("expected traversal rejection on /paracritter-data/packs/, got %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+}

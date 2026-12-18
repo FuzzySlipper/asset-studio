@@ -16,6 +16,7 @@
     "@asset-studio/core": "workspace:*",
     "@asset-studio/motion": "workspace:*",
     "@asset-studio/parabot": "workspace:*",
+    "@asset-studio/paracritter": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
     "@asset-studio/viewer-core": "workspace:*",
     "@asset-studio/viewer-mesh": "workspace:*",

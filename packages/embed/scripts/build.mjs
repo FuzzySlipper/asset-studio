@@ -85,6 +85,13 @@ const BUNDLES = [
     cssSources: [path.join(repoRoot, 'packages/editors/src/styles.css')],
   },
   {
+    id: 'paracritter-editor',
+    entry: path.join(pkgRoot, 'src', 'paracritter-editor.ts'),
+    outJs: 'paracritter-editor.bundle.mjs',
+    outCss: 'paracritter-editor.css',
+    cssSources: [path.join(repoRoot, 'packages/editors/src/styles.css')],
+  },
+  {
     id: 'motion-editor',
     entry: path.join(pkgRoot, 'src', 'motion-editor.ts'),
     outJs: 'motion-editor.bundle.mjs',

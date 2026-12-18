@@ -25,6 +25,7 @@ import type {
   CritterQuality,
   CritterRenderPipeline,
   CritterSkinStrategy,
+  SpeciesBasePaintData,
   SpeciesClipMetadata,
   SpeciesCoatSurfaceCapabilities,
   SpeciesFootStyleInfo,
@@ -84,6 +85,8 @@ export interface SpeciesKernel {
   readonly capabilities: SpeciesKernelCapabilities;
   readonly provenance?: SpeciesPackProvenance;
   readonly packIntegrity?: SpeciesPackIntegrity;
+  /** When `true`, marks a test fixture or debug stand-in excluded from production editor species lists. */
+  readonly hidden?: boolean;
 
   /** Reports whether this species kernel's underlying buffers/assets are ready to evaluate. */
   isReady(): boolean;
@@ -119,6 +122,9 @@ export interface SpeciesKernel {
 
   /** Optional manifest template overrides for adopted or custom species packs. */
   getManifestOverrides?(): Partial<CritterManifest> | undefined;
+
+  /** Optional embedded RGBA8 base-coat UV paint supplied by this species pack. */
+  getBasePaint?(): SpeciesBasePaintData | null;
 }
 
 const speciesKernelRegistry = new Map<string, SpeciesKernel>();
@@ -151,6 +157,28 @@ export function hasSpeciesKernel(id: string): boolean {
 /** List all currently registered `SpeciesKernel` implementations (in registration order). */
 export function listSpeciesKernels(): readonly SpeciesKernel[] {
   return [...speciesKernelRegistry.values()];
+}
+
+const NON_REAL_SPECIES_ID_RE = /^(?:__|test[-_]|fixture[-_]|mock[-_]|stand[-_]?in|debug[-_])/i;
+
+/**
+ * Returns `true` when `kernel` represents a real authored/adopted species eligible for
+ * production editor pickers (excluding hidden packs, internal `__*` worker kernels,
+ * test fixtures, and debug stand-ins per #11904 / #11912).
+ */
+export function isRealSpeciesKernel(kernel: SpeciesKernel): boolean {
+  if (kernel.hidden === true) return false;
+  if (NON_REAL_SPECIES_ID_RE.test(kernel.id)) return false;
+  const src = kernel.provenance?.source?.toLowerCase() ?? '';
+  if (src.includes('test-fixture') || src.includes('stand-in') || src.includes('debug-standin')) {
+    return false;
+  }
+  return true;
+}
+
+/** List only real registered `SpeciesKernel`s suitable for user-facing editor species pickers. */
+export function listRealSpeciesKernels(): readonly SpeciesKernel[] {
+  return [...speciesKernelRegistry.values()].filter(isRealSpeciesKernel);
 }
 
 /** Look up a registered `SpeciesKernel` by species ID, throwing a clear error if unknown. */

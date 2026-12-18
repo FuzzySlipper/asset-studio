@@ -77,6 +77,7 @@ type Options struct {
 	DevWebDir         string // Optional disk override instead of //go:embed webdist
 	ParahumanPacks    string // Optional path to packages/parahuman-data/packs
 	ParahumanWardrobe string // Optional path to packages/parahuman-data/wardrobe
+	ParacritterPacks  string // Optional path to packages/paracritter-data/packs
 	MotionPacks       string // Optional path to packages/motion-data/packs
 	HubStoreDir    string // Optional directory for Hub-wide review batches & chronological media feed
 	ImageGenHubDir string // Optional centralized Image Gen hub library (default: $ASSET_STUDIO_IMGGEN_HUB / imggen.hubDir / ~/.local/share/asset-studio/imggen-hub)
@@ -103,6 +104,7 @@ type Server struct {
 	devWebDir         string
 	parahumanPacks    string
 	parahumanWardrobe string
+	paracritterPacks  string
 	motionPacks       string
 	imageGenHubDir    string
 	imggenHubs        map[string]*imggen.Repo
@@ -148,6 +150,13 @@ func New(opts Options) (*Server, error) {
 			motionPacks = cand
 		}
 	}
+	paracritterPacks := opts.ParacritterPacks
+	if paracritterPacks == "" {
+		cand := filepath.Join(repoRoot, "packages", "paracritter-data", "packs")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			paracritterPacks = cand
+		}
+	}
 	publicURL := strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/")
 	if publicURL == "" {
 		publicURL = strings.TrimRight(strings.TrimSpace(os.Getenv("ASSET_STUDIO_PUBLIC_URL")), "/")
@@ -172,6 +181,7 @@ func New(opts Options) (*Server, error) {
 		devWebDir:         opts.DevWebDir,
 		parahumanPacks:    opts.ParahumanPacks,
 		parahumanWardrobe: parahumanWardrobe,
+		paracritterPacks:  paracritterPacks,
 		motionPacks:       motionPacks,
 		imageGenHubDir:    opts.ImageGenHubDir,
 		imggenHubs:        map[string]*imggen.Repo{},
@@ -299,6 +309,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/parahuman-data/wardrobe/", s.handleParahumanWardrobe)
 	s.mux.HandleFunc("/parahuman-data/garments/", s.handleParahumanGarments)
 	s.mux.HandleFunc("/parahuman-data/faces/", s.handleParahumanFaces)
+	s.mux.HandleFunc("/paracritter-data/packs/", s.handleParacritterPack)
 	s.mux.HandleFunc("/motion-data/packs/", s.handleMotionPack)
 	s.mux.HandleFunc("/api/v1/p/", s.handleProjectAPI)
 	s.mux.HandleFunc("/api/v1/", s.handleDefaultProjectAPI)
@@ -401,6 +412,23 @@ func (s *Server) handleParahumanPack(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/parahuman-data/packs/")
 	w.Header().Set("Cache-Control", "no-cache")
 	serveConfinedFile(w, r, s.parahumanPacks, rel)
+}
+
+func (s *Server) handleParacritterPack(w http.ResponseWriter, r *http.Request) {
+	dir := s.paracritterPacks
+	if dir == "" {
+		cand := filepath.Join(s.repoRoot, "packages", "paracritter-data", "packs")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			dir = cand
+		}
+	}
+	if dir == "" {
+		http.Error(w, "paracritter packs directory not configured", http.StatusNotFound)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/paracritter-data/packs/")
+	w.Header().Set("Cache-Control", "no-cache")
+	serveConfinedFile(w, r, dir, rel)
 }
 
 func (s *Server) handleParahumanWardrobe(w http.ResponseWriter, r *http.Request) {

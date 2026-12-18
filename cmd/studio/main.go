@@ -246,6 +246,10 @@ func runServe(args []string) error {
 			pDir = cand
 		}
 	}
+	pcDir := filepath.Join(findRepoRoot(), "packages", "paracritter-data", "packs")
+	if info, statErr := os.Stat(pcDir); statErr != nil || !info.IsDir() {
+		pcDir = ""
+	}
 
 	pub := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
 	if pub == "" && (*host == "0.0.0.0" || *host == "::") {
@@ -262,10 +266,11 @@ func runServe(args []string) error {
 
 	restartCh := make(chan struct{}, 1)
 	srv, err := server.New(server.Options{
-		Projects:       projects,
-		RepoRoot:       findRepoRoot(),
-		DevWebDir:      *devWeb,
-		ParahumanPacks: pDir,
+		Projects:         projects,
+		RepoRoot:         findRepoRoot(),
+		DevWebDir:        *devWeb,
+		ParahumanPacks:   pDir,
+		ParacritterPacks: pcDir,
 		PublicURL:      pub,
 		LocalAPIURL:    localAPI,
 		HubMode:        hubMode,
@@ -800,7 +805,7 @@ func runParahuman(args []string) error {
 
 func runExportEmbed(args []string) error {
 	fs := flag.NewFlagSet("export-embed", flag.ExitOnError)
-	only := fs.String("only", "", "Comma-separated bundle IDs (e.g. vdtm,mesh,splat,media,character-editor,parabot-editor,all)")
+	only := fs.String("only", "", "Comma-separated bundle IDs (e.g. vdtm,mesh,splat,media,character-editor,parabot-editor,paracritter-editor,all)")
 	sourceDir := fs.String("source", "", "Path to dist/embed (defaults to <repo>/dist/embed)")
 	includeMaps := fs.Bool("maps", false, "Also copy .mjs.map sourcemaps")
 	runBuild := fs.Bool("build", false, "Run pnpm build:embed before exporting")
