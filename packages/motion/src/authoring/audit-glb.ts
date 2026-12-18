@@ -11,6 +11,7 @@ import {
   AnimationMixer,
   type Bone,
   Euler,
+  LoopOnce,
   type Object3D,
   PropertyBinding,
   Quaternion,
@@ -809,14 +810,62 @@ export async function auditGlbAnimation(
     let loopHipsJumpCm: number | null = null;
 
     if (loopChecked && frameCount >= 2) {
+      // For creature seam evaluation, sample sceneHips with enough temporal resolution to resolve
+      // short periodic cycles and authored keyframe seams even when audited at low `--fps` (e.g.
+      // 0.4 s clip exported at 120 fps audited at 10 fps = 4 coarse steps). Prefer the authored
+      // root-track keyframe count when dense (>= 9 keys), otherwise ensure >= 13 samples & >= 30 fps.
+      let seamHipsPosFrames = hipsPosFrames;
+      let seamHipsWorldQuatFrames = hipsWorldQuatFrames;
+      if (isCreature && creatureBody !== undefined && sceneHips && duration > 1e-4) {
+        let authoredRootKeys = 0;
+        for (const tr of clip.tracks) {
+          const parsed = PropertyBinding.parseTrackName(tr.name);
+          if (parsed.propertyName !== 'position' && parsed.propertyName !== 'quaternion') continue;
+          const node =
+            sceneNodeBySanitized.get(parsed.nodeName) ??
+            resolveSceneNode(tr.name.slice(0, tr.name.lastIndexOf('.')));
+          if (node === sceneHips && tr.times.length > authoredRootKeys) {
+            authoredRootKeys = tr.times.length;
+          }
+        }
+        const desiredSeamFrames =
+          authoredRootKeys >= 9
+            ? Math.min(1201, Math.max(frameCount, authoredRootKeys))
+            : Math.min(1201, Math.max(frameCount, 13, Math.round(duration * Math.max(fps, 30)) + 1));
+
+        if (desiredSeamFrames > frameCount) {
+          restoreSceneRest();
+          const seamMixer = new AnimationMixer(loaded.scene);
+          const seamAction = seamMixer.clipAction(clip);
+          seamAction.setLoop(LoopOnce, 1);
+          seamAction.clampWhenFinished = true;
+          seamAction.play();
+          const sampledPos: Vector3[] = [];
+          const sampledQuat: Quaternion[] = [];
+          for (let sf = 0; sf < desiredSeamFrames; sf++) {
+            const st = (sf / (desiredSeamFrames - 1)) * duration;
+            seamMixer.setTime(st);
+            loaded.scene.updateMatrixWorld(true);
+            sceneHips.getWorldPosition(tmpPos);
+            sampledPos.push(tmpPos.clone());
+            sceneHips.getWorldQuaternion(tmpQuat);
+            sampledQuat.push(tmpQuat.clone().normalize());
+          }
+          seamMixer.stopAllAction();
+          restoreSceneRest();
+          seamHipsPosFrames = sampledPos;
+          seamHipsWorldQuatFrames = sampledQuat;
+        }
+      }
+
       // For translating creature root-motion loops (using the shared root translation classifier so
       // retarget, speed measurement, and loop seam evaluation never disagree on straight strides or
       // smooth curved WalkTurn arcs), evaluate seam continuity relative to continuous stride motion
       // (vertical Y seam + start-vs-end speed continuity + constant-curvature final-step continuity).
       const creatureRootClass =
-        isCreature && creatureBody !== undefined && hipsPosFrames.length >= 3
+        isCreature && creatureBody !== undefined && seamHipsPosFrames.length >= 3
           ? classifyCreatureRootTranslation(
-              hipsPosFrames.map((p): [number, number] => [p.x, p.z]),
+              seamHipsPosFrames.map((p): [number, number] => [p.x, p.z]),
               creatureBody.bodyScaleM,
             )
           : null;
@@ -828,12 +877,12 @@ export async function auditGlbAnimation(
       // and sudden yaw snaps still fail `loop-seam-jump`.
       let isSmoothRootYawTurn = false;
       const hipsAnimName = sceneHips ? (rawNameBySanitized.get(sceneHips.name) ?? sceneHips.name) : undefined;
-      if (isTranslatingCreatureLoop && hipsWorldQuatFrames.length >= 3) {
+      if (isTranslatingCreatureLoop && seamHipsWorldQuatFrames.length >= 3) {
         const rotSteps: number[] = [];
         let totalRotDeg = 0;
         let maxRotDeg = 0;
-        for (let i = 1; i < hipsWorldQuatFrames.length; i++) {
-          const stepDeg = quatAngleDeg(hipsWorldQuatFrames[i - 1], hipsWorldQuatFrames[i]);
+        for (let i = 1; i < seamHipsWorldQuatFrames.length; i++) {
+          const stepDeg = quatAngleDeg(seamHipsWorldQuatFrames[i - 1], seamHipsWorldQuatFrames[i]);
           rotSteps.push(stepDeg);
           totalRotDeg += stepDeg;
           if (stepDeg > maxRotDeg) maxRotDeg = stepDeg;
@@ -853,7 +902,7 @@ export async function auditGlbAnimation(
           activeRotCount >= 2 &&
           maxRotDeg <= 4 * activeMeanRotDeg + 1 &&
           maxRotDeg < 0.75 * totalRotDeg + 1 &&
-          !(hipsWorldQuatFrames.length >= 5 && activeRotCount <= 2 && maxRotDeg >= 0.35 * totalRotDeg);
+          !(seamHipsWorldQuatFrames.length >= 5 && activeRotCount <= 2 && maxRotDeg >= 0.35 * totalRotDeg);
       }
 
       let maxLD = 0;
@@ -865,10 +914,10 @@ export async function auditGlbAnimation(
           isSmoothRootYawTurn &&
           hipsAnimName &&
           name === hipsAnimName &&
-          hipsWorldQuatFrames.length >= 2
+          seamHipsWorldQuatFrames.length >= 2
         ) {
-          const wq0 = hipsWorldQuatFrames[0];
-          const wq1 = hipsWorldQuatFrames[hipsWorldQuatFrames.length - 1];
+          const wq0 = seamHipsWorldQuatFrames[0];
+          const wq1 = seamHipsWorldQuatFrames[seamHipsWorldQuatFrames.length - 1];
           const dq = wq1.clone().multiply(wq0.clone().invert()).normalize();
           const qYaw = new Quaternion(0, dq.y, 0, dq.w);
           if (qYaw.lengthSq() > 1e-8) qYaw.normalize();
@@ -886,23 +935,27 @@ export async function auditGlbAnimation(
       let seamStepJumpDetected = false;
       if (hipsStartPos && hipsEndPos) {
         if (isTranslatingCreatureLoop && creatureRootClass) {
-          const seamYErrM = Math.abs(hipsEndPos.y - hipsStartPos.y);
+          const seamStartY = seamHipsPosFrames.length > 0 ? seamHipsPosFrames[0].y : hipsStartPos.y;
+          const seamEndY = seamHipsPosFrames.length > 0 ? seamHipsPosFrames[seamHipsPosFrames.length - 1].y : hipsEndPos.y;
+          const seamYErrM = Math.abs(seamEndY - seamStartY);
           const seamMotionErrM = Math.max(creatureRootClass.seamSpeedErrM, creatureRootClass.endAccelErrM);
           loopHipsJumpCm = r1(Math.hypot(seamYErrM, seamMotionErrM) * 100);
         } else if (isCreature) {
-          const endpointDistM = hipsStartPos.distanceTo(hipsEndPos);
+          const seamStart = seamHipsPosFrames.length > 0 ? seamHipsPosFrames[0] : hipsStartPos;
+          const seamEnd = seamHipsPosFrames.length > 0 ? seamHipsPosFrames[seamHipsPosFrames.length - 1] : hipsEndPos;
+          const endpointDistM = seamStart.distanceTo(seamEnd);
           // Creature-only seam step anomaly check (preserves exact legacy humanoid seam behavior!):
-          // Even when endpoints coincide (`hipsEndPos === hipsStartPos`, e.g. from a final-frame
+          // Even when endpoints coincide (`seamEnd === seamStart`, e.g. from a final-frame
           // rewind back to start), compare the periodic 3rd-order step anomaly at the seam against
-          // purely interior steps so smooth low-fps sinusoidal cycles evaluate to 0 while a genuine
-          // single-frame rewind back to start reports the full jump magnitude.
+          // purely interior steps so smooth periodic cycles evaluate to 0 at any audit fps while a
+          // genuine single-frame rewind back to start reports the full jump magnitude.
           let seamStepAnomalyM = 0;
-          const m = hipsPosFrames.length;
+          const m = seamHipsPosFrames.length;
           if (m >= 4) {
             const L = m - 1;
             const steps: Vector3[] = new Array(L);
             for (let k = 0; k < L; k++) {
-              steps[k] = hipsPosFrames[k + 1].clone().sub(hipsPosFrames[k]);
+              steps[k] = seamHipsPosFrames[k + 1].clone().sub(seamHipsPosFrames[k]);
             }
             const lastAnom = steps[L - 1].clone().sub(steps[L - 2].clone().add(steps[0]).multiplyScalar(0.5)).length();
             const firstAnom = steps[0].clone().sub(steps[L - 1].clone().add(steps[1]).multiplyScalar(0.5)).length();
@@ -919,8 +972,8 @@ export async function auditGlbAnimation(
             }
             seamStepAnomalyM = Math.max(0, rawSeamAnom - 1.5 * interiorMaxAnom);
           } else if (m === 3) {
-            const s1 = hipsPosFrames[1].clone().sub(hipsPosFrames[0]);
-            const sLast = hipsPosFrames[2].clone().sub(hipsPosFrames[1]);
+            const s1 = seamHipsPosFrames[1].clone().sub(seamHipsPosFrames[0]);
+            const sLast = seamHipsPosFrames[2].clone().sub(seamHipsPosFrames[1]);
             seamStepAnomalyM = sLast.clone().sub(s1).length();
           }
           const jumpM = Math.max(endpointDistM, seamStepAnomalyM);

@@ -621,7 +621,7 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
   });
 });
 
-describe('Review regression guards (R11906-1..R11906-13)', () => {
+describe('Review regression guards (R11906-1..R11906-14)', () => {
   it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
     // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
     const sRoot = new THREE.Group();
@@ -1557,6 +1557,73 @@ describe('Review regression guards (R11906-1..R11906-13)', () => {
       expect(audit.clips[0].loopHipsJumpCm).toBe(0);
       expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
       expect(audit.ok).toBe(true);
+    }
+  });
+
+  it('R11906-14: resolves short periodic creature loops (0.4 s @ 120 fps) and coinciding-endpoint rewinds accurately even when audited at 10 fps', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+    const dur = 0.4;
+    const nKeys = 49; // 120 fps over 0.4 s
+    const times = new Float32Array(nKeys);
+    const swayPos = new Float32Array(nKeys * 3);
+    for (let i = 0; i < nKeys; i++) {
+      const u = i / (nKeys - 1);
+      times[i] = u * dur;
+      // Single smooth sinusoidal root-sway cycle with matching endpoint position & velocity
+      swayPos[i * 3] = p0.x + 0.10 * Math.sin(2 * Math.PI * u);
+      swayPos[i * 3 + 1] = p0.y;
+      swayPos[i * 3 + 2] = p0.z;
+    }
+    const shortRun = new THREE.AnimationClip('Run_Loop', dur, [
+      new THREE.VectorKeyframeTrack('pelvis.position', times, swayPos),
+    ]);
+
+    // 1. Exported at 120 fps (and 30 fps) -> audited at 10, 15, and 30 fps: always 0 cm and ok
+    for (const exportFps of [120, 30]) {
+      const exp = await exportCreatureClipsGlb(skeleton, [{ clip: shortRun }], {
+        rig: 'quad-v1',
+        sourceConvention: 'creature-v1',
+        fps: exportFps,
+        plantsFeet: false,
+        replantFeet: false,
+      });
+      for (const auditFps of [10, 15, 30]) {
+        const audit = await auditGlbAnimation(exp.glb, {
+          targetRig: 'quad-v1',
+          plantsFeet: false,
+          fps: auditFps,
+        });
+        expect(audit.clips[0].loopHipsJumpCm).toBe(0);
+        expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(false);
+        expect(audit.ok).toBe(true);
+      }
+    }
+
+    // 2. Genuine coinciding-endpoint rewind on 0.4 s @ 120 fps clip still fails at 10, 15, and 30 fps!
+    const rewindPos = new Float32Array(nKeys * 3);
+    for (let i = 0; i < nKeys; i++) {
+      const u = i / (nKeys - 1);
+      const eased = u * u * (3 - 2 * u);
+      rewindPos[i * 3] = p0.x;
+      rewindPos[i * 3 + 1] = p0.y;
+      rewindPos[i * 3 + 2] = i === nKeys - 1 ? p0.z : p0.z + 0.65 * eased;
+    }
+    const rewindClip = new THREE.AnimationClip('Walk', dur, [
+      new THREE.VectorKeyframeTrack('pelvis.position', times, rewindPos),
+    ]);
+    const rewindGlb = await exportSceneGlb(root, [rewindClip]);
+
+    for (const auditFps of [10, 15, 30]) {
+      const audit = await auditGlbAnimation(rewindGlb, {
+        targetRig: 'quad-v1',
+        plantsFeet: false,
+        fps: auditFps,
+      });
+      expect(audit.clips[0].hipsHorizontalDriftM!).toBeCloseTo(0, 2);
+      expect(audit.clips[0].loopHipsJumpCm!).toBeGreaterThan(60);
+      expect(audit.issues.some((i) => i.code === 'loop-hips-jump')).toBe(true);
+      expect(audit.ok).toBe(false);
     }
   });
 });
