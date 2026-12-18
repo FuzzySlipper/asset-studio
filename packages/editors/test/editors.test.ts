@@ -558,43 +558,66 @@ describe('Parabot Editor & zero-server embed bundle', () => {
     }
   });
 
-  it('detaches head on biped-bot and hexapod-bug and updates debris matrixWorld through tumble & floor settle (regression R11942-2)', async () => {
+  it('detaches heads and limbs on biped-bot and hexapod-bug and settles lowest world-space vertex flush on y=0 (regressions R11942-2, R11942-5)', async () => {
     const catalog = loadBundledStarterKits();
-    for (const family of ['biped-bot', 'hexapod-bug'] as const) {
-      const recipe = createDefaultRecipe(family, catalog, { id: `debris-sim-${family}` });
-      const model = await assembleParabot(recipe, catalog);
-      try {
-        const res = model.detachPart('head');
-        expect(res.debris.length).toBeGreaterThan(0);
+    const cases: Array<{ family: 'biped-bot' | 'hexapod-bug'; slots: string[] }> = [
+      { family: 'biped-bot', slots: ['head', 'arm_upper_r', 'leg_upper_l', 'armor_chest_front'] },
+      { family: 'hexapod-bug', slots: ['head', 'leg_01_upper_r', 'carapace_dorsal'] },
+    ];
 
-        const center = new Vector3(0, family === 'hexapod-bug' ? 0.35 : 0.9, 0);
-        const body = createParabotDebrisBody(res.debris[0], center, () => 0.7);
-        expect(body.piece.mesh.matrixAutoUpdate).toBe(true);
+    const measureWorldMinY = (mesh: { geometry: BufferGeometry; matrixWorld: { elements: number[] } }): number => {
+      const pos = mesh.geometry.getAttribute('position');
+      const v = new Vector3();
+      let minY = Infinity;
+      const e = mesh.matrixWorld.elements;
+      for (let i = 0; i < pos.count; i++) {
+        v.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+        const wy = e[1] * v.x + e[5] * v.y + e[9] * v.z + e[13];
+        if (wy < minY) minY = wy;
+      }
+      return minY;
+    };
 
-        const startPos = new Vector3();
-        const startQuat = new Quaternion();
-        const startScl = new Vector3();
-        body.piece.mesh.updateMatrixWorld(true);
-        body.piece.mesh.matrixWorld.decompose(startPos, startQuat, startScl);
+    for (const tc of cases) {
+      for (const slot of tc.slots) {
+        const recipe = createDefaultRecipe(tc.family, catalog, { id: `debris-sim-${tc.family}-${slot}` });
+        const model = await assembleParabot(recipe, catalog);
+        try {
+          const res = model.detachPart(slot);
+          expect(res.debris.length).toBeGreaterThan(0);
 
-        for (let frame = 0; frame < 360; frame++) {
-          stepParabotDebrisBody(body, 1 / 60);
+          const center = new Vector3(0, tc.family === 'hexapod-bug' ? 0.35 : 0.9, 0);
+          const body = createParabotDebrisBody(res.debris[0], center, () => 0.7);
+          expect(body.piece.mesh.matrixAutoUpdate).toBe(true);
+
+          const startPos = new Vector3();
+          const startQuat = new Quaternion();
+          const startScl = new Vector3();
+          body.piece.mesh.updateMatrixWorld(true);
+          body.piece.mesh.matrixWorld.decompose(startPos, startQuat, startScl);
+
+          for (let frame = 0; frame < 360; frame++) {
+            stepParabotDebrisBody(body, 1 / 60);
+          }
+          body.piece.mesh.updateMatrixWorld(true);
+
+          const endPos = new Vector3();
+          const endQuat = new Quaternion();
+          const endScl = new Vector3();
+          body.piece.mesh.matrixWorld.decompose(endPos, endQuat, endScl);
+
+          expect(endPos.distanceTo(startPos)).toBeGreaterThan(0.2);
+          expect(endQuat.angleTo(startQuat)).toBeGreaterThan(0.1);
+          expect(body.settled).toBe(true);
+
+          // Exact lowest rendered world-space vertex must sit flush on the visible y = 0 floor
+          const settledMinY = measureWorldMinY(body.piece.mesh);
+          expect(Math.abs(settledMinY)).toBeLessThan(0.002);
+
+          for (const d of res.debris) d.mesh.geometry.dispose();
+        } finally {
+          model.dispose();
         }
-        body.piece.mesh.updateMatrixWorld(true);
-
-        const endPos = new Vector3();
-        const endQuat = new Quaternion();
-        const endScl = new Vector3();
-        body.piece.mesh.matrixWorld.decompose(endPos, endQuat, endScl);
-
-        expect(endPos.distanceTo(startPos)).toBeGreaterThan(0.2);
-        expect(endQuat.angleTo(startQuat)).toBeGreaterThan(0.1);
-        expect(body.settled).toBe(true);
-        expect(Math.abs(endPos.y - body.floorRadius)).toBeLessThan(1e-3);
-
-        for (const d of res.debris) d.mesh.geometry.dispose();
-      } finally {
-        model.dispose();
       }
     }
   });

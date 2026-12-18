@@ -67,6 +67,24 @@ export interface ParabotDebrisBody {
 const _debrisStepQuat = new THREE.Quaternion();
 const _debrisStepEuler = new THREE.Euler();
 
+/** Computes the exact minimum Y coordinate of `mesh`'s oriented vertices in parent/world space. */
+export function computeMeshMinWorldY(mesh: THREE.Mesh): number {
+  mesh.updateMatrix();
+  const posAttr = mesh.geometry.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return mesh.position.y;
+  const e = mesh.matrix.elements;
+  const m1 = e[1];
+  const m5 = e[5];
+  const m9 = e[9];
+  const m13 = e[13];
+  let minY = Infinity;
+  for (let i = 0; i < posAttr.count; i++) {
+    const wy = m1 * posAttr.getX(i) + m5 * posAttr.getY(i) + m9 * posAttr.getZ(i) + m13;
+    if (wy < minY) minY = wy;
+  }
+  return Number.isFinite(minY) ? minY : mesh.position.y;
+}
+
 /**
  * Prepares a detached `ParabotDebrisPiece` mesh for interactive ballistic preview:
  * re-enables `matrixAutoUpdate` (assembler emits static matrix-locked debris meshes),
@@ -80,16 +98,11 @@ export function createParabotDebrisBody(
   piece.mesh.castShadow = true;
   piece.mesh.receiveShadow = true;
   piece.mesh.geometry.computeBoundingBox();
-  const bb = piece.mesh.geometry.boundingBox;
 
   const pos = new THREE.Vector3();
   const quat = new THREE.Quaternion();
   const scl = new THREE.Vector3();
   piece.worldMatrix.decompose(pos, quat, scl);
-  const floorRadius = Math.max(
-    0.03,
-    (bb ? Math.max(Math.abs(bb.min.y), (bb.max.y - bb.min.y) * 0.35) : 0.06) * Math.abs(scl.y),
-  );
 
   // Assembler returns debris meshes with matrixAutoUpdate = false; re-enable so TRS drives matrixWorld.
   piece.mesh.matrixAutoUpdate = true;
@@ -98,6 +111,9 @@ export function createParabotDebrisBody(
   piece.mesh.scale.copy(scl);
   piece.mesh.updateMatrix();
   piece.mesh.updateMatrixWorld(true);
+
+  const initialMinY = computeMeshMinWorldY(piece.mesh);
+  const floorRadius = Math.max(0.01, pos.y - initialMinY);
 
   const outward = pos.clone().sub(center);
   outward.y = 0;
@@ -111,7 +127,7 @@ export function createParabotDebrisBody(
   return { piece, velocity, angularVel, floorRadius, settled: false, age: 0 };
 }
 
-/** Steps one detached debris body under gravity with bounce and settling onto `y = 0`. */
+/** Steps one detached debris body under gravity with oriented vertex floor contact on `y = 0`. */
 export function stepParabotDebrisBody(body: ParabotDebrisBody, dt: number): void {
   if (body.settled) return;
   body.age += dt;
@@ -122,24 +138,30 @@ export function stepParabotDebrisBody(body: ParabotDebrisBody, dt: number): void
   _debrisStepQuat.setFromEuler(_debrisStepEuler);
   body.piece.mesh.quaternion.premultiply(_debrisStepQuat);
 
-  if (body.piece.mesh.position.y < body.floorRadius) {
-    body.piece.mesh.position.y = body.floorRadius;
-    if (Math.abs(body.velocity.y) > 0.35) {
-      body.velocity.y = -body.velocity.y * 0.32;
-      body.velocity.x *= 0.68;
-      body.velocity.z *= 0.68;
+  const minWorldY = computeMeshMinWorldY(body.piece.mesh);
+  if (minWorldY <= 0) {
+    // Lift the debris mesh so its exact lowest oriented vertex meets the visible y = 0 floor.
+    body.piece.mesh.position.y -= minWorldY;
+    body.floorRadius = Math.max(0, body.piece.mesh.position.y);
+
+    if (body.velocity.y < -0.35) {
+      body.velocity.y = -body.velocity.y * 0.3;
+      body.velocity.x *= 0.65;
+      body.velocity.z *= 0.65;
       body.angularVel.multiplyScalar(0.55);
-    } else {
+    } else if (body.velocity.y <= 0) {
       body.velocity.y = 0;
-      body.velocity.x *= 0.78;
-      body.velocity.z *= 0.78;
-      body.angularVel.multiplyScalar(0.7);
+      body.velocity.x *= 0.72;
+      body.velocity.z *= 0.72;
+      body.angularVel.multiplyScalar(0.6);
       if (body.velocity.lengthSq() < 0.002 && body.angularVel.lengthSq() < 0.02) {
+        body.velocity.set(0, 0, 0);
+        body.angularVel.set(0, 0, 0);
         body.settled = true;
       }
     }
+    body.piece.mesh.updateMatrix();
   }
-  body.piece.mesh.updateMatrix();
 }
 
 interface ColliderVisual {
