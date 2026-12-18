@@ -15,6 +15,10 @@
  *   3. Compact JSON recipes (`paracritter-recipe/1`) reproduce bit-identical `CritterParams`.
  */
 import {
+  DEFAULT_SPECIES_VARIETY,
+  type SpeciesVarietyConfig,
+} from './kernel/types.js';
+import {
   CRITTER_PARAM_BY_ID,
   CRITTER_PARAMS,
   coerceParam,
@@ -502,5 +506,51 @@ export function parseCritterRecipe(input: string | Record<string, unknown>): Cri
       traits: traitLocks,
     },
     overrides: sanitizedOverrides,
+  };
+}
+
+export interface SpeciesVarietySample {
+  /** Individual scale factor (`1 ± sizeShare`). */
+  scale: number;
+  /** Coat brightness multiplier (`1 ± brightnessShare`). */
+  brightness: number;
+  /** Coat warmth shift in `[-1, 1]` (`± warmthShare`, scaled to `coat.warmth` units). */
+  warmth: number;
+  /** Ready-to-apply `CritterParams` patch for `CritterModel.update()`. */
+  params: Pick<CritterParams, 'frame.scale' | 'coat.brightness' | 'coat.warmth'>;
+}
+
+/**
+ * Layer 2: Deterministically sample per-individual `variety` (`size`, `brightness`, `warmth`)
+ * from a seed, wired to the `'color'` RNG stream domain (carrying forward rusty-wandering's
+ * zero-extra-texture per-animal variety model).
+ */
+export function evaluateSpeciesVariety(
+  seed: number,
+  config?: Partial<SpeciesVarietyConfig>,
+  generatorVersion: string = CRITTER_GENERATOR_VERSION,
+): SpeciesVarietySample {
+  const sizeShare = Math.max(0, Math.min(0.5, config?.sizeShare ?? DEFAULT_SPECIES_VARIETY.sizeShare));
+  const brightnessShare = Math.max(0, Math.min(0.4, config?.brightnessShare ?? DEFAULT_SPECIES_VARIETY.brightnessShare));
+  const warmthShare = Math.max(0, Math.min(1.0, config?.warmthShare ?? DEFAULT_SPECIES_VARIETY.warmthShare));
+
+  // Derive via the `'color'` stream domain separator so variety stays aligned with `#11908` RNG streams
+  const rng = createMulberry32(mixStreamSeed(normalizeSeed(seed), 'color', `${generatorVersion}:variety`));
+  // Centered triangular distribution in [-1, +1] matching natural biological spread
+  const triSigned = () => (rng() + rng()) - 1;
+
+  const scale = Number((1 + triSigned() * sizeShare).toFixed(4));
+  const brightness = Number((1 + triSigned() * brightnessShare).toFixed(4));
+  const warmth = Number((triSigned() * warmthShare).toFixed(4));
+
+  return {
+    scale,
+    brightness,
+    warmth,
+    params: {
+      'frame.scale': scale,
+      'coat.brightness': brightness,
+      'coat.warmth': warmth,
+    },
   };
 }

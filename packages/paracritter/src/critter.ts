@@ -15,12 +15,14 @@ import {
   AnimationClip,
   AnimationMixer,
   Bone,
+  Color,
   Euler,
   Group,
   LoopOnce,
   LoopRepeat,
   Matrix4,
   MeshStandardMaterial,
+  NearestFilter,
   Object3D,
   Quaternion,
   Skeleton,
@@ -63,7 +65,20 @@ import {
   type CritterParams,
   type SpeciesId,
 } from './params.js';
-import { evaluateCritterRecipe, type CritterRecipe } from './recipes.js';
+import {
+  evaluateCritterRecipe,
+  evaluateSpeciesVariety,
+  type CritterRecipe,
+  type SpeciesVarietySample,
+} from './recipes.js';
+import {
+  applyCritterLifeControls,
+  createDefaultCritterLifeState,
+  resolveCritterLifeState,
+  type CritterLifeApplyResult,
+  type CritterLifePatch,
+  type CritterLifeState,
+} from './life/life-controls.js';
 import { computeVarietyTintColor } from './utils/tint.js';
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -74,8 +89,12 @@ export interface CritterOptions {
   species?: SpeciesId;
   /** Optional deterministic 4-stream recipe evaluated as the initial parameter baseline. */
   recipe?: CritterRecipe;
+  /** Optional individual variety seed (`size`, `brightness`, `warmth`) sampled within species bounds. */
+  varietySeed?: number;
   /** Semantic parameter overrides layered over defaults (and over `recipe` if both are passed). */
   params?: Partial<CritterParams>;
+  /** Optional initial guarded life control state (`jawOpen`, `earTwitch`, `earFlatten`, `tailSway`, `eyeLook`, `eyeBlink`). */
+  life?: CritterLifePatch;
   quality?: CritterQuality;
   /** Additional contract animation clips registered onto the model on creation. */
   clips?: readonly AnimationClip[];
@@ -109,6 +128,7 @@ export interface CritterModel {
   readonly renderPipeline: CritterRenderPipeline;
   readonly quality: CritterQuality;
   readonly params: CritterParams;
+  readonly life: CritterLifeState;
   readonly recipe: CritterRecipe | null;
   readonly topology: CritterTopology;
   readonly morph: CritterMorphEvaluation;
@@ -123,7 +143,12 @@ export interface CritterModel {
   set<K extends CritterParamId>(id: K, value: CritterParams[K]): void;
   update(patch: Partial<CritterParams>): void;
   applyRecipe(recipe: CritterRecipe): void;
+  applyVariety(seed: number): SpeciesVarietySample;
   setQuality(quality: CritterQuality): void;
+
+  // Guarded life controls (Layer 7: jaw, ears, tail, eyes — safe no-op on species lacking those joints)
+  setLifeControls(patch: CritterLifePatch, options?: { mode?: 'fromRest' | 'additive' }): CritterLifeApplyResult;
+  resetLifeControls(): void;
 
   // Guarded bone & socket queries
   hasBone(boneName: string): boolean;
@@ -240,12 +265,20 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   // Validate kernel exists before resolving params
   let activeKernel = getSpeciesKernel(initialSpecies);
   const defaults = createDefaultCritterParams(initialSpecies);
+  const varietyEval =
+    typeof options.varietySeed === 'number' && Number.isFinite(options.varietySeed)
+      ? evaluateSpeciesVariety(options.varietySeed, activeKernel.capabilities.variety)
+      : null;
   const mergedInitial: Partial<CritterParams> = {
     ...(recipeEval ? recipeEval.params : {}),
+    ...(varietyEval ? varietyEval.params : {}),
     ...(options.params ?? {}),
     'frame.species': initialSpecies,
   };
   let params = resolveCritterParams(defaults, mergedInitial);
+  let lifeState: CritterLifeState = options.life
+    ? resolveCritterLifeState(createDefaultCritterLifeState(), options.life)
+    : createDefaultCritterLifeState();
   let quality: CritterQuality = options.quality ?? 'medium';
 
   const root = new Group();
@@ -266,9 +299,23 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   let disposed = false;
 
   function applyVarietyMaterial(material: MeshStandardMaterial, p: CritterParams): void {
+    // Modulate ONLY the base albedo factor — never alter emissive / emissiveMap / emissiveIntensity
     const tint = computeVarietyTintColor(p['coat.tint'], p['coat.brightness'], p['coat.warmth']);
     material.color.copy(tint);
     material.needsUpdate = true;
+  }
+
+  function hasActiveLifeControls(state: CritterLifeState): boolean {
+    return (
+      state.jawOpen > 1e-4 ||
+      Math.abs(state.earTwitchL) > 1e-4 ||
+      Math.abs(state.earTwitchR) > 1e-4 ||
+      state.earFlatten > 1e-4 ||
+      Math.abs(state.tailSway) > 1e-4 ||
+      Math.abs(state.eyeLookX) > 1e-4 ||
+      Math.abs(state.eyeLookY) > 1e-4 ||
+      state.eyeBlink > 1e-4
+    );
   }
 
   function buildBodyMesh(
@@ -280,6 +327,12 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
   ): { group: Group; meshMap: Record<string, Mesh> } {
     const geom = kernel.buildSkinGeometry(curMorph, curRig.fitted, curParams, curQuality);
     const maps = kernel.resolveSkinMaps?.(curParams, curMorph) ?? null;
+    if (maps?.map && kernel.capabilities.paint.sampler === 'nearest') {
+      maps.map.minFilter = NearestFilter;
+      maps.map.magFilter = NearestFilter;
+      maps.map.generateMipmaps = false;
+      maps.map.needsUpdate = true;
+    }
     const mat = new MeshStandardMaterial({
       name: `${kernel.id}.coat`,
       roughness: 0.78,
@@ -287,6 +340,13 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       ...(maps?.map ? { map: maps.map } : {}),
       ...(maps?.normalMap ? { normalMap: maps.normalMap } : {}),
       ...(maps?.roughnessMap ? { roughnessMap: maps.roughnessMap } : {}),
+      ...(maps?.emissiveMap ? { emissiveMap: maps.emissiveMap } : {}),
+      ...(maps?.emissive !== undefined
+        ? { emissive: new Color(maps.emissive) }
+        : maps?.emissiveMap
+          ? { emissive: new Color(0xffffff) }
+          : {}),
+      ...(maps?.emissiveIntensity !== undefined ? { emissiveIntensity: maps.emissiveIntensity } : {}),
     });
     applyVarietyMaterial(mat, curParams);
 
@@ -779,6 +839,17 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
 
   // Initial build
   fullBuildForSpecies(activeKernel, params, quality, options.clips, options.clipMeta);
+  if (hasActiveLifeControls(lifeState)) {
+    applyCritterLifeControls(rig, lifeState, {
+      boneMap: activeKernel.capabilities.boneMap,
+      carriage: {
+        headCarriage: params['motion.headCarriage'],
+        earAlertness: params['motion.earAlertness'],
+        tailCarriage: params['motion.tailCarriage'],
+      },
+      mode: 'fromRest',
+    });
+  }
 
   const api: CritterModel = {
     root,
@@ -791,6 +862,7 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     get renderPipeline() { return activeKernel.capabilities.renderPipeline; },
     get quality() { return quality; },
     get params() { return { ...params }; },
+    get life() { return { ...lifeState }; },
     get recipe() { return activeRecipe ? structuredClone(activeRecipe) : null; },
     get topology() { return morph.topology; },
     get morph() { return morph; },
@@ -842,10 +914,37 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
       }
     },
 
+    applyVariety(seed) {
+      const sample = evaluateSpeciesVariety(seed, activeKernel.capabilities.variety);
+      api.update(sample.params);
+      return sample;
+    },
+
     setQuality(nextQuality) {
       if (nextQuality !== quality) {
         refitSameSpecies(params, nextQuality);
       }
+    },
+
+    setLifeControls(patch, lifeOptions) {
+      lifeState = resolveCritterLifeState(lifeState, patch);
+      return applyCritterLifeControls(rig, lifeState, {
+        boneMap: activeKernel.capabilities.boneMap,
+        carriage: {
+          headCarriage: params['motion.headCarriage'],
+          earAlertness: params['motion.earAlertness'],
+          tailCarriage: params['motion.tailCarriage'],
+        },
+        mode: lifeOptions?.mode ?? (activeAction ? 'additive' : 'fromRest'),
+      });
+    },
+
+    resetLifeControls() {
+      lifeState = createDefaultCritterLifeState();
+      applyCritterLifeControls(rig, lifeState, {
+        boneMap: activeKernel.capabilities.boneMap,
+        mode: 'fromRest',
+      });
     },
 
     hasBone(boneName) {
@@ -987,8 +1086,15 @@ export function createCritter(options: CritterOptions = {}): CritterModel {
     updateAnimation(deltaSec) {
       if (!activeAction) return;
       mixer.update(deltaSec);
-      applyOptionalRules();
-      root.updateMatrixWorld(true);
+      if (hasActiveLifeControls(lifeState)) {
+        applyCritterLifeControls(rig, lifeState, {
+          boneMap: activeKernel.capabilities.boneMap,
+          mode: 'additive',
+        });
+      } else {
+        applyOptionalRules();
+        root.updateMatrixWorld(true);
+      }
     },
 
     stopClip() {

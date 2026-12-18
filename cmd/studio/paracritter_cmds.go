@@ -12,10 +12,11 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
-// runParacritter implements `studio paracritter <adapters|adopt|audit|convert>`:
-// smooth adoption, conformance gap/motion auditing, and conversion to conformant `creature-v1`.
+// runParacritter implements `studio paracritter <adapters|adopt|audit|convert|paint>`:
+// smooth adoption, conformance gap/motion auditing, conversion to conformant `creature-v1`,
+// and chart-preserving coat paint tools.
 func runParacritter(args []string) error {
-	const usage = `usage: studio paracritter <adapters|adopt|audit|convert> [flags]
+	const usage = `usage: studio paracritter <adapters|adopt|audit|convert|paint> [flags]
 
   adapters [--json]
       List built-in bone-map adapters shipped in packages/paracritter-data/adapters/.
@@ -34,7 +35,10 @@ func runParacritter(args []string) error {
           [--target-rig FAMILY] [--foot-style STYLE] [--fps 30] [--no-replant-feet]
           [--manifest-out FILE.json] [--pack-out FILE.aspack] [--json]
       Re-skeleton onto the canonical creature-v1 contract, transfer & renormalize mesh skin weights,
-      retarget & foot-replant clips, write conformant GLB + manifest, and emit a before/after report.`
+      retarget & foot-replant clips, write conformant GLB + manifest, and emit a before/after report.
+  paint <extract|apply|young|recolor|keep-band|tone-band|reduce> [flags]
+      Chart-preserving coat paint tools (young variants, colourways, hue-band preservation/toning,
+      texel/palette reduction, and GLB texture extract/apply; zero UV changes, RGBA8 PNG output).`
 
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
@@ -43,6 +47,10 @@ func runParacritter(args []string) error {
 
 	sub := args[0]
 	subArgs := args[1:]
+
+	if sub == "paint" {
+		return runParacritterPaint(subArgs)
+	}
 
 	repoRoot := findRepoRoot()
 	worker := nodeworker.New(repoRoot)

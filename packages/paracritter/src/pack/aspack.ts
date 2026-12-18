@@ -36,11 +36,14 @@ import type {
   CritterSliderBinding,
   CritterSparseTarget,
   SpeciesClipMetadata,
+  SpeciesCoatSurfaceCapabilities,
   SpeciesFootStyleInfo,
   SpeciesPack,
   SpeciesPackIntegrity,
   SpeciesPackProvenance,
+  SpeciesPaintConventions,
   SpeciesRestPoseInfo,
+  SpeciesVarietyConfig,
 } from '../kernel/types.js';
 
 export const SPECIES_PACK_FORMAT = 'paracritter-species-pack/1' as const;
@@ -197,6 +200,9 @@ interface SerializedSpeciesPackMeta {
   boneMap?: Record<string, string>;
   facingOffsetDeg?: number;
   manifestOverrides?: Partial<CritterManifest>;
+  paint?: SpeciesPaintConventions;
+  variety?: Partial<SpeciesVarietyConfig>;
+  coatSurface?: Partial<SpeciesCoatSurfaceCapabilities>;
 }
 
 const _cubicSplineQuat = new Quaternion();
@@ -431,6 +437,9 @@ export function packSpeciesPack(pack: SpeciesPack): Uint8Array {
     boneMap: pack.boneMap,
     facingOffsetDeg: pack.facingOffsetDeg,
     manifestOverrides: pack.manifestOverrides,
+    paint: pack.paint,
+    variety: pack.variety,
+    coatSurface: pack.coatSurface,
   };
 
   return encodeAspack(meta as unknown as Record<string, unknown>, chunks, 2);
@@ -598,6 +607,9 @@ export function unpackSpeciesPack(
     boneMap: meta.boneMap,
     facingOffsetDeg: meta.facingOffsetDeg,
     manifestOverrides: meta.manifestOverrides,
+    paint: meta.paint,
+    variety: meta.variety,
+    coatSurface: meta.coatSurface,
   };
 }
 

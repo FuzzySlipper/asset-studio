@@ -17,7 +17,6 @@ import {
   Quaternion,
   Skeleton,
   Vector3,
-  type Vector3Tuple,
 } from 'three';
 import { getRigProfile, isKnownProfileBone, type CreatureFamilyId, type FootStyleId } from '@asset-studio/motion';
 import { getContractTackSlots, getCreatureFamilyContract } from '../pack/contract-data.js';
@@ -28,21 +27,31 @@ import type {
   SpeciesKernel,
   SpeciesKernelCapabilities,
 } from './species-kernel.js';
-import type {
-  CritterBoundsSummary,
-  CritterEyePlacement,
-  CritterFittedBone,
-  CritterFittedSkeleton,
-  CritterLiveRig,
-  CritterMorphEvaluation,
-  CritterQuality,
-  CritterSparseTarget,
-  CritterTargetWeight,
-  CritterTopology,
-  SpeciesFootStyleInfo,
-  SpeciesPack,
-  SpeciesRestPoseInfo,
+import {
+  DEFAULT_SPECIES_VARIETY,
+  type CritterBoundsSummary,
+  type CritterFittedBone,
+  type CritterFittedSkeleton,
+  type CritterLiveRig,
+  type CritterMorphEvaluation,
+  type CritterQuality,
+  type CritterSparseTarget,
+  type CritterTargetWeight,
+  type CritterTopology,
+  type SpeciesCoatSurfaceCapabilities,
+  type SpeciesFootStyleInfo,
+  type SpeciesPack,
+  type SpeciesPaintConventions,
+  type SpeciesRestPoseInfo,
+  type SpeciesVarietyConfig,
 } from './types.js';
+import {
+  buildProportionWarps,
+  transformEyePlacement,
+  transformLandmarks,
+  transformRig,
+  warpMesh,
+} from '../warp/spatial-warp.js';
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -379,6 +388,27 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
   const restPose = inferRestPose(pack, canonicalBoneNames);
   const footStyle = inferFootStyle(pack, canonicalBoneNames);
 
+  const paint: Readonly<SpeciesPaintConventions> = {
+    masterTexelsPerMetre: pack.paint?.masterTexelsPerMetre ?? 128,
+    reducedTexelsPerMetre: pack.paint?.reducedTexelsPerMetre ?? 64,
+    ...(pack.paint?.paletteColors !== undefined ? { paletteColors: pack.paint.paletteColors } : {}),
+    sampler: pack.paint?.sampler ?? (pack.skinStrategy === 'pbr-baked-uv' ? 'linear' : 'nearest'),
+    format: pack.paint?.format ?? 'rgba8',
+    ...(pack.paint?.variants ? { variants: [...pack.paint.variants] } : {}),
+  };
+
+  const variety: Readonly<SpeciesVarietyConfig> = {
+    sizeShare: pack.variety?.sizeShare ?? DEFAULT_SPECIES_VARIETY.sizeShare,
+    brightnessShare: pack.variety?.brightnessShare ?? DEFAULT_SPECIES_VARIETY.brightnessShare,
+    warmthShare: pack.variety?.warmthShare ?? DEFAULT_SPECIES_VARIETY.warmthShare,
+  };
+
+  const coatSurface: SpeciesCoatSurfaceCapabilities = {
+    sculptedSurface: pack.coatSurface?.sculptedSurface ?? true,
+    grownPieces: pack.coatSurface?.grownPieces ? [...pack.coatSurface.grownPieces] : [],
+    proceduralCoat: pack.coatSurface?.proceduralCoat ?? null,
+  };
+
   const capabilities: SpeciesKernelCapabilities = {
     supportedParams: pack.supportedParams ?? 'all',
     optionalBones: optionalBonesSet,
@@ -392,7 +422,12 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     supportedTackSlots,
     ...(pack.boneMap ? { boneMap: { ...pack.boneMap } } : {}),
     ...(typeof pack.facingOffsetDeg === 'number' ? { facingOffsetDeg: pack.facingOffsetDeg } : {}),
+    paint,
+    variety,
+    coatSurface,
   };
+
+  const baseBounds = measureSkinBounds(pack.basePositions, pack.skinVerts);
 
   interface ActiveSurfaceBuffers {
     quality: CritterQuality;
@@ -486,27 +521,6 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     return surf;
   }
 
-  function computeFittedBonesForScale(scale: number, groundShiftY: number): CritterFittedBone[] {
-    return pack.bones.map((b) => {
-      const m = b.world.slice();
-      if (b.name === 'root' && b.parent < 0) {
-        m[12] = 0;
-        m[13] = 0;
-        m[14] = 0;
-      } else {
-        m[12] = m[12] * scale;
-        m[13] = m[13] * scale + groundShiftY;
-        m[14] = m[14] * scale;
-      }
-      return {
-        name: b.name,
-        parent: b.parent,
-        kind: b.kind ?? (b.name === 'root' ? 'root' : b.name.endsWith('_tip') ? 'leaf' : 'main'),
-        world: m,
-      };
-    });
-  }
-
   function evaluateMorph(
     params: CritterParams,
     options?: EvaluateCritterMorphOptions,
@@ -555,19 +569,33 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
       }
     }
 
-    // 2. Apply uniform overall scale (`frame.scale`), preserving rest ground plane when grounded
-    const scale = clamp(Number.isFinite(params['frame.scale']) ? params['frame.scale'] : 1.0, 0.4, 2.2);
+    // 2. Compute smooth pre-warp normals, then apply composable C2 spatial warps (Layer 6, MIT warp.js)
+    //    warping positions + analytical Jacobian inverse-transpose normals in lockstep.
+    const skinNormals = computeSkinNormals(P, surf.skinTri, surf.skinVerts);
+    const derivedWarps = buildProportionWarps({
+      params,
+      bones: pack.bones,
+      bounds: baseBounds,
+      restPose,
+      boneMap: pack.boneMap,
+      landmarks: pack.landmarks,
+    });
+    if (derivedWarps.warp) {
+      warpMesh(P, skinNormals, derivedWarps.warp);
+    }
+
+    const scale = derivedWarps.effectiveScale;
     let minYBeforeGround = Infinity;
     for (let i = 0; i < surf.skinVerts; i++) {
-      P[i * 3] *= scale;
-      P[i * 3 + 1] *= scale;
-      P[i * 3 + 2] *= scale;
       if (P[i * 3 + 1] < minYBeforeGround) minYBeforeGround = P[i * 3 + 1];
     }
 
-    // Only apply corrective vertical grounding shift if sparse morphs lifted/sank feet off y=0
+    // Preserve rest grounding when sparse morphs or non-uniform warps lift/sink feet off y = 0
+    const needsGroundCheck =
+      restPose.grounded &&
+      (targetsApplied.length > 0 || derivedWarps.specs.some((s) => s.type !== 'scale'));
     const groundShiftY =
-      restPose.grounded && targetsApplied.length > 0 && Number.isFinite(minYBeforeGround) && Math.abs(minYBeforeGround) > 1e-4
+      needsGroundCheck && Number.isFinite(minYBeforeGround) && Math.abs(minYBeforeGround) > 1e-4
         ? -minYBeforeGround
         : 0;
     if (groundShiftY !== 0) {
@@ -577,7 +605,6 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     }
 
     const skinPositions = P;
-    const skinNormals = computeSkinNormals(skinPositions, surf.skinTri, surf.skinVerts);
     const renderPositions = new Float32Array(surf.renderVerts * 3);
     const renderNormals = new Float32Array(surf.renderVerts * 3);
     for (let r = 0; r < surf.renderVerts; r++) {
@@ -591,35 +618,12 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
     }
 
     const bounds = measureSkinBounds(skinPositions, surf.skinVerts);
-    const fittedBones = computeFittedBonesForScale(scale, groundShiftY);
+    const fittedBones = transformRig(pack.bones, derivedWarps.warp, { groundShiftY });
 
-    // Transform any explicit pack landmarks & eyes in lockstep with scale/grounding
-    const explicitLandmarks: Record<string, Vector3Tuple> = {};
-    if (pack.landmarks) {
-      for (const [k, pt] of Object.entries(pack.landmarks)) {
-        explicitLandmarks[k] = [pt[0] * scale, pt[1] * scale + groundShiftY, pt[2] * scale];
-      }
-    }
-    const scaledEyeL: CritterEyePlacement | null = pack.eyeL
-      ? {
-          center: [
-            pack.eyeL.center[0] * scale,
-            pack.eyeL.center[1] * scale + groundShiftY,
-            pack.eyeL.center[2] * scale,
-          ],
-          radius: pack.eyeL.radius * scale,
-        }
-      : null;
-    const scaledEyeR: CritterEyePlacement | null = pack.eyeR
-      ? {
-          center: [
-            pack.eyeR.center[0] * scale,
-            pack.eyeR.center[1] * scale + groundShiftY,
-            pack.eyeR.center[2] * scale,
-          ],
-          radius: pack.eyeR.radius * scale,
-        }
-      : null;
+    // Transform explicit pack landmarks & eyes in lockstep with spatial warps and grounding
+    const explicitLandmarks = transformLandmarks(pack.landmarks, derivedWarps.warp, groundShiftY);
+    const scaledEyeL = transformEyePlacement(pack.eyeL, derivedWarps.warp, groundShiftY);
+    const scaledEyeR = transformEyePlacement(pack.eyeR, derivedWarps.warp, groundShiftY);
 
     const synthesized = synthesizeCanonicalLandmarks({
       explicit: explicitLandmarks,
@@ -656,14 +660,21 @@ export function createSpeciesKernel(pack: SpeciesPack): SpeciesKernel {
 
   function fitSkeleton(morph: CritterMorphEvaluation, params: CritterParams): CritterFittedSkeleton {
     const surf = selectActiveSurface(morph.quality);
-    const scale = clamp(Number.isFinite(params['frame.scale']) ? params['frame.scale'] : morph.scale, 0.4, 2.2);
-    const bones = computeFittedBonesForScale(scale, morph.groundShiftY);
+    const derivedWarps = buildProportionWarps({
+      params,
+      bones: pack.bones,
+      bounds: baseBounds,
+      restPose,
+      boneMap: pack.boneMap,
+      landmarks: pack.landmarks,
+    });
+    const bones = transformRig(pack.bones, derivedWarps.warp, { groundShiftY: morph.groundShiftY });
     return {
       bones,
       skinIdx4: surf.skinIdx4,
       skinW4: surf.skinW4,
       ...(surf.skinIdx8 && surf.skinW8 ? { skinIdx8: surf.skinIdx8, skinW8: surf.skinW8 } : {}),
-      scale,
+      scale: derivedWarps.effectiveScale,
     };
   }
 

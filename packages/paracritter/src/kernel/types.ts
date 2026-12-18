@@ -205,10 +205,80 @@ export interface CritterMorphEvaluation {
   targetsApplied: CritterTargetWeight[];
 }
 
+export type CritterTextureSamplerMode = 'nearest' | 'linear';
+
+/**
+ * Layer 1: Paint texel-density, sampler, and palette conventions declared by a `SpeciesPack`.
+ * Aligned with rusty-wandering's baked paint route (128 texels/m master -> 64 texels/m reduced,
+ * or 300 texels/m on tiny birds, RGBA8 PNG) and Stage 3 multi-view texture baking.
+ */
+export interface SpeciesPaintConventions {
+  /** Master UV unwrap density before reduction (texels/metre; default `128`). */
+  masterTexelsPerMetre?: number;
+  /** Final game/export texture density (texels/metre; `64` for standard creatures, `300` for tiny birds). */
+  reducedTexelsPerMetre?: number;
+  /** Palette colour budget when palette-reduced (e.g. `14`–`24`; `0`/omitted = full colour). */
+  paletteColors?: number;
+  /** Sampler filter convention (`'nearest'` for crisp pixel paint, `'linear'` for standard PBR). */
+  sampler?: CritterTextureSamplerMode;
+  /** Required pixel format (`'rgba8'` for Rusty Engine compatibility). */
+  format?: 'rgba8';
+  /** Named chart-preserving colourway / developmental paint variants available on the same UV charts. */
+  variants?: readonly string[];
+}
+
+/**
+ * Layer 2: Per-individual variety bounds declared per species (carrying forward rusty-wandering's
+ * zero-extra-texture `variety` material factor model: size, brightness, warmth).
+ */
+export interface SpeciesVarietyConfig {
+  /** Relative ± size variation around adult baseline (e.g. `0.07` -> `0.93..1.07`). */
+  sizeShare: number;
+  /** Relative ± coat brightness/value multiplier variation (e.g. `0.20` -> `0.80..1.20`). */
+  brightnessShare: number;
+  /** Relative ± coat warmth shift share (e.g. `0.10` -> `-0.10..+0.10` mapped onto `coat.warmth`). */
+  warmthShare: number;
+}
+
+export const DEFAULT_SPECIES_VARIETY: Readonly<SpeciesVarietyConfig> = {
+  sizeShare: 0.07,
+  brightnessShare: 0.2,
+  warmthShare: 0.1,
+};
+
+/**
+ * Layer 5c: Strictly opt-in procedural-coat / shell-fur / hair-card capability hook
+ * aligned with `#11904`'s `AS_procedural_coat` (`procedural-coat-v1`) silo contract.
+ */
+export interface ProceduralCoatCapabilityHook {
+  readonly capability: 'procedural-coat-v1';
+  readonly requires: readonly string[];
+  readonly fallbackPbrIncluded: boolean;
+}
+
+/**
+ * Layer 5: Coat surface capabilities declared by a `SpeciesPack` and exposed on
+ * `SpeciesKernelCapabilities`:
+ * - (a) `sculptedSurface`: body mesh carries sculpted fur/feathers/flaps (needs watertight/nearest-bone skinning fallback);
+ * - (b) `grownPieces`: articulated secondary fur/crest/ruff/mane pieces on their own bones;
+ * - (c) `proceduralCoat`: strictly opt-in shell/fin/card fur capability hook (`null` on all standard PBR packs).
+ */
+export interface SpeciesCoatSurfaceCapabilities {
+  readonly sculptedSurface: boolean;
+  readonly grownPieces: readonly string[];
+  readonly proceduralCoat: ProceduralCoatCapabilityHook | null;
+}
+
 export interface SpeciesKernelSkinMaps {
   map?: Texture | null;
   normalMap?: Texture | null;
   roughnessMap?: Texture | null;
+  /** Optional emission map preserved untouched when per-individual variety tinting modulates base coat color. */
+  emissiveMap?: Texture | null;
+  /** Optional emissive color (hex string or number) preserved untouched by variety tinting. */
+  emissive?: string | number;
+  /** Optional emissive intensity preserved untouched by variety tinting. */
+  emissiveIntensity?: number;
 }
 
 export interface SpeciesLodMesh {
@@ -399,4 +469,10 @@ export interface SpeciesPack {
   facingOffsetDeg?: number;
   /** Optional partial manifest overrides carried by adopted species packs (e.g. source `body`/`legs`). */
   manifestOverrides?: Partial<CritterManifest>;
+  /** Layer 1: declared paint texel-density, sampler, and palette conventions. */
+  paint?: SpeciesPaintConventions;
+  /** Layer 2: per-species individual variety bounds (size, brightness, warmth). */
+  variety?: Partial<SpeciesVarietyConfig>;
+  /** Layer 5: coat surface capabilities (sculpted surface, grown pieces, opt-in procedural-coat hook). */
+  coatSurface?: Partial<SpeciesCoatSurfaceCapabilities>;
 }

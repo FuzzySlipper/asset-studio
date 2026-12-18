@@ -1,0 +1,15 @@
+export {
+  buildProportionWarps,
+  composeWarps,
+  transformEyePlacement,
+  transformLandmarks,
+  transformRig,
+  warpMesh,
+  warpScaleAt,
+  type BuildProportionWarpsInput,
+  type DerivedProportionWarps,
+  type SpatialWarpFn,
+  type SpatialWarpSpec,
+  type TransformRigOptions,
+  type Vec3,
+} from './spatial-warp.js';

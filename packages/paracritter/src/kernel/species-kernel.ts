@@ -26,11 +26,14 @@ import type {
   CritterRenderPipeline,
   CritterSkinStrategy,
   SpeciesClipMetadata,
+  SpeciesCoatSurfaceCapabilities,
   SpeciesFootStyleInfo,
   SpeciesKernelSkinMaps,
   SpeciesPackIntegrity,
   SpeciesPackProvenance,
+  SpeciesPaintConventions,
   SpeciesRestPoseInfo,
+  SpeciesVarietyConfig,
 } from './types.js';
 
 export interface SpeciesKernelCapabilities {
@@ -58,6 +61,12 @@ export interface SpeciesKernelCapabilities {
   readonly boneMap?: Readonly<Record<string, string>>;
   /** Optional facing offset in degrees (e.g. `180` for `-Z`-facing adopted rigs). */
   readonly facingOffsetDeg?: number;
+  /** Layer 1: paint texel-density, sampler, and palette conventions. */
+  readonly paint: Readonly<SpeciesPaintConventions>;
+  /** Layer 2: per-individual variety bounds (size, brightness, warmth). */
+  readonly variety: Readonly<SpeciesVarietyConfig>;
+  /** Layer 5: coat surface capabilities (sculpted surface, grown pieces, opt-in procedural-coat hook). */
+  readonly coatSurface: SpeciesCoatSurfaceCapabilities;
 }
 
 export interface EvaluateCritterMorphOptions {
