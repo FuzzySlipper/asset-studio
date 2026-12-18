@@ -8,6 +8,8 @@
       "description": "Primary four-legged vertebrate contract covering digitigrade carnivores (wolf, dog, fox, cat, lion), unguligrade herbivores/mounts (horse, deer, goat, sheep, cow, pig, camel), plantigrade quadrupeds (bear, sloth), graviportals (mammoth), hoppers (rabbit), sprawling saurians (lizard, monitor, quadruped dinosaur), and winged quadrupeds (dragon, griffin, pegasus).",
       "coreBones": ["root", "pelvis", "chest", "head"],
       "omittedCoreSlots": [],
+      "contactLayout": "fore_hind",
+      "supportReferenceBones": ["pelvis", "chest"],
       "slotResolution": {
         "primaryRoot": "pelvis",
         "torsoAnchor": "chest",
@@ -54,6 +56,8 @@
       "description": "Two-legged digitigrade creatures with an elevated horizontal or pitched trunk, S-curved neck, bipedal hind legs (femur/tibia/tarsometatarsus/foot), and optional wings (birds) or grasping forelimbs (theropods, striders).",
       "coreBones": ["root", "pelvis", "chest", "head"],
       "omittedCoreSlots": [],
+      "contactLayout": "bipedal_hind",
+      "supportReferenceBones": ["pelvis", "chest"],
       "slotResolution": {
         "primaryRoot": "pelvis",
         "torsoAnchor": "chest",
@@ -95,6 +99,8 @@
       "description": "Hovering or soaring winged creatures whose primary locomotion is flight without ground-planted walking legs (bats, hovering dragonlings, soaring birds with tucked legs).",
       "coreBones": ["root", "pelvis", "chest", "head"],
       "omittedCoreSlots": [],
+      "contactLayout": "none",
+      "supportReferenceBones": [],
       "slotResolution": {
         "primaryRoot": "pelvis",
         "torsoAnchor": "chest",
@@ -127,6 +133,8 @@
       "description": "Legless axial-wave bodies (snakes, eels, worms, fish/swimmers) using a head-led declared-length body chain starting behind the occiput so path-following and travelling-wave locomotion work cleanly.",
       "coreBones": ["root", "body_01", "head"],
       "omittedCoreSlots": ["pelvis", "spine", "chest", "neck"],
+      "contactLayout": "none",
+      "supportReferenceBones": [],
       "slotResolution": {
         "primaryRoot": "body_01",
         "torsoAnchor": "mid(body)",
@@ -154,6 +162,8 @@
       "description": "Multi-legged arthropod bodies (spiders, scorpions) with prosoma/cephalothorax (mapped onto canonical pelvis), abdomen chain, chelicerae/pedipalps, and P paired multi-segment splayed legs attached directly to pelvis.",
       "coreBones": ["root", "pelvis", "head"],
       "omittedCoreSlots": ["spine", "chest", "neck"],
+      "contactLayout": "radial",
+      "supportReferenceBones": ["pelvis"],
       "slotResolution": {
         "primaryRoot": "pelvis",
         "torsoAnchor": "pelvis",
@@ -183,6 +193,8 @@
       "description": "Exotic three-legged body plan carried forward from rusty-wandering (two mirrored front legs + one centerline rear leg using _c suffix).",
       "coreBones": ["root", "pelvis", "chest", "head"],
       "omittedCoreSlots": [],
+      "contactLayout": "fore_hind",
+      "supportReferenceBones": ["pelvis", "chest"],
       "slotResolution": {
         "primaryRoot": "pelvis",
         "torsoAnchor": "chest",
@@ -206,6 +218,8 @@
       "description": "Exotic multi-pair walker body plan carried forward from rusty-wandering (2-3 walking leg pairs along trunk + optional 1-3 handling arm pairs under chest).",
       "coreBones": ["root", "pelvis", "chest", "head"],
       "omittedCoreSlots": [],
+      "contactLayout": "radial",
+      "supportReferenceBones": ["pelvis", "chest"],
       "slotResolution": {
         "primaryRoot": "pelvis",
         "torsoAnchor": "chest",

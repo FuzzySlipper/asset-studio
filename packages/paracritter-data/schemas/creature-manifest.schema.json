@@ -3,7 +3,7 @@
   "$id": "https://asset-studio.local/schemas/paracritter-manifest/1",
   "title": "Paracritter Creature Build Manifest (paracritter-manifest/1)",
   "description": "Per-built-creature manifest carrying forward rusty-wandering / Rusty Engine CreatureManifest.cs fields as a backwards-compatible superset, extended with rig-contract version, conformance level, dual baker/runtime IK declarations, chain counts, foot styles, landmark-derived anchors, and support height.",
-  "$comment": "Semantic invariants enforced by Paracritter validators beyond structural JSON Schema: (1) Whenever ikLegs is present, legs.length === ikLegs.length and legs[i] equals ikLegs[i].runtimeIk.chain element-for-element; (2) For conformant ground-legged families, abs((body.hindMetres + body.foreMetres) / 2) <= 0.005 (root Z=0 under fore/hind foot midpoint), and body.foreMetres / body.hindMetres match the mean Z of fore / hind ikLegs[].restContactMetres.",
+  "$comment": "Semantic invariants enforced by Paracritter validators beyond structural JSON Schema: (1) Whenever ikLegs is present, legs.length === ikLegs.length and legs[i] equals ikLegs[i].runtimeIk.chain element-for-element; (2) Contact-layout-aware origin and legacy body.{hindMetres, foreMetres} derivation for conformant manifests: fore_hind (quad-v1, tripod-v1) sets foreMetres=mean(fore Z), hindMetres=mean(hind Z), abs((hindMetres+foreMetres)/2)<=0.005; bipedal_hind (avian-v1) sets hindMetres=mean(hind Z), foreMetres=hindMetres, abs(hindMetres)<=0.005; radial (arachnid-v1, polypod-v1) sets foreMetres=max(radial Z), hindMetres=min(radial Z), abs((hindMetres+foreMetres)/2)<=0.005; none (serpent-v1, flyer-v1) sets hindMetres=foreMetres=0 under torsoAnchor ground projection; (3) body.supportHeightMetres equals mean rest Y of family.supportReferenceBones ([pelvis, chest] on vertebrate families, [pelvis] on arachnid-v1) minus mean rest Y of ikLegs[].restContactMetres.",
   "type": "object",
   "required": [
     "schema",
@@ -70,21 +70,21 @@
     },
     "body": {
       "type": "object",
-      "description": "Backwards-compatible with Rusty Engine CreatureManifest.cs (hindMetres, foreMetres), plus supportHeightMetres derived from rest chest/hips above mean rest feet (never tail-inclusive bbox).",
+      "description": "Backwards-compatible with Rusty Engine CreatureManifest.cs (hindMetres, foreMetres), plus family-aware supportHeightMetres derived from family.supportReferenceBones above mean rest ground-contact feet (never tail-inclusive bbox).",
       "required": ["hindMetres", "foreMetres"],
       "properties": {
         "hindMetres": {
           "type": "number",
-          "description": "Longitudinal coordinate (+Z forward from origin, metres) where hind feet stand."
+          "description": "Longitudinal coordinate (+Z forward from origin, metres) of the posterior support reference: mean hind-foot Z on fore_hind (quad-v1/tripod-v1) and bipedal_hind (avian-v1), min radial-foot Z on radial (arachnid-v1/polypod-v1), or 0 on legless/aerial (serpent-v1/flyer-v1)."
         },
         "foreMetres": {
           "type": "number",
-          "description": "Longitudinal coordinate (+Z forward from origin, metres) where fore feet stand (equals hindMetres for bipeds)."
+          "description": "Longitudinal coordinate (+Z forward from origin, metres) of the anterior support reference: mean fore-foot Z on fore_hind (quad-v1/tripod-v1), equal to hindMetres on bipedal_hind (avian-v1), max radial-foot Z on radial (arachnid-v1/polypod-v1), or 0 on legless/aerial (serpent-v1/flyer-v1)."
         },
         "supportHeightMetres": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "Mean vertical height of rest chest/shoulder and pelvis/hip above mean rest ground-contact foot height (metres)."
+          "description": "Mean vertical rest height of family.supportReferenceBones ([pelvis, chest] on vertebrate ground-legged families; [pelvis] on arachnid-v1 where chest is omitted) minus mean rest ground-contact foot Y (metres)."
         },
         "meanLegLengthMetres": {
           "type": "number",
@@ -326,7 +326,10 @@
           "ikLegs": {
             "minItems": 4,
             "maxItems": 4,
-            "items": { "required": ["footStyle"] }
+            "items": {
+              "required": ["footStyle"],
+              "properties": { "kind": { "enum": ["fore", "hind"] } }
+            }
           }
         }
       }
@@ -357,7 +360,10 @@
           "ikLegs": {
             "minItems": 2,
             "maxItems": 2,
-            "items": { "required": ["footStyle"] }
+            "items": {
+              "required": ["footStyle"],
+              "properties": { "kind": { "const": "hind" } }
+            }
           }
         }
       }
@@ -380,7 +386,11 @@
             }
           },
           "legs": { "minItems": 3, "maxItems": 3 },
-          "ikLegs": { "minItems": 3, "maxItems": 3 }
+          "ikLegs": {
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "properties": { "kind": { "enum": ["fore", "hind"] } } }
+          }
         }
       }
     },
@@ -402,7 +412,11 @@
             }
           },
           "legs": { "minItems": 6, "maxItems": 12 },
-          "ikLegs": { "minItems": 6, "maxItems": 12 }
+          "ikLegs": {
+            "minItems": 6,
+            "maxItems": 12,
+            "items": { "properties": { "kind": { "const": "radial" } } }
+          }
         }
       }
     },
@@ -424,7 +438,11 @@
             }
           },
           "legs": { "minItems": 4, "maxItems": 8 },
-          "ikLegs": { "minItems": 4, "maxItems": 8 }
+          "ikLegs": {
+            "minItems": 4,
+            "maxItems": 8,
+            "items": { "properties": { "kind": { "const": "radial" } } }
+          }
         }
       }
     },

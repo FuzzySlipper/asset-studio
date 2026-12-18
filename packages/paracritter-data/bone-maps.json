@@ -8,7 +8,7 @@
       "label": "rusty-wandering (authoring/tools/creatures/families.py)",
       "sourceAxes": { "up": "+Y", "forward": "+Z", "left": "+X", "units": "meters", "note": "Authoring points use [side, forward, up] converted to Blender -Y forward so glTF export faces +Z with +Y up and +X left." },
       "facingOffsetDeg": 0,
-      "originMode": "ground-plane (per-species: midpoint on ungulate/hipparion, hips-at-zero on sloth/saurian; recenter Z to foot midpoint on convert)",
+      "originMode": "ground-plane-nonzero-offset (hipparion midpoint -0.26m, sloth +0.92m, salt-monitor +0.46m; preserve source origin in adopted mode, translate Z by -z_mid per contactLayout on convert)",
       "sideNotation": ".L / .R / .C",
       "sourceRestPose": {
         "legs": "Grounded neutral stance with pre-bent IK poles (upright ungulate carpus/hock, flat plantigrade hand/foot, sprawling lateral saurian elbow/knee)",
@@ -290,7 +290,7 @@
             { "sourcePattern": "^tail(\\d+)$", "targetPattern": "tail_{01..N}" }
           ],
           "missingContractBones": [
-            "root (pelvis is root node in anymove rig.json; adapter synthesizes identity root at origin)",
+            "root (pelvis is root node in anymove rig.json; adopted mode injects an identity virtual root at source origin so native clips play unchanged; conversion to conformant synthesizes root at (0,0,0) and translates mesh, pelvis rest offset, and pelvis.position tracks by dZ = -z_mid — e.g. -0.045m on wolf, -0.50m on dragon)",
             "jaw (absent in anymove wolf/dragon)",
             "wing_hand_l / wing_hand_r (anymove dragon fans finger1..3 directly off wing_fore; finger1 doubles as leading edge or wing_hand is synthesized)"
           ],
@@ -942,7 +942,7 @@
             "earTipR": "ear_tip_r"
           },
           "missingContractBones": [
-            "root (threejs-procedural-animals stores world position/heading on Animal state; baker emits root at origin and strips XZ travel for in-place loops)",
+            "root (threejs-procedural-animals stores world position/heading on Animal state; siloed baker emits root at (0,0,0), strips XZ travel into manifest speed for in-place loops, and applies longitudinal recentering dZ = -z_mid per family contactLayout so conformant exports obey the 5 mm origin invariant)",
             "eye_l / eye_r (driven by separate procedural EyeRig mesh rather than skeleton joints)"
           ],
           "unmappedSourceBones": [

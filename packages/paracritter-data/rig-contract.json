@@ -9,7 +9,37 @@
     "forward": "+Z",
     "left": "+X",
     "groundPlaneY": 0,
-    "originRule": "Ground plane directly beneath the longitudinal midpoint between fore and hind foot support centroids (or pelvis projection for legless/aerial families)."
+    "originRule": "Ground plane (y=0) at longitudinal Z=0 derived by the family's contactLayout in families.json: midpoint of fore/hind centroids (fore_hind), bipedal hind foot centroid (bipedal_hind), midpoint of anterior/posterior radial contact extents (radial), or torsoAnchor ground projection (none).",
+    "contactLayoutRules": {
+      "fore_hind": {
+        "families": ["quad-v1", "tripod-v1"],
+        "foreMetres": "mean(restContactMetres[2] for leg in ikLegs where leg.kind == 'fore')",
+        "hindMetres": "mean(restContactMetres[2] for leg in ikLegs where leg.kind == 'hind')",
+        "originInvariant": "abs((hindMetres + foreMetres) / 2) <= 0.005",
+        "supportHeightRule": "mean(restY[b] for b in family.supportReferenceBones) - mean(leg.restContactMetres[1] for leg in ikLegs)"
+      },
+      "bipedal_hind": {
+        "families": ["avian-v1"],
+        "hindMetres": "mean(restContactMetres[2] for leg in ikLegs where leg.kind == 'hind')",
+        "foreMetres": "hindMetres (biped convention for Rusty Engine CreatureManifest.cs)",
+        "originInvariant": "abs(hindMetres) <= 0.005 and foreMetres == hindMetres",
+        "supportHeightRule": "mean(restY[b] for b in family.supportReferenceBones) - mean(leg.restContactMetres[1] for leg in ikLegs)"
+      },
+      "radial": {
+        "families": ["arachnid-v1", "polypod-v1"],
+        "foreMetres": "max(restContactMetres[2] for leg in ikLegs where leg.kind == 'radial') (anterior-most support extent)",
+        "hindMetres": "min(restContactMetres[2] for leg in ikLegs where leg.kind == 'radial') (posterior-most support extent)",
+        "originInvariant": "abs((hindMetres + foreMetres) / 2) <= 0.005",
+        "supportHeightRule": "mean(restY[b] for b in family.supportReferenceBones) - mean(leg.restContactMetres[1] for leg in ikLegs) (uses [pelvis] on arachnid-v1 where chest is omitted, [pelvis, chest] on polypod-v1)"
+      },
+      "none": {
+        "families": ["serpent-v1", "flyer-v1"],
+        "foreMetres": "0.0",
+        "hindMetres": "0.0",
+        "originInvariant": "root at (0, 0, 0) on y=0 beneath family.slotResolution.torsoAnchor ground projection (mid(body) on serpent-v1, pelvis on flyer-v1)",
+        "supportHeightRule": "optional (no ground-contact ikLegs)"
+      }
+    }
   },
   "boneFrame": {
     "origin": "head_joint",
