@@ -616,3 +616,291 @@ describe('Creature audit failure detection (skinned surface penetration, stretch
     expect(audit.ok).toBe(false);
   });
 });
+
+describe('Review regression guards (R11906-1..R11906-5)', () => {
+  it('R11906-1: retains required anatomy & animation when retargeting serpent-v1 and flyer-v1 without a reference GLB', async () => {
+    // 6-bone contract-shaped serpent: root, body_01..body_04, head + body_01 position & wave tracks
+    const sRoot = new THREE.Group();
+    const sBones: THREE.Bone[] = [];
+    const sAdd = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      sBones.push(b);
+      return b;
+    };
+    const rootB = sAdd('root', sRoot, 0, 0, 0);
+    const b1 = sAdd('body_01', rootB, 0, 0.05, 0.3);
+    const b2 = sAdd('body_02', b1, 0, 0, -0.3);
+    const b3 = sAdd('body_03', b2, 0, 0, -0.3);
+    const b4 = sAdd('body_04', b3, 0, 0, -0.3);
+    sAdd('head', b1, 0, 0.02, 0.2);
+    sRoot.updateMatrixWorld(true);
+    const sSkel = new THREE.Skeleton(sBones);
+    sSkel.calculateInverses();
+
+    const q0 = new THREE.Quaternion();
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.35);
+    const serpentClip = new THREE.AnimationClip('slither', 1.0, [
+      new THREE.VectorKeyframeTrack('body_01.position', [0, 0.5, 1.0], [0, 0.05, 0.3, 0.06, 0.05, 0.3, 0, 0.05, 0.3]),
+      new THREE.QuaternionKeyframeTrack('body_02.quaternion', [0, 0.5, 1.0], [
+        q0.x, q0.y, q0.z, q0.w,
+        qYaw.x, qYaw.y, qYaw.z, qYaw.w,
+        q0.x, q0.y, q0.z, q0.w,
+      ]),
+    ]);
+
+    const sExp = await exportCreatureClipsGlb(sSkel, [{ clip: serpentClip }], { rig: 'serpent-v1', fps: 30 });
+    const sTargetNames = new Set(sExp.clips[0].targetSkeleton.bones.map((b) => b.name));
+    for (const req of ['root', 'body_01', 'body_02', 'body_03', 'body_04', 'head']) {
+      expect(sTargetNames.has(req)).toBe(true);
+    }
+    expect(sExp.clips[0].clip.tracks.some((t) => t.name === 'body_01.position')).toBe(true);
+    expect(sExp.clips[0].clip.tracks.some((t) => t.name === 'body_02.quaternion')).toBe(true);
+    const sAud = await auditGlbAnimation(sExp.glb, { targetRig: 'serpent-v1', fps: 30 });
+    expect(sAud.creature?.family).toBe('serpent-v1');
+    expect(sAud.joints.missingJoints).toEqual([]);
+    expect(sAud.ok).toBe(true);
+
+    // Reference-free flyer-v1 with required wing bones
+    const fRoot = new THREE.Group();
+    const fBones: THREE.Bone[] = [];
+    const fAdd = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      fBones.push(b);
+      return b;
+    };
+    const fRootB = fAdd('root', fRoot, 0, 0, 0);
+    const fPelvis = fAdd('pelvis', fRootB, 0, 0.6, -0.15);
+    const fChest = fAdd('chest', fPelvis, 0, 0.05, 0.25);
+    const fNeck = fAdd('neck_01', fChest, 0, 0.08, 0.12);
+    fAdd('head', fNeck, 0, 0.04, 0.1);
+    for (const side of ['l', 'r'] as const) {
+      const sx = side === 'l' ? 1 : -1;
+      const wu = fAdd(`wing_upper_${side}`, fChest, sx * 0.12, 0.02, 0);
+      const wf = fAdd(`wing_fore_${side}`, wu, sx * 0.28, 0, -0.02);
+      const wh = fAdd(`wing_hand_${side}`, wf, sx * 0.28, 0, -0.03);
+      fAdd(`wing_tip_${side}`, wh, sx * 0.24, 0, -0.02);
+    }
+    fRoot.updateMatrixWorld(true);
+    const fSkel = new THREE.Skeleton(fBones);
+    fSkel.calculateInverses();
+
+    const qFlap = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.5);
+    const flyerClip = new THREE.AnimationClip('flap', 1.0, [
+      new THREE.QuaternionKeyframeTrack('wing_upper_l.quaternion', [0, 0.5, 1.0], [
+        q0.x, q0.y, q0.z, q0.w,
+        qFlap.x, qFlap.y, qFlap.z, qFlap.w,
+        q0.x, q0.y, q0.z, q0.w,
+      ]),
+    ]);
+
+    const fExp = await exportCreatureClipsGlb(fSkel, [{ clip: flyerClip }], { rig: 'flyer-v1', fps: 30 });
+    const fTargetNames = new Set(fExp.clips[0].targetSkeleton.bones.map((b) => b.name));
+    for (const req of ['wing_upper_l', 'wing_fore_l', 'wing_hand_l', 'wing_upper_r', 'wing_fore_r', 'wing_hand_r']) {
+      expect(fTargetNames.has(req)).toBe(true);
+    }
+    expect(fExp.clips[0].clip.tracks.some((t) => t.name === 'wing_upper_l.quaternion')).toBe(true);
+    const fAud = await auditGlbAnimation(fExp.glb, { targetRig: 'flyer-v1', fps: 30 });
+    expect(fAud.creature?.family).toBe('flyer-v1');
+    expect(fAud.joints.missingJoints).toEqual([]);
+    expect(fAud.ok).toBe(true);
+  });
+
+  it('R11906-2: preserves continuous displacement and speed on a translating Walk without final-frame rewind', () => {
+    const { skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    const p0 = bonesByName.get('pelvis')!.position.clone();
+    const walkClip = new THREE.AnimationClip('Walk', 1.0, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 1.0], [
+        p0.x, p0.y, p0.z,
+        p0.x, p0.y, p0.z + 1.0,
+      ]),
+    ]);
+
+    const res = retargetCreatureClip(skeleton, walkClip, {
+      targetRig: 'quad-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      replantFeet: false,
+    });
+    const posTrack = res.clip.tracks.find((t) => t.name === 'pelvis.position') as THREE.VectorKeyframeTrack;
+    expect(posTrack).toBeDefined();
+    const n = posTrack.times.length;
+    const zStart = posTrack.values[2];
+    const zPrev = posTrack.values[(n - 2) * 3 + 2];
+    const zEnd = posTrack.values[(n - 1) * 3 + 2];
+
+    // Monotonically advances to +1.0 m without rewinding on the final sample (both replantFeet: false and true)
+    expect(zEnd).toBeGreaterThan(zPrev);
+    expect(zEnd - zStart).toBeCloseTo(1.0, 2);
+    expect(res.footSlideBefore.slideFreeSpeedMps).toBeCloseTo(1.0, 1);
+    expect(res.footSlideAfter.slideFreeSpeedMps).toBeCloseTo(1.0, 1);
+
+    const resReplanted = retargetCreatureClip(skeleton, walkClip, {
+      targetRig: 'quad-v1',
+      sourceConvention: 'creature-v1',
+      fps: 30,
+      replantFeet: true,
+    });
+    const posTrack2 = resReplanted.clip.tracks.find((t) => t.name === 'pelvis.position') as THREE.VectorKeyframeTrack;
+    const n2 = posTrack2.times.length;
+    expect(posTrack2.values[(n2 - 1) * 3 + 2]).toBeGreaterThan(posTrack2.values[(n2 - 2) * 3 + 2]);
+    expect(posTrack2.values[(n2 - 1) * 3 + 2] - posTrack2.values[2]).toBeCloseTo(1.0, 2);
+    expect(resReplanted.footSlideAfter.slideFreeSpeedMps).toBeCloseTo(1.0, 1);
+  });
+
+  it('R11906-3: keeps scale-normalized penetration severity invariant on small creatures (1.0x vs 0.1x scale)', async () => {
+    const buildScaledDipGlb = async (scale: number): Promise<ArrayBuffer> => {
+      const { root, bonesByName } = buildSyntheticQuadV1Skeleton();
+      // Scale every bone's rest offset uniformly by `scale` (0.1x gives S ~ 0.066 m << 0.15 m!)
+      root.traverse((o) => {
+        if ((o as THREE.Bone).isBone) o.position.multiplyScalar(scale);
+      });
+      root.updateMatrixWorld(true);
+      const pelvis = bonesByName.get('pelvis')!;
+      const p0 = pelvis.position.clone();
+      const dip = 0.04 * scale; // ~6% S penetration at BOTH 1.0x and 0.1x!
+      const clip = new THREE.AnimationClip('dip', 0.5, [
+        new THREE.VectorKeyframeTrack('pelvis.position', [0, 0.25, 0.5], [
+          p0.x, p0.y, p0.z,
+          p0.x, p0.y - dip, p0.z,
+          p0.x, p0.y, p0.z,
+        ]),
+      ]);
+      return exportSceneGlb(root, [clip]);
+    };
+
+    const glb1x = await buildScaledDipGlb(1.0);
+    const glb01x = await buildScaledDipGlb(0.1);
+    const aud1x = await auditGlbAnimation(glb1x, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    const aud01x = await auditGlbAnimation(glb01x, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+
+    expect(aud01x.creature!.bodyScaleM).toBeLessThan(0.1);
+    expect(aud01x.creature!.bodyScaleM).toBeCloseTo(aud1x.creature!.bodyScaleM * 0.1, 3);
+    expect(aud01x.clips[0].creature!.penetration.jointsMaxPctS).toBeCloseTo(
+      aud1x.clips[0].creature!.penetration.jointsMaxPctS,
+      1,
+    );
+    expect(aud1x.clips[0].creature!.penetration.status).toBe('fail');
+    expect(aud01x.clips[0].creature!.penetration.status).toBe('fail');
+  });
+
+  it('R11906-4: resolves exact contract radial runtimeIk chains, poles, and full pair countRange for arachnid-v1 & polypod-v1', async () => {
+    const arachnid = resolveRigProfile('arachnid-v1');
+    // Expands full countRange [3, 6] => 12 legs (pairs 01..06 L/R), not just defaultCount 4
+    expect(arachnid.ikLegs.length).toBe(12);
+    const aLeg01 = arachnid.ikLegs.find((l) => l.id === 'leg_01_l')!;
+    const aLeg06 = arachnid.ikLegs.find((l) => l.id === 'leg_06_r')!;
+    const aIk01 = resolveLegRuntimeIk(aLeg01, 'digitigrade')!;
+    const aIk06 = resolveLegRuntimeIk(aLeg06, 'digitigrade')!;
+    expect(aIk01.chain).toEqual(['leg_01_femur_l', 'leg_01_tibia_l', 'leg_01_tarsus_l']);
+    expect(aIk01.poleDirection).toEqual([0, 1, 0]);
+    expect(aIk06.chain).toEqual(['leg_06_femur_r', 'leg_06_tibia_r', 'leg_06_tarsus_r']);
+    expect(aIk06.poleDirection).toEqual([0, 1, 0]);
+
+    const polypod = resolveRigProfile('polypod-v1');
+    // Expands full countRange [2, 4] => 8 legs (pairs 01..04 L/R), using contract pole [0, 0, 1]
+    expect(polypod.ikLegs.length).toBe(8);
+    const pLeg04 = polypod.ikLegs.find((l) => l.id === 'leg_04_l')!;
+    const pIk04 = resolveLegRuntimeIk(pLeg04, 'digitigrade')!;
+    expect(pIk04.chain).toEqual(['leg_04_thigh_l', 'leg_04_shin_l', 'leg_04_paw_l']);
+    expect(pIk04.poleDirection).toEqual([0, 0, 1]);
+
+    // End-to-end 5-pair arachnid (exceeds defaultCount 4, uses only required coxa/femur/tibia/tarsus segments)
+    const aRoot = new THREE.Group();
+    const aBones: THREE.Bone[] = [];
+    const aAdd = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      aBones.push(b);
+      return b;
+    };
+    const rB = aAdd('root', aRoot, 0, 0, 0);
+    const pel = aAdd('pelvis', rB, 0, 0.2, 0);
+    aAdd('head', pel, 0, 0.01, 0.14);
+    aAdd('abdomen_01', pel, 0, 0.02, -0.18);
+    for (let p = 1; p <= 5; p++) {
+      const pp = String(p).padStart(2, '0');
+      const zOff = (3 - p) * 0.08;
+      for (const side of ['l', 'r'] as const) {
+        const sx = side === 'l' ? 1 : -1;
+        const coxa = aAdd(`leg_${pp}_coxa_${side}`, pel, sx * 0.08, 0, zOff);
+        const femur = aAdd(`leg_${pp}_femur_${side}`, coxa, sx * 0.12, 0.08, 0);
+        const tibia = aAdd(`leg_${pp}_tibia_${side}`, femur, sx * 0.16, 0.04, 0);
+        const tarsus = aAdd(`leg_${pp}_tarsus_${side}`, tibia, sx * 0.12, -0.22, 0);
+        aAdd(`leg_${pp}_tip_${side}`, tarsus, sx * 0.04, -0.1, 0);
+      }
+    }
+    aRoot.updateMatrixWorld(true);
+    const aSkel = new THREE.Skeleton(aBones);
+    aSkel.calculateInverses();
+    const q0 = new THREE.Quaternion();
+    const qStep = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.25);
+    const aClip = new THREE.AnimationClip('idle', 0.5, [
+      new THREE.QuaternionKeyframeTrack('leg_05_femur_l.quaternion', [0, 0.25, 0.5], [
+        q0.x, q0.y, q0.z, q0.w,
+        qStep.x, qStep.y, qStep.z, qStep.w,
+        q0.x, q0.y, q0.z, q0.w,
+      ]),
+    ]);
+    const aExp = await exportCreatureClipsGlb(aSkel, [{ clip: aClip }], { rig: 'arachnid-v1', fps: 30 });
+    const aAud = await auditGlbAnimation(aExp.glb, { targetRig: 'arachnid-v1', fps: 30 });
+    expect(aAud.creature?.family).toBe('arachnid-v1');
+    expect(aAud.creature?.resolvedIkLegs.length).toBe(10); // all 5 pairs L/R resolved, including pair 05!
+    expect(aAud.creature?.resolvedIkLegs.some((l) => l.legId === 'leg_05_l' && l.chain[0] === 'leg_05_femur_l')).toBe(true);
+  });
+
+  it('R11906-5: preserves imported GLB inverseBindMatrices when node defaults are already posed below rest', async () => {
+    const { root, skeleton, bonesByName } = buildSyntheticQuadV1Skeleton();
+    // Bind torso mesh in standing pose (belly bottom at y = +0.04m)
+    attachSkinnedTorsoMesh(root, skeleton, { bellyBottomY: 0.04 });
+
+    // Now lower pelvis by 0.15m in the EXPORTED NODE DEFAULTS AND in a held pose (belly moves to -0.11m = -110mm),
+    // while keeping all leg joints abducted strictly above y = 0!
+    const pelvis = bonesByName.get('pelvis')!;
+    pelvis.position.y -= 0.15;
+    for (const s of ['l', 'r'] as const) {
+      const qLift = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), s === 'l' ? 1.4 : -1.4);
+      bonesByName.get(`front_upperarm_${s}`)!.quaternion.copy(qLift);
+      bonesByName.get(`hind_thigh_${s}`)!.quaternion.copy(qLift);
+    }
+    root.updateMatrixWorld(true);
+
+    const pHeld = pelvis.position.clone();
+    const heldClip = new THREE.AnimationClip('held_low_belly', 0.5, [
+      new THREE.VectorKeyframeTrack('pelvis.position', [0, 0.5], [
+        pHeld.x, pHeld.y, pHeld.z,
+        pHeld.x, pHeld.y, pHeld.z,
+      ]),
+    ]);
+    const glb = await exportSceneGlb(root, [heldClip]);
+
+    // Cross-check against Three.js SkinnedMesh.getVertexPosition on the reloaded GLB
+    const reloaded = await loadGlbAsset(glb, { skipTextures: true });
+    reloaded.scene.updateMatrixWorld(true);
+    const sm = reloaded.skinnedMeshes[0];
+    const tmpV = new THREE.Vector3();
+    let threeMinY = Infinity;
+    for (let i = 0; i < sm.geometry.attributes.position.count; i++) {
+      sm.getVertexPosition(i, tmpV).applyMatrix4(sm.matrixWorld);
+      if (tmpV.y < threeMinY) threeMinY = tmpV.y;
+    }
+    expect(threeMinY).toBeCloseTo(-0.11, 2);
+
+    // Audit must match Three.js's rendered skinned surface (~110 mm penetration), NOT zero it out!
+    const audit = await auditGlbAnimation(glb, { targetRig: 'quad-v1', plantsFeet: false, fps: 30 });
+    const pen = audit.clips[0].creature!.penetration;
+    expect(pen.jointsMaxMm).toBe(0);
+    expect(pen.vertsMaxMm!).toBeGreaterThan(100);
+    expect(pen.vertsMaxMm!).toBeCloseTo(-threeMinY * 1000, 0);
+    expect(pen.status).toBe('fail');
+    expect(audit.issues.some((i) => i.code === 'ground-penetration-surface')).toBe(true);
+    expect(audit.ok).toBe(false);
+  });
+});

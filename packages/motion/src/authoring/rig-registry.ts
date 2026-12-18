@@ -63,6 +63,12 @@ export interface RigLegSpec {
   requiredBones: readonly string[];
   optionalBones: readonly string[];
   leaf: string;
+  /** Family-defined contract runtime IK override (used by `arachnid-v1`, `polypod-v1` radial legs). */
+  runtimeIk?: {
+    chain: readonly [string, string, string];
+    poleDirection: readonly [number, number, number];
+    bendJoint: string;
+  };
 }
 
 export interface ResolvedLegIk {
@@ -472,28 +478,78 @@ function buildCreatureProfilesFromContract(): RigProfileDefinition[] {
       });
     }
 
-    // Radial multi-pair legs (`arachnid-v1`, `polypod-v1`)
-    const rawLegPairs = fam.legPairs as Record<string, unknown> | undefined;
+    // Radial multi-pair legs (`arachnid-v1`, `polypod-v1`) — expand across full declared `countRange[1]`
+    // and carry the exact contract `runtimeIk.chain` and `poleDirection` from `families.json`!
+    const rawLegPairs = fam.legPairs as
+      | {
+          parent?: string;
+          countRange?: [number, number];
+          defaultCount?: number;
+          segments?: string[];
+          optionalSegments?: string[];
+          leaf?: string;
+          runtimeIk?: {
+            chain?: [string, string, string];
+            poleDirection?: [number, number, number];
+          };
+        }
+      | undefined;
     if (rawLegPairs) {
+      const countRange = rawLegPairs.countRange;
       const defaultPairs = Number(rawLegPairs.defaultCount ?? 4);
-      const segs = (rawLegPairs.segments as string[] | undefined) ?? ['thigh', 'shin', 'paw'];
-      const optSegs = (rawLegPairs.optionalSegments as string[] | undefined) ?? [];
+      const maxPairs = Math.max(defaultPairs, Number(countRange?.[1] ?? defaultPairs));
+      const segs = rawLegPairs.segments ?? ['thigh', 'shin', 'paw'];
+      const optSegs = rawLegPairs.optionalSegments ?? [];
       const parent = String(rawLegPairs.parent ?? 'pelvis');
-      for (let p = 1; p <= defaultPairs; p++) {
+      const leafTpl = String(rawLegPairs.leaf ?? 'leg_{p:02d}_tip_{s}');
+      const rtChainTpl = rawLegPairs.runtimeIk?.chain;
+      const rtPole = rawLegPairs.runtimeIk?.poleDirection;
+
+      // Order arachnid optional segments anatomically (`coxa -> trochanter? -> femur -> patella? -> tibia -> metatarsus? -> tarsus`)
+      const anatomicalOrder = (() => {
+        if (optSegs.length === 0) return [...segs];
+        const canonicalArachnid = ['coxa', 'trochanter', 'femur', 'patella', 'tibia', 'metatarsus', 'tarsus'];
+        const all = [...segs, ...optSegs];
+        const known = canonicalArachnid.filter((s) => all.includes(s));
+        const rest = all.filter((s) => !known.includes(s));
+        return [...known, ...rest];
+      })();
+
+      for (let p = 1; p <= maxPairs; p++) {
         const pp = String(p).padStart(2, '0');
         for (const side of ['l', 'r'] as const) {
-          const legBones = segs.map((sg) => `leg_${pp}_${sg}_${side}`);
-          const legOpt = optSegs.map((sg) => `leg_${pp}_${sg}_${side}`);
-          const leaf = `leg_${pp}_tip_${side}`;
+          const subst = (tpl: string) => tpl.replace(/\{p:02d\}/g, pp).replace(/\{s\}/g, side);
+          const orderedBones = anatomicalOrder.map((sg) => `leg_${pp}_${sg}_${side}`);
+          const reqBones = segs.map((sg) => `leg_${pp}_${sg}_${side}`);
+          const optBones = optSegs.map((sg) => `leg_${pp}_${sg}_${side}`);
+          const leaf = subst(leafTpl);
+
+          let runtimeIk: RigLegSpec['runtimeIk'];
+          if (rtChainTpl && rtChainTpl.length === 3 && rtPole && rtPole.length === 3) {
+            const chain: [string, string, string] = [
+              subst(rtChainTpl[0]),
+              subst(rtChainTpl[1]),
+              subst(rtChainTpl[2]),
+            ];
+            const midParts = chain[1].split('_');
+            const bendJoint = midParts.length >= 3 ? midParts[2] : 'knee';
+            runtimeIk = {
+              chain,
+              poleDirection: [rtPole[0], rtPole[1], rtPole[2]],
+              bendJoint,
+            };
+          }
+
           ikLegs.push({
             id: `leg_${pp}_${side}`,
             side,
             kind: 'radial',
             parent,
-            bones: [...legBones, ...legOpt],
-            requiredBones: legBones,
-            optionalBones: legOpt,
+            bones: orderedBones,
+            requiredBones: reqBones,
+            optionalBones: optBones,
             leaf,
+            runtimeIk,
           });
         }
       }
@@ -639,8 +695,24 @@ export function resolveLegRuntimeIk(
   footStyle: FootStyleId,
   presentBones?: ReadonlySet<string>,
 ): ResolvedLegIk | null {
+  if (leg.runtimeIk) {
+    return {
+      legId: leg.id,
+      side: leg.side,
+      kind: leg.kind,
+      chain: [leg.runtimeIk.chain[0], leg.runtimeIk.chain[1], leg.runtimeIk.chain[2]],
+      bendJoint: leg.runtimeIk.bendJoint,
+      poleDirection: [
+        leg.runtimeIk.poleDirection[0],
+        leg.runtimeIk.poleDirection[1],
+        leg.runtimeIk.poleDirection[2],
+      ],
+      groundContactBone: leg.runtimeIk.chain[2],
+      leaf: leg.leaf,
+    };
+  }
   if (leg.kind === 'radial') {
-    const bones = leg.bones;
+    const bones = leg.requiredBones.length >= 3 ? leg.requiredBones : leg.bones;
     if (bones.length < 3) return null;
     const start = Math.max(0, bones.length - 3);
     const chain: [string, string, string] = [bones[start], bones[start + 1], bones[start + 2]];

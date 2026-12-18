@@ -18,6 +18,7 @@ import {
   AnimationMixer,
   Bone,
   Group,
+  LoopOnce,
   Matrix4,
   type Object3D,
   Quaternion,
@@ -139,9 +140,14 @@ export function detectSourceCreatureConvention(
   const srcLowerToExact = new Map<string, string>();
   for (const b of sourceBones) srcLowerToExact.set(b.name.toLowerCase(), b.name);
 
-  // Check if source is already native creature-v1
+  // Check if source is already native creature-v1 across any of the 7 contract families
   const nativeCreatureMarkers = [
     'pelvis', 'chest', 'front_upperarm_l', 'front_forearm_l', 'front_metacarpus_l', 'hind_thigh_l', 'hind_shin_l',
+    'body_01', 'body_02', 'body_03', 'body_04',
+    'wing_upper_l', 'wing_fore_l', 'wing_hand_l', 'wing_upper_r', 'wing_fore_r', 'wing_hand_r',
+    'abdomen_01', 'leg_01_femur_l', 'leg_01_tibia_l', 'leg_01_tarsus_l',
+    'leg_01_thigh_l', 'leg_01_shin_l', 'leg_01_paw_l',
+    'hind_thigh_c', 'hind_shin_c',
   ];
   const nativeHits = nativeCreatureMarkers.filter((m) => srcLowerToExact.has(m)).length;
 
@@ -165,7 +171,7 @@ export function detectSourceCreatureConvention(
   let bestMatch: ConventionMatch | null = null;
 
   if (!explicitKey || explicitKey === 'creature-v1') {
-    if (nativeHits >= 4 || explicitKey === 'creature-v1') {
+    if (nativeHits >= 3 || explicitKey === 'creature-v1') {
       const srcToCanon = new Map<string, string>();
       const canonToSrc = new Map<string, string>();
       for (const b of sourceBones) {
@@ -308,27 +314,45 @@ export function buildConformantTargetFromMappedSource(
     rawPosByCanon.set(canonName, wp.clone());
   }
 
-  // Compute grounding minY and longitudinal z_mid from foot tips/paws so conformant root sits at (0,0,0)
+  // Compute grounding minY and longitudinal z_mid per family contactLayout so conformant root sits at (0,0,0)
   const foreZs: number[] = [];
   const hindZs: number[] = [];
+  const radialZs: number[] = [];
   let minFootY = Infinity;
   for (const leg of profile.ikLegs) {
-    const tipP = rawPosByCanon.get(leg.leaf) ?? rawPosByCanon.get(leg.bones[leg.bones.length - 1]);
+    const tipP = rawPosByCanon.get(leg.leaf) ?? rawPosByCanon.get(leg.requiredBones[leg.requiredBones.length - 1] ?? leg.bones[leg.bones.length - 1]);
     if (!tipP) continue;
     if (tipP.y < minFootY) minFootY = tipP.y;
     if (leg.kind === 'fore') foreZs.push(tipP.z);
     else if (leg.kind === 'hind') hindZs.push(tipP.z);
+    else radialZs.push(tipP.z);
   }
   const mean = (arr: number[]) => (arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
-  const zMid =
-    foreZs.length > 0 && hindZs.length > 0
-      ? 0.5 * (mean(foreZs) + mean(hindZs))
-      : hindZs.length > 0
-        ? mean(hindZs)
-        : (rawPosByCanon.get(profile.primaryRoot)?.z ?? 0);
-  // Keep small natural toe-tip clearance above floor (~0.015 m) if source already grounded; only lift if negative
-  const yShift = Number.isFinite(minFootY) && minFootY < 0 ? -minFootY + 0.01 : 0;
-  const xCenter = rawPosByCanon.get(profile.primaryRoot)?.x ?? 0;
+  const resolveAnchorRawPos = (): Vector3 | undefined => {
+    if (profile.torsoAnchor === 'mid(body)') {
+      const bodyEntries: Array<{ idx: number; p: Vector3 }> = [];
+      for (const [cn, p] of rawPosByCanon.entries()) {
+        const m = cn.match(/^body_(\d{2})$/);
+        if (m) bodyEntries.push({ idx: parseInt(m[1], 10), p });
+      }
+      bodyEntries.sort((a, b) => a.idx - b.idx);
+      if (bodyEntries.length > 0) return bodyEntries[Math.floor((bodyEntries.length - 1) / 2)].p;
+    }
+    return rawPosByCanon.get(profile.torsoAnchor) ?? rawPosByCanon.get(profile.primaryRoot);
+  };
+  let zMid = 0;
+  if (profile.contactLayout === 'fore_hind' && foreZs.length > 0 && hindZs.length > 0) {
+    zMid = 0.5 * (mean(foreZs) + mean(hindZs));
+  } else if (profile.contactLayout === 'bipedal_hind' && hindZs.length > 0) {
+    zMid = mean(hindZs);
+  } else if (profile.contactLayout === 'radial' && radialZs.length > 0) {
+    zMid = 0.5 * (Math.max(...radialZs) + Math.min(...radialZs));
+  } else {
+    zMid = resolveAnchorRawPos()?.z ?? 0;
+  }
+  // Keep small natural toe-tip clearance above floor if source already grounded; only lift if meaningfully negative
+  const yShift = Number.isFinite(minFootY) && minFootY < -1e-5 ? -minFootY + 0.01 : 0;
+  const xCenter = (resolveAnchorRawPos() ?? rawPosByCanon.get(profile.primaryRoot))?.x ?? 0;
   const worldOffset = new Vector3(-xCenter, yShift, -zMid);
 
   const posByCanon = new Map<string, Vector3>();
@@ -384,75 +408,206 @@ export function buildConformantTargetFromMappedSource(
   const pelvisP = posByCanon.get('pelvis');
   const chestP = posByCanon.get('chest');
   const headP = posByCanon.get('head');
+  const addedNames = new Set<string>(['root']);
+  const addSpecUnique = (name: string, parent: string | null, head: Vector3, tail: Vector3) => {
+    if (addedNames.has(name)) return;
+    addedNames.add(name);
+    addSpec(name, parent, head, tail);
+  };
 
-  if (pelvisP) {
-    // Spine chain (pelvis -> spine_01..N -> chest)
+  // Helper: attach head + cranial optional features (`head_tip`, `jaw`, `tongue`, `ears`, `eyes`, `trunk`, `fangs`)
+  const addHeadHierarchy = (headParent: string) => {
+    if (!headP) return;
+    const headTipP = posByCanon.get('head_tip') ?? headP.clone().add(new Vector3(0, -0.05, 0.22));
+    addSpecUnique('head', headParent, headP, headTipP);
+    addSpecUnique('head_tip', 'head', headTipP, headTipP.clone().add(new Vector3(0, 0, 0.04)));
+
+    const jawP = posByCanon.get('jaw');
+    if (jawP) {
+      const jawTipP = posByCanon.get('jaw_tip') ?? jawP.clone().add(new Vector3(0, -0.03, 0.14));
+      addSpecUnique('jaw', 'head', jawP, jawTipP);
+      addSpecUnique('jaw_tip', 'jaw', jawTipP, jawTipP.clone().add(new Vector3(0, 0, 0.03)));
+
+      const tongue = resolveChainPoints('tongue', undefined, 'tongue_tip', options.chainCounts?.tongue);
+      let prevTongue = 'jaw';
+      for (let i = 0; i < tongue.names.length; i++) {
+        const nextP = tongue.positions[i + 1] ?? tongue.leafPos ?? tongue.positions[i].clone().add(new Vector3(0, 0, 0.05));
+        addSpecUnique(tongue.names[i], prevTongue, tongue.positions[i], nextP);
+        prevTongue = tongue.names[i];
+      }
+      if (tongue.names.length > 0 && tongue.leafPos) {
+        addSpecUnique('tongue_tip', prevTongue, tongue.leafPos, tongue.leafPos.clone().add(new Vector3(0, 0, 0.02)));
+      }
+    }
+
+    const trunk = resolveChainPoints('trunk', undefined, 'trunk_tip', options.chainCounts?.trunk);
+    let prevTrunk = 'head';
+    for (let i = 0; i < trunk.names.length; i++) {
+      const nextP = trunk.positions[i + 1] ?? trunk.leafPos ?? trunk.positions[i].clone().add(new Vector3(0, -0.06, 0.06));
+      addSpecUnique(trunk.names[i], prevTrunk, trunk.positions[i], nextP);
+      prevTrunk = trunk.names[i];
+    }
+    if (trunk.names.length > 0 && trunk.leafPos) {
+      addSpecUnique('trunk_tip', prevTrunk, trunk.leafPos, trunk.leafPos.clone().add(new Vector3(0, -0.03, 0.03)));
+    }
+
+    for (const side of ['l', 'r'] as const) {
+      const eyeP = posByCanon.get(`eye_${side}`);
+      if (eyeP) addSpecUnique(`eye_${side}`, 'head', eyeP, eyeP.clone().add(new Vector3(0, 0, 0.03)));
+      const fangP = posByCanon.get(`fang_${side}`);
+      if (fangP) addSpecUnique(`fang_${side}`, 'head', fangP, fangP.clone().add(new Vector3(0, -0.03, 0.01)));
+      const ear = resolveChainPoints('ear', side, `ear_tip_${side}`, options.chainCounts?.ear);
+      let prevEar = 'head';
+      for (let i = 0; i < ear.names.length; i++) {
+        const nextP = ear.positions[i + 1] ?? ear.leafPos ?? ear.positions[i].clone().add(new Vector3(0, 0.06, 0));
+        addSpecUnique(ear.names[i], prevEar, ear.positions[i], nextP);
+        prevEar = ear.names[i];
+      }
+      if (ear.names.length > 0 && ear.leafPos) {
+        addSpecUnique(`ear_tip_${side}`, prevEar, ear.leafPos, ear.leafPos.clone().add(new Vector3(0, 0.03, 0)));
+      }
+    }
+  };
+
+  // Helper: attach wing hierarchy (`wing_upper -> wing_fore -> wing_hand -> wing_tip`, plus optional digits/feathers)
+  const addWingHierarchy = (wingParent: string) => {
+    for (const side of ['l', 'r'] as const) {
+      const sx = side === 'l' ? 1 : -1;
+      const coreWing = [`wing_upper_${side}`, `wing_fore_${side}`, `wing_hand_${side}`].filter((bn) =>
+        posByCanon.has(bn),
+      );
+      if (coreWing.length === 0) continue;
+      let prevWing = wingParent;
+      const wingTipP = posByCanon.get(`wing_tip_${side}`);
+      for (let i = 0; i < coreWing.length; i++) {
+        const curName = coreWing[i];
+        const curP = posByCanon.get(curName)!;
+        const nextP =
+          i + 1 < coreWing.length
+            ? posByCanon.get(coreWing[i + 1])!
+            : wingTipP ?? curP.clone().add(new Vector3(sx * 0.2, 0, -0.04));
+        addSpecUnique(curName, prevWing, curP, nextP);
+        prevWing = curName;
+      }
+      const tipPos = wingTipP ?? posByCanon.get(coreWing[coreWing.length - 1])!.clone().add(new Vector3(sx * 0.2, 0, -0.04));
+      addSpecUnique(`wing_tip_${side}`, prevWing, tipPos, tipPos.clone().add(new Vector3(sx * 0.04, 0, 0)));
+
+      // Optional wing digit spars (`wing_digit_{k:02d}_{seg:02d}_{side}`)
+      const handAnchor = addedNames.has(`wing_hand_${side}`) ? `wing_hand_${side}` : prevWing;
+      for (let k = 1; k <= 5; k++) {
+        const kk = String(k).padStart(2, '0');
+        const segs: Array<{ idx: number; name: string; pos: Vector3 }> = [];
+        const re = new RegExp(`^wing_digit_${kk}_(\\d{2})_${side}$`);
+        for (const [cn, p] of posByCanon.entries()) {
+          const m = cn.match(re);
+          if (m) segs.push({ idx: parseInt(m[1], 10), name: cn, pos: p });
+        }
+        segs.sort((a, b) => a.idx - b.idx);
+        let prevD = handAnchor;
+        const dTip = posByCanon.get(`wing_digit_${kk}_tip_${side}`);
+        for (let i = 0; i < segs.length; i++) {
+          const nextP = segs[i + 1]?.pos ?? dTip ?? segs[i].pos.clone().add(new Vector3(sx * 0.08, 0, -0.04));
+          addSpecUnique(segs[i].name, prevD, segs[i].pos, nextP);
+          prevD = segs[i].name;
+        }
+        if (segs.length > 0 && dTip) {
+          addSpecUnique(`wing_digit_${kk}_tip_${side}`, prevD, dTip, dTip.clone().add(new Vector3(sx * 0.02, 0, -0.02)));
+        }
+      }
+    }
+  };
+
+  if (profile.primaryRoot === 'body_01' || (!pelvisP && posByCanon.has('body_01'))) {
+    // Serpent / legless swimmer family (`serpent-v1`): root -> body_01..N (-> tail_tip), head -> body_01
+    const body = resolveChainPoints('body', undefined, 'tail_tip', options.chainCounts?.body);
+    let prevBody = 'root';
+    for (let i = 0; i < body.names.length; i++) {
+      const nextP = body.positions[i + 1] ?? body.leafPos ?? body.positions[i].clone().add(new Vector3(0, 0, -0.15));
+      addSpecUnique(body.names[i], prevBody, body.positions[i], nextP);
+      prevBody = body.names[i];
+    }
+    if (body.names.length > 0 && body.leafPos) {
+      addSpecUnique('tail_tip', prevBody, body.leafPos, body.leafPos.clone().add(new Vector3(0, 0, -0.04)));
+    }
+    const headParent = addedNames.has('body_01') ? 'body_01' : 'root';
+    addHeadHierarchy(headParent);
+
+    // Optional serpent / fish fins & opercula
+    for (const side of ['l', 'r'] as const) {
+      const sx = side === 'l' ? 1 : -1;
+      for (const fn of [`fin_pectoral_${side}`, `fin_pelvic_${side}`, `operculum_${side}`]) {
+        const fp = posByCanon.get(fn);
+        if (fp) addSpecUnique(fn, headParent, fp, fp.clone().add(new Vector3(sx * 0.08, 0, -0.04)));
+      }
+    }
+  } else if (pelvisP) {
+    // Pelvis-rooted families (`quad-v1`, `avian-v1`, `flyer-v1`, `arachnid-v1`, `tripod-v1`, `polypod-v1`)
     const spine = resolveChainPoints('spine', undefined, undefined, options.chainCounts?.spine);
-    const pelvisTail = spine.positions[0] ?? chestP ?? pelvisP.clone().add(new Vector3(0, 0, 0.2));
-    addSpec('pelvis', 'root', pelvisP, pelvisTail);
+    const pelvisTail = spine.positions[0] ?? chestP ?? headP ?? pelvisP.clone().add(new Vector3(0, 0, 0.2));
+    addSpecUnique('pelvis', 'root', pelvisP, pelvisTail);
 
     let prevAxial = 'pelvis';
     for (let i = 0; i < spine.names.length; i++) {
       const nextP = spine.positions[i + 1] ?? chestP ?? spine.positions[i].clone().add(new Vector3(0, 0, 0.15));
-      addSpec(spine.names[i], prevAxial, spine.positions[i], nextP);
+      addSpecUnique(spine.names[i], prevAxial, spine.positions[i], nextP);
       prevAxial = spine.names[i];
     }
 
     if (chestP) {
       const neck = resolveChainPoints('neck', undefined, undefined, options.chainCounts?.neck);
       const chestTail = neck.positions[0] ?? headP ?? chestP.clone().add(new Vector3(0, 0.1, 0.15));
-      addSpec('chest', prevAxial, chestP, chestTail);
+      addSpecUnique('chest', prevAxial, chestP, chestTail);
       prevAxial = 'chest';
       for (let i = 0; i < neck.names.length; i++) {
         const nextP = neck.positions[i + 1] ?? headP ?? neck.positions[i].clone().add(new Vector3(0, 0.1, 0.1));
-        addSpec(neck.names[i], prevAxial, neck.positions[i], nextP);
+        addSpecUnique(neck.names[i], prevAxial, neck.positions[i], nextP);
         prevAxial = neck.names[i];
       }
-    }
-
-    if (headP) {
-      const headTipP = posByCanon.get('head_tip') ?? headP.clone().add(new Vector3(0, -0.05, 0.22));
-      addSpec('head', prevAxial, headP, headTipP);
-      addSpec('head_tip', 'head', headTipP, headTipP.clone().add(new Vector3(0, 0, 0.04)));
-
-      const jawP = posByCanon.get('jaw');
-      if (jawP) {
-        const jawTipP = posByCanon.get('jaw_tip') ?? jawP.clone().add(new Vector3(0, -0.03, 0.14));
-        addSpec('jaw', 'head', jawP, jawTipP);
-        addSpec('jaw_tip', 'jaw', jawTipP, jawTipP.clone().add(new Vector3(0, 0, 0.03)));
-      }
-
-      for (const side of ['l', 'r'] as const) {
-        const ear = resolveChainPoints('ear', side, `ear_tip_${side}`, options.chainCounts?.ear);
-        let prevEar = 'head';
-        for (let i = 0; i < ear.names.length; i++) {
-          const nextP = ear.positions[i + 1] ?? ear.leafPos ?? ear.positions[i].clone().add(new Vector3(0, 0.06, 0));
-          addSpec(ear.names[i], prevEar, ear.positions[i], nextP);
-          prevEar = ear.names[i];
-        }
-        if (ear.names.length > 0 && ear.leafPos) {
-          addSpec(`ear_tip_${side}`, prevEar, ear.leafPos, ear.leafPos.clone().add(new Vector3(0, 0.03, 0)));
-        }
+      const crestP = posByCanon.get('crest');
+      if (crestP) {
+        const crestTipP = posByCanon.get('crest_tip') ?? crestP.clone().add(new Vector3(0, 0.12, -0.04));
+        addSpecUnique('crest', 'chest', crestP, crestTipP);
+        addSpecUnique('crest_tip', 'crest', crestTipP, crestTipP.clone().add(new Vector3(0, 0.03, 0)));
       }
     }
 
-    // Tail chain (pelvis -> tail_01..T -> tail_tip)
+    addHeadHierarchy(prevAxial);
+
+    // Optional arachnid abdomen chain (`pelvis -> abdomen_01..N -> abdomen_tip`)
+    const abdomen = resolveChainPoints('abdomen', undefined, 'abdomen_tip', options.chainCounts?.abdomen);
+    let prevAbdomen = 'pelvis';
+    for (let i = 0; i < abdomen.names.length; i++) {
+      const nextP = abdomen.positions[i + 1] ?? abdomen.leafPos ?? abdomen.positions[i].clone().add(new Vector3(0, 0, -0.15));
+      addSpecUnique(abdomen.names[i], prevAbdomen, abdomen.positions[i], nextP);
+      prevAbdomen = abdomen.names[i];
+    }
+    if (abdomen.names.length > 0 && abdomen.leafPos) {
+      addSpecUnique('abdomen_tip', prevAbdomen, abdomen.leafPos, abdomen.leafPos.clone().add(new Vector3(0, 0, -0.04)));
+    }
+
+    // Tail chain (`pelvis` or `last(abdomen)` -> `tail_01..T` -> `tail_tip`)
     const tail = resolveChainPoints('tail', undefined, 'tail_tip', options.chainCounts?.tail);
-    let prevTail = 'pelvis';
+    let prevTail =
+      profile.declaredChains.tail?.parent === 'last(abdomen)' && abdomen.names.length > 0
+        ? abdomen.names[abdomen.names.length - 1]
+        : 'pelvis';
     for (let i = 0; i < tail.names.length; i++) {
       const nextP = tail.positions[i + 1] ?? tail.leafPos ?? tail.positions[i].clone().add(new Vector3(0, -0.04, -0.12));
-      addSpec(tail.names[i], prevTail, tail.positions[i], nextP);
+      addSpecUnique(tail.names[i], prevTail, tail.positions[i], nextP);
       prevTail = tail.names[i];
     }
     if (tail.names.length > 0 && tail.leafPos) {
-      addSpec('tail_tip', prevTail, tail.leafPos, tail.leafPos.clone().add(new Vector3(0, 0, -0.04)));
+      addSpecUnique('tail_tip', prevTail, tail.leafPos, tail.leafPos.clone().add(new Vector3(0, 0, -0.04)));
     }
 
-    // Legs (fore + hind + radial)
+    // Wings (`flyer-v1`, winged `quad-v1` dragons/pegasi, winged `avian-v1`)
+    addWingHierarchy(addedNames.has('chest') ? 'chest' : 'pelvis');
+
+    // Legs (fore + hind + all radial pairs declared in `profile.ikLegs`)
     for (const leg of profile.ikLegs) {
       const present = leg.bones.filter((bn) => posByCanon.has(bn));
       if (present.length === 0) continue;
-      let prevLeg = leg.parent;
+      let prevLeg = addedNames.has(leg.parent) ? leg.parent : 'pelvis';
       const leafP = posByCanon.get(leg.leaf);
       for (let i = 0; i < present.length; i++) {
         const curName = present[i];
@@ -461,11 +616,11 @@ export function buildConformantTargetFromMappedSource(
           i + 1 < present.length
             ? posByCanon.get(present[i + 1])!
             : leafP ?? curP.clone().add(new Vector3(0, -0.02, 0.06));
-        addSpec(curName, prevLeg, curP, nextP);
+        addSpecUnique(curName, prevLeg, curP, nextP);
         prevLeg = curName;
       }
       if (leafP) {
-        addSpec(leg.leaf, prevLeg, leafP, leafP.clone().add(new Vector3(0, 0, 0.03)));
+        addSpecUnique(leg.leaf, prevLeg, leafP, leafP.clone().add(new Vector3(0, 0, 0.03)));
       }
     }
   }
@@ -785,7 +940,7 @@ function evaluateSampledFootSlide(
       lb.getWorldPosition(tmpB);
       len += tmpA.distanceTo(tmpB);
     }
-    if (len > 1e-3) legLens.push(len);
+    if (len > 1e-5) legLens.push(len);
 
     const cb = boneByName.get(ik.groundContactBone) ?? boneByName.get(ik.chain[2]);
     cb?.getWorldPosition(tmpA);
@@ -793,7 +948,7 @@ function evaluateSampledFootSlide(
     bindContactYByLeg.push(cb ? tmpA.y : 0);
     bindLeafYByLeg.push(lb ? tmpB.y : cb ? tmpA.y : 0);
   }
-  const scaleS = Math.max(0.15, legLens.length > 0 ? legLens.reduce((a, b) => a + b, 0) / legLens.length : 0.8);
+  const scaleS = legLens.length > 0 ? Math.max(1e-5, legLens.reduce((a, b) => a + b, 0) / legLens.length) : 0.8;
 
   const bindGroundYByLeg = bindContactYByLeg.map((cy, idx) => Math.min(cy, bindLeafYByLeg[idx] ?? cy));
   // Use global ground-plane reference across all legs (clamped near y = 0) rather than per-leg rest Y,
@@ -910,11 +1065,12 @@ function evaluateSampledFootSlide(
     }
     if (cur.length > 0) rawRuns.push(cur);
 
-    // Merge wrap-around run across the loop seam (f = nF-1 === f = 0) when looping.
-    // Drop duplicate tail endpoint `nF - 1` and keep `0` so frame 0 IS solved in the cyclic belt
-    // and frame `nF - 1` inherits frame 0's exact pose with zero seam snap!
+    // Merge wrap-around run across the loop seam (f = nF-1 === f = 0) ONLY for in-place looping clips.
+    // For translating root-motion clips, frame nF-1 is +1 stride ahead in world space so merging would
+    // compare foot anchors from two different world positions!
     if (
       isLoop &&
+      isInPlace &&
       rawRuns.length >= 2 &&
       rawRuns[0][0] === 0 &&
       rawRuns[rawRuns.length - 1][rawRuns[rawRuns.length - 1].length - 1] === nF - 1
@@ -1022,11 +1178,13 @@ export function retargetCreatureClip(
   const clipName = options.clipName ?? sourceClip.name;
   const match = detectSourceCreatureConvention(sourceSkeleton.bones, options.sourceConvention);
 
-  // Resolve target profile (`quad-v1` / `avian-v1` / etc.)
+  // Resolve target profile (`quad-v1` / `avian-v1` / `flyer-v1` / `serpent-v1` / etc.)
   const requestedRig = options.targetRig ?? match.targetFamily ?? 'quad-v1';
+  const reqLow = requestedRig.trim().toLowerCase();
+  const isUmbrellaRig = reqLow === 'creature-v1' || reqLow === 'creature' || reqLow === 'paracritter';
   const profile: RigProfileDefinition = options.targetSkeleton
     ? resolveCreatureProfileForBones(requestedRig, options.targetSkeleton.bones.map((b) => b.name))
-    : resolveRigProfile(requestedRig === 'creature-v1' ? match.targetFamily : requestedRig, 'quad-v1');
+    : resolveRigProfile(isUmbrellaRig ? match.targetFamily : requestedRig, 'quad-v1');
   const footStyle: FootStyleId = options.footStyle ?? match.footStyle;
 
   // Build or clone target skeleton cleanly
@@ -1148,7 +1306,7 @@ export function retargetCreatureClip(
   const srcPelvisRestP = srcPelvisName ? srcRestWorldP.get(srcPelvisName) : undefined;
   const dstPelvisRestP = dstPelvisBone ? dstRestWorldP.get(dstPelvisBone.name) : undefined;
   const heightRatio =
-    srcPelvisRestP && dstPelvisRestP && srcPelvisRestP.y > 0.05
+    options.targetSkeleton && srcPelvisRestP && dstPelvisRestP && srcPelvisRestP.y > 0.05
       ? dstPelvisRestP.y / srcPelvisRestP.y
       : 1.0;
 
@@ -1161,7 +1319,10 @@ export function retargetCreatureClip(
   }
 
   const mixer = new AnimationMixer(srcClone);
-  mixer.clipAction(sourceClip).play();
+  const srcAction = mixer.clipAction(sourceClip);
+  srcAction.setLoop(LoopOnce, 1);
+  srcAction.clampWhenFinished = true;
+  srcAction.play();
 
   // If targeting an explicit symmetric standing `targetSkeleton` from an imported animation GLB whose
   // rest pose was exported mid-stride (e.g. Mesh2Motion walk.glb where swing legs are lifted 10-25 cm
@@ -1248,8 +1409,7 @@ export function retargetCreatureClip(
   const srcCurP = new Vector3();
 
   for (let f = 0; f < frameCount; f++) {
-    const evalT = f === frameCount - 1 && duration > 1e-4 ? Math.max(0, duration - 1e-5) : times[f];
-    mixer.setTime(evalT);
+    mixer.setTime(times[f]);
     srcClone.updateMatrixWorld(true);
 
     // Precompute world-space rotation deltas for every mapped source bone:
@@ -1339,14 +1499,40 @@ export function retargetCreatureClip(
   mixer.stopAllAction();
   void facingInvQ;
 
-  // Enforce exact loop closure on raw retarget if looping
+  // Detect whether the clip translates across world XZ (root-motion locomotion) BEFORE loop closure!
+  // Never rewind a translating root's XZ position back to frame 0 on the final frame.
   const isLoop = inferLoops(clipName, options.loop);
   const isLocomotion = inferIsLocomotion(clipName);
   const plantsFeet = inferPlantsFeet(clipName, options.plantsFeet);
+  const primaryRootKey = dstPelvisBone?.name ?? profile.primaryRoot;
+  const pStartRoot = boneLocalPosFrames[0]?.get(primaryRootKey);
+  const pEndRoot = boneLocalPosFrames[frameCount - 1]?.get(primaryRootKey);
+  const rootTravelXZ =
+    pStartRoot && pEndRoot
+      ? Math.hypot(pEndRoot.x - pStartRoot.x, pEndRoot.z - pStartRoot.z)
+      : 0;
+  const approxBodyHeight = Math.max(0.01, dstPelvisRestP?.y ?? 0.5);
+  const isTranslatingRoot = rootTravelXZ > 0.05 * approxBodyHeight;
+
   if (isLoop && frameCount >= 2) {
-    for (const db of targetBones) {
-      boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
-      boneLocalPosFrames[frameCount - 1].set(db.name, boneLocalPosFrames[0].get(db.name)!.clone());
+    if (!isTranslatingRoot) {
+      // In-place loop: enforce exact seam closure on both rotations and positions
+      for (const db of targetBones) {
+        boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
+        boneLocalPosFrames[frameCount - 1].set(db.name, boneLocalPosFrames[0].get(db.name)!.clone());
+      }
+    } else {
+      // Translating locomotion clip: preserve continuous XZ (and full trajectory) displacement through the
+      // final sample; only close cyclic limb/spine rotations if root heading itself did not turn sharply.
+      const q0Root = boneLocalQuatFrames[0].get(primaryRootKey);
+      const qEndRoot = boneLocalQuatFrames[frameCount - 1].get(primaryRootKey);
+      const rootTurnDeg =
+        q0Root && qEndRoot ? 2 * Math.acos(Math.min(1, Math.abs(q0Root.dot(qEndRoot)))) * (180 / Math.PI) : 0;
+      if (rootTurnDeg < 20) {
+        for (const db of targetBones) {
+          boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
+        }
+      }
     }
   }
 
@@ -1420,7 +1606,7 @@ export function retargetCreatureClip(
     for (let li = 0; li < resolvedLegs.length; li++) {
       const bf = beforeEval.footBodyFrames[li];
       const wf = beforeEval.footWorldFrames[li];
-      const bindGroundY = Math.max(0.002, beforeEval.bindGroundYByLeg[li]);
+      const bindGroundY = Math.max(0.002 * Math.min(1, beforeEval.scaleS), beforeEval.bindGroundYByLeg[li]);
 
       for (const iv of beforeEval.intervalsByLeg[li]) {
         const len = iv.frames.length;
@@ -1531,7 +1717,7 @@ export function retargetCreatureClip(
     // Ease the boundary IK quaternion deltas smoothly into the 2 adjacent swing frames outside each stance
     // (eliminates touchdown/liftoff pops without extrapolating ground targets into mid-air!)
     const wrapIdx = (idx: number): number | null => {
-      if (isLoop && frameCount >= 3) {
+      if (isLoop && beforeEval.isInPlace && frameCount >= 3) {
         const period = frameCount - 1;
         return ((idx % period) + period) % period;
       }
@@ -1574,8 +1760,9 @@ export function retargetCreatureClip(
       applyBoundaryFade(edge.endFrame, 1);
     }
 
-    // Re-enforce exact loop seam match after IK re-planting
-    if (isLoop && frameCount >= 2) {
+    // Re-enforce exact loop seam match after IK re-planting (for in-place loops only;
+    // preserve translating root trajectory on root-motion walks!)
+    if (isLoop && !isTranslatingRoot && frameCount >= 2) {
       for (const db of targetBones) {
         boneLocalQuatFrames[frameCount - 1].set(db.name, boneLocalQuatFrames[0].get(db.name)!.clone());
         boneLocalPosFrames[frameCount - 1].set(db.name, boneLocalPosFrames[0].get(db.name)!.clone());

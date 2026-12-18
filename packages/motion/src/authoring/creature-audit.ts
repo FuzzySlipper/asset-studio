@@ -258,6 +258,19 @@ export interface CreatureAuditRunOptions {
 const r1 = (n: number): number => Math.round(n * 10) / 10;
 const r2 = (n: number): number => Math.round(n * 100) / 100;
 const r3 = (n: number): number => Math.round(n * 1000) / 1000;
+const r4 = (n: number): number => Math.round(n * 10000) / 10000;
+
+function resolveTorsoAnchorName(profile: RigProfileDefinition, presentNames: Iterable<string>): string {
+  if (profile.torsoAnchor !== 'mid(body)') return profile.torsoAnchor;
+  const bodyIndices: Array<{ idx: number; name: string }> = [];
+  for (const nm of presentNames) {
+    const m = nm.match(/^body_(\d{2})$/);
+    if (m) bodyIndices.push({ idx: parseInt(m[1], 10), name: nm });
+  }
+  bodyIndices.sort((a, b) => a.idx - b.idx);
+  if (bodyIndices.length === 0) return profile.primaryRoot;
+  return bodyIndices[Math.floor((bodyIndices.length - 1) / 2)].name;
+}
 
 function median(vals: number[]): number {
   if (vals.length === 0) return 0;
@@ -416,9 +429,11 @@ export function analyseCreatureRestBody(
         leafBone.getWorldPosition(pB);
         totalLen += pA.distanceTo(pB);
       }
-      if (totalLen > 1e-3) legLengths.push(totalLen);
+      if (totalLen > 1e-5) legLengths.push(totalLen);
     }
 
+    // For variable-pair radial families (`arachnid-v1`, `polypod-v1`), only resolve legs actually present on this rig
+    if (leg.kind === 'radial' && presentChain.length < 2) continue;
     const ik = resolveLegRuntimeIk(leg, footStyle, presentSet);
     if (ik) {
       resolvedIkLegs.push(ik);
@@ -432,9 +447,10 @@ export function analyseCreatureRestBody(
     }
   }
 
-  // Fallback scale S for legless profiles (serpent-v1 / flyer-v1)
+  // Exact positive mean leg length for legged rigs (scale-invariant down to tiny mice/insects!).
+  // Only fall back to bounding-box extent when no legs are present (e.g. serpent-v1 / flyer-v1).
   let bodyScaleM = legLengths.length > 0 ? legLengths.reduce((a, b) => a + b, 0) / legLengths.length : 0;
-  if (bodyScaleM < 0.05) {
+  if (bodyScaleM <= 1e-5) {
     let minY = Infinity;
     let maxY = -Infinity;
     let minZ = Infinity;
@@ -446,7 +462,8 @@ export function analyseCreatureRestBody(
       if (pA.z < minZ) minZ = pA.z;
       if (pA.z > maxZ) maxZ = pA.z;
     }
-    bodyScaleM = Math.max(0.15, Math.max(maxY - minY, 0.5 * (maxZ - minZ)));
+    const bboxScale = Math.max(maxY - minY, 0.5 * (maxZ - minZ));
+    bodyScaleM = bboxScale > 1e-4 ? bboxScale : 0.8;
   }
 
   // Longitudinal origin invariant per family contactLayout
@@ -471,7 +488,8 @@ export function analyseCreatureRestBody(
     hindMetres = Math.min(...radialZs);
     originZMidM = 0.5 * (foreMetres + hindMetres);
   } else {
-    const anchor = boneByName.get(profile.torsoAnchor) ?? boneByName.get(profile.primaryRoot);
+    const anchorName = resolveTorsoAnchorName(profile, boneByName.keys());
+    const anchor = boneByName.get(anchorName) ?? boneByName.get(profile.primaryRoot);
     if (anchor) {
       anchor.getWorldPosition(pA);
       originZMidM = pA.z;
@@ -499,10 +517,10 @@ export function analyseCreatureRestBody(
     family: profile.id,
     contactLayout: profile.contactLayout,
     footStyle,
-    bodyScaleM: r3(bodyScaleM),
-    foreMetres: foreMetres !== null ? r3(foreMetres) : null,
-    hindMetres: hindMetres !== null ? r3(hindMetres) : null,
-    originZMidM: originZMidM !== null ? r3(originZMidM) : null,
+    bodyScaleM: r4(bodyScaleM),
+    foreMetres: foreMetres !== null ? r4(foreMetres) : null,
+    hindMetres: hindMetres !== null ? r4(hindMetres) : null,
+    originZMidM: originZMidM !== null ? r4(originZMidM) : null,
     declaredChains,
     optionalPresent,
     optionalRecommendedMissing,
@@ -547,6 +565,17 @@ function prepareCpuSkinSurfaces(skinnedMeshes: readonly SkinnedMesh[]): CpuSkinS
       ? Array.from(idxAttr.array)
       : Array.from({ length: nV }, (_, i) => i);
     const nT = Math.floor(indices.length / 3);
+    // Compute bind-pose world edge lengths using mesh.bindMatrix so stretch ratios stay accurate
+    // even when bindMatrix carries a non-unit scale or offset (and without clobbering GLB inverseBindMatrices!).
+    const bindVerts = new Float32Array(nV * 3);
+    const vTmp = new Vector3();
+    for (let i = 0; i < nV; i++) {
+      vTmp.set(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]).applyMatrix4(sm.bindMatrix);
+      bindVerts[i * 3] = vTmp.x;
+      bindVerts[i * 3 + 1] = vTmp.y;
+      bindVerts[i * 3 + 2] = vTmp.z;
+    }
+
     const restEdgeLengths = new Float32Array(nT * 3);
     const validTris = new Uint8Array(nT);
     for (let t = 0; t < nT; t++) {
@@ -554,31 +583,34 @@ function prepareCpuSkinSurfaces(skinnedMeshes: readonly SkinnedMesh[]): CpuSkinS
       const b = indices[t * 3 + 1];
       const c = indices[t * 3 + 2];
       const l0 = Math.hypot(
-        positions[a * 3] - positions[b * 3],
-        positions[a * 3 + 1] - positions[b * 3 + 1],
-        positions[a * 3 + 2] - positions[b * 3 + 2],
+        bindVerts[a * 3] - bindVerts[b * 3],
+        bindVerts[a * 3 + 1] - bindVerts[b * 3 + 1],
+        bindVerts[a * 3 + 2] - bindVerts[b * 3 + 2],
       );
       const l1 = Math.hypot(
-        positions[b * 3] - positions[c * 3],
-        positions[b * 3 + 1] - positions[c * 3 + 1],
-        positions[b * 3 + 2] - positions[c * 3 + 2],
+        bindVerts[b * 3] - bindVerts[c * 3],
+        bindVerts[b * 3 + 1] - bindVerts[c * 3 + 1],
+        bindVerts[b * 3 + 2] - bindVerts[c * 3 + 2],
       );
       const l2 = Math.hypot(
-        positions[c * 3] - positions[a * 3],
-        positions[c * 3 + 1] - positions[a * 3 + 1],
-        positions[c * 3 + 2] - positions[a * 3 + 2],
+        bindVerts[c * 3] - bindVerts[a * 3],
+        bindVerts[c * 3 + 1] - bindVerts[a * 3 + 1],
+        bindVerts[c * 3 + 2] - bindVerts[a * 3 + 2],
       );
       restEdgeLengths[t * 3] = l0;
       restEdgeLengths[t * 3 + 1] = l1;
       restEdgeLengths[t * 3 + 2] = l2;
-      validTris[t] = l0 > 1e-4 && l1 > 1e-4 && l2 > 1e-4 ? 1 : 0;
+      validTris[t] = l0 > 1e-6 && l1 > 1e-6 && l2 > 1e-6 ? 1 : 0;
     }
 
     const stride = Math.max(1, Math.ceil(nV / 3000));
     const sampleList: number[] = [];
     for (let v = 0; v < nV; v += stride) sampleList.push(v);
 
-    sm.skeleton.calculateInverses();
+    // NEVER overwrite the GLB's imported skins[].inverseBindMatrices! Only synthesize if absent.
+    if (!sm.skeleton.boneInverses || sm.skeleton.boneInverses.length !== sm.skeleton.bones.length) {
+      sm.skeleton.calculateInverses();
+    }
     surfaces.push({
       mesh: sm,
       boneIndices: sm.skeleton.bones.map((_, i) => i),
@@ -601,14 +633,20 @@ function skinSurfaceVerticesWorld(
   outBuf: Float32Array,
   subset?: Int32Array,
 ): void {
-  const skel = surf.mesh.skeleton;
+  const sm = surf.mesh;
+  const skel = sm.skeleton;
   const nB = skel.bones.length;
   const skinMats = new Float32Array(nB * 16);
   const tmpM = new Matrix4();
-  const bindM = surf.mesh.bindMatrix;
+  const meshToBind = new Matrix4().multiplyMatrices(sm.matrixWorld, sm.bindMatrixInverse);
+  const bindM = sm.bindMatrix;
   for (let b = 0; b < nB; b++) {
-    // World skinned vertex = bone.matrixWorld * boneInverse * bindMatrix * v_local
-    tmpM.multiplyMatrices(skel.bones[b].matrixWorld, skel.boneInverses[b]).multiply(bindM);
+    // Exact Three.js SkinnedMesh world transform (matches getVertexPosition().applyMatrix4(matrixWorld)):
+    //   M_world_b = mesh.matrixWorld * mesh.bindMatrixInverse * bone[b].matrixWorld * boneInverses[b] * mesh.bindMatrix
+    tmpM
+      .multiplyMatrices(meshToBind, skel.bones[b].matrixWorld)
+      .multiply(skel.boneInverses[b])
+      .multiply(bindM);
     skinMats.set(tmpM.elements, b * 16);
   }
 
@@ -665,7 +703,7 @@ export async function auditCreatureClip(
   issues: AuditIssue[],
 ): Promise<CreatureClipAuditMetrics> {
   const th: CreatureAuditThresholds = { ...DEFAULT_CREATURE_AUDIT_THRESHOLDS, ...(opts.thresholds ?? {}) };
-  const S = Math.max(0.15, body.bodyScaleM);
+  const S = body.bodyScaleM > 1e-5 ? body.bodyScaleM : 0.8;
   const duration = Math.max(0, clip.duration);
   const sampleFps = Math.max(opts.fps, 30);
   const frameCount = duration > 1e-4 ? Math.max(2, Math.round(duration * sampleFps) + 1) : 1;
@@ -715,7 +753,8 @@ export async function auditCreatureClip(
     liveBoneByName.get('pelvis') ??
     liveBoneByName.get('root') ??
     liveBones[0];
-  const torsoAnchorNode = liveBoneByName.get(opts.profile.torsoAnchor) ?? liveBoneByName.get('chest') ?? primaryRootNode;
+  const resolvedTorsoName = resolveTorsoAnchorName(opts.profile, liveBoneByName.keys());
+  const torsoAnchorNode = liveBoneByName.get(resolvedTorsoName) ?? liveBoneByName.get('chest') ?? primaryRootNode;
 
   interface TrackedLeg {
     ik: ResolvedLegIk;
