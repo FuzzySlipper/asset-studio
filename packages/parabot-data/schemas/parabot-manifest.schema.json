@@ -383,7 +383,7 @@
       "allOf": [
         {
           "if": { "properties": { "mode": { "const": "external-manifest" } }, "required": ["mode"] },
-          "then": { "required": ["manifestUri"] }
+          "then": { "required": ["manifestUri", "clipPackUri"] }
         },
         {
           "if": { "properties": { "mode": { "const": "shared-pack" } }, "required": ["mode"] },

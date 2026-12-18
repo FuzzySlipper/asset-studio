@@ -21,16 +21,16 @@
         "meshName": "parabot_opaque",
         "materialBucket": "opaque",
         "primitiveCount": 1,
-        "vertexCount": 2280,
-        "indexCount": 10260,
+        "vertexCount": 2270,
+        "indexCount": 10215,
         "zones": ["primaryArmor", "secondaryTrim", "frameJoints", "stumpInterior"]
       },
       {
         "meshName": "parabot_emissive",
         "materialBucket": "emissive",
         "primitiveCount": 1,
-        "vertexCount": 104,
-        "indexCount": 468,
+        "vertexCount": 114,
+        "indexCount": 513,
         "zones": ["emissiveOptics"]
       }
     ]
@@ -224,7 +224,10 @@
     },
     {
       "partId": 22, "name": "stump_elbow_r", "slot": "arm_lower_r", "socket": "elbow_r", "bone": "mixamorig:RightArm", "kind": "stump", "initialVisible": false,
-      "slices": [{ "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 9990, "indexCount": 270, "vertexStart": 2220, "vertexCount": 60 }],
+      "slices": [
+        { "meshName": "parabot_opaque", "materialBucket": "opaque", "indexStart": 9990, "indexCount": 225, "vertexStart": 2220, "vertexCount": 50 },
+        { "meshName": "parabot_emissive", "materialBucket": "emissive", "indexStart": 468, "indexCount": 45, "vertexStart": 104, "vertexCount": 10 }
+      ],
       "collider": { "shape": "sphere", "center": [0, 0.215, 0], "radius": 0.042 },
       "debrisPivotLocal": [0, 0.215, 0], "massKg": 0.4
     },

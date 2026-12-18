@@ -191,9 +191,13 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
       "additionalProperties": { "$ref": "#/$defs/childSocket" }
     },
+    "owningBoneLocal": {
+      "$ref": "#/$defs/vec3",
+      "description": "Optional head position of this slot's owning canonical bone in part-local space (metres). Defaults to [0, 0, 0] (the proximal mount socket) for single-bone parts; required or interpolated beyond passThroughBones when one rigid shell spans ancestor canonical bones (e.g. a 1-piece chassis mounting at waist while binding to Spine2 above Spine/Spine1)."
+    },
     "passThroughBones": {
       "type": "object",
-      "description": "Optional explicit local positions for intermediate/leaf canonical rig bones spanned by this single rigid part (auto-interpolated when omitted).",
+      "description": "Optional explicit part-local positions for ancestor or distal canonical rig bones spanned by this single rigid part (auto-interpolated when omitted).",
       "additionalProperties": { "$ref": "#/$defs/vec3" }
     },
     "materials": {

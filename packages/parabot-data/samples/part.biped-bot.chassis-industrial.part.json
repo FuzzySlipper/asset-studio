@@ -71,6 +71,7 @@
       "jointRadiusM": 0.045
     }
   },
+  "owningBoneLocal": [0, 0.26, -0.01],
   "passThroughBones": {
     "mixamorig:Spine": [0, 0.06, 0.0],
     "mixamorig:Spine1": [0, 0.16, -0.01]

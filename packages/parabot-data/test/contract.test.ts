@@ -58,6 +58,7 @@ interface FamilySlotDef {
   required: boolean;
   attachTo: string | null;
   bone: string;
+  definesBoneOrigin: boolean;
   passThroughBones?: string[];
   leafBone?: string;
   virtualRootBone?: string;
@@ -324,9 +325,14 @@ describe('@asset-studio/parabot-data Draft 2020-12 JSON Schemas', () => {
     expect(validateManifest(badSharedPack)).toBe(false);
 
     const bugManifest = readJson<ParabotManifestSample>(path.join(SAMPLES_DIR, 'hexapod-bug.manifest.json'));
-    const badExtAnim = cloneJson(bugManifest);
-    delete badExtAnim.animation.manifestUri;
-    expect(validateManifest(badExtAnim)).toBe(false);
+    const badExtAnimNoManifest = cloneJson(bugManifest);
+    delete badExtAnimNoManifest.animation.manifestUri;
+    expect(validateManifest(badExtAnimNoManifest)).toBe(false);
+
+    // external-manifest mode MUST also require clipPackUri (paracritter-manifest/1 has no GLB URI)
+    const badExtAnimNoClips = cloneJson(bugManifest);
+    delete badExtAnimNoClips.animation.clipPackUri;
+    expect(validateManifest(badExtAnimNoClips)).toBe(false);
   });
 });
 
@@ -376,12 +382,21 @@ describe('@asset-studio/parabot-data contract tables', () => {
         }
       }
 
-      // Validate slots & attachment resolution against family.sockets
+      // Validate slots, unique bone-origin ownership & attachment resolution against family.sockets
       const slotIds = Object.keys(fam.slots);
+      const boneDefiners = new Map<string, string>();
       let rootSlotCount = 0;
       for (const [slotId, slot] of Object.entries(fam.slots)) {
         expect(slotId).toMatch(SNAKE_ID_RE);
         expect(slotId).not.toContain('.');
+        expect(typeof slot.definesBoneOrigin).toBe('boolean');
+        if (slot.definesBoneOrigin) {
+          expect(
+            boneDefiners.has(slot.bone),
+            `Family ${familyId} bone "${slot.bone}" has conflicting bone-origin definers "${boneDefiners.get(slot.bone)}" and "${slotId}"`,
+          ).toBe(false);
+          boneDefiners.set(slot.bone, slotId);
+        }
         if (slot.attachTo === null) {
           rootSlotCount++;
         } else {
@@ -409,6 +424,15 @@ describe('@asset-studio/parabot-data contract tables', () => {
           expect(
             isKnownProfileBone(rigProfile!, b),
             `Family ${familyId} slot ${slotId} bone "${b}" must be known to rig profile "${rigProfile!.id}"`,
+          ).toBe(true);
+        }
+      }
+      // Every shared-bone slot (definesBoneOrigin === false) must inherit a bone defined by a structural slot
+      for (const [slotId, slot] of Object.entries(fam.slots)) {
+        if (!slot.definesBoneOrigin) {
+          expect(
+            boneDefiners.has(slot.bone),
+            `Family ${familyId} shared-bone slot "${slotId}" references bone "${slot.bone}" with no definesBoneOrigin:true slot`,
           ).toBe(true);
         }
       }
@@ -455,7 +479,7 @@ describe('@asset-studio/parabot-data contract tables', () => {
 
     for (const domain of ['robot', 'bug'] as const) {
       const seenLut = new Set<number>();
-      for (const [, z] of Object.entries(materialZonesDoc.domains[domain].zones)) {
+      for (const [zoneName, z] of Object.entries(materialZonesDoc.domains[domain].zones)) {
         expect(seenLut.has(z.lutIndex)).toBe(false);
         seenLut.add(z.lutIndex);
         expect(z.defaults.color).toMatch(HEX_COLOR_RE);
@@ -464,6 +488,12 @@ describe('@asset-studio/parabot-data contract tables', () => {
         expect(z.defaults.roughness).toBeLessThanOrEqual(1);
         expect(z.defaults.metalness).toBeGreaterThanOrEqual(0);
         expect(z.defaults.metalness).toBeLessThanOrEqual(1);
+        if (z.materialBucket === 'opaque') {
+          expect(z.defaults.emissive, `${domain}.${zoneName} opaque zone must have zero emission`).toBe('#000000');
+          expect(z.defaults.emissiveIntensity, `${domain}.${zoneName} opaque zone must have emissiveIntensity 0`).toBe(0);
+        } else {
+          expect(z.defaults.emissiveIntensity, `${domain}.${zoneName} emissive zone must have emissiveIntensity > 0`).toBeGreaterThan(0);
+        }
       }
     }
 
@@ -473,9 +503,14 @@ describe('@asset-studio/parabot-data contract tables', () => {
       expect(preset.wear).toBeLessThanOrEqual(1);
       const validZones = materialZonesDoc.domains[preset.domain].zones;
       for (const [zoneName, override] of Object.entries(preset.zones)) {
-        expect(validZones[zoneName]).toBeDefined();
+        const zoneDef = validZones[zoneName];
+        expect(zoneDef).toBeDefined();
         if (override.color) expect(override.color).toMatch(HEX_COLOR_RE);
         if (override.emissive) expect(override.emissive).toMatch(HEX_COLOR_RE);
+        if (zoneDef.materialBucket === 'opaque') {
+          expect(override.emissive, `preset ${presetId}.${zoneName} opaque override must not emit`).toBeUndefined();
+          expect(override.emissiveIntensity, `preset ${presetId}.${zoneName} opaque override must not emit`).toBeUndefined();
+        }
       }
     }
   });
@@ -680,18 +715,112 @@ describe('@asset-studio/parabot-data worked samples & semantic invariants', () =
     expect(cannonEntry).toBeDefined();
     // Multi-bucket under one partId (opaque housing + emissive plasma coil)
     expect(cannonEntry.slices.map((s) => s.materialBucket).sort()).toEqual(['emissive', 'opaque']);
-    // Authored stumpCap on cannon has matching elbow_r stump reveal
+    // Authored stumpCap on cannon has matching elbow_r stump reveal (2-slice opaque housing + emissive conduit glow)
     expect(cannonPart.damage.stumpCap).toBeDefined();
     expect(cannonEntry.damage?.revealStumpPartId).toBeDefined();
     const elbowStump = botManifest.parts.find((p) => p.partId === cannonEntry.damage!.revealStumpPartId)!;
     expect(elbowStump.name).toBe('stump_elbow_r');
     expect(elbowStump.socket).toBe('elbow_r');
     expect(elbowStump.bone).toBe('mixamorig:RightArm');
+    expect(elbowStump.slices.map((s) => s.materialBucket).sort()).toEqual(['emissive', 'opaque']);
     // Distal elbow joint cascades off with cannon; proximal elbow joint stays intact on RightArm
     const elbowProximal = botManifest.parts.find((p) => p.name === 'joint_elbow_r_proximal')!;
     const elbowDistal = botManifest.parts.find((p) => p.name === 'joint_elbow_r_distal')!;
     expect(cannonEntry.damage!.cascadePartIds).toContain(elbowDistal.partId);
     expect(cannonEntry.damage!.cascadePartIds).not.toContain(elbowProximal.partId);
+
+    // 10. Verify pre-event debris membership vs post-event visMask clearing across BOTH detach orders (R11940-10)
+    const getBit = (mask: [number, number], id: number): boolean =>
+      id < 32 ? ((mask[0] >>> id) & 1) === 1 : ((mask[1] >>> (id - 32)) & 1) === 1;
+    const setBit = (mask: [number, number], id: number, on: boolean): [number, number] => {
+      const next: [number, number] = [mask[0], mask[1]];
+      if (id < 32) {
+        next[0] = (on ? (next[0] | (1 << id)) : (next[0] & ~(1 << id))) >>> 0;
+      } else {
+        const b = id - 32;
+        next[1] = (on ? (next[1] | (1 << b)) : (next[1] & ~(1 << b))) >>> 0;
+      }
+      return next;
+    };
+    const applyDetach = (
+      manifest: ParabotManifestSample,
+      preMask: [number, number],
+      partId: number,
+    ): { debrisPartIds: number[]; postMask: [number, number] } => {
+      const entry = manifest.parts.find((p) => p.partId === partId)!;
+      if (!getBit(preMask, partId) || !entry.damage?.detachable) {
+        return { debrisPartIds: [], postMask: preMask };
+      }
+      const debrisPartIds = [partId, ...entry.damage.cascadePartIds.filter((cid) => getBit(preMask, cid))];
+      let postMask = setBit(preMask, partId, false);
+      for (const cid of entry.damage.cascadePartIds) {
+        postMask = setBit(postMask, cid, false);
+      }
+      if (entry.damage.revealStumpPartId !== undefined) {
+        postMask = setBit(postMask, entry.damage.revealStumpPartId, true);
+      }
+      return { debrisPartIds, postMask };
+    };
+
+    const shoulderPart = botManifest.parts.find((p) => p.name === 'part_arm_upper_r')!;
+    const shoulderStump = botManifest.parts.find((p) => p.name === 'stump_shoulder_r')!;
+    const pauldronR = botManifest.parts.find((p) => p.name === 'armor_pauldron_r')!;
+
+    // Order A: Intact shoulder detach -> excludes hidden stump_elbow_r (22), reveals stump_shoulder_r (21)
+    const orderA = applyDetach(botManifest, botManifest.crowd.initialVisMask, shoulderPart.partId);
+    expect(orderA.debrisPartIds.sort((a, b) => a - b)).toEqual(
+      [shoulderPart.partId, cannonEntry.partId, pauldronR.partId, elbowProximal.partId, elbowDistal.partId].sort(
+        (a, b) => a - b,
+      ),
+    );
+    expect(orderA.debrisPartIds).not.toContain(elbowStump.partId);
+    expect(getBit(orderA.postMask, shoulderStump.partId)).toBe(true);
+    expect(getBit(orderA.postMask, elbowStump.partId)).toBe(false);
+
+    // Order B: Cannon detach first, then shoulder detach -> excludes already-detached cannon & distal joint, includes revealed stump_elbow_r
+    const step1 = applyDetach(botManifest, botManifest.crowd.initialVisMask, cannonEntry.partId);
+    expect(step1.debrisPartIds.sort((a, b) => a - b)).toEqual(
+      [cannonEntry.partId, elbowDistal.partId].sort((a, b) => a - b),
+    );
+    expect(getBit(step1.postMask, elbowStump.partId)).toBe(true);
+    expect(getBit(step1.postMask, elbowProximal.partId)).toBe(true);
+
+    const step2 = applyDetach(botManifest, step1.postMask, shoulderPart.partId);
+    expect(step2.debrisPartIds.sort((a, b) => a - b)).toEqual(
+      [shoulderPart.partId, pauldronR.partId, elbowProximal.partId, elbowStump.partId].sort((a, b) => a - b),
+    );
+    expect(step2.debrisPartIds).not.toContain(cannonEntry.partId);
+    expect(step2.debrisPartIds).not.toContain(elbowDistal.partId);
+    expect(getBit(step2.postMask, shoulderStump.partId)).toBe(true);
+    expect(getBit(step2.postMask, elbowStump.partId)).toBe(false);
+
+    // 11. Verify single canonical Spine2 bind position on worked biped-bot chassis (R11940-11)
+    const chassisPart = readJson<{
+      owningBoneLocal: [number, number, number];
+      passThroughBones: Record<string, [number, number, number]>;
+    }>(path.join(SAMPLES_DIR, 'part.biped-bot.chassis-industrial.part.json'));
+    const waistWorld = botManifest.sockets.waist.worldPosition;
+    const spineWorldY = waistWorld[1] + chassisPart.passThroughBones['mixamorig:Spine'][1];
+    const spine1WorldY = waistWorld[1] + chassisPart.passThroughBones['mixamorig:Spine1'][1];
+    const spine2World = [
+      waistWorld[0] + chassisPart.owningBoneLocal[0],
+      waistWorld[1] + chassisPart.owningBoneLocal[1],
+      waistWorld[2] + chassisPart.owningBoneLocal[2],
+    ];
+    // Monotonic upward spine chain: waist < Spine < Spine1 < Spine2 < neck
+    expect(waistWorld[1]).toBeLessThan(spineWorldY);
+    expect(spineWorldY).toBeLessThan(spine1WorldY);
+    expect(spine1WorldY).toBeLessThan(spine2World[1]);
+    expect(spine2World[1]).toBeLessThan(botManifest.sockets.neck.worldPosition[1]);
+
+    // Every Spine2-owned socket in biped-bot.manifest.json derives from that ONE Spine2 bind frame
+    for (const sockName of ['neck', 'shoulder_l', 'shoulder_r', 'armor_chest_front'] as const) {
+      const s = botManifest.sockets[sockName];
+      expect(s.bone).toBe('mixamorig:Spine2');
+      for (let axis = 0; axis < 3; axis++) {
+        expect(Math.abs(spine2World[axis] + s.localOffset[axis] - s.worldPosition[axis])).toBeLessThan(1e-6);
+      }
+    }
   });
 
   it('verifies exact debris vertex and collider alignment on a rotated bind bone and posed frame', () => {
