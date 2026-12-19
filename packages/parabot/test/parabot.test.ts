@@ -21,6 +21,7 @@ import {
 } from '@asset-studio/motion';
 import { buildProcMesh, exportProcMeshGLB } from '@asset-studio/proc-mesh';
 import {
+  applyParabotPelvisBias,
   assembleParabot,
   bindClipToParabot,
   buildBuiltinClipsForParabot,
@@ -28,11 +29,14 @@ import {
   buildTwoHalfJointGeometry,
   createDefaultRecipe,
   exportParabotGLB,
+  getAuthoredParabotClipPack,
   getBundledClipPackGlb,
   loadAllStarterKits,
   loadBundledStarterKits,
   loadStarterKit,
+  mirrorParabotClipX,
   PARABOT_JOINT_STYLE_IDS,
+  resolveParabotLocomotionState,
   parseGlbBinary,
   randomizeRecipe,
   validateParabotGlb,
@@ -167,6 +171,8 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
         packBuf.buffer.slice(packBuf.byteOffset, packBuf.byteOffset + packBuf.byteLength),
       );
       expect(loadedPack.animations.map((c) => c.name).sort()).toEqual([
+        'Crawl',
+        'Limp',
         'Point',
         'Standing-Idle',
         'Walk',
@@ -246,7 +252,14 @@ describe('@asset-studio/parabot — Starter Kits, Assembly, Export, Animation & 
       const audit = report.motionAudit as AuditGlbReport;
       expect(audit.ok).toBe(true);
       expect(audit.joints.missingJoints).toEqual([]);
-      expect(audit.clips.map((c) => c.name).sort()).toEqual(['Point', 'Standing-Idle', 'Walk', 'Wave']);
+      expect(audit.clips.map((c) => c.name).sort()).toEqual([
+        'Crawl',
+        'Limp',
+        'Point',
+        'Standing-Idle',
+        'Walk',
+        'Wave',
+      ]);
 
       // Verify split export preserves BOTH opaque AND emissive materials on multi-bucket forearm-cannon-r
       // and emits accurate non-stale slice mesh names!
@@ -1180,9 +1193,24 @@ def BUILD():
           expect(['Idle_Breathing', 'Walk_Cycle', 'Wave_Greeting', 'Jump_Hop', 'Combat_Strike']).not.toContain(c.name);
         }
         if (family === 'biped-bot') {
-          expect(clips.map((c) => c.name).sort()).toEqual(['Point', 'Standing-Idle', 'Walk', 'Wave']);
+          expect(clips.map((c) => c.name).sort()).toEqual([
+            'Crawl',
+            'Limp',
+            'Point',
+            'Standing-Idle',
+            'Walk',
+            'Wave',
+          ]);
         } else {
-          expect(clips.map((c) => c.name).sort()).toEqual(['Bite', 'Idle', 'Threat', 'Walk']);
+          expect(clips.map((c) => c.name).sort()).toEqual([
+            'Bite',
+            'Crawl',
+            'Drag_Rear',
+            'Idle',
+            'Limp',
+            'Threat',
+            'Walk',
+          ]);
           // Regression guard: ensure Mesh2Motion spider clips actually articulate all 6 hexapod legs
           // with realistic grounded pelvis bob (not stiff legs + huge pelvis warp).
           const walkClip = clips.find((c) => c.name === 'Walk')!;
@@ -1389,6 +1417,159 @@ def BUILD():
       const outJsonText = JSON.stringify(outParsed.json);
       expect(outJsonText).not.toContain('__parabotAuthoredTextures');
       const report = await validateParabotGlb(exported.glb, { runMotionAudit: false });
+      expect(report.ok).toBe(true);
+    } finally {
+      bot.dispose();
+    }
+  });
+
+  it('resolveParabotLocomotionState, applyParabotPelvisBias, and mirrorParabotClipX map missing limbs into crowd-friendly buckets without runtime IK', async () => {
+    // 1. Biped-bot bucket progression
+    expect(resolveParabotLocomotionState('biped-bot', [])).toMatchObject({
+      bucket: 'normal',
+      clipName: 'Walk',
+      mirrorX: false,
+      speedScale: 1,
+      survivingLegs: 2,
+      canMove: true,
+    });
+    expect(resolveParabotLocomotionState('biped-bot', ['arm_upper_l'])).toMatchObject({
+      bucket: 'normal',
+      clipName: 'Walk',
+      survivingLegs: 2,
+    });
+    expect(resolveParabotLocomotionState('biped-bot', ['leg_lower_l'])).toMatchObject({
+      bucket: 'limp_l',
+      clipName: 'Limp',
+      mirrorX: false,
+      survivingLegs: 1,
+      canMove: true,
+    });
+    expect(resolveParabotLocomotionState('biped-bot', ['leg_upper_r'])).toMatchObject({
+      bucket: 'limp_r',
+      clipName: 'Limp',
+      mirrorX: true,
+      survivingLegs: 1,
+      canMove: true,
+    });
+    expect(
+      resolveParabotLocomotionState('biped-bot', ['leg_upper_r'], { bipedOneLegMode: 'crawl' }),
+    ).toMatchObject({
+      bucket: 'crawl',
+      clipName: 'Crawl',
+      mirrorX: false,
+    });
+    expect(resolveParabotLocomotionState('biped-bot', ['leg_upper_l', 'leg_upper_r'])).toMatchObject({
+      bucket: 'crawl',
+      clipName: 'Crawl',
+      survivingLegs: 0,
+      canMove: true,
+    });
+    expect(
+      resolveParabotLocomotionState('biped-bot', ['leg_upper_l', 'leg_upper_r', 'arm_upper_l', 'arm_upper_r']),
+    ).toMatchObject({
+      bucket: 'immobile',
+      speedScale: 0,
+      canMove: false,
+    });
+
+    // 2. Hexapod-bug bucket progression & 2D support-vector pelvis tilt
+    const hexIntact = resolveParabotLocomotionState('hexapod-bug', []);
+    expect(hexIntact).toMatchObject({ bucket: 'normal', clipName: 'Walk', speedScale: 1, survivingLegs: 6 });
+
+    // Losing 1 front-left leg keeps Walk but drops speed & leans toward (+X left, +Z front)
+    const hexMissingFL = resolveParabotLocomotionState('hexapod-bug', ['leg_01_upper_l']);
+    expect(hexMissingFL.bucket).toBe('normal');
+    expect(hexMissingFL.clipName).toBe('Walk');
+    expect(hexMissingFL.speedScale).toBeLessThan(1);
+    expect(hexMissingFL.pelvisRollRad).toBeLessThan(0); // negative Z roll drops +X left side
+    expect(hexMissingFL.pelvisPitchRad).toBeGreaterThan(0); // positive X pitch drops +Z nose
+    expect(hexMissingFL.pelvisDropM).toBeLessThan(0);
+
+    // Losing 2 left legs -> Limp (left-crippled); losing 2 right legs -> Limp mirrored across X
+    expect(resolveParabotLocomotionState('hexapod-bug', ['leg_01_upper_l', 'leg_02_lower_l'])).toMatchObject({
+      bucket: 'limp_l',
+      clipName: 'Limp',
+      mirrorX: false,
+      survivingLegs: 4,
+    });
+    expect(resolveParabotLocomotionState('hexapod-bug', ['leg_01_upper_r', 'leg_02_upper_r'])).toMatchObject({
+      bucket: 'limp_r',
+      clipName: 'Limp',
+      mirrorX: true,
+      survivingLegs: 4,
+    });
+
+    // Losing both rear legs -> Drag_Rear
+    expect(resolveParabotLocomotionState('hexapod-bug', ['leg_03_upper_l', 'leg_03_upper_r'])).toMatchObject({
+      bucket: 'drag_rear',
+      clipName: 'Drag_Rear',
+      survivingLegs: 4,
+    });
+
+    // Losing both front legs -> scuttle_frontless (Walk pitched nose-down)
+    const hexFrontless = resolveParabotLocomotionState('hexapod-bug', ['leg_01_upper_l', 'leg_01_upper_r']);
+    expect(hexFrontless).toMatchObject({ bucket: 'scuttle_frontless', clipName: 'Walk', survivingLegs: 4 });
+    expect(hexFrontless.pelvisPitchRad).toBeGreaterThan(0.1);
+
+    // Losing an entire side (3 legs on left) or leaving <=2 legs -> Crawl
+    expect(
+      resolveParabotLocomotionState('hexapod-bug', ['leg_01_upper_l', 'leg_02_upper_l', 'leg_03_upper_l']),
+    ).toMatchObject({ bucket: 'crawl', clipName: 'Crawl', survivingLegs: 3, canMove: true });
+    expect(
+      resolveParabotLocomotionState('hexapod-bug', [
+        'leg_01_upper_l',
+        'leg_01_upper_r',
+        'leg_02_upper_l',
+        'leg_02_upper_r',
+      ]),
+    ).toMatchObject({ bucket: 'crawl', clipName: 'Crawl', survivingLegs: 2, canMove: true });
+
+    // Losing all 6 legs + both forelimbs -> immobile
+    expect(
+      resolveParabotLocomotionState('hexapod-bug', [
+        'leg_01_upper_l', 'leg_01_upper_r',
+        'leg_02_upper_l', 'leg_02_upper_r',
+        'leg_03_upper_l', 'leg_03_upper_r',
+        'forelimb_l', 'forelimb_r',
+      ]),
+    ).toMatchObject({ bucket: 'immobile', speedScale: 0, canMove: false });
+
+    // 3. applyParabotPelvisBias & mirrorParabotClipX end-to-end on live assembled hexapod & biped
+    const catalog = loadBundledStarterKits();
+    const bug = await assembleParabot(createDefaultRecipe('hexapod-bug', catalog, { id: 'loco-bug' }), catalog);
+    try {
+      const pelvis = bug.bones.find((b) => b.name === 'pelvis')!;
+      const beforeY = pelvis.position.y;
+      const beforeQ = pelvis.quaternion.clone();
+      applyParabotPelvisBias(bug, hexMissingFL);
+      expect(pelvis.position.y).toBeCloseTo(beforeY + hexMissingFL.pelvisDropM, 4);
+      expect(pelvis.quaternion.angleTo(beforeQ)).toBeGreaterThan(0.05);
+      bug.skeleton.pose();
+      bug.root.updateMatrixWorld(true);
+
+      // Mirror hexapod Limp (limp_l -> Limp_R) and verify clean motion audit!
+      const hexPack = await getAuthoredParabotClipPack('hexapod-bug');
+      const rawLimp = hexPack.clips.find((c) => c.name === 'Limp')!;
+      const mirroredLimp = mirrorParabotClipX(rawLimp, { name: 'Limp_R' });
+      expect(mirroredLimp.tracks.some((t) => t.name === 'leg_01_femur_r.quaternion')).toBe(true);
+      const boundMirrored = bindClipToParabot(bug, mirroredLimp, { sourceRestRootY: hexPack.restRootY });
+      const exported = await exportParabotGLB(bug, { exportMode: 'merged', animations: [boundMirrored] });
+      const report = await validateParabotGlb(exported.glb, { runMotionAudit: true });
+      expect(report.ok).toBe(true);
+    } finally {
+      bug.dispose();
+    }
+
+    const bot = await assembleParabot(createDefaultRecipe('biped-bot', catalog, { id: 'loco-bot' }), catalog);
+    try {
+      const botPack = await getAuthoredParabotClipPack('biped-bot');
+      const rawLimp = botPack.clips.find((c) => c.name === 'Limp')!;
+      const mirroredLimp = mirrorParabotClipX(rawLimp, { name: 'Limp_R' });
+      expect(mirroredLimp.tracks.some((t) => t.name.includes('RightUpLeg'))).toBe(true);
+      const boundMirrored = bindClipToParabot(bot, mirroredLimp, { sourceRestRootY: botPack.restRootY });
+      const exported = await exportParabotGLB(bot, { exportMode: 'merged', animations: [boundMirrored] });
+      const report = await validateParabotGlb(exported.glb, { runMotionAudit: true });
       expect(report.ok).toBe(true);
     } finally {
       bot.dispose();

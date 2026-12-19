@@ -141,7 +141,7 @@ function inferLoops(clipName: string, override?: boolean): boolean {
 }
 
 function inferIsLocomotion(clipName: string): boolean {
-  return /walk|trot|canter|gallop|run|sneak|stalk|crawl|stride|slither/i.test(clipName);
+  return /walk|trot|canter|gallop|run|sneak|stalk|crawl|stride|slither|limp|hobble|drag|scuttle/i.test(clipName);
 }
 
 function resolveChainRuleTarget(

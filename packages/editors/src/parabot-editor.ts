@@ -2,23 +2,29 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { dispatchStudioEvent, type CameraState, type ViewportHandle } from '@asset-studio/viewer-core';
 import {
+  applyParabotPelvisBias,
   assembleParabot,
+  bindClipToParabot,
   buildBuiltinClipsForParabot,
   createDefaultRecipe,
   exportParabotGLB,
+  getAuthoredParabotClipPack,
   getFamilySpec,
   listFamilies,
   listJointStyles,
   listPalettePresets,
   loadBundledStarterKits,
   loadKitFromUrl,
+  mirrorParabotClipX,
   PartCatalog,
   randomizeRecipe,
+  resolveParabotLocomotionState,
   type ParabotCollider,
   type ParabotDebrisPiece,
   type ParabotDetachResult,
   type ParabotFamilyId,
   type ParabotJointStyleId,
+  type ParabotLocomotionState,
   type ParabotManifestPart,
   type ParabotModel,
   type ParabotPartDef,
@@ -291,6 +297,8 @@ export function mountParabotEditor(
   let mixer: THREE.AnimationMixer | null = null;
   let availableClips: THREE.AnimationClip[] = [];
   let activeClipName: string | null = null;
+  let activeClipMirrored = false;
+  let currentLocomotion: ParabotLocomotionState | null = null;
   let activeAction: THREE.AnimationAction | null = null;
   let isPlaying = true;
   let playbackSpeed = 1.0;
@@ -569,6 +577,12 @@ export function mountParabotEditor(
     if (detachedCount > 0) {
       badges.push(`<span class="as-pb-badge warn">Detached: ${detachedCount}</span>`);
     }
+    if (currentLocomotion && (detachedCount > 0 || currentLocomotion.bucket !== 'normal')) {
+      const mirrorTag = currentLocomotion.mirrorX ? ' [mirror]' : '';
+      badges.push(
+        `<span class="as-pb-badge">Gait: ${escapeHtml(currentLocomotion.bucket)} · ${escapeHtml(currentLocomotion.clipName)}${mirrorTag} (${Math.round(currentLocomotion.speedScale * 100)}%)</span>`,
+      );
+    }
     for (const wp of exposedWps) {
       badges.push(`<span class="as-pb-badge danger">WEAKPOINT EXPOSED: ${escapeHtml(wp.id)} (${wp.damageMultiplier}×)</span>`);
     }
@@ -596,8 +610,12 @@ export function mountParabotEditor(
     }
   }
 
-  async function applyClipSelection(clipName: string | null): Promise<void> {
+  async function applyClipSelection(
+    clipName: string | null,
+    clipOpts?: { mirrorX?: boolean; speedMultiplier?: number },
+  ): Promise<void> {
     activeClipName = clipName || null;
+    activeClipMirrored = Boolean(clipOpts?.mirrorX);
     if (!currentModel) return;
     if (mixer) {
       mixer.stopAllAction();
@@ -612,16 +630,54 @@ export function mountParabotEditor(
     }
     await ensureClipsLoaded();
     if (!currentModel) return;
-    const clip = availableClips.find((c) => c.name === activeClipName);
+    let clip: THREE.AnimationClip | undefined;
+    if (activeClipMirrored) {
+      const pack = await getAuthoredParabotClipPack(currentModel.family);
+      const raw = pack.clips.find((c) => c.name === activeClipName);
+      if (raw) {
+        clip = bindClipToParabot(
+          currentModel,
+          mirrorParabotClipX(raw, { name: `${raw.name}_R` }),
+          { sourceRestRootY: pack.restRootY },
+        );
+      }
+    }
+    if (!clip) {
+      clip = availableClips.find((c) => c.name === activeClipName);
+    }
     if (!clip) return;
     if (!mixer) mixer = new THREE.AnimationMixer(currentModel.root);
     activeAction = mixer.clipAction(clip);
     activeAction.reset();
-    activeAction.timeScale = playbackSpeed;
+    activeAction.timeScale = playbackSpeed * (clipOpts?.speedMultiplier ?? 1);
     activeAction.play();
     isPlaying = true;
     syncQuickClipSelect();
     if (activeTab === 'motion') renderPanel();
+  }
+
+  function recomputeDamageLocomotion(autoSwitchClip: boolean): void {
+    if (!currentModel) {
+      currentLocomotion = null;
+      return;
+    }
+    const detachedSlots = currentModel.manifest.parts
+      .filter((p) => p.initialVisible && !currentModel!.isPartVisible(p.partId))
+      .map((p) => p.slot);
+    currentLocomotion = resolveParabotLocomotionState(currentModel.family, detachedSlots);
+    const isPlayingLocomotion =
+      activeClipName !== null && /^(Walk|Limp|Drag_Rear|Crawl|Standing-Idle|Idle)$/i.test(activeClipName);
+    if (autoSwitchClip && isPlaying && isPlayingLocomotion) {
+      const desired = currentLocomotion.clipName;
+      if (activeClipName !== desired || activeClipMirrored !== currentLocomotion.mirrorX) {
+        void applyClipSelection(desired, {
+          mirrorX: currentLocomotion.mirrorX,
+          speedMultiplier: currentLocomotion.canMove ? currentLocomotion.speedScale : 1,
+        });
+      } else if (activeAction) {
+        activeAction.timeScale = playbackSpeed * (currentLocomotion.canMove ? currentLocomotion.speedScale : 1);
+      }
+    }
   }
 
   async function rebuildModel(opts?: { refitCamera?: boolean }): Promise<void> {
@@ -728,6 +784,7 @@ export function mountParabotEditor(
     }
     lastDetachSummary = bits.join(' · ');
 
+    recomputeDamageLocomotion(true);
     updateHud();
     updateColliderOverlayTransforms();
     if (activeTab === 'damage') renderPanel();
@@ -748,6 +805,7 @@ export function mountParabotEditor(
       currentModel.repairAll();
     }
     lastDetachSummary = 'All parts repaired and weakpoint armor restored.';
+    recomputeDamageLocomotion(true);
     updateHud();
     updateColliderOverlayTransforms();
     if (activeTab === 'damage') renderPanel();
@@ -984,9 +1042,13 @@ export function mountParabotEditor(
       .map((p) => `<span class="as-pb-stump-pill">${escapeHtml(p.slot)}</span>`)
       .join(' ');
 
+    const loco = currentLocomotion ?? resolveParabotLocomotionState(currentModel.family, []);
+    const locoSummary = `${loco.bucket} → ${loco.clipName}${loco.mirrorX ? ' (mirrored)' : ''} · ${Math.round(loco.speedScale * 100)}% speed (${loco.survivingLegs}/${loco.totalLegs} legs)`;
+
     return `
       <div class="as-pb-section">
         <div class="as-pb-meta-note">${escapeHtml(lastDetachSummary)}</div>
+        <div class="as-pb-meta-note" style="margin-top:4px;opacity:0.9"><strong>Locomotion:</strong> ${escapeHtml(locoSummary)}</div>
         <div class="as-pb-inline-row" style="margin-top:6px">
           <button type="button" class="as-ed-btn ${damageMode ? 'active' : ''}" data-act="toggle-damage-panel">💥 ${damageMode ? 'Damage Click ON' : 'Enable Damage Click'}</button>
           <button type="button" class="as-ed-btn" data-act="repair-panel">Repair All</button>
@@ -1363,6 +1425,13 @@ export function mountParabotEditor(
 
     if (mixer && isPlaying && activeClipName) {
       mixer.update(dt);
+      if (
+        currentModel &&
+        currentLocomotion &&
+        /^(Walk|Limp|Drag_Rear|Crawl)$/i.test(activeClipName)
+      ) {
+        applyParabotPelvisBias(currentModel, currentLocomotion);
+      }
       const scrub = panelEl.querySelector<HTMLInputElement>('[data-role="clip-scrub"]');
       if (scrub && activeAction) {
         const dur = Math.max(1e-4, activeAction.getClip().duration);

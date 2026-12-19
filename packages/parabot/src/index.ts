@@ -7,5 +7,6 @@ export * from './browser-kits.js';
 export * from './recipes.js';
 export * from './assembler.js';
 export * from './clips.js';
+export * from './locomotion.js';
 export * from './export.js';
 export * from './validate.js';

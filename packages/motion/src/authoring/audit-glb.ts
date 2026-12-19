@@ -1064,7 +1064,9 @@ export async function auditGlbAnimation(
     }
 
     if (profile.expectedRest.hipsMotionBoundsM && Number.isFinite(hipsMinY)) {
-      const [loM, hiM] = profile.expectedRest.hipsMotionBoundsM;
+      const [baseLoM, hiM] = profile.expectedRest.hipsMotionBoundsM;
+      const isLowFloorAction = /crawl|prone|lie|lay|sleep|die|death|fall|knockdown|sit|kneel|crouch/i.test(clip.name);
+      const loM = isLowFloorAction ? Math.min(baseLoM, 0.05) : baseLoM;
       if (hipsMinY < loM || hipsMaxY > hiM) {
         issues.push({
           severity: 'error',

@@ -79,8 +79,8 @@ func TestParabotCLIListAssembleExportValidate(t *testing.T) {
 		t.Fatalf("parse export-glb json: %v\n%s", err, string(out))
 	}
 	clips, _ := expRes["clipNames"].([]any)
-	if len(clips) != 4 {
-		t.Fatalf("expected 4 builtin Motion Builder biped-bot clips, got %v", clips)
+	if len(clips) != 6 {
+		t.Fatalf("expected 6 builtin biped-bot clips (Standing-Idle, Walk, Wave, Point, Limp, Crawl), got %v", clips)
 	}
 
 	// 4. studio parabot validate <anim.glb> --rig mixamo-22 --motion-audit --json
