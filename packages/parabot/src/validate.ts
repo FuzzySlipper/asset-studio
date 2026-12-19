@@ -758,12 +758,33 @@ async function runCoreValidation(params: {
       err('HEADLESS_MISSING_EYE_MIDPOINT', 'Headless Parabot manifest must record a finite eyeMidpoint [x, y, z]');
     }
     const headBoneNames = new Set(['mixamorig:head', 'mixamorig:neck', 'head', 'head_tip', 'neck']);
+    const isHeadSocketName = (s: string) => /^(head|neck)($|[_-])/.test(s.toLowerCase());
     for (const p of manifest.parts) {
-      if (headBoneNames.has(p.bone.toLowerCase()) || /^(head|neck)($|[_-])/.test(p.slot.toLowerCase())) {
+      if (
+        headBoneNames.has(p.bone.toLowerCase()) ||
+        isHeadSocketName(p.slot) ||
+        (p.socket && isHeadSocketName(p.socket))
+      ) {
         err(
           'HEADLESS_HEAD_PART_PRESENT',
-          `Headless Parabot must not contain head/neck part "${p.slot}" (bone "${p.bone}")`,
-          { partId: p.partId },
+          `Headless Parabot must not contain head/neck part "${p.slot}" (bone "${p.bone}"${p.socket ? `, socket "${p.socket}"` : ''})`,
+          { partId: p.partId, ...(p.socket ? { socket: p.socket } : {}) },
+        );
+      }
+      for (const sock of p.foldedJoints?.proximalSockets ?? []) {
+        if (isHeadSocketName(sock)) {
+          err(
+            'HEADLESS_HEAD_JOINT_PRESENT',
+            `Headless Parabot part "${p.slot}" must not retain folded head/neck proximal joint on socket "${sock}"`,
+            { partId: p.partId, socket: sock },
+          );
+        }
+      }
+      if (p.foldedJoints?.distalSocket && isHeadSocketName(p.foldedJoints.distalSocket)) {
+        err(
+          'HEADLESS_HEAD_JOINT_PRESENT',
+          `Headless Parabot part "${p.slot}" must not retain folded head/neck distal joint on socket "${p.foldedJoints.distalSocket}"`,
+          { partId: p.partId, socket: p.foldedJoints.distalSocket },
         );
       }
     }

@@ -1582,52 +1582,15 @@ def BUILD():
     const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'fps-marine-bot' });
     const validateSchema = await loadSchemaValidator('parabot-manifest.schema.json');
 
-    // 1. Full-body bot records eyeMidpoint + firstPerson.headPartIds + headVisMask and toggles setHeadless live
-    const fullBot = await assembleParabot(recipe, catalog);
-    try {
-      expect(fullBot.headless).toBe(false);
-      expect(fullBot.eyeMidpoint).toHaveLength(3);
-      expect(fullBot.eyeMidpoint[1]).toBeGreaterThan(1.4);
-      expect(fullBot.eyeMidpoint[1]).toBeLessThan(1.9);
-      expect(fullBot.headPartIds.length).toBeGreaterThanOrEqual(1);
-      expect(fullBot.manifest.firstPerson?.headPartIds).toEqual(fullBot.headPartIds);
-      expect(validateSchema(fullBot.manifest)).toBe(true);
-
-      const headPid = fullBot.headPartIds[0];
-      expect(fullBot.isPartVisible(headPid)).toBe(true);
-      fullBot.setHeadless(true);
-      expect(fullBot.headless).toBe(true);
-      expect(fullBot.isPartVisible(headPid)).toBe(false);
-      fullBot.setHeadless(false);
-      expect(fullBot.headless).toBe(false);
-      expect(fullBot.isPartVisible(headPid)).toBe(true);
-
-      // Export-time headless stripping on a full-body model (merged & split) produces zero head triangles
-      for (const exportMode of ['merged', 'split'] as const) {
-        const exp = await exportParabotGLB(fullBot, { exportMode, headless: true });
-        expect(exp.manifest.headless).toBe(true);
-        expect(exp.manifest.eyeMidpoint).toEqual(fullBot.eyeMidpoint);
-        expect(exp.manifest.firstPerson?.headPartIds).toEqual([]);
-        expect(validateSchema(exp.manifest)).toBe(true);
-        const parsed = parseGlbBinary(exp.glb);
-        const extras = (parsed.json.asset as { extras?: Record<string, unknown> })?.extras;
-        expect(extras?.headless).toBe(true);
-        expect(extras?.eyeMidpoint).toEqual(fullBot.eyeMidpoint);
-        const rep = await validateParabotGlb(exp.glb, { runMotionAudit: false });
-        expect(rep.ok, `export-time headless (${exportMode}): ${JSON.stringify(rep.issues)}`).toBe(true);
-      }
-    } finally {
-      fullBot.dispose();
-    }
-
-    // 2. Assembly-time headless bot strips head/neck parts while keeping full mixamo-22 armature & FPS weapon clips
+    // 1. Assembly-time headless bot strips head/neck parts while keeping full mixamo-22 armature & FPS weapon clips
+    let headlessAssembledTriCount = 0;
     const headlessBot = await assembleParabot(recipe, catalog, { headless: true });
     try {
       expect(headlessBot.headless).toBe(true);
       expect(headlessBot.bones.length).toBe(22);
       expect(headlessBot.boneByName.has('mixamorig:Head')).toBe(true);
       expect(headlessBot.boneByName.has('mixamorig:RightHand')).toBe(true);
-      expect(headlessBot.manifest.parts.some((p) => p.slot === 'head' || p.bone === 'mixamorig:Head')).toBe(false);
+      expect(headlessBot.manifest.parts.some((p) => p.slot === 'head' || p.bone === 'mixamorig:Head' || p.socket === 'neck')).toBe(false);
       expect(headlessBot.manifest.eyeMidpoint).toBeDefined();
 
       const fpsClips = await buildFpsClipsForParabot(headlessBot);
@@ -1645,11 +1608,103 @@ def BUILD():
         exportMode: 'merged',
         animations: fpsClips,
       });
+      headlessAssembledTriCount = exported.triangleCount;
       expect(validateSchema(exported.manifest)).toBe(true);
       const report = await validateParabotGlb(exported.glb, { runMotionAudit: true });
       expect(report.ok, `headless FPS animated GLB: ${JSON.stringify(report.issues)}`).toBe(true);
     } finally {
       headlessBot.dispose();
+    }
+
+    // 2. Full-body bot (default folded-into-owner joints) isolates neck collar for R11960-1 and
+    // layers FPS perspective mask over structural damage state for R11960-2
+    const fullBot = await assembleParabot(recipe, catalog);
+    try {
+      expect(fullBot.headless).toBe(false);
+      expect(fullBot.manifest.crowd.jointRepresentation).toBe('folded-into-owner');
+      expect(fullBot.eyeMidpoint).toHaveLength(3);
+      expect(fullBot.eyeMidpoint[1]).toBeGreaterThan(1.4);
+      expect(fullBot.eyeMidpoint[1]).toBeLessThan(1.9);
+      expect(validateSchema(fullBot.manifest)).toBe(true);
+      const fullValidation = await validateParabotModel(fullBot);
+      expect(fullValidation.ok, `full-body folded bot: ${JSON.stringify(fullValidation.issues)}`).toBe(true);
+
+      // R11960-1: neck proximal collar is isolated from chassis.foldedJoints and included in headPartIds/headVisMask
+      const chassisPart = fullBot.manifest.parts.find((p) => p.slot === 'chassis')!;
+      expect(chassisPart.foldedJoints?.proximalSockets ?? []).not.toContain('neck');
+      const headPart = fullBot.manifest.parts.find((p) => p.slot === 'head')!;
+      const neckCollarPart = fullBot.manifest.parts.find((p) => p.kind === 'joint_proximal' && p.socket === 'neck');
+      const neckStumpPart = fullBot.manifest.parts.find((p) => p.kind === 'stump' && p.socket === 'neck')!;
+      expect(neckCollarPart).toBeDefined();
+      expect(fullBot.headPartIds).toContain(headPart.partId);
+      expect(fullBot.headPartIds).toContain(neckCollarPart!.partId);
+      expect(fullBot.headPartIds).toContain(neckStumpPart.partId);
+      expect(fullBot.manifest.firstPerson?.headPartIds).toEqual(fullBot.headPartIds);
+
+      const maskHas = (mask: [number, number], pid: number) =>
+        pid < 32 ? ((mask[0] >>> pid) & 1) === 1 : ((mask[1] >>> (pid - 32)) & 1) === 1;
+      expect(maskHas(fullBot.manifest.firstPerson!.headVisMask, neckCollarPart!.partId)).toBe(true);
+
+      // Runtime toggle hides head + neck collar, then restores them cleanly on undamaged bot
+      expect(fullBot.isPartVisible(headPart.partId)).toBe(true);
+      expect(fullBot.isPartVisible(neckCollarPart!.partId)).toBe(true);
+      fullBot.setHeadless(true);
+      expect(fullBot.headless).toBe(true);
+      expect(fullBot.isPartVisible(headPart.partId)).toBe(false);
+      expect(fullBot.isPartVisible(neckCollarPart!.partId)).toBe(false);
+      fullBot.setHeadless(false);
+      expect(fullBot.headless).toBe(false);
+      expect(fullBot.isPartVisible(headPart.partId)).toBe(true);
+      expect(fullBot.isPartVisible(neckCollarPart!.partId)).toBe(true);
+
+      // R11960-1: Export-time headless stripping (merged & split) removes head + neck collar + neck stump
+      // with exact triangle parity against assembly-time headless and zero folded neck socket on chassis
+      for (const exportMode of ['merged', 'split'] as const) {
+        const exp = await exportParabotGLB(fullBot, { exportMode, headless: true });
+        expect(exp.manifest.headless).toBe(true);
+        expect(exp.manifest.eyeMidpoint).toEqual(fullBot.eyeMidpoint);
+        expect(exp.manifest.firstPerson?.headPartIds).toEqual([]);
+        expect(exp.triangleCount).toBe(headlessAssembledTriCount);
+        const expChassis = exp.manifest.parts.find((p) => p.slot === 'chassis')!;
+        expect(expChassis.foldedJoints?.proximalSockets ?? []).not.toContain('neck');
+        expect(exp.manifest.parts.some((p) => p.socket === 'neck')).toBe(false);
+        expect(validateSchema(exp.manifest)).toBe(true);
+        const parsed = parseGlbBinary(exp.glb);
+        const extras = (parsed.json.asset as { extras?: Record<string, unknown> })?.extras;
+        expect(extras?.headless).toBe(true);
+        expect(extras?.eyeMidpoint).toEqual(fullBot.eyeMidpoint);
+        const rep = await validateParabotGlb(exp.glb, { runMotionAudit: false });
+        expect(rep.ok, `export-time headless (${exportMode}): ${JSON.stringify(rep.issues)}`).toBe(true);
+      }
+
+      // R11960-2: Switching a damaged bot into and out of first person preserves detached head & exposed stump
+      const det = fullBot.detachPart('head');
+      expect(det.revealedStumpPartId).toBe(neckStumpPart.partId);
+      expect([fullBot.isPartVisible(headPart.partId), fullBot.isPartVisible(neckStumpPart.partId)]).toEqual([false, true]);
+      fullBot.setHeadless(true);
+      expect([
+        fullBot.isPartVisible(headPart.partId),
+        fullBot.isPartVisible(neckCollarPart!.partId),
+        fullBot.isPartVisible(neckStumpPart.partId),
+      ]).toEqual([false, false, false]);
+      fullBot.setHeadless(false);
+      expect([
+        fullBot.isPartVisible(headPart.partId),
+        fullBot.isPartVisible(neckCollarPart!.partId),
+        fullBot.isPartVisible(neckStumpPart.partId),
+      ]).toEqual([false, true, true]);
+
+      // Also verify detaching the head WHILE in first person works and reveals stump on third-person switch
+      fullBot.repairAll();
+      fullBot.setHeadless(true);
+      const detInFps = fullBot.detachPart('head');
+      expect(detInFps.debrisPartIds).toContain(headPart.partId);
+      expect(detInFps.revealedStumpPartId).toBe(neckStumpPart.partId);
+      expect(fullBot.isPartVisible(neckStumpPart.partId)).toBe(false);
+      fullBot.setHeadless(false);
+      expect([fullBot.isPartVisible(headPart.partId), fullBot.isPartVisible(neckStumpPart.partId)]).toEqual([false, true]);
+    } finally {
+      fullBot.dispose();
     }
   });
 });

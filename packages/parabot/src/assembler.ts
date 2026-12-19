@@ -395,7 +395,7 @@ export interface AssembleParabotOptions {
 export function isHeadlessParabotPart(slotName: string, boneName?: string, socketName?: string | null): boolean {
   const s = slotName.toLowerCase();
   if (s === 'head' || s === 'neck' || /^head[_-]|^helmet|^visor|^neck[_-]/.test(s)) return true;
-  if (socketName && socketName.toLowerCase() === 'neck') return true;
+  if (socketName && /^(head|neck)($|[_-])/.test(socketName.toLowerCase())) return true;
   if (boneName) {
     const b = boneName.toLowerCase();
     if (b === 'mixamorig:head' || b === 'mixamorig:neck' || b === 'head' || b === 'head_tip' || b === 'neck') {
@@ -987,12 +987,11 @@ export async function assembleParabot(
         }
       };
 
-      if (jointRep === 'folded-into-owner') {
-        emitHalf(twoHalf.proximal, parentRec.partId, parentRec, parentRec.bone);
-        emitHalf(twoHalf.distal, childRec.partId, childRec, childRec.bone);
-        parentRec.foldedProximalSockets.push(socketName);
-        childRec.foldedDistalSocket = socketName;
-      } else {
+      const splitProximalForHeadless =
+        isHeadlessParabotPart(childRec.slot, childRec.bone, socketName) &&
+        !isHeadlessParabotPart(parentRec.slot, parentRec.bone, parentRec.parentSocket);
+
+      const emitExplicitProximal = () => {
         const proxId = nextPartId();
         const proxRec: LogicalPartBuildRecord = {
           partId: proxId,
@@ -1016,6 +1015,22 @@ export async function assembleParabot(
         };
         emitHalf(twoHalf.proximal, proxId, proxRec, parentRec.bone);
         records.push(proxRec);
+      };
+
+      if (jointRep === 'folded-into-owner') {
+        if (splitProximalForHeadless) {
+          // Keep the chassis-side head/neck collar on its own logical partId so runtime
+          // firstPerson.headVisMask and export-time headless stripping remove it cleanly
+          // without affecting the chassis or leaving neck in chassis.foldedJoints.
+          emitExplicitProximal();
+        } else {
+          emitHalf(twoHalf.proximal, parentRec.partId, parentRec, parentRec.bone);
+          parentRec.foldedProximalSockets.push(socketName);
+        }
+        emitHalf(twoHalf.distal, childRec.partId, childRec, childRec.bone);
+        childRec.foldedDistalSocket = socketName;
+      } else {
+        emitExplicitProximal();
 
         const distId = nextPartId();
         const distRec: LogicalPartBuildRecord = {
@@ -1673,16 +1688,26 @@ export async function assembleParabot(
   }
 
   // 11. Live detach/repair state machine
-  const liveVisMask: [number, number] = [initialVisMask[0], initialVisMask[1]];
+  // Keep structural damage visibility (`damageVisMask`) separate from the first-person
+  // render overlay (`liveHeadless` masking out `headVisMask`) so toggling perspective
+  // preserves detached parts and exposed stumps without resurrection.
+  const damageVisMask: [number, number] = [initialVisMask[0], initialVisMask[1]];
+  let liveHeadless = headlessAssemble;
   const partById = new Map<number, ParabotManifestPart>(manifestParts.map((p) => [p.partId, p]));
 
+  const getEffectiveVisMask = (): [number, number] =>
+    liveHeadless
+      ? [(damageVisMask[0] & ~headVisMask[0]) >>> 0, (damageVisMask[1] & ~headVisMask[1]) >>> 0]
+      : [damageVisMask[0], damageVisMask[1]];
+
   const syncLiveMeshIndices = () => {
+    const effectiveVisMask = getEffectiveVisMask();
     for (const sm of skinnedMeshes) {
       const bData = bucketDataByMeshName.get(sm.name);
       if (!bData) continue;
       const activeIndices: number[] = [];
       for (const [pId, slice] of bData.partSlices.entries()) {
-        if (!getBit64(liveVisMask, pId)) continue;
+        if (!getBit64(effectiveVisMask, pId)) continue;
         for (let i = slice.indexStart; i < slice.indexStart + slice.indexCount; i++) {
           activeIndices.push(bData.indices[i]);
         }
@@ -1695,7 +1720,7 @@ export async function assembleParabot(
     }
     for (const sm of splitMeshes) {
       const meta = sm.userData.__parabotSplitMeta as { partId: number } | undefined;
-      if (meta) sm.visible = getBit64(liveVisMask, meta.partId);
+      if (meta) sm.visible = getBit64(effectiveVisMask, meta.partId);
     }
   };
 
@@ -1704,7 +1729,7 @@ export async function assembleParabot(
   const isWeakpointExposed = (weakpointId: string): boolean => {
     const wp = manifestWeakpoints.find((w) => w.id === weakpointId);
     if (!wp) return false;
-    return wp.protectedByPartIds.every((pid) => !getBit64(liveVisMask, pid));
+    return wp.protectedByPartIds.every((pid) => !getBit64(damageVisMask, pid));
   };
 
   const extractDebrisCluster = (
@@ -1840,14 +1865,14 @@ export async function assembleParabot(
     if (!target.damage?.detachable) {
       throw new Error(`Part "${target.slot}" (partId=${target.partId}) is not detachable`);
     }
-    if (!getBit64(liveVisMask, target.partId)) {
+    if (!getBit64(damageVisMask, target.partId)) {
       return {
         detachedPartId: target.partId,
         debrisPartIds: [],
         clearedPartIds: [],
         revealedStumpPartId: null,
         newlyExposedWeakpoints: [],
-        visMask: [liveVisMask[0], liveVisMask[1]],
+        visMask: getEffectiveVisMask(),
         debris: [],
       };
     }
@@ -1856,7 +1881,7 @@ export async function assembleParabot(
 
     const debrisPartIds: number[] = [target.partId];
     for (const cid of target.damage.cascadePartIds) {
-      if (getBit64(liveVisMask, cid)) {
+      if (getBit64(damageVisMask, cid)) {
         debrisPartIds.push(cid);
       }
     }
@@ -1873,12 +1898,12 @@ export async function assembleParabot(
 
     const clearedPartIds = [target.partId, ...target.damage.cascadePartIds];
     for (const cid of clearedPartIds) {
-      setBit64(liveVisMask, cid, false);
+      setBit64(damageVisMask, cid, false);
     }
     const revealedStumpPartId =
       target.damage.revealStumpPartId !== undefined ? target.damage.revealStumpPartId : null;
     if (revealedStumpPartId !== null) {
-      setBit64(liveVisMask, revealedStumpPartId, true);
+      setBit64(damageVisMask, revealedStumpPartId, true);
     }
 
     syncLiveMeshIndices();
@@ -1893,12 +1918,11 @@ export async function assembleParabot(
       clearedPartIds,
       revealedStumpPartId,
       newlyExposedWeakpoints,
-      visMask: [liveVisMask[0], liveVisMask[1]],
+      visMask: getEffectiveVisMask(),
       debris,
     };
   };
 
-  let liveHeadless = headlessAssemble;
   const setHeadless = (enabled: boolean) => {
     const next = Boolean(enabled);
     if (headlessAssemble) {
@@ -1908,24 +1932,12 @@ export async function assembleParabot(
     }
     if (next === liveHeadless) return;
     liveHeadless = next;
-    for (const pid of headPartIds) {
-      const part = partById.get(pid);
-      if (!part) continue;
-      if (next) {
-        setBit64(liveVisMask, pid, false);
-      } else if (part.initialVisible) {
-        setBit64(liveVisMask, pid, true);
-      }
-    }
     syncLiveMeshIndices();
   };
 
   const repairAll = () => {
-    liveVisMask[0] = initialVisMask[0];
-    liveVisMask[1] = initialVisMask[1];
-    if (liveHeadless) {
-      for (const pid of headPartIds) setBit64(liveVisMask, pid, false);
-    }
+    damageVisMask[0] = initialVisMask[0];
+    damageVisMask[1] = initialVisMask[1];
     syncLiveMeshIndices();
   };
 
@@ -1949,8 +1961,8 @@ export async function assembleParabot(
     eyeMidpoint,
     headPartIds,
     setHeadless,
-    getVisMask: () => [liveVisMask[0], liveVisMask[1]],
-    isPartVisible: (pid) => getBit64(liveVisMask, pid),
+    getVisMask: () => getEffectiveVisMask(),
+    isPartVisible: (pid) => getBit64(getEffectiveVisMask(), pid),
     isWeakpointExposed,
     detachPart,
     repairAll,
