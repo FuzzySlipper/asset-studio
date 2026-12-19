@@ -145,6 +145,7 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
   };
 
   let warmStart: ControlValues | undefined;
+  let firstFrameIkControls: ControlValues | undefined;
   let ikFrames = 0;
   let maxIkPosMm = 0;
   let maxIkRotDeg = 0;
@@ -152,34 +153,45 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
   let hasOffIk = false;
   let worstIkTime = 0;
 
-  for (const t of times) {
+  for (let fi = 0; fi < times.length; fi++) {
+    const t = times[fi];
     const raw = evaluateMotionAt(compiled, t);
     if (compiled.weaponIkChannels.length > 0) {
-      const wTargets = evaluateWeaponIkAt(compiled, t);
-      let frameSolved = false;
-      for (const side of ['R', 'L'] as const) {
-        const wt = wTargets[side];
-        if (!wt) continue;
-        const solved = solveWeaponInCameraSpace(rig, wt, raw, {
-          ...(options.weaponIk ?? {}),
-          warmStart,
-        });
-        Object.assign(raw, solved.controls);
-        frameSolved = true;
-        if (solved.posErrorMm > maxIkPosMm) {
-          maxIkPosMm = solved.posErrorMm;
-          worstIkTime = t;
+      if (compiled.spec.loop && fi === times.length - 1 && firstFrameIkControls) {
+        Object.assign(raw, firstFrameIkControls);
+        ikFrames++;
+      } else {
+        const wTargets = evaluateWeaponIkAt(compiled, t);
+        let frameSolved = false;
+        const solvedFrameControls: ControlValues = {};
+        for (const side of ['R', 'L'] as const) {
+          const wt = wTargets[side];
+          if (!wt) continue;
+          const solved = solveWeaponInCameraSpace(rig, wt, raw, {
+            ...(options.weaponIk ?? {}),
+            warmStart,
+          });
+          Object.assign(raw, solved.controls);
+          Object.assign(solvedFrameControls, solved.controls);
+          frameSolved = true;
+          if (solved.posErrorMm > maxIkPosMm) {
+            maxIkPosMm = solved.posErrorMm;
+            worstIkTime = t;
+          }
+          if (solved.rotErrorDeg > maxIkRotDeg) {
+            maxIkRotDeg = solved.rotErrorDeg;
+            worstIkTime = t;
+          }
+          if (solved.offHandPosErrorMm !== undefined) {
+            hasOffIk = true;
+            if (solved.offHandPosErrorMm > maxOffPosMm) maxOffPosMm = solved.offHandPosErrorMm;
+          }
         }
-        if (solved.rotErrorDeg > maxIkRotDeg) {
-          maxIkRotDeg = solved.rotErrorDeg;
-          worstIkTime = t;
-        }
-        if (solved.offHandPosErrorMm !== undefined) {
-          hasOffIk = true;
-          if (solved.offHandPosErrorMm > maxOffPosMm) maxOffPosMm = solved.offHandPosErrorMm;
+        if (frameSolved) {
+          ikFrames++;
+          if (fi === 0) firstFrameIkControls = solvedFrameControls;
         }
       }
-      if (frameSolved) ikFrames++;
     }
     const { values, clamps: frameClamps } = rig.apply(raw, raw);
     if (compiled.weaponIkChannels.length > 0) warmStart = values;

@@ -188,6 +188,21 @@ export interface MotionEventCue {
   payload?: Record<string, unknown>;
 }
 
+/** Optional procedural camera punch synced to weapon fire, impact, or rack cues (exported into `.marks.json`). */
+export interface MotionCameraImpulse {
+  time: number;
+  /** Upward camera pitch kick in degrees (+ = nose up). */
+  pitchDeg?: number;
+  /** Horizontal camera yaw kick in degrees (+ = right, - = left). */
+  yawDeg?: number;
+  /** Camera roll impulse in degrees. */
+  rollDeg?: number;
+  /** Temporary FOV punch in degrees (+ = widen, - = tighten). */
+  fovKickDeg?: number;
+  /** Exponential settle duration in seconds (default 0.16). */
+  decaySec?: number;
+}
+
 export interface MotionPhaseTiming {
   windup: number;
   commit: number;
@@ -216,6 +231,8 @@ export interface MotionSpec {
   marks?: MotionClipMarks;
   /** Optional named gameplay cue markers (`MagazineOut`, `Eject`, `Cock`, `Hit`, etc.). */
   events?: MotionEventCue[];
+  /** Optional procedural camera kick impulses synced to animation marks/events (exported to `.marks.json`). */
+  cameraImpulses?: MotionCameraImpulse[];
   /** When true, baking omits finger bone tracks so engine-side grip shaping owns digits (`digits: "Look"`). */
   keepDigitsNeutral?: boolean;
   /** Optional contact-driven finger bone grip poses (`L` / `R`) applied on top of control-rig poses. */

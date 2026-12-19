@@ -18,10 +18,12 @@ import (
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|validate|bake|preview|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
+  init-fps [--out-dir DIR] [--archetype rifle|shotgun|pistol|melee|all] [--hand R|L] [--fps 30] [--inline-anchor] [--overwrite] [--json]
+      List or scaffold reusable socket-adaptive weaponIk + motion-pose/1 FPS starter templates (idle, walk, fire, reload, equip, melee, throw).
   validate (<spec.motion.json> | <clip.glb>) [--preset P] [--strict] [--fps] [--fps-context ctx.json] [--character-glb char.glb] [--clip NAME]
            [--fps-fov 75] [--fps-near 0.05] [--fps-aspect 16:9] [--eye-height M] [--eye-offset x,y,z] [--fps-offset r,u,b]
            [--prop preset|weapon.glb] [--weapon-rig rig.json] [--grip grip.json] [--socket-json sock.json] [--muzzle-axis +Z] [--no-diagnostics] [--json]
@@ -83,6 +85,63 @@ func runMotion(args []string) error {
 	defer func() { _ = worker.Close() }()
 
 	switch sub {
+	case "init-fps":
+		fs := flag.NewFlagSet("motion init-fps", flag.ExitOnError)
+		outDir := fs.String("out-dir", "", "Directory to write FPS starter .pose.json & .motion.json files (omit to list templates)")
+		archetype := fs.String("archetype", "all", "Weapon archetype subset: rifle|shotgun|pistol|melee|all")
+		hand := fs.String("hand", "R", "Primary weapon hand: R|L")
+		fps := fs.Int("fps", 30, "Target FPS for starter specs")
+		inlineAnchor := fs.Bool("inline-anchor", false, "Inline anchor values/weaponIk into each spec instead of referencing .pose.json")
+		overwrite := fs.Bool("overwrite", false, "Overwrite existing files in --out-dir")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(subArgs)
+		params := map[string]any{
+			"archetype":    *archetype,
+			"hand":         *hand,
+			"fps":          *fps,
+			"inlineAnchor": *inlineAnchor,
+			"overwrite":    *overwrite,
+		}
+		if strings.TrimSpace(*outDir) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*outDir))
+			if err != nil {
+				return err
+			}
+			params["outDir"] = abs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.initFps", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(out)
+		}
+		if dirStr, ok := out["outDir"].(string); ok && dirStr != "" {
+			written, _ := out["written"].([]any)
+			skipped, _ := out["skipped"].([]any)
+			fmt.Printf("OK  scaffolded FPS starter pack (%v) -> %s\n", out["archetype"], dirStr)
+			fmt.Printf("  wrote %d file(s)", len(written))
+			if len(skipped) > 0 {
+				fmt.Printf(", skipped %d existing (use --overwrite to replace)", len(skipped))
+			}
+			fmt.Println()
+			for _, w := range written {
+				fmt.Printf("  + %v\n", w)
+			}
+		} else {
+			fmt.Println("FPS Starter Pack Templates (`studio motion init-fps --out-dir <dir>`):")
+			if tmpls, ok := out["templates"].([]any); ok {
+				for _, t := range tmpls {
+					if m, ok := t.(map[string]any); ok {
+						fmt.Printf("  %-18v [%-7v %.2fs]  %v\n", m["id"], m["archetype"], m["duration"], m["description"])
+					}
+				}
+			}
+		}
+		return nil
+
 	case "describe":
 		fs := flag.NewFlagSet("motion describe", flag.ExitOnError)
 		preset := fs.String("preset", "", "MPFB2 preset ID (default: worker default)")

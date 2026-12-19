@@ -12,6 +12,7 @@ import {
   buildWeaponRigFromGrip,
   compareMotionToClip,
   CREATURE_CLIP_SPEC_SCHEMA,
+  buildFpsStarterPack,
   defaultFpsPropConfig,
   defaultGripRecipeForProp,
   defaultWeaponAimFrame,
@@ -22,6 +23,8 @@ import {
   extractMotionSpecFromClip,
   extractSkeletonFromGlbScene,
   extractWeaponIkRigBridge,
+  FPS_STARTER_ANCHORS,
+  FPS_STARTER_TEMPLATES,
   generateCreatureClips,
   getCreatureClipGenerator,
   GRIP_RECIPES,
@@ -54,6 +57,7 @@ import {
   type FpsAlignmentThresholds,
   type FpsCameraConfig,
   type FpsPropPresetId,
+  type FpsStarterArchetype,
   type GripRecipeId,
   type GripStopRule,
   type MotionBakeRigProfile,
@@ -141,6 +145,7 @@ function resolveSpecAnchorFromDisk(spec: MotionSpec, specPath: string | undefine
 
 export const MOTION_METHODS = new Set([
   'motion.describe',
+  'motion.initFps',
   'motion.validate',
   'motion.bake',
   'motion.extract',
@@ -404,6 +409,69 @@ export async function handleMotion(
       manifest: baked.manifest,
       warnings: [...validation.warnings, ...baked.warnings],
       audits: clipAudits,
+    };
+  }
+
+  if (method === 'motion.initFps') {
+    const rawArch = typeof params.archetype === 'string' ? params.archetype.trim().toLowerCase() : 'all';
+    const validArch: Array<FpsStarterArchetype | 'all'> = ['all', 'rifle', 'shotgun', 'pistol', 'melee'];
+    const archetype = (validArch.includes(rawArch as FpsStarterArchetype | 'all') ? rawArch : 'all') as
+      | FpsStarterArchetype
+      | 'all';
+    const sideRaw = typeof params.hand === 'string' ? params.hand.trim().toUpperCase() : 'R';
+    const side: Side = sideRaw === 'L' || sideRaw === 'LEFT' ? 'L' : 'R';
+    const fps = typeof params.fps === 'number' && params.fps > 0 ? params.fps : 30;
+    const inlineAnchor = params.inlineAnchor === true;
+    const overwrite = params.overwrite === true;
+    const outDirRaw = typeof params.outDir === 'string' ? params.outDir.trim() : '';
+
+    const pack = buildFpsStarterPack(archetype, { inlineAnchor, side, fps });
+    if (!outDirRaw) {
+      return {
+        ok: true,
+        archetype,
+        anchors: Object.entries(FPS_STARTER_ANCHORS).map(([k, v]) => ({
+          archetype: k,
+          id: v.id,
+          filename: `${v.id}.pose.json`,
+        })),
+        templates: FPS_STARTER_TEMPLATES,
+      };
+    }
+
+    const outDirAbs = path.resolve(outDirRaw);
+    fs.mkdirSync(outDirAbs, { recursive: true });
+    const written: string[] = [];
+    const skipped: string[] = [];
+
+    if (!inlineAnchor) {
+      for (const a of pack.anchors) {
+        const dest = path.join(outDirAbs, a.filename);
+        if (!overwrite && fs.existsSync(dest)) {
+          skipped.push(a.filename);
+          continue;
+        }
+        fs.writeFileSync(dest, JSON.stringify(a.pose, null, 2) + '\n', 'utf8');
+        written.push(a.filename);
+      }
+    }
+    for (const s of pack.specs) {
+      const dest = path.join(outDirAbs, s.filename);
+      if (!overwrite && fs.existsSync(dest)) {
+        skipped.push(s.filename);
+        continue;
+      }
+      fs.writeFileSync(dest, JSON.stringify(s.spec, null, 2) + '\n', 'utf8');
+      written.push(s.filename);
+    }
+
+    return {
+      ok: true,
+      archetype,
+      outDir: outDirAbs,
+      written,
+      skipped,
+      templates: pack.specs.map((s) => s.id),
     };
   }
 
@@ -1415,10 +1483,13 @@ export async function handleMotion(
   fs.mkdirSync(path.dirname(outAbs), { recursive: true });
   fs.writeFileSync(outAbs, Buffer.from(glb));
 
-  // Write marks/events sidecar if any clip carries marks or events
+  // Write marks/events/cameraImpulses sidecar if any clip carries them
   let marksOut: string | undefined;
   const hasMarksOrEvents = bakedClips.some(
-    (b) => (b.spec.marks && Object.keys(b.spec.marks).length > 0) || (b.spec.events && b.spec.events.length > 0),
+    (b) =>
+      (b.spec.marks && Object.keys(b.spec.marks).length > 0) ||
+      (b.spec.events && b.spec.events.length > 0) ||
+      (b.spec.cameraImpulses && b.spec.cameraImpulses.length > 0),
   );
   if (hasMarksOrEvents) {
     marksOut = outAbs.replace(/\.glb$/i, '.marks.json');
@@ -1431,6 +1502,9 @@ export async function handleMotion(
         duration: b.clip.duration,
         marks: b.spec.marks ?? {},
         events: b.spec.events ?? [],
+        ...(b.spec.cameraImpulses && b.spec.cameraImpulses.length > 0
+          ? { cameraImpulses: b.spec.cameraImpulses }
+          : {}),
       })),
     };
     fs.writeFileSync(marksOut, JSON.stringify(sidecarDoc, null, 2) + '\n', 'utf8');

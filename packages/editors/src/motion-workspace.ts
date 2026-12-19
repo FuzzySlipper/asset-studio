@@ -10,13 +10,16 @@
  * AND programmatically from custom module plugins via `ctx.mountMotionWorkspace(container, config)`
  * or `@asset-studio/plugin-kit`'s `mountMotionWorkspace`.
  */
-import type {
-  FpsCameraConfig,
-  GripRecipeId,
-  MotionSpec,
-  Side,
-  SocketLocalTransform,
-  WeaponRigSpec,
+import {
+  buildFpsStarterTemplate,
+  FPS_STARTER_TEMPLATES,
+  type FpsCameraConfig,
+  type FpsStarterTemplateId,
+  type GripRecipeId,
+  type MotionSpec,
+  type Side,
+  type SocketLocalTransform,
+  type WeaponRigSpec,
 } from '@asset-studio/motion';
 import {
   defineMotionEditorElement,
@@ -218,6 +221,12 @@ export function mountMotionWorkspace(
     <select class="as-ed-select" data-mw-anim style="min-width:180px;max-width:250px"></select>
     <button type="button" class="as-ed-btn" data-mw-next title="Next animation (])" style="padding:2px 7px">▶</button>
     <button type="button" class="as-ed-btn" data-mw-play title="Play / Pause" style="padding:2px 8px">⏸</button>
+    <select class="as-ed-select" data-mw-template title="Spawn a reusable FPS weaponIk starter template into Author" style="max-width:140px;margin-left:2px">
+      <option value="">+ Template…</option>
+      ${FPS_STARTER_TEMPLATES.map(
+        (t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} (${t.archetype})</option>`,
+      ).join('')}
+    </select>
 
     <span style="flex:1;min-width:8px"></span>
 
@@ -258,6 +267,7 @@ export function mountMotionWorkspace(
   const prevBtn = bar.querySelector<HTMLButtonElement>('[data-mw-prev]')!;
   const nextBtn = bar.querySelector<HTMLButtonElement>('[data-mw-next]')!;
   const playBtn = bar.querySelector<HTMLButtonElement>('[data-mw-play]')!;
+  const templateSelect = bar.querySelector<HTMLSelectElement>('[data-mw-template]')!;
   const statusEl = bar.querySelector<HTMLSpanElement>('[data-mw-status]')!;
 
   const setBarStatus = (msg: string) => {
@@ -579,6 +589,26 @@ export function mountMotionWorkspace(
     isPlaying = !isPlaying;
     editorHandle.setPlaying(isPlaying);
     playBtn.textContent = isPlaying ? '⏸' : '▶';
+  });
+  templateSelect.addEventListener('change', () => {
+    const tmplId = templateSelect.value as FpsStarterTemplateId | '';
+    templateSelect.value = '';
+    if (!tmplId || !editorHandle) return;
+    void (async () => {
+      try {
+        const w = getActiveWeapon();
+        const spec = buildFpsStarterTemplate(tmplId, { inlineAnchor: true, side: w?.side ?? 'R' });
+        if (!editorHandle!.getState().isParahuman) {
+          await loadCharacterById(PARAHUMAN_AUTHOR_CHAR_ID, true);
+        }
+        if (disposed || !editorHandle) return;
+        editorHandle.loadMotionSpec(spec);
+        applyCameraForActiveChar();
+        toast(`Loaded starter template "${spec.name}" into Author — tweak & Save to write to module`);
+      } catch (err) {
+        toast(`Template load failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
   });
   bar.querySelectorAll<HTMLButtonElement>('[data-mw-lens]').forEach((btn) => {
     btn.addEventListener('click', () => {

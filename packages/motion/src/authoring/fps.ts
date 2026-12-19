@@ -2029,13 +2029,45 @@ export function inspectFpsMeshCoverage(
     if (!posAttr || posAttr.count === 0) return;
 
     const skinned = (mesh as SkinnedMesh).isSkinnedMesh ? (mesh as SkinnedMesh) : null;
+    let headBoneMask: Uint8Array | null = null;
+    let skinIndexAttr: ReturnType<typeof mesh.geometry.getAttribute> | null = null;
+    let skinWeightAttr: ReturnType<typeof mesh.geometry.getAttribute> | null = null;
     if (skinned?.skeleton) {
       skinned.skeleton.update();
+      if (!isWeapon && skipHead) {
+        const bones = skinned.skeleton.bones;
+        const mask = new Uint8Array(bones.length);
+        let anyHead = false;
+        for (let bi = 0; bi < bones.length; bi++) {
+          if (/(?:head|neck|jaw|eye|brow|lip|cheek|nose|ear|tongue|teeth|hair)/i.test(bones[bi]!.name)) {
+            mask[bi] = 1;
+            anyHead = true;
+          }
+        }
+        if (anyHead) {
+          headBoneMask = mask;
+          skinIndexAttr = mesh.geometry.getAttribute('skinIndex') ?? null;
+          skinWeightAttr = mesh.geometry.getAttribute('skinWeight') ?? null;
+        }
+      }
     }
     const mat = mesh.matrixWorld;
     const stride = Math.max(1, Math.floor(posAttr.count / 2400));
 
     for (let i = 0; i < posAttr.count; i += stride) {
+      if (headBoneMask && skinIndexAttr && skinWeightAttr) {
+        let headW = 0;
+        const itemSize = skinIndexAttr.itemSize;
+        for (let k = 0; k < itemSize; k++) {
+          const w = skinWeightAttr.getComponent(i, k);
+          if (w <= 0) continue;
+          const bi = Math.round(skinIndexAttr.getComponent(i, k));
+          if (bi >= 0 && bi < headBoneMask.length && headBoneMask[bi]) {
+            headW += w;
+          }
+        }
+        if (headW >= 0.5) continue;
+      }
       v.fromBufferAttribute(posAttr, i);
       if (skinned && typeof skinned.applyBoneTransform === 'function') {
         skinned.applyBoneTransform(i, v);

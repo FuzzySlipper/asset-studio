@@ -11,7 +11,11 @@ import {
 import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import { createParahumanControlRig } from '../src/parahuman.js';
 import {
+  buildFigure8WeaponSwayKeys,
+  buildFpsStarterPack,
+  buildFpsStarterTemplate,
   buildFpsWeaponProxy,
+  buildRecoilWeaponKickKeys,
   compileMotion,
   defaultFpsCameraConfig,
   defaultFpsPropConfig,
@@ -19,6 +23,8 @@ import {
   DIGIT_BONE_NAMES,
   ease,
   exportSkeletonOnlyClipsGlb,
+  FPS_STARTER_ANCHORS,
+  FPS_STARTER_TEMPLATES,
   frameTimes,
   HAND_GRIP_PRESETS,
   handGripControls,
@@ -432,6 +438,41 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
         human.root.updateMatrixWorld(true);
       }
     }, 20_000);
+
+    it('compiles all 12 FPS starter templates cleanly and solves rifle/shotgun/pistol templates on crosshair', () => {
+      const pack = buildFpsStarterPack('all', { inlineAnchor: true });
+      expect(pack.anchors.length).toBe(4);
+      expect(pack.specs.length).toBe(12);
+      for (const entry of pack.specs) {
+        const compiled = compileMotion(entry.spec, rig);
+        expect(compiled.errors, `template ${entry.id}`).toEqual([]);
+        expect(compiled.weaponIkChannels.length).toBeGreaterThanOrEqual(2); // anchor + additive layer
+      }
+
+      // Solve fps_rifle_fire & fps_shotgun_fire through 6-DOF weaponIk and confirm clean convergence
+      const anchors = human.getFirstPersonAnchors();
+      const palmR = anchors.palmR;
+      const palmSocket = {
+        position: [palmR.localPosition.x, palmR.localPosition.y, palmR.localPosition.z] as [number, number, number],
+        quaternion: [palmR.localQuaternion.x, palmR.localQuaternion.y, palmR.localQuaternion.z, palmR.localQuaternion.w] as [number, number, number, number],
+      };
+      const cam = defaultFpsCameraConfig({ fovDeg: 80, aspect: 16 / 9, nearM: 0.05 });
+      for (const tid of ['fps_rifle_idle', 'fps_rifle_fire', 'fps_shotgun_fire', 'fps_pistol_fire'] as const) {
+        const spec = buildFpsStarterTemplate(tid, { inlineAnchor: true });
+        const { report } = runMotion(spec, rig, {
+          bake: true,
+          weaponIk: {
+            camera: cam,
+            eyeAnchorRest: human.getEyeAnchorRest(),
+            socket: palmSocket,
+            aimFrame: defaultWeaponAimFrame(tid.includes('pistol') ? 'pistol' : 'rifle', 0.8),
+          },
+        });
+        expect(report.ok, tid).toBe(true);
+        expect(report.weaponIk?.frames ?? 0, tid).toBeGreaterThan(5);
+        expect(report.weaponIk?.maxRotErrorDeg ?? 999, tid).toBeLessThan(8);
+      }
+    }, 20_000);
   });
 
   describe('weapon-rig/1, fps-context/1, barrel aim & mesh occlusion diagnostics', () => {
@@ -560,6 +601,28 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       let maxSpring = 0;
       for (let i = 1; i < 20; i++) maxSpring = Math.max(maxSpring, ease({ spring: [260, 12] }, i / 20));
       expect(maxSpring).toBeGreaterThan(1.05);
+    });
+
+    it('generates loop-exact figure-8 sway keys, parameterized recoil kicks, and complete FPS starter pack metadata', () => {
+      const sway = buildFigure8WeaponSwayKeys({ duration: 2.0, samples: 12, ampRightDeg: 1.0, ampUpDeg: 0.8 });
+      expect(sway.length).toBe(13);
+      expect(sway[0].t).toBe(0);
+      expect(sway[sway.length - 1].t).toBe(2.0);
+      expect(sway[0].pos).toEqual(sway[sway.length - 1].pos);
+      expect(sway[0].rollDeg).toBe(sway[sway.length - 1].rollDeg);
+
+      const kick = buildRecoilWeaponKickKeys({ duration: 0.4, peakSec: 0.05, kickBackM: 0.06, muzzleRiseDeg: 8 });
+      expect(kick.length).toBe(4);
+      expect(kick[1].t).toBe(0.05);
+      expect(kick[1].pos![2]).toBeCloseTo(-0.06, 4);
+      expect(kick[kick.length - 1].pos).toEqual([0, 0, 0]);
+
+      expect(Object.keys(FPS_STARTER_ANCHORS)).toEqual(['rifle', 'shotgun', 'pistol', 'melee']);
+      expect(FPS_STARTER_TEMPLATES.length).toBe(12);
+      const fireSpec = buildFpsStarterTemplate('fps_rifle_fire');
+      expect(fireSpec.anchor).toBe('./fps_rifle_ready.pose.json');
+      expect(fireSpec.cameraImpulses?.length).toBeGreaterThan(0);
+      expect(fireSpec.marks?.strike).toBeCloseTo(0.045, 3);
     });
     });
   });

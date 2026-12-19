@@ -16,6 +16,7 @@ export * from './run.js';
 export * from './preview.js';
 export * from './extract.js';
 export * from './fps.js';
+export * from './fps-templates.js';
 export * from './fps-rig.js';
 export * from './mixamo-rig.js';
 export * from './rig-registry.js';
