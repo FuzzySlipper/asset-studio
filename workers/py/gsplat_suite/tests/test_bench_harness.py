@@ -221,6 +221,7 @@ class TestVisualCriticAndCpuEval(unittest.TestCase):
         self.assertGreater(a, b + 15.0)
 
     def test_blind_compare_prompt_and_deterministic_swap(self):
+        self.assertEqual(VC.DEFAULT_MODEL, 'gemini-4-helium')
         s1 = VC.deterministic_swap('454', '3dgs', '2dgs', seed=0)
         s2 = VC.deterministic_swap('454', '3dgs', '2dgs', seed=0)
         self.assertEqual(s1, s2)

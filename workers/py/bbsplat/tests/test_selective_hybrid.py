@@ -101,6 +101,29 @@ class TestPartitionAndUVPacking(unittest.TestCase):
         self.assertGreaterEqual(float(xUV.min()), 0.0)
         self.assertLessEqual(float(xUV.max()), 1.0)
 
+    def test_pack_multimaterial_uvs_gives_skin_dedicated_quadrant(self):
+        V, F, UV = _make_uv_sphere(lat=10, lon=20)
+        N = BMB.vertex_normals(V, F)
+        mat_names = ["skin", "eye/sclera", "eye/iris", "garment/tunic", "boots/leather"]
+        mat_ids = (np.arange(len(F)) % len(mat_names)).astype(np.int32)
+        bV, bN, bF, bUV = BMB.pack_multimaterial_uvs(V, N, F, UV, mat_ids, mat_names=mat_names)
+
+        # Skin faces come first in sorted unique mat_ids -> must sit inside [0, 0.5] x [0, 0.5]
+        # spanning nearly the full 0.5 x 0.5 (2x2 quadrant) rather than a 1/3 x 1/3 or 1/4 x 1/4 cell.
+        n_skin_f = int((mat_ids == 0).sum())
+        skin_verts = np.unique(bF[:n_skin_f].reshape(-1))
+        other_verts = np.unique(bF[n_skin_f:].reshape(-1))
+        skin_uv = bUV[skin_verts]
+        other_uv = bUV[other_verts]
+
+        self.assertGreater(float(skin_uv[:, 0].max() - skin_uv[:, 0].min()), 0.42)
+        self.assertGreater(float(skin_uv[:, 1].max() - skin_uv[:, 1].min()), 0.42)
+        self.assertLessEqual(float(skin_uv[:, 0].max()), 0.5)
+        self.assertLessEqual(float(skin_uv[:, 1].max()), 0.5)
+        # Zero overlap: no non-skin vertex may lie inside the skin 2x2 quadrant [0, 0.5) x [0, 0.5)
+        in_skin_quad = (other_uv[:, 0] < 0.5) & (other_uv[:, 1] < 0.5)
+        self.assertFalse(bool(in_skin_quad.any()))
+
 
 @unittest.skipUnless(HAS_OPEN3D, "open3d not available")
 class TestBodyBakeAndMipmapRenderer(unittest.TestCase):

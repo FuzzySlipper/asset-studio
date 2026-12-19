@@ -306,6 +306,7 @@ def train_selective_hybrid(
         anchor_weight=3.0,
         face_view_weight=2.2,
         max_image_size=max_image_size,
+        allow_missing_init=True,
     )
 
     # Pre-render opaque body mesh buffers ONCE for all training views -> GPU-resident!

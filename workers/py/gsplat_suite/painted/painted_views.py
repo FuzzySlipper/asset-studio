@@ -511,7 +511,7 @@ def _resolve_nb3_controls(grid_name, input_res_arg=None, thinking_arg=None):
         ir = None
     tl = thinking_arg or os.environ.get('NB3_THINKING') or 'auto'
     if tl == 'auto':
-        tl = 'high' if grid_name in ('cardinal', 'diagonal', 'upper', 'face', 'head') else 'medium'
+        tl = 'high' if grid_name in ('cardinal', 'diagonal', 'upper', 'face', 'head', 'check') else 'medium'
     elif tl == 'none':
         tl = None
     return ir, tl
@@ -545,14 +545,16 @@ def _parse_paint_args(raw_args):
             'input_resolution': input_res, 'thinking_level': thinking, 'names': names}
 
 
-def _prepare_inline_anchor(png_path, cache_dir, max_bytes=4_500_000):
-    """Ensure an anchor image stays comfortably below gemini-api's 20 MB inline limit."""
+def _prepare_inline_anchor(png_path, cache_dir, max_bytes=3_200_000):
+    """Ensure an inline reference/anchor image stays comfortably below gemini-api's 20 MB base64 cap."""
     p = Path(png_path)
     if p.stat().st_size <= max_bytes:
         return p
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cached = cache_dir / f'{p.stem}-inline.png'
+    # Include parent folder tag so identically named files from different dirs never collide
+    tag = f'{p.parent.name}-{p.stem}'
+    cached = cache_dir / f'{tag}-inline.png'
     if cached.exists() and cached.stat().st_mtime >= p.stat().st_mtime and cached.stat().st_size <= max_bytes:
         return cached
     im = Image.open(p).convert('RGBA')
@@ -560,7 +562,15 @@ def _prepare_inline_anchor(png_path, cache_dir, max_bytes=4_500_000):
     comp = Image.alpha_composite(bg, im).convert('RGB')
     comp.save(cached, format='PNG', optimize=True)
     if cached.stat().st_size > max_bytes:
-        comp.resize((2048, 2048), Image.Resampling.LANCZOS).save(cached, format='PNG', optimize=True)
+        w, h = comp.size
+        scale = min(2048.0 / max(w, h), 1.0)
+        comp2 = comp.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.Resampling.LANCZOS)
+        comp2.save(cached, format='PNG', optimize=True)
+        if cached.stat().st_size > max_bytes:
+            jpg = cache_dir / f'{tag}-inline.jpg'
+            comp2.save(jpg, format='JPEG', quality=94, optimize=True)
+            cached.unlink(missing_ok=True)
+            return jpg
     return cached
 
 
@@ -612,6 +622,7 @@ def cmd_paint(c, raw_args):
         mask_path = None
         src_names = []
 
+        ref_inputs = [_prepare_inline_anchor(r, proj_dir, max_bytes=3_200_000) for r in c['refs']]
         if recondition and not first:
             src_names = select_projection_sources(gname, out)
             if not src_names:
@@ -619,10 +630,10 @@ def cmd_paint(c, raw_args):
             # Project fresh anchor views onto this target grid before calling Nano Banana 3
             if _needs_project(proj_dir, gname, src_names, out):
                 cmd_project(c, names=[gname], source_grids=src_names)
-            proj_grid = _prepare_inline_anchor(proj_dir / f'grid-{gname}.png', proj_dir, max_bytes=6_500_000)
+            proj_grid = _prepare_inline_anchor(proj_dir / f'grid-{gname}.png', proj_dir, max_bytes=4_500_000)
             anchor_grid = out / 'grid-cardinal.png'
-            anchor_inputs = [_prepare_inline_anchor(anchor_grid, proj_dir, max_bytes=4_000_000)] if anchor_grid.exists() else []
-            inputs = list(c['refs']) + anchor_inputs + [proj_grid]
+            anchor_inputs = [_prepare_inline_anchor(anchor_grid, proj_dir, max_bytes=3_200_000)] if anchor_grid.exists() else []
+            inputs = ref_inputs + anchor_inputs + [proj_grid]
             prompt = prompt_for_recondition(c, g, len(c['refs']), bool(anchor_inputs), src_names)
             prev = select_prev_grid(gname, log) if (opts['chain'] and 'cardinal' in log) else None
             if opts['use_mask'] and (proj_dir / f'grid-{gname}-unseen-mask.png').exists():
@@ -632,7 +643,8 @@ def cmd_paint(c, raw_args):
                 raise SystemExit('paint the cardinal grid first: every other grid continues from its turn')
             prev = select_prev_grid(gname, log)
             prompt = prompt_for(c, g, first)
-            inputs = (c['refs'] if first else []) + [clay / f"grid-{gname}.png"]
+            clay_grid = _prepare_inline_anchor(clay / f"grid-{gname}.png", proj_dir, max_bytes=4_500_000)
+            inputs = (ref_inputs if first else []) + [clay_grid]
 
         res = gemini(prompt, inputs, dst, previous=prev, input_resolution=ir, thinking_level=tl, mask=mask_path)
         got = Path(res.get('path') or dst)

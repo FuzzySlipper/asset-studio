@@ -121,9 +121,18 @@ def read_glb_geometry(glb_path: Path, transform_json: Optional[Path] = None) -> 
         arr = np.frombuffer(blob, dtype=dt, count=n * k, offset=off)
         return arr.reshape(n, k) if k > 1 else arr
 
-    mat_names = [str(m.get("name") or f"mat_{i}") for i, m in enumerate(g.get("materials") or [])]
-    if not mat_names:
-        mat_names = ["default"]
+    raw_mat_names = [str(m.get("name") or "") for m in (g.get("materials") or [])]
+    mat_names: List[str] = []
+    mat_key_to_id: Dict[Tuple[int, str], int] = {}
+
+    def resolve_mat_id(raw_mid: int, node_name: str, mesh_name: str) -> int:
+        m_name = raw_mat_names[raw_mid] if 0 <= raw_mid < len(raw_mat_names) else ""
+        label = m_name or mesh_name or node_name or f"mat_{raw_mid}"
+        key = (raw_mid, label)
+        if key not in mat_key_to_id:
+            mat_key_to_id[key] = len(mat_names)
+            mat_names.append(label)
+        return mat_key_to_id[key]
 
     def node_mat(nd: dict) -> np.ndarray:
         if "matrix" in nd:
@@ -160,7 +169,10 @@ def read_glb_geometry(glb_path: Path, transform_json: Optional[Path] = None) -> 
         if "mesh" in nd:
             skinned = "skin" in nd
             R_n = np.linalg.inv(M[:3, :3]).T if not skinned else np.eye(3)
-            for pr in g["meshes"][nd["mesh"]]["primitives"]:
+            mesh_obj = g["meshes"][nd["mesh"]]
+            nd_name = str(nd.get("name") or "")
+            ms_name = str(mesh_obj.get("name") or "")
+            for pr in mesh_obj["primitives"]:
                 at = pr["attributes"]
                 v = acc(at["POSITION"]).astype(np.float64)
                 n = acc(at["NORMAL"]).astype(np.float64) if "NORMAL" in at else np.zeros_like(v)
@@ -178,7 +190,8 @@ def read_glb_geometry(glb_path: Path, transform_json: Optional[Path] = None) -> 
                     if "indices" in pr
                     else np.arange(len(v), dtype=np.int64).reshape(-1, 3) + base
                 )
-                mid = int(pr.get("material", 0)) if pr.get("material") is not None else 0
+                raw_mid = int(pr.get("material", 0)) if pr.get("material") is not None else 0
+                mid = resolve_mat_id(raw_mid, nd_name, ms_name)
                 V_all.append(v)
                 N_all.append(n)
                 UV_all.append(uv)
@@ -308,22 +321,51 @@ def pack_multimaterial_uvs(
     F: np.ndarray,
     UV: np.ndarray,
     mat_ids: np.ndarray,
+    mat_names: Optional[Sequence[str]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Pack multi-material overlapping [0,1]^2 UVs into one clean non-overlapping tiled atlas."""
+    """Pack multi-material overlapping [0,1]^2 UVs into one clean non-overlapping tiled atlas.
+
+    When a `skin` material is present alongside other materials, allocates it a dedicated 2x2 tile
+    quadrant (e.g. 1024x1024 on a 2K atlas) so facial features stay razor-sharp in close-ups.
+    """
     uniq = sorted(int(m) for m in np.unique(mat_ids))
     if len(uniq) <= 1:
         u = np.where((UV[:, 0] >= 0.0) & (UV[:, 0] <= 1.0), UV[:, 0], np.mod(UV[:, 0], 1.0))
         v = np.where((UV[:, 1] >= 0.0) & (UV[:, 1] <= 1.0), UV[:, 1], np.mod(UV[:, 1], 1.0))
         return V.copy(), N.copy(), F.copy(), np.stack([u, v], axis=-1).astype(np.float32)
 
-    # Give `skin` (index 0 when present) 2x2 tiles or equal grid cleanly with 2% tile gutter
-    cols = int(math.ceil(math.sqrt(len(uniq))))
-    rows = int(math.ceil(len(uniq) / cols))
-    margin = 0.02
+    skin_mid = None
+    if mat_names:
+        for mid in uniq:
+            if 0 <= mid < len(mat_names):
+                nm = str(mat_names[mid]).lower()
+                if nm == "skin" or "body.skin" in nm or nm.startswith("skin"):
+                    skin_mid = mid
+                    break
+
+    # Build (u0, v0, du, dv) box per material ID
+    boxes: Dict[int, Tuple[float, float, float, float]] = {}
+    margin = 0.015
+    if skin_mid is not None and len(uniq) >= 3:
+        others = [m for m in uniq if m != skin_mid]
+        # Grid dimension G >= 4 so skin owns a full 2x2 block (cells [0..1, 0..1]) and others take remaining cells
+        G = 4
+        while (G * G - 4) < len(others):
+            G += 1
+        boxes[skin_mid] = (0.0, 0.0, 2.0 / G, 2.0 / G)
+        free_cells = [(c, r) for r in range(G) for c in range(G) if not (c < 2 and r < 2)]
+        for mid, (c, r) in zip(others, free_cells):
+            boxes[mid] = (c / G, r / G, 1.0 / G, 1.0 / G)
+    else:
+        cols = int(math.ceil(math.sqrt(len(uniq))))
+        rows = int(math.ceil(len(uniq) / cols))
+        for slot, mid in enumerate(uniq):
+            c, r = slot % cols, slot // cols
+            boxes[mid] = (c / cols, r / rows, 1.0 / cols, 1.0 / rows)
 
     V_out, N_out, F_out, UV_out = [], [], [], []
     base = 0
-    for slot, mid in enumerate(uniq):
+    for mid in uniq:
         fm = F[mat_ids == mid]
         used_v, inv = np.unique(fm.reshape(-1), return_inverse=True)
         sub_V = V[used_v]
@@ -331,9 +373,9 @@ def pack_multimaterial_uvs(
         sub_UV = UV[used_v].copy()
         u = np.where((sub_UV[:, 0] >= 0.0) & (sub_UV[:, 0] <= 1.0), sub_UV[:, 0], np.mod(sub_UV[:, 0], 1.0))
         v = np.where((sub_UV[:, 1] >= 0.0) & (sub_UV[:, 1] <= 1.0), sub_UV[:, 1], np.mod(sub_UV[:, 1], 1.0))
-        c, r = slot % cols, slot // cols
-        packed_u = (c + margin + (1.0 - 2.0 * margin) * u) / float(cols)
-        packed_v = (r + margin + (1.0 - 2.0 * margin) * v) / float(rows)
+        u0, v0, du, dv = boxes[mid]
+        packed_u = u0 + du * (margin + (1.0 - 2.0 * margin) * u)
+        packed_v = v0 + dv * (margin + (1.0 - 2.0 * margin) * v)
         V_out.append(sub_V)
         N_out.append(sub_N)
         UV_out.append(np.stack([packed_u, packed_v], axis=-1).astype(np.float32))
@@ -818,7 +860,7 @@ def prepare_selective_hybrid_bundle(
         body_mask = ~accent_tri_mask
         bF_raw = F[body_mask]
         bMID = mat_ids[body_mask]
-        bV, bN, bF, bUV = pack_multimaterial_uvs(V, N, bF_raw, UV, bMID)
+        bV, bN, bF, bUV = pack_multimaterial_uvs(V, N, bF_raw, UV, bMID, mat_names=mat_names)
     else:
         # Recess vertices belonging purely to accent triangles inward by recess_frac * H
         body_v = np.unique(F[~accent_tri_mask].reshape(-1))
@@ -827,7 +869,7 @@ def prepare_selective_hybrid_bundle(
         bV_src = V.copy()
         if len(only_acc):
             bV_src[only_acc] = bV_src[only_acc] - N[only_acc] * float(recess_frac * H)
-        bV, bN, bF, bUV = pack_multimaterial_uvs(bV_src, N, F, UV, mat_ids)
+        bV, bN, bF, bUV = pack_multimaterial_uvs(bV_src, N, F, UV, mat_ids, mat_names=mat_names)
 
     # Load training views (strictly non-heldout) for multi-view albedo baking + accent color init
     meta = json.loads((train_data_dir / "views.json").read_text())

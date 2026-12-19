@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Perceptual visual critic for the splat benchmark using gemini-4-hydrogen (medium thinking).
+"""Perceptual visual critic for the splat benchmark using gemini-4-helium (medium thinking).
 
 Complements hard pixel/geometry metrics with Patch's stated visual priorities:
   - Face & identity fidelity (35%): small limb distortions are forgivable when face readability holds.
@@ -22,7 +22,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-DEFAULT_MODEL = 'gemini-4-hydrogen'
+DEFAULT_MODEL = 'gemini-4-helium'
 DEFAULT_THINKING = 'medium'
 
 CRITIC_WEIGHTS = {

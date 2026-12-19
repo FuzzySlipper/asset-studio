@@ -201,6 +201,7 @@ def load_bound_dataset(
     face_view_weight: float = 2.5,
     max_image_size: int = 0,
     init_npz: Optional[Path] = None,
+    allow_missing_init: bool = False,
 ) -> SplatDataset:
     """Load direct painted_views.py / bound / r1-data dataset (views.json + cameras.npz)."""
     meta = json.loads((data_dir / "views.json").read_text())
@@ -299,9 +300,15 @@ def load_bound_dataset(
             if cand.exists():
                 init_path = cand
                 break
-    init = np.load(init_path)
-    pts = init["points"].astype(np.float32)
-    cols = np.clip(init["colors"].astype(np.float32), 0.0, 1.0)
+    if init_path.exists():
+        init = np.load(init_path)
+        pts = init["points"].astype(np.float32)
+        cols = np.clip(init["colors"].astype(np.float32), 0.0, 1.0)
+    elif allow_missing_init:
+        pts = np.zeros((0, 3), dtype=np.float32)
+        cols = np.zeros((0, 3), dtype=np.float32)
+    else:
+        raise FileNotFoundError(f"Initial point cloud not found: {init_path}")
 
     bg_raw = meta["views"][0].get("background", [122, 122, 122]) if meta.get("views") else [122, 122, 122]
     default_bg = tuple(float(c) / 255.0 for c in bg_raw[:3])
@@ -326,6 +333,7 @@ def load_dataset(
     anchor_weight: float = 3.0,
     face_view_weight: float = 2.5,
     max_image_size: int = 0,
+    allow_missing_init: bool = False,
 ) -> SplatDataset:
     """Auto-detect NeRF vs direct painted_views / bound dataset format."""
     d = Path(data_dir)
@@ -343,5 +351,6 @@ def load_dataset(
             face_view_weight=face_view_weight,
             max_image_size=max_image_size,
             init_npz=Path(init_points_path) if init_points_path else None,
+            allow_missing_init=allow_missing_init,
         )
     raise ValueError(f"Unrecognized dataset layout in {d} (expected transforms_train.json or views.json+cameras.npz)")
