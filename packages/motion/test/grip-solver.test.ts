@@ -9,6 +9,7 @@ import {
   ANATOMICAL_JOINT_LIMITS,
   buildFpsWeaponProxy,
   buildGripAnimationClip,
+  buildWeaponRigFromGrip,
   defaultFpsPropConfig,
   detectWeaponHandle,
   GRIP_FINGER_NAMES,
@@ -16,6 +17,7 @@ import {
   resolveGripRecipeId,
   runMotion,
   solveContactDrivenGrip,
+  WEAPON_RIG_SCHEMA,
   type ControlRig,
   type MotionSpec,
 } from '../src/authoring/index.js';
@@ -328,5 +330,47 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
       if ((o as THREE.Mesh).isMesh) meshCount++;
     });
     expect(meshCount).toBe(1);
+  });
+
+  it('does not flip unlabelled pump shotguns 180 degrees and honors --muzzle-axis + weapon-rig/1 export', () => {
+    // Build an unlabelled shotgun (no named "handle" node!):
+    // wide buttstock at z = -0.35..-0.06, receiver at z = -0.06..0.14, slim barrel at z = 0.14..0.70 (+Z muzzle)
+    const shotgun = new THREE.Group();
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.14, 0.28));
+    stock.name = 'part_a';
+    stock.position.set(0, -0.02, -0.20);
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.20));
+    receiver.name = 'part_b';
+    receiver.position.set(0, 0.01, 0.04);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.56, 12));
+    barrel.name = 'part_c';
+    barrel.rotation.x = Math.PI * 0.5;
+    barrel.position.set(0, 0.03, 0.42);
+    shotgun.add(stock, receiver, barrel);
+
+    const autoDetected = detectWeaponHandle(shotgun, { recipe: 'longarm' });
+    // +aimAxis MUST point toward +Z (muzzle), NOT flipped -Z toward the stock!
+    expect(autoDetected.aimAxis?.[2]).toBeGreaterThan(0.9);
+    // Handle center MUST sit in the rear grip/stock-wrist corridor, NOT out near the barrel tip!
+    expect(autoDetected.center[2]).toBeLessThan(0.18);
+    // Muzzle tip MUST be at the +Z barrel end, and off-hand fore-end MUST sit forward of the grip!
+    expect(autoDetected.tipLocal[2]).toBeGreaterThan(0.55);
+    expect(autoDetected.offHandLocal[2]).toBeGreaterThan(autoDetected.center[2] + 0.1);
+
+    // Explicit muzzleAxisLocal guarantees orientation even on a symmetric longarm
+    const forced = detectWeaponHandle(shotgun, { recipe: 'longarm', muzzleAxisLocal: [0, 0, 1] });
+    expect(forced.aimAxis).toEqual([0, 0, 1]);
+    expect(forced.confidence).toBeGreaterThanOrEqual(0.88);
+
+    rig.reset();
+    const solved = solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', shotgun, {
+      recipe: 'longarm',
+      muzzleAxisLocal: [0, 0, 1],
+    });
+    const wr = buildWeaponRigFromGrip(solved.gripJson, { weapon: 'pump_shotgun.glb', muzzleAxisOverride: [0, 0, 1] });
+    expect(wr.schema).toBe(WEAPON_RIG_SCHEMA);
+    expect(wr.aim.axis).toEqual([0, 0, 1]);
+    expect(wr.aim.muzzle[2]).toBeGreaterThan(0.55);
+    expect(wr.offHandSocket?.[2]).toBeGreaterThan(wr.aim.origin[2]);
   });
 });

@@ -8,6 +8,8 @@
  * - Per-frame FPS camera-clearance & framing validation (`studio motion validate --fps` & viewport HUD)
  */
 import {
+  AnimationClip,
+  AnimationMixer,
   BoxGeometry,
   CylinderGeometry,
   Euler,
@@ -15,7 +17,9 @@ import {
   Matrix4,
   Mesh,
   MeshStandardMaterial,
+  type Object3D,
   Quaternion,
+  type SkinnedMesh,
   Vector3,
 } from 'three';
 import type { ControlRig } from './control-rig.js';
@@ -30,6 +34,11 @@ import {
   type TrackLayer,
 } from './spec.js';
 import type { ControlValues, Side } from './types.js';
+import {
+  defaultWeaponAimFrame,
+  type FpsAlignmentThresholds,
+  type WeaponAimFrame,
+} from './weapon-rig.js';
 
 const DEG = Math.PI / 180;
 const RAD = 180 / Math.PI;
@@ -156,6 +165,14 @@ export interface FpsCameraConfig {
   pitchDeg: number;
   /** Extra carry offset from rest eye anchor in model space `[x, y, z]` (m). */
   eyeOffset: [number, number, number];
+  /** Optional explicit model-space eye height in metres (overrides rest head Y when set). */
+  eyeHeightM?: number;
+  /**
+   * Optional body-to-camera offset `[right, up, forward]` in metres (positive `right` shifts body
+   * screen-right `-X`, positive `up` raises body `+Y`, positive `forward` pushes body forward `+Z`;
+   * e.g. `[0, -0.4, -0.28]` lowers the body 40 cm and pulls it 28 cm behind the camera).
+   */
+  fpsOffset?: [number, number, number];
   /** Draw center crosshair reticle in PiP / FPS previews. */
   crosshair: boolean;
   /** Draw 16:9 center safe-zone frame guide in PiP / FPS previews. */
@@ -193,6 +210,30 @@ export interface FpsProjection {
 }
 
 /**
+ * Applies `eyeHeightM`, `eyeOffset`, and game-style `fpsOffset: [right, up, back]` to a rest-space
+ * eye anchor. Shared by both `ControlRig` previews/validation and arbitrary GLB (Parabot) mode.
+ */
+export function resolveFpsEyePositionFromBase(
+  baseEye: Vector3,
+  config: FpsCameraConfig = defaultFpsCameraConfig(),
+): Vector3 {
+  const out = baseEye.clone();
+  if (typeof config.eyeHeightM === 'number' && Number.isFinite(config.eyeHeightM)) {
+    out.y = config.eyeHeightM;
+  }
+  out.x += config.eyeOffset[0];
+  out.y += config.eyeOffset[1];
+  out.z += config.eyeOffset[2];
+  if (config.fpsOffset) {
+    const [rightM, upM, forwardM] = config.fpsOffset;
+    out.x += rightM;
+    out.y -= upM;
+    out.z -= forwardM;
+  }
+  return out;
+}
+
+/**
  * Computes the model-space FPS camera eye position from the rig's rest head bone (or explicit eye anchor).
  * Note: MPFB2 characters face `+Z`, with `+Y` up and `+X` character-left (so screen right is `-X`).
  */
@@ -209,7 +250,7 @@ export function computeFpsEyePosition(
     // Standard MPFB2 eye midpoint sits ~0.06m above head bone origin and ~0.08m forward
     base = new Vector3(head.x, head.y + 0.06, head.z + 0.08);
   }
-  return base.add(new Vector3(config.eyeOffset[0], config.eyeOffset[1], config.eyeOffset[2]));
+  return resolveFpsEyePositionFromBase(base, config);
 }
 
 export function fpsCameraBasis(config: FpsCameraConfig): { forward: Vector3; up: Vector3; right: Vector3 } {
@@ -979,6 +1020,62 @@ export function stageMotionSpecForFps(
 
 // ---- FPS Camera-Clearance & Framing Validation (`studio motion validate --fps` & HUD) -----------
 
+export interface FpsWeaponAimSnapshot {
+  originWorld: [number, number, number];
+  muzzleWorld: [number, number, number];
+  aimDirWorld: [number, number, number];
+  /** Horizontal angle of barrel/aim axis vs. camera forward (`+` = pointing right, `-` = pointing left). */
+  aimYawDeg: number;
+  /** Vertical angle of barrel/aim axis vs. camera horizon (`+` = pointing up, `-` = pointing down). */
+  aimPitchDeg: number;
+  /** Combined angular error between weapon aim vector and ray from weapon origin to crosshair convergence target. */
+  aimErrorDeg: number;
+  /** Roll of weapon `up` axis around `aimDirWorld` relative to camera up (`0°` = upright). */
+  rollDeg: number;
+  /** Projected NDC `[x, y]` where weapon aim ray crosses the `aimDistanceM` plane (for HUD aim diamond). */
+  farPointNdc: [number, number];
+  farPointOnScreen: boolean;
+  muzzleProj: FpsProjection;
+}
+
+export interface FpsWeaponAimSummary {
+  meanAimYawDeg: number;
+  meanAimPitchDeg: number;
+  meanAimErrorDeg: number;
+  maxAimErrorDeg: number;
+  meanRollDeg: number;
+  maxAbsRollDeg: number;
+  meanFarNdc: [number, number];
+  muzzle: FpsFramingSummary;
+}
+
+export interface FpsMeshCoverageSnapshot {
+  /** % of the FPS viewport covered by visible foreground meshes (arms + weapon). */
+  screenCoveragePct: number;
+  /** % of the FPS viewport covered specifically by the mounted weapon mesh. */
+  weaponCoveragePct: number;
+  /** True when any actual foreground mesh vertex sits inside the center crosshair cone. */
+  centerConeOccluded: boolean;
+  /** Name of the closest foreground mesh blocking the center crosshair cone (when occluded). */
+  centerConeOccluder: string;
+  /** True when any actual foreground mesh vertex penetrates `(0, nearM)` inside the frustum. */
+  meshNearClipped: boolean;
+  /** Closest foreground mesh vertex distance to eye in metres. */
+  meshMinClearanceM: number;
+  meshMinClearancePart: string;
+}
+
+export interface FpsMeshCoverageSummary {
+  meanScreenCoveragePct: number;
+  maxScreenCoveragePct: number;
+  maxWeaponCoveragePct: number;
+  centerConeOccludedFrames: number;
+  centerConeOccluder: string;
+  meshNearClipFrames: number;
+  meshMinClearanceM: number;
+  meshMinClearancePart: string;
+}
+
 export interface FpsValidateOptions {
   camera?: Partial<FpsCameraConfig>;
   eyeAnchorRest?: Vector3;
@@ -986,6 +1083,14 @@ export interface FpsValidateOptions {
   proximityWarnM?: number;
   /** Optional mounted weapon prop for tip trajectory & clearance checks. */
   prop?: FpsPropMountConfig;
+  /** Optional mounted weapon `Object3D` in the posed scene for exact world-space barrel aim & mesh coverage. */
+  mountedPropObject?: Object3D;
+  /** Optional canonical weapon-local aim frame (`weapon-rig/1` `aim`). */
+  weaponAimFrame?: WeaponAimFrame;
+  /** Optional posed character/scene root for real skinned+weapon mesh coverage & crosshair occlusion checks. */
+  sceneRoot?: Object3D;
+  /** Optional alignment gate thresholds (`fps-context/1` `alignment`). */
+  alignment?: FpsAlignmentThresholds;
   /** Check crosshair obstruction on idle/ready frames (default true when clip looks idle or marks absent). */
   checkCrosshairObstruction?: boolean;
   /** Crosshair obstruction cone half-angle in degrees (default 4.5). */
@@ -1025,6 +1130,10 @@ export interface FpsValidationReport {
   handR: FpsFramingSummary;
   handL: FpsFramingSummary;
   weaponTip?: FpsFramingSummary;
+  /** Exact barrel/edge alignment summary against the FPS crosshair when a weapon is mounted. */
+  weaponAim?: FpsWeaponAimSummary;
+  /** Real skinned+weapon mesh viewport coverage & center-reticle occlusion summary when scene meshes exist. */
+  meshCoverage?: FpsMeshCoverageSummary;
   /** Normalized FPS viewport arc points `(ndcX, ndcY, time)` across the commit window (or full clip). */
   weaponArc: Array<{ time: number; ndcX: number; ndcY: number; onScreen: boolean }>;
 }
@@ -1162,6 +1271,421 @@ export function inspectFpsPose(
   };
 }
 
+// ---- Exact World-Space Weapon Aim & Real Mesh Coverage Inspection ------------------------------
+
+const r1Num = (v: number): number => Math.round(v * 10) / 10;
+const r3Vec = (v: Vector3): [number, number, number] => [
+  Math.round(v.x * 1000) / 1000,
+  Math.round(v.y * 1000) / 1000,
+  Math.round(v.z * 1000) / 1000,
+];
+
+/**
+ * Evaluates a mounted weapon `Object3D`'s exact world-space barrel/edge aim direction, yaw/pitch
+ * deviation vs. camera crosshair, roll from upright, and projected far aim-point NDC.
+ */
+export function inspectWeaponAim(
+  mountedPropObj: Object3D,
+  aimFrame: WeaponAimFrame,
+  eye: Vector3,
+  config: FpsCameraConfig = defaultFpsCameraConfig(),
+  aimDistanceM = 50,
+): FpsWeaponAimSnapshot {
+  mountedPropObj.updateMatrixWorld(true);
+  const mw = mountedPropObj.matrixWorld;
+  const originW = new Vector3(...aimFrame.origin).applyMatrix4(mw);
+  const muzzleW = new Vector3(...aimFrame.muzzle).applyMatrix4(mw);
+  const axisTipW = new Vector3(
+    aimFrame.origin[0] + aimFrame.axis[0],
+    aimFrame.origin[1] + aimFrame.axis[1],
+    aimFrame.origin[2] + aimFrame.axis[2],
+  ).applyMatrix4(mw);
+  const upTipW = new Vector3(
+    aimFrame.origin[0] + aimFrame.up[0],
+    aimFrame.origin[1] + aimFrame.up[1],
+    aimFrame.origin[2] + aimFrame.up[2],
+  ).applyMatrix4(mw);
+
+  const aimDir = axisTipW.sub(originW);
+  if (aimDir.lengthSq() < 1e-8) aimDir.set(0, 0, 1);
+  else aimDir.normalize();
+
+  const aimUp = upTipW.sub(originW);
+  aimUp.addScaledVector(aimDir, -aimUp.dot(aimDir));
+  if (aimUp.lengthSq() < 1e-8) aimUp.set(0, 1, 0);
+  else aimUp.normalize();
+
+  const { forward, up, right } = fpsCameraBasis(config);
+  const dFwd = aimDir.dot(forward);
+  const dRight = aimDir.dot(right);
+  const dUp = aimDir.dot(up);
+
+  const aimYawDeg = Math.atan2(dRight, Math.max(1e-5, dFwd)) * RAD;
+  const aimPitchDeg = Math.atan2(dUp, Math.max(1e-5, Math.hypot(dFwd, dRight))) * RAD;
+
+  // Compare barrel direction to ideal convergence ray from muzzle/origin -> crosshair target at `aimDistanceM`
+  const targetPoint = eye.clone().addScaledVector(forward, Math.max(1, aimDistanceM));
+  const idealDir = targetPoint.sub(originW).normalize();
+  const aimErrorDeg = Math.acos(Math.max(-1, Math.min(1, aimDir.dot(idealDir)))) * RAD;
+
+  // Roll of weapon `up` around `aimDir` relative to camera `up` projected onto plane perpendicular to `aimDir`
+  const refUp = up.clone().addScaledVector(aimDir, -up.dot(aimDir));
+  let rollDeg = 0;
+  if (refUp.lengthSq() > 1e-6) {
+    refUp.normalize();
+    const refRight = new Vector3().crossVectors(aimDir, refUp).normalize();
+    rollDeg = Math.atan2(aimUp.dot(refRight), aimUp.dot(refUp)) * RAD;
+  }
+
+  // Project far aim point along barrel ray onto camera NDC
+  const farPt = muzzleW.clone().addScaledVector(aimDir, Math.max(2, aimDistanceM));
+  const farProj = projectPointToFpsCamera(farPt, eye, config);
+  const muzzleProj = projectPointToFpsCamera(muzzleW, eye, config);
+
+  return {
+    originWorld: r3Vec(originW),
+    muzzleWorld: r3Vec(muzzleW),
+    aimDirWorld: r3Vec(aimDir),
+    aimYawDeg: r1Num(aimYawDeg),
+    aimPitchDeg: r1Num(aimPitchDeg),
+    aimErrorDeg: r1Num(aimErrorDeg),
+    rollDeg: r1Num(rollDeg),
+    farPointNdc: [Math.round(farProj.ndcX * 1000) / 1000, Math.round(farProj.ndcY * 1000) / 1000],
+    farPointOnScreen: farProj.onScreen,
+    muzzleProj,
+  };
+}
+
+/**
+ * Evaluates a `ControlRig` proxy weapon mount's aim without needing a Three.js scene mesh.
+ */
+function inspectProxyWeaponAim(
+  rig: ControlRig,
+  prop: FpsPropMountConfig,
+  aimFrame: WeaponAimFrame,
+  eye: Vector3,
+  config: FpsCameraConfig,
+  aimDistanceM = 50,
+): FpsWeaponAimSnapshot {
+  const palm = computeLivePalmFrame(rig, prop.hand);
+  const rotQ = new Quaternion().setFromEuler(
+    new Euler(
+      prop.gripRotationDeg[0] * DEG,
+      prop.gripRotationDeg[1] * DEG,
+      prop.gripRotationDeg[2] * DEG,
+      'XYZ',
+    ),
+  );
+  const q = palm.quaternion.clone().multiply(rotQ);
+  const originBase = palm.position
+    .clone()
+    .add(new Vector3(...prop.gripOffset).applyQuaternion(palm.quaternion));
+  const m = new Matrix4().compose(originBase, q, new Vector3(1, 1, 1));
+  const dummy = new Group();
+  dummy.matrixWorld.copy(m);
+  dummy.matrixAutoUpdate = false;
+  // Bypass updateMatrixWorld overwrite by reading our composed matrix directly
+  const origUpdate = dummy.updateMatrixWorld.bind(dummy);
+  dummy.updateMatrixWorld = () => {
+    dummy.matrixWorld.copy(m);
+  };
+  const snap = inspectWeaponAim(dummy, aimFrame, eye, config, aimDistanceM);
+  dummy.updateMatrixWorld = origUpdate;
+  return snap;
+}
+
+const SKIP_FPS_MESH_RE = /(?:^__preview|grid|arrow|helper|floor|ground|head_mesh|^head$|^neck$|hair|beard|helmet|visor|eye_l|eye_r|mouth)/i;
+
+function isDescendantOf(obj: Object3D, ancestor: Object3D | undefined): boolean {
+  if (!ancestor) return false;
+  let cur: Object3D | null = obj;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+/**
+ * Projects actual foreground character + weapon mesh vertices (including posed `SkinnedMesh`
+ * vertices via `applyBoneTransform`) into the FPS camera to measure true viewport coverage,
+ * center-crosshair mesh occlusion, and near-plane mesh clipping.
+ */
+export function inspectFpsMeshCoverage(
+  root: Object3D,
+  eye: Vector3,
+  config: FpsCameraConfig = defaultFpsCameraConfig(),
+  options: {
+    weaponObject?: Object3D;
+    crosshairConeDeg?: number;
+    skipHeadMeshes?: boolean;
+  } = {},
+): FpsMeshCoverageSnapshot {
+  root.updateMatrixWorld(true);
+  const { forward, up, right } = fpsCameraBasis(config);
+  const tanHalfV = Math.tan((config.fovDeg * 0.5) * DEG);
+  const tanHalfH = tanHalfV * config.aspect;
+  const coneDeg = options.crosshairConeDeg ?? 4.5;
+  const skipHead = options.skipHeadMeshes !== false;
+
+  const GRID_W = 32;
+  const GRID_H = 18;
+  const allCells = new Uint8Array(GRID_W * GRID_H);
+  const weaponCells = new Uint8Array(GRID_W * GRID_H);
+
+  let centerConeOccluded = false;
+  let centerConeOccluder = '';
+  let centerConeBestDist = Infinity;
+  let meshNearClipped = false;
+  let meshMinClearanceM = Infinity;
+  let meshMinClearancePart = '';
+
+  const v = new Vector3();
+  const rel = new Vector3();
+
+  root.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (!mesh.isMesh || !mesh.visible || !mesh.geometry) return;
+    const label = mesh.name || mesh.parent?.name || 'mesh';
+    const isWeapon = isDescendantOf(mesh, options.weaponObject) || /mounted_grip_weapon|fps_prop_/i.test(label);
+    if (!isWeapon && skipHead && SKIP_FPS_MESH_RE.test(label)) return;
+
+    const posAttr = mesh.geometry.getAttribute('position');
+    if (!posAttr || posAttr.count === 0) return;
+
+    const skinned = (mesh as SkinnedMesh).isSkinnedMesh ? (mesh as SkinnedMesh) : null;
+    if (skinned?.skeleton) {
+      skinned.skeleton.update();
+    }
+    const mat = mesh.matrixWorld;
+    const stride = Math.max(1, Math.floor(posAttr.count / 2400));
+
+    for (let i = 0; i < posAttr.count; i += stride) {
+      v.fromBufferAttribute(posAttr, i);
+      if (skinned && typeof skinned.applyBoneTransform === 'function') {
+        skinned.applyBoneTransform(i, v);
+      }
+      v.applyMatrix4(mat);
+
+      rel.copy(v).sub(eye);
+      const fwdM = rel.dot(forward);
+      if (fwdM <= 0.005) continue;
+      const distM = rel.length();
+      const rM = rel.dot(right);
+      const uM = rel.dot(up);
+
+      const ndcX = rM / (fwdM * tanHalfH);
+      const ndcY = uM / (fwdM * tanHalfV);
+      if (Math.abs(ndcX) > 1.05 || Math.abs(ndcY) > 1.05) continue;
+
+      if (distM < meshMinClearanceM) {
+        meshMinClearanceM = distM;
+        meshMinClearancePart = label;
+      }
+      if (fwdM < config.nearM && Math.abs(ndcX) <= 1 && Math.abs(ndcY) <= 1) {
+        meshNearClipped = true;
+      }
+
+      if (fwdM >= config.nearM && Math.abs(ndcX) <= 1 && Math.abs(ndcY) <= 1) {
+        const gx = Math.min(GRID_W - 1, Math.max(0, Math.floor((ndcX + 1) * 0.5 * GRID_W)));
+        const gy = Math.min(GRID_H - 1, Math.max(0, Math.floor((1 - ndcY) * 0.5 * GRID_H)));
+        allCells[gy * GRID_W + gx] = 1;
+        if (isWeapon) weaponCells[gy * GRID_W + gx] = 1;
+
+        const bRight = Math.atan2(rM, fwdM) * RAD;
+        const bUp = Math.atan2(uM, fwdM) * RAD;
+        if (Math.hypot(bRight, bUp) < coneDeg && distM < centerConeBestDist) {
+          centerConeOccluded = true;
+          centerConeBestDist = distM;
+          centerConeOccluder = label;
+        }
+      }
+    }
+  });
+
+  let covered = 0;
+  let weaponCovered = 0;
+  for (let i = 0; i < allCells.length; i++) {
+    if (allCells[i]) covered++;
+    if (weaponCells[i]) weaponCovered++;
+  }
+  const total = GRID_W * GRID_H;
+  return {
+    screenCoveragePct: r1Num((covered / total) * 100),
+    weaponCoveragePct: r1Num((weaponCovered / total) * 100),
+    centerConeOccluded,
+    centerConeOccluder,
+    meshNearClipped,
+    meshMinClearanceM: Number.isFinite(meshMinClearanceM) ? Math.round(meshMinClearanceM * 1000) / 1000 : 999,
+    meshMinClearancePart,
+  };
+}
+
+function summarizeWeaponAim(snaps: FpsWeaponAimSnapshot[]): FpsWeaponAimSummary | undefined {
+  if (snaps.length === 0) return undefined;
+  let sumYaw = 0, sumPitch = 0, sumErr = 0, maxErr = 0, sumRoll = 0, maxAbsRoll = 0;
+  let sumNdcX = 0, sumNdcY = 0;
+  const muzzleProjs: FpsProjection[] = [];
+  for (const s of snaps) {
+    sumYaw += s.aimYawDeg;
+    sumPitch += s.aimPitchDeg;
+    sumErr += s.aimErrorDeg;
+    if (s.aimErrorDeg > maxErr) maxErr = s.aimErrorDeg;
+    sumRoll += s.rollDeg;
+    if (Math.abs(s.rollDeg) > maxAbsRoll) maxAbsRoll = Math.abs(s.rollDeg);
+    sumNdcX += s.farPointNdc[0];
+    sumNdcY += s.farPointNdc[1];
+    muzzleProjs.push(s.muzzleProj);
+  }
+  const n = snaps.length;
+  return {
+    meanAimYawDeg: r1Num(sumYaw / n),
+    meanAimPitchDeg: r1Num(sumPitch / n),
+    meanAimErrorDeg: r1Num(sumErr / n),
+    maxAimErrorDeg: r1Num(maxErr),
+    meanRollDeg: r1Num(sumRoll / n),
+    maxAbsRollDeg: r1Num(maxAbsRoll),
+    meanFarNdc: [Math.round((sumNdcX / n) * 1000) / 1000, Math.round((sumNdcY / n) * 1000) / 1000],
+    muzzle: summarizeProjections(muzzleProjs),
+  };
+}
+
+function summarizeMeshCoverage(snaps: FpsMeshCoverageSnapshot[]): FpsMeshCoverageSummary | undefined {
+  if (snaps.length === 0) return undefined;
+  let sumCov = 0, maxCov = 0, maxWepCov = 0, occFrames = 0, nearFrames = 0;
+  let minClear = Infinity;
+  let minPart = '';
+  let occName = '';
+  for (const s of snaps) {
+    sumCov += s.screenCoveragePct;
+    if (s.screenCoveragePct > maxCov) maxCov = s.screenCoveragePct;
+    if (s.weaponCoveragePct > maxWepCov) maxWepCov = s.weaponCoveragePct;
+    if (s.centerConeOccluded) {
+      occFrames++;
+      if (!occName && s.centerConeOccluder) occName = s.centerConeOccluder;
+    }
+    if (s.meshNearClipped) nearFrames++;
+    if (s.meshMinClearanceM < minClear) {
+      minClear = s.meshMinClearanceM;
+      minPart = s.meshMinClearancePart;
+    }
+  }
+  return {
+    meanScreenCoveragePct: r1Num(sumCov / snaps.length),
+    maxScreenCoveragePct: r1Num(maxCov),
+    maxWeaponCoveragePct: r1Num(maxWepCov),
+    centerConeOccludedFrames: occFrames,
+    centerConeOccluder: occName,
+    meshNearClipFrames: nearFrames,
+    meshMinClearanceM: Number.isFinite(minClear) ? Math.round(minClear * 1000) / 1000 : 999,
+    meshMinClearancePart: minPart,
+  };
+}
+
+function appendAlignmentIssues(
+  issues: FpsClearanceIssue[],
+  frameCount: number,
+  isAimCheckedClip: boolean,
+  weaponAim: FpsWeaponAimSummary | undefined,
+  meshCoverage: FpsMeshCoverageSummary | undefined,
+  thresholds: FpsAlignmentThresholds | undefined,
+  enforceErrors: boolean,
+): boolean {
+  let hasAlignmentError = false;
+  const maxYaw = thresholds?.maxAimYawDeg ?? 12;
+  const maxPitch = thresholds?.maxAimPitchDeg ?? 12;
+  const maxErr = thresholds?.maxAimErrorDeg ?? 15;
+  const maxRoll = thresholds?.maxRollDeg ?? 22;
+  const maxCov = thresholds?.maxScreenCoveragePct ?? 38;
+  const checkOcc = thresholds?.checkCrosshairOcclusion ?? isAimCheckedClip;
+
+  if (weaponAim && isAimCheckedClip) {
+    if (Math.abs(weaponAim.meanAimYawDeg) > maxYaw) {
+      const severe = Math.abs(weaponAim.meanAimYawDeg) > maxYaw * 1.75;
+      const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
+      if (sev === 'error') hasAlignmentError = true;
+      issues.push({
+        severity: sev,
+        part: 'weapon_aim',
+        time: 0,
+        distanceM: 0,
+        message: `weapon aim yaw is ${weaponAim.meanAimYawDeg > 0 ? '+' : ''}${weaponAim.meanAimYawDeg}° off crosshair (limit ±${maxYaw}°)`,
+      });
+    }
+    if (Math.abs(weaponAim.meanAimPitchDeg) > maxPitch) {
+      const severe = Math.abs(weaponAim.meanAimPitchDeg) > maxPitch * 1.75;
+      const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
+      if (sev === 'error') hasAlignmentError = true;
+      issues.push({
+        severity: sev,
+        part: 'weapon_aim',
+        time: 0,
+        distanceM: 0,
+        message: `weapon aim pitch is ${weaponAim.meanAimPitchDeg > 0 ? '+' : ''}${weaponAim.meanAimPitchDeg}° off horizon (limit ±${maxPitch}°)`,
+      });
+    }
+    if (weaponAim.meanAimErrorDeg > maxErr && Math.abs(weaponAim.meanAimYawDeg) <= maxYaw && Math.abs(weaponAim.meanAimPitchDeg) <= maxPitch) {
+      issues.push({
+        severity: 'warning',
+        part: 'weapon_aim',
+        time: 0,
+        distanceM: 0,
+        message: `weapon aim ray deviates ${weaponAim.meanAimErrorDeg}° from crosshair target (limit ${maxErr}°)`,
+      });
+    }
+    if (Math.abs(weaponAim.meanRollDeg) > maxRoll) {
+      const severe = Math.abs(weaponAim.meanRollDeg) > maxRoll * 1.75;
+      const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
+      if (sev === 'error') hasAlignmentError = true;
+      issues.push({
+        severity: sev,
+        part: 'weapon_roll',
+        time: 0,
+        distanceM: 0,
+        message: `weapon roll is ${weaponAim.meanRollDeg > 0 ? '+' : ''}${weaponAim.meanRollDeg}° from upright (limit ±${maxRoll}°)`,
+      });
+    }
+  }
+
+  if (meshCoverage) {
+    if (meshCoverage.meshNearClipFrames > 0) {
+      const sev: 'error' | 'warning' = enforceErrors ? 'error' : 'warning';
+      if (sev === 'error') hasAlignmentError = true;
+      issues.push({
+        severity: sev,
+        part: meshCoverage.meshMinClearancePart || 'mesh',
+        time: 0,
+        distanceM: meshCoverage.meshMinClearanceM,
+        message: `foreground mesh (${meshCoverage.meshMinClearancePart || 'mesh'}) clips FPS near plane on ${meshCoverage.meshNearClipFrames}/${frameCount} frames (min ${(meshCoverage.meshMinClearanceM * 100).toFixed(1)} cm)`,
+      });
+    }
+    if (meshCoverage.maxScreenCoveragePct > maxCov) {
+      const severe = meshCoverage.maxScreenCoveragePct > maxCov * 1.35;
+      const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
+      if (sev === 'error') hasAlignmentError = true;
+      issues.push({
+        severity: sev,
+        part: 'screen_coverage',
+        time: 0,
+        distanceM: 0,
+        message: `arms/weapon cover ${meshCoverage.maxScreenCoveragePct}% of FPS viewport (limit ${maxCov}%)`,
+      });
+    }
+    if (checkOcc && meshCoverage.centerConeOccludedFrames > 0) {
+      const sev: 'error' | 'warning' = enforceErrors && meshCoverage.centerConeOccludedFrames >= Math.ceil(frameCount * 0.5) ? 'error' : 'warning';
+      if (sev === 'error') hasAlignmentError = true;
+      issues.push({
+        severity: sev,
+        part: meshCoverage.centerConeOccluder || 'crosshair_mesh',
+        time: 0,
+        distanceM: 0,
+        message: `mesh "${meshCoverage.centerConeOccluder || 'foreground'}" occludes center crosshair cone on ${meshCoverage.centerConeOccludedFrames}/${frameCount} frames`,
+      });
+    }
+  }
+  return hasAlignmentError;
+}
+
 /**
  * Per-frame FPS camera-clearance & framing diagnostics for `studio motion validate --fps`
  * and Motion Studio's FPS HUD / weapon-tip arc overlay.
@@ -1175,18 +1699,29 @@ export function validateFpsMotion(
   const compiled = compileMotion(spec, rig);
   const times = compiled.errors.length ? [0] : frameTimes(compiled);
   const proxWarnM = options.proximityWarnM ?? 0.25;
+  const isIdleOrReady = spec.loop === true || /idle|ready|aim|guard|walk/i.test(spec.name || '');
   const checkCrosshair =
     options.checkCrosshairObstruction ??
-    (spec.loop === true || /idle|ready|aim|guard/i.test(spec.name || ''));
+    options.alignment?.checkCrosshairOcclusion ??
+    isIdleOrReady;
 
   const handRProjs: FpsProjection[] = [];
   const handLProjs: FpsProjection[] = [];
   const tipProjs: FpsProjection[] = [];
+  const aimSnaps: FpsWeaponAimSnapshot[] = [];
+  const covSnaps: FpsMeshCoverageSnapshot[] = [];
   const weaponArc: FpsValidationReport['weaponArc'] = [];
   const issues: FpsClearanceIssue[] = [];
 
   const arcStart = spec.marks?.strike ?? 0;
   const arcEnd = spec.marks?.recover ?? compiled.duration;
+  const aimFrame =
+    options.weaponAimFrame ??
+    (options.prop && options.prop.preset !== 'none'
+      ? defaultWeaponAimFrame(options.prop.preset, options.prop.lengthM)
+      : undefined);
+  const aimDistanceM = options.alignment?.aimDistanceM ?? 50;
+  const coneDeg = options.alignment?.crosshairConeDeg ?? options.crosshairConeDeg ?? 4.5;
 
   let minClearanceM = Infinity;
   let minClearancePart = '';
@@ -1199,15 +1734,46 @@ export function validateFpsMotion(
   const worstByPart = new Map<string, FpsClearanceIssue>();
 
   rig.reset();
+  const eye = computeFpsEyePosition(rig, cam, options.eyeAnchorRest);
   for (const t of times) {
     if (!compiled.errors.length) {
       const raw = evaluateMotionAt(compiled, t);
       rig.apply(raw, raw);
     }
+    if (options.sceneRoot) {
+      options.sceneRoot.updateMatrixWorld(true);
+    }
     const snap = inspectFpsPose(rig, options);
     handRProjs.push(snap.handR);
     handLProjs.push(snap.handL);
-    if (snap.weaponTip) {
+
+    if (options.mountedPropObject && aimFrame) {
+      const aSnap = inspectWeaponAim(options.mountedPropObject, aimFrame, eye, cam, aimDistanceM);
+      aimSnaps.push(aSnap);
+      tipProjs.push(aSnap.muzzleProj);
+      if (t >= arcStart - 1e-4 && t <= arcEnd + 1e-4) {
+        weaponArc.push({
+          time: Math.round(t * 1000) / 1000,
+          ndcX: Math.round(aSnap.muzzleProj.ndcX * 1000) / 1000,
+          ndcY: Math.round(aSnap.muzzleProj.ndcY * 1000) / 1000,
+          onScreen: aSnap.muzzleProj.onScreen,
+        });
+      }
+    } else if (options.prop && options.prop.preset !== 'none' && aimFrame) {
+      const aSnap = inspectProxyWeaponAim(rig, options.prop, aimFrame, eye, cam, aimDistanceM);
+      aimSnaps.push(aSnap);
+      if (snap.weaponTip) {
+        tipProjs.push(snap.weaponTip);
+        if (t >= arcStart - 1e-4 && t <= arcEnd + 1e-4) {
+          weaponArc.push({
+            time: Math.round(t * 1000) / 1000,
+            ndcX: Math.round(snap.weaponTip.ndcX * 1000) / 1000,
+            ndcY: Math.round(snap.weaponTip.ndcY * 1000) / 1000,
+            onScreen: snap.weaponTip.onScreen,
+          });
+        }
+      }
+    } else if (snap.weaponTip) {
       tipProjs.push(snap.weaponTip);
       if (t >= arcStart - 1e-4 && t <= arcEnd + 1e-4) {
         weaponArc.push({
@@ -1217,6 +1783,15 @@ export function validateFpsMotion(
           onScreen: snap.weaponTip.onScreen,
         });
       }
+    }
+
+    if (options.sceneRoot) {
+      covSnaps.push(
+        inspectFpsMeshCoverage(options.sceneRoot, eye, cam, {
+          weaponObject: options.mountedPropObject,
+          crosshairConeDeg: coneDeg,
+        }),
+      );
     }
 
     if (snap.minClearanceM < minClearanceM) {
@@ -1268,8 +1843,21 @@ export function validateFpsMotion(
     });
   }
 
+  const weaponAim = summarizeWeaponAim(aimSnaps);
+  const meshCoverage = summarizeMeshCoverage(covSnaps);
+  const enforceAlignmentErrors = Boolean(options.alignment || options.mountedPropObject);
+  const hasAlignErr = appendAlignmentIssues(
+    issues,
+    times.length,
+    isIdleOrReady,
+    weaponAim,
+    meshCoverage,
+    options.alignment,
+    enforceAlignmentErrors,
+  );
+
   return {
-    ok: nearClipCount === 0,
+    ok: nearClipCount === 0 && !hasAlignErr,
     camera: cam,
     frames: times.length,
     minClearanceM: Number.isFinite(minClearanceM) ? Math.round(minClearanceM * 1000) / 1000 : 0,
@@ -1282,6 +1870,230 @@ export function validateFpsMotion(
     handR: summarizeProjections(handRProjs),
     handL: summarizeProjections(handLProjs),
     weaponTip: tipProjs.length ? summarizeProjections(tipProjs) : undefined,
+    weaponAim,
+    meshCoverage,
+    weaponArc,
+  };
+}
+
+export interface GlbFpsValidateOptions {
+  camera?: Partial<FpsCameraConfig>;
+  eyeAnchorRest?: Vector3 | [number, number, number];
+  proximityWarnM?: number;
+  mountedPropObject?: Object3D;
+  weaponAimFrame?: WeaponAimFrame;
+  alignment?: FpsAlignmentThresholds;
+  fps?: number;
+  clipName?: string;
+  loop?: boolean;
+}
+
+function findRigNode(root: Object3D, pattern: RegExp): Object3D | null {
+  let boneHit: Object3D | null = null;
+  let nodeHit: Object3D | null = null;
+  root.traverse((o) => {
+    if (!pattern.test(o.name)) return;
+    if ((o as { isBone?: boolean }).isBone) {
+      if (!boneHit) boneHit = o;
+    } else if (!nodeHit) {
+      nodeHit = o;
+    }
+  });
+  return boneHit ?? nodeHit;
+}
+
+/**
+ * Validates FPS camera clearance, barrel/edge alignment, and real skinned+weapon mesh viewport
+ * coverage directly on ANY rigged character GLB (Parabot, exported Parahuman, or custom rig).
+ */
+export function validateGlbFpsMotion(
+  root: Object3D,
+  clip?: AnimationClip,
+  options: GlbFpsValidateOptions = {},
+): FpsValidationReport {
+  const cam = defaultFpsCameraConfig(options.camera);
+  const proxWarnM = options.proximityWarnM ?? 0.25;
+  const sampleFps = Math.max(1, Math.min(120, options.fps ?? 30));
+  const dur = clip ? Math.max(0, clip.duration) : 0;
+  const nFrames = dur > 1e-4 ? Math.max(2, Math.round(dur * sampleFps) + 1) : 1;
+  const times: number[] = [];
+  for (let i = 0; i < nFrames; i++) {
+    times.push(nFrames === 1 ? 0 : (i / (nFrames - 1)) * dur);
+  }
+
+  root.updateMatrixWorld(true);
+  const handRNode = findRigNode(root, /^(mixamorig:?RightHand|hand_r|right_hand)$/i);
+  const handLNode = findRigNode(root, /^(mixamorig:?LeftHand|hand_l|left_hand)$/i);
+  const elbowRNode = findRigNode(root, /^(mixamorig:?RightForeArm|lowerarm_r|forearm_r)$/i);
+  const elbowLNode = findRigNode(root, /^(mixamorig:?LeftForeArm|lowerarm_l|forearm_l)$/i);
+  const shoulderRNode = findRigNode(root, /^(mixamorig:?RightArm|upperarm_r)$/i);
+  const shoulderLNode = findRigNode(root, /^(mixamorig:?LeftArm|upperarm_l)$/i);
+  const headNode = findRigNode(root, /^(mixamorig:?Head|head)$/i);
+
+  let baseEye: Vector3;
+  if (options.eyeAnchorRest) {
+    baseEye = Array.isArray(options.eyeAnchorRest)
+      ? new Vector3(...options.eyeAnchorRest)
+      : options.eyeAnchorRest.clone();
+  } else if (headNode) {
+    const hp = new Vector3();
+    headNode.getWorldPosition(hp);
+    baseEye = new Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
+  } else {
+    baseEye = new Vector3(0, 1.55, 0.08);
+  }
+  const eye = resolveFpsEyePositionFromBase(baseEye, cam);
+
+  const labelName = options.clipName ?? clip?.name ?? '';
+  const isIdleOrReady = options.loop === true || !labelName || /idle|ready|aim|guard|walk/i.test(labelName);
+  const coneDeg = options.alignment?.crosshairConeDeg ?? 4.5;
+  const aimDistanceM = options.alignment?.aimDistanceM ?? 50;
+
+  const mixer = clip ? new AnimationMixer(root) : null;
+  mixer?.clipAction(clip!).play();
+
+  const handRProjs: FpsProjection[] = [];
+  const handLProjs: FpsProjection[] = [];
+  const tipProjs: FpsProjection[] = [];
+  const aimSnaps: FpsWeaponAimSnapshot[] = [];
+  const covSnaps: FpsMeshCoverageSnapshot[] = [];
+  const weaponArc: FpsValidationReport['weaponArc'] = [];
+  const issues: FpsClearanceIssue[] = [];
+  const worstByPart = new Map<string, FpsClearanceIssue>();
+
+  let minClearanceM = Infinity;
+  let minClearancePart = '';
+  let minClearanceTime = 0;
+  let nearClipCount = 0;
+  let proximityWarnCount = 0;
+  let crosshairObstructionFrames = 0;
+
+  const wp = new Vector3();
+  for (const t of times) {
+    if (mixer && clip) {
+      const clamped = dur <= 1e-5 ? 0 : t >= dur ? Math.max(0, dur - 1e-5) : Math.max(0, t);
+      mixer.setTime(clamped);
+    }
+    root.updateMatrixWorld(true);
+
+    const probes: Array<[string, Vector3]> = [];
+    const pushNode = (name: string, n: Object3D | null) => {
+      if (!n) return null;
+      const p = n.getWorldPosition(wp).clone();
+      probes.push([name, p]);
+      return p;
+    };
+    const pHandR = pushNode('hand_r', handRNode);
+    const pHandL = pushNode('hand_l', handLNode);
+    const pElbowR = pushNode('elbow_r', elbowRNode);
+    const pElbowL = pushNode('elbow_l', elbowLNode);
+    if (pElbowR && pHandR) probes.push(['forearm_r', pElbowR.clone().lerp(pHandR, 0.5)]);
+    if (pElbowL && pHandL) probes.push(['forearm_l', pElbowL.clone().lerp(pHandL, 0.5)]);
+    if (shoulderRNode) probes.push(['pauldron_r', shoulderRNode.getWorldPosition(wp).clone().add(new Vector3(-0.05, 0.06, 0.02))]);
+    if (shoulderLNode) probes.push(['pauldron_l', shoulderLNode.getWorldPosition(wp).clone().add(new Vector3(0.05, 0.06, 0.02))]);
+
+    const hRProj = pHandR ? projectPointToFpsCamera(pHandR, eye, cam) : null;
+    const hLProj = pHandL ? projectPointToFpsCamera(pHandL, eye, cam) : null;
+    if (hRProj) handRProjs.push(hRProj);
+    if (hLProj) handLProjs.push(hLProj);
+
+    let frameMin = Infinity;
+    let frameMinPart = '';
+    let frameNear = false;
+    for (const [part, pt] of probes) {
+      const d = pt.distanceTo(eye);
+      if (d < frameMin) {
+        frameMin = d;
+        frameMinPart = part;
+      }
+      const proj = projectPointToFpsCamera(pt, eye, cam);
+      if (proj.forwardM > -0.02 && proj.forwardM < cam.nearM && d < 0.14) {
+        frameNear = true;
+      }
+    }
+    if (frameMin < minClearanceM) {
+      minClearanceM = frameMin;
+      minClearancePart = frameMinPart;
+      minClearanceTime = t;
+    }
+    if (frameNear) {
+      nearClipCount++;
+      const prev = worstByPart.get(`near:${frameMinPart}`);
+      if (!prev || frameMin < prev.distanceM) {
+        worstByPart.set(`near:${frameMinPart}`, {
+          severity: 'error',
+          part: frameMinPart,
+          time: Math.round(t * 1000) / 1000,
+          distanceM: Math.round(frameMin * 1000) / 1000,
+          message: `${frameMinPart} clips near plane (${(frameMin * 100).toFixed(1)} cm from eye at ${t.toFixed(2)}s)`,
+        });
+      }
+    } else if (frameMin < proxWarnM) {
+      proximityWarnCount++;
+      const prev = worstByPart.get(`prox:${frameMinPart}`);
+      if (!prev || frameMin < prev.distanceM) {
+        worstByPart.set(`prox:${frameMinPart}`, {
+          severity: 'warning',
+          part: frameMinPart,
+          time: Math.round(t * 1000) / 1000,
+          distanceM: Math.round(frameMin * 1000) / 1000,
+          message: `${frameMinPart} enters ${Math.round(proxWarnM * 100)} cm eye buffer (${(frameMin * 100).toFixed(1)} cm at ${t.toFixed(2)}s)`,
+        });
+      }
+    }
+
+    if (options.mountedPropObject && options.weaponAimFrame) {
+      const aSnap = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, cam, aimDistanceM);
+      aimSnaps.push(aSnap);
+      tipProjs.push(aSnap.muzzleProj);
+      weaponArc.push({
+        time: Math.round(t * 1000) / 1000,
+        ndcX: Math.round(aSnap.muzzleProj.ndcX * 1000) / 1000,
+        ndcY: Math.round(aSnap.muzzleProj.ndcY * 1000) / 1000,
+        onScreen: aSnap.muzzleProj.onScreen,
+      });
+    }
+
+    const covSnap = inspectFpsMeshCoverage(root, eye, cam, {
+      weaponObject: options.mountedPropObject,
+      crosshairConeDeg: coneDeg,
+    });
+    covSnaps.push(covSnap);
+    if (isIdleOrReady && covSnap.centerConeOccluded) {
+      crosshairObstructionFrames++;
+    }
+  }
+  mixer?.stopAllAction();
+
+  for (const iss of worstByPart.values()) issues.push(iss);
+  const weaponAim = summarizeWeaponAim(aimSnaps);
+  const meshCoverage = summarizeMeshCoverage(covSnaps);
+  const hasAlignErr = appendAlignmentIssues(
+    issues,
+    times.length,
+    isIdleOrReady,
+    weaponAim,
+    meshCoverage,
+    options.alignment,
+    true,
+  );
+
+  return {
+    ok: nearClipCount === 0 && !hasAlignErr,
+    camera: cam,
+    frames: times.length,
+    minClearanceM: Number.isFinite(minClearanceM) ? Math.round(minClearanceM * 1000) / 1000 : 0,
+    minClearancePart,
+    minClearanceTime: Math.round(minClearanceTime * 1000) / 1000,
+    nearClipCount,
+    proximityWarnCount,
+    crosshairObstructionFrames,
+    issues,
+    handR: summarizeProjections(handRProjs),
+    handL: summarizeProjections(handLProjs),
+    weaponTip: tipProjs.length ? summarizeProjections(tipProjs) : undefined,
+    weaponAim,
+    meshCoverage,
     weaponArc,
   };
 }

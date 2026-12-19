@@ -24,6 +24,7 @@ export * from './creature-clip/index.js';
 export * from './audit-glb.js';
 export * from './grip-reference.js';
 export * from './grip-solver.js';
+export * from './weapon-rig.js';
 export { BUILTIN_PARAHUMAN_SPECS } from './builtin-specs.js';
 
 import { PARAHUMAN_MPFB_123_V1 } from './profiles/parahuman-mpfb-123-v1.js';

@@ -11,24 +11,34 @@ import {
 import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import { createParahumanControlRig } from '../src/parahuman.js';
 import {
+  buildFpsWeaponProxy,
   compileMotion,
   defaultFpsCameraConfig,
   defaultFpsPropConfig,
+  defaultWeaponAimFrame,
   DIGIT_BONE_NAMES,
   exportSkeletonOnlyClipsGlb,
   HAND_GRIP_PRESETS,
   handGripControls,
+  inspectFpsMeshCoverage,
+  inspectWeaponAim,
   MOTION_SPEC_SCHEMA,
   MPFB_57_FPS_BONE_SPECS,
   normalizeBakeRigProfile,
+  parseAspectRatio,
+  parseAxisShorthand,
+  parseSocketDocument,
   phaseWarpedDuration,
+  resolveFpsEyePositionFromBase,
   resolvePreviewViews,
   runMotion,
   solveHandToCameraBearing,
   solveOffHandSocketLockPose,
   stageMotionSpecForFps,
   validateFpsMotion,
+  validateGlbFpsMotion,
   warpPhaseTime,
+  WEAPON_RIG_SCHEMA,
   type ControlRig,
   type MotionSpec,
 } from '../src/authoring/index.js';
@@ -297,5 +307,114 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(doc.animations?.[0]?.extras?.events?.[0]?.name).toBe('Hit');
       expect((doc as { skins?: Array<{ joints: number[] }> }).skins?.[0]?.joints?.length).toBe(57);
     }, 20_000);
+  });
+
+  describe('weapon-rig/1, fps-context/1, barrel aim & mesh occlusion diagnostics', () => {
+    it('parses axis shorthands, aspect ratios, Tales Euler sockets, and eyeHeightM + fpsOffset math', () => {
+      expect(parseAxisShorthand('+Z')).toEqual([0, 0, 1]);
+      expect(parseAxisShorthand('-Y')).toEqual([0, -1, 0]);
+      expect(parseAxisShorthand('0,0,2')).toEqual([0, 0, 1]);
+      expect(parseAspectRatio('16:9')).toBeCloseTo(16 / 9, 4);
+      expect(parseAspectRatio('21:9')).toBeCloseTo(21 / 9, 4);
+
+      const talesSocket = parseSocketDocument({
+        figure: {
+          sockets: {
+            hand_r: { offset: [0, 0.06, 0.02], rotation: [-58, 22, -130] },
+          },
+        },
+      });
+      expect(talesSocket).not.toBeNull();
+      expect(talesSocket!.side).toBe('R');
+      expect(talesSocket!.socket.position).toEqual([0, 0.06, 0.02]);
+      const qLen = Math.hypot(...talesSocket!.socket.quaternion);
+      expect(qLen).toBeCloseTo(1, 4);
+
+      const wrSocket = parseSocketDocument({
+        schema: WEAPON_RIG_SCHEMA,
+        recipe: 'longarm',
+        side: 'R',
+        handBone: 'hand_r',
+        socket: { position: [0.01, 0.02, 0.03], quaternion: [0, 0, 0, 1] },
+        aim: { origin: [0, 0, 0], axis: [0, 0, 1], up: [0, 1, 0], muzzle: [0, 0, 0.65] },
+      });
+      expect(wrSocket?.aim?.axis).toEqual([0, 0, 1]);
+
+      // Verify eyeHeightM + fpsOffset: [right, up, forward] convention matches Tales body shift:
+      // Lowering a tall bot by up = -0.40 and pulling it back by forward = -0.28 moves the camera eye
+      // UP by +0.40 and FORWARD by +0.28 relative to the bot.
+      const eye = resolveFpsEyePositionFromBase(new THREE.Vector3(0, 1.5, 0.08), {
+        ...defaultFpsCameraConfig(),
+        eyeOffset: [0, 0, 0],
+        eyeHeightM: 1.32,
+        fpsOffset: [0.05, -0.4, -0.28],
+      });
+      expect(eye.x).toBeCloseTo(0.05, 4);
+      expect(eye.y).toBeCloseTo(1.72, 4);
+      expect(eye.z).toBeCloseTo(0.36, 4);
+    });
+
+    it('detects barrel aim yaw/pitch/roll misalignment and center crosshair mesh occlusion', () => {
+      const cam = defaultFpsCameraConfig({ fovDeg: 90, aspect: 16 / 9, nearM: 0.05, eyeOffset: [0, 0, 0] });
+      const eye = new THREE.Vector3(0, 1.5, 0);
+      const aimFrame = defaultWeaponAimFrame('rifle', 0.8);
+
+      // Case 1: Clean lower-right rifle pointing straight ahead (+Z)
+      const rootGood = new THREE.Group();
+      const headGood = new THREE.Bone();
+      headGood.name = 'head';
+      headGood.position.set(0, 1.44, -0.08);
+      const handRGood = new THREE.Bone();
+      handRGood.name = 'hand_r';
+      handRGood.position.set(-0.22, 1.30, 0.35);
+      rootGood.add(headGood, handRGood);
+      const rifleGood = buildFpsWeaponProxy(defaultFpsPropConfig('rifle'));
+      handRGood.add(rifleGood);
+      rootGood.updateMatrixWorld(true);
+
+      const aimGood = inspectWeaponAim(rifleGood, aimFrame, eye, cam);
+      expect(Math.abs(aimGood.aimYawDeg)).toBeLessThan(1);
+      expect(Math.abs(aimGood.aimPitchDeg)).toBeLessThan(1);
+      expect(Math.abs(aimGood.rollDeg)).toBeLessThan(1);
+
+      const covGood = inspectFpsMeshCoverage(rootGood, eye, cam, { weaponObject: rifleGood });
+      expect(covGood.centerConeOccluded).toBe(false);
+      expect(covGood.weaponCoveragePct).toBeGreaterThan(0);
+
+      const repGood = validateGlbFpsMotion(rootGood, undefined, {
+        camera: cam,
+        eyeAnchorRest: eye,
+        mountedPropObject: rifleGood,
+        weaponAimFrame: aimFrame,
+        clipName: 'FPS_Idle',
+      });
+      expect(repGood.ok).toBe(true);
+      expect(repGood.weaponAim?.meanAimYawDeg).toBeCloseTo(0, 0);
+
+      // Case 2: Misaligned rifle skewed ~22° left across the center crosshair and rolled 35°
+      const rootBad = new THREE.Group();
+      const handRBad = new THREE.Bone();
+      handRBad.name = 'hand_r';
+      handRBad.position.set(-0.08, 1.45, 0.22);
+      handRBad.rotation.set(0, (22 * Math.PI) / 180, (35 * Math.PI) / 180, 'YXZ');
+      rootBad.add(handRBad);
+      const rifleBad = buildFpsWeaponProxy(defaultFpsPropConfig('rifle'));
+      handRBad.add(rifleBad);
+      rootBad.updateMatrixWorld(true);
+
+      const aimBad = inspectWeaponAim(rifleBad, aimFrame, eye, cam);
+      expect(aimBad.aimYawDeg).toBeLessThan(-18);
+      expect(Math.abs(aimBad.rollDeg)).toBeGreaterThan(25);
+
+      const repBad = validateGlbFpsMotion(rootBad, undefined, {
+        camera: cam,
+        eyeAnchorRest: eye,
+        mountedPropObject: rifleBad,
+        weaponAimFrame: aimFrame,
+        clipName: 'FPS_Idle',
+      });
+      expect(repBad.ok).toBe(false);
+      expect(repBad.issues.some((i) => i.part === 'weapon_aim')).toBe(true);
+    });
   });
 });

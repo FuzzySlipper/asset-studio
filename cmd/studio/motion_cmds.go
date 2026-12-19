@@ -22,17 +22,20 @@ func runMotion(args []string) error {
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
-  validate <spec.motion.json> [--preset P] [--strict] [--fps] [--fps-fov 75] [--fps-near 0.05] [--prop sword|pistol|rifle] [--no-diagnostics] [--json]
-      Compile and run the spec; report errors, clamps, body overlaps, and optional FPS eye-clearance/framing checks.
+  validate (<spec.motion.json> | <clip.glb>) [--preset P] [--strict] [--fps] [--fps-context ctx.json] [--character-glb char.glb] [--clip NAME]
+           [--fps-fov 75] [--fps-near 0.05] [--fps-aspect 16:9] [--eye-height M] [--eye-offset x,y,z] [--fps-offset r,u,b]
+           [--prop preset|weapon.glb] [--weapon-rig rig.json] [--grip grip.json] [--socket-json sock.json] [--muzzle-axis +Z] [--no-diagnostics] [--json]
+      Compile and run the spec (or validate a baked GLB directly); report errors, clamps, body overlaps, and FPS clearance/barrel-aim/occlusion checks.
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
        [--skeleton-only] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
       Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
-  preview (<spec.motion.json> | <clip.glb> | --glb <clip.glb>) --out sheet.png [--clip NAME] [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side]
-          [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless] [--fps-fov 75] [--fps-near 0.05]
-          [--prop preset|weapon.glb] [--grip grip.json] [--focus BONE] [--skeleton] [--label TXT] [--ref-label TXT]
-          [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
+  preview (<spec.motion.json> | <clip.glb> | --glb <clip.glb>) --out sheet.png [--clip NAME] [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side|grip-proof]
+          [--fps-context ctx.json] [--character-glb char.glb] [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless]
+          [--fps-fov 75] [--fps-near 0.05] [--fps-aspect 16:9] [--eye-height M] [--eye-offset x,y,z] [--fps-offset r,u,b]
+          [--prop preset|weapon.glb] [--weapon-rig rig.json] [--grip grip.json] [--socket-json sock.json] [--muzzle-axis +Z]
+          [--focus BONE] [--skeleton] [--label TXT] [--ref-label TXT] [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
-      Render a posed Parahuman or animated creature/character GLB to a labelled contact sheet (+ JSON sidecar) for visual checks.
+      Render a posed Parahuman, retargeted custom character GLB (Parabot), or animated GLB to a labelled contact sheet (+ JSON sidecar) with FPS aim-axis HUD.
   extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
           [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
@@ -41,10 +44,10 @@ func runMotion(args []string) error {
       Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.
   grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open]
        [--hand R|L] [--flip] [--roll DEG] [--pitch DEG] [--slide M] [--depth M] [--stop guard|butt|mid|trigger]
-       [--pick x,y,z] [--handle-axis x,y,z] [--recipe-json parahuman.json] [--rig-glb character.glb]
-       [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-glb grip.glb]
+       [--pick x,y,z] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--recipe-json parahuman.json] [--rig-glb character.glb]
+       [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-weapon-rig weapon-rig.json] [--out-glb grip.glb] [--proof sheet.png]
        [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
-      Auto-detect weapon handle, seat flush into palm, and solve contact-driven per-phalanx finger grip.
+      Auto-detect weapon handle, seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
   audit-glb <clip.glb> [--clip NAME] [--target-rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
             [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
             [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
@@ -108,20 +111,42 @@ func runMotion(args []string) error {
 			"--rig": true, "-rig": true,
 			"--reference-rig": true, "-reference-rig": true,
 			"--clips": true, "-clips": true,
+			"--clip": true, "-clip": true,
 			"--prop": true, "-prop": true,
+			"--fps-context": true, "-fps-context": true,
+			"--character-glb": true, "-character-glb": true,
+			"--weapon-rig": true, "-weapon-rig": true,
+			"--grip": true, "-grip": true,
+			"--socket-json": true, "-socket-json": true,
+			"--muzzle-axis": true, "-muzzle-axis": true,
 			"--fps-fov": true, "-fps-fov": true,
 			"--fps-near": true, "-fps-near": true,
+			"--fps-aspect": true, "-fps-aspect": true,
+			"--eye-height": true, "-eye-height": true,
+			"--eye-offset": true, "-eye-offset": true,
+			"--fps-offset": true, "-fps-offset": true,
 			"--max-weights": true, "-max-weights": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion "+sub, flag.ExitOnError)
 		preset := fs.String("preset", "", "MPFB2 preset ID")
-		strict := fs.Bool("strict", false, "Treat body overlaps (and FPS near-plane clips) as errors")
+		strict := fs.Bool("strict", false, "Treat body overlaps (and FPS near-plane/alignment errors) as errors")
 		noDiag := fs.Bool("no-diagnostics", false, "Skip per-frame end-effector diagnostics")
-		fpsCheck := fs.Bool("fps", false, "Run per-frame FPS eye-clearance & framing diagnostics (validate)")
+		fpsCheck := fs.Bool("fps", false, "Run per-frame FPS eye-clearance, barrel-aim & occlusion diagnostics (validate)")
+		fpsContextPath := fs.String("fps-context", "", "Optional per-project fps-context/1 JSON (validate --fps)")
+		characterGlbPath := fs.String("character-glb", "", "Optional target character GLB (e.g. Parabot) to retarget spec onto for WYSIWYG FPS validation")
+		clipName := fs.String("clip", "", "Clip name when validating a baked GLB directly (validate --fps)")
 		fpsFov := fs.Float64("fps-fov", 75, "FPS vertical FOV in degrees (validate --fps)")
 		fpsNear := fs.Float64("fps-near", 0.05, "FPS near clip plane in metres (validate --fps)")
-		propPreset := fs.String("prop", "none", "Optional held weapon proxy for FPS validation (none|sword|pistol|rifle|axe|dagger)")
+		fpsAspect := fs.String("fps-aspect", "", "FPS viewport aspect ratio (e.g. 16:9, 21:9)")
+		eyeHeight := fs.Float64("eye-height", 0, "Explicit model-space FPS camera eye height in metres")
+		eyeOffsetStr := fs.String("eye-offset", "", "Model-space FPS eye offset in metres: x,y,z")
+		fpsOffsetStr := fs.String("fps-offset", "", "Body-to-camera FPS offset in metres: right,up,forward (e.g. 0,-0.4,-0.28)")
+		propPreset := fs.String("prop", "none", "Optional held weapon proxy (sword|pistol|rifle|axe|dagger) or .glb path (validate --fps)")
+		weaponRigPath := fs.String("weapon-rig", "", "Optional weapon-rig/1 JSON sidecar (validate --fps)")
+		gripPath := fs.String("grip", "", "Optional grip.json socket file (validate --fps)")
+		socketJSONPath := fs.String("socket-json", "", "Optional game socket JSON file or inline JSON (validate --fps)")
+		muzzleAxisStr := fs.String("muzzle-axis", "", "Optional weapon-local muzzle/barrel axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
 		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
 		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for bake (mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
 		referenceRig := fs.String("reference-rig", "", "Optional reference Mixamo GLB bind pose when baking --rig mixamo-22")
@@ -134,6 +159,9 @@ func runMotion(args []string) error {
 		surface := fs.String("surface", "", "Surface mode for the baked GLB (stick|mannequin|blockout|styled)")
 		quality := fs.String("quality", "", "Mesh quality (low|medium|high)")
 		_ = fs.Parse(flags)
+
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
 		params := map[string]any{
 			"strict":      *strict,
@@ -164,16 +192,25 @@ func runMotion(args []string) error {
 			if len(pos) != 1 {
 				return fmt.Errorf("motion %s: expected one spec file\n\n%s", sub, usage)
 			}
-			specPath, err := filepath.Abs(pos[0])
+			inAbs, err := filepath.Abs(pos[0])
 			if err != nil {
 				return err
 			}
-			spec, err := readMotionSpec(specPath)
-			if err != nil {
-				return err
+			lowerIn := strings.ToLower(inAbs)
+			if sub == "validate" && (strings.HasSuffix(lowerIn, ".glb") || strings.HasSuffix(lowerIn, ".gltf")) {
+				params["glbPath"] = inAbs
+				*fpsCheck = true
+				if strings.TrimSpace(*clipName) != "" {
+					params["clip"] = strings.TrimSpace(*clipName)
+				}
+			} else {
+				spec, err := readMotionSpec(inAbs)
+				if err != nil {
+					return err
+				}
+				params["spec"] = spec
+				params["specPath"] = inAbs
 			}
-			params["spec"] = spec
-			params["specPath"] = specPath
 		}
 		if *preset != "" {
 			params["preset"] = *preset
@@ -184,12 +221,154 @@ func runMotion(args []string) error {
 		if *quality != "" {
 			params["quality"] = *quality
 		}
-		if *fpsCheck {
+		if sub == "validate" && (*fpsCheck || strings.TrimSpace(*fpsContextPath) != "" || strings.TrimSpace(*characterGlbPath) != "") {
+			var fpsCtx *fpsContextFile
+			if strings.TrimSpace(*fpsContextPath) != "" {
+				var err error
+				fpsCtx, err = loadFpsContextFile(*fpsContextPath)
+				if err != nil {
+					return err
+				}
+				if !visited["character-glb"] && strings.TrimSpace(*characterGlbPath) == "" && fpsCtx.CharacterGlb != "" {
+					*characterGlbPath = fpsCtx.CharacterGlb
+				}
+				if !visited["prop"] && (*propPreset == "" || *propPreset == "none") && fpsCtx.WeaponGlb != "" {
+					*propPreset = fpsCtx.WeaponGlb
+				}
+				if !visited["weapon-rig"] && strings.TrimSpace(*weaponRigPath) == "" && fpsCtx.WeaponRig != "" {
+					*weaponRigPath = fpsCtx.WeaponRig
+				}
+				if fpsCtx.Camera != nil {
+					if v, ok := fpsCtx.Camera["fovDeg"].(float64); ok && !visited["fps-fov"] {
+						*fpsFov = v
+					}
+					if v, ok := fpsCtx.Camera["nearM"].(float64); ok && !visited["fps-near"] {
+						*fpsNear = v
+					}
+					if v, ok := fpsCtx.Camera["aspect"]; ok && !visited["fps-aspect"] {
+						params["fpsAspect"] = v
+					}
+					if v, ok := fpsCtx.Camera["eyeHeightM"].(float64); ok && !visited["eye-height"] {
+						params["eyeHeightM"] = v
+					}
+					if v, ok := fpsCtx.Camera["eyeOffset"]; ok && !visited["eye-offset"] {
+						params["eyeOffset"] = v
+					}
+					if v, ok := fpsCtx.Camera["fpsOffset"]; ok && !visited["fps-offset"] {
+						params["fpsOffset"] = v
+					}
+				}
+				if fpsCtx.Socket != nil {
+					params["socket"] = fpsCtx.Socket
+				}
+				if fpsCtx.Alignment != nil {
+					params["alignment"] = fpsCtx.Alignment
+				}
+			}
+
 			params["fps"] = true
 			params["fpsFov"] = *fpsFov
 			params["fpsNear"] = *fpsNear
-			if *propPreset != "" && *propPreset != "none" {
-				params["prop"] = *propPreset
+			if strings.TrimSpace(*fpsAspect) != "" {
+				asp, err := parseAspectGo(*fpsAspect)
+				if err != nil {
+					return fmt.Errorf("motion validate --fps-aspect: %w", err)
+				}
+				params["fpsAspect"] = asp
+			}
+			if visited["eye-height"] {
+				params["eyeHeightM"] = *eyeHeight
+			}
+			if strings.TrimSpace(*eyeOffsetStr) != "" {
+				eo, err := parseFloatList(*eyeOffsetStr)
+				if err != nil || len(eo) != 3 {
+					return fmt.Errorf("motion validate --eye-offset must be x,y,z (got %q)", *eyeOffsetStr)
+				}
+				params["eyeOffset"] = eo
+			}
+			if strings.TrimSpace(*fpsOffsetStr) != "" {
+				fo, err := parseFloatList(*fpsOffsetStr)
+				if err != nil || len(fo) != 3 {
+					return fmt.Errorf("motion validate --fps-offset must be right,up,forward (got %q)", *fpsOffsetStr)
+				}
+				params["fpsOffset"] = fo
+			}
+			if strings.TrimSpace(*characterGlbPath) != "" {
+				abs, err := filepath.Abs(strings.TrimSpace(*characterGlbPath))
+				if err != nil {
+					return err
+				}
+				params["characterGlb"] = abs
+			}
+			if p := strings.TrimSpace(*propPreset); p != "" && p != "none" {
+				lower := strings.ToLower(p)
+				if strings.HasSuffix(lower, ".glb") || strings.HasSuffix(lower, ".gltf") {
+					abs, err := filepath.Abs(p)
+					if err != nil {
+						return err
+					}
+					params["propGlb"] = abs
+				} else {
+					params["prop"] = lower
+				}
+			}
+			if wr := strings.TrimSpace(*weaponRigPath); wr != "" {
+				abs, err := filepath.Abs(wr)
+				if err != nil {
+					return err
+				}
+				raw, err := os.ReadFile(abs)
+				if err != nil {
+					return fmt.Errorf("read --weapon-rig %s: %w", abs, err)
+				}
+				var doc map[string]any
+				if err := json.Unmarshal(raw, &doc); err != nil {
+					return fmt.Errorf("parse --weapon-rig %s: %w", abs, err)
+				}
+				params["weaponRig"] = doc
+			}
+			if g := strings.TrimSpace(*gripPath); g != "" {
+				abs, err := filepath.Abs(g)
+				if err != nil {
+					return err
+				}
+				raw, err := os.ReadFile(abs)
+				if err != nil {
+					return fmt.Errorf("read --grip %s: %w", abs, err)
+				}
+				var doc map[string]any
+				if err := json.Unmarshal(raw, &doc); err != nil {
+					return fmt.Errorf("parse --grip %s: %w", abs, err)
+				}
+				params["grip"] = doc
+			}
+			if sj := strings.TrimSpace(*socketJSONPath); sj != "" {
+				var doc map[string]any
+				if strings.HasPrefix(sj, "{") {
+					if err := json.Unmarshal([]byte(sj), &doc); err != nil {
+						return fmt.Errorf("parse inline --socket-json: %w", err)
+					}
+				} else {
+					abs, err := filepath.Abs(sj)
+					if err != nil {
+						return err
+					}
+					raw, err := os.ReadFile(abs)
+					if err != nil {
+						return fmt.Errorf("read --socket-json %s: %w", abs, err)
+					}
+					if err := json.Unmarshal(raw, &doc); err != nil {
+						return fmt.Errorf("parse --socket-json %s: %w", abs, err)
+					}
+				}
+				params["socket"] = doc
+			}
+			if strings.TrimSpace(*muzzleAxisStr) != "" {
+				vec, err := parseAxisShorthandGo(*muzzleAxisStr)
+				if err != nil {
+					return fmt.Errorf("motion validate --muzzle-axis: %w", err)
+				}
+				params["muzzleAxis"] = vec
 			}
 		}
 		method := "motion.validate"
@@ -406,10 +585,13 @@ func runMotion(args []string) error {
 			"--stop": true, "-stop": true,
 			"--pick": true, "-pick": true,
 			"--handle-axis": true, "-handle-axis": true,
+			"--muzzle-axis": true, "-muzzle-axis": true,
 			"--spec": true, "-spec": true,
 			"--out-spec": true, "-out-spec": true,
 			"--out-grip": true, "-out-grip": true,
+			"--out-weapon-rig": true, "-out-weapon-rig": true,
 			"--out-glb": true, "-out-glb": true,
+			"--proof": true, "-proof": true,
 			"--rig": true, "-rig": true,
 			"--preset": true, "-preset": true,
 			"--surface": true, "-surface": true,
@@ -430,12 +612,15 @@ func runMotion(args []string) error {
 		depthM := fs.Float64("depth", 0, "Extra palm-depth offset in metres (negative seats deeper into palm/thumb-web, positive pushes toward fingertips)")
 		stopRule := fs.String("stop", "", "Seating stop rule override (guard|butt|mid|trigger)")
 		pickStr := fs.String("pick", "", "Explicit handle pick point in prop-local metres: x,y,z")
-		handleAxisStr := fs.String("handle-axis", "", "Explicit handle axis in prop-local space pointing toward business end: x,y,z (overrides PCA)")
+		handleAxisStr := fs.String("handle-axis", "", "Explicit handle axis in prop-local space pointing toward business end: +Y|x,y,z (overrides PCA)")
+		muzzleAxisStr := fs.String("muzzle-axis", "", "Explicit weapon-local muzzle/barrel forward axis: +Z|-Z|x,y,z (prevents 180° PCA flips on longarms)")
 		lengthM := fs.Float64("length", 0, "Optional weapon proxy length in metres")
 		specIn := fs.String("spec", "", "Optional input .motion.json spec to embed solved handGrips into")
 		outSpec := fs.String("out-spec", "", "Write .motion.json with solved handGrips embedded")
 		outGrip := fs.String("out-grip", "", "Write engine-ready grip.json socket & finger pose contract")
+		outWeaponRig := fs.String("out-weapon-rig", "", "Write canonical asset-studio.weapon-rig/1 sidecar (socket + aim axis + off-hand socket + fingers)")
 		outGlb := fs.String("out-glb", "", "Write skeleton-only single-pose grip GLB clip")
+		proofPath := fs.String("proof", "", "Render 4-angle close-up grip proof PNG (with 3D aim-axis arrow) to this path")
 		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (mpfb-57-fps|mpfb-123)")
 		preset := fs.String("preset", "", "MPFB2 preset ID")
 		surface := fs.String("surface", "styled", "Surface mode (styled|blockout|mannequin)")
@@ -503,11 +688,18 @@ func runMotion(args []string) error {
 			params["pick"] = pts
 		}
 		if strings.TrimSpace(*handleAxisStr) != "" {
-			vec, err := parseFloatList(*handleAxisStr)
-			if err != nil || len(vec) != 3 {
-				return fmt.Errorf("motion grip: --handle-axis must be x,y,z (got %q)", *handleAxisStr)
+			vec, err := parseAxisShorthandGo(*handleAxisStr)
+			if err != nil {
+				return fmt.Errorf("motion grip --handle-axis: %w", err)
 			}
 			params["handleAxis"] = vec
+		}
+		if strings.TrimSpace(*muzzleAxisStr) != "" {
+			vec, err := parseAxisShorthandGo(*muzzleAxisStr)
+			if err != nil {
+				return fmt.Errorf("motion grip --muzzle-axis: %w", err)
+			}
+			params["muzzleAxis"] = vec
 		}
 		if *specIn != "" {
 			abs, err := filepath.Abs(*specIn)
@@ -529,6 +721,10 @@ func runMotion(args []string) error {
 			abs, _ := filepath.Abs(*outGrip)
 			params["outGrip"] = abs
 		}
+		if *outWeaponRig != "" {
+			abs, _ := filepath.Abs(*outWeaponRig)
+			params["outWeaponRig"] = abs
+		}
 		if *outGlb != "" {
 			abs, _ := filepath.Abs(*outGlb)
 			params["outGlb"] = abs
@@ -542,6 +738,85 @@ func runMotion(args []string) error {
 		if err := worker.Call(ctx, "motion.grip", params, &out); err != nil {
 			return err
 		}
+
+		// Optional 4-angle close-up grip proof sheet (`--proof sheet.png`)
+		if strings.TrimSpace(*proofPath) != "" {
+			proofAbs, err := filepath.Abs(strings.TrimSpace(*proofPath))
+			if err != nil {
+				return err
+			}
+			tmpDir, err := os.MkdirTemp("", "studio-grip-proof-*")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(tmpDir) }()
+
+			wrPath := strings.TrimSpace(*outWeaponRig)
+			if wrPath == "" {
+				wrPath = filepath.Join(tmpDir, "weapon-rig.json")
+				wrBytes, err := json.MarshalIndent(out["weaponRig"], "", "  ")
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(wrPath, wrBytes, 0o644); err != nil {
+					return err
+				}
+			}
+
+			focusBone := "hand_r"
+			if strings.EqualFold(fmt.Sprint(out["side"]), "L") {
+				focusBone = "hand_l"
+			}
+			previewArgs := []string{
+				"--out", proofAbs,
+				"--views", "grip-proof",
+				"--focus", focusBone,
+				"--weapon-rig", wrPath,
+				"--surface", *surface,
+				"--title", fmt.Sprintf("Grip Proof: %v (%v hand, score %.0f/100)", out["recipe"], out["side"], out["score"]),
+			}
+			if wGlb, ok := params["weaponGlb"].(string); ok && wGlb != "" {
+				previewArgs = append(previewArgs, "--prop", wGlb)
+			} else if *propPreset != "" {
+				previewArgs = append(previewArgs, "--prop", *propPreset)
+			}
+			if rGlb, ok := params["rigGlb"].(string); ok && rGlb != "" {
+				previewArgs = append(previewArgs, "--glb", rGlb)
+			} else {
+				specPath := strings.TrimSpace(*outSpec)
+				if specPath == "" {
+					specPath = filepath.Join(tmpDir, "grip.motion.json")
+					specObj := map[string]any{
+						"schema":   "motion-spec/1",
+						"rig":      "parahuman-mpfb-123-v1",
+						"name":     "Grip Proof",
+						"fps":      30,
+						"duration": 0.2,
+						"stance":   "relaxed",
+						"layers": []map[string]any{
+							{"track": fmt.Sprintf("%v.arm.raise", out["side"]), "keys": [][]any{{0, 62}}},
+							{"track": fmt.Sprintf("%v.arm.direction", out["side"]), "keys": [][]any{{0, 72}}},
+							{"track": fmt.Sprintf("%v.elbow.bend", out["side"]), "keys": [][]any{{0, 78}}},
+						},
+					}
+					sb, _ := json.MarshalIndent(specObj, "", "  ")
+					if err := os.WriteFile(specPath, sb, 0o644); err != nil {
+						return err
+					}
+				}
+				if rJson, ok := params["recipeJson"].(string); ok && rJson != "" {
+					previewArgs = append(previewArgs, "--recipe", rJson)
+				} else if *preset != "" {
+					previewArgs = append(previewArgs, "--preset", *preset)
+				}
+				previewArgs = append(previewArgs, specPath)
+			}
+			if err := runMotionPreview(previewArgs); err != nil {
+				return fmt.Errorf("motion grip --proof failed: %w", err)
+			}
+			out["proof"] = proofAbs
+		}
+
 		if *asJSON {
 			return writeJSON(out)
 		}
@@ -555,8 +830,8 @@ func runMotion(args []string) error {
 			fmt.Printf("  hand: palm %.1fmm × %.1fmm\n", hm["palmWidthMm"], hm["palmLengthMm"])
 		}
 		if h, ok := out["handle"].(map[string]any); ok {
-			fmt.Printf("  handle: %v (conf %.0f%%) · len %.1fcm · radius %.1fmm\n",
-				h["source"], h["confidence"].(float64)*100, h["lengthM"].(float64)*100, h["radiusM"].(float64)*1000)
+			fmt.Printf("  handle: %v (conf %.0f%%) · len %.1fcm · radius %.1fmm · aimAxis %v\n",
+				h["source"], h["confidence"].(float64)*100, h["lengthM"].(float64)*100, h["radiusM"].(float64)*1000, h["aimAxis"])
 		}
 		if missed, ok := out["missedFingers"].([]any); ok && len(missed) > 0 {
 			fmt.Printf("  missed fingers: %v\n", missed)
@@ -564,11 +839,17 @@ func runMotion(args []string) error {
 		if p, ok := out["outGrip"].(string); ok && p != "" {
 			fmt.Printf("  grip.json: %s\n", p)
 		}
+		if p, ok := out["outWeaponRig"].(string); ok && p != "" {
+			fmt.Printf("  weapon-rig.json: %s\n", p)
+		}
 		if p, ok := out["outSpec"].(string); ok && p != "" {
 			fmt.Printf("  motion.json: %s\n", p)
 		}
 		if p, ok := out["outGlb"].(string); ok && p != "" {
 			fmt.Printf("  grip.glb: %s\n", p)
+		}
+		if p, ok := out["proof"].(string); ok && p != "" {
+			fmt.Printf("  proof: %s\n", p)
 		}
 		return nil
 
@@ -1228,6 +1509,25 @@ type motionFpsValidation struct {
 		MeanBearingRightDeg float64 `json:"meanBearingRightDeg"`
 		MeanBearingUpDeg    float64 `json:"meanBearingUpDeg"`
 	} `json:"handL"`
+	WeaponAim *struct {
+		MeanAimYawDeg   float64   `json:"meanAimYawDeg"`
+		MeanAimPitchDeg float64   `json:"meanAimPitchDeg"`
+		MeanAimErrorDeg float64   `json:"meanAimErrorDeg"`
+		MaxAimErrorDeg  float64   `json:"maxAimErrorDeg"`
+		MeanRollDeg     float64   `json:"meanRollDeg"`
+		MaxAbsRollDeg   float64   `json:"maxAbsRollDeg"`
+		MeanFarNdc      []float64 `json:"meanFarNdc"`
+	} `json:"weaponAim,omitempty"`
+	MeshCoverage *struct {
+		MeanScreenCoveragePct    float64 `json:"meanScreenCoveragePct"`
+		MaxScreenCoveragePct     float64 `json:"maxScreenCoveragePct"`
+		MaxWeaponCoveragePct     float64 `json:"maxWeaponCoveragePct"`
+		CenterConeOccludedFrames int     `json:"centerConeOccludedFrames"`
+		CenterConeOccluder       string  `json:"centerConeOccluder"`
+		MeshNearClipFrames       int     `json:"meshNearClipFrames"`
+		MeshMinClearanceM        float64 `json:"meshMinClearanceM"`
+		MeshMinClearancePart     string  `json:"meshMinClearancePart"`
+	} `json:"meshCoverage,omitempty"`
 }
 
 type motionRunOutput struct {
@@ -1285,6 +1585,20 @@ func printMotionReport(o motionRunOutput) {
 			f.OK, f.MinClearanceM*100, f.MinClearancePart, fmtNum(f.MinClearanceTime),
 			f.HandR.OnScreenPct, f.HandR.MeanBearingRightDeg, f.HandR.MeanBearingUpDeg,
 			f.HandL.OnScreenPct, f.HandL.MeanBearingRightDeg, f.HandL.MeanBearingUpDeg)
+		if f.WeaponAim != nil {
+			a := f.WeaponAim
+			fmt.Printf("  fps aim: yaw %+.1f°  pitch %+.1f°  err %.1f° (max %.1f°)  roll %+.1f° (max %.1f°)\n",
+				a.MeanAimYawDeg, a.MeanAimPitchDeg, a.MeanAimErrorDeg, a.MaxAimErrorDeg, a.MeanRollDeg, a.MaxAbsRollDeg)
+		}
+		if f.MeshCoverage != nil {
+			m := f.MeshCoverage
+			occ := "clear"
+			if m.CenterConeOccludedFrames > 0 {
+				occ = fmt.Sprintf("OCCLUDED %d/%d (%s)", m.CenterConeOccludedFrames, f.Frames, m.CenterConeOccluder)
+			}
+			fmt.Printf("  fps mesh: coverage mean %.1f%% / max %.1f%% (weapon %.1f%%)  reticle %s  mesh min %.1fcm (%s)\n",
+				m.MeanScreenCoveragePct, m.MaxScreenCoveragePct, m.MaxWeaponCoveragePct, occ, m.MeshMinClearanceM*100, m.MeshMinClearancePart)
+		}
 		for _, iss := range f.Issues {
 			fmt.Printf("  fps %s: %s\n", iss.Severity, iss.Message)
 		}

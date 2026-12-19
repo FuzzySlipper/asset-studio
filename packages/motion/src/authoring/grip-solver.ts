@@ -62,6 +62,10 @@ export interface DetectedWeaponHandle {
   axis: [number, number, number];
   /** Unit secondary axis pointing along the blade edge / barrel forward direction. */
   forwardAxis: [number, number, number];
+  /** Canonical unit aim/barrel forward axis (or blade forward axis) in prop-local space. */
+  aimAxis?: [number, number, number];
+  /** Canonical unit weapon-up axis orthogonal to `aimAxis` in prop-local space. */
+  aimUp?: [number, number, number];
   /** Detected usable handle length (m). */
   lengthM: number;
   /** Mean handle cross-section radius (m). */
@@ -180,6 +184,8 @@ export interface SolveGripOptions {
   pickPointLocal?: [number, number, number];
   /** Explicit handle axis in prop-local space pointing toward the business end (overrides PCA axis). */
   handleAxisLocal?: [number, number, number];
+  /** Explicit muzzle/barrel (or blade forward) axis in prop-local space (prevents 180° PCA flips on longarms). */
+  muzzleAxisLocal?: [number, number, number];
   /** Pre-detected handle to reuse without re-running PCA. */
   handle?: DetectedWeaponHandle;
   /** Seating adjustments (flip, roll, slide, stopRule). */
@@ -644,6 +650,7 @@ export function detectWeaponHandle(
   options: {
     pickPointLocal?: [number, number, number];
     handleAxisLocal?: [number, number, number];
+    muzzleAxisLocal?: [number, number, number];
     recipe?: GripRecipeId;
   } = {},
 ): DetectedWeaponHandle {
@@ -655,6 +662,15 @@ export function detectWeaponHandle(
     Math.hypot(options.handleAxisLocal[0], options.handleAxisLocal[1], options.handleAxisLocal[2]) > 1e-6
       ? new Vector3(...options.handleAxisLocal).normalize()
       : null;
+  const overrideMuzzleAxis =
+    options.muzzleAxisLocal &&
+    Math.hypot(options.muzzleAxisLocal[0], options.muzzleAxisLocal[1], options.muzzleAxisLocal[2]) > 1e-6
+      ? new Vector3(...options.muzzleAxisLocal).normalize()
+      : null;
+  const isLongarmRecipe =
+    options.recipe === 'longarm' || options.recipe === 'rifle';
+  const isFirearmRecipe =
+    isLongarmRecipe || options.recipe === 'pistol' || options.recipe === 'pistol-fire';
   if (nAll === 0) {
     return {
       source: 'pca-auto',
@@ -823,8 +839,15 @@ export function detectWeaponHandle(
       buttOffsetM = Math.max(0.04, -hMin);
       measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.45, 0.07));
     } else {
-      // Priority 3: Unlabelled weapon — slice along overrideAxis (if provided) or primary PCA axis to locate the grip band!
-      const u0 = overrideAxis ? overrideAxis.clone() : fullPca.axes[0].clone().normalize();
+      // Priority 3: Unlabelled weapon — slice along overrideAxis/overrideMuzzleAxis or primary PCA axis to locate the grip band!
+      let u0 = overrideAxis
+        ? overrideAxis.clone()
+        : isLongarmRecipe && overrideMuzzleAxis
+          ? overrideMuzzleAxis.clone()
+          : fullPca.axes[0].clone().normalize();
+      if (isLongarmRecipe && overrideMuzzleAxis && u0.dot(overrideMuzzleAxis) < 0) {
+        u0.negate();
+      }
       let minT = Infinity, maxT = -Infinity;
       for (let i = 0; i < nAll; i++) {
         const t =
@@ -870,11 +893,47 @@ export function detectWeaponHandle(
         if (r > binRadii[b]) binRadii[b] = r;
       }
 
-      // Slide a ~11 cm window across the bins to find the best grippable band
+      // On longarms (shotgun / rifle / carbine), distinguish butt/stock (bulkier cross-section)
+      // from muzzle (slimmer tubular barrel) so +u0 ALWAYS points butt -> muzzle, never flipped 180°.
+      if (isLongarmRecipe && !overrideAxis && !overrideMuzzleAxis) {
+        const endSpan = Math.max(3, Math.floor(bins * 0.25));
+        let loSum = 0, loCnt = 0, hiSum = 0, hiCnt = 0;
+        for (let b = 0; b < endSpan; b++) {
+          if (binCounts[b] > 0) { loSum += binRadii[b]; loCnt++; }
+        }
+        for (let b = bins - endSpan; b < bins; b++) {
+          if (binCounts[b] > 0) { hiSum += binRadii[b]; hiCnt++; }
+        }
+        const loMeanR = loCnt > 0 ? loSum / loCnt : 0;
+        const hiMeanR = hiCnt > 0 ? hiSum / hiCnt : 0;
+        // If the negative end is slimmer than the positive end, the muzzle is at the negative end -> flip u0
+        if (loMeanR > 0 && hiMeanR > 0 && loMeanR < hiMeanR * 0.92) {
+          u0.negate();
+          const oldMin = minT;
+          minT = -maxT;
+          maxT = -oldMin;
+          for (let b = 0; b < Math.floor(bins / 2); b++) {
+            const j = bins - 1 - b;
+            let tmp = binRadii[b]; binRadii[b] = binRadii[j]; binRadii[j] = tmp;
+            const tc = binCounts[b]; binCounts[b] = binCounts[j]; binCounts[j] = tc;
+            tmp = binCentroidX[b]; binCentroidX[b] = binCentroidX[j]; binCentroidX[j] = tmp;
+            tmp = binCentroidY[b]; binCentroidY[b] = binCentroidY[j]; binCentroidY[j] = tmp;
+            tmp = binCentroidZ[b]; binCentroidZ[b] = binCentroidZ[j]; binCentroidZ[j] = tmp;
+          }
+        }
+      }
+
+      // Slide a ~11 cm window across the bins to find the best grippable band.
+      // For longarms, restrict search to the rear stock-wrist / grip corridor (12%..56% from butt)
+      // so the solver never latches onto the slim tubular barrel near the muzzle!
       const winBins = Math.max(2, Math.min(Math.floor(bins * 0.45), Math.round(0.11 / binSize)));
+      const searchMinStart = isLongarmRecipe ? Math.max(0, Math.floor(bins * 0.12)) : 0;
+      const searchMaxStart = isLongarmRecipe
+        ? Math.max(searchMinStart, Math.min(bins - winBins, Math.floor(bins * 0.56) - winBins))
+        : bins - winBins;
       let bestScore = -Infinity;
-      let bestStart = 0;
-      for (let s = 0; s + winBins <= bins; s++) {
+      let bestStart = searchMinStart;
+      for (let s = searchMinStart; s <= searchMaxStart; s++) {
         let sumR = 0, sumR2 = 0, nonempty = 0;
         for (let k = s; k < s + winBins; k++) {
           if (binCounts[k] > 0) {
@@ -886,18 +945,20 @@ export function detectWeaponHandle(
         if (nonempty < Math.max(1, Math.floor(winBins * 0.6))) continue;
         const meanR = sumR / nonempty;
         const stdR = Math.sqrt(Math.max(0, sumR2 / nonempty - meanR * meanR));
-        // Ideal handle radius ~ 0.015–0.025 m, uniform cross-section, slightly preferring ends (not dead center of blade)
+        const centerFrac = (s + winBins * 0.5) / bins;
+        // Ideal handle radius ~ 0.015–0.025 m, uniform cross-section
         const radiusFit = -Math.abs(meanR - 0.019) * 45 - (meanR > 0.04 ? (meanR - 0.04) * 120 : 0);
         const uniformity = -stdR * 60;
-        const centerFrac = (s + winBins * 0.5) / bins;
-        // Prefer lower/upper quarter on long weapons (hilt/haft) rather than the middle of a sword blade
-        const endBias = totalLen > 0.35 ? Math.abs(centerFrac - 0.5) * 1.4 : 0;
-        // Bonus if adjacent to a wider shoulder/guard right outside the window
+        // On longarms prefer ~32% from butt (stock wrist / pistol grip); on melee prefer ends (hilt/haft)
+        const posBias = isLongarmRecipe
+          ? -Math.abs(centerFrac - 0.32) * 3.0
+          : totalLen > 0.35 ? Math.abs(centerFrac - 0.5) * 1.4 : 0;
+        // Bonus if adjacent to a wider shoulder/guard/receiver right outside the window
         const leftNeighbor = s > 0 ? binRadii[s - 1] : meanR;
         const rightNeighbor = s + winBins < bins ? binRadii[s + winBins] : meanR;
         const shoulderBonus =
           (leftNeighbor > meanR * 1.55 || rightNeighbor > meanR * 1.55) ? 0.65 : 0;
-        const score = radiusFit + uniformity + endBias + shoulderBonus;
+        const score = radiusFit + uniformity + posBias + shoulderBonus;
         if (score > bestScore) {
           bestScore = score;
           bestStart = s;
@@ -909,7 +970,14 @@ export function detectWeaponHandle(
       handleCenter = binCounts[bestMidBin] > 0
         ? new Vector3(binCentroidX[bestMidBin], binCentroidY[bestMidBin], binCentroidZ[bestMidBin])
         : fullPca.mean.clone().addScaledVector(u0, bestMidT);
-      handleAxis = overrideAxis ? overrideAxis.clone() : orientBusinessEnd(handleCenter, u0);
+      handleAxis = overrideAxis
+        ? overrideAxis.clone()
+        : isLongarmRecipe
+          ? u0.clone()
+          : orientBusinessEnd(handleCenter, u0);
+      if (!overrideAxis && !isLongarmRecipe && overrideMuzzleAxis && handleAxis.dot(overrideMuzzleAxis) < 0) {
+        handleAxis.negate();
+      }
       handleLen = Math.max(0.09, Math.min(0.24, winBins * binSize));
 
       // Detect guard & butt offsets from the cross-section profile along handleAxis
@@ -936,19 +1004,51 @@ export function detectWeaponHandle(
         }
       }
       measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.42, 0.065));
-      confidence = overrideAxis ? Math.max(0.9, bestScore > -1.2 ? 0.92 : 0.88) : bestScore > -1.2 ? 0.78 : 0.48;
+      confidence =
+        overrideAxis || overrideMuzzleAxis
+          ? Math.max(0.9, bestScore > -1.2 ? 0.92 : 0.88)
+          : bestScore > -1.2 ? 0.78 : 0.48;
     }
   }
 
-  // Compute weapon overall length, farthest tip on business end, and suggested off-hand socket
+  // Resolve canonical aimAxis (muzzle / barrel forward or blade axis) & weapon-up vector
+  let aimAxis: Vector3;
+  if (overrideMuzzleAxis) {
+    aimAxis = overrideMuzzleAxis.clone().normalize();
+    if (isFirearmRecipe && !isLongarmRecipe) {
+      const ortho = aimAxis.clone().addScaledVector(handleAxis, -aimAxis.dot(handleAxis));
+      if (ortho.lengthSq() > 1e-6) forwardAxis = ortho.normalize();
+    } else if (isLongarmRecipe && !overrideAxis) {
+      if (handleAxis.dot(aimAxis) < 0) handleAxis.negate();
+    }
+  } else if (isLongarmRecipe) {
+    aimAxis = handleAxis.clone().normalize();
+  } else if (isFirearmRecipe) {
+    aimAxis = forwardAxis.clone().normalize();
+  } else {
+    aimAxis = handleAxis.clone().normalize();
+  }
+
+  let aimUp = isFirearmRecipe
+    ? new Vector3(0, 1, 0)
+    : forwardAxis.clone();
+  aimUp.addScaledVector(aimAxis, -aimUp.dot(aimAxis));
+  if (aimUp.lengthSq() < 1e-6) {
+    const fb = Math.abs(aimAxis.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
+    aimUp = fb.addScaledVector(aimAxis, -fb.dot(aimAxis));
+  }
+  aimUp.normalize();
+
+  // Compute weapon overall length, farthest tip/muzzle along aimAxis (or handleAxis), and suggested off-hand socket
+  const tipSearchAxis = isFirearmRecipe ? aimAxis : handleAxis;
   let minProj = Infinity, maxProj = -Infinity;
-  let tipPt = handleCenter.clone().addScaledVector(handleAxis, 0.4);
+  let tipPt = handleCenter.clone().addScaledVector(tipSearchAxis, 0.4);
   for (let i = 0; i < nAll; i++) {
     const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
     const t =
-      (vx - handleCenter.x) * handleAxis.x +
-      (vy - handleCenter.y) * handleAxis.y +
-      (vz - handleCenter.z) * handleAxis.z;
+      (vx - handleCenter.x) * tipSearchAxis.x +
+      (vy - handleCenter.y) * tipSearchAxis.y +
+      (vz - handleCenter.z) * tipSearchAxis.z;
     if (t < minProj) minProj = t;
     if (t > maxProj) {
       maxProj = t;
@@ -958,12 +1058,10 @@ export function detectWeaponHandle(
   const overallLengthM = Math.max(0.1, maxProj - minProj);
   const recipe = options.recipe;
   let offHandLocal: Vector3;
-  if (recipe === 'rifle') {
-    offHandLocal = handleCenter.clone().addScaledVector(forwardAxis, Math.min(0.26, overallLengthM * 0.3));
-  } else if (recipe === 'longarm') {
-    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, Math.min(0.28, overallLengthM * 0.32));
+  if (recipe === 'rifle' || recipe === 'longarm') {
+    offHandLocal = handleCenter.clone().addScaledVector(aimAxis, Math.min(0.32, overallLengthM * 0.34));
   } else if (recipe === 'pistol' || recipe === 'pistol-fire') {
-    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, -0.02).addScaledVector(forwardAxis, 0.035);
+    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, -0.02).addScaledVector(aimAxis, 0.035);
   } else {
     // Two-handed melee / polearm: place support socket along the lower handle or lower shaft
     const offDist = buttOffsetM > 0.14 ? -0.11 : Math.max(-buttOffsetM * 0.7, -0.12);
@@ -982,6 +1080,8 @@ export function detectWeaponHandle(
     center: r3(handleCenter),
     axis: r3(handleAxis),
     forwardAxis: r3(forwardAxis),
+    aimAxis: r3(aimAxis),
+    aimUp: r3(aimUp),
     lengthM: Math.round(handleLen * 1000) / 1000,
     radiusM: Math.round(((rx + ry) * 0.5) * 10000) / 10000,
     crossSectionM: [Math.round(rx * 10000) / 10000, Math.round(ry * 10000) / 10000],
@@ -2246,6 +2346,7 @@ export function solveContactDrivenGrip(
       handle = detectWeaponHandle(propObject, {
         pickPointLocal: options.pickPointLocal,
         handleAxisLocal: options.handleAxisLocal,
+        muzzleAxisLocal: options.muzzleAxisLocal,
         recipe: recipeId,
       });
     }
@@ -2418,14 +2519,24 @@ export function buildGripAnimationClip(pose: SolvedHandGripPose, name = 'grip'):
 export function mountPropWithGrip(
   handBone: Bone,
   propMesh: Object3D,
-  socket: { position: [number, number, number]; quaternion: [number, number, number, number] },
+  socket: {
+    position: [number, number, number];
+    quaternion: [number, number, number, number];
+    scale?: number | [number, number, number];
+  },
 ): Object3D {
   const holder = propMesh.clone(false);
   holder.clear();
   holder.name = 'mounted_grip_weapon';
   holder.position.set(...socket.position);
   holder.quaternion.set(...socket.quaternion);
-  holder.scale.set(1, 1, 1);
+  if (typeof socket.scale === 'number' && Number.isFinite(socket.scale) && socket.scale > 0) {
+    holder.scale.setScalar(socket.scale);
+  } else if (Array.isArray(socket.scale) && socket.scale.length === 3) {
+    holder.scale.set(socket.scale[0], socket.scale[1], socket.scale[2]);
+  } else {
+    holder.scale.set(1, 1, 1);
+  }
   holder.add(propMesh);
   handBone.add(holder);
   return holder;
