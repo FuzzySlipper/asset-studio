@@ -32,7 +32,9 @@ import {
   fetchWardrobeIndex,
   loadWardrobePiece,
   mountWardrobeOnHuman,
+  resetWardrobeSecondaryMotion,
   unmountWardrobe,
+  updateWardrobeSecondaryMotion,
   WARDROBE_SLOTS,
   type AttachpointDescriptor,
   type BuiltinWardrobeSlot,
@@ -3028,6 +3030,7 @@ export function mountParahumanEditor(
   });
   container.querySelector('[data-act="export-glb"]')?.addEventListener('click', async () => {
     if (!human) return;
+    resetWardrobeSecondaryMotion(mountedWardrobe);
     const buf = await human.exportGLB();
     const blob = new Blob([buf], { type: 'model/gltf-binary' });
     const a = document.createElement('a');
@@ -3161,6 +3164,7 @@ export function mountParahumanEditor(
     }
     clothLab.tick(dt);
     updatePortraitAnimation(nowSec, dt);
+    updateWardrobeSecondaryMotion(mountedWardrobe, nowSec, clothSwayEnabled ? 0.8 : 0.25);
     updateDebugFrame();
     renderer.render(scene, camera);
   };
@@ -3298,6 +3302,7 @@ export function mountParahumanEditor(
     getHuman: () => human,
     async exportGlb() {
       if (!human) throw new Error('Parahuman not initialized');
+      resetWardrobeSecondaryMotion(mountedWardrobe);
       return human.exportGLB();
     },
     async exportVdtm() {

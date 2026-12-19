@@ -2098,7 +2098,10 @@ export async function exportVdtmProfile(
     for (let i = 0; i < tc; i++) pTri[i] = allIdx[ts + i]! - vs;
     const label =
       range.garmentName === 'bottom' &&
-      (human.params['outfit.bottom'] === 'skirt' || human.params['outfit.bottom'] === 'long-skirt')
+      (human.params['outfit.bottom'] === 'skirt' ||
+        human.params['outfit.bottom'] === 'long-skirt' ||
+        human.params['outfit.bottom'] === 'kilt' ||
+        human.params['outfit.bottom'] === 'loincloth')
         ? `${range.name}:skirt`
         : range.name || range.garmentName;
     range.clothConstraints = extractClothConstraints(pPos, pTri, label);

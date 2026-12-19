@@ -260,7 +260,7 @@ export function createExternalDeformContext(
   const upperArmScale = armM * clamp(params['frame.upperArmLength'] ?? 1, 0.85, 1.15);
   const forearmScale = armM * clamp(params['frame.forearmLength'] ?? 1, 0.85, 1.15);
 
-  const targetHeightM = clamp(params['frame.height'] ?? m.baseHeightM, 1.35, 2.25);
+  const targetHeightM = clamp(params['frame.height'] ?? m.baseHeightM, 0.95, 2.60);
 
   return {
     m,

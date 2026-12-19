@@ -24,6 +24,8 @@ export interface Palette {
   brows: Color;
   eye: Color;
   sclera: Color;
+  eyeEmissive: number;
+  ivory: Color;
   pupil: Color;
   stubbleTint: Color;
   top: Color;
@@ -61,7 +63,9 @@ export function makePalette(params: HumanParams): Palette {
     hairDark: mix(hair, BLACK, 0.32),
     brows: mix(hair, BLACK, 0.18),
     eye,
-    sclera: new Color('#f0eae1'),
+    sclera: new Color(params['style.scleraColor'] || '#f0eae1'),
+    eyeEmissive: Math.max(0, Math.min(1, Number(params['style.eyeEmissive'] ?? 0) || 0)),
+    ivory: new Color('#ece3ca'),
     pupil: new Color('#12100e'),
     stubbleTint: stubble,
     top: new Color(params['outfit.topColor']),
@@ -161,6 +165,7 @@ export interface HumanMaterials {
   sclera: MeshStandardMaterial;
   iris: MeshStandardMaterial;
   pupil: MeshStandardMaterial;
+  ivory: MeshStandardMaterial;
   brow: MeshStandardMaterial;
   top: MeshStandardMaterial;
   cloak: MeshStandardMaterial;
@@ -210,11 +215,22 @@ export function makeMaterials(
 
   const sclera = standard(palette.sclera, 0.24);
   sclera.vertexColors = false;
+  if (palette.eyeEmissive > 1e-3) {
+    sclera.emissive.copy(palette.sclera);
+    sclera.emissiveIntensity = palette.eyeEmissive * 0.35;
+  }
   const iris = standard(palette.eye, 0.2);
   iris.vertexColors = false;
   iris.envMapIntensity = 0.5;
+  if (palette.eyeEmissive > 1e-3) {
+    iris.emissive.copy(palette.eye);
+    iris.emissiveIntensity = palette.eyeEmissive * 1.45;
+  }
   const pupil = standard(palette.pupil, 0.18);
   pupil.vertexColors = false;
+  const ivory = standard(palette.ivory, 0.34);
+  ivory.vertexColors = false;
+  ivory.envMapIntensity = 0.38;
 
   const brow = standard(palette.brows, 0.6);
   const top = standard(palette.top, 0.88);
@@ -236,9 +252,9 @@ export function makeMaterials(
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair];
+  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair];
   return {
-    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair,
+    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

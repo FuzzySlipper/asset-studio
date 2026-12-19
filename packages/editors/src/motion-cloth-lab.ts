@@ -194,6 +194,9 @@ export function classifyMeshRole(name: string): GarmentRole {
   if (n.includes('tabard') || n.includes('apron')) return 'tabard';
   if (
     n.includes('skirt') ||
+    n.includes('kilt') ||
+    n.includes('loincloth') ||
+    n.includes('shorts') ||
     n.includes('trouser') ||
     n.includes('breeches') ||
     n.includes('pant') ||

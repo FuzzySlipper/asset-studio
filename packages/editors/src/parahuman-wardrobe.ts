@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachBeardExpressions, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
-import { createShadowPreservingTintedTexture } from './parahuman-tint';
+import { createShadowPreservingTintedTexture, type DyeTintMode } from './parahuman-tint';
 
 export const WARDROBE_SLOTS = [
   'boots',
@@ -11,6 +11,7 @@ export const WARDROBE_SLOTS = [
   'helmet',
   'hat',
   'horns',
+  'tusks',
   'hair',
   'beard',
   'neck',
@@ -26,9 +27,36 @@ export type WardrobeSlot = string;
 
 export type HairPolicy = 'hide' | 'keep' | 'tuck-crown';
 
+export type WardrobeTintSource = 'skinTone' | 'hairColor' | 'none';
+
+/**
+ * Declarative secondary-motion spec for anatomical & dangling wardrobe slots
+ * (`wings`, `tail`, pendulums). Drives either synthesized hinge/chain bones on rigid GLBs
+ * or existing child bones on pre-skinned multi-bone wardrobe GLBs without modifying Mixamo-22 clips.
+ */
+export interface WardrobeSecondaryMotionSpec {
+  mode: 'wing-flap' | 'tail-sway' | 'pendulum' | 'none';
+  /** Peak wing flap rotation in degrees around scapular hinge (default `13`). */
+  flapDeg?: number;
+  /** Secondary forward/back wing sweep in degrees (default `5`). */
+  sweepDeg?: number;
+  /** Peak tail/pendulum lateral sway in degrees per link (default `14`). */
+  swayDeg?: number;
+  /** Peak tail/pendulum vertical pitch wave in degrees (default `5`). */
+  pitchDeg?: number;
+  /** Base cycle frequency in Hz (default `0.52` wings, `0.72` tail). */
+  freqHz?: number;
+  /** Optional phase offset in radians (default `0`). */
+  phaseOffset?: number;
+  /** Chain segment bone count for `tail-sway` / `pendulum` (default `3`, range `2..5`). */
+  segments?: number;
+  /** Normalized half-width of the rigid spine root for `wing-flap` (default `0.12` of half-span). */
+  rootHalfFrac?: number;
+}
+
 export interface WardrobeAttachSpec {
   /** Fitting mode; defaults to `'bone-box'` for frontier & custom product slots. */
-  mode?: 'bone-box' | 'head' | 'neck' | 'back-pack' | 'satchel' | 'bandolier' | 'horns' | 'wings' | 'tail';
+  mode?: 'bone-box' | 'head' | 'neck' | 'back-pack' | 'satchel' | 'bandolier' | 'horns' | 'tusks' | 'wings' | 'tail';
   /** Skeleton bone to parent this piece to (e.g. `'head'`, `'neck'`, `'chest'`, `'spine'`, `'hips'`, `'upperarm.L'`). */
   bone?: BoneId;
   /** Target bounding box min in metres relative to the anchor bone at 1.68 m height. */
@@ -45,6 +73,8 @@ export interface WardrobeAttachSpec {
   tuckCrownYM?: number;
   /** Radial/vertical crown compression factor for `'tuck-crown'` (default `0.78`). */
   tuckCrownScale?: number;
+  /** Optional procedural secondary-motion controller (auto-enabled on `wings` and `tail` unless `mode: 'none'`). */
+  motion?: WardrobeSecondaryMotionSpec;
 }
 
 export interface WardrobeIndexEntry {
@@ -84,6 +114,10 @@ export interface WardrobeFitConfig {
   radialClearanceM?: number;
   footwearMode?: 'boot' | 'low-shoe' | 'sandal';
   tintable?: boolean;
+  /** Auto-inherit dye color from a character style parameter (`'skinTone'` or `'hairColor'`). */
+  tintFrom?: WardrobeTintSource;
+  /** Dye calibration mode: `'skin'` prevents white-wash pink shift on skin-matched anatomical slots. */
+  tintParity?: DyeTintMode;
   /** Shorthand headwear hair interaction policy (overrides slot default if `attach.hairPolicy` is omitted). */
   hairPolicy?: HairPolicy;
   tuckCrownYM?: number;
@@ -101,6 +135,10 @@ export interface WardrobePieceMeta {
   source?: string;
   /** Opt-in shadow-preserving runtime dye tinting (equivalent to `fit.tintable`). */
   tintable?: boolean;
+  /** Auto-inherit dye color from a character style parameter (`'skinTone'` or `'hairColor'`). */
+  tintFrom?: WardrobeTintSource;
+  /** Dye calibration mode (`'skin'` auto-selected when `tintFrom === 'skinTone'` or on `wings`/`tail`). */
+  tintParity?: DyeTintMode;
   /** Optional default dye swatch (#RRGGBB) when `tintable` is enabled. */
   defaultTint?: string;
   fit?: WardrobeFitConfig;
@@ -108,12 +146,19 @@ export interface WardrobePieceMeta {
   attach?: WardrobeAttachSpec;
 }
 
+export interface LoadedWardrobePart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  /** Optional source bone hierarchy when the wardrobe GLB itself is pre-skinned (e.g. multi-bone wings/tail). */
+  sourceBones?: THREE.Bone[];
+}
+
 export interface LoadedWardrobePiece {
   slot: WardrobeSlot;
   id: string;
   meta: WardrobePieceMeta;
   /** Source meshes extracted from GLB (untransformed, local space). */
-  parts: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }>;
+  parts: LoadedWardrobePart[];
 }
 
 export interface WardrobeLiveTweak {
@@ -160,12 +205,29 @@ export interface FittedSlotDebugInfo {
   wigFit?: WigFitReport;
 }
 
+export interface MountedSecondaryMotionController {
+  slot: WardrobeSlot;
+  pieceId: string;
+  spec: WardrobeSecondaryMotionSpec;
+  /** Synthesized or imported bone list driven by `updateWardrobeSecondaryMotion`. */
+  bones: THREE.Bone[];
+  /** Rest local quaternions corresponding 1:1 to `bones`. */
+  restQuats: THREE.Quaternion[];
+  /** Left & right wing hinge bones when `spec.mode === 'wing-flap'`. */
+  wingL?: THREE.Bone;
+  wingR?: THREE.Bone;
+  wingLRest?: THREE.Quaternion;
+  wingRRest?: THREE.Quaternion;
+}
+
 export interface MountedWardrobeState {
   attachedNodes: Array<{ parent: THREE.Object3D; node: THREE.Object3D }>;
   hiddenProcedural: Array<{ mesh: THREE.Object3D; prevVisible: boolean }>;
   restoredIndices: Array<{ geometry: THREE.BufferGeometry; prevIndex: THREE.BufferAttribute | null }>;
   disposables: Array<{ dispose(): void }>;
   debugSlots: FittedSlotDebugInfo[];
+  /** Active secondary-motion controllers (wings flapping, tail swaying, pendulums). */
+  secondaryMotion: MountedSecondaryMotionController[];
 }
 
 const gltfLoader = new GLTFLoader();
@@ -321,7 +383,7 @@ export async function loadWardrobePiece(
 
   const gltf = await gltfLoader.loadAsync(`${base}/${fileRel}`);
   gltf.scene.updateMatrixWorld(true);
-  const parts: Array<{ geometry: THREE.BufferGeometry; material: THREE.Material }> = [];
+  const parts: LoadedWardrobePart[] = [];
   gltf.scene.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
@@ -331,7 +393,9 @@ export async function loadWardrobePiece(
     g.computeBoundingBox();
     const matSrc = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const mat = matSrc ? matSrc.clone() : new THREE.MeshStandardMaterial({ color: 0x8b6b4a, roughness: 0.65 });
-    parts.push({ geometry: g, material: mat });
+    const sm = mesh as THREE.SkinnedMesh;
+    const sourceBones = sm.isSkinnedMesh && sm.skeleton?.bones?.length ? sm.skeleton.bones.map((b) => b.clone(false)) : undefined;
+    parts.push({ geometry: g, material: mat, sourceBones });
   });
   if (parts.length === 0) {
     throw new Error(`No mesh geometry found in ${slot}/${id}.glb`);
@@ -833,6 +897,8 @@ interface ResolvedBoneBoxPreset {
   boxMaxM: [number, number, number];
   defaultHairPolicy?: HairPolicy;
   defaultHideProc?: string[];
+  defaultTintFrom?: WardrobeTintSource;
+  defaultMotion?: WardrobeSecondaryMotionSpec;
 }
 
 const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
@@ -873,17 +939,272 @@ const DEFAULT_SLOT_ATTACH_PRESETS: Record<string, ResolvedBoneBoxPreset> = {
     boxMaxM: [0.22, 0.34, 0.14],
     defaultHairPolicy: 'keep',
   },
+  tusks: {
+    bone: 'head',
+    boxMinM: [-0.048, -0.042, 0.078],
+    boxMaxM: [0.048, 0.015, 0.135],
+    defaultHairPolicy: 'keep',
+  },
   wings: {
     bone: 'chest',
     boxMinM: [-0.68, -0.34, -0.46],
     boxMaxM: [0.68, 0.44, -0.08],
+    defaultTintFrom: 'skinTone',
+    defaultMotion: { mode: 'wing-flap', flapDeg: 13, sweepDeg: 5, freqHz: 0.52 },
   },
   tail: {
     bone: 'hips',
     boxMinM: [-0.14, -0.52, -0.62],
     boxMaxM: [0.14, 0.08, -0.07],
+    defaultTintFrom: 'skinTone',
+    defaultMotion: { mode: 'tail-sway', swayDeg: 14, pitchDeg: 5, freqHz: 0.72, segments: 3 },
   },
 };
+
+export function resolveSecondaryMotionSpec(
+  slot: WardrobeSlot,
+  piece: LoadedWardrobePiece,
+): WardrobeSecondaryMotionSpec | null {
+  const explicit = piece.meta.attach?.motion;
+  if (explicit) {
+    return explicit.mode === 'none' ? null : explicit;
+  }
+  const preset = DEFAULT_SLOT_ATTACH_PRESETS[slot];
+  if (preset?.defaultMotion && preset.defaultMotion.mode !== 'none') {
+    return preset.defaultMotion;
+  }
+  return null;
+}
+
+/**
+ * Synthesize a lightweight runtime skinning rig for rigid `wings` (`wing.root -> wing.L/R`)
+ * or `tail` / `pendulum` (`tail.01 -> tail.02 -> ...`) wardrobe geometries so static GLBs
+ * animate smoothly in the editor & export with real glTF bones + secondary-motion metadata.
+ */
+function buildSecondaryMotionSkinnedGroup(
+  geoms: THREE.BufferGeometry[],
+  mats: THREE.Material[],
+  piece: LoadedWardrobePiece,
+  anchorWorld: THREE.Vector3,
+  spec: WardrobeSecondaryMotionSpec,
+  groupName: string,
+): { group: THREE.Group; controller: MountedSecondaryMotionController } {
+  const group = new THREE.Group();
+  group.name = groupName;
+  group.userData.wardrobeSlot = piece.slot;
+  group.userData.parahumanSecondaryMotion = { ...spec };
+
+  const box = computeCombinedBounds(geoms);
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  box.getCenter(center);
+  box.getSize(size);
+
+  const rootBone = new THREE.Bone();
+  const bones: THREE.Bone[] = [rootBone];
+  const restQuats: THREE.Quaternion[] = [];
+  let wingL: THREE.Bone | undefined;
+  let wingR: THREE.Bone | undefined;
+
+  if (spec.mode === 'wing-flap') {
+    const rootHalf = Math.max(0.025, size.x * 0.5 * (spec.rootHalfFrac ?? 0.12));
+    // Root sits at center spine on back of chest; L/R hinge bones sit right at scapular wing roots
+    rootBone.name = `${piece.slot}.root`;
+    rootBone.position.set(anchorWorld.x, center.y, box.max.z);
+    wingL = new THREE.Bone();
+    wingL.name = `${piece.slot}.L`;
+    wingL.position.set(rootHalf, 0, 0);
+    wingR = new THREE.Bone();
+    wingR.name = `${piece.slot}.R`;
+    wingR.position.set(-rootHalf, 0, 0);
+    rootBone.add(wingL, wingR);
+    bones.push(wingL, wingR);
+    group.add(rootBone);
+    group.updateMatrixWorld(true);
+
+    const skeleton = new THREE.Skeleton(bones);
+    const invMats = bones.map((b) => b.matrixWorld.clone().invert());
+    skeleton.boneInverses = invMats;
+
+    const blendBand = Math.max(0.03, rootHalf * 1.15);
+    geoms.forEach((g, idx) => {
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      const n = pos.count;
+      const si = new Uint16Array(n * 4);
+      const sw = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        const dx = pos.getX(i) - anchorWorld.x;
+        const absX = Math.abs(dx);
+        const wingW = smoothstep(rootHalf * 0.35, rootHalf + blendBand, absX);
+        const rootW = 1 - wingW;
+        const wingIdx = dx >= 0 ? 1 : 2;
+        si[i * 4] = 0;
+        sw[i * 4] = rootW;
+        si[i * 4 + 1] = wingIdx;
+        sw[i * 4 + 1] = wingW;
+      }
+      g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+      g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+      const sm = new THREE.SkinnedMesh(g, mats[idx]!);
+      sm.name = `${groupName}.${idx}`;
+      sm.castShadow = true;
+      sm.receiveShadow = true;
+      sm.bind(skeleton, new THREE.Matrix4());
+      group.add(sm);
+    });
+  } else {
+    // Tail / pendulum chain: detect root (closest to anchor bone) and tip (farthest vertex from anchor)
+    let rootPt = anchorWorld.clone();
+    let tipPt = new THREE.Vector3(anchorWorld.x, box.min.y, box.min.z);
+    let minDistSq = Infinity;
+    let maxDistSq = -1;
+    const v = new THREE.Vector3();
+    for (const g of geoms) {
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i);
+        const d2 = v.distanceToSquared(anchorWorld);
+        if (d2 < minDistSq) { minDistSq = d2; rootPt.copy(v); }
+        if (d2 > maxDistSq) { maxDistSq = d2; tipPt.copy(v); }
+      }
+    }
+    const segCount = Math.max(2, Math.min(5, Math.round(spec.segments ?? 3)));
+    const axis = tipPt.clone().sub(rootPt);
+    const axisLen = Math.max(0.05, axis.length());
+    const axisDir = axis.clone().divideScalar(axisLen);
+
+    rootBone.name = `${piece.slot}.01`;
+    rootBone.position.copy(rootPt);
+    let prev = rootBone;
+    const bonePts: THREE.Vector3[] = [rootPt.clone()];
+    for (let s = 1; s < segCount; s++) {
+      const b = new THREE.Bone();
+      b.name = `${piece.slot}.0${s + 1}`;
+      const stepVec = axisDir.clone().multiplyScalar(axisLen / segCount);
+      b.position.copy(stepVec);
+      prev.add(b);
+      bones.push(b);
+      bonePts.push(rootPt.clone().addScaledVector(axisDir, (axisLen * s) / segCount));
+      prev = b;
+    }
+    group.add(rootBone);
+    group.updateMatrixWorld(true);
+
+    const skeleton = new THREE.Skeleton(bones);
+    skeleton.boneInverses = bones.map((b) => b.matrixWorld.clone().invert());
+
+    geoms.forEach((g, idx) => {
+      const pos = g.getAttribute('position') as THREE.BufferAttribute;
+      const n = pos.count;
+      const si = new Uint16Array(n * 4);
+      const sw = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        v.fromBufferAttribute(pos, i);
+        const t = Math.max(0, Math.min(1, v.sub(rootPt).dot(axisDir) / axisLen));
+        const f = t * (segCount - 1);
+        const b0 = Math.min(segCount - 1, Math.floor(f));
+        const b1 = Math.min(segCount - 1, b0 + 1);
+        const frac = f - b0;
+        // Smoothstep blend between adjacent chain bones for organic S-curve sway
+        const w1 = frac * frac * (3 - 2 * frac);
+        const w0 = 1 - w1;
+        si[i * 4] = b0;
+        sw[i * 4] = w0;
+        si[i * 4 + 1] = b1;
+        sw[i * 4 + 1] = b1 === b0 ? 0 : w1;
+      }
+      g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+      g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+      const sm = new THREE.SkinnedMesh(g, mats[idx]!);
+      sm.name = `${groupName}.${idx}`;
+      sm.castShadow = true;
+      sm.receiveShadow = true;
+      sm.bind(skeleton, new THREE.Matrix4());
+      group.add(sm);
+    });
+  }
+
+  for (const b of bones) restQuats.push(b.quaternion.clone());
+  return {
+    group,
+    controller: {
+      slot: piece.slot,
+      pieceId: piece.id,
+      spec,
+      bones,
+      restQuats,
+      wingL,
+      wingR,
+      wingLRest: wingL?.quaternion.clone(),
+      wingRRest: wingR?.quaternion.clone(),
+    },
+  };
+}
+
+const _secEuler = new THREE.Euler();
+const _secQuat = new THREE.Quaternion();
+
+/**
+ * Drive procedural secondary motion on mounted anatomical wardrobe pieces (`wings`, `tail`,
+ * `pendulum`) at `timeSec`. `activity` (`0..1`) scales tempo and amplitude from calm idle
+ * breathing (`0.25`) up to vigorous walk/run/attack beats (`0.7..1.0`).
+ */
+export function updateWardrobeSecondaryMotion(
+  mounted: MountedWardrobeState | null | undefined,
+  timeSec: number,
+  activity = 0.25,
+): void {
+  if (!mounted || mounted.secondaryMotion.length === 0) return;
+  const act = Math.max(0, Math.min(1, activity));
+  const ampScale = 0.72 + 0.95 * act;
+  const freqScale = 0.85 + 0.65 * act;
+
+  for (const ctrl of mounted.secondaryMotion) {
+    const spec = ctrl.spec;
+    const phase = spec.phaseOffset ?? 0;
+    if (spec.mode === 'wing-flap' && ctrl.wingL && ctrl.wingR && ctrl.wingLRest && ctrl.wingRRest) {
+      const freq = (spec.freqHz ?? 0.52) * freqScale;
+      const w = timeSec * Math.PI * 2 * freq + phase;
+      const flapRad = THREE.MathUtils.degToRad((spec.flapDeg ?? 13) * ampScale) * Math.sin(w);
+      const sweepRad = THREE.MathUtils.degToRad((spec.sweepDeg ?? 5) * ampScale) * Math.cos(w);
+      // Left wing (+X): +Y sweep back/forward, +Z dihedral lift/drop
+      _secEuler.set(sweepRad * 0.35, -flapRad, flapRad * 0.45, 'XYZ');
+      _secQuat.setFromEuler(_secEuler);
+      ctrl.wingL.quaternion.copy(ctrl.wingLRest).multiply(_secQuat);
+      // Right wing (-X): mirror Y and Z symmetrically
+      _secEuler.set(sweepRad * 0.35, flapRad, -flapRad * 0.45, 'XYZ');
+      _secQuat.setFromEuler(_secEuler);
+      ctrl.wingR.quaternion.copy(ctrl.wingRRest).multiply(_secQuat);
+    } else if (spec.mode === 'tail-sway' || spec.mode === 'pendulum') {
+      const freq = (spec.freqHz ?? 0.72) * freqScale;
+      const wBase = timeSec * Math.PI * 2 * freq + phase;
+      const swayRad = THREE.MathUtils.degToRad((spec.swayDeg ?? 14) * ampScale);
+      const pitchRad = THREE.MathUtils.degToRad((spec.pitchDeg ?? 5) * ampScale);
+      const n = ctrl.bones.length;
+      for (let i = 0; i < n; i++) {
+        const b = ctrl.bones[i]!;
+        const rest = ctrl.restQuats[i]!;
+        // Traveling S-wave with progressive phase lag & slightly wider tip swing
+        const linkGain = 0.65 + 0.55 * (i / Math.max(1, n - 1));
+        const yaw = swayRad * linkGain * Math.sin(wBase - i * 0.78);
+        const pitch = pitchRad * linkGain * Math.sin(wBase * 2 - i * 0.62);
+        _secEuler.set(pitch, yaw, yaw * 0.22, 'XYZ');
+        _secQuat.setFromEuler(_secEuler);
+        b.quaternion.copy(rest).multiply(_secQuat);
+      }
+    }
+  }
+}
+
+/** Snap all mounted secondary-motion bones back to their exact rest pose (e.g. before deterministic export/fitting). */
+export function resetWardrobeSecondaryMotion(mounted: MountedWardrobeState | null | undefined): void {
+  if (!mounted) return;
+  for (const ctrl of mounted.secondaryMotion) {
+    for (let i = 0; i < ctrl.bones.length; i++) {
+      ctrl.bones[i]!.quaternion.copy(ctrl.restQuats[i]!);
+    }
+  }
+}
 
 function resolveHeadwearHairPolicy(piece: LoadedWardrobePiece): HairPolicy {
   const p = piece.meta.attach?.hairPolicy ?? piece.meta.fit?.hairPolicy;
@@ -1391,6 +1712,7 @@ export function mountWardrobeOnHuman(
     restoredIndices: [],
     disposables: [],
     debugSlots: [],
+    secondaryMotion: [],
   };
   const slots = Object.keys(activePieces) as WardrobeSlot[];
   if (slots.length === 0) return state;
@@ -1437,13 +1759,35 @@ export function mountWardrobeOnHuman(
   const isPieceTintable = (piece: LoadedWardrobePiece): boolean =>
     Boolean(piece.meta.tintable || piece.meta.fit?.tintable);
 
-  const resolveSlotTint = (slot: WardrobeSlot, piece: LoadedWardrobePiece): string | undefined => {
+  const resolveSlotTint = (
+    slot: WardrobeSlot,
+    piece: LoadedWardrobePiece,
+  ): { hex: string; parity: DyeTintMode } | undefined => {
     if (!isPieceTintable(piece)) return undefined;
+    const preset = DEFAULT_SLOT_ATTACH_PRESETS[slot];
+    const tintFrom: WardrobeTintSource | undefined =
+      piece.meta.tintFrom ?? piece.meta.fit?.tintFrom ?? preset?.defaultTintFrom;
+    const parity: DyeTintMode =
+      piece.meta.tintParity ??
+      piece.meta.fit?.tintParity ??
+      (tintFrom === 'skinTone' ? 'skin' : 'cloth');
+
     const explicit = options.wardrobeTints?.[slot]?.trim();
-    if (explicit) return explicit;
-    if (slot === 'hair') return options.hairColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff');
-    if (slot === 'beard') return options.beardColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff');
-    return piece.meta.defaultTint?.trim() || undefined;
+    if (explicit) return { hex: explicit, parity };
+    if (tintFrom === 'skinTone') {
+      return { hex: String(human.serialize()['style.skinTone'] ?? '#c58e67'), parity: 'skin' };
+    }
+    if (tintFrom === 'hairColor') {
+      return { hex: options.hairColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff'), parity };
+    }
+    if (slot === 'hair') {
+      return { hex: options.hairColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff'), parity: 'cloth' };
+    }
+    if (slot === 'beard') {
+      return { hex: options.beardColor ?? String(human.serialize()['style.hairColor'] ?? '#ffffff'), parity: 'cloth' };
+    }
+    const defTint = piece.meta.defaultTint?.trim();
+    return defTint ? { hex: defTint, parity } : undefined;
   };
 
   const attachGeomsToBone = (
@@ -1451,19 +1795,19 @@ export function mountWardrobeOnHuman(
     piece: LoadedWardrobePiece,
     boneId: BoneId,
     groupName: string,
-    tintHex?: string,
+    tint?: { hex: string; parity: DyeTintMode },
   ): THREE.Group => {
-    const group = new THREE.Group();
-    group.name = groupName;
-    group.userData.wardrobeSlot = piece.slot;
-    group.userData.attachBone = boneId;
+    const tintHex = tint?.hex;
+    const tintParity: DyeTintMode = tint?.parity ?? 'cloth';
     const applyTint = Boolean(tintHex && tintHex.trim() && tintHex.trim().toLowerCase() !== '#ffffff');
-    geoms.forEach((g, idx) => {
+    const preparedMats = geoms.map((_g, idx) => {
       const mat = piece.parts[idx]?.material.clone() ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
       if ('wireframe' in mat) (mat as THREE.MeshStandardMaterial).wireframe = wireframe;
       if (applyTint && 'color' in mat) {
         const stdMat = mat as THREE.MeshStandardMaterial;
-        const tintedTex = stdMat.map ? createShadowPreservingTintedTexture(stdMat.map, tintHex!) : null;
+        const tintedTex = stdMat.map
+          ? createShadowPreservingTintedTexture(stdMat.map, tintHex!, { mode: tintParity })
+          : null;
         if (tintedTex) {
           stdMat.map = tintedTex;
           stdMat.color.setHex(0xffffff);
@@ -1473,24 +1817,45 @@ export function mountWardrobeOnHuman(
           stdMat.color.set(tintHex!);
         }
       }
-      const m = new THREE.Mesh(g, mat);
-      if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
-        m.updateMorphTargets();
-        const names = (g.userData as { expressionNames?: string[] }).expressionNames;
-        if (names && m.morphTargetDictionary) {
-          m.morphTargetDictionary = {};
-          names.forEach((n, i) => {
-            m.morphTargetDictionary![n] = i;
-          });
-        }
-      }
-      m.castShadow = true;
-      m.receiveShadow = true;
-      m.name = `${groupName}.${idx}`;
-      group.add(m);
-      state.disposables.push(g, mat);
+      state.disposables.push(mat);
+      return mat;
     });
+    for (const g of geoms) state.disposables.push(g);
+
     const bone = human.skeleton.bones.get(boneId) ?? human.root;
+    const anchorWorld = getBoneWorldPos(human, boneId) ?? new THREE.Vector3();
+    const motionSpec = resolveSecondaryMotionSpec(piece.slot, piece);
+
+    let group: THREE.Group;
+    if (motionSpec && geoms.length > 0) {
+      const built = buildSecondaryMotionSkinnedGroup(geoms, preparedMats, piece, anchorWorld, motionSpec, groupName);
+      group = built.group;
+      group.userData.attachBone = boneId;
+      state.secondaryMotion.push(built.controller);
+    } else {
+      group = new THREE.Group();
+      group.name = groupName;
+      group.userData.wardrobeSlot = piece.slot;
+      group.userData.attachBone = boneId;
+      geoms.forEach((g, idx) => {
+        const m = new THREE.Mesh(g, preparedMats[idx]!);
+        if (g.morphAttributes.position && g.morphAttributes.position.length > 0) {
+          m.updateMorphTargets();
+          const names = (g.userData as { expressionNames?: string[] }).expressionNames;
+          if (names && m.morphTargetDictionary) {
+            m.morphTargetDictionary = {};
+            names.forEach((n, i) => {
+              m.morphTargetDictionary![n] = i;
+            });
+          }
+        }
+        m.castShadow = true;
+        m.receiveShadow = true;
+        m.name = `${groupName}.${idx}`;
+        group.add(m);
+      });
+    }
+
     human.root.add(group);
     group.updateMatrixWorld(true);
     bone.attach(group);

@@ -23,9 +23,17 @@ function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+export type DyeTintMode = 'cloth' | 'skin';
+
 /**
  * Pure per-pixel shadow-preserving dye transform in sRGB [0..1] space.
- * Neutral pivot `0.58` matches neutral-silver (`#949494`–`#b4b4b4`) tintable bases.
+ *
+ * - `'cloth'` (default): Neutral pivot `0.58` with crisp specular lift (`0.48`) suited to
+ *   painted fabric, hair, leather, and felt wardrobe textures.
+ * - `'skin'`: Calibrated for neutral-silver anatomical pieces (`wings`, `tail`, `horns`)
+ *   matching `style.skinTone` (`skin_base`). Raises the neutral pivot to `0.72` and keeps
+ *   the highlight shoulder tight (`0.14`) so deep crimson/olive/slate skin tones match
+ *   the torso skin without washing +25–30% lighter or pinker.
  */
 export function dyeTintRgb01(
   sr: number,
@@ -34,6 +42,7 @@ export function dyeTintRgb01(
   tr: number,
   tg: number,
   tb: number,
+  mode: DyeTintMode = 'cloth',
 ): [number, number, number] {
   const maxC = Math.max(sr, sg, sb);
   const minC = Math.min(sr, sg, sb);
@@ -47,37 +56,40 @@ export function dyeTintRgb01(
   }
   if (dyeStrength <= 1e-3) return [sr, sg, sb];
 
-  const pivot = 0.58;
-  const shadowCeil = 0.26;
-  // Cool-umber deep crease anchor (blended with a dark version of the dye so dark folds never crush to flat black)
-  const shR = tr * 0.32 * 0.55 + 0.13 * 0.45;
-  const shG = tg * 0.32 * 0.55 + 0.11 * 0.45;
-  const shB = tb * 0.32 * 0.55 + 0.105 * 0.45;
+  const isSkin = mode === 'skin';
+  const pivot = isSkin ? 0.72 : 0.58;
+  const shadowCeil = isSkin ? 0.24 : 0.26;
+  // Cool-umber deep crease anchor for cloth; hue-faithful darker skin shadow anchor for skin-matched slots
+  const shR = isSkin ? tr * 0.36 * 0.80 + 0.07 * 0.20 : tr * 0.32 * 0.55 + 0.13 * 0.45;
+  const shG = isSkin ? tg * 0.36 * 0.80 + 0.06 * 0.20 : tg * 0.32 * 0.55 + 0.11 * 0.45;
+  const shB = isSkin ? tb * 0.36 * 0.80 + 0.06 * 0.20 : tb * 0.32 * 0.55 + 0.105 * 0.45;
 
   let dr: number;
   let dg: number;
   let db: number;
 
   if (lum <= shadowCeil) {
-    // Deep creases & linework: ramp smoothly from cool-umber anchor down to darkest shadow
+    // Deep creases & linework: ramp smoothly from shadow anchor down to darkest shadow
     const u = lum / shadowCeil;
     const curve = Math.pow(u, 0.88);
     dr = shR * curve;
     dg = shG * curve;
     db = shB * curve;
   } else if (lum <= pivot) {
-    // Mid-shadow to midtone: interpolate smoothly from cool-umber shadow anchor up to exact target dye
+    // Mid-shadow to midtone: interpolate smoothly from shadow anchor up to exact target dye
     const u = (lum - shadowCeil) / (pivot - shadowCeil);
     const s = u * u * (3 - 2 * u);
     dr = shR + (tr - shR) * s;
     dg = shG + (tg - shG) * s;
     db = shB + (tb - shB) * s;
   } else {
-    // Highlights above neutral pivot: soft specular shoulder toward a lightened dye highlight (no harsh clipping)
+    // Highlights above neutral pivot: cloth uses airy 48% specular shoulder; skin keeps tight 14%
+    // lift so red/green/slate anatomical pieces stay color-matched to `body.skin` without pink wash.
     const u = Math.min(1, (lum - pivot) / (1 - pivot));
-    const hiR = tr + (1 - tr) * 0.48;
-    const hiG = tg + (1 - tg) * 0.48;
-    const hiB = tb + (1 - tb) * 0.48;
+    const lift = isSkin ? 0.14 : 0.48;
+    const hiR = tr + (1 - tr) * lift;
+    const hiG = tg + (1 - tg) * lift;
+    const hiB = tb + (1 - tb) * lift;
     const s = Math.pow(u, 0.92);
     dr = tr + (hiR - tr) * s;
     dg = tg + (hiG - tg) * s;
@@ -98,7 +110,7 @@ export function dyeTintRgb01(
 export function createShadowPreservingTintedTexture(
   sourceTex: THREE.Texture,
   tintHex: string,
-  opts?: { nearest?: boolean },
+  opts?: { nearest?: boolean; mode?: DyeTintMode },
 ): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const rgb = parseHexRgb01(tintHex);
@@ -127,9 +139,10 @@ export function createShadowPreservingTintedTexture(
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
   const [tr, tg, tb] = rgb;
+  const tintMode: DyeTintMode = opts?.mode ?? 'cloth';
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] === 0) continue;
-    const [r, g, b] = dyeTintRgb01(d[i] / 255, d[i + 1] / 255, d[i + 2] / 255, tr, tg, tb);
+    const [r, g, b] = dyeTintRgb01(d[i] / 255, d[i + 1] / 255, d[i + 2] / 255, tr, tg, tb, tintMode);
     d[i] = Math.round(r * 255);
     d[i + 1] = Math.round(g * 255);
     d[i + 2] = Math.round(b * 255);

@@ -76,7 +76,9 @@ export function garmentLayerOrder(garmentNameOrMeshName: string): number {
     n.includes('breeches') ||
     n.includes('jeans') ||
     n.includes('shorts') ||
-    n.includes('skirt')
+    n.includes('skirt') ||
+    n.includes('kilt') ||
+    n.includes('loincloth')
   ) {
     return 0;
   }
@@ -478,7 +480,7 @@ export function extractClothConstraints(
   }
 
   const folds: ClothFoldHinge[] = [];
-  const isSkirt = gLower.includes('skirt');
+  const isSkirt = gLower.includes('skirt') || gLower.includes('kilt') || gLower.includes('loincloth');
   const isCoatOrTop =
     gLower.includes('coat') ||
     gLower.includes('waistcoat') ||

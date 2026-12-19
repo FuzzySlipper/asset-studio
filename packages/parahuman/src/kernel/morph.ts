@@ -342,6 +342,15 @@ function buildDetailStack(params: HumanParams): TargetWeight[] {
   if (params['body.handClaws'] > 1e-4) {
     out.push({ id: 'hand.claws', weight: clamp01(params['body.handClaws']) });
   }
+  if (params['body.hunch'] > 1e-4) {
+    out.push({ id: 'body.hunch', weight: clamp01(params['body.hunch']) });
+  }
+  if (params['body.bruteBulk'] > 1e-4) {
+    out.push({ id: 'body.bruteBulk', weight: clamp01(params['body.bruteBulk']) });
+  }
+  if (params['body.emaciated'] > 1e-4) {
+    out.push({ id: 'body.emaciated', weight: clamp01(params['body.emaciated']) });
+  }
   pushBipolar(out, 'foot.scale.decr', 'foot.scale.incr', (params['body.footSize'] - 1) / 0.12);
   pushBipolar(out, 'foot.width.decr', 'foot.width.incr', (params['body.footWidth'] - 1) / 0.15);
   pushBipolar(out, 'foot.length.decr', 'foot.length.incr', (params['body.footLength'] - 1) / 0.15);
@@ -376,6 +385,9 @@ function buildDetailStack(params: HumanParams): TargetWeight[] {
   pushBipolar(out, 'head.height.decr', 'head.height.incr', (params['head.height'] - 1) / 0.14);
   pushBipolar(out, 'head.depth.decr', 'head.depth.incr', (params['head.depth'] - 1) / 0.14);
   pushBipolar(out, 'head.jawWidth.decr', 'head.jawWidth.incr', (params['head.jawWidth'] - 1) / 0.18);
+  if (params['head.underbite'] > 1e-4) {
+    out.push({ id: 'head.underbite', weight: clamp01(params['head.underbite']) });
+  }
   pushBipolar(out, 'head.chin.decr', 'head.chin.incr', (params['head.chin'] - 1) / 0.2);
   pushBipolar(out, 'head.cheekbones.decr', 'head.cheekbones.incr', (params['head.cheekbones'] - 0.45) * 1.4);
   pushBipolar(out, 'head.brow.decr', 'head.brow.incr', (params['head.brow'] - 0.4) * 1.4);

@@ -19,7 +19,15 @@ import type { MorphEvaluation } from './types';
 
 export type PatternTunicStyle = 'tunic' | 'robe' | 'shirt' | 'longsleeve' | 'tee' | 'tank' | 'jerkin';
 export type PatternNecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
-export type PatternBottomStyle = 'trousers' | 'breeches' | 'jeans' | 'shorts' | 'skirt' | 'long-skirt';
+export type PatternBottomStyle =
+  | 'trousers'
+  | 'breeches'
+  | 'jeans'
+  | 'shorts'
+  | 'skirt'
+  | 'long-skirt'
+  | 'kilt'
+  | 'loincloth';
 export type PatternCloakStyle = 'short' | 'long' | 'tabard' | 'poncho' | 'coat' | 'waistcoat' | 'apron';
 export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
 export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers';
@@ -93,6 +101,8 @@ export type GarmentKind =
   | 'jeans'
   | 'shorts'
   | 'skirt'
+  | 'kilt'
+  | 'loincloth'
   | 'cloak'
   | 'tabard'
   | 'poncho'

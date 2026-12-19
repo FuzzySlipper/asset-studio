@@ -1,4 +1,4 @@
-import { AnimationClip, BufferAttribute, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3 } from 'three';
+import { AnimationClip, BufferAttribute, Color, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3 } from 'three';
 import type { Anatomy } from './anatomy';
 import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
 import { disposeSurfaces } from './surfaces';
@@ -526,6 +526,11 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
         if (mode === 'styled') {
           const m = surfaces.materials;
           m.iris.color.copy(palette.eye);
+          m.iris.emissive.copy(palette.eyeEmissive > 1e-3 ? palette.eye : new Color(0x000000));
+          m.iris.emissiveIntensity = palette.eyeEmissive * 1.45;
+          m.sclera.color.copy(palette.sclera);
+          m.sclera.emissive.copy(palette.eyeEmissive > 1e-3 ? palette.sclera : new Color(0x000000));
+          m.sclera.emissiveIntensity = palette.eyeEmissive * 0.35;
           m.top.color.copy(palette.top);
           m.cloak.color.copy(palette.cloak);
           m.armor.color.copy(palette.armor);

@@ -59,7 +59,16 @@ export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'm
 export type CloakStyle = 'none' | 'short' | 'long' | 'tabard' | 'poncho' | 'coat' | 'waistcoat' | 'apron';
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
-export type BottomStyle = 'jeans' | 'shorts' | 'trousers' | 'breeches' | 'skirt' | 'long-skirt' | 'none';
+export type BottomStyle =
+  | 'jeans'
+  | 'shorts'
+  | 'trousers'
+  | 'breeches'
+  | 'skirt'
+  | 'long-skirt'
+  | 'kilt'
+  | 'loincloth'
+  | 'none';
 export type ShoeStyle = 'sneakers' | 'boots' | 'riding-boots' | 'barefoot';
 export const NEUTRAL_BUST_VOLUME = 0.18;
 export type FacialHair = 'none' | 'stubble' | 'moustache' | 'beard';
@@ -181,6 +190,9 @@ export interface HumanParams {
   'body.fingerLength': number;
   'body.fingerGirth': number;
   'body.handClaws': number;
+  'body.hunch': number;
+  'body.bruteBulk': number;
+  'body.emaciated': number;
   'body.footSize': number;
   'body.footWidth': number;
   'body.footLength': number;
@@ -213,10 +225,14 @@ export interface HumanParams {
   'head.shapeTriangular': number;
   'head.shapeInvertedTriangular': number;
   'head.shapeDiamond': number;
+  'head.underbite': number;
+  'head.tusks': number;
 
   'style.skinTone': string;
   'style.hairColor': string;
   'style.eyeColor': string;
+  'style.scleraColor': string;
+  'style.eyeEmissive': number;
   'style.hairStyle': HairStyle;
   'style.hairPart': HairPart;
   'style.hairBangs': HairBangs;
@@ -340,8 +356,8 @@ export const PARAMS: readonly ParamDef[] = [
     affects: 'Topology, canonical UVs, morph stack, and skeleton fitting.',
   },
   // ── Frame ──────────────────────────────────────────────────────────────────
-  n('frame.height', 'Height', 'frame', 'Stature', 1.78, 1.45, 2.05, 0.005,
-    'Floor-to-crown height of the finished figure, in metres.',
+  n('frame.height', 'Height', 'frame', 'Stature', 1.78, 0.95, 2.60, 0.005,
+    'Floor-to-crown height of the finished figure, in metres (0.95 m goblins/imps up to 2.60 m towering trolls/daemons).',
     'Every landmark, bone and garment. The model is rebuilt in proportion, not scaled.',
     {
       unit: 'm', display: 'meters',
@@ -649,6 +665,18 @@ export const PARAMS: readonly ParamDef[] = [
     'Tapers and extends the distal fingertips into hooked predatory claws/talons while preserving finger bones and weapon grips.',
     'All ten fingertips and distal phalanges.',
     { display: 'percent' }),
+  n('body.hunch', 'Hunch', 'body', 'Fantasy', 0, 0, 1, 0.01,
+    'Forward thoracic hunch, rolled shoulders, and forward-thrust head posture for orcs, trolls, goblins, and undead.',
+    'Upper back, trapezius, shoulders, neck, head, and arms.',
+    { display: 'percent' }),
+  n('body.bruteBulk', 'Brute bulk', 'body', 'Fantasy', 0, 0, 1, 0.01,
+    'Non-human monstrous bulk beyond athletic muscle: hulking traps, barrel ribcage, heavy gorilla forearms, and pillar legs.',
+    'Upper back, ribcage, shoulders, arms, hands, legs, and lower jaw.',
+    { display: 'percent' }),
+  n('body.emaciated', 'Emaciated', 'body', 'Fantasy', 0, 0, 1, 0.01,
+    'Gaunt skeletal frame with narrowed torso, thinned limbs, and hollowed undead cheeks and temples.',
+    'Ribcage, abdomen, limbs, neck, cheeks, and temples.',
+    { display: 'percent' }),
   n('body.footSize', 'Foot size', 'body', 'Hands & feet', 1, 0.85, 1.15, 0.005,
     'Overall size of the feet.',
     'Heel, arch and toes together, and shoe fit.',
@@ -789,6 +817,14 @@ export const PARAMS: readonly ParamDef[] = [
     'Blends the head outline toward wide cheekbones with a narrow forehead and jaw.',
     'Cheekbone width against forehead and jaw.',
     { display: 'percent' }),
+  n('head.underbite', 'Underbite & brow', 'head', 'Fantasy', 0, 0, 1, 0.01,
+    'Prognathic forward lower jaw thrust, square mandible, and heavy overhanging brow ridge for orcs, trolls, and daemons.',
+    'Lower jaw, chin, supraorbital brow ridge, and nose bridge.',
+    { display: 'percent' }),
+  n('head.tusks', 'Lower tusks', 'head', 'Fantasy', 0, 0, 1, 0.01,
+    'Procedural curved ivory lower-canine tusks anchored to the jaw/lip corners (tracks underbite, jaw width, and hunch).',
+    'Bilateral lower-jaw ivory tusks.',
+    { display: 'percent' }),
 
   // ── Skin & hair ────────────────────────────────────────────────────────────
   {
@@ -808,10 +844,21 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'color', id: 'style.eyeColor', label: 'Eye color', group: 'style', section: 'Skin',
     default: '#6a4b34',
-    description: 'Iris albedo.',
+    description: 'Iris albedo (and glow color when Eye emissive > 0).',
     affects: 'Iris discs only.',
-    swatches: ['#4d3626', '#6a4b34', '#94712f', '#5b7b62', '#47708d', '#6e7f88', '#3a3b40'],
+    swatches: ['#4d3626', '#6a4b34', '#94712f', '#5b7b62', '#47708d', '#e8a224', '#d93228', '#52e3f0'],
   },
+  {
+    kind: 'color', id: 'style.scleraColor', label: 'Sclera color', group: 'style', section: 'Skin',
+    default: '#f0eae1',
+    description: 'Eyeball sclera color (off-white for humans; dark/black, crimson, sulfur, or spectral for daemons, gargoyles, and undead).',
+    affects: 'Eyeball sclera spheres.',
+    swatches: ['#f0eae1', '#e4d8b8', '#18161a', '#2e2632', '#6e221d', '#c9b44a', '#3aa8b8'],
+  },
+  n('style.eyeEmissive', 'Eye glow', 'style', 'Skin', 0, 0, 1, 0.02,
+    'Emissive glow intensity on the iris (and subtle sclera bleed) for daemons, gargoyles, liches, and spectral eyes.',
+    'Iris and sclera emissive materials.',
+    { display: 'percent' }),
   {
     kind: 'enum', id: 'style.hairStyle', label: 'Hair style', group: 'style', section: 'Hair',
     default: 'crop',
@@ -954,6 +1001,8 @@ export const PARAMS: readonly ParamDef[] = [
       { value: 'breeches', label: 'Pattern Breeches' },
       { value: 'skirt', label: 'Pattern Skirt' },
       { value: 'long-skirt', label: 'Long Skirt (Ankle)' },
+      { value: 'kilt', label: 'Warrior Kilt' },
+      { value: 'loincloth', label: 'Loincloth' },
       { value: 'jeans', label: 'Jeans' },
       { value: 'shorts', label: 'Shorts' },
       { value: 'none', label: 'None' },
@@ -1114,7 +1163,15 @@ export function clampParams(params: HumanParams): HumanParams {
 /** These colours are entirely material-driven. Skin and hair colours can also
  * drive baked vertex tints, so those edits go through surface construction. */
 export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
-  'style.eyeColor', 'outfit.topColor', 'outfit.cloakColor', 'outfit.armorColor', 'outfit.bottomColor', 'outfit.shoeColor', 'outfit.accentColor',
+  'style.eyeColor',
+  'style.scleraColor',
+  'style.eyeEmissive',
+  'outfit.topColor',
+  'outfit.cloakColor',
+  'outfit.armorColor',
+  'outfit.bottomColor',
+  'outfit.shoeColor',
+  'outfit.accentColor',
 ]);
 
 /** Report bad document fields together so an imported preset cannot silently
