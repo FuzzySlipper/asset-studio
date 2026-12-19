@@ -1626,4 +1626,97 @@ describe('Review regression guards (R11906-1..R11906-14)', () => {
       expect(audit.ok).toBe(false);
     }
   });
+
+  it('maps Mesh2Motion spider chainRules legs and scales radial pelvis motion by body scale onto a compact 3-pair arachnid-v1 rig', async () => {
+    const spiderWalkPath = path.resolve(process.cwd(), 'packages/motion-data/packs/mesh2motion/spider/animations/walk.glb');
+    const spiderLoaded = await loadGlbAsset(readArrayBuffer(spiderWalkPath));
+    const { skeleton: spiderSkel } = extractSkeletonFromGlbScene(spiderLoaded.scene, spiderLoaded.skeletons);
+    expect(spiderSkel.bones.length).toBeGreaterThan(40);
+    const spiderWalk = spiderLoaded.animations[0];
+
+    // Build a compact 3-pair hexapod arachnid-v1 target skeleton whose pelvis sits higher (0.34m)
+    // than the 3m-wide Mesh2Motion spider (0.11m) while having ~0.44x leg length.
+    const tRoot = new THREE.Group();
+    const tBones: THREE.Bone[] = [];
+    const addB = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.set(x, y, z);
+      parent.add(b);
+      tBones.push(b);
+      return b;
+    };
+    const rootB = addB('root', tRoot, 0, 0, 0);
+    const pelB = addB('pelvis', rootB, 0, 0.34, 0);
+    const headB = addB('head', pelB, 0, 0.01, 0.18);
+    addB('head_tip', headB, 0, 0, 0.12);
+    const abdB = addB('abdomen_01', pelB, 0, 0.01, -0.17);
+    addB('abdomen_tip', abdB, 0, 0, -0.2);
+    for (let p = 1; p <= 3; p++) {
+      const pp = String(p).padStart(2, '0');
+      const zSign = 2 - p;
+      for (const side of ['l', 'r'] as const) {
+        const sx = side === 'l' ? 1 : -1;
+        const coxa = addB(`leg_${pp}_coxa_${side}`, pelB, sx * 0.14, -0.02, zSign * 0.11);
+        const femur = addB(`leg_${pp}_femur_${side}`, coxa, sx * 0.05, 0.04, zSign * 0.03);
+        const tibia = addB(`leg_${pp}_tibia_${side}`, femur, sx * 0.13, 0.16, zSign * 0.09);
+        const tarsus = addB(`leg_${pp}_tarsus_${side}`, tibia, sx * 0.16, -0.3, zSign * 0.11);
+        addB(`leg_${pp}_tip_${side}`, tarsus, sx * 0.06, -0.22, zSign * 0.05);
+      }
+    }
+    tRoot.updateMatrixWorld(true);
+    const targetSkel = new THREE.Skeleton(tBones);
+    targetSkel.calculateInverses();
+
+    const res = retargetCreatureClip(spiderSkel, spiderWalk, {
+      targetRig: 'arachnid-v1',
+      targetSkeleton: targetSkel,
+      sourceConvention: 'mesh2motion/spider',
+      fps: 30,
+    });
+
+    // All 40 spider leg bones + core bones must map cleanly via chainRules (was previously only ~12!)
+    expect(res.mappedBoneCount).toBeGreaterThanOrEqual(48);
+
+    // Leg femurs must carry real spider gait articulation (> 15 deg, not frozen 0-3 deg)
+    const femurTrack = res.clip.tracks.find((t) => t.name === 'leg_01_femur_l.quaternion');
+    expect(femurTrack).toBeDefined();
+    const q0 = new THREE.Quaternion(
+      femurTrack!.values[0],
+      femurTrack!.values[1],
+      femurTrack!.values[2],
+      femurTrack!.values[3],
+    ).normalize();
+    let maxFemurSwingDeg = 0;
+    for (let i = 4; i < femurTrack!.values.length; i += 4) {
+      const qi = new THREE.Quaternion(
+        femurTrack!.values[i],
+        femurTrack!.values[i + 1],
+        femurTrack!.values[i + 2],
+        femurTrack!.values[i + 3],
+      ).normalize();
+      maxFemurSwingDeg = Math.max(maxFemurSwingDeg, THREE.MathUtils.radToDeg(q0.angleTo(qi)));
+    }
+    expect(maxFemurSwingDeg).toBeGreaterThan(20);
+
+    // Pelvis vertical bob must scale by leg body scale (~2-4 cm), NOT inverted pelvis.y ratio (~18 cm!)
+    const posTrack = res.clip.tracks.find((t) => t.name === 'pelvis.position');
+    expect(posTrack).toBeDefined();
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 1; i < posTrack!.values.length; i += 3) {
+      minY = Math.min(minY, posTrack!.values[i]);
+      maxY = Math.max(maxY, posTrack!.values[i]);
+    }
+    expect(maxY - minY).toBeLessThan(0.06);
+
+    // Exported retargeted clip must pass full arachnid-v1 audit with real forward stride speed
+    const exp = await exportCreatureClipsGlb(res.targetSkeleton, [{ clip: res.clip }], {
+      rig: 'arachnid-v1',
+      fps: 30,
+    });
+    const audit = await auditGlbAnimation(exp.glb, { targetRig: 'arachnid-v1', fps: 30 });
+    expect(audit.ok).toBe(true);
+    expect(audit.clips[0].creature?.slideFreeSpeedMps ?? 0).toBeGreaterThan(0.15);
+  });
 });

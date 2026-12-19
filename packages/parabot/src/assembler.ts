@@ -1936,6 +1936,7 @@ export function bindClipToParabot(
   }
   const cloned = clip.clone();
   const srcRootY = options?.sourceRestRootY;
+  const boundTracks = [];
   for (const tr of cloned.tracks) {
     const dot = tr.name.lastIndexOf('.');
     if (dot <= 0) continue;
@@ -1943,12 +1944,10 @@ export function bindClipToParabot(
     const prop = tr.name.slice(dot + 1);
     const uuid = uuidByKey.get(target);
     const bone = boneByKey.get(target);
-    if (uuid) {
-      tr.name = `${uuid}.${prop}`;
-    }
+    if (!uuid || !bone) continue;
+    tr.name = `${uuid}.${prop}`;
     if (
       prop === 'position' &&
-      bone &&
       srcRootY !== undefined &&
       srcRootY > 0.05 &&
       /^(mixamorig:?Hips|pelvis)$/i.test(bone.name)
@@ -1964,6 +1963,8 @@ export function bindClipToParabot(
         }
       }
     }
+    boundTracks.push(tr);
   }
+  cloned.tracks = boundTracks;
   return cloned;
 }

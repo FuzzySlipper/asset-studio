@@ -30,7 +30,7 @@ function findPackRestRootY(scene: { updateMatrixWorld(force?: boolean): void; tr
  * Loads (and memoizes) the bundled authored clip pack for a Parabot family with zero procedural
  * fallback animations and zero server calls:
  * - `biped-bot`: Motion Builder clips (`Standing-Idle`, `Walk`, `Wave`, `Point`) baked onto `mixamo-22`.
- * - `hexapod-bug`: CC0 Mesh2Motion spider clips (`Threat`, `Walk`, `Attack`, `Bite`) retargeted onto `arachnid-v1`.
+ * - `hexapod-bug`: CC0 Mesh2Motion spider clips (`Walk`, `Idle`, `Threat`, `Bite`) retargeted onto `arachnid-v1`.
  */
 export async function getAuthoredParabotClipPack(family: ParabotFamilyId): Promise<LoadedClipPack> {
   let promise = cachedPacks.get(family);
@@ -54,7 +54,7 @@ export async function getAuthoredParabotClipPack(family: ParabotFamilyId): Promi
  * Binds the family's canonical authored clip pack onto an assembled `ParabotModel`
  * (scaling root locomotion height proportionally to the model's bind pose so feet stay grounded):
  * - `biped-bot`: Motion Builder `Standing-Idle`, `Walk`, `Wave`, `Point` (`mixamo-22`).
- * - `hexapod-bug`: Mesh2Motion CC0 Spider `Threat`, `Walk`, `Attack`, `Bite` (`arachnid-v1`).
+ * - `hexapod-bug`: Mesh2Motion CC0 Spider `Walk`, `Idle`, `Threat`, `Bite` (`arachnid-v1`).
  */
 export async function buildBuiltinClipsForParabot(model: ParabotModel): Promise<AnimationClip[]> {
   const pack = await getAuthoredParabotClipPack(model.family);

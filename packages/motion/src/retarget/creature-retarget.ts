@@ -144,6 +144,120 @@ function inferIsLocomotion(clipName: string): boolean {
   return /walk|trot|canter|gallop|run|sneak|stalk|crawl|stride|slither/i.test(clipName);
 }
 
+function resolveChainRuleTarget(
+  targetPattern: string,
+  m: RegExpMatchArray,
+  indexOffset = 0,
+): string | null {
+  const captures = m.slice(1);
+  let sideChar: string | null = null;
+  for (let i = captures.length - 1; i >= 0; i--) {
+    if (captures[i] && /^[lr]$/i.test(captures[i])) {
+      sideChar = captures[i].toLowerCase();
+      break;
+    }
+  }
+  const numCaptures: number[] = [];
+  const letterCaptures: string[] = [];
+  const wordCaptures: string[] = [];
+  for (const c of captures) {
+    if (!c) continue;
+    if (/^\d+$/.test(c)) {
+      numCaptures.push(parseInt(c, 10));
+    } else if (/^[a-z]$/i.test(c) && !/^[lr]$/i.test(c)) {
+      letterCaptures.push(c.toLowerCase());
+    } else if (/^[a-z]+$/i.test(c) && c.length > 1) {
+      wordCaptures.push(c.toLowerCase());
+    }
+  }
+
+  let numCursor = 0;
+  let letterCursor = 0;
+  let failed = false;
+
+  const partAliasMap: Record<string, string> = {
+    thigh: 'thigh',
+    shin: 'shin',
+    foot: 'paw',
+    arm: 'upper',
+    forearm: 'fore',
+    pad: 'paw',
+    coxa: 'coxa',
+    troch: 'trochanter',
+    femur: 'femur',
+    patella: 'patella',
+    tibia: 'tibia',
+    meta: 'metatarsus',
+    tarsus: 'tarsus',
+  };
+
+  const replaced = targetPattern.replace(/\{([^}]+)\}/g, (_whole, token: string) => {
+    const t = token.trim();
+    if (t === 's' || t === 'l|r') {
+      if (!sideChar) {
+        failed = true;
+        return '';
+      }
+      return sideChar;
+    }
+    if (t.startsWith('ord(')) {
+      const ch = letterCaptures[letterCursor++] ?? captures[0]?.toLowerCase();
+      if (!ch || !/^[a-z]$/.test(ch)) {
+        failed = true;
+        return '';
+      }
+      return String(ch.charCodeAt(0) - 96 + indexOffset);
+    }
+    if (/^\d+\.\./.test(t)) {
+      const raw = numCaptures[numCursor++];
+      if (raw === undefined || !Number.isFinite(raw)) {
+        failed = true;
+        return '';
+      }
+      return String(raw + indexOffset).padStart(2, '0');
+    }
+    const arith = t.match(/^[a-z]+([+-]\d+)$/i);
+    if (arith) {
+      const raw = numCaptures[numCursor++];
+      if (raw === undefined || !Number.isFinite(raw)) {
+        failed = true;
+        return '';
+      }
+      return String(raw + parseInt(arith[1], 10));
+    }
+    if (/^[a-z]$/i.test(t)) {
+      const raw = numCaptures[numCursor++];
+      if (raw === undefined || !Number.isFinite(raw)) {
+        failed = true;
+        return '';
+      }
+      return String(raw + indexOffset);
+    }
+    if (t.includes('|')) {
+      const opts = t.split('|').map((s) => s.trim().toLowerCase());
+      const word = wordCaptures[0];
+      if (word) {
+        const mapped = partAliasMap[word] ?? word;
+        if (opts.includes(mapped)) return mapped;
+      }
+      const ch = letterCaptures[letterCursor++];
+      if (ch && opts.every((o) => /^\d+$/.test(o))) {
+        const idx = ch.charCodeAt(0) - 97;
+        if (idx >= 0 && idx < opts.length) return opts[idx];
+      }
+      failed = true;
+      return '';
+    }
+    failed = true;
+    return '';
+  });
+
+  if (failed || !replaced || replaced.includes('{') || replaced.includes('}')) {
+    return null;
+  }
+  return replaced;
+}
+
 /**
  * Matches a source skeleton's bone names against `@asset-studio/paracritter-data/bone-maps.json`
  * (or detects native `creature-v1` conformance directly).
@@ -187,10 +301,8 @@ export function detectSourceCreatureConvention(
           if (srcToCanon.has(b.name)) continue;
           const m = b.name.match(re);
           if (!m) continue;
-          const idx = parseInt(m[1], 10) + offset;
-          if (!Number.isFinite(idx)) continue;
-          const stem = rule.targetPattern.split('_')[0];
-          const canonName = `${stem}_${String(idx).padStart(2, '0')}`;
+          const canonName = resolveChainRuleTarget(rule.targetPattern, m, offset);
+          if (!canonName) continue;
           srcToCanon.set(b.name, canonName);
           if (!canonToSrc.has(canonName)) canonToSrc.set(canonName, b.name);
         }
@@ -280,7 +392,7 @@ export function detectSourceCreatureConvention(
         }
       }
 
-      // Apply chain rules (e.g. `^tail(\d+)$` -> `tail_01..N`)
+      // Apply chain rules (e.g. `^tail(\d+)$` -> `tail_01..N`, `^leg_([a-d])_1_(l|r)$` -> `leg_01..04_femur_{s}`)
       if (prof.chainRules) {
         for (const rule of prof.chainRules) {
           const re = new RegExp(rule.sourcePattern, 'i');
@@ -289,10 +401,8 @@ export function detectSourceCreatureConvention(
             if (srcToCanon.has(b.name)) continue;
             const m = b.name.match(re);
             if (!m) continue;
-            const idx = parseInt(m[1], 10) + offset;
-            if (!Number.isFinite(idx)) continue;
-            const stem = rule.targetPattern.split('_')[0];
-            const canonName = `${stem}_${String(idx).padStart(2, '0')}`;
+            const canonName = resolveChainRuleTarget(rule.targetPattern, m, offset);
+            if (!canonName) continue;
             srcToCanon.set(b.name, canonName);
             if (!canonToSrc.has(canonName)) canonToSrc.set(canonName, b.name);
             hits++;
@@ -1400,15 +1510,26 @@ export function retargetCreatureClip(
     }
   }
 
-  // Compute target-to-source support height scale for root/pelvis position transfer
+  // Compute target-to-source support scale for root/pelvis position transfer.
+  // For radial / low-slung crawlers (e.g. arachnid-v1 where a 3 m wide spider has hips at y = 0.11 m
+  // while a 1.1 m hexapod bug has thorax/pelvis at y = 0.34 m), `dstPelvisY / srcPelvisY` would invert
+  // the real body scale by ~7x; use mean leg-chain body scale `dstBodyScaleS / srcBodyScaleS` instead.
   const srcPelvisName = match.canonToSrc.get(profile.primaryRoot) ?? match.canonToSrc.get('pelvis');
   const dstPelvisBone = dstBoneByName.get(profile.primaryRoot) ?? dstBoneByName.get('pelvis');
   const srcPelvisRestP = srcPelvisName ? srcRestWorldP.get(srcPelvisName) : undefined;
   const dstPelvisRestP = dstPelvisBone ? dstRestWorldP.get(dstPelvisBone.name) : undefined;
+  const srcAliasRecord = Object.fromEntries(match.srcToCanon);
+  const srcBodyScaleS = measureCreatureBodyScaleM(profile, srcBones, srcAliasRecord);
+  const dstBodyScaleS = measureCreatureBodyScaleM(profile, targetBones);
+  const useBodyScaleRatio =
+    profile.contactLayout === 'radial' ||
+    (srcPelvisRestP !== undefined && srcBodyScaleS > 1e-4 && srcPelvisRestP.y < 0.25 * srcBodyScaleS);
   const heightRatio =
-    options.targetSkeleton && srcPelvisRestP && dstPelvisRestP && srcPelvisRestP.y > 0.05
-      ? dstPelvisRestP.y / srcPelvisRestP.y
-      : 1.0;
+    options.targetSkeleton && useBodyScaleRatio && srcBodyScaleS > 1e-4 && dstBodyScaleS > 1e-4
+      ? dstBodyScaleS / srcBodyScaleS
+      : options.targetSkeleton && srcPelvisRestP && dstPelvisRestP && srcPelvisRestP.y > 0.05
+        ? dstPelvisRestP.y / srcPelvisRestP.y
+        : 1.0;
 
   // Sample source animation at target fps
   const duration = Math.max(0, sourceClip.duration);

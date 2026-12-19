@@ -1182,7 +1182,66 @@ def BUILD():
         if (family === 'biped-bot') {
           expect(clips.map((c) => c.name).sort()).toEqual(['Point', 'Standing-Idle', 'Walk', 'Wave']);
         } else {
-          expect(clips.map((c) => c.name).sort()).toEqual(['Attack', 'Bite', 'Threat', 'Walk']);
+          expect(clips.map((c) => c.name).sort()).toEqual(['Bite', 'Idle', 'Threat', 'Walk']);
+          // Regression guard: ensure Mesh2Motion spider clips actually articulate all 6 hexapod legs
+          // with realistic grounded pelvis bob (not stiff legs + huge pelvis warp).
+          const walkClip = clips.find((c) => c.name === 'Walk')!;
+          const threatClip = clips.find((c) => c.name === 'Threat')!;
+          const mixer = new AnimationMixer(model.root);
+          const wp = new Vector3();
+          const boneByName = new Map(model.bones.map((b) => [b.name, b]));
+          const restFemurQ = new Map<string, Quaternion>();
+          for (const p of ['01', '02', '03']) {
+            for (const s of ['l', 'r']) {
+              const nm = `leg_${p}_femur_${s}`;
+              restFemurQ.set(nm, boneByName.get(nm)!.quaternion.clone());
+            }
+          }
+          const walkAction = mixer.clipAction(walkClip);
+          walkAction.play();
+          let minPelvisY = Infinity;
+          let maxPelvisY = -Infinity;
+          const maxFemurDeg = new Map<string, number>();
+          let maxFrontFootY = 0;
+          for (let i = 0; i <= 24; i++) {
+            mixer.setTime((i / 24) * walkClip.duration);
+            model.root.updateMatrixWorld(true);
+            boneByName.get('pelvis')!.getWorldPosition(wp);
+            minPelvisY = Math.min(minPelvisY, wp.y);
+            maxPelvisY = Math.max(maxPelvisY, wp.y);
+            boneByName.get('leg_01_tip_l')!.getWorldPosition(wp);
+            maxFrontFootY = Math.max(maxFrontFootY, wp.y);
+            for (const [nm, rq] of restFemurQ) {
+              const deg = (rq.angleTo(boneByName.get(nm)!.quaternion) * 180) / Math.PI;
+              maxFemurDeg.set(nm, Math.max(maxFemurDeg.get(nm) ?? 0, deg));
+            }
+          }
+          walkAction.stop();
+          expect(maxPelvisY - minPelvisY).toBeLessThan(0.06);
+          expect(maxFrontFootY).toBeGreaterThan(0.08);
+          for (const [nm, deg] of maxFemurDeg) {
+            expect(deg, `${nm} femur swing in Walk`).toBeGreaterThan(15);
+          }
+
+          // Threat clip must rear front legs clearly off the floor without warping pelvis sky-high
+          const threatAction = mixer.clipAction(threatClip);
+          threatAction.play();
+          let maxThreatFrontY = 0;
+          let maxThreatPelvisY = -Infinity;
+          for (let i = 0; i <= 24; i++) {
+            mixer.setTime((i / 24) * threatClip.duration);
+            model.root.updateMatrixWorld(true);
+            boneByName.get('pelvis')!.getWorldPosition(wp);
+            maxThreatPelvisY = Math.max(maxThreatPelvisY, wp.y);
+            boneByName.get('leg_01_tip_l')!.getWorldPosition(wp);
+            maxThreatFrontY = Math.max(maxThreatFrontY, wp.y);
+          }
+          threatAction.stop();
+          mixer.stopAllAction();
+          model.skeleton.pose();
+          model.root.updateMatrixWorld(true);
+          expect(maxThreatFrontY).toBeGreaterThan(0.25);
+          expect(maxThreatPelvisY).toBeLessThan(0.5);
         }
         const exported = await exportParabotGLB(model, { exportMode: 'merged', animations: clips });
         const report = await validateParabotGlb(exported.glb, { runMotionAudit: true });

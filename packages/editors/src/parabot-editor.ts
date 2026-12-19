@@ -257,7 +257,7 @@ function escapeHtml(s: string): string {
  * - Zero running server required (loads bundled `biped-bot` + `hexapod-bug` starter kits synchronously).
  * - Click-to-swap per-slot part picker with L/R Mirror symmetry toggle OR independent asymmetric swaps.
  * - Domain palette & finish switcher (wear + emissive overrides) and 4-stream locked RNG reroll.
- * - Live `@asset-studio/motion` clip playback (`mixamo-22` for `biped-bot`, `declarative-gait` for `hexapod-bug`).
+ * - Live `@asset-studio/motion` authored clip playback (Motion Builder `mixamo-22` for `biped-bot`, Mesh2Motion spider `arachnid-v1` for `hexapod-bug`).
  * - Interactive Damage / Detach Preview mode with ballistic floor-settling debris, revealed non-gore recessed
  *   stumps, exposed weakpoint transitions, bone-local collider overlay, and Repair All.
  */

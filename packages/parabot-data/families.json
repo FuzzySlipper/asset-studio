@@ -759,13 +759,13 @@
     "hexapod-bug": {
       "label": "Six-Legged Exoskeleton Bug",
       "domain": "bug",
-      "description": "Six-legged alien arthropod/insectoid mapped cleanly onto canonical creature-v1 arachnid-v1 (3 leg pairs with upward-arched knees [0,1,0], thorax mapped to pelvis, segmented abdomen, swappable pedipalp scythe/pincer forelimbs, and optional wings) baked with @asset-studio/motion declarative-gait.",
+      "description": "Six-legged alien arthropod/insectoid mapped cleanly onto canonical creature-v1 arachnid-v1 (3 leg pairs with upward-arched knees [0,1,0], thorax mapped to pelvis, segmented abdomen, swappable pedipalp scythe/pincer forelimbs, and optional wings) driven by authored Mesh2Motion CC0 spider clips retargeted onto arachnid-v1.",
       "rigProfile": "arachnid-v1",
       "rigContractVersion": "creature-v1",
       "legPairCount": 3,
       "defaultJointStyle": "chitin-overlap-collar",
       "defaultPalettePreset": "emerald-mantis",
-      "defaultClipSource": "declarative-gait",
+      "defaultClipSource": "mesh2motion-spider",
       "restPose": {
         "stance": "radial_arched",
         "facing": "+Z",
