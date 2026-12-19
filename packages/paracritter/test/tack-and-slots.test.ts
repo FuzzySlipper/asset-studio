@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   AnimationClip,
   Bone,
+  Box3,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
@@ -1347,6 +1348,129 @@ describe('Paracritter F: tack & anatomy slots (#11911)', () => {
       expect(minHandR).toBeLessThan(0.005);
     } finally {
       critter.dispose();
+    }
+  });
+
+  it('fits barding peytral proportionally to chest bounds without head/rump inflation on neutral, warped, and -Z rigs (#11959)', async () => {
+    // 1. Construct a hipparion-like quadruped whose low muzzle/chin vertices sit inside [belly.y, withers.y]
+    //    well ahead of the chest (the exact geometry that previously blew peytral width to ~2x body width).
+    const basePack = makeQuadUngulatePack('tack-barding-hipparion');
+    const extraVerts = 8;
+    const origN = basePack.skinVerts;
+    const newBasePos = new Float32Array((origN + extraVerts) * 3);
+    const newRegions = new Uint8Array(origN + extraVerts);
+    const newUv = new Float32Array((basePack.renderVerts + extraVerts) * 2);
+    const newUvMap = new Uint16Array(basePack.renderVerts + extraVerts);
+    newBasePos.set(basePack.basePositions);
+    newRegions.set(basePack.regions);
+    newUv.set(basePack.uv);
+    newUvMap.set(basePack.uvMap);
+
+    // Place low snout/chin vertices at Y=1.15..1.27 (between belly & withers) and Z=+1.45..+1.57 (far ahead of chest)
+    for (let i = 0; i < extraVerts; i++) {
+      const si = origN + i;
+      const ri = basePack.renderVerts + i;
+      const sx = ((i % 2) * 2 - 1) * 0.06;
+      const sy = 1.15 + Math.floor(i / 2) * 0.04;
+      const sz = 1.45 + (i % 4) * 0.04;
+      newBasePos[si * 3] = sx;
+      newBasePos[si * 3 + 1] = sy;
+      newBasePos[si * 3 + 2] = sz;
+      newRegions[si] = 1; // head region
+      newUvMap[ri] = si;
+    }
+
+    const headIdx = Math.max(0, basePack.bones.findIndex((b) => b.name === 'head'));
+    const newSkinIdx4 = new Uint16Array((origN + extraVerts) * 4);
+    const newSkinW4 = new Float32Array((origN + extraVerts) * 4);
+    newSkinIdx4.set(basePack.skinIdx4!);
+    newSkinW4.set(basePack.skinW4!);
+    for (let i = 0; i < extraVerts; i++) {
+      const si = origN + i;
+      newSkinIdx4[si * 4] = headIdx;
+      newSkinW4[si * 4] = 1;
+    }
+
+    const id = registerTemp({
+      ...basePack,
+      skinVerts: origN + extraVerts,
+      renderVerts: basePack.renderVerts + extraVerts,
+      basePositions: newBasePos,
+      regions: newRegions,
+      uv: newUv,
+      uvMap: newUvMap,
+      skinIdx4: newSkinIdx4,
+      skinW4: newSkinW4,
+    });
+
+    const critter = createCritter({ species: id });
+    try {
+      const res = critter.equipTack({ slot: 'barding' });
+      expect(res.ok).toBe(true);
+      critter.root.updateMatrixWorld(true);
+
+      const measurePartBox = (meshName: string): Box3 => {
+        const m = res.piece!.meshes.find((p) => p.name === meshName)!;
+        expect(m).toBeDefined();
+        m.updateWorldMatrix(true, false);
+        return new Box3().setFromObject(m);
+      };
+
+      const bodyBox = new Box3().setFromObject(critter.meshes['body.skin']);
+      const bodyW = bodyBox.max.x - bodyBox.min.x;
+      const peytralBox = measurePartBox('tack.barding.peytral');
+      const peytralW = peytralBox.max.x - peytralBox.min.x;
+      const headZ = critter.rig.bonesByName.get('head')!.getWorldPosition(new Vector3()).z;
+
+      // Peytral width must hug the chest proportionally (never 1.8x-2x lobster claws) and stay behind the head
+      expect(peytralW).toBeGreaterThan(bodyW * 0.65);
+      expect(peytralW).toBeLessThanOrEqual(bodyW * 1.25);
+      expect(peytralBox.max.z).toBeLessThan(headZ + 0.05);
+
+      // Zero body poke-through on chest/torso/neck-base
+      const liveCloud = evaluateLiveSkinnedCloud(
+        critter.meshes['body.skin'] as SkinnedMesh,
+        critter.topology.regions,
+        new Set([0, 2]),
+      );
+      const bardingPts = collectTackWorldVertices(critter, 'barding');
+      const clearRep = measureTackWorldClearance(bardingPts, liveCloud, 0.08);
+      expect(clearRep.evaluatedVertices).toBeGreaterThan(20);
+      expect(clearRep.penetratingVertices).toBe(0);
+
+      // Barrel-girth warp refits peytral proportionally without blowing up
+      critter.set('frame.barrelGirth', 1.2);
+      critter.root.updateMatrixWorld(true);
+      const widePeytral = critter.tack.barding!.meshes.find((p) => p.name === 'tack.barding.peytral')!;
+      widePeytral.updateWorldMatrix(true, false);
+      const wideBox = new Box3().setFromObject(widePeytral);
+      const wideW = wideBox.max.x - wideBox.min.x;
+      expect(wideW).toBeGreaterThan(peytralW);
+      expect(wideW).toBeLessThanOrEqual(bodyW * 1.2 * 1.25);
+      expect(wideBox.max.z).toBeLessThan(headZ + 0.05);
+    } finally {
+      critter.dispose();
+    }
+
+    // 2. Also verify -Z facing adopted quadruped (rusty-dagger horse convention)
+    const horseGlb = await buildSyntheticRustyDaggerHorseGlb();
+    const adopted = await adoptCreatureGlb(horseGlb, { species: 'tack-barding-negz', register: true });
+    const horse = createCritter({ species: adopted.species });
+    try {
+      const res = horse.equipTack({ slot: 'barding' });
+      expect(res.ok).toBe(true);
+      horse.root.updateMatrixWorld(true);
+      const bodyBox = new Box3().setFromObject(horse.meshes['body.skin']);
+      const bodyW = bodyBox.max.x - bodyBox.min.x;
+      const peytral = res.piece!.meshes.find((p) => p.name === 'tack.barding.peytral')!;
+      peytral.updateWorldMatrix(true, false);
+      const pBox = new Box3().setFromObject(peytral);
+      const pW = pBox.max.x - pBox.min.x;
+      expect(pW).toBeGreaterThan(bodyW * 0.65);
+      expect(pW).toBeLessThanOrEqual(bodyW * 1.28);
+    } finally {
+      horse.dispose();
+      unregisterSpeciesKernel(adopted.species);
     }
   });
 });

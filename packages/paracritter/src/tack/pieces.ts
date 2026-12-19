@@ -1897,6 +1897,22 @@ function buildSaddlebagsPreset(ctx: BuildPresetContext): BuiltPresetResult {
 /** Build segmented rigid armor plates (`barding` slot: chest peytral + optional dorsal/crupper plates). */
 function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const { morph, restPose } = ctx;
+  const TORSO_ONLY = new Set<number>([0]);
+  // Chest armor wraps the front thorax, lower neck base (region 2), and shoulder points (regions 4..9
+  // strictly inside the chest Y/Z slab); only head (1) and tail (3) are excluded from the slab cloud.
+  const CHEST_WRAP_REGIONS = new Set<number>([0, 2, 4, 5, 6, 7, 8, 9]);
+  const torsoCloud = buildBodySurfaceCloud(
+    morph.skinPositions,
+    morph.skinNormals,
+    morph.topology.regions,
+    TORSO_ONLY,
+  );
+  const chestWrapCloud = buildBodySurfaceCloud(
+    morph.skinPositions,
+    morph.skinNormals,
+    morph.topology.regions,
+    CHEST_WRAP_REGIONS,
+  );
   const trunkCloud = buildTrunkBodyCloud(morph.skinPositions, morph.skinNormals, morph.topology.regions);
   const facingSign = restPose.facing === '-Z' ? -1 : 1;
   const H = Math.max(morph.bounds.heightM, 0.3);
@@ -1907,65 +1923,203 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const withers = v3(morph.landmarks.withers ?? [0, H * 0.78, chest.z]);
   const belly = v3(morph.landmarks.belly ?? [0, H * 0.42, 0]);
   const spineSpan = Math.max(0.24, Math.abs(chest.z - pelvis.z));
-  const clearanceM = ctx.clearance?.clearanceM ?? Math.max(0.020, H * 0.015);
+  const clearanceM = ctx.clearance?.clearanceM ?? Math.max(0.018, H * 0.014);
   const plateThick = Math.max(0.012, H * 0.009);
 
-  // Curved peytral chest armor wrapping the front thorax
-  const trunkW = Math.max(0.11, morph.bounds.widthM * 0.38) * scaleMult;
-  let frontZ = chest.z + facingSign * spineSpan * 0.24;
-  for (let i = 0; i < trunkCloud.count; i++) {
-    const by = trunkCloud.positions[i * 3 + 1];
-    const bz = trunkCloud.positions[i * 3 + 2];
-    if (by >= belly.y && by <= withers.y && Math.abs(trunkCloud.positions[i * 3]) <= trunkW) {
-      if (facingSign > 0 ? bz > frontZ : bz < frontZ) frontZ = bz;
+  // Curved peytral chest armor wrapping the front thorax strictly within the chest slab (#11959).
+  // Excluding head/tail regions and bounding the Z slab prevents snout/chin/rump vertices from
+  // inflating lateral chest radii into oversized wings while still clearing the neck base & shoulders.
+  const rows = 8;
+  const cols = 15;
+  const yLow = belly.y + (chest.y - belly.y) * 0.14;
+  const yHigh = Math.min(withers.y, chest.y + (withers.y - chest.y) * 0.58);
+  const yBandPad = Math.max(0.06, (yHigh - yLow) * 0.22);
+
+  let zSlabBack = -Math.max(0.08, spineSpan * 0.22);
+  let zSlabFront = Math.max(0.18, spineSpan * 0.48);
+  if (morph.landmarks.head) {
+    const headFwd = (morph.landmarks.head[2] - chest.z) * facingSign;
+    if (headFwd > 0.15) {
+      zSlabFront = Math.min(zSlabFront, Math.max(0.14, headFwd * 0.72));
     }
   }
 
-  const rows = 7;
-  const cols = 13;
-  const grid: Vector3[][] = [];
-  const normDirs: Vector3[][] = [];
-  const yLow = belly.y + (chest.y - belly.y) * 0.15;
-  const yHigh = Math.min(withers.y, chest.y + (withers.y - chest.y) * 0.72);
+  const filterChestSlab = (cloud: BodySurfaceCloud, back: number, front: number): BodySurfaceCloud => {
+    const keptPos: number[] = [];
+    const keptNrm: number[] = [];
+    for (let i = 0; i < cloud.count; i++) {
+      const bx = cloud.positions[i * 3];
+      const by = cloud.positions[i * 3 + 1];
+      const bz = cloud.positions[i * 3 + 2];
+      if (by < yLow - yBandPad || by > yHigh + yBandPad) continue;
+      const dzFwd = (bz - chest.z) * facingSign;
+      if (dzFwd < back || dzFwd > front) continue;
+      keptPos.push(bx, by, bz);
+      keptNrm.push(cloud.normals[i * 3], cloud.normals[i * 3 + 1], cloud.normals[i * 3 + 2]);
+    }
+    return {
+      positions: new Float32Array(keptPos),
+      normals: new Float32Array(keptNrm),
+      count: keptPos.length / 3,
+    };
+  };
+
+  let chestSlabCloud = filterChestSlab(chestWrapCloud, zSlabBack, zSlabFront);
+  if (chestSlabCloud.count < 8) {
+    zSlabBack = -Math.max(0.12, spineSpan * 0.35);
+    zSlabFront = Math.max(0.22, spineSpan * 0.55);
+    chestSlabCloud = filterChestSlab(chestWrapCloud, zSlabBack, zSlabFront);
+  }
+  if (chestSlabCloud.count < 6) {
+    chestSlabCloud = torsoCloud;
+  }
+
+  const maxAllowedHalfW = Math.max(0.08, morph.bounds.widthM * 0.54);
+  let slabMaxHalfW = 0;
+  for (let i = 0; i < chestSlabCloud.count; i++) {
+    const dx = Math.abs(chestSlabCloud.positions[i * 3] - chest.x);
+    if (dx > slabMaxHalfW) slabMaxHalfW = dx;
+  }
+  slabMaxHalfW = Math.min(maxAllowedHalfW, Math.max(0.07, slabMaxHalfW > 0.04 ? slabMaxHalfW : morph.bounds.widthM * 0.36));
+
+  const rowBand = Math.max(0.055, (yHigh - yLow) * 0.24);
+  const rowHalfW: number[] = [];
+  const rowFrontFwd: number[] = [];
+  const fallbackFrontFwd = Math.min(zSlabFront, Math.max(0.08, spineSpan * 0.24));
 
   for (let r = 0; r < rows; r++) {
     const vFrac = r / (rows - 1);
     const y = yLow + (yHigh - yLow) * vFrac;
-    const rowPts: Vector3[] = [];
-    const rowNrm: Vector3[] = [];
+    let hw = 0;
+    let fwd = -Infinity;
+    for (let i = 0; i < chestSlabCloud.count; i++) {
+      const by = chestSlabCloud.positions[i * 3 + 1];
+      if (Math.abs(by - y) > rowBand) continue;
+      const dx = Math.abs(chestSlabCloud.positions[i * 3] - chest.x);
+      if (dx > hw) hw = dx;
+    }
+    const clampedHw = Math.min(maxAllowedHalfW, Math.max(0.06, hw > 0.04 ? hw : slabMaxHalfW));
+    for (let i = 0; i < chestSlabCloud.count; i++) {
+      const by = chestSlabCloud.positions[i * 3 + 1];
+      if (Math.abs(by - y) > rowBand) continue;
+      const dx = Math.abs(chestSlabCloud.positions[i * 3] - chest.x);
+      if (dx > clampedHw * 0.82) continue;
+      const dzFwd = (chestSlabCloud.positions[i * 3 + 2] - chest.z) * facingSign;
+      if (dzFwd > fwd) fwd = dzFwd;
+    }
+    const clampedFwd = Math.min(zSlabFront, Math.max(0.06, Number.isFinite(fwd) && fwd > 0.02 ? fwd : fallbackFrontFwd));
+    rowHalfW.push(clampedHw);
+    rowFrontFwd.push(clampedFwd);
+  }
+
+  // Smooth vertical chest profile (1 pass) so plates form a sleek convex breastplate
+  const smoothRowHalfW = rowHalfW.map((v, r) => {
+    const prev = rowHalfW[Math.max(0, r - 1)];
+    const next = rowHalfW[Math.min(rows - 1, r + 1)];
+    return 0.25 * prev + 0.5 * v + 0.25 * next;
+  });
+  const smoothRowFrontFwd = rowFrontFwd.map((v, r) => {
+    const prev = rowFrontFwd[Math.max(0, r - 1)];
+    const next = rowFrontFwd[Math.min(rows - 1, r + 1)];
+    return 0.25 * prev + 0.5 * v + 0.25 * next;
+  });
+
+  const backOffset = Math.min(slabMaxHalfW * 0.38, spineSpan * 0.14);
+  const zArcCenter = chest.z - facingSign * backOffset;
+
+  const rawRadii: number[][] = [];
+  const floorRadii: number[][] = [];
+  const dirGrid: Array<Array<[number, number]>> = [];
+  const normDirs: Vector3[][] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const vFrac = r / (rows - 1);
+    const y = yLow + (yHigh - yLow) * vFrac;
+    const a = Math.max(0.06, smoothRowHalfW[r]) * scaleMult;
+    const b = Math.max(0.06, smoothRowFrontFwd[r] + backOffset) * scaleMult;
+    const rRow: number[] = [];
+    const fRow: number[] = [];
+    const dRow: Array<[number, number]> = [];
+    const nRow: Vector3[] = [];
     for (let c = 0; c < cols; c++) {
       const uFrac = (c / (cols - 1)) * 2 - 1; // -1..+1
-      const ang = uFrac * Math.PI * 0.55;
-      const rx = Math.sin(ang);
-      const rz = Math.cos(ang) * facingSign;
+      const ang = uFrac * Math.PI * 0.45; // ±81° hugging chest & shoulder flanks
+      const sinA = Math.sin(ang);
+      const cosA = Math.cos(ang);
+      const ex = sinA * a;
+      const ez = cosA * b * facingSign;
+      const ellipseR = Math.max(0.05, Math.hypot(ex, ez));
+      const dirX = ex / ellipseR;
+      const dirZ = ez / ellipseR;
+
       const bodyR = sampleRadialBodyRadius(
-        trunkCloud,
-        [chest.x, y, chest.z],
+        chestSlabCloud,
+        [chest.x, y, zArcCenter],
         [0, 1, 0],
         0,
-        [rx, 0, rz],
-        Math.max(0.06, (yHigh - yLow) * 0.22),
-        0.78,
-        Math.max(trunkW * 1.8, Math.abs(frontZ - chest.z) + 0.18),
+        [dirX, 0, dirZ],
+        rowBand,
+        0.92,
+        ellipseR * 1.15,
       );
-      const rad =
-        (bodyR > 0.04 ? bodyR : Math.hypot(rx * trunkW, rz * Math.abs(frontZ - chest.z))) +
-        clearanceM +
-        plateThick;
-      rowPts.push(new Vector3(chest.x + rx * rad, y, chest.z + rz * rad));
-      rowNrm.push(new Vector3(rx, 0, rz).normalize());
+      const sampled =
+        bodyR > 0.03 ? Math.min(ellipseR * 1.12, Math.max(ellipseR * 0.82, bodyR)) : ellipseR;
+      rRow.push(sampled);
+      fRow.push(bodyR > 0.03 ? Math.min(ellipseR * 1.12, bodyR) : 0);
+      dRow.push([dirX, dirZ]);
+      nRow.push(new Vector3(sinA / a, 0, (cosA * facingSign) / b).normalize());
+    }
+    rawRadii.push(rRow);
+    floorRadii.push(fRow);
+    dirGrid.push(dRow);
+    normDirs.push(nRow);
+  }
+
+  // Smooth the radial envelope across grid neighbors while never shrinking below the sampled body floor
+  const smoothRadii = rawRadii.map((row) => [...row]);
+  for (let pass = 0; pass < 2; pass++) {
+    const nextGrid = smoothRadii.map((row) => [...row]);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        let sum = smoothRadii[r][c] * 2;
+        let w = 2;
+        if (r > 0) { sum += smoothRadii[r - 1][c]; w += 1; }
+        if (r + 1 < rows) { sum += smoothRadii[r + 1][c]; w += 1; }
+        if (c > 0) { sum += smoothRadii[r][c - 1]; w += 1; }
+        if (c + 1 < cols) { sum += smoothRadii[r][c + 1]; w += 1; }
+        nextGrid[r][c] = Math.max(floorRadii[r][c], sum / w);
+      }
+    }
+    for (let r = 0; r < rows; r++) smoothRadii[r] = nextGrid[r];
+  }
+
+  const grid: Vector3[][] = [];
+  for (let r = 0; r < rows; r++) {
+    const vFrac = r / (rows - 1);
+    const y = yLow + (yHigh - yLow) * vFrac;
+    const rowPts: Vector3[] = [];
+    for (let c = 0; c < cols; c++) {
+      const [dirX, dirZ] = dirGrid[r][c];
+      const rad = smoothRadii[r][c] + clearanceM + plateThick;
+      rowPts.push(new Vector3(chest.x + dirX * rad, y, zArcCenter + dirZ * rad));
     }
     grid.push(rowPts);
-    normDirs.push(rowNrm);
   }
 
   const peytralGeom = buildThickenedGridShell(grid, plateThick, normDirs);
-  const maxClear = applyTackBodyClearance(peytralGeom, trunkCloud, {
+  const maxClear = applyTackBodyClearance(peytralGeom, chestSlabCloud, {
     ...ctx.clearance,
     mode: 'surface-push',
     clearanceM,
-    reachM: Math.max(0.07, H * 0.06),
+    reachM: Math.max(0.055, H * 0.045),
   });
+  const triClear = enforceTriangleSurfaceClearance(
+    peytralGeom,
+    morph,
+    CHEST_WRAP_REGIONS,
+    clearanceM * 0.9,
+    Math.max(0.10, H * 0.08),
+  );
 
   const metalHex = ctx.tint?.primary ?? '#8c949e';
   const trimHex = ctx.tint?.secondary ?? '#6e2a22';
@@ -1982,11 +2136,12 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
         nearest: ctx.nearest,
       }),
       boneName: ctx.primaryBone,
-      clearanceAppliedM: Math.max(clearanceM, maxClear),
+      clearanceAppliedM: Math.max(clearanceM, maxClear, triClear),
     },
   ];
 
   // Optional dorsal crupper plate mounted on pelvis when full barding requested & pelvis bone exists
+  const trunkW = Math.min(maxAllowedHalfW, Math.max(0.10, slabMaxHalfW * 0.96)) * scaleMult;
   const pelvisBoneName =
     ctx.rig.bonesByName.has('pelvis')
       ? 'pelvis'
