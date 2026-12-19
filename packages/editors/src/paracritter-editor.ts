@@ -707,7 +707,29 @@ export function createParacritterEditorController(
     },
 
     async loadPacksIndexUrl(baseUrl) {
-      const kernels = await initSpeciesPacksFromIndexUrl(baseUrl);
+      const priorityId = options.value?.species ?? options.species ?? 'hipparion';
+      let lastSelectRefreshAt = 0;
+      const kernels = await initSpeciesPacksFromIndexUrl(baseUrl, {
+        priorityId,
+        concurrency: 6,
+        onPackLoaded: (kernel, loadedCount, totalCount) => {
+          if (!critter && isRealSpeciesKernel(kernel)) {
+            const preferred =
+              options.value && options.value.species === kernel.id
+                ? options.value
+                : createCritterRecipe(kernel.id);
+            rebuildForRecipe(preferred);
+            lastSelectRefreshAt = Date.now();
+            return;
+          }
+          // Periodically refresh available species list while background packs finish streaming
+          const now = Date.now();
+          if (loadedCount === totalCount || now - lastSelectRefreshAt > 250) {
+            lastSelectRefreshAt = now;
+            hooks?.onStateChanged?.();
+          }
+        },
+      });
       const firstReal = kernels.find(isRealSpeciesKernel);
       if (!critter && firstReal) {
         const preferred =
@@ -800,53 +822,49 @@ export function mountParacritterEditor(
   host.classList.add('as-ed-host');
 
   const shell = document.createElement('div');
-  shell.className = 'as-ed';
+  shell.className = 'as-ed-shell';
   shell.innerHTML = `
-    <div class="as-ed-stage">
-      <canvas class="as-ed-canvas"></canvas>
-      <div class="as-ed-toolbar" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-        <button class="as-ed-btn" data-act="fit" title="Frame creature">Fit</button>
-        <button class="as-ed-btn" data-act="cam-side" title="Side profile camera">Side</button>
-        <button class="as-ed-btn" data-act="cam-34" title="3/4 camera">3/4</button>
-        <button class="as-ed-btn" data-act="toggle-skel" title="Toggle skeleton overlay">Skel</button>
-        <button class="as-ed-btn" data-act="toggle-sockets" title="Toggle tack & rider sockets">Sockets</button>
-        <button class="as-ed-btn" data-act="capture-proofs" title="Capture side + 3/4 proof sheet PNG">Proofs</button>
-      </div>
-      <div class="as-ed-status" data-el="status">Ready</div>
+    <div class="as-ed-toolbar">
+      <strong class="as-ed-title">Paracritter</strong>
+      <span data-el="conformance-badge" style="font-size:10px;padding:2px 6px;border-radius:4px;background:#273142;color:#9cc2ff;font-weight:600;">—</span>
+      <select class="as-ed-select" data-el="species-select" style="max-width:250px;"></select>
+      <button type="button" class="as-ed-btn" data-act="reroll-all" title="Reroll all unlocked streams">🎲 Reroll</button>
+      <button type="button" class="as-ed-btn" data-act="fit" title="Frame creature">Fit</button>
+      <button type="button" class="as-ed-btn" data-act="cam-side" title="Side profile camera">Side</button>
+      <button type="button" class="as-ed-btn" data-act="cam-34" title="3/4 camera">3/4</button>
+      <button type="button" class="as-ed-btn" data-act="toggle-skel" title="Toggle skeleton overlay">Skel</button>
+      <button type="button" class="as-ed-btn" data-act="toggle-sockets" title="Toggle tack & rider sockets">Sockets</button>
+      <button type="button" class="as-ed-btn" data-act="capture-proofs" title="Capture side + 3/4 proof sheet PNG">Proofs</button>
+      <span class="as-ed-spacer"></span>
+      <span class="as-ed-meta" data-el="status">Ready</span>
+      <button type="button" class="as-ed-btn" data-act="load-file" title="Load .aspack, .glb, Stage 3 paint .png, or recipe .json">+ Load</button>
+      <input type="file" data-el="file-input" accept=".aspack,.glb,.png,.json" style="display:none" />
+      <button type="button" class="as-ed-btn" data-act="save-recipe">Save</button>
+      <button type="button" class="as-ed-btn" data-act="export-glb">GLB</button>
+      <button type="button" class="as-ed-btn" data-act="export-manifest">Manifest</button>
     </div>
-    <div class="as-ed-panel">
-      <div class="as-ed-header" style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-bottom:1px solid var(--as-border,#2b313c);">
-        <div style="display:flex;align-items:center;gap:6px;">
-          <strong style="font-size:13px;">Paracritter</strong>
-          <span data-el="conformance-badge" style="font-size:10px;padding:2px 6px;border-radius:4px;background:#273142;color:#9cc2ff;font-weight:600;">—</span>
-          <span style="flex:1"></span>
-          <button class="as-ed-btn" data-act="load-file" title="Load .aspack, .glb, Stage 3 paint .png, or recipe .json">+ Load</button>
-          <input type="file" data-el="file-input" accept=".aspack,.glb,.png,.json" style="display:none" />
-        </div>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <select class="as-ed-select" data-el="species-select" style="flex:1;min-width:0;"></select>
-          <button class="as-ed-btn" data-act="reroll-all" title="Reroll all unlocked streams">🎲 Reroll</button>
-        </div>
-        <div style="display:flex;gap:4px;" data-el="tab-bar">
-          <button class="as-ed-btn" data-tab="species">Proportions</button>
-          <button class="as-ed-btn" data-tab="coat">Coat</button>
-          <button class="as-ed-btn" data-tab="tack">Tack</button>
-          <button class="as-ed-btn" data-tab="motion">Clips & Audit</button>
-        </div>
+    <div class="as-ed-body">
+      <div class="as-ed-viewport" data-el="stage">
+        <canvas class="as-ed-canvas" style="display:block;width:100%;height:100%;"></canvas>
+        <div class="as-ed-status" data-el="loading" style="display:none">Loading species packs…</div>
       </div>
-      <div class="as-ed-scroll" data-el="body" style="flex:1;overflow-y:auto;padding:10px 12px;"></div>
-      <div class="as-ed-footer" style="display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--as-border,#2b313c);flex-wrap:wrap;">
-        <button class="as-ed-btn" data-act="save-recipe">Save Recipe</button>
-        <button class="as-ed-btn" data-act="export-glb">Export GLB</button>
-        <button class="as-ed-btn" data-act="export-manifest">Manifest</button>
-      </div>
+      <aside class="as-ed-sidebar">
+        <div class="as-ed-tabs" data-el="tab-bar">
+          <button type="button" class="as-ed-tab" data-tab="species">Proportions</button>
+          <button type="button" class="as-ed-tab" data-tab="coat">Coat</button>
+          <button type="button" class="as-ed-tab" data-tab="tack">Tack</button>
+          <button type="button" class="as-ed-tab" data-tab="motion">Clips &amp; Audit</button>
+        </div>
+        <div class="as-ed-controls" data-el="body"></div>
+      </aside>
     </div>
   `;
   host.appendChild(shell);
 
-  const stageEl = shell.querySelector('.as-ed-stage') as HTMLElement;
+  const stageEl = shell.querySelector('[data-el="stage"]') as HTMLElement;
   const canvasEl = shell.querySelector('.as-ed-canvas') as HTMLCanvasElement;
   const statusEl = shell.querySelector('[data-el="status"]') as HTMLElement;
+  const loadingEl = shell.querySelector('[data-el="loading"]') as HTMLElement;
   const badgeEl = shell.querySelector('[data-el="conformance-badge"]') as HTMLElement;
   const speciesSelect = shell.querySelector('[data-el="species-select"]') as HTMLSelectElement;
   const bodyEl = shell.querySelector('[data-el="body"]') as HTMLElement;
@@ -863,6 +881,15 @@ export function mountParacritterEditor(
 
   const setStatus = (text: string) => {
     statusEl.textContent = text;
+  };
+  const setLoading = (text: string | null) => {
+    if (!loadingEl) return;
+    if (text) {
+      loadingEl.textContent = text;
+      loadingEl.style.display = 'flex';
+    } else {
+      loadingEl.style.display = 'none';
+    }
   };
 
   // Three.js scene setup (gracefully skipped in headless / non-WebGL test environments)
@@ -1045,6 +1072,7 @@ export function mountParacritterEditor(
     {
       onModelRebuilt: (c) => {
         if (!mountedReady) return;
+        setLoading(null);
         while (modelContainer.children.length > 0) {
           modelContainer.remove(modelContainer.children[0]);
         }
@@ -1068,6 +1096,7 @@ export function mountParacritterEditor(
   const attachInitialModel = () => {
     const c = controller.getCritter();
     if (c && !modelContainer.children.includes(c.root)) {
+      setLoading(null);
       modelContainer.add(c.root);
       rebuildOverlays(c);
       fitCamera(44, 16, c);
@@ -1186,8 +1215,9 @@ export function mountParacritterEditor(
     // Highlight active tab
     for (const btn of shell.querySelectorAll('[data-tab]')) {
       const tab = btn.getAttribute('data-tab');
-      (btn as HTMLElement).style.background = tab === activeTab ? '#2e4a73' : '';
-      (btn as HTMLElement).style.color = tab === activeTab ? '#ffffff' : '';
+      const isAct = tab === activeTab;
+      if (isAct) btn.classList.add('active');
+      else btn.classList.remove('active');
     }
 
     if (!critter || !rec || !params) {
@@ -1724,20 +1754,34 @@ export function mountParacritterEditor(
   // Optional async pack boot when `packsUrl` or `packUrl` is explicitly provided by the host
   const bootTasks: Promise<unknown>[] = [];
   if (options.packsUrl) {
-    setStatus(`Loading packs from ${options.packsUrl}…`);
+    if (!controller.getCritter()) setLoading('Loading species packs…');
+    setStatus(`Loading packs…`);
     bootTasks.push(
       controller
         .loadPacksIndexUrl(options.packsUrl)
-        .then((ks) => setStatus(`Loaded ${ks.length} species pack(s)`))
-        .catch((err) => setStatus(`Pack load warning: ${err instanceof Error ? err.message : String(err)}`)),
+        .then((ks) => {
+          setLoading(null);
+          setStatus(`${ks.length} species packs ready`);
+        })
+        .catch((err) => {
+          setLoading(null);
+          setStatus(`Pack load warning: ${err instanceof Error ? err.message : String(err)}`);
+        }),
     );
   }
   if (options.packUrl) {
-    bootTasks.push(controller.loadPackUrl(options.packUrl).catch(() => null));
+    if (!controller.getCritter()) setLoading('Loading species pack…');
+    bootTasks.push(
+      controller
+        .loadPackUrl(options.packUrl)
+        .finally(() => setLoading(null))
+        .catch(() => null),
+    );
   }
   if (bootTasks.length > 0) {
     void Promise.all(bootTasks).finally(() => {
       if (disposed) return;
+      setLoading(null);
       attachInitialModel();
       renderUI();
       dispatchStudioEvent(host, 'as:ready', {

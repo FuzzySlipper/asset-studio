@@ -689,14 +689,24 @@ export function registerSpeciesPackBundle(
   return registered;
 }
 
+export interface InitSpeciesPacksFromIndexOptions extends UnpackSpeciesPackOptions {
+  /** Optional species ID to load first so an editor can render immediately while remaining packs stream in. */
+  priorityId?: string;
+  /** Bounded parallel fetch concurrency (default 6). */
+  concurrency?: number;
+  /** Optional progressive callback invoked as each species kernel registers. */
+  onPackLoaded?: (kernel: SpeciesKernel, loadedCount: number, totalCount: number) => void;
+}
+
 /**
  * Fetch `<baseUrl>/index.json` (`paracritter-pack-index/1`), load every listed `.aspack`
  * (and optional `paintFile` PNG), and register each `SpeciesKernel` globally.
+ * Loads the priority/first entry first and fetches remaining packs with bounded concurrency.
  * Returns an empty array on 404 so editors work cleanly with zero server.
  */
 export async function initSpeciesPacksFromIndexUrl(
   baseUrl: string,
-  options?: UnpackSpeciesPackOptions,
+  options?: InitSpeciesPacksFromIndexOptions,
 ): Promise<SpeciesKernel[]> {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const indexUrl = `${cleanBase}/index.json`;
@@ -706,14 +716,27 @@ export async function initSpeciesPacksFromIndexUrl(
     throw new Error(`Failed to fetch Paracritter pack index ${indexUrl}: HTTP ${res.status}`);
   }
   const index = (await res.json()) as Partial<SpeciesPackIndex>;
-  const entries = Array.isArray(index.packs) ? index.packs : [];
+  const rawEntries = Array.isArray(index.packs) ? index.packs.filter((e) => Boolean(e?.file)) : [];
+  if (rawEntries.length === 0) return [];
+
+  // Reorder so requested priority species (if listed) loads first for instant first-frame display
+  const orderedEntries = [...rawEntries];
+  if (options?.priorityId) {
+    const idx = orderedEntries.findIndex((e) => e.id === options.priorityId);
+    if (idx > 0) {
+      const [first] = orderedEntries.splice(idx, 1);
+      orderedEntries.unshift(first);
+    }
+  }
+
+  const totalCount = orderedEntries.length;
   const loaded: SpeciesKernel[] = [];
-  for (const entry of entries) {
-    if (!entry?.file) continue;
+
+  const loadEntry = async (entry: SpeciesPackIndexEntry): Promise<SpeciesKernel | null> => {
     const packUrl = `${cleanBase}/${entry.file.replace(/^\/+/, '')}`;
     const packRes = await fetch(packUrl);
     if (!packRes.ok) {
-      if (packRes.status === 404) continue;
+      if (packRes.status === 404) return null;
       throw new Error(`Failed to fetch SpeciesPack ${packUrl}: HTTP ${packRes.status}`);
     }
     const bytes = new Uint8Array(await packRes.arrayBuffer());
@@ -736,7 +759,35 @@ export async function initSpeciesPacksFromIndexUrl(
     const kernel = createSpeciesKernel(pack);
     registerSpeciesKernel(kernel);
     loaded.push(kernel);
+    options?.onPackLoaded?.(kernel, loaded.length, totalCount);
+    return kernel;
+  };
+
+  // Load the first (priority) pack immediately so editors can render the initial creature right away
+  try {
+    await loadEntry(orderedEntries[0]);
+  } catch {
+    // Continue loading remaining packs even if the first entry fails
   }
+
+  // Load remaining packs with bounded concurrency
+  const remaining = orderedEntries.slice(1);
+  if (remaining.length > 0) {
+    const concurrency = Math.max(1, Math.min(12, Math.round(options?.concurrency ?? 6)));
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, remaining.length) }, async () => {
+      while (cursor < remaining.length) {
+        const nextEntry = remaining[cursor++];
+        try {
+          await loadEntry(nextEntry);
+        } catch {
+          // Skip broken/transient pack without blocking the rest of the catalog
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
   return loaded;
 }
 
