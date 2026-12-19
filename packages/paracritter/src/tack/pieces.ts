@@ -1926,21 +1926,52 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const clearanceM = ctx.clearance?.clearanceM ?? Math.max(0.018, H * 0.014);
   const plateThick = Math.max(0.012, H * 0.009);
 
+  // Locate the true front-thorax pivot along `facingSign` (R11959-1): on single-spine adopted rigs
+  // like rusty-dagger's -Z horse, `chest` aliases the mid-back `spine` bone well behind the shoulders
+  // and saddle, whereas `shoulder_l`/`shoulder_r` (and `neck`) mark the actual front thorax.
+  let thoraxPivotX = chest.x;
+  let thoraxPivotY = chest.y;
+  let thoraxPivotZ = chest.z;
+  const shL = morph.landmarks.shoulder_l;
+  const shR = morph.landmarks.shoulder_r;
+  if (shL && shR) {
+    const shMidX = (shL[0] + shR[0]) * 0.5;
+    const shMidY = (shL[1] + shR[1]) * 0.5;
+    const shMidZ = (shL[2] + shR[2]) * 0.5;
+    if ((shMidZ - thoraxPivotZ) * facingSign > 0) {
+      thoraxPivotX = shMidX;
+      thoraxPivotY = (chest.y + shMidY) * 0.5;
+      thoraxPivotZ = shMidZ;
+    }
+  } else if (morph.landmarks.neck) {
+    const neckFwd = (morph.landmarks.neck[2] - thoraxPivotZ) * facingSign;
+    if (neckFwd > spineSpan * 0.25) {
+      thoraxPivotZ = chest.z + facingSign * (neckFwd * 0.75);
+    }
+  }
+  const fullTrunkSpan = Math.max(spineSpan, Math.abs(thoraxPivotZ - pelvis.z));
+
   // Curved peytral chest armor wrapping the front thorax strictly within the chest slab (#11959).
-  // Excluding head/tail regions and bounding the Z slab prevents snout/chin/rump vertices from
-  // inflating lateral chest radii into oversized wings while still clearing the neck base & shoulders.
+  // Excluding head/tail regions and bounding the Z slab around `thoraxPivotZ` prevents snout/chin
+  // and rump vertices from inflating lateral chest radii while keeping the plate cleanly in front of
+  // the saddle on single-spine (-Z) rigs as well as multi-bone (+Z) rigs.
   const rows = 8;
   const cols = 15;
-  const yLow = belly.y + (chest.y - belly.y) * 0.14;
-  const yHigh = Math.min(withers.y, chest.y + (withers.y - chest.y) * 0.58);
-  const yBandPad = Math.max(0.06, (yHigh - yLow) * 0.22);
+  const yRef = thoraxPivotY;
+  const yLow = belly.y + (yRef - belly.y) * 0.14;
+  let yHigh = Math.min(withers.y, yRef + (withers.y - yRef) * 0.62);
+  if (morph.landmarks.neck && morph.landmarks.neck[1] > yRef + 0.04) {
+    yHigh = Math.min(yHigh, yRef + (morph.landmarks.neck[1] - yRef) * 0.78);
+  }
+  if (yHigh <= yLow + 0.08) yHigh = Math.min(withers.y, yLow + Math.max(0.14, H * 0.22));
+  const yBandPad = Math.max(0.06, (yHigh - yLow) * 0.24);
 
-  let zSlabBack = -Math.max(0.08, spineSpan * 0.22);
-  let zSlabFront = Math.max(0.18, spineSpan * 0.48);
+  let zSlabBack = -Math.min(0.14, Math.max(0.07, fullTrunkSpan * 0.12));
+  let zSlabFront = Math.max(0.20, fullTrunkSpan * 0.38);
   if (morph.landmarks.head) {
-    const headFwd = (morph.landmarks.head[2] - chest.z) * facingSign;
-    if (headFwd > 0.15) {
-      zSlabFront = Math.min(zSlabFront, Math.max(0.14, headFwd * 0.72));
+    const headFwd = (morph.landmarks.head[2] - thoraxPivotZ) * facingSign;
+    if (headFwd > 0.14) {
+      zSlabFront = Math.min(zSlabFront, Math.max(0.16, headFwd * 0.82));
     }
   }
 
@@ -1952,7 +1983,7 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
       const by = cloud.positions[i * 3 + 1];
       const bz = cloud.positions[i * 3 + 2];
       if (by < yLow - yBandPad || by > yHigh + yBandPad) continue;
-      const dzFwd = (bz - chest.z) * facingSign;
+      const dzFwd = (bz - thoraxPivotZ) * facingSign;
       if (dzFwd < back || dzFwd > front) continue;
       keptPos.push(bx, by, bz);
       keptNrm.push(cloud.normals[i * 3], cloud.normals[i * 3 + 1], cloud.normals[i * 3 + 2]);
@@ -1966,8 +1997,8 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
 
   let chestSlabCloud = filterChestSlab(chestWrapCloud, zSlabBack, zSlabFront);
   if (chestSlabCloud.count < 8) {
-    zSlabBack = -Math.max(0.12, spineSpan * 0.35);
-    zSlabFront = Math.max(0.22, spineSpan * 0.55);
+    zSlabBack = -Math.max(0.14, fullTrunkSpan * 0.25);
+    zSlabFront = Math.max(0.24, fullTrunkSpan * 0.48);
     chestSlabCloud = filterChestSlab(chestWrapCloud, zSlabBack, zSlabFront);
   }
   if (chestSlabCloud.count < 6) {
@@ -1977,7 +2008,7 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const maxAllowedHalfW = Math.max(0.08, morph.bounds.widthM * 0.54);
   let slabMaxHalfW = 0;
   for (let i = 0; i < chestSlabCloud.count; i++) {
-    const dx = Math.abs(chestSlabCloud.positions[i * 3] - chest.x);
+    const dx = Math.abs(chestSlabCloud.positions[i * 3] - thoraxPivotX);
     if (dx > slabMaxHalfW) slabMaxHalfW = dx;
   }
   slabMaxHalfW = Math.min(maxAllowedHalfW, Math.max(0.07, slabMaxHalfW > 0.04 ? slabMaxHalfW : morph.bounds.widthM * 0.36));
@@ -1985,7 +2016,7 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const rowBand = Math.max(0.055, (yHigh - yLow) * 0.24);
   const rowHalfW: number[] = [];
   const rowFrontFwd: number[] = [];
-  const fallbackFrontFwd = Math.min(zSlabFront, Math.max(0.08, spineSpan * 0.24));
+  const fallbackFrontFwd = Math.min(zSlabFront, Math.max(0.08, fullTrunkSpan * 0.20));
 
   for (let r = 0; r < rows; r++) {
     const vFrac = r / (rows - 1);
@@ -1995,16 +2026,16 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
     for (let i = 0; i < chestSlabCloud.count; i++) {
       const by = chestSlabCloud.positions[i * 3 + 1];
       if (Math.abs(by - y) > rowBand) continue;
-      const dx = Math.abs(chestSlabCloud.positions[i * 3] - chest.x);
+      const dx = Math.abs(chestSlabCloud.positions[i * 3] - thoraxPivotX);
       if (dx > hw) hw = dx;
     }
     const clampedHw = Math.min(maxAllowedHalfW, Math.max(0.06, hw > 0.04 ? hw : slabMaxHalfW));
     for (let i = 0; i < chestSlabCloud.count; i++) {
       const by = chestSlabCloud.positions[i * 3 + 1];
       if (Math.abs(by - y) > rowBand) continue;
-      const dx = Math.abs(chestSlabCloud.positions[i * 3] - chest.x);
+      const dx = Math.abs(chestSlabCloud.positions[i * 3] - thoraxPivotX);
       if (dx > clampedHw * 0.82) continue;
-      const dzFwd = (chestSlabCloud.positions[i * 3 + 2] - chest.z) * facingSign;
+      const dzFwd = (chestSlabCloud.positions[i * 3 + 2] - thoraxPivotZ) * facingSign;
       if (dzFwd > fwd) fwd = dzFwd;
     }
     const clampedFwd = Math.min(zSlabFront, Math.max(0.06, Number.isFinite(fwd) && fwd > 0.02 ? fwd : fallbackFrontFwd));
@@ -2024,8 +2055,8 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
     return 0.25 * prev + 0.5 * v + 0.25 * next;
   });
 
-  const backOffset = Math.min(slabMaxHalfW * 0.38, spineSpan * 0.14);
-  const zArcCenter = chest.z - facingSign * backOffset;
+  const backOffset = Math.min(slabMaxHalfW * 0.35, fullTrunkSpan * 0.10);
+  const zArcCenter = thoraxPivotZ - facingSign * backOffset;
 
   const rawRadii: number[][] = [];
   const floorRadii: number[][] = [];
@@ -2054,18 +2085,18 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
 
       const bodyR = sampleRadialBodyRadius(
         chestSlabCloud,
-        [chest.x, y, zArcCenter],
+        [thoraxPivotX, y, zArcCenter],
         [0, 1, 0],
         0,
         [dirX, 0, dirZ],
         rowBand,
-        0.92,
-        ellipseR * 1.15,
+        0.90,
+        ellipseR * 1.28,
       );
       const sampled =
-        bodyR > 0.03 ? Math.min(ellipseR * 1.12, Math.max(ellipseR * 0.82, bodyR)) : ellipseR;
+        bodyR > 0.03 ? Math.min(ellipseR * 1.26, Math.max(ellipseR * 0.86, bodyR)) : ellipseR;
       rRow.push(sampled);
-      fRow.push(bodyR > 0.03 ? Math.min(ellipseR * 1.12, bodyR) : 0);
+      fRow.push(bodyR > 0.03 ? Math.min(ellipseR * 1.26, bodyR) : 0);
       dRow.push([dirX, dirZ]);
       nRow.push(new Vector3(sinA / a, 0, (cosA * facingSign) / b).normalize());
     }
@@ -2101,7 +2132,7 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
     for (let c = 0; c < cols; c++) {
       const [dirX, dirZ] = dirGrid[r][c];
       const rad = smoothRadii[r][c] + clearanceM + plateThick;
-      rowPts.push(new Vector3(chest.x + dirX * rad, y, zArcCenter + dirZ * rad));
+      rowPts.push(new Vector3(thoraxPivotX + dirX * rad, y, zArcCenter + dirZ * rad));
     }
     grid.push(rowPts);
   }
@@ -2110,15 +2141,15 @@ function buildBardingPreset(ctx: BuildPresetContext): BuiltPresetResult {
   const maxClear = applyTackBodyClearance(peytralGeom, chestSlabCloud, {
     ...ctx.clearance,
     mode: 'surface-push',
-    clearanceM,
-    reachM: Math.max(0.055, H * 0.045),
+    clearanceM: clearanceM + plateThick * 0.25,
+    reachM: Math.max(0.075, H * 0.055),
   });
   const triClear = enforceTriangleSurfaceClearance(
     peytralGeom,
     morph,
     CHEST_WRAP_REGIONS,
-    clearanceM * 0.9,
-    Math.max(0.10, H * 0.08),
+    clearanceM,
+    Math.max(0.14, H * 0.10),
   );
 
   const metalHex = ctx.tint?.primary ?? '#8c949e';

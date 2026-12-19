@@ -1452,14 +1452,19 @@ describe('Paracritter F: tack & anatomy slots (#11911)', () => {
       critter.dispose();
     }
 
-    // 2. Also verify -Z facing adopted quadruped (rusty-dagger horse convention)
+    // 2. Also verify -Z facing single-spine adopted quadruped (rusty-dagger horse convention, R11959-1):
+    //    `chest` aliases mid-back `spine`, while shoulders & neck sit further forward in -Z.
+    //    Peytral must wrap the front chest cleanly ahead of the saddle blanket/leather with zero body poke-through.
     const horseGlb = await buildSyntheticRustyDaggerHorseGlb();
     const adopted = await adoptCreatureGlb(horseGlb, { species: 'tack-barding-negz', register: true });
     const horse = createCritter({ species: adopted.species });
     try {
+      expect(horse.equipTack({ slot: 'saddle' }).ok).toBe(true);
+      expect(horse.equipTack({ slot: 'bridle' }).ok).toBe(true);
       const res = horse.equipTack({ slot: 'barding' });
       expect(res.ok).toBe(true);
       horse.root.updateMatrixWorld(true);
+
       const bodyBox = new Box3().setFromObject(horse.meshes['body.skin']);
       const bodyW = bodyBox.max.x - bodyBox.min.x;
       const peytral = res.piece!.meshes.find((p) => p.name === 'tack.barding.peytral')!;
@@ -1468,6 +1473,28 @@ describe('Paracritter F: tack & anatomy slots (#11911)', () => {
       const pW = pBox.max.x - pBox.min.x;
       expect(pW).toBeGreaterThan(bodyW * 0.65);
       expect(pW).toBeLessThanOrEqual(bodyW * 1.28);
+
+      // Must sit cleanly ahead (-Z) of both saddle blanket and saddle leather (no saddle clipping!)
+      const blanket = horse.tack.saddle!.meshes.find((m) => m.name.endsWith('.blanket'))!;
+      const leather = horse.tack.saddle!.meshes.find((m) => m.name.endsWith('.leather'))!;
+      blanket.updateWorldMatrix(true, false);
+      leather.updateWorldMatrix(true, false);
+      const blanketBox = new Box3().setFromObject(blanket);
+      const leatherBox = new Box3().setFromObject(leather);
+      expect(pBox.intersectsBox(blanketBox)).toBe(false);
+      expect(pBox.intersectsBox(leatherBox)).toBe(false);
+      expect(pBox.max.z).toBeLessThan(blanketBox.min.z + 0.02);
+
+      // Zero body poke-through on the -Z horse's chest/neck-base surface
+      const horseCloud = evaluateLiveSkinnedCloud(
+        horse.meshes['body.skin'] as SkinnedMesh,
+        horse.topology.regions,
+        new Set([0, 2]),
+      );
+      const horseBardingPts = collectTackWorldVertices(horse, 'barding');
+      const horseClear = measureTackWorldClearance(horseBardingPts, horseCloud, 0.08);
+      expect(horseClear.evaluatedVertices).toBeGreaterThan(20);
+      expect(horseClear.penetratingVertices).toBe(0);
     } finally {
       horse.dispose();
       unregisterSpeciesKernel(adopted.species);
