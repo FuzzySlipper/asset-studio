@@ -4,13 +4,16 @@ exact cameras (rusty-dagger #11801, shipped for npc-022 and villager 454 in #118
 stable"). The paintings take the place of the orbit clip, its cut-outs, the camera solve, the first fit and the repaint rings:
 the cameras are the ones the clay was rendered from, and the outline is the scaffold's.
 
-  painted_views.py frame  CHAR_DIR             a character with no bake yet: place its scaffold in the bake's frame
-                                               -> RUN/bound/score/transform.json (left alone when it exists)
-  painted_views.py render CHAR_DIR [GRID ...]  clay tiles, masks, cameras and 2x2 grids  -> RUN/painted/clay/
-  painted_views.py paint  CHAR_DIR [GRID ...]  Nano Banana 3 paints each grid (gemini-api image, 4K) -> RUN/painted/painted/
-  painted_views.py split  CHAR_DIR             tiles cut to the shell's reach, outline scores against the clay
-                                               -> RUN/painted/views/, RUN/painted/split.json, RUN/bound/score/scores.json and overlay.png
-  painted_views.py data   CHAR_DIR [heldout|check]   the trainer's dataset -> RUN/bake/pv-data (check: RUN/painted/check-data)
+  painted_views.py frame   CHAR_DIR             a character with no bake yet: place its scaffold in the bake's frame
+                                                -> RUN/bound/score/transform.json (left alone when it exists)
+  painted_views.py render  CHAR_DIR [GRID ...]  clay tiles, masks, cameras and 2x2 grids  -> RUN/painted/clay/
+  painted_views.py project CHAR_DIR [GRID ...]  3D-project painted anchors onto target grids -> RUN/painted/projected/
+  painted_views.py paint   CHAR_DIR [--recondition] [--input-resolution ...] [--thinking-level ...] [GRID ...]
+                                                Nano Banana 3 paints each grid (gemini-api image, 4K) -> RUN/painted/painted/
+  painted_views.py split   CHAR_DIR             tiles cut to the shell's reach, outline scores against the clay
+                                                -> RUN/painted/views/, RUN/painted/split.json, RUN/bound/score/scores.json and overlay.png
+  painted_views.py data    CHAR_DIR [heldout|check] [--stabilize]
+                                                the trainer's dataset -> RUN/bake/pv-data (check: RUN/painted/check-data)
 
 CHAR_DIR is the character's folder (02-guide/scaffold/scaffold.glb, 01-concept/approved) and RUN its work/NNN/A, as static-npc
 names it. 00-brief/painted.json holds what the painter is told: "who" (one sentence naming the hair, every garment and what is
@@ -29,6 +32,7 @@ the review views apply unchanged. The grids: cardinal, diagonal, between-a, betw
 low, upper, lower, face, head, and check: four views between the trained ones that no bake trains on unless `data heldout` adds
 them as held back (paint it by name: `paint CHAR_DIR check`).
 """
+import fcntl
 import json
 import math
 import os
@@ -237,6 +241,10 @@ RULES = (' PLACEMENT LOCK: every figure keeps the exact position, scale, pose, p
 ORDER = ('top-left', 'top-right', 'bottom-left', 'bottom-right')
 
 
+VALID_THINKING_LEVELS = ('minimal', 'medium', 'high')
+VALID_INPUT_RESOLUTIONS = ('low', 'medium', 'high', 'ultra_high')
+
+
 def prompt_for(c, g, first):
     tiles = '; '.join(f"{o}: {t['frame']}, {side(t['az'])}" for o, t in zip(ORDER, g['tiles']))
     if first:
@@ -249,13 +257,111 @@ def prompt_for(c, g, first):
             f'clothing, colours, small details and the same painted style and brushwork ({tiles}).' + RULES + c['note'])
 
 
-def gemini(prompt, inputs, out, previous=None):
-    cmd = ['gemini-api', 'image', prompt, '--background', 'transparent', '--aspect-ratio', '1:1', '--image-size', '4K', '--out', str(out),
-           '--output-format', 'json']
+def prompt_for_recondition(c, g, n_refs, has_anchor_grid, source_names):
+    """Prompt for coarse-to-fine 3D projective re-conditioning over a colored scaffold proxy grid."""
+    tiles = '; '.join(f"{o}: {t['frame']}, {side(t['az'])}" for o, t in zip(ORDER, g['tiles']))
+    parts = []
+    if n_refs == 1:
+        parts.append(f"Image 1 is the approved concept painting of one character ({c['who']}).")
+    elif n_refs >= 2:
+        ref_list = ', '.join(str(i + 1) for i in range(n_refs))
+        parts.append(f"Images {ref_list} are the approved concept paintings of one character ({c['who']}).")
+    idx = n_refs + 1
+    if has_anchor_grid:
+        parts.append(
+            f'Image {idx} is the ALREADY-PAINTED canonical 2x2 turnaround grid of this exact character — keep its exact identity, '
+            'face, hair, colours, garment patterns, exposure, and painted brushwork.'
+        )
+        idx += 1
+    src_desc = '+'.join(source_names) if source_names else 'cardinal'
+    parts.append(
+        f'Image {idx} is a 2x2 grid of four target views ({tiles}) where regions visible in {src_desc} have ALREADY been '
+        '3D-projected onto the exact character geometry in colour, while unseen angles and crevices remain matte grey clay. '
+        'PROJECTION LOCK: preserve the exact colours, garment seams, motif positions, facial proportions and silhouette already '
+        'projected on the coloured surfaces—refine only minor 3D-projection stretch or seam softness into crisp brushwork matching '
+        'the approved style without shifting features or changing exposure. Complete all matte grey clay regions seamlessly in the '
+        'exact same painted medium, colours and flat ambient studio lighting, without smoothing toward glossy 3D rendering.'
+    )
+    return ' '.join(parts) + RULES + c['note']
+
+
+def select_projection_sources(grid_name, painted_dir):
+    """Choose already-painted anchor grids to 3D-project onto `grid_name` (coarse-to-fine)."""
+    if grid_name == 'cardinal':
+        return []
+    if grid_name == 'diagonal':
+        order = ('cardinal',)
+    elif grid_name == 'face':
+        order = ('cardinal', 'diagonal', 'upper')
+    elif grid_name == 'head':
+        order = ('cardinal', 'diagonal', 'upper', 'face')
+    else:
+        order = ('cardinal', 'diagonal')
+    return [nm for nm in order if (Path(painted_dir) / f'grid-{nm}.png').exists()]
+
+
+def build_gemini_cmd(
+    prompt,
+    inputs,
+    out,
+    previous=None,
+    *,
+    input_resolution=None,
+    thinking_level=None,
+    output_mime_type='image/png',
+    mask=None,
+    image_size=None,
+):
+    """Build exact `gemini-api image` CLI command with validated Nano Banana 3 controls."""
+    img_sz = image_size or os.environ.get('NB3_IMAGE_SIZE') or '4K'
+    cmd = ['gemini-api', 'image', prompt, '--background', 'transparent', '--aspect-ratio', '1:1', '--image-size', str(img_sz),
+           '--out', str(out), '--output-format', 'json']
+    if output_mime_type:
+        cmd += ['--output-mime-type', str(output_mime_type)]
+    if thinking_level:
+        tl = str(thinking_level).lower()
+        if tl not in VALID_THINKING_LEVELS:
+            raise ValueError(f'Invalid thinking_level {thinking_level!r}: must be one of {VALID_THINKING_LEVELS}')
+        cmd += ['--thinking-level', tl]
     if previous:
         cmd += ['--previous-interaction-id', previous]
-    for i in inputs:
-        cmd += ['--input', str(i)]
+    if mask:
+        cmd += ['--mask', str(mask)]
+    in_list = [str(i) for i in (inputs or [])]
+    for i in in_list:
+        cmd += ['--input', i]
+    # gemini-api CLI requires at least one --input when --input-resolution is supplied
+    if input_resolution and in_list:
+        ir = str(input_resolution).lower()
+        if ir not in VALID_INPUT_RESOLUTIONS:
+            raise ValueError(f'Invalid input_resolution {input_resolution!r}: must be one of {VALID_INPUT_RESOLUTIONS}')
+        cmd += ['--input-resolution', ir]
+    return cmd
+
+
+def gemini(
+    prompt,
+    inputs,
+    out,
+    previous=None,
+    *,
+    input_resolution=None,
+    thinking_level=None,
+    output_mime_type='image/png',
+    mask=None,
+    image_size=None,
+):
+    cmd = build_gemini_cmd(
+        prompt,
+        inputs,
+        out,
+        previous=previous,
+        input_resolution=input_resolution,
+        thinking_level=thinking_level,
+        output_mime_type=output_mime_type,
+        mask=mask,
+        image_size=image_size,
+    )
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1500)
     if r.returncode:
         raise SystemExit(f'gemini-api failed ({r.returncode}): {r.stdout[-1500:]} {r.stderr[-1500:]}')
@@ -329,30 +435,230 @@ def compute_keep_mask(gt, reach_px, loose_mask=None, loose_factor=1.0):
     return keep
 
 
-def cmd_paint(c, names):
+def _load_painted_source_views(c, grids_by_name, source_names):
+    """Extract cleaned RGBA source tiles from already-painted 2x2 grids for 3D projection."""
+    painted = c['out'] / 'painted'
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import stabilize_views as SV
+
+    sources = []
+    for sname in source_names:
+        gpath = painted / f'grid-{sname}.png'
+        if not gpath.exists() or sname not in grids_by_name:
+            continue
+        im = Image.open(gpath).convert('RGBA')
+        if im.size != (SIZE * 2, SIZE * 2):
+            im = im.resize((SIZE * 2, SIZE * 2), Image.Resampling.LANCZOS)
+        # Weight cardinal slightly higher as primary anchor; upper/face higher on close-up detail
+        wt = 1.15 if sname == 'cardinal' else (1.25 if sname in ('upper', 'face') else 1.0)
+        for ti, t in enumerate(grids_by_name[sname]['tiles']):
+            ox, oy = (ti % 2) * SIZE, (ti // 2) * SIZE
+            tile = np.asarray(im.crop((ox, oy, ox + SIZE, oy + SIZE)), dtype=np.uint8)
+            sources.append(SV.prepare_source_view(tile, t['viewmat'], t['K'], name=f'{sname}-{ti}', weight=wt))
+    return sources
+
+
+def cmd_project(c, names=(), source_grids=None):
+    """Project already-painted anchor grids onto target grids via exact 3D scaffold raycasting."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import stabilize_views as SV
+
+    clay = c['out'] / 'clay'
+    painted = c['out'] / 'painted'
+    out = c['out'] / 'projected'
+    out.mkdir(parents=True, exist_ok=True)
+    plan_doc = json.loads((clay / 'plan.json').read_text())
+    grids = plan_doc['grids']
+    grids_by_name = {g['name']: g for g in grids}
+
+    p, f = scaffold(c)
+    scene = SV.build_raycast_scene(p, f)
+    n = SV.vertex_normals(p, f)
+    ao = SV.compute_vertex_ao(scene, p, n, rays=64)
+
+    rep_path = out / 'project_report.json'
+    report = json.loads(rep_path.read_text()) if rep_path.exists() else {}
+    cached_sources = {}
+
+    targets = [g for g in grids if (names and g['name'] in names) or (not names and g['name'] != 'cardinal')]
+    for g in targets:
+        gname = g['name']
+        src_names = list(source_grids) if source_grids else select_projection_sources(gname, painted)
+        if not src_names:
+            print(f'project {gname}: skipped (no painted anchor grids found in {painted})', flush=True)
+            continue
+        key = tuple(src_names)
+        if key not in cached_sources:
+            cached_sources[key] = _load_painted_source_views(c, grids_by_name, src_names)
+        src_views = cached_sources[key]
+        if not src_views:
+            continue
+        sheet, mask_sheet, tile_stats = SV.project_views_onto_grid(scene, p, f, n, ao, src_views, g, size=SIZE)
+        Image.fromarray(sheet, 'RGB').save(out / f'grid-{gname}.png')
+        Image.fromarray(mask_sheet, 'L').save(out / f'grid-{gname}-unseen-mask.png')
+        report[gname] = {'sources': src_names, 'tiles': tile_stats}
+        rep_path.write_text(json.dumps(report, indent=1) + '\n')
+        seen = [st['seen_frac'] for st in tile_stats]
+        print(f'project {gname} <- {src_names} seen={seen}', flush=True)
+    return report
+
+
+def _resolve_nb3_controls(grid_name, input_res_arg=None, thinking_arg=None):
+    ir = input_res_arg or os.environ.get('NB3_INPUT_RES') or 'auto'
+    if ir == 'auto':
+        ir = 'ultra_high' if grid_name in ('cardinal', 'face') else 'high'
+    elif ir == 'none':
+        ir = None
+    tl = thinking_arg or os.environ.get('NB3_THINKING') or 'auto'
+    if tl == 'auto':
+        tl = 'high' if grid_name in ('cardinal', 'diagonal', 'upper', 'face', 'head') else 'medium'
+    elif tl == 'none':
+        tl = None
+    return ir, tl
+
+
+def _parse_paint_args(raw_args):
+    recondition = os.environ.get('NB3_RECONDITION', '0') == '1'
+    use_mask = False
+    chain = False
+    input_res = None
+    thinking = None
+    names = []
+    i = 0
+    while i < len(raw_args):
+        a = raw_args[i]
+        if a == '--recondition':
+            recondition = True; i += 1
+        elif a == '--no-recondition':
+            recondition = False; i += 1
+        elif a == '--use-mask':
+            use_mask = True; i += 1
+        elif a == '--chain':
+            chain = True; i += 1
+        elif a == '--input-resolution' and i + 1 < len(raw_args):
+            input_res = raw_args[i + 1]; i += 2
+        elif a == '--thinking-level' and i + 1 < len(raw_args):
+            thinking = raw_args[i + 1]; i += 2
+        else:
+            names.append(a); i += 1
+    return {'recondition': recondition, 'use_mask': use_mask, 'chain': chain,
+            'input_resolution': input_res, 'thinking_level': thinking, 'names': names}
+
+
+def _prepare_inline_anchor(png_path, cache_dir, max_bytes=4_500_000):
+    """Ensure an anchor image stays comfortably below gemini-api's 20 MB inline limit."""
+    p = Path(png_path)
+    if p.stat().st_size <= max_bytes:
+        return p
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached = cache_dir / f'{p.stem}-inline.png'
+    if cached.exists() and cached.stat().st_mtime >= p.stat().st_mtime and cached.stat().st_size <= max_bytes:
+        return cached
+    im = Image.open(p).convert('RGBA')
+    bg = Image.new('RGBA', im.size, (GREY, GREY, GREY, 255))
+    comp = Image.alpha_composite(bg, im).convert('RGB')
+    comp.save(cached, format='PNG', optimize=True)
+    if cached.stat().st_size > max_bytes:
+        comp.resize((2048, 2048), Image.Resampling.LANCZOS).save(cached, format='PNG', optimize=True)
+    return cached
+
+
+def _needs_project(proj_dir, gname, src_names, painted_dir):
+    """Check whether projected/grid-{gname}.png needs to be regenerated for src_names."""
+    proj_img = proj_dir / f'grid-{gname}.png'
+    rep_path = proj_dir / 'project_report.json'
+    if not proj_img.exists() or not rep_path.exists():
+        return True
+    try:
+        rep = json.loads(rep_path.read_text())
+    except Exception:
+        return True
+    entry = rep.get(gname)
+    if not entry or entry.get('sources') != list(src_names):
+        return True
+    proj_mtime = proj_img.stat().st_mtime
+    for s in src_names:
+        sp = painted_dir / f'grid-{s}.png'
+        if not sp.exists() or sp.stat().st_mtime > proj_mtime:
+            return True
+    return False
+
+
+def cmd_paint(c, raw_args):
+    opts = _parse_paint_args(raw_args)
+    names = opts['names']
+    recondition = opts['recondition']
     if not c['who'] or not c['refs']:
         raise SystemExit(f"paint needs 00-brief/painted.json with \"who\" and the approved paintings in 01-concept/approved ({c['ch']})")
     clay = c['out'] / 'clay'; out = c['out'] / 'painted'; out.mkdir(parents=True, exist_ok=True)
+    proj_dir = c['out'] / 'projected'
     grids = json.loads((clay / 'plan.json').read_text())['grids']
     logf = out / 'calls.json'; log = json.loads(logf.read_text()) if logf.exists() else {}
+
+    # Coarse-to-fine ordering in recondition mode: cardinal -> diagonal -> upper -> face -> head -> rest
+    if recondition:
+        priority = {'cardinal': 0, 'diagonal': 1, 'upper': 2, 'face': 3, 'head': 4, 'lower': 5,
+                    'between-a': 6, 'between-b': 7, 'high': 8, 'low': 9, 'check': 10}
+        grids = sorted(grids, key=lambda g: priority.get(g['name'], 99))
+
     for g in grids:
-        if (names and g['name'] not in names) or (not names and g['name'] == 'check'):   # the check grid only when named
+        gname = g['name']
+        if (names and gname not in names) or (not names and gname == 'check'):   # the check grid only when named
             continue
-        first = g['name'] == 'cardinal'
-        if not first and 'cardinal' not in log:
-            raise SystemExit('paint the cardinal grid first: every other grid continues from its turn')
-        # the face grid continues from upper when present; head continues from face (else upper, else cardinal)
-        prev = select_prev_grid(g['name'], log)
-        prompt = prompt_for(c, g, first)
-        dst = out / f"grid-{g['name']}.png"
-        res = gemini(prompt, (c['refs'] if first else []) + [clay / f"grid-{g['name']}.png"], dst, prev)
+        first = gname == 'cardinal'
+        ir, tl = _resolve_nb3_controls(gname, opts['input_resolution'], opts['thinking_level'])
+        dst = out / f"grid-{gname}.png"
+        mask_path = None
+        src_names = []
+
+        if recondition and not first:
+            src_names = select_projection_sources(gname, out)
+            if not src_names:
+                raise SystemExit('paint --recondition needs painted/grid-cardinal.png first')
+            # Project fresh anchor views onto this target grid before calling Nano Banana 3
+            if _needs_project(proj_dir, gname, src_names, out):
+                cmd_project(c, names=[gname], source_grids=src_names)
+            proj_grid = _prepare_inline_anchor(proj_dir / f'grid-{gname}.png', proj_dir, max_bytes=6_500_000)
+            anchor_grid = out / 'grid-cardinal.png'
+            anchor_inputs = [_prepare_inline_anchor(anchor_grid, proj_dir, max_bytes=4_000_000)] if anchor_grid.exists() else []
+            inputs = list(c['refs']) + anchor_inputs + [proj_grid]
+            prompt = prompt_for_recondition(c, g, len(c['refs']), bool(anchor_inputs), src_names)
+            prev = select_prev_grid(gname, log) if (opts['chain'] and 'cardinal' in log) else None
+            if opts['use_mask'] and (proj_dir / f'grid-{gname}-unseen-mask.png').exists():
+                mask_path = proj_dir / f'grid-{gname}-unseen-mask.png'
+        else:
+            if not first and 'cardinal' not in log:
+                raise SystemExit('paint the cardinal grid first: every other grid continues from its turn')
+            prev = select_prev_grid(gname, log)
+            prompt = prompt_for(c, g, first)
+            inputs = (c['refs'] if first else []) + [clay / f"grid-{gname}.png"]
+
+        res = gemini(prompt, inputs, dst, previous=prev, input_resolution=ir, thinking_level=tl, mask=mask_path)
         got = Path(res.get('path') or dst)
         if got != dst:
             got.replace(dst)
-        log[g['name']] = {'response_id': res.get('response_id'), 'previous': prev, 'prompt': prompt,
-                          'usage': res.get('usage'), 'model': res.get('model')}
-        logf.write_text(json.dumps(log, indent=1))
-        print(g['name'], Image.open(dst).size, Image.open(dst).mode, res.get('response_id', '')[:24], flush=True)
+        entry = {
+            'response_id': res.get('response_id'),
+            'previous': prev,
+            'recondition': bool(recondition and not first),
+            'projection_sources': src_names,
+            'input_resolution': ir,
+            'thinking_level': tl,
+            'mask': str(mask_path) if mask_path else None,
+            'prompt': prompt,
+            'usage': res.get('usage'),
+            'model': res.get('model'),
+        }
+        lockf = out / '.calls.lock'
+        with open(lockf, 'w') as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            cur = json.loads(logf.read_text()) if logf.exists() else {}
+            cur[gname] = entry
+            logf.write_text(json.dumps(cur, indent=1))
+            log[gname] = entry
+        print(gname, Image.open(dst).size, Image.open(dst).mode, f'ir={ir} tl={tl} recond={bool(recondition and not first)}',
+              res.get('response_id', '')[:24], flush=True)
 
 
 def cmd_split(c):
@@ -413,13 +719,48 @@ def cmd_split(c):
           'mean cut', round(float(np.mean([r['cut'] for r in rows])), 4))
 
 
-def cmd_data(c, mode=''):
+def _parse_data_args(raw_args):
+    if isinstance(raw_args, str):
+        raw_args = [raw_args] if raw_args else []
+    mode = ''
+    stabilize = False
+    rim_clean = True
+    overlap_gains = True
+    face_tps = True
+    sh1_delight = True
+    for a in raw_args:
+        if a in ('heldout', 'check'):
+            mode = a
+        elif a == '--stabilize':
+            stabilize = True
+        elif a == '--no-rim-clean':
+            rim_clean = False
+        elif a == '--no-overlap-gains':
+            overlap_gains = False
+        elif a == '--no-face-tps':
+            face_tps = False
+        elif a == '--no-delight':
+            sh1_delight = False
+    return {
+        'mode': mode,
+        'stabilize': stabilize,
+        'rim_clean': rim_clean,
+        'overlap_gains': overlap_gains,
+        'face_tps': face_tps,
+        'sh1_delight': sh1_delight,
+    }
+
+
+def cmd_data(c, raw_args=''):
     """data: the trained views. data heldout: those and the check grid as heldout (the trainer scores it, never trains on it).
-    data check: the check grid alone -> RUN/painted/check-data, for score_views.py on a bake that never had it."""
+    data check: the check grid alone -> RUN/painted/check-data, for score_views.py on a bake that never had it.
+    Pass --stabilize to run VDTM rim clean + perspective overlap RGB gains + 3D face TPS lock + R^2-gated SH1 delighting."""
+    opts = _parse_data_args(raw_args)
+    mode = opts['mode']
     clay = c['out'] / 'clay'; views = c['out'] / 'views'; out = c['out'] / 'check-data' if mode == 'check' else c['run'] / 'bake/pv-data'
     subprocess.run(['rm', '-rf', str(out)]); (out / 'images').mkdir(parents=True, exist_ok=True)
     grids = json.loads((clay / 'plan.json').read_text())['grids']
-    vms, Ks, meta = [], [], []
+    vms, Ks, meta, loaded = [], [], [], []
     for g in grids:
         if (g['name'] == 'check') != (mode == 'check') and not (g['name'] == 'check' and mode == 'heldout'):
             continue
@@ -428,19 +769,41 @@ def cmd_data(c, mode=''):
             if not src.exists():
                 continue
             i = len(vms)
-            Image.open(src).convert('RGBA').save(out / 'images' / f'{i:03d}.png')
+            arr = np.asarray(Image.open(src).convert('RGBA'), dtype=np.uint8)
             vms.append(t['viewmat']); Ks.append(t['K'])
             # every view an anchor: trained, its pose refined by the bake's tiny --pose-lr (the paint sits within a pixel or two of the clay)
-            meta.append({'index': i, 'name': f"{g['name']}-{ti}.png", 'role': 'heldout' if g['name'] == 'check' else 'anchor', 'background': [122, 122, 122],
-                         'azimuth': t['az'], 'elevation': t['el']})
+            rec = {'index': i, 'name': f"{g['name']}-{ti}.png", 'role': 'heldout' if g['name'] == 'check' else 'anchor',
+                   'background': [122, 122, 122], 'azimuth': t['az'], 'elevation': t['el']}
+            meta.append(rec)
+            loaded.append({**rec, 'viewmat': t['viewmat'], 'K': t['K'], 'rgba': arr})
+
+    if opts['stabilize'] and loaded:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import stabilize_views as SV
+        p, f = scaffold(c)
+        rep = SV.stabilize_views_in_memory(
+            p, f, loaded,
+            do_rim_clean=opts['rim_clean'],
+            do_overlap_gains=opts['overlap_gains'],
+            do_face_tps=opts['face_tps'],
+            do_sh1_delight=opts['sh1_delight'],
+        )
+        (out / 'stabilize_report.json').write_text(json.dumps(rep, indent=2) + '\n')
+        print('stabilized:', json.dumps({'before': rep['before'], 'after': rep['after']}), flush=True)
+
+    for i, item in enumerate(loaded):
+        Image.fromarray(item['rgba'], 'RGBA').save(out / 'images' / f'{i:03d}.png')
+
     np.savez_compressed(out / 'cameras.npz', viewmats=np.array(vms, np.float32), Ks=np.array(Ks, np.float32))
-    (out / 'views.json').write_text(json.dumps({'size': SIZE, 'source': 'painted_views.py', 'views': meta}, indent=1))
+    (out / 'views.json').write_text(json.dumps({'size': SIZE, 'source': 'painted_views.py', 'stabilized': opts['stabilize'],
+                                                'views': meta}, indent=1))
     print('wrote', len(meta), 'views ->', out)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 3 or sys.argv[1] not in ('frame', 'render', 'paint', 'split', 'data'):
+    if len(sys.argv) < 3 or sys.argv[1] not in ('frame', 'render', 'project', 'paint', 'split', 'data'):
         raise SystemExit(__doc__)
     cmd, c = sys.argv[1], character(sys.argv[2])
-    {'frame': lambda: cmd_frame(c), 'render': lambda: cmd_render(c, sys.argv[3:]), 'paint': lambda: cmd_paint(c, sys.argv[3:]),
-     'split': lambda: cmd_split(c), 'data': lambda: cmd_data(c, (sys.argv[3:] or [''])[0])}[cmd]()
+    {'frame': lambda: cmd_frame(c), 'render': lambda: cmd_render(c, sys.argv[3:]),
+     'project': lambda: cmd_project(c, sys.argv[3:]), 'paint': lambda: cmd_paint(c, sys.argv[3:]),
+     'split': lambda: cmd_split(c), 'data': lambda: cmd_data(c, sys.argv[3:])}[cmd]()

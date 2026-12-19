@@ -1,0 +1,1065 @@
+#!/usr/bin/env python3
+"""Body-mesh accent partitioning, 2K multi-view texture baking, and mipmapped mesh rasterizer
+for Selective Hybrid (PBR Mesh Body + Targeted BBSplat Accents) (asset-studio #11893).
+
+Handles BOTH:
+  - Multi-primitive UV'd Parahuman GLBs (`synthetic-gt`: packs per-material UVs into a clean
+    guttered atlas and separates `hair/*` primitives as BBSplat accents over the real inner scalp).
+  - Monolithic UV-less Meshy GLBs (`454`, `npc-022`: unwraps clean non-overlapping UVs via
+    headless Blender Smart UV Project with a pure-NumPy box-chart fallback, partitions hair /
+    fur-mantle / cloak-hem accents by 3D anatomical zone, and recesses accent vertices slightly
+    on the opaque backing mesh so outer BBSplat cards composite cleanly with zero pinholes).
+
+All baked textures are projected STRICTLY from the supplied training views (never reading embedded
+GT textures from `scaffold.glb`) so benchmark evaluations on `synthetic-gt-jittered` remain 100%
+non-circular and apples-to-apples against Full-Body BBSplat and 3DGS.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy import ndimage
+
+
+ACCENT_MAT_KEYWORDS = ("hair", "fur", "feather", "mane", "beard", "fluff", "plume", "fringe", "tail")
+
+
+def _srgb_to_linear(x: np.ndarray) -> np.ndarray:
+    x = np.clip(np.asarray(x, dtype=np.float32), 0.0, 1.0)
+    return np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4)).astype(np.float32)
+
+
+def _linear_to_srgb(x: np.ndarray) -> np.ndarray:
+    x = np.clip(np.asarray(x, dtype=np.float32), 0.0, 1.0)
+    return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(np.maximum(x, 1e-12), 1.0 / 2.4) - 0.055).astype(
+        np.float32
+    )
+
+
+def _clean_view_rim(rgba: np.ndarray, erode_px: int = 2, alpha_thresh: int = 96):
+    arr = np.asarray(rgba, dtype=np.uint8)
+    alpha = arr[..., 3]
+    solid = alpha > int(alpha_thresh)
+    if not np.any(solid):
+        return np.zeros((arr.shape[0], arr.shape[1], 3), dtype=np.float32), solid, np.zeros(alpha.shape, dtype=np.float32)
+    clean = ndimage.binary_erosion(solid, iterations=int(erode_px)) if erode_px > 0 else solid
+    if not np.any(clean):
+        clean = solid
+    dist_in = ndimage.distance_transform_edt(solid).astype(np.float32)
+    rgb = arr[..., :3].copy()
+    replace = ~clean
+    if np.any(replace):
+        _, donor = ndimage.distance_transform_edt(~clean, return_indices=True)
+        rgb[replace] = arr[donor[0][replace], donor[1][replace], :3]
+    return _srgb_to_linear(rgb.astype(np.float32) / 255.0), solid, dist_in
+
+
+def _bilinear_px(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    h, w = img.shape[0], img.shape[1]
+    fx = np.clip(x, 0.0, max(w - 1.001, 0.0))
+    fy = np.clip(y, 0.0, max(h - 1.001, 0.0))
+    x0 = fx.astype(np.int32)
+    y0 = fy.astype(np.int32)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    tx = (fx - x0)[..., None]
+    ty = (fy - y0)[..., None]
+    return (
+        (img[y0, x0] * (1.0 - tx) + img[y0, x1] * tx) * (1.0 - ty)
+        + (img[y1, x0] * (1.0 - tx) + img[y1, x1] * tx) * ty
+    )
+
+
+def vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
+    p64 = np.asarray(V, dtype=np.float64)
+    f64 = np.asarray(F, dtype=np.int64)
+    fn = np.cross(p64[f64[:, 1]] - p64[f64[:, 0]], p64[f64[:, 2]] - p64[f64[:, 0]])
+    n = np.zeros_like(p64)
+    for k in range(3):
+        np.add.at(n, f64[:, k], fn)
+    return (n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)).astype(np.float32)
+
+
+# ── 1. Multi-primitive GLB loader (pure NumPy + struct) ──────────────────────
+
+def read_glb_geometry(glb_path: Path, transform_json: Optional[Path] = None) -> Dict[str, Any]:
+    """Read vertices, normals, faces, TEXCOORD_0, material IDs & names from any GLB in bake frame."""
+    raw = Path(glb_path).read_bytes()
+    jlen = struct.unpack_from("<I", raw, 12)[0]
+    g = json.loads(raw[20 : 20 + jlen])
+    boff = 20 + jlen + 8
+    blob = raw[boff:]
+
+    comp_dt = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+    type_cnt = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+    def acc(i: int) -> np.ndarray:
+        a = g["accessors"][i]
+        bv = g["bufferViews"][a["bufferView"]]
+        dt = comp_dt[a["componentType"]]
+        k = type_cnt[a["type"]]
+        off = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
+        stride = bv.get("byteStride")
+        n = a["count"]
+        item_sz = np.dtype(dt).itemsize * k
+        if stride and stride != item_sz:
+            arr = np.empty((n, k), dtype=dt)
+            for r in range(n):
+                arr[r] = np.frombuffer(blob, dtype=dt, count=k, offset=off + r * stride)
+            return arr[:, 0] if k == 1 else arr
+        arr = np.frombuffer(blob, dtype=dt, count=n * k, offset=off)
+        return arr.reshape(n, k) if k > 1 else arr
+
+    mat_names = [str(m.get("name") or f"mat_{i}") for i, m in enumerate(g.get("materials") or [])]
+    if not mat_names:
+        mat_names = ["default"]
+
+    def node_mat(nd: dict) -> np.ndarray:
+        if "matrix" in nd:
+            return np.asarray(nd["matrix"], dtype=np.float64).reshape(4, 4).T
+        M = np.eye(4, dtype=np.float64)
+        if "scale" in nd:
+            s = nd["scale"]
+            M = M @ np.diag([s[0], s[1], s[2], 1.0])
+        if "rotation" in nd:
+            x, y, z, w = nd["rotation"]
+            R = np.array([
+                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+            ], dtype=np.float64)
+            Rm = np.eye(4, dtype=np.float64)
+            Rm[:3, :3] = R
+            M = Rm @ M
+        if "translation" in nd:
+            t = nd["translation"]
+            Tm = np.eye(4, dtype=np.float64)
+            Tm[:3, 3] = t
+            M = Tm @ M
+        return M
+
+    V_all, N_all, UV_all, F_all, MID_all = [], [], [], [], []
+    has_uv = True
+    base = 0
+
+    def walk(ni: int, parent_M: np.ndarray) -> None:
+        nonlocal base, has_uv
+        nd = g["nodes"][ni]
+        M = parent_M @ node_mat(nd)
+        if "mesh" in nd:
+            skinned = "skin" in nd
+            R_n = np.linalg.inv(M[:3, :3]).T if not skinned else np.eye(3)
+            for pr in g["meshes"][nd["mesh"]]["primitives"]:
+                at = pr["attributes"]
+                v = acc(at["POSITION"]).astype(np.float64)
+                n = acc(at["NORMAL"]).astype(np.float64) if "NORMAL" in at else np.zeros_like(v)
+                if not skinned:
+                    v = v @ M[:3, :3].T + M[:3, 3]
+                    n = n @ R_n.T
+                n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+                if "TEXCOORD_0" in at:
+                    uv = acc(at["TEXCOORD_0"]).astype(np.float64)
+                else:
+                    has_uv = False
+                    uv = np.zeros((len(v), 2), dtype=np.float64)
+                f = (
+                    acc(pr["indices"]).astype(np.int64).reshape(-1, 3) + base
+                    if "indices" in pr
+                    else np.arange(len(v), dtype=np.int64).reshape(-1, 3) + base
+                )
+                mid = int(pr.get("material", 0)) if pr.get("material") is not None else 0
+                V_all.append(v)
+                N_all.append(n)
+                UV_all.append(uv)
+                F_all.append(f)
+                MID_all.append(np.full(len(f), mid, dtype=np.int32))
+                base += len(v)
+        for ch in nd.get("children", []):
+            walk(ch, M)
+
+    for root in g["scenes"][g.get("scene", 0)]["nodes"]:
+        walk(root, np.eye(4))
+
+    V = np.concatenate(V_all, axis=0)
+    N = np.concatenate(N_all, axis=0)
+    F = np.concatenate(F_all, axis=0)
+    UV = np.concatenate(UV_all, axis=0)
+    MID = np.concatenate(MID_all, axis=0)
+
+    if transform_json is not None and Path(transform_json).exists():
+        T = json.loads(Path(transform_json).read_text())
+        s = float(T["scale"])
+        R = np.asarray(T["rotation"], dtype=np.float64)
+        t = np.asarray(T["translation"], dtype=np.float64)
+        V = s * (V @ R.T) + t[None, :]
+        N = N @ R.T
+        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+    else:
+        N = vertex_normals(V, F)
+
+    return {
+        "V": V.astype(np.float32),
+        "N": N.astype(np.float32),
+        "F": F.astype(np.int64),
+        "UV": UV.astype(np.float32),
+        "mat_ids": MID.astype(np.int32),
+        "mat_names": mat_names,
+        "has_uv": bool(has_uv),
+    }
+
+
+# ── 2. UV unwrapping & clean atlas packing ───────────────────────────────────
+
+def unwrap_glb_with_blender(glb_path: Path, out_glb: Path, angle_limit_deg: float = 82.0) -> bool:
+    """Use headless Blender Smart UV Project (after welding split verts) for crisp UV packing."""
+    blender = shutil.which("blender")
+    if not blender:
+        return False
+    out_glb.parent.mkdir(parents=True, exist_ok=True)
+    script = f"""
+import bpy, math
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath={str(glb_path)!r})
+for obj in list(bpy.context.scene.objects):
+    if obj.type == 'MESH' and len(obj.data.polygons) < 200:
+        bpy.data.objects.remove(obj, do_unlink=True)
+for obj in bpy.context.scene.objects:
+    if obj.type == 'MESH':
+        bpy.ops.object.select_all(action='DESELECT')
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        if not obj.data.uv_layers:
+            obj.data.uv_layers.new(name='UVMap')
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.remove_doubles(threshold=1e-5)
+        bpy.ops.uv.smart_project(angle_limit=math.radians({float(angle_limit_deg)}), island_margin=0.001, scale_to_bounds=True)
+        bpy.ops.object.mode_set(mode='OBJECT')
+bpy.ops.export_scene.gltf(filepath={str(out_glb)!r}, export_format='GLB', export_texcoords=True, export_normals=True)
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
+        tf.write(script)
+        py_path = Path(tf.name)
+    try:
+        res = subprocess.run([blender, "--background", "--python", str(py_path)], capture_output=True, text=True, timeout=180)
+        return res.returncode == 0 and out_glb.exists()
+    finally:
+        py_path.unlink(missing_ok=True)
+
+
+def build_box_atlas_uvs(V: np.ndarray, F: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pure-NumPy fallback 6-face orthographic box-chart UV unwrapper (split per-triangle vertices).
+
+    Zero overlap between front/back/left/right/top/bottom charts — guarantees tests & headless runs
+    always succeed even without Blender.
+    """
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-9)
+    abs_n = np.abs(fn)
+    dom = np.argmax(abs_n, axis=1)  # 0=x, 1=y, 2=z
+    sign = np.where(fn[np.arange(len(fn)), dom] >= 0, 0, 1)
+    chart = dom * 2 + sign  # 0..5 -> pack into 3x2 grid
+
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    span = np.maximum(hi - lo, 1e-4)
+    vn = (V - lo[None, :]) / span[None, :]
+
+    # Split vertices per triangle corner so chart seams never stretch
+    new_V = V[F.reshape(-1)].astype(np.float32)
+    new_F = np.arange(len(new_V), dtype=np.int64).reshape(-1, 3)
+    uv = np.zeros((len(new_V), 2), dtype=np.float32)
+    margin = 0.03
+
+    for ch in range(6):
+        mask = chart == ch
+        if not np.any(mask):
+            continue
+        tri_idx = np.flatnonzero(mask)
+        corners = (tri_idx[:, None] * 3 + np.arange(3)[None, :]).reshape(-1)
+        pts = vn[F[tri_idx].reshape(-1)]
+        if ch in (0, 1):      # +/-X -> (z, y)
+            lu, lv = pts[:, 2], 1.0 - pts[:, 1]
+        elif ch in (2, 3):    # +/-Y -> (x, z)
+            lu, lv = pts[:, 0], pts[:, 2]
+        else:                 # +/-Z -> (x, y)
+            lu, lv = pts[:, 0], 1.0 - pts[:, 1]
+        col, row = ch % 3, ch // 3
+        uv[corners, 0] = (col + margin + (1.0 - 2.0 * margin) * np.clip(lu, 0.0, 1.0)) / 3.0
+        uv[corners, 1] = (row + margin + (1.0 - 2.0 * margin) * np.clip(lv, 0.0, 1.0)) / 2.0
+
+    return new_V, new_F, uv
+
+
+def pack_multimaterial_uvs(
+    V: np.ndarray,
+    N: np.ndarray,
+    F: np.ndarray,
+    UV: np.ndarray,
+    mat_ids: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Pack multi-material overlapping [0,1]^2 UVs into one clean non-overlapping tiled atlas."""
+    uniq = sorted(int(m) for m in np.unique(mat_ids))
+    if len(uniq) <= 1:
+        u = np.where((UV[:, 0] >= 0.0) & (UV[:, 0] <= 1.0), UV[:, 0], np.mod(UV[:, 0], 1.0))
+        v = np.where((UV[:, 1] >= 0.0) & (UV[:, 1] <= 1.0), UV[:, 1], np.mod(UV[:, 1], 1.0))
+        return V.copy(), N.copy(), F.copy(), np.stack([u, v], axis=-1).astype(np.float32)
+
+    # Give `skin` (index 0 when present) 2x2 tiles or equal grid cleanly with 2% tile gutter
+    cols = int(math.ceil(math.sqrt(len(uniq))))
+    rows = int(math.ceil(len(uniq) / cols))
+    margin = 0.02
+
+    V_out, N_out, F_out, UV_out = [], [], [], []
+    base = 0
+    for slot, mid in enumerate(uniq):
+        fm = F[mat_ids == mid]
+        used_v, inv = np.unique(fm.reshape(-1), return_inverse=True)
+        sub_V = V[used_v]
+        sub_N = N[used_v]
+        sub_UV = UV[used_v].copy()
+        u = np.where((sub_UV[:, 0] >= 0.0) & (sub_UV[:, 0] <= 1.0), sub_UV[:, 0], np.mod(sub_UV[:, 0], 1.0))
+        v = np.where((sub_UV[:, 1] >= 0.0) & (sub_UV[:, 1] <= 1.0), sub_UV[:, 1], np.mod(sub_UV[:, 1], 1.0))
+        c, r = slot % cols, slot // cols
+        packed_u = (c + margin + (1.0 - 2.0 * margin) * u) / float(cols)
+        packed_v = (r + margin + (1.0 - 2.0 * margin) * v) / float(rows)
+        V_out.append(sub_V)
+        N_out.append(sub_N)
+        UV_out.append(np.stack([packed_u, packed_v], axis=-1).astype(np.float32))
+        F_out.append(inv.reshape(-1, 3).astype(np.int64) + base)
+        base += len(used_v)
+
+    return (
+        np.concatenate(V_out, axis=0),
+        np.concatenate(N_out, axis=0),
+        np.concatenate(F_out, axis=0),
+        np.concatenate(UV_out, axis=0),
+    )
+
+
+# ── 3. Principled Body vs Accent Partitioning ────────────────────────────────
+
+def partition_body_and_accent(
+    V: np.ndarray,
+    F: np.ndarray,
+    N: np.ndarray,
+    mat_ids: np.ndarray,
+    mat_names: Sequence[str],
+    *,
+    preset: str = "auto",
+) -> Tuple[np.ndarray, str, Dict[str, Any]]:
+    """Partition scaffold triangles into solid PBR body vs targeted BBSplat accents.
+
+    Returns:
+        accent_tri_mask: (len(F),) bool mask (True = targeted BBSplat accent, False = opaque body mesh).
+        recess_mode:     'drop' (Parahuman multi-primitive with real inner scalp) or
+                         'recess' (monolithic Meshy shell: recess accent verts inward by 5mm).
+        info:            summary dict.
+    """
+    n_tris = len(F)
+    mat_accent = np.zeros(n_tris, dtype=bool)
+    matched_mats: List[str] = []
+    if len(mat_names) > 1:
+        for mid, mname in enumerate(mat_names):
+            low = mname.lower()
+            if any(kw in low for kw in ACCENT_MAT_KEYWORDS):
+                mat_accent |= mat_ids == mid
+                matched_mats.append(mname)
+
+    if preset == "material" or (preset == "auto" and mat_accent.any()):
+        return mat_accent, "drop", {
+            "mode": "material",
+            "matched_materials": matched_mats,
+            "accent_tri_frac": round(float(mat_accent.mean()), 4),
+            "accent_tris": int(mat_accent.sum()),
+            "body_tris": int((~mat_accent).sum()),
+        }
+
+    # Geometric anatomical zone partition for monolithic UV-less Meshy scaffolds
+    centers = V[F].mean(axis=1)  # [T, 3]
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    H = max(float(hi[1] - lo[1]), 1e-3)
+    yn = (centers[:, 1] - lo[1]) / H
+    cx = float(0.5 * (lo[0] + hi[0]))
+    cz = float(0.5 * (lo[2] + hi[2]))
+    dx = centers[:, 0] - cx
+    dz = centers[:, 2] - cz
+    r_xz = np.sqrt(dx * dx + dz * dz)
+
+    # Locate head front Z reference from top 15% vertices
+    head_v = V[(V[:, 1] - lo[1]) / H > 0.85]
+    z_head_mid = float(np.median(head_v[:, 2])) if len(head_v) else cz
+    z_head_max = float(np.percentile(head_v[:, 2], 96)) if len(head_v) else cz + 0.06 * H
+    z_face_cut = z_head_mid + 0.20 * (z_head_max - z_head_mid)
+
+    # Protected crisp-face front window (eyes, brows, nose, mouth stay on crisp 2K body mesh!)
+    is_face_front = (
+        (yn >= 0.855)
+        & (yn <= 0.942)
+        & (centers[:, 2] >= z_face_cut)
+        & (np.abs(dx) <= 0.062 * H)
+    )
+
+    if preset in ("knight-fur-cloak", "fur-cloak", "npc-022"):
+        # Wavy hair crown/back + thick russet fur shoulder mantle + ragged lower dark-red cloak hem
+        hair = (yn >= 0.940) | ((yn >= 0.875) & (r_xz <= 0.11 * H) & (~is_face_front))
+        fur_front = (yn >= 0.760) & (yn <= 0.868) & (r_xz >= 0.110 * H)
+        fur_back = (yn >= 0.715) & (yn <= 0.868) & (centers[:, 2] < z_head_mid - 0.015 * H)
+        cloak_hem = (yn >= 0.125) & (yn <= 0.345) & (centers[:, 2] < cz - 0.042 * H)
+        accent = (hair | fur_front | fur_back | cloak_hem) & (~is_face_front)
+        used = "knight-fur-cloak"
+    else:
+        # Default humanoid hair + low ponytail (tight around head/neck) + outer flared skirt/tunic hem
+        hair = (yn >= 0.935) | ((yn >= 0.848) & (r_xz <= 0.115 * H) & ((centers[:, 2] < z_face_cut) | (yn >= 0.885)))
+        hem = (yn >= 0.145) & (yn <= 0.215) & (r_xz >= 0.115 * H)
+        accent = (hair | hem) & (~is_face_front)
+        used = "hair-and-hem"
+
+    return accent, "recess", {
+        "mode": "zone",
+        "preset": used,
+        "accent_tri_frac": round(float(accent.mean()), 4),
+        "accent_tris": int(accent.sum()),
+        "body_tris": int((~accent).sum()),
+    }
+
+
+# ── 4. 2K Multi-View Body Texture Baker ──────────────────────────────────────
+
+def _rasterize_uv_geometry(
+    V: np.ndarray,
+    N: np.ndarray,
+    F: np.ndarray,
+    UV: np.ndarray,
+    tex_size: int = 2048,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rasterize mesh triangles into (tex_size, tex_size) world position & normal UV maps."""
+    S = int(tex_size)
+    world_pos = np.zeros((S, S, 3), dtype=np.float32)
+    world_nrm = np.zeros((S, S, 3), dtype=np.float32)
+    valid = np.zeros((S, S), dtype=bool)
+
+    u = np.clip(UV[:, 0], 0.0, 1.0) * (S - 1.0)
+    v = np.clip(UV[:, 1], 0.0, 1.0) * (S - 1.0)
+
+    u0, v0 = u[F[:, 0]], v[F[:, 0]]
+    u1, v1 = u[F[:, 1]], v[F[:, 1]]
+    u2, v2 = u[F[:, 2]], v[F[:, 2]]
+    p0, p1, p2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    n0, n1, n2 = N[F[:, 0]], N[F[:, 1]], N[F[:, 2]]
+
+    den = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2)
+    min_x = np.maximum(0, np.floor(np.minimum(np.minimum(u0, u1), u2)).astype(np.int32))
+    max_x = np.minimum(S - 1, np.ceil(np.maximum(np.maximum(u0, u1), u2)).astype(np.int32))
+    min_y = np.maximum(0, np.floor(np.minimum(np.minimum(v0, v1), v2)).astype(np.int32))
+    max_y = np.minimum(S - 1, np.ceil(np.maximum(np.maximum(v0, v1), v2)).astype(np.int32))
+
+    for t in range(len(F)):
+        d = float(den[t])
+        if abs(d) < 1e-8:
+            continue
+        x0, x1 = int(min_x[t]), int(max_x[t])
+        y0, y1 = int(min_y[t]), int(max_y[t])
+        if x1 < x0 or y1 < y0:
+            continue
+        xs = np.arange(x0, x1 + 1, dtype=np.float32)
+        ys = np.arange(y0, y1 + 1, dtype=np.float32)
+        gx, gy = np.meshgrid(xs, ys)
+        w0 = ((v1[t] - v2[t]) * (gx - u2[t]) + (u2[t] - u1[t]) * (gy - v2[t])) / d
+        w1 = ((v2[t] - v0[t]) * (gx - u2[t]) + (u0[t] - u2[t]) * (gy - v2[t])) / d
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -0.02) & (w1 >= -0.02) & (w2 >= -0.02)
+        if not np.any(inside):
+            continue
+        iy, ix = np.nonzero(inside)
+        cw0 = np.clip(w0[iy, ix], 0.0, 1.0)
+        cw1 = np.clip(w1[iy, ix], 0.0, 1.0)
+        cw2 = np.clip(w2[iy, ix], 0.0, 1.0)
+        cs = np.maximum(cw0 + cw1 + cw2, 1e-6)
+        cw0, cw1, cw2 = (cw0 / cs)[:, None], (cw1 / cs)[:, None], (cw2 / cs)[:, None]
+        pos = cw0 * p0[t] + cw1 * p1[t] + cw2 * p2[t]
+        nrm = cw0 * n0[t] + cw1 * n1[t] + cw2 * n2[t]
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-6)
+        world_pos[y0 + iy, x0 + ix] = pos
+        world_nrm[y0 + iy, x0 + ix] = nrm
+        valid[y0 + iy, x0 + ix] = True
+
+    return world_pos, world_nrm, valid
+
+
+def bake_body_albedo_atlas(
+    body_V: np.ndarray,
+    body_F: np.ndarray,
+    body_N: np.ndarray,
+    body_UV: np.ndarray,
+    full_V: np.ndarray,
+    full_F: np.ndarray,
+    train_views: Sequence[Dict[str, Any]],
+    *,
+    tex_size: int = 2048,
+    body_blend_power: float = 48.0,
+    face_blend_power: float = 14.0,
+    bleed_px: int = 12,
+    vis_tol_frac: float = 0.0025,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """Bake a crisp 2K multi-view albedo atlas strictly from training views via Open3D ray-visibility."""
+    import open3d as o3d
+
+    # Visibility scene uses the FULL scaffold so occlusion matches training renders accurately
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(
+        o3d.core.Tensor(np.asarray(full_V, dtype=np.float32)),
+        o3d.core.Tensor(np.asarray(full_F, dtype=np.uint32)),
+    )
+
+    world_pos, world_nrm, valid = _rasterize_uv_geometry(body_V, body_N, body_F, body_UV, tex_size=tex_size)
+    vy, vx = np.nonzero(valid)
+    pts = world_pos[vy, vx].astype(np.float64)
+    nrm = world_nrm[vy, vx].astype(np.float64)
+    n_tex = len(vy)
+
+    lo, hi = full_V.min(axis=0), full_V.max(axis=0)
+    H = max(float(hi[1] - lo[1]), 1e-3)
+    head_y_lo = float(hi[1] - 0.18 * H)
+    head_y_hi = float(hi[1] - 0.11 * H)
+    t_head = np.clip((pts[:, 1] - head_y_lo) / max(head_y_hi - head_y_lo, 1e-4), 0.0, 1.0)
+    power = (body_blend_power * (1.0 - t_head) + face_blend_power * t_head).astype(np.float32)
+
+    rgb_sum = np.zeros((n_tex, 3), dtype=np.float64)
+    w_sum = np.zeros(n_tex, dtype=np.float64)
+    # Chunked shadow rays to keep peak memory tiny even at 2048^2
+    chunk = 200_000
+
+    for view in train_views:
+        lin_rgb, solid, dist_in = _clean_view_rim(view["rgba"], erode_px=2)
+        vh, vw = lin_rgb.shape[:2]
+        vm = np.asarray(view["viewmat"], dtype=np.float64)
+        Km = np.asarray(view["K"], dtype=np.float64)
+        R, t = vm[:3, :3], vm[:3, 3]
+        cam_pos = -R.T @ t
+
+        # Give close-up face/upper views extra weight where they have higher pixel density
+        v_name = str(view.get("name", "")).lower()
+        v_weight = 2.0 if any(k in v_name for k in ("face", "head", "upper")) else 1.0
+
+        to_cam = cam_pos[None, :] - pts
+        dist = np.linalg.norm(to_cam, axis=1)
+        v_dir = to_cam / np.maximum(dist[:, None], 1e-9)
+        cos_ang = (nrm * v_dir).sum(axis=1)
+        p_cam = pts @ R.T + t[None, :]
+        z = p_cam[:, 2]
+
+        ok = (cos_ang > 0.22) & (z > 1e-4)
+        if not np.any(ok):
+            continue
+        idx = np.flatnonzero(ok)
+        inv_z = 1.0 / z[idx]
+        ux = Km[0, 0] * p_cam[idx, 0] * inv_z + Km[0, 2] - 0.5
+        uy = Km[1, 1] * p_cam[idx, 1] * inv_z + Km[1, 2] - 0.5
+        in_b = (ux >= 1.5) & (ux <= vw - 2.5) & (uy >= 1.5) & (uy <= vh - 2.5)
+        if not np.any(in_b):
+            continue
+        idx, ux, uy = idx[in_b], ux[in_b], uy[in_b]
+
+        ix = np.clip(np.rint(ux).astype(np.int32), 0, vw - 1)
+        iy = np.clip(np.rint(uy).astype(np.int32), 0, vh - 1)
+        din = dist_in[iy, ix]
+        fg = solid[iy, ix] & (din >= 2.0)
+        if not np.any(fg):
+            continue
+        idx, ux, uy, din = idx[fg], ux[fg], uy[fg], din[fg]
+
+        # Open3D ray-cast visibility in chunks (tight tolerance prevents cloth/eyelid bleed!)
+        vis = np.zeros(len(idx), dtype=bool)
+        tol = float(vis_tol_frac) * H
+        for s0 in range(0, len(idx), chunk):
+            s1 = min(len(idx), s0 + chunk)
+            sub_idx = idx[s0:s1]
+            r_dir = (pts[sub_idx] - cam_pos[None, :]) / np.maximum(dist[sub_idx, None], 1e-9)
+            orig = np.broadcast_to(cam_pos.astype(np.float32), (len(sub_idx), 3))
+            rays = np.concatenate([orig, r_dir.astype(np.float32)], axis=1)
+            th = scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy()
+            vis[s0:s1] = np.isfinite(th) & (th >= dist[sub_idx] - tol)
+
+        if not np.any(vis):
+            continue
+        idx, ux, uy, din = idx[vis], ux[vis], uy[vis], din[vis]
+        col = _bilinear_px(lin_rgb, ux, uy)
+        # Sharp view weighting (scaled by focal/distance pixel density)
+        px_density = float(Km[0, 0] / max(float(np.median(dist[idx])), 0.2)) / 2000.0
+        edge_w = np.clip((din - 2.0) / 5.0, 0.15, 1.0)
+        w = v_weight * max(px_density, 0.5) * np.power(np.maximum(cos_ang[idx], 1e-4), power[idx]) * edge_w
+        rgb_sum[idx] += col * w[:, None]
+        w_sum[idx] += w
+
+    seen = w_sum > 1e-8
+    atlas_lin = np.zeros((tex_size, tex_size, 3), dtype=np.float32)
+    seen_map = np.zeros((tex_size, tex_size), dtype=bool)
+    if np.any(seen):
+        atlas_lin[vy[seen], vx[seen]] = (rgb_sum[seen] / w_sum[seen, None]).astype(np.float32)
+        seen_map[vy[seen], vx[seen]] = True
+
+    # Seamless unseen-texel fill + UV island gutter bleed (critical for clean hardware/software mipmaps!)
+    if np.any(seen_map):
+        _, donor = ndimage.distance_transform_edt(~seen_map, return_indices=True)
+        unseen_valid = valid & (~seen_map)
+        if np.any(unseen_valid):
+            atlas_lin[unseen_valid] = atlas_lin[donor[0][unseen_valid], donor[1][unseen_valid]] * 0.92
+        gutter = (~valid)
+        if bleed_px > 0:
+            dist_out = ndimage.distance_transform_edt(~valid)
+            gutter = (~valid) & (dist_out <= float(bleed_px))
+        if np.any(gutter):
+            # Pull from nearest valid texel (after unseen fill)
+            _, g_donor = ndimage.distance_transform_edt(~valid, return_indices=True)
+            atlas_lin[gutter] = atlas_lin[g_donor[0][gutter], g_donor[1][gutter]]
+
+    atlas_u8 = np.clip(np.rint(_linear_to_srgb(atlas_lin) * 255.0), 0, 255).astype(np.uint8)
+    stats = {
+        "tex_size": int(tex_size),
+        "valid_texels": int(n_tex),
+        "seen_frac": round(float(seen.mean()), 4) if n_tex else 0.0,
+        "views_baked": int(len(train_views)),
+    }
+    return atlas_u8, stats
+
+
+# ── 5. Accent point seeding & full bundle preparation ────────────────────────
+
+def _sample_accent_points(
+    V: np.ndarray,
+    F: np.ndarray,
+    N: np.ndarray,
+    accent_tri_mask: np.ndarray,
+    train_views: Sequence[Dict[str, Any]],
+    count: int = 8192,
+    seed: int = 0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Sample dense initial 3D points + average training RGB strictly on the accent surface."""
+    import open3d as o3d
+
+    af = F[accent_tri_mask]
+    if len(af) == 0:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.float32)
+
+    p64 = V.astype(np.float64)
+    v0, v1, v2 = p64[af[:, 0]], p64[af[:, 1]], p64[af[:, 2]]
+    areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
+    probs = areas / max(float(areas.sum()), 1e-12)
+    rng = np.random.default_rng(seed)
+    ti = rng.choice(len(af), size=count, replace=True, p=probs)
+    r1 = np.sqrt(rng.random(count))
+    r2 = rng.random(count)
+    b0, b1, b2 = 1.0 - r1, r1 * (1.0 - r2), r1 * r2
+    tri = af[ti]
+    pts = (b0[:, None] * p64[tri[:, 0]] + b1[:, None] * p64[tri[:, 1]] + b2[:, None] * p64[tri[:, 2]]).astype(np.float32)
+    nrm = (b0[:, None] * N[tri[:, 0]] + b1[:, None] * N[tri[:, 1]] + b2[:, None] * N[tri[:, 2]]).astype(np.float32)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.core.Tensor(V.astype(np.float32)), o3d.core.Tensor(F.astype(np.uint32)))
+    H = max(float(V[:, 1].max() - V[:, 1].min()), 1e-3)
+
+    rgb_sum = np.zeros((count, 3), dtype=np.float64)
+    w_sum = np.zeros(count, dtype=np.float64)
+    for view in train_views[::2]:  # fast stride-2 color init across all angles
+        lin_rgb, solid, _ = _clean_view_rim(view["rgba"], erode_px=1)
+        vh, vw = lin_rgb.shape[:2]
+        vm = np.asarray(view["viewmat"], dtype=np.float64)
+        Km = np.asarray(view["K"], dtype=np.float64)
+        R, t = vm[:3, :3], vm[:3, 3]
+        cam_pos = -R.T @ t
+        to_cam = cam_pos[None, :] - pts
+        dist = np.linalg.norm(to_cam, axis=1)
+        cos_ang = (nrm * (to_cam / np.maximum(dist[:, None], 1e-9))).sum(axis=1)
+        p_cam = pts @ R.T + t[None, :]
+        ok = (cos_ang > 0.1) & (p_cam[:, 2] > 1e-4)
+        if not np.any(ok):
+            continue
+        idx = np.flatnonzero(ok)
+        ux = Km[0, 0] * p_cam[idx, 0] / p_cam[idx, 2] + Km[0, 2] - 0.5
+        uy = Km[1, 1] * p_cam[idx, 1] / p_cam[idx, 2] + Km[1, 2] - 0.5
+        in_b = (ux >= 1) & (ux <= vw - 2) & (uy >= 1) & (uy <= vh - 2)
+        idx, ux, uy = idx[in_b], ux[in_b], uy[in_b]
+        if len(idx) == 0:
+            continue
+        r_dir = (pts[idx] - cam_pos[None, :]) / np.maximum(dist[idx, None], 1e-9)
+        orig = np.broadcast_to(cam_pos.astype(np.float32), (len(idx), 3))
+        th = scene.cast_rays(o3d.core.Tensor(np.concatenate([orig, r_dir.astype(np.float32)], axis=1)))["t_hit"].numpy()
+        vis = np.isfinite(th) & (th >= dist[idx] - 0.015 * H)
+        idx, ux, uy = idx[vis], ux[vis], uy[vis]
+        if len(idx) == 0:
+            continue
+        ix = np.clip(np.rint(ux).astype(np.int32), 0, vw - 1)
+        iy = np.clip(np.rint(uy).astype(np.int32), 0, vh - 1)
+        fg = solid[iy, ix]
+        idx, ux, uy = idx[fg], ux[fg], uy[fg]
+        if len(idx) == 0:
+            continue
+        col = _linear_to_srgb(_bilinear_px(lin_rgb, ux, uy))
+        w = np.maximum(cos_ang[idx], 0.1)
+        rgb_sum[idx] += col * w[:, None]
+        w_sum[idx] += w
+
+    cols = np.full((count, 3), 0.35, dtype=np.float32)
+    seen = w_sum > 1e-6
+    if np.any(seen):
+        cols[seen] = np.clip(rgb_sum[seen] / w_sum[seen, None], 0.0, 1.0).astype(np.float32)
+    return pts, cols
+
+
+def render_partition_preview(
+    V: np.ndarray,
+    F: np.ndarray,
+    N: np.ndarray,
+    accent_tri_mask: np.ndarray,
+    out_path: Path,
+    size: int = 384,
+) -> None:
+    """Save 4-angle (0/90/180/270) preview showing PBR body (steel-blue) vs BBSplat accents (amber-orange)."""
+    import open3d as o3d
+
+    suite = Path(__file__).resolve().parents[2] / "gsplat_suite/painted"
+    if str(suite) not in sys.path:
+        sys.path.insert(0, str(suite))
+    import painted_views as PV
+
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.core.Tensor(V.astype(np.float32)), o3d.core.Tensor(F.astype(np.uint32)))
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    H = max(float(hi[1] - lo[1]), 0.2)
+    body = [float(0.5 * (lo[0] + hi[0])), float(0.5 * (lo[1] + hi[1])), float(0.5 * (lo[2] + hi[2]))]
+
+    canvas = Image.new("RGB", (size * 4, size + 26), (22, 24, 30))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((8, 6), f"Selective Hybrid Partition | Blue=Opaque PBR Mesh | Orange=BBSplat Accents ({accent_tri_mask.mean()*100:.1f}% tris)", fill=(235, 235, 240))
+
+    for idx, az in enumerate((0, 90, 180, 270)):
+        vm, K = PV.camera(az, 4.0, 2.55 * H, 27.0, body, size=size)
+        R, t = vm[:3, :3].astype(np.float64), vm[:3, 3].astype(np.float64)
+        cam_pos = -R.T @ t
+        u = np.arange(size, dtype=np.float64) + 0.5
+        x = (u - K[0, 2]) / K[0, 0]
+        y = (u - K[1, 2]) / K[1, 1]
+        d = np.stack(np.broadcast_arrays(x[None, :], y[:, None], np.ones((size, size))), axis=-1) @ R
+        d /= np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-9)
+        rays = np.concatenate([np.broadcast_to(cam_pos, d.shape), d], axis=-1).astype(np.float32)
+        ans = scene.cast_rays(o3d.core.Tensor(rays))
+        hit = np.isfinite(ans["t_hit"].numpy())
+        pid = ans["primitive_ids"].numpy()
+        uv = ans["primitive_uvs"].numpy()
+        img = np.full((size, size, 3), 36, dtype=np.uint8)
+        if np.any(hit):
+            hy, hx = np.nonzero(hit)
+            pids = pid[hy, hx]
+            tri = F[pids]
+            b = np.stack([1.0 - uv[hy, hx, 0] - uv[hy, hx, 1], uv[hy, hx, 0], uv[hy, hx, 1]], axis=-1)
+            nn = (N[tri] * b[..., None]).sum(axis=1)
+            nn /= np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9)
+            shade = np.clip(0.42 + 0.58 * np.abs((nn * d[hy, hx]).sum(axis=1)), 0.25, 1.0)
+            is_acc = accent_tri_mask[pids]
+            col = np.where(is_acc[:, None], np.array([[240, 130, 45]], np.float32), np.array([[75, 135, 205]], np.float32))
+            img[hy, hx] = np.clip(col * shade[:, None], 0, 255).astype(np.uint8)
+        canvas.paste(Image.fromarray(img, "RGB"), (idx * size, 26))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_path)
+
+
+def prepare_selective_hybrid_bundle(
+    scaffold_glb: Path,
+    transform_json: Path,
+    train_data_dir: Path,
+    out_dir: Path,
+    *,
+    preset: str = "auto",
+    tex_size: int = 2048,
+    recess_frac: float = 0.0055,
+    accent_points: int = 8192,
+) -> Dict[str, Any]:
+    """Prepare complete `body_mesh.npz` + `body_albedo.png` + `partition_preview.png` for training/eval."""
+    out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    geom = read_glb_geometry(scaffold_glb, transform_json)
+    if not geom["has_uv"]:
+        unwrapped = out_dir / "scaffold_uv.glb"
+        if unwrap_glb_with_blender(scaffold_glb, unwrapped):
+            geom = read_glb_geometry(unwrapped, transform_json)
+        else:
+            bV, bF, bUV = build_box_atlas_uvs(geom["V"], geom["F"])
+            geom["V"] = bV
+            geom["F"] = bF
+            geom["N"] = vertex_normals(bV, bF)
+            geom["UV"] = bUV
+            geom["mat_ids"] = np.zeros(len(bF), dtype=np.int32)
+            geom["mat_names"] = ["box_atlas"]
+            geom["has_uv"] = True
+
+    V, N, F, UV, mat_ids, mat_names = (
+        geom["V"], geom["N"], geom["F"], geom["UV"], geom["mat_ids"], geom["mat_names"]
+    )
+    accent_tri_mask, recess_mode, part_info = partition_body_and_accent(V, F, N, mat_ids, mat_names, preset=preset)
+    render_partition_preview(V, F, N, accent_tri_mask, out_dir / "partition_preview.png")
+
+    # Build opaque body mesh (drop accent primitives on Parahuman; recess accent verts inward on Meshy)
+    H = max(float(V[:, 1].max() - V[:, 1].min()), 1e-3)
+    if recess_mode == "drop":
+        body_mask = ~accent_tri_mask
+        bF_raw = F[body_mask]
+        bMID = mat_ids[body_mask]
+        bV, bN, bF, bUV = pack_multimaterial_uvs(V, N, bF_raw, UV, bMID)
+    else:
+        # Recess vertices belonging purely to accent triangles inward by recess_frac * H
+        body_v = np.unique(F[~accent_tri_mask].reshape(-1))
+        acc_v = np.unique(F[accent_tri_mask].reshape(-1))
+        only_acc = np.setdiff1d(acc_v, body_v, assume_unique=True)
+        bV_src = V.copy()
+        if len(only_acc):
+            bV_src[only_acc] = bV_src[only_acc] - N[only_acc] * float(recess_frac * H)
+        bV, bN, bF, bUV = pack_multimaterial_uvs(bV_src, N, F, UV, mat_ids)
+
+    # Load training views (strictly non-heldout) for multi-view albedo baking + accent color init
+    meta = json.loads((train_data_dir / "views.json").read_text())
+    cams = np.load(train_data_dir / "cameras.npz")
+    train_views = []
+    for idx, v in enumerate(meta["views"]):
+        if v.get("role", "anchor") == "heldout":
+            continue
+        arr = np.asarray(Image.open(train_data_dir / "images" / f"{idx:03d}.png").convert("RGBA"), dtype=np.uint8)
+        train_views.append({
+            "name": v.get("name", f"{idx:03d}.png"),
+            "viewmat": cams["viewmats"][idx],
+            "K": cams["Ks"][idx],
+            "rgba": arr,
+        })
+
+    vis_tol_frac = 0.0025 if recess_mode == "drop" else (float(recess_frac) + 0.003)
+    atlas_u8, bake_stats = bake_body_albedo_atlas(
+        bV, bF, bN, bUV, V, F, train_views, tex_size=tex_size, vis_tol_frac=vis_tol_frac
+    )
+    Image.fromarray(atlas_u8, "RGB").save(out_dir / "body_albedo.png")
+
+    acc_pts, acc_cols = _sample_accent_points(V, F, N, accent_tri_mask, train_views, count=accent_points, seed=0)
+
+    # Extract outer accent vertices/faces for spatial anchor clamping during BBSplat accent training
+    acc_faces = F[accent_tri_mask]
+    u_av, inv_af = np.unique(acc_faces.reshape(-1), return_inverse=True)
+    acc_V = V[u_av].astype(np.float32)
+    acc_N = N[u_av].astype(np.float32)
+    acc_F = inv_af.reshape(-1, 3).astype(np.int64)
+
+    bundle_meta = {
+        "partition": part_info,
+        "recess_mode": recess_mode,
+        "recess_frac": float(recess_frac),
+        "bake": bake_stats,
+        "body_verts": int(len(bV)),
+        "body_tris": int(len(bF)),
+        "accent_verts": int(len(acc_V)),
+        "accent_tris": int(len(acc_F)),
+        "accent_init_points": int(len(acc_pts)),
+    }
+    np.savez_compressed(
+        out_dir / "body_mesh.npz",
+        body_V=bV.astype(np.float32),
+        body_N=bN.astype(np.float32),
+        body_F=bF.astype(np.int32),
+        body_UV=bUV.astype(np.float32),
+        accent_V=acc_V,
+        accent_N=acc_N,
+        accent_F=acc_F.astype(np.int32),
+        accent_init_pts=acc_pts.astype(np.float32),
+        accent_init_cols=acc_cols.astype(np.float32),
+        meta_json=np.array(json.dumps(bundle_meta)),
+    )
+    (out_dir / "bundle_meta.json").write_text(json.dumps(bundle_meta, indent=2) + "\n")
+    return bundle_meta
+
+
+# ── 6. Mipmapped Open3D Body Mesh Renderer (matches hardware trilinear LOD) ─
+
+class MipmappedBodyRenderer:
+    """Fast Open3D CPU raycaster with true screen-space UV Jacobian trilinear mipmapping."""
+
+    def __init__(self, body_mesh_npz: Path, body_albedo_png: Path) -> None:
+        import open3d as o3d
+
+        z = np.load(body_mesh_npz, allow_pickle=False)
+        self.body_V = z["body_V"].astype(np.float32)
+        self.body_N = z["body_N"].astype(np.float32)
+        self.body_F = z["body_F"].astype(np.int64)
+        self.body_UV = z["body_UV"].astype(np.float32)
+        self.accent_V = z["accent_V"].astype(np.float32)
+        self.accent_F = z["accent_F"].astype(np.int64)
+        self.accent_init_pts = z["accent_init_pts"].astype(np.float32)
+        self.accent_init_cols = z["accent_init_cols"].astype(np.float32)
+        self.meta = json.loads(str(z["meta_json"])) if "meta_json" in z else {}
+
+        self.scene = o3d.t.geometry.RaycastingScene()
+        self.scene.add_triangles(
+            o3d.core.Tensor(self.body_V),
+            o3d.core.Tensor(self.body_F.astype(np.uint32)),
+        )
+        # Also keep a lightweight accent raycast scene for projected accent-region loss weighting
+        self.accent_scene = None
+        if len(self.accent_F) > 0:
+            self.accent_scene = o3d.t.geometry.RaycastingScene()
+            self.accent_scene.add_triangles(
+                o3d.core.Tensor(self.accent_V),
+                o3d.core.Tensor(self.accent_F.astype(np.uint32)),
+            )
+
+        # Build exact linear-space Gaussian mipmap pyramid (trilinear hardware filtering parity!)
+        base_img = Image.open(body_albedo_png).convert("RGB")
+        base_lin = _srgb_to_linear(np.asarray(base_img, dtype=np.float32) / 255.0)
+        self.tex_size = int(base_lin.shape[0])
+        self.mips: List[np.ndarray] = [base_lin]
+        cur = base_lin
+        while cur.shape[0] > 4 and cur.shape[1] > 4:
+            nh, nw = cur.shape[0] // 2, cur.shape[1] // 2
+            cur = cur[: nh * 2, : nw * 2].reshape(nh, 2, nw, 2, 3).mean(axis=(1, 3)).astype(np.float32)
+            self.mips.append(cur)
+
+    def _sample_mip_trilinear(self, u: np.ndarray, v: np.ndarray, lod: np.ndarray) -> np.ndarray:
+        """Trilinear sample from linear mip pyramid -> sRGB float32."""
+        max_lvl = len(self.mips) - 1
+        lod_c = np.clip(lod, 0.0, float(max_lvl))
+        l0 = np.floor(lod_c).astype(np.int32)
+        l1 = np.minimum(l0 + 1, max_lvl)
+        frac = (lod_c - l0).astype(np.float32)
+
+        out = np.zeros((len(u), 3), dtype=np.float32)
+        for lvl in range(len(self.mips)):
+            m0 = l0 == lvl
+            if np.any(m0):
+                mip = self.mips[lvl]
+                h, w = mip.shape[:2]
+                c = _bilinear_px(mip, u[m0] * (w - 1.0), v[m0] * (h - 1.0))
+                out[m0] += c * (1.0 - frac[m0, None])
+            m1 = l1 == lvl
+            if np.any(m1):
+                mip = self.mips[lvl]
+                h, w = mip.shape[:2]
+                c = _bilinear_px(mip, u[m1] * (w - 1.0), v[m1] * (h - 1.0))
+                out[m1] += c * frac[m1, None]
+        return _linear_to_srgb(out)
+
+    def render(
+        self,
+        viewmat: np.ndarray,
+        K: np.ndarray,
+        width: int,
+        height: int,
+        *,
+        with_accent_mask: bool = False,
+    ) -> Dict[str, np.ndarray]:
+        """Render mipmapped opaque body mesh -> (rgb, alpha, depth_cam_z, normals_w[, accent_mask])."""
+        import open3d as o3d
+
+        vm = np.asarray(viewmat, dtype=np.float64)
+        Km = np.asarray(K, dtype=np.float64)
+        R, t = vm[:3, :3], vm[:3, 3]
+        cam_pos = -R.T @ t
+
+        W, H = int(width), int(height)
+        ux = np.arange(W, dtype=np.float64) + 0.5
+        uy = np.arange(H, dtype=np.float64) + 0.5
+        x = (ux - Km[0, 2]) / Km[0, 0]
+        y = (uy - Km[1, 2]) / Km[1, 1]
+        d_cam = np.stack(np.broadcast_arrays(x[None, :], y[:, None], np.ones((H, W))), axis=-1)
+        d_cam_norm = np.linalg.norm(d_cam, axis=-1)
+        d = (d_cam / d_cam_norm[..., None]) @ R
+        rays = np.concatenate([np.broadcast_to(cam_pos, d.shape), d], axis=-1).astype(np.float32)
+
+        ans = self.scene.cast_rays(o3d.core.Tensor(rays))
+        t_hit = ans["t_hit"].numpy()
+        hit = np.isfinite(t_hit)
+        pid = ans["primitive_ids"].numpy()
+        uv_b = ans["primitive_uvs"].numpy()
+
+        rgb = np.zeros((H, W, 3), dtype=np.float32)
+        alpha = hit.astype(np.float32)
+        depth_z = np.full((H, W), 1e4, dtype=np.float32)
+        nrm_w = np.zeros((H, W, 3), dtype=np.float32)
+
+        if np.any(hit):
+            hy, hx = np.nonzero(hit)
+            tri = self.body_F[pid[hy, hx]]
+            u0 = uv_b[hy, hx, 0]
+            u1 = uv_b[hy, hx, 1]
+            b = np.stack([1.0 - u0 - u1, u0, u1], axis=-1)
+
+            # Exact camera-space Z depth (matches render_billboards depth convention!)
+            depth_z[hy, hx] = (t_hit[hy, hx] / d_cam_norm[hy, hx]).astype(np.float32)
+
+            # Outward world normals flipped toward camera ray on double-sided cloth
+            nn = (self.body_N[tri] * b[..., None]).sum(axis=1)
+            nn /= np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9)
+            nn = np.where((nn * d[hy, hx]).sum(axis=1, keepdims=True) > 0.0, -nn, nn)
+            nrm_w[hy, hx] = nn.astype(np.float32)
+
+            # UV coordinates + screen-space UV Jacobian LOD for trilinear mipmap lookup
+            uv_map = np.zeros((H, W, 2), dtype=np.float32)
+            uv_hit = (self.body_UV[tri] * b[..., None]).sum(axis=1)
+            uv_map[hy, hx] = uv_hit
+
+            du_x = np.abs(np.diff(uv_map[..., 0], axis=1, append=uv_map[:, -1:, 0]))
+            dv_x = np.abs(np.diff(uv_map[..., 1], axis=1, append=uv_map[:, -1:, 1]))
+            du_y = np.abs(np.diff(uv_map[..., 0], axis=0, append=uv_map[-1:, :, 0]))
+            dv_y = np.abs(np.diff(uv_map[..., 1], axis=0, append=uv_map[-1:, :, 1]))
+            # Ignore UV seam jumps (> 0.05 UV jump across 1 pixel) so seams stay crisp at mip 0
+            rho_x = np.where((du_x < 0.05) & (dv_x < 0.05), np.sqrt(du_x * du_x + dv_x * dv_x), 0.0)
+            rho_y = np.where((du_y < 0.05) & (dv_y < 0.05), np.sqrt(du_y * du_y + dv_y * dv_y), 0.0)
+            rho = np.maximum(rho_x, rho_y)[hy, hx] * float(self.tex_size)
+            lod = np.log2(np.maximum(rho, 1.0))
+
+            rgb[hy, hx] = self._sample_mip_trilinear(uv_hit[:, 0], uv_hit[:, 1], lod)
+
+        out: Dict[str, np.ndarray] = {
+            "rgb": rgb,
+            "alpha": alpha,
+            "depth": depth_z,
+            "normals_w": nrm_w,
+        }
+        if with_accent_mask:
+            if self.accent_scene is not None:
+                a_ans = self.accent_scene.cast_rays(o3d.core.Tensor(rays))
+                a_hit = np.isfinite(a_ans["t_hit"].numpy())
+                a_z = np.where(a_hit, a_ans["t_hit"].numpy() / d_cam_norm, 1e4)
+                # Accent visible where accent ray hits in front of (or near) opaque body mesh
+                a_vis = a_hit & (a_z <= depth_z + 0.015)
+                out["accent_mask"] = ndimage.binary_dilation(a_vis, iterations=max(4, W // 128)).astype(np.float32)
+            else:
+                out["accent_mask"] = np.zeros((H, W), dtype=np.float32)
+        return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Bake body PBR mesh + accent partition for Selective Hybrid.")
+    ap.add_argument("--scaffold", type=Path, required=True)
+    ap.add_argument("--transform", type=Path, required=True)
+    ap.add_argument("--data", type=Path, required=True, help="Training views.json + cameras.npz dir")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--preset", default="auto", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak"))
+    ap.add_argument("--tex-size", type=int, default=2048)
+    args = ap.parse_args()
+
+    meta = prepare_selective_hybrid_bundle(
+        args.scaffold, args.transform, args.data, args.out, preset=args.preset, tex_size=args.tex_size
+    )
+    print("BODY_BUNDLE_OK", json.dumps(meta))
+
+
+if __name__ == "__main__":
+    main()
