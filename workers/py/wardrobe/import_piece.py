@@ -394,11 +394,31 @@ def main():
     bpy.ops.mesh.delete_loose()
     bpy.ops.object.mode_set(mode="OBJECT")
 
-    if not args.no_remesh:
-        # Scale voxel size relative to mesh largest extent so it's scale-invariant
+    # Check whether --no-remesh input has heavy non-manifold / internal web geometry (common in
+    # raw Hunyuan3D marching-cubes meshes) that causes Blender's COLLAPSE decimate to either stall
+    # or crumple thin shells. When detected, run a thin Solidify + fine watertight Voxel Remesh so
+    # razor-thin cloth walls stay solid (no swiss-cheese holes) while hollow openings survive.
+    raw_non_manifold = False
+    if args.no_remesh:
+        bpy.ops.object.mode_set(mode="EDIT")
+        bm_nm = bmesh.from_edit_mesh(lo.data)
+        nm_edges = sum(1 for e in bm_nm.edges if not e.is_manifold and not e.is_boundary)
+        total_edges = max(1, len(bm_nm.edges))
+        raw_non_manifold = (nm_edges / total_edges) > 0.003
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+    if not args.no_remesh or raw_non_manifold:
+        # Scale solidify & voxel size relative to mesh largest extent so it's scale-invariant
         dims = lo.dimensions
         max_dim = max(float(dims.x), float(dims.y), float(dims.z), 1e-3)
-        eff_voxel = voxel_size * max_dim
+        if raw_non_manifold:
+            sol = lo.modifiers.new(name="ThinShellSolidify", type="SOLIDIFY")
+            sol.thickness = 0.014 * max_dim
+            sol.offset = 0.0
+            bpy.ops.object.modifier_apply(modifier=sol.name)
+            eff_voxel = 0.0045 * max_dim
+        else:
+            eff_voxel = voxel_size * max_dim
         rm = lo.modifiers.new(name="Remesh", type="REMESH")
         rm.mode = "VOXEL"
         rm.voxel_size = eff_voxel
@@ -432,10 +452,49 @@ def main():
             bpy.ops.mesh.quads_convert_to_tris()
             bpy.ops.object.mode_set(mode="OBJECT")
 
+    # Safety net: if --no-remesh decimation still stalled above 1.5x target_tris, solidify + remesh.
+    if args.no_remesh and not raw_non_manifold and len(lo.data.polygons) > int(target_tris * 1.5):
+        max_dim = max(float(lo.dimensions.x), float(lo.dimensions.y), float(lo.dimensions.z), 1e-3)
+        sol = lo.modifiers.new(name="FallbackSolidify", type="SOLIDIFY")
+        sol.thickness = 0.014 * max_dim
+        sol.offset = 0.0
+        bpy.ops.object.modifier_apply(modifier=sol.name)
+        rm = lo.modifiers.new(name="FallbackRemesh", type="REMESH")
+        rm.mode = "VOXEL"
+        rm.voxel_size = 0.0045 * max_dim
+        rm.use_smooth_shade = True
+        bpy.ops.object.modifier_apply(modifier=rm.name)
+        keep_largest_island(lo)
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.mesh.quads_convert_to_tris()
+        bpy.ops.object.mode_set(mode="OBJECT")
+        cur_tris = len(lo.data.polygons)
+        if cur_tris > int(target_tris * 1.05):
+            dec = lo.modifiers.new(name="Decimate_Fallback", type="DECIMATE")
+            dec.decimate_type = "COLLAPSE"
+            dec.ratio = min(1.0, max(0.001, target_tris / max(1, cur_tris)))
+            dec.use_collapse_triangulate = True
+            bpy.ops.object.modifier_apply(modifier=dec.name)
+
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.mesh.quads_convert_to_tris()
+    bpy.ops.mesh.dissolve_degenerate(threshold=1e-5)
     bpy.ops.mesh.normals_make_consistent(inside=False)
+    # Verify outward winding via signed volume on the final decimated mesh; if negative (e.g.
+    # thin open/non-manifold shells where Blender's heuristic picked inward), flip all faces.
+    bm_chk = bmesh.from_edit_mesh(lo.data)
+    bm_chk.verts.ensure_lookup_table()
+    bm_chk.faces.ensure_lookup_table()
+    signed_vol = 0.0
+    for f in bm_chk.faces:
+        if len(f.verts) >= 3:
+            v0, v1, v2 = f.verts[0].co, f.verts[1].co, f.verts[2].co
+            signed_vol += v0.dot(v1.cross(v2)) / 6.0
+    if signed_vol < -1e-7:
+        bmesh.ops.reverse_faces(bm_chk, faces=list(bm_chk.faces))
+        bmesh.update_edit_mesh(lo.data)
     bpy.ops.uv.smart_project(
         angle_limit=math.radians(args.uv_angle),
         island_margin=0.025,
@@ -444,6 +503,10 @@ def main():
         scale_to_bounds=True,
     )
     bpy.ops.object.mode_set(mode="OBJECT")
+    # Clear stale custom split normals from upstream AI-3D GLBs before smooth shading so
+    # decimated --no-remesh surfaces do not export inverted/pinched shading terminators.
+    if hasattr(lo.data, "has_custom_normals") and lo.data.has_custom_normals:
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
     lo.data.validate(verbose=False)
     bpy.ops.object.shade_smooth()
 

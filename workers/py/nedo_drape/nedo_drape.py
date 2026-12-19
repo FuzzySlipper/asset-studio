@@ -739,6 +739,15 @@ def run_drape(
     backup_glb = glb_path.with_name(glb_path.stem + "_pre_nedo.glb")
     if glb_path == out_glb:
         need_backup = not backup_glb.is_file()
+        # Refresh backup whenever parametric_parts.json is newer than proxy_pre_nedo.glb
+        # (parahuman-proxy / fit_wardrobe always rewrite parametric_parts.json, whereas
+        # nedo_drape does not — catching morph, pose, and wardrobe-fit edits with identical vert counts).
+        if not need_backup and parts_path.is_file():
+            try:
+                if parts_path.stat().st_mtime > backup_glb.stat().st_mtime + 1e-3:
+                    need_backup = True
+            except OSError:
+                need_backup = True
         if not need_backup and expected_verts > 0:
             try:
                 b_mesh = load_glb_full(backup_glb)
