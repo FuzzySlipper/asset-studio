@@ -303,6 +303,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/hub/overview", s.handleHubOverview)
 	s.mux.HandleFunc("/api/v1/hub/settings", s.handleHubSettings)
 	s.mux.HandleFunc("/api/v1/hub/restart", s.handleHubRestart)
+	s.mux.HandleFunc("/crew-board", s.handleCrewBoardProxy)
+	s.mux.HandleFunc("/crew-board/", s.handleCrewBoardProxy)
 	s.registerPlaytestRoutes()
 	s.registerBatchAndFeedRoutes()
 	s.mux.HandleFunc("/parahuman-data/packs/", s.handleParahumanPack)
@@ -378,6 +380,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
 			"tasksEnabled":            tasksEnabledFor(rt.Config),
 			"crewEnabled":             rt.Crew != nil && rt.Crew.Enabled(),
 			"crewScope":               crewScopeFor(rt.Config),
+			"crewBoard":               s.crewBoardInfoFor(rt.Config),
 			"projectManagement":       rt.Config.ProjectManagement,
 			"playtestEnabled":         ptInfo.Enabled,
 			"playtestWorkspace":       ptInfo.WorkspaceRoot,

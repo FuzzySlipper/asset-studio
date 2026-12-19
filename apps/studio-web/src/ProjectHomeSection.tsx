@@ -3,6 +3,7 @@ import type { LinkifierRule } from '@asset-studio/editor-data';
 import {
   apiBase,
   apiJson,
+  type CrewBoardLinkInfo,
   type ProjectHandoff,
   type ProjectPMOverview,
   type TaskSummary,
@@ -12,6 +13,8 @@ import { MarkdownView } from './MarkdownView.js';
 export interface ProjectHomeSectionProps {
   projectId: string;
   linkifiers?: LinkifierRule[];
+  crewBoard?: CrewBoardLinkInfo | null;
+  onOpenCrewBoard?: (embedPath?: string) => void;
   onOpenTasks: (taskId?: number) => void;
   onOpenDocs: (docPath?: string) => void;
   onOpenAsset: (assetId: string) => void;
@@ -47,6 +50,8 @@ function taskStatusBadge(status: string): string {
 export function ProjectHomeSection({
   projectId,
   linkifiers = [],
+  crewBoard,
+  onOpenCrewBoard,
   onOpenTasks,
   onOpenDocs,
   onOpenAsset,
@@ -159,6 +164,65 @@ export function ProjectHomeSection({
               {overview.meta?.externalDenUrl && (
                 <a class="as-btn as-btn-sm" href={overview.meta.externalDenUrl} target="_blank" rel="noreferrer" style="text-decoration:none">
                   Den ↗
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Linked Crew Board / Thread */}
+      {crewBoard && (crewBoard.board || crewBoard.thread || crewBoard.feedbackThread) && (
+        <div class="as-style-card">
+          <div class="as-row-head" style="gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>💬 Crew Board</strong>
+              {crewBoard.board && <span class="as-pill as-pill-gold">{crewBoard.board}</span>}
+              {crewBoard.thread && <span class="as-pill as-pill-muted as-mono">{crewBoard.thread}</span>}
+              {crewBoard.feedbackThread && crewBoard.feedbackThread !== crewBoard.thread && (
+                <span class="as-pill as-pill-teal as-mono">feedback: {crewBoard.feedbackThread}</span>
+              )}
+            </div>
+            <div class="as-btn-row">
+              {crewBoard.boardEmbedPath && onOpenCrewBoard && (
+                <button
+                  type="button"
+                  class="as-btn as-btn-sm as-btn-primary"
+                  onClick={() => onOpenCrewBoard(crewBoard.boardEmbedPath)}
+                >
+                  💬 Open Board
+                </button>
+              )}
+              {crewBoard.threadEmbedPath && onOpenCrewBoard && (
+                <button
+                  type="button"
+                  class={`as-btn as-btn-sm ${!crewBoard.boardEmbedPath ? 'as-btn-primary' : ''}`}
+                  onClick={() => onOpenCrewBoard(crewBoard.threadEmbedPath)}
+                >
+                  🧵 Open Thread
+                </button>
+              )}
+              {crewBoard.feedbackEmbedPath &&
+                crewBoard.feedbackThread &&
+                crewBoard.feedbackThread !== crewBoard.thread &&
+                onOpenCrewBoard && (
+                  <button
+                    type="button"
+                    class="as-btn as-btn-sm"
+                    onClick={() => onOpenCrewBoard(crewBoard.feedbackEmbedPath)}
+                  >
+                    📝 Feedback Thread
+                  </button>
+                )}
+              {crewBoard.externalUrl && (
+                <a
+                  class="as-btn as-btn-sm"
+                  href={crewBoard.externalUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style="text-decoration:none"
+                >
+                  Open ↗
                 </a>
               )}
             </div>

@@ -175,6 +175,7 @@ function reviewCardClass(rev?: ReviewItem): string {
 export function App() {
   const [projectsMeta, setProjectsMeta] = useState<ProjectsResponse | null>(null);
   const [route, setRoute] = useState<RouteState>(() => readRouteFromURL());
+  const [crewFrameNonce, setCrewFrameNonce] = useState<number>(0);
   const [compactGrid, setCompactGrid] = useState<boolean>(false);
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
@@ -707,6 +708,7 @@ export function App() {
     ...(showHubTab ? [{ id: 'hub' as NavTab, label: '🌐 Hub', badge: projectsMeta?.projects.length }] : []),
     { id: 'overview', label: 'Overview' },
     ...(tasksEnabled ? [{ id: 'tasks' as NavTab, label: 'Tasks', badge: taskCounts?.open ? taskCounts.open : undefined }] : []),
+    ...(activeProjectSummary?.crewBoard ? [{ id: 'crew-board' as NavTab, label: '💬 Board' }] : []),
     { id: 'feed', label: '📡 Feed' },
     { id: 'pipelines', label: 'Pipelines' },
     ...(playtestEnabled ? [{ id: 'playtest' as NavTab, label: '🎮 Playtest' }] : []),
@@ -760,6 +762,7 @@ export function App() {
         overview: 'Overview',
         catalog: 'Assets',
         tasks: 'Tasks',
+        'crew-board': 'Crew Board',
         docs: 'Docs',
         pipelines: 'Pipelines',
         playtest: 'Playtest',
@@ -1322,7 +1325,86 @@ export function App() {
                 })
               }
             />
-          ) : route.tab === 'settings' ? (
+          ) : route.tab === 'crew-board' ? (() => {
+            const cb = activeProjectSummary?.crewBoard;
+            const activeEmbed =
+              (route.crewPath && route.crewPath.startsWith('/crew-board') ? route.crewPath : '') ||
+              cb?.embedPath ||
+              '/crew-board/';
+            const activeExternal =
+              activeEmbed === cb?.boardEmbedPath && cb?.boardExternalUrl
+                ? cb.boardExternalUrl
+                : activeEmbed === cb?.threadEmbedPath && cb?.threadExternalUrl
+                  ? cb.threadExternalUrl
+                  : cb?.externalUrl || 'https://board.dragonden.stream/';
+            return (
+              <section class="as-crew-board-view">
+                <div class="as-crew-board-bar">
+                  <div class="as-btn-row">
+                    <strong>💬 Crew Board</strong>
+                    {cb?.boardEmbedPath && (
+                      <button
+                        type="button"
+                        class={`as-btn as-btn-sm ${activeEmbed === cb.boardEmbedPath ? 'as-btn-primary' : ''}`}
+                        onClick={() => navigate({ tab: 'crew-board', crewPath: cb.boardEmbedPath, assetId: '' })}
+                      >
+                        Board: {cb.board}
+                      </button>
+                    )}
+                    {cb?.threadEmbedPath && (
+                      <button
+                        type="button"
+                        class={`as-btn as-btn-sm ${activeEmbed === cb.threadEmbedPath ? 'as-btn-primary' : ''}`}
+                        onClick={() => navigate({ tab: 'crew-board', crewPath: cb.threadEmbedPath, assetId: '' })}
+                      >
+                        🧵 Thread
+                      </button>
+                    )}
+                    {cb?.feedbackEmbedPath && cb.feedbackThread && cb.feedbackThread !== cb.thread && (
+                      <button
+                        type="button"
+                        class={`as-btn as-btn-sm ${activeEmbed === cb.feedbackEmbedPath ? 'as-btn-primary' : ''}`}
+                        onClick={() => navigate({ tab: 'crew-board', crewPath: cb.feedbackEmbedPath, assetId: '' })}
+                      >
+                        📝 Feedback
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class={`as-btn as-btn-sm ${activeEmbed === '/crew-board/' ? 'as-btn-primary' : ''}`}
+                      onClick={() => navigate({ tab: 'crew-board', crewPath: '/crew-board/', assetId: '' })}
+                    >
+                      All Boards
+                    </button>
+                  </div>
+                  <div class="as-btn-row">
+                    <button
+                      type="button"
+                      class="as-btn as-btn-sm"
+                      onClick={() => setCrewFrameNonce((n) => n + 1)}
+                    >
+                      ↻ Reload
+                    </button>
+                    <a
+                      class="as-btn as-btn-sm"
+                      href={activeExternal}
+                      target="_blank"
+                      rel="noreferrer"
+                      style="text-decoration:none"
+                    >
+                      Open ↗
+                    </a>
+                  </div>
+                </div>
+                <iframe
+                  key={`${activeEmbed}#${crewFrameNonce}`}
+                  src={activeEmbed}
+                  title="Crew Board"
+                  class="as-crew-board-frame"
+                />
+              </section>
+            );
+          })() : route.tab === 'settings' ? (
             <HubSettingsView
               hubThemeDefault={projectsMeta?.hubTheme}
               onJumpProject={(projectId, tab = 'overview') =>
@@ -1355,6 +1437,10 @@ export function App() {
               <ProjectHomeSection
                 projectId={effectiveProject}
                 linkifiers={projectLinkifiers}
+                crewBoard={activeProjectSummary?.crewBoard}
+                onOpenCrewBoard={(crewPath) =>
+                  navigate({ tab: 'crew-board', crewPath: crewPath ?? '', assetId: '' })
+                }
                 onOpenTasks={(taskId) => navigate({ tab: 'tasks', taskId, assetId: '' })}
                 onOpenDocs={(docPath) => navigate({ tab: 'docs', docPath: docPath ?? '', assetId: '' })}
                 onOpenAsset={(assetId) => navigate({ assetId })}

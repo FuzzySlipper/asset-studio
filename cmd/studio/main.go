@@ -103,6 +103,8 @@ func main() {
 		err = runTask(args)
 	case "handoff":
 		err = runHandoff(args)
+	case "crew":
+		err = runCrew(args)
 	case "help", "-h", "--help":
 		printUsage()
 		return
@@ -153,6 +155,7 @@ Commands:
   doc            Browse, search, create, and update YAML frontmatter on project Markdown docs (--json)
   task           Manage project SQLite tasks, milestones, dependencies, Studio links & optional reviews (--json)
   handoff        Read or update the project's pinned Markdown handoff / focus scratchpad (--json)
+  crew           Inspect the project's linked crew-board board & thread IDs/URLs (info|thread|board, --json)
   version        Print studio CLI version`)
 }
 

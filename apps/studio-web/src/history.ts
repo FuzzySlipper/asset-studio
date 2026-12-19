@@ -2,6 +2,7 @@ export type NavTab =
   | 'overview'
   | 'hub'
   | 'settings'
+  | 'crew-board'
   | 'tasks'
   | 'docs'
   | 'councils'
@@ -31,6 +32,7 @@ const VALID_TABS = new Set<string>([
   'overview',
   'hub',
   'settings',
+  'crew-board',
   'tasks',
   'docs',
   'councils',
@@ -71,6 +73,7 @@ export interface RouteState {
   dataRecord?: string;
   docPath?: string;
   councilId?: string;
+  crewPath?: string;
   taskId?: number;
   editorItem?: string;
   conceptSubject?: string;
@@ -136,6 +139,7 @@ export function readRouteFromURL(fallbackProject = ''): RouteState {
     dataRecord: params.get('rec') ?? '',
     docPath: params.get('doc') ?? '',
     councilId: params.get('council') ?? '',
+    crewPath: params.get('crew') ?? '',
     taskId: Number.isFinite(rawTaskId) && rawTaskId > 0 ? rawTaskId : undefined,
     editorItem: params.get('item') ?? '',
     conceptSubject: params.get('subject') ?? '',
@@ -168,6 +172,9 @@ export function buildRouteURL(state: RouteState): string {
   }
   if (state.tab === 'councils' && state.councilId) {
     params.set('council', state.councilId);
+  }
+  if (state.tab === 'crew-board' && state.crewPath) {
+    params.set('crew', state.crewPath);
   }
   if (state.tab === 'tasks' && state.taskId && state.taskId > 0) {
     params.set('task', String(state.taskId));

@@ -329,13 +329,17 @@ type CrewNotifyRuleConfig struct {
 	Policy     string   `json:"policy,omitempty"` // no_wake | next_turn
 }
 
-// CrewConfig configures optional Phase 4 crew-services messaging integration.
+// CrewConfig configures optional Phase 4 crew-services messaging & crew-board integration.
 type CrewConfig struct {
-	Enabled       bool                            `json:"enabled,omitempty"`
-	Scope         string                          `json:"scope,omitempty"`
-	Sender        string                          `json:"sender,omitempty"`
-	DefaultPolicy string                          `json:"defaultPolicy,omitempty"` // no_wake | next_turn
-	Notify        map[string]CrewNotifyRuleConfig `json:"notify,omitempty"`
+	Enabled        bool                            `json:"enabled,omitempty"`
+	Scope          string                          `json:"scope,omitempty"`
+	Sender         string                          `json:"sender,omitempty"`
+	DefaultPolicy  string                          `json:"defaultPolicy,omitempty"`  // no_wake | next_turn
+	Board          string                          `json:"board,omitempty"`          // linked crew-board board slug (e.g. "rusty-dagger", "gamedev")
+	Thread         string                          `json:"thread,omitempty"`         // linked primary crew-board thread ID (e.g. "den-01M9...")
+	FeedbackThread string                          `json:"feedbackThread,omitempty"` // optional dedicated feedback thread ID (falls back to Thread)
+	BoardURL       string                          `json:"boardUrl,omitempty"`       // optional external web URL override
+	Notify         map[string]CrewNotifyRuleConfig `json:"notify,omitempty"`
 }
 
 // ProjectManagementConfig configures Studio's mini-Den docs, tasks, handoff, and crew hooks.
@@ -394,11 +398,13 @@ type HubScanDir struct {
 
 // HubConfig defines multiple projects served under one `studio serve --hub` instance.
 type HubConfig struct {
-	Schema         string            `json:"schema"`
-	Theme          string            `json:"theme,omitempty"`
-	ThemeOverrides map[string]string `json:"themeOverrides,omitempty"`
-	Projects       []HubProjectEntry `json:"projects,omitempty"`
-	ScanDirs       []HubScanDir      `json:"scanDirs,omitempty"`
+	Schema             string            `json:"schema"`
+	Theme              string            `json:"theme,omitempty"`
+	ThemeOverrides     map[string]string `json:"themeOverrides,omitempty"`
+	CrewBoardURL       string            `json:"crewBoardUrl,omitempty"`       // upstream crew-board web URL for same-origin iframe proxy (default http://127.0.0.1:8795)
+	CrewBoardPublicURL string            `json:"crewBoardPublicUrl,omitempty"` // external crew-board base URL for "Open in new tab" links (default https://board.dragonden.stream)
+	Projects           []HubProjectEntry `json:"projects,omitempty"`
+	ScanDirs           []HubScanDir      `json:"scanDirs,omitempty"`
 }
 
 type talesModuleManifest struct {

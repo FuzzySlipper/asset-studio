@@ -155,6 +155,19 @@ export interface PlaytestCommandResult {
   error?: string;
 }
 
+export interface CrewBoardLinkInfo {
+  board?: string;
+  thread?: string;
+  feedbackThread?: string;
+  embedPath?: string;
+  boardEmbedPath?: string;
+  threadEmbedPath?: string;
+  feedbackEmbedPath?: string;
+  externalUrl?: string;
+  boardExternalUrl?: string;
+  threadExternalUrl?: string;
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -162,6 +175,7 @@ export interface ProjectSummary {
   rootDir: string;
   style?: string;
   hasFeed: boolean;
+  crewBoard?: CrewBoardLinkInfo | null;
   readOnlyMounts?: string[];
   mountTextureBases?: Record<string, string>;
   categoryTextureBases?: Record<string, string>;

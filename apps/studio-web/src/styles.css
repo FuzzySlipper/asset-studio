@@ -4010,3 +4010,30 @@ body.as-listen-doc #app {
   line-height: 1.45;
   white-space: pre-wrap;
 }
+
+/* ---- Embedded Crew Board Frame ---- */
+.as-crew-board-view {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 56px);
+  min-height: 480px;
+  gap: 0;
+}
+.as-crew-board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.as-crew-board-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: var(--bg);
+}
