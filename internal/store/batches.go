@@ -216,8 +216,13 @@ func classifyBatchMedia(name string) string {
 		return "image"
 	case ".mp4", ".webm", ".mov", ".mkv":
 		return "video"
-	case ".vsplat", ".spz", ".ply", ".sog":
+	case ".vsplat", ".spz", ".ply", ".sog", ".bbbin":
 		return "splat"
+	case ".json":
+		if strings.HasSuffix(lower, ".bbsplat.json") || strings.HasSuffix(lower, ".splat.json") {
+			return "splat"
+		}
+		return "file"
 	case ".glb", ".gltf":
 		if strings.Contains(lower, "splat") || strings.Contains(lower, "bound") || strings.Contains(lower, "playable") {
 			return "splat"
@@ -229,6 +234,89 @@ func classifyBatchMedia(name string) string {
 		return "audio"
 	default:
 		return "file"
+	}
+}
+
+// copySplatCompanions copies sibling runtime files referenced by a `.bbsplat.json`/`.splat.json`
+// manifest (body `.bbbin`/`.vsplat`, atlas PNG/WebP, core/rig `.glb`, normals `.bin`) or a
+// standalone `.bbbin` (matching atlas PNG/WebP) into batchDir so `/media/<sibling>` serves them
+// seamlessly without polluting the batch sidebar item list.
+func copySplatCompanions(srcPath, batchDir string) {
+	lower := strings.ToLower(srcPath)
+	srcDir := filepath.Dir(srcPath)
+	copyRel := func(rel string) {
+		rel = strings.TrimSpace(rel)
+		if rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "..") {
+			return
+		}
+		clean := filepath.Clean(rel)
+		if strings.HasPrefix(clean, "..") || strings.ContainsRune(clean, filepath.Separator) {
+			return
+		}
+		src := filepath.Join(srcDir, clean)
+		st, err := os.Stat(src)
+		if err != nil || st.IsDir() {
+			return
+		}
+		dst := filepath.Join(batchDir, clean)
+		if _, err := os.Stat(dst); err == nil {
+			return
+		}
+		_, _ = copyOrLinkFile(src, dst)
+	}
+
+	if strings.HasSuffix(lower, ".bbsplat.json") || strings.HasSuffix(lower, ".splat.json") {
+		raw, err := os.ReadFile(srcPath)
+		if err != nil {
+			return
+		}
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) != nil {
+			return
+		}
+		for _, k := range []string{"body", "atlas", "core", "rig", "under"} {
+			if s, ok := doc[k].(string); ok {
+				copyRel(s)
+			}
+		}
+		if nm, ok := doc["normals"].(string); ok {
+			copyRel(nm)
+		} else if nmMap, ok := doc["normals"].(map[string]any); ok {
+			for k, v := range nmMap {
+				copyRel(k)
+				if s, ok := v.(string); ok {
+					copyRel(s)
+				}
+			}
+		}
+		if vars, ok := doc["variants"].(map[string]any); ok {
+			for _, v := range vars {
+				if s, ok := v.(string); ok {
+					copyRel(s)
+				} else if vm, ok := v.(map[string]any); ok {
+					for _, vk := range []string{"body", "atlas", "core"} {
+						if s, ok := vm[vk].(string); ok {
+							copyRel(s)
+						}
+					}
+				}
+			}
+		}
+		return
+	}
+
+	if strings.HasSuffix(lower, ".bbbin") {
+		stem := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+		for _, cand := range []string{
+			stem + ".bbsplat.json",
+			"character.json",
+			stem + "_atlas.png",
+			stem + ".png",
+			"atlas_rgba8.png",
+			"atlas.png",
+		} {
+			copyRel(cand)
+		}
 	}
 }
 
@@ -323,6 +411,11 @@ func (b *BatchStore) CreateBatch(in CreateBatchInput) (*ReviewBatch, error) {
 				return nil, fmt.Errorf("ingest %s: %w", f.Path, err)
 			}
 			size = n
+			// For splat manifests (.bbsplat.json / .splat.json) or standalone .bbbin files,
+			// copy referenced sibling companion assets (atlas PNG/WebP, .bbbin body, core .glb, rig .glb)
+			// into batchDir so /api/v1/review-batches/{id}/media/<sibling> serves them without adding
+			// duplicate companion rows to the review sidebar.
+			copySplatCompanions(f.Path, batchDir)
 		} else {
 			continue
 		}

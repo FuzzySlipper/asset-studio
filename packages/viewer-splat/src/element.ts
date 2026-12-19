@@ -103,7 +103,7 @@ export class AsSplatViewerElement extends HTMLElement {
     this.handle?.dispose();
     const rawManifest = this.getAttribute('manifest') || this.getAttribute('src') || undefined;
     const rawSplat = this.getAttribute('splat-url') || undefined;
-    const isDirectSplat = Boolean(rawManifest && /\.(?:vsplat|spz)(?:[?#].*)?$/i.test(rawManifest));
+    const isDirectSplat = Boolean(rawManifest && /\.(?:vsplat|spz|bbbin)(?:[?#].*)?$/i.test(rawManifest));
     const manifestUrl = isDirectSplat ? undefined : rawManifest;
     const splatUrl = rawSplat || (isDirectSplat ? rawManifest : undefined);
     if (!manifestUrl && !splatUrl) {

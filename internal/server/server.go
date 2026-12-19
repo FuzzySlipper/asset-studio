@@ -44,6 +44,7 @@ func init() {
 	_ = mime.AddExtensionType(".rvdtm", "application/octet-stream")
 	_ = mime.AddExtensionType(".vdtm", "application/json")
 	_ = mime.AddExtensionType(".vsplat", "application/octet-stream")
+	_ = mime.AddExtensionType(".bbbin", "application/octet-stream")
 	_ = mime.AddExtensionType(".spz", "application/octet-stream")
 	_ = mime.AddExtensionType(".aspack", "application/octet-stream")
 	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")

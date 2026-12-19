@@ -195,3 +195,46 @@ func TestBatchDuplicateFilenamesAndTimedNotes(t *testing.T) {
 		t.Fatalf("expected 1 note remaining, got err=%v notes=%+v", err, notesAfter)
 	}
 }
+
+func TestBatchStore_BillboardSplatManifestAndCompanions(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(srcDir, "npc-151.bbsplat.json")
+	if err := os.WriteFile(manifestPath, []byte(`{"schema":"bbsplat-character/1","body":"cards.bbbin","atlas":"cards_atlas.png","core":"body_2k.glb"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []string{"cards.bbbin", "cards_atlas.png", "body_2k.glb"} {
+		if err := os.WriteFile(filepath.Join(srcDir, fn), []byte("stub-"+fn), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bs, err := OpenBatchStore(filepath.Join(dir, "batches.sqlite3"), filepath.Join(dir, "media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bs.Close() }()
+
+	batch, err := bs.CreateBatch(CreateBatchInput{
+		Project: "studio-demo",
+		Title:   "BBSplat hybrid check",
+		Files:   []BatchFileInput{{Name: "npc-151.bbsplat.json", Path: manifestPath}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBatch: %v", err)
+	}
+	if len(batch.Items) != 1 {
+		t.Fatalf("expected 1 sidebar item, got %d", len(batch.Items))
+	}
+	if batch.Items[0].MediaKind != "splat" {
+		t.Fatalf("expected MediaKind=splat for .bbsplat.json, got %q", batch.Items[0].MediaKind)
+	}
+	for _, comp := range []string{"cards.bbbin", "cards_atlas.png", "body_2k.glb"} {
+		if _, err := os.Stat(filepath.Join(bs.MediaDir(), batch.ID, comp)); err != nil {
+			t.Fatalf("expected companion %s copied into batch dir: %v", comp, err)
+		}
+	}
+}

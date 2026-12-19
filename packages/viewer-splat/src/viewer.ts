@@ -1,8 +1,14 @@
 import type { SplatCharacterManifest } from '@asset-studio/core';
 import type { AnnotationContext, CameraState, ViewportHandle } from '@asset-studio/viewer-core';
 import { mountSplatPreview } from './engine/preview.js';
+import { mountBillboardPreview } from './engine/billboard-preview.js';
 import { mountSplatAnnotator } from './engine/annotate.js';
-import { CHARACTER_MEDIA_TYPE, fetchJson } from './engine/source.js';
+import {
+  BILLBOARD_CHARACTER_MEDIA_TYPE,
+  CHARACTER_MEDIA_TYPE,
+  fetchJson,
+  isBillboardSplat,
+} from './engine/source.js';
 
 export interface SplatViewerOptions {
   /** URL to a `character.json` splat character manifest. */
@@ -40,10 +46,28 @@ function resolveAbsUrl(rel: string, base: string): string {
   return new URL(rel, base).href;
 }
 
+function isBillboardManifest(manifest: SplatCharacterManifest | null | undefined): boolean {
+  if (!manifest || typeof manifest !== 'object') return false;
+  const m = manifest as unknown as Record<string, unknown>;
+  if (m.kind === 'bbsplat' || m.schema === 'bbsplat-character/1') return true;
+  if (typeof m.body === 'string' && /\.bbbin$/i.test(m.body)) return true;
+  if (typeof m.atlas === 'string' && /\.(?:png|webp)$/i.test(m.atlas)) return true;
+  if (m.variants && typeof m.variants === 'object') {
+    for (const v of Object.values(m.variants as Record<string, unknown>)) {
+      if (v && typeof v === 'object' && typeof (v as Record<string, unknown>).body === 'string' && /\.bbbin$/i.test(String((v as Record<string, unknown>).body))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function buildSyntheticAssetFromManifest(
   manifest: SplatCharacterManifest,
   manifestAbsUrl: string,
 ): { artifacts: Array<{ uri: string; path: string; mediaType: string }> } {
+  const mAny = manifest as unknown as Record<string, unknown>;
+  const isBillboard = isBillboardManifest(manifest);
   const urls = new Set<string>([manifestAbsUrl]);
   const add = (rel: unknown) => {
     if (typeof rel === 'string' && rel.trim()) {
@@ -51,6 +75,7 @@ function buildSyntheticAssetFromManifest(
     }
   };
   add(manifest.body);
+  add(mAny.atlas);
   add(manifest.rig);
   add(manifest.under);
   add(manifest.core);
@@ -63,7 +88,14 @@ function buildSyntheticAssetFromManifest(
     }
   }
   for (const v of Object.values(manifest.variants ?? {})) {
-    add(typeof v === 'string' ? v : v?.body);
+    if (typeof v === 'string') {
+      add(v);
+    } else if (v && typeof v === 'object') {
+      const vo = v as unknown as Record<string, unknown>;
+      add(vo.body);
+      add(vo.atlas);
+      add(vo.core);
+    }
   }
   for (const v of Object.values((manifest.merged as Record<string, unknown>) ?? {})) {
     add(v);
@@ -82,10 +114,11 @@ function buildSyntheticAssetFromManifest(
     for (const mp of Object.values(layerAny?.modes ?? {})) add(mp);
   }
 
+  const manifestMediaType = isBillboard ? BILLBOARD_CHARACTER_MEDIA_TYPE : CHARACTER_MEDIA_TYPE;
   const artifacts = [...urls].map((u) => ({
     uri: u,
     path: u.split('/').pop() || 'asset',
-    mediaType: u === manifestAbsUrl ? CHARACTER_MEDIA_TYPE : 'application/octet-stream',
+    mediaType: u === manifestAbsUrl ? manifestMediaType : 'application/octet-stream',
   }));
   return { artifacts };
 }
@@ -173,30 +206,58 @@ export function mountSplatViewer(container: HTMLElement, options: SplatViewerOpt
           mediaType: 'application/octet-stream',
         };
         asset = { artifacts: [member] };
-        // If a sibling character.json manifest exists in the same folder and references this .vsplat,
-        // load the full manifest so custom-rigged .vsplat files open with their rig, clips, core & normals.
-        if (/\.vsplat(?:[?#].*)?$/i.test(abs)) {
-          try {
-            const sibUrl = resolveAbsUrl('character.json', abs);
-            const sibManifest = (await fetchJson(sibUrl)) as SplatCharacterManifest;
-            if (disposed) return;
-            const sibAsset = buildSyntheticAssetFromManifest(sibManifest, sibUrl);
-            if (sibAsset.artifacts.some((a) => a.uri === abs)) {
-              manifest = sibManifest;
-              manifestAbsUrl = sibUrl;
-              variantNames = Object.keys(sibManifest.variants ?? {});
-              asset = sibAsset;
-              member = sibAsset.artifacts.find((a) => a.uri === abs) ?? sibAsset.artifacts[0];
+        // If a sibling character.json manifest exists in the same folder and references this .vsplat/.bbbin,
+        // load the full manifest so custom-rigged or hybrid splats open with their atlas, rig, clips & core.
+        if (/\.(?:vsplat|bbbin)(?:[?#].*)?$/i.test(abs)) {
+          let loadedManifest = false;
+          for (const cand of ['character.json', abs.replace(/\.bbbin(?:[?#].*)?$/i, '.bbsplat.json').split('/').pop() || '']) {
+            if (!cand || cand === member.path) continue;
+            try {
+              const sibUrl = resolveAbsUrl(cand, abs);
+              const sibManifest = (await fetchJson(sibUrl)) as SplatCharacterManifest;
+              if (disposed) return;
+              const sibAsset = buildSyntheticAssetFromManifest(sibManifest, sibUrl);
+              if (sibAsset.artifacts.some((a) => a.uri === abs)) {
+                manifest = sibManifest;
+                manifestAbsUrl = sibUrl;
+                variantNames = Object.keys(sibManifest.variants ?? {});
+                asset = sibAsset;
+                member = sibAsset.artifacts.find((a) => a.uri === abs) ?? sibAsset.artifacts[0];
+                loadedManifest = true;
+                break;
+              }
+            } catch {
+              // No sibling manifest — continue to fallback.
             }
-          } catch {
-            // No sibling character.json — fall back to bare .vsplat load.
+          }
+          // Standalone .bbbin with no manifest: advertise sibling atlas_rgba8.png / <stem>.png for loadBillboardSource.
+          if (!loadedManifest && /\.bbbin(?:[?#].*)?$/i.test(abs)) {
+            const stem = member.path.replace(/\.bbbin$/i, '');
+            const atlasCands = [`${stem}_atlas.png`, `${stem}.png`, 'atlas_rgba8.png', 'atlas.png'];
+            for (const ac of atlasCands) {
+              const aUrl = resolveAbsUrl(ac, abs);
+              try {
+                const head = await fetch(aUrl, { method: 'HEAD' });
+                if (head.ok) {
+                  asset.artifacts.push({ uri: aUrl, path: ac, mediaType: 'image/png' });
+                  break;
+                }
+              } catch {
+                // ignore missing candidate
+              }
+            }
           }
         }
       } else {
         return;
       }
 
-      inner = mountSplatPreview(stageHost, panelHost, {
+      const mountFn =
+        isBillboardSplat(member) || isBillboardManifest(manifest)
+          ? mountBillboardPreview
+          : mountSplatPreview;
+
+      inner = mountFn(stageHost, panelHost, {
         asset,
         member,
         url: (u: string) => u,

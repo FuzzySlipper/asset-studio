@@ -705,7 +705,7 @@ func classifyKind(path string) string {
 	switch {
 	case strings.HasSuffix(lower, ".rvdtm") || strings.HasSuffix(lower, ".vdtm"):
 		return "vdtm"
-	case strings.HasSuffix(lower, ".vsplat") || strings.HasSuffix(lower, ".spz") || base == "character.json":
+	case strings.HasSuffix(lower, ".vsplat") || strings.HasSuffix(lower, ".spz") || strings.HasSuffix(lower, ".bbbin") || strings.HasSuffix(lower, ".bbsplat.json") || base == "character.json":
 		return "splat"
 	case strings.HasSuffix(lower, ".glb") || strings.HasSuffix(lower, ".gltf") || strings.HasSuffix(lower, ".prop-mesh.json") || strings.HasSuffix(lower, ".rstatmsh"):
 		return "mesh"
