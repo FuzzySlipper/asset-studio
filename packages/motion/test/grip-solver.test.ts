@@ -373,4 +373,52 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
     expect(wr.aim.muzzle[2]).toBeGreaterThan(0.55);
     expect(wr.offHandSocket?.[2]).toBeGreaterThan(wr.aim.origin[2]);
   });
+
+  it('detects downward pistol grips behind magazines on firearms and supports rigid Mixamo hands', () => {
+    // Build an unlabelled tactical carbine/shotgun with a rear pistol grip (z ≈ 0, y = -0.09..+0.02)
+    // AND a forward magazine (z ≈ +0.18, y = -0.11..+0.02), plus receiver & +Z barrel.
+    const carbine = new THREE.Group();
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.11, 0.24));
+    stock.position.set(0, 0.06, -0.20);
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.10, 0.34));
+    receiver.position.set(0, 0.08, 0.08);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.36, 12));
+    barrel.rotation.x = Math.PI * 0.5;
+    barrel.position.set(0, 0.09, 0.43);
+    const pistolGrip = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.11, 0.045));
+    pistolGrip.position.set(0, -0.025, 0.0);
+    pistolGrip.rotation.x = 0.22;
+    const magazine = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.13, 0.055));
+    magazine.position.set(0, -0.035, 0.18);
+    carbine.add(stock, receiver, barrel, pistolGrip, magazine);
+
+    const detected = detectWeaponHandle(carbine, { recipe: 'longarm' });
+    expect(detected.hasPistolGrip).toBe(true);
+    // Must pick the rear pistol grip (z ≈ 0), NOT the forward magazine (z ≈ 0.18) or receiver!
+    expect(Math.abs(detected.center[2])).toBeLessThan(0.05);
+    expect(detected.center[1]).toBeLessThan(0.02);
+    // Handle axis must point UP along the pistol grip (+Y), while aimAxis points forward (+Z)
+    expect(detected.axis[1]).toBeGreaterThan(0.8);
+    expect(detected.aimAxis?.[2]).toBeGreaterThan(0.9);
+    expect(detected.forwardAxis[2]).toBeGreaterThan(0.8);
+
+    // Rigid fingerless Mixamo skeleton (mixamo-22 style) must solve cleanly without throwing
+    const fore = new THREE.Bone();
+    fore.name = 'mixamorig:RightForeArm';
+    fore.position.set(-0.5, 1.5, 0);
+    const hand = new THREE.Bone();
+    hand.name = 'mixamorig:RightHand';
+    hand.position.set(-0.28, 0, 0);
+    fore.add(hand);
+    const root = new THREE.Group();
+    root.add(fore);
+    root.updateMatrixWorld(true);
+    const skel = new THREE.Skeleton([fore, hand]);
+    skel.calculateInverses();
+
+    const rigidSolved = solveContactDrivenGrip(root, skel, 'R', carbine, { recipe: 'rifle' });
+    expect(rigidSolved.gripJson.handBone).toBe('mixamorig:RightHand');
+    expect(rigidSolved.score).toBeGreaterThanOrEqual(75);
+    expect(Object.keys(rigidSolved.handPose.boneQuaternions)).toEqual([]);
+  });
 });

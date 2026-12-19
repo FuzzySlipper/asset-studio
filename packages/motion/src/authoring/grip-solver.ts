@@ -84,6 +84,8 @@ export interface DetectedWeaponHandle {
   offHandLocal: [number, number, number];
   /** Matched node name when `source === 'named-node'`. */
   matchedNodeName?: string;
+  /** True when a distinct downward pistol grip protrusion was detected below a firearm receiver. */
+  hasPistolGrip?: boolean;
 }
 
 export interface FingerTweakOffset {
@@ -126,7 +128,7 @@ export interface SolvedHandGripPose {
 export interface GripSocketExport {
   schema: 'asset-studio.grip/1';
   side: Side;
-  handBone: 'hand_l' | 'hand_r';
+  handBone: string;
   recipe: GripRecipeId;
   /** Prop transform in `hand_{l,r}` bone-local space for rigid engine parenting. */
   handLocal: {
@@ -701,6 +703,8 @@ export function detectWeaponHandle(
   let ry = 0.018;
   let guardOffsetM = handleLen * 0.5;
   let buttOffsetM = handleLen * 0.5;
+  let hasPistolGrip = false;
+  let detectedBarrelAxis: Vector3 | null = null;
 
   // Helper: orient handleAxis so +axis points toward the longer/heavier end of the full weapon
   const orientBusinessEnd = (center: Vector3, axis: Vector3): Vector3 => {
@@ -895,7 +899,7 @@ export function detectWeaponHandle(
 
       // On longarms (shotgun / rifle / carbine), distinguish butt/stock (bulkier cross-section)
       // from muzzle (slimmer tubular barrel) so +u0 ALWAYS points butt -> muzzle, never flipped 180°.
-      if (isLongarmRecipe && !overrideAxis && !overrideMuzzleAxis) {
+      if (isFirearmRecipe && !overrideAxis && !overrideMuzzleAxis) {
         const endSpan = Math.max(3, Math.floor(bins * 0.25));
         let loSum = 0, loCnt = 0, hiSum = 0, hiCnt = 0;
         for (let b = 0; b < endSpan; b++) {
@@ -922,7 +926,150 @@ export function detectWeaponHandle(
           }
         }
       }
+      if (isFirearmRecipe) {
+        detectedBarrelAxis = u0.clone().normalize();
+      }
 
+      // Firearm pistol-grip detector: scan below the receiver/barrel baseline in the rear grip
+      // corridor for a distinct downward protrusion (pistol grip), separating it cleanly from any
+      // forward magazine well so rifles, carbines, SMGs, pistols, and pistol-grip shotguns seat
+      // squarely around the actual pistol grip instead of grabbing the receiver body!
+      let foundPistolGrip = false;
+      const upRef = new Vector3(0, 1, 0).addScaledVector(u0, -u0.y);
+      if (upRef.lengthSq() < 1e-6) upRef.set(0, 0, 1).addScaledVector(u0, -u0.z);
+      upRef.normalize();
+      const sideRef = new Vector3().crossVectors(upRef, u0).normalize();
+
+      if (isFirearmRecipe && !overrideAxis) {
+        const gBins = 36;
+        const gBinSize = totalLen / gBins;
+        const gMinY = new Float32Array(gBins).fill(Infinity);
+        const gCount = new Int32Array(gBins);
+        for (let i = 0; i < nAll; i++) {
+          const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+          const t = (vx - fullPca.mean.x) * u0.x + (vy - fullPca.mean.y) * u0.y + (vz - fullPca.mean.z) * u0.z;
+          const b = Math.min(gBins - 1, Math.max(0, Math.floor((t - minT) / gBinSize)));
+          const y = vx * upRef.x + vy * upRef.y + vz * upRef.z;
+          if (y < gMinY[b]) gMinY[b] = y;
+          gCount[b]++;
+        }
+
+        // Receiver/underbelly baseline = median of populated per-bin minY across the body (20%..88%):
+        // completely invariant to vertex density, high barrel tubes, AND localized pistol-grip/mag drops!
+        const bodyMinYs: number[] = [];
+        for (let b = Math.floor(gBins * 0.20); b <= Math.min(gBins - 1, Math.ceil(gBins * 0.88)); b++) {
+          if (gCount[b] > 0 && Number.isFinite(gMinY[b])) bodyMinYs.push(gMinY[b]);
+        }
+        if (bodyMinYs.length >= 4) {
+          bodyMinYs.sort((a, b) => a - b);
+          const yRecLow = bodyMinYs[Math.floor(bodyMinYs.length * 0.50)];
+
+          // Locate contiguous downward protrusions below yRecLow - 3.5 cm in the grip corridor
+          // (pistols: 0%..65%; rifles/shotguns: 10%..62% from butt)
+          const minFrac = isLongarmRecipe ? 0.10 : 0.0;
+          const maxFrac = isLongarmRecipe ? 0.62 : 0.68;
+          const bLo = Math.max(0, Math.floor(gBins * minFrac));
+          const bHi = Math.min(gBins - 1, Math.ceil(gBins * maxFrac));
+          const clusters: Array<{ start: number; end: number }> = [];
+          let curStart = -1;
+          for (let b = bLo; b <= bHi; b++) {
+            const drops = gCount[b] > 0 && gMinY[b] < yRecLow - 0.035;
+            if (drops && curStart < 0) curStart = b;
+            else if (!drops && curStart >= 0) {
+              // Bridge a 1-bin empty gap inside low-poly box/faceted grips where vertices sit only at corners
+              if (gCount[b] === 0 && b + 1 <= bHi && gCount[b + 1] > 0 && gMinY[b + 1] < yRecLow - 0.035) {
+                continue;
+              }
+              clusters.push({ start: curStart, end: b - 1 });
+              curStart = -1;
+            }
+          }
+          if (curStart >= 0) clusters.push({ start: curStart, end: bHi });
+
+          // Pick the rear-most valid downward protrusion (pistol grip sits behind any forward magazine!)
+          for (const cl of clusters) {
+            const t0 = minT + cl.start * gBinSize - 0.012;
+            const t1 = minT + (cl.end + 1) * gBinSize + 0.012;
+            const gripVerts: number[] = [];
+            let cMinY = Infinity, cMaxY = -Infinity;
+            let cMinS = Infinity, cMaxS = -Infinity;
+            let cMinT = Infinity, cMaxT = -Infinity;
+            for (let i = 0; i < nAll; i++) {
+              const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+              const t = (vx - fullPca.mean.x) * u0.x + (vy - fullPca.mean.y) * u0.y + (vz - fullPca.mean.z) * u0.z;
+              if (t < t0 || t > t1) continue;
+              const y = vx * upRef.x + vy * upRef.y + vz * upRef.z;
+              if (y > yRecLow + 0.012) continue;
+              gripVerts.push(vx, vy, vz);
+              if (y < cMinY) cMinY = y;
+              if (y > cMaxY) cMaxY = y;
+              const sVal = vx * sideRef.x + vy * sideRef.y + vz * sideRef.z;
+              if (sVal < cMinS) cMinS = sVal;
+              if (sVal > cMaxS) cMaxS = sVal;
+              if (t < cMinT) cMinT = t;
+              if (t > cMaxT) cMaxT = t;
+            }
+            const dropM = yRecLow - cMinY;
+            const widthS = cMaxS - cMinS;
+            const spanT = cMaxT - cMinT;
+            if (gripVerts.length >= 18 && dropM >= 0.045 && widthS <= 0.085 && spanT <= 0.16) {
+              const gripPca = computePca(new Float32Array(gripVerts));
+              let gripAxis = gripPca.axes[0].clone().normalize();
+              if (gripAxis.dot(upRef) < 0) gripAxis.negate();
+              // Guard against blocky low-poly grip PCA flipping horizontal: keep pistol grip upright-raked
+              if (gripAxis.dot(upRef) < 0.65) {
+                gripAxis = upRef.clone().addScaledVector(u0, 0.22).normalize();
+              }
+              const fwdOrtho = u0.clone().addScaledVector(gripAxis, -u0.dot(gripAxis));
+              if (fwdOrtho.lengthSq() > 1e-6) fwdOrtho.normalize();
+              else fwdOrtho.copy(u0);
+              const sideOrtho = new Vector3().crossVectors(gripAxis, fwdOrtho).normalize();
+
+              // Center grip slightly above mid-drop (58% up toward receiver tang) so thumb web seats high
+              const targetY = cMinY + dropM * 0.58;
+              let sumX = 0, sumY = 0, sumZ = 0, cnt = 0;
+              let minF = Infinity, maxF = -Infinity, minSide = Infinity, maxSide = -Infinity;
+              for (let i = 0; i < gripVerts.length; i += 3) {
+                const vx = gripVerts[i], vy = gripVerts[i + 1], vz = gripVerts[i + 2];
+                const y = vx * upRef.x + vy * upRef.y + vz * upRef.z;
+                if (y <= yRecLow - 0.004) {
+                  sumX += vx; sumY += vy; sumZ += vz; cnt++;
+                }
+              }
+              const baseCenter = cnt > 0
+                ? new Vector3(sumX / cnt, sumY / cnt, sumZ / cnt)
+                : gripPca.mean.clone();
+              const curY = baseCenter.dot(upRef);
+              handleCenter = baseCenter.addScaledVector(upRef, targetY - curY);
+              for (let i = 0; i < gripVerts.length; i += 3) {
+                const vx = gripVerts[i], vy = gripVerts[i + 1], vz = gripVerts[i + 2];
+                const y = vx * upRef.x + vy * upRef.y + vz * upRef.z;
+                if (y > yRecLow - 0.005) continue;
+                const relX = vx - handleCenter.x, relY = vy - handleCenter.y, relZ = vz - handleCenter.z;
+                const pf = relX * fwdOrtho.x + relY * fwdOrtho.y + relZ * fwdOrtho.z;
+                const ps = relX * sideOrtho.x + relY * sideOrtho.y + relZ * sideOrtho.z;
+                if (pf < minF) minF = pf;
+                if (pf > maxF) maxF = pf;
+                if (ps < minSide) minSide = ps;
+                if (ps > maxSide) maxSide = ps;
+              }
+              handleAxis = gripAxis;
+              forwardAxis = fwdOrtho;
+              rx = Math.max(0.008, Math.min(0.032, (maxSide - minSide) * 0.48));
+              ry = Math.max(0.010, Math.min(0.036, (maxF - minF) * 0.48));
+              handleLen = Math.max(0.075, Math.min(0.14, dropM + 0.015));
+              guardOffsetM = Math.max(0.032, yRecLow - targetY + 0.012);
+              buttOffsetM = Math.max(0.035, targetY - cMinY);
+              hasPistolGrip = true;
+              foundPistolGrip = true;
+              confidence = overrideMuzzleAxis ? 0.94 : 0.9;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!foundPistolGrip) {
       // Slide a ~11 cm window across the bins to find the best grippable band.
       // For longarms, restrict search to the rear stock-wrist / grip corridor (12%..56% from butt)
       // so the solver never latches onto the slim tubular barrel near the muzzle!
@@ -1004,10 +1151,17 @@ export function detectWeaponHandle(
         }
       }
       measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.42, 0.065));
+      // On straight-stock longarms (no pistol grip), orient forwardAxis DOWN (-upRef) toward the
+      // fingertips/trigger guard so the top rail & sights ALWAYS face UP (+palmY), never rolled 180° upside down!
+      if (isLongarmRecipe) {
+        const downOrtho = upRef.clone().negate().addScaledVector(handleAxis, upRef.dot(handleAxis));
+        if (downOrtho.lengthSq() > 1e-6) forwardAxis = downOrtho.normalize();
+      }
       confidence =
         overrideAxis || overrideMuzzleAxis
           ? Math.max(0.9, bestScore > -1.2 ? 0.92 : 0.88)
           : bestScore > -1.2 ? 0.78 : 0.48;
+      }
     }
   }
 
@@ -1015,12 +1169,14 @@ export function detectWeaponHandle(
   let aimAxis: Vector3;
   if (overrideMuzzleAxis) {
     aimAxis = overrideMuzzleAxis.clone().normalize();
-    if (isFirearmRecipe && !isLongarmRecipe) {
+    if (isFirearmRecipe && (hasPistolGrip || !isLongarmRecipe)) {
       const ortho = aimAxis.clone().addScaledVector(handleAxis, -aimAxis.dot(handleAxis));
       if (ortho.lengthSq() > 1e-6) forwardAxis = ortho.normalize();
-    } else if (isLongarmRecipe && !overrideAxis) {
+    } else if (isLongarmRecipe && !overrideAxis && !hasPistolGrip) {
       if (handleAxis.dot(aimAxis) < 0) handleAxis.negate();
     }
+  } else if (hasPistolGrip && detectedBarrelAxis) {
+    aimAxis = detectedBarrelAxis.clone().normalize();
   } else if (isLongarmRecipe) {
     aimAxis = handleAxis.clone().normalize();
   } else if (isFirearmRecipe) {
@@ -1091,6 +1247,7 @@ export function detectWeaponHandle(
     tipLocal: r3(tipPt),
     offHandLocal: r3(offHandLocal),
     matchedNodeName,
+    ...(hasPistolGrip ? { hasPistolGrip: true } : {}),
   };
 }
 
@@ -1135,7 +1292,7 @@ interface FingerBoneMeta {
 
 interface HandRigData {
   side: Side;
-  handBoneName: 'hand_l' | 'hand_r';
+  handBoneName: string;
   handBone: Bone;
   /** Canonical palm frame expressed in `hand_{s}`-local space (matches `FirstPersonAnchors`). */
   palmLocalPos: Vector3;
@@ -1149,7 +1306,9 @@ interface HandRigData {
   palmLengthM: number;
   /** Distance from `palmLocalPos` along `palmIn` to the actual inner palm skin surface (m). */
   palmSkinSurfaceOffsetM: number;
-  /** 15 finger bone metas indexed by `localIdx - 1`. */
+  /** True when 15 articulated finger bones were found; false on rigid-hand skeletons (e.g. mixamo-22). */
+  hasFingerBones: boolean;
+  /** 15 finger bone metas indexed by `localIdx - 1` (empty when `!hasFingerBones`). */
   fingerBones: FingerBoneMeta[];
   byFinger: Record<GripFingerName, [FingerBoneMeta, FingerBoneMeta, FingerBoneMeta]>;
   /** Static palm skin vertices in `hand_{s}`-local space. */
@@ -1160,20 +1319,81 @@ interface HandRigData {
   hasSkinVertices: boolean;
 }
 
-function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): HandRigData {
+function resolveHandBoneAndFingers(
+  boneByName: Map<string, Bone>,
+  side: Side,
+): {
+  handBone: Bone;
+  handBoneName: string;
+  forearmBone?: Bone;
+  fingerNameFor: (f: GripFingerName, seg1Based: 1 | 2 | 3) => string;
+  hasFingerBones: boolean;
+} {
   const s = side === 'L' ? 'l' : 'r';
-  const handBoneName: 'hand_l' | 'hand_r' = side === 'L' ? 'hand_l' : 'hand_r';
-  const boneByName = new Map<string, Bone>(skeleton.bones.map((b) => [b.name, b]));
-  const handBone = boneByName.get(handBoneName);
+  const sideTitle = side === 'L' ? 'Left' : 'Right';
+  const handCandidates = [
+    `hand_${s}`,
+    `mixamorig:${sideTitle}Hand`,
+    `mixamorig${sideTitle}Hand`,
+    `${sideTitle}Hand`,
+    `${side === 'L' ? 'left' : 'right'}_hand`,
+  ];
+  let handBone: Bone | undefined;
+  let handBoneName = `hand_${s}`;
+  for (const cand of handCandidates) {
+    const b = boneByName.get(cand);
+    if (b) {
+      handBone = b;
+      handBoneName = cand;
+      break;
+    }
+  }
   if (!handBone) {
-    throw new Error(`grip-solver: skeleton missing ${handBoneName}`);
+    throw new Error(`grip-solver: skeleton missing hand_${s} / mixamorig:${sideTitle}Hand`);
   }
 
-  // Save current finger bone local rotations so we extract rest geometry cleanly, then restore.
-  const fingerBoneNames: string[] = [];
+  const forearmCandidates = [
+    `lowerarm_${s}`,
+    `mixamorig:${sideTitle}ForeArm`,
+    `mixamorig${sideTitle}ForeArm`,
+    `${sideTitle}ForeArm`,
+  ];
+  const forearmBone = forearmCandidates.map((n) => boneByName.get(n)).find(Boolean);
+
+  const isMpfb = boneByName.has(`index_01_${s}`) && boneByName.has(`middle_01_${s}`);
+  const mixamoPrefix = handBoneName.startsWith('mixamorig:')
+    ? `mixamorig:${sideTitle}Hand`
+    : handBoneName.startsWith('mixamorig')
+      ? `mixamorig${sideTitle}Hand`
+      : `${sideTitle}Hand`;
+  const mixamoFingerMap: Record<GripFingerName, string> = {
+    thumb: 'Thumb',
+    index: 'Index',
+    middle: 'Middle',
+    ring: 'Ring',
+    pinky: 'Pinky',
+  };
+  const fingerNameFor = (f: GripFingerName, seg: 1 | 2 | 3): string =>
+    isMpfb ? `${f}_0${seg}_${s}` : `${mixamoPrefix}${mixamoFingerMap[f]}${seg}`;
+
+  let hasFingerBones = true;
   for (const f of GRIP_FINGER_NAMES) {
-    fingerBoneNames.push(`${f}_01_${s}`, `${f}_02_${s}`, `${f}_03_${s}`);
+    for (const seg of [1, 2, 3] as const) {
+      if (!boneByName.has(fingerNameFor(f, seg))) {
+        hasFingerBones = false;
+        break;
+      }
+    }
+    if (!hasFingerBones) break;
   }
+
+  return { handBone, handBoneName, forearmBone, fingerNameFor, hasFingerBones };
+}
+
+function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): HandRigData {
+  const boneByName = new Map<string, Bone>(skeleton.bones.map((b) => [b.name, b]));
+  const { handBone, handBoneName, forearmBone, fingerNameFor, hasFingerBones } =
+    resolveHandBoneAndFingers(boneByName, side);
 
   // Capture skeleton rest transforms from boneInverses when available (works even if skeleton is currently posed!)
   root.updateMatrixWorld(true);
@@ -1204,41 +1424,74 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
     return new Vector3().setFromMatrixPosition(rel);
   };
 
-  const idx1 = bonePosInHand(`index_01_${s}`);
-  const mid1 = bonePosInHand(`middle_01_${s}`);
-  const pnk1 = bonePosInHand(`pinky_01_${s}`);
-
-  const palmZ = mid1.clone();
-  const palmLengthM = Math.max(0.05, palmZ.length());
-  if (palmZ.lengthSq() < 1e-8) palmZ.set(0, -1, 0);
-  else palmZ.normalize();
-
-  const radial = idx1.clone().sub(pnk1);
-  const palmWidthM = Math.max(0.04, radial.length());
-  const palmY = radial.clone().addScaledVector(palmZ, -radial.dot(palmZ));
-  if (palmY.lengthSq() < 1e-8) palmY.set(0, 0, 1);
-  else palmY.normalize();
-
-  const palmX = new Vector3().crossVectors(palmY, palmZ).normalize();
-  palmY.crossVectors(palmZ, palmX).normalize();
-
   const palmSign = side === 'R' ? 1 : -1;
-  const palmIn = palmX.clone().multiplyScalar(palmSign).normalize();
-  const palmLocalPos = mid1.clone().multiplyScalar(0.55).addScaledVector(palmIn, 0.014);
+  let palmX: Vector3;
+  let palmY: Vector3;
+  let palmZ: Vector3;
+  let palmIn: Vector3;
+  let palmLengthM: number;
+  let palmWidthM: number;
+  let palmLocalPos: Vector3;
+
+  if (hasFingerBones) {
+    const idx1 = bonePosInHand(fingerNameFor('index', 1));
+    const mid1 = bonePosInHand(fingerNameFor('middle', 1));
+    const pnk1 = bonePosInHand(fingerNameFor('pinky', 1));
+
+    palmZ = mid1.clone();
+    palmLengthM = Math.max(0.05, palmZ.length());
+    if (palmZ.lengthSq() < 1e-8) palmZ.set(0, -1, 0);
+    else palmZ.normalize();
+
+    const radial = idx1.clone().sub(pnk1);
+    palmWidthM = Math.max(0.04, radial.length());
+    palmY = radial.clone().addScaledVector(palmZ, -radial.dot(palmZ));
+    if (palmY.lengthSq() < 1e-8) palmY.set(0, 0, 1);
+    else palmY.normalize();
+
+    palmX = new Vector3().crossVectors(palmY, palmZ).normalize();
+    palmY.crossVectors(palmZ, palmX).normalize();
+    palmIn = palmX.clone().multiplyScalar(palmSign).normalize();
+    palmLocalPos = mid1.clone().multiplyScalar(0.55).addScaledVector(palmIn, 0.014);
+  } else {
+    // Rigid / fingerless humanoid hand (e.g. mixamo-22 Parabot): derive distal palmZ from
+    // forearm -> hand direction and radial/thumb palmY from standard humanoid +Z forward bind pose.
+    const handPosW = new Vector3().setFromMatrixPosition(handBindWorld);
+    const invHandRot = new Quaternion().setFromRotationMatrix(handBindWorld).invert();
+    if (forearmBone) {
+      const forePosW = new Vector3().setFromMatrixPosition(getBindWorld(forearmBone));
+      const distalW = handPosW.clone().sub(forePosW);
+      palmZ = distalW.lengthSq() > 1e-8 ? distalW.normalize().applyQuaternion(invHandRot).normalize() : new Vector3(0, 1, 0);
+    } else {
+      palmZ = new Vector3(0, 1, 0);
+    }
+    const radialLocal = new Vector3(0, 0, 1).applyQuaternion(invHandRot);
+    palmY = radialLocal.addScaledVector(palmZ, -radialLocal.dot(palmZ));
+    if (palmY.lengthSq() < 1e-6) {
+      palmY = new Vector3(1, 0, 0).addScaledVector(palmZ, -palmZ.x);
+    }
+    palmY.normalize();
+    palmX = new Vector3().crossVectors(palmY, palmZ).normalize();
+    palmY.crossVectors(palmZ, palmX).normalize();
+    palmIn = palmX.clone().multiplyScalar(palmSign).normalize();
+    palmLengthM = 0.095;
+    palmWidthM = 0.085;
+    palmLocalPos = palmZ.clone().multiplyScalar(0.075).addScaledVector(palmIn, 0.012);
+  }
   const palmLocalQuat = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(palmX, palmY, palmZ));
 
-  // Build 15 finger bone metas with exact hand-local rest matrices and anatomical flexion/spread axes
+  // Build 15 finger bone metas when articulated finger bones exist
   const localIdxByName = new Map<string, number>([[handBoneName, 0]]);
   const fingerBones: FingerBoneMeta[] = [];
   const byFinger = {} as Record<GripFingerName, [FingerBoneMeta, FingerBoneMeta, FingerBoneMeta]>;
 
+  if (hasFingerBones) {
   let nextIdx = 1;
   for (const f of GRIP_FINGER_NAMES) {
     const segs: FingerBoneMeta[] = [];
     for (let k = 0; k < 3; k++) {
-      const bName = `${f}_0${k + 1}_${s}`;
-      const b = boneByName.get(bName);
-      if (!b) throw new Error(`grip-solver: skeleton missing ${bName}`);
+      const bName = fingerNameFor(f, (k + 1) as 1 | 2 | 3);
+      const b = boneByName.get(bName)!;
       const localIdx = nextIdx++;
       localIdxByName.set(bName, localIdx);
       const parentLocalIdx = k === 0 ? 0 : localIdx - 1;
@@ -1246,7 +1499,7 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
       const restHandMatrix = invHandBindWorld.clone().multiply(bBindWorld);
       const invRestHandMatrix = restHandMatrix.clone().invert();
 
-      const parentBindWorld = k === 0 ? handBindWorld : getBindWorld(boneByName.get(`${f}_0${k}_${s}`)!);
+      const parentBindWorld = k === 0 ? handBindWorld : getBindWorld(boneByName.get(fingerNameFor(f, k as 1 | 2 | 3))!);
       const restLocalMatrix = parentBindWorld.clone().invert().multiply(bBindWorld);
       const restLocalPos = new Vector3();
       const restLocalQuat = new Quaternion();
@@ -1257,10 +1510,10 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
       const thisPos = new Vector3().setFromMatrixPosition(restHandMatrix);
       let segDirHand: Vector3;
       if (k < 2) {
-        const childPos = bonePosInHand(`${f}_0${k + 2}_${s}`);
+        const childPos = bonePosInHand(fingerNameFor(f, (k + 2) as 1 | 2 | 3));
         segDirHand = childPos.clone().sub(thisPos);
       } else {
-        const prevPos = bonePosInHand(`${f}_0${k}_${s}`);
+        const prevPos = bonePosInHand(fingerNameFor(f, k as 1 | 2 | 3));
         segDirHand = thisPos.clone().sub(prevPos);
       }
       if (segDirHand.lengthSq() < 1e-8) segDirHand.copy(palmZ);
@@ -1328,6 +1581,7 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
       segs.push(meta);
     }
     byFinger[f] = segs as [FingerBoneMeta, FingerBoneMeta, FingerBoneMeta];
+  }
   }
 
   // Extract hand & finger skin vertices from all SkinnedMeshes sharing this skeleton
@@ -1422,6 +1676,39 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
     }
   });
 
+  // On rigid / fingerless hands (e.g. mixamo-22 Parabot), measure true hand dimensions & palm pocket
+  // center directly from the hand-skinned mesh vertices so handles seat snugly inside curled mittens/fists.
+  if (!hasFingerBones && palmPtsList.length >= 15) {
+    let minZ = Infinity, maxZ = -Infinity;
+    const ys: number[] = [];
+    const ins: number[] = [];
+    for (let i = 0; i < palmPtsList.length; i += 3) {
+      const px = palmPtsList[i], py = palmPtsList[i + 1], pz = palmPtsList[i + 2];
+      const aZ = px * palmZ.x + py * palmZ.y + pz * palmZ.z;
+      const aY = px * palmY.x + py * palmY.y + pz * palmY.z;
+      const aIn = px * palmIn.x + py * palmIn.y + pz * palmIn.z;
+      if (aZ < minZ) minZ = aZ;
+      if (aZ > maxZ) maxZ = aZ;
+      ys.push(aY);
+      ins.push(aIn);
+    }
+    ys.sort((a, b) => a - b);
+    ins.sort((a, b) => a - b);
+    const spanZ = Math.max(0.06, maxZ - minZ);
+    const yLo = ys[Math.floor(ys.length * 0.12)];
+    const yHi = ys[Math.floor(ys.length * 0.88)];
+    palmLengthM = Math.max(0.06, Math.min(0.14, spanZ * 0.52));
+    palmWidthM = Math.max(0.055, Math.min(0.13, yHi - yLo));
+    const pocketZ = minZ + spanZ * 0.58;
+    const pocketY = (yLo + yHi) * 0.5;
+    // Center of rigid hand along palmIn (dorsal -> palmar hollow)
+    const inMid = ins[Math.floor(ins.length * 0.50)];
+    palmLocalPos = new Vector3()
+      .addScaledVector(palmZ, pocketZ)
+      .addScaledVector(palmY, pocketY)
+      .addScaledVector(palmIn, inMid);
+  }
+
   // Measure actual inner central palm-hollow skin surface offset along palmIn relative to palmLocalPos.
   // Restrict to the central palmar corridor (excluding the dorsal back-of-hand skin and the raised
   // thenar thumb eminence) so handles seat snugly into the palm crease with zero air gap.
@@ -1444,7 +1731,10 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
         }
       }
     }
-    if (innerHollow.length >= 4) {
+    if (!hasFingerBones) {
+      // On rigid curled robot hands, seat handle center right in the palmar curl cavity (offset slightly inward)
+      palmSkinSurfaceOffsetM = 0.004;
+    } else if (innerHollow.length >= 4) {
       innerHollow.sort((a, b) => a - b);
       // 45th percentile of central palm-hollow skin = snug palmar crease surface (avoids thenar peak bias)
       palmSkinSurfaceOffsetM = innerHollow[Math.floor(innerHollow.length * 0.45)];
@@ -1457,7 +1747,7 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
   // Fallback synthetic finger sample points if running on a skeleton-only / stick rig with no skinned hand mesh
   const hasSkinVertices =
     fingerVerts.index[0].length + fingerVerts.middle[0].length + fingerVerts.thumb[0].length >= 12;
-  if (!hasSkinVertices) {
+  if (hasFingerBones && !hasSkinVertices) {
     for (const f of GRIP_FINGER_NAMES) {
       const segs = byFinger[f];
       for (let k = 0; k < 3; k++) {
@@ -1501,6 +1791,7 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
     palmWidthM,
     palmLengthM,
     palmSkinSurfaceOffsetM,
+    hasFingerBones,
     fingerBones,
     byFinger,
     palmSkinPts,
@@ -2324,6 +2615,49 @@ function measurePalmToPropGapMm(hand: HandRigData, propSoup: TriSoup | null): nu
   return Number.isFinite(minD) ? Math.round(minD * 10000) / 10 : null;
 }
 
+function measureDorsalPalmPenetrationMm(
+  propGeom: ExtractedPropGeometry | null,
+  hand: HandRigData,
+  mount: Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg'> | undefined,
+): number {
+  if (!propGeom || !mount) return 0;
+  const mPalm = new Matrix4().compose(hand.palmLocalPos, hand.palmLocalQuat, new Vector3(1, 1, 1));
+  const qGrip = new Quaternion().setFromEuler(
+    new Euler(
+      mount.gripRotationDeg[0] * DEG,
+      mount.gripRotationDeg[1] * DEG,
+      mount.gripRotationDeg[2] * DEG,
+      'XYZ',
+    ),
+  );
+  const mGrip = new Matrix4().compose(new Vector3(...mount.gripOffset), qGrip, new Vector3(1, 1, 1));
+  const mPropToHand = mPalm.multiply(mGrip);
+  const verts = propGeom.vertices;
+  const nVerts = Math.floor(verts.length / 3);
+  const v = new Vector3();
+  const halfY = hand.palmWidthM * 0.48;
+  const halfZ = hand.palmLengthM * 0.48;
+  const dorsalPlane = hand.palmSkinSurfaceOffsetM - 0.010;
+  let worstPenM = 0;
+  let penCount = 0;
+  for (let i = 0; i < nVerts; i++) {
+    v.set(verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]).applyMatrix4(mPropToHand);
+    const dx = v.x - hand.palmLocalPos.x;
+    const dy = v.y - hand.palmLocalPos.y;
+    const dz = v.z - hand.palmLocalPos.z;
+    const aY = dx * hand.palmY.x + dy * hand.palmY.y + dz * hand.palmY.z;
+    const aZ = dx * hand.palmZ.x + dy * hand.palmZ.y + dz * hand.palmZ.z;
+    if (Math.abs(aY) > halfY || Math.abs(aZ) > halfZ) continue;
+    const aIn = dx * hand.palmIn.x + dy * hand.palmIn.y + dz * hand.palmIn.z;
+    if (aIn < dorsalPlane && aIn > dorsalPlane - 0.06) {
+      penCount++;
+      const depth = dorsalPlane - aIn;
+      if (depth > worstPenM) worstPenM = depth;
+    }
+  }
+  return penCount >= 4 ? Math.round(worstPenM * 10000) / 10 : 0;
+}
+
 export function solveContactDrivenGrip(
   root: Object3D,
   skeleton: Skeleton,
@@ -2332,7 +2666,7 @@ export function solveContactDrivenGrip(
   options: SolveGripOptions = {},
 ): GripSolveResult {
   const recipeId: GripRecipeId = options.recipe ?? (propObject ? 'sword' : 'fist');
-  const recipe = GRIP_RECIPES[recipeId] ?? GRIP_RECIPES.sword;
+  let recipe = GRIP_RECIPES[recipeId] ?? GRIP_RECIPES.sword;
   const clearanceM = options.clearanceM ?? 0.0012;
   const hand = extractHandRigData(root, skeleton, side);
 
@@ -2350,6 +2684,11 @@ export function solveContactDrivenGrip(
         recipe: recipeId,
       });
     }
+    // If a distinct pistol grip was detected on a longarm/shotgun, use rifle pistol-grip seating
+    // so the hand wraps the upright pistol grip with barrel forward instead of clamping the receiver.
+    if (handle.hasPistolGrip && recipeId === 'longarm') {
+      recipe = GRIP_RECIPES.rifle;
+    }
     if (options.autoSeat !== false || !mount) {
       mount = autoSeatWeaponInPalm(handle, hand, recipe, options.seat);
       mount = snapMountFlushToPalm(propGeom, hand, mount, options.seat?.depthBiasM ?? 0);
@@ -2358,12 +2697,46 @@ export function solveContactDrivenGrip(
 
   let bestMount = mount;
   let bestPropSoup = propGeom && bestMount ? buildPropTriSoupInHandSpace(propGeom, hand, bestMount) : null;
-  let bestSolve = solveFingerPoseAgainstObstacles(hand, recipe, bestPropSoup, clearanceM, options.tweaks);
+  let bestSolve: ReturnType<typeof solveFingerPoseAgainstObstacles>;
   let repairsTried = 0;
+
+  if (!hand.hasFingerBones) {
+    // Rigid-hand skeleton (e.g. mixamo-22 Parabot): no articulated finger bones to pose;
+    // score purely on palm-hollow seating and dorsal clearance.
+    const emptyFingers = {} as Record<GripFingerName, FingerFitReport>;
+    const emptyAngles = {} as Record<GripFingerName, FingerPoseAngles>;
+    for (const f of GRIP_FINGER_NAMES) {
+      emptyFingers[f] = {
+        finger: f,
+        contact: 'none',
+        minPropDistMm: null,
+        penetrationMm: 0,
+        flexDeg: [0, 0, 0],
+        spreadDeg: 0,
+        missed: false,
+      };
+      emptyAngles[f] = { flex: [0, 0, 0], spread: 0, oppose: 0 };
+    }
+    const dorsalPenMm = measureDorsalPalmPenetrationMm(propGeom, hand, bestMount);
+    const palmGap = measurePalmToPropGapMm(hand, bestPropSoup) ?? 0;
+    const rigidScore = Math.round(Math.max(20, Math.min(100, 96 - dorsalPenMm * 3 - Math.max(0, palmGap - 6) * 2)));
+    bestSolve = {
+      angles: emptyAngles,
+      localQuats: [],
+      fingers: emptyFingers,
+      score: rigidScore,
+      touchingCount: 0,
+      maxPenetrationMm: dorsalPenMm,
+      missedFingers: [],
+    };
+  } else {
+    bestSolve = solveFingerPoseAgainstObstacles(hand, recipe, bestPropSoup, clearanceM, options.tweaks);
+  }
 
   // Automatic micro-repair pass (MeshGrip plan §7): if a weapon is mounted and any wrap finger missed,
   // try up to 3 small depth/slide/spread adjustments and keep the highest-scoring fit.
   if (
+    hand.hasFingerBones &&
     options.autoRepair !== false &&
     propGeom &&
     handle &&
@@ -2394,6 +2767,18 @@ export function solveContactDrivenGrip(
     }
   }
 
+  // Account for dorsal palm-through-body penetration on articulated hands too
+  if (hand.hasFingerBones && propGeom && bestMount) {
+    const dorsalPenMm = measureDorsalPalmPenetrationMm(propGeom, hand, bestMount);
+    if (dorsalPenMm > 4) {
+      bestSolve = {
+        ...bestSolve,
+        maxPenetrationMm: Math.max(bestSolve.maxPenetrationMm, dorsalPenMm),
+        score: Math.max(10, Math.round(bestSolve.score - (dorsalPenMm - 4) * 3.5)),
+      };
+    }
+  }
+
   // Pack solved finger bone local quaternions
   const boneQuaternions: Record<string, [number, number, number, number]> = {};
   for (const meta of hand.fingerBones) {
@@ -2412,7 +2797,7 @@ export function solveContactDrivenGrip(
     hand.handBone.updateMatrixWorld(true);
   }
 
-  const controls = approximateScalarHandControls(side, recipe, bestSolve.angles);
+  const controls = hand.hasFingerBones ? approximateScalarHandControls(side, recipe, bestSolve.angles) : {};
   const handPose: SolvedHandGripPose = {
     side,
     recipe: recipeId,

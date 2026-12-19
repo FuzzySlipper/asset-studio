@@ -434,7 +434,8 @@ export async function handleMotion(
   if (method === 'motion.grip') {
     const sideRaw = typeof params.hand === 'string' ? params.hand.trim().toUpperCase() : 'R';
     const side: Side = sideRaw === 'L' || sideRaw === 'LEFT' ? 'L' : 'R';
-    const targetHandBone = side === 'L' ? 'hand_l' : 'hand_r';
+    const targetHandPattern =
+      side === 'L' ? /^(hand_l|mixamorig:?LeftHand|left_hand|LeftHand)$/i : /^(hand_r|mixamorig:?RightHand|right_hand|RightHand)$/i;
 
     // Support solving directly against an exported Parahuman/custom rigged GLB (`--rig-glb`),
     // OR against a custom `parahuman.json` character recipe (`--recipe-json`), OR default preset.
@@ -451,10 +452,10 @@ export async function handleMotion(
       rigGlbAbs = abs;
       const loadedRig = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
       const matchingSkel =
-        loadedRig.skeletons.find((sk) => sk.bones.some((b) => b.name === targetHandBone)) ??
+        loadedRig.skeletons.find((sk) => sk.bones.some((b) => targetHandPattern.test(b.name))) ??
         loadedRig.skeletons[0];
       if (!matchingSkel) {
-        throw new Error(`motion.grip: --rig-glb ${abs} contains no skeleton with ${targetHandBone}`);
+        throw new Error(`motion.grip: --rig-glb ${abs} contains no humanoid hand skeleton`);
       }
       loadedRig.scene.updateMatrixWorld(true);
       targetRoot = loadedRig.scene;

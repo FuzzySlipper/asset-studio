@@ -780,6 +780,11 @@ func runMotion(args []string) error {
 			if strings.EqualFold(fmt.Sprint(out["side"]), "L") {
 				focusBone = "hand_l"
 			}
+			if wrMap, ok := out["weaponRig"].(map[string]any); ok {
+				if hb, ok := wrMap["handBone"].(string); ok && strings.TrimSpace(hb) != "" {
+					focusBone = strings.TrimSpace(hb)
+				}
+			}
 			previewArgs := []string{
 				"--out", proofAbs,
 				"--views", "grip-proof",
@@ -793,30 +798,60 @@ func runMotion(args []string) error {
 			} else if *propPreset != "" {
 				previewArgs = append(previewArgs, "--prop", *propPreset)
 			}
-			if rGlb, ok := params["rigGlb"].(string); ok && rGlb != "" {
-				previewArgs = append(previewArgs, "--glb", rGlb)
-			} else {
-				specPath := strings.TrimSpace(*outSpec)
-				if specPath == "" {
-					specPath = filepath.Join(tmpDir, "grip.motion.json")
-					specObj := map[string]any{
-						"schema":   "motion-spec/1",
-						"rig":      "parahuman-mpfb-123-v1",
-						"name":     "Grip Proof",
-						"fps":      30,
-						"duration": 0.2,
-						"stance":   "relaxed",
-						"layers": []map[string]any{
-							{"track": fmt.Sprintf("%v.arm.raise", out["side"]), "keys": [][]any{{0, 62}}},
-							{"track": fmt.Sprintf("%v.arm.direction", out["side"]), "keys": [][]any{{0, 72}}},
-							{"track": fmt.Sprintf("%v.elbow.bend", out["side"]), "keys": [][]any{{0, 78}}},
+			recipeStr := strings.ToLower(fmt.Sprint(out["recipe"]))
+			isFirearmProof := recipeStr == "pistol" || recipeStr == "pistol-fire" || recipeStr == "rifle" || recipeStr == "longarm"
+			sideStr := strings.ToUpper(fmt.Sprint(out["side"]))
+			if sideStr != "L" {
+				sideStr = "R"
+			}
+			specPath := strings.TrimSpace(*outSpec)
+			if specPath == "" {
+				specPath = filepath.Join(tmpDir, "grip.motion.json")
+				var layers []map[string]any
+				if isFirearmProof {
+					bearingRight := 14.0
+					if sideStr == "L" {
+						bearingRight = -14.0
+					}
+					layers = []map[string]any{
+						{
+							"weaponIk": sideStr,
+							"mode":     "set",
+							"keys": []map[string]any{
+								{
+									"t":         0,
+									"pos":       []float64{bearingRight, -14, 0.45},
+									"aim":       []float64{0, 0},
+									"rollDeg":   0,
+									"elbowDrop": 0.45,
+								},
+							},
 						},
 					}
-					sb, _ := json.MarshalIndent(specObj, "", "  ")
-					if err := os.WriteFile(specPath, sb, 0o644); err != nil {
-						return err
+				} else {
+					layers = []map[string]any{
+						{"track": fmt.Sprintf("%s.arm.raise", sideStr), "keys": [][]any{{0, 62}}},
+						{"track": fmt.Sprintf("%s.arm.direction", sideStr), "keys": [][]any{{0, 72}}},
+						{"track": fmt.Sprintf("%s.elbow.bend", sideStr), "keys": [][]any{{0, 78}}},
 					}
 				}
+				specObj := map[string]any{
+					"schema":   "motion-spec/1",
+					"rig":      "parahuman-mpfb-123-v1",
+					"name":     "Grip Proof",
+					"fps":      30,
+					"duration": 0.2,
+					"stance":   "relaxed",
+					"layers":   layers,
+				}
+				sb, _ := json.MarshalIndent(specObj, "", "  ")
+				if err := os.WriteFile(specPath, sb, 0o644); err != nil {
+					return err
+				}
+			}
+			if rGlb, ok := params["rigGlb"].(string); ok && rGlb != "" {
+				previewArgs = append(previewArgs, "--character-glb", rGlb, specPath)
+			} else {
 				if rJson, ok := params["recipeJson"].(string); ok && rJson != "" {
 					previewArgs = append(previewArgs, "--recipe", rJson)
 				} else if *preset != "" {

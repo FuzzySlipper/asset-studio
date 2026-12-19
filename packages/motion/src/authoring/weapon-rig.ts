@@ -68,7 +68,7 @@ export interface WeaponRigSpec {
   weapon?: string;
   recipe: GripRecipeId;
   side: Side;
-  handBone: 'hand_l' | 'hand_r';
+  handBone: string;
   /** Weapon transform in `hand_{l,r}` (or `mixamorig:RightHand`/`LeftHand`) bone-local space. */
   socket: SocketLocalTransform;
   /** Optional canonical `FirstPersonAnchors` palm-frame offset/rotation. */
