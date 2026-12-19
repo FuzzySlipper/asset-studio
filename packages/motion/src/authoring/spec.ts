@@ -8,9 +8,67 @@ import type { SolvedHandGripPose } from './grip-solver.js';
 import type { ControlProfile, ControlValues, PrimitiveTemplate, PrimitiveValue, Side } from './types.js';
 
 export const MOTION_SPEC_SCHEMA = 'motion-spec/1';
+export const MOTION_POSE_SCHEMA = 'motion-pose/1';
 
-export type Ease = 'linear' | 'in' | 'out' | 'inOut' | 'step';
-export const EASES: readonly Ease[] = ['linear', 'in', 'out', 'inOut', 'step'];
+export type EaseName =
+  | 'linear'
+  | 'in'
+  | 'out'
+  | 'inOut'
+  | 'step'
+  | 'whipIn'
+  | 'snapOut'
+  | 'backOut'
+  | 'anticipation'
+  | 'spring';
+
+export type CubicBezierEase = [number, number, number, number];
+export interface SpringEase {
+  /** `[stiffness, damping]` for damped harmonic settle (e.g. `[220, 18]`). */
+  spring: [number, number];
+}
+export type Ease = EaseName | CubicBezierEase | SpringEase;
+
+export const EASES: readonly EaseName[] = [
+  'linear',
+  'in',
+  'out',
+  'inOut',
+  'step',
+  'whipIn',
+  'snapOut',
+  'backOut',
+  'anticipation',
+  'spring',
+];
+
+const NAMED_BEZIER: Partial<Record<EaseName, CubicBezierEase>> = {
+  whipIn: [0.75, 0.0, 0.95, 0.35],
+  snapOut: [0.05, 0.85, 0.15, 1.0],
+  backOut: [0.22, 1.32, 0.36, 1.0],
+  anticipation: [0.45, -0.35, 0.55, 1.0],
+};
+
+export function isValidEase(v: unknown): v is Ease {
+  if (typeof v === 'string') return (EASES as readonly string[]).includes(v);
+  if (Array.isArray(v) && v.length === 4 && v.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return v[0] >= 0 && v[0] <= 1 && v[2] >= 0 && v[2] <= 1;
+  }
+  if (v && typeof v === 'object' && 'spring' in v) {
+    const sp = (v as { spring?: unknown }).spring;
+    return (
+      Array.isArray(sp) &&
+      sp.length === 2 &&
+      typeof sp[0] === 'number' &&
+      Number.isFinite(sp[0]) &&
+      sp[0] > 0 &&
+      typeof sp[1] === 'number' &&
+      Number.isFinite(sp[1]) &&
+      sp[1] > 0
+    );
+  }
+  return false;
+}
 
 export interface TrackLayer {
   /** Control id, e.g. `R.elbow.bend`. */
@@ -44,7 +102,78 @@ export interface PrimitiveLayer {
   label?: string;
 }
 
-export type MotionLayer = TrackLayer | PrimitiveLayer;
+export interface WeaponIkKey {
+  /** Timestamp in seconds. */
+  t: number;
+  /**
+   * Weapon origin in FPS camera spherical coords `[bearingRightDeg, bearingUpDeg, reachM]`
+   * (or additive deltas `[dRightDeg, dUpDeg, dReachM]` when `mode === 'add'`).
+   */
+  pos?: [number, number, number];
+  /**
+   * Where the weapon aim axis (barrel/blade) points:
+   * - `'crosshair'`: aim directly at the center crosshair convergence point
+   * - `[yawDeg, pitchDeg]` or `[yawDeg, pitchDeg, rollDeg]`: angles relative to camera forward
+   *   (`+yaw` = right, `+pitch` = up, `+roll` = clockwise)
+   */
+  aim?: 'crosshair' | [number, number] | [number, number, number];
+  /** Weapon roll around its aim axis in degrees (`0` = upright). */
+  rollDeg?: number;
+  /** Preferred elbow drop bias (`-1..+1`, default `0.35`). */
+  elbowDrop?: number;
+  /** Lock the off-hand onto the weapon's `offHandSocket` in 6-DOF on this segment. */
+  lockOffHand?: boolean;
+  /** Optional off-hand palm roll bias in degrees when locked. */
+  offHandRollDeg?: number;
+  /** Ease applied to the segment starting at this key. */
+  ease?: Ease;
+}
+
+export interface WeaponIkLayer {
+  /** Primary weapon hand (`R` or `L`). Compiled via 6-DOF socket-inverting arm+wrist IK into range-limited controls. */
+  weaponIk: Side;
+  keys: WeaponIkKey[];
+  /** `set` (default) sets absolute camera-space weapon target; `add` offsets the active target underneath. */
+  mode?: 'set' | 'add';
+  /** Default segment ease (default `inOut`). */
+  ease?: Ease;
+  /** Hold first key before `keys[0].t` and last key after `keys[last].t` (default true). */
+  hold?: boolean;
+  /** Layer-wide default for off-hand 6-DOF socket lock. */
+  lockOffHand?: boolean;
+  /** Layer-wide default elbow drop bias. */
+  elbowDrop?: number;
+  /** Layer-wide default off-hand roll offset (deg). */
+  offHandRollDeg?: number;
+  mute?: boolean;
+  label?: string;
+}
+
+export interface MotionPoseSpec {
+  schema: typeof MOTION_POSE_SCHEMA;
+  rig?: string;
+  name?: string;
+  stance?: string;
+  values?: Record<string, number>;
+  weaponIk?: Partial<Record<Side, Omit<WeaponIkKey, 't' | 'ease'>>>;
+}
+
+export type MotionAnchorRef =
+  | string
+  | {
+      /** Relative path to a `motion-pose/1` JSON or another `motion-spec/1` JSON (optional `#mark` suffix). */
+      file?: string;
+      /** Optional timestamp (s) to sample when `file` points to a `motion-spec/1`. */
+      at?: number;
+      /** Optional mark name (`start`|`strike`|`recover`|`end`) to sample when `file` points to a `motion-spec/1`. */
+      atMark?: keyof MotionClipMarks;
+      /** Optional inline anchor control overrides (used when resolved or authored inline). */
+      values?: Record<string, number>;
+      /** Optional inline base weapon-space anchor pose per side (`R`/`L`). */
+      weaponIk?: Partial<Record<Side, Omit<WeaponIkKey, 't' | 'ease'>>>;
+    };
+
+export type MotionLayer = TrackLayer | PrimitiveLayer | WeaponIkLayer;
 
 export interface MotionClipMarks {
   start?: number;
@@ -78,6 +207,11 @@ export interface MotionSpec {
   loop?: boolean;
   /** Base pose: a stance name (default `relaxed`) or a stance plus overrides. */
   stance?: string | { from?: string; values: Record<string, number> };
+  /**
+   * Optional shared anchor pose (`motion-pose/1` file path, `other.motion.json#mark`, or inline pose/weaponIk).
+   * Resolved before compiling so every clip in a weapon set inherits one ready pose with zero-pop seams.
+   */
+  anchor?: MotionAnchorRef;
   /** Optional gameplay action phase marks (`start`/`strike`/`recover`/`end`, in seconds). */
   marks?: MotionClipMarks;
   /** Optional named gameplay cue markers (`MagazineOut`, `Eject`, `Cock`, `Hit`, etc.). */
@@ -95,6 +229,41 @@ type Channel =
   | { kind: 'ramp'; control: string; start: number; end: number; target: number; ease: Ease; hold: boolean; layer: number }
   | { kind: 'osc'; control: string; start: number; end: number; from: number; to: number; hz: number; fade: number; mode: 'set' | 'add'; layer: number };
 
+export interface CompiledWeaponIkKey {
+  t: number;
+  pos?: [number, number, number];
+  aimMode?: 'crosshair' | 'angles';
+  aimAngles?: [number, number];
+  rollDeg?: number;
+  elbowDrop?: number;
+  lockOffHand?: boolean;
+  offHandRollDeg?: number;
+  ease: Ease;
+}
+
+export interface CompiledWeaponIkChannel {
+  side: Side;
+  mode: 'set' | 'add';
+  hold: boolean;
+  defaultLockOffHand?: boolean;
+  defaultElbowDrop?: number;
+  defaultOffHandRollDeg?: number;
+  keys: CompiledWeaponIkKey[];
+  layer: number;
+}
+
+export interface EvaluatedWeaponIkTarget {
+  side: Side;
+  pos: [number, number, number];
+  aimMode: 'crosshair' | 'angles';
+  /** Offset added on top of `'crosshair'` or absolute `[yawDeg, pitchDeg]` when `aimMode === 'angles'`. */
+  aimAngles: [number, number];
+  rollDeg: number;
+  elbowDrop: number;
+  lockOffHand: boolean;
+  offHandRollDeg: number;
+}
+
 export interface CompiledMotion {
   spec: MotionSpec;
   id: string;
@@ -102,6 +271,7 @@ export interface CompiledMotion {
   duration: number;
   base: ControlValues;
   channels: Channel[];
+  weaponIkChannels: CompiledWeaponIkChannel[];
   errors: string[];
   warnings: string[];
 }
@@ -122,13 +292,87 @@ export function slugify(text: string): string {
   return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'motion';
 }
 
+function evalCubicBezier(p1x: number, p1y: number, p2x: number, p2y: number, u: number): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  // Solve B_x(s) = u for s in [0, 1] using Newton-Raphson with bisection fallback
+  const cx = 3 * p1x;
+  const bx = 3 * (p2x - p1x) - cx;
+  const ax = 1 - cx - bx;
+  const sampleX = (s: number) => ((ax * s + bx) * s + cx) * s;
+  const sampleDX = (s: number) => (3 * ax * s + 2 * bx) * s + cx;
+
+  let s = u;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleX(s) - u;
+    if (Math.abs(err) < 1e-6) break;
+    const dx = sampleDX(s);
+    if (Math.abs(dx) < 1e-6) break;
+    s = Math.min(1, Math.max(0, s - err / dx));
+  }
+  if (Math.abs(sampleX(s) - u) > 1e-5) {
+    let lo = 0, hi = 1;
+    s = u;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (sampleX(mid) < u) lo = mid;
+      else hi = mid;
+      s = mid;
+    }
+  }
+  const cy = 3 * p1y;
+  const by = 3 * (p2y - p1y) - cy;
+  const ay = 1 - cy - by;
+  return ((ay * s + by) * s + cy) * s;
+}
+
+function evalSpringEase(stiffness: number, damping: number, u: number): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  const k = Math.max(1, stiffness);
+  const c = Math.max(0.1, damping);
+  const w0 = Math.sqrt(k);
+  const zeta = c / (2 * w0);
+  // Evaluate unit-mass damped harmonic step response over normalized horizon T = 1.0s
+  const raw = (t: number): number => {
+    if (zeta < 0.999) {
+      const wd = w0 * Math.sqrt(1 - zeta * zeta);
+      const decay = Math.exp(-zeta * w0 * t);
+      return 1 - decay * (Math.cos(wd * t) + ((zeta * w0) / wd) * Math.sin(wd * t));
+    }
+    if (zeta <= 1.001) {
+      const decay = Math.exp(-w0 * t);
+      return 1 - decay * (1 + w0 * t);
+    }
+    const r1 = -w0 * (zeta - Math.sqrt(zeta * zeta - 1));
+    const r2 = -w0 * (zeta + Math.sqrt(zeta * zeta - 1));
+    return 1 - (r2 * Math.exp(r1 * t) - r1 * Math.exp(r2 * t)) / (r2 - r1);
+  };
+  const endVal = raw(1);
+  return Math.abs(endVal) > 1e-5 ? raw(u) / endVal : u;
+}
+
 export function ease(kind: Ease, u: number): number {
   const t = Math.min(1, Math.max(0, u));
+  if (Array.isArray(kind) && kind.length === 4) {
+    return evalCubicBezier(kind[0], kind[1], kind[2], kind[3], t);
+  }
+  if (kind && typeof kind === 'object' && 'spring' in kind) {
+    return evalSpringEase(kind.spring[0], kind.spring[1], t);
+  }
   switch (kind) {
     case 'linear': return t;
     case 'in': return t * t;
     case 'out': return 1 - (1 - t) * (1 - t);
     case 'step': return t < 1 ? 0 : 1;
+    case 'spring': return evalSpringEase(220, 18, t);
+    case 'whipIn':
+    case 'snapOut':
+    case 'backOut':
+    case 'anticipation': {
+      const b = NAMED_BEZIER[kind]!;
+      return evalCubicBezier(b[0], b[1], b[2], b[3], t);
+    }
     default: return t * t * (3 - 2 * t);
   }
 }
@@ -172,8 +416,36 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     }
   }
 
-  const channels: Channel[] = [];
+  // Optional inline anchor values & base weaponIk pose
   const dur = isNum(duration) ? duration : 0;
+  const weaponIkChannels: CompiledWeaponIkChannel[] = [];
+  if (s.anchor && typeof s.anchor === 'object') {
+    if (s.anchor.values) {
+      for (const [k, v] of Object.entries(s.anchor.values)) {
+        if (!profile.controlById.has(k)) errors.push(`anchor.values.${k}: unknown control`);
+        else if (!isNum(v)) errors.push(`anchor.values.${k}: must be a number`);
+        else base[k] = v;
+      }
+    }
+    if (s.anchor.weaponIk) {
+      for (const side of ['R', 'L'] as const) {
+        const wPose = s.anchor.weaponIk[side];
+        if (!wPose) continue;
+        compileWeaponIk(
+          {
+            weaponIk: side,
+            mode: 'set',
+            hold: true,
+            keys: [{ t: 0, ...wPose }],
+          },
+          `anchor.weaponIk.${side}`,
+          -1,
+        );
+      }
+    }
+  }
+
+  const channels: Channel[] = [];
   (Array.isArray(s.layers) ? s.layers : []).forEach((layer, i) => {
     const where = `layers[${i}]`;
     if (!layer || typeof layer !== 'object') {
@@ -183,7 +455,8 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     if (layer.mute) return;
     if ('track' in layer) compileTrack(layer, where, i);
     else if ('primitive' in layer) compilePrimitive(layer, where, i);
-    else errors.push(`${where}: needs "track" or "primitive"`);
+    else if ('weaponIk' in layer) compileWeaponIk(layer, where, i);
+    else errors.push(`${where}: needs "track", "primitive", or "weaponIk"`);
   });
 
   // Validate optional action phase marks (`start`/`strike`/`recover`/`end`)
@@ -234,7 +507,7 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
       return;
     }
     if (l.mode !== undefined && l.mode !== 'set' && l.mode !== 'add') errors.push(`${where}.mode: must be "set" or "add"`);
-    if (l.ease !== undefined && !EASES.includes(l.ease)) errors.push(`${where}.ease: must be one of ${EASES.join(', ')}`);
+    if (l.ease !== undefined && !isValidEase(l.ease)) errors.push(`${where}.ease: must be one of ${EASES.join(', ')}, [x1,y1,x2,y2], or {spring:[k,c]}`);
     if (!Array.isArray(l.keys) || l.keys.length === 0) {
       errors.push(`${where}.keys: needs at least one [time, value] key`);
       return;
@@ -249,7 +522,7 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
         ok = false;
         return;
       }
-      if (k[2] !== undefined && !EASES.includes(k[2])) errors.push(`${where}.keys[${j}][2]: ease must be one of ${EASES.join(', ')}`);
+      if (k[2] !== undefined && !isValidEase(k[2])) errors.push(`${where}.keys[${j}][2]: invalid ease`);
       if (j > 0 && k[0] <= times[times.length - 1]) {
         errors.push(`${where}.keys[${j}]: times must increase`);
         ok = false;
@@ -274,7 +547,7 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
       return;
     }
     if (l.start < 0 || l.end > dur + 1e-9) warnings.push(`${where}: span ${l.start}..${l.end} is outside 0..${dur}`);
-    if (l.ease !== undefined && !EASES.includes(l.ease)) errors.push(`${where}.ease: must be one of ${EASES.join(', ')}`);
+    if (l.ease !== undefined && !isValidEase(l.ease)) errors.push(`${where}.ease: must be one of ${EASES.join(', ')}, [x1,y1,x2,y2], or {spring:[k,c]}`);
 
     // Sides
     let sides: Array<'L' | 'R' | null> = [null];
@@ -394,6 +667,85 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     if (def.controls.lean) push(def.controls.lean, lean);
   }
 
+  function compileWeaponIk(l: WeaponIkLayer, where: string, index: number) {
+    if (l.weaponIk !== 'L' && l.weaponIk !== 'R') {
+      errors.push(`${where}.weaponIk: must be "R" or "L"`);
+      return;
+    }
+    if (l.mode !== undefined && l.mode !== 'set' && l.mode !== 'add') {
+      errors.push(`${where}.mode: must be "set" or "add"`);
+    }
+    if (l.ease !== undefined && !isValidEase(l.ease)) {
+      errors.push(`${where}.ease: invalid ease`);
+    }
+    if (!Array.isArray(l.keys) || l.keys.length === 0) {
+      errors.push(`${where}.keys: needs at least one weaponIk key`);
+      return;
+    }
+    const compiledKeys: CompiledWeaponIkKey[] = [];
+    let ok = true;
+    l.keys.forEach((k, j) => {
+      if (!k || typeof k !== 'object' || !isNum(k.t)) {
+        errors.push(`${where}.keys[${j}]: must be an object with numeric t`);
+        ok = false;
+        return;
+      }
+      if (j > 0 && k.t <= compiledKeys[compiledKeys.length - 1].t) {
+        errors.push(`${where}.keys[${j}]: times must increase`);
+        ok = false;
+      }
+      if (k.t < 0 || k.t > dur + 1e-9) warnings.push(`${where}.keys[${j}]: time ${k.t} is outside 0..${dur}`);
+      if (k.ease !== undefined && !isValidEase(k.ease)) {
+        errors.push(`${where}.keys[${j}].ease: invalid ease`);
+      }
+      let pos: [number, number, number] | undefined;
+      if (k.pos !== undefined) {
+        if (!Array.isArray(k.pos) || k.pos.length !== 3 || !k.pos.every(isNum)) {
+          errors.push(`${where}.keys[${j}].pos: must be [bearingRightDeg, bearingUpDeg, reachM]`);
+          ok = false;
+        } else {
+          pos = [k.pos[0], k.pos[1], k.pos[2]];
+        }
+      }
+      let aimMode: 'crosshair' | 'angles' | undefined;
+      let aimAngles: [number, number] | undefined;
+      let rollFromAim: number | undefined;
+      if (k.aim === 'crosshair') {
+        aimMode = 'crosshair';
+        aimAngles = [0, 0];
+      } else if (Array.isArray(k.aim) && (k.aim.length === 2 || k.aim.length === 3) && k.aim.every(isNum)) {
+        aimMode = 'angles';
+        aimAngles = [k.aim[0], k.aim[1]];
+        if (k.aim.length === 3) rollFromAim = k.aim[2];
+      } else if (k.aim !== undefined) {
+        errors.push(`${where}.keys[${j}].aim: must be "crosshair", [yawDeg, pitchDeg], or [yawDeg, pitchDeg, rollDeg]`);
+        ok = false;
+      }
+      compiledKeys.push({
+        t: k.t,
+        pos,
+        aimMode,
+        aimAngles,
+        rollDeg: isNum(k.rollDeg) ? k.rollDeg : rollFromAim,
+        elbowDrop: isNum(k.elbowDrop) ? k.elbowDrop : undefined,
+        lockOffHand: typeof k.lockOffHand === 'boolean' ? k.lockOffHand : undefined,
+        offHandRollDeg: isNum(k.offHandRollDeg) ? k.offHandRollDeg : undefined,
+        ease: k.ease ?? l.ease ?? 'inOut',
+      });
+    });
+    if (!ok) return;
+    weaponIkChannels.push({
+      side: l.weaponIk,
+      mode: l.mode ?? 'set',
+      hold: l.hold ?? true,
+      defaultLockOffHand: typeof l.lockOffHand === 'boolean' ? l.lockOffHand : undefined,
+      defaultElbowDrop: isNum(l.elbowDrop) ? l.elbowDrop : undefined,
+      defaultOffHandRollDeg: isNum(l.offHandRollDeg) ? l.offHandRollDeg : undefined,
+      keys: compiledKeys,
+      layer: index,
+    });
+  }
+
   return {
     spec,
     id: typeof s.id === 'string' && s.id.trim() ? slugify(s.id) : slugify(typeof s.name === 'string' ? s.name : 'motion'),
@@ -401,6 +753,7 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     duration: dur,
     base,
     channels,
+    weaponIkChannels,
     errors,
     warnings,
   };
@@ -466,10 +819,211 @@ export function evaluateMotionAt(compiled: CompiledMotion, t: number): ControlVa
   return values;
 }
 
-/** Frame times 0..duration inclusive at the spec's fps (last frame lands exactly on duration). */
+/** Evaluates all active `weaponIk` camera-space targets at time `t`. */
+export function evaluateWeaponIkAt(compiled: CompiledMotion, t: number): Partial<Record<Side, EvaluatedWeaponIkTarget>> {
+  const out: Partial<Record<Side, EvaluatedWeaponIkTarget>> = {};
+  for (const ch of compiled.weaponIkChannels) {
+    const ks = ch.keys;
+    if (ks.length === 0) continue;
+    let active = true;
+    let k0 = ks[0];
+    let k1 = ks[0];
+    let f = 0;
+    if (t <= ks[0].t) {
+      if (!ch.hold && Math.abs(t - ks[0].t) > 1e-6) active = false;
+    } else if (t >= ks[ks.length - 1].t) {
+      if (!ch.hold && Math.abs(t - ks[ks.length - 1].t) > 1e-6) active = false;
+      k0 = ks[ks.length - 1];
+      k1 = k0;
+    } else {
+      let i = 0;
+      while (i < ks.length - 1 && t > ks[i + 1].t) i++;
+      k0 = ks[i];
+      k1 = ks[i + 1];
+      const u = (t - k0.t) / Math.max(1e-9, k1.t - k0.t);
+      f = ease(k0.ease, u);
+    }
+    if (!active) continue;
+
+    const lerpNum = (a: number | undefined, b: number | undefined, fallback: number): number => {
+      const av = a ?? b ?? fallback;
+      const bv = b ?? a ?? fallback;
+      return av + (bv - av) * f;
+    };
+    const lerpVec3 = (
+      a: [number, number, number] | undefined,
+      b: [number, number, number] | undefined,
+      fallback: [number, number, number],
+    ): [number, number, number] => {
+      const av = a ?? b ?? fallback;
+      const bv = b ?? a ?? fallback;
+      return [
+        av[0] + (bv[0] - av[0]) * f,
+        av[1] + (bv[1] - av[1]) * f,
+        av[2] + (bv[2] - av[2]) * f,
+      ];
+    };
+    const lerpVec2 = (
+      a: [number, number] | undefined,
+      b: [number, number] | undefined,
+      fallback: [number, number],
+    ): [number, number] => {
+      const av = a ?? b ?? fallback;
+      const bv = b ?? a ?? fallback;
+      return [av[0] + (bv[0] - av[0]) * f, av[1] + (bv[1] - av[1]) * f];
+    };
+
+    const existing = out[ch.side];
+    if (ch.mode === 'add' && existing) {
+      const dPos = lerpVec3(k0.pos, k1.pos, [0, 0, 0]);
+      const dAim = lerpVec2(k0.aimAngles, k1.aimAngles, [0, 0]);
+      const dRoll = lerpNum(k0.rollDeg, k1.rollDeg, 0);
+      out[ch.side] = {
+        ...existing,
+        pos: [existing.pos[0] + dPos[0], existing.pos[1] + dPos[1], existing.pos[2] + dPos[2]],
+        aimAngles: [existing.aimAngles[0] + dAim[0], existing.aimAngles[1] + dAim[1]],
+        rollDeg: existing.rollDeg + dRoll,
+        lockOffHand: k0.lockOffHand ?? ch.defaultLockOffHand ?? existing.lockOffHand,
+        elbowDrop: k0.elbowDrop !== undefined || k1.elbowDrop !== undefined
+          ? lerpNum(k0.elbowDrop, k1.elbowDrop, existing.elbowDrop)
+          : existing.elbowDrop,
+        offHandRollDeg: k0.offHandRollDeg !== undefined || k1.offHandRollDeg !== undefined
+          ? lerpNum(k0.offHandRollDeg, k1.offHandRollDeg, existing.offHandRollDeg)
+          : existing.offHandRollDeg,
+      };
+    } else {
+      const defaultPos: [number, number, number] = ch.side === 'R' ? [16, -13, 0.42] : [-16, -13, 0.42];
+      const pos = lerpVec3(k0.pos, k1.pos, existing?.pos ?? defaultPos);
+      const aimMode: 'crosshair' | 'angles' =
+        k0.aimMode === 'angles' || k1.aimMode === 'angles'
+          ? 'angles'
+          : k0.aimMode ?? k1.aimMode ?? existing?.aimMode ?? 'crosshair';
+      const aimAngles = lerpVec2(k0.aimAngles, k1.aimAngles, existing?.aimAngles ?? [0, 0]);
+      const rollDeg = lerpNum(k0.rollDeg, k1.rollDeg, existing?.rollDeg ?? 0);
+      const elbowDrop = lerpNum(k0.elbowDrop, k1.elbowDrop, ch.defaultElbowDrop ?? existing?.elbowDrop ?? 0.35);
+      const offHandRollDeg = lerpNum(
+        k0.offHandRollDeg,
+        k1.offHandRollDeg,
+        ch.defaultOffHandRollDeg ?? existing?.offHandRollDeg ?? 0,
+      );
+      const lockOffHand = k0.lockOffHand ?? ch.defaultLockOffHand ?? existing?.lockOffHand ?? false;
+      out[ch.side] = {
+        side: ch.side,
+        pos,
+        aimMode,
+        aimAngles,
+        rollDeg,
+        elbowDrop,
+        lockOffHand,
+        offHandRollDeg,
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Frame times 0..duration inclusive at the spec's fps, unioned with exact track/weaponIk keyframe
+ * times, action `marks.*`, and `events[*].time` so crisp 10-40ms FPS flicks never get aliased away
+ * between uniform 30fps grid samples.
+ */
 export function frameTimes(compiled: CompiledMotion): number[] {
-  const n = Math.max(1, Math.round(compiled.duration * compiled.fps));
-  return Array.from({ length: n + 1 }, (_, i) => Math.min(compiled.duration, i / compiled.fps));
+  const dur = Math.max(0, compiled.duration);
+  const n = Math.max(1, Math.round(dur * compiled.fps));
+  const raw: number[] = Array.from({ length: n + 1 }, (_, i) => Math.min(dur, i / compiled.fps));
+
+  const pushExact = (t: unknown) => {
+    if (typeof t === 'number' && Number.isFinite(t) && t >= 0 && t <= dur + 1e-6) {
+      raw.push(Math.max(0, Math.min(dur, t)));
+    }
+  };
+  for (const ch of compiled.channels) {
+    if (ch.kind === 'keys') {
+      for (const kt of ch.times) pushExact(kt);
+    } else {
+      pushExact(ch.start);
+      pushExact(ch.end);
+    }
+  }
+  for (const wch of compiled.weaponIkChannels) {
+    for (const k of wch.keys) pushExact(k.t);
+  }
+  const m = compiled.spec.marks;
+  if (m) {
+    pushExact(m.start);
+    pushExact(m.strike);
+    pushExact(m.recover);
+    pushExact(m.end);
+  }
+  if (Array.isArray(compiled.spec.events)) {
+    for (const ev of compiled.spec.events) pushExact(ev.time);
+  }
+
+  raw.sort((a, b) => a - b);
+  const dedup: number[] = [];
+  for (const t of raw) {
+    if (dedup.length === 0 || t - dedup[dedup.length - 1] > 1e-4) {
+      dedup.push(t);
+    }
+  }
+  if (dedup.length > 0 && Math.abs(dedup[dedup.length - 1] - dur) > 1e-6) {
+    dedup[dedup.length - 1] = dur;
+  }
+  return dedup;
+}
+
+/**
+ * Merges a loaded `MotionPoseSpec` (`motion-pose/1`) or sampled `MotionSpec` into a child spec's
+ * `anchor` / `stance` so the resulting spec is 100% self-contained (zero-server browser safe).
+ */
+export function inlineAnchorPoseIntoSpec(
+  spec: MotionSpec,
+  anchorDoc: MotionPoseSpec | MotionSpec,
+  rig?: ControlRig,
+  options: { at?: number; atMark?: keyof MotionClipMarks } = {},
+): MotionSpec {
+  const next: MotionSpec = structuredClone(spec);
+  let anchorValues: Record<string, number> = {};
+  let anchorWeaponIk: Partial<Record<Side, Omit<WeaponIkKey, 't' | 'ease'>>> | undefined;
+
+  if (anchorDoc.schema === MOTION_POSE_SCHEMA) {
+    anchorValues = { ...(anchorDoc.values ?? {}) };
+    if (anchorDoc.weaponIk) anchorWeaponIk = structuredClone(anchorDoc.weaponIk);
+    if (!next.stance && anchorDoc.stance) next.stance = anchorDoc.stance;
+  } else if (anchorDoc.schema === MOTION_SPEC_SCHEMA && rig) {
+    const comp = compileMotion(anchorDoc, rig);
+    const markTime =
+      options.atMark && anchorDoc.marks ? anchorDoc.marks[options.atMark] : undefined;
+    const t = Math.max(0, Math.min(comp.duration, options.at ?? markTime ?? 0));
+    const raw = evaluateMotionAt(comp, t);
+    anchorValues = rig.apply(raw, raw).values;
+    rig.reset();
+    const wEval = evaluateWeaponIkAt(comp, t);
+    if (wEval.R || wEval.L) {
+      anchorWeaponIk = {};
+      for (const side of ['R', 'L'] as const) {
+        const w = wEval[side];
+        if (!w) continue;
+        anchorWeaponIk[side] = {
+          pos: [...w.pos],
+          aim: w.aimMode === 'crosshair' ? 'crosshair' : [...w.aimAngles],
+          rollDeg: w.rollDeg,
+          elbowDrop: w.elbowDrop,
+          lockOffHand: w.lockOffHand,
+          offHandRollDeg: w.offHandRollDeg,
+        };
+      }
+    }
+  }
+
+  const prevInline = next.anchor && typeof next.anchor === 'object' ? next.anchor : {};
+  next.anchor = {
+    values: { ...anchorValues, ...(prevInline.values ?? {}) },
+    ...(anchorWeaponIk || prevInline.weaponIk
+      ? { weaponIk: { ...(anchorWeaponIk ?? {}), ...(prevInline.weaponIk ?? {}) } }
+      : {}),
+  };
+  return next;
 }
 
 /** Merge per-frame clamp reports into spans. */

@@ -27,15 +27,18 @@ func runMotion(args []string) error {
            [--prop preset|weapon.glb] [--weapon-rig rig.json] [--grip grip.json] [--socket-json sock.json] [--muzzle-axis +Z] [--no-diagnostics] [--json]
       Compile and run the spec (or validate a baked GLB directly); report errors, clamps, body overlaps, and FPS clearance/barrel-aim/occlusion checks.
   bake [<spec.motion.json>] (--out FILE.glb | --project DIR) [--clips a.motion.json,b.motion.json]
-       [--skeleton-only] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral] [--preset P] [--surface S] [--strict] [--json]
-      Validate and bake one or more specs to a GLB clip/pack (writes .marks.json sidecar & glTF extras when marks/events are set).
-  preview (<spec.motion.json> | <clip.glb> | --glb <clip.glb>) --out sheet.png [--clip NAME] [--at T | --times a,b,c] [--views V,...|turnaround|fps|fps+side|grip-proof]
+       [--skeleton-only] [--rig mpfb-123|mpfb-57-fps|mixamo-22] [--reference-rig ref.glb] [--keep-digits-neutral]
+       [--fps-context ctx.json] [--character-glb char.glb] [--prop preset|weapon.glb] [--weapon-rig rig.json] [--socket-json sock.json]
+       [--fps-fov 75] [--eye-height M] [--fps-offset r,u,f] [--muzzle-axis +Z] [--preset P] [--surface S] [--strict] [--json]
+      Validate and bake one or more specs to a GLB clip/pack (solves weaponIk layers & anchors, preserves exact key/mark/event samples).
+  preview (<spec.motion.json> | <clip.glb> | --glb <clip.glb>) --out (sheet.png | clip.mp4 | clip.webm) [--clip NAME] [--at T | --times a,b,c]
+          [--views V,...|turnaround|fps|fps+side|grip-proof] [--video] [--video-fps 30|60] [--audio-cues]
           [--fps-context ctx.json] [--character-glb char.glb] [--azimuth DEG] [--elevation DEG] [--recipe parahuman.json] [--headless]
-          [--fps-fov 75] [--fps-near 0.05] [--fps-aspect 16:9] [--eye-height M] [--eye-offset x,y,z] [--fps-offset r,u,b]
+          [--fps-fov 75] [--fps-near 0.05] [--fps-aspect 16:9] [--eye-height M] [--eye-offset x,y,z] [--fps-offset r,u,f]
           [--prop preset|weapon.glb] [--weapon-rig rig.json] [--grip grip.json] [--socket-json sock.json] [--muzzle-axis +Z]
           [--focus BONE] [--skeleton] [--label TXT] [--ref-label TXT] [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
-      Render a posed Parahuman, retargeted custom character GLB (Parabot), or animated GLB to a labelled contact sheet (+ JSON sidecar) with FPS aim-axis HUD.
+      Render a contact sheet PNG or looping MP4/WebM video proof (+ optional audio cue clicks) with WYSIWYG FPS aim-axis HUD.
   extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
           [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
@@ -221,7 +224,15 @@ func runMotion(args []string) error {
 		if *quality != "" {
 			params["quality"] = *quality
 		}
-		if sub == "validate" && (*fpsCheck || strings.TrimSpace(*fpsContextPath) != "" || strings.TrimSpace(*characterGlbPath) != "") {
+		hasFpsOpts := *fpsCheck ||
+			strings.TrimSpace(*fpsContextPath) != "" ||
+			strings.TrimSpace(*characterGlbPath) != "" ||
+			strings.TrimSpace(*weaponRigPath) != "" ||
+			strings.TrimSpace(*gripPath) != "" ||
+			strings.TrimSpace(*socketJSONPath) != "" ||
+			visited["fps-fov"] || visited["eye-height"] || strings.TrimSpace(*fpsOffsetStr) != "" ||
+			(*propPreset != "" && *propPreset != "none")
+		if hasFpsOpts {
 			var fpsCtx *fpsContextFile
 			if strings.TrimSpace(*fpsContextPath) != "" {
 				var err error
@@ -266,7 +277,9 @@ func runMotion(args []string) error {
 				}
 			}
 
-			params["fps"] = true
+			if sub == "validate" {
+				params["fps"] = true
+			}
 			params["fpsFov"] = *fpsFov
 			params["fpsNear"] = *fpsNear
 			if strings.TrimSpace(*fpsAspect) != "" {
@@ -1480,7 +1493,14 @@ type motionReport struct {
 	Warnings    []string          `json:"warnings"`
 	Clamps      []motionClamp     `json:"clamps"`
 	Collisions  []motionCollision `json:"collisions"`
-	Diagnostics json.RawMessage   `json:"diagnostics,omitempty"`
+	WeaponIk    *struct {
+		Frames               int     `json:"frames"`
+		MaxPosErrorMm        float64 `json:"maxPosErrorMm"`
+		MaxRotErrorDeg       float64 `json:"maxRotErrorDeg"`
+		MaxOffHandPosErrorMm float64 `json:"maxOffHandPosErrorMm,omitempty"`
+		WorstTime            float64 `json:"worstTime"`
+	} `json:"weaponIk,omitempty"`
+	Diagnostics json.RawMessage `json:"diagnostics,omitempty"`
 }
 
 type motionFpsValidation struct {
@@ -1578,6 +1598,14 @@ func printMotionReport(o motionRunOutput) {
 	for _, c := range r.Collisions {
 		fmt.Printf("  overlap: %s x %s %ss-%ss, %d frames; worst t=%ss depth %smm\n",
 			c.A, c.B, fmtNum(c.From), fmtNum(c.To), c.Frames, fmtNum(c.Worst.Time), fmtNum(c.Worst.Depth*1000))
+	}
+	if r.WeaponIk != nil {
+		offStr := ""
+		if r.WeaponIk.MaxOffHandPosErrorMm > 0 {
+			offStr = fmt.Sprintf("  off-hand max %.1fmm", r.WeaponIk.MaxOffHandPosErrorMm)
+		}
+		fmt.Printf("  weaponIk: %d frames  max pos err %.1fmm  max rot err %.1f° (worst t=%ss)%s\n",
+			r.WeaponIk.Frames, r.WeaponIk.MaxPosErrorMm, r.WeaponIk.MaxRotErrorDeg, fmtNum(r.WeaponIk.WorstTime), offStr)
 	}
 	if o.FpsReport != nil {
 		f := o.FpsReport

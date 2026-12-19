@@ -50,10 +50,69 @@ type motionPreviewJob struct {
 	WeaponRig        map[string]any `json:"weaponRig,omitempty"`
 	Socket           map[string]any `json:"socket,omitempty"`
 	MuzzleAxis       []float64      `json:"muzzleAxis,omitempty"`
+	AnchorDoc        map[string]any `json:"anchorDoc,omitempty"`
+	AnchorAt         *float64       `json:"anchorAt,omitempty"`
+	AnchorAtMark     string         `json:"anchorAtMark,omitempty"`
+	VideoMode        bool           `json:"videoMode,omitempty"`
+	VideoFPS         int            `json:"videoFps,omitempty"`
+	FrameUploadURL   string         `json:"frameUploadUrl,omitempty"`
 	RefURL           string         `json:"refUrl,omitempty"`
 	RefClip          string         `json:"refClip,omitempty"`
 	RefMode          string         `json:"refMode,omitempty"`
 	ResultURL        string         `json:"resultUrl"`
+}
+
+func resolveSpecAnchorForPreview(spec map[string]any, specPath string) (map[string]any, *float64, string, error) {
+	if spec == nil {
+		return nil, nil, "", nil
+	}
+	rawAnchor, ok := spec["anchor"]
+	if !ok || rawAnchor == nil {
+		return nil, nil, "", nil
+	}
+	var fileRef string
+	var atVal *float64
+	var atMark string
+	switch v := rawAnchor.(type) {
+	case string:
+		fileRef = strings.TrimSpace(v)
+	case map[string]any:
+		if f, ok := v["file"].(string); ok {
+			fileRef = strings.TrimSpace(f)
+		}
+		if a, ok := v["at"].(float64); ok {
+			vv := a
+			atVal = &vv
+		}
+		if m, ok := v["atMark"].(string); ok {
+			atMark = strings.TrimSpace(m)
+		}
+	}
+	if fileRef == "" {
+		return nil, nil, "", nil
+	}
+	if idx := strings.Index(fileRef, "#"); idx >= 0 {
+		if atMark == "" {
+			atMark = strings.TrimSpace(fileRef[idx+1:])
+		}
+		fileRef = strings.TrimSpace(fileRef[:idx])
+	}
+	if !filepath.IsAbs(fileRef) && specPath != "" {
+		fileRef = filepath.Join(filepath.Dir(specPath), fileRef)
+	}
+	abs, err := filepath.Abs(fileRef)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("read anchor %s: %w", abs, err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil, "", fmt.Errorf("parse anchor %s: %w", abs, err)
+	}
+	return doc, atVal, atMark, nil
 }
 
 type fpsContextFile struct {
@@ -150,26 +209,35 @@ func parseAspectGo(raw string) (float64, error) {
 }
 
 type motionPreviewJobResult struct {
-	OK     bool            `json:"ok"`
-	Error  string          `json:"error,omitempty"`
-	PNG    string          `json:"png,omitempty"`
-	Width  int             `json:"width,omitempty"`
-	Height int             `json:"height,omitempty"`
-	Cells  json.RawMessage `json:"cells,omitempty"`
-	Report *motionReport   `json:"report,omitempty"`
+	OK         bool                 `json:"ok"`
+	Error      string               `json:"error,omitempty"`
+	PNG        string               `json:"png,omitempty"`
+	Width      int                  `json:"width,omitempty"`
+	Height     int                  `json:"height,omitempty"`
+	FrameCount int                  `json:"frameCount,omitempty"`
+	VideoFPS   int                  `json:"videoFps,omitempty"`
+	Duration   float64              `json:"duration,omitempty"`
+	Marks      map[string]float64   `json:"marks,omitempty"`
+	Events     []map[string]any     `json:"events,omitempty"`
+	Cells      json.RawMessage      `json:"cells,omitempty"`
+	Report     *motionReport        `json:"report,omitempty"`
 }
 
 type motionPreviewOutput struct {
-	OK       bool            `json:"ok"`
-	Out      string          `json:"out"`
-	Sidecar  string          `json:"sidecar"`
-	Width    int             `json:"width"`
-	Height   int             `json:"height"`
-	Bytes    int             `json:"bytes"`
-	Cells    json.RawMessage `json:"cells"`
-	Report   *motionReport   `json:"report,omitempty"`
-	FeedURL  string          `json:"feedUrl,omitempty"`
-	SpecPath string          `json:"specPath,omitempty"`
+	OK         bool            `json:"ok"`
+	Out        string          `json:"out"`
+	Sidecar    string          `json:"sidecar"`
+	Width      int             `json:"width"`
+	Height     int             `json:"height"`
+	Bytes      int             `json:"bytes"`
+	Video      bool            `json:"video,omitempty"`
+	FrameCount int             `json:"frameCount,omitempty"`
+	VideoFPS   int             `json:"videoFps,omitempty"`
+	Duration   float64         `json:"duration,omitempty"`
+	Cells      json.RawMessage `json:"cells,omitempty"`
+	Report     *motionReport   `json:"report,omitempty"`
+	FeedURL    string          `json:"feedUrl,omitempty"`
+	SpecPath   string          `json:"specPath,omitempty"`
 }
 
 const previewIndexHTML = `<!doctype html>
@@ -267,10 +335,11 @@ func runMotionPreview(args []string) error {
 		"--ref-mode": true, "-ref-mode": true,
 		"--packs": true, "-packs": true,
 		"--timeout": true, "-timeout": true,
+		"--video-fps": true, "-video-fps": true,
 	}
 	flags, pos := splitFlagsAndPositionals(args, takes)
 	fs := flag.NewFlagSet("motion preview", flag.ExitOnError)
-	outPath := fs.String("out", "", "Output contact sheet .png path (required)")
+	outPath := fs.String("out", "", "Output contact sheet .png (or .mp4/.webm with --video) path (required)")
 	glbFlag := fs.String("glb", "", "Optional animated/creature GLB path (zero-server GLB preview mode)")
 	characterGlbFlag := fs.String("character-glb", "", "Optional target character GLB (e.g. Parabot or exported Parahuman) to retarget a .motion.json spec onto for WYSIWYG preview")
 	fpsContextFlag := fs.String("fps-context", "", "Optional per-project fps-context/1 JSON (camera, characterGlb/recipeJson, weaponGlb/weaponRig, socket)")
@@ -307,7 +376,10 @@ func runMotionPreview(args []string) error {
 	refMode := fs.String("ref-mode", "overlay", "Reference comparison mode (overlay|side-by-side)")
 	packsDir := fs.String("packs", "", "Optional parahuman-data/packs directory")
 	timeoutSec := fs.Int("timeout", 90, "Render timeout in seconds")
-	publishFeed := fs.Bool("feed", false, "Publish rendered contact sheet to Studio Hub feed")
+	videoFlag := fs.Bool("video", false, "Render looping MP4/WebM video proof instead of a static PNG contact sheet (auto-enabled for .mp4/.webm outputs)")
+	videoFPS := fs.Int("video-fps", 30, "Framerate for --video output (10..60, e.g. 30 or 60)")
+	audioCues := fs.Bool("audio-cues", false, "Synthesize crisp audio click/ping cues at marks.strike, marks.recover, and events[*].time in --video mode")
+	publishFeed := fs.Bool("feed", false, "Publish rendered contact sheet or video to Studio Hub feed")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
 
@@ -546,6 +618,28 @@ func runMotionPreview(args []string) error {
 		}
 	}
 
+	lowerOut := strings.ToLower(strings.TrimSpace(*outPath))
+	videoMode := *videoFlag || strings.HasSuffix(lowerOut, ".mp4") || strings.HasSuffix(lowerOut, ".webm")
+	if videoMode {
+		if _, err := exec.LookPath("ffmpeg"); err != nil {
+			return fmt.Errorf("motion preview --video requires ffmpeg on PATH: %w", err)
+		}
+	}
+
+	anchorDoc, anchorAt, anchorAtMark, err := resolveSpecAnchorForPreview(spec, specPath)
+	if err != nil {
+		return err
+	}
+
+	framesDir := ""
+	if videoMode {
+		framesDir, err = os.MkdirTemp("", "studio-motion-frames-*")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(framesDir) }()
+	}
+
 	dataRoot := filepath.Join(repoRoot, "packages", "parahuman-data")
 	job := motionPreviewJob{
 		Spec:         spec,
@@ -567,7 +661,15 @@ func runMotionPreview(args []string) error {
 		WeaponRig:    weaponRigDoc,
 		Socket:       socketDoc,
 		MuzzleAxis:   muzzleAxisVec,
+		AnchorDoc:    anchorDoc,
+		AnchorAt:     anchorAt,
+		AnchorAtMark: anchorAtMark,
+		VideoMode:    videoMode,
+		VideoFPS:     *videoFPS,
 		ResultURL:    baseURL + "/result",
+	}
+	if videoMode {
+		job.FrameUploadURL = baseURL + "/frame"
 	}
 	if glbAbs != "" {
 		job.GlbURL = baseURL + "/model.glb"
@@ -698,6 +800,31 @@ func runMotionPreview(args []string) error {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(jobBytes)
 	})
+	if videoMode {
+		mux.HandleFunc("/frame", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "POST only", http.StatusMethodNotAllowed)
+				return
+			}
+			idx, err := strconv.Atoi(r.URL.Query().Get("i"))
+			if err != nil || idx < 0 || idx > 100000 {
+				http.Error(w, "invalid frame index", http.StatusBadRequest)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			framePath := filepath.Join(framesDir, fmt.Sprintf("frame_%05d.png", idx))
+			if err := os.WriteFile(framePath, data, 0o644); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	mux.HandleFunc("/result", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -782,14 +909,6 @@ func runMotionPreview(args []string) error {
 	if !res.OK {
 		return fmt.Errorf("preview render failed: %s", res.Error)
 	}
-	const prefix = "data:image/png;base64,"
-	if !strings.HasPrefix(res.PNG, prefix) {
-		return fmt.Errorf("preview returned unexpected image payload")
-	}
-	pngBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(res.PNG, prefix))
-	if err != nil {
-		return fmt.Errorf("decode preview PNG: %w", err)
-	}
 
 	outAbs, err := filepath.Abs(*outPath)
 	if err != nil {
@@ -798,21 +917,106 @@ func runMotionPreview(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(outAbs), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(outAbs, pngBytes, 0o644); err != nil {
-		return err
+
+	var outBytes int
+	if videoMode {
+		if res.FrameCount < 1 {
+			return fmt.Errorf("video preview returned 0 frames")
+		}
+		encFps := res.VideoFPS
+		if encFps <= 0 {
+			encFps = *videoFPS
+		}
+		if encFps < 10 {
+			encFps = 30
+		}
+		ffArgs := []string{
+			"-y",
+			"-framerate", strconv.Itoa(encFps),
+			"-i", filepath.Join(framesDir, "frame_%05d.png"),
+		}
+		hasAudio := false
+		if *audioCues {
+			// Synthesize crisp audible click/ping markers at marks.strike, marks.recover, and events[*].time
+			var terms []string
+			if res.Marks != nil {
+				if t, ok := res.Marks["strike"]; ok && t >= 0 {
+					terms = append(terms, fmt.Sprintf("between(t,%.4f,%.4f)*sin(2*PI*880*t)*0.7", t, t+0.028))
+				}
+				if t, ok := res.Marks["recover"]; ok && t >= 0 {
+					terms = append(terms, fmt.Sprintf("between(t,%.4f,%.4f)*sin(2*PI*520*t)*0.45", t, t+0.022))
+				}
+			}
+			for _, ev := range res.Events {
+				if t, ok := ev["time"].(float64); ok && t >= 0 {
+					terms = append(terms, fmt.Sprintf("between(t,%.4f,%.4f)*sin(2*PI*1240*t)*0.55", t, t+0.020))
+				}
+			}
+			if len(terms) > 0 {
+				durSec := res.Duration
+				if durSec <= 0 {
+					durSec = float64(res.FrameCount) / float64(encFps)
+				}
+				expr := strings.Join(terms, "+")
+				ffArgs = append(ffArgs, "-f", "lavfi", "-i", fmt.Sprintf("aevalsrc='%s':s=44100:d=%.4f", expr, durSec))
+				hasAudio = true
+			}
+		}
+		// Ensure even dimensions for yuv420p H.264/VP9 compatibility
+		ffArgs = append(ffArgs, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2")
+		if strings.HasSuffix(strings.ToLower(outAbs), ".webm") {
+			ffArgs = append(ffArgs, "-c:v", "libvpx-vp9", "-crf", "28", "-b:v", "0", "-pix_fmt", "yuv420p")
+			if hasAudio {
+				ffArgs = append(ffArgs, "-c:a", "libopus", "-shortest")
+			}
+		} else {
+			ffArgs = append(ffArgs, "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart")
+			if hasAudio {
+				ffArgs = append(ffArgs, "-c:a", "aac", "-b:a", "128k", "-shortest")
+			}
+		}
+		ffArgs = append(ffArgs, outAbs)
+		ffCmd := exec.Command("ffmpeg", ffArgs...)
+		var ffErr bytes.Buffer
+		ffCmd.Stderr = &ffErr
+		if err := ffCmd.Run(); err != nil {
+			return fmt.Errorf("ffmpeg video encode failed: %w\n%s", err, strings.TrimSpace(ffErr.String()))
+		}
+		st, err := os.Stat(outAbs)
+		if err != nil {
+			return err
+		}
+		outBytes = int(st.Size())
+	} else {
+		const prefix = "data:image/png;base64,"
+		if !strings.HasPrefix(res.PNG, prefix) {
+			return fmt.Errorf("preview returned unexpected image payload")
+		}
+		pngBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(res.PNG, prefix))
+		if err != nil {
+			return fmt.Errorf("decode preview PNG: %w", err)
+		}
+		if err := os.WriteFile(outAbs, pngBytes, 0o644); err != nil {
+			return err
+		}
+		outBytes = len(pngBytes)
 	}
 
 	sidecarPath := strings.TrimSuffix(outAbs, filepath.Ext(outAbs)) + ".json"
 	out := motionPreviewOutput{
-		OK:       true,
-		Out:      outAbs,
-		Sidecar:  sidecarPath,
-		Width:    res.Width,
-		Height:   res.Height,
-		Bytes:    len(pngBytes),
-		Cells:    res.Cells,
-		Report:   res.Report,
-		SpecPath: specPath,
+		OK:         true,
+		Out:        outAbs,
+		Sidecar:    sidecarPath,
+		Width:      res.Width,
+		Height:     res.Height,
+		Bytes:      outBytes,
+		Video:      videoMode,
+		FrameCount: res.FrameCount,
+		VideoFPS:   res.VideoFPS,
+		Duration:   res.Duration,
+		Cells:      res.Cells,
+		Report:     res.Report,
+		SpecPath:   specPath,
 	}
 	sidecarBytes, err := json.MarshalIndent(out, "", "  ")
 	if err == nil {

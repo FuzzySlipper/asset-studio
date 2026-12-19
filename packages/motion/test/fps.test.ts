@@ -17,12 +17,17 @@ import {
   defaultFpsPropConfig,
   defaultWeaponAimFrame,
   DIGIT_BONE_NAMES,
+  ease,
   exportSkeletonOnlyClipsGlb,
+  frameTimes,
   HAND_GRIP_PRESETS,
   handGripControls,
+  inlineAnchorPoseIntoSpec,
   inspectFpsMeshCoverage,
   inspectWeaponAim,
+  MOTION_POSE_SCHEMA,
   MOTION_SPEC_SCHEMA,
+  mountPropWithGrip,
   MPFB_57_FPS_BONE_SPECS,
   normalizeBakeRigProfile,
   parseAspectRatio,
@@ -34,12 +39,14 @@ import {
   runMotion,
   solveHandToCameraBearing,
   solveOffHandSocketLockPose,
+  solveWeaponInCameraSpace,
   stageMotionSpecForFps,
   validateFpsMotion,
   validateGlbFpsMotion,
   warpPhaseTime,
   WEAPON_RIG_SCHEMA,
   type ControlRig,
+  type MotionPoseSpec,
   type MotionSpec,
 } from '../src/authoring/index.js';
 
@@ -307,6 +314,124 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(doc.animations?.[0]?.extras?.events?.[0]?.name).toBe('Hit');
       expect((doc as { skins?: Array<{ joints: number[] }> }).skins?.[0]?.joints?.length).toBe(57);
     }, 20_000);
+
+    it('preserves sub-frame 20ms flick keys and mark/event timestamps at 30fps bake (no aliasing drop)', () => {
+      const flickSpec: MotionSpec = {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        name: 'Wrist_Flick_30fps',
+        fps: 30,
+        duration: 0.5,
+        stance: 'relaxed',
+        marks: { start: 0, strike: 0.25, recover: 0.26, end: 0.5 },
+        events: [{ time: 0.25, name: 'Hit' }],
+        layers: [
+          {
+            track: 'R.wrist.bend',
+            ease: 'linear',
+            keys: [
+              [0.0, 0],
+              [0.24, 0],
+              [0.25, 18],
+              [0.26, 0],
+              [0.5, 0],
+            ],
+          },
+        ],
+      };
+      const compiled = compileMotion(flickSpec, rig);
+      expect(compiled.errors).toEqual([]);
+      const times = frameTimes(compiled);
+      expect(times.some((t) => Math.abs(t - 0.25) < 1e-4)).toBe(true);
+
+      const { report, clip, frames } = runMotion(flickSpec, rig, { bake: true });
+      expect(report.ok).toBe(true);
+      expect(clip).toBeDefined();
+      expect(clip!.tracks.some((tr) => tr.name === 'hand_r.quaternion')).toBe(true);
+      const peakFrame = frames!.find((f) => Math.abs(f.t - 0.25) < 1e-4);
+      expect(peakFrame).toBeDefined();
+      expect(peakFrame!.values['R.wrist.bend']).toBeCloseTo(18, 1);
+    });
+
+    it('inherits shared motion-pose/1 anchor and solves 6-DOF weaponIk aimed cleanly at the crosshair', () => {
+      const readyAnchor: MotionPoseSpec = {
+        schema: MOTION_POSE_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        name: 'Rifle_Ready',
+        stance: 'relaxed',
+        weaponIk: {
+          R: { pos: [16, -13, 0.44], aim: 'crosshair', rollDeg: 0, elbowDrop: 0.45 },
+        },
+      };
+      const recoilChild: MotionSpec = {
+        schema: MOTION_SPEC_SCHEMA,
+        rig: 'parahuman-mpfb-123-v1',
+        name: 'Rifle_Fire_Delta',
+        fps: 30,
+        duration: 0.35,
+        marks: { start: 0, strike: 0.04, recover: 0.16, end: 0.35 },
+        layers: [
+          {
+            weaponIk: 'R',
+            mode: 'add',
+            keys: [
+              { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, ease: 'snapOut' },
+              { t: 0.05, pos: [0, 2.5, -0.05], aim: [0, 7], rollDeg: -3, ease: 'backOut' },
+              { t: 0.35, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0 },
+            ],
+          },
+        ],
+      };
+
+      const inlined = inlineAnchorPoseIntoSpec(recoilChild, readyAnchor, rig);
+      const anchors = human.getFirstPersonAnchors();
+      const palmR = anchors.palmR;
+      const palmSocket = {
+        position: [palmR.localPosition.x, palmR.localPosition.y, palmR.localPosition.z] as [number, number, number],
+        quaternion: [palmR.localQuaternion.x, palmR.localQuaternion.y, palmR.localQuaternion.z, palmR.localQuaternion.w] as [number, number, number, number],
+      };
+      const aimFrame = defaultWeaponAimFrame('rifle', 0.86);
+      const handBone = human.skeleton.skeleton.bones.find((b) => b.name === 'hand_r')!;
+      const rifleMesh = buildFpsWeaponProxy(defaultFpsPropConfig('rifle'));
+      const mounted = mountPropWithGrip(handBone, rifleMesh, palmSocket);
+
+      try {
+        const cam = defaultFpsCameraConfig({ fovDeg: 75, aspect: 16 / 9, nearM: 0.05 });
+        const { report, frames } = runMotion(inlined, rig, {
+          bake: true,
+          weaponIk: {
+            camera: cam,
+            eyeAnchorRest: human.getEyeAnchorRest(),
+            socket: palmSocket,
+            aimFrame,
+          },
+        });
+        expect(report.ok).toBe(true);
+        expect(report.weaponIk?.frames).toBeGreaterThan(5);
+        expect(report.weaponIk!.maxPosErrorMm).toBeLessThan(15);
+        expect(report.weaponIk!.maxRotErrorDeg).toBeLessThan(5);
+
+        // Pose at t=0 (ready anchor) and verify barrel points straight at the crosshair!
+        rig.apply(frames![0].values, frames![0].values);
+        human.root.updateMatrixWorld(true);
+        const eye = human.getEyeAnchorRest().clone().add(new THREE.Vector3(...cam.eyeOffset));
+        const aimT0 = inspectWeaponAim(mounted, aimFrame, eye, cam);
+        expect(Math.abs(aimT0.aimYawDeg)).toBeLessThan(4);
+        expect(Math.abs(aimT0.aimPitchDeg)).toBeLessThan(4);
+        expect(Math.abs(aimT0.rollDeg)).toBeLessThan(6);
+
+        // Pose at t=0.05 (recoil peak) and verify muzzle visibly kicked upward by ~+7°!
+        const peakF = frames!.find((f) => Math.abs(f.t - 0.05) < 0.01)!;
+        rig.apply(peakF.values, peakF.values);
+        human.root.updateMatrixWorld(true);
+        const aimPeak = inspectWeaponAim(mounted, aimFrame, eye, cam);
+        expect(aimPeak.aimPitchDeg).toBeGreaterThan(aimT0.aimPitchDeg + 4);
+      } finally {
+        mounted.removeFromParent();
+        rig.reset();
+        human.root.updateMatrixWorld(true);
+      }
+    }, 20_000);
   });
 
   describe('weapon-rig/1, fps-context/1, barrel aim & mesh occlusion diagnostics', () => {
@@ -415,6 +540,27 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       });
       expect(repBad.ok).toBe(false);
       expect(repBad.issues.some((i) => i.part === 'weapon_aim')).toBe(true);
+    });
+
+    describe('Piece 3: expressive eases, exact 30fps bake sampling, anchor poses & 6-DOF weaponIk', () => {
+    it('evaluates named FPS curves, cubic Beziers, and damped springs accurately', () => {
+      expect(ease('whipIn', 0)).toBe(0);
+      expect(ease('whipIn', 1)).toBe(1);
+      expect(ease('whipIn', 0.25)).toBeLessThan(0.15); // slow anticipation hold
+
+      expect(ease('snapOut', 0.25)).toBeGreaterThan(0.75); // explosive commit punch
+      expect(ease('backOut', 0.65)).toBeGreaterThan(1.0); // energetic overshoot
+      expect(ease('backOut', 1)).toBe(1);
+      expect(ease('anticipation', 0.15)).toBeLessThan(0); // counter-pull dip before commit
+
+      expect(ease([0.1, 0.9, 0.2, 1.0], 0.25)).toBeGreaterThan(0.7);
+      expect(ease({ spring: [260, 12] }, 0)).toBe(0);
+      expect(ease({ spring: [260, 12] }, 1)).toBeCloseTo(1, 5);
+      // Underdamped spring overshoots 1.0 mid-curve
+      let maxSpring = 0;
+      for (let i = 1; i < 20; i++) maxSpring = Math.max(maxSpring, ease({ spring: [260, 12] }, i / 20));
+      expect(maxSpring).toBeGreaterThan(1.05);
+    });
     });
   });
 });

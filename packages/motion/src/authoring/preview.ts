@@ -38,12 +38,14 @@ import {
   inspectFpsMeshCoverage,
   inspectWeaponAim,
   resolveFpsEyePositionFromBase,
+  solveWeaponInCameraSpace,
   type FpsCameraConfig,
   type FpsMeshCoverageSnapshot,
   type FpsWeaponAimSnapshot,
+  type SolveWeaponCameraSpaceOptions,
 } from './fps.js';
 import type { WeaponAimFrame } from './weapon-rig.js';
-import { compileMotion, evaluateMotionAt, type MotionSpec } from './spec.js';
+import { compileMotion, evaluateMotionAt, evaluateWeaponIkAt, type MotionSpec } from './spec.js';
 import type { ClampReport, ControlRig } from './control-rig.js';
 import type { ControlValues } from './types.js';
 
@@ -59,6 +61,11 @@ function applySpecHandGripsToRig(rig: ControlRig, spec?: MotionSpec): void {
       }
     }
   }
+}
+
+/** Create a reusable WebGLRenderer configured for crisp headless contact-sheet or video-frame rendering. */
+export function createMotionPreviewRenderer(): WebGLRenderer {
+  return new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 }
 
 export interface PreviewView {
@@ -139,6 +146,8 @@ export interface MotionPreviewOptions {
   mountedPropObject?: Object3D;
   /** Optional weapon-local aim/muzzle frame (`weapon-rig/1` `aim`). */
   weaponAimFrame?: WeaponAimFrame;
+  /** Optional `weaponIk` solver options (socket, aimFrame, offHandSocket, camera). */
+  weaponIk?: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'>;
   /** Optional reference clip rendered on a second character as a translucent overlay or side-by-side. */
   reference?: {
     root: Object3D;
@@ -377,11 +386,29 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   const bounds = new Box3();
   const tmp = new Box3();
   const p = new Vector3();
+  let ikWarmStart: ControlValues | undefined;
   for (const t of times) {
     let applied: { values: ControlValues; clamps: ClampReport[] };
     if (compiled) {
-      const raw = evaluateMotionAt(compiled, Math.min(Math.max(t, 0), compiled.duration));
+      const clampedT = Math.min(Math.max(t, 0), compiled.duration);
+      const raw = evaluateMotionAt(compiled, clampedT);
+      if (compiled.weaponIkChannels.length > 0) {
+        const wTargets = evaluateWeaponIkAt(compiled, clampedT);
+        for (const side of ['R', 'L'] as const) {
+          const wt = wTargets[side];
+          if (!wt) continue;
+          const solved = solveWeaponInCameraSpace(rig, wt, raw, {
+            camera: options.fpsCamera,
+            eyeAnchorRest: options.eyeAnchorRest,
+            aimFrame: options.weaponAimFrame,
+            ...(options.weaponIk ?? {}),
+            warmStart: ikWarmStart,
+          });
+          Object.assign(raw, solved.controls);
+        }
+      }
       applied = rig.apply(raw, raw);
+      if (compiled.weaponIkChannels.length > 0) ikWarmStart = applied.values;
     } else {
       applied = { values: rig.measure(), clamps: [] };
     }

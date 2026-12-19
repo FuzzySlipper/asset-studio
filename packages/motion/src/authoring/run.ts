@@ -2,11 +2,16 @@ import { AnimationClip, type Bone, type KeyframeTrack, QuaternionKeyframeTrack, 
 import type { ControlRig } from './control-rig.js';
 import { CollisionCollector, createCollisionChecker, type CollisionSummary } from './collision.js';
 import { DIGIT_BONE_NAMES } from './fps-rig.js';
+import {
+  solveWeaponInCameraSpace,
+  type SolveWeaponCameraSpaceOptions,
+} from './fps.js';
 import type { SolvedHandGripPose } from './grip-solver.js';
 import {
   ClampCollector,
   compileMotion,
   evaluateMotionAt,
+  evaluateWeaponIkAt,
   frameTimes,
   type ClampSummary,
   type MotionClipMarks,
@@ -26,6 +31,16 @@ export interface MotionRunOptions {
   diagnosticBones?: Record<string, string>;
   /** Omit finger bone tracks from baked AnimationClip so engine-side grip shaping controls digits. */
   keepDigitsNeutral?: boolean;
+  /** Optional FPS camera, weapon socket, aim frame, and target-GLB rig bridge for `weaponIk` layers. */
+  weaponIk?: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'>;
+}
+
+export interface WeaponIkSolveSummary {
+  frames: number;
+  maxPosErrorMm: number;
+  maxRotErrorDeg: number;
+  maxOffHandPosErrorMm?: number;
+  worstTime: number;
 }
 
 export interface MotionDiagnosticsFrame {
@@ -48,6 +63,7 @@ export interface MotionReport {
   collisions: CollisionSummary[];
   marks?: MotionClipMarks;
   events?: MotionEventCue[];
+  weaponIk?: WeaponIkSolveSummary;
   diagnostics?: MotionDiagnosticsFrame[];
 }
 
@@ -128,9 +144,45 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
     }
   };
 
+  let warmStart: ControlValues | undefined;
+  let ikFrames = 0;
+  let maxIkPosMm = 0;
+  let maxIkRotDeg = 0;
+  let maxOffPosMm = 0;
+  let hasOffIk = false;
+  let worstIkTime = 0;
+
   for (const t of times) {
     const raw = evaluateMotionAt(compiled, t);
+    if (compiled.weaponIkChannels.length > 0) {
+      const wTargets = evaluateWeaponIkAt(compiled, t);
+      let frameSolved = false;
+      for (const side of ['R', 'L'] as const) {
+        const wt = wTargets[side];
+        if (!wt) continue;
+        const solved = solveWeaponInCameraSpace(rig, wt, raw, {
+          ...(options.weaponIk ?? {}),
+          warmStart,
+        });
+        Object.assign(raw, solved.controls);
+        frameSolved = true;
+        if (solved.posErrorMm > maxIkPosMm) {
+          maxIkPosMm = solved.posErrorMm;
+          worstIkTime = t;
+        }
+        if (solved.rotErrorDeg > maxIkRotDeg) {
+          maxIkRotDeg = solved.rotErrorDeg;
+          worstIkTime = t;
+        }
+        if (solved.offHandPosErrorMm !== undefined) {
+          hasOffIk = true;
+          if (solved.offHandPosErrorMm > maxOffPosMm) maxOffPosMm = solved.offHandPosErrorMm;
+        }
+      }
+      if (frameSolved) ikFrames++;
+    }
     const { values, clamps: frameClamps } = rig.apply(raw, raw);
+    if (compiled.weaponIkChannels.length > 0) warmStart = values;
     applySpecHandGrips(spec.handGrips);
     clamps.add(t, frameClamps);
     collisions.add(t, checker.check());
@@ -150,6 +202,20 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
 
   report.clamps = clamps.list();
   report.collisions = collisions.list();
+  if (ikFrames > 0) {
+    report.weaponIk = {
+      frames: ikFrames,
+      maxPosErrorMm: Math.round(maxIkPosMm * 10) / 10,
+      maxRotErrorDeg: Math.round(maxIkRotDeg * 10) / 10,
+      ...(hasOffIk ? { maxOffHandPosErrorMm: Math.round(maxOffPosMm * 10) / 10 } : {}),
+      worstTime: Math.round(worstIkTime * 1000) / 1000,
+    };
+    if (maxIkPosMm > 25 || maxIkRotDeg > 10) {
+      report.warnings.push(
+        `weaponIk: anatomical limits prevented exact target reach (max pos err ${report.weaponIk.maxPosErrorMm}mm, rot err ${report.weaponIk.maxRotErrorDeg}° at t=${report.weaponIk.worstTime}s)`,
+      );
+    }
+  }
   if (wantDiag) report.diagnostics = diagnostics;
   if (options.strict && report.collisions.length) {
     for (const c of report.collisions) {

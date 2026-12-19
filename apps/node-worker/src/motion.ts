@@ -21,11 +21,13 @@ import {
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
   extractSkeletonFromGlbScene,
+  extractWeaponIkRigBridge,
   generateCreatureClips,
   getCreatureClipGenerator,
   GRIP_RECIPES,
   HAND_GRIP_PRESETS,
   inferWeaponAimFromObject,
+  inlineAnchorPoseIntoSpec,
   isCreatureRigProfile,
   loadGlbAsset,
   MOTION_SPEC_SCHEMA,
@@ -55,10 +57,14 @@ import {
   type GripRecipeId,
   type GripStopRule,
   type MotionBakeRigProfile,
+  type MotionClipMarks,
+  type MotionPoseSpec,
   type MotionSpec,
   type Side,
   type SocketLocalTransform,
+  type SolveWeaponCameraSpaceOptions,
   type WeaponAimFrame,
+  type WeaponIkRigBridge,
 } from '@asset-studio/motion';
 import type { Object3D } from 'three';
 
@@ -94,15 +100,43 @@ function rigFor(human: HumanModel): ControlRig {
 }
 
 function readSpec(params: Record<string, unknown>): { spec: MotionSpec; specPath?: string } {
-  if (params.spec && typeof params.spec === 'object') return { spec: params.spec as MotionSpec };
-  const file = typeof params.specPath === 'string' ? params.specPath : '';
-  if (!file) throw new Error('motion: pass params.spec (object) or params.specPath');
-  const abs = path.resolve(file);
+  const specPath = typeof params.specPath === 'string' && params.specPath.trim() ? path.resolve(params.specPath) : undefined;
+  if (params.spec && typeof params.spec === 'object') return { spec: params.spec as MotionSpec, specPath };
+  if (!specPath) throw new Error('motion: pass params.spec (object) or params.specPath');
   try {
-    return { spec: JSON.parse(fs.readFileSync(abs, 'utf8')) as MotionSpec, specPath: abs };
+    return { spec: JSON.parse(fs.readFileSync(specPath, 'utf8')) as MotionSpec, specPath };
   } catch (err) {
-    throw new Error(`motion: could not read spec ${abs}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`motion: could not read spec ${specPath}: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+function resolveSpecAnchorFromDisk(spec: MotionSpec, specPath: string | undefined, rig: ControlRig): MotionSpec {
+  if (!spec.anchor) return spec;
+  let fileRef = '';
+  let at: number | undefined;
+  let atMark: keyof MotionClipMarks | undefined;
+  if (typeof spec.anchor === 'string') {
+    fileRef = spec.anchor.trim();
+  } else if (typeof spec.anchor === 'object') {
+    fileRef = typeof spec.anchor.file === 'string' ? spec.anchor.file.trim() : '';
+    at = typeof spec.anchor.at === 'number' ? spec.anchor.at : undefined;
+    atMark = spec.anchor.atMark;
+  }
+  if (!fileRef) return spec;
+  const hashIdx = fileRef.indexOf('#');
+  if (hashIdx >= 0) {
+    if (!atMark) atMark = fileRef.slice(hashIdx + 1).trim() as keyof MotionClipMarks;
+    fileRef = fileRef.slice(0, hashIdx).trim();
+  }
+  const baseDir = specPath ? path.dirname(specPath) : process.cwd();
+  const abs = path.isAbsolute(fileRef) ? fileRef : path.resolve(baseDir, fileRef);
+  let anchorDoc: MotionPoseSpec | MotionSpec;
+  try {
+    anchorDoc = JSON.parse(fs.readFileSync(abs, 'utf8')) as MotionPoseSpec | MotionSpec;
+  } catch (err) {
+    throw new Error(`motion: could not read anchor ${abs}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return inlineAnchorPoseIntoSpec(spec, anchorDoc, rig, { at, atMark });
 }
 
 export const MOTION_METHODS = new Set([
@@ -1099,25 +1133,42 @@ export async function handleMotion(
       return { report, fpsReport, glbPath: abs };
     }
 
-    const { spec, specPath } = readSpec(params);
+    const { spec: rawSpec, specPath } = readSpec(params);
     const human = await getHuman(humanReq);
     const rig = rigFor(human);
+    const spec = resolveSpecAnchorFromDisk(rawSpec, specPath, rig);
     const characterGlbPath = typeof params.characterGlb === 'string' ? params.characterGlb.trim() : '';
 
     // WYSIWYG spec validation retargeted onto an actual target character GLB (e.g. Parabot)
     if (params.fps === true && characterGlbPath) {
-      const { report, clip: donorClip } = runMotion(spec, rig, { strict, diagnostics, bake: true });
+      const { abs, buffer } = readFileArrayBuffer(characterGlbPath);
+      const loadedChar = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+      const charExt = extractSkeletonFromGlbScene(loadedChar.scene, loadedChar.skeletons, loadedChar.animations);
+      if (!charExt) {
+        throw new Error(`motion.validate: --character-glb ${abs} contains no skeleton`);
+      }
+      loadedChar.scene.updateMatrixWorld(true);
+      const rigBridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
+      const mounted = await mountWeaponOnRoot(loadedChar.scene);
+      const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket;
+      const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
+
+      const { report, clip: donorClip } = runMotion(spec, rig, {
+        strict,
+        diagnostics,
+        bake: true,
+        weaponIk: {
+          camera: fpsCameraOverrides,
+          socket: resolvedSocket,
+          aimFrame: mounted.aimFrame,
+          offHandSocket,
+          rigBridge,
+        },
+      });
       let fpsReport: ReturnType<typeof validateFpsMotion> | undefined;
       if (donorClip) {
         rig.reset();
         human.root.updateMatrixWorld(true);
-        const { abs, buffer } = readFileArrayBuffer(characterGlbPath);
-        const loadedChar = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
-        const charExt = extractSkeletonFromGlbScene(loadedChar.scene, loadedChar.skeletons, loadedChar.animations);
-        if (!charExt) {
-          throw new Error(`motion.validate: --character-glb ${abs} contains no skeleton`);
-        }
-        loadedChar.scene.updateMatrixWorld(true);
         const retargeted = await withSilentStdout(async () =>
           retargetClipBetweenSkeletons(
             donorClip,
@@ -1135,7 +1186,6 @@ export async function handleMotion(
           Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
             ? [rawEye[0], rawEye[1], rawEye[2]]
             : undefined;
-        const mounted = await mountWeaponOnRoot(loadedChar.scene);
         fpsReport = validateGlbFpsMotion(loadedChar.scene, retargeted.clip, {
           camera: fpsCameraOverrides,
           eyeAnchorRest,
@@ -1146,7 +1196,6 @@ export async function handleMotion(
           clipName: spec.name,
           loop: spec.loop,
         });
-        mounted.cleanup();
         if (strict && fpsReport && !fpsReport.ok) {
           for (const iss of fpsReport.issues) {
             if (iss.severity === 'error') report.errors.push(`fps: ${iss.message}`);
@@ -1154,24 +1203,40 @@ export async function handleMotion(
           report.ok = report.errors.length === 0;
         }
       }
+      mounted.cleanup();
       return { report, fpsReport, specPath, characterGlb: path.resolve(characterGlbPath) };
     }
 
-    const { report } = runMotion(spec, rig, { strict, diagnostics });
+    const propId = (typeof params.prop === 'string' ? params.prop : 'none') as FpsPropPresetId;
+    const wantsMounted =
+      Boolean(params.propGlb) || Boolean(parsedSocket) || Boolean(parsedWeaponRig) || Boolean(parsedGrip);
+    let mounted: { mounted?: Object3D; aimFrame?: WeaponAimFrame; cleanup: () => void } = { cleanup: () => {} };
+    const anchors = human.getFirstPersonAnchors();
+    const palm = weaponSide === 'L' ? anchors.palmL : anchors.palmR;
+    const defaultPalmSocket: SocketLocalTransform = {
+      position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z],
+      quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
+    };
+    if (params.fps === true && wantsMounted) {
+      mounted = await mountWeaponOnRoot(human.root, defaultPalmSocket);
+    }
+    const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket ?? defaultPalmSocket;
+    const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
+    const weaponIkOpts: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> = {
+      camera: {
+        fovDeg: fpsCameraOverrides.fovDeg ?? 75,
+        nearM: fpsCameraOverrides.nearM ?? 0.05,
+        ...fpsCameraOverrides,
+      },
+      eyeAnchorRest: human.getEyeAnchorRest(),
+      socket: resolvedSocket,
+      aimFrame: mounted.aimFrame ?? (propId !== 'none' ? defaultWeaponAimFrame(propId) : undefined),
+      offHandSocket,
+    };
+
+    const { report } = runMotion(spec, rig, { strict, diagnostics, weaponIk: weaponIkOpts });
     let fpsReport: ReturnType<typeof validateFpsMotion> | undefined;
     if (params.fps === true) {
-      const propId = (typeof params.prop === 'string' ? params.prop : 'none') as FpsPropPresetId;
-      const wantsMounted =
-        Boolean(params.propGlb) || Boolean(parsedSocket) || Boolean(parsedWeaponRig) || Boolean(parsedGrip);
-      let mounted: { mounted?: Object3D; aimFrame?: WeaponAimFrame; cleanup: () => void } = { cleanup: () => {} };
-      if (wantsMounted) {
-        const anchors = human.getFirstPersonAnchors();
-        const palm = weaponSide === 'L' ? anchors.palmL : anchors.palmR;
-        mounted = await mountWeaponOnRoot(human.root, {
-          position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z],
-          quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
-        });
-      }
       fpsReport = validateFpsMotion(spec, rig, {
         eyeAnchorRest: human.getEyeAnchorRest(),
         camera: {
@@ -1181,6 +1246,8 @@ export async function handleMotion(
         },
         prop: !mounted.mounted && propId !== 'none' ? defaultFpsPropConfig(propId) : undefined,
         mountedPropObject: mounted.mounted,
+        weaponSocket: resolvedSocket,
+        offHandSocket,
         weaponAimFrame: mounted.aimFrame,
         sceneRoot: mounted.mounted || alignment ? human.root : undefined,
         alignment,
@@ -1235,6 +1302,59 @@ export async function handleMotion(
   });
   const rig = rigFor(human);
 
+  // Build optional weaponIk solver context (camera, socket, aimFrame, target GLB rigBridge) for bake
+  let bakeRigBridge: WeaponIkRigBridge | undefined;
+  let referenceSkeleton: import('three').Skeleton | undefined;
+  const bridgeGlbPath =
+    (typeof params.characterGlb === 'string' && params.characterGlb.trim()) ||
+    (typeof params.referenceRig === 'string' && params.referenceRig.trim()) ||
+    '';
+  if (bridgeGlbPath) {
+    const ref = readFileArrayBuffer(bridgeGlbPath);
+    const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
+    const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
+    if (refExt && typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
+      referenceSkeleton = refExt.skeleton;
+    }
+    bakeRigBridge = extractWeaponIkRigBridge(refLoaded.scene, refLoaded.asset?.extras);
+  }
+  const bakeParsedWR = params.weaponRig ? parseSocketDocument(params.weaponRig) : null;
+  const bakeParsedGrip = params.grip ? parseSocketDocument(params.grip) : null;
+  const bakeBaseSide: Side = bakeParsedWR?.side ?? bakeParsedGrip?.side ?? 'R';
+  const bakeParsedSock = params.socket ? parseSocketDocument(params.socket, bakeBaseSide) : null;
+  const bakeMuzzle = parseAxisShorthand(params.muzzleAxis as string | [number, number, number] | undefined);
+  let bakeAimFrame: WeaponAimFrame | undefined = bakeParsedWR?.aim ?? bakeParsedGrip?.aim ?? bakeParsedSock?.aim;
+  if (!bakeAimFrame && typeof params.propGlb === 'string' && params.propGlb.trim()) {
+    const loadedProp = await withSilentStdout(() =>
+      loadGlbAsset(readFileArrayBuffer(params.propGlb as string).buffer, { skipTextures: true }),
+    );
+    bakeAimFrame = inferWeaponAimFromObject(loadedProp.scene, bakeMuzzle);
+  } else if (!bakeAimFrame && typeof params.prop === 'string' && params.prop.trim() && params.prop !== 'none') {
+    bakeAimFrame = defaultWeaponAimFrame(params.prop.trim().toLowerCase());
+  } else if (bakeAimFrame && bakeMuzzle) {
+    bakeAimFrame = { ...bakeAimFrame, axis: [...bakeMuzzle] };
+  }
+  const bakeCam: Partial<FpsCameraConfig> = {};
+  if (typeof params.fpsFov === 'number' && params.fpsFov > 0) bakeCam.fovDeg = params.fpsFov;
+  if (typeof params.fpsNear === 'number' && params.fpsNear > 0) bakeCam.nearM = params.fpsNear;
+  const bakeAsp = parseAspectRatio(params.fpsAspect as string | number | undefined);
+  if (bakeAsp) bakeCam.aspect = bakeAsp;
+  if (typeof params.eyeHeightM === 'number' && Number.isFinite(params.eyeHeightM)) bakeCam.eyeHeightM = params.eyeHeightM;
+  if (Array.isArray(params.eyeOffset) && params.eyeOffset.length === 3) {
+    bakeCam.eyeOffset = [Number(params.eyeOffset[0]), Number(params.eyeOffset[1]), Number(params.eyeOffset[2])];
+  }
+  if (Array.isArray(params.fpsOffset) && params.fpsOffset.length === 3) {
+    bakeCam.fpsOffset = [Number(params.fpsOffset[0]), Number(params.fpsOffset[1]), Number(params.fpsOffset[2])];
+  }
+  const bakeWeaponIk: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> = {
+    camera: bakeCam,
+    eyeAnchorRest: human.getEyeAnchorRest(),
+    socket: bakeParsedSock?.socket ?? bakeParsedWR?.socket ?? bakeParsedGrip?.socket,
+    aimFrame: bakeAimFrame,
+    offHandSocket: bakeParsedWR?.offHandSocket ?? bakeParsedGrip?.offHandSocket,
+    rigBridge: bakeRigBridge,
+  };
+
   const bakedClips: Array<{
     spec: MotionSpec;
     specPath?: string;
@@ -1244,19 +1364,21 @@ export async function handleMotion(
   }> = [];
 
   for (const entry of clipSpecs) {
-    const { report, clip } = runMotion(entry.spec, rig, {
+    const resolvedSpec = resolveSpecAnchorFromDisk(entry.spec, entry.specPath, rig);
+    const { report, clip } = runMotion(resolvedSpec, rig, {
       strict,
       diagnostics,
       bake: true,
-      keepDigitsNeutral: keepDigitsNeutral || entry.spec.keepDigitsNeutral === true,
+      keepDigitsNeutral: keepDigitsNeutral || resolvedSpec.keepDigitsNeutral === true,
+      weaponIk: bakeWeaponIk,
     });
     if (!report.ok || !clip) {
       return { report, specPath: entry.specPath };
     }
     const extras: Record<string, unknown> = { id: report.id };
-    if (entry.spec.marks && Object.keys(entry.spec.marks).length > 0) extras.marks = entry.spec.marks;
-    if (Array.isArray(entry.spec.events) && entry.spec.events.length > 0) extras.events = entry.spec.events;
-    bakedClips.push({ spec: entry.spec, specPath: entry.specPath, report, clip, extras });
+    if (resolvedSpec.marks && Object.keys(resolvedSpec.marks).length > 0) extras.marks = resolvedSpec.marks;
+    if (Array.isArray(resolvedSpec.events) && resolvedSpec.events.length > 0) extras.events = resolvedSpec.events;
+    bakedClips.push({ spec: resolvedSpec, specPath: entry.specPath, report, clip, extras });
   }
 
   const primary = bakedClips[0];
@@ -1270,13 +1392,6 @@ export async function handleMotion(
 
   let glb: ArrayBuffer;
   if (skeletonOnly) {
-    let referenceSkeleton: import('three').Skeleton | undefined;
-    if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
-      const ref = readFileArrayBuffer(params.referenceRig.trim());
-      const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
-      const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
-      if (refExt) referenceSkeleton = refExt.skeleton;
-    }
     glb = await withSilentStdout(() =>
       exportSkeletonOnlyClipsGlb(
         human.skeleton.skeleton,

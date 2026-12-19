@@ -849,7 +849,9 @@ export class MotionAuthorPanel {
                   .map((l, idx) => {
                     const title = isTrackLayer(l)
                       ? `${l.track} (${l.keys.length} key${l.keys.length === 1 ? '' : 's'})`
-                      : `${l.primitive}${l.side ? ' [' + l.side + ']' : ''} ${l.start.toFixed(2)}–${l.end.toFixed(2)}s`;
+                      : 'weaponIk' in l
+                        ? `WeaponIK ${l.weaponIk} (${l.keys.length} key${l.keys.length === 1 ? '' : 's'})`
+                        : `${l.primitive}${l.side ? ' [' + l.side + ']' : ''} ${l.start.toFixed(2)}–${l.end.toFixed(2)}s`;
                     const mode = l.mode ?? 'set';
                     return `
                       <div class="as-ed-row" style="gap:3px;align-items:center;padding:3px 5px;background:#1a202c;border-radius:4px;opacity:${l.mute ? '0.5' : '1'}">

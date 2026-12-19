@@ -27,8 +27,10 @@ import { simplifyTrack } from './extract.js';
 import {
   compileMotion,
   evaluateMotionAt,
+  evaluateWeaponIkAt,
   frameTimes,
   MOTION_SPEC_SCHEMA,
+  type EvaluatedWeaponIkTarget,
   type MotionLayer,
   type MotionSpec,
   type TrackLayer,
@@ -37,6 +39,7 @@ import type { ControlValues, Side } from './types.js';
 import {
   defaultWeaponAimFrame,
   type FpsAlignmentThresholds,
+  type SocketLocalTransform,
   type WeaponAimFrame,
 } from './weapon-rig.js';
 
@@ -578,6 +581,8 @@ export function solveArmIkControls(
     minElbowClearanceM?: number;
     elbowDropBias?: number;
     iterations?: number;
+    /** Optional previous-frame solution to preserve temporal continuity (prevents elbow pops). */
+    warmStart?: ControlValues;
   } = {},
 ): ArmIkResult {
   const s = side === 'L' ? 'l' : 'r';
@@ -596,31 +601,6 @@ export function solveArmIkControls(
   const handRestPos = rig.bonePosition(`hand_${s}`);
   const l1 = Math.max(0.05, shoulderPos.distanceTo(elbowRestPos));
   const l2 = Math.max(0.05, elbowRestPos.distanceTo(handRestPos));
-
-  // Analytical 2-bone elbow bend seed from shoulder->target distance
-  const toTarget = targetModelPos.clone().sub(shoulderPos);
-  const dRaw = toTarget.length();
-  const dClamped = Math.max(Math.abs(l1 - l2) + 0.02, Math.min(l1 + l2 - 0.005, dRaw));
-  const cosElbow = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - dClamped * dClamped) / (2 * l1 * l2)));
-  const elbowBendSeed = Math.max(5, Math.min(145, (Math.PI - Math.acos(cosElbow)) * RAD));
-
-  // Seed direction & raise pointing roughly toward target with elbow dropped low & outward
-  const dirUnit = dRaw > 1e-5 ? toTarget.clone().divideScalar(dRaw) : new Vector3(0, -0.3, 0.95).normalize();
-  const sideOutX = side === 'L' ? 1 : -1;
-  const elbowDrop = options.elbowDropBias ?? 0.35;
-  const upperDir = dirUnit
-    .clone()
-    .add(new Vector3(sideOutX * 0.25, -elbowDrop, -0.05))
-    .normalize();
-  const raiseSeed = Math.acos(Math.max(-1, Math.min(1, -upperDir.y))) * RAD;
-  const planeSeed = Math.atan2(upperDir.z, upperDir.x * sideOutX) * RAD;
-
-  cur[kRaise] = Math.max(0, Math.min(175, raiseSeed));
-  cur[kDir] = Math.max(-55, Math.min(130, planeSeed));
-  cur[kElbow] = elbowBendSeed;
-  if (!Number.isFinite(cur[kTwist])) cur[kTwist] = 0;
-  if (!Number.isFinite(cur[kReach])) cur[kReach] = 8;
-  if (!Number.isFinite(cur[kShrug])) cur[kShrug] = 0;
 
   const eye = options.eyePos;
   const minClear = options.minElbowClearanceM ?? 0.28;
@@ -649,26 +629,76 @@ export function solveArmIkControls(
     return { cost, hand, elbow, clear };
   };
 
-  let best = evalCost(cur);
-  // Probe 3 upper-arm twist seeds (-45, 0, +45 deg) to avoid the (twist, elbow.bend) local minimum
-  // on cross-body two-handed grips (e.g. left hand reaching across chest to sword hilt / rifle fore-end).
-  for (const twistSeed of [-50, -25, 0, 25, 50]) {
-    for (const dirDelta of [0, 25]) {
-      const cand: ControlValues = {
-        ...cur,
-        [kTwist]: twistSeed,
-        [kDir]: Math.max(-55, Math.min(130, cur[kDir] + dirDelta)),
-      };
-      const res = evalCost(cand);
-      if (res.cost < best.cost) {
-        best = res;
-        cur[kTwist] = cand[kTwist];
-        cur[kDir] = cand[kDir];
+  let usedWarmStart = false;
+  if (options.warmStart) {
+    const ws = options.warmStart;
+    if (
+      Number.isFinite(ws[kRaise]) &&
+      Number.isFinite(ws[kDir]) &&
+      Number.isFinite(ws[kElbow])
+    ) {
+      cur[kRaise] = ws[kRaise];
+      cur[kDir] = ws[kDir];
+      cur[kTwist] = Number.isFinite(ws[kTwist]) ? ws[kTwist] : 0;
+      cur[kElbow] = ws[kElbow];
+      cur[kReach] = Number.isFinite(ws[kReach]) ? ws[kReach] : 8;
+      cur[kShrug] = Number.isFinite(ws[kShrug]) ? ws[kShrug] : 0;
+      const wsRes = evalCost(cur);
+      if (wsRes.hand.distanceTo(targetModelPos) < 0.08) {
+        usedWarmStart = true;
+      }
+    }
+  }
+
+  let best: { cost: number; hand: Vector3; elbow: Vector3; clear: number };
+  if (usedWarmStart) {
+    best = evalCost(cur);
+  } else {
+    // Analytical 2-bone elbow bend seed from shoulder->target distance
+    const toTarget = targetModelPos.clone().sub(shoulderPos);
+    const dRaw = toTarget.length();
+    const dClamped = Math.max(Math.abs(l1 - l2) + 0.02, Math.min(l1 + l2 - 0.005, dRaw));
+    const cosElbow = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - dClamped * dClamped) / (2 * l1 * l2)));
+    const elbowBendSeed = Math.max(5, Math.min(145, (Math.PI - Math.acos(cosElbow)) * RAD));
+
+    // Seed direction & raise pointing roughly toward target with elbow dropped low & outward
+    const dirUnit = dRaw > 1e-5 ? toTarget.clone().divideScalar(dRaw) : new Vector3(0, -0.3, 0.95).normalize();
+    const sideOutX = side === 'L' ? 1 : -1;
+    const elbowDrop = options.elbowDropBias ?? 0.35;
+    const upperDir = dirUnit
+      .clone()
+      .add(new Vector3(sideOutX * 0.25, -elbowDrop, -0.05))
+      .normalize();
+    const raiseSeed = Math.acos(Math.max(-1, Math.min(1, -upperDir.y))) * RAD;
+    const planeSeed = Math.atan2(upperDir.z, upperDir.x * sideOutX) * RAD;
+
+    cur[kRaise] = Math.max(0, Math.min(175, raiseSeed));
+    cur[kDir] = Math.max(-55, Math.min(130, planeSeed));
+    cur[kElbow] = elbowBendSeed;
+    if (!Number.isFinite(cur[kTwist])) cur[kTwist] = 0;
+    if (!Number.isFinite(cur[kReach])) cur[kReach] = 8;
+    if (!Number.isFinite(cur[kShrug])) cur[kShrug] = 0;
+
+    best = evalCost(cur);
+    // Probe upper-arm twist seeds on frame 0 / cold-start to avoid local minima on cross-body grips
+    for (const twistSeed of [-50, -25, 0, 25, 50]) {
+      for (const dirDelta of [0, 25]) {
+        const cand: ControlValues = {
+          ...cur,
+          [kTwist]: twistSeed,
+          [kDir]: Math.max(-55, Math.min(130, cur[kDir] + dirDelta)),
+        };
+        const res = evalCost(cand);
+        if (res.cost < best.cost) {
+          best = res;
+          cur[kTwist] = cand[kTwist];
+          cur[kDir] = cand[kDir];
+        }
       }
     }
   }
   const keys = [kRaise, kDir, kTwist, kElbow, kReach, kShrug] as const;
-  const steps = [24, 12, 5, 2, 0.7, 0.25];
+  const steps = usedWarmStart ? [8, 3, 1, 0.3] : [24, 12, 5, 2, 0.7, 0.25];
   const maxPasses = options.iterations ?? steps.length;
 
   for (let pass = 0; pass < Math.min(maxPasses, steps.length); pass++) {
@@ -715,6 +745,547 @@ export function solveArmIkControls(
     elbowPos,
     errorMm: Math.round(achievedPos.distanceTo(targetModelPos) * 10000) / 10,
     eyeClearanceM: Math.round(eyeClearanceM * 1000) / 1000,
+  };
+}
+
+// ---- 6-DOF Arm + Wrist IK & Socket-Inverting Camera-Space Weapon Solver ------------------------
+
+export interface Arm6DofIkResult {
+  controls: ControlValues;
+  achievedPos: Vector3;
+  achievedQuat: Quaternion;
+  elbowPos: Vector3;
+  posErrorMm: number;
+  rotErrorDeg: number;
+  eyeClearanceM: number;
+}
+
+function quatAngleRad(a: Quaternion, b: Quaternion): number {
+  const d = Math.min(1, Math.abs(a.dot(b)));
+  return 2 * Math.acos(d);
+}
+
+/**
+ * True 6-DOF arm + wrist inverse kinematics in `ControlRig` anatomical control space:
+ * solves all 9 controls (`arm.raise`, `arm.direction`, `arm.twist`, `elbow.bend`, `shoulder.reach`,
+ * `shrug`, `forearm.turn`, `wrist.bend`, `wrist.tilt`) so `hand_{s}` reaches both `targetHandPos`
+ * AND `targetHandQuat` within anatomical limits, with temporal warm-starting to prevent elbow pops.
+ */
+export function solveArm6DofControls(
+  rig: ControlRig,
+  side: Side,
+  targetHandPos: Vector3,
+  targetHandQuat: Quaternion,
+  baseValues: ControlValues,
+  options: {
+    eyePos?: Vector3;
+    minElbowClearanceM?: number;
+    elbowDropBias?: number;
+    warmStart?: ControlValues;
+    /** Orientation priority weight in metres-per-radian (default 0.32 -> 1° ≈ 5.6 mm trade-off). */
+    rotWeight?: number;
+  } = {},
+): Arm6DofIkResult {
+  const s = side === 'L' ? 'l' : 'r';
+  const handBone = rig.bones.find((b) => b.name === `hand_${s}`);
+  const kRaise = `${side}.arm.raise`;
+  const kDir = `${side}.arm.direction`;
+  const kTwist = `${side}.arm.twist`;
+  const kElbow = `${side}.elbow.bend`;
+  const kReach = `${side}.shoulder.reach`;
+  const kShrug = `${side}.shrug`;
+  const kTurn = `${side}.forearm.turn`;
+  const kWBend = `${side}.wrist.bend`;
+  const kWTilt = `${side}.wrist.tilt`;
+
+  const armKeys = [kRaise, kDir, kTwist, kElbow, kReach, kShrug] as const;
+  const wristKeys = [kTurn, kWBend, kWTilt] as const;
+  const allKeys = [...armKeys, ...wristKeys] as const;
+
+  const qTarget = targetHandQuat.clone().normalize();
+  const qCur = new Quaternion();
+
+  // Stage 1: Position-only 2-bone arm IK (warm-started when available)
+  const posRes = solveArmIkControls(rig, side, targetHandPos, baseValues, {
+    eyePos: options.eyePos,
+    minElbowClearanceM: options.minElbowClearanceM,
+    elbowDropBias: options.elbowDropBias,
+    warmStart: options.warmStart,
+  });
+
+  const cur: ControlValues = { ...baseValues, ...posRes.controls };
+  if (options.warmStart) {
+    for (const k of wristKeys) {
+      if (Number.isFinite(options.warmStart[k])) cur[k] = options.warmStart[k];
+    }
+  } else {
+    for (const k of wristKeys) {
+      if (!Number.isFinite(cur[k])) cur[k] = 0;
+    }
+  }
+
+  const eye = options.eyePos;
+  const minClear = options.minElbowClearanceM ?? 0.28;
+  const rotWeight = options.rotWeight ?? 0.32;
+  const shoulderPos = rig.bonePosition(`upperarm_${s}`);
+
+  const evalRotOnly = (vals: ControlValues): number => {
+    rig.apply(vals, vals);
+    if (!handBone) return 0;
+    handBone.getWorldQuaternion(qCur);
+    return quatAngleRad(qCur, qTarget);
+  };
+
+  // Stage 2: Fast 3-DOF wrist orientation solve (with forearm-turn seeds on cold start)
+  let bestRot = evalRotOnly(cur);
+  if (!options.warmStart) {
+    for (const turnSeed of [-60, -20, 20, 60]) {
+      for (const bendSeed of [-35, 0, 35]) {
+        const cand = { ...cur, [kTurn]: turnSeed, [kWBend]: bendSeed, [kWTilt]: 0 };
+        const r = evalRotOnly(cand);
+        if (r < bestRot) {
+          bestRot = r;
+          cur[kTurn] = turnSeed;
+          cur[kWBend] = bendSeed;
+          cur[kWTilt] = 0;
+        }
+      }
+    }
+  }
+  for (const step of options.warmStart ? [12, 4, 1.2, 0.3] : [28, 12, 4, 1.2, 0.3]) {
+    for (let rep = 0; rep < 3; rep++) {
+      let improved = false;
+      for (const k of wristKeys) {
+        const orig = cur[k];
+        const [lo, hi] = rig.effectiveRange(k, cur);
+        for (const dir of [-1, 1]) {
+          const cand = Math.max(lo, Math.min(hi, orig + dir * step));
+          if (Math.abs(cand - orig) < 1e-4) continue;
+          cur[k] = cand;
+          const r = evalRotOnly(cur);
+          if (r + 1e-6 < bestRot) {
+            bestRot = r;
+            improved = true;
+            break;
+          } else {
+            cur[k] = orig;
+          }
+        }
+      }
+      if (!improved) break;
+    }
+  }
+
+  // Stage 3: Coupled 9-DOF refinement whenever wrist limits clamped (rotError > 1.5°),
+  // allowing arm.twist + elbow swivel + clavicle reach to assist wrist alignment cleanly!
+  const evalCoupled = (vals: ControlValues): number => {
+    rig.apply(vals, vals);
+    const hand = rig.bonePosition(`hand_${s}`);
+    const elbow = rig.bonePosition(`lowerarm_${s}`);
+    const pErr = hand.distanceTo(targetHandPos);
+    let rErr = 0;
+    if (handBone) {
+      handBone.getWorldQuaternion(qCur);
+      rErr = quatAngleRad(qCur, qTarget);
+    }
+    let cost = pErr * pErr + (rotWeight * rErr) * (rotWeight * rErr);
+    if (eye) {
+      const midForearm = elbow.clone().lerp(hand, 0.45);
+      const clear = Math.min(elbow.distanceTo(eye), midForearm.distanceTo(eye));
+      if (clear < minClear) {
+        const pen = minClear - clear;
+        cost += 2.0 * pen * pen;
+      }
+    }
+    if (elbow.y > shoulderPos.y + 0.05) {
+      const over = elbow.y - (shoulderPos.y + 0.05);
+      cost += 0.04 * over * over;
+    }
+    return cost;
+  };
+
+  if (bestRot * RAD > 1.5) {
+    let bestCost = evalCoupled(cur);
+    // On cold start with large wrist clamp (e.g. rotated 3P game sockets like [-58, 22, -130]),
+    // probe upper-arm twist branches to find the elbow roll that unlocks the wrist!
+    if (!options.warmStart && bestRot * RAD > 8) {
+      for (const twistSeed of [-60, -25, 0, 25, 60]) {
+        const cand = { ...cur, [kTwist]: twistSeed };
+        const c = evalCoupled(cand);
+        if (c < bestCost) {
+          bestCost = c;
+          cur[kTwist] = twistSeed;
+        }
+      }
+    }
+    for (const step of options.warmStart ? [6, 2, 0.6, 0.2] : [18, 8, 3, 1.0, 0.3]) {
+      for (let rep = 0; rep < 3; rep++) {
+        let improved = false;
+        for (const k of allKeys) {
+          const orig = cur[k];
+          const [lo, hi] = rig.effectiveRange(k, cur);
+          for (const dir of [-1, 1]) {
+            const cand = Math.max(lo, Math.min(hi, orig + dir * step));
+            if (Math.abs(cand - orig) < 1e-4) continue;
+            cur[k] = cand;
+            const c = evalCoupled(cur);
+            if (c + 1e-9 < bestCost) {
+              bestCost = c;
+              improved = true;
+              break;
+            } else {
+              cur[k] = orig;
+            }
+          }
+        }
+        if (!improved) break;
+      }
+    }
+  }
+
+  const finalResolved = rig.apply(cur, cur).values;
+  const achievedPos = rig.bonePosition(`hand_${s}`);
+  const elbowPos = rig.bonePosition(`lowerarm_${s}`);
+  const achievedQuat = new Quaternion();
+  if (handBone) handBone.getWorldQuaternion(achievedQuat);
+  const midForearm = elbowPos.clone().lerp(achievedPos, 0.45);
+  const eyeClearanceM = eye ? Math.min(elbowPos.distanceTo(eye), midForearm.distanceTo(eye)) : 999;
+
+  const controlsOut: ControlValues = {};
+  for (const k of allKeys) controlsOut[k] = finalResolved[k];
+
+  return {
+    controls: controlsOut,
+    achievedPos,
+    achievedQuat,
+    elbowPos,
+    posErrorMm: Math.round(achievedPos.distanceTo(targetHandPos) * 10000) / 10,
+    rotErrorDeg: Math.round(quatAngleRad(achievedQuat, qTarget) * RAD * 10) / 10,
+    eyeClearanceM: Math.round(eyeClearanceM * 1000) / 1000,
+  };
+}
+
+/**
+ * Rest-pose bridge between the donor Parahuman `ControlRig` and an external target character GLB
+ * (such as a `mixamo-22` Parabot of different height/arm length and hand bone axis convention).
+ * Guarantees that weapon-space IK solved on the donor rig retargets onto the target GLB with
+ * exact socket orientation and shoulder-scaled hand reach.
+ */
+export interface WeaponIkRigBridge {
+  /** Target character rest world quaternion of `hand_r` / `mixamorig:RightHand` (per side). */
+  handRestQuat: Partial<Record<Side, Quaternion>>;
+  /** Target character rest world forearm axis `normalize(hand - elbow)` (per side) used by swing-twist retargeting. */
+  forearmSwingRest?: Partial<Record<Side, Vector3>>;
+  /** Target character rest world position of `upperarm` / `Arm` (per side). */
+  shoulderRestPos: Partial<Record<Side, Vector3>>;
+  /** Target character arm length (`upperarm -> lowerarm + lowerarm -> hand`, per side). */
+  armLengthM: Partial<Record<Side, number>>;
+  /** Optional target character rest eye anchor. */
+  eyeAnchorRest?: Vector3;
+}
+
+/**
+ * Extracts a `WeaponIkRigBridge` from any loaded humanoid GLB scene (Parabot, exported Parahuman, etc.).
+ */
+export function extractWeaponIkRigBridge(
+  targetRoot: Object3D,
+  assetExtras?: unknown,
+): WeaponIkRigBridge {
+  targetRoot.updateMatrixWorld(true);
+  const handRestQuat: Partial<Record<Side, Quaternion>> = {};
+  const forearmSwingRest: Partial<Record<Side, Vector3>> = {};
+  const shoulderRestPos: Partial<Record<Side, Vector3>> = {};
+  const armLengthM: Partial<Record<Side, number>> = {};
+
+  for (const side of ['R', 'L'] as const) {
+    const shPat = side === 'R' ? /^(mixamorig:?RightArm|upperarm_r)$/i : /^(mixamorig:?LeftArm|upperarm_l)$/i;
+    const elPat = side === 'R' ? /^(mixamorig:?RightForeArm|lowerarm_r)$/i : /^(mixamorig:?LeftForeArm|lowerarm_l)$/i;
+    const haPat = side === 'R' ? /^(mixamorig:?RightHand|hand_r|right_hand)$/i : /^(mixamorig:?LeftHand|hand_l|left_hand)$/i;
+    const sh = findRigNode(targetRoot, shPat);
+    const el = findRigNode(targetRoot, elPat);
+    const ha = findRigNode(targetRoot, haPat);
+    if (ha) {
+      handRestQuat[side] = ha.getWorldQuaternion(new Quaternion());
+    }
+    if (sh) {
+      const sp = sh.getWorldPosition(new Vector3());
+      shoulderRestPos[side] = sp;
+      if (el && ha) {
+        const ep = el.getWorldPosition(new Vector3());
+        const hp = ha.getWorldPosition(new Vector3());
+        const len = sp.distanceTo(ep) + ep.distanceTo(hp);
+        if (len > 0.1) armLengthM[side] = len;
+        const foreDir = hp.clone().sub(ep);
+        if (foreDir.lengthSq() > 1e-8) forearmSwingRest[side] = foreDir.normalize();
+      }
+    }
+  }
+
+  let eyeAnchorRest: Vector3 | undefined;
+  const extras = (assetExtras as Record<string, unknown> | undefined) ?? undefined;
+  const parabotExtra = (extras?.parabot as Record<string, unknown> | undefined) ?? undefined;
+  const rawEye = (parabotExtra?.eyeMidpoint ?? extras?.eyeMidpoint) as unknown;
+  if (Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    eyeAnchorRest = new Vector3(rawEye[0], rawEye[1], rawEye[2]);
+  } else {
+    const head = findRigNode(targetRoot, /^(mixamorig:?Head|head)$/i);
+    if (head) {
+      const hp = head.getWorldPosition(new Vector3());
+      eyeAnchorRest = new Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
+    }
+  }
+
+  return { handRestQuat, forearmSwingRest, shoulderRestPos, armLengthM, eyeAnchorRest };
+}
+
+export interface SolveWeaponCameraSpaceOptions {
+  camera?: Partial<FpsCameraConfig>;
+  eyeAnchorRest?: Vector3;
+  /** Target weapon socket in `hand_{s}` (or target GLB hand bone) local space. */
+  socket?: SocketLocalTransform;
+  /** Canonical weapon-local aim/muzzle frame (`weapon-rig/1` `aim`). */
+  aimFrame?: WeaponAimFrame;
+  /** Optional off-hand socket in weapon-local space (m) for 6-DOF two-handed lock. */
+  offHandSocket?: [number, number, number];
+  /** Optional rest-pose bridge when authoring on Parahuman for a different target GLB (e.g. Parabot). */
+  rigBridge?: WeaponIkRigBridge;
+  /** Previous-frame solved controls for smooth temporal warm-starting. */
+  warmStart?: ControlValues;
+  /** Crosshair convergence distance in metres (default 50). */
+  aimDistanceM?: number;
+  minElbowClearanceM?: number;
+}
+
+export interface SolveWeaponCameraSpaceResult {
+  controls: ControlValues;
+  posErrorMm: number;
+  rotErrorDeg: number;
+  offHandPosErrorMm?: number;
+  offHandRotErrorDeg?: number;
+  eyeClearanceM: number;
+}
+
+function basisQuaternionFromAim(aimDir: Vector3, aimUp: Vector3): Quaternion {
+  const z = aimDir.clone().normalize();
+  const y = aimUp.clone().addScaledVector(z, -aimUp.dot(z));
+  if (y.lengthSq() < 1e-8) {
+    const fb = Math.abs(z.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
+    y.copy(fb).addScaledVector(z, -fb.dot(z));
+  }
+  y.normalize();
+  const x = new Vector3().crossVectors(y, z).normalize();
+  y.crossVectors(z, x).normalize();
+  return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+}
+
+/**
+ * "Author the weapon, not the hands": places a weapon's `aim.origin` at camera-space
+ * `[bearingRightDeg, bearingUpDeg, reachM]`, aims its `aim.axis` at the crosshair (or explicit
+ * `[yawDeg, pitchDeg, rollDeg]`), mathematically inverts the game's `hand` socket transform (plus
+ * any target-GLB rest-pose bridge), and solves range-limited 6-DOF arm+wrist controls (plus
+ * optional 6-DOF off-hand socket lock).
+ */
+export function solveWeaponInCameraSpace(
+  rig: ControlRig,
+  target: EvaluatedWeaponIkTarget,
+  baseValues: ControlValues,
+  options: SolveWeaponCameraSpaceOptions = {},
+): SolveWeaponCameraSpaceResult {
+  const side = target.side;
+  const s = side === 'L' ? 'l' : 'r';
+  const cam = defaultFpsCameraConfig(options.camera);
+  const { forward, up, right } = fpsCameraBasis(cam);
+  const aimFrame = options.aimFrame ?? defaultWeaponAimFrame('rifle');
+  const aimDist = options.aimDistanceM ?? 50;
+
+  // Resolve donor rest hand quaternion & shoulder geometry once (saving current rig pose first)
+  rig.reset();
+  const donorHandBone = rig.bones.find((b) => b.name === `hand_${s}`);
+  const donorHandRestQuat = donorHandBone ? donorHandBone.getWorldQuaternion(new Quaternion()) : new Quaternion();
+  const donorShoulderRest = rig.restBonePosition(`upperarm_${s}`);
+  const donorArmLen =
+    donorShoulderRest.distanceTo(rig.restBonePosition(`lowerarm_${s}`)) +
+    rig.restBonePosition(`lowerarm_${s}`).distanceTo(rig.restBonePosition(`hand_${s}`));
+  const donorPalmRest = computeLivePalmFrame(rig, side);
+
+  const eyeBase = options.rigBridge?.eyeAnchorRest ?? options.eyeAnchorRest;
+  const eye = eyeBase
+    ? resolveFpsEyePositionFromBase(eyeBase, cam)
+    : computeFpsEyePosition(rig, cam);
+
+  // 1. Desired weapon origin & aim orientation in camera/target world space
+  const aimOriginTargetW = cameraBearingToModelPoint(eye, target.pos[0], target.pos[1], target.pos[2], cam);
+
+  let desiredAimDir: Vector3;
+  if (target.aimMode === 'crosshair') {
+    const crosshairPt = eye.clone().addScaledVector(forward, Math.max(1, aimDist));
+    desiredAimDir = crosshairPt.sub(aimOriginTargetW).normalize();
+    // Apply optional additive [dYaw, dPitch] offset on top of crosshair direction
+    const [dYaw, dPitch] = target.aimAngles;
+    if (Math.abs(dYaw) > 1e-4 || Math.abs(dPitch) > 1e-4) {
+      const qYaw = new Quaternion().setFromAxisAngle(up, -dYaw * DEG);
+      const qPitch = new Quaternion().setFromAxisAngle(right, dPitch * DEG);
+      desiredAimDir.applyQuaternion(qYaw).applyQuaternion(qPitch).normalize();
+    }
+  } else {
+    const [yawDeg, pitchDeg] = target.aimAngles;
+    const yRad = yawDeg * DEG;
+    const pRad = pitchDeg * DEG;
+    desiredAimDir = new Vector3()
+      .addScaledVector(forward, Math.cos(pRad) * Math.cos(yRad))
+      .addScaledVector(right, Math.cos(pRad) * Math.sin(yRad))
+      .addScaledVector(up, Math.sin(pRad))
+      .normalize();
+  }
+
+  // Build desired weapon up vector (upright camera up rolled by rollDeg around aimDir)
+  const baseUp = up.clone().addScaledVector(desiredAimDir, -up.dot(desiredAimDir));
+  if (baseUp.lengthSq() < 1e-6) baseUp.set(0, 1, 0);
+  baseUp.normalize();
+  const qRoll = new Quaternion().setFromAxisAngle(desiredAimDir, -target.rollDeg * DEG);
+  const desiredAimUp = baseUp.clone().applyQuaternion(qRoll).normalize();
+
+  const qAimLocal = basisQuaternionFromAim(new Vector3(...aimFrame.axis), new Vector3(...aimFrame.up));
+  const qAimWorld = basisQuaternionFromAim(desiredAimDir, desiredAimUp);
+  const qWeaponWorld = qAimWorld.clone().multiply(qAimLocal.clone().invert()).normalize();
+  const weaponOriginWorld = aimOriginTargetW
+    .clone()
+    .sub(new Vector3(...aimFrame.origin).applyQuaternion(qWeaponWorld));
+
+  // 2. Invert the hand->weapon socket transform (bridged to target GLB hand rest frame when present)
+  let sockPos: Vector3;
+  let sockQuat: Quaternion;
+  if (options.socket) {
+    sockPos = new Vector3(...options.socket.position);
+    sockQuat = new Quaternion(...options.socket.quaternion).normalize();
+  } else {
+    // Default Parahuman palm frame in hand_{s} local space
+    const invHandQ = donorHandRestQuat.clone().invert();
+    const handPos = rig.restBonePosition(`hand_${s}`);
+    sockPos = donorPalmRest.position.clone().sub(handPos).applyQuaternion(invHandQ);
+    sockQuat = invHandQ.multiply(donorPalmRest.quaternion).normalize();
+  }
+
+  // Bridge from donor Parahuman `hand_{s}` local frame -> target GLB hand local frame under
+  // `HumanClipRetargeter`'s swing-twist mapping (`Rig.buildLimbItem` uses forearm swing & nominal twist (0,0,-1)):
+  //   B_src = Q_donor_rest^-1 * Q_donor_frame,  B_tar = Q_target_rest^-1 * Q_target_frame
+  //   Q_target_hand_world = Q_donor_hand_world * (B_src * B_tar^-1)
+  const targetHandRestQ = options.rigBridge?.handRestQuat[side];
+  let qRestBridge = new Quaternion();
+  if (targetHandRestQ) {
+    const donorSwingWs = rig
+      .restBonePosition(`hand_${s}`)
+      .clone()
+      .sub(rig.restBonePosition(`lowerarm_${s}`));
+    if (donorSwingWs.lengthSq() > 1e-8) donorSwingWs.normalize();
+    else donorSwingWs.set(side === 'R' ? -1 : 1, 0, 0);
+    const targetSwingWs =
+      options.rigBridge?.forearmSwingRest?.[side]?.clone().normalize() ??
+      new Vector3(side === 'R' ? -1 : 1, 0, 0);
+    const nominalTwist = new Vector3(0, 0, -1);
+    const qDonorFrame = basisQuaternionFromAim(donorSwingWs, nominalTwist);
+    const qTargetFrame = basisQuaternionFromAim(targetSwingWs, nominalTwist);
+    qRestBridge = donorHandRestQuat
+      .clone()
+      .invert()
+      .multiply(qDonorFrame)
+      .multiply(qTargetFrame.invert())
+      .multiply(targetHandRestQ)
+      .normalize();
+  }
+
+  const effSockPos = sockPos.clone().applyQuaternion(qRestBridge);
+  const effSockQuat = qRestBridge.clone().multiply(sockQuat).normalize();
+
+  // Desired donor hand world quaternion & target-space hand world position:
+  // Q_weapon_world = Q_donor_hand * effSockQuat  =>  Q_donor_hand = Q_weapon_world * effSockQuat^-1
+  const targetDonorHandQuat = qWeaponWorld.clone().multiply(effSockQuat.clone().invert()).normalize();
+  const targetHandWorldPos = weaponOriginWorld
+    .clone()
+    .sub(effSockPos.clone().applyQuaternion(targetDonorHandQuat));
+
+  // Map target-character hand position into donor Parahuman shoulder-relative reach if bridging heights
+  let donorHandTargetPos = targetHandWorldPos.clone();
+  const bridgeShoulder = options.rigBridge?.shoulderRestPos[side];
+  const bridgeArmLen = options.rigBridge?.armLengthM[side];
+  if (bridgeShoulder && bridgeArmLen && bridgeArmLen > 0.1) {
+    const scale = donorArmLen / bridgeArmLen;
+    donorHandTargetPos = donorShoulderRest
+      .clone()
+      .addScaledVector(targetHandWorldPos.clone().sub(bridgeShoulder), scale);
+  }
+
+  // 3. Solve 6-DOF primary arm + wrist controls
+  const donorEye = options.rigBridge
+    ? computeFpsEyePosition(rig, { ...cam, eyeHeightM: undefined, fpsOffset: undefined })
+    : eye;
+  const primaryRes = solveArm6DofControls(rig, side, donorHandTargetPos, targetDonorHandQuat, baseValues, {
+    eyePos: donorEye,
+    minElbowClearanceM: options.minElbowClearanceM ?? 0.24,
+    elbowDropBias: target.elbowDrop,
+    warmStart: options.warmStart,
+  });
+
+  const combinedControls: ControlValues = { ...primaryRes.controls };
+  let offHandPosErrorMm: number | undefined;
+  let offHandRotErrorDeg: number | undefined;
+  let minEyeClear = primaryRes.eyeClearanceM;
+
+  // 4. Optional 6-DOF off-hand socket lock on the weapon's forend/hilt
+  if (target.lockOffHand && options.offHandSocket) {
+    const offSide: Side = side === 'R' ? 'L' : 'R';
+    const offS = offSide === 'L' ? 'l' : 'r';
+    const offWorldPos = weaponOriginWorld
+      .clone()
+      .add(new Vector3(...options.offHandSocket).applyQuaternion(qWeaponWorld));
+
+    // Map off-hand target into donor shoulder space if bridging
+    let donorOffTargetPos = offWorldPos.clone();
+    const bridgeOffSh = options.rigBridge?.shoulderRestPos[offSide];
+    const bridgeOffLen = options.rigBridge?.armLengthM[offSide];
+    if (bridgeOffSh && bridgeOffLen && bridgeOffLen > 0.1) {
+      const donorOffSh = rig.restBonePosition(`upperarm_${offS}`);
+      const donorOffArmLen =
+        donorOffSh.distanceTo(rig.restBonePosition(`lowerarm_${offS}`)) +
+        rig.restBonePosition(`lowerarm_${offS}`).distanceTo(rig.restBonePosition(`hand_${offS}`));
+      donorOffTargetPos = donorOffSh
+        .clone()
+        .addScaledVector(offWorldPos.clone().sub(bridgeOffSh), donorOffArmLen / bridgeOffLen);
+    }
+
+    // Cupping palm orientation: palm faces upward/inward cradling the fore-end along desiredAimDir
+    const qOffRoll = new Quaternion().setFromAxisAngle(desiredAimDir, target.offHandRollDeg * DEG);
+    const palmUp = desiredAimUp.clone().applyQuaternion(qOffRoll).normalize();
+    const offPalmBasis = basisQuaternionFromAim(desiredAimDir, palmUp);
+    // Offset palm-to-hand local quaternion from rest pose
+    rig.reset();
+    const offHandBone = rig.bones.find((b) => b.name === `hand_${offS}`);
+    const offHandRestQ = offHandBone ? offHandBone.getWorldQuaternion(new Quaternion()) : new Quaternion();
+    const offPalmRest = computeLivePalmFrame(rig, offSide);
+    const palmInOffHandQ = offHandRestQ.clone().invert().multiply(offPalmRest.quaternion).normalize();
+    const targetOffHandQuat = offPalmBasis.clone().multiply(palmInOffHandQ.clone().invert()).normalize();
+
+    const offBase: ControlValues = { ...baseValues, ...combinedControls };
+    const offRes = solveArm6DofControls(rig, offSide, donorOffTargetPos, targetOffHandQuat, offBase, {
+      eyePos: donorEye,
+      minElbowClearanceM: options.minElbowClearanceM ?? 0.24,
+      elbowDropBias: Math.max(0.25, target.elbowDrop),
+      warmStart: options.warmStart,
+      rotWeight: 0.2,
+    });
+    Object.assign(combinedControls, offRes.controls);
+    offHandPosErrorMm = offRes.posErrorMm;
+    offHandRotErrorDeg = offRes.rotErrorDeg;
+    minEyeClear = Math.min(minEyeClear, offRes.eyeClearanceM);
+  }
+
+  return {
+    controls: combinedControls,
+    posErrorMm: primaryRes.posErrorMm,
+    rotErrorDeg: primaryRes.rotErrorDeg,
+    offHandPosErrorMm,
+    offHandRotErrorDeg,
+    eyeClearanceM: minEyeClear,
   };
 }
 
@@ -1085,6 +1656,10 @@ export interface FpsValidateOptions {
   prop?: FpsPropMountConfig;
   /** Optional mounted weapon `Object3D` in the posed scene for exact world-space barrel aim & mesh coverage. */
   mountedPropObject?: Object3D;
+  /** Optional weapon socket transform used when solving `weaponIk` layers. */
+  weaponSocket?: SocketLocalTransform;
+  /** Optional off-hand socket in weapon-local space for `weaponIk` two-hand locks. */
+  offHandSocket?: [number, number, number];
   /** Optional canonical weapon-local aim frame (`weapon-rig/1` `aim`). */
   weaponAimFrame?: WeaponAimFrame;
   /** Optional posed character/scene root for real skinned+weapon mesh coverage & crosshair occlusion checks. */
@@ -1735,10 +2310,28 @@ export function validateFpsMotion(
 
   rig.reset();
   const eye = computeFpsEyePosition(rig, cam, options.eyeAnchorRest);
+  let ikWarmStart: ControlValues | undefined;
   for (const t of times) {
     if (!compiled.errors.length) {
       const raw = evaluateMotionAt(compiled, t);
-      rig.apply(raw, raw);
+      if (compiled.weaponIkChannels.length > 0) {
+        const wTargets = evaluateWeaponIkAt(compiled, t);
+        for (const side of ['R', 'L'] as const) {
+          const wt = wTargets[side];
+          if (!wt) continue;
+          const solved = solveWeaponInCameraSpace(rig, wt, raw, {
+            camera: cam,
+            eyeAnchorRest: options.eyeAnchorRest,
+            socket: options.weaponSocket,
+            aimFrame,
+            offHandSocket: options.offHandSocket,
+            warmStart: ikWarmStart,
+          });
+          Object.assign(raw, solved.controls);
+        }
+      }
+      const { values } = rig.apply(raw, raw);
+      if (compiled.weaponIkChannels.length > 0) ikWarmStart = values;
     }
     if (options.sceneRoot) {
       options.sceneRoot.updateMatrixWorld(true);

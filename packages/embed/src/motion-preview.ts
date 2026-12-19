@@ -7,10 +7,13 @@ import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/m
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '@asset-studio/editors';
 import {
   buildFpsWeaponProxy,
+  createMotionPreviewRenderer,
   defaultFpsPropConfig,
   defaultWeaponAimFrame,
   extractSkeletonFromGlbScene,
+  extractWeaponIkRigBridge,
   inferWeaponAimFromObject,
+  inlineAnchorPoseIntoSpec,
   loadGlbAsset,
   mountPropWithGrip,
   parseSocketDocument,
@@ -23,6 +26,8 @@ import {
   type FpsPropPresetId,
   type GlbMotionPreviewCell,
   type GripSocketExport,
+  type MotionClipMarks,
+  type MotionPoseSpec,
   type MotionPreviewCell,
   type MotionReport,
   type MotionSpec,
@@ -78,6 +83,14 @@ export interface MotionPreviewJob {
   socket?: Record<string, unknown>;
   /** Optional muzzle/barrel forward axis override `[x, y, z]` in weapon-local space. */
   muzzleAxis?: [number, number, number];
+  /** Optional pre-loaded anchor pose or motion spec referenced by `spec.anchor`. */
+  anchorDoc?: MotionPoseSpec | MotionSpec;
+  anchorAt?: number;
+  anchorAtMark?: keyof MotionClipMarks;
+  /** Video mode: render sequential frames at `videoFps` and upload PNGs to `frameUploadUrl`. */
+  videoMode?: boolean;
+  videoFps?: number;
+  frameUploadUrl?: string;
   /** Optional URL of a reference animated GLB to overlay or place side-by-side. */
   refUrl?: string;
   refClip?: string;
@@ -89,10 +102,16 @@ export interface MotionPreviewJob {
 export interface MotionPreviewJobResult {
   ok: boolean;
   error?: string;
-  /** PNG data URL of the contact sheet. */
+  /** PNG data URL of the contact sheet (non-video mode). */
   png?: string;
   width?: number;
   height?: number;
+  /** Video mode metadata when frames were uploaded to `frameUploadUrl`. */
+  frameCount?: number;
+  videoFps?: number;
+  duration?: number;
+  marks?: MotionClipMarks;
+  events?: MotionSpec['events'];
   cells?: Array<MotionPreviewCell | GlbMotionPreviewCell>;
   report?: MotionReport;
 }
@@ -133,6 +152,8 @@ async function resolveAndMountWeapon(
 ): Promise<{
   mountedPropObject?: Parameters<typeof mountPropWithGrip>[1];
   weaponAimFrame?: WeaponAimFrame;
+  socket?: SocketLocalTransform;
+  offHandSocket?: [number, number, number];
   fingerQuaternions?: Record<string, [number, number, number, number]>;
   side: Side;
   recipe?: GripSocketExport['recipe'];
@@ -145,9 +166,19 @@ async function resolveAndMountWeapon(
   const side: Side = parsedSocket?.side ?? baseSide;
   const fingerQuaternions = parsedWeaponRig?.fingerQuaternions ?? parsedGrip?.fingerQuaternions;
   const recipe = parsedWeaponRig?.recipe ?? parsedGrip?.recipe;
+  const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
+  const resolvedSocket: SocketLocalTransform =
+    parsedSocket?.socket ??
+    parsedWeaponRig?.socket ??
+    parsedGrip?.socket ??
+    defaultSocket ?? {
+      position: [0, 0.06, 0.03],
+      quaternion: [0, 0, 0, 1],
+    };
 
   if (!job.propUrl && (!job.propPreset || job.propPreset === 'none')) {
-    return { side, fingerQuaternions, recipe };
+    const aimFrame = parsedWeaponRig?.aim ?? parsedGrip?.aim ?? parsedSocket?.aim;
+    return { side, socket: resolvedSocket, offHandSocket, weaponAimFrame: aimFrame, fingerQuaternions, recipe };
   }
 
   const handPattern =
@@ -166,7 +197,7 @@ async function resolveAndMountWeapon(
     }
   });
   handBone = handBone ?? fallbackHandNode;
-  if (!handBone) return { side, fingerQuaternions, recipe };
+  if (!handBone) return { side, socket: resolvedSocket, offHandSocket, fingerQuaternions, recipe };
 
   let propMesh: Parameters<typeof mountPropWithGrip>[1] | null = null;
   if (job.propUrl) {
@@ -175,18 +206,9 @@ async function resolveAndMountWeapon(
   } else if (job.propPreset && job.propPreset !== 'none') {
     propMesh = buildFpsWeaponProxy(defaultFpsPropConfig(job.propPreset as FpsPropPresetId));
   }
-  if (!propMesh) return { side, fingerQuaternions, recipe };
+  if (!propMesh) return { side, socket: resolvedSocket, offHandSocket, fingerQuaternions, recipe };
 
-  const socket: SocketLocalTransform =
-    parsedSocket?.socket ??
-    parsedWeaponRig?.socket ??
-    parsedGrip?.socket ??
-    defaultSocket ?? {
-      position: [0, 0.06, 0.03],
-      quaternion: [0, 0, 0, 1],
-    };
-
-  const mounted = mountPropWithGrip(handBone, propMesh, socket);
+  const mounted = mountPropWithGrip(handBone, propMesh, resolvedSocket);
   sceneRoot.updateMatrixWorld(true);
 
   let weaponAimFrame: WeaponAimFrame | undefined =
@@ -205,9 +227,60 @@ async function resolveAndMountWeapon(
   return {
     mountedPropObject: mounted,
     weaponAimFrame,
+    socket: resolvedSocket,
+    offHandSocket,
     fingerQuaternions,
     side,
     recipe,
+  };
+}
+
+async function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('canvas.toBlob returned null'))), 'image/png');
+  });
+}
+
+async function streamVideoFrames(
+  job: MotionPreviewJob,
+  duration: number,
+  renderSingleFrame: (t: number, renderer: ReturnType<typeof createMotionPreviewRenderer>) => { canvas: HTMLCanvasElement; width: number; height: number },
+  extra: { report?: MotionReport; marks?: MotionClipMarks; events?: MotionSpec['events'] } = {},
+): Promise<MotionPreviewJobResult> {
+  const fps = Math.max(10, Math.min(60, Math.round(job.videoFps ?? 30)));
+  const dur = Math.max(0.1, duration || 1.0);
+  const frameCount = Math.max(2, Math.round(dur * fps));
+  const renderer = createMotionPreviewRenderer();
+  let width = 0;
+  let height = 0;
+  try {
+    for (let i = 0; i < frameCount; i++) {
+      const t = frameCount <= 1 ? 0 : (i / (frameCount - 1)) * dur;
+      const frame = renderSingleFrame(t, renderer);
+      width = frame.width;
+      height = frame.height;
+      const blob = await canvasToPngBlob(frame.canvas);
+      const url = `${job.frameUploadUrl}?i=${i}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'image/png' },
+        body: blob,
+      });
+      if (!res.ok) throw new Error(`Frame ${i} upload failed: HTTP ${res.status}`);
+    }
+  } finally {
+    renderer.dispose();
+  }
+  return {
+    ok: true,
+    width,
+    height,
+    frameCount,
+    videoFps: fps,
+    duration: dur,
+    marks: extra.marks,
+    events: extra.events,
+    report: extra.report,
   };
 }
 
@@ -246,11 +319,10 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           showSkeleton: job.showSkeleton,
         };
       }
-      const sheet = renderGlbMotionPreviewSheet({
+      const baseGlbOpts = {
         root: loaded.scene,
         clip: primaryClip,
         label: job.label || primaryClip?.name || 'Baked',
-        times: job.times,
         views,
         cellSize: job.cellSize,
         title: job.title,
@@ -261,7 +333,13 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         mountedPropObject: mounted.mountedPropObject,
         weaponAimFrame: mounted.weaponAimFrame,
         reference,
-      });
+      };
+      if (job.videoMode && job.frameUploadUrl) {
+        return await streamVideoFrames(job, primaryClip?.duration ?? 1.0, (t, renderer) =>
+          renderGlbMotionPreviewSheet({ ...baseGlbOpts, times: [t], renderer }),
+        );
+      }
+      const sheet = renderGlbMotionPreviewSheet({ ...baseGlbOpts, times: job.times });
       return {
         ok: true,
         png: sheet.canvas.toDataURL('image/png'),
@@ -305,10 +383,37 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       });
       donorHuman.root.updateMatrixWorld(true);
       const donorRig = createParahumanControlRig(donorHuman);
+      if (job.anchorDoc) {
+        previewSpec = inlineAnchorPoseIntoSpec(previewSpec, job.anchorDoc, donorRig, {
+          at: job.anchorAt,
+          atMark: job.anchorAtMark,
+        });
+      }
+
+      const loadedChar = await loadGlbAsset(job.characterGlbUrl);
+      const charExt = extractSkeletonFromGlbScene(loadedChar.scene, loadedChar.skeletons, loadedChar.animations);
+      if (!charExt) {
+        return { ok: false, error: 'characterGlb contains no skeleton' };
+      }
+      loadedChar.scene.updateMatrixWorld(true);
+      const rigBridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
+      if (headless) {
+        applyHeadlessGlbVisibility(loadedChar.scene);
+      }
+      const mounted = await resolveAndMountWeapon(loadedChar.scene, job);
+      const eyeAnchorRest = extractGlbEyeAnchor(loadedChar.asset?.extras);
+
       const { report, clip: donorClip } = runMotion(previewSpec, donorRig, {
         diagnostics: false,
         bake: true,
         keepDigitsNeutral: previewSpec.keepDigitsNeutral === true,
+        weaponIk: {
+          camera: job.fpsCamera,
+          socket: mounted.socket,
+          aimFrame: mounted.weaponAimFrame,
+          offHandSocket: mounted.offHandSocket,
+          rigBridge,
+        },
       });
       if (report.errors.length || !donorClip) {
         return { ok: false, error: report.errors.join('\n') || 'Failed to bake donor clip', report };
@@ -316,12 +421,6 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       donorRig.reset();
       donorHuman.root.updateMatrixWorld(true);
 
-      const loadedChar = await loadGlbAsset(job.characterGlbUrl);
-      const charExt = extractSkeletonFromGlbScene(loadedChar.scene, loadedChar.skeletons, loadedChar.animations);
-      if (!charExt) {
-        return { ok: false, error: 'characterGlb contains no skeleton', report };
-      }
-      loadedChar.scene.updateMatrixWorld(true);
       const retargeted = retargetClipBetweenSkeletons(
         donorClip,
         donorHuman.root,
@@ -330,12 +429,6 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         charExt.skeleton,
         { fps: previewSpec.fps ?? 30 },
       );
-
-      if (headless) {
-        applyHeadlessGlbVisibility(loadedChar.scene);
-      }
-      const mounted = await resolveAndMountWeapon(loadedChar.scene, job);
-      const eyeAnchorRest = extractGlbEyeAnchor(loadedChar.asset?.extras);
 
       let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];
       if (job.refUrl) {
@@ -350,11 +443,10 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         };
       }
 
-      const sheet = renderGlbMotionPreviewSheet({
+      const baseCharOpts = {
         root: loadedChar.scene,
         clip: retargeted.clip,
         label: job.label || previewSpec.name || 'Spec',
-        times: job.times,
         views,
         cellSize: job.cellSize,
         title: job.title || `${previewSpec.name} (WYSIWYG)`,
@@ -365,7 +457,16 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         mountedPropObject: mounted.mountedPropObject,
         weaponAimFrame: mounted.weaponAimFrame,
         reference,
-      });
+      };
+      if (job.videoMode && job.frameUploadUrl) {
+        return await streamVideoFrames(
+          job,
+          previewSpec.duration,
+          (t, renderer) => renderGlbMotionPreviewSheet({ ...baseCharOpts, times: [t], renderer }),
+          { report, marks: previewSpec.marks, events: previewSpec.events },
+        );
+      }
+      const sheet = renderGlbMotionPreviewSheet({ ...baseCharOpts, times: job.times });
       return {
         ok: true,
         png: sheet.canvas.toDataURL('image/png'),
@@ -406,7 +507,20 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     });
 
     const rig = createParahumanControlRig(human);
-    const { report } = runMotion(previewSpec, rig, { diagnostics: false });
+    if (job.anchorDoc) {
+      previewSpec = inlineAnchorPoseIntoSpec(previewSpec, job.anchorDoc, rig, {
+        at: job.anchorAt,
+        atMark: job.anchorAtMark,
+      });
+    }
+    const weaponIkOpts = {
+      camera: job.fpsCamera,
+      eyeAnchorRest: human.getEyeAnchorRest(),
+      socket: mounted.socket,
+      aimFrame: mounted.weaponAimFrame,
+      offHandSocket: mounted.offHandSocket,
+    };
+    const { report } = runMotion(previewSpec, rig, { diagnostics: false, weaponIk: weaponIkOpts });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };
     let reference: Parameters<typeof renderMotionPreviewSheet>[0]['reference'];
     if (job.refUrl) {
@@ -426,11 +540,10 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         label: loaded.sourceClipName,
       };
     }
-    const sheet = renderMotionPreviewSheet({
+    const baseSpecOpts = {
       root: human.root,
       rig,
       spec: previewSpec,
-      times: job.times,
       views,
       cellSize: job.cellSize,
       title: job.title,
@@ -439,8 +552,18 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       eyeAnchorRest: human.getEyeAnchorRest(),
       mountedPropObject: mounted.mountedPropObject,
       weaponAimFrame: mounted.weaponAimFrame,
+      weaponIk: weaponIkOpts,
       reference,
-    });
+    };
+    if (job.videoMode && job.frameUploadUrl) {
+      return await streamVideoFrames(
+        job,
+        previewSpec.duration,
+        (t, renderer) => renderMotionPreviewSheet({ ...baseSpecOpts, times: [t], renderer }),
+        { report, marks: previewSpec.marks, events: previewSpec.events },
+      );
+    }
+    const sheet = renderMotionPreviewSheet({ ...baseSpecOpts, times: job.times });
     return {
       ok: true,
       png: sheet.canvas.toDataURL('image/png'),
