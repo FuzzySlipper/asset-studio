@@ -407,6 +407,38 @@
         }
       }
     },
+    "headless": {
+      "type": "boolean",
+      "description": "True when head/helmet/neck geometry was stripped at assembly/export for first-person rigs (while preserving the full canonical skeleton)."
+    },
+    "eyeMidpoint": {
+      "$ref": "#/$defs/vec3",
+      "description": "Rest-space world camera tether offset [x, y, z] in metres relative to root (mirrors @asset-studio/parahuman eyeMidpoint)."
+    },
+    "firstPerson": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eyeMidpoint", "headPartIds", "headVisMask"],
+      "properties": {
+        "eyeMidpoint": { "$ref": "#/$defs/vec3" },
+        "headPartIds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/partId" },
+          "description": "PartIds belonging to head/helmet/neck geometry (empty when exported with headless:true; clear these bits in runtime visMask to toggle headless live)."
+        },
+        "headVisMask": {
+          "type": "array",
+          "prefixItems": [{ "$ref": "#/$defs/uint32" }, { "$ref": "#/$defs/uint32" }],
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "64-bit bitmask [lo_u32, hi_u32] covering headPartIds so engines can AND-NOT it onto crowd visibility masks for instant FPS squad swaps."
+        },
+        "shoulderLRest": { "$ref": "#/$defs/vec3" },
+        "shoulderRRest": { "$ref": "#/$defs/vec3" },
+        "handLRest": { "$ref": "#/$defs/vec3" },
+        "handRRest": { "$ref": "#/$defs/vec3" }
+      }
+    },
     "recipe": {
       "type": "object",
       "description": "Optional embedded parabot-recipe/1 provenance snapshot."

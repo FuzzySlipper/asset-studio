@@ -383,7 +383,26 @@ export interface AssembleParabotOptions {
   includeStumps?: boolean;
   includeWeakpoints?: boolean;
   embedRecipeInManifest?: boolean;
+  /**
+   * Strip head/helmet/neck geometry & neck-socket joint hardware for first-person rigs while
+   * preserving the full canonical skeleton and recording `eyeMidpoint` in manifest & extras.
+   */
+  headless?: boolean;
   animation?: ParabotManifestAnimation;
+}
+
+/** Returns true if a Parabot slot or owning bone belongs to the head/helmet/neck FPS strip zone. */
+export function isHeadlessParabotPart(slotName: string, boneName?: string, socketName?: string | null): boolean {
+  const s = slotName.toLowerCase();
+  if (s === 'head' || s === 'neck' || /^head[_-]|^helmet|^visor|^neck[_-]/.test(s)) return true;
+  if (socketName && socketName.toLowerCase() === 'neck') return true;
+  if (boneName) {
+    const b = boneName.toLowerCase();
+    if (b === 'mixamorig:head' || b === 'mixamorig:neck' || b === 'head' || b === 'head_tip' || b === 'neck') {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -762,10 +781,85 @@ export async function assembleParabot(
     return id;
   };
 
+  const headlessAssemble = Boolean(options.headless);
+
+  // Compute rest-space `eyeMidpoint` BEFORE any headless stripping so the FPS camera tether
+  // sits at the exact visor / eye height of the assembled helmet or head bone.
+  const computeEyeMidpoint = (): Vec3 => {
+    const placedHead = placedSlots.get('head');
+    if (placedHead && placedHead.chunks.length > 0) {
+      let optMinZ = Infinity;
+      let optMaxZ = -Infinity;
+      let optSumX = 0;
+      let optSumY = 0;
+      let optCount = 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const ch of placedHead.chunks) {
+        const pos = ch.geometry.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const y = pos.getY(i);
+          const z = pos.getZ(i);
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+          if (ch.zone === 'emissiveOptics' || ch.bucket === 'emissive') {
+            optSumX += x;
+            optSumY += y;
+            if (z < optMinZ) optMinZ = z;
+            if (z > optMaxZ) optMaxZ = z;
+            optCount++;
+          }
+        }
+      }
+      if (optCount > 0 && Number.isFinite(optMaxZ)) {
+        return [
+          round6(optSumX / optCount),
+          round6(optSumY / optCount),
+          round6(optMaxZ - 0.015 * frameScale),
+        ];
+      }
+      if (Number.isFinite(minY) && Number.isFinite(maxY)) {
+        return [
+          round6(0.5 * (minX + maxX)),
+          round6(minY + 0.56 * (maxY - minY)),
+          round6(minZ + 0.72 * (maxZ - minZ)),
+        ];
+      }
+    }
+    const headBonePos = boneWorldPos.get('mixamorig:Head') ?? boneWorldPos.get('head');
+    if (headBonePos) {
+      return [
+        round6(headBonePos.x),
+        round6(headBonePos.y + 0.06 * frameScale),
+        round6(headBonePos.z + 0.08 * frameScale),
+      ];
+    }
+    return [0, round6(1.62 * frameScale), round6(0.08 * frameScale)];
+  };
+
+  const eyeMidpoint = computeEyeMidpoint();
+  const shoulderLPos = boneWorldPos.get('mixamorig:LeftArm') ?? boneWorldPos.get('mixamorig:LeftShoulder');
+  const shoulderRPos = boneWorldPos.get('mixamorig:RightArm') ?? boneWorldPos.get('mixamorig:RightShoulder');
+  const handLPos = boneWorldPos.get('mixamorig:LeftHand');
+  const handRPos = boneWorldPos.get('mixamorig:RightHand');
+
   for (const slotName of orderedSlots) {
     const placed = placedSlots.get(slotName);
     if (!placed) continue;
     const slotSpec = family.slots[slotName];
+    if (headlessAssemble && isHeadlessParabotPart(slotName, placed.boneName, placed.parentSocketName)) {
+      for (const ch of placed.chunks) ch.geometry.dispose();
+      continue;
+    }
     const partId = nextPartId();
     slotToPartId.set(slotName, partId);
 
@@ -1510,6 +1604,15 @@ export async function assembleParabot(
     else if (rt === 'armor') roleSummary.armorPartIds.push(mp.partId);
   }
 
+  const headPartIds: number[] = [];
+  const headVisMask: [number, number] = [0, 0];
+  for (const mp of manifestParts) {
+    if (isHeadlessParabotPart(mp.slot, mp.bone, mp.socket)) {
+      headPartIds.push(mp.partId);
+      setBit64(headVisMask, mp.partId, true);
+    }
+  }
+
   const exportMode = options.exportMode ?? 'merged';
   const manifest: ParabotManifest = {
     schema: 'parabot-manifest/1',
@@ -1520,6 +1623,17 @@ export async function assembleParabot(
     rigProfile: family.rigProfile,
     rigContractVersion: family.rigContractVersion,
     exportMode,
+    ...(headlessAssemble ? { headless: true } : {}),
+    eyeMidpoint,
+    firstPerson: {
+      eyeMidpoint,
+      headPartIds,
+      headVisMask,
+      ...(shoulderLPos ? { shoulderLRest: toVec3(shoulderLPos) } : {}),
+      ...(shoulderRPos ? { shoulderRRest: toVec3(shoulderRPos) } : {}),
+      ...(handLPos ? { handLRest: toVec3(handLPos) } : {}),
+      ...(handRPos ? { handRRest: toVec3(handRPos) } : {}),
+    },
     axes: {
       up: '+Y',
       forward: '+Z',
@@ -1784,9 +1898,34 @@ export async function assembleParabot(
     };
   };
 
+  let liveHeadless = headlessAssemble;
+  const setHeadless = (enabled: boolean) => {
+    const next = Boolean(enabled);
+    if (headlessAssemble) {
+      // Geometry was stripped at assembly time; always headless
+      liveHeadless = true;
+      return;
+    }
+    if (next === liveHeadless) return;
+    liveHeadless = next;
+    for (const pid of headPartIds) {
+      const part = partById.get(pid);
+      if (!part) continue;
+      if (next) {
+        setBit64(liveVisMask, pid, false);
+      } else if (part.initialVisible) {
+        setBit64(liveVisMask, pid, true);
+      }
+    }
+    syncLiveMeshIndices();
+  };
+
   const repairAll = () => {
     liveVisMask[0] = initialVisMask[0];
     liveVisMask[1] = initialVisMask[1];
+    if (liveHeadless) {
+      for (const pid of headPartIds) setBit64(liveVisMask, pid, false);
+    }
     syncLiveMeshIndices();
   };
 
@@ -1804,6 +1943,12 @@ export async function assembleParabot(
     palette,
     textures: lutBundle.textures,
     materials: allMaterials,
+    get headless() {
+      return liveHeadless;
+    },
+    eyeMidpoint,
+    headPartIds,
+    setHeadless,
     getVisMask: () => [liveVisMask[0], liveVisMask[1]],
     isPartVisible: (pid) => getBit64(liveVisMask, pid),
     isWeakpointExposed,

@@ -494,6 +494,10 @@ export interface GlbMotionPreviewOptions {
   background?: string;
   /** Force articulated bone-capsule skeleton visualization even if meshes exist. */
   showSkeleton?: boolean;
+  /** Optional game-matched FPS camera config for `fps` views. */
+  fpsCamera?: Partial<FpsCameraConfig>;
+  /** Optional explicit rest-space eye anchor `[x, y, z]` (e.g. from `asset.extras.parabot.eyeMidpoint`). */
+  eyeAnchorRest?: Vector3 | [number, number, number];
   /** Optional reuse WebGLRenderer. */
   renderer?: WebGLRenderer;
   /** Optional second GLB asset for side-by-side or translucent overlay comparison. */
@@ -806,6 +810,27 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
 
   const cells: GlbMotionPreviewCell[] = [];
 
+  // Resolve rest-space FPS eye anchor (from explicit eyeAnchorRest or rest head bone + [0, 0.06, 0.08])
+  const resolvedEyeBase = (() => {
+    if (options.eyeAnchorRest) {
+      return Array.isArray(options.eyeAnchorRest)
+        ? new Vector3(options.eyeAnchorRest[0], options.eyeAnchorRest[1], options.eyeAnchorRest[2])
+        : options.eyeAnchorRest.clone();
+    }
+    root.updateMatrixWorld(true);
+    let headObj: Object3D | null = null;
+    root.traverse((o) => {
+      if (headObj) return;
+      if (/^(mixamorig:?Head|head)$/i.test(o.name)) headObj = o;
+    });
+    if (headObj) {
+      const hp = new Vector3();
+      (headObj as Object3D).getWorldPosition(hp);
+      return new Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
+    }
+    return new Vector3(sphere.center.x, bounds.max.y - 0.14, sphere.center.z + 0.08);
+  })();
+
   const renderCell = (
     row: number,
     col: number,
@@ -817,18 +842,88 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   ) => {
     const x = col * cellSize;
     const y = HEADER + row * (cellSize + LABEL);
-    const az = (view.azimuth * Math.PI) / 180;
-    const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
-    camera.position.set(
-      sphere.center.x + dist * Math.cos(el) * Math.sin(az),
-      sphere.center.y + dist * Math.sin(el),
-      sphere.center.z + dist * Math.cos(el) * Math.cos(az),
-    );
-    camera.up.set(0, 1, 0);
-    camera.lookAt(sphere.center);
-    camera.updateProjectionMatrix();
-    renderer.render(scene, camera);
-    ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
+    let cellFov = fov;
+    let cellTarget = sphere.center.clone();
+
+    if (view.mode === 'fps') {
+      const fpsCfg = defaultFpsCameraConfig(options.fpsCamera);
+      const eye = resolvedEyeBase
+        .clone()
+        .add(new Vector3(fpsCfg.eyeOffset[0], fpsCfg.eyeOffset[1], fpsCfg.eyeOffset[2]));
+      const { forward, up } = fpsCameraBasis(fpsCfg);
+      cellFov = fpsCfg.fovDeg;
+      cellTarget = eye.clone().add(forward);
+
+      const renderW = cellSize;
+      const renderH = Math.max(64, Math.min(cellSize, Math.round(cellSize / fpsCfg.aspect)));
+      const padY = Math.floor((cellSize - renderH) / 2);
+      renderer.setSize(renderW, renderH, false);
+      camera.fov = fpsCfg.fovDeg;
+      camera.aspect = renderW / renderH;
+      camera.near = fpsCfg.nearM;
+      camera.far = fpsCfg.farM;
+      camera.position.copy(eye);
+      camera.up.copy(up);
+      camera.lookAt(cellTarget);
+      camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+
+      ctx.fillStyle = '#0d0f14';
+      ctx.fillRect(x, y, cellSize, cellSize);
+      ctx.drawImage(renderer.domElement, 0, 0, renderW, renderH, x, y + padY, renderW, renderH);
+
+      ctx.strokeStyle = 'rgba(99, 179, 237, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + padY + 0.5, renderW - 1, renderH - 1);
+      if (fpsCfg.safeZone) {
+        const sx = Math.round(renderW * 0.1);
+        const sy = Math.round(renderH * 0.1);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.strokeRect(x + sx + 0.5, y + padY + sy + 0.5, renderW - sx * 2 - 1, renderH - sy * 2 - 1);
+        ctx.restore();
+      }
+      if (fpsCfg.crosshair) {
+        const cx = x + renderW * 0.5;
+        const cy = y + padY + renderH * 0.5;
+        ctx.strokeStyle = 'rgba(120, 255, 160, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx - 8, cy);
+        ctx.lineTo(cx - 2.5, cy);
+        ctx.moveTo(cx + 2.5, cy);
+        ctx.lineTo(cx + 8, cy);
+        ctx.moveTo(cx, cy - 8);
+        ctx.lineTo(cx, cy - 2.5);
+        ctx.moveTo(cx, cy + 2.5);
+        ctx.lineTo(cx, cy + 8);
+        ctx.stroke();
+      }
+
+      renderer.setSize(cellSize, cellSize, false);
+      camera.fov = fov;
+      camera.aspect = 1;
+      camera.near = 0.01;
+      camera.far = 200;
+    } else {
+      const az = (view.azimuth * Math.PI) / 180;
+      const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
+      camera.fov = fov;
+      camera.aspect = 1;
+      camera.near = 0.01;
+      camera.far = 200;
+      camera.position.set(
+        sphere.center.x + dist * Math.cos(el) * Math.sin(az),
+        sphere.center.y + dist * Math.sin(el),
+        sphere.center.z + dist * Math.cos(el) * Math.cos(az),
+      );
+      camera.up.set(0, 1, 0);
+      camera.lookAt(sphere.center);
+      camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+      ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
+    }
 
     // Top-left badge pill
     if (badge) {
@@ -845,7 +940,11 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
     ctx.fillRect(x, y + cellSize, cellSize, LABEL);
     ctx.font = '12px sans-serif';
     ctx.fillStyle = '#cfd3da';
-    ctx.fillText(`t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`, x + 6, y + cellSize + LABEL / 2);
+    const labelText =
+      view.mode === 'fps'
+        ? `t=${t.toFixed(2)}s · fps (fov ${fmt(cellFov)}° 16:9)`
+        : `t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`;
+    ctx.fillText(labelText, x + 6, y + cellSize + LABEL / 2);
     ctx.strokeStyle = '#090b0f';
     ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize + LABEL - 1);
 
@@ -855,7 +954,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       time: t,
       view,
       subject,
-      camera: { position: r3(camera.position), target: r3(sphere.center), fov },
+      camera: { position: r3(camera.position), target: r3(cellTarget), fov: cellFov },
     });
   };
 

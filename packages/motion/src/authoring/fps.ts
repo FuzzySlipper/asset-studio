@@ -741,6 +741,8 @@ export interface FpsStageOptions {
   spineScale?: number;
   /** Optional prop mount for locking the off-hand onto a weapon socket during staging. */
   lockOffHandProp?: FpsPropMountConfig;
+  /** Keep lower-body leg tracks (for full-body headless FPS walk/kick clips) while camera-staging upper body. */
+  preserveLowerBody?: boolean;
   /** Simplification tolerance in degrees for emitted tracks (default 1.5). */
   toleranceDeg?: number;
 }
@@ -756,7 +758,7 @@ export interface FpsStageResult {
   };
 }
 
-const ZEROED_FPS_CONTROLS = new Set([
+const ZEROED_FPS_HEAD_AND_ROOT_CONTROLS = new Set([
   'body.turn',
   'pelvis.height',
   'pelvis.shift',
@@ -765,6 +767,9 @@ const ZEROED_FPS_CONTROLS = new Set([
   'head.nod',
   'head.tilt',
   'head.turn',
+]);
+
+const ZEROED_FPS_LEG_CONTROLS = new Set([
   'L.leg.raise',
   'L.leg.out',
   'L.leg.twist',
@@ -779,6 +784,11 @@ const ZEROED_FPS_CONTROLS = new Set([
   'R.ankle.bend',
   'R.ankle.tilt',
   'R.toes.bend',
+]);
+
+const ZEROED_FPS_CONTROLS = new Set([
+  ...ZEROED_FPS_HEAD_AND_ROOT_CONTROLS,
+  ...ZEROED_FPS_LEG_CONTROLS,
 ]);
 
 /**
@@ -850,12 +860,14 @@ export function stageMotionSpecForFps(
   let sumErrR = 0;
   let sumErrL = 0;
 
+  const zeroedSet = options.preserveLowerBody ? ZEROED_FPS_HEAD_AND_ROOT_CONTROLS : ZEROED_FPS_CONTROLS;
+
   for (let i = 0; i < times.length; i++) {
     const src = origValues[i];
     const base: ControlValues = { ...src };
 
-    // Neutralize lower body, pelvis, head, root turn
-    for (const k of ZEROED_FPS_CONTROLS) {
+    // Neutralize head/root (and lower body unless preserveLowerBody is enabled for full-body FPS walk/kick)
+    for (const k of zeroedSet) {
       if (k in base) base[k] = 0;
     }
     // Dampen spine to subtle FPS breathing / recoil shift
@@ -929,7 +941,7 @@ export function stageMotionSpecForFps(
   const layers: MotionLayer[] = [];
 
   for (const ctrl of rig.profile.controls) {
-    if (ZEROED_FPS_CONTROLS.has(ctrl.id)) continue;
+    if (zeroedSet.has(ctrl.id)) continue;
     const series = stagedFrames.map((f) => f[ctrl.id] ?? restVals[ctrl.id] ?? 0);
     const baseVal = restVals[ctrl.id] ?? 0;
     const tol = ctrl.unit === 'deg' ? tolDeg : ctrl.unit === 'm' ? 0.005 : 0.025;

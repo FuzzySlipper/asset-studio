@@ -17,6 +17,7 @@ export interface LoadedGlbAsset {
   animations: AnimationClip[];
   skinnedMeshes: SkinnedMesh[];
   skeletons: Skeleton[];
+  asset?: Record<string, unknown>;
 }
 
 export interface MotionPackAnimationEntry {
@@ -178,7 +179,7 @@ export async function loadGlbAsset(
   const skipTextures = options.skipTextures ?? isHeadlessNode;
   const parsedSource =
     typeof source !== 'string' && skipTextures ? stripGlbTextures(source) : source;
-  const gltf = await new Promise<{ scene: Group; animations: AnimationClip[] }>((resolve, reject) => {
+  const gltf = await new Promise<{ scene: Group; animations: AnimationClip[]; asset?: Record<string, unknown> }>((resolve, reject) => {
     if (typeof parsedSource === 'string') {
       loader.load(parsedSource, resolve, undefined, reject);
     } else {
@@ -201,6 +202,7 @@ export async function loadGlbAsset(
     animations: gltf.animations ?? [],
     skinnedMeshes,
     skeletons: Array.from(skeletonSet),
+    asset: gltf.asset,
   };
 }
 

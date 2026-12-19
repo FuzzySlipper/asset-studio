@@ -1,7 +1,7 @@
 import { Vector3, type AnimationClip } from 'three';
 import { loadGlbAsset } from '@asset-studio/motion';
 import { bindClipToParabot } from './assembler.js';
-import { getBundledClipPackGlb } from './browser-kits.js';
+import { getBundledClipPackGlb, getBundledFpsClipPackGlb } from './browser-kits.js';
 import type { ParabotFamilyId, ParabotModel } from './types.js';
 
 interface LoadedClipPack {
@@ -10,6 +10,7 @@ interface LoadedClipPack {
 }
 
 const cachedPacks = new Map<ParabotFamilyId, Promise<LoadedClipPack>>();
+const cachedFpsPacks = new Map<ParabotFamilyId, Promise<LoadedClipPack>>();
 
 function findPackRestRootY(scene: { updateMatrixWorld(force?: boolean): void; traverse(cb: (o: unknown) => void): void }): number | undefined {
   scene.updateMatrixWorld(true);
@@ -58,6 +59,40 @@ export async function getAuthoredParabotClipPack(family: ParabotFamilyId): Promi
  */
 export async function buildBuiltinClipsForParabot(model: ParabotModel): Promise<AnimationClip[]> {
   const pack = await getAuthoredParabotClipPack(model.family);
+  return pack.clips.map((clip) =>
+    bindClipToParabot(model, clip, { sourceRestRootY: pack.restRootY }),
+  );
+}
+
+/**
+ * Loads (and memoizes) the bundled FPS camera-staged weapon clip pack for a Parabot family
+ * (`biped-bot` / `biped-bug` on `mixamo-22`: `FPS_Rifle_Idle`, `FPS_Rifle_Walk`, `FPS_Rifle_Fire`,
+ * `FPS_Pistol_Idle`, `FPS_Pistol_Fire`, `FPS_Melee_Slash`, `FPS_Kick`).
+ */
+export async function getAuthoredParabotFpsClipPack(family: ParabotFamilyId): Promise<LoadedClipPack> {
+  let promise = cachedFpsPacks.get(family);
+  if (!promise) {
+    promise = (async () => {
+      const glb = getBundledFpsClipPackGlb(family);
+      const loaded = await loadGlbAsset(glb);
+      const restRootY = findPackRestRootY(loaded.scene);
+      return { clips: loaded.animations, restRootY };
+    })();
+    cachedFpsPacks.set(family, promise);
+  }
+  const pack = await promise;
+  return {
+    clips: pack.clips.map((c) => c.clone()),
+    restRootY: pack.restRootY,
+  };
+}
+
+/**
+ * Binds the family's camera-staged FPS weapon clip pack onto an assembled `ParabotModel`
+ * (compatible with both full-body and `headless: true` rigs on `mixamo-22`).
+ */
+export async function buildFpsClipsForParabot(model: ParabotModel): Promise<AnimationClip[]> {
+  const pack = await getAuthoredParabotFpsClipPack(model.family);
   return pack.clips.map((clip) =>
     bindClipToParabot(model, clip, { sourceRestRootY: pack.restRootY }),
   );

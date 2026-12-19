@@ -19,7 +19,7 @@ import (
 // modular robot & exoskeleton bug kit listing, sand3d Blender part compilation, assembly,
 // GLB+clip export, and contract validation (--json on every command).
 func runParabot(args []string) error {
-	const usage = `usage: studio parabot <list-parts|compile-part|assemble|export-glb|validate> [flags]
+	const usage = `usage: studio parabot <list-parts|compile-part|assemble|export-glb|validate|preview> [flags]
 
   list-parts [--family biped-bot|hexapod-bug] [--slot SLOT] [--kit-dir DIR[,DIR2]] [--include-mirrors] [--json]
       List compiled Parabot parts from built-in starter kits and optional custom kit directories.
@@ -28,15 +28,19 @@ func runParabot(args []string) error {
       Compile one or more *.sand3d.py scripts into .glb + .part.json using headless Blender
       (workers/py/blender/compile_sand3d_part.py).
   assemble <recipe.json> --out <out.glb> [--manifest-out FILE.json] [--mode merged|split]
-           [--kit-dir DIR[,DIR2]] [--json]
+           [--headless] [--kit-dir DIR[,DIR2]] [--json]
       Assemble a parabot-recipe/1 into a single-bone rigid skinned GLB + manifest and validate it.
-  export-glb <recipe.json> --out <out.glb> [--manifest-out FILE.json] [--clips builtin|pack.glb|gait.json]
-             [--mode merged|split] [--kit-dir DIR[,DIR2]] [--json]
-      Assemble and export a Parabot GLB with optional embedded animation clips (builtin, .glb, or gait spec).
+  export-glb <recipe.json> --out <out.glb> [--manifest-out FILE.json] [--clips builtin|fps|pack.glb|gait.json]
+             [--mode merged|split] [--headless] [--kit-dir DIR[,DIR2]] [--json]
+      Assemble and export a Parabot GLB with optional embedded animation clips (builtin, fps, .glb, or gait spec).
   validate <glb> [--manifest FILE.json] [--rig mixamo-22|arachnid-v1] [--max-gap-mm 8]
            [--motion-audit] [--no-motion-audit] [--json]
       Validate socket sealing, 1-bone rigid weights, _PARABOT_PART_ID + slices[], colliders,
-      stumps, weakpoints, and optional @asset-studio/motion auditGlbAnimation.`
+      stumps, weakpoints, headless invariants, and optional @asset-studio/motion auditGlbAnimation.
+  preview <recipe.json|model.glb> --out <sheet.png> [--fps] [--headless] [--clip NAME]
+          [--clips builtin|fps|pack.glb] [--times a,b,c] [--views V,...] [--prop weapon.glb|rifle|pistol|sword]
+          [--grip grip.json] [--fps-fov 75] [--fps-near 0.05] [--kit-dir DIR] [--size PX] [--json]
+      Render a contact sheet (including first-person camera checks from eyeMidpoint with held weapon props).`
 
 	if len(args) < 1 || isHelpFlag(args[0]) {
 		fmt.Println(usage)
@@ -107,6 +111,7 @@ func runParabot(args []string) error {
 		outPath := fs.String("out", "", "Output .glb path (required)")
 		manifestOut := fs.String("manifest-out", "", "Optional output path for parabot-manifest/1 JSON")
 		mode := fs.String("mode", "", "Export mode: merged (default) or split")
+		headless := fs.Bool("headless", false, "Strip head/helmet/neck geometry for first-person rigs (records eyeMidpoint)")
 		kitDir := fs.String("kit-dir", "", "Optional comma-separated extra kit directories")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(flags)
@@ -125,6 +130,9 @@ func runParabot(args []string) error {
 		params := map[string]any{
 			"recipePath": recipeAbs,
 			"out":        outAbs,
+		}
+		if *headless {
+			params["headless"] = true
 		}
 		if strings.TrimSpace(*manifestOut) != "" {
 			mAbs, err := filepath.Abs(strings.TrimSpace(*manifestOut))
@@ -170,8 +178,9 @@ func runParabot(args []string) error {
 		fs := flag.NewFlagSet("parabot export-glb", flag.ExitOnError)
 		outPath := fs.String("out", "", "Output .glb path (required)")
 		manifestOut := fs.String("manifest-out", "", "Optional output path for parabot-manifest/1 JSON")
-		clips := fs.String("clips", "", "Comma-separated clip sources: builtin, <pack.glb>, or <gait-spec.json>")
+		clips := fs.String("clips", "", "Comma-separated clip sources: builtin, fps, <pack.glb>, or <gait-spec.json>")
 		mode := fs.String("mode", "", "Export mode: merged (default) or split")
+		headless := fs.Bool("headless", false, "Strip head/helmet/neck geometry for first-person rigs (records eyeMidpoint)")
 		kitDir := fs.String("kit-dir", "", "Optional comma-separated extra kit directories")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		_ = fs.Parse(flags)
@@ -191,6 +200,9 @@ func runParabot(args []string) error {
 			"recipePath": recipeAbs,
 			"out":        outAbs,
 		}
+		if *headless {
+			params["headless"] = true
+		}
 		if strings.TrimSpace(*manifestOut) != "" {
 			mAbs, err := filepath.Abs(strings.TrimSpace(*manifestOut))
 			if err != nil {
@@ -205,8 +217,8 @@ func runParabot(args []string) error {
 				if p == "" {
 					continue
 				}
-				if p == "builtin" {
-					resolved = append(resolved, "builtin")
+				if p == "builtin" || p == "fps" {
+					resolved = append(resolved, p)
 				} else {
 					ap, err := filepath.Abs(p)
 					if err != nil {
@@ -301,9 +313,147 @@ func runParabot(args []string) error {
 		}
 		return nil
 
+	case "preview":
+		return runParabotPreview(worker, subArgs, usage)
+
 	default:
 		return fmt.Errorf("unknown parabot subcommand %q\n\n%s", sub, usage)
 	}
+}
+
+func runParabotPreview(worker *nodeworker.Client, subArgs []string, usage string) error {
+	takes := map[string]bool{
+		"--out": true, "-out": true,
+		"--clip": true, "-clip": true,
+		"--clips": true, "-clips": true,
+		"--times": true, "-times": true,
+		"--at": true, "-at": true,
+		"--views": true, "-views": true,
+		"--prop": true, "-prop": true,
+		"--grip": true, "-grip": true,
+		"--fps-fov": true, "-fps-fov": true,
+		"--fps-near": true, "-fps-near": true,
+		"--kit-dir": true, "-kit-dir": true,
+		"--size": true, "-size": true,
+		"--title": true, "-title": true,
+	}
+	flags, pos := splitFlagsAndPositionals(subArgs, takes)
+	fs := flag.NewFlagSet("parabot preview", flag.ExitOnError)
+	outPath := fs.String("out", "", "Output contact sheet PNG path (required)")
+	fpsMode := fs.Bool("fps", false, "First-person camera check from eyeMidpoint (auto-enables --headless on recipes and defaults views to fps,side)")
+	headless := fs.Bool("headless", false, "Strip head/helmet/neck geometry when previewing a recipe")
+	clipName := fs.String("clip", "", "Clip name to render")
+	clipsFlag := fs.String("clips", "", "Clips to embed when previewing a recipe (defaults to fps when --fps is set, else builtin)")
+	timesFlag := fs.String("times", "", "Comma-separated sample times in seconds")
+	atFlag := fs.String("at", "", "Single sample time in seconds")
+	viewsFlag := fs.String("views", "", "Comma-separated views (defaults to fps,side with --fps, else three-quarter-right,side)")
+	propFlag := fs.String("prop", "", "Optional held weapon GLB path or proxy preset (rifle|pistol|sword|axe|dagger)")
+	gripFlag := fs.String("grip", "", "Optional grip.json socket file")
+	fpsFov := fs.Float64("fps-fov", 75, "FPS camera vertical FOV in degrees")
+	fpsNear := fs.Float64("fps-near", 0.05, "FPS camera near clip plane in metres")
+	kitDir := fs.String("kit-dir", "", "Optional comma-separated extra kit directories")
+	size := fs.Int("size", 384, "Cell size in pixels")
+	title := fs.String("title", "", "Optional contact sheet title")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	_ = fs.Parse(flags)
+
+	if len(pos) != 1 || strings.TrimSpace(*outPath) == "" {
+		return fmt.Errorf("parabot preview: expected <recipe.json|model.glb> and --out <sheet.png>\n\n%s", usage)
+	}
+	inAbs, err := filepath.Abs(pos[0])
+	if err != nil {
+		return err
+	}
+
+	glbPath := inAbs
+	var tmpDir string
+	if strings.HasSuffix(strings.ToLower(inAbs), ".json") {
+		tmpDir, err = os.MkdirTemp("", "parabot-preview-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmpDir)
+
+		glbPath = filepath.Join(tmpDir, "preview.glb")
+		clipsVal := strings.TrimSpace(*clipsFlag)
+		if clipsVal == "" {
+			if *fpsMode {
+				clipsVal = "fps"
+			} else {
+				clipsVal = "builtin"
+			}
+		}
+		var resolvedClips []string
+		for _, part := range strings.Split(clipsVal, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			if p == "builtin" || p == "fps" {
+				resolvedClips = append(resolvedClips, p)
+			} else {
+				ap, err := filepath.Abs(p)
+				if err != nil {
+					return err
+				}
+				resolvedClips = append(resolvedClips, ap)
+			}
+		}
+		params := map[string]any{
+			"recipePath": inAbs,
+			"out":        glbPath,
+			"clips":      resolvedClips,
+			"headless":   *headless || *fpsMode,
+		}
+		if strings.TrimSpace(*kitDir) != "" {
+			params["kitDirs"] = absCommaPaths(*kitDir)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var expOut map[string]any
+		if err := worker.Call(ctx, "parabot.exportGlb", params, &expOut); err != nil {
+			return err
+		}
+	}
+
+	views := strings.TrimSpace(*viewsFlag)
+	if views == "" {
+		if *fpsMode {
+			views = "fps,side"
+		} else {
+			views = "three-quarter-right,side"
+		}
+	}
+
+	previewArgs := []string{
+		glbPath,
+		"--out", *outPath,
+		"--views", views,
+		"--size", fmt.Sprintf("%d", *size),
+		"--fps-fov", fmt.Sprintf("%g", *fpsFov),
+		"--fps-near", fmt.Sprintf("%g", *fpsNear),
+	}
+	if strings.TrimSpace(*clipName) != "" {
+		previewArgs = append(previewArgs, "--clip", strings.TrimSpace(*clipName))
+	}
+	if strings.TrimSpace(*timesFlag) != "" {
+		previewArgs = append(previewArgs, "--times", strings.TrimSpace(*timesFlag))
+	} else if strings.TrimSpace(*atFlag) != "" {
+		previewArgs = append(previewArgs, "--at", strings.TrimSpace(*atFlag))
+	}
+	if strings.TrimSpace(*propFlag) != "" {
+		previewArgs = append(previewArgs, "--prop", strings.TrimSpace(*propFlag))
+	}
+	if strings.TrimSpace(*gripFlag) != "" {
+		previewArgs = append(previewArgs, "--grip", strings.TrimSpace(*gripFlag))
+	}
+	if strings.TrimSpace(*title) != "" {
+		previewArgs = append(previewArgs, "--title", strings.TrimSpace(*title))
+	}
+	if *asJSON {
+		previewArgs = append(previewArgs, "--json")
+	}
+	return runMotionPreview(previewArgs)
 }
 
 func runParabotCompilePart(repoRoot string, subArgs []string, usage string) error {
@@ -532,8 +682,11 @@ func printParabotAssemble(out map[string]any) {
 	if m := strField(out, "manifestOut"); m != "" {
 		fmt.Printf("  Manifest:   %s\n", m)
 	}
-	fmt.Printf("  Stats:      parts=%v bones=%v drawCalls=%v stumps=%v weakpoints=%v\n",
-		out["partCount"], out["boneCount"], out["drawCallCount"], out["stumpCount"], out["weakpointCount"])
+	fmt.Printf("  Stats:      parts=%v bones=%v drawCalls=%v stumps=%v weakpoints=%v headless=%v\n",
+		out["partCount"], out["boneCount"], out["drawCallCount"], out["stumpCount"], out["weakpointCount"], out["headless"])
+	if eye, ok := out["eyeMidpoint"].([]any); ok && len(eye) == 3 {
+		fmt.Printf("  EyeAnchor:  [%.4f, %.4f, %.4f]\n", numField(eye[0]), numField(eye[1]), numField(eye[2]))
+	}
 	if ok, _ := out["ok"].(bool); ok {
 		fmt.Println("  Validation: OK")
 	} else {
@@ -558,8 +711,18 @@ func printParabotExport(out map[string]any) {
 		}
 		fmt.Printf("  Clips:     %s\n", strings.Join(names, ", "))
 	}
-	fmt.Printf("  Stats:     parts=%v bones=%v drawCalls=%v\n",
-		out["partCount"], out["boneCount"], out["drawCallCount"])
+	fmt.Printf("  Stats:     parts=%v bones=%v drawCalls=%v headless=%v\n",
+		out["partCount"], out["boneCount"], out["drawCallCount"], out["headless"])
+	if eye, ok := out["eyeMidpoint"].([]any); ok && len(eye) == 3 {
+		fmt.Printf("  EyeAnchor: [%.4f, %.4f, %.4f]\n", numField(eye[0]), numField(eye[1]), numField(eye[2]))
+	}
+}
+
+func numField(v any) float64 {
+	if f, ok := v.(float64); ok {
+		return f
+	}
+	return 0
 }
 
 func printParabotValidation(out map[string]any) {

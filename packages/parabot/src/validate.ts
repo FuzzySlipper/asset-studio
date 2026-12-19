@@ -753,6 +753,52 @@ async function runCoreValidation(params: {
     );
   }
 
+  if (manifest.headless) {
+    if (!isFiniteVec3(manifest.eyeMidpoint)) {
+      err('HEADLESS_MISSING_EYE_MIDPOINT', 'Headless Parabot manifest must record a finite eyeMidpoint [x, y, z]');
+    }
+    const headBoneNames = new Set(['mixamorig:head', 'mixamorig:neck', 'head', 'head_tip', 'neck']);
+    for (const p of manifest.parts) {
+      if (headBoneNames.has(p.bone.toLowerCase()) || /^(head|neck)($|[_-])/.test(p.slot.toLowerCase())) {
+        err(
+          'HEADLESS_HEAD_PART_PRESENT',
+          `Headless Parabot must not contain head/neck part "${p.slot}" (bone "${p.bone}")`,
+          { partId: p.partId },
+        );
+      }
+    }
+    for (const set of auditMeshSets) {
+      const prefix = set.source === 'glb' ? 'GLB_' : '';
+      for (const m of set.meshesByName.values()) {
+        const boneMap = m.skinBoneIdxByName ?? set.boneIdxByName;
+        const forbiddenIndices = new Set<number>();
+        for (const [bName, bIdx] of boneMap.entries()) {
+          if (headBoneNames.has(bName.toLowerCase())) forbiddenIndices.add(bIdx);
+        }
+        if (forbiddenIndices.size === 0) continue;
+        let headTriCount = 0;
+        for (let t = 0; t + 2 < m.indices.length; t += 3) {
+          const a = m.indices[t];
+          const b = m.indices[t + 1];
+          const c = m.indices[t + 2];
+          if (
+            forbiddenIndices.has(m.skinIndices0[a]) ||
+            forbiddenIndices.has(m.skinIndices0[b]) ||
+            forbiddenIndices.has(m.skinIndices0[c])
+          ) {
+            headTriCount++;
+          }
+        }
+        if (headTriCount > 0) {
+          err(
+            `${prefix}HEADLESS_HEAD_TRIANGLES`,
+            `Headless mesh "${m.name}" still contains ${headTriCount} triangle(s) weighted to head/neck bones`,
+          );
+        }
+      }
+    }
+  }
+
   const partById = new Map(manifest.parts.map((p) => [p.partId, p]));
   const partBySlot = new Map(manifest.parts.map((p) => [p.slot, p]));
   const seenIds = new Set<number>();

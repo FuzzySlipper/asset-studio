@@ -13,6 +13,7 @@ interface StarterKitBundle {
   kits: ParabotFamilyId[];
   entries: StarterKitBundleEntry[];
   clips?: Partial<Record<ParabotFamilyId, string>>;
+  fpsClips?: Partial<Record<ParabotFamilyId, string>>;
 }
 
 const STARTER_KITS_BUNDLE = starterKitsRaw as unknown as StarterKitBundle;
@@ -85,13 +86,27 @@ export async function loadKitFromUrl(baseUrl: string, catalog = new PartCatalog(
 
 /**
  * Returns the bundled, authored skeleton-only clip pack GLB for a Parabot family
- * (`biped-bot` -> Motion Builder `Standing-Idle`/`Walk`/`Wave`/`Point`;
- * `hexapod-bug` -> Mesh2Motion CC0 Spider `Threat`/`Walk`/`Attack`/`Bite`) with zero server calls.
+ * (`biped-bot` -> Motion Builder + Mesh2Motion `Standing-Idle`/`Walk`/`Wave`/`Point`/`Limp`/`Crawl`;
+ * `hexapod-bug` -> Mesh2Motion CC0 Spider `Walk`/`Idle`/`Threat`/`Bite`/`Limp`/`Drag_Rear`/`Crawl`)
+ * with zero server calls.
  */
 export function getBundledClipPackGlb(family: ParabotFamilyId): ArrayBuffer {
   const b64 = STARTER_KITS_BUNDLE.clips?.[family];
   if (!b64) {
     throw new Error(`No bundled authored clip pack found for Parabot family "${family}"`);
+  }
+  return decodeBase64ToArrayBuffer(b64);
+}
+
+/**
+ * Returns the bundled, FPS camera-staged weapon clip pack GLB for a Parabot family
+ * (`biped-bot` -> `FPS_Rifle_Idle`, `FPS_Rifle_Walk`, `FPS_Rifle_Fire`, `FPS_Pistol_Idle`,
+ * `FPS_Pistol_Fire`, `FPS_Melee_Slash`, `FPS_Kick`) with zero server calls.
+ */
+export function getBundledFpsClipPackGlb(family: ParabotFamilyId): ArrayBuffer {
+  const b64 = STARTER_KITS_BUNDLE.fpsClips?.[family] ?? (family === 'biped-bug' ? STARTER_KITS_BUNDLE.fpsClips?.['biped-bot'] : undefined);
+  if (!b64) {
+    throw new Error(`No bundled FPS weapon clip pack found for Parabot family "${family}"`);
   }
   return decodeBase64ToArrayBuffer(b64);
 }

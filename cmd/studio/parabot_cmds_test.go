@@ -98,6 +98,42 @@ func TestParabotCLIListAssembleExportValidate(t *testing.T) {
 		t.Fatalf("expected validate ok=true, got %s", string(out))
 	}
 
+	// 5. studio parabot export-glb --headless --clips fps + validate --motion-audit (#11960)
+	fpsGlb := filepath.Join(tmp, "bot-fps-headless.glb")
+	cmd = exec.Command(bin, "parabot", "export-glb", recipePath, "--headless", "--clips", "fps", "--out", fpsGlb, "--json")
+	cmd.Dir = repoRoot
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("headless fps export-glb failed: %v\n%s", err, string(out))
+	}
+	var fpsRes map[string]any
+	if err := json.Unmarshal(out, &fpsRes); err != nil {
+		t.Fatalf("parse headless fps export-glb json: %v\n%s", err, string(out))
+	}
+	if hl, _ := fpsRes["headless"].(bool); !hl {
+		t.Fatalf("expected headless=true in export-glb output, got %s", string(out))
+	}
+	if eye, ok := fpsRes["eyeMidpoint"].([]any); !ok || len(eye) != 3 {
+		t.Fatalf("expected 3-element eyeMidpoint in export-glb output, got %s", string(out))
+	}
+	fpsClips, _ := fpsRes["clipNames"].([]any)
+	if len(fpsClips) != 7 {
+		t.Fatalf("expected 7 FPS weapon clips, got %v", fpsClips)
+	}
+	cmd = exec.Command(bin, "parabot", "validate", fpsGlb, "--rig", "mixamo-22", "--motion-audit", "--json")
+	cmd.Dir = repoRoot
+	out, err = cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("headless fps validate failed: %v\n%s", err, string(out))
+	}
+	var fpsVal map[string]any
+	if err := json.Unmarshal(out, &fpsVal); err != nil {
+		t.Fatalf("parse headless fps validate json: %v\n%s", err, string(out))
+	}
+	if ok, _ := fpsVal["ok"].(bool); !ok {
+		t.Fatalf("expected headless fps validate ok=true, got %s", string(out))
+	}
+
 	// 5. studio parabot compile-part <single .sand3d.py> --out-dir <tmp> --json (when Blender is installed)
 	if _, err := exec.LookPath("blender"); err == nil {
 		scriptPath := filepath.Join(repoRoot, "packages", "parabot-data", "sources", "biped-bot", "head-visor-box.sand3d.py")

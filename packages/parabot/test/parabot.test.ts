@@ -25,6 +25,7 @@ import {
   assembleParabot,
   bindClipToParabot,
   buildBuiltinClipsForParabot,
+  buildFpsClipsForParabot,
   buildStumpCapGeometry,
   buildTwoHalfJointGeometry,
   createDefaultRecipe,
@@ -1573,6 +1574,82 @@ def BUILD():
       expect(report.ok).toBe(true);
     } finally {
       bot.dispose();
+    }
+  });
+
+  it('supports headless FPS assembly/export (eyeMidpoint + zero head/neck triangles), runtime setHeadless bitmask, and mixamo-22 FPS weapon clip pack (#11960)', async () => {
+    const catalog = loadBundledStarterKits();
+    const recipe = createDefaultRecipe('biped-bot', catalog, { id: 'fps-marine-bot' });
+    const validateSchema = await loadSchemaValidator('parabot-manifest.schema.json');
+
+    // 1. Full-body bot records eyeMidpoint + firstPerson.headPartIds + headVisMask and toggles setHeadless live
+    const fullBot = await assembleParabot(recipe, catalog);
+    try {
+      expect(fullBot.headless).toBe(false);
+      expect(fullBot.eyeMidpoint).toHaveLength(3);
+      expect(fullBot.eyeMidpoint[1]).toBeGreaterThan(1.4);
+      expect(fullBot.eyeMidpoint[1]).toBeLessThan(1.9);
+      expect(fullBot.headPartIds.length).toBeGreaterThanOrEqual(1);
+      expect(fullBot.manifest.firstPerson?.headPartIds).toEqual(fullBot.headPartIds);
+      expect(validateSchema(fullBot.manifest)).toBe(true);
+
+      const headPid = fullBot.headPartIds[0];
+      expect(fullBot.isPartVisible(headPid)).toBe(true);
+      fullBot.setHeadless(true);
+      expect(fullBot.headless).toBe(true);
+      expect(fullBot.isPartVisible(headPid)).toBe(false);
+      fullBot.setHeadless(false);
+      expect(fullBot.headless).toBe(false);
+      expect(fullBot.isPartVisible(headPid)).toBe(true);
+
+      // Export-time headless stripping on a full-body model (merged & split) produces zero head triangles
+      for (const exportMode of ['merged', 'split'] as const) {
+        const exp = await exportParabotGLB(fullBot, { exportMode, headless: true });
+        expect(exp.manifest.headless).toBe(true);
+        expect(exp.manifest.eyeMidpoint).toEqual(fullBot.eyeMidpoint);
+        expect(exp.manifest.firstPerson?.headPartIds).toEqual([]);
+        expect(validateSchema(exp.manifest)).toBe(true);
+        const parsed = parseGlbBinary(exp.glb);
+        const extras = (parsed.json.asset as { extras?: Record<string, unknown> })?.extras;
+        expect(extras?.headless).toBe(true);
+        expect(extras?.eyeMidpoint).toEqual(fullBot.eyeMidpoint);
+        const rep = await validateParabotGlb(exp.glb, { runMotionAudit: false });
+        expect(rep.ok, `export-time headless (${exportMode}): ${JSON.stringify(rep.issues)}`).toBe(true);
+      }
+    } finally {
+      fullBot.dispose();
+    }
+
+    // 2. Assembly-time headless bot strips head/neck parts while keeping full mixamo-22 armature & FPS weapon clips
+    const headlessBot = await assembleParabot(recipe, catalog, { headless: true });
+    try {
+      expect(headlessBot.headless).toBe(true);
+      expect(headlessBot.bones.length).toBe(22);
+      expect(headlessBot.boneByName.has('mixamorig:Head')).toBe(true);
+      expect(headlessBot.boneByName.has('mixamorig:RightHand')).toBe(true);
+      expect(headlessBot.manifest.parts.some((p) => p.slot === 'head' || p.bone === 'mixamorig:Head')).toBe(false);
+      expect(headlessBot.manifest.eyeMidpoint).toBeDefined();
+
+      const fpsClips = await buildFpsClipsForParabot(headlessBot);
+      expect(fpsClips.map((c) => c.name).sort()).toEqual([
+        'FPS_Kick',
+        'FPS_Melee_Slash',
+        'FPS_Pistol_Fire',
+        'FPS_Pistol_Idle',
+        'FPS_Rifle_Fire',
+        'FPS_Rifle_Idle',
+        'FPS_Rifle_Walk',
+      ]);
+
+      const exported = await exportParabotGLB(headlessBot, {
+        exportMode: 'merged',
+        animations: fpsClips,
+      });
+      expect(validateSchema(exported.manifest)).toBe(true);
+      const report = await validateParabotGlb(exported.glb, { runMotionAudit: true });
+      expect(report.ok, `headless FPS animated GLB: ${JSON.stringify(report.issues)}`).toBe(true);
+    } finally {
+      headlessBot.dispose();
     }
   });
 });

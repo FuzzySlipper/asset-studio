@@ -311,6 +311,19 @@ export interface ParabotManifestClipEntry {
   source?: string;
 }
 
+export interface ParabotFirstPersonMeta {
+  /** Rest-space eye midpoint `[x, y, z]` in metres relative to root (mirrors Parahuman `eyeMidpoint`). */
+  eyeMidpoint: Vec3;
+  /** Part IDs belonging to head/helmet/neck geometry (empty when stripped via `headless: true`). */
+  headPartIds: number[];
+  /** 64-bit mask `[lo_u32, hi_u32]` of `headPartIds` for zero-cost runtime headless bitmask toggling. */
+  headVisMask: [number, number];
+  shoulderLRest?: Vec3;
+  shoulderRRest?: Vec3;
+  handLRest?: Vec3;
+  handRRest?: Vec3;
+}
+
 export interface ParabotManifest {
   schema: 'parabot-manifest/1';
   contractVersion: 'parabot-v1';
@@ -320,6 +333,12 @@ export interface ParabotManifest {
   rigProfile: 'mixamo-22' | 'arachnid-v1' | 'polypod-v1' | 'avian-v1' | 'quad-v1';
   rigContractVersion: 'humanoid-v1' | 'creature-v1';
   exportMode: 'merged' | 'split';
+  /** True when head/helmet/neck geometry was stripped for first-person view. */
+  headless?: boolean;
+  /** Rest-space world camera tether offset `[x, y, z]` relative to root. */
+  eyeMidpoint?: Vec3;
+  /** First-person camera & runtime head-masking metadata. */
+  firstPerson?: ParabotFirstPersonMeta;
   axes: {
     up: '+Y';
     forward: '+Z';
@@ -489,6 +508,13 @@ export interface ParabotModel {
   palette: ResolvedMaterialPalette;
   textures: DataTexture[];
   materials: Material[];
+  /** True when assembled headless or currently toggled headless via `setHeadless(true)`. */
+  readonly headless: boolean;
+  /** Rest-space eye midpoint `[x, y, z]` in metres relative to root. */
+  readonly eyeMidpoint: Vec3;
+  /** Part IDs belonging to head/helmet/neck geometry (empty when assembled with `headless: true`). */
+  readonly headPartIds: readonly number[];
+  setHeadless(enabled: boolean): void;
   getVisMask(): [number, number];
   isPartVisible(partId: number): boolean;
   isWeakpointExposed(weakpointId: string): boolean;
@@ -499,6 +525,8 @@ export interface ParabotModel {
 
 export interface ParabotExportOptions {
   exportMode?: 'merged' | 'split';
+  /** Strip head/helmet/neck geometry at export time if not already assembled headless. */
+  headless?: boolean;
   animations?: AnimationClip[];
   animation?: ParabotManifestAnimation;
   clips?: Record<string, ParabotManifestClipEntry>;

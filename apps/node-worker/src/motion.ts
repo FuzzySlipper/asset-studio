@@ -862,6 +862,7 @@ export async function handleMotion(
         rightAnchor: [16, -13, reachM],
         leftAnchor: [-18, -14, reachM],
         minElbowClearanceM: minClear,
+        preserveLowerBody: params.preserveLowerBody === true,
         toleranceDeg: typeof params.tolerance === 'number' && params.tolerance >= 0 ? params.tolerance : 1.5,
       });
       finalSpec = staged.spec;

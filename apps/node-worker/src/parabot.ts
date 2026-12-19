@@ -11,6 +11,7 @@ import {
   assembleParabot,
   bindClipToParabot,
   buildBuiltinClipsForParabot,
+  buildFpsClipsForParabot,
   exportParabotGLB,
   loadAllStarterKits,
   loadKitFromDirectory,
@@ -152,10 +153,11 @@ async function handleParabotInner(method: string, params: Record<string, unknown
       const recipe = readRecipe(recipePath);
       const catalog = await loadCatalog(params);
       const mode = resolveExportMode(params.mode, 'merged');
+      const headless = params.headless === true;
 
-      const model = await assembleParabot(recipe, catalog);
+      const model = await assembleParabot(recipe, catalog, { headless });
       try {
-        const exported = await exportParabotGLB(model, { exportMode: mode });
+        const exported = await exportParabotGLB(model, { exportMode: mode, headless });
         const absOut = path.resolve(outPath);
         fs.mkdirSync(path.dirname(absOut), { recursive: true });
         fs.writeFileSync(absOut, Buffer.from(exported.glb));
@@ -179,6 +181,8 @@ async function handleParabotInner(method: string, params: Record<string, unknown
           family: recipe.family,
           rigProfile: exported.manifest.rigProfile,
           exportMode: mode,
+          headless: Boolean(exported.manifest.headless),
+          eyeMidpoint: exported.manifest.eyeMidpoint ?? null,
           out: absOut,
           manifestOut: absManifestOut,
           glbBytes: exported.glb.byteLength,
@@ -205,14 +209,18 @@ async function handleParabotInner(method: string, params: Record<string, unknown
       const catalog = await loadCatalog(params);
       const mode = resolveExportMode(params.mode, 'merged');
       const clipSpecs = parseClipsArg(params.clips);
+      const headless = params.headless === true;
 
-      const model = await assembleParabot(recipe, catalog);
+      const model = await assembleParabot(recipe, catalog, { headless });
       try {
         const animations: AnimationClip[] = [];
         for (const item of clipSpecs) {
           if (item === 'builtin') {
             const built = await buildBuiltinClipsForParabot(model);
             animations.push(...built);
+          } else if (item === 'fps') {
+            const fpsClips = await buildFpsClipsForParabot(model);
+            animations.push(...fpsClips);
           } else if (item.toLowerCase().endsWith('.glb')) {
             const clipBuf = fs.readFileSync(path.resolve(item));
             const loaded = await loadGlbAsset(toArrayBuffer(clipBuf));
@@ -232,7 +240,7 @@ async function handleParabotInner(method: string, params: Record<string, unknown
             }
           } else {
             throw new Error(
-              `Unsupported --clips entry "${item}": expected "builtin", a .glb clip pack, or a creature-clip-spec/1 .json file`,
+              `Unsupported --clips entry "${item}": expected "builtin", "fps", a .glb clip pack, or a creature-clip-spec/1 .json file`,
             );
           }
         }
@@ -243,6 +251,7 @@ async function handleParabotInner(method: string, params: Record<string, unknown
 
         const exported = await exportParabotGLB(model, {
           exportMode: mode,
+          headless,
           animations: animations.length > 0 ? animations : undefined,
         });
 
@@ -263,6 +272,8 @@ async function handleParabotInner(method: string, params: Record<string, unknown
           family: recipe.family,
           rigProfile: exported.manifest.rigProfile,
           exportMode: mode,
+          headless: Boolean(exported.manifest.headless),
+          eyeMidpoint: exported.manifest.eyeMidpoint ?? null,
           out: absOut,
           manifestOut: absManifestOut,
           glbBytes: exported.glb.byteLength,

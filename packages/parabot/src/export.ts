@@ -1,6 +1,8 @@
 import {
   AnimationClip,
+  BufferGeometry,
   DataTexture,
+  Float32BufferAttribute,
   Group,
   MeshStandardMaterial,
   SkinnedMesh,
@@ -416,11 +418,17 @@ function finalizeParabotGlb(
     if (gltfTextures.length > 0) json.textures = gltfTextures;
   }
 
-  // 3. Embed parabot manifest in glTF asset.extras
+  // 3. Embed parabot manifest + top-level FPS tether fields in glTF asset.extras
   if (embedManifestInExtras) {
     const asset = (json.asset as Record<string, unknown>) ?? { version: '2.0' };
     const extras = (asset.extras as Record<string, unknown>) ?? {};
     extras.parabot = manifest;
+    if (manifest.eyeMidpoint) {
+      extras.eyeMidpoint = manifest.eyeMidpoint;
+    }
+    if (manifest.headless) {
+      extras.headless = true;
+    }
     asset.extras = extras;
     json.asset = asset;
   }
@@ -441,9 +449,18 @@ export async function exportParabotGLB(
   const exportMode = options.exportMode ?? model.manifest.exportMode ?? 'merged';
   const embedManifestInExtras = options.embedManifestInExtras ?? true;
   const rawAnimations = options.animations ?? [];
+  const stripHeadAtExport = Boolean(options.headless) && !model.manifest.headless && model.headPartIds.length > 0;
+  const stripHeadIdSet = stripHeadAtExport ? new Set(model.headPartIds) : null;
 
   const manifest: ParabotManifest = structuredClone(model.manifest);
   manifest.exportMode = exportMode;
+  if (options.headless) {
+    manifest.headless = true;
+    if (manifest.firstPerson) {
+      manifest.firstPerson.headPartIds = [];
+      manifest.firstPerson.headVisMask = [0, 0];
+    }
+  }
   if (options.animation) {
     manifest.animation = structuredClone(options.animation);
   } else if (rawAnimations.length > 0) {
@@ -544,31 +561,174 @@ export async function exportParabotGLB(
   });
 
   const savedIndices: Array<{ mesh: SkinnedMesh; index: BufferAttribute | null }> = [];
+  const savedGeometries: Array<{ mesh: SkinnedMesh; origGeo: BufferGeometry; tempGeo: BufferGeometry }> = [];
+  const temporarilyDetachedMeshes: Array<{ mesh: SkinnedMesh; parent: Group }> = [];
   let exportTarget: Group = model.root;
   let tempSplitGroup: Group | null = null;
   let movedRootBones: typeof model.bones = [];
 
+  const pruneManifestHeadParts = () => {
+    if (!stripHeadIdSet) return;
+    manifest.parts = manifest.parts.filter((p) => !stripHeadIdSet.has(p.partId));
+    for (const p of manifest.parts) {
+      if (p.damage) {
+        p.damage.cascadePartIds = p.damage.cascadePartIds.filter((cid) => !stripHeadIdSet.has(cid));
+        if (p.damage.revealStumpPartId !== undefined && stripHeadIdSet.has(p.damage.revealStumpPartId)) {
+          delete p.damage.revealStumpPartId;
+        }
+      }
+    }
+    manifest.weakpoints = manifest.weakpoints
+      .filter((w) => !stripHeadIdSet.has(w.partId))
+      .map((w) => ({ ...w, protectedByPartIds: w.protectedByPartIds.filter((pid) => !stripHeadIdSet.has(pid)) }))
+      .filter((w) => w.protectedByPartIds.length > 0);
+    manifest.roleSummary.mobilityPartIds = manifest.roleSummary.mobilityPartIds.filter((id) => !stripHeadIdSet.has(id));
+    manifest.roleSummary.weaponPartIds = manifest.roleSummary.weaponPartIds.filter((id) => !stripHeadIdSet.has(id));
+    manifest.roleSummary.sensorPartIds = manifest.roleSummary.sensorPartIds.filter((id) => !stripHeadIdSet.has(id));
+    manifest.roleSummary.armorPartIds = manifest.roleSummary.armorPartIds.filter((id) => !stripHeadIdSet.has(id));
+    manifest.roleSummary.coreWeakpointIds = manifest.weakpoints.map((w) => w.id);
+    const nextMask: [number, number] = [0, 0];
+    for (const p of manifest.parts) {
+      if (!p.initialVisible) continue;
+      if (p.partId < 32) nextMask[0] = (nextMask[0] | (1 << p.partId)) >>> 0;
+      else nextMask[1] = (nextMask[1] | (1 << (p.partId - 32))) >>> 0;
+    }
+    manifest.crowd.initialVisMask = nextMask;
+    manifest.crowd.partCount = manifest.parts.length;
+  };
+
   try {
     if (exportMode === 'merged') {
       applyMergedManifestLayout(manifest, model.skinnedMeshes);
-      for (const sm of model.skinnedMeshes) {
-        const fullIdx = sm.userData.__parabotFullIndices as number[] | undefined;
-        if (fullIdx) {
-          savedIndices.push({ mesh: sm, index: sm.geometry.index });
-          const useU32 = sm.geometry.getAttribute('position').count > 65535;
-          sm.geometry.setIndex(
-            useU32 ? new Uint32BufferAttribute(fullIdx, 1) : new Uint16BufferAttribute(fullIdx, 1),
+      if (stripHeadIdSet) {
+        pruneManifestHeadParts();
+        const nextCrowdMeshes: typeof manifest.crowd.meshes = [];
+        for (const sm of model.skinnedMeshes) {
+          const fullIdx = sm.userData.__parabotFullIndices as number[] | undefined;
+          const meta = sm.userData.__parabotMergedMeta as
+            | {
+                bucket: 'opaque' | 'emissive' | 'custom';
+                zones: string[];
+                partSlices: Array<[number, { meshName: string; materialBucket: 'opaque' | 'emissive' | 'custom'; indexStart: number; indexCount: number; vertexStart: number; vertexCount: number }]>;
+              }
+            | undefined;
+          if (!fullIdx || !meta) continue;
+          const origGeo = sm.geometry;
+          const keptSlices: Array<{
+            pid: number;
+            orig: { meshName: string; materialBucket: 'opaque' | 'emissive' | 'custom'; indexStart: number; indexCount: number; vertexStart: number; vertexCount: number };
+          }> = [];
+          for (const [pid, sl] of meta.partSlices) {
+            if (!stripHeadIdSet.has(pid)) keptSlices.push({ pid, orig: sl });
+          }
+          if (keptSlices.length === 0) {
+            if (sm.parent) {
+              temporarilyDetachedMeshes.push({ mesh: sm, parent: sm.parent as Group });
+              sm.parent.remove(sm);
+            }
+            continue;
+          }
+
+          // Compact vertex attributes & remap indices so zero head vertices or orphan partIds remain in the GLB
+          const totalKeptVerts = keptSlices.reduce((acc, s) => acc + s.orig.vertexCount, 0);
+          const totalKeptIndices = keptSlices.reduce((acc, s) => acc + s.orig.indexCount, 0);
+          const compactedGeo = new BufferGeometry();
+          const attrNames = Object.keys(origGeo.attributes);
+          for (const attrName of attrNames) {
+            const srcAttr = origGeo.getAttribute(attrName) as BufferAttribute;
+            const itemSize = srcAttr.itemSize;
+            const Ctor = srcAttr.array.constructor as new (len: number) => Float32Array | Uint16Array | Uint32Array | Uint8Array;
+            const dstArr = new Ctor(totalKeptVerts * itemSize);
+            let vCursor = 0;
+            for (const { orig } of keptSlices) {
+              const srcSlice = (srcAttr.array as Float32Array).subarray(
+                orig.vertexStart * itemSize,
+                (orig.vertexStart + orig.vertexCount) * itemSize,
+              );
+              (dstArr as Float32Array).set(srcSlice, vCursor * itemSize);
+              vCursor += orig.vertexCount;
+            }
+            if (dstArr instanceof Uint16Array) {
+              compactedGeo.setAttribute(attrName, new Uint16BufferAttribute(dstArr, itemSize, srcAttr.normalized));
+            } else if (dstArr instanceof Uint32Array) {
+              compactedGeo.setAttribute(attrName, new Uint32BufferAttribute(dstArr, itemSize, srcAttr.normalized));
+            } else {
+              compactedGeo.setAttribute(attrName, new Float32BufferAttribute(dstArr as Float32Array, itemSize, srcAttr.normalized));
+            }
+          }
+
+          const keptIdx: number[] = new Array(totalKeptIndices);
+          const newSliceByPart = new Map<number, { meshName: string; materialBucket: 'opaque' | 'emissive' | 'custom'; indexStart: number; indexCount: number; vertexStart: number; vertexCount: number }>();
+          let vCursor = 0;
+          let iCursor = 0;
+          for (const { pid, orig } of keptSlices) {
+            const vDelta = vCursor - orig.vertexStart;
+            for (let k = 0; k < orig.indexCount; k++) {
+              keptIdx[iCursor + k] = fullIdx[orig.indexStart + k] + vDelta;
+            }
+            newSliceByPart.set(pid, {
+              ...orig,
+              vertexStart: vCursor,
+              vertexCount: orig.vertexCount,
+              indexStart: iCursor,
+              indexCount: orig.indexCount,
+            });
+            vCursor += orig.vertexCount;
+            iCursor += orig.indexCount;
+          }
+          const useU32 = totalKeptVerts > 65535;
+          compactedGeo.setIndex(
+            useU32 ? new Uint32BufferAttribute(keptIdx, 1) : new Uint16BufferAttribute(keptIdx, 1),
           );
+          compactedGeo.computeBoundingBox();
+          compactedGeo.computeBoundingSphere();
+
+          savedGeometries.push({ mesh: sm, origGeo, tempGeo: compactedGeo });
+          sm.geometry = compactedGeo;
+
+          for (const p of manifest.parts) {
+            const updated = newSliceByPart.get(p.partId);
+            if (!updated) continue;
+            p.slices = p.slices.map((s) => (s.meshName === sm.name ? updated : s));
+          }
+          const origCm = manifest.crowd.meshes.find((cm) => cm.meshName === sm.name);
+          if (origCm) {
+            nextCrowdMeshes.push({
+              ...origCm,
+              vertexCount: totalKeptVerts,
+              indexCount: totalKeptIndices,
+            });
+          }
+        }
+        manifest.crowd.meshes = nextCrowdMeshes;
+        manifest.crowd.drawCallCount = nextCrowdMeshes.reduce((acc, m) => acc + m.primitiveCount, 0);
+      } else {
+        for (const sm of model.skinnedMeshes) {
+          const fullIdx = sm.userData.__parabotFullIndices as number[] | undefined;
+          if (fullIdx) {
+            savedIndices.push({ mesh: sm, index: sm.geometry.index });
+            const useU32 = sm.geometry.getAttribute('position').count > 65535;
+            sm.geometry.setIndex(
+              useU32 ? new Uint32BufferAttribute(fullIdx, 1) : new Uint16BufferAttribute(fullIdx, 1),
+            );
+          }
         }
       }
     } else {
-      applySplitManifestLayout(manifest, model.splitMeshes);
+      const keptSplitMeshes = stripHeadIdSet
+        ? model.splitMeshes.filter((sm) => {
+            const meta = sm.userData.__parabotSplitMeta as { partId: number } | undefined;
+            return !meta || !stripHeadIdSet.has(meta.partId);
+          })
+        : model.splitMeshes;
+      if (stripHeadIdSet) pruneManifestHeadParts();
+      applySplitManifestLayout(manifest, keptSplitMeshes);
 
       tempSplitGroup = new Group();
       tempSplitGroup.name = model.root.name;
       movedRootBones = model.bones.filter((b) => b.parent === model.root);
       for (const b of movedRootBones) tempSplitGroup.add(b);
-      for (const sm of model.splitMeshes) {
+      for (const sm of keptSplitMeshes) {
         sm.visible = true;
         tempSplitGroup.add(sm);
       }
@@ -633,6 +793,13 @@ export async function exportParabotGLB(
     }
     for (const si of savedIndices) {
       si.mesh.geometry.setIndex(si.index);
+    }
+    for (const sg of savedGeometries) {
+      sg.mesh.geometry = sg.origGeo;
+      sg.tempGeo.dispose();
+    }
+    for (const td of temporarilyDetachedMeshes) {
+      td.parent.add(td.mesh);
     }
     if (tempSplitGroup) {
       for (const b of movedRootBones) model.root.add(b);

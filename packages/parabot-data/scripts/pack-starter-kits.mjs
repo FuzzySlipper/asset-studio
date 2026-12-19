@@ -28,10 +28,15 @@ for (const kit of KITS) {
 
 const clipsRoot = path.join(pkgRoot, 'clips');
 const clips = {};
+const fpsClips = {};
 for (const kit of KITS) {
   const clipPath = path.join(clipsRoot, `${kit}.clips.glb`);
   if (fs.existsSync(clipPath)) {
     clips[kit] = fs.readFileSync(clipPath).toString('base64');
+  }
+  const fpsClipPath = path.join(clipsRoot, `${kit}-fps.clips.glb`);
+  if (fs.existsSync(fpsClipPath)) {
+    fpsClips[kit] = fs.readFileSync(fpsClipPath).toString('base64');
   }
 }
 
@@ -40,11 +45,12 @@ const bundle = {
   kits: KITS,
   entries,
   clips,
+  fpsClips,
 };
 
 const outPath = path.join(pkgRoot, 'starter-kits.bundle.json');
 fs.writeFileSync(outPath, JSON.stringify(bundle) + '\n', 'utf8');
 const kb = (fs.statSync(outPath).size / 1024).toFixed(1);
 console.log(
-  `[parabot-data] packed ${entries.length} starter kit parts + ${Object.keys(clips).length} authored clip packs -> starter-kits.bundle.json (${kb} KB)`,
+  `[parabot-data] packed ${entries.length} starter kit parts + ${Object.keys(clips).length} authored clip packs + ${Object.keys(fpsClips).length} FPS clip pack(s) -> starter-kits.bundle.json (${kb} KB)`,
 );

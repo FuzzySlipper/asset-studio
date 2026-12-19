@@ -92,7 +92,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
   try {
     const views = resolvePreviewViews(job.views ?? [], job.azimuth, job.elevation);
 
-    // Direct animated / creature GLB preview mode (zero Parahuman packs required)
+    // Direct animated / creature / Parabot GLB preview mode (zero Parahuman packs required)
     if (job.glbUrl) {
       const loaded = await loadGlbAsset(job.glbUrl);
       const pickClip = (clips: typeof loaded.animations, name?: string) => {
@@ -102,6 +102,55 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         return clips.find((c) => c.name.toLowerCase() === lower) ?? clips.find((c) => c.name.toLowerCase().includes(lower)) ?? clips[0];
       };
       const primaryClip = pickClip(loaded.animations, job.clip);
+
+      // Extract optional eyeMidpoint from Parabot/Parahuman glTF asset.extras
+      const extras = (loaded.asset?.extras as Record<string, unknown> | undefined) ?? undefined;
+      const parabotExtra = (extras?.parabot as Record<string, unknown> | undefined) ?? undefined;
+      const rawEye = (parabotExtra?.eyeMidpoint ?? extras?.eyeMidpoint) as unknown;
+      const eyeAnchorRest: [number, number, number] | undefined =
+        Array.isArray(rawEye) && rawEye.length === 3 && rawEye.every((v) => typeof v === 'number' && Number.isFinite(v))
+          ? [rawEye[0], rawEye[1], rawEye[2]]
+          : undefined;
+
+      // Mount optional weapon GLB or procedural proxy prop onto the hand bone in GLB mode
+      if (job.propUrl || (job.propPreset && job.propPreset !== 'none')) {
+        const side = job.grip?.side ?? 'R';
+        const handPattern =
+          side === 'L'
+            ? /^(mixamorig:?LeftHand|hand_l|left_hand)$/i
+            : /^(mixamorig:?RightHand|hand_r|right_hand)$/i;
+        type HandBoneArg = Parameters<typeof mountPropWithGrip>[0];
+        let handBone: HandBoneArg | null = null;
+        let fallbackHandNode: HandBoneArg | null = null;
+        loaded.scene.traverse((o) => {
+          if (!handPattern.test(o.name)) return;
+          if ((o as { isBone?: boolean }).isBone) {
+            if (!handBone) handBone = o as HandBoneArg;
+          } else if (!fallbackHandNode) {
+            fallbackHandNode = o as HandBoneArg;
+          }
+        });
+        handBone = handBone ?? fallbackHandNode;
+        if (handBone) {
+          let propMesh: Parameters<typeof mountPropWithGrip>[1] | null = null;
+          if (job.propUrl) {
+            const loadedProp = await loadGlbAsset(job.propUrl);
+            propMesh = loadedProp.scene;
+          } else if (job.propPreset && job.propPreset !== 'none') {
+            propMesh = buildFpsWeaponProxy(defaultFpsPropConfig(job.propPreset as FpsPropPresetId));
+          }
+          if (propMesh) {
+            const defaultSocket = {
+              position: [0, 0.06, 0.03] as [number, number, number],
+              quaternion: [0, 0, 0, 1] as [number, number, number, number],
+            };
+            const socket = job.grip?.handLocal ?? defaultSocket;
+            mountPropWithGrip(handBone, propMesh, socket);
+            loaded.scene.updateMatrixWorld(true);
+          }
+        }
+      }
+
       let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];
       if (job.refUrl) {
         const refLoaded = await loadGlbAsset(job.refUrl);
@@ -123,6 +172,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         cellSize: job.cellSize,
         title: job.title,
         showSkeleton: job.showSkeleton,
+        fpsCamera: job.fpsCamera,
+        eyeAnchorRest,
         reference,
       });
       return {

@@ -276,6 +276,7 @@ func runMotion(args []string) error {
 		sampleRate := fs.Float64("rate", 30, "Sample rate in FPS")
 		fpsStage := fs.Bool("fps", false, "Apply camera-space FPS staging pass (zero lower body, remap hands to frustum band, elbow clearance)")
 		fpsStageAlias := fs.Bool("fps-stage", false, "Alias for --fps staging pass")
+		keepLegs := fs.Bool("keep-legs", false, "Preserve lower-body leg motion during --fps-stage (for full-body headless FPS walk/kick clips)")
 		fpsGain := fs.Float64("fps-gain", 0.65, "Motion amplitude gain for FPS camera-space remapping")
 		fpsReach := fs.Float64("fps-reach", 0.44, "Target hand reach from eye in metres for FPS staging")
 		fpsClearance := fs.Float64("fps-clearance", 0.28, "Minimum elbow/forearm clearance from eye in metres")
@@ -302,6 +303,9 @@ func runMotion(args []string) error {
 			params["fpsGain"] = *fpsGain
 			params["fpsReach"] = *fpsReach
 			params["fpsClearance"] = *fpsClearance
+			if *keepLegs {
+				params["preserveLowerBody"] = true
+			}
 		}
 		if *outPath != "" {
 			abs, _ := filepath.Abs(*outPath)
