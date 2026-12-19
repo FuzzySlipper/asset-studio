@@ -124,6 +124,27 @@ class TestPartitionAndUVPacking(unittest.TestCase):
         in_skin_quad = (other_uv[:, 0] < 0.5) & (other_uv[:, 1] < 0.5)
         self.assertFalse(bool(in_skin_quad.any()))
 
+    def test_pack_multimaterial_uvs_occluded_separation_and_area_fill(self):
+        V, F, UV = _make_uv_sphere(lat=12, lon=24)
+        N = BMB.vertex_normals(V, F)
+        mat_names = ["skin", "garment/coat", "garment/trousers", "garment/boots", "hat"]
+        mat_ids = (np.arange(len(F)) % len(mat_names)).astype(np.int32)
+        # Mark half of all triangles as permanently occluded interior triangles
+        vis_mask = np.ones(len(F), dtype=bool)
+        vis_mask[::2] = False
+        bV, bN, bF, bUV = BMB.pack_multimaterial_uvs(
+            V, N, F, UV, mat_ids, mat_names=mat_names, visible_tri_mask=vis_mask, tight_crop_uv=True
+        )
+        self.assertEqual(len(bF), len(F))
+        self.assertGreaterEqual(float(bUV.min()), 0.0)
+        self.assertLessEqual(float(bUV.max()), 1.0)
+        # Occluded triangles are appended last (highest mat_id) and must stay compact (<=12% of atlas area)
+        n_occ = int((~vis_mask).sum())
+        occ_v = np.unique(bF[-n_occ:].reshape(-1))
+        occ_uv = bUV[occ_v]
+        occ_area = float((occ_uv[:, 0].max() - occ_uv[:, 0].min()) * (occ_uv[:, 1].max() - occ_uv[:, 1].min()))
+        self.assertLess(occ_area, 0.12)
+
 
 @unittest.skipUnless(HAS_OPEN3D, "open3d not available")
 class TestBodyBakeAndMipmapRenderer(unittest.TestCase):

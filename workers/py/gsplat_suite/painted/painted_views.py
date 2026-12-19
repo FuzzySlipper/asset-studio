@@ -7,8 +7,11 @@ the cameras are the ones the clay was rendered from, and the outline is the scaf
   painted_views.py frame   CHAR_DIR             a character with no bake yet: place its scaffold in the bake's frame
                                                 -> RUN/bound/score/transform.json (left alone when it exists)
   painted_views.py render  CHAR_DIR [GRID ...]  clay tiles, masks, cameras and 2x2 grids  -> RUN/painted/clay/
+  painted_views.py check-scaffold CHAR_DIR [--min-iou 0.88] [--max-aspect-err 0.06] [--critic] [--strict]
+                                                pre-paint gate: measure clay silhouette vs approved concept art
+                                                -> RUN/painted/clay/concept_fit_gate.{json,png}
   painted_views.py project CHAR_DIR [GRID ...]  3D-project painted anchors onto target grids -> RUN/painted/projected/
-  painted_views.py paint   CHAR_DIR [--recondition] [--input-resolution ...] [--thinking-level ...] [GRID ...]
+  painted_views.py paint   CHAR_DIR [--recondition] [--force] [--input-resolution ...] [--thinking-level ...] [GRID ...]
                                                 Nano Banana 3 paints each grid (gemini-api image, 4K) -> RUN/painted/painted/
   painted_views.py split   CHAR_DIR             tiles cut to the shell's reach, outline scores against the clay
                                                 -> RUN/painted/views/, RUN/painted/split.json, RUN/bound/score/scores.json and overlay.png
@@ -184,7 +187,7 @@ def occlusion(scene, p, n, rays=96, reach=0.3):
 def cmd_render(c, names=()):
     import open3d as o3d
     out = c['out'] / 'clay'; out.mkdir(parents=True, exist_ok=True)
-    old = {g['name']: g for g in json.loads((out / 'plan.json').read_text())['grids']} if names else {}
+    old = {g['name']: g for g in json.loads((out / 'plan.json').read_text())['grids']} if (names and (out / 'plan.json').exists()) else {}
     p, f = scaffold(c)
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.core.Tensor(p), o3d.core.Tensor(f.astype(np.uint32)))
@@ -193,8 +196,9 @@ def cmd_render(c, names=()):
     grids = plan(p)
     S = SIZE * SS
     for gi, g in enumerate(grids):
-        if names and g['name'] not in names:     # render GRID...: only these, the rest of the plan as it was rendered
-            grids[gi] = old[g['name']]
+        if names and g['name'] not in names:     # render GRID...: only these, preserving any previously rendered plan entries
+            if g['name'] in old:
+                grids[gi] = old[g['name']]
             continue
         sheet = np.full((SIZE * 2, SIZE * 2, 3), GREY, np.uint8)
         for ti, t in enumerate(g['tiles']):
@@ -228,6 +232,268 @@ def cmd_render(c, names=()):
         Image.fromarray(sheet).save(out / f"grid-{g['name']}.png")
         print(g['name'], [t['cover'] for t in g['tiles']], flush=True)
     (out / 'plan.json').write_text(json.dumps({'size': SIZE, 'grids': grids}, indent=1))
+    # Automatically evaluate scaffold-vs-concept fit whenever cardinal clay & approved refs exist
+    if (out / 'cardinal-0-mask.png').exists() and c.get('refs'):
+        try:
+            rep = cmd_check_scaffold(c, [])
+            status = 'PASS' if rep['passed'] else 'FAIL'
+            f_iou = rep['front']['iou']
+            b_str = f" back_iou={rep['back']['iou']:.4f}" if rep.get('back') else ''
+            print(f"concept-fit gate: {status} front_iou={f_iou:.4f}{b_str} aspect_err={rep['front']['aspect_err']*100:.1f}% -> {rep.get('proof_png')}", flush=True)
+        except Exception as exc:
+            print(f"concept-fit gate skipped: {exc}", flush=True)
+
+
+SCAFFOLD_BANDS = (
+    ('head', 0.00, 0.16),
+    ('shoulders_chest', 0.16, 0.34),
+    ('mid_torso_arms', 0.34, 0.54),
+    ('hem_hips', 0.54, 0.74),
+    ('legs_boots', 0.74, 1.00),
+)
+
+
+def _normalize_mask_height(mask_bool, sz=512, pad=16):
+    """Crop mask to tight bbox and scale cleanly to common height `sz - 2*pad` centered horizontally."""
+    ys, xs = np.nonzero(mask_bool)
+    if len(ys) == 0:
+        return np.zeros((sz, sz), dtype=bool), 0.0, (0, 0, 1, 1)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+    crop = mask_bool[y0:y1, x0:x1]
+    ch, cw = crop.shape
+    target_h = sz - 2 * pad
+    sc = target_h / max(ch, 1)
+    nw = min(sz - 4, max(1, int(round(cw * sc))))
+    nh = min(target_h, max(1, int(round(ch * sc))))
+    im = Image.fromarray((crop.astype(np.uint8) * 255)).resize((nw, nh), Image.Resampling.NEAREST)
+    canvas = np.zeros((sz, sz), dtype=bool)
+    ox, oy = (sz - nw) // 2, (sz - nh) // 2
+    canvas[oy:oy + nh, ox:ox + nw] = np.asarray(im) > 127
+    return canvas, float(cw) / max(float(ch), 1.0), (x0, y0, x1, y1)
+
+
+def _fit_rgb_to_box(img_path, bbox, sz=512, pad=16, bg=(128, 128, 128)):
+    im = Image.open(img_path).convert('RGBA')
+    x0, y0, x1, y1 = bbox
+    crop = im.crop((x0, y0, x1, y1))
+    cw, ch = crop.size
+    target_h = sz - 2 * pad
+    sc = target_h / max(ch, 1)
+    nw = min(sz - 4, max(1, int(round(cw * sc))))
+    nh = min(target_h, max(1, int(round(ch * sc))))
+    crop_r = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+    canvas = Image.new('RGBA', (sz, sz), (*bg, 255))
+    ox, oy = (sz - nw) // 2, (sz - nh) // 2
+    canvas.alpha_composite(crop_r, (ox, oy))
+    return canvas.convert('RGB')
+
+
+def _score_mask_pair(ref_mask, clay_mask, sz=512, pad=16):
+    c_ref, ar_ref, box_ref = _normalize_mask_height(ref_mask, sz=sz, pad=pad)
+    c_clay, ar_clay, box_clay = _normalize_mask_height(clay_mask, sz=sz, pad=pad)
+    inter = int((c_ref & c_clay).sum())
+    union = max(1, int((c_ref | c_clay).sum()))
+    ref_n = max(1, int(c_ref.sum()))
+    clay_n = max(1, int(c_clay.sum()))
+    iou = float(inter) / union
+    concept_only = float((c_ref & ~c_clay).sum()) / ref_n
+    clay_only = float((c_clay & ~c_ref).sum()) / clay_n
+    aspect_err = abs(ar_clay - ar_ref) / max(ar_ref, 1e-4)
+
+    # Height-band breakdown over [pad .. sz - pad]
+    bands = {}
+    h_span = sz - 2 * pad
+    for bname, f0, f1 in SCAFFOLD_BANDS:
+        ry0 = pad + int(round(f0 * h_span))
+        ry1 = pad + int(round(f1 * h_span))
+        rb = c_ref[ry0:ry1]
+        cb = c_clay[ry0:ry1]
+        b_inter = int((rb & cb).sum())
+        b_union = max(1, int((rb | cb).sum()))
+        # Median horizontal span per row in this band
+        r_spans = [int(np.nonzero(row)[0][-1] - np.nonzero(row)[0][0] + 1) for row in rb if row.any()]
+        c_spans = [int(np.nonzero(row)[0][-1] - np.nonzero(row)[0][0] + 1) for row in cb if row.any()]
+        r_w = float(np.median(r_spans)) if r_spans else 0.0
+        c_w = float(np.median(c_spans)) if c_spans else 0.0
+        bands[bname] = {
+            'iou': round(float(b_inter) / b_union, 4),
+            'width_ratio': round(c_w / max(r_w, 1.0), 3) if r_w > 0 else 0.0,
+        }
+
+    # Red/Cyan diff visualization: Green=match, Red=concept missing in clay, Cyan=extra clay
+    diff = np.full((sz, sz, 3), 32, dtype=np.uint8)
+    diff[c_ref & c_clay] = (70, 195, 95)
+    diff[c_ref & ~c_clay] = (230, 68, 68)
+    diff[c_clay & ~c_ref] = (64, 196, 235)
+    return {
+        'iou': round(iou, 4),
+        'concept_only_frac': round(concept_only, 4),
+        'clay_only_frac': round(clay_only, 4),
+        'aspect_ref': round(ar_ref, 4),
+        'aspect_clay': round(ar_clay, 4),
+        'aspect_err': round(aspect_err, 4),
+        'bands': bands,
+        '_box_ref': box_ref,
+        '_box_clay': box_clay,
+        '_diff_rgb': diff,
+    }
+
+
+def evaluate_scaffold_vs_concept(
+    concept_front,
+    clay_front_mask,
+    concept_back=None,
+    clay_back_mask=None,
+    *,
+    clay_front_rgb=None,
+    clay_back_rgb=None,
+    min_iou=0.88,
+    max_aspect_err=0.06,
+    out_png=None,
+):
+    """Hard pre-paint gate measuring clay scaffold alignment directly against approved concept art."""
+    f_ref = np.asarray(Image.open(concept_front).convert('RGBA'))[..., 3] > 20
+    f_clay = np.asarray(Image.open(clay_front_mask).convert('L')) > 127
+    front = _score_mask_pair(f_ref, f_clay)
+
+    back = None
+    if concept_back is not None and clay_back_mask is not None and Path(concept_back).exists() and Path(clay_back_mask).exists():
+        b_ref = np.asarray(Image.open(concept_back).convert('RGBA'))[..., 3] > 20
+        b_clay = np.asarray(Image.open(clay_back_mask).convert('L')) > 127
+        back = _score_mask_pair(b_ref, b_clay)
+
+    reasons = []
+    for side_lbl, st in (('front', front), ('back', back)):
+        if st is None:
+            continue
+        if st['iou'] < min_iou:
+            reasons.append(f"{side_lbl} silhouette IoU {st['iou']:.4f} < {min_iou:.2f} (missing={st['concept_only_frac']*100:.1f}%, extra_clay={st['clay_only_frac']*100:.1f}%)")
+        if st['aspect_err'] > max_aspect_err:
+            reasons.append(f"{side_lbl} aspect ratio drift {st['aspect_err']*100:.1f}% > {max_aspect_err*100:.1f}% (ref={st['aspect_ref']:.3f} vs clay={st['aspect_clay']:.3f})")
+        for bname, bst in st['bands'].items():
+            if bst['iou'] < 0.72:
+                reasons.append(f"{side_lbl}.{bname} band IoU {bst['iou']:.3f} < 0.72 (width_ratio={bst['width_ratio']:.2f}x)")
+
+    passed = len(reasons) == 0
+
+    if out_png is not None:
+        sz = 512
+        rows = 2 if back is not None else 1
+        hdr_h = 56
+        sheet = Image.new('RGB', (sz * 3, hdr_h + sz * rows), (24, 26, 30))
+        draw = ImageDraw.Draw(sheet)
+        status_txt = 'PASS' if passed else 'FAIL'
+        status_col = (95, 225, 120) if passed else (245, 95, 85)
+        b_sum = f" | Back IoU={back['iou']:.3f} AspErr={back['aspect_err']*100:.1f}%" if back else ''
+        draw.text((14, 10), f"Pre-Paint Scaffold-vs-Concept Gate: {status_txt} | Front IoU={front['iou']:.3f} AspErr={front['aspect_err']*100:.1f}%{b_sum}", fill=status_col)
+        draw.text((14, 32), "Diff Legend: Green=Match | Red=Missing from Clay | Cyan=Extra Clay beyond Concept", fill=(205, 210, 218))
+
+        def paste_row(row_idx, lbl, ref_p, clay_p, st):
+            y0 = hdr_h + row_idx * sz
+            ref_im = _fit_rgb_to_box(ref_p, st['_box_ref'], sz=sz)
+            clay_im = _fit_rgb_to_box(clay_p, st['_box_clay'], sz=sz) if (clay_p and Path(clay_p).exists()) else Image.fromarray(st['_diff_rgb'])
+            diff_im = Image.fromarray(st['_diff_rgb'])
+            sheet.paste(ref_im, (0, y0))
+            sheet.paste(clay_im, (sz, y0))
+            sheet.paste(diff_im, (sz * 2, y0))
+            draw.text((10, y0 + 8), f"Approved Concept ({lbl})", fill=(240, 240, 240))
+            draw.text((sz + 10, y0 + 8), f"Scaffold Clay ({lbl})", fill=(240, 240, 240))
+            draw.text((sz * 2 + 10, y0 + 8), f"Overlay IoU={st['iou']:.3f} (ref={st['aspect_ref']:.2f} clay={st['aspect_clay']:.2f})", fill=(240, 240, 240))
+
+        paste_row(0, 'Front', concept_front, clay_front_rgb, front)
+        if back is not None:
+            paste_row(1, 'Back', concept_back, clay_back_rgb, back)
+        Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(out_png)
+
+    def _clean(st):
+        if st is None:
+            return None
+        return {k: v for k, v in st.items() if not k.startswith('_')}
+
+    return {
+        'passed': passed,
+        'thresholds': {'min_iou': min_iou, 'max_aspect_err': max_aspect_err},
+        'reasons': reasons,
+        'front': _clean(front),
+        'back': _clean(back),
+        'proof_png': str(out_png) if out_png is not None else None,
+    }
+
+
+def _run_scaffold_visual_critic(proof_png, who=''):
+    """Fast gemini-4-helium qualitative fit audit on concept_fit_gate.png before painting."""
+    sys.path.insert(0, str(STUDIO / 'bench'))
+    import visual_critic as VC
+    schema = {
+        'type': 'object',
+        'properties': {
+            'silhouette_match_score': {'type': 'number'},
+            'proportions_match_score': {'type': 'number'},
+            'costume_structure_score': {'type': 'number'},
+            'ready_for_paint': {'type': 'boolean'},
+            'mismatches': {'type': 'array', 'items': {'type': 'string'}},
+            'summary': {'type': 'string'},
+        },
+        'required': ['silhouette_match_score', 'proportions_match_score', 'costume_structure_score', 'ready_for_paint', 'mismatches', 'summary'],
+    }
+    prompt = (
+        f"Audit this pre-paint 3D scaffold fit proof for character ({who or 'humanoid'}). "
+        "Each row shows: LEFT = Approved Concept Art, MIDDLE = 3D Clay Scaffold, RIGHT = Silhouette Diff Overlay "
+        "(Green = match, Red = missing from clay, Cyan = extra clay sticking out). "
+        "Be strict and specific: check head/hat shape, neck/shoulder/torso proportions, arm pose angle, sleeve length and cuffs, "
+        "collar/neckline/capelet structure, coat hem length, trouser fit, and boot shape/bulk. "
+        "Set ready_for_paint=false if NB3 would have to warp the character's design to fit the clay. Score 0..10."
+    )
+    parsed, _ = VC._call_gemini_structured(prompt, [proof_png], schema, model=VC.DEFAULT_MODEL, thinking_level='medium')
+    return parsed
+
+
+def cmd_check_scaffold(c, raw_args=()):
+    min_iou, max_aspect_err, use_critic, strict = 0.88, 0.06, False, False
+    i = 0
+    while i < len(raw_args):
+        a = raw_args[i]
+        if a == '--min-iou' and i + 1 < len(raw_args):
+            min_iou = float(raw_args[i + 1]); i += 2
+        elif a == '--max-aspect-err' and i + 1 < len(raw_args):
+            max_aspect_err = float(raw_args[i + 1]); i += 2
+        elif a == '--critic':
+            use_critic = True; i += 1
+        elif a == '--strict':
+            strict = True; i += 1
+        else:
+            i += 1
+
+    clay = c['out'] / 'clay'
+    f_mask = clay / 'cardinal-0-mask.png'
+    b_mask = clay / 'cardinal-2-mask.png'
+    if not f_mask.exists():
+        raise SystemExit(f'{f_mask} is missing: run `painted_views.py render {c["ch"]} cardinal` first')
+    if not c.get('refs'):
+        raise SystemExit(f'approved concept art missing in {c["ch"]}/01-concept/approved')
+
+    c_front = c['refs'][0]
+    c_back = c['refs'][1] if len(c['refs']) > 1 else None
+    out_png = clay / 'concept_fit_gate.png'
+    rep = evaluate_scaffold_vs_concept(
+        c_front, f_mask, c_back, b_mask if b_mask.exists() else None,
+        clay_front_rgb=clay / 'cardinal-0.png',
+        clay_back_rgb=clay / 'cardinal-2.png',
+        min_iou=min_iou, max_aspect_err=max_aspect_err, out_png=out_png,
+    )
+    if use_critic:
+        crit = _run_scaffold_visual_critic(out_png, who=c.get('who') or '')
+        rep['critic'] = crit
+        if not crit.get('ready_for_paint', False):
+            rep['passed'] = False
+            rep['reasons'].append(f"helium critic rejected scaffold fit: {crit.get('summary', '')}")
+    out_json = clay / 'concept_fit_gate.json'
+    out_json.write_text(json.dumps(rep, indent=2) + '\n')
+    print(json.dumps(rep, indent=2), flush=True)
+    if strict and not rep['passed']:
+        raise SystemExit(f"Scaffold failed concept-fit gate ({len(rep['reasons'])} issue(s)); inspect {out_png}")
+    return rep
 
 
 RULES = (' PLACEMENT LOCK: every figure keeps the exact position, scale, pose, proportions and viewing angle of its clay tile; do not move, '
@@ -521,6 +787,7 @@ def _parse_paint_args(raw_args):
     recondition = os.environ.get('NB3_RECONDITION', '0') == '1'
     use_mask = False
     chain = False
+    force = False
     input_res = None
     thinking = None
     names = []
@@ -535,13 +802,15 @@ def _parse_paint_args(raw_args):
             use_mask = True; i += 1
         elif a == '--chain':
             chain = True; i += 1
+        elif a == '--force':
+            force = True; i += 1
         elif a == '--input-resolution' and i + 1 < len(raw_args):
             input_res = raw_args[i + 1]; i += 2
         elif a == '--thinking-level' and i + 1 < len(raw_args):
             thinking = raw_args[i + 1]; i += 2
         else:
             names.append(a); i += 1
-    return {'recondition': recondition, 'use_mask': use_mask, 'chain': chain,
+    return {'recondition': recondition, 'use_mask': use_mask, 'chain': chain, 'force': force,
             'input_resolution': input_res, 'thinking_level': thinking, 'names': names}
 
 
@@ -602,6 +871,15 @@ def cmd_paint(c, raw_args):
     if not c['who'] or not c['refs']:
         raise SystemExit(f"paint needs 00-brief/painted.json with \"who\" and the approved paintings in 01-concept/approved ({c['ch']})")
     clay = c['out'] / 'clay'; out = c['out'] / 'painted'; out.mkdir(parents=True, exist_ok=True)
+    gate_f = clay / 'concept_fit_gate.json'
+    if gate_f.exists() and not opts.get('force'):
+        gate = json.loads(gate_f.read_text())
+        if not gate.get('passed', True):
+            reasons = '; '.join(gate.get('reasons', []))
+            raise SystemExit(
+                f"paint blocked by pre-paint scaffold-vs-concept gate ({gate_f}): {reasons}. "
+                f"Inspect {gate.get('proof_png')} and improve scaffold fit (or pass --force to override)."
+            )
     proj_dir = c['out'] / 'projected'
     grids = json.loads((clay / 'plan.json').read_text())['grids']
     logf = out / 'calls.json'; log = json.loads(logf.read_text()) if logf.exists() else {}
@@ -813,9 +1091,10 @@ def cmd_data(c, raw_args=''):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 3 or sys.argv[1] not in ('frame', 'render', 'project', 'paint', 'split', 'data'):
+    if len(sys.argv) < 3 or sys.argv[1] not in ('frame', 'render', 'check-scaffold', 'project', 'paint', 'split', 'data'):
         raise SystemExit(__doc__)
     cmd, c = sys.argv[1], character(sys.argv[2])
     {'frame': lambda: cmd_frame(c), 'render': lambda: cmd_render(c, sys.argv[3:]),
+     'check-scaffold': lambda: cmd_check_scaffold(c, sys.argv[3:]),
      'project': lambda: cmd_project(c, sys.argv[3:]), 'paint': lambda: cmd_paint(c, sys.argv[3:]),
      'split': lambda: cmd_split(c), 'data': lambda: cmd_data(c, sys.argv[3:])}[cmd]()

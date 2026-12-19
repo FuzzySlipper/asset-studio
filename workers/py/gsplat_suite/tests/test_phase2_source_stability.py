@@ -317,5 +317,37 @@ class Test3DStabilizersOpen3D(unittest.TestCase):
         self.assertGreater(float(np.dot(rep_sky["light_dir"], L_sky)), 0.92)
 
 
+class TestScaffoldConceptFitGate(unittest.TestCase):
+    def test_evaluate_scaffold_vs_concept_pass_and_fail(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # Synthesize a slim standing silhouette (concept) and matching vs overly boxy clay masks
+            ref = np.zeros((256, 256, 4), dtype=np.uint8)
+            ref[20:236, 96:160] = (140, 110, 80, 255)  # slim torso/legs
+            ref[60:140, 76:180] = (140, 110, 80, 255)  # A-pose arms
+            ref_p = td / "front.png"
+            Image.fromarray(ref, "RGBA").save(ref_p)
+
+            good_mask = (ref[..., 3] > 20).astype(np.uint8) * 255
+            good_p = td / "good_mask.png"
+            Image.fromarray(good_mask, "L").save(good_p)
+            proof_p = td / "gate_pass.png"
+            rep_ok = PV.evaluate_scaffold_vs_concept(ref_p, good_p, out_png=proof_p)
+            self.assertTrue(rep_ok["passed"])
+            self.assertGreater(rep_ok["front"]["iou"], 0.98)
+            self.assertTrue(proof_p.exists())
+
+            # Boxy / wider clay silhouette -> MUST FAIL gate with explicit aspect & IoU reasons
+            boxy = np.zeros((256, 256), dtype=np.uint8)
+            boxy[20:236, 68:188] = 255
+            boxy_p = td / "boxy_mask.png"
+            Image.fromarray(boxy, "L").save(boxy_p)
+            rep_bad = PV.evaluate_scaffold_vs_concept(ref_p, boxy_p, out_png=td / "gate_fail.png")
+            self.assertFalse(rep_bad["passed"])
+            self.assertTrue(any("IoU" in r for r in rep_bad["reasons"]))
+            self.assertTrue(any("aspect ratio" in r for r in rep_bad["reasons"]))
+
+
 if __name__ == "__main__":
     unittest.main()

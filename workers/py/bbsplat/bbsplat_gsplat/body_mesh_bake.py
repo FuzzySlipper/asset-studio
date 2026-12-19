@@ -210,6 +210,64 @@ def read_glb_geometry(glb_path: Path, transform_json: Optional[Path] = None) -> 
     UV = np.concatenate(UV_all, axis=0)
     MID = np.concatenate(MID_all, axis=0)
 
+    # Auto-recover Parahuman semantic part IDs & unpacked UVs from parametric_parts.json when
+    # reading a merged `vdtm.outer_shell` GLB (produced by `parahuman-proxy` + `cloth-drape` + `attach_helmet.py`).
+    if mat_names and (mat_names[0] in ("vdtm.outer_shell", "mat_0", "default")):
+        glb_p = Path(glb_path).resolve()
+        parts_cand = next(
+            (p for p in (
+                glb_p.parent / "parametric_parts.json",
+                glb_p.parents[2] / "orbit/vdtm/parametric_parts.json" if len(glb_p.parents) > 2 else glb_p.parent / "_none",
+            ) if p.exists()),
+            None,
+        )
+        if parts_cand is not None:
+            pmeta = json.loads(parts_cand.read_text())
+            pranges = pmeta.get("part_ranges") or []
+            p0_tris = int((MID == 0).sum())
+            expected_tris = sum(int(pr.get("triCount", 0)) for pr in pranges)
+            if pranges and expected_tris == p0_tris:
+                # Preserve any extra primitives attached after primitive 0 (e.g. hair, beard, hat)
+                new_names: List[str] = []
+                name_to_id: Dict[str, int] = {}
+
+                def _gid(lbl: str) -> int:
+                    if lbl not in name_to_id:
+                        name_to_id[lbl] = len(new_names)
+                        new_names.append(lbl)
+                    return name_to_id[lbl]
+
+                new_MID = np.empty_like(MID)
+                # Map primitive 0 triangles via part_ranges (group tiny eye/cap pieces cleanly)
+                for pr in pranges:
+                    nm = str(pr["name"])
+                    if nm in ("body.skin", "hair.eyebrows"):
+                        lbl = "skin"
+                    elif nm.startswith(("sclera.", "iris.", "pupil.", "mouth.")):
+                        lbl = "eyes"
+                    elif nm.endswith(".cap"):
+                        lbl = nm[:-4]
+                    else:
+                        lbl = nm
+                    ts, tc = int(pr["triStart"]), int(pr["triCount"])
+                    new_MID[ts : ts + tc] = _gid(lbl)
+                    uvr = pr.get("uvRect")
+                    if uvr and nm in ("body.skin", "garment.trousers", "garment.shirt", "garment.tunic",
+                                      "garment.waistcoat", "garment.coat", "garment.poncho", "garment.cloak",
+                                      "garment.boots", "wardrobe.neck", "wardrobe.boots"):
+                        u0, v0, u1, v1 = [float(x) for x in uvr]
+                        vs, vc = int(pr["vertStart"]), int(pr["vertCount"])
+                        UV[vs : vs + vc, 0] = np.clip((UV[vs : vs + vc, 0] - u0) / max(u1 - u0, 1e-4), 0.0, 1.0)
+                        UV[vs : vs + vc, 1] = np.clip((UV[vs : vs + vc, 1] - v0) / max(v1 - v0, 1e-4), 0.0, 1.0)
+                # Re-map any attached primitives after primitive 0
+                if p0_tris < len(MID):
+                    for old_mid in range(1, len(mat_names)):
+                        m_old = MID == old_mid
+                        if np.any(m_old):
+                            new_MID[m_old] = _gid(mat_names[old_mid])
+                MID = new_MID
+                mat_names = new_names
+
     if transform_json is not None and Path(transform_json).exists():
         T = json.loads(Path(transform_json).read_text())
         s = float(T["scale"])
@@ -315,6 +373,112 @@ def build_box_atlas_uvs(V: np.ndarray, F: np.ndarray) -> Tuple[np.ndarray, np.nd
     return new_V, new_F, uv
 
 
+def _treemap_partition(
+    items: List[Tuple[int, float]],
+    x0: float,
+    y0: float,
+    w: float,
+    h: float,
+) -> Dict[int, Tuple[float, float, float, float]]:
+    """Deterministic binary-split area-weighted rectangle packer (zero overlap, 100% fill)."""
+    if not items:
+        return {}
+    if len(items) == 1:
+        return {items[0][0]: (x0, y0, w, h)}
+    items_s = sorted(items, key=lambda kv: -kv[1])
+    total = sum(max(wt, 1e-6) for _, wt in items_s)
+    acc = 0.0
+    split = 1
+    best_diff = 1e9
+    for idx in range(1, len(items_s)):
+        acc += max(items_s[idx - 1][1], 1e-6)
+        diff = abs(acc - 0.5 * total)
+        if diff < best_diff:
+            best_diff = diff
+            split = idx
+    left, right = items_s[:split], items_s[split:]
+    frac = sum(max(wt, 1e-6) for _, wt in left) / max(total, 1e-6)
+    frac = max(0.08, min(0.92, frac))
+    out: Dict[int, Tuple[float, float, float, float]] = {}
+    if w >= h:
+        w1 = w * frac
+        out.update(_treemap_partition(left, x0, y0, w1, h))
+        out.update(_treemap_partition(right, x0 + w1, y0, w - w1, h))
+    else:
+        h1 = h * frac
+        out.update(_treemap_partition(left, x0, y0, w, h1))
+        out.update(_treemap_partition(right, x0, y0 + h1, w, h - h1))
+    return out
+
+
+def compute_visible_triangle_mask(
+    body_V: np.ndarray,
+    body_F: np.ndarray,
+    full_V: np.ndarray,
+    full_F: np.ndarray,
+    views: Sequence[Dict[str, Any]],
+    *,
+    probe_size: int = 256,
+    tol_frac: float = 0.004,
+) -> np.ndarray:
+    """Return boolean mask [len(body_F)] of body triangles visible in >=1 training camera (with 1-ring safety margin).
+
+    Permanently occluded interior triangles (e.g. inner torso skin buried under shirt+coat) are routed to a
+    compact 3% fallback corner during UV packing rather than deleted, keeping animated meshes 100% watertight
+    while dedicating ~97% of the 2K atlas strictly to visible outer surfaces.
+    """
+    import open3d as o3d
+
+    if len(body_F) == 0 or not views:
+        return np.ones(len(body_F), dtype=bool)
+
+    H = max(float(full_V[:, 1].max() - full_V[:, 1].min()), 1e-3)
+    tol = tol_frac * H
+
+    body_scene = o3d.t.geometry.RaycastingScene()
+    body_scene.add_triangles(o3d.core.Tensor(body_V.astype(np.float32)), o3d.core.Tensor(body_F.astype(np.uint32)))
+    full_scene = o3d.t.geometry.RaycastingScene()
+    full_scene.add_triangles(o3d.core.Tensor(full_V.astype(np.float32)), o3d.core.Tensor(full_F.astype(np.uint32)))
+
+    vis = np.zeros(len(body_F), dtype=bool)
+    u = np.arange(probe_size, dtype=np.float64) + 0.5
+    for vw in views:
+        vm = np.asarray(vw["viewmat"], dtype=np.float64)
+        K_orig = np.asarray(vw["K"], dtype=np.float64)
+        orig_sz = max(int(vw["rgba"].shape[0]), 1)
+        sc = probe_size / float(orig_sz)
+        K = K_orig.copy()
+        K[0, :] *= sc
+        K[1, :] *= sc
+        R, t = vm[:3, :3], vm[:3, 3]
+        cam = -R.T @ t
+        x = (u - K[0, 2]) / K[0, 0]
+        y = (u - K[1, 2]) / K[1, 1]
+        d = np.stack(np.broadcast_arrays(x[None, :], y[:, None], np.ones((probe_size, probe_size))), axis=-1) @ R
+        d /= np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-9)
+        rays = o3d.core.Tensor(np.concatenate([np.broadcast_to(cam, d.shape), d], axis=-1).astype(np.float32))
+        ans_b = body_scene.cast_rays(rays)
+        th_b = ans_b["t_hit"].numpy()
+        hit_b = np.isfinite(th_b)
+        if not np.any(hit_b):
+            continue
+        ans_f = full_scene.cast_rays(rays)
+        th_f = ans_f["t_hit"].numpy()
+        # Keep triangle if body hit isn't deeply buried behind another opaque garment
+        ok = hit_b & (th_b <= th_f + tol)
+        if np.any(ok):
+            pids = ans_b["primitive_ids"].numpy()[ok]
+            pids = pids[(pids >= 0) & (pids < len(body_F))]
+            vis[pids] = True
+
+    # Expand by 1-ring vertex adjacency so grazing silhouette edges stay crisp
+    if vis.any() and not vis.all():
+        vis_verts = np.zeros(len(body_V), dtype=bool)
+        vis_verts[body_F[vis].reshape(-1)] = True
+        vis = vis | vis_verts[body_F].any(axis=1)
+    return vis
+
+
 def pack_multimaterial_uvs(
     V: np.ndarray,
     N: np.ndarray,
@@ -322,13 +486,26 @@ def pack_multimaterial_uvs(
     UV: np.ndarray,
     mat_ids: np.ndarray,
     mat_names: Optional[Sequence[str]] = None,
+    visible_tri_mask: Optional[np.ndarray] = None,
+    tight_crop_uv: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Pack multi-material overlapping [0,1]^2 UVs into one clean non-overlapping tiled atlas.
+    """Pack multi-material overlapping [0,1]^2 UVs into one clean non-overlapping area-weighted atlas.
 
-    When a `skin` material is present alongside other materials, allocates it a dedicated 2x2 tile
-    quadrant (e.g. 1024x1024 on a 2K atlas) so facial features stay razor-sharp in close-ups.
+    - When a `skin` material is present alongside >=2 other materials, allocates `skin` a dedicated
+      2x2 quadrant (`[0, 0.5] x [0, 0.5]`, i.e. 1024x1024 on a 2K atlas) for razor-sharp close-up faces.
+    - Packs all remaining materials into the other 75% of the atlas via deterministic area-weighted
+      treemap partitioning (zero dead grid cells!).
+    - When `visible_tri_mask` is supplied, permanently occluded interior triangles are packed into a
+      compact 3% fallback strip so visible garments & skin maximize texel density without deleting geometry.
     """
-    uniq = sorted(int(m) for m in np.unique(mat_ids))
+    occ_mask = (~visible_tri_mask) if (visible_tri_mask is not None and (~visible_tri_mask).any() and visible_tri_mask.any()) else None
+    eff_mat_ids = mat_ids.astype(np.int32).copy()
+    occ_mid = None
+    if occ_mask is not None:
+        occ_mid = int(eff_mat_ids.max()) + 1
+        eff_mat_ids[occ_mask] = occ_mid
+
+    uniq = sorted(int(m) for m in np.unique(eff_mat_ids))
     if len(uniq) <= 1:
         u = np.where((UV[:, 0] >= 0.0) & (UV[:, 0] <= 1.0), UV[:, 0], np.mod(UV[:, 0], 1.0))
         v = np.where((UV[:, 1] >= 0.0) & (UV[:, 1] <= 1.0), UV[:, 1], np.mod(UV[:, 1], 1.0))
@@ -337,42 +514,82 @@ def pack_multimaterial_uvs(
     skin_mid = None
     if mat_names:
         for mid in uniq:
-            if 0 <= mid < len(mat_names):
+            if mid != occ_mid and 0 <= mid < len(mat_names):
                 nm = str(mat_names[mid]).lower()
                 if nm == "skin" or "body.skin" in nm or nm.startswith("skin"):
                     skin_mid = mid
                     break
 
-    # Build (u0, v0, du, dv) box per material ID
+    # Compute 3D surface area per material for area-weighted packing
+    tri_areas = 0.5 * np.linalg.norm(
+        np.cross(V[F[:, 1]].astype(np.float64) - V[F[:, 0]].astype(np.float64),
+                 V[F[:, 2]].astype(np.float64) - V[F[:, 0]].astype(np.float64)),
+        axis=1,
+    )
+    mat_area: Dict[int, float] = {}
+    for mid in uniq:
+        a = float(tri_areas[eff_mat_ids == mid].sum())
+        # Keep tiny eye/mouth materials compact so major garments get maximum texels
+        nm = str(mat_names[mid]).lower() if (mat_names and mid != occ_mid and 0 <= mid < len(mat_names)) else ""
+        if any(k in nm for k in ("eye", "sclera", "iris", "pupil", "mouth")):
+            a = max(a, 1e-4) * 0.45
+        mat_area[mid] = max(a, 1e-4)
+
     boxes: Dict[int, Tuple[float, float, float, float]] = {}
-    margin = 0.015
-    if skin_mid is not None and len(uniq) >= 3:
-        others = [m for m in uniq if m != skin_mid]
-        # Grid dimension G >= 4 so skin owns a full 2x2 block (cells [0..1, 0..1]) and others take remaining cells
-        G = 4
-        while (G * G - 4) < len(others):
-            G += 1
-        boxes[skin_mid] = (0.0, 0.0, 2.0 / G, 2.0 / G)
-        free_cells = [(c, r) for r in range(G) for c in range(G) if not (c < 2 and r < 2)]
-        for mid, (c, r) in zip(others, free_cells):
-            boxes[mid] = (c / G, r / G, 1.0 / G, 1.0 / G)
+    margin = 0.012
+    vis_uniq = [m for m in uniq if m != occ_mid]
+
+    # Reserve tiny right-bottom corner [0.85..1.0, 0.85..1.0] (~2.25%) only if occluded tris exist,
+    # or pack occluded inside treemap with tiny weight (2.5% of total non-skin area)
+    if skin_mid is not None and len(vis_uniq) >= 3:
+        boxes[skin_mid] = (0.0, 0.0, 0.5, 0.5)
+        others = [m for m in vis_uniq if m != skin_mid]
+        other_items = [(m, mat_area[m]) for m in others]
+        if occ_mid is not None:
+            tot_o = sum(w for _, w in other_items)
+            other_items.append((occ_mid, max(tot_o * 0.025, 1e-4)))
+        # Split other_items between right-top quadrant [0.5..1.0, 0..0.5] (1/3 of remaining area)
+        # and bottom half [0..1.0, 0.5..1.0] (2/3 of remaining area) greedily by weight!
+        other_sorted = sorted(other_items, key=lambda kv: -kv[1])
+        tot_w = sum(w for _, w in other_sorted)
+        target_rt = tot_w / 3.0
+        rt_items, bot_items = [], []
+        rt_w = 0.0
+        for item in other_sorted:
+            if not rt_items or (rt_w + item[1] <= target_rt * 1.25 and len(other_sorted) - len(rt_items) > 1):
+                rt_items.append(item)
+                rt_w += item[1]
+            else:
+                bot_items.append(item)
+        if not bot_items and len(rt_items) > 1:
+            bot_items.append(rt_items.pop())
+        boxes.update(_treemap_partition(rt_items, 0.5, 0.0, 0.5, 0.5))
+        boxes.update(_treemap_partition(bot_items, 0.0, 0.5, 1.0, 0.5))
     else:
-        cols = int(math.ceil(math.sqrt(len(uniq))))
-        rows = int(math.ceil(len(uniq) / cols))
-        for slot, mid in enumerate(uniq):
-            c, r = slot % cols, slot // cols
-            boxes[mid] = (c / cols, r / rows, 1.0 / cols, 1.0 / rows)
+        all_items = [(m, mat_area[m] * (2.5 if m == skin_mid else 1.0)) for m in vis_uniq]
+        if occ_mid is not None:
+            tot_a = sum(w for _, w in all_items)
+            all_items.append((occ_mid, max(tot_a * 0.025, 1e-4)))
+        boxes.update(_treemap_partition(all_items, 0.0, 0.0, 1.0, 1.0))
 
     V_out, N_out, F_out, UV_out = [], [], [], []
     base = 0
     for mid in uniq:
-        fm = F[mat_ids == mid]
+        fm = F[eff_mat_ids == mid]
         used_v, inv = np.unique(fm.reshape(-1), return_inverse=True)
         sub_V = V[used_v]
         sub_N = N[used_v]
         sub_UV = UV[used_v].copy()
         u = np.where((sub_UV[:, 0] >= 0.0) & (sub_UV[:, 0] <= 1.0), sub_UV[:, 0], np.mod(sub_UV[:, 0], 1.0))
         v = np.where((sub_UV[:, 1] >= 0.0) & (sub_UV[:, 1] <= 1.0), sub_UV[:, 1], np.mod(sub_UV[:, 1], 1.0))
+        if tight_crop_uv and mid != occ_mid and len(u) > 3:
+            # Re-normalize visible material UVs to fill its allocated rectangle tightly (eliminates empty skin torso margin!)
+            u_min, u_max = float(u.min()), float(u.max())
+            v_min, v_max = float(v.min()), float(v.max())
+            if (u_max - u_min) > 1e-3 and (u_max - u_min) < 0.92:
+                u = (u - u_min) / (u_max - u_min)
+            if (v_max - v_min) > 1e-3 and (v_max - v_min) < 0.92:
+                v = (v - v_min) / (v_max - v_min)
         u0, v0, du, dv = boxes[mid]
         packed_u = u0 + du * (margin + (1.0 - 2.0 * margin) * u)
         packed_v = v0 + dv * (margin + (1.0 - 2.0 * margin) * v)
@@ -854,24 +1071,8 @@ def prepare_selective_hybrid_bundle(
     accent_tri_mask, recess_mode, part_info = partition_body_and_accent(V, F, N, mat_ids, mat_names, preset=preset)
     render_partition_preview(V, F, N, accent_tri_mask, out_dir / "partition_preview.png")
 
-    # Build opaque body mesh (drop accent primitives on Parahuman; recess accent verts inward on Meshy)
-    H = max(float(V[:, 1].max() - V[:, 1].min()), 1e-3)
-    if recess_mode == "drop":
-        body_mask = ~accent_tri_mask
-        bF_raw = F[body_mask]
-        bMID = mat_ids[body_mask]
-        bV, bN, bF, bUV = pack_multimaterial_uvs(V, N, bF_raw, UV, bMID, mat_names=mat_names)
-    else:
-        # Recess vertices belonging purely to accent triangles inward by recess_frac * H
-        body_v = np.unique(F[~accent_tri_mask].reshape(-1))
-        acc_v = np.unique(F[accent_tri_mask].reshape(-1))
-        only_acc = np.setdiff1d(acc_v, body_v, assume_unique=True)
-        bV_src = V.copy()
-        if len(only_acc):
-            bV_src[only_acc] = bV_src[only_acc] - N[only_acc] * float(recess_frac * H)
-        bV, bN, bF, bUV = pack_multimaterial_uvs(bV_src, N, F, UV, mat_ids, mat_names=mat_names)
-
-    # Load training views (strictly non-heldout) for multi-view albedo baking + accent color init
+    # Load training views (strictly non-heldout) FIRST so we can visibility-cull permanently occluded inner
+    # garment/skin triangles out of the prime UV budget before packing the 2K atlas!
     meta = json.loads((train_data_dir / "views.json").read_text())
     cams = np.load(train_data_dir / "cameras.npz")
     train_views = []
@@ -886,10 +1087,34 @@ def prepare_selective_hybrid_bundle(
             "rgba": arr,
         })
 
+    # Build opaque body mesh (drop accent primitives on Parahuman; recess accent verts inward on Meshy)
+    H = max(float(V[:, 1].max() - V[:, 1].min()), 1e-3)
+    if recess_mode == "drop":
+        body_mask = ~accent_tri_mask
+        bF_raw = F[body_mask]
+        bMID = mat_ids[body_mask]
+        vis_tri_mask = compute_visible_triangle_mask(V, bF_raw, V, F, train_views, tol_frac=0.004)
+        bV, bN, bF, bUV = pack_multimaterial_uvs(
+            V, N, bF_raw, UV, bMID, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=True
+        )
+    else:
+        # Recess vertices belonging purely to accent triangles inward by recess_frac * H
+        body_v = np.unique(F[~accent_tri_mask].reshape(-1))
+        acc_v = np.unique(F[accent_tri_mask].reshape(-1))
+        only_acc = np.setdiff1d(acc_v, body_v, assume_unique=True)
+        bV_src = V.copy()
+        if len(only_acc):
+            bV_src[only_acc] = bV_src[only_acc] - N[only_acc] * float(recess_frac * H)
+        vis_tri_mask = compute_visible_triangle_mask(bV_src, F, V, F, train_views, tol_frac=float(recess_frac) + 0.004)
+        bV, bN, bF, bUV = pack_multimaterial_uvs(
+            bV_src, N, F, UV, mat_ids, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=False
+        )
+
     vis_tol_frac = 0.0025 if recess_mode == "drop" else (float(recess_frac) + 0.003)
     atlas_u8, bake_stats = bake_body_albedo_atlas(
         bV, bF, bN, bUV, V, F, train_views, tex_size=tex_size, vis_tol_frac=vis_tol_frac
     )
+    bake_stats["visible_body_tri_frac"] = round(float(vis_tri_mask.mean()), 4)
     Image.fromarray(atlas_u8, "RGB").save(out_dir / "body_albedo.png")
 
     acc_pts, acc_cols = _sample_accent_points(V, F, N, accent_tri_mask, train_views, count=accent_points, seed=0)
