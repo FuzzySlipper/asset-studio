@@ -37,6 +37,7 @@ STEPS=7000
 HYBRID_STEPS=5000
 RENDER_SIZE=768
 KEEP_ALIVE=0
+HYBRID_ONLY=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -55,6 +56,7 @@ while [ $# -gt 0 ]; do
         --hybrid-steps) HYBRID_STEPS="$2"; shift 2 ;;
         --size) RENDER_SIZE="$2"; shift 2 ;;
         --keep-alive) KEEP_ALIVE=1; shift ;;
+        --hybrid-only) HYBRID_ONLY=1; shift ;;
         -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *) echo "run_humanoid_trial.sh: unknown option $1" >&2; exit 2 ;;
     esac
@@ -261,25 +263,51 @@ rsync -az --exclude 'build' --exclude '*.egg-info' --exclude '__pycache__' --exc
     -e "$RSYNC_SSH" "$BBSPLAT_DIR/" "$TARGET:$RDIR/code/bbsplat/"
 rsync -az -e "$RSYNC_SSH" "$OUT_DIR/stage/" "$TARGET:$RDIR/stage/"
 
-echo "== installing Colab GPU env + Open3D + compiling _bbsplat_gsplat_C..."
+echo "== installing Colab GPU env + Open3D + restoring/compiling _bbsplat_gsplat_C..."
 bash "$HERE/setup_bench.sh" "$TARGET" "${SSH_OPTS[@]}"
-ssh "${SSH_OPTS[@]}" "$TARGET" bash -s -- "$RDIR" <<'BUILD_EOF'
+WHEEL_CACHE="${COLAB_WHEEL_CACHE:-$HOME/.cache/asset-studio/colab-wheels}"
+REMOTE_ABI=$(ssh "${SSH_OPTS[@]}" "$TARGET" "/workspace/asset-gpu/venv/bin/python -c 'import sys, torch; print(f\"cp{sys.version_info.major}{sys.version_info.minor}_torch{torch.__version__}_sm\" + \"\".join(map(str, torch.cuda.get_device_capability())))'" | tail -n 1 | tr -d '[:space:]')
+CSRC_SHA=$(find "$BBSPLAT_DIR/csrc" "$BBSPLAT_DIR/setup.py" -type f 2>/dev/null | sort | xargs sha256sum 2>/dev/null | sha256sum | cut -c1-12)
+SO_CACHE_DIR="$WHEEL_CACHE/$REMOTE_ABI"
+SO_CACHE_PATH="$SO_CACHE_DIR/_C_${CSRC_SHA}.so"
+SO_LEGACY_PATH="$SO_CACHE_DIR/_C.cpython-312-x86_64-linux-gnu.so"
+mkdir -p "$SO_CACHE_DIR"
+if [ -f "$SO_CACHE_PATH" ]; then
+    echo "== restoring cached bbsplat_gsplat._C ($REMOTE_ABI, $CSRC_SHA)..."
+    scp -q "${SSH_OPTS[@]}" "$SO_CACHE_PATH" "$TARGET:$RDIR/code/bbsplat/bbsplat_gsplat/_C.cpython-312-x86_64-linux-gnu.so"
+elif [ -f "$SO_LEGACY_PATH" ]; then
+    echo "== restoring cached bbsplat_gsplat._C ($REMOTE_ABI)..."
+    scp -q "${SSH_OPTS[@]}" "$SO_LEGACY_PATH" "$TARGET:$RDIR/code/bbsplat/bbsplat_gsplat/_C.cpython-312-x86_64-linux-gnu.so"
+fi
+
+BUILT_C=$(ssh "${SSH_OPTS[@]}" "$TARGET" bash -s -- "$RDIR" <<'BUILD_EOF'
 set -euo pipefail
 RDIR="$1"
 PY="/workspace/asset-gpu/venv/bin/python"
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/local/cuda/bin:$PATH"
 if ! "$PY" -c "import open3d" >/dev/null 2>&1; then
-    echo "== installing open3d CPU wheel..."
+    echo "== installing open3d CPU wheel..." >&2
     uv pip install --python "$PY" --quiet open3d
 fi
 CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d '[:space:]')
-if ! "$PY" -c "import torch, bbsplat_gsplat._C" >/dev/null 2>&1; then
-    echo "== building bbsplat_gsplat._C for CUDA arch ${CAP}..."
+BUILT=0
+if ! PYTHONPATH="$RDIR/code/bbsplat" "$PY" -c "import torch, bbsplat_gsplat._C" >/dev/null 2>&1; then
+    echo "== building bbsplat_gsplat._C for CUDA arch ${CAP}..." >&2
     uv pip install --python "$PY" --quiet setuptools wheel ninja
-    TORCH_CUDA_ARCH_LIST="$CAP" MAX_JOBS=8 uv pip install --python "$PY" --no-build-isolation --no-deps -e "$RDIR/code/bbsplat"
+    TORCH_CUDA_ARCH_LIST="$CAP" MAX_JOBS=8 uv pip install --python "$PY" --no-build-isolation --no-deps -e "$RDIR/code/bbsplat" >&2
+    BUILT=1
 fi
-"$PY" -c "import torch, open3d, bbsplat_gsplat._C; print('TRIAL_ENV_OK', torch.cuda.get_device_name(0), 'o3d', open3d.__version__)"
+PYTHONPATH="$RDIR/code/bbsplat" "$PY" -c "import torch, open3d, bbsplat_gsplat._C; print('TRIAL_ENV_OK', torch.cuda.get_device_name(0), 'o3d', open3d.__version__)" >&2
+echo "$BUILT"
 BUILD_EOF
+)
+if [ "$(echo "$BUILT_C" | tail -n 1 | tr -d '[:space:]')" = "1" ] || [ ! -f "$SO_CACHE_PATH" ]; then
+    REMOTE_SO=$(ssh "${SSH_OPTS[@]}" "$TARGET" "PYTHONPATH='$RDIR/code/bbsplat' /workspace/asset-gpu/venv/bin/python -c 'import torch, bbsplat_gsplat._C as c; print(c.__file__)'" | tail -n 1 | tr -d '[:space:]')
+    if [ -n "$REMOTE_SO" ]; then
+        echo "== caching compiled bbsplat_gsplat._C -> $SO_CACHE_PATH"
+        scp -q "${SSH_OPTS[@]}" "$TARGET:$REMOTE_SO" "$SO_CACHE_PATH" || true
+    fi
+fi
 
 pull_results() {
     echo "== pulling results -> $OUT_DIR/results"
@@ -321,6 +349,11 @@ EXTRA=()
     "${EXTRA[@]}"
 RUN_HYB
 pull_results
+
+if [ "$HYBRID_ONLY" -eq 1 ]; then
+    echo "== Humanoid trial ($SUBJECT, hybrid-only) complete -> $OUT_DIR/results"
+    exit 0
+fi
 
 echo "================ ARM 2: Full-Body Direct BBSplat ($SUBJECT, ${FULL_CAP}x16x16) ================"
 ssh "${SSH_OPTS[@]}" "$TARGET" bash -s -- \

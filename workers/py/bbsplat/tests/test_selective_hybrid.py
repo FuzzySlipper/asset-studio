@@ -69,6 +69,43 @@ class TestPartitionAndUVPacking(unittest.TestCase):
         self.assertEqual(info["matched_materials"], ["hair/braid-crown-auburn"])
         self.assertTrue(np.array_equal(acc_mask, mat_ids == 1))
 
+    def test_accent_parts_mixed_drops_hair_and_recesses_fur_and_coat_trim(self):
+        V, F, _ = _make_uv_sphere(radius=0.5, lat=24, lon=48)
+        N = BMB.vertex_normals(V, F)
+        centers = V[F].mean(axis=1)
+        # Partition sphere vertically: skin (0), hair (1), beard (2), wardrobe.neck (3), garment.waistcoat (4), wardrobe_hat (5)
+        mat_ids = np.zeros(len(F), dtype=np.int32)
+        mat_ids[centers[:, 1] > 0.42] = 5                               # wardrobe_hat (must NEVER match "robe"!)
+        mat_ids[(centers[:, 1] > 0.35) & (centers[:, 1] <= 0.42)] = 1   # hair
+        mat_ids[(centers[:, 1] > 0.25) & (centers[:, 1] <= 0.35) & (centers[:, 2] > 0.0)] = 2  # beard
+        mat_ids[(centers[:, 1] > 0.10) & (centers[:, 1] <= 0.25)] = 3   # wardrobe.neck (fur capelet)
+        mat_ids[centers[:, 1] <= 0.10] = 4                              # garment.waistcoat (coat)
+        mat_names = ["skin", "hair/long", "beard/full", "wardrobe.neck", "garment.waistcoat", "wardrobe_hat_adventurer"]
+
+        acc_mask, mode, info = BMB.partition_body_and_accent(
+            V, F, N, mat_ids, mat_names,
+            accent_parts=["hair", "beard", "neck", "coat-trim"],
+        )
+        self.assertEqual(mode, "mixed")
+        self.assertEqual(info["mode"], "accent_parts")
+        self.assertIn("wardrobe.neck", info["matched_materials"])
+        self.assertIn("coat-trim", info["matched_zones"])
+
+        drop_mask = info["_drop_mask"]
+        recess_mask = info["_recess_mask"]
+        # Hair & beard must be dropped from body mesh; fur neck & coat trim must be recessed; wardrobe_hat untouched!
+        self.assertTrue(np.array_equal(drop_mask, (mat_ids == 1) | (mat_ids == 2)))
+        self.assertFalse(bool((drop_mask & recess_mask).any()))
+        self.assertFalse(bool(acc_mask[mat_ids == 5].any()))
+        self.assertTrue(bool(recess_mask[mat_ids == 3].all()))
+        # Only a subset of garment.waistcoat (bottom hem + front center slit) should be recessed
+        coat_recessed = recess_mask[mat_ids == 4]
+        self.assertTrue(bool(coat_recessed.any()))
+        self.assertFalse(bool(coat_recessed.all()))
+        self.assertTrue(np.array_equal(acc_mask, drop_mask | recess_mask))
+        # Body retains everything except dropped hair/beard -> zero alpha holes under fur & coat trim
+        self.assertEqual(info["body_tris"], int((~drop_mask).sum()))
+
     def test_zone_partition_preserves_front_face_on_body_mesh(self):
         V, F, _ = _make_uv_sphere(radius=0.5, lat=28, lon=56)
         N = BMB.vertex_normals(V, F)
@@ -132,10 +169,15 @@ class TestPartitionAndUVPacking(unittest.TestCase):
         # Mark half of all triangles as permanently occluded interior triangles
         vis_mask = np.ones(len(F), dtype=bool)
         vis_mask[::2] = False
-        bV, bN, bF, bUV = BMB.pack_multimaterial_uvs(
-            V, N, F, UV, mat_ids, mat_names=mat_names, visible_tri_mask=vis_mask, tight_crop_uv=True
+        bV, bN, bF, bUV, bMID = BMB.pack_multimaterial_uvs(
+            V, N, F, UV, mat_ids, mat_names=mat_names, visible_tri_mask=vis_mask, tight_crop_uv=True,
+            return_tri_mat_ids=True,
         )
         self.assertEqual(len(bF), len(F))
+        self.assertEqual(len(bMID), len(F))
+        # Every reordered triangle must retain its true original material count
+        for m in range(len(mat_names)):
+            self.assertEqual(int((bMID == m).sum()), int((mat_ids == m).sum()))
         self.assertGreaterEqual(float(bUV.min()), 0.0)
         self.assertLessEqual(float(bUV.max()), 1.0)
         # Occluded triangles are appended last (highest mat_id) and must stay compact (<=12% of atlas area)
@@ -211,6 +253,61 @@ class TestBodyBakeAndMipmapRenderer(unittest.TestCase):
             # Depth should be finite ~1.85..2.3 on foreground
             self.assertGreater(float(out["depth"][fg].min()), 1.5)
             self.assertLess(float(out["depth"][fg].max()), 2.6)
+
+
+class TestSliceHybrid(unittest.TestCase):
+    def test_slice_hybrid_excludes_hat_and_selects_requested_parts(self):
+        from bbsplat_gsplat import slice_hybrid as SH
+        from unittest.mock import patch
+
+        V, F, UV = _make_uv_sphere(radius=0.5, lat=20, lon=40)
+        N = BMB.vertex_normals(V, F)
+        centers = V[F].mean(axis=1)
+        mat_ids = np.zeros(len(F), dtype=np.int32)
+        mat_ids[centers[:, 1] > 0.35] = 1                               # wardrobe_hat
+        mat_ids[(centers[:, 1] > 0.20) & (centers[:, 1] <= 0.35)] = 2   # hair/long
+        mat_ids[(centers[:, 1] > 0.05) & (centers[:, 1] <= 0.20)] = 3   # wardrobe.neck
+        mat_names = ["skin", "wardrobe_hat_brim", "hair/long", "wardrobe.neck"]
+
+        # Place synthetic BBSplat cards on hat (y=0.45), hair (y=0.28), neck (y=0.12), and lower body (y=-0.35)
+        n_c = 40
+        xyz = np.zeros((n_c, 3), dtype=np.float32)
+        for i in range(10):
+            ang = 2.0 * np.pi * i / 10.0
+            r_hat = np.sqrt(max(0.25 - 0.45 * 0.45, 0.001))
+            r_hair = np.sqrt(0.25 - 0.28 * 0.28)
+            r_neck = np.sqrt(0.25 - 0.12 * 0.12)
+            r_body = np.sqrt(0.25 - 0.35 * 0.35)
+            xyz[i] = [r_hat * np.cos(ang), 0.45, r_hat * np.sin(ang)]
+            xyz[10 + i] = [r_hair * np.cos(ang), 0.28, r_hair * np.sin(ang)]
+            xyz[20 + i] = [r_neck * np.cos(ang), 0.12, r_neck * np.sin(ang)]
+            xyz[30 + i] = [r_body * np.cos(ang), -0.35, r_body * np.sin(ang)]
+
+        with tempfile.TemporaryDirectory() as td:
+            src_npz = Path(td) / "model_exact.npz"
+            np.savez_compressed(
+                src_npz,
+                xyz=xyz,
+                f_dc=np.zeros((n_c, 3), np.float32),
+                scales=np.full((n_c, 2), -4.0, np.float32),
+                quats=np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], np.float32), (n_c, 1)),
+                normals=xyz / np.maximum(np.linalg.norm(xyz, axis=1, keepdims=True), 1e-6),
+                tex_alpha=np.full((n_c, 16, 16), 2.0, np.float32),
+                tex_color=np.zeros((n_c, 3, 16, 16), np.float32),
+            )
+            fake_geom = {"V": V, "N": N, "F": F, "UV": UV, "mat_ids": mat_ids, "mat_names": mat_names, "has_uv": True}
+            with patch.object(BMB, "read_glb_geometry", return_value=fake_geom):
+                sliced, stats = SH.slice_bbsplat_accents(
+                    src_npz,
+                    Path(td) / "dummy.glb",
+                    accent_parts=["hair", "neck"],
+                    margin_m=0.05,
+                    seam_overlap_m=0.01,
+                )
+        kept_y = sliced["xyz"][:, 1]
+        # Must keep hair (0.28) and neck (0.12), and exclude BOTH hat (0.45) and lower body (-0.35)!
+        self.assertEqual(stats["final_cards"], 20)
+        self.assertTrue(bool(((kept_y > 0.05) & (kept_y < 0.35)).all()))
 
 
 if __name__ == "__main__":

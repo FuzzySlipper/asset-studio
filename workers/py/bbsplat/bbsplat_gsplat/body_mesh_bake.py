@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -488,7 +489,9 @@ def pack_multimaterial_uvs(
     mat_names: Optional[Sequence[str]] = None,
     visible_tri_mask: Optional[np.ndarray] = None,
     tight_crop_uv: bool = False,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    return_tri_mat_ids: bool = False,
+    return_tri_perm: bool = False,
+):
     """Pack multi-material overlapping [0,1]^2 UVs into one clean non-overlapping area-weighted atlas.
 
     - When a `skin` material is present alongside >=2 other materials, allocates `skin` a dedicated
@@ -509,7 +512,12 @@ def pack_multimaterial_uvs(
     if len(uniq) <= 1:
         u = np.where((UV[:, 0] >= 0.0) & (UV[:, 0] <= 1.0), UV[:, 0], np.mod(UV[:, 0], 1.0))
         v = np.where((UV[:, 1] >= 0.0) & (UV[:, 1] <= 1.0), UV[:, 1], np.mod(UV[:, 1], 1.0))
-        return V.copy(), N.copy(), F.copy(), np.stack([u, v], axis=-1).astype(np.float32)
+        res: Tuple[Any, ...] = (V.copy(), N.copy(), F.copy(), np.stack([u, v], axis=-1).astype(np.float32))
+        if return_tri_mat_ids:
+            res = (*res, mat_ids.astype(np.int32).copy())
+        if return_tri_perm:
+            res = (*res, np.arange(len(F), dtype=np.int64))
+        return res
 
     skin_mid = None
     if mat_names:
@@ -572,10 +580,11 @@ def pack_multimaterial_uvs(
             all_items.append((occ_mid, max(tot_a * 0.025, 1e-4)))
         boxes.update(_treemap_partition(all_items, 0.0, 0.0, 1.0, 1.0))
 
-    V_out, N_out, F_out, UV_out = [], [], [], []
+    V_out, N_out, F_out, UV_out, MID_out, PERM_out = [], [], [], [], [], []
     base = 0
     for mid in uniq:
-        fm = F[eff_mat_ids == mid]
+        mask_m = eff_mat_ids == mid
+        fm = F[mask_m]
         used_v, inv = np.unique(fm.reshape(-1), return_inverse=True)
         sub_V = V[used_v]
         sub_N = N[used_v]
@@ -597,14 +606,21 @@ def pack_multimaterial_uvs(
         N_out.append(sub_N)
         UV_out.append(np.stack([packed_u, packed_v], axis=-1).astype(np.float32))
         F_out.append(inv.reshape(-1, 3).astype(np.int64) + base)
+        MID_out.append(mat_ids[mask_m].astype(np.int32))
+        PERM_out.append(np.flatnonzero(mask_m).astype(np.int64))
         base += len(used_v)
 
-    return (
+    res: Tuple[Any, ...] = (
         np.concatenate(V_out, axis=0),
         np.concatenate(N_out, axis=0),
         np.concatenate(F_out, axis=0),
         np.concatenate(UV_out, axis=0),
     )
+    if return_tri_mat_ids:
+        res = (*res, np.concatenate(MID_out, axis=0))
+    if return_tri_perm:
+        res = (*res, np.concatenate(PERM_out, axis=0))
+    return res
 
 
 # ── 3. Principled Body vs Accent Partitioning ────────────────────────────────
@@ -617,16 +633,92 @@ def partition_body_and_accent(
     mat_names: Sequence[str],
     *,
     preset: str = "auto",
+    accent_parts: Optional[Sequence[str]] = None,
 ) -> Tuple[np.ndarray, str, Dict[str, Any]]:
     """Partition scaffold triangles into solid PBR body vs targeted BBSplat accents.
 
     Returns:
         accent_tri_mask: (len(F),) bool mask (True = targeted BBSplat accent, False = opaque body mesh).
-        recess_mode:     'drop' (Parahuman multi-primitive with real inner scalp) or
-                         'recess' (monolithic Meshy shell: recess accent verts inward by 5mm).
-        info:            summary dict.
+        recess_mode:     'drop' (Parahuman multi-primitive with real inner scalp),
+                         'recess' (monolithic shell: recess accent verts inward by ~5mm), or
+                         'mixed' (drop hair/beard primitives, recess fur/coat-trim zones inward so
+                         the underlying body stays sealed with zero alpha holes).
+        info:            summary dict (includes optional '_drop_mask' & '_recess_mask' when mixed).
     """
     n_tris = len(F)
+    centers = V[F].mean(axis=1)  # [T, 3]
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    H = max(float(hi[1] - lo[1]), 1e-3)
+
+    # Explicit semantic accent parts selector (e.g. ["hair", "beard", "neck", "coat-trim"])
+    parts_clean = [p.strip().lower() for p in (accent_parts or []) if p and p.strip()]
+    if parts_clean:
+        drop_mask = np.zeros(n_tris, dtype=bool)
+        recess_mask = np.zeros(n_tris, dtype=bool)
+        matched_mats: List[str] = []
+        matched_zones: List[str] = []
+
+        drop_keywords = ("hair", "beard", "wig", "mustache", "brow", "eyelash")
+        for token in parts_clean:
+            if token in ("coat-trim", "coat-hem", "hem", "coat_trim", "coat_hem"):
+                # Select bottom ~14% ragged hem band + narrow front opening edges of outer coat/waistcoat/cloak/tunic.
+                # Match on whole word/path tokens (NOT substring!) so "robe" never matches "wardrobe_hat_*"!
+                coat_tokens = {"waistcoat", "coat", "cloak", "tunic", "robe", "tabard", "poncho", "overcoat", "trench"}
+                coat_mids = [
+                    mid for mid, mn in enumerate(mat_names)
+                    if bool(set(re.split(r"[^a-z0-9]+", mn.lower())) & coat_tokens)
+                ]
+                if coat_mids:
+                    is_coat = np.isin(mat_ids, coat_mids)
+                    coat_v = V[np.unique(F[is_coat].reshape(-1))]
+                    c_ymin = float(coat_v[:, 1].min())
+                    c_ymax = float(coat_v[:, 1].max())
+                    c_h = max(c_ymax - c_ymin, 1e-3)
+                    c_cx = float(0.5 * (coat_v[:, 0].min() + coat_v[:, 0].max()))
+                    c_cz = float(0.5 * (coat_v[:, 2].min() + coat_v[:, 2].max()))
+                    hem_band = is_coat & (centers[:, 1] <= c_ymin + 0.14 * c_h)
+                    front_slit = is_coat & (centers[:, 2] >= c_cz + 0.02 * H) & (np.abs(centers[:, 0] - c_cx) <= 0.042 * H)
+                    recess_mask |= hem_band | front_slit
+                    matched_zones.append(token)
+                continue
+
+            if token in ("fur", "neck", "capelet", "mantle", "collar"):
+                kws = ("neck", "fur", "capelet", "mantle", "collar", "shawl")
+                for mid, mn in enumerate(mat_names):
+                    if any(k in mn.lower() for k in kws):
+                        recess_mask |= mat_ids == mid
+                        if mn not in matched_mats:
+                            matched_mats.append(mn)
+                continue
+
+            # Generic material substring match (hair/beard -> drop; cloth/armor/other -> recess)
+            for mid, mn in enumerate(mat_names):
+                low = mn.lower()
+                if token in low:
+                    if any(dk in low for dk in drop_keywords):
+                        drop_mask |= mat_ids == mid
+                    else:
+                        recess_mask |= mat_ids == mid
+                    if mn not in matched_mats:
+                        matched_mats.append(mn)
+
+        recess_mask &= ~drop_mask
+        accent = drop_mask | recess_mask
+        mode_str = "mixed" if (drop_mask.any() and recess_mask.any()) else ("drop" if drop_mask.any() else "recess")
+        return accent, mode_str, {
+            "mode": "accent_parts",
+            "accent_parts": parts_clean,
+            "matched_materials": matched_mats,
+            "matched_zones": matched_zones,
+            "drop_tris": int(drop_mask.sum()),
+            "recess_tris": int(recess_mask.sum()),
+            "accent_tri_frac": round(float(accent.mean()), 4),
+            "accent_tris": int(accent.sum()),
+            "body_tris": int((~drop_mask).sum()),
+            "_drop_mask": drop_mask,
+            "_recess_mask": recess_mask,
+        }
+
     mat_accent = np.zeros(n_tris, dtype=bool)
     matched_mats: List[str] = []
     if len(mat_names) > 1:
@@ -646,9 +738,6 @@ def partition_body_and_accent(
         }
 
     # Geometric anatomical zone partition for monolithic UV-less Meshy scaffolds
-    centers = V[F].mean(axis=1)  # [T, 3]
-    lo, hi = V.min(axis=0), V.max(axis=0)
-    H = max(float(hi[1] - lo[1]), 1e-3)
     yn = (centers[:, 1] - lo[1]) / H
     cx = float(0.5 * (lo[0] + hi[0]))
     cz = float(0.5 * (lo[2] + hi[2]))
@@ -702,12 +791,15 @@ def _rasterize_uv_geometry(
     F: np.ndarray,
     UV: np.ndarray,
     tex_size: int = 2048,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Rasterize mesh triangles into (tex_size, tex_size) world position & normal UV maps."""
+    recessed_tri_mask: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Rasterize mesh triangles into (tex_size, tex_size) world position, normal, valid & recessed UV maps."""
     S = int(tex_size)
     world_pos = np.zeros((S, S, 3), dtype=np.float32)
     world_nrm = np.zeros((S, S, 3), dtype=np.float32)
     valid = np.zeros((S, S), dtype=bool)
+    recessed = np.zeros((S, S), dtype=bool)
+    has_rec = recessed_tri_mask is not None and len(recessed_tri_mask) == len(F)
 
     u = np.clip(UV[:, 0], 0.0, 1.0) * (S - 1.0)
     v = np.clip(UV[:, 1], 0.0, 1.0) * (S - 1.0)
@@ -753,8 +845,10 @@ def _rasterize_uv_geometry(
         world_pos[y0 + iy, x0 + ix] = pos
         world_nrm[y0 + iy, x0 + ix] = nrm
         valid[y0 + iy, x0 + ix] = True
+        if has_rec and recessed_tri_mask[t]:
+            recessed[y0 + iy, x0 + ix] = True
 
-    return world_pos, world_nrm, valid
+    return world_pos, world_nrm, valid, recessed
 
 
 def bake_body_albedo_atlas(
@@ -771,6 +865,8 @@ def bake_body_albedo_atlas(
     face_blend_power: float = 14.0,
     bleed_px: int = 12,
     vis_tol_frac: float = 0.0025,
+    recessed_tri_mask: Optional[np.ndarray] = None,
+    recess_vis_tol_frac: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Bake a crisp 2K multi-view albedo atlas strictly from training views via Open3D ray-visibility."""
     import open3d as o3d
@@ -782,14 +878,19 @@ def bake_body_albedo_atlas(
         o3d.core.Tensor(np.asarray(full_F, dtype=np.uint32)),
     )
 
-    world_pos, world_nrm, valid = _rasterize_uv_geometry(body_V, body_N, body_F, body_UV, tex_size=tex_size)
+    world_pos, world_nrm, valid, recessed_map = _rasterize_uv_geometry(
+        body_V, body_N, body_F, body_UV, tex_size=tex_size, recessed_tri_mask=recessed_tri_mask
+    )
     vy, vx = np.nonzero(valid)
     pts = world_pos[vy, vx].astype(np.float64)
     nrm = world_nrm[vy, vx].astype(np.float64)
+    is_rec = recessed_map[vy, vx]
     n_tex = len(vy)
 
     lo, hi = full_V.min(axis=0), full_V.max(axis=0)
     H = max(float(hi[1] - lo[1]), 1e-3)
+    rec_tol_f = float(recess_vis_tol_frac) if recess_vis_tol_frac is not None else float(vis_tol_frac)
+    tol_per_tex = np.where(is_rec, rec_tol_f * H, float(vis_tol_frac) * H)
     head_y_lo = float(hi[1] - 0.18 * H)
     head_y_hi = float(hi[1] - 0.11 * H)
     t_head = np.clip((pts[:, 1] - head_y_lo) / max(head_y_hi - head_y_lo, 1e-4), 0.0, 1.0)
@@ -839,9 +940,8 @@ def bake_body_albedo_atlas(
             continue
         idx, ux, uy, din = idx[fg], ux[fg], uy[fg], din[fg]
 
-        # Open3D ray-cast visibility in chunks (tight tolerance prevents cloth/eyelid bleed!)
+        # Open3D ray-cast visibility in chunks (per-texel tight tolerance prevents thin hat-brim/eyelid bleed!)
         vis = np.zeros(len(idx), dtype=bool)
-        tol = float(vis_tol_frac) * H
         for s0 in range(0, len(idx), chunk):
             s1 = min(len(idx), s0 + chunk)
             sub_idx = idx[s0:s1]
@@ -849,7 +949,7 @@ def bake_body_albedo_atlas(
             orig = np.broadcast_to(cam_pos.astype(np.float32), (len(sub_idx), 3))
             rays = np.concatenate([orig, r_dir.astype(np.float32)], axis=1)
             th = scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy()
-            vis[s0:s1] = np.isfinite(th) & (th >= dist[sub_idx] - tol)
+            vis[s0:s1] = np.isfinite(th) & (th >= dist[sub_idx] - tol_per_tex[sub_idx])
 
         if not np.any(vis):
             continue
@@ -1042,6 +1142,7 @@ def prepare_selective_hybrid_bundle(
     out_dir: Path,
     *,
     preset: str = "auto",
+    accent_parts: Optional[Sequence[str]] = None,
     tex_size: int = 2048,
     recess_frac: float = 0.0055,
     accent_points: int = 8192,
@@ -1068,7 +1169,11 @@ def prepare_selective_hybrid_bundle(
     V, N, F, UV, mat_ids, mat_names = (
         geom["V"], geom["N"], geom["F"], geom["UV"], geom["mat_ids"], geom["mat_names"]
     )
-    accent_tri_mask, recess_mode, part_info = partition_body_and_accent(V, F, N, mat_ids, mat_names, preset=preset)
+    accent_tri_mask, recess_mode, part_info = partition_body_and_accent(
+        V, F, N, mat_ids, mat_names, preset=preset, accent_parts=accent_parts
+    )
+    drop_mask = part_info.pop("_drop_mask", None)
+    recess_mask = part_info.pop("_recess_mask", None)
     render_partition_preview(V, F, N, accent_tri_mask, out_dir / "partition_preview.png")
 
     # Load training views (strictly non-heldout) FIRST so we can visibility-cull permanently occluded inner
@@ -1087,16 +1192,36 @@ def prepare_selective_hybrid_bundle(
             "rgba": arr,
         })
 
-    # Build opaque body mesh (drop accent primitives on Parahuman; recess accent verts inward on Meshy)
+    # Build opaque body mesh (drop hair/beard primitives; recess fur/coat-trim zones inward so the
+    # underlying body stays 100% sealed with zero alpha holes while soft BBSplat cards coat the surface)
     H = max(float(V[:, 1].max() - V[:, 1].min()), 1e-3)
     if recess_mode == "drop":
         body_mask = ~accent_tri_mask
         bF_raw = F[body_mask]
         bMID = mat_ids[body_mask]
         vis_tri_mask = compute_visible_triangle_mask(V, bF_raw, V, F, train_views, tol_frac=0.004)
-        bV, bN, bF, bUV = pack_multimaterial_uvs(
-            V, N, bF_raw, UV, bMID, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=True
+        bV, bN, bF, bUV, bMID_out, bPerm = pack_multimaterial_uvs(
+            V, N, bF_raw, UV, bMID, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=True,
+            return_tri_mat_ids=True, return_tri_perm=True,
         )
+        recessed_bF = np.zeros(len(bF), dtype=bool)
+    elif recess_mode == "mixed" and drop_mask is not None and recess_mask is not None:
+        keep_mask = ~drop_mask
+        bF_raw = F[keep_mask]
+        bMID = mat_ids[keep_mask]
+        bRec_raw = recess_mask[keep_mask]
+        bV_src = V.copy()
+        rec_v = np.unique(F[recess_mask].reshape(-1))
+        if len(rec_v):
+            bV_src[rec_v] = bV_src[rec_v] - N[rec_v] * float(recess_frac * H)
+        # Test triangle visibility on UN-recessed V with tight tol_frac=0.004 so thin 2-sided
+        # non-recessed shells (e.g. hats) cleanly separate their inner shell into the occluded UV strip!
+        vis_tri_mask = compute_visible_triangle_mask(V, bF_raw, V, F, train_views, tol_frac=0.004)
+        bV, bN, bF, bUV, bMID_out, bPerm = pack_multimaterial_uvs(
+            bV_src, N, bF_raw, UV, bMID, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=True,
+            return_tri_mat_ids=True, return_tri_perm=True,
+        )
+        recessed_bF = bRec_raw[bPerm]
     else:
         # Recess vertices belonging purely to accent triangles inward by recess_frac * H
         body_v = np.unique(F[~accent_tri_mask].reshape(-1))
@@ -1105,14 +1230,19 @@ def prepare_selective_hybrid_bundle(
         bV_src = V.copy()
         if len(only_acc):
             bV_src[only_acc] = bV_src[only_acc] - N[only_acc] * float(recess_frac * H)
+        bMID = mat_ids
         vis_tri_mask = compute_visible_triangle_mask(bV_src, F, V, F, train_views, tol_frac=float(recess_frac) + 0.004)
-        bV, bN, bF, bUV = pack_multimaterial_uvs(
-            bV_src, N, F, UV, mat_ids, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=False
+        bV, bN, bF, bUV, bMID_out, bPerm = pack_multimaterial_uvs(
+            bV_src, N, F, UV, mat_ids, mat_names=mat_names, visible_tri_mask=vis_tri_mask, tight_crop_uv=False,
+            return_tri_mat_ids=True, return_tri_perm=True,
         )
+        recessed_bF = accent_tri_mask[bPerm]
 
-    vis_tol_frac = 0.0025 if recess_mode == "drop" else (float(recess_frac) + 0.003)
     atlas_u8, bake_stats = bake_body_albedo_atlas(
-        bV, bF, bN, bUV, V, F, train_views, tex_size=tex_size, vis_tol_frac=vis_tol_frac
+        bV, bF, bN, bUV, V, F, train_views, tex_size=tex_size,
+        vis_tol_frac=0.0025,
+        recessed_tri_mask=recessed_bF,
+        recess_vis_tol_frac=float(recess_frac) + 0.003,
     )
     bake_stats["visible_body_tri_frac"] = round(float(vis_tri_mask.mean()), 4)
     Image.fromarray(atlas_u8, "RGB").save(out_dir / "body_albedo.png")
@@ -1143,6 +1273,8 @@ def prepare_selective_hybrid_bundle(
         body_N=bN.astype(np.float32),
         body_F=bF.astype(np.int32),
         body_UV=bUV.astype(np.float32),
+        body_tri_mat_ids=bMID_out.astype(np.int32),
+        mat_names=np.array(mat_names, dtype=str),
         accent_V=acc_V,
         accent_N=acc_N,
         accent_F=acc_F.astype(np.int32),
@@ -1319,11 +1451,23 @@ def main() -> None:
     ap.add_argument("--data", type=Path, required=True, help="Training views.json + cameras.npz dir")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--preset", default="auto", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak"))
+    ap.add_argument(
+        "--accent-parts",
+        default="",
+        help="Optional comma-separated semantic accent parts (e.g. hair,beard,neck,coat-trim)",
+    )
     ap.add_argument("--tex-size", type=int, default=2048)
     args = ap.parse_args()
 
+    accent_parts = [p.strip() for p in args.accent_parts.split(",") if p.strip()] or None
     meta = prepare_selective_hybrid_bundle(
-        args.scaffold, args.transform, args.data, args.out, preset=args.preset, tex_size=args.tex_size
+        args.scaffold,
+        args.transform,
+        args.data,
+        args.out,
+        preset=args.preset,
+        accent_parts=accent_parts,
+        tex_size=args.tex_size,
     )
     print("BODY_BUNDLE_OK", json.dumps(meta))
 
