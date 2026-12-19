@@ -4037,3 +4037,61 @@ body.as-listen-doc #app {
   border: none;
   background: var(--bg);
 }
+
+/* ---- Playtest In-Browser Mode & State Box ---- */
+.as-playtest-mode-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.as-playtest-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.as-playtest-banner.warn {
+  background: var(--amber-dim);
+  border-bottom-color: var(--amber);
+  color: var(--text);
+}
+.as-playtest-banner.info {
+  background: var(--blue-dim);
+  border-bottom-color: var(--blue);
+  color: var(--text);
+}
+.as-playtest-state-box {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px;
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.as-playtest-state-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+.as-playtest-state-pre {
+  margin: 0;
+  max-height: 150px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

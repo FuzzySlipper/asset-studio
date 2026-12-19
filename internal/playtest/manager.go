@@ -144,6 +144,7 @@ type CommandResult struct {
 // StatusPayload summarizes the staged host and all live playtest sessions.
 type StatusPayload struct {
 	Stage             StageStatus          `json:"stage"`
+	Web               WebBuildStatus       `json:"web"`
 	WarmSession       *SessionSummary      `json:"warmSession,omitempty"`
 	Sessions          []SessionSummary     `json:"sessions"`
 	Project           *ProjectPlaytestInfo `json:"project,omitempty"`
@@ -163,6 +164,7 @@ type Manager struct {
 	stageDir        string
 	sessionsDir     string
 	persistenceBase string
+	webDir          string
 	httpClient      *http.Client
 
 	// hubManaged maps instance name -> metadata for processes spawned by this Hub process.
@@ -708,6 +710,7 @@ func (m *Manager) Status(projectInfo *ProjectPlaytestInfo, inspectInstance strin
 
 	payload := StatusPayload{
 		Stage:             stage,
+		Web:               m.ReadWebStatus(stage),
 		Sessions:          sessions,
 		Project:           projectInfo,
 		RefreshingStage:   refreshing,

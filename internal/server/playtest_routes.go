@@ -24,6 +24,10 @@ func (s *Server) registerPlaytestRoutes() {
 	s.mux.HandleFunc("/api/v1/playtest/stop", s.handlePlaytestStop)
 	s.mux.HandleFunc("/api/v1/playtest/cmd", s.handlePlaytestCmd)
 	s.mux.HandleFunc("/api/v1/playtest/stage", s.handlePlaytestStage)
+	s.mux.HandleFunc("/api/v1/playtest/web/pack", s.handlePlaytestWebPack)
+	s.mux.HandleFunc("/playtest-web", s.handlePlaytestWeb)
+	s.mux.HandleFunc("/playtest-web/", s.handlePlaytestWeb)
+	s.mux.HandleFunc("/playtest-web-ws/", s.handlePlaytestWebWorkspace)
 	s.mux.HandleFunc("/playtest-stream/", s.handlePlaytestStream)
 	s.mux.HandleFunc("/__rusty/", s.handlePlaytestRootRuntimeFallback)
 }
@@ -169,6 +173,115 @@ func (s *Server) handlePlaytestStage(w http.ResponseWriter, r *http.Request) {
 		"output": output,
 		"stage":  stage,
 	})
+}
+
+func (s *Server) handlePlaytestWebPack(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var body struct {
+		ProjectID     string `json:"projectId"`
+		WorkspaceRoot string `json:"workspaceRoot"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(body.WorkspaceRoot) == "" && strings.TrimSpace(body.ProjectID) != "" {
+		if rt, ok := s.getProject(body.ProjectID); ok && rt != nil {
+			info := playtest.DetectProject(rt.Config.RootDir)
+			if info.WorkspaceRoot != "" {
+				body.WorkspaceRoot = info.WorkspaceRoot
+			} else {
+				body.WorkspaceRoot = rt.Config.RootDir
+			}
+		}
+	}
+	res, err := s.playtest.PackWorkspaceForWeb(r.Context(), body.ProjectID, body.WorkspaceRoot)
+	if err != nil {
+		payload := map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		}
+		if res != nil {
+			payload["result"] = res
+			payload["modules"] = res.Modules
+			payload["notes"] = res.Notes
+			payload["output"] = res.Output
+			payload["elapsedMs"] = res.ElapsedMs
+			payload["workspaceBaseUrl"] = res.WorkspaceBaseURL
+		}
+		writeJSON(w, http.StatusBadGateway, payload)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePlaytestWeb(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	if r.URL.Path == "/playtest-web" {
+		target := "/playtest-web/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+		return
+	}
+
+	stage := s.playtest.ReadStageStatus()
+	webDir, _ := s.playtest.ResolveWebDir(stage)
+	rel := strings.TrimPrefix(r.URL.Path, "/playtest-web/")
+	if rel == "" || strings.HasSuffix(rel, "/") {
+		rel += "index.html"
+	}
+
+	lower := strings.ToLower(rel)
+	switch {
+	case strings.HasSuffix(lower, ".mjs"), strings.HasSuffix(lower, ".js"):
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	case strings.HasSuffix(lower, ".wasm"):
+		w.Header().Set("Content-Type", "application/wasm")
+	case strings.HasSuffix(lower, ".rpak"):
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+
+	if lower == "files.sw.js" {
+		w.Header().Set("Service-Worker-Allowed", "/playtest-web/")
+		w.Header().Set("Cache-Control", "no-cache")
+	} else if lower == "index.html" || lower == "product-bootstrap.json" {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		// Allow browser caching for the ~160 MB runtime/product assets so repeat visits load fast.
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+
+	serveConfinedFile(w, r, webDir, rel)
+}
+
+func (s *Server) handlePlaytestWebWorkspace(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	trimmed := strings.TrimPrefix(r.URL.Path, "/playtest-web-ws/")
+	slashIdx := strings.IndexByte(trimmed, '/')
+	if slashIdx <= 0 || slashIdx == len(trimmed)-1 {
+		http.Error(w, "project and file required", http.StatusNotFound)
+		return
+	}
+	projectID := trimmed[:slashIdx]
+	rel := trimmed[slashIdx+1:]
+
+	wsDir := s.playtest.WebWorkspaceDir(projectID)
+	w.Header().Set("Cache-Control", "no-store")
+	if strings.HasSuffix(strings.ToLower(rel), ".rpak") {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	serveConfinedFile(w, r, wsDir, rel)
 }
 
 // handlePlaytestStream reverse-proxies `/playtest-stream/<instance>/<rest>` to the live

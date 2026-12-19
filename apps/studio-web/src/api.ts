@@ -115,8 +115,40 @@ export interface PlaytestSessionSummary {
   campaign?: string;
 }
 
+export interface PlaytestWebBuildStatus {
+  ready: boolean;
+  webDir?: string;
+  pageUrl: string;
+  liveDebug: boolean;
+  builtCommit?: string;
+  builtAtUtc?: string;
+  enginePair?: string;
+  repoRoot?: string;
+  repoHeadCommit?: string;
+  stale: boolean;
+  staleReason?: string;
+  rebuildCommand?: string;
+  canPack: boolean;
+  packSource?: string;
+  error?: string;
+}
+
+export interface PlaytestWebPackResult {
+  ok: boolean;
+  projectId: string;
+  workspaceRoot: string;
+  outDir: string;
+  workspaceBaseUrl: string;
+  modules: string[];
+  notes?: string[];
+  elapsedMs: number;
+  output?: string;
+  error?: string;
+}
+
 export interface PlaytestStatusPayload {
   stage: PlaytestStageStatus;
+  web?: PlaytestWebBuildStatus;
   warmSession?: PlaytestSessionSummary;
   sessions: PlaytestSessionSummary[];
   project?: {
