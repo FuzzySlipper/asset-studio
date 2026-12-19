@@ -52,7 +52,7 @@ import {
   MotionClothLab,
   renderClothLabPanel,
 } from './motion-cloth-lab.js';
-import { MotionFpsLab } from './motion-fps-lab.js';
+import { MotionFpsLab, type FpsViewportMode, type LoadWeaponOptions } from './motion-fps-lab.js';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from './parahuman-recipe-loader.js';
 
 export type { MotionAuthorSavePayload } from './motion-author-panel.js';
@@ -74,6 +74,7 @@ export interface MotionEditorState {
   modelName: string;
   skeletonType: SkeletonType;
   isSkinned: boolean;
+  isParahuman: boolean;
   boneCount: number;
   selectedBoneName: string;
   clipCount: number;
@@ -116,6 +117,20 @@ export interface MotionEditorHandle extends ViewportHandle {
   runAutoSkin(): void;
   setTab(tab: MotionEditorTab): void;
   loadMotionSpec(spec: MotionSpec): void;
+  /** Configure the FPS Lab camera (`fovDeg`, `eyeHeightM`, `fpsOffset`, `nearM`, etc.) and optional viewport mode (`'split' | 'pip' | 'fullscreen' | 'off'`). */
+  setFpsCamera(config: Partial<import('@asset-studio/motion').FpsCameraConfig>, viewportMode?: FpsViewportMode): void;
+  /** Set the FPS Lab viewport lens mode (`'off' | 'pip' | 'split' | 'fullscreen'`). */
+  setFpsViewportMode(mode: FpsViewportMode): void;
+  /** Load and mount a weapon GLB onto the active character (Parahuman or rigged GLB) with optional `weapon-rig/1` or inline socket. Pass `null` to detach. */
+  loadWeapon(url: string | null, options?: LoadWeaponOptions): Promise<void>;
+  /** Select and play an already-loaded clip by id or name (case-insensitive). Returns true if found. */
+  selectClip(nameOrId: string): boolean;
+  /** Start or pause active clip playback. */
+  setPlaying(playing: boolean): void;
+  /** Show or hide the 3D bone skeleton overlay. */
+  setShowSkeleton(visible: boolean): void;
+  /** List currently loaded animation clips on the active model. */
+  listClips(): Array<{ id: string; name: string; duration: number; source: string }>;
   getState(): MotionEditorState;
   exportGlb(options?: ExportRiggedGlbOptions): Promise<ArrayBuffer>;
 }
@@ -471,6 +486,7 @@ export function mountMotionEditor(
       modelName,
       skeletonType,
       isSkinned,
+      isParahuman: Boolean(activeParahuman),
       boneCount: bones.length,
       selectedBoneName,
       clipCount: clips.length,
@@ -896,6 +912,7 @@ export function mountMotionEditor(
         activeTab = 'animate';
         syncTabButtons();
         playActiveClip();
+        fpsLab.syncMountedProp();
         fitCamera();
         setStatus(`Loaded rigged ${modelName} (${activeSkeleton.bones.length} bones, ${clips.length} clips)`);
         renderSidebar();
@@ -1431,12 +1448,19 @@ export function mountMotionEditor(
       } else {
         selectBone(selectedBoneName);
       }
-    } else if (tab === 'author' || tab === 'fps') {
+    } else if (tab === 'author' || (tab === 'fps' && activeParahuman)) {
       clothLab.stop();
       stopPlayback();
       gizmo.detach();
       gizmo.getHelper().visible = false;
       authorPanel.syncRig();
+    } else if (tab === 'fps') {
+      clothLab.stop();
+      gizmo.detach();
+      gizmo.getHelper().visible = false;
+      if (!activeAction && clips.length > 0) {
+        playActiveClip();
+      }
     } else if (tab === 'cloth') {
       gizmo.detach();
       gizmo.getHelper().visible = false;
@@ -1601,6 +1625,8 @@ export function mountMotionEditor(
   const fpsLab = new MotionFpsLab({
     viewportEl,
     getHuman: () => activeParahuman,
+    getActiveModelRoot: () => activeArmature ?? (activeParahuman ? activeParahuman.root : null),
+    getActiveSkeleton: () => activeSkeleton ?? (activeParahuman ? activeParahuman.skeleton.skeleton : null),
     getControlRig: () => authorPanel.getRig(),
     getActiveSpec: () => authorPanel.getSpec(),
     setActiveSpec: (spec) => authorPanel.loadSpec(spec),
@@ -2451,7 +2477,7 @@ export function mountMotionEditor(
     const dt = Math.min(clock.getDelta(), 0.1);
     orbit.update();
 
-    if (activeTab === 'author' || activeTab === 'fps') {
+    if (activeTab === 'author' || (activeTab === 'fps' && activeParahuman)) {
       authorPanel.tick(dt);
     } else if (mixer && activeAction && isSkinned) {
       if (isPlaying) {
@@ -2501,6 +2527,54 @@ export function mountMotionEditor(
     loadMotionSpec(spec: MotionSpec) {
       authorPanel.loadSpec(spec);
       if (activeTab !== 'author') setTab('author');
+    },
+    setFpsCamera(config, viewportMode) {
+      fpsLab.setCameraConfig(config, viewportMode);
+    },
+    setFpsViewportMode(mode) {
+      fpsLab.setViewportMode(mode);
+    },
+    async loadWeapon(url, opts) {
+      await fpsLab.loadWeaponFromUrl(url, opts);
+    },
+    selectClip(nameOrId: string) {
+      const needle = (nameOrId ?? '').trim().toLowerCase();
+      if (!needle) return false;
+      const hit =
+        clips.find((c) => c.id === nameOrId) ??
+        clips.find((c) => c.name.toLowerCase() === needle) ??
+        clips.find((c) => c.name.toLowerCase().includes(needle));
+      if (!hit) return false;
+      activeClipId = hit.id;
+      if (activeTab === 'author') {
+        activeTab = 'animate';
+        syncTabButtons();
+      }
+      playActiveClip();
+      renderSidebar();
+      notifyState();
+      return true;
+    },
+    setPlaying(playing: boolean) {
+      isPlaying = Boolean(playing);
+      if (mixer) {
+        mixer.timeScale = isPlaying ? playbackSpeed : 0;
+      }
+      playPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
+      notifyState();
+    },
+    setShowSkeleton(visible: boolean) {
+      showSkeleton = Boolean(visible);
+      toggleSkeletonBtn.classList.toggle('active', showSkeleton);
+      if (skeletonHelper) skeletonHelper.visible = showSkeleton;
+    },
+    listClips() {
+      return clips.map((c) => ({
+        id: c.id,
+        name: c.name,
+        duration: Math.round(c.clip.duration * 1000) / 1000,
+        source: c.source,
+      }));
     },
     getState: getCurrentState,
     exportGlb,

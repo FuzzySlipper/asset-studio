@@ -660,7 +660,7 @@ export function App() {
   const playtestEnabled = Boolean(activeProjectSummary?.playtestEnabled);
   const tabPlugins = (activeProjectSummary?.plugins ?? []).filter(
     (p) =>
-      Boolean(p.uiModule) &&
+      Boolean(p.uiModule || p.preset) &&
       !(playtestEnabled && p.id === 'rusty-tales') &&
       (!p.slots || p.slots.some((s) => s === 'tab' || s === 'sidebar-tab' || s === 'playtest' || s === 'page')),
   );

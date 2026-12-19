@@ -6,6 +6,7 @@ import {
   type CollectionEditorHooks,
   type PropertyDrawer,
 } from '@asset-studio/editor-data';
+import { mountMotionWorkspace, type MotionWorkspaceConfig } from '@asset-studio/editors';
 import { apiBase, apiJson, type PluginSummary } from './api.js';
 
 export interface StudioPluginAssetInfo {
@@ -45,6 +46,10 @@ export interface StudioPluginContext {
   registerPropertyDrawer: (name: string, drawer: PropertyDrawer) => void;
   /** Register Unity-style CollectionEditor slot hooks for `@asset-studio/editor-data`. */
   registerCollectionEditor: (collectionId: string, hooks: CollectionEditorHooks) => void;
+  /** Declarative `config` object from `asset-studio.json` (when provided on the plugin entry). */
+  config?: Record<string, unknown>;
+  /** Mount the built-in preconfigured Motion / FPS Studio workspace (character/weapon/animation jam bar + `<as-motion-editor>`). */
+  mountMotionWorkspace: (container: HTMLElement, config?: MotionWorkspaceConfig) => () => void;
   toast: (msg: string) => void;
 }
 
@@ -326,7 +331,10 @@ export function PluginTabView({
     }
 
     const moduleUrl = resolvePluginModuleUrl(projectId, plugin);
-    if (!moduleUrl) {
+    const presetKind = (plugin.preset ?? '').trim().toLowerCase();
+    const isMotionPreset = presetKind === 'motion-fps' || presetKind === 'motion-workspace';
+
+    if (!moduleUrl && !isMotionPreset) {
       if (plugin.apiProxy) {
         // Server-rendered sidecar UI (e.g. novelist serve) — rendered via same-origin iframe below.
         setStatus('ready');
@@ -335,7 +343,7 @@ export function PluginTabView({
         return;
       }
       setStatus('error');
-      setErrorMsg(`Plugin "${plugin.id}" does not declare a uiModule or apiProxy.`);
+      setErrorMsg(`Plugin "${plugin.id}" does not declare a uiModule, preset, or apiProxy.`);
       return;
     }
 
@@ -352,6 +360,7 @@ export function PluginTabView({
       label: plugin.label || plugin.id,
       apiBase: apiBase(projectId),
       extBase: `${apiBase(projectId)}/ext/${encodeURIComponent(plugin.id)}`,
+      config: plugin.config,
       route: routeRef.current,
       navigate: (path: string, opts?: { replace?: boolean }) => {
         routeRef.current = path;
@@ -372,8 +381,44 @@ export function PluginTabView({
       registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
       registerPropertyDrawer: (name: string, drawer: PropertyDrawer) => registerPropertyDrawer(name, drawer),
       registerCollectionEditor: (colId: string, hooks: CollectionEditorHooks) => registerCollectionEditor(colId, hooks),
+      mountMotionWorkspace: (target: HTMLElement, wsConfig?: MotionWorkspaceConfig) =>
+        mountMotionWorkspace(
+          target,
+          {
+            projectId,
+            pluginId: plugin.id,
+            apiBase: apiBase(projectId),
+            toast: (msg: string) => toastRef.current(msg),
+          },
+          {
+            ...((plugin.config as MotionWorkspaceConfig | undefined) ?? {}),
+            ...(wsConfig ?? {}),
+          },
+        ),
       toast: (msg: string) => toastRef.current(msg),
     };
+
+    // Built-in declarative preset (`preset: "motion-fps" | "motion-workspace"`) with zero custom JS
+    if (!moduleUrl && isMotionPreset) {
+      try {
+        cleanup = ctx.mountMotionWorkspace(el, (plugin.config as MotionWorkspaceConfig | undefined) ?? {});
+        setStatus('ready');
+        void refreshSidecarStatus();
+      } catch (err) {
+        setStatus('error');
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
+      return () => {
+        cancelled = true;
+        routeListenersRef.current.clear();
+        try {
+          cleanup?.();
+        } catch {
+          // ignore cleanup error
+        }
+        el.innerHTML = '';
+      };
+    }
 
     const cacheBustUrl = retrySeq > 0 ? `${moduleUrl}${moduleUrl.includes('?') ? '&' : '?'}r=${retrySeq}` : moduleUrl;
 
@@ -414,7 +459,7 @@ export function PluginTabView({
       }
       el.innerHTML = '';
     };
-  }, [projectId, plugin?.id, plugin?.uiModule, retrySeq]);
+  }, [projectId, plugin?.id, plugin?.uiModule, plugin?.preset, retrySeq]);
 
   const handleRestartSidecar = async () => {
     if (!plugin) return;
@@ -562,7 +607,7 @@ export function PluginTabView({
           Loading plugin {plugin?.label ?? ''}…
         </div>
       )}
-      {plugin && !plugin.uiModule && plugin.apiProxy ? (
+      {plugin && !plugin.uiModule && !plugin.preset && plugin.apiProxy ? (
         <iframe
           key={`${projectId}:${plugin.id}:${retrySeq}`}
           class="as-plugin-iframe"
@@ -637,6 +682,13 @@ export function PluginInspectorSlot({
       registerMeshLoader: (ext: string, loader: CustomMeshLoader) => registerMeshLoader(ext, loader),
       registerPropertyDrawer: (name: string, drawer: PropertyDrawer) => registerPropertyDrawer(name, drawer),
       registerCollectionEditor: (colId: string, hooks: CollectionEditorHooks) => registerCollectionEditor(colId, hooks),
+      config: plugin.config,
+      mountMotionWorkspace: (target: HTMLElement, wsConfig?: MotionWorkspaceConfig) =>
+        mountMotionWorkspace(
+          target,
+          { projectId, pluginId: plugin.id, apiBase: apiBase(projectId), toast: onToast },
+          { ...((plugin.config as MotionWorkspaceConfig | undefined) ?? {}), ...(wsConfig ?? {}) },
+        ),
       toast: onToast,
       asset,
     };

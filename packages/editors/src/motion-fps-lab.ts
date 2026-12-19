@@ -19,6 +19,7 @@ import {
   defaultFpsCameraConfig,
   defaultFpsPropConfig,
   defaultGripRecipeForProp,
+  defaultWeaponAimFrame,
   evaluateMotionAt,
   fpsCameraBasis,
   frameTimes,
@@ -26,8 +27,14 @@ import {
   GRIP_RECIPES,
   HAND_GRIP_PRESETS,
   handGripControls,
+  inferWeaponAimFromObject,
   inspectFpsPose,
+  inspectWeaponAim,
+  mountPropWithGrip,
+  parseAxisShorthand,
+  parseSocketDocument,
   phaseWarpedDuration,
+  resolveFpsEyePositionFromBase,
   simplifyTrack,
   solveContactDrivenGrip,
   solveHandToCameraBearing,
@@ -51,13 +58,35 @@ import {
   type MotionPhaseTiming,
   type MotionSpec,
   type Side,
+  type SocketLocalTransform,
+  type WeaponAimFrame,
+  type WeaponRigSpec,
 } from '@asset-studio/motion';
 
 export type FpsViewportMode = 'off' | 'pip' | 'split' | 'fullscreen';
 
+export interface LoadWeaponOptions {
+  label?: string;
+  side?: Side;
+  /** Explicit socket in `hand_r` / `mixamorig:RightHand` local space (accepts `{ position, quaternion }` or Tales `{ offset, rotation }`). */
+  socket?: SocketLocalTransform | Record<string, unknown>;
+  /** Optional `asset-studio.weapon-rig/1` object (or URL string to fetch). */
+  weaponRig?: WeaponRigSpec | Record<string, unknown> | string;
+  /** Optional weapon-local muzzle/barrel axis override (e.g. `"+Z"` or `[0, 0, 1]`). */
+  muzzleAxis?: string | [number, number, number];
+  /** Optional grip recipe when auto-seating (default `'rifle'`). */
+  recipe?: GripRecipeId;
+  /** Run auto-grip when no explicit socket/weaponRig is supplied (default true). */
+  autoGrip?: boolean;
+}
+
 export interface MotionFpsLabHost {
   viewportEl: HTMLElement;
   getHuman: () => HumanModel | null;
+  /** Optional external rigged character root (e.g. mixamo-22 Parabot GLB) when Parahuman is not active. */
+  getActiveModelRoot?: () => THREE.Object3D | null;
+  /** Optional external rigged character skeleton when Parahuman is not active. */
+  getActiveSkeleton?: () => THREE.Skeleton | null;
   getControlRig: () => ControlRig | null;
   getActiveSpec: () => MotionSpec | null;
   setActiveSpec: (spec: MotionSpec) => void;
@@ -107,6 +136,10 @@ export class MotionFpsLab {
   private customPropScene: THREE.Object3D | null = null;
   private customPropName = '';
   private mountedHuman: HumanModel | null = null;
+  private mountedModelRoot: THREE.Object3D | null = null;
+  private explicitSocket: SocketLocalTransform | null = null;
+  private explicitAimFrame: WeaponAimFrame | null = null;
+  private mountedPropObject: THREE.Object3D | null = null;
 
   // Contact-driven auto-seat & grip state (MeshGrip-inspired)
   public gripRecipeId: GripRecipeId = 'sword';
@@ -143,6 +176,15 @@ export class MotionFpsLab {
     this.host.onRefreshUI();
   }
 
+  public setCameraConfig(patch: Partial<FpsCameraConfig>, viewportMode?: FpsViewportMode): void {
+    this.cameraConfig = defaultFpsCameraConfig({ ...this.cameraConfig, ...patch });
+    if (viewportMode !== undefined) {
+      this.setViewportMode(viewportMode);
+    } else {
+      this.host.onRefreshUI();
+    }
+  }
+
   public resetPhasePlayhead(): void {
     this.phaseWarpPlayhead = 0;
   }
@@ -170,19 +212,71 @@ export class MotionFpsLab {
     };
   }
 
-  /** Rebuilds and attaches the weapon/prop mesh onto the active Parahuman's `hand_r` / `hand_l`. */
+  private findTargetHandBone(root: THREE.Object3D, side: Side): THREE.Bone | null {
+    const pattern =
+      side === 'L'
+        ? /^(hand_l|mixamorig:?LeftHand|left_hand|LeftHand)$/i
+        : /^(hand_r|mixamorig:?RightHand|right_hand|RightHand)$/i;
+    let foundBone: THREE.Bone | null = null;
+    let fallbackNode: THREE.Bone | null = null;
+    root.traverse((o) => {
+      if (!pattern.test(o.name)) return;
+      if ((o as { isBone?: boolean }).isBone) {
+        if (!foundBone) foundBone = o as THREE.Bone;
+      } else if (!fallbackNode) {
+        fallbackNode = o as THREE.Bone;
+      }
+    });
+    return foundBone ?? fallbackNode;
+  }
+
+  /** Rebuilds and attaches the weapon/prop mesh onto the active character's `hand_r` / `hand_l` (Parahuman or rigged GLB). */
   public syncMountedProp(): void {
     this.detachProp();
     const human = this.host.getHuman();
-    if (!human) return;
+    const modelRoot = human ? human.root : (this.host.getActiveModelRoot?.() ?? null);
+    if (!modelRoot) return;
     if (this.propConfig.preset === 'none' && !this.customPropScene) return;
 
-    const handBoneName = this.propConfig.hand === 'R' ? 'hand_r' : 'hand_l';
-    const handBone = human.skeleton.skeleton.bones.find((b) => b.name === handBoneName);
+    const side = this.propConfig.hand;
+    const handBone = human
+      ? (human.skeleton.skeleton.bones.find((b) => b.name === (side === 'R' ? 'hand_r' : 'hand_l')) ?? null)
+      : this.findTargetHandBone(modelRoot, side);
     if (!handBone) return;
 
+    // Direct hand-bone socket path (works identically on Parahuman AND external mixamo-22 / custom GLBs!)
+    if (this.explicitSocket && this.customPropScene) {
+      const cloned = this.customPropScene.clone(true);
+      const mounted = mountPropWithGrip(handBone, cloned, this.explicitSocket);
+      this.propAnchor = mounted as THREE.Group;
+      this.propInner = cloned as THREE.Group;
+      this.mountedPropObject = mounted;
+      this.mountedHuman = human;
+      this.mountedModelRoot = modelRoot;
+      modelRoot.updateMatrixWorld(true);
+      return;
+    }
+
+    if (!human) {
+      // Fallback socket on external GLB when no explicit socket was provided
+      const propObj = this.customPropScene
+        ? this.customPropScene.clone(true)
+        : buildFpsWeaponProxy(this.propConfig);
+      const mounted = mountPropWithGrip(handBone, propObj, {
+        position: [0, 0.06, 0.02],
+        quaternion: [0, 0, 0, 1],
+      });
+      this.propAnchor = mounted as THREE.Group;
+      this.propInner = propObj as THREE.Group;
+      this.mountedPropObject = mounted;
+      this.mountedHuman = null;
+      this.mountedModelRoot = modelRoot;
+      modelRoot.updateMatrixWorld(true);
+      return;
+    }
+
     const anchors = human.getFirstPersonAnchors();
-    const palm = this.propConfig.hand === 'R' ? anchors.palmR : anchors.palmL;
+    const palm = side === 'R' ? anchors.palmR : anchors.palmL;
 
     const anchor = new THREE.Group();
     anchor.name = 'fps_weapon_mount_anchor';
@@ -206,7 +300,9 @@ export class MotionFpsLab {
     handBone.add(anchor);
     this.propAnchor = anchor;
     this.propInner = inner;
+    this.mountedPropObject = inner;
     this.mountedHuman = human;
+    this.mountedModelRoot = human.root;
     human.root.updateMatrixWorld(true);
   }
 
@@ -216,7 +312,113 @@ export class MotionFpsLab {
       this.propAnchor = null;
     }
     this.propInner = null;
+    this.mountedPropObject = null;
     this.mountedHuman = null;
+    this.mountedModelRoot = null;
+  }
+
+  /**
+   * Programmatically loads and mounts a weapon GLB URL onto the active character (Parahuman or rigged GLB)
+   * with an optional `weapon-rig/1` contract or inline socket. Pass `null` to clear the mounted weapon.
+   */
+  public async loadWeaponFromUrl(url: string | null, opts: LoadWeaponOptions = {}): Promise<void> {
+    if (!url) {
+      this.explicitSocket = null;
+      this.explicitAimFrame = null;
+      this.clearCustomProp();
+      return;
+    }
+    const label = opts.label || url.split('/').pop() || 'Weapon';
+    this.host.onStatus(`Loading weapon "${label}"...`, true);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+      const buf = await res.arrayBuffer();
+      const loader = new GLTFLoader();
+      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        loader.parse(buf, '', (parsed) => resolve(parsed as { scene: THREE.Group }), reject);
+      });
+
+      let weaponRigObj: unknown = opts.weaponRig;
+      if (typeof opts.weaponRig === 'string' && opts.weaponRig.trim()) {
+        const wrRes = await fetch(opts.weaponRig);
+        if (wrRes.ok) {
+          weaponRigObj = await wrRes.json();
+        }
+      }
+
+      const side: Side = opts.side ?? this.propConfig.hand ?? 'R';
+      const parsedWr = weaponRigObj ? parseSocketDocument(weaponRigObj, side) : null;
+      const parsedSock = opts.socket ? parseSocketDocument(opts.socket, parsedWr?.side ?? side) : null;
+      const muzzleOverride = parseAxisShorthand(opts.muzzleAxis) ?? undefined;
+
+      this.customPropScene = gltf.scene;
+      this.customPropName = label;
+      this.pickPointLocal = null;
+      this.seatFlip = false;
+      this.seatRollDeg = 0;
+      this.seatPitchDeg = 0;
+      this.seatDepthMm = 0;
+      this.fingerTweaks = {};
+      this.propConfig = {
+        ...defaultFpsPropConfig('rifle'),
+        ...this.propConfig,
+        preset: 'rifle',
+        hand: parsedSock?.side ?? parsedWr?.side ?? side,
+      };
+      if (opts.recipe) {
+        this.gripRecipeId = opts.recipe;
+      }
+
+      let resolvedSocket: SocketLocalTransform | null = parsedSock?.socket ?? parsedWr?.socket ?? null;
+      let aimFrame: WeaponAimFrame | null = parsedWr?.aim ?? parsedSock?.aim ?? null;
+      if (!aimFrame) {
+        aimFrame = inferWeaponAimFromObject(gltf.scene, muzzleOverride);
+      } else if (muzzleOverride) {
+        aimFrame = { ...aimFrame, axis: [...muzzleOverride] };
+      }
+      this.explicitAimFrame = aimFrame;
+
+      if (resolvedSocket) {
+        this.explicitSocket = resolvedSocket;
+        this.syncMountedProp();
+      } else {
+        this.explicitSocket = null;
+        // Try contact-driven / rigid-hand auto-grip on whichever skeleton is active!
+        const human = this.host.getHuman();
+        const modelRoot = human ? human.root : (this.host.getActiveModelRoot?.() ?? null);
+        const skeleton = human ? human.skeleton.skeleton : (this.host.getActiveSkeleton?.() ?? null);
+        if (opts.autoGrip !== false && modelRoot && skeleton) {
+          try {
+            const solved = solveContactDrivenGrip(modelRoot, skeleton, this.propConfig.hand, gltf.scene, {
+              recipe: opts.recipe ?? 'rifle',
+              muzzleAxisLocal: muzzleOverride,
+              applyToSkeleton: Boolean(human),
+            });
+            this.lastGripResult = solved;
+            this.explicitSocket = {
+              position: [...solved.gripJson.handLocal.position],
+              quaternion: [...solved.gripJson.handLocal.quaternion],
+            };
+            if (solved.handle?.aimAxis) {
+              this.explicitAimFrame = {
+                origin: [...solved.handle.center],
+                axis: [...solved.handle.aimAxis],
+                up: [...(solved.handle.aimUp ?? [0, 1, 0])],
+                muzzle: [...solved.handle.tipLocal],
+              };
+            }
+          } catch {
+            // Fall back to default mount if skeleton lacks hand bone
+          }
+        }
+        this.syncMountedProp();
+      }
+      this.host.onStatus(`Mounted weapon "${label}"`);
+      this.host.onRefreshUI();
+    } catch (err) {
+      this.host.onStatus(`Weapon load failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   public async loadCustomPropGlb(file: File): Promise<void> {
@@ -402,11 +604,12 @@ export class MotionFpsLab {
     const w = Math.max(1, Math.floor(viewportW));
     const h = Math.max(1, Math.floor(viewportH));
     const human = this.host.getHuman();
-    if (human && this.mountedHuman !== human && (this.propConfig.preset !== 'none' || this.customPropScene)) {
+    const modelRoot = human ? human.root : (this.host.getActiveModelRoot?.() ?? null);
+    if (modelRoot && this.mountedModelRoot !== modelRoot && (this.propConfig.preset !== 'none' || this.customPropScene)) {
       this.syncMountedProp();
     }
 
-    if (this.viewportMode === 'off' || !human) {
+    if (this.viewportMode === 'off' || !modelRoot) {
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, w, h);
       if (mainCamera.aspect !== w / h) {
@@ -420,13 +623,25 @@ export class MotionFpsLab {
       return;
     }
 
-    // Update FPS camera from rest/live eye anchor + FpsCameraConfig
+    // Update FPS camera from Parahuman or external rigged character eye anchor + FpsCameraConfig (honors eyeHeightM + fpsOffset!)
     const rig = this.host.getControlRig();
-    const eyeRest = human.getEyeAnchorRest(new THREE.Vector3());
-    const eyeWorld = eyeRest
-      .clone()
-      .add(new THREE.Vector3(...this.cameraConfig.eyeOffset))
-      .applyMatrix4(human.root.matrixWorld);
+    let eyeRest: THREE.Vector3;
+    if (human) {
+      eyeRest = human.getEyeAnchorRest(new THREE.Vector3());
+    } else {
+      let headBone: THREE.Object3D | null = null;
+      modelRoot.traverse((o) => {
+        if (!headBone && /^(head|mixamorig:?Head)$/i.test(o.name)) headBone = o;
+      });
+      if (headBone) {
+        const hp = (headBone as THREE.Object3D).getWorldPosition(new THREE.Vector3());
+        eyeRest = new THREE.Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
+      } else {
+        eyeRest = new THREE.Vector3(0, this.cameraConfig.eyeHeightM ?? 1.56, 0.08);
+      }
+    }
+    const eyeModel = resolveFpsEyePositionFromBase(eyeRest, this.cameraConfig);
+    const eyeWorld = human ? eyeModel.clone().applyMatrix4(human.root.matrixWorld) : eyeModel.clone();
     const { forward, up } = fpsCameraBasis(this.cameraConfig);
     const targetWorld = eyeWorld.clone().add(forward);
 
@@ -513,7 +728,7 @@ export class MotionFpsLab {
       renderer.setScissorTest(false);
     }
 
-    this.drawHudOverlay(w, h, fpsRect, rig, eyeRest);
+    this.drawHudOverlay(w, h, fpsRect, rig, eyeWorld);
   }
 
   private drawHudOverlay(
@@ -521,7 +736,7 @@ export class MotionFpsLab {
     h: number,
     rect: { x: number; y: number; w: number; h: number },
     rig: ControlRig | null,
-    eyeRest: THREE.Vector3,
+    eyeWorld: THREE.Vector3,
   ): void {
     const ctx = this.hudCtx;
     if (!ctx) return;
@@ -609,25 +824,60 @@ export class MotionFpsLab {
       rect.y + 10,
     );
 
+    // Live barrel aim diamond + aim yaw/pitch/roll HUD when a weapon is mounted
+    const aimFrame = this.explicitAimFrame ?? (this.propConfig.preset !== 'none' ? defaultWeaponAimFrame(this.propConfig.preset) : null);
+    let aimText = '';
+    let aimOk = true;
+    if (this.mountedPropObject && aimFrame) {
+      this.mountedPropObject.updateMatrixWorld(true);
+      const aim = inspectWeaponAim(this.mountedPropObject, aimFrame, eyeWorld, this.cameraConfig);
+      aimOk = Math.abs(aim.aimYawDeg) <= 10 && Math.abs(aim.aimPitchDeg) <= 10 && Math.abs(aim.rollDeg) <= 15;
+      const sx = (v: number) => (v >= 0 ? `+${v.toFixed(1)}` : v.toFixed(1));
+      aimText = `aim ${sx(aim.aimYawDeg)}°/${sx(aim.aimPitchDeg)}° · roll ${sx(aim.rollDeg)}°`;
+      if (aim.farPointOnScreen && aim.farPointNdc) {
+        const ax = rect.x + (aim.farPointNdc[0] * 0.5 + 0.5) * rect.w;
+        const ay = rect.y + (0.5 - aim.farPointNdc[1] * 0.5) * rect.h;
+        if (ax >= rect.x && ax <= rect.x + rect.w && ay >= rect.y && ay <= rect.y + rect.h) {
+          ctx.save();
+          ctx.strokeStyle = aimOk ? 'rgba(45, 212, 191, 0.95)' : 'rgba(251, 146, 60, 0.95)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay - 6);
+          ctx.lineTo(ax + 6, ay);
+          ctx.lineTo(ax, ay + 6);
+          ctx.lineTo(ax - 6, ay);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     if (rig) {
       const snap = inspectFpsPose(rig, {
         camera: this.cameraConfig,
-        eyeAnchorRest: eyeRest,
+        eyeAnchorRest: eyeWorld,
         prop: this.propConfig.preset !== 'none' ? this.propConfig : undefined,
       });
-      const color = snap.nearClipped ? '#f87171' : snap.proximityWarn ? '#fbbf24' : '#6ee7b7';
+      const color = snap.nearClipped || !aimOk ? '#f87171' : snap.proximityWarn ? '#fbbf24' : '#6ee7b7';
       ctx.fillStyle = 'rgba(13, 17, 23, 0.78)';
       ctx.fillRect(rect.x + 1, rect.y + rect.h - 19, rect.w - 2, 18);
       ctx.fillStyle = color;
       const rTxt = `R(${snap.handR.bearingRightDeg.toFixed(0)}°,${snap.handR.bearingUpDeg.toFixed(0)}°)`;
       const lTxt = `L(${snap.handL.bearingRightDeg.toFixed(0)}°,${snap.handL.bearingUpDeg.toFixed(0)}°)`;
       const obs = snap.crosshairObstructed ? ' · XHAIR!' : '';
+      const prefix = aimText ? `${aimText} · ` : '';
       ctx.fillText(
-        `clr ${(snap.minClearanceM * 100).toFixed(1)}cm(${snap.minClearancePart}) ${rTxt} ${lTxt}${obs}`,
+        `${prefix}clr ${(snap.minClearanceM * 100).toFixed(1)}cm(${snap.minClearancePart}) ${rTxt} ${lTxt}${obs}`,
         rect.x + 6,
         rect.y + rect.h - 10,
         rect.w - 12,
       );
+    } else if (aimText) {
+      ctx.fillStyle = aimOk ? 'rgba(13, 17, 23, 0.78)' : 'rgba(127, 29, 29, 0.84)';
+      ctx.fillRect(rect.x + 1, rect.y + rect.h - 19, rect.w - 2, 18);
+      ctx.fillStyle = aimOk ? '#6ee7b7' : '#fca5a5';
+      ctx.fillText(aimText, rect.x + 6, rect.y + rect.h - 10, rect.w - 12);
     }
   }
 
@@ -902,7 +1152,13 @@ export class MotionFpsLab {
     containerEl.innerHTML = `
       <div class="as-ed-section">
         <div class="as-ed-section-title">1. Game-Matched FPS Camera &amp; Viewport</div>
-        ${!human ? `<div class="as-ed-meta" style="color:#fbbf24;margin-bottom:6px;">Load a Parahuman character or recipe first.</div>` : ''}
+        ${
+          !human
+            ? this.host.getActiveModelRoot?.()
+              ? `<div class="as-ed-meta" style="color:#6ee7b7;margin-bottom:6px;">Rigged GLB active — live FPS lens &amp; weapon socket preview.</div>`
+              : `<div class="as-ed-meta" style="color:#fbbf24;margin-bottom:6px;">Load a Parahuman or rigged character first.</div>`
+            : ''
+        }
         <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-bottom:6px;">
           ${modeBtn('off', '3P Only')}
           ${modeBtn('pip', 'PiP 16:9')}

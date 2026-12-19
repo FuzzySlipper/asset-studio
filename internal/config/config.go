@@ -150,6 +150,8 @@ type PluginConfig struct {
 	Icon          string             `json:"icon,omitempty"`
 	Group         string             `json:"group,omitempty"`       // optional sidebar group heading (e.g. "World", "Towns")
 	PinToTopBar   *bool              `json:"pinToTopBar,omitempty"` // explicit top-bar pinning override for multi-plugin projects
+	Preset        string             `json:"preset,omitempty"`      // built-in Studio UI preset (e.g. "motion-fps", "motion-workspace")
+	Config        map[string]any     `json:"config,omitempty"`      // declarative config passed to built-in preset or custom uiModule via ctx.config
 	UIModule      string             `json:"uiModule,omitempty"`
 	Preload       bool               `json:"preload,omitempty"` // eagerly import uiModule on project load (otherwise lazy-loaded on tab/inspector/custom-mesh use)
 	Slots         []string           `json:"slots,omitempty"`

@@ -80,4 +80,51 @@ func TestMotionSaveListGetRoutes(t *testing.T) {
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid id, got %d", recBad.Code)
 	}
+
+	// Scoped module directory (`?dir=modules/fps/source` + underscores + separate bakedDir).
+	scopedPayload, _ := json.Marshal(map[string]any{
+		"spec":      map[string]any{"schema": "motion-spec/1", "rig": "parahuman-mpfb-123-v1", "name": "FPS_Rifle_Fire", "duration": 0.5, "layers": []any{}},
+		"glbBase64": base64.StdEncoding.EncodeToString(glbFake),
+		"bakedDir":  "modules/fps/baked",
+	})
+	reqScopedSave := httptest.NewRequest(http.MethodPost, "/api/v1/p/motion-srv-test/motions/fps_rifle_fire?dir=modules/fps/source", bytes.NewReader(scopedPayload))
+	recScopedSave := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recScopedSave, reqScopedSave)
+	if recScopedSave.Code != http.StatusOK {
+		t.Fatalf("scoped save failed: status=%d body=%s", recScopedSave.Code, recScopedSave.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "modules", "fps", "source", "fps_rifle_fire.motion.json")); err != nil {
+		t.Fatalf("expected scoped spec file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "modules", "fps", "baked", "fps_rifle_fire.glb")); err != nil {
+		t.Fatalf("expected baked GLB in bakedDir: %v", err)
+	}
+
+	reqScopedList := httptest.NewRequest(http.MethodGet, "/api/v1/p/motion-srv-test/motions?dir=modules/fps/source", nil)
+	recScopedList := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recScopedList, reqScopedList)
+	if recScopedList.Code != http.StatusOK {
+		t.Fatalf("scoped list failed: %d", recScopedList.Code)
+	}
+	var scopedResp struct {
+		Motions []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"motions"`
+	}
+	if err := json.Unmarshal(recScopedList.Body.Bytes(), &scopedResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(scopedResp.Motions) != 1 || scopedResp.Motions[0].ID != "fps_rifle_fire" || scopedResp.Motions[0].Path != "modules/fps/source/fps_rifle_fire.motion.json" {
+		t.Fatalf("unexpected scoped list: %+v", scopedResp)
+	}
+
+	// Reject directory traversal in `?dir=`
+	reqDirEsc := httptest.NewRequest(http.MethodGet, "/api/v1/p/motion-srv-test/motions?dir=../outside", nil)
+	recDirEsc := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDirEsc, reqDirEsc)
+	if recDirEsc.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for escaping dir, got %d", recDirEsc.Code)
+	}
 }

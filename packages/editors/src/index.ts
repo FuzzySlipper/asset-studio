@@ -8,6 +8,7 @@ export * from './fx-editor.js';
 export * from './motion-editor.js';
 export * from './motion-cloth-lab.js';
 export * from './motion-fps-lab.js';
+export * from './motion-workspace.js';
 export * from './parahuman-recipe-loader.js';
 
 import { defineParahumanEditorElement } from './parahuman-editor.js';

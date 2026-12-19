@@ -7,6 +7,8 @@ export interface PluginSummary {
   icon?: string;
   group?: string;
   pinToTopBar?: boolean;
+  preset?: string;
+  config?: Record<string, unknown>;
   uiModule?: string;
   preload?: boolean;
   slots?: string[];
