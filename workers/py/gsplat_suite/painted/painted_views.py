@@ -785,6 +785,7 @@ def _resolve_nb3_controls(grid_name, input_res_arg=None, thinking_arg=None):
 
 def _parse_paint_args(raw_args):
     recondition = os.environ.get('NB3_RECONDITION', '0') == '1'
+    recondition_explicit = False
     use_mask = False
     chain = False
     force = False
@@ -795,9 +796,9 @@ def _parse_paint_args(raw_args):
     while i < len(raw_args):
         a = raw_args[i]
         if a == '--recondition':
-            recondition = True; i += 1
+            recondition = True; recondition_explicit = True; i += 1
         elif a == '--no-recondition':
-            recondition = False; i += 1
+            recondition = False; recondition_explicit = True; i += 1
         elif a == '--use-mask':
             use_mask = True; i += 1
         elif a == '--chain':
@@ -810,8 +811,8 @@ def _parse_paint_args(raw_args):
             thinking = raw_args[i + 1]; i += 2
         else:
             names.append(a); i += 1
-    return {'recondition': recondition, 'use_mask': use_mask, 'chain': chain, 'force': force,
-            'input_resolution': input_res, 'thinking_level': thinking, 'names': names}
+    return {'recondition': recondition, 'recondition_explicit': recondition_explicit, 'use_mask': use_mask,
+            'chain': chain, 'force': force, 'input_resolution': input_res, 'thinking_level': thinking, 'names': names}
 
 
 def _prepare_inline_anchor(png_path, cache_dir, max_bytes=3_200_000):
@@ -901,7 +902,14 @@ def cmd_paint(c, raw_args):
         src_names = []
 
         ref_inputs = [_prepare_inline_anchor(r, proj_dir, max_bytes=3_200_000) for r in c['refs']]
-        if recondition and not first:
+        # Close-up face/head grids MUST default to 3D reconditioning once cardinal+diagonal exist so
+        # Nano Banana 3 never shrinks/shifts face-0 relative to the 3D clay eyes/mouth (unless --no-recondition).
+        use_recond = recondition
+        if (not use_recond) and (not opts.get('recondition_explicit')) and gname in ('face', 'head'):
+            if (out / 'grid-cardinal.png').exists() and (out / 'grid-diagonal.png').exists():
+                use_recond = True
+                print(f'auto-enabling --recondition for close-up grid {gname} (locks eye/mouth geometry to 3D projection)', flush=True)
+        if use_recond and not first:
             src_names = select_projection_sources(gname, out)
             if not src_names:
                 raise SystemExit('paint --recondition needs painted/grid-cardinal.png first')
@@ -931,7 +939,7 @@ def cmd_paint(c, raw_args):
         entry = {
             'response_id': res.get('response_id'),
             'previous': prev,
-            'recondition': bool(recondition and not first),
+            'recondition': bool(use_recond and not first),
             'projection_sources': src_names,
             'input_resolution': ir,
             'thinking_level': tl,
@@ -947,7 +955,7 @@ def cmd_paint(c, raw_args):
             cur[gname] = entry
             logf.write_text(json.dumps(cur, indent=1))
             log[gname] = entry
-        print(gname, Image.open(dst).size, Image.open(dst).mode, f'ir={ir} tl={tl} recond={bool(recondition and not first)}',
+        print(gname, Image.open(dst).size, Image.open(dst).mode, f'ir={ir} tl={tl} recond={bool(use_recond and not first)}',
               res.get('response_id', '')[:24], flush=True)
 
 
@@ -1007,6 +1015,15 @@ def cmd_split(c):
     sheet.save(sc / 'overlay.png')
     print('mean iou', round(float(np.mean([r['iou'] for r in rows])), 4), 'min', min(r['iou'] for r in rows),
           'mean cut', round(float(np.mean([r['cut'] for r in rows])), 4))
+    drifted = [
+        r for r in rows
+        if (r.get('dx') is not None and abs(r['dx']) > 25.0)
+        or (r.get('dy') is not None and abs(r['dy']) > 25.0)
+        or r['iou'] < 0.85
+    ]
+    if drifted:
+        summary = ', '.join(f"{r['view']}(iou={r['iou']:.3f},dx={r['dx']},dy={r['dy']})" for r in drifted)
+        print(f"ALIGN_WARN {len(drifted)} tile(s) exceeded alignment thresholds (|dx|,|dy|>25px or iou<0.85): {summary}", flush=True)
 
 
 def _parse_data_args(raw_args):
