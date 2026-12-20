@@ -286,6 +286,25 @@ export interface ReviewBatchNote {
   createdAt: string;
 }
 
+export interface ReviewBatchDefect {
+  id: string;
+  batchId: string;
+  itemName?: string;
+  kind: string;
+  note?: string;
+  status: 'open' | 'resolved';
+  payload?: Record<string, unknown>;
+  overlayRel?: string;
+  beforeRel?: string;
+  targetMaskRel?: string;
+  sampleMaskRel?: string;
+  overlayUrl?: string;
+  beforeUrl?: string;
+  targetMaskUrl?: string;
+  sampleMaskUrl?: string;
+  createdAt: string;
+}
+
 export interface ReviewBatch {
   id: string;
   project?: string;
@@ -298,6 +317,7 @@ export interface ReviewBatch {
   metadata?: Record<string, unknown>;
   items?: ReviewBatchItem[];
   notes?: ReviewBatchNote[];
+  defects?: ReviewBatchDefect[];
   createdAt: string;
   updatedAt: string;
   itemCount?: number;
@@ -306,6 +326,7 @@ export interface ReviewBatch {
   maybeCount?: number;
   markedCount?: number;
   noteCount?: number;
+  defectCount?: number;
   thumbName?: string;
   thumbKind?: string;
 }

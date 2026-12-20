@@ -19,16 +19,17 @@ export function mountSplatAnnotator(hostStage, options = {}) {
 
   const root = document.createElement('div');
   root.className = 'splat-anno-root';
+  root.dataset.tool = state.tool;
   root.innerHTML = `
     <canvas class="splat-anno-canvas"></canvas>
     <div class="splat-anno-cursor hidden"></div>
 
     <div class="splat-anno-hud">
       <div class="segmented" role="group" aria-label="Mark tool">
-        <button class="seg-btn active" data-tool="defect" title="Paint defect region (Red)">● Defect</button>
-        <button class="seg-btn" data-tool="sample" title="Paint clean reference to match (Green)">● Sample</button>
-        <button class="seg-btn" data-tool="erase" title="Erase strokes">Erase</button>
-        <button class="seg-btn" data-tool="orbit" title="Reposition camera">Orbit</button>
+        <button class="seg-btn active" type="button" data-tool="defect" title="Paint defect region (Red)">● Defect</button>
+        <button class="seg-btn" type="button" data-tool="sample" title="Paint clean reference to match (Green)">● Sample</button>
+        <button class="seg-btn" type="button" data-tool="erase" title="Erase strokes">Erase</button>
+        <button class="seg-btn" type="button" data-tool="orbit" title="Reposition camera">Orbit</button>
       </div>
       <label class="splat-anno-size" title="Brush radius ([ / ])">
         <span>Size</span>
@@ -39,6 +40,7 @@ export function mountSplatAnnotator(hostStage, options = {}) {
         <input class="anno-lock-joint" type="checkbox" />
         <span class="anno-joint-label">Joint</span>
       </label>
+      <span class="splat-anno-hit hidden" title="Latest 3D surface pick"></span>
       <button class="btn btn-compact anno-undo" type="button" title="Undo last stroke (Ctrl+Z)">Undo</button>
       <button class="btn btn-compact anno-clear" type="button" title="Clear strokes">Clear</button>
       <button class="btn btn-compact anno-close" type="button" title="Exit Mark Defect (Esc)">✕</button>
@@ -53,6 +55,7 @@ export function mountSplatAnnotator(hostStage, options = {}) {
         <button type="button" class="seg-btn" data-kind="skinning">Skinning</button>
       </div>
       <input class="triage-note-input anno-note" type="text" placeholder="Describe fix… e.g. remove green smear, match green sample" autocomplete="off" />
+      <span class="splat-anno-msg hidden"></span>
       <button class="btn btn-primary anno-save" type="submit">Save Ticket</button>
     </form>
   `;
@@ -68,8 +71,23 @@ export function mountSplatAnnotator(hostStage, options = {}) {
   const jointWrap = q('.splat-anno-joint');
   const jointCheckbox = q('.anno-lock-joint');
   const jointLabel = q('.anno-joint-label');
+  const hitLabel = q('.splat-anno-hit');
+  const msgLabel = q('.splat-anno-msg');
   const noteInput = q('.anno-note');
   const saveBtn = q('.anno-save');
+
+  let msgTimer = null;
+  function notify(msg, isError = false) {
+    showToast?.(msg);
+    if (!msgLabel) return;
+    msgLabel.textContent = msg;
+    msgLabel.classList.remove('hidden');
+    msgLabel.classList.toggle('is-error', isError);
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => {
+      msgLabel.classList.add('hidden');
+    }, 3500);
+  }
 
   function syncCanvasSize() {
     const w = Math.max(1, Math.round(hostStage.clientWidth));
@@ -148,6 +166,7 @@ export function mountSplatAnnotator(hostStage, options = {}) {
 
   function setTool(nextTool) {
     state.tool = nextTool;
+    root.dataset.tool = nextTool;
     root.querySelectorAll('[data-tool]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tool === nextTool);
     });
@@ -181,13 +200,46 @@ export function mountSplatAnnotator(hostStage, options = {}) {
 
   function updatePickedJoint(hit) {
     if (!hit) return;
-    state.pickedJoint = hit;
-    jointWrap.classList.remove('hidden');
-    jointLabel.textContent = `Joint: ${hit.jointName}`;
-    getContext()?.setHighlightedJoint?.(hit.jointIndex);
+    if (typeof hit.jointIndex === 'number' && hit.jointIndex >= 0) {
+      state.pickedJoint = hit;
+      jointWrap.classList.remove('hidden');
+      jointLabel.textContent = `Joint: ${hit.jointName}`;
+      getContext()?.setHighlightedJoint?.(hit.jointIndex);
+    }
+    if (hitLabel) {
+      hitLabel.classList.remove('hidden');
+      if (hit.uv) {
+        hitLabel.textContent = `3D hit (${hit.surface || 'mesh'}) · UV ${hit.uv[0].toFixed(3)}, ${hit.uv[1].toFixed(3)}`;
+      } else if (hit.world) {
+        hitLabel.textContent = `3D hit (${hit.surface || 'mesh'}) · ${hit.world.map((v) => v.toFixed(2)).join(', ')}`;
+      }
+    }
+  }
+
+  function recordAnchorAt(clientX, clientY) {
+    const annoCtx = getContext();
+    if (!annoCtx || (state.tool !== 'defect' && state.tool !== 'sample')) return;
+    const hit = annoCtx.pickJointAtClient?.(clientX, clientY);
+    if (!hit) return;
+    if (state.tool === 'defect') updatePickedJoint(hit);
+    const anchor = {
+      kind: state.tool,
+      world: hit.world,
+      jointIndex: hit.jointIndex,
+      jointName: hit.jointName,
+      radius: Number((state.radius * 0.0025).toFixed(4)),
+    };
+    if (hit.restWorld) anchor.restWorld = hit.restWorld;
+    if (hit.uv) anchor.uv = hit.uv;
+    if (hit.normal) anchor.normal = hit.normal;
+    if (hit.surface) anchor.surface = hit.surface;
+    if (typeof hit.faceIndex === 'number') anchor.faceIndex = hit.faceIndex;
+    if (typeof hit.cardIndex === 'number' && hit.cardIndex >= 0) anchor.cardIndex = hit.cardIndex;
+    state.anchors.push(anchor);
   }
 
   let activeStroke = null;
+  let lastAnchorScreen = null;
 
   canvas.addEventListener('pointerdown', (e) => {
     if (state.tool === 'orbit' || e.button !== 0) return;
@@ -197,22 +249,10 @@ export function mountSplatAnnotator(hostStage, options = {}) {
     const y = e.clientY - rect.top;
     activeStroke = { tool: state.tool, radius: state.radius, points: [[x, y]] };
     state.strokes.push(activeStroke);
+    lastAnchorScreen = [x, y];
     canvas.setPointerCapture(e.pointerId);
 
-    const annoCtx = getContext();
-    if (annoCtx && (state.tool === 'defect' || state.tool === 'sample')) {
-      const hit = annoCtx.pickJointAtClient(e.clientX, e.clientY);
-      if (hit) {
-        if (state.tool === 'defect') updatePickedJoint(hit);
-        state.anchors.push({
-          kind: state.tool,
-          world: hit.world,
-          jointIndex: hit.jointIndex,
-          jointName: hit.jointName,
-          radius: Number((state.radius * 0.0025).toFixed(4)),
-        });
-      }
-    }
+    recordAnchorAt(e.clientX, e.clientY);
     redrawOverlay();
   });
 
@@ -226,11 +266,23 @@ export function mountSplatAnnotator(hostStage, options = {}) {
     const prev = activeStroke.points[activeStroke.points.length - 1];
     if (!prev || Math.hypot(x - prev[0], y - prev[1]) >= 2) {
       activeStroke.points.push([x, y]);
+      if (
+        (state.tool === 'defect' || state.tool === 'sample') &&
+        lastAnchorScreen &&
+        Math.hypot(x - lastAnchorScreen[0], y - lastAnchorScreen[1]) >= 24 &&
+        state.anchors.length < 48
+      ) {
+        lastAnchorScreen = [x, y];
+        recordAnchorAt(e.clientX, e.clientY);
+      }
       redrawOverlay();
     }
   });
 
-  const endStroke = () => { activeStroke = null; };
+  const endStroke = () => {
+    activeStroke = null;
+    lastAnchorScreen = null;
+  };
   canvas.addEventListener('pointerup', endStroke);
   canvas.addEventListener('pointercancel', endStroke);
   canvas.addEventListener('pointerleave', () => cursor.classList.add('hidden'));
@@ -288,7 +340,7 @@ export function mountSplatAnnotator(hostStage, options = {}) {
     const annoCtx = getContext();
     const meta = getAssetMeta();
     if (!annoCtx || !meta) {
-      showToast?.('Splat viewer is not ready yet.');
+      notify('Splat viewer is not ready yet.', true);
       return;
     }
 
@@ -298,7 +350,7 @@ export function mountSplatAnnotator(hostStage, options = {}) {
     const hasSample = hasNonEmptyAlpha(sampleMaskCanvas);
 
     if (!hasDefect && state.anchors.length === 0) {
-      showToast?.('Paint over the defect area in red first.');
+      notify('Paint over the defect area in red first.', true);
       return;
     }
 
@@ -318,12 +370,13 @@ export function mountSplatAnnotator(hostStage, options = {}) {
         member: meta.member || null,
         title: meta.title || meta.id,
         bodyUri: annoCtx.bodyUri || null,
+        coreUri: annoCtx.coreUri || null,
         manifestUri: annoCtx.manifestUri || null,
         kind: state.kind,
         note: noteInput.value.trim(),
         pose: annoCtx.pose,
         camera: annoCtx.camera,
-        anchors: state.anchors.slice(-16),
+        anchors: state.anchors.slice(-48),
         jointFilter: state.pickedJoint
           ? {
               enabled: state.lockJoint,
@@ -355,10 +408,10 @@ export function mountSplatAnnotator(hostStage, options = {}) {
       state.anchors = [];
       noteInput.value = '';
       redrawOverlay();
-      showToast?.(`Saved repair ticket ${ticket?.id || ''}`.trim());
+      notify(`Saved repair ticket ${ticket?.id || ''}`.trim());
       onSaved?.(ticket);
     } catch (err) {
-      showToast?.(`Save failed: ${err.message}`);
+      notify(`Save failed: ${err.message}`, true);
     } finally {
       state.saving = false;
       saveBtn.disabled = false;
@@ -389,6 +442,7 @@ export function mountSplatAnnotator(hostStage, options = {}) {
   return {
     handleKey,
     dispose() {
+      clearTimeout(msgTimer);
       getContext()?.setHighlightedJoint?.(-1);
       ro.disconnect();
       root.remove();

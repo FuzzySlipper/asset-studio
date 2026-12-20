@@ -18,12 +18,30 @@ export class AsSplatViewerElement extends HTMLElement {
   private playing = true;
   private showBones = false;
   private annotator: { dispose(): void } | null = null;
+  private _defectSubmitHandler: ((ticket: Record<string, unknown>) => unknown | Promise<unknown>) | null = null;
+
+  /** Optional async handler set by host apps (e.g. FeedReviewView) so Save Ticket awaits persistence. */
+  get defectSubmitHandler(): ((ticket: Record<string, unknown>) => unknown | Promise<unknown>) | null {
+    return this._defectSubmitHandler;
+  }
+
+  set defectSubmitHandler(fn: ((ticket: Record<string, unknown>) => unknown | Promise<unknown>) | null) {
+    this._defectSubmitHandler = typeof fn === 'function' ? fn : null;
+  }
 
   get viewport(): SplatViewerHandle | null {
     return this.handle;
   }
 
   connectedCallback(): void {
+    // Preserve defectSubmitHandler if a host framework assigned it before customElements.define upgraded this node.
+    if (Object.prototype.hasOwnProperty.call(this, 'defectSubmitHandler')) {
+      const pre = (this as unknown as Record<string, unknown>).defectSubmitHandler;
+      delete (this as unknown as Record<string, unknown>).defectSubmitHandler;
+      if (typeof pre === 'function') {
+        this._defectSubmitHandler = pre as (ticket: Record<string, unknown>) => unknown | Promise<unknown>;
+      }
+    }
     if (this.stageEl) return;
     this.classList.add('as-splat-host');
     const title = this.getAttribute('title') || 'Splat Viewer';
@@ -83,8 +101,7 @@ export class AsSplatViewerElement extends HTMLElement {
         markBtn.classList.remove('active');
         return;
       }
-      markBtn.classList.add('active');
-      this.annotator =
+      const opened =
         this.handle?.openAnnotator({
           onClose: () => {
             this.annotator = null;
@@ -95,6 +112,10 @@ export class AsSplatViewerElement extends HTMLElement {
             markBtn.classList.remove('active');
           },
         }) ?? null;
+      if (opened) {
+        this.annotator = opened;
+        markBtn.classList.add('active');
+      }
     });
   }
 
@@ -121,8 +142,30 @@ export class AsSplatViewerElement extends HTMLElement {
         id: this.getAttribute('asset-id') || 'character',
         title: this.getAttribute('title') || undefined,
       },
-      onDefectSubmit: (ticket) => {
+      onDefectSubmit: async (ticket) => {
+        if (this._defectSubmitHandler) {
+          const saved = await this._defectSubmitHandler(ticket);
+          dispatchStudioEvent(this, 'as:defect-mark', saved && typeof saved === 'object' ? saved : ticket);
+          return saved;
+        }
+        const endpoint = this.getAttribute('tickets-endpoint');
+        if (endpoint) {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(ticket),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+          const saved = data?.defect ?? data?.ticket ?? data ?? ticket;
+          dispatchStudioEvent(this, 'as:defect-mark', saved);
+          return saved;
+        }
         dispatchStudioEvent(this, 'as:defect-mark', ticket);
+        return ticket;
+      },
+      onToast: (message) => {
+        dispatchStudioEvent(this, 'as:toast', { message });
       },
       onReady: (info) => {
         if (this.clipEl) {

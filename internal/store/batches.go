@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -28,10 +29,44 @@ type ReviewBatch struct {
 	Status      string            `json:"status"` // open | approved | needs-fix | archived
 	SourceDir   string            `json:"sourceDir,omitempty"`
 	Metadata    map[string]any    `json:"metadata,omitempty"`
-	Items       []ReviewBatchItem `json:"items,omitempty"`
-	Notes       []ReviewBatchNote `json:"notes,omitempty"`
-	CreatedAt   string            `json:"createdAt"`
-	UpdatedAt   string            `json:"updatedAt"`
+	Items       []ReviewBatchItem   `json:"items,omitempty"`
+	Notes       []ReviewBatchNote   `json:"notes,omitempty"`
+	Defects     []ReviewBatchDefect `json:"defects,omitempty"`
+	CreatedAt   string              `json:"createdAt"`
+	UpdatedAt   string              `json:"updatedAt"`
+}
+
+// ReviewBatchDefect is a 3D/2D spatial defect ticket saved against an item in a ReviewBatch
+// (carrying camera pose, animation clip/time, 3D/UV raycast anchors, and saved PNG overlays/masks).
+type ReviewBatchDefect struct {
+	ID            string         `json:"id"`
+	BatchID       string         `json:"batchId"`
+	ItemName      string         `json:"itemName,omitempty"`
+	Kind          string         `json:"kind"`
+	Note          string         `json:"note,omitempty"`
+	Status        string         `json:"status"` // open | resolved
+	Payload       map[string]any `json:"payload,omitempty"`
+	OverlayRel    string         `json:"overlayRel,omitempty"`
+	BeforeRel     string         `json:"beforeRel,omitempty"`
+	TargetMaskRel string         `json:"targetMaskRel,omitempty"`
+	SampleMaskRel string         `json:"sampleMaskRel,omitempty"`
+	OverlayURL    string         `json:"overlayUrl,omitempty"`
+	BeforeURL     string         `json:"beforeUrl,omitempty"`
+	TargetMaskURL string         `json:"targetMaskUrl,omitempty"`
+	SampleMaskURL string         `json:"sampleMaskUrl,omitempty"`
+	CreatedAt     string         `json:"createdAt"`
+}
+
+// CreateBatchDefectInput describes a new 3D defect ticket submitted on a review batch item.
+type CreateBatchDefectInput struct {
+	ItemName      string
+	Kind          string
+	Note          string
+	Payload       map[string]any
+	OverlayPNG    string
+	BeforePNG     string
+	TargetMaskPNG string
+	SampleMaskPNG string
 }
 
 // ReviewBatchNote is a structured timestamped review note (e.g. for audio comparisons).
@@ -85,6 +120,7 @@ type ReviewBatchSummary struct {
 	MaybeCount  int    `json:"maybeCount"`
 	MarkedCount int    `json:"markedCount"`
 	NoteCount   int    `json:"noteCount,omitempty"`
+	DefectCount int    `json:"defectCount,omitempty"`
 	ThumbName   string `json:"thumbName,omitempty"`
 	ThumbKind   string `json:"thumbKind,omitempty"`
 }
@@ -173,6 +209,22 @@ CREATE TABLE IF NOT EXISTS review_batch_notes (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_batch_notes_batch ON review_batch_notes(batch_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS review_batch_defects (
+	id TEXT PRIMARY KEY,
+	batch_id TEXT NOT NULL REFERENCES review_batches(id) ON DELETE CASCADE,
+	item_name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT 'color_smear',
+	note TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'open',
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	overlay_rel TEXT NOT NULL DEFAULT '',
+	before_rel TEXT NOT NULL DEFAULT '',
+	target_mask_rel TEXT NOT NULL DEFAULT '',
+	sample_mask_rel TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_batch_defects_batch ON review_batch_defects(batch_id, created_at ASC);
 `
 	_, err := b.db.Exec(ddl)
 	if err != nil {
@@ -575,6 +627,9 @@ func (b *BatchStore) ListBatches(project, kind string, limit int) ([]ReviewBatch
 		var noteCount int
 		_ = b.db.QueryRow(`SELECT COUNT(*) FROM review_batch_notes WHERE batch_id = ?`, out[i].ID).Scan(&noteCount)
 		out[i].NoteCount = noteCount
+		var defectCount int
+		_ = b.db.QueryRow(`SELECT COUNT(*) FROM review_batch_defects WHERE batch_id = ? AND status = 'open'`, out[i].ID).Scan(&defectCount)
+		out[i].DefectCount = defectCount
 	}
 	return out, nil
 }
@@ -627,6 +682,11 @@ func (b *BatchStore) GetBatch(id string) (*ReviewBatch, error) {
 		return nil, err
 	}
 	rb.Notes = notes
+	defects, err := b.ListBatchDefects(id)
+	if err != nil {
+		return nil, err
+	}
+	rb.Defects = defects
 	return &rb, nil
 }
 
@@ -712,6 +772,168 @@ func (b *BatchStore) DeleteBatchNote(batchID, noteID string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
+	return nil
+}
+
+func decodeDataURLPNG(raw string) ([]byte, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false
+	}
+	if idx := strings.Index(s, ","); idx >= 0 && strings.HasPrefix(s[:idx], "data:") {
+		s = s[idx+1:]
+	}
+	data, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	return data, true
+}
+
+// ListBatchDefects returns all 3D/2D defect tickets attached to a review batch.
+func (b *BatchStore) ListBatchDefects(batchID string) ([]ReviewBatchDefect, error) {
+	rows, err := b.db.Query(`
+		SELECT id, batch_id, item_name, kind, note, status, payload_json, overlay_rel, before_rel, target_mask_rel, sample_mask_rel, created_at
+		FROM review_batch_defects
+		WHERE batch_id = ?
+		ORDER BY created_at ASC, id ASC
+	`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ReviewBatchDefect, 0)
+	for rows.Next() {
+		var d ReviewBatchDefect
+		var payloadJSON string
+		if err := rows.Scan(
+			&d.ID, &d.BatchID, &d.ItemName, &d.Kind, &d.Note, &d.Status,
+			&payloadJSON, &d.OverlayRel, &d.BeforeRel, &d.TargetMaskRel, &d.SampleMaskRel, &d.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if payloadJSON != "" && payloadJSON != "{}" {
+			_ = json.Unmarshal([]byte(payloadJSON), &d.Payload)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// AddBatchDefect persists a 3D/2D defect ticket and saves any PNG masks/overlays under <mediaDir>/<batchId>/defects/<id>/.
+func (b *BatchStore) AddBatchDefect(batchID string, in CreateBatchDefectInput) (*ReviewBatchDefect, error) {
+	var exists int
+	if err := b.db.QueryRow(`SELECT 1 FROM review_batches WHERE id = ?`, batchID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	id := newBatchID("df")
+	now := time.Now().UTC().Format(time.RFC3339)
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = "color_smear"
+	}
+	itemName := strings.TrimSpace(in.ItemName)
+	note := strings.TrimSpace(in.Note)
+
+	defectDir := filepath.Join(b.mediaDir, batchID, "defects", id)
+	savePNG := func(raw, filename string) string {
+		data, ok := decodeDataURLPNG(raw)
+		if !ok {
+			return ""
+		}
+		if err := os.MkdirAll(defectDir, 0o755); err != nil {
+			return ""
+		}
+		dst := filepath.Join(defectDir, filename)
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return ""
+		}
+		return filepath.ToSlash(filepath.Join("defects", id, filename))
+	}
+
+	overlayRel := savePNG(in.OverlayPNG, "overlay.png")
+	beforeRel := savePNG(in.BeforePNG, "before.png")
+	targetMaskRel := savePNG(in.TargetMaskPNG, "target_mask.png")
+	sampleMaskRel := savePNG(in.SampleMaskPNG, "sample_mask.png")
+
+	cleanPayload := make(map[string]any, len(in.Payload))
+	for k, v := range in.Payload {
+		switch k {
+		case "overlayPng", "beforePng", "targetMaskPng", "sampleMaskPng":
+			continue
+		default:
+			cleanPayload[k] = v
+		}
+	}
+	payloadBytes, err := json.Marshal(cleanPayload)
+	if err != nil {
+		payloadBytes = []byte("{}")
+	}
+
+	if _, err := b.db.Exec(`
+		INSERT INTO review_batch_defects (
+			id, batch_id, item_name, kind, note, status, payload_json,
+			overlay_rel, before_rel, target_mask_rel, sample_mask_rel, created_at
+		) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
+	`, id, batchID, itemName, kind, note, string(payloadBytes), overlayRel, beforeRel, targetMaskRel, sampleMaskRel, now); err != nil {
+		return nil, err
+	}
+	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
+
+	defect := &ReviewBatchDefect{
+		ID:            id,
+		BatchID:       batchID,
+		ItemName:      itemName,
+		Kind:          kind,
+		Note:          note,
+		Status:        "open",
+		Payload:       cleanPayload,
+		OverlayRel:    overlayRel,
+		BeforeRel:     beforeRel,
+		TargetMaskRel: targetMaskRel,
+		SampleMaskRel: sampleMaskRel,
+		CreatedAt:     now,
+	}
+	// Write a self-contained ticket.json beside the saved PNGs so offline scripts can read everything directly from disk.
+	if err := os.MkdirAll(defectDir, 0o755); err == nil {
+		if rawTicket, mErr := json.MarshalIndent(defect, "", "  "); mErr == nil {
+			_ = os.WriteFile(filepath.Join(defectDir, "ticket.json"), rawTicket, 0o644)
+		}
+	}
+	return defect, nil
+}
+
+// UpdateBatchDefectStatus updates a defect ticket's status (open | resolved).
+func (b *BatchStore) UpdateBatchDefectStatus(batchID, defectID, status string) error {
+	switch status {
+	case "open", "resolved":
+	default:
+		return fmt.Errorf("%w: invalid defect status %q", ErrInvalid, status)
+	}
+	res, err := b.db.Exec(`UPDATE review_batch_defects SET status = ? WHERE batch_id = ? AND id = ?`, status, batchID, defectID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
+	return nil
+}
+
+// DeleteBatchDefect removes a defect ticket and its saved PNG directory from a batch.
+func (b *BatchStore) DeleteBatchDefect(batchID, defectID string) error {
+	res, err := b.db.Exec(`DELETE FROM review_batch_defects WHERE batch_id = ? AND id = ?`, batchID, defectID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	_ = os.RemoveAll(filepath.Join(b.mediaDir, batchID, "defects", defectID))
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, _ = b.db.Exec(`UPDATE review_batches SET updated_at = ? WHERE id = ?`, now, batchID)
 	return nil

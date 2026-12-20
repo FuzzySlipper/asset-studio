@@ -19,11 +19,13 @@ import {
   NoColorSpace,
   NormalBlending,
   PerspectiveCamera,
+  Raycaster,
   Scene,
   ShaderMaterial,
   SkeletonHelper,
   SRGBColorSpace,
   TextureLoader,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from 'three';
@@ -160,6 +162,7 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
 
   let ready = false;
   let disposed = false;
+  let loadedSource = null;
   let bbData = null;
   let bbMesh = null;
   let bbGeometry = null;
@@ -595,6 +598,7 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     try {
       const source = await loadBillboardSource(asset, member, url, abort.signal);
       if (disposed || abort.signal.aborted) return;
+      loadedSource = source;
 
       const [binResp, atlasTex, coreGltf] = await Promise.all([
         fetch(source.body, { signal: abort.signal }).then((r) => {
@@ -788,21 +792,292 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     }
   }
 
+  const raycaster = new Raycaster();
+  const rayNdc = new Vector2();
+  const tmpPtA = new Vector3();
+  const tmpPtB = new Vector3();
+  const tmpPtC = new Vector3();
+  const tmpRest = new Vector3();
+  const tmpNorm = new Vector3();
+  const tmpBonePos = new Vector3();
+
+  function capturePng() {
+    if (!ready || disposed) return null;
+    sortCardsIfNeeded(false);
+    renderer.render(scene, camera);
+    try {
+      return canvas.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveMeshHitJoint(meshObj, vertIdx) {
+    if (!meshObj?.isSkinnedMesh || !meshObj.skeleton?.bones?.length) {
+      return { jointIndex: -1, jointName: 'root' };
+    }
+    const skinIndex = meshObj.geometry?.attributes?.skinIndex;
+    const skinWeight = meshObj.geometry?.attributes?.skinWeight;
+    if (skinIndex && skinWeight && vertIdx >= 0 && vertIdx < skinIndex.count) {
+      let bestBone = -1;
+      let bestWeight = -1;
+      const comps = [
+        [skinIndex.getX(vertIdx), skinWeight.getX(vertIdx)],
+        [skinIndex.getY(vertIdx), skinWeight.getY(vertIdx)],
+        [skinIndex.getZ(vertIdx), skinWeight.getZ(vertIdx)],
+        [skinIndex.getW(vertIdx), skinWeight.getW(vertIdx)],
+      ];
+      for (const [bIdx, w] of comps) {
+        if (w > bestWeight) {
+          bestWeight = w;
+          bestBone = Math.round(bIdx);
+        }
+      }
+      if (bestBone >= 0 && bestBone < meshObj.skeleton.bones.length) {
+        const b = meshObj.skeleton.bones[bestBone];
+        return { jointIndex: bestBone, jointName: b?.name || `joint-${bestBone}` };
+      }
+    }
+    return { jointIndex: 0, jointName: meshObj.skeleton.bones[0]?.name || 'joint-0' };
+  }
+
+  function pickJointAtClient(clientX, clientY) {
+    if (!ready || disposed) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+    rayNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    camera.updateMatrixWorld(true);
+    rootGroup.updateMatrixWorld(true);
+    if (skinnedMesh) skinnedMesh.skeleton.update();
+    raycaster.setFromCamera(rayNdc, camera);
+
+    // 1. Exact raycast against visible core 3D mesh (supports SkinnedMesh posed hit + UV + rest coords)
+    if (showCore && coreMeshes.length > 0) {
+      const hits = raycaster.intersectObjects(coreMeshes, false);
+      if (hits.length > 0) {
+        const hit = hits[0];
+        const obj = hit.object;
+        const geom = obj.geometry;
+        const posAttr = geom?.attributes?.position;
+        let restWorld = null;
+        if (posAttr && hit.face) {
+          tmpPtA.fromBufferAttribute(posAttr, hit.face.a);
+          tmpPtB.fromBufferAttribute(posAttr, hit.face.b);
+          tmpPtC.fromBufferAttribute(posAttr, hit.face.c);
+          if (hit.barycoord) {
+            tmpRest
+              .set(0, 0, 0)
+              .addScaledVector(tmpPtA, hit.barycoord.x)
+              .addScaledVector(tmpPtB, hit.barycoord.y)
+              .addScaledVector(tmpPtC, hit.barycoord.z);
+          } else {
+            tmpRest.copy(tmpPtA);
+          }
+          tmpRest.applyMatrix4(obj.matrixWorld);
+          restWorld = [
+            Number(tmpRest.x.toFixed(5)),
+            Number(tmpRest.y.toFixed(5)),
+            Number(tmpRest.z.toFixed(5)),
+          ];
+        }
+        let normal = null;
+        if (hit.face?.normal) {
+          tmpNorm.copy(hit.face.normal).transformDirection(obj.matrixWorld).normalize();
+          normal = [
+            Number(tmpNorm.x.toFixed(5)),
+            Number(tmpNorm.y.toFixed(5)),
+            Number(tmpNorm.z.toFixed(5)),
+          ];
+        }
+        const uv = hit.uv
+          ? [Number(hit.uv.x.toFixed(6)), Number(hit.uv.y.toFixed(6))]
+          : null;
+        const joint = resolveMeshHitJoint(obj, hit.face?.a ?? -1);
+        return {
+          surface: 'core',
+          world: [
+            Number(hit.point.x.toFixed(5)),
+            Number(hit.point.y.toFixed(5)),
+            Number(hit.point.z.toFixed(5)),
+          ],
+          restWorld: restWorld || [
+            Number(hit.point.x.toFixed(5)),
+            Number(hit.point.y.toFixed(5)),
+            Number(hit.point.z.toFixed(5)),
+          ],
+          normal,
+          uv,
+          faceIndex: typeof hit.faceIndex === 'number' ? hit.faceIndex : null,
+          jointIndex: joint.jointIndex,
+          jointName: joint.jointName,
+          dist: Number(hit.distance.toFixed(5)),
+        };
+      }
+    }
+
+    // 2. Fallback: raycast against visible billboard accent cards
+    if (showCards && bbMesh && bbGeometry && bbData) {
+      bbGeometry.computeBoundingSphere();
+      const bbHits = raycaster.intersectObject(bbMesh, false);
+      if (bbHits.length > 0) {
+        const hit = bbHits[0];
+        const sortedQuad = typeof hit.faceIndex === 'number' ? Math.floor(hit.faceIndex / 2) : -1;
+        const cardIndex =
+          sortedQuad >= 0 && sortOrder && sortedQuad < sortOrder.length ? sortOrder[sortedQuad] : -1;
+        let jointIndex = -1;
+        let jointName = 'cards';
+        if (cardIndex >= 0 && bbData.hasSkinning && bbData.bones && bbData.weights) {
+          const o4 = cardIndex * 4;
+          let bestW = -1;
+          let bestBbJoint = -1;
+          for (let k = 0; k < 4; k++) {
+            const w = bbData.weights[o4 + k];
+            if (w > bestW) {
+              bestW = w;
+              bestBbJoint = bbData.bones[o4 + k];
+            }
+          }
+          if (bestBbJoint >= 0) {
+            const skelIdx = bbJointToSkelBone ? bbJointToSkelBone[bestBbJoint] : bestBbJoint;
+            jointIndex = skelIdx >= 0 ? skelIdx : bestBbJoint;
+            jointName =
+              skinnedMesh?.skeleton?.bones?.[skelIdx]?.name ||
+              bbData.jointNames?.[bestBbJoint] ||
+              `joint-${jointIndex}`;
+          }
+        }
+        return {
+          surface: 'billboard',
+          cardIndex,
+          world: [
+            Number(hit.point.x.toFixed(5)),
+            Number(hit.point.y.toFixed(5)),
+            Number(hit.point.z.toFixed(5)),
+          ],
+          jointIndex,
+          jointName,
+          dist: Number(hit.distance.toFixed(5)),
+        };
+      }
+    }
+
+    // 3. Last resort: nearest skeleton bone along the ray (matches splat-preview.js behavior)
+    if (skinnedMesh?.skeleton?.bones?.length) {
+      let best = null;
+      const skelBones = skinnedMesh.skeleton.bones;
+      for (let i = 0; i < skelBones.length; i++) {
+        skelBones[i].getWorldPosition(tmpBonePos);
+        const dist = raycaster.ray.distanceToPoint(tmpBonePos);
+        if (!best || dist < best.dist) {
+          best = {
+            surface: 'bone',
+            jointIndex: i,
+            jointName: skelBones[i].name || `joint-${i}`,
+            world: [
+              Number(tmpBonePos.x.toFixed(5)),
+              Number(tmpBonePos.y.toFixed(5)),
+              Number(tmpBonePos.z.toFixed(5)),
+            ],
+            dist: Number(dist.toFixed(5)),
+          };
+        }
+      }
+      if (best && best.dist <= 0.45) return best;
+    }
+
+    return null;
+  }
+
+  function getAnnotationContext() {
+    if (!ready || disposed) return null;
+    const descriptor = asset?.artifacts?.find?.(
+      (m) =>
+        m.mediaType === 'application/vnd.viggle.splat-character+json' ||
+        String(m.uri || '').toLowerCase().endsWith('.bbsplat.json'),
+    );
+    const clipDuration = activeAction?.getClip?.()?.duration || 0;
+    const clipTime = activeAction ? Number(activeAction.time.toFixed(5)) : 0;
+    const clipFrac =
+      activeClipId !== 'rest' && clipDuration > 0
+        ? Number((((clipTime % clipDuration) + clipDuration) % clipDuration / clipDuration).toFixed(6))
+        : 0;
+    return {
+      stage,
+      canvas,
+      bodyUri: loadedSource?.body ?? null,
+      coreUri: loadedSource?.core ?? null,
+      manifestUri: descriptor ? url(descriptor.uri) : (loadedSource?.body ?? null),
+      pose: {
+        clip: activeClipId,
+        playing,
+        time: clipTime,
+        pose: clipFrac,
+        boneNames: skinnedMesh?.skeleton?.bones?.map((b) => b.name) ?? bbData?.jointNames ?? null,
+      },
+      camera: {
+        position: [
+          Number(camera.position.x.toFixed(5)),
+          Number(camera.position.y.toFixed(5)),
+          Number(camera.position.z.toFixed(5)),
+        ],
+        target: [
+          Number(controls.target.x.toFixed(5)),
+          Number(controls.target.y.toFixed(5)),
+          Number(controls.target.z.toFixed(5)),
+        ],
+        fov: FOV,
+        viewportWidth: Math.max(1, Math.round(stage.clientWidth)),
+        viewportHeight: Math.max(1, Math.round(stage.clientHeight)),
+      },
+      pause() {
+        setPlaying(false);
+        redraw();
+        onChange?.();
+      },
+      pickJointAtClient,
+      setHighlightedJoint() {},
+      capturePng,
+    };
+  }
+
   async function restoreTicketView(ticket) {
     if (!ready || !ticket) return;
+    if (ticket.pose?.clip && mixer && skinnedMesh) {
+      const targetClip = String(ticket.pose.clip);
+      if (targetClip === 'rest' || actionsById.has(targetClip)) {
+        setClip(targetClip);
+        if (targetClip !== 'rest' && activeAction) {
+          const dur = activeAction.getClip?.()?.duration || 0;
+          const t =
+            typeof ticket.pose.time === 'number'
+              ? ticket.pose.time
+              : typeof ticket.pose.pose === 'number' && dur > 0
+                ? ticket.pose.pose * dur
+                : 0;
+          activeAction.time = dur > 0 ? Math.max(0, Math.min(dur - 0.001, t)) : Math.max(0, t);
+          mixer.update(0);
+          updateSkinnedBillboards();
+        }
+        setPlaying(false);
+      }
+    }
     if (ticket.camera?.position?.length === 3 && ticket.camera?.target?.length === 3) {
       camera.position.set(...ticket.camera.position);
       controls.target.set(...ticket.camera.target);
       controls.update();
       sortCardsIfNeeded(true);
       redraw();
+      onLink?.();
     }
   }
 
   return {
     view,
     handle,
-    getAnnotationContext: () => null,
+    getAnnotationContext,
     restoreTicketView,
     setShowBones,
     getShowBones: () => showBones,

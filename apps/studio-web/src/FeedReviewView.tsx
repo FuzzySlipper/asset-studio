@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { apiJson, type ReviewBatch, type ReviewBatchItem } from './api.js';
+import type { AsSplatViewerElement } from '@asset-studio/viewer-splat';
+import { apiJson, type ReviewBatch, type ReviewBatchDefect, type ReviewBatchItem } from './api.js';
 import { isAudioReviewBatch, MusicReviewWorkspace } from './MusicReviewWorkspace.js';
 
 function batchMediaUrl(batchId: string, name: string): string {
@@ -46,8 +47,10 @@ export function FeedReviewView({
   const [viewMode, setViewMode] = useState<'single' | 'side_by_side' | 'swipe'>('single');
   const [noteDraft, setNoteDraft] = useState<string>('');
   const [notePopoverOpen, setNotePopoverOpen] = useState<boolean>(false);
+  const [defectLightbox, setDefectLightbox] = useState<ReviewBatchDefect | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const itemRowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const splatViewerRef = useRef<AsSplatViewerElement | null>(null);
 
   const loadList = async () => {
     setLoading(true);
@@ -112,27 +115,29 @@ export function FeedReviewView({
     }
   }, [activeItem?.name, activeItem?.batchId]);
 
-  // Close full batch-note popover on Escape
+  // Close full batch-note popover or defect lightbox on Escape
   useEffect(() => {
-    if (!notePopoverOpen) return;
+    if (!notePopoverOpen && !defectLightbox) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         setNotePopoverOpen(false);
+        setDefectLightbox(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notePopoverOpen]);
+  }, [notePopoverOpen, defectLightbox]);
 
   // Keyboard shortcuts: 1/2/3 -> Good/Maybe/Bad, Arrow keys -> prev/next batch item
   useEffect(() => {
-    if (!activeBatch || !activeItem || notePopoverOpen || activeIsAudioReview) return;
+    if (!activeBatch || !activeItem || notePopoverOpen || defectLightbox || activeIsAudioReview) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement | null;
       const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return;
+      if (splatViewerRef.current?.querySelector('.splat-anno-root')) return;
 
       if (e.key === '1' || e.key === '2' || e.key === '3') {
         e.preventDefault();
@@ -191,6 +196,126 @@ export function FeedReviewView({
     } catch (e) {
       onToast(`Status update failed: ${e instanceof Error ? e.message : String(e)}`);
     }
+  };
+
+  // Wire 3D splat defect ticket persistence and toast forwarding for the active Feed splat viewer
+  useEffect(() => {
+    const el = splatViewerRef.current;
+    if (!el || !activeBatch || !activeItem || activeItem.mediaKind !== 'splat') return;
+    const batchId = activeBatch.id;
+    const itemName = activeItem.name;
+
+    el.defectSubmitHandler = async (ticket: Record<string, unknown>) => {
+      const res = await apiJson<{ ok: boolean; defect: ReviewBatchDefect }>(
+        `/api/v1/review-batches/${encodeURIComponent(batchId)}/defects`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...ticket,
+            itemName,
+          }),
+        },
+      );
+      const saved = res.defect;
+      if (saved) {
+        setActiveBatch((prev) =>
+          prev && prev.id === batchId
+            ? { ...prev, defects: [...(prev.defects ?? []), saved] }
+            : prev,
+        );
+        void loadList();
+        onToast(`Saved 3D defect ${saved.id}`);
+      }
+      return saved ?? ticket;
+    };
+
+    const onViewerToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) onToast(detail.message);
+    };
+    el.addEventListener('as:toast', onViewerToast);
+    return () => {
+      el.defectSubmitHandler = null;
+      el.removeEventListener('as:toast', onViewerToast);
+    };
+  }, [activeBatch?.id, activeItem?.name, activeItem?.mediaKind]);
+
+  const toggleDefectStatus = async (defect: ReviewBatchDefect) => {
+    const nextStatus = defect.status === 'resolved' ? 'open' : 'resolved';
+    try {
+      await apiJson(
+        `/api/v1/review-batches/${encodeURIComponent(defect.batchId)}/defects/${encodeURIComponent(defect.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status: nextStatus }),
+        },
+      );
+      setActiveBatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              defects: (prev.defects ?? []).map((d) =>
+                d.id === defect.id ? { ...d, status: nextStatus } : d,
+              ),
+            }
+          : prev,
+      );
+      void loadList();
+      onToast(`Defect ${defect.id} marked ${nextStatus}`);
+    } catch (e) {
+      onToast(`Update defect failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const deleteDefect = async (defect: ReviewBatchDefect) => {
+    try {
+      await apiJson(
+        `/api/v1/review-batches/${encodeURIComponent(defect.batchId)}/defects/${encodeURIComponent(defect.id)}`,
+        { method: 'DELETE' },
+      );
+      setActiveBatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              defects: (prev.defects ?? []).filter((d) => d.id !== defect.id),
+            }
+          : prev,
+      );
+      if (defectLightbox?.id === defect.id) setDefectLightbox(null);
+      void loadList();
+      onToast(`Deleted defect ${defect.id}`);
+    } catch (e) {
+      onToast(`Delete defect failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const restoreDefectView = (defect: ReviewBatchDefect) => {
+    if (defect.itemName && activeItem?.name !== defect.itemName) {
+      setActiveItemName(defect.itemName);
+      setTimeout(() => {
+        if (defect.payload) void splatViewerRef.current?.viewport?.restoreTicketView?.(defect.payload);
+      }, 350);
+      return;
+    }
+    if (defect.payload) {
+      void splatViewerRef.current?.viewport?.restoreTicketView?.(defect.payload);
+    }
+  };
+
+  const formatDefectMeta = (d: ReviewBatchDefect): string => {
+    const anchors = Array.isArray(d.payload?.anchors)
+      ? (d.payload?.anchors as Array<{ uv?: [number, number]; jointName?: string; surface?: string; kind?: string }>)
+      : [];
+    const primary = anchors.find((a) => a.kind === 'defect') ?? anchors[0];
+    const parts: string[] = [];
+    if (primary?.jointName) parts.push(primary.jointName);
+    if (primary?.uv && primary.uv.length === 2) {
+      parts.push(`UV ${primary.uv[0].toFixed(3)},${primary.uv[1].toFixed(3)}`);
+    } else if (primary?.surface) {
+      parts.push(primary.surface);
+    }
+    if (anchors.length > 0) parts.push(`${anchors.length}pt`);
+    return parts.join(' · ');
   };
 
   const batchDescription = (activeBatch?.description ?? '').trim();
@@ -273,6 +398,7 @@ export function FeedReviewView({
                       {(b.goodCount ?? 0) > 0 ? ` · ✓${b.goodCount}` : ''}
                       {(b.badCount ?? 0) > 0 ? ` · !${b.badCount}` : ''}
                       {(b.noteCount ?? 0) > 0 ? ` · 💬${b.noteCount}` : ''}
+                      {(b.defectCount ?? 0) > 0 ? ` · 🚩${b.defectCount}` : ''}
                     </div>
                   </span>
                 </button>
@@ -343,9 +469,12 @@ export function FeedReviewView({
               <div class="as-stage-viewport">
                 {activeItem!.mediaKind === 'splat' ? (
                   <as-splat-viewer
+                    ref={splatViewerRef as never}
                     key={`${activeBatch.id}/${activeItem!.name}`}
                     manifest={batchMediaUrl(activeBatch.id, activeItem!.name)}
                     title={activeItem!.name}
+                    asset-id={`${activeBatch.id}/${activeItem!.name}`}
+                    tickets-endpoint={`/api/v1/review-batches/${encodeURIComponent(activeBatch.id)}/defects`}
                   ></as-splat-viewer>
                 ) : activeItem!.mediaKind === 'mesh' ? (
                   <as-mesh-viewer
@@ -458,6 +587,94 @@ export function FeedReviewView({
                 Save Item Note
               </button>
 
+              {(activeItem.mediaKind === 'splat' || (activeBatch.defects?.length ?? 0) > 0) && (() => {
+                const itemDefects = (activeBatch.defects ?? []).filter(
+                  (d) => !d.itemName || d.itemName === activeItem.name,
+                );
+                const otherDefectsCount = (activeBatch.defects?.length ?? 0) - itemDefects.length;
+                return (
+                  <div class="as-defect-section">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                      <h3>3D Defect Tickets ({itemDefects.length})</h3>
+                      {activeItem.mediaKind === 'splat' && (
+                        <button
+                          type="button"
+                          class="as-btn as-btn-sm"
+                          onClick={() => {
+                            const btn = splatViewerRef.current?.querySelector<HTMLButtonElement>('[data-act="mark"]');
+                            btn?.click();
+                          }}
+                          title="Paint red defect & green sample strokes directly on the 3D character"
+                        >
+                          🎯 Mark Defect
+                        </button>
+                      )}
+                    </div>
+                    {itemDefects.length === 0 ? (
+                      <div class="as-muted" style="font-size:11px;line-height:1.4">
+                        Click <strong>Mark Defect</strong> to orbit, paint red defect / green sample strokes, and save exact 3D + UV repair tickets.
+                        {otherDefectsCount > 0 ? ` (${otherDefectsCount} on other items)` : ''}
+                      </div>
+                    ) : (
+                      <div class="as-defect-list">
+                        {itemDefects.map((d) => {
+                          const meta = formatDefectMeta(d);
+                          return (
+                            <div key={d.id} class={`as-defect-card ${d.status === 'resolved' ? 'is-resolved' : ''}`}>
+                              {d.overlayUrl && (
+                                <button
+                                  type="button"
+                                  class="as-defect-thumb"
+                                  onClick={() => setDefectLightbox(d)}
+                                  title="Inspect marked overlay screenshot"
+                                >
+                                  <img src={d.overlayUrl} alt={d.note || d.kind} loading="lazy" />
+                                </button>
+                              )}
+                              <div class="as-defect-body">
+                                <div class="as-defect-head">
+                                  <span class="as-pill as-pill-err" style="font-size:10px">{d.kind}</span>
+                                  <span class={`as-pill ${d.status === 'resolved' ? 'as-pill-ok' : 'as-pill-muted'}`} style="font-size:10px">
+                                    {d.status}
+                                  </span>
+                                </div>
+                                {d.note && <div class="as-defect-note">{d.note}</div>}
+                                {meta && <div class="as-muted as-mono" style="font-size:10px">{meta}</div>}
+                                <div class="as-defect-actions">
+                                  <button
+                                    type="button"
+                                    class="as-btn as-btn-sm"
+                                    onClick={() => restoreDefectView(d)}
+                                    title="Snap 3D camera & pose back to this defect view"
+                                  >
+                                    🎯 View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="as-btn as-btn-sm"
+                                    onClick={() => void toggleDefectStatus(d)}
+                                  >
+                                    {d.status === 'resolved' ? '↺ Reopen' : '✓ Resolve'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="as-btn as-btn-sm"
+                                    onClick={() => void deleteDefect(d)}
+                                    title="Delete ticket"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {viewMode !== 'single' && items.filter((i) => i.mediaKind === 'image').length > 1 && (
                 <label class="as-fx-row">
                   <span>Compare B</span>
@@ -516,6 +733,42 @@ export function FeedReviewView({
         </aside>
         )}
       </div>
+
+      {defectLightbox && (
+        <div
+          class="as-note-popover-bg"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Defect ticket ${defectLightbox.id}`}
+          onClick={() => setDefectLightbox(null)}
+        >
+          <div class="as-note-popover" onClick={(e) => e.stopPropagation()} style="max-width:960px">
+            <div class="as-note-popover-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong>Defect {defectLightbox.id}</strong>
+                <span class="as-pill as-pill-err">{defectLightbox.kind}</span>
+                {defectLightbox.itemName && <span class="as-pill as-pill-muted as-mono">{defectLightbox.itemName}</span>}
+              </div>
+              <button type="button" class="as-btn as-btn-sm" onClick={() => setDefectLightbox(null)}>
+                ✕ Close
+              </button>
+            </div>
+            <div class="as-note-popover-body" style="display:flex;flex-direction:column;gap:10px">
+              {defectLightbox.note && <div>{defectLightbox.note}</div>}
+              {defectLightbox.overlayUrl && (
+                <img
+                  src={defectLightbox.overlayUrl}
+                  alt={defectLightbox.note || defectLightbox.id}
+                  style="max-width:100%;max-height:70vh;object-fit:contain;border-radius:8px;border:1px solid var(--border)"
+                />
+              )}
+              <div class="as-muted as-mono" style="font-size:11px">
+                {formatDefectMeta(defectLightbox)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {notePopoverOpen && activeBatch && batchDescription && (
         <div

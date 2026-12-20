@@ -26,7 +26,9 @@ export interface SplatViewerOptions {
   /** Optional asset metadata forwarded to defect annotator tickets. */
   assetMeta?: { root?: string; id: string; title?: string };
   /** Callback invoked when the user submits a 3D defect repair ticket (no server required). */
-  onDefectSubmit?: (ticket: Record<string, unknown>) => void | Promise<void>;
+  onDefectSubmit?: (ticket: Record<string, unknown>) => unknown | Promise<unknown>;
+  /** Optional status/toast callback surfaced by the annotator. */
+  onToast?: (message: string) => void;
   /** Optional legacy/server endpoint fallback if `onDefectSubmit` is not provided. */
   ticketsEndpoint?: string;
   onReady?: (info: { joints: number; clips: Array<{ id: string; label?: string }>; variants: string[] }) => void;
@@ -38,7 +40,8 @@ export interface SplatViewerHandle extends ViewportHandle {
   setShowBones(enabled: boolean): void;
   getShowBones(): boolean;
   setVariant(variantKey: string | null): Promise<void>;
-  openAnnotator(opts?: { onSaved?: () => void; onClose?: () => void }): { dispose(): void } | null;
+  openAnnotator(opts?: { onSaved?: (ticket?: Record<string, unknown>) => void; onClose?: () => void }): { dispose(): void } | null;
+  restoreTicketView(ticket: Record<string, unknown>): Promise<void>;
   getPlayback(): Record<string, unknown> | null;
 }
 
@@ -338,16 +341,28 @@ export function mountSplatViewer(container: HTMLElement, options: SplatViewerOpt
     },
     openAnnotator(opts = {}) {
       if (!inner) return null;
+      if (!inner.getAnnotationContext?.()) {
+        options.onToast?.('Splat viewer is still loading…');
+        return null;
+      }
       if (annotator) {
         annotator.dispose();
         annotator = null;
       }
-      annotator = mountSplatAnnotator(stageHost, {
+      let keyListener: ((e: KeyboardEvent) => void) | null = null;
+      const cleanupKey = () => {
+        if (keyListener) {
+          window.removeEventListener('keydown', keyListener);
+          keyListener = null;
+        }
+      };
+      const rawAnnotator = mountSplatAnnotator(stageHost, {
         ticketsEndpoint: options.ticketsEndpoint,
+        showToast: options.onToast,
         submitTicket: options.onDefectSubmit
           ? async (payload: Record<string, unknown>) => {
-              await options.onDefectSubmit!(payload);
-              return payload;
+              const res = await options.onDefectSubmit!(payload);
+              return (res && typeof res === 'object' ? res : payload) as Record<string, unknown>;
             }
           : undefined,
         getContext: () => inner?.getAnnotationContext?.(),
@@ -357,17 +372,35 @@ export function mountSplatViewer(container: HTMLElement, options: SplatViewerOpt
           title: options.assetMeta?.title ?? options.assetMeta?.id ?? 'character',
         }),
         onClose: () => {
+          cleanupKey();
           annotator?.dispose();
           annotator = null;
           opts.onClose?.();
         },
-        onSaved: () => {
+        onSaved: (ticket?: Record<string, unknown>) => {
+          cleanupKey();
           annotator?.dispose();
           annotator = null;
-          opts.onSaved?.();
+          opts.onSaved?.(ticket);
         },
       });
+      keyListener = (e: KeyboardEvent) => {
+        const el = e.target as HTMLElement | null;
+        const inField = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+        if (inField && e.key !== 'Escape') return;
+        rawAnnotator.handleKey?.(e);
+      };
+      window.addEventListener('keydown', keyListener);
+      annotator = {
+        dispose() {
+          cleanupKey();
+          rawAnnotator.dispose();
+        },
+      };
       return annotator;
+    },
+    async restoreTicketView(ticket: Record<string, unknown>) {
+      await inner?.restoreTicketView?.(ticket);
     },
     getPlayback() {
       return inner?.playback?.() ?? null;

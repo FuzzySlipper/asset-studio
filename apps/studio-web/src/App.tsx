@@ -2824,6 +2824,26 @@ function AssetDetailView({
   }, [sortedPairedFiles, pairedQuery]);
 
   const startAnnotate = () => {
+    if (currentKind === 'splat' && splatElRef.current?.viewport) {
+      splatElRef.current.defectSubmitHandler = async (ticket: Record<string, unknown>) => {
+        const saved = await apiJson(`${apiBase(projectId)}/annotations`, {
+          method: 'POST',
+          body: JSON.stringify({
+            assetId: record.id,
+            stage: currentKind,
+            kind: 'splat_defect',
+            tag: typeof ticket.kind === 'string' ? ticket.kind : 'color_smear',
+            note: typeof ticket.note === 'string' ? ticket.note : '',
+            payload: ticket,
+          }),
+        });
+        onToast('3D defect ticket saved');
+        onAnnotated();
+        return saved;
+      };
+      splatElRef.current.viewport.openAnnotator();
+      return;
+    }
     if (!stageRef.current) return;
     mountReviewAnnotator(stageRef.current, {
       assetId: record.id,

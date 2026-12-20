@@ -101,6 +101,25 @@ func (s *Server) batchNoteReplayURL(r *http.Request, batch *store.ReviewBatch, n
 	return u
 }
 
+func (s *Server) populateDefectURLs(batchID string, d *store.ReviewBatchDefect) {
+	if d == nil {
+		return
+	}
+	prefix := fmt.Sprintf("/api/v1/review-batches/%s/media/", url.PathEscape(batchID))
+	if d.OverlayRel != "" {
+		d.OverlayURL = prefix + d.OverlayRel
+	}
+	if d.BeforeRel != "" {
+		d.BeforeURL = prefix + d.BeforeRel
+	}
+	if d.TargetMaskRel != "" {
+		d.TargetMaskURL = prefix + d.TargetMaskRel
+	}
+	if d.SampleMaskRel != "" {
+		d.SampleMaskURL = prefix + d.SampleMaskRel
+	}
+}
+
 func (s *Server) audioGroupURLs(r *http.Request, batch *store.ReviewBatch) map[string]string {
 	if !isAudioReviewBatch(batch) {
 		return nil
@@ -436,6 +455,9 @@ func (s *Server) handleReviewBatchItemOrMedia(w http.ResponseWriter, r *http.Req
 			for i := range batch.Notes {
 				batch.Notes[i].ReplayURL = s.batchNoteReplayURL(r, batch, &batch.Notes[i])
 			}
+			for i := range batch.Defects {
+				s.populateDefectURLs(batch.ID, &batch.Defects[i])
+			}
 			viewURL := s.batchWebURL(r, batch)
 			respPayload := map[string]any{
 				"id":      batch.ID,
@@ -577,6 +599,98 @@ func (s *Server) handleReviewBatchItemOrMedia(w http.ResponseWriter, r *http.Req
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": noteID})
+		return
+	}
+
+	// GET/POST /api/v1/review-batches/{id}/defects
+	if len(parts) == 2 && parts[1] == "defects" {
+		switch r.Method {
+		case http.MethodGet:
+			list, err := s.batches.ListBatchDefects(batchID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			for i := range list {
+				s.populateDefectURLs(batchID, &list[i])
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"defects": list})
+		case http.MethodPost:
+			var raw map[string]any
+			if err := json.NewDecoder(io.LimitReader(r.Body, 24<<20)).Decode(&raw); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+			strField := func(k string) string {
+				if v, ok := raw[k].(string); ok {
+					return v
+				}
+				return ""
+			}
+			itemName := strField("itemName")
+			if itemName == "" {
+				itemName = strField("title")
+			}
+			defect, err := s.batches.AddBatchDefect(batchID, store.CreateBatchDefectInput{
+				ItemName:      itemName,
+				Kind:          strField("kind"),
+				Note:          strField("note"),
+				Payload:       raw,
+				OverlayPNG:    strField("overlayPng"),
+				BeforePNG:     strField("beforePng"),
+				TargetMaskPNG: strField("targetMaskPng"),
+				SampleMaskPNG: strField("sampleMaskPng"),
+			})
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "review batch not found")
+					return
+				}
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			s.populateDefectURLs(batchID, defect)
+			writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "defect": defect, "ticket": defect})
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "GET or POST required")
+		}
+		return
+	}
+
+	// PATCH/PUT/DELETE /api/v1/review-batches/{id}/defects/{defectId}
+	if len(parts) == 3 && parts[1] == "defects" {
+		defectID, _ := url.PathUnescape(parts[2])
+		switch r.Method {
+		case http.MethodPatch, http.MethodPut:
+			var body struct {
+				Status string `json:"status"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+			if err := s.batches.UpdateBatchDefectStatus(batchID, defectID, body.Status); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "batch defect not found")
+					return
+				}
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": defectID, "status": body.Status})
+		case http.MethodDelete:
+			if err := s.batches.DeleteBatchDefect(batchID, defectID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeError(w, http.StatusNotFound, "batch defect not found")
+					return
+				}
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": defectID})
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "PATCH, PUT, or DELETE required")
+		}
 		return
 	}
 

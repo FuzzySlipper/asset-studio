@@ -238,3 +238,76 @@ func TestBatchStore_BillboardSplatManifestAndCompanions(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchStore_DefectsLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	bs, err := OpenBatchStore(filepath.Join(dir, "batches.sqlite3"), filepath.Join(dir, "media"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bs.Close() }()
+
+	batch, err := bs.CreateBatch(CreateBatchInput{
+		Project: "studio-demo",
+		Title:   "Defect lifecycle check",
+		Files:   []BatchFileInput{{Name: "npc-147.bbsplat.json", Bytes: []byte(`{"schema":"bbsplat-character/1"}`)}},
+	})
+	if err != nil {
+		t.Fatalf("CreateBatch: %v", err)
+	}
+
+	tinyPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	d, err := bs.AddBatchDefect(batch.ID, CreateBatchDefectInput{
+		ItemName:   "npc-147.bbsplat.json",
+		Kind:       "color_smear",
+		Note:       "under chin crease",
+		OverlayPNG: tinyPNG,
+		BeforePNG:  tinyPNG,
+		Payload: map[string]any{
+			"camera": map[string]any{"position": []float64{0, 1.5, 0.8}, "target": []float64{0, 1.45, 0}},
+			"anchors": []map[string]any{
+				{"kind": "defect", "world": []float64{0.01, 1.44, 0.08}, "uv": []float64{0.48, 0.72}, "jointName": "Head"},
+			},
+			"overlayPng": tinyPNG, // must be stripped from payload JSON
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddBatchDefect: %v", err)
+	}
+	if d.OverlayRel == "" || d.BeforeRel == "" {
+		t.Fatalf("expected overlay & before rel paths saved, got %+v", d)
+	}
+	if _, hasRaw := d.Payload["overlayPng"]; hasRaw {
+		t.Fatalf("expected raw base64 overlayPng stripped from payload")
+	}
+	if _, err := os.Stat(filepath.Join(bs.MediaDir(), batch.ID, d.OverlayRel)); err != nil {
+		t.Fatalf("expected overlay PNG on disk: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bs.MediaDir(), batch.ID, "defects", d.ID, "ticket.json")); err != nil {
+		t.Fatalf("expected ticket.json on disk: %v", err)
+	}
+
+	got, err := bs.GetBatch(batch.ID)
+	if err != nil || len(got.Defects) != 1 || got.Defects[0].ID != d.ID {
+		t.Fatalf("expected 1 defect on GetBatch, err=%v got=%+v", err, got)
+	}
+	summaries, err := bs.ListBatches("studio-demo", "", 10)
+	if err != nil || len(summaries) != 1 || summaries[0].DefectCount != 1 {
+		t.Fatalf("expected defectCount=1, err=%v summaries=%+v", err, summaries)
+	}
+
+	if err := bs.UpdateBatchDefectStatus(batch.ID, d.ID, "resolved"); err != nil {
+		t.Fatalf("UpdateBatchDefectStatus: %v", err)
+	}
+	summaries2, err := bs.ListBatches("studio-demo", "", 10)
+	if err != nil || summaries2[0].DefectCount != 0 {
+		t.Fatalf("expected open defectCount=0 after resolve, err=%v summaries=%+v", err, summaries2)
+	}
+
+	if err := bs.DeleteBatchDefect(batch.ID, d.ID); err != nil {
+		t.Fatalf("DeleteBatchDefect: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bs.MediaDir(), batch.ID, "defects", d.ID)); !os.IsNotExist(err) {
+		t.Fatalf("expected defect dir removed on delete, err=%v", err)
+	}
+}
