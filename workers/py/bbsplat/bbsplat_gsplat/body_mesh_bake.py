@@ -1154,18 +1154,22 @@ def bake_body_albedo_atlas(
         atlas_lin[vy[seen], vx[seen]] = (rgb_sum[seen] / w_sum[seen, None]).astype(np.float32)
         seen_map[vy[seen], vx[seen]] = True
 
-    # Seamless unseen-texel fill + UV island gutter bleed (critical for clean hardware/software mipmaps!)
+    # Seamless unseen-texel fill (3D-space nearest seen texel so unseen creases never pull
+    # wrong colors from unrelated adjacent 2D UV charts!) + full Voronoi UV-gutter bleed so
+    # hardware/software mipmaps never sample pitch-black atlas background.
     if np.any(seen_map):
-        _, donor = ndimage.distance_transform_edt(~seen_map, return_indices=True)
         unseen_valid = valid & (~seen_map)
         if np.any(unseen_valid):
-            atlas_lin[unseen_valid] = atlas_lin[donor[0][unseen_valid], donor[1][unseen_valid]] * 0.92
-        gutter = (~valid)
-        if bleed_px > 0:
-            dist_out = ndimage.distance_transform_edt(~valid)
-            gutter = (~valid) & (dist_out <= float(bleed_px))
+            from scipy.spatial import cKDTree
+            seen_xyz = pos[seen].astype(np.float64)
+            seen_rgb = (rgb_sum[seen] / w_sum[seen, None]).astype(np.float32)
+            unseen_mask_1d = ~seen
+            tree_3d = cKDTree(seen_xyz)
+            _, nn_3d = tree_3d.query(pos[unseen_mask_1d].astype(np.float64), k=1)
+            atlas_lin[vy[unseen_mask_1d], vx[unseen_mask_1d]] = seen_rgb[nn_3d] * 0.94
+        gutter = ~valid
         if np.any(gutter):
-            # Pull from nearest valid texel (after unseen fill)
+            # Full-atlas Voronoi pull from nearest valid texel (eliminates black mip/seam cracks)
             _, g_donor = ndimage.distance_transform_edt(~valid, return_indices=True)
             atlas_lin[gutter] = atlas_lin[g_donor[0][gutter], g_donor[1][gutter]]
 
