@@ -77,6 +77,55 @@ def _node_local_mat(nd: dict) -> np.ndarray:
     return M
 
 
+def _extract_world_rot3(world_mat: np.ndarray) -> np.ndarray:
+    """Extract an orthonormal 3x3 world rotation matrix from a 4x4 transform."""
+    u, _, vt = np.linalg.svd(world_mat[:3, :3].astype(np.float64))
+    R = u @ vt
+    if np.linalg.det(R) < 0.0:
+        u[:, -1] *= -1.0
+        R = u @ vt
+    return R
+
+
+def _retarget_clip_channel(
+    path: str,
+    vals: np.ndarray,
+    src_rest_t: np.ndarray,
+    dst_rest_t: np.ndarray,
+    W_src_parent: np.ndarray,
+    W_src_joint: np.ndarray,
+    W_dst_parent: np.ndarray,
+    W_dst_joint: np.ndarray,
+    height_ratio: float,
+) -> np.ndarray:
+    """Retarget a glTF animation channel between two skeletons sharing rest pose
+    but potentially different local bone axes (e.g. MPFB-123 -> UE MetaHuman-84).
+
+    When W_src == W_dst (identical skeleton bases), rotations pass through untouched
+    and translations reduce to proportional rest-offset delta scaling.
+    """
+    from scipy.spatial.transform import Rotation
+
+    P = W_dst_parent.T @ W_src_parent
+    if path == "translation":
+        delta_src = (vals.astype(np.float64) - src_rest_t[None, :]) * float(height_ratio)
+        return (dst_rest_t[None, :] + (delta_src @ P.T)).astype(np.float32)
+
+    if path == "rotation":
+        C = W_src_joint.T @ W_dst_joint
+        if np.allclose(P, np.eye(3), atol=1e-5) and np.allclose(C, np.eye(3), atol=1e-5):
+            return vals.astype(np.float32)
+        R_src = Rotation.from_quat(vals.astype(np.float64)).as_matrix()
+        R_dst = np.einsum("ij,tjk,kl->til", P, R_src, C)
+        q_dst = Rotation.from_matrix(R_dst).as_quat()
+        for i in range(1, len(q_dst)):
+            if float(np.dot(q_dst[i - 1], q_dst[i])) < 0.0:
+                q_dst[i] = -q_dst[i]
+        return q_dst.astype(np.float32)
+
+    return vals.astype(np.float32)
+
+
 def _compute_world_mats(doc: dict) -> List[np.ndarray]:
     nodes = doc["nodes"]
     parent: Dict[int, int] = {}
@@ -768,13 +817,26 @@ def _extract_rest_skeleton_and_pose_clip(
     if cp_channels:
         clips.append({"name": "Concept-Pose", "channels": cp_channels})
 
-    # 2. Extract and delta-adapt all clips from clip_pack_glbs (e.g. Standing-Idle, Walk, Wave, Jump)
+    # Precompute target rest-skeleton world rotations & parent map for cross-rig retargeting
+    dst_worlds = _compute_world_mats({"nodes": new_nodes})
+    dst_world_rot = [_extract_world_rot3(m) for m in dst_worlds]
+    dst_parent: Dict[int, int] = {}
+    for pi, nd in enumerate(new_nodes):
+        for ci in nd.get("children", []):
+            dst_parent[ci] = pi
+
+    # 2. Extract and rest-basis-retarget all clips from clip_pack_glbs (e.g. Standing-Idle, Walk, Wave, Jump)
     for pack_glb in clip_pack_glbs:
         if not pack_glb.exists():
             continue
         cdoc, cblob = _read_glb(pack_glb)
         cnodes = cdoc.get("nodes", [])
         cworlds = _compute_world_mats(cdoc)
+        cworld_rot = [_extract_world_rot3(m) for m in cworlds]
+        cparent: Dict[int, int] = {}
+        for pi, nd in enumerate(cnodes):
+            for ci in nd.get("children", []):
+                cparent[ci] = pi
         cpelvis_i = next((i for i, n in enumerate(cnodes) if n.get("name") == "pelvis"), None)
         clip_pelvis_y = float(cworlds[cpelvis_i][1, 3]) if cpelvis_i is not None else target_pelvis_y
         height_ratio = target_pelvis_y / max(clip_pelvis_y, 1e-4)
@@ -795,11 +857,23 @@ def _extract_rest_skeleton_and_pose_clip(
                 times = _read_accessor(cdoc, cblob, samp["input"]).astype(np.float32).reshape(-1)
                 vals = _read_accessor(cdoc, cblob, samp["output"]).astype(np.float32)
                 dst_ni = name_to_new[jn]
-                if path == "translation":
-                    # Preserve target skeleton's exact local bone offset + scale clip's delta by height_ratio!
-                    src_rest_t = np.asarray(cnodes[src_ni].get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
-                    dst_rest_t = np.asarray(new_nodes[dst_ni].get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
-                    vals = dst_rest_t[None, :] + (vals - src_rest_t[None, :]) * float(height_ratio)
+                src_rest_t = np.asarray(cnodes[src_ni].get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+                dst_rest_t = np.asarray(new_nodes[dst_ni].get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+                W_src_p = cworld_rot[cparent[src_ni]] if src_ni in cparent else np.eye(3, dtype=np.float64)
+                W_src_j = cworld_rot[src_ni]
+                W_dst_p = dst_world_rot[dst_parent[dst_ni]] if dst_ni in dst_parent else np.eye(3, dtype=np.float64)
+                W_dst_j = dst_world_rot[dst_ni]
+                vals = _retarget_clip_channel(
+                    path,
+                    vals,
+                    src_rest_t,
+                    dst_rest_t,
+                    W_src_p,
+                    W_src_j,
+                    W_dst_p,
+                    W_dst_j,
+                    height_ratio,
+                )
                 channels.append({
                     "node": dst_ni,
                     "path": path,

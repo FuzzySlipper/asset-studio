@@ -133,6 +133,7 @@ export interface RefFitResult {
   /** Fitted nuisance pose alignment used during projection (`armDropDeg` from horizontal T-pose). */
   fittedPose: {
     armDropDeg: number;
+    armPitchDeg: number;
     legSpreadDeg: number;
     yOffsetM: number;
   };
@@ -587,6 +588,8 @@ interface WorkingView {
   refRowRight: Float32Array;
   /** Optional 2D landmarks converted to working bitmap pixel coords. */
   landmarksPx: Array<{ id: string; x: number; y: number; weight: number }>;
+  /** Optional 2D facial landmarks converted to Stage 3 head-zoom bitmap pixel coords. */
+  headLandmarksPx: Array<{ id: string; x: number; y: number; weight: number }>;
   /** Cropped high-res head bitmap (`hw × hh`) for Stage 3 face fitting. */
   headW: number;
   headH: number;
@@ -725,6 +728,22 @@ function prepareWorkingView(
   const headFootY = (by1 - headCrop[1]) * headScale;
   const headPxPerM = (fgH * headScale) / Math.max(0.5, targetHeightM);
 
+  const HEAD_LM_KEYS = new Set(['crown', 'head', 'head.center', 'eyeL', 'eyeR', 'eye.L', 'eye.R', 'noseTip', 'nose.tip', 'jaw']);
+  const headLandmarksPx: Array<{ id: string; x: number; y: number; weight: number }> = [];
+  if (input.landmarks) {
+    for (const [id, lm] of Object.entries(input.landmarks)) {
+      if (!HEAD_LM_KEYS.has(id) || !lm || !Number.isFinite(lm.u) || !Number.isFinite(lm.v)) continue;
+      const sx = lm.u * input.image.width;
+      const sy = lm.v * input.image.height;
+      headLandmarksPx.push({
+        id,
+        x: (sx - headCrop[0]) * headScale,
+        y: (sy - headCrop[1]) * headScale,
+        weight: lm.weight ?? 1,
+      });
+    }
+  }
+
   return {
     kind: input.kind,
     sideSign: sil.sideSign,
@@ -742,6 +761,7 @@ function prepareWorkingView(
     refRowLeft,
     refRowRight,
     landmarksPx,
+    headLandmarksPx,
     headW,
     headH,
     headCrop,
@@ -765,6 +785,7 @@ function applyFastPoseToPositions(
   armDropDeg: number,
   legSpreadDeg: number,
   outPos: Float32Array,
+  armPitchDeg = 0,
 ): void {
   const shL = landmarks.shoulderL ?? [0.16, 1.40, 0];
   const shR = landmarks.shoulderR ?? [-0.16, 1.40, 0];
@@ -775,8 +796,9 @@ function applyFastPoseToPositions(
   // Measure the base kernel's current rest arm drop angle (MPFB2 ≈ 0° T-pose, MetaHuman ≈ 54° A-pose)
   const restArmDeg = (Math.atan2(shL[1] - elL[1], Math.max(0.01, Math.abs(elL[0] - shL[0]))) * 180) / Math.PI;
   const dArmRad = ((armDropDeg - restArmDeg) * Math.PI) / 180;
+  const dPitchRad = (armPitchDeg * Math.PI) / 180;
   const dLegRad = (legSpreadDeg * Math.PI) / 180;
-  const doArm = Math.abs(dArmRad) > 1e-3;
+  const doArm = Math.abs(dArmRad) > 1e-3 || Math.abs(dPitchRad) > 1e-3;
   const doLeg = Math.abs(dLegRad) > 1e-3;
 
   const shX = Math.max(0.11, Math.abs(shL[0]));
@@ -802,14 +824,27 @@ function applyFastPoseToPositions(
           ? 1
           : smoothstep(shX * 0.92, shX * 1.26, Math.abs(x)) * smoothstep(hipY - 0.15, shL[1] - 0.12, y);
       if (wArm > 1e-4) {
-        // Drop left arm (+X): rotate clockwise in XY plane (-angle); right arm (-X): counter-clockwise (+angle)
-        const ang = (isLeft ? -1 : 1) * dArmRad * wArm;
-        const c = Math.cos(ang);
-        const s = Math.sin(ang);
-        const dx = x - piv[0];
-        const dy = y - piv[1];
-        x = piv[0] + dx * c - dy * s;
-        y = piv[1] + dx * s + dy * c;
+        if (Math.abs(dArmRad) > 1e-3) {
+          // Drop left arm (+X): rotate clockwise in XY plane (-angle); right arm (-X): counter-clockwise (+angle)
+          const ang = (isLeft ? -1 : 1) * dArmRad * wArm;
+          const c = Math.cos(ang);
+          const s = Math.sin(ang);
+          const dx = x - piv[0];
+          const dy = y - piv[1];
+          x = piv[0] + dx * c - dy * s;
+          y = piv[1] + dx * s + dy * c;
+        }
+        if (Math.abs(dPitchRad) > 1e-3) {
+          // Pitch arm forward/back in YZ plane around shoulder pivot so resting forward elbow/hand
+          // flexion aligns cleanly in side-profile views instead of jutting in front of the thighs.
+          const pang = dPitchRad * wArm;
+          const cp = Math.cos(pang);
+          const sp = Math.sin(pang);
+          const dy = y - piv[1];
+          const dz = z - piv[2];
+          y = piv[1] + dy * cp - dz * sp;
+          z = piv[2] + dy * sp + dz * cp;
+        }
       }
     }
 
@@ -1005,6 +1040,61 @@ function computeIouAndBoundaryLoss(
   };
 }
 
+function poseLandmarkPoint(
+  key: string,
+  pt: Vector3Tuple,
+  landmarks: Record<string, Vector3Tuple>,
+  armDropDeg: number,
+  armPitchDeg: number,
+  legSpreadDeg: number,
+): Vector3Tuple {
+  let [x, y, z] = pt;
+  const shL = landmarks.shoulderL ?? [0.16, 1.40, 0];
+  const shR = landmarks.shoulderR ?? [-0.16, 1.40, 0];
+  const elL = landmarks.elbowL ?? [0.32, 1.25, 0];
+  const hiL = landmarks.hipL ?? [0.095, 0.90, 0];
+  const hiR = landmarks.hipR ?? [-0.095, 0.90, 0];
+
+  if (key === 'elbowL' || key === 'wristL' || key === 'elbowR' || key === 'wristR') {
+    const isLeft = key.endsWith('L');
+    const piv = isLeft ? shL : shR;
+    const restArmDeg = (Math.atan2(shL[1] - elL[1], Math.max(0.01, Math.abs(elL[0] - shL[0]))) * 180) / Math.PI;
+    const dArmRad = ((armDropDeg - restArmDeg) * Math.PI) / 180;
+    const dPitchRad = (armPitchDeg * Math.PI) / 180;
+    if (Math.abs(dArmRad) > 1e-3) {
+      const ang = (isLeft ? -1 : 1) * dArmRad;
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const dx = x - piv[0];
+      const dy = y - piv[1];
+      x = piv[0] + dx * c - dy * s;
+      y = piv[1] + dx * s + dy * c;
+    }
+    if (Math.abs(dPitchRad) > 1e-3) {
+      const cp = Math.cos(dPitchRad);
+      const sp = Math.sin(dPitchRad);
+      const dy = y - piv[1];
+      const dz = z - piv[2];
+      y = piv[1] + dy * cp - dz * sp;
+      z = piv[2] + dy * sp + dz * cp;
+    }
+  } else if (key === 'kneeL' || key === 'ankleL' || key === 'toeL' || key === 'kneeR' || key === 'ankleR' || key === 'toeR') {
+    const isLeft = key.endsWith('L');
+    const piv = isLeft ? hiL : hiR;
+    const dLegRad = (legSpreadDeg * Math.PI) / 180;
+    if (Math.abs(dLegRad) > 1e-3) {
+      const ang = (isLeft ? 1 : -1) * dLegRad;
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const dx = x - piv[0];
+      const dy = y - piv[1];
+      x = piv[0] + dx * c - dy * s;
+      y = piv[1] + dx * s + dy * c;
+    }
+  }
+  return [x, y, z];
+}
+
 function projectLandmark2D(
   pt: Vector3Tuple,
   view: WorkingView,
@@ -1017,6 +1107,20 @@ function projectLandmark2D(
         ? -pt[0] + view.xOffsetM
         : pt[2] * view.sideSign + view.xOffsetM;
   return [view.cx + u * view.pxPerM, view.footY - (pt[1] + yOffsetM) * view.pxPerM];
+}
+
+function projectHeadLandmark2D(
+  pt: Vector3Tuple,
+  view: WorkingView,
+  yOffsetM: number,
+): [number, number] {
+  const u =
+    view.kind === 'front'
+      ? pt[0] + view.xOffsetM
+      : view.kind === 'back'
+        ? -pt[0] + view.xOffsetM
+        : pt[2] * view.sideSign + view.xOffsetM;
+  return [view.headCx + u * view.headPxPerM, view.headFootY - (pt[1] + yOffsetM) * view.headPxPerM];
 }
 
 const LANDMARK_KEY_ALIASES: Record<string, string> = {
@@ -1139,6 +1243,7 @@ export function fitReferenceImages(
   // Seed initial pose nuisance from front/back silhouette aspect
   const frontSil = silhouettes.find((s) => s.kind === 'front') ?? silhouettes[0]!;
   let armDropDeg = frontSil.ratios.armPoseGuessDeg;
+  let armPitchDeg = 0;
   let legSpreadDeg = frontSil.ratios.legSpreadGuessDeg;
   let yOffsetM = 0;
 
@@ -1165,7 +1270,13 @@ export function fitReferenceImages(
 
   let evaluations = 0;
 
-  const evalBodyLoss = (params: HumanParams, armDeg: number, legDeg: number, yOff: number): number => {
+  const evalBodyLoss = (
+    params: HumanParams,
+    armDeg: number,
+    legDeg: number,
+    yOff: number,
+    pitchDeg = armPitchDeg,
+  ): number => {
     evaluations++;
     const morph: MorphEvaluation = kernel.evaluateMorph(params);
     applyFastPoseToPositions(
@@ -1175,6 +1286,7 @@ export function fitReferenceImages(
       armDeg,
       legDeg,
       posedBuf,
+      pitchDeg,
     );
 
     let totalLoss = 0;
@@ -1236,7 +1348,7 @@ export function fitReferenceImages(
       }
       const scanlineLoss = rowCnt > 0 ? Math.sqrt(rowErr / rowCnt) * 2.5 : 0;
 
-      // Optional 2D landmark reprojection error
+      // Optional 2D landmark reprojection error (using posed arm/leg landmarks!)
       let lmLoss = 0;
       if (vw.landmarksPx.length > 0) {
         let sum = 0;
@@ -1245,7 +1357,8 @@ export function fitReferenceImages(
           const key = LANDMARK_KEY_ALIASES[lm.id] ?? lm.id;
           const pt = morph.landmarks[key];
           if (!pt) continue;
-          const [px, py] = projectLandmark2D(pt, vw, yOff);
+          const posedPt = poseLandmarkPoint(key, pt, morph.landmarks, armDeg, pitchDeg, legDeg);
+          const [px, py] = projectLandmark2D(posedPt, vw, yOff);
           const dM = Math.hypot(px - lm.x, py - lm.y) / vw.pxPerM;
           sum += dM * dM * lm.weight;
           wSum += lm.weight;
@@ -1303,7 +1416,23 @@ export function fitReferenceImages(
         vw.headPxPerM,
         clothed,
       );
-      totalLoss += (1 - stats.iou) * 1.2 + stats.boundaryLoss * 0.7;
+      // Optional 2D facial landmark reprojection error (MediaPipe eyes/nose/jaw/crown)
+      let headLmLoss = 0;
+      if (vw.headLandmarksPx.length > 0) {
+        let sum = 0;
+        let wSum = 0;
+        for (const lm of vw.headLandmarksPx) {
+          const key = LANDMARK_KEY_ALIASES[lm.id] ?? lm.id;
+          const pt = morph.landmarks[key];
+          if (!pt) continue;
+          const [px, py] = projectHeadLandmark2D(pt, vw, yOff);
+          const dM = Math.hypot(px - lm.x, py - lm.y) / vw.headPxPerM;
+          sum += dM * dM * lm.weight;
+          wSum += lm.weight;
+        }
+        if (wSum > 0) headLmLoss = Math.sqrt(sum / wSum) * 10.0;
+      }
+      totalLoss += (1 - stats.iou) * 1.2 + stats.boundaryLoss * 0.7 + headLmLoss;
     }
     const regWeight = clothed ? 0.036 : 0.002;
     let reg = 0;
@@ -1408,17 +1537,32 @@ export function fitReferenceImages(
     for (const stepDeg of [14, 6, 2.5, 1.0]) {
       for (const dir of [1, -1]) {
         const cand = clamp(armDropDeg + dir * stepDeg, 0, 82);
-        const l = evalBodyLoss(cur, cand, legSpreadDeg, yOffsetM);
+        const l = evalBodyLoss(cur, cand, legSpreadDeg, yOffsetM, armPitchDeg);
         if (l < best - 1e-5) {
           best = l;
           armDropDeg = cand;
         }
       }
     }
+    if (hasSide) {
+      // Allow pulling resting forward-bent arms/hands back into alignment with side profile
+      // (mildly regularized so arms never impersonate torso/belly depth on initial slim guess).
+      const pitchPrior = (p: number) => 0.00018 * p * p;
+      for (const stepPitch of [12, 5, 2.0]) {
+        for (const dir of [1, -1]) {
+          const cand = clamp(armPitchDeg + dir * stepPitch, -28, 12);
+          const l = evalBodyLoss(cur, armDropDeg, legSpreadDeg, yOffsetM, cand) + pitchPrior(cand);
+          if (l < best + pitchPrior(armPitchDeg) - 1e-5) {
+            best = l - pitchPrior(cand);
+            armPitchDeg = cand;
+          }
+        }
+      }
+    }
     for (const stepLeg of [5, 2, 0.75]) {
       for (const dir of [1, -1]) {
         const cand = clamp(legSpreadDeg + dir * stepLeg, -4, 14);
-        const l = evalBodyLoss(cur, armDropDeg, cand, yOffsetM);
+        const l = evalBodyLoss(cur, armDropDeg, cand, yOffsetM, armPitchDeg);
         if (l < best - 1e-5) {
           best = l;
           legSpreadDeg = cand;
@@ -1498,6 +1642,7 @@ export function fitReferenceImages(
     armDropDeg,
     legSpreadDeg,
     posedBuf,
+    armPitchDeg,
   );
 
   const viewMetrics: RefViewFitMetrics[] = [];
@@ -1633,6 +1778,7 @@ export function fitReferenceImages(
     deltaParams,
     fittedPose: {
       armDropDeg: Number(armDropDeg.toFixed(1)),
+      armPitchDeg: Number(armPitchDeg.toFixed(1)),
       legSpreadDeg: Number(legSpreadDeg.toFixed(1)),
       yOffsetM: Number(yOffsetM.toFixed(4)),
     },

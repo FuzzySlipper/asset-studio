@@ -12,6 +12,7 @@ from PIL import Image
 
 from bbsplat_gsplat.parahuman_rig import (
     _inverse_lbs_points,
+    _retarget_clip_channel,
     _separate_fused_armpits,
     export_parahuman_rigged_selective_hybrid,
     transfer_parahuman_weights,
@@ -315,3 +316,80 @@ def test_export_parahuman_rigged_selective_hybrid_end_to_end(tmp_path: Path):
     doc, _ = _read_glb(out_dir / mf["core"])
     assert doc["materials"][0]["doubleSided"] is True
     assert len(doc["skins"][0]["joints"]) == 17
+
+
+def test_retarget_clip_channel_preserves_world_delta_across_different_bone_bases():
+    """Retargeting MPFB-123 clips onto UE MetaHuman-84 (120-deg rotated bone frames)
+    must preserve exact world-space bone deltas and root translation direction, while
+    remaining an exact identity when source and target bone bases match."""
+    from scipy.spatial.transform import Rotation
+
+    W_src_p = Rotation.from_euler("xyz", [12.0, -25.0, 40.0], degrees=True).as_matrix()
+    W_src_j = Rotation.from_euler("xyz", [-18.0, 30.0, 75.0], degrees=True).as_matrix()
+    # Target skeleton has completely different local axes (~120 deg rotated, like MetaHuman vs MPFB2)
+    W_dst_p = Rotation.from_euler("xyz", [90.0, -90.0, 20.0], degrees=True).as_matrix()
+    W_dst_j = Rotation.from_euler("xyz", [-95.0, 45.0, -110.0], degrees=True).as_matrix()
+
+    R_src_rest = W_src_p.T @ W_src_j
+    R_dst_rest = W_dst_p.T @ W_dst_j
+
+    # 3 animation frames: rest, +35 deg pitch around world X, -50 deg yaw around world Y
+    world_deltas = [
+        np.eye(3),
+        Rotation.from_euler("x", 35.0, degrees=True).as_matrix(),
+        Rotation.from_euler("y", -50.0, degrees=True).as_matrix(),
+    ]
+    src_locals = [W_src_p.T @ D @ W_src_j for D in world_deltas]
+    src_quats = np.stack([Rotation.from_matrix(R).as_quat() for R in src_locals], axis=0).astype(np.float32)
+
+    # 1. Different bases -> retargeted local rotations must yield the EXACT same world_deltas!
+    dst_quats = _retarget_clip_channel(
+        "rotation",
+        src_quats,
+        np.zeros(3),
+        np.zeros(3),
+        W_src_p,
+        W_src_j,
+        W_dst_p,
+        W_dst_j,
+        1.0,
+    )
+    for k, D_expected in enumerate(world_deltas):
+        R_dst_k = Rotation.from_quat(dst_quats[k]).as_matrix()
+        D_actual = W_dst_p @ R_dst_k @ W_dst_j.T
+        assert np.allclose(D_actual, D_expected, atol=1e-5)
+        if k == 0:
+            assert np.allclose(R_dst_k, R_dst_rest, atol=1e-5)
+
+    # 2. Identical bases -> exact identity pass-through
+    same_quats = _retarget_clip_channel(
+        "rotation",
+        src_quats,
+        np.zeros(3),
+        np.zeros(3),
+        W_src_p,
+        W_src_j,
+        W_src_p,
+        W_src_j,
+        1.0,
+    )
+    assert np.allclose(same_quats, src_quats, atol=1e-6)
+
+    # 3. Translation delta in world space must map into dst parent's local axes scaled by height_ratio
+    src_t_rest = np.array([0.0, 0.90, -0.10], dtype=np.float64)
+    dst_t_rest = np.array([0.0, 0.95, 0.02], dtype=np.float64)
+    world_shift = np.array([0.0, 0.12, 0.05], dtype=np.float64)
+    src_t_anim = np.stack([src_t_rest, src_t_rest + W_src_p.T @ world_shift], axis=0).astype(np.float32)
+    dst_t_anim = _retarget_clip_channel(
+        "translation",
+        src_t_anim,
+        src_t_rest,
+        dst_t_rest,
+        W_src_p,
+        W_src_j,
+        W_dst_p,
+        W_dst_j,
+        1.1,
+    )
+    actual_world_shift = W_dst_p @ (dst_t_anim[1] - dst_t_rest)
+    assert np.allclose(actual_world_shift, world_shift * 1.1, atol=1e-5)
