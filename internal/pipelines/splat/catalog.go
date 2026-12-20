@@ -195,12 +195,28 @@ func Catalog() []ToolSpec {
 			WhenToUse: "Reduce runtime creature size from ~20 MB to ~1.7 MB.",
 		},
 		{
-			ID: "hybrid", Order: 105, Kind: KindOptional, Label: "Hybrid Base Mesh",
+			ID: "hybrid", Order: 105, Kind: KindOptional, Label: "Hybrid Base Mesh (Legacy)",
 			AppliesTo: "all", Host: "halo", StageMap: "splat-export",
 			Script:      "workers/py/gsplat_suite/hybrid/build_hybrid.sh",
 			Summary:     "Build skinned shadow-casting base mesh painted from training views (or scaffold) beneath shipped splats.",
-			WhenToUse:   "After ship whenever the shipped GLB changes.",
+			WhenToUse:   "After ship whenever the shipped GLB changes (legacy bound-splat route).",
 			ExampleArgs: "--out /path/to/hybrids --gpu den-m5 -- --tight",
+		},
+		{
+			ID: "meshy-hybrid", Order: 106, Kind: KindNormal, Label: "Meshy Selective Hybrid Pipeline (Canonical)",
+			AppliesTo: "all", Host: "colab|local", StageMap: "splat-export",
+			Script:      "workers/py/gsplat_suite/hybrid/meshy_hybrid_pipeline.py",
+			Summary:     "Canonical Selective Hybrid pipeline: approved concept -> 4-view NB3 clay -> Meshy 50K scaffold + 24-bone rig -> 40-view L2 NB3 paint -> 2K body + 3K BBSplat accents -> animated WebGL2 bundle.",
+			WhenToUse:   "Default production path for bespoke characters (humanoids, armored NPCs, and creatures).",
+			ExampleArgs: "-- --project rusty-dagger --preset hair-and-hem --gpu T4",
+		},
+		{
+			ID: "rig-hybrid", Order: 107, Kind: KindNormal, Label: "Rig & Animate Selective Hybrid",
+			AppliesTo: "all", Host: "local", StageMap: "rig",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/rig_hybrid.py",
+			Summary:     "Transfer 24-bone Meshy skeleton, clean arm/skirt weights, and Idle/Walk/Run clips onto a 2K Selective Hybrid body GLB + skinned .bbbin accent cards.",
+			WhenToUse:   "After Selective Hybrid bake to produce a live animated glTF + BBSplat bundle.",
+			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --rig-glb 06-rig/rigged-glb.glb --out-dir 07-bundle",
 		},
 
 		// --- Diagnostic Checks ---

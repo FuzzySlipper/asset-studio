@@ -125,4 +125,24 @@ func TestInspectStatusAndPlanTool(t *testing.T) {
 		!strings.Contains(joinedHyb, "--host den-m5") || !strings.Contains(joinedHyb, "--tight --weapon") {
 		t.Fatalf("unexpected hybrid plan: %s", joinedHyb)
 	}
+
+	// meshy-hybrid routes to canonical Meshy Selective Hybrid pipeline and refuses gpu-lab
+	if _, err := PlanTool(fakeRepo, charDir, "meshy-hybrid", RunOptions{GPU: "gpu-lab"}); err == nil {
+		t.Fatalf("expected meshy-hybrid to refuse gpu-lab")
+	}
+	mhPlan, err := PlanTool(fakeRepo, charDir, "meshy-hybrid", RunOptions{
+		Python:    "python3",
+		GPU:       "T4",
+		ExtraArgs: []string{"--preset", "hair-and-hem"},
+	})
+	if err != nil {
+		t.Fatalf("PlanTool meshy-hybrid: %v", err)
+	}
+	joinedMH := strings.Join(mhPlan.Command, " ")
+	if !strings.HasSuffix(mhPlan.Command[1], "workers/py/gsplat_suite/hybrid/meshy_hybrid_pipeline.py") ||
+		!strings.Contains(joinedMH, "--subject npc-101") ||
+		!strings.Contains(joinedMH, "--gpu T4") ||
+		!strings.Contains(joinedMH, "--preset hair-and-hem") {
+		t.Fatalf("unexpected meshy-hybrid plan: %s", joinedMH)
+	}
 }

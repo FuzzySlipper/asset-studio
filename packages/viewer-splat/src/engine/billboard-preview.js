@@ -1,5 +1,6 @@
 import {
   AmbientLight,
+  AnimationMixer,
   Box3,
   BufferAttribute,
   BufferGeometry,
@@ -11,6 +12,7 @@ import {
   Group,
   HemisphereLight,
   LinearFilter,
+  LoopRepeat,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -19,6 +21,7 @@ import {
   PerspectiveCamera,
   Scene,
   ShaderMaterial,
+  SkeletonHelper,
   SRGBColorSpace,
   TextureLoader,
   Vector3,
@@ -180,6 +183,23 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
   let variantLabel = 'BBSplat';
   let jointCount = 0;
 
+  // Animation & live LBS billboard skinning state (active when core GLB has SkinnedMesh + clips)
+  let skinnedMesh = null;
+  let mixer = null;
+  let clipsList = [];
+  let actionsById = new Map();
+  let activeClipId = 'rest';
+  let activeAction = null;
+  let playing = false;
+  let playbackSpeed = 1;
+  let bbJointToSkelBone = null;
+  let posedXyz = null;
+  let skeletonHelper = null;
+  let showBones = false;
+  let clipSelectEl = null;
+  let playBtn = null;
+  let bonesBtn = null;
+
   const tmpForward = new Vector3();
   const tmpSize = new Vector3();
   const tmpCenter = new Vector3();
@@ -218,7 +238,8 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     lastCamDir.copy(tmpForward);
     lastCamPos.copy(camera.position);
 
-    const { count, xyz } = bbData;
+    const { count } = bbData;
+    const xyz = posedXyz || bbData.xyz;
     const fx = tmpForward.x;
     const fy = tmpForward.y;
     const fz = tmpForward.z;
@@ -248,9 +269,160 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     bbGeometry.index.needsUpdate = true;
   }
 
-  function draw() {
+  function writeRestBillboardPositions() {
+    if (!bbData || !bbGeometry) return;
+    const { count, xyz, tu, tv } = bbData;
+    const pos = bbGeometry.attributes.position.array;
+    if (posedXyz) posedXyz.set(xyz);
+    for (let i = 0; i < count; i++) {
+      const o3 = i * 3;
+      const cx = xyz[o3], cy = xyz[o3 + 1], cz = xyz[o3 + 2];
+      const ux = tu[o3], uy = tu[o3 + 1], uz = tu[o3 + 2];
+      const vx = tv[o3], vy = tv[o3 + 1], vz = tv[o3 + 2];
+      const vBase = i * 12;
+      pos[vBase]     = cx - ux - vx; pos[vBase + 1]  = cy - uy - vy; pos[vBase + 2]  = cz - uz - vz;
+      pos[vBase + 3] = cx + ux - vx; pos[vBase + 4]  = cy + uy - vy; pos[vBase + 5]  = cz + uz - vz;
+      pos[vBase + 6] = cx + ux + vx; pos[vBase + 7]  = cy + uy + vy; pos[vBase + 8]  = cz + uz + vz;
+      pos[vBase + 9] = cx - ux + vx; pos[vBase + 10] = cy - uy + vy; pos[vBase + 11] = cz - uz + vz;
+    }
+    bbGeometry.attributes.position.needsUpdate = true;
+  }
+
+  function updateSkinnedBillboards() {
+    if (!skinnedMesh || !bbData || !bbGeometry || !bbData.hasSkinning || !bbJointToSkelBone) return;
+    coreGroup.updateMatrixWorld(true);
+    skinnedMesh.skeleton.update();
+    const bm = skinnedMesh.skeleton.boneMatrices;
+    if (!bm) return;
+
+    const { count, xyz, tu, tv, bones, weights } = bbData;
+    const pos = bbGeometry.attributes.position.array;
+    const nSkel = skinnedMesh.skeleton.bones.length;
+
+    for (let i = 0; i < count; i++) {
+      const o4 = i * 4;
+      let m0 = 0, m1 = 0, m2 = 0;
+      let m4 = 0, m5 = 0, m6 = 0;
+      let m8 = 0, m9 = 0, m10 = 0;
+      let m12 = 0, m13 = 0, m14 = 0;
+      let wSum = 0;
+
+      for (let k = 0; k < 4; k++) {
+        const w = weights[o4 + k];
+        if (w <= 0) continue;
+        const bIdx = bbJointToSkelBone[bones[o4 + k]];
+        if (bIdx < 0 || bIdx >= nSkel) continue;
+        const bo = bIdx * 16;
+        m0 += w * bm[bo];      m1 += w * bm[bo + 1];  m2 += w * bm[bo + 2];
+        m4 += w * bm[bo + 4];  m5 += w * bm[bo + 5];  m6 += w * bm[bo + 6];
+        m8 += w * bm[bo + 8];  m9 += w * bm[bo + 9];  m10 += w * bm[bo + 10];
+        m12 += w * bm[bo + 12]; m13 += w * bm[bo + 13]; m14 += w * bm[bo + 14];
+        wSum += w;
+      }
+
+      const o3 = i * 3;
+      const rx = xyz[o3], ry = xyz[o3 + 1], rz = xyz[o3 + 2];
+      const rux = tu[o3], ruy = tu[o3 + 1], ruz = tu[o3 + 2];
+      const rvx = tv[o3], rvy = tv[o3 + 1], rvz = tv[o3 + 2];
+
+      let cx, cy, cz, ux, uy, uz, vx, vy, vz;
+      if (wSum > 1e-5) {
+        cx = m0 * rx + m4 * ry + m8 * rz + m12;
+        cy = m1 * rx + m5 * ry + m9 * rz + m13;
+        cz = m2 * rx + m6 * ry + m10 * rz + m14;
+        ux = m0 * rux + m4 * ruy + m8 * ruz;
+        uy = m1 * rux + m5 * ruy + m9 * ruz;
+        uz = m2 * rux + m6 * ruy + m10 * ruz;
+        vx = m0 * rvx + m4 * rvy + m8 * rvz;
+        vy = m1 * rvx + m5 * rvy + m9 * rvz;
+        vz = m2 * rvx + m6 * rvy + m10 * rvz;
+      } else {
+        cx = rx; cy = ry; cz = rz;
+        ux = rux; uy = ruy; uz = ruz;
+        vx = rvx; vy = rvy; vz = rvz;
+      }
+
+      if (posedXyz) {
+        posedXyz[o3] = cx;
+        posedXyz[o3 + 1] = cy;
+        posedXyz[o3 + 2] = cz;
+      }
+      const vBase = i * 12;
+      pos[vBase]     = cx - ux - vx; pos[vBase + 1]  = cy - uy - vy; pos[vBase + 2]  = cz - uz - vz;
+      pos[vBase + 3] = cx + ux - vx; pos[vBase + 4]  = cy + uy - vy; pos[vBase + 5]  = cz + uz - vz;
+      pos[vBase + 6] = cx + ux + vx; pos[vBase + 7]  = cy + uy + vy; pos[vBase + 8]  = cz + uz + vz;
+      pos[vBase + 9] = cx - ux + vx; pos[vBase + 10] = cy - uy + vy; pos[vBase + 11] = cz - uz + vz;
+    }
+    bbGeometry.attributes.position.needsUpdate = true;
+  }
+
+  function setClip(clipId) {
+    if (!mixer || !skinnedMesh) return;
+    const nextId = clipId && (clipId === 'rest' || actionsById.has(clipId)) ? clipId : 'rest';
+    activeClipId = nextId;
+    if (activeAction) {
+      activeAction.stop();
+      activeAction = null;
+    }
+    if (nextId === 'rest') {
+      mixer.stopAllAction();
+      skinnedMesh.skeleton.pose();
+      coreGroup.updateMatrixWorld(true);
+      skinnedMesh.skeleton.update();
+      writeRestBillboardPositions();
+      playing = false;
+      scheduler.play(false, true);
+    } else {
+      const act = actionsById.get(nextId);
+      if (act) {
+        act.reset();
+        act.setLoop(LoopRepeat, Infinity);
+        act.play();
+        activeAction = act;
+        mixer.update(0);
+        updateSkinnedBillboards();
+        playing = true;
+        scheduler.play(true, true);
+      }
+    }
+    if (clipSelectEl && clipSelectEl.value !== activeClipId) clipSelectEl.value = activeClipId;
+    if (playBtn) playBtn.textContent = playing ? 'Pause' : 'Play';
+    sortCardsIfNeeded(true);
+    redraw();
+    onChange?.();
+  }
+
+  function setPlaying(nextPlay) {
+    if (!mixer || !skinnedMesh) return;
+    if (nextPlay && activeClipId === 'rest' && clipsList.length > 1) {
+      const firstAnim = clipsList.find((c) => c.id !== 'rest');
+      if (firstAnim) {
+        setClip(firstAnim.id);
+        return;
+      }
+    }
+    playing = Boolean(nextPlay) && activeClipId !== 'rest';
+    scheduler.play(playing, true);
+    if (playBtn) playBtn.textContent = playing ? 'Pause' : 'Play';
+    onChange?.();
+  }
+
+  function setShowBones(next) {
+    showBones = Boolean(next);
+    if (skeletonHelper) skeletonHelper.visible = showBones;
+    if (bonesBtn) bonesBtn.style.opacity = showBones ? '1' : '0.45';
+    redraw();
+  }
+
+  function draw(delta = 0) {
     if (!ready || disposed) return;
-    sortCardsIfNeeded(false);
+    let deformed = false;
+    if (mixer && playing && activeClipId !== 'rest' && delta > 0) {
+      mixer.update(delta * playbackSpeed);
+      updateSkinnedBillboards();
+      deformed = true;
+    }
+    sortCardsIfNeeded(deformed);
     renderer.render(scene, camera);
   }
 
@@ -363,6 +535,7 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     sortDepths = new Float32Array(count);
     sortOrder = new Uint32Array(count);
     sortScratch = createSortScratch(count);
+    posedXyz = new Float32Array(xyz);
     indexArray = new Uint32Array(count * 6);
     for (let i = 0; i < count; i++) {
       const v0 = i * 4;
@@ -430,6 +603,10 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
         coreGroup.traverse((obj) => {
           if (obj.isMesh) {
             obj.renderOrder = 0;
+            if (obj.isSkinnedMesh) {
+              obj.frustumCulled = false;
+              if (!skinnedMesh) skinnedMesh = obj;
+            }
             const orig = obj.material;
             const map = orig?.map ?? null;
             if (map) {
@@ -456,7 +633,46 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
           }
         });
         rootGroup.add(coreGroup);
-        box.expandByObject(coreGroup);
+        coreGroup.updateMatrixWorld(true);
+        if (skinnedMesh) {
+          skinnedMesh.skeleton.update();
+          jointCount = Math.max(jointCount, skinnedMesh.skeleton.bones.length);
+          skinnedMesh.geometry.computeBoundingBox();
+          if (skinnedMesh.geometry.boundingBox) {
+            box.union(skinnedMesh.geometry.boundingBox);
+          }
+          // Map .bbbin joint indices to SkinnedMesh skeleton bone indices by name
+          const skelBones = skinnedMesh.skeleton.bones;
+          const skelNameMap = new Map(skelBones.map((b, idx) => [b.name, idx]));
+          const nBbJoints = Math.max(bbData.jointNames?.length ?? 0, skelBones.length);
+          bbJointToSkelBone = new Int32Array(nBbJoints);
+          for (let j = 0; j < nBbJoints; j++) {
+            const jn = bbData.jointNames?.[j];
+            if (jn && skelNameMap.has(jn)) {
+              bbJointToSkelBone[j] = skelNameMap.get(jn);
+            } else {
+              bbJointToSkelBone[j] = j < skelBones.length ? j : -1;
+            }
+          }
+          skeletonHelper = new SkeletonHelper(coreGroup);
+          skeletonHelper.visible = showBones;
+          rootGroup.add(skeletonHelper);
+        } else {
+          box.expandByObject(coreGroup);
+        }
+
+        // Wire embedded glTF animations (e.g. Idle, Walk, Run)
+        const gltfAnims = Array.isArray(coreGltf.animations) ? coreGltf.animations : [];
+        if (skinnedMesh && gltfAnims.length > 0) {
+          mixer = new AnimationMixer(coreGroup);
+          clipsList = [{ id: 'rest', label: 'Rest' }];
+          for (let i = 0; i < gltfAnims.length; i++) {
+            const clip = gltfAnims[i];
+            const id = clip.name || `clip_${i}`;
+            clipsList.push({ id, label: id });
+            actionsById.set(id, mixer.clipAction(clip));
+          }
+        }
       }
 
       const mesh = buildBillboardMesh(bbData, atlasTex);
@@ -489,6 +705,26 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
           cardsBtn.style.opacity = showCards ? '1' : '0.45';
           redraw();
         });
+        if (mixer && clipsList.length > 1) {
+          clipSelectEl = document.createElement('select');
+          clipSelectEl.setAttribute('aria-label', 'Animation clip');
+          clipSelectEl.style.cssText =
+            'background:rgba(255,255,255,0.10);color:#e2e8f0;border:1px solid rgba(255,255,255,0.18);' +
+            'border-radius:5px;padding:3px 6px;cursor:pointer;font:inherit;';
+          for (const c of clipsList) {
+            const opt = document.createElement('option');
+            opt.value = c.id;
+            opt.textContent = c.label;
+            opt.style.background = '#1a1e26';
+            clipSelectEl.appendChild(opt);
+          }
+          clipSelectEl.addEventListener('change', () => setClip(clipSelectEl.value));
+          hud.appendChild(clipSelectEl);
+
+          playBtn = makeBtn('Play', () => setPlaying(!playing));
+          bonesBtn = makeBtn('Bones', () => setShowBones(!showBones));
+          bonesBtn.style.opacity = showBones ? '1' : '0.45';
+        }
       } else {
         variantLabel = `BBSplat (${bbData.count.toLocaleString()} × ${bbData.tilePx}px)`;
       }
@@ -498,7 +734,13 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
       ready = true;
       resize();
       fit(0, 6);
-      onChange?.();
+      if (mixer && clipsList.length > 1) {
+        const requested = link?.clip && (link.clip === 'rest' || actionsById.has(link.clip)) ? link.clip : null;
+        const preferred = requested || (actionsById.has('Walk') ? 'Walk' : clipsList[1].id);
+        setClip(preferred);
+      } else {
+        onChange?.();
+      }
     } catch (err) {
       if (disposed || abort.signal.aborted) return;
       status.style.display = '';
@@ -512,6 +754,19 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     if (!cmd) return;
     if (cmd.action === 'fit-view') {
       fit(0, 6);
+    } else if (cmd.action === 'model-playback') {
+      if (cmd.command === 'select' && typeof cmd.clip === 'string') setClip(cmd.clip);
+      else if (cmd.command === 'play') setPlaying(true);
+      else if (cmd.command === 'pause') setPlaying(false);
+      else if (cmd.command === 'toggle') setPlaying(!playing);
+    } else if (cmd.action === 'clip' && typeof cmd.clip === 'string') {
+      setClip(cmd.clip);
+    } else if (cmd.action === 'play') {
+      setPlaying(true);
+    } else if (cmd.action === 'pause') {
+      setPlaying(false);
+    } else if (cmd.action === 'toggle-play') {
+      setPlaying(!playing);
     }
   }
 
@@ -531,8 +786,9 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     handle,
     getAnnotationContext: () => null,
     restoreTicketView,
-    setShowBones() {},
-    getShowBones: () => false,
+    setShowBones,
+    getShowBones: () => showBones,
+    setClip,
     setHighlightedJoint() {},
     playback: () =>
       ready
@@ -540,11 +796,11 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
             splat: true,
             bbsplat: true,
             joints: jointCount,
-            clips: [],
-            clip: 'rest',
-            playing: false,
+            clips: clipsList,
+            clip: activeClipId,
+            playing,
             loop: true,
-            speed: 1,
+            speed: playbackSpeed,
             sample: 0,
             status: variantLabel,
           }
@@ -554,12 +810,14 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
       abort.abort();
       ready = false;
       scheduler.dispose();
+      mixer?.stopAllAction();
       resizeObserver.disconnect();
       orbit.dispose();
       document.removeEventListener('visibilitychange', visibilityChanged);
       bbGeometry?.dispose();
       bbMaterial?.dispose();
       bbAtlasTex?.dispose();
+      skeletonHelper?.dispose();
       for (const m of coreBasicMats) m.dispose();
       for (const m of coreLitMats) m.dispose();
       renderer.dispose();

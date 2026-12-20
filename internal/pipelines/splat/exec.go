@@ -33,7 +33,7 @@ type RunOptions struct {
 
 // NoGPULabSteps lists bound splat stages that MUST NEVER run on gpu-lab (ComfyUI-only on 5090).
 var NoGPULabSteps = map[string]bool{
-	"bake": true, "r1": true, "bound": true, "walk": true, "preview": true, "csize": true,
+	"bake": true, "r1": true, "bound": true, "walk": true, "preview": true, "csize": true, "meshy-hybrid": true,
 }
 
 // StaticNPCSteps lists green-path and optional steps orchestrated by `workers/py/gsplat_suite/static-npc/static-npc`.
@@ -177,6 +177,24 @@ func PlanTool(repoRoot, charDir, toolID string, opts RunOptions) (*Plan, error) 
 				Env:     env,
 			}, nil
 		}
+	}
+
+	// 4b2. `meshy-hybrid` routes to the locked Meshy 4-View Clay -> 40-View L2 -> Selective Hybrid pipeline.
+	if spec.ID == "meshy-hybrid" {
+		scriptAbs := filepath.Join(absRoot, "workers", "py", "gsplat_suite", "hybrid", "meshy_hybrid_pipeline.py")
+		cmd := []string{resolvePython(opts.Python), scriptAbs, "--subject", charID, "--workspace", absChar}
+		if g := strings.TrimSpace(opts.GPU); g != "" {
+			cmd = append(cmd, "--gpu", g)
+		}
+		cmd = append(cmd, opts.ExtraArgs...)
+		return &Plan{
+			Tool:    spec,
+			CharID:  charID,
+			CharDir: absChar,
+			WorkDir: absRoot,
+			Command: cmd,
+			Env:     env,
+		}, nil
 	}
 
 	// 4c. `eye-mask` with no manual args delegates to `dagger_char.py bound <id> --step eyes`
