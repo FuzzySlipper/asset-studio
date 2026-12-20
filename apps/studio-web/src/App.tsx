@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { arrayBufferToBase64, extractComfyMetadata } from '@asset-studio/core';
 import type { CameraPresetName } from '@asset-studio/viewer-core';
 import { mountReviewAnnotator } from '@asset-studio/viewer-media';
 import type { AsMeshViewerElement, MeshShadingMode, MeshTextureFilter, ReviewPaintMode } from '@asset-studio/viewer-mesh';
@@ -39,6 +38,7 @@ import {
   type RouteState,
 } from './history.js';
 import { PipelinesView } from './PipelinesView.js';
+import { ConceptsView } from './ConceptsView.js';
 import { FxStudioView } from './FxStudioView.js';
 import { PrefabStudioView } from './PrefabStudioView.js';
 import { AttachmentStudioView } from './AttachmentStudioView.js';
@@ -1932,6 +1932,7 @@ export function App() {
               approvals={concepts.approvals}
               subjectFilter={route.conceptSubject ?? ''}
               onChangeSubject={(subject) => navigate({ conceptSubject: subject }, { replace: true })}
+              onOpenWorkflow={(wf, wfv) => navigate({ tab: 'editor-imggen', igTab: 'workflows', wf, wfv, assetId: '' })}
               onRefresh={() => void reloadProject(route.project)}
               onToast={showToast}
             />
@@ -4026,210 +4027,6 @@ function AssetDetailView({
         </aside>
       </div>
     </div>
-  );
-}
-
-function ConceptsView({
-  projectId,
-  candidates,
-  approvals,
-  subjectFilter,
-  onChangeSubject,
-  onRefresh,
-  onToast,
-}: {
-  projectId: string;
-  candidates: ConceptCandidate[];
-  approvals: ConceptApproval[];
-  subjectFilter?: string;
-  onChangeSubject?: (subject: string) => void;
-  onRefresh: () => void;
-  onToast: (msg: string) => void;
-}) {
-  const [subject, setSubject] = useState(subjectFilter || 'character');
-  const [batch, setBatch] = useState('b1');
-  const [prompt, setPrompt] = useState('');
-  const [seed, setSeed] = useState('');
-  const [fileBuf, setFileBuf] = useState<ArrayBuffer | null>(null);
-  const [fileName, setFileName] = useState('');
-  const [detectedWf, setDetectedWf] = useState<{ workflow: string; version: number; vars?: Record<string, unknown> } | null>(null);
-
-  useEffect(() => {
-    if (subjectFilter) setSubject(subjectFilter);
-  }, [subjectFilter]);
-
-  const distinctSubjects = useMemo(
-    () => Array.from(new Set(candidates.map((c) => c.subject))).sort(),
-    [candidates],
-  );
-  const visibleCandidates = useMemo(() => {
-    const q = (subjectFilter ?? '').trim().toLowerCase();
-    if (!q) return candidates;
-    return candidates.filter((c) => c.subject.toLowerCase() === q);
-  }, [candidates, subjectFilter]);
-
-  const onFilePick = async (file: File | null) => {
-    if (!file) return;
-    const buf = await file.arrayBuffer();
-    setFileBuf(buf);
-    setFileName(file.name.replace(/\.[^.]+$/, ''));
-    const meta = extractComfyMetadata(buf);
-    if (meta.detected) {
-      if (meta.prompt) setPrompt(meta.prompt);
-      if (meta.seed) setSeed(meta.seed);
-      if (meta.assetStudioTag) {
-        setDetectedWf({
-          workflow: meta.assetStudioTag.workflow,
-          version: meta.assetStudioTag.version,
-          vars: meta.assetStudioTag.vars,
-        });
-        onToast(`Detected workflow ${meta.assetStudioTag.workflow}@v${meta.assetStudioTag.version} + ComfyUI metadata!`);
-      } else {
-        setDetectedWf(null);
-        onToast('Extracted ComfyUI prompt & seed from PNG!');
-      }
-    } else {
-      setDetectedWf(null);
-    }
-  };
-
-  const submit = async () => {
-    if (!fileBuf) return;
-    try {
-      const saved = await apiJson<{ candidate?: ConceptCandidate }>(`${apiBase(projectId)}/concepts`, {
-        method: 'POST',
-        body: JSON.stringify({
-          subject,
-          batch,
-          name: fileName || `cand_${Date.now()}`,
-          ext: '.png',
-          imageBase64: arrayBufferToBase64(fileBuf),
-          details: {
-            prompt,
-            seed,
-            ...(detectedWf ? { workflow: detectedWf.workflow, workflowVersion: detectedWf.version } : {}),
-          },
-        }),
-      });
-      if (detectedWf && saved.candidate) {
-        await apiJson(`${apiBase(projectId)}/imggen/links`, {
-          method: 'POST',
-          body: JSON.stringify({
-            workflowId: detectedWf.workflow,
-            workflowVersion: detectedWf.version,
-            targetKind: 'concept_candidate',
-            targetRef: String(saved.candidate.id),
-            filePath: saved.candidate.file,
-            sha256: saved.candidate.sha256,
-            seed,
-            vars: detectedWf.vars,
-            renderedPrompt: prompt,
-            matchSource: 'png_tag',
-          }),
-        }).catch(() => {});
-      }
-      onToast(detectedWf ? `Concept saved & linked to ${detectedWf.workflow}@v${detectedWf.version}` : 'Concept candidate saved immutably');
-      onRefresh();
-    } catch (e) {
-      onToast(`Error: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  };
-
-  return (
-    <section class="as-page">
-      <div class="as-row-head">
-        <h2 style="margin:0">Immutable Concept Art &amp; 4-View Approvals</h2>
-        <div class="as-toolbar-group">
-          <select
-            class="as-select"
-            value={subjectFilter ?? ''}
-            onChange={(e) => onChangeSubject?.((e.target as HTMLSelectElement).value)}
-          >
-            <option value="">All Subjects ({candidates.length})</option>
-            {distinctSubjects.map((s) => (
-              <option key={s} value={s}>
-                {s} ({candidates.filter((c) => c.subject === s).length})
-              </option>
-            ))}
-          </select>
-          {subjectFilter && (
-            <button type="button" class="as-btn as-btn-sm" onClick={() => onChangeSubject?.('')}>
-              ✕ {subjectFilter}
-            </button>
-          )}
-        </div>
-      </div>
-      <div class="as-concept-form">
-        <input class="as-select" value={subject} onInput={(e) => setSubject((e.target as HTMLInputElement).value)} placeholder="Subject ID" />
-        <input class="as-select" value={batch} onInput={(e) => setBatch((e.target as HTMLInputElement).value)} placeholder="Batch" />
-        <input class="as-select" value={seed} onInput={(e) => setSeed((e.target as HTMLInputElement).value)} placeholder="Seed (auto from Comfy PNG)" />
-        <input type="file" accept="image/png,image/webp" onChange={(e) => void onFilePick((e.target as HTMLInputElement).files?.[0] ?? null)} />
-        <input class="as-select" style="grid-column:1/-1" value={prompt} onInput={(e) => setPrompt((e.target as HTMLInputElement).value)} placeholder="Prompt (auto-extracted from ComfyUI PNG tEXt/iTXt)" />
-        <button type="button" class="as-btn as-btn-primary" onClick={() => void submit()}>
-          Submit Immutable Candidate
-        </button>
-      </div>
-
-      {visibleCandidates.length === 0 && (
-        <div class="as-muted" style="padding:12px 0">
-          {subjectFilter ? `No concept candidates yet for subject "${subjectFilter}".` : 'No concept candidates yet.'}
-        </div>
-      )}
-
-      <div class="as-gallery">
-        {visibleCandidates.map((c) => {
-          const approvedViews = approvals.filter((a) => a.candidateId === c.id).map((a) => a.view);
-          return (
-            <div key={c.id} class={`as-asset-card ${approvedViews.length > 0 ? 'pin-approved' : ''}`}>
-              <div class="as-card-stage">
-                <img src={`${apiBase(projectId)}/concept-images/${c.file}`} alt={c.name} loading="lazy" />
-              </div>
-              <div class="as-card-body">
-                <div class="as-card-title">
-                  {c.subject} / {c.name}
-                </div>
-                <div class="as-card-meta">
-                  Batch: {c.batch} · Seed: {String(c.details.seed ?? '—')} {approvedViews.length ? `· ✓ ${approvedViews.join(', ')}` : ''}
-                </div>
-              </div>
-              <div class="as-card-foot">
-                <div class="as-btn-row">
-                  {(['front', 'left', 'right', 'back'] as const).map((view) => {
-                    const isApproved = approvedViews.includes(view);
-                    return (
-                      <button
-                        key={view}
-                        type="button"
-                        title={isApproved ? `Click to unapprove ${view}` : `Approve as ${view}`}
-                        class={`as-btn as-btn-sm ${isApproved ? 'active' : ''}`}
-                        onClick={async () => {
-                          if (isApproved) {
-                            await apiJson(`${apiBase(projectId)}/concepts/unapprove`, {
-                              method: 'POST',
-                              body: JSON.stringify({ subject: c.subject, view }),
-                            });
-                            onToast(`Unapproved ${c.subject} (${view})`);
-                          } else {
-                            await apiJson(`${apiBase(projectId)}/concepts/approve`, {
-                              method: 'POST',
-                              body: JSON.stringify({ subject: c.subject, view, candidateId: c.id }),
-                            });
-                            onToast(`Approved ${c.subject} (${view})`);
-                          }
-                          onRefresh();
-                        }}
-                      >
-                        {isApproved ? `✓ ${view}` : view}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 
