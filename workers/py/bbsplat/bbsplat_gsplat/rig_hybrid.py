@@ -187,30 +187,50 @@ def clean_arm_torso_bleed(
 
     height = float(v_m[:, 1].max() - v_m[:, 1].min())
     y_arm = min(float(rest_world[arm_l, 1]), float(rest_world[arm_r, 1]))
-    y_cut = y_arm - 0.055 * height
 
-    n_v = len(v_m)
-    lower = v_m[:, 1] < y_cut
-    f_low = faces[lower[faces[:, 0]] & lower[faces[:, 1]] & lower[faces[:, 2]]]
-    if len(f_low) == 0:
-        return joints, weights, {"applied": False, "reason": "no_lower_faces"}
+    # Weld UV-split vertices by 3D position (~0.1 mm tolerance) so UV seams never split
+    # skirt/hip edges or fingers into separate components that escape bleed cleanup!
+    v_quant = np.round(v_m.astype(np.float64) * 1e4).astype(np.int64)
+    _, unique_idx, inv = np.unique(v_quant, axis=0, return_index=True, return_inverse=True)
+    v_weld = v_m[unique_idx]
+    n_w = len(v_weld)
+    f_weld = inv[faces]
 
-    e0 = np.concatenate([f_low[:, 0], f_low[:, 1], f_low[:, 2]])
-    e1 = np.concatenate([f_low[:, 1], f_low[:, 2], f_low[:, 0]])
-    rows = np.concatenate([e0, e1])
-    cols = np.concatenate([e1, e0])
-    adj = csr_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n_v, n_v))
-    _, labels = connected_components(adj, directed=False)
+    # Automatically scan downward from armpit until both arms separate cleanly from torso/skirt
+    chosen = None
+    for drop_frac in (0.055, 0.075, 0.095, 0.115, 0.14):
+        y_cut = y_arm - drop_frac * height
+        lower_w = v_weld[:, 1] < y_cut
+        f_low = f_weld[lower_w[f_weld[:, 0]] & lower_w[f_weld[:, 1]] & lower_w[f_weld[:, 2]]]
+        if len(f_low) == 0:
+            continue
+        e0 = np.concatenate([f_low[:, 0], f_low[:, 1], f_low[:, 2]])
+        e1 = np.concatenate([f_low[:, 1], f_low[:, 2], f_low[:, 0]])
+        rows = np.concatenate([e0, e1])
+        cols = np.concatenate([e1, e0])
+        adj = csr_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n_w, n_w))
+        _, labels_w = connected_components(adj, directed=False)
+        labels = labels_w[inv]
+        lower = v_m[:, 1] < y_cut
+        lower_idx = np.where(lower)[0]
+        if len(lower_idx) == 0:
+            continue
+        tree_low = cKDTree(v_m[lower_idx])
+        hips_comp = int(labels[lower_idx[tree_low.query(rest_world[hips_j])[1]]])
+        lh_comp = int(labels[lower_idx[tree_low.query(rest_world[hand_l])[1]]])
+        rh_comp = int(labels[lower_idx[tree_low.query(rest_world[hand_r])[1]]])
+        if lh_comp != hips_comp and rh_comp != hips_comp:
+            chosen = (y_cut, lower, labels, hips_comp, lh_comp, rh_comp)
+            break
 
-    lower_idx = np.where(lower)[0]
-    if len(lower_idx) == 0:
-        return joints, weights, {"applied": False, "reason": "no_lower_verts"}
+    if chosen is None:
+        return joints, weights, {
+            "applied": False,
+            "reason": "arms_connected_to_torso_below_armpit",
+            "y_cut_m": round(y_arm - 0.14 * height, 4),
+        }
 
-    # Identify components by nearest lower-mesh vertex to Hips, LeftHand, RightHand
-    tree_low = cKDTree(v_m[lower_idx])
-    hips_comp = int(labels[lower_idx[tree_low.query(rest_world[hips_j])[1]]])
-    lh_comp = int(labels[lower_idx[tree_low.query(rest_world[hand_l])[1]]])
-    rh_comp = int(labels[lower_idx[tree_low.query(rest_world[hand_r])[1]]])
+    y_cut, lower, labels, hips_comp, lh_comp, rh_comp = chosen
 
     arm_bones = {
         name_to_j[n]
@@ -368,6 +388,15 @@ def _synthesize_idle_clip(skel: dict, duration_s: float = 3.2, fps: int = 24) ->
         return np.array([ax[0] * s, ax[1] * s, ax[2] * s, c], dtype=np.float32)
 
     channels: List[dict] = []
+    hips_i = next((name_to_idx[n] for n in ("Hips", "mixamorig:Hips") if n in name_to_idx), None)
+    if hips_i is not None:
+        base_t = np.asarray(nodes[hips_i].get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
+        base_q = np.asarray(nodes[hips_i].get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float32)
+        t_vals = np.tile(base_t[None, :], (n_frames, 1)).astype(np.float32)
+        q_vals = np.tile(base_q[None, :], (n_frames, 1)).astype(np.float32)
+        channels.append({"node": hips_i, "path": "translation", "times": times, "values": t_vals})
+        channels.append({"node": hips_i, "path": "rotation", "times": times, "values": q_vals})
+
     if spine_i is not None:
         base_q = np.asarray(nodes[spine_i].get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float32)
         rots = np.stack([

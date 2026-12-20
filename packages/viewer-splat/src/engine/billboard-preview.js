@@ -185,6 +185,7 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
 
   // Animation & live LBS billboard skinning state (active when core GLB has SkinnedMesh + clips)
   let skinnedMesh = null;
+  let restBoneTransforms = null;
   let mixer = null;
   let clipsList = [];
   let actionsById = new Map();
@@ -356,6 +357,20 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     bbGeometry.attributes.position.needsUpdate = true;
   }
 
+  function restoreRestPose() {
+    if (!skinnedMesh || !restBoneTransforms) return;
+    const skelBones = skinnedMesh.skeleton.bones;
+    for (let i = 0; i < skelBones.length && i < restBoneTransforms.length; i++) {
+      const b = skelBones[i];
+      const r = restBoneTransforms[i];
+      b.position.copy(r.pos);
+      b.quaternion.copy(r.quat);
+      b.scale.copy(r.scale);
+    }
+    coreGroup.updateMatrixWorld(true);
+    skinnedMesh.skeleton.update();
+  }
+
   function setClip(clipId) {
     if (!mixer || !skinnedMesh) return;
     const nextId = clipId && (clipId === 'rest' || actionsById.has(clipId)) ? clipId : 'rest';
@@ -364,11 +379,9 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
       activeAction.stop();
       activeAction = null;
     }
+    mixer.stopAllAction();
+    restoreRestPose();
     if (nextId === 'rest') {
-      mixer.stopAllAction();
-      skinnedMesh.skeleton.pose();
-      coreGroup.updateMatrixWorld(true);
-      skinnedMesh.skeleton.update();
       writeRestBillboardPositions();
       playing = false;
       scheduler.play(false, true);
@@ -437,7 +450,7 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
     };
   }
 
-  function fit(yawDeg = 0, pitchDeg = 6, zoomFactor = 1.38) {
+  function fit(yawDeg = 0, pitchDeg = 6, zoomFactor = 1.48) {
     bounds.getCenter(tmpCenter);
     bounds.getSize(tmpSize);
     const radius = Math.max(0.25, tmpSize.length() * 0.5);
@@ -636,6 +649,11 @@ export function mountBillboardPreview(host, panel, { asset, member, url, link, o
         coreGroup.updateMatrixWorld(true);
         if (skinnedMesh) {
           skinnedMesh.skeleton.update();
+          restBoneTransforms = skinnedMesh.skeleton.bones.map((b) => ({
+            pos: b.position.clone(),
+            quat: b.quaternion.clone(),
+            scale: b.scale.clone(),
+          }));
           jointCount = Math.max(jointCount, skinnedMesh.skeleton.bones.length);
           skinnedMesh.geometry.computeBoundingBox();
           if (skinnedMesh.geometry.boundingBox) {
