@@ -14,7 +14,9 @@ from bbsplat_gsplat.parahuman_rig import (
     _inverse_lbs_points,
     _retarget_clip_channel,
     _separate_fused_armpits,
+    compute_pelvis_core_shift,
     export_parahuman_rigged_selective_hybrid,
+    measure_meshy_rig_landmarks,
     transfer_parahuman_weights,
 )
 from bbsplat_gsplat.rig_hybrid import _read_accessor, _read_glb
@@ -393,3 +395,50 @@ def test_retarget_clip_channel_preserves_world_delta_across_different_bone_bases
     )
     actual_world_shift = W_dst_p @ (dst_t_anim[1] - dst_t_rest)
     assert np.allclose(actual_world_shift, world_shift * 1.1, atol=1e-5)
+
+
+def test_pelvis_core_shift_ignores_hood_and_landmarks_recover_boot_yaw_and_hands():
+    """Pelvis-band Z-anchor must stay immune to a bulky hood/cape behind the upper back,
+    and measure_meshy_rig_landmarks must recover foot yaw and hand wrist/tip centers."""
+    rng = np.random.default_rng(42)
+    # Build synthetic standing humanoid (height 1.80 m) centered at Z = 0.0 (torso above crotch)
+    torso = np.column_stack([
+        rng.uniform(-0.14, 0.14, 600),
+        rng.uniform(0.70, 1.80, 600),
+        rng.uniform(-0.10, 0.10, 600),
+    ])
+    # Add a huge bulky hood/cowl hanging -0.26 m behind the upper back (y in 1.20..1.72)
+    hood = np.column_stack([
+        rng.uniform(-0.12, 0.12, 300),
+        rng.uniform(1.20, 1.72, 300),
+        rng.uniform(-0.36, -0.10, 300),
+    ])
+    # Add two angled boots turned out by +18 deg (heel at z=-0.06, toe at z=+0.18)
+    boots = []
+    yaw_rad = np.radians(18.0)
+    for sign in (1.0, -1.0):
+        t = rng.uniform(0.0, 0.24, 150)
+        bx = sign * (0.15 + t * np.sin(yaw_rad)) + rng.uniform(-0.02, 0.02, 150)
+        by = rng.uniform(0.0, 0.12, 150)
+        bz = -0.06 + t * np.cos(yaw_rad)
+        boots.append(np.column_stack([bx, by, bz]))
+    # Add two hanging hands at |x|=0.46, y in [0.85..1.03], z=+0.05
+    hands = []
+    for sign in (1.0, -1.0):
+        hx = sign * rng.uniform(0.43, 0.49, 120)
+        hy = rng.uniform(0.85, 1.03, 120)
+        hz = rng.uniform(0.03, 0.07, 120)
+        hands.append(np.column_stack([hx, hy, hz]))
+
+    v_meshy = np.vstack([torso, hood] + boots + hands)
+    # Donor centered at Z = -0.13 (no hood, same standing height [0.0..1.80])
+    v_donor = np.vstack([torso] + boots) + np.array([0.0, 0.0, -0.13])
+
+    shift = compute_pelvis_core_shift(v_donor, v_meshy)
+    assert abs(shift[2] - (-0.13)) < 0.015
+
+    lm = measure_meshy_rig_landmarks(v_meshy)
+    assert abs(lm["foot_yaw_deg"] - 18.0) < 3.0
+    assert abs(lm["wrist_l"][0] - 0.46) < 0.03
+    assert abs(lm["wrist_l"][1] - 1.01) < 0.03
+    assert abs(lm["tips_l"][1] - 0.87) < 0.03

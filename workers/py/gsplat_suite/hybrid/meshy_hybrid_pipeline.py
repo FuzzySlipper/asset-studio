@@ -501,25 +501,31 @@ def stage_rig_export(
     if rig_mode == "parahuman":
         pr_dir = workspace / "06-parahuman-rig"
         pr_dir.mkdir(parents=True, exist_ok=True)
+        studio = _studio_bin()
         recipe_path = parahuman_recipe or (pr_dir / "donor_recipe.json")
         if not recipe_path.exists():
-            recipe_path.write_text(
-                json.dumps(
-                    build_parahuman_donor_recipe(
-                        preset=parahuman_preset,
-                        shoulder_width=shoulder_width,
-                        arms_deg=arms_deg,
-                    ),
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8",
+            base_rec = build_parahuman_donor_recipe(
+                preset=parahuman_preset,
+                shoulder_width=shoulder_width,
+                arms_deg=arms_deg,
             )
+            body_dir = workspace / "05-colab/hybrid-body"
+            if (body_dir / "body_mesh.npz").exists():
+                sys.path.insert(0, str(REPO / "workers/py/bbsplat"))
+                from bbsplat_gsplat.parahuman_rig import fit_donor_recipe_to_meshy
+                base_rec, fit_rep = fit_donor_recipe_to_meshy(
+                    body_dir=body_dir,
+                    transform_json=transform_json,
+                    base_recipe=base_rec,
+                    studio_bin=studio,
+                    work_dir=pr_dir,
+                )
+                print(f"[rig-export] auto-fit donor pose to Meshy mesh: {fit_rep}")
+            recipe_path.write_text(json.dumps(base_rec, indent=2) + "\n", encoding="utf-8")
         donor_posed = pr_dir / "parahuman_donor_styled.glb"
         donor_rest = pr_dir / "parahuman_donor_rest.glb"
         clips_glb = pr_dir / "parahuman_authored_clips.glb"
 
-        studio = _studio_bin()
         _run([studio, "parahuman", "export-glb", "--recipe", str(recipe_path), "--surface", "styled", "--out", str(donor_posed)])
         _run([studio, "parahuman", "export-glb", "--recipe", str(recipe_path), "--pose", "a-pose", "--surface", "styled", "--out", str(donor_rest)])
 

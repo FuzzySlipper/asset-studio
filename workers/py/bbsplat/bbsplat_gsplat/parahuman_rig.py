@@ -887,6 +887,184 @@ def _extract_rest_skeleton_and_pose_clip(
     return skel, clips
 
 
+def compute_pelvis_core_shift(v_para: np.ndarray, v_m: np.ndarray) -> np.ndarray:
+    """Compute translation aligning a Meshy body mesh (`v_m`) onto a bare Parahuman donor
+    (`v_para`), anchoring X/Z on the central pelvis/waist column (0.38–0.62 h) so bulky
+    upper-body hoods, cowls, capes, high-density faces, and flared boots never bias Z."""
+    h_p = float(v_para[:, 1].max() - v_para[:, 1].min())
+    h_m = float(v_m[:, 1].max() - v_m[:, 1].min())
+    y0_p = float(v_para[:, 1].min())
+    y0_m = float(v_m[:, 1].min())
+    core_p = (v_para[:, 1] > y0_p + 0.38 * h_p) & (v_para[:, 1] < y0_p + 0.62 * h_p) & (np.abs(v_para[:, 0]) < 0.14 * h_p)
+    core_m = (v_m[:, 1] > y0_m + 0.38 * h_m) & (v_m[:, 1] < y0_m + 0.62 * h_m) & (np.abs(v_m[:, 0]) < 0.14 * h_m)
+
+    def _mid(arr: np.ndarray) -> float:
+        return 0.5 * (float(np.percentile(arr, 2)) + float(np.percentile(arr, 98)))
+
+    z_p = _mid(v_para[core_p, 2]) if np.any(core_p) else _mid(v_para[:, 2])
+    z_m = _mid(v_m[core_m, 2]) if np.any(core_m) else _mid(v_m[:, 2])
+    x_p = _mid(v_para[core_p, 0]) if np.any(core_p) else _mid(v_para[:, 0])
+    x_m = _mid(v_m[core_m, 0]) if np.any(core_m) else _mid(v_m[:, 0])
+    return np.array([x_p - x_m, y0_p - y0_m, z_p - z_m], dtype=np.float64)
+
+
+def measure_meshy_rig_landmarks(v_m: np.ndarray) -> dict:
+    """Measure symmetrized 3D foot/ankle/hand landmarks directly from a Meshy body mesh
+    in scaffold metres so Parahuman donor fitting matches actual boot yaw and hanging hands."""
+    y0 = float(v_m[:, 1].min())
+    h = max(float(v_m[:, 1].max() - y0), 1e-4)
+
+    # 1. Symmetrized boot turnout (heel -> toe yaw) & ankle center
+    yaws, ankles_x, ankles_z = [], [], []
+    for sign in (1.0, -1.0):
+        side_mask = (v_m[:, 0] > 0.02 * h) if sign > 0 else (v_m[:, 0] < -0.02 * h)
+        fv = v_m[side_mask & (v_m[:, 1] < y0 + 0.085 * h)]
+        if len(fv) >= 16:
+            hz = float(np.percentile(fv[:, 2], 8))
+            tz = float(np.percentile(fv[:, 2], 92))
+            heel = fv[fv[:, 2] <= hz + 0.025 * h].mean(axis=0)
+            toe = fv[fv[:, 2] >= tz - 0.025 * h].mean(axis=0)
+            dv = toe - heel
+            if dv[2] > 0.03:
+                yaws.append(float(np.degrees(np.arctan2(sign * dv[0], dv[2]))))
+        av = v_m[side_mask & (v_m[:, 1] >= y0 + 0.035 * h) & (v_m[:, 1] <= y0 + 0.075 * h)]
+        if len(av) >= 8:
+            ankles_x.append(float(np.median(sign * av[:, 0])))
+            ankles_z.append(float(np.median(av[:, 2])))
+
+    foot_yaw_deg = float(np.mean(yaws)) if yaws else 10.0
+    ankle_l = np.array([
+        float(np.mean(ankles_x)) if ankles_x else 0.095 * h,
+        y0 + 0.047 * h,
+        float(np.mean(ankles_z)) if ankles_z else 0.0,
+    ], dtype=np.float64)
+
+    # 2. Symmetrized outer hand region (wrist top & fingertip bottom in mid-height band)
+    hand_band = v_m[(v_m[:, 1] >= y0 + 0.42 * h) & (v_m[:, 1] <= y0 + 0.64 * h)]
+    max_x = float(np.percentile(np.abs(hand_band[:, 0]), 99.5)) if len(hand_band) >= 16 else 0.30 * h
+    wrists, tips = [], []
+    for sign in (1.0, -1.0):
+        hv = hand_band[(sign * hand_band[:, 0]) >= 0.76 * max_x]
+        if len(hv) >= 16:
+            w_pt = hv[hv[:, 1] >= float(np.percentile(hv[:, 1], 86))].mean(axis=0)
+            t_pt = hv[hv[:, 1] <= float(np.percentile(hv[:, 1], 14))].mean(axis=0)
+            wrists.append(np.array([sign * w_pt[0], w_pt[1], w_pt[2]], dtype=np.float64))
+            tips.append(np.array([sign * t_pt[0], t_pt[1], t_pt[2]], dtype=np.float64))
+
+    wrist_l = np.mean(wrists, axis=0) if wrists else np.array([0.26 * h, y0 + 0.56 * h, 0.0], dtype=np.float64)
+    tips_l = np.mean(tips, axis=0) if tips else np.array([0.28 * h, y0 + 0.47 * h, 0.0], dtype=np.float64)
+    return {
+        "height_m": h,
+        "foot_yaw_deg": float(np.clip(foot_yaw_deg, -5.0, 28.0)),
+        "ankle_l": ankle_l,
+        "wrist_l": wrist_l,
+        "tips_l": tips_l,
+    }
+
+
+def fit_donor_recipe_to_meshy(
+    body_dir: Path,
+    transform_json: Optional[Path],
+    base_recipe: dict,
+    studio_bin: str,
+    work_dir: Path,
+) -> Tuple[dict, dict]:
+    """Refine a bare Parahuman donor recipe (`toeOut`, `legs`, `frame.armLength`, `arms`,
+    `forearms`, `armPitch`, `elbowFlex`) against a Meshy body mesh's measured 3D hand and
+    foot landmarks so finger bones sit inside Meshy's fingers and boots walk straight."""
+    import copy
+    import subprocess
+
+    d = np.load(body_dir / "body_mesh.npz")
+    v_m, _ = _bake_to_scaffold_metres(d["body_V"], d["body_N"], transform_json)
+    lm = measure_meshy_rig_landmarks(v_m)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    probe_rec = work_dir / "_autofit_recipe.json"
+    probe_glb = work_dir / "_autofit_donor.glb"
+
+    rec = copy.deepcopy(base_recipe)
+    rec.setdefault("params", {})
+    rec.setdefault("pose", {}).setdefault("portrait", {})
+    port = rec["pose"]["portrait"]
+    # Analytic initialization from measured boot turnout & straight-hanging Meshy hands
+    port["toeOut"] = round(float(np.clip(lm["foot_yaw_deg"] - 1.8, 0.0, 24.0)), 1)
+    port.setdefault("palmFacing", 0.0)
+    port.setdefault("handCurl", 0.26)
+    port.setdefault("fingerSpread", 0.20)
+
+    state = {
+        "legs": float(port.get("legs", -3.0)),
+        "armLength": float(rec["params"].get("frame.armLength", 0.92)),
+        "arms": float(port.get("arms", -8.0)),
+        "forearms": float(port.get("forearms", 8.0)),
+        "armPitch": float(port.get("armPitch", 8.0)),
+        "elbowFlex": float(port.get("elbowFlex", -36.0)),
+    }
+    bounds = {
+        "legs": (-8.0, 10.0),
+        "armLength": (0.88, 1.10),
+        "arms": (-38.0, 10.0),
+        "forearms": (-18.0, 20.0),
+        "armPitch": (-16.0, 20.0),
+        "elbowFlex": (-44.0, 5.0),
+    }
+
+    def _eval(st: dict) -> Tuple[float, dict]:
+        cand = copy.deepcopy(rec)
+        cand["params"]["frame.armLength"] = round(st["armLength"], 3)
+        p = cand["pose"]["portrait"]
+        p["legs"] = round(st["legs"], 2)
+        p["arms"] = round(st["arms"], 2)
+        p["forearms"] = round(st["forearms"], 2)
+        p["armPitch"] = round(st["armPitch"], 2)
+        p["elbowFlex"] = round(st["elbowFlex"], 2)
+        probe_rec.write_text(json.dumps(cand, indent=2) + "\n", encoding="utf-8")
+        subprocess.run(
+            [studio_bin, "parahuman", "export-glb", "--recipe", str(probe_rec), "--surface", "styled", "--out", str(probe_glb)],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        donor = _read_parahuman_donor(probe_glb)
+        shift = compute_pelvis_core_shift(donor["v_posed"], v_m)
+        dw = _compute_world_mats(donor["doc"])
+        dn = {n.get("name"): i for i, n in enumerate(donor["doc"]["nodes"]) if n.get("name")}
+        hl = dw[dn["hand_l"]][:3, 3]
+        ml = dw[dn["middle_03_l"]][:3, 3]
+        fl = dw[dn["foot_l"]][:3, 3]
+        ew = float(np.linalg.norm(hl - (lm["wrist_l"] + shift)))
+        et = float(np.linalg.norm(ml - (lm["tips_l"] + shift)))
+        ef_x = abs(float(fl[0] - (lm["ankle_l"][0] + shift[0])))
+        loss = ew + 0.85 * et + 1.5 * ef_x
+        return loss, {"wrist_mm": round(ew * 1000, 1), "tips_mm": round(et * 1000, 1), "ankle_x_mm": round(ef_x * 1000, 1)}
+
+    best_loss, best_diag = _eval(state)
+    steps = {"legs": 2.0, "armLength": 0.04, "arms": 5.0, "forearms": 5.0, "armPitch": 5.0, "elbowFlex": 6.0}
+    for _pass in range(2):
+        for k, step in steps.items():
+            lo, hi = bounds[k]
+            for sgn in (1.0, -1.0):
+                trial = dict(state)
+                trial[k] = float(np.clip(state[k] + sgn * step, lo, hi))
+                if trial[k] == state[k]:
+                    continue
+                l, diag = _eval(trial)
+                if l < best_loss - 1e-4:
+                    best_loss, best_diag, state = l, diag, trial
+                    break
+        steps = {k: v * 0.5 for k, v in steps.items()}
+
+    rec["params"]["frame.armLength"] = round(state["armLength"], 3)
+    port["legs"] = round(state["legs"], 2)
+    port["arms"] = round(state["arms"], 2)
+    port["forearms"] = round(state["forearms"], 2)
+    port["armPitch"] = round(state["armPitch"], 2)
+    port["elbowFlex"] = round(state["elbowFlex"], 2)
+    for tmp in (probe_rec, probe_glb):
+        if tmp.exists():
+            tmp.unlink()
+    report = {"foot_yaw_deg": round(lm["foot_yaw_deg"], 1), "toeOut": port["toeOut"], **best_diag}
+    return rec, report
+
+
 def export_parahuman_rigged_selective_hybrid(
     body_dir: Path,
     accent_npz: Path,
@@ -912,23 +1090,7 @@ def export_parahuman_rigged_selective_hybrid(
     tex_bytes = (body_dir / "body_albedo.png").read_bytes()
 
     v_para = donor["v_posed"]
-    # Anchor X/Z on geometric midpoint of the central chest/waist column (density-invariant:
-    # ignores high-density MPFB face vertices, flowing skirts, and hanging hands!).
-    h_p = float(v_para[:, 1].max() - v_para[:, 1].min())
-    h_m = float(v_m[:, 1].max() - v_m[:, 1].min())
-    y0_p = float(v_para[:, 1].min())
-    y0_m = float(v_m[:, 1].min())
-    core_p = (v_para[:, 1] > y0_p + 0.56 * h_p) & (v_para[:, 1] < y0_p + 0.82 * h_p) & (np.abs(v_para[:, 0]) < 0.08 * h_p)
-    core_m = (v_m[:, 1] > y0_m + 0.56 * h_m) & (v_m[:, 1] < y0_m + 0.82 * h_m) & (np.abs(v_m[:, 0]) < 0.08 * h_m)
-
-    def _mid(arr: np.ndarray) -> float:
-        return 0.5 * (float(np.percentile(arr, 2)) + float(np.percentile(arr, 98)))
-
-    z_p = _mid(v_para[core_p, 2]) if np.any(core_p) else _mid(v_para[:, 2])
-    z_m = _mid(v_m[core_m, 2]) if np.any(core_m) else _mid(v_m[:, 2])
-    x_p = _mid(v_para[core_p, 0]) if np.any(core_p) else _mid(v_para[:, 0])
-    x_m = _mid(v_m[core_m, 0]) if np.any(core_m) else _mid(v_m[:, 0])
-    shift = np.array([x_p - x_m, y0_p - y0_m, z_p - z_m], dtype=np.float64)
+    shift = compute_pelvis_core_shift(v_para, v_m)
     v_aligned = v_m.astype(np.float64) + shift[None, :]
 
     # 2. Surgically separate & cap any Meshy-fused armpit web below the anatomical armpit
