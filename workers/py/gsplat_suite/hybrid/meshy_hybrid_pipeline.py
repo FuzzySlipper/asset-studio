@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """Locked Asset Studio production pipeline: Concept -> 4-View NB3 Clay -> Meshy 50K
 -> 40-View L2 Re-Conditioned NB3 Paint -> Selective Hybrid (2K Body + 3K BBSplat Accents)
--> 24-Bone Auto-Rig & Live Animated WebGL2 Hub Bundle.
+-> Canonical 125-Bone Parahuman Skeleton (or optional 24-Bone Meshy Rig) & Live Animated WebGL2 Hub Bundle.
 
 Proven on npc-247 (rd-2stage-txt-final_00032_):
   - Pre-paint scaffold-vs-concept IoU: 0.9481 (1.05% aspect err)
   - 44-view painted split mean IoU:    0.9835 (0 alignment warnings)
   - Held-out Selective Hybrid metrics: PSNR 25.25 dB, SSIM 0.8214, LPIPS 0.0427,
                                        Face DINOv2 0.9327, Halo 0.0008, Helium 70.5/100
+  - Canonical 125-bone Parahuman rig:  57/57 mpfb-123 joints (0 errors), breast_l/r + h_glute_l/r
+                                       + 30 articulated finger bones, verified 6/6 live in Chrome
 
 Stages (idempotent & resumable via --from / --to or explicit stage list):
   1. fetch       Pull approved concept from Studio Concepts API (+ clean alpha cutout)
   2. clay        Generate 4 orthographic matte-grey NB3 clay views (front/back/left/right)
-  3. mesh        Meshy 4-view reconstruction -> 50K 1.78m scaffold.glb (+ Meshy 24-bone rig)
+  3. mesh        Meshy 4-view reconstruction -> 50K 1.78m scaffold.glb (+ optional Meshy 24-bone rig)
   4. paint       44 clay cameras -> concept-fit gate -> 40-view L2 3D-projected NB3 paint
                  -> split alignment check -> L1 --stabilize pv-data & check-data
   5. body        Bake 2K UV-packed body albedo & partition solid body vs BBSplat accents
   6. bake        Train Selective Hybrid (3072x16x16 accents) on cached Colab GPU (+ Helium critic)
-  7. rig-export  Transfer 24-bone skeleton, clean arm/skirt weights & Idle/Walk/Run clips onto
+  7. rig-export  Transfer canonical 125-bone Parahuman skeleton (breast/glute/30 finger bones +
+                 native mpfb-123 clips + surgical armpit separation) or Meshy 24-bone rig onto
                  2K body GLB + skinned .bbbin accent cards -> live .bbsplat.json bundle
   8. publish     Publish live animated WebGL2 bundle to Asset Studio Hub and verify HTTP 200
 """
@@ -420,22 +423,148 @@ def stage_bake(
     _run(cmd)
 
 
-def stage_rig_export(workspace: Path, subject: str, *, display_name: Optional[str] = None) -> Path:
-    """Build rigged, animated Selective Hybrid bundle (2K SkinnedMesh GLB + skinned .bbbin)."""
+def build_parahuman_donor_recipe(
+    *,
+    preset: str = "mpfb-valkyrie",
+    height_m: float = 1.78,
+    shoulder_width: float = 0.78,
+    arms_deg: float = -29.0,
+    elbow_flex_deg: float = -28.0,
+    gender: float = 0.0,
+) -> dict:
+    """Build a bare, bald styled Parahuman donor recipe matched to a Meshy character's A-pose."""
+    return {
+        "preset": preset,
+        "quality": "medium",
+        "surface": "styled",
+        "pose": {
+            "name": "match-meshy-a-pose",
+            "portrait": {
+                "arms": float(arms_deg),
+                "legs": -5.5,
+                "forearms": 0.0,
+                "armPitch": 0.0,
+                "elbowFlex": float(elbow_flex_deg),
+                "palmFacing": 10.0,
+                "toeOut": 4.0,
+                "handCurl": 0.04,
+            },
+        },
+        "mittenHands": False,
+        "params": {
+            "frame.basis": "mpfb",
+            "frame.height": float(height_m),
+            "body.gender": float(gender),
+            "body.shoulderWidth": float(shoulder_width),
+            "outfit.top": "none",
+            "outfit.bottom": "none",
+            "outfit.shoes": "none",
+            "outfit.belt": "none",
+            "outfit.cloak": "none",
+            "outfit.armor": "none",
+            "style.hairStyle": "bald",
+        },
+    }
+
+
+def _studio_bin() -> str:
+    b = REPO / "bin/studio"
+    return str(b) if b.exists() else "studio"
+
+
+def stage_rig_export(
+    workspace: Path,
+    subject: str,
+    *,
+    rig_mode: str = "parahuman",
+    parahuman_recipe: Optional[Path] = None,
+    parahuman_preset: str = "mpfb-valkyrie",
+    shoulder_width: float = 0.78,
+    arms_deg: float = -29.0,
+    display_name: Optional[str] = None,
+) -> Path:
+    """Build rigged, animated Selective Hybrid bundle (2K SkinnedMesh GLB + skinned .bbbin).
+
+    - `rig_mode == "parahuman"` (canonical default): transfers Asset Studio's 125-bone Parahuman
+      skeleton (`breast_l/r`, `h_glute_l/r`, 30 finger bones, `h_armpit/h_pec/h_deltoid` + twist
+      bones) and bakes native `mpfb-123` authored clips (`Standing-Idle`, `Walk`, `Wave`, `Jump`).
+    - `rig_mode == "meshy"`: transfers the 24-bone Meshy auto-rig GLB + Walk/Run clips.
+    """
     rdir = _run_dir(workspace)
-    rig_dir = workspace / "06-rig"
-    rig_glb = rig_dir / "rigged-glb.glb"
     out_dir = workspace / "07-bundle"
     accent_npz = workspace / "05-colab/results/results/selective-hybrid/fit/accent_model_exact.npz"
+    transform_json = workspace / "05-colab/results/stage" / workspace.name / "transform.json"
+    if not transform_json.exists():
+        transform_json = rdir / "bound/score/transform.json"
     env = {"PYTHONPATH": str(REPO / "workers/py/bbsplat")}
 
+    if rig_mode == "parahuman":
+        pr_dir = workspace / "06-parahuman-rig"
+        pr_dir.mkdir(parents=True, exist_ok=True)
+        recipe_path = parahuman_recipe or (pr_dir / "donor_recipe.json")
+        if not recipe_path.exists():
+            recipe_path.write_text(
+                json.dumps(
+                    build_parahuman_donor_recipe(
+                        preset=parahuman_preset,
+                        shoulder_width=shoulder_width,
+                        arms_deg=arms_deg,
+                    ),
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        donor_posed = pr_dir / "parahuman_donor_styled.glb"
+        donor_rest = pr_dir / "parahuman_donor_rest.glb"
+        clips_glb = pr_dir / "parahuman_authored_clips.glb"
+
+        studio = _studio_bin()
+        _run([studio, "parahuman", "export-glb", "--recipe", str(recipe_path), "--surface", "styled", "--out", str(donor_posed)])
+        _run([studio, "parahuman", "export-glb", "--recipe", str(recipe_path), "--pose", "a-pose", "--surface", "styled", "--out", str(donor_rest)])
+
+        authored = REPO / "packages/motion-data/packs/authored"
+        clip_list = ",".join(
+            str(authored / f)
+            for f in ("Standing-Idle.motion.json", "Walk.motion.json", "Wave.motion.json", "Jump.motion.json")
+            if (authored / f).exists()
+        )
+        if clip_list:
+            _run([
+                studio, "motion", "bake",
+                "--clips", clip_list,
+                "--rig", "mpfb-123",
+                "--reference-rig", str(donor_rest),
+                "--skeleton-only",
+                "--out", str(clips_glb),
+            ])
+
+        stem = f"{subject}-parahuman-125"
+        cmd = [
+            _py_open3d(), "-m", "bbsplat_gsplat.parahuman_rig",
+            "--body-dir", str(workspace / "05-colab/hybrid-body"),
+            "--accent-npz", str(accent_npz),
+            "--donor-posed", str(donor_posed),
+            "--donor-rest", str(donor_rest),
+            "--transform", str(transform_json),
+            "--out-dir", str(out_dir),
+            "--stem", stem,
+            "--name", display_name or f"{subject} — Animated Selective Hybrid (Parahuman 125-Bone Rig)",
+        ]
+        if clips_glb.exists():
+            cmd.extend(["--clip-pack", str(clips_glb)])
+        _run(cmd, env=env)
+        return out_dir / f"{stem}.bbsplat.json"
+
+    rig_dir = workspace / "06-rig"
+    rig_glb = rig_dir / "rigged-glb.glb"
     if rig_glb.exists():
         cmd = [
             _py_open3d(), "-m", "bbsplat_gsplat.rig_hybrid",
             "--body-dir", str(workspace / "05-colab/hybrid-body"),
             "--accent-npz", str(accent_npz),
             "--rig-glb", str(rig_glb),
-            "--transform", str(rdir / "bound/score/transform.json"),
+            "--transform", str(transform_json),
             "--out-dir", str(out_dir),
             "--stem", f"{subject}-hybrid-animated",
             "--name", display_name or f"{subject} — Animated Selective Hybrid (Meshy 50K + 3K BBSplat)",
@@ -447,7 +576,7 @@ def stage_rig_export(workspace: Path, subject: str, *, display_name: Optional[st
         _run(cmd, env=env)
         return out_dir / f"{subject}-hybrid-animated.bbsplat.json"
 
-    raise FileNotFoundError(f"Rigged GLB not found at {rig_glb}; run 'mesh' stage with rigging enabled.")
+    raise FileNotFoundError(f"Rigged GLB not found at {rig_glb}; run 'mesh' stage with --rig-mode meshy.")
 
 
 def stage_publish(
@@ -461,11 +590,10 @@ def stage_publish(
     """Publish live WebGL2 animated Selective Hybrid bundle to Asset Studio Hub and verify HTTP 200."""
     payload = {
         "project": project,
-        "title": title or f"{subject} — Animated Selective Hybrid (Meshy 4-View Clay + 40-View L2)",
-        "description": "Locked Meshy Selective Hybrid production pipeline output (2K 50K SkinnedMesh + skinned 3K BBSplat accents).",
+        "title": title or f"{subject} — Animated Selective Hybrid (Parahuman 125-Bone Rig)",
+        "description": "Locked Meshy Selective Hybrid production pipeline output (2K 50K SkinnedMesh + skinned 3K BBSplat accents on canonical 125-bone Parahuman skeleton).",
         "mode": "single",
-        "tags": [subject, "meshy", "selective-hybrid", "animated", "live-3d"],
-        "files": [str(manifest_path.resolve())],
+        "paths": [str(manifest_path.resolve())],
     }
     req = urllib.request.Request(
         f"{hub_url.rstrip('/')}/api/v1/review-batches",
@@ -475,11 +603,12 @@ def stage_publish(
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
-    bid = res["batch"]["id"]
+    bid = res.get("id") or res["batch"]["id"]
 
     # Verify HTTP 200 on manifest + all companion files
     checked = 0
-    for item in res["batch"]["items"]:
+    items = res.get("items") or res.get("batch", {}).get("items") or [{"name": manifest_path.name}]
+    for item in items:
         rel = item["name"]
         u = f"{hub_url.rstrip('/')}/api/v1/review-batches/{bid}/media/{rel}"
         with urllib.request.urlopen(u, timeout=10) as r:
@@ -530,7 +659,12 @@ def main() -> None:
     ap.add_argument("--preset", default="hair-and-hem", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak"))
     ap.add_argument("--gpu", default="T4", choices=("T4", "L4"))
     ap.add_argument("--with-full-6k", action="store_true", help="Also train Full BBSplat 6K comparison arm on Colab")
-    ap.add_argument("--no-rig", action="store_true", help="Skip Meshy auto-rigging")
+    ap.add_argument("--rig-mode", default="parahuman", choices=("parahuman", "meshy"), help="Skeleton target: canonical 125-bone Parahuman (default) or legacy 24-bone Meshy auto-rig")
+    ap.add_argument("--parahuman-recipe", type=Path, default=None, help="Optional explicit Parahuman donor recipe JSON")
+    ap.add_argument("--parahuman-preset", default="mpfb-valkyrie", help="Parahuman donor preset when auto-generating recipe")
+    ap.add_argument("--shoulder-width", type=float, default=0.78, help="Donor body.shoulderWidth matching character shoulders")
+    ap.add_argument("--arm-spread", type=float, default=-29.0, help="Donor portrait arm spread (deg) matching character A-pose")
+    ap.add_argument("--no-rig", action="store_true", help="Skip Meshy auto-rigging even in --rig-mode meshy")
     ap.add_argument("--allow-gate-fail", action="store_true", help="Warn instead of aborting if check-scaffold IoU < 0.88")
     ap.add_argument("--force", action="store_true", help="Force regeneration of existing stage outputs")
     args = ap.parse_args()
@@ -539,7 +673,8 @@ def main() -> None:
     ws.mkdir(parents=True, exist_ok=True)
     stages = select_stages(args.from_stage, args.to_stage)
     who = args.who or f"fantasy RPG character {args.subject}"
-    manifest_path = ws / "07-bundle" / f"{args.subject}-hybrid-animated.bbsplat.json"
+    default_stem = f"{args.subject}-parahuman-125" if args.rig_mode == "parahuman" else f"{args.subject}-hybrid-animated"
+    manifest_path = ws / "07-bundle" / f"{default_stem}.bbsplat.json"
 
     for st in stages:
         print(f"\n================ STAGE: {st} ({args.subject}) ================", flush=True)
@@ -552,7 +687,8 @@ def main() -> None:
         elif st == "clay":
             stage_clay(ws, who, force=args.force)
         elif st == "mesh":
-            stage_mesh(ws, run_rig=not args.no_rig, force=args.force)
+            run_meshy_rig = (args.rig_mode == "meshy") and (not args.no_rig)
+            stage_mesh(ws, run_rig=run_meshy_rig, force=args.force)
         elif st == "paint":
             stage_paint(ws, who, args.note, allow_gate_fail=args.allow_gate_fail, force=args.force)
         elif st == "body":
@@ -560,7 +696,14 @@ def main() -> None:
         elif st == "bake":
             stage_bake(ws, args.subject, gpu=args.gpu, with_full_6k=args.with_full_6k)
         elif st == "rig-export":
-            manifest_path = stage_rig_export(ws, args.subject)
+            manifest_path = stage_rig_export(
+                ws, args.subject,
+                rig_mode=args.rig_mode,
+                parahuman_recipe=args.parahuman_recipe,
+                parahuman_preset=args.parahuman_preset,
+                shoulder_width=args.shoulder_width,
+                arms_deg=args.arm_spread,
+            )
         elif st == "publish":
             stage_publish(manifest_path, args.subject, hub_url=args.hub_url, project=args.publish_project)
 

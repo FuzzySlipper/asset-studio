@@ -27,3 +27,14 @@ def test_build_clay_prompts_covers_all_four_orthographic_views():
         assert "athletic warrior woman" in text
         assert "neutral" in text and "clay" in text
         assert "NO color" in text
+
+
+def test_build_parahuman_donor_recipe_defaults():
+    rec = _MOD.build_parahuman_donor_recipe(preset="mpfb-valkyrie", height_m=1.78, shoulder_width=0.78, arms_deg=-29.0)
+    assert rec["preset"] == "mpfb-valkyrie"
+    assert rec["surface"] == "styled"
+    assert rec["mittenHands"] is False
+    assert rec["params"]["outfit.top"] == "none"
+    assert rec["params"]["style.hairStyle"] == "bald"
+    assert rec["params"]["body.shoulderWidth"] == 0.78
+    assert rec["pose"]["portrait"]["arms"] == -29.0
