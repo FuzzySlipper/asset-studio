@@ -6,9 +6,11 @@ import path from 'node:path';
 import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-studio/parahuman';
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
+  aimFrameFromHandle,
   auditGlbAnimation,
   buildFpsWeaponProxy,
   buildGripAnimationClip,
+  buildWeaponPartsFromHandle,
   buildWeaponRigFromGrip,
   compareMotionToClip,
   CREATURE_CLIP_SPEC_SCHEMA,
@@ -17,12 +19,15 @@ import {
   defaultGripRecipeForProp,
   defaultWeaponAimFrame,
   describeCreatureClipGenerators,
+  detectCandidateMovingParts,
+  detectWeaponHandle,
   exportAuthoredCreatureClipsGlb,
   exportCreatureClipsGlb,
   exportSkeletonOnlyClipsGlb,
   extractMotionSpecFromClip,
   extractSkeletonFromGlbScene,
   extractWeaponIkRigBridge,
+  flipWeaponCuttingEdge,
   FPS_STARTER_ANCHORS,
   FPS_STARTER_TEMPLATES,
   generateCreatureClips,
@@ -39,6 +44,7 @@ import {
   parseAspectRatio,
   parseAxisShorthand,
   parseSocketDocument,
+  parseWeaponPartsDocument,
   patchGlbExtras,
   postSolveTargetGlbOffHandLock,
   resolveGripRecipeId,
@@ -49,6 +55,7 @@ import {
   validateCreatureClipSpec,
   validateFpsMotion,
   validateGlbFpsMotion,
+  WEAPON_RIG_SCHEMA,
   type ControlRig,
   type CreatureClipEntrySpec,
   type CreatureClipSpec,
@@ -70,6 +77,7 @@ import {
   type SolveWeaponCameraSpaceOptions,
   type WeaponAimFrame,
   type WeaponIkRigBridge,
+  type WeaponMetadataSpec,
 } from '@asset-studio/motion';
 import type { Object3D } from 'three';
 
@@ -147,6 +155,7 @@ function resolveSpecAnchorFromDisk(spec: MotionSpec, specPath: string | undefine
 export const MOTION_METHODS = new Set([
   'motion.describe',
   'motion.initFps',
+  'motion.weaponInit',
   'motion.validate',
   'motion.bake',
   'motion.extract',
@@ -413,6 +422,87 @@ export async function handleMotion(
     };
   }
 
+  if (method === 'motion.weaponInit') {
+    const weaponGlbPath = typeof params.weaponGlb === 'string' ? params.weaponGlb.trim() : '';
+    const propPresetRaw = typeof params.prop === 'string' ? params.prop.trim().toLowerCase() : '';
+    if (!weaponGlbPath && (!propPresetRaw || propPresetRaw === 'none')) {
+      throw new Error('motion.weaponInit requires weaponGlb or prop preset');
+    }
+    let propObj: Object3D;
+    let weaponAbs: string | undefined;
+    if (weaponGlbPath) {
+      const { abs, buffer } = readFileArrayBuffer(weaponGlbPath);
+      weaponAbs = abs;
+      const loaded = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+      propObj = loaded.scene;
+    } else {
+      const cfg = defaultFpsPropConfig(propPresetRaw as FpsPropPresetId);
+      propObj = buildFpsWeaponProxy(cfg);
+    }
+
+    const recipeRaw = typeof params.recipe === 'string' && params.recipe.trim() ? params.recipe.trim() : '';
+    const recipeId: GripRecipeId = recipeRaw
+      ? resolveGripRecipeId(recipeRaw, propPresetRaw || 'sword')
+      : defaultGripRecipeForProp(propPresetRaw || (weaponAbs ? path.basename(weaponAbs) : 'sword'));
+    const side: Side = typeof params.hand === 'string' && params.hand.trim().toUpperCase().startsWith('L') ? 'L' : 'R';
+    const muzzleAxisLocal =
+      params.muzzleAxis !== undefined
+        ? (parseAxisShorthand(params.muzzleAxis as string | [number, number, number]) ?? undefined)
+        : undefined;
+    const handleAxisLocal =
+      params.handleAxis !== undefined
+        ? (parseAxisShorthand(params.handleAxis as string | [number, number, number]) ?? undefined)
+        : undefined;
+
+    const handle = detectWeaponHandle(propObj, {
+      recipe: recipeId,
+      muzzleAxisLocal,
+      handleAxisLocal,
+    });
+    const aim = aimFrameFromHandle(handle, recipeId);
+    const parts = buildWeaponPartsFromHandle(handle, recipeId);
+    const movingParts = detectCandidateMovingParts(propObj, aim);
+    const childNodes: string[] = [];
+    propObj.traverse((o) => {
+      if (o !== propObj && o.name) childNodes.push(o.name);
+    });
+
+    let metaDoc: WeaponMetadataSpec = {
+      schema: WEAPON_RIG_SCHEMA,
+      id: weaponAbs ? path.basename(weaponAbs, path.extname(weaponAbs)) : propPresetRaw || recipeId,
+      weapon: weaponAbs ? path.basename(weaponAbs) : undefined,
+      recipe: recipeId,
+      side,
+      aim,
+      offHandSocket: handle.offHandLocal ? [...handle.offHandLocal] : undefined,
+      offHandGrip: handle.offHandGrip,
+      parts,
+      ...(Object.keys(movingParts).length > 0 ? { movingParts } : {}),
+      handle,
+    };
+    if (params.flipEdge === true) {
+      metaDoc = flipWeaponCuttingEdge(metaDoc);
+    }
+
+    let outPath: string | undefined;
+    if (typeof params.out === 'string' && params.out.trim()) {
+      outPath = path.resolve(params.out.trim());
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, JSON.stringify(metaDoc, null, 2) + '\n', 'utf8');
+    }
+
+    return {
+      ok: true,
+      weaponGlb: weaponAbs,
+      recipe: recipeId,
+      out: outPath,
+      detectedParts: Object.keys(metaDoc.parts ?? {}),
+      detectedMovingParts: Object.keys(metaDoc.movingParts ?? {}),
+      childNodes,
+      weaponRig: metaDoc,
+    };
+  }
+
   if (method === 'motion.initFps') {
     const rawArch = typeof params.archetype === 'string' ? params.archetype.trim().toLowerCase() : 'all';
     const validArch: Array<FpsStarterArchetype | 'all'> = ['all', 'rifle', 'shotgun', 'pistol', 'melee'];
@@ -606,12 +696,15 @@ export async function handleMotion(
       propObj = buildFpsWeaponProxy(cfg);
     }
 
+    const authoredMeta = params.weaponRig ? parseWeaponPartsDocument(params.weaponRig, side) : null;
     const recipeRaw = typeof params.recipe === 'string' && params.recipe.trim() ? params.recipe.trim() : '';
     const recipeId: GripRecipeId = recipeRaw
       ? resolveGripRecipeId(recipeRaw, propObj ? propPresetRaw || 'sword' : undefined)
-      : propObj
-        ? defaultGripRecipeForProp(propPresetRaw || 'sword')
-        : 'fist';
+      : authoredMeta?.recipe
+        ? authoredMeta.recipe
+        : propObj
+          ? defaultGripRecipeForProp(propPresetRaw || 'sword')
+          : 'fist';
 
     let pickPointLocal: [number, number, number] | undefined;
     if (Array.isArray(params.pick) && params.pick.length === 3 && params.pick.every((v) => typeof v === 'number')) {
@@ -642,6 +735,7 @@ export async function handleMotion(
       pickPointLocal,
       handleAxisLocal,
       muzzleAxisLocal,
+      weaponParts: authoredMeta?.parts,
       seat: {
         flip: params.flip === true,
         rollDeg: typeof params.rollDeg === 'number' ? params.rollDeg : 0,
@@ -653,11 +747,24 @@ export async function handleMotion(
       applyToSkeleton: true,
     });
 
-    const weaponRig = buildWeaponRigFromGrip(solved.gripJson, {
+    const autoMoving = propObj
+      ? detectCandidateMovingParts(
+          propObj,
+          solved.handle ? aimFrameFromHandle(solved.handle, recipeId) : undefined,
+        )
+      : {};
+    const mergedMoving = { ...autoMoving, ...(authoredMeta?.movingParts ?? {}) };
+    let weaponRig = buildWeaponRigFromGrip(solved.gripJson, {
       id: weaponAbs ? path.basename(weaponAbs, path.extname(weaponAbs)) : propPresetRaw || recipeId,
       weapon: weaponAbs ? path.basename(weaponAbs) : undefined,
       muzzleAxisOverride: muzzleAxisLocal,
+      parts: authoredMeta?.parts,
+      movingParts: Object.keys(mergedMoving).length > 0 ? mergedMoving : undefined,
+      sightLine: authoredMeta?.sightLine,
     });
+    if (params.flipEdge === true) {
+      weaponRig = flipWeaponCuttingEdge(weaponRig);
+    }
 
     let gripOut: string | undefined;
     if (typeof params.outGrip === 'string' && params.outGrip.trim()) {
@@ -1258,6 +1365,7 @@ export async function handleMotion(
             side: weaponSide,
             offHandSocket,
             offHandGrip,
+            weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
             aimFrame: mounted.aimFrame,
           });
         }
@@ -1316,6 +1424,7 @@ export async function handleMotion(
       aimFrame: mounted.aimFrame ?? (propId !== 'none' ? defaultWeaponAimFrame(propId) : undefined),
       offHandSocket,
       offHandGrip,
+      weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
     };
 
     const { report } = runMotion(spec, rig, { strict, diagnostics, weaponIk: weaponIkOpts });
@@ -1334,6 +1443,7 @@ export async function handleMotion(
         offHandSocket,
         offHandGrip,
         weaponAimFrame: mounted.aimFrame,
+        weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
         sceneRoot: mounted.mounted || alignment ? human.root : undefined,
         alignment,
       });
@@ -1438,6 +1548,7 @@ export async function handleMotion(
     aimFrame: bakeAimFrame,
     offHandSocket: bakeParsedWR?.offHandSocket ?? bakeParsedGrip?.offHandSocket,
     offHandGrip: bakeParsedWR?.offHandGrip ?? bakeParsedGrip?.offHandGrip,
+    weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
     rigBridge: bakeRigBridge,
   };
 
@@ -1498,6 +1609,7 @@ export async function handleMotion(
                     side: bakeParsedSock?.side ?? bakeParsedWR?.side ?? bakeParsedGrip?.side ?? 'R',
                     offHandSocket: bakeWeaponIk.offHandSocket,
                     offHandGrip: bakeWeaponIk.offHandGrip,
+                    weaponRig: bakeWeaponIk.weaponRig,
                     aimFrame: bakeWeaponIk.aimFrame,
                   });
                 }

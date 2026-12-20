@@ -465,5 +465,21 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
     // Off-hand wrap sits cleanly below the upper-mid primary grip station on the wooden haft
     expect(detAxe.offHandGrip?.mode).toBe('wrap');
     expect(detAxe.offHandGrip!.center[1]).toBeLessThan(detAxe.center[1] - 0.15);
+
+    // 3. Authored `weaponParts` act as Priority-0 ground truth overriding geometry heuristics
+    const detAuthored = detectWeaponHandle(axe, {
+      recipe: 'axe',
+      weaponParts: {
+        primaryGrip: { point: [0, 0.30, 0], axis: [0, 1, 0], facing: [0, 0, -1], radiusM: 0.018, lengthM: 0.20 },
+        cuttingEdge: { point: [0, 0.54, -0.08], dir: [0, 0, -1], kind: 'edge' },
+        offHand: { point: [0, -0.05, 0], axis: [0, 1, 0], mode: 'wrap', halfWidthM: 0.016, halfHeightM: 0.016 },
+      },
+    });
+    expect(detAuthored.source).toBe('authored-parts');
+    expect(detAuthored.confidence).toBe(1);
+    expect(detAuthored.center).toEqual([0, 0.3, 0]);
+    expect(detAuthored.forwardAxis[2]).toBeLessThan(-0.99);
+    expect(detAuthored.aimUp?.[2]).toBeGreaterThan(0.99);
+    expect(detAuthored.offHandGrip?.center).toEqual([0, -0.05, 0]);
   });
 });

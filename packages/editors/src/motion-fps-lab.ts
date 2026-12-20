@@ -12,15 +12,21 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { HumanModel } from '@asset-studio/parahuman';
 import {
+  aimFrameFromHandle,
   applySolvedHandGripPose,
+  applyWeaponMovingParts,
   buildFpsWeaponProxy,
+  buildWeaponRigFromGrip,
   compileMotion,
   computeFpsEyePosition,
+  createWeaponRigGizmo,
   defaultFpsCameraConfig,
   defaultFpsPropConfig,
   defaultGripRecipeForProp,
   defaultWeaponAimFrame,
+  detectCandidateMovingParts,
   evaluateMotionAt,
+  flipWeaponCuttingEdge,
   fpsCameraBasis,
   frameTimes,
   GRIP_FINGER_NAMES,
@@ -33,6 +39,7 @@ import {
   mountPropWithGrip,
   parseAxisShorthand,
   parseSocketDocument,
+  parseWeaponPartsDocument,
   phaseWarpedDuration,
   resolveFpsEyePositionFromBase,
   simplifyTrack,
@@ -42,6 +49,8 @@ import {
   stageMotionSpecForFps,
   validateFpsMotion,
   warpPhaseTime,
+  WEAPON_GIZMO_LEGEND,
+  WEAPON_RIG_SCHEMA,
   type ControlRig,
   type ControlValues,
   type FingerTweakMap,
@@ -60,6 +69,8 @@ import {
   type Side,
   type SocketLocalTransform,
   type WeaponAimFrame,
+  type WeaponMetadataSpec,
+  type WeaponRigGizmoHandle,
   type WeaponRigSpec,
 } from '@asset-studio/motion';
 
@@ -140,6 +151,10 @@ export class MotionFpsLab {
   private explicitSocket: SocketLocalTransform | null = null;
   private explicitAimFrame: WeaponAimFrame | null = null;
   private mountedPropObject: THREE.Object3D | null = null;
+  public showWeaponGizmos = false;
+  private activeWeaponRig: WeaponRigSpec | WeaponMetadataSpec | null = null;
+  private movingPartPhases: Record<string, number> = {};
+  private weaponGizmo: WeaponRigGizmoHandle | null = null;
 
   // Contact-driven auto-seat & grip state (MeshGrip-inspired)
   public gripRecipeId: GripRecipeId = 'sword';
@@ -254,6 +269,7 @@ export class MotionFpsLab {
       this.mountedHuman = human;
       this.mountedModelRoot = modelRoot;
       modelRoot.updateMatrixWorld(true);
+      this.syncWeaponGizmo();
       return;
     }
 
@@ -272,6 +288,7 @@ export class MotionFpsLab {
       this.mountedHuman = null;
       this.mountedModelRoot = modelRoot;
       modelRoot.updateMatrixWorld(true);
+      this.syncWeaponGizmo();
       return;
     }
 
@@ -304,9 +321,69 @@ export class MotionFpsLab {
     this.mountedHuman = human;
     this.mountedModelRoot = human.root;
     human.root.updateMatrixWorld(true);
+    this.syncWeaponGizmo();
+  }
+
+  public syncWeaponGizmo(): void {
+    this.weaponGizmo?.dispose();
+    this.weaponGizmo = null;
+    if (!this.mountedPropObject) return;
+    if (this.activeWeaponRig?.movingParts) {
+      applyWeaponMovingParts(this.mountedPropObject, this.activeWeaponRig, this.movingPartPhases);
+    }
+    if (!this.showWeaponGizmos) return;
+    const gizmoRig: Partial<WeaponRigSpec> | WeaponMetadataSpec | null =
+      this.activeWeaponRig ??
+      (this.explicitAimFrame
+        ? { schema: WEAPON_RIG_SCHEMA, recipe: this.gripRecipeId, aim: this.explicitAimFrame }
+        : null);
+    if (!gizmoRig) return;
+    this.weaponGizmo = createWeaponRigGizmo(gizmoRig);
+    this.weaponGizmo.update(gizmoRig, this.movingPartPhases);
+    this.mountedPropObject.add(this.weaponGizmo.group);
+  }
+
+  public flipActiveCuttingEdge(): void {
+    if (!this.activeWeaponRig) {
+      this.host.onStatus('Load or auto-grip a weapon first to flip its cutting edge');
+      return;
+    }
+    this.activeWeaponRig = flipWeaponCuttingEdge(this.activeWeaponRig);
+    if (this.activeWeaponRig.aim) {
+      this.explicitAimFrame = { ...this.activeWeaponRig.aim };
+    }
+    this.syncWeaponGizmo();
+    this.host.onStatus('Flipped weapon cutting edge 180° around shaft');
+    this.host.onRefreshUI();
+  }
+
+  public exportWeaponRigJson(): void {
+    const rigDoc =
+      this.activeWeaponRig ??
+      (this.lastGripResult
+        ? buildWeaponRigFromGrip(this.lastGripResult.gripJson, {
+            id: (this.customPropName || this.propConfig.preset || this.gripRecipeId).replace(/\.[^.]+$/, ''),
+            weapon: this.customPropName || undefined,
+          })
+        : null);
+    if (!rigDoc) {
+      this.host.onStatus('Load or auto-grip a weapon first to export weapon-rig.json');
+      return;
+    }
+    const baseName = (this.customPropName || this.propConfig.preset || rigDoc.recipe || 'weapon').replace(/\.[^.]+$/, '');
+    const blob = new Blob([JSON.stringify(rigDoc, null, 2) + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${baseName}.weapon-rig.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.host.onStatus(`Exported ${baseName}.weapon-rig.json`);
   }
 
   public detachProp(): void {
+    this.weaponGizmo?.dispose();
+    this.weaponGizmo = null;
     if (this.propAnchor) {
       this.propAnchor.removeFromParent();
       this.propAnchor = null;
@@ -349,8 +426,10 @@ export class MotionFpsLab {
 
       const side: Side = opts.side ?? this.propConfig.hand ?? 'R';
       const parsedWr = weaponRigObj ? parseSocketDocument(weaponRigObj, side) : null;
+      const parsedMeta = weaponRigObj ? parseWeaponPartsDocument(weaponRigObj, side) : null;
       const parsedSock = opts.socket ? parseSocketDocument(opts.socket, parsedWr?.side ?? side) : null;
       const muzzleOverride = parseAxisShorthand(opts.muzzleAxis) ?? undefined;
+      this.movingPartPhases = {};
 
       this.customPropScene = gltf.scene;
       this.customPropName = label;
@@ -378,9 +457,30 @@ export class MotionFpsLab {
         aimFrame = { ...aimFrame, axis: [...muzzleOverride] };
       }
       this.explicitAimFrame = aimFrame;
+      const autoMoving = detectCandidateMovingParts(gltf.scene, aimFrame);
+      const mergedMoving = { ...autoMoving, ...(parsedMeta?.movingParts ?? {}) };
 
       if (resolvedSocket) {
         this.explicitSocket = resolvedSocket;
+        this.activeWeaponRig =
+          weaponRigObj && typeof weaponRigObj === 'object' && (weaponRigObj as Record<string, unknown>).schema === WEAPON_RIG_SCHEMA
+            ? {
+                ...(weaponRigObj as WeaponRigSpec),
+                ...(Object.keys(mergedMoving).length > 0 ? { movingParts: mergedMoving } : {}),
+              }
+            : {
+                schema: WEAPON_RIG_SCHEMA,
+                id: label.replace(/\.[^.]+$/, ''),
+                weapon: label,
+                recipe: opts.recipe ?? parsedWr?.recipe ?? this.gripRecipeId,
+                side: this.propConfig.hand,
+                socket: resolvedSocket,
+                aim: aimFrame,
+                offHandSocket: parsedWr?.offHandSocket,
+                offHandGrip: parsedWr?.offHandGrip,
+                parts: parsedMeta?.parts,
+                ...(Object.keys(mergedMoving).length > 0 ? { movingParts: mergedMoving } : {}),
+              };
         this.syncMountedProp();
       } else {
         this.explicitSocket = null;
@@ -391,8 +491,9 @@ export class MotionFpsLab {
         if (opts.autoGrip !== false && modelRoot && skeleton) {
           try {
             const solved = solveContactDrivenGrip(modelRoot, skeleton, this.propConfig.hand, gltf.scene, {
-              recipe: opts.recipe ?? 'rifle',
+              recipe: opts.recipe ?? parsedMeta?.recipe ?? 'rifle',
               muzzleAxisLocal: muzzleOverride,
+              weaponParts: parsedMeta?.parts,
               applyToSkeleton: Boolean(human),
             });
             this.lastGripResult = solved;
@@ -400,14 +501,15 @@ export class MotionFpsLab {
               position: [...solved.gripJson.handLocal.position],
               quaternion: [...solved.gripJson.handLocal.quaternion],
             };
-            if (solved.handle?.aimAxis) {
-              this.explicitAimFrame = {
-                origin: [...solved.handle.center],
-                axis: [...solved.handle.aimAxis],
-                up: [...(solved.handle.aimUp ?? [0, 1, 0])],
-                muzzle: [...solved.handle.tipLocal],
-              };
-            }
+            const builtRig = buildWeaponRigFromGrip(solved.gripJson, {
+              id: label.replace(/\.[^.]+$/, ''),
+              weapon: label,
+              muzzleAxisOverride: muzzleOverride,
+              parts: parsedMeta?.parts,
+              movingParts: Object.keys(mergedMoving).length > 0 ? mergedMoving : undefined,
+            });
+            this.activeWeaponRig = builtRig;
+            this.explicitAimFrame = { ...builtRig.aim };
           } catch {
             // Fall back to default mount if skeleton lacks hand bone
           }
@@ -517,6 +619,7 @@ export class MotionFpsLab {
       recipe: this.gripRecipeId,
       autoSeat,
       pickPointLocal: this.pickPointLocal ?? undefined,
+      weaponParts: this.activeWeaponRig?.parts,
       seat: {
         flip: this.seatFlip,
         rollDeg: this.seatRollDeg,
@@ -529,6 +632,21 @@ export class MotionFpsLab {
       applyToSkeleton: true,
     });
     this.lastGripResult = res;
+    if (propObj) {
+      const autoMoving = detectCandidateMovingParts(
+        propObj,
+        res.handle ? aimFrameFromHandle(res.handle, this.gripRecipeId) : undefined,
+      );
+      const mergedMoving = { ...autoMoving, ...(this.activeWeaponRig?.movingParts ?? {}) };
+      const builtRig = buildWeaponRigFromGrip(res.gripJson, {
+        id: (this.customPropName || this.propConfig.preset || this.gripRecipeId).replace(/\.[^.]+$/, ''),
+        weapon: this.customPropName || undefined,
+        parts: this.activeWeaponRig?.parts,
+        movingParts: Object.keys(mergedMoving).length > 0 ? mergedMoving : undefined,
+      });
+      this.activeWeaponRig = builtRig;
+      this.explicitAimFrame = { ...builtRig.aim };
+    }
 
     if (res.mount) {
       this.propConfig = {
@@ -1235,6 +1353,39 @@ export class MotionFpsLab {
             <label>Palm Depth (mm): <span data-fps-seat-depth-lbl>${this.seatDepthMm}</span></label>
             <input type="range" min="-15" max="15" step="1" value="${this.seatDepthMm}" data-fps-seat-depth title="Palm seating depth (negative seats deeper into palm/thumb-web, positive pushes toward fingertips)" />
           </div>
+          <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+            <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;">
+              <button type="button" class="as-ed-btn ${this.showWeaponGizmos ? 'active' : ''}" data-fps-weapon-gizmos style="font-size:10px;padding:3px 7px;" title="Show 3D cutting edge, aim, grip, reload &amp; moving-part gizmos">Weapon Gizmos</button>
+              <button type="button" class="as-ed-btn" data-fps-flip-edge style="font-size:10px;padding:3px 7px;" title="Flip melee cutting edge 180° around shaft">Flip Edge 180°</button>
+              <button type="button" class="as-ed-btn" data-fps-export-rig style="font-size:10px;padding:3px 7px;" title="Download weapon-rig/1 JSON with parts &amp; movingParts">Export Rig</button>
+            </div>
+            ${
+              this.showWeaponGizmos
+                ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:5px;font-size:9px;color:#cbd5e1;">
+                    ${WEAPON_GIZMO_LEGEND.map(
+                      (item) => `<span style="display:inline-flex;align-items:center;gap:3px;"><span style="width:7px;height:7px;border-radius:50%;background:${item.color};display:inline-block;"></span>${esc(item.label)}</span>`,
+                    ).join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              this.activeWeaponRig?.movingParts && Object.keys(this.activeWeaponRig.movingParts).length > 0
+                ? `<div style="margin-top:6px;">
+                    <div style="font-size:10px;color:#fb923c;margin-bottom:3px;">Moving Parts</div>
+                    ${Object.entries(this.activeWeaponRig.movingParts)
+                      .map(([k, mp]) => {
+                        const ph = Math.round((this.movingPartPhases[k] ?? mp.rest ?? 0) * 100);
+                        return `
+                          <div class="as-ed-field-row" style="margin-top:2px;">
+                            <label>${esc(mp.label || k)} (${mp.kind}): <span data-fps-mp-lbl="${esc(k)}">${ph}%</span></label>
+                            <input type="range" min="0" max="100" step="1" value="${ph}" data-fps-mp-slider="${esc(k)}" />
+                          </div>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>
           ${gripStatusHtml}
         </div>
         <div class="as-ed-row" style="gap:4px;flex-wrap:wrap;margin-top:6px;">
@@ -1434,6 +1585,27 @@ export class MotionFpsLab {
     });
     root.querySelector('[data-fps-grip-export]')?.addEventListener('click', () => this.exportGripJson());
     root.querySelector('[data-fps-grip-clear]')?.addEventListener('click', () => this.clearSolvedGrip());
+    root.querySelector('[data-fps-weapon-gizmos]')?.addEventListener('click', () => {
+      this.showWeaponGizmos = !this.showWeaponGizmos;
+      this.syncWeaponGizmo();
+      this.host.onRefreshUI();
+    });
+    root.querySelector('[data-fps-flip-edge]')?.addEventListener('click', () => this.flipActiveCuttingEdge());
+    root.querySelector('[data-fps-export-rig]')?.addEventListener('click', () => this.exportWeaponRigJson());
+    root.querySelectorAll<HTMLInputElement>('[data-fps-mp-slider]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const key = inp.dataset.fpsMpSlider;
+        if (!key) return;
+        const pct = Number(inp.value);
+        this.movingPartPhases[key] = pct / 100;
+        const lbl = root.querySelector(`[data-fps-mp-lbl="${key}"]`);
+        if (lbl) lbl.textContent = `${pct}%`;
+        if (this.mountedPropObject && this.activeWeaponRig) {
+          applyWeaponMovingParts(this.mountedPropObject, this.activeWeaponRig, this.movingPartPhases);
+          this.weaponGizmo?.update(this.activeWeaponRig, this.movingPartPhases);
+        }
+      });
+    });
     root.querySelectorAll<HTMLInputElement>('[data-fps-tw-curl]').forEach((inp) => {
       inp.addEventListener('change', () => {
         const fn = inp.dataset.fpsTwCurl as GripFingerName;

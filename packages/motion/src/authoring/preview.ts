@@ -34,6 +34,7 @@ import { createCollisionChecker } from './collision.js';
 import {
   computeFpsEyePosition,
   defaultFpsCameraConfig,
+  evaluateSpecWeaponPartPhases,
   fpsCameraBasis,
   inspectFpsMeshCoverage,
   inspectWeaponAim,
@@ -44,7 +45,13 @@ import {
   type FpsWeaponAimSnapshot,
   type SolveWeaponCameraSpaceOptions,
 } from './fps.js';
-import type { WeaponAimFrame } from './weapon-rig.js';
+import {
+  applyWeaponMovingParts,
+  type WeaponAimFrame,
+  type WeaponMetadataSpec,
+  type WeaponRigSpec,
+} from './weapon-rig.js';
+import { createWeaponRigGizmo, type WeaponRigGizmoHandle } from './weapon-gizmo.js';
 import { compileMotion, evaluateMotionAt, evaluateWeaponIkAt, type MotionSpec } from './spec.js';
 import type { ClampReport, ControlRig } from './control-rig.js';
 import type { ControlValues } from './types.js';
@@ -188,6 +195,10 @@ export interface MotionPreviewOptions {
   mountedPropObject?: Object3D;
   /** Optional weapon-local aim/muzzle frame (`weapon-rig/1` `aim`). */
   weaponAimFrame?: WeaponAimFrame;
+  /** Optional full/partial `weapon-rig/1` (for gizmos, cutting edge, and moving-part articulation). */
+  weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
+  /** Render 3D `WeaponRigGizmo` overlay (cutting edge, grips, triggers, moving parts) on the mounted weapon. */
+  showWeaponGizmos?: boolean;
   /** Optional `weaponIk` solver options (socket, aimFrame, offHandSocket, camera). */
   weaponIk?: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'>;
   /** Optional reference clip rendered on a second character as a translucent overlay or side-by-side. */
@@ -443,6 +454,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
             camera: options.fpsCamera,
             eyeAnchorRest: options.eyeAnchorRest,
             aimFrame: options.weaponAimFrame,
+            weaponRig: options.weaponRig,
             ...(options.weaponIk ?? {}),
             warmStart: ikWarmStart,
           });
@@ -495,6 +507,14 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   const facing = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, floorY + 0.002, 0), 0.45, 0xf0b429, 0.1, 0.06);
   scene.add(facing);
   const aimArrow = attachTemporaryAimArrow(options.mountedPropObject, options.weaponAimFrame);
+  let weaponGizmo: WeaponRigGizmoHandle | null = null;
+  if (options.showWeaponGizmos && options.mountedPropObject) {
+    const gizmoRig = options.weaponRig ?? (options.weaponAimFrame ? { aim: options.weaponAimFrame } : undefined);
+    if (gizmoRig) {
+      weaponGizmo = createWeaponRigGizmo(gizmoRig);
+      options.mountedPropObject.add(weaponGizmo.group);
+    }
+  }
 
   const renderer = options.renderer ?? new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   const ownRenderer = !options.renderer;
@@ -533,6 +553,11 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
     if (compiled) {
       rig.apply(pose.values, pose.values);
       applySpecHandGripsToRig(rig, options.spec);
+    }
+    const phases = options.spec ? evaluateSpecWeaponPartPhases(options.spec, t) : {};
+    if (options.mountedPropObject && options.weaponRig) {
+      applyWeaponMovingParts(options.mountedPropObject, options.weaponRig, phases);
+      weaponGizmo?.update(options.weaponRig, phases);
     }
     root.updateMatrixWorld(true);
     if (ref && refMixer) {
@@ -692,6 +717,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((m) => m.dispose());
   facing.dispose();
   aimArrow.dispose();
+  weaponGizmo?.dispose();
   rig.reset();
   root.updateMatrixWorld(true);
   if (ownRenderer) renderer.dispose();
@@ -731,6 +757,12 @@ export interface GlbMotionPreviewOptions {
   mountedPropObject?: Object3D;
   /** Optional weapon-local aim/muzzle frame (`weapon-rig/1` `aim`). */
   weaponAimFrame?: WeaponAimFrame;
+  /** Optional full/partial `weapon-rig/1` (for gizmos, cutting edge, and moving-part articulation). */
+  weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
+  /** Render 3D `WeaponRigGizmo` overlay (cutting edge, grips, triggers, moving parts) on the mounted weapon. */
+  showWeaponGizmos?: boolean;
+  /** Optional callback returning moving-part phases `{ pump: 0..1 }` at timestamp `t`. */
+  weaponPartPhasesAt?: (t: number) => Record<string, number>;
   /** Optional reuse WebGLRenderer. */
   renderer?: WebGLRenderer;
   /** Optional second GLB asset for side-by-side or translucent overlay comparison. */
@@ -1011,6 +1043,14 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   const facing = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, floorY + 0.004, 0), Math.max(0.35, sphere.radius * 0.55), 0xf0b429, 0.09, 0.055);
   scene.add(facing);
   const aimArrow = attachTemporaryAimArrow(options.mountedPropObject, options.weaponAimFrame);
+  let weaponGizmo: WeaponRigGizmoHandle | null = null;
+  if (options.showWeaponGizmos && options.mountedPropObject) {
+    const gizmoRig = options.weaponRig ?? (options.weaponAimFrame ? { aim: options.weaponAimFrame } : undefined);
+    if (gizmoRig) {
+      weaponGizmo = createWeaponRigGizmo(gizmoRig);
+      options.mountedPropObject.add(weaponGizmo.group);
+    }
+  }
 
   if (options.focusBone) {
     let focusObj: Object3D | null = null;
@@ -1254,6 +1294,11 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
 
   times.forEach((t, timeIdx) => {
     evalClipTime(primaryMixer, clip, t);
+    const phases = options.weaponPartPhasesAt ? options.weaponPartPhasesAt(t) : {};
+    if (options.mountedPropObject && options.weaponRig) {
+      applyWeaponMovingParts(options.mountedPropObject, options.weaponRig, phases);
+      weaponGizmo?.update(options.weaponRig, phases);
+    }
     primaryGroup.updateMatrixWorld(true);
     if (ref) {
       evalClipTime(refMixer, ref.clip, t);
@@ -1301,6 +1346,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((m) => m.dispose());
   facing.dispose();
   aimArrow.dispose();
+  weaponGizmo?.dispose();
   if (ownRenderer) renderer.dispose();
   else {
     renderer.setPixelRatio(prevRatio);

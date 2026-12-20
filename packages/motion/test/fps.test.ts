@@ -11,18 +11,24 @@ import {
 import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import { createParahumanControlRig } from '../src/parahuman.js';
 import {
+  applyWeaponMovingParts,
+  buildEdgeLeadingSwingKeys,
   buildFigure8WeaponSwayKeys,
   buildFpsStarterPack,
   buildFpsStarterTemplate,
   buildFpsWeaponProxy,
   buildRecoilWeaponKickKeys,
   compileMotion,
+  createWeaponRigGizmo,
   defaultFpsCameraConfig,
   defaultFpsPropConfig,
   defaultWeaponAimFrame,
+  detectCandidateMovingParts,
   DIGIT_BONE_NAMES,
   ease,
+  evaluateSpecWeaponPartPhases,
   exportSkeletonOnlyClipsGlb,
+  flipWeaponCuttingEdge,
   FPS_STARTER_ANCHORS,
   FPS_STARTER_TEMPLATES,
   frameTimes,
@@ -39,11 +45,14 @@ import {
   parseAspectRatio,
   parseAxisShorthand,
   parseSocketDocument,
+  parseWeaponPartsDocument,
   phaseWarpedDuration,
   postSolveTargetGlbOffHandLock,
   resolveFpsEyePositionFromBase,
   resolvePreviewViews,
+  resolveWeaponPartOffHandGrip,
   runMotion,
+  solveEdgeLeadingWeaponQuat,
   solveHandToCameraBearing,
   solveOffHandSocketLockPose,
   solveWeaponInCameraSpace,
@@ -55,6 +64,7 @@ import {
   type ControlRig,
   type MotionPoseSpec,
   type MotionSpec,
+  type WeaponMetadataSpec,
 } from '../src/authoring/index.js';
 
 // Polyfill FileReader for Three.js GLTFExporter in Node
@@ -704,6 +714,118 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
         'three-quarter-right',
         'top',
       ]);
+    });
+
+    it('supports standardized weapon parts, cuttingEdge edge-leading, movingParts articulation, and 3D gizmos', () => {
+      // 1. Partial authoring-only weapon-rig/1 metadata (no socket required yet)
+      const axeMeta: WeaponMetadataSpec = {
+        schema: WEAPON_RIG_SCHEMA,
+        id: 'felling_axe',
+        recipe: 'axe',
+        aim: { origin: [0, 0.25, 0], axis: [0, 1, 0], up: [0, 0, -1], muzzle: [0, 0.62, 0] },
+        parts: {
+          primaryGrip: { point: [0, 0.25, 0], axis: [0, 1, 0], facing: [0, 0, 1], radiusM: 0.015 },
+          offHand: { point: [0, 0, 0], axis: [0, 1, 0], mode: 'wrap' },
+          cuttingEdge: {
+            point: [0, 0.56, 0.08],
+            start: [0, 0.49, 0.08],
+            end: [0, 0.63, 0.08],
+            dir: [0, 0, 1],
+            planeNormal: [1, 0, 0],
+            kind: 'edge',
+          },
+        },
+      };
+      const parsedMeta = parseWeaponPartsDocument(axeMeta);
+      expect(parsedMeta?.parts?.cuttingEdge?.dir).toEqual([0, 0, 1]);
+      expect(parsedMeta?.socket).toBeUndefined();
+
+      // 2. Edge-leading orientation aligns cuttingEdge.dir directly with swing tangent (even after 180° flip!)
+      const desiredShaft = new THREE.Vector3(0, 0.8, 0.6).normalize();
+      const desiredCut = new THREE.Vector3(-0.7, -0.5, 0.5).normalize();
+      const qEdge = solveEdgeLeadingWeaponQuat(axeMeta, axeMeta.aim!, desiredShaft, desiredCut);
+      const achievedShaft = new THREE.Vector3(0, 1, 0).applyQuaternion(qEdge);
+      const achievedEdge = new THREE.Vector3(0, 0, 1).applyQuaternion(qEdge);
+      expect(achievedShaft.dot(desiredShaft)).toBeGreaterThan(0.999);
+      const expectedOrthoCut = desiredCut.clone().addScaledVector(desiredShaft, -desiredCut.dot(desiredShaft)).normalize();
+      expect(achievedEdge.dot(expectedOrthoCut)).toBeGreaterThan(0.999);
+
+      const flippedAxe = flipWeaponCuttingEdge(axeMeta);
+      expect(flippedAxe.parts?.cuttingEdge?.dir[2]).toBeLessThan(-0.99);
+      const qFlipped = solveEdgeLeadingWeaponQuat(flippedAxe, flippedAxe.aim!, desiredShaft, desiredCut);
+      const flippedEdgeWorld = new THREE.Vector3(...flippedAxe.parts!.cuttingEdge!.dir).applyQuaternion(qFlipped);
+      expect(flippedEdgeWorld.dot(expectedOrthoCut)).toBeGreaterThan(0.999);
+
+      const swingKeys = buildEdgeLeadingSwingKeys({ pattern: 'chop', duration: 0.65 });
+      expect(swingKeys.length).toBe(5);
+      expect(swingKeys[2].leadWith).toBe('cuttingEdge');
+
+      // 3. Auto-detect moving parts + bow coupled limb flexing + live gripPoint tracking + idempotent reset
+      const bow = new THREE.Group();
+      const riser = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.30, 0.04));
+      riser.name = 'bow_riser';
+      const upperLimb = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.45, 0.02));
+      upperLimb.name = 'upper_limb';
+      upperLimb.position.set(0, 0.38, 0);
+      const lowerLimb = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.45, 0.02));
+      lowerLimb.name = 'lower_limb';
+      lowerLimb.position.set(0, -0.38, 0);
+      const bowstring = new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 1.1, 6));
+      bowstring.name = 'bowstring';
+      bowstring.position.set(0, 0, -0.14);
+      const fakeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.4, 6));
+      fakeTube.name = 'sg_mag_tube';
+      bow.add(riser, upperLimb, lowerLimb, bowstring, fakeTube);
+      bow.updateMatrixWorld(true);
+
+      const detected = detectCandidateMovingParts(bow, defaultWeaponAimFrame('rifle'));
+      expect(detected.bowstring?.kind).toBe('bowstring');
+      expect(detected.bowstring?.coupledParts?.length).toBe(2);
+      // Fixed tubular magazine tube must NOT be falsely flagged as detachable box mag
+      expect(detected.mag).toBeUndefined();
+
+      const bowRig: WeaponMetadataSpec = {
+        schema: WEAPON_RIG_SCHEMA,
+        recipe: 'rifle',
+        aim: defaultWeaponAimFrame('rifle'),
+        parts: {
+          bowRest: { point: [0, 0.05, 0.03], dir: [0, 0, 1] },
+          bowString: { point: [0, 0, -0.14], drawAxis: [0, 0, -1], maxDrawM: 0.50, upperTip: [0, 0.6, -0.12], lowerTip: [0, -0.6, -0.12] },
+        },
+        movingParts: detected,
+      };
+      // Applying movingParts on a rig WITHOUT movingParts must be a safe no-op
+      expect(applyWeaponMovingParts(bow, axeMeta, {})).toEqual([]);
+
+      // Draw bowstring to phase=1.0 -> string shifts back by 0.52m AND both limbs flex symmetrically!
+      const applied = applyWeaponMovingParts(bow, bowRig, { bowstring: 1.0 });
+      expect(applied).toContain('bowstring');
+      expect(bowstring.position.z).toBeCloseTo(-0.14 - 0.52, 3);
+      expect(Math.abs(upperLimb.quaternion.x)).toBeGreaterThan(0.05);
+      expect(Math.abs(lowerLimb.quaternion.x)).toBeGreaterThan(0.05);
+
+      const drawnGrip = resolveWeaponPartOffHandGrip(bowRig, 'bowstring', { bowstring: 1.0 });
+      const restGrip = resolveWeaponPartOffHandGrip(bowRig, 'bowstring', { bowstring: 0.0 });
+      expect(drawnGrip!.center[2]).toBeCloseTo(restGrip!.center[2] - 0.52, 3);
+
+      // Reset to phase=0 -> returns to exact rest position
+      applyWeaponMovingParts(bow, bowRig, { bowstring: 0.0 });
+      expect(bowstring.position.z).toBeCloseTo(-0.14, 4);
+      expect(upperLimb.quaternion.angleTo(new THREE.Quaternion())).toBeLessThan(1e-4);
+
+      // 4. Shotgun fire template interpolates `partPhases.pump` cleanly (0 -> 1 @ 0.38s -> 0 @ 0.54s)
+      const sgFire = buildFpsStarterTemplate('fps_shotgun_fire', { inlineAnchor: true });
+      expect(evaluateSpecWeaponPartPhases(sgFire, 0.0).pump).toBeCloseTo(0, 3);
+      expect(evaluateSpecWeaponPartPhases(sgFire, 0.38).pump).toBeCloseTo(1, 3);
+      expect(evaluateSpecWeaponPartPhases(sgFire, 0.54).pump).toBeCloseTo(0, 3);
+
+      // 5. 3D WeaponRigGizmo constructs, updates phases, and disposes cleanly
+      const gizmo = createWeaponRigGizmo(axeMeta);
+      expect(gizmo.group.children.length).toBeGreaterThan(6);
+      gizmo.update(bowRig, { bowstring: 0.5 });
+      expect(gizmo.group.children.length).toBeGreaterThan(6);
+      gizmo.dispose();
+      expect(gizmo.group.children.length).toBe(0);
     });
     });
   });

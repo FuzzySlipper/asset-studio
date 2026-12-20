@@ -10,6 +10,7 @@ import {
   createMotionPreviewRenderer,
   defaultFpsPropConfig,
   defaultWeaponAimFrame,
+  evaluateSpecWeaponPartPhases,
   extractSkeletonFromGlbScene,
   extractWeaponIkRigBridge,
   inferWeaponAimFromObject,
@@ -35,6 +36,7 @@ import {
   type Side,
   type SocketLocalTransform,
   type WeaponAimFrame,
+  type WeaponMetadataSpec,
   type WeaponOffHandGrip,
   type WeaponRigSpec,
 } from '@asset-studio/motion';
@@ -79,8 +81,10 @@ export interface MotionPreviewJob {
   propUrl?: string;
   /** Optional `grip.json` socket + finger pose contract from `studio motion grip`. */
   grip?: GripSocketExport;
-  /** Optional `weapon-rig/1` sidecar (socket + aim axis + off-hand socket + fingers). */
-  weaponRig?: WeaponRigSpec;
+  /** Optional `weapon-rig/1` sidecar (socket + aim axis + off-hand socket + parts + movingParts + fingers). */
+  weaponRig?: WeaponRigSpec | WeaponMetadataSpec;
+  /** Render 3D `WeaponRigGizmo` overlay (cutting edge, grips, triggers, moving parts) on mounted weapon. */
+  showWeaponGizmos?: boolean;
   /** Optional explicit game socket JSON (`{ offset, rotation }` or `{ position, quaternion }` or `assets.json`). */
   socket?: Record<string, unknown>;
   /** Optional muzzle/barrel forward axis override `[x, y, z]` in weapon-local space. */
@@ -337,6 +341,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         eyeAnchorRest,
         mountedPropObject: mounted.mountedPropObject,
         weaponAimFrame: mounted.weaponAimFrame,
+        weaponRig: job.weaponRig,
+        showWeaponGizmos: job.showWeaponGizmos,
         reference,
       };
       if (job.videoMode && job.frameUploadUrl) {
@@ -418,6 +424,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           aimFrame: mounted.weaponAimFrame,
           offHandSocket: mounted.offHandSocket,
           offHandGrip: mounted.offHandGrip,
+          weaponRig: job.weaponRig,
           rigBridge,
         },
       });
@@ -442,6 +449,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           side: mounted.side,
           offHandSocket: mounted.offHandSocket,
           offHandGrip: mounted.offHandGrip,
+          weaponRig: job.weaponRig,
           aimFrame: mounted.weaponAimFrame,
         });
       }
@@ -472,6 +480,9 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         eyeAnchorRest,
         mountedPropObject: mounted.mountedPropObject,
         weaponAimFrame: mounted.weaponAimFrame,
+        weaponRig: job.weaponRig,
+        showWeaponGizmos: job.showWeaponGizmos,
+        weaponPartPhasesAt: (t: number) => evaluateSpecWeaponPartPhases(previewSpec, t, mounted.side),
         reference,
       };
       if (job.videoMode && job.frameUploadUrl) {
@@ -536,6 +547,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       aimFrame: mounted.weaponAimFrame,
       offHandSocket: mounted.offHandSocket,
       offHandGrip: mounted.offHandGrip,
+      weaponRig: job.weaponRig,
     };
     const { report } = runMotion(previewSpec, rig, { diagnostics: false, weaponIk: weaponIkOpts });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };
@@ -569,6 +581,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       eyeAnchorRest: human.getEyeAnchorRest(),
       mountedPropObject: mounted.mountedPropObject,
       weaponAimFrame: mounted.weaponAimFrame,
+      weaponRig: job.weaponRig,
+      showWeaponGizmos: job.showWeaponGizmos,
       weaponIk: weaponIkOpts,
       reference,
     };

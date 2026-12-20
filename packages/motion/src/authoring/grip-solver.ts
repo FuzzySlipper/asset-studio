@@ -45,6 +45,7 @@ import {
 } from './grip-reference.js';
 import type { FpsPropMountConfig } from './fps.js';
 import type { ControlValues, Side } from './types.js';
+import type { WeaponPartsMap } from './weapon-rig.js';
 
 const DEG = Math.PI / 180;
 const RAD = 180 / Math.PI;
@@ -78,7 +79,7 @@ export interface WeaponOffHandGrip {
 
 export interface DetectedWeaponHandle {
   /** How the handle was identified. */
-  source: 'picked' | 'named-node' | 'pca-auto';
+  source: 'authored-parts' | 'picked' | 'named-node' | 'pca-auto';
   /** Detection confidence in 0..1 (< 0.55 suggests clicking the handle in the viewport). */
   confidence: number;
   /** Handle center in prop-local space (m). */
@@ -215,6 +216,8 @@ export interface SolveGripOptions {
   handleAxisLocal?: [number, number, number];
   /** Explicit muzzle/barrel (or blade forward) axis in prop-local space (prevents 180° PCA flips on longarms). */
   muzzleAxisLocal?: [number, number, number];
+  /** Standardized authored weapon landmarks (`parts.primaryGrip`, `parts.cuttingEdge`, `parts.muzzle`, `parts.offHand`, `parts.trigger`). */
+  weaponParts?: WeaponPartsMap;
   /** Pre-detected handle to reuse without re-running PCA. */
   handle?: DetectedWeaponHandle;
   /** Seating adjustments (flip, roll, slide, stopRule). */
@@ -681,21 +684,25 @@ export function detectWeaponHandle(
     pickPointLocal?: [number, number, number];
     handleAxisLocal?: [number, number, number];
     muzzleAxisLocal?: [number, number, number];
+    weaponParts?: WeaponPartsMap;
     recipe?: GripRecipeId;
   } = {},
 ): DetectedWeaponHandle {
   const geom = extractPropGeometry(propObject);
   const allVerts = geom.vertices;
   const nAll = Math.floor(allVerts.length / 3);
+  const parts = options.weaponParts;
+  const effHandleAxis = options.handleAxisLocal ?? parts?.primaryGrip?.axis;
+  const effMuzzleAxis = options.muzzleAxisLocal ?? parts?.muzzle?.dir;
   const overrideAxis =
-    options.handleAxisLocal &&
-    Math.hypot(options.handleAxisLocal[0], options.handleAxisLocal[1], options.handleAxisLocal[2]) > 1e-6
-      ? new Vector3(...options.handleAxisLocal).normalize()
+    effHandleAxis &&
+    Math.hypot(effHandleAxis[0], effHandleAxis[1], effHandleAxis[2]) > 1e-6
+      ? new Vector3(...effHandleAxis).normalize()
       : null;
   const overrideMuzzleAxis =
-    options.muzzleAxisLocal &&
-    Math.hypot(options.muzzleAxisLocal[0], options.muzzleAxisLocal[1], options.muzzleAxisLocal[2]) > 1e-6
-      ? new Vector3(...options.muzzleAxisLocal).normalize()
+    effMuzzleAxis &&
+    Math.hypot(effMuzzleAxis[0], effMuzzleAxis[1], effMuzzleAxis[2]) > 1e-6
+      ? new Vector3(...effMuzzleAxis).normalize()
       : null;
   const isLongarmRecipe =
     options.recipe === 'longarm' || options.recipe === 'rifle';
@@ -851,8 +858,40 @@ export function detectWeaponHandle(
     forwardAxis = fwd;
   };
 
-  // Priority 1: Explicit 1-click handle pick point
-  if (options.pickPointLocal) {
+  // Priority 0: Authored `parts.primaryGrip` ground truth from `weapon-rig/1`
+  if (parts?.primaryGrip?.point) {
+    source = 'authored-parts';
+    confidence = 1.0;
+    matchedNodeName = parts.primaryGrip.node;
+    handleCenter = new Vector3(...parts.primaryGrip.point);
+    handleAxis = overrideAxis
+      ? overrideAxis.clone()
+      : orientBusinessEnd(handleCenter, fullPca.axes[0]);
+    handleLen = parts.primaryGrip.lengthM ?? 0.14;
+    guardOffsetM = handleLen * 0.5;
+    buttOffsetM = handleLen * 0.5;
+    measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.45, 0.065));
+    if (parts.primaryGrip.radiusM && parts.primaryGrip.radiusM > 0.004) {
+      rx = parts.primaryGrip.radiusM;
+      ry = parts.primaryGrip.radiusM;
+    }
+    if (parts.primaryGrip.facing) {
+      const f = new Vector3(...parts.primaryGrip.facing);
+      f.addScaledVector(handleAxis, -f.dot(handleAxis));
+      if (f.lengthSq() > 1e-6) forwardAxis = f.normalize();
+    }
+    if (isFirearmRecipe && overrideMuzzleAxis) {
+      detectedBarrelAxis = overrideMuzzleAxis.clone();
+      // If handleAxis is roughly perpendicular to barrel, mark pistol grip
+      if (Math.abs(handleAxis.dot(overrideMuzzleAxis)) < 0.65) {
+        hasPistolGrip = true;
+      }
+    }
+    if (parts.muzzle?.up) {
+      const u = new Vector3(...parts.muzzle.up);
+      if (u.lengthSq() > 1e-6) detectedUpRef = u.normalize();
+    }
+  } else if (options.pickPointLocal) {
     source = 'picked';
     confidence = 0.98;
     const pick = new Vector3(...options.pickPointLocal);
@@ -1351,6 +1390,20 @@ export function detectWeaponHandle(
     }
   }
 
+  // Apply authored `parts.cuttingEdge` / `parts.muzzle` directional ground truth over geometry heuristics
+  if (!isFirearmRecipe && parts?.cuttingEdge?.dir) {
+    const ed = new Vector3(...parts.cuttingEdge.dir);
+    ed.addScaledVector(handleAxis, -ed.dot(handleAxis));
+    if (ed.lengthSq() > 1e-6) {
+      forwardAxis = ed.normalize();
+      confidence = Math.max(confidence, 0.98);
+    }
+  }
+  if (isFirearmRecipe && parts?.muzzle?.up) {
+    const u = new Vector3(...parts.muzzle.up);
+    if (u.lengthSq() > 1e-6) detectedUpRef = u.normalize();
+  }
+
   // Resolve canonical aimAxis (muzzle / barrel forward or blade axis) & weapon-up vector
   let aimAxis: Vector3;
   if (overrideMuzzleAxis) {
@@ -1398,6 +1451,11 @@ export function detectWeaponHandle(
     }
   }
   const overallLengthM = Math.max(0.1, maxProj - minProj);
+  if (isFirearmRecipe && parts?.muzzle?.point) {
+    tipPt.set(...parts.muzzle.point);
+  } else if (!isFirearmRecipe && parts?.tip?.point) {
+    tipPt.set(...parts.tip.point);
+  }
   const recipe = options.recipe;
   const r3 = (v: Vector3): [number, number, number] => [
     Math.round(v.x * 10000) / 10000,
@@ -1551,6 +1609,31 @@ export function detectWeaponHandle(
         thumb: r2(0.76 - rNorm * 0.12),
         spread: -0.26,
       },
+    };
+  }
+
+  // Authored `parts.offHand` overrides geometry-scanned off-hand cradle/wrap
+  if (parts?.offHand?.point) {
+    const oh = parts.offHand;
+    const mode: OffHandGripMode = oh.mode ?? (isFirearmRecipe ? (recipe === 'pistol' || recipe === 'pistol-fire' ? 'cup' : 'cradle') : 'wrap');
+    const axV = oh.axis ? new Vector3(...oh.axis).normalize() : (isFirearmRecipe ? aimAxis : handleAxis);
+    const normV = oh.normal
+      ? new Vector3(...oh.normal).normalize()
+      : mode === 'cradle'
+        ? aimUp.clone().negate()
+        : forwardAxis.clone();
+    const halfW = oh.halfWidthM ?? offHandGrip.halfWidthM;
+    const halfH = oh.halfHeightM ?? offHandGrip.halfHeightM;
+    offHandLocal = new Vector3(...oh.point);
+    offHandGrip = {
+      mode,
+      center: [...oh.point],
+      surfacePoint: oh.surfacePoint ? [...oh.surfacePoint] : [...oh.point],
+      axis: r3(axV),
+      normal: r3(normV),
+      halfWidthM: halfW,
+      halfHeightM: halfH,
+      fingerControls: offHandGrip.fingerControls,
     };
   }
 
@@ -3010,6 +3093,7 @@ export function solveContactDrivenGrip(
         pickPointLocal: options.pickPointLocal,
         handleAxisLocal: options.handleAxisLocal,
         muzzleAxisLocal: options.muzzleAxisLocal,
+        weaponParts: options.weaponParts,
         recipe: recipeId,
       });
     }

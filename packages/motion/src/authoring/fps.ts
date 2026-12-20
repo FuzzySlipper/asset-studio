@@ -36,13 +36,20 @@ import {
   type MotionLayer,
   type MotionSpec,
   type TrackLayer,
+  type WeaponIkKey,
+  type WeaponLeadWith,
 } from './spec.js';
 import type { ControlValues, Side } from './types.js';
 import {
+  applyWeaponMovingParts,
   defaultWeaponAimFrame,
+  resolveWeaponPartOffHandGrip,
+  resolveWeaponParts,
   type FpsAlignmentThresholds,
   type SocketLocalTransform,
   type WeaponAimFrame,
+  type WeaponMetadataSpec,
+  type WeaponRigSpec,
 } from './weapon-rig.js';
 
 const DEG = Math.PI / 180;
@@ -1077,6 +1084,8 @@ export interface SolveWeaponCameraSpaceOptions {
   offHandSocket?: [number, number, number];
   /** Optional rich mesh-measured off-hand cradle/wrap contact geometry in weapon-local space. */
   offHandGrip?: WeaponOffHandGrip;
+  /** Optional full or partial `weapon-rig/1` (for `parts.cuttingEdge` edge-leading & `offHandPart`/`movingParts` live tracking). */
+  weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
   /** Optional rest-pose bridge when authoring on Parahuman for a different target GLB (e.g. Parabot). */
   rigBridge?: WeaponIkRigBridge;
   /** Previous-frame solved controls for smooth temporal warm-starting. */
@@ -1106,6 +1115,130 @@ function basisQuaternionFromAim(aimDir: Vector3, aimUp: Vector3): Quaternion {
   const x = new Vector3().crossVectors(y, z).normalize();
   y.crossVectors(z, x).normalize();
   return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+}
+
+/**
+ * Solves an exact world-space weapon orientation so that:
+ *  1. The weapon's shaft/blade axis (`aim.axis`) points along `desiredAxisWorld`, AND
+ *  2. The weapon's sharp cutting edge (`parts.cuttingEdge.dir`, or `-dir` for `'backEdge'`)
+ *     points directly along `desiredEdgeDirWorld` (projected orthogonal to `desiredAxisWorld`).
+ *
+ * Guarantees slashes, chops, and ready poses always lead with the cutting edge — never the flat
+ * of a sword or the blunt back of an axe!
+ */
+export function solveEdgeLeadingWeaponQuat(
+  weaponRig: Partial<WeaponRigSpec> | WeaponMetadataSpec | undefined,
+  aimFrame: WeaponAimFrame,
+  desiredAxisWorld: Vector3,
+  desiredEdgeDirWorld: Vector3,
+  options: { leadWith?: WeaponLeadWith; rollDeg?: number } = {},
+): Quaternion {
+  const parts = resolveWeaponParts(weaponRig);
+  const axisLocal = new Vector3(...aimFrame.axis).normalize();
+  let edgeLocal: Vector3;
+  if (parts.cuttingEdge?.dir) {
+    edgeLocal = new Vector3(...parts.cuttingEdge.dir).normalize();
+  } else {
+    // Fallback convention: aim.up is weapon spine (-cuttingEdge) on melee weapons
+    edgeLocal = new Vector3(...aimFrame.up).negate().normalize();
+  }
+  if (options.leadWith === 'backEdge') {
+    edgeLocal.negate();
+  }
+  // Orthogonalize edgeLocal against axisLocal
+  edgeLocal.addScaledVector(axisLocal, -edgeLocal.dot(axisLocal));
+  if (edgeLocal.lengthSq() < 1e-6) {
+    const fb = Math.abs(axisLocal.z) < 0.9 ? new Vector3(0, 0, 1) : new Vector3(1, 0, 0);
+    edgeLocal.copy(fb).addScaledVector(axisLocal, -fb.dot(axisLocal));
+  }
+  edgeLocal.normalize();
+
+  const dAxis = desiredAxisWorld.clone().normalize();
+  const dEdge = desiredEdgeDirWorld.clone().addScaledVector(dAxis, -desiredEdgeDirWorld.dot(dAxis));
+  if (dEdge.lengthSq() < 1e-6) {
+    const fb = Math.abs(dAxis.z) < 0.9 ? new Vector3(0, 0, 1) : new Vector3(0, 1, 0);
+    dEdge.copy(fb).addScaledVector(dAxis, -fb.dot(dAxis));
+  }
+  dEdge.normalize();
+
+  if (options.rollDeg && Math.abs(options.rollDeg) > 1e-4) {
+    dEdge.applyQuaternion(new Quaternion().setFromAxisAngle(dAxis, -options.rollDeg * DEG)).normalize();
+  }
+
+  const qLocal = basisQuaternionFromAim(axisLocal, edgeLocal);
+  const qWorld = basisQuaternionFromAim(dAxis, dEdge);
+  return qWorld.clone().multiply(qLocal.clone().invert()).normalize();
+}
+
+export type MeleeSwingPattern = 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust';
+
+/**
+ * Generates ready-to-use edge-leading `WeaponIkKey[]` for a melee attack arc (chop, slash,
+ * diagonal cleave, overhead smash, or thrust) where every strike key sets `leadWith: 'cuttingEdge'`
+ * and computes `edgeDir` directly along the 3D swing trajectory!
+ */
+export function buildEdgeLeadingSwingKeys(options: {
+  duration?: number;
+  pattern?: MeleeSwingPattern;
+  lockOffHand?: boolean;
+  leadWith?: WeaponLeadWith;
+  readyPos?: [number, number, number];
+  readyAim?: [number, number];
+} = {}): WeaponIkKey[] {
+  const dur = options.duration ?? 0.65;
+  const pat: MeleeSwingPattern = options.pattern ?? 'chop';
+  const lock = options.lockOffHand ?? true;
+  const lead: WeaponLeadWith = options.leadWith ?? (pat === 'thrust' ? 'tip' : 'cuttingEdge');
+  const readyPos: [number, number, number] = options.readyPos ?? [14, -18, 0.36];
+  const readyAim: [number, number] = options.readyAim ?? [-8, 52];
+  const tWind = Math.round(dur * 0.28 * 1000) / 1000;
+  const tImpact = Math.round(dur * 0.50 * 1000) / 1000;
+  const tFollow = Math.round(dur * 0.70 * 1000) / 1000;
+
+  if (pat === 'slash-rl') {
+    return [
+      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
+      { t: tWind, pos: [28, -8, 0.34], aim: [28, 38], leadWith: lead, edgeDir: [-0.9, -0.1, 0.4], lockOffHand: lock, ease: 'in' },
+      { t: tImpact, pos: [-6, -16, 0.44], aim: [-18, 16], leadWith: lead, edgeDir: [-0.95, -0.1, 0.3], lockOffHand: lock, ease: 'out' },
+      { t: tFollow, pos: [-22, -22, 0.38], aim: [-42, 8], leadWith: lead, edgeDir: [-0.85, -0.2, 0.45], lockOffHand: lock, ease: 'inOut' },
+      { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+    ];
+  }
+  if (pat === 'slash-lr') {
+    return [
+      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
+      { t: tWind, pos: [-20, -14, 0.34], aim: [-32, 34], leadWith: lead, edgeDir: [0.9, -0.1, 0.4], lockOffHand: lock, ease: 'in' },
+      { t: tImpact, pos: [10, -14, 0.44], aim: [14, 18], leadWith: lead, edgeDir: [0.95, -0.1, 0.3], lockOffHand: lock, ease: 'out' },
+      { t: tFollow, pos: [26, -18, 0.38], aim: [38, 12], leadWith: lead, edgeDir: [0.85, -0.2, 0.45], lockOffHand: lock, ease: 'inOut' },
+      { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+    ];
+  }
+  if (pat === 'diagonal-rl') {
+    return [
+      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
+      { t: tWind, pos: [24, 6, 0.32], aim: [20, 68], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock, ease: 'in' },
+      { t: tImpact, pos: [0, -16, 0.45], aim: [-10, 14], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock, ease: 'out' },
+      { t: tFollow, pos: [-16, -28, 0.38], aim: [-28, -14], leadWith: lead, edgeDir: [-0.55, -0.75, 0.35], lockOffHand: lock, ease: 'inOut' },
+      { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+    ];
+  }
+  if (pat === 'thrust') {
+    return [
+      { t: 0, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock, ease: 'out' },
+      { t: tWind, pos: [16, -20, 0.24], aim: [0, 4], leadWith: lead, lockOffHand: lock, ease: 'in' },
+      { t: tImpact, pos: [6, -12, 0.50], aim: [0, 2], leadWith: lead, lockOffHand: lock, ease: 'out' },
+      { t: dur, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock },
+    ];
+  }
+  // Default: 'chop' / 'overhead' — crisp vertical/slight-diagonal axe chop straight down the center!
+  const windUpY = pat === 'overhead' ? 14 : 6;
+  return [
+    { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
+    { t: tWind, pos: [14, windUpY, 0.32], aim: [-4, 72], leadWith: lead, edgeDir: [0, -0.35, 0.94], lockOffHand: lock, ease: 'in' },
+    { t: tImpact, pos: [4, -18, 0.45], aim: [-2, 12], leadWith: lead, edgeDir: [0, -0.88, 0.48], lockOffHand: lock, ease: 'out' },
+    { t: tFollow, pos: [0, -28, 0.40], aim: [-2, -16], leadWith: lead, edgeDir: [0, -0.92, 0.38], lockOffHand: lock, ease: 'inOut' },
+    { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+  ];
 }
 
 function computeOffHandWorldTarget(
@@ -1280,16 +1413,35 @@ export function solveWeaponInCameraSpace(
       .normalize();
   }
 
-  // Build desired weapon up vector (upright camera up rolled by rollDeg around aimDir)
+  // Build desired weapon up vector (upright camera up rolled by rollDeg around aimDir),
+  // OR align cuttingEdge.dir directly along edgeDir when leadWith === 'cuttingEdge' | 'backEdge'!
   const baseUp = up.clone().addScaledVector(desiredAimDir, -up.dot(desiredAimDir));
   if (baseUp.lengthSq() < 1e-6) baseUp.set(0, 1, 0);
   baseUp.normalize();
   const qRoll = new Quaternion().setFromAxisAngle(desiredAimDir, -target.rollDeg * DEG);
   const desiredAimUp = baseUp.clone().applyQuaternion(qRoll).normalize();
 
-  const qAimLocal = basisQuaternionFromAim(new Vector3(...aimFrame.axis), new Vector3(...aimFrame.up));
-  const qAimWorld = basisQuaternionFromAim(desiredAimDir, desiredAimUp);
-  const qWeaponWorld = qAimWorld.clone().multiply(qAimLocal.clone().invert()).normalize();
+  let qWeaponWorld: Quaternion;
+  if (target.leadWith === 'cuttingEdge' || target.leadWith === 'backEdge' || target.edgeDir) {
+    const eCam = target.edgeDir ?? [0, 0, 1];
+    const desiredEdgeWorld = new Vector3()
+      .addScaledVector(right, eCam[0])
+      .addScaledVector(up, eCam[1])
+      .addScaledVector(forward, eCam[2]);
+    if (desiredEdgeWorld.lengthSq() < 1e-6) desiredEdgeWorld.copy(forward);
+    desiredEdgeWorld.normalize();
+    qWeaponWorld = solveEdgeLeadingWeaponQuat(
+      options.weaponRig,
+      aimFrame,
+      desiredAimDir,
+      desiredEdgeWorld,
+      { leadWith: target.leadWith ?? 'cuttingEdge', rollDeg: target.rollDeg },
+    );
+  } else {
+    const qAimLocal = basisQuaternionFromAim(new Vector3(...aimFrame.axis), new Vector3(...aimFrame.up));
+    const qAimWorld = basisQuaternionFromAim(desiredAimDir, desiredAimUp);
+    qWeaponWorld = qAimWorld.clone().multiply(qAimLocal.clone().invert()).normalize();
+  }
   const weaponOriginWorld = aimOriginTargetW
     .clone()
     .sub(new Vector3(...aimFrame.origin).applyQuaternion(qWeaponWorld));
@@ -1373,12 +1525,17 @@ export function solveWeaponInCameraSpace(
   let offHandRotErrorDeg: number | undefined;
   let minEyeClear = primaryRes.eyeClearanceM;
 
-  // 4. Optional 6-DOF off-hand socket lock on the weapon's forend/hilt
-  if (target.lockOffHand && (options.offHandGrip || options.offHandSocket)) {
+  // 4. Optional 6-DOF off-hand socket lock on the weapon's forend/hilt (or named `offHandPart` / live `movingPart`!)
+  const dynamicOffHandGrip =
+    (target.offHandPart || target.partPhases) && options.weaponRig
+      ? resolveWeaponPartOffHandGrip(options.weaponRig, target.offHandPart ?? 'offHand', target.partPhases)
+      : null;
+  const effOffHandGrip = dynamicOffHandGrip ?? options.offHandGrip;
+  if (target.lockOffHand && (effOffHandGrip || options.offHandSocket)) {
     const offSide: Side = side === 'R' ? 'L' : 'R';
     const offS = offSide === 'L' ? 'l' : 'r';
     const offSocketLocal: [number, number, number] =
-      options.offHandGrip?.center ?? options.offHandSocket ?? [0, 0, 0.25];
+      effOffHandGrip?.center ?? options.offHandSocket ?? [0, 0, 0.25];
 
     // Reconstruct the ACTUAL achieved weapon world transform from the solved primary hand pose
     // (if not bridging) so off-hand tracks any anatomical primary-arm clamping accurately!
@@ -1417,7 +1574,7 @@ export function solveWeaponInCameraSpace(
       actualWeaponOrigin,
       actualWeaponQuat,
       offSocketLocal,
-      options.offHandGrip,
+      effOffHandGrip,
       target.offHandRollDeg,
       posedOffShoulder,
       desiredAimDir,
@@ -1458,8 +1615,8 @@ export function solveWeaponInCameraSpace(
 
     // Apply mesh-calibrated off-hand cradle/wrap finger controls so fingers softly cup wide
     // forends/pumps or wrap slender hafts without clenching into a tight disconnected fist!
-    if (options.offHandGrip?.fingerControls) {
-      const fc = options.offHandGrip.fingerControls;
+    if (effOffHandGrip?.fingerControls) {
+      const fc = effOffHandGrip.fingerControls;
       combinedControls[`${offSide}.hand.curl`] = fc.curl;
       combinedControls[`${offSide}.hand.thumb`] = fc.thumb;
       combinedControls[`${offSide}.hand.spread`] = fc.spread;
@@ -1493,15 +1650,18 @@ function evaluateSpecOffHandLock(
   spec: MotionSpec,
   side: Side,
   t: number,
-): { locked: boolean; rollDeg: number } {
+): { locked: boolean; rollDeg: number; offHandPart?: string; partPhases?: Record<string, number> } {
   const anchorIk =
     spec.anchor && typeof spec.anchor === 'object' ? spec.anchor.weaponIk?.[side] : undefined;
   let locked = Boolean(anchorIk?.lockOffHand);
   let rollDeg = typeof anchorIk?.offHandRollDeg === 'number' ? anchorIk.offHandRollDeg : 0;
+  let offHandPart: string | undefined = anchorIk?.offHandPart;
+  let partPhases: Record<string, number> | undefined = anchorIk?.partPhases ? { ...anchorIk.partPhases } : undefined;
   for (const layer of spec.layers ?? []) {
     if (!('weaponIk' in layer) || layer.weaponIk !== side) continue;
     if (typeof layer.lockOffHand === 'boolean') locked = layer.lockOffHand;
     if (typeof layer.offHandRollDeg === 'number') rollDeg = layer.offHandRollDeg;
+    if (typeof layer.offHandPart === 'string' && layer.offHandPart.trim()) offHandPart = layer.offHandPart.trim();
     const keys = layer.keys ?? [];
     if (!keys.length) continue;
     // Find surrounding keys at t
@@ -1514,16 +1674,36 @@ function evaluateSpecOffHandLock(
         break;
       }
     }
+    const span = k1.t - k0.t;
+    const u = span > 1e-6 ? Math.max(0, Math.min(1, (t - k0.t) / span)) : 0;
     if (typeof k0.lockOffHand === 'boolean') locked = k0.lockOffHand;
+    if (typeof k0.offHandPart === 'string' && k0.offHandPart.trim()) offHandPart = k0.offHandPart.trim();
     if (typeof k0.offHandRollDeg === 'number' || typeof k1.offHandRollDeg === 'number') {
       const v0 = k0.offHandRollDeg ?? rollDeg;
       const v1 = k1.offHandRollDeg ?? v0;
-      const span = k1.t - k0.t;
-      const u = span > 1e-6 ? Math.max(0, Math.min(1, (t - k0.t) / span)) : 0;
       rollDeg = v0 + (v1 - v0) * u;
     }
+    if (k0.partPhases || k1.partPhases) {
+      const merged: Record<string, number> = partPhases ? { ...partPhases } : {};
+      const pKeys = new Set<string>([...Object.keys(k0.partPhases ?? {}), ...Object.keys(k1.partPhases ?? {})]);
+      for (const pk of pKeys) {
+        const av = k0.partPhases?.[pk] ?? k1.partPhases?.[pk] ?? merged[pk] ?? 0;
+        const bv = k1.partPhases?.[pk] ?? k0.partPhases?.[pk] ?? merged[pk] ?? 0;
+        merged[pk] = av + (bv - av) * u;
+      }
+      partPhases = merged;
+    }
   }
-  return { locked, rollDeg };
+  return { locked, rollDeg, offHandPart, partPhases };
+}
+
+/** Evaluates merged `partPhases` across all `weaponIk` layers of a `MotionSpec` at time `t`. */
+export function evaluateSpecWeaponPartPhases(
+  spec: MotionSpec,
+  t: number,
+  side: Side = 'R',
+): Record<string, number> {
+  return evaluateSpecOffHandLock(spec, side, t).partPhases ?? {};
 }
 
 export function postSolveTargetGlbOffHandLock(
@@ -1535,6 +1715,7 @@ export function postSolveTargetGlbOffHandLock(
     side?: Side;
     offHandSocket?: [number, number, number];
     offHandGrip?: WeaponOffHandGrip;
+    weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
     aimFrame?: WeaponAimFrame;
   },
 ): { framesSolved: number; maxErrorMm: number } {
@@ -1718,12 +1899,19 @@ export function postSolveTargetGlbOffHandLock(
     const E = offFore.getWorldPosition(new Vector3());
     const H = offHand.getWorldPosition(new Vector3());
 
+    const dynamicGrip =
+      (lockState.offHandPart || lockState.partPhases) && options.weaponRig
+        ? resolveWeaponPartOffHandGrip(options.weaponRig, lockState.offHandPart ?? 'offHand', lockState.partPhases)
+        : null;
+    const frameOffGrip = dynamicGrip ?? options.offHandGrip;
+    const frameOffSocket = frameOffGrip?.center ?? offSocketLocal;
+
     const offTarget = computeOffHandWorldTarget(
       offSide,
       weapOrigW,
       weapQuatW,
-      offSocketLocal,
-      options.offHandGrip,
+      frameOffSocket,
+      frameOffGrip,
       lockState.rollDeg,
       S,
       aimDirW,
@@ -2200,6 +2388,8 @@ export interface FpsValidateOptions {
   offHandGrip?: WeaponOffHandGrip;
   /** Optional canonical weapon-local aim frame (`weapon-rig/1` `aim`). */
   weaponAimFrame?: WeaponAimFrame;
+  /** Optional full/partial `weapon-rig/1` for edge-leading, named off-hand parts & moving-part articulation. */
+  weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
   /** Optional posed character/scene root for real skinned+weapon mesh coverage & crosshair occlusion checks. */
   sceneRoot?: Object3D;
   /** Optional alignment gate thresholds (`fps-context/1` `alignment`). */
@@ -2568,6 +2758,11 @@ export function inspectFpsMeshCoverage(
   root.traverse((obj) => {
     const mesh = obj as Mesh;
     if (!mesh.isMesh || !mesh.visible || !mesh.geometry) return;
+    let curP: Object3D | null = mesh;
+    while (curP) {
+      if (curP.name === '__weapon_rig_gizmo__' || curP.name === '__fps_aim_arrow__') return;
+      curP = curP.parent;
+    }
     const label = mesh.name || mesh.parent?.name || 'mesh';
     const isWeapon = isDescendantOf(mesh, options.weaponObject) || /mounted_grip_weapon|fps_prop_/i.test(label);
     if (!isWeapon && skipHead && (SKIP_FPS_MESH_RE.test(label) || isUnderHeadBone(mesh))) return;
@@ -2905,9 +3100,13 @@ export function validateFpsMotion(
             aimFrame,
             offHandSocket: options.offHandSocket,
             offHandGrip: options.offHandGrip,
+            weaponRig: options.weaponRig,
             warmStart: ikWarmStart,
           });
           Object.assign(raw, solved.controls);
+          if (options.mountedPropObject && options.weaponRig && wt.partPhases) {
+            applyWeaponMovingParts(options.mountedPropObject, options.weaponRig, wt.partPhases);
+          }
         }
       }
       const { values } = rig.apply(raw, raw);

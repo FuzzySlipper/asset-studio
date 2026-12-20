@@ -48,11 +48,13 @@ func runMotion(args []string) error {
   compare <spec.motion.json> --ref <clip.glb> [--clip NAME] [--fps 30] [--preset P] [--json]
       Compare an authored spec against a reference GLB clip; report end-effector drift (mm) and control diffs.
   grip [<weapon.glb>] [--prop sword|pistol|rifle|axe|dagger] [--recipe sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open]
-       [--hand R|L] [--flip] [--roll DEG] [--pitch DEG] [--slide M] [--depth M] [--stop guard|butt|mid|trigger]
-       [--pick x,y,z] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--recipe-json parahuman.json] [--rig-glb character.glb]
-       [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-weapon-rig weapon-rig.json] [--out-glb grip.glb] [--proof sheet.png]
+       [--hand R|L] [--flip] [--flip-edge] [--roll DEG] [--pitch DEG] [--slide M] [--depth M] [--stop guard|butt|mid|trigger]
+       [--pick x,y,z] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--weapon-rig in.weapon-rig.json] [--recipe-json parahuman.json] [--rig-glb character.glb]
+       [--spec in.motion.json] [--out-spec out.motion.json] [--out-grip grip.json] [--out-weapon-rig weapon-rig.json] [--out-glb grip.glb] [--proof sheet.png] [--weapon-gizmos]
        [--rig mpfb-57-fps|mpfb-123] [--preset P] [--surface styled|blockout|mannequin] [--json]
-      Auto-detect weapon handle, seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
+      Auto-detect weapon handle (or honor authored --weapon-rig parts), seat flush into palm, solve contact-driven finger grip, emit weapon-rig/1 sidecar, and optionally render a 4-angle proof sheet.
+  weapon-init <weapon.glb> [--out weapon-rig.json] [--recipe axe|sword|rifle|longarm|pistol|...] [--hand R|L] [--handle-axis +Y|x,y,z] [--muzzle-axis +Z|x,y,z] [--flip-edge] [--json]
+      Scan a weapon GLB and emit an editable weapon-rig/1 metadata sidecar with auto-detected parts (primaryGrip, cuttingEdge/muzzle, offHand) and candidate movingParts (pump, bolt, mag, trigger, bowstring, limbs).
   audit-glb <clip.glb> [--clip NAME] [--target-rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|flyer-v1|serpent-v1|arachnid-v1|tripod-v1|polypod-v1]
             [--reference-rig ref.glb] [--foot-style digitigrade|unguligrade|plantigrade|graviportal]
             [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
@@ -643,12 +645,99 @@ func runMotion(args []string) error {
 		printMotionComparison(out.SourceClip, out.MappingSummary, out.Comparison)
 		return nil
 
+	case "weapon-init":
+		takes := map[string]bool{
+			"--out": true, "-out": true, "-o": true,
+			"--prop": true, "-prop": true,
+			"--recipe": true, "-recipe": true,
+			"--hand": true, "-hand": true,
+			"--handle-axis": true, "-handle-axis": true,
+			"--muzzle-axis": true, "-muzzle-axis": true,
+		}
+		flags, pos := splitFlagsAndPositionals(subArgs, takes)
+		fs := flag.NewFlagSet("motion weapon-init", flag.ExitOnError)
+		outPath := fs.String("out", "", "Write editable weapon-rig/1 metadata sidecar JSON")
+		outShort := fs.String("o", "", "Alias for --out")
+		propPreset := fs.String("prop", "", "Optional procedural weapon proxy preset (sword|pistol|rifle|axe|dagger)")
+		recipe := fs.String("recipe", "", "Weapon recipe (axe|sword|dagger|staff|pistol|rifle|longarm|shotgun)")
+		handSide := fs.String("hand", "R", "Primary hand side (R|L)")
+		handleAxisStr := fs.String("handle-axis", "", "Explicit handle axis (+Y|x,y,z)")
+		muzzleAxisStr := fs.String("muzzle-axis", "", "Explicit muzzle/barrel forward axis (+Z|-Z|x,y,z)")
+		flipEdge := fs.Bool("flip-edge", false, "Flip detected melee cutting edge 180 degrees")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		_ = fs.Parse(flags)
+
+		params := map[string]any{
+			"hand":     *handSide,
+			"flipEdge": *flipEdge,
+		}
+		if len(pos) == 1 {
+			abs, err := filepath.Abs(pos[0])
+			if err != nil {
+				return err
+			}
+			params["weaponGlb"] = abs
+		} else if len(pos) > 1 {
+			return fmt.Errorf("motion weapon-init: expected at most one weapon GLB path")
+		}
+		if *propPreset != "" {
+			params["prop"] = *propPreset
+		}
+		if *recipe != "" {
+			params["recipe"] = *recipe
+		}
+		if strings.TrimSpace(*handleAxisStr) != "" {
+			vec, err := parseAxisShorthandGo(*handleAxisStr)
+			if err != nil {
+				return fmt.Errorf("motion weapon-init --handle-axis: %w", err)
+			}
+			params["handleAxis"] = vec
+		}
+		if strings.TrimSpace(*muzzleAxisStr) != "" {
+			vec, err := parseAxisShorthandGo(*muzzleAxisStr)
+			if err != nil {
+				return fmt.Errorf("motion weapon-init --muzzle-axis: %w", err)
+			}
+			params["muzzleAxis"] = vec
+		}
+		effOut := strings.TrimSpace(*outPath)
+		if effOut == "" {
+			effOut = strings.TrimSpace(*outShort)
+		}
+		if effOut != "" {
+			abs, err := filepath.Abs(effOut)
+			if err != nil {
+				return err
+			}
+			params["out"] = abs
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := worker.Call(ctx, "motion.weaponInit", params, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(out)
+		}
+		fmt.Printf("weapon-init: %v (recipe=%v)\n", out["weaponGlb"], out["recipe"])
+		fmt.Printf("  parts:        %v\n", out["detectedParts"])
+		fmt.Printf("  movingParts:  %v\n", out["detectedMovingParts"])
+		fmt.Printf("  childNodes:   %v\n", out["childNodes"])
+		if p, ok := out["out"].(string); ok && p != "" {
+			fmt.Printf("  wrote:        %s\n", p)
+		}
+		return nil
+
 	case "grip":
 		takes := map[string]bool{
 			"--prop": true, "-prop": true,
 			"--recipe": true, "-recipe": true,
 			"--recipe-json": true, "-recipe-json": true,
 			"--rig-glb": true, "-rig-glb": true,
+			"--weapon-rig": true, "-weapon-rig": true,
 			"--hand": true, "-hand": true,
 			"--roll": true, "-roll": true,
 			"--pitch": true, "-pitch": true,
@@ -676,8 +765,10 @@ func runMotion(args []string) error {
 		recipe := fs.String("recipe", "", "Grip recipe (sword|axe|dagger|pistol|pistol-fire|rifle|longarm|shotgun|staff|torch|fist|relaxed|open)")
 		recipeJSON := fs.String("recipe-json", "", "Optional parahuman.json character recipe file (solves against character's actual body/hand proportions)")
 		rigGLB := fs.String("rig-glb", "", "Optional exported rigged character .glb (solves directly against its exact hand mesh & skeleton)")
+		inWeaponRig := fs.String("weapon-rig", "", "Optional authored weapon-rig/1 metadata JSON (parts + movingParts ground truth)")
 		handSide := fs.String("hand", "R", "Hand side (R|L)")
 		flip := fs.Bool("flip", false, "Flip weapon 180 degrees around palm normal")
+		flipEdge := fs.Bool("flip-edge", false, "Flip melee cuttingEdge facing 180 degrees around shaft")
 		rollDeg := fs.Float64("roll", 0, "Extra roll around handle axis in degrees")
 		pitchDeg := fs.Float64("pitch", 0, "Extra forward pitch tilt in degrees added to recipe pitch (+ tilts tip/barrel forward-down, - tilts nose-up)")
 		slideM := fs.Float64("slide", 0, "Extra slide along handle axis in metres")
@@ -690,9 +781,10 @@ func runMotion(args []string) error {
 		specIn := fs.String("spec", "", "Optional input .motion.json spec to embed solved handGrips into")
 		outSpec := fs.String("out-spec", "", "Write .motion.json with solved handGrips embedded")
 		outGrip := fs.String("out-grip", "", "Write engine-ready grip.json socket & finger pose contract")
-		outWeaponRig := fs.String("out-weapon-rig", "", "Write canonical asset-studio.weapon-rig/1 sidecar (socket + aim axis + off-hand socket + fingers)")
+		outWeaponRig := fs.String("out-weapon-rig", "", "Write canonical asset-studio.weapon-rig/1 sidecar (socket + aim axis + off-hand socket + parts + movingParts + fingers)")
 		outGlb := fs.String("out-glb", "", "Write skeleton-only single-pose grip GLB clip")
 		proofPath := fs.String("proof", "", "Render 4-angle close-up grip proof PNG (with 3D aim-axis arrow) to this path")
+		weaponGizmos := fs.Bool("weapon-gizmos", false, "Render 3D WeaponRigGizmo overlay on --proof contact sheet")
 		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (mpfb-57-fps|mpfb-123)")
 		preset := fs.String("preset", "", "MPFB2 preset ID")
 		surface := fs.String("surface", "styled", "Surface mode (styled|blockout|mannequin)")
@@ -703,6 +795,7 @@ func runMotion(args []string) error {
 		params := map[string]any{
 			"hand":     *handSide,
 			"flip":     *flip,
+			"flipEdge": *flipEdge,
 			"rollDeg":  *rollDeg,
 			"pitchDeg": *pitchDeg,
 			"slideM":   *slideM,
@@ -710,6 +803,21 @@ func runMotion(args []string) error {
 			"rig":      *rigProfile,
 			"surface":  *surface,
 			"quality":  *quality,
+		}
+		if strings.TrimSpace(*inWeaponRig) != "" {
+			abs, err := filepath.Abs(strings.TrimSpace(*inWeaponRig))
+			if err != nil {
+				return err
+			}
+			raw, err := os.ReadFile(abs)
+			if err != nil {
+				return fmt.Errorf("motion grip: --weapon-rig %s: %w", abs, err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return fmt.Errorf("motion grip: parse --weapon-rig %s: %w", abs, err)
+			}
+			params["weaponRig"] = doc
 		}
 		if len(pos) == 1 {
 			abs, err := filepath.Abs(pos[0])
@@ -851,6 +959,9 @@ func runMotion(args []string) error {
 				"--weapon-rig", wrPath,
 				"--surface", *surface,
 				"--title", fmt.Sprintf("Grip Proof: %v (%v hand, score %.0f/100)", out["recipe"], out["side"], out["score"]),
+			}
+			if *weaponGizmos {
+				previewArgs = append(previewArgs, "--weapon-gizmos")
 			}
 			if wGlb, ok := params["weaponGlb"].(string); ok && wGlb != "" {
 				previewArgs = append(previewArgs, "--prop", wGlb)

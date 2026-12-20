@@ -48,6 +48,7 @@ type motionPreviewJob struct {
 	PropURL          string         `json:"propUrl,omitempty"`
 	Grip             map[string]any `json:"grip,omitempty"`
 	WeaponRig        map[string]any `json:"weaponRig,omitempty"`
+	ShowWeaponGizmos bool           `json:"showWeaponGizmos,omitempty"`
 	Socket           map[string]any `json:"socket,omitempty"`
 	MuzzleAxis       []float64      `json:"muzzleAxis,omitempty"`
 	AnchorDoc        map[string]any `json:"anchorDoc,omitempty"`
@@ -368,7 +369,8 @@ func runMotionPreview(args []string) error {
 	focusBone := fs.String("focus", "", "Optional bone name to frame closely (e.g. hand_r, head)")
 	propArg := fs.String("prop", "", "Optional held weapon proxy preset (sword|pistol|rifle|axe|dagger) or .glb path")
 	gripPath := fs.String("grip", "", "Optional grip.json socket file from `studio motion grip`")
-	weaponRigPath := fs.String("weapon-rig", "", "Optional weapon-rig/1 JSON sidecar (socket + aim axis + off-hand socket)")
+	weaponRigPath := fs.String("weapon-rig", "", "Optional weapon-rig/1 JSON sidecar (socket + aim axis + off-hand socket + parts + movingParts)")
+	weaponGizmos := fs.Bool("weapon-gizmos", false, "Render 3D WeaponRigGizmo overlay (cutting edge, grips, triggers, reload anchors, moving parts) on the mounted weapon")
 	socketJSONPath := fs.String("socket-json", "", "Optional game socket JSON file (Tales {offset,rotation}, assets.json, grip.json, or weapon-rig/1)")
 	muzzleAxisStr := fs.String("muzzle-axis", "", "Optional weapon-local muzzle/barrel axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
 	refPath := fs.String("ref", "", "Optional reference animated GLB for comparison")
@@ -657,9 +659,10 @@ func runMotionPreview(args []string) error {
 		Title:        *title,
 		FocusBone:    *focusBone,
 		PropPreset:   propPreset,
-		Grip:         gripDoc,
-		WeaponRig:    weaponRigDoc,
-		Socket:       socketDoc,
+		Grip:             gripDoc,
+		WeaponRig:        weaponRigDoc,
+		ShowWeaponGizmos: *weaponGizmos,
+		Socket:           socketDoc,
 		MuzzleAxis:   muzzleAxisVec,
 		AnchorDoc:    anchorDoc,
 		AnchorAt:     anchorAt,

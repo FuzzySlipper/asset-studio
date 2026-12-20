@@ -102,6 +102,8 @@ export interface PrimitiveLayer {
   label?: string;
 }
 
+export type WeaponLeadWith = 'muzzle' | 'cuttingEdge' | 'backEdge' | 'tip';
+
 export interface WeaponIkKey {
   /** Timestamp in seconds. */
   t: number;
@@ -119,12 +121,28 @@ export interface WeaponIkKey {
   aim?: 'crosshair' | [number, number] | [number, number, number];
   /** Weapon roll around its aim axis in degrees (`0` = upright). */
   rollDeg?: number;
+  /**
+   * Semantic leading feature for melee/firearm orientation:
+   * - `'cuttingEdge'`: aligns `weaponRig.parts.cuttingEdge.dir` toward `edgeDir` (or camera forward) so slashes/chops always lead with the sharp edge!
+   * - `'backEdge'`: aligns the spine/poll (`-cuttingEdge.dir`) toward `edgeDir` (e.g. blunt pommel/poll bash).
+   * - `'tip'` / `'muzzle'`: aligns the canonical aim axis forward (default).
+   */
+  leadWith?: WeaponLeadWith;
+  /**
+   * Camera-space `[right, up, forward]` direction the leading edge (`cuttingEdge.dir` or `backEdge`)
+   * should face on this keyframe (e.g. `[0, -1, 0.3]` for a downward chop, `[-1, 0, 0.2]` for a right-to-left slash).
+   */
+  edgeDir?: [number, number, number];
   /** Preferred elbow drop bias (`-1..+1`, default `0.35`). */
   elbowDrop?: number;
-  /** Lock the off-hand onto the weapon's `offHandSocket` in 6-DOF on this segment. */
+  /** Lock the off-hand onto the weapon's `offHandSocket` (or `offHandPart`) in 6-DOF on this segment. */
   lockOffHand?: boolean;
+  /** Optional named weapon part or movingPart for off-hand targeting (`'pump'`, `'bolt'`, `'magWell'`, `'bowString'`, `'breech'`, etc.). */
+  offHandPart?: string;
   /** Optional off-hand palm roll bias in degrees when locked. */
   offHandRollDeg?: number;
+  /** Optional `0..1` articulation phases for `weaponRig.movingParts` on this keyframe (e.g. `{ pump: 1.0 }`). */
+  partPhases?: Record<string, number>;
   /** Ease applied to the segment starting at this key. */
   ease?: Ease;
 }
@@ -139,8 +157,12 @@ export interface WeaponIkLayer {
   ease?: Ease;
   /** Hold first key before `keys[0].t` and last key after `keys[last].t` (default true). */
   hold?: boolean;
+  /** Layer-wide default leading feature (`'cuttingEdge'`, `'backEdge'`, `'tip'`, `'muzzle'`). */
+  leadWith?: WeaponLeadWith;
   /** Layer-wide default for off-hand 6-DOF socket lock. */
   lockOffHand?: boolean;
+  /** Layer-wide default named part for off-hand targeting (`'pump'`, `'bolt'`, `'bowString'`, etc.). */
+  offHandPart?: string;
   /** Layer-wide default elbow drop bias. */
   elbowDrop?: number;
   /** Layer-wide default off-hand roll offset (deg). */
@@ -252,9 +274,13 @@ export interface CompiledWeaponIkKey {
   aimMode?: 'crosshair' | 'angles';
   aimAngles?: [number, number];
   rollDeg?: number;
+  leadWith?: WeaponLeadWith;
+  edgeDir?: [number, number, number];
   elbowDrop?: number;
   lockOffHand?: boolean;
+  offHandPart?: string;
   offHandRollDeg?: number;
+  partPhases?: Record<string, number>;
   ease: Ease;
 }
 
@@ -262,7 +288,9 @@ export interface CompiledWeaponIkChannel {
   side: Side;
   mode: 'set' | 'add';
   hold: boolean;
+  defaultLeadWith?: WeaponLeadWith;
   defaultLockOffHand?: boolean;
+  defaultOffHandPart?: string;
   defaultElbowDrop?: number;
   defaultOffHandRollDeg?: number;
   keys: CompiledWeaponIkKey[];
@@ -276,9 +304,13 @@ export interface EvaluatedWeaponIkTarget {
   /** Offset added on top of `'crosshair'` or absolute `[yawDeg, pitchDeg]` when `aimMode === 'angles'`. */
   aimAngles: [number, number];
   rollDeg: number;
+  leadWith?: WeaponLeadWith;
+  edgeDir?: [number, number, number];
   elbowDrop: number;
   lockOffHand: boolean;
+  offHandPart?: string;
   offHandRollDeg: number;
+  partPhases?: Record<string, number>;
 }
 
 export interface CompiledMotion {
@@ -738,15 +770,36 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
         errors.push(`${where}.keys[${j}].aim: must be "crosshair", [yawDeg, pitchDeg], or [yawDeg, pitchDeg, rollDeg]`);
         ok = false;
       }
+      let edgeDir: [number, number, number] | undefined;
+      if (k.edgeDir !== undefined) {
+        if (!Array.isArray(k.edgeDir) || k.edgeDir.length !== 3 || !k.edgeDir.every(isNum)) {
+          errors.push(`${where}.keys[${j}].edgeDir: must be [right, up, forward]`);
+          ok = false;
+        } else {
+          edgeDir = [k.edgeDir[0], k.edgeDir[1], k.edgeDir[2]];
+        }
+      }
+      let partPhases: Record<string, number> | undefined;
+      if (k.partPhases && typeof k.partPhases === 'object') {
+        const cleaned: Record<string, number> = {};
+        for (const [pk, pv] of Object.entries(k.partPhases)) {
+          if (isNum(pv)) cleaned[pk] = pv;
+        }
+        if (Object.keys(cleaned).length > 0) partPhases = cleaned;
+      }
       compiledKeys.push({
         t: k.t,
         pos,
         aimMode,
         aimAngles,
         rollDeg: isNum(k.rollDeg) ? k.rollDeg : rollFromAim,
+        leadWith: k.leadWith,
+        edgeDir,
         elbowDrop: isNum(k.elbowDrop) ? k.elbowDrop : undefined,
         lockOffHand: typeof k.lockOffHand === 'boolean' ? k.lockOffHand : undefined,
+        offHandPart: typeof k.offHandPart === 'string' && k.offHandPart.trim() ? k.offHandPart.trim() : undefined,
         offHandRollDeg: isNum(k.offHandRollDeg) ? k.offHandRollDeg : undefined,
+        partPhases,
         ease: k.ease ?? l.ease ?? 'inOut',
       });
     });
@@ -755,7 +808,9 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
       side: l.weaponIk,
       mode: l.mode ?? 'set',
       hold: l.hold ?? true,
+      defaultLeadWith: l.leadWith,
       defaultLockOffHand: typeof l.lockOffHand === 'boolean' ? l.lockOffHand : undefined,
+      defaultOffHandPart: typeof l.offHandPart === 'string' && l.offHandPart.trim() ? l.offHandPart.trim() : undefined,
       defaultElbowDrop: isNum(l.elbowDrop) ? l.elbowDrop : undefined,
       defaultOffHandRollDeg: isNum(l.offHandRollDeg) ? l.offHandRollDeg : undefined,
       keys: compiledKeys,
@@ -890,23 +945,47 @@ export function evaluateWeaponIkAt(compiled: CompiledMotion, t: number): Partial
       return [av[0] + (bv[0] - av[0]) * f, av[1] + (bv[1] - av[1]) * f];
     };
 
+    const lerpPhases = (
+      a: Record<string, number> | undefined,
+      b: Record<string, number> | undefined,
+      under: Record<string, number> | undefined,
+    ): Record<string, number> | undefined => {
+      if (!a && !b) return under;
+      const merged: Record<string, number> = under ? { ...under } : {};
+      const keys = new Set<string>([...Object.keys(a ?? {}), ...Object.keys(b ?? {})]);
+      for (const pk of keys) {
+        const av = a?.[pk] ?? b?.[pk] ?? merged[pk] ?? 0;
+        const bv = b?.[pk] ?? a?.[pk] ?? merged[pk] ?? 0;
+        merged[pk] = av + (bv - av) * f;
+      }
+      return Object.keys(merged).length > 0 ? merged : undefined;
+    };
+
     const existing = out[ch.side];
     if (ch.mode === 'add' && existing) {
       const dPos = lerpVec3(k0.pos, k1.pos, [0, 0, 0]);
       const dAim = lerpVec2(k0.aimAngles, k1.aimAngles, [0, 0]);
       const dRoll = lerpNum(k0.rollDeg, k1.rollDeg, 0);
+      const edgeDir =
+        k0.edgeDir || k1.edgeDir
+          ? lerpVec3(k0.edgeDir, k1.edgeDir, existing.edgeDir ?? [0, 0, 1])
+          : existing.edgeDir;
       out[ch.side] = {
         ...existing,
         pos: [existing.pos[0] + dPos[0], existing.pos[1] + dPos[1], existing.pos[2] + dPos[2]],
         aimAngles: [existing.aimAngles[0] + dAim[0], existing.aimAngles[1] + dAim[1]],
         rollDeg: existing.rollDeg + dRoll,
+        leadWith: k0.leadWith ?? ch.defaultLeadWith ?? existing.leadWith,
+        edgeDir,
         lockOffHand: k0.lockOffHand ?? ch.defaultLockOffHand ?? existing.lockOffHand,
+        offHandPart: k0.offHandPart ?? ch.defaultOffHandPart ?? existing.offHandPart,
         elbowDrop: k0.elbowDrop !== undefined || k1.elbowDrop !== undefined
           ? lerpNum(k0.elbowDrop, k1.elbowDrop, existing.elbowDrop)
           : existing.elbowDrop,
         offHandRollDeg: k0.offHandRollDeg !== undefined || k1.offHandRollDeg !== undefined
           ? lerpNum(k0.offHandRollDeg, k1.offHandRollDeg, existing.offHandRollDeg)
           : existing.offHandRollDeg,
+        partPhases: lerpPhases(k0.partPhases, k1.partPhases, existing.partPhases),
       };
     } else {
       const defaultPos: [number, number, number] = ch.side === 'R' ? [16, -13, 0.42] : [-16, -13, 0.42];
@@ -917,6 +996,11 @@ export function evaluateWeaponIkAt(compiled: CompiledMotion, t: number): Partial
           : k0.aimMode ?? k1.aimMode ?? existing?.aimMode ?? 'crosshair';
       const aimAngles = lerpVec2(k0.aimAngles, k1.aimAngles, existing?.aimAngles ?? [0, 0]);
       const rollDeg = lerpNum(k0.rollDeg, k1.rollDeg, existing?.rollDeg ?? 0);
+      const leadWith = k0.leadWith ?? ch.defaultLeadWith ?? existing?.leadWith;
+      const edgeDir =
+        k0.edgeDir || k1.edgeDir
+          ? lerpVec3(k0.edgeDir, k1.edgeDir, existing?.edgeDir ?? [0, 0, 1])
+          : existing?.edgeDir;
       const elbowDrop = lerpNum(k0.elbowDrop, k1.elbowDrop, ch.defaultElbowDrop ?? existing?.elbowDrop ?? 0.35);
       const offHandRollDeg = lerpNum(
         k0.offHandRollDeg,
@@ -924,15 +1008,21 @@ export function evaluateWeaponIkAt(compiled: CompiledMotion, t: number): Partial
         ch.defaultOffHandRollDeg ?? existing?.offHandRollDeg ?? 0,
       );
       const lockOffHand = k0.lockOffHand ?? ch.defaultLockOffHand ?? existing?.lockOffHand ?? false;
+      const offHandPart = k0.offHandPart ?? ch.defaultOffHandPart ?? existing?.offHandPart;
+      const partPhases = lerpPhases(k0.partPhases, k1.partPhases, existing?.partPhases);
       out[ch.side] = {
         side: ch.side,
         pos,
         aimMode,
         aimAngles,
         rollDeg,
+        ...(leadWith ? { leadWith } : {}),
+        ...(edgeDir ? { edgeDir } : {}),
         elbowDrop,
         lockOffHand,
+        ...(offHandPart ? { offHandPart } : {}),
         offHandRollDeg,
+        ...(partPhases ? { partPhases } : {}),
       };
     }
   }
