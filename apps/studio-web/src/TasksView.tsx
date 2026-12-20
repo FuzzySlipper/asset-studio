@@ -120,6 +120,11 @@ function formatEventLine(ev: { kind: string; actor?: string; payload?: Record<st
   }
 }
 
+function isMilestoneDone(m: MilestoneSummary): boolean {
+  if (m.status === 'done' || m.status === 'archived') return true;
+  return m.totalTasks > 0 && m.doneTasks >= m.totalTasks;
+}
+
 export function TasksView({
   projectId,
   readOnly = false,
@@ -146,7 +151,7 @@ export function TasksView({
   const [filterPriority, setFilterPriority] = useState<string>('');
   const [filterTag, setFilterTag] = useState<string>('');
   const [filterAssignee, setFilterAssignee] = useState<string>('');
-  const [includeClosed, setIncludeClosed] = useState(true);
+  const [includeClosed, setIncludeClosed] = useState(false);
 
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -622,7 +627,20 @@ export function TasksView({
 
   const tasks = listData?.tasks ?? [];
   const milestones = listData?.milestones ?? [];
+  const visibleMilestones = useMemo(
+    () => (includeClosed ? milestones : milestones.filter((m) => !isMilestoneDone(m))),
+    [milestones, includeClosed],
+  );
   const counts = listData?.counts;
+
+  useEffect(() => {
+    if (!includeClosed && filterMilestone) {
+      const selected = milestones.find((m) => String(m.id) === filterMilestone);
+      if (selected && isMilestoneDone(selected)) {
+        setFilterMilestone('');
+      }
+    }
+  }, [includeClosed, filterMilestone, milestones]);
 
   const boardColumns = useMemo(() => {
     const map = new Map<TaskStatus, TaskSummary[]>();
@@ -771,7 +789,7 @@ export function TasksView({
         </div>
 
         {/* Milestones Strip */}
-        {milestones.length > 0 && (
+        {visibleMilestones.length > 0 && (
           <div class="as-tasks-milestones">
             <button
               type="button"
@@ -779,9 +797,9 @@ export function TasksView({
               onClick={() => setFilterMilestone('')}
             >
               <span>All Milestones</span>
-              <span class="as-badge">{counts?.total ?? 0}</span>
+              <span class="as-badge">{includeClosed ? (counts?.total ?? 0) : (counts?.open ?? 0)}</span>
             </button>
-            {milestones.map((m) => {
+            {visibleMilestones.map((m) => {
               const pct = m.totalTasks > 0 ? Math.round((m.doneTasks / m.totalTasks) * 100) : 0;
               return (
                 <button
