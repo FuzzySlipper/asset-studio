@@ -905,18 +905,28 @@ def partition_body_and_accent(
     dz = centers[:, 2] - cz
     r_xz = np.sqrt(dx * dx + dz * dz)
 
-    # Locate head front Z reference from top 15% vertices
+    # Locate head X/Z center from top 10% crown vertices (immune to outstretched trays/staves/shields!)
+    crown_v = V[(V[:, 1] - lo[1]) / H > 0.90]
     head_v = V[(V[:, 1] - lo[1]) / H > 0.85]
+    x_head_mid = float(np.median(crown_v[:, 0])) if len(crown_v) else cx
+    if len(head_v):
+        # Filter head_v to within 0.14*H of crown X so tall held props (e.g. tray bottles/staves) don't skew Z
+        head_near = head_v[np.abs(head_v[:, 0] - x_head_mid) <= 0.14 * H]
+        if len(head_near) >= 8:
+            head_v = head_near
     z_head_mid = float(np.median(head_v[:, 2])) if len(head_v) else cz
     z_head_max = float(np.percentile(head_v[:, 2], 96)) if len(head_v) else cz + 0.06 * H
     z_face_cut = z_head_mid + 0.20 * (z_head_max - z_head_mid)
+    dx_head = centers[:, 0] - x_head_mid
+    dz_head = centers[:, 2] - z_head_mid
+    r_head_xz = np.sqrt(dx_head * dx_head + dz_head * dz_head)
 
     # Protected crisp-face front window (eyes, brows, nose, mouth stay on crisp 2K body mesh!)
     is_face_front = (
         (yn >= 0.855)
         & (yn <= 0.942)
         & (centers[:, 2] >= z_face_cut)
-        & (np.abs(dx) <= 0.062 * H)
+        & (np.abs(dx_head) <= 0.062 * H)
     )
 
     if preset in ("seated-fur-beard", "seated-fur"):
@@ -927,24 +937,24 @@ def partition_body_and_accent(
             (yn >= 0.805)
             & (yn <= 0.935)
             & (centers[:, 2] >= z_face_cut)
-            & (np.abs(dx) <= 0.085 * H)
+            & (np.abs(dx_head) <= 0.085 * H)
         )
-        hair_crown = (yn >= 0.925) | ((yn >= 0.785) & (r_xz <= 0.165 * H) & (~is_seated_face))
-        beard = (yn >= 0.725) & (yn <= 0.825) & (centers[:, 2] >= z_head_mid) & (np.abs(dx) <= 0.105 * H)
-        fur_collar = (yn >= 0.675) & (yn <= 0.805) & (r_xz >= 0.100 * H) & (r_xz <= 0.285 * H)
+        hair_crown = (yn >= 0.925) | ((yn >= 0.785) & (r_head_xz <= 0.165 * H) & (~is_seated_face))
+        beard = (yn >= 0.725) & (yn <= 0.825) & (centers[:, 2] >= z_head_mid) & (np.abs(dx_head) <= 0.105 * H)
+        fur_collar = (yn >= 0.675) & (yn <= 0.805) & (r_head_xz >= 0.100 * H) & (r_head_xz <= 0.285 * H)
         accent = (hair_crown | beard | fur_collar) & (~is_seated_face)
         used = "seated-fur-beard"
     elif preset in ("knight-fur-cloak", "fur-cloak", "npc-022"):
         # Wavy hair crown/back + thick russet fur shoulder mantle + ragged lower dark-red cloak hem
-        hair = (yn >= 0.940) | ((yn >= 0.875) & (r_xz <= 0.11 * H) & (~is_face_front))
-        fur_front = (yn >= 0.760) & (yn <= 0.868) & (r_xz >= 0.110 * H)
+        hair = (yn >= 0.940) | ((yn >= 0.875) & (r_head_xz <= 0.11 * H) & (~is_face_front))
+        fur_front = (yn >= 0.760) & (yn <= 0.868) & (r_head_xz >= 0.110 * H)
         fur_back = (yn >= 0.715) & (yn <= 0.868) & (centers[:, 2] < z_head_mid - 0.015 * H)
         cloak_hem = (yn >= 0.125) & (yn <= 0.345) & (centers[:, 2] < cz - 0.042 * H)
         accent = (hair | fur_front | fur_back | cloak_hem) & (~is_face_front)
         used = "knight-fur-cloak"
     else:
         # Default humanoid hair + low ponytail (tight around head/neck) + outer flared skirt/tunic hem
-        hair = (yn >= 0.935) | ((yn >= 0.848) & (r_xz <= 0.115 * H) & ((centers[:, 2] < z_face_cut) | (yn >= 0.885)))
+        hair = (yn >= 0.935) | ((yn >= 0.848) & (r_head_xz <= 0.115 * H) & ((centers[:, 2] < z_face_cut) | (yn >= 0.885)))
         hem = (yn >= 0.145) & (yn <= 0.215) & (r_xz >= 0.115 * H)
         accent = (hair | hem) & (~is_face_front)
         used = "hair-and-hem"

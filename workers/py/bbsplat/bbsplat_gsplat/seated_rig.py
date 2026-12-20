@@ -195,25 +195,39 @@ def _euler_xyz_to_quat(rx: float, ry: float, rz: float) -> np.ndarray:
 def compute_seated_rig_layout(
     v_m: np.ndarray,
     eye_centers: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    *,
+    stance: str = "seated",
 ) -> dict:
-    """Derive 3-bone (`Root`, `Torso`, `Head`) or 5-bone (`+ Eyelid_R, Eyelid_L`) joint pivots."""
+    """Derive 3-bone (`Root`, `Torso`, `Head`) or 5-bone (`+ Eyelid_R, Eyelid_L`) joint pivots.
+
+    `stance`:
+      - `"seated"` (default): torso pivot ~46% height, neck/head pivot ~76% height.
+      - `"standing"`: torso/waist pivot ~58% height, neck/head pivot ~85% height (keeps
+        long skirts/boots bolted to the floor while letting upper torso/head/eyes animate).
+    """
+    if stance not in ("seated", "standing"):
+        raise ValueError(f"Unsupported stance {stance!r}; expected 'seated' or 'standing'")
     y0 = float(v_m[:, 1].min())
     y1 = float(v_m[:, 1].max())
     h = max(y1 - y0, 1e-4)
 
-    # Torso pivot sits around lower-rib / waist level (~46% of seated height)
-    torso_band = v_m[(v_m[:, 1] >= y0 + 0.40 * h) & (v_m[:, 1] <= y0 + 0.56 * h)]
+    if stance == "standing":
+        torso_frac, head_frac = 0.58, 0.85
+        torso_band = v_m[(v_m[:, 1] >= y0 + 0.52 * h) & (v_m[:, 1] <= y0 + 0.66 * h)]
+        head_band = v_m[v_m[:, 1] >= y0 + 0.86 * h]
+    else:
+        torso_frac, head_frac = 0.46, 0.76
+        torso_band = v_m[(v_m[:, 1] >= y0 + 0.40 * h) & (v_m[:, 1] <= y0 + 0.56 * h)]
+        head_band = v_m[v_m[:, 1] >= y0 + 0.78 * h]
+
     z_torso = float(np.median(torso_band[:, 2])) if len(torso_band) >= 8 else float(np.median(v_m[:, 2]))
     x_torso = float(np.median(torso_band[:, 0])) if len(torso_band) >= 8 else 0.0
-
-    # Head/neck pivot sits centered beneath the upper skull (~76% of seated height)
-    head_band = v_m[v_m[:, 1] >= y0 + 0.78 * h]
     x_head = float(np.median(head_band[:, 0])) if len(head_band) >= 8 else x_torso
     z_head = float(np.median(head_band[:, 2])) if len(head_band) >= 8 else z_torso
 
     root_pos = np.array([0.0, y0, 0.0], dtype=np.float64)
-    torso_pos = np.array([x_torso, y0 + 0.46 * h, z_torso], dtype=np.float64)
-    head_pos = np.array([x_head, y0 + 0.76 * h, z_head], dtype=np.float64)
+    torso_pos = np.array([x_torso, y0 + torso_frac * h, z_torso], dtype=np.float64)
+    head_pos = np.array([x_head, y0 + head_frac * h, z_head], dtype=np.float64)
 
     joint_names = ["Root", "Torso", "Head"]
     positions = [root_pos, torso_pos, head_pos]
@@ -230,6 +244,7 @@ def compute_seated_rig_layout(
     return {
         "y0": y0,
         "height": h,
+        "stance": stance,
         "joint_names": joint_names,
         "parents": parents,
         "positions": np.stack(positions, axis=0),
@@ -257,17 +272,24 @@ def compute_seated_weights(
     """
     y0 = float(layout["y0"])
     h = float(layout["height"])
+    stance = layout.get("stance", "seated")
     head_pos = layout["positions"][2]
 
     yn = (pts[:, 1].astype(np.float64) - y0) / max(h, 1e-6)
-    w_upper = _smoothstep(0.40, 0.58, yn)
+    if stance == "standing":
+        w_upper = _smoothstep(0.50, 0.65, yn)
+        head_y = _smoothstep(0.82, 0.88, yn)
+        head_r_in, head_r_out = 0.085, 0.145
+    else:
+        w_upper = _smoothstep(0.40, 0.58, yn)
+        head_y = _smoothstep(0.71, 0.82, yn)
+        head_r_in, head_r_out = 0.20, 0.32
 
-    # Head/beard radial envelope centered on the neck/head axis
+    # Head/hair/beard radial envelope centered on the neck/head axis
     dx = pts[:, 0].astype(np.float64) - float(head_pos[0])
     dz = pts[:, 2].astype(np.float64) - float(head_pos[2])
     r_xz = np.hypot(dx, dz) / max(h, 1e-6)
-    head_y = _smoothstep(0.71, 0.82, yn)
-    head_r = 1.0 - _smoothstep(0.20, 0.32, r_xz)
+    head_r = 1.0 - _smoothstep(head_r_in, head_r_out, r_xz)
     w_head = w_upper * head_y * head_r
 
     w_torso = np.clip(w_upper - w_head, 0.0, 1.0)
@@ -278,6 +300,8 @@ def compute_seated_weights(
 
     eye_centers = layout.get("eye_centers")
     if apply_eyelids and eye_centers is not None:
+        # Scale eyelid envelope gently with character height (1.32m seated -> 1.0x, 1.66m standing -> ~1.25x)
+        eye_scale = float(np.clip(h / 1.32, 1.0, 1.35))
         px = pts[:, 0].astype(np.float64)
         py = pts[:, 1].astype(np.float64)
         pz = pts[:, 2].astype(np.float64)
@@ -285,16 +309,16 @@ def compute_seated_weights(
             lx = px - float(eye_c[0])
             ly = py - float(eye_c[1])
             lz = pz - float(eye_c[2])
-            # Curved upper lash profile matching almond eye aperture (~22mm wide)
-            u_norm = np.clip(lx / 0.0112, -1.5, 1.5)
+            # Curved upper lash profile matching almond eye aperture
+            u_norm = np.clip(lx / (0.0112 * eye_scale), -1.5, 1.5)
             arch = np.maximum(0.0, 1.0 - u_norm ** 2)
-            y_lash = 0.0033 * (arch ** 0.85)
+            y_lash = 0.0033 * eye_scale * (arch ** 0.85)
             ly_rel = ly - y_lash
 
-            wx = 1.0 - _smoothstep(0.0065, 0.0145, np.abs(lx))
-            wy_rise = _smoothstep(-0.0014, 0.0004, ly_rel)
-            wy_fall = 1.0 - _smoothstep(0.0028, 0.0082, ly_rel)
-            wz = _smoothstep(-0.015, -0.005, lz)
+            wx = 1.0 - _smoothstep(0.0065 * eye_scale, 0.0145 * eye_scale, np.abs(lx))
+            wy_rise = _smoothstep(-0.0014 * eye_scale, 0.0004 * eye_scale, ly_rel)
+            wy_fall = 1.0 - _smoothstep(0.0028 * eye_scale, 0.0082 * eye_scale, ly_rel)
+            wz = _smoothstep(-0.015 * eye_scale, -0.005 * eye_scale, lz)
             wl = wx * wy_rise * wy_fall * wz * w_head
             take = wl > w_lid
             w_lid = np.where(take, wl, w_lid)
@@ -372,9 +396,11 @@ def build_seated_idle_clips(
     fps: int = 30,
     *,
     blink_seed: int = 161,
+    torso_scale: float = 1.0,
 ) -> List[dict]:
-    """Generate seamless looping `Seated-Idle` (breathing + reading scan/nod + optional blinks)."""
+    """Generate seamless looping idle clip (breathing + reading/glance head scan + optional blinks)."""
     has_eyelids = layout.get("eye_centers") is not None
+    stance = layout.get("stance", "seated")
     if duration_s is None:
         duration_s = 12.0 if has_eyelids else 8.0
 
@@ -390,8 +416,9 @@ def build_seated_idle_clips(
     n_breaths = max(1, int(round(duration_s / 4.0)))
     breath = 0.5 * (1.0 - np.cos(float(n_breaths) * phase))
     sway = np.sin(phase)
+    ts = float(torso_scale)
     torso_t = np.tile(torso_local_t[None, :], (n_frames, 1))
-    torso_t[:, 1] += (0.0045 * h * breath).astype(np.float32)
+    torso_t[:, 1] += (0.0045 * ts * h * breath).astype(np.float32)
 
     torso_q = np.zeros((n_frames, 4), dtype=np.float32)
     head_q = np.zeros((n_frames, 4), dtype=np.float32)
@@ -399,9 +426,9 @@ def build_seated_idle_clips(
         th = float(phase[i])
         br = float(breath[i])
         sw = float(sway[i])
-        torso_rx = np.radians(-1.1 * br)
-        torso_ry = np.radians(0.7 * sw)
-        torso_rz = np.radians(0.45 * sw)
+        torso_rx = np.radians(-1.1 * ts * br)
+        torso_ry = np.radians(0.7 * ts * sw)
+        torso_rz = np.radians(0.45 * ts * sw)
         torso_q[i] = _euler_xyz_to_quat(torso_rx, torso_ry, torso_rz)
 
         head_yaw = np.radians(4.2 * np.sin(th) + 1.6 * np.sin(2.0 * th))
@@ -421,10 +448,11 @@ def build_seated_idle_clips(
     ]
 
     if has_eyelids:
+        eye_scale = float(np.clip(h / 1.32, 1.0, 1.35))
         blink = generate_blink_curve(times, duration_s, blink_seed=blink_seed)
-        # Sweep upper eyelid smoothly down (-8.0mm) and slightly forward (+2.6mm) over cornea
-        dy = (-0.0080 * blink).astype(np.float32)
-        dz = (+0.0026 * blink).astype(np.float32)
+        # Sweep upper eyelid smoothly down and slightly forward over cornea
+        dy = (-0.0080 * eye_scale * blink).astype(np.float32)
+        dz = (+0.0026 * eye_scale * blink).astype(np.float32)
         for j_idx in (3, 4):
             base_t = (pos[j_idx] - pos[2]).astype(np.float32)
             lid_t = np.tile(base_t[None, :], (n_frames, 1))
@@ -432,8 +460,9 @@ def build_seated_idle_clips(
             lid_t[:, 2] += dz
             channels.append({"node": j_idx, "path": "translation", "times": times, "values": lid_t})
 
+    clip_name = "Standing-Idle" if stance == "standing" else "Seated-Idle"
     idle_clip = {
-        "name": "Seated-Idle",
+        "name": clip_name,
         "channels": channels,
     }
     return [idle_clip]
@@ -450,8 +479,10 @@ def export_seated_selective_hybrid(
     static_only: bool = False,
     eye_centers: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     blink_seed: int = 161,
+    stance: str = "seated",
+    torso_scale: float = 1.0,
 ) -> dict:
-    """Export a seated-idle (3-bone or 5-bone with blinks) or static Selective Hybrid bundle."""
+    """Export a seated/standing-idle (3-bone or 5-bone with blinks) or static Selective Hybrid bundle."""
     out_dir.mkdir(parents=True, exist_ok=True)
     d = np.load(body_dir / "body_mesh.npz")
     v_m, n_m = _bake_to_scaffold_metres(d["body_V"], d["body_N"], transform_json)
@@ -462,9 +493,17 @@ def export_seated_selective_hybrid(
     tex_bytes = (body_dir / "body_albedo.png").read_bytes()
 
     if (not static_only) and (eye_centers is not None):
-        v_m, n_m, UV, F = subdivide_mesh_near_points(v_m, n_m, UV, F, eye_centers)
+        h_est = max(float(v_m[:, 1].max() - v_m[:, 1].min()), 1e-4)
+        eye_scale = float(np.clip(h_est / 1.32, 1.0, 1.35))
+        v_m, n_m, UV, F = subdivide_mesh_near_points(
+            v_m, n_m, UV, F, eye_centers, radii=(0.022 * eye_scale, 0.017 * eye_scale)
+        )
 
-    layout = compute_seated_rig_layout(v_m, eye_centers=None if static_only else eye_centers)
+    layout = compute_seated_rig_layout(
+        v_m,
+        eye_centers=None if static_only else eye_centers,
+        stance=stance,
+    )
     pos = layout["positions"]
     n_joints = len(layout["joint_names"])
 
@@ -543,7 +582,7 @@ def export_seated_selective_hybrid(
             "skeleton": 0,
         }]
 
-        for clip in build_seated_idle_clips(layout, blink_seed=blink_seed):
+        for clip in build_seated_idle_clips(layout, blink_seed=blink_seed, torso_scale=torso_scale):
             samplers, channels = [], []
             for ch in clip["channels"]:
                 t_acc = add_acc(ch["times"].astype(np.float32), 5126, "SCALAR", with_minmax=True)
@@ -645,7 +684,7 @@ def export_seated_selective_hybrid(
         leftover.unlink()
     tmp_bb.rmdir()
 
-    skel_tag = "static" if static_only else f"seated-idle-{n_joints}"
+    skel_tag = "static" if static_only else f"{stance}-idle-{n_joints}"
     manifest = {
         "format": "bbsplat-preview-v1",
         "name": display_name,
@@ -690,6 +729,8 @@ def main() -> None:
         help="Optional semicolon-separated 3D eye centers 'xR,yR,zR;xL,yL,zL' (metres) to enable 5-bone procedural eye blinks",
     )
     ap.add_argument("--blink-seed", type=int, default=161, help="Deterministic PRNG seed for irregular blink timing")
+    ap.add_argument("--stance", choices=("seated", "standing"), default="seated", help="Pivot ratios for seated vs standing idle")
+    ap.add_argument("--torso-scale", type=float, default=1.0, help="Scale torso breathing/sway amplitude (e.g. 0.35 for tray-bearing NPCs)")
     args = ap.parse_args()
 
     res = export_seated_selective_hybrid(
@@ -702,6 +743,8 @@ def main() -> None:
         static_only=args.static,
         eye_centers=parse_eye_centers(args.eye_centers),
         blink_seed=args.blink_seed,
+        stance=args.stance,
+        torso_scale=args.torso_scale,
     )
     print(json.dumps(res, indent=2))
 

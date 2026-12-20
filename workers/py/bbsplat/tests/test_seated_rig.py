@@ -232,3 +232,23 @@ def test_export_5_bone_eyelid_blink_bundle(tmp_path: Path):
     # Animation must include translation channels for Eyelid_R (3) and Eyelid_L (4)
     targets = {(ch["target"]["node"], ch["target"]["path"]) for ch in doc["animations"][0]["channels"]}
     assert (3, "translation") in targets and (4, "translation") in targets
+
+
+def test_standing_stance_pivots_and_torso_scale():
+    pts = np.array([
+        [0.00, 0.00, 0.00],  # floor / shoes
+        [0.00, 0.70, 0.00],  # lower skirt / knees -> Root
+        [0.00, 1.15, 0.02],  # mid torso / bodice -> Torso
+        [0.32, 1.35, 0.05],  # held tray at shoulder height -> Torso (not Head!)
+        [0.00, 1.58, 0.02],  # head / face -> Head
+    ], dtype=np.float64)
+    layout = compute_seated_rig_layout(pts, stance="standing")
+    j, w = compute_seated_weights(pts, layout)
+    assert w[0, 0] > 0.99 and w[1, 0] > 0.90
+    assert w[2, 1] > 0.90
+    assert w[3, 1] > 0.85 and w[3, 2] < 0.15  # tray stays on Torso, never spins with Head!
+    assert w[4, 2] > 0.95
+    clips = build_seated_idle_clips(layout, duration_s=8.0, fps=30, torso_scale=0.0)
+    assert [c["name"] for c in clips] == ["Standing-Idle"]
+    torso_t = clips[0]["channels"][0]["values"]
+    assert np.allclose(torso_t, torso_t[0:1], atol=1e-6)
