@@ -2,15 +2,17 @@
 """Export a seated/clutter/prop-coupled Selective Hybrid character (e.g. seated scholar
 reading a book on a stool, lute player on a bench, blacksmith at an anvil) as either:
 
-  - `seated-idle` (default): lightweight 3-bone hierarchical rig (`Root` -> `Torso` -> `Head`)
-    with smoothstep anatomical weighting (bolting the stool/legs/prop base rigidly to the
-    floor while giving the upper body a gentle 8s breathing rise/sway and the head/hair/beard
-    a calm reading scan/nod), driving BOTH the 2K 50K body mesh and the 3K BBSplat accents!
+  - `seated-idle` (default): lightweight 3-bone (`Root` -> `Torso` -> `Head`) or 5-bone
+    (`Root` -> `Torso` -> `Head` -> `Eyelid_R`, `Eyelid_L` when `--eye-centers` is given)
+    hierarchical rig with smoothstep anatomical weighting (bolting the stool/legs/prop base
+    rigidly to the floor while giving the upper body a gentle breathing rise/sway, the
+    head/hair/beard a calm reading scan/nod, and optional irregular procedural eye blinks),
+    driving BOTH the 2K 50K body mesh and the 3K BBSplat accents!
   - `static`: unrigged static 2K 50K body mesh + 3K BBSplat accents (for rigid props/statues).
 
 Produces a standard Asset Studio Hub (`viewer-splat`) and engine-ready `.bbsplat.json` bundle:
-  - `<stem>_core.glb`      glTF 2.0 body mesh (2K albedo, optional 3-bone skin + Seated-Idle clip)
-  - `<stem>.bbbin`         BBSplat accent cards (skinned to the same 3 joints in `seated-idle` mode)
+  - `<stem>_core.glb`      glTF 2.0 body mesh (2K albedo, optional seated-idle skin + clip)
+  - `<stem>.bbbin`         BBSplat accent cards (skinned to the same rig in `seated-idle` mode)
   - `<stem>_atlas.png`     Packed RGBA8 billboard texture atlas
   - `<stem>.bbsplat.json`  Live WebGL2 preview manifest
 """
@@ -20,7 +22,7 @@ import argparse
 import json
 import struct
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -31,6 +33,149 @@ from .rig_hybrid import _bake_to_scaffold_metres
 def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     t = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
+
+
+def parse_eye_centers(spec: Optional[str]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """Parse `--eye-centers "xR,yR,zR;xL,yL,zL"` (metres, scaffold space) into `(right, left)`."""
+    if not spec:
+        return None
+    parts = [p.strip() for p in spec.split(";") if p.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"Expected 2 semicolon-separated 3D eye centers ('xR,yR,zR;xL,yL,zL'), got: {spec!r}")
+    pts = []
+    for p in parts:
+        vals = [float(x.strip()) for x in p.split(",")]
+        if len(vals) != 3:
+            raise ValueError(f"Each eye center must have 3 floats (x,y,z), got: {p!r}")
+        pts.append(np.array(vals, dtype=np.float64))
+    return pts[0], pts[1]
+
+
+def subdivide_mesh_near_points(
+    v_m: np.ndarray,
+    n_m: np.ndarray,
+    uv: np.ndarray,
+    faces: np.ndarray,
+    centers: Sequence[np.ndarray],
+    radii: Sequence[float] = (0.022, 0.017),
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Watertight local midpoint subdivision near `centers` (handles UV-seam split vertices).
+
+    For each pass radius, every triangle touching any sphere `(center, radius)` marks its
+    geometric edges (keyed by quantized 3D coordinates so UV-seam twins split identically)
+    for midpoint splitting. Adjacent neighbor triangles with 1 or 2 split edges are fanned
+    into 2 or 3 triangles, keeping the entire mesh 100% watertight with zero T-junctions
+    while linearly interpolating `V`, normalized `N`, and `UV` (no texture rebake required).
+    """
+    V = np.asarray(v_m, dtype=np.float32)
+    N = np.asarray(n_m, dtype=np.float32)
+    UV = np.asarray(uv, dtype=np.float32)
+    F = np.asarray(faces, dtype=np.uint32)
+    ctrs = [np.asarray(c, dtype=np.float64) for c in centers]
+
+    for rad in radii:
+        rad2 = float(rad) ** 2
+        near_v = np.zeros(len(V), dtype=bool)
+        for c in ctrs:
+            d2 = np.sum((V.astype(np.float64) - c[None, :]) ** 2, axis=1)
+            near_v |= d2 <= rad2
+        tri_hit = np.any(near_v[F], axis=1)
+        if not np.any(tri_hit):
+            continue
+
+        # Quantize 3D positions to 0.01mm so UV-seam duplicate vertices share geometric edge IDs.
+        qpos = np.round(V.astype(np.float64) * 1e5).astype(np.int64)
+        qkeys = [tuple(row) for row in qpos.tolist()]
+
+        def geo_edge(i: int, j: int) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
+            ki, kj = qkeys[i], qkeys[j]
+            return (ki, kj) if ki <= kj else (kj, ki)
+
+        split_geo_edges = set()
+        for a, b, c in F[tri_hit].tolist():
+            split_geo_edges.add(geo_edge(a, b))
+            split_geo_edges.add(geo_edge(b, c))
+            split_geo_edges.add(geo_edge(c, a))
+
+        new_v_list = list(V)
+        new_n_list = list(N)
+        new_uv_list = list(UV)
+        edge_mid: Dict[Tuple[int, int], int] = {}
+
+        def get_mid(i: int, j: int) -> int:
+            key = (i, j) if i < j else (j, i)
+            idx = edge_mid.get(key)
+            if idx is not None:
+                return idx
+            idx = len(new_v_list)
+            mv = 0.5 * (new_v_list[i] + new_v_list[j])
+            mn = 0.5 * (new_n_list[i] + new_n_list[j])
+            mn_len = float(np.linalg.norm(mn))
+            if mn_len > 1e-8:
+                mn = mn / mn_len
+            muv = 0.5 * (new_uv_list[i] + new_uv_list[j])
+            new_v_list.append(mv.astype(np.float32))
+            new_n_list.append(mn.astype(np.float32))
+            new_uv_list.append(muv.astype(np.float32))
+            edge_mid[key] = idx
+            return idx
+
+        new_faces: List[Tuple[int, int, int]] = []
+        for a, b, c in F.tolist():
+            s0 = geo_edge(a, b) in split_geo_edges
+            s1 = geo_edge(b, c) in split_geo_edges
+            s2 = geo_edge(c, a) in split_geo_edges
+            n_split = int(s0) + int(s1) + int(s2)
+            if n_split == 0:
+                new_faces.append((a, b, c))
+            elif n_split == 3:
+                m0 = get_mid(a, b)
+                m1 = get_mid(b, c)
+                m2 = get_mid(c, a)
+                new_faces.append((a, m0, m2))
+                new_faces.append((m0, b, m1))
+                new_faces.append((m2, m1, c))
+                new_faces.append((m0, m1, m2))
+            elif n_split == 1:
+                if s0:
+                    m = get_mid(a, b)
+                    new_faces.append((a, m, c))
+                    new_faces.append((m, b, c))
+                elif s1:
+                    m = get_mid(b, c)
+                    new_faces.append((a, b, m))
+                    new_faces.append((a, m, c))
+                else:
+                    m = get_mid(c, a)
+                    new_faces.append((a, b, m))
+                    new_faces.append((m, b, c))
+            else:
+                # Rotate triangle so the 2 split edges meet at vertex `p` (`pq` and `rp`).
+                if not s1:
+                    p, q, r = a, b, c
+                elif not s2:
+                    p, q, r = b, c, a
+                else:
+                    p, q, r = c, a, b
+                mpq = get_mid(p, q)
+                mrp = get_mid(r, p)
+                new_faces.append((p, mpq, mrp))
+                # Split remaining quad (mpq, q, r, mrp) along shorter diagonal.
+                d_diag1 = float(np.sum((new_v_list[mpq] - new_v_list[r]) ** 2))
+                d_diag2 = float(np.sum((new_v_list[mrp] - new_v_list[q]) ** 2))
+                if d_diag1 <= d_diag2:
+                    new_faces.append((mpq, q, r))
+                    new_faces.append((mpq, r, mrp))
+                else:
+                    new_faces.append((mpq, q, mrp))
+                    new_faces.append((mrp, q, r))
+
+        V = np.asarray(new_v_list, dtype=np.float32)
+        N = np.asarray(new_n_list, dtype=np.float32)
+        UV = np.asarray(new_uv_list, dtype=np.float32)
+        F = np.asarray(new_faces, dtype=np.uint32)
+
+    return V, N, UV, F
 
 
 def _euler_xyz_to_quat(rx: float, ry: float, rz: float) -> np.ndarray:
@@ -47,8 +192,11 @@ def _euler_xyz_to_quat(rx: float, ry: float, rz: float) -> np.ndarray:
     return q
 
 
-def compute_seated_rig_layout(v_m: np.ndarray) -> dict:
-    """Derive 3-bone (`Root`, `Torso`, `Head`) joint pivots from a seated character's 3D bounds."""
+def compute_seated_rig_layout(
+    v_m: np.ndarray,
+    eye_centers: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+) -> dict:
+    """Derive 3-bone (`Root`, `Torso`, `Head`) or 5-bone (`+ Eyelid_R, Eyelid_L`) joint pivots."""
     y0 = float(v_m[:, 1].min())
     y1 = float(v_m[:, 1].max())
     h = max(y1 - y0, 1e-4)
@@ -66,22 +214,46 @@ def compute_seated_rig_layout(v_m: np.ndarray) -> dict:
     root_pos = np.array([0.0, y0, 0.0], dtype=np.float64)
     torso_pos = np.array([x_torso, y0 + 0.46 * h, z_torso], dtype=np.float64)
     head_pos = np.array([x_head, y0 + 0.76 * h, z_head], dtype=np.float64)
+
+    joint_names = ["Root", "Torso", "Head"]
+    positions = [root_pos, torso_pos, head_pos]
+    parents = [-1, 0, 1]
+    eye_tuple: Optional[Tuple[np.ndarray, np.ndarray]] = None
+    if eye_centers is not None:
+        eye_r = np.asarray(eye_centers[0], dtype=np.float64)
+        eye_l = np.asarray(eye_centers[1], dtype=np.float64)
+        eye_tuple = (eye_r, eye_l)
+        joint_names.extend(["Eyelid_R", "Eyelid_L"])
+        positions.extend([eye_r, eye_l])
+        parents.extend([2, 2])
+
     return {
         "y0": y0,
         "height": h,
-        "joint_names": ["Root", "Torso", "Head"],
-        "positions": np.stack([root_pos, torso_pos, head_pos], axis=0),
+        "joint_names": joint_names,
+        "parents": parents,
+        "positions": np.stack(positions, axis=0),
+        "eye_centers": eye_tuple,
     }
 
 
-def compute_seated_weights(pts: np.ndarray, layout: dict) -> Tuple[np.ndarray, np.ndarray]:
-    """Compute smoothstep 3-bone (`Root=0, Torso=1, Head=2`) weights for vertices or splats.
+def compute_seated_weights(
+    pts: np.ndarray,
+    layout: dict,
+    *,
+    apply_eyelids: bool = True,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute smoothstep weights for 3-bone (`Root, Torso, Head`) or 5-bone (`+ Eyelid_R/L`).
 
     - Below `0.40 h`: 100% `Root` (stool/barrel, boots, shins, thighs stay bolted to the floor).
     - `0.40 h .. 0.58 h`: smooth blend from `Root` -> `Torso` (lower robe/lap transitions cleanly).
-    - `0.72 h .. 0.82 h` inside the head/beard radial envelope (`r_xz <= 0.28 h`): smooth blend
+    - `0.71 h .. 0.82 h` inside the head/beard radial envelope (`r_xz <= 0.32 h`): smooth blend
       from `Torso` -> `Head` so the skull, flowing hair, and beard follow head nods/scans while
       wide shoulder drapery remains smoothly attached to `Torso`.
+    - When `eye_centers` are present and `apply_eyelids=True`: smoothly transfers upper-eyelid
+      skin vertices (above the curved upper lash line, below the eyebrow ridge) from `Head` to
+      `Eyelid_R` (joint 3) or `Eyelid_L` (joint 4), keeping the iris/sclera/lower lid locked to
+      `Head` so blinks drape the upper eyelid cleanly down across the eye opening.
     """
     y0 = float(layout["y0"])
     h = float(layout["height"])
@@ -101,16 +273,111 @@ def compute_seated_weights(pts: np.ndarray, layout: dict) -> Tuple[np.ndarray, n
     w_torso = np.clip(w_upper - w_head, 0.0, 1.0)
     w_root = np.clip(1.0 - w_torso - w_head, 0.0, 1.0)
 
-    w_mat = np.stack([w_root, w_torso, w_head, np.zeros_like(w_root)], axis=1).astype(np.float32)
+    j_lid = np.zeros(len(pts), dtype=np.uint16)
+    w_lid = np.zeros(len(pts), dtype=np.float64)
+
+    eye_centers = layout.get("eye_centers")
+    if apply_eyelids and eye_centers is not None:
+        px = pts[:, 0].astype(np.float64)
+        py = pts[:, 1].astype(np.float64)
+        pz = pts[:, 2].astype(np.float64)
+        for j_idx, eye_c in ((3, eye_centers[0]), (4, eye_centers[1])):
+            lx = px - float(eye_c[0])
+            ly = py - float(eye_c[1])
+            lz = pz - float(eye_c[2])
+            # Curved upper lash profile matching almond eye aperture (~22mm wide)
+            u_norm = np.clip(lx / 0.0112, -1.5, 1.5)
+            arch = np.maximum(0.0, 1.0 - u_norm ** 2)
+            y_lash = 0.0033 * (arch ** 0.85)
+            ly_rel = ly - y_lash
+
+            wx = 1.0 - _smoothstep(0.0065, 0.0145, np.abs(lx))
+            wy_rise = _smoothstep(-0.0014, 0.0004, ly_rel)
+            wy_fall = 1.0 - _smoothstep(0.0028, 0.0082, ly_rel)
+            wz = _smoothstep(-0.015, -0.005, lz)
+            wl = wx * wy_rise * wy_fall * wz * w_head
+            take = wl > w_lid
+            w_lid = np.where(take, wl, w_lid)
+            j_lid = np.where(take, np.uint16(j_idx), j_lid)
+
+        w_head = np.clip(w_head - w_lid, 0.0, 1.0)
+
+    w_mat = np.stack([w_root, w_torso, w_head, w_lid], axis=1).astype(np.float32)
     w_sum = np.maximum(w_mat.sum(axis=1, keepdims=True), 1e-8)
     w_mat /= w_sum
 
-    j_mat = np.tile(np.array([[0, 1, 2, 0]], dtype=np.uint16), (len(pts), 1))
+    j_mat = np.zeros((len(pts), 4), dtype=np.uint16)
+    j_mat[:, 0] = 0
+    j_mat[:, 1] = 1
+    j_mat[:, 2] = 2
+    j_mat[:, 3] = j_lid
     return j_mat, w_mat
 
 
-def build_seated_idle_clips(layout: dict, duration_s: float = 8.0, fps: int = 30) -> List[dict]:
-    """Generate seamless looping `Seated-Idle` (breathing + reading scan/nod) and `Rest` clips."""
+def generate_blink_curve(
+    times: np.ndarray,
+    duration_s: float,
+    *,
+    blink_seed: int = 161,
+) -> np.ndarray:
+    """Generate a natural, non-metronomic irregular blink curve in `[0, 1]` that loops seamlessly.
+
+    Uses a deterministic PRNG (`blink_seed`) to place irregular single blinks and an occasional
+    natural double-blink (spacing ~2.4..4.4s) with asymmetric human eyelid timing (fast ~65ms
+    snap-close, ~35ms hold, ~115ms smooth re-open), padded from `0` and `duration_s` so the
+    loop boundary has exact zero displacement.
+    """
+    rng = np.random.default_rng(int(blink_seed))
+    margin = 0.75
+    events: List[float] = []
+    t = float(rng.uniform(1.4, 2.3))
+    while t < duration_s - margin:
+        events.append(t)
+        # ~35% chance of a realistic reading double-blink
+        if rng.random() < 0.35 and (t + 0.44) < (duration_s - margin):
+            events.append(t + float(rng.uniform(0.38, 0.48)))
+            t += float(rng.uniform(3.2, 4.4))
+        else:
+            t += float(rng.uniform(2.5, 4.1))
+    if not events and duration_s > 1.2:
+        events.append(0.5 * duration_s)
+
+    curve = np.zeros_like(times, dtype=np.float32)
+    t_close = 0.065
+    t_hold = 0.035
+    t_open = 0.115
+    for t0 in events:
+        dt = times - float(t0)
+        b = np.zeros_like(times, dtype=np.float32)
+        m_close = (dt >= -t_close) & (dt < 0.0)
+        if np.any(m_close):
+            u = (dt[m_close] + t_close) / t_close
+            b[m_close] = u * u * (3.0 - 2.0 * u)
+        m_hold = (dt >= 0.0) & (dt <= t_hold)
+        b[m_hold] = 1.0
+        m_open = (dt > t_hold) & (dt <= t_hold + t_open)
+        if np.any(m_open):
+            u = 1.0 - (dt[m_open] - t_hold) / t_open
+            b[m_open] = u * u * (3.0 - 2.0 * u)
+        curve = np.maximum(curve, b)
+    # Guarantee exact zero at seamless loop boundaries
+    curve[0] = 0.0
+    curve[-1] = 0.0
+    return curve
+
+
+def build_seated_idle_clips(
+    layout: dict,
+    duration_s: Optional[float] = None,
+    fps: int = 30,
+    *,
+    blink_seed: int = 161,
+) -> List[dict]:
+    """Generate seamless looping `Seated-Idle` (breathing + reading scan/nod + optional blinks)."""
+    has_eyelids = layout.get("eye_centers") is not None
+    if duration_s is None:
+        duration_s = 12.0 if has_eyelids else 8.0
+
     n_frames = int(round(duration_s * fps)) + 1
     times = np.linspace(0.0, duration_s, n_frames, dtype=np.float32)
     phase = 2.0 * np.pi * (times / duration_s)
@@ -119,8 +386,9 @@ def build_seated_idle_clips(layout: dict, duration_s: float = 8.0, fps: int = 30
     pos = layout["positions"]
     torso_local_t = (pos[1] - pos[0]).astype(np.float32)
 
-    # Torso (node 1): 2 slow calm breaths per 8s loop + tiny lateral shift
-    breath = 0.5 * (1.0 - np.cos(2.0 * phase))  # 0 -> 1 -> 0 smoothly twice per loop
+    # Calm ~4s breath period: 3 breaths per 12s loop or 2 breaths per 8s loop
+    n_breaths = max(1, int(round(duration_s / 4.0)))
+    breath = 0.5 * (1.0 - np.cos(float(n_breaths) * phase))
     sway = np.sin(phase)
     torso_t = np.tile(torso_local_t[None, :], (n_frames, 1))
     torso_t[:, 1] += (0.0045 * h * breath).astype(np.float32)
@@ -131,34 +399,43 @@ def build_seated_idle_clips(layout: dict, duration_s: float = 8.0, fps: int = 30
         th = float(phase[i])
         br = float(breath[i])
         sw = float(sway[i])
-        # Gentle chest expansion pitch (-X leans subtly back on inhale) & tiny roll
         torso_rx = np.radians(-1.1 * br)
         torso_ry = np.radians(0.7 * sw)
         torso_rz = np.radians(0.45 * sw)
         torso_q[i] = _euler_xyz_to_quat(torso_rx, torso_ry, torso_rz)
 
-        # Calm reading eye/head scan across book pages + occasional thoughtful nod
         head_yaw = np.radians(4.2 * np.sin(th) + 1.6 * np.sin(2.0 * th))
         head_pitch = np.radians(2.2 * np.sin(2.0 * th - 0.5) - 1.5 * np.sin(th))
         head_roll = np.radians(1.1 * np.sin(th + 0.6))
         head_q[i] = _euler_xyz_to_quat(head_pitch, head_yaw, head_roll)
 
-    # Enforce shortest-arc hemisphere continuity
     for arr in (torso_q, head_q):
         for i in range(1, len(arr)):
             if float(np.dot(arr[i - 1], arr[i])) < 0.0:
                 arr[i] = -arr[i]
 
+    channels = [
+        {"node": 1, "path": "translation", "times": times, "values": torso_t},
+        {"node": 1, "path": "rotation", "times": times, "values": torso_q},
+        {"node": 2, "path": "rotation", "times": times, "values": head_q},
+    ]
+
+    if has_eyelids:
+        blink = generate_blink_curve(times, duration_s, blink_seed=blink_seed)
+        # Sweep upper eyelid smoothly down (-8.0mm) and slightly forward (+2.6mm) over cornea
+        dy = (-0.0080 * blink).astype(np.float32)
+        dz = (+0.0026 * blink).astype(np.float32)
+        for j_idx in (3, 4):
+            base_t = (pos[j_idx] - pos[2]).astype(np.float32)
+            lid_t = np.tile(base_t[None, :], (n_frames, 1))
+            lid_t[:, 1] += dy
+            lid_t[:, 2] += dz
+            channels.append({"node": j_idx, "path": "translation", "times": times, "values": lid_t})
+
     idle_clip = {
         "name": "Seated-Idle",
-        "channels": [
-            {"node": 1, "path": "translation", "times": times, "values": torso_t},
-            {"node": 1, "path": "rotation", "times": times, "values": torso_q},
-            {"node": 2, "path": "rotation", "times": times, "values": head_q},
-        ],
+        "channels": channels,
     }
-
-    # Viewer already supplies a built-in `Rest` option for bind pose, so emit only `Seated-Idle`.
     return [idle_clip]
 
 
@@ -171,8 +448,10 @@ def export_seated_selective_hybrid(
     display_name: str,
     *,
     static_only: bool = False,
+    eye_centers: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    blink_seed: int = 161,
 ) -> dict:
-    """Export a seated-idle (3-bone) or static Selective Hybrid `.bbsplat.json` bundle."""
+    """Export a seated-idle (3-bone or 5-bone with blinks) or static Selective Hybrid bundle."""
     out_dir.mkdir(parents=True, exist_ok=True)
     d = np.load(body_dir / "body_mesh.npz")
     v_m, n_m = _bake_to_scaffold_metres(d["body_V"], d["body_N"], transform_json)
@@ -182,8 +461,12 @@ def export_seated_selective_hybrid(
     UV = d["body_UV"].astype(np.float32)
     tex_bytes = (body_dir / "body_albedo.png").read_bytes()
 
-    layout = compute_seated_rig_layout(v_m)
+    if (not static_only) and (eye_centers is not None):
+        v_m, n_m, UV, F = subdivide_mesh_near_points(v_m, n_m, UV, F, eye_centers)
+
+    layout = compute_seated_rig_layout(v_m, eye_centers=None if static_only else eye_centers)
     pos = layout["positions"]
+    n_joints = len(layout["joint_names"])
 
     parts: List[bytes] = []
     buffer_views: List[dict] = []
@@ -227,28 +510,40 @@ def export_seated_selective_hybrid(
         nodes = [{"name": "selective_hybrid_body", "mesh": 0}]
         scene_nodes = [0]
     else:
-        j_u16, w_f32 = compute_seated_weights(v_m, layout)
+        j_u16, w_f32 = compute_seated_weights(v_m, layout, apply_eyelids=True)
         attrs["JOINTS_0"] = add_acc(j_u16, 5123, "VEC4", target=34962)
         attrs["WEIGHTS_0"] = add_acc(w_f32, 5126, "VEC4", target=34962)
 
         # Column-major inverse bind matrices (pure translation -pos[k])
         ibms = []
-        for k in range(3):
+        for k in range(n_joints):
             M = np.eye(4, dtype=np.float32)
             M[:3, 3] = -pos[k].astype(np.float32)
             ibms.append(M.T)
         acc_ibm = add_acc(np.stack(ibms, axis=0), 5126, "MAT4")
 
+        mesh_node_idx = n_joints
+        head_children = [3, 4] if n_joints == 5 else []
         nodes = [
-            {"name": "Root", "translation": [float(x) for x in pos[0]], "children": [1, 3]},
+            {"name": "Root", "translation": [float(x) for x in pos[0]], "children": [1, mesh_node_idx]},
             {"name": "Torso", "translation": [float(x) for x in (pos[1] - pos[0])], "children": [2]},
             {"name": "Head", "translation": [float(x) for x in (pos[2] - pos[1])]},
-            {"name": "selective_hybrid_body", "mesh": 0, "skin": 0},
         ]
-        scene_nodes = [0]
-        skins = [{"name": "SeatedIdle", "joints": [0, 1, 2], "inverseBindMatrices": acc_ibm, "skeleton": 0}]
+        if head_children:
+            nodes[2]["children"] = head_children
+            nodes.append({"name": "Eyelid_R", "translation": [float(x) for x in (pos[3] - pos[2])]})
+            nodes.append({"name": "Eyelid_L", "translation": [float(x) for x in (pos[4] - pos[2])]})
+        nodes.append({"name": "selective_hybrid_body", "mesh": 0, "skin": 0})
 
-        for clip in build_seated_idle_clips(layout):
+        scene_nodes = [0]
+        skins = [{
+            "name": "SeatedIdle",
+            "joints": list(range(n_joints)),
+            "inverseBindMatrices": acc_ibm,
+            "skeleton": 0,
+        }]
+
+        for clip in build_seated_idle_clips(layout, blink_seed=blink_seed):
             samplers, channels = [], []
             for ch in clip["channels"]:
                 t_acc = add_acc(ch["times"].astype(np.float32), 5126, "SCALAR", with_minmax=True)
@@ -305,7 +600,7 @@ def export_seated_selective_hybrid(
     core_name = f"{stem}_core.glb"
     (out_dir / core_name).write_bytes(glb)
 
-    # Export RGBA8 atlas + 3-bone seated-idle (or static) .bbbin accent cards
+    # Export RGBA8 atlas + seated-idle (or static) .bbbin accent cards
     tmp_bb = out_dir / "_bb_tmp"
     bb_meta = export_atlas(accent_npz, tmp_bb, scaffold_glb=None, transform_json=transform_json, save_f16=False)
     raw_bin = (tmp_bb / "billboards.bbbin").read_bytes()
@@ -331,7 +626,8 @@ def export_seated_selective_hybrid(
             atlas_wh=(aw, ah),
         )
     else:
-        bb_j, bb_w = compute_seated_weights(xyz_m, layout)
+        # Accent cards live on hair/beard/fur, never on eyelids, so keep them on Root/Torso/Head.
+        bb_j, bb_w = compute_seated_weights(xyz_m, layout, apply_eyelids=False)
         write_billboard_bin(
             out_dir / body_bin_name,
             xyz_m.astype(np.float32),
@@ -349,6 +645,7 @@ def export_seated_selective_hybrid(
         leftover.unlink()
     tmp_bb.rmdir()
 
+    skel_tag = "static" if static_only else f"seated-idle-{n_joints}"
     manifest = {
         "format": "bbsplat-preview-v1",
         "name": display_name,
@@ -358,8 +655,8 @@ def export_seated_selective_hybrid(
         "grid_wh": list(bb_meta["grid_wh"]),
         "core": core_name,
         "rigged": not static_only,
-        "skeleton": "static" if static_only else "seated-idle-3",
-        "joints": 0 if static_only else 3,
+        "skeleton": skel_tag,
+        "joints": 0 if static_only else n_joints,
         "clips": clip_names,
     }
     manifest_name = f"{stem}.bbsplat.json"
@@ -371,6 +668,7 @@ def export_seated_selective_hybrid(
         "bytes": len(glb),
         "skeleton": manifest["skeleton"],
         "joints": manifest["joints"],
+        "triangles": int(len(F)),
         "clips": clip_names,
         "height_m": round(float(layout["height"]), 4),
         "billboards": {"num_billboards": int(n_bb), "skinned": not static_only},
@@ -378,14 +676,20 @@ def export_seated_selective_hybrid(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Export a seated-idle (3-bone) or static Selective Hybrid bundle")
+    ap = argparse.ArgumentParser(description="Export a seated-idle (3/5-bone) or static Selective Hybrid bundle")
     ap.add_argument("--body-dir", type=Path, required=True)
     ap.add_argument("--accent-npz", type=Path, required=True)
     ap.add_argument("--transform", type=Path, default=None)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--stem", default="character-seated")
     ap.add_argument("--name", default="Seated Selective Hybrid (3-Bone Idle)")
-    ap.add_argument("--static", action="store_true", help="Export unrigged static bundle instead of 3-bone seated-idle")
+    ap.add_argument("--static", action="store_true", help="Export unrigged static bundle instead of seated-idle")
+    ap.add_argument(
+        "--eye-centers",
+        default=None,
+        help="Optional semicolon-separated 3D eye centers 'xR,yR,zR;xL,yL,zL' (metres) to enable 5-bone procedural eye blinks",
+    )
+    ap.add_argument("--blink-seed", type=int, default=161, help="Deterministic PRNG seed for irregular blink timing")
     args = ap.parse_args()
 
     res = export_seated_selective_hybrid(
@@ -396,6 +700,8 @@ def main() -> None:
         stem=args.stem,
         display_name=args.name,
         static_only=args.static,
+        eye_centers=parse_eye_centers(args.eye_centers),
+        blink_seed=args.blink_seed,
     )
     print(json.dumps(res, indent=2))
 
