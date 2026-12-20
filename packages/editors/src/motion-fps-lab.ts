@@ -764,6 +764,12 @@ export class MotionFpsLab {
   ): void {
     const w = Math.max(1, Math.floor(viewportW));
     const h = Math.max(1, Math.floor(viewportH));
+    // Keep renderer logical size in exact sync with viewport CSS pixels so scissor/viewport
+    // rectangles align 1:1 with the 2D HUD overlay across HiDPI displays and resizes.
+    const curSize = renderer.getSize(new THREE.Vector2());
+    if (Math.round(curSize.x) !== w || Math.round(curSize.y) !== h) {
+      renderer.setSize(w, h, false);
+    }
     const human = this.host.getHuman();
     const modelRoot = human ? human.root : (this.host.getActiveModelRoot?.() ?? null);
     if (modelRoot && this.mountedModelRoot !== modelRoot && (this.propConfig.preset !== 'none' || this.customPropScene)) {
@@ -845,7 +851,7 @@ export class MotionFpsLab {
       renderer.render(scene, mainCamera);
 
       // Right half: letterboxed 16:9 FPS game lens
-      const boxH = Math.min(h - 16, Math.round((rightW - 16) / this.cameraConfig.aspect));
+      const boxH = Math.max(1, Math.min(h - 16, Math.round((rightW - 16) / this.cameraConfig.aspect)));
       const boxW = Math.max(1, Math.round(boxH * this.cameraConfig.aspect));
       fpsRect = {
         x: halfW + Math.floor((rightW - boxW) / 2),
@@ -861,6 +867,7 @@ export class MotionFpsLab {
       const glY = h - (fpsRect.y + fpsRect.h);
       renderer.setViewport(fpsRect.x, glY, fpsRect.w, fpsRect.h);
       renderer.setScissor(fpsRect.x, glY, fpsRect.w, fpsRect.h);
+      renderer.clear();
       this.fpsCamera.aspect = fpsRect.w / Math.max(1, fpsRect.h);
       this.fpsCamera.updateProjectionMatrix();
       renderer.render(scene, this.fpsCamera);
@@ -873,16 +880,17 @@ export class MotionFpsLab {
       mainCamera.updateProjectionMatrix();
       renderer.render(scene, mainCamera);
 
-      const pipW = Math.max(200, Math.min(Math.round(w * 0.36), 440));
-      const pipH = Math.max(112, Math.round(pipW / this.cameraConfig.aspect));
       const pad = 12;
+      const maxPipW = Math.max(1, w - pad * 2);
+      const pipW = Math.min(maxPipW, Math.max(200, Math.min(Math.round(w * 0.36), 440)));
+      const pipH = Math.min(Math.max(1, h - pad * 2), Math.max(112, Math.round(pipW / this.cameraConfig.aspect)));
       fpsRect = { x: Math.max(0, w - pipW - pad), y: Math.max(0, h - pipH - pad), w: pipW, h: pipH };
       const glY = h - (fpsRect.y + fpsRect.h);
 
       renderer.setScissorTest(true);
       renderer.setViewport(fpsRect.x, glY, fpsRect.w, fpsRect.h);
       renderer.setScissor(fpsRect.x, glY, fpsRect.w, fpsRect.h);
-      renderer.clearDepth();
+      renderer.clear();
       this.fpsCamera.aspect = fpsRect.w / Math.max(1, fpsRect.h);
       this.fpsCamera.updateProjectionMatrix();
       renderer.render(scene, this.fpsCamera);

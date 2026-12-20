@@ -396,6 +396,9 @@ export function mountMotionEditor(
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.domElement.style.display = 'block';
 
   const clothLab = new MotionClothLab({
     scene,
@@ -2606,7 +2609,7 @@ export function mountMotionEditor(
       return () => camListeners.delete(cb);
     },
     async captureFrame(mime = 'image/png') {
-      renderer.render(scene, camera);
+      fpsLab.renderWithViewport(renderer, scene, camera, viewportEl.clientWidth, viewportEl.clientHeight);
       return new Promise((resolve) => renderer.domElement.toBlob((blob) => resolve(blob), mime));
     },
     dispose() {
