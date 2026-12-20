@@ -1,7 +1,12 @@
 # Motion Authoring v1 — Range-Limited Controls
 
-Status: approved design, in progress. Owner package: `@asset-studio/motion` (Parahuman adapter at
+Status: approved design, active. Owner package: `@asset-studio/motion` (Parahuman adapter at
 `@asset-studio/motion/parahuman`).
+
+> **First-Person (FPS) & Weapon Rig Authoring:** See the dedicated agent handoff & reference guide at
+> [docs/motion/fps-authoring.md](./fps-authoring.md) for `fps-context/1`, `weapon-rig/1` (`parts` &
+> `movingParts`), `weaponIk`, edge-leading melee, 3D `WeaponRigGizmo`, 2H off-hand IK & slip
+> diagnostics, Motion Studio FPS Lab, and `ctx.mountMotionWorkspace` project tabs.
 
 ## Goal
 
