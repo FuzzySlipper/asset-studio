@@ -163,6 +163,8 @@ export interface SkeletonPackExportOptions {
   fps?: number;
   /** Optional custom reference skeleton (e.g. a project Mixamo or conformant creature GLB) to target. */
   referenceSkeleton?: Skeleton;
+  /** Optional post-retarget polish hook invoked on each retargeted `mixamo-22` clip (e.g. exact 2H off-hand IK). */
+  postRetargetClip?: (clip: AnimationClip, targetRoot: Group, clipIndex: number) => void;
   /** Optional top-level glTF `asset.extras` metadata. */
   assetExtras?: Record<string, unknown>;
   /** Creature retarget: optional explicit source convention (`mesh2motion/fox`, `creature-v1`, etc.). */
@@ -784,7 +786,8 @@ export async function exportSkeletonOnlyClipsGlb(
     // Retarget every clip onto the Mixamo-22 bind skeleton (using normalized world-metres source)
     const fps = options.fps && options.fps > 0 ? options.fps : 30;
     const retargetedClips: AnimationClip[] = [];
-    for (const entry of clips) {
+    for (let clipIdx = 0; clipIdx < clips.length; clipIdx++) {
+      const entry = clips[clipIdx]!;
       const norm = normalizeSourceRigForRetarget(sourceSkeleton, entry.clip);
       const srcTop = norm.skeleton.bones[0]?.parent ?? norm.skeleton.bones[0] ?? skelRoot;
       const ret = retargetClipBetweenSkeletons(
@@ -795,6 +798,9 @@ export async function exportSkeletonOnlyClipsGlb(
         dstSkel,
         { fps, clipName: entry.clip.name },
       );
+      if (options.postRetargetClip) {
+        options.postRetargetClip(ret.clip, skelRoot, clipIdx);
+      }
       const smooth = ensureQuaternionContinuity(ret.clip);
       // Keep only tracks belonging to the 22 Mixamo joints (strip any stray non-Mixamo tracks)
       const keptTracks = smooth.tracks.filter((tr) => {

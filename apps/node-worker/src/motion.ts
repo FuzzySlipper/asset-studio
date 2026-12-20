@@ -40,6 +40,7 @@ import {
   parseAxisShorthand,
   parseSocketDocument,
   patchGlbExtras,
+  postSolveTargetGlbOffHandLock,
   resolveGripRecipeId,
   retargetClipBetweenSkeletons,
   runMotion,
@@ -1221,6 +1222,7 @@ export async function handleMotion(
       const mounted = await mountWeaponOnRoot(loadedChar.scene);
       const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket;
       const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
+      const offHandGrip = parsedWeaponRig?.offHandGrip ?? parsedGrip?.offHandGrip;
 
       const { report, clip: donorClip } = runMotion(spec, rig, {
         strict,
@@ -1231,6 +1233,7 @@ export async function handleMotion(
           socket: resolvedSocket,
           aimFrame: mounted.aimFrame,
           offHandSocket,
+          offHandGrip,
           rigBridge,
         },
       });
@@ -1248,6 +1251,16 @@ export async function handleMotion(
             { fps: spec.fps ?? 30 },
           ),
         );
+        if (resolvedSocket && (offHandGrip || offHandSocket)) {
+          postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
+            spec,
+            socket: resolvedSocket,
+            side: weaponSide,
+            offHandSocket,
+            offHandGrip,
+            aimFrame: mounted.aimFrame,
+          });
+        }
         const extras = (loadedChar.asset?.extras as Record<string, unknown> | undefined) ?? undefined;
         const parabotExtra = (extras?.parabot as Record<string, unknown> | undefined) ?? undefined;
         const rawEye = (parabotExtra?.eyeMidpoint ?? extras?.eyeMidpoint) as unknown;
@@ -1291,6 +1304,7 @@ export async function handleMotion(
     }
     const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket ?? defaultPalmSocket;
     const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
+    const offHandGrip = parsedWeaponRig?.offHandGrip ?? parsedGrip?.offHandGrip;
     const weaponIkOpts: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> = {
       camera: {
         fovDeg: fpsCameraOverrides.fovDeg ?? 75,
@@ -1301,6 +1315,7 @@ export async function handleMotion(
       socket: resolvedSocket,
       aimFrame: mounted.aimFrame ?? (propId !== 'none' ? defaultWeaponAimFrame(propId) : undefined),
       offHandSocket,
+      offHandGrip,
     };
 
     const { report } = runMotion(spec, rig, { strict, diagnostics, weaponIk: weaponIkOpts });
@@ -1317,6 +1332,7 @@ export async function handleMotion(
         mountedPropObject: mounted.mounted,
         weaponSocket: resolvedSocket,
         offHandSocket,
+        offHandGrip,
         weaponAimFrame: mounted.aimFrame,
         sceneRoot: mounted.mounted || alignment ? human.root : undefined,
         alignment,
@@ -1421,6 +1437,7 @@ export async function handleMotion(
     socket: bakeParsedSock?.socket ?? bakeParsedWR?.socket ?? bakeParsedGrip?.socket,
     aimFrame: bakeAimFrame,
     offHandSocket: bakeParsedWR?.offHandSocket ?? bakeParsedGrip?.offHandSocket,
+    offHandGrip: bakeParsedWR?.offHandGrip ?? bakeParsedGrip?.offHandGrip,
     rigBridge: bakeRigBridge,
   };
 
@@ -1465,7 +1482,27 @@ export async function handleMotion(
       exportSkeletonOnlyClipsGlb(
         human.skeleton.skeleton,
         bakedClips.map((b) => ({ clip: b.clip, extras: b.extras })),
-        { rig: rigProfile, keepDigitsNeutral, fps: primary.spec.fps ?? 30, referenceSkeleton },
+        {
+          rig: rigProfile,
+          keepDigitsNeutral,
+          fps: primary.spec.fps ?? 30,
+          referenceSkeleton,
+          postRetargetClip:
+            bakeWeaponIk.socket && (bakeWeaponIk.offHandGrip || bakeWeaponIk.offHandSocket)
+              ? (retClip, skelRoot, clipIdx) => {
+                  const b = bakedClips[clipIdx];
+                  if (!b) return;
+                  postSolveTargetGlbOffHandLock(retClip, skelRoot, {
+                    spec: b.spec,
+                    socket: bakeWeaponIk.socket!,
+                    side: bakeParsedSock?.side ?? bakeParsedWR?.side ?? bakeParsedGrip?.side ?? 'R',
+                    offHandSocket: bakeWeaponIk.offHandSocket,
+                    offHandGrip: bakeWeaponIk.offHandGrip,
+                    aimFrame: bakeWeaponIk.aimFrame,
+                  });
+                }
+              : undefined,
+        },
       ),
     );
   } else {

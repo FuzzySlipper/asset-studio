@@ -237,7 +237,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     description: 'Inline straight-stock shotgun or musket grip seated into the thumb-web with thumb locked over the top tang and index indexed along the trigger guard',
     kind: 'weapon',
     stopRule: 'mid',
-    handlePitchDeg: 58,
+    handlePitchDeg: 70,
     handleYawDeg: 0,
     palmLineFrac: [0, 0.06, -0.03],
     triggerMode: 'guard',
@@ -245,7 +245,7 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
     thumbAbductDeg: 50,
     thumbOpposeDeg: 34,
     fingerCapsDeg: {
-      index: [18, 16, 10],
+      index: [44, 52, 32],
       middle: [80, 94, 64],
       ring: [84, 94, 64],
       pinky: [86, 90, 62],

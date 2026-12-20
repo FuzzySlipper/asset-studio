@@ -19,11 +19,13 @@ import {
   MeshStandardMaterial,
   type Object3D,
   Quaternion,
+  QuaternionKeyframeTrack,
   type SkinnedMesh,
   Vector3,
 } from 'three';
 import type { ControlRig } from './control-rig.js';
 import { simplifyTrack } from './extract.js';
+import type { OffHandGripMode, WeaponOffHandGrip } from './grip-solver.js';
 import {
   compileMotion,
   evaluateMotionAt,
@@ -626,6 +628,20 @@ export function solveArmIkControls(
       const over = elbow.y - (shoulderPos.y + 0.04);
       cost += 0.06 * over * over;
     }
+    // Unidirectional torso-box guard: penalize any arm segment entering the chest cavity so the
+    // solver always pushes elbow/forearm FORWARD (+Z) and OUTWARD (±X), never backward into spine!
+    const torsoFrontZ = shoulderPos.z + 0.13;
+    const torsoHalfW = 0.155;
+    const midUpper = shoulderPos.clone().lerp(elbow, 0.55);
+    const midFore = elbow.clone().lerp(hand, 0.45);
+    for (const pt of [midUpper, elbow, midFore, hand]) {
+      if (pt.y < shoulderPos.y - 0.02 && pt.y > shoulderPos.y - 0.46 && pt.z < torsoFrontZ && Math.abs(pt.x) < torsoHalfW) {
+        const dz = torsoFrontZ - pt.z;
+        const dx = torsoHalfW - Math.abs(pt.x);
+        const pen = Math.min(dz, dx);
+        cost += 12.0 * pen * pen;
+      }
+    }
     return { cost, hand, elbow, clear };
   };
 
@@ -901,6 +917,18 @@ export function solveArm6DofControls(
       const over = elbow.y - (shoulderPos.y + 0.05);
       cost += 0.04 * over * over;
     }
+    const torsoFrontZ = shoulderPos.z + 0.13;
+    const torsoHalfW = 0.155;
+    const midUpper = shoulderPos.clone().lerp(elbow, 0.55);
+    const midFore = elbow.clone().lerp(hand, 0.45);
+    for (const pt of [midUpper, elbow, midFore, hand]) {
+      if (pt.y < shoulderPos.y - 0.02 && pt.y > shoulderPos.y - 0.46 && pt.z < torsoFrontZ && Math.abs(pt.x) < torsoHalfW) {
+        const dz = torsoFrontZ - pt.z;
+        const dx = torsoHalfW - Math.abs(pt.x);
+        const pen = Math.min(dz, dx);
+        cost += 12.0 * pen * pen;
+      }
+    }
     return cost;
   };
 
@@ -1047,6 +1075,8 @@ export interface SolveWeaponCameraSpaceOptions {
   aimFrame?: WeaponAimFrame;
   /** Optional off-hand socket in weapon-local space (m) for 6-DOF two-handed lock. */
   offHandSocket?: [number, number, number];
+  /** Optional rich mesh-measured off-hand cradle/wrap contact geometry in weapon-local space. */
+  offHandGrip?: WeaponOffHandGrip;
   /** Optional rest-pose bridge when authoring on Parahuman for a different target GLB (e.g. Parabot). */
   rigBridge?: WeaponIkRigBridge;
   /** Previous-frame solved controls for smooth temporal warm-starting. */
@@ -1076,6 +1106,118 @@ function basisQuaternionFromAim(aimDir: Vector3, aimUp: Vector3): Quaternion {
   const x = new Vector3().crossVectors(y, z).normalize();
   y.crossVectors(z, x).normalize();
   return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, z));
+}
+
+function computeOffHandWorldTarget(
+  offSide: Side,
+  weaponOriginWorld: Vector3,
+  weaponQuatWorld: Quaternion,
+  offHandSocket: [number, number, number],
+  offHandGrip: WeaponOffHandGrip | undefined,
+  offHandRollDeg: number,
+  shoulderPosWorld: Vector3,
+  fallbackAimDir: Vector3,
+  fallbackAimUp: Vector3,
+): { palmTargetWorld: Vector3; palmBasisWorld: Quaternion; mode: OffHandGripMode } {
+  const palmSign = offSide === 'R' ? 1 : -1;
+  const mode: OffHandGripMode = offHandGrip?.mode ?? 'cradle';
+
+  if (mode === 'cradle') {
+    const axisW = offHandGrip
+      ? new Vector3(...offHandGrip.axis).applyQuaternion(weaponQuatWorld).normalize()
+      : fallbackAimDir.clone().normalize();
+    const surfNormW = offHandGrip
+      ? new Vector3(...offHandGrip.normal).applyQuaternion(weaponQuatWorld).normalize()
+      : fallbackAimUp.clone().negate().normalize();
+    // Upward into the underside of the forend/pump
+    const upW = surfNormW.clone().negate().normalize();
+    const leftW = new Vector3().crossVectors(upW, axisW);
+    if (leftW.lengthSq() < 1e-6) leftW.set(1, 0, 0);
+    else leftW.normalize();
+    // Left hand approaches from +leftW so far wall is -leftW; right hand mirrors
+    const towardFarSide = leftW.clone().multiplyScalar(offSide === 'L' ? -1 : 1);
+    const tiltRad = 28 * DEG;
+    const palmNormW = upW
+      .clone()
+      .multiplyScalar(Math.cos(tiltRad))
+      .addScaledVector(towardFarSide, Math.sin(tiltRad))
+      .normalize();
+    if (Math.abs(offHandRollDeg) > 1e-4) {
+      const qRoll = new Quaternion().setFromAxisAngle(
+        axisW,
+        (offSide === 'L' ? 1 : -1) * offHandRollDeg * DEG,
+      );
+      palmNormW.applyQuaternion(qRoll).normalize();
+    }
+
+    // Match computeLivePalmFrame(rig, offSide): palmNormal = palmSign * xAxis.
+    // Anatomically, the support forearm approaches diagonally (~42 deg across the barrel) so the
+    // wrist stays neutral (wrist.tilt ~ 0) while knuckles/fingers sweep diagonally forward-and-across
+    // the underside and curl up the far wall of the forend, with thumb forward along the near side!
+    const xAxis = palmNormW.clone().multiplyScalar(palmSign).normalize();
+    const diagRad = 42 * DEG;
+    const zRaw = towardFarSide
+      .clone()
+      .multiplyScalar(Math.sin(diagRad))
+      .addScaledVector(axisW, Math.cos(diagRad));
+    zRaw.addScaledVector(xAxis, -zRaw.dot(xAxis));
+    const zAxis = zRaw.lengthSq() > 1e-6 ? zRaw.normalize() : towardFarSide.clone().normalize();
+    const yAxis = new Vector3().crossVectors(zAxis, xAxis).normalize();
+    zAxis.crossVectors(xAxis, yAxis).normalize();
+    const palmBasisWorld = new Quaternion().setFromRotationMatrix(
+      new Matrix4().makeBasis(xAxis, yAxis, zAxis),
+    );
+
+    const surfLocal = offHandGrip?.surfacePoint ?? offHandSocket;
+    const surfPtW = weaponOriginWorld
+      .clone()
+      .add(new Vector3(...surfLocal).applyQuaternion(weaponQuatWorld));
+    const halfW = offHandGrip?.halfWidthM ?? 0.022;
+    // Seat inner palm skin flush against underside (computeLivePalmFrame already offsets palm
+    // position by +14 mm from bone centers, so +1 mm extra keeps skin flush with zero air gap!)
+    const palmTargetWorld = surfPtW
+      .clone()
+      .addScaledVector(surfNormW, 0.001)
+      .addScaledVector(towardFarSide, -halfW * 0.08);
+    return { palmTargetWorld, palmBasisWorld, mode };
+  }
+
+  // 'wrap' (2H axe, spear, pickaxe, greatsword) or 'cup' (pistol support):
+  const axisW = offHandGrip
+    ? new Vector3(...offHandGrip.axis).applyQuaternion(weaponQuatWorld).normalize()
+    : fallbackAimDir.clone().normalize();
+  const centerLocal = offHandGrip?.center ?? offHandSocket;
+  const centerW = weaponOriginWorld
+    .clone()
+    .add(new Vector3(...centerLocal).applyQuaternion(weaponQuatWorld));
+  const approach = centerW.clone().sub(shoulderPosWorld);
+  approach.addScaledVector(axisW, -approach.dot(axisW));
+  if (approach.lengthSq() < 1e-6) {
+    approach.copy(fallbackAimUp).addScaledVector(axisW, -fallbackAimUp.dot(axisW));
+  }
+  const palmNormW = approach.normalize();
+  if (Math.abs(offHandRollDeg) > 1e-4) {
+    const qRoll = new Quaternion().setFromAxisAngle(
+      axisW,
+      (offSide === 'L' ? 1 : -1) * offHandRollDeg * DEG,
+    );
+    palmNormW.applyQuaternion(qRoll).normalize();
+  }
+  const xAxis = palmNormW.clone().multiplyScalar(palmSign).normalize();
+  const yAxis = axisW.clone().addScaledVector(xAxis, -axisW.dot(xAxis));
+  if (yAxis.lengthSq() < 1e-6) yAxis.set(0, 1, 0);
+  yAxis.normalize();
+  const zAxis = new Vector3().crossVectors(xAxis, yAxis).normalize();
+  yAxis.crossVectors(zAxis, xAxis).normalize();
+  const palmBasisWorld = new Quaternion().setFromRotationMatrix(
+    new Matrix4().makeBasis(xAxis, yAxis, zAxis),
+  );
+  const avgR = offHandGrip ? (offHandGrip.halfWidthM + offHandGrip.halfHeightM) * 0.5 : 0.016;
+  // In a cylindrical power wrap, the shaft sits INSIDE the curled palm/finger hollow (computeLivePalmFrame
+  // already offsets palm position +14 mm from bone centers, so a small 25% radius setback seats the
+  // shaft dead-center inside the wrapped fingers & thumb with zero floating gap!)
+  const palmTargetWorld = centerW.clone().addScaledVector(palmNormW, -Math.max(0.002, avgR * 0.25));
+  return { palmTargetWorld, palmBasisWorld, mode };
 }
 
 /**
@@ -1232,15 +1374,67 @@ export function solveWeaponInCameraSpace(
   let minEyeClear = primaryRes.eyeClearanceM;
 
   // 4. Optional 6-DOF off-hand socket lock on the weapon's forend/hilt
-  if (target.lockOffHand && options.offHandSocket) {
+  if (target.lockOffHand && (options.offHandGrip || options.offHandSocket)) {
     const offSide: Side = side === 'R' ? 'L' : 'R';
     const offS = offSide === 'L' ? 'l' : 'r';
-    const offWorldPos = weaponOriginWorld
-      .clone()
-      .add(new Vector3(...options.offHandSocket).applyQuaternion(qWeaponWorld));
+    const offSocketLocal: [number, number, number] =
+      options.offHandGrip?.center ?? options.offHandSocket ?? [0, 0, 0.25];
 
-    // Map off-hand target into donor shoulder space if bridging
-    let donorOffTargetPos = offWorldPos.clone();
+    // Reconstruct the ACTUAL achieved weapon world transform from the solved primary hand pose
+    // (if not bridging) so off-hand tracks any anatomical primary-arm clamping accurately!
+    const offBase: ControlValues = { ...baseValues, ...combinedControls };
+    let actualWeaponOrigin = weaponOriginWorld.clone();
+    let actualWeaponQuat = qWeaponWorld.clone();
+    if (!options.rigBridge) {
+      rig.apply(offBase, offBase);
+      const primBone = rig.bones.find((b) => b.name === `hand_${s}`);
+      if (primBone) {
+        const primPos = rig.bonePosition(`hand_${s}`);
+        const primQuat = primBone.getWorldQuaternion(new Quaternion());
+        actualWeaponQuat = primQuat.clone().multiply(effSockQuat).normalize();
+        actualWeaponOrigin = primPos.clone().add(effSockPos.clone().applyQuaternion(primQuat));
+      }
+    }
+
+    // Measure off-hand rest palm-to-wrist local offset & quaternion on donor rig
+    rig.reset();
+    const offHandBone = rig.bones.find((b) => b.name === `hand_${offS}`);
+    const offHandRestQ = offHandBone ? offHandBone.getWorldQuaternion(new Quaternion()) : new Quaternion();
+    const offHandRestPos = rig.restBonePosition(`hand_${offS}`);
+    const offPalmRest = computeLivePalmFrame(rig, offSide);
+    const invOffHandRestQ = offHandRestQ.clone().invert();
+    const palmPosInOffHand = offPalmRest.position.clone().sub(offHandRestPos).applyQuaternion(invOffHandRestQ);
+    const palmQuatInOffHand = invOffHandRestQ.clone().multiply(offPalmRest.quaternion).normalize();
+
+    // Posed off-shoulder position (used to compute natural wrap approach vector)
+    rig.apply(offBase, offBase);
+    const posedOffShoulder = options.rigBridge?.shoulderRestPos[offSide]
+      ? options.rigBridge.shoulderRestPos[offSide]!.clone()
+      : rig.bonePosition(`upperarm_${offS}`);
+
+    const offTarget = computeOffHandWorldTarget(
+      offSide,
+      actualWeaponOrigin,
+      actualWeaponQuat,
+      offSocketLocal,
+      options.offHandGrip,
+      target.offHandRollDeg,
+      posedOffShoulder,
+      desiredAimDir,
+      desiredAimUp,
+    );
+
+    const targetOffHandQuat = offTarget.palmBasisWorld
+      .clone()
+      .multiply(palmQuatInOffHand.clone().invert())
+      .normalize();
+    // Convert desired palm-surface contact point -> wrist bone (`hand_{offS}`) target position!
+    const targetOffWristWorld = offTarget.palmTargetWorld
+      .clone()
+      .sub(palmPosInOffHand.clone().applyQuaternion(targetOffHandQuat));
+
+    // Map off-hand wrist target into donor shoulder space if bridging to an external GLB
+    let donorOffTargetPos = targetOffWristWorld.clone();
     const bridgeOffSh = options.rigBridge?.shoulderRestPos[offSide];
     const bridgeOffLen = options.rigBridge?.armLengthM[offSide];
     if (bridgeOffSh && bridgeOffLen && bridgeOffLen > 0.1) {
@@ -1250,30 +1444,27 @@ export function solveWeaponInCameraSpace(
         rig.restBonePosition(`lowerarm_${offS}`).distanceTo(rig.restBonePosition(`hand_${offS}`));
       donorOffTargetPos = donorOffSh
         .clone()
-        .addScaledVector(offWorldPos.clone().sub(bridgeOffSh), donorOffArmLen / bridgeOffLen);
+        .addScaledVector(targetOffWristWorld.clone().sub(bridgeOffSh), donorOffArmLen / bridgeOffLen);
     }
 
-    // Cupping palm orientation: palm faces upward/inward cradling the fore-end along desiredAimDir
-    const qOffRoll = new Quaternion().setFromAxisAngle(desiredAimDir, target.offHandRollDeg * DEG);
-    const palmUp = desiredAimUp.clone().applyQuaternion(qOffRoll).normalize();
-    const offPalmBasis = basisQuaternionFromAim(desiredAimDir, palmUp);
-    // Offset palm-to-hand local quaternion from rest pose
-    rig.reset();
-    const offHandBone = rig.bones.find((b) => b.name === `hand_${offS}`);
-    const offHandRestQ = offHandBone ? offHandBone.getWorldQuaternion(new Quaternion()) : new Quaternion();
-    const offPalmRest = computeLivePalmFrame(rig, offSide);
-    const palmInOffHandQ = offHandRestQ.clone().invert().multiply(offPalmRest.quaternion).normalize();
-    const targetOffHandQuat = offPalmBasis.clone().multiply(palmInOffHandQ.clone().invert()).normalize();
-
-    const offBase: ControlValues = { ...baseValues, ...combinedControls };
     const offRes = solveArm6DofControls(rig, offSide, donorOffTargetPos, targetOffHandQuat, offBase, {
       eyePos: donorEye,
       minElbowClearanceM: options.minElbowClearanceM ?? 0.24,
-      elbowDropBias: Math.max(0.25, target.elbowDrop),
+      elbowDropBias: Math.max(0.35, target.elbowDrop),
       warmStart: options.warmStart,
-      rotWeight: 0.2,
+      rotWeight: offTarget.mode === 'wrap' ? 0.08 : 0.16,
     });
     Object.assign(combinedControls, offRes.controls);
+
+    // Apply mesh-calibrated off-hand cradle/wrap finger controls so fingers softly cup wide
+    // forends/pumps or wrap slender hafts without clenching into a tight disconnected fist!
+    if (options.offHandGrip?.fingerControls) {
+      const fc = options.offHandGrip.fingerControls;
+      combinedControls[`${offSide}.hand.curl`] = fc.curl;
+      combinedControls[`${offSide}.hand.thumb`] = fc.thumb;
+      combinedControls[`${offSide}.hand.spread`] = fc.spread;
+    }
+
     offHandPosErrorMm = offRes.posErrorMm;
     offHandRotErrorDeg = offRes.rotErrorDeg;
     minEyeClear = Math.min(minEyeClear, offRes.eyeClearanceM);
@@ -1287,6 +1478,351 @@ export function solveWeaponInCameraSpace(
     offHandRotErrorDeg,
     eyeClearanceM: minEyeClear,
   };
+}
+
+/**
+ * Exact analytical 2-bone arm IK + wrist cradle/wrap polish applied directly to a retargeted
+ * target-character `AnimationClip` (e.g. wide-shouldered Mixamo/Parabot rigs such as Kowalski or
+ * Vance) for every baked frame where `weaponIk` has `lockOffHand: true`.
+ *
+ * Eliminates the `2 * ΔshoulderWidth` off-hand drift that inevitably occurs when donor Parahuman
+ * arm angles are retargeted onto wider/taller skeletons — baked directly into the exported clip
+ * so zero runtime IK is needed!
+ */
+function evaluateSpecOffHandLock(
+  spec: MotionSpec,
+  side: Side,
+  t: number,
+): { locked: boolean; rollDeg: number } {
+  const anchorIk =
+    spec.anchor && typeof spec.anchor === 'object' ? spec.anchor.weaponIk?.[side] : undefined;
+  let locked = Boolean(anchorIk?.lockOffHand);
+  let rollDeg = typeof anchorIk?.offHandRollDeg === 'number' ? anchorIk.offHandRollDeg : 0;
+  for (const layer of spec.layers ?? []) {
+    if (!('weaponIk' in layer) || layer.weaponIk !== side) continue;
+    if (typeof layer.lockOffHand === 'boolean') locked = layer.lockOffHand;
+    if (typeof layer.offHandRollDeg === 'number') rollDeg = layer.offHandRollDeg;
+    const keys = layer.keys ?? [];
+    if (!keys.length) continue;
+    // Find surrounding keys at t
+    let k0 = keys[0]!;
+    let k1 = keys[keys.length - 1]!;
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i]!.t <= t + 1e-6) k0 = keys[i]!;
+      if (keys[i]!.t >= t - 1e-6) {
+        k1 = keys[i]!;
+        break;
+      }
+    }
+    if (typeof k0.lockOffHand === 'boolean') locked = k0.lockOffHand;
+    if (typeof k0.offHandRollDeg === 'number' || typeof k1.offHandRollDeg === 'number') {
+      const v0 = k0.offHandRollDeg ?? rollDeg;
+      const v1 = k1.offHandRollDeg ?? v0;
+      const span = k1.t - k0.t;
+      const u = span > 1e-6 ? Math.max(0, Math.min(1, (t - k0.t) / span)) : 0;
+      rollDeg = v0 + (v1 - v0) * u;
+    }
+  }
+  return { locked, rollDeg };
+}
+
+export function postSolveTargetGlbOffHandLock(
+  clip: AnimationClip,
+  targetRoot: Object3D,
+  options: {
+    spec: MotionSpec;
+    socket: SocketLocalTransform;
+    side?: Side;
+    offHandSocket?: [number, number, number];
+    offHandGrip?: WeaponOffHandGrip;
+    aimFrame?: WeaponAimFrame;
+  },
+): { framesSolved: number; maxErrorMm: number } {
+  const side: Side = options.side ?? 'R';
+  const offSide: Side = side === 'R' ? 'L' : 'R';
+  if (!options.offHandGrip && !options.offHandSocket) {
+    return { framesSolved: 0, maxErrorMm: 0 };
+  }
+
+  const hasAnyLock =
+    Boolean(
+      options.spec.anchor &&
+        typeof options.spec.anchor === 'object' &&
+        options.spec.anchor.weaponIk?.[side]?.lockOffHand,
+    ) ||
+    (options.spec.layers ?? []).some(
+      (l) =>
+        'weaponIk' in l &&
+        l.weaponIk === side &&
+        (l.lockOffHand === true || (l.keys ?? []).some((k) => k.lockOffHand === true)),
+    );
+  if (!hasAnyLock) {
+    return { framesSolved: 0, maxErrorMm: 0 };
+  }
+
+  const primHandPat =
+    side === 'R' ? /^(mixamorig:?RightHand|hand_r|right_hand)$/i : /^(mixamorig:?LeftHand|hand_l|left_hand)$/i;
+  const offUpperPat =
+    offSide === 'L' ? /^(mixamorig:?LeftArm|upperarm_l)$/i : /^(mixamorig:?RightArm|upperarm_r)$/i;
+  const offForePat =
+    offSide === 'L' ? /^(mixamorig:?LeftForeArm|lowerarm_l)$/i : /^(mixamorig:?RightForeArm|lowerarm_r)$/i;
+  const offHandPat =
+    offSide === 'L' ? /^(mixamorig:?LeftHand|hand_l|left_hand)$/i : /^(mixamorig:?RightHand|hand_r|right_hand)$/i;
+
+  const primHand = findRigNode(targetRoot, primHandPat);
+  const offUpper = findRigNode(targetRoot, offUpperPat);
+  const offFore = findRigNode(targetRoot, offForePat);
+  const offHand = findRigNode(targetRoot, offHandPat);
+  if (!primHand || !offUpper || !offFore || !offHand) {
+    return { framesSolved: 0, maxErrorMm: 0 };
+  }
+
+  // Save rest poses on targetRoot so we leave targetRoot clean afterwards
+  const savedQuats = new Map<Object3D, Quaternion>();
+  const savedPositions = new Map<Object3D, Vector3>();
+  targetRoot.traverse((o) => {
+    savedQuats.set(o, o.quaternion.clone());
+    savedPositions.set(o, o.position.clone());
+  });
+  targetRoot.updateMatrixWorld(true);
+
+  // Measure target off-hand rest palm offset & palm frame in offHand-local space
+  const offUpperRestW = offUpper.getWorldPosition(new Vector3());
+  const offForeRestW = offFore.getWorldPosition(new Vector3());
+  const offHandRestW = offHand.getWorldPosition(new Vector3());
+  const offHandRestQ = offHand.getWorldQuaternion(new Quaternion());
+  const invOffHandRestQ = offHandRestQ.clone().invert();
+  const L1 = offUpperRestW.distanceTo(offForeRestW);
+  const L2 = offForeRestW.distanceTo(offHandRestW);
+  if (L1 < 0.05 || L2 < 0.05) {
+    return { framesSolved: 0, maxErrorMm: 0 };
+  }
+
+  const foreDirRestW = offHandRestW.clone().sub(offForeRestW).normalize();
+  // Estimate palm center in offHand-local space: use articulated finger bones if present, else +4.8cm along forearm
+  const midFingerPat =
+    offSide === 'L' ? /^(mixamorig:?LeftHandMiddle1|middle_01_l)$/i : /^(mixamorig:?RightHandMiddle1|middle_01_r)$/i;
+  const idxFingerPat =
+    offSide === 'L' ? /^(mixamorig:?LeftHandIndex1|index_01_l)$/i : /^(mixamorig:?RightHandIndex1|index_01_r)$/i;
+  const pnkFingerPat =
+    offSide === 'L' ? /^(mixamorig:?LeftHandPinky1|pinky_01_l)$/i : /^(mixamorig:?RightHandPinky1|pinky_01_r)$/i;
+  const midF = findRigNode(targetRoot, midFingerPat);
+  const idxF = findRigNode(targetRoot, idxFingerPat);
+  const pnkF = findRigNode(targetRoot, pnkFingerPat);
+
+  const palmSign = offSide === 'R' ? 1 : -1;
+  let palmPosInOffHand: Vector3;
+  let palmQuatInOffHand: Quaternion;
+  if (midF && idxF && pnkF) {
+    const midP = midF.getWorldPosition(new Vector3());
+    const idxP = idxF.getWorldPosition(new Vector3());
+    const pnkP = pnkF.getWorldPosition(new Vector3());
+    const zA = midP.clone().sub(offHandRestW).normalize();
+    const yA = idxP.clone().sub(pnkP);
+    yA.addScaledVector(zA, -yA.dot(zA)).normalize();
+    const xA = new Vector3().crossVectors(yA, zA).normalize();
+    yA.crossVectors(zA, xA).normalize();
+    const palmWorld = offHandRestW.clone().lerp(midP, 0.55).addScaledVector(xA, palmSign * 0.014);
+    const palmQ = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(xA, yA, zA));
+    palmPosInOffHand = palmWorld.sub(offHandRestW).applyQuaternion(invOffHandRestQ);
+    palmQuatInOffHand = invOffHandRestQ.clone().multiply(palmQ).normalize();
+  } else {
+    // Rigid-hand Mixamo / Parabot (e.g. Kowalski, Vance): fingers point along foreDirRestW,
+    // thumb/index points forward (+Z in T/A-pose), palm faces downward (-Y in T-pose) or inward
+    const zA = foreDirRestW.clone();
+    let yA = new Vector3(0, 0, 1);
+    yA.addScaledVector(zA, -yA.dot(zA));
+    if (yA.lengthSq() < 1e-4) yA.set(0, 1, 0);
+    yA.normalize();
+    const xA = new Vector3().crossVectors(yA, zA).normalize();
+    yA.crossVectors(zA, xA).normalize();
+    // Ensure palmNormal (palmSign * xA) points roughly downward (-Y) or inward in T-pose
+    if (xA.y * palmSign > 0.25) {
+      yA.negate();
+      xA.negate();
+    }
+    const palmWorld = offHandRestW.clone().addScaledVector(zA, 0.050).addScaledVector(xA, palmSign * 0.016);
+    const palmQ = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(xA, yA, zA));
+    palmPosInOffHand = palmWorld.sub(offHandRestW).applyQuaternion(invOffHandRestQ);
+    palmQuatInOffHand = invOffHandRestQ.clone().multiply(palmQ).normalize();
+  }
+
+  // Locate or create QuaternionKeyframeTracks for offUpper, offFore, offHand
+  const findOrCreateQuatTrack = (bone: Object3D, times: Float32Array): QuaternionKeyframeTrack => {
+    const existing = clip.tracks.find(
+      (tr) => tr.name === `${bone.name}.quaternion` && tr instanceof QuaternionKeyframeTrack,
+    ) as QuaternionKeyframeTrack | undefined;
+    if (existing && existing.times.length === times.length) return existing;
+    const vals = new Float32Array(times.length * 4);
+    for (let i = 0; i < times.length; i++) {
+      vals[i * 4] = bone.quaternion.x;
+      vals[i * 4 + 1] = bone.quaternion.y;
+      vals[i * 4 + 2] = bone.quaternion.z;
+      vals[i * 4 + 3] = bone.quaternion.w;
+    }
+    const tr = new QuaternionKeyframeTrack(`${bone.name}.quaternion`, times, vals);
+    if (existing) {
+      const idx = clip.tracks.indexOf(existing);
+      if (idx >= 0) clip.tracks[idx] = tr;
+    } else {
+      clip.tracks.push(tr);
+    }
+    return tr;
+  };
+
+  // Use primary hand's track times (or first track's times) as the exact baked sample grid
+  const refTrack =
+    clip.tracks.find((tr) => tr.name === `${primHand.name}.quaternion`) ??
+    clip.tracks.find((tr) => tr.times.length > 0);
+  if (!refTrack) return { framesSolved: 0, maxErrorMm: 0 };
+  const times = new Float32Array(refTrack.times);
+  const trUpper = findOrCreateQuatTrack(offUpper, times);
+  const trFore = findOrCreateQuatTrack(offFore, times);
+  const trHand = findOrCreateQuatTrack(offHand, times);
+
+  const mixer = new AnimationMixer(targetRoot);
+  const action = mixer.clipAction(clip);
+  action.play();
+
+  const sockPos = new Vector3(...options.socket.position);
+  const sockQuat = new Quaternion(...options.socket.quaternion).normalize();
+  const aimLocal = options.aimFrame
+    ? new Vector3(...options.aimFrame.axis).normalize()
+    : new Vector3(0, 0, 1);
+  const aimUpLocal = options.aimFrame
+    ? new Vector3(...options.aimFrame.up).normalize()
+    : new Vector3(0, 1, 0);
+  const offSocketLocal: [number, number, number] =
+    options.offHandGrip?.center ?? options.offHandSocket ?? [0, 0, 0.25];
+
+  let framesSolved = 0;
+  let maxErrorMm = 0;
+
+  for (let fi = 0; fi < times.length; fi++) {
+    const t = times[fi]!;
+    const lockState = evaluateSpecOffHandLock(options.spec, side, t);
+    if (!lockState.locked) continue;
+
+    mixer.setTime(t);
+    targetRoot.updateMatrixWorld(true);
+
+    // Exact achieved weapon world transform on target GLB
+    const primPosW = primHand.getWorldPosition(new Vector3());
+    const primQuatW = primHand.getWorldQuaternion(new Quaternion());
+    const weapQuatW = primQuatW.clone().multiply(sockQuat).normalize();
+    const weapOrigW = primPosW.clone().add(sockPos.clone().applyQuaternion(primQuatW));
+    const aimDirW = aimLocal.clone().applyQuaternion(weapQuatW).normalize();
+    const aimUpW = aimUpLocal.clone().applyQuaternion(weapQuatW).normalize();
+
+    const S = offUpper.getWorldPosition(new Vector3());
+    const E = offFore.getWorldPosition(new Vector3());
+    const H = offHand.getWorldPosition(new Vector3());
+
+    const offTarget = computeOffHandWorldTarget(
+      offSide,
+      weapOrigW,
+      weapQuatW,
+      offSocketLocal,
+      options.offHandGrip,
+      lockState.rollDeg,
+      S,
+      aimDirW,
+      aimUpW,
+    );
+
+    const targetOffHandQuatW = offTarget.palmBasisWorld
+      .clone()
+      .multiply(palmQuatInOffHand.clone().invert())
+      .normalize();
+    const T = offTarget.palmTargetWorld
+      .clone()
+      .sub(palmPosInOffHand.clone().applyQuaternion(targetOffHandQuatW));
+
+    // Exact analytical 2-bone IK in world space: (S -> E_new -> T)
+    const toTarget = T.clone().sub(S);
+    const rawDist = toTarget.length();
+    if (rawDist < 1e-4) continue;
+    const minReach = Math.abs(L1 - L2) + 0.008;
+    const maxReach = L1 + L2 - 0.005;
+    const d = Math.max(minReach, Math.min(maxReach, rawDist));
+    const dir = toTarget.clone().divideScalar(rawDist);
+
+    // Elbow pole vector: blend current retargeted elbow direction with natural downward/outward bias
+    const curElbowVec = E.clone().sub(S);
+    curElbowVec.addScaledVector(dir, -curElbowVec.dot(dir));
+    const downBias = new Vector3(offSide === 'L' ? 0.35 : -0.35, -1.0, -0.15);
+    downBias.addScaledVector(dir, -downBias.dot(dir));
+    const pole = curElbowVec.lengthSq() > 1e-4
+      ? curElbowVec.normalize().multiplyScalar(0.55).addScaledVector(downBias.normalize(), 0.45).normalize()
+      : downBias.normalize();
+
+    const cosAlpha = Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
+    const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+    const E_new = S.clone()
+      .addScaledVector(dir, L1 * cosAlpha)
+      .addScaledVector(pole, L1 * sinAlpha);
+
+    // 1. Rotate offUpper so S->E aligns with S->E_new
+    const upperOldDir = E.clone().sub(S).normalize();
+    const upperNewDir = E_new.clone().sub(S).normalize();
+    const qDeltaUpper = new Quaternion().setFromUnitVectors(upperOldDir, upperNewDir);
+    const upperParentQ = offUpper.parent ? offUpper.parent.getWorldQuaternion(new Quaternion()) : new Quaternion();
+    const upperWorldQ = offUpper.getWorldQuaternion(new Quaternion());
+    const upperNewWorldQ = qDeltaUpper.clone().multiply(upperWorldQ).normalize();
+    offUpper.quaternion.copy(upperParentQ.clone().invert().multiply(upperNewWorldQ).normalize());
+    offUpper.updateMatrixWorld(true);
+
+    // 2. Rotate offFore so E_after->H_after aligns with E_after->T
+    const E_after = offFore.getWorldPosition(new Vector3());
+    const H_after = offHand.getWorldPosition(new Vector3());
+    const foreOldDir = H_after.clone().sub(E_after).normalize();
+    const foreNewDir = T.clone().sub(E_after).normalize();
+    const qDeltaFore = new Quaternion().setFromUnitVectors(foreOldDir, foreNewDir);
+    const foreParentQ = offFore.parent ? offFore.parent.getWorldQuaternion(new Quaternion()) : new Quaternion();
+    const foreWorldQ = offFore.getWorldQuaternion(new Quaternion());
+    const foreNewWorldQ = qDeltaFore.clone().multiply(foreWorldQ).normalize();
+    offFore.quaternion.copy(foreParentQ.clone().invert().multiply(foreNewWorldQ).normalize());
+    offFore.updateMatrixWorld(true);
+
+    // 3. Orient offHand cleanly to cradle/wrap orientation (preserving rest bone alignment)
+    const handParentQ = offHand.parent ? offHand.parent.getWorldQuaternion(new Quaternion()) : new Quaternion();
+    const desiredLocalHandQ = handParentQ.clone().invert().multiply(targetOffHandQuatW).normalize();
+    offHand.quaternion.copy(desiredLocalHandQ);
+    offHand.updateMatrixWorld(true);
+
+    // Record solved quaternions directly into the clip tracks
+    trUpper.values[fi * 4] = offUpper.quaternion.x;
+    trUpper.values[fi * 4 + 1] = offUpper.quaternion.y;
+    trUpper.values[fi * 4 + 2] = offUpper.quaternion.z;
+    trUpper.values[fi * 4 + 3] = offUpper.quaternion.w;
+
+    trFore.values[fi * 4] = offFore.quaternion.x;
+    trFore.values[fi * 4 + 1] = offFore.quaternion.y;
+    trFore.values[fi * 4 + 2] = offFore.quaternion.z;
+    trFore.values[fi * 4 + 3] = offFore.quaternion.w;
+
+    trHand.values[fi * 4] = offHand.quaternion.x;
+    trHand.values[fi * 4 + 1] = offHand.quaternion.y;
+    trHand.values[fi * 4 + 2] = offHand.quaternion.z;
+    trHand.values[fi * 4 + 3] = offHand.quaternion.w;
+
+    const achievedH = offHand.getWorldPosition(new Vector3());
+    const errMm = achievedH.distanceTo(T) * 1000;
+    if (errMm > maxErrorMm) maxErrorMm = errMm;
+    framesSolved++;
+  }
+
+  mixer.stopAllAction();
+  // Restore targetRoot rest transforms
+  targetRoot.traverse((o) => {
+    const q = savedQuats.get(o);
+    const p = savedPositions.get(o);
+    if (q) o.quaternion.copy(q);
+    if (p) o.position.copy(p);
+  });
+  targetRoot.updateMatrixWorld(true);
+
+  return { framesSolved, maxErrorMm: Math.round(maxErrorMm * 10) / 10 };
 }
 
 /**
@@ -1660,6 +2196,8 @@ export interface FpsValidateOptions {
   weaponSocket?: SocketLocalTransform;
   /** Optional off-hand socket in weapon-local space for `weaponIk` two-hand locks. */
   offHandSocket?: [number, number, number];
+  /** Optional rich mesh-measured off-hand cradle/wrap contact geometry. */
+  offHandGrip?: WeaponOffHandGrip;
   /** Optional canonical weapon-local aim frame (`weapon-rig/1` `aim`). */
   weaponAimFrame?: WeaponAimFrame;
   /** Optional posed character/scene root for real skinned+weapon mesh coverage & crosshair occlusion checks. */
@@ -2018,12 +2556,21 @@ export function inspectFpsMeshCoverage(
   const v = new Vector3();
   const rel = new Vector3();
 
+  const isUnderHeadBone = (o: Object3D): boolean => {
+    let cur: Object3D | null = o.parent;
+    while (cur && cur !== root) {
+      if (/(?:head|neck|jaw|helmet|visor)/i.test(cur.name)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
   root.traverse((obj) => {
     const mesh = obj as Mesh;
     if (!mesh.isMesh || !mesh.visible || !mesh.geometry) return;
     const label = mesh.name || mesh.parent?.name || 'mesh';
     const isWeapon = isDescendantOf(mesh, options.weaponObject) || /mounted_grip_weapon|fps_prop_/i.test(label);
-    if (!isWeapon && skipHead && SKIP_FPS_MESH_RE.test(label)) return;
+    if (!isWeapon && skipHead && (SKIP_FPS_MESH_RE.test(label) || isUnderHeadBone(mesh))) return;
 
     const posAttr = mesh.geometry.getAttribute('position');
     if (!posAttr || posAttr.count === 0) return;
@@ -2066,7 +2613,7 @@ export function inspectFpsMeshCoverage(
             headW += w;
           }
         }
-        if (headW >= 0.5) continue;
+        if (headW >= 0.25) continue;
       }
       v.fromBufferAttribute(posAttr, i);
       if (skinned && typeof skinned.applyBoneTransform === 'function') {
@@ -2357,6 +2904,7 @@ export function validateFpsMotion(
             socket: options.weaponSocket,
             aimFrame,
             offHandSocket: options.offHandSocket,
+            offHandGrip: options.offHandGrip,
             warmStart: ikWarmStart,
           });
           Object.assign(raw, solved.controls);

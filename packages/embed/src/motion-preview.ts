@@ -17,6 +17,7 @@ import {
   loadGlbAsset,
   mountPropWithGrip,
   parseSocketDocument,
+  postSolveTargetGlbOffHandLock,
   renderGlbMotionPreviewSheet,
   renderMotionPreviewSheet,
   resolvePreviewViews,
@@ -34,6 +35,7 @@ import {
   type Side,
   type SocketLocalTransform,
   type WeaponAimFrame,
+  type WeaponOffHandGrip,
   type WeaponRigSpec,
 } from '@asset-studio/motion';
 
@@ -154,6 +156,7 @@ async function resolveAndMountWeapon(
   weaponAimFrame?: WeaponAimFrame;
   socket?: SocketLocalTransform;
   offHandSocket?: [number, number, number];
+  offHandGrip?: WeaponOffHandGrip;
   fingerQuaternions?: Record<string, [number, number, number, number]>;
   side: Side;
   recipe?: GripSocketExport['recipe'];
@@ -167,6 +170,7 @@ async function resolveAndMountWeapon(
   const fingerQuaternions = parsedWeaponRig?.fingerQuaternions ?? parsedGrip?.fingerQuaternions;
   const recipe = parsedWeaponRig?.recipe ?? parsedGrip?.recipe;
   const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
+  const offHandGrip = parsedWeaponRig?.offHandGrip ?? parsedGrip?.offHandGrip;
   const resolvedSocket: SocketLocalTransform =
     parsedSocket?.socket ??
     parsedWeaponRig?.socket ??
@@ -178,7 +182,7 @@ async function resolveAndMountWeapon(
 
   if (!job.propUrl && (!job.propPreset || job.propPreset === 'none')) {
     const aimFrame = parsedWeaponRig?.aim ?? parsedGrip?.aim ?? parsedSocket?.aim;
-    return { side, socket: resolvedSocket, offHandSocket, weaponAimFrame: aimFrame, fingerQuaternions, recipe };
+    return { side, socket: resolvedSocket, offHandSocket, offHandGrip, weaponAimFrame: aimFrame, fingerQuaternions, recipe };
   }
 
   const handPattern =
@@ -229,6 +233,7 @@ async function resolveAndMountWeapon(
     weaponAimFrame,
     socket: resolvedSocket,
     offHandSocket,
+    offHandGrip,
     fingerQuaternions,
     side,
     recipe,
@@ -412,6 +417,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           socket: mounted.socket,
           aimFrame: mounted.weaponAimFrame,
           offHandSocket: mounted.offHandSocket,
+          offHandGrip: mounted.offHandGrip,
           rigBridge,
         },
       });
@@ -429,6 +435,16 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         charExt.skeleton,
         { fps: previewSpec.fps ?? 30 },
       );
+      if (mounted.socket && (mounted.offHandGrip || mounted.offHandSocket)) {
+        postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
+          spec: previewSpec,
+          socket: mounted.socket,
+          side: mounted.side,
+          offHandSocket: mounted.offHandSocket,
+          offHandGrip: mounted.offHandGrip,
+          aimFrame: mounted.weaponAimFrame,
+        });
+      }
 
       let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];
       if (job.refUrl) {
@@ -519,6 +535,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       socket: mounted.socket,
       aimFrame: mounted.weaponAimFrame,
       offHandSocket: mounted.offHandSocket,
+      offHandGrip: mounted.offHandGrip,
     };
     const { report } = runMotion(previewSpec, rig, { diagnostics: false, weaponIk: weaponIkOpts });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };

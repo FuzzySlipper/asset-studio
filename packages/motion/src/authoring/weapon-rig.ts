@@ -10,7 +10,7 @@
 import { Euler, type EulerOrder, type Object3D, Quaternion, Vector3 } from 'three';
 import type { FpsCameraConfig, FpsPropPresetId } from './fps.js';
 import type { GripRecipeId } from './grip-reference.js';
-import type { DetectedWeaponHandle, GripSocketExport } from './grip-solver.js';
+import type { DetectedWeaponHandle, GripSocketExport, WeaponOffHandGrip } from './grip-solver.js';
 import type { Side } from './types.js';
 
 export const WEAPON_RIG_SCHEMA = 'asset-studio.weapon-rig/1';
@@ -77,6 +77,8 @@ export interface WeaponRigSpec {
   aim: WeaponAimFrame;
   /** Optional off-hand support socket in weapon-local space (m). */
   offHandSocket?: [number, number, number];
+  /** Optional rich mesh-measured off-hand cradle/wrap contact geometry in weapon-local space. */
+  offHandGrip?: WeaponOffHandGrip;
   /** Optional iron-sight / optic alignment points in weapon-local space (m). */
   sightLine?: {
     rear: [number, number, number];
@@ -221,6 +223,7 @@ export function parseSocketDocument(
   side: Side;
   aim?: WeaponAimFrame;
   offHandSocket?: [number, number, number];
+  offHandGrip?: WeaponOffHandGrip;
   fingerQuaternions?: Record<string, [number, number, number, number]>;
   recipe?: GripRecipeId;
 } | null {
@@ -236,7 +239,8 @@ export function parseSocketDocument(
       socket: sock,
       side: wr.side === 'L' ? 'L' : 'R',
       aim: wr.aim,
-      offHandSocket: wr.offHandSocket,
+      offHandSocket: wr.offHandSocket ?? wr.offHandGrip?.center,
+      offHandGrip: wr.offHandGrip ?? wr.handle?.offHandGrip,
       fingerQuaternions: wr.fingerQuaternions,
       recipe: wr.recipe,
     };
@@ -254,6 +258,7 @@ export function parseSocketDocument(
       side,
       aim,
       offHandSocket: grip.handle?.offHandLocal ?? grip.palmFrame?.offHandSocket,
+      offHandGrip: grip.handle?.offHandGrip,
       fingerQuaternions: grip.fingerQuaternions,
       recipe: grip.recipe,
     };
@@ -415,6 +420,7 @@ export function buildWeaponRigFromGrip(
     palmFrame: grip.palmFrame,
     aim,
     offHandSocket: baseHandle.offHandLocal ? [...baseHandle.offHandLocal] : grip.palmFrame?.offHandSocket,
+    ...(baseHandle.offHandGrip ? { offHandGrip: baseHandle.offHandGrip } : {}),
     fingerQuaternions: grip.fingerQuaternions,
     fit: grip.fit,
     handle: grip.handle,

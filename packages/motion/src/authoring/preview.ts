@@ -96,7 +96,49 @@ export const PREVIEW_VIEW_SETS: Record<string, string[]> = {
   'turnaround-8': ['front', 'three-quarter-right', 'right', 'back', 'left', 'three-quarter-left'],
   'fps+side': ['fps', 'side'],
   'grip-proof': ['side', 'front', 'three-quarter-right', 'top'],
+  '2h-proof': ['fps', 'three-quarter-left', 'three-quarter-right', 'top'],
 };
+
+const FPS_COLLAPSE_HEAD_BONE_RE = /^(?:head|neck_01|mixamorig:?Head|mixamorig:?Neck)$/i;
+const FPS_HIDE_HEAD_MESH_RE = /(?:^head$|head_mesh|helmet|visor|^neck$|neck_collar|hair|beard|brow|eyelash|eye_l|eye_r|mouth|teeth|tongue)/i;
+
+/**
+ * Temporarily collapses `head`/`neck` bones to near-zero scale and hides standalone head/visor/hair
+ * meshes while rendering an `fps` view cell (matching AAA FPS local-camera culling), then restores
+ * everything immediately afterwards so orbit views (`side`, `3/4`, `top`) show the full character.
+ */
+function withFpsHeadCulled<T>(root: Object3D, fn: () => T): T {
+  const savedScales: Array<[Object3D, Vector3]> = [];
+  const savedVis: Array<[Object3D, boolean]> = [];
+  const skinnedMeshes: Array<{ skeleton?: { update: () => void } }> = [];
+  root.traverse((o) => {
+    const isBone = (o as { isBone?: boolean }).isBone;
+    if (isBone && FPS_COLLAPSE_HEAD_BONE_RE.test(o.name)) {
+      savedScales.push([o, o.scale.clone()]);
+      o.scale.set(0.0001, 0.0001, 0.0001);
+    }
+    if ((o as { isMesh?: boolean }).isMesh) {
+      const label = `${o.parent?.name ?? ''} ${o.name ?? ''}`.trim();
+      if (o.visible && (FPS_HIDE_HEAD_MESH_RE.test(o.name) || /\b(head|helmet|visor|hair|eyelash|eyebrow)\b/i.test(label))) {
+        savedVis.push([o, o.visible]);
+        o.visible = false;
+      }
+      if ((o as { isSkinnedMesh?: boolean }).isSkinnedMesh) {
+        skinnedMeshes.push(o as unknown as { skeleton?: { update: () => void } });
+      }
+    }
+  });
+  root.updateMatrixWorld(true);
+  for (const sm of skinnedMeshes) sm.skeleton?.update();
+  try {
+    return fn();
+  } finally {
+    for (const [o, sc] of savedScales) o.scale.copy(sc);
+    for (const [o, vis] of savedVis) o.visible = vis;
+    root.updateMatrixWorld(true);
+    for (const sm of skinnedMeshes) sm.skeleton?.update();
+  }
+}
 
 /**
  * Resolve `--views` names (comma list, named sets) and an optional explicit azimuth/elevation into views.
@@ -530,12 +572,13 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         camera.up.copy(up);
         camera.lookAt(camTarget);
         camera.updateProjectionMatrix();
-        renderer.render(scene, camera);
-
-        if (options.mountedPropObject && options.weaponAimFrame) {
-          cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
-          cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
-        }
+        withFpsHeadCulled(root, () => {
+          renderer.render(scene, camera);
+          if (options.mountedPropObject && options.weaponAimFrame) {
+            cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
+            cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
+          }
+        });
 
         ctx.fillStyle = '#0d0f14';
         ctx.fillRect(x, y, cellSize, cellSize);
@@ -1082,14 +1125,15 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       camera.up.copy(up);
       camera.lookAt(cellTarget);
       camera.updateProjectionMatrix();
-      renderer.render(scene, camera);
-
-      if (subject !== 'reference' && options.mountedPropObject && options.weaponAimFrame) {
-        cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
-        cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
-      } else if (subject !== 'reference') {
-        cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg);
-      }
+      withFpsHeadCulled(root, () => {
+        renderer.render(scene, camera);
+        if (subject !== 'reference' && options.mountedPropObject && options.weaponAimFrame) {
+          cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
+          cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
+        } else if (subject !== 'reference') {
+          cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg);
+        }
+      });
 
       ctx.fillStyle = '#0d0f14';
       ctx.fillRect(x, y, cellSize, cellSize);
@@ -1134,17 +1178,40 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       if (aimArrow.arrow) aimArrow.arrow.visible = true;
       const az = (view.azimuth * Math.PI) / 180;
       const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
+      let focusCenter = sphere.center;
+      let focusDist = orbitDist;
+      if (options.focusBone) {
+        const focusBounds = new Box3();
+        const fp = new Vector3();
+        const normFocus = options.focusBone.replace(/:/g, '').toLowerCase();
+        root.traverse((o) => {
+          const n = o.name.replace(/:/g, '').toLowerCase();
+          const pn = o.parent?.name.replace(/:/g, '').toLowerCase() ?? '';
+          const gpn = o.parent?.parent?.name.replace(/:/g, '').toLowerCase() ?? '';
+          if (n === normFocus || pn === normFocus || gpn === normFocus) {
+            focusBounds.expandByPoint(o.getWorldPosition(fp));
+          }
+        });
+        if (!focusBounds.isEmpty()) {
+          // Ensure a clean close-up framing radius (~16 cm) even on rigid-hand bots with no finger child bones
+          focusBounds.expandByScalar(0.16);
+          const fSphere = focusBounds.getBoundingSphere(new Sphere());
+          focusCenter = fSphere.center;
+          focusDist = (fSphere.radius * 1.1) / Math.sin((fov * Math.PI) / 360);
+        }
+      }
+      cellTarget = focusCenter.clone();
       camera.fov = fov;
       camera.aspect = 1;
       camera.near = 0.01;
       camera.far = 200;
       camera.position.set(
-        sphere.center.x + orbitDist * Math.cos(el) * Math.sin(az),
-        sphere.center.y + orbitDist * Math.sin(el),
-        sphere.center.z + orbitDist * Math.cos(el) * Math.cos(az),
+        focusCenter.x + focusDist * Math.cos(el) * Math.sin(az),
+        focusCenter.y + focusDist * Math.sin(el),
+        focusCenter.z + focusDist * Math.cos(el) * Math.cos(az),
       );
       camera.up.set(0, 1, 0);
-      camera.lookAt(sphere.center);
+      camera.lookAt(focusCenter);
       camera.updateProjectionMatrix();
       renderer.render(scene, camera);
       ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);

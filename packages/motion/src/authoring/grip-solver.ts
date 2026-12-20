@@ -51,6 +51,31 @@ const RAD = 180 / Math.PI;
 
 // ---- Serializable Output Types -----------------------------------------------------------------
 
+export type OffHandGripMode = 'cradle' | 'wrap' | 'cup';
+
+export interface WeaponOffHandGrip {
+  /** `'cradle'` (underside firearm forend/pump), `'wrap'` (2H melee shaft/haft), `'cup'` (pistol support). */
+  mode: OffHandGripMode;
+  /** Center of the forend/shaft cross-section in weapon-local space (m). */
+  center: [number, number, number];
+  /** Exact outer surface contact point where the inner palm touches in weapon-local space (m). */
+  surfacePoint: [number, number, number];
+  /** Grip/barrel axis along the weapon at the off-hand zone (unit vector; points toward muzzle/head). */
+  axis: [number, number, number];
+  /** Outward surface normal at `surfacePoint` pointing AWAY from the weapon into the palm (unit vector). */
+  normal: [number, number, number];
+  /** Measured cross-section half-width perpendicular to `axis` and `normal` (m). */
+  halfWidthM: number;
+  /** Measured cross-section half-height along `normal` (m). */
+  halfHeightM: number;
+  /** Support-hand finger controls calibrated to the measured forend/shaft cross-section. */
+  fingerControls?: {
+    curl: number;
+    thumb: number;
+    spread: number;
+  };
+}
+
 export interface DetectedWeaponHandle {
   /** How the handle was identified. */
   source: 'picked' | 'named-node' | 'pca-auto';
@@ -82,6 +107,8 @@ export interface DetectedWeaponHandle {
   tipLocal: [number, number, number];
   /** Suggested off-hand support socket in prop-local space (m). */
   offHandLocal: [number, number, number];
+  /** Rich mesh-measured off-hand cradle/wrap contact geometry in prop-local space. */
+  offHandGrip?: WeaponOffHandGrip;
   /** Matched node name when `source === 'named-node'`. */
   matchedNodeName?: string;
   /** True when a distinct downward pistol grip protrusion was detected below a firearm receiver. */
@@ -636,7 +663,8 @@ function computePca(verts: Float32Array): {
   };
 }
 
-const HANDLE_NAME_RE = /\b(handle|hilt|grip|haft|shaft)\b/i;
+const HANDLE_NAME_RE = /(?:^|[_\-\s])(handle|hilt|grip|haft|shaft)(?:$|[_\-\s\d])/i;
+const HANDLE_NAME_EXCLUDE_RE = /(?:^|[_\-\s])(head|blade|guard|pommel|collar|socket|band|lug|barrel|stock|mag|scope|sight|trigger)(?:$|[_\-\s\d])/i;
 
 /**
  * Automatically detects the handle axis, center, thickness, guard/butt stops, tip, and off-hand
@@ -705,8 +733,9 @@ export function detectWeaponHandle(
   let buttOffsetM = handleLen * 0.5;
   let hasPistolGrip = false;
   let detectedBarrelAxis: Vector3 | null = null;
+  let detectedUpRef: Vector3 | null = null;
 
-  // Helper: orient handleAxis so +axis points toward the longer/heavier end of the full weapon
+  // Helper: orient handleAxis so +axis points toward the business end (wider/heavier head/blade or longer reach)
   const orientBusinessEnd = (center: Vector3, axis: Vector3): Vector3 => {
     let minT = Infinity, maxT = -Infinity;
     let negMass = 0, posMass = 0;
@@ -722,7 +751,35 @@ export function detectWeaponHandle(
     }
     const posReach = Math.max(0, maxT);
     const negReach = Math.max(0, -minT);
-    // If the negative side is clearly longer or heavier, flip axis so +axis points to blade/head/barrel
+    // When one side clearly extends much farther from the grip (e.g. sword blade, dagger, spear),
+    // that long business end ALWAYS wins (even if a crossguard sits near the handle end!).
+    if (negReach > posReach * 1.4) return axis.clone().negate();
+    if (posReach > negReach * 1.4) return axis.clone();
+
+    // When reach is comparable on both sides (e.g. mid-haft grip on a 2H axe/hammer/pickaxe),
+    // the wider/heavier end is unmistakably the iron head/blade vs the slender wooden butt!
+    const span = Math.max(0.05, maxT - minT);
+    const endCutoff = span * 0.22;
+    let negEndMaxR = 0;
+    let posEndMaxR = 0;
+    for (let i = 0; i < nAll; i++) {
+      const dx = allVerts[i * 3] - center.x;
+      const dy = allVerts[i * 3 + 1] - center.y;
+      const dz = allVerts[i * 3 + 2] - center.z;
+      const t = dx * axis.x + dy * axis.y + dz * axis.z;
+      const px = dx - t * axis.x;
+      const py = dy - t * axis.y;
+      const pz = dz - t * axis.z;
+      const r = Math.hypot(px, py, pz);
+      if (t <= minT + endCutoff && r > negEndMaxR) negEndMaxR = r;
+      if (t >= maxT - endCutoff && r > posEndMaxR) posEndMaxR = r;
+    }
+    if (!isFirearmRecipe && negEndMaxR > 0.035 && negEndMaxR > posEndMaxR * 1.45) {
+      return axis.clone().negate();
+    }
+    if (!isFirearmRecipe && posEndMaxR > 0.035 && posEndMaxR > negEndMaxR * 1.45) {
+      return axis.clone();
+    }
     if (negReach > posReach * 1.15 || (Math.abs(negReach - posReach) <= 0.03 && negMass > posMass * 1.15)) {
       return axis.clone().negate();
     }
@@ -738,6 +795,7 @@ export function detectWeaponHandle(
 
     // Check overall weapon asymmetry perpendicular to axis to orient forwardAxis (axe head / pistol barrel / blade edge)
     let sumU = 0, sumW = 0, sumU2 = 0, sumW2 = 0, sumUW = 0;
+    let nFwd = 0;
     let bandCount = 0;
     const bandU: number[] = [];
     const bandW: number[] = [];
@@ -751,6 +809,7 @@ export function detectWeaponHandle(
       if (t > halfLen * 0.5) {
         sumU += pu; sumW += pw;
         sumU2 += pu * pu; sumW2 += pw * pw; sumUW += pu * pw;
+        nFwd++;
       }
       if (Math.abs(t) <= halfLen) {
         bandU.push(pu);
@@ -762,8 +821,8 @@ export function detectWeaponHandle(
     // Forward axis: if weapon has a strong off-axis protrusion (pistol barrel, axe head), point toward it;
     // otherwise pick the wider blade plane axis.
     let fwd = u.clone();
-    const meanU = sumU / Math.max(1, nAll);
-    const meanW = sumW / Math.max(1, nAll);
+    const meanU = sumU / Math.max(1, nFwd);
+    const meanW = sumW / Math.max(1, nFwd);
     const offsetLen = Math.hypot(meanU, meanW);
     if (offsetLen > 0.015) {
       fwd = u.clone().multiplyScalar(meanU / offsetLen).addScaledVector(w, meanW / offsetLen).normalize();
@@ -819,8 +878,15 @@ export function detectWeaponHandle(
     buttOffsetM = handleLen * 0.5;
     measureBand(handleCenter, handleAxis, handleLen * 0.42);
   } else {
-    // Priority 2: Named handle sub-mesh
-    const namedHit = geom.namedMeshes.find((m) => HANDLE_NAME_RE.test(m.name) && m.vertices.length >= 18);
+    // Priority 2: Named handle sub-mesh (skip for longarms where whole stock/body may be one mesh;
+    // prefer explicit grip/hilt/handle wrap over full-length shaft/haft when both exist)
+    const namedCandidates = isFirearmRecipe
+      ? []
+      : geom.namedMeshes.filter(
+          (m) => HANDLE_NAME_RE.test(m.name) && !HANDLE_NAME_EXCLUDE_RE.test(m.name) && m.vertices.length >= 18,
+        );
+    const namedHit =
+      namedCandidates.find((m) => /(?:grip|hilt|handle)/i.test(m.name)) ?? namedCandidates[0];
     if (namedHit) {
       source = 'named-node';
       confidence = 0.94;
@@ -828,7 +894,6 @@ export function detectWeaponHandle(
       const subPca = computePca(namedHit.vertices);
       handleCenter = subPca.mean.clone();
       handleAxis = overrideAxis ? overrideAxis.clone() : orientBusinessEnd(handleCenter, subPca.axes[0]);
-      handleLen = Math.max(0.08, Math.min(0.45, subPca.extents[0]));
       // Measure exact bounds of named handle along handleAxis
       let hMin = Infinity, hMax = -Infinity;
       for (let i = 0; i < namedHit.vertices.length / 3; i++) {
@@ -839,9 +904,58 @@ export function detectWeaponHandle(
         if (t < hMin) hMin = t;
         if (t > hMax) hMax = t;
       }
-      guardOffsetM = Math.max(0.04, hMax);
-      buttOffsetM = Math.max(0.04, -hMin);
-      measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.45, 0.07));
+      const rawSpan = Math.max(0.08, hMax - hMin);
+      handleLen = Math.max(0.08, Math.min(0.65, rawSpan));
+      // For long 2H hafts/shafts (> 34 cm, e.g. felling_axe_haft, spear_shaft), seat the primary hand
+      // cleanly on the ergonomic wooden grip station away from any heavy blade/head and leaving room
+      // for the off-hand rather than sitting at raw vertex centroid!
+      if (rawSpan > 0.34) {
+        const usableSpan = rawSpan;
+        // Detect where a wider steel head/blade begins along +handleAxis using all weapon vertices
+        let headStart = hMax;
+        const haftMeanR = Math.max(0.012, (subPca.extents[1] + subPca.extents[2]) * 0.25);
+        for (let i = 0; i < nAll; i++) {
+          const dx = allVerts[i * 3] - handleCenter.x;
+          const dy = allVerts[i * 3 + 1] - handleCenter.y;
+          const dz = allVerts[i * 3 + 2] - handleCenter.z;
+          const t = dx * handleAxis.x + dy * handleAxis.y + dz * handleAxis.z;
+          if (t < hMin + usableSpan * 0.55) continue;
+          const px = dx - t * handleAxis.x;
+          const py = dy - t * handleAxis.y;
+          const pz = dz - t * handleAxis.z;
+          if (Math.hypot(px, py, pz) > haftMeanR * 2.1 && t < headStart) {
+            headStart = t;
+          }
+        }
+        const safeUpper = Math.max(hMin + 0.14, headStart - 0.12);
+        const targetFrac = options.recipe === 'staff' ? 0.36 : 0.56;
+        const targetT = Math.min(safeUpper, hMin + usableSpan * targetFrac);
+        // Compute exact slice centroid on namedHit within +-5 cm of targetT (tracks curved hafts)
+        let sx = 0, sy = 0, sz = 0, sc = 0;
+        for (let i = 0; i < namedHit.vertices.length / 3; i++) {
+          const vx = namedHit.vertices[i * 3], vy = namedHit.vertices[i * 3 + 1], vz = namedHit.vertices[i * 3 + 2];
+          const t =
+            (vx - handleCenter.x) * handleAxis.x +
+            (vy - handleCenter.y) * handleAxis.y +
+            (vz - handleCenter.z) * handleAxis.z;
+          if (Math.abs(t - targetT) <= 0.05) {
+            sx += vx; sy += vy; sz += vz; sc++;
+          }
+        }
+        const origCenter = handleCenter.clone();
+        if (sc >= 4) {
+          handleCenter.set(sx / sc, sy / sc, sz / sc);
+        } else {
+          handleCenter.addScaledVector(handleAxis, targetT);
+        }
+        const shift = handleCenter.clone().sub(origCenter).dot(handleAxis);
+        guardOffsetM = Math.max(0.05, headStart - shift);
+        buttOffsetM = Math.max(0.05, shift - hMin);
+      } else {
+        guardOffsetM = Math.max(0.04, hMax);
+        buttOffsetM = Math.max(0.04, -hMin);
+      }
+      measureBand(handleCenter, handleAxis, Math.min(handleLen * 0.45, 0.065));
     } else {
       // Priority 3: Unlabelled weapon — slice along overrideAxis/overrideMuzzleAxis or primary PCA axis to locate the grip band!
       let u0 = overrideAxis
@@ -930,14 +1044,81 @@ export function detectWeaponHandle(
         detectedBarrelAxis = u0.clone().normalize();
       }
 
-      // Firearm pistol-grip detector: scan below the receiver/barrel baseline in the rear grip
-      // corridor for a distinct downward protrusion (pistol grip), separating it cleanly from any
-      // forward magazine well so rifles, carbines, SMGs, pistols, and pistol-grip shotguns seat
-      // squarely around the actual pistol grip instead of grabbing the receiver body!
+      // Firearm silhouette-driven upRef detector:
+      // - For horizontal glTF firearms (|u0.y| < 0.55), standard glTF +Y is always weapon-up!
+      // - For vertical-exported firearms (|u0.y| >= 0.55, e.g. 19th-century rifles standing upright
+      //   along +Y), find the perpendicular symmetry plane (height > width) and compare per-bin
+      //   vertical midpoints of the forward barrel (60%..95%) vs rear buttstock (0%..25%) —
+      //   completely invariant to vertex density! Buttstock drop ALWAYS hangs below the barrel line.
       let foundPistolGrip = false;
-      const upRef = new Vector3(0, 1, 0).addScaledVector(u0, -u0.y);
+      let upRef = new Vector3(0, 1, 0).addScaledVector(u0, -u0.y);
       if (upRef.lengthSq() < 1e-6) upRef.set(0, 0, 1).addScaledVector(u0, -u0.z);
       upRef.normalize();
+
+      if (isFirearmRecipe) {
+        if (Math.abs(u0.y) < 0.55) {
+          // Horizontal glTF weapon: keep canonical +Y orthogonalized to barrel axis u0
+          upRef.set(0, 1, 0).addScaledVector(u0, -u0.y).normalize();
+        } else {
+          const p1 = upRef.clone();
+          const p2 = new Vector3().crossVectors(u0, p1).normalize();
+          let s11 = 0, s22 = 0, s12 = 0;
+          let m1 = 0, m2 = 0;
+          for (let i = 0; i < nAll; i++) {
+            const dx = allVerts[i * 3] - fullPca.mean.x;
+            const dy = allVerts[i * 3 + 1] - fullPca.mean.y;
+            const dz = allVerts[i * 3 + 2] - fullPca.mean.z;
+            const v1 = dx * p1.x + dy * p1.y + dz * p1.z;
+            const v2 = dx * p2.x + dy * p2.y + dz * p2.z;
+            m1 += v1; m2 += v2;
+          }
+          m1 /= Math.max(1, nAll);
+          m2 /= Math.max(1, nAll);
+          for (let i = 0; i < nAll; i++) {
+            const dx = allVerts[i * 3] - fullPca.mean.x;
+            const dy = allVerts[i * 3 + 1] - fullPca.mean.y;
+            const dz = allVerts[i * 3 + 2] - fullPca.mean.z;
+            const v1 = dx * p1.x + dy * p1.y + dz * p1.z - m1;
+            const v2 = dx * p2.x + dy * p2.y + dz * p2.z - m2;
+            s11 += v1 * v1; s22 += v2 * v2; s12 += v1 * v2;
+          }
+          const theta = 0.5 * Math.atan2(2 * s12, s11 - s22);
+          const candH = p1.clone().multiplyScalar(Math.cos(theta)).addScaledVector(p2, Math.sin(theta)).normalize();
+          // Density-invariant per-bin midpoint height along candH: compare forward barrel (60%..95%)
+          // vs rear buttstock drop (0%..25%) so dense lock/hammer vertices never skew the sign!
+          const uBins = 24;
+          const uMinH = new Float32Array(uBins).fill(Infinity);
+          const uMaxH = new Float32Array(uBins).fill(-Infinity);
+          const uCnt = new Int32Array(uBins);
+          for (let i = 0; i < nAll; i++) {
+            const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+            const t = (vx - fullPca.mean.x) * u0.x + (vy - fullPca.mean.y) * u0.y + (vz - fullPca.mean.z) * u0.z;
+            const b = Math.min(uBins - 1, Math.max(0, Math.floor(((t - minT) / totalLen) * uBins)));
+            const h = (vx - fullPca.mean.x) * candH.x + (vy - fullPca.mean.y) * candH.y + (vz - fullPca.mean.z) * candH.z;
+            if (h < uMinH[b]!) uMinH[b] = h;
+            if (h > uMaxH[b]!) uMaxH[b] = h;
+            uCnt[b]++;
+          }
+          let fwdSum = 0, fwdBins = 0, buttSum = 0, buttBins = 0;
+          for (let b = 0; b < uBins; b++) {
+            if (uCnt[b]! === 0) continue;
+            const midH = (uMinH[b]! + uMaxH[b]!) * 0.5;
+            const frac = (b + 0.5) / uBins;
+            if (frac >= 0.60 && frac <= 0.96) {
+              fwdSum += midH; fwdBins++;
+            } else if (frac >= 0.0 && frac <= 0.26) {
+              buttSum += midH; buttBins++;
+            }
+          }
+          const fwdMid = fwdBins > 0 ? fwdSum / fwdBins : 0;
+          const buttMid = buttBins > 0 ? buttSum / buttBins : 0;
+          if (fwdMid < buttMid - 0.003) {
+            candH.negate();
+          }
+          upRef.copy(candH);
+        }
+        detectedUpRef = upRef.clone().normalize();
+      }
       const sideRef = new Vector3().crossVectors(upRef, u0).normalize();
 
       if (isFirearmRecipe && !overrideAxis) {
@@ -964,12 +1145,15 @@ export function detectWeaponHandle(
           bodyMinYs.sort((a, b) => a - b);
           const yRecLow = bodyMinYs[Math.floor(bodyMinYs.length * 0.50)];
 
-          // Locate contiguous downward protrusions below yRecLow - 3.5 cm in the grip corridor
-          // (pistols: 0%..65%; rifles/shotguns: 10%..62% from butt)
-          const minFrac = isLongarmRecipe ? 0.10 : 0.0;
+          // Locate contiguous downward protrusions below yRecLow - 3.5 cm in the grip corridor.
+          // Scan from bin 0 on longarms too so a curved/dropped buttstock starting at the butt pad
+          // is recognized as a buttstock cluster (cl.start <= 18%) and skipped rather than falsely
+          // triggering pistol-grip detection on straight-stock rifles/shotguns!
+          const minFrac = 0.0;
           const maxFrac = isLongarmRecipe ? 0.62 : 0.68;
           const bLo = Math.max(0, Math.floor(gBins * minFrac));
           const bHi = Math.min(gBins - 1, Math.ceil(gBins * maxFrac));
+          const buttCutBin = isLongarmRecipe ? Math.floor(gBins * 0.18) : -1;
           const clusters: Array<{ start: number; end: number }> = [];
           let curStart = -1;
           for (let b = bLo; b <= bHi; b++) {
@@ -986,8 +1170,10 @@ export function detectWeaponHandle(
           }
           if (curStart >= 0) clusters.push({ start: curStart, end: bHi });
 
-          // Pick the rear-most valid downward protrusion (pistol grip sits behind any forward magazine!)
+          // Pick the rear-most valid downward protrusion behind any forward magazine, skipping
+          // any continuous buttstock drop attached to the rear butt pad (cl.start <= buttCutBin)!
           for (const cl of clusters) {
+            if (isLongarmRecipe && cl.start <= buttCutBin) continue;
             const t0 = minT + cl.start * gBinSize - 0.012;
             const t1 = minT + (cl.end + 1) * gBinSize + 0.012;
             const gripVerts: number[] = [];
@@ -1186,8 +1372,8 @@ export function detectWeaponHandle(
   }
 
   let aimUp = isFirearmRecipe
-    ? new Vector3(0, 1, 0)
-    : forwardAxis.clone();
+    ? (detectedUpRef ? detectedUpRef.clone() : new Vector3(0, 1, 0))
+    : forwardAxis.clone().negate();
   aimUp.addScaledVector(aimAxis, -aimUp.dot(aimAxis));
   if (aimUp.lengthSq() < 1e-6) {
     const fb = Math.abs(aimAxis.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
@@ -1195,7 +1381,7 @@ export function detectWeaponHandle(
   }
   aimUp.normalize();
 
-  // Compute weapon overall length, farthest tip/muzzle along aimAxis (or handleAxis), and suggested off-hand socket
+  // Compute weapon overall length, farthest tip/muzzle along aimAxis (or handleAxis), and mesh-driven off-hand grip
   const tipSearchAxis = isFirearmRecipe ? aimAxis : handleAxis;
   let minProj = Infinity, maxProj = -Infinity;
   let tipPt = handleCenter.clone().addScaledVector(tipSearchAxis, 0.4);
@@ -1213,22 +1399,160 @@ export function detectWeaponHandle(
   }
   const overallLengthM = Math.max(0.1, maxProj - minProj);
   const recipe = options.recipe;
-  let offHandLocal: Vector3;
-  if (recipe === 'rifle' || recipe === 'longarm') {
-    offHandLocal = handleCenter.clone().addScaledVector(aimAxis, Math.min(0.32, overallLengthM * 0.34));
-  } else if (recipe === 'pistol' || recipe === 'pistol-fire') {
-    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, -0.02).addScaledVector(aimAxis, 0.035);
-  } else {
-    // Two-handed melee / polearm: place support socket along the lower handle or lower shaft
-    const offDist = buttOffsetM > 0.14 ? -0.11 : Math.max(-buttOffsetM * 0.7, -0.12);
-    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, offDist);
-  }
-
   const r3 = (v: Vector3): [number, number, number] => [
     Math.round(v.x * 10000) / 10000,
     Math.round(v.y * 10000) / 10000,
     Math.round(v.z * 10000) / 10000,
   ];
+  const r2 = (n: number): number => Math.round(n * 100) / 100;
+
+  let offHandLocal: Vector3;
+  let offHandGrip: WeaponOffHandGrip;
+  if (recipe === 'rifle' || recipe === 'longarm') {
+    // Mesh-scanning forend / pump / forestock detector:
+    // Scan forward along aimAxis ahead of the receiver/breech/hammers (24..41 cm ahead of grip),
+    // skip tall downward magazines & upright hammer/lockplate zones, prefer sturdy forend/pump
+    // thickness over bare barrel tips, and measure the exact underside contact surface!
+    const sideAxis = new Vector3().crossVectors(aimUp, aimAxis).normalize();
+    const dMin = Math.min(0.24, Math.max(0.14, maxProj * 0.36));
+    const dMax = Math.max(dMin + 0.05, Math.min(0.41, maxProj - 0.09));
+    let bestScore = -Infinity;
+    let bestCenter = handleCenter.clone().addScaledVector(aimAxis, Math.min(0.34, overallLengthM * 0.36));
+    let bestSurface = bestCenter.clone();
+    let bestHalfW = 0.022;
+    let bestHalfH = 0.025;
+
+    for (let d = dMin; d <= dMax + 1e-4; d += 0.015) {
+      let minS = Infinity, maxS = -Infinity, minY = Infinity, maxY = -Infinity;
+      let sumS = 0, cnt = 0;
+      const ys: number[] = [];
+      for (let i = 0; i < nAll; i++) {
+        const dx = allVerts[i * 3] - handleCenter.x;
+        const dy = allVerts[i * 3 + 1] - handleCenter.y;
+        const dz = allVerts[i * 3 + 2] - handleCenter.z;
+        const t = dx * aimAxis.x + dy * aimAxis.y + dz * aimAxis.z;
+        if (Math.abs(t - d) > 0.032) continue;
+        const s = dx * sideAxis.x + dy * sideAxis.y + dz * sideAxis.z;
+        const y = dx * aimUp.x + dy * aimUp.y + dz * aimUp.z;
+        if (s < minS) minS = s;
+        if (s > maxS) maxS = s;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        sumS += s;
+        ys.push(y);
+        cnt++;
+      }
+      if (cnt < 6) continue;
+      ys.sort((a, b) => a - b);
+      // Use 5th..95th percentile Y so stray front-sight posts or sling swivels don't skew underside
+      const pLo = ys[Math.floor(ys.length * 0.05)]!;
+      const pHi = ys[Math.min(ys.length - 1, Math.floor(ys.length * 0.95))]!;
+      const width = maxS - minS;
+      const height = pHi - pLo;
+      const meanS = sumS / cnt;
+      // Score: strongly avoid tall magazines (height > 13.5 cm) while allowing barrel+pump stacks,
+      // prefer sturdy forend/pump width (2.8..7.2 cm) over skinny bare barrels (< 2.0 cm),
+      // and target the natural support-hand sweet spot ~34..37 cm ahead of the trigger grip!
+      const tallPenalty = height > 0.135 ? -(height - 0.135) * 140 : 0;
+      const thinPenalty = width < 0.020 ? -(0.020 - width) * 70 : 0;
+      const thickBonus = Math.min(width, 0.068) * 14;
+      const reachPref = -Math.abs(d - 0.355) * 9.0;
+      const score = thickBonus + reachPref + tallPenalty + thinPenalty;
+      if (score > bestScore) {
+        bestScore = score;
+        const midY = (pLo + pHi) * 0.5;
+        bestCenter = handleCenter
+          .clone()
+          .addScaledVector(aimAxis, d)
+          .addScaledVector(sideAxis, meanS)
+          .addScaledVector(aimUp, midY);
+        bestSurface = handleCenter
+          .clone()
+          .addScaledVector(aimAxis, d)
+          .addScaledVector(sideAxis, meanS)
+          .addScaledVector(aimUp, pLo);
+        bestHalfW = Math.max(0.010, Math.min(0.048, width * 0.5));
+        bestHalfH = Math.max(0.010, Math.min(0.060, height * 0.5));
+      }
+    }
+    offHandLocal = bestCenter;
+    // Calibrate cradling finger wrap to measured forend width: wider pumps/handguards need softer
+    // curl so fingertips cup the far wall without piercing inside the mesh!
+    const widthNorm = Math.max(0, Math.min(1, (bestHalfW - 0.014) / 0.022));
+    offHandGrip = {
+      mode: 'cradle',
+      center: r3(bestCenter),
+      surfacePoint: r3(bestSurface),
+      axis: r3(aimAxis),
+      normal: r3(aimUp.clone().negate()),
+      halfWidthM: Math.round(bestHalfW * 10000) / 10000,
+      halfHeightM: Math.round(bestHalfH * 10000) / 10000,
+      fingerControls: {
+        curl: r2(0.70 - widthNorm * 0.14),
+        thumb: r2(0.50 - widthNorm * 0.12),
+        spread: r2(-0.24 + widthNorm * 0.05),
+      },
+    };
+  } else if (recipe === 'pistol' || recipe === 'pistol-fire') {
+    offHandLocal = handleCenter.clone().addScaledVector(handleAxis, -0.02).addScaledVector(aimAxis, 0.035);
+    offHandGrip = {
+      mode: 'cup',
+      center: r3(offHandLocal),
+      surfacePoint: r3(offHandLocal),
+      axis: r3(handleAxis),
+      normal: r3(forwardAxis),
+      halfWidthM: Math.round(rx * 10000) / 10000,
+      halfHeightM: Math.round(ry * 10000) / 10000,
+      fingerControls: { curl: 0.78, thumb: 0.62, spread: -0.22 },
+    };
+  } else {
+    // Two-handed melee / polearm / axe: pick ergonomic support station cleanly inside haft bounds
+    // and measure exact slice centroid + radius (tracks curved axe hafts!)
+    const offDist =
+      buttOffsetM >= 0.20
+        ? -Math.min(0.24, buttOffsetM - 0.055)
+        : guardOffsetM >= 0.26
+          ? Math.min(0.30, guardOffsetM - 0.09)
+          : Math.max(-buttOffsetM * 0.65, -0.12);
+    const sideAxis = new Vector3().crossVectors(handleAxis, forwardAxis).normalize();
+    let sx = 0, sy = 0, sz = 0, sc = 0;
+    let minS = Infinity, maxS = -Infinity, minF = Infinity, maxF = -Infinity;
+    for (let i = 0; i < nAll; i++) {
+      const vx = allVerts[i * 3], vy = allVerts[i * 3 + 1], vz = allVerts[i * 3 + 2];
+      const dx = vx - handleCenter.x, dy = vy - handleCenter.y, dz = vz - handleCenter.z;
+      const t = dx * handleAxis.x + dy * handleAxis.y + dz * handleAxis.z;
+      if (Math.abs(t - offDist) > 0.038) continue;
+      sx += vx; sy += vy; sz += vz; sc++;
+      const s = dx * sideAxis.x + dy * sideAxis.y + dz * sideAxis.z;
+      const f = dx * forwardAxis.x + dy * forwardAxis.y + dz * forwardAxis.z;
+      if (s < minS) minS = s;
+      if (s > maxS) maxS = s;
+      if (f < minF) minF = f;
+      if (f > maxF) maxF = f;
+    }
+    const offCenter = sc >= 4
+      ? new Vector3(sx / sc, sy / sc, sz / sc)
+      : handleCenter.clone().addScaledVector(handleAxis, offDist);
+    const halfW = sc >= 4 ? Math.max(0.008, Math.min(0.040, (maxS - minS) * 0.5)) : rx;
+    const halfH = sc >= 4 ? Math.max(0.008, Math.min(0.040, (maxF - minF) * 0.5)) : ry;
+    const avgR = (halfW + halfH) * 0.5;
+    const rNorm = Math.max(0, Math.min(1, (avgR - 0.012) / 0.020));
+    offHandLocal = offCenter;
+    offHandGrip = {
+      mode: 'wrap',
+      center: r3(offCenter),
+      surfacePoint: r3(offCenter),
+      axis: r3(handleAxis),
+      normal: r3(forwardAxis),
+      halfWidthM: Math.round(halfW * 10000) / 10000,
+      halfHeightM: Math.round(halfH * 10000) / 10000,
+      fingerControls: {
+        curl: r2(0.88 - rNorm * 0.16),
+        thumb: r2(0.76 - rNorm * 0.12),
+        spread: -0.26,
+      },
+    };
+  }
 
   return {
     source,
@@ -1246,6 +1570,7 @@ export function detectWeaponHandle(
     overallLengthM: Math.round(overallLengthM * 1000) / 1000,
     tipLocal: r3(tipPt),
     offHandLocal: r3(offHandLocal),
+    offHandGrip,
     matchedNodeName,
     ...(hasPistolGrip ? { hasPistolGrip: true } : {}),
   };
@@ -1863,9 +2188,13 @@ export function autoSeatWeaponInPalm(
     // Clamp so handle center stays within reasonable reach of palm
     axisSlide = Math.max(-handle.lengthM * 0.48, Math.min(handle.lengthM * 0.48, axisSlide));
   } else if (stopRule === 'butt') {
-    // Place lower (pinky/ulnar) side of palm ~8mm above the butt/pommel
-    axisSlide += buttDist - (palmHalfW + 0.008);
-    axisSlide = Math.max(-handle.lengthM * 0.45, Math.min(handle.lengthM * 0.45, axisSlide));
+    // On short 1H hafts (hatchet/club), place ulnar palm ~8mm above the butt; on long 2H hafts
+    // (> 34 cm, e.g. felling axe / pickaxe), preserve the ergonomic upper-mid primary grip station
+    // so the lower wooden haft remains open for the off-hand!
+    if (handle.lengthM <= 0.34) {
+      axisSlide += buttDist - (palmHalfW + 0.008);
+      axisSlide = Math.max(-handle.lengthM * 0.45, Math.min(handle.lengthM * 0.45, axisSlide));
+    }
   } else if (stopRule === 'trigger') {
     // Seat high under the pistol tang (near top of grip)
     axisSlide += (palmHalfW * 0.72) - guardDist * 0.85;

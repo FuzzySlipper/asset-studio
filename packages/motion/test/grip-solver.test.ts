@@ -421,4 +421,49 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
     expect(rigidSolved.score).toBeGreaterThanOrEqual(75);
     expect(Object.keys(rigidSolved.handPose.boneQuaternions)).toEqual([]);
   });
+
+  it('orients vertical straight-stock firearms right-side up with underside cradle offHandGrip and detects 2H axe hafts', () => {
+    // 1. Vertical-exported straight-stock rifle (+Y barrel, -Z dropped buttstock, +Z top of barrel)
+    const musket = new THREE.Group();
+    const butt = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.24, 0.11, 1, 8, 1));
+    butt.position.set(0, -0.20, -0.055);
+    const wrist = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.14, 0.038, 1, 4, 1));
+    wrist.position.set(0, -0.02, 0.0);
+    const forend = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.42, 0.052, 1, 10, 1));
+    forend.position.set(0, 0.26, 0.028);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.85, 10));
+    barrel.position.set(0, 0.46, 0.045);
+    musket.add(butt, wrist, forend, barrel);
+
+    const detRifle = detectWeaponHandle(musket, { recipe: 'longarm' });
+    expect(detRifle.aimAxis?.[1]).toBeGreaterThan(0.95);
+    // Density-invariant per-bin butt-vs-barrel silhouette MUST resolve +Z as weapon-up (never flipped -Z!)
+    expect(detRifle.aimUp?.[2]).toBeGreaterThan(0.85);
+    // Dropped straight buttstock must NOT falsely trigger pistol-grip detection
+    expect(detRifle.hasPistolGrip).toBeUndefined();
+    // Mesh-scanned offHandGrip must cradle the underside of the forend ahead of the stock wrist
+    expect(detRifle.offHandGrip?.mode).toBe('cradle');
+    expect(detRifle.offHandGrip!.center[1]).toBeGreaterThan(detRifle.center[1] + 0.18);
+    expect(detRifle.offHandGrip!.normal[2]).toBeLessThan(-0.8);
+
+    // 2. Two-handed felling axe with named `felling_axe_haft` + wide iron head at +Y
+    const axe = new THREE.Group();
+    const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.016, 0.78, 10));
+    haft.name = 'felling_axe_haft';
+    haft.position.set(0, 0.17, 0);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.14, 0.18));
+    head.name = 'felling_axe_head';
+    head.position.set(0, 0.54, 0.055);
+    axe.add(haft, head);
+
+    const detAxe = detectWeaponHandle(axe, { recipe: 'axe' });
+    expect(detAxe.source).toBe('named-node');
+    expect(detAxe.matchedNodeName).toBe('felling_axe_haft');
+    // +axis points toward the iron axe head (+Y), and aimUp points away from the forward blade edge (-Z)
+    expect(detAxe.axis[1]).toBeGreaterThan(0.95);
+    expect(detAxe.aimUp?.[2]).toBeLessThan(-0.8);
+    // Off-hand wrap sits cleanly below the upper-mid primary grip station on the wooden haft
+    expect(detAxe.offHandGrip?.mode).toBe('wrap');
+    expect(detAxe.offHandGrip!.center[1]).toBeLessThan(detAxe.center[1] - 0.15);
+  });
 });

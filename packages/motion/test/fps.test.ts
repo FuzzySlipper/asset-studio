@@ -40,6 +40,7 @@ import {
   parseAxisShorthand,
   parseSocketDocument,
   phaseWarpedDuration,
+  postSolveTargetGlbOffHandLock,
   resolveFpsEyePositionFromBase,
   resolvePreviewViews,
   runMotion,
@@ -623,6 +624,86 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(fireSpec.anchor).toBe('./fps_rifle_ready.pose.json');
       expect(fireSpec.cameraImpulses?.length).toBeGreaterThan(0);
       expect(fireSpec.marks?.strike).toBeCloseTo(0.045, 3);
+    });
+
+    it('locks off-hand onto weapon forend with exact 2-bone IK on wide-shouldered Mixamo target skeletons', () => {
+      // Build a wide-shouldered (0.52m span) Mixamo-like upper-body skeleton (GLTF-sanitized names)
+      const root = new THREE.Group();
+      const spine = new THREE.Bone();
+      spine.name = 'mixamorigSpine2';
+      spine.position.set(0, 1.4, 0);
+      root.add(spine);
+
+      const rArm = new THREE.Bone();
+      rArm.name = 'mixamorigRightArm';
+      rArm.position.set(-0.26, 0.12, 0);
+      const rFore = new THREE.Bone();
+      rFore.name = 'mixamorigRightForeArm';
+      rFore.position.set(-0.34, 0, 0);
+      const rHand = new THREE.Bone();
+      rHand.name = 'mixamorigRightHand';
+      rHand.position.set(-0.32, 0, 0);
+      spine.add(rArm);
+      rArm.add(rFore);
+      rFore.add(rHand);
+
+      const lArm = new THREE.Bone();
+      lArm.name = 'mixamorigLeftArm';
+      lArm.position.set(0.26, 0.12, 0);
+      const lFore = new THREE.Bone();
+      lFore.name = 'mixamorigLeftForeArm';
+      lFore.position.set(0.34, 0, 0);
+      const lHand = new THREE.Bone();
+      lHand.name = 'mixamorigLeftHand';
+      lHand.position.set(0.32, 0, 0);
+      spine.add(lArm);
+      lArm.add(lFore);
+      lFore.add(lHand);
+      root.updateMatrixWorld(true);
+
+      // Pose right arm shouldered holding a carbine across the chest; leave left arm drifting wide out to +X!
+      const qRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 0.36, 0.35));
+      const qRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 0.56, 0));
+      const qRightHand = qRightUpper.clone().multiply(qRightFore).invert().multiply(
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.22, 0)),
+      );
+      const qLeftDrift = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.PI * 0.15, 0));
+      const times = new Float32Array([0, 0.5]);
+      const trackFor = (name: string, q: THREE.Quaternion) =>
+        new THREE.QuaternionKeyframeTrack(`${name}.quaternion`, times, new Float32Array([q.x, q.y, q.z, q.w, q.x, q.y, q.z, q.w]));
+      const clip = new THREE.AnimationClip('WideBotTest', 0.5, [
+        trackFor('mixamorigRightArm', qRightUpper),
+        trackFor('mixamorigRightForeArm', qRightFore),
+        trackFor('mixamorigRightHand', qRightHand),
+        trackFor('mixamorigLeftArm', qLeftDrift),
+        trackFor('mixamorigLeftForeArm', new THREE.Quaternion()),
+        trackFor('mixamorigLeftHand', new THREE.Quaternion()),
+      ]);
+
+      const spec = buildFpsStarterTemplate('fps_rifle_idle', { inlineAnchor: true });
+      const res = postSolveTargetGlbOffHandLock(clip, root, {
+        spec,
+        socket: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+        side: 'R',
+        offHandGrip: {
+          mode: 'cradle',
+          center: [0, 0.03, 0.22],
+          surfacePoint: [0, 0.0, 0.22],
+          axis: [0, 0, 1],
+          normal: [0, -1, 0],
+          halfWidthM: 0.028,
+          halfHeightM: 0.030,
+        },
+        aimFrame: defaultWeaponAimFrame('rifle', 0.7),
+      });
+      expect(res.framesSolved).toBe(2);
+      expect(res.maxErrorMm).toBeLessThan(5);
+      expect(resolvePreviewViews(['2h-proof']).map((v) => v.label)).toEqual([
+        'fps',
+        'three-quarter-left',
+        'three-quarter-right',
+        'top',
+      ]);
     });
     });
   });
