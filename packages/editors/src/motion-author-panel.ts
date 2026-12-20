@@ -11,12 +11,14 @@ import {
   compileMotion,
   createCollisionChecker,
   evaluateMotionAt,
+  evaluateWeaponIkAt,
   extractMotionSpecFromClip,
   MOTION_SPEC_SCHEMA,
   renderMotionPreviewSheet,
   resolvePreviewViews,
   runMotion,
   slugify,
+  solveWeaponInCameraSpace,
   type ClampReport,
   type ControlDef,
   type ControlRig,
@@ -26,8 +28,15 @@ import {
   type MotionReport,
   type MotionSpec,
   type PrimitiveLayer,
+  type SolveWeaponCameraSpaceOptions,
   type TrackLayer,
 } from '@asset-studio/motion';
+
+export interface MotionAuthorWeaponIkProvider {
+  getOptions: () => Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> | null;
+  onPartPhases?: (phases: Record<string, number>) => void;
+  onOffHandStatus?: (status: { slipMm?: number; clamped?: string[] } | null) => void;
+}
 
 export interface MotionAuthorSavePayload {
   id: string;
@@ -139,6 +148,8 @@ export class MotionAuthorPanel {
   private ghostMixer: THREE.AnimationMixer | null = null;
   private ghostMat: THREE.MeshStandardMaterial | null = null;
   private phaseStepper: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null = null;
+  private weaponIkProvider: MotionAuthorWeaponIkProvider | null = null;
+  private ikWarmStart: ControlValues | undefined = undefined;
 
   constructor(host: MotionAuthorHost) {
     this.host = host;
@@ -146,6 +157,19 @@ export class MotionAuthorPanel {
 
   public setPhaseStepper(fn: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null): void {
     this.phaseStepper = fn;
+  }
+
+  public setWeaponIkProvider(provider: MotionAuthorWeaponIkProvider | null): void {
+    this.weaponIkProvider = provider;
+    this.ikWarmStart = undefined;
+  }
+
+  public reapplyCurrentPose(): void {
+    this.ikWarmStart = undefined;
+    if (this.rig) {
+      this.revalidate();
+      this.applyAt(this.currentTime);
+    }
   }
 
   public getSpec(): MotionSpec {
@@ -414,21 +438,52 @@ export class MotionAuthorPanel {
 
   private revalidate(): void {
     if (!this.rig) return;
-    const { report } = runMotion(this.spec, this.rig, { diagnostics: false });
+    const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
+    const { report } = runMotion(this.spec, this.rig, { diagnostics: false, weaponIk });
     this.lastReport = report;
   }
 
   private applyAt(t: number): void {
     if (!this.rig) return;
     const compiled = compileMotion(this.spec, this.rig);
+    const clampedT = Math.min(Math.max(t, 0), compiled.duration);
     const base = compiled.errors.length
       ? this.rig.stance(typeof this.spec.stance === 'string' ? this.spec.stance : 'relaxed')
-      : evaluateMotionAt(compiled, Math.min(Math.max(t, 0), compiled.duration));
+      : evaluateMotionAt(compiled, clampedT);
     const merged: ControlValues = { ...base };
+
+    // Live 6-DOF weaponIk & articulated moving-part playback + real-time 2H off-hand slip telemetry
+    if (!compiled.errors.length && compiled.weaponIkChannels.length > 0) {
+      const wTargets = evaluateWeaponIkAt(compiled, clampedT);
+      const ikOpts = this.weaponIkProvider?.getOptions() ?? {};
+      let slipStatus: { slipMm?: number; clamped?: string[] } | null = null;
+      const mergedPhases: Record<string, number> = {};
+      for (const side of ['R', 'L'] as const) {
+        const wt = wTargets[side];
+        if (!wt) continue;
+        const solved = solveWeaponInCameraSpace(this.rig, wt, merged, {
+          ...ikOpts,
+          warmStart: this.ikWarmStart,
+        });
+        Object.assign(merged, solved.controls);
+        if (wt.partPhases) Object.assign(mergedPhases, wt.partPhases);
+        if (solved.offHandPosErrorMm !== undefined) {
+          slipStatus = { slipMm: solved.offHandPosErrorMm, clamped: solved.offHandClampedControls };
+        }
+      }
+      this.weaponIkProvider?.onPartPhases?.(mergedPhases);
+      this.weaponIkProvider?.onOffHandStatus?.(slipStatus);
+    } else {
+      this.weaponIkProvider?.onOffHandStatus?.(null);
+    }
+
     for (const id of this.dirty) {
       if (id in this.livePose) merged[id] = this.livePose[id];
     }
     const { values, clamps } = this.rig.apply(merged, merged);
+    if (!compiled.errors.length && compiled.weaponIkChannels.length > 0) {
+      this.ikWarmStart = values;
+    }
     this.applySpecHandGripsToRig(this.rig);
     this.livePose = values;
     this.liveClamps = clamps;
@@ -521,7 +576,8 @@ export class MotionAuthorPanel {
   private async bakeToClip(): Promise<void> {
     const rig = this.syncRig();
     if (!rig) return;
-    const { report, clip } = runMotion(this.spec, rig, { bake: true, diagnostics: false });
+    const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
+    const { report, clip } = runMotion(this.spec, rig, { bake: true, diagnostics: false, weaponIk });
     this.lastReport = report;
     if (!report.ok || !clip) {
       this.host.setStatus(`Bake failed: ${report.errors[0] ?? 'validation error'}`);
@@ -540,7 +596,8 @@ export class MotionAuthorPanel {
     if (!rig || !human) return;
     this.host.setStatus('Baking & saving motion...', true);
     try {
-      const { report, clip } = runMotion(this.spec, rig, { bake: true, diagnostics: false });
+      const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
+      const { report, clip } = runMotion(this.spec, rig, { bake: true, diagnostics: false, weaponIk });
       this.lastReport = report;
       if (!report.ok || !clip) {
         this.host.setStatus(`Cannot save: ${report.errors[0] ?? 'validation error'}`);

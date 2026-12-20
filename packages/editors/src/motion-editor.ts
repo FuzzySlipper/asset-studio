@@ -1642,8 +1642,16 @@ export function mountMotionEditor(
       syncParahumanToolbar();
       if (activeTab === 'fps') renderSidebar();
     },
+    onWeaponChanged: () => {
+      authorPanel.reapplyCurrentPose();
+    },
   });
   authorPanel.setPhaseStepper((dt, spec) => fpsLab.stepPhaseWarpedTime(dt, spec));
+  authorPanel.setWeaponIkProvider({
+    getOptions: () => fpsLab.getWeaponIkOptions(),
+    onPartPhases: (phases) => fpsLab.applyLiveWeaponPartPhases(phases),
+    onOffHandStatus: (status) => fpsLab.setLiveOffHandStatus(status),
+  });
   const onFpsPickPointerDown = (ev: PointerEvent) => {
     if (ev.button !== 0 || !fpsLab.pickHandleActive) return;
     if (fpsLab.handleViewportClick(ev, camera)) {

@@ -617,7 +617,7 @@ export function buildWeaponRigFromGrip(
   }
   const mergedParts = buildWeaponPartsFromHandle(baseHandle, grip.recipe, options.parts);
   const resolvedOffGrip = options.parts?.offHand
-    ? offHandGripFromPart(options.parts.offHand, aim.axis)
+    ? offHandGripFromPart(options.parts.offHand, aim.axis, baseHandle.offHandGrip?.fingerControls)
     : baseHandle.offHandGrip;
   const sightLine = options.sightLine ?? mergedParts.sights;
   return {
@@ -787,6 +787,32 @@ function normVec3(v: [number, number, number] | undefined, fallback: [number, nu
   return [r4(v[0] / len), r4(v[1] / len), r4(v[2] / len)];
 }
 
+function defaultOffHandFingerControls(
+  mode: OffHandGripMode,
+  halfWidthM: number,
+  halfHeightM: number,
+): NonNullable<WeaponOffHandGrip['fingerControls']> {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  if (mode === 'cup') {
+    return { curl: 0.78, thumb: 0.62, spread: -0.22 };
+  }
+  if (mode === 'wrap') {
+    const avgR = (halfWidthM + halfHeightM) * 0.5;
+    const rNorm = Math.max(0, Math.min(1, (avgR - 0.012) / 0.02));
+    return {
+      curl: r2(0.90 - rNorm * 0.14),
+      thumb: r2(0.78 - rNorm * 0.12),
+      spread: -0.26,
+    };
+  }
+  const widthNorm = Math.max(0, Math.min(1, (halfWidthM - 0.014) / 0.022));
+  return {
+    curl: r2(0.70 - widthNorm * 0.14),
+    thumb: r2(0.50 - widthNorm * 0.12),
+    spread: r2(-0.24 + widthNorm * 0.05),
+  };
+}
+
 /**
  * Converts a standardized `WeaponOffHandPart` anchor into the `WeaponOffHandGrip` contact geometry
  * consumed by the 2H off-hand IK solver.
@@ -794,6 +820,7 @@ function normVec3(v: [number, number, number] | undefined, fallback: [number, nu
 export function offHandGripFromPart(
   part: WeaponOffHandPart,
   fallbackAxis: [number, number, number] = [0, 0, 1],
+  fallbackFingers?: WeaponOffHandGrip['fingerControls'],
 ): WeaponOffHandGrip {
   const mode: OffHandGripMode = part.mode ?? 'cradle';
   const axis = normVec3(part.axis, fallbackAxis);
@@ -801,14 +828,17 @@ export function offHandGripFromPart(
   const surfacePoint: [number, number, number] = part.surfacePoint
     ? [...part.surfacePoint]
     : [...part.point];
+  const halfWidthM = part.halfWidthM ?? (mode === 'cradle' ? 0.024 : 0.016);
+  const halfHeightM = part.halfHeightM ?? (mode === 'cradle' ? 0.024 : 0.016);
   return {
     mode,
     center: [...part.point],
     surfacePoint,
     axis,
     normal,
-    halfWidthM: part.halfWidthM ?? (mode === 'cradle' ? 0.024 : 0.016),
-    halfHeightM: part.halfHeightM ?? (mode === 'cradle' ? 0.024 : 0.016),
+    halfWidthM,
+    halfHeightM,
+    fingerControls: fallbackFingers ?? defaultOffHandFingerControls(mode, halfWidthM, halfHeightM),
   };
 }
 
@@ -1391,14 +1421,17 @@ export function resolveWeaponPartOffHandGrip(
     }
     const mode: OffHandGripMode =
       mp.gripMode ?? (partName === 'pump' ? 'cradle' : 'wrap');
+    const halfWidthM = mode === 'cradle' ? 0.026 : 0.016;
+    const halfHeightM = mode === 'cradle' ? 0.026 : 0.016;
     return {
       mode,
       center: [r4(livePt.x), r4(livePt.y), r4(livePt.z)],
       surfacePoint: [r4(livePt.x), r4(livePt.y), r4(livePt.z)],
       axis: [r4(liveAxis.x), r4(liveAxis.y), r4(liveAxis.z)],
       normal: [r4(liveNormal.x), r4(liveNormal.y), r4(liveNormal.z)],
-      halfWidthM: mode === 'cradle' ? 0.026 : 0.016,
-      halfHeightM: mode === 'cradle' ? 0.026 : 0.016,
+      halfWidthM,
+      halfHeightM,
+      fingerControls: defaultOffHandFingerControls(mode, halfWidthM, halfHeightM),
     };
   }
 
@@ -1420,6 +1453,7 @@ export function resolveWeaponPartOffHandGrip(
       normal: [r4(-drawDir.x), r4(-drawDir.y), r4(-drawDir.z)],
       halfWidthM: 0.012,
       halfHeightM: 0.012,
+      fingerControls: defaultOffHandFingerControls('wrap', 0.012, 0.012),
     };
   }
   const anchorLookup: Record<string, WeaponPartAnchor | undefined> = {
@@ -1449,6 +1483,7 @@ export function resolveWeaponPartOffHandGrip(
       normal,
       halfWidthM: 0.018,
       halfHeightM: 0.018,
+      fingerControls: defaultOffHandFingerControls('wrap', 0.018, 0.018),
     };
   }
   return null;

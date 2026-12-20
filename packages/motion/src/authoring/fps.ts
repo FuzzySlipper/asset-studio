@@ -781,6 +781,8 @@ export interface Arm6DofIkResult {
   posErrorMm: number;
   rotErrorDeg: number;
   eyeClearanceM: number;
+  /** Arm/shoulder/wrist controls sitting against their anatomical limits (helps diagnose IK slip). */
+  clampedControls: string[];
 }
 
 function quatAngleRad(a: Quaternion, b: Quaternion): number {
@@ -807,6 +809,14 @@ export function solveArm6DofControls(
     warmStart?: ControlValues;
     /** Orientation priority weight in metres-per-radian (default 0.32 -> 1° ≈ 5.6 mm trade-off). */
     rotWeight?: number;
+    /**
+     * Optional point in `hand_{s}` local space (e.g. inner palm skin center `palmPosInOffHand`)
+     * to track directly against `targetEndEffectorPos` during coupled refinement so the actual palm
+     * locks flush onto the socket even when wrist rotation is soft-weighted or clamped!
+     */
+    endEffectorOffsetLocal?: Vector3;
+    /** World-space target for `endEffectorOffsetLocal` (defaults to `targetHandPos`). */
+    targetEndEffectorPos?: Vector3;
   } = {},
 ): Arm6DofIkResult {
   const s = side === 'L' ? 'l' : 'r';
@@ -899,18 +909,24 @@ export function solveArm6DofControls(
     }
   }
 
-  // Stage 3: Coupled 9-DOF refinement whenever wrist limits clamped (rotError > 1.5°),
-  // allowing arm.twist + elbow swivel + clavicle reach to assist wrist alignment cleanly!
+  // Stage 3: Coupled 9-DOF refinement whenever wrist limits clamped (rotError > 1.5°) OR when
+  // tracking an offset palm-surface end effector directly (`endEffectorOffsetLocal`)!
+  const eeOffset = options.endEffectorOffsetLocal;
+  const eeTarget = options.targetEndEffectorPos ?? targetHandPos;
+  const tmpEE = new Vector3();
   const evalCoupled = (vals: ControlValues): number => {
     rig.apply(vals, vals);
     const hand = rig.bonePosition(`hand_${s}`);
     const elbow = rig.bonePosition(`lowerarm_${s}`);
-    const pErr = hand.distanceTo(targetHandPos);
     let rErr = 0;
     if (handBone) {
       handBone.getWorldQuaternion(qCur);
       rErr = quatAngleRad(qCur, qTarget);
     }
+    const pErr =
+      eeOffset && handBone
+        ? tmpEE.copy(eeOffset).applyQuaternion(qCur).add(hand).distanceTo(eeTarget)
+        : hand.distanceTo(targetHandPos);
     let cost = pErr * pErr + (rotWeight * rErr) * (rotWeight * rErr);
     if (eye) {
       const midForearm = elbow.clone().lerp(hand, 0.45);
@@ -939,7 +955,7 @@ export function solveArm6DofControls(
     return cost;
   };
 
-  if (bestRot * RAD > 1.5) {
+  if (bestRot * RAD > 1.5 || Boolean(eeOffset)) {
     let bestCost = evalCoupled(cur);
     // On cold start with large wrist clamp (e.g. rotated 3P game sockets like [-58, 22, -130]),
     // probe upper-arm twist branches to find the elbow roll that unlocks the wrist!
@@ -983,20 +999,33 @@ export function solveArm6DofControls(
   const elbowPos = rig.bonePosition(`lowerarm_${s}`);
   const achievedQuat = new Quaternion();
   if (handBone) handBone.getWorldQuaternion(achievedQuat);
+  const achievedEE =
+    eeOffset && handBone
+      ? eeOffset.clone().applyQuaternion(achievedQuat).add(achievedPos)
+      : achievedPos;
   const midForearm = elbowPos.clone().lerp(achievedPos, 0.45);
   const eyeClearanceM = eye ? Math.min(elbowPos.distanceTo(eye), midForearm.distanceTo(eye)) : 999;
 
   const controlsOut: ControlValues = {};
-  for (const k of allKeys) controlsOut[k] = finalResolved[k];
+  const clampedControls: string[] = [];
+  for (const k of allKeys) {
+    const v = finalResolved[k];
+    controlsOut[k] = v;
+    const [lo, hi] = rig.effectiveRange(k, finalResolved);
+    if (Math.abs(v - lo) <= 0.6 || Math.abs(v - hi) <= 0.6) {
+      clampedControls.push(k);
+    }
+  }
 
   return {
     controls: controlsOut,
-    achievedPos,
+    achievedPos: achievedEE,
     achievedQuat,
     elbowPos,
-    posErrorMm: Math.round(achievedPos.distanceTo(targetHandPos) * 10000) / 10,
+    posErrorMm: Math.round(achievedEE.distanceTo(eeTarget) * 10000) / 10,
     rotErrorDeg: Math.round(quatAngleRad(achievedQuat, qTarget) * RAD * 10) / 10,
     eyeClearanceM: Math.round(eyeClearanceM * 1000) / 1000,
+    clampedControls,
   };
 }
 
@@ -1101,6 +1130,8 @@ export interface SolveWeaponCameraSpaceResult {
   rotErrorDeg: number;
   offHandPosErrorMm?: number;
   offHandRotErrorDeg?: number;
+  /** Off-hand arm/shoulder/wrist controls sitting on their limits when `lockOffHand` is active. */
+  offHandClampedControls?: string[];
   eyeClearanceM: number;
 }
 
@@ -1230,13 +1261,13 @@ export function buildEdgeLeadingSwingKeys(options: {
       { t: dur, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock },
     ];
   }
-  // Default: 'chop' / 'overhead' — crisp vertical/slight-diagonal axe chop straight down the center!
-  const windUpY = pat === 'overhead' ? 14 : 6;
+  // Default: 'chop' / 'overhead' — ergonomic 2H vertical axe chop keeping the lower haft clear of the torso!
+  const windUpY = pat === 'overhead' ? 8 : 2;
   return [
     { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
-    { t: tWind, pos: [14, windUpY, 0.32], aim: [-4, 72], leadWith: lead, edgeDir: [0, -0.35, 0.94], lockOffHand: lock, ease: 'in' },
-    { t: tImpact, pos: [4, -18, 0.45], aim: [-2, 12], leadWith: lead, edgeDir: [0, -0.88, 0.48], lockOffHand: lock, ease: 'out' },
-    { t: tFollow, pos: [0, -28, 0.40], aim: [-2, -16], leadWith: lead, edgeDir: [0, -0.92, 0.38], lockOffHand: lock, ease: 'inOut' },
+    { t: tWind, pos: [12, windUpY, 0.38], aim: [-4, 64], leadWith: lead, edgeDir: [0, -0.35, 0.94], lockOffHand: lock, ease: 'in' },
+    { t: tImpact, pos: [4, -18, 0.45], aim: [-2, 16], leadWith: lead, edgeDir: [0, -0.88, 0.48], lockOffHand: lock, ease: 'out' },
+    { t: tFollow, pos: [6, -24, 0.48], aim: [-4, 2], leadWith: lead, edgeDir: [0, -0.92, 0.38], lockOffHand: lock, ease: 'inOut' },
     { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
   ];
 }
@@ -1316,6 +1347,10 @@ function computeOffHandWorldTarget(
   }
 
   // 'wrap' (2H axe, spear, pickaxe, greatsword) or 'cup' (pistol support):
+  // Anatomically, when wrapping a cylindrical shaft `axisW`, the knuckles/fingers (`zAxis`) extend
+  // along the forearm approach direction (`centerW - shoulderPosWorld` projected orthogonal to `axisW`),
+  // keeping wrist.bend & wrist.tilt neutral across full 360° swing arcs while `yAxis` runs pinky->index
+  // toward the business end (`+axisW`).
   const axisW = offHandGrip
     ? new Vector3(...offHandGrip.axis).applyQuaternion(weaponQuatWorld).normalize()
     : fallbackAimDir.clone().normalize();
@@ -1328,28 +1363,26 @@ function computeOffHandWorldTarget(
   if (approach.lengthSq() < 1e-6) {
     approach.copy(fallbackAimUp).addScaledVector(axisW, -fallbackAimUp.dot(axisW));
   }
-  const palmNormW = approach.normalize();
+  const zAxis = approach.normalize();
   if (Math.abs(offHandRollDeg) > 1e-4) {
     const qRoll = new Quaternion().setFromAxisAngle(
       axisW,
       (offSide === 'L' ? 1 : -1) * offHandRollDeg * DEG,
     );
-    palmNormW.applyQuaternion(qRoll).normalize();
+    zAxis.applyQuaternion(qRoll).normalize();
   }
-  const xAxis = palmNormW.clone().multiplyScalar(palmSign).normalize();
-  const yAxis = axisW.clone().addScaledVector(xAxis, -axisW.dot(xAxis));
+  const yAxis = axisW.clone().addScaledVector(zAxis, -axisW.dot(zAxis));
   if (yAxis.lengthSq() < 1e-6) yAxis.set(0, 1, 0);
   yAxis.normalize();
-  const zAxis = new Vector3().crossVectors(xAxis, yAxis).normalize();
+  const xAxis = new Vector3().crossVectors(yAxis, zAxis).normalize();
   yAxis.crossVectors(zAxis, xAxis).normalize();
+  const palmNormW = xAxis.clone().multiplyScalar(palmSign).normalize();
   const palmBasisWorld = new Quaternion().setFromRotationMatrix(
     new Matrix4().makeBasis(xAxis, yAxis, zAxis),
   );
   const avgR = offHandGrip ? (offHandGrip.halfWidthM + offHandGrip.halfHeightM) * 0.5 : 0.016;
-  // In a cylindrical power wrap, the shaft sits INSIDE the curled palm/finger hollow (computeLivePalmFrame
-  // already offsets palm position +14 mm from bone centers, so a small 25% radius setback seats the
-  // shaft dead-center inside the wrapped fingers & thumb with zero floating gap!)
-  const palmTargetWorld = centerW.clone().addScaledVector(palmNormW, -Math.max(0.002, avgR * 0.25));
+  // Seat the cylindrical shaft right inside the curled inner-palm/finger hollow
+  const palmTargetWorld = centerW.clone().addScaledVector(palmNormW, -Math.max(0.002, avgR * 0.30));
   return { palmTargetWorld, palmBasisWorld, mode };
 }
 
@@ -1523,6 +1556,7 @@ export function solveWeaponInCameraSpace(
   const combinedControls: ControlValues = { ...primaryRes.controls };
   let offHandPosErrorMm: number | undefined;
   let offHandRotErrorDeg: number | undefined;
+  let offHandClampedControls: string[] | undefined;
   let minEyeClear = primaryRes.eyeClearanceM;
 
   // 4. Optional 6-DOF off-hand socket lock on the weapon's forend/hilt (or named `offHandPart` / live `movingPart`!)
@@ -1590,8 +1624,9 @@ export function solveWeaponInCameraSpace(
       .clone()
       .sub(palmPosInOffHand.clone().applyQuaternion(targetOffHandQuat));
 
-    // Map off-hand wrist target into donor shoulder space if bridging to an external GLB
+    // Map off-hand wrist & palm targets into donor shoulder space if bridging to an external GLB
     let donorOffTargetPos = targetOffWristWorld.clone();
+    let donorOffPalmTargetPos = offTarget.palmTargetWorld.clone();
     const bridgeOffSh = options.rigBridge?.shoulderRestPos[offSide];
     const bridgeOffLen = options.rigBridge?.armLengthM[offSide];
     if (bridgeOffSh && bridgeOffLen && bridgeOffLen > 0.1) {
@@ -1599,9 +1634,13 @@ export function solveWeaponInCameraSpace(
       const donorOffArmLen =
         donorOffSh.distanceTo(rig.restBonePosition(`lowerarm_${offS}`)) +
         rig.restBonePosition(`lowerarm_${offS}`).distanceTo(rig.restBonePosition(`hand_${offS}`));
+      const ratio = donorOffArmLen / bridgeOffLen;
       donorOffTargetPos = donorOffSh
         .clone()
-        .addScaledVector(targetOffWristWorld.clone().sub(bridgeOffSh), donorOffArmLen / bridgeOffLen);
+        .addScaledVector(targetOffWristWorld.clone().sub(bridgeOffSh), ratio);
+      donorOffPalmTargetPos = donorOffSh
+        .clone()
+        .addScaledVector(offTarget.palmTargetWorld.clone().sub(bridgeOffSh), ratio);
     }
 
     const offRes = solveArm6DofControls(rig, offSide, donorOffTargetPos, targetOffHandQuat, offBase, {
@@ -1609,7 +1648,9 @@ export function solveWeaponInCameraSpace(
       minElbowClearanceM: options.minElbowClearanceM ?? 0.24,
       elbowDropBias: Math.max(0.35, target.elbowDrop),
       warmStart: options.warmStart,
-      rotWeight: offTarget.mode === 'wrap' ? 0.08 : 0.16,
+      rotWeight: offTarget.mode === 'wrap' ? 0.05 : 0.16,
+      endEffectorOffsetLocal: palmPosInOffHand,
+      targetEndEffectorPos: donorOffPalmTargetPos,
     });
     Object.assign(combinedControls, offRes.controls);
 
@@ -1624,6 +1665,7 @@ export function solveWeaponInCameraSpace(
 
     offHandPosErrorMm = offRes.posErrorMm;
     offHandRotErrorDeg = offRes.rotErrorDeg;
+    offHandClampedControls = offRes.clampedControls;
     minEyeClear = Math.min(minEyeClear, offRes.eyeClearanceM);
   }
 
@@ -1633,6 +1675,7 @@ export function solveWeaponInCameraSpace(
     rotErrorDeg: primaryRes.rotErrorDeg,
     offHandPosErrorMm,
     offHandRotErrorDeg,
+    ...(offHandClampedControls ? { offHandClampedControls } : {}),
     eyeClearanceM: minEyeClear,
   };
 }
@@ -2437,6 +2480,14 @@ export interface FpsValidationReport {
   weaponAim?: FpsWeaponAimSummary;
   /** Real skinned+weapon mesh viewport coverage & center-reticle occlusion summary when scene meshes exist. */
   meshCoverage?: FpsMeshCoverageSummary;
+  /** Two-handed off-hand IK tracking summary (flags frames where the motion pushes the weapon past ergonomic 2H reach). */
+  offHandTracking?: {
+    framesLocked: number;
+    slipFrames: number;
+    maxSlipMm: number;
+    maxSlipTime: number;
+    worstClampedControls: string[];
+  };
   /** Normalized FPS viewport arc points `(ndcX, ndcY, time)` across the commit window (or full clip). */
   weaponArc: Array<{ time: number; ndcX: number; ndcY: number; onScreen: boolean }>;
 }
@@ -3078,6 +3129,11 @@ export function validateFpsMotion(
   let nearClipCount = 0;
   let proximityWarnCount = 0;
   let crosshairObstructionFrames = 0;
+  let offHandLockedFrames = 0;
+  let offHandSlipFrames = 0;
+  let offHandMaxSlipMm = 0;
+  let offHandMaxSlipTime = 0;
+  let offHandWorstClamps: string[] = [];
 
   // Deduplicate repeated per-part worst issues so reports stay concise and actionable
   const worstByPart = new Map<string, FpsClearanceIssue>();
@@ -3104,6 +3160,15 @@ export function validateFpsMotion(
             warmStart: ikWarmStart,
           });
           Object.assign(raw, solved.controls);
+          if (solved.offHandPosErrorMm !== undefined) {
+            offHandLockedFrames++;
+            if (solved.offHandPosErrorMm > 20) offHandSlipFrames++;
+            if (solved.offHandPosErrorMm > offHandMaxSlipMm) {
+              offHandMaxSlipMm = solved.offHandPosErrorMm;
+              offHandMaxSlipTime = t;
+              offHandWorstClamps = solved.offHandClampedControls ?? [];
+            }
+          }
           if (options.mountedPropObject && options.weaponRig && wt.partPhases) {
             applyWeaponMovingParts(options.mountedPropObject, options.weaponRig, wt.partPhases);
           }
@@ -3228,8 +3293,31 @@ export function validateFpsMotion(
     enforceAlignmentErrors,
   );
 
+  const offHandTracking =
+    offHandLockedFrames > 0
+      ? {
+          framesLocked: offHandLockedFrames,
+          slipFrames: offHandSlipFrames,
+          maxSlipMm: Math.round(offHandMaxSlipMm * 10) / 10,
+          maxSlipTime: Math.round(offHandMaxSlipTime * 1000) / 1000,
+          worstClampedControls: offHandWorstClamps,
+        }
+      : undefined;
+  if (offHandTracking && offHandTracking.maxSlipMm > 20) {
+    const clampNote = offHandTracking.worstClampedControls.length
+      ? ` (clamped: ${offHandTracking.worstClampedControls.slice(0, 3).join(', ')})`
+      : '';
+    issues.push({
+      severity: offHandTracking.maxSlipMm > 45 ? 'error' : 'warning',
+      part: 'off_hand_ik',
+      time: offHandTracking.maxSlipTime,
+      distanceM: Math.round((offHandTracking.maxSlipMm / 1000) * 10000) / 10000,
+      message: `2H off-hand slipped ${offHandTracking.maxSlipMm.toFixed(0)}mm from weapon socket on ${offHandTracking.slipFrames}/${offHandTracking.framesLocked} frames (worst @ t=${offHandTracking.maxSlipTime.toFixed(2)}s)${clampNote} — adjust weapon reach/aim or add torso twist`,
+    });
+  }
+
   return {
-    ok: nearClipCount === 0 && !hasAlignErr,
+    ok: nearClipCount === 0 && !hasAlignErr && !(offHandTracking && offHandTracking.maxSlipMm > 45),
     camera: cam,
     frames: times.length,
     minClearanceM: Number.isFinite(minClearanceM) ? Math.round(minClearanceM * 1000) / 1000 : 0,
@@ -3244,6 +3332,7 @@ export function validateFpsMotion(
     weaponTip: tipProjs.length ? summarizeProjections(tipProjs) : undefined,
     weaponAim,
     meshCoverage,
+    offHandTracking,
     weaponArc,
   };
 }
@@ -3339,6 +3428,11 @@ export function validateGlbFpsMotion(
   let nearClipCount = 0;
   let proximityWarnCount = 0;
   let crosshairObstructionFrames = 0;
+  let offHandLockedFrames = 0;
+  let offHandSlipFrames = 0;
+  let offHandMaxSlipMm = 0;
+  let offHandMaxSlipTime = 0;
+  let offHandWorstClamps: string[] = [];
 
   const wp = new Vector3();
   for (const t of times) {
@@ -3450,8 +3544,31 @@ export function validateGlbFpsMotion(
     true,
   );
 
+  const offHandTracking =
+    offHandLockedFrames > 0
+      ? {
+          framesLocked: offHandLockedFrames,
+          slipFrames: offHandSlipFrames,
+          maxSlipMm: Math.round(offHandMaxSlipMm * 10) / 10,
+          maxSlipTime: Math.round(offHandMaxSlipTime * 1000) / 1000,
+          worstClampedControls: offHandWorstClamps,
+        }
+      : undefined;
+  if (offHandTracking && offHandTracking.maxSlipMm > 20) {
+    const clampNote = offHandTracking.worstClampedControls.length
+      ? ` (clamped: ${offHandTracking.worstClampedControls.slice(0, 3).join(', ')})`
+      : '';
+    issues.push({
+      severity: offHandTracking.maxSlipMm > 45 ? 'error' : 'warning',
+      part: 'off_hand_ik',
+      time: offHandTracking.maxSlipTime,
+      distanceM: Math.round((offHandTracking.maxSlipMm / 1000) * 10000) / 10000,
+      message: `2H off-hand slipped ${offHandTracking.maxSlipMm.toFixed(0)}mm from weapon socket on ${offHandTracking.slipFrames}/${offHandTracking.framesLocked} frames (worst @ t=${offHandTracking.maxSlipTime.toFixed(2)}s)${clampNote} — adjust weapon reach/aim or add torso twist`,
+    });
+  }
+
   return {
-    ok: nearClipCount === 0 && !hasAlignErr,
+    ok: nearClipCount === 0 && !hasAlignErr && !(offHandTracking && offHandTracking.maxSlipMm > 45),
     camera: cam,
     frames: times.length,
     minClearanceM: Number.isFinite(minClearanceM) ? Math.round(minClearanceM * 1000) / 1000 : 0,
@@ -3466,6 +3583,7 @@ export function validateGlbFpsMotion(
     weaponTip: tipProjs.length ? summarizeProjections(tipProjs) : undefined,
     weaponAim,
     meshCoverage,
+    offHandTracking,
     weaponArc,
   };
 }

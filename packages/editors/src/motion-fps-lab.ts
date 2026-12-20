@@ -68,6 +68,7 @@ import {
   type MotionSpec,
   type Side,
   type SocketLocalTransform,
+  type SolveWeaponCameraSpaceOptions,
   type WeaponAimFrame,
   type WeaponMetadataSpec,
   type WeaponRigGizmoHandle,
@@ -107,6 +108,7 @@ export interface MotionFpsLabHost {
   setHeadless: (enabled: boolean) => void;
   onStatus: (msg: string, busy?: boolean) => void;
   onRefreshUI: () => void;
+  onWeaponChanged?: () => void;
 }
 
 const DEG = Math.PI / 180;
@@ -155,6 +157,7 @@ export class MotionFpsLab {
   private activeWeaponRig: WeaponRigSpec | WeaponMetadataSpec | null = null;
   private movingPartPhases: Record<string, number> = {};
   private weaponGizmo: WeaponRigGizmoHandle | null = null;
+  private liveOffHandStatus: { slipMm?: number; clamped?: string[] } | null = null;
 
   // Contact-driven auto-seat & grip state (MeshGrip-inspired)
   public gripRecipeId: GripRecipeId = 'sword';
@@ -343,6 +346,43 @@ export class MotionFpsLab {
     this.mountedPropObject.add(this.weaponGizmo.group);
   }
 
+  public getWeaponIkOptions(): Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> | null {
+    const human = this.host.getHuman();
+    if (!human) return null;
+    const anchors = human.getFirstPersonAnchors();
+    const side = this.propConfig.hand;
+    const palm = side === 'L' ? anchors.palmL : anchors.palmR;
+    const defaultSocket: SocketLocalTransform = {
+      position: [palm.localPosition.x, palm.localPosition.y, palm.localPosition.z],
+      quaternion: [palm.localQuaternion.x, palm.localQuaternion.y, palm.localQuaternion.z, palm.localQuaternion.w],
+    };
+    const aimFrame =
+      this.explicitAimFrame ??
+      this.activeWeaponRig?.aim ??
+      (this.propConfig.preset !== 'none' ? defaultWeaponAimFrame(this.propConfig.preset) : undefined);
+    return {
+      camera: this.cameraConfig,
+      eyeAnchorRest: human.getEyeAnchorRest(),
+      socket: this.explicitSocket ?? this.activeWeaponRig?.socket ?? defaultSocket,
+      aimFrame,
+      offHandSocket: this.activeWeaponRig?.offHandSocket ?? this.activeWeaponRig?.offHandGrip?.center,
+      offHandGrip: this.activeWeaponRig?.offHandGrip,
+      weaponRig: this.activeWeaponRig ?? undefined,
+    };
+  }
+
+  public applyLiveWeaponPartPhases(phases: Record<string, number>): void {
+    this.movingPartPhases = { ...phases };
+    if (this.mountedPropObject && this.activeWeaponRig) {
+      applyWeaponMovingParts(this.mountedPropObject, this.activeWeaponRig, this.movingPartPhases);
+      this.weaponGizmo?.update(this.activeWeaponRig, this.movingPartPhases);
+    }
+  }
+
+  public setLiveOffHandStatus(status: { slipMm?: number; clamped?: string[] } | null): void {
+    this.liveOffHandStatus = status;
+  }
+
   public flipActiveCuttingEdge(): void {
     if (!this.activeWeaponRig) {
       this.host.onStatus('Load or auto-grip a weapon first to flip its cutting edge');
@@ -353,6 +393,7 @@ export class MotionFpsLab {
       this.explicitAimFrame = { ...this.activeWeaponRig.aim };
     }
     this.syncWeaponGizmo();
+    this.host.onWeaponChanged?.();
     this.host.onStatus('Flipped weapon cutting edge 180° around shaft');
     this.host.onRefreshUI();
   }
@@ -516,6 +557,7 @@ export class MotionFpsLab {
         }
         this.syncMountedProp();
       }
+      this.host.onWeaponChanged?.();
       this.host.onStatus(`Mounted weapon "${label}"`);
       this.host.onRefreshUI();
     } catch (err) {
@@ -672,6 +714,7 @@ export class MotionFpsLab {
 
     const src = res.handle ? ` · ${res.handle.source} (${Math.round(res.handle.confidence * 100)}%)` : '';
     const missTxt = res.missedFingers.length ? ` · missed: ${res.missedFingers.join(', ')}` : ' · all wrap fingers seated';
+    this.host.onWeaponChanged?.();
     this.host.onStatus(`Auto-Grip (${recipe.label}): fit ${res.score}/100${missTxt}${src}`);
     this.host.onRefreshUI();
     return res;
@@ -930,16 +973,30 @@ export class MotionFpsLab {
       ctx.stroke();
     }
 
-    // Top badge + live clearance/bearing HUD
-    ctx.fillStyle = 'rgba(13, 17, 23, 0.78)';
+    // Top badge + live clearance/bearing & 2H IK slip HUD
+    const slipMm = this.liveOffHandStatus?.slipMm;
+    const hasSlip = slipMm !== undefined && slipMm > 20;
+    const severeSlip = slipMm !== undefined && slipMm > 45;
+    ctx.fillStyle = severeSlip
+      ? 'rgba(185, 28, 28, 0.88)'
+      : hasSlip
+        ? 'rgba(180, 83, 9, 0.88)'
+        : 'rgba(13, 17, 23, 0.78)';
     ctx.fillRect(rect.x + 1, rect.y + 1, rect.w - 2, 18);
     ctx.font = '11px monospace';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#93c5fd';
+    ctx.fillStyle = hasSlip ? '#fef08a' : '#93c5fd';
+    const ikBadge =
+      slipMm !== undefined
+        ? hasSlip
+          ? ` · 2H SLIP ${slipMm.toFixed(0)}mm${this.liveOffHandStatus?.clamped?.length ? ` (${this.liveOffHandStatus.clamped[0]})` : ''}`
+          : ` · 2H Lock ${slipMm.toFixed(0)}mm`
+        : '';
     ctx.fillText(
-      `FPS ${this.cameraConfig.fovDeg}° 16:9 · near ${(this.cameraConfig.nearM * 100).toFixed(0)}cm`,
+      `FPS ${this.cameraConfig.fovDeg}° 16:9 · near ${(this.cameraConfig.nearM * 100).toFixed(0)}cm${ikBadge}`,
       rect.x + 6,
       rect.y + 10,
+      rect.w - 12,
     );
 
     // Live barrel aim diamond + aim yaw/pitch/roll HUD when a weapon is mounted

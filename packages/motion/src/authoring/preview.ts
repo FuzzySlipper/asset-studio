@@ -220,6 +220,8 @@ export interface MotionPreviewCell {
   values: ControlValues;
   clamps: ClampReport[];
   overlaps: Array<{ a: string; b: string; depthMm: number }>;
+  offHandSlipMm?: number;
+  offHandClamped?: string[];
   weaponAim?: FpsWeaponAimSnapshot;
   meshCoverage?: FpsMeshCoverageSnapshot;
 }
@@ -435,13 +437,21 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
 
   // Pose every time first so the framing is shared by all cells (consistent scale across the sheet).
   const checker = createCollisionChecker(rig, rig.profile.collision);
-  const poses: Array<{ values: ControlValues; clamps: ClampReport[]; overlaps: MotionPreviewCell['overlaps'] }> = [];
+  const poses: Array<{
+    values: ControlValues;
+    clamps: ClampReport[];
+    overlaps: MotionPreviewCell['overlaps'];
+    offHandSlipMm?: number;
+    offHandClamped?: string[];
+  }> = [];
   const bounds = new Box3();
   const tmp = new Box3();
   const p = new Vector3();
   let ikWarmStart: ControlValues | undefined;
   for (const t of times) {
     let applied: { values: ControlValues; clamps: ClampReport[] };
+    let offHandSlipMm: number | undefined;
+    let offHandClamped: string[] | undefined;
     if (compiled) {
       const clampedT = Math.min(Math.max(t, 0), compiled.duration);
       const raw = evaluateMotionAt(compiled, clampedT);
@@ -459,6 +469,10 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
             warmStart: ikWarmStart,
           });
           Object.assign(raw, solved.controls);
+          if (solved.offHandPosErrorMm !== undefined) {
+            offHandSlipMm = solved.offHandPosErrorMm;
+            offHandClamped = solved.offHandClampedControls;
+          }
         }
       }
       applied = rig.apply(raw, raw);
@@ -478,7 +492,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
       if (!tmp.isEmpty()) bounds.union(tmp);
     }
     const overlaps = checker.check().map((h) => ({ a: h.a, b: h.b, depthMm: Math.round(h.depth * 10000) / 10 }));
-    poses.push({ values: applied.values, clamps: applied.clamps, overlaps });
+    poses.push({ values: applied.values, clamps: applied.clamps, overlaps, offHandSlipMm, offHandClamped });
   }
   if (bounds.isEmpty()) bounds.set(new Vector3(-0.5, 0, -0.5), new Vector3(0.5, 1.8, 0.5));
   const floorY = bounds.min.y;
@@ -672,13 +686,29 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
           ? `t=${t.toFixed(2)}s · fps (fov ${fmt(camFov)}° 16:9)`
           : `t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`;
       ctx.fillText(viewDesc, x + 6, y + cellSize + LABEL / 2);
+      let topBannerY = y;
       if (pose.overlaps.length) {
         ctx.fillStyle = 'rgba(200,40,40,0.85)';
-        ctx.fillRect(x, y, cellSize, 18);
+        ctx.fillRect(x, topBannerY, cellSize, 18);
         ctx.fillStyle = '#fff';
         ctx.font = 'bold 11px sans-serif';
         const txt = pose.overlaps.map((o) => `${o.a}×${o.b} ${o.depthMm}mm`).join(', ');
-        ctx.fillText(`overlap: ${txt}`, x + 4, y + 9, cellSize - 8);
+        ctx.fillText(`overlap: ${txt}`, x + 4, topBannerY + 9, cellSize - 8);
+        topBannerY += 18;
+      }
+      if (pose.offHandSlipMm !== undefined && pose.offHandSlipMm > 20) {
+        const severe = pose.offHandSlipMm > 45;
+        ctx.fillStyle = severe ? 'rgba(210,55,40,0.90)' : 'rgba(202,128,16,0.90)';
+        ctx.fillRect(x, topBannerY, cellSize, 18);
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 11px sans-serif';
+        const clampsTxt = pose.offHandClamped?.length ? ` · clamped: ${pose.offHandClamped.slice(0, 2).join(', ')}` : '';
+        ctx.fillText(
+          `2H off-hand slip ${pose.offHandSlipMm.toFixed(0)}mm${clampsTxt} — adjust motion`,
+          x + 4,
+          topBannerY + 9,
+          cellSize - 8,
+        );
       }
       ctx.strokeStyle = '#000';
       ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize + LABEL - 1);
@@ -692,6 +722,8 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         values: pose.values,
         clamps: pose.clamps,
         overlaps: pose.overlaps,
+        ...(pose.offHandSlipMm !== undefined ? { offHandSlipMm: pose.offHandSlipMm } : {}),
+        ...(pose.offHandClamped?.length ? { offHandClamped: pose.offHandClamped } : {}),
         ...(cellAim ? { weaponAim: cellAim } : {}),
         ...(cellCov ? { meshCoverage: cellCov } : {}),
       });
