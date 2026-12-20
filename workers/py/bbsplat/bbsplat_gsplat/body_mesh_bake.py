@@ -919,7 +919,22 @@ def partition_body_and_accent(
         & (np.abs(dx) <= 0.062 * H)
     )
 
-    if preset in ("knight-fur-cloak", "fur-cloak", "npc-022"):
+    if preset in ("seated-fur-beard", "seated-fur"):
+        # Seated scholar/clutter figure (e.g. npc-161): face sits around yn in [0.76..0.94];
+        # protect the crisp 2K eyes/nose/brow window while routing wispy white hair, full beard
+        # below mouth/chin, and fluffy fur collar/shoulder trim to 3K volumetric BBSplat cards!
+        is_seated_face = (
+            (yn >= 0.805)
+            & (yn <= 0.935)
+            & (centers[:, 2] >= z_face_cut)
+            & (np.abs(dx) <= 0.085 * H)
+        )
+        hair_crown = (yn >= 0.925) | ((yn >= 0.785) & (r_xz <= 0.165 * H) & (~is_seated_face))
+        beard = (yn >= 0.725) & (yn <= 0.825) & (centers[:, 2] >= z_head_mid) & (np.abs(dx) <= 0.105 * H)
+        fur_collar = (yn >= 0.675) & (yn <= 0.805) & (r_xz >= 0.100 * H) & (r_xz <= 0.285 * H)
+        accent = (hair_crown | beard | fur_collar) & (~is_seated_face)
+        used = "seated-fur-beard"
+    elif preset in ("knight-fur-cloak", "fur-cloak", "npc-022"):
         # Wavy hair crown/back + thick russet fur shoulder mantle + ragged lower dark-red cloak hem
         hair = (yn >= 0.940) | ((yn >= 0.875) & (r_xz <= 0.11 * H) & (~is_face_front))
         fur_front = (yn >= 0.760) & (yn <= 0.868) & (r_xz >= 0.110 * H)
@@ -1616,7 +1631,7 @@ def main() -> None:
     ap.add_argument("--transform", type=Path, required=True)
     ap.add_argument("--data", type=Path, required=True, help="Training views.json + cameras.npz dir")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--preset", default="auto", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak"))
+    ap.add_argument("--preset", default="auto", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak", "seated-fur-beard"))
     ap.add_argument(
         "--accent-parts",
         default="",

@@ -562,6 +562,27 @@ def stage_rig_export(
         _run(cmd, env=env)
         return out_dir / f"{stem}.bbsplat.json"
 
+    if rig_mode in ("seated-idle", "static"):
+        static_only = (rig_mode == "static")
+        stem = f"{subject}-static" if static_only else f"{subject}-seated-idle"
+        cmd = [
+            _py_open3d(), "-m", "bbsplat_gsplat.seated_rig",
+            "--body-dir", str(workspace / "05-colab/hybrid-body"),
+            "--accent-npz", str(accent_npz),
+            "--transform", str(transform_json),
+            "--out-dir", str(out_dir),
+            "--stem", stem,
+            "--name", display_name or (
+                f"{subject} — Static Selective Hybrid (2K Mesh + 3K BBSplat)"
+                if static_only
+                else f"{subject} — Seated Selective Hybrid (3-Bone Idle)"
+            ),
+        ]
+        if static_only:
+            cmd.append("--static")
+        _run(cmd, env=env)
+        return out_dir / f"{stem}.bbsplat.json"
+
     rig_dir = workspace / "06-rig"
     rig_glb = rig_dir / "rigged-glb.glb"
     if rig_glb.exists():
@@ -662,10 +683,10 @@ def main() -> None:
     ap.add_argument("--concept-front", type=Path, default=None, help="Optional explicit front concept PNG path")
     ap.add_argument("--from", dest="from_stage", choices=STAGES, default="fetch")
     ap.add_argument("--to", dest="to_stage", choices=STAGES, default="publish")
-    ap.add_argument("--preset", default="hair-and-hem", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak"))
+    ap.add_argument("--preset", default="hair-and-hem", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak", "seated-fur-beard"))
     ap.add_argument("--gpu", default="T4", choices=("T4", "L4"))
     ap.add_argument("--with-full-6k", action="store_true", help="Also train Full BBSplat 6K comparison arm on Colab")
-    ap.add_argument("--rig-mode", default="parahuman", choices=("parahuman", "meshy"), help="Skeleton target: canonical 125-bone Parahuman (default) or legacy 24-bone Meshy auto-rig")
+    ap.add_argument("--rig-mode", default="parahuman", choices=("parahuman", "meshy", "seated-idle", "static"), help="Skeleton target: canonical 125-bone Parahuman (default), 3-bone seated-idle, static (no rig), or legacy 24-bone Meshy auto-rig")
     ap.add_argument("--parahuman-recipe", type=Path, default=None, help="Optional explicit Parahuman donor recipe JSON")
     ap.add_argument("--parahuman-preset", default="mpfb-valkyrie", help="Parahuman donor preset when auto-generating recipe")
     ap.add_argument("--shoulder-width", type=float, default=0.78, help="Donor body.shoulderWidth matching character shoulders")
@@ -679,7 +700,13 @@ def main() -> None:
     ws.mkdir(parents=True, exist_ok=True)
     stages = select_stages(args.from_stage, args.to_stage)
     who = args.who or f"fantasy RPG character {args.subject}"
-    default_stem = f"{args.subject}-parahuman-125" if args.rig_mode == "parahuman" else f"{args.subject}-hybrid-animated"
+    stem_map = {
+        "parahuman": f"{args.subject}-parahuman-125",
+        "meshy": f"{args.subject}-hybrid-animated",
+        "seated-idle": f"{args.subject}-seated-idle",
+        "static": f"{args.subject}-static",
+    }
+    default_stem = stem_map[args.rig_mode]
     manifest_path = ws / "07-bundle" / f"{default_stem}.bbsplat.json"
 
     for st in stages:

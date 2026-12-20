@@ -137,8 +137,11 @@ def side(az):
 
 def plan(p):
     lo, hi = p.min(0), p.max(0); H = float(hi[1] - lo[1]); yc = float((hi[1] + lo[1]) / 2)
-    top = p[p[:, 1] > hi[1] - 0.13 * H]
-    head = [float(top[:, 0].mean()), float(hi[1] - 0.075 * H), float(top[:, 2].mean())]
+    # Seated / compact characters (W/H > 0.65) have proportionally taller heads relative to H:
+    # keep standing humanoids (W/H <= 0.65) untouched while framing seated faces + beards cleanly.
+    head_scale = float(np.clip(((hi[0] - lo[0]) / max(H, 1e-6)) / 0.65, 1.0, 1.55))
+    top = p[p[:, 1] > hi[1] - 0.13 * head_scale * H]
+    head = [float(top[:, 0].mean()), float(hi[1] - 0.082 * head_scale * H), float(top[:, 2].mean())]
     body = [0.0, yc, 0.0]
     full = dict(el=3, dist=2.6 * H, fov=27, target=body, frame='the whole figure')
     grids = []
@@ -151,7 +154,7 @@ def plan(p):
     lower = dict(el=0, dist=1.35 * H, fov=27, target=[0.0, yc - 0.24 * H, 0.0], frame='a closer view of the lower half of the figure, from the waist down to the feet')
     for name, base in (('high', high), ('low', low), ('upper', upper), ('lower', lower)):
         grids.append({'name': name, 'tiles': [dict(base, az=a) for a in (0, 90, 180, 270)]})
-    face = dict(el=4, dist=0.56 * H, fov=27, target=head, frame='a close-up of the head and shoulders')
+    face = dict(el=4, dist=0.56 * head_scale * H, fov=27, target=head, frame='a close-up of the head and shoulders')
     grids.append({'name': 'face', 'tiles': [dict(face, az=0), dict(face, az=40), dict(face, az=320),
                                             dict(face, az=0, el=32, frame='a close-up of the head and shoulders seen from above')]})
     grids.append({'name': 'head', 'tiles': [dict(face, az=90), dict(face, az=270), dict(face, az=180),
