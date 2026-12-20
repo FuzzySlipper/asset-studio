@@ -1872,9 +1872,14 @@ export function postSolveTargetGlbOffHandLock(
   }
 
   // Locate or create QuaternionKeyframeTracks for offUpper, offFore, offHand
+  const normTrackKey = (s: string) => s.replace(/:/g, '');
   const findOrCreateQuatTrack = (bone: Object3D, times: Float32Array): QuaternionKeyframeTrack => {
+    const wantExact = `${bone.name}.quaternion`;
+    const wantNorm = `${normTrackKey(bone.name)}.quaternion`;
     const existing = clip.tracks.find(
-      (tr) => tr.name === `${bone.name}.quaternion` && tr instanceof QuaternionKeyframeTrack,
+      (tr) =>
+        tr instanceof QuaternionKeyframeTrack &&
+        (tr.name === wantExact || normTrackKey(tr.name) === wantNorm),
     ) as QuaternionKeyframeTrack | undefined;
     if (existing && existing.times.length === times.length) return existing;
     const vals = new Float32Array(times.length * 4);
@@ -1884,7 +1889,7 @@ export function postSolveTargetGlbOffHandLock(
       vals[i * 4 + 2] = bone.quaternion.z;
       vals[i * 4 + 3] = bone.quaternion.w;
     }
-    const tr = new QuaternionKeyframeTrack(`${bone.name}.quaternion`, times, vals);
+    const tr = new QuaternionKeyframeTrack(existing?.name ?? wantExact, times, vals);
     if (existing) {
       const idx = clip.tracks.indexOf(existing);
       if (idx >= 0) clip.tracks[idx] = tr;
@@ -1895,8 +1900,9 @@ export function postSolveTargetGlbOffHandLock(
   };
 
   // Use primary hand's track times (or first track's times) as the exact baked sample grid
+  const primNormKey = `${normTrackKey(primHand.name)}.quaternion`;
   const refTrack =
-    clip.tracks.find((tr) => tr.name === `${primHand.name}.quaternion`) ??
+    clip.tracks.find((tr) => tr.name === `${primHand.name}.quaternion` || normTrackKey(tr.name) === primNormKey) ??
     clip.tracks.find((tr) => tr.times.length > 0);
   if (!refTrack) return { framesSolved: 0, maxErrorMm: 0 };
   const times = new Float32Array(refTrack.times);
@@ -1904,8 +1910,35 @@ export function postSolveTargetGlbOffHandLock(
   const trFore = findOrCreateQuatTrack(offFore, times);
   const trHand = findOrCreateQuatTrack(offHand, times);
 
+  // Three.js PropertyBinding.parseTrackName treats ':' as a delimiter, so tracks named
+  // "mixamorig:RightHand.quaternion" silently fail to bind in AnimationMixer. Temporarily strip
+  // colons from targetRoot + a cloned mixer clip while writing solved keyframes back to `clip`.
+  const savedNames = new Map<Object3D, string>();
+  targetRoot.traverse((o) => {
+    if (o.name && o.name.includes(':')) {
+      savedNames.set(o, o.name);
+      o.name = o.name.replace(/:/g, '');
+    }
+  });
+  const hasColonTrack = clip.tracks.some((tr) => tr.name.includes(':'));
+  const mixerClip =
+    savedNames.size > 0 || hasColonTrack
+      ? new AnimationClip(
+          clip.name,
+          clip.duration,
+          clip.tracks.map((tr) => {
+            const c = tr.clone();
+            const dot = c.name.lastIndexOf('.');
+            if (dot > 0) {
+              c.name = `${c.name.slice(0, dot).replace(/:/g, '')}${c.name.slice(dot)}`;
+            }
+            return c;
+          }),
+        )
+      : clip;
+
   const mixer = new AnimationMixer(targetRoot);
-  const action = mixer.clipAction(clip);
+  const action = mixer.clipAction(mixerClip);
   action.play();
 
   const sockPos = new Vector3(...options.socket.position);
@@ -2044,8 +2077,10 @@ export function postSolveTargetGlbOffHandLock(
   }
 
   mixer.stopAllAction();
-  // Restore targetRoot rest transforms
+  // Restore targetRoot rest transforms and original bone names
   targetRoot.traverse((o) => {
+    const origName = savedNames.get(o);
+    if (origName !== undefined) o.name = origName;
     const q = savedQuats.get(o);
     const p = savedPositions.get(o);
     if (q) o.quaternion.copy(q);
@@ -2054,6 +2089,70 @@ export function postSolveTargetGlbOffHandLock(
   targetRoot.updateMatrixWorld(true);
 
   return { framesSolved, maxErrorMm: Math.round(maxErrorMm * 10) / 10 };
+}
+
+/**
+ * Injects `weaponRig.fingerQuaternions` (or `grip.fingerQuaternions`) into `spec.handGrips[side]`
+ * when no explicit `spec.handGrips[side]` or active curl/thumb finger animation overrides it.
+ * If only `${side}.hand.trigger` is animated (e.g. firearm fire clips), omits `index_01/02/03` so
+ * the trigger squeeze still animates while middle/ring/pinky/thumb keep the contact-solved grip.
+ */
+export function applyWeaponRigFingerGrip(
+  spec: MotionSpec,
+  parsed:
+    | {
+        side: Side;
+        recipe?: import('./grip-reference.js').GripRecipeId;
+        fingerQuaternions?: Record<string, [number, number, number, number]>;
+      }
+    | null
+    | undefined,
+  keepDigitsNeutral = false,
+): MotionSpec {
+  if (keepDigitsNeutral || spec.keepDigitsNeutral === true) return spec;
+  if (!parsed?.fingerQuaternions || Object.keys(parsed.fingerQuaternions).length === 0) return spec;
+  const side = parsed.side;
+  if (spec.handGrips?.[side]) return spec;
+
+  let animatesGripCurl = false;
+  let animatesTrigger = false;
+  for (const layer of spec.layers ?? []) {
+    if (layer.mute) continue;
+    if ('track' in layer && typeof layer.track === 'string') {
+      const tr = layer.track;
+      if (tr === `${side}.hand.curl` || tr === `${side}.hand.thumb` || tr === `${side}.hand.spread`) {
+        animatesGripCurl = true;
+      } else if (tr === `${side}.hand.trigger`) {
+        animatesTrigger = true;
+      }
+    } else if ('primitive' in layer && typeof layer.primitive === 'string') {
+      const pSide = layer.side ?? 'R';
+      if ((pSide === side || pSide === 'both') && /^hand\.(open|close)$/.test(layer.primitive)) {
+        animatesGripCurl = true;
+      }
+    }
+  }
+  if (animatesGripCurl) return spec;
+
+  const s = side === 'L' ? 'l' : 'r';
+  const filteredQuats: Record<string, [number, number, number, number]> = {};
+  for (const [bName, q] of Object.entries(parsed.fingerQuaternions)) {
+    if (animatesTrigger && bName.startsWith('index_') && bName.endsWith(`_${s}`)) continue;
+    filteredQuats[bName] = q;
+  }
+  if (Object.keys(filteredQuats).length === 0) return spec;
+
+  return {
+    ...spec,
+    handGrips: {
+      ...(spec.handGrips ?? {}),
+      [side]: {
+        side,
+        recipe: parsed.recipe ?? 'sword',
+        boneQuaternions: filteredQuats,
+      },
+    },
+  };
 }
 
 /**
@@ -3410,8 +3509,30 @@ export function validateGlbFpsMotion(
   const coneDeg = options.alignment?.crosshairConeDeg ?? 4.5;
   const aimDistanceM = options.alignment?.aimDistanceM ?? 50;
 
-  const mixer = clip ? new AnimationMixer(root) : null;
-  mixer?.clipAction(clip!).play();
+  const savedGlbNames = new Map<Object3D, string>();
+  if (clip) {
+    root.traverse((o) => {
+      if (o.name && o.name.includes(':')) {
+        savedGlbNames.set(o, o.name);
+        o.name = o.name.replace(/:/g, '');
+      }
+    });
+  }
+  const mixerClip =
+    clip && (savedGlbNames.size > 0 || clip.tracks.some((tr) => tr.name.includes(':')))
+      ? new AnimationClip(
+          clip.name,
+          clip.duration,
+          clip.tracks.map((tr) => {
+            const c = tr.clone();
+            const dot = c.name.lastIndexOf('.');
+            if (dot > 0) c.name = `${c.name.slice(0, dot).replace(/:/g, '')}${c.name.slice(dot)}`;
+            return c;
+          }),
+        )
+      : clip;
+  const mixer = mixerClip ? new AnimationMixer(root) : null;
+  mixer?.clipAction(mixerClip!).play();
 
   const handRProjs: FpsProjection[] = [];
   const handLProjs: FpsProjection[] = [];
@@ -3530,6 +3651,9 @@ export function validateGlbFpsMotion(
     }
   }
   mixer?.stopAllAction();
+  for (const [o, origName] of savedGlbNames) {
+    o.name = origName;
+  }
 
   for (const iss of worstByPart.values()) issues.push(iss);
   const weaponAim = summarizeWeaponAim(aimSnaps);

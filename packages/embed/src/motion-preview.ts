@@ -6,6 +6,7 @@ import { applyTwistAndHelperSolve, createHuman, initMpfbPacksFromUrl, presetPara
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '@asset-studio/editors';
 import {
+  applyWeaponRigFingerGrip,
   buildFpsWeaponProxy,
   createMotionPreviewRenderer,
   defaultFpsPropConfig,
@@ -368,21 +369,8 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     const headless = job.headless ?? (hasFpsView ? true : Boolean(job.recipe?.headless));
 
     // Attach optional finger pose from weaponRig / grip onto spec before baking/posing
-    let previewSpec: MotionSpec = job.spec;
     const preParsed = job.weaponRig ? parseSocketDocument(job.weaponRig) : job.grip ? parseSocketDocument(job.grip) : null;
-    if (preParsed?.fingerQuaternions && (!previewSpec.handGrips || !previewSpec.handGrips[preParsed.side])) {
-      previewSpec = {
-        ...previewSpec,
-        handGrips: {
-          ...(previewSpec.handGrips ?? {}),
-          [preParsed.side]: {
-            side: preParsed.side,
-            recipe: preParsed.recipe ?? 'sword',
-            boneQuaternions: preParsed.fingerQuaternions,
-          },
-        },
-      };
-    }
+    let previewSpec: MotionSpec = applyWeaponRigFingerGrip(job.spec, preParsed, false);
 
     // Mode 2: WYSIWYG `.motion.json` spec retargeted directly onto a custom `--character-glb` (e.g. Parabot or exported Parahuman)
     if (job.characterGlbUrl) {

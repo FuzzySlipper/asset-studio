@@ -12,6 +12,7 @@ import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import { createParahumanControlRig } from '../src/parahuman.js';
 import {
   applyWeaponMovingParts,
+  applyWeaponRigFingerGrip,
   buildEdgeLeadingSwingKeys,
   buildFigure8WeaponSwayKeys,
   buildFpsStarterPack,
@@ -484,6 +485,37 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
         expect(report.weaponIk?.maxRotErrorDeg ?? 999, tid).toBeLessThan(8);
       }
     }, 20_000);
+
+    it('keeps thumb distal flexion anatomical (<= 55 deg) when hand.curl and hand.thumb stack at 0.8-1.0', () => {
+      rig.reset();
+      const thumbR03 = human.root.getObjectByName('thumb_03_r')!;
+      const thumbL03 = human.root.getObjectByName('thumb_03_l')!;
+      expect(thumbR03).toBeTruthy();
+      expect(thumbL03).toBeTruthy();
+      const restR = thumbR03.quaternion.clone();
+      const restL = thumbL03.quaternion.clone();
+
+      for (const [curl, thumb] of [
+        [0.92, 0.85],
+        [1.0, 1.0],
+      ] as const) {
+        rig.reset();
+        rig.apply({
+          ...rig.stance('rest'),
+          'R.hand.curl': curl,
+          'R.hand.thumb': thumb,
+          'L.hand.curl': curl,
+          'L.hand.thumb': thumb,
+        });
+        const degR = (thumbR03.quaternion.angleTo(restR) * 180) / Math.PI;
+        const degL = (thumbL03.quaternion.angleTo(restL) * 180) / Math.PI;
+        expect(degR).toBeGreaterThan(36);
+        expect(degR).toBeLessThanOrEqual(56);
+        expect(degL).toBeGreaterThan(36);
+        expect(degL).toBeLessThanOrEqual(56);
+      }
+      rig.reset();
+    });
   });
 
   describe('weapon-rig/1, fps-context/1, barrel aim & mesh occlusion diagnostics', () => {
@@ -826,6 +858,134 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(gizmo.group.children.length).toBeGreaterThan(6);
       gizmo.dispose();
       expect(gizmo.group.children.length).toBe(0);
+    });
+
+    it('injects weaponRig.fingerQuaternions via applyWeaponRigFingerGrip while respecting finger animation overrides', () => {
+      const fakeQuats: Record<string, [number, number, number, number]> = {
+        index_01_r: [0.1, 0, 0, 0.995],
+        index_02_r: [0.2, 0, 0, 0.98],
+        index_03_r: [0.15, 0, 0, 0.989],
+        middle_01_r: [0.3, 0, 0, 0.954],
+        thumb_01_r: [0.12, 0.08, 0.05, 0.988],
+      };
+      const parsedRig = { side: 'R' as const, recipe: 'longarm' as const, fingerQuaternions: fakeQuats };
+
+      // 1. Idle spec with no finger tracks gets all contact-solved fingerQuaternions
+      const idle = buildFpsStarterTemplate('fps_rifle_idle', { inlineAnchor: true });
+      const idleWithGrip = applyWeaponRigFingerGrip(idle, parsedRig, false);
+      expect(Object.keys(idleWithGrip.handGrips?.R?.boneQuaternions ?? {}).sort()).toEqual(
+        Object.keys(fakeQuats).sort(),
+      );
+
+      // 2. Fire spec animating only R.hand.trigger preserves index trigger squeeze while locking other digits
+      const fire = buildFpsStarterTemplate('fps_rifle_fire', { inlineAnchor: true });
+      const fireWithGrip = applyWeaponRigFingerGrip(fire, parsedRig, false);
+      const fireBones = Object.keys(fireWithGrip.handGrips?.R?.boneQuaternions ?? {});
+      expect(fireBones).toContain('middle_01_r');
+      expect(fireBones).toContain('thumb_01_r');
+      expect(fireBones.some((b) => b.startsWith('index_'))).toBe(false);
+
+      // 3. Spec animating R.hand.curl skips static finger override so release/open animates cleanly
+      const openSpec: MotionSpec = {
+        ...idle,
+        layers: [...idle.layers, { track: 'R.hand.curl', keys: [[0, 0.9], [0.5, -0.5]] }],
+      };
+      expect(applyWeaponRigFingerGrip(openSpec, parsedRig, false)).toBe(openSpec);
+
+      // 4. keepDigitsNeutral or explicit spec.handGrips[side] are never clobbered
+      expect(applyWeaponRigFingerGrip(idle, parsedRig, true)).toBe(idle);
+      const explicit: MotionSpec = {
+        ...idle,
+        handGrips: { R: { side: 'R', recipe: 'pistol', boneQuaternions: { thumb_01_r: [0, 0, 0, 1] } } },
+      };
+      expect(applyWeaponRigFingerGrip(explicit, parsedRig, false)).toBe(explicit);
+    });
+
+    it('postSolveTargetGlbOffHandLock binds mixamorig:* colon bone names without flipping the off-arm', () => {
+      const root = new THREE.Group();
+      const spine = new THREE.Bone();
+      spine.name = 'mixamorig:Spine2';
+      spine.position.set(0, 1.4, 0);
+      root.add(spine);
+
+      const rArm = new THREE.Bone();
+      rArm.name = 'mixamorig:RightArm';
+      rArm.position.set(-0.26, 0.12, 0);
+      const rFore = new THREE.Bone();
+      rFore.name = 'mixamorig:RightForeArm';
+      rFore.position.set(-0.34, 0, 0);
+      const rHand = new THREE.Bone();
+      rHand.name = 'mixamorig:RightHand';
+      rHand.position.set(-0.32, 0, 0);
+      spine.add(rArm);
+      rArm.add(rFore);
+      rFore.add(rHand);
+
+      const lArm = new THREE.Bone();
+      lArm.name = 'mixamorig:LeftArm';
+      lArm.position.set(0.26, 0.12, 0);
+      const lFore = new THREE.Bone();
+      lFore.name = 'mixamorig:LeftForeArm';
+      lFore.position.set(0.34, 0, 0);
+      const lHand = new THREE.Bone();
+      lHand.name = 'mixamorig:LeftHand';
+      lHand.position.set(0.32, 0, 0);
+      spine.add(lArm);
+      lArm.add(lFore);
+      lFore.add(lHand);
+      root.updateMatrixWorld(true);
+
+      const qRightUpper = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 0.36, 0.35));
+      const qRightFore = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 0.56, 0));
+      const qRightHand = qRightUpper.clone().multiply(qRightFore).invert().multiply(
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.22, 0)),
+      );
+      const qLeftDrift = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.PI * 0.15, 0));
+      const times = new Float32Array([0, 0.5]);
+      const trackFor = (name: string, q: THREE.Quaternion) =>
+        new THREE.QuaternionKeyframeTrack(`${name}.quaternion`, times, new Float32Array([q.x, q.y, q.z, q.w, q.x, q.y, q.z, q.w]));
+      const clip = new THREE.AnimationClip('WideColonBotTest', 0.5, [
+        trackFor('mixamorig:RightArm', qRightUpper),
+        trackFor('mixamorig:RightForeArm', qRightFore),
+        trackFor('mixamorig:RightHand', qRightHand),
+        trackFor('mixamorig:LeftArm', qLeftDrift),
+        trackFor('mixamorig:LeftForeArm', new THREE.Quaternion()),
+        trackFor('mixamorig:LeftHand', new THREE.Quaternion()),
+      ]);
+
+      const spec = buildFpsStarterTemplate('fps_rifle_idle', { inlineAnchor: true });
+      const res = postSolveTargetGlbOffHandLock(clip, root, {
+        spec,
+        socket: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+        side: 'R',
+        offHandGrip: {
+          mode: 'cradle',
+          center: [0, 0.03, 0.22],
+          surfacePoint: [0, 0.0, 0.22],
+          axis: [0, 0, 1],
+          normal: [0, -1, 0],
+          halfWidthM: 0.028,
+          halfHeightM: 0.030,
+        },
+        aimFrame: defaultWeaponAimFrame('rifle', 0.7),
+      });
+      expect(res.framesSolved).toBe(2);
+      expect(res.maxErrorMm).toBeLessThan(5);
+      // Bone names and clip tracks must preserve exact mixamorig: colons
+      expect(rHand.name).toBe('mixamorig:RightHand');
+      expect(lArm.name).toBe('mixamorig:LeftArm');
+      expect(clip.tracks.length).toBe(6);
+      const leftArmTrack = clip.tracks.find((t) => t.name === 'mixamorig:LeftArm.quaternion')!;
+      expect(leftArmTrack).toBeTruthy();
+      // Verify solved LeftArm points FORWARD (+Z) toward the rifle forend, NOT backward behind the back!
+      const solvedLArmQ = new THREE.Quaternion(
+        leftArmTrack.values[0],
+        leftArmTrack.values[1],
+        leftArmTrack.values[2],
+        leftArmTrack.values[3],
+      );
+      const leftForeDir = new THREE.Vector3(1, 0, 0).applyQuaternion(solvedLArmQ);
+      expect(leftForeDir.z).toBeGreaterThan(0.2);
     });
     });
   });

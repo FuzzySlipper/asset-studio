@@ -250,14 +250,22 @@ class MpfbHandCurlControl {
       const q2Delta = new Quaternion().slerpQuaternions(new Quaternion(), q2DeltaFull, wrap);
       if (seg === 1) return q1.clone().invert().multiply(q2Delta).multiply(q1);
 
-      // Goal 3 (IP): lay the distal thumb flat across the OUTSIDE front face of the curled index & middle fingers.
+      // Goal 3 (IP): lay the distal thumb naturally across the outside of the curled index finger,
+      // capped to ~38° so stacking with additive `{S}.hand.thumb` (up to +14°) stays within
+      // anatomical thumb IP flexion (~45–55° max instead of hyper-curling ~94°!).
       const q12 = q2Delta.clone().multiply(q1);
       const d3After12 = d2.clone().applyQuaternion(q12);
       const g3 = alongHand.clone().multiplyScalar(0.24)
         .addScaledVector(this.acrossAxis, 0.97)
         .addScaledVector(this.palmNormal, -0.05)
         .normalize();
-      const q3DeltaFull = new Quaternion().setFromUnitVectors(d3After12, g3);
+      const q3DeltaRaw = new Quaternion().setFromUnitVectors(d3After12, g3);
+      const maxIpRad = 38 * DEG;
+      const rawIpRad = 2 * Math.acos(Math.min(1, Math.abs(q3DeltaRaw.w)));
+      const q3DeltaFull =
+        rawIpRad > maxIpRad && rawIpRad > 1e-6
+          ? new Quaternion().slerpQuaternions(new Quaternion(), q3DeltaRaw, maxIpRad / rawIpRad)
+          : q3DeltaRaw;
       const q3Delta = new Quaternion().slerpQuaternions(new Quaternion(), q3DeltaFull, wrap);
       return q12.clone().invert().multiply(q3Delta).multiply(q12);
     }
@@ -421,10 +429,10 @@ class MpfbHandCurlControl {
   toThumbOpposeClip(): AnimationClip {
     const s = this.side === 'L' ? 'l' : 'r';
     const times = [0, 0.5, 1];
-    const openFlexDeg = [-18, -22, -18];
-    const pinchFlexDeg = [26, 36, 32];
+    const openFlexDeg = [-18, -20, -14];
+    const pinchFlexDeg = [20, 22, 14];
     const openAdductDeg = -28;
-    const pinchAdductDeg = 34;
+    const pinchAdductDeg = 28;
     const tracks: QuaternionKeyframeTrack[] = [];
     for (let segIdx = 0; segIdx < 3; segIdx++) {
       const bName = `thumb_${FINGER_SEGMENTS[segIdx]}_${s}`;

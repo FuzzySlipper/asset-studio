@@ -7,6 +7,7 @@ import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-stu
 import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
   aimFrameFromHandle,
+  applyWeaponRigFingerGrip,
   auditGlbAnimation,
   buildFpsWeaponProxy,
   buildGripAnimationClip,
@@ -1313,7 +1314,11 @@ export async function handleMotion(
     const { spec: rawSpec, specPath } = readSpec(params);
     const human = await getHuman(humanReq);
     const rig = rigFor(human);
-    const spec = resolveSpecAnchorFromDisk(rawSpec, specPath, rig);
+    const spec = applyWeaponRigFingerGrip(
+      resolveSpecAnchorFromDisk(rawSpec, specPath, rig),
+      parsedWeaponRig ?? parsedGrip,
+      false,
+    );
     const characterGlbPath = typeof params.characterGlb === 'string' ? params.characterGlb.trim() : '';
 
     // WYSIWYG spec validation retargeted onto an actual target character GLB (e.g. Parabot)
@@ -1561,7 +1566,12 @@ export async function handleMotion(
   }> = [];
 
   for (const entry of clipSpecs) {
-    const resolvedSpec = resolveSpecAnchorFromDisk(entry.spec, entry.specPath, rig);
+    const resolvedAnchor = resolveSpecAnchorFromDisk(entry.spec, entry.specPath, rig);
+    const resolvedSpec = applyWeaponRigFingerGrip(
+      resolvedAnchor,
+      bakeParsedWR ?? bakeParsedGrip,
+      keepDigitsNeutral,
+    );
     const { report, clip } = runMotion(resolvedSpec, rig, {
       strict,
       diagnostics,
