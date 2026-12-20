@@ -51,6 +51,36 @@ _LEFT_ARM_BONES = {
 }
 _RIGHT_ARM_BONES = {n[:-2] + "_r" for n in _LEFT_ARM_BONES}
 _ALL_ARM_BONES = _LEFT_ARM_BONES | _RIGHT_ARM_BONES
+_FINGER_BONES = {
+    f"{f}_{seg}_{s}"
+    for f in ("index", "middle", "ring", "pinky", "thumb")
+    for seg in ("01", "02", "03")
+    for s in ("l", "r")
+}
+_MESHY_TO_PARAHUMAN = {
+    "Hips": "pelvis",
+    "Spine": "spine_01",
+    "Spine01": "spine_02",
+    "Spine02": "spine_03",
+    "neck": "neck_01",
+    "Head": "head",
+    "LeftShoulder": "clavicle_l",
+    "LeftArm": "upperarm_l",
+    "LeftForeArm": "lowerarm_l",
+    "LeftHand": "hand_l",
+    "RightShoulder": "clavicle_r",
+    "RightArm": "upperarm_r",
+    "RightForeArm": "lowerarm_r",
+    "RightHand": "hand_r",
+    "LeftUpLeg": "thigh_l",
+    "LeftLeg": "calf_l",
+    "LeftFoot": "foot_l",
+    "LeftToeBase": "ball_l",
+    "RightUpLeg": "thigh_r",
+    "RightLeg": "calf_r",
+    "RightFoot": "foot_r",
+    "RightToeBase": "ball_r",
+}
 _SHOULDER_DEFORM_BONES = {
     "upperarm_l", "lowerarm_l", "hand_l", "upperarm_twist_01_l", "upperarm_twist_02_l",
     "h_deltoid_l", "h_deltfront_l", "h_deltrear_l", "h_armtop_l", "h_armpit_l",
@@ -597,22 +627,83 @@ def transfer_parahuman_weights(
             j_t, w_t = _idw_transfer(v_m[torso_low], v_para[para_torso], j_para[para_torso], w_para[para_torso], n_bones, k=k, max_influences=4)
             joints[torso_low], weights[torso_low] = j_t, w_t
 
-        # 2. Left & right hanging arms/hands -> ONLY matching Parahuman arm/hand (with wrist-aligned finger query!)
-        for arm_mask, para_arm_mask, hand_j in ((la_low, para_la, ha_l), (ra_low, para_ra, ha_r)):
+        # 2. Left & right hanging arms/hands -> ONLY matching Parahuman arm/hand, with strict
+        #    sleeve-vs-finger isolation so wide hanging medieval sleeve cuffs NEVER grab thumb/finger
+        #    weights (which would rip the cuff open when fingers uncurl in rest pose!).
+        finger_ids = {name_to_j[n] for n in _FINGER_BONES if n in name_to_j}
+        is_para_finger = np.isin(dom_j, list(finger_ids))
+        for arm_mask, para_arm_mask, hand_j, fore_name, sgn in (
+            (la_low, para_la, ha_l, "lowerarm_l", 1.0),
+            (ra_low, para_ra, ha_r, "lowerarm_r", -1.0),
+        ):
             if not np.any(arm_mask):
                 continue
-            pts_q = v_m[arm_mask].copy()
-            # Align lower hand/fingers centroid to Parahuman hand centroid for clean 5-finger weight lock
-            para_hand_y = float(p_world[hand_j, 1])
-            in_hand_m = pts_q[:, 1] < para_hand_y + 0.02
-            in_hand_p = para_arm_mask & (v_para[:, 1] < para_hand_y + 0.02)
-            if np.any(in_hand_m) and np.any(in_hand_p):
-                shift = v_para[in_hand_p].mean(axis=0) - pts_q[in_hand_m].mean(axis=0)
-                # Blend shift smoothly over 8 cm above wrist so forearm stays continuous
-                t_blend = np.clip((para_hand_y + 0.08 - pts_q[:, 1]) / 0.08, 0.0, 1.0)[:, None]
-                pts_q = pts_q + t_blend * shift[None, :]
-            j_a, w_a = _idw_transfer(pts_q, v_para[para_arm_mask], j_para[para_arm_mask], w_para[para_arm_mask], n_bones, k=k, max_influences=4)
-            joints[arm_mask], weights[arm_mask] = j_a, w_a
+            pts_raw = v_m[arm_mask]
+            wrist_p = p_world[hand_j]
+            fore_j = name_to_j.get(fore_name)
+            if fore_j is not None:
+                u_arm = wrist_p - p_world[fore_j]
+                u_arm = u_arm / max(float(np.linalg.norm(u_arm)), 1e-6)
+            else:
+                u_arm = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+
+            rel = pts_raw - wrist_p[None, :]
+            along = rel @ u_arm
+            para_side_fingers = para_arm_mask & is_para_finger
+            if np.any(para_side_fingers):
+                d_fing, _ = cKDTree(v_para[para_side_fingers]).query(pts_raw)
+            else:
+                d_fing = np.full(len(pts_raw), 1.0, dtype=np.float64)
+
+            # Distal fingers/palm: past the wrist plane, not medial hanging sleeve fabric, and
+            # within anatomical hand distance of the donor's bare fingers/palm!
+            is_distal_hand = (
+                (along >= 0.008)
+                & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.022)
+                & (d_fing <= 0.032)
+            )
+            is_sleeve_arm = ~is_distal_hand
+
+            # Keep sleeve cuffs strictly on forearm/upperarm bones (no finger/thumb bleed!)
+            para_sleeve_pool = para_arm_mask & (~is_para_finger) & (dom_j != hand_j)
+            if not np.any(para_sleeve_pool):
+                para_sleeve_pool = para_arm_mask & (~is_para_finger)
+            if not np.any(para_sleeve_pool):
+                para_sleeve_pool = para_arm_mask
+
+            arm_idx = np.where(arm_mask)[0]
+            if np.any(is_sleeve_arm):
+                j_s, w_s = _idw_transfer(
+                    pts_raw[is_sleeve_arm],
+                    v_para[para_sleeve_pool],
+                    j_para[para_sleeve_pool],
+                    w_para[para_sleeve_pool],
+                    n_bones,
+                    k=k,
+                    max_influences=4,
+                )
+                joints[arm_idx[is_sleeve_arm]], weights[arm_idx[is_sleeve_arm]] = j_s, w_s
+
+            if np.any(is_distal_hand):
+                pts_h = pts_raw[is_distal_hand].copy()
+                para_rel = v_para[para_arm_mask] - wrist_p[None, :]
+                para_along = para_rel @ u_arm
+                in_hand_p_idx = np.where(para_arm_mask)[0][para_along >= 0.014]
+                in_hand_m_local = along[is_distal_hand] >= 0.014
+                if len(in_hand_p_idx) > 0 and np.any(in_hand_m_local):
+                    h_shift = v_para[in_hand_p_idx].mean(axis=0) - pts_h[in_hand_m_local].mean(axis=0)
+                    t_blend = np.clip((along[is_distal_hand] - 0.008) / 0.025, 0.0, 1.0)[:, None]
+                    pts_h = pts_h + t_blend * h_shift[None, :]
+                j_h, w_h = _idw_transfer(
+                    pts_h,
+                    v_para[para_arm_mask],
+                    j_para[para_arm_mask],
+                    w_para[para_arm_mask],
+                    n_bones,
+                    k=k,
+                    max_influences=4,
+                )
+                joints[arm_idx[is_distal_hand]], weights[arm_idx[is_distal_hand]] = j_h, w_h
 
         # 3. Upper band (shoulders, armpits, chest/breasts, neck, head):
         #    Isolate the anterior & medial chest/breast envelope STRICTLY to non-arm torso/breast bones!
@@ -731,6 +822,7 @@ def _extract_rest_skeleton_and_pose_clip(
     rest_glb: Path,
     posed_donor: dict,
     clip_pack_glbs: Sequence[Path],
+    meshy_clip_glbs: Sequence[Tuple[str, Path]] = (),
 ) -> Tuple[dict, List[dict]]:
     """Build the clean 125-bone Parahuman rest skeleton from `rest_glb`, add a 1-frame
     `Concept-Pose` clip matching the posed donor, and adapt all clips from `clip_pack_glbs`."""
@@ -883,6 +975,108 @@ def _extract_rest_skeleton_and_pose_clip(
                 })
             if channels:
                 clips.append({"name": cname, "channels": channels})
+
+    # 3. Retarget optional Meshy 24-bone clips (e.g. Meshy-Walk, Meshy-Run) directly onto the
+    #    125-bone Parahuman skeleton using Concept-Pose (posed_donor) as the world rest reference,
+    #    holding unmapped finger/helper bones cleanly in Concept-Pose!
+    if meshy_clip_glbs:
+        posed_worlds = _compute_world_mats(posed_donor["doc"])
+        posed_rot_by_name: Dict[str, np.ndarray] = {}
+        posed_parent_rot_by_name: Dict[str, np.ndarray] = {}
+        posed_parent: Dict[int, int] = {}
+        for pi, nd in enumerate(donor_nodes):
+            for ci in nd.get("children", []):
+                posed_parent[ci] = pi
+        for i, nd in enumerate(donor_nodes):
+            nm = nd.get("name")
+            if nm:
+                posed_rot_by_name[nm] = _extract_world_rot3(posed_worlds[i])
+                posed_parent_rot_by_name[nm] = (
+                    _extract_world_rot3(posed_worlds[posed_parent[i]])
+                    if i in posed_parent else np.eye(3, dtype=np.float64)
+                )
+
+        for clip_label, mpath in meshy_clip_glbs:
+            if not mpath.exists():
+                continue
+            mdoc, mblob = _read_glb(mpath)
+            mnodes = mdoc.get("nodes", [])
+            mworlds = _compute_world_mats(mdoc)
+            mworld_rot = [_extract_world_rot3(m) for m in mworlds]
+            mparent: Dict[int, int] = {}
+            for pi, nd in enumerate(mnodes):
+                for ci in nd.get("children", []):
+                    mparent[ci] = pi
+            mhips_i = next((i for i, n in enumerate(mnodes) if n.get("name") == "Hips"), None)
+            m_hips_y = float(mworlds[mhips_i][1, 3]) if mhips_i is not None else target_pelvis_y
+            m_height_ratio = target_pelvis_y / max(m_hips_y, 1e-4)
+
+            for anim in mdoc.get("animations", []):
+                channels = []
+                driven_dst: set = set()
+                t_max = 0.5
+                for ch in anim.get("channels", []):
+                    tgt = ch.get("target", {})
+                    src_ni = tgt.get("node")
+                    path = tgt.get("path")
+                    if src_ni is None or path not in ("translation", "rotation"):
+                        continue
+                    mname = mnodes[src_ni].get("name")
+                    p_name = _MESHY_TO_PARAHUMAN.get(mname)
+                    if not p_name or p_name not in name_to_new:
+                        continue
+                    # Only retarget root translation (pelvis); preserve Parahuman limb bone lengths!
+                    if path == "translation" and p_name != "pelvis":
+                        continue
+                    samp = anim["samplers"][ch["sampler"]]
+                    times = _read_accessor(mdoc, mblob, samp["input"]).astype(np.float32).reshape(-1)
+                    vals = _read_accessor(mdoc, mblob, samp["output"]).astype(np.float32)
+                    if len(times) > 0:
+                        t_max = max(t_max, float(times[-1]))
+                    dst_ni = name_to_new[p_name]
+                    src_rest_t = np.asarray(mnodes[src_ni].get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+                    dst_posed_nd = donor_by_name.get(p_name, new_nodes[dst_ni])
+                    dst_rest_t = np.asarray(dst_posed_nd.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+                    W_src_p = mworld_rot[mparent[src_ni]] if src_ni in mparent else np.eye(3, dtype=np.float64)
+                    W_src_j = mworld_rot[src_ni]
+                    W_dst_p = posed_parent_rot_by_name.get(p_name, np.eye(3, dtype=np.float64))
+                    W_dst_j = posed_rot_by_name.get(p_name, np.eye(3, dtype=np.float64))
+                    src_p_scale = float(np.linalg.norm(mworlds[mparent[src_ni]][:3, 0])) if src_ni in mparent else 1.0
+                    dst_p_idx = posed_parent.get(next((i for i, n in enumerate(donor_nodes) if n.get("name") == p_name), -1))
+                    dst_p_scale = float(np.linalg.norm(posed_worlds[dst_p_idx][:3, 0])) if dst_p_idx is not None else 1.0
+                    trans_scale = m_height_ratio * (src_p_scale / max(dst_p_scale, 1e-6))
+                    vals = _retarget_clip_channel(
+                        path,
+                        vals,
+                        src_rest_t,
+                        dst_rest_t,
+                        W_src_p,
+                        W_src_j,
+                        W_dst_p,
+                        W_dst_j,
+                        trans_scale,
+                    )
+                    channels.append({
+                        "node": dst_ni,
+                        "path": path,
+                        "interpolation": samp.get("interpolation", "LINEAR"),
+                        "times": times,
+                        "values": vals.astype(np.float32),
+                    })
+                    driven_dst.add((dst_ni, path))
+
+                # Hold unmapped Parahuman joints (fingers, twist/helper bones) in Concept-Pose
+                t_hold = np.array([0.0, float(t_max)], dtype=np.float32)
+                for jn in joint_names:
+                    if jn not in donor_by_name or jn not in name_to_new:
+                        continue
+                    dst_ni = name_to_new[jn]
+                    if (dst_ni, "rotation") not in driven_dst and "rotation" in donor_by_name[jn]:
+                        q = np.asarray(donor_by_name[jn]["rotation"], dtype=np.float32)
+                        channels.append({"node": dst_ni, "path": "rotation", "times": t_hold, "values": np.stack([q, q], axis=0)})
+                if channels:
+                    clips.append({"name": clip_label, "channels": channels})
+                    break
 
     return skel, clips
 
@@ -1075,6 +1269,7 @@ def export_parahuman_rigged_selective_hybrid(
     stem: str,
     display_name: str,
     clip_pack_glbs: Sequence[Path] = (),
+    meshy_clip_glbs: Sequence[Tuple[str, Path]] = (),
 ) -> dict:
     """Export a 125-bone Parahuman-rigged animated Selective Hybrid bundle."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1104,7 +1299,7 @@ def export_parahuman_rigged_selective_hybrid(
     v_bind, n_bind = _inverse_lbs_points(v_aligned, n_m, joints_u16, weights_f32, donor["t_pose"])
 
     # 4. Build 125-bone glTF 2.0 core GLB with Parahuman rest skeleton + Concept-Pose + native clips
-    skel, raw_clips = _extract_rest_skeleton_and_pose_clip(donor_rest_glb, donor, clip_pack_glbs)
+    skel, raw_clips = _extract_rest_skeleton_and_pose_clip(donor_rest_glb, donor, clip_pack_glbs, meshy_clip_glbs)
     nodes = [dict(nd) for nd in skel["nodes"]]
     mesh_node_idx = len(nodes)
     nodes.append({"name": "selective_hybrid_body", "mesh": 0, "skin": 0})
@@ -1282,10 +1477,20 @@ def main() -> None:
     ap.add_argument("--donor-rest", type=Path, required=True, help="Same Parahuman recipe exported with --pose a-pose")
     ap.add_argument("--transform", type=Path, default=None)
     ap.add_argument("--clip-pack", type=Path, action="append", default=[], help="Parahuman mpfb-123 clip pack GLB (repeatable)")
+    ap.add_argument("--meshy-clip", action="append", default=[], help="Optional Meshy 24-bone clip as Name=/path/to/clip.glb (retargeted onto 125-bone skeleton)")
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--stem", default="character-parahuman-125")
     ap.add_argument("--name", default="Animated Selective Hybrid (Parahuman 125-Bone Rig)")
     args = ap.parse_args()
+
+    meshy_clips: List[Tuple[str, Path]] = []
+    for spec in args.meshy_clip:
+        if "=" in spec:
+            cname, cpath = spec.split("=", 1)
+            meshy_clips.append((cname.strip(), Path(cpath.strip())))
+        else:
+            p = Path(spec)
+            meshy_clips.append((p.stem, p))
 
     res = export_parahuman_rigged_selective_hybrid(
         body_dir=args.body_dir,
@@ -1297,6 +1502,7 @@ def main() -> None:
         stem=args.stem,
         display_name=args.name,
         clip_pack_glbs=args.clip_pack,
+        meshy_clip_glbs=meshy_clips,
     )
     print(json.dumps(res, indent=2))
 
