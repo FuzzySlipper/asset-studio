@@ -1161,11 +1161,11 @@ def bake_body_albedo_atlas(
         unseen_valid = valid & (~seen_map)
         if np.any(unseen_valid):
             from scipy.spatial import cKDTree
-            seen_xyz = pos[seen].astype(np.float64)
+            seen_xyz = pts[seen].astype(np.float64)
             seen_rgb = (rgb_sum[seen] / w_sum[seen, None]).astype(np.float32)
             unseen_mask_1d = ~seen
             tree_3d = cKDTree(seen_xyz)
-            _, nn_3d = tree_3d.query(pos[unseen_mask_1d].astype(np.float64), k=1)
+            _, nn_3d = tree_3d.query(pts[unseen_mask_1d].astype(np.float64), k=1)
             atlas_lin[vy[unseen_mask_1d], vx[unseen_mask_1d]] = seen_rgb[nn_3d] * 0.94
         gutter = ~valid
         if np.any(gutter):
