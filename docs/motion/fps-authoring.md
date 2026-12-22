@@ -535,6 +535,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** seat the web of the thumb on the back of the handle, so the thumb crosses over the wood where the player sees it. A hand seated on the handle's centre line drives the wood through the thumb. Move `parts.primaryGrip.point` up the back of the handle (3-5 cm on the pistols in Rusty Wandering) until `motion grip` stops warning, and try seats with the same options the bake uses.
 - **DO** look at the `--proof` close-ups of every solved grip. A fit score only says that fingers touch something.
 - **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
+- **DO** play a still hold at one fixed time in the engine. Rusty Engine's arms start a clip's fade again whenever its time goes back, so a 0.1 s looped hold with a 0.3 s fade never finishes arriving: aimed rifles sat 6 cm and 13 degrees off their clip. When the game and the preview disagree, check the clip blend before touching the pose.
 - **DO** end a shot on the hold it started from. A few centimetres of solver drift throws an aimed gun across the view.
 - **DON'T** place the weapon where a real person would hold it, or lift a long gun until its trigger shows.
 - **DON'T** aim a strike at the crosshair. Sweep through it.
