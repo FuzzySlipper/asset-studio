@@ -846,6 +846,7 @@ export async function handleMotion(
       palmGapMm: solved.gripJson.fit.palmGapMm,
       handMetrics: solved.gripJson.handMetrics,
       missedFingers: solved.missedFingers,
+      warnings: solved.gripJson.fit.warnings ?? [],
       repairsTried: solved.repairsTried,
       fingers: solved.fingers,
       handle: solved.handle,

@@ -201,6 +201,8 @@ export interface GripSocketExport {
     wrapDeg?: GripClosure['wrapDeg'];
     /** Fingers that should hold the handle but do not close round it. */
     openFingers?: GripFingerName[];
+    /** Reasons the hold is wrong even where the fingers touch, in plain words. */
+    warnings?: string[];
   };
   /** Measured dimensions of the solved hand (mm), useful when solving against custom character recipes/GLBs. */
   handMetrics?: {
@@ -3590,6 +3592,7 @@ export function solveContactDrivenGrip(
   const handLocalQuat = hand.palmLocalQuat.clone().multiply(qGrip).normalize();
   const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
   const palmGapMm = measurePalmToPropGapMm(hand, bestPropSoup);
+  const warnings = nativeHandle ? pistolGripWarnings(recipeId, nativeHandle) : [];
 
   const gripJson: GripSocketExport = {
     schema: 'asset-studio.grip/1',
@@ -3614,6 +3617,7 @@ export function solveContactDrivenGrip(
       ...(bestSolve.closure
         ? { closureMm: bestSolve.closure.gapsMm, wrapDeg: bestSolve.closure.wrapDeg, openFingers: bestSolve.closure.open }
         : {}),
+      ...(warnings.length ? { warnings } : {}),
     },
     handMetrics: {
       palmWidthMm: Math.round(hand.palmWidthM * 10000) / 10,
@@ -3638,6 +3642,24 @@ export function solveContactDrivenGrip(
     handle: nativeHandle,
     gripJson,
   };
+}
+
+/** A pistol's handle leaves its barrel by at least this much. */
+const PISTOL_HANDLE_MIN_RAKE_DEG = 20;
+
+/**
+ * Finds a pistol whose grip axis runs along its barrel. The fingers then close on the trigger guard with the wooden
+ * handle lying across the wrist, and every contact measure still reads well because they do touch the gun.
+ */
+export function pistolGripWarnings(recipe: GripRecipeId, handle: Pick<DetectedWeaponHandle, 'axis' | 'aimAxis'>): string[] {
+  if ((recipe !== 'pistol' && recipe !== 'pistol-fire') || !handle.aimAxis) return [];
+  const along = Math.abs(new Vector3(...handle.axis).normalize().dot(new Vector3(...handle.aimAxis).normalize()));
+  const rakeDeg = Math.acos(Math.min(1, along)) * RAD;
+  if (rakeDeg >= PISTOL_HANDLE_MIN_RAKE_DEG) return [];
+  return [
+    `the grip axis runs along the barrel (${rakeDeg.toFixed(0)}° off it), so the hand holds the trigger guard: ` +
+      'put parts.primaryGrip.point inside the handle and point its axis up the handle, or pass --handle-axis',
+  ];
 }
 
 /**

@@ -1087,6 +1087,11 @@ func runMotion(args []string) error {
 		if missed, ok := out["missedFingers"].([]any); ok && len(missed) > 0 {
 			fmt.Printf("  missed fingers: %v\n", missed)
 		}
+		if warnings, ok := out["warnings"].([]any); ok {
+			for _, w := range warnings {
+				fmt.Printf("  WARNING: %v\n", w)
+			}
+		}
 		if p, ok := out["outGrip"].(string); ok && p != "" {
 			fmt.Printf("  grip.json: %s\n", p)
 		}

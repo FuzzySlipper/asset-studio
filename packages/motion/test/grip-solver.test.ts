@@ -14,6 +14,7 @@ import {
   detectWeaponHandle,
   GRIP_FINGER_NAMES,
   MOTION_SPEC_SCHEMA,
+  pistolGripWarnings,
   resolveGripRecipeId,
   runMotion,
   solveContactDrivenGrip,
@@ -25,6 +26,15 @@ import { loadGlbAsset, stripGlbTextures } from '../src/pack-loader.js';
 
 const PACKS = path.resolve(process.cwd(), 'packages/parahuman-data/packs');
 const hasPacks = fs.existsSync(path.join(PACKS, 'mesh.aspack'));
+
+describe('pistol grip warnings', () => {
+  it('flags a pistol gripped along its barrel, and only that', () => {
+    const barrel: [number, number, number] = [0, 1, 0];
+    expect(pistolGripWarnings('pistol', { axis: [0, 1, 0], aimAxis: barrel })[0]).toMatch(/trigger guard/);
+    expect(pistolGripWarnings('pistol', { axis: [0, 0.85, 0.52], aimAxis: barrel })).toEqual([]);
+    expect(pistolGripWarnings('sword', { axis: [0, 1, 0], aimAxis: barrel })).toEqual([]);
+  });
+});
 
 describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver', () => {
   let human: HumanModel;

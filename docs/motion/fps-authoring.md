@@ -38,6 +38,18 @@ Boxes are viewport fractions from the top left, measured from ready poses ([Firs
 | Vermintide axe (right of two) | .74-1 | .13-1 | leans in |
 | DUSK dual shotguns | .15-.45, .58-.89 | .58-1 | a pair |
 
+### Aiming down the sights
+
+[First-person aiming systems](https://wiki.dragonden.stream/wiki/first-person-aiming) on the den wiki compares how games couple the view, the weapon and the shot, with pictures. The usual choice, and the default here, is a fixed aim through aligned 3D sights:
+
+- **The sights replace the crosshair.** Hide it once the gun is mostly up, and put the front sight on the exact centre of the view, the eye a few millimetres above the sight line. A crosshair drawn over a sight reads as a mistake.
+- **The shot still comes from the view's centre.** Sights on the centre make that honest. A shot traced from the barrel can hit a wall or door frame the sights clear, and it ties accuracy to every bit of sway.
+- **The world zooms.** Narrow its field of view (70 to about 50 degrees) as the gun comes up, and slow the look by the same ratio.
+- **The gun has its own field of view.** Rusty Engine's `ViewmodelFovYDegrees` draws the arms and gun narrower than the world. About 45 degrees for a pistol makes the sights large and puts the forearm below the frame.
+- **The arm is almost never seen.** Show the back of the gun and at most the hand. Drop the elbow under the gun, past what a real wrist allows if need be: nobody sees the bend. Then carry the gun back toward the eye until the cuff leaves the frame.
+
+Preview aimed poses with a second context file that has the aimed `fovDeg`.
+
 ### Camera-space starting points
 
 `weaponIk.pos` is `[right deg, up deg, metres]` from the eye. The `init-fps` templates start here:
@@ -518,6 +530,8 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** fix `2H off-hand slip` banners by adjusting the motion's reach/aim/torso twist rather than shipping floating hands.
 - **DO** give each weapon its own copy of the clips it shares. A clip solved on one weapon leaves the fingers open, the support hand off the shaft and the sights tilted on the others. Copying the family's motion with the new grip is safer than solving each strike again, which can settle on another bend of the arm.
 - **DO** check wrists against the runtime's range. Rusty Engine turns a hand back where a clip bends its wrist past the rig's `wrist` range (default: 20° toward the thumb, 35° toward the little finger, 90° of roll), so the weapon leaves its solved place while every offline preview still looks right. Set that range to what the clips use.
+- **DO** measure a pistol's handle from its mesh. `parts.primaryGrip.point` goes inside the wood and its `axis` runs up the handle, not along the barrel. Otherwise the hand closes on the trigger guard, and the fit score stays high because the fingers do touch the gun. `motion grip` warns about this.
+- **DO** look at the `--proof` close-ups of every solved grip. A fit score only says that fingers touch something.
 - **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
 - **DO** end a shot on the hold it started from. A few centimetres of solver drift throws an aimed gun across the view.
 - **DON'T** place the weapon where a real person would hold it, or lift a long gun until its trigger shows.
