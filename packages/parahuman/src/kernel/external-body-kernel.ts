@@ -11,16 +11,11 @@
  *    cloth draping, modular wardrobe, posing, expressions, and GLB export seamlessly.
  */
 import {
-  Bone,
   BufferAttribute,
   BufferGeometry,
-  Matrix4,
-  Quaternion,
-  Skeleton,
-  Vector3,
   type Vector3Tuple,
 } from 'three';
-import type { HumanParams, ParamId } from '../params';
+import { DEFAULT_PARAMS, type HumanParams, type ParamId } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { BodyKernel, BodyKernelSkinMaps } from './body-kernel';
 import { attachFacialExpressions, EXPRESSION_NAMES, type ExpressionName } from './expressions';
@@ -33,7 +28,8 @@ import {
   type ExternalDeformContext,
 } from './external-deform';
 import type { EvaluateMorphOptions } from './morph';
-import { applyTwistAndHelperSolve, type FittedBone, type FittedMpfbSkeleton, type LiveMpfbRig } from './rig';
+import type { SkeletonRulesSpec } from './pack-reader';
+import { buildLiveMpfbRig, refitLiveMpfbRig, type FittedBone, type FittedMpfbSkeleton } from './rig';
 import type { BodyBasisId, BodyTopology, BoundsSummary, EyePlacement, MorphEvaluation, TargetWeight } from './types';
 
 export interface ExternalSparseTarget {
@@ -128,7 +124,10 @@ export interface ExternalBodyPack {
   landmarks: Record<string, Vector3Tuple>;
   /** Optional brow-ridge skin vertex chains; omitted falls back to surface-snapped geometric brows. */
   browVerts?: { left: readonly number[]; right: readonly number[] };
-  /** Skeleton bones in parent-before-child order (using canonical `BONE_ID_TO_MPFB` bone names). */
+  /** A fitted identity is the zero point for subsequent slider edits. */
+  fittedIdentity?: boolean;
+  rigRules?: SkeletonRulesSpec;
+  /** Rest transforms in world space. Parent indices can point forward. */
   bones: readonly ExternalBoneSpec[];
   /** Per-skin-vertex 8-bone skinning indices & weights (4-weight rigs pad slots 4..7 with 0). */
   skinIdx8: Uint16Array;
@@ -288,6 +287,18 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     pack.id,
   );
 
+  // Some editor defaults (e.g. chin fullness) are nonzero. On an imported
+  // identity apply only the change from those defaults to mesh, rig and anchors.
+  const baseline = pack.fittedIdentity ? createExternalDeformContext(metrics, DEFAULT_PARAMS) : null;
+  function deform(
+    ctx: ExternalDeformContext, x: number, y: number, z: number, region: number, eye = false,
+  ): Vector3Tuple {
+    const point = deformPointPreScale(ctx, x, y, z, region, eye);
+    if (!baseline) return point;
+    const rest = deformPointPreScale(baseline, x, y, z, region, eye);
+    return [x + (point[0] - rest[0]), y - metrics.baseMinY + (point[1] - rest[1]), z + (point[2] - rest[2])];
+  }
+
   const topology: BodyTopology = {
     basisId: pack.id,
     skinVerts: pack.skinVerts,
@@ -440,7 +451,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     let minY = Infinity;
     let maxY = -Infinity;
     for (let i = 0; i < pack.skinVerts; i++) {
-      const [nx, ny, nz] = deformPointPreScale(ctx, P[i * 3], P[i * 3 + 1], P[i * 3 + 2], pack.regions[i]);
+      const [nx, ny, nz] = deform(ctx, P[i * 3], P[i * 3 + 1], P[i * 3 + 2], pack.regions[i]);
       P[i * 3] = nx;
       P[i * 3 + 1] = ny;
       P[i * 3 + 2] = nz;
@@ -474,7 +485,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     }
 
     const xformLm = (pt: Vector3Tuple, reg: number, isEye = false): Vector3Tuple =>
-      applyFinalStature(ctx, deformPointPreScale(ctx, pt[0], pt[1], pt[2], reg, isEye));
+      applyFinalStature(ctx, deform(ctx, pt[0], pt[1], pt[2], reg, isEye));
 
     const landmarks: Record<string, Vector3Tuple> = {};
     for (const [k, pt] of Object.entries(pack.landmarks)) {
@@ -591,7 +602,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       const m = b.world.slice();
       const [dx, dy, dz] = macroBoneDeltaAt(idx, macroW);
       const reg = regionForBoneName(b.name);
-      const [nx, ny, nz] = applyFinalStature(ctx, deformPointPreScale(ctx, m[12] + dx, m[13] + dy, m[14] + dz, reg));
+      const [nx, ny, nz] = applyFinalStature(ctx, deform(ctx, m[12] + dx, m[13] + dy, m[14] + dz, reg));
       m[12] = nx;
       m[13] = ny;
       m[14] = nz;
@@ -613,96 +624,6 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       knucklesMoved: [],
       breastInfluence: 0,
     };
-  }
-
-  function buildLiveRig(fitted: FittedMpfbSkeleton, bodyHeightM: number): LiveMpfbRig {
-    const n = fitted.bones.length;
-    const worldMats = fitted.bones.map((b) => new Matrix4().fromArray(b.world));
-    const worldInvs = worldMats.map((m) => m.clone().invert());
-    const threeBones: Bone[] = [];
-    const bonesByName = new Map<string, Bone>();
-    const indexByName = new Map<string, number>();
-    const restLocalPos = new Map<string, Vector3>();
-    const restLocalQuat = new Map<string, Quaternion>();
-    const restWorldQuat = new Map<string, Quaternion>();
-    const restWorldCol = new Map<string, number[]>();
-
-    for (let i = 0; i < n; i++) {
-      const spec = fitted.bones[i];
-      const bone = new Bone();
-      bone.name = spec.name;
-      const localMat = spec.parent >= 0 ? worldInvs[spec.parent].clone().multiply(worldMats[i]) : worldMats[i].clone();
-      const lp = new Vector3(), lq = new Quaternion(), ls = new Vector3();
-      localMat.decompose(lp, lq, ls);
-      const wp = new Vector3(), wq = new Quaternion(), ws = new Vector3();
-      worldMats[i].decompose(wp, wq, ws);
-      bone.position.copy(lp);
-      bone.quaternion.copy(lq);
-      threeBones.push(bone);
-      bonesByName.set(spec.name, bone);
-      indexByName.set(spec.name, i);
-      restLocalPos.set(spec.name, lp.clone());
-      restLocalQuat.set(spec.name, lq.clone());
-      restWorldQuat.set(spec.name, wq.clone());
-      restWorldCol.set(spec.name, spec.world.slice());
-    }
-
-    let rootBone: Bone | null = null;
-    for (let i = 0; i < n; i++) {
-      const p = fitted.bones[i].parent;
-      if (p >= 0) threeBones[p].add(threeBones[i]);
-      else rootBone = threeBones[i];
-    }
-    if (!rootBone) throw new Error(`External BodyKernel "${pack.id}" skeleton has no root bone`);
-    rootBone.updateMatrixWorld(true);
-    const skeleton = new Skeleton(threeBones);
-    skeleton.calculateInverses();
-
-    return {
-      rootBone,
-      skeleton,
-      bonesByName,
-      indexByName,
-      restLocalPos,
-      restLocalQuat,
-      restWorldQuat,
-      restWorldCol,
-      compiledRules: null,
-      bodyHeightM: bodyHeightM || metrics.baseHeightM,
-      fitted,
-    };
-  }
-
-  function refitLiveRig(live: LiveMpfbRig, fitted: FittedMpfbSkeleton, bodyHeightM: number): void {
-    const n = fitted.bones.length;
-    const worldMats = fitted.bones.map((b) => new Matrix4().fromArray(b.world));
-    const worldInvs = worldMats.map((m) => m.clone().invert());
-    const restLocalPos = live.restLocalPos as Map<string, Vector3>;
-    const restLocalQuat = live.restLocalQuat as Map<string, Quaternion>;
-    const restWorldQuat = live.restWorldQuat as Map<string, Quaternion>;
-    const restWorldCol = live.restWorldCol as Map<string, number[]>;
-
-    for (let i = 0; i < n; i++) {
-      const spec = fitted.bones[i];
-      const bone = live.bonesByName.get(spec.name);
-      if (!bone) continue;
-      const localMat = spec.parent >= 0 ? worldInvs[spec.parent].clone().multiply(worldMats[i]) : worldMats[i].clone();
-      const lp = new Vector3(), lq = new Quaternion(), ls = new Vector3();
-      localMat.decompose(lp, lq, ls);
-      const wp = new Vector3(), wq = new Quaternion(), ws = new Vector3();
-      worldMats[i].decompose(wp, wq, ws);
-      bone.position.copy(lp);
-      bone.quaternion.copy(lq);
-      restLocalPos.set(spec.name, lp.clone());
-      restLocalQuat.set(spec.name, lq.clone());
-      restWorldQuat.set(spec.name, wq.clone());
-      restWorldCol.set(spec.name, spec.world.slice());
-    }
-    live.bodyHeightM = bodyHeightM || metrics.baseHeightM;
-    live.fitted = fitted;
-    live.rootBone.updateMatrixWorld(true);
-    live.skeleton.calculateInverses();
-    applyTwistAndHelperSolve(live);
   }
 
   function buildGeometryFromBuffers(
@@ -767,7 +688,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
         applyMacroGridToPositions(skinP, lod.macroGrid, lastMacroW, lod.skinVerts);
       }
       for (let i = 0; i < lod.skinVerts; i++) {
-        const pre = deformPointPreScale(
+        const pre = deform(
           ctx,
           skinP[i * 3],
           skinP[i * 3 + 1],
@@ -862,8 +783,8 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     isReady: () => true,
     evaluateMorph,
     fitSkeleton,
-    buildLiveRig,
-    refitLiveRig,
+    buildLiveRig: (fitted, height) => buildLiveMpfbRig(fitted, height, pack.rigRules ?? null),
+    refitLiveRig: (live, fitted, height) => refitLiveMpfbRig(live, fitted, height, pack.rigRules ?? null),
     buildSkinGeometry,
     attachExpressions,
     resolveSkinMaps: pack.resolveSkinMaps,

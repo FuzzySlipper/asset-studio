@@ -5,7 +5,7 @@
  */
 import { Bone, Matrix4, Quaternion, Skeleton, Vector3 } from 'three';
 import type { BoneId } from '../rig/bones';
-import { loadMpfbMesh, loadMpfbSkeleton, type RawBoneSpec } from './pack-reader';
+import { loadMpfbMesh, loadMpfbSkeleton, type RawBoneSpec, type SkeletonRulesSpec } from './pack-reader';
 import { compileRulesForRest, solveTwistAndHelpers, type CompiledRules } from './rules-solver';
 import { MPFB_SKIN_VERTS } from './types';
 
@@ -629,10 +629,13 @@ export interface LiveMpfbRig {
 }
 
 /**
- * Instantiate a live 123-bone `THREE.Skeleton` from a fitted MPFB skeleton.
+ * Build a live skeleton. External packs carry their own correction rules
+ * (or null) so the standalone runtime never needs to fetch a donor rig.
  */
-export function buildLiveMpfbRig(fitted: FittedMpfbSkeleton, bodyHeightM: number): LiveMpfbRig {
-  const K = loadMpfbSkeleton();
+export function buildLiveMpfbRig(
+  fitted: FittedMpfbSkeleton, bodyHeightM: number,
+  rules: SkeletonRulesSpec | null = loadMpfbSkeleton().rules,
+): LiveMpfbRig {
   const n = fitted.bones.length;
   const worldMats = fitted.bones.map((b) => new Matrix4().fromArray(b.world));
   const worldInvs = worldMats.map((m) => m.clone().invert());
@@ -681,7 +684,7 @@ export function buildLiveMpfbRig(fitted: FittedMpfbSkeleton, bodyHeightM: number
   const skeleton = new Skeleton(threeBones);
   skeleton.calculateInverses();
 
-  const compiledRules = compileRulesForRest(K.rules, restWorldCol);
+  const compiledRules = rules ? compileRulesForRest(rules, restWorldCol) : null;
 
   return {
     rootBone,
@@ -702,8 +705,10 @@ export function buildLiveMpfbRig(fitted: FittedMpfbSkeleton, bodyHeightM: number
  * Update an existing 123-bone live rig in-place when body morphs change,
  * preserving active main-bone pose rotations (expressed as model-space offsets from rest).
  */
-export function refitLiveMpfbRig(live: LiveMpfbRig, fitted: FittedMpfbSkeleton, bodyHeightM: number): void {
-  const K = loadMpfbSkeleton();
+export function refitLiveMpfbRig(
+  live: LiveMpfbRig, fitted: FittedMpfbSkeleton, bodyHeightM: number,
+  rules: SkeletonRulesSpec | null = loadMpfbSkeleton().rules,
+): void {
   // Capture current model-space delta rotation on every main bone before refitting
   const savedModelDeltas = new Map<string, Quaternion>();
   for (const b of live.fitted.bones) {
@@ -753,7 +758,7 @@ export function refitLiveMpfbRig(live: LiveMpfbRig, fitted: FittedMpfbSkeleton, 
 
   live.fitted = fitted;
   live.bodyHeightM = bodyHeightM;
-  live.compiledRules = compileRulesForRest(K.rules, restWorldCol);
+  live.compiledRules = rules ? compileRulesForRest(rules, restWorldCol) : null;
   applyTwistAndHelperSolve(live);
 }
 

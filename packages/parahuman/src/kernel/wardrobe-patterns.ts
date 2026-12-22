@@ -1983,6 +1983,8 @@ export interface OpenCoatPatternOptions {
   settleSecs?: number;
   field?: BodyField;
   underLayer?: { positions: Float32Array; thickness?: number };
+  /** Shirt already stacked into the shared field by drapeFullWardrobe. */
+  shirt?: Float32Array;
   runCoverage?: boolean;
 }
 
@@ -2262,6 +2264,36 @@ export function drapePatternOpenCoat(
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 2, 0.30, finalClear - 0.001);
   field.pushOut(cloth.x, finalClear);
 
+  // The body-distance field can put the two shoulder seams on opposite
+  // sides of its crest. Measure the actual shirt, keeping the collar and
+  // open front free, and feather the missing clearance down each panel.
+  const shirt = opts.shirt ?? opts.underLayer?.positions;
+  if (shirt) {
+    const crest = (points: Float32Array, x: number) => {
+      let high = -Infinity;
+      for (let j = 0; j < points.length; j += 3) {
+        if (Math.abs(points[j] - x) < h) high = Math.max(high, points[j + 1]);
+      }
+      return high;
+    };
+    const lifts = new Float32Array(cloth.n);
+    for (const sign of [-1, 1]) {
+      for (let x = neckOpenX; x < shHalfX + h; x += h) {
+        const outerY = crest(cloth.x, sign * x);
+        const innerY = crest(shirt, sign * x);
+        if (!Number.isFinite(outerY) || innerY < shoulderY) continue;
+        const gap = Math.min(0.025 * H, innerY + finalClear - outerY);
+        if (gap <= 0) continue;
+        for (let i = 0; i < cloth.n; i++) {
+          const dx = (sign * cloth.x[3 * i] - x) / (2 * h);
+          const dy = (cloth.x[3 * i + 1] - outerY) / (0.075 * H);
+          lifts[i] = Math.max(lifts[i], gap * Math.exp(-dx * dx - dy * dy));
+        }
+      }
+    }
+    for (let i = 0; i < cloth.n; i++) cloth.x[3 * i + 1] += lifts[i];
+  }
+
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isCoat ? sleeveStart : 0,
     sleeveMinY: armholeY - 0.015,
@@ -2291,6 +2323,8 @@ export function drapePatternOpenCoat(
     name: `garment.${opts.style}`,
     kind: opts.style,
     positions: packed.P,
+    // A sleeveless vest must not follow the biceps up when the wearer waves.
+    weightMode: isCoat ? 'all' : 'torso',
     normals,
     uvs: packed.U,
     uvsV1: packed.Uv1,
@@ -3610,7 +3644,12 @@ export function drapeFullWardrobe(
       req.cloakStyle === 'coat' ||
       req.cloakStyle === 'waistcoat' ||
       req.cloakStyle === 'apron';
-    field.addLayer(topResult.positions, hasLayeredOuter ? 0.008 : 0.006, 0.018);
+    // Retain the same shoulder and sleeve clearance as drapePatternOpenCoat
+    // uses for a supplied shirt, even when the shirt is part of this outfit.
+    const coat = req.cloakStyle === 'coat';
+    const vest = req.cloakStyle === 'waistcoat';
+    field.addLayer(topResult.positions, coat ? 0.013 : vest ? 0.010 : hasLayeredOuter ? 0.008 : 0.006,
+      coat ? 0.024 : vest ? 0.020 : 0.018);
     field.smoothLayers(0.65);
   }
 
@@ -3632,6 +3671,7 @@ export function drapeFullWardrobe(
   } else if (req.cloakStyle === 'waistcoat') {
     outerResult = drapePatternOpenCoat(morph, bodyTris, {
       style: 'waistcoat',
+      shirt: topResult?.positions,
       fit: req.fit,
       fullness,
       hemLength,
@@ -3749,6 +3789,7 @@ export function drapeFullWardrobe(
   } else if (req.cloakStyle === 'coat') {
     outerResult = drapePatternOpenCoat(morph, bodyTris, {
       style: 'coat',
+      shirt: topResult?.positions,
       fit: req.fit,
       fullness,
       hemLength,

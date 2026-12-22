@@ -7,15 +7,13 @@ external body pack (`parahuman-external-body/1`):
 Extracts:
   - Exterior `skin` mesh (31,750 logical verts, 63,496 tris) with UV-split render vertices
     so Parahuman renders its own eyes/brows/garments cleanly with zero eyeball z-fighting.
-  - 66 canonical MPFB/Unreal-named skeleton bones (`Root`, `pelvis`, `spine_01..04`,
-    `neck_01`, `head`, `eye_l/r`, `clavicle_l/r`, `upperarm_l/r`, `lowerarm_l/r`,
-    `hand_l/r`, 40 finger joints, `thigh_l/r`, `calf_l/r`, `foot_l/r`, `ball_l/r`) with
-    top-8 normalized skinning weights.
+  - The shared Parahuman rig from skeleton.aspack, including its original
+    bone order, rest axes, twist/helper rules, chest controls and eight weights.
   - 2x3 scanned GNM PCA macro grid (`gender`, `fat_f`, `fat_m`, `slim_f`, `slim_m`)
     plus matching bone deltas and eye-center deltas so `body.gender` and `body.fat`
     deform via GNM's real statistical body space while keeping eyeballs locked in sockets.
   - Exact anatomical landmarks (including female breast apexes, jaw, crown, noseTip)
-    and brow-ridge vertex chains.
+    with sphere centers from the fitted eyes.
 
 Optionally accepts `--identity-json <gnm_fit.json>` to bake a fitted 352-dim GNM
 body + face identity directly into a standalone `.aspack` for custom characters.
@@ -25,17 +23,26 @@ from __future__ import annotations
 import argparse
 import json
 import struct
+import sys
+import warnings
 import urllib.request
 import zlib
 from pathlib import Path
 
 import numpy as np
 
+# Share the stateless geometry kernels with the concept fitter. Packing does
+# not require Torch, the TFLite face predictor or a running Studio instance.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "workers" / "py" / "gnm_fit"))
+from gnm_head import DEFAULT_SKULL_PRIOR, build_head_to_body_transfer, fitted_head_delta
+from gnm_rig import ParahumanRig
+
 
 DEFAULT_GNM_NPZ = Path.home() / ".cache" / "gnm" / "models" / "v4_0" / "gnm_body.npz"
 DEFAULT_OUT_PATH = (
     Path(__file__).resolve().parents[2] / "parahuman-data" / "packs" / "bases" / "gnm.aspack"
 )
+DEFAULT_SKELETON = DEFAULT_OUT_PATH.parents[1] / "skeleton.aspack"
 GNM_HF_URL = "https://huggingface.co/google/gnm-body-v4/resolve/main/v4_0/gnm_body.npz"
 
 MACRO_UNIT = 0.0001  # 0.1 mm Int16 quantization step
@@ -49,8 +56,8 @@ GNM_TO_CANONICAL_BONE: dict[str, str] = {
     "spine_3": "spine_03",
     "neck": "neck_01",
     "head": "head",
-    "left_eye": "eye_l",
-    "right_eye": "eye_r",
+    "left_eye": "eye.L",
+    "right_eye": "eye.R",
     "left_shoulder": "clavicle_l",
     "right_shoulder": "clavicle_r",
     "left_arm": "upperarm_l",
@@ -71,7 +78,7 @@ GNM_TO_CANONICAL_BONE: dict[str, str] = {
 for _side, _suf in (("left", "l"), ("right", "r")):
     for _finger in ("thumb", "index", "middle", "ring", "pinky"):
         for _seg in (1, 2, 3, 4):
-            GNM_TO_CANONICAL_BONE[f"{_side}_hand_{_finger}_{_seg}"] = f"{_finger}_0{_seg}_{_suf}"
+            GNM_TO_CANONICAL_BONE[f"{_side}_hand_{_finger}_{_seg}"] = f"{_finger}_0{min(_seg, 3)}_{_suf}"
 
 # Six calibrated GNM Body v4.0 archetypes covering gender x (slim, neutral, heavy)
 # Using GNM's real correlated skeletal PCA (z_skel) + soft-tissue PCA (z_body)
@@ -168,40 +175,16 @@ def quantize_macro_deltas(delta_list: list[np.ndarray]) -> np.ndarray:
     return np.clip(q, -32767, 32767).astype("<i2").reshape(-1)
 
 
-def pick_brow_chain(pos: np.ndarray, mask: np.ndarray, side: str, eye_y: float, n_pts: int = 6) -> list[int]:
-    """Select an ordered 6-vertex chain along GNM's left/right brow ridge strictly above the upper eyelid."""
-    idxs = np.flatnonzero(mask & (pos[:, 1] >= eye_y + 0.015))
-    if len(idxs) < n_pts:
-        idxs = np.flatnonzero(mask)
-    if len(idxs) < n_pts:
-        return []
-    pts = pos[idxs]
-    # Keep frontmost brow-ridge vertices (top 35% in +Z)
-    z_thr = np.percentile(pts[:, 2], 65)
-    front = idxs[pts[:, 2] >= z_thr]
-    if len(front) < n_pts:
-        front = idxs
-    fpts = pos[front]
-    # Sort medial -> lateral along X
-    order = np.argsort(fpts[:, 0]) if side == "left" else np.argsort(-fpts[:, 0])
-    ordered = front[order]
-    bins = np.array_split(ordered, n_pts)
-    chain: list[int] = []
-    for b in bins:
-        if len(b) == 0:
-            continue
-        best = int(b[np.argmax(pos[b, 2])])
-        if best not in chain:
-            chain.append(best)
-    return chain
-
-
 def pack_gnm_body(
     npz_path: Path,
     out_path: Path,
     pack_id: str = "gnm",
     label: str = "GNM Body v4.0",
     identity_override: np.ndarray | None = None,
+    head_identity: np.ndarray | None = None,
+    head_npz: Path | None = None,
+    skull_prior: float = DEFAULT_SKULL_PRIOR,
+    skeleton_path: Path = DEFAULT_SKELETON,
 ) -> None:
     data = np.load(str(npz_path), allow_pickle=True)
     V0 = data["template_vertex_positions"].astype(np.float32)  # (37105, 3)
@@ -213,7 +196,6 @@ def pack_gnm_body(
     T_all = data["triangles"].astype(np.int32)                 # (74000, 3)
     UV_tri = data["triangle_uvs"].astype(np.float32)           # (74000, 3, 2)
     joint_names = [str(n) for n in data["joint_names"]]
-    parents = [int(p) for p in data["joint_parent_indices"]]
     vg_names = [str(n) for n in data["vertex_group_names"]]
     vg_idx = {n: i for i, n in enumerate(vg_names)}
     vgroups = data["vertex_groups"].astype(np.float32)
@@ -266,36 +248,39 @@ def pack_gnm_body(
     tri_arr = render_tri.reshape(-1).astype("<u4" if use_u32_tri else "<u2")
     skin_tri_arr = skin_tri.reshape(-1).astype("<u4" if use_u32_tri else "<u2")
 
-    # 3. Build 66-bone canonical Parahuman skeleton (Root + 64 GNM joints + synthetic spine_04)
-    #    Parent-before-child topological ordering!
-    #    Insert spine_04 as a child of spine_03 (midpoint spine_3..neck) and reparent neck/clavicles under spine_04
-    #    so both spine_03 (garments/armor) and spine_04 (chest landmark/rig) work seamlessly.
-    bone_entries: list[dict] = [{"name": "Root", "gnm_idx": -1, "parent_name": None, "kind": "main"}]
-    for gi, gname in enumerate(joint_names):
-        cname = GNM_TO_CANONICAL_BONE[gname]
-        p_gi = parents[gi]
-        p_name = "Root" if p_gi < 0 else GNM_TO_CANONICAL_BONE[joint_names[p_gi]]
-        if cname in ("neck_01", "clavicle_l", "clavicle_r"):
-            p_name = "spine_04"
-        kind = "eye" if cname in ("eye_l", "eye_r") else "main"
-        bone_entries.append({"name": cname, "gnm_idx": gi, "parent_name": p_name, "kind": kind})
-        if cname == "spine_03":
-            bone_entries.append({"name": "spine_04", "gnm_idx": -2, "parent_name": "spine_03", "kind": "main"})
+    # Assign native GNM influences to their names in the shared Parahuman
+    # hierarchy. Each digit's terminal marker belongs to its distal phalanx.
+    rig = ParahumanRig(skeleton_path)
+    bone_name_to_new = rig.index
+    num_bones = len(rig.bones)
+    canonical = [GNM_TO_CANONICAL_BONE[n] for n in joint_names]
+    native = W_gnm[:, skin_old_ids].T
+    weights = np.zeros((skin_verts, num_bones), dtype=np.float32)
+    for j, name in enumerate(canonical):
+        weights[:, rig.index[name]] += native[:, j]
+    # Keep segmentation independent of corrective weights for slider and wardrobe use.
+    regions = np.array([region_for_bone_name(n) for n in canonical], dtype=np.uint8)[native.argmax(axis=1)]
+    for group, region in (("head", 1), ("left_hand", 5), ("right_hand", 6)):
+        regions[(vgroups[vg_idx[group], skin_old_ids] > 0.5) & (regions != 2)] = region
 
-    bone_name_to_new: dict[str, int] = {b["name"]: i for i, b in enumerate(bone_entries)}
-    gnm_to_new_bone = np.zeros(len(joint_names), dtype=np.int32)
-    for i, b in enumerate(bone_entries):
-        if b["gnm_idx"] >= 0:
-            gnm_to_new_bone[b["gnm_idx"]] = i
-
-    num_bones = len(bone_entries)
-    gnm_idx_spine3 = joint_names.index("spine_3")
-    gnm_idx_neck = joint_names.index("neck")
+    transfer = None
+    if head_identity is not None:
+        head_npz = head_npz or npz_path.with_name("gnm_head.npz")
+        if head_npz.is_file():
+            transfer = build_head_to_body_transfer(npz_path, head_npz, head_identity)
+        else:
+            warnings.warn(f"{head_npz} missing. Packing the body face coefficients without the GMR correction.")
 
     def eval_gnm_state(ident: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Evaluate full mesh + 66 canonical bone positions + left/right eye centers, normalized to 1.70m Y-up."""
+        """Evaluate full mesh + canonical bone positions + left/right eye centers, normalized to 1.70m Y-up."""
         V_full = V0 + np.tensordot(ident, V_basis, axes=(0, 0))  # (37105, 3)
         J_full = J0 + np.tensordot(ident, J_basis, axes=(0, 0))  # (64, 3)
+        if identity_override is not None:
+            face_body = np.tensordot(ident[61:261], V_basis[61:261], axes=(0, 0))
+            delta, _ = fitted_head_delta(
+                V0, V_full, face_body, vgroups[vg_idx["eyes"]] > 0.5, T_all, transfer, skull_prior,
+            )
+            V_full += delta
         V_skin = V_full[skin_old_ids]
         min_y = float(V_skin[:, 1].min())
         max_y = float(V_skin[:, 1].max())
@@ -306,17 +291,10 @@ def pack_gnm_body(
         V_norm[:, 1] = (V_norm[:, 1] - min_y) * sc
         V_norm[:, 2] *= sc
 
-        B_pos = np.zeros((num_bones, 3), dtype=np.float32)
-        for bi, b in enumerate(bone_entries):
-            gi = b["gnm_idx"]
-            if gi == -1:
-                B_pos[bi] = [0.0, 0.0, 0.0]
-            elif gi == -2:
-                raw = 0.55 * J_full[gnm_idx_spine3] + 0.45 * J_full[gnm_idx_neck]
-                B_pos[bi] = [raw[0] * sc, (raw[1] - min_y) * sc, raw[2] * sc]
-            else:
-                raw = J_full[gi]
-                B_pos[bi] = [raw[0] * sc, (raw[1] - min_y) * sc, raw[2] * sc]
+        J_full[:, 1] -= min_y
+        joints = dict(zip(canonical, J_full * sc))
+        joints["Root"] = np.zeros(3, dtype=np.float32)
+        joints["spine_04"] = 0.55 * joints["spine_03"] + 0.45 * joints["neck_01"]
 
         # Use true sphere bounding center (midpoint of min/max) rather than cornea-biased mean so eyeball fills lid opening cleanly!
         eye_l_v = V_full[vgroups[vg_idx["left_eye"]] > 0.5]
@@ -326,7 +304,9 @@ def pack_gnm_body(
         # Shift forward by 1.2mm so Parahuman iris sits cleanly flush behind GNM's eyelid aperture
         eye_l = np.array([el[0] * sc, (el[1] - min_y) * sc, (el[2] + 0.0012) * sc], dtype=np.float32)
         eye_r = np.array([er[0] * sc, (er[1] - min_y) * sc, (er[2] + 0.0012) * sc], dtype=np.float32)
-        return V_norm, B_pos, eye_l, eye_r
+        joints["eye.L"], joints["eye.R"] = eye_l, eye_r
+        skin, bones = rig.bind(V_norm, joints, weights)
+        return skin, bones, eye_l, eye_r
 
     # 4. Evaluate 6 macro archetypes (or single custom fitted identity + small macro deltas)
     arch_states: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
@@ -391,59 +371,10 @@ def pack_gnm_body(
     raw_h = float(V0[skin_old_ids, 1].max() - V0[skin_old_ids, 1].min())
     eye_radius = float(0.5 * (el_raw[:, 2].max() - el_raw[:, 2].min()) * 0.94 * (NORM_HEIGHT_M / raw_h))
 
-    # 5. Top-8 skinning weights & anatomical RegionId (0..10) per logical skin vertex
-    W_skin = W_gnm[:, skin_old_ids].T  # (skin_verts, 64)
-    skin_idx8 = np.zeros((skin_verts, 8), dtype="<u2")
-    skin_w8 = np.zeros((skin_verts, 8), dtype="<f4")
-    regions = np.zeros(skin_verts, dtype=np.uint8)
-
-    head_vg_skin = vgroups[vg_idx["head"], skin_old_ids] > 0.5
-    hand_l_vg_skin = vgroups[vg_idx["left_hand"], skin_old_ids] > 0.5
-    hand_r_vg_skin = vgroups[vg_idx["right_hand"], skin_old_ids] > 0.5
-
-    for v in range(skin_verts):
-        row = W_skin[v]
-        top_g = np.argpartition(row, -8)[-8:]
-        top_g = top_g[np.argsort(-row[top_g])]
-        ws = row[top_g]
-        s = float(ws.sum())
-        if s > 1e-6:
-            ws = ws / s
-        else:
-            top_g[0] = 0
-            ws[:] = 0.0
-            ws[0] = 1.0
-        for k in range(8):
-            skin_idx8[v, k] = int(gnm_to_new_bone[top_g[k]]) if ws[k] > 1e-6 else 0
-            skin_w8[v, k] = float(ws[k]) if ws[k] > 1e-6 else 0.0
-
-        dom_name = bone_entries[int(skin_idx8[v, 0])]["name"]
-        reg = region_for_bone_name(dom_name)
-        if head_vg_skin[v] and reg not in (2,):
-            reg = 1
-        elif hand_l_vg_skin[v]:
-            reg = 5
-        elif hand_r_vg_skin[v]:
-            reg = 6
-        regions[v] = reg
-
-    # 6. Build ExternalBoneSpec list with column-major 4x4 identity-rotated world matrices
-    bones_meta: list[dict] = []
-    for bi, b in enumerate(bone_entries):
-        p_idx = -1 if b["parent_name"] is None else bone_name_to_new[b["parent_name"]]
-        tx, ty, tz = [float(x) for x in base_bones[bi]]
-        world = [
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            tx, ty, tz, 1.0,
-        ]
-        bones_meta.append({
-            "name": b["name"],
-            "parent": p_idx,
-            "kind": b["kind"],
-            "world": world,
-        })
+    skin_idx8, skin_w8 = rig.transfer(base_pos, base_bones, weights, skin_tri)
+    bones_meta = rig.bones
+    for bone, point in zip(bones_meta, base_bones):
+        bone["world"][12:15] = point.tolist()
 
     def bpos(name: str) -> list[float]:
         return [float(x) for x in base_bones[bone_name_to_new[name]]]
@@ -520,7 +451,9 @@ def pack_gnm_body(
             f"Apache-2.0 Google GNM Body v4.0 ({skin_verts} verts, {len(skin_tri)} tris, "
             f"{num_bones} bones{', 6 statistical gender×fat archetypes' if has_macro else ', fitted identity'})."
         ),
-        "rigProfile": f"parahuman-gnm-{num_bones}-v1",
+        "rigProfile": "parahuman-mpfb-123-v1",
+        "rigRules": rig.rules,
+        "fittedIdentity": identity_override is not None,
         "skinStrategy": "solid-palette",
         "skinVerts": skin_verts,
         "renderVerts": render_verts,
@@ -566,15 +499,26 @@ def main() -> None:
     ap.add_argument("--out", default=str(DEFAULT_OUT_PATH), help="Output .aspack path")
     ap.add_argument("--id", default="gnm", help="BodyKernel id (default: gnm)")
     ap.add_argument("--label", default="GNM Body v4.0", help="Human-readable kernel label")
+    ap.add_argument("--skeleton", default=str(DEFAULT_SKELETON), help="Parahuman skeleton.aspack donor")
+    ap.add_argument("--gnm-head-npz", help="Head basis for GMR fits (defaults to gnm_head.npz beside the body)")
     ap.add_argument("--identity-json", default=None, help="Optional gnm_fit JSON with gnmIdentity[352] to bake")
     args = ap.parse_args()
 
     npz_path = ensure_gnm_npz(Path(args.gnm_npz))
     ident = None
+    head = None
+    prior = DEFAULT_SKULL_PRIOR
     if args.identity_json:
         meta = json.loads(Path(args.identity_json).read_text(encoding="utf-8"))
         ident = np.asarray(meta["gnmIdentity"], dtype=np.float32)
-    pack_gnm_body(npz_path, Path(args.out), pack_id=args.id, label=args.label, identity_override=ident)
+        if meta.get("gmrHeadIdentity") is not None:
+            head = np.asarray(meta["gmrHeadIdentity"], dtype=np.float32)
+        prior = meta.get("skull", {}).get("prior", DEFAULT_SKULL_PRIOR)
+    pack_gnm_body(
+        npz_path, Path(args.out), pack_id=args.id, label=args.label, identity_override=ident,
+        head_identity=head, head_npz=Path(args.gnm_head_npz) if args.gnm_head_npz else None,
+        skull_prior=prior, skeleton_path=Path(args.skeleton),
+    )
 
 
 if __name__ == "__main__":

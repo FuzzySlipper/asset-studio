@@ -14,7 +14,6 @@
 
 import { BodyField, Cloth, type MeshLike } from './drape';
 import { inspectGarmentCoverage, type GarmentCoverageReport } from './cover';
-import { loadMpfbMesh } from './pack-reader';
 import type { MorphEvaluation } from './types';
 
 export type PatternTunicStyle = 'tunic' | 'robe' | 'shirt' | 'longsleeve' | 'tee' | 'tank' | 'jerkin';
@@ -2385,13 +2384,13 @@ export function detectBodyLandmarks(field: BodyField, morph: MorphEvaluation): D
   }
 
   // Waist = narrowest trunk section between hip and chest.
-  // Use continuous MPFB torso skin vertices when available so waistY never jumps on voxel grid steps.
-  const mpfb = loadMpfbMesh();
-  const hasTorsoRegions = mpfb.regions.length === P.length / 3;
+  // Use continuous torso skin vertices when available so waistY never jumps on voxel grid steps.
+  const { regions } = morph.topology;
+  const hasTorsoRegions = regions.length === P.length / 3;
   const skinTrunkHalfAt = (y: number): number => {
     let lo = Infinity, hi = -Infinity;
-    for (let v = 0; v < mpfb.regions.length; v++) {
-      if (mpfb.regions[v] !== 0) continue;
+    for (let v = 0; v < regions.length; v++) {
+      if (regions[v] !== 0) continue;
       if (Math.abs(P[v * 3 + 1] - y) <= 0.015) {
         const x = P[v * 3];
         if (x < lo) lo = x;
@@ -2547,15 +2546,15 @@ export function drapePatternTunic(
   const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
   const L = detectBodyLandmarks(field, morph);
   const H = L.H;
-  const mpfbMesh = loadMpfbMesh();
-  const hasRegions = mpfbMesh.regions.length === bodyP.length / 3;
+  const { regions } = morph.topology;
+  const hasRegions = regions.length === bodyP.length / 3;
 
-  // Use exact MPFB torso upper bound when available so stout/curvy silhouettes never confuse neck/collar
+  // Use exact torso upper bound when available so stout/curvy silhouettes never confuse neck/collar
   let torsoMaxY = L.neckY;
   if (hasRegions) {
     let y1 = -Infinity;
-    for (let v = 0; v < mpfbMesh.regions.length; v++) {
-      if (mpfbMesh.regions[v] !== 0) continue;
+    for (let v = 0; v < regions.length; v++) {
+      if (regions[v] !== 0) continue;
       const y = bodyP[v * 3 + 1];
       if (y > y1) y1 = y;
     }
@@ -2594,7 +2593,7 @@ export function drapePatternTunic(
   const shoulderTopAt = (absX: number): number => {
     let topY = -Infinity;
     for (let v = 0; v < bodyP.length / 3; v++) {
-      if (hasRegions && mpfbMesh.regions[v] !== 0 && mpfbMesh.regions[v] !== 3 && mpfbMesh.regions[v] !== 4) continue;
+      if (hasRegions && regions[v] !== 0 && regions[v] !== 3 && regions[v] !== 4) continue;
       const x = Math.abs(bodyP[v * 3]), y = bodyP[v * 3 + 1];
       if (Math.abs(x - absX) < 0.018 && y < neckBaseY + 0.015 * H && y > armpitY - 0.01 * H) {
         if (y > topY) topY = y;
@@ -2610,8 +2609,8 @@ export function drapePatternTunic(
     let bareG = 0;
     if (hasRegions) {
       const pts: Pt2[] = [];
-      for (let v = 0; v < mpfbMesh.regions.length; v++) {
-        const r = mpfbMesh.regions[v];
+      for (let v = 0; v < regions.length; v++) {
+        const r = regions[v];
         if (r !== 0 && r !== 7 && r !== 8) continue;
         if (Math.abs(bodyP[v * 3 + 1] - y) <= 0.022) pts.push([bodyP[v * 3], bodyP[v * 3 + 2]]);
       }
@@ -2717,7 +2716,7 @@ export function drapePatternTunic(
   let maxArmR = 0.044 * H;
   let maxWristR = 0.028 * H;
   for (let v = 0; v < bodyP.length / 3; v++) {
-    if (hasRegions && mpfbMesh.regions[v] !== 3) continue;
+    if (hasRegions && regions[v] !== 3) continue;
     const vx = bodyP[v * 3] - shL[0], vy = bodyP[v * 3 + 1] - shL[1], vz = bodyP[v * 3 + 2] - shL[2];
     const proj = vx * ux + vy * uy + vz * uz;
     if (proj >= 0.10 * axLen && proj <= 0.72 * axLen) {
@@ -2907,6 +2906,14 @@ export function drapePatternTunic(
 
   const beltBandY: [number, number] | null = belted ? [beltCenterY - 0.020 * H, beltCenterY + 0.020 * H] : null;
   const belt = beltBandY ? buildBeltRing(field, beltBandY[0], beltBandY[1]) : null;
+  // A full bust can lift a short bodice completely out of the cinch band.
+  // Catch its bottom edge by pattern coordinates, before drape changes its height.
+  const tuckedHem: number[] = [];
+  if (belt && opts.overSkirt && (isHipTop || isJerkin)) {
+    for (let i = 0; i < mesh.n; i++) {
+      if (mesh.uv[i * 2 + 1] <= hemY + 1e-5 && !cloth.noBelt?.[i]) tuckedHem.push(i);
+    }
+  }
   // Restrict belt cinch strictly to vertices whose flat-pattern Y sits at/above the waist band
   // (never hip/thigh skirt vertices), so a short/fitted tunic hem over breeches can never be sucked
   // up over the hip crest into a peplum.
@@ -2934,6 +2941,14 @@ export function drapePatternTunic(
 
     for (let s = 0; s < substeps; s++) {
       if (belt && inBand && t > 0.25) {
+        for (const i of tuckedHem) {
+          const j = 3 * i + 1;
+          const rise = cloth.x[j] - (beltCenterY - 0.008 * H);
+          if (rise > 0) {
+            cloth.x[j] -= rise * 0.2;
+            cloth.v[j] *= 0.5;
+          }
+        }
         cinchBeltRing(cloth, belt, beltClear, 0.012, beltEligible);
         for (let i = 0; i < cloth.n; i++) {
           if (inBand[i]) { cloth.v[i * 3] *= 0.72; cloth.v[i * 3 + 1] *= 0.72; cloth.v[i * 3 + 2] *= 0.72; }

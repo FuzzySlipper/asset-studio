@@ -27,9 +27,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
-from scipy.spatial import cKDTree
 import torch
 import torch.nn.functional as F
+
+if __package__:
+    from .gnm_head import DEFAULT_SKULL_PRIOR, build_head_to_body_transfer, fitted_head_delta
+else:
+    from gnm_head import DEFAULT_SKULL_PRIOR, build_head_to_body_transfer, fitted_head_delta
 
 
 DEFAULT_GNM_NPZ = Path.home() / ".cache" / "gnm" / "models" / "v4_0" / "gnm_body.npz"
@@ -119,79 +123,6 @@ def predict_gmr_head_identity(
     out_gmr = r_gmr(color_image=gmr_crop[None])
     id_head = out_gmr["identity.coefficients"][0].astype(np.float32)
     return id_head, gmr_crop
-
-
-def build_head_to_body_transfer(
-    body_npz_path: Path,
-    head_npz_path: Path,
-    id_head: np.ndarray,
-) -> dict:
-    """
-    Compute exact vertex-level GMR Head -> GNM Body facial displacement transfer:
-      - `b_face_idx`: 5,646 face+ears vertices (0.000000m template match!) for 3D optimization loss
-      - `dV_face_target`: (5646, 3) mean-centered facial displacement from GMR Head
-      - `dV_body_head_full`: (37105, 3) neck-blended GMR facial displacement for seamless final sculpt
-    """
-    hb = np.load(str(body_npz_path), allow_pickle=True)
-    hh = np.load(str(head_npz_path), allow_pickle=True)
-    Vb = hb["template_vertex_positions"].astype(np.float32)
-    Vh = hh["template_vertex_positions"].astype(np.float32)
-    vg_b = {str(n): i for i, n in enumerate(hb["vertex_group_names"])}
-    vg_h = {str(n): i for i, n in enumerate(hh["vertex_group_names"])}
-
-    off = (
-        Vb[hb["vertex_groups"][vg_b["nose_region"]] > 0.5].mean(0)
-        - Vh[hh["vertex_groups"][vg_h["nose_region"]] > 0.5].mean(0)
-    )
-    tree = cKDTree(Vh + off)
-
-    # Full GMR head delta (identity only, neutral expression & neutral pose!)
-    dV_head_all = np.tensordot(id_head, hh["vertex_identity_basis"].astype(np.float32), axes=(0, 0))
-
-    # 1. Exact 5,646 face+ears correspondence for PyTorch optimization loss
-    b_face_idx = np.flatnonzero(
-        (hb["vertex_groups"][vg_b["hockey_mask"]] > 0.5) | (hb["vertex_groups"][vg_b["ears"]] > 0.5)
-    )
-    _, nn_face = tree.query(Vb[b_face_idx], k=1)
-    dV_face_raw = dV_head_all[nn_face]
-    face_mean = dV_face_raw.mean(axis=0, keepdims=True)
-    dV_face_target = (dV_face_raw - face_mean).astype(np.float32)
-
-    # 2. Seamless full-head + neck-collar transfer (1.0 on head/face/eyes/teeth/ears, smooth cosine falloff on neck)
-    b_head_all = np.flatnonzero(hb["vertex_groups"][vg_b["head"]] > 0.5)
-    dists_h, nn_h = tree.query(Vb[b_head_all], k=1)
-    dV_head_mapped = (dV_head_all[nn_h] - face_mean).astype(np.float32)
-
-    # Smooth cosine falloff across neck collar so head merges into shoulders with ZERO seam!
-    neck_y = float(hb["template_joint_positions"][list(hb["joint_names"]).index("neck")][1])
-    y_lo = neck_y - 0.015
-    y_hi = neck_y + 0.085
-    vy = Vb[b_head_all, 1]
-    t = np.clip((vy - y_lo) / max(1e-4, y_hi - y_lo), 0.0, 1.0)
-    w_neck = 0.5 - 0.5 * np.cos(np.pi * t)
-    # Keep eyes/teeth/gums/tongue at full 1.0 weight inside skull
-    interior = (
-        (hb["vertex_groups"][vg_b["eyes"], b_head_all] > 0.5)
-        | (hb["vertex_groups"][vg_b["teeth"], b_head_all] > 0.5)
-        | (hb["vertex_groups"][vg_b["gums"], b_head_all] > 0.5)
-        | (hb["vertex_groups"][vg_b["tongue"], b_head_all] > 0.5)
-    )
-    w_neck = np.where(interior, 1.0, w_neck)
-    # Also taper any distant collar verts (>4mm from gnm_head template) cleanly to zero
-    w_dist = np.clip(1.0 - np.maximum(0.0, dists_h - 0.002) / 0.005, 0.0, 1.0)
-    w_total = (w_neck * w_dist)[:, None].astype(np.float32)
-
-    dV_body_full = np.zeros_like(Vb)
-    dV_body_full[b_head_all] = dV_head_mapped * w_total
-    w_body_full = np.zeros(len(Vb), dtype=np.float32)
-    w_body_full[b_head_all] = w_total[:, 0]
-
-    return {
-        "b_face_idx": b_face_idx,
-        "dV_face_target": dV_face_target,
-        "dV_body_full": dV_body_full,
-        "w_body_full": w_body_full,
-    }
 
 
 def rodrigues(axis_angle: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
@@ -829,6 +760,7 @@ def fit_gnm_to_concept(
     gnm_head_npz_path: Path = DEFAULT_GNM_HEAD_NPZ,
     steps_stage1: int = 120,
     steps_stage2: int = 220,
+    skull_prior: float = DEFAULT_SKULL_PRIOR,
 ) -> dict:
     t0 = time.perf_counter()
     device = model.device
@@ -1212,18 +1144,14 @@ def fit_gnm_to_concept(
         zero_rot = torch.zeros((64, 3), dtype=torch.float32, device=device)
         posed_rot = build_rotations(pose_params)
 
-        # Evaluate final full-resolution 37,105-vert meshes (A-pose + Posed)
-        # Apply seamless neck-blended GMR facial residual so 100% of predicted facial likeness lands on head!
-        extra_bind_t = None
-        if head_xfer is not None:
-            V_bf_delta = torch.einsum("i,ivc->vc", identity[61:261], model.V_basis[61:261])
-            b_face_all = torch.from_numpy(head_xfer["b_face_idx"].astype(np.int64)).to(device)
-            bf_mean = V_bf_delta[b_face_all].mean(dim=0, keepdim=True)
-            V_bf_centered = V_bf_delta - bf_mean
-            dV_target_full = torch.from_numpy(head_xfer["dV_body_full"]).to(device)
-            w_full = torch.from_numpy(head_xfer["w_body_full"]).to(device)[:, None]
-            # Transfer remaining GMR facial residual smoothly onto face/ears/eyes/skull (0 across body/shoulders)
-            extra_bind_t = (dV_target_full - V_bf_centered * w_full) * w_full
+        # Apply the same bind-space correction the Parahuman packer reconstructs.
+        v_bind = model.V0 + torch.einsum("i,ivc->vc", identity, model.V_basis)
+        delta_bf = torch.einsum("i,ivc->vc", identity[61:261], model.V_basis[61:261])
+        correction, skull_stats = fitted_head_delta(
+            model.V0.cpu().numpy(), v_bind.cpu().numpy(), delta_bf.cpu().numpy(),
+            model.eye_mask_np, model.triangles_np, head_xfer, skull_prior,
+        )
+        extra_bind_t = torch.from_numpy(correction).to(device)
 
         V_apose, J_apose, _ = model.forward_lbs(identity, zero_rot, fit_subset=False, extra_bind_delta=extra_bind_t)
         V_posed, J_posed, _ = model.forward_lbs(identity, posed_rot, fit_subset=False, extra_bind_delta=extra_bind_t)
@@ -1274,6 +1202,7 @@ def fit_gnm_to_concept(
         "silhouette_iou": round(iou, 4),
         "elapsed_s": round(elapsed_s, 2),
         "stats": final_stats,
+        "skull": skull_stats,
         "pred_mask_256": pred_mask,
         "target_mask_256": tgt["mask_256"],
     }
@@ -1290,6 +1219,8 @@ def main() -> None:
     ap.add_argument("--gnm-head-npz", default=str(DEFAULT_GNM_HEAD_NPZ), help="Path to gnm_head.npz")
     ap.add_argument("--face-image", default=None, help="Optional separate portrait image for GMR face matching")
     ap.add_argument("--no-face", action="store_true", help="Disable GLR+GMR 3D facial likeness prediction")
+    ap.add_argument("--skull-prior", type=float, default=DEFAULT_SKULL_PRIOR,
+                    help="Regularize the scalp above the brows (0 disables, 1 strongest, default %(default)s)")
     ap.add_argument("--garment-slack", choices=["tight", "tunic", "skirt", "cloak"], default="tight")
     ap.add_argument("--gender", choices=["neutral", "male", "female"], default="neutral")
     ap.add_argument("--cloth-margin", type=float, default=None, help="Optional inward garment-thickness margin (fraction of height)")
@@ -1315,6 +1246,7 @@ def main() -> None:
         side_facing=args.side_facing,
         ortho=args.ortho,
         fit_face=not args.no_face,
+        skull_prior=args.skull_prior,
         face_image_path=Path(args.face_image) if args.face_image else None,
         gnm_npz_path=Path(args.gnm_npz),
         gnm_head_npz_path=Path(args.gnm_head_npz),
@@ -1353,6 +1285,7 @@ def main() -> None:
         "silhouetteIoU": res["silhouette_iou"],
         "elapsedS": res["elapsed_s"],
         "stats": res["stats"],
+        "skull": res["skull"],
         "aposeGlb": str(apose_glb),
         "posedGlb": str(posed_glb),
         "gnmIdentity": [round(float(x), 5) for x in res["identity"]],

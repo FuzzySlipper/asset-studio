@@ -289,6 +289,29 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(() => getBodyKernel('nonexistent-basis')).toThrow(/Unknown BodyKernel basis/);
   });
 
+  it('uses the fitted surface as the default while retaining manual face edits', () => {
+    const pack = buildSyntheticAltPack();
+    pack.fittedIdentity = true;
+    const kernel = createExternalBodyKernel(pack);
+    const heights = pack.basePositions.filter((_, i) => i % 3 === 1);
+    const ground = Math.min(...heights);
+    const params = { ...createDefaultParams(), 'frame.height': Math.max(...heights) - ground };
+    const neutral = kernel.evaluateMorph(params);
+    const manual = kernel.evaluateMorph({ ...params, 'head.width': 1.12 });
+    let drift = 0, change = 0;
+    for (let i = 0; i < pack.skinVerts; i++) {
+      if (pack.regions[i] !== 1) continue;
+      for (let j = 0; j < 3; j++) {
+        const k = 3 * i + j;
+        const stored = pack.basePositions[k] - (j === 1 ? ground : 0);
+        drift = Math.max(drift, Math.abs(neutral.skinPositions[k] - stored));
+        change = Math.max(change, Math.abs(neutral.skinPositions[k] - manual.skinPositions[k]));
+      }
+    }
+    expect(drift).toBeLessThan(1e-6);
+    expect(change).toBeGreaterThan(0.001);
+  });
+
   it('builds, drapes cloth, poses, expresses, and exports GLB on a non-MPFB ExternalBodyPack', async () => {
     const pack = buildSyntheticAltPack('synthetic-alt');
     const altKernel = createExternalBodyKernel(pack);
@@ -629,12 +652,30 @@ describe('BodyKernel swappable base-body architecture', () => {
       seed: 1,
     });
     expect(human.basis).toBe('gnm');
-    expect(human.rigProfile).toMatch(/^parahuman-gnm-\d+-v1$/);
+    expect(human.rigProfile).toBe(MPFB_RIG_PROFILE);
     expect((human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3).toBe(63496);
-    expect(human.skeleton.bones.size).toBeGreaterThanOrEqual(40);
+    const rig = human.skeleton.mpfbRig!;
+    const defaults = createDefaultParams();
+    const donor = mpfbBodyKernel.fitSkeleton(mpfbBodyKernel.evaluateMorph(defaults), defaults);
+    const layout = (bones: typeof donor.bones) => bones.map(({ name, kind, parent }) => [name, kind, parent]);
+    expect(layout(rig.fitted.bones)).toEqual(layout(donor.bones));
+    expect(rig.compiledRules).toBeTruthy();
+    expect(human.skeleton.bones.size).toBe(52);
+    const active = new Set<number>();
+    for (let i = 0; i < rig.fitted.skinIdx8.length; i++) {
+      if (rig.fitted.skinW8[i] > 0.001) active.add(rig.fitted.skinIdx8[i]);
+    }
+    for (const bone of ['upperarm_twist_01_l', 'h_pec_r', 'breast_l', 'breast_r']) {
+      expect(active.has(rig.indexByName.get(bone)!)).toBe(true);
+    }
     expect(human.getLandmarkWorld('crown').y).toBeCloseTo(1.76, 1);
-    human.setPose('relaxed');
-    human.setExpression({ blinkL: 0.8, smile: 0.4 });
+    const wrist = human.getLandmarkWorld('wrist.R').clone();
+    human.setPose('wave');
+    expect(human.getLandmarkWorld('wrist.R').y).toBeGreaterThan(wrist.y + 0.5);
+    human.update({ 'body.shoulderWidth': 1.08 });
+    expect(human.skeleton.mpfbRig!.compiledRules).toBeTruthy();
+    expect(human.getLandmarkWorld('wrist.R').y).toBeGreaterThan(wrist.y + 0.5);
+    human.setExpressions({ blink_L: 0.8, mouth_smile: 0.4 });
     human.dispose();
 
     // Verify macro gender + fat sliders deform meaningfully without tearing

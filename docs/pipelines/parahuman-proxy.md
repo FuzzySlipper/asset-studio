@@ -19,6 +19,20 @@ sudo systemctl restart asset-studio-hub.service
 
 *(Note: `--mpfb` is strictly a CLI build-time input; never hardcode sibling-repo paths into committed source files.)*
 
+## GNM Body v4
+
+Use the PyTorch worker environment for NumPy and SciPy. The packer reads the existing Parahuman `skeleton.aspack` (override with `--skeleton`) and the GNM body basis. The first command rebuilds the editor's shared GNM base. The second makes an independent pack from a [concept fit](proxy-fit.md#standalone-gnm-body-v4-concept-fit).
+
+```bash
+workers/py/nedo_drape/.venv/bin/python packages/parahuman/scripts/pack-gnm-body.py
+workers/py/nedo_drape/.venv/bin/python packages/parahuman/scripts/pack-gnm-body.py \
+  --identity-json fit/example_fit.json --id example --label Example --out fit/example.aspack
+```
+
+For a portrait fit keep `gnm_head.npz` beside `gnm_body.npz` or pass `--gnm-head-npz`. Packing needs no inference. If the head basis is missing the packer warns and uses the body coefficients alone, losing the final face correction. Older 66-bone packs remain readable. Repack them from their fit JSON for the shared rig and current head treatment.
+
+The GNM surface keeps its UVs and 31,750 skin vertices. The arms and palms turn into Parahuman's bind pose. The pack embeds the 125-bone hierarchy, eight skin weights per vertex and the solver rules for 16 twist bones and 51 helpers. The established motion profile id is still `parahuman-mpfb-123-v1`. Use `initExternalBodyPackFromFile`, set `frame.basis` to the returned id and `frame.height` to the JSON's `heightM`. Start from the default slider values to retain the fitted shape. The 14-joint VDTM proxy is a separate export for baking and cloth settlement.
+
 ## Canonical Sub-Parts (Fixed MPFB2 Topology)
 
 `parametric_parts.json` exposes stable sub-part vertex ranges used by both per-part UV baking and 3D landmark extraction (`landmark_anchor.py`):
@@ -42,6 +56,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-22: GNM packs now use the shared Parahuman motion profile. Verified the default grid and six fitted identities, including neutral surface, 52 public controls, live refit, posed garments and 125-joint GLB export. Shirt patterns use the active mesh regions. Belted bodices catch the hem over a skirt and open coats adjust to the shirt shoulder seam (small areas can still show through).
 - 2026-12-22: Added the opt-in Texels panel and fitted GLB export (#12150). A four-angle check using a 512² colour grid on low-quality Wayfarer v2 tunics measured median torso and long-sleeve footprints of 2.60 and 2.55 px at 720p after fitting, up from 1.00 and 0.87 px. The short sleeves reached 2.35 px. Canonical UV layout and proxy output are unchanged.
 - 2026-12-10: Roster #11 (amiga_mercenary): shipped battle-scarred veteran face pack amiga-mercenary, cropped silver buzz hair/buzz-silver-veteran-amiga.glb (6.5k tris), brick-crimson quilted gambeson garments/tunic/amiga-mercenary-gambeson.png, battered dark-iron cuirass garments/cuirass/amiga-battered-iron.png, procedural khaki breeches garments/trousers/amiga-khaki-draped.png, battered iron pauldrons/bracers (mercenary-iron-amiga), reusing beard/trimmed-full-amiga (tinted #9c9892), boots/traveler-cuffed-amiga, and belt/leather-simple-amiga; updated fit_wardrobe.py so belts measure armor.cuirass first and wrap cleanly over plate armor.
 - 2026-12-10: Roster #10 (amiga_nomad): shipped sun-bronzed face pack amiga-nomad, wavy shoulder-length raven hair/wavy-shoulder-raven-amiga.glb (8.2k tris), cream blouse + whipstitched leather vest garments/tunic/amiga-nomad-vest.png, procedural desert-teal trousers garments/trousers/amiga-teal-draped.png, hammered gold wrist cuffs bracers/nomad-gold-cuff-amiga.glb, crimson-gold tapestry waist sash belt/nomad-sash-amiga.glb, reusing boots/ranger-laced-amiga.glb; also lowered beard/goatee-pointed-amiga by 5mm for clean nose clearance on amiga_alchemist.

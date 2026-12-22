@@ -191,6 +191,15 @@ def _raw_vertex_normals(pos: np.ndarray, faces: np.ndarray) -> np.ndarray:
     return (n / np.maximum(lens, 1e-8)).astype(np.float32)
 
 
+def cloth_rest_faces(positions: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Keep triangles with an invertible rest matrix, in simulation space only."""
+    # A folded coat can have coincident corners with distinct indices: the
+    # normal guard correctly keeps opposite-facing panels separate. Match
+    # NeDO's 1e-12 m² minimum without removing UVs or faces from the render mesh.
+    a, b, c = positions[faces].transpose(1, 0, 2)
+    return faces[np.linalg.norm(np.cross(b - a, c - a), axis=1) > 2e-12]
+
+
 def weld_cloth_render_to_sim(
     g_pos: np.ndarray,
     g_faces: np.ndarray | None = None,
@@ -797,7 +806,7 @@ def run_drape(
 
     # Weld UV-split seams on the body collider so NeDO's winding-number sign queries are watertight.
     # Keep the BVH collider strictly a single watertight body manifold (overlapping belt/armor shells
-    # flip winding-number signs); outer cloak/tabard clearance over belt/pauldrons is applied post-solve.
+    # flip winding-number signs). Clear coats and cloaks over hardware after the solve.
     body_v, body_f = weld_mesh(body_v, body_f)
 
     # Optional belt & boots geometry bounds for smart waist/tucked-cuff anchoring
@@ -856,13 +865,7 @@ def run_drape(
         total_welded_seams += g_welded
         total_blocked_fold_welds += blocked_welds
         raw_sim_faces = render_to_sim[g_faces]
-        # Drop any zero-area triangles collapsed by coincident corner welding
-        non_deg = (
-            (raw_sim_faces[:, 0] != raw_sim_faces[:, 1])
-            & (raw_sim_faces[:, 1] != raw_sim_faces[:, 2])
-            & (raw_sim_faces[:, 2] != raw_sim_faces[:, 0])
-        )
-        sim_faces_part = raw_sim_faces[non_deg]
+        sim_faces_part = cloth_rest_faces(sim_pos_part, raw_sim_faces)
 
         # 1b. Collect explicit fold/pleat dihedral hinges & point-to-point tacks in sim vertex space
         g_folds = 0
@@ -898,10 +901,13 @@ def run_drape(
         y_min = float(y_sim.min())
         y_max = float(y_sim.max())
         g_height = max(0.05, y_max - y_min)
-        pin = np.zeros(vc_sim, dtype=bool)
+        # An isolated render corner has no incident mass to integrate.
+        pin = np.bincount(sim_faces_part.ravel(), minlength=vc_sim) == 0
         if gname == "bottom":
             pin |= y_sim >= (y_max - 0.018)
-            if boot_verts is not None and len(boot_verts) > 0:
+            # A skirt hangs outside the boots. Pinning everything below the
+            # boot top freezes the lower panel and buckles the fabric above it.
+            if pname not in ("garment.skirt", "garment.kilt", "garment.loincloth") and boot_verts is not None and len(boot_verts) > 0:
                 boot_top = float(boot_verts[:, 1].max())
                 pin |= y_sim <= (boot_top - 0.015)
         elif gname in ("top", "coat", "waistcoat"):
@@ -957,6 +963,7 @@ def run_drape(
             "simStart": v_off,
             "simEnd": v_off + vc_sim,
             "simVerts": vc_sim,
+            "collapsedTriangles": len(raw_sim_faces) - len(sim_faces_part),
             "renderToSim": render_to_sim,
             "weldedSeams": g_welded,
             "blockedFoldWelds": blocked_welds,
@@ -1119,8 +1126,10 @@ def run_drape(
                         np.add.at(cnt, local_faces[:, b], 1.0)
                     avg = acc / np.maximum(cnt[:, None], 1.0)
                     new_p[free_v] = new_p[free_v] + lam * (avg[free_v] - new_p[free_v])
-        # Ensure outer cloaks/tabards/ponchos clear rigid belt & pauldron hardware smoothly without grazing
-        if cm["garmentName"] in ("cloak", "tabard", "poncho") and rigid_hw is not None and len(rigid_hw) > 0:
+        # Match drapeFullWardrobe: tabards go under the belt and pauldrons,
+        # while coats are worn outside the belt. Reversing these buries the
+        # buckle under a tabard and lets it poke through an open coat.
+        if cm["garmentName"] in ("cloak", "coat", "poncho") and rigid_hw is not None and len(rigid_hw) > 0:
             # Radial clearance from spine (0, y, 0): cloak must sit >= 8mm outside any nearby rigid belt/pauldron vertex
             d2 = ((new_p[:, None, :] - rigid_hw[None, :, :]) ** 2).sum(axis=2)
             nearest = np.argmin(d2, axis=1)
@@ -1395,6 +1404,7 @@ def run_drape(
                 "layerOrder": c["layerOrder"],
                 "verts": c["vertCount"],
                 "simVerts": c["simVerts"],
+                "collapsedTriangles": c["collapsedTriangles"],
                 "tris": c["triCount"],
                 "weldedSeams": c["weldedSeams"],
                 "blockedFoldWelds": c["blockedFoldWelds"],

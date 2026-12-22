@@ -49,6 +49,7 @@ interface ExternalBodyPackMeta {
   label: string;
   description?: string;
   rigProfile?: string;
+  fittedIdentity?: boolean;
   skinStrategy?: 'mpfb-procedural' | 'external-maps' | 'solid-palette';
   skinVerts: number;
   renderVerts: number;
@@ -57,6 +58,7 @@ interface ExternalBodyPackMeta {
   landmarks: Record<string, Vector3Tuple>;
   browVerts?: { left: number[]; right: number[] };
   bones: ExternalBoneSpec[];
+  rigRules?: ExternalBodyPack['rigRules'];
   sliderBindings?: ExternalSliderBinding[];
   targets?: Array<{ name: string; offset: number; count: number }>;
   macroGrid?: ExternalMacroGridMeta;
@@ -164,6 +166,7 @@ export function unpackExternalBodyPack(bytes: Uint8Array): ExternalBodyPack {
     label: meta.label,
     description: meta.description,
     rigProfile: meta.rigProfile,
+    fittedIdentity: meta.fittedIdentity,
     skinStrategy: meta.skinStrategy ?? 'solid-palette',
     ...geom,
     eyeL: meta.eyeL,
@@ -171,6 +174,7 @@ export function unpackExternalBodyPack(bytes: Uint8Array): ExternalBodyPack {
     landmarks: meta.landmarks,
     browVerts: meta.browVerts,
     bones: meta.bones,
+    rigRules: meta.rigRules,
     macroGrid,
     targets,
     sliderBindings: meta.sliderBindings,
