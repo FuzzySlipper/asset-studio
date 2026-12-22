@@ -630,6 +630,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
         onlyVisible: options?.onlyVisible,
         binary: options?.binary,
         maxWeights: options?.maxWeights,
+        colorMaps: options?.colorMaps,
       });
     },
     getLandmarkWorld(id, target = new Vector3()) {

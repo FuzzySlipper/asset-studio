@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texels';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   createHuman,
@@ -147,6 +148,7 @@ export interface ParahumanConfigValue {
   garmentTextures?: Partial<Record<GarmentTextureSlot, string>>;
   garmentTints?: Partial<Record<GarmentTextureSlot, string>>;
   faceLayers?: Partial<FaceLayerSelection>;
+  texels?: TexelSettings;
   params: Partial<HumanParams>;
 }
 
@@ -238,6 +240,7 @@ export function mountParahumanEditor(
     wardrobeTints: options.value?.wardrobeTints ? { ...options.value.wardrobeTints } : undefined,
     garmentTextures: options.value?.garmentTextures ? { ...options.value.garmentTextures } : undefined,
     garmentTints: options.value?.garmentTints ? { ...options.value.garmentTints } : undefined,
+    texels: options.value?.texels && texelSettings(options.value.texels),
     faceLayers: options.value?.faceLayers ? { ...options.value.faceLayers } : undefined,
     params: {
       ...(options.value?.preset ? presetParams(options.value.preset) : presetParams(PRESETS[0]?.id ?? 'mpfb-wayfarer')),
@@ -867,6 +870,7 @@ export function mountParahumanEditor(
 
   let headlessMode = false;
   let fpsCamActive = false;
+  let restoreHeadAfterInspection = false;
 
   const setHeadlessMode = (enabled: boolean) => {
     const next = Boolean(enabled);
@@ -884,6 +888,7 @@ export function mountParahumanEditor(
   const frameView = (kind: 'full' | 'head' | 'side' | 'fps') => {
     const h = human?.anatomy.height ?? 1.7;
     if (kind === 'fps') {
+      if (!fpsCamActive) restoreHeadAfterInspection = activeGroup === 'texels' && !headlessMode;
       fpsCamActive = true;
       fpsCamBtn.classList.add('active');
       setHeadlessMode(true);
@@ -907,6 +912,8 @@ export function mountParahumanEditor(
     } else {
       if (fpsCamActive) {
         fpsCamActive = false;
+        if (restoreHeadAfterInspection) setHeadlessMode(false);
+        restoreHeadAfterInspection = false;
         fpsCamBtn.classList.remove('active');
         camera.fov = 34;
         camera.near = 0.02;
@@ -945,6 +952,7 @@ export function mountParahumanEditor(
     const savedParams = clothesHidden && stashedOutfit ? { ...baseParams, ...stashedOutfit } : baseParams;
     return {
       ...state,
+      texels: state.texels && texelSettings(state.texels),
       pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
       wardrobeTints: Object.keys(cleanWardrobeTints).length ? cleanWardrobeTints : undefined,
@@ -2251,7 +2259,11 @@ export function mountParahumanEditor(
     renderClosetList();
   }
 
+  const texels = new TexelPanel(renderer, camera, downloadGlb);
+  const drawViewport = () => texels.render(() => renderer.render(scene, camera));
+
   const renderInspector = () => {
+    texels.close();
     tabsEl.innerHTML = '';
     const extraTabs = [
       { id: 'closet', label: 'Closet' },
@@ -2259,6 +2271,7 @@ export function mountParahumanEditor(
       { id: 'cloth', label: 'Cloth Lab' },
       { id: 'portrait', label: 'Portrait' },
       { id: 'wardrobe', label: 'Wardrobe' },
+      { id: 'texels', label: 'Texels' },
       { id: 'debug', label: 'Debug' },
     ];
     for (const g of [...PARAM_GROUPS, ...extraTabs]) {
@@ -2277,6 +2290,13 @@ export function mountParahumanEditor(
     }
 
     controlsEl.innerHTML = '';
+    if (activeGroup === 'texels' && human) {
+      texels.open(controlsEl, human, state.texels, (settings) => {
+        state.texels = settings;
+        notifyChange();
+      });
+      return;
+    }
     if (activeGroup === 'closet') {
       renderClosetTab();
       return;
@@ -2999,7 +3019,7 @@ export function mountParahumanEditor(
     state.pose = next;
     human?.setPose(state.pose);
     human?.root.updateMatrixWorld(true);
-    if (activeGroup === 'debug') renderInspector();
+    if (activeGroup === 'debug' || activeGroup === 'texels') renderInspector();
     notifyChange();
   });
   toggleClothesBtn.addEventListener('click', () => {
@@ -3007,6 +3027,7 @@ export function mountParahumanEditor(
     setClothesHidden(!clothesHidden);
   });
   toggleHeadlessBtn.addEventListener('click', () => {
+    restoreHeadAfterInspection = false;
     setHeadlessMode(!headlessMode);
   });
   quickAttachBtn.addEventListener('click', () => {
@@ -3037,17 +3058,18 @@ export function mountParahumanEditor(
     void options.onSave?.(val);
     dispatchStudioEvent(container, 'as:save', val);
   });
-  container.querySelector('[data-act="export-glb"]')?.addEventListener('click', async () => {
+  async function downloadGlb(colorMaps?: ReadonlyMap<THREE.Texture, THREE.Texture>) {
     if (!human) return;
     resetWardrobeSecondaryMotion(mountedWardrobe);
-    const buf = await human.exportGLB();
+    const buf = await human.exportGLB({ colorMaps });
     const blob = new Blob([buf], { type: 'model/gltf-binary' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${state.preset || 'parahuman'}.glb`;
+    a.download = `${state.preset || 'parahuman'}${colorMaps ? '-fitted' : ''}.glb`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
+  }
+  container.querySelector('[data-act="export-glb"]')?.addEventListener('click', () => void downloadGlb());
 
   const ro = new ResizeObserver(() => {
     const w = stageEl.clientWidth;
@@ -3175,7 +3197,7 @@ export function mountParahumanEditor(
     updatePortraitAnimation(nowSec, dt);
     updateWardrobeSecondaryMotion(mountedWardrobe, nowSec, clothSwayEnabled ? 0.8 : 0.25);
     updateDebugFrame();
-    renderer.render(scene, camera);
+    drawViewport();
   };
   loop();
 
@@ -3190,6 +3212,7 @@ export function mountParahumanEditor(
         state.preset = next.preset;
         presetEl.value = PRESETS.some((p) => p.id === next.preset) ? next.preset : (PRESETS[0]?.id ?? '');
       }
+      if (next.texels || next.schema) state.texels = next.texels && texelSettings(next.texels);
       const nextSurface = validSurface(next.surfaceMode ?? next.surface);
       if (nextSurface) {
         state.surfaceMode = nextSurface;
@@ -3338,13 +3361,14 @@ export function mountParahumanEditor(
       return () => camListeners.delete(cb);
     },
     async captureFrame(mime = 'image/png') {
-      renderer.render(scene, camera);
+      drawViewport();
       return new Promise((resolve) => renderer.domElement.toBlob((blob) => resolve(blob), mime));
     },
     dispose() {
       disposed = true;
       cancelAnimationFrame(rafId);
       ro.disconnect();
+      texels.close();
       clothLab.dispose();
       camListeners.clear();
       clearDebugOverlays();

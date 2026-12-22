@@ -1,9 +1,13 @@
+import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { withPaint } from './texels/index';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
   BufferAttribute,
   type AnimationClip,
   type BufferGeometry,
   type Object3D,
+  type Mesh,
+  type Texture,
   type SkinnedMesh,
 } from 'three';
 
@@ -19,6 +23,8 @@ export interface GLBExportOptions {
    * animated GLB admission).
    */
   maxWeights?: number;
+  /** Optional fitted base colour maps. Export a separate rig so async encoding never replaces editor materials. */
+  colorMaps?: ReadonlyMap<Texture, Texture>;
 }
 
 /**
@@ -95,6 +101,17 @@ export function quantizeSkinWeightsMax4(geom: BufferGeometry): BufferGeometry {
 
 /** Browser- and Node-side GLB export for the current rig, pose and garments. */
 export function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promise<ArrayBuffer> {
+  const replacements = options.colorMaps;
+  if (replacements?.size) {
+    root = clone(root);
+    root.traverse((obj) => {
+      const mesh = obj as Mesh;
+      if (!mesh.isMesh) return;
+      mesh.material = Array.isArray(mesh.material)
+        ? mesh.material.map((m) => withPaint(m, replacements))
+        : withPaint(mesh.material, replacements);
+    });
+  }
   const maxWeights = options.maxWeights;
   const swapped: Array<{ mesh: SkinnedMesh; original: BufferGeometry; replacement: BufferGeometry }> = [];
   if (typeof maxWeights === 'number' && maxWeights > 0 && maxWeights <= 4) {

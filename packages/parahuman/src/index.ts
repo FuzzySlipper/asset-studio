@@ -95,3 +95,7 @@ export {
   type RefViewInput,
   type RefViewKind,
 } from './ref-fit';
+export {
+  DEFAULT_BODY_PIXELS, DEFAULT_TEXEL_TARGET, SECONDARY_LIMIT, studyTexels,
+  type TexelMapSettings, type TexelOptions, type TexelReport, type TexelStudy,
+} from './texels/index';
