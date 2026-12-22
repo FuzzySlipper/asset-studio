@@ -948,6 +948,53 @@ def apply_cloth_rig(
     J_raw[garment_mask] = gj
     W[garment_mask] = gw
 
+    # Waist-anchor lockstep for layered draped dresses/skirts:
+    # At the top waistband (y >= y_top - fade_top), the corset/belt on body_uv is typically
+    # skinned to a spine_01/pelvis blend rather than 100% pelvis. Matching the anchor weight
+    # (w_pelvis) to the nearest body_uv vertex's exact (J, W) keeps the skirt rim locked in
+    # mathematical lockstep with the belt during torso twists/leans (zero waist-gap lurching!).
+    if layered_uv_parts and np.any(body_uv):
+        body_idx = np.where(body_uv)[0]
+        body_tree = cKDTree(V[body_idx])
+        g_idx = np.where(garment_mask)[0]
+        waist_sel = V[g_idx, 1] >= (y_top - fade_top)
+        if np.any(waist_sel):
+            w_vis = g_idx[waist_sel]
+            _, nn_b = body_tree.query(V[w_vis])
+            b_vis = body_idx[nn_b]
+            for vi, bi in zip(w_vis, b_vis):
+                # Find pelvis anchor portion currently in W[vi]
+                p_slots = np.where(J_raw[vi] == pelvis_ji)[0]
+                if not len(p_slots):
+                    continue
+                w_anchor = float(W[vi, p_slots].sum())
+                if w_anchor < 1e-4:
+                    continue
+                # Accumulate non-pelvis skirt weights + w_anchor * nearest body weights (excluding legs/arms)
+                acc: Dict[int, float] = {}
+                for k in range(4):
+                    ji, wk = int(J_raw[vi, k]), float(W[vi, k])
+                    if wk > 1e-6 and ji != pelvis_ji:
+                        acc[ji] = acc.get(ji, 0.0) + wk
+                b_sum = 0.0
+                b_parts: List[Tuple[int, float]] = []
+                for k in range(4):
+                    ji, wk = int(J_raw[bi, k]), float(W[bi, k])
+                    if wk > 1e-6 and ji not in arm_jis and ji not in leg_all_jis:
+                        b_parts.append((ji, wk))
+                        b_sum += wk
+                if b_sum > 1e-4:
+                    for ji, wk in b_parts:
+                        acc[ji] = acc.get(ji, 0.0) + w_anchor * (wk / b_sum)
+                else:
+                    acc[pelvis_ji] = acc.get(pelvis_ji, 0.0) + w_anchor
+                top4 = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+                while len(top4) < 4:
+                    top4.append((0, 0.0))
+                J_raw[vi] = [t[0] for t in top4]
+                W[vi] = [t[1] for t in top4]
+                W[vi] /= max(float(W[vi].sum()), 1e-8)
+
     # In layered_uv_parts mode, belt/body vertices keep 100% of their clean Parahuman body skinning!
     if not layered_uv_parts:
         # Smoothly strip residual thigh/hip-twist weights from the belt/waist band right above y_top
