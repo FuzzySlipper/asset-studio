@@ -472,6 +472,38 @@ export function parseSocketDocument(
   return null;
 }
 
+/** Uniform size the socket draws the weapon at (1 when unset; the largest axis of a non-uniform scale). */
+export function socketScale(socket?: Pick<SocketLocalTransform, 'scale'> | null): number {
+  const k = Array.isArray(socket?.scale) ? Math.max(...socket.scale) : socket?.scale;
+  return typeof k === 'number' && Number.isFinite(k) && k > 0 ? k : 1;
+}
+
+const POSITION_KEYS = new Set([
+  'origin', 'muzzle', 'point', 'surfacePoint', 'start', 'end', 'rear', 'front', 'center',
+  'gripPoint', 'pivot', 'upperTip', 'lowerTip', 'offHandSocket', 'offHandLocal', 'tipLocal',
+]);
+const LENGTH_KEYS = new Set(['radiusM', 'lengthM', 'halfWidthM', 'halfHeightM', 'maxDrawM']);
+
+/**
+ * Weapon-local metadata at the size the socket draws it. Rig files stay in the GLB's own units; the arm
+ * solver works in metres of the scaled weapon, so grips, edges and pivots have to grow with it.
+ */
+export function scaleWeaponGeometry<T>(doc: T, k: number): T {
+  if (k === 1 || doc === null || typeof doc !== 'object') return doc;
+  if (Array.isArray(doc)) return doc.map((v) => scaleWeaponGeometry(v, k)) as T;
+  const out: Record<string, unknown> = {};
+  const src = doc as Record<string, unknown>;
+  for (const [key, v] of Object.entries(src)) {
+    if (key === 'socket' || key === 'palmFrame' || key === 'fingerQuaternions') out[key] = v;
+    else if (POSITION_KEYS.has(key) && isVec3(v)) out[key] = [v[0] * k, v[1] * k, v[2] * k];
+    else if (LENGTH_KEYS.has(key) && typeof v === 'number') out[key] = v * k;
+    else if (key === 'range' && Array.isArray(v) && (src.kind === 'slide' || src.kind === 'detach' || src.kind === 'bowstring')) {
+      out[key] = v.map((n) => Number(n) * k);
+    } else out[key] = scaleWeaponGeometry(v, k);
+  }
+  return out as T;
+}
+
 export function coerceSocketTransform(raw: unknown): SocketLocalTransform | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -630,6 +662,7 @@ export function buildWeaponRigFromGrip(
     socket: options.socketOverride ?? {
       position: [...grip.handLocal.position],
       quaternion: [...grip.handLocal.quaternion],
+      ...(grip.handLocal.scale !== undefined ? { scale: grip.handLocal.scale } : {}),
     },
     palmFrame: grip.palmFrame,
     aim,
@@ -760,14 +793,16 @@ export function applyFpsContextEyeAdjustments(
   baseEye: Vector3,
   camera?: FpsContextCamera,
 ): Vector3 {
-  const eye = baseEye.clone();
-  if (camera?.eyeHeightM !== undefined && Number.isFinite(camera.eyeHeightM)) {
-    eye.y = camera.eyeHeightM;
-  }
-  if (camera?.eyeOffset && isVec3(camera.eyeOffset)) {
-    eye.x += camera.eyeOffset[0];
-    eye.y += camera.eyeOffset[1];
-    eye.z += camera.eyeOffset[2];
+  const anchor = camera?.eyeAnchorM && isVec3(camera.eyeAnchorM) ? camera.eyeAnchorM : undefined;
+  const eye = anchor ? new Vector3(...anchor) : baseEye.clone();
+  // The anchor is the game's exact camera point: height and offset only adjust an eye guessed from the skeleton.
+  if (!anchor) {
+    if (camera?.eyeHeightM !== undefined && Number.isFinite(camera.eyeHeightM)) eye.y = camera.eyeHeightM;
+    if (camera?.eyeOffset && isVec3(camera.eyeOffset)) {
+      eye.x += camera.eyeOffset[0];
+      eye.y += camera.eyeOffset[1];
+      eye.z += camera.eyeOffset[2];
+    }
   }
   if (camera?.fpsOffset && isVec3(camera.fpsOffset)) {
     const [rightM, upM, forwardM] = camera.fpsOffset;

@@ -5,6 +5,10 @@
 - **Full First-Person (FPS) & Weapon Rig Authoring Guide (agent handoff):** [`docs/motion/fps-authoring.md`](../motion/fps-authoring.md)
 - **Base range-limited control spec (`motion-spec/1`):** [`docs/motion/authoring-v1.md`](../motion/authoring-v1.md)
 
+### Before placing a first-person weapon
+
+Read ["What makes a first-person view work"](../motion/fps-authoring.md#what-makes-a-first-person-view-work). In short: the weapon is the subject and larger than life; it sits lower right, turned in and cropped by the frame edge; long guns hide the trigger hand; strikes sweep through the view and never aim at the crosshair, because the hit is a raycast. After any change run `studio motion critique` and give its prompt to a fresh subagent without saying what changed. Reference boxes: https://wiki.dragonden.stream/wiki/first-person-weapon-framing
+
 ### Key FPS CLI Commands
 ```bash
 studio motion weapon-init <weapon.glb> --recipe <axe|sword|rifle|longarm|pistol> -o <weapon.meta.json> [--flip-edge]
@@ -12,11 +16,13 @@ studio motion grip <weapon.glb> --weapon-rig <weapon.meta.json> --out-weapon-rig
 studio motion init-fps --archetype <all|rifle|shotgun|pistol|melee> --out-dir <dir>
 studio motion validate <spec.motion.json> --fps --fps-context <fps-context.json> --strict --json
 studio motion preview <spec.motion.json> --fps-context <fps-context.json> --views 2h-proof --weapon-gizmos [--focus hand_l] [--video] --out <sheet.png|clip.mp4>
+studio motion critique (<clip.glb> --clip NAME | <spec.motion.json>) --fps-context <fps-context.json> --out-dir <dir>
 studio motion bake <spec.motion.json> --fps-context <fps-context.json> --rig <mpfb-57-fps|mixamo-22> --out <clip.glb>
 ```
 
 ## Dev Log
 
+- 2026-12-21: First-person framing is now measured and explained. validate --fps and preview report viewFraming (weapon size, share of the foreground, trigger hand in view, sweep, time on the crosshair, nearest shipped-game reference) and gripClosure. New 'motion critique' renders clean key frames plus an unprimed prompt for a fresh critic subagent; give it to one whenever an animation changes. init-fps ready poses moved to match shipped framing (rifle template overlaps the CS2 reference 0.94) and swings sweep through the view instead of aiming at the crosshair. New camera field eyeAnchorM pins the game's exact eye and ignores eyeHeightM/eyeOffset; the old fallback used the posed head bone, so the preview camera moved from clip to clip. Gotchas: check whether a mesh is already enlarged before setting socket.scale; a white emissiveFactor lights the whole part white in the game even with an emissive texture; attack clips must start on the hand position of the idle the game really plays.
 - 2026-12-21: Rebaked wandering (sword, knife, hatchet, pickaxe) and tales-doom (melee slash, 4 bots) with curve: flow at 60 fps. Peak hand acceleration at 60 Hz: sabre 755->185 m/s2, hatchet 492->140, bots 140-260->31-40; attacks now join their idle pose with 0 mm error (was 10-31 mm). Gotcha: a hold outside the arm's joint limits can look worse with the 2026-12-21 solver than with the old one. Wandering's fps_spear_thrust swung the point right and put the left sleeve over the crosshair, with either curve, so its old clips were kept. Compare fps strips before shipping a rebake, and re-key unreachable holds first.
 - 2026-12-21: FPS weapon motion: weaponIk layers gain opt-in curve:'flow' (velocity-continuous path, per-key speed + hitPause); fps_melee_slash, fps_throw and buildEdgeLeadingSwingKeys use it at 60 fps. Arm solver replaced with a bounded least-squares solve over all 9 arm controls plus whole-clip arm-pose selection (weapon-track.ts); held targets bake as one pose. mpfb bakes with --reference-rig/--character-glb now solve on that character's bone lengths; mixamo-22 solves keep the clavicle at rest because the retarget drops it, so reported reach errors rise to the true value. Measured: rusty-wandering spear idle hand drift 63 -> 0 mm; sabre slash miss 103 mm/21 deg -> 79 mm/18 deg and largest hand acceleration 622 -> 185 m/s2 (flow, 60 fps); tales-doom crowbar exported hand vs authored mean 134 -> 118 mm. rusty-wandering spear thrust still misses by ~170 mm/47 deg: the authored hold is outside the arm's joint limits.
 - 2026-12-19: FPS authoring & 2H weapon-rig overhaul: mesh-scanned offHandGrip cradle/wrap, vertical rifle orientation, wide-rig Mixamo/Parabot postSolveTargetGlbOffHandLock bake, standardized weapon-rig/1 parts & movingParts/coupledParts, 3D WeaponRigGizmo (--weapon-gizmos + FPS Lab controls), edge-leading melee (leadWith: cuttingEdge + buildEdgeLeadingSwingKeys), live weaponIk/movingParts playback in Motion Studio, palm-center 2H wrap IK (0.1–1.7mm lock on felling axe chop), 2H off-hand slip diagnostics across validate/preview/FPS HUD, and agent handoff guide in docs/motion/fps-authoring.md.

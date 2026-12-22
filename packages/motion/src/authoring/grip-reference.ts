@@ -146,14 +146,14 @@ export const GRIP_RECIPES: Record<GripRecipeId, GripRecipe> = {
   dagger: {
     id: 'dagger',
     label: 'Dagger / Knife',
-    description: 'Tight fencing/knife grip seated close to the guard with thumb bracing along the spine',
+    description: 'Tight fencing/knife grip seated close to the guard with the thumb closed over the fingers',
     kind: 'weapon',
     stopRule: 'guard',
     handlePitchDeg: 20,
     handleYawDeg: 0,
     palmLineFrac: [0, 0.06, -0.01],
     triggerMode: 'wrap',
-    thumbStyle: 'along_shaft',
+    thumbStyle: 'lock_over',
     thumbAbductDeg: 46,
     thumbOpposeDeg: 26,
     fingerCapsDeg: {

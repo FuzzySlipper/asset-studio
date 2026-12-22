@@ -789,7 +789,7 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(flippedEdgeWorld.dot(expectedOrthoCut)).toBeGreaterThan(0.999);
 
       const swingKeys = buildEdgeLeadingSwingKeys({ pattern: 'chop', duration: 0.65 });
-      expect(swingKeys.length).toBe(5);
+      expect(swingKeys.length).toBe(7);
       expect(swingKeys[2].leadWith).toBe('cuttingEdge');
 
       // 3. Auto-detect moving parts + bow coupled limb flexing + live gripPoint tracking + idempotent reset

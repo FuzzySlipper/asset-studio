@@ -6,6 +6,67 @@
 
 ---
 
+## What makes a first-person view work
+
+Read this before placing anything. Most bad first-person work comes from one mistake: posing a person who holds a weapon, then putting a camera in their head. A first-person view is closer to an old sprite drawn over the world. Compose the picture first and let the arm follow.
+
+**1. The weapon is the subject. Hands and arms are supporting material.** The player should see the weapon first, second and third. If a sleeve or forearm is the largest thing on screen, the pose is wrong however natural it looks from outside.
+
+**2. Draw it larger than life.** Weapons at true size look like toys, because the view is wide and the hands are close. Shipped games enlarge them. Start at 1.3-1.6x for melee weapons and small handhelds and 1.0-1.35x for long guns, then judge the frame. Set `socket.scale` in the weapon rig (`motion grip --weapon-scale`) so other uses of the mesh keep their true size. Check first whether the mesh was already enlarged: two enlargements multiply.
+
+**3. Do not place it where a person would hold it.** Real holds put the weapon low, central and far away behind two arms. Bring it close, push it to the lower right, turn it in towards the middle, and let the frame edge crop whatever is left.
+
+**4. The frame edge hides the arm.** The grip sits at or below the bottom right edge, so the sleeve never enters. This matters most on long guns: in the standard rifle view (Counter-Strike 2 is the usual example) the trigger hand is **out of the picture**. The receiver meets the lower right edge, and only the support hand may show. Agents tend to show the trigger. Do not. A melee ready pose may show the closed fist at the edge, or no hand at all. A pistol is the exception: with no knuckles in view it reads as a small rifle floating by itself.
+
+**5. A strike is a flourish, not a collision.** The hit is a raycast from the crosshair, decided by gameplay. Nothing needs the blade to reach the target, unlike third-person systems. The animation sells the act: a short pull back, a fast sweep **across and out of the view**, an unhurried return. Passing through the crosshair for a frame or two is good; aiming the point at it and holding it there is weak, because the weapon foreshortens to a dot just when it should be biggest. Leaving the frame for a moment on the follow-through is fine. Dark Messiah of Might and Magic is the reference here: exaggerated, mostly cheated swings, with a hit volume that has nothing to do with the mesh.
+
+**6. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in.
+
+**7. A closed hand.** Fingers wrap the handle and the thumb closes over them. If the rig has no finger bones, close the hand in the mesh. A blade stands up out of the fist; it does not run along the forearm.
+
+### Where shipped games put the weapon
+
+Boxes are viewport fractions from the top left, measured from ready poses ([First-person weapon framing](https://wiki.dragonden.stream/wiki/first-person-weapon-framing) on the den wiki has the pictures; `art-tools show first-person-references` finds more). Nine setups from five games: examples to aim near, not law.
+
+| Setup | x | y | What to notice |
+|---|---|---|---|
+| CS2 rifle | .55-1 | .52-1 | receiver cropped, trigger hand hidden |
+| DOOM rifle | .55-1 | .40-1 | bulk of the gun lower right |
+| DUSK shotgun | .44-.58 | .69-1 | centred, barrel only |
+| DUSK sword | .75-.94 | 0-1 | blade leaves the top edge, no hand |
+| AMID EVIL axe | .61-1 | 0-1 | head runs off the top and right, no hand |
+| Vermintide axe (right of two) | .74-1 | .13-1 | leans in |
+| DUSK dual shotguns | .15-.45, .58-.89 | .58-1 | a pair |
+
+### Camera-space starting points
+
+`weaponIk.pos` is `[right deg, up deg, metres]` from the eye. The `init-fps` templates start here:
+
+| Family | `pos` | `aim` | Why |
+|---|---|---|---|
+| Long gun | `[42, -41, 0.25]` | crosshair | grip below the frame, fore-end still within the support arm's reach |
+| Pistol | `[28, -25, 0.42]` | crosshair | knuckles at the bottom edge |
+| Melee | `[37, -29, 0.4]` | `[-6, 62]` | leaning in, edge towards the target |
+
+### What the checks measure
+
+`motion validate --fps` (and the preview sidecar) draws the posed scene into a small buffer and reports `viewFraming`: the weapon's box, how much of the foreground is weapon, sleeve and hand, which edges crop it, the nearest reference above, and for attacks how far the weapon sweeps, how big it stays at the strike and how long it points at the crosshair. `gripClosure` reports fingers that stand off the handle. Both are warnings:
+
+| Note | Limit |
+|---|---|
+| weapon too small | box under 20% of the frame (melee), 15% (long gun), 7% (pistol) |
+| arms outweigh the weapon | weapon under 50% of the visible foreground |
+| trigger hand in view | over 1% of the frame, long guns |
+| no hand or wrist in view | under 0.2% of the frame, pistols |
+| reads as an icon | melee within 10 degrees of vertical |
+| shrinks at the strike | under 80% of its ready size |
+| barely swings | crosses under 45% of the frame (thrusts exempt) |
+| parked on the crosshair | over 30% of the clip |
+
+Passing them does not make a frame good. They catch the failures seen so far; Step 5's critic catches the rest. When a critic finds something a number could have caught, add the check to `fps-framing.ts`.
+
+---
+
 ## 1. End-to-End Quick-Start Workflow
 
 Every game repo should follow this 6-step loop for every weapon and animation set:
@@ -38,6 +99,9 @@ Define your game's exact FPS camera, character rig, default weapon, and alignmen
 }
 ```
 - `fpsOffset: [right, up, forward]` matches body-to-camera offsets (e.g. `[0, -0.4, -0.28]`).
+- **`eyeAnchorM: [x, y, z]`** is the game's camera as an exact point in the character's rest-pose model space, and replaces `eyeHeightM` and `eyeOffset`. Use it when you know it. Without it the preview takes the rest-pose eye, which may not be where the game puts the camera.
+- **`clipOffsets: { "FPS_Pistol_": [r, u, f] }`** adds the body offsets a game applies per weapon at runtime, by clip-name prefix. Baked clips only: a spec's `weaponIk` is solved from the eye, so a body offset cancels out.
+- **Match the preview to the game once, before tuning anything.** Capture one real game frame, render the same clip and time with `--clean`, and overlay them. If they differ, fix the context (`eyeAnchorM`, `fpsOffset`, `clipOffsets`, `socket`), not the pose. A preview with the wrong eye makes every pose tuned against it wrong in the game.
 - For Parahuman projects, replace `characterGlb` + `rig: "mixamo-22"` with `"recipeJson": "./characters/hero.parahuman.json"` and `"rig": "mpfb-57-fps"`.
 
 ### Step 2 — Bootstrap & review standardized weapon metadata (`studio motion weapon-init`)
@@ -69,6 +133,9 @@ Useful grip flags when tuning:
 - `--rig-glb player.glb` or `--recipe-json hero.parahuman.json` (solve against your character's actual hand geometry)
 - `--flip`, `--flip-edge`, `--roll DEG`, `--pitch DEG`, `--slide M`, `--depth M`, `--stop guard|butt|mid|trigger`
 - `--muzzle-axis +Z|-Z|+Y`, `--handle-axis +Y`, `--pick x,y,z`
+- `--weapon-scale 1.45` sizes the weapon for first person. The grip is solved at that size and the rig records it as `socket.scale`; the game must apply it.
+
+Look at the hold from both sides before going on: `motion preview ... --views grip-proof` shows the palm, back and thumb side close up. An open or sideways grip is easy to miss in the first-person view alone.
 
 ### Step 4 — Scaffold reusable FPS starter packs (`studio motion init-fps`)
 Never start from empty JSON files. Scaffold shared ready anchors (`motion-pose/1`) and complete `weaponIk` templates (idle sway, walk bob, fire recoil + pump cycle, reload, equip, edge-leading melee slash, throw):
@@ -80,8 +147,23 @@ studio motion init-fps --archetype all --out-dir ./assets/motions/fps
 
 This generates shared ready anchors (`fps_rifle_ready.pose.json`, `fps_shotgun_ready.pose.json`, `fps_pistol_ready.pose.json`, `fps_melee_ready.pose.json`) so every clip in an archetype starts and ends on the exact same camera-space ready pose with zero blend pops.
 
-### Step 5 — Validate, render proofs (static + 30fps video), and run visual critic review
-Always verify **both** numerically (`validate --fps`) **and** visually (`preview --views 2h-proof --weapon-gizmos` and `--video`):
+### Step 5 — Validate, look, and ask a critic who does not know what you changed
+Do all three, **every time an animation, hold or size changes**, however small the change:
+
+1. **Measure** with `validate --fps` and read the `viewFraming` and `gripClosure` notes.
+2. **Look** at the frames yourself at full size, and at one real game frame before shipping.
+3. **Get a blind critique.** `motion critique` renders the clip's key frames with no labels and writes `prompt.md`:
+
+```bash
+studio motion critique ./assets/clips/arms.glb --clip FPS_Sword_Slash \
+  --fps-context ./fps-context.json --out-dir /tmp/critique
+```
+
+Give `prompt.md` to a fresh subagent as it is. Sonnet at medium effort is enough. **Do not say what you changed, what to check, or what you measured.** A critic told to look at swing timing will report on swing timing and walk past a weapon that floats beside an open hand. That has happened: whole feeds of clips passed on motion while every grip in them was wrong. Real game frames from several weapons, numbered and unlabelled, work even better than previews.
+
+Weigh the answer against the section above. A critic often asks for more hand and arm on a long gun, or for smaller weapons, and those are choices. Take "it floats", "the hand is not holding it", "I cannot tell what this is" and "parts look detached" seriously every time.
+
+Closer technical views:
 
 ```bash
 # 1. Automated FPS alignment, clearance, mesh occlusion & 2H off-hand IK slip gate
@@ -256,7 +338,7 @@ A `weapon-rig/1` sidecar works in **two stages**:
 ## 3. Authoring Motions with `weaponIk` (`motion-spec/1`)
 
 ### Camera-Space Weapon IK Layer
-Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer:
+Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer. This example shows the fields on a two-handed vertical chop; for a one-handed swing start from `fps_melee_slash`, which sweeps the view:
 
 ```json
 {
@@ -346,10 +428,11 @@ Whenever a `weaponIk` frame with `lockOffHand: true` pushes the off-hand socket 
 - Never let a 2H weapon's off-hand socket cross behind the torso ribcage.
 
 ### Recommended Visual Verification Loop (for Agents)
-Numeric metrics alone miss glaring defects (upside-down rifles, fingers piercing barrels, backwards axe blades, floating off-hands). For every new weapon or hero clip:
-1. Render `--views 2h-proof --weapon-gizmos` (and `--focus hand_l` close-up on 2H grips) + `--video` MP4 for motion arcs.
-2. Inspect the rendered PNGs visually (or delegate inspection to a visual-capable critic subagent such as `Gemini Helium (Medium)` checking: blade facing, finger/barrel penetration, wrist twist, off-hand contact, and framing).
-3. Fix root-cause metadata (`weapon-rig/1` `parts`/`movingParts`) or motion keys (`weaponIk`), re-render, and confirm **0 `FAIL`s** and **< 20 mm** off-hand slip before baking.
+Numeric metrics alone miss glaring defects (upside-down rifles, fingers through barrels, floating off-hands). For every new weapon or changed clip:
+1. Render `--views grip-proof` for the hold, `--views 2h-proof --weapon-gizmos` for two-handed grips, and `--video` for motion arcs. Look at them.
+2. Run the blind critique from Step 5 on at least the ready frame and the strike.
+3. Fix the cause (`weapon-rig/1`, the context's camera, or `weaponIk` keys), re-render, and confirm **0 `FAIL`s** and **< 20 mm** off-hand slip before baking.
+4. Check one frame in the running game.
 
 ---
 
@@ -408,7 +491,8 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **Procedural `weaponIk` key generators**:
   - `buildFigure8WeaponSwayKeys({ duration, cycles, ampRightDeg, ampUpDeg, ampReachM, ampRollDeg, ampAimDeg })` — loop-exact breathing & walk bob.
   - `buildRecoilWeaponKickKeys({ duration, peakSec, recoverSec, kickBackM, kickUpDeg, muzzleRiseDeg, rollDeg })` — punchy recoil kick & damped settle.
-  - `buildEdgeLeadingSwingKeys({ duration, pattern: 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust', lockOffHand })` — ergonomic edge-leading melee arcs; put them on a `curve: 'flow'` layer.
+  - `buildEdgeLeadingSwingKeys({ duration, pattern: 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust', lockOffHand })` — swings that sweep through the view and out, starting from the melee ready pose; put them on a `curve: 'flow'` layer. `lockOffHand` defaults to `false`.
+  - `measureFpsFraming(root, eye, camera, { weaponObject })` / `judgeFpsFraming(snapshots, family, strikeTime?)` — the `viewFraming` measurements, and `FPS_FRAMING_REFERENCES`.
   - `buildFpsStarterTemplate(id, opts)` / `buildFpsStarterPack(archetype, opts)` — programmatic access to all 12 starter templates & 4 shared anchors.
 - **Weapon metadata, gizmos & articulation**:
   - `parseWeaponPartsDocument(doc)`, `resolveWeaponParts(rig)`, `flipWeaponCuttingEdge(rig)`
@@ -424,11 +508,17 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 
 ## 7. Agent Best-Practices & Common Pitfalls Checklist
 
+- **DO** compose the frame first: weapon large, lower right, cropped by the edge, turned in. Then solve the arm.
+- **DO** match the preview to one real game frame before tuning poses.
+- **DO** run `studio motion critique` and an unprimed critic subagent whenever an animation changes, and never tell it what you were working on.
 - **DO** create one `fps-context.json` per project and pass `--fps-context` to every `validate`, `preview`, and `bake` call.
 - **DO** start every new weapon with `studio motion weapon-init` → inspect with `--weapon-gizmos` → fix `parts` / `--flip-edge` → solve with `studio motion grip --weapon-rig`.
 - **DO** set `leadWith: "cuttingEdge"` (and explicit `edgeDir`) on every melee ready pose and attack animation.
 - **DO** use `offHandPart` + `partPhases` for pumps, bolts, magazines, and bowstrings so hands and weapon mechanisms move together.
 - **DO** fix `2H off-hand slip` banners by adjusting the motion's reach/aim/torso twist rather than shipping floating hands.
+- **DON'T** place the weapon where a real person would hold it, or lift a long gun until its trigger shows.
+- **DON'T** aim a strike at the crosshair. Sweep through it.
+- **DON'T** leave a weapon at its true size because that is its size.
 - **DON'T** hardcode hand-tuned per-weapon bone Euler hacks in game code when `weapon-rig/1` `parts` solves the root orientation cleanly.
 - **DON'T** bake weapon recoil shake into the character's head bone — emit `cameraImpulses` and let the game camera drive recoil kick.
 - **DON'T** rely on numeric validation scores alone — always inspect `2h-proof` close-ups (with `--weapon-gizmos`) and `--video` motion proofs visually.

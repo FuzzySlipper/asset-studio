@@ -4,6 +4,7 @@
  * sheet. Browser-only at call time (WebGL + 2D canvas); shared by `studio motion preview` (headless
  * Chromium) and the Motion Studio Author tab.
  */
+import { fpsWeaponFamily, measureFpsFraming, type FpsFramingSnapshot, type FpsWeaponFamily } from './fps-framing.js';
 import {
   AmbientLight,
   AnimationMixer,
@@ -39,6 +40,7 @@ import {
   inspectFpsMeshCoverage,
   inspectWeaponAim,
   resolveFpsEyePositionFromBase,
+  restWorldPosition,
   solveWeaponInCameraSpace,
   type FpsCameraConfig,
   type FpsMeshCoverageSnapshot,
@@ -82,12 +84,16 @@ export interface PreviewView {
   azimuth: number;
   /** Degrees above the horizon. */
   elevation: number;
-  /** `'fps'` places the camera at the character's eye looking forward (`+Z`) with game FOV/near plane. */
-  mode?: 'orbit' | 'fps';
+  /**
+   * `'fps'` places the camera at the character's eye looking forward (`+Z`) with game FOV/near plane.
+   * `'hand'` looks at the weapon hand from a side of the *hand* (palm, thumb, fingers, back), so the view
+   * shows the grip whatever the arm is doing. `'hand-eye'` looks at it along the player's line of sight.
+   */
+  mode?: 'orbit' | 'fps' | 'hand' | 'hand-eye';
 }
 
 /** Named directions. Elevation 8 gives a slight look-down so the ground grid reads. */
-export const PREVIEW_VIEWS: Record<string, { azimuth: number; elevation: number; mode?: 'orbit' | 'fps' }> = {
+export const PREVIEW_VIEWS: Record<string, { azimuth: number; elevation: number; mode?: PreviewView['mode'] }> = {
   front: { azimuth: 0, elevation: 8 },
   'three-quarter-left': { azimuth: 45, elevation: 8 },
   left: { azimuth: 90, elevation: 8 },
@@ -97,13 +103,19 @@ export const PREVIEW_VIEWS: Record<string, { azimuth: number; elevation: number;
   'three-quarter-right': { azimuth: -45, elevation: 8 },
   top: { azimuth: 0, elevation: 89 },
   fps: { azimuth: 0, elevation: 0, mode: 'fps' },
+  // Hand-relative close-ups. Azimuth runs palm (0) -> fingertips (90) -> back of hand (180); elevation 90 is the thumb side.
+  'hand-palm': { azimuth: 0, elevation: 20, mode: 'hand' },
+  'hand-fingers': { azimuth: 75, elevation: 15, mode: 'hand' },
+  'hand-back': { azimuth: 180, elevation: 10, mode: 'hand' },
+  'hand-thumb': { azimuth: 30, elevation: 72, mode: 'hand' },
+  'hand-eye': { azimuth: 0, elevation: 0, mode: 'hand-eye' },
 };
 
 export const PREVIEW_VIEW_SETS: Record<string, string[]> = {
   turnaround: ['front', 'right', 'back', 'left'],
   'turnaround-8': ['front', 'three-quarter-right', 'right', 'back', 'left', 'three-quarter-left'],
   'fps+side': ['fps', 'side'],
-  'grip-proof': ['side', 'front', 'three-quarter-right', 'top'],
+  'grip-proof': ['hand-eye', 'hand-palm', 'hand-fingers', 'hand-thumb', 'hand-back'],
   '2h-proof': ['fps', 'three-quarter-left', 'three-quarter-right', 'top'],
 };
 
@@ -161,7 +173,7 @@ export function resolvePreviewViews(names: string[] = [], azimuth?: number, elev
       const known = [...Object.keys(PREVIEW_VIEWS), ...Object.keys(PREVIEW_VIEW_SETS)].join(', ');
       throw new Error(`unknown preview view "${name}" (known: ${known})`);
     }
-    out.push({ label: name, azimuth: v.azimuth, elevation: v.mode === 'fps' ? v.elevation : (elevation ?? v.elevation), mode: v.mode });
+    out.push({ label: name, azimuth: v.azimuth, elevation: v.mode && v.mode !== 'orbit' ? v.elevation : (elevation ?? v.elevation), mode: v.mode });
   }
   if (azimuth !== undefined && Number.isFinite(azimuth)) {
     const el = elevation ?? 8;
@@ -186,6 +198,8 @@ export interface MotionPreviewOptions {
   background?: string;
   /** Reuse a renderer (the Author tab passes its own). */
   renderer?: WebGLRenderer;
+  /** Plain frames for an unprimed viewer: no title, labels, reticle, aim HUD, gizmos or grid. */
+  clean?: boolean;
   /** Optional bone name to frame closely (e.g. `hand_r`, `head`) instead of full body. */
   focusBone?: string;
   /** Optional game-matched FPS camera config for `fps` views. */
@@ -227,6 +241,8 @@ export interface MotionPreviewCell {
   offHandClamped?: string[];
   weaponAim?: FpsWeaponAimSnapshot;
   meshCoverage?: FpsMeshCoverageSnapshot;
+  /** Who covers the frame, and where the weapon sits in it. */
+  framing?: FpsFramingSnapshot;
 }
 
 export interface MotionPreviewResult {
@@ -247,6 +263,108 @@ const r3 = (v: Vector3): [number, number, number] => [
 
 const HEADER = 34;
 const LABEL = 22;
+
+interface SheetLayout {
+  header: number;
+  label: number;
+  cellH: number;
+}
+
+/** Clean sheets drop the title and label strips, and all-fps clean sheets drop the letterbox bars too. */
+function resolveSheetLayout(clean: boolean, views: PreviewView[], cellSize: number, aspect: number): SheetLayout {
+  if (!clean) return { header: HEADER, label: LABEL, cellH: cellSize };
+  const allFps = views.every((v) => v.mode === 'fps');
+  return { header: 0, label: 0, cellH: allFps ? fpsRenderHeight(cellSize, aspect) : cellSize };
+}
+
+function fpsRenderHeight(cellSize: number, aspect: number): number {
+  return Math.max(64, Math.min(cellSize, Math.round(cellSize / aspect)));
+}
+
+/** Plain daylight ground and sky, so a viewer judges the frame as a game picture instead of a debug sheet. */
+function addCleanBackdrop(scene: Scene, floorY: number): () => void {
+  scene.background = new Color('#9db0bd');
+  const ground = new Mesh(new CylinderGeometry(60, 60, 0.02, 48), new MeshStandardMaterial({ color: 0x77705f, roughness: 1 }));
+  ground.position.y = floorY - 0.02;
+  scene.add(ground);
+  return () => {
+    scene.remove(ground);
+    ground.geometry.dispose();
+    (ground.material as MeshStandardMaterial).dispose();
+  };
+}
+
+function resolveFocusSide(focusBone?: string, weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec): 'L' | 'R' {
+  if (focusBone) return /(?:_l|lefthand)$/i.test(focusBone) ? 'L' : 'R';
+  return weaponRig?.side === 'L' ? 'L' : 'R';
+}
+
+const HAND_FRAME_DISTANCE_M = 0.62;
+const HAND_FRAME_FOV_DEG = 30;
+
+/**
+ * Places `camera` on a hand-relative close-up. The palm side is the side the fingertips curl towards, so
+ * it holds for either hand and any arm pose. Hands without finger bones fall back to a body-relative orbit.
+ */
+function placeHandCamera(
+  camera: PerspectiveCamera,
+  root: Object3D,
+  view: PreviewView,
+  side: 'L' | 'R',
+  eye: Vector3,
+): Vector3 {
+  const s = side === 'L' ? 'l' : 'r';
+  const long = side === 'L' ? 'Left' : 'Right';
+  const find = (pattern: RegExp): Vector3 | null => {
+    let hit: Object3D | null = null;
+    root.traverse((o) => {
+      if (!hit && pattern.test(o.name)) hit = o;
+    });
+    return hit ? (hit as Object3D).getWorldPosition(new Vector3()) : null;
+  };
+  const wrist = find(new RegExp(`^(hand_${s}|mixamorig:?${long}Hand)$`, 'i')) ?? new Vector3(0, 1.2, 0.3);
+  const knuckle = find(new RegExp(`^middle_01_${s}$`, 'i'));
+  const index = find(new RegExp(`^index_01_${s}$`, 'i'));
+  const pinky = find(new RegExp(`^pinky_01_${s}$`, 'i'));
+  const tip = find(new RegExp(`^middle_03_${s}$`, 'i'));
+  camera.fov = HAND_FRAME_FOV_DEG;
+  camera.aspect = 1;
+  camera.near = 0.01;
+  camera.far = 100;
+  camera.up.set(0, 1, 0);
+
+  let target = wrist;
+  const dir = new Vector3();
+  if (knuckle && index && pinky) {
+    const distal = knuckle.clone().sub(wrist).normalize();
+    const radial = index.clone().sub(pinky);
+    radial.addScaledVector(distal, -radial.dot(distal)).normalize();
+    const palm = new Vector3().crossVectors(distal, radial).normalize();
+    // The right palm lies on +(distal x radial) and the left on the opposite side; curled fingertips confirm it.
+    if (side === 'L') palm.negate();
+    if (tip && tip.clone().sub(knuckle).dot(palm) < -0.01) palm.negate();
+    target = knuckle.clone().lerp(wrist, 0.25).addScaledVector(palm, 0.025);
+    const az = (view.azimuth * Math.PI) / 180;
+    const el = (view.elevation * Math.PI) / 180;
+    dir
+      .addScaledVector(palm, Math.cos(el) * Math.cos(az))
+      .addScaledVector(distal, Math.cos(el) * Math.sin(az))
+      .addScaledVector(radial, Math.sin(el));
+    camera.up.copy(Math.abs(view.elevation) > 60 ? distal : radial);
+  } else {
+    const az = ((view.azimuth + (side === 'R' ? 90 : -90)) * Math.PI) / 180;
+    const el = (view.elevation * Math.PI) / 180;
+    dir.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+  }
+  if (view.mode === 'hand-eye') {
+    dir.copy(eye).sub(target).normalize();
+    camera.up.set(0, 1, 0);
+  }
+  camera.position.copy(target).addScaledVector(dir.normalize(), HAND_FRAME_DISTANCE_M);
+  camera.lookAt(target);
+  camera.updateProjectionMatrix();
+  return target;
+}
 
 function attachTemporaryAimArrow(
   propObj?: Object3D,
@@ -280,12 +398,15 @@ function drawFpsAimHudOverlay(
   renderH: number,
   aimSnap?: FpsWeaponAimSnapshot,
   covSnap?: FpsMeshCoverageSnapshot,
+  framing?: FpsFramingSnapshot,
+  family?: FpsWeaponFamily,
 ): void {
+  const isMelee = family === 'melee';
   const frameTop = y + padY;
   const cx = x + renderW * 0.5;
   const cy = frameTop + renderH * 0.5;
 
-  if (aimSnap) {
+  if (aimSnap && !isMelee) {
     const mNdcX = aimSnap.muzzleProj.ndcX;
     const mNdcY = aimSnap.muzzleProj.ndcY;
     const fNdcX = aimSnap.farPointNdc[0];
@@ -346,7 +467,7 @@ function drawFpsAimHudOverlay(
   if (aimSnap || covSnap) {
     const parts: string[] = [];
     let warn = false;
-    if (aimSnap) {
+    if (aimSnap && !isMelee) {
       const ySign = aimSnap.aimYawDeg >= 0 ? '+' : '';
       const pSign = aimSnap.aimPitchDeg >= 0 ? '+' : '';
       parts.push(`aim ${ySign}${aimSnap.aimYawDeg.toFixed(1)}°/${pSign}${aimSnap.aimPitchDeg.toFixed(1)}°`);
@@ -365,6 +486,10 @@ function drawFpsAimHudOverlay(
         parts.push('NEAR-CLIP');
         warn = true;
       }
+    }
+    if (framing) {
+      const { arm, handL, handR } = framing.coveragePct;
+      parts.push(`weapon ${framing.coveragePct.weapon.toFixed(0)}% · arms ${(arm + handL + handR).toFixed(0)}%`);
     }
     const barH = 18;
     const barY = frameTop + renderH - barH;
@@ -529,9 +654,14 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   // Facing marker: the character faces +Z.
   const facing = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, floorY + 0.002, 0), 0.45, 0xf0b429, 0.1, 0.06);
   scene.add(facing);
+  if (options.clean) {
+    grid.visible = false;
+    facing.visible = false;
+  }
+  const removeBackdrop = options.clean ? addCleanBackdrop(scene, floorY) : null;
   const aimArrow = attachTemporaryAimArrow(options.mountedPropObject, options.weaponAimFrame);
   let weaponGizmo: WeaponRigGizmoHandle | null = null;
-  if (options.showWeaponGizmos && options.mountedPropObject) {
+  if (options.showWeaponGizmos && !options.clean && options.mountedPropObject) {
     const gizmoRig = options.weaponRig ?? (options.weaponAimFrame ? { aim: options.weaponAimFrame } : undefined);
     if (gizmoRig) {
       weaponGizmo = createWeaponRigGizmo(gizmoRig);
@@ -553,7 +683,8 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   const cols = filmstrip ? Math.min(6, times.length) : views.length;
   const rows = filmstrip ? Math.ceil(times.length / cols) : times.length;
   const width = cols * cellSize;
-  const height = HEADER + rows * (cellSize + LABEL);
+  const layout = resolveSheetLayout(options.clean === true, views, cellSize, defaultFpsCameraConfig(options.fpsCamera).aspect);
+  const height = layout.header + rows * (layout.cellH + layout.label);
   sheet.width = width;
   sheet.height = height;
   const ctx = sheet.getContext('2d');
@@ -568,7 +699,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
       ? `  ·  Author (left) vs Ref${ref.label ? ' ' + ref.label : ''} (right)`
       : `  ·  Ref ghost (cyan)${ref.label ? ': ' + ref.label : ''}`
     : '';
-  ctx.fillText(`${title}  ·  ${rig.profile.id}${refBadge}`, 10, HEADER / 2);
+  if (!options.clean) ctx.fillText(`${title}  ·  ${rig.profile.id}${refBadge}`, 10, HEADER / 2);
 
   const cells: MotionPreviewCell[] = [];
   times.forEach((t, timeIdx) => {
@@ -592,12 +723,13 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
       const row = filmstrip ? Math.floor(timeIdx / cols) : timeIdx;
       const col = filmstrip ? timeIdx % cols : viewIdx;
       const x = col * cellSize;
-      const y = HEADER + row * (cellSize + LABEL);
+      const y = layout.header + row * (layout.cellH + layout.label);
 
       let camFov = fov;
       let camTarget = sphere.center.clone();
       let cellAim: FpsWeaponAimSnapshot | undefined;
       let cellCov: FpsMeshCoverageSnapshot | undefined;
+      let cellFraming: FpsFramingSnapshot | undefined;
       if (view.mode === 'fps') {
         const fpsCfg = defaultFpsCameraConfig(options.fpsCamera);
         const eye = computeFpsEyePosition(rig, fpsCfg, options.eyeAnchorRest);
@@ -609,8 +741,8 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
 
         // Render true aspect-matched (16:9) FPS frame centered inside the square cell
         const renderW = cellSize;
-        const renderH = Math.max(64, Math.min(cellSize, Math.round(cellSize / fpsCfg.aspect)));
-        const padY = Math.floor((cellSize - renderH) / 2);
+        const renderH = fpsRenderHeight(cellSize, fpsCfg.aspect);
+        const padY = Math.floor((layout.cellH - renderH) / 2);
         renderer.setSize(renderW, renderH, false);
         camera.fov = fpsCfg.fovDeg;
         camera.aspect = renderW / renderH;
@@ -625,18 +757,19 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
           if (options.mountedPropObject && options.weaponAimFrame) {
             cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
             cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
+            cellFraming = measureFpsFraming(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
           }
         });
 
         ctx.fillStyle = '#0d0f14';
-        ctx.fillRect(x, y, cellSize, cellSize);
+        ctx.fillRect(x, y, cellSize, layout.cellH);
         ctx.drawImage(renderer.domElement, 0, 0, renderW, renderH, x, y + padY, renderW, renderH);
 
         // 16:9 frame border + safe-zone + crosshair reticle
         ctx.strokeStyle = 'rgba(99, 179, 237, 0.55)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(x + 0.5, y + padY + 0.5, renderW - 1, renderH - 1);
-        if (fpsCfg.safeZone) {
+        if (!options.clean) ctx.strokeRect(x + 0.5, y + padY + 0.5, renderW - 1, renderH - 1);
+        if (fpsCfg.safeZone && !options.clean) {
           const sx = Math.round(renderW * 0.1);
           const sy = Math.round(renderH * 0.1);
           ctx.save();
@@ -645,7 +778,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
           ctx.strokeRect(x + sx + 0.5, y + padY + sy + 0.5, renderW - sx * 2 - 1, renderH - sy * 2 - 1);
           ctx.restore();
         }
-        if (fpsCfg.crosshair) {
+        if (fpsCfg.crosshair && !options.clean) {
           const cx = x + renderW * 0.5;
           const cy = y + padY + renderH * 0.5;
           ctx.strokeStyle = 'rgba(120, 255, 160, 0.85)';
@@ -657,7 +790,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
           ctx.moveTo(cx, cy + 2.5); ctx.lineTo(cx, cy + 8);
           ctx.stroke();
         }
-        drawFpsAimHudOverlay(ctx, x, y, padY, renderW, renderH, cellAim, cellCov);
+        if (!options.clean) drawFpsAimHudOverlay(ctx, x, y, padY, renderW, renderH, cellAim, cellCov, cellFraming, fpsWeaponFamily(options.weaponRig?.recipe));
 
         // Restore square orbit renderer dimensions
         renderer.setSize(cellSize, cellSize, false);
@@ -665,8 +798,15 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         camera.aspect = 1;
         camera.near = 0.01;
         camera.far = 100;
+      } else if (view.mode === 'hand' || view.mode === 'hand-eye') {
+        if (aimArrow.arrow) aimArrow.arrow.visible = false;
+        const eye = computeFpsEyePosition(rig, defaultFpsCameraConfig(options.fpsCamera), options.eyeAnchorRest);
+        camFov = HAND_FRAME_FOV_DEG;
+        camTarget = placeHandCamera(camera, root, view, resolveFocusSide(options.focusBone, options.weaponRig), eye);
+        withFpsHeadCulled(root, () => renderer.render(scene, camera));
+        ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
       } else {
-        if (aimArrow.arrow) aimArrow.arrow.visible = true;
+        if (aimArrow.arrow) aimArrow.arrow.visible = !options.clean;
         const az = (view.azimuth * Math.PI) / 180;
         const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
         camera.fov = fov;
@@ -685,6 +825,23 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
       }
 
+      cells.push({
+        row,
+        col,
+        time: t,
+        view,
+        camera: { position: r3(camera.position), target: r3(camTarget), fov: camFov },
+        values: pose.values,
+        clamps: pose.clamps,
+        overlaps: pose.overlaps,
+        ...(pose.offHandSlipMm !== undefined ? { offHandSlipMm: pose.offHandSlipMm } : {}),
+        ...(pose.offHandClamped?.length ? { offHandClamped: pose.offHandClamped } : {}),
+        ...(cellAim ? { weaponAim: cellAim } : {}),
+        ...(cellCov ? { meshCoverage: cellCov } : {}),
+        ...(cellFraming ? { framing: cellFraming } : {}),
+      });
+      if (options.clean) return;
+
       // Label strip under the cell.
       ctx.fillStyle = '#1f2228';
       ctx.fillRect(x, y + cellSize, cellSize, LABEL);
@@ -693,7 +850,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
       const viewDesc =
         view.mode === 'fps'
           ? `t=${t.toFixed(2)}s · fps (fov ${fmt(camFov)}° 16:9)`
-          : `t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`;
+          : `t=${t.toFixed(2)}s · ${view.label}${view.mode ? '' : ` (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`}`;
       ctx.fillText(viewDesc, x + 6, y + cellSize + LABEL / 2);
       let topBannerY = y;
       if (pose.overlaps.length) {
@@ -721,21 +878,6 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
       }
       ctx.strokeStyle = '#000';
       ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize + LABEL - 1);
-
-      cells.push({
-        row,
-        col,
-        time: t,
-        view,
-        camera: { position: r3(camera.position), target: r3(camTarget), fov: camFov },
-        values: pose.values,
-        clamps: pose.clamps,
-        overlaps: pose.overlaps,
-        ...(pose.offHandSlipMm !== undefined ? { offHandSlipMm: pose.offHandSlipMm } : {}),
-        ...(pose.offHandClamped?.length ? { offHandClamped: pose.offHandClamped } : {}),
-        ...(cellAim ? { weaponAim: cellAim } : {}),
-        ...(cellCov ? { meshCoverage: cellCov } : {}),
-      });
     });
   });
 
@@ -757,6 +899,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   grid.geometry.dispose();
   (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((m) => m.dispose());
   facing.dispose();
+  removeBackdrop?.();
   aimArrow.dispose();
   weaponGizmo?.dispose();
   rig.reset();
@@ -806,6 +949,8 @@ export interface GlbMotionPreviewOptions {
   weaponPartPhasesAt?: (t: number) => Record<string, number>;
   /** Optional reuse WebGLRenderer. */
   renderer?: WebGLRenderer;
+  /** Plain frames for an unprimed viewer: no title, labels, reticle, aim HUD, gizmos or grid. */
+  clean?: boolean;
   /** Optional second GLB asset for side-by-side or translucent overlay comparison. */
   reference?: {
     root: Object3D;
@@ -825,6 +970,8 @@ export interface GlbMotionPreviewCell {
   camera: { position: [number, number, number]; target: [number, number, number]; fov: number };
   weaponAim?: FpsWeaponAimSnapshot;
   meshCoverage?: FpsMeshCoverageSnapshot;
+  /** Who covers the frame, and where the weapon sits in it. */
+  framing?: FpsFramingSnapshot;
 }
 
 export interface GlbMotionPreviewResult {
@@ -1083,9 +1230,14 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   scene.add(grid);
   const facing = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, floorY + 0.004, 0), Math.max(0.35, sphere.radius * 0.55), 0xf0b429, 0.09, 0.055);
   scene.add(facing);
+  if (options.clean) {
+    grid.visible = false;
+    facing.visible = false;
+  }
+  const removeBackdrop = options.clean ? addCleanBackdrop(scene, floorY) : null;
   const aimArrow = attachTemporaryAimArrow(options.mountedPropObject, options.weaponAimFrame);
   let weaponGizmo: WeaponRigGizmoHandle | null = null;
-  if (options.showWeaponGizmos && options.mountedPropObject) {
+  if (options.showWeaponGizmos && !options.clean && options.mountedPropObject) {
     const gizmoRig = options.weaponRig ?? (options.weaponAimFrame ? { aim: options.weaponAimFrame } : undefined);
     if (gizmoRig) {
       weaponGizmo = createWeaponRigGizmo(gizmoRig);
@@ -1129,7 +1281,8 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   const cols = isSideBySide ? views.length * 2 : filmstrip ? Math.min(6, times.length) : views.length;
   const rows = isSideBySide ? times.length : filmstrip ? Math.ceil(times.length / cols) : times.length;
   const width = cols * cellSize;
-  const height = HEADER + rows * (cellSize + LABEL);
+  const layout = resolveSheetLayout(options.clean === true, views, cellSize, defaultFpsCameraConfig(options.fpsCamera).aspect);
+  const height = layout.header + rows * (layout.cellH + layout.label);
   sheet.width = width;
   sheet.height = height;
   const ctx = sheet.getContext('2d');
@@ -1144,7 +1297,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
     : ref
       ? `${title}  ·  Overlay: ${primaryLabel} + ${refLabel} (cyan)`
       : title;
-  ctx.fillText(hdr, 10, HEADER / 2);
+  if (!options.clean) ctx.fillText(hdr, 10, HEADER / 2);
 
   const cells: GlbMotionPreviewCell[] = [];
 
@@ -1162,8 +1315,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       if (/^(mixamorig:?Head|head)$/i.test(o.name)) headObj = o;
     });
     if (headObj) {
-      const hp = new Vector3();
-      (headObj as Object3D).getWorldPosition(hp);
+      const hp = restWorldPosition(root, headObj);
       return new Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
     }
     return new Vector3(sphere.center.x, bounds.max.y - 0.14, sphere.center.z + 0.08);
@@ -1179,11 +1331,12 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
     badgeColor: string,
   ) => {
     const x = col * cellSize;
-    const y = HEADER + row * (cellSize + LABEL);
+    const y = layout.header + row * (layout.cellH + layout.label);
     let cellFov = fov;
     let cellTarget = sphere.center.clone();
     let cellAim: FpsWeaponAimSnapshot | undefined;
     let cellCov: FpsMeshCoverageSnapshot | undefined;
+    let cellFraming: FpsFramingSnapshot | undefined;
 
     if (view.mode === 'fps') {
       const fpsCfg = defaultFpsCameraConfig(options.fpsCamera);
@@ -1195,8 +1348,8 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       if (aimArrow.arrow) aimArrow.arrow.visible = false;
 
       const renderW = cellSize;
-      const renderH = Math.max(64, Math.min(cellSize, Math.round(cellSize / fpsCfg.aspect)));
-      const padY = Math.floor((cellSize - renderH) / 2);
+      const renderH = fpsRenderHeight(cellSize, fpsCfg.aspect);
+      const padY = Math.floor((layout.cellH - renderH) / 2);
       renderer.setSize(renderW, renderH, false);
       camera.fov = fpsCfg.fovDeg;
       camera.aspect = renderW / renderH;
@@ -1211,19 +1364,20 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
         if (subject !== 'reference' && options.mountedPropObject && options.weaponAimFrame) {
           cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
           cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
+          cellFraming = measureFpsFraming(root, eye, fpsCfg, { weaponObject: options.mountedPropObject });
         } else if (subject !== 'reference') {
           cellCov = inspectFpsMeshCoverage(root, eye, fpsCfg);
         }
       });
 
       ctx.fillStyle = '#0d0f14';
-      ctx.fillRect(x, y, cellSize, cellSize);
+      ctx.fillRect(x, y, cellSize, layout.cellH);
       ctx.drawImage(renderer.domElement, 0, 0, renderW, renderH, x, y + padY, renderW, renderH);
 
       ctx.strokeStyle = 'rgba(99, 179, 237, 0.55)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(x + 0.5, y + padY + 0.5, renderW - 1, renderH - 1);
-      if (fpsCfg.safeZone) {
+      if (!options.clean) ctx.strokeRect(x + 0.5, y + padY + 0.5, renderW - 1, renderH - 1);
+      if (fpsCfg.safeZone && !options.clean) {
         const sx = Math.round(renderW * 0.1);
         const sy = Math.round(renderH * 0.1);
         ctx.save();
@@ -1232,7 +1386,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
         ctx.strokeRect(x + sx + 0.5, y + padY + sy + 0.5, renderW - sx * 2 - 1, renderH - sy * 2 - 1);
         ctx.restore();
       }
-      if (fpsCfg.crosshair) {
+      if (fpsCfg.crosshair && !options.clean) {
         const cx = x + renderW * 0.5;
         const cy = y + padY + renderH * 0.5;
         ctx.strokeStyle = 'rgba(120, 255, 160, 0.85)';
@@ -1248,15 +1402,22 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
         ctx.lineTo(cx, cy + 8);
         ctx.stroke();
       }
-      drawFpsAimHudOverlay(ctx, x, y, padY, renderW, renderH, cellAim, cellCov);
+      if (!options.clean) drawFpsAimHudOverlay(ctx, x, y, padY, renderW, renderH, cellAim, cellCov, cellFraming, fpsWeaponFamily(options.weaponRig?.recipe));
 
       renderer.setSize(cellSize, cellSize, false);
       camera.fov = fov;
       camera.aspect = 1;
       camera.near = 0.01;
       camera.far = 200;
+    } else if (view.mode === 'hand' || view.mode === 'hand-eye') {
+      if (aimArrow.arrow) aimArrow.arrow.visible = false;
+      const eye = resolveFpsEyePositionFromBase(resolvedEyeBase, defaultFpsCameraConfig(options.fpsCamera));
+      cellFov = HAND_FRAME_FOV_DEG;
+      cellTarget = placeHandCamera(camera, root, view, resolveFocusSide(options.focusBone, options.weaponRig), eye);
+      withFpsHeadCulled(root, () => renderer.render(scene, camera));
+      ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
     } else {
-      if (aimArrow.arrow) aimArrow.arrow.visible = true;
+      if (aimArrow.arrow) aimArrow.arrow.visible = !options.clean;
       const az = (view.azimuth * Math.PI) / 180;
       const el = (Math.min(89.5, Math.max(-89.5, view.elevation)) * Math.PI) / 180;
       let focusCenter = sphere.center;
@@ -1298,6 +1459,19 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
     }
 
+    cells.push({
+      row,
+      col,
+      time: t,
+      view,
+      subject,
+      camera: { position: r3(camera.position), target: r3(cellTarget), fov: cellFov },
+      ...(cellAim ? { weaponAim: cellAim } : {}),
+      ...(cellCov ? { meshCoverage: cellCov } : {}),
+      ...(cellFraming ? { framing: cellFraming } : {}),
+    });
+    if (options.clean) return;
+
     // Top-left badge pill
     if (badge) {
       ctx.font = 'bold 11px sans-serif';
@@ -1316,21 +1490,10 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
     const labelText =
       view.mode === 'fps'
         ? `t=${t.toFixed(2)}s · fps (fov ${fmt(cellFov)}° 16:9)`
-        : `t=${t.toFixed(2)}s · ${view.label} (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`;
+        : `t=${t.toFixed(2)}s · ${view.label}${view.mode ? '' : ` (az ${fmt(view.azimuth)}, el ${fmt(view.elevation)})`}`;
     ctx.fillText(labelText, x + 6, y + cellSize + LABEL / 2);
     ctx.strokeStyle = '#090b0f';
     ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize + LABEL - 1);
-
-    cells.push({
-      row,
-      col,
-      time: t,
-      view,
-      subject,
-      camera: { position: r3(camera.position), target: r3(cellTarget), fov: cellFov },
-      ...(cellAim ? { weaponAim: cellAim } : {}),
-      ...(cellCov ? { meshCoverage: cellCov } : {}),
-    });
   };
 
   times.forEach((t, timeIdx) => {
@@ -1386,6 +1549,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
   grid.geometry.dispose();
   (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((m) => m.dispose());
   facing.dispose();
+  removeBackdrop?.();
   aimArrow.dispose();
   weaponGizmo?.dispose();
   if (ownRenderer) renderer.dispose();

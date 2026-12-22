@@ -20,6 +20,8 @@ import {
   type Object3D,
   Quaternion,
   QuaternionKeyframeTrack,
+  type Skeleton,
+  type Bone,
   type SkinnedMesh,
   Vector3,
 } from 'three';
@@ -42,10 +44,23 @@ import {
 import { sampleFlowKeys } from './weapon-curve.js';
 import type { ControlValues, Side } from './types.js';
 import {
+  fpsWeaponFamily,
+  judgeFpsFraming,
+  measureFpsFraming,
+  type FpsFramingSnapshot,
+  type FpsViewFraming,
+  type FpsWeaponFamily,
+} from './fps-framing.js';
+import { inspectMountedGrip } from './grip-solver.js';
+import type { GripClosure } from './grip-wrap.js';
+import type { GripRecipeId } from './grip-reference.js';
+import {
   applyWeaponMovingParts,
   defaultWeaponAimFrame,
   resolveWeaponPartOffHandGrip,
   resolveWeaponParts,
+  scaleWeaponGeometry,
+  socketScale,
   type FpsAlignmentThresholds,
   type SocketLocalTransform,
   type WeaponAimFrame,
@@ -181,6 +196,12 @@ export interface FpsCameraConfig {
   /** Optional explicit model-space eye height in metres (overrides rest head Y when set). */
   eyeHeightM?: number;
   /**
+   * Optional exact model-space camera position `[x, y, z]` in metres, replacing the eye worked out from the
+   * character. Set it when the game anchors the camera itself (a shoulder socket, a fixed offset), or previews
+   * will show the weapon nearer or farther than the game does.
+   */
+  eyeAnchorM?: [number, number, number];
+  /**
    * Optional body-to-camera offset `[right, up, forward]` in metres (positive `right` shifts body
    * screen-right `-X`, positive `up` raises body `+Y`, positive `forward` pushes body forward `+Z`;
    * e.g. `[0, -0.4, -0.28]` lowers the body 40 cm and pulls it 28 cm behind the camera).
@@ -223,20 +244,39 @@ export interface FpsProjection {
 }
 
 /**
- * Applies `eyeHeightM`, `eyeOffset`, and game-style `fpsOffset: [right, up, back]` to a rest-space
- * eye anchor. Shared by both `ControlRig` previews/validation and arbitrary GLB (Parabot) mode.
+ * World position of a bone in the bind pose, whatever clip is applied. A game's camera does not follow the
+ * clip's head, so an eye taken from the posed head bone moves the preview camera from clip to clip.
+ */
+export function restWorldPosition(root: Object3D, bone: Object3D): Vector3 {
+  root.updateMatrixWorld(true);
+  let found: Vector3 | undefined;
+  root.traverse((o) => {
+    const mesh = o as SkinnedMesh;
+    if (found || !mesh.isSkinnedMesh || !mesh.skeleton) return;
+    const i = mesh.skeleton.bones.indexOf(bone as Bone);
+    if (i < 0) return;
+    const bind = mesh.skeleton.boneInverses[i]!.clone().invert();
+    found = new Vector3().setFromMatrixPosition(bind).applyMatrix4(mesh.bindMatrixInverse).applyMatrix4(mesh.matrixWorld);
+  });
+  return found ?? bone.getWorldPosition(new Vector3());
+}
+
+/**
+ * Applies `eyeAnchorM`, `eyeHeightM`, `eyeOffset`, and game-style `fpsOffset: [right, up, forward]` to a
+ * rest-space eye anchor. Shared by both `ControlRig` previews/validation and arbitrary GLB (Parabot) mode.
  */
 export function resolveFpsEyePositionFromBase(
   baseEye: Vector3,
   config: FpsCameraConfig = defaultFpsCameraConfig(),
 ): Vector3 {
-  const out = baseEye.clone();
-  if (typeof config.eyeHeightM === 'number' && Number.isFinite(config.eyeHeightM)) {
-    out.y = config.eyeHeightM;
+  const out = config.eyeAnchorM ? new Vector3(...config.eyeAnchorM) : baseEye.clone();
+  // The anchor is the game's exact camera point: height and offset only adjust an eye guessed from the skeleton.
+  if (!config.eyeAnchorM) {
+    if (typeof config.eyeHeightM === 'number' && Number.isFinite(config.eyeHeightM)) out.y = config.eyeHeightM;
+    out.x += config.eyeOffset[0];
+    out.y += config.eyeOffset[1];
+    out.z += config.eyeOffset[2];
   }
-  out.x += config.eyeOffset[0];
-  out.y += config.eyeOffset[1];
-  out.z += config.eyeOffset[2];
   if (config.fpsOffset) {
     const [rightM, upM, forwardM] = config.fpsOffset;
     out.x += rightM;
@@ -1267,11 +1307,15 @@ export function solveEdgeLeadingWeaponQuat(
 export type MeleeSwingPattern = 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust';
 
 /**
- * Generates ready-to-use edge-leading `WeaponIkKey[]` for a melee attack arc (chop, slash,
- * diagonal cleave, overhead smash, or thrust) where every strike key sets `leadWith: 'cuttingEdge'`
- * and computes `edgeDir` directly along the 3D swing trajectory!
+ * Ready-to-use edge-leading `WeaponIkKey[]` for a melee attack (slash, diagonal cleave, chop, overhead or thrust).
+ *
+ * First-person melee is a flourish over a raycast, not a collision: the weapon does not reach for the
+ * crosshair. Each cut stays close to the camera so it keeps its size, sweeps through the frame, leaves it low
+ * and comes back from below. `leadWith: 'cuttingEdge'` and `edgeDir` turn the edge into the travel.
  *
  * Put the keys on a `curve: 'flow'` layer: the strike key's `speed` carries the weapon through the hit.
+ * `lockOffHand` defaults to false: a full sweep takes the haft out of the support hand's reach, and that hand
+ * is outside the frame anyway.
  */
 export function buildEdgeLeadingSwingKeys(options: {
   duration?: number;
@@ -1281,60 +1325,73 @@ export function buildEdgeLeadingSwingKeys(options: {
   readyPos?: [number, number, number];
   readyAim?: [number, number];
 } = {}): WeaponIkKey[] {
-  const dur = options.duration ?? 0.65;
+  const dur = options.duration ?? 0.6;
   const pat: MeleeSwingPattern = options.pattern ?? 'chop';
-  const lock = options.lockOffHand ?? true;
+  const lock = options.lockOffHand ?? false;
   const lead: WeaponLeadWith = options.leadWith ?? (pat === 'thrust' ? 'tip' : 'cuttingEdge');
-  const readyPos: [number, number, number] = options.readyPos ?? [14, -18, 0.36];
-  const readyAim: [number, number] = options.readyAim ?? [-8, 52];
-  const tWind = Math.round(dur * 0.28 * 1000) / 1000;
-  const tImpact = Math.round(dur * 0.50 * 1000) / 1000;
-  const tFollow = Math.round(dur * 0.70 * 1000) / 1000;
+  const readyPos: [number, number, number] = options.readyPos ?? [37, -29, 0.4];
+  const readyAim: [number, number] = options.readyAim ?? [-6, 62];
+  type Swing = Array<[frac: number, pos: [number, number, number], aim: [number, number], edgeDir: [number, number, number], speed?: number]>;
+  const keys = (path: Swing, readyEdge: [number, number, number]): WeaponIkKey[] => {
+    const at = (frac: number, pos: [number, number, number], aim: [number, number], edgeDir: [number, number, number], speed?: number): WeaponIkKey => ({
+      t: Math.round(dur * frac * 1000) / 1000,
+      pos,
+      aim,
+      leadWith: lead,
+      ...(pat === 'thrust' ? {} : { edgeDir }),
+      lockOffHand: lock,
+      ...(speed ? { speed } : {}),
+    });
+    return [at(0, readyPos, readyAim, readyEdge), ...path.map((k) => at(...k)), at(1, readyPos, readyAim, readyEdge)];
+  };
+  const readyEdge: [number, number, number] = [-0.8, 0, 0.6];
 
-  if (pat === 'slash-rl') {
-    return [
-      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-      { t: tWind, pos: [28, -8, 0.34], aim: [28, 38], leadWith: lead, edgeDir: [-0.9, -0.1, 0.4], lockOffHand: lock },
-      { t: tImpact, pos: [-6, -16, 0.44], aim: [-18, 16], leadWith: lead, edgeDir: [-0.95, -0.1, 0.3], lockOffHand: lock, speed: 1.6 },
-      { t: tFollow, pos: [-22, -22, 0.38], aim: [-42, 8], leadWith: lead, edgeDir: [-0.85, -0.2, 0.45], lockOffHand: lock },
-      { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-    ];
+  if (pat === 'thrust') {
+    return keys(
+      [
+        [0.2, [48, -40, 0.27], [4, 46], readyEdge],
+        [0.36, [26, -23, 0.52], [-20, 6], readyEdge, 1.4],
+        [0.5, [28, -27, 0.5], [-22, 4], readyEdge],
+      ],
+      readyEdge,
+    );
   }
   if (pat === 'slash-lr') {
-    return [
-      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-      { t: tWind, pos: [-20, -14, 0.34], aim: [-32, 34], leadWith: lead, edgeDir: [0.9, -0.1, 0.4], lockOffHand: lock },
-      { t: tImpact, pos: [10, -14, 0.44], aim: [14, 18], leadWith: lead, edgeDir: [0.95, -0.1, 0.3], lockOffHand: lock, speed: 1.6 },
-      { t: tFollow, pos: [26, -18, 0.38], aim: [38, 12], leadWith: lead, edgeDir: [0.85, -0.2, 0.45], lockOffHand: lock },
-      { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-    ];
+    // Backhand: drop across to the left, then rip up and out to the right.
+    return keys(
+      [
+        [0.22, [6, -44, 0.38], [-62, 14], [0.4, 0.1, 0.9]],
+        [0.34, [24, -30, 0.38], [-8, 34], [0.85, 0.2, 0.48], 1.5],
+        [0.46, [44, -20, 0.4], [52, 40], [0.8, 0.1, 0.58]],
+        [0.7, [44, -40, 0.4], [24, 52], [-0.3, 0, 0.95]],
+      ],
+      readyEdge,
+    );
   }
-  if (pat === 'diagonal-rl') {
-    return [
-      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-      { t: tWind, pos: [24, 6, 0.32], aim: [20, 68], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock },
-      { t: tImpact, pos: [0, -16, 0.45], aim: [-10, 14], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock, speed: 1.6 },
-      { t: tFollow, pos: [-16, -28, 0.38], aim: [-28, -14], leadWith: lead, edgeDir: [-0.55, -0.75, 0.35], lockOffHand: lock },
-      { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-    ];
+  if (pat === 'chop' || pat === 'overhead') {
+    const lift = pat === 'overhead' ? 4 : 0;
+    return keys(
+      [
+        [0.2, [36, -2 + lift, 0.42], [24, 80], [-0.4, -0.3, 0.86]],
+        [0.32, [32, -32, 0.38], [-60, 42], [-0.5, -0.78, 0.38], 1.5],
+        [0.4, [10, -46, 0.4], [-46, -10], [-0.4, -0.88, 0.25]],
+        [0.53, [10, -58, 0.44], [-40, -38], [-0.3, -0.9, 0.3]],
+        [0.75, [36, -52, 0.42], [0, 42], [-0.85, -0.1, 0.52]],
+      ],
+      readyEdge,
+    );
   }
-  if (pat === 'thrust') {
-    return [
-      { t: 0, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock },
-      { t: tWind, pos: [16, -20, 0.24], aim: [0, 4], leadWith: lead, lockOffHand: lock },
-      { t: tImpact, pos: [6, -12, 0.50], aim: [0, 2], leadWith: lead, lockOffHand: lock, speed: 1.6 },
-      { t: dur, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock },
-    ];
-  }
-  // Default: 'chop' / 'overhead' — ergonomic 2H vertical axe chop keeping the lower haft clear of the torso!
-  const windUpY = pat === 'overhead' ? 8 : 2;
-  return [
-    { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-    { t: tWind, pos: [12, windUpY, 0.38], aim: [-4, 64], leadWith: lead, edgeDir: [0, -0.35, 0.94], lockOffHand: lock },
-    { t: tImpact, pos: [4, -18, 0.45], aim: [-2, 16], leadWith: lead, edgeDir: [0, -0.88, 0.48], lockOffHand: lock, speed: 1.6 },
-    { t: tFollow, pos: [6, -24, 0.48], aim: [-4, 2], leadWith: lead, edgeDir: [0, -0.92, 0.38], lockOffHand: lock },
-    { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
-  ];
+  const flat = pat === 'slash-rl';
+  return keys(
+    [
+      [0.16, [44, -10, 0.4], [34, flat ? 58 : 70], [-0.6, -0.2, 0.77]],
+      [0.26, [34, -32, 0.38], [-58, flat ? 24 : 32], flat ? [-0.86, -0.34, 0.38] : [-0.74, -0.55, 0.38], 1.5],
+      [0.35, [16, -46, 0.38], [-68, -4], [-0.62, -0.74, 0.25]],
+      [0.48, [4, -58, 0.42], [-60, -34], [-0.4, -0.86, 0.3]],
+      [0.72, [38, -52, 0.4], [6, 44], [-0.72, -0.1, 0.68]],
+    ],
+    readyEdge,
+  );
 }
 
 function computeOffHandWorldTarget(
@@ -1451,6 +1508,25 @@ function computeOffHandWorldTarget(
   return { palmTargetWorld, palmBasisWorld, mode };
 }
 
+/** Weapon metadata in the metres the socket draws it at, so IK targets land on an enlarged weapon. */
+function atSocketScale<
+  T extends {
+    socket?: SocketLocalTransform;
+    aimFrame?: WeaponAimFrame;
+    offHandSocket?: [number, number, number];
+    offHandGrip?: WeaponOffHandGrip;
+    weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
+  },
+>(o: T): T {
+  const k = socketScale(o.socket);
+  if (k === 1) return o;
+  const { aimFrame, offHandSocket, offHandGrip, weaponRig } = scaleWeaponGeometry(
+    { aimFrame: o.aimFrame, offHandSocket: o.offHandSocket, offHandGrip: o.offHandGrip, weaponRig: o.weaponRig },
+    k,
+  );
+  return { ...o, aimFrame, offHandSocket, offHandGrip, weaponRig };
+}
+
 /**
  * "Author the weapon, not the hands": places a weapon's `aim.origin` at camera-space
  * `[bearingRightDeg, bearingUpDeg, reachM]`, aims its `aim.axis` at the crosshair (or explicit
@@ -1462,8 +1538,9 @@ export function solveWeaponInCameraSpace(
   rig: ControlRig,
   target: EvaluatedWeaponIkTarget,
   baseValues: ControlValues,
-  options: SolveWeaponCameraSpaceOptions = {},
+  rawOptions: SolveWeaponCameraSpaceOptions = {},
 ): SolveWeaponCameraSpaceResult {
+  const options = atSocketScale(rawOptions);
   const side = target.side;
   const s = side === 'L' ? 'l' : 'r';
   const cam = defaultFpsCameraConfig(options.camera);
@@ -1609,7 +1686,7 @@ export function solveWeaponInCameraSpace(
 
   // 3. Solve 6-DOF primary arm + wrist controls
   const donorEye = options.rigBridge
-    ? computeFpsEyePosition(rig, { ...cam, eyeHeightM: undefined, fpsOffset: undefined })
+    ? computeFpsEyePosition(rig, { ...cam, eyeAnchorM: undefined, eyeHeightM: undefined, fpsOffset: undefined })
     : eye;
   const primaryRes = solveArm6DofControls(rig, side, donorHandTargetPos, targetDonorHandQuat, baseValues, {
     eyePos: donorEye,
@@ -1837,7 +1914,7 @@ export function evaluateSpecWeaponPartPhases(
 export function postSolveTargetGlbOffHandLock(
   clip: AnimationClip,
   targetRoot: Object3D,
-  options: {
+  rawOptions: {
     spec: MotionSpec;
     socket: SocketLocalTransform;
     side?: Side;
@@ -1847,6 +1924,7 @@ export function postSolveTargetGlbOffHandLock(
     aimFrame?: WeaponAimFrame;
   },
 ): { framesSolved: number; maxErrorMm: number } {
+  const options = atSocketScale(rawOptions);
   const side: Side = options.side ?? 'R';
   const offSide: Side = side === 'R' ? 'L' : 'R';
   if (!options.offHandGrip && !options.offHandSocket) {
@@ -2664,6 +2742,10 @@ export interface FpsValidationReport {
   weaponAim?: FpsWeaponAimSummary;
   /** Real skinned+weapon mesh viewport coverage & center-reticle occlusion summary when scene meshes exist. */
   meshCoverage?: FpsMeshCoverageSummary;
+  /** What the player sees, compared with shipped first-person framing. */
+  viewFraming?: FpsViewFraming;
+  /** Whether the visible hand is closed round the weapon's handle (rigs with finger bones). */
+  gripClosure?: GripClosure;
   /** Two-handed off-hand IK tracking summary (flags frames where the motion pushes the weapon past ergonomic 2H reach). */
   offHandTracking?: {
     framesLocked: number;
@@ -3174,16 +3256,19 @@ function appendAlignmentIssues(
   meshCoverage: FpsMeshCoverageSummary | undefined,
   thresholds: FpsAlignmentThresholds | undefined,
   enforceErrors: boolean,
+  family?: FpsWeaponFamily,
 ): boolean {
   let hasAlignmentError = false;
+  // A blade is not a barrel: melee has no aim or roll to line up with the crosshair.
+  const isMelee = family === 'melee';
   const maxYaw = thresholds?.maxAimYawDeg ?? 12;
   const maxPitch = thresholds?.maxAimPitchDeg ?? 12;
   const maxErr = thresholds?.maxAimErrorDeg ?? 15;
   const maxRoll = thresholds?.maxRollDeg ?? 22;
   const maxCov = thresholds?.maxScreenCoveragePct ?? 38;
-  const checkOcc = thresholds?.checkCrosshairOcclusion ?? isAimCheckedClip;
+  const checkOcc = isMelee ? isAimCheckedClip : (thresholds?.checkCrosshairOcclusion ?? isAimCheckedClip);
 
-  if (weaponAim && isAimCheckedClip) {
+  if (weaponAim && isAimCheckedClip && !isMelee) {
     if (Math.abs(weaponAim.meanAimYawDeg) > maxYaw) {
       const severe = Math.abs(weaponAim.meanAimYawDeg) > maxYaw * 1.75;
       const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
@@ -3270,6 +3355,72 @@ function appendAlignmentIssues(
   return hasAlignmentError;
 }
 
+/** Enough frames to see a swing's shape without skinning every vertex on all of them. */
+const MAX_FRAMING_SAMPLES = 24;
+
+/** Collects framing snapshots over a clip, then turns the verdict into warnings. */
+class FramingRecorder {
+  private readonly snaps: FpsFramingSnapshot[] = [];
+  private readonly every: number;
+  private readonly thrust: boolean;
+
+  constructor(
+    private readonly family: FpsWeaponFamily | undefined,
+    private readonly frames: number,
+    clipName: string,
+    private readonly strikeTime: number | undefined,
+  ) {
+    if (/(?:^|[_\s-])ads(?:[_\s-]|$)|aim.?down/i.test(clipName)) this.family = undefined;
+    this.thrust = /thrust|stab|lunge|poke/i.test(clipName);
+    this.every = Math.max(1, Math.ceil(frames / MAX_FRAMING_SAMPLES));
+  }
+
+  record(i: number, t: number, root: Object3D | undefined, weapon: Object3D | undefined, eye: Vector3, cam: FpsCameraConfig, aim?: WeaponAimFrame): void {
+    if (!this.family || !root || !weapon || (i % this.every !== 0 && i !== this.frames - 1)) return;
+    const tip = aim ? weapon.localToWorld(new Vector3(...aim.muzzle)) : undefined;
+    this.snaps.push(measureFpsFraming(root, eye, cam, { weaponObject: weapon, tip, time: t }));
+  }
+
+  finish(issues: FpsClearanceIssue[]): FpsViewFraming | undefined {
+    if (!this.family) return undefined;
+    const view = judgeFpsFraming(this.snaps, this.family, this.strikeTime, { thrust: this.thrust });
+    for (const note of view?.notes ?? []) {
+      issues.push({ severity: 'warning', part: 'framing', time: 0, distanceM: 0, message: `framing: ${note}` });
+    }
+    return view;
+  }
+}
+
+/** An attack clip's strike: its mark, or the usual place for one when the clip carries no marks. */
+function strikeTimeOf(name: string, duration: number, marked?: number): number | undefined {
+  if (marked !== undefined) return marked;
+  return /slash|swing|chop|thrust|stab|strike|attack|punch|bash/i.test(name) ? duration * 0.28 : undefined;
+}
+
+/** Fails a clip whose hand is open round what it holds. */
+function checkGripClosure(
+  root: Object3D | undefined,
+  skeleton: Skeleton | undefined,
+  weapon: Object3D | undefined,
+  rig: Partial<WeaponRigSpec> | WeaponMetadataSpec | undefined,
+  issues: FpsClearanceIssue[],
+): { closure?: GripClosure; failed: boolean } {
+  const recipe = rig?.recipe;
+  const handle = (rig as Partial<WeaponRigSpec> | undefined)?.handle;
+  if (!root || !skeleton || !weapon || !recipe || !handle || fpsWeaponFamily(recipe) !== 'melee') return { failed: false };
+  const closure = inspectMountedGrip(root, skeleton, rig?.side ?? 'R', weapon, handle, recipe as GripRecipeId);
+  if (!closure?.open.length) return { closure: closure ?? undefined, failed: false };
+  const failed = closure.open.length >= 2;
+  issues.push({
+    severity: failed ? 'error' : 'warning',
+    part: 'grip',
+    time: 0,
+    distanceM: 0,
+    message: `grip: ${closure.open.join(', ')} ${closure.open.length > 1 ? 'do' : 'does'} not close round the handle. Solve the grip again on this character with \`motion grip --rig-glb\``,
+  });
+  return { closure, failed };
+}
+
 /**
  * Per-frame FPS camera-clearance & framing diagnostics for `studio motion validate --fps`
  * and Motion Studio's FPS HUD / weapon-tip arc overlay.
@@ -3325,6 +3476,16 @@ export function validateFpsMotion(
   rig.reset();
   const eye = computeFpsEyePosition(rig, cam, options.eyeAnchorRest);
   let ikWarmStart: ControlValues | undefined;
+  const family = options.mountedPropObject
+    ? fpsWeaponFamily(options.weaponRig?.recipe)
+    : fpsWeaponFamily(options.prop?.preset);
+  const framing = new FramingRecorder(
+    family,
+    times.length,
+    spec.name ?? '',
+    strikeTimeOf(spec.name ?? '', compiled.duration, spec.marks?.strike),
+  );
+  let frameIndex = 0;
   for (const t of times) {
     if (!compiled.errors.length) {
       const raw = evaluateMotionAt(compiled, t);
@@ -3364,6 +3525,7 @@ export function validateFpsMotion(
     if (options.sceneRoot) {
       options.sceneRoot.updateMatrixWorld(true);
     }
+    framing.record(frameIndex++, t, options.sceneRoot, options.mountedPropObject, eye, cam, aimFrame);
     const snap = inspectFpsPose(rig, options);
     handRProjs.push(snap.handR);
     handLProjs.push(snap.handL);
@@ -3475,7 +3637,9 @@ export function validateFpsMotion(
     meshCoverage,
     options.alignment,
     enforceAlignmentErrors,
+    family,
   );
+  const viewFraming = framing.finish(issues);
 
   const offHandTracking =
     offHandLockedFrames > 0
@@ -3517,6 +3681,7 @@ export function validateFpsMotion(
     weaponAim,
     meshCoverage,
     offHandTracking,
+    ...(viewFraming ? { viewFraming } : {}),
     weaponArc,
   };
 }
@@ -3527,6 +3692,10 @@ export interface GlbFpsValidateOptions {
   proximityWarnM?: number;
   mountedPropObject?: Object3D;
   weaponAimFrame?: WeaponAimFrame;
+  /** Weapon sidecar: its recipe picks the framing family and its handle is checked against the hand. */
+  weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
+  /** Strike time in seconds when known (`marks.strike`). */
+  strikeTime?: number;
   alignment?: FpsAlignmentThresholds;
   fps?: number;
   clipName?: string;
@@ -3581,8 +3750,7 @@ export function validateGlbFpsMotion(
       ? new Vector3(...options.eyeAnchorRest)
       : options.eyeAnchorRest.clone();
   } else if (headNode) {
-    const hp = new Vector3();
-    headNode.getWorldPosition(hp);
+    const hp = restWorldPosition(root, headNode);
     baseEye = new Vector3(hp.x, hp.y + 0.06, hp.z + 0.08);
   } else {
     baseEye = new Vector3(0, 1.55, 0.08);
@@ -3641,12 +3809,22 @@ export function validateGlbFpsMotion(
   let offHandWorstClamps: string[] = [];
 
   const wp = new Vector3();
+  const family = options.mountedPropObject ? fpsWeaponFamily(options.weaponRig?.recipe) : undefined;
+  const framing = new FramingRecorder(family, times.length, labelName, strikeTimeOf(labelName, dur, options.strikeTime));
+  let skeleton: Skeleton | undefined;
+  root.traverse((o) => {
+    skeleton ??= (o as SkinnedMesh).isSkinnedMesh ? (o as SkinnedMesh).skeleton : undefined;
+  });
+  let grip: ReturnType<typeof checkGripClosure> = { failed: false };
+  let frameIndex = 0;
   for (const t of times) {
     if (mixer && clip) {
       const clamped = dur <= 1e-5 ? 0 : t >= dur ? Math.max(0, dur - 1e-5) : Math.max(0, t);
       mixer.setTime(clamped);
     }
     root.updateMatrixWorld(true);
+    if (frameIndex === 0) grip = checkGripClosure(root, skeleton, options.mountedPropObject, options.weaponRig, issues);
+    framing.record(frameIndex++, t, root, options.mountedPropObject, eye, cam, options.weaponAimFrame);
 
     const probes: Array<[string, Vector3]> = [];
     const pushNode = (name: string, n: Object3D | null) => {
@@ -3751,7 +3929,9 @@ export function validateGlbFpsMotion(
     meshCoverage,
     options.alignment,
     true,
+    family,
   );
+  const viewFraming = framing.finish(issues);
 
   const offHandTracking =
     offHandLockedFrames > 0
@@ -3777,7 +3957,7 @@ export function validateGlbFpsMotion(
   }
 
   return {
-    ok: nearClipCount === 0 && !hasAlignErr && !(offHandTracking && offHandTracking.maxSlipMm > 45),
+    ok: nearClipCount === 0 && !hasAlignErr && !grip.failed && !(offHandTracking && offHandTracking.maxSlipMm > 45),
     camera: cam,
     frames: times.length,
     minClearanceM: Number.isFinite(minClearanceM) ? Math.round(minClearanceM * 1000) / 1000 : 0,
@@ -3793,6 +3973,8 @@ export function validateGlbFpsMotion(
     weaponAim,
     meshCoverage,
     offHandTracking,
+    ...(viewFraming ? { viewFraming } : {}),
+    ...(grip.closure ? { gripClosure: grip.closure } : {}),
     weaponArc,
   };
 }

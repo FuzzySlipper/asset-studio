@@ -55,6 +55,7 @@ import {
   stageMotionSpecForFps,
   validateCreatureClipSpec,
   validateFpsMotion,
+  socketScale,
   validateGlbFpsMotion,
   WEAPON_RIG_SCHEMA,
   type ControlRig,
@@ -737,6 +738,10 @@ export async function handleMotion(
       handleAxisLocal,
       muzzleAxisLocal,
       weaponParts: authoredMeta?.parts,
+      weaponScale:
+        typeof params.weaponScale === 'number'
+          ? params.weaponScale
+          : socketScale((params.weaponRig as WeaponMetadataSpec | undefined)?.socket),
       seat: {
         flip: params.flip === true,
         rollDeg: typeof params.rollDeg === 'number' ? params.rollDeg : 0,
@@ -1173,6 +1178,9 @@ export async function handleMotion(
     if (typeof params.eyeHeightM === 'number' && Number.isFinite(params.eyeHeightM)) {
       fpsCameraOverrides.eyeHeightM = params.eyeHeightM;
     }
+    if (Array.isArray(params.eyeAnchorM) && params.eyeAnchorM.length === 3) {
+      fpsCameraOverrides.eyeAnchorM = [Number(params.eyeAnchorM[0]), Number(params.eyeAnchorM[1]), Number(params.eyeAnchorM[2])];
+    }
     if (Array.isArray(params.eyeOffset) && params.eyeOffset.length === 3) {
       fpsCameraOverrides.eyeOffset = [Number(params.eyeOffset[0]), Number(params.eyeOffset[1]), Number(params.eyeOffset[2])];
     }
@@ -1289,6 +1297,7 @@ export async function handleMotion(
         eyeAnchorRest,
         mountedPropObject: mounted.mounted,
         weaponAimFrame: mounted.aimFrame,
+        weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
         alignment,
         clipName: chosenClip?.name ?? path.basename(abs),
       });
@@ -1390,6 +1399,8 @@ export async function handleMotion(
           eyeAnchorRest,
           mountedPropObject: mounted.mounted,
           weaponAimFrame: mounted.aimFrame,
+          weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
+          strikeTime: spec.marks?.strike,
           alignment,
           fps: spec.fps ?? 30,
           clipName: spec.name,
@@ -1554,6 +1565,9 @@ export async function handleMotion(
   const bakeAsp = parseAspectRatio(params.fpsAspect as string | number | undefined);
   if (bakeAsp) bakeCam.aspect = bakeAsp;
   if (typeof params.eyeHeightM === 'number' && Number.isFinite(params.eyeHeightM)) bakeCam.eyeHeightM = params.eyeHeightM;
+  if (Array.isArray(params.eyeAnchorM) && params.eyeAnchorM.length === 3) {
+    bakeCam.eyeAnchorM = [Number(params.eyeAnchorM[0]), Number(params.eyeAnchorM[1]), Number(params.eyeAnchorM[2])];
+  }
   if (Array.isArray(params.eyeOffset) && params.eyeOffset.length === 3) {
     bakeCam.eyeOffset = [Number(params.eyeOffset[0]), Number(params.eyeOffset[1]), Number(params.eyeOffset[2])];
   }

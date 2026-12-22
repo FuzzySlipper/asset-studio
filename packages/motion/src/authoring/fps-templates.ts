@@ -5,6 +5,10 @@
  * layers + expressive FPS timing curves (`snapOut`, `backOut`, `whipIn`, `anticipation`, `spring`),
  * so the same starter specs adapt cleanly to any character height, skeleton (`parahuman`, `mixamo-22`),
  * and weapon socket / `weapon-rig/1` with zero hand-angle retuning.
+ *
+ * The ready anchors compose the frame around the weapon: low and right, close, trigger hand and sleeve cropped
+ * by the edge. They are not where a person would hold it. See "What makes a first-person view work" in
+ * `docs/motion/fps-authoring.md` before moving them.
  */
 import {
   MOTION_POSE_SCHEMA,
@@ -15,6 +19,7 @@ import {
   type MotionSpec,
   type WeaponIkKey,
 } from './spec.js';
+import { buildEdgeLeadingSwingKeys } from './fps.js';
 import type { Side } from './types.js';
 
 export type FpsStarterArchetype = 'rifle' | 'shotgun' | 'pistol' | 'melee';
@@ -187,7 +192,7 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [18, -21, 0.32],
+          pos: [42, -41, 0.25],
           aim: 'crosshair',
           rollDeg: 0,
           elbowDrop: 0.55,
@@ -217,7 +222,7 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [18, -21, 0.29],
+          pos: [42, -41, 0.25],
           aim: 'crosshair',
           rollDeg: 0,
           elbowDrop: 0.58,
@@ -244,7 +249,7 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [15, -16, 0.44],
+          pos: [28, -25, 0.42],
           aim: 'crosshair',
           rollDeg: 0,
           elbowDrop: 0.55,
@@ -269,12 +274,12 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [24, -18, 0.42],
-          aim: [10, 22],
-          rollDeg: -12,
+          pos: [37, -29, 0.4],
+          aim: [-6, 62],
+          rollDeg: 0,
           leadWith: 'cuttingEdge',
-          edgeDir: [0, 0, 1],
-          elbowDrop: 0.5,
+          edgeDir: [-0.8, 0, 0.6],
+          elbowDrop: 1,
         },
       },
     },
@@ -379,7 +384,7 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     anchorId: 'fps_melee_ready',
     duration: 0.65,
     loop: false,
-    description: 'Anticipation windup -> whipIn/snapOut diagonal cleave across viewport -> spring follow-through.',
+    description: 'Quick windup -> diagonal flourish sweeping through the frame and out low -> return from below.',
   },
   {
     id: 'fps_throw',
@@ -416,6 +421,7 @@ function mirrorKeysForSide(keys: WeaponIkKey[], side: Side): WeaponIkKey[] {
         : [-k.aim[0], k.aim[1]]
       : k.aim,
     rollDeg: k.rollDeg !== undefined ? -k.rollDeg : undefined,
+    ...(k.edgeDir ? { edgeDir: [-k.edgeDir[0], k.edgeDir[1], k.edgeDir[2]] as [number, number, number] } : {}),
   }));
 }
 
@@ -435,6 +441,10 @@ function resolveAnchorForSpec(
     weaponIk[side] = {
       ...rIk,
       pos: rIk.pos ? mirrorPosForSide(rIk.pos, side) : undefined,
+      ...(side === 'L' && Array.isArray(rIk.aim) ? { aim: [-rIk.aim[0], rIk.aim[1]] as [number, number] } : {}),
+      ...(side === 'L' && Array.isArray(rIk.edgeDir)
+        ? { edgeDir: [-rIk.edgeDir[0], rIk.edgeDir[1], rIk.edgeDir[2]] as [number, number, number] }
+        : {}),
       rollDeg: rIk.rollDeg !== undefined ? (side === 'L' ? -rIk.rollDeg : rIk.rollDeg) : undefined,
     };
   }
@@ -477,6 +487,12 @@ export function buildFpsStarterTemplate(
   const anchor = resolveAnchorForSpec(meta.archetype, inline, side);
   const trig = `${side}.hand.trigger`;
   const offSide: Side = side === 'R' ? 'L' : 'R';
+
+  const readyIk = FPS_STARTER_ANCHORS.melee.pose.weaponIk!.R!;
+  const meleeReady = {
+    pos: readyIk.pos as [number, number, number],
+    aim: readyIk.aim as [number, number],
+  };
 
   switch (id) {
     case 'fps_rifle_idle':
@@ -925,28 +941,25 @@ export function buildFpsStarterTemplate(
         loop: false,
         stance: 'relaxed',
         anchor,
-        marks: { start: 0, strike: 0.24, recover: 0.44, end: meta.duration },
+        marks: { start: 0, strike: 0.17, recover: 0.31, end: meta.duration },
         events: [
-          { time: 0.15, name: 'SwingStart' },
-          { time: 0.24, name: 'Hit' },
-          { time: 0.44, name: 'Recover' },
+          { time: 0.1, name: 'SwingStart' },
+          { time: 0.17, name: 'Hit' },
+          { time: 0.31, name: 'Recover' },
         ],
-        cameraImpulses: [{ time: 0.24, pitchDeg: -1.4, yawDeg: -2.2, rollDeg: 2.5, fovKickDeg: 1.5, decaySec: 0.18 }],
+        cameraImpulses: [{ time: 0.17, pitchDeg: -1.4, yawDeg: -2.2, rollDeg: 2.5, fovKickDeg: 1.5, decaySec: 0.18 }],
         layers: [
           {
             weaponIk: side,
             curve: 'flow',
-            mode: 'add',
-            leadWith: 'cuttingEdge',
-            label: 'Diagonal Cleave Arc',
+            label: 'Diagonal Cleave Sweep',
             keys: mirrorKeysForSide(
-              [
-                { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, edgeDir: [0, 0, 1] },
-                { t: 0.15, pos: [14, 14, -0.08], aim: [22, 20], rollDeg: 0, edgeDir: [-0.7, -0.65, 0.3] },
-                { t: 0.24, pos: [-12, -2, 0.12], aim: [-24, -10], rollDeg: 0, edgeDir: [-0.75, -0.6, 0.28], speed: 1.6 },
-                { t: 0.34, pos: [-20, -14, 0.04], aim: [-34, -22], rollDeg: 0, edgeDir: [-0.65, -0.7, 0.3] },
-                { t: meta.duration, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, edgeDir: [0, 0, 1] },
-              ],
+              buildEdgeLeadingSwingKeys({
+                pattern: 'diagonal-rl',
+                duration: meta.duration,
+                readyPos: meleeReady.pos,
+                readyAim: meleeReady.aim,
+              }),
               side,
             ),
           },
@@ -975,15 +988,14 @@ export function buildFpsStarterTemplate(
           {
             weaponIk: side,
             curve: 'flow',
-            mode: 'add',
             label: 'Overhand Throw',
             keys: mirrorKeysForSide(
               [
-                { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0 },
-                { t: 0.2, pos: [12, 18, -0.14], aim: [12, 30], rollDeg: 22 },
-                { t: 0.3, pos: [-6, 6, 0.16], aim: [-10, -8], rollDeg: -24, speed: 1.6 },
-                { t: 0.44, pos: [-10, -14, 0.08], aim: [-14, -24], rollDeg: -30 },
-                { t: meta.duration, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0 },
+                { t: 0.0, ...meleeReady, rollDeg: 0 },
+                { t: 0.2, pos: [36, 0, 0.3], aim: [22, 70], rollDeg: 22 },
+                { t: 0.3, pos: [18, -12, 0.55], aim: [0, 14], rollDeg: -24, speed: 1.6 },
+                { t: 0.44, pos: [14, -34, 0.48], aim: [-4, -2], rollDeg: -30 },
+                { t: meta.duration, ...meleeReady, rollDeg: 0 },
               ],
               side,
             ),

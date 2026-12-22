@@ -17,6 +17,7 @@ export * from './weapon-track.js';
 export * from './preview.js';
 export * from './extract.js';
 export * from './fps.js';
+export * from './fps-framing.js';
 export * from './fps-templates.js';
 export * from './fps-rig.js';
 export * from './mixamo-rig.js';

@@ -44,6 +44,18 @@ import {
   type GripRecipeId,
 } from './grip-reference.js';
 import type { FpsPropMountConfig } from './fps.js';
+import {
+  buildHandleField,
+  handleGap,
+  measureGripClosure,
+  palmSeatCorrection,
+  wrapFinger,
+  wrapThumb,
+  type FingerCapsule,
+  type GripClosure,
+  type HandleField,
+  type PoseFinger,
+} from './grip-wrap.js';
 import type { ControlValues, Side } from './types.js';
 import type { WeaponPartsMap } from './weapon-rig.js';
 
@@ -162,6 +174,8 @@ export interface GripSocketExport {
   handLocal: {
     position: [number, number, number];
     quaternion: [number, number, number, number];
+    /** Uniform weapon scale the grip was solved at (omitted at 1). */
+    scale?: number;
   };
   /** Prop transform in canonical `FirstPersonAnchors` palm frame (`FpsPropMountConfig`). */
   palmFrame: {
@@ -181,6 +195,12 @@ export interface GripSocketExport {
     missedFingers: GripFingerName[];
     repairsTried: number;
     palmGapMm?: number | null;
+    /** Signed gap (mm) from each finger's proximal, middle and distal phalanx to the handle. */
+    closureMm?: GripClosure['gapsMm'];
+    /** How far round the handle each fingertip reaches, in degrees from the palm contact. */
+    wrapDeg?: GripClosure['wrapDeg'];
+    /** Fingers that should hold the handle but do not close round it. */
+    openFingers?: GripFingerName[];
   };
   /** Measured dimensions of the solved hand (mm), useful when solving against custom character recipes/GLBs. */
   handMetrics?: {
@@ -202,6 +222,8 @@ export interface AutoSeatOptions {
   slideM?: number;
   /** Extra depth along the palm-inward normal in metres (negative seats deeper into palm/thumb-web, positive pushes toward fingertips). */
   depthBiasM?: number;
+  /** Extra shift of the handle toward the fingertips in metres (negative seats it nearer the wrist). */
+  distalM?: number;
   /** Override stop rule (`guard` | `butt` | `mid` | `trigger`). */
   stopRule?: GripRecipe['stopRule'];
 }
@@ -232,6 +254,11 @@ export interface SolveGripOptions {
   autoRepair?: boolean;
   /** Apply solved finger rotations directly onto `skeleton` before returning (default true). */
   applyToSkeleton?: boolean;
+  /**
+   * Uniform weapon scale (default 1). First-person weapons are usually drawn larger than life; solve the
+   * grip at the drawn size so the hand closes on the handle the player sees. Carried in the socket.
+   */
+  weaponScale?: number;
 }
 
 export interface GripSolveResult {
@@ -2304,7 +2331,7 @@ export function autoSeatWeaponInPalm(
   const palmTarget = new Vector3(
     palmSurfaceX + recipe.palmLineFrac[0] * hand.palmWidthM * palmSign,
     recipe.palmLineFrac[1] * hand.palmWidthM,
-    recipe.palmLineFrac[2] * hand.palmLengthM,
+    recipe.palmLineFrac[2] * hand.palmLengthM + (options.distalM ?? 0),
   );
 
   // Since mounted prop transform is: p_palm = gripOffset + qMount * p_local,
@@ -2935,6 +2962,318 @@ function approximateScalarHandControls(
   };
 }
 
+// ---- Closed Power Grip (wrap recipes) ----------------------------------------------------------
+
+type GripMount = Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'>;
+type FingerSolve = ReturnType<typeof solveFingerPoseAgainstObstacles> & { closure?: GripClosure };
+
+/**
+ * Seats tried around the recipe. A held handle lies at the finger crease, well past the palm centre the
+ * recipes aim at, and fingers cannot reach round one that sits nearer the wrist. The best closed grip wins.
+ */
+const WRAP_PITCH_DEG = [-18, -9, 0, 9];
+/** A steeper seat lets one finger reach at the expense of the others and turns the weapon in the view. */
+const WRAP_PITCH_COST = 0.7;
+const WRAP_DISTAL_FRAC = [0.02, 0.1, 0.18, 0.26, 0.34, 0.42];
+const NO_FINGER_POSE = (): FingerPoseAngles => ({ flex: [0, 0, 0], spread: 0, oppose: 0 });
+
+function scaleHandle(h: DetectedWeaponHandle, k: number): DetectedWeaponHandle {
+  if (k === 1) return h;
+  const v = (a: [number, number, number]): [number, number, number] => [a[0] * k, a[1] * k, a[2] * k];
+  return {
+    ...h,
+    center: v(h.center),
+    lengthM: h.lengthM * k,
+    radiusM: h.radiusM * k,
+    crossSectionM: [h.crossSectionM[0] * k, h.crossSectionM[1] * k],
+    guardOffsetM: h.guardOffsetM * k,
+    buttOffsetM: h.buttOffsetM * k,
+    overallLengthM: h.overallLengthM * k,
+    tipLocal: v(h.tipLocal),
+    offHandLocal: v(h.offHandLocal),
+  };
+}
+
+function scalePropGeometry(g: ExtractedPropGeometry, k: number): ExtractedPropGeometry {
+  if (k === 1) return g;
+  const mul = (a: Float32Array) => a.map((n) => n * k);
+  return {
+    vertices: mul(g.vertices),
+    triangles: mul(g.triangles),
+    namedMeshes: g.namedMeshes.map((m) => ({ name: m.name, vertices: mul(m.vertices) })),
+  };
+}
+
+function mountToHandMatrix(hand: HandRigData, mount: Pick<GripMount, 'gripOffset' | 'gripRotationDeg'>): Matrix4 {
+  const q = new Quaternion().setFromEuler(
+    new Euler(
+      mount.gripRotationDeg[0] * DEG,
+      mount.gripRotationDeg[1] * DEG,
+      mount.gripRotationDeg[2] * DEG,
+      'XYZ',
+    ),
+  );
+  const one = new Vector3(1, 1, 1);
+  return new Matrix4()
+    .compose(hand.palmLocalPos, hand.palmLocalQuat, one)
+    .multiply(new Matrix4().compose(new Vector3(...mount.gripOffset), q, one));
+}
+
+function transformTriangles(tris: Float32Array, m: Matrix4): Float32Array {
+  const e = m.elements;
+  const out = new Float32Array(tris.length);
+  for (let i = 0; i < tris.length; i += 3) {
+    const x = tris[i]!, y = tris[i + 1]!, z = tris[i + 2]!;
+    out[i] = e[0]! * x + e[4]! * y + e[8]! * z + e[12]!;
+    out[i + 1] = e[1]! * x + e[5]! * y + e[9]! * z + e[13]!;
+    out[i + 2] = e[2]! * x + e[6]! * y + e[10]! * z + e[14]!;
+  }
+  return out;
+}
+
+/** Handle field centred on the stretch of handle that passes the palm. */
+function handleFieldAtPalm(
+  hand: HandRigData,
+  trisHand: Float32Array,
+  center: Vector3,
+  axis: Vector3,
+  radiusM: number,
+): HandleField {
+  const along = hand.palmLocalPos.clone().sub(center).dot(axis);
+  return buildHandleField(trisHand, center.clone().addScaledVector(axis, along), axis, radiusM);
+}
+
+function fingerCapsules(hand: HandRigData, handMats: Matrix4[]): FingerCapsule[] {
+  const out: FingerCapsule[] = [];
+  const radius = Math.max(0.007, Math.min(0.0105, hand.palmWidthM * 0.115));
+  for (const f of ['index', 'middle'] as const) {
+    const pts = hand.byFinger[f].map((m) => new Vector3().setFromMatrixPosition(handMats[m.localIdx]!));
+    const tip = pts[2]!.clone().add(pts[2]!.clone().sub(pts[1]!).multiplyScalar(0.9));
+    out.push({ a: pts[0]!, b: pts[1]!, radiusM: radius }, { a: pts[1]!, b: pts[2]!, radiusM: radius }, { a: pts[2]!, b: tip, radiusM: radius * 0.92 });
+  }
+  return out;
+}
+
+function expectedGripFingers(recipe: GripRecipe): GripFingerName[] {
+  return GRIP_FINGER_NAMES.filter((f) => !(f === 'index' && recipe.triggerMode !== 'wrap'));
+}
+
+/** Search the seat and the finger joints together for a hand that is closed round the handle. */
+function solveClosedGrip(
+  hand: HandRigData,
+  recipe: GripRecipe,
+  propGeom: ExtractedPropGeometry,
+  handleIn: DetectedWeaponHandle,
+  seat: AutoSeatOptions,
+  tweaks: FingerTweakMap,
+  fixedMount?: GripMount,
+): { solve: FingerSolve; mount: GripMount } {
+  const center = new Vector3(...handleIn.center);
+  const axis = new Vector3(...handleIn.axis).normalize();
+
+  // Triangles that can touch the hand, and the real butt of the haft (authored lengths are often nominal).
+  const reach = handleIn.radiusM * 3.2 + 0.01;
+  const near: number[] = [];
+  let buttAlong = Infinity;
+  const p = new Vector3();
+  for (let i = 0; i < propGeom.triangles.length; i += 9) {
+    let hit = false;
+    for (let k = 0; k < 9; k += 3) {
+      p.set(propGeom.triangles[i + k]!, propGeom.triangles[i + k + 1]!, propGeom.triangles[i + k + 2]!).sub(center);
+      const along = p.dot(axis);
+      if (p.addScaledVector(axis, -along).length() > reach) continue;
+      buttAlong = Math.min(buttAlong, along);
+      if (Math.abs(along) < 0.24) hit = true;
+    }
+    if (hit) for (let k = 0; k < 9; k++) near.push(propGeom.triangles[i + k]!);
+  }
+  const nearTris = new Float32Array(near);
+  const handle: DetectedWeaponHandle = Number.isFinite(buttAlong)
+    ? { ...handleIn, buttOffsetM: Math.min(handleIn.buttOffsetM, -buttAlong) }
+    : handleIn;
+
+  const angles = Object.fromEntries(GRIP_FINGER_NAMES.map((f) => [f, NO_FINGER_POSE()])) as Record<
+    GripFingerName,
+    FingerPoseAngles
+  >;
+  const pose: PoseFinger = (finger, flex, spreadDeg) => {
+    const saved = angles[finger];
+    angles[finger] = { flex, spread: spreadDeg, oppose: 0 };
+    const { skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+    angles[finger] = saved;
+    return skinMats;
+  };
+  const capsFor = (f: Exclude<GripFingerName, 'thumb'>): [number, number, number] => {
+    const lim = ANATOMICAL_JOINT_LIMITS[f].maxFlex;
+    const curl = tweaks[f]?.curlDeg ?? 0;
+    // The recipe's ceiling fits thick hafts; a thin handle needs the joints' own limit to be reached.
+    return [0, 1, 2].map((j) => Math.max(0, Math.min(lim[j]!, lim[j]! + Math.min(0, curl)))) as [number, number, number];
+  };
+  const spreadFor = (f: Exclude<GripFingerName, 'thumb'>) => recipe.spreadDeg[f] * 0.5 + (tweaks[f]?.spreadDeg ?? 0);
+
+  const fieldFor = (mount: GripMount): HandleField => {
+    const m = mountToHandMatrix(hand, mount);
+    return handleFieldAtPalm(
+      hand,
+      transformTriangles(nearTris, m),
+      center.clone().applyMatrix4(m),
+      axis.clone().transformDirection(m),
+      handle.radiusM,
+    );
+  };
+  const palmSign = hand.side === 'R' ? 1 : -1;
+  const seatOnPalm = (mount: GripMount): { mount: GripMount; field: HandleField } => {
+    let cur = mount;
+    let field = fieldFor(cur);
+    for (let i = 0; i < 3; i++) {
+      const move = Math.max(-0.03, Math.min(0.03, palmSeatCorrection(hand, field)));
+      if (Math.abs(move) < 0.0004) break;
+      cur = { ...cur, gripOffset: [cur.gripOffset[0] + move * palmSign, cur.gripOffset[1], cur.gripOffset[2]] };
+      field = fieldFor(cur);
+    }
+    const bias = seat.depthBiasM ?? 0;
+    if (bias) {
+      cur = { ...cur, gripOffset: [cur.gripOffset[0] + bias * palmSign, cur.gripOffset[1], cur.gripOffset[2]] };
+      field = fieldFor(cur);
+    }
+    return { mount: cur, field };
+  };
+
+  let best: { mount: GripMount; field: HandleField; cost: number } | null = null;
+  if (fixedMount) {
+    best = { mount: fixedMount, field: fieldFor(fixedMount), cost: 0 };
+  } else {
+    for (const pitch of WRAP_PITCH_DEG) {
+      for (const distalFrac of WRAP_DISTAL_FRAC) {
+        const distal = distalFrac * hand.palmLengthM;
+        const seated = seatOnPalm(
+          autoSeatWeaponInPalm(handle, hand, recipe, {
+            ...seat,
+            depthBiasM: 0,
+            pitchDeg: (seat.pitchDeg ?? 0) + pitch,
+            distalM: (seat.distalM ?? 0) + distal,
+          }),
+        );
+        let cost = Math.abs(pitch) * WRAP_PITCH_COST;
+        for (const f of GRIP_NON_THUMB_FINGERS) {
+          cost += wrapFinger(hand, seated.field, f, capsFor(f), spreadFor(f), pose, { fine: false }).cost;
+        }
+        if (!best || cost < best.cost) best = { ...seated, cost };
+      }
+    }
+  }
+  const { field } = best!;
+  const r4 = (n: number) => Math.round(n * 10000) / 10000;
+  const mount: GripMount = {
+    ...best!.mount,
+    gripOffset: [r4(best!.mount.gripOffset[0]), r4(best!.mount.gripOffset[1]), r4(best!.mount.gripOffset[2])],
+  };
+
+  // Guards and knuckle bows are not part of the handle field; keep fingers out of them.
+  const soup = buildPropTriSoupInHandSpace(propGeom, hand, mount);
+  const v = new Vector3();
+  for (const f of GRIP_NON_THUMB_FINGERS) {
+    const outer = [...hand.fingerVerts[f][1], ...hand.fingerVerts[f][2]].filter((_, i) => i % 3 === 0);
+    const buf = new Float32Array(outer.length * 3);
+    const obstacle = (mats: Matrix4[]): number => {
+      skinFingerVerts(outer, mats, buf);
+      let hits = 0;
+      for (let i = 0; i < buf.length; i += 3) {
+        v.set(buf[i]!, buf[i + 1]!, buf[i + 2]!);
+        if (handleGap(field, v.x, v.y, v.z) < 0.005) continue;
+        if (queryTriSoupMinDist(soup, v.x, v.y, v.z, 0.0015) < 0.0015) hits++;
+      }
+      return hits * 2.5;
+    };
+    const spread = spreadFor(f);
+    const w = wrapFinger(hand, field, f, capsFor(f), spread, pose, { obstacle });
+    angles[f] = { flex: w.flex, spread, oppose: 0 };
+  }
+  const capsules = fingerCapsules(hand, computeHandBoneMatrices(hand, angles, recipe).handMats);
+  const thumb = wrapThumb(hand, field, capsules, pose);
+  angles.thumb = {
+    flex: thumb.flex,
+    spread: recipe.spreadDeg.thumb + thumb.spreadDeg + (tweaks.thumb?.spreadDeg ?? 0),
+    oppose: recipe.thumbOpposeDeg,
+  };
+
+  const { localQuats, skinMats } = computeHandBoneMatrices(hand, angles, recipe);
+  const closure = measureGripClosure(hand, field, skinMats, capsules, expectedGripFingers(recipe));
+  return { solve: closureToSolve(angles, localQuats, closure), mount };
+}
+
+function closureToSolve(
+  angles: Record<GripFingerName, FingerPoseAngles>,
+  localQuats: Quaternion[],
+  closure: GripClosure,
+): FingerSolve {
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  const fingers = {} as Record<GripFingerName, FingerFitReport>;
+  let gapSum = 0;
+  for (const f of GRIP_FINGER_NAMES) {
+    const g = closure.gapsMm[f];
+    gapSum += Math.max(0, g[2]) + Math.max(0, f === 'thumb' ? 0 : g[1]) * 0.5;
+    fingers[f] = {
+      finger: f,
+      contact: g[2] <= 3.5 || (f !== 'thumb' && g[1] <= 3.5) ? 'prop' : 'none',
+      minPropDistMm: r1(Math.max(0, Math.min(...g))),
+      penetrationMm: r1(Math.max(0, -Math.min(g[1], g[2]))),
+      flexDeg: angles[f].flex.map(r1) as [number, number, number],
+      spreadDeg: r1(angles[f].spread),
+      missed: closure.open.includes(f),
+    };
+  }
+  const score = 100 - closure.open.length * 20 - Math.max(0, closure.penetrationMm - 3) * 4 - gapSum * 0.6;
+  return {
+    angles,
+    localQuats,
+    fingers,
+    score: Math.round(Math.max(0, Math.min(100, score))),
+    touchingCount: GRIP_FINGER_NAMES.filter((f) => fingers[f].contact !== 'none').length,
+    maxPenetrationMm: closure.penetrationMm,
+    missedFingers: closure.open,
+    closure,
+  };
+}
+
+/**
+ * Measure the grip a posed character actually shows: takes the live finger pose of `skeleton` and the live
+ * transform of a mounted weapon, so it judges a baked clip frame the same way it judges a solve.
+ * Returns `null` for hands without finger bones.
+ */
+export function inspectMountedGrip(
+  root: Object3D,
+  skeleton: Skeleton,
+  side: Side,
+  weaponObject: Object3D,
+  handle: { center: [number, number, number]; axis: [number, number, number]; radiusM: number },
+  recipeId: GripRecipeId = 'sword',
+): GripClosure | null {
+  const hand = extractHandRigData(root, skeleton, side);
+  if (!hand.hasFingerBones || !hand.hasSkinVertices) return null;
+  const recipe = GRIP_RECIPES[recipeId] ?? GRIP_RECIPES.sword;
+  root.updateMatrixWorld(true);
+  const invHand = hand.handBone.matrixWorld.clone().invert();
+  const handMats: Matrix4[] = [new Matrix4()];
+  const skinMats: Matrix4[] = [new Matrix4()];
+  for (const meta of hand.fingerBones) {
+    const m = invHand.clone().multiply(meta.bone.matrixWorld);
+    handMats[meta.localIdx] = m;
+    skinMats[meta.localIdx] = m.clone().multiply(meta.invRestHandMatrix);
+  }
+  const geom = extractPropGeometry(weaponObject);
+  const toHand = invHand.clone().multiply(weaponObject.matrixWorld);
+  const k = toHand.getMaxScaleOnAxis();
+  const field = handleFieldAtPalm(
+    hand,
+    transformTriangles(geom.triangles, toHand),
+    new Vector3(...handle.center).applyMatrix4(toHand),
+    new Vector3(...handle.axis).transformDirection(toHand),
+    handle.radiusM * k,
+  );
+  return measureGripClosure(hand, field, skinMats, fingerCapsules(hand, handMats), expectedGripFingers(recipe));
+}
+
 // ---- Public Entry Point: Solve Auto-Seat + Contact-Driven Grip ---------------------------------
 
 /**
@@ -3082,12 +3421,15 @@ export function solveContactDrivenGrip(
   const clearanceM = options.clearanceM ?? 0.0012;
   const hand = extractHandRigData(root, skeleton, side);
 
+  const weaponScale = options.weaponScale && options.weaponScale > 0 ? options.weaponScale : 1;
   let handle = options.handle;
+  let nativeHandle = handle;
   let propGeom: ExtractedPropGeometry | null = null;
   let mount = options.existingMount;
+  let closed: ReturnType<typeof solveClosedGrip> | null = null;
 
   if (propObject && recipe.kind === 'weapon') {
-    propGeom = extractPropGeometry(propObject);
+    propGeom = scalePropGeometry(extractPropGeometry(propObject), weaponScale);
     if (!handle) {
       handle = detectWeaponHandle(propObject, {
         pickPointLocal: options.pickPointLocal,
@@ -3097,12 +3439,18 @@ export function solveContactDrivenGrip(
         recipe: recipeId,
       });
     }
+    nativeHandle = handle;
+    handle = scaleHandle(handle, weaponScale);
     // If a distinct pistol grip was detected on a longarm/shotgun, use rifle pistol-grip seating
     // so the hand wraps the upright pistol grip with barrel forward instead of clamping the receiver.
     if (handle.hasPistolGrip && recipeId === 'longarm') {
       recipe = GRIP_RECIPES.rifle;
     }
-    if (options.autoSeat !== false || !mount) {
+    if (recipe.triggerMode === 'wrap' && hand.hasFingerBones && hand.hasSkinVertices) {
+      const fixed = options.autoSeat === false ? mount : undefined;
+      closed = solveClosedGrip(hand, recipe, propGeom, handle, options.seat ?? {}, options.tweaks ?? {}, fixed);
+      mount = closed.mount;
+    } else if (options.autoSeat !== false || !mount) {
       mount = autoSeatWeaponInPalm(handle, hand, recipe, options.seat);
       mount = snapMountFlushToPalm(propGeom, hand, mount, options.seat?.depthBiasM ?? 0);
     }
@@ -3110,10 +3458,12 @@ export function solveContactDrivenGrip(
 
   let bestMount = mount;
   let bestPropSoup = propGeom && bestMount ? buildPropTriSoupInHandSpace(propGeom, hand, bestMount) : null;
-  let bestSolve: ReturnType<typeof solveFingerPoseAgainstObstacles>;
+  let bestSolve: FingerSolve;
   let repairsTried = 0;
 
-  if (!hand.hasFingerBones) {
+  if (closed) {
+    bestSolve = closed.solve;
+  } else if (!hand.hasFingerBones) {
     // Rigid-hand skeleton (e.g. mixamo-22 Parabot): no articulated finger bones to pose;
     // score purely on palm-hollow seating and dorsal clearance.
     const emptyFingers = {} as Record<GripFingerName, FingerFitReport>;
@@ -3149,6 +3499,7 @@ export function solveContactDrivenGrip(
   // Automatic micro-repair pass (MeshGrip plan §7): if a weapon is mounted and any wrap finger missed,
   // try up to 3 small depth/slide/spread adjustments and keep the highest-scoring fit.
   if (
+    !closed &&
     hand.hasFingerBones &&
     options.autoRepair !== false &&
     propGeom &&
@@ -3248,6 +3599,7 @@ export function solveContactDrivenGrip(
     handLocal: {
       position: [r5(handLocalPos.x), r5(handLocalPos.y), r5(handLocalPos.z)],
       quaternion: [r5(handLocalQuat.x), r5(handLocalQuat.y), r5(handLocalQuat.z), r5(handLocalQuat.w)],
+      ...(weaponScale !== 1 ? { scale: weaponScale } : {}),
     },
     palmFrame: finalMount,
     fingerQuaternions: boneQuaternions,
@@ -3259,13 +3611,16 @@ export function solveContactDrivenGrip(
       missedFingers: bestSolve.missedFingers,
       repairsTried,
       palmGapMm,
+      ...(bestSolve.closure
+        ? { closureMm: bestSolve.closure.gapsMm, wrapDeg: bestSolve.closure.wrapDeg, openFingers: bestSolve.closure.open }
+        : {}),
     },
     handMetrics: {
       palmWidthMm: Math.round(hand.palmWidthM * 10000) / 10,
       palmLengthMm: Math.round(hand.palmLengthM * 10000) / 10,
       palmHollowOffsetMm: Math.round(hand.palmSkinSurfaceOffsetM * 10000) / 10,
     },
-    handle,
+    handle: nativeHandle,
   };
 
   return {
@@ -3280,7 +3635,7 @@ export function solveContactDrivenGrip(
     handPose,
     controls,
     mount: bestMount,
-    handle,
+    handle: nativeHandle,
     gripJson,
   };
 }

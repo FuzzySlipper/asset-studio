@@ -49,6 +49,7 @@ type motionPreviewJob struct {
 	Grip             map[string]any `json:"grip,omitempty"`
 	WeaponRig        map[string]any `json:"weaponRig,omitempty"`
 	ShowWeaponGizmos bool           `json:"showWeaponGizmos,omitempty"`
+	Clean            bool           `json:"clean,omitempty"`
 	Socket           map[string]any `json:"socket,omitempty"`
 	MuzzleAxis       []float64      `json:"muzzleAxis,omitempty"`
 	AnchorDoc        map[string]any `json:"anchorDoc,omitempty"`
@@ -128,6 +129,8 @@ type fpsContextFile struct {
 	WeaponRig    string         `json:"weaponRig,omitempty"`
 	Socket       map[string]any `json:"socket,omitempty"`
 	Alignment    map[string]any `json:"alignment,omitempty"`
+	// ClipOffsets adds `[right, up, forward]` metres to camera.fpsOffset for clips whose name starts with the key.
+	ClipOffsets map[string][3]float64 `json:"clipOffsets,omitempty"`
 }
 
 func resolveContextRelPath(baseDir, raw string) string {
@@ -345,12 +348,13 @@ func runMotionPreview(args []string) error {
 	characterGlbFlag := fs.String("character-glb", "", "Optional target character GLB (e.g. Parabot or exported Parahuman) to retarget a .motion.json spec onto for WYSIWYG preview")
 	fpsContextFlag := fs.String("fps-context", "", "Optional per-project fps-context/1 JSON (camera, characterGlb/recipeJson, weaponGlb/weaponRig, socket)")
 	clipName := fs.String("clip", "", "Clip name inside --glb (defaults to first animation clip)")
+	clean := fs.Bool("clean", false, "Plain frames for a critic: no title, labels, reticle, aim HUD, gizmos or grid (see `studio motion critique`)")
 	showSkeleton := fs.Bool("skeleton", false, "Overlay/force articulated bone-capsule rig visualization in GLB preview mode")
 	labelFlag := fs.String("label", "", "Optional primary label badge in GLB preview mode")
 	refLabelFlag := fs.String("ref-label", "", "Optional reference label badge in GLB preview mode")
 	atTime := fs.Float64("at", 0, "Single timestamp in seconds")
 	timesStr := fs.String("times", "", "Comma-separated timestamps in seconds (filmstrip)")
-	viewsStr := fs.String("views", "", "Comma-separated view names or sets (turnaround, fps, fps+side, grip-proof, side, front, right, back, left, three-quarter-left, three-quarter-right, top)")
+	viewsStr := fs.String("views", "", "Comma-separated view names or sets (turnaround, fps, fps+side, grip-proof, 2h-proof, hand-eye, hand-palm, hand-fingers, hand-thumb, hand-back, side, front, right, back, left, three-quarter-left, three-quarter-right, top)")
 	azimuth := fs.Float64("azimuth", 0, "Custom camera azimuth in degrees (0 = facing camera, positive = camera moves to character's left)")
 	elevation := fs.Float64("elevation", 8, "Camera elevation in degrees above horizon")
 	surface := fs.String("surface", "mannequin", "Surface mode (stick|mannequin|blockout|styled)")
@@ -383,6 +387,7 @@ func runMotionPreview(args []string) error {
 	audioCues := fs.Bool("audio-cues", false, "Synthesize crisp audio click/ping cues at marks.strike, marks.recover, and events[*].time in --video mode")
 	publishFeed := fs.Bool("feed", false, "Publish rendered contact sheet or video to Studio Hub feed")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
+	quiet := fs.Bool("quiet", false, "Print nothing on success (used when another command renders the proof)")
 	_ = fs.Parse(flags)
 
 	visited := map[string]bool{}
@@ -489,6 +494,9 @@ func runMotionPreview(args []string) error {
 		fpsCtx, err = loadFpsContextFile(*fpsContextFlag)
 		if err != nil {
 			return err
+		}
+		if glbAbs != "" {
+			fpsCtx.applyClipOffset(*clipName)
 		}
 		if !visited["character-glb"] && strings.TrimSpace(*characterGlbFlag) == "" && fpsCtx.CharacterGlb != "" {
 			*characterGlbFlag = fpsCtx.CharacterGlb
@@ -662,6 +670,7 @@ func runMotionPreview(args []string) error {
 		Grip:             gripDoc,
 		WeaponRig:        weaponRigDoc,
 		ShowWeaponGizmos: *weaponGizmos,
+		Clean:            *clean,
 		Socket:           socketDoc,
 		MuzzleAxis:   muzzleAxisVec,
 		AnchorDoc:    anchorDoc,
@@ -1055,6 +1064,9 @@ func runMotionPreview(args []string) error {
 		}
 	}
 
+	if *quiet {
+		return nil
+	}
 	if *asJSON {
 		return writeJSON(out)
 	}

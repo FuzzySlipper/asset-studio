@@ -50,6 +50,8 @@ export interface MotionWorkspaceConfig {
     nearM?: number;
     farM?: number;
     eyeHeightM?: number;
+    /** The game's camera as an exact point in the character's rest-pose model space; replaces `eyeHeightM` and `eyeOffset`. */
+    eyeAnchorM?: [number, number, number];
     eyeOffset?: [number, number, number];
     fpsOffset?: [number, number, number];
     crosshair?: boolean;

@@ -27,6 +27,9 @@ const EXTRA_PASSES = 2;
 /** Joint speed (deg/s) above which a change of pose counts as a pop. */
 const POP_DEG_PER_S = 1500;
 
+/** Weight of starting a clip on another arm pose than the clip before it ends on. */
+const HANDOFF_COST_PER_DEG = 0.02;
+
 function missCost(f: WeaponIkFrame): number {
   let c = 0;
   for (const s of Object.values(f.solved)) {
@@ -102,6 +105,18 @@ export function solveWeaponIkTrack(
   let best = passFrom(0);
   if (!best.some(missesTarget)) return best;
 
+  // Another clip plays up to frame 0 and solves that pose cold, as `best[0]` was. Starting the track on a
+  // different arm branch would pop the elbow and sleeve at the hand-off, so it has to be worth a lot.
+  const ready = best[0];
+  const handoffCost = (frames: WeaponIkFrame[]): number => {
+    let c = 0;
+    for (const s of Object.values(ready.solved)) {
+      for (const k of Object.keys(s.controls)) {
+        c += (Math.max(0, Math.abs(frames[0].values[k] - ready.values[k]) - 4) * HANDOFF_COST_PER_DEG) ** 2;
+      }
+    }
+    return c;
+  };
   let bestCost = trackCost(best);
   const probes = Array.from({ length: PROBES }, (_, k) => Math.round(((k + 1) * (n - 1)) / PROBES))
     .filter((i, k, all) => i > 0 && all.indexOf(i) === k)
@@ -113,7 +128,7 @@ export function solveWeaponIkTrack(
     .sort((a, b) => b.gain - a.gain);
   for (const p of probes.slice(0, EXTRA_PASSES)) {
     const track = passFrom(p.i, p.frame);
-    const cost = trackCost(track);
+    const cost = trackCost(track) + handoffCost(track);
     if (cost < bestCost) {
       best = track;
       bestCost = cost;

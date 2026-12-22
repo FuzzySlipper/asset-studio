@@ -17,8 +17,18 @@ import (
 // runMotion implements `studio motion`: range-limited motion authoring on a Parahuman
 // (docs/motion/authoring-v1.md). Specs are motion-spec/1 JSON; every value goes through the
 // rig's control ranges and couplings, so agents cannot produce impossible poses.
+// fpsFramingGuidance is printed where first-person work starts, so the conventions reach an agent that has not
+// read the guide. Keep it in step with "What makes a first-person view work" in docs/motion/fps-authoring.md.
+const fpsFramingGuidance = `Before placing a first-person weapon:
+  - Compose the picture, not a person. The weapon is the subject, larger than life, lower right, turned in and cropped by the frame edge.
+  - Hide the arm below the edge. Long guns hide the trigger hand too; only the support hand may show.
+  - A strike is a flourish: sweep through the view and out. The hit is a raycast, so never aim the weapon at the crosshair and hold it there.
+  - After any change run "studio motion critique" and give its prompt to a fresh subagent. Do not tell it what changed.
+  Guide: docs/motion/fps-authoring.md ("What makes a first-person view work")
+  Where shipped games put the weapon: https://wiki.dragonden.stream/wiki/first-person-weapon-framing`
+
 func runMotion(args []string) error {
-	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
+	const usage = `usage: studio motion <describe|init-fps|validate|bake|preview|critique|extract|compare|grip|audit-glb|retarget|creature-describe|creature-bake> [flags]
 
   describe [--preset P] [--json]
       List authoring controls (ranges, units, positive direction), couplings, stances and primitives.
@@ -41,6 +51,8 @@ func runMotion(args []string) error {
           [--focus BONE] [--skeleton] [--label TXT] [--ref-label TXT] [--ref clip.glb] [--ref-clip NAME] [--ref-mode overlay|side-by-side]
           [--surface S] [--preset P] [--size PX] [--feed] [--json]
       Render a contact sheet PNG or looping MP4/WebM video proof (+ optional audio cue clicks) with WYSIWYG FPS aim-axis HUD.
+  critique (<clip.glb> --clip NAME | <spec.motion.json>) --out-dir DIR [--times a,b,c] [preview flags]
+      Render a clip's key first-person frames clean, with an unprimed prompt for a fresh critic subagent. Do this whenever an animation changes.
   extract <clip.glb> --out draft.motion.json [--clip NAME] [--name TITLE] [--fps 30] [--fps-stage]
           [--fps-gain 0.65] [--fps-reach 0.44] [--fps-clearance 0.28] [--tolerance 2]
           [--stance relaxed|rest] [--preset P] [--json]
@@ -80,6 +92,9 @@ func runMotion(args []string) error {
 
 	if sub == "preview" {
 		return runMotionPreview(subArgs)
+	}
+	if sub == "critique" {
+		return runMotionCritique(subArgs)
 	}
 
 	repoRoot := findRepoRoot()
@@ -132,6 +147,8 @@ func runMotion(args []string) error {
 			for _, w := range written {
 				fmt.Printf("  + %v\n", w)
 			}
+			fmt.Println()
+			fmt.Println(fpsFramingGuidance)
 		} else {
 			fmt.Println("FPS Starter Pack Templates (`studio motion init-fps --out-dir <dir>`):")
 			if tmpls, ok := out["templates"].([]any); ok {
@@ -141,6 +158,8 @@ func runMotion(args []string) error {
 					}
 				}
 			}
+			fmt.Println()
+			fmt.Println(fpsFramingGuidance)
 		}
 		return nil
 
@@ -163,6 +182,8 @@ func runMotion(args []string) error {
 			return writeJSON(out)
 		}
 		printMotionDescription(out)
+		fmt.Println()
+		fmt.Println(fpsFramingGuidance)
 		return nil
 
 	case "validate", "bake":
@@ -301,6 +322,9 @@ func runMotion(args []string) error {
 				if err != nil {
 					return err
 				}
+				if params["glbPath"] != nil {
+					fpsCtx.applyClipOffset(*clipName)
+				}
 				if !visited["character-glb"] && strings.TrimSpace(*characterGlbPath) == "" && fpsCtx.CharacterGlb != "" {
 					*characterGlbPath = fpsCtx.CharacterGlb
 				}
@@ -322,6 +346,9 @@ func runMotion(args []string) error {
 					}
 					if v, ok := fpsCtx.Camera["eyeHeightM"].(float64); ok && !visited["eye-height"] {
 						params["eyeHeightM"] = v
+					}
+					if v, ok := fpsCtx.Camera["eyeAnchorM"]; ok {
+						params["eyeAnchorM"] = v
 					}
 					if v, ok := fpsCtx.Camera["eyeOffset"]; ok && !visited["eye-offset"] {
 						params["eyeOffset"] = v
@@ -758,6 +785,7 @@ func runMotion(args []string) error {
 			"--surface": true, "-surface": true,
 			"--quality": true, "-quality": true,
 			"--length": true, "-length": true,
+			"--weapon-scale": true, "-weapon-scale": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion grip", flag.ExitOnError)
@@ -773,6 +801,7 @@ func runMotion(args []string) error {
 		pitchDeg := fs.Float64("pitch", 0, "Extra forward pitch tilt in degrees added to recipe pitch (+ tilts tip/barrel forward-down, - tilts nose-up)")
 		slideM := fs.Float64("slide", 0, "Extra slide along handle axis in metres")
 		depthM := fs.Float64("depth", 0, "Extra palm-depth offset in metres (negative seats deeper into palm/thumb-web, positive pushes toward fingertips)")
+		weaponScale := fs.Float64("weapon-scale", 0, "First-person size of the weapon relative to its GLB (e.g. 1.6). The grip is solved at that size and the scale is written to socket.scale")
 		stopRule := fs.String("stop", "", "Seating stop rule override (guard|butt|mid|trigger)")
 		pickStr := fs.String("pick", "", "Explicit handle pick point in prop-local metres: x,y,z")
 		handleAxisStr := fs.String("handle-axis", "", "Explicit handle axis in prop-local space pointing toward business end: +Y|x,y,z (overrides PCA)")
@@ -783,7 +812,7 @@ func runMotion(args []string) error {
 		outGrip := fs.String("out-grip", "", "Write engine-ready grip.json socket & finger pose contract")
 		outWeaponRig := fs.String("out-weapon-rig", "", "Write canonical asset-studio.weapon-rig/1 sidecar (socket + aim axis + off-hand socket + parts + movingParts + fingers)")
 		outGlb := fs.String("out-glb", "", "Write skeleton-only single-pose grip GLB clip")
-		proofPath := fs.String("proof", "", "Render 4-angle close-up grip proof PNG (with 3D aim-axis arrow) to this path")
+		proofPath := fs.String("proof", "", "Render a close-up grip proof PNG (player's eye, palm, fingertips, thumb, back of hand) to this path")
 		weaponGizmos := fs.Bool("weapon-gizmos", false, "Render 3D WeaponRigGizmo overlay on --proof contact sheet")
 		rigProfile := fs.String("rig", "mpfb-57-fps", "Target skeleton profile for --out-glb (mpfb-57-fps|mpfb-123)")
 		preset := fs.String("preset", "", "MPFB2 preset ID")
@@ -860,6 +889,9 @@ func runMotion(args []string) error {
 		if *lengthM > 0 {
 			params["lengthM"] = *lengthM
 		}
+		if *weaponScale > 0 {
+			params["weaponScale"] = *weaponScale
+		}
 		if strings.TrimSpace(*pickStr) != "" {
 			pts, err := parseFloatList(*pickStr)
 			if err != nil || len(pts) != 3 {
@@ -919,7 +951,7 @@ func runMotion(args []string) error {
 			return err
 		}
 
-		// Optional 4-angle close-up grip proof sheet (`--proof sheet.png`)
+		// Optional close-up grip proof sheet (`--proof sheet.png`)
 		if strings.TrimSpace(*proofPath) != "" {
 			proofAbs, err := filepath.Abs(strings.TrimSpace(*proofPath))
 			if err != nil {
@@ -958,6 +990,7 @@ func runMotion(args []string) error {
 				"--focus", focusBone,
 				"--weapon-rig", wrPath,
 				"--surface", *surface,
+				"--quiet",
 				"--title", fmt.Sprintf("Grip Proof: %v (%v hand, score %.0f/100)", out["recipe"], out["side"], out["score"]),
 			}
 			if *weaponGizmos {
@@ -1753,6 +1786,34 @@ type motionFpsValidation struct {
 		MeshMinClearanceM        float64 `json:"meshMinClearanceM"`
 		MeshMinClearancePart     string  `json:"meshMinClearancePart"`
 	} `json:"meshCoverage,omitempty"`
+	ViewFraming *struct {
+		Family            string          `json:"family"`
+		Ready             fpsFramingFrame `json:"ready"`
+		Strike            json.RawMessage `json:"strike,omitempty"`
+		StrikeSize        *float64        `json:"strikeSize,omitempty"`
+		Sweep             *float64        `json:"sweep,omitempty"`
+		ParkedOnCrosshair *float64        `json:"parkedOnCrosshair,omitempty"`
+		NearestReference  json.RawMessage `json:"nearestReference,omitempty"`
+		Notes             []string        `json:"notes"`
+	} `json:"viewFraming,omitempty"`
+	GripClosure *struct {
+		GapsMm        map[string][]float64 `json:"gapsMm"`
+		WrapDeg       map[string]float64 `json:"wrapDeg"`
+		Open          []string           `json:"open"`
+		PenetrationMm float64            `json:"penetrationMm"`
+	} `json:"gripClosure,omitempty"`
+}
+
+// fpsFramingFrame is what the player sees in one frame, as viewport fractions and percentages.
+type fpsFramingFrame struct {
+	Time           float64            `json:"time"`
+	WeaponBox      []float64          `json:"weaponBox"`
+	WeaponEdges    []string           `json:"weaponEdges"`
+	CoveragePct    map[string]float64 `json:"coveragePct"`
+	WeaponSharePct float64            `json:"weaponSharePct"`
+	WeaponLeanDeg  *float64           `json:"weaponLeanDeg"`
+	TipNdc         []float64          `json:"tipNdc,omitempty"`
+	CentreCovered  bool               `json:"centreCovered"`
 }
 
 type motionRunOutput struct {
@@ -1818,7 +1879,15 @@ func printMotionReport(o motionRunOutput) {
 			f.OK, f.MinClearanceM*100, f.MinClearancePart, fmtNum(f.MinClearanceTime),
 			f.HandR.OnScreenPct, f.HandR.MeanBearingRightDeg, f.HandR.MeanBearingUpDeg,
 			f.HandL.OnScreenPct, f.HandL.MeanBearingRightDeg, f.HandL.MeanBearingUpDeg)
-		if f.WeaponAim != nil {
+		if v := f.ViewFraming; v != nil {
+			fmt.Printf("  fps view (%s): ready weapon box %v, %.0f%% of the foreground", v.Family, v.Ready.WeaponBox, v.Ready.WeaponSharePct)
+			if v.StrikeSize != nil && v.Sweep != nil {
+				fmt.Printf("; strike at %.0f%% of ready size, sweeps %.0f%% of the frame", *v.StrikeSize*100, *v.Sweep*100)
+			}
+			fmt.Println()
+		}
+		// A blade has no barrel to line up, so its aim numbers mean nothing.
+		if f.WeaponAim != nil && (f.ViewFraming == nil || f.ViewFraming.Family != "melee") {
 			a := f.WeaponAim
 			fmt.Printf("  fps aim: yaw %+.1f°  pitch %+.1f°  err %.1f° (max %.1f°)  roll %+.1f° (max %.1f°)\n",
 				a.MeanAimYawDeg, a.MeanAimPitchDeg, a.MeanAimErrorDeg, a.MaxAimErrorDeg, a.MeanRollDeg, a.MaxAbsRollDeg)

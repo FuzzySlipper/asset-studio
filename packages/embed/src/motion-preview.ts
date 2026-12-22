@@ -86,6 +86,8 @@ export interface MotionPreviewJob {
   weaponRig?: WeaponRigSpec | WeaponMetadataSpec;
   /** Render 3D `WeaponRigGizmo` overlay (cutting edge, grips, triggers, moving parts) on mounted weapon. */
   showWeaponGizmos?: boolean;
+  /** Plain frames for an unprimed viewer: no title, labels, reticle, aim HUD, gizmos or grid. */
+  clean?: boolean;
   /** Optional explicit game socket JSON (`{ offset, rotation }` or `{ position, quaternion }` or `assets.json`). */
   socket?: Record<string, unknown>;
   /** Optional muzzle/barrel forward axis override `[x, y, z]` in weapon-local space. */
@@ -344,6 +346,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         weaponAimFrame: mounted.weaponAimFrame,
         weaponRig: job.weaponRig,
         showWeaponGizmos: job.showWeaponGizmos,
+        clean: job.clean,
         reference,
       };
       if (job.videoMode && job.frameUploadUrl) {
@@ -475,6 +478,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         weaponAimFrame: mounted.weaponAimFrame,
         weaponRig: job.weaponRig,
         showWeaponGizmos: job.showWeaponGizmos,
+        clean: job.clean,
         weaponPartPhasesAt: (t: number) => evaluateSpecWeaponPartPhases(previewSpec, t, mounted.side),
         reference,
       };
@@ -576,6 +580,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       weaponAimFrame: mounted.weaponAimFrame,
       weaponRig: job.weaponRig,
       showWeaponGizmos: job.showWeaponGizmos,
+      clean: job.clean,
       weaponIk: weaponIkOpts,
       weaponIkTrack: frames,
       reference,
