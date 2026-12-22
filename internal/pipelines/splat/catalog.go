@@ -83,9 +83,10 @@ func Catalog() []ToolSpec {
 		{
 			ID: "static-idle-rig", Order: 7, Kind: KindNormal, Label: "Static/Prop 5-Bone Idle + Blink Export (Clutter Green Path)",
 			AppliesTo: "static", Host: "local", StageMap: "splat-export",
-			Script:      "workers/py/bbsplat/bbsplat_gsplat/parahuman_rig.py",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/seated_rig.py",
 			Summary:     "Bind in-pose seated/gown/prop-bearing Selective Hybrid character to a lightweight 5-bone Standing-Idle rig with 12s irregular procedural eye blinks for Studio Hub live review & 3D defect polish.",
 			WhenToUse:   "Canonical export step for static, seated, floor-gown, or prop-bearing clutter NPCs sculpted in-pose.",
+			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --transform ... --stance standing --eye-centers xR,yR,zR;xL,yL,zL --out-dir 07-bundle",
 		},
 
 		// --- Tier 2: Non-Humanoid Creature Route (Direct 6K BBSplat) ---
