@@ -640,6 +640,46 @@ def apply_cloth_rig(
             W[cloak_upper] = ws
             cloak_isolated_verts = int(cloak_uv.sum())
 
+        # In closed bell-skirt layered mode, smoothly taper the completely occluded upper-thigh/knee
+        # tube (between boot cuffs and pelvis) radially inward toward each leg bone axis so extreme
+        # strides (Run/Jump/turn) can NEVER poke dark thighs/knees through the outer bell skirt,
+        # while keeping the visible lower calves & boots below the hem 100% full-sized!
+        if mode == "bell":
+            y_hem_est = float(np.percentile(V[skirt_uv, 1], 1.5)) if np.any(skirt_uv) else (foot_y + 0.12)
+            y_cuff = max(foot_y + 0.16, y_hem_est + 0.08)
+            y_hip_top = float(pelvis_pos[1]) - 0.04
+            hidden_leg = body_uv & (V[:, 1] > y_cuff) & (V[:, 1] < y_hip_top)
+            if np.any(hidden_leg):
+                hl_idx = np.where(hidden_leg)[0]
+                pts_hl = V[hl_idx]
+                ys_hl = pts_hl[:, 1]
+                # Smooth fade-in above boot cuff (6cm) and fade-out below hip (6cm)
+                t_lo = np.clip((ys_hl - y_cuff) / 0.06, 0.0, 1.0)
+                t_hi = np.clip((y_hip_top - ys_hl) / 0.06, 0.0, 1.0)
+                t_sh = t_lo * t_lo * (3.0 - 2.0 * t_lo) * t_hi * t_hi * (3.0 - 2.0 * t_hi)
+                # Project each vertex onto its nearest left/right leg bone segment (thigh->calf or calf->foot)
+                segs = [
+                    (leg_rest_pos[0], leg_rest_pos[1]),
+                    (leg_rest_pos[1], leg_rest_pos[2]),
+                    (leg_rest_pos[3], leg_rest_pos[4]),
+                    (leg_rest_pos[4], leg_rest_pos[5]),
+                ]
+                best_d = np.full(len(pts_hl), 1e9, dtype=np.float64)
+                best_c = np.zeros_like(pts_hl)
+                for A, B in segs:
+                    ab = B - A
+                    ab2 = max(float(np.dot(ab, ab)), 1e-10)
+                    ts = np.clip(np.sum((pts_hl - A) * ab, axis=1) / ab2, 0.0, 1.0)
+                    cl = A + ts[:, None] * ab
+                    dd = np.linalg.norm(pts_hl - cl, axis=1)
+                    better = dd < best_d
+                    best_d[better] = dd[better]
+                    best_c[better] = cl[better]
+                # Shrink radially inward by up to 34% toward leg bone axis
+                shrink = 0.34 * t_sh[:, None]
+                V[hl_idx] = pts_hl + (best_c - pts_hl) * shrink
+                prim["attributes"]["POSITION"] = _append_accessor(gltf, bin_buf, V.astype(np.float32), 5126, "VEC3", with_bounds=True)
+
         garment_mask = skirt_uv | layered_cloak_lower
         is_arm_vert = np.zeros(len(V), dtype=bool)
         sever_false_welds = False
