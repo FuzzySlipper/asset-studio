@@ -30,6 +30,7 @@ import {
   type Object3D,
   Quaternion,
   QuaternionKeyframeTrack,
+  Ray,
   type Skeleton,
   type SkinnedMesh,
   Vector3,
@@ -3593,6 +3594,16 @@ export function solveContactDrivenGrip(
   const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
   const palmGapMm = measurePalmToPropGapMm(hand, bestPropSoup);
   const warnings = nativeHandle ? pistolGripWarnings(recipeId, nativeHandle) : [];
+  if (bestPropSoup && hand.hasFingerBones && recipe.kind === 'weapon') {
+    const { handMats } = computeHandBoneMatrices(hand, bestSolve.angles, recipe);
+    const thumb = hand.byFinger.thumb.map((m) => new Vector3().setFromMatrixPosition(handMats[m.localIdx]!));
+    if (lineCrossesTriangles(thumb, bestPropSoup.tris)) {
+      warnings.push(
+        'the weapon runs through the thumb, which should cross over the back of the handle: move ' +
+          'parts.primaryGrip.point up the back of the handle until it clears (the fit score does not cover this)',
+      );
+    }
+  }
 
   const gripJson: GripSocketExport = {
     schema: 'asset-studio.grip/1',
@@ -3642,6 +3653,23 @@ export function solveContactDrivenGrip(
     handle: nativeHandle,
     gripJson,
   };
+}
+
+/** Whether a line through `points` passes through any triangle of a flat `[ax,ay,az, bx,by,bz, cx,cy,cz, ...]` list. */
+export function lineCrossesTriangles(points: Vector3[], tris: ArrayLike<number>): boolean {
+  const [a, b, c, hit] = [new Vector3(), new Vector3(), new Vector3(), new Vector3()];
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1]!;
+    const ray = new Ray(from, points[i]!.clone().sub(from).normalize());
+    const length = from.distanceTo(points[i]!);
+    for (let o = 0; o + 8 < tris.length; o += 9) {
+      a.set(tris[o]!, tris[o + 1]!, tris[o + 2]!);
+      b.set(tris[o + 3]!, tris[o + 4]!, tris[o + 5]!);
+      c.set(tris[o + 6]!, tris[o + 7]!, tris[o + 8]!);
+      if (ray.intersectTriangle(a, b, c, false, hit) && hit.distanceTo(from) <= length) return true;
+    }
+  }
+  return false;
 }
 
 /** A pistol's handle leaves its barrel by at least this much. */

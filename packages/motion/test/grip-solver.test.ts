@@ -13,6 +13,7 @@ import {
   defaultFpsPropConfig,
   detectWeaponHandle,
   GRIP_FINGER_NAMES,
+  lineCrossesTriangles,
   MOTION_SPEC_SCHEMA,
   pistolGripWarnings,
   resolveGripRecipeId,
@@ -28,6 +29,14 @@ const PACKS = path.resolve(process.cwd(), 'packages/parahuman-data/packs');
 const hasPacks = fs.existsSync(path.join(PACKS, 'mesh.aspack'));
 
 describe('pistol grip warnings', () => {
+  it('sees a thumb that passes through the handle, and not one that stops short or goes round', () => {
+    const tri = [-1, 0, -1, 1, 0, -1, 0, 0, 1];
+    const line = (...ys: number[]) => ys.map((y) => new THREE.Vector3(0, y, 0));
+    expect(lineCrossesTriangles(line(1, 0.5, -0.5), tri)).toBe(true);
+    expect(lineCrossesTriangles(line(1, 0.5, 0.1), tri)).toBe(false);
+    expect(lineCrossesTriangles([new THREE.Vector3(2, 1, 0), new THREE.Vector3(2, -1, 0)], tri)).toBe(false);
+  });
+
   it('flags a pistol gripped along its barrel, and only that', () => {
     const barrel: [number, number, number] = [0, 1, 0];
     expect(pistolGripWarnings('pistol', { axis: [0, 1, 0], aimAxis: barrel })[0]).toMatch(/trigger guard/);

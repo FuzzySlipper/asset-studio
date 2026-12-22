@@ -46,6 +46,7 @@ Boxes are viewport fractions from the top left, measured from ready poses ([Firs
 - **The shot still comes from the view's centre.** Sights on the centre make that honest. A shot traced from the barrel can hit a wall or door frame the sights clear, and it ties accuracy to every bit of sway.
 - **The world zooms.** Narrow its field of view (70 to about 50 degrees) as the gun comes up, and slow the look by the same ratio.
 - **The gun has its own field of view.** Rusty Engine's `ViewmodelFovYDegrees` draws the arms and gun narrower than the world. About 45 degrees for a pistol makes the sights large and puts the forearm below the frame.
+- **Long guns too.** With no crosshair, a front sight 2 degrees off centre is a miss. Give each gun its own aimed clips with its front sight on the centre.
 - **The arm is almost never seen.** Show the back of the gun and at most the hand. Drop the elbow under the gun, past what a real wrist allows if need be: nobody sees the bend. Then carry the gun back toward the eye until the cuff leaves the frame.
 
 Preview aimed poses with a second context file that has the aimed `fovDeg`.
@@ -531,6 +532,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** give each weapon its own copy of the clips it shares. A clip solved on one weapon leaves the fingers open, the support hand off the shaft and the sights tilted on the others. Copying the family's motion with the new grip is safer than solving each strike again, which can settle on another bend of the arm.
 - **DO** check wrists against the runtime's range. Rusty Engine turns a hand back where a clip bends its wrist past the rig's `wrist` range (default: 20° toward the thumb, 35° toward the little finger, 90° of roll), so the weapon leaves its solved place while every offline preview still looks right. Set that range to what the clips use.
 - **DO** measure a pistol's handle from its mesh. `parts.primaryGrip.point` goes inside the wood and its `axis` runs up the handle, not along the barrel. Otherwise the hand closes on the trigger guard, and the fit score stays high because the fingers do touch the gun. `motion grip` warns about this.
+- **DO** seat the web of the thumb on the back of the handle, so the thumb crosses over the wood where the player sees it. A hand seated on the handle's centre line drives the wood through the thumb. Move `parts.primaryGrip.point` up the back of the handle (3-5 cm on the pistols in Rusty Wandering) until `motion grip` stops warning, and try seats with the same options the bake uses.
 - **DO** look at the `--proof` close-ups of every solved grip. A fit score only says that fingers touch something.
 - **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
 - **DO** end a shot on the hold it started from. A few centimetres of solver drift throws an aimed gun across the view.
