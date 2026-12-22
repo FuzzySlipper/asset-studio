@@ -1803,6 +1803,7 @@ type motionFpsValidation struct {
 		StrikeSize        *float64        `json:"strikeSize,omitempty"`
 		Sweep             *float64        `json:"sweep,omitempty"`
 		ParkedOnCrosshair *float64        `json:"parkedOnCrosshair,omitempty"`
+		FinishHeld        *float64        `json:"finishHeld,omitempty"`
 		NearestReference  json.RawMessage `json:"nearestReference,omitempty"`
 		Notes             []string        `json:"notes"`
 	} `json:"viewFraming,omitempty"`

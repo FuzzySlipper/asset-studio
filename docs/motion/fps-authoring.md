@@ -18,11 +18,22 @@ Read this before placing anything. Most bad first-person work comes from one mis
 
 **4. The frame edge hides the arm.** The grip sits at or below the bottom right edge, so the sleeve never enters. This matters most on long guns: in the standard rifle view (Counter-Strike 2 is the usual example) the trigger hand is **out of the picture**. The receiver meets the lower right edge, and only the support hand may show. Agents tend to show the trigger. Do not. A melee ready pose may show the closed fist at the edge, or no hand at all. A pistol is the exception: with no knuckles in view it reads as a small rifle floating by itself.
 
-**5. A strike is a flourish, not a collision.** The hit is a raycast from the crosshair, decided by gameplay. Nothing needs the blade to reach the target, unlike third-person systems. The animation sells the act: a short pull back, a fast sweep **across and out of the view**, an unhurried return. Passing through the crosshair for a frame or two is good; aiming the point at it and holding it there is weak, because the weapon foreshortens to a dot just when it should be biggest. Leaving the frame for a moment on the follow-through is fine. Dark Messiah of Might and Magic is the reference here: exaggerated, mostly cheated swings, with a hit volume that has nothing to do with the mesh.
+**5. A strike is a flourish, not a collision.** The hit is a raycast from the crosshair, decided by gameplay. Nothing needs the blade to reach the target, unlike third-person systems. The animation sells the act. Passing through the crosshair for a frame or two is good; aiming the point at it and holding it there is weak, because the weapon foreshortens to a dot just when it should be biggest. Dark Messiah of Might and Magic is the reference for how much may be cheated: its hit volume has nothing to do with the mesh.
 
-**6. A held gun points vaguely ahead, not at the crosshair.** The shot is a raycast from the middle of the view, so the barrel has nothing to line up with. Aiming it at the crosshair is the most common mistake here, because it feels correct, and it spoils the picture: the gun becomes a needle running to the centre of the screen, with its side hidden and its muzzle over the target. In DOOM (2016) the rifle's edges converge at about (.58, .68) of the frame, some 9° right of the crosshair and 12° below it. The muzzle hangs low and right, the player sees the gun's flank, and all that shows of the support hand is fingers at the bottom edge. Drop the muzzle 10-15° and don't fuss over the exact angle. Only aimed-down-sights poses belong on the crosshair.
+**6. A strike is two held poses with a snap between them.** Sprite animation often draws only an anticipation and a held follow-through, and the missing middle is what makes the action feel fast and precise. Author swings the same way:
 
-**7. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in.
+| Beat | How long | What it needs |
+| --- | --- | --- |
+| Cocked | up to the strike | reached early, then nearly still; at least 35° away from the ready pose, whole weapon in view |
+| Cut | 1-2 in-between frames (0.03-0.05 s) | crosses the view; go a few degrees past the finish, then settle |
+| **Finish** | the longest beat, a third of the clip or more | weapon big and **in view**, drifting a little so it isn't frozen; the fist at the frame edge, or the weapon floats |
+| Return | the rest | unhurried |
+
+The hold sells the hit, not the cut. If a strike feels slow, shorten the cut and lengthen the hold; don't speed up the whole clip. Don't let the weapon leave the view on the follow-through: the screen is then empty just when the hit should show. In tales-doom the crowbar's cut took 0.125 s and ended off screen, and it felt slow; at 0.03 s with the finish held for 0.25 s the same 0.74 s action felt fast. A kick works the same way: out quickly, then held out. A light, short weapon needs its own clip, not a heavy one's squeezed to fit.
+
+**7. A held gun points vaguely ahead, not at the crosshair.** The shot is a raycast from the middle of the view, so the barrel has nothing to line up with. Aiming it at the crosshair is the most common mistake here, because it feels correct, and it spoils the picture: the gun becomes a needle running to the centre of the screen, with its side hidden and its muzzle over the target. In DOOM (2016) the rifle's edges converge at about (.58, .68) of the frame, some 9° right of the crosshair and 12° below it. The muzzle hangs low and right, the player sees the gun's flank, and all that shows of the support hand is fingers at the bottom edge. Drop the muzzle 10-15° and don't fuss over the exact angle. Only aimed-down-sights poses belong on the crosshair.
+
+**8. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in.
 
 **8. A closed hand.** Fingers wrap the handle and the thumb closes over them. If the rig has no finger bones, close the hand in the mesh. A blade stands up out of the fist; it does not run along the forearm.
 
@@ -79,6 +90,7 @@ Preview aimed poses with a second context file that has the aimed `fovDeg`.
 | shrinks at the strike | under 80% of its ready size |
 | barely swings | crosses under 45% of the frame (thrusts exempt) |
 | parked on the crosshair | over 30% of the clip |
+| no follow-through | finish held in view for under 20% of the clip (thrusts exempt) |
 
 Passing them does not make a frame good. They catch the failures seen so far; Step 5's critic catches the rest. When a critic finds something a number could have caught, add the check to `fps-framing.ts`.
 
@@ -356,7 +368,7 @@ A `weapon-rig/1` sidecar works in **two stages**:
 ## 3. Authoring Motions with `weaponIk` (`motion-spec/1`)
 
 ### Camera-Space Weapon IK Layer
-Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer. This example shows the fields on a two-handed vertical chop; for a one-handed swing start from `fps_melee_slash`, which sweeps the view:
+Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer. This example shows the fields on a two-handed vertical chop. Don't copy its timing: start a real swing from `fps_melee_slash`, which cocks, snaps and holds (rule 6):
 
 ```json
 {
@@ -406,11 +418,11 @@ Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer. Thi
 - **`offHandPart: "<name>"`**: dynamically targets any entry in `weaponRig.movingParts` (`"pump"`, `"bolt"`, `"mag"`, `"bowstring"`) or `weaponRig.parts` (`"magWell"`, `"breech"`, `"loadingGate"`, `"bowString"`, `"custom.*"`).
 - **`partPhases: { "<part>": 0..1 }`**: keyframes articulated moving parts smoothly across timestamps (e.g. `{ "pump": 0 }` → `{ "pump": 1.0 }` → `{ "pump": 0 }`).
 - **`curve: "eased" | "flow"`** (layer): how the weapon travels through its keys.
-  - `"flow"`: one velocity-continuous path through every key. Use it for swings, thrusts, throws and other gestures. Bake these at `fps: 60`; a strike lasts only 2-3 frames at 30.
+  - `"flow"`: one velocity-continuous path through every key. Use it for thrusts, throws and other gestures that travel. Not for cuts, which are held poses with a snap between (see rule 6): `"flow"` rounds the snap off.
     - **`speed`** (key, default `1`): how fast the weapon is carried through the key. `1.5`-`3` on the strike key whips through the hit; `0` stops on it. Windup reversals slow down on their own.
     - **`hitPause`** (key, seconds): freeze on the key, then carry on and still reach the next key on time.
     - Place a follow-through key past the strike; that is what gives the hit somewhere to go. `ease` is ignored (with a warning).
-  - `"eased"` (default): each segment runs its own `ease`, so speed can jump at keys. Keep it for recoil kicks and mechanical part motion.
+  - `"eased"` (default): each segment runs its own `ease`, so speed can jump at keys. Use it for cuts, recoil kicks and mechanical part motion. Bake strikes at `fps: 60`; the cut lasts only 2 frames.
 - **Expressive `ease` values** (`"eased"` layers): `linear`, `in`, `out`, `inOut`, `snapOut` (explosive gunfire kick), `whipIn` (fast melee cleave), `backOut` (energetic recoil settle), `anticipation` (windup pullback), `spring` (damped settle), or cubic Bézier `[x1, y1, x2, y2]`.
 - **`anchor`**: reference a shared `motion-pose/1` file (`"./fps_rifle_ready.pose.json"`) or another clip's mark (`"./fps_rifle_idle.motion.json#start"`) so additive fire/reload/walk clips inherit the exact ready pose.
 - **`cameraImpulses`**: export game-engine camera kick metadata (`pitchDeg`, `yawDeg`, `rollDeg`, `fovKickDeg`, `decaySec`) in GLB extras — **do not** bake recoil shake into the character's head bone.
@@ -510,7 +522,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **Procedural `weaponIk` key generators**:
   - `buildFigure8WeaponSwayKeys({ duration, cycles, ampRightDeg, ampUpDeg, ampReachM, ampRollDeg, ampAimDeg })` — loop-exact breathing & walk bob.
   - `buildRecoilWeaponKickKeys({ duration, peakSec, recoverSec, kickBackM, kickUpDeg, muzzleRiseDeg, rollDeg })` — punchy recoil kick & damped settle.
-  - `buildEdgeLeadingSwingKeys({ duration, pattern: 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust', lockOffHand })` — swings that sweep through the view and out, starting from the melee ready pose; put them on a `curve: 'flow'` layer. `lockOffHand` defaults to `false`.
+  - `buildEdgeLeadingSwingKeys({ duration, pattern: 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust', lockOffHand })` — a cocked pose, a two-frame cut and a finish held in view, starting from the melee ready pose; put them on a `curve: 'eased'` layer at 60 fps with the `strike` mark at `swingStrikeTime(duration)`. A `thrust` is one push: put it on `'flow'`. `lockOffHand` defaults to `false`.
   - `measureFpsFraming(root, eye, camera, { weaponObject })` / `judgeFpsFraming(snapshots, family, strikeTime?)` — the `viewFraming` measurements, and `FPS_FRAMING_REFERENCES`.
   - `buildFpsStarterTemplate(id, opts)` / `buildFpsStarterPack(archetype, opts)` — programmatic access to all 12 starter templates & 4 shared anchors.
 - **Weapon metadata, gizmos & articulation**:

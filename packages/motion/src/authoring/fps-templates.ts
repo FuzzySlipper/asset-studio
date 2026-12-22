@@ -19,7 +19,7 @@ import {
   type MotionSpec,
   type WeaponIkKey,
 } from './spec.js';
-import { buildEdgeLeadingSwingKeys } from './fps.js';
+import { buildEdgeLeadingSwingKeys, swingStrikeTime } from './fps.js';
 import type { Side } from './types.js';
 
 /**
@@ -391,7 +391,7 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     anchorId: 'fps_melee_ready',
     duration: 0.65,
     loop: false,
-    description: 'Quick windup -> diagonal flourish sweeping through the frame and out low -> return from below.',
+    description: 'Clear wind-up -> diagonal cut that snaps across in two frames -> finish held big in view -> return.',
   },
   {
     id: 'fps_throw',
@@ -936,7 +936,8 @@ export function buildFpsStarterTemplate(
         ],
       };
 
-    case 'fps_melee_slash':
+    case 'fps_melee_slash': {
+      const strike = swingStrikeTime(meta.duration);
       return {
         schema: MOTION_SPEC_SCHEMA,
         rig: 'parahuman-mpfb-123-v1',
@@ -948,18 +949,18 @@ export function buildFpsStarterTemplate(
         loop: false,
         stance: 'relaxed',
         anchor,
-        marks: { start: 0, strike: 0.17, recover: 0.31, end: meta.duration },
+        marks: { start: 0, strike, recover: meta.duration * 0.64, end: meta.duration },
         events: [
-          { time: 0.1, name: 'SwingStart' },
-          { time: 0.17, name: 'Hit' },
-          { time: 0.31, name: 'Recover' },
+          { time: strike / 2, name: 'SwingStart' },
+          { time: strike, name: 'Hit' },
+          { time: meta.duration * 0.64, name: 'Recover' },
         ],
-        cameraImpulses: [{ time: 0.17, pitchDeg: -1.4, yawDeg: -2.2, rollDeg: 2.5, fovKickDeg: 1.5, decaySec: 0.18 }],
+        cameraImpulses: [{ time: strike, pitchDeg: -1.4, yawDeg: -2.2, rollDeg: 2.5, fovKickDeg: 1.5, decaySec: 0.18 }],
         layers: [
           {
             weaponIk: side,
-            curve: 'flow',
-            label: 'Diagonal Cleave Sweep',
+            curve: 'eased',
+            label: 'Cock, Snap, Hold',
             keys: mirrorKeysForSide(
               buildEdgeLeadingSwingKeys({
                 pattern: 'diagonal-rl',
@@ -972,6 +973,7 @@ export function buildFpsStarterTemplate(
           },
         ],
       };
+    }
 
     case 'fps_throw':
       return {

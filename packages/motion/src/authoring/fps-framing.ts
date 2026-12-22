@@ -61,6 +61,13 @@ const MIN_SWEEP = 0.45;
 /** Longest share of a swing the point may sit near the crosshair. */
 const MAX_PARKED = 0.3;
 const PARKED_NDC = 0.22;
+/** Least share of a cut its finish is held for, in view. The held follow-through sells the hit. */
+const MIN_FINISH_HELD = 0.2;
+/** How soon after the strike the finish must begin, in seconds, and how far the point may drift during it (NDC). */
+const FINISH_BY_SEC = 0.1;
+const FINISH_DRIFT_NDC = 0.35;
+/** Least the held finish may show of the weapon, against the ready pose. Its point may be past the frame edge. */
+const MIN_FINISH_SIZE = 0.5;
 
 const GRID_W = 192;
 const GRID_H = 108;
@@ -99,6 +106,8 @@ export interface FpsViewFraming {
   sweep?: number;
   /** Share of the swing the weapon's point spends near the crosshair. */
   parkedOnCrosshair?: number;
+  /** Share of the swing its finish is held for, with the weapon filling its share of the view. */
+  finishHeld?: number;
   /** Closest shipped-game ready position. */
   nearestReference: { id: string; overlap: number; box: ScreenBox; note: string };
   notes: string[];
@@ -426,7 +435,28 @@ export function judgeFpsFraming(
     summary.parkedOnCrosshair = Math.round(parked * 100) / 100;
     if (summary.sweep < MIN_SWEEP && !options.thrust) {
       notes.push(
-        `the swing crosses only ${Math.round(summary.sweep * 100)}% of the frame. The hit is a raycast, so the weapon does not need to reach the target: sweep it through the view and out`,
+        `the swing crosses only ${Math.round(summary.sweep * 100)}% of the frame. The hit is a raycast, so the weapon does not need to reach the target: sweep it across the view`,
+      );
+    }
+    const end = snaps[snaps.length - 1]!.time ?? 0;
+    const point = (s: FpsFramingSnapshot) => (s.tipNdc ? [clamp(s.tipNdc[0]), clamp(s.tipNdc[1])] : undefined);
+    let held = 0;
+    snaps.forEach((from, i) => {
+      const t0 = from.time ?? 0;
+      if (t0 < strikeTime || t0 > strikeTime + FINISH_BY_SEC) return;
+      let last = t0;
+      for (const s of snaps.slice(i)) {
+        const [a, b] = [point(from), point(s)];
+        if (!a || !b || s.coveragePct.weapon < MIN_FINISH_SIZE * ready.coveragePct.weapon) break;
+        if (Math.hypot(b[0]! - a[0]!, b[1]! - a[1]!) > FINISH_DRIFT_NDC) break;
+        last = s.time ?? 0;
+      }
+      held = Math.max(held, last - t0);
+    });
+    summary.finishHeld = end > 0 ? Math.round((held / end) * 100) / 100 : 0;
+    if (summary.finishHeld < MIN_FINISH_HELD && !options.thrust) {
+      notes.push(
+        `the finish is held in view for only ${Math.round(summary.finishHeld * 100)}% of the clip. Snap across in a frame or two, then hold the follow-through big in view: the hold sells the hit, a longer cut only looks slow`,
       );
     }
     if (parked > MAX_PARKED) {

@@ -149,11 +149,11 @@ describe.skipIf(!hasPacks)('arm solver continuity', () => {
     expect(res.controls['R.shoulder.reach']).toBe(0);
   });
 
-  it('ships the melee template on a flow curve at 60 fps', () => {
+  it('ships the melee template as held poses at 60 fps', () => {
     const spec = buildFpsStarterTemplate('fps_melee_slash');
     expect(spec.fps).toBe(60);
     const compiled = compileMotion(spec, rig);
-    expect(compiled.weaponIkChannels[0].curve).toBe('flow');
+    expect(compiled.weaponIkChannels[0].curve).toBe('eased');
     expect(compiled.warnings.join()).not.toMatch(/ease/);
   });
 });

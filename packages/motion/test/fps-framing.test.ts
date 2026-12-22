@@ -112,9 +112,15 @@ describe('first-person framing', () => {
   it('wants a swing to cross the view, not point at the target', () => {
     const swing = (tips: Array<[number, number]>) =>
       tips.map((tipNdc, i) => frame({ tipNdc, time: i * 0.1 }));
-    const sweep = judgeFpsFraming(swing([[0.7, 0.8], [0.9, 0.9], [0, 0.1], [-1.4, -0.4], [0.7, 0.8]]), 'melee', 0.2)!;
+    const sweep = judgeFpsFraming(swing([[0.7, 0.8], [0.9, 0.9], [-0.8, -0.4], [-0.75, -0.35], [0.7, 0.8]]), 'melee', 0.2)!;
     expect(sweep.notes).toEqual([]);
-    expect(sweep.sweep).toBeGreaterThan(0.9);
+    expect(sweep.sweep).toBeGreaterThan(0.8);
+    expect(sweep.finishHeld).toBe(0.25);
+    const out = swing([[0.7, 0.8], [0.9, 0.9], [-1.4, -0.4], [-1.4, -0.4], [0.7, 0.8]]);
+    expect(judgeFpsFraming(out, 'melee', 0.2)!.finishHeld).toBe(0.25); // A long blade may run off the edge...
+    for (const s of out.slice(2, 4)) s.coveragePct = { ...s.coveragePct, weapon: 0 };
+    const gone = judgeFpsFraming(out, 'melee', 0.2)!; // ...but not leave the view.
+    expect(gone.notes.join()).toMatch(/finish is held in view for only 0%/);
 
     const poke = swing([[0.3, 0.3], [0.1, 0.1], [0, 0], [0.05, 0], [0.1, 0.1]]);
     const parked = judgeFpsFraming(poke, 'melee', 0.2)!.notes.join('\n');
@@ -156,6 +162,9 @@ describe('swing keys', () => {
       return Math.max(...v) - Math.min(...v);
     });
     expect(Math.max(...travel)).toBeGreaterThan(60);
+    const beats = keys.slice(1).map((k, i) => k.t - keys[i]!.t);
+    expect(Math.min(...beats)).toBeCloseTo(1 / 30, 2); // The cut.
+    expect(keys[5]!.t - keys[3]!.t).toBeGreaterThan(0.6 * 0.3); // The held finish.
   });
 
   it('mirrors the whole ready pose for a left-handed weapon', () => {

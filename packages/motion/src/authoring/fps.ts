@@ -1306,14 +1306,23 @@ export function solveEdgeLeadingWeaponQuat(
 
 export type MeleeSwingPattern = 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust';
 
+/** Cocked to finished in two frames at 60 fps. */
+const SWING_CUT_SEC = 1 / 30;
+
+/** When a swing of this length from `buildEdgeLeadingSwingKeys` lands: put the clip's `strike` mark here. */
+export function swingStrikeTime(duration: number): number {
+  return Math.round(Math.max(0.08, duration * 0.21) * 1000) / 1000;
+}
+
 /**
  * Ready-to-use edge-leading `WeaponIkKey[]` for a melee attack (slash, diagonal cleave, chop, overhead or thrust).
  *
  * First-person melee is a flourish over a raycast, not a collision: the weapon does not reach for the
- * crosshair. Each cut stays close to the camera so it keeps its size, sweeps through the frame, leaves it low
- * and comes back from below. `leadWith: 'cuttingEdge'` and `edgeDir` turn the edge into the travel.
+ * crosshair. A cut is two held poses with a snap between them, as in sprite animation: cocked, clearly not the
+ * ready pose, then the finish, big and in view for the longest beat of the clip. The hold sells the hit; a longer
+ * cut only looks slow. `leadWith: 'cuttingEdge'` and `edgeDir` turn the edge into the travel.
  *
- * Put the keys on a `curve: 'flow'` layer: the strike key's `speed` carries the weapon through the hit.
+ * Put the keys on a `curve: 'eased'` layer at 60 fps. A thrust is one flowing push: use `curve: 'flow'` for it.
  * `lockOffHand` defaults to false: a full sweep takes the haft out of the support hand's reach, and that hand
  * is outside the frame anyway.
  */
@@ -1356,42 +1365,30 @@ export function buildEdgeLeadingSwingKeys(options: {
       readyEdge,
     );
   }
-  if (pat === 'slash-lr') {
-    // Backhand: drop across to the left, then rip up and out to the right.
-    return keys(
-      [
-        [0.22, [6, -44, 0.38], [-62, 14], [0.4, 0.1, 0.9]],
-        [0.34, [24, -30, 0.38], [-8, 34], [0.85, 0.2, 0.48], 1.5],
-        [0.46, [44, -20, 0.4], [52, 40], [0.8, 0.1, 0.58]],
-        [0.7, [44, -40, 0.4], [24, 52], [-0.3, 0, 0.95]],
-      ],
-      readyEdge,
-    );
-  }
-  if (pat === 'chop' || pat === 'overhead') {
-    const lift = pat === 'overhead' ? 4 : 0;
-    return keys(
-      [
-        [0.2, [36, -2 + lift, 0.42], [24, 80], [-0.4, -0.3, 0.86]],
-        [0.32, [32, -32, 0.38], [-60, 42], [-0.5, -0.78, 0.38], 1.5],
-        [0.4, [10, -46, 0.4], [-46, -10], [-0.4, -0.88, 0.25]],
-        [0.53, [10, -58, 0.44], [-40, -38], [-0.3, -0.9, 0.3]],
-        [0.75, [36, -52, 0.42], [0, 42], [-0.85, -0.1, 0.52]],
-      ],
-      readyEdge,
-    );
-  }
-  const flat = pat === 'slash-rl';
-  return keys(
-    [
-      [0.16, [44, -10, 0.4], [34, flat ? 58 : 70], [-0.6, -0.2, 0.77]],
-      [0.26, [34, -32, 0.38], [-58, flat ? 24 : 32], flat ? [-0.86, -0.34, 0.38] : [-0.74, -0.55, 0.38], 1.5],
-      [0.35, [16, -46, 0.38], [-68, -4], [-0.62, -0.74, 0.25]],
-      [0.48, [4, -58, 0.42], [-60, -34], [-0.4, -0.86, 0.3]],
-      [0.72, [38, -52, 0.4], [6, 44], [-0.72, -0.1, 0.68]],
-    ],
-    readyEdge,
-  );
+  // [cocked, finish]: position, aim and edge. The cut between them is fast enough to need no pose of its own.
+  type Pose = [pos: [number, number, number], aim: [number, number], edgeDir: [number, number, number]];
+  const [cocked, finish]: [Pose, Pose] =
+    pat === 'slash-lr' // Backhand: from low on the left, up and out to the right.
+      ? [[[20, -31, 0.4], [-66, 24], [0.3, 0.85, 0.4]], [[12, -27, 0.42], [58, 36], [0.6, -0.6, 0.5]]]
+      : pat === 'chop' || pat === 'overhead'
+        ? [[[34, pat === 'overhead' ? -4 : -9, 0.46], [40, pat === 'overhead' ? 66 : 58], [-0.4, 0.3, 0.86]], [[24, -36, 0.36], [-48, 12], [-0.3, -0.92, 0.25]]]
+        : [[[34, -9, 0.46], [70, 36], [-0.6, 0.4, 0.7]], [[15, -33, 0.35], pat === 'slash-rl' ? [-66, 30] : [-64, 22], [-0.1, -0.95, 0.2]]];
+  const near = ([pos, aim, edge]: Pose, up: number, yaw: number): Pose => [[pos[0], pos[1] + up, pos[2]], [aim[0] + yaw, aim[1]], edge];
+  const out = Math.sign(finish[1][0]);
+  const at = (t: number, [pos, aim, edgeDir]: Pose, ease: WeaponIkKey['ease']): WeaponIkKey => ({
+    t: Math.round(t * 1000) / 1000, pos, aim, leadWith: lead, edgeDir, lockOffHand: lock, ease,
+  });
+  const ready: Pose = [readyPos, readyAim, readyEdge];
+  const strike = swingStrikeTime(dur);
+  return [
+    at(0, ready, 'out'),
+    at(strike * 0.55, near(cocked, -2, 0), 'linear'), // Get there early, then creep: the eye needs the pose.
+    at(strike - SWING_CUT_SEC / 2, cocked, 'linear'),
+    at(strike + SWING_CUT_SEC / 2, near(finish, -2, out * 7), 'out'), // A little past the finish, then settle.
+    at(strike + SWING_CUT_SEC / 2 + 0.05, finish, 'linear'),
+    at(dur * 0.64, near(finish, 1, out * -2), 'inOut'),
+    at(dur, ready, 'linear'),
+  ];
 }
 
 function computeOffHandWorldTarget(
