@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -41,6 +42,33 @@ func TestCritiquePromptIsUnprimed(t *testing.T) {
 		if strings.Contains(strings.ToLower(critiquePrompt), word) {
 			t.Errorf("critique prompt primes the critic with %q", word)
 		}
+	}
+}
+
+// A body tilted about a point looks the same as a still body seen by the moved and tilted camera.
+func TestApplyClipOffsetTiltsTheBody(t *testing.T) {
+	about, move, point := [3]float64{0.2, -0.25, -0.1}, [3]float64{0.03, -0.04, -0.08}, [3]float64{0.1, -0.3, 0.6}
+	c := &fpsContextFile{
+		ClipOffsets: map[string][3]float64{"FPS_Rifle_": move, "FPS_Rifle_Ads": {}},
+		ClipTilts:   map[string]fpsClipTilt{"FPS_Rifle_": {PitchDeg: -12, About: about}, "FPS_Rifle_Ads": {}},
+	}
+	aimed := *c
+	aimed.applyClipOffset("FPS_Rifle_Ads")
+	if _, tilted := aimed.Camera["pitchDeg"]; tilted {
+		t.Error("the aimed clip is tilted")
+	}
+	c.Camera = nil
+	c.applyClipOffset("FPS_Rifle_Idle")
+
+	sin, cos := math.Sincos(-12 * math.Pi / 180)
+	u, f := point[1]-about[1], point[2]-about[2]
+	wantUp, wantForward := u*cos+f*sin+about[1]+move[1], -u*sin+f*cos+about[2]+move[2]
+	offset := c.Camera["fpsOffset"].([]any)
+	camSin, camCos := math.Sincos(c.Camera["pitchDeg"].(float64) * math.Pi / 180)
+	u, f = point[1]+offset[1].(float64), point[2]+offset[2].(float64)
+	gotUp, gotForward := u*camCos-f*camSin, u*camSin+f*camCos
+	if math.Abs(gotUp-wantUp) > 1e-9 || math.Abs(gotForward-wantForward) > 1e-9 {
+		t.Errorf("point seen at up %f, forward %f; want %f, %f", gotUp, gotForward, wantUp, wantForward)
 	}
 }
 

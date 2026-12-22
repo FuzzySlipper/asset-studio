@@ -358,6 +358,9 @@ func runMotion(args []string) error {
 					if v, ok := fpsCtx.Camera["fpsOffset"]; ok && !visited["fps-offset"] {
 						params["fpsOffset"] = v
 					}
+					if v, ok := fpsCtx.Camera["pitchDeg"].(float64); ok {
+						params["pitchDeg"] = v
+					}
 				}
 				if fpsCtx.Socket != nil {
 					params["socket"] = fpsCtx.Socket
@@ -1727,18 +1730,18 @@ type motionCollision struct {
 }
 
 type motionReport struct {
-	OK          bool              `json:"ok"`
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Rig         string            `json:"rig"`
-	FPS         float64           `json:"fps"`
-	Duration    float64           `json:"duration"`
-	Frames      int               `json:"frames"`
-	Errors      []string          `json:"errors"`
-	Warnings    []string          `json:"warnings"`
-	Clamps      []motionClamp     `json:"clamps"`
-	Collisions  []motionCollision `json:"collisions"`
-	WeaponIk    *struct {
+	OK         bool              `json:"ok"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Rig        string            `json:"rig"`
+	FPS        float64           `json:"fps"`
+	Duration   float64           `json:"duration"`
+	Frames     int               `json:"frames"`
+	Errors     []string          `json:"errors"`
+	Warnings   []string          `json:"warnings"`
+	Clamps     []motionClamp     `json:"clamps"`
+	Collisions []motionCollision `json:"collisions"`
+	WeaponIk   *struct {
 		Frames               int     `json:"frames"`
 		MaxPosErrorMm        float64 `json:"maxPosErrorMm"`
 		MaxRotErrorDeg       float64 `json:"maxRotErrorDeg"`
@@ -1805,9 +1808,9 @@ type motionFpsValidation struct {
 	} `json:"viewFraming,omitempty"`
 	GripClosure *struct {
 		GapsMm        map[string][]float64 `json:"gapsMm"`
-		WrapDeg       map[string]float64 `json:"wrapDeg"`
-		Open          []string           `json:"open"`
-		PenetrationMm float64            `json:"penetrationMm"`
+		WrapDeg       map[string]float64   `json:"wrapDeg"`
+		Open          []string             `json:"open"`
+		PenetrationMm float64              `json:"penetrationMm"`
 	} `json:"gripClosure,omitempty"`
 }
 
@@ -1970,13 +1973,13 @@ type motionComparison struct {
 }
 
 type motionExtractOutput struct {
-	OK             bool             `json:"ok"`
-	GLBPath        string           `json:"glbPath"`
-	Out            string           `json:"out,omitempty"`
-	SourceClip     string           `json:"sourceClip"`
-	AvailableClips []string         `json:"availableClips,omitempty"`
-	Retargeted     bool             `json:"retargeted"`
-	MappingSummary string           `json:"mappingSummary"`
+	OK             bool     `json:"ok"`
+	GLBPath        string   `json:"glbPath"`
+	Out            string   `json:"out,omitempty"`
+	SourceClip     string   `json:"sourceClip"`
+	AvailableClips []string `json:"availableClips,omitempty"`
+	Retargeted     bool     `json:"retargeted"`
+	MappingSummary string   `json:"mappingSummary"`
 	Stats          struct {
 		SampledFrames int `json:"sampledFrames"`
 		ActiveTracks  int `json:"activeTracks"`

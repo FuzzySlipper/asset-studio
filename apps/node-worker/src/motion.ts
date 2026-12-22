@@ -1189,6 +1189,7 @@ export async function handleMotion(
     if (Array.isArray(params.fpsOffset) && params.fpsOffset.length === 3) {
       fpsCameraOverrides.fpsOffset = [Number(params.fpsOffset[0]), Number(params.fpsOffset[1]), Number(params.fpsOffset[2])];
     }
+    if (typeof params.pitchDeg === 'number' && Number.isFinite(params.pitchDeg)) fpsCameraOverrides.pitchDeg = params.pitchDeg;
 
     const alignment =
       params.alignment && typeof params.alignment === 'object'

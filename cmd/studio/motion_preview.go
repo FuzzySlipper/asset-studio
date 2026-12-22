@@ -131,6 +131,15 @@ type fpsContextFile struct {
 	Alignment    map[string]any `json:"alignment,omitempty"`
 	// ClipOffsets adds `[right, up, forward]` metres to camera.fpsOffset for clips whose name starts with the key.
 	ClipOffsets map[string][3]float64 `json:"clipOffsets,omitempty"`
+	// ClipTilts tilts the body for clips whose name starts with the key, on top of ClipOffsets.
+	ClipTilts map[string]fpsClipTilt `json:"clipTilts,omitempty"`
+}
+
+// fpsClipTilt is a tilt a game gives the arms at runtime: PitchDeg up (negative lowers the muzzle) about a point
+// `[right, up, forward]` metres from the eye, usually the shoulder, before the clip's offset moves it.
+type fpsClipTilt struct {
+	PitchDeg float64    `json:"pitchDeg"`
+	About    [3]float64 `json:"about"`
 }
 
 func resolveContextRelPath(baseDir, raw string) string {
@@ -213,18 +222,18 @@ func parseAspectGo(raw string) (float64, error) {
 }
 
 type motionPreviewJobResult struct {
-	OK         bool                 `json:"ok"`
-	Error      string               `json:"error,omitempty"`
-	PNG        string               `json:"png,omitempty"`
-	Width      int                  `json:"width,omitempty"`
-	Height     int                  `json:"height,omitempty"`
-	FrameCount int                  `json:"frameCount,omitempty"`
-	VideoFPS   int                  `json:"videoFps,omitempty"`
-	Duration   float64              `json:"duration,omitempty"`
-	Marks      map[string]float64   `json:"marks,omitempty"`
-	Events     []map[string]any     `json:"events,omitempty"`
-	Cells      json.RawMessage      `json:"cells,omitempty"`
-	Report     *motionReport        `json:"report,omitempty"`
+	OK         bool               `json:"ok"`
+	Error      string             `json:"error,omitempty"`
+	PNG        string             `json:"png,omitempty"`
+	Width      int                `json:"width,omitempty"`
+	Height     int                `json:"height,omitempty"`
+	FrameCount int                `json:"frameCount,omitempty"`
+	VideoFPS   int                `json:"videoFps,omitempty"`
+	Duration   float64            `json:"duration,omitempty"`
+	Marks      map[string]float64 `json:"marks,omitempty"`
+	Events     []map[string]any   `json:"events,omitempty"`
+	Cells      json.RawMessage    `json:"cells,omitempty"`
+	Report     *motionReport      `json:"report,omitempty"`
 }
 
 type motionPreviewOutput struct {
@@ -652,33 +661,33 @@ func runMotionPreview(args []string) error {
 
 	dataRoot := filepath.Join(repoRoot, "packages", "parahuman-data")
 	job := motionPreviewJob{
-		Spec:         spec,
-		Clip:         strings.TrimSpace(*clipName),
-		ShowSkeleton: *showSkeleton,
-		Label:        strings.TrimSpace(*labelFlag),
-		RefLabel:     strings.TrimSpace(*refLabelFlag),
-		Recipe:       recipeDoc,
-		Preset:       *preset,
-		Surface:      *surface,
-		Quality:      *quality,
-		Times:        times,
-		Views:        views,
-		CellSize:     *cellSize,
-		Title:        *title,
-		FocusBone:    *focusBone,
-		PropPreset:   propPreset,
+		Spec:             spec,
+		Clip:             strings.TrimSpace(*clipName),
+		ShowSkeleton:     *showSkeleton,
+		Label:            strings.TrimSpace(*labelFlag),
+		RefLabel:         strings.TrimSpace(*refLabelFlag),
+		Recipe:           recipeDoc,
+		Preset:           *preset,
+		Surface:          *surface,
+		Quality:          *quality,
+		Times:            times,
+		Views:            views,
+		CellSize:         *cellSize,
+		Title:            *title,
+		FocusBone:        *focusBone,
+		PropPreset:       propPreset,
 		Grip:             gripDoc,
 		WeaponRig:        weaponRigDoc,
 		ShowWeaponGizmos: *weaponGizmos,
 		Clean:            *clean,
 		Socket:           socketDoc,
-		MuzzleAxis:   muzzleAxisVec,
-		AnchorDoc:    anchorDoc,
-		AnchorAt:     anchorAt,
-		AnchorAtMark: anchorAtMark,
-		VideoMode:    videoMode,
-		VideoFPS:     *videoFPS,
-		ResultURL:    baseURL + "/result",
+		MuzzleAxis:       muzzleAxisVec,
+		AnchorDoc:        anchorDoc,
+		AnchorAt:         anchorAt,
+		AnchorAtMark:     anchorAtMark,
+		VideoMode:        videoMode,
+		VideoFPS:         *videoFPS,
+		ResultURL:        baseURL + "/result",
 	}
 	if videoMode {
 		job.FrameUploadURL = baseURL + "/frame"

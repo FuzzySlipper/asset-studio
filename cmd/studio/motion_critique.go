@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -191,15 +192,13 @@ func critiqueMomentsFor(input, clip string) ([]float64, error) {
 // applyClipOffset adds the fps-context `clipOffsets` entry with the longest matching clip-name prefix to the
 // camera's fpsOffset, for games that shift the body per weapon at runtime. Baked clips only: a spec's weaponIk
 // is solved relative to the eye, so a body offset would cancel out.
+//
+// A `clipTilts` entry then tilts the body about a point. The body stays still here, so the camera takes the
+// opposite tilt and the move that goes with it.
 func (c *fpsContextFile) applyClipOffset(clip string) {
-	best := ""
-	found := false
-	for prefix := range c.ClipOffsets {
-		if strings.HasPrefix(strings.ToLower(clip), strings.ToLower(prefix)) && (!found || len(prefix) > len(best)) {
-			best, found = prefix, true
-		}
-	}
-	if !found {
+	add, moved := longestPrefix(c.ClipOffsets, clip)
+	tilt, tilted := longestPrefix(c.ClipTilts, clip)
+	if !moved && !tilted {
 		return
 	}
 	base := [3]float64{}
@@ -211,6 +210,26 @@ func (c *fpsContextFile) applyClipOffset(clip string) {
 			base[i], _ = raw[i].(float64)
 		}
 	}
-	add := c.ClipOffsets[best]
-	c.Camera["fpsOffset"] = []any{base[0] + add[0], base[1] + add[1], base[2] + add[2]}
+	offset := [3]float64{base[0] + add[0], base[1] + add[1], base[2] + add[2]}
+	if tilted && tilt.PitchDeg != 0 {
+		sin, cos := math.Sincos(tilt.PitchDeg * math.Pi / 180)
+		up, forward := tilt.About[1]+offset[1], tilt.About[2]+offset[2]
+		offset[1] = up*cos - forward*sin - tilt.About[1]
+		offset[2] = up*sin + forward*cos - tilt.About[2]
+		pitch, _ := c.Camera["pitchDeg"].(float64)
+		c.Camera["pitchDeg"] = pitch - tilt.PitchDeg
+	}
+	c.Camera["fpsOffset"] = []any{offset[0], offset[1], offset[2]}
+}
+
+// longestPrefix is the entry whose key is the longest prefix of the clip's name, ignoring case.
+func longestPrefix[T any](entries map[string]T, clip string) (T, bool) {
+	var out T
+	best, found := "", false
+	for prefix, entry := range entries {
+		if strings.HasPrefix(strings.ToLower(clip), strings.ToLower(prefix)) && (!found || len(prefix) > len(best)) {
+			best, out, found = prefix, entry, true
+		}
+	}
+	return out, found
 }
