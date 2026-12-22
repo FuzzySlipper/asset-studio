@@ -44,6 +44,12 @@ The GNM surface keeps its UVs and 31,750 skin vertices. The arms and palms turn 
 
 - **Forearm axial roll (`standard_clips.py`):** Walk/jog hand claw artifacts were caused by forearm twist retargeting in `standard_clips.py` (fixed so palms hang neutral at sides). Re-run `vdtm-pack` and `vdtm-texture` after clip edits to update `textured.glb` and `.rvdtm`.
 
+## Legacy garment alignment in the editor
+
+**Closet** and **Outfit** automatically align v1 garment paint when it loads. A missing `uvLayout` means v1. The editor uses the drape's `uv_v1` attribute when available or the original `uv` on a single-atlas garment. It maps the vertical range to the texture's `uvBounds.vMin` and `uvBounds.vMax` and keeps U fixed. Without a usable range it leaves the legacy coordinates unscaled. Selecting v2 or removing the texture restores the original primary UVs.
+
+Both GLB buttons use the aligned UVs. **Runtime Shells** remains an optional cut preset. For stripes or padding at the collar and cuffs, check the painting's neckline and sleeve type against the garment cut before changing texel size.
+
 ## Projected paint in the Parahuman editor
 
 Open **Texels** on a dressed character. Set the standing height in a 720p frame to match the main game camera. The four reference cameras look at the current pose from the front, rear and sides. At the default 610 px height, start with a 2.5 px painted texel. Both sliders use 720p units regardless of the size of the editor.
@@ -56,6 +62,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-22: Parahuman now aligns legacy garment paint on bind, independent of the optional canonical cut (#12151). On the reference MPFB2 build, 9 of 15 tunics had a vertical span error of at least 10%. Across three body shapes all 45 bindings reproduced the declared V range and preserved U.
 - 2026-12-22: GNM packs now use the shared Parahuman motion profile. Verified the default grid and six fitted identities, including neutral surface, 52 public controls, live refit, posed garments and 125-joint GLB export. Shirt patterns use the active mesh regions. Belted bodices catch the hem over a skirt and open coats adjust to the shirt shoulder seam (small areas can still show through).
 - 2026-12-22: Added the opt-in Texels panel and fitted GLB export (#12150). A four-angle check using a 512² colour grid on low-quality Wayfarer v2 tunics measured median torso and long-sleeve footprints of 2.60 and 2.55 px at 720p after fitting, up from 1.00 and 0.87 px. The short sleeves reached 2.35 px. Canonical UV layout and proxy output are unchanged.
 - 2026-12-10: Roster #11 (amiga_mercenary): shipped battle-scarred veteran face pack amiga-mercenary, cropped silver buzz hair/buzz-silver-veteran-amiga.glb (6.5k tris), brick-crimson quilted gambeson garments/tunic/amiga-mercenary-gambeson.png, battered dark-iron cuirass garments/cuirass/amiga-battered-iron.png, procedural khaki breeches garments/trousers/amiga-khaki-draped.png, battered iron pauldrons/bracers (mercenary-iron-amiga), reusing beard/trimmed-full-amiga (tinted #9c9892), boots/traveler-cuffed-amiga, and belt/leather-simple-amiga; updated fit_wardrobe.py so belts measure armor.cuirass first and wrap cleanly over plate armor.

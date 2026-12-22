@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyGarmentUvLayout } from './parahuman-garment-uv';
 import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texels';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
@@ -118,7 +119,7 @@ export interface GarmentTextureEntry {
   sleeve?: 'sleeveless' | 'short' | 'long';
   /** UV atlas version ("v1" legacy packTwoPanels, "v2" decoupled torso/sleeve atlas). */
   uvLayout?: 'v1' | 'v2';
-  /** Measured painted UV V-range for v1 legacy textures (enables CPU V-remap onto canonical shells). */
+  /** Vertical range of the v1 artwork. Applied automatically to the current drape. */
   uvBounds?: { vMin: number; vMax: number };
   /** Opt-in shadow-preserving runtime dye tinting (preserves dark cool-umber creases/linework). */
   tintable?: boolean;
@@ -548,7 +549,7 @@ export function mountParahumanEditor(
   let garmentsIndex: GarmentTexturesIndex | null = null;
   let garmentsRefreshSeq = 0;
   let garmentNearest = true;
-  let runtimeShellsExact = false;
+  let snapRuntimeCut = false;
   const garmentTexLoader = new THREE.TextureLoader();
   const garmentTexCache = new Map<string, THREE.Texture>();
   const tintedGarmentTexCache = new Map<string, THREE.CanvasTexture>();
@@ -624,55 +625,6 @@ export function mountParahumanEditor(
     return m ? [m] : [];
   }
 
-  function applyGarmentUvLayout(mesh: THREE.Mesh, entry?: GarmentTextureEntry): void {
-    const geom = mesh.geometry;
-    if (!geom) return;
-    const uvAttr = geom.getAttribute('uv');
-    const uvV1Attr = geom.getAttribute('uv_v1');
-    if (!uvAttr) return;
-    if (!geom.userData.__asUvV2) {
-      geom.userData.__asUvV2 = uvAttr;
-    }
-    if (uvV1Attr && !geom.userData.__asUvV1) {
-      geom.userData.__asUvV1 = uvV1Attr;
-    }
-    const uvV2 = geom.userData.__asUvV2 as THREE.BufferAttribute;
-    const uvV1 = geom.userData.__asUvV1 as THREE.BufferAttribute | undefined;
-
-    if (!entry || (entry.uvLayout ?? 'v1') === 'v2' || !uvV1) {
-      if (geom.getAttribute('uv') !== uvV2) {
-        geom.setAttribute('uv', uvV2);
-      }
-      return;
-    }
-
-    // Legacy v1 texture on dual-UV geometry: bind uv_v1, applying exact runtime V-remap when Runtime Shells mode is active.
-    if (runtimeShellsExact && entry.uvBounds && entry.uvBounds.vMax > entry.uvBounds.vMin + 1e-4) {
-      let shVMin = Infinity;
-      let shVMax = -Infinity;
-      for (let i = 0; i < uvV1.count; i++) {
-        const v = uvV1.getY(i);
-        if (v < shVMin) shVMin = v;
-        if (v > shVMax) shVMax = v;
-      }
-      const shSpan = shVMax - shVMin;
-      if (shSpan > 1e-4) {
-        const { vMin, vMax } = entry.uvBounds;
-        const scale = (vMax - vMin) / shSpan;
-        const remapped = new Float32Array(uvV1.count * 2);
-        for (let i = 0; i < uvV1.count; i++) {
-          remapped[i * 2] = uvV1.getX(i);
-          remapped[i * 2 + 1] = vMin + (uvV1.getY(i) - shVMin) * scale;
-        }
-        geom.setAttribute('uv', new THREE.BufferAttribute(remapped, 2));
-        return;
-      }
-    }
-    if (geom.getAttribute('uv') !== uvV1) {
-      geom.setAttribute('uv', uvV1);
-    }
-  }
-
   async function refreshGarmentsCatalog(): Promise<void> {
     const urls = [options.garmentsUrl, ...garmentsOverlayUrls].filter((u): u is string => Boolean(u && u.trim()));
     if (urls.length === 0) return;
@@ -722,11 +674,11 @@ export function mountParahumanEditor(
       const texId = state.garmentTextures?.[slot] ?? '';
       const entry = texId ? garmentsIndex?.textures.find((t) => t.id === texId) : undefined;
       for (const mesh of meshes) {
-        applyGarmentUvLayout(mesh, entry);
         const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial | undefined;
         if (!mat) continue;
         const resolvedBase = (entry?.sourceUrl ?? options.garmentsUrl ?? '').replace(/\/+$/, '');
         if (!entry || !resolvedBase) {
+          applyGarmentUvLayout(mesh.geometry);
           if (mat.userData.__asGarmentTex) {
             mat.map = mat.userData.__asOrigMap ?? null;
             mat.color.set(String(human.params[colorKey] ?? '#666666'));
@@ -770,6 +722,7 @@ export function mountParahumanEditor(
             }
             if (tinted) activeMap = tinted;
           }
+          applyGarmentUvLayout(mesh.geometry, entry);
           mat.map = activeMap;
           mat.color.set(0xffffff);
           mat.userData.__asGarmentTex = true;
@@ -2728,13 +2681,13 @@ export function mountParahumanEditor(
 
       const rtRow = document.createElement('label');
       rtRow.className = 'as-ed-check-row';
-      rtRow.title = 'Snap garment drape & v1 UV remap to the exact canonical shells packed in packs/garments.aspack for rusty-parahuman parity';
+      rtRow.title = 'Snap the garment cut to the runtime shell. Legacy textures align automatically with either setting.';
       const rtCb = document.createElement('input');
       rtCb.type = 'checkbox';
-      rtCb.checked = runtimeShellsExact;
+      rtCb.checked = snapRuntimeCut;
       rtCb.addEventListener('change', () => {
-        runtimeShellsExact = rtCb.checked;
-        if (runtimeShellsExact) {
+        snapRuntimeCut = rtCb.checked;
+        if (snapRuntimeCut) {
           snapToCanonicalRuntimeShell();
         } else {
           applyGarmentTextures();
@@ -2742,7 +2695,7 @@ export function mountParahumanEditor(
         }
       });
       const rtTxt = document.createElement('span');
-      rtTxt.textContent = 'Runtime Shells (Exact garments.aspack parity)';
+      rtTxt.textContent = 'Runtime Shells (canonical cut)';
       rtRow.append(rtCb, rtTxt);
       gBody.appendChild(rtRow);
 
@@ -2764,7 +2717,7 @@ export function mountParahumanEditor(
           btn.style.fontSize = '11px';
           btn.textContent = mode.label;
           btn.addEventListener('click', () => {
-            runtimeShellsExact = true;
+            snapRuntimeCut = true;
             snapToCanonicalRuntimeShell(mode.id);
           });
           snapRow.appendChild(btn);
@@ -2866,7 +2819,7 @@ export function mountParahumanEditor(
           } else {
             human?.set(def.id, sel.value as never);
           }
-          if (runtimeShellsExact && (def.id === 'outfit.top' || def.id === 'outfit.neckline')) {
+          if (snapRuntimeCut && (def.id === 'outfit.top' || def.id === 'outfit.neckline')) {
             snapToCanonicalRuntimeShell();
             return;
           }
