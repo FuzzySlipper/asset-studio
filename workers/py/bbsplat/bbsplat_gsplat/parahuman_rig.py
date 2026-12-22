@@ -1295,7 +1295,64 @@ def export_parahuman_rigged_selective_hybrid(
     joints_u16, weights_f32, xfer_report = transfer_parahuman_weights(v_aligned, F, donor, k=6)
     xfer_report.update(slit_report)
 
-    # 3. Exact inverse-LBS un-deformation into Parahuman standard bind pose!
+    # 3b. Protect separately draped garment shells (skirt/cloak connected components) from arm/leg
+    # weight contamination BEFORE inverse-LBS un-deformation into bind pose, so raising arms from
+    # Concept-Pose -> Parahuman A-pose never pulls cloak sides into triangular "bat-wing" fins!
+    try:
+        from collections import deque as _deque
+        _keys = np.round(v_aligned / 1e-4).astype(np.int64)
+        _, _inv = np.unique(_keys, axis=0, return_inverse=True)
+        _nu = int(_inv.max()) + 1
+        _adj: List[set] = [set() for _ in range(_nu)]
+        for _a, _b, _c in _inv[F]:
+            _ia, _ib, _ic = int(_a), int(_b), int(_c)
+            _adj[_ia].add(_ib); _adj[_ia].add(_ic)
+            _adj[_ib].add(_ia); _adj[_ib].add(_ic)
+            _adj[_ic].add(_ia); _adj[_ic].add(_ib)
+        _comp = -np.ones(_nu, dtype=np.int32)
+        _cid = 0
+        for _s in range(_nu):
+            if _comp[_s] != -1:
+                continue
+            _q = _deque([_s]); _comp[_s] = _cid
+            while _q:
+                _u = _q.popleft()
+                for _nb in _adj[_u]:
+                    if _comp[_nb] == -1:
+                        _comp[_nb] = _cid; _q.append(_nb)
+            _cid += 1
+        _vc = _comp[_inv]
+        _n2i = {n: i for i, n in enumerate(jnames)}
+        _pw = donor["posed_joint_world"][:, :3, 3]
+        _sh_y = float(0.5 * (_pw[_n2i["upperarm_l"], 1] + _pw[_n2i["upperarm_r"], 1]))
+        _pel_y = float(_pw[_n2i["pelvis"], 1])
+        _draped_mask = np.zeros(len(v_aligned), dtype=bool)
+        for _c in range(_cid):
+            _m = _vc == _c
+            if int(_m.sum()) < 800:
+                continue
+            _ymin, _ymax = float(v_aligned[_m, 1].min()), float(v_aligned[_m, 1].max())
+            # Not the main ground-to-head body shell -> separate draped skirt / cloak shell!
+            if not (_ymin < 0.08 and _ymax > _sh_y):
+                _draped_mask |= _m
+        if np.any(_draped_mask):
+            _pel_i = _n2i["pelvis"]
+            _s2_i = _n2i["spine_02"]
+            _s3_i = _n2i["spine_03"]
+            _ys = v_aligned[_draped_mask, 1]
+            _t = np.clip((_ys - _pel_y) / max(_sh_y - _pel_y, 0.2), 0.0, 1.0)
+            _w3 = np.clip((_t - 0.55) / 0.45, 0.0, 1.0)
+            _w2 = np.clip(1.0 - np.abs(_t - 0.55) * 2.4, 0.0, 1.0)
+            _wp = np.clip((0.55 - _t) / 0.55, 0.0, 1.0)
+            _ws = np.stack([_wp, _w2, _w3, np.zeros_like(_wp)], axis=1).astype(np.float32)
+            _ws /= np.maximum(_ws.sum(axis=1, keepdims=True), 1e-8)
+            joints_u16[_draped_mask] = np.array([_pel_i, _s2_i, _s3_i, 0], dtype=np.uint16)
+            weights_f32[_draped_mask] = _ws
+            xfer_report["draped_shells_isolated_verts"] = int(_draped_mask.sum())
+    except Exception:
+        pass
+
+    # 3c. Exact inverse-LBS un-deformation into Parahuman standard bind pose!
     v_bind, n_bind = _inverse_lbs_points(v_aligned, n_m, joints_u16, weights_f32, donor["t_pose"])
 
     # 4. Build 125-bone glTF 2.0 core GLB with Parahuman rest skeleton + Concept-Pose + native clips

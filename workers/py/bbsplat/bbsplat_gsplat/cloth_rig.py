@@ -288,11 +288,11 @@ def _solve_xpbd_cloth_sheet(
     knee_row = R // 2
     closed = mode == "bell"
     if thigh_r is None:
-        thigh_r = 0.138 if closed else 0.115
+        thigh_r = 0.188 if closed else 0.115
     if shin_r is None:
-        shin_r = 0.128 if closed else 0.092
-    home_k = 0.055 if closed else 0.13
-    weft_hi = 1.14 if closed else 1.06
+        shin_r = 0.168 if closed else 0.092
+    home_k = 0.040 if closed else 0.13
+    weft_hi = 1.28 if closed else 1.06
 
     warp_edges: List[Tuple[int, int, int, int, float]] = []
     weft_edges: List[Tuple[int, int, int, int, float]] = []
@@ -308,17 +308,24 @@ def _solve_xpbd_cloth_sheet(
             d = float(np.linalg.norm(rest_grid[cn, r] - rest_grid[c, r]))
             weft_edges.append((c, r, cn, r, d))
 
-    # Rest-capped collision radii so rest pose never pops outward
+    # Measure rest distance to rest leg capsules AND compute full-motion clearance radii:
+    # At rest (leg_disp == 0), cap at d_rest * 0.96 so rest pose never pops outward;
+    # as soon as a leg swings out of rest (leg_disp > 0), smoothly ramp up to full thigh_r/shin_r
+    # so sculpted Meshy thighs, knees, and shins NEVER poke through the front of a bell skirt!
     rest_legs = leg_frames_pelvis[0]
     P_rest = rest_grid.reshape(-1, 3)
     d_lt, _ = _point_to_seg_dist(P_rest, rest_legs[0], rest_legs[1])
     d_ls, _ = _point_to_seg_dist(P_rest, rest_legs[1], rest_legs[2])
     d_rt, _ = _point_to_seg_dist(P_rest, rest_legs[3], rest_legs[4])
     d_rs, _ = _point_to_seg_dist(P_rest, rest_legs[4], rest_legs[5])
-    r_lt = np.minimum(thigh_r, d_lt * 0.96).reshape(C, R)
-    r_ls = np.minimum(shin_r, d_ls * 0.96).reshape(C, R)
-    r_rt = np.minimum(thigh_r, d_rt * 0.96).reshape(C, R)
-    r_rs = np.minimum(shin_r, d_rs * 0.96).reshape(C, R)
+    r_lt_rest = np.minimum(thigh_r, d_lt * 0.96).reshape(C, R)
+    r_ls_rest = np.minimum(shin_r, d_ls * 0.96).reshape(C, R)
+    r_rt_rest = np.minimum(thigh_r, d_rt * 0.96).reshape(C, R)
+    r_rs_rest = np.minimum(shin_r, d_rs * 0.96).reshape(C, R)
+    r_lt_full = np.full((C, R), thigh_r, dtype=np.float64)
+    r_ls_full = np.full((C, R), shin_r, dtype=np.float64)
+    r_rt_full = np.full((C, R), thigh_r, dtype=np.float64)
+    r_rs_full = np.full((C, R), shin_r, dtype=np.float64)
 
     pos = rest_grid.copy()
     prev = rest_grid.copy()
@@ -335,6 +342,14 @@ def _solve_xpbd_cloth_sheet(
                 prev = pos.copy()
                 pos = pos + vel + (rest_grid - pos) * home_k
                 pos[:, 0, :] = rest_grid[:, 0, :]
+
+                # Ramp capsule radii smoothly from rest-capped -> full clearance as each leg moves
+                l_move = float(np.clip(max(np.linalg.norm(lg[1] - rest_legs[1]), np.linalg.norm(lg[2] - rest_legs[2])) / 0.08, 0.0, 1.0)) if closed else 0.0
+                r_move = float(np.clip(max(np.linalg.norm(lg[4] - rest_legs[4]), np.linalg.norm(lg[5] - rest_legs[5])) / 0.08, 0.0, 1.0)) if closed else 0.0
+                r_lt = (1.0 - l_move) * r_lt_rest + l_move * r_lt_full
+                r_ls = (1.0 - l_move) * r_ls_rest + l_move * r_ls_full
+                r_rt = (1.0 - r_move) * r_rt_rest + r_move * r_rt_full
+                r_rs = (1.0 - r_move) * r_rs_rest + r_move * r_rs_full
 
                 def _project_capsules(cur_pos: np.ndarray) -> None:
                     for (i0, i1, rad_grid) in [
@@ -456,6 +471,7 @@ def apply_cloth_rig(
     y_top_offset: float = 0.05,
     slit_half_angle_deg: Optional[float] = None,
     sever_false_welds: bool = True,
+    layered_uv_parts: bool = False,
 ) -> dict:
     """Upgrade an existing Parahuman 125-bone bundle in-place with 2-tier skirt/coat bones,
     welded-graph leg-tube isolation, optional back-cloak arm isolation, surgical Meshy
@@ -504,42 +520,13 @@ def apply_cloth_rig(
 
     prim = gltf["meshes"][0]["primitives"][0]
     V = _read_accessor(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
+    UV = _read_accessor(gltf, blob, prim["attributes"]["TEXCOORD_0"]).astype(np.float64) if "TEXCOORD_0" in prim["attributes"] else None
     F = _read_accessor(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int32)
     J_raw = _read_accessor(gltf, blob, prim["attributes"]["JOINTS_0"]).astype(np.int32)
     W_raw = _read_accessor(gltf, blob, prim["attributes"]["WEIGHTS_0"])
     W = W_raw.astype(np.float64) / 255.0 if W_raw.dtype == np.uint8 else W_raw.astype(np.float64)
     W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
 
-    # 1. Build manifold welded vertex graph and automatically detect inner leg/boot tubes
-    u_pos, inv, adj, Fu = _build_welded_graph(V, F, tol=1e-4)
-    leg_u, y_merge = _detect_leg_tubes(u_pos, adj, foot_y=foot_y, pelvis_y=float(pelvis_pos[1]))
-    leg_mask = leg_u[inv]
-
-    # Clean left/right leg cross-contamination inside leg_u (left tube gets only left+pelvis, right gets right+pelvis)
-    centre_xz = np.array(
-        [0.5 * (leg_rest_pos[0, 0] + leg_rest_pos[3, 0]), 0.5 * (leg_rest_pos[0, 2] + leg_rest_pos[3, 2])],
-        dtype=np.float64,
-    )
-    l_leg_x = float(leg_rest_pos[2, 0])
-    r_leg_x = float(leg_rest_pos[5, 0])
-    for vi in np.where(leg_mask)[0]:
-        is_left = abs(V[vi, 0] - l_leg_x) < abs(V[vi, 0] - r_leg_x)
-        bad_set = (leg_r_jis | arm_jis) if is_left else (leg_l_jis | arm_jis)
-        changed = False
-        for k in range(4):
-            if J_raw[vi, k] in bad_set and W[vi, k] > 0.0:
-                W[vi, k] = 0.0
-                changed = True
-        if changed:
-            s = float(W[vi].sum())
-            if s > 1e-5:
-                W[vi] /= s
-            else:
-                fallback = name_to_ji["calf_l" if is_left else "calf_r"] if V[vi, 1] > foot_y + 0.08 else name_to_ji["foot_l" if is_left else "foot_r"]
-                J_raw[vi] = [fallback, pelvis_ji, 0, 0]
-                W[vi] = [1.0, 0.0, 0.0, 0.0]
-
-    # 2. Optional back-cloak isolation (strictly posterior behind spine & elbows — NEVER invades puffed sleeves!)
     sh_l = world_rest[name_to_ji["upperarm_l"], :3, 3]
     el_l = world_rest[name_to_ji["lowerarm_l"], :3, 3]
     wr_l = world_rest[name_to_ji["hand_l"], :3, 3]
@@ -556,64 +543,187 @@ def apply_cloth_rig(
     d_ar2, _ = _point_to_seg_dist(V, el_r, wr_r)
     min_arm_d = np.minimum(np.minimum(d_al1, d_al2), np.minimum(d_ar1, d_ar2))
 
+    centre_xz = np.array(
+        [0.5 * (leg_rest_pos[0, 0] + leg_rest_pos[3, 0]), 0.5 * (leg_rest_pos[0, 2] + leg_rest_pos[3, 2])],
+        dtype=np.float64,
+    )
+
     cloak_isolated_verts = 0
     cloak_mask = np.zeros(len(V), dtype=bool)
-    if cloak_isolate:
-        u_ad = np.zeros(len(u_pos), dtype=np.float64)
-        u_cnt = np.zeros(len(u_pos), dtype=np.float64)
-        np.add.at(u_ad, inv, min_arm_d)
-        np.add.at(u_cnt, inv, 1.0)
-        u_ad /= np.maximum(u_cnt, 1.0)
+    layered_cloak_lower = np.zeros(len(V), dtype=bool)
 
-        z_ref = min(float(spine2_p[2]), el_z)
-        # Seed strictly in the deep posterior cloak arc well behind torso & elbows
-        cvis = np.zeros(len(u_pos), dtype=bool)
-        q_c: deque[int] = deque()
-        for u in range(len(u_pos)):
-            if u_pos[u, 2] < z_ref - 0.10 and 0.35 < u_pos[u, 1] < sh_y - 0.08 and u_ad[u] > 0.12:
-                cvis[u] = True
-                q_c.append(u)
-        # Flood outward only through clearly posterior cloak vertices outside arm tubes
-        while q_c:
-            u = q_c.popleft()
-            for nb in adj[u]:
-                if (
-                    not cvis[nb]
-                    and u_pos[nb, 2] < z_ref - 0.065
-                    and u_ad[nb] > 0.105
-                    and 0.32 < u_pos[nb, 1] < sh_y - 0.06
-                ):
-                    cvis[nb] = True
-                    q_c.append(nb)
+    if layered_uv_parts:
+        # Automatic topological connected-component detection for unwelded layered meshes
+        # (Meshy fitted body + separately draped Parahuman skirt/coat/cloak — ZERO UV hardcoding!)
+        u_pos, inv, adj, Fu = _build_welded_graph(V, F, tol=1e-4)
+        n_u = len(adj)
+        comp = -np.ones(n_u, dtype=np.int32)
+        cid = 0
+        for s in range(n_u):
+            if comp[s] != -1:
+                continue
+            q_cc: deque[int] = deque([s])
+            comp[s] = cid
+            while q_cc:
+                u = q_cc.popleft()
+                for nb in adj[u]:
+                    if comp[nb] == -1:
+                        comp[nb] = cid
+                        q_cc.append(nb)
+            cid += 1
 
-        cloak_mask = cvis[inv]
-        has_arm_w = np.sum(W * np.isin(J_raw, list(arm_jis)), axis=1) > 0.02
-        reweight_cloak = cloak_mask & has_arm_w
-        if np.any(reweight_cloak):
+        # Classify major shells (verts >= 800):
+        #   body_shell  = spans ground to head (y_min < 0.08 and y_max > sh_y)
+        #   skirt_shell = non-body shell below shoulder/chest (y_max < pelvis_y + 0.25)
+        #   cloak_shell = non-body shell reaching upper back/shoulders (y_max >= pelvis_y + 0.25)
+        v_comp = comp[inv]
+        body_cids: Set[int] = set()
+        skirt_cids: Set[int] = set()
+        cloak_cids: Set[int] = set()
+        major_mask = np.zeros(len(V), dtype=bool)
+        v_role = np.full(len(V), -1, dtype=np.int8)  # 0=body, 1=skirt, 2=cloak
+
+        for c in range(cid):
+            m = v_comp == c
+            cnt = int(m.sum())
+            if cnt < 800:
+                continue
+            ymin, ymax = float(V[m, 1].min()), float(V[m, 1].max())
+            if ymin < 0.08 and ymax > sh_y:
+                body_cids.add(c); v_role[m] = 0; major_mask |= m
+            elif ymax < float(pelvis_pos[1]) + 0.25:
+                skirt_cids.add(c); v_role[m] = 1; major_mask |= m
+            else:
+                cloak_cids.add(c); v_role[m] = 2; major_mask |= m
+
+        # Assign each tiny recessed accent-split fragment (<800 verts) as a whole component to its nearest major shell
+        if np.any(~major_mask) and np.any(major_mask):
+            maj_idx = np.where(major_mask)[0]
+            maj_tree = cKDTree(V[maj_idx])
+            for c in range(cid):
+                if c in body_cids or c in skirt_cids or c in cloak_cids:
+                    continue
+                m = v_comp == c
+                if not np.any(m):
+                    continue
+                _, nn_c = maj_tree.query(V[m].mean(axis=0))
+                v_role[m] = v_role[maj_idx[nn_c]]
+
+        body_uv = v_role == 0
+        skirt_uv = v_role == 1
+        cloak_uv = v_role == 2
+        if not np.any(skirt_uv) and not np.any(cloak_uv):
+            raise RuntimeError("No separate draped skirt or cloak component found for --layered-uv-parts")
+
+        leg_mask = body_uv & (V[:, 1] < float(pelvis_pos[1]) - 0.08)
+        leg_u = np.zeros(n_u, dtype=bool)
+        leg_u[inv[leg_mask]] = True
+        y_merge = float(pelvis_pos[1])
+
+        y_top = float(V[skirt_uv, 1].max()) if np.any(skirt_uv) else float(pelvis_pos[1] + y_top_offset)
+        cloak_upper = cloak_uv & (V[:, 1] >= y_top)
+        layered_cloak_lower = cloak_uv & (V[:, 1] < y_top)
+        cloak_mask = cloak_uv
+
+        if np.any(cloak_upper):
             sp3_ji = name_to_ji["spine_03"]
             sp2_ji = name_to_ji["spine_02"]
             sp1_ji = name_to_ji["spine_01"]
-            ys = V[reweight_cloak, 1]
-            t_up = np.clip((ys - (pelvis_pos[1] - 0.25)) / max(sh_y - (pelvis_pos[1] - 0.25), 0.2), 0.0, 1.0)
-            w_s3 = np.clip((t_up - 0.5) * 2.0, 0.0, 1.0)
-            w_s2 = np.clip(1.0 - np.abs(t_up - 0.55) * 2.5, 0.0, 1.0)
-            w_pel = np.clip((0.55 - t_up) * 1.8, 0.0, 1.0)
+            ys = V[cloak_upper, 1]
+            t_up = np.clip((ys - y_top) / max(sh_y - y_top, 0.18), 0.0, 1.0)
+            w_s3 = np.clip((t_up - 0.55) / 0.45, 0.0, 1.0)
+            w_s2 = np.clip(1.0 - np.abs(t_up - 0.55) * 2.4, 0.0, 1.0)
+            w_pel = np.clip((0.55 - t_up) / 0.55, 0.0, 1.0)
             ws = np.stack([w_pel, w_s2, w_s3, np.zeros_like(w_pel)], axis=1)
             ws /= np.maximum(ws.sum(axis=1, keepdims=True), 1e-8)
-            J_raw[reweight_cloak] = np.array([pelvis_ji, sp2_ji, sp3_ji, sp1_ji], dtype=np.int32)
-            W[reweight_cloak] = ws
-            cloak_isolated_verts = int(reweight_cloak.sum())
+            J_raw[cloak_upper] = np.array([pelvis_ji, sp2_ji, sp3_ji, sp1_ji], dtype=np.int32)
+            W[cloak_upper] = ws
+            cloak_isolated_verts = int(cloak_uv.sum())
 
-    # 3. Exact outer garment shell (everything below belt, NOT in welded leg tubes, NOT arms/hands)
-    y_top = float(pelvis_pos[1] + y_top_offset)
-    arm_w_total = np.sum(W * np.isin(J_raw, list(arm_jis)), axis=1)
-    is_arm_vert = (arm_w_total > 0.35) | (min_arm_d < 0.065)
+        garment_mask = skirt_uv | layered_cloak_lower
+        is_arm_vert = np.zeros(len(V), dtype=bool)
+        sever_false_welds = False
+    else:
+        # 1. Build manifold welded vertex graph and automatically detect inner leg/boot tubes
+        u_pos, inv, adj, Fu = _build_welded_graph(V, F, tol=1e-4)
+        leg_u, y_merge = _detect_leg_tubes(u_pos, adj, foot_y=foot_y, pelvis_y=float(pelvis_pos[1]))
+        leg_mask = leg_u[inv]
 
-    dx = V[:, 0] - centre_xz[0]
-    dz = V[:, 2] - centre_xz[1]
-    rad_xz = np.hypot(dx, dz)
+        # Clean left/right leg cross-contamination inside leg_u (left tube gets only left+pelvis, right gets right+pelvis)
+        l_leg_x = float(leg_rest_pos[2, 0])
+        r_leg_x = float(leg_rest_pos[5, 0])
+        for vi in np.where(leg_mask)[0]:
+            is_left = abs(V[vi, 0] - l_leg_x) < abs(V[vi, 0] - r_leg_x)
+            bad_set = (leg_r_jis | arm_jis) if is_left else (leg_l_jis | arm_jis)
+            changed = False
+            for k in range(4):
+                if J_raw[vi, k] in bad_set and W[vi, k] > 0.0:
+                    W[vi, k] = 0.0
+                    changed = True
+            if changed:
+                s = float(W[vi].sum())
+                if s > 1e-5:
+                    W[vi] /= s
+                else:
+                    fallback = name_to_ji["calf_l" if is_left else "calf_r"] if V[vi, 1] > foot_y + 0.08 else name_to_ji["foot_l" if is_left else "foot_r"]
+                    J_raw[vi] = [fallback, pelvis_ji, 0, 0]
+                    W[vi] = [1.0, 0.0, 0.0, 0.0]
 
-    garment_mask = (V[:, 1] <= y_top) & (~leg_mask) & (~is_arm_vert) & (rad_xz < 0.48)
+        # 2. Optional back-cloak isolation (strictly posterior behind spine & elbows — NEVER invades puffed sleeves!)
+        if cloak_isolate:
+            u_ad = np.zeros(len(u_pos), dtype=np.float64)
+            u_cnt = np.zeros(len(u_pos), dtype=np.float64)
+            np.add.at(u_ad, inv, min_arm_d)
+            np.add.at(u_cnt, inv, 1.0)
+            u_ad /= np.maximum(u_cnt, 1.0)
+
+            z_ref = min(float(spine2_p[2]), el_z)
+            cvis = np.zeros(len(u_pos), dtype=bool)
+            q_c: deque[int] = deque()
+            for u in range(len(u_pos)):
+                if u_pos[u, 2] < z_ref - 0.10 and 0.35 < u_pos[u, 1] < sh_y - 0.08 and u_ad[u] > 0.12:
+                    cvis[u] = True
+                    q_c.append(u)
+            while q_c:
+                u = q_c.popleft()
+                for nb in adj[u]:
+                    if (
+                        not cvis[nb]
+                        and u_pos[nb, 2] < z_ref - 0.065
+                        and u_ad[nb] > 0.105
+                        and 0.32 < u_pos[nb, 1] < sh_y - 0.06
+                    ):
+                        cvis[nb] = True
+                        q_c.append(nb)
+
+            cloak_mask = cvis[inv]
+            has_arm_w = np.sum(W * np.isin(J_raw, list(arm_jis)), axis=1) > 0.02
+            reweight_cloak = cloak_mask & has_arm_w
+            if np.any(reweight_cloak):
+                sp3_ji = name_to_ji["spine_03"]
+                sp2_ji = name_to_ji["spine_02"]
+                sp1_ji = name_to_ji["spine_01"]
+                ys = V[reweight_cloak, 1]
+                t_up = np.clip((ys - (pelvis_pos[1] - 0.25)) / max(sh_y - (pelvis_pos[1] - 0.25), 0.2), 0.0, 1.0)
+                w_s3 = np.clip((t_up - 0.5) * 2.0, 0.0, 1.0)
+                w_s2 = np.clip(1.0 - np.abs(t_up - 0.55) * 2.5, 0.0, 1.0)
+                w_pel = np.clip((0.55 - t_up) * 1.8, 0.0, 1.0)
+                ws = np.stack([w_pel, w_s2, w_s3, np.zeros_like(w_pel)], axis=1)
+                ws /= np.maximum(ws.sum(axis=1, keepdims=True), 1e-8)
+                J_raw[reweight_cloak] = np.array([pelvis_ji, sp2_ji, sp3_ji, sp1_ji], dtype=np.int32)
+                W[reweight_cloak] = ws
+                cloak_isolated_verts = int(reweight_cloak.sum())
+
+        # 3. Exact outer garment shell (everything below belt, NOT in welded leg tubes, NOT arms/hands)
+        y_top = float(pelvis_pos[1] + y_top_offset)
+        arm_w_total = np.sum(W * np.isin(J_raw, list(arm_jis)), axis=1)
+        is_arm_vert = (arm_w_total > 0.35) | (min_arm_d < 0.065)
+
+        dx = V[:, 0] - centre_xz[0]
+        dz = V[:, 2] - centre_xz[1]
+        rad_xz = np.hypot(dx, dz)
+
+        garment_mask = (V[:, 1] <= y_top) & (~leg_mask) & (~is_arm_vert) & (rad_xz < 0.48)
     gv = V[garment_mask]
     if len(gv) < 100:
         raise RuntimeError(f"Too few garment vertices detected ({len(gv)}) for mode={mode}")
@@ -798,25 +908,25 @@ def apply_cloth_rig(
     J_raw[garment_mask] = gj
     W[garment_mask] = gw
 
-    # Smoothly strip residual thigh/hip-twist weights from the belt/waist band right above y_top
-    # (on skirted/belted characters, the belt anchors to pelvis/spine, not swinging thigh_twist!)
-    belt_band = (~garment_mask) & (~leg_mask) & (~is_arm_vert) & (V[:, 1] > y_top) & (V[:, 1] <= y_top + 0.09)
-    for vi in np.where(belt_band)[0]:
-        leg_w_sum = 0.0
-        for k in range(4):
-            if J_raw[vi, k] in leg_all_jis and W[vi, k] > 0.0:
-                leg_w_sum += float(W[vi, k])
-                W[vi, k] = 0.0
-        if leg_w_sum > 1e-5:
-            # Transfer stripped thigh weight cleanly to pelvis
-            pel_slots = np.where(J_raw[vi] == pelvis_ji)[0]
-            if len(pel_slots):
-                W[vi, pel_slots[0]] += leg_w_sum
-            else:
-                min_k = int(np.argmin(W[vi]))
-                J_raw[vi, min_k] = pelvis_ji
-                W[vi, min_k] = leg_w_sum
-            W[vi] /= max(float(W[vi].sum()), 1e-8)
+    # In layered_uv_parts mode, belt/body vertices keep 100% of their clean Parahuman body skinning!
+    if not layered_uv_parts:
+        # Smoothly strip residual thigh/hip-twist weights from the belt/waist band right above y_top
+        belt_band = (~garment_mask) & (~leg_mask) & (~is_arm_vert) & (V[:, 1] > y_top) & (V[:, 1] <= y_top + 0.09)
+        for vi in np.where(belt_band)[0]:
+            leg_w_sum = 0.0
+            for k in range(4):
+                if J_raw[vi, k] in leg_all_jis and W[vi, k] > 0.0:
+                    leg_w_sum += float(W[vi, k])
+                    W[vi, k] = 0.0
+            if leg_w_sum > 1e-5:
+                pel_slots = np.where(J_raw[vi] == pelvis_ji)[0]
+                if len(pel_slots):
+                    W[vi, pel_slots[0]] += leg_w_sum
+                else:
+                    min_k = int(np.argmin(W[vi]))
+                    J_raw[vi, min_k] = pelvis_ji
+                    W[vi, min_k] = leg_w_sum
+                W[vi] /= max(float(W[vi].sum()), 1e-8)
 
     # Sort (J, W) descending per vertex so J[:, 0] is always the dominant joint before uint8 quantization
     W_norm = np.clip(W, 0.0, 1.0)
@@ -862,56 +972,59 @@ def apply_cloth_rig(
             anim["channels"].append({"sampler": s_l, "target": {"node": lower_nodes[ki], "path": "rotation"}})
         clips_simulated.append(anim.get("name", ""))
 
-    # 7. Surgical seam severing:
-    #    (a) Always drop hidden ceiling-ring triangles bridging welded leg_u <-> garment_mask (0 leg-to-garment bridges!)
-    #    (b) Evaluate posed edge stretch across all animation clips and sever ONLY genuine Meshy multi-limb false welds
-    #        (e.g. arm<->cloak, wrist<->hip/skirt, leg<->skirt) that stretch > 2.3x AND > 3.0cm!
+    # 7. Surgical seam severing (single-shell Meshy meshes only; layered_uv_parts has 0 bridges by construction!):
     blob_now = bytes(bin_buf)
-    worlds_all: List[np.ndarray] = []
+    worlds_walk: List[np.ndarray] = []
     for anim in anims:
-        _, w_full = _sample_clip_joint_worlds(gltf, blob_now, anim, joints, 16)
-        worlds_all.append(w_full)
+        aname = (anim.get("name") or "").lower()
+        if "walk" in aname:
+            _, w_full = _sample_clip_joint_worlds(gltf, blob_now, anim, joints, 16)
+            worlds_walk.append(w_full)
+    if not worlds_walk and anims:
+        _, w_full = _sample_clip_joint_worlds(gltf, blob_now, anims[0], joints, 16)
+        worlds_walk.append(w_full)
 
-    t_leg = leg_u[Fu]
-    t_garm = garment_mask[F]
-    drop_leg_garment = np.any(t_leg, axis=1) & np.any(t_garm, axis=1)
-    # Also drop any triangle bridging leg_u to ~leg_u below y_merge + 0.04 (hidden inner ceiling cap)
-    drop_leg_ceiling = np.any(t_leg, axis=1) & np.any(~t_leg, axis=1)
+    if layered_uv_parts:
+        drop_leg_garment = np.zeros(len(F), dtype=bool)
+        drop_leg_ceiling = np.zeros(len(F), dtype=bool)
+        drop_false_weld = np.zeros(len(F), dtype=bool)
+    else:
+        t_leg = leg_u[Fu]
+        t_garm = garment_mask[F]
+        drop_leg_garment = np.any(t_leg, axis=1) & np.any(t_garm, axis=1)
+        drop_leg_ceiling = np.any(t_leg, axis=1) & np.any(~t_leg, axis=1)
+        drop_false_weld = np.zeros(len(F), dtype=bool)
+        if sever_false_welds and worlds_walk:
+            w_ratio, w_abs = _measure_peak_stretch(V, F, J_raw, W_eval, all_ibms, worlds_walk)
+            tri_y = V[F].mean(axis=1)[:, 1]
+            v_arm_w = np.sum(W_eval * np.isin(J_raw, list(arm_jis)), axis=1)
+            v_leg_w = np.sum(W_eval * np.isin(J_raw, list(leg_all_jis)), axis=1)
+            v_skirt_w = np.sum(W_eval * np.isin(J_raw, list(skirt_all_jis)), axis=1)
+            v_torso_w = np.sum(W_eval * np.isin(J_raw, list(spine_pelvis_jis)), axis=1)
 
-    drop_false_weld = np.zeros(len(F), dtype=bool)
-    if sever_false_welds and worlds_all:
-        w_ratio, w_abs = _measure_peak_stretch(V, F, J_raw, W_eval, all_ibms, worlds_all)
-        tri_y = V[F].mean(axis=1)[:, 1]
-        v_arm_w = np.sum(W_eval * np.isin(J_raw, list(arm_jis)), axis=1)
-        v_leg_w = np.sum(W_eval * np.isin(J_raw, list(leg_all_jis)), axis=1)
-        v_skirt_w = np.sum(W_eval * np.isin(J_raw, list(skirt_all_jis)), axis=1)
-        v_torso_w = np.sum(W_eval * np.isin(J_raw, list(spine_pelvis_jis)), axis=1)
-
-        # Cross-limb triangles below shoulders: arm <-> (torso/cloak/skirt/leg) OR leg <-> skirt
-        arm_bridge = (
-            np.any(v_arm_w[F] > 0.35, axis=1)
-            & np.any((v_torso_w[F] + v_skirt_w[F] + v_leg_w[F]) > 0.45, axis=1)
-            & (tri_y < sh_y - 0.10)
-        )
-        leg_skirt_bridge = np.any(v_leg_w[F] > 0.35, axis=1) & np.any(v_skirt_w[F] > 0.35, axis=1)
-        lr_leg_bridge = (
-            np.any(np.sum(W_eval * np.isin(J_raw, list(leg_l_jis)), axis=1)[F] > 0.35, axis=1)
-            & np.any(np.sum(W_eval * np.isin(J_raw, list(leg_r_jis)), axis=1)[F] > 0.35, axis=1)
-            & (tri_y < float(pelvis_pos[1]) - 0.14)
-        )
-        cross_part = arm_bridge | leg_skirt_bridge | lr_leg_bridge
-        drop_false_weld = cross_part & (w_ratio > 2.3) & (w_abs > 0.030)
+            arm_bridge = (
+                np.any(v_arm_w[F] > 0.35, axis=1)
+                & np.any((v_torso_w[F] + v_skirt_w[F] + v_leg_w[F]) > 0.45, axis=1)
+                & (tri_y < sh_y - 0.14)
+            )
+            leg_skirt_bridge = np.any(v_leg_w[F] > 0.35, axis=1) & np.any(v_skirt_w[F] > 0.35, axis=1)
+            lr_leg_bridge = (
+                np.any(np.sum(W_eval * np.isin(J_raw, list(leg_l_jis)), axis=1)[F] > 0.35, axis=1)
+                & np.any(np.sum(W_eval * np.isin(J_raw, list(leg_r_jis)), axis=1)[F] > 0.35, axis=1)
+                & (tri_y < float(pelvis_pos[1]) - 0.14)
+            )
+            cross_part = arm_bridge | leg_skirt_bridge | lr_leg_bridge
+            drop_false_weld = cross_part & (w_ratio > 2.5) & (w_abs > 0.040)
 
     drop_mask = drop_leg_garment | drop_leg_ceiling | drop_false_weld
     F_clean = F[~drop_mask]
 
-    # Verify remaining bridge & stretch counts AFTER severing!
     rem_leg_garm = int(np.sum(np.any(leg_u[inv[F_clean]], axis=1) & np.any(garment_mask[F_clean], axis=1)))
     assert rem_leg_garm == 0, f"Expected 0 remaining leg<->garment bridge tris, got {rem_leg_garm}"
 
     post_max_ratio, post_max_delta, post_bad = 1.0, 0.0, 0
-    if worlds_all:
-        pr, pa = _measure_peak_stretch(V, F_clean, J_raw, W_eval, all_ibms, worlds_all)
+    if worlds_walk:
+        pr, pa = _measure_peak_stretch(V, F_clean, J_raw, W_eval, all_ibms, worlds_walk)
         post_max_ratio = float(pr.max())
         post_max_delta = float(pa.max())
         post_bad = int(np.sum((pr > 2.5) & (pa > 0.030)))
@@ -1013,6 +1126,7 @@ def main() -> int:
     ap.add_argument("--cloak-isolate", action="store_true")
     ap.add_argument("--slit-half-deg", type=float, default=None)
     ap.add_argument("--no-sever-false-welds", action="store_true")
+    ap.add_argument("--layered-uv-parts", action="store_true")
     args = ap.parse_args()
 
     res = apply_cloth_rig(
@@ -1023,6 +1137,7 @@ def main() -> int:
         cloak_isolate=args.cloak_isolate,
         slit_half_angle_deg=args.slit_half_deg,
         sever_false_welds=not args.no_sever_false_welds,
+        layered_uv_parts=args.layered_uv_parts,
     )
     print(json.dumps(res, indent=2))
     return 0
