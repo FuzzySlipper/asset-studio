@@ -345,7 +345,7 @@ func runSplat(args []string) error {
 	}
 
 	fs := flag.NewFlagSet("splat "+sub, flag.ExitOnError)
-	kind := fs.String("kind", "", "Filter by kind (normal|optional|check|fix)")
+	kind := fs.String("kind", "", "Filter by kind (normal|optional|check|fix|legacy)")
 	gpuHost := fs.String("gpu", "", "Target GPU/CPU host (den-m5|den-nimo|runpod-*|colab-*|gpu-lab)")
 	sizeName := fs.String("size", "", "Runtime size name for ship (e.g. 32k-face-share-cleaned)")
 	outDir := fs.String("out", "", "Optional output directory (e.g. for hybrid)")

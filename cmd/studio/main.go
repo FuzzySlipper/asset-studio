@@ -139,7 +139,7 @@ Commands:
   motion         Author range-limited motions on a Parahuman: describe, validate, bake, preview (--json)
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
   texture        View-space texture editing & non-destructive replayable edit stack (--json)
-  splat          Inspect bound 3DGS splat catalog, status, and repair tool plans (--json)
+  splat          Run & inspect the canonical Selective Hybrid splat pipeline, status, checks, and repair tools (--json)
   vdtm           Inspect .rvdtm v1 binary containers (--json)
   glb            Inspect binary glTF 2.0 (.glb) meshes, skins, and clips (--json)
   imgops         Native Go 2D image ops: cutout, tight-union sheet, montage, batch-expand

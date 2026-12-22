@@ -2,7 +2,7 @@ package splat
 
 import "sort"
 
-// ToolKind separates green-path pipeline steps from optional refinements, checks, and repair scripts.
+// ToolKind separates canonical green-path pipeline steps from optional refinements, checks, repair scripts, and retired legacy steps.
 type ToolKind string
 
 const (
@@ -10,6 +10,7 @@ const (
 	KindOptional ToolKind = "optional"
 	KindCheck    ToolKind = "check"
 	KindFix      ToolKind = "fix"
+	KindLegacy   ToolKind = "legacy"
 )
 
 // ToolSpec documents one splat pipeline step, check, or repair tool.
@@ -29,110 +30,72 @@ type ToolSpec struct {
 	Tools       []string `json:"tools,omitempty"`
 }
 
-// Catalog returns the complete ordered registry of normal splat steps, creature steps,
-// optional refinements, diagnostic checks, and the 15 repair/fix tools.
+// Catalog returns the complete ordered registry of canonical green-path Selective Hybrid steps,
+// non-humanoid creature steps, optional refinements, diagnostic checks, the 15 repair/fix tools,
+// and retired legacy bound-3DGS steps (kept callable for historical workspaces).
 func Catalog() []ToolSpec {
 	return []ToolSpec{
-		// --- Tier 1: Normal Humanoid Green-Path Steps ---
+		// --- Tier 1: Canonical Selective Hybrid Green Happy Path ---
 		{
-			ID: "init", Order: 1, Kind: KindNormal, Label: "Init Brief & Concepts",
-			AppliesTo: "all", Host: "local", StageMap: "concept",
-			Script:      "native:splat-init",
-			Summary:     "Create character stage folders and seed 00-brief/npc.json & prompts.",
-			ExampleArgs: "--walker",
+			ID: "meshy-hybrid", Order: 1, Kind: KindNormal, Label: "Selective Hybrid Pipeline (Green Path End-to-End)",
+			AppliesTo: "all", Host: "colab|local", StageMap: "splat-export",
+			Script:      "workers/py/gsplat_suite/hybrid/meshy_hybrid_pipeline.py",
+			Summary:     "Canonical green happy path: approved concept -> 4-view NB3 clay -> Meshy 50K scaffold -> 44-view L2 NB3 paint (#30343b RGBA cutout + 2K face gate) -> Colab T4 2K PBR + 3K BBSplat accents -> Parahuman 125-bone rig (animated) or 5-bone Idle + blinks (static/props).",
+			WhenToUse:   "Default production path for every bespoke character (animated humanoids & static/prop-bearing NPCs).",
+			ExampleArgs: "-- --project rusty-dagger --preset hair-and-hem --rig-mode parahuman --gpu T4",
 		},
 		{
-			ID: "keys", Order: 2, Kind: KindNormal, Label: "Cutouts & Keyframes",
-			AppliesTo: "all", Host: "local", StageMap: "reference",
-			Script:      "native:imgops-cutout",
-			Summary:     "Cut concept paintings from background via native Go flood cutout and prepare 1920px keyframes.",
-			ExampleArgs: "[--tolerance 9]",
-		},
-		{
-			ID: "clay", Order: 3, Kind: KindNormal, Label: "Clay Turnaround Views",
-			AppliesTo: "all", Host: "gpu-lab", StageMap: "reference",
+			ID: "clay", Order: 2, Kind: KindNormal, Label: "4-View Orthographic NB3 Clay",
+			AppliesTo: "all", Host: "local|gpu-lab", StageMap: "splat-prep",
 			Script:      "native:comfy-clay",
-			Summary:     "Edit keyframes into matte-grey clay reference views via native Go ComfyUI client.",
+			Summary:     "Generate 4 orthographic matte light-grey clay views (front/back/left/right, <=6% height spread) locked to the approved concept (A-pose for animated; in-pose w/ props for static clutter).",
 			ExampleArgs: "[--host gpu-lab:8188]",
 		},
 		{
-			ID: "mesh", Order: 4, Kind: KindNormal, Label: "Clay Proxy Mesh",
-			AppliesTo: "all", Host: "local", StageMap: "proxy-mesh",
+			ID: "mesh", Order: 3, Kind: KindNormal, Label: "Meshy 50K 4-View Scaffold (+ Walk/Run)",
+			AppliesTo: "all", Host: "local", StageMap: "splat-prep",
 			Script:      "native:meshy-multiview",
-			Summary:     "Reconstruct untextured 3D clay mesh (02-guide/wip/mesh-clay/model.glb) via native Go Meshy/Tripo client.",
-			ExampleArgs: "[--mesher meshy|tripo]",
+			Summary:     "Reconstruct untextured 50K clay scaffold (03-meshy/model.glb -> 02-guide/scaffold/scaffold.glb) via Meshy 4-view; also export Meshy Walk/Run GLBs for animated humanoids.",
+			ExampleArgs: "[--mesher meshy]",
 		},
 		{
-			ID: "rig", Order: 5, Kind: KindNormal, Label: "Scaffold Rig",
-			AppliesTo: "humanoid", Host: "local", StageMap: "rig",
-			Script:      "workers/py/gsplat/fit_rig.py",
-			Summary:     "Fit humanoid skeleton and skinning weights into 02-guide/scaffold/scaffold.glb.",
-			ExampleArgs: "[--rigger meshy|fit]",
+			ID: "paint-views", Order: 4, Kind: KindNormal, Label: "44-View L2 NB3 Paint, RGBA Cutout & 2K Face Gate",
+			AppliesTo: "all", Host: "local", StageMap: "splat-prep",
+			Script:      "workers/py/gsplat_suite/painted/painted_views.py",
+			Summary:     "Frame, render 44 clay cameras, 3D-project & paint 11 L2 grids, run border-seeded #30343b RGBA cutout against clay masks, split/stabilize (--no-face-tps if >18px), and verify local 2K Open3D face close-up before GPU.",
+			ExampleArgs: "frame|render|check-scaffold|project|paint|split|data CHAR_DIR",
 		},
 		{
-			ID: "mannequin", Order: 6, Kind: KindNormal, Label: "3D Mannequin & Framing",
-			AppliesTo: "humanoid", Host: "local", StageMap: "mannequin",
-			Script:      "native:parahuman-mannequin",
-			Summary:     "Build editable orbit/guide/mannequin.json via the warm Node compute worker.",
-			ExampleArgs: "[--preset mpfb-wayfarer]",
+			ID: "hybrid-bake", Order: 5, Kind: KindNormal, Label: "Colab T4 Selective Hybrid Bake (2K Body + 3K BBSplat)",
+			AppliesTo: "all", Host: "colab", StageMap: "splat-bake",
+			Script:      "workers/py/gsplat_suite/hosts/colab/run_humanoid_trial.sh",
+			Summary:     "Bake 2K PBR body (hair-and-hem) and train 3,072x16x16 direct BBSplat accents (5,000 steps on single Colab T4 with auto-stop credits guard; target halo_spill < 0.01).",
+			ExampleArgs: "--subject npc-NNN --gpu T4 --accent-cap 3072 --hybrid-steps 5000 --hybrid-only",
 		},
 		{
-			ID: "guide", Order: 7, Kind: KindNormal, Label: "Orbit Guide Videos",
-			AppliesTo: "all", Host: "local", StageMap: "orbit-guide",
-			Script:      "workers/py/blender/render_orbit.py",
-			Summary:     "Render calibrated shaded & depth orbit guides from mannequin or clay proxy mesh.",
-			ExampleArgs: "[--size 1920]",
-		},
-		{
-			ID: "clip", Order: 8, Kind: KindNormal, Label: "H3 REF2VA Orbit Clip",
-			AppliesTo: "all", Host: "gpu-lab", StageMap: "orbit-bank",
-			Script:      "native:comfy-orbit-clip",
-			Summary:     "Generate multi-view turnaround clip via ComfyUI and pack review video.",
-			ExampleArgs: "[--size 1920]",
-		},
-		{
-			ID: "bake", Order: 9, Kind: KindNormal, Label: "Orbit Cutouts, Cams & r1 Data",
-			AppliesTo: "all", Host: "halo|runpod|colab", StageMap: "splat-prep",
-			Script:      "workers/py/gsplat/loop_dataset.py",
-			Summary:     "Prepare cutouts, Solv3R camera solve, and r1-data views.json for 3DGS training.",
-			ExampleArgs: "--gpu den-nimo|den-m5",
-		},
-		{
-			ID: "bound", Order: 10, Kind: KindNormal, Label: "Bound 3DGS Bake & Distil",
-			AppliesTo: "humanoid", Host: "halo|runpod|colab", StageMap: "splat-bake",
-			Script:      "workers/py/gsplat/train_loop_splat.py",
-			Summary:     "Train bound 3DGS splat, distil runtime sizes (16k/32k), and clean strays.",
-			ExampleArgs: "--sizes 16000|32000",
-		},
-		{
-			ID: "walk", Order: 11, Kind: KindNormal, Label: "Walker Clips, Skirt & Tidy",
-			AppliesTo: "walker", Host: "halo|runpod|colab", StageMap: "splat-export",
-			Script:      "workers/py/gsplat/export_bound.py",
-			Summary:     "Apply skirt/cloth bones, retarget walk clips, and drop loose strays.",
-			ExampleArgs: "--sizes 16000",
-		},
-		{
-			ID: "preview", Order: 11, Kind: KindNormal, Label: "Static Idle & Look Preview",
-			AppliesTo: "static", Host: "halo|runpod|colab", StageMap: "splat-export",
-			Script:      "workers/py/gsplat/export_bound.py",
-			Summary:     "Render procedural idle & look preview clips for a static NPC.",
-			ExampleArgs: "--sizes 32000",
-		},
-		{
-			ID: "publish", Order: 12, Kind: KindNormal, Label: "Publish Playable Bundle",
+			ID: "parahuman-rig", Order: 6, Kind: KindNormal, Label: "Parahuman 125-Bone Hybrid Rig (Animated Green Path)",
 			AppliesTo: "humanoid", Host: "local", StageMap: "splat-export",
-			Script:  "workers/py/gsplat/export_bound.py",
-			Summary: "Assemble playable .vsplat/.spz bundle and publish proofs to Asset Workbench Feed.",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/parahuman_rig.py",
+			Summary:     "Transfer canonical 125-bone Parahuman skeleton (breast_l/r, h_glute_l/r, 30 fingers, surgical armpit separation, native mpfb-123 + Meshy-Walk/Run clips) onto 2K Selective Hybrid body + skinned 3K .bbbin cards.",
+			WhenToUse:   "Canonical rigging step for all animated humanoids after Selective Hybrid bake.",
+			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --donor-posed 06-parahuman-rig/parahuman_donor_styled.glb --donor-rest 06-parahuman-rig/parahuman_donor_rest.glb --clip-pack 06-parahuman-rig/parahuman_authored_clips.glb --meshy-clip Meshy-Walk=... --out-dir 07-bundle",
 		},
 		{
-			ID: "ship", Order: 13, Kind: KindNormal, Label: "Ship Engine GLB",
-			AppliesTo: "all", Host: "local", StageMap: "splat-export",
-			Script:      "workers/py/gsplat/bound_to_glb.py",
-			Summary:     "Promote approved runtime size to 09-game/bound/final and emit Engine GLB.",
-			ExampleArgs: "--size 16k-graft-tidy",
+			ID: "static-idle-rig", Order: 7, Kind: KindNormal, Label: "Static/Prop 5-Bone Idle + Blink Export (Clutter Green Path)",
+			AppliesTo: "static", Host: "local", StageMap: "splat-export",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/parahuman_rig.py",
+			Summary:     "Bind in-pose seated/gown/prop-bearing Selective Hybrid character to a lightweight 5-bone Standing-Idle rig with 12s irregular procedural eye blinks for Studio Hub live review & 3D defect polish.",
+			WhenToUse:   "Canonical export step for static, seated, floor-gown, or prop-bearing clutter NPCs sculpted in-pose.",
 		},
 
-		// --- Non-Humanoid Creature Route ---
+		// --- Tier 2: Non-Humanoid Creature Route (Direct 6K BBSplat) ---
+		{
+			ID: "direct-bbsplat", Order: 50, Kind: KindNormal, Label: "Direct Budgeted BBSplat (6,144x16x16 Creatures)",
+			AppliesTo: "creature", Host: "colab|halo", StageMap: "splat-bake",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/train.py",
+			Summary:     "Train 6,144x16x16 Direct Budgeted BBSplat directly on 40-view L2 dataset (7,000 steps) for non-humanoid creatures or unwelded legacy scaffolds.",
+			ExampleArgs: "--cap-max 6144 --tex-size 16 --steps 7000 --quad-bound 1.0 --clamp-rgb --bbox-crop --bilagrid --robust-loss spotless",
+		},
 		{
 			ID: "creature-rig", Order: 51, Kind: KindNormal, Label: "Creature Rig",
 			AppliesTo: "creature", Host: "local", StageMap: "rig",
@@ -165,66 +128,50 @@ func Catalog() []ToolSpec {
 			ExampleArgs: "SPLAT BINDING RIG TRANSFORM OUT --height 1.2",
 		},
 
-		// --- Optional Refinements ---
+		// --- Tier 3: Optional Refinements & Fallbacks ---
 		{
-			ID: "r1", Order: 101, Kind: KindOptional, Label: "Free Round-1 Fit",
+			ID: "rig-hybrid", Order: 101, Kind: KindOptional, Label: "Rig & Animate Selective Hybrid (Meshy 24-Bone Fallback)",
+			AppliesTo: "all", Host: "local", StageMap: "rig",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/rig_hybrid.py",
+			Summary:     "Optional fallback: transfer 24-bone Meshy skeleton and Idle/Walk/Run clips onto a 2K Selective Hybrid body + skinned .bbbin cards instead of the canonical 125-bone Parahuman skeleton.",
+			WhenToUse:   "Fallback only when keeping a Meshy 24-bone auto-rig instead of Parahuman 125-bone.",
+			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --rig-glb 06-rig/rigged-glb.glb --out-dir 07-bundle",
+		},
+		{
+			ID: "r1", Order: 102, Kind: KindOptional, Label: "Free Round-1 Fit (Creature/Legacy)",
 			AppliesTo: "all", Host: "halo|runpod|colab", StageMap: "splat-bake",
 			Script:    "workers/py/gsplat/train_loop_splat.py",
-			Summary:   "Train unconstrained round-1 splat fit (sharp donor for face/hand grafting, or creature body).",
-			WhenToUse: "After bake when grafting face/hands, or always for non-humanoid creatures.",
+			Summary:   "Train unconstrained round-1 splat fit (creature body or legacy face/hand donor).",
+			WhenToUse: "Non-humanoid creature route or legacy bound-3DGS workspaces.",
 		},
 		{
-			ID: "graft", Order: 102, Kind: KindOptional, Label: "Graft Free Face & Hands",
+			ID: "graft", Order: 103, Kind: KindOptional, Label: "Graft Free Face & Hands (Legacy)",
 			AppliesTo: "humanoid", Host: "local", StageMap: "splat-bake",
 			Script:    "workers/py/gsplat/graft_free.py",
-			Summary:   "Graft sharp free round-1 Gaussians onto face/hands of each runtime size.",
-			WhenToUse: "Use when clay proxy has mitten hands or thick hood that blurred in bound bake.",
+			Summary:   "Graft sharp free round-1 Gaussians onto face/hands of a legacy bound-3DGS runtime size.",
+			WhenToUse: "Legacy bound-3DGS route only (not needed in Selective Hybrid).",
 		},
 		{
-			ID: "hands", Order: 103, Kind: KindOptional, Label: "Re-Rest Open Hands",
+			ID: "hands", Order: 104, Kind: KindOptional, Label: "Re-Rest Open Hands (Legacy)",
 			AppliesTo: "walker", Host: "local", StageMap: "splat-bake",
 			Script:    "workers/py/gsplat/turn_hands.py",
-			Summary:   "Rotate palm-forward open hands along forearm axis before walk clips.",
-			WhenToUse: "Walkers with open palm-forward hands after graft and before walk.",
+			Summary:   "Rotate palm-forward open hands along forearm axis before legacy walk clips.",
+			WhenToUse: "Legacy bound-3DGS walkers only.",
 		},
 		{
-			ID: "csize", Order: 104, Kind: KindOptional, Label: "Distil Creature Runtime Size",
+			ID: "csize", Order: 105, Kind: KindOptional, Label: "Distil Creature Runtime Size",
 			AppliesTo: "creature", Host: "halo|runpod|colab", StageMap: "splat-export",
 			Script:    "workers/py/gsplat/creature_size.py",
 			Summary:   "Distil a 400k creature bake into a 32k runtime .vsplat + Engine GLB.",
-			WhenToUse: "Reduce runtime creature size from ~20 MB to ~1.7 MB.",
+			WhenToUse: "Legacy creature route (prefer direct-bbsplat 6,144x16x16).",
 		},
 		{
-			ID: "hybrid", Order: 105, Kind: KindOptional, Label: "Hybrid Base Mesh (Legacy)",
+			ID: "hybrid", Order: 106, Kind: KindOptional, Label: "Hybrid Base Mesh (Legacy)",
 			AppliesTo: "all", Host: "halo", StageMap: "splat-export",
 			Script:      "workers/py/gsplat_suite/hybrid/build_hybrid.sh",
-			Summary:     "Build skinned shadow-casting base mesh painted from training views (or scaffold) beneath shipped splats.",
-			WhenToUse:   "After ship whenever the shipped GLB changes (legacy bound-splat route).",
+			Summary:     "Build skinned shadow-casting base mesh beneath legacy shipped bound splats.",
+			WhenToUse:   "Legacy bound-3DGS route only (superseded by meshy-hybrid).",
 			ExampleArgs: "--out /path/to/hybrids --gpu den-m5 -- --tight",
-		},
-		{
-			ID: "meshy-hybrid", Order: 106, Kind: KindNormal, Label: "Meshy Selective Hybrid Pipeline (Canonical)",
-			AppliesTo: "all", Host: "colab|local", StageMap: "splat-export",
-			Script:      "workers/py/gsplat_suite/hybrid/meshy_hybrid_pipeline.py",
-			Summary:     "Canonical Selective Hybrid pipeline: approved concept -> 4-view NB3 clay -> Meshy 50K scaffold -> 40-view L2 NB3 paint -> 2K body + 3K BBSplat accents -> canonical 125-bone Parahuman rig (or optional 24-bone Meshy rig) -> live animated WebGL2 bundle.",
-			WhenToUse:   "Default production path for bespoke characters (humanoids, armored NPCs, and creatures).",
-			ExampleArgs: "-- --project rusty-dagger --preset hair-and-hem --rig-mode parahuman --gpu T4",
-		},
-		{
-			ID: "parahuman-rig", Order: 107, Kind: KindNormal, Label: "Parahuman 125-Bone Hybrid Rig (Canonical)",
-			AppliesTo: "humanoid", Host: "local", StageMap: "rig",
-			Script:      "workers/py/bbsplat/bbsplat_gsplat/parahuman_rig.py",
-			Summary:     "Transfer Asset Studio's canonical 125-bone Parahuman skeleton (breast_l/r, h_glute_l/r, 30 articulated fingers, twist & corrective helpers, native mpfb-123 clips, automatic surgical armpit separation) onto a 2K Selective Hybrid body GLB + skinned .bbbin accent cards.",
-			WhenToUse:   "Canonical humanoid rigging step after Selective Hybrid bake.",
-			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --donor-posed 06-parahuman-rig/parahuman_donor_styled.glb --donor-rest 06-parahuman-rig/parahuman_donor_rest.glb --clip-pack 06-parahuman-rig/parahuman_authored_clips.glb --out-dir 07-bundle",
-		},
-		{
-			ID: "rig-hybrid", Order: 108, Kind: KindOptional, Label: "Rig & Animate Selective Hybrid (Meshy 24-Bone)",
-			AppliesTo: "all", Host: "local", StageMap: "rig",
-			Script:      "workers/py/bbsplat/bbsplat_gsplat/rig_hybrid.py",
-			Summary:     "Transfer 24-bone Meshy skeleton, clean arm/skirt weights, and Idle/Walk/Run clips onto a 2K Selective Hybrid body GLB + skinned .bbbin accent cards.",
-			WhenToUse:   "Optional fallback when keeping a Meshy 24-bone auto-rig instead of the 125-bone Parahuman skeleton.",
-			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --rig-glb 06-rig/rigged-glb.glb --out-dir 07-bundle",
 		},
 
 		// --- Diagnostic Checks ---
@@ -374,6 +321,91 @@ func Catalog() []ToolSpec {
 			Script:    "workers/py/gsplat/garment_recolour.py",
 			Summary:   "Label one garment per Gaussian and recolour it in OKLCH with no rebake.",
 			WhenToUse: "Generate color variants of a cloak, blouse, or skirt without retraining.",
+		},
+
+		// --- Tier 6: Retired Legacy H3-Orbit / Bound-3DGS Steps (Superseded by Selective Hybrid Green Path) ---
+		{
+			ID: "init", Order: 401, Kind: KindLegacy, Label: "[Legacy] Init Brief & Concepts",
+			AppliesTo: "all", Host: "local", StageMap: "concept",
+			Script:      "native:splat-init",
+			Summary:     "Legacy bound-3DGS workspace init (superseded by meshy-hybrid).",
+			ExampleArgs: "--walker",
+		},
+		{
+			ID: "keys", Order: 402, Kind: KindLegacy, Label: "[Legacy] Cutouts & Keyframes",
+			AppliesTo: "all", Host: "local", StageMap: "reference",
+			Script:      "native:imgops-cutout",
+			Summary:     "Legacy 1920px keyframe cutout for H3 orbit clips (superseded by meshy-hybrid).",
+			ExampleArgs: "[--tolerance 9]",
+		},
+		{
+			ID: "rig", Order: 403, Kind: KindLegacy, Label: "[Legacy] Scaffold Rig (fit_rig)",
+			AppliesTo: "humanoid", Host: "local", StageMap: "rig",
+			Script:      "workers/py/gsplat/fit_rig.py",
+			Summary:     "Legacy scaffold rig fit (superseded by parahuman-rig 125-bone transfer).",
+			ExampleArgs: "[--rigger meshy|fit]",
+		},
+		{
+			ID: "mannequin", Order: 404, Kind: KindLegacy, Label: "[Legacy] 3D Mannequin & Framing",
+			AppliesTo: "humanoid", Host: "local", StageMap: "mannequin",
+			Script:      "native:parahuman-mannequin",
+			Summary:     "Legacy orbit-video mannequin guide (not used in meshy-hybrid).",
+			ExampleArgs: "[--preset mpfb-wayfarer]",
+		},
+		{
+			ID: "guide", Order: 405, Kind: KindLegacy, Label: "[Legacy] Orbit Guide Videos",
+			AppliesTo: "all", Host: "local", StageMap: "orbit-guide",
+			Script:      "workers/py/blender/render_orbit.py",
+			Summary:     "Legacy Blender shaded/depth orbit guide videos for H3 REF2VA (superseded by painted_views.py 44-view exact cameras).",
+			ExampleArgs: "[--size 1920]",
+		},
+		{
+			ID: "clip", Order: 406, Kind: KindLegacy, Label: "[Legacy] H3 REF2VA Orbit Clip",
+			AppliesTo: "all", Host: "gpu-lab", StageMap: "orbit-bank",
+			Script:      "native:comfy-orbit-clip",
+			Summary:     "Retired H3 REF2VA video orbit clip (superseded by 44-view L2 NB3 paint).",
+			ExampleArgs: "[--size 1920]",
+		},
+		{
+			ID: "bake", Order: 407, Kind: KindLegacy, Label: "[Legacy] Orbit Cutouts, Cams & r1 Data",
+			AppliesTo: "all", Host: "halo|runpod|colab", StageMap: "splat-prep",
+			Script:      "workers/py/gsplat/loop_dataset.py",
+			Summary:     "Legacy Solv3R camera solve for H3 video orbits (superseded by painted_views.py).",
+			ExampleArgs: "--gpu den-nimo|den-m5",
+		},
+		{
+			ID: "bound", Order: 408, Kind: KindLegacy, Label: "[Legacy] Bound 3DGS Bake & Distil",
+			AppliesTo: "humanoid", Host: "halo|runpod|colab", StageMap: "splat-bake",
+			Script:      "workers/py/gsplat/train_loop_splat.py",
+			Summary:     "Retired 400k bound 3DGS bake & 16k/32k distillation (superseded by Selective Hybrid 2K + 3K BBSplat).",
+			ExampleArgs: "--sizes 16000|32000",
+		},
+		{
+			ID: "walk", Order: 409, Kind: KindLegacy, Label: "[Legacy] Walker Clips, Skirt & Tidy",
+			AppliesTo: "walker", Host: "halo|runpod|colab", StageMap: "splat-export",
+			Script:      "workers/py/gsplat/export_bound.py",
+			Summary:     "Legacy bound-3DGS walker export (superseded by parahuman-rig).",
+			ExampleArgs: "--sizes 16000",
+		},
+		{
+			ID: "preview", Order: 410, Kind: KindLegacy, Label: "[Legacy] Static Idle & Look Preview",
+			AppliesTo: "static", Host: "halo|runpod|colab", StageMap: "splat-export",
+			Script:      "workers/py/gsplat/export_bound.py",
+			Summary:     "Legacy bound-3DGS static idle preview (superseded by static-idle-rig).",
+			ExampleArgs: "--sizes 32000",
+		},
+		{
+			ID: "publish", Order: 411, Kind: KindLegacy, Label: "[Legacy] Publish Playable Bundle",
+			AppliesTo: "humanoid", Host: "local", StageMap: "splat-export",
+			Script:  "workers/py/gsplat/export_bound.py",
+			Summary: "Legacy bound-3DGS playable publish (superseded by Selective Hybrid .bbsplat.json Hub review).",
+		},
+		{
+			ID: "ship", Order: 412, Kind: KindLegacy, Label: "[Legacy] Ship Bound-3DGS Engine GLB",
+			AppliesTo: "all", Host: "local", StageMap: "splat-export",
+			Script:      "workers/py/gsplat/bound_to_glb.py",
+			Summary:     "Legacy bound-3DGS ship command.",
+			ExampleArgs: "--size 16k-graft-tidy",
 		},
 	}
 }

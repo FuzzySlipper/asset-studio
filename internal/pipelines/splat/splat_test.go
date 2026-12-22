@@ -16,6 +16,14 @@ func TestSplatCatalogHasZeroSiblingDeps(t *testing.T) {
 	if len(fixes) != 15 {
 		t.Fatalf("expected 15 repair/fix tools, got %d", len(fixes))
 	}
+	normal := FilterByKind(KindNormal)
+	if len(normal) == 0 || normal[0].ID != "meshy-hybrid" {
+		t.Fatalf("expected canonical green path to start with meshy-hybrid, got %+v", normal)
+	}
+	legacy := FilterByKind(KindLegacy)
+	if len(legacy) < 10 {
+		t.Fatalf("expected retired bound-3DGS steps under KindLegacy, got %d", len(legacy))
+	}
 	for _, spec := range all {
 		if strings.Contains(spec.Script, "rusty-dagger:") || strings.Contains(spec.Script, "asset-pipeline:") || strings.Contains(spec.Script, "puppet-studio:") {
 			t.Fatalf("tool %q still references legacy sibling repo: %s", spec.ID, spec.Script)

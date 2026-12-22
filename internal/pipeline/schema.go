@@ -376,30 +376,39 @@ var CanonicalStages = []StageDef{
 		DependsOn: []string{"vdtm-pack"},
 	},
 
-	// --- Stage 4b: Character Bound 3DGS / BBSplat Finish ---
+	// --- Stage 4b: Canonical Selective Hybrid Character Splat Pipeline (Green Happy Path) ---
 	{
 		ID:        "splat-prep",
 		Order:     17,
-		Label:     "9b. Splat Prep",
+		Label:     "9b. Splat Prep (Green Path)",
 		Track:     TrackSplat,
-		Summary:   "Surface-seeded point/billboard init, cameras, and shell envelope from Stage 3 core",
+		Summary:   "4-view NB3 clay -> Meshy 50K scaffold -> 44-view L2 NB3 paint, #30343b RGBA cutout gate & local 2K face check",
 		DependsOn: []string{"vdtm-texture", "orbit-bank"},
+		Kernel:    "workers/py/gsplat_suite/painted/painted_views.py + workers/py/gsplat_suite/hybrid/meshy_hybrid_pipeline.py",
+		Doc:       "docs/pipelines/splat-prep.md",
+		KeyFlags:  []string{"--project", "--preset hair-and-hem", "--recondition", "--stabilize", "--no-face-tps"},
 	},
 	{
 		ID:        "splat-bake",
 		Order:     18,
-		Label:     "10b. Splat Bake",
+		Label:     "10b. Selective Hybrid Bake (Green Path)",
 		Track:     TrackSplat,
-		Summary:   "Bound 3DGS / BBSplat GPU training (splat.npz / .bbbin + runtime distillation)",
+		Summary:   "2K PBR body bake + Colab T4 3,072x16x16 direct-trained BBSplat accents (or 6,144x16x16 Direct BBSplat for creatures)",
 		DependsOn: []string{"splat-prep"},
+		Kernel:    "workers/py/bbsplat/bbsplat_gsplat/body_mesh_bake.py + workers/py/gsplat_suite/hosts/colab/run_humanoid_trial.sh",
+		Doc:       "docs/pipelines/splat-bake.md",
+		KeyFlags:  []string{"--preset hair-and-hem", "--tex-size 2048", "--gpu T4", "--accent-cap 3072", "--hybrid-steps 5000", "--hybrid-only"},
 	},
 	{
 		ID:        "splat-export",
 		Order:     19,
-		Label:     "11b. Splat Export",
+		Label:     "11b. Hybrid Rig & Export (Green Path)",
 		Track:     TrackSplat,
-		Summary:   "Bound animation clips, playable .vsplat/.spz/.bbbin bundle, and Hybrid Engine GLB",
+		Summary:   "Canonical 125-bone Parahuman rig (+ Meshy-Walk/Run) or Static 5-bone Idle + blinks -> Hub review & 3D defect local polish",
 		DependsOn: []string{"splat-bake"},
+		Kernel:    "workers/py/bbsplat/bbsplat_gsplat/parahuman_rig.py",
+		Doc:       "docs/pipelines/splat-export.md",
+		KeyFlags:  []string{"--rig-mode parahuman|static-idle", "--meshy-clip", "--clip-pack"},
 	},
 
 	// --- Stage 4c: Character Directional 2D Sprite Track ---

@@ -31,9 +31,10 @@ type RunOptions struct {
 	ExtraArgs []string
 }
 
-// NoGPULabSteps lists bound splat stages that MUST NEVER run on gpu-lab (ComfyUI-only on 5090).
+// NoGPULabSteps lists splat training stages that MUST NEVER run on gpu-lab (ComfyUI-only on 5090).
 var NoGPULabSteps = map[string]bool{
-	"bake": true, "r1": true, "bound": true, "walk": true, "preview": true, "csize": true, "meshy-hybrid": true,
+	"bake": true, "r1": true, "bound": true, "walk": true, "preview": true, "csize": true,
+	"meshy-hybrid": true, "hybrid-bake": true, "direct-bbsplat": true,
 }
 
 // StaticNPCSteps lists green-path and optional steps orchestrated by `workers/py/gsplat_suite/static-npc/static-npc`.

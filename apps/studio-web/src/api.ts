@@ -604,7 +604,7 @@ export interface PipelineManifest {
 export interface SplatToolSpec {
   id: string;
   order: number;
-  kind: 'normal' | 'optional' | 'check' | 'fix';
+  kind: 'normal' | 'optional' | 'check' | 'fix' | 'legacy';
   label: string;
   applies_to: string;
   host: string;

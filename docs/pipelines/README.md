@@ -20,6 +20,12 @@ studio pipeline note vdtm-texture "Wired --landmark-anchor SAM 3.1 TPS warp (-15
 
 ## Available Playbooks
 
+### Canonical Character Splat Pipeline (Green Happy Path)
+- [splat-prep.md](splat-prep.md) — **Green Path Part 1:** Approved concept fetch, A-pose (animated) vs in-pose (static/props), 4-view NB3 clay (`<= 6%` spread), Meshy 50K scaffold, 44-view L2 3D-projected NB3 paint, mandatory `#30343b` RGBA cutout gate, and 2-second local 2K body face check.
+- [splat-bake.md](splat-bake.md) — **Green Path Part 2:** Selective Hybrid (`2K` PBR 50K body + `3,072×16×16` direct-trained BBSplat accents on Colab T4, zero halo) plus Route 2 (`6,144×16×16` Direct BBSplat for creatures).
+- [splat-export.md](splat-export.md) — **Green Path Part 3:** Canonical 125-bone Parahuman rig transfer (`Standing-Idle`, `Walk`, `Wave`, `Jump`, `Meshy-Walk`, `Meshy-Run`) or Static/Prop 5-bone Idle + 12s procedural blinks, live `1920×1080` Chrome QA, and 3D Mark Defect 2-second local polish loop.
+
+### Parametric, VDTM, Cloth, Motion & Sprite Playbooks
 - [vdtm-texture.md](vdtm-texture.md) — Stage 3 canonical-UV baking, SAM 3.1 + Parahuman TPS landmark anchoring, face-paint transfer, layer-isolated SeeThrough airbrush, and Stage 3+ splat reconciliation.
 - [orbit-bank.md](orbit-bank.md) — Stage 2 multi-view orbit turnaround (24-view 6-step H3 vs 4-view QMA), bare base-body generation, and proven Qwen 2.1 i2i ComfyUI wiring.
 - [face-landmarks.md](face-landmarks.md) — Optional SAM 3.1 masks of eyes, brows, nose, mouth and ears per turnaround view (`--crop`, `--threshold`); `vdtm-texture` anchors the face with them automatically.

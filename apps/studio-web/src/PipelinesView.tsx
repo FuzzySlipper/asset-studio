@@ -164,7 +164,7 @@ export function PipelinesView({
 
   // Splat tools + Live SSE jobs
   const [splatTools, setSplatTools] = useState<SplatToolSpec[]>([]);
-  const [splatFilter, setSplatFilter] = useState<'normal' | 'optional' | 'check' | 'fix'>('normal');
+  const [splatFilter, setSplatFilter] = useState<'normal' | 'optional' | 'check' | 'fix' | 'legacy'>('normal');
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [activeJobId, setActiveJobId] = useState<string>('');
   const [showLog, setShowLog] = useState<boolean>(false);
@@ -1288,20 +1288,27 @@ export function PipelinesView({
                 </div>
               )}
 
-              {/* Bound 3DGS Splat Toolbox (shown for splat/hybrid assets or via toggle) */}
+              {/* Canonical Selective Hybrid Splat Toolbox (shown for splat/hybrid assets or via toggle) */}
               {(isSplatAsset || jobs.length > 0) && (
                 <div class="as-panel">
                   <div class="as-row-head">
-                    <h3 style="margin:0;font-size:13px">Bound 3DGS Splat Catalog &amp; 15 Repair Tools</h3>
+                    <div>
+                      <h3 style="margin:0;font-size:13px">Selective Hybrid Splat Pipeline (Canonical Green Path)</h3>
+                      <div class="as-muted" style="font-size:11px;margin-top:2px">
+                        <strong>Animated:</strong> A-pose → 4-view NB3 clay → Meshy 50K (+Walk/Run) → 44-view L2 paint (#30343b RGBA cutout + 2K face gate) → Colab T4 2K+3K Hybrid → 125-bone Parahuman rig ·{' '}
+                        <strong>Static/Props:</strong> in-pose w/ props → 5-bone Idle + 12s blinks ·{' '}
+                        <strong>Polish:</strong> Mark Defect pins → 2s local surface patch
+                      </div>
+                    </div>
                     <div class="as-btn-row">
-                      {(['normal', 'optional', 'check', 'fix'] as const).map((k) => (
+                      {(['normal', 'optional', 'check', 'fix', 'legacy'] as const).map((k) => (
                         <button
                           key={k}
                           type="button"
                           class={`as-pill-btn ${splatFilter === k ? 'active' : ''}`}
                           onClick={() => setSplatFilter(k)}
                         >
-                          {k} ({splatTools.filter((t) => t.kind === k).length})
+                          {k === 'normal' ? 'green path' : k} ({splatTools.filter((t) => t.kind === k).length})
                         </button>
                       ))}
                     </div>
@@ -1310,7 +1317,10 @@ export function PipelinesView({
                     {visibleSplatTools.map((t) => (
                       <div key={t.id} class="as-list-row">
                         <div>
-                          <strong>{t.id}</strong> <span class="as-pill as-pill-gold">{t.applies_to}</span>{' '}
+                          <strong>{t.id}</strong>{' '}
+                          {t.kind === 'normal' && <span class="as-pill" style="background:rgba(46,160,67,0.18);color:#56d364;border-color:rgba(46,160,67,0.45)">green path</span>}{' '}
+                          {t.kind === 'legacy' && <span class="as-pill as-pill-muted">legacy</span>}{' '}
+                          <span class="as-pill as-pill-gold">{t.applies_to}</span>{' '}
                           <span class="as-muted">[{t.host}]</span> — {t.summary}
                         </div>
                         <button
