@@ -22,6 +22,8 @@ import (
 const fpsFramingGuidance = `Before placing a first-person weapon:
   - Compose the picture, not a person. The weapon is the subject, larger than life, lower right, turned in and cropped by the frame edge.
   - Hide the arm below the edge. Long guns hide the trigger hand too; only the support hand may show.
+  - A held gun points vaguely ahead with its muzzle 10-15 degrees low, never at the crosshair. The hit is a raycast. Only aimed-down-sights poses line up.
+  - Hide the support hand under the gun until only fingers show.
   - A strike is a flourish: sweep through the view and out. The hit is a raycast, so never aim the weapon at the crosshair and hold it there.
   - After any change run "studio motion critique" and give its prompt to a fresh subagent. Do not tell it what changed.
   Guide: docs/motion/fps-authoring.md ("What makes a first-person view work")

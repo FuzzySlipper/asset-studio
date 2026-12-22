@@ -47,6 +47,13 @@ const MAX_TRIGGER_HAND_PCT = 1;
 const MIN_PISTOL_HAND_PCT = 0.2;
 /** A melee weapon this close to vertical on screen reads as an inventory icon. */
 const MIN_READY_LEAN_DEG = 10;
+/**
+ * A held gun whose barrel runs this close to the view direction points at the crosshair. Shots are raycasts from
+ * the view's centre, so nothing needs that, and it turns the gun into a needle running to the middle of the frame.
+ */
+const MIN_HIP_OFF_AXIS_DEG = 7;
+/** More visible support hand than this (percent of viewport) on a longarm and the hand competes with the gun. */
+const MAX_SUPPORT_HAND_PCT = 2.5;
 /** The strike may not shrink the weapon below this share of its ready size. */
 const MIN_STRIKE_SIZE = 0.8;
 /** A swing should carry the weapon across at least this much of the frame. */
@@ -76,6 +83,8 @@ export interface FpsFramingSnapshot {
   weaponLeanDeg: number | null;
   /** Weapon tip in normalized device coordinates, when an aim frame is known. */
   tipNdc?: [number, number];
+  /** Angle between the barrel and the view direction, when an aim frame is known. */
+  barrelOffAxisDeg?: number;
   /** Something covers the middle of the frame. */
   centreCovered: boolean;
 }
@@ -121,7 +130,7 @@ export function measureFpsFraming(
   root: Object3D,
   eye: Vector3,
   config: FpsCameraConfig,
-  options: { weaponObject?: Object3D; tip?: Vector3; time?: number } = {},
+  options: { weaponObject?: Object3D; tip?: Vector3; barrel?: Vector3; time?: number } = {},
 ): FpsFramingSnapshot {
   root.updateMatrixWorld(true);
   const { forward, up, right } = fpsCameraBasis(config);
@@ -303,6 +312,7 @@ export function measureFpsFraming(
     weaponSharePct: foreground ? Math.round((counts[0]! / foreground) * 100) : 0,
     weaponLeanDeg: lean,
     ...(tipNdc ? { tipNdc } : {}),
+    ...(options.barrel ? { barrelOffAxisDeg: Math.round((options.barrel.angleTo(forward) * 1800) / Math.PI) / 10 } : {}),
     centreCovered,
   };
 }
@@ -369,6 +379,17 @@ export function judgeFpsFraming(
         `the trigger hand is in view (${ready.coveragePct.handR}% of the frame). Shipped long guns crop it below the frame: bring the gun back and down until the receiver meets the lower right edge`,
       );
     }
+  }
+
+  if (family !== 'melee' && ready.barrelOffAxisDeg !== undefined && ready.barrelOffAxisDeg < MIN_HIP_OFF_AXIS_DEG) {
+    notes.push(
+      `the barrel points at the crosshair (${ready.barrelOffAxisDeg}° off the view direction). The shot is a raycast, so the gun only needs to point vaguely ahead: drop the muzzle 10-15° (aim ${family === 'pistol' ? '[-6, -10]' : '[3, -13]'}) so its side shows. Only aimed-down-sights clips line up with the centre`,
+    );
+  }
+  if (box && family === 'longarm' && ready.coveragePct.handL > MAX_SUPPORT_HAND_PCT) {
+    notes.push(
+      `the support hand takes ${ready.coveragePct.handL}% of the frame. Tuck it under the gun and back toward the trigger guard until only fingers show at the bottom edge`,
+    );
   }
 
   const summary: FpsViewFraming = { family, ready, nearestReference: nearest, notes };

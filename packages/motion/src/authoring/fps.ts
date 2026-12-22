@@ -3302,6 +3302,11 @@ function summarizeMeshCoverage(snaps: FpsMeshCoverageSnapshot[]): FpsMeshCoverag
   };
 }
 
+/** Aimed-down-sights clips, the only ones whose gun belongs on the crosshair. */
+const isSightsClip = (name: string) => /(?:^|[_\s-])(?:ads|aim(?:ed|ing)?)(?:[_\s-]|$)|aim.?down/i.test(name);
+/** A held gun may point loosely ahead, up to this far from the view direction. */
+const MAX_HIP_OFF_AXIS_DEG = 35;
+
 function appendAlignmentIssues(
   issues: FpsClearanceIssue[],
   frameCount: number,
@@ -3310,20 +3315,34 @@ function appendAlignmentIssues(
   meshCoverage: FpsMeshCoverageSummary | undefined,
   thresholds: FpsAlignmentThresholds | undefined,
   enforceErrors: boolean,
-  family?: FpsWeaponFamily,
+  family: FpsWeaponFamily | undefined,
+  clipName: string,
 ): boolean {
   let hasAlignmentError = false;
   // A blade is not a barrel: melee has no aim or roll to line up with the crosshair.
   const isMelee = family === 'melee';
+  // Nor does a gun at the hip: the shot is a raycast, so only aimed-down-sights clips line up with the crosshair.
+  const onSights = isSightsClip(clipName);
   const maxYaw = thresholds?.maxAimYawDeg ?? 12;
   const maxPitch = thresholds?.maxAimPitchDeg ?? 12;
   const maxErr = thresholds?.maxAimErrorDeg ?? 15;
   const maxRoll = thresholds?.maxRollDeg ?? 22;
   const maxCov = thresholds?.maxScreenCoveragePct ?? 38;
-  const checkOcc = isMelee ? isAimCheckedClip : (thresholds?.checkCrosshairOcclusion ?? isAimCheckedClip);
+  // On the sights the gun covers the middle on purpose.
+  const checkOcc = onSights ? false : isMelee ? isAimCheckedClip : (thresholds?.checkCrosshairOcclusion ?? isAimCheckedClip);
 
   if (weaponAim && isAimCheckedClip && !isMelee) {
-    if (Math.abs(weaponAim.meanAimYawDeg) > maxYaw) {
+    const offAxis = Math.hypot(weaponAim.meanAimYawDeg, weaponAim.meanAimPitchDeg);
+    if (!onSights && offAxis > MAX_HIP_OFF_AXIS_DEG) {
+      issues.push({
+        severity: 'warning',
+        part: 'weapon_aim',
+        time: 0,
+        distanceM: 0,
+        message: `weapon points ${r1Num(offAxis)}° away from the view direction (a held gun points vaguely ahead, within ${MAX_HIP_OFF_AXIS_DEG}°)`,
+      });
+    }
+    if (onSights && Math.abs(weaponAim.meanAimYawDeg) > maxYaw) {
       const severe = Math.abs(weaponAim.meanAimYawDeg) > maxYaw * 1.75;
       const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
       if (sev === 'error') hasAlignmentError = true;
@@ -3335,7 +3354,7 @@ function appendAlignmentIssues(
         message: `weapon aim yaw is ${weaponAim.meanAimYawDeg > 0 ? '+' : ''}${weaponAim.meanAimYawDeg}° off crosshair (limit ±${maxYaw}°)`,
       });
     }
-    if (Math.abs(weaponAim.meanAimPitchDeg) > maxPitch) {
+    if (onSights && Math.abs(weaponAim.meanAimPitchDeg) > maxPitch) {
       const severe = Math.abs(weaponAim.meanAimPitchDeg) > maxPitch * 1.75;
       const sev: 'error' | 'warning' = enforceErrors && severe ? 'error' : 'warning';
       if (sev === 'error') hasAlignmentError = true;
@@ -3347,7 +3366,7 @@ function appendAlignmentIssues(
         message: `weapon aim pitch is ${weaponAim.meanAimPitchDeg > 0 ? '+' : ''}${weaponAim.meanAimPitchDeg}° off horizon (limit ±${maxPitch}°)`,
       });
     }
-    if (weaponAim.meanAimErrorDeg > maxErr && Math.abs(weaponAim.meanAimYawDeg) <= maxYaw && Math.abs(weaponAim.meanAimPitchDeg) <= maxPitch) {
+    if (onSights && weaponAim.meanAimErrorDeg > maxErr && Math.abs(weaponAim.meanAimYawDeg) <= maxYaw && Math.abs(weaponAim.meanAimPitchDeg) <= maxPitch) {
       issues.push({
         severity: 'warning',
         part: 'weapon_aim',
@@ -3424,7 +3443,7 @@ class FramingRecorder {
     clipName: string,
     private readonly strikeTime: number | undefined,
   ) {
-    if (/(?:^|[_\s-])ads(?:[_\s-]|$)|aim.?down/i.test(clipName)) this.family = undefined;
+    if (isSightsClip(clipName)) this.family = undefined;
     this.thrust = /thrust|stab|lunge|poke/i.test(clipName);
     this.every = Math.max(1, Math.ceil(frames / MAX_FRAMING_SAMPLES));
   }
@@ -3432,7 +3451,8 @@ class FramingRecorder {
   record(i: number, t: number, root: Object3D | undefined, weapon: Object3D | undefined, eye: Vector3, cam: FpsCameraConfig, aim?: WeaponAimFrame): void {
     if (!this.family || !root || !weapon || (i % this.every !== 0 && i !== this.frames - 1)) return;
     const tip = aim ? weapon.localToWorld(new Vector3(...aim.muzzle)) : undefined;
-    this.snaps.push(measureFpsFraming(root, eye, cam, { weaponObject: weapon, tip, time: t }));
+    const barrel = aim ? new Vector3(...aim.axis).transformDirection(weapon.matrixWorld) : undefined;
+    this.snaps.push(measureFpsFraming(root, eye, cam, { weaponObject: weapon, tip, barrel, time: t }));
   }
 
   finish(issues: FpsClearanceIssue[]): FpsViewFraming | undefined {
@@ -3488,7 +3508,7 @@ export function validateFpsMotion(
   const compiled = compileMotion(spec, rig);
   const times = compiled.errors.length ? [0] : frameTimes(compiled);
   const proxWarnM = options.proximityWarnM ?? 0.25;
-  const isIdleOrReady = spec.loop === true || /idle|ready|aim|guard|walk/i.test(spec.name || '');
+  const isIdleOrReady = spec.loop === true || /idle|ready|aim|guard|walk/i.test(spec.name || '') || isSightsClip(spec.name ?? '');
   const checkCrosshair =
     options.checkCrosshairObstruction ??
     options.alignment?.checkCrosshairOcclusion ??
@@ -3692,6 +3712,7 @@ export function validateFpsMotion(
     options.alignment,
     enforceAlignmentErrors,
     family,
+    spec.name ?? '',
   );
   const viewFraming = framing.finish(issues);
 
@@ -3812,7 +3833,7 @@ export function validateGlbFpsMotion(
   const eye = resolveFpsEyePositionFromBase(baseEye, cam);
 
   const labelName = options.clipName ?? clip?.name ?? '';
-  const isIdleOrReady = options.loop === true || !labelName || /idle|ready|aim|guard|walk/i.test(labelName);
+  const isIdleOrReady = options.loop === true || !labelName || /idle|ready|aim|guard|walk/i.test(labelName) || isSightsClip(labelName);
   const coneDeg = options.alignment?.crosshairConeDeg ?? 4.5;
   const aimDistanceM = options.alignment?.aimDistanceM ?? 50;
 
@@ -3984,6 +4005,7 @@ export function validateGlbFpsMotion(
     options.alignment,
     true,
     family,
+    labelName,
   );
   const viewFraming = framing.finish(issues);
 

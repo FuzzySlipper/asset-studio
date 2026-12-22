@@ -115,9 +115,10 @@ export interface WeaponIkKey {
   pos?: [number, number, number];
   /**
    * Where the weapon aim axis (barrel/blade) points:
-   * - `'crosshair'`: aim directly at the center crosshair convergence point
    * - `[yawDeg, pitchDeg]` or `[yawDeg, pitchDeg, rollDeg]`: angles relative to camera forward
-   *   (`+yaw` = right, `+pitch` = up, `+roll` = clockwise)
+   *   (`+yaw` = right, `+pitch` = up, `+roll` = clockwise). Use this for anything held at the hip, muzzle low:
+   *   `[3, -13]` for a long gun. Shots are raycasts, so the gun only has to point vaguely ahead.
+   * - `'crosshair'`: aim directly at the center crosshair convergence point. For aimed-down-sights poses only.
    */
   aim?: 'crosshair' | [number, number] | [number, number, number];
   /** Weapon roll around its aim axis in degrees (`0` = upright). */
@@ -1054,7 +1055,7 @@ export function evaluateWeaponIkAt(compiled: CompiledMotion, t: number): Partial
       const aimMode: 'crosshair' | 'angles' =
         k0.aimMode === 'angles' || k1.aimMode === 'angles'
           ? 'angles'
-          : k0.aimMode ?? k1.aimMode ?? existing?.aimMode ?? 'crosshair';
+          : k0.aimMode ?? k1.aimMode ?? existing?.aimMode ?? 'angles';
       const aimAngles = lerpVec2(k0.aimAngles, k1.aimAngles, existing?.aimAngles ?? [0, 0]);
       const rollDeg = lerpNum(k0.rollDeg, k1.rollDeg, existing?.rollDeg ?? 0);
       const leadWith = k0.leadWith ?? ch.defaultLeadWith ?? existing?.leadWith;

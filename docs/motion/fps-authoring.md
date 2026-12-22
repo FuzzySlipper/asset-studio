@@ -20,9 +20,11 @@ Read this before placing anything. Most bad first-person work comes from one mis
 
 **5. A strike is a flourish, not a collision.** The hit is a raycast from the crosshair, decided by gameplay. Nothing needs the blade to reach the target, unlike third-person systems. The animation sells the act: a short pull back, a fast sweep **across and out of the view**, an unhurried return. Passing through the crosshair for a frame or two is good; aiming the point at it and holding it there is weak, because the weapon foreshortens to a dot just when it should be biggest. Leaving the frame for a moment on the follow-through is fine. Dark Messiah of Might and Magic is the reference here: exaggerated, mostly cheated swings, with a hit volume that has nothing to do with the mesh.
 
-**6. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in.
+**6. A held gun points vaguely ahead, not at the crosshair.** The shot is a raycast from the middle of the view, so the barrel has nothing to line up with. Aiming it at the crosshair is the most common mistake here, because it feels correct, and it spoils the picture: the gun becomes a needle running to the centre of the screen, with its side hidden and its muzzle over the target. In DOOM (2016) the rifle's edges converge at about (.58, .68) of the frame, some 9° right of the crosshair and 12° below it. The muzzle hangs low and right, the player sees the gun's flank, and all that shows of the support hand is fingers at the bottom edge. Drop the muzzle 10-15° and don't fuss over the exact angle. Only aimed-down-sights poses belong on the crosshair.
 
-**7. A closed hand.** Fingers wrap the handle and the thumb closes over them. If the rig has no finger bones, close the hand in the mesh. A blade stands up out of the fist; it does not run along the forearm.
+**7. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in.
+
+**8. A closed hand.** Fingers wrap the handle and the thumb closes over them. If the rig has no finger bones, close the hand in the mesh. A blade stands up out of the fist; it does not run along the forearm.
 
 ### Where shipped games put the weapon
 
@@ -31,7 +33,7 @@ Boxes are viewport fractions from the top left, measured from ready poses ([Firs
 | Setup | x | y | What to notice |
 |---|---|---|---|
 | CS2 rifle | .55-1 | .52-1 | receiver cropped, trigger hand hidden |
-| DOOM rifle | .55-1 | .40-1 | bulk of the gun lower right |
+| DOOM rifle | .55-1 | .40-1 | bulk of the gun lower right, muzzle at (.62, .62), barrel pointing well below the crosshair |
 | DUSK shotgun | .44-.58 | .69-1 | centred, barrel only |
 | DUSK sword | .75-.94 | 0-1 | blade leaves the top edge, no hand |
 | AMID EVIL axe | .61-1 | 0-1 | head runs off the top and right, no hand |
@@ -57,8 +59,8 @@ Preview aimed poses with a second context file that has the aimed `fovDeg`.
 
 | Family | `pos` | `aim` | Why |
 |---|---|---|---|
-| Long gun | `[42, -41, 0.25]` | crosshair | grip below the frame, fore-end still within the support arm's reach |
-| Pistol | `[28, -25, 0.42]` | crosshair | knuckles at the bottom edge |
+| Long gun | `[48, -38, 0.32]` | `[3, -13]` | grip below the frame, flank showing, muzzle low |
+| Pistol | `[32, -30, 0.36]` | `[-6, -10]` | knuckles at the bottom edge, muzzle low |
 | Melee | `[37, -29, 0.4]` | `[-6, 62]` | leaning in, edge towards the target |
 
 ### What the checks measure
@@ -71,6 +73,8 @@ Preview aimed poses with a second context file that has the aimed `fovDeg`.
 | arms outweigh the weapon | weapon under 50% of the visible foreground |
 | trigger hand in view | over 1% of the frame, long guns |
 | no hand or wrist in view | under 0.2% of the frame, pistols |
+| points at the crosshair | barrel within 7° of the view direction, guns held at the hip |
+| support hand too big | over 2.5% of the frame, long guns |
 | reads as an icon | melee within 10 degrees of vertical |
 | shrinks at the strike | under 80% of its ready size |
 | barely swings | crosses under 45% of the frame (thrusts exempt) |
@@ -103,8 +107,8 @@ Define your game's exact FPS camera, character rig, default weapon, and alignmen
     "fpsOffset": [0, 0, 0]
   },
   "alignment": {
-    "maxAimYawDeg": 10,
-    "maxAimPitchDeg": 10,
+    "maxAimYawDeg": 3,
+    "maxAimPitchDeg": 3,
     "maxRollDeg": 18,
     "maxScreenCoveragePct": 38,
     "checkCrosshairOcclusion": true
@@ -392,7 +396,7 @@ Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer. Thi
 
 ### `WeaponIkKey` Field Guide
 - **`pos: [bearingRightDeg, bearingUpDeg, reachM]`**: weapon origin in FPS camera spherical coordinates (`+right`, `+up`, metres from camera eye). In `mode: "add"`, these are additive deltas layered on top of the shared `anchor` pose.
-- **`aim`**: `"crosshair"` (auto-converges muzzle at center reticle) OR `[yawDeg, pitchDeg]` / `[yawDeg, pitchDeg, rollDeg]` relative to camera forward.
+- **`aim`**: `[yawDeg, pitchDeg]` / `[yawDeg, pitchDeg, rollDeg]` relative to camera forward. Hold a gun loosely ahead with the muzzle low, `[3, -13]` for a long gun. `"crosshair"` converges the muzzle on the reticle and is for aimed-down-sights poses only.
 - **`leadWith: "cuttingEdge" | "backEdge" | "tip" | "muzzle"`**:
   - Use `"cuttingEdge"` on **all melee ready poses and slashes/chops**! It aligns `weaponRig.parts.cuttingEdge.dir` directly toward `edgeDir` (camera-space `[right, up, forward]`, defaulting to `[0, 0, 1]` camera forward) — guaranteeing slashes never hit with the flat of a sword or back of an axe.
   - Use `"backEdge"` for intentional blunt poll/spine bashes.
@@ -537,7 +541,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** look at the `--proof` close-ups of every solved grip. A fit score only says that fingers touch something.
 - **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
 - **DON'T** kick an aimed gun straight back. It is already under the eye, so a few centimetres push its lock through the camera's near plane, and pieces of it hang in the air for a frame or two. Let the muzzle rise instead, and check that no triangle crosses the near plane inside the view on any frame of the hold or the shot. This only shows in a preview whose `eyeAnchorM` is right in depth: 6 cm too far back hid it on eleven guns.
-- **DO** hold a long gun close, and never lengthen an arm to reach it. Put the support hand just ahead of the trigger guard or on the magazine, further back than a real shooter would, on the near side where it shows, with the stock behind the camera. Perspective shortens the barrel so much that a hand halfway along it looks as if it's at the muzzle. The forearm then rises from the bottom edge and only a short piece of it is seen, as in Counter-Strike 2. In tales-doom a hand 55 cm ahead of the eye needed forearms stretched to 3.2 times their length, which smeared their paint and looked like rubber. At 35 to 40 cm the real arm reached, but still looked over-extended to a blind critic. At 22 to 28 cm only the hand and cuff show.
+- **DO** hold a long gun close, and never lengthen an arm to reach it. Put the support hand just ahead of the trigger guard, further back than a real shooter would and tucked under the gun so only fingers show, with the stock behind the camera. Perspective shortens the barrel so much that a hand halfway along it looks as if it's at the muzzle. The forearm then rises from the bottom edge and only a short piece of it is seen, as in Counter-Strike 2. In tales-doom a hand 55 cm ahead of the eye needed forearms stretched to 3.2 times their length, which smeared their paint and looked like rubber. At 35 to 40 cm the real arm reached, but still looked over-extended to a blind critic. At 22 to 28 cm only the hand and cuff show.
 - **DO** seat the body low enough under the camera that shoulders and the support elbow are out of view, and turn the torso as little as the reach allows. Keep the upper arm in an arms-only model, without shoulder pads, so a throw or punch shows an elbow and not a cut end. A forearm wider than its hand can be slimmed by about a fifth.
 - **DO** key the free arm of a throw or kick so its near end always leaves the frame, and get it out of view quickly afterwards. A forearm that hangs in the view with no elbow or upper arm behind it looks severed. Keep the elbow well bent at the release of a throw (about 95 degrees); a nearly straight arm crossing the view looks stretched even at its real length. Let the support hand go of a long gun for a kick, or it hides the boot.
 - **DO** give every action the player can take a clip, including bare fists and gadgets. Otherwise the game falls back to another action's clip, such as a rifle's recoil on a health injector.
@@ -546,6 +550,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** end a shot on the hold it started from. A few centimetres of solver drift throws an aimed gun across the view.
 - **DON'T** place the weapon where a real person would hold it, or lift a long gun until its trigger shows.
 - **DON'T** aim a strike at the crosshair. Sweep through it.
+- **DON'T** aim a held gun at the crosshair either. The raycast does the aiming.
 - **DON'T** leave a weapon at its true size because that is its size.
 - **DON'T** hardcode hand-tuned per-weapon bone Euler hacks in game code when `weapon-rig/1` `parts` solves the root orientation cleanly.
 - **DON'T** bake weapon recoil shake into the character's head bone — emit `cameraImpulses` and let the game camera drive recoil kick.

@@ -22,6 +22,13 @@ import {
 import { buildEdgeLeadingSwingKeys } from './fps.js';
 import type { Side } from './types.js';
 
+/**
+ * Where a gun held at the hip points, `[yaw, pitch]` in degrees from the view direction. Not at the crosshair: the
+ * shot is a raycast, and a barrel that runs to the centre of the view shows its end instead of its side.
+ */
+export const FPS_LONGARM_READY_AIM: readonly [number, number] = [3, -13];
+export const FPS_PISTOL_READY_AIM: readonly [number, number] = [-6, -10];
+
 export type FpsStarterArchetype = 'rifle' | 'shotgun' | 'pistol' | 'melee';
 
 export type FpsStarterTemplateId =
@@ -192,8 +199,8 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [42, -41, 0.25],
-          aim: 'crosshair',
+          pos: [48, -38, 0.32],
+          aim: [...FPS_LONGARM_READY_AIM],
           rollDeg: 0,
           elbowDrop: 0.55,
           lockOffHand: true,
@@ -222,8 +229,8 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [42, -41, 0.25],
-          aim: 'crosshair',
+          pos: [48, -38, 0.32],
+          aim: [...FPS_LONGARM_READY_AIM],
           rollDeg: 0,
           elbowDrop: 0.58,
           lockOffHand: true,
@@ -249,8 +256,8 @@ export const FPS_STARTER_ANCHORS: Record<FpsStarterArchetype, { id: string; pose
       },
       weaponIk: {
         R: {
-          pos: [28, -25, 0.42],
-          aim: 'crosshair',
+          pos: [32, -30, 0.36],
+          aim: [...FPS_PISTOL_READY_AIM],
           rollDeg: 0,
           elbowDrop: 0.55,
         },
@@ -294,7 +301,7 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     anchorId: 'fps_rifle_ready',
     duration: 2.4,
     loop: true,
-    description: 'Crosshair-aligned rifle/carbine idle with loop-exact figure-8 breathing sway.',
+    description: 'Rifle/carbine idle, pointing loosely ahead, low and right, with loop-exact figure-8 breathing sway.',
   },
   {
     id: 'fps_rifle_walk',
@@ -321,7 +328,7 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     anchorId: 'fps_rifle_ready',
     duration: 1.85,
     loop: false,
-    description: 'Cant-left tactical reload: mag drop, fresh mag insert, bolt slap, and spring return to crosshair.',
+    description: 'Cant-left tactical reload: mag drop, fresh mag insert, bolt slap, and spring return to the ready pose.',
   },
   {
     id: 'fps_rifle_equip',
@@ -330,7 +337,7 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     anchorId: 'fps_rifle_ready',
     duration: 0.55,
     loop: false,
-    description: 'Snappy low-carry raise into crosshair-aligned ready pose with backOut settle.',
+    description: 'Snappy low-carry raise into the ready pose with backOut settle.',
   },
   {
     id: 'fps_shotgun_idle',
@@ -357,7 +364,7 @@ export const FPS_STARTER_TEMPLATES: readonly FpsStarterTemplateMeta[] = [
     anchorId: 'fps_pistol_ready',
     duration: 2.2,
     loop: true,
-    description: 'Compact pistol ready idle aimed cleanly at crosshair with light breathing drift.',
+    description: 'Compact pistol ready idle, pointing loosely ahead, with light breathing drift.',
   },
   {
     id: 'fps_pistol_fire',

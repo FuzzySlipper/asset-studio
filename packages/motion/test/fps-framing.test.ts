@@ -12,6 +12,7 @@ import {
 } from 'three';
 import {
   buildEdgeLeadingSwingKeys,
+  buildFpsStarterPack,
   buildFpsStarterTemplate,
   defaultFpsCameraConfig,
   FPS_FRAMING_REFERENCES,
@@ -75,6 +76,26 @@ describe('first-person framing', () => {
       expect(view.nearestReference, ref.id).toMatchObject({ id: ref.id, overlap: 1 });
       expect(view.notes.join(), ref.id).not.toMatch(/spans only/);
     }
+  });
+
+  it('wants a held gun to point vaguely ahead, not at the crosshair', () => {
+    expect(notesFor('longarm', { barrelOffAxisDeg: 1.4 })).toMatch(/points at the crosshair/);
+    expect(notesFor('pistol', { barrelOffAxisDeg: 3 })).toMatch(/points at the crosshair/);
+    expect(notesFor('longarm', { barrelOffAxisDeg: 13 })).not.toMatch(/crosshair/);
+    expect(notesFor('melee', { barrelOffAxisDeg: 1 })).not.toMatch(/points at the crosshair/);
+    const { root, weapon } = scene();
+    const barrel = new Vector3(0, -Math.sin(0.2), Math.cos(0.2));
+    expect(measureFpsFraming(root, new Vector3(), camera, { weaponObject: weapon, barrel }).barrelOffAxisDeg).toBeCloseTo(11.5, 1);
+    for (const anchor of ['rifle', 'shotgun', 'pistol']) {
+      const ik = buildFpsStarterPack('all', { inlineAnchor: true }).anchors.find((a) => a.id === `fps_${anchor}_ready`)!.pose.weaponIk!.R!;
+      expect(Math.hypot(...(ik.aim as [number, number])), anchor).toBeGreaterThan(7);
+    }
+  });
+
+  it('wants only fingers of the support hand on a long gun', () => {
+    const over = { coveragePct: { weapon: 15, handR: 0, handL: 5, arm: 1 } };
+    expect(notesFor('longarm', over)).toMatch(/support hand/);
+    expect(notesFor('pistol', over)).not.toMatch(/support hand/);
   });
 
   it('names the usual ways a hold goes wrong', () => {

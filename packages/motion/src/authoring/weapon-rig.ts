@@ -267,11 +267,14 @@ export interface WeaponMetadataSpec {
 // ---- `asset-studio.fps-context/1` --------------------------------------------------------------
 
 export interface FpsAlignmentThresholds {
-  /** Max allowed idle/ready barrel yaw deviation from crosshair in degrees (default 12). */
+  /**
+   * Aimed-down-sights clips only: max barrel yaw from the crosshair in degrees (default 12). A gun held at the hip
+   * points loosely ahead and is never measured against the crosshair.
+   */
   maxAimYawDeg?: number;
-  /** Max allowed idle/ready barrel pitch deviation from horizon/crosshair in degrees (default 12). */
+  /** Aimed-down-sights clips only: max barrel pitch from the crosshair in degrees (default 12). */
   maxAimPitchDeg?: number;
-  /** Max allowed combined angular error from crosshair aim ray in degrees (default 15). */
+  /** Aimed-down-sights clips only: max combined angle from the crosshair ray in degrees (default 15). */
   maxAimErrorDeg?: number;
   /** Max allowed idle/ready weapon roll from upright in degrees (default 22). */
   maxRollDeg?: number;

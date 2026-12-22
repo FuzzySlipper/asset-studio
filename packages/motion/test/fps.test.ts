@@ -372,7 +372,7 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       expect(peakFrame!.values['R.wrist.bend']).toBeCloseTo(18, 1);
     });
 
-    it('inherits shared motion-pose/1 anchor and solves 6-DOF weaponIk aimed cleanly at the crosshair', () => {
+    it('inherits shared motion-pose/1 anchor and solves 6-DOF weaponIk aimed at the crosshair when asked to', () => {
       const readyAnchor: MotionPoseSpec = {
         schema: MOTION_POSE_SCHEMA,
         rig: 'parahuman-mpfb-123-v1',
@@ -452,7 +452,7 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       }
     }, 20_000);
 
-    it('compiles all 12 FPS starter templates cleanly and solves rifle/shotgun/pistol templates on crosshair', () => {
+    it('compiles all 12 FPS starter templates cleanly and solves rifle/shotgun/pistol templates', () => {
       const pack = buildFpsStarterPack('all', { inlineAnchor: true });
       expect(pack.anchors.length).toBe(4);
       expect(pack.specs.length).toBe(12);
@@ -621,10 +621,20 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
         eyeAnchorRest: eye,
         mountedPropObject: rifleBad,
         weaponAimFrame: aimFrame,
-        clipName: 'FPS_Idle',
+        clipName: 'FPS_Rifle_Ads',
       });
       expect(repBad.ok).toBe(false);
       expect(repBad.issues.some((i) => i.part === 'weapon_aim')).toBe(true);
+
+      // At the hip the same direction is nobody's business: the shot is a raycast from the view's centre.
+      const repHip = validateGlbFpsMotion(rootBad, undefined, {
+        camera: cam,
+        eyeAnchorRest: eye,
+        mountedPropObject: rifleBad,
+        weaponAimFrame: aimFrame,
+        clipName: 'FPS_Idle',
+      });
+      expect(repHip.issues.some((i) => i.part === 'weapon_aim')).toBe(false);
     });
 
     describe('Piece 3: expressive eases, exact 30fps bake sampling, anchor poses & 6-DOF weaponIk', () => {
