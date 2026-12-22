@@ -494,8 +494,11 @@ def fit_gnm_to_concept(
     gender: str = "neutral",
     cloth_margin: float | None = None,
     target_height_m: float | None = None,
+    side_image_path: Path | None = None,
+    side_facing: str = "left",
+    ortho: bool = False,
     steps_stage1: int = 120,
-    steps_stage2: int = 200,
+    steps_stage2: int = 220,
 ) -> dict:
     t0 = time.perf_counter()
     device = model.device
@@ -510,6 +513,24 @@ def fit_gnm_to_concept(
     slice_xmax = torch.from_numpy(tgt["slice_xmax"]).to(device)
     slice_w = torch.from_numpy(tgt["slice_w"]).to(device)
 
+    side_tensors = None
+    if side_image_path is not None:
+        smask, _ = extract_concept_mask(side_image_path)
+        stgt = prepare_silhouette_targets(smask, garment_slack=garment_slack, cloth_margin=cloth_margin)
+        side_tensors = {
+            "dist_out": torch.from_numpy(stgt["dist_out"]).to(device)[None, None, :, :],
+            "contour_xy": torch.from_numpy(stgt["contour_xy"]).to(device),
+            "contour_w": torch.from_numpy(stgt["contour_w"]).to(device),
+            "slice_ys": torch.from_numpy(stgt["slice_ys"]).to(device),
+            "slice_xmin": torch.from_numpy(stgt["slice_xmin"]).to(device),
+            "slice_xmax": torch.from_numpy(stgt["slice_xmax"]).to(device),
+            "slice_w": torch.from_numpy(stgt["slice_w"]).to(device),
+            "res": float(stgt["res"]),
+            "y_bot_256": float(stgt["y_bot_256"]),
+            "x_ctr_256": float(stgt["x_ctr_256"]),
+            "h_256": float(stgt["h_256"]),
+        }
+
     res = float(tgt["res"])
     y_bot_256 = float(tgt["y_bot_256"])
     x_ctr_256 = float(tgt["x_ctr_256"])
@@ -519,30 +540,33 @@ def fit_gnm_to_concept(
     z_skel_init = torch.zeros(61, device=device)
     z_body_init = torch.zeros(100, device=device)
     if gender == "male":
-        z_skel_init[1] = 1.1   # broad masculine shoulder frame
-        z_body_init[1] = -1.8  # flat masculine chest, narrow male hips
+        z_skel_init[1] = 1.2
+        z_body_init[1] = -2.0
     elif gender == "female":
-        z_skel_init[1] = -0.5  # slender feminine shoulder frame
-        z_skel_init[4] = 0.6   # feminine pelvis width
-        z_body_init[1] = 1.4   # feminine chest & hip balance
+        z_skel_init[1] = -0.5
+        z_skel_init[4] = 0.6
+        z_body_init[1] = 1.5
 
     z_skel = z_skel_init.clone().detach().requires_grad_(True)
-    delta_skel = torch.zeros(61, device=device, requires_grad=False)  # keep zero for clean human proportions
+    delta_skel = torch.zeros(61, device=device, requires_grad=False)
     z_body = z_body_init.clone().detach().requires_grad_(True)
     z_face = torch.zeros(100, device=device, requires_grad=True)
     z_hand = torch.zeros(8, device=device, requires_grad=True)
 
-    # Progressive PCA prior weights: macro modes (0..12) free to sculpt build; high-index modes regularized tighter
-    skel_reg = (1.0 + 0.14 * torch.arange(61, dtype=torch.float32, device=device))
-    body_reg = (1.0 + 0.10 * torch.arange(100, dtype=torch.float32, device=device))
-    face_reg = (1.0 + 0.12 * torch.arange(100, dtype=torch.float32, device=device))
+    # Progressive PCA prior weights: macro modes (0..15) stay free to express true builds,
+    # while high-order micro modes (16..99) are heavily regularized so silhouette noise never creates mutant bulges!
+    idx_s = torch.arange(61, dtype=torch.float32, device=device)
+    idx_b = torch.arange(100, dtype=torch.float32, device=device)
+    idx_f = torch.arange(100, dtype=torch.float32, device=device)
+    skel_reg = torch.where(idx_s < 12, 1.0 + 0.15 * idx_s, 4.0 + 0.65 * idx_s)
+    body_reg = torch.where(idx_b < 14, 1.0 + 0.12 * idx_b, 5.0 + 0.80 * idx_b)
+    face_reg = 2.0 + 0.25 * idx_f
 
-    # Bounded standing pose parameters so A-pose arms relax naturally beside torso without clipping thighs
-    pose_params = torch.tensor(
-        [0.0, 0.48, 0.04, 0.10, 0.02, 0.0, 1.0],
+    # Pose params: [yaw, arm_drop, arm_fwd, elbow_b, leg_sp, front_x_off, scale, side_z_off]
+    pose_init = torch.tensor(
+        [0.0, 0.0 if side_image_path else 0.42, 0.0, 0.08, 0.0, 0.0, 1.0, 0.0],
         dtype=torch.float32,
         device=device,
-        requires_grad=True,
     )
 
     ji = model.joint_idx
@@ -553,11 +577,11 @@ def fit_gnm_to_concept(
 
     def build_rotations(pp: torch.Tensor) -> torch.Tensor:
         rot = torch.zeros((64, 3), dtype=pp.dtype, device=pp.device)
-        yaw = torch.clamp(pp[0], -0.34, 0.34)
-        arm_drop = torch.clamp(pp[1], 0.12, 0.68)  # natural standing hang without ever penetrating pelvis/thighs
-        arm_fwd = torch.clamp(pp[2], -0.18, 0.22)
-        elbow_b = torch.clamp(pp[3], 0.0, 0.32)
-        leg_sp = torch.clamp(pp[4], -0.10, 0.14)
+        yaw = torch.tensor(0.0, device=pp.device) if side_image_path is not None else torch.clamp(pp[0], -0.34, 0.34)
+        arm_drop = torch.clamp(pp[1], -0.45, 0.68)
+        arm_fwd = torch.clamp(pp[2], -0.55, 0.35)
+        elbow_b = torch.clamp(pp[3], 0.0, 0.65)
+        leg_sp = torch.clamp(pp[4], -0.22, 0.22)
 
         rot[j_hips, 1] = yaw
         rot[j_larm, 2] = -arm_drop
@@ -577,12 +601,118 @@ def fit_gnm_to_concept(
         y_max = V[:, 1].max()
         h = torch.clamp(y_max - y_min, min=0.5)
         x_off = torch.clamp(pp[5], -0.08, 0.08)
-        y_scale = torch.clamp(pp[6], 0.94, 1.06)
-        z_rel = V[:, 2] - V[:, 2].mean()
-        persp = 1.0 / (1.0 - 0.10 * z_rel)
-        xn = (V[:, 0] * persp) / h * y_scale + x_off
+        y_scale = torch.tensor(1.0, device=pp.device) if ortho else torch.clamp(pp[6], 0.94, 1.06)
+        if ortho:
+            xn = (V[:, 0] / h) * y_scale + x_off
+        else:
+            z_rel = V[:, 2] - V[:, 2].mean()
+            persp = 1.0 / (1.0 - 0.10 * z_rel)
+            xn = (V[:, 0] * persp) / h * y_scale + x_off
         yn = (V[:, 1] - y_min) / h * y_scale
         return xn, yn, h
+
+    # Stage 0a: Coarse grid search over (arm_drop, leg_sp) on Front, then (arm_fwd, elbow_b) on Side!
+    with torch.no_grad():
+        init_ident = model.make_identity(z_skel, delta_skel, z_body, z_face, z_hand)
+        best_score = 1e9
+        best_ad, best_ls = float(pose_init[1].item()), 0.0
+        for ad in [-0.20, -0.05, 0.05, 0.18, 0.35, 0.52, 0.65]:
+            for ls in [-0.08, 0.0, 0.08]:
+                cand = pose_init.clone()
+                cand[1] = ad
+                cand[4] = ls
+                Vc, _, Nc = model.forward_lbs(init_ident, build_rotations(cand), fit_subset=True)
+                xnc, ync, _ = project_norm(Vc, cand)
+                rim = Nc[:, 2].abs() < 0.72
+                pts = torch.stack([xnc[rim], ync[rim]], dim=-1)
+                d2 = torch.cdist(contour_xy, pts, p=2.0).pow(2)
+                c2m = (d2.min(dim=1).values * contour_w).sum() / (contour_w.sum() + 1e-6)
+                m2c = d2.min(dim=0).values.mean()
+                sc = float((c2m + 0.45 * m2c).item())
+                if sc < best_score:
+                    best_score = sc
+                    best_ad, best_ls = ad, ls
+        pose_init[1] = best_ad
+        pose_init[4] = best_ls
+
+        if side_tensors is not None:
+            z_sign = -1.0 if side_facing == "left" else 1.0
+            best_s = 1e9
+            best_af, best_eb = 0.0, 0.08
+            for af in [-0.45, -0.25, -0.10, 0.0, 0.15]:
+                for eb in [0.0, 0.20, 0.42]:
+                    cand = pose_init.clone()
+                    cand[2] = af
+                    cand[3] = eb
+                    Vc, _, Nc = model.forward_lbs(init_ident, build_rotations(cand), fit_subset=True)
+                    _, ync, hc = project_norm(Vc, cand)
+                    znc = z_sign * (Vc[:, 2] - Vc[:, 2].mean()) / hc
+                    rim = Nc[:, 0].abs() < 0.72
+                    pts = torch.stack([znc[rim], ync[rim]], dim=-1)
+                    d2 = torch.cdist(side_tensors["contour_xy"], pts, p=2.0).pow(2)
+                    c2m = (d2.min(dim=1).values * side_tensors["contour_w"]).sum() / (side_tensors["contour_w"].sum() + 1e-6)
+                    m2c = d2.min(dim=0).values.mean()
+                    sc = float((c2m + 0.45 * m2c).item())
+                    if sc < best_s:
+                        best_s = sc
+                        best_af, best_eb = af, eb
+            pose_init[2] = best_af
+            pose_init[3] = best_eb
+
+    pose_params = pose_init.clone().detach().requires_grad_(True)
+    pose_anchor_ad = best_ad
+
+    def view_silhouette_loss(
+        u_proj: torch.Tensor,
+        v_proj: torch.Tensor,
+        n_view_z: torch.Tensor,
+        d_out_img: torch.Tensor,
+        c_xy: torch.Tensor,
+        c_w: torch.Tensor,
+        s_ys: torch.Tensor,
+        s_xmin: torch.Tensor,
+        s_xmax: torch.Tensor,
+        s_w: torch.Tensor,
+        v_res: float,
+        v_ybot: float,
+        v_xctr: float,
+        v_h256: float,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        px = v_xctr + u_proj * v_h256
+        py = v_ybot - v_proj * v_h256
+        gx = (px / (v_res - 1.0)) * 2.0 - 1.0
+        gy = (py / (v_res - 1.0)) * 2.0 - 1.0
+        grid = torch.stack([gx, gy], dim=-1)[None, None, :, :]
+        d_out = F.grid_sample(d_out_img, grid, mode="bilinear", padding_mode="border", align_corners=True).view(-1)
+        l_out = (d_out * d_out).mean() * 28.0
+
+        # Bidirectional rim-to-contour Chamfer: snaps BOTH outer silhouette AND inner waist/thigh/arm contours!
+        rim_mask = n_view_z.abs() < 0.68
+        if rim_mask.sum() < 200:
+            rim_mask = torch.ones_like(rim_mask)
+        pts_rim = torch.stack([u_proj[rim_mask], v_proj[rim_mask]], dim=-1)
+        d2 = torch.cdist(c_xy, pts_rim, p=2.0).pow(2)
+        min_c2m = d2.min(dim=1).values
+        min_m2c = d2.min(dim=0).values
+        l_cnt = (
+            (min_c2m * c_w).sum() / (c_w.sum() + 1e-6) * 44.0
+            + min_m2c.mean() * 14.0
+        )
+
+        band_half = 0.020
+        temp = 75.0
+        dy = (v_proj[None, :] - s_ys[:, None]).abs()
+        in_band = dy < band_half
+        large_neg = torch.full_like(dy, -1e4)
+        u_exp = u_proj[None, :].expand_as(dy)
+        pred_umax = torch.logsumexp(torch.where(in_band, u_exp, large_neg) * temp, dim=1) / temp
+        pred_umin = -torch.logsumexp(torch.where(in_band, -u_exp, large_neg) * temp, dim=1) / temp
+        eff_w = s_w * in_band.any(dim=1).float()
+        if eff_w.sum() > 1e-4:
+            l_prof = (((pred_umin - s_xmin).pow(2) + (pred_umax - s_xmax).pow(2)) * eff_w).sum() / (eff_w.sum() + 1e-6) * 12.0
+        else:
+            l_prof = torch.tensor(0.0, device=device)
+        return l_out, l_cnt, l_prof
 
     def compute_loss(stage: int) -> tuple[torch.Tensor, dict]:
         identity = model.make_identity(z_skel, delta_skel, z_body, z_face, z_hand)
@@ -590,48 +720,28 @@ def fit_gnm_to_concept(
         V, _, N = model.forward_lbs(identity, rot, fit_subset=True)
         xn, yn, h_m = project_norm(V, pose_params)
 
-        # 1. Forward inside-silhouette loss via differentiable grid_sample on dist_out
-        px = x_ctr_256 + xn * h_256
-        py = y_bot_256 - yn * h_256
-        gx = (px / (res - 1.0)) * 2.0 - 1.0
-        gy = (py / (res - 1.0)) * 2.0 - 1.0
-        grid = torch.stack([gx, gy], dim=-1)[None, None, :, :]
-        d_out = F.grid_sample(dist_out_t, grid, mode="bilinear", padding_mode="border", align_corners=True)
-        d_out = d_out.view(-1)
-        loss_out = (d_out * d_out).mean() * 44.0
+        loss_out, loss_contour, loss_prof = view_silhouette_loss(
+            xn, yn, N[:, 2], dist_out_t, contour_xy, contour_w,
+            slice_ys, slice_xmin, slice_xmax, slice_w, res, y_bot_256, x_ctr_256, h_256,
+        )
 
-        # 2. Reverse contour attraction
-        rim_mask = N[:, 2].abs() < 0.72
-        if rim_mask.sum() < 200:
-            rim_mask = torch.ones_like(rim_mask)
-        pts_rim = torch.stack([xn[rim_mask], yn[rim_mask]], dim=-1)
-        d2 = torch.cdist(contour_xy, pts_rim, p=2.0).pow(2)
-        min_d2 = d2.min(dim=1).values
-        loss_contour = (min_d2 * contour_w).sum() / (contour_w.sum() + 1e-6) * 26.0
+        # Optional Side Profile View (camera at +X looking toward -X sees +Z nose pointing LEFT; -X sees RIGHT)
+        loss_side = torch.tensor(0.0, device=device)
+        if side_tensors is not None:
+            z_off = torch.clamp(pose_params[7], -0.10, 0.10)
+            z_sign = -1.0 if side_facing == "left" else 1.0
+            zn = (z_sign * (V[:, 2] - V[:, 2].mean()) / h_m) + z_off
+            s_out, s_cnt, s_prof = view_silhouette_loss(
+                zn, yn, N[:, 0],
+                side_tensors["dist_out"], side_tensors["contour_xy"], side_tensors["contour_w"],
+                side_tensors["slice_ys"], side_tensors["slice_xmin"], side_tensors["slice_xmax"], side_tensors["slice_w"],
+                side_tensors["res"], side_tensors["y_bot_256"], side_tensors["x_ctr_256"], side_tensors["h_256"],
+            )
+            loss_side = (s_out + s_cnt + s_prof) * 0.90
 
-        # 3. Horizontal width-profile matching across 48 vertical slices
-        loss_prof = torch.tensor(0.0, device=device)
-        band_half = 0.022
-        temp = 65.0
-        dy = (yn[None, :] - slice_ys[:, None]).abs()
-        in_band = dy < band_half
-        large_neg = torch.full_like(dy, -1e4)
-        x_exp = xn[None, :].expand_as(dy)
-        x_for_max = torch.where(in_band, x_exp, large_neg)
-        x_for_min = torch.where(in_band, -x_exp, large_neg)
-        pred_xmax = torch.logsumexp(x_for_max * temp, dim=1) / temp
-        pred_xmin = -torch.logsumexp(x_for_min * temp, dim=1) / temp
-        has_verts = in_band.any(dim=1).float()
-        eff_w = slice_w * has_verts
-        if eff_w.sum() > 1e-4:
-            err_l = (pred_xmin - slice_xmin).pow(2)
-            err_r = (pred_xmax - slice_xmax).pow(2)
-            loss_prof = ((err_l + err_r) * eff_w).sum() / (eff_w.sum() + 1e-6) * 16.0
-
-        # 4. Anatomical gender prior (prevents wide male aprons/tunics from turning into female busts/hips!)
+        # Anatomical gender prior
         loss_gender = torch.tensor(0.0, device=device)
         if gender == "male":
-            # Enforce flat masculine chest (body_001 <= -1.2) and prevent pear-shaped female pelvis/thigh bias
             loss_gender = (
                 F.relu(z_body[1] + 1.2).pow(2) * 0.25
                 + F.relu(z_body[4] - 0.3).pow(2) * 0.10
@@ -644,49 +754,70 @@ def fit_gnm_to_concept(
                 + F.relu(z_skel[1] - 0.5).pow(2) * 0.06
             )
 
-        # 5. Progressive Gaussian PCA prior (keeps 3D body smooth & anatomically plausible from all 360°)
-        prior_w = 0.022 if stage == 1 else 0.016
+        # Keep arm_drop anchored near coarse pose solution so arms never sneak into torso
+        loss_pose_reg = 0.04 * (pose_params[1] - pose_anchor_ad).pow(2)
+
+        # Lighter PCA prior on macro modes when 2 views constrain X & Z, strong damping on micro modes!
+        base_prior = 0.0055 if side_tensors is not None else 0.014
+        prior_w = base_prior * (1.4 if stage == 1 else 1.0)
         loss_prior = (
-            prior_w * ((z_skel.pow(2) * skel_reg).mean() * 1.1)
-            + prior_w * ((z_body.pow(2) * body_reg).mean() * 1.2)
-            + prior_w * ((z_face.pow(2) * face_reg).mean() * 2.2)
+            prior_w * ((z_skel.pow(2) * skel_reg).mean() * 0.9)
+            + prior_w * ((z_body.pow(2) * body_reg).mean() * 1.1)
+            + prior_w * ((z_face.pow(2) * face_reg).mean() * 2.0)
             + prior_w * (z_hand.pow(2).mean() * 1.6)
             + 0.025 * (pose_params[6] - 1.0).pow(2)
             + 0.020 * pose_params[5].pow(2)
+            + loss_pose_reg
         )
 
         loss_h = torch.tensor(0.0, device=device)
         if target_height_m is not None:
             loss_h = ((h_m - target_height_m) ** 2) * 10.0
 
-        total = loss_out + loss_contour + loss_prof + loss_gender + loss_prior + loss_h
+        total = loss_out + loss_contour + loss_prof + loss_side + loss_gender + loss_prior + loss_h
         stats = {
             "total": float(total.item()),
             "out": float(loss_out.item()),
             "contour": float(loss_contour.item()),
             "prof": float(loss_prof.item()),
+            "side": float(loss_side.item()),
             "gender": float(loss_gender.item()),
             "prior": float(loss_prior.item()),
             "height_m": float(h_m.item()),
         }
         return total, stats
 
+    # Stage 0b: Pose-only alignment (45 steps) before unlocking body identity!
+    opt0 = torch.optim.Adam([pose_params], lr=0.025)
+    for step in range(45):
+        opt0.zero_grad()
+        loss, _ = compute_loss(stage=0)
+        loss.backward()
+        opt0.step()
+
     # Stage 1: Pose + Correlated Skeletal Proportions + Macro Body Build
-    opt1 = torch.optim.Adam([pose_params, z_skel, z_body], lr=0.045)
+    opt1 = torch.optim.Adam(
+        [
+            {"params": [z_skel, z_body], "lr": 0.055},
+            {"params": [pose_params], "lr": 0.015},
+        ]
+    )
     for step in range(steps_stage1):
         opt1.zero_grad()
         loss, _ = compute_loss(stage=1)
         loss.backward()
         opt1.step()
         with torch.no_grad():
-            z_skel.clamp_(-2.6, 2.6)
-            z_body.clamp_(-2.8, 2.8)
+            z_skel[:12].clamp_(-3.3, 3.3)
+            z_skel[12:].clamp_(-1.4, 1.4)
+            z_body[:14].clamp_(-3.5, 3.5)
+            z_body[14:].clamp_(-1.2, 1.2)
 
     # Stage 2: Fine 352-dim Latent Refinement
     opt2 = torch.optim.Adam(
         [
-            {"params": [z_skel, z_body], "lr": 0.020},
-            {"params": [z_face, z_hand], "lr": 0.015},
+            {"params": [z_skel, z_body], "lr": 0.024},
+            {"params": [z_face, z_hand], "lr": 0.012},
             {"params": [pose_params], "lr": 0.010},
         ]
     )
@@ -699,10 +830,12 @@ def fit_gnm_to_concept(
         opt2.step()
         sched.step()
         with torch.no_grad():
-            z_skel.clamp_(-2.8, 2.8)
-            z_body.clamp_(-3.0, 3.0)
-            z_face.clamp_(-2.2, 2.2)
-            z_hand.clamp_(-2.2, 2.2)
+            z_skel[:12].clamp_(-3.5, 3.5)
+            z_skel[12:].clamp_(-1.4, 1.4)
+            z_body[:14].clamp_(-3.6, 3.6)
+            z_body[14:].clamp_(-1.2, 1.2)
+            z_face.clamp_(-1.8, 1.8)
+            z_hand.clamp_(-1.8, 1.8)
 
     # Evaluate final full-resolution 37,105-vert meshes (A-pose + Posed)
     with torch.no_grad():
@@ -769,7 +902,10 @@ def fit_gnm_to_concept(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fit Apache-2.0 GNM Body v4.0 directly to concept art.")
-    ap.add_argument("--image", required=True, help="Concept art image path (front or turnaround)")
+    ap.add_argument("--image", required=True, help="Front concept art / turnaround image path")
+    ap.add_argument("--side-image", default=None, help="Optional side-profile turnaround image path")
+    ap.add_argument("--side-facing", choices=["left", "right"], default="left", help="Which way the nose faces in --side-image")
+    ap.add_argument("--ortho", action="store_true", help="Use orthographic projection (for orthographic turnarounds)")
     ap.add_argument("--out-dir", required=True, help="Output directory for fitted GLBs & JSON")
     ap.add_argument("--gnm-npz", default=str(DEFAULT_GNM_NPZ), help="Path to gnm_body.npz")
     ap.add_argument("--garment-slack", choices=["tight", "tunic", "skirt", "cloak"], default="tight")
@@ -793,6 +929,9 @@ def main() -> None:
         gender=args.gender,
         cloth_margin=args.cloth_margin,
         target_height_m=args.target_height,
+        side_image_path=Path(args.side_image) if args.side_image else None,
+        side_facing=args.side_facing,
+        ortho=args.ortho,
     )
 
     out_dir = Path(args.out_dir)
