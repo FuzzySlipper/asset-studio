@@ -4,6 +4,7 @@ import {
   createHuman,
   EXPRESSION_NAMES,
   exportVdtmProfile,
+  initGnmPackFromUrl,
   initMetaHumanPackFromUrl,
   initMpfbPacksFromUrl,
   isMpfbPackLoaded,
@@ -2865,7 +2866,8 @@ export function mountParahumanEditor(
     for (const k of kernels) {
       const opt = document.createElement('option');
       opt.value = k.id;
-      opt.textContent = k.id === 'mpfb' ? 'MPFB2' : k.id === 'metahuman' ? 'MetaHuman' : k.label;
+      opt.textContent =
+        k.id === 'mpfb' ? 'MPFB2' : k.id === 'metahuman' ? 'MetaHuman' : k.id === 'gnm' ? 'GNM Body v4' : k.label;
       opt.title = k.label;
       opt.disabled = !k.isReady();
       basisEl.appendChild(opt);
@@ -2880,6 +2882,10 @@ export function mountParahumanEditor(
       if (lowOpt) lowOpt.textContent = 'Body: Low (9k)';
       if (medOpt) medOpt.textContent = 'Body: Med (27k)';
       if (highOpt) highOpt.textContent = 'Body: High (109k LOD0)';
+    } else if (activeId === 'gnm') {
+      if (lowOpt) lowOpt.textContent = 'Body: Low (63k GNM)';
+      if (medOpt) medOpt.textContent = 'Body: Med (63k GNM)';
+      if (highOpt) highOpt.textContent = 'Body: High (63k GNM)';
     } else {
       if (lowOpt) lowOpt.textContent = 'Body: Low (3k)';
       if (medOpt) medOpt.textContent = 'Body: Med (26k)';
@@ -2895,7 +2901,10 @@ export function mountParahumanEditor(
         await initMpfbPacksFromUrl(options.packsUrl);
       }
       if (options.packsUrl) {
-        await initMetaHumanPackFromUrl(options.packsUrl).catch(() => null);
+        await Promise.all([
+          initMetaHumanPackFromUrl(options.packsUrl).catch(() => null),
+          initGnmPackFromUrl(options.packsUrl).catch(() => null),
+        ]);
       }
       if (disposed) return;
       refreshBasisDropdown();

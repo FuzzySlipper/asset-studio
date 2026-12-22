@@ -20,7 +20,7 @@ import {
   type ExternalBoneSpec,
   type ExternalSparseTarget,
 } from '../src/index.js';
-import { initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node.js';
+import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node.js';
 
 // Polyfill minimal FileReader for Three.js GLTFExporter in Node
 if (typeof globalThis.FileReader === 'undefined') {
@@ -519,6 +519,7 @@ describe('BodyKernel swappable base-body architecture', () => {
     const dead: string[] = [];
     for (const def of PARAMS) {
       if (def.kind !== 'range' || !/^(frame|body|head)\./.test(def.id)) continue;
+      if (def.id === 'head.tusks') continue; // procedural separate ivory tusk meshes, not skin vertices
       const ends = def.default === def.min ? [def.max] : [def.min, def.max];
       for (const value of ends) {
         if (maxMove({ [def.id]: value }) < 0.0005) dead.push(`${def.id}=${value}`);
@@ -605,4 +606,56 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(measureBustProj(0.85, 0.25)).toBeGreaterThan(0.055);
     expect(measureBustProj(0.90, 0.90)).toBeGreaterThan(0.060);
   }, 45_000);
+
+  it('loads Apache-2.0 GNM Body v4.0 .aspack, builds dressed posed human, and responds smoothly to sliders', () => {
+    const gnmKernel = initGnmPackFromDir();
+    if (!gnmKernel) return;
+    expect(gnmKernel.id).toBe('gnm');
+    expect(hasBodyKernel('gnm')).toBe(true);
+
+    const human = createHuman({
+      params: {
+        ...createDefaultParams(),
+        'frame.basis': 'gnm',
+        'frame.height': 1.76,
+        'body.gender': 0.1,
+        'body.fat': 0.35,
+        'outfit.top': 'shirt',
+        'outfit.bottom': 'trousers',
+        'outfit.shoes': 'boots',
+      },
+      quality: 'medium',
+      textures: false,
+      seed: 1,
+    });
+    expect(human.basis).toBe('gnm');
+    expect(human.rigProfile).toMatch(/^parahuman-gnm-\d+-v1$/);
+    expect((human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3).toBe(63496);
+    expect(human.skeleton.bones.size).toBeGreaterThanOrEqual(40);
+    expect(human.getLandmarkWorld('crown').y).toBeCloseTo(1.76, 1);
+    human.setPose('relaxed');
+    human.setExpression({ blinkL: 0.8, smile: 0.4 });
+    human.dispose();
+
+    // Verify macro gender + fat sliders deform meaningfully without tearing
+    const baseP = gnmKernel.evaluateMorph({ ...createDefaultParams(), 'frame.basis': 'gnm' }).skinPositions;
+    const heavyMaleP = gnmKernel.evaluateMorph({
+      ...createDefaultParams(),
+      'frame.basis': 'gnm',
+      'body.gender': 1,
+      'body.fat': 0.9,
+      'body.shoulderWidth': 1.15,
+    }).skinPositions;
+    let maxDisp = 0;
+    for (let i = 0; i < baseP.length; i += 3) {
+      const d = Math.hypot(
+        heavyMaleP[i]! - baseP[i]!,
+        heavyMaleP[i + 1]! - baseP[i + 1]!,
+        heavyMaleP[i + 2]! - baseP[i + 2]!,
+      );
+      if (d > maxDisp) maxDisp = d;
+    }
+    expect(maxDisp).toBeGreaterThan(0.03);
+    unregisterBodyKernel('gnm');
+  }, 30_000);
 });

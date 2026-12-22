@@ -24,6 +24,7 @@ import {
   type SurfaceMode,
 } from '@asset-studio/parahuman';
 import {
+  initGnmPackFromDir,
   initMetaHumanPackFromDir,
   initMpfbPacksFromDir,
   listReferenceWigs,
@@ -103,6 +104,11 @@ async function ensurePacks(explicitDir?: string): Promise<string> {
       initMetaHumanPackFromDir(packsDir);
     } catch {
       // Optional MetaHuman pack not present
+    }
+    try {
+      initGnmPackFromDir(packsDir);
+    } catch {
+      // Optional GNM Body v4 pack not present
     }
   }
   return packsDir;

@@ -29,6 +29,11 @@ export const METAHUMAN_LOD_REL_PATHS: Record<'low' | 'high', string> = {
   low: 'bases/metahuman-low.aspack',
   high: 'bases/metahuman-high.aspack',
 };
+export const GNM_PACK_REL_PATH = 'bases/gnm.aspack' as const;
+export const GNM_LOD_REL_PATHS: Record<'low' | 'high', string> = {
+  low: 'bases/gnm-low.aspack',
+  high: 'bases/gnm-high.aspack',
+};
 
 interface ExternalMacroGridMeta {
   unit: number;
@@ -233,6 +238,30 @@ export async function initMetaHumanPackFromUrl(packsBaseUrl: string): Promise<Bo
     (['low', 'high'] as const).map(async (q) => {
       try {
         const buf = await fetchOptionalBytes(`${base}/${METAHUMAN_LOD_REL_PATHS[q]}`);
+        if (!buf) return;
+        const unpacked = unpackExternalBodyLod(buf);
+        attachExternalKernelLod(kernel, unpacked.quality, unpacked.mesh);
+      } catch {
+        // Companion LOD optional
+      }
+    }),
+  );
+  return kernel;
+}
+
+/**
+ * Probe and register the optional Apache-2.0 Google GNM Body v4.0 pack (`<packsUrl>/bases/gnm.aspack`)
+ * plus optional companion Low/High LOD packs when present.
+ * Returns `null` if GNM has not been packed on the server.
+ */
+export async function initGnmPackFromUrl(packsBaseUrl: string): Promise<BodyKernel | null> {
+  const base = packsBaseUrl.replace(/\/+$/, '');
+  const kernel = await initExternalBodyPackFromUrl(`${base}/${GNM_PACK_REL_PATH}`);
+  if (!kernel) return null;
+  await Promise.all(
+    (['low', 'high'] as const).map(async (q) => {
+      try {
+        const buf = await fetchOptionalBytes(`${base}/${GNM_LOD_REL_PATHS[q]}`);
         if (!buf) return;
         const unpacked = unpackExternalBodyLod(buf);
         attachExternalKernelLod(kernel, unpacked.quality, unpacked.mesh);

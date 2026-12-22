@@ -58,9 +58,12 @@ export {
 export {
   EXTERNAL_BODY_LOD_FORMAT,
   EXTERNAL_BODY_PACK_FORMAT,
+  GNM_LOD_REL_PATHS,
+  GNM_PACK_REL_PATH,
   METAHUMAN_LOD_REL_PATHS,
   METAHUMAN_PACK_REL_PATH,
   initExternalBodyPackFromUrl,
+  initGnmPackFromUrl,
   initMetaHumanPackFromUrl,
   registerExternalBodyPack,
   unpackExternalBodyLod,

@@ -8,7 +8,7 @@ export const MPFB_SKIN_VERTS = 13380;
  * Built-in default is `'mpfb'`; additional kernels (e.g. `'metahuman'`, `'mhr'`,
  * or custom studio bases) plug in via `registerBodyKernel(...)`.
  */
-export type BodyBasisId = 'mpfb' | 'metahuman' | (string & {});
+export type BodyBasisId = 'mpfb' | 'metahuman' | 'gnm' | (string & {});
 
 /**
  * Topology & region metadata carried on every `MorphEvaluation` so downstream

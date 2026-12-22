@@ -503,8 +503,9 @@ export function deformPointPreScale(
         }
       }
 
-      // Mouth & lips
-      if (Math.abs(mouthW) > 1e-4 || Math.abs(lipT) > 1e-4) {
+      // Mouth, lips & fantasy underbite (prognathous lower jaw)
+      const underbite = clamp01(params['head.underbite'] ?? 0);
+      if (Math.abs(mouthW) > 1e-4 || Math.abs(lipT) > 1e-4 || underbite > 1e-4) {
         const mouthY = m.jaw[1] + (m.noseTip[1] - m.jaw[1]) * 0.46;
         const mouthZ = m.noseTip[2] - 0.018;
         const dmy = rawY - m.baseMinY - mouthY;
@@ -513,6 +514,11 @@ export function deformPointPreScale(
         px += rawX * mouthW * 0.35 * wMouth;
         py += dmy * lipT * 0.55 * wMouth;
         pz += lipT * 0.008 * wMouth;
+        if (underbite > 1e-4) {
+          const wJawPro = gauss(rawX, 0.062) * gauss(rawY - m.baseMinY - (m.jaw[1] + 0.015), 0.036) * smoothstep(-0.035, 0.02, dmz) * mH;
+          pz += underbite * 0.015 * wJawPro;
+          px += rawX * underbite * 0.14 * wJawPro;
+        }
       }
 
       // Ears (size + pointed elf/fae helix)
@@ -564,6 +570,9 @@ export function deformPointPreScale(
     const pecs = (params['body.pectorals'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.45;
     const lats = (params['body.lats'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.45;
     const delts = (params['body.deltoids'] ?? 0.5) - 0.5 + ctx.muscleEff * 0.45;
+    const hunch = clamp01(params['body.hunch'] ?? 0);
+    const bruteBulk = clamp01(params['body.bruteBulk'] ?? 0);
+    const emaciated = clamp01(params['body.emaciated'] ?? 0);
 
     // Purely spatial continuous shoulder-width & shoulder-slope field across BOTH upper torso and arms (zero armpit step!)
     // At the 0:3/0:4 armpit seam (|x| <= shX * 1.16), `armOut` is 0 so both sides evaluate the exact same smooth Gaussian.
@@ -577,6 +586,20 @@ export function deformPointPreScale(
     if (shCarry > 1e-4) {
       px += Math.sign(rawX) * (shWidth - 1) * shX * 0.92 * shCarry;
       py -= shSlope * 0.042 * shCarry;
+    }
+
+    // Fantasy silhouette sculpts: kyphotic upper-back hunch, ogre/orc brute bulk, skeletal emaciation
+    if (hunch > 1e-4) {
+      const wBackHunch = gauss(py - (m.chestY + 0.06), m.baseHeightM * 0.11) * gauss(rawX, 0.22) * bodyMask;
+      const backOnly = smoothstep(0.02, -0.05, rawZ - m.headCenterZ);
+      pz -= hunch * 0.055 * wBackHunch * backOnly;
+      py += hunch * 0.024 * wBackHunch * backOnly;
+    }
+    if (bruteBulk > 1e-4 || emaciated > 1e-4) {
+      const bulkNet = bruteBulk * 0.16 - emaciated * 0.14;
+      const wTorsoBulk = torsoArmFade * gauss(py - (m.chestY * 0.65 + m.waistY * 0.35), m.baseHeightM * 0.20) * bodyMask;
+      px *= 1 + bulkNet * wTorsoBulk;
+      pz = m.headCenterZ + (pz - m.headCenterZ) * (1 + bulkNet * 0.9 * wTorsoBulk);
     }
 
     // Continuous deltoid cap across outer shoulder/upper-arm transition

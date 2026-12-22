@@ -8,6 +8,8 @@ import {
   type MpfbPackName,
 } from './kernel/pack-reader.js';
 import {
+  GNM_LOD_REL_PATHS,
+  GNM_PACK_REL_PATH,
   METAHUMAN_LOD_REL_PATHS,
   METAHUMAN_PACK_REL_PATH,
   registerExternalBodyPack,
@@ -168,6 +170,32 @@ export function initMetaHumanPackFromDir(dir?: string): BodyKernel | null {
   const kernel = initExternalBodyPackFromFile(cand);
   for (const q of ['low', 'high'] as const) {
     const lodPath = path.join(resolvedDir, METAHUMAN_LOD_REL_PATHS[q]);
+    if (fs.existsSync(lodPath)) {
+      const unpacked = unpackExternalBodyLod(new Uint8Array(fs.readFileSync(lodPath)));
+      attachExternalKernelLod(kernel, unpacked.quality, unpacked.mesh);
+    }
+  }
+  return kernel;
+}
+
+/**
+ * Probe and register the optional Apache-2.0 Google GNM Body v4.0 `.aspack` (`bases/gnm.aspack`)
+ * plus optional companion Low/High LOD meshes when present.
+ * Returns `null` if not packed yet.
+ */
+export function initGnmPackFromDir(dir?: string): BodyKernel | null {
+  let resolvedDir: string;
+  try {
+    resolvedDir = resolveNodePackDir(dir);
+  } catch {
+    if (!dir) return null;
+    resolvedDir = path.resolve(dir);
+  }
+  const cand = path.join(resolvedDir, GNM_PACK_REL_PATH);
+  if (!fs.existsSync(cand)) return null;
+  const kernel = initExternalBodyPackFromFile(cand);
+  for (const q of ['low', 'high'] as const) {
+    const lodPath = path.join(resolvedDir, GNM_LOD_REL_PATHS[q]);
     if (fs.existsSync(lodPath)) {
       const unpacked = unpackExternalBodyLod(new Uint8Array(fs.readFileSync(lodPath)));
       attachExternalKernelLod(kernel, unpacked.quality, unpacked.mesh);

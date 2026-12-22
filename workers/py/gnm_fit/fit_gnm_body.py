@@ -27,11 +27,170 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from scipy import ndimage
+from scipy.spatial import cKDTree
 import torch
 import torch.nn.functional as F
 
 
 DEFAULT_GNM_NPZ = Path.home() / ".cache" / "gnm" / "models" / "v4_0" / "gnm_body.npz"
+DEFAULT_GNM_HEAD_NPZ = Path.home() / ".cache" / "gnm" / "models" / "v4_0" / "gnm_head.npz"
+DEFAULT_GLR_TFLITE = Path.home() / ".cache" / "gnm" / "prediction" / "v4_0" / "landmarks" / "head" / "edge_xxs" / "model.tflite"
+DEFAULT_GMR_TFLITE = Path.home() / ".cache" / "gnm" / "prediction" / "v4_0" / "gmr" / "head" / "vit_large" / "model.tflite"
+
+
+def crop_square_replicate(rgb: np.ndarray, cx: float, cy: float, side: float, out_size: int) -> np.ndarray:
+    """Extract a square crop centered at (cx, cy) with replicate border padding, resized to out_size."""
+    h, w, _ = rgb.shape
+    half = max(4.0, side * 0.5)
+    x0 = int(round(cx - half))
+    y0 = int(round(cy - half))
+    x1 = int(round(cx + half))
+    y1 = int(round(cy + half))
+    pad_l = max(0, -x0)
+    pad_t = max(0, -y0)
+    pad_r = max(0, x1 - w)
+    pad_b = max(0, y1 - h)
+    if pad_l or pad_t or pad_r or pad_b:
+        padded = np.pad(rgb, ((pad_t, pad_b), (pad_l, pad_r), (0, 0)), mode="edge")
+        patch = padded[y0 + pad_t : y1 + pad_t, x0 + pad_l : x1 + pad_l]
+    else:
+        patch = rgb[y0:y1, x0:x1]
+    return np.asarray(Image.fromarray(patch).resize((out_size, out_size), Image.BILINEAR), dtype=np.uint8)
+
+
+def predict_gmr_head_identity(
+    rgb: np.ndarray,
+    mask: np.ndarray,
+    glr_tflite: Path = DEFAULT_GLR_TFLITE,
+    gmr_tflite: Path = DEFAULT_GMR_TFLITE,
+    face_image_path: Path | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Run Apache-2.0 Google GNM Head Prediction (GLR edge_xxs -> GMR vit_large) on a concept portrait.
+    Returns `(id_head_253, gmr_crop_252_rgb)`.
+    """
+    from ai_edge_litert.interpreter import Interpreter
+
+    if face_image_path is not None:
+        face_rgb = np.asarray(Image.open(face_image_path).convert("RGB"), dtype=np.uint8)
+        fh, fw, _ = face_rgb.shape
+        init_cx, init_cy, init_side = fw * 0.5, fh * 0.5, float(max(fw, fh))
+        src_rgb = face_rgb
+    else:
+        ys, xs = np.nonzero(mask)
+        y_top, y_bot = int(ys.min()), int(ys.max())
+        mh = max(1, y_bot - y_top)
+        # Measure horizontal head center in top 15% of foreground mask
+        head_rows = ys <= (y_top + int(0.16 * mh))
+        h_xs = xs[head_rows] if head_rows.any() else xs
+        init_cx = float(np.median(h_xs))
+        init_cy = float(y_top + 0.085 * mh)
+        init_side = float(max(0.24 * mh, (h_xs.max() - h_xs.min()) * 1.45))
+        src_rgb = rgb
+
+    # Stage A: Refine exact face ROI using GLR 729-landmark detector (expansion_factor = 0.20)
+    cx, cy, side = init_cx, init_cy, init_side
+    if glr_tflite.is_file():
+        glr_crop = crop_square_replicate(src_rgb, cx, cy, side, 448)
+        glr = Interpreter(model_path=str(glr_tflite))
+        r_glr = glr.get_signature_runner("serving_default")
+        out_glr = r_glr(image=glr_crop[None])
+        lm = out_glr["landmarks_pixel"][0]  # (729, 2) in [0, 448]
+        # Keep confident landmarks (lowest 85% variance) for robust ROI centering
+        var = out_glr["landmarks_variances"][0, :, 0]
+        good = var <= np.percentile(var, 85)
+        lm_g = lm[good] if good.sum() >= 50 else lm
+        lx0, ly0 = float(lm_g[:, 0].min()), float(lm_g[:, 1].min())
+        lx1, ly1 = float(lm_g[:, 0].max()), float(lm_g[:, 1].max())
+        l_cx = 0.5 * (lx0 + lx1)
+        l_cy = 0.5 * (ly0 + ly1)
+        l_side = max(lx1 - lx0, ly1 - ly0) * (1.0 + 2.0 * 0.20)
+        # Map ROI center & size back to src_rgb pixel coords
+        scale = side / 448.0
+        cx = (cx - 0.5 * side) + l_cx * scale
+        cy = (cy - 0.5 * side) + l_cy * scale
+        side = l_side * scale
+
+    # Stage B: Run GMR vit_large 3D head identity regressor on 252x252 aligned crop
+    gmr_crop = crop_square_replicate(src_rgb, cx, cy, side, 252)
+    gmr = Interpreter(model_path=str(gmr_tflite))
+    r_gmr = gmr.get_signature_runner("inference")
+    out_gmr = r_gmr(color_image=gmr_crop[None])
+    id_head = out_gmr["identity.coefficients"][0].astype(np.float32)
+    return id_head, gmr_crop
+
+
+def build_head_to_body_transfer(
+    body_npz_path: Path,
+    head_npz_path: Path,
+    id_head: np.ndarray,
+) -> dict:
+    """
+    Compute exact vertex-level GMR Head -> GNM Body facial displacement transfer:
+      - `b_face_idx`: 5,646 face+ears vertices (0.000000m template match!) for 3D optimization loss
+      - `dV_face_target`: (5646, 3) mean-centered facial displacement from GMR Head
+      - `dV_body_head_full`: (37105, 3) neck-blended GMR facial displacement for seamless final sculpt
+    """
+    hb = np.load(str(body_npz_path), allow_pickle=True)
+    hh = np.load(str(head_npz_path), allow_pickle=True)
+    Vb = hb["template_vertex_positions"].astype(np.float32)
+    Vh = hh["template_vertex_positions"].astype(np.float32)
+    vg_b = {str(n): i for i, n in enumerate(hb["vertex_group_names"])}
+    vg_h = {str(n): i for i, n in enumerate(hh["vertex_group_names"])}
+
+    off = (
+        Vb[hb["vertex_groups"][vg_b["nose_region"]] > 0.5].mean(0)
+        - Vh[hh["vertex_groups"][vg_h["nose_region"]] > 0.5].mean(0)
+    )
+    tree = cKDTree(Vh + off)
+
+    # Full GMR head delta (identity only, neutral expression & neutral pose!)
+    dV_head_all = np.tensordot(id_head, hh["vertex_identity_basis"].astype(np.float32), axes=(0, 0))
+
+    # 1. Exact 5,646 face+ears correspondence for PyTorch optimization loss
+    b_face_idx = np.flatnonzero(
+        (hb["vertex_groups"][vg_b["hockey_mask"]] > 0.5) | (hb["vertex_groups"][vg_b["ears"]] > 0.5)
+    )
+    _, nn_face = tree.query(Vb[b_face_idx], k=1)
+    dV_face_raw = dV_head_all[nn_face]
+    face_mean = dV_face_raw.mean(axis=0, keepdims=True)
+    dV_face_target = (dV_face_raw - face_mean).astype(np.float32)
+
+    # 2. Seamless full-head + neck-collar transfer (1.0 on head/face/eyes/teeth/ears, smooth cosine falloff on neck)
+    b_head_all = np.flatnonzero(hb["vertex_groups"][vg_b["head"]] > 0.5)
+    dists_h, nn_h = tree.query(Vb[b_head_all], k=1)
+    dV_head_mapped = (dV_head_all[nn_h] - face_mean).astype(np.float32)
+
+    # Smooth cosine falloff across neck collar so head merges into shoulders with ZERO seam!
+    neck_y = float(hb["template_joint_positions"][list(hb["joint_names"]).index("neck")][1])
+    y_lo = neck_y - 0.015
+    y_hi = neck_y + 0.085
+    vy = Vb[b_head_all, 1]
+    t = np.clip((vy - y_lo) / max(1e-4, y_hi - y_lo), 0.0, 1.0)
+    w_neck = 0.5 - 0.5 * np.cos(np.pi * t)
+    # Keep eyes/teeth/gums/tongue at full 1.0 weight inside skull
+    interior = (
+        (hb["vertex_groups"][vg_b["eyes"], b_head_all] > 0.5)
+        | (hb["vertex_groups"][vg_b["teeth"], b_head_all] > 0.5)
+        | (hb["vertex_groups"][vg_b["gums"], b_head_all] > 0.5)
+        | (hb["vertex_groups"][vg_b["tongue"], b_head_all] > 0.5)
+    )
+    w_neck = np.where(interior, 1.0, w_neck)
+    # Also taper any distant collar verts (>4mm from gnm_head template) cleanly to zero
+    w_dist = np.clip(1.0 - np.maximum(0.0, dists_h - 0.002) / 0.005, 0.0, 1.0)
+    w_total = (w_neck * w_dist)[:, None].astype(np.float32)
+
+    dV_body_full = np.zeros_like(Vb)
+    dV_body_full[b_head_all] = dV_head_mapped * w_total
+    w_body_full = np.zeros(len(Vb), dtype=np.float32)
+    w_body_full[b_head_all] = w_total[:, 0]
+
+    return {
+        "b_face_idx": b_face_idx,
+        "dV_face_target": dV_face_target,
+        "dV_body_full": dV_body_full,
+        "w_body_full": w_body_full,
+    }
 
 
 def rodrigues(axis_angle: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
@@ -156,6 +315,7 @@ class GnmBodyModel:
         identity: torch.Tensor,
         rotations_world: torch.Tensor,
         fit_subset: bool = True,
+        extra_bind_delta: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Evaluate bind-pose + world-aligned LBS skinning. Returns (V_world, J_world, R_skin_vert_z)."""
         J_bind = self.J0 + torch.einsum("i,ijc->jc", identity, self.J_basis)
@@ -164,6 +324,8 @@ class GnmBodyModel:
             W = self.W_fit
         else:
             V_bind = self.V0 + torch.einsum("i,ivc->vc", identity, self.V_basis)
+            if extra_bind_delta is not None:
+                V_bind = V_bind + extra_bind_delta
             W = self.W
 
         # Forward kinematics over 64 joints (topologically ordered: parent < child)
@@ -497,13 +659,35 @@ def fit_gnm_to_concept(
     side_image_path: Path | None = None,
     side_facing: str = "left",
     ortho: bool = False,
+    fit_face: bool = True,
+    face_image_path: Path | None = None,
+    gnm_npz_path: Path = DEFAULT_GNM_NPZ,
+    gnm_head_npz_path: Path = DEFAULT_GNM_HEAD_NPZ,
     steps_stage1: int = 120,
     steps_stage2: int = 220,
 ) -> dict:
     t0 = time.perf_counter()
     device = model.device
-    mask, _ = extract_concept_mask(image_path)
+    mask, rgb = extract_concept_mask(image_path)
     tgt = prepare_silhouette_targets(mask, garment_slack=garment_slack, cloth_margin=cloth_margin)
+
+    # Optional Stage 0: GNM Head Prediction (GLR -> GMR vit_large) for true 3D facial likeness!
+    gmr_id_head: np.ndarray | None = None
+    gmr_crop_rgb: np.ndarray | None = None
+    head_xfer: dict | None = None
+    face_vidx_t: torch.Tensor | None = None
+    face_dV_target_t: torch.Tensor | None = None
+    V_basis_face_t: torch.Tensor | None = None
+    if fit_face and gnm_head_npz_path.is_file() and DEFAULT_GMR_TFLITE.is_file():
+        gmr_id_head, gmr_crop_rgb = predict_gmr_head_identity(
+            rgb, mask, face_image_path=face_image_path
+        )
+        head_xfer = build_head_to_body_transfer(gnm_npz_path, gnm_head_npz_path, gmr_id_head)
+        # Subsample every 4th face vertex (~1,411 verts) for blazing-fast 3D face loss during GPU opt
+        sub_idx = head_xfer["b_face_idx"][::4]
+        face_vidx_t = torch.from_numpy(sub_idx.astype(np.int64)).to(device)
+        face_dV_target_t = torch.from_numpy(head_xfer["dV_face_target"][::4]).to(device)
+        V_basis_face_t = model.V_basis[61:261, face_vidx_t, :]  # (200, Nf, 3): body + face PCA
 
     dist_out_t = torch.from_numpy(tgt["dist_out"]).to(device)[None, None, :, :]  # (1, 1, H, W)
     contour_xy = torch.from_numpy(tgt["contour_xy"]).to(device)  # (K, 2)
@@ -774,13 +958,22 @@ def fit_gnm_to_concept(
         if target_height_m is not None:
             loss_h = ((h_m - target_height_m) ** 2) * 10.0
 
-        total = loss_out + loss_contour + loss_prof + loss_side + loss_gender + loss_prior + loss_h
+        # 3D GMR facial likeness supervision on body+face subspace so head macro shape matches portrait!
+        loss_face = torch.tensor(0.0, device=device)
+        if face_dV_target_t is not None and V_basis_face_t is not None:
+            z_bf = torch.cat([z_body, z_face], dim=0)
+            pred_dV = torch.einsum("i,ivc->vc", z_bf, V_basis_face_t)
+            pred_dV = pred_dV - pred_dV.mean(dim=0, keepdim=True)
+            loss_face = (pred_dV - face_dV_target_t).pow(2).sum(dim=-1).mean() * 900.0
+
+        total = loss_out + loss_contour + loss_prof + loss_side + loss_gender + loss_prior + loss_h + loss_face
         stats = {
             "total": float(total.item()),
             "out": float(loss_out.item()),
             "contour": float(loss_contour.item()),
             "prof": float(loss_prof.item()),
             "side": float(loss_side.item()),
+            "face3d": float(loss_face.item()),
             "gender": float(loss_gender.item()),
             "prior": float(loss_prior.item()),
             "height_m": float(h_m.item()),
@@ -843,8 +1036,21 @@ def fit_gnm_to_concept(
         zero_rot = torch.zeros((64, 3), dtype=torch.float32, device=device)
         posed_rot = build_rotations(pose_params)
 
-        V_apose, J_apose, _ = model.forward_lbs(identity, zero_rot, fit_subset=False)
-        V_posed, J_posed, _ = model.forward_lbs(identity, posed_rot, fit_subset=False)
+        # Evaluate final full-resolution 37,105-vert meshes (A-pose + Posed)
+        # Apply seamless neck-blended GMR facial residual so 100% of predicted facial likeness lands on head!
+        extra_bind_t = None
+        if head_xfer is not None:
+            V_bf_delta = torch.einsum("i,ivc->vc", identity[61:261], model.V_basis[61:261])
+            b_face_all = torch.from_numpy(head_xfer["b_face_idx"].astype(np.int64)).to(device)
+            bf_mean = V_bf_delta[b_face_all].mean(dim=0, keepdim=True)
+            V_bf_centered = V_bf_delta - bf_mean
+            dV_target_full = torch.from_numpy(head_xfer["dV_body_full"]).to(device)
+            w_full = torch.from_numpy(head_xfer["w_body_full"]).to(device)[:, None]
+            # Transfer remaining GMR facial residual smoothly onto face/ears/eyes/skull (0 across body/shoulders)
+            extra_bind_t = (dV_target_full - V_bf_centered * w_full) * w_full
+
+        V_apose, J_apose, _ = model.forward_lbs(identity, zero_rot, fit_subset=False, extra_bind_delta=extra_bind_t)
+        V_posed, J_posed, _ = model.forward_lbs(identity, posed_rot, fit_subset=False, extra_bind_delta=extra_bind_t)
 
         # Ground both meshes cleanly at Y = 0
         V_apose_np = V_apose.cpu().numpy()
@@ -887,6 +1093,8 @@ def fit_gnm_to_concept(
         "V_posed": V_posed_np,
         "vcol": vcol,
         "identity": identity.detach().cpu().numpy().tolist(),
+        "gmr_head_identity": gmr_id_head.tolist() if gmr_id_head is not None else None,
+        "gmr_crop_rgb": gmr_crop_rgb,
         "z_skel": z_skel.detach().cpu().numpy().tolist(),
         "z_body": z_body.detach().cpu().numpy().tolist(),
         "z_face": z_face.detach().cpu().numpy().tolist(),
@@ -908,6 +1116,9 @@ def main() -> None:
     ap.add_argument("--ortho", action="store_true", help="Use orthographic projection (for orthographic turnarounds)")
     ap.add_argument("--out-dir", required=True, help="Output directory for fitted GLBs & JSON")
     ap.add_argument("--gnm-npz", default=str(DEFAULT_GNM_NPZ), help="Path to gnm_body.npz")
+    ap.add_argument("--gnm-head-npz", default=str(DEFAULT_GNM_HEAD_NPZ), help="Path to gnm_head.npz")
+    ap.add_argument("--face-image", default=None, help="Optional separate portrait image for GMR face matching")
+    ap.add_argument("--no-face", action="store_true", help="Disable GLR+GMR 3D facial likeness prediction")
     ap.add_argument("--garment-slack", choices=["tight", "tunic", "skirt", "cloak"], default="tight")
     ap.add_argument("--gender", choices=["neutral", "male", "female"], default="neutral")
     ap.add_argument("--cloth-margin", type=float, default=None, help="Optional inward garment-thickness margin (fraction of height)")
@@ -932,10 +1143,16 @@ def main() -> None:
         side_image_path=Path(args.side_image) if args.side_image else None,
         side_facing=args.side_facing,
         ortho=args.ortho,
+        fit_face=not args.no_face,
+        face_image_path=Path(args.face_image) if args.face_image else None,
+        gnm_npz_path=Path(args.gnm_npz),
+        gnm_head_npz_path=Path(args.gnm_head_npz),
     )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if res["gmr_crop_rgb"] is not None:
+        Image.fromarray(res["gmr_crop_rgb"]).save(out_dir / f"{args.name}_face_crop.png")
     apose_glb = out_dir / f"{args.name}_apose.glb"
     posed_glb = out_dir / f"{args.name}_posed.glb"
     write_glb_mesh(apose_glb, res["V_apose"], model.triangles_np, res["vcol"], name=f"{args.name}_apose")
@@ -963,11 +1180,12 @@ def main() -> None:
         "aposeGlb": str(apose_glb),
         "posedGlb": str(posed_glb),
         "gnmIdentity": [round(float(x), 5) for x in res["identity"]],
+        "gmrHeadIdentity": [round(float(x), 5) for x in res["gmr_head_identity"]] if res["gmr_head_identity"] is not None else None,
         "poseParams": [round(float(x), 5) for x in res["pose_params"]],
     }
     meta_path = out_dir / f"{args.name}_fit.json"
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(json.dumps({k: v for k, v in meta.items() if k != "gnmIdentity"}, indent=2))
+    print(json.dumps({k: v for k, v in meta.items() if k not in ("gnmIdentity", "gmrHeadIdentity")}, indent=2))
 
 
 if __name__ == "__main__":

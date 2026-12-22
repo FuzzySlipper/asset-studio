@@ -688,7 +688,7 @@ func runParahuman(args []string) error {
 		sidePath := fs.String("side", "", "Optional side profile reference PNG path")
 		backPath := fs.String("back", "", "Optional back reference PNG path")
 		sideFacing := fs.String("side-facing", "auto", "Side view facing direction (auto|right|left)")
-		basis := fs.String("basis", "", "Body kernel basis (mpfb|metahuman; defaults to recipe/mpfb)")
+		basis := fs.String("basis", "", "Body kernel basis (mpfb|metahuman|gnm; defaults to recipe/mpfb)")
 		preset := fs.String("preset", "mpfb-wayfarer", "Starting Parahuman preset ID")
 		recipeJSON := fs.String("recipe", "", "Optional starting parahuman.json recipe")
 		landmarksPath := fs.String("landmarks", "", "Optional 2D landmarks JSON file")
