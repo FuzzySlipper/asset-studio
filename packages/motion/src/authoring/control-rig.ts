@@ -68,6 +68,11 @@ export interface ControlRig {
   resolve(values: Partial<ControlValues>, base?: ControlValues): { values: ControlValues; clamps: ClampReport[] };
   /** Resolve and pose the skeleton. */
   apply(values: Partial<ControlValues>, base?: ControlValues): { values: ControlValues; clamps: ClampReport[] };
+  /**
+   * Cheap re-pose for solver loops: moves only the joints driven by `controls` and skips twist/helper bones.
+   * Call `apply` first with the same values for every other control, and again once solved.
+   */
+  applyPartial(values: ControlValues, controls: ReadonlySet<string>): ControlValues;
   /** Read control values back from the skeleton's current pose. */
   measure(): ControlValues;
   /** Put every bone back to its rest transform (and run postSolve). */
@@ -533,11 +538,29 @@ export function createControlRig(
     b.quaternion.copy(r.localQuat).multiply(conj);
   };
 
+  const partialJoints = new WeakMap<ReadonlySet<string>, JointRt[]>();
+  const drivenBy = (j: JointRt, ids: ReadonlySet<string>): boolean => {
+    if (j.kind === 'axes') {
+      return (
+        j.terms.some((t) => t.primary.some((p) => ids.has(p.control)) || t.derived.some((d) => ids.has(d.control))) ||
+        j.translate.some((t) => ids.has(t.control))
+      );
+    }
+    if (j.kind === 'swing') return ids.has(j.raise) || ids.has(j.plane) || ids.has(j.twist);
+    return ids.has(j.control);
+  };
+
   const poseSkeleton = (values: ControlValues) => {
     refreshModelInverse();
     resetBones();
     rootBone.updateMatrixWorld(true);
-    for (const j of joints) {
+    poseJoints(joints, values);
+    options.postSolve?.();
+    rootBone.updateMatrixWorld(true);
+  };
+
+  const poseJoints = (list: readonly JointRt[], values: ControlValues) => {
+    for (const j of list) {
       if (j.kind === 'axes') {
         setFromModelDelta(j.bone, axesDelta(j, values));
         if (j.translate.length) {
@@ -585,8 +608,6 @@ export function createControlRig(
         if (j.tracks.length) for (const tr of j.tracks) updateBoneWorld(tr.bone);
       }
     }
-    options.postSolve?.();
-    rootBone.updateMatrixWorld(true);
   };
 
   const measure = (): ControlValues => {
@@ -745,6 +766,13 @@ export function createControlRig(
     apply(values, base) {
       const res = resolve(values, base);
       poseSkeleton(res.values);
+      return res;
+    },
+    applyPartial(values, controls) {
+      const res = resolve(values, values).values;
+      let list = partialJoints.get(controls);
+      if (!list) partialJoints.set(controls, (list = joints.filter((j) => drivenBy(j, controls))));
+      poseJoints(list, res);
       return res;
     },
     measure,

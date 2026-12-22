@@ -2,16 +2,13 @@ import { AnimationClip, type Bone, type KeyframeTrack, QuaternionKeyframeTrack, 
 import type { ControlRig } from './control-rig.js';
 import { CollisionCollector, createCollisionChecker, type CollisionSummary } from './collision.js';
 import { DIGIT_BONE_NAMES } from './fps-rig.js';
-import {
-  solveWeaponInCameraSpace,
-  type SolveWeaponCameraSpaceOptions,
-} from './fps.js';
+import type { SolveWeaponCameraSpaceOptions } from './fps.js';
+import { solveWeaponIkTrack } from './weapon-track.js';
 import type { SolvedHandGripPose } from './grip-solver.js';
 import {
   ClampCollector,
   compileMotion,
   evaluateMotionAt,
-  evaluateWeaponIkAt,
   frameTimes,
   type ClampSummary,
   type MotionClipMarks,
@@ -144,8 +141,7 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
     }
   };
 
-  let warmStart: ControlValues | undefined;
-  let firstFrameIkControls: ControlValues | undefined;
+  const ikTrack = compiled.weaponIkChannels.length > 0 ? solveWeaponIkTrack(compiled, rig, times, options.weaponIk) : null;
   let ikFrames = 0;
   let maxIkPosMm = 0;
   let maxIkRotDeg = 0;
@@ -155,46 +151,26 @@ export function runMotion(spec: MotionSpec, rig: ControlRig, options: MotionRunO
 
   for (let fi = 0; fi < times.length; fi++) {
     const t = times[fi];
-    const raw = evaluateMotionAt(compiled, t);
-    if (compiled.weaponIkChannels.length > 0) {
-      if (compiled.spec.loop && fi === times.length - 1 && firstFrameIkControls) {
-        Object.assign(raw, firstFrameIkControls);
-        ikFrames++;
-      } else {
-        const wTargets = evaluateWeaponIkAt(compiled, t);
-        let frameSolved = false;
-        const solvedFrameControls: ControlValues = {};
-        for (const side of ['R', 'L'] as const) {
-          const wt = wTargets[side];
-          if (!wt) continue;
-          const solved = solveWeaponInCameraSpace(rig, wt, raw, {
-            ...(options.weaponIk ?? {}),
-            warmStart,
-          });
-          Object.assign(raw, solved.controls);
-          Object.assign(solvedFrameControls, solved.controls);
-          frameSolved = true;
-          if (solved.posErrorMm > maxIkPosMm) {
-            maxIkPosMm = solved.posErrorMm;
-            worstIkTime = t;
-          }
-          if (solved.rotErrorDeg > maxIkRotDeg) {
-            maxIkRotDeg = solved.rotErrorDeg;
-            worstIkTime = t;
-          }
-          if (solved.offHandPosErrorMm !== undefined) {
-            hasOffIk = true;
-            if (solved.offHandPosErrorMm > maxOffPosMm) maxOffPosMm = solved.offHandPosErrorMm;
-          }
+    const raw = ikTrack ? ikTrack[fi].values : evaluateMotionAt(compiled, t);
+    if (ikTrack) {
+      const results = Object.values(ikTrack[fi].solved);
+      if (results.length) ikFrames++;
+      for (const solved of results) {
+        if (solved.posErrorMm > maxIkPosMm) {
+          maxIkPosMm = solved.posErrorMm;
+          worstIkTime = t;
         }
-        if (frameSolved) {
-          ikFrames++;
-          if (fi === 0) firstFrameIkControls = solvedFrameControls;
+        if (solved.rotErrorDeg > maxIkRotDeg) {
+          maxIkRotDeg = solved.rotErrorDeg;
+          worstIkTime = t;
+        }
+        if (solved.offHandPosErrorMm !== undefined) {
+          hasOffIk = true;
+          maxOffPosMm = Math.max(maxOffPosMm, solved.offHandPosErrorMm);
         }
       }
     }
     const { values, clamps: frameClamps } = rig.apply(raw, raw);
-    if (compiled.weaponIkChannels.length > 0) warmStart = values;
     applySpecHandGrips(spec.handGrips);
     clamps.add(t, frameClamps);
     collisions.add(t, checker.check());

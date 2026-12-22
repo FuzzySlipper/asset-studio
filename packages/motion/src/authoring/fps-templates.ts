@@ -920,7 +920,7 @@ export function buildFpsStarterTemplate(
         id: meta.id,
         name: meta.name,
         description: meta.description,
-        fps,
+        fps: Math.max(60, fps),
         duration: meta.duration,
         loop: false,
         stance: 'relaxed',
@@ -935,15 +935,16 @@ export function buildFpsStarterTemplate(
         layers: [
           {
             weaponIk: side,
+            curve: 'flow',
             mode: 'add',
             leadWith: 'cuttingEdge',
             label: 'Diagonal Cleave Arc',
             keys: mirrorKeysForSide(
               [
-                { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, edgeDir: [0, 0, 1], ease: 'anticipation' },
-                { t: 0.15, pos: [14, 14, -0.08], aim: [22, 20], rollDeg: 0, edgeDir: [-0.7, -0.65, 0.3], ease: 'whipIn' },
-                { t: 0.24, pos: [-12, -2, 0.12], aim: [-24, -10], rollDeg: 0, edgeDir: [-0.75, -0.6, 0.28], ease: 'snapOut' },
-                { t: 0.34, pos: [-20, -14, 0.04], aim: [-34, -22], rollDeg: 0, edgeDir: [-0.65, -0.7, 0.3], ease: 'spring' },
+                { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, edgeDir: [0, 0, 1] },
+                { t: 0.15, pos: [14, 14, -0.08], aim: [22, 20], rollDeg: 0, edgeDir: [-0.7, -0.65, 0.3] },
+                { t: 0.24, pos: [-12, -2, 0.12], aim: [-24, -10], rollDeg: 0, edgeDir: [-0.75, -0.6, 0.28], speed: 1.6 },
+                { t: 0.34, pos: [-20, -14, 0.04], aim: [-34, -22], rollDeg: 0, edgeDir: [-0.65, -0.7, 0.3] },
                 { t: meta.duration, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, edgeDir: [0, 0, 1] },
               ],
               side,
@@ -959,7 +960,7 @@ export function buildFpsStarterTemplate(
         id: meta.id,
         name: meta.name,
         description: meta.description,
-        fps,
+        fps: Math.max(60, fps),
         duration: meta.duration,
         loop: false,
         stance: 'relaxed',
@@ -973,14 +974,15 @@ export function buildFpsStarterTemplate(
         layers: [
           {
             weaponIk: side,
+            curve: 'flow',
             mode: 'add',
             label: 'Overhand Throw',
             keys: mirrorKeysForSide(
               [
-                { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0, ease: 'anticipation' },
-                { t: 0.2, pos: [12, 18, -0.14], aim: [12, 30], rollDeg: 22, ease: 'whipIn' },
-                { t: 0.3, pos: [-6, 6, 0.16], aim: [-10, -8], rollDeg: -24, ease: 'snapOut' },
-                { t: 0.44, pos: [-10, -14, 0.08], aim: [-14, -24], rollDeg: -30, ease: 'backOut' },
+                { t: 0.0, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0 },
+                { t: 0.2, pos: [12, 18, -0.14], aim: [12, 30], rollDeg: 22 },
+                { t: 0.3, pos: [-6, 6, 0.16], aim: [-10, -8], rollDeg: -24, speed: 1.6 },
+                { t: 0.44, pos: [-10, -14, 0.08], aim: [-14, -24], rollDeg: -30 },
                 { t: meta.duration, pos: [0, 0, 0], aim: [0, 0], rollDeg: 0 },
               ],
               side,

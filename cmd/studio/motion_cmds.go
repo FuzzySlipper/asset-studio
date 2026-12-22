@@ -213,7 +213,7 @@ func runMotion(args []string) error {
 		muzzleAxisStr := fs.String("muzzle-axis", "", "Optional weapon-local muzzle/barrel axis (+Z|-Z|+Y|-Y|+X|-X|x,y,z)")
 		skeletonOnly := fs.Bool("skeleton-only", false, "Export bone-only animation GLB without mesh geometry (bake)")
 		rigProfile := fs.String("rig", "mpfb-123", "Target skeleton profile for bake (mpfb-123|mpfb-57-fps|mixamo-22; mixamo-22 auto-enables --skeleton-only)")
-		referenceRig := fs.String("reference-rig", "", "Optional reference Mixamo GLB bind pose when baking --rig mixamo-22")
+		referenceRig := fs.String("reference-rig", "", "Character GLB that will play the clip: mpfb rigs solve the arm on its proportions, mixamo-22 uses its bind pose")
 		clipsArg := fs.String("clips", "", "Comma-separated .motion.json paths for multi-clip pack export (bake)")
 		keepDigitsNeutral := fs.Bool("keep-digits-neutral", false, "Omit finger bone tracks so engine-side grip shaping owns digits (bake)")
 		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex when baking with mesh (e.g. 4)")

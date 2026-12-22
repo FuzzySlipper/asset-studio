@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { applyTwistAndHelperSolve, exportGLB, type HumanModel } from '@asset-studio/parahuman';
-import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
+import { createParahumanControlRig, fitParahumanRestToSkeleton, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import {
   aimFrameFromHandle,
   applyWeaponRigFingerGrip,
@@ -1313,7 +1313,7 @@ export async function handleMotion(
 
     const { spec: rawSpec, specPath } = readSpec(params);
     const human = await getHuman(humanReq);
-    const rig = rigFor(human);
+    let rig = rigFor(human);
     const spec = applyWeaponRigFingerGrip(
       resolveSpecAnchorFromDisk(rawSpec, specPath, rig),
       parsedWeaponRig ?? parsedGrip,
@@ -1330,7 +1330,10 @@ export async function handleMotion(
         throw new Error(`motion.validate: --character-glb ${abs} contains no skeleton`);
       }
       loadedChar.scene.updateMatrixWorld(true);
-      const rigBridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
+      const bridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
+      const fittedRest = fitParahumanRestToSkeleton(human, charExt.skeleton);
+      if (fittedRest) rig = createParahumanControlRig(human, { restTransforms: fittedRest });
+      const rigBridge = fittedRest ? undefined : bridge;
       const mounted = await mountWeaponOnRoot(loadedChar.scene);
       const resolvedSocket = parsedSocket?.socket ?? parsedWeaponRig?.socket ?? parsedGrip?.socket;
       const offHandSocket = parsedWeaponRig?.offHandSocket ?? parsedGrip?.offHandSocket;
@@ -1347,6 +1350,7 @@ export async function handleMotion(
           offHandSocket,
           offHandGrip,
           rigBridge,
+          eyeAnchorRest: fittedRest ? bridge.eyeAnchorRest : undefined,
         },
       });
       let fpsReport: ReturnType<typeof validateFpsMotion> | undefined;
@@ -1500,10 +1504,12 @@ export async function handleMotion(
     surface: skeletonOnly ? 'stick' : (params.surface ?? 'mannequin'),
     quality: skeletonOnly ? 'low' : (params.quality ?? 'medium'),
   });
-  const rig = rigFor(human);
+  let rig = rigFor(human);
 
   // Build optional weaponIk solver context (camera, socket, aimFrame, target GLB rigBridge) for bake
   let bakeRigBridge: WeaponIkRigBridge | undefined;
+  let fittedEyeAnchor: import('three').Vector3 | undefined;
+  let solvedOnReference = false;
   let referenceSkeleton: import('three').Skeleton | undefined;
   const bridgeGlbPath =
     (typeof params.characterGlb === 'string' && params.characterGlb.trim()) ||
@@ -1517,6 +1523,14 @@ export async function handleMotion(
       referenceSkeleton = refExt.skeleton;
     }
     bakeRigBridge = extractWeaponIkRigBridge(refLoaded.scene, refLoaded.asset?.extras);
+    // MPFB clips are copied to the character joint for joint, so solve on its real proportions.
+    const fittedRest = refExt && rigProfile !== 'mixamo-22' ? fitParahumanRestToSkeleton(human, refExt.skeleton) : null;
+    if (fittedRest) {
+      rig = createParahumanControlRig(human, { restTransforms: fittedRest });
+      fittedEyeAnchor = bakeRigBridge.eyeAnchorRest;
+      bakeRigBridge = undefined;
+      solvedOnReference = true;
+    }
   }
   const bakeParsedWR = params.weaponRig ? parseSocketDocument(params.weaponRig) : null;
   const bakeParsedGrip = params.grip ? parseSocketDocument(params.grip) : null;
@@ -1548,7 +1562,7 @@ export async function handleMotion(
   }
   const bakeWeaponIk: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> = {
     camera: bakeCam,
-    eyeAnchorRest: human.getEyeAnchorRest(),
+    eyeAnchorRest: fittedEyeAnchor ?? human.getEyeAnchorRest(),
     socket: bakeParsedSock?.socket ?? bakeParsedWR?.socket ?? bakeParsedGrip?.socket,
     aimFrame: bakeAimFrame,
     offHandSocket: bakeParsedWR?.offHandSocket ?? bakeParsedGrip?.offHandSocket,
@@ -1684,6 +1698,7 @@ export async function handleMotion(
     specOut,
     marksOut,
     skeletonOnly,
+    solvedOnReference,
     rig: skeletonOnly ? rigProfile : primary.report.rig,
     bytes: glb.byteLength,
     clip: { name: primary.clip.name, duration: primary.clip.duration, tracks: primary.clip.tracks.length },

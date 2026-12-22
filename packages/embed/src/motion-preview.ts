@@ -3,7 +3,7 @@
  * any static host or the CLI's loopback server can drive it.
  */
 import { applyTwistAndHelperSolve, createHuman, initMpfbPacksFromUrl, presetParams, type SurfaceMode } from '@asset-studio/parahuman';
-import { createParahumanControlRig, loadClipForParahuman } from '@asset-studio/motion/parahuman';
+import { createParahumanControlRig, fitParahumanRestToSkeleton, loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '@asset-studio/editors';
 import {
   applyWeaponRigFingerGrip,
@@ -381,7 +381,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         headless: false,
       });
       donorHuman.root.updateMatrixWorld(true);
-      const donorRig = createParahumanControlRig(donorHuman);
+      let donorRig = createParahumanControlRig(donorHuman);
       if (job.anchorDoc) {
         previewSpec = inlineAnchorPoseIntoSpec(previewSpec, job.anchorDoc, donorRig, {
           at: job.anchorAt,
@@ -395,7 +395,11 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         return { ok: false, error: 'characterGlb contains no skeleton' };
       }
       loadedChar.scene.updateMatrixWorld(true);
-      const rigBridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
+      const bridge = extractWeaponIkRigBridge(loadedChar.scene, loadedChar.asset?.extras);
+      // Same rule as the bake: an MPFB character is solved on its own proportions.
+      const fittedRest = fitParahumanRestToSkeleton(donorHuman, charExt.skeleton);
+      if (fittedRest) donorRig = createParahumanControlRig(donorHuman, { restTransforms: fittedRest });
+      const rigBridge = fittedRest ? undefined : bridge;
       if (headless) {
         applyHeadlessGlbVisibility(loadedChar.scene);
       }
@@ -414,6 +418,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           offHandGrip: mounted.offHandGrip,
           weaponRig: job.weaponRig,
           rigBridge,
+          eyeAnchorRest: fittedRest ? bridge.eyeAnchorRest : undefined,
         },
       });
       if (report.errors.length || !donorClip) {
@@ -537,7 +542,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       offHandGrip: mounted.offHandGrip,
       weaponRig: job.weaponRig,
     };
-    const { report } = runMotion(previewSpec, rig, { diagnostics: false, weaponIk: weaponIkOpts });
+    const { report, frames } = runMotion(previewSpec, rig, { diagnostics: false, weaponIk: weaponIkOpts });
     if (report.errors.length) return { ok: false, error: report.errors.join('\n'), report };
     let reference: Parameters<typeof renderMotionPreviewSheet>[0]['reference'];
     if (job.refUrl) {
@@ -572,6 +577,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
       weaponRig: job.weaponRig,
       showWeaponGizmos: job.showWeaponGizmos,
       weaponIk: weaponIkOpts,
+      weaponIkTrack: frames,
       reference,
     };
     if (job.videoMode && job.frameUploadUrl) {

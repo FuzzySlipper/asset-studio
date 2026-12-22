@@ -52,7 +52,8 @@ import {
   type WeaponRigSpec,
 } from './weapon-rig.js';
 import { createWeaponRigGizmo, type WeaponRigGizmoHandle } from './weapon-gizmo.js';
-import { compileMotion, evaluateMotionAt, evaluateWeaponIkAt, type MotionSpec } from './spec.js';
+import { compileMotion, evaluateMotionAt, evaluateWeaponIkAt, frameTimes, type MotionSpec } from './spec.js';
+import { nearestTrackValues, solveWeaponIkTrack } from './weapon-track.js';
 import type { ClampReport, ControlRig } from './control-rig.js';
 import type { ControlValues } from './types.js';
 
@@ -201,6 +202,8 @@ export interface MotionPreviewOptions {
   showWeaponGizmos?: boolean;
   /** Optional `weaponIk` solver options (socket, aimFrame, offHandSocket, camera). */
   weaponIk?: Omit<SolveWeaponCameraSpaceOptions, 'warmStart'>;
+  /** Frames already solved by `runMotion` for this spec, so repeated renders skip the whole-clip solve. */
+  weaponIkTrack?: readonly { t: number; values: ControlValues }[];
   /** Optional reference clip rendered on a second character as a translucent overlay or side-by-side. */
   reference?: {
     root: Object3D;
@@ -447,7 +450,18 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
   const bounds = new Box3();
   const tmp = new Box3();
   const p = new Vector3();
-  let ikWarmStart: ControlValues | undefined;
+  const ikOptions = {
+    camera: options.fpsCamera,
+    eyeAnchorRest: options.eyeAnchorRest,
+    aimFrame: options.weaponAimFrame,
+    weaponRig: options.weaponRig,
+    ...(options.weaponIk ?? {}),
+  };
+  // Solve the whole clip once so every cell shows the arm pose the bake will use.
+  const ikTrack =
+    compiled && compiled.weaponIkChannels.length > 0
+      ? (options.weaponIkTrack ?? solveWeaponIkTrack(compiled, rig, frameTimes(compiled), ikOptions))
+      : [];
   for (const t of times) {
     let applied: { values: ControlValues; clamps: ClampReport[] };
     let offHandSlipMm: number | undefined;
@@ -461,12 +475,8 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
           const wt = wTargets[side];
           if (!wt) continue;
           const solved = solveWeaponInCameraSpace(rig, wt, raw, {
-            camera: options.fpsCamera,
-            eyeAnchorRest: options.eyeAnchorRest,
-            aimFrame: options.weaponAimFrame,
-            weaponRig: options.weaponRig,
-            ...(options.weaponIk ?? {}),
-            warmStart: ikWarmStart,
+            ...ikOptions,
+            warmStart: nearestTrackValues(ikTrack, clampedT),
           });
           Object.assign(raw, solved.controls);
           if (solved.offHandPosErrorMm !== undefined) {
@@ -476,7 +486,6 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         }
       }
       applied = rig.apply(raw, raw);
-      if (compiled.weaponIkChannels.length > 0) ikWarmStart = applied.values;
     } else {
       applied = { values: rig.measure(), clamps: [] };
     }

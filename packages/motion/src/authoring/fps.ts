@@ -39,6 +39,7 @@ import {
   type WeaponIkKey,
   type WeaponLeadWith,
 } from './spec.js';
+import { sampleFlowKeys } from './weapon-curve.js';
 import type { ControlValues, Side } from './types.js';
 import {
   applyWeaponMovingParts,
@@ -604,6 +605,7 @@ export function solveArmIkControls(
 
   const cur: ControlValues = { ...baseValues };
   // Apply base first so shoulder position reflects spine/clavicle state
+  const armControls = new Set([kRaise, kDir, kTwist, kElbow, kReach, kShrug]);
   rig.apply(cur, cur);
   const shoulderPos = rig.bonePosition(`upperarm_${s}`);
   const elbowRestPos = rig.bonePosition(`lowerarm_${s}`);
@@ -616,7 +618,7 @@ export function solveArmIkControls(
   const elbowPenaltyWeight = 2.0;
 
   const evalCost = (vals: ControlValues): { cost: number; hand: Vector3; elbow: Vector3; clear: number } => {
-    rig.apply(vals, vals);
+    rig.applyPartial(vals, armControls);
     const hand = rig.bonePosition(`hand_${s}`);
     const elbow = rig.bonePosition(`lowerarm_${s}`);
     const err = hand.distanceTo(targetModelPos);
@@ -790,11 +792,38 @@ function quatAngleRad(a: Quaternion, b: Quaternion): number {
   return 2 * Math.acos(d);
 }
 
+/** Solves `m x = b` for a small symmetric positive-definite system (Gaussian elimination, partial pivoting). */
+function solveLinear(m: number[][], b: number[]): number[] {
+  const n = b.length;
+  const a = m.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let i = c + 1; i < n; i++) if (Math.abs(a[i][c]) > Math.abs(a[p][c])) p = i;
+    [a[c], a[p]] = [a[p], a[c]];
+    if (Math.abs(a[c][c]) < 1e-18) continue;
+    for (let i = c + 1; i < n; i++) {
+      const f = a[i][c] / a[c][c];
+      for (let j = c; j <= n; j++) a[i][j] -= f * a[c][j];
+    }
+  }
+  const x = new Array<number>(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let v = a[i][n];
+    for (let j = i + 1; j < n; j++) v -= a[i][j] * x[j];
+    x[i] = Math.abs(a[i][i]) < 1e-18 ? 0 : v / a[i][i];
+  }
+  return x;
+}
+
 /**
  * True 6-DOF arm + wrist inverse kinematics in `ControlRig` anatomical control space:
  * solves all 9 controls (`arm.raise`, `arm.direction`, `arm.twist`, `elbow.bend`, `shoulder.reach`,
  * `shrug`, `forearm.turn`, `wrist.bend`, `wrist.tilt`) so `hand_{s}` reaches both `targetHandPos`
- * AND `targetHandQuat` within anatomical limits, with temporal warm-starting to prevent elbow pops.
+ * AND `targetHandQuat` within anatomical limits.
+ *
+ * Solved as one bounded least-squares problem run to convergence, with weak preferences for the spare
+ * degrees of freedom, so nearby targets give nearby poses and an unchanged target gives the same pose.
+ * `warmStart` keeps consecutive frames on the same solution branch.
  */
 export function solveArm6DofControls(
   rig: ControlRig,
@@ -817,6 +846,8 @@ export function solveArm6DofControls(
     endEffectorOffsetLocal?: Vector3;
     /** World-space target for `endEffectorOffsetLocal` (defaults to `targetHandPos`). */
     targetEndEffectorPos?: Vector3;
+    /** Keep the clavicle at rest, for target rigs whose retarget does not carry clavicle motion. */
+    lockClavicle?: boolean;
   } = {},
 ): Arm6DofIkResult {
   const s = side === 'L' ? 'l' : 'r';
@@ -831,168 +862,199 @@ export function solveArm6DofControls(
   const kWBend = `${side}.wrist.bend`;
   const kWTilt = `${side}.wrist.tilt`;
 
-  const armKeys = [kRaise, kDir, kTwist, kElbow, kReach, kShrug] as const;
-  const wristKeys = [kTurn, kWBend, kWTilt] as const;
-  const allKeys = [...armKeys, ...wristKeys] as const;
+  const allKeys = options.lockClavicle
+    ? [kRaise, kDir, kTwist, kElbow, kTurn, kWBend, kWTilt]
+    : [kRaise, kDir, kTwist, kElbow, kReach, kShrug, kTurn, kWBend, kWTilt];
+  const armControls = new Set([kRaise, kDir, kTwist, kElbow, kReach, kShrug, kTurn, kWBend, kWTilt]);
+  const n = allKeys.length;
 
   const qTarget = targetHandQuat.clone().normalize();
   const qCur = new Quaternion();
-
-  // Stage 1: Position-only 2-bone arm IK (warm-started when available)
-  const posRes = solveArmIkControls(rig, side, targetHandPos, baseValues, {
-    eyePos: options.eyePos,
-    minElbowClearanceM: options.minElbowClearanceM,
-    elbowDropBias: options.elbowDropBias,
-    warmStart: options.warmStart,
-  });
-
-  const cur: ControlValues = { ...baseValues, ...posRes.controls };
-  if (options.warmStart) {
-    for (const k of wristKeys) {
-      if (Number.isFinite(options.warmStart[k])) cur[k] = options.warmStart[k];
-    }
-  } else {
-    for (const k of wristKeys) {
-      if (!Number.isFinite(cur[k])) cur[k] = 0;
-    }
-  }
-
   const eye = options.eyePos;
   const minClear = options.minElbowClearanceM ?? 0.28;
   const rotWeight = options.rotWeight ?? 0.32;
-  const shoulderPos = rig.bonePosition(`upperarm_${s}`);
-
-  const evalRotOnly = (vals: ControlValues): number => {
-    rig.apply(vals, vals);
-    if (!handBone) return 0;
-    handBone.getWorldQuaternion(qCur);
-    return quatAngleRad(qCur, qTarget);
-  };
-
-  // Stage 2: Fast 3-DOF wrist orientation solve (with forearm-turn seeds on cold start)
-  let bestRot = evalRotOnly(cur);
-  if (!options.warmStart) {
-    for (const turnSeed of [-60, -20, 20, 60]) {
-      for (const bendSeed of [-35, 0, 35]) {
-        const cand = { ...cur, [kTurn]: turnSeed, [kWBend]: bendSeed, [kWTilt]: 0 };
-        const r = evalRotOnly(cand);
-        if (r < bestRot) {
-          bestRot = r;
-          cur[kTurn] = turnSeed;
-          cur[kWBend] = bendSeed;
-          cur[kWTilt] = 0;
-        }
-      }
-    }
-  }
-  for (const step of options.warmStart ? [12, 4, 1.2, 0.3] : [28, 12, 4, 1.2, 0.3]) {
-    for (let rep = 0; rep < 3; rep++) {
-      let improved = false;
-      for (const k of wristKeys) {
-        const orig = cur[k];
-        const [lo, hi] = rig.effectiveRange(k, cur);
-        for (const dir of [-1, 1]) {
-          const cand = Math.max(lo, Math.min(hi, orig + dir * step));
-          if (Math.abs(cand - orig) < 1e-4) continue;
-          cur[k] = cand;
-          const r = evalRotOnly(cur);
-          if (r + 1e-6 < bestRot) {
-            bestRot = r;
-            improved = true;
-            break;
-          } else {
-            cur[k] = orig;
-          }
-        }
-      }
-      if (!improved) break;
-    }
-  }
-
-  // Stage 3: Coupled 9-DOF refinement whenever wrist limits clamped (rotError > 1.5°) OR when
-  // tracking an offset palm-surface end effector directly (`endEffectorOffsetLocal`)!
   const eeOffset = options.endEffectorOffsetLocal;
   const eeTarget = options.targetEndEffectorPos ?? targetHandPos;
-  const tmpEE = new Vector3();
-  const evalCoupled = (vals: ControlValues): number => {
-    rig.apply(vals, vals);
-    const hand = rig.bonePosition(`hand_${s}`);
+
+  // Preferred values for the spare degrees of freedom. The arm has nine controls for a six-axis target,
+  // so without a preference the elbow and clavicle are free to drift between frames.
+  const start: ControlValues = { ...baseValues };
+  for (const k of armControls) if (!Number.isFinite(start[k])) start[k] = 0;
+  if (options.lockClavicle) start[kReach] = start[kShrug] = 0;
+  rig.apply(start, start);
+  const prefer: Array<[string, number]> = [
+    [kReach, start[kReach]],
+    [kShrug, start[kShrug]],
+    [kTwist, 0],
+    [kTurn, 0],
+    [kWBend, 0],
+    [kWTilt, 0],
+  ];
+  let previous: ControlValues | undefined;
+  if (options.warmStart) {
+    previous = { ...start };
+    for (const k of allKeys) if (Number.isFinite(options.warmStart[k])) previous[k] = options.warmStart[k];
+  }
+  const sideOutX = side === 'L' ? 1 : -1;
+  const elbowBias = new Vector3(sideOutX * 0.25, -(options.elbowDropBias ?? 0.35), -0.05);
+
+  const ee = new Vector3();
+  const qErr = new Quaternion();
+  const axis = new Vector3();
+  const pole = new Vector3();
+  const elbowOff = new Vector3();
+  /**
+   * Residuals in metres (rotation is weighted into metres by `rotWeight`), so the squared sum is the cost.
+   * Every term is continuous in the controls; a term that switches on abruptly would make frames pop.
+   */
+  const residuals = (vals: ControlValues): number[] => {
+    rig.applyPartial(vals, armControls);
+    const shoulder = rig.bonePosition(`upperarm_${s}`);
     const elbow = rig.bonePosition(`lowerarm_${s}`);
-    let rErr = 0;
+    const hand = rig.bonePosition(`hand_${s}`);
+    if (handBone) handBone.getWorldQuaternion(qCur);
+    ee.copy(hand);
+    if (eeOffset && handBone) ee.copy(eeOffset).applyQuaternion(qCur).add(hand);
+    const out = [ee.x - eeTarget.x, ee.y - eeTarget.y, ee.z - eeTarget.z];
+
     if (handBone) {
-      handBone.getWorldQuaternion(qCur);
-      rErr = quatAngleRad(qCur, qTarget);
+      qErr.copy(qCur).multiply(qTarget.clone().invert());
+      if (qErr.w < 0) qErr.set(-qErr.x, -qErr.y, -qErr.z, -qErr.w);
+      const sinHalf = Math.hypot(qErr.x, qErr.y, qErr.z);
+      const k = sinHalf > 1e-9 ? (2 * Math.atan2(sinHalf, qErr.w) * rotWeight) / sinHalf : 2 * rotWeight;
+      out.push(qErr.x * k, qErr.y * k, qErr.z * k);
     }
-    const pErr =
-      eeOffset && handBone
-        ? tmpEE.copy(eeOffset).applyQuaternion(qCur).add(hand).distanceTo(eeTarget)
-        : hand.distanceTo(targetHandPos);
-    let cost = pErr * pErr + (rotWeight * rErr) * (rotWeight * rErr);
-    if (eye) {
-      const midForearm = elbow.clone().lerp(hand, 0.45);
-      const clear = Math.min(elbow.distanceTo(eye), midForearm.distanceTo(eye));
-      if (clear < minClear) {
-        const pen = minClear - clear;
-        cost += 2.0 * pen * pen;
-      }
-    }
-    if (elbow.y > shoulderPos.y + 0.05) {
-      const over = elbow.y - (shoulderPos.y + 0.05);
-      cost += 0.04 * over * over;
-    }
-    const torsoFrontZ = shoulderPos.z + 0.13;
-    const torsoHalfW = 0.155;
-    const midUpper = shoulderPos.clone().lerp(elbow, 0.55);
+
     const midFore = elbow.clone().lerp(hand, 0.45);
-    for (const pt of [midUpper, elbow, midFore, hand]) {
-      if (pt.y < shoulderPos.y - 0.02 && pt.y > shoulderPos.y - 0.46 && pt.z < torsoFrontZ && Math.abs(pt.x) < torsoHalfW) {
-        const dz = torsoFrontZ - pt.z;
-        const dx = torsoHalfW - Math.abs(pt.x);
-        const pen = Math.min(dz, dx);
-        cost += 12.0 * pen * pen;
-      }
+    if (eye) {
+      out.push(1.4 * Math.max(0, minClear - elbow.distanceTo(eye)));
+      out.push(1.4 * Math.max(0, minClear - midFore.distanceTo(eye)));
     }
-    return cost;
+    out.push(0.2 * Math.max(0, elbow.y - (shoulder.y + 0.05)));
+
+    // Chest guard: distance inside a box around the ribcage (zero on every face of the box).
+    for (const pt of [shoulder.clone().lerp(elbow, 0.55), elbow, midFore, hand]) {
+      const depth = Math.min(
+        shoulder.z + 0.13 - pt.z,
+        0.155 - Math.abs(pt.x),
+        shoulder.y - 0.02 - pt.y,
+        pt.y - (shoulder.y - 0.46),
+      );
+      out.push(3.5 * Math.max(0, depth));
+    }
+
+    // Elbow swivel: pull the elbow's offset from the shoulder-hand line toward the preferred pole.
+    axis.copy(hand).sub(shoulder).normalize();
+    pole.copy(elbowBias).addScaledVector(axis, -elbowBias.dot(axis));
+    if (pole.lengthSq() > 1e-8) pole.normalize();
+    elbowOff.copy(elbow).sub(shoulder);
+    elbowOff.addScaledVector(axis, -elbowOff.dot(axis));
+    const bow = elbowOff.length();
+    elbowOff.addScaledVector(pole, -bow).multiplyScalar(0.03);
+    out.push(elbowOff.x, elbowOff.y, elbowOff.z);
+
+    for (const [k, v] of prefer) out.push((0.006 * (vals[k] - v)) / 90);
+    // Spare motion follows the neighbouring frame, so a joint coming off its limit eases back over a few frames.
+    if (previous) for (const k of allKeys) out.push((0.012 * (vals[k] - previous[k])) / 90);
+    return out;
+  };
+  const costOf = (r: number[]) => r.reduce((sum, x) => sum + x * x, 0);
+
+  /** Bounded Levenberg-Marquardt from `seed`, run until it stops improving. */
+  const refine = (seed: ControlValues, maxIter: number): { vals: ControlValues; cost: number } => {
+    let vals: ControlValues = rig.resolve(seed, seed).values;
+    let r = residuals(vals);
+    let cost = costOf(r);
+    let lambda = 1e-3;
+    const h = 0.05;
+    for (let iter = 0; iter < maxIter; iter++) {
+      const jac: number[][] = [];
+      const grad: number[] = [];
+      const free: number[] = [];
+      const ranges: Array<[number, number]> = [];
+      for (let j = 0; j < n; j++) {
+        const k = allKeys[j];
+        const [lo, hi] = rig.effectiveRange(k, vals);
+        ranges.push([lo, hi]);
+        const step = vals[k] + h <= hi ? h : -h;
+        const r2 = residuals({ ...vals, [k]: vals[k] + step });
+        const col = r2.map((x, i) => (x - r[i]) / step);
+        const g = col.reduce((sum, x, i) => sum + x * r[i], 0);
+        jac.push(col);
+        grad.push(g);
+        // A control resting on its limit only takes part if the step moves it back inside.
+        const pinned = (vals[k] <= lo + 1e-6 && g > 0) || (vals[k] >= hi - 1e-6 && g < 0);
+        if (!pinned && hi > lo) free.push(j);
+      }
+      if (!free.length) break;
+      const jtj = jac.map((a) => jac.map((b) => a.reduce((sum, x, i) => sum + x * b[i], 0)));
+      let improved = false;
+      let moved = 0;
+      let gain = 0;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        // Controls that would pass a limit are held at it and the rest re-solved around them; clamping
+        // afterwards instead makes the solve creep along limits and stop short.
+        const delta = new Array<number>(n).fill(0);
+        let open = free;
+        while (open.length) {
+          const m = open.map((a) => open.map((b) => (a === b ? jtj[a][a] * (1 + lambda) + 1e-12 : jtj[a][b])));
+          const held = free.filter((j) => !open.includes(j));
+          const step = solveLinear(m, open.map((a) => -grad[a] - held.reduce((sum, b) => sum + jtj[a][b] * delta[b], 0)));
+          const inside: number[] = [];
+          open.forEach((j, i) => {
+            const v = vals[allKeys[j]];
+            const [lo, hi] = ranges[j];
+            const d = Math.max(-25, Math.min(25, step[i]));
+            delta[j] = Math.max(lo - v, Math.min(hi - v, d));
+            if (delta[j] === d) inside.push(j);
+          });
+          if (inside.length === open.length) break;
+          open = inside;
+        }
+        const cand: ControlValues = { ...vals };
+        for (const j of free) cand[allKeys[j]] += delta[j];
+        const applied = rig.resolve(cand, cand).values;
+        const r2 = residuals(applied);
+        const c2 = costOf(r2);
+        if (c2 < cost) {
+          moved = Math.max(...allKeys.map((k) => Math.abs(applied[k] - vals[k])));
+          gain = cost - c2;
+          vals = applied;
+          r = r2;
+          cost = c2;
+          lambda = Math.max(1e-7, lambda * 0.3);
+          improved = true;
+          break;
+        }
+        lambda = Math.min(1e6, lambda * 6);
+      }
+      if (!improved || moved < 1e-3 || gain < 1e-10) break;
+    }
+    return { vals, cost };
   };
 
-  if (bestRot * RAD > 1.5 || Boolean(eeOffset)) {
-    let bestCost = evalCoupled(cur);
-    // On cold start with large wrist clamp (e.g. rotated 3P game sockets like [-58, 22, -130]),
-    // probe upper-arm twist branches to find the elbow roll that unlocks the wrist!
-    if (!options.warmStart && bestRot * RAD > 8) {
-      for (const twistSeed of [-60, -25, 0, 25, 60]) {
-        const cand = { ...cur, [kTwist]: twistSeed };
-        const c = evalCoupled(cand);
-        if (c < bestCost) {
-          bestCost = c;
-          cur[kTwist] = twistSeed;
-        }
+  let best: { vals: ControlValues; cost: number };
+  if (previous) {
+    best = refine(previous, 40);
+  } else {
+    // Cold start: place the hand first, then try several wrist and upper-arm rolls and keep the best.
+    const posRes = solveArmIkControls(rig, side, targetHandPos, baseValues, {
+      eyePos: options.eyePos,
+      minElbowClearanceM: options.minElbowClearanceM,
+      elbowDropBias: options.elbowDropBias,
+    });
+    const seeds: Array<{ vals: ControlValues; cost: number }> = [];
+    for (const twist of [-45, 0, 45]) {
+      for (const turn of [-50, 0, 50]) {
+        const placed = options.lockClavicle ? { [kReach]: 0, [kShrug]: 0 } : {};
+        seeds.push(refine({ ...start, ...posRes.controls, ...placed, [kTwist]: twist, [kTurn]: turn, [kWBend]: 0, [kWTilt]: 0 }, 5));
       }
     }
-    for (const step of options.warmStart ? [6, 2, 0.6, 0.2] : [18, 8, 3, 1.0, 0.3]) {
-      for (let rep = 0; rep < 3; rep++) {
-        let improved = false;
-        for (const k of allKeys) {
-          const orig = cur[k];
-          const [lo, hi] = rig.effectiveRange(k, cur);
-          for (const dir of [-1, 1]) {
-            const cand = Math.max(lo, Math.min(hi, orig + dir * step));
-            if (Math.abs(cand - orig) < 1e-4) continue;
-            cur[k] = cand;
-            const c = evalCoupled(cur);
-            if (c + 1e-9 < bestCost) {
-              bestCost = c;
-              improved = true;
-              break;
-            } else {
-              cur[k] = orig;
-            }
-          }
-        }
-        if (!improved) break;
-      }
-    }
+    seeds.sort((a, b) => a.cost - b.cost);
+    best = seeds.slice(0, 3).map((c) => refine(c.vals, 60)).sort((a, b) => a.cost - b.cost)[0];
   }
+  const cur: ControlValues = { ...start };
+  for (const k of armControls) cur[k] = best.vals[k];
 
   const finalResolved = rig.apply(cur, cur).values;
   const achievedPos = rig.bonePosition(`hand_${s}`);
@@ -1008,9 +1070,10 @@ export function solveArm6DofControls(
 
   const controlsOut: ControlValues = {};
   const clampedControls: string[] = [];
-  for (const k of allKeys) {
+  for (const k of armControls) {
     const v = finalResolved[k];
     controlsOut[k] = v;
+    if (!allKeys.includes(k)) continue;
     const [lo, hi] = rig.effectiveRange(k, finalResolved);
     if (Math.abs(v - lo) <= 0.6 || Math.abs(v - hi) <= 0.6) {
       clampedControls.push(k);
@@ -1207,6 +1270,8 @@ export type MeleeSwingPattern = 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl'
  * Generates ready-to-use edge-leading `WeaponIkKey[]` for a melee attack arc (chop, slash,
  * diagonal cleave, overhead smash, or thrust) where every strike key sets `leadWith: 'cuttingEdge'`
  * and computes `edgeDir` directly along the 3D swing trajectory!
+ *
+ * Put the keys on a `curve: 'flow'` layer: the strike key's `speed` carries the weapon through the hit.
  */
 export function buildEdgeLeadingSwingKeys(options: {
   duration?: number;
@@ -1228,46 +1293,46 @@ export function buildEdgeLeadingSwingKeys(options: {
 
   if (pat === 'slash-rl') {
     return [
-      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
-      { t: tWind, pos: [28, -8, 0.34], aim: [28, 38], leadWith: lead, edgeDir: [-0.9, -0.1, 0.4], lockOffHand: lock, ease: 'in' },
-      { t: tImpact, pos: [-6, -16, 0.44], aim: [-18, 16], leadWith: lead, edgeDir: [-0.95, -0.1, 0.3], lockOffHand: lock, ease: 'out' },
-      { t: tFollow, pos: [-22, -22, 0.38], aim: [-42, 8], leadWith: lead, edgeDir: [-0.85, -0.2, 0.45], lockOffHand: lock, ease: 'inOut' },
+      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+      { t: tWind, pos: [28, -8, 0.34], aim: [28, 38], leadWith: lead, edgeDir: [-0.9, -0.1, 0.4], lockOffHand: lock },
+      { t: tImpact, pos: [-6, -16, 0.44], aim: [-18, 16], leadWith: lead, edgeDir: [-0.95, -0.1, 0.3], lockOffHand: lock, speed: 1.6 },
+      { t: tFollow, pos: [-22, -22, 0.38], aim: [-42, 8], leadWith: lead, edgeDir: [-0.85, -0.2, 0.45], lockOffHand: lock },
       { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
     ];
   }
   if (pat === 'slash-lr') {
     return [
-      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
-      { t: tWind, pos: [-20, -14, 0.34], aim: [-32, 34], leadWith: lead, edgeDir: [0.9, -0.1, 0.4], lockOffHand: lock, ease: 'in' },
-      { t: tImpact, pos: [10, -14, 0.44], aim: [14, 18], leadWith: lead, edgeDir: [0.95, -0.1, 0.3], lockOffHand: lock, ease: 'out' },
-      { t: tFollow, pos: [26, -18, 0.38], aim: [38, 12], leadWith: lead, edgeDir: [0.85, -0.2, 0.45], lockOffHand: lock, ease: 'inOut' },
+      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+      { t: tWind, pos: [-20, -14, 0.34], aim: [-32, 34], leadWith: lead, edgeDir: [0.9, -0.1, 0.4], lockOffHand: lock },
+      { t: tImpact, pos: [10, -14, 0.44], aim: [14, 18], leadWith: lead, edgeDir: [0.95, -0.1, 0.3], lockOffHand: lock, speed: 1.6 },
+      { t: tFollow, pos: [26, -18, 0.38], aim: [38, 12], leadWith: lead, edgeDir: [0.85, -0.2, 0.45], lockOffHand: lock },
       { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
     ];
   }
   if (pat === 'diagonal-rl') {
     return [
-      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
-      { t: tWind, pos: [24, 6, 0.32], aim: [20, 68], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock, ease: 'in' },
-      { t: tImpact, pos: [0, -16, 0.45], aim: [-10, 14], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock, ease: 'out' },
-      { t: tFollow, pos: [-16, -28, 0.38], aim: [-28, -14], leadWith: lead, edgeDir: [-0.55, -0.75, 0.35], lockOffHand: lock, ease: 'inOut' },
+      { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+      { t: tWind, pos: [24, 6, 0.32], aim: [20, 68], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock },
+      { t: tImpact, pos: [0, -16, 0.45], aim: [-10, 14], leadWith: lead, edgeDir: [-0.65, -0.7, 0.3], lockOffHand: lock, speed: 1.6 },
+      { t: tFollow, pos: [-16, -28, 0.38], aim: [-28, -14], leadWith: lead, edgeDir: [-0.55, -0.75, 0.35], lockOffHand: lock },
       { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
     ];
   }
   if (pat === 'thrust') {
     return [
-      { t: 0, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock, ease: 'out' },
-      { t: tWind, pos: [16, -20, 0.24], aim: [0, 4], leadWith: lead, lockOffHand: lock, ease: 'in' },
-      { t: tImpact, pos: [6, -12, 0.50], aim: [0, 2], leadWith: lead, lockOffHand: lock, ease: 'out' },
+      { t: 0, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock },
+      { t: tWind, pos: [16, -20, 0.24], aim: [0, 4], leadWith: lead, lockOffHand: lock },
+      { t: tImpact, pos: [6, -12, 0.50], aim: [0, 2], leadWith: lead, lockOffHand: lock, speed: 1.6 },
       { t: dur, pos: readyPos, aim: [0, 8], leadWith: lead, lockOffHand: lock },
     ];
   }
   // Default: 'chop' / 'overhead' — ergonomic 2H vertical axe chop keeping the lower haft clear of the torso!
   const windUpY = pat === 'overhead' ? 8 : 2;
   return [
-    { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock, ease: 'out' },
-    { t: tWind, pos: [12, windUpY, 0.38], aim: [-4, 64], leadWith: lead, edgeDir: [0, -0.35, 0.94], lockOffHand: lock, ease: 'in' },
-    { t: tImpact, pos: [4, -18, 0.45], aim: [-2, 16], leadWith: lead, edgeDir: [0, -0.88, 0.48], lockOffHand: lock, ease: 'out' },
-    { t: tFollow, pos: [6, -24, 0.48], aim: [-4, 2], leadWith: lead, edgeDir: [0, -0.92, 0.38], lockOffHand: lock, ease: 'inOut' },
+    { t: 0, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
+    { t: tWind, pos: [12, windUpY, 0.38], aim: [-4, 64], leadWith: lead, edgeDir: [0, -0.35, 0.94], lockOffHand: lock },
+    { t: tImpact, pos: [4, -18, 0.45], aim: [-2, 16], leadWith: lead, edgeDir: [0, -0.88, 0.48], lockOffHand: lock, speed: 1.6 },
+    { t: tFollow, pos: [6, -24, 0.48], aim: [-4, 2], leadWith: lead, edgeDir: [0, -0.92, 0.38], lockOffHand: lock },
     { t: dur, pos: readyPos, aim: readyAim, leadWith: lead, edgeDir: [0, 0, 1], lockOffHand: lock },
   ];
 }
@@ -1551,6 +1616,7 @@ export function solveWeaponInCameraSpace(
     minElbowClearanceM: options.minElbowClearanceM ?? 0.24,
     elbowDropBias: target.elbowDrop,
     warmStart: options.warmStart,
+    lockClavicle: Boolean(options.rigBridge),
   });
 
   const combinedControls: ControlValues = { ...primaryRes.controls };
@@ -1649,6 +1715,7 @@ export function solveWeaponInCameraSpace(
       elbowDropBias: Math.max(0.35, target.elbowDrop),
       warmStart: options.warmStart,
       rotWeight: offTarget.mode === 'wrap' ? 0.05 : 0.16,
+      lockClavicle: Boolean(options.rigBridge),
       endEffectorOffsetLocal: palmPosInOffHand,
       targetEndEffectorPos: donorOffPalmTargetPos,
     });
@@ -1720,6 +1787,24 @@ function evaluateSpecOffHandLock(
     const span = k1.t - k0.t;
     const u = span > 1e-6 ? Math.max(0, Math.min(1, (t - k0.t) / span)) : 0;
     if (typeof k0.lockOffHand === 'boolean') locked = k0.lockOffHand;
+    if (layer.curve === 'flow') {
+      // Same spline as the primary hand, so the off hand stays on the weapon between keys.
+      const s = sampleFlowKeys(
+        keys.map((k) => ({
+          t: k.t,
+          offHandRollDeg: k.offHandRollDeg,
+          partPhases: k.partPhases,
+          speed: k.speed,
+          hitPause: k.hitPause,
+        })),
+        t,
+        { loop: spec.loop === true, absoluteAim: false },
+      );
+      if (typeof k0.offHandPart === 'string' && k0.offHandPart.trim()) offHandPart = k0.offHandPart.trim();
+      if (s.offHandRollDeg !== undefined) rollDeg = s.offHandRollDeg;
+      if (s.partPhases) partPhases = { ...partPhases, ...s.partPhases };
+      continue;
+    }
     if (typeof k0.offHandPart === 'string' && k0.offHandPart.trim()) offHandPart = k0.offHandPart.trim();
     if (typeof k0.offHandRollDeg === 'number' || typeof k1.offHandRollDeg === 'number') {
       const v0 = k0.offHandRollDeg ?? rollDeg;

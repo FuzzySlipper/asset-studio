@@ -14,6 +14,7 @@ import {
   evaluateWeaponIkAt,
   extractMotionSpecFromClip,
   MOTION_SPEC_SCHEMA,
+  nearestTrackValues,
   renderMotionPreviewSheet,
   resolvePreviewViews,
   runMotion,
@@ -149,7 +150,8 @@ export class MotionAuthorPanel {
   private ghostMat: THREE.MeshStandardMaterial | null = null;
   private phaseStepper: ((dt: number, spec: MotionSpec) => { specTime: number; finished: boolean } | null) | null = null;
   private weaponIkProvider: MotionAuthorWeaponIkProvider | null = null;
-  private ikWarmStart: ControlValues | undefined = undefined;
+  /** Last solved clip; live playback starts each solve from it, so it shows the same arm pose as the bake. */
+  private ikTrack: readonly { t: number; values: ControlValues }[] = [];
 
   constructor(host: MotionAuthorHost) {
     this.host = host;
@@ -161,11 +163,11 @@ export class MotionAuthorPanel {
 
   public setWeaponIkProvider(provider: MotionAuthorWeaponIkProvider | null): void {
     this.weaponIkProvider = provider;
-    this.ikWarmStart = undefined;
+    this.ikTrack = [];
   }
 
   public reapplyCurrentPose(): void {
-    this.ikWarmStart = undefined;
+    this.ikTrack = [];
     if (this.rig) {
       this.revalidate();
       this.applyAt(this.currentTime);
@@ -439,8 +441,9 @@ export class MotionAuthorPanel {
   private revalidate(): void {
     if (!this.rig) return;
     const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
-    const { report } = runMotion(this.spec, this.rig, { diagnostics: false, weaponIk });
+    const { report, frames } = runMotion(this.spec, this.rig, { diagnostics: false, weaponIk });
     this.lastReport = report;
+    this.ikTrack = compileMotion(this.spec, this.rig).weaponIkChannels.length > 0 ? (frames ?? []) : [];
   }
 
   private applyAt(t: number): void {
@@ -463,7 +466,7 @@ export class MotionAuthorPanel {
         if (!wt) continue;
         const solved = solveWeaponInCameraSpace(this.rig, wt, merged, {
           ...ikOpts,
-          warmStart: this.ikWarmStart,
+          warmStart: nearestTrackValues(this.ikTrack, clampedT),
         });
         Object.assign(merged, solved.controls);
         if (wt.partPhases) Object.assign(mergedPhases, wt.partPhases);
@@ -481,9 +484,6 @@ export class MotionAuthorPanel {
       if (id in this.livePose) merged[id] = this.livePose[id];
     }
     const { values, clamps } = this.rig.apply(merged, merged);
-    if (!compiled.errors.length && compiled.weaponIkChannels.length > 0) {
-      this.ikWarmStart = values;
-    }
     this.applySpecHandGripsToRig(this.rig);
     this.livePose = values;
     this.liveClamps = clamps;

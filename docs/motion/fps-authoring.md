@@ -103,6 +103,12 @@ studio motion preview ./assets/motions/fps/fps_shotgun_fire.motion.json \
 ```
 
 ### Step 6 — Bake runtime GLB clips (`studio motion bake`)
+Always pass the character that will play the clip (`--reference-rig` or `--character-glb`):
+- **`mpfb-57-fps` / `mpfb-123`**: the arm is solved on that character's own bone lengths, so hands land where the spec puts them with no fix-up in the game. The result reports `solvedOnReference: true`. Without it, the default Parahuman's shorter arms are used.
+- **`mixamo-22`**: targets are scaled to the character's shoulder and arm length. The retarget does not carry clavicle motion, so the solve keeps the shoulder at rest and reports the reach that is really left.
+
+`weaponIk.maxPosErrorMm` / `maxRotErrorDeg` in the report are how far the pose falls short of the spec. A large value means the arm cannot make that hold: move the key or change the grip.
+
 Bake individual clips or a multi-clip animation pack for your target rig (`mpfb-57-fps`, `mixamo-22`, `mpfb-123`). When baking to wide-shouldered Mixamo/Parabot skeletons (`--character-glb` / `--reference-rig` + `--weapon-rig`), `studio motion bake` automatically runs `postSolveTargetGlbOffHandLock` (exact analytical 2-bone off-hand IK + wrist polish) directly on every retargeted frame so baked GLBs stay locked with zero runtime IK:
 
 ```bash
@@ -258,7 +264,7 @@ Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer:
   "rig": "parahuman-mpfb-123-v1",
   "id": "axe_2h_chop",
   "name": "Axe 2H Edge-Leading Chop",
-  "fps": 30,
+  "fps": 60,
   "duration": 0.65,
   "loop": false,
   "stance": "relaxed",
@@ -273,14 +279,15 @@ Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer:
   "layers": [
     {
       "weaponIk": "R",
+      "curve": "flow",
       "leadWith": "cuttingEdge",
       "lockOffHand": true,
       "elbowDrop": 0.45,
       "keys": [
-        { "t": 0.0,  "pos": [14, -18, 0.36], "aim": [-6, 52], "edgeDir": [0, 0, 1], "ease": "out" },
-        { "t": 0.18, "pos": [12,   2, 0.38], "aim": [-4, 64], "edgeDir": [0, -0.35, 0.94], "ease": "in" },
-        { "t": 0.33, "pos": [ 4, -18, 0.45], "aim": [-2, 16], "edgeDir": [0, -0.88, 0.48], "ease": "out" },
-        { "t": 0.46, "pos": [ 6, -24, 0.48], "aim": [-4,  2], "edgeDir": [0, -0.92, 0.38], "ease": "inOut" },
+        { "t": 0.0,  "pos": [14, -18, 0.36], "aim": [-6, 52], "edgeDir": [0, 0, 1] },
+        { "t": 0.18, "pos": [12,   2, 0.38], "aim": [-4, 64], "edgeDir": [0, -0.35, 0.94] },
+        { "t": 0.33, "pos": [ 4, -18, 0.45], "aim": [-2, 16], "edgeDir": [0, -0.88, 0.48], "speed": 1.6 },
+        { "t": 0.46, "pos": [ 6, -24, 0.48], "aim": [-4,  2], "edgeDir": [0, -0.92, 0.38] },
         { "t": 0.65, "pos": [14, -18, 0.36], "aim": [-6, 52], "edgeDir": [0, 0, 1] }
       ]
     }
@@ -297,7 +304,13 @@ Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer:
 - **`lockOffHand: true`**: solves 6-DOF palm-center IK for the support hand onto `offHandGrip` (or `offHandPart`), automatically applying calibrated cradle/wrap/cup finger curl.
 - **`offHandPart: "<name>"`**: dynamically targets any entry in `weaponRig.movingParts` (`"pump"`, `"bolt"`, `"mag"`, `"bowstring"`) or `weaponRig.parts` (`"magWell"`, `"breech"`, `"loadingGate"`, `"bowString"`, `"custom.*"`).
 - **`partPhases: { "<part>": 0..1 }`**: keyframes articulated moving parts smoothly across timestamps (e.g. `{ "pump": 0 }` → `{ "pump": 1.0 }` → `{ "pump": 0 }`).
-- **Expressive `ease` values**: `linear`, `in`, `out`, `inOut`, `snapOut` (explosive gunfire kick), `whipIn` (fast melee cleave), `backOut` (energetic recoil settle), `anticipation` (windup pullback), `spring` (damped settle), or cubic Bézier `[x1, y1, x2, y2]`.
+- **`curve: "eased" | "flow"`** (layer): how the weapon travels through its keys.
+  - `"flow"`: one velocity-continuous path through every key. Use it for swings, thrusts, throws and other gestures. Bake these at `fps: 60`; a strike lasts only 2-3 frames at 30.
+    - **`speed`** (key, default `1`): how fast the weapon is carried through the key. `1.5`-`3` on the strike key whips through the hit; `0` stops on it. Windup reversals slow down on their own.
+    - **`hitPause`** (key, seconds): freeze on the key, then carry on and still reach the next key on time.
+    - Place a follow-through key past the strike; that is what gives the hit somewhere to go. `ease` is ignored (with a warning).
+  - `"eased"` (default): each segment runs its own `ease`, so speed can jump at keys. Keep it for recoil kicks and mechanical part motion.
+- **Expressive `ease` values** (`"eased"` layers): `linear`, `in`, `out`, `inOut`, `snapOut` (explosive gunfire kick), `whipIn` (fast melee cleave), `backOut` (energetic recoil settle), `anticipation` (windup pullback), `spring` (damped settle), or cubic Bézier `[x1, y1, x2, y2]`.
 - **`anchor`**: reference a shared `motion-pose/1` file (`"./fps_rifle_ready.pose.json"`) or another clip's mark (`"./fps_rifle_idle.motion.json#start"`) so additive fire/reload/walk clips inherit the exact ready pose.
 - **`cameraImpulses`**: export game-engine camera kick metadata (`pitchDeg`, `yawDeg`, `rollDeg`, `fovKickDeg`, `decaySec`) in GLB extras — **do not** bake recoil shake into the character's head bone.
 
@@ -395,7 +408,7 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **Procedural `weaponIk` key generators**:
   - `buildFigure8WeaponSwayKeys({ duration, cycles, ampRightDeg, ampUpDeg, ampReachM, ampRollDeg, ampAimDeg })` — loop-exact breathing & walk bob.
   - `buildRecoilWeaponKickKeys({ duration, peakSec, recoverSec, kickBackM, kickUpDeg, muzzleRiseDeg, rollDeg })` — punchy recoil kick & damped settle.
-  - `buildEdgeLeadingSwingKeys({ duration, pattern: 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust', lockOffHand })` — ergonomic edge-leading melee arcs.
+  - `buildEdgeLeadingSwingKeys({ duration, pattern: 'chop' | 'slash-rl' | 'slash-lr' | 'diagonal-rl' | 'overhead' | 'thrust', lockOffHand })` — ergonomic edge-leading melee arcs; put them on a `curve: 'flow'` layer.
   - `buildFpsStarterTemplate(id, opts)` / `buildFpsStarterPack(archetype, opts)` — programmatic access to all 12 starter templates & 4 shared anchors.
 - **Weapon metadata, gizmos & articulation**:
   - `parseWeaponPartsDocument(doc)`, `resolveWeaponParts(rig)`, `flipWeaponCuttingEdge(rig)`

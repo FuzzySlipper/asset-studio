@@ -6,6 +6,7 @@
 import type { ControlRig, ClampReport } from './control-rig.js';
 import type { SolvedHandGripPose } from './grip-solver.js';
 import type { ControlProfile, ControlValues, PrimitiveTemplate, PrimitiveValue, Side } from './types.js';
+import { sampleFlowKeys } from './weapon-curve.js';
 
 export const MOTION_SPEC_SCHEMA = 'motion-spec/1';
 export const MOTION_POSE_SCHEMA = 'motion-pose/1';
@@ -143,9 +144,22 @@ export interface WeaponIkKey {
   offHandRollDeg?: number;
   /** Optional `0..1` articulation phases for `weaponRig.movingParts` on this keyframe (e.g. `{ pump: 1.0 }`). */
   partPhases?: Record<string, number>;
-  /** Ease applied to the segment starting at this key. */
+  /** Ease applied to the segment starting at this key (`curve: 'eased'` layers only). */
   ease?: Ease;
+  /**
+   * `curve: 'flow'` layers: how fast the weapon is carried through this key. `1` (default) is the natural
+   * speed, `0` stops on the key, `1.5`-`3` whips through it (use on strike keys).
+   */
+  speed?: number;
+  /** `curve: 'flow'` layers: seconds to freeze on this key before carrying on (hit-stop). */
+  hitPause?: number;
 }
+
+/**
+ * - `'eased'` (default): each segment runs its own `ease`; speed can jump at keys. Suits recoil kicks.
+ * - `'flow'`: one velocity-continuous path through all keys. Use for melee swings, throws and gestures.
+ */
+export type WeaponCurve = 'eased' | 'flow';
 
 export interface WeaponIkLayer {
   /** Primary weapon hand (`R` or `L`). Compiled via 6-DOF socket-inverting arm+wrist IK into range-limited controls. */
@@ -153,6 +167,8 @@ export interface WeaponIkLayer {
   keys: WeaponIkKey[];
   /** `set` (default) sets absolute camera-space weapon target; `add` offsets the active target underneath. */
   mode?: 'set' | 'add';
+  /** How the path runs through the keys (default `'eased'`). */
+  curve?: WeaponCurve;
   /** Default segment ease (default `inOut`). */
   ease?: Ease;
   /** Hold first key before `keys[0].t` and last key after `keys[last].t` (default true). */
@@ -282,11 +298,14 @@ export interface CompiledWeaponIkKey {
   offHandRollDeg?: number;
   partPhases?: Record<string, number>;
   ease: Ease;
+  speed?: number;
+  hitPause?: number;
 }
 
 export interface CompiledWeaponIkChannel {
   side: Side;
   mode: 'set' | 'add';
+  curve: WeaponCurve;
   hold: boolean;
   defaultLeadWith?: WeaponLeadWith;
   defaultLockOffHand?: boolean;
@@ -727,6 +746,11 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     if (l.ease !== undefined && !isValidEase(l.ease)) {
       errors.push(`${where}.ease: invalid ease`);
     }
+    if (l.curve !== undefined && l.curve !== 'eased' && l.curve !== 'flow') {
+      errors.push(`${where}.curve: must be "eased" or "flow"`);
+    }
+    const flow = l.curve === 'flow';
+    if (flow && l.ease !== undefined) warnings.push(`${where}.ease: ignored on a "flow" curve`);
     if (!Array.isArray(l.keys) || l.keys.length === 0) {
       errors.push(`${where}.keys: needs at least one weaponIk key`);
       return;
@@ -746,6 +770,12 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
       if (k.t < 0 || k.t > dur + 1e-9) warnings.push(`${where}.keys[${j}]: time ${k.t} is outside 0..${dur}`);
       if (k.ease !== undefined && !isValidEase(k.ease)) {
         errors.push(`${where}.keys[${j}].ease: invalid ease`);
+      }
+      if (flow && k.ease !== undefined) warnings.push(`${where}.keys[${j}].ease: ignored on a "flow" curve`);
+      for (const f of ['speed', 'hitPause'] as const) {
+        if (k[f] === undefined) continue;
+        if (!isNum(k[f]) || k[f] < 0) errors.push(`${where}.keys[${j}].${f}: must be a number >= 0`);
+        else if (!flow) warnings.push(`${where}.keys[${j}].${f}: only used on a "flow" curve`);
       }
       let pos: [number, number, number] | undefined;
       if (k.pos !== undefined) {
@@ -801,12 +831,15 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
         offHandRollDeg: isNum(k.offHandRollDeg) ? k.offHandRollDeg : undefined,
         partPhases,
         ease: k.ease ?? l.ease ?? 'inOut',
+        speed: isNum(k.speed) ? k.speed : undefined,
+        hitPause: isNum(k.hitPause) ? k.hitPause : undefined,
       });
     });
     if (!ok) return;
     weaponIkChannels.push({
       side: l.weaponIk,
       mode: l.mode ?? 'set',
+      curve: flow ? 'flow' : 'eased',
       hold: l.hold ?? true,
       defaultLeadWith: l.leadWith,
       defaultLockOffHand: typeof l.lockOffHand === 'boolean' ? l.lockOffHand : undefined,
@@ -916,6 +949,18 @@ export function evaluateWeaponIkAt(compiled: CompiledMotion, t: number): Partial
       f = ease(k0.ease, u);
     }
     if (!active) continue;
+
+    if (ch.curve === 'flow') {
+      const absoluteAim = !(ch.mode === 'add' && out[ch.side]) && ks.every((k) => k.aimMode !== 'crosshair');
+      // Every field is already sampled at `t`; the blend below then only layers it over what is underneath.
+      const sampled: CompiledWeaponIkKey = {
+        ...k0,
+        ...sampleFlowKeys(ks, t, { loop: compiled.spec.loop === true, absoluteAim }),
+        aimMode: ks.some((k) => k.aimMode === 'angles') ? 'angles' : ks.find((k) => k.aimMode)?.aimMode,
+      };
+      k0 = sampled;
+      k1 = sampled;
+    }
 
     const lerpNum = (a: number | undefined, b: number | undefined, fallback: number): number => {
       const av = a ?? b ?? fallback;
@@ -1053,7 +1098,10 @@ export function frameTimes(compiled: CompiledMotion): number[] {
     }
   }
   for (const wch of compiled.weaponIkChannels) {
-    for (const k of wch.keys) pushExact(k.t);
+    for (const k of wch.keys) {
+      pushExact(k.t);
+      if (wch.curve === 'flow' && k.hitPause) pushExact(k.t + k.hitPause);
+    }
   }
   const m = compiled.spec.marks;
   if (m) {
