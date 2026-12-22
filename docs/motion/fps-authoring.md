@@ -397,6 +397,7 @@ Instead of manually keyframing 9 arm/wrist controls, use a `weaponIk` layer. Thi
   - Use `"cuttingEdge"` on **all melee ready poses and slashes/chops**! It aligns `weaponRig.parts.cuttingEdge.dir` directly toward `edgeDir` (camera-space `[right, up, forward]`, defaulting to `[0, 0, 1]` camera forward) — guaranteeing slashes never hit with the flat of a sword or back of an axe.
   - Use `"backEdge"` for intentional blunt poll/spine bashes.
 - **`lockOffHand: true`**: solves 6-DOF palm-center IK for the support hand onto `offHandGrip` (or `offHandPart`), automatically applying calibrated cradle/wrap/cup finger curl.
+- **`offHandElbow: [right, up, forward]`** (ready pose or layer): which way the support elbow points, on bot and Mixamo skeletons. Set it on every two-handed ready pose, for example `[-0.8, -1, -0.2]`. Without it the solver picks the elbow, and recoil can flip it from one side to the other in a single frame; the bake then warns `support elbow jumps N mm in one frame`.
 - **`offHandPart: "<name>"`**: dynamically targets any entry in `weaponRig.movingParts` (`"pump"`, `"bolt"`, `"mag"`, `"bowstring"`) or `weaponRig.parts` (`"magWell"`, `"breech"`, `"loadingGate"`, `"bowString"`, `"custom.*"`).
 - **`partPhases: { "<part>": 0..1 }`**: keyframes articulated moving parts smoothly across timestamps (e.g. `{ "pump": 0 }` → `{ "pump": 1.0 }` → `{ "pump": 0 }`).
 - **`curve: "eased" | "flow"`** (layer): how the weapon travels through its keys.

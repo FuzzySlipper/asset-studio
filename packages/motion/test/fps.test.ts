@@ -48,6 +48,7 @@ import {
   parseSocketDocument,
   parseWeaponPartsDocument,
   phaseWarpedDuration,
+  offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
   resolveFpsEyePositionFromBase,
   resolvePreviewViews,
@@ -740,6 +741,28 @@ describe('First-person motion authoring & export (Tier 1-3)', () => {
       });
       expect(res.framesSolved).toBe(2);
       expect(res.maxErrorMm).toBeLessThan(5);
+
+      // The solver's arm flips from one side to the other between the frames: the elbow jumps, and the bake says so.
+      const elbowsWith = (offHandElbow?: [number, number, number]) => {
+        const flipping = clip.clone();
+        const arm = flipping.tracks.find((tr) => tr.name === 'mixamorigLeftArm.quaternion')!;
+        const up = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, Math.PI * 0.4));
+        arm.values.set([up.x, up.y, up.z, up.w], 4);
+        const anchor = spec.anchor as MotionPoseSpec;
+        const held = { ...spec, anchor: { ...anchor, weaponIk: { R: { ...anchor.weaponIk!.R!, offHandElbow } } } };
+        return postSolveTargetGlbOffHandLock(flipping, root, {
+          spec: held,
+          socket: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+          side: 'R',
+          offHandSocket: [0, 0.03, 0.05],
+        });
+      };
+      const flipped = elbowsWith();
+      expect(flipped.elbowJumpMm).toBeGreaterThan(40);
+      expect(offHandLockWarnings(flipped).join()).toMatch(/support elbow jumps .*offHandElbow/);
+      const steady = elbowsWith([-0.8, -1, -0.2]);
+      expect(steady.elbowJumpMm).toBe(0);
+      expect(offHandLockWarnings({ ...steady, maxErrorMm: 0 })).toEqual([]);
       expect(resolvePreviewViews(['2h-proof']).map((v) => v.label)).toEqual([
         'fps',
         'three-quarter-left',

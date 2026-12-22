@@ -142,6 +142,12 @@ export interface WeaponIkKey {
   offHandPart?: string;
   /** Optional off-hand palm roll bias in degrees when locked. */
   offHandRollDeg?: number;
+  /**
+   * Direction the support elbow points from the arm's line, as `[right, up, forward]`, when the off hand is locked
+   * on a bot or Mixamo skeleton. Set it on the ready pose or the layer (it is not keyed). Without it the elbow comes
+   * from the solver, which can flip between two equally good arms from one frame to the next.
+   */
+  offHandElbow?: [number, number, number];
   /** Optional `0..1` articulation phases for `weaponRig.movingParts` on this keyframe (e.g. `{ pump: 1.0 }`). */
   partPhases?: Record<string, number>;
   /** Ease applied to the segment starting at this key (`curve: 'eased'` layers only). */
@@ -183,6 +189,8 @@ export interface WeaponIkLayer {
   elbowDrop?: number;
   /** Layer-wide default off-hand roll offset (deg). */
   offHandRollDeg?: number;
+  /** Support elbow direction, as in `WeaponIkKey`. */
+  offHandElbow?: [number, number, number];
   mute?: boolean;
   label?: string;
 }
@@ -748,6 +756,14 @@ export function compileMotion(spec: MotionSpec, rig: ControlRig): CompiledMotion
     }
     if (l.curve !== undefined && l.curve !== 'eased' && l.curve !== 'flow') {
       errors.push(`${where}.curve: must be "eased" or "flow"`);
+    }
+    for (const [at, dir] of [[where, l.offHandElbow], ...(l.keys ?? []).map((k, i) => [`${where}.keys[${i}]`, k.offHandElbow])] as const) {
+      if (dir === undefined) continue;
+      if (!Array.isArray(dir) || dir.length !== 3 || !dir.every(isNum) || dir.every((v) => v === 0)) {
+        errors.push(`${at}.offHandElbow: must be a [right, up, forward] direction`);
+      } else if (at !== where && index >= 0) {
+        warnings.push(`${at}.offHandElbow is ignored: set it on the layer or the ready pose`);
+      }
     }
     const flow = l.curve === 'flow';
     if (flow && l.ease !== undefined) warnings.push(`${where}.ease: ignored on a "flow" curve`);

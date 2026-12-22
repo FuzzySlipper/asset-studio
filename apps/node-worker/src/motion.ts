@@ -47,6 +47,7 @@ import {
   parseSocketDocument,
   parseWeaponPartsDocument,
   patchGlbExtras,
+  offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
   resolveGripRecipeId,
   retargetClipBetweenSkeletons,
@@ -1378,7 +1379,7 @@ export async function handleMotion(
           ),
         );
         if (resolvedSocket && (offHandGrip || offHandSocket)) {
-          postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
+          const locked = postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
             spec,
             socket: resolvedSocket,
             side: weaponSide,
@@ -1387,6 +1388,7 @@ export async function handleMotion(
             weaponRig: params.weaponRig as WeaponMetadataSpec | undefined,
             aimFrame: mounted.aimFrame,
           });
+          report.warnings.push(...offHandLockWarnings(locked));
         }
         const extras = (loadedChar.asset?.extras as Record<string, unknown> | undefined) ?? undefined;
         const parabotExtra = (extras?.parabot as Record<string, unknown> | undefined) ?? undefined;
@@ -1642,7 +1644,7 @@ export async function handleMotion(
               ? (retClip, skelRoot, clipIdx) => {
                   const b = bakedClips[clipIdx];
                   if (!b) return;
-                  postSolveTargetGlbOffHandLock(retClip, skelRoot, {
+                  const locked = postSolveTargetGlbOffHandLock(retClip, skelRoot, {
                     spec: b.spec,
                     socket: bakeWeaponIk.socket!,
                     side: bakeParsedSock?.side ?? bakeParsedWR?.side ?? bakeParsedGrip?.side ?? 'R',
@@ -1651,6 +1653,7 @@ export async function handleMotion(
                     weaponRig: bakeWeaponIk.weaponRig,
                     aimFrame: bakeWeaponIk.aimFrame,
                   });
+                  b.report.warnings.push(...offHandLockWarnings(locked));
                 }
               : undefined,
         },

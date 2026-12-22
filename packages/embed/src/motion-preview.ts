@@ -19,6 +19,7 @@ import {
   loadGlbAsset,
   mountPropWithGrip,
   parseSocketDocument,
+  offHandLockWarnings,
   postSolveTargetGlbOffHandLock,
   renderGlbMotionPreviewSheet,
   renderMotionPreviewSheet,
@@ -439,7 +440,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
         { fps: previewSpec.fps ?? 30 },
       );
       if (mounted.socket && (mounted.offHandGrip || mounted.offHandSocket)) {
-        postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
+        const locked = postSolveTargetGlbOffHandLock(retargeted.clip, loadedChar.scene, {
           spec: previewSpec,
           socket: mounted.socket,
           side: mounted.side,
@@ -448,6 +449,7 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
           weaponRig: job.weaponRig,
           aimFrame: mounted.weaponAimFrame,
         });
+        report.warnings.push(...offHandLockWarnings(locked));
       }
 
       let reference: Parameters<typeof renderGlbMotionPreviewSheet>[0]['reference'];

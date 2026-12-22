@@ -1837,17 +1837,25 @@ function evaluateSpecOffHandLock(
   spec: MotionSpec,
   side: Side,
   t: number,
-): { locked: boolean; rollDeg: number; offHandPart?: string; partPhases?: Record<string, number> } {
+): {
+  locked: boolean;
+  rollDeg: number;
+  offHandPart?: string;
+  partPhases?: Record<string, number>;
+  elbow?: [number, number, number];
+} {
   const anchorIk =
     spec.anchor && typeof spec.anchor === 'object' ? spec.anchor.weaponIk?.[side] : undefined;
   let locked = Boolean(anchorIk?.lockOffHand);
   let rollDeg = typeof anchorIk?.offHandRollDeg === 'number' ? anchorIk.offHandRollDeg : 0;
   let offHandPart: string | undefined = anchorIk?.offHandPart;
+  let elbow = anchorIk?.offHandElbow;
   let partPhases: Record<string, number> | undefined = anchorIk?.partPhases ? { ...anchorIk.partPhases } : undefined;
   for (const layer of spec.layers ?? []) {
     if (!('weaponIk' in layer) || layer.weaponIk !== side) continue;
     if (typeof layer.lockOffHand === 'boolean') locked = layer.lockOffHand;
     if (typeof layer.offHandRollDeg === 'number') rollDeg = layer.offHandRollDeg;
+    if (layer.offHandElbow) elbow = layer.offHandElbow;
     if (typeof layer.offHandPart === 'string' && layer.offHandPart.trim()) offHandPart = layer.offHandPart.trim();
     const keys = layer.keys ?? [];
     if (!keys.length) continue;
@@ -1899,7 +1907,7 @@ function evaluateSpecOffHandLock(
       partPhases = merged;
     }
   }
-  return { locked, rollDeg, offHandPart, partPhases };
+  return { locked, rollDeg, offHandPart, partPhases, elbow };
 }
 
 /** Evaluates merged `partPhases` across all `weaponIk` layers of a `MotionSpec` at time `t`. */
@@ -1910,6 +1918,12 @@ export function evaluateSpecWeaponPartPhases(
 ): Record<string, number> {
   return evaluateSpecOffHandLock(spec, side, t).partPhases ?? {};
 }
+
+/** A support hand further than this from its place on the weapon visibly floats. */
+const OFF_HAND_SHORT_MM = 15;
+/** An elbow that moves this much further than its hand in one frame has flipped, not swung. */
+const ELBOW_JUMP_MM = 40;
+const NOT_LOCKED = { framesSolved: 0, maxErrorMm: 0, elbowJumpMm: 0, elbowJumpTime: 0 };
 
 export function postSolveTargetGlbOffHandLock(
   clip: AnimationClip,
@@ -1923,12 +1937,12 @@ export function postSolveTargetGlbOffHandLock(
     weaponRig?: Partial<WeaponRigSpec> | WeaponMetadataSpec;
     aimFrame?: WeaponAimFrame;
   },
-): { framesSolved: number; maxErrorMm: number } {
+): { framesSolved: number; maxErrorMm: number; elbowJumpMm: number; elbowJumpTime: number } {
   const options = atSocketScale(rawOptions);
   const side: Side = options.side ?? 'R';
   const offSide: Side = side === 'R' ? 'L' : 'R';
   if (!options.offHandGrip && !options.offHandSocket) {
-    return { framesSolved: 0, maxErrorMm: 0 };
+    return NOT_LOCKED;
   }
 
   const hasAnyLock =
@@ -1944,7 +1958,7 @@ export function postSolveTargetGlbOffHandLock(
         (l.lockOffHand === true || (l.keys ?? []).some((k) => k.lockOffHand === true)),
     );
   if (!hasAnyLock) {
-    return { framesSolved: 0, maxErrorMm: 0 };
+    return NOT_LOCKED;
   }
 
   const primHandPat =
@@ -1961,7 +1975,7 @@ export function postSolveTargetGlbOffHandLock(
   const offFore = findRigNode(targetRoot, offForePat);
   const offHand = findRigNode(targetRoot, offHandPat);
   if (!primHand || !offUpper || !offFore || !offHand) {
-    return { framesSolved: 0, maxErrorMm: 0 };
+    return NOT_LOCKED;
   }
 
   // Save rest poses on targetRoot so we leave targetRoot clean afterwards
@@ -1982,7 +1996,7 @@ export function postSolveTargetGlbOffHandLock(
   const L1 = offUpperRestW.distanceTo(offForeRestW);
   const L2 = offForeRestW.distanceTo(offHandRestW);
   if (L1 < 0.05 || L2 < 0.05) {
-    return { framesSolved: 0, maxErrorMm: 0 };
+    return NOT_LOCKED;
   }
 
   const foreDirRestW = offHandRestW.clone().sub(offForeRestW).normalize();
@@ -2067,7 +2081,7 @@ export function postSolveTargetGlbOffHandLock(
   const refTrack =
     clip.tracks.find((tr) => tr.name === `${primHand.name}.quaternion` || normTrackKey(tr.name) === primNormKey) ??
     clip.tracks.find((tr) => tr.times.length > 0);
-  if (!refTrack) return { framesSolved: 0, maxErrorMm: 0 };
+  if (!refTrack) return NOT_LOCKED;
   const times = new Float32Array(refTrack.times);
   const trUpper = findOrCreateQuatTrack(offUpper, times);
   const trFore = findOrCreateQuatTrack(offFore, times);
@@ -2117,6 +2131,9 @@ export function postSolveTargetGlbOffHandLock(
 
   let framesSolved = 0;
   let maxErrorMm = 0;
+  let elbowJumpMm = 0;
+  let elbowJumpTime = 0;
+  let last: { frame: number; elbow: Vector3; hand: Vector3 } | undefined;
 
   for (let fi = 0; fi < times.length; fi++) {
     const t = times[fi]!;
@@ -2179,7 +2196,14 @@ export function postSolveTargetGlbOffHandLock(
     curElbowVec.addScaledVector(dir, -curElbowVec.dot(dir));
     const downBias = new Vector3(offSide === 'L' ? 0.35 : -0.35, -1.0, -0.15);
     downBias.addScaledVector(dir, -downBias.dot(dir));
-    const pole = curElbowVec.lengthSq() > 1e-4
+    // An authored direction stands alone: any share of the solver's elbow would bring its jumps along.
+    const authored = lockState.elbow
+      ? new Vector3(-lockState.elbow[0], lockState.elbow[1], lockState.elbow[2])
+      : null;
+    authored?.addScaledVector(dir, -authored.dot(dir));
+    const pole = authored && authored.lengthSq() > 1e-4
+      ? authored.normalize()
+      : curElbowVec.lengthSq() > 1e-4
       ? curElbowVec.normalize().multiplyScalar(0.55).addScaledVector(downBias.normalize(), 0.45).normalize()
       : downBias.normalize();
 
@@ -2236,6 +2260,15 @@ export function postSolveTargetGlbOffHandLock(
     const achievedH = offHand.getWorldPosition(new Vector3());
     const errMm = achievedH.distanceTo(T) * 1000;
     if (errMm > maxErrorMm) maxErrorMm = errMm;
+    const elbow = offFore.getWorldPosition(new Vector3());
+    if (last && last.frame === fi - 1) {
+      const jump = 1000 * (elbow.distanceTo(last.elbow) - achievedH.distanceTo(last.hand));
+      if (jump > elbowJumpMm) {
+        elbowJumpMm = jump;
+        elbowJumpTime = t;
+      }
+    }
+    last = { frame: fi, elbow, hand: achievedH };
     framesSolved++;
   }
 
@@ -2251,7 +2284,28 @@ export function postSolveTargetGlbOffHandLock(
   });
   targetRoot.updateMatrixWorld(true);
 
-  return { framesSolved, maxErrorMm: Math.round(maxErrorMm * 10) / 10 };
+  return {
+    framesSolved,
+    maxErrorMm: Math.round(maxErrorMm * 10) / 10,
+    elbowJumpMm: Math.round(elbowJumpMm),
+    elbowJumpTime,
+  };
+}
+
+/** Warnings for a support arm that came out of `postSolveTargetGlbOffHandLock` short of the weapon or with a popping elbow. */
+export function offHandLockWarnings(res: ReturnType<typeof postSolveTargetGlbOffHandLock>): string[] {
+  const out: string[] = [];
+  if (res.maxErrorMm > OFF_HAND_SHORT_MM) {
+    out.push(
+      `support hand ends ${Math.round(res.maxErrorMm)} mm short of the weapon: bring the hold closer, move the body forward under the camera (fpsOffset), or move offHandGrip back`,
+    );
+  }
+  if (res.elbowJumpMm > ELBOW_JUMP_MM) {
+    out.push(
+      `support elbow jumps ${res.elbowJumpMm} mm in one frame at t=${Number(res.elbowJumpTime.toFixed(3))}s: set offHandElbow ([right, up, forward]) on the ready pose`,
+    );
+  }
+  return out;
 }
 
 /**
