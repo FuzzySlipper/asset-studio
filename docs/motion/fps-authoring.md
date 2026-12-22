@@ -516,6 +516,10 @@ When generating motion specs or tooling scripts in TypeScript/Node, import these
 - **DO** set `leadWith: "cuttingEdge"` (and explicit `edgeDir`) on every melee ready pose and attack animation.
 - **DO** use `offHandPart` + `partPhases` for pumps, bolts, magazines, and bowstrings so hands and weapon mechanisms move together.
 - **DO** fix `2H off-hand slip` banners by adjusting the motion's reach/aim/torso twist rather than shipping floating hands.
+- **DO** give each weapon its own copy of the clips it shares. A clip solved on one weapon leaves the fingers open, the support hand off the shaft and the sights tilted on the others. Copying the family's motion with the new grip is safer than solving each strike again, which can settle on another bend of the arm.
+- **DO** check wrists against the runtime's range. Rusty Engine turns a hand back where a clip bends its wrist past the rig's `wrist` range (default: 20° toward the thumb, 35° toward the little finger, 90° of roll), so the weapon leaves its solved place while every offline preview still looks right. Set that range to what the clips use.
+- **DO** send an aimed pistol's elbow down, out of the frame. A true one-handed aim puts the sleeve across the sights.
+- **DO** end a shot on the hold it started from. A few centimetres of solver drift throws an aimed gun across the view.
 - **DON'T** place the weapon where a real person would hold it, or lift a long gun until its trigger shows.
 - **DON'T** aim a strike at the crosshair. Sweep through it.
 - **DON'T** leave a weapon at its true size because that is its size.
