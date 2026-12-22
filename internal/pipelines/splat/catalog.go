@@ -88,6 +88,14 @@ func Catalog() []ToolSpec {
 			WhenToUse:   "Canonical export step for static, seated, floor-gown, or prop-bearing clutter NPCs sculpted in-pose.",
 			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --accent-npz ... --transform ... --stance standing --eye-centers xR,yR,zR;xL,yL,zL --out-dir 07-bundle",
 		},
+		{
+			ID: "fix-defects", Order: 8, Kind: KindNormal, Label: "3D Defect Ticket Geodesic Repair (2s Local Polish)",
+			AppliesTo: "all", Host: "local", StageMap: "splat-export",
+			Script:      "workers/py/bbsplat/bbsplat_gsplat/repair_defects.py",
+			Summary:     "Apply Hub 3D Mark Defect tickets (red-only geodesic harmonic inpainting or red+green color transfer, crossing UV seams without jumping air gaps) and patch _core.glb in ~2s with zero Colab re-bake.",
+			WhenToUse:   "After Hub review whenever Mark Defect pins flag inner-limb smear, crease seams, or stray paint.",
+			ExampleArgs: "-- --body-dir 05-colab/hybrid-body --batch rb-... --item npc-NNN.bbsplat.json --core-glb 07-bundle/npc-NNN_core.glb --resolve",
+		},
 
 		// --- Tier 2: Non-Humanoid Creature Route (Direct 6K BBSplat) ---
 		{

@@ -977,13 +977,15 @@ def _rasterize_uv_geometry(
     UV: np.ndarray,
     tex_size: int = 2048,
     recessed_tri_mask: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Rasterize mesh triangles into (tex_size, tex_size) world position, normal, valid & recessed UV maps."""
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Rasterize mesh triangles into (tex_size, tex_size) world pos, normal, valid, recessed, tri_idx & bary maps."""
     S = int(tex_size)
     world_pos = np.zeros((S, S, 3), dtype=np.float32)
     world_nrm = np.zeros((S, S, 3), dtype=np.float32)
     valid = np.zeros((S, S), dtype=bool)
     recessed = np.zeros((S, S), dtype=bool)
+    tri_idx = np.full((S, S), -1, dtype=np.int32)
+    bary = np.zeros((S, S, 2), dtype=np.float32)
     has_rec = recessed_tri_mask is not None and len(recessed_tri_mask) == len(F)
 
     u = np.clip(UV[:, 0], 0.0, 1.0) * (S - 1.0)
@@ -1023,17 +1025,172 @@ def _rasterize_uv_geometry(
         cw1 = np.clip(w1[iy, ix], 0.0, 1.0)
         cw2 = np.clip(w2[iy, ix], 0.0, 1.0)
         cs = np.maximum(cw0 + cw1 + cw2, 1e-6)
-        cw0, cw1, cw2 = (cw0 / cs)[:, None], (cw1 / cs)[:, None], (cw2 / cs)[:, None]
-        pos = cw0 * p0[t] + cw1 * p1[t] + cw2 * p2[t]
-        nrm = cw0 * n0[t] + cw1 * n1[t] + cw2 * n2[t]
+        bw0 = cw0 / cs
+        bw1 = cw1 / cs
+        bw2 = cw2 / cs
+        pos = bw0[:, None] * p0[t] + bw1[:, None] * p1[t] + bw2[:, None] * p2[t]
+        nrm = bw0[:, None] * n0[t] + bw1[:, None] * n1[t] + bw2[:, None] * n2[t]
         nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-6)
         world_pos[y0 + iy, x0 + ix] = pos
         world_nrm[y0 + iy, x0 + ix] = nrm
         valid[y0 + iy, x0 + ix] = True
+        tri_idx[y0 + iy, x0 + ix] = t
+        bary[y0 + iy, x0 + ix, 0] = bw0
+        bary[y0 + iy, x0 + ix, 1] = bw1
         if has_rec and recessed_tri_mask[t]:
             recessed[y0 + iy, x0 + ix] = True
 
-    return world_pos, world_nrm, valid, recessed
+    return world_pos, world_nrm, valid, recessed, tri_idx, bary
+
+
+def _weld_mesh_vertices(V: np.ndarray, tol: float = 1e-5) -> Tuple[np.ndarray, int]:
+    """Weld UV-seam-duplicated vertices at identical 3D positions into topological vertex IDs."""
+    q = np.rint(np.asarray(V, dtype=np.float64) / max(tol, 1e-9)).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    inv = inv.astype(np.int32)
+    return inv, int(inv.max()) + 1 if len(inv) else 0
+
+
+def _geodesic_harmonic_fill(
+    V: np.ndarray,
+    N: np.ndarray,
+    F: np.ndarray,
+    anchor_rgb: np.ndarray,
+    anchor_weight: np.ndarray,
+    *,
+    smooth_low_conf_mask: Optional[np.ndarray] = None,
+    smooth_lambda: float = 0.35,
+    normal_power: float = 2.0,
+) -> np.ndarray:
+    """Solve smooth, UV-seam-crossing geodesic harmonic color diffusion on welded 3D mesh topology.
+
+    Unlike Euclidean 3D kNN (which jumps across air gaps like inner arm <-> torso or shawl <-> gown),
+    this solves strictly along connected mesh edges with normal-consistency weights so unseen or
+    occluder-masked creases inherit smoothly from their own limb/garment surface.
+    """
+    from scipy import sparse
+    from scipy.sparse.linalg import spsolve
+    from scipy.spatial import cKDTree
+
+    weld_id, n_w = _weld_mesh_vertices(V, tol=1e-5)
+    if n_w == 0:
+        return np.zeros((len(V), 3), dtype=np.float32)
+
+    # Aggregate per-vertex positions, normals, and anchor colors onto welded topology
+    w_cnt = np.bincount(weld_id, minlength=n_w).astype(np.float64)
+    w_pos = np.zeros((n_w, 3), dtype=np.float64)
+    w_nrm = np.zeros((n_w, 3), dtype=np.float64)
+    w_col_sum = np.zeros((n_w, 3), dtype=np.float64)
+    w_anc_w = np.zeros(n_w, dtype=np.float64)
+    for c in range(3):
+        np.add.at(w_pos[:, c], weld_id, V[:, c])
+        np.add.at(w_nrm[:, c], weld_id, N[:, c])
+        np.add.at(w_col_sum[:, c], weld_id, anchor_rgb[:, c] * anchor_weight)
+    np.add.at(w_anc_w, weld_id, anchor_weight)
+    w_pos /= np.maximum(w_cnt[:, None], 1.0)
+    w_nrm /= np.maximum(np.linalg.norm(w_nrm, axis=1, keepdims=True), 1e-8)
+
+    w_seen = w_anc_w > 1e-8
+    w_rgb_in = np.zeros((n_w, 3), dtype=np.float64)
+    if np.any(w_seen):
+        w_rgb_in[w_seen] = w_col_sum[w_seen] / w_anc_w[w_seen, None]
+
+    # Build welded triangle edge adjacency graph
+    wf = weld_id[F]
+    e0 = np.concatenate([wf[:, 0], wf[:, 1], wf[:, 2]])
+    e1 = np.concatenate([wf[:, 1], wf[:, 2], wf[:, 0]])
+    valid_e = e0 != e1
+    e0, e1 = e0[valid_e], e1[valid_e]
+    # Undirected symmetric edge list
+    u = np.concatenate([e0, e1])
+    v = np.concatenate([e1, e0])
+    diff = w_pos[u] - w_pos[v]
+    elen = np.linalg.norm(diff, axis=1)
+    med_e = float(np.median(elen)) if len(elen) else 1e-3
+    ndot = np.clip((w_nrm[u] * w_nrm[v]).sum(axis=1), 0.0, 1.0)
+    # Normal-aware inverse-length weight (strongly prefers smooth surface continuation over sharp bends)
+    ew = (med_e / np.maximum(elen, med_e * 0.1)) * np.maximum(0.06, np.power(ndot, normal_power))
+
+    W_mat = sparse.coo_matrix((ew, (u, v)), shape=(n_w, n_w)).tocsr()
+    deg = np.asarray(W_mat.sum(axis=1)).ravel()
+    L_mat = sparse.diags(deg) - W_mat
+
+    # Handle completely disconnected components with zero seen vertices via normal-consistent k=8 fallback
+    n_comp, comp_labels = sparse.csgraph.connected_components(W_mat, directed=False)
+    comp_has_seen = np.zeros(n_comp, dtype=bool)
+    if np.any(w_seen):
+        comp_has_seen[comp_labels[w_seen]] = True
+        orphan_mask = ~comp_has_seen[comp_labels]
+        if np.any(orphan_mask):
+            seen_idx = np.flatnonzero(w_seen)
+            tree = cKDTree(w_pos[seen_idx])
+            k = min(8, len(seen_idx))
+            dists, nns = tree.query(w_pos[orphan_mask], k=k)
+            if k == 1:
+                dists = dists[:, None]
+                nns = nns[:, None]
+            oidx = np.flatnonzero(orphan_mask)
+            for li, oi in enumerate(oidx):
+                cands = seen_idx[nns[li]]
+                nsim = np.maximum(0.05, (w_nrm[cands] * w_nrm[oi][None, :]).sum(axis=1))
+                kw = nsim / np.maximum(dists[li], 1e-4)
+                w_rgb_in[oi] = (w_rgb_in[cands] * kw[:, None]).sum(axis=0) / max(float(kw.sum()), 1e-8)
+                w_seen[oi] = True
+
+    # Anchor diagonal: strong pin on clean-seen vertices, gentle pin on low-conf smoothed vertices, 0 on unseen
+    diag_pin = np.zeros(n_w, dtype=np.float64)
+    if np.any(w_seen):
+        med_deg = float(np.median(deg[deg > 0])) if np.any(deg > 0) else 1.0
+        strong_pin = med_deg * 40.0
+        diag_pin[w_seen] = strong_pin
+        if smooth_low_conf_mask is not None:
+            w_low = np.zeros(n_w, dtype=bool)
+            np.logical_or.at(w_low, weld_id, smooth_low_conf_mask)
+            soft = w_seen & w_low
+            diag_pin[soft] = med_deg / max(float(smooth_lambda), 1e-3)
+        # Tiny ridge on isolated zero-degree vertices so matrix is strictly SPD
+        diag_pin[(deg <= 0) & (~w_seen)] = 1.0
+
+        A = (L_mat + sparse.diags(diag_pin)).tocsc()
+        solved = np.zeros((n_w, 3), dtype=np.float64)
+        for c in range(3):
+            rhs = diag_pin * w_rgb_in[:, c]
+            solved[:, c] = spsolve(A, rhs)
+        solved = np.clip(solved, 0.0, 1.0).astype(np.float32)
+    else:
+        solved = np.zeros((n_w, 3), dtype=np.float32)
+
+    return solved[weld_id]
+
+
+def _render_view_depth_map(
+    scene: Any,
+    vm: np.ndarray,
+    Km: np.ndarray,
+    vh: int,
+    vw: int,
+    ds: int = 4,
+) -> np.ndarray:
+    """Fast 1/ds-resolution Open3D raycast depth map of the full scaffold for screen-space occluder guarding."""
+    import open3d as o3d
+
+    dh, dw = max(1, vh // ds), max(1, vw // ds)
+    R, t = vm[:3, :3], vm[:3, 3]
+    cam_pos = (-R.T @ t).astype(np.float32)
+
+    # Pixel centers at ds-strided full-res coordinates
+    xs = (np.arange(dw, dtype=np.float64) + 0.5) * ds
+    ys = (np.arange(dh, dtype=np.float64) + 0.5) * ds
+    gx, gy = np.meshgrid(xs, ys)
+    fx, fy, cx, cy = float(Km[0, 0]), float(Km[1, 1]), float(Km[0, 2]), float(Km[1, 2])
+    dir_cam = np.stack([(gx - cx) / fx, (gy - cy) / fy, np.ones_like(gx)], axis=-1)
+    dir_cam /= np.maximum(np.linalg.norm(dir_cam, axis=-1, keepdims=True), 1e-9)
+    # Camera-to-world direction = dir_cam @ R (since p_cam = p_w @ R.T + t)
+    dir_w = (dir_cam.reshape(-1, 3) @ R).astype(np.float32)
+    orig = np.broadcast_to(cam_pos[None, :], dir_w.shape)
+    rays = np.concatenate([orig, dir_w], axis=1)
+    th = scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy().reshape(dh, dw)
+    return np.where(np.isfinite(th), th, np.inf).astype(np.float32)
 
 
 def bake_body_albedo_atlas(
@@ -1046,14 +1203,29 @@ def bake_body_albedo_atlas(
     train_views: Sequence[Dict[str, Any]],
     *,
     tex_size: int = 2048,
-    body_blend_power: float = 48.0,
+    body_blend_power: float = 18.0,
     face_blend_power: float = 14.0,
     bleed_px: int = 12,
     vis_tol_frac: float = 0.0025,
     recessed_tri_mask: Optional[np.ndarray] = None,
     recess_vis_tol_frac: Optional[float] = None,
+    occ_margin_px: int = 12,
+    occ_depth_drop_frac: float = 0.013,
+    geodesic_fill: bool = True,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
-    """Bake a crisp 2K multi-view albedo atlas strictly from training views via Open3D ray-visibility."""
+    """Bake a crisp 2K multi-view albedo atlas strictly from training views via Open3D ray-visibility.
+
+    Systemic inner-limb / crease / behind-prop bleed guards:
+    1. Screen-space foreground-occluder depth-discontinuity guard (`occ_margin_px`, `occ_depth_drop_frac`):
+       detects pixels sitting near a closer foreground silhouette (arm in front of torso, shawl in front of
+       gown, fingers in front of dress, chin over neck) and isolates them into a fallback buffer so unobstructed
+       views win cleanly with zero silhouette-drift color smear.
+    2. Welded topological geodesic mesh-surface harmonic diffusion (`geodesic_fill`): fills unseen or
+       occluder-only creases smoothly along the connected 3D mesh surface (crossing UV seams, never jumping
+       across empty air gaps like inner arm <-> shirt or shawl <-> gown), eliminating jagged k=1 Voronoi patches.
+    3. Moderate view feathering (`body_blend_power=18`) + gentle normal-aware smoothing on low-confidence
+       grazing creases only (preserving razor-sharp face/detail regions untouched).
+    """
     import open3d as o3d
 
     # Visibility scene uses the FULL scaffold so occlusion matches training renders accurately
@@ -1063,28 +1235,43 @@ def bake_body_albedo_atlas(
         o3d.core.Tensor(np.asarray(full_F, dtype=np.uint32)),
     )
 
-    world_pos, world_nrm, valid, recessed_map = _rasterize_uv_geometry(
+    world_pos, world_nrm, valid, recessed_map, tri_idx_map, bary_map = _rasterize_uv_geometry(
         body_V, body_N, body_F, body_UV, tex_size=tex_size, recessed_tri_mask=recessed_tri_mask
     )
     vy, vx = np.nonzero(valid)
     pts = world_pos[vy, vx].astype(np.float64)
     nrm = world_nrm[vy, vx].astype(np.float64)
     is_rec = recessed_map[vy, vx]
+    t_ids = tri_idx_map[vy, vx]
+    bw0 = bary_map[vy, vx, 0].astype(np.float64)
+    bw1 = bary_map[vy, vx, 1].astype(np.float64)
+    bw2 = np.clip(1.0 - bw0 - bw1, 0.0, 1.0)
     n_tex = len(vy)
 
     lo, hi = full_V.min(axis=0), full_V.max(axis=0)
     H = max(float(hi[1] - lo[1]), 1e-3)
     rec_tol_f = float(recess_vis_tol_frac) if recess_vis_tol_frac is not None else float(vis_tol_frac)
     tol_per_tex = np.where(is_rec, rec_tol_f * H, float(vis_tol_frac) * H)
+    occ_drop_m = float(occ_depth_drop_frac) * H
     head_y_lo = float(hi[1] - 0.18 * H)
     head_y_hi = float(hi[1] - 0.11 * H)
     t_head = np.clip((pts[:, 1] - head_y_lo) / max(head_y_hi - head_y_lo, 1e-4), 0.0, 1.0)
     power = (body_blend_power * (1.0 - t_head) + face_blend_power * t_head).astype(np.float32)
 
-    rgb_sum = np.zeros((n_tex, 3), dtype=np.float64)
-    w_sum = np.zeros(n_tex, dtype=np.float64)
-    # Chunked shadow rays to keep peak memory tiny even at 2048^2
+    # Two-tier accumulation:
+    # - clean: unobstructed (no closer foreground occluder within occ_margin_px), non-grazing (cos >= 0.30), interior (din >= 4)
+    # - fallback: grazing / near-occluder samples used only if a texel has zero clean views AND isn't severe bleed
+    rgb_clean = np.zeros((n_tex, 3), dtype=np.float64)
+    w_clean = np.zeros(n_tex, dtype=np.float64)
+    rgb_fb = np.zeros((n_tex, 3), dtype=np.float64)
+    w_fb = np.zeros(n_tex, dtype=np.float64)
+    max_cos_clean = np.zeros(n_tex, dtype=np.float32)
+    occ_rejected_samples = 0
+    total_vis_samples = 0
+
     chunk = 200_000
+    depth_ds = 4
+    occ_filter_size = max(3, 2 * int(round(max(occ_margin_px, 0) / float(depth_ds))) + 1)
 
     for view in train_views:
         lin_rgb, solid, dist_in = _clean_view_rim(view["rgba"], erode_px=2)
@@ -1094,7 +1281,12 @@ def bake_body_albedo_atlas(
         R, t = vm[:3, :3], vm[:3, 3]
         cam_pos = -R.T @ t
 
-        # Give close-up face/upper views extra weight where they have higher pixel density
+        # Screen-space foreground-occluder depth map (1/4 res, ~0.04s/view)
+        z_min_local = None
+        if occ_margin_px > 0 and occ_drop_m > 0:
+            z_map = _render_view_depth_map(scene, vm, Km, vh, vw, ds=depth_ds)
+            z_min_local = ndimage.minimum_filter(z_map, size=occ_filter_size)
+
         v_name = str(view.get("name", "")).lower()
         v_weight = 2.0 if any(k in v_name for k in ("face", "head", "upper")) else 1.0
 
@@ -1125,7 +1317,7 @@ def bake_body_albedo_atlas(
             continue
         idx, ux, uy, din = idx[fg], ux[fg], uy[fg], din[fg]
 
-        # Open3D ray-cast visibility in chunks (per-texel tight tolerance prevents thin hat-brim/eyelid bleed!)
+        # Open3D ray-cast visibility in chunks
         vis = np.zeros(len(idx), dtype=bool)
         for s0 in range(0, len(idx), chunk):
             s1 = min(len(idx), s0 + chunk)
@@ -1139,34 +1331,132 @@ def bake_body_albedo_atlas(
         if not np.any(vis):
             continue
         idx, ux, uy, din = idx[vis], ux[vis], uy[vis], din[vis]
+        total_vis_samples += len(idx)
+
+        # Check foreground-occluder proximity in screen space
+        near_occ = np.zeros(len(idx), dtype=bool)
+        if z_min_local is not None:
+            dh, dw = z_min_local.shape
+            dx_q = np.clip((ux / float(depth_ds)).astype(np.int32), 0, dw - 1)
+            dy_q = np.clip((uy / float(depth_ds)).astype(np.int32), 0, dh - 1)
+            z_near = z_min_local[dy_q, dx_q]
+            near_occ = np.isfinite(z_near) & ((dist[idx] - z_near) > occ_drop_m)
+            occ_rejected_samples += int(near_occ.sum())
+
         col = _bilinear_px(lin_rgb, ux, uy)
-        # Sharp view weighting (scaled by focal/distance pixel density)
         px_density = float(Km[0, 0] / max(float(np.median(dist[idx])), 0.2)) / 2000.0
         edge_w = np.clip((din - 2.0) / 5.0, 0.15, 1.0)
-        w = v_weight * max(px_density, 0.5) * np.power(np.maximum(cos_ang[idx], 1e-4), power[idx]) * edge_w
-        rgb_sum[idx] += col * w[:, None]
-        w_sum[idx] += w
+        c_ang = np.maximum(cos_ang[idx], 1e-4)
+        w = v_weight * max(px_density, 0.5) * np.power(c_ang, power[idx]) * edge_w
 
-    seen = w_sum > 1e-8
+        # Clean tier: away from foreground occluder discontinuity, non-grazing, away from outer silhouette rim
+        is_clean = (~near_occ) & (c_ang >= 0.30) & (din >= 4.0)
+        if np.any(is_clean):
+            ci = idx[is_clean]
+            cw = w[is_clean]
+            rgb_clean[ci] += col[is_clean] * cw[:, None]
+            w_clean[ci] += cw
+            max_cos_clean[ci] = np.maximum(max_cos_clean[ci], c_ang[is_clean].astype(np.float32))
+
+        # Fallback tier: non-occluder grazing/rim samples (strictly exclude near_occ so shawl/shirt bleed never leaks!)
+        is_fb = (~near_occ) & (~is_clean)
+        if np.any(is_fb):
+            fi = idx[is_fb]
+            fw = w[is_fb]
+            rgb_fb[fi] += col[is_fb] * fw[:, None]
+            w_fb[fi] += fw
+
+    seen_clean = w_clean > 1e-8
+    seen_fb = (~seen_clean) & (w_fb > 1e-8)
+    seen = seen_clean | seen_fb
+
+    tex_rgb = np.zeros((n_tex, 3), dtype=np.float32)
+    if np.any(seen_clean):
+        tex_rgb[seen_clean] = (rgb_clean[seen_clean] / w_clean[seen_clean, None]).astype(np.float32)
+    if np.any(seen_fb):
+        tex_rgb[seen_fb] = (rgb_fb[seen_fb] / w_fb[seen_fb, None]).astype(np.float32)
+
     atlas_lin = np.zeros((tex_size, tex_size, 3), dtype=np.float32)
     seen_map = np.zeros((tex_size, tex_size), dtype=bool)
     if np.any(seen):
-        atlas_lin[vy[seen], vx[seen]] = (rgb_sum[seen] / w_sum[seen, None]).astype(np.float32)
+        atlas_lin[vy[seen], vx[seen]] = tex_rgb[seen]
         seen_map[vy[seen], vx[seen]] = True
 
-    # Seamless unseen-texel fill (3D-space nearest seen texel so unseen creases never pull
-    # wrong colors from unrelated adjacent 2D UV charts!) + full Voronoi UV-gutter bleed so
-    # hardware/software mipmaps never sample pitch-black atlas background.
-    if np.any(seen_map):
-        unseen_valid = valid & (~seen_map)
-        if np.any(unseen_valid):
+    # Geodesic mesh-surface harmonic fill + subtle low-confidence crease smoothing
+    if np.any(seen):
+        unseen_mask_1d = ~seen
+        if geodesic_fill and len(body_F) > 0:
+            # Map clean/seen texel colors onto mesh vertices for topological geodesic solve
+            n_v = len(body_V)
+            v_col_sum = np.zeros((n_v, 3), dtype=np.float64)
+            v_w_sum = np.zeros(n_v, dtype=np.float64)
+            v_clean_w = np.zeros(n_v, dtype=np.float64)
+
+            s_idx = np.flatnonzero(seen)
+            st = t_ids[s_idx]
+            ok_t = st >= 0
+            s_idx, st = s_idx[ok_t], st[ok_t]
+            # Weight clean texels much higher than fallback grazing texels
+            tw = np.where(seen_clean[s_idx], 1.0, 0.25)
+            f0, f1, f2 = body_F[st, 0], body_F[st, 1], body_F[st, 2]
+            b0, b1, b2 = bw0[s_idx] * tw, bw1[s_idx] * tw, bw2[s_idx] * tw
+            sc = tex_rgb[s_idx].astype(np.float64)
+            for fv, bv in ((f0, b0), (f1, b1), (f2, b2)):
+                np.add.at(v_w_sum, fv, bv)
+                for c in range(3):
+                    np.add.at(v_col_sum[:, c], fv, sc[:, c] * bv)
+                np.add.at(v_clean_w, fv, np.where(seen_clean[s_idx], bv, 0.0))
+
+            v_seen = v_w_sum > 1e-8
+            v_rgb_anchor = np.zeros((n_v, 3), dtype=np.float64)
+            v_rgb_anchor[v_seen] = v_col_sum[v_seen] / v_w_sum[v_seen, None]
+
+            # Identify grazing/fallback-only low-confidence vertices for subtle surface smoothing
+            # (never smooth well-seen frontal areas like face, eyes, belt buckles!)
+            low_conf_v = (~v_seen) | (v_clean_w < 0.15 * np.maximum(v_w_sum, 1e-8))
+            solved_v_rgb = _geodesic_harmonic_fill(
+                body_V, body_N, body_F, v_rgb_anchor, v_w_sum,
+                smooth_low_conf_mask=low_conf_v, smooth_lambda=0.45,
+            )
+
+            # Fill every unseen texel via smooth barycentric interpolation of geodesic vertex solution
+            if np.any(unseen_mask_1d):
+                u_idx = np.flatnonzero(unseen_mask_1d)
+                ut = t_ids[u_idx]
+                ok_u = ut >= 0
+                if np.any(ok_u):
+                    u_ok = u_idx[ok_u]
+                    ut_ok = ut[ok_u]
+                    c_fill = (
+                        bw0[u_ok, None] * solved_v_rgb[body_F[ut_ok, 0]]
+                        + bw1[u_ok, None] * solved_v_rgb[body_F[ut_ok, 1]]
+                        + bw2[u_ok, None] * solved_v_rgb[body_F[ut_ok, 2]]
+                    )
+                    atlas_lin[vy[u_ok], vx[u_ok]] = np.clip(c_fill * 0.96, 0.0, 1.0).astype(np.float32)
+
+            # Softly blend fallback-only (grazing) texels 50% toward the smooth geodesic surface to eliminate sawtooth edges
+            if np.any(seen_fb):
+                fb_idx = np.flatnonzero(seen_fb)
+                ft = t_ids[fb_idx]
+                ok_f = ft >= 0
+                if np.any(ok_f):
+                    f_ok = fb_idx[ok_f]
+                    ft_ok = ft[ok_f]
+                    c_geo = (
+                        bw0[f_ok, None] * solved_v_rgb[body_F[ft_ok, 0]]
+                        + bw1[f_ok, None] * solved_v_rgb[body_F[ft_ok, 1]]
+                        + bw2[f_ok, None] * solved_v_rgb[body_F[ft_ok, 2]]
+                    )
+                    atlas_lin[vy[f_ok], vx[f_ok]] = np.clip(
+                        0.50 * atlas_lin[vy[f_ok], vx[f_ok]] + 0.50 * c_geo, 0.0, 1.0
+                    ).astype(np.float32)
+        elif np.any(unseen_mask_1d):
             from scipy.spatial import cKDTree
             seen_xyz = pts[seen].astype(np.float64)
-            seen_rgb = (rgb_sum[seen] / w_sum[seen, None]).astype(np.float32)
-            unseen_mask_1d = ~seen
             tree_3d = cKDTree(seen_xyz)
             _, nn_3d = tree_3d.query(pts[unseen_mask_1d].astype(np.float64), k=1)
-            atlas_lin[vy[unseen_mask_1d], vx[unseen_mask_1d]] = seen_rgb[nn_3d] * 0.94
+            atlas_lin[vy[unseen_mask_1d], vx[unseen_mask_1d]] = tex_rgb[seen][nn_3d] * 0.94
+
         gutter = ~valid
         if np.any(gutter):
             # Full-atlas Voronoi pull from nearest valid texel (eliminates black mip/seam cracks)
@@ -1178,6 +1468,9 @@ def bake_body_albedo_atlas(
         "tex_size": int(tex_size),
         "valid_texels": int(n_tex),
         "seen_frac": round(float(seen.mean()), 4) if n_tex else 0.0,
+        "clean_seen_frac": round(float(seen_clean.mean()), 4) if n_tex else 0.0,
+        "occ_guard_rejected_frac": round(float(occ_rejected_samples / max(total_vis_samples, 1)), 4),
+        "geodesic_fill": bool(geodesic_fill),
         "views_baked": int(len(train_views)),
     }
     return atlas_u8, stats

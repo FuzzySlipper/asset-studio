@@ -33,9 +33,23 @@ For seated readers, floor-length gowns, or prop-bearing clutter NPCs (`npc-161`,
 
 1. **Publish Review Batch:** Call `art-proof-viewer_viewer:create_review` (`project: "studio-demo"`) with the `.bbsplat.json` manifest(s) and share both the clickable Antigravity sidecar pill and browser URL.
 2. **Mandatory Live Chrome Verification (`1920×1080`):** Verify `Ready · 125 bones` (or `5 bones`), `0` console errors, `0` failed requests, inspect `Standing-Idle`, `Face` close-up, `Meshy-Walk` mid-stride (checking armpits, hands, feet), and `Bones` overlay ON.
-3. **2-Second Local Polish (No Re-Bake!):** If Patch drops **Mark Defect** pins in Studio Hub (`GET /api/v1/review-batches/{id}/defects`), read the 3D hit coordinates (`hitWorld`, `overlay.png`, `note`) and apply a local **UV-seam-crossing 3D surface texture repair** on `body_albedo.png` and/or **stray billboard card pruning** on `.bbbin`, re-export the bundle in ~2 seconds, and publish the updated revision.
+3. **10-Second Local 3D Geodesic Polish (`fix-defects` — No Re-Bake!):** If Patch drops **Mark Defect** strokes in Studio Hub (`GET /api/v1/review-batches/{id}/defects`), run the first-class geodesic repair tool directly against the Hub batch (`studio splat run CHAR_DIR fix-defects` or `python -m bbsplat_gsplat.repair_defects`):
+   - **Red-only `Color / Smear`:** Auto-heals via UV-seam-crossing welded geodesic harmonic inpainting from the clean 3D boundary ring (no green sample required, never crosses air gaps).
+   - **Red-only `Smooth / Seam` (or `--smooth-only`):** Gently melts rough/jagged inner-limb transitions across UV seams without erasing underlying cloth folds or shading.
+   - **Red + green `Sample`:** Transfers the clean green sample color into the painted red region.
+   - **Perspective-accurate brush radius & auto viewer-offset alignment:** Works on both 125-bone `parahuman_rig` and 5-bone `seated_rig` bundles, updating `body_albedo.png` (preserving `.pre_repair.png`) and patching `_core.glb`'s embedded PNG in-place in ~2–10 seconds!
+
+```bash
+PYTHONPATH=workers/py/bbsplat .runtime/tools/splat-mesh/bin/python -m bbsplat_gsplat.repair_defects \
+  --body-dir CHAR_DIR/05-colab/hybrid-body \
+  --batch RB_BATCH_ID \
+  --item npc-NNN-....bbsplat.json \
+  --core-glb CHAR_DIR/07-bundle/npc-NNN-..._core.glb \
+  --resolve
+```
 4. **Finalize:** Once approved by Patch, copy `{stem}.bbsplat.json`, `{stem}_core.glb`, `{stem}.bbbin`, and `{stem}_atlas.png` into `CHAR_DIR/final/`, write `CHAR_DIR/FINAL.json`, and mark the Hub review batch `approved`.
 
 ## Dev Log
 
+- **2026-12-22:** Shipped first-class 3D geodesic defect-ticket repair tool (`bbsplat_gsplat.repair_defects` + `studio splat run ... fix-defects`) with red-only geodesic harmonic auto-heal, `Smooth / Seam` geodesic smoothing, viewer-offset auto-alignment (supporting both `parahuman_rig` and `seated_rig`), in-place `_core.glb` texture patching, and perspective-accurate 3D brush radii in `viewer-splat/src/engine/annotate.js`. Validated end-to-end across all 7 Hub defect tickets on `npc-146` and `npc-241` (~12s per character, zero Colab re-bake).
 - **2026-12-21:** Shipped end-to-end 3D Mark Defect pipeline (`viewer-splat` raycast → SQLite `/api/v1/review-batches/{id}/defects` → inspector thumbnails & view-restore) and validated 2-second local UV-seam-crossing surface repair + stray card pruning on `npc-147` and `npc-148`. Finalized animated 125-bone `npc-156` and `npc-340` (`Ready · 125 bones`, zero armpit webbing, `0` console errors at `1920×1080`).

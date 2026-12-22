@@ -49,12 +49,12 @@ export function mountSplatAnnotator(hostStage, options = {}) {
     <form class="splat-anno-bar">
       <div class="segmented kind-seg anno-kind-seg" role="group" aria-label="Defect category">
         <button type="button" class="seg-btn" data-kind="floater">Floater</button>
-        <button type="button" class="seg-btn active" data-kind="color_smear">Color / Smear</button>
+        <button type="button" class="seg-btn active" data-kind="color_smear" title="Geodesic harmonic inpaint from clean surrounding surface (red-only auto-heals; optional green sample)">Color / Smear</button>
         <button type="button" class="seg-btn" data-kind="hole">Hole</button>
-        <button type="button" class="seg-btn" data-kind="seam">Seam</button>
+        <button type="button" class="seg-btn" data-kind="seam" title="Geodesic surface smoothing for rough/jagged inner-limb seams (red-only)">Smooth / Seam</button>
         <button type="button" class="seg-btn" data-kind="skinning">Skinning</button>
       </div>
-      <input class="triage-note-input anno-note" type="text" placeholder="Describe fix… e.g. remove green smear, match green sample" autocomplete="off" />
+      <input class="triage-note-input anno-note" type="text" placeholder="Optional note — red-only auto-heals via geodesic fill; Smooth/Seam softens jagged edges" autocomplete="off" />
       <span class="splat-anno-msg hidden"></span>
       <button class="btn btn-primary anno-save" type="submit">Save Ticket</button>
     </form>
@@ -222,12 +222,19 @@ export function mountSplatAnnotator(hostStage, options = {}) {
     const hit = annoCtx.pickJointAtClient?.(clientX, clientY);
     if (!hit) return;
     if (state.tool === 'defect') updatePickedJoint(hit);
+    const cam = annoCtx.camera;
+    const hitDist = typeof hit.dist === 'number' && hit.dist > 0.01 ? hit.dist : null;
+    const worldRadius =
+      hitDist && cam?.fov && cam?.viewportHeight
+        ? (state.radius / (cam.viewportHeight * 0.5)) * hitDist * Math.tan(((cam.fov * Math.PI) / 180) * 0.5)
+        : state.radius * 0.0025;
     const anchor = {
       kind: state.tool,
       world: hit.world,
       jointIndex: hit.jointIndex,
       jointName: hit.jointName,
-      radius: Number((state.radius * 0.0025).toFixed(4)),
+      radius: Number(Math.max(0.004, Math.min(0.12, worldRadius)).toFixed(4)),
+      radiusPx: state.radius,
     };
     if (hit.restWorld) anchor.restWorld = hit.restWorld;
     if (hit.uv) anchor.uv = hit.uv;

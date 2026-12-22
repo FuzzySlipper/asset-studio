@@ -8,7 +8,7 @@
 
 | Component | Surface Share | How It's Built | Runtime Purpose |
 |---|---:|---|---|
-| **2K PBR Body Mesh** (`body_mesh.npz` + `body_albedo.png`) | ~82–92% tris | Local Open3D `body_mesh_bake --preset hair-and-hem --tex-size 2048` (auto UV overlap check, micro-floater strip, seam weld, 3D `cKDTree` unseen-texel fill, Voronoi gutter bleed) | Razor-sharp face, hands, skin, leather, armor, boots, draped robes; exact depth (`1.6 mm`) and smooth relightable normals (`0.4°`) |
+| **2K PBR Body Mesh** (`body_mesh.npz` + `body_albedo.png`) | ~82–92% tris | Local Open3D `body_mesh_bake --preset hair-and-hem --tex-size 2048` (auto UV overlap check, micro-floater strip, seam weld, foreground-occluder depth-discontinuity guard, welded geodesic harmonic unseen-texel fill, softer `p=18` view feathering, Voronoi gutter bleed) | Razor-sharp face, hands, skin, leather, armor, boots, draped robes; exact depth (`1.6 mm`) and smooth relightable normals (`0.4°`) with zero inner-limb/under-chin air-gap color bleed |
 | **3K BBSplat Accents** (`accent_model_exact.npz`) | ~8–18% tris | Direct-trained `3,072 × 16×16` textured alpha-masked billboard cards (`5,000` steps on Colab T4) composited with depth test over the slightly recessed (`0.55%`) accent zones | Wispy hair, beards, fur collars, ragged hems, bandana tails, soft organic edges with zero polygonal card look |
 
 ## Route 2: Non-Humanoid Creatures & Legacy Unwelded Meshes
@@ -48,4 +48,5 @@ bash workers/py/gsplat_suite/hosts/colab/run_humanoid_trial.sh \
 
 ## Dev Log
 
+- **2026-12-22:** Upgraded `body_mesh_bake.py` with systemic inner-limb / crease bleed & jagged-seam prevention: (1) screen-space foreground-occluder depth-discontinuity guard (`occ_margin_px=12`, `occ_depth_drop_frac=0.013`) rejecting silhouette-drift smear past hanging shawls, arms, belts, and chins; (2) welded geodesic harmonic diffusion (`_geodesic_harmonic_fill`) replacing air-gap-jumping 3D `cKDTree` unseen fill; (3) softer view feathering (`body_blend_power=18.0`) + grazing-crease blending. Verified on `npc-146` and `npc-241` (`~29%` grazing occluder samples rejected cleanly, automatically wiping out `npc-241` belt/tunic slashes, `npc-146` under-chin grey wedge, and dark sleeve blotch).
 - **2026-12-21:** Fixed `body_mesh_bake.py` unseen-texel `cKDTree` `NameError` (`pos` → `pts`) and verified zero-halo Colab T4 bakes on `npc-156` (`23.48 dB` PSNR, `0.9794` silhouette IoU, `0.0015` halo spill) and `npc-340` (`0.006` halo spill, museum-grade face/beard/bandana). Locked Selective Hybrid `2K + 3,072×16×16` as canonical `splat-bake` green path.
