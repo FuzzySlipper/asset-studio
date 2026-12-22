@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -96,18 +97,47 @@ func (idx *Indexer) enrichAndScanEditorPackAssets(
 		}
 	}
 
-	// Candidate search dirs for pack JSONs: project RootDir and runtime mount dir (deduplicated).
-	searchDirs := []string{idx.cfg.RootDir}
+	// Candidate search dirs for pack JSONs: project RootDir, runtime mount dir, and any
+	// grouped member runtime mounts (<member>__runtime), deduplicated and sorted.
+	type packSearchDir struct {
+		dir       string
+		keyPrefix string
+	}
+	searchDirs := []packSearchDir{{dir: idx.cfg.RootDir}}
+	seenDir := map[string]bool{filepath.Clean(idx.cfg.RootDir): true}
 	if rt, ok := idx.cfg.Mounts["runtime"]; ok && strings.TrimSpace(rt.Path) != "" {
-		rtDir := idx.cfg.ResolvePath(rt.Path)
-		if filepath.Clean(rtDir) != filepath.Clean(idx.cfg.RootDir) {
-			searchDirs = append(searchDirs, rtDir)
+		rtDir := filepath.Clean(idx.cfg.ResolvePath(rt.Path))
+		if !seenDir[rtDir] {
+			seenDir[rtDir] = true
+			searchDirs = append(searchDirs, packSearchDir{dir: rtDir})
+		}
+	}
+	var groupedRuntimeMounts []string
+	for mn := range idx.cfg.Mounts {
+		if strings.HasSuffix(mn, "__runtime") {
+			groupedRuntimeMounts = append(groupedRuntimeMounts, mn)
+		}
+	}
+	sort.Strings(groupedRuntimeMounts)
+	for _, mn := range groupedRuntimeMounts {
+		mc := idx.cfg.Mounts[mn]
+		if strings.TrimSpace(mc.Path) == "" {
+			continue
+		}
+		rtDir := filepath.Clean(idx.cfg.ResolvePath(mc.Path))
+		if !seenDir[rtDir] {
+			seenDir[rtDir] = true
+			searchDirs = append(searchDirs, packSearchDir{
+				dir:       rtDir,
+				keyPrefix: strings.TrimSuffix(mn, "__runtime"),
+			})
 		}
 	}
 
 	seenPackPath := map[string]bool{}
 	for _, spec := range editorPackSpecs {
-		for _, baseDir := range searchDirs {
+		for _, sd := range searchDirs {
+			baseDir := sd.dir
 			for _, packName := range spec.packFiles {
 				absPath := filepath.Join(baseDir, packName)
 				cleanAbs := filepath.Clean(absPath)
@@ -151,6 +181,9 @@ func (idx *Indexer) enrichAndScanEditorPackAssets(
 						continue
 					}
 					recID := spec.categoryID + "/" + entryID
+					if sd.keyPrefix != "" {
+						recID = spec.categoryID + "/" + sd.keyPrefix + "/" + entryID
+					}
 					if pos, exists := existingByID[recID]; exists {
 						if records[pos].Editor == "" {
 							records[pos].Editor = spec.editor
@@ -307,12 +340,20 @@ func (idx *Indexer) buildAssetFile(absPath string) (AssetFile, bool) {
 	if err != nil || info.IsDir() {
 		return AssetFile{}, false
 	}
+	mountName, mountPath := idx.findMount(absPath)
 	rel, err := filepath.Rel(idx.cfg.RootDir, absPath)
+	var relSlash string
 	if err != nil || strings.HasPrefix(rel, "..") {
-		return AssetFile{}, false
+		if mountName == "" {
+			return AssetFile{}, false
+		}
+		relSlash = mountName + "/" + mountPath
+	} else {
+		relSlash = filepath.ToSlash(rel)
+		if mountName == "" {
+			mountName, mountPath = idx.resolveMountForPath(absPath, relSlash)
+		}
 	}
-	relSlash := filepath.ToSlash(rel)
-	mountName, mountPath := idx.resolveMountForPath(absPath, relSlash)
 	hash, err := idx.hashFile(absPath, info)
 	if err != nil {
 		return AssetFile{}, false

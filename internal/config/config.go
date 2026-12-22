@@ -82,6 +82,7 @@ type CategoryRule struct {
 	Extensions  []string `json:"extensions,omitempty"`
 	GroupBy     string   `json:"groupBy,omitempty"`     // "top" (default) | "file" | "leaf"
 	TextureBase string   `json:"textureBase,omitempty"` // explicit texture base (mount name or repo-relative path) for .prop-mesh.json
+	KeyPrefix   string   `json:"keyPrefix,omitempty"`   // optional prefix added to record IDs (used when combining multiple modules into one HubGroup)
 }
 
 // CatalogConfig configures asset discovery and provenance auditing.
@@ -377,8 +378,9 @@ type ProjectConfig struct {
 	ProjectManagement *ProjectManagementConfig `json:"projectManagement,omitempty"`
 
 	// Runtime resolved fields (not serialized into asset-studio.json)
-	RootDir    string `json:"-"`
-	ConfigPath string `json:"-"`
+	RootDir      string   `json:"-"`
+	ConfigPath   string   `json:"-"`
+	GroupMembers []string `json:"-"` // member project IDs if synthesized from a HubGroup
 }
 
 // HubProjectEntry references one project inside a multi-project hub.json.
@@ -398,6 +400,17 @@ type HubScanDir struct {
 	DefaultPlugins      []PluginConfig `json:"defaultPlugins,omitempty"`
 }
 
+// HubGroup combines multiple projects and/or scanDirs into a single virtual Hub project entry
+// so their assets, categories, and media can be browsed together without cluttering the project dropdown.
+type HubGroup struct {
+	ID       string            `json:"id"`
+	Title    string            `json:"title,omitempty"`
+	StoreDir string            `json:"storeDir,omitempty"`
+	FeedURL  string            `json:"feedUrl,omitempty"`
+	Projects []HubProjectEntry `json:"projects,omitempty"`
+	ScanDirs []HubScanDir      `json:"scanDirs,omitempty"`
+}
+
 // HubConfig defines multiple projects served under one `studio serve --hub` instance.
 type HubConfig struct {
 	Schema             string            `json:"schema"`
@@ -407,6 +420,7 @@ type HubConfig struct {
 	CrewBoardPublicURL string            `json:"crewBoardPublicUrl,omitempty"` // external crew-board base URL for "Open in new tab" links (default https://board.dragonden.stream)
 	Projects           []HubProjectEntry `json:"projects,omitempty"`
 	ScanDirs           []HubScanDir      `json:"scanDirs,omitempty"`
+	Groups             []HubGroup        `json:"groups,omitempty"`
 }
 
 type talesModuleManifest struct {
@@ -577,41 +591,80 @@ func LoadHubWithConfig(hubFile string) (*HubConfig, []*ProjectConfig, error) {
 		return nil, nil, fmt.Errorf("parse hub config %s: %w", absHub, err)
 	}
 	hubDir := filepath.Dir(absHub)
-	seen := map[string]bool{}
-	out := make([]*ProjectConfig, 0, len(hub.Projects))
+	out, err := resolveHubEntries(hubDir, absHub, hub.Projects, hub.ScanDirs)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := make(map[string]bool, len(out))
+	for _, p := range out {
+		seen[p.Project] = true
+	}
 
-	for _, entry := range hub.Projects {
+	for _, grp := range hub.Groups {
+		gid := sanitizeID(grp.ID)
+		if gid == "" {
+			return nil, nil, fmt.Errorf("hub group in %s is missing an id", absHub)
+		}
+		if seen[gid] {
+			return nil, nil, fmt.Errorf("duplicate project/group id %q in hub %s", gid, absHub)
+		}
+		members, err := resolveHubEntries(hubDir, absHub, grp.Projects, grp.ScanDirs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load hub group %q: %w", gid, err)
+		}
+		if len(members) == 0 {
+			continue
+		}
+		merged, err := mergeHubGroup(hubDir, grp, members)
+		if err != nil {
+			return nil, nil, fmt.Errorf("merge hub group %q: %w", gid, err)
+		}
+		seen[merged.Project] = true
+		out = append(out, merged)
+	}
+
+	if len(out) == 0 {
+		return nil, nil, fmt.Errorf("hub config %s resolved no projects", absHub)
+	}
+	return &hub, out, nil
+}
+
+func resolveHubEntries(hubDir, absHub string, entries []HubProjectEntry, scanDirs []HubScanDir) ([]*ProjectConfig, error) {
+	seen := map[string]bool{}
+	out := make([]*ProjectConfig, 0, len(entries))
+
+	for _, entry := range entries {
 		p := entry.Path
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(hubDir, p)
 		}
 		proj, err := LoadProject(p)
 		if err != nil {
-			return nil, nil, fmt.Errorf("load hub project %q (%s): %w", entry.ID, p, err)
+			return nil, fmt.Errorf("load hub project %q (%s): %w", entry.ID, p, err)
 		}
 		if entry.ID != "" {
 			proj.Project = sanitizeID(entry.ID)
 		}
 		if seen[proj.Project] {
-			return nil, nil, fmt.Errorf("duplicate project id %q in hub %s", proj.Project, absHub)
+			return nil, fmt.Errorf("duplicate project id %q in hub %s", proj.Project, absHub)
 		}
 		seen[proj.Project] = true
 		out = append(out, proj)
 	}
 
-	for _, scan := range hub.ScanDirs {
+	for _, scan := range scanDirs {
 		scanPath := scan.Path
 		if !filepath.IsAbs(scanPath) {
 			scanPath = filepath.Join(hubDir, scanPath)
 		}
-		entries, err := os.ReadDir(scanPath)
+		dirEntries, err := os.ReadDir(scanPath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return nil, nil, fmt.Errorf("scan hub dir %s: %w", scanPath, err)
+			return nil, fmt.Errorf("scan hub dir %s: %w", scanPath, err)
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		sort.Slice(dirEntries, func(i, j int) bool { return dirEntries[i].Name() < dirEntries[j].Name() })
 
 		allowedKinds := map[string]bool{}
 		if len(scan.Kinds) > 0 {
@@ -627,7 +680,7 @@ func LoadHubWithConfig(hubFile string) (*HubConfig, []*ProjectConfig, error) {
 			storeRoot = filepath.Join(hubDir, storeRoot)
 		}
 
-		for _, de := range entries {
+		for _, de := range dirEntries {
 			if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
 				continue
 			}
@@ -646,7 +699,7 @@ func LoadHubWithConfig(hubFile string) (*HubConfig, []*ProjectConfig, error) {
 			}
 			proj, err := LoadProject(subDir)
 			if err != nil {
-				return nil, nil, fmt.Errorf("load scanned project %s: %w", subDir, err)
+				return nil, fmt.Errorf("load scanned project %s: %w", subDir, err)
 			}
 			if seen[proj.Project] {
 				continue
@@ -699,16 +752,146 @@ func LoadHubWithConfig(hubFile string) (*HubConfig, []*ProjectConfig, error) {
 		}
 	}
 
-	if len(out) == 0 {
-		return nil, nil, fmt.Errorf("hub config %s resolved no projects", absHub)
+	return out, nil
+}
+
+func mergeHubGroup(hubDir string, grp HubGroup, members []*ProjectConfig) (*ProjectConfig, error) {
+	gid := sanitizeID(grp.ID)
+	title := strings.TrimSpace(grp.Title)
+	if title == "" {
+		title = gid
 	}
-	return &hub, out, nil
+	storeDir := strings.TrimSpace(grp.StoreDir)
+	if storeDir == "" {
+		storeDir = filepath.Join(hubDir, ".asset-studio", "groups", gid)
+	} else if !filepath.IsAbs(storeDir) {
+		storeDir = filepath.Join(hubDir, storeDir)
+	}
+	storeDir = filepath.Clean(storeDir)
+	if err := os.MkdirAll(storeDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create group store dir %s: %w", storeDir, err)
+	}
+
+	merged := &ProjectConfig{
+		Schema:  ProjectSchema,
+		Project: gid,
+		Title:   title,
+		RootDir: storeDir,
+		Mounts:  make(map[string]MountConfig),
+		Stores: StoresConfig{
+			SQLite:        filepath.Join(storeDir, "studio.sqlite3"),
+			ConceptImages: filepath.Join(storeDir, "concept-images"),
+		},
+		ImageGen: ImageGenConfig{
+			Dir:         filepath.Join(storeDir, "imggen"),
+			ExamplesDir: filepath.Join(storeDir, "imggen-examples"),
+		},
+		GroupMembers: make([]string, 0, len(members)),
+	}
+	if strings.TrimSpace(grp.FeedURL) != "" {
+		merged.Feed = &FeedConfig{URL: strings.TrimSpace(grp.FeedURL)}
+	}
+
+	seenHosts := map[string]bool{}
+	memberLabels := make([]string, 0, len(members))
+
+	for _, m := range members {
+		merged.GroupMembers = append(merged.GroupMembers, m.Project)
+		memberLabels = append(memberLabels, m.Project)
+
+		if merged.Feed == nil && m.Feed != nil && strings.TrimSpace(m.Feed.URL) != "" {
+			merged.Feed = &FeedConfig{URL: strings.TrimSpace(m.Feed.URL)}
+		}
+		for _, host := range m.ImageGen.Hosts {
+			if host.ID != "" && !seenHosts[host.ID] {
+				seenHosts[host.ID] = true
+				merged.ImageGen.Hosts = append(merged.ImageGen.Hosts, host)
+			}
+		}
+
+		// Register member mounts with a deterministic non-slash prefix so /media/<mount>/<rel>
+		// continues to work out of the box with zero path collisions across members.
+		mountNames := make([]string, 0, len(m.Mounts))
+		for mn := range m.Mounts {
+			mountNames = append(mountNames, mn)
+		}
+		sort.Strings(mountNames)
+		for _, mn := range mountNames {
+			mc := m.Mounts[mn]
+			absMountPath := m.ResolvePath(mc.Path)
+			cloned := MountConfig{
+				Path:        absMountPath,
+				TextureBase: mc.TextureBase,
+			}
+			if cloned.TextureBase != "" {
+				if baseMount, ok := m.Mounts[cloned.TextureBase]; ok {
+					cloned.TextureBase = m.ResolvePath(baseMount.Path)
+				} else {
+					cloned.TextureBase = m.ResolvePath(cloned.TextureBase)
+				}
+			}
+			merged.Mounts[m.Project+"__"+mn] = cloned
+		}
+
+		if len(m.Catalog.Categories) > 0 {
+			for _, rule := range m.Catalog.Categories {
+				cr := CategoryRule{
+					ID:         rule.ID,
+					Label:      rule.Label,
+					Extensions: append([]string(nil), rule.Extensions...),
+					GroupBy:    rule.GroupBy,
+					KeyPrefix:  m.Project,
+				}
+				if rule.Runtime != "" {
+					cr.Runtime = m.ResolvePath(rule.Runtime)
+				}
+				if rule.Authoring != "" {
+					cr.Authoring = m.ResolvePath(rule.Authoring)
+				}
+				if rule.TextureBase != "" {
+					if baseMount, ok := m.Mounts[rule.TextureBase]; ok {
+						cr.TextureBase = m.ResolvePath(baseMount.Path)
+					} else {
+						cr.TextureBase = m.ResolvePath(rule.TextureBase)
+					}
+				}
+				merged.Catalog.Categories = append(merged.Catalog.Categories, cr)
+			}
+		} else {
+			// Zero-config member fallback: expose its root under a category named after the member.
+			merged.Catalog.Categories = append(merged.Catalog.Categories, CategoryRule{
+				ID:        m.Project,
+				Label:     m.Title,
+				Runtime:   m.RootDir,
+				KeyPrefix: m.Project,
+			})
+		}
+	}
+
+	merged.ProjectManagement = &ProjectManagementConfig{
+		Meta: &ProjectMetaConfig{
+			Description: fmt.Sprintf("Combined collection (%d modules): %s", len(members), strings.Join(memberLabels, ", ")),
+			Status:      "active",
+			Tags:        []string{"combined", "modules"},
+		},
+	}
+
+	return merged, nil
 }
 
 // ResolvePath resolves a project-relative path inside cfg.RootDir.
+// For grouped projects with external mounts (whose paths are absolute), mount-prefixed paths
+// of the form "<mountName>/<subpath>" resolve directly under that mount's root.
 func (c *ProjectConfig) ResolvePath(rel string) string {
 	if filepath.IsAbs(rel) {
 		return filepath.Clean(rel)
+	}
+	slash := filepath.ToSlash(rel)
+	if idx := strings.IndexByte(slash, '/'); idx > 0 {
+		prefix := slash[:idx]
+		if mc, ok := c.Mounts[prefix]; ok && filepath.IsAbs(mc.Path) {
+			return filepath.Join(filepath.Clean(mc.Path), filepath.FromSlash(slash[idx+1:]))
+		}
 	}
 	return filepath.Join(c.RootDir, rel)
 }

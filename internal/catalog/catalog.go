@@ -311,7 +311,11 @@ func (idx *Indexer) scanCategoryRule(
 
 	out := make([]AssetRecord, 0, len(grouped))
 	for key, files := range grouped {
-		out = append(out, buildRecord(rule.ID, key, files, authGrouped[key], provByPath))
+		recordKey := key
+		if rule.KeyPrefix != "" {
+			recordKey = rule.KeyPrefix + "/" + key
+		}
+		out = append(out, buildRecord(rule.ID, recordKey, files, authGrouped[key], provByPath))
 	}
 	return out
 }
@@ -591,13 +595,16 @@ func (idx *Indexer) makeAssetFile(absPath string) (AssetFile, bool) {
 	if err != nil || info.IsDir() {
 		return AssetFile{}, false
 	}
-	relRoot, err := filepath.Rel(idx.cfg.RootDir, absPath)
-	if err != nil {
-		return AssetFile{}, false
-	}
-	relRoot = filepath.ToSlash(relRoot)
-
 	mountName, mountRel := idx.findMount(absPath)
+	relRoot, err := filepath.Rel(idx.cfg.RootDir, absPath)
+	if err != nil || strings.HasPrefix(relRoot, "..") {
+		if mountName == "" {
+			return AssetFile{}, false
+		}
+		relRoot = mountName + "/" + mountRel
+	} else {
+		relRoot = filepath.ToSlash(relRoot)
+	}
 	sum, err := idx.hashFile(absPath, info)
 	if err != nil {
 		return AssetFile{}, false
