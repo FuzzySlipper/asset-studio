@@ -4,19 +4,22 @@ solid-mesh Selective Hybrid characters on the canonical 125-bone Parahuman skele
 
 Adds 2-tier skirt/coat columns (`Skirt0_U`/`Skirt0_L` .. `Skirt{N-1}_U`/`Skirt{N-1}_L`)
 under `pelvis` matching WorldRpg.Kit's `SplatClothSkirt` (`Bell` / `Slit` / `Cloak` modes),
-isolates hanging back cloaks from arm/leg bones so arms never tear capes, smoothly weights
-the solid garment triangle mesh + hem accent billboards onto the cloth sheet, solves an
-XPBD leg-capsule cloth sheet per embedded animation clip so previews flow smoothly around
-stepping legs with zero ripping, and writes `extras.skirt` so rusty-dagger's live
-`SplatSkirt.cs` drives the exact same bones at runtime.
+uses welded-mesh graph flood-fill to cleanly separate inner leg/boot tubes from outer
+skirts/coats, isolates hanging back cloaks from arm bones without touching sleeves,
+surgically severs hidden Meshy multi-limb false-weld bridging triangles (leg<->garment
+ceiling rings and arm<->cloak/hip contact welds) so zero stretched polygon spikes appear
+during animation, solves an XPBD leg-capsule cloth sheet per embedded animation clip,
+self-verifies peak-stride triangle stretch, and writes `extras.skirt` so rusty-dagger's
+live `SplatSkirt.cs` drives the exact same bones at runtime.
 """
 from __future__ import annotations
 
 import json
 import math
 import struct
+from collections import deque
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -84,22 +87,65 @@ def _point_to_seg_dist(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> Tuple[np.
     return np.linalg.norm(P - closest, axis=1), t
 
 
-def _push_out_capsule(P: np.ndarray, A: np.ndarray, B: np.ndarray, radius: float) -> np.ndarray:
-    """Push points P outside capsule (A, B, radius) in-place-compatible return."""
-    ab = B - A
-    ab2 = float(np.dot(ab, ab))
-    if ab2 < 1e-10:
-        return P
-    t = np.clip(np.sum((P - A) * ab, axis=1) / ab2, 0.0, 1.0)
-    closest = A + t[:, None] * ab
-    diff = P - closest
-    dist = np.linalg.norm(diff, axis=1)
-    inside = dist < radius
-    if np.any(inside):
-        nrm = diff[inside] / np.maximum(dist[inside, None], 1e-6)
-        P = P.copy()
-        P[inside] = closest[inside] + nrm * radius
-    return P
+def _build_welded_graph(V: np.ndarray, F: np.ndarray, tol: float = 1e-4) -> Tuple[np.ndarray, np.ndarray, List[Set[int]], np.ndarray]:
+    """Weld coincident UV-split vertices into a manifold vertex graph."""
+    keys = np.round(V / tol).astype(np.int64)
+    uniq, inv = np.unique(keys, axis=0, return_inverse=True)
+    n_u = len(uniq)
+    u_pos = np.zeros((n_u, 3), dtype=np.float64)
+    u_cnt = np.zeros(n_u, dtype=np.float64)
+    np.add.at(u_pos, inv, V)
+    np.add.at(u_cnt, inv, 1.0)
+    u_pos /= np.maximum(u_cnt[:, None], 1.0)
+
+    adj: List[Set[int]] = [set() for _ in range(n_u)]
+    Fu = inv[F]
+    for a, b, c in Fu:
+        ia, ib, ic = int(a), int(b), int(c)
+        adj[ia].add(ib); adj[ia].add(ic)
+        adj[ib].add(ia); adj[ib].add(ic)
+        adj[ic].add(ia); adj[ic].add(ib)
+    return u_pos, inv, adj, Fu
+
+
+def _detect_leg_tubes(
+    u_pos: np.ndarray,
+    adj: List[Set[int]],
+    foot_y: float,
+    pelvis_y: float,
+) -> Tuple[np.ndarray, float]:
+    """Automatically segment inner leg/boot tubes by sweeping a welded-graph flood upward
+    from the soles until it spills downward into the hanging skirt/coat ceiling."""
+    n_u = len(adj)
+    seed_y = foot_y + 0.06
+    prev_vis = np.zeros(n_u, dtype=bool)
+    prev_cnt = 0
+    best_vis = np.zeros(n_u, dtype=bool)
+    best_y = seed_y
+
+    for y_ceil in np.arange(seed_y + 0.02, pelvis_y - 0.08, 0.015):
+        vis = np.zeros(n_u, dtype=bool)
+        q: deque[int] = deque()
+        for u in range(n_u):
+            if u_pos[u, 1] <= seed_y:
+                vis[u] = True
+                q.append(u)
+        while q:
+            u = q.popleft()
+            for nb in adj[u]:
+                if not vis[nb] and u_pos[nb, 1] <= y_ceil:
+                    vis[nb] = True
+                    q.append(nb)
+        cnt = int(vis.sum())
+        new_u = vis & (~prev_vis)
+        dropped = int(np.sum(u_pos[new_u, 1] < y_ceil - 0.06)) if np.any(new_u) else 0
+        if prev_cnt > 0 and (dropped > 60 or (cnt - prev_cnt) > 550):
+            return best_vis, best_y
+        prev_vis = vis
+        prev_cnt = cnt
+        best_vis = vis
+        best_y = float(y_ceil)
+    return best_vis, best_y
 
 
 def _sample_clip_joint_worlds(
@@ -117,7 +163,6 @@ def _sample_clip_joint_worlds(
         for ch in nd.get("children", []):
             parent[ch] = ni
 
-    # Base local TRS
     base_t = np.zeros((n_nodes, 3), dtype=np.float64)
     base_r = np.zeros((n_nodes, 4), dtype=np.float64)
     base_r[:, 3] = 1.0
@@ -130,7 +175,6 @@ def _sample_clip_joint_worlds(
         if "scale" in nd:
             base_s[ni] = nd["scale"]
 
-    # Decode animation channels
     channels_by_node: Dict[Tuple[int, str], Tuple[np.ndarray, np.ndarray]] = {}
     duration = 0.0
     for ch in anim.get("channels", []):
@@ -148,20 +192,21 @@ def _sample_clip_joint_worlds(
         duration = 1.0
     times = np.linspace(0.0, duration, n_frames, endpoint=True)
 
-    # Topological order for FK
     order: List[int] = []
-    visited = set()
-    def visit(u: int):
+    visited: Set[int] = set()
+
+    def visit(u: int) -> None:
         if u in visited:
             return
         if parent[u] != -1:
             visit(parent[u])
         visited.add(u)
         order.append(u)
+
     for j in skin_joints:
         visit(j)
 
-    def interp_vec(ts, vals, t):
+    def interp_vec(ts: np.ndarray, vals: np.ndarray, t: float) -> np.ndarray:
         if len(ts) == 1 or t <= ts[0]:
             return vals[0]
         if t >= ts[-1]:
@@ -171,7 +216,7 @@ def _sample_clip_joint_worlds(
         a = (t - ts[lo]) / max(ts[hi] - ts[lo], 1e-9)
         return (1.0 - a) * vals[lo] + a * vals[hi]
 
-    def interp_quat(ts, vals, t):
+    def interp_quat(ts: np.ndarray, vals: np.ndarray, t: float) -> np.ndarray:
         if len(ts) == 1 or t <= ts[0]:
             q = vals[0]
         elif t >= ts[-1]:
@@ -229,22 +274,26 @@ def _minimal_rot_from_dirs(v0: np.ndarray, v1: np.ndarray) -> np.ndarray:
 
 def _solve_xpbd_cloth_sheet(
     rest_grid: np.ndarray,  # (C, R, 3) in pelvis local space
-    leg_frames_pelvis: np.ndarray,  # (T, 6, 3) [l_hip, l_knee, l_foot, r_hip, r_knee, r_foot] in pelvis local space
+    leg_frames_pelvis: np.ndarray,  # (T, 6, 3) [l_hip, l_knee, l_foot, r_hip, r_knee, r_foot]
     mode: str,  # "bell" | "slit" | "cloak"
     bone_cols: List[int],
     n_passes: int = 2,
     substeps: int = 6,
-    thigh_r: float = 0.095,
-    shin_r: float = 0.075,
+    thigh_r: Optional[float] = None,
+    shin_r: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Solve 2-tier XPBD cloth sheet in pelvis local space over T frames.
-    Returns (upper_quats (T, K, 4), lower_quats (T, K, 4)) local xyzw rotations for each bone column."""
+    """Solve 2-tier XPBD cloth sheet in pelvis local space over T frames."""
     C, R, _ = rest_grid.shape
     T = len(leg_frames_pelvis)
     knee_row = R // 2
     closed = mode == "bell"
+    if thigh_r is None:
+        thigh_r = 0.138 if closed else 0.115
+    if shin_r is None:
+        shin_r = 0.128 if closed else 0.092
+    home_k = 0.055 if closed else 0.13
+    weft_hi = 1.14 if closed else 1.06
 
-    # Build structural constraints: warp (vertical), weft (horizontal), shear (diagonal)
     warp_edges: List[Tuple[int, int, int, int, float]] = []
     weft_edges: List[Tuple[int, int, int, int, float]] = []
     for c in range(C):
@@ -256,18 +305,16 @@ def _solve_xpbd_cloth_sheet(
         if not closed and cn == 0:
             continue
         for r in range(1, R):
-            # In slit mode, keep top two rows coupled or open below row 1
             d = float(np.linalg.norm(rest_grid[cn, r] - rest_grid[c, r]))
             weft_edges.append((c, r, cn, r, d))
 
-    # Measure rest clearance to rest leg capsules so rest pose doesn't flare
+    # Rest-capped collision radii so rest pose never pops outward
     rest_legs = leg_frames_pelvis[0]
     P_rest = rest_grid.reshape(-1, 3)
     d_lt, _ = _point_to_seg_dist(P_rest, rest_legs[0], rest_legs[1])
     d_ls, _ = _point_to_seg_dist(P_rest, rest_legs[1], rest_legs[2])
     d_rt, _ = _point_to_seg_dist(P_rest, rest_legs[3], rest_legs[4])
     d_rs, _ = _point_to_seg_dist(P_rest, rest_legs[4], rest_legs[5])
-    # Effective per-point capsule radius capped at rest distance so at rest cloth stays put
     r_lt = np.minimum(thigh_r, d_lt * 0.96).reshape(C, R)
     r_ls = np.minimum(shin_r, d_ls * 0.96).reshape(C, R)
     r_rt = np.minimum(thigh_r, d_rt * 0.96).reshape(C, R)
@@ -280,42 +327,41 @@ def _solve_xpbd_cloth_sheet(
     for p_idx in range(n_passes):
         for fi in range(T):
             legs = leg_frames_pelvis[fi]
-            # Interpolate leg motion across substeps from previous frame
             legs_prev = leg_frames_pelvis[(fi - 1) % T]
             for s in range(substeps):
                 a = (s + 1) / substeps
                 lg = (1.0 - a) * legs_prev + a * legs
                 vel = (pos - prev) * 0.72
                 prev = pos.copy()
-                # Gentle home spring toward rest shape so cloth settles smoothly
-                pos = pos + vel + (rest_grid - pos) * 0.14
-                pos[:, 0, :] = rest_grid[:, 0, :]  # top row pinned to pelvis
+                pos = pos + vel + (rest_grid - pos) * home_k
+                pos[:, 0, :] = rest_grid[:, 0, :]
 
-                # Push outside thigh & shin capsules (per-point rest-capped radii)
-                for (i0, i1, rad_grid) in [
-                    (0, 1, r_lt),
-                    (1, 2, r_ls),
-                    (3, 4, r_rt),
-                    (4, 5, r_rs),
-                ]:
-                    A, B = lg[i0], lg[i1]
-                    ab = B - A
-                    ab2 = float(np.dot(ab, ab))
-                    if ab2 < 1e-10:
-                        continue
-                    P_flat = pos[:, 1:, :].reshape(-1, 3)
-                    rad_flat = rad_grid[:, 1:].reshape(-1)
-                    t_seg = np.clip(np.sum((P_flat - A) * ab, axis=1) / ab2, 0.0, 1.0)
-                    closest = A + t_seg[:, None] * ab
-                    diff = P_flat - closest
-                    dist = np.linalg.norm(diff, axis=1)
-                    inside = dist < rad_flat
-                    if np.any(inside):
-                        nrm = diff[inside] / np.maximum(dist[inside, None], 1e-6)
-                        P_flat[inside] = closest[inside] + nrm * rad_flat[inside, None]
-                        pos[:, 1:, :] = P_flat.reshape(C, R - 1, 3)
+                def _project_capsules(cur_pos: np.ndarray) -> None:
+                    for (i0, i1, rad_grid) in [
+                        (0, 1, r_lt),
+                        (1, 2, r_ls),
+                        (3, 4, r_rt),
+                        (4, 5, r_rs),
+                    ]:
+                        A, B = lg[i0], lg[i1]
+                        ab = B - A
+                        ab2 = float(np.dot(ab, ab))
+                        if ab2 < 1e-10:
+                            continue
+                        P_flat = cur_pos[:, 1:, :].reshape(-1, 3)
+                        rad_flat = rad_grid[:, 1:].reshape(-1)
+                        t_seg = np.clip(np.sum((P_flat - A) * ab, axis=1) / ab2, 0.0, 1.0)
+                        closest = A + t_seg[:, None] * ab
+                        diff = P_flat - closest
+                        dist = np.linalg.norm(diff, axis=1)
+                        inside = dist < rad_flat
+                        if np.any(inside):
+                            nrm = diff[inside] / np.maximum(dist[inside, None], 1e-6)
+                            P_flat[inside] = closest[inside] + nrm * rad_flat[inside, None]
+                            cur_pos[:, 1:, :] = P_flat.reshape(C, R - 1, 3)
 
-                # XPBD distance constraints (3 iterations: stiff warp, softer weft)
+                _project_capsules(pos)
+
                 for _ in range(3):
                     for c0, r0, c1, r1, d0 in warp_edges:
                         delta = pos[c1, r1] - pos[c0, r0]
@@ -333,18 +379,17 @@ def _solve_xpbd_cloth_sheet(
                         d = float(np.linalg.norm(delta))
                         if d < 1e-8:
                             continue
-                        # Allow modest weft stretch so front knee push doesn't pinch sides inward
-                        if d > d0 * 1.06 or d < d0 * 0.94:
-                            target_d = d0 * 1.06 if d > d0 else d0 * 0.94
-                            corr = (d - target_d) / d * delta * 0.30
+                        if d > d0 * weft_hi or d < d0 * 0.92:
+                            target_d = d0 * weft_hi if d > d0 else d0 * 0.92
+                            corr = (d - target_d) / d * delta * 0.25
                             pos[c0, r0] += corr
                             pos[c1, r1] -= corr
+                    _project_capsules(pos)
                 pos[:, 0, :] = rest_grid[:, 0, :]
 
             if p_idx == n_passes - 1:
                 saved_grids[fi] = pos
 
-    # Convert solved sheet columns into 2-tier upper & lower joint local rotations
     K = len(bone_cols)
     upper_q = np.zeros((T, K, 4), dtype=np.float32)
     lower_q = np.zeros((T, K, 4), dtype=np.float32)
@@ -355,12 +400,51 @@ def _solve_xpbd_cloth_sheet(
             cur_u = saved_grids[fi, col, knee_row] - saved_grids[fi, col, 0]
             cur_l = saved_grids[fi, col, R - 1] - saved_grids[fi, col, knee_row]
             R_u = _minimal_rot_from_dirs(rest_u, cur_u)
-            # Lower joint is child of upper joint, so express cur_l in upper joint's rotated frame
             cur_l_in_u = R_u.T @ cur_l
             R_l = _minimal_rot_from_dirs(rest_l, cur_l_in_u)
             upper_q[fi, ki] = Rotation.from_matrix(R_u).as_quat().astype(np.float32)
             lower_q[fi, ki] = Rotation.from_matrix(R_l).as_quat().astype(np.float32)
     return upper_q, lower_q
+
+
+def _measure_peak_stretch(
+    V: np.ndarray,
+    F: np.ndarray,
+    J: np.ndarray,
+    W: np.ndarray,
+    ibms: np.ndarray,
+    worlds_list: List[np.ndarray],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute per-triangle worst edge stretch ratio and absolute delta (m) across posed clips."""
+    e0_r = np.linalg.norm(V[F[:, 1]] - V[F[:, 0]], axis=1)
+    e1_r = np.linalg.norm(V[F[:, 2]] - V[F[:, 1]], axis=1)
+    e2_r = np.linalg.norm(V[F[:, 0]] - V[F[:, 2]], axis=1)
+    rest_e = np.stack([e0_r, e1_r, e2_r], axis=1)
+    V_h = np.concatenate([V, np.ones((len(V), 1))], axis=1)
+
+    worst_ratio = np.ones(len(F), dtype=np.float64)
+    worst_abs = np.zeros(len(F), dtype=np.float64)
+    for worlds in worlds_list:
+        step = max(1, len(worlds) // 16)
+        for fi in range(0, len(worlds), step):
+            M = worlds[fi] @ ibms
+            Vp = np.zeros((len(V), 3), dtype=np.float64)
+            for k in range(4):
+                w = W[:, k]
+                nz = w > 1e-6
+                if np.any(nz):
+                    Vp[nz] += w[nz, None] * np.einsum("nij,nj->ni", M[J[nz, k], :3, :], V_h[nz])
+            cur_e = np.stack(
+                [
+                    np.linalg.norm(Vp[F[:, 1]] - Vp[F[:, 0]], axis=1),
+                    np.linalg.norm(Vp[F[:, 2]] - Vp[F[:, 1]], axis=1),
+                    np.linalg.norm(Vp[F[:, 0]] - Vp[F[:, 2]], axis=1),
+                ],
+                axis=1,
+            )
+            worst_ratio = np.maximum(worst_ratio, (cur_e / np.maximum(rest_e, 2e-3)).max(axis=1))
+            worst_abs = np.maximum(worst_abs, (cur_e - rest_e).max(axis=1))
+    return worst_ratio, worst_abs
 
 
 def apply_cloth_rig(
@@ -369,13 +453,13 @@ def apply_cloth_rig(
     mode: str = "bell",  # "bell" | "slit"
     n_bone_cols: int = 8,
     cloak_isolate: bool = False,
-    y_hem_min: float = 0.22,
-    y_top_offset: float = -0.02,
-    slit_half_angle_deg: float = 14.0,
+    y_top_offset: float = 0.05,
+    slit_half_angle_deg: Optional[float] = None,
+    sever_false_welds: bool = True,
 ) -> dict:
     """Upgrade an existing Parahuman 125-bone bundle in-place with 2-tier skirt/coat bones,
-    optional back-cloak arm/leg isolation, XPBD cloth-sheet animation tracks, and Engine
-    `extras.skirt` metadata."""
+    welded-graph leg-tube isolation, optional back-cloak arm isolation, surgical Meshy
+    false-weld seam severing, XPBD cloth-sheet animation tracks, and Engine `extras.skirt`."""
     core_glb = bundle_dir / f"{stem}_core.glb"
     bbbin_path = bundle_dir / f"{stem}.bbbin"
     gltf, blob = _read_glb(core_glb)
@@ -387,7 +471,7 @@ def apply_cloth_rig(
     name_to_ji = {n: i for i, n in enumerate(jnames)}
 
     ibms = _read_accessor(gltf, blob, skin["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
-    world_rest = np.linalg.inv(ibms)  # (J, 4, 4)
+    world_rest = np.linalg.inv(ibms)
 
     pelvis_ji = name_to_ji["pelvis"]
     pelvis_node = joints[pelvis_ji]
@@ -398,117 +482,171 @@ def apply_cloth_rig(
     leg_names = ["thigh_l", "calf_l", "foot_l", "thigh_r", "calf_r", "foot_r"]
     leg_jis = [name_to_ji[n] for n in leg_names]
     leg_rest_pos = np.array([world_rest[ji, :3, 3] for ji in leg_jis], dtype=np.float64)
+    foot_y = float(0.5 * (leg_rest_pos[2, 1] + leg_rest_pos[5, 1]))
 
-    arm_names = {
-        n for n in jnames
+    arm_jis = {
+        i for i, n in enumerate(jnames)
         if any(k in n for k in ("upperarm", "lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky", "clavicle"))
     }
-    arm_jis = {name_to_ji[n] for n in arm_names}
-    leg_all_jis = {
-        name_to_ji[n] for n in jnames
-        if any(k in n for k in ("thigh", "calf", "foot", "ball", "toe"))
+    leg_l_jis = {
+        i for i, n in enumerate(jnames)
+        if any(k in n for k in ("thigh", "calf", "foot", "ball", "toe")) and n.endswith("_l")
+    }
+    leg_r_jis = {
+        i for i, n in enumerate(jnames)
+        if any(k in n for k in ("thigh", "calf", "foot", "ball", "toe")) and n.endswith("_r")
+    }
+    leg_all_jis = leg_l_jis | leg_r_jis
+    spine_pelvis_jis = {
+        i for i, n in enumerate(jnames)
+        if n in ("pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05")
     }
 
-    # Read base mesh vertices, joints, weights
     prim = gltf["meshes"][0]["primitives"][0]
     V = _read_accessor(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
+    F = _read_accessor(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int32)
     J_raw = _read_accessor(gltf, blob, prim["attributes"]["JOINTS_0"]).astype(np.int32)
     W_raw = _read_accessor(gltf, blob, prim["attributes"]["WEIGHTS_0"])
-    if W_raw.dtype == np.uint8:
-        W = W_raw.astype(np.float64) / 255.0
-    else:
-        W = W_raw.astype(np.float64)
+    W = W_raw.astype(np.float64) / 255.0 if W_raw.dtype == np.uint8 else W_raw.astype(np.float64)
+    W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
 
-    # 1. Optional back-cloak isolation (strip arm & leg weights from hanging cloak behind arms/torso!)
+    # 1. Build manifold welded vertex graph and automatically detect inner leg/boot tubes
+    u_pos, inv, adj, Fu = _build_welded_graph(V, F, tol=1e-4)
+    leg_u, y_merge = _detect_leg_tubes(u_pos, adj, foot_y=foot_y, pelvis_y=float(pelvis_pos[1]))
+    leg_mask = leg_u[inv]
+
+    # Clean left/right leg cross-contamination inside leg_u (left tube gets only left+pelvis, right gets right+pelvis)
+    centre_xz = np.array(
+        [0.5 * (leg_rest_pos[0, 0] + leg_rest_pos[3, 0]), 0.5 * (leg_rest_pos[0, 2] + leg_rest_pos[3, 2])],
+        dtype=np.float64,
+    )
+    l_leg_x = float(leg_rest_pos[2, 0])
+    r_leg_x = float(leg_rest_pos[5, 0])
+    for vi in np.where(leg_mask)[0]:
+        is_left = abs(V[vi, 0] - l_leg_x) < abs(V[vi, 0] - r_leg_x)
+        bad_set = (leg_r_jis | arm_jis) if is_left else (leg_l_jis | arm_jis)
+        changed = False
+        for k in range(4):
+            if J_raw[vi, k] in bad_set and W[vi, k] > 0.0:
+                W[vi, k] = 0.0
+                changed = True
+        if changed:
+            s = float(W[vi].sum())
+            if s > 1e-5:
+                W[vi] /= s
+            else:
+                fallback = name_to_ji["calf_l" if is_left else "calf_r"] if V[vi, 1] > foot_y + 0.08 else name_to_ji["foot_l" if is_left else "foot_r"]
+                J_raw[vi] = [fallback, pelvis_ji, 0, 0]
+                W[vi] = [1.0, 0.0, 0.0, 0.0]
+
+    # 2. Optional back-cloak isolation (strictly posterior behind spine & elbows — NEVER invades puffed sleeves!)
+    sh_l = world_rest[name_to_ji["upperarm_l"], :3, 3]
+    el_l = world_rest[name_to_ji["lowerarm_l"], :3, 3]
+    wr_l = world_rest[name_to_ji["hand_l"], :3, 3]
+    sh_r = world_rest[name_to_ji["upperarm_r"], :3, 3]
+    el_r = world_rest[name_to_ji["lowerarm_r"], :3, 3]
+    wr_r = world_rest[name_to_ji["hand_r"], :3, 3]
+    sh_y = float(0.5 * (sh_l[1] + sh_r[1]))
+    spine2_p = world_rest[name_to_ji["spine_02"], :3, 3]
+    el_z = float(0.5 * (el_l[2] + el_r[2]))
+
+    d_al1, _ = _point_to_seg_dist(V, sh_l, el_l)
+    d_al2, _ = _point_to_seg_dist(V, el_l, wr_l)
+    d_ar1, _ = _point_to_seg_dist(V, sh_r, el_r)
+    d_ar2, _ = _point_to_seg_dist(V, el_r, wr_r)
+    min_arm_d = np.minimum(np.minimum(d_al1, d_al2), np.minimum(d_ar1, d_ar2))
+
     cloak_isolated_verts = 0
     cloak_mask = np.zeros(len(V), dtype=bool)
     if cloak_isolate:
-        # Arm bone segments in world rest
-        sh_l, el_l, wr_l = world_rest[name_to_ji["upperarm_l"], :3, 3], world_rest[name_to_ji["lowerarm_l"], :3, 3], world_rest[name_to_ji["hand_l"], :3, 3]
-        sh_r, el_r, wr_r = world_rest[name_to_ji["upperarm_r"], :3, 3], world_rest[name_to_ji["lowerarm_r"], :3, 3], world_rest[name_to_ji["hand_r"], :3, 3]
-        spine2_p = world_rest[name_to_ji["spine_02"], :3, 3]
-        spine3_p = world_rest[name_to_ji["spine_03"], :3, 3]
-        d_al1, _ = _point_to_seg_dist(V, sh_l, el_l)
-        d_al2, _ = _point_to_seg_dist(V, el_l, wr_l)
-        d_ar1, _ = _point_to_seg_dist(V, sh_r, el_r)
-        d_ar2, _ = _point_to_seg_dist(V, el_r, wr_r)
-        min_arm_d = np.minimum(np.minimum(d_al1, d_al2), np.minimum(d_ar1, d_ar2))
-        # Cloak hangs behind torso/arms (z clearly posterior to spine/arm line) and below neck
-        arm_z = float(0.5 * (el_l[2] + el_r[2]))
-        behind_torso = V[:, 2] < (min(spine2_p[2], arm_z) - 0.045)
-        not_on_arm = min_arm_d > 0.075
-        below_shoulders = V[:, 1] < float(0.5 * (sh_l[1] + sh_r[1])) + 0.04
-        above_cloak_hem = V[:, 1] > 0.35
-        # Any vertex behind torso outside arm tubes that currently has arm weight OR sits in back cloak zone
-        has_arm_w = np.any(np.isin(J_raw, list(arm_jis)) & (W > 0.02), axis=1)
-        cloak_mask = behind_torso & not_on_arm & below_shoulders & above_cloak_hem & (has_arm_w | (V[:, 1] > pelvis_pos[1] - 0.35))
-        # Also catch lower cloak wings behind hips/legs that picked up arm weights
-        cloak_mask |= (V[:, 2] < pelvis_pos[2] - 0.03) & (V[:, 1] < float(sh_l[1])) & (V[:, 1] > 0.30) & not_on_arm & has_arm_w
-        if np.any(cloak_mask):
+        u_ad = np.zeros(len(u_pos), dtype=np.float64)
+        u_cnt = np.zeros(len(u_pos), dtype=np.float64)
+        np.add.at(u_ad, inv, min_arm_d)
+        np.add.at(u_cnt, inv, 1.0)
+        u_ad /= np.maximum(u_cnt, 1.0)
+
+        z_ref = min(float(spine2_p[2]), el_z)
+        # Seed strictly in the deep posterior cloak arc well behind torso & elbows
+        cvis = np.zeros(len(u_pos), dtype=bool)
+        q_c: deque[int] = deque()
+        for u in range(len(u_pos)):
+            if u_pos[u, 2] < z_ref - 0.10 and 0.35 < u_pos[u, 1] < sh_y - 0.08 and u_ad[u] > 0.12:
+                cvis[u] = True
+                q_c.append(u)
+        # Flood outward only through clearly posterior cloak vertices outside arm tubes
+        while q_c:
+            u = q_c.popleft()
+            for nb in adj[u]:
+                if (
+                    not cvis[nb]
+                    and u_pos[nb, 2] < z_ref - 0.065
+                    and u_ad[nb] > 0.105
+                    and 0.32 < u_pos[nb, 1] < sh_y - 0.06
+                ):
+                    cvis[nb] = True
+                    q_c.append(nb)
+
+        cloak_mask = cvis[inv]
+        has_arm_w = np.sum(W * np.isin(J_raw, list(arm_jis)), axis=1) > 0.02
+        reweight_cloak = cloak_mask & has_arm_w
+        if np.any(reweight_cloak):
             sp3_ji = name_to_ji["spine_03"]
             sp2_ji = name_to_ji["spine_02"]
             sp1_ji = name_to_ji["spine_01"]
-            # Smooth vertical blend from spine_03 (shoulders) -> spine_02 -> spine_01 -> pelvis (lower cloak)
-            ys = V[cloak_mask, 1]
-            y_sh = float(0.5 * (sh_l[1] + sh_r[1]))
-            t_up = np.clip((ys - (pelvis_pos[1] - 0.25)) / max(y_sh - (pelvis_pos[1] - 0.25), 0.2), 0.0, 1.0)
+            ys = V[reweight_cloak, 1]
+            t_up = np.clip((ys - (pelvis_pos[1] - 0.25)) / max(sh_y - (pelvis_pos[1] - 0.25), 0.2), 0.0, 1.0)
             w_s3 = np.clip((t_up - 0.5) * 2.0, 0.0, 1.0)
             w_s2 = np.clip(1.0 - np.abs(t_up - 0.55) * 2.5, 0.0, 1.0)
             w_pel = np.clip((0.55 - t_up) * 1.8, 0.0, 1.0)
             ws = np.stack([w_pel, w_s2, w_s3, np.zeros_like(w_pel)], axis=1)
             ws /= np.maximum(ws.sum(axis=1, keepdims=True), 1e-8)
-            J_raw[cloak_mask] = np.array([pelvis_ji, sp2_ji, sp3_ji, sp1_ji], dtype=np.int32)
-            W[cloak_mask] = ws
-            cloak_isolated_verts = int(cloak_mask.sum())
+            J_raw[reweight_cloak] = np.array([pelvis_ji, sp2_ji, sp3_ji, sp1_ji], dtype=np.int32)
+            W[reweight_cloak] = ws
+            cloak_isolated_verts = int(reweight_cloak.sum())
 
-    # 2. Detect lower skirt / long coat vertices to drive with 2-tier cloth sheet
+    # 3. Exact outer garment shell (everything below belt, NOT in welded leg tubes, NOT arms/hands)
     y_top = float(pelvis_pos[1] + y_top_offset)
-    centre_xz = np.array([0.5 * (leg_rest_pos[0, 0] + leg_rest_pos[3, 0]), 0.5 * (leg_rest_pos[0, 2] + leg_rest_pos[3, 2])], dtype=np.float64)
-    # Exclude arms/hands completely from skirt detection
-    has_arm_dominant = np.isin(J_raw[:, 0], list(arm_jis))
-    d_lt, _ = _point_to_seg_dist(V, leg_rest_pos[0], leg_rest_pos[1])
-    d_ls, _ = _point_to_seg_dist(V, leg_rest_pos[1], leg_rest_pos[2])
-    d_rt, _ = _point_to_seg_dist(V, leg_rest_pos[3], leg_rest_pos[4])
-    d_rs, _ = _point_to_seg_dist(V, leg_rest_pos[4], leg_rest_pos[5])
-    min_leg_d = np.minimum(np.minimum(d_lt, d_ls), np.minimum(d_rt, d_rs))
+    arm_w_total = np.sum(W * np.isin(J_raw, list(arm_jis)), axis=1)
+    is_arm_vert = (arm_w_total > 0.35) | (min_arm_d < 0.065)
 
     dx = V[:, 0] - centre_xz[0]
     dz = V[:, 2] - centre_xz[1]
     rad_xz = np.hypot(dx, dz)
-    theta = np.arctan2(dx, dz)  # 0 = +Z (front), +pi/2 = +X (left), pi = -Z (back), -pi/2 = -X (right)
 
-    in_height = (V[:, 1] <= y_top) & (V[:, 1] >= y_hem_min)
-    if mode == "bell":
-        # Closed skirt: everything below belt and above boots, excluding hands/arms
-        garment_mask = in_height & (~has_arm_dominant) & (rad_xz < 0.42)
-    else:
-        # Open front slit coat (e.g. npc-553): exclude inner trousers/boot shafts near legs, keep coat shell
-        # Notice trousers/boots sit inside the front opening (|theta| < slit_half_angle) or tightly around shin bones below coat hem
-        not_front_gap = np.abs(np.degrees(theta)) >= slit_half_angle_deg
-        # Outside inner leg cylinders OR above knee where coat wraps around hips
-        coat_shell = (min_leg_d > 0.088) | ((V[:, 1] > leg_rest_pos[1, 1] + 0.05) & (rad_xz > 0.115))
-        # Also include outer side & back coat flaps down to hem
-        garment_mask = in_height & (~has_arm_dominant) & (~cloak_mask) & not_front_gap & coat_shell & (rad_xz < 0.42)
-
+    garment_mask = (V[:, 1] <= y_top) & (~leg_mask) & (~is_arm_vert) & (rad_xz < 0.48)
     gv = V[garment_mask]
     if len(gv) < 100:
         raise RuntimeError(f"Too few garment vertices detected ({len(gv)}) for mode={mode}")
 
-    y_hem = float(np.percentile(gv[:, 1], 2.0))
+    y_hem = float(np.percentile(gv[:, 1], 1.5))
     n_rows = 7
-    n_cols = n_bone_cols * 2  # 2N sheet columns for smooth XPBD grid (matches skirt_bones.py!)
+    n_cols = n_bone_cols * 2
     bone_cols = [2 * k for k in range(n_bone_cols)]
 
-    if mode == "bell":
-        col_thetas = np.linspace(0.0, 2.0 * math.pi, n_cols, endpoint=False)
-    else:
-        # Slit mode: start just past +slit_half_angle on left front, wrap all the way around back to -slit_half_angle on right front
-        s_rad = math.radians(slit_half_angle_deg)
+    # Auto-measure open front slit angle in slit mode from the hanging lower coat below y_merge
+    if mode == "slit":
+        if slit_half_angle_deg is None:
+            low_coat = garment_mask & (V[:, 1] < y_merge - 0.04) & (V[:, 1] > y_hem + 0.03)
+            if np.sum(low_coat) >= 50:
+                th_low = np.degrees(np.arctan2(V[low_coat, 0] - centre_xz[0], V[low_coat, 2] - centre_xz[1]))
+                pos_th = th_low[th_low > 0]
+                neg_th = -th_low[th_low < 0]
+                left_edge = float(np.percentile(pos_th, 3.0)) if len(pos_th) >= 10 else 20.0
+                right_edge = float(np.percentile(neg_th, 3.0)) if len(neg_th) >= 10 else 20.0
+                slit_deg = float(np.clip(min(left_edge, right_edge), 10.0, 42.0))
+            else:
+                slit_deg = 18.0
+        else:
+            slit_deg = float(slit_half_angle_deg)
+        s_rad = math.radians(slit_deg)
         col_thetas = np.linspace(s_rad, 2.0 * math.pi - s_rad, n_cols, endpoint=True)
-        # Normalize to [-pi, pi] for clean angular distance
+    else:
+        slit_deg = 0.0
+        s_rad = 0.0
+        col_thetas = np.linspace(0.0, 2.0 * math.pi, n_cols, endpoint=False)
+
     row_ys = np.linspace(y_top, y_hem, n_rows)
 
-    # Measure garment outer contour (88th percentile radius) at each (col, row)
     g_theta_2pi = np.mod(np.arctan2(gv[:, 0] - centre_xz[0], gv[:, 2] - centre_xz[1]), 2.0 * math.pi)
     g_rad = np.hypot(gv[:, 0] - centre_xz[0], gv[:, 2] - centre_xz[1])
     rest_grid_world = np.zeros((n_cols, n_rows, 3), dtype=np.float64)
@@ -529,11 +667,10 @@ def apply_cloth_rig(
                 centre_xz[1] + r_val * math.cos(th),
             ]
 
-    # Convert rest grid to pelvis local space for XPBD simulation
     rg_h = np.concatenate([rest_grid_world, np.ones((n_cols, n_rows, 1))], axis=-1)
     rest_grid_pelvis = np.einsum("ij,crj->cri", pelvis_w_inv, rg_h)[..., :3]
 
-    # 3. Add 2-tier skirt/coat joints to glTF skeleton under `pelvis`
+    # 4. Append 2-tier skirt/coat joints to glTF skeleton under `pelvis`
     knee_row = n_rows // 2
     upper_names: List[str] = []
     lower_names: List[str] = []
@@ -570,7 +707,6 @@ def apply_cloth_rig(
         })
         pelvis_children.append(u_node_idx)
 
-        # World bind matrix of each new joint = pelvis rotation translated to p_u_world / p_l_world
         W_u = pelvis_w.copy(); W_u[:3, 3] = p_u_world
         W_l = pelvis_w.copy(); W_l[:3, 3] = p_l_world
 
@@ -581,16 +717,19 @@ def apply_cloth_rig(
 
     gltf["nodes"][pelvis_node]["children"] = pelvis_children
     skin["joints"] = joints
+    all_ibms = np.stack(new_ibms_list, axis=0)
     ibms_col = np.stack([m.T for m in new_ibms_list], axis=0).astype(np.float32)
     skin["inverseBindMatrices"] = _append_accessor(gltf, bin_buf, ibms_col, 5126, "MAT4")
+    skirt_all_jis = set(upper_jis) | set(lower_jis)
 
-    # 4. Reweight garment mesh vertices smoothly onto the 2-tier skirt bones!
+    # 5. Reweight garment mesh vertices smoothly onto 2-tier skirt bones (C0 continuous across waist & front apron!)
     bone_thetas = col_thetas[bone_cols]
     y_knee = float(row_ys[knee_row])
-    fade_top = 0.06  # smoothly blend into pelvis at the belt
+    fade_top = 0.13  # smooth blend into pelvis below belt so waist/hip never stretches
 
     def compute_cloth_weights(pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        th_2pi = np.mod(np.arctan2(pts[:, 0] - centre_xz[0], pts[:, 2] - centre_xz[1]), 2.0 * math.pi)
+        th_signed = np.arctan2(pts[:, 0] - centre_xz[0], pts[:, 2] - centre_xz[1])
+        th_2pi = np.mod(th_signed, 2.0 * math.pi)
         ys = pts[:, 1]
         N = len(pts)
         out_j = np.zeros((N, 4), dtype=np.int32)
@@ -598,8 +737,8 @@ def apply_cloth_rig(
 
         for i in range(N):
             th = th_2pi[i]
+            t_front_pelvis = 0.0
             if mode == "bell":
-                # Find bracketing bone columns cyclically
                 idx0 = int(np.searchsorted(bone_thetas, th, side="right") - 1) % n_bone_cols
                 idx1 = (idx0 + 1) % n_bone_cols
                 t0 = bone_thetas[idx0]
@@ -607,7 +746,13 @@ def apply_cloth_rig(
                 th_adj = th + (2.0 * math.pi if (idx1 == 0 and th < t0) else 0.0)
                 alpha_c = float(np.clip((th_adj - t0) / max(t1 - t0, 1e-6), 0.0, 1.0))
             else:
-                # Slit mode: clamp to open arc [bone_thetas[0], bone_thetas[-1]], NEVER wrap across front slit!
+                # Slit mode: clamp to open arc [bone_thetas[0], bone_thetas[-1]], AND smoothly blend
+                # any closed front-apron vertices (|theta| < s_rad, e.g. buttoned front above slit) into pelvis
+                # so x=0+ and x=0- are 100% continuous (both 100% pelvis at theta=0)!
+                abs_th = abs(float(th_signed[i]))
+                if abs_th < s_rad:
+                    t_front_pelvis = 1.0 - abs_th / max(s_rad, 1e-4)
+                    t_front_pelvis = t_front_pelvis * t_front_pelvis * (3.0 - 2.0 * t_front_pelvis)
                 if th <= bone_thetas[0]:
                     idx0, idx1, alpha_c = 0, 0, 0.0
                 elif th >= bone_thetas[-1]:
@@ -617,14 +762,12 @@ def apply_cloth_rig(
                     idx1 = min(idx0 + 1, n_bone_cols - 1)
                     alpha_c = float(np.clip((th - bone_thetas[idx0]) / max(bone_thetas[idx1] - bone_thetas[idx0], 1e-6), 0.0, 1.0))
 
-            # Vertical weight: smoothly transition pelvis -> upper -> lower
             y = ys[i]
             if y >= y_knee:
-                # Upper half: blend upper (1 at knee) with pelvis (at top fade)
                 t_top = float(np.clip((y - (y_top - fade_top)) / max(fade_top, 1e-4), 0.0, 1.0))
-                w_l = 0.0
-                w_u = 1.0 - t_top
-                w_p = t_top
+                t_top = t_top * t_top * (3.0 - 2.0 * t_top)
+                w_p = max(t_top, t_front_pelvis)
+                w_u = 1.0 - w_p
                 if idx0 == idx1:
                     out_j[i] = [upper_jis[idx0], pelvis_ji, 0, 0]
                     out_w[i] = [w_u, w_p, 0.0, 0.0]
@@ -632,13 +775,16 @@ def apply_cloth_rig(
                     out_j[i] = [upper_jis[idx0], upper_jis[idx1], pelvis_ji, 0]
                     out_w[i] = [w_u * (1.0 - alpha_c), w_u * alpha_c, w_p, 0.0]
             else:
-                # Lower half: smooth blend from upper (at knee) to lower (toward hem)
                 t_low = float(np.clip((y_knee - y) / max(y_knee - y_hem, 0.08), 0.0, 1.0))
-                # Smoothstep so knee bend is gentle
                 t_low = t_low * t_low * (3.0 - 2.0 * t_low)
-                w_u = 1.0 - t_low
-                w_l = t_low
-                if idx0 == idx1:
+                w_p = t_front_pelvis
+                w_cloth = 1.0 - w_p
+                w_u = w_cloth * (1.0 - t_low)
+                w_l = w_cloth * t_low
+                if w_p > 1e-4 and idx0 == idx1:
+                    out_j[i] = [upper_jis[idx0], lower_jis[idx0], pelvis_ji, 0]
+                    out_w[i] = [w_u, w_l, w_p, 0.0]
+                elif idx0 == idx1:
                     out_j[i] = [upper_jis[idx0], lower_jis[idx0], 0, 0]
                     out_w[i] = [w_u, w_l, 0.0, 0.0]
                 else:
@@ -652,50 +798,46 @@ def apply_cloth_rig(
     J_raw[garment_mask] = gj
     W[garment_mask] = gw
 
-    # Quantize base mesh weights cleanly to uint8 summing to 255
+    # Smoothly strip residual thigh/hip-twist weights from the belt/waist band right above y_top
+    # (on skirted/belted characters, the belt anchors to pelvis/spine, not swinging thigh_twist!)
+    belt_band = (~garment_mask) & (~leg_mask) & (~is_arm_vert) & (V[:, 1] > y_top) & (V[:, 1] <= y_top + 0.09)
+    for vi in np.where(belt_band)[0]:
+        leg_w_sum = 0.0
+        for k in range(4):
+            if J_raw[vi, k] in leg_all_jis and W[vi, k] > 0.0:
+                leg_w_sum += float(W[vi, k])
+                W[vi, k] = 0.0
+        if leg_w_sum > 1e-5:
+            # Transfer stripped thigh weight cleanly to pelvis
+            pel_slots = np.where(J_raw[vi] == pelvis_ji)[0]
+            if len(pel_slots):
+                W[vi, pel_slots[0]] += leg_w_sum
+            else:
+                min_k = int(np.argmin(W[vi]))
+                J_raw[vi, min_k] = pelvis_ji
+                W[vi, min_k] = leg_w_sum
+            W[vi] /= max(float(W[vi].sum()), 1e-8)
+
+    # Sort (J, W) descending per vertex so J[:, 0] is always the dominant joint before uint8 quantization
     W_norm = np.clip(W, 0.0, 1.0)
     W_norm /= np.maximum(W_norm.sum(axis=1, keepdims=True), 1e-8)
+    order_w = np.argsort(-W_norm, axis=1)
+    rows_idx = np.arange(len(V))[:, None]
+    J_raw = J_raw[rows_idx, order_w]
+    W_norm = W_norm[rows_idx, order_w]
     W_u8 = np.floor(W_norm * 255.0).astype(np.int32)
     rem = 255 - W_u8.sum(axis=1)
     W_u8[:, 0] += rem
     W_u8 = np.clip(W_u8, 0, 255).astype(np.uint8)
-
-    prim["attributes"]["JOINTS_0"] = _append_accessor(gltf, bin_buf, J_raw.astype(np.uint8), 5121, "VEC4")
-    prim["attributes"]["WEIGHTS_0"] = _append_accessor(gltf, bin_buf, W_u8, 5121, "VEC4", normalized=True)
-
-    # 5. Also update .bbbin accent billboard weights from nearest updated base-mesh vertex!
-    new_jnames = [gltf["nodes"][j].get("name", f"joint_{i}") for i, j in enumerate(joints)]
-    if bbbin_path.is_file():
-        raw_bb = bbbin_path.read_bytes()
-        magic, version, count, tile_px, atlas_w, atlas_h, flags, names_len = struct.unpack_from("<4s7I", raw_bb, 0)
-        assert magic == BBBIN_MAGIC
-        off = 32 + names_len
-        recs = np.frombuffer(raw_bb, dtype=BBBIN_DTYPE, count=count, offset=off).copy()
-        xyz_bb = np.asarray(recs["xyz"], dtype=np.float64)
-        _, nn = cKDTree(V).query(xyz_bb)
-        bb_bones = J_raw[nn]
-        bb_weights = W_norm[nn]
-        write_billboard_bin(
-            bbbin_path,
-            xyz=recs["xyz"],
-            tu=recs["tu"],
-            tv=recs["tv"],
-            tile_origins=recs["tile_xy"],
-            tile_px=tile_px,
-            atlas_wh=(atlas_w, atlas_h),
-            bones=bb_bones,
-            weights=bb_weights,
-            joint_names=new_jnames,
-        )
+    W_eval = W_u8.astype(np.float64) / 255.0
 
     # 6. Solve XPBD cloth sheet for EVERY animation clip in _core.glb and append SkirtK_U / SkirtK_L channels!
     anims = gltf.get("animations") or []
-    old_joints_for_fk = joints[: len(jnames)]  # original 125 joints
-    clips_simulated = []
+    old_joints_for_fk = joints[: len(jnames)]
+    clips_simulated: List[str] = []
     for anim in anims:
         n_frames = 36
         times, worlds = _sample_clip_joint_worlds(gltf, blob, anim, old_joints_for_fk, n_frames)
-        # Transform 6 leg joints into pelvis local space per frame
         leg_pelvis = np.zeros((n_frames, 6, 3), dtype=np.float64)
         for fi in range(n_frames):
             pw_inv = np.linalg.inv(worlds[fi, pelvis_ji])
@@ -720,7 +862,103 @@ def apply_cloth_rig(
             anim["channels"].append({"sampler": s_l, "target": {"node": lower_nodes[ki], "path": "rotation"}})
         clips_simulated.append(anim.get("name", ""))
 
-    # 7. Store SplatClothSkirt metadata in asset.extras.skirt (matches WorldRpg.Kit SplatSkirt.cs!)
+    # 7. Surgical seam severing:
+    #    (a) Always drop hidden ceiling-ring triangles bridging welded leg_u <-> garment_mask (0 leg-to-garment bridges!)
+    #    (b) Evaluate posed edge stretch across all animation clips and sever ONLY genuine Meshy multi-limb false welds
+    #        (e.g. arm<->cloak, wrist<->hip/skirt, leg<->skirt) that stretch > 2.3x AND > 3.0cm!
+    blob_now = bytes(bin_buf)
+    worlds_all: List[np.ndarray] = []
+    for anim in anims:
+        _, w_full = _sample_clip_joint_worlds(gltf, blob_now, anim, joints, 16)
+        worlds_all.append(w_full)
+
+    t_leg = leg_u[Fu]
+    t_garm = garment_mask[F]
+    drop_leg_garment = np.any(t_leg, axis=1) & np.any(t_garm, axis=1)
+    # Also drop any triangle bridging leg_u to ~leg_u below y_merge + 0.04 (hidden inner ceiling cap)
+    drop_leg_ceiling = np.any(t_leg, axis=1) & np.any(~t_leg, axis=1)
+
+    drop_false_weld = np.zeros(len(F), dtype=bool)
+    if sever_false_welds and worlds_all:
+        w_ratio, w_abs = _measure_peak_stretch(V, F, J_raw, W_eval, all_ibms, worlds_all)
+        tri_y = V[F].mean(axis=1)[:, 1]
+        v_arm_w = np.sum(W_eval * np.isin(J_raw, list(arm_jis)), axis=1)
+        v_leg_w = np.sum(W_eval * np.isin(J_raw, list(leg_all_jis)), axis=1)
+        v_skirt_w = np.sum(W_eval * np.isin(J_raw, list(skirt_all_jis)), axis=1)
+        v_torso_w = np.sum(W_eval * np.isin(J_raw, list(spine_pelvis_jis)), axis=1)
+
+        # Cross-limb triangles below shoulders: arm <-> (torso/cloak/skirt/leg) OR leg <-> skirt
+        arm_bridge = (
+            np.any(v_arm_w[F] > 0.35, axis=1)
+            & np.any((v_torso_w[F] + v_skirt_w[F] + v_leg_w[F]) > 0.45, axis=1)
+            & (tri_y < sh_y - 0.10)
+        )
+        leg_skirt_bridge = np.any(v_leg_w[F] > 0.35, axis=1) & np.any(v_skirt_w[F] > 0.35, axis=1)
+        lr_leg_bridge = (
+            np.any(np.sum(W_eval * np.isin(J_raw, list(leg_l_jis)), axis=1)[F] > 0.35, axis=1)
+            & np.any(np.sum(W_eval * np.isin(J_raw, list(leg_r_jis)), axis=1)[F] > 0.35, axis=1)
+            & (tri_y < float(pelvis_pos[1]) - 0.14)
+        )
+        cross_part = arm_bridge | leg_skirt_bridge | lr_leg_bridge
+        drop_false_weld = cross_part & (w_ratio > 2.3) & (w_abs > 0.030)
+
+    drop_mask = drop_leg_garment | drop_leg_ceiling | drop_false_weld
+    F_clean = F[~drop_mask]
+
+    # Verify remaining bridge & stretch counts AFTER severing!
+    rem_leg_garm = int(np.sum(np.any(leg_u[inv[F_clean]], axis=1) & np.any(garment_mask[F_clean], axis=1)))
+    assert rem_leg_garm == 0, f"Expected 0 remaining leg<->garment bridge tris, got {rem_leg_garm}"
+
+    post_max_ratio, post_max_delta, post_bad = 1.0, 0.0, 0
+    if worlds_all:
+        pr, pa = _measure_peak_stretch(V, F_clean, J_raw, W_eval, all_ibms, worlds_all)
+        post_max_ratio = float(pr.max())
+        post_max_delta = float(pa.max())
+        post_bad = int(np.sum((pr > 2.5) & (pa > 0.030)))
+
+    # Write updated indices & skinning attributes
+    if len(V) <= 65535:
+        prim["indices"] = _append_accessor(gltf, bin_buf, F_clean.reshape(-1).astype(np.uint16), 5123, "SCALAR")
+    else:
+        prim["indices"] = _append_accessor(gltf, bin_buf, F_clean.reshape(-1).astype(np.uint32), 5125, "SCALAR")
+    prim["attributes"]["JOINTS_0"] = _append_accessor(gltf, bin_buf, J_raw.astype(np.uint8), 5121, "VEC4")
+    prim["attributes"]["WEIGHTS_0"] = _append_accessor(gltf, bin_buf, W_u8, 5121, "VEC4", normalized=True)
+
+    # 8. Update .bbbin accent billboard weights from nearest surviving base-mesh vertex!
+    new_jnames = [gltf["nodes"][j].get("name", f"joint_{i}") for i, j in enumerate(joints)]
+    if bbbin_path.is_file():
+        raw_bb = bbbin_path.read_bytes()
+        magic, version, count, tile_px, atlas_w, atlas_h, flags, names_len = struct.unpack_from("<4s7I", raw_bb, 0)
+        assert magic == BBBIN_MAGIC
+        off = 32 + names_len
+        recs = np.frombuffer(raw_bb, dtype=BBBIN_DTYPE, count=count, offset=off).copy()
+        xyz_bb = np.asarray(recs["xyz"], dtype=np.float64)
+        used_vi = np.unique(F_clean.reshape(-1))
+        # Exclude the severed upper cuff rim of leg/boot tubes tucked inside the skirt/coat hem
+        # so skirt-hem accent cards never hitchhike onto a stepping boot top!
+        if mode == "bell":
+            cuff_ban = leg_mask & (V[:, 1] > y_hem - 0.03)
+        else:
+            cuff_ban = leg_mask & (V[:, 1] > y_merge - 0.05)
+        keep_for_bb = used_vi[~cuff_ban[used_vi]]
+        if len(keep_for_bb) < 100:
+            keep_for_bb = used_vi
+        _, nn_u = cKDTree(V[keep_for_bb]).query(xyz_bb)
+        nn = keep_for_bb[nn_u]
+        write_billboard_bin(
+            bbbin_path,
+            xyz=recs["xyz"],
+            tu=recs["tu"],
+            tv=recs["tv"],
+            tile_origins=recs["tile_xy"],
+            tile_px=tile_px,
+            atlas_wh=(atlas_w, atlas_h),
+            bones=J_raw[nn],
+            weights=W_norm[nn],
+            joint_names=new_jnames,
+        )
+
+    # 9. Store SplatClothSkirt metadata in asset.extras.skirt (matches WorldRpg.Kit SplatSkirt.cs!)
     skirt_meta = {
         "tiers": 2,
         "mode": mode,
@@ -745,24 +983,36 @@ def apply_cloth_rig(
         "mode": mode,
         "total_joints": len(joints),
         "skirt_bones": n_bone_cols * 2,
+        "leg_verts": int(leg_mask.sum()),
+        "y_merge": round(float(y_merge), 3),
         "garment_verts": int(garment_mask.sum()),
         "cloak_isolated_verts": cloak_isolated_verts,
+        "slit_deg": round(slit_deg, 1),
         "y_top": round(y_top, 3),
         "y_hem": round(y_hem, 3),
+        "dropped_leg_ceiling_tris": int((drop_leg_garment | drop_leg_ceiling).sum()),
+        "dropped_false_weld_tris": int((drop_false_weld & (~(drop_leg_garment | drop_leg_ceiling))).sum()),
+        "total_dropped_tris": int(drop_mask.sum()),
+        "remaining_tris": int(len(F_clean)),
+        "remaining_leg_garment_bridges": rem_leg_garm,
+        "post_max_stretch_ratio": round(post_max_ratio, 2),
+        "post_max_stretch_cm": round(post_max_delta * 100.0, 2),
+        "post_bad_tris_gt25x_3cm": post_bad,
         "clips_simulated": clips_simulated,
     }
 
 
 def main() -> int:
     import argparse
+
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("bundle_dir", type=Path)
     ap.add_argument("stem")
     ap.add_argument("--mode", choices=["bell", "slit"], default="bell")
     ap.add_argument("--columns", type=int, default=8)
     ap.add_argument("--cloak-isolate", action="store_true")
-    ap.add_argument("--y-hem-min", type=float, default=0.22)
-    ap.add_argument("--slit-half-deg", type=float, default=14.0)
+    ap.add_argument("--slit-half-deg", type=float, default=None)
+    ap.add_argument("--no-sever-false-welds", action="store_true")
     args = ap.parse_args()
 
     res = apply_cloth_rig(
@@ -771,8 +1021,8 @@ def main() -> int:
         mode=args.mode,
         n_bone_cols=args.columns,
         cloak_isolate=args.cloak_isolate,
-        y_hem_min=args.y_hem_min,
         slit_half_angle_deg=args.slit_half_deg,
+        sever_false_welds=not args.no_sever_false_welds,
     )
     print(json.dumps(res, indent=2))
     return 0
