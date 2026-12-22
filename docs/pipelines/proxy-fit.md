@@ -69,8 +69,26 @@ Before the arm angles and the full-weight arm term (same asset): IoU 0.843, 9.8%
 - **`--apply` rewrites `parahuman.json`** with keys in alphabetical order.
 - Slider ranges come from the worker, so rebuild it (`pnpm build`) after changing `packages/parahuman/src/params.ts`.
 
+## Standalone GNM Body v4 concept fit
+
+For a standing character in clothes, the separate PyTorch worker can estimate a GNM identity from a full-length front concept on a plain or transparent background. It writes A-pose and posed GLBs, a silhouette diagnostic and a fit JSON. It leaves the slider recipe and the editor's stock GNM pack alone.
+
+```bash
+workers/py/nedo_drape/.venv/bin/python workers/py/gnm_fit/fit_gnm_body.py \
+  --image front.png --name example --out-dir fit --target-height 1.70 \
+  --garment-slack tunic --gender neutral
+```
+
+Use the cached `~/.cache/gnm/models/v4_0/gnm_body.npz`. The optional face pass uses the GNM head and GLR/GMR models when available. Use `--no-face` to skip it. For a custom pack pass `--identity-json fit/example_fit.json --out fit/example.aspack` to `packages/parahuman/scripts/pack-gnm-body.py`. That pack carries the fitted GNM coefficients, while the GLBs also include the final GMR face correction.
+
+- `--gender neutral|male|female` sets the initial build. The front fit uses shoulder width, upper-body coverage and visible gaps between the waist and sleeves. Chest depth and the shoulder-to-pelvis distance are estimates. A high belt does not mark the pelvis.
+- `--garment-slack tight|skirt|tunic|cloak` sets the default inward allowance to 0.004, 0.008, 0.012 or 0.018 of stature, respectively. `--cloth-margin` overrides it. Use `skirt` to discount a long hem.
+- For matched orthographic views add `--side-image side.png --side-facing left --ortho` (or `right` for a nose pointing right). The side silhouette replaces the front-only build assumptions.
+- The overlay and `silhouetteIoU` compare projected triangles with the garment-adjusted mask. Older runs dilated isolated vertex samples, so rerasterize both meshes on the same grid for comparisons. A skirt or coat can give a low full-body overlap even if the body fits well underneath it.
+
 ## Dev Log
 
+- On 2026-12-22 the standalone GNM worker switched to measured silhouette edges, separated face fitting from body shape and added shoulder, sleeve and torso cues. Across six Wandering and Dagger front concepts, mean absolute error in the width of the clothed outline at 73–80% of stature fell from 7.7 to 2.0 cm. We projected both sets of posed GLBs at 500 px against the original masks before garment erosion. Four paired orthographic controls improved from 73.6% to 86.5% silhouette IoU in front and from 72.6% to 76.9% in profile.
 - 2026-12-09: bald_adventurer (mpfb-soldier start, lean overrides): IoU 0.832 -> 0.852, art off mesh 11.5% -> 8.0%, 551 s. --apply re-runs the whole fit instead of reusing orbit/fit/fit.json, so fit then apply costs about 19 min. The fit raised body.armFat 0.45 -> 0.75 and chestWidth 1.0 -> 1.06, likely matching sleeves and bracers in the silhouettes.
 - 2026-12-07: Arms: the fit now also moves the portrait stance's arm angles (pose.arms, pose.forearms, reported by parahuman.params as stance) and weighs the arm term at 1.0 instead of 0.2. Bare-body ranger: upper arm width 76 -> 108 mm against the art's 111 (was 96 with the old fit), forearm 71 -> 102 against 106, unshifted IoU 0.843 -> 0.851, art off mesh 9.8% -> 9.1%, 265 exports. Diagnosis: thin arms come from the MakeHuman base data (average male upper arm 25.9 cm at 1.68 m, max-muscle target adds 1 cm) and the lean presets (22.1 cm), not from slider range (9 to 50 cm).
 - 2026-12-07: Added the proxy-fit stage (Go fitter in internal/pipelines/proxyfit, orbit_guide.py --reuse-cameras, slider ranges from parahuman.params). Bare-body ranger: unshifted IoU 0.802 -> 0.843, art off mesh 16.3% -> 9.8%, 63 s; regenerating the turnaround on the fitted proxy adds nothing over re-baking (0.845 vs 0.848). Also fixed pipeline run so stage flags after <asset-dir> <stage-id> reach the stage.
