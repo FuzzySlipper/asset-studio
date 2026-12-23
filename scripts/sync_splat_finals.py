@@ -50,7 +50,7 @@ def canonical_npc_id(folder: Path, meta: dict) -> str:
     return raw
 
 
-def runtime_files_from_final(final_dir: Path) -> list[Path]:
+def runtime_files_from_final(final_dir: Path, npc_id: str | None = None) -> list[Path]:
     manifests = sorted(final_dir.glob("*.bbsplat.json"))
     if not manifests:
         raise FileNotFoundError(f"No *.bbsplat.json found in {final_dir}")
@@ -65,6 +65,10 @@ def runtime_files_from_final(final_dir: Path) -> list[Path]:
                 raise FileNotFoundError(f"Manifest {manifest} references missing {key}={val}")
             if p not in files:
                 files.append(p)
+    if npc_id:
+        packed = final_dir / f"{npc_id}.glb"
+        if packed.is_file() and packed not in files:
+            files.append(packed)
     return files
 
 
@@ -76,7 +80,22 @@ def sync_one_final(folder: Path, dry_run: bool = False) -> dict:
 
     meta = json.loads(meta_path.read_text())
     npc_id = canonical_npc_id(folder, meta)
-    rt_files = runtime_files_from_final(final_dir)
+    packed_glb = final_dir / f"{npc_id}.glb"
+    manifests = sorted(final_dir.glob("*.bbsplat.json"))
+    if not dry_run and manifests and not packed_glb.is_file():
+        env = dict(os.environ, PYTHONPATH="/home/agent/dev/asset-studio/workers/py/bbsplat")
+        subprocess.run(
+            [
+                "/home/agent/dev/asset-studio/workers/py/nedo_drape/.venv/bin/python",
+                "-m",
+                "bbsplat_gsplat.pack_engine_glb",
+                str(manifests[0]),
+                str(packed_glb),
+            ],
+            check=True,
+            env=env,
+        )
+    rt_files = runtime_files_from_final(final_dir, npc_id=npc_id)
 
     dagger_dst = DAGGER_RUNTIME_ROOT / npc_id
     nas_dst = NAS_FINALS_ROOT / npc_id
@@ -119,7 +138,7 @@ def rebuild_nas_manifest_and_sums(dry_run: bool = False) -> None:
         if not meta_path.is_file():
             continue
         meta = json.loads(meta_path.read_text())
-        rt_files = runtime_files_from_final(npc_dir)
+        rt_files = runtime_files_from_final(npc_dir, npc_id=npc_dir.name)
         entries.append(
             {
                 "npc_id": npc_dir.name,
