@@ -667,9 +667,9 @@ def transfer_parahuman_weights(
             perp = np.linalg.norm(rel - along[:, None] * u_arm[None, :], axis=1)
             is_distal_hand = (
                 (along >= 0.004)
-                & (along <= 0.22)
-                & (perp <= 0.115)
-                & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.065)
+                & (along <= 0.28)
+                & (perp <= 0.16)
+                & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.09)
             )
             # Rigid held-weapon detector: vertices protruding > 9.0 cm outside the ENTIRE arm
             # polyline (upperarm -> elbow -> wrist) AND past the elbow toward the hand must stay
