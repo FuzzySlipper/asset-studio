@@ -12,6 +12,8 @@ import * as THREE from 'three';
 import type { HumanModel, HumanParams } from '@asset-studio/parahuman';
 import {
   DEFAULT_SKIN_STYLE,
+  anatomyFields,
+  faceLayerLookup,
   paintSkin,
   retoneStyle,
   type PaintedSkin,
@@ -76,6 +78,7 @@ export const DEFAULT_FACE_SELECTION: FaceLayerSelection = {
 export interface FaceCompositorState {
   index: FacesIndex | null;
   imageCache: Map<string, ImageData>;
+  generation: number;
   compositeKey: string;
   skinCacheKey: string;
   skinCache: PaintedSkin | null;
@@ -90,6 +93,7 @@ export function createFaceCompositorState(): FaceCompositorState {
   return {
     index: null,
     imageCache: new Map(),
+    generation: 0,
     compositeKey: '',
     skinCacheKey: '',
     skinCache: null,
@@ -197,16 +201,19 @@ function applyLayerPixels(
   layer: Uint8ClampedArray,
   blendMode: FaceLayerEntry['blendMode'],
   tintHex: string,
+  lookup: ReturnType<typeof faceLayerLookup>,
 ): void {
   const tint = parseHexRgb(tintHex, [255, 255, 255]);
   const hasCustomTint = Boolean(tintHex && tintHex.toLowerCase() !== '#ffffff');
   const len = dst.length;
   for (let i = 0; i < len; i += 4) {
-    const la = layer[i + 3] / 255;
+    const src = lookup ? 4 * lookup.pixel[i / 4] : i;
+    if (src < 0) continue;
+    const la = layer[src + 3] / 255 * (lookup?.opacity[i / 4] ?? 1);
     if (la <= 0.002) continue;
     const inv = 1 - la;
     const br = dst[i], bg = dst[i + 1], bb = dst[i + 2];
-    const lr = layer[i], lg = layer[i + 1], lb = layer[i + 2];
+    const lr = layer[src], lg = layer[src + 1], lb = layer[src + 2];
     let sr = lr, sg = lg, sb = lb;
     if (blendMode === 'shade-ratio') {
       sr = clampByte((br * lr) / 128);
@@ -260,6 +267,7 @@ export async function applyFaceLayersLive(
   facesBaseUrl: string,
   state: FaceCompositorState,
 ): Promise<void> {
+  const generation = ++state.generation;
   // Restore any previously hidden procedural eyebrows
   for (const obj of state.hiddenBrows) obj.visible = true;
   state.hiddenBrows = [];
@@ -318,7 +326,12 @@ export async function applyFaceLayersLive(
 
   applyScleraStyle(sel.skinMode === 'amiga-pixel');
 
+  // A fitted identity can share every style and slider with another body.
+  // Geometry and UV layout both matter to the painter and stamp registration.
+  const paintKey = JSON.stringify(Object.entries(params).filter(([key]) =>
+    /^(frame|head|body)\./.test(key) || key === 'style.skinTone'));
   const compositeKey = [
+    paintKey,
     facesBaseUrl ? facesBaseUrl.replace(/\/+$/, '') : '',
     state.index ? 'idx' : 'noidx',
     sel.skinMode,
@@ -391,15 +404,7 @@ export async function applyFaceLayersLive(
   const skinRgb = parseHexRgb(String(params['style.skinTone'] ?? '#d6a485'), [214, 164, 133]);
 
   if (sel.skinMode === 'procedural' || sel.skinMode === 'amiga-pixel') {
-    const cacheKey = [
-      String(params['style.skinTone'] ?? ''),
-      Number(params['body.gender'] ?? 0).toFixed(2),
-      Number(params['body.muscle'] ?? 0.5).toFixed(2),
-      Number(params['body.fat'] ?? 0.3).toFixed(2),
-      Number(params['body.stomachTone'] ?? 0.5).toFixed(2),
-      String(params['body.archetype'] ?? 'neutral'),
-    ].join('|');
-
+    const cacheKey = paintKey;
     if (state.skinCacheKey !== cacheKey || !state.skinCache) {
       // Retone default skin style smoothly to match the user's chosen `style.skinTone`
       const midRamp = DEFAULT_SKIN_STYLE.ramp[Math.floor(DEFAULT_SKIN_STYLE.ramp.length * 0.6)] ?? [208, 158, 130];
@@ -409,7 +414,11 @@ export async function applyFaceLayersLive(
         Math.min(1.5, Math.max(0.35, skinRgb[2] / Math.max(midRamp[2], 1))),
       ];
       const styled = retoneStyle(DEFAULT_SKIN_STYLE, 1.0, tint);
-      state.skinCache = paintSkin(params, { size, seed: 1, style: styled, underwear: 'briefs' });
+      // Bound live AO work on dense external bodies. The offline painter
+      // keeps its full sampling budget.
+      const fields = human.basis === 'mpfb' ? undefined
+        : anatomyFields(params, { scales: styled.fieldScales, aoDirections: 32, aoSize: 256 });
+      state.skinCache = paintSkin(params, { size, seed: 1, style: styled, underwear: 'briefs', fields });
       state.skinCacheKey = cacheKey;
     }
     const srcRgb = state.skinCache.rgb;
@@ -443,13 +452,15 @@ export async function applyFaceLayersLive(
       { entry: find('brows', sel.brows), tint: sel.browColor || String(params['style.hairColor'] ?? '#5a3d28') },
       { entry: find('lips', sel.lips), tint: sel.lipColor || '#ffffff' },
     ];
+    const lookup = stack.some(item => item.entry) ? faceLayerLookup(params, size) : null;
     for (const item of stack) {
       if (!item.entry) continue;
       const layerBase = (item.entry.sourceUrl ?? cleanBase).replace(/\/+$/, '');
       if (!layerBase) continue;
       const pixels = await loadImagePixels(`${layerBase}/${item.entry.file}`, size, state.imageCache);
+      if (generation !== state.generation) return;
       if (!pixels) continue;
-      applyLayerPixels(dst, pixels.data, item.entry.blendMode, item.tint || item.entry.defaultTint || '#ffffff');
+      applyLayerPixels(dst, pixels.data, item.entry.blendMode, item.tint || item.entry.defaultTint || '#ffffff', lookup);
     }
   }
 
@@ -494,6 +505,7 @@ export async function applyFaceLayersLive(
     const irisBase = (irisEntry?.sourceUrl ?? cleanBase).replace(/\/+$/, '');
     if (irisEntry && irisBase) {
       const irisPx = await loadImagePixels(`${irisBase}/${irisEntry.file}`, 128, state.imageCache);
+      if (generation !== state.generation) return;
       if (irisPx) {
         if (!state.irisCanvas) {
           state.irisCanvas = document.createElement('canvas');
@@ -588,6 +600,7 @@ export async function applyFaceLayersLive(
 }
 
 export function disposeFaceCompositorState(state: FaceCompositorState): void {
+  state.generation++;
   state.skinTexture?.dispose();
   state.irisTexture?.dispose();
   state.skinTexture = null;

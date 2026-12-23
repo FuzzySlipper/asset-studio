@@ -560,6 +560,10 @@ func (s *Server) handleGetParahumanConfig(rt *ProjectRuntime, w http.ResponseWri
 		writeError(w, http.StatusInternalServerError, "invalid parahuman.json: "+err.Error())
 		return
 	}
+	if err := LoadGnmIdentity(cfgPath, doc); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, doc)
 }
 
@@ -571,7 +575,7 @@ func (s *Server) handleSaveParahumanConfig(rt *ProjectRuntime, w http.ResponseWr
 		return
 	}
 	var incoming map[string]any
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&incoming); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&incoming); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
 		return
 	}
@@ -591,6 +595,10 @@ func (s *Server) handleSaveParahumanConfig(rt *ProjectRuntime, w http.ResponseWr
 		merged[k] = v
 	}
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := gnmSidecar(cfgPath, merged, true); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -881,6 +889,8 @@ func (s *Server) dispatchProjectAPI(rt *ProjectRuntime, sub string, w http.Respo
 		s.handleExportLedger(rt, w, r)
 	case sub == "annotations" && r.Method == http.MethodGet:
 		s.handleListAnnotations(rt, w, r)
+	case sub == "parahuman-gnm-fit" && r.Method == http.MethodPost:
+		s.handleGnmFit(w, r)
 	case sub == "parahuman-config" && r.Method == http.MethodGet:
 		s.handleGetParahumanConfig(rt, w, r)
 	case sub == "parahuman-config" && (r.Method == http.MethodPut || r.Method == http.MethodPost):

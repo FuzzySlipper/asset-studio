@@ -1,10 +1,11 @@
 /**
  * The skin atlas: which triangle, and where in it, every texel of the skin texture shows.
  *
- * It is laid out in the mesh pack's own UVs, which every body shares. An export moves those UVs
+ * It is laid out in the mesh pack's own UVs. An export moves those UVs
  * into a tile of its packed atlas by a scale and an offset (`uvSource` and `uvRect` on the
  * `body.skin` part range), so a texture painted here fits any export after `placeInPackedAtlas`.
  */
+import type { SkinLayout } from '../kernel/body-kernel';
 import { loadMpfbMesh } from '../kernel/pack-reader';
 
 export interface SkinAtlas {
@@ -21,8 +22,7 @@ export interface SkinAtlas {
 const cache = new Map<number, { uv: Float32Array; atlas: SkinAtlas }>();
 
 /** Rasterise the mesh pack's UV layout at `size` x `size`. Cached per size. */
-export function skinAtlas(size = 2048): SkinAtlas {
-  const mesh = loadMpfbMesh();
+export function skinAtlas(size = 2048, mesh: SkinLayout = loadMpfbMesh()): SkinAtlas {
   const hit = cache.get(size);
   if (hit && hit.uv === mesh.uv) return hit.atlas;
   const uv = mesh.uv;

@@ -5,7 +5,7 @@
  * a face is a likeness, and that stays with art transfer. `head` says where the head is so a
  * caller can blend art over it.
  */
-import { loadMpfbMesh } from '../kernel/pack-reader';
+import { getBodyKernel } from '../kernel/body-kernel';
 import type { HumanParams } from '../params';
 import { skinAtlas } from './atlas';
 import { anatomyFields, FIELD_NAMES, smoothstep, type AnatomyFields, type FieldName } from './fields';
@@ -70,9 +70,12 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
   const seed = options.seed ?? 1;
   const style = options.style ?? DEFAULT_SKIN_STYLE;
   const underwear = options.underwear ?? 'briefs';
-  const lineSet = options.lines ?? null;
-  const mesh = loadMpfbMesh();
-  const atlas = skinAtlas(size);
+  // Historic line sets were drawn on HM08. Never stamp their anatomy into
+  // an unrelated island (for example GNM's face) on a different UV layout.
+  const mesh = getBodyKernel(params['frame.basis']).skinLayout();
+  const basis = mesh.layoutId ?? params['frame.basis'];
+  const lineSet = (options.lines?.source?.basis ?? 'mpfb') === basis ? options.lines ?? null : null;
+  const atlas = skinAtlas(size, mesh);
 
   const t0 = now();
   const anatomy = options.fields ?? anatomyFields(params, { scales: style.fieldScales });
@@ -308,8 +311,8 @@ function fillGutters(tri: Int32Array, size: number, rgb: Uint8Array, head: Uint8
  * weights or reference change; the result is stored in the style file.
  */
 export function measureStyle(style: SkinStyle, referenceParams: HumanParams, size = 1024): Pick<SkinStyle, 'fieldScales' | 'shadeEdges'> & { definition: number } {
-  const mesh = loadMpfbMesh();
-  const atlas = skinAtlas(size);
+  const mesh = getBodyKernel(referenceParams['frame.basis']).skinLayout();
+  const atlas = skinAtlas(size, mesh);
   const anatomy = anatomyFields(referenceParams);
   const definition = muscleDefinition(referenceParams);
   const shadeV = vertexShade(anatomy, { ...style, fieldScales: anatomy.scales }, style.muscleGain);

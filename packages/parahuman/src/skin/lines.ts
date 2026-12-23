@@ -8,7 +8,7 @@
  * `.aspack` beside the other parahuman packs.
  */
 import { unzlibSync, zlibSync } from 'fflate';
-import { loadMpfbMesh } from '../kernel/pack-reader';
+import { getBodyKernel, type SkinLayout } from '../kernel/body-kernel';
 import type { HumanParams } from '../params';
 import { skinAtlas, type SkinAtlas } from './atlas';
 import { anatomyFields, smoothstep, type FieldScales } from './fields';
@@ -103,8 +103,7 @@ function blur(src: Float32Array, size: number, sigma: number): Float32Array {
  * For every skin texel, the UV of the same spot on the other side of the body. The base mesh is
  * exactly symmetric, so each triangle has a mirror triangle.
  */
-function mirrorUvs(atlas: SkinAtlas): Float32Array {
-  const mesh = loadMpfbMesh();
+function mirrorUvs(atlas: SkinAtlas, mesh: SkinLayout): Float32Array {
   const nv = mesh.skinVerts;
   const key = (x: number, y: number, z: number): string => `${Math.round(x * 2e4)},${Math.round(y * 2e4)},${Math.round(z * 2e4)}`;
   const byPosition = new Map<string, number>();
@@ -177,8 +176,8 @@ export interface LiftOptions {
  * The head, cloth, hands and feet are left neutral: the art there is not skin drawing.
  */
 export function liftLineSet(art: Uint8Array, size: number, params: HumanParams, options: LiftOptions): SkinLineSet {
-  const atlas = skinAtlas(size);
-  const mesh = loadMpfbMesh();
+  const mesh = getBodyKernel(params['frame.basis']).skinLayout();
+  const atlas = skinAtlas(size, mesh);
   const { fields } = anatomyFields(params, { scales: options.scales });
   const n = size * size;
   const sigma = (options.sigma ?? 14) * (size / 2048);
@@ -233,7 +232,7 @@ export function liftLineSet(art: Uint8Array, size: number, params: HumanParams, 
 
   let lines = ratio;
   if (options.symmetric ?? false) {
-    const muv = mirrorUvs(atlas);
+    const muv = mirrorUvs(atlas, mesh);
     lines = Float32Array.from(ratio);
     const k = size - 1;
     for (let i = 0; i < n; i++) {
@@ -271,6 +270,7 @@ export function liftLineSet(art: Uint8Array, size: number, params: HumanParams, 
     size,
     data,
     source: {
+      basis: mesh.layoutId ?? params['frame.basis'],
       sigma: options.sigma ?? 14,
       symmetric: options.symmetric ?? false,
       floor,

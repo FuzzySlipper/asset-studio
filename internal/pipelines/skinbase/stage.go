@@ -104,9 +104,10 @@ func artSize(path string) (int, error) {
 func request(cfg Config, rec *recipe, artEdge int) (method string, params map[string]any, err error) {
 	asset := cfg.AssetDir
 	params = map[string]any{
-		"preset": rec.Preset,
-		"params": rec.Params,
-		"parts":  filepath.Join(asset, PartsFile),
+		"assetDir": asset,
+		"preset":   rec.Preset,
+		"params":   rec.Params,
+		"parts":    filepath.Join(asset, PartsFile),
 	}
 	if cfg.Style != "" {
 		params["style"] = cfg.Style

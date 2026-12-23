@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { mediaUrl, type AssetRecord } from './api.js';
+import { fetchParahumanConfig, fetchParahumanOverlays, mediaUrl, type AssetRecord } from './api.js';
 import type { AsMotionEditorElement, MotionAuthorSavePayload, MotionSpec, ParahumanRecipeInput } from '@asset-studio/editors';
 
 interface SavedMotionEntry {
@@ -19,6 +19,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 interface CatalogGlbOption {
   label: string;
+  assetDir?: string;
   name: string;
   url: string;
 }
@@ -85,6 +86,7 @@ export function MotionStudioView({
         seen.add(f.path);
         out.push({
           label: rec.name,
+          assetDir: f.path.replace(/\/?parahuman\.json$/i, ''),
           name: rec.name,
           url: mediaUrl(projectId, f),
         });
@@ -102,8 +104,12 @@ export function MotionStudioView({
         onToast(`Failed to load recipe ${entry.name}: HTTP ${res.status}`);
         return;
       }
-      const recipe = (await res.json()) as ParahumanRecipeInput;
-      await editorRef.current.editor.loadParahumanRecipe(recipe, entry.name);
+      let recipe = (await res.json()) as ParahumanRecipeInput;
+      if (recipe.gnmFit && !recipe.gnmFit.pack && entry.assetDir) {
+        recipe = await fetchParahumanConfig(projectId, entry.assetDir) as ParahumanRecipeInput;
+      }
+      const overlays = await fetchParahumanOverlays(projectId);
+      await editorRef.current.editor.loadParahumanRecipe(recipe, entry.name, overlays);
       onToast(`Loaded textured Parahuman recipe "${entry.name}"`);
     } catch (err) {
       onToast(`Failed to load recipe: ${err instanceof Error ? err.message : String(err)}`);

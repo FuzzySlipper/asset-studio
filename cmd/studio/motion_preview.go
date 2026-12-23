@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/FuzzySlipper/asset-studio/internal/feed"
+	"github.com/FuzzySlipper/asset-studio/internal/server"
 )
 
 type motionPreviewJob struct {
@@ -631,6 +632,9 @@ func runMotionPreview(args []string) error {
 		}
 		if err := json.Unmarshal(raw, &recipeDoc); err != nil {
 			return fmt.Errorf("parse --recipe %s: %w", rAbs, err)
+		}
+		if err := server.LoadGnmIdentity(rAbs, recipeDoc); err != nil {
+			return fmt.Errorf("load --recipe %s: %w", rAbs, err)
 		}
 		if !visited["surface"] {
 			*surface = "styled"

@@ -3,6 +3,8 @@ import {
   resolveArchetype,
   SAMPLE_ARCHETYPES,
   type ClothLabConfig,
+  type GnmFit,
+  type GnmFitRunner,
   type ParahumanArchetype,
   type ParahumanClothLabServerRunner,
   type ResolvedArchetypeResult,
@@ -25,6 +27,7 @@ interface ParahumanEditorElementLike extends HTMLElement {
     setValue: (next: Record<string, unknown>) => void;
     setOverlayUrls?: (overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }) => void;
     setWardrobeOverlayUrls?: (urls: string[]) => void;
+    setGnmFitRunner?: (runner: GnmFitRunner | null) => void;
     setClothLabServerRunner?: (runner: ParahumanClothLabServerRunner | null) => void;
     fit?: () => void;
   } | null;
@@ -186,6 +189,24 @@ export function ParahumanStudioView({
     if (!editorReady || !selectedDir) return;
     void loadCharacterConfig(selectedDir);
   }, [editorReady, selectedDir, projectId]);
+
+  useEffect(() => {
+    const editor = hostRef.current?.editor;
+    if (!editorReady || !editor?.setGnmFitRunner) return;
+    const controller = new AbortController();
+    editor.setGnmFitRunner(async request => {
+      const res = await fetch(`${apiBase(projectId)}/parahuman-gnm-fit`, {
+        method: 'POST', body: request, signal: controller.signal,
+      });
+      const result = await res.json() as GnmFit & { error?: string };
+      if (!res.ok) throw new Error(result.error || `GNM fit failed (HTTP ${res.status})`);
+      return result;
+    });
+    return () => {
+      controller.abort();
+      editor.setGnmFitRunner?.(null);
+    };
+  }, [editorReady, projectId, selectedDir]);
 
   // Wire server-side RX 9070 GPU NeDO cloth-drape runner into Parahuman Editor's Cloth Lab tab
   useEffect(() => {

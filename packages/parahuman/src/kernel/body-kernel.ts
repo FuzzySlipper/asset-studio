@@ -15,7 +15,7 @@ import type { HumanQuality } from '../surfaces';
 import { attachFacialExpressions } from './expressions';
 import { buildMpfbLodSkinGeometry } from './lod';
 import { evaluateMpfbMorph, type EvaluateMorphOptions } from './morph';
-import { isMpfbPackLoaded } from './pack-reader';
+import { isMpfbPackLoaded, loadMpfbMesh } from './pack-reader';
 import {
   buildLiveMpfbRig,
   fitMpfbSkeleton,
@@ -33,15 +33,28 @@ export interface BodyKernelCapabilities {
   /** Semantic `HumanParams` IDs translated by this kernel (`'all'` or an explicit subset). */
   readonly supportedParams: ReadonlySet<ParamId> | 'all';
   /** How this kernel supplies base skin shading before Stage 3 texture baking. */
-  readonly skinStrategy: 'mpfb-procedural' | 'external-maps' | 'solid-palette';
+  readonly skinStrategy: 'mpfb-procedural' | 'gnm-procedural' | 'external-maps' | 'solid-palette';
   /** Native rig profile identifier emitted into GLB extras & `HumanModel.rigProfile`. */
   readonly rigProfile: string;
+  readonly bodyTriangles?: Readonly<Record<HumanQuality, number>>;
 }
 
 export interface BodyKernelSkinMaps {
   map?: Texture | null;
   normalMap?: Texture | null;
   roughnessMap?: Texture | null;
+}
+
+/** Native paint layout. UV-split render corners reference welded field samples via uvMap. */
+export interface SkinLayout {
+  readonly layoutId?: BodyBasisId;
+  skinVerts: number;
+  base: Float32Array;
+  regions: Uint8Array;
+  skinTri: Uint16Array | Uint32Array;
+  uvMap: Uint16Array | Uint32Array;
+  uv: Float32Array;
+  tri: Uint16Array | Uint32Array;
 }
 
 export interface BodyKernel {
@@ -52,6 +65,7 @@ export interface BodyKernel {
 
   /** Reports whether this kernel's underlying packs/assets are loaded and ready to evaluate. */
   isReady(): boolean;
+  skinLayout(): SkinLayout;
 
   /** Translate semantic `HumanParams` into morphed skin positions, welded normals, landmarks, and topology. */
   evaluateMorph(params: HumanParams, options?: EvaluateMorphOptions): MorphEvaluation;
@@ -99,6 +113,7 @@ export const mpfbBodyKernel: BodyKernel = {
     rigProfile: 'parahuman-mpfb-123-v1',
   },
   isReady: () => isMpfbPackLoaded('mesh') && isMpfbPackLoaded('skeleton'),
+  skinLayout: loadMpfbMesh,
   evaluateMorph: (params, options) => evaluateMpfbMorph(params, options),
   fitSkeleton: (morph, params) => fitMpfbSkeleton(morph.skinPositions, mpfbBreastInfluenceFor(params)),
   buildLiveRig: (fitted, bodyHeightM) => buildLiveMpfbRig(fitted, bodyHeightM),

@@ -1,3 +1,4 @@
+export { faceLayerLookup } from './face-layout';
 /**
  * Rule-based skin: paints a parahuman body's skin texture from its sliders, a seed and a style
  * instead of transferring it from art. See `docs/pipelines/skin-base.md`.

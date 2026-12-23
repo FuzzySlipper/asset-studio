@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { reductionReady } from './kernel/reduction.js';
 import path from 'node:path';
 import {
   isMpfbPackLoaded,
@@ -129,6 +130,7 @@ export async function initMpfbPacksFromDir(
   dir?: string,
   packs: MpfbPackName[] = ['mesh', 'proxy-low', 'skeleton', 'targets-macro', 'targets-detail'],
 ): Promise<string> {
+  await reductionReady;
   const resolvedDir = resolveNodePackDir(dir);
   setSyncMpfbPackLoader((name) => {
     const file = path.join(resolvedDir, MPFB_PACK_FILES[name]);

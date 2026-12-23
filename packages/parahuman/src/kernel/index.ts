@@ -44,6 +44,7 @@ export {
   type BodyKernel,
   type BodyKernelCapabilities,
   type BodyKernelSkinMaps,
+  type SkinLayout,
 } from './body-kernel';
 export {
   attachExternalKernelLod,

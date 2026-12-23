@@ -1,12 +1,12 @@
 /**
  * Anatomy fields: per-vertex numbers that say where things are on a body (occlusion, form light,
  * creases, muscle bellies and grooves, blush zones, underwear). They are computed on the kernel's
- * 13,380-vertex skin mesh, so they are indexed the same way on every body.
+ * welded skin mesh. The active kernel owns the vertex order and UV mapping.
  *
  * Nothing here is a matter of taste. How the fields become colour is the style's business
  * (`style.ts`, `paint.ts`).
  */
-import { evaluateMpfbMorph } from '../kernel/morph';
+import { getBodyKernel, type SkinLayout } from '../kernel/body-kernel';
 import { loadMpfbMesh } from '../kernel/pack-reader';
 import type { HumanParams } from '../params';
 
@@ -63,7 +63,7 @@ export const PAINT_ARM_ANGLE_DEG = 12;
 const REGION = { torso: 0, head: 1, armL: 3, armR: 4, handL: 5, handR: 6, legL: 7, legR: 8, footL: 9, footR: 10 };
 
 export interface AnatomyFields {
-  /** Number of skin vertices (13,380). */
+  /** Number of logical skin vertices. */
   nv: number;
   fields: Record<FieldName, Float32Array>;
   /** The scales the scaled fields were divided by: the ones passed in, or this body's own percentiles. */
@@ -83,16 +83,15 @@ export interface AnatomyOptions {
 
 export interface SkinTopology {
   nv: number;
-  tri: Uint16Array;
+  tri: Uint16Array | Uint32Array;
   rowStart: Int32Array;
   cols: Int32Array;
 }
 
-let cachedTopology: { tri: Uint16Array; topo: SkinTopology } | null = null;
+let cachedTopology: { tri: Uint16Array | Uint32Array; topo: SkinTopology } | null = null;
 
 /** Vertex adjacency of the welded skin mesh. Cached for as long as the mesh pack stays loaded. */
-export function skinTopology(): SkinTopology {
-  const mesh = loadMpfbMesh();
+export function skinTopology(mesh: SkinLayout = loadMpfbMesh()): SkinTopology {
   if (cachedTopology && cachedTopology.tri === mesh.skinTri) return cachedTopology.topo;
   const nv = mesh.skinVerts;
   const tri = mesh.skinTri;
@@ -407,14 +406,15 @@ function relief(topo: SkinTopology, pos: Float32Array, nrm: Float32Array, iters:
  * passes: about two seconds.
  */
 export function anatomyFields(params: HumanParams, options: AnatomyOptions = {}): AnatomyFields {
-  const mesh = loadMpfbMesh();
-  const topo = skinTopology();
+  const kernel = getBodyKernel(params['frame.basis']);
+  const mesh = kernel.skinLayout();
+  const topo = skinTopology(mesh);
   const nv = topo.nv;
   const regions = mesh.regions;
   const dirs = options.aoDirections ?? 160;
   const aoSize = options.aoSize ?? 512;
 
-  const body = evaluateMpfbMorph(params);
+  const body = kernel.evaluateMorph(params);
   const pose = paintPose(topo, regions, body.skinPositions, body.landmarks as Landmarks);
   const lm = pose.landmarks;
   const p = applyPose(pose, body.skinPositions);
@@ -441,7 +441,7 @@ export function anatomyFields(params: HumanParams, options: AnatomyOptions = {})
   const lean = { 'body.fat': 0.12, 'body.armFat': 0.3, 'body.legFat': 0.3, 'body.belly': 0 };
   const detail = (value: number): Record<string, number> => Object.fromEntries(MUSCLE_DETAIL.map((k) => [k, value]));
   const twin = (over: Record<string, number>): { p: Float32Array; n: Float32Array } => {
-    const tp = applyPose(pose, evaluateMpfbMorph({ ...params, ...over } as HumanParams).skinPositions);
+    const tp = applyPose(pose, kernel.evaluateMorph({ ...params, ...over } as HumanParams).skinPositions);
     return { p: tp, n: vertexNormals(topo, tp) };
   };
   const soft = twin({ ...lean, 'body.muscle': 0.35, 'body.heroicMuscle': 0, ...detail(0.3) });
@@ -480,7 +480,7 @@ export function anatomyFields(params: HumanParams, options: AnatomyOptions = {})
 
   // Nipples: the vertices the nipple slider moves.
   const nippleNow = Number(params['body.nippleProjection'] ?? 0.5);
-  const other = evaluateMpfbMorph({ ...params, 'body.nippleProjection': nippleNow < 0.5 ? 1 : 0 } as HumanParams).skinPositions;
+  const other = kernel.evaluateMorph({ ...params, 'body.nippleProjection': nippleNow < 0.5 ? 1 : 0 } as HumanParams).skinPositions;
   const moved = new Float32Array(nv);
   let movedMax = 0;
   for (let v = 0; v < nv; v++) {

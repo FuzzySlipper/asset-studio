@@ -53,7 +53,9 @@ import {
   type PatternBootStyle,
   type PatternBottomStyle,
   type PatternCloakStyle,
+  type PatternMesh2D,
   type PatternNecklineStyle,
+  type PatternOutline,
   type PatternTunicStyle,
   type Pt2,
   type TunicSpec,
@@ -3701,7 +3703,11 @@ export function drapeFullWardrobe(
       fit: req.fit,
       fullness: topFullness,
       hemLength: topHemLength,
-      sleeveLength,
+      // The shared length slider drives the outer coat. Keep a short
+      // shirt cuff clear of the elbow underneath a full-length sleeve.
+      // An explicit longsleeve still keeps its wrist-length cuff.
+      sleeveLength: morph.topology.layoutId === 'gnm' && req.cloakStyle === 'coat' && req.topStyle === 'shirt'
+        ? Math.min(0.42, sleeveLength) : sleeveLength,
       neckline,
       neckDepth,
       neckWidth,

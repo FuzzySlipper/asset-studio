@@ -507,11 +507,13 @@ export async function runMotionPreviewJob(job: MotionPreviewJob): Promise<Motion
     let human;
     if (job.recipe) {
       const built = await buildParahumanFromRecipe(job.recipe, {
+        packsUrl: job.packsUrl,
         surfaceMode: job.surface ?? job.recipe.surface ?? 'styled',
         quality: job.quality ?? job.recipe.quality ?? 'medium',
         headless,
         wardrobeUrl: dataBase ? `${dataBase}/wardrobe` : undefined,
         garmentsUrl: dataBase ? `${dataBase}/garments` : undefined,
+        facesUrl: dataBase ? `${dataBase}/faces` : undefined,
       });
       human = built.human;
     } else {

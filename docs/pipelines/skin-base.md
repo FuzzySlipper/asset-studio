@@ -17,9 +17,11 @@ It keeps three things apart:
 | **Rules** | How fields, the character's sliders and a seed combine: muscle is drawn by how defined the body is, blush and value drift vary with the seed, cloth hides the anatomy under it. | `paint.ts` |
 | **Style** | How it is drawn: field weights, the colour ramp, the tone curve, blush and cloth colours, line strength. One JSON file. | `default-style.json`, `--style` |
 
-A fourth, optional layer is a **line set**: the drawn layer of a piece of art (muscle separations, bony landmarks, small highlights), lifted from the art once and reused on every body.
+A fourth, optional layer is a **line set**: the drawn layer of a piece of art (muscle separations, bony landmarks, small highlights), lifted from the art once and reused on bodies sharing its basis. Untagged older line sets belong to MPFB2. GNM skips them to avoid painting their strokes on unrelated UV islands.
 
-Faces are painted as plain skin. A face is a likeness, so it stays with art transfer: `skin_texture.png` keeps the baked art on the head and on every part that is not skin.
+The offline stage paints faces as plain skin. A face is a likeness, so it stays with art transfer: `skin_texture.png` keeps the baked art on the head and on every part that is not skin.
+
+In Parahuman and Motion Studio the live painter also supports GNM. It builds anatomy fields and texture coordinates on the selected body. Existing HM08 face layers register to the GNM eyes and chin using the front-facing donor surface, then fade at the temples. Iris paint stays on the eyeballs. The live GNM preview uses 32 occlusion directions at 256 px. The offline stage keeps the original 160 directions at 512 px. Use the editor GLB command for the composited project wardrobe and faces.
 
 ## Usage
 
@@ -53,7 +55,7 @@ studio pipeline run <asset-dir> skin-base --lift-lines packages/parahuman-data/p
 
 ## How it works
 
-**Fields** are computed on the kernel's 13,380-vertex skin mesh, which every body shares, in four morph evaluations and three occlusion passes:
+**Fields** are computed on the active kernel's welded skin mesh (13,380 vertices on MPFB2 or 31,750 on GNM), in four morph evaluations and three occlusion passes:
 
 - `ao`: depth buffers from 160 directions. `light`: a key from above and from whichever way the surface faces, so front and back are lit alike. `crease`, `form`: how far the surface sits inside its own smoothed copy.
 - Muscle fields come from two twins of the body, made lean, one with no muscle and one with all of it: where the surface rises (`belly`), stays behind (`groove`), creases (`cut`), and how the key light and occlusion change between them (`mlight`, `mao`).
@@ -117,6 +119,7 @@ Tone matching (2026-12-08):
 
 ## Dev Log
 
+- 2026-12-22: Paint on the active kernel UVs and skin topology. On both Wandering fits the 512 px atlas covers 181,866 texels. Checked the five character layers plus irises through the live compositor and Motion recipe path. Skip HM08 line sets on GNM. The painter and the VDTM head mask follow the selected basis.
 - 2026-12-10: Added modular canonical-UV Parahuman Face & Skin Layer system: workers/py/vdtm_math/face_layers.py (zoomed 2x2 clay face closeup with real 3D sclera/iris/pupil landmarks -> 1-call NB3 paint -> tone-adaptive canonical-UV decomposition into eyes, brows, lips, nose, complexion + procedural irises & complexion extras), packages/parahuman-data/faces/ (22 reusable layers across amiga-heroine, amiga-veteran, painterly-classic + freckles/scar/rosy/war-paint + 3 iris styles), Go /parahuman-data/faces/ static route, and live browser Face & Skin Layer Compositor (packages/editors/src/parahuman-faces.ts) wired into Parahuman Studio's Style tab so all body/head/face sliders remain 100% live. Also added hard post-solve UV-seam midpoint welding in nedo_drape.py (side seam gap 6.7mm -> 0.000mm).
 - 2026-12-08: Masked dilated nipple halo out of liftLineSet (lines.ts) and damped lineSet over nipple + softened shaded areola blend (paint.ts) to eliminate double nipples; re-lifted skin-lines.aspack and tightened random male chestShape in presets.ts below 0.25 bust gate.
 - 2026-12-08: Tone matching: with baked art the style's colour ramp is fitted to the art's skin tone (new --tone art|style, default art; packages/parahuman/src/skin/tone.ts, matchStyleToArt). Bake fill is recognised by exact colour repeats and ignored. Bare bodies (60% or more of body skin painted) give a luminance gamma and a per-channel tint; dressed bodies give a tint from the face only. Measured: the bare ranger against its own art reads gamma 1.037, tint 0.988/1.013/1.031 (wanted 1 and 1); a synthetic darkening of gamma 1.55, tint 0.9/0.8/0.72 reads 1.523, 0.882/0.784/0.718; the dressed vdtm_smoke_ranger reads from the face, tint 0.893/0.843/0.826 on 4% of skin texels, with 29% of the body painted. Adds about 0.2 s to a 5.4 s run. Only one real dressed bake was available to test on. Not done: live editor, a consumer for skin_texture.png, importing a hand-edited line set.

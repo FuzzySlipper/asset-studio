@@ -11,7 +11,7 @@
  * guaranteeing zero eyeball/socket drift and full bone-to-skin alignment across every slider.
  */
 import type { Vector3Tuple } from 'three';
-import type { HumanParams } from '../params';
+import { DEFAULT_PARAMS, type HumanParams } from '../params';
 import type { EyePlacement } from './types';
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
@@ -161,6 +161,7 @@ export function measureBaseBodyMetrics(
 }
 
 export interface ExternalDeformContext {
+  gnm: boolean;
   m: BaseBodyMetrics;
   params: HumanParams;
   // Vertical piecewise-linear knot arrays (strictly increasing in Y)
@@ -197,10 +198,32 @@ const ARCHETYPE_MACROS: Record<
 };
 
 export interface ExternalDeformOptions {
+  gnm?: boolean;
   /** Skip analytic gender approximation when native scanned male/female targets drive `body.gender`. */
   hasNativeGender?: boolean;
   /** Skip analytic fat approximation when native scanned slim/heavy targets drive `body.fat`. */
   hasNativeFat?: boolean;
+}
+
+// Measured on the GNM surface with one control at a time. These gains
+// affect only analytic deltas, never the stored slider or fitted identity.
+// Keep cranium controls separate from local feature adjustments.
+const GNM_GAIN = {
+  'frame.torsoLength': 1.45, 'frame.lowerTorsoLength': 1.5, 'frame.upperTorsoLength': 1.5,
+  'body.shoulderWidth': 0.75, 'body.glutes': 0.6, 'body.fingerGirth': 0.45,
+  'body.armFat': 2.4, 'body.upperArmMuscle': 2.4, 'body.forearmMuscle': 1.6,
+  'body.deltoids': 1.8, 'body.pectorals': 1.4, 'body.lats': 1.65, 'body.heroicMuscle': 1.5,
+  'body.thighMuscle': 1.35, 'body.calfMuscle': 1.5, 'body.legFat': 1.7,
+  'head.eyeSpacing': 2.8, 'head.eyeSize': 2.3, 'head.mouthWidth': 4, 'head.noseWidth': 3,
+  'head.jawWidth': 1.3, 'head.chin': 1.35, 'head.cheekbones': 0.65, 'head.maturity': 1.5,
+};
+function gnmDeltas(params: HumanParams): HumanParams {
+  const adjusted = { ...params };
+  for (const id of Object.keys(GNM_GAIN) as (keyof typeof GNM_GAIN)[]) {
+    const base = DEFAULT_PARAMS[id];
+    adjusted[id] = base + ((params[id] ?? base) - base) * GNM_GAIN[id];
+  }
+  return adjusted;
 }
 
 export function createExternalDeformContext(
@@ -208,6 +231,8 @@ export function createExternalDeformContext(
   params: HumanParams,
   options: ExternalDeformOptions = {},
 ): ExternalDeformContext {
+  const gnm = options.gnm === true;
+  if (gnm) params = gnmDeltas(params);
   const arch = ARCHETYPE_MACROS[params['body.archetype'] ?? 'neutral'] ?? {};
   const gender = clamp01(params['body.gender'] ?? 0.5);
   const genderDelta = options.hasNativeGender ? 0 : (gender - m.baseGenderBias) * 1.45;
@@ -251,6 +276,18 @@ export function createExternalDeformContext(
     yOut.push(yOut[i] + (yIn[i + 1] - yIn[i]) * segM[i]);
   }
 
+  if (gnm) {
+    // On GNM pelvis and hip are almost coincident. Move the whole block
+    // and the waist landmark within the neighboring spans, even when
+    // several length controls are at their limits together.
+    const hipShift = clamp((pelvisM - 1) * m.baseHeightM * 0.15,
+      -0.25 * (yOut[3] - yOut[2]), 0.35 * (yOut[5] - yOut[4]));
+    yOut[3] += hipShift;
+    yOut[4] += hipShift;
+    yOut[5] += clamp(((params['body.waistHeight'] ?? 0.5) - 0.5) * m.baseHeightM * 0.043,
+      -0.35 * (yOut[5] - yOut[4]), 0.35 * (yOut[6] - yOut[5]));
+  }
+
   const headScale = clamp(
     (params['frame.headSize'] ?? 1) * (1 - propDelta * 0.06 + (arch.head ?? 0)),
     0.80,
@@ -263,6 +300,7 @@ export function createExternalDeformContext(
   const targetHeightM = clamp(params['frame.height'] ?? m.baseHeightM, 0.95, 2.60);
 
   return {
+    gnm,
     m,
     params,
     yIn,
@@ -359,7 +397,7 @@ export function deformPointPreScale(
     const hD = clamp(params['head.depth'] ?? 1, 0.82, 1.18);
     const hBack = (params['head.backDepth'] ?? 1) - 1;
     const hFull = (params['head.fullness'] ?? 0.5) - 0.5 + ctx.fatEff * 0.25;
-    const hMat = (params['head.maturity'] ?? 0.5) - 0.5 + ctx.ageDelta * 0.2;
+    const hMat = (params['head.maturity'] ?? 0.5) - 0.5 + ctx.ageDelta * (ctx.gnm ? 0.6 : 0.2);
     const jawW = clamp(params['head.jawWidth'] ?? 1, 0.80, 1.22) * (1 + ctx.genderDelta * 0.05);
     const chinS = (params['head.chin'] ?? 1) - 1;
     const dblChin = clamp01(params['head.doubleChin'] ?? 0);
@@ -559,7 +597,7 @@ export function deformPointPreScale(
     const chWidth = clamp(params['body.chestWidth'] ?? 1, 0.80, 1.25) * (1 + ctx.genderDelta * 0.05 + ctx.muscleEff * 0.06 + ctx.fatEff * 0.08);
     const chDepth = clamp(params['body.chestDepth'] ?? 1, 0.80, 1.25) * (1 + ctx.muscleEff * 0.05 + ctx.fatEff * 0.09);
     const waistW = clamp(params['body.waistWidth'] ?? 1, 0.78, 1.32) * (1 + ctx.genderDelta * 0.04 - hourglass * 0.14 - ctx.muscleEff * 0.04 + ctx.fatEff * 0.22 + (arch.waist ?? 0));
-    const waistShift = ((params['body.waistHeight'] ?? 0.5) - 0.5) * 0.08 * m.baseHeightM;
+    const waistShift = ctx.gnm ? 0 : ((params['body.waistHeight'] ?? 0.5) - 0.5) * 0.08 * m.baseHeightM;
     const effWaistY = m.waistY + waistShift;
     const hipW = clamp(params['body.hipWidth'] ?? 1, 0.80, 1.25) * (1 - ctx.genderDelta * 0.05 + hourglass * 0.09 + ctx.fatEff * 0.16 + (arch.hip ?? 0));
     const hipD = clamp(params['body.hipDepth'] ?? 1, 0.80, 1.25) * (1 + ctx.fatEff * 0.15);
@@ -868,7 +906,10 @@ export function deformPointPreScale(
   }
 
   // ── 3. Segmental Frame Warping (Vertical chain + Head size + Arm segments) ─
-  const pyBefore = py;
+  // Let age change carriage while moving the upper skull and eyes together.
+  if (ctx.gnm && ctx.ageDelta) {
+    pz += ctx.ageDelta * 0.009 * m.baseHeightM * smoothstep(m.waistY, m.neckY, py);
+  }
   py = warpY(ctx, py);
 
   // Scale head isotropically around the warped neck pivot using smooth headMask (zero chin seam!)

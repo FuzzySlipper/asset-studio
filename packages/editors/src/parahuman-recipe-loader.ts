@@ -3,9 +3,16 @@
  * garment textures + headless mode) used by Motion Studio and `studio motion preview --recipe`.
  * Zero-server: all asset URLs (`wardrobeUrl`, `garmentsUrl`) are passed in by the caller.
  */
+import { registerGnmFit, type GnmFit } from './parahuman-gnm.js';
+import { applyFaceLayersLive, createFaceCompositorState, DEFAULT_FACE_SELECTION, loadMergedFacesIndex, type FaceLayerSelection } from './parahuman-faces.js';
+import { createShadowPreservingTintedTexture } from './parahuman-tint.js';
+import { garmentTargets, loadGarmentCatalog } from './parahuman-garments.js';
+import { applyGarmentUvLayout } from './parahuman-garment-uv.js';
 import * as THREE from 'three';
 import {
   createHuman,
+  hasBodyKernel,
+  initGnmPackFromUrl,
   presetParams,
   sanitizeParamPatch,
   type HumanModel,
@@ -14,7 +21,7 @@ import {
   type SurfaceMode,
 } from '@asset-studio/parahuman';
 import {
-  fetchWardrobeIndex,
+  fetchMergedWardrobeIndex,
   loadWardrobePiece,
   mountWardrobeOnHuman,
   type LoadedWardrobePiece,
@@ -23,6 +30,8 @@ import {
 } from './parahuman-wardrobe.js';
 
 export interface ParahumanRecipeInput {
+  gnmFit?: GnmFit;
+  faceLayers?: Partial<FaceLayerSelection>;
   preset?: string;
   gender?: string;
   quality?: HumanQuality;
@@ -31,10 +40,20 @@ export interface ParahumanRecipeInput {
   headless?: boolean;
   params?: Record<string, unknown>;
   wardrobe?: Record<string, string>;
+  wardrobeTints?: Record<string, string>;
+  garmentTints?: Record<string, string>;
   garmentTextures?: Record<string, string>;
 }
 
+export interface RecipeOverlays {
+  wardrobeUrls?: string[];
+  garmentsUrls?: string[];
+  facesUrls?: string[];
+}
+
 export interface RecipeBuildOptions {
+  overlays?: RecipeOverlays;
+  packsUrl?: string;
   /** Override surface mode (defaults to recipe.surface ?? 'styled'). */
   surfaceMode?: SurfaceMode;
   /** Override mesh quality (defaults to recipe.quality ?? 'medium'). */
@@ -45,6 +64,7 @@ export interface RecipeBuildOptions {
   wardrobeUrl?: string;
   /** Optional base URL for garments/ texture catalog (e.g. `/parahuman-data/garments`). */
   garmentsUrl?: string;
+  facesUrl?: string;
 }
 
 export interface BuiltRecipeHuman {
@@ -59,12 +79,14 @@ const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns', 
 
 /** Resolves a recipe's params with preset defaults, sanitization, and binary gender snap. */
 export function resolveRecipeParams(recipe: ParahumanRecipeInput): Partial<HumanParams> {
+  if (recipe.gnmFit) registerGnmFit(recipe.gnmFit);
   const preset = recipe.preset || 'mpfb-wayfarer';
   const merged: Record<string, unknown> = { ...presetParams(preset) };
   if (recipe.params && typeof recipe.params === 'object') {
     const { params } = sanitizeParamPatch(recipe.params);
     Object.assign(merged, params);
   }
+  if (recipe.gnmFit && merged['frame.basis'] === recipe.gnmFit.id) return merged as Partial<HumanParams>;
   const gStr = typeof recipe.gender === 'string' ? recipe.gender.trim().toLowerCase() : '';
   if (gStr === 'female' || gStr === 'f') merged['body.gender'] = 0;
   else if (gStr === 'male' || gStr === 'm') merged['body.gender'] = 1;
@@ -85,6 +107,9 @@ export async function buildParahumanFromRecipe(
   const surfaceMode: SurfaceMode = options.surfaceMode ?? recipe.surface ?? 'styled';
   const quality: HumanQuality = options.quality ?? recipe.quality ?? 'medium';
   const headless = options.headless ?? Boolean(recipe.headless);
+  if (recipe.params?.['frame.basis'] === 'gnm' && options.packsUrl && !hasBodyKernel('gnm')) {
+    await initGnmPackFromUrl(options.packsUrl);
+  }
   const params = resolveRecipeParams(recipe);
 
   const human = createHuman({
@@ -104,7 +129,7 @@ export async function buildParahumanFromRecipe(
   // Mount wardrobe pieces (skip head slots in headless mode)
   if (options.wardrobeUrl && recipe.wardrobe && Object.keys(recipe.wardrobe).length > 0) {
     try {
-      const idx = await fetchWardrobeIndex(options.wardrobeUrl);
+      const idx = await fetchMergedWardrobeIndex([options.wardrobeUrl, ...(options.overlays?.wardrobeUrls ?? [])]);
       const pieces: Partial<Record<WardrobeSlot, LoadedWardrobePiece>> = {};
       for (const [slot, pieceId] of Object.entries(recipe.wardrobe)) {
         if (!pieceId) continue;
@@ -119,7 +144,11 @@ export async function buildParahumanFromRecipe(
         }
       }
       if (Object.keys(pieces).length > 0) {
-        wardrobeMount = mountWardrobeOnHuman(human, pieces);
+        wardrobeMount = mountWardrobeOnHuman(human, pieces, {}, false, true, {
+          hairColor: human.params['style.hairColor'],
+          beardColor: recipe.faceLayers?.facialHairColor || human.params['style.hairColor'],
+          wardrobeTints: recipe.wardrobeTints,
+        });
         human.root.updateMatrixWorld(true);
       }
     } catch (err) {
@@ -136,24 +165,9 @@ export async function buildParahumanFromRecipe(
   ) {
     const base = options.garmentsUrl.replace(/\/+$/, '');
     try {
-      const res = await fetch(`${base}/index.json`);
-      if (res.ok) {
-        const gIdx = (await res.json()) as {
-          textures?: Array<{ id: string; slot: string; file: string; pixelated?: boolean }>;
-        };
+      const gIdx = await loadGarmentCatalog([base, ...(options.overlays?.garmentsUrls ?? [])]);
+      if (gIdx) {
         const loader = new THREE.TextureLoader();
-        const slotMatchers: Record<string, (name: string) => boolean> = {
-          top: (n) => /shirt|tunic|robe|jerkin|coat|waistcoat|top/i.test(n),
-          bottom: (n) => /trousers|pants|skirt|bottom/i.test(n),
-          cloak: (n) => /cloak|cape|poncho/i.test(n),
-          poncho: (n) => /poncho/i.test(n),
-          armor: (n) => /armor|cuirass|tabard|apron/i.test(n),
-        };
-        const meshes: THREE.Mesh[] = [];
-        human.root.traverse((o) => {
-          if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
-        });
-
         for (const [slot, texId] of Object.entries(recipe.garmentTextures)) {
           if (!texId) continue;
           const entry = gIdx.textures?.find((t) => t.id === texId);
@@ -161,12 +175,12 @@ export async function buildParahumanFromRecipe(
             warnings.push(`garment texture ${slot}:${texId} not found in index`);
             continue;
           }
-          const matcher = slotMatchers[slot];
-          if (!matcher) continue;
-          const targets = meshes.filter((m) => matcher(m.name));
+          const targetSlot = slot === 'poncho' ? 'cloak' : slot;
+          if (targetSlot !== 'top' && targetSlot !== 'bottom' && targetSlot !== 'cloak' && targetSlot !== 'armor') continue;
+          const targets = garmentTargets(human, targetSlot);
           if (targets.length === 0) continue;
           try {
-            const tex = await loader.loadAsync(`${base}/${entry.file}`);
+            const tex = await loader.loadAsync(`${entry.sourceUrl ?? base}/${entry.file}`);
             tex.colorSpace = THREE.SRGBColorSpace;
             tex.flipY = false;
             if (entry.pixelated) {
@@ -175,10 +189,17 @@ export async function buildParahumanFromRecipe(
               tex.generateMipmaps = false;
             }
             tex.needsUpdate = true;
+            const tint = entry.tintable
+              ? recipe.garmentTints?.[slot] || human.params[`outfit.${targetSlot}Color`] || entry.defaultTint
+              : undefined;
+            const painted = tint && tint.toLowerCase() !== '#ffffff'
+              ? createShadowPreservingTintedTexture(tex, tint, { nearest: entry.pixelated }) ?? tex
+              : tex;
             for (const m of targets) {
               const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial | undefined;
               if (!mat) continue;
-              mat.map = tex;
+              applyGarmentUvLayout(m.geometry, entry);
+              mat.map = painted;
               mat.color.set('#ffffff');
               mat.needsUpdate = true;
             }
@@ -193,5 +214,10 @@ export async function buildParahumanFromRecipe(
     }
   }
 
+  if (surfaceMode === 'styled' && recipe.faceLayers && typeof document !== 'undefined') {
+    const state = createFaceCompositorState();
+    state.index = await loadMergedFacesIndex([options.facesUrl ?? '', ...(options.overlays?.facesUrls ?? [])].filter(Boolean));
+    await applyFaceLayersLive(human, human.params, { ...DEFAULT_FACE_SELECTION, ...recipe.faceLayers }, options.facesUrl ?? '', state);
+  }
   return { human, wardrobeMount, appliedWardrobe, appliedTextures, warnings };
 }

@@ -69,6 +69,12 @@ Before the arm angles and the full-weight arm term (same asset): IoU 0.843, 9.8%
 - **`--apply` rewrites `parahuman.json`** with keys in alphabetical order.
 - Slider ranges come from the worker, so rebuild it (`pnpm build`) after changing `packages/parahuman/src/params.ts`.
 
+## GNM in the character editor
+
+With a Studio project open, choose **Parahuman → Ref Fit**. Add a standing front view, optionally a profile and portrait, select the clothing allowance and set the height and gender locks. **Fit GNM to concept** runs the existing CPU worker and packer on the Studio host. It uses the same Python environment and basis files as the standalone commands below. A portrait requires the head basis. The overlap score measures the projected silhouette, so a skirt or coat can lower the score even on a convincing fit.
+
+The new identity starts at neutral shape offsets and keeps dress and color selections. **Undo Fit** restores the previous parameters. **Save** in a project character writes a separate identity pack next to its recipe. The browser value includes the pack for hosts that pass recipes directly. Offline editors can supply a fit callback or use the existing slider fitter.
+
 ## Standalone GNM Body v4 concept fit
 
 For a standing character in clothes, the separate PyTorch worker can estimate a GNM identity from a full-length front concept on a plain or transparent background. It writes A-pose and posed GLBs, a silhouette diagnostic and a fit JSON. It leaves the slider recipe and the editor's stock GNM pack alone.
@@ -89,6 +95,7 @@ Use the cached `~/.cache/gnm/models/v4_0/gnm_body.npz`. The optional face pass u
 
 ## Dev Log
 
+- 2026-12-22: Studio Ref Fit can fit a GNM identity from a front view with optional side and portrait. Verified Botanist at 1.66 m with skirt allowance in Chromium, including undo, project save, reload in a fresh browser and an 8k export. Keep the gnm-fit-*.aspack beside parahuman.json.
 - 2026-12-22: GNM fit and pack now share the scalp prior and GMR head transfer. Six Wandering and Dagger fits preserved the 5,646 facial and ear vertices within 0.001 mm at default sliders after reload at the requested height. Ranger eye-to-crown fell from 109.75 to 106.72 mm and Pilot upper head depth from 214.34 to 206.55 mm before stature scaling.
 - On 2026-12-22 the standalone GNM worker switched to measured silhouette edges, separated face fitting from body shape and added shoulder, sleeve and torso cues. Across six Wandering and Dagger front concepts, mean absolute error in the width of the clothed outline at 73–80% of stature fell from 7.7 to 2.0 cm. We projected both sets of posed GLBs at 500 px against the original masks before garment erosion. Four paired orthographic controls improved from 73.6% to 86.5% silhouette IoU in front and from 72.6% to 76.9% in profile.
 - 2026-12-09: bald_adventurer (mpfb-soldier start, lean overrides): IoU 0.832 -> 0.852, art off mesh 11.5% -> 8.0%, 551 s. --apply re-runs the whole fit instead of reusing orbit/fit/fit.json, so fit then apply costs about 19 min. The fit raised body.armFat 0.45 -> 0.75 and chestWidth 1.0 -> 1.06, likely matching sleeves and bracers in the silhouettes.

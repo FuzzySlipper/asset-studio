@@ -33,6 +33,18 @@ For a portrait fit keep `gnm_head.npz` beside `gnm_body.npz` or pass `--gnm-head
 
 The GNM surface keeps its UVs and 31,750 skin vertices. The arms and palms turn into Parahuman's bind pose. The pack embeds the 125-bone hierarchy, eight skin weights per vertex and the solver rules for 16 twist bones and 51 helpers. The established motion profile id is still `parahuman-mpfb-123-v1`. Use `initExternalBodyPackFromFile`, set `frame.basis` to the returned id and `frame.height` to the JSON's `heightM`. Start from the default slider values to retain the fitted shape. The 14-joint VDTM proxy is a separate export for baking and cloth settlement.
 
+### Body detail and dressed exports
+
+High keeps all 63,496 GNM skin triangles. Medium targets 26,756 and Low targets 3,140 before wardrobe masking. These levels apply to the stock body and fitted identities. The first build plans reductions on the neutral identity, checks welded edges and caches retained corners for subsequent slider changes. A supplied companion pack takes priority. If the plan would open the surface the kernel warns and keeps the full mesh. Use High to inspect a likeness and Low at crowd distance.
+
+The editor's GLB selector defaults to the current visible detail. Its 20k, 8k and 3k choices target the whole dressed export, including accessories, and default to four skin influences. This is a separate export copy. A budget is approximate because material boundaries, seams and small parts limit simplification. The equivalent CLI option is available on the procedural body and garments.
+
+```bash
+studio parahuman export-glb --recipe actor/parahuman.json --triangle-budget 8000 --out actor-crowd.glb
+```
+
+For editor fits, keep `gnm-fit-*.aspack` next to `parahuman.json` when moving the character. The slider defaults are offsets from the fitted identity. Use [Ref Fit](proxy-fit.md#gnm-in-the-character-editor) to make a new identity. VDTM uses the active render mesh's head and hand regions at each level.
+
 ## Canonical Sub-Parts (Fixed MPFB2 Topology)
 
 `parametric_parts.json` exposes stable sub-part vertex ranges used by both per-part UV baking and 3D landmark extraction (`landmark_anchor.py`):
@@ -62,6 +74,8 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-22: Under a coat, the GNM shirt sleeve stops above the elbow. This leaves the full shared length control on the coat and keeps the explicit longsleeve option intact. Confirmed the fitted Factor in portrait view. MPFB2 retains its original cut and passed the cuff and hem regression checks.
+- 2026-12-22: The GNM body now selects 3,140/26,756/63,496 triangles at Low/Medium/High. Checked all eight working expression targets on stock, Botanist and Factor. VDTM now labels 19,824 head triangles and 5,402 per hand at High. Measured 98 controls at 180 nondefault endpoints. On stock GNM the maximum displacement for waist height rose from 2.2 to 38.3 mm and mouth width from 0.8 to 3.1 mm. The dressed GLB budget is independent of body quality.
 - 2026-12-22: GNM crowd trial at f401bfb. The installed GNM pack returns 63,496 skin triangles at all three qualities. Experimental companion packs reduced stock and two fitted bodies to 3,138–3,140 closed triangles with all eight expression targets active. Reducing the complete textured Wandering Botanist and Factor separately to 7,978 and 7,985 triangles retained 98.9% and 98.5% median silhouette overlap at 160 px across 50 pose/view pairs. A 100-character 1080p color pass on the RX 9070 XT measured 2.09 ms full and 0.26 ms at 8k with precomputed poses and no shadows or cloth solve. The trial did not change shipped packs. In exportVdtmProfile, GNM body.skin had zero head or hand triangle labels at either density. Check the MPFB-specific region branch before using those masks.
 - 2026-12-22: Carry the signed sleeve assignment from flat placement through UV splits, collars and coats. Cuffs ignore belt cinching and take skinning donors from their own arm before seam smoothing. Closed skirts and kilts exclude hands and feet and blend the two leg regions more gradually. On the fitted Botanist, the largest added blouse edge length in Wave frame 40 fell from 132 mm to 65 mm.
 - 2026-12-22: Parahuman now aligns legacy garment paint on bind, independent of the optional canonical cut (#12151). On the reference MPFB2 build, 9 of 15 tunics had a vertical span error of at least 10%. Across three body shapes all 45 bindings reproduced the declared V range and preserved U.

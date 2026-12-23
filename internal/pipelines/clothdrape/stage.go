@@ -160,6 +160,7 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 	defer func() { _ = w.Close() }()
 	var res map[string]any
 	colReq := map[string]any{
+		"assetDir":    cfg.AssetDir,
 		"preset":      preset,
 		"quality":     "medium",
 		"surface":     surface,

@@ -372,6 +372,7 @@ func Run(ctx context.Context, cfg Config, emit func(frac float64, msg string)) (
 	defer func() { _ = os.RemoveAll(tmp) }()
 	export := func(values map[string]float64, glbPath, partsPath string) (*glb.Mesh, error) {
 		params := rec.rpcParams(values)
+		params["assetDir"] = asset
 		params["out"], params["partsOut"] = glbPath, partsPath
 		if err := w.Call(ctx, "parahuman.export_vdtm", params, nil); err != nil {
 			return nil, err

@@ -4,6 +4,7 @@ import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texel
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   createHuman,
+  createDefaultParams,
   EXPRESSION_NAMES,
   exportVdtmProfile,
   initGnmPackFromUrl,
@@ -24,6 +25,7 @@ import {
   type HumanParams,
   type HumanQuality,
   type ParamDef,
+  type ParamId,
   type PoseName,
   type SurfaceMode,
 } from '@asset-studio/parahuman';
@@ -90,6 +92,9 @@ export {
   type ResolvedArchetypeResult,
 } from '@asset-studio/parahuman';
 
+import { registerGnmFit, type GnmFit, type GnmFitRunner } from './parahuman-gnm';
+export type { GnmFit, GnmFitRunner } from './parahuman-gnm';
+
 export interface ParahumanDebugOptions {
   sockets: boolean;
   skeleton: boolean;
@@ -102,40 +107,12 @@ export interface ParahumanDebugOptions {
   cullOccluded: boolean;
 }
 
-export type GarmentTextureSlot = 'top' | 'bottom' | 'cloak' | 'armor';
-
-export interface GarmentTextureEntry {
-  id: string;
-  garment: string;
-  slot: GarmentTextureSlot;
-  label?: string;
-  file: string;
-  source?: string;
-  pixelated?: boolean;
-  tags?: string[];
-  /** Canonical shell ID hint in packs/garments.aspack (e.g. "robe:mandarin:long"). */
-  shell?: string;
-  /** Sleeve length class the texture was authored for. */
-  sleeve?: 'sleeveless' | 'short' | 'long';
-  /** UV atlas version ("v1" legacy packTwoPanels, "v2" decoupled torso/sleeve atlas). */
-  uvLayout?: 'v1' | 'v2';
-  /** Vertical range of the v1 artwork. Applied automatically to the current drape. */
-  uvBounds?: { vMin: number; vMax: number };
-  /** Opt-in shadow-preserving runtime dye tinting (preserves dark cool-umber creases/linework). */
-  tintable?: boolean;
-  /** Optional default dye swatch (#RRGGBB) when `tintable` is enabled. */
-  defaultTint?: string;
-  /** Resolved catalog base URL (populated when merging base + product overlay catalogs). */
-  sourceUrl?: string;
-}
-
-export interface GarmentTexturesIndex {
-  schema?: string;
-  textures: GarmentTextureEntry[];
-}
+import { garmentTargets, loadGarmentCatalog, type GarmentTextureSlot, type GarmentTexturesIndex } from './parahuman-garments';
+export type { GarmentTextureSlot, GarmentTextureEntry, GarmentTexturesIndex } from './parahuman-garments';
 
 export interface ParahumanConfigValue {
   schema: 'parahuman/1';
+  gnmFit?: GnmFit;
   preset?: string;
   gender?: 'male' | 'female';
   quality: HumanQuality;
@@ -186,6 +163,7 @@ export interface ParahumanEditorHandle extends ViewportHandle {
   setValue(next: Partial<ParahumanConfigValue>): void;
   setOverlayUrls(overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }): void;
   setWardrobeOverlayUrls(urls: string[]): void;
+  setGnmFitRunner(runner: GnmFitRunner | null): void;
   setClothLabServerRunner(runner: ParahumanClothLabServerRunner | null): void;
   getHuman(): HumanModel | null;
   exportGlb(): Promise<ArrayBuffer>;
@@ -219,6 +197,12 @@ export function mountParahumanEditor(
   container: HTMLElement,
   options: ParahumanEditorOptions = {},
 ): ParahumanEditorHandle {
+  const identities = new Map<string, GnmFit>();
+  function rememberFit(fit: GnmFit) {
+    registerGnmFit(fit);
+    identities.set(fit.id, fit);
+  }
+  if (options.value?.gnmFit) rememberFit(options.value.gnmFit);
   const initialSanitized = sanitizeParamPatch(options.value?.params);
   if (initialSanitized.adjusted.length) {
     console.warn('[parahuman-editor] clamped/ignored initial params:', initialSanitized.adjusted);
@@ -345,6 +329,12 @@ export function mountParahumanEditor(
         <button type="button" class="as-ed-btn" data-act="toggle-clothes" title="Hide clothes for fast body editing; click again to re-drape all clothes">Hide Clothes</button>
         <button type="button" class="as-ed-btn" data-act="quick-attach" title="Toggle attachpoints & sockets overlay">Attachpoints</button>
         <span class="as-ed-spacer"></span>
+        <select class="as-ed-select" data-role="glb-budget" aria-label="Dressed GLB triangle budget" title="Approximate triangle budget for the entire dressed export">
+          <option value="">GLB: Original</option>
+          <option value="20000">GLB: Nearby · 20k</option>
+          <option value="8000">GLB: Crowd · 8k</option>
+          <option value="3000">GLB: Distant · 3k</option>
+        </select>
         <button type="button" class="as-ed-btn" data-act="export-glb">GLB</button>
         <button type="button" class="as-ed-btn active" data-act="save">Save</button>
       </div>
@@ -446,7 +436,9 @@ export function mountParahumanEditor(
   let disposed = false;
   let rafId = 0;
 
-  const refFitState = createRefFitPanelState();
+  let refFitState = createRefFitPanelState();
+  let gnmRunner: GnmFitRunner | undefined;
+  let fitRevision = 0;
   // Embedded NeDO WebGPU Cloth Testing Lab (mirrors Motion Studio's Cloth Lab)
   let clothSwayEnabled = false;
   let clothServerRunner: ParahumanClothLabServerRunner | null = null;
@@ -604,52 +596,13 @@ export function mountParahumanEditor(
     notifyChange();
   }
 
-  function resolveGarmentMeshesForSlot(slot: GarmentTextureSlot, gStyle: string): THREE.Mesh[] {
-    if (!human || gStyle === 'none') return [];
-    if (slot === 'armor') {
-      const out: THREE.Mesh[] = [];
-      for (const name of ['armor.cuirass', 'armor.greave.L', 'armor.greave.R']) {
-        if (human.meshes[name]) out.push(human.meshes[name]);
-      }
-      return out;
-    }
-    const meshName =
-      slot === 'cloak'
-        ? (gStyle === 'tabard' || gStyle === 'poncho' || gStyle === 'coat' || gStyle === 'waistcoat' || gStyle === 'apron'
-            ? `garment.${gStyle}`
-            : 'garment.cloak')
-        : slot === 'bottom' && gStyle === 'long-skirt'
-          ? 'garment.skirt'
-          : `garment.${gStyle}`;
-    const m = human.meshes[meshName];
-    return m ? [m] : [];
-  }
-
   async function refreshGarmentsCatalog(): Promise<void> {
     const urls = [options.garmentsUrl, ...garmentsOverlayUrls].filter((u): u is string => Boolean(u && u.trim()));
     if (urls.length === 0) return;
     const seq = ++garmentsRefreshSeq;
-    const merged = new Map<string, GarmentTextureEntry>();
-    let schema = 'parahuman-garments-index/1';
-    let loadedAny = false;
-    for (const rawUrl of urls) {
-      const base = rawUrl.replace(/\/+$/, '');
-      try {
-        const res = await fetch(`${base}/index.json`, { cache: 'no-cache' });
-        if (!res.ok) continue;
-        const doc = (await res.json()) as GarmentTexturesIndex;
-        if (!doc || !Array.isArray(doc.textures)) continue;
-        loadedAny = true;
-        if (doc.schema) schema = doc.schema;
-        for (const t of doc.textures) {
-          merged.set(t.id, { ...t, sourceUrl: t.sourceUrl ?? base });
-        }
-      } catch {
-        // Optional overlay catalog; continue gracefully
-      }
-    }
-    if (disposed || seq !== garmentsRefreshSeq || !loadedAny) return;
-    garmentsIndex = { schema, textures: Array.from(merged.values()) };
+    const index = await loadGarmentCatalog(urls);
+    if (disposed || seq !== garmentsRefreshSeq || !index) return;
+    garmentsIndex = index;
     applyGarmentTextures();
     if (activeGroup === 'outfit' || activeGroup === 'closet') renderInspector();
   }
@@ -669,7 +622,7 @@ export function mountParahumanEditor(
     for (const { slot, styleKey, colorKey } of slots) {
       const gStyle = String(human.params[styleKey] ?? 'none');
       if (gStyle === 'none') continue;
-      const meshes = resolveGarmentMeshesForSlot(slot, gStyle);
+      const meshes = garmentTargets(human, slot);
       if (meshes.length === 0) continue;
       const texId = state.garmentTextures?.[slot] ?? '';
       const entry = texId ? garmentsIndex?.textures.find((t) => t.id === texId) : undefined;
@@ -751,16 +704,11 @@ export function mountParahumanEditor(
     ...DEFAULT_FACE_SELECTION,
     ...(options.value?.faceLayers ?? {}),
   };
-  let faceApplySeq = 0;
+  let faceReady = Promise.resolve();
 
   function scheduleFaceLayers(): void {
     if (!human || disposed || human.surfaceMode !== 'styled') return;
-    const seq = ++faceApplySeq;
-    const targetHuman = human;
-    const snapSel: FaceLayerSelection = { ...faceSelection };
-    void applyFaceLayersLive(targetHuman, targetHuman.params, snapSel, options.facesUrl ?? '', faceState).then(() => {
-      if (disposed || seq !== faceApplySeq) return;
-    });
+    faceReady = applyFaceLayersLive(human, human.params, { ...faceSelection }, options.facesUrl ?? '', faceState);
   }
 
   /** Re-bind all live visual overlays (garment textures, face/skin layers, debug material flags, expressions) after any surface rebuild. */
@@ -905,6 +853,7 @@ export function mountParahumanEditor(
     const savedParams = clothesHidden && stashedOutfit ? { ...baseParams, ...stashedOutfit } : baseParams;
     return {
       ...state,
+      gnmFit: identities.get(savedParams['frame.basis'] ?? ''),
       texels: state.texels && texelSettings(state.texels),
       pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
@@ -2255,7 +2204,27 @@ export function mountParahumanEditor(
       return;
     }
     if (activeGroup === 'reffit') {
+      const revision = fitRevision;
       renderRefFitPanel(controlsEl, refFitState, {
+        fitGnm: gnmRunner,
+        currentFit: identities.get(human?.basis ?? ''),
+        isCurrent: () => !disposed && revision === fitRevision,
+        onGnmFit: fit => {
+          if (!human) return;
+          rememberFit(fit);
+          stopClothLab();
+          const shape = createDefaultParams();
+          for (const id of Object.keys(shape) as ParamId[]) {
+            if (!/^(frame|body|head)\./.test(id)) Object.assign(shape, { [id]: human.params[id] });
+          }
+          human.update({ ...shape, 'frame.basis': fit.id, 'frame.height': fit.heightM });
+          state.params = { ...human.params };
+          refreshBasisDropdown();
+          remountWardrobe();
+          reapplyVisualOverlays();
+          frameView('full');
+          notifyChange();
+        },
         getBasis: () => (human?.basis ?? state.params['frame.basis'] ?? 'mpfb') as BodyBasisId,
         getCurrentParams: () => ({ ...(human?.params ?? state.params) } as HumanParams),
         referenceUrl: options.referenceUrl,
@@ -2263,13 +2232,10 @@ export function mountParahumanEditor(
           if (!human) return;
           human.update(patch);
           state.params = { ...human.params };
+          refreshBasisDropdown();
           remountWardrobe();
           reapplyVisualOverlays();
           notifyChange();
-        },
-        onStatus: (msg) => {
-          statusEl.textContent = msg;
-          statusEl.style.display = '';
         },
         onRerender: () => {
           if (activeGroup === 'reffit') renderInspector();
@@ -2851,14 +2817,15 @@ export function mountParahumanEditor(
     const lowOpt = qualityEl.querySelector<HTMLOptionElement>('option[value="low"]');
     const medOpt = qualityEl.querySelector<HTMLOptionElement>('option[value="medium"]');
     const highOpt = qualityEl.querySelector<HTMLOptionElement>('option[value="high"]');
+    const targets = human?.kernel.capabilities.bodyTriangles;
     if (activeId === 'metahuman') {
       if (lowOpt) lowOpt.textContent = 'Body: Low (9k)';
       if (medOpt) medOpt.textContent = 'Body: Med (27k)';
       if (highOpt) highOpt.textContent = 'Body: High (109k LOD0)';
-    } else if (activeId === 'gnm') {
-      if (lowOpt) lowOpt.textContent = 'Body: Low (63k GNM)';
-      if (medOpt) medOpt.textContent = 'Body: Med (63k GNM)';
-      if (highOpt) highOpt.textContent = 'Body: High (63k GNM)';
+    } else if (targets) {
+      if (lowOpt) lowOpt.textContent = `Body: Low (${Math.round(targets.low / 1000)}k)`;
+      if (medOpt) medOpt.textContent = `Body: Med (${Math.round(targets.medium / 1000)}k)`;
+      if (highOpt) highOpt.textContent = `Body: High (${Math.round(targets.high / 1000)}k)`;
     } else {
       if (lowOpt) lowOpt.textContent = 'Body: Low (3k)';
       if (medOpt) medOpt.textContent = 'Body: Med (26k)';
@@ -3011,14 +2978,18 @@ export function mountParahumanEditor(
     void options.onSave?.(val);
     dispatchStudioEvent(container, 'as:save', val);
   });
+  const budgetEl = container.querySelector<HTMLSelectElement>('[data-role="glb-budget"]')!;
+  const exportBudget = () => Number(budgetEl.value) || undefined;
   async function downloadGlb(colorMaps?: ReadonlyMap<THREE.Texture, THREE.Texture>) {
+    await faceReady;
     if (!human) return;
     resetWardrobeSecondaryMotion(mountedWardrobe);
-    const buf = await human.exportGLB({ colorMaps });
+    const triangleBudget = exportBudget();
+    const buf = await human.exportGLB({ colorMaps, triangleBudget });
     const blob = new Blob([buf], { type: 'model/gltf-binary' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${state.preset || 'parahuman'}${colorMaps ? '-fitted' : ''}.glb`;
+    a.download = `${state.preset || 'parahuman'}${colorMaps ? '-fitted' : ''}${triangleBudget ? '-' + (triangleBudget / 1000) + 'k' : ''}.glb`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
@@ -3157,6 +3128,9 @@ export function mountParahumanEditor(
   return {
     getValue: snapshotValue,
     setValue(next) {
+      fitRevision++;
+      refFitState = createRefFitPanelState();
+      if (next.gnmFit) rememberFit(next.gnmFit);
       stopClothLab();
       if (clothesHidden) {
         setClothesHidden(false, { skipUpdate: true });
@@ -3201,6 +3175,7 @@ export function mountParahumanEditor(
           console.warn('[parahuman-editor] clamped/ignored loaded params:', sanitized.adjusted);
         }
         const merged: Partial<HumanParams> = {
+          ...(next.schema ? { 'frame.basis': 'mpfb' as const } : {}),
           ...basePresetParams,
           ...genderPatch,
           ...sanitized.params,
@@ -3280,15 +3255,20 @@ export function mountParahumanEditor(
       for (const k of Object.keys(activePieces)) delete activePieces[k];
       void refreshWardrobeCatalog();
     },
+    setGnmFitRunner(runner) {
+      gnmRunner = runner ?? undefined;
+      if (activeGroup === 'reffit') renderInspector();
+    },
     setClothLabServerRunner(runner) {
       clothServerRunner = runner;
       if (activeGroup === 'cloth') renderInspector();
     },
     getHuman: () => human,
     async exportGlb() {
+      await faceReady;
       if (!human) throw new Error('Parahuman not initialized');
       resetWardrobeSecondaryMotion(mountedWardrobe);
-      return human.exportGLB();
+      return human.exportGLB({ triangleBudget: exportBudget() });
     },
     async exportVdtm() {
       if (!human) throw new Error('Parahuman not initialized');

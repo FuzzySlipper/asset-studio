@@ -3,6 +3,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import {
   createHuman,
+  hasBodyKernel,
+  registerExternalBodyPack,
   exportVdtmProfile,
   fitReferenceImages,
   PARAM_BY_ID,
@@ -25,6 +27,7 @@ import {
 } from '@asset-studio/parahuman';
 import {
   initGnmPackFromDir,
+  initExternalBodyPackFromFile,
   initMetaHumanPackFromDir,
   initMpfbPacksFromDir,
   listReferenceWigs,
@@ -133,6 +136,17 @@ function resolveRequestedParams(req: Record<string, unknown>): {
       ? req.surface
       : 'styled';
 
+  const basis = (req.params as Record<string, unknown> | undefined)?.['frame.basis'];
+  const fitted = typeof basis === 'string' && basis.startsWith('gnm-fit-');
+  // Register before sanitation, otherwise an unknown identity is silently
+  // dropped and the saved character is replaced with the preset body.
+  if (fitted && !hasBodyKernel(basis)) {
+    const dir = String(req.assetDir ?? '');
+    const attached = (req.gnmFit as { pack?: string } | undefined)?.pack;
+    const pack = attached ? registerExternalBodyPack(Buffer.from(attached, 'base64'))
+      : initExternalBodyPackFromFile(path.join(dir, basis + '.aspack'));
+    if (pack.id !== basis) throw new Error(`Fitted body ${pack.id} does not match the saved recipe ${basis}`);
+  }
   const merged: Record<string, unknown> = { ...presetParams(preset) };
   const explicitKeys = new Set<string>();
   if (req.params && typeof req.params === 'object') {
@@ -142,6 +156,10 @@ function resolveRequestedParams(req: Record<string, unknown>): {
       explicitKeys.add(k);
     }
   }
+
+  // The fitted body already contains its gender and proportions. Keep its
+  // saved slider offsets instead of applying the preset's gender a second time.
+  if (fitted) return { preset, quality, clothQuality, surface, params: merged as Partial<HumanParams> };
 
   // Binary gender enforcement for pipeline proxies:
   // Supports explicit top-level `gender: "female" | "male"` and snaps float `body.gender`
@@ -327,11 +345,12 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const outPath = String(params.out || '');
       if (!outPath) throw new Error('parahuman.export_glb requires params.out');
       const human = await getOrBuildHuman(params);
+      const triangleBudget = Number(params.triangleBudget) > 0 ? Math.round(Number(params.triangleBudget)) : undefined;
       const onlyVisible =
-        typeof params.onlyVisible === 'boolean' ? params.onlyVisible : Boolean(params.headless);
+        typeof params.onlyVisible === 'boolean' ? params.onlyVisible : Boolean(params.headless || triangleBudget);
       const maxWeights =
-        typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : undefined;
-      const glb = await human.exportGLB({ onlyVisible, maxWeights });
+        typeof params.maxWeights === 'number' && params.maxWeights > 0 ? Math.round(params.maxWeights) : triangleBudget ? 4 : undefined;
+      const glb = await human.exportGLB({ onlyVisible, maxWeights, triangleBudget });
       fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
       fs.writeFileSync(outPath, Buffer.from(glb));
       return {
@@ -547,10 +566,13 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 
       let outRecipePath: string | undefined;
       if (typeof params.out === 'string' && params.out) {
+        const fit = params.gnmFit as { id: string; pack?: string } | undefined;
         const recipeDoc = {
           version: 1,
           preset: cfg.preset,
           basis: result.basis,
+          ...(fit && fit.id === result.basis ? { gnmFit: { ...fit, pack: fit.pack ??
+            fs.readFileSync(path.join(String(params.assetDir), fit.id + '.aspack')).toString('base64') } } : {}),
           params: result.params,
           fitMeta: {
             overallIou: result.overallIou,

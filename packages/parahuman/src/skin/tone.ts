@@ -6,7 +6,7 @@
  * channel for the complexion and, when the art shows enough of the body to measure it, one gamma
  * for the contrast between lit and shaded skin.
  */
-import { loadMpfbMesh } from '../kernel/pack-reader';
+import { getBodyKernel } from '../kernel/body-kernel';
 import type { HumanParams } from '../params';
 import { skinAtlas } from './atlas';
 import { anatomyFields, type AnatomyFields } from './fields';
@@ -112,8 +112,8 @@ export function matchStyleToArt(
   size: number,
   fields?: AnatomyFields,
 ): ToneMatchResult {
-  const atlas = skinAtlas(size);
-  const mesh = loadMpfbMesh();
+  const mesh = getBodyKernel(params['frame.basis']).skinLayout();
+  const atlas = skinAtlas(size, mesh);
   const anatomy = fields ?? anatomyFields(params, { scales: style.fieldScales });
   const probe = paintSkin(params, { size, style, underwear: 'none', lines: null, fields: anatomy, seed: 1 }).rgb;
   const f = anatomy.fields;

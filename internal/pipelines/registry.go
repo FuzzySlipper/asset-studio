@@ -628,6 +628,7 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				}
 				emit.Progress(0.35, fmt.Sprintf("exporting MPFB2 preset=%s quality=%s clothQuality=%s -> %s", preset, quality, effClothQ, outGLB))
 				rpcParams := map[string]any{
+					"assetDir":    absAsset,
 					"preset":      preset,
 					"quality":     quality,
 					"surface":     surface,

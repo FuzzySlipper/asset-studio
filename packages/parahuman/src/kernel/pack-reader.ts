@@ -1,3 +1,4 @@
+import { reductionReady } from './reduction';
 import { unzlibSync } from 'fflate';
 
 export type MpfbPackName = 'mesh' | 'proxy-low' | 'skeleton' | 'targets-macro' | 'targets-detail';
@@ -215,6 +216,7 @@ export async function initMpfbPacksFromUrl(
   baseUrl: string,
   packs: MpfbPackName[] = ['mesh', 'proxy-low', 'skeleton', 'targets-macro', 'targets-detail'],
 ): Promise<void> {
+  await reductionReady;
   const normBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
   await Promise.all(
     packs.map(async (name) => {

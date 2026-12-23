@@ -53,7 +53,7 @@ import {
   renderClothLabPanel,
 } from './motion-cloth-lab.js';
 import { MotionFpsLab, type FpsViewportMode, type LoadWeaponOptions } from './motion-fps-lab.js';
-import { buildParahumanFromRecipe, type ParahumanRecipeInput } from './parahuman-recipe-loader.js';
+import { buildParahumanFromRecipe, type ParahumanRecipeInput, type RecipeOverlays } from './parahuman-recipe-loader.js';
 
 export type { MotionAuthorSavePayload } from './motion-author-panel.js';
 export type { MotionSpec } from '@asset-studio/motion';
@@ -109,7 +109,7 @@ export interface MotionEditorOptions {
 export interface MotionEditorHandle extends ViewportHandle {
   loadModel(source: string | ArrayBuffer, name?: string): Promise<void>;
   loadParahuman(presetId?: string, surfaceMode?: SurfaceMode): Promise<void>;
-  loadParahumanRecipe(recipe: ParahumanRecipeInput, label?: string): Promise<void>;
+  loadParahumanRecipe(recipe: ParahumanRecipeInput, label?: string, overlays?: RecipeOverlays): Promise<void>;
   setParahumanSurfaceMode(mode: SurfaceMode): void;
   loadProceduralMannequin(): void;
   importClips(source: string | ArrayBuffer, label?: string, onlyClipName?: string): Promise<number>;
@@ -1033,7 +1033,7 @@ export function mountMotionEditor(
     }
   }
 
-  async function loadParahumanRecipe(recipe: ParahumanRecipeInput, label?: string): Promise<void> {
+  async function loadParahumanRecipe(recipe: ParahumanRecipeInput, label?: string, overlays?: RecipeOverlays): Promise<void> {
     const title = label || recipe.preset || 'Parahuman Recipe';
     setStatus(`Loading textured Parahuman recipe "${title}"...`, true);
     try {
@@ -1056,11 +1056,14 @@ export function mountMotionEditor(
       if (recipe.headless !== undefined) parahumanHeadless = Boolean(recipe.headless);
 
       const built = await buildParahumanFromRecipe(recipe, {
+        packsUrl: parahumanPacksUrl,
+        overlays,
         surfaceMode: parahumanSurfaceMode,
         quality: recipe.quality ?? 'medium',
         headless: parahumanHeadless,
         wardrobeUrl: parahumanDataUrl ? `${parahumanDataUrl}/wardrobe` : undefined,
         garmentsUrl: parahumanDataUrl ? `${parahumanDataUrl}/garments` : undefined,
+        facesUrl: parahumanDataUrl ? `${parahumanDataUrl}/faces` : undefined,
       });
       const human = built.human;
 

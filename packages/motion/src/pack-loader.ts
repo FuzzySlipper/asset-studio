@@ -8,6 +8,7 @@ import { BoneAutoMapper } from './retarget/bone-automap/BoneAutoMapper.js';
 import { TargetBoneMappingType } from './retarget/bone-automap/TargetBoneMappingType.js';
 import { HumanChainConfig } from './retarget/human-retargeting/HumanChainConfig.js';
 import { HumanClipRetargeter } from './retarget/human-retargeting/HumanClipRetargeter.js';
+import { soleClearance } from './retarget/sole-clearance.js';
 import { garmentArmClearance } from './retarget/garment-clearance.js';
 import { Rig } from './retarget/human-retargeting/Rig.js';
 import { RetargetUtils } from './retarget/RetargetUtils.js';
@@ -504,11 +505,13 @@ export function retargetClipBetweenSkeletons(
       const dstWorking = RetargetUtils.clone_skeleton(targetSkeleton, options.targetRestTransforms ?? []);
       const srcRig = new Rig(srcWorking).fromConfig(srcCfg);
       const dstRig = new Rig(dstWorking).fromConfig(dstCfg);
+      const arms = garmentArmClearance(targetArmature, dstWorking, dstCfg);
+      const feet = soleClearance(targetArmature, dstWorking, dstCfg);
       const baked = HumanClipRetargeter.retarget(sourceClip, srcRig, dstRig, {
         fps: options.fps ?? 30,
         root_correction_x_degrees: options.rootCorrectionXDegrees ?? 0,
         clip_name: options.clipName ?? sourceClip.name,
-        adjustPose: garmentArmClearance(targetArmature, dstWorking, dstCfg),
+        adjustPose: arms && feet ? () => { arms(); feet(); } : arms ?? feet,
       });
       if (baked.tracks.length > 0) {
         return { clip: baked, mappingType, boneMapping, usedSwingTwist: true };

@@ -13,10 +13,14 @@ import {
   type RefViewInput,
   type RefViewKind,
 } from '@asset-studio/parahuman';
-import type { RasterImage } from '@asset-studio/parahuman/skin';
+import type { GnmFit, GnmFitRunner } from './parahuman-gnm';
+import { encodePng, type RasterImage } from '@asset-studio/parahuman/skin';
 
 export interface RefFitPanelState {
-  views: Partial<Record<RefViewKind, { name: string; image: RasterImage }>>;
+  status?: string;
+  slack: string;
+  facing: string;
+  views: Partial<Record<RefViewKind | 'face', { name: string; image: RasterImage }>>;
   clothed: boolean;
   lockGender: boolean;
   lockHeight: boolean;
@@ -31,6 +35,8 @@ export interface RefFitPanelState {
 
 export function createRefFitPanelState(): RefFitPanelState {
   return {
+    slack: 'tunic',
+    facing: 'left',
     views: {},
     clothed: true,
     lockGender: true,
@@ -77,11 +83,14 @@ async function decodeBlobToRaster(blob: Blob, maxEdge = 1024): Promise<RasterIma
 }
 
 export interface RenderRefFitPanelHooks {
+  fitGnm?: GnmFitRunner;
+  currentFit?: GnmFit;
+  isCurrent: () => boolean;
+  onGnmFit: (fit: GnmFit) => void;
   getBasis: () => BodyBasisId;
   getCurrentParams: () => HumanParams;
   referenceUrl?: string;
   onApplyPatch: (patch: Partial<HumanParams>) => void;
-  onStatus: (msg: string) => void;
   onRerender: () => void;
 }
 
@@ -90,6 +99,7 @@ export function renderRefFitPanel(
   state: RefFitPanelState,
   hooks: RenderRefFitPanelHooks,
 ): void {
+  const status = (message: string) => { state.status = message; };
   const wrap = document.createElement('div');
   wrap.style.cssText = 'display:flex;flex-direction:column;gap:10px;padding:6px 2px;font-size:12px;';
 
@@ -123,11 +133,12 @@ export function renderRefFitPanel(
   }
 
   // View pickers: Front, Side, Back
-  const slots: Array<{ kind: RefViewKind; label: string }> = [
+  const slots: Array<{ kind: RefViewKind | 'face'; label: string }> = [
     { kind: 'front', label: 'Front View' },
     { kind: 'side', label: 'Side Profile (opt)' },
     { kind: 'back', label: 'Back View (opt)' },
   ];
+  if (hooks.fitGnm) slots.push({ kind: 'face', label: 'GNM portrait' });
   for (const slot of slots) {
     const row = document.createElement('div');
     row.style.cssText =
@@ -145,6 +156,7 @@ export function renderRefFitPanel(
 
     const input = document.createElement('input');
     input.type = 'file';
+    input.dataset.view = slot.kind;
     input.accept = 'image/png,image/jpeg,image/webp';
     input.style.display = 'none';
     input.addEventListener('change', async () => {
@@ -198,7 +210,7 @@ export function renderRefFitPanel(
     l.appendChild(document.createTextNode(label));
     optBox.appendChild(l);
   };
-  addCheck('Clothed concept', state.clothed, (v) => { state.clothed = v; });
+  addCheck('Clothed concept', state.clothed, (v) => { state.clothed = v; hooks.onRerender(); });
   addCheck('Fit head / face', state.fitHead, (v) => { state.fitHead = v; });
   addCheck('Pin gender', state.lockGender, (v) => { state.lockGender = v; });
   addCheck('Pin height', state.lockHeight, (v) => { state.lockHeight = v; });
@@ -214,7 +226,7 @@ export function renderRefFitPanel(
   fitBtn.className = 'as-ed-btn active';
   fitBtn.style.flex = '1';
   fitBtn.disabled = !hasAnyView || state.busy;
-  fitBtn.textContent = state.busy ? 'Fitting sliders…' : 'Auto-Fit to Reference';
+  fitBtn.textContent = state.busy ? 'Fitting…' : 'Auto-Fit to Reference';
   fitBtn.addEventListener('click', () => {
     if (state.busy) return;
     const inputs: RefViewInput[] = [];
@@ -226,11 +238,12 @@ export function renderRefFitPanel(
 
     state.busy = true;
     state.error = null;
-    hooks.onStatus('Auto-fitting Parahuman sliders to reference…');
+    status('Auto-fitting Parahuman sliders to reference…');
     hooks.onRerender();
 
     // Yield one frame so the busy state paints before synchronous optimization runs (~0.6-1.2s)
     window.setTimeout(() => {
+      if (!hooks.isCurrent()) return;
       try {
         const curParams = hooks.getCurrentParams();
         state.prevParams = { ...curParams };
@@ -249,12 +262,12 @@ export function renderRefFitPanel(
         state.lastResult = res;
         state.lastDiag = renderFitDiagnostic(res, 384);
         hooks.onApplyPatch(res.deltaParams);
-        hooks.onStatus(
+        status(
           `Ref Fit (${res.basis}): IoU ${(res.overallIou * 100).toFixed(1)}% · mean ${res.meanGapMm.toFixed(1)} mm · <4mm ${res.within4mmPct.toFixed(0)}% (${res.elapsedMs} ms)`,
         );
       } catch (err) {
         state.error = err instanceof Error ? err.message : String(err);
-        hooks.onStatus(`Ref Fit failed: ${state.error}`);
+        status(`Ref Fit failed: ${state.error}`);
       } finally {
         state.busy = false;
         hooks.onRerender();
@@ -269,16 +282,105 @@ export function renderRefFitPanel(
     undoBtn.className = 'as-ed-btn';
     undoBtn.textContent = 'Undo Fit';
     undoBtn.addEventListener('click', () => {
-      if (!state.prevParams) return;
+      if (state.busy || !state.prevParams) return;
       hooks.onApplyPatch(state.prevParams);
       state.prevParams = null;
-      hooks.onStatus('Reverted Ref Fit changes');
+      status('Reverted Ref Fit changes');
       hooks.onRerender();
     });
     actRow.appendChild(undoBtn);
   }
   wrap.appendChild(actRow);
 
+  if (hooks.fitGnm) {
+    const run = hooks.fitGnm;
+    const section = document.createElement('section');
+    section.style.cssText = 'display:grid;gap:8px;border-top:1px solid #435266;padding-top:12px';
+    const title = document.createElement('strong');
+    title.textContent = 'GNM identity';
+    section.appendChild(title);
+    const note = document.createElement('div');
+    note.textContent = 'Use a standing front view. Add a side view for depth or a portrait for face detail. The fit replaces shape sliders and keeps the outfit and paint.';
+    section.appendChild(note);
+    const choice = (label: string, entries: string[], value: string, set: (v: string) => void) => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between';
+      row.textContent = label;
+      const input = document.createElement('select');
+      input.className = 'as-ed-select';
+      for (const name of entries) input.add(new Option(name, name));
+      input.value = value;
+      input.onchange = () => set(input.value);
+      row.appendChild(input);
+      section.appendChild(row);
+    };
+    if (state.clothed) choice('Clothing allowance', ['tight', 'tunic', 'skirt', 'cloak'], state.slack, v => { state.slack = v; });
+    if (state.views.side) choice('Profile faces', ['left', 'right'], state.facing, v => { state.facing = v; });
+    const button = document.createElement('button');
+    button.className = 'as-ed-btn active';
+    button.type = 'button';
+    button.dataset.act = 'gnm-fit';
+    button.textContent = state.busy ? 'Fitting…' : 'Fit GNM to concept';
+    button.disabled = state.busy || !state.views.front;
+    button.onclick = async () => {
+      if (!state.views.front || state.busy) return;
+      const params = hooks.getCurrentParams();
+      const request = new FormData();
+      const input = (key: string, image?: RasterImage) => {
+        if (image) request.append(key, new Blob([new Uint8Array(encodePng(image))], { type: 'image/png' }), key + '.png');
+      };
+      input('front', state.views.front.image);
+      input('side', state.views.side?.image);
+      if (state.fitHead) input('face', state.views.face?.image);
+      request.set('fit-head', String(state.fitHead));
+      request.set('garment-slack', state.clothed ? state.slack : 'tight');
+      request.set('side-facing', state.facing);
+      if (state.lockHeight) request.set('target-height', String(params['frame.height']));
+      if (state.lockGender && params['body.gender'] !== 0.5) request.set('gender', params['body.gender'] > 0.5 ? 'male' : 'female');
+      state.busy = true;
+      state.error = null;
+      status('Fitting the GNM body and preparing the character pack…');
+      hooks.onRerender();
+      try {
+        const fit = await run(request);
+        if (!hooks.isCurrent()) return;
+        state.prevParams = params;
+        state.lastResult = null;
+        state.lastDiag = null;
+        hooks.onGnmFit(fit);
+        status('Applied GNM identity. Use Undo Fit to revert or Save to keep it.');
+      } catch (err) {
+        if (!hooks.isCurrent()) return;
+        state.error = err instanceof Error ? err.message : String(err);
+        status('GNM fit failed. The current character is unchanged.');
+      } finally {
+        state.busy = false;
+        if (hooks.isCurrent()) hooks.onRerender();
+      }
+    };
+    section.appendChild(button);
+    const fit = hooks.currentFit;
+    if (fit) {
+      const info = document.createElement('div');
+      info.textContent = `${(fit.silhouetteIoU * 100).toFixed(1)}% silhouette overlap · ${fit.heightM.toFixed(2)} m · ${fit.headFit ? 'portrait fit' : 'body fit only'}`;
+      section.appendChild(info);
+      if (fit.diagnostic) {
+        const img = document.createElement('img');
+        img.alt = 'Green overlap, red reference only, blue fit only';
+        img.style.cssText = 'max-width:100%;margin:auto';
+        img.src = 'data:image/png;base64,' + fit.diagnostic;
+        section.appendChild(img);
+      }
+    }
+    wrap.appendChild(section);
+  }
+
+  if (state.status && !state.error) {
+    const message = document.createElement('div');
+    message.setAttribute('role', 'status');
+    message.textContent = state.status;
+    wrap.appendChild(message);
+  }
   if (state.error) {
     const errEl = document.createElement('div');
     errEl.style.cssText = 'color:#ff7b7b;background:rgba(255,80,80,0.1);padding:6px 8px;border-radius:5px;';

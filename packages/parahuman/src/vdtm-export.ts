@@ -15,7 +15,6 @@ import {
 } from 'three';
 import { exportGLB } from './export';
 import { getSkinnedVertex8 } from './kernel/builder';
-import { loadMpfbMesh } from './kernel/pack-reader';
 import {
   extractClothConstraints,
   type ClothConstraintsSpec,
@@ -1520,7 +1519,6 @@ export async function exportVdtmProfile(
   const doMittenHands = options.mittenHands ?? false;
 
   human.root.updateMatrixWorld(true);
-  const mpfbMesh = human.skeleton.mpfbRig ? loadMpfbMesh() : null;
 
   // Determine canonical grounding transform (pelvis X/Z centered at 0, lowest vertex at Y = 0)
   const tmp = new Vector3();
@@ -1567,8 +1565,10 @@ export async function exportVdtmProfile(
     const runtimeWeights = new Float32Array(count * 4);
     const mpfbRegion = new Int8Array(count).fill(-1);
 
-    const isMpfbSkin = obj.name === 'body.skin' && obj.userData.kernel === 'mpfb-morph-v1' && mpfbMesh;
-    const isFullResMpfb = Boolean(isMpfbSkin && mpfbMesh && count === mpfbMesh.renderVerts);
+    // Every kernel emits regions in render-vertex order, including UV splits
+    // and companion LODs. Logical vertex indices differ between these meshes.
+    const isSkin = obj.name === 'body.skin';
+    const regions = isSkin ? g.userData.mpfbRegions as Uint8Array | undefined : undefined;
 
     for (let i = 0; i < count; i++) {
       if (useSkin8 && obj instanceof SkinnedMesh) getSkinnedVertex8(obj, i, tmp);
@@ -1591,10 +1591,10 @@ export async function exportVdtmProfile(
         runtimeWeights[i * 4 + k] = collapsed.weights[k];
       }
 
-      if (isFullResMpfb && mpfbMesh) {
-        mpfbRegion[i] = mpfbMesh.regions[mpfbMesh.uvMap[i]];
-      } else if (isMpfbSkin) {
-        // Low/medium LOD fallback: infer region from collapsed runtime bone
+      if (regions && regions.length === count) {
+        mpfbRegion[i] = regions[i];
+      } else if (isSkin) {
+        // Legacy geometry without region metadata.
         const b0 = collapsed.ids[0];
         if (b0 === VDTM_RUNTIME_BONE_INDEX.head) mpfbRegion[i] = 1;
         else if (b0 === VDTM_RUNTIME_BONE_INDEX.foot_l) mpfbRegion[i] = 9;

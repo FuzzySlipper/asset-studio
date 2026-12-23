@@ -17,6 +17,8 @@ export type BodyBasisId = 'mpfb' | 'metahuman' | 'gnm' | (string & {});
  */
 export interface BodyTopology {
   readonly basisId: BodyBasisId;
+  /** Shared vertex and UV layout when a family has separate fitted basis ids. */
+  readonly layoutId?: BodyBasisId;
   readonly skinVerts: number;
   readonly renderVerts: number;
   readonly skinTri: Uint16Array | Uint32Array;

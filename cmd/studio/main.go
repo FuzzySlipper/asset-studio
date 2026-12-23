@@ -29,7 +29,8 @@ import (
 const version = "0.1.0-dev"
 
 // defaultRepoRoot is optionally baked in at install time via:
-//   go build -ldflags "-X main.defaultRepoRoot=/path/to/asset-studio" ./cmd/studio
+//
+//	go build -ldflags "-X main.defaultRepoRoot=/path/to/asset-studio" ./cmd/studio
 var defaultRepoRoot = ""
 
 func main() {
@@ -274,11 +275,11 @@ func runServe(args []string) error {
 		DevWebDir:        *devWeb,
 		ParahumanPacks:   pDir,
 		ParacritterPacks: pcDir,
-		PublicURL:      pub,
-		LocalAPIURL:    localAPI,
-		HubMode:        hubMode,
-		HubFile:        absHubFile,
-		HubConfig:      hubCfg,
+		PublicURL:        pub,
+		LocalAPIURL:      localAPI,
+		HubMode:          hubMode,
+		HubFile:          absHubFile,
+		HubConfig:        hubCfg,
 		OnRestart: func() {
 			select {
 			case restartCh <- struct{}{}:
@@ -564,6 +565,7 @@ func runParahuman(args []string) error {
 		recipeJSON := fs.String("recipe", "", "Optional parahuman.json recipe path (alias for --config-json)")
 		headless := fs.Bool("headless", false, "Hide head/neck skin & head attachments for first-person rigs")
 		onlyVisible := fs.Bool("only-visible", false, "Omit hidden meshes from exported GLB (auto-enabled by --headless)")
+		triangleBudget := fs.Int("triangle-budget", 0, "Target total dressed GLB triangles, e.g. 20000, 8000 or 3000 (defaults to four skin influences)")
 		maxWeights := fs.Int("max-weights", 0, "Optional max bone influences per vertex (e.g. 4 for JOINTS_0/WEIGHTS_0 only)")
 		outPath := fs.String("out", "", "Output .glb path")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -588,6 +590,9 @@ func runParahuman(args []string) error {
 		} else if *headless {
 			rpcParams["onlyVisible"] = true
 		}
+		if *triangleBudget > 0 {
+			rpcParams["triangleBudget"] = *triangleBudget
+		}
 		if *maxWeights > 0 {
 			rpcParams["maxWeights"] = *maxWeights
 		}
@@ -596,6 +601,11 @@ func runParahuman(args []string) error {
 			cfgFile = *configJSON
 		}
 		if cfgFile != "" {
+			assetDir, err := filepath.Abs(filepath.Dir(cfgFile))
+			if err != nil {
+				return err
+			}
+			rpcParams["assetDir"] = assetDir
 			raw, err := os.ReadFile(cfgFile)
 			if err != nil {
 				return fmt.Errorf("read recipe/config %s: %w", cfgFile, err)
@@ -603,6 +613,9 @@ func runParahuman(args []string) error {
 			var cfg map[string]any
 			if err := json.Unmarshal(raw, &cfg); err != nil {
 				return fmt.Errorf("parse recipe/config %s: %w", cfgFile, err)
+			}
+			if fit, ok := cfg["gnmFit"]; ok {
+				rpcParams["gnmFit"] = fit
 			}
 			if p, ok := cfg["preset"].(string); ok && p != "" && !visited["preset"] {
 				rpcParams["preset"] = p
@@ -744,6 +757,14 @@ func runParahuman(args []string) error {
 			var cfg map[string]any
 			if err := json.Unmarshal(raw, &cfg); err != nil {
 				return fmt.Errorf("parse recipe %s: %w", *recipeJSON, err)
+			}
+			assetDir, err := filepath.Abs(filepath.Dir(*recipeJSON))
+			if err != nil {
+				return err
+			}
+			rpcParams["assetDir"] = assetDir
+			if fit, ok := cfg["gnmFit"]; ok {
+				rpcParams["gnmFit"] = fit
 			}
 			if p, ok := cfg["preset"].(string); ok && p != "" {
 				rpcParams["preset"] = p

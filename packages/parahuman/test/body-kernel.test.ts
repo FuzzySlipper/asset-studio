@@ -3,6 +3,7 @@ import {
   createDefaultParams,
   createExternalBodyKernel,
   createHuman,
+  exportVdtmProfile,
   getBodyKernel,
   getSupportedParamsForBasis,
   hasBodyKernel,
@@ -352,6 +353,12 @@ describe('BodyKernel swappable base-body architecture', () => {
       expect(skinPos.count).toBe(pack.renderVerts);
       expect(skinPos.count).not.toBe(MPFB_SKIN_VERTS);
 
+      const proxy = await exportVdtmProfile(human, { cullCoveredSkin: false });
+      const skin = proxy.metadata.part_ranges.find(part => part.name === 'body.skin')!;
+      const labels = proxy.triGarmentIds.slice(skin.triStart, skin.triStart + skin.triCount);
+      // Only inspect the skin range. Hair and eyes have independent head labels.
+      expect(new Set(labels)).toEqual(new Set([0, 1, 2, 3]));
+
       // Height slider scales crown accurately
       const crown = human.getLandmarkWorld('crown');
       expect(crown.y).toBeGreaterThan(1.82);
@@ -630,7 +637,7 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(measureBustProj(0.90, 0.90)).toBeGreaterThan(0.060);
   }, 45_000);
 
-  it('loads Apache-2.0 GNM Body v4.0 .aspack, builds dressed posed human, and responds smoothly to sliders', () => {
+  it('loads Apache-2.0 GNM Body v4.0 .aspack, builds dressed posed human, and responds smoothly to sliders', async () => {
     const gnmKernel = initGnmPackFromDir();
     if (!gnmKernel) return;
     expect(gnmKernel.id).toBe('gnm');
@@ -653,7 +660,31 @@ describe('BodyKernel swappable base-body architecture', () => {
     });
     expect(human.basis).toBe('gnm');
     expect(human.rigProfile).toBe(MPFB_RIG_PROFILE);
-    expect((human.meshes['body.skin'].geometry.getIndex()?.count ?? 0) / 3).toBe(63496);
+    const original = human.meshes['body.skin'].geometry;
+    expect(original.index!.count / 3).toBeCloseTo(26756, -1);
+    const morph = gnmKernel.evaluateMorph(human.params);
+    const fitted = gnmKernel.fitSkeleton(morph, human.params);
+    for (const [quality, count] of [['low', 3140], ['high', 63496]] as const) {
+      const geo = gnmKernel.buildSkinGeometry(morph, fitted, human.params, quality);
+      expect(geo.index!.count / 3).toBeCloseTo(count, -1);
+      expect(geo.userData.mpfbRegions.length).toBe(geo.attributes.position.count);
+      expect(Object.keys(gnmKernel.attachExpressions(geo, morph))).toHaveLength(8);
+      geo.dispose();
+    }
+    const glb = await human.exportGLB({ triangleBudget: 8000 });
+    const length = new DataView(glb).getUint32(12, true);
+    const doc = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, length)));
+    let triangles = 0;
+    for (const mesh of doc.meshes) for (const primitive of mesh.primitives) {
+      triangles += doc.accessors[primitive.indices].count / 3;
+      expect(primitive.attributes.JOINTS_1).toBeUndefined();
+      if (primitive.targets) expect(primitive.targets.length).toBe(8);
+    }
+    expect(triangles).toBeGreaterThan(7500);
+    expect(triangles).toBeLessThan(8500);
+    expect(doc.skins[0].joints).toHaveLength(125);
+    expect(human.meshes['body.skin'].geometry).toBe(original);
+    expect(original.attributes.JOINTS_1).toBeDefined();
     const rig = human.skeleton.mpfbRig!;
     const defaults = createDefaultParams();
     const donor = mpfbBodyKernel.fitSkeleton(mpfbBodyKernel.evaluateMorph(defaults), defaults);

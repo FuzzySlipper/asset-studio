@@ -1,4 +1,5 @@
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { reduceDressedMesh } from './kernel/reduction';
 import { withPaint } from './texels/index';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
@@ -13,6 +14,8 @@ import {
 
 export interface GLBExportOptions {
   animations?: AnimationClip[];
+  /** Approximate total triangle target for a dressed GLB, retaining the live authoring mesh. */
+  triangleBudget?: number;
   /** Export only visible objects. Defaults to false so hidden helper meshes are omitted by name. */
   onlyVisible?: boolean;
   /** Embed materials and geometry as one binary GLB. */
@@ -100,10 +103,12 @@ export function quantizeSkinWeightsMax4(geom: BufferGeometry): BufferGeometry {
 }
 
 /** Browser- and Node-side GLB export for the current rig, pose and garments. */
-export function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promise<ArrayBuffer> {
+export async function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promise<ArrayBuffer> {
   const replacements = options.colorMaps;
+  const budget = options.triangleBudget;
+  if (replacements?.size || budget) root = clone(root);
+  if (budget) await reduceDressedMesh(root, budget);
   if (replacements?.size) {
-    root = clone(root);
     root.traverse((obj) => {
       const mesh = obj as Mesh;
       if (!mesh.isMesh) return;
@@ -112,7 +117,7 @@ export function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promi
         : withPaint(mesh.material, replacements);
     });
   }
-  const maxWeights = options.maxWeights;
+  const maxWeights = options.maxWeights ?? (budget ? 4 : undefined);
   const swapped: Array<{ mesh: SkinnedMesh; original: BufferGeometry; replacement: BufferGeometry }> = [];
   if (typeof maxWeights === 'number' && maxWeights > 0 && maxWeights <= 4) {
     root.traverse((obj) => {
@@ -155,7 +160,7 @@ export function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promi
       },
       {
         binary: options.binary ?? true,
-        onlyVisible: options.onlyVisible ?? false,
+        onlyVisible: options.onlyVisible ?? Boolean(budget),
         animations: options.animations ?? [],
       },
     );

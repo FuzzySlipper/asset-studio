@@ -15,6 +15,7 @@ import {
   BufferGeometry,
   type Vector3Tuple,
 } from 'three';
+import { applyReduction, GNM_TRIANGLES, planGnmBody, type ReductionPlan } from './reduction';
 import { DEFAULT_PARAMS, type HumanParams, type ParamId } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { BodyKernel, BodyKernelSkinMaps } from './body-kernel';
@@ -287,9 +288,16 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     pack.id,
   );
 
+  const gnm = pack.id === 'gnm' || pack.fittedIdentity === true;
+  const context = (params: HumanParams) => createExternalDeformContext(metrics, params, {
+    gnm,
+    hasNativeGender: Boolean(pack.macroGrid),
+    hasNativeFat: Boolean(pack.macroGrid),
+  });
+
   // Some editor defaults (e.g. chin fullness) are nonzero. On an imported
   // identity apply only the change from those defaults to mesh, rig and anchors.
-  const baseline = pack.fittedIdentity ? createExternalDeformContext(metrics, DEFAULT_PARAMS) : null;
+  const baseline = pack.fittedIdentity ? context(DEFAULT_PARAMS) : null;
   function deform(
     ctx: ExternalDeformContext, x: number, y: number, z: number, region: number, eye = false,
   ): Vector3Tuple {
@@ -301,6 +309,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
 
   const topology: BodyTopology = {
     basisId: pack.id,
+    layoutId: gnm ? 'gnm' : pack.id,
     skinVerts: pack.skinVerts,
     renderVerts: pack.renderVerts,
     skinTri: pack.skinTri,
@@ -308,10 +317,12 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     browVerts: pack.browVerts,
   };
 
-  // Exact deformation context & macro weights from the most recent `evaluateMorph` so `fitSkeleton`
-  // and multi-LOD `buildSkinGeometry` share bit-identical macro deltas, stature scale, & grounding.
-  let lastCtx: ExternalDeformContext | null = null;
-  let lastMacroW: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+  // Painting evaluates several alternate builds. Keep each rig and LOD tied to
+  // its own morph, even when a different build was evaluated in between.
+  const contexts = new WeakMap<MorphEvaluation, {
+    ctx: ExternalDeformContext;
+    macroW: ReturnType<typeof computeMacroWeights>;
+  }>();
 
   const LANDMARK_BONE_MAP: Record<string, string> = {
     pelvis: 'pelvis',
@@ -340,6 +351,9 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
   function computeMacroWeights(params: HumanParams): [number, number, number, number, number] {
     const g = clamp01(params['body.gender'] ?? 0.5);
     let f = clamp01(params['body.fat'] ?? 0.25);
+    // The stock grid's underweight scan moves the silhouette much faster
+    // than its overweight scan. Keep the editor default fixed on that grid.
+    if (gnm) f = 0.3 + (f - 0.3) * (f < 0.3 ? 0.4 : 0.65);
     const arch = params['body.archetype'];
     if (arch === 'stout-innkeeper') f = clamp01(f + 0.35);
     else if (arch === 'heroic-fae' || arch === 'heroic-dancer') f = clamp01(f - 0.15);
@@ -394,7 +408,6 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     const targetsApplied: TargetWeight[] = [];
     const hasNativeMacro = Boolean(pack.macroGrid);
     const macroW = hasNativeMacro ? computeMacroWeights(params) : ([0, 0, 0, 0, 0] as [number, number, number, number, number]);
-    lastMacroW = macroW;
 
     // 0. Native scanned 2x3 macro body grid (e.g. MetaHuman f/m x unw/nrw/ovw)
     if (pack.macroGrid) {
@@ -444,10 +457,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     }
 
     // 2. Universal anatomical parametric deformation across remaining detail & proportion sliders
-    const ctx = createExternalDeformContext(metrics, params, {
-      hasNativeGender: hasNativeMacro,
-      hasNativeFat: hasNativeMacro,
-    });
+    const ctx = context(params);
     let minY = Infinity;
     let maxY = -Infinity;
     for (let i = 0; i < pack.skinVerts; i++) {
@@ -460,7 +470,6 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     }
 
     finalizeDeformContext(ctx, minY, maxY);
-    lastCtx = ctx;
 
     const s = ctx.finalScale;
     for (let i = 0; i < pack.skinVerts; i++) {
@@ -521,7 +530,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       }
     }
 
-    const eyeSizeScale = clamp(params['head.eyeSize'] ?? 1, 0.80, 1.25);
+    const eyeSizeScale = clamp(ctx.params['head.eyeSize'] ?? 1, 0.65, 1.35);
     const eyeRadiusScale = ctx.finalScale * ctx.headScale * (1 + (eyeSizeScale - 1) * 0.35);
     const eyeL: EyePlacement = {
       center: xformLm(eyeLBase, 1, true),
@@ -561,7 +570,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     if (!landmarks.neck) landmarks.neck = neckLm;
 
     const bounds = measureSkinBounds(skinPositions, pack.skinVerts);
-    return {
+    const result: MorphEvaluation = {
       topology,
       skinPositions,
       skinNormals,
@@ -588,16 +597,13 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
         ],
       },
     };
+    contexts.set(result, { ctx, macroW });
+    return result;
   }
 
-  function fitSkeleton(_morph: MorphEvaluation, params: HumanParams): FittedMpfbSkeleton {
-    const ctx =
-      lastCtx ??
-      createExternalDeformContext(metrics, params, {
-        hasNativeGender: Boolean(pack.macroGrid),
-        hasNativeFat: Boolean(pack.macroGrid),
-      });
-    const macroW = pack.macroGrid ? lastMacroW : [0, 0, 0, 0, 0];
+  function fitSkeleton(morph: MorphEvaluation, params: HumanParams): FittedMpfbSkeleton {
+    const ctx = contexts.get(morph)?.ctx ?? context(params);
+    const macroW = contexts.get(morph)?.macroW ?? computeMacroWeights(params);
     const bones: FittedBone[] = pack.bones.map((b, idx) => {
       const m = b.world.slice();
       const [dx, dy, dz] = macroBoneDeltaAt(idx, macroW);
@@ -668,6 +674,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     return geom;
   }
 
+  const reductions = new Map<HumanQuality, ReductionPlan>();
   function buildSkinGeometry(
     morph: MorphEvaluation,
     fitted: FittedMpfbSkeleton,
@@ -677,15 +684,10 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     // Use companion Low (e.g. LOD2 9k tris) or High (e.g. LOD0 cinema 109k tris!) mesh when loaded
     const lod = quality !== 'medium' ? pack.lods?.[quality] : undefined;
     if (lod) {
-      const ctx =
-        lastCtx ??
-        createExternalDeformContext(metrics, params, {
-          hasNativeGender: Boolean(pack.macroGrid),
-          hasNativeFat: Boolean(pack.macroGrid),
-        });
+      const ctx = contexts.get(morph)?.ctx ?? context(params);
       const skinP = Float32Array.from(lod.basePositions);
       if (lod.macroGrid) {
-        applyMacroGridToPositions(skinP, lod.macroGrid, lastMacroW, lod.skinVerts);
+        applyMacroGridToPositions(skinP, lod.macroGrid, contexts.get(morph)?.macroW ?? computeMacroWeights(params), lod.skinVerts);
       }
       for (let i = 0; i < lod.skinVerts; i++) {
         const pre = deform(
@@ -725,7 +727,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       );
     }
 
-    return buildGeometryFromBuffers(
+    const full = buildGeometryFromBuffers(
       pack.renderVerts,
       Float32Array.from(morph.renderPositions),
       Float32Array.from(morph.renderNormals),
@@ -736,6 +738,15 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       fitted.skinIdx8,
       fitted.skinW8,
     );
+    if (!gnm || quality === 'high') return full;
+    let plan = reductions.get(quality);
+    if (!plan) {
+      const rest = evaluateMorph({ ...DEFAULT_PARAMS, 'frame.basis': pack.id });
+      plan = planGnmBody(rest, pack.uvMap, pack.uv, pack.tri, GNM_TRIANGLES[quality]);
+      if (!plan) return full;
+      reductions.set(quality, plan);
+    }
+    return applyReduction(full, plan);
   }
 
   function attachExpressions(skinGeom: BufferGeometry, morph: MorphEvaluation): Record<string, number> {
@@ -777,10 +788,12 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     description: pack.description ?? `External BodyKernel (${pack.skinVerts} verts, ${pack.bones.length} bones).`,
     capabilities: {
       supportedParams: 'all',
-      skinStrategy: pack.skinStrategy ?? 'solid-palette',
+      skinStrategy: gnm ? 'gnm-procedural' : pack.skinStrategy ?? 'solid-palette',
+      ...(gnm ? { bodyTriangles: GNM_TRIANGLES } : {}),
       rigProfile: pack.rigProfile ?? `parahuman-${pack.id}-v1`,
     },
     isReady: () => true,
+    skinLayout: () => ({ ...topology, base: pack.basePositions, uv: pack.uv, uvMap: pack.uvMap, tri: pack.tri }),
     evaluateMorph,
     fitSkeleton,
     buildLiveRig: (fitted, height) => buildLiveMpfbRig(fitted, height, pack.rigRules ?? null),

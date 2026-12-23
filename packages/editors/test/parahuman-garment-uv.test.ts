@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { BufferGeometry, Float32BufferAttribute } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Mesh } from 'three';
+import { createDefaultParams } from '@asset-studio/parahuman';
+import { garmentTargets } from '../src/parahuman-garments';
 import { applyGarmentUvLayout } from '../src/parahuman-garment-uv';
 
 const parka = { uvLayout: 'v1' as const, uvBounds: { vMin: 0.015, vMax: 0.3825 } };
@@ -68,4 +70,19 @@ describe('legacy garment paint alignment', () => {
     applyGarmentUvLayout(empty, parka);
     expect(empty.getAttribute('uv')).toBeUndefined();
   });
+});
+
+it('paints the active shirt and skirt without matching the robe substring in wardrobe attachments', () => {
+  const params = createDefaultParams();
+  params['outfit.top'] = 'shirt';
+  params['outfit.bottom'] = 'long-skirt';
+  const meshes = {
+    'garment.shirt': new Mesh(),
+    'garment.robe': new Mesh(),
+    'garment.skirt': new Mesh(),
+    'wardrobe.hair.braid': new Mesh(),
+    'wardrobe.boots.R': new Mesh(),
+  };
+  expect(garmentTargets({ params, meshes }, 'top')).toEqual([meshes['garment.shirt']]);
+  expect(garmentTargets({ params, meshes }, 'bottom')).toEqual([meshes['garment.skirt']]);
 });
