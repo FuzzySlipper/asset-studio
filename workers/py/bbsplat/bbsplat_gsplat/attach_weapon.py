@@ -122,6 +122,8 @@ def attach_weapon(
     pitch_deg: float = -4.0,
     yaw_deg: float = -20.0,
     roll_deg: float = 0.0,
+    grip_json: Path | None = None,
+    apply_finger_grip: bool = True,
     display_name: str = "",
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -146,24 +148,47 @@ def attach_weapon(
     W = _world_mats(j)
     skin = j["skins"][0]
     jnames = [j["nodes"][ji].get("name", "") for ji in skin["joints"]]
+    grip_doc = json.loads(grip_json.read_text()) if grip_json is not None else None
+    if grip_doc is not None and "handBone" in grip_doc:
+        hand = grip_doc["handBone"]
     hand_ji = jnames.index(hand)
+    hand_node_idx = skin["joints"][hand_ji]
     sfx = "_r" if hand.endswith("_r") else "_l"
-    mid_ji = jnames.index(f"middle_01{sfx}") if f"middle_01{sfx}" in jnames else hand_ji
-    hand_pos = W[skin["joints"][hand_ji]][:3, 3]
-    mid_pos = W[skin["joints"][mid_ji]][:3, 3]
 
-    u_hand = mid_pos - hand_pos
-    u_hand = u_hand / max(float(np.linalg.norm(u_hand)), 1e-6)
-    # Shift slightly inward toward palm hollow (medial -X for left hand, +X for right hand)
-    inward_x = 1.0 if sfx == "_r" else -1.0
-    grip_pos = hand_pos + u_hand * palm_offset_m + np.array([inward_x * palm_inward_m, 0.0, 0.0])
+    if grip_doc is not None and "handLocal" in grip_doc:
+        # Exact Studio `motion grip` solved socket in hand-bone local space!
+        hl = grip_doc["handLocal"]
+        qx, qy, qz, qw = [float(v) for v in hl["quaternion"]]
+        R_loc = np.array([
+            [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)],
+            [2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)],
+            [2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)],
+        ], dtype=np.float64)
+        t_loc = np.array([float(v) for v in hl["position"]], dtype=np.float64)
+        M_loc = np.eye(4, dtype=np.float64)
+        M_loc[:3, :3] = R_loc
+        M_loc[:3, 3] = t_loc
+        M_wpn_world = W[hand_node_idx] @ M_loc
+        R_wpn = M_wpn_world[:3, :3]
+        grip_pos = M_wpn_world[:3, 3]
+        grip_local = np.array([0.0, 0.0, grip_z], dtype=np.float64)
+    else:
+        mid_ji = jnames.index(f"middle_01{sfx}") if f"middle_01{sfx}" in jnames else hand_ji
+        hand_pos = W[hand_node_idx][:3, 3]
+        mid_pos = W[skin["joints"][mid_ji]][:3, 3]
 
-    # Canonical Rusty Dagger weapon frame: grip at (0,0,0), blade/head along -Z, edge/face along Y.
-    # Rotate 180° around Y (det = +1, preserves triangle winding!) to map weapon (-Z) -> forward (+Z),
-    # then apply user pitch/yaw/roll!
-    R_base = np.diag([-1.0, 1.0, -1.0])
-    R_wpn = _rot_xyz(pitch_deg, yaw_deg, roll_deg) @ R_base
-    grip_local = np.array([0.0, 0.0, grip_z], dtype=np.float64)
+        u_hand = mid_pos - hand_pos
+        u_hand = u_hand / max(float(np.linalg.norm(u_hand)), 1e-6)
+        # Shift slightly inward toward palm hollow (medial -X for left hand, +X for right hand)
+        inward_x = 1.0 if sfx == "_r" else -1.0
+        grip_pos = hand_pos + u_hand * palm_offset_m + np.array([inward_x * palm_inward_m, 0.0, 0.0])
+
+        # Canonical Rusty Dagger weapon frame: grip at (0,0,0), blade/head along -Z, edge/face along Y.
+        # Rotate 180° around Y (det = +1, preserves triangle winding!) to map weapon (-Z) -> forward (+Z),
+        # then apply user pitch/yaw/roll!
+        R_base = np.diag([-1.0, 1.0, -1.0])
+        R_wpn = _rot_xyz(pitch_deg, yaw_deg, roll_deg) @ R_base
+        grip_local = np.array([0.0, 0.0, grip_z], dtype=np.float64)
 
     wj, wb = _read_glb(weapon_glb)
     bb = bytearray(b)
@@ -257,6 +282,47 @@ def attach_weapon(
                 "material": w_mat_map[wpr["material"]],
             })
 
+    # If Studio `grip.json` includes solved fingerQuaternions, curl the weapon hand's 15
+    # finger bones tightly around the grip in rest pose AND every embedded animation clip!
+    if grip_doc is not None and apply_finger_grip and grip_doc.get("fingerQuaternions"):
+        fquats = grip_doc["fingerQuaternions"]
+        node_by_name = {nd.get("name", ""): ni for ni, nd in enumerate(j.get("nodes", []))}
+        applied = 0
+        for bname, q in fquats.items():
+            ni = node_by_name.get(bname)
+            if ni is None:
+                continue
+            qn = np.asarray(q, dtype=np.float32)
+            qn /= max(float(np.linalg.norm(qn)), 1e-8)
+            j["nodes"][ni]["rotation"] = [float(x) for x in qn]
+            applied += 1
+        # Inject/override constant finger curl tracks into every animation clip
+        for anim in j.get("animations", []):
+            # Determine clip duration from first sampler input
+            t_max = 1.0
+            if anim.get("samplers"):
+                t_arr = _read_acc(j, bytes(bb), anim["samplers"][0]["input"])
+                if len(t_arr) > 0:
+                    t_max = max(float(t_arr[-1]), 0.033)
+            in_acc = append_acc(np.array([0.0, t_max], dtype=np.float32), 5126, "SCALAR", minmax=True)
+            # Remove existing rotation channels on gripped finger bones
+            grip_nis = {node_by_name[bn] for bn in fquats if bn in node_by_name}
+            anim["channels"] = [
+                ch for ch in anim.get("channels", [])
+                if not (ch.get("target", {}).get("path") == "rotation" and ch.get("target", {}).get("node") in grip_nis)
+            ]
+            for bname, q in fquats.items():
+                ni = node_by_name.get(bname)
+                if ni is None:
+                    continue
+                qn = np.asarray(q, dtype=np.float32)
+                qn /= max(float(np.linalg.norm(qn)), 1e-8)
+                out_acc = append_acc(np.stack([qn, qn], axis=0), 5126, "VEC4")
+                si = len(anim["samplers"])
+                anim["samplers"].append({"input": in_acc, "interpolation": "LINEAR", "output": out_acc})
+                anim["channels"].append({"sampler": si, "target": {"node": ni, "path": "rotation"}})
+        print(f"Applied Studio grip fingerQuaternions to {applied} finger bones across rest + {len(j.get('animations', []))} clips")
+
     j["buffers"][0]["byteLength"] = len(bb)
     _write_glb(out_dir / f"{stem}_core.glb", j, bytes(bb))
     print(f"ATTACH_WEAPON_OK {out_man_path} ({(out_dir / f'{stem}_core.glb').stat().st_size / 1e6:.2f} MB)")
@@ -277,6 +343,8 @@ def main() -> None:
     ap.add_argument("--pitch", type=float, default=-4.0)
     ap.add_argument("--yaw", type=float, default=-20.0)
     ap.add_argument("--roll", type=float, default=0.0)
+    ap.add_argument("--grip-json", type=Path, default=None, help="Optional Studio `motion grip --out-grip` JSON (overrides manual offset/angles and curls fingers)")
+    ap.add_argument("--no-finger-grip", action="store_true", help="When using --grip-json, do not curl finger bones")
     ap.add_argument("--name", default="")
     args = ap.parse_args()
     attach_weapon(
@@ -292,6 +360,8 @@ def main() -> None:
         pitch_deg=args.pitch,
         yaw_deg=args.yaw,
         roll_deg=args.roll,
+        grip_json=args.grip_json,
+        apply_finger_grip=not args.no_finger_grip,
         display_name=args.name,
     )
 
