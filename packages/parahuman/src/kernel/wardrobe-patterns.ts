@@ -2182,6 +2182,7 @@ export function drapePatternOpenCoat(
   const sleeveInfo = spec.sleeve
     ? {
         half: chestHalf,
+        side: new Int8Array(mesh.n),
         armholeY: spec.armholeY,
         tip: topPts[topPts.length - 1][0],
         underY: topPts[topPts.length - 1][1] - spec.sleeve.width,
@@ -2297,6 +2298,7 @@ export function drapePatternOpenCoat(
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isCoat ? sleeveStart : 0,
     sleeveMinY: armholeY - 0.015,
+    sleeveSide: sleeveInfo?.side,
   });
   if (isCoat) {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
@@ -2325,6 +2327,7 @@ export function drapePatternOpenCoat(
     positions: packed.P,
     // A sleeveless vest must not follow the biceps up when the wearer waves.
     weightMode: isCoat ? 'all' : 'torso',
+    sleeveSide: packed.sleeveSide,
     normals,
     uvs: packed.U,
     uvsV1: packed.Uv1,

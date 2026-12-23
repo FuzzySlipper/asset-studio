@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   extractClothConstraints,
   garmentLayerOrder,
+  getSkinnedVertex8,
   weldPatternMesh,
 } from '@asset-studio/parahuman';
 import {
@@ -328,23 +329,23 @@ function extractTriangleIndices(geom: THREE.BufferGeometry): Uint32Array {
   return out;
 }
 
-/**
- * Evaluates current posed world-space vertex positions of a SkinnedMesh into `out`.
- */
-function sampleSkinnedWorldPositions(mesh: THREE.SkinnedMesh, out?: Float32Array): Float32Array {
+/** Use the same eight influences as the Parahuman skin shader for cloth contacts and anchors. */
+function clothVertex(mesh: THREE.SkinnedMesh, index: number): THREE.Vector3 {
+  const { attributes } = mesh.geometry;
+  if (attributes.JOINTS_1 && attributes.WEIGHTS_1) getSkinnedVertex8(mesh, index, _tmpV);
+  else mesh.getVertexPosition(index, _tmpV);
+  return _tmpV.applyMatrix4(mesh.matrixWorld);
+}
+
+/** Evaluates current posed world-space vertex positions of a SkinnedMesh into `out`. */
+export function sampleSkinnedWorldPositions(mesh: THREE.SkinnedMesh, out?: Float32Array): Float32Array {
   mesh.updateMatrixWorld(true);
   mesh.skeleton?.update();
   const posAttr = mesh.geometry.getAttribute('position');
   const count = posAttr.count;
   const buf = out && out.length >= count * 3 ? out : new Float32Array(count * 3);
-  const mw = mesh.matrixWorld;
   for (let i = 0; i < count; i++) {
-    _tmpV.fromBufferAttribute(posAttr, i);
-    mesh.applyBoneTransform(i, _tmpV);
-    _tmpV.applyMatrix4(mw);
-    buf[i * 3] = _tmpV.x;
-    buf[i * 3 + 1] = _tmpV.y;
-    buf[i * 3 + 2] = _tmpV.z;
+    clothVertex(mesh, i).toArray(buf, i * 3);
   }
   return buf;
 }
@@ -360,16 +361,9 @@ function sampleSkinnedSubset(
 ): void {
   mesh.updateMatrixWorld(true);
   mesh.skeleton?.update();
-  const posAttr = mesh.geometry.getAttribute('position');
-  const mw = mesh.matrixWorld;
   for (let k = 0; k < simIndices.length; k++) {
     const ri = simToRender[simIndices[k]];
-    _tmpV.fromBufferAttribute(posAttr, ri);
-    mesh.applyBoneTransform(ri, _tmpV);
-    _tmpV.applyMatrix4(mw);
-    out[k * 3] = _tmpV.x;
-    out[k * 3 + 1] = _tmpV.y;
-    out[k * 3 + 2] = _tmpV.z;
+    clothVertex(mesh, ri).toArray(out, k * 3);
   }
 }
 
@@ -1144,18 +1138,10 @@ export class MotionClothLab {
       const mesh = this.trimeshBody.sourceMesh;
       mesh.updateMatrixWorld(true);
       mesh.skeleton?.update();
-      const posAttr = mesh.geometry.getAttribute('position');
-      const mw = mesh.matrixWorld;
       const buf = this.trimeshBody.posBuf;
       const map = this.trimeshBody.simToRender;
       for (let s = 0; s < map.length; s++) {
-        const ri = map[s];
-        _tmpV.fromBufferAttribute(posAttr, ri);
-        mesh.applyBoneTransform(ri, _tmpV);
-        _tmpV.applyMatrix4(mw);
-        buf[s * 3] = _tmpV.x;
-        buf[s * 3 + 1] = _tmpV.y;
-        buf[s * 3 + 2] = _tmpV.z;
+        clothVertex(mesh, map[s]).toArray(buf, s * 3);
       }
       this.trimeshBody.collider.updateMeshPositions(buf);
     }

@@ -44,7 +44,7 @@ export class HumanClipRetargeter {
 
     // Bake the retargeted animation into keyframe tracks
     const retargeted_tracks: Array<QuaternionKeyframeTrack | VectorKeyframeTrack> =
-      retargeter.bake_animation_to_tracks(options.fps ?? 30)
+      retargeter.bake_animation_to_tracks(options.fps ?? 30, options.adjustPose)
 
     return new AnimationClip(
       options.clip_name ?? source_clip.name,

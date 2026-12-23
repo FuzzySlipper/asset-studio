@@ -135,6 +135,8 @@ export interface DrapedGarmentResult {
   beltBandY: [number, number] | null;
   /** Optional per-vertex leg side (+1 left leg, -1 right leg, 0 center/pelvis) for isolated leg skinning. */
   legSide?: Int8Array;
+  /** Sewing panel before posing (+1 left sleeve, -1 right sleeve, 0 bodice). */
+  sleeveSide?: Int8Array;
   /** Optional rigid bone binding (e.g. plate armor attached solidly to spine_03, upperarm_l, lowerarm_l, calf_l). */
   rigidBones?: Array<{ bone: string; weight: number }>;
   /** Optional weight transfer strategy hint for builder.ts. */
@@ -918,7 +920,7 @@ export function buildOpenFrontMesh(
  * of a packed garment mesh, pushing the folded flap cleanly outside the composite BodyField.
  */
 export function appendFoldedCollarAndLapels<
-  R extends { P: Float32Array; U: Float32Array; Uv1?: Float32Array; T: Uint32Array; panelSide: Int8Array; scale: number },
+  R extends { P: Float32Array; U: Float32Array; Uv1?: Float32Array; T: Uint32Array; panelSide: Int8Array; sleeveSide?: Int8Array; scale: number },
 >(
   packed: R,
   field: BodyField,
@@ -1229,7 +1231,12 @@ export function appendFoldedCollarAndLapels<
   outT.set(packed.T);
   outT.set(extraT, packed.T.length);
 
-  return { ...packed, P: outP, U: outU, ...(outUv1 ? { Uv1: outUv1 } : {}), T: outT, panelSide: outSide };
+  const result = { ...packed, P: outP, U: outU, ...(outUv1 ? { Uv1: outUv1 } : {}), T: outT, panelSide: outSide };
+  if (packed.sleeveSide) {
+    result.sleeveSide = new Int8Array(outSide.length);
+    result.sleeveSide.set(packed.sleeveSide);
+  }
+  return result;
 }
 
 // ── Body cross-sections for clean garment wrapping ───────────────────────────
@@ -1501,7 +1508,7 @@ export function placeTunic(
     field: BodyField;
     clear: number;
     ridgeZ: number;
-    sleeve: { half: number; armholeY: number; tip: number; underY: number; arms: Record<1 | -1, ArmAxis> } | null;
+    sleeve: { half: number; side?: Int8Array; armholeY: number; tip: number; underY: number; arms: Record<1 | -1, ArmAxis> } | null;
   },
 ): Float32Array {
   const { n, uv } = mesh;
@@ -1550,7 +1557,10 @@ export function placeTunic(
       const sl = Math.abs(x) - sv.half;
       const uy = sv.armholeY + (sv.underY - sv.armholeY) * Math.min(1, sl / Math.max(1e-6, sv.tip - sv.half));
       const ty = topY(x);
-      if (y > uy - 1e-9) {
+      // The cuff is cut perpendicular to the sloped shoulder, so the
+      // boundary can sit just below the interpolated underarm line.
+      if (y > uy - 1e-9 || mesh.kind[i] === 'underarm' || mesh.kind[i] === 'cuff') {
+        if (sv.side) sv.side[i] = x > 0 ? 1 : -1;
         const wS = Math.max(1e-6, ty - uy);
         const f = Math.max(0, Math.min(1, (ty - y) / wS));
         const ph = f * Math.PI;
@@ -2075,8 +2085,8 @@ export function packTwoPanelsV2(
   T: Uint32Array,
   uv: Float64Array,
   side: Int8Array,
-  opts?: { sleeveStart?: number; sleeveMinY?: number },
-): { P: Float32Array; T: Uint32Array; U: Float32Array; Uv1: Float32Array; panelSide: Int8Array; scale: number } {
+  opts?: { sleeveStart?: number; sleeveMinY?: number; sleeveSide?: Int8Array },
+): { P: Float32Array; T: Uint32Array; U: Float32Array; Uv1: Float32Array; panelSide: Int8Array; sleeveSide?: Int8Array; scale: number } {
   const n = x.length / 3;
   const nT = T.length / 3;
 
@@ -2249,7 +2259,11 @@ export function packTwoPanelsV2(
     }
   }
 
-  return { P, T: T2, U, Uv1, panelSide: vs, scale: 1 / S };
+  // A UV split duplicates a sewing vertex. Both copies must have the
+  // same donors even when one lands in the torso texture island.
+  const sides = opts?.sleeveSide;
+  const sleeveSide = sides && Int8Array.from(src, (i) => sides[i]);
+  return { P, T: T2, U, Uv1, panelSide: vs, sleeveSide, scale: 1 / S };
 }
 
 export function flatStrain95(x: Float32Array, T: Uint32Array, uv: Float64Array, n: number, skip?: Uint8Array | null): number {
@@ -2857,6 +2871,7 @@ export function drapePatternTunic(
   const sleeveInfo = spec.sleeve
     ? {
         half: chestHalf,
+        side: new Int8Array(mesh.n),
         armholeY: spec.armholeY,
         tip: topPts[topPts.length - 1][0],
         underY: topPts[topPts.length - 1][1] - spec.sleeve.width,
@@ -2889,12 +2904,7 @@ export function drapePatternTunic(
   applyFlatRest(cloth, mesh.uv, mesh.T, mesh.n);
   cloth.setIsoBend(mesh.uv, isRobe ? 0.012 : 0.015, 9.8);
   if (sleeveInfo) {
-    cloth.noBelt = new Uint8Array(mesh.n);
-    for (let i = 0; i < mesh.n; i++) {
-      if (Math.abs(mesh.uv[i * 2]) > sleeveInfo.half + 1e-6 && mesh.uv[i * 2 + 1] > spec.armholeY - 0.02) {
-        cloth.noBelt[i] = 1;
-      }
-    }
+    cloth.noBelt = Uint8Array.from(sleeveInfo.side, Math.abs);
   }
 
   const s0 = new Float32Array(cloth.L.length);
@@ -2991,6 +3001,7 @@ export function drapePatternTunic(
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isSleeveless ? 0 : sleeveStart,
     sleeveMinY: armholeY - 0.015,
+    sleeveSide: sleeveInfo?.side,
   });
   if (neckline === 'folded') {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
@@ -3015,6 +3026,7 @@ export function drapePatternTunic(
     name: `garment.${opts.style}`,
     kind: opts.style,
     positions: packed.P,
+    sleeveSide: packed.sleeveSide,
     normals,
     uvs: packed.U,
     uvsV1: packed.Uv1,

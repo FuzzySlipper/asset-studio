@@ -8,6 +8,7 @@ import { BoneAutoMapper } from './retarget/bone-automap/BoneAutoMapper.js';
 import { TargetBoneMappingType } from './retarget/bone-automap/TargetBoneMappingType.js';
 import { HumanChainConfig } from './retarget/human-retargeting/HumanChainConfig.js';
 import { HumanClipRetargeter } from './retarget/human-retargeting/HumanClipRetargeter.js';
+import { garmentArmClearance } from './retarget/garment-clearance.js';
 import { Rig } from './retarget/human-retargeting/Rig.js';
 import { RetargetUtils } from './retarget/RetargetUtils.js';
 import type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
@@ -400,7 +401,7 @@ export function retargetClipBetweenSkeletons(
   sourceClip: AnimationClip,
   _sourceArmature: Object3D,
   sourceSkeleton: Skeleton,
-  _targetArmature: Object3D,
+  targetArmature: Object3D,
   targetSkeleton: Skeleton,
   options: RetargetClipOptions = {},
 ): RetargetClipResult {
@@ -507,6 +508,7 @@ export function retargetClipBetweenSkeletons(
         fps: options.fps ?? 30,
         root_correction_x_degrees: options.rootCorrectionXDegrees ?? 0,
         clip_name: options.clipName ?? sourceClip.name,
+        adjustPose: garmentArmClearance(targetArmature, dstWorking, dstCfg),
       });
       if (baked.tracks.length > 0) {
         return { clip: baked, mappingType, boneMapping, usedSwingTwist: true };

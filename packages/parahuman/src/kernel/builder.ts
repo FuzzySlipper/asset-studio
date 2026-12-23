@@ -29,7 +29,7 @@ import { getBodyKernel, type BodyKernel } from './body-kernel';
 import { buildMpfbHair, buildSkullSampler, type HairMeshData, type SkullSampler } from './hair';
 import { buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
-import { transferGarmentWeights } from './garments';
+import { buildBodySurfaceIndex, transferGarmentWeights } from './garments';
 import type { DrapedGarmentResult, PatternBootStyle, PatternBottomStyle, PatternTunicStyle } from './pattern-garments';
 import {
   drapeFullWardrobe,
@@ -1201,20 +1201,36 @@ function buildDrapedGarmentMesh(
       }
       return new Uint32Array(out);
     };
-    const sourceTris = torsoOnly
-      ? getRegionTriangles(mesh, [0])
-      : upperBodyOnly
-        ? getPonchoUpperBodyTriangles()
-        : isShoulderArmor
-          ? getRegionTriangles(mesh, [0, garment.name.endsWith('.R') ? 4 : 3])
-          : isTop
-            ? getRegionTriangles(mesh, [0, 3, 4, 7, 8])
-            : mesh.skinTri;
+    const isSkirt = garment.kind === 'skirt' || garment.kind === 'kilt';
+    const sleeve = garment.sleeveSide;
+    let sourceTris = mesh.skinTri;
+    if (torsoOnly) sourceTris = getRegionTriangles(mesh, [0]);
+    else if (upperBodyOnly) sourceTris = getPonchoUpperBodyTriangles();
+    else if (isShoulderArmor) sourceTris = getRegionTriangles(mesh, [0, garment.name.endsWith('.R') ? 4 : 3]);
+    else if (isSkirt) sourceTris = getRegionTriangles(mesh, [0, 7, 8]);
+    else if (isTop || garment.kind === 'coat') sourceTris = getRegionTriangles(mesh, [0, 3, 4, 7, 8]);
+    // A loose cuff can lie closer to the ribs than to the elbow. Use the
+    // pattern's arm assignment, then smooth across the sewn armhole as usual.
+    const armSurface = (region: number) => {
+      if (!sleeve) return undefined;
+      const tris = getRegionTriangles(mesh, [region]);
+      return tris.length ? buildBodySurfaceIndex(morph.skinPositions, tris) : undefined;
+    };
+    const leftArm = armSurface(3), rightArm = armSurface(4);
     const transferred = transferGarmentWeights(
       { P: morph.skinPositions, T: sourceTris, idx: fitted.skinIdx8, w: fitted.skinW8, k: 8 },
       garment.positions,
       garment.indices,
-      { smoothRounds: upperBodyOnly ? 18 : torsoOnly ? 10 : 6 },
+      {
+        // Spread the transition between legs on a closed skirt. Trouser
+        // legs are transferred separately above and must stay independent.
+        smoothRounds: upperBodyOnly || isSkirt ? 18 : torsoOnly ? 10 : 6,
+        surfaceForVertex: sleeve && ((i) => {
+          if (sleeve[i] > 0) return leftArm;
+          if (sleeve[i] < 0) return rightArm;
+          return undefined;
+        }),
+      },
     );
     transferredIdx = transferred.idx;
     transferredW = transferred.w;

@@ -7,4 +7,6 @@ export interface HumanClipRetargetOptions {
   root_correction_x_degrees?: number
   // 30 fps for input animations is usually sufficient for now
   fps?: number
+  // Work on the detached target after retargeting, before recording each sample.
+  adjustPose?: () => void
 }

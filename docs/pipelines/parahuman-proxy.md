@@ -62,6 +62,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-22: Carry the signed sleeve assignment from flat placement through UV splits, collars and coats. Cuffs ignore belt cinching and take skinning donors from their own arm before seam smoothing. Closed skirts and kilts exclude hands and feet and blend the two leg regions more gradually. On the fitted Botanist, the largest added blouse edge length in Wave frame 40 fell from 132 mm to 65 mm.
 - 2026-12-22: Parahuman now aligns legacy garment paint on bind, independent of the optional canonical cut (#12151). On the reference MPFB2 build, 9 of 15 tunics had a vertical span error of at least 10%. Across three body shapes all 45 bindings reproduced the declared V range and preserved U.
 - 2026-12-22: GNM packs now use the shared Parahuman motion profile. Verified the default grid and six fitted identities, including neutral surface, 52 public controls, live refit, posed garments and 125-joint GLB export. Shirt patterns use the active mesh regions. Belted bodices catch the hem over a skirt and open coats adjust to the shirt shoulder seam (small areas can still show through).
 - 2026-12-22: Added the opt-in Texels panel and fitted GLB export (#12150). A four-angle check using a 512² colour grid on low-quality Wayfarer v2 tunics measured median torso and long-sleeve footprints of 2.60 and 2.55 px at 720p after fitting, up from 1.00 and 0.87 px. The short sleeves reached 2.35 px. Canonical UV layout and proxy output are unchanged.

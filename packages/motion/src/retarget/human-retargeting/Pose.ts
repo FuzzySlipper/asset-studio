@@ -59,36 +59,27 @@ export class Pose {
 
   fromSkeleton (skel: THREE.Skeleton): void {
     this.nameIdx.clear()
+    this.joints.length = 0
 
-    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    let j: Joint
+    // Skin indices are not a traversal order. On the Parahuman rig both
+    // clavicles and the neck precede their parent, spine_04.
+    const indices = new Map<THREE.Object3D, number>(skel.bones.map((bone, i) => [bone, i]))
     for (const [i, b] of skel.bones.entries()) {
-      // console.log( i, b );
-      // Create Joint
-      j = new Joint().fromBone(b)
+      const j = new Joint().fromBone(b)
       j.index = i
-
-      // Map Name to Index
+      if (b.parent) j.pindex = indices.get(b.parent) ?? -1
       this.nameIdx.set(j.name, j.index)
-
-      // Assign joint before parent-child linking so parent lookup never hits undefined
       this.joints[i] = j
-
-      // Link up parent-child relationshop
-      if (b.parent && 'isBone' in b.parent && b.parent.isBone) {
-        const name_index: number | undefined = this.nameIdx.get(b.parent.name)
-
-        if (name_index !== undefined) {
-          j.pindex = name_index
-          this.joints[j.pindex].children.push(j.index)
-        }
-      }
+    }
+    for (const j of this.joints) {
+      if (j.pindex !== -1) this.joints[j.pindex].children.push(j.index)
     }
 
     // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     // Get pose offset transform
 
-    const b: THREE.Bone | undefined = skel.bones[0]
+    const b = skel.bones[this.joints.findIndex(j => j.pindex === -1)]
+    this.poseOffset = new Transform()
     if (b !== undefined) {
       const v = new THREE.Vector3()
 
@@ -174,7 +165,7 @@ export class Pose {
 
   // #region COMPUTE
   updateWorld (): this {
-    for (const j of this.joints) {
+    const visit = (j: Joint): void => {
       if (j.pindex !== -1) {
         // Parent Exists
         j.world.fromMul(this.joints[j.pindex].world, j.local)
@@ -184,6 +175,10 @@ export class Pose {
           .fromMul(this.rootOffset, this.poseOffset)
           .mul(j.local)
       }
+      for (const child of j.children) visit(this.joints[child])
+    }
+    for (const j of this.joints) {
+      if (j.pindex === -1) visit(j)
     }
 
     return this

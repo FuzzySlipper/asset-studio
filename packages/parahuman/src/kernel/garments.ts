@@ -179,7 +179,13 @@ export function transferGarmentWeights(
   body: { P: Float32Array; T: Uint16Array | Uint32Array; idx: Uint16Array; w: Float32Array; k?: number },
   garmentPositions: Float32Array,
   garmentIndices?: Uint16Array | Uint32Array,
-  opts: { rigid?: boolean; smoothRounds?: number; surface?: BodySurfaceIndex } = {},
+  opts: {
+    rigid?: boolean;
+    smoothRounds?: number;
+    surface?: BodySurfaceIndex;
+    /** Restrict donors before seam welding and smoothing, e.g. to one arm for a sleeve. */
+    surfaceForVertex?: (vertex: number) => BodySurfaceIndex | undefined;
+  } = {},
 ): TransferredWeights {
   const S = opts.surface ?? buildBodySurfaceIndex(body.P, body.T);
   const n = garmentPositions.length / 3;
@@ -187,11 +193,12 @@ export function transferGarmentWeights(
   const maps: Array<Map<number, number>> = new Array(n);
 
   for (let i = 0; i < n; i++) {
-    const h = findNearestOnBody(S, garmentPositions[i * 3], garmentPositions[i * 3 + 1], garmentPositions[i * 3 + 2]);
+    const surface = opts.surfaceForVertex?.(i) ?? S;
+    const h = findNearestOnBody(surface, garmentPositions[i * 3], garmentPositions[i * 3 + 1], garmentPositions[i * 3 + 2]);
     const m = new Map<number, number>();
     if (h) {
       for (let c = 0; c < 3; c++) {
-        const v = body.T[h.t * 3 + c];
+        const v = surface.T[h.t * 3 + c];
         for (let k = 0; k < BK; k++) {
           const wt = body.w[v * BK + k] * h.bary[c];
           if (wt > 0) {

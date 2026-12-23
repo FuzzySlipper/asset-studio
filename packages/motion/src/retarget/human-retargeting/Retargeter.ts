@@ -150,7 +150,7 @@ export class Retargeter {
    * @param fps - Frames per second to sample at (default: 30)
    * @returns Array of keyframe tracks for the retargeted animation
    */
-  public bake_animation_to_tracks (fps: number = 30): Array<THREE.QuaternionKeyframeTrack | THREE.VectorKeyframeTrack> {
+  public bake_animation_to_tracks (fps: number = 30, adjustPose?: () => void): Array<THREE.QuaternionKeyframeTrack | THREE.VectorKeyframeTrack> {
     const tracks: Array<THREE.QuaternionKeyframeTrack | THREE.VectorKeyframeTrack> = []
     const duration = this.clip.duration
     const frame_time = 1 / fps
@@ -179,6 +179,7 @@ export class Retargeter {
       // as-is, so the final frame stays at t = duration instead of wrapping back to 0.
       this.action.time = time
       this.update(0)
+      adjustPose?.()
 
       // Capture transforms from all bones in the target skeleton
       this.tarRig.skel.bones.forEach((bone) => {
