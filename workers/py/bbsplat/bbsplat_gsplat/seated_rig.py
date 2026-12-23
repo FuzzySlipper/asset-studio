@@ -317,19 +317,30 @@ def compute_seated_weights(
     head_r = 1.0 - _smoothstep(head_r_in, head_r_out, r_xz)
     w_head = w_upper * head_y * head_r
 
-    # Rigid face/jaw/skull lock: when eye_centers are known, guarantee that the entire face,
-    # cheeks, jaw, beard, and cranium (from ~11 cm below the eyes up to the hat crown) move
-    # 100% rigidly with `Head` so lower-face/beard vertices NEVER drag or jiggle like jelly!
+    # Rigid face/jaw/beard/skull lock: when eye_centers are known, guarantee that the entire face,
+    # cheeks, jaw, hanging beard, and cranium move 100% rigidly with `Head` so lower-face/beard
+    # vertices NEVER split across Head/Torso or stay static behind head turns!
     eye_centers = layout.get("eye_centers")
     if eye_centers is not None:
         eye_mid = 0.5 * (np.asarray(eye_centers[0], dtype=np.float64) + np.asarray(eye_centers[1], dtype=np.float64))
-        # Rigid face/jaw/skull box around eye_mid, smoothly fading into the collar below y_eye - 0.115
-        y_face = _smoothstep(float(eye_mid[1]) - 0.135, float(eye_mid[1]) - 0.085, pts[:, 1].astype(np.float64))
-        d_eye_xz = np.hypot(pts[:, 0].astype(np.float64) - float(eye_mid[0]), pts[:, 2].astype(np.float64) - float(eye_mid[2]))
+        u_eye_f, u_up_f, u_fwd_f = _eye_pair_frame(eye_centers[0], eye_centers[1])
+        pts64_f = pts.astype(np.float64)
+        rel_f = pts64_f - eye_mid[None, :]
+        lat_f = np.abs(rel_f @ u_eye_f)
+        fwd_f = rel_f @ u_fwd_f
+        # Full cranium/cheeks/upper-jaw lock around eye_mid
+        y_face = _smoothstep(float(eye_mid[1]) - 0.135, float(eye_mid[1]) - 0.085, pts64_f[:, 1])
+        d_eye_xz = np.hypot(pts64_f[:, 0] - float(eye_mid[0]), pts64_f[:, 2] - float(eye_mid[2]))
         r_face = 1.0 - _smoothstep(0.18, 0.28, d_eye_xz)
+        # Forward chin & hanging beard lock: extends further down in front of the neck/collar
+        # (from eye_mid.y - 0.185 .. -0.155) without grabbing back-of-neck or wide shoulder fur.
+        y_beard = _smoothstep(float(eye_mid[1]) - 0.185, float(eye_mid[1]) - 0.155, pts64_f[:, 1])
+        lat_beard = 1.0 - _smoothstep(0.085, 0.125, lat_f)
+        fwd_beard = _smoothstep(-0.075, -0.025, fwd_f)
+        w_beard = y_beard * lat_beard * fwd_beard
         # Also keep wide hat brims / hair above eyes rigid with Head
-        y_hat = _smoothstep(float(eye_mid[1]) + 0.015, float(eye_mid[1]) + 0.055, pts[:, 1].astype(np.float64))
-        w_head = np.maximum(w_head, np.maximum(y_face * r_face, y_hat))
+        y_hat = _smoothstep(float(eye_mid[1]) + 0.015, float(eye_mid[1]) + 0.055, pts64_f[:, 1])
+        w_head = np.maximum(w_head, np.maximum(np.maximum(y_face * r_face, w_beard), y_hat))
         w_upper = np.maximum(w_upper, w_head)
 
     w_torso = np.clip(w_upper - w_head, 0.0, 1.0)

@@ -202,19 +202,19 @@ def _curl_native_hand_into_fist(
 
         # 1. Four-finger MCP bend around knuckle line passing through p_mid - 0.004*u_f
         p_mcp = hp + a_mcp * u_f
-        ang1 = np.radians(78.0) * sm(a_mcp - 0.012, a_mcp + 0.014, a) * w_four
+        ang1 = np.radians(84.0) * sm(a_mcp - 0.012, a_mcp + 0.014, a) * w_four
         vh = p_mcp[None, :] + _rodrigues_batch(vh - p_mcp[None, :], curl_axis, ang1)
         nh = _rodrigues_batch(nh, curl_axis, ang1)
 
         # 2. Four-finger PIP bend around rotated mid-finger line
-        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(78.0)]))[0]
-        ang2 = np.radians(82.0) * sm(a_pip - 0.010, a_pip + 0.014, a) * w_four
+        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(84.0)]))[0]
+        ang2 = np.radians(88.0) * sm(a_pip - 0.010, a_pip + 0.014, a) * w_four
         vh = p_pip_rot[None, :] + _rodrigues_batch(vh - p_pip_rot[None, :], curl_axis, ang2)
         nh = _rodrigues_batch(nh, curl_axis, ang2)
 
         # 3. Four-finger DIP tip tuck so fingertips seat snugly against palm
-        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(160.0)]))[0]
-        ang3 = np.radians(38.0) * sm(a_dip - 0.008, a_dip + 0.014, a) * w_four
+        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(172.0)]))[0]
+        ang3 = np.radians(44.0) * sm(a_dip - 0.008, a_dip + 0.014, a) * w_four
         vh = p_dip_rot[None, :] + _rodrigues_batch(vh - p_dip_rot[None, :], curl_axis, ang3)
         nh = _rodrigues_batch(nh, curl_axis, ang3)
 
@@ -224,9 +224,26 @@ def _curl_native_hand_into_fist(
         # Rotate thumb around an axis tilted between u_f and -u_k so it swings inward (+u_p) and across (-u_k)
         th_axis = -0.75 * u_f + 0.55 * u_k - 0.35 * u_p
         th_axis /= max(float(np.linalg.norm(th_axis)), 1e-6)
-        ang_th = np.radians(52.0) * sm(0.005, 0.032, th_dist) * w_thumb
+        ang_th = np.radians(58.0) * sm(0.005, 0.032, th_dist) * w_thumb
         vh = th_pivot[None, :] + _rodrigues_batch(vh - th_pivot[None, :], th_axis, ang_th)
         nh = _rodrigues_batch(nh, th_axis, ang_th)
+
+        # Compute exact hollow center of the clenched fist & push any inner finger verts cleanly
+        # outside the grip cylinder (r >= 15.5 mm) so skin wraps tight without slicing the shaft!
+        grip_center = hp + (a_mcp + 0.018) * u_f + 0.028 * u_p
+        d_gc = vh - grip_center[None, :]
+        proj_k = d_gc @ u_k
+        rad_v = d_gc - proj_k[:, None] * u_k[None, :]
+        rad_len = np.linalg.norm(rad_v, axis=1)
+        r_min = 0.0155
+        inside = (rad_len < r_min) & (np.abs(proj_k) < 0.065) & (a > a_mcp - 0.010)
+        if np.any(inside):
+            r_dir = rad_v[inside] / np.maximum(rad_len[inside, None], 1e-6)
+            # Fall back to palm-outward (-u_p) if nearly collinear with shaft centerline
+            tiny = rad_len[inside] < 1e-4
+            if np.any(tiny):
+                r_dir[tiny] = -u_p[None, :]
+            vh[inside] = grip_center[None, :] + proj_k[inside, None] * u_k[None, :] + r_dir * r_min
 
         nh /= np.maximum(np.linalg.norm(nh, axis=1, keepdims=True), 1e-9)
         V[idx_h] = vh
@@ -243,9 +260,9 @@ def _curl_native_hand_into_fist(
                 acc["min"] = [float(x) for x in arr.min(axis=0)]
                 acc["max"] = [float(x) for x in arr.max(axis=0)]
         print(f"Curled {len(idx_h)} native painted vertices on {hand} into clenched grip fist")
+    else:
+        grip_center = hp + (float((p_mid - hp) @ u_f) + 0.015) * u_f + 0.025 * u_p
 
-    # Compute exact hollow center of the clenched fist & forward shaft direction (+u_k)
-    grip_center = hp + (float((p_mid - hp) @ u_f) + 0.015) * u_f + 0.025 * u_p
     return grip_center, u_k
 
 
