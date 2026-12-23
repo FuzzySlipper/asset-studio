@@ -500,10 +500,11 @@ def pack_bbsplat_to_engine_glb(
     with Image.open(atlas_path) as im:
         atlas_w, atlas_h = im.size
 
-    # Locate primary mesh & base primitive
+    # Locate primary mesh & mark all triangle primitives (body + any bundled weapon/prop meshes)
     mesh = gltf["meshes"][0]
     base_prim = mesh["primitives"][0]
-    base_prim.setdefault("extras", {})["splatBaseMesh"] = True
+    for prim in mesh["primitives"]:
+        prim.setdefault("extras", {})["splatBaseMesh"] = True
 
     # Ensure base mesh material is double-sided, non-metallic matte paint for Engine lighting
     for mat in gltf.get("materials", []):
