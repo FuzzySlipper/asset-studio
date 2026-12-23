@@ -86,6 +86,64 @@ describe('retargetFirstPersonArms', () => {
     expect(target.skeleton.getBoneByName('index_02_r')!.quaternion.y).toBeCloseTo(0.6);
   });
 
+  it('releases and regrips the support hand only on the selected clip while preserving the weapon path', () => {
+    const source = arms(1, 1, 1, new Quaternion());
+    const target = arms(1, 1, 1, new Quaternion());
+    const clips = ['Idle','Reload'].map(name => new AnimationClip(name, 2, [
+      new VectorKeyframeTrack('upperarm_r.position', [0, 1, 2],
+        [-0.18, 0, 0, -0.16, 0.02, 0, -0.18, 0, 0]),
+    ]));
+    const result = retargetFirstPersonArms(source.root, source.skeleton, clips, target.skeleton, {
+      sourceForward: '+Z', targetEye: [0, 0, 0], fps: 60,
+      weapon: {
+        sourceSocket: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+        grip: {
+          schema: 'asset-studio.grip/1', side: 'R', handBone: 'hand_r', recipe: 'longarm',
+          handLocal: { position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
+          palmFrame: { gripOffset: [0,0,0], gripRotationDeg: [0,0,0], offHandSocket: [0,0,0], tipOffset: [0,0,0] },
+          controls: {}, fit: { score: 100, touchingCount: 5, missedFingers: [], maxPenetrationMm: 0, repairsTried: 0 },
+          fingerQuaternions: {},
+          support: {
+            side: 'L', maxPenetrationMm: 0,
+            handLocal: { position: [-0.76, 0, 0], quaternion: [0, 0, 0, 1] },
+            fingerQuaternions: { index_02_l: [0,0.6,0,0.8], thumb_01_l: [0.6,0,0,0.8] },
+          },
+        },
+        supportRelease: {
+          clip: 'Reload', start: 0.3, end: 1.7,
+          forend: { center: [0,0,0], surfacePoint: [0,0,-0.03], normal: [0,0,-1],
+            axis: [0,1,0], mode: 'cradle', halfHeightM: 0.03, halfWidthM: 0.025 },
+        },
+      },
+    });
+    const mixer = new AnimationMixer(target.root);
+    const { skeleton } = target;
+    const sample = (time: number) => {
+      mixer.setTime(time);
+      target.root.updateMatrixWorld(true);
+      const right = world(skeleton, 'hand_r');
+      const left = world(skeleton, 'hand_l');
+      return { right, offset: left.clone().sub(right), forearm: left.distanceTo(world(skeleton, 'lowerarm_l')),
+        curl: skeleton.getBoneByName('index_02_l')!.quaternion.y,
+        thumb: skeleton.getBoneByName('thumb_01_l')!.quaternion.clone() };
+    };
+    mixer.clipAction(result.clips[0]).play();
+    const idle = sample(1);
+    mixer.stopAllAction();
+    mixer.clipAction(result.clips[1]).play();
+    const start = sample(0.3), free = sample(1), end = sample(1.7);
+    expect(idle.curl).toBeCloseTo(0.6);
+    expect(free.curl).toBeLessThan(0.25);
+    expect(free.thumb.angleTo(idle.thumb)).toBeGreaterThan(0.3);
+    expect(free.offset.distanceTo(idle.offset)).toBeGreaterThan(0.1);
+    expect(free.right.distanceTo(idle.right)).toBeLessThan(0.0001);
+    expect(free.forearm).toBeCloseTo(idle.forearm, 5);
+    for (const seated of [start, end]) {
+      expect(seated.offset.distanceTo(idle.offset)).toBeLessThan(0.0001);
+      expect(seated.curl).toBeCloseTo(idle.curl, 4);
+    }
+  });
+
   it('keeps knuckles, hand frames, finger and forearm directions in the view whatever the proportions and joint axes', async () => {
     const source = arms(-1, 1, 1.2, new Quaternion().setFromAxisAngle(new Vector3(1, 2, 3).normalize(), 1.1));
     const target = arms(1, 1.25, 0.8, new Quaternion());

@@ -4,6 +4,7 @@
  */
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import type { DetectedWeaponHandle, HandRigData } from './grip-solver.js';
+import { GRIP_MIN_WRAP_DEG } from './grip-wrap.js';
 import { gripDistance } from './grip-distance.js';
 
 const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
@@ -59,6 +60,8 @@ interface SurfaceOptions {
   support?: boolean;
   lockWrist?: boolean;
   indexOnly?: boolean;
+  /** Extra fit pass only when a finger touches without wrapping or misses the trigger pad target. */
+  repair?: 'wrap' | 'trigger';
 }
 
 export function refineGripSurface(
@@ -86,6 +89,7 @@ export function refineGripSurface(
   const forward = hand.palmZ.clone().transformDirection(initial).projectOnPlane(axis).normalize();
   const reach = forward.clone().addScaledVector(outward, -forward.dot(outward)).normalize();
   const base = new Vector3();
+  const radial = axis.clone().multiplyScalar(knuckle(4).sub(knuckle(13)).dot(axis) > 0 ? 1 : -1);
   if (triggerMm) {
     const aim = new Vector3(...(handle.aimAxis ?? handle.forwardAxis)).normalize();
     const up = new Vector3(...(handle.aimUp ?? handle.axis)).projectOnPlane(aim).normalize();
@@ -114,7 +118,6 @@ export function refineGripSurface(
     guides.set(2, behind.clone().addScaledVector(side, radius * 0.7).addScaledVector(up, 2.4 * width).addScaledVector(aim, -width));
     guides.set(3, behind.clone().addScaledVector(side, -radius * 0.25).addScaledVector(up, 2.8 * width));
   } else {
-    const radial = axis.clone().multiplyScalar(knuckle(4).sub(knuckle(13)).dot(axis) > 0 ? 1 : -1);
     for (let f = 0; f < 4; f++) {
       const k = 4 + f * 3;
       const row = station.clone().addScaledVector(radial, (1.5 - f) * width);
@@ -159,8 +162,20 @@ export function refineGripSurface(
   const nearest: number[] = [];
   const pressed = new Vector3();
   const delta = new Vector3();
-  const scale = [triggerMm || support ? 0.15 : 0.35, triggerMm || support ? 0.45 : 1.1,
-    ...bones.map(b => [0.46,0.55,0.9][b.seg] * (b.finger === 'thumb' || (triggerMm && b.finger === 'index') ? 0.42 : 1))];
+  const wrap = opts.repair === 'wrap';
+  const scale = [triggerMm || support ? 0.15 : 0.35, triggerMm || support ? 0.45 : wrap ? 0.5 : 1.1,
+    ...bones.map(b => [0.46,0.55,0.9][b.seg] *
+      (b.finger === 'thumb' || (triggerMm && b.finger === 'index') ? 0.42 : wrap ? 0.5 : 1))];
+  // A fingertip can touch a thick hilt while barely hooking around it.
+  // Use the same palm-relative angular convention as measureGripClosure.
+  const wrapAngle = (GRIP_MIN_WRAP_DEG + 21) * Math.PI / 180;
+  const boundary = hand.palmIn.clone().multiplyScalar(-Math.sin(wrapAngle))
+    .addScaledVector(hand.palmZ, -Math.cos(wrapAngle));
+  const edge = new Vector3();
+  // Include the index only for full wraps. The other fingers form a row
+  // along the grip even when their nearest surface is the trigger guard.
+  const rowJoints = wrap ? [5, 6, 8, 9, 11, 12] : [8, 9, 11, 12];
+  const spacingAxis = wrap ? radial : axis;
   let collision = 0, guide = 0;
   function loss(x: number[], grad: number[]) {
     let energy = 0;
@@ -226,13 +241,41 @@ export function refineGripSurface(
       pressed.setScalar(0);
       for (const id of pads[6]) pressed.add(samples[id].point);
       pressed.divideScalar(pads[6].length).sub(triggerMm);
-      energy += 2 * pressed.lengthSq();
-      for (const id of pads[6]) samples[id].normal.addScaledVector(pressed, 4 / pads[6].length);
+      // Tighten only a missed pad. The rest of the hand is still free
+      // to move around the guard during this pass.
+      const weight = opts.repair === 'trigger' ? 90 : 4;
+      energy += 0.5 * weight * pressed.lengthSq();
+      for (const id of pads[6]) samples[id].normal.addScaledVector(pressed, weight / pads[6].length);
+    } else if (wrap) {
+      edge.copy(boundary).applyQuaternion(rot[0]);
+      for (const k of [6, 9, 12, 15]) {
+        delta.setScalar(0);
+        for (const id of groups[k]) delta.add(samples[id].point);
+        delta.divideScalar(groups[k].length).sub(station).projectOnPlane(axis);
+        const shortfall = Math.max(0, edge.dot(delta));
+        if (!shortfall) continue;
+        const penalty = 6 * shortfall;
+        energy += 0.5 * penalty * shortfall;
+        // The plane turns with the palm. Its derivative cancels the part
+        // of the fingertip torque that only spins the entire hand.
+        torque[0].addScaledVector(tmp.crossVectors(edge, delta), penalty);
+        tmp.copy(edge).projectOnPlane(axis);
+        for (const id of groups[k]) samples[id].normal.addScaledVector(tmp, penalty / groups[k].length);
+      }
     }
     for (const [k, target] of guides) {
       delta.subVectors(pos[k], target);
       energy += 0.5 * guide * delta.lengthSq();
       force[k].addScaledVector(delta, guide);
+    }
+    if (opts.repair) {
+      for (const k of rowJoints) {
+        delta.subVectors(pos[k], pos[k + 3]).addScaledVector(spacingAxis, -width);
+        const stiffness = 0.6;
+        energy += 0.5 * stiffness * delta.lengthSq();
+        force[k].addScaledVector(delta, stiffness);
+        force[k + 3].addScaledVector(delta, -stiffness);
+      }
     }
     for (const [a,b] of [[4,7],[7,10],[10,13],[1,4],[1,7]]) {
       for (let j = a+1; j <= a+2; j++) for (let k = b+1; k <= b+2; k++) {
@@ -281,7 +324,9 @@ export function refineGripSurface(
   }
 
   let x = Array(51).fill(0);
-  const stages = opts.indexOnly ? [[0.25,0,18],[8,0,32]] : [[0.02,2,55],[0.6,0.6,55],[8,0.08,70]];
+  const stages = opts.indexOnly ? [[0.25,0,18],[8,0,32]]
+    : opts.repair ? [[0.02,2,55],[0.6,0.6,55],[12,0.05,100],[25,0.02,60]]
+    : [[0.02,2,55],[0.6,0.6,55],[8,0.08,70]];
   for (const [weight, attraction, iterations] of stages) {
     collision = weight;
     guide = attraction;

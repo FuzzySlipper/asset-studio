@@ -1090,6 +1090,17 @@ export async function handleMotion(
         const referenceClip = refName ? loaded.animations.find(c => c.name === refName) : undefined;
         if (refName && !referenceClip) throw new Error('Cannot measure grip motion from missing clip ' + refName);
         weapon = { sourceSocket: rig.socket, grip, referenceClip };
+        if (params.supportRelease) {
+          const release = params.supportRelease as { clip: string; start: number; end: number };
+          const clip = chosen.find(c => c.name === release.clip);
+          const forend = parseSocketDocument(rig)?.offHandGrip;
+          // Avoid delivering a locked reload or cutting the return to contact off mid-motion.
+          if (!grip.support || !forend) throw new Error('Support release needs a fitted hand and an authored parts.offHand.');
+          if (!clip || release.end > clip.duration + 1e-5) {
+            throw new Error('Support release must fit inside a selected clip. Check the name and end time.');
+          }
+          weapon.supportRelease = { ...release, forend };
+        }
         const trigger = rig.movingParts?.trigger;
         const fire = prop.animations.find(c => /^fire$/i.test(c.name));
         const track = fire?.tracks.find(t => t.name === trigger?.node + '.quaternion');

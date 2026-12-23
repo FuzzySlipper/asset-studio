@@ -79,7 +79,7 @@ func runMotion(args []string) error {
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
            [--no-replant-feet] [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
            [--first-person --target-eye x,y,z [--source-eye 0,0,0] [--source-forward +Z|-Z] [--tolerance 0.05]]
-           [--weapon-glb item.glb --weapon-rig source.json [--out-weapon-rig fitted.json] [--grip-reference clip]]
+           [--weapon-glb item.glb --weapon-rig source.json [--out-weapon-rig fitted.json] [--grip-reference clip] [--support-release clip,start,end]]
       Retarget clips from humanoid (UAL, Mixamo, MPFB2) or creature (Mesh2Motion fox/horse/dragon, creature-v1) GLBs onto a clean runtime skeleton pack with synthesized skins[0] and audit the result.
   creature-describe [--backend procedural-animals|declarative-gait] [--family quad-v1|avian-v1|...] [--json]
       List registered Paracritter clip authoring backends, supported creature-v1 families, species presets, and action vocabularies.
@@ -1223,6 +1223,7 @@ func runMotion(args []string) error {
 			"--weapon-rig": true, "-weapon-rig": true,
 			"--out-weapon-rig": true, "-out-weapon-rig": true,
 			"--grip-reference": true, "-grip-reference": true,
+			"--support-release": true, "-support-release": true,
 			"--tolerance": true, "-tolerance": true,
 			"--fps": true, "-fps": true,
 		}
@@ -1231,6 +1232,7 @@ func runMotion(args []string) error {
 		weapon := fs.String("weapon-glb", "", "Fit this weapon to the target arms for the selected first-person clips")
 		sourceRig := fs.String("weapon-rig", "", "Weapon-rig sidecar used on the source arms")
 		fittedRig := fs.String("out-weapon-rig", "", "Target weapon rig (default beside the output GLB with .fitted.weapon-rig.json)")
+		release := fs.String("support-release", "", "Author an off-hand release and regrip on a named clip (clip,start,end in seconds)")
 		ready := fs.String("grip-reference", "", "Source ready clip for finger deltas and releases (default selected Idle or first selected clip)")
 		firstPerson := fs.Bool("first-person", false, "First-person arms: keep each hand, finger and forearm where the camera sees it, and let the elbow and shoulder move")
 		sourceForward := fs.String("source-forward", "-Z", "Source camera forward axis (-Z or +Z for Parahuman exports)")
@@ -1282,7 +1284,7 @@ func runMotion(args []string) error {
 			"keepDigitsNeutral": *keepDigitsNeutral,
 			"fps":               *fps,
 		}
-		if *weapon != "" || *sourceRig != "" || *fittedRig != "" || *ready != "" {
+		if *weapon != "" || *sourceRig != "" || *fittedRig != "" || *ready != "" || *release != "" {
 			// Otherwise we would silently ship an ordinary arms transfer with a stale weapon mount.
 			if !*firstPerson || *weapon == "" || *sourceRig == "" {
 				return fmt.Errorf("motion retarget: fitting needs --first-person, --weapon-glb and --weapon-rig together")
@@ -1297,6 +1299,14 @@ func runMotion(args []string) error {
 				}
 			}
 			params["gripReference"] = *ready
+			if *release != "" {
+				name, timing, _ := strings.Cut(*release, ",")
+				interval, err := parseFloatList(timing)
+				if err != nil || len(interval) != 2 || interval[0] < 0 || interval[1] <= interval[0] {
+					return fmt.Errorf("motion retarget: --support-release needs clip,start,end with a positive duration")
+				}
+				params["supportRelease"] = map[string]any{"clip": strings.TrimSpace(name), "start": interval[0], "end": interval[1]}
+			}
 		}
 		if *firstPerson {
 			params["firstPerson"] = true

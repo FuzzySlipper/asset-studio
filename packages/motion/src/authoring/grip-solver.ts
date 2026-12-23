@@ -3625,16 +3625,14 @@ export function solveContactDrivenGrip(
           .addScaledVector(new Vector3(...handle.aimAxis), 10)
           .addScaledVector(new Vector3(...handle.aimUp), -Math.min(26, handle.radiusM * 1000))
       : undefined;
-    surface = refineGripSurface(hand, propGeom.triangles, handle,
-      mountToHandMatrix(hand, bestMount), bestSolve.localQuats,
-      { triggerMm, lockWrist: options.autoSeat === false });
-    if (surface) {
-      const { socket, q, gaps } = surface;
-      const palm = new Matrix4().makeRotationFromQuaternion(hand.palmLocalQuat).setPosition(hand.palmLocalPos);
-      const relative = palm.invert().multiply(socket);
-      const angles = new Euler().setFromRotationMatrix(relative);
-      bestMount = { ...bestMount, gripOffset: new Vector3().setFromMatrixPosition(relative).toArray(),
-        gripRotationDeg: [angles.x * RAD, angles.y * RAD, angles.z * RAD] };
+    const seed = mountToHandMatrix(hand, bestMount);
+    const seedQuats = bestSolve.localQuats;
+    let repair: 'wrap' | 'trigger' | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const candidate = refineGripSurface(hand, propGeom.triangles, handle, seed, seedQuats,
+        { triggerMm, lockWrist: options.autoSeat === false, repair });
+      if (!candidate) break;
+      const { socket, q, gaps } = candidate;
       const closure: GripClosure = { gapsMm: {} as GripClosure['gapsMm'], wrapDeg: {}, open: [],
         penetrationMm: Math.round(Math.max(0, -Math.min(...gaps)) * 10) / 10 };
       if (recipe.triggerMode === 'wrap') {
@@ -3656,7 +3654,27 @@ export function solveContactDrivenGrip(
         if (row[2] > GRIP_OPEN_DISTAL_MM || (f !== 'thumb' && row[1] > GRIP_OPEN_MIDDLE_MM) ||
             (closure.wrapDeg[f] ?? 180) < GRIP_MIN_WRAP_DEG) closure.open.push(f);
       }
+      if (surface) {
+        // Prefer a shallow wrap to driving the hand through the grip.
+        if (closure.penetrationMm > Math.max(2, bestSolve.maxPenetrationMm)) break;
+        if (repair === 'wrap' && closure.open.length >= bestSolve.missedFingers.length) break;
+        if (repair === 'trigger' && (candidate.triggerErrorMm! >= surface.triggerErrorMm! ||
+            closure.open.length > bestSolve.missedFingers.length)) break;
+      }
+      surface = candidate;
       bestSolve = closureToSolve(bestSolve.angles, q, closure);
+      if (attempt || options.autoRepair === false) break;
+      if (recipe.triggerMode === 'wrap' && closure.open.length) repair = 'wrap';
+      else if ((candidate.triggerErrorMm ?? 0) > 3) repair = 'trigger';
+      else break;
+      repairsTried++;
+    }
+    if (surface) {
+      const palm = new Matrix4().makeRotationFromQuaternion(hand.palmLocalQuat).setPosition(hand.palmLocalPos);
+      const relative = palm.invert().multiply(surface.socket);
+      const angles = new Euler().setFromRotationMatrix(relative);
+      bestMount = { ...bestMount, gripOffset: new Vector3().setFromMatrixPosition(relative).toArray(),
+        gripRotationDeg: [angles.x * RAD, angles.y * RAD, angles.z * RAD] };
     }
   }
 

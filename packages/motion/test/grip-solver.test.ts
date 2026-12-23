@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as THREE from 'three';
 import { createHuman, presetParams, type HumanModel } from '@asset-studio/parahuman';
-import { initMpfbPacksFromDir } from '../../parahuman/src/node.js';
+import { initGnmPackFromDir, initMpfbPacksFromDir } from '../../parahuman/src/node.js';
 import { createParahumanControlRig } from '../src/parahuman.js';
 import {
   ANATOMICAL_JOINT_LIMITS,
@@ -22,6 +22,7 @@ import {
   WEAPON_RIG_SCHEMA,
   type ControlRig,
   type MotionSpec,
+  type SolveGripOptions,
 } from '../src/authoring/index.js';
 import { loadGlbAsset, stripGlbTextures } from '../src/pack-loader.js';
 
@@ -520,3 +521,68 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
     expect(detAuthored.offHandGrip?.center).toEqual([0, -0.05, 0]);
   });
 });
+
+it.skipIf(!hasPacks || !fs.existsSync(path.join(PACKS, 'bases/gnm.aspack')))(
+  'repairs a shallow little finger on an oval hilt and a missed index target on a sloping stock',
+  async () => {
+    await initMpfbPacksFromDir(PACKS);
+    initGnmPackFromDir(PACKS);
+    const human = createHuman({
+      params: { ...presetParams('mpfb-wayfarer'), 'frame.basis': 'gnm' },
+      quality: 'high', surfaceMode: 'styled', textures: false, headless: true,
+    });
+    const solve = (prop: THREE.Group, options: SolveGripOptions, autoRepair: boolean) =>
+      solveContactDrivenGrip(human.root, human.skeleton.skeleton, 'R', prop, {
+        ...options, refineSurface: true, applyToSkeleton: false, autoRepair,
+      }).gripJson.fit;
+    try {
+      const knife = new THREE.Group();
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.15, 16));
+      handle.name = 'handle';
+      handle.scale.z = 1.38;
+      const guard = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.014, 0.084));
+      guard.position.y = 0.074;
+      knife.add(handle, guard);
+      const hilt: SolveGripOptions = {
+        recipe: 'dagger', weaponScale: 1.6,
+        weaponParts: { primaryGrip: { point: [0,0,0], axis: [0,1,0], facing: [0,0,1], lengthM: 0.14, radiusM: 0.015 } },
+        seedMount: { gripOffset: [0.0185,-0.0315,-0.0118], gripRotationDeg: [20,0,0], offHandSocket: [0,0,0], tipOffset: [0,0.488,0] },
+      };
+      const loose = solve(knife, hilt, false);
+      const closed = solve(knife, hilt, true);
+      expect(closed.wrapDeg!.pinky!).toBeGreaterThanOrEqual(130);
+      expect(closed.wrapDeg!.pinky!).toBeGreaterThanOrEqual(loose.wrapDeg!.pinky!);
+      expect(closed.openFingers).toEqual([]);
+      expect(closed.maxPenetrationMm).toBeLessThanOrEqual(2);
+
+      const pistol = new THREE.Group();
+      const stock = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.022, 0.28, 16));
+      stock.name = 'handle';
+      stock.rotation.x = 0.55;
+      stock.position.set(-0.001,-0.023,0.004);
+      const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.043,0.38,0.05));
+      barrel.position.set(0,0.20,0.062);
+      const trigger = new THREE.Mesh(new THREE.BoxGeometry(0.006,0.006,0.043));
+      trigger.name = 'trigger';
+      trigger.position.set(0,0.126,-0.006);
+      pistol.add(stock, barrel, trigger);
+      const grip: SolveGripOptions = {
+        recipe: 'pistol', weaponScale: 1.05,
+        weaponParts: {
+          primaryGrip: { point: [0,-0.0286,0.0229], axis: [0,0.8518,0.5238], facing: [0,0,-1], lengthM: 0.11, radiusM: 0.0215 },
+          muzzle: { point: [0,0.4277,0.0638], dir: [0,1,0], up: [0,0,1] },
+          trigger: { point: [0,0.1276,0.0116], dir: [0,-1,0] },
+        },
+        seedMount: { gripOffset: [0.0238,0.0372,0.0694], gripRotationDeg: [-108.41,0,-180], offHandSocket: [0,0,0], tipOffset: [0,0.45,0.067] },
+      };
+      const before = solve(pistol, grip, false);
+      const after = solve(pistol, grip, true);
+      expect(after.triggerErrorMm!).toBeLessThan(before.triggerErrorMm!);
+      expect(after.triggerErrorMm!).toBeLessThan(5);
+      expect(after.maxPenetrationMm).toBeLessThanOrEqual(2);
+      expect(after.openFingers).toEqual([]);
+    } finally {
+      human.dispose();
+    }
+  }, 90000,
+);

@@ -17,7 +17,7 @@
  * Both skeletons need UE-style joint names (`upperarm_r`, `index_01_l`, ...), which MPFB2 and the UE mannequin share.
  */
 import { AnimationClip, Matrix4, Quaternion, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
-import type { GripSocketExport } from '../authoring/grip-solver.js';
+import type { GripSocketExport, WeaponOffHandGrip } from '../authoring/grip-solver.js';
 import type { SocketLocalTransform } from '../authoring/weapon-rig.js';
 import type { KeyframeTrack, Object3D, Skeleton } from 'three';
 import { AnimationMixer } from 'three';
@@ -40,6 +40,8 @@ export interface FirstPersonRetargetOptions {
     sourceSocket: SocketLocalTransform;
     grip: GripSocketExport;
     referenceClip?: AnimationClip;
+    /** Author a support-hand release on one clip. Times in seconds include opening and closing. */
+    supportRelease?: { clip: string; start: number; end: number; forend: WeaponOffHandGrip };
     /** Normalized weapon-side trigger motion for the clip, if available. */
     triggerPhase?: (clipName: string, time: number) => number | undefined;
   };
@@ -363,10 +365,59 @@ function rigidSocket(socket: SocketLocalTransform) {
   return transform({ p: new Vector3(...socket.position), q: new Quaternion(...socket.quaternion).normalize() });
 }
 
+function smoothStep(a: number, b: number, value: number): number {
+  const t = Math.max(0, Math.min(1, (value - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Open the hand around the stock, then withdraw it. All distances and directions
+ * come from the hand and forend, so the same timing works on either side.
+ */
+function releaseSupport(
+  target: Matrix4, prop: Matrix4, forend: WeaponOffHandGrip, side: string,
+  palm: number, scale: number, t: number,
+) {
+  const envelope = (from: number, to: number) =>
+    smoothStep(from, to, t) * smoothStep(from, to, 1 - t);
+  const withdraw = envelope(0.12, 0.44);
+  const open = envelope(0.0, 0.19);
+  const swing = envelope(0.26, 0.49);
+  const normal = new Vector3(...forend.normal).transformDirection(prop);
+  const axis = new Vector3(...forend.axis).transformDirection(prop);
+  const sign = side === 'l' ? 1 : -1;
+  const lateral = new Vector3().crossVectors(axis, normal).multiplyScalar(sign);
+  const radius = forend.halfHeightM * scale;
+  const offset = normal.clone().multiplyScalar(open * radius + withdraw * palm * 1.2)
+    .addScaledVector(lateral, swing * palm * 0.72 - 0.004 * open * (1 - withdraw))
+    .addScaledVector(axis, -palm * withdraw * (1.25 - 0.62 * smoothStep(0.4, 0.75, t)));
+  const roll = new Quaternion().setFromAxisAngle(axis, -sign * swing * 0.31);
+  const turn = new Quaternion().setFromAxisAngle(normal, -sign * swing * 0.38);
+  const wrist = new Vector3().setFromMatrixPosition(target).add(offset);
+  const rotation = new Quaternion().setFromRotationMatrix(target).premultiply(roll).premultiply(turn);
+  target.makeRotationFromQuaternion(rotation).setPosition(wrist);
+  // The thumb sits on the near side. Abduct it before withdrawing or
+  // interpolating straight toward the bind pose sweeps the tip through the wood.
+  const spread = envelope(0.0, 0.15) * (1 - swing);
+  const thumb = new Quaternion().setFromAxisAngle(axis.applyQuaternion(rotation.invert()), -sign * spread * 0.48);
+  return { offset, thumb };
+}
+
+/** Finger pads lift in sequence. Return the tips to the wood after the palm
+ * approaches it. Retain a slight, uneven curl while the wrist is clear. */
+function fingerOpening(name: string, t: number): number {
+  const digit = name.split('_')[0];
+  const order = DIGITS.findIndex(d => d === digit);
+  const delay = digit === 'thumb' ? 0 : (3 - order) * 0.012;
+  const curl = digit === 'thumb' ? 0.22 : 0.16 + order * 0.06;
+  return smoothStep(delay, 0.19 + delay, t) *
+    smoothStep(delay, 0.21 + delay, 1 - t) *
+    (0.9 - curl * smoothStep(0.23, 0.4, t) * smoothStep(0.23, 0.42, 1 - t));
+}
+
 /** Move the arm behind the weapon so switching hands leaves the authored weapon path intact.
  * Add each animated finger's change from the ready pose to its new resting rotation.
  */
-function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, ready: Pose, sourceReady: Pose) {
+function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, ready: Pose, sourceReady: Pose, rest: Pose) {
   const { grip } = weapon;
   const hand = (side: string) => 'hand_' + side.toLowerCase();
   const socket = rigidSocket(weapon.sourceSocket);
@@ -377,25 +428,49 @@ function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, re
     const inverse = rigidSocket(hold.handLocal).invert();
     const ref = path(sourceReady).invert().multiply(transform(sourceReady.get(wrist)!));
     const fingers = new Map<string, Quaternion>();
+    const open = new Map<string, Quaternion>();
     for (const [name, value] of Object.entries(hold.fingerQuaternions)) {
       const joint = ready.get(name);
       if (!joint) continue;
       const parent = name.includes('_01_') ? wrist : name.replace('_02_', '_01_').replace('_03_', '_02_');
       if (!ready.has(parent)) continue;
-      const rest = ready.get(parent)!.q.clone().invert().multiply(joint.q);
-      fingers.set(name, new Quaternion(...value).normalize().multiply(rest.invert()));
+      const local = ready.get(parent)!.q.clone().invert().multiply(joint.q);
+      fingers.set(name, new Quaternion(...value).normalize().multiply(local.invert()));
+      if (hold === grip.support && weapon.supportRelease) {
+        open.set(name, rest.get(parent)!.q.clone().invert().multiply(rest.get(name)!.q));
+      }
     }
-    return { side, wrist, inverse, fingers, ref, support: hold !== grip };
+    return { side, wrist, inverse, fingers, open, ref, support: hold !== grip };
   });
   let lastContact = -Infinity;
-  return (src: Pose, pose: Pose, turns: Map<string, Quaternion[]>, time: number, phase?: number) => {
+  return (src: Pose, pose: Pose, turns: Map<string, Quaternion[]>, clip: string, time: number, phase?: number) => {
     if (time === 0) lastContact = -Infinity;
     const prop = path(src);
-    for (const {side,wrist,inverse,fingers,ref,support} of holds) {
+    for (const { side, wrist, inverse, fingers, open, ref, support } of holds) {
       let weight = 1;
       const target = prop.clone().multiply(inverse);
       const move = new Vector3().setFromMatrixPosition(target).sub(pose.get(wrist)!.p);
-      if (support) {
+      const lower = pose.get('lowerarm_' + side)!;
+      const release = support && weapon.supportRelease?.clip === clip ? weapon.supportRelease : undefined;
+      let releaseTime = 0;
+      let thumb: Quaternion | undefined;
+      if (release) {
+        releaseTime = (time - release.start) / (release.end - release.start);
+        const palm = (grip.handMetrics?.palmLengthMm ?? 90) / 1000;
+        const { offset, thumb: spread } = releaseSupport(
+          target, prop, release.forend, side, palm, grip.handLocal.scale ?? 1, releaseTime,
+        );
+        thumb = spread;
+        // Swing the forearm toward the departing wrist. The shoulder absorbs
+        // the residual reach without changing the length of either arm bone.
+        const forearm = pose.get(wrist)!.p.clone().sub(lower.p);
+        const swung = forearm.clone().addScaledVector(offset, 0.75).setLength(forearm.length());
+        const swing = new Quaternion().setFromUnitVectors(forearm.clone().normalize(), swung.clone().normalize());
+        lower.q.premultiply(swing);
+        const upper = pose.get('upperarm_' + side)!;
+        turns.get('lowerarm_' + side)!.at(-1)!.copy(upper.q).invert().multiply(lower.q);
+        move.add(offset).add(forearm).sub(swung);
+      } else if (support) {
         // Wrist roll alone does not release the stock. Keep contact while the
         // source or fitted hand is within a palm width of its seat, then blend
         // back to the unmodified reach as the hand leaves the weapon.
@@ -412,13 +487,15 @@ function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, re
       pose.get('upperarm_' + side)!.p.addScaledVector(move, weight);
       // Record local finger rotations before replacing the wrist, preserving the
       // parent's original frame for each child. These are the final track values.
-      const lower = pose.get('lowerarm_' + side)!;
       const desired = lower.q.clone().invert().multiply(new Quaternion().setFromRotationMatrix(target));
       turns.get(wrist)!.at(-1)!.slerp(desired, weight);
       for (const [name, change] of fingers) {
         const q = turns.get(name)!.at(-1)!;
         if (support && grip.support) {
-          q.slerp(new Quaternion(...grip.support.fingerQuaternions[name]).normalize(), weight);
+          const seated = new Quaternion(...grip.support.fingerQuaternions[name]).normalize();
+          if (release) seated.slerp(open.get(name)!, fingerOpening(name, releaseTime));
+          if (thumb && name.startsWith('thumb_01_')) seated.premultiply(thumb);
+          q.slerp(seated, weight);
         } else if (phase !== undefined && grip.squeeze?.[name]) {
           q.fromArray(grip.fingerQuaternions[name]).normalize()
             .slerp(new Quaternion(...grip.squeeze[name]).normalize(), phase);
@@ -496,7 +573,7 @@ export function retargetFirstPersonArms(
     sourceRoot.updateMatrixWorld(true);
     const posed = currentPose(source);
     mapper.restore(posed);
-    fit = fitWeapon(options.weapon, mapper.map(posed).pose, posed);
+    fit = fitWeapon(options.weapon, mapper.map(posed).pose, posed, rest);
     action.stop();
     mixer.uncacheClip(ready);
   }
@@ -543,7 +620,7 @@ export function retargetFirstPersonArms(
         if (!turns.has(name)) turns.set(name, []);
         turns.get(name)!.push(inverse.clone().multiply(joint.q).normalize());
       }
-      fit?.(posed, mapped.pose, turns, time, options.weapon?.triggerPhase?.(clip.name, time));
+      fit?.(posed, mapped.pose, turns, clip.name, time, options.weapon?.triggerPhase?.(clip.name, time));
       for (const [name, joint] of mapped.pose) {
         if (!/^(upperarm|thigh)_[lr]$/.test(name)) continue;
         const parent = world.get(parents.get(name) ?? '');

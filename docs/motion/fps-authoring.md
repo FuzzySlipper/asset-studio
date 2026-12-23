@@ -268,6 +268,24 @@ Mount the weapon with the fitted socket. The bake compensates at the wrist and s
 
 The rig's `parts.primaryGrip` describes the handle. The trigger point marks its pivot, with muzzle and up directions setting the approach. The fitter computes an extra index pose from `movingParts.trigger`. A weapon animation named `fire` with a matching rotation track drives the squeeze in Fire and Shoot clips. Other clips retain the source finger motion relative to the ready pose. An authored `parts.offHand` gives a second fit for the forend. The supporting hand stays seated near the stock and follows the original reach as it moves away. Inspect reloads, especially those with small releases.
 
+### Release and regrip the forend
+
+For a reload authored with a locked support hand, add `--support-release CLIP,START,END` to the fitted retarget. Choose a single clip and give the times in seconds. The following example starts opening at the half-cock cue and finishes closing on the ready cue.
+
+```bash
+studio motion retarget traveler.glb --first-person --rig mpfb-123 \
+  --reference-rig headless.glb --source-forward +Z \
+  --source-eye=-0.003,1.66,0.138 --target-eye=-0.003,1.66,0.138 \
+  --weapon-glb rifle.glb --weapon-rig rifle.weapon-rig.json \
+  --clips FPS_Rifle_Idle,FPS_Rifle_Reload --fps 60 \
+  --support-release FPS_Rifle_Reload,0.35,1.75 \
+  --out rifle-arms.glb --out-weapon-rig rifle-fitted.json --json
+```
+
+The support hand uses its fitted seat outside the interval on that clip. The thumb lifts away from the near wall, the fingers uncurl, and the wrist withdraws along the forend normal before returning. The primary hand maintains the weapon path. Other clips still follow their source reaches. Omit this flag to keep the usual contact behavior.
+
+Use a skinned reference with both hands and a rig with `parts.offHand`. Check the stock's outward normal and the forward axis before judging the withdrawal. Inspect the return from both sides. The release is a procedural gesture. It does not animate contact with a ramrod, ammunition or a magazine.
+
 ## 2. Standardized Weapon Metadata (`asset-studio.weapon-rig/1`)
 
 A `weapon-rig/1` sidecar works in **two stages**:
