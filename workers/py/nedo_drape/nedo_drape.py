@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
 import torch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -706,6 +707,36 @@ def _render_proof(
     sheet.save(out_path)
 
 
+def relax_coat_folds(points: np.ndarray, triangles: np.ndarray, height: float) -> None:
+    """Untangle locally stretched collar edges before NeDO records rest lengths.
+
+    When both ends of a short lapel edge land on opposite sides of the
+    shoulder the initial fold spans the body. Share its excess length
+    between the two endpoints and keep UV copies together. Leave seams
+    below the armholes and the free tails untouched.
+    """
+    y_min = float(points[:, 1].max()) - 0.15 * height
+    upper = triangles[(points[triangles, 1] > y_min).all(axis=1)]
+    if not len(upper):
+        return
+    _, group = np.unique(points, axis=0, return_inverse=True)
+    edges = np.column_stack((upper.ravel(), np.roll(upper, -1, axis=1).ravel()))
+    limit = 0.033 * height
+    for _ in range(10):
+        delta = points[edges[:, 1]] - points[edges[:, 0]]
+        length = np.linalg.norm(delta, axis=1)
+        stretched = length > limit
+        if not stretched.any():
+            break
+        move = delta[stretched] * (0.45 * (1 - limit / length[stretched]))[:, None]
+        a, b = group[edges[stretched]].T
+        offsets = np.zeros_like(points)
+        np.add.at(offsets, a, move)
+        np.add.at(offsets, b, -move)
+        counts = np.bincount(np.concatenate([a, b]), minlength=len(points))
+        points += offsets[group] / np.maximum(1, counts[group, None])
+
+
 def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float) -> None:
     """Place the posed shoulder seams in layer order before pinning.
 
@@ -724,12 +755,12 @@ def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float) -> N
     dist2 = (delta * delta).sum(axis=2)
     # A gently rounded upper envelope bridges the spaces between vertices.
     crest = (inner[None, :, 1] - dist2 / (0.052 * height)).max(axis=1)
-    gap = crest + 0.009 - outer[:, 1]
+    gap = crest + 0.014 - outer[:, 1]
     span = np.clip((lateral[ids] - 0.05) / 0.035, 0, 1) * np.clip((0.20 - lateral[ids]) / 0.04, 0, 1)
     fade = np.clip((outer[:, 1] - top + 0.13 * height) / (0.06 * height), 0, 1)
     # Leave the underside of the sleeve and the front and back panels alone.
-    fade *= np.clip((0.054 * height - gap) / (0.025 * height), 0, 1)
-    coat[ids, 1] += np.clip(gap, 0, 0.026 * height) * span * fade
+    fade *= np.clip((0.069 * height - gap) / (0.030 * height), 0, 1)
+    coat[ids, 1] += np.clip(gap, 0, 0.035 * height) * span * fade
 
 
 def run_drape(
@@ -879,6 +910,7 @@ def run_drape(
 
         g_pos = pos_all[vs : vs + vc].copy()
         if gname == "coat":
+            relax_coat_folds(g_pos, faces_all[ts : ts + tc] - vs, float(np.ptp(body_v[:, 1])))
             for inner in cloth_parts:
                 if inner["garmentName"] == "top":
                     start = inner["vertStart"]
@@ -1275,9 +1307,8 @@ def run_drape(
         ts_o, tc_o = outer["triStart"], outer["triCount"]
         local_f = faces_all[ts_o : ts_o + tc_o] - vs
         op = new_pos_all[vs : vs + vc].copy()
-        d2 = ((op[:, None, :] - inner_pts[None, :, :]) ** 2).sum(axis=2)
-        nn = np.argmin(d2, axis=1)
-        dist = np.sqrt(d2[np.arange(vc), nn])
+        inner_tree = cKDTree(inner_pts)
+        dist, nn = inner_tree.query(op)
         near = dist < 0.036
         if np.any(near):
             ip = inner_pts[nn]
@@ -1310,14 +1341,25 @@ def run_drape(
                         avg_p = acc_p / np.maximum(cnt_p[:, None], 1.0)
                         op[lifted_mask] = op[lifted_mask] + lam * (avg_p[lifted_mask] - op[lifted_mask])
                 # Final hard signed-normal clearance clamp so Taubin never pulls outer shell behind inner shell
-                d2_post = ((op[:, None, :] - inner_pts[None, :, :]) ** 2).sum(axis=2)
-                nn_post = np.argmin(d2_post, axis=1)
-                dist_post = np.sqrt(d2_post[np.arange(vc), nn_post])
+                dist_post, nn_post = inner_tree.query(op)
                 inrm2 = inner_nrm[nn_post]
                 sg2 = ((op - inner_pts[nn_post]) * inrm2).sum(axis=1)
                 need2 = np.where(dist_post < 0.032, np.maximum(0.0, clear_m * 0.85 - sg2), 0.0).astype(np.float32)
                 if float(need2.max()) > 1e-5:
                     op = op + inrm2 * need2[:, None]
+                # Near a fold the closest inner vertex can change after
+                # lifting the coat. Re-evaluate just the affected patch.
+                if outer["garmentName"] == "coat":
+                    candidates = np.flatnonzero(dist_post < 0.032)
+                    for _ in range(3):
+                        if not len(candidates):
+                            break
+                        distance, nearest = inner_tree.query(op[candidates])
+                        gap = ((op[candidates] - inner_pts[nearest]) * inner_nrm[nearest]).sum(axis=1)
+                        active = (distance < 0.028) & (gap < clear_m * 0.65)
+                        candidates = candidates[active]
+                        lift = np.clip(clear_m * 0.8 - gap[active], 0, 0.006)
+                        op[candidates] += lift[:, None] * inner_nrm[nearest[active]]
                 new_pos_all[vs : vs + vc] = op
                 new_nrm_all[vs : vs + vc] = compute_welded_normals(op, local_f)
                 old_p, _ = part_disps[outer["name"]]

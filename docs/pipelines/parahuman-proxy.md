@@ -37,6 +37,10 @@ The GNM surface keeps its UVs and 31,750 skin vertices. The arms and palms turn 
 
 The toolbar indicates whether the garment is the initial sewing pattern or a [saved NeDO settlement](cloth-drape.md#in-parahuman-studio). Settle the outfit again after changing its cut. Both the editor and the CLI reuse the settlement for GLB export.
 
+For v2 coat paint, the editor and recipe loader align the two sleeve rows independently of the torso. Sleeve breadth follows the atlas upper bound. Cuff length changes only when all four painted islands agree on where the detail ends. Check the actual cuff, lapel and shoulder in a dressed export. A textured stripe in the padding can resemble a cuff boundary.
+
+Belts with automatic placement wrap the dressed waist at three heights, including a fitted waistcoat. Open coats and aprons remain outside. The editor refits the belt after settling or resetting the cloth. Manual placement overrides keep the artist's fit.
+
 High keeps all 63,496 GNM skin triangles. Medium targets 26,756 and Low targets 3,140 before wardrobe masking. These levels apply to the stock body and fitted identities. The first build plans reductions on the neutral identity, checks welded edges and caches retained corners for subsequent slider changes. A supplied companion pack takes priority. If the plan would open the surface the kernel warns and keeps the full mesh. Use High to inspect a likeness and Low at crowd distance.
 
 The editor's GLB selector defaults to the current visible detail. Its 20k, 8k and 3k choices target the whole dressed export, including accessories, and default to four skin influences. This is a separate export copy. A budget is approximate because material boundaries, seams and small parts limit simplification. The equivalent CLI option is available on the procedural body and garments.
@@ -76,6 +80,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-23: Compared six Wandering pairs using their settled outfits and 125-bone walk. The Scholar's v2 jacket now samples the same sleeve bounds on both bases (maximum U 0.8219 and V 0.968). Belt placement uses the skinned waist and inner garments instead of extra clearance around a garment box. Check rear views for small rigid strap intersections during twists.
 - 2026-12-23: Bound the GNM waist scan using hip and lumbar landmarks when touching thighs merge early. The fitted Innkeeper belt center moved from 81.9 to 103.5 cm above ground, against 102.3 cm for MPFB2. Trimmed compound outerwear ease and kept v2 bib and torso paint clear of atlas padding.
 - 2026-12-22: Under a coat, the GNM shirt sleeve stops above the elbow. This leaves the full shared length control on the coat and keeps the explicit longsleeve option intact. Confirmed the fitted Factor in portrait view. MPFB2 retains its original cut and passed the cuff and hem regression checks.
 - 2026-12-22: The GNM body now selects 3,140/26,756/63,496 triangles at Low/Medium/High. Checked all eight working expression targets on stock, Botanist and Factor. VDTM now labels 19,824 head triangles and 5,402 per hand at High. Measured 98 controls at 180 nondefault endpoints. On stock GNM the maximum displacement for waist height rose from 2.2 to 38.3 mm and mouth width from 0.8 to 3.1 mm. The dressed GLB budget is independent of body quality.

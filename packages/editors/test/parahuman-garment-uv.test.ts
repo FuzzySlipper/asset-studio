@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BufferGeometry, Float32BufferAttribute, Mesh } from 'three';
 import { createDefaultParams } from '@asset-studio/parahuman';
 import { garmentTargets } from '../src/parahuman-garments';
-import { applyGarmentUvLayout, panelInset } from '../src/parahuman-garment-uv';
+import { applyGarmentUvLayout, cuffSpan, panelInset } from '../src/parahuman-garment-uv';
 
 const parka = { uvLayout: 'v1' as const, uvBounds: { vMin: 0.015, vMax: 0.3825 } };
 
@@ -130,4 +130,33 @@ it('aligns the hem of a short v2 shirt while keeping its sleeve islands fixed', 
   expect(geo.getAttribute('uv').getY(2)).toEqual(raw.getY(2));
   applyGarmentUvLayout(geo);
   expect(geo.getAttribute('uv')).toBe(raw);
+});
+
+it('measures matching sleeve ends without using isolated marks or asymmetric padding', () => {
+  const pixels = new Uint8ClampedArray(200 * 200 * 4);
+  function columns(from: number, to: number) {
+    for (let y = 120; y < 195; y++) for (let x = from; x < to; x++) {
+      pixels[(y * 200 + x) * 4] = x;
+    }
+  }
+  expect(cuffSpan(pixels, 200, 200)).toBe(0);
+  columns(4, 66);
+  expect(cuffSpan(pixels, 200, 200)).toBe(0);
+  columns(104, 166);
+  columns(84, 89); // blended padding at the midpoint of an actual jacket atlas
+  expect(cuffSpan(pixels, 200, 200)).toBeCloseTo(0.305);
+});
+
+it('fits both coat sleeve rows to the painted vertical range without moving their centers', () => {
+  const geo = tunic().geometry;
+  const uv = new Float32BufferAttribute([0.03, 0.05, 0.46, 0.55, 0.23, 0.955, 0.19, 0.61, 0.6, 0.885], 2);
+  geo.setAttribute('uv', uv);
+  applyGarmentUvLayout(geo, { garment: 'coat', uvLayout: 'v2', uvBounds: { vMin: 0.05, vMax: 0.968 } });
+  const mapped = geo.getAttribute('uv');
+  expect(mapped.getY(2)).toBeCloseTo(0.968);
+  expect(mapped.getY(3)).toBeCloseTo(0.597);
+  expect(mapped.getY(4)).toBeCloseTo(0.885);
+  expect(mapped.getX(2)).toEqual(uv.getX(2));
+  applyGarmentUvLayout(geo);
+  expect(geo.getAttribute('uv')).toBe(uv);
 });

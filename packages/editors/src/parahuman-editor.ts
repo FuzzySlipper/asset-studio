@@ -501,6 +501,9 @@ export function mountParahumanEditor(
         return;
       }
       state.nedoDrape = result;
+      // The belt wraps the settled layers, which can differ from the
+      // preliminary cut. Keep the live preview in sync with recipe reload.
+      if (activePieces.belt) remountWardrobe();
       nedoNotice = '';
       notifyChange();
     }).catch(err => {
@@ -517,6 +520,7 @@ export function mountParahumanEditor(
   settleBtn.onclick = settleOutfit;
   resetBtn.onclick = () => {
     if (human) resetNedoDrape(human);
+    if (activePieces.belt) remountWardrobe();
     state.nedoDrape = null;
     nedoNotice = '';
     showDrape();

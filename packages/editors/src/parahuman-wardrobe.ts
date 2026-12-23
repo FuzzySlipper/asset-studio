@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fitBeltContour } from './parahuman-belt';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachBeardExpressions, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
 import { createShadowPreservingTintedTexture, type DyeTintMode } from './parahuman-tint';
@@ -1968,8 +1969,13 @@ export function mountWardrobeOnHuman(
           hips.clone().add(new THREE.Vector3(0.18, 0.06, 0.13).multiplyScalar(heightScale)),
         );
       const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
+      // An explicit placement tweak remains an artist override.
+      const waistY = targetBox.getCenter(new THREE.Vector3()).y;
+      if (procBox && !tw) fitBeltContour(human, left, waistY);
+      const spine = getBoneWorldPos(human, 'spine');
+      const anchor = !tw && spine && Math.abs(spine.y - waistY) < Math.abs(hips.y - waistY) ? 'spine' : 'hips';
       const fitBox = computeCombinedBounds(left);
-      attachGeomsToBone(left, piece, 'hips', `wardrobe.belt.${piece.id}`, resolveSlotTint(slot, piece));
+      attachGeomsToBone(left, piece, anchor, `wardrobe.belt.${piece.id}`, resolveSlotTint(slot, piece));
       hideProc('garment.belt');
       state.debugSlots.push({
         slot,
@@ -1977,7 +1983,7 @@ export function mountWardrobeOnHuman(
         tris: countGeomTris(left),
         targetBox,
         fittedBox: fitBox,
-        bones: ['hips'],
+        bones: [anchor],
       });
     } else if (slot === 'helmet') {
       const head = getBoneWorldPos(human, 'head') ?? new THREE.Vector3(0, 1.52 * heightScale, 0);
