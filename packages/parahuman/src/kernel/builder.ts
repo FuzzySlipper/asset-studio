@@ -111,13 +111,25 @@ export function enable8WeightSkinning(material: MeshStandardMaterial): void {
   };
 }
 
-/** Hand curl controller adapted for the 123-bone MPFB rig. */
+// Joint flexion in degrees, from knuckle to fingertip. Short proximal
+// phalanges leave less room between the second knuckle and the palm.
+// Interpolate by the measured link lengths relative to palm length.
+const FIST = {
+  index:  { long: [88, 100, 73], short: [80, 84, 62], sweep: 8, spread: 5.5 },
+  middle: { long: [95, 107, 78], short: [83, 87, 64], sweep: 3, spread: 0 },
+  ring:   { long: [92, 104, 75], short: [79, 82, 60], sweep: -3, spread: -4 },
+  pinky:  { long: [92, 104, 75], short: [75, 78, 58], sweep: -7, spread: -6.5 },
+} as const;
+
+/** Shared Parahuman empty-hand curl, used by the live rig and exported clips. */
 class MpfbHandCurlControl {
   private curl: number | null = 0;
   readonly side: Side;
   private rig: LiveMpfbRig;
   private fingerFlexAxes: Map<string, Vector3> = new Map();
-  private thumbRollAxis = new Vector3(0, 1, 0);
+  private shortLinkBlend = 0;
+  private sweepAxis = new Vector3();
+  private thumbFrame?: { wrist: Vector3; along: Vector3; across: Vector3; length: number };
   private adductAxis = new Vector3(0, 0, 1);
   private palmNormal = new Vector3(-1, 0, 0);
   private acrossAxis = new Vector3(0, 0, -1);
@@ -138,6 +150,8 @@ class MpfbHandCurlControl {
 
   private computeFlexAxes(): void {
     this.fingerFlexAxes.clear();
+    this.thumbFrame = undefined;
+    this.shortLinkBlend = 0;
     const s = this.side === 'L' ? 'l' : 'r';
     const handCol = this.rig.restWorldCol.get(`hand_${s}`);
     const idxCol = this.rig.restWorldCol.get(`index_01_${s}`);
@@ -158,6 +172,23 @@ class MpfbHandCurlControl {
     // Across axis points from index toward pinky, orthogonal to palm normal.
     this.acrossAxis.copy(K).sub(I);
     this.acrossAxis.addScaledVector(palm, -this.acrossAxis.dot(palm)).normalize();
+
+    this.sweepAxis.crossVectors(palm, this.acrossAxis).normalize();
+    const mid = this.rig.restWorldCol.get(`middle_01_${s}`);
+    const pip = this.rig.restWorldCol.get(`middle_02_${s}`);
+    if (mid && pip) {
+      const M = new Vector3().fromArray(mid, 12);
+      const length = M.distanceTo(H);
+      if (length > 1e-5) {
+        const link = M.distanceTo(new Vector3().fromArray(pip, 12));
+        this.shortLinkBlend = Math.max(0, Math.min(1, (0.54 - link / length) / 0.14));
+        // The row of knuckles slopes down to the pinky. A thumb aimed
+        // along that slope falls below the folded fingers.
+        const along = M.sub(H).normalize();
+        const across = this.acrossAxis.clone().addScaledVector(along, -along.dot(this.acrossAxis)).normalize();
+        this.thumbFrame = { wrist: H, along, across, length };
+      }
+    }
 
     for (const f of FINGERS) {
       for (let segIdx = 0; segIdx < 3; segIdx++) {
@@ -180,7 +211,6 @@ class MpfbHandCurlControl {
         const flexAxis = new Vector3().crossVectors(along, palm).normalize();
         if (f === 'thumb') {
           if (segIdx === 0) {
-            this.thumbRollAxis.copy(along);
             // CMC: oppose into palm and sweep across toward index/middle fingers.
             const targetDir = this.acrossAxis.clone().multiplyScalar(0.65).addScaledVector(palm, 0.76).normalize();
             flexAxis.copy(along).cross(targetDir).normalize();
@@ -206,63 +236,49 @@ class MpfbHandCurlControl {
     if (!axis) return new Quaternion();
 
     if (finger === 'thumb') {
-      // Compute sequential thumb poses in hand/model space so the thumb stays strictly OUTSIDE
-      // (+palmNormal) of the curled index/middle fingers and wraps across their front face
-      // rather than diving into the palm.
-      const wrap = curl * curl * (0.45 + 0.55 * curl) * 0.55 + curl * 0.45;
+      // The four fingers lead. Oppose the thumb over them late in the curl.
+      const wrap = curl * curl * (0.65 + 0.35 * curl);
       const t1 = this.rig.restWorldCol.get(`thumb_01_${s}`);
       const t2 = this.rig.restWorldCol.get(`thumb_02_${s}`);
       const t3 = this.rig.restWorldCol.get(`thumb_03_${s}`);
-      if (!t1 || !t2 || !t3) return new Quaternion();
+      if (!t1 || !t2 || !t3 || !this.thumbFrame) return new Quaternion();
       const p1 = new Vector3(t1[12], t1[13], t1[14]);
       const p2 = new Vector3(t2[12], t2[13], t2[14]);
       const p3 = new Vector3(t3[12], t3[13], t3[14]);
       const d1 = p2.clone().sub(p1).normalize();
       const d2 = p3.clone().sub(p2).normalize();
-      const handCol = this.rig.restWorldCol.get(`hand_${s}`)!;
-      const midCol = this.rig.restWorldCol.get(`middle_01_${s}`)!;
-      const alongHand = new Vector3().crossVectors(this.palmNormal, this.acrossAxis).normalize();
-      if (alongHand.dot(new Vector3(midCol[12] - handCol[12], midCol[13] - handCol[13], midCol[14] - handCol[14])) < 0) {
-        alongHand.negate();
-      }
-
-      // Goal 1 (CMC): stay on the radial side (-acrossAxis) while lifting OUT along +palmNormal
-      // so thumb_02 clears the radial edge of the curled index finger with zero skin overlap.
-      // A thumb rooted close to the wrist needs more reach along the palm
-      // to meet the index finger. Measure the metacarpal against the palm.
-      const palmLength = Math.hypot(midCol[12] - handCol[12], midCol[13] - handCol[13], midCol[14] - handCol[14]);
-      const reach = palmLength > 1e-5 ? Math.max(0, Math.min(1, (p1.distanceTo(p2) / palmLength - 0.42) / 0.17)) : 0;
-      const g1 = alongHand.clone().multiplyScalar(0.32 + 0.50 * reach)
-        .addScaledVector(this.acrossAxis, -0.40)
-        .addScaledVector(this.palmNormal, 0.86)
-        .normalize();
+      const { wrist, along, across, length } = this.thumbFrame;
+      const target = (lateral: number, forward: number, depth: number) => wrist.clone()
+        .addScaledVector(across, lateral * length)
+        .addScaledVector(along, forward * length)
+        .addScaledVector(this.palmNormal, depth * length);
+      // A long thumb metacarpal starts closer to the wrist. Bring its
+      // base further forward and around the radial edge of the index.
+      const reach = Math.max(0, Math.min(1, (p1.distanceTo(p2) / length - 0.42) / 0.17));
+      const g1 = target(-0.47 + 0.05 * reach, 0.61 + 0.06 * reach, 0.39 + 0.10 * reach).sub(p1).normalize();
       const q1Full = new Quaternion().setFromUnitVectors(d1, g1);
-      // Natural CMC pronation (~-12 deg relative to parallel transport) so the thumbnail faces
-      // ~45 deg outward (+palmNormal) and toward the wrist (-alongHand) rather than twisting flat away from the palm.
+      // Roll the pad towards the index as the thumb swings across.
       const rollSign = this.side === 'L' ? 1 : -1;
-      q1Full.premultiply(new Quaternion().setFromAxisAngle(g1, rollSign * -16 * DEG));
+      q1Full.premultiply(new Quaternion().setFromAxisAngle(g1, rollSign * 22 * DEG));
       const q1 = new Quaternion().slerpQuaternions(new Quaternion(), q1Full, wrap);
       if (seg === 0) return q1;
 
-      // Goal 2 (MCP): climb out past the front (+palmNormal) along the radial edge of the index finger.
+      // Solve the next link from the new base, respecting the measured bone length.
       const d2After1 = d2.clone().applyQuaternion(q1);
-      const g2 = alongHand.clone().multiplyScalar(0.52)
-        .addScaledVector(this.acrossAxis, 0.09 + 0.23 * reach)
-        .addScaledVector(this.palmNormal, 0.85)
-        .normalize();
+      // Clear the moving knuckles, then settle onto the folded fingers.
+      const lift = 0.07 * reach * Math.sin(Math.PI * wrap);
+      const g2 = target(-0.33 + 0.085 * reach, 0.83, 0.82 - 0.15 * reach + lift)
+        .sub(p1).addScaledVector(g1, -p1.distanceTo(p2)).normalize();
       const q2DeltaFull = new Quaternion().setFromUnitVectors(d2After1, g2);
       const q2Delta = new Quaternion().slerpQuaternions(new Quaternion(), q2DeltaFull, wrap);
       if (seg === 1) return q1.clone().invert().multiply(q2Delta).multiply(q1);
 
-      // Goal 3 (IP): lay the distal thumb naturally across the outside of the curled index finger,
-      // capped to ~38° so stacking with additive `{S}.hand.thumb` (up to +14°) stays within
-      // anatomical thumb IP flexion (~45–55° max instead of hyper-curling ~94°!).
+      // Lay the distal thumb across the index finger. Cap the last bend
+      // at 38° so the additive thumb control can supply its 14° of flexion.
       const q12 = q2Delta.clone().multiply(q1);
       const d3After12 = d2.clone().applyQuaternion(q12);
-      const g3 = alongHand.clone().multiplyScalar(0.24)
-        .addScaledVector(this.acrossAxis, 0.97)
-        .addScaledVector(this.palmNormal, -0.05)
-        .normalize();
+      const g3 = across.clone().addScaledVector(along, 0.61 - 0.18 * reach)
+        .addScaledVector(this.palmNormal, -0.32 + 0.13 * reach).normalize();
       const q3DeltaRaw = new Quaternion().setFromUnitVectors(d3After12, g3);
       const maxIpRad = 38 * DEG;
       const rawIpRad = 2 * Math.acos(Math.min(1, Math.abs(q3DeltaRaw.w)));
@@ -274,24 +290,17 @@ class MpfbHandCurlControl {
       return q12.clone().invert().multiply(q3Delta).multiply(q12);
     }
 
-    // Keep pinky curl gentler (~81/92/67 deg) to avoid LBS skin shearing on the shorter ulnar digit
-    // while index/middle curl snugly flush with the palm (~90/102/74 deg).
-    const stagger = { index: 1.0, middle: 1.0, ring: 0.98, pinky: 0.90 }[finger];
-    const maxDeg = [90, 102, 74][seg];
-    const angle = Math.min(1.02, curl * stagger) * maxDeg * DEG;
-    const q = new Quaternion().setFromAxisAngle(axis, angle);
-    // Pack the 4 fingers neatly together as the hand closes into a fist without shearing the ulnar edge.
-    if (seg === 0 && curl > 1e-4) {
-      const packDeg: Record<Exclude<FingerId, 'thumb'>, number> = {
-        index: 5.5,
-        middle: 0,
-        ring: -4.0,
-        pinky: -6.5,
-      };
-      const p = packDeg[finger];
-      if (p !== 0) {
-        q.premultiply(new Quaternion().setFromAxisAngle(this.adductAxis, p * curl * DEG));
-      }
+    const fit = FIST[finger];
+    const closed = fit.long[seg] + this.shortLinkBlend * (fit.short[seg] - fit.long[seg]);
+    const initial = [90, 102, 74][seg] * (finger === 'pinky' ? 0.90 : finger === 'ring' ? 0.98 : 1);
+    const angle = curl * (initial + (closed - initial) * curl);
+    const q = new Quaternion().setFromAxisAngle(axis, angle * DEG);
+    if (seg === 0 && curl > 0) {
+      // Once a finger points into the palm, adduction about the palm
+      // normal mostly twists it. Sweep the bent digits together instead.
+      const sweep = fit.sweep * this.shortLinkBlend * curl * curl;
+      q.premultiply(new Quaternion().setFromAxisAngle(this.sweepAxis, sweep * DEG));
+      q.premultiply(new Quaternion().setFromAxisAngle(this.adductAxis, fit.spread * curl * DEG));
     }
     return q;
   }
@@ -354,7 +363,8 @@ class MpfbHandCurlControl {
 
   toClip(): AnimationClip {
     const s = this.side === 'L' ? 'l' : 'r';
-    const times = [0, 0.25, 0.5, 0.75, 1];
+    // Sample the late opposition arc so linear clip playback tracks the live grip.
+    const times = Array.from({ length: 21 }, (_, i) => i / 20);
     const tracks: QuaternionKeyframeTrack[] = [];
     for (const f of FINGERS) {
       for (let segIdx = 0; segIdx < 3; segIdx++) {
