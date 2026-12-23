@@ -310,7 +310,22 @@ def test_export_parahuman_rigged_selective_hybrid_end_to_end(tmp_path: Path):
     assert res["billboards"]["skinned"] is True
     assert res["transfer"]["breast_verts"] > 0
     assert res["transfer"]["glute_verts"] > 0
-    assert res["transfer"]["finger_verts"] > 0
+    # Default rigid_hands=True keeps distal hands cleanly on hand_l/hand_r without cross-finger tearing
+    assert res["transfer"]["finger_verts"] == 0
+
+    # Opt-in articulated_fingers (rigid_hands=False) still transfers per-finger weights on matched donors
+    res_art = export_parahuman_rigged_selective_hybrid(
+        body_dir=body_dir,
+        accent_npz=accent_npz,
+        donor_posed_glb=donor_posed,
+        donor_rest_glb=donor_rest,
+        transform_json=None,
+        out_dir=tmp_path / "out_art",
+        stem="test-hero-125-art",
+        display_name="Test Hero 125 Art",
+        rigid_hands=False,
+    )
+    assert res_art["transfer"]["finger_verts"] > 0
 
     mf = json.loads((out_dir / "test-hero-125.bbsplat.json").read_text())
     assert mf["skeleton"] == "parahuman-mpfb-125"

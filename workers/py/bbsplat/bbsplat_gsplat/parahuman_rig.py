@@ -550,6 +550,7 @@ def transfer_parahuman_weights(
     faces: np.ndarray,
     donor: dict,
     k: int = 6,
+    rigid_hands: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray, dict]:
     """Partitioned anatomical 125-bone skin-weight transfer with chest/breast & glute isolation."""
     jnames: List[str] = donor["joint_names"]
@@ -660,12 +661,15 @@ def transfer_parahuman_weights(
             else:
                 d_fing = np.full(len(pts_raw), 1.0, dtype=np.float64)
 
-            # Distal fingers/palm: past the wrist plane, not medial hanging sleeve fabric, and
-            # within anatomical hand distance of the donor's bare fingers/palm!
+            # Distal fingers/palm: past the wrist plane, within anatomical hand envelope (so NO
+            # splayed thumb or fingertip ever falls back onto lowerarm_twist_02!), while still
+            # keeping wide medial hanging medieval sleeves on the forearm.
+            perp = np.linalg.norm(rel - along[:, None] * u_arm[None, :], axis=1)
             is_distal_hand = (
-                (along >= 0.008)
-                & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.022)
-                & (d_fing <= 0.032)
+                (along >= 0.004)
+                & (along <= 0.22)
+                & (perp <= 0.115)
+                & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.065)
             )
             # Rigid held-weapon detector: vertices protruding > 9.0 cm outside the ENTIRE arm
             # polyline (upperarm -> elbow -> wrist) AND past the elbow toward the hand must stay
@@ -688,7 +692,7 @@ def transfer_parahuman_weights(
             else:
                 d_arm = np.linalg.norm(rel, axis=1)
             d_wr = np.linalg.norm(rel, axis=1)
-            is_held_weapon = (d_arm > 0.090) & (d_fing > 0.055) & ((d_wr > 0.090) | (along >= -0.02)) & (pts_raw[:, 1] < wrist_p[1] + 0.14)
+            is_held_weapon = (d_arm > 0.095) & (d_fing > 0.075) & ((d_wr > 0.14) | (along >= -0.02)) & (pts_raw[:, 1] < wrist_p[1] + 0.14)
             is_distal_hand = is_distal_hand & (~is_held_weapon)
             is_sleeve_arm = (~is_distal_hand) & (~is_held_weapon)
 
@@ -713,25 +717,58 @@ def transfer_parahuman_weights(
                 joints[arm_idx[is_sleeve_arm]], weights[arm_idx[is_sleeve_arm]] = j_s, w_s
 
             if np.any(is_distal_hand):
-                pts_h = pts_raw[is_distal_hand].copy()
-                para_rel = v_para[para_arm_mask] - wrist_p[None, :]
-                para_along = para_rel @ u_arm
-                in_hand_p_idx = np.where(para_arm_mask)[0][para_along >= 0.014]
-                in_hand_m_local = along[is_distal_hand] >= 0.014
-                if len(in_hand_p_idx) > 0 and np.any(in_hand_m_local):
-                    h_shift = v_para[in_hand_p_idx].mean(axis=0) - pts_h[in_hand_m_local].mean(axis=0)
-                    t_blend = np.clip((along[is_distal_hand] - 0.008) / 0.025, 0.0, 1.0)[:, None]
-                    pts_h = pts_h + t_blend * h_shift[None, :]
-                j_h, w_h = _idw_transfer(
-                    pts_h,
-                    v_para[para_arm_mask],
-                    j_para[para_arm_mask],
-                    w_para[para_arm_mask],
-                    n_bones,
-                    k=k,
-                    max_influences=4,
-                )
-                joints[arm_idx[is_distal_hand]], weights[arm_idx[is_distal_hand]] = j_h, w_h
+                dh_idx = arm_idx[is_distal_hand]
+                if rigid_hands:
+                    # Keep the sculpted 5-finger hand rock-solid on hand_l/hand_r with a smooth
+                    # wrist transition (along 4..26 mm) so mismatched Meshy-vs-MPFB2 finger splay
+                    # can NEVER shear/origami fingers during bind-pose uncurl or animation clips.
+                    a_dh = along[is_distal_hand]
+                    t_hand = np.clip((a_dh - 0.004) / 0.022, 0.0, 1.0)
+                    j_dh = np.zeros((len(dh_idx), 4), dtype=np.uint16)
+                    w_dh = np.zeros((len(dh_idx), 4), dtype=np.float32)
+                    full_h = t_hand >= 0.999
+                    if np.any(full_h):
+                        j_dh[full_h, 0] = hand_j
+                        w_dh[full_h, 0] = 1.0
+                    trans_h = ~full_h
+                    if np.any(trans_h):
+                        j_ws, w_ws = _idw_transfer(
+                            pts_raw[is_distal_hand][trans_h],
+                            v_para[para_sleeve_pool],
+                            j_para[para_sleeve_pool],
+                            w_para[para_sleeve_pool],
+                            n_bones,
+                            k=k,
+                            max_influences=3,
+                        )
+                        th = t_hand[trans_h].astype(np.float32)
+                        j_dh[trans_h, 0] = hand_j
+                        w_dh[trans_h, 0] = th
+                        j_dh[trans_h, 1:4] = j_ws[:, :3]
+                        w_dh[trans_h, 1:4] = w_ws[:, :3] * (1.0 - th)[:, None]
+                        w_sum = np.maximum(w_dh[trans_h].sum(axis=1, keepdims=True), 1e-8)
+                        w_dh[trans_h] /= w_sum
+                    joints[dh_idx], weights[dh_idx] = j_dh, w_dh
+                else:
+                    pts_h = pts_raw[is_distal_hand].copy()
+                    para_rel = v_para[para_arm_mask] - wrist_p[None, :]
+                    para_along = para_rel @ u_arm
+                    in_hand_p_idx = np.where(para_arm_mask)[0][para_along >= 0.014]
+                    in_hand_m_local = along[is_distal_hand] >= 0.014
+                    if len(in_hand_p_idx) > 0 and np.any(in_hand_m_local):
+                        h_shift = v_para[in_hand_p_idx].mean(axis=0) - pts_h[in_hand_m_local].mean(axis=0)
+                        t_blend = np.clip((along[is_distal_hand] - 0.008) / 0.025, 0.0, 1.0)[:, None]
+                        pts_h = pts_h + t_blend * h_shift[None, :]
+                    j_h, w_h = _idw_transfer(
+                        pts_h,
+                        v_para[para_arm_mask],
+                        j_para[para_arm_mask],
+                        w_para[para_arm_mask],
+                        n_bones,
+                        k=k,
+                        max_influences=4,
+                    )
+                    joints[dh_idx], weights[dh_idx] = j_h, w_h
 
             if np.any(is_held_weapon):
                 hw_idx = arm_idx[is_held_weapon]
@@ -840,6 +877,14 @@ def transfer_parahuman_weights(
         weights[face_mask] = 0.0
         weights[face_mask, 0] = 1.0
     report["face_rigid_verts"] = int(face_mask.sum())
+
+    if rigid_hands:
+        for side_sfx, hj in (("_l", ha_l), ("_r", ha_r)):
+            f_ids = [name_to_j[n] for n in _FINGER_BONES if n.endswith(side_sfx) and n in name_to_j]
+            if f_ids:
+                m = np.isin(joints, f_ids)
+                if np.any(m):
+                    joints[m] = hj
 
     # Count breast & glute & finger coverage for verification
     for tag, bnames in (
@@ -1307,6 +1352,7 @@ def export_parahuman_rigged_selective_hybrid(
     display_name: str,
     clip_pack_glbs: Sequence[Path] = (),
     meshy_clip_glbs: Sequence[Tuple[str, Path]] = (),
+    rigid_hands: bool = True,
 ) -> dict:
     """Export a 125-bone Parahuman-rigged animated Selective Hybrid bundle."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1329,7 +1375,7 @@ def export_parahuman_rigged_selective_hybrid(
     v_aligned, n_m, UV, F, slit_report = _separate_fused_armpits(v_aligned, n_m, UV, F, donor)
 
     # 3. Partitioned 125-bone skin-weight transfer + chest/breast & glute isolation + shoulder smoothing
-    joints_u16, weights_f32, xfer_report = transfer_parahuman_weights(v_aligned, F, donor, k=6)
+    joints_u16, weights_f32, xfer_report = transfer_parahuman_weights(v_aligned, F, donor, k=6, rigid_hands=rigid_hands)
     xfer_report.update(slit_report)
 
     # 3b. Protect separately draped garment shells (skirt/cloak connected components) from arm/leg
@@ -1575,6 +1621,7 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--stem", default="character-parahuman-125")
     ap.add_argument("--name", default="Animated Selective Hybrid (Parahuman 125-Bone Rig)")
+    ap.add_argument("--articulated-fingers", action="store_true", help="Transfer per-finger donor bone weights instead of rigid hand_l/hand_r wrist-blended hands")
     args = ap.parse_args()
 
     meshy_clips: List[Tuple[str, Path]] = []
@@ -1597,6 +1644,7 @@ def main() -> None:
         display_name=args.name,
         clip_pack_glbs=args.clip_pack,
         meshy_clip_glbs=meshy_clips,
+        rigid_hands=not args.articulated_fingers,
     )
     print(json.dumps(res, indent=2))
 
