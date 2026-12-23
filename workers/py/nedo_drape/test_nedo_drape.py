@@ -23,6 +23,18 @@ class RestGeometryTests(unittest.TestCase):
         self.assertGreater(coat[0, 1], 1.405)
         np.testing.assert_array_equal(coat[1:], before[1:])
 
+    def test_waistcoat_settles_onto_shirt_without_lowering_a_coat_or_moving_its_opening(self):
+        shirt = np.array([[.17, 1.40, 0], [-.17, 1.40, 0], [0, 1.45, 0]], np.float32)
+        vest = np.array([[.17, 1.44, 0], [-.17, 1.39, 0], [0, 1.48, 0]], np.float32)
+        coat = vest.copy()
+        seat_coat_shoulders(vest, shirt, 1.7, sleeveless=True)
+        seat_coat_shoulders(coat, shirt, 1.7)
+        self.assertLess(vest[0, 1], 1.42)
+        self.assertGreater(vest[0, 1], 1.40)
+        self.assertGreater(vest[1, 1], 1.405)
+        self.assertAlmostEqual(coat[0, 1], 1.44, places=6)
+        np.testing.assert_array_equal(vest[2], coat[2])
+
     def test_folded_panel_keeps_render_vertices_but_excludes_singular_rest_faces(self):
         # Opposing seam normals can give coincident points distinct indices.
         points = np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 0.01, 0]], np.float32)

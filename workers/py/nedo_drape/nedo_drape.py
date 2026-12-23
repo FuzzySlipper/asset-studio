@@ -707,7 +707,7 @@ def _render_proof(
     sheet.save(out_path)
 
 
-def relax_coat_folds(points: np.ndarray, triangles: np.ndarray, height: float) -> None:
+def relax_coat_folds(points: np.ndarray, triangles: np.ndarray, height: float, *, sleeveless: bool = False) -> None:
     """Untangle locally stretched collar edges before NeDO records rest lengths.
 
     When both ends of a short lapel edge land on opposite sides of the
@@ -721,7 +721,9 @@ def relax_coat_folds(points: np.ndarray, triangles: np.ndarray, height: float) -
         return
     _, group = np.unique(points, axis=0, return_inverse=True)
     edges = np.column_stack((upper.ravel(), np.roll(upper, -1, axis=1).ravel()))
-    limit = 0.033 * height
+    # The open armhole has no sleeve to share the load. Shorten the
+    # stretched rim before it can pin an unsupported point over the arm.
+    limit = (0.021 if sleeveless else 0.033) * height
     for _ in range(10):
         delta = points[edges[:, 1]] - points[edges[:, 0]]
         length = np.linalg.norm(delta, axis=1)
@@ -737,7 +739,7 @@ def relax_coat_folds(points: np.ndarray, triangles: np.ndarray, height: float) -
         points += offsets[group] / np.maximum(1, counts[group, None])
 
 
-def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float) -> None:
+def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float, *, sleeveless: bool = False) -> None:
     """Place the posed shoulder seams in layer order before pinning.
 
     A shoulder rotation can put the coat on the inside of the shirt. The
@@ -755,12 +757,14 @@ def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float) -> N
     dist2 = (delta * delta).sum(axis=2)
     # A gently rounded upper envelope bridges the spaces between vertices.
     crest = (inner[None, :, 1] - dist2 / (0.052 * height)).max(axis=1)
-    gap = crest + 0.014 - outer[:, 1]
+    gap = crest + (0.010 if sleeveless else 0.014) - outer[:, 1]
     span = np.clip((lateral[ids] - 0.05) / 0.035, 0, 1) * np.clip((0.20 - lateral[ids]) / 0.04, 0, 1)
     fade = np.clip((outer[:, 1] - top + 0.13 * height) / (0.06 * height), 0, 1)
     # Leave the underside of the sleeve and the front and back panels alone.
     fade *= np.clip((0.069 * height - gap) / (0.030 * height), 0, 1)
-    coat[ids, 1] += np.clip(gap, 0, 0.035 * height) * span * fade
+    # Let the vest settle onto the shirt as well as lifting buried seams.
+    floor = -0.014 * height if sleeveless else 0
+    coat[ids, 1] += np.clip(gap, floor, 0.035 * height) * span * fade
 
 
 def run_drape(
@@ -909,12 +913,14 @@ def run_drape(
         explicit_seams = cc.get("seamPairs") if isinstance(cc.get("seamPairs"), list) else None
 
         g_pos = pos_all[vs : vs + vc].copy()
-        if gname == "coat":
-            relax_coat_folds(g_pos, faces_all[ts : ts + tc] - vs, float(np.ptp(body_v[:, 1])))
+        if gname in ("coat", "waistcoat"):
+            height = float(np.ptp(body_v[:, 1]))
+            vest = gname == "waistcoat"
+            relax_coat_folds(g_pos, faces_all[ts : ts + tc] - vs, height, sleeveless=vest)
             for inner in cloth_parts:
                 if inner["garmentName"] == "top":
                     start = inner["vertStart"]
-                    seat_coat_shoulders(g_pos, pos_all[start:start + inner["vertCount"]], float(np.ptp(body_v[:, 1])))
+                    seat_coat_shoulders(g_pos, pos_all[start:start + inner["vertCount"]], height, sleeveless=vest)
         g_faces = faces_all[ts : ts + tc] - vs
         if g_faces.min() < 0 or g_faces.max() >= vc:
             raise ValueError(f"Part {pname} face indices out of vertex range [{vs}, {vs + vc})")

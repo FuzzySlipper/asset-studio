@@ -929,6 +929,8 @@ export function appendFoldedCollarAndLapels<
   opts: {
     neckMaxY: number;
     neckMinY: number;
+    /** The closed shirt's pattern identifies its exact neckline and front placket. */
+    shirtPattern?: PatternMesh2D;
     collarWidth?: number;
     collarStand?: number;
     /** Vertical turn-down ratio of the collar outer tip relative to collarWidth (higher folds flatter onto shoulders). */
@@ -946,6 +948,27 @@ export function appendFoldedCollarAndLapels<
     `${Math.round(packed.P[vi * 3] * 2000)}_${Math.round(packed.P[vi * 3 + 1] * 2000)}_${Math.round(packed.P[vi * 3 + 2] * 2000)}`;
   const vKeys = new Array<string>(nv);
   for (let i = 0; i < nv; i++) vKeys[i] = posKey(i);
+
+  // Use the cut, before the shoulders settle or the UV seams split. A
+  // single height band can miss the entire nape on a sloping shoulder.
+  const rim = new Set<string>();
+  let throat = -1;
+  let foldZ = neckCenter[2];
+  const pattern = opts.shirtPattern;
+  if (pattern) {
+    let backZ = Infinity;
+    for (let i = 0; i < pattern.n; i++) {
+      if (pattern.kind[i] !== 'neck') continue;
+      rim.add(vKeys[i]);
+      backZ = Math.min(backZ, packed.P[3 * i + 2]);
+      if (pattern.side[i] > 0 && (throat < 0 || Math.abs(pattern.uv[2 * i]) < Math.abs(pattern.uv[2 * throat]))) {
+        throat = i;
+      }
+    }
+    // The chest centre can be in front of the neckline on a hunched
+    // figure. Roll the collar outwards from the opening itself.
+    if (throat >= 0) foldZ = (backZ + packed.P[3 * throat + 2]) / 2;
+  }
 
   const edgeCounts = new Map<string, { a: number; b: number; count: number }>();
   for (let t = 0; t < nT; t++) {
@@ -1023,8 +1046,12 @@ export function appendFoldedCollarAndLapels<
   const addFlange = (edges: Array<[number, number]>, isLapel: boolean) => {
     if (edges.length === 0) return;
     const vertMap = new Map<number, [number, number]>(); // baseIdx -> [midIdx, tipIdx]
-    const getOrCreate = (vi: number): [number, number] => {
-      const ex = vertMap.get(vi);
+    const getOrCreate = (vi: number, other: number): [number, number] => {
+      // The stand meets at the top button. Each wing needs its own free
+      // end there, otherwise the flap bridges the throat like a bib.
+      const leftPoint = vi === throat && packed.U[2 * other] < packed.U[2 * vi];
+      const key = leftPoint ? -1 : vi;
+      const ex = vertMap.get(key);
       if (ex) return ex;
       const px = packed.P[vi * 3], py = packed.P[vi * 3 + 1], pz = packed.P[vi * 3 + 2];
       const pu = packed.U[vi * 2], pv = packed.U[vi * 2 + 1];
@@ -1060,7 +1087,7 @@ export function appendFoldedCollarAndLapels<
       } else {
         // Stand-up collar ridge then natural turn-down folded flap resting against the shoulders/upper back
         let rx = px - neckCenter[0];
-        let rz = pz - neckCenter[2];
+        let rz = pz - foldZ;
         const rl = Math.hypot(rx, rz) || 1;
         rx /= rl;
         rz /= rl;
@@ -1087,6 +1114,26 @@ export function appendFoldedCollarAndLapels<
         dvMid = dirV * sMid * uvScale;
         duTip = dirU * sTip * uvScale;
         dvTip = dirV * sTip * uvScale;
+
+        if (pattern && throat >= 0 && ps > 0) {
+          // Cut the points on the bias, sloping down and away from the
+          // placket. Blend back into the narrower roll over the shoulder.
+          const side = vi === throat ? (leftPoint ? -1 : 1) : Math.sign(rx);
+          const center = Math.max(0, 1 - Math.abs(px - packed.P[3 * throat]) / (0.051 * H));
+          const point = vi === throat ? 1 : 0;
+          const spread = side * center * H;
+          mx += side * point * 0.004 * H;
+          my += center * 0.004 * H;
+          tx += spread * (0.017 + 0.005 * point);
+          ty -= center * (0.005 + 0.011 * point) * H;
+          tz += center * 0.005 * H;
+          // Pick up fabric beside the placket and below the painted
+          // neckline. Otherwise each wing repeats the button and seam.
+          duMid += spread * 0.019 * uvScale;
+          duTip += spread * 0.029 * uvScale;
+          dvMid -= 0.072 * H * uvScale;
+          dvTip -= 0.072 * H * uvScale;
+        }
       }
 
       const uLo = ps >= 0 ? fUMin : bUMin;
@@ -1115,7 +1162,7 @@ export function appendFoldedCollarAndLapels<
         extraUv1.push(clamp(pu1 + duTip * uv1Ratio, u1Lo, u1Hi), clamp(pv1 + dvTip * uv1Ratio, 0.015, 0.985));
       }
       extraSide.push(ps);
-      vertMap.set(vi, [midIdx, tipIdx]);
+      vertMap.set(key, [midIdx, tipIdx]);
       return [midIdx, tipIdx];
     };
 
@@ -1139,8 +1186,8 @@ export function appendFoldedCollarAndLapels<
     };
 
     for (const [a, b] of edges) {
-      const [ma, ta] = getOrCreate(a);
-      const [mb, tb] = getOrCreate(b);
+      const [ma, ta] = getOrCreate(a, b);
+      const [mb, tb] = getOrCreate(b, a);
       const pa = getPos(a), pb = getPos(b);
       const cx = 0.5 * (pa[0] + pb[0]);
       const cz = 0.5 * (pa[2] + pb[2]);
@@ -1151,7 +1198,7 @@ export function appendFoldedCollarAndLapels<
         wz = 1.0;
       } else {
         let rx = cx - neckCenter[0];
-        let rz = cz - neckCenter[2];
+        let rz = cz - foldZ;
         const rl = Math.hypot(rx, rz) || 1;
         wx = rx / rl;
         wy = 0.40;
@@ -1168,6 +1215,10 @@ export function appendFoldedCollarAndLapels<
   for (const rec of edgeCounts.values()) {
     if (rec.count !== 1) continue;
     const { a, b } = rec;
+    if (pattern) {
+      if (rim.has(vKeys[a]) || rim.has(vKeys[b])) neckEdges.push([a, b]);
+      continue;
+    }
     const ax = packed.P[a * 3], ay = packed.P[a * 3 + 1], az = packed.P[a * 3 + 2];
     const bx = packed.P[b * 3], by = packed.P[b * 3 + 1], bz = packed.P[b * 3 + 2];
     const my = 0.5 * (ay + by);
@@ -3027,8 +3078,10 @@ export function drapePatternTunic(
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
       neckMinY: shoulderInnerY - 0.065 * H,
       neckMaxY: neckBaseY + 0.045 * H,
-      collarStand: 0.018 * H,
-      collarWidth: 0.036 * H,
+      shirtPattern: mesh,
+      collarStand: 0.012 * H,
+      collarWidth: 0.024 * H,
+      foldDownRatio: 0.80,
     });
   }
   const normals = computeNormals(packed.P, packed.T);
