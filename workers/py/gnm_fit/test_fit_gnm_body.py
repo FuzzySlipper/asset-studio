@@ -60,6 +60,15 @@ class SilhouetteTests(unittest.TestCase):
         hidden = fit.front_build_targets(mask, mask, "neutral", "skirt", 0.008)
         self.assertIsNone(hidden.waist)
 
+    def test_single_view_depth_bounds_and_sleeve_ambiguity(self):
+        def depth(waist, tissue):
+            return fit.FrontBuild(0.22, 0.06, waist, 0.01, tissue).depth
+
+        self.assertLess(depth(0.15, 0), depth(0.19, 0))
+        self.assertLess(depth(0.15, 1.5), depth(None, 1.5))
+        self.assertGreater(depth(0.15, -1.7), 0.09)
+        self.assertLessEqual(depth(0.26, 1.8), 0.15)
+
     def test_wider_shoulders_affect_the_frame_but_a_wider_skirt_does_not(self):
         def build(**kwargs):
             mask = self.figure(**kwargs)
@@ -159,10 +168,10 @@ class GnmTests(unittest.TestCase):
         # A wider upper arm and more chest projection must both provide a
         # gradient on the body coefficients even without a profile image.
         delta = torch.zeros(352, requires_grad=True)
-        arm, waist, chest = model.measurement_base + model.measurement_basis @ delta
+        arm, waist, chest, depth = model.measurement_base + model.measurement_basis @ delta
         self.assertTrue(0.07 < arm.item() < 0.12)
         self.assertTrue(0.25 < waist.item() < 0.35)
-        for measure in (arm, chest):
+        for measure in (arm, chest, depth):
             grad = torch.autograd.grad(measure, delta, retain_graph=True)[0]
             self.assertGreater(grad[61:161].abs().max().item(), 0.001)
 

@@ -401,7 +401,7 @@ function collapseVertexWeights(
 
 // ── 2. Garment & 4-part semantic classification ──────────────────────────────
 
-function classifyMeshGarment(name: string): VdtmGarmentName {
+export function classifyMeshGarment(name: string): VdtmGarmentName {
   if (name === 'body.skin') return 'skin_body';
   if (name === 'body.head' || name === 'body.neck') return 'skin_head';
   if (name === 'body.hand.L') return 'skin_hand_l';
@@ -409,7 +409,7 @@ function classifyMeshGarment(name: string): VdtmGarmentName {
   if (/^eye|^face\.eye|^iris|^sclera|^pupil|^mouth\.interior/i.test(name)) return 'eyes';
   if (name === 'wig' || /^(hair|brow|facial|bang|ponytail)/i.test(name)) return 'hair';
   if (/^garment\.(tunic|robe|shirt|longsleeve|tee|tank|jerkin|captured)$/.test(name) || /^outfit\.(top|sleeve)/.test(name)) return 'top';
-  if (/^garment\.(trousers|breeches|jeans|shorts|skirt)$/.test(name) || /^outfit\.(pant|pelvis)/.test(name)) return 'bottom';
+  if (/^garment\.(trousers|breeches|jeans|shorts|skirt|kilt|loincloth)$/.test(name) || /^outfit\.(pant|pelvis)/.test(name)) return 'bottom';
   if (name === 'garment.belt' || name === 'outfit.belt') return 'belt';
   if (name === 'garment.boots' || name === 'garment.sneakers' || /^outfit\.(shoe|sole|laces)/.test(name)) return 'boots';
   if (name === 'garment.cloak') return 'cloak';

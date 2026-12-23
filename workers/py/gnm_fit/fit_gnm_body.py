@@ -253,6 +253,7 @@ class GnmBodyModel:
             distance(patch(arm, across), patch(arm, -across), across),
             distance(patch(waist, right), patch(waist, -right), right),
             distance(patch(chest, front), patch(waist, front), front),
+            distance(patch(waist, front), patch(waist, -front), front),
         ])
         return measures[:, 0], measures[:, 1:]
 
@@ -374,6 +375,17 @@ class FrontBuild:
     waist: float | None
     chest_projection: float
     tissue: float
+
+    @property
+    def depth(self) -> float:
+        # In a frontal image a sleeve can make the outline wider without
+        # changing the trunk at all. Use the center run when visible, and
+        # let the upper-body cue contribute less when the waist is visible.
+        if self.waist is not None:
+            estimate = 0.63 * self.waist + 0.010 * self.tissue
+        else:
+            estimate = 0.111 + 0.018 * self.tissue
+        return max(0.093, min(0.15, estimate))
 
 
 def front_build_targets(
@@ -727,7 +739,7 @@ def front_build_loss(
     shoulders = torch.linalg.norm(left - right) / height
     pelvis = torch.linalg.norm(joints[model.joint_idx["left_leg"]] - joints[model.joint_idx["right_leg"]]) / height
     torso = ((left[1] + right[1]) * 0.5 - joints[model.joint_idx["hips"], 1]) / height
-    arm, waist, projection = (model.measurement_base + model.measurement_basis @ identity) / height
+    arm, waist, projection, depth = (model.measurement_base + model.measurement_basis @ identity) / height
     # The waistband can sit well above the pelvis. Use a soft shoulder-to-hips
     # proportion. Discourage paying for broader shoulders by widening the
     # pelvic bones through the same PCA modes. Soft-tissue width stays free.
@@ -736,11 +748,14 @@ def front_build_loss(
         + 26.0 * F.relu(pelvis - 0.106).square()
         + 24.0 * (shoulders - target.shoulders).square()
         + 100.0 * (arm - target.arm).square()
-        + 3.5 * (projection - target.chest_projection).square()
+        # Constrain depth independently of shoulder and sleeve width. This
+        # loss only runs without a side view. A profile supplies its own Z.
+        + 36.0 * (depth - target.depth).square()
+        + 6.0 * (projection - target.chest_projection).square()
         + 0.003 * (identity[61] - target.tissue).square()
     )
     if target.waist is not None:
-        loss = loss + 4.0 * (waist - target.waist).square()
+        loss = loss + 10.0 * (waist - target.waist).square()
     return loss
 
 

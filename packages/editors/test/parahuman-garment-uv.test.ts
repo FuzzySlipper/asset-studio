@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BufferGeometry, Float32BufferAttribute, Mesh } from 'three';
 import { createDefaultParams } from '@asset-studio/parahuman';
 import { garmentTargets } from '../src/parahuman-garments';
-import { applyGarmentUvLayout } from '../src/parahuman-garment-uv';
+import { applyGarmentUvLayout, panelInset } from '../src/parahuman-garment-uv';
 
 const parka = { uvLayout: 'v1' as const, uvBounds: { vMin: 0.015, vMax: 0.3825 } };
 
@@ -85,4 +85,49 @@ it('paints the active shirt and skirt without matching the robe substring in war
   };
   expect(garmentTargets({ params, meshes }, 'top')).toEqual([meshes['garment.shirt']]);
   expect(garmentTargets({ params, meshes }, 'bottom')).toEqual([meshes['garment.skirt']]);
+});
+
+it('keeps a wide v2 apron on the painted bib and leaves tie UVs untouched', () => {
+  const geometry = new BufferGeometry();
+  const raw = new Float32BufferAttribute([0.03, 0.04, 0.31, 0.48, 0.67, 0.1], 2);
+  geometry.setAttribute('uv', raw);
+  const apron = { garment: 'apron', uvLayout: 'v2' as const };
+  applyGarmentUvLayout(geometry, apron);
+  const fixed = geometry.getAttribute('uv');
+  expect(fixed.getX(0)).toBeCloseTo(0.03);
+  expect(fixed.getX(1)).toBeCloseTo(0.25);
+  expect(fixed.getX(2)).toEqual(raw.getX(2));
+  expect(fixed.getY(1)).toEqual(raw.getY(1));
+  applyGarmentUvLayout(geometry, apron);
+  expect(geometry.getAttribute('uv')).toBe(fixed);
+  applyGarmentUvLayout(geometry);
+  expect(geometry.getAttribute('uv')).toBe(raw);
+});
+
+it('bounds v2 panel padding only when all four edges have a consistent margin', () => {
+  const strip = new Uint8ClampedArray(256 * 4 * 6);
+  const fill = (from: number, to: number) => {
+    for (let y = 0; y < 6; y++) for (let x = from; x < to; x++) {
+      strip[(y * 256 + x) * 4] = x;
+    }
+  };
+  expect(panelInset(strip, 256, 6)).toBe(0);
+  fill(22, 106);
+  expect(panelInset(strip, 256, 6)).toBe(0);
+  fill(150, 234);
+  expect(panelInset(strip, 256, 6)).toBeCloseTo(21 / 256);
+  fill(0, 14);
+  expect(panelInset(strip, 256, 6)).toBe(0);
+});
+
+it('aligns the hem of a short v2 shirt while keeping its sleeve islands fixed', () => {
+  const geo = tunic().geometry;
+  const raw = new Float32BufferAttribute([0.1, 0.3, 0.4, 0.56, 0.67, 0.85], 2);
+  geo.setAttribute('uv', raw);
+  applyGarmentUvLayout(geo, { garment: 'shirt', uvLayout: 'v2', uvBounds: {vMin: 0.2, vMax: 0.97} });
+  expect(geo.getAttribute('uv').getY(0)).toBeCloseTo(0.2);
+  expect(geo.getAttribute('uv').getY(1)).toBeCloseTo(0.56);
+  expect(geo.getAttribute('uv').getY(2)).toEqual(raw.getY(2));
+  applyGarmentUvLayout(geo);
+  expect(geo.getAttribute('uv')).toBe(raw);
 });

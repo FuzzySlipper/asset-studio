@@ -140,6 +140,20 @@ export function measureFaceAnchors(pos: Float32Array, morph: MorphEvaluation): F
     mouthZ = Math.max(upperZ, lowerZ);
   }
 
+  // GNM v4 keeps the same welded lip loops across identities and LODs.
+  // The generic crest search can pick the underside of the nose instead.
+  // Read the actual neutral lip seam before UV splitting or simplification.
+  if (morph.topology.layoutId === 'gnm' && morph.topology.skinVerts === 31750) {
+    const p = morph.skinPositions;
+    const upper = 24018 * 3, lower = 24005 * 3;
+    const slitUpper = 26025 * 3, slitLower = 26027 * 3;
+    upperY = p[upper + 1];
+    lowerY = p[lower + 1];
+    mouthSlitY = (p[slitUpper + 1] + p[slitLower + 1]) * 0.5;
+    mouthSlitZ = (p[slitUpper + 2] + p[slitLower + 2]) * 0.5;
+    mouthZ = Math.max(p[upper + 2], p[lower + 2]);
+  }
+
   const mouthHalfW = eyeX * 0.84;
   const tmjY = eyeY - 0.13 * headH;
   const tmjZ = eyeZ - 0.34 * headH;

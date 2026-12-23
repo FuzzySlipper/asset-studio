@@ -10,6 +10,8 @@ import { garmentTargets, loadGarmentCatalog } from './parahuman-garments.js';
 import { applyGarmentUvLayout } from './parahuman-garment-uv.js';
 import * as THREE from 'three';
 import {
+  applyNedoDrape,
+  type NedoDrape,
   createHuman,
   hasBodyKernel,
   initGnmPackFromUrl,
@@ -31,6 +33,7 @@ import {
 
 export interface ParahumanRecipeInput {
   gnmFit?: GnmFit;
+  nedoDrape?: NedoDrape | null;
   faceLayers?: Partial<FaceLayerSelection>;
   preset?: string;
   gender?: string;
@@ -119,6 +122,11 @@ export async function buildParahumanFromRecipe(
     surfaceMode,
     headless,
   });
+  // Never present the initial pattern as a requested NeDO solution.
+  if (recipe.nedoDrape && !applyNedoDrape(human, recipe.nedoDrape)) {
+    human.dispose();
+    throw new Error('The saved NeDO drape no longer matches this cut. Settle the outfit again in Parahuman.');
+  }
   human.root.updateMatrixWorld(true);
 
   const appliedWardrobe: string[] = [];
@@ -198,7 +206,7 @@ export async function buildParahumanFromRecipe(
             for (const m of targets) {
               const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial | undefined;
               if (!mat) continue;
-              applyGarmentUvLayout(m.geometry, entry);
+              applyGarmentUvLayout(m.geometry, entry, tex);
               mat.map = painted;
               mat.color.set('#ffffff');
               mat.needsUpdate = true;

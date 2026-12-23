@@ -3,6 +3,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import {
   createHuman,
+  applyNedoDrape,
+  type NedoDrape,
   hasBodyKernel,
   registerExternalBodyPack,
   exportVdtmProfile,
@@ -200,7 +202,8 @@ async function getOrBuildHuman(req: Record<string, unknown>): Promise<HumanModel
   await ensurePacks(typeof req.packsDir === 'string' ? req.packsDir : undefined);
   const cfg = resolveRequestedParams(req);
   const wigId = typeof req.wig === 'string' && req.wig.trim() ? req.wig.trim() : '';
-  const key = JSON.stringify([cfg.preset, cfg.quality, cfg.clothQuality ?? '', cfg.surface, cfg.params, wigId]);
+  const drape = req.nedoDrape as NedoDrape | undefined;
+  const key = JSON.stringify([cfg.preset, cfg.quality, cfg.clothQuality ?? '', cfg.surface, cfg.params, wigId, drape]);
   if (!cachedHuman || key !== cachedKey) {
     cachedHuman?.dispose();
     const wig = wigId ? loadReferenceWig(wigId) : undefined;
@@ -214,6 +217,12 @@ async function getOrBuildHuman(req: Record<string, unknown>): Promise<HumanModel
       seed: 1,
       headless: Boolean(req.headless),
     });
+    // A stale settle would silently export the initial cut on a different body.
+    if (drape && !applyNedoDrape(cachedHuman, drape)) {
+      cachedHuman.dispose();
+      cachedHuman = null;
+      throw new Error('Saved NeDO geometry does not match the requested cut. Settle again at the chosen cloth quality.');
+    }
     cachedKey = key;
   }
   cachedHuman.setHeadless(Boolean(req.headless));

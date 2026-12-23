@@ -99,3 +99,4 @@ export {
   DEFAULT_BODY_PIXELS, DEFAULT_TEXEL_TARGET, SECONDARY_LIMIT, studyTexels,
   type TexelMapSettings, type TexelOptions, type TexelReport, type TexelStudy,
 } from './texels/index';
+export { settleNedoDrape, applyNedoDrape, resetNedoDrape, nedoSource, type NedoRunner, type NedoDrape } from './nedo';

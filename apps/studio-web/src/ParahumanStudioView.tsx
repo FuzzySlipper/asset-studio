@@ -5,6 +5,7 @@ import {
   type ClothLabConfig,
   type GnmFit,
   type GnmFitRunner,
+  type NedoRunner,
   type ParahumanArchetype,
   type ParahumanClothLabServerRunner,
   type ResolvedArchetypeResult,
@@ -27,6 +28,8 @@ interface ParahumanEditorElementLike extends HTMLElement {
     setValue: (next: Record<string, unknown>) => void;
     setOverlayUrls?: (overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }) => void;
     setWardrobeOverlayUrls?: (urls: string[]) => void;
+    waitForDrape?: () => Promise<void>;
+    setNedoRunner?: (runner: NedoRunner | null) => void;
     setGnmFitRunner?: (runner: GnmFitRunner | null) => void;
     setClothLabServerRunner?: (runner: ParahumanClothLabServerRunner | null) => void;
     fit?: () => void;
@@ -194,6 +197,17 @@ export function ParahumanStudioView({
     const editor = hostRef.current?.editor;
     if (!editorReady || !editor?.setGnmFitRunner) return;
     const controller = new AbortController();
+    editor.setNedoRunner?.(async data => {
+      const res = await fetch(`${apiBase(projectId)}/parahuman-nedo`, {
+        method: 'POST', body: data, signal: controller.signal,
+      });
+      const result = await res.json();
+      if (!res.ok) {
+        onToast(result.error || `NeDO failed (HTTP ${res.status})`);
+        throw new Error(result.error || 'NeDO settle failed');
+      }
+      return result;
+    });
     editor.setGnmFitRunner(async request => {
       const res = await fetch(`${apiBase(projectId)}/parahuman-gnm-fit`, {
         method: 'POST', body: request, signal: controller.signal,
@@ -205,6 +219,7 @@ export function ParahumanStudioView({
     return () => {
       controller.abort();
       editor.setGnmFitRunner?.(null);
+      editor.setNedoRunner?.(null);
     };
   }, [editorReady, projectId, selectedDir]);
 
@@ -234,6 +249,7 @@ export function ParahumanStudioView({
       run: async (cfg: ClothLabConfig) => {
         try {
           setStatusNote(`Saving ${selectedDir}/parahuman.json before GPU cloth drape…`);
+          await ed.waitForDrape?.();
           await saveParahumanConfig(projectId, selectedDir, ed.getValue());
           setDirty(false);
 
@@ -308,6 +324,7 @@ export function ParahumanStudioView({
     if (!ed) return;
     setSaving(true);
     try {
+      await ed.waitForDrape?.();
       const val = ed.getValue();
       await saveParahumanConfig(projectId, selectedDir, val);
       setDirty(false);

@@ -2372,6 +2372,16 @@ export function detectBodyLandmarks(field: BodyField, morph: MorphEvaluation): D
     else if (armsSeen && arms === 0 && r.y > crotchY + 0.16 * H) { armpitY = r.y; break; }
   }
 
+  // Touching inner thighs (and stacked clothing) can form a single
+  // section long before the actual leg roots. Bound the GNM scan by its
+  // rig so a thigh contact cannot be mistaken for the bottom of the pelvis.
+  const gnm = morph.topology.layoutId === 'gnm';
+  if (gnm) {
+    const hips = (morph.landmarks.hipL[1] + morph.landmarks.hipR[1]) / 2;
+    crotchY = Math.max(hips - 0.085 * H, Math.min(hips - 0.035 * H, crotchY));
+    const shoulder = (morph.landmarks.shoulderL[1] + morph.landmarks.shoulderR[1]) / 2;
+    armpitY = Math.max(shoulder - 0.085 * H, Math.min(shoulder - 0.045 * H, armpitY));
+  }
   const rowAt = (y: number) => rows[Math.max(0, Math.min(rows.length - 1, Math.round((y - rows[0].y) / step)))];
   const halfAt = (y: number) => {
     const b = rowAt(y)?.ps[0];
@@ -2421,6 +2431,12 @@ export function detectBodyLandmarks(field: BodyField, morph: MorphEvaluation): D
     if (w < minWaistW) { minWaistW = w; waistY = y; }
   }
 
+  if (gnm) {
+    // On a straight or full trunk the narrowest slice can be at either
+    // extreme. Favor the fitted lumbar landmark, retaining some taper.
+    const lumbar = morph.landmarks.spine[1] - 0.024 * H;
+    waistY = lumbar + Math.max(-0.012 * H, Math.min(0.012 * H, (waistY - lumbar) * 0.35));
+  }
   const chestY = armpitY - 0.035 * H;
   const hipY = crotchY + 0.055 * H;
 
@@ -2670,7 +2686,11 @@ export function drapePatternTunic(
   // Independent garment fullness expands sleeve billow, belted blouson, and hem/skirt flare
   // without forcing the user to loosen chest fit or shrink the body underneath.
   // Compute baseline stations first so fullness multipliers never compound across waist -> hip -> hem.
-  const baseChestHalf = Math.max((chestG * chestEase) / 4, L.trunkHalfArmpit * (isSleeveless ? 1.08 : 1.12));
+  // Keep the fitted shirt close enough to fit inside another layer. Ease
+  // is the fraction above actual girth, so reduce only that fraction.
+  const ease = (value: number) => morph.topology.layoutId === 'gnm' && !isRobe
+    ? 1 + (value - 1) * 0.58 : value;
+  const baseChestHalf = Math.max((chestG * ease(chestEase)) / 4, L.trunkHalfArmpit * ease(isSleeveless ? 1.08 : 1.12));
   // Preserve classic medieval blouson for relaxed/standard tunics (fit <= 0.72) and high fullness,
   // while letting fitted jerkins/bodices taper cleanly to the waist even when a skirt/breeches raises fullness.
   const tailoredTaper = isJerkin
@@ -2681,12 +2701,12 @@ export function drapePatternTunic(
   const blousonBlend = isJerkin
     ? Math.max(0.04, Math.min(0.50, (1 - tailoredTaper) * 0.45))
     : Math.max(0.15, Math.min(1, 1 - tailoredTaper * 0.85 + Math.max(0, fullDelta) * 0.85));
-  const rawWaistHalf = (waistG * waistEase) / 4;
+  const rawWaistHalf = (waistG * ease(waistEase)) / 4;
   const blousonWaistHalf = Math.max(rawWaistHalf, baseChestHalf * 0.96, (hipG * 1.12) / 4);
   const baseWaistHalf = belted
     ? rawWaistHalf + (blousonWaistHalf - rawWaistHalf) * blousonBlend
     : Math.max(rawWaistHalf, (1.10 * waistG) / 4);
-  const baseHipHalf = Math.max((hipG * hipEase) / 4, baseWaistHalf * 1.02);
+  const baseHipHalf = Math.max((hipG * ease(hipEase)) / 4, baseWaistHalf * 1.02);
   const baseHemHalf = isRobe
     ? Math.max(baseHipHalf * (1.36 - 0.12 * fit), baseChestHalf * 1.15)
     : isHipTop || isJerkin

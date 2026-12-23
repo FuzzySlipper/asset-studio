@@ -3,6 +3,11 @@ import { applyGarmentUvLayout } from './parahuman-garment-uv';
 import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texels';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  applyNedoDrape,
+  resetNedoDrape,
+  settleNedoDrape,
+  type NedoDrape,
+  type NedoRunner,
   createHuman,
   createDefaultParams,
   EXPRESSION_NAMES,
@@ -110,7 +115,10 @@ export interface ParahumanDebugOptions {
 import { garmentTargets, loadGarmentCatalog, type GarmentTextureSlot, type GarmentTexturesIndex } from './parahuman-garments';
 export type { GarmentTextureSlot, GarmentTextureEntry, GarmentTexturesIndex } from './parahuman-garments';
 
+export type { NedoRunner } from '@asset-studio/parahuman';
+
 export interface ParahumanConfigValue {
+  nedoDrape?: NedoDrape | null;
   schema: 'parahuman/1';
   gnmFit?: GnmFit;
   preset?: string;
@@ -163,6 +171,8 @@ export interface ParahumanEditorHandle extends ViewportHandle {
   setValue(next: Partial<ParahumanConfigValue>): void;
   setOverlayUrls(overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }): void;
   setWardrobeOverlayUrls(urls: string[]): void;
+  setNedoRunner(runner: NedoRunner | null): void;
+  waitForDrape(): Promise<void>;
   setGnmFitRunner(runner: GnmFitRunner | null): void;
   setClothLabServerRunner(runner: ParahumanClothLabServerRunner | null): void;
   getHuman(): HumanModel | null;
@@ -216,6 +226,7 @@ export function mountParahumanEditor(
 
   const state: ParahumanConfigValue = {
     schema: 'parahuman/1',
+    nedoDrape: options.value?.nedoDrape,
     preset: options.value?.preset ?? PRESETS[0]?.id ?? 'mpfb-wayfarer',
     quality: validQuality(options.value?.quality) ?? 'medium',
     clothQuality: validQuality(options.value?.clothQuality),
@@ -320,6 +331,8 @@ export function mountParahumanEditor(
           <option value="medium">Cloth: Med</option>
           <option value="high">Cloth: High</option>
         </select>
+        <button type="button" class="as-ed-btn" data-act="settle-nedo" hidden>Settle with NeDO</button>
+        <button type="button" class="as-ed-btn" data-act="reset-nedo" hidden>Reset drape</button>
         <select class="as-ed-select" data-role="pose" aria-label="Pose"></select>
         <button type="button" class="as-ed-btn" data-frame="full">Full</button>
         <button type="button" class="as-ed-btn" data-frame="head">Head</button>
@@ -438,6 +451,78 @@ export function mountParahumanEditor(
 
   let refFitState = createRefFitPanelState();
   let gnmRunner: GnmFitRunner | undefined;
+  const settleBtn = container.querySelector<HTMLButtonElement>('[data-act="settle-nedo"]')!;
+  const resetBtn = container.querySelector<HTMLButtonElement>('[data-act="reset-nedo"]')!;
+  let nedoRunner: NedoRunner | null = null;
+  let settling: Promise<void> | null = null;
+  let nedoNotice = '';
+
+  function showDrape() {
+    const report = state.nedoDrape?.report;
+    settleBtn.hidden = !nedoRunner && !report && !nedoNotice;
+    settleBtn.disabled = Boolean(settling || !nedoRunner || clothesHidden);
+    settleBtn.textContent = settling ? 'Settling with NeDO…'
+      : nedoNotice || (report ? `NeDO · ${report.steps} steps` : 'Pattern · Settle with NeDO');
+    settleBtn.title = report ? `${report.device} · ${report.fabric} · ${report.iterations} iterations per step`
+      : 'Settle the current outfit and save the result with the recipe';
+    resetBtn.hidden = (!report && !nedoNotice) || !!settling;
+    resetBtn.textContent = report ? 'Reset drape' : 'Use pattern';
+    for (const action of ['export-glb', 'save']) {
+      const button = container.querySelector<HTMLButtonElement>(`[data-act="${action}"]`)!;
+      button.disabled = Boolean(settling || nedoNotice);
+      button.title = settling ? 'Waiting for NeDO' : nedoNotice ? 'Settle again or choose the pattern explicitly' : '';
+    }
+  }
+
+  async function waitForDrape() {
+    await settling;
+    // Avoid saving the initial pattern under a requested settlement after an
+    // error or edit. The toolbar offers either retrying or using the pattern.
+    if (nedoNotice) throw new Error(nedoNotice + ' or choose the pattern explicitly.');
+  }
+
+  function restoreDrape() {
+    if (human && !clothesHidden && human.surfaceMode === 'styled' && state.nedoDrape && !applyNedoDrape(human, state.nedoDrape)) {
+      state.nedoDrape = null;
+      nedoNotice = 'Cut changed · Settle again';
+    }
+    showDrape();
+  }
+
+  function settleOutfit() {
+    if (!human || !nedoRunner || settling || clothesHidden) return;
+    stopClothLab();
+    const target = human, revision = fitRevision;
+    const current = () => !disposed && human === target && fitRevision === revision;
+    settling = settleNedoDrape(target, nedoRunner).then(result => {
+      if (!current()) return;
+      if (!applyNedoDrape(target, result)) {
+        nedoNotice = 'Cut changed · Settle again';
+        return;
+      }
+      state.nedoDrape = result;
+      nedoNotice = '';
+      notifyChange();
+    }).catch(err => {
+      if (!current()) return;
+      nedoNotice = 'NeDO failed · Retry';
+      console.warn('[parahuman] NeDO failed. Previous drape retained.', err);
+    }).finally(() => {
+      if (revision !== fitRevision || disposed) return;
+      settling = null;
+      showDrape();
+    });
+    showDrape();
+  }
+  settleBtn.onclick = settleOutfit;
+  resetBtn.onclick = () => {
+    if (human) resetNedoDrape(human);
+    state.nedoDrape = null;
+    nedoNotice = '';
+    showDrape();
+    notifyChange();
+  };
+
   let fitRevision = 0;
   // Embedded NeDO WebGPU Cloth Testing Lab (mirrors Motion Studio's Cloth Lab)
   let clothSwayEnabled = false;
@@ -675,7 +760,7 @@ export function mountParahumanEditor(
             }
             if (tinted) activeMap = tinted;
           }
-          applyGarmentUvLayout(mesh.geometry, entry);
+          applyGarmentUvLayout(mesh.geometry, entry, tex);
           mat.map = activeMap;
           mat.color.set(0xffffff);
           mat.userData.__asGarmentTex = true;
@@ -713,6 +798,7 @@ export function mountParahumanEditor(
 
   /** Re-bind all live visual overlays (garment textures, face/skin layers, debug material flags, expressions) after any surface rebuild. */
   function reapplyVisualOverlays(): void {
+    restoreDrape();
     if (!human || disposed) return;
     applyGarmentTextures();
     scheduleFaceLayers();
@@ -865,6 +951,7 @@ export function mountParahumanEditor(
   };
 
   const notifyChange = () => {
+    showDrape();
     const val = snapshotValue();
     state.params = val.params;
     options.onChange?.(val);
@@ -2224,6 +2311,7 @@ export function mountParahumanEditor(
           reapplyVisualOverlays();
           frameView('full');
           notifyChange();
+          if (Object.keys(human.meshes).some(key => /^garment\.(?!boots|belt|sneakers)/.test(key))) settleOutfit();
         },
         getBasis: () => (human?.basis ?? state.params['frame.basis'] ?? 'mpfb') as BodyBasisId,
         getCurrentParams: () => ({ ...(human?.params ?? state.params) } as HumanParams),
@@ -2981,7 +3069,7 @@ export function mountParahumanEditor(
   const budgetEl = container.querySelector<HTMLSelectElement>('[data-role="glb-budget"]')!;
   const exportBudget = () => Number(budgetEl.value) || undefined;
   async function downloadGlb(colorMaps?: ReadonlyMap<THREE.Texture, THREE.Texture>) {
-    await faceReady;
+    await Promise.all([faceReady, waitForDrape()]);
     if (!human) return;
     resetWardrobeSecondaryMotion(mountedWardrobe);
     const triangleBudget = exportBudget();
@@ -3129,6 +3217,10 @@ export function mountParahumanEditor(
     getValue: snapshotValue,
     setValue(next) {
       fitRevision++;
+      settling = null;
+      nedoNotice = '';
+      if (human && state.nedoDrape) resetNedoDrape(human);
+      if (next.schema || next.nedoDrape !== undefined) state.nedoDrape = next.nedoDrape ?? null;
       refFitState = createRefFitPanelState();
       if (next.gnmFit) rememberFit(next.gnmFit);
       stopClothLab();
@@ -3184,6 +3276,7 @@ export function mountParahumanEditor(
         human?.update(merged);
         refreshBasisDropdown();
       }
+      restoreDrape();
       state.garmentTextures = next.garmentTextures ? { ...next.garmentTextures } : undefined;
       state.garmentTints = next.garmentTints ? { ...next.garmentTints } : undefined;
       applyGarmentTextures();
@@ -3255,6 +3348,11 @@ export function mountParahumanEditor(
       for (const k of Object.keys(activePieces)) delete activePieces[k];
       void refreshWardrobeCatalog();
     },
+    waitForDrape,
+    setNedoRunner(runner) {
+      nedoRunner = runner;
+      showDrape();
+    },
     setGnmFitRunner(runner) {
       gnmRunner = runner ?? undefined;
       if (activeGroup === 'reffit') renderInspector();
@@ -3265,12 +3363,13 @@ export function mountParahumanEditor(
     },
     getHuman: () => human,
     async exportGlb() {
-      await faceReady;
+      await Promise.all([faceReady, waitForDrape()]);
       if (!human) throw new Error('Parahuman not initialized');
       resetWardrobeSecondaryMotion(mountedWardrobe);
       return human.exportGLB({ triangleBudget: exportBudget() });
     },
     async exportVdtm() {
+      await waitForDrape();
       if (!human) throw new Error('Parahuman not initialized');
       return exportVdtmProfile(human);
     },

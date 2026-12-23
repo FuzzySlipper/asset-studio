@@ -706,6 +706,32 @@ def _render_proof(
     sheet.save(out_path)
 
 
+def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float) -> None:
+    """Place the posed shoulder seams in layer order before pinning.
+
+    A shoulder rotation can put the coat on the inside of the shirt. The
+    nearest-normal contact at that point sometimes pushes the coat further
+    in. Sample the top of the inner panel in XZ away from the open neckline.
+    """
+    top = float(shirt[:, 1].max())
+    inner = shirt[shirt[:, 1] > top - 0.105 * height]
+    lateral = np.abs(coat[:, 0]) / height
+    ids = np.flatnonzero((lateral > 0.05) & (lateral < 0.20) & (coat[:, 1] > top - 0.13 * height))
+    if not len(ids) or not len(inner):
+        return
+    outer = coat[ids]
+    delta = outer[:, None, (0, 2)] - inner[None, :, (0, 2)]
+    dist2 = (delta * delta).sum(axis=2)
+    # A gently rounded upper envelope bridges the spaces between vertices.
+    crest = (inner[None, :, 1] - dist2 / (0.052 * height)).max(axis=1)
+    gap = crest + 0.009 - outer[:, 1]
+    span = np.clip((lateral[ids] - 0.05) / 0.035, 0, 1) * np.clip((0.20 - lateral[ids]) / 0.04, 0, 1)
+    fade = np.clip((outer[:, 1] - top + 0.13 * height) / (0.06 * height), 0, 1)
+    # Leave the underside of the sleeve and the front and back panels alone.
+    fade *= np.clip((0.054 * height - gap) / (0.025 * height), 0, 1)
+    coat[ids, 1] += np.clip(gap, 0, 0.026 * height) * span * fade
+
+
 def run_drape(
     glb_path: Path,
     parts_path: Path,
@@ -852,6 +878,11 @@ def run_drape(
         explicit_seams = cc.get("seamPairs") if isinstance(cc.get("seamPairs"), list) else None
 
         g_pos = pos_all[vs : vs + vc].copy()
+        if gname == "coat":
+            for inner in cloth_parts:
+                if inner["garmentName"] == "top":
+                    start = inner["vertStart"]
+                    seat_coat_shoulders(g_pos, pos_all[start:start + inner["vertCount"]], float(np.ptp(body_v[:, 1])))
         g_faces = faces_all[ts : ts + tc] - vs
         if g_faces.min() < 0 or g_faces.max() >= vc:
             raise ValueError(f"Part {pname} face indices out of vertex range [{vs}, {vs + vc})")

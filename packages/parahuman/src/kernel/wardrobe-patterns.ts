@@ -2139,9 +2139,13 @@ export function drapePatternOpenCoat(
   const hipG = trunkGirthAt(hipY);
 
   // Outer-layer ease clears shirt/tunic underneath cleanly without ballooning
-  const easeBonus = isCoat ? 1.11 : 1.07;
-  const chestHalf = Math.max(((chestG * (1.26 - 0.06 * fit)) / 4) * easeBonus, L.trunkHalfArmpit * 1.22);
-  const waistHalf = Math.max(((waistG * (1.24 - 0.08 * fit)) / 4) * easeBonus, chestHalf * 0.90);
+  // The stacked field already contains the shirt, belt and their clearance.
+  // On a deep fitted torso a second circumference allowance produced an
+  // oversized panel that the contact solver could only fold, never remove.
+  const fitted = morph.topology.layoutId === 'gnm';
+  const easeBonus = fitted ? 0.94 : isCoat ? 1.11 : 1.07;
+  const chestHalf = Math.max(((chestG * (1.26 - 0.06 * fit)) / 4) * easeBonus, L.trunkHalfArmpit * (fitted ? 1.05 : 1.22));
+  const waistHalf = Math.max(((waistG * (1.24 - 0.08 * fit)) / 4) * easeBonus, chestHalf * (fitted ? 0.82 : 0.90));
   const hipHalf = Math.max(((hipG * (1.28 - 0.06 * fit)) / 4) * easeBonus, waistHalf * 1.04) * Math.max(0.85, 1 + 0.35 * hemFlare);
   const hemHalf = Math.max(hipHalf * (isCoat ? 1.12 : 1.02), chestHalf * 1.02) * Math.max(0.78, 1 + hemFlare);
 

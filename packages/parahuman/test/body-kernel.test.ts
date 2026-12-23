@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
+  applyNedoDrape,
+  settleNedoDrape,
+  resetNedoDrape,
   createDefaultParams,
   createExternalBodyKernel,
   createHuman,
@@ -636,6 +639,43 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(measureBustProj(0.85, 0.25)).toBeGreaterThan(0.055);
     expect(measureBustProj(0.90, 0.90)).toBeGreaterThan(0.060);
   }, 45_000);
+
+  it('round-trips all eight posed weights through the NeDO transport and rejects an incomplete settle', async () => {
+    const k = initGnmPackFromDir();
+    if (!k) return;
+    const h = createHuman({
+      params: { ...createDefaultParams(), 'frame.basis': k.id, 'outfit.top': 'shirt', 'outfit.bottom': 'none',
+        'outfit.belt': 'none', 'outfit.cloak': 'none', 'outfit.shoes': 'barefoot' },
+      quality: 'low', textures: false,
+    });
+    h.setPose('wave');
+    h.root.rotation.y = 0.74;
+    const shirt = h.meshes['garment.shirt'].geometry;
+    const before = Float32Array.from(shirt.attributes.position.array);
+    const report = { device: 'test', steps: 120, iterations: 12, clothVerts: before.length / 3, fabric: 'tailored',
+      parts: [{ name: 'garment.shirt' }] };
+    // Echo the input pose to isolate the skinning round trip from the physical motion.
+    const drape = await settleNedoDrape(h, async data => {
+      const buf = Buffer.from(await (data.get('mesh') as Blob).arrayBuffer());
+      const end = 20 + buf.readUInt32LE(12);
+      const doc = JSON.parse(buf.toString('utf8', 20, end));
+      const acc = doc.accessors[doc.meshes[0].primitives[0].attributes.POSITION];
+      const view = doc.bufferViews[acc.bufferView];
+      const start = end + 8 + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+      const parts = JSON.parse(await (data.get('parts') as Blob).text()).part_ranges;
+      expect(parts[0].name).toBe('body.skin');
+      expect(parts[0].triCount).toBeCloseTo(3140, -1);
+      return { report, positions: buf.subarray(start, start + acc.count * 12).toString('base64') };
+    });
+    expect(applyNedoDrape(h, JSON.parse(JSON.stringify(drape)))).toBe(true);
+    expect(Math.max(...before.map((v, i) => Math.abs(v - shirt.attributes.position.array[i])))).toBeLessThan(1e-5);
+    resetNedoDrape(h);
+    expect(shirt.attributes.position.array).toEqual(before);
+    expect(applyNedoDrape(h, { ...drape, source: 'different build' })).toBe(false);
+    await expect(settleNedoDrape(h, async () => ({ positions: '', report }))).rejects.toThrow('Incomplete NeDO');
+    h.dispose();
+    unregisterBodyKernel(k.id);
+  }, 60000);
 
   it('loads Apache-2.0 GNM Body v4.0 .aspack, builds dressed posed human, and responds smoothly to sliders', async () => {
     const gnmKernel = initGnmPackFromDir();

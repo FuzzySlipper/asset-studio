@@ -159,8 +159,8 @@ function parseHexRgb(hex: string, fallback: [number, number, number]): [number, 
   return fallback;
 }
 
-async function loadImagePixels(url: string, targetSize: number, cache: Map<string, ImageData>): Promise<ImageData | null> {
-  const key = `${url}@${targetSize}`;
+async function loadImagePixels(url: string, targetSize: number, cache: Map<string, ImageData>, soften = false): Promise<ImageData | null> {
+  const key = `${url}@${targetSize}${soften ? ":soft" : ""}`;
   const hit = cache.get(key);
   if (hit) return hit;
   try {
@@ -176,6 +176,9 @@ async function loadImagePixels(url: string, targetSize: number, cache: Map<strin
     c.height = targetSize;
     const ctx = c.getContext('2d');
     if (!ctx) return null;
+    // Soften the complexion in premultiplied color, before UV transfer.
+    // Fine features use their own unblurred layers.
+    if (soften) ctx.filter = `blur(${2.5 * targetSize / 512}px)`;
     ctx.drawImage(img, 0, 0, targetSize, targetSize);
     const data = ctx.getImageData(0, 0, targetSize, targetSize);
     cache.set(key, data);
@@ -199,21 +202,51 @@ const BAYER_4X4 = [
 function applyLayerPixels(
   dst: Uint8ClampedArray,
   layer: Uint8ClampedArray,
-  blendMode: FaceLayerEntry['blendMode'],
+  entry: FaceLayerEntry,
   tintHex: string,
   lookup: ReturnType<typeof faceLayerLookup>,
 ): void {
+  const { blendMode, slot } = entry;
+  const complexion = slot === 'complexion';
+  // The skin painter already supplies occlusion and form. A full second
+  // shading pass doubles the shadows around the eyes, cheeks and nostrils.
+  const strength = complexion ? 0.46 : slot === 'nose' ? 0.50
+    : slot === 'eyes' && blendMode === 'shade-ratio' ? 0.68 : slot === 'lips' ? 0.82 : 1;
+  const size = Math.sqrt(layer.length / 4);
   const tint = parseHexRgb(tintHex, [255, 255, 255]);
   const hasCustomTint = Boolean(tintHex && tintHex.toLowerCase() !== '#ffffff');
   const len = dst.length;
   for (let i = 0; i < len; i += 4) {
     const src = lookup ? 4 * lookup.pixel[i / 4] : i;
     if (src < 0) continue;
-    const la = layer[src + 3] / 255 * (lookup?.opacity[i / 4] ?? 1);
+    let lr = layer[src], lg = layer[src + 1], lb = layer[src + 2], alpha = layer[src + 3];
+    if (lookup) {
+      // Bilinear in donor space, before the final Amiga quantization.
+      // Weight color by coverage to avoid bleeding clear texels into lips.
+      const x = lookup.uv[i / 2], y = lookup.uv[i / 2 + 1];
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      lr = lg = lb = alpha = 0;
+      for (let dy = 0; dy <= 1; dy++) for (let dx = 0; dx <= 1; dx++) {
+        const j = 4 * (Math.min(y0 + dy, size - 1) * size + Math.min(x0 + dx, size - 1));
+        const w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * layer[j + 3];
+        alpha += w;
+        lr += layer[j] * w;
+        lg += layer[j + 1] * w;
+        lb += layer[j + 2] * w;
+      }
+      if (!alpha) continue;
+      lr /= alpha; lg /= alpha; lb /= alpha;
+    }
+    const la = strength * (alpha / 255) * (lookup?.opacity[i / 4] ?? 1);
     if (la <= 0.002) continue;
+    if (complexion && blendMode === 'shade-ratio') {
+      const grey = lr * 0.299 + lg * 0.587 + lb * 0.114;
+      lr = grey + 0.64 * (lr - grey);
+      lg = grey + 0.64 * (lg - grey);
+      lb = grey + 0.64 * (lb - grey);
+    }
     const inv = 1 - la;
     const br = dst[i], bg = dst[i + 1], bb = dst[i + 2];
-    const lr = layer[src], lg = layer[src + 1], lb = layer[src + 2];
     let sr = lr, sg = lg, sb = lb;
     if (blendMode === 'shade-ratio') {
       sr = clampByte((br * lr) / 128);
@@ -457,10 +490,10 @@ export async function applyFaceLayersLive(
       if (!item.entry) continue;
       const layerBase = (item.entry.sourceUrl ?? cleanBase).replace(/\/+$/, '');
       if (!layerBase) continue;
-      const pixels = await loadImagePixels(`${layerBase}/${item.entry.file}`, size, state.imageCache);
+      const pixels = await loadImagePixels(`${layerBase}/${item.entry.file}`, size, state.imageCache, item.entry.slot === 'complexion');
       if (generation !== state.generation) return;
       if (!pixels) continue;
-      applyLayerPixels(dst, pixels.data, item.entry.blendMode, item.tint || item.entry.defaultTint || '#ffffff', lookup);
+      applyLayerPixels(dst, pixels.data, item.entry, item.tint || item.entry.defaultTint || '#ffffff', lookup);
     }
   }
 

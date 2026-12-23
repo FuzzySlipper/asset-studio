@@ -614,6 +614,9 @@ func runParahuman(args []string) error {
 			if err := json.Unmarshal(raw, &cfg); err != nil {
 				return fmt.Errorf("parse recipe/config %s: %w", cfgFile, err)
 			}
+			if drape, ok := cfg["nedoDrape"]; ok {
+				rpcParams["nedoDrape"] = drape
+			}
 			if fit, ok := cfg["gnmFit"]; ok {
 				rpcParams["gnmFit"] = fit
 			}

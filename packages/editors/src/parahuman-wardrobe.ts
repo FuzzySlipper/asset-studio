@@ -2038,10 +2038,26 @@ export function mountWardrobeOnHuman(
       const eyeY = anchors?.eyeY ?? (head.y + 0.042 * heightScale);
       const jawY = anchors?.jawY ?? (eyeY - 0.115 * heightScale);
       const mouthZ = anchors?.mouthZ ?? (head.z + 0.105 * heightScale);
-      const jawHalfW = (anchors?.eyeX ?? 0.032 * heightScale) * 2.28;
+      let jawHalfW = (anchors?.eyeX ?? 0.032 * heightScale) * 2.28;
+      let beardBottom = jawY - 0.028 * heightScale;
+      let beardFront = mouthZ + 0.015 * heightScale;
+      // Interocular distance alone misses broad lower jaws. Fit the beard
+      // against the actual cheek and chin in the same space as the lip seam.
+      if (anchors && human.kernel.capabilities.skinStrategy === 'gnm-procedural') {
+        const points = skinMesh.geometry.attributes.position;
+        let chinZ = mouthZ;
+        for (let i = 0; i < points.count; i++) {
+          const x = Math.abs(points.getX(i)), y = points.getY(i), z = points.getZ(i);
+          if (y < jawY || y > anchors.mouthSlitY + 0.014 * heightScale || z < anchors.eyeZ - 0.051 * heightScale) continue;
+          jawHalfW = Math.max(jawHalfW, x + 0.003 * heightScale);
+          if (x < anchors.eyeX && y < anchors.lowerLipY) chinZ = Math.max(chinZ, z);
+        }
+        beardFront = chinZ + 0.022 * heightScale;
+        beardBottom = Math.max(beardBottom, anchors.mouthSlitY - 0.071 * heightScale);
+      }
       const targetBox = new THREE.Box3(
-        new THREE.Vector3(-jawHalfW * 1.04, jawY - 0.028 * heightScale, head.z - 0.008 * heightScale),
-        new THREE.Vector3(+jawHalfW * 1.04, eyeY - 0.018 * heightScale, mouthZ + 0.015 * heightScale),
+        new THREE.Vector3(-jawHalfW * 1.04, beardBottom, head.z - 0.008 * heightScale),
+        new THREE.Vector3(+jawHalfW * 1.04, eyeY - 0.018 * heightScale, beardFront),
       );
       const { left } = buildFittedBoxGeoms(piece, targetBox, heightScale, tw);
       if (anchors) {

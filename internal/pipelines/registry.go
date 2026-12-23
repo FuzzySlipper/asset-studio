@@ -536,6 +536,7 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				surface := stringArg(req.Args, "surface", "styled")
 				pose := stringArg(req.Args, "pose", "portrait")
 				var customParams map[string]any
+				var nedoDrape any
 				var customPose any = pose
 				var mittenHands bool
 				var bakeHelmet bool
@@ -578,6 +579,7 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 						if p, ok := cfg["pose"]; ok && p != nil && req.Args["pose"] == nil {
 							customPose = p
 						}
+						nedoDrape = cfg["nedoDrape"]
 						if pm, ok := cfg["params"].(map[string]any); ok {
 							customParams = pm
 						}
@@ -629,6 +631,7 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 				emit.Progress(0.35, fmt.Sprintf("exporting MPFB2 preset=%s quality=%s clothQuality=%s -> %s", preset, quality, effClothQ, outGLB))
 				rpcParams := map[string]any{
 					"assetDir":    absAsset,
+					"nedoDrape":   nedoDrape,
 					"preset":      preset,
 					"quality":     quality,
 					"surface":     surface,
