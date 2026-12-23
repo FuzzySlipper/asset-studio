@@ -33,9 +33,13 @@ The hold sells the hit, not the cut. If a strike feels slow, shorten the cut and
 
 **7. A held gun points vaguely ahead, not at the crosshair.** The shot is a raycast from the middle of the view, so the barrel has nothing to line up with. Aiming it at the crosshair is the most common mistake here, because it feels correct, and it spoils the picture: the gun becomes a needle running to the centre of the screen, with its side hidden and its muzzle over the target. In DOOM (2016) the rifle's edges converge at about (.58, .68) of the frame, some 9° right of the crosshair and 12° below it. The muzzle hangs low and right, the player sees the gun's flank, and all that shows of the support hand is fingers at the bottom edge. Drop the muzzle 10-15° and don't fuss over the exact angle. Only aimed-down-sights poses belong on the crosshair.
 
-**8. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in.
+**8. Start every attack on the idle's hand position.** Many games play one idle for several weapons and cut to the attack with no blend. Check which clip each weapon really idles in. If the game places the arms by a measurement taken from one clip, such as where the shoulder is as the idle starts, measure again whenever that clip changes. Otherwise every clip moves, and offline previews, which know nothing of the measurement, still look right.
 
-**8. A closed hand.** Fingers wrap the handle and the thumb closes over them. If the rig has no finger bones, close the hand in the mesh. A blade stands up out of the fist; it does not run along the forearm.
+**9. A closed hand.** Fingers wrap the handle and the thumb closes over them. If the rig has no finger bones, close the hand in the mesh. A blade stands up out of the fist; it does not run along the forearm.
+
+**10. Hold a small weapon so it shows.** Held point down, a dagger is mostly fist and pommel. Point up, the blade is the picture. Both are historical, so choose by the frame. A pole is the opposite problem: held by its middle it fills the view and swings like a propeller, so hold it about a quarter of the way up with the long end forward. Key where the hand is, not the model's origin, or every turn of the pole throws the hand out of view.
+
+**11. A free hand needs a reason to show.** An empty hand hovering at the edge reads as a mistake. Rest it out of view, and bring it up to cast, to steady, or to reach ahead of a stab.
 
 ### Where shipped games put the weapon
 
