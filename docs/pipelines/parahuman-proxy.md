@@ -45,7 +45,9 @@ The toolbar indicates whether the garment is the initial sewing pattern or a [sa
 
 For v2 coat paint, the editor and recipe loader align the two sleeve rows independently of the torso. Sleeve breadth follows the atlas upper bound. Cuff length changes only when all four painted islands agree on where the detail ends. Check the actual cuff, lapel and shoulder in a dressed export. A textured stripe in the padding can resemble a cuff boundary.
 
-Belts with automatic placement wrap the dressed waist at three heights, including a fitted waistcoat. Open coats and aprons remain outside. The editor refits the belt after settling or resetting the cloth. Manual placement overrides keep the artist's fit.
+Belts with automatic placement sample the posed waist at five heights. They wrap the waistcoat or work apron and pass under open coats. The editor refits the belt after a pose change, settlement or reset. Manual placement overrides keep the artist's fit.
+
+**Coats and waistcoats** have lower shoulder seams and curved vest armholes. The lapel follows the front cut and turns under at the free edge. Settle older recipes again after changing the cut, including aprons and short tops tucked into skirts. The recipe loader accepts an optional `pose` for fitting accessories in a still export. Motion rigs default to bind pose.
 
 **Folded collar** uses the shirt pattern's complete neckline. The two collar points separate at the front button. Older saved settlements of this cut have a different vertex count. Open the recipe in Parahuman, settle again with NeDO and save before re-exporting. Previously exported GLBs retain their original geometry.
 
@@ -94,6 +96,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-23: Curved vest armholes, coat lapel returns on both UV sets, apron ties around the waist arc and overlapping shirt hems. Mounted belts fit five slices of the posed cloth, including the apron. On six standing GNM exports, rays more than 1 mm inside a layer went from 559 of 2304 to zero when including the apron. All six MPFB2 reruns also had zero. The test samples three heights and excludes the front buckle. Inspect slack separately, especially on the Smith and Trapper.
 - 2026-12-23: Fresh characters prefer the installed GNM pack. Legacy recipes without a basis still resolve to MPFB2. Preserve explicit basis selections in new presets, seed generation and saved characters. GNM and MPFB2 still share the same rig.
 - 2026-12-23: Re-export the hand curl clips to pick up the new empty-fist pose. Checked High skin on both hands of the six Wandering pairs plus both stock bodies at five settings from 80 to 100 percent curl. No crossings in the sampled distal finger against palm, thumb against fingers or adjacent finger triangle sets. A small hollow remains visible in profile. The hand mesh, weights, expressions and skeleton are unchanged.
 - 2026-12-23: GNM now follows the two surfaces of each lip and eyelid through native LOD reduction. Verified the exported Drover, Scholar and Innkeeper at matched speech and blink weights. Added local metacarpal and digit shaping plus nail bed coverage in the skin painter. Checked both open and curled hands on the High headless Drover.

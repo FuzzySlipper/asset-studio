@@ -2153,7 +2153,7 @@ export function drapePatternOpenCoat(
   const shHalfX = Math.max(Math.abs(lm.shoulderL[0]), Math.abs(lm.shoulderR[0]), L.trunkHalfArmpit * 1.06);
   const sleeveStart = isCoat
     ? Math.max(shHalfX * 1.02, chestHalf * 1.02)
-    : Math.max(neckOpenX + 0.048 * H, Math.min(shHalfX * 0.88, chestHalf * 0.96));
+    : Math.max(neckOpenX + 0.036 * H, Math.min(shHalfX * 0.84, chestHalf * 0.93));
 
   const shoulderTopAt = (absX: number): number => {
     let topY = -Infinity;
@@ -2166,7 +2166,7 @@ export function drapePatternOpenCoat(
     }
     return Number.isFinite(topY) ? topY : shoulderY + 0.022 * H;
   };
-  const shoulderAllowance = 0.018 * H;
+  const shoulderAllowance = (isCoat ? 0.013 : 0.010) * H;
   const shoulderInnerY = Math.min(neckBaseY + 0.011 * H, shoulderTopAt(neckOpenX) + shoulderAllowance);
   const shoulderOuterY = Math.min(shoulderInnerY, shoulderTopAt(Math.min(shHalfX, sleeveStart * 0.96)) + shoulderAllowance);
 
@@ -2235,7 +2235,7 @@ export function drapePatternOpenCoat(
         waistY + 0.048 * H,
         Math.min(armpitY - 0.038 * H, shoulderOuterY - Math.max(cuffHalfW * 1.32, armHalfCirc * 1.22)),
       )
-    : Math.max(waistY + 0.055 * H, armpitY - 0.032 * H);
+    : Math.max(waistY + 0.055 * H, armpitY - 0.023 * H);
 
   const sides: [number, number][] = [
     [armholeY, chestHalf],
@@ -2399,8 +2399,9 @@ export function drapePatternOpenCoat(
       collarWidth: 0.042 * H,
       foldDownRatio: 0.90,
       addLapels: true,
+      coatPattern: mesh,
       lapelMinY: lapelBreakY - 0.015 * H,
-      lapelWidth: 0.056 * H,
+      lapelWidth: 0.044 * H,
     });
   }
   const normals = computeNormals(packed.P, packed.T);
@@ -2555,6 +2556,10 @@ export function drapePatternApron(
   }
 
   // Place apron smoothly curved around the front half of the torso/hips
+  // The flat half-width is a quarter circumference. At the waist ties
+  // it must follow the body arc or the pinned corners hold the belt out.
+  const waistHull = waistSec && inflateHull(waistSec.hull, 0.024);
+  const tieArc = waistHull && splitArcs(waistHull.pts, waistHull.cz);
   const P0 = new Float32Array(nVerts * 3);
   const uvFlat = new Float64Array(nVerts * 2);
   const sideArr = new Int8Array(nVerts);
@@ -2576,6 +2581,14 @@ export function drapePatternApron(
     P0[i * 3] = Math.abs(u) < 1e-5 ? 0 : Math.sign(u) * Math.min(Math.abs(u), Math.abs(px));
     P0[i * 3 + 1] = y;
     P0[i * 3 + 2] = pz;
+    if (tieArc) {
+      const d = Math.abs(y - waistY) / H;
+      const t = Math.max(0, Math.min(1, (0.10 - d) / 0.08));
+      const weight = t * t * (3 - 2 * t);
+      const [x, z] = alongArc(tieArc.front, tieArc.fl, 0.5 + 0.47 * u / skirtHalfTop);
+      P0[i * 3] += (x - P0[i * 3]) * weight;
+      P0[i * 3 + 2] += (z - pz) * weight;
+    }
   }
 
   const T = new Uint32Array(tris2D.length * 3);

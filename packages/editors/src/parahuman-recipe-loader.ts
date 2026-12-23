@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import {
   applyNedoDrape,
   type NedoDrape,
+  type PoseName,
   createHuman,
   hasBodyKernel,
   initGnmPackFromUrl,
@@ -55,6 +56,8 @@ export interface RecipeOverlays {
 }
 
 export interface RecipeBuildOptions {
+  /** Fit wardrobe pieces in a specific still pose. Motion rigs start at bind by default. */
+  pose?: PoseName;
   overlays?: RecipeOverlays;
   packsUrl?: string;
   /** Override surface mode (defaults to recipe.surface ?? 'styled'). */
@@ -127,6 +130,7 @@ export async function buildParahumanFromRecipe(
     human.dispose();
     throw new Error('The saved NeDO drape no longer matches this cut. Settle the outfit again in Parahuman.');
   }
+  if (options.pose) human.setPose(options.pose);
   human.root.updateMatrixWorld(true);
 
   const appliedWardrobe: string[] = [];

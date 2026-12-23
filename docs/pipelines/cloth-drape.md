@@ -9,6 +9,8 @@ The browser drafts and places the sewing panels with the TypeScript pattern solv
 
 **NeDO · 120 steps** indicates a finished settlement. The tooltip identifies the worker device, fabric and iterations. Save the character to keep the settled vertices in `nedoDrape` alongside the recipe parameters. The editor, Motion Studio, GLB and proxy exports can then reapply the bind-space positions with the original UVs, skeleton and weights. **Reset drape** restores the initial pattern. Changing the body or cut can invalidate a settlement. Settle again or select **Use pattern** to explicitly discard an incompatible result. A failed settle is reported separately.
 
+The tailored preset brings coat and waistcoat shoulders closer to the settled shirt before the final layer clearance and seam weld. Check both the shoulder seam and the shirt under the armhole in the saved pose. The seam gap measures welded edges. The layer penetration count separately estimates possible intersections between garments.
+
 This is a single posed solve. For continuously animated cloth use the WebGPU Cloth Lab. The pipeline command below writes the VDTM proxy directly and remains a separate optional step.
 
 ## Setup (one-time on `den-agents` RX 9070)
@@ -59,6 +61,7 @@ Creates a gitignored venv at `workers/py/nedo_drape/.venv` sharing the host ROCm
 
 ## Dev Log
 
+- 2026-12-23: Tailored waistcoats and coats take up excess shoulder ease against the settled shirt, using averaged normals before final contact clearance. In the six-character Wandering portrait comparison, median distances from upper panel vertices to the closest shirt vertex fell from 24.5 to 14.0 mm for GNM Drover and 30.0 to 18.3 mm for GNM Trapper. These are fit proxies. Small layer contact flags remain after the 120-step NeDO solve.
 - 2026-12-23: Long coats include boots in the initial clearance field. After NeDO, long hems clear both posed boot shafts and cloth contact checks exclude vertices orphaned by triangle masking. In the standing Trapper comparison the smallest sampled cuff clearances were 4.7 mm on GNM and 3.1 mm on MPFB2. These measurements cover a single pose.
 - 2026-12-23: Relax the stretched shoulder rim of a sleeveless waistcoat and seat it against the shirt before NeDO pins the crest. In the 120-step Drover trial the GNM solver reported two remaining layer contacts beyond its penetration threshold and MPFB2 reported zero. Both reported zero body penetration depth.
 - 2026-12-23: Relax stretched upper coat edges before computing rest lengths, seat the shoulders above the shirt and recheck changing nearest contacts after settling. In an offline walk comparison, all 12 GPU NeDO bakes completed 124 frames at 30 fps with 12 iterations per substep (180 Hz for coat outfits and 150 Hz otherwise). Keeping a long shirt fully prescribed removes its hem from cloth contact in a compacted solve. Freeing the hem below the belt stopped the large white breakthroughs at the Trapper's hip on both bases. The Studio settle command still produces a single pose.

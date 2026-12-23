@@ -2,10 +2,22 @@ import unittest
 
 import numpy as np
 
-from nedo_drape import clear_boot_cuffs, cloth_rest_faces, contact_surface, relax_coat_folds, seat_coat_shoulders
+from nedo_drape import (clear_boot_cuffs, cloth_rest_faces, contact_surface, ease_shoulder_gap,
+                        relax_coat_folds, seat_coat_shoulders)
 
 
 class RestGeometryTests(unittest.TestCase):
+    def test_tailored_ease_respects_neck_sleeve_and_existing_contact(self):
+        shirt = np.array([[.17, 1.40, 0], [0, 1.40, 0], [.32, 1.40, 0], [-.17, 1.40, 0]], np.float32)
+        normals = np.array([[0, 1, 0]] * 3 + [[0, -1, 0]], np.float32)
+        before = np.array([[.17, 1.425, 0], [0, 1.425, 0], [.32, 1.425, 0],
+                           [-.17, 1.375, 0], [.17, 1.407, 0], [.17, 1.395, 0]], np.float32)
+        for sleeveless, expected in [(True, 1.409), (False, 1.412)]:
+            panel = before.copy()
+            ease_shoulder_gap(panel, shirt, normals, 1.7, .007, sleeveless=sleeveless)
+            self.assertAlmostEqual(panel[0, 1], expected, places=6)
+            np.testing.assert_array_equal(panel[1:], before[1:])
+
     def test_tucked_orphan_cannot_mask_a_real_trouser_surface(self):
         vertices = np.array([[0, 0, 0], [0, 1, 0], [0, 0, 1], [.01, .4, .5]], np.float32)
         points, normals = contact_surface(vertices, np.array([[0, 1, 2]]))

@@ -838,6 +838,23 @@ export function buildOpenFrontMesh(
   const fL = resamplePatternOutline(frontL, h);
   const back = resamplePatternOutline(backOutline, h);
 
+  // Cut the waistcoat away from the sleeve cap. Ease further into the front
+  // for the moving upper arm, keeping the shoulder and side stitch points.
+  if (frontR.kinds.includes('armhole')) {
+    for (const panel of [fR, fL, back]) {
+      const rim = panel.pts.filter((_, i) => panel.kinds[i] === 'armhole' && !panel.onSeam[i]);
+      if (rim.length < 2) continue;
+      const bottom = Math.min(...rim.map(p => p[1])) - h;
+      const depth = Math.max(...rim.map(p => p[1])) + h - bottom;
+      for (const p of rim) {
+        const t = (p[1] - bottom) / depth;
+        const scoop = Math.sin(Math.PI * t) * (1.25 - 0.5 * t);
+        const inset = Math.min(0.034, depth * (panel === back ? 0.085 : 0.14));
+        p[0] -= Math.sign(p[0]) * inset * scoop;
+      }
+    }
+  }
+
   const intR = lattice(fR.pts, h, 7);
   const TR = meshPanel(fR.pts, intR, fR.pts);
   const intL = lattice(fL.pts, h, 11);
@@ -931,6 +948,8 @@ export function appendFoldedCollarAndLapels<
     neckMinY: number;
     /** The closed shirt's pattern identifies its exact neckline and front placket. */
     shirtPattern?: PatternMesh2D;
+    /** The original cut defines both fold lines even when the drape rolls sideways. */
+    coatPattern?: PatternMesh2D;
     collarWidth?: number;
     collarStand?: number;
     /** Vertical turn-down ratio of the collar outer tip relative to collarWidth (higher folds flatter onto shoulders). */
@@ -969,6 +988,21 @@ export function appendFoldedCollarAndLapels<
     // figure. Roll the collar outwards from the opening itself.
     if (throat >= 0) foldZ = (backZ + packed.P[3 * throat + 2]) / 2;
   }
+
+  // Front outlines are sampled in order before splitting the UV islands.
+  // Track their lapel intervals by the cut's height, not the posed vertex height.
+  const lapelHeight = new Map<string, number>();
+  const coat = opts.coatPattern;
+  if (coat) {
+    // nb ends after the two front outlines. Back-neck points come later.
+    for (let i = 0; i < coat.n; i++) {
+      if (coat.kind[i] === 'neck') rim.add(vKeys[i]);
+      if (coat.kind[i] !== 'lapel') continue;
+      for (const j of [i, i + 1]) lapelHeight.set(vKeys[j], coat.uv[j * 2 + 1]);
+    }
+  }
+  const low = Math.min(...lapelHeight.values());
+  const high = Math.max(...lapelHeight.values());
 
   const edgeCounts = new Map<string, { a: number; b: number; count: number }>();
   for (let t = 0; t < nT; t++) {
@@ -1046,6 +1080,7 @@ export function appendFoldedCollarAndLapels<
   const addFlange = (edges: Array<[number, number]>, isLapel: boolean) => {
     if (edges.length === 0) return;
     const vertMap = new Map<number, [number, number]>(); // baseIdx -> [midIdx, tipIdx]
+    const returns = new Map<number, number>();
     const getOrCreate = (vi: number, other: number): [number, number] => {
       // The stand meets at the top button. Each wing needs its own free
       // end there, otherwise the flap bridges the throat like a bib.
@@ -1066,24 +1101,35 @@ export function appendFoldedCollarAndLapels<
         // Fold a wide 19th-century notched coat lapel cleanly across the upper chest,
         // sitting proudly (~6-9mm) in front of the coat panel from the collar notch down to lapelMinY.
         const sx = px >= 0 ? 1 : -1;
-        const tDrop = Math.max(0, Math.min(1, (py - lapelMinY) / Math.max(0.05, opts.neckMaxY - lapelMinY)));
-        const rise = Math.pow(tDrop, 0.60);
-        const topNotch = 1 - 0.22 * Math.max(0, (tDrop - 0.82) / 0.18);
-        const taper = rise * topNotch;
+        const cutY = lapelHeight.get(vKeys[vi]);
+        const t = cutY !== undefined ? (cutY - low) / Math.max(0.001, high - low)
+          : clamp((py - lapelMinY) / Math.max(0.05, opts.neckMaxY - lapelMinY), 0, 1);
+        // A tapered break at the button, a notch below the collar and a
+        // rounded roll. Follow the front panel as it turns away over the chest.
+        const taper = (0.12 + 0.88 * Math.pow(t, 0.72)) * (1 - 0.42 * Math.max(0, (t - 0.78) / 0.22));
         const w = lapelW * taper;
-        const proud = Math.min(1, tDrop * 2.2);
+        const fall = (0.005 + 0.012 * (1 - t)) * H * taper;
         mx = px + sx * w * 0.45;
-        my = py - 0.002 * H * taper;
-        mz = pz + 0.0065 * H * proud;
+        my = py - fall * 0.45;
         tx = px + sx * w;
-        ty = py - 0.006 * H * taper;
-        tz = pz + 0.0085 * H * proud;
+        ty = py - fall;
+        const frontAt = (x: number, y: number) => {
+          let z = pz - 0.024 * H;
+          for (let j = 0; j < nv; j++) {
+            if (packed.panelSide[j] < 0 || packed.sleeveSide?.[j]) continue;
+            const dx = x - packed.P[3 * j], dy = y - packed.P[3 * j + 1];
+            z = Math.max(z, packed.P[3 * j + 2] - (dx * dx + dy * dy) / (0.036 * H));
+          }
+          return z;
+        };
+        mz = frontAt(mx, my) + H * (0.004 + 0.004 * taper);
+        tz = frontAt(tx, ty) + H * 0.0045;
         // Map lapel outward across the front coat chest panel at 1:1 texel density (sx matches +U in packTwoPanelsV2).
         const wEff = Math.max(w, 0.006 * H);
         duMid = sx * (wEff * 0.45) * uvScale;
-        dvMid = -0.002 * H * taper * uvScale;
+        dvMid = -fall * 0.45 * uvScale;
         duTip = sx * wEff * uvScale;
-        dvTip = -0.006 * H * taper * uvScale;
+        dvTip = -fall * uvScale;
       } else {
         // Stand-up collar ridge then natural turn-down folded flap resting against the shoulders/upper back
         let rx = px - neckCenter[0];
@@ -1162,6 +1208,19 @@ export function appendFoldedCollarAndLapels<
         extraUv1.push(clamp(pu1 + duTip * uv1Ratio, u1Lo, u1Hi), clamp(pv1 + dvTip * uv1Ratio, 0.015, 0.985));
       }
       extraSide.push(ps);
+      if (isLapel) {
+        // Turn the free edge under. Keep it wide enough to survive seam welding
+        // and reuse cloth just inside the painted edge on both atlas layouts.
+        returns.set(vi, nv + extraP.length / 3);
+        extraP.push(tx + (mx - tx) * 0.14, ty + (my - ty) * 0.14, tz - 0.003 * H);
+        extraU.push(tipU + (midU - tipU) * 0.14, tipV + (midV - tipV) * 0.14);
+        if (packed.Uv1) {
+          const j = extraUv1.length;
+          extraUv1.push(extraUv1[j - 2] * 0.86 + extraUv1[j - 4] * 0.14,
+            extraUv1[j - 1] * 0.86 + extraUv1[j - 3] * 0.14);
+        }
+        extraSide.push(ps);
+      }
       vertMap.set(key, [midIdx, tipIdx]);
       return [midIdx, tipIdx];
     };
@@ -1206,6 +1265,7 @@ export function appendFoldedCollarAndLapels<
       }
       emitOrientedQuad(a, b, mb, ma, wx, wy, wz);
       emitOrientedQuad(ma, mb, tb, ta, wx, wy, wz);
+      if (isLapel) emitOrientedQuad(ta, tb, returns.get(b)!, returns.get(a)!, Math.sign(cx), 0, -0.25);
     }
   };
 
@@ -1217,6 +1277,11 @@ export function appendFoldedCollarAndLapels<
     const { a, b } = rec;
     if (pattern) {
       if (rim.has(vKeys[a]) || rim.has(vKeys[b])) neckEdges.push([a, b]);
+      continue;
+    }
+    if (coat) {
+      if (lapelHeight.has(vKeys[a]) && lapelHeight.has(vKeys[b])) lapelEdges.push([a, b]);
+      else if (rim.has(vKeys[a]) || rim.has(vKeys[b])) neckEdges.push([a, b]);
       continue;
     }
     const ax = packed.P[a * 3], ay = packed.P[a * 3 + 1], az = packed.P[a * 3 + 2];
@@ -3068,6 +3133,27 @@ export function drapePatternTunic(
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 3, 0.35, 0.007);
   field.pushOut(cloth.x, 0.009);
   field.exactOut(cloth.x, 0.008);
+
+  // Clearance at the top of a skirt can push the tucked shirt hem back
+  // above the buckle. Restore the overlap before NeDO pins the waistband.
+  // Carry the adjustment up the original panel, excluding loose sleeves.
+  if (belt && tuckedHem.length) {
+    const depth = 0.065 * H;
+    const fall = new Float32Array(mesh.n);
+    for (const i of tuckedHem) {
+      const lift = Math.min(0.04 * H, cloth.x[3 * i + 1] - (beltCenterY - 0.007 * H));
+      if (lift <= 0) continue;
+      for (let j = 0; j < mesh.n; j++) {
+        if (cloth.noBelt?.[j] || mesh.side[i] * mesh.side[j] < 0) continue;
+        const dy = (mesh.uv[2 * j + 1] - hemY) / depth;
+        if (dy >= 1) continue;
+        const dx = (mesh.uv[2 * i] - mesh.uv[2 * j]) / (0.035 * H);
+        fall[j] = Math.max(fall[j], lift * Math.max(0, 1 - dy * dy - dx * dx));
+      }
+    }
+    for (let i = 0; i < mesh.n; i++) cloth.x[3 * i + 1] -= fall[i];
+    cinchBeltRing(cloth, belt, 0.009, 0.004, beltEligible);
+  }
 
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isSleeveless ? 0 : sleeveStart,

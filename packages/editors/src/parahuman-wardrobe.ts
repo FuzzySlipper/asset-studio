@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { fitBeltContour } from './parahuman-belt';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { attachBeardExpressions, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
+import { attachBeardExpressions, getSkinnedVertex8, type BoneId, type FaceAnchors, type HumanModel } from '@asset-studio/parahuman';
 import { createShadowPreservingTintedTexture, type DyeTintMode } from './parahuman-tint';
 
 export const WARDROBE_SLOTS = [
@@ -290,8 +290,7 @@ function mergeWorldBox(mesh: THREE.Object3D | undefined): THREE.Box3 | null {
       // Sample skinned vertices cleanly so box reflects portrait pose
       const step = Math.max(1, Math.floor(pos.count / 1500));
       for (let i = 0; i < pos.count; i += step) {
-        v.fromBufferAttribute(pos, i);
-        sm.applyBoneTransform(i, v);
+        getSkinnedVertex8(sm, i, v);
         v.applyMatrix4(sm.matrixWorld);
         box.expandByPoint(v);
       }

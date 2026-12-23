@@ -778,6 +778,40 @@ def relax_coat_folds(points: np.ndarray, triangles: np.ndarray, height: float, *
         points += offsets[group] / np.maximum(1, counts[group, None])
 
 
+def ease_shoulder_gap(panel: np.ndarray, points: np.ndarray, normals: np.ndarray,
+                      height: float, clearance: float, *, sleeveless: bool) -> None:
+    """Bring a tailored shoulder down to the settled shirt without shrinking the sleeve.
+
+    A pinned seam can retain both the pattern's ease and the solver's
+    clearance. Average nearby shirt normals so a crease does not draw a
+    scallop into the outer edge. Leave the neckline and arm underside free.
+    """
+    if not len(points) or not len(panel) or height <= 0:
+        return
+    lateral = np.abs(panel[:, 0]) / height
+    drop = (points[:, 1].max() - panel[:, 1]) / height
+    weight = np.clip((lateral - 0.052) / 0.032, 0, 1)
+    weight *= np.clip((0.163 - lateral) / 0.04, 0, 1)
+    weight *= np.clip((0.12 - drop) / 0.065, 0, 1)
+    ids = np.flatnonzero(weight > 0)
+    if not len(ids):
+        return
+    distances, near = cKDTree(points).query(panel[ids], k=list(range(1, min(6, len(points)) + 1)))
+    influence = np.exp(-((distances - distances[:, :1]) / 0.013) ** 2)
+    influence /= influence.sum(axis=1, keepdims=True)
+    outward = np.sum(normals[near] * influence[:, :, None], axis=1)
+    outward /= np.maximum(1e-6, np.linalg.norm(outward, axis=1, keepdims=True))
+    offset = panel[ids, None, :] - points[near]
+    gap = np.sum(offset * normals[near], axis=2)
+    # A facing which lies inside its shirt is corrected by the ordinary
+    # layer pass. Only take up excess space over an outward-facing shoulder.
+    target = clearance + (0.002 if sleeveless else 0.005)
+    pull = np.clip(np.sum(influence * gap, axis=1) - target, 0, 0.012 * height)
+    pull *= np.clip((outward[:, 1] + 0.15) / 0.65, 0, 1)
+    pull *= np.clip((0.038 * height - distances[:, 0]) / (0.012 * height), 0, 1)
+    panel[ids] -= outward * (pull * weight[ids])[:, None]
+
+
 def seat_coat_shoulders(coat: np.ndarray, shirt: np.ndarray, height: float, *, sleeveless: bool = False) -> None:
     """Place the posed shoulder seams in layer order before pinning.
 
@@ -1355,6 +1389,11 @@ def run_drape(
         ts_o, tc_o = outer["triStart"], outer["triCount"]
         local_f = faces_all[ts_o : ts_o + tc_o] - vs
         op = new_pos_all[vs : vs + vc].copy()
+        if fabric == "tailored" and outer["garmentName"] in ("coat", "waistcoat"):
+            for inner, points, normals in zip(inners, in_pts_list, in_nrm_list):
+                if inner["garmentName"] == "top":
+                    ease_shoulder_gap(op, points, normals, float(np.ptp(body_v[:, 1])), clear_m,
+                                      sleeveless=outer["garmentName"] == "waistcoat")
         inner_tree = cKDTree(inner_pts)
         dist, nn = inner_tree.query(op)
         near = dist < 0.036
@@ -1408,10 +1447,10 @@ def run_drape(
                         candidates = candidates[active]
                         lift = np.clip(clear_m * 0.8 - gap[active], 0, 0.006)
                         op[candidates] += lift[:, None] * inner_nrm[nearest[active]]
-                new_pos_all[vs : vs + vc] = op
-                new_nrm_all[vs : vs + vc] = compute_welded_normals(op, local_f)
-                old_p, _ = part_disps[outer["name"]]
-                part_disps[outer["name"]] = (old_p, op - old_p)
+        new_pos_all[vs : vs + vc] = op
+        new_nrm_all[vs : vs + vc] = compute_welded_normals(op, local_f)
+        old_p, _ = part_disps[outer["name"]]
+        part_disps[outer["name"]] = (old_p, op - old_p)
 
     # Hard-weld every UV-split seam group back to its exact shared midpoint using `renderToSim`
     # (zero hash-boundary misses & zero accidental fold/lapel welds!).

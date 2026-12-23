@@ -21,32 +21,66 @@ export function fitBeltContour(human: HumanModel, parts: BufferGeometry[], waist
   const half = box.getSize(new Vector3()).multiplyScalar(0.5);
   if (half.x < 0.04 || half.z < 0.04 || half.y < 0.001) return;
 
-  const step = Math.min(0.018, half.y * 0.65);
-  const levels = [waistY - step, waistY, waistY + step];
+  // Sample the leather band, leaving the projecting buckle out of its height.
+  // A strap usually has vertices only along its two rims. Fit a line that
+  // clears the middle section as well as the top and bottom of the cloth.
+  const step = Math.min(0.022, half.y * 0.66);
+  const offsets = [-1, -0.5, 0, 0.5, 1];
+  const levels = offsets.map(h => waistY + step * h);
   const planes = levels.map(() => new Float64Array(SAMPLES).fill(-Infinity));
+  function include(k: number, x: number, z: number) {
+    for (let j = 0; j < SAMPLES; j++) {
+      const projected = x * axes[j].x + z * axes[j].z;
+      planes[k][j] = Math.max(planes[k][j], projected);
+    }
+  }
+  // Open coats hang outside the belt. A work apron runs under the buckle.
+  // Exclude hands and sleeves by skin weights. A distance cutoff from the
+  // bare belt box can discard the entire crest of a thick waistcoat.
   const point = new Vector3();
-  // Sample skin first. Ignore the hands and sleeves, even in a hanging pose.
-  // Open coats and aprons sit outside the belt.
   for (const key of ['body.skin', 'garment.trousers', 'garment.skirt', 'garment.shirt', 'garment.tunic',
-    'garment.robe', 'garment.jerkin', 'garment.longsleeve', 'garment.tee', 'garment.tank', 'garment.waistcoat']) {
+    'garment.robe', 'garment.jerkin', 'garment.longsleeve', 'garment.tee', 'garment.tank', 'garment.waistcoat',
+    'garment.apron']) {
     const mesh = human.meshes[key] as SkinnedMesh | undefined;
     if (!mesh?.isSkinnedMesh) continue;
     mesh.updateWorldMatrix(true, false);
-    const { position } = mesh.geometry.attributes;
+    const { position, skinIndex } = mesh.geometry.attributes;
     const regions: Uint8Array | undefined = mesh.geometry.userData.mpfbRegions;
+    const arm = mesh.skeleton.bones.map(b => /^(upperarm|lowerarm|hand|thumb|index|middle|ring|pinky)_/.test(b.name));
+    const index = mesh.geometry.index;
+    const points = new Float32Array(3 * position.count);
     for (let i = 0; i < position.count; i++) {
-      if (key === 'body.skin' && regions && regions[i] !== 0) continue;
-      // The belt target box and the fitted geometry are in world space.
+      if ((key === 'body.skin' && regions && regions[i] !== 0) || arm[skinIndex.getX(i)]) {
+        points[3 * i + 1] = NaN;
+        continue;
+      }
       getSkinnedVertex8(mesh, i, point).applyMatrix4(mesh.matrixWorld);
-      if (Math.abs(point.y - waistY) > step + 0.022) continue;
-      if (Math.abs(point.x - center.x) > half.x + 0.012 || Math.abs(point.z - center.z) > half.z + 0.012) continue;
-      for (let k = 0; k < levels.length; k++) {
-        const dy = Math.abs(point.y - levels[k]);
-        if (dy > 0.022) continue;
-        for (let j = 0; j < SAMPLES; j++) {
-          const { x, z } = axes[j];
-          const projected = (point.x - center.x) * x + (point.z - center.z) * z;
-          planes[k][j] = Math.max(planes[k][j], projected - dy * dy / 0.065);
+      points[3 * i] = point.x - center.x;
+      points[3 * i + 1] = point.y;
+      points[3 * i + 2] = point.z - center.z;
+      // Keep the peaks of folds between the slices. Point-only geometry
+      // can contribute to the two nearest sections without triangle edges.
+      if (Math.abs(point.y - waistY) <= step + (index ? 0 : step)) {
+        const row = Math.max(0, Math.min(4, Math.round((point.y - waistY) * 2 / step) + 2));
+        include(row, point.x - center.x, point.z - center.z);
+        if (!index) {
+          if (row > 0) include(row - 1, point.x - center.x, point.z - center.z);
+          if (row < 4) include(row + 1, point.x - center.x, point.z - center.z);
+        }
+      }
+    }
+    if (!index) continue;
+    // Use triangle crossings. A nearby vertex on a flared skirt can sit
+    // several centimetres further out than the fabric at the belt itself.
+    for (let t = 0; t < index.count; t += 3) {
+      for (let e = 0; e < 3; e++) {
+        const a = 3 * index.getX(t + e), b = 3 * index.getX(t + (e + 1) % 3);
+        const y0 = points[a + 1], y1 = points[b + 1];
+        if (!(Math.min(y0, y1) <= waistY + step && Math.max(y0, y1) >= waistY - step && y0 !== y1)) continue;
+        for (let k = 0; k < levels.length; k++) {
+          const u = (levels[k] - y0) / (y1 - y0);
+          if (u < 0 || u > 1) continue;
+          include(k, points[a] + u * (points[b] - points[a]), points[a + 2] + u * (points[b + 2] - points[a + 2]));
         }
       }
     }
@@ -63,26 +97,38 @@ export function fitBeltContour(human: HumanModel, parts: BufferGeometry[], waist
 
   // Measure the inner strap, excluding the front buckle. Use the same
   // radial displacement for both sides of the leather at a given angle.
+  // Normalize the ellipse before measuring leather depth. The two edges
+  // of a bevel can straddle an angular bin, leaving just the outer edge
+  // in one bin. Take a local lower envelope so a rivet never sets the fit.
   const inside = new Float64Array(SAMPLES).fill(Infinity);
+  const covered = new Set<number>();
   for (const g of parts) {
     const pos = g.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i) - center.x, z = pos.getZ(i) - center.z;
       const r = Math.hypot(x, z);
       if (r < half.z * 0.4) continue;
-      const j = (SAMPLES + Math.round(Math.atan2(x, z) * SAMPLES / (2 * Math.PI))) % SAMPLES;
-      inside[j] = Math.min(inside[j], r);
+      const u = Math.atan2(x, z) * SAMPLES / (2 * Math.PI);
+      const j = Math.round(u);
+      covered.add((j + SAMPLES) % SAMPLES);
+      const normalized = Math.hypot(x / half.x, z / half.z);
+      for (let k = j - 2; k <= j + 2; k++) {
+        const bin = (k + SAMPLES) % SAMPLES;
+        inside[bin] = Math.min(inside[bin], normalized + 0.005 * (k - u) ** 2);
+      }
     }
   }
   // Oval straps rarely put a corner in every angular bin. Interpolate
   // across small gaps but leave non-ring accessories untouched.
-  const valid = axes.map((_, i) => i).filter(i => Number.isFinite(inside[i]));
+  const valid = [...covered].sort((a, b) => a - b);
   if (valid.length < 3) return;
   for (let k = 0; k < valid.length; k++) {
     const i = valid[k], j = valid[k + 1] ?? (valid[0] + SAMPLES);
     if (j - i > SAMPLES / 8) return;
     for (let q = i + 1; q < j; q++) {
-      inside[q % SAMPLES] = inside[i] + (inside[j % SAMPLES] - inside[i]) * (q - i) / (j - i);
+      if (!Number.isFinite(inside[q % SAMPLES])) {
+        inside[q % SAMPLES] = inside[i] + (inside[j % SAMPLES] - inside[i]) * (q - i) / (j - i);
+      }
     }
   }
   for (const g of parts) {
@@ -93,11 +139,13 @@ export function fitBeltContour(human: HumanModel, parts: BufferGeometry[], waist
       if (r < 1e-5) continue;
       const u = (SAMPLES + Math.atan2(x, z) * SAMPLES / (2 * Math.PI)) % SAMPLES;
       const j = Math.floor(u), t = u - j;
-      const inner = inside[j] * (1 - t) + inside[(j + 1) % SAMPLES] * t;
+      const norm = inside[j] * (1 - t) + inside[(j + 1) % SAMPLES] * t;
+      const inner = r * norm / Math.hypot(x / half.x, z / half.z);
       const h = Math.max(-1, Math.min(1, (pos.getY(i) - center.y) / step));
-      const mid = radius(planes[1], x / r, z / r);
-      const end = radius(planes[h < 0 ? 0 : 2], x / r, z / r);
-      const dr = Math.max(-0.032, Math.min(0.022, mid + Math.abs(h) * (end - mid) - inner));
+      const radii = planes.map(row => radius(row, x / r, z / r));
+      const slope = Math.max(-step * 0.36, Math.min(step * 0.36, (radii[4] - radii[0]) * 0.5));
+      const target = Math.max(...radii.map((v, k) => v - offsets[k] * slope)) + slope * h;
+      const dr = target - inner;
       pos.setX(i, pos.getX(i) + dr * x / r);
       pos.setZ(i, pos.getZ(i) + dr * z / r);
     }

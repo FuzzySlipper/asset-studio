@@ -3035,6 +3035,7 @@ export function mountParahumanEditor(
     state.pose = next;
     human?.setPose(state.pose);
     human?.root.updateMatrixWorld(true);
+    if (activePieces.belt) remountWardrobe();
     if (activeGroup === 'debug' || activeGroup === 'texels') renderInspector();
     notifyChange();
   });
