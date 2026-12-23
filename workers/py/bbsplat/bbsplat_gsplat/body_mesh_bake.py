@@ -275,8 +275,11 @@ def read_glb_geometry(glb_path: Path, transform_json: Optional[Path] = None) -> 
         R = np.asarray(T["rotation"], dtype=np.float64)
         t = np.asarray(T["translation"], dtype=np.float64)
         V = s * (V @ R.T) + t[None, :]
-        N = N @ R.T
-        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+        if float(np.linalg.norm(N, axis=1).mean()) < 0.5:
+            N = vertex_normals(V, F)
+        else:
+            N = N @ R.T
+            N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
     else:
         N = vertex_normals(V, F)
 
@@ -952,6 +955,12 @@ def partition_body_and_accent(
         cloak_hem = (yn >= 0.125) & (yn <= 0.345) & (centers[:, 2] < cz - 0.042 * H)
         accent = (hair | fur_front | fur_back | cloak_hem) & (~is_face_front)
         used = "knight-fur-cloak"
+    elif preset in ("hair-only", "head-only"):
+        # Smooth-hem garments (tailored leather/wool coats, pleated skirts): keep 100% of hem/skirt
+        # on crisp 2K PBR mesh and focus all volumetric BBSplat accents strictly on hair/hat/head.
+        hair = (yn >= 0.935) | ((yn >= 0.848) & (r_head_xz <= 0.115 * H) & ((centers[:, 2] < z_face_cut) | (yn >= 0.885)))
+        accent = hair & (~is_face_front)
+        used = "hair-only"
     else:
         # Default humanoid hair + low ponytail (tight around head/neck) + outer flared skirt/tunic hem
         hair = (yn >= 0.935) | ((yn >= 0.848) & (r_head_xz <= 0.115 * H) & ((centers[:, 2] < z_face_cut) | (yn >= 0.885)))
@@ -1938,7 +1947,7 @@ def main() -> None:
     ap.add_argument("--transform", type=Path, required=True)
     ap.add_argument("--data", type=Path, required=True, help="Training views.json + cameras.npz dir")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--preset", default="auto", choices=("auto", "material", "hair-and-hem", "knight-fur-cloak", "seated-fur-beard"))
+    ap.add_argument("--preset", default="auto", choices=("auto", "material", "hair-and-hem", "hair-only", "knight-fur-cloak", "seated-fur-beard"))
     ap.add_argument(
         "--accent-parts",
         default="",

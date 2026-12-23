@@ -650,8 +650,14 @@ export interface SkirtPatternOptions {
   hemFlare?: number;
   /** When true, drapes a full ankle-length A-line skirt (1820–1865 dress / long RPG skirt) independent of `hemLength`. */
   long?: boolean;
-  /** Optional style variant: standard `'skirt'`, `'long-skirt'`, warrior `'kilt'`, or open-side `'loincloth'`. */
-  variant?: 'skirt' | 'long-skirt' | 'kilt' | 'loincloth';
+  /** Optional style variant: standard `'skirt'`, `'long-skirt'`, warrior `'kilt'`, open-side `'loincloth'`, or open-front `'coat-tails'`. */
+  variant?: 'skirt' | 'long-skirt' | 'kilt' | 'loincloth' | 'coat-tails';
+  /** Optional explicit waist height (meters) so draped skirts/coat-tails can tuck smoothly inside a sculpted belt with zero sawtooth cutting. */
+  waistY?: number;
+  /** Optional front V-slit half-width at the hem (fraction of body height, default 0.068) for `'coat-tails'`. */
+  frontSlitHem?: number;
+  /** Optional front slit half-width at the waist (fraction of body height, default 0.012) for `'coat-tails'`. */
+  frontSlitWaist?: number;
   edgeLength?: number;
   settleSecs?: number;
   field?: BodyField;
@@ -675,6 +681,7 @@ export function drapePatternSkirt(
   const isLong = variant === 'long-skirt';
   const isKilt = variant === 'kilt';
   const isLoincloth = variant === 'loincloth';
+  const isCoatTails = variant === 'coat-tails';
   const h = opts.edgeLength ?? (isLoincloth ? 0.020 : 0.026);
 
   const field = opts.field ?? new BodyField(bodyP, bodyTris, 0.018, 0.14);
@@ -684,17 +691,21 @@ export function drapePatternSkirt(
 
   const crotchY = L.crotchY;
   const bustY = (lm.breastL[1] + lm.breastR[1]) * 0.5;
-  const waistY = Math.max(crotchY + 0.105 * H, Math.min(L.waistY, bustY - 0.068 * H));
+  const waistY = opts.waistY !== undefined
+    ? opts.waistY
+    : Math.max(crotchY + 0.105 * H, Math.min(L.waistY, bustY - 0.068 * H));
   const hipY = crotchY + 0.055 * H;
   const kneeY = (lm.kneeL[1] + lm.kneeR[1]) * 0.5;
   const ankleY = (lm.ankleL[1] + lm.ankleR[1]) * 0.5;
   const baseHemY = isLong
     ? Math.max(L.ly + 0.068 * H, ankleY + 0.022 * H)
-    : isKilt
-      ? Math.max(L.ly + 0.18 * H, kneeY + 0.045 * H)
-      : isLoincloth
-        ? Math.max(kneeY + 0.03 * H, crotchY - 0.155 * H)
-        : Math.max(L.ly + 0.13 * H, kneeY - 0.085 * H);
+    : isCoatTails
+      ? Math.max(L.ly + 0.125 * H, kneeY - 0.125 * H)
+      : isKilt
+        ? Math.max(L.ly + 0.18 * H, kneeY + 0.045 * H)
+        : isLoincloth
+          ? Math.max(kneeY + 0.03 * H, crotchY - 0.155 * H)
+          : Math.max(L.ly + 0.13 * H, kneeY - 0.085 * H);
   const hemY = hemLength === 0
     ? baseHemY
     : Math.max(L.ly + 0.055 * H, Math.min(crotchY - 0.04 * H, baseHemY - hemLength));
@@ -711,14 +722,16 @@ export function drapePatternSkirt(
   // smoothly from the hip curve instead of jutting out sideways into rigid pannier fins.
   const baseHipHalf = Math.max((trunkGirth(hipY) * (1.12 - 0.05 * fit)) / 4, baseWaistHalf * 1.06);
   // Long skirts (ankle-length wool/linen) use a balanced heavy A-line silhouette rather than a wide
-  // rigid trapezoid; warrior kilts hang straighter over the thighs.
+  // rigid trapezoid; warrior kilts and tailored coat-tails hang sleeker over the thighs.
   const baseHemHalf = isLong
     ? Math.max(baseHipHalf * (1.42 - 0.10 * fit), baseWaistHalf * 1.44)
-    : isKilt
-      ? Math.max(baseHipHalf * (1.20 - 0.06 * fit), baseWaistHalf * 1.18)
-      : Math.max(baseHipHalf * (1.52 - 0.12 * fit), baseWaistHalf * 1.46);
-  const skirtHipMul = Math.max(0.92, 1 + (isLong || isKilt ? 0.08 : 0.12) * fullDelta);
-  const skirtHemMul = Math.max(0.85, 1 + (isKilt ? 0.16 : isLong ? 0.22 : 0.30) * fullDelta);
+    : isCoatTails
+      ? Math.max(baseHipHalf * (1.36 - 0.08 * fit), baseWaistHalf * 1.38)
+      : isKilt
+        ? Math.max(baseHipHalf * (1.20 - 0.06 * fit), baseWaistHalf * 1.18)
+        : Math.max(baseHipHalf * (1.52 - 0.12 * fit), baseWaistHalf * 1.46);
+  const skirtHipMul = Math.max(0.92, 1 + (isLong || isKilt || isCoatTails ? 0.08 : 0.12) * fullDelta);
+  const skirtHemMul = Math.max(0.85, 1 + (isKilt ? 0.16 : (isLong || isCoatTails) ? 0.22 : 0.30) * fullDelta);
   const waistHalf = baseWaistHalf;
   const hipHalf = baseHipHalf * skirtHipMul * Math.max(0.90, 1 + 0.14 * hemFlare);
   const hemHalf = baseHemHalf * skirtHemMul * Math.max(0.75, 1 + hemFlare);
@@ -797,7 +810,7 @@ export function drapePatternSkirt(
       const om = 1 - s;
       return om * om * waistHalf + 2 * om * s * ctrlHip + s * s * hemHalf;
     };
-    const nSideSteps = isLong ? 6 : 4;
+    const nSideSteps = (isLong || isCoatTails) ? 6 : 4;
     const sides: [number, number][] = [];
     for (let i = 0; i <= nSideSteps; i++) {
       const s = i / nSideSteps;
@@ -817,7 +830,7 @@ export function drapePatternSkirt(
 
     // Gently curve the flat hem upward by ~1.8 cm toward the side seams (true A-line circular hem
     // drafting) so outer side corners hang level with the center instead of sticking out as bat-wings.
-    const sideCornerLift = isLong ? Math.min(0.026 * H, Math.max(0.008 * H, (hemHalf - hipHalf) * 0.18)) : 0.008 * H;
+    const sideCornerLift = (isLong || isCoatTails) ? Math.min(0.026 * H, Math.max(0.008 * H, (hemHalf - hipHalf) * 0.18)) : 0.008 * H;
     const rightSideUp: Pt2[] = [];
     for (let i = sides.length - 1; i >= 0; i--) {
       const [sy, sw] = sides[i];
@@ -850,7 +863,79 @@ export function drapePatternSkirt(
       ...Array(leftSideDown.length - 1).fill('side'),
     ];
   }
-  const mesh = buildTunicMesh({ outline: outlinePts, seam: outlineSeam, kinds: outlineKinds, W }, h);
+  let mesh: PatternMesh2D;
+  if (isCoatTails) {
+    const nSideSteps = 6;
+    const gapWaist = Math.max(0.004 * H, (opts.frontSlitWaist ?? 0.012) * H);
+    const gapHem = Math.max(gapWaist + 0.015 * H, (opts.frontSlitHem ?? 0.068) * H);
+    const gapAt = (y: number): number => {
+      const s = Math.max(0, Math.min(1, (waistY - y) / Math.max(1e-4, waistY - hemY)));
+      const g = gapWaist + (gapHem - gapWaist) * Math.pow(s, 1.15);
+      return Math.min(g, W(y) * 0.65);
+    };
+    const sideCornerLift = Math.min(0.026 * H, Math.max(0.008 * H, (hemHalf - hipHalf) * 0.18));
+    const rightPts: Pt2[] = [];
+    const leftPts: Pt2[] = [];
+    const slitRDown: Pt2[] = [];
+    const slitLUp: Pt2[] = [];
+    for (let i = 0; i <= nSideSteps; i++) {
+      const s = i / nSideSteps;
+      const y = waistY - s * (waistY - hemY);
+      const sw = W(y);
+      const gy = gapAt(y);
+      const sy = i === nSideSteps ? y + sideCornerLift : y;
+      leftPts.push([-sw, sy]);
+      rightPts.unshift([sw, sy]);
+      slitRDown.push([gy, y]);
+      slitLUp.unshift([-gy, y]);
+    }
+    const backOutline: PatternOutline = { outline: outlinePts, seam: outlineSeam, kinds: outlineKinds, W };
+    // frontR (u > 0, CCW): hem slit -> hem outer -> right side seam UP -> waist -> slit edge DOWN
+    const frontR: PatternOutline = {
+      outline: [
+        [slitRDown[slitRDown.length - 1][0], hemY],
+        ...rightPts,
+        ...slitRDown.slice(0, -1),
+      ],
+      seam: [
+        false, // hem
+        ...Array(rightPts.length - 1).fill(true), // right side seam UP
+        false, // waist
+        ...Array(slitRDown.length - 1).fill(false), // front slit DOWN
+      ],
+      kinds: [
+        'hem',
+        ...Array(rightPts.length - 1).fill('side'),
+        'waist',
+        ...Array(slitRDown.length - 1).fill('front'),
+      ],
+      W,
+    };
+    // frontL (u < 0, CCW): hem outer -> hem slit -> slit edge UP -> waist -> left side seam DOWN
+    const frontL: PatternOutline = {
+      outline: [
+        leftPts[leftPts.length - 1],
+        ...slitLUp,
+        ...leftPts.slice(0, -1),
+      ],
+      seam: [
+        false, // hem
+        ...Array(slitLUp.length - 1).fill(false), // front slit UP
+        false, // waist
+        ...Array(leftPts.length - 1).fill(true), // left side seam DOWN
+      ],
+      kinds: [
+        'hem',
+        ...Array(slitLUp.length - 1).fill('front'),
+        'waist',
+        ...Array(leftPts.length - 1).fill('side'),
+      ],
+      W,
+    };
+    mesh = buildOpenFrontMesh(frontR, frontL, backOutline, h);
+  } else {
+    mesh = buildTunicMesh({ outline: outlinePts, seam: outlineSeam, kinds: outlineKinds, W }, h);
+  }
 
   const tab = buildSectionTable(field, hemY - 0.04, waistY + 0.02, 0.011, W, 0.024, crotchY, 'radial');
 

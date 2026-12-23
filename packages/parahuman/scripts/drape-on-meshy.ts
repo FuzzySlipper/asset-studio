@@ -24,7 +24,10 @@ interface BodyInput {
 
 interface DrapeConfig {
   skirt?: {
-    variant?: 'skirt' | 'long-skirt' | 'kilt' | 'loincloth';
+    variant?: 'skirt' | 'long-skirt' | 'kilt' | 'loincloth' | 'coat-tails';
+    waistY?: number;
+    frontSlitHem?: number;
+    frontSlitWaist?: number;
     fit?: number;
     fullness?: number;
     hemLength?: number;
