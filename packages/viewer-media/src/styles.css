@@ -41,6 +41,15 @@
 
 .as-media-btn {
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+}
+
+.as-media-btn:hover {
+  border-color: #64748b;
+  color: #f8fafc;
 }
 
 .as-media-btn.active {

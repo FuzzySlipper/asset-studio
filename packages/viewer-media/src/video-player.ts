@@ -73,6 +73,8 @@ export class AsVideoPlayerElement extends HTMLElement {
 
   private render(): void {
     const src = this.getAttribute('src') ?? '';
+    const label = (this.getAttribute('label') ?? '').trim();
+    const downloadName = label || src.split('?')[0].split('/').pop() || 'video.mp4';
     const loop = this.hasAttribute('loop') && this.getAttribute('loop') !== 'false';
     const muted = this.hasAttribute('muted') && this.getAttribute('muted') !== 'false';
     const autoplay = this.hasAttribute('autoplay') && this.getAttribute('autoplay') !== 'false';
@@ -95,6 +97,12 @@ export class AsVideoPlayerElement extends HTMLElement {
           <button type="button" class="as-media-btn ${muted ? 'active' : ''}" data-act="mute">${muted ? 'Muted' : 'Sound'}</button>
           <span class="as-media-spacer"></span>
           <span class="as-media-meta" style="font-size:11px">Wheel: zoom · Drag: pan</span>
+          ${
+            src
+              ? `<a class="as-media-btn" href="${escapeAttr(src)}" target="_blank" rel="noreferrer" title="Open raw video in new tab">Raw ↗</a>
+                 <a class="as-media-btn" href="${escapeAttr(src)}" download="${escapeAttr(downloadName)}" title="Download video file">⬇ Download</a>`
+              : ''
+          }
         </div>
         <div class="as-media-stage as-media-stage-zoomable as-video-stage" data-role="stage">
           ${
