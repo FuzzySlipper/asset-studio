@@ -126,12 +126,14 @@ const FPS_HIDE_HEAD_MESH_RE = /(?:^head$|head_mesh|helmet|visor|^neck$|neck_coll
  * Temporarily collapses `head`/`neck` bones to near-zero scale and hides standalone head/visor/hair
  * meshes while rendering an `fps` view cell (matching AAA FPS local-camera culling), then restores
  * everything immediately afterwards so orbit views (`side`, `3/4`, `top`) show the full character.
+ * What hangs from `held` is a weapon's, whatever it is called: an axe or a hammer has a `head` too.
  */
-function withFpsHeadCulled<T>(root: Object3D, fn: () => T): T {
+export function withFpsHeadCulled<T>(root: Object3D, held: Object3D | null | undefined, fn: () => T): T {
   const savedScales: Array<[Object3D, Vector3]> = [];
   const savedVis: Array<[Object3D, boolean]> = [];
   const skinnedMeshes: Array<{ skeleton?: { update: () => void } }> = [];
-  root.traverse((o) => {
+  const cull = (o: Object3D): void => {
+    if (o === held) return;
     const isBone = (o as { isBone?: boolean }).isBone;
     if (isBone && FPS_COLLAPSE_HEAD_BONE_RE.test(o.name)) {
       savedScales.push([o, o.scale.clone()]);
@@ -147,7 +149,9 @@ function withFpsHeadCulled<T>(root: Object3D, fn: () => T): T {
         skinnedMeshes.push(o as unknown as { skeleton?: { update: () => void } });
       }
     }
-  });
+    for (const child of o.children) cull(child);
+  };
+  cull(root);
   root.updateMatrixWorld(true);
   for (const sm of skinnedMeshes) sm.skeleton?.update();
   try {
@@ -752,7 +756,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         camera.up.copy(up);
         camera.lookAt(camTarget);
         camera.updateProjectionMatrix();
-        withFpsHeadCulled(root, () => {
+        withFpsHeadCulled(root, options.mountedPropObject, () => {
           renderer.render(scene, camera);
           if (options.mountedPropObject && options.weaponAimFrame) {
             cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
@@ -803,7 +807,7 @@ export function renderMotionPreviewSheet(options: MotionPreviewOptions): MotionP
         const eye = computeFpsEyePosition(rig, defaultFpsCameraConfig(options.fpsCamera), options.eyeAnchorRest);
         camFov = HAND_FRAME_FOV_DEG;
         camTarget = placeHandCamera(camera, root, view, resolveFocusSide(options.focusBone, options.weaponRig), eye);
-        withFpsHeadCulled(root, () => renderer.render(scene, camera));
+        withFpsHeadCulled(root, options.mountedPropObject, () => renderer.render(scene, camera));
         ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
       } else {
         if (aimArrow.arrow) aimArrow.arrow.visible = !options.clean;
@@ -1359,7 +1363,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       camera.up.copy(up);
       camera.lookAt(cellTarget);
       camera.updateProjectionMatrix();
-      withFpsHeadCulled(root, () => {
+      withFpsHeadCulled(root, options.mountedPropObject, () => {
         renderer.render(scene, camera);
         if (subject !== 'reference' && options.mountedPropObject && options.weaponAimFrame) {
           cellAim = inspectWeaponAim(options.mountedPropObject, options.weaponAimFrame, eye, fpsCfg);
@@ -1414,7 +1418,7 @@ export function renderGlbMotionPreviewSheet(options: GlbMotionPreviewOptions): G
       const eye = resolveFpsEyePositionFromBase(resolvedEyeBase, defaultFpsCameraConfig(options.fpsCamera));
       cellFov = HAND_FRAME_FOV_DEG;
       cellTarget = placeHandCamera(camera, root, view, resolveFocusSide(options.focusBone, options.weaponRig), eye);
-      withFpsHeadCulled(root, () => renderer.render(scene, camera));
+      withFpsHeadCulled(root, options.mountedPropObject, () => renderer.render(scene, camera));
       ctx.drawImage(renderer.domElement, 0, 0, cellSize, cellSize, x, y, cellSize, cellSize);
     } else {
       if (aimArrow.arrow) aimArrow.arrow.visible = !options.clean;

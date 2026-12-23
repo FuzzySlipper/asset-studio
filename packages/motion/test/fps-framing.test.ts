@@ -10,6 +10,7 @@ import {
   Uint16BufferAttribute,
   Vector3,
 } from 'three';
+import { withFpsHeadCulled } from '../src/authoring/preview.js';
 import {
   buildEdgeLeadingSwingKeys,
   buildFpsStarterPack,
@@ -196,5 +197,17 @@ describe('rest eye', () => {
     head.position.set(0.2, 1.3, 0.1);
     const eye = restWorldPosition(root, head);
     [0, 1.6, 0].forEach((v, i) => expect(eye.toArray()[i]).toBeCloseTo(v, 5));
+  });
+});
+
+describe('head culling in the fps view', () => {
+  it("hides the character's head and keeps a held weapon's", () => {
+    const part = (name: string) => Object.assign(new Mesh(new BoxGeometry(0.1, 0.1, 0.1)), { name });
+    const [own, axe] = [part('head'), part('head')];
+    const held = new Group().add(axe);
+    const root = new Group().add(own, new Group().add(held));
+    const seen = withFpsHeadCulled(root, held, () => [own.visible, axe.visible]);
+    expect(seen).toEqual([false, true]);
+    expect(own.visible).toBe(true);
   });
 });
