@@ -636,15 +636,16 @@ def transfer_parahuman_weights(
         #    weights (which would rip the cuff open when fingers uncurl in rest pose!).
         finger_ids = {name_to_j[n] for n in _FINGER_BONES if n in name_to_j}
         is_para_finger = np.isin(dom_j, list(finger_ids))
-        for arm_mask, para_arm_mask, hand_j, fore_name, sgn in (
-            (la_low, para_la, ha_l, "lowerarm_l", 1.0),
-            (ra_low, para_ra, ha_r, "lowerarm_r", -1.0),
+        for arm_mask, para_arm_mask, hand_j, fore_name, upper_name, sgn in (
+            (la_low, para_la, ha_l, "lowerarm_l", "upperarm_l", 1.0),
+            (ra_low, para_ra, ha_r, "lowerarm_r", "upperarm_r", -1.0),
         ):
             if not np.any(arm_mask):
                 continue
             pts_raw = v_m[arm_mask]
             wrist_p = p_world[hand_j]
             fore_j = name_to_j.get(fore_name)
+            upper_j = name_to_j.get(upper_name)
             if fore_j is not None:
                 u_arm = wrist_p - p_world[fore_j]
                 u_arm = u_arm / max(float(np.linalg.norm(u_arm)), 1e-6)
@@ -666,19 +667,28 @@ def transfer_parahuman_weights(
                 & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.022)
                 & (d_fing <= 0.032)
             )
-            # Rigid held-weapon detector: vertices protruding > 9.5 cm outside the forearm+hand
-            # envelope (e.g. baked warhammer shaft/head, sword blade, staff) must stay 100% rigid
-            # on hand_j instead of bending like rubber under forearm/finger weights!
+            # Rigid held-weapon detector: vertices protruding > 9.0 cm outside the ENTIRE arm
+            # polyline (upperarm -> elbow -> wrist) AND past the elbow toward the hand must stay
+            # 100% rigid on hand_j without EVER touching the bicep/upper arm!
             if fore_j is not None:
                 el_p = p_world[fore_j]
                 seg = wrist_p - el_p
                 seg_l2 = max(float(np.dot(seg, seg)), 1e-8)
                 t_fa = np.clip(np.sum((pts_raw - el_p[None, :]) * seg[None, :], axis=1) / seg_l2, 0.0, 1.0)
                 d_fa = np.linalg.norm(pts_raw - (el_p[None, :] + t_fa[:, None] * seg[None, :]), axis=1)
+                if upper_j is not None:
+                    sh_p = p_world[upper_j]
+                    seg_u = el_p - sh_p
+                    seg_ul2 = max(float(np.dot(seg_u, seg_u)), 1e-8)
+                    t_ua = np.clip(np.sum((pts_raw - sh_p[None, :]) * seg_u[None, :], axis=1) / seg_ul2, 0.0, 1.0)
+                    d_ua = np.linalg.norm(pts_raw - (sh_p[None, :] + t_ua[:, None] * seg_u[None, :]), axis=1)
+                    d_arm = np.minimum(d_fa, d_ua)
+                else:
+                    d_arm = d_fa
             else:
-                d_fa = np.linalg.norm(rel, axis=1)
+                d_arm = np.linalg.norm(rel, axis=1)
             d_wr = np.linalg.norm(rel, axis=1)
-            is_held_weapon = (d_fa > 0.095) & (d_fing > 0.055) & ((d_wr > 0.095) | (along >= -0.02))
+            is_held_weapon = (d_arm > 0.090) & (d_fing > 0.055) & ((d_wr > 0.090) | (along >= -0.02)) & (pts_raw[:, 1] < wrist_p[1] + 0.14)
             is_distal_hand = is_distal_hand & (~is_held_weapon)
             is_sleeve_arm = (~is_distal_hand) & (~is_held_weapon)
 
