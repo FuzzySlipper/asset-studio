@@ -1,8 +1,14 @@
-# Stage `parahuman-proxy` — MPFB2 Proxy Export, Pack Rebuilds & Rig Notes
+# Stage `parahuman-proxy` — Parahuman Proxy Export, Pack Rebuilds & Rig Notes
 
 - **Package:** `packages/parahuman/` + `packages/parahuman-data/packs/`
 - **Export RPC:** `apps/node-worker` (`parahuman.export_vdtm`)
 - **Rig/Clips Kernel:** `workers/py/vdtm_math/standard_clips.py` & `laplacian_skin.py`
+
+## Choosing the body
+
+New Parahuman and Motion editor figures, fresh crowd rolls, and standalone `parahuman inspect`, `export-glb`, `fit-ref` and `motion grip` builds prefer GNM Body v4 when its pack is available. Missing GNM packs leave MPFB2 available as the default. The shared skeleton and historical preset names are unchanged.
+
+Saved recipes retain `params["frame.basis"]`. Older files that omit the field resolve to MPFB2. To convert one, select GNM in the editor and settle its clothes again before saving a copy. Keep the fitted identity pack with a `gnm-fit-*` recipe.
 
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
@@ -88,6 +94,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-23: Fresh characters prefer the installed GNM pack. Legacy recipes without a basis still resolve to MPFB2. Preserve explicit basis selections in new presets, seed generation and saved characters. GNM and MPFB2 still share the same rig.
 - 2026-12-23: Re-export the hand curl clips to pick up the new empty-fist pose. Checked High skin on both hands of the six Wandering pairs plus both stock bodies at five settings from 80 to 100 percent curl. No crossings in the sampled distal finger against palm, thumb against fingers or adjacent finger triangle sets. A small hollow remains visible in profile. The hand mesh, weights, expressions and skeleton are unchanged.
 - 2026-12-23: GNM now follows the two surfaces of each lip and eyelid through native LOD reduction. Verified the exported Drover, Scholar and Innkeeper at matched speech and blink weights. Added local metacarpal and digit shaping plus nail bed coverage in the skin painter. Checked both open and curled hands on the High headless Drover.
 - 2026-12-23: Rebuilt the folded shirt around the pattern rim and separated the two points. On the Drover the old height test found six GNM edges, while the cut identifies all 28. Checked shirt and waistcoat on the Drover and shirt and coat on the Trapper across both bases. A separate audit found all eight facial targets active at every detail level but the Medium GNM mouth_open target pinches the lip centre at 0.35 on the Drover, Innkeeper and Scholar.

@@ -164,6 +164,11 @@ export function resolveBasisId(basis?: string | null): BodyBasisId {
   return basis;
 }
 
+/** Fresh characters prefer GNM. Keep resolveBasisId's legacy file semantics separate. */
+export function preferredBodyBasis(): BodyBasisId {
+  return hasBodyKernel('gnm') && getBodyKernel('gnm').isReady() ? 'gnm' : 'mpfb';
+}
+
 /** Look up the registered `BodyKernel` for `basis` (defaults to `'mpfb'`). */
 export function getBodyKernel(basis?: BodyBasisId | null): BodyKernel {
   const id = resolveBasisId(basis);

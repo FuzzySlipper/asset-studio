@@ -20,8 +20,15 @@ studio motion critique (<clip.glb> --clip NAME | <spec.motion.json>) --fps-conte
 studio motion bake <spec.motion.json> --fps-context <fps-context.json> --rig <mpfb-57-fps|mixamo-22> --out <clip.glb>
 ```
 
+### Automatic weapon fitting
+
+`studio motion grip` fits the wrist and fingers to a scaled weapon and the target hand mesh. Use `--rig-glb` for the exported player body or `--recipe-json` to rebuild a character. The solver reads up to eight skin influences. An authored palm frame seeds the fit. Explicit seating adjustments and `--surface-fit=false` keep manual control. Check `fit.surfaceFit`, the individual gaps and the trigger error before accepting a fit. A skeleton alone cannot provide skin contacts.
+
+For an existing set of first-person clips, [retarget and fit in one pass](../motion/fps-authoring.md#fit-the-target-grip-while-transferring-a-weapon). Use the new sidecar with the resulting clips. Each body gets its own socket.
+
 ## Dev Log
 
+- 2026-12-23: Auto-Grip and first-person retarget can jointly fit a scaled weapon and the animated hands. On eight high-detail Drover grips across MPFB2 and GNM, estimated worst ready-pose skin overlap was 0.8 mm on the primary hand and 0.9 mm on the rifle support hand. A separate squeeze pose driven by weapon fire tracks cleared the old hip-fire index curl. Fit one weapon family per retarget batch and mount its matching output rig.
 - 2026-12-23: The shared Parahuman hand.close.L and hand.close.R clips use the palm frame and measured finger proportions for a late thumb wrap and individual finger bend limits. Sampled 21 keys per clip. On the Drover, the GNM right thumb tip moved from past the middle finger to the index/middle line. Check empty fists from the thumb side as well as the palm. Prop contacts still use the separate grip solver.
 - 2026-12-23: Keep GNM fingertip markers distinct from the third bending joint. In the stock left hand, correcting overwritten pivots moved them 18.8–32.5 mm. Recovering the pivots on the old pack from its skin weights agreed with a new pack to within 0.8 mm. Thumb opposition now accounts for metacarpal reach. Verified both 15-track hand clips on headless MPFB2 and GNM exports.
 - 2026-12-22: In the detached imported-motion bake, sample the fitted sole vertices on mapped legs and lift the pelvis out of shallow floor penetration. At 30 fps the Wandering walk minima on the archived Botanist and Factor boot surfaces went from -16.0 and -34.4 mm to zero, retaining positive swing clearance. Native clips bypass this step. Motion Studio now uses project face, wardrobe and garment overlays and targets the exact garment so the word robe cannot match every wardrobe attachment.

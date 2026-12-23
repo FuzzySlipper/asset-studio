@@ -244,12 +244,29 @@ studio motion retarget ./bought-arms.glb --all-clips --first-person \
   --source-eye 0,0,0 --target-eye 0,1.684,0.133 --fps 60 --out ./arms-clips.glb --json
 ```
 
-- The source camera looks down -Z from `--source-eye`; the target faces +Z from `--target-eye`. Both skeletons need UE-style joint names.
+- The source camera looks down −Z from `--source-eye` by default. Use `--source-forward +Z` for a source that already faces the target direction. Both skeletons need UE-style joint names.
 - The clips move the shoulders, so play them on arms and legs with no torso.
 - The report names, for each clip, joints the source shrinks to a point (`collapsed`; they keep their rest shape) and how far a hand rolls about its forearm. `hands.*.sourceHandInTarget` refits anything seated on the source's hand joint.
 - Arms drawn larger than life can't be solved by a body. Author at life size with the weapon shrunk by the same factor (`socket.scale`): scaled about the eye it is the same picture. rusty-dagger's `authoring/tools/fp-arms/lab.py` does this.
 
 ---
+
+### Fit the target grip while transferring a weapon
+
+Use a skinned reference body and select clips for one weapon at a time. Supply its original rig and GLB. The following example starts from arms that already face +Z.
+
+```bash
+studio motion retarget traveler.glb --first-person --rig mpfb-123 \
+  --reference-rig headless.glb --source-forward +Z \
+  --source-eye=-0.003,1.66,0.138 --target-eye=-0.003,1.66,0.138 \
+  --weapon-glb sabre.glb --weapon-rig sabre.weapon-rig.json \
+  --clips FPS_Sword_Idle,FPS_Sword_Slash --fps 60 \
+  --out sabre-arms.glb --out-weapon-rig sabre-fitted.json --json
+```
+
+Mount the weapon with the fitted socket. The bake compensates at the wrist and shoulder to preserve the original weapon path. Applying `sourceHandInTarget` again would move the weapon twice. The ready reference defaults to the selected idle or the first selected clip. Pass `--grip-reference NAME` to pick a ready clip from the same GLB when transferring actions alone.
+
+The rig's `parts.primaryGrip` describes the handle. The trigger point marks its pivot, with muzzle and up directions setting the approach. The fitter computes an extra index pose from `movingParts.trigger`. A weapon animation named `fire` with a matching rotation track drives the squeeze in Fire and Shoot clips. Other clips retain the source finger motion relative to the ready pose. An authored `parts.offHand` gives a second fit for the forend. The supporting hand stays seated near the stock and follows the original reach as it moves away. Inspect reloads, especially those with small releases.
 
 ## 2. Standardized Weapon Metadata (`asset-studio.weapon-rig/1`)
 

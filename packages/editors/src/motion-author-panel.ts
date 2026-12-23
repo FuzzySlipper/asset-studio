@@ -34,6 +34,7 @@ import {
 } from '@asset-studio/motion';
 
 export interface MotionAuthorWeaponIkProvider {
+  withMountedGrip?: (spec: MotionSpec) => MotionSpec;
   getOptions: () => Omit<SolveWeaponCameraSpaceOptions, 'warmStart'> | null;
   onPartPhases?: (phases: Record<string, number>) => void;
   onOffHandStatus?: (status: { slipMm?: number; clamped?: string[] } | null) => void;
@@ -191,10 +192,15 @@ export class MotionAuthorPanel {
     return { ...this.livePose };
   }
 
+  private mountedSpec(): MotionSpec {
+    return this.weaponIkProvider?.withMountedGrip?.(this.spec) ?? this.spec;
+  }
+
   private applySpecHandGripsToRig(rig: ControlRig): void {
-    if (!this.spec.handGrips || this.spec.keepDigitsNeutral) return;
+    const spec = this.mountedSpec();
+    if (!spec.handGrips || spec.keepDigitsNeutral) return;
     const byName = new Map(rig.bones.map((b) => [b.name, b]));
-    for (const pose of Object.values(this.spec.handGrips)) {
+    for (const pose of Object.values(spec.handGrips)) {
       if (!pose?.boneQuaternions) continue;
       for (const [bName, q] of Object.entries(pose.boneQuaternions)) {
         const b = byName.get(bName);
@@ -441,7 +447,7 @@ export class MotionAuthorPanel {
   private revalidate(): void {
     if (!this.rig) return;
     const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
-    const { report, frames } = runMotion(this.spec, this.rig, { diagnostics: false, weaponIk });
+    const { report, frames } = runMotion(this.mountedSpec(), this.rig, { diagnostics: false, weaponIk });
     this.lastReport = report;
     this.ikTrack = compileMotion(this.spec, this.rig).weaponIkChannels.length > 0 ? (frames ?? []) : [];
   }
@@ -577,7 +583,7 @@ export class MotionAuthorPanel {
     const rig = this.syncRig();
     if (!rig) return;
     const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
-    const { report, clip } = runMotion(this.spec, rig, { bake: true, diagnostics: false, weaponIk });
+    const { report, clip } = runMotion(this.mountedSpec(), rig, { bake: true, diagnostics: false, weaponIk });
     this.lastReport = report;
     if (!report.ok || !clip) {
       this.host.setStatus(`Bake failed: ${report.errors[0] ?? 'validation error'}`);
@@ -597,7 +603,7 @@ export class MotionAuthorPanel {
     this.host.setStatus('Baking & saving motion...', true);
     try {
       const weaponIk = this.weaponIkProvider?.getOptions() ?? undefined;
-      const { report, clip } = runMotion(this.spec, rig, { bake: true, diagnostics: false, weaponIk });
+      const { report, clip } = runMotion(this.mountedSpec(), rig, { bake: true, diagnostics: false, weaponIk });
       this.lastReport = report;
       if (!report.ok || !clip) {
         this.host.setStatus(`Cannot save: ${report.errors[0] ?? 'validation error'}`);

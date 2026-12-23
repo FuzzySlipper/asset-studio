@@ -12,7 +12,7 @@ export type { BodyBasisId } from './kernel/types';
 import type { BodyBasisId } from './kernel/types';
 
 /** Registered `frame.basis` identifiers accepted by `parameterIssues` / `coerceParam` / `sanitizeParamPatch`. */
-const VALID_BASIS_IDS = new Set<string>(['mpfb', 'hm08', 'procedural']);
+const VALID_BASIS_IDS = new Set<string>(['mpfb', 'gnm', 'hm08', 'procedural']);
 
 /** Called by `registerBodyKernel` so newly registered bases validate cleanly on `frame.basis`. */
 export function registerValidBasisId(id: string): void {
@@ -21,7 +21,7 @@ export function registerValidBasisId(id: string): void {
 
 /** Called by `unregisterBodyKernel` when a non-builtin kernel is removed. */
 export function unregisterValidBasisId(id: string): void {
-  if (id !== 'mpfb' && id !== 'hm08' && id !== 'procedural') {
+  if (id !== 'mpfb' && id !== 'gnm' && id !== 'hm08' && id !== 'procedural') {
     VALID_BASIS_IDS.delete(id);
   }
 }
@@ -348,11 +348,12 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'frame.basis', label: 'Anatomical basis', group: 'frame', section: 'Stature',
     default: 'mpfb', options: [
+      { value: 'gnm', label: 'GNM Body v4' },
       { value: 'mpfb', label: 'MPFB Morph Kernel' },
       { value: 'hm08', label: 'Measured HM08 (legacy)' },
       { value: 'procedural', label: 'Original blockout (legacy)' },
     ],
-    description: 'Mesh kernel used to construct this figure: MPFB2 13,380-vert morph kernel (123 bones) or legacy lofted bases.',
+    description: 'New figures use GNM when installed. Saved figures keep their original mesh basis.',
     affects: 'Topology, canonical UVs, morph stack, and skeleton fitting.',
   },
   // ── Frame ──────────────────────────────────────────────────────────────────

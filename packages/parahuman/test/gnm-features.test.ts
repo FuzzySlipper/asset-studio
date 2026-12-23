@@ -1,8 +1,29 @@
 import { beforeAll, expect, it } from 'vitest';
-import { createDefaultParams } from '../src/index';
+import { createDefaultParams, createHuman, preferredBodyBasis, randomParams, unregisterBodyKernel, presetParams } from '../src/index';
+import { validatePresetDraft } from '../src/presets';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 
 beforeAll(async () => { await initMpfbPacksFromDir(); });
+
+it('prefers installed GNM for fresh bodies and keeps legacy or explicit MPFB parameters intact', () => {
+  unregisterBodyKernel('gnm');
+  expect(preferredBodyBasis()).toBe('mpfb');
+  const kernel = initGnmPackFromDir();
+  if (!kernel) return;
+  const fresh = createHuman({ quality: 'low', textures: false });
+  const legacy = createHuman({ quality: 'low', textures: false, params: { 'frame.height': 1.72 } });
+  try {
+    expect(fresh.basis).toBe('gnm');
+    const draft = validatePresetDraft({ id: 'gnm-body-test', params: fresh.params });
+    expect(draft.ok && presetParams(draft.preset.id, [draft.preset])['frame.basis']).toBe('gnm');
+    expect(legacy.basis).toBe('mpfb');
+    expect(randomParams(3).params['frame.basis']).toBe('gnm');
+    expect(randomParams(3, legacy.params).params['frame.basis']).toBe('mpfb');
+  } finally {
+    fresh.dispose();
+    legacy.dispose();
+  }
+}, 60000);
 
 it('keeps the two touching GNM lip surfaces and eyelids on their own side during a pose', () => {
   const kernel = initGnmPackFromDir();

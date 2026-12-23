@@ -70,6 +70,8 @@ import {
   type FpsCameraConfig,
   type FpsPropPresetId,
   type FpsStarterArchetype,
+  type FirstPersonRetargetOptions,
+  type WeaponRigSpec,
   type GripRecipeId,
   type GripStopRule,
   type MotionBakeRigProfile,
@@ -83,7 +85,7 @@ import {
   type WeaponIkRigBridge,
   type WeaponMetadataSpec,
 } from '@asset-studio/motion';
-import type { Object3D } from 'three';
+import { type Object3D, Quaternion, type Interpolant } from 'three';
 
 async function withSilentStdout<T>(fn: () => Promise<T>): Promise<T> {
   const origLog = console.log;
@@ -674,7 +676,9 @@ export async function handleMotion(
           params: mergedParams,
         };
       }
-      // Contact-driven hand grip needs the real MPFB2 smooth SkinnedMesh hand (`styled`, not capsule `mannequin` or `stick`).
+      humanBuildReq.newCharacter = !charRecipe;
+      if (charRecipe?.gnmFit) humanBuildReq.gnmFit = charRecipe.gnmFit;
+      if (recipeJsonAbs) humanBuildReq.assetDir = path.dirname(recipeJsonAbs);
       human = await getHuman(humanBuildReq);
       rig = rigFor(human);
       rig.reset();
@@ -733,13 +737,21 @@ export async function handleMotion(
         ? stopRaw
         : undefined;
 
+    const wr = params.weaponRig as WeaponRigSpec | undefined;
+    const manualSeat = pickPointLocal || handleAxisLocal || muzzleAxisLocal || params.flip || params.rollDeg ||
+      params.pitchDeg || params.slideM || params.depthM || stopRule;
+    const useSeed = !manualSeat && wr?.side === side && wr.recipe === recipeId && params.surfaceFit !== false;
     const solved = solveContactDrivenGrip(targetRoot, targetSkeleton, side, propObj, {
       recipe: recipeId,
       autoSeat: params.autoSeat !== false,
+      seedMount: useSeed ? wr?.palmFrame : undefined,
+      handle: useSeed && !wr?.parts?.primaryGrip ? wr?.handle : undefined,
+      refineSurface: params.surfaceFit !== false && !manualSeat,
       pickPointLocal,
       handleAxisLocal,
       muzzleAxisLocal,
       weaponParts: authoredMeta?.parts,
+      triggerPart: authoredMeta?.movingParts?.trigger,
       weaponScale:
         typeof params.weaponScale === 'number'
           ? params.weaponScale
@@ -949,6 +961,7 @@ export async function handleMotion(
       chosen = [loaded.animations[0]];
     }
 
+    let referenceRoot: Object3D | undefined;
     let referenceSkeleton: import('three').Skeleton | undefined;
     let referenceGlbBuffer: ArrayBuffer | undefined;
     if (typeof params.referenceRig === 'string' && params.referenceRig.trim()) {
@@ -956,7 +969,10 @@ export async function handleMotion(
       referenceGlbBuffer = ref.buffer;
       const refLoaded = await withSilentStdout(() => loadGlbAsset(ref.buffer, { skipTextures: true }));
       const refExt = extractSkeletonFromGlbScene(refLoaded.scene, refLoaded.skeletons, refLoaded.animations);
-      if (refExt) referenceSkeleton = refExt.skeleton;
+      if (refExt) {
+        referenceSkeleton = refExt.skeleton;
+        referenceRoot = refLoaded.scene;
+      }
     }
 
     if (isCreatureRigProfile(rawRigParam)) {
@@ -1053,8 +1069,48 @@ export async function handleMotion(
       };
       const targetEye = point(params.targetEye, '--target-eye');
       if (!targetEye) throw new Error("motion.retarget --first-person needs --target-eye: the camera in the arms' rest pose");
+      let weapon: FirstPersonRetargetOptions['weapon'];
+      let fittedRig: WeaponRigSpec | undefined;
+      let fittedPath: string | undefined;
+      if (referenceRoot && typeof params.weaponGlb === 'string') {
+        const rigPath = String(params.weaponRigPath);
+        const rig = JSON.parse(fs.readFileSync(rigPath, 'utf8')) as WeaponRigSpec;
+        // Without a source socket there is no camera-space path to preserve.
+        if (!rig.socket) throw new Error('The source weapon rig needs a socket. Run motion grip on the source arms first.');
+        const {buffer} = readFileArrayBuffer(params.weaponGlb);
+        const prop = await withSilentStdout(() => loadGlbAsset(buffer, { skipTextures: true }));
+        const solved = solveContactDrivenGrip(referenceRoot, referenceSkeleton, rig.side, prop.scene, {
+          recipe: rig.recipe, weaponScale: socketScale(rig.socket), weaponParts: rig.parts,
+          triggerPart: rig.movingParts?.trigger,
+          seedMount: rig.palmFrame, handle: rig.parts?.primaryGrip ? undefined : rig.handle,
+          refineSurface: true, applyToSkeleton: false,
+        });
+        const grip = solved.gripJson;
+        const refName = String(params.gripReference ?? '');
+        const referenceClip = refName ? loaded.animations.find(c => c.name === refName) : undefined;
+        if (refName && !referenceClip) throw new Error('Cannot measure grip motion from missing clip ' + refName);
+        weapon = { sourceSocket: rig.socket, grip, referenceClip };
+        const trigger = rig.movingParts?.trigger;
+        const fire = prop.animations.find(c => /^fire$/i.test(c.name));
+        const track = fire?.tracks.find(t => t.name === trigger?.node + '.quaternion');
+        const rest = trigger && prop.scene.getObjectByName(trigger.node)?.quaternion.clone();
+        if (track && trigger && rest && grip.squeeze) {
+          const interpolant = (track as typeof track & { createInterpolant(): Interpolant }).createInterpolant();
+          const span = Math.abs((trigger.range?.[1] ?? 45) - (trigger.range?.[0] ?? 0)) * Math.PI / 180;
+          weapon.triggerPhase = (name, time) => {
+            if (!span || !/(?:^|[_ .-])(?:fire|shoot)(?:$|[@_ .-])/i.test(name)) return;
+            const turn = new Quaternion().fromArray(interpolant.evaluate(time)).normalize();
+            return Math.min(1, turn.angleTo(rest) / span);
+          };
+        }
+        fittedRig = { ...rig, handBone: grip.handBone, socket: grip.handLocal, palmFrame: grip.palmFrame,
+          fingerQuaternions: grip.fingerQuaternions, support: grip.support, squeeze: grip.squeeze, fit: grip.fit };
+        fittedPath = path.resolve(String(params.outWeaponRig || outPath.replace(/\.glb$/i, '') + '.fitted.weapon-rig.json'));
+      }
       const arms = retargetFirstPersonArms(loaded.scene, extracted.skeleton, chosen, referenceSkeleton, {
         targetEye,
+        weapon,
+        sourceForward: params.sourceForward === '+Z' ? '+Z' : '-Z',
         sourceEye: point(params.sourceEye, '--source-eye'),
         fps,
         tolerance: typeof params.tolerance === 'number' ? params.tolerance : undefined,
@@ -1069,6 +1125,10 @@ export async function handleMotion(
       const armsOut = path.resolve(outPath);
       fs.mkdirSync(path.dirname(armsOut), { recursive: true });
       fs.writeFileSync(armsOut, Buffer.from(armsGlb));
+      if (fittedPath && fittedRig) {
+        fs.mkdirSync(path.dirname(fittedPath), { recursive: true });
+        fs.writeFileSync(fittedPath, JSON.stringify(fittedRig, null, 2) + '\n');
+      }
       return {
         ok: arms.reports.every((r) => r.knuckleErrorMm < 0.5),
         inGlb: inAbs,
@@ -1077,6 +1137,7 @@ export async function handleMotion(
         bytes: armsGlb.byteLength,
         clips: arms.reports,
         hands: arms.hands,
+        ...(fittedRig ? { weaponRigOut: fittedPath, fit: fittedRig.fit, supportPenetrationMm: fittedRig.support?.maxPenetrationMm } : {}),
       };
     }
     const outGlb = await withSilentStdout(() =>

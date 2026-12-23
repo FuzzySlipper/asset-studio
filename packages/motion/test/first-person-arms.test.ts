@@ -47,6 +47,45 @@ const frameOf = (s: Skeleton, side: ArmSide) =>
   knuckleFrame(world(s, `hand_${side}`), world(s, `index_01_${side}`), world(s, `middle_01_${side}`), world(s, `pinky_01_${side}`), side);
 
 describe('retargetFirstPersonArms', () => {
+  it('carries the source weapon through a fitted socket and uses trigger travel instead of a generic curl', () => {
+    const source = arms(1, 1, 1, new Quaternion());
+    const target = arms(1, 1.2, 0.85, new Quaternion());
+    const turn = new Quaternion().setFromAxisAngle(new Vector3(1,0,0), 0.6);
+    const clip = new AnimationClip('Fire', 1, [
+      new QuaternionKeyframeTrack('hand_r.quaternion', [0,1], [0,0,0,1, ...turn.toArray()]),
+      new QuaternionKeyframeTrack('index_02_r.quaternion', [0,1], [0,0,0,1, ...turn.toArray()]),
+    ]);
+    const result = retargetFirstPersonArms(source.root, source.skeleton, [clip], target.skeleton, {
+      sourceForward: '+Z', targetEye: [0,0,0], fps: 30,
+      weapon: {
+        sourceSocket: { position: [0,0.02,0.09], quaternion: [0,0,0,1], scale: 1.4 },
+        grip: {
+          schema: 'asset-studio.grip/1', side: 'R', handBone: 'hand_r', recipe: 'pistol',
+          handLocal: { position: [0.03,-0.02,0.06], quaternion: [0,0.6,0,0.8], scale: 1.4 },
+          palmFrame: { gripOffset: [0,0,0], gripRotationDeg: [0,0,0], offHandSocket: [0,0,0], tipOffset: [0,0,0] },
+          controls: {}, fit: { score: 100, touchingCount: 5, missedFingers: [], maxPenetrationMm: 0, repairsTried: 0 },
+          fingerQuaternions: { index_02_r: [0,0,0,1] },
+          squeeze: { index_02_r: [0,0.6,0,0.8] },
+        },
+        triggerPhase: () => 1,
+      },
+    });
+    const sample = (root: Group, c: AnimationClip) => {
+      const m = new AnimationMixer(root);
+      m.clipAction(c).play();
+      m.update(0.5);
+      root.updateMatrixWorld(true);
+    };
+    sample(source.root, clip);
+    sample(target.root, result.clips[0]);
+    const a = source.skeleton.getBoneByName('hand_r')!, b = target.skeleton.getBoneByName('hand_r')!;
+    const p = a.localToWorld(new Vector3(0,0.02,0.09));
+    expect(p.distanceTo(b.localToWorld(new Vector3(0.03,-0.02,0.06)))).toBeLessThan(0.0001);
+    const aim = b.getWorldQuaternion(new Quaternion()).multiply(new Quaternion(0,0.6,0,0.8));
+    expect(a.getWorldQuaternion(new Quaternion()).angleTo(aim)).toBeLessThan(0.001);
+    expect(target.skeleton.getBoneByName('index_02_r')!.quaternion.y).toBeCloseTo(0.6);
+  });
+
   it('keeps knuckles, hand frames, finger and forearm directions in the view whatever the proportions and joint axes', async () => {
     const source = arms(-1, 1, 1.2, new Quaternion().setFromAxisAngle(new Vector3(1, 2, 3).normalize(), 1.1));
     const target = arms(1, 1.25, 0.8, new Quaternion());

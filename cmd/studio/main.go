@@ -540,10 +540,11 @@ func runParahuman(args []string) error {
 
 		var out map[string]any
 		err := worker.Call(ctx, "parahuman.inspect", map[string]any{
-			"preset":  *preset,
-			"quality": *quality,
-			"surface": *surface,
-			"pose":    *pose,
+			"newCharacter": true,
+			"preset":       *preset,
+			"quality":      *quality,
+			"surface":      *surface,
+			"pose":         *pose,
 		}, &out)
 		if err != nil {
 			return err
@@ -600,6 +601,7 @@ func runParahuman(args []string) error {
 		if cfgFile == "" {
 			cfgFile = *configJSON
 		}
+		rpcParams["newCharacter"] = cfgFile == ""
 		if cfgFile != "" {
 			assetDir, err := filepath.Abs(filepath.Dir(cfgFile))
 			if err != nil {
@@ -704,7 +706,7 @@ func runParahuman(args []string) error {
 		sidePath := fs.String("side", "", "Optional side profile reference PNG path")
 		backPath := fs.String("back", "", "Optional back reference PNG path")
 		sideFacing := fs.String("side-facing", "auto", "Side view facing direction (auto|right|left)")
-		basis := fs.String("basis", "", "Body kernel basis (mpfb|metahuman|gnm; defaults to recipe/mpfb)")
+		basis := fs.String("basis", "", "Body kernel basis (mpfb|metahuman|gnm; defaults to recipe or GNM when installed)")
 		preset := fs.String("preset", "mpfb-wayfarer", "Starting Parahuman preset ID")
 		recipeJSON := fs.String("recipe", "", "Optional starting parahuman.json recipe")
 		landmarksPath := fs.String("landmarks", "", "Optional 2D landmarks JSON file")
@@ -723,13 +725,14 @@ func runParahuman(args []string) error {
 			return fmt.Errorf("at least one of --front, --side, or --back is required")
 		}
 		rpcParams := map[string]any{
-			"preset":     *preset,
-			"sideFacing": *sideFacing,
-			"clothed":    *clothed,
-			"projection": *projection,
-			"fovDeg":     *fovDeg,
-			"fitQuality": *fitQuality,
-			"fitHead":    !*noHead,
+			"preset":       *preset,
+			"newCharacter": *recipeJSON == "",
+			"sideFacing":   *sideFacing,
+			"clothed":      *clothed,
+			"projection":   *projection,
+			"fovDeg":       *fovDeg,
+			"fitQuality":   *fitQuality,
+			"fitHead":      !*noHead,
 		}
 		if *frontPath != "" {
 			rpcParams["front"] = *frontPath

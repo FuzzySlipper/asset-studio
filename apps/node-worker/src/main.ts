@@ -6,6 +6,7 @@ import {
   applyNedoDrape,
   type NedoDrape,
   hasBodyKernel,
+  preferredBodyBasis,
   registerExternalBodyPack,
   exportVdtmProfile,
   fitReferenceImages,
@@ -150,6 +151,7 @@ function resolveRequestedParams(req: Record<string, unknown>): {
     if (pack.id !== basis) throw new Error(`Fitted body ${pack.id} does not match the saved recipe ${basis}`);
   }
   const merged: Record<string, unknown> = { ...presetParams(preset) };
+  if (req.newCharacter === true) merged['frame.basis'] = preferredBodyBasis();
   const explicitKeys = new Set<string>();
   if (req.params && typeof req.params === 'object') {
     const sanitized = sanitizeParamPatch(req.params);
@@ -333,6 +335,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       }
       const fp = human.getFirstPersonAnchors();
       return {
+        basis: human.basis,
         rigProfile: human.rigProfile,
         heightM: Number(human.anatomy.height.toFixed(4)),
         bones: human.skeleton.skeleton.bones.length,
@@ -365,6 +368,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       return {
         out: path.resolve(outPath),
         bytes: glb.byteLength,
+        basis: human.basis,
         headless: human.headless,
         onlyVisible,
         maxWeights: maxWeights ?? null,

@@ -17,6 +17,8 @@
  * Both skeletons need UE-style joint names (`upperarm_r`, `index_01_l`, ...), which MPFB2 and the UE mannequin share.
  */
 import { AnimationClip, Matrix4, Quaternion, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
+import type { GripSocketExport } from '../authoring/grip-solver.js';
+import type { SocketLocalTransform } from '../authoring/weapon-rig.js';
 import type { KeyframeTrack, Object3D, Skeleton } from 'three';
 import { AnimationMixer } from 'three';
 
@@ -25,12 +27,22 @@ export type ArmSide = 'l' | 'r';
 export interface FirstPersonRetargetOptions {
   /** The camera in the source model's space. It looks down -Z with +Y up. Default the origin. */
   sourceEye?: [number, number, number];
+  /** Existing Parahuman arm exports generally face +Z, external FPS clips default to -Z. */
+  sourceForward?: '+Z' | '-Z';
   /** The camera in the target's rest-pose space. The target faces +Z, as every Parahuman does. */
   targetEye: [number, number, number];
   /** Samples a second. Default 60. */
   fps?: number;
   /** Keys that a straight blend predicts this closely are dropped (degrees; millimetres for moves). Default 0.05. */
   tolerance?: number;
+  /** One weapon family per batch. Use the idle pose to preserve finger motion relative to the new grip. */
+  weapon?: {
+    sourceSocket: SocketLocalTransform;
+    grip: GripSocketExport;
+    referenceClip?: AnimationClip;
+    /** Normalized weapon-side trigger motion for the clip, if available. */
+    triggerPhase?: (clipName: string, time: number) => number | undefined;
+  };
 }
 
 /** What moved between the two hands, for refitting whatever a game attaches to them. */
@@ -45,7 +57,7 @@ export interface FirstPersonHandFit {
 export interface FirstPersonClipReport {
   name: string;
   durationS: number;
-  /** The most either middle knuckle strays from the source (millimetres). Anything but 0 is a bug. */
+  /** Middle knuckle error (mm) before the intentional adjustment to seat the fitted grip. */
   knuckleErrorMm: number;
   /** The most a hand rolls about its forearm from rest (degrees). Past about 120 the sleeve will pinch. */
   forearmRollDeg: number;
@@ -342,6 +354,82 @@ class Mapper {
   }
 }
 
+function transform(pose: JointPose) {
+  return new Matrix4().makeRotationFromQuaternion(pose.q).setPosition(pose.p);
+}
+
+/** The two sockets carry the same draw scale, which cancels in their relative transform. */
+function rigidSocket(socket: SocketLocalTransform) {
+  return transform({ p: new Vector3(...socket.position), q: new Quaternion(...socket.quaternion).normalize() });
+}
+
+/** Move the arm behind the weapon so switching hands leaves the authored weapon path intact.
+ * Add each animated finger's change from the ready pose to its new resting rotation.
+ */
+function fitWeapon(weapon: NonNullable<FirstPersonRetargetOptions['weapon']>, ready: Pose, sourceReady: Pose) {
+  const { grip } = weapon;
+  const hand = (side: string) => 'hand_' + side.toLowerCase();
+  const socket = rigidSocket(weapon.sourceSocket);
+  const path = (src: Pose) => transform(src.get(hand(grip.side))!).multiply(socket);
+  const holds = [grip, ...(grip.support ? [grip.support] : [])].map(hold => {
+    const side = hold.side.toLowerCase();
+    const wrist = hand(hold.side);
+    const inverse = rigidSocket(hold.handLocal).invert();
+    const ref = path(sourceReady).invert().multiply(transform(sourceReady.get(wrist)!));
+    const fingers = new Map<string, Quaternion>();
+    for (const [name, value] of Object.entries(hold.fingerQuaternions)) {
+      const joint = ready.get(name);
+      if (!joint) continue;
+      const parent = name.includes('_01_') ? wrist : name.replace('_02_', '_01_').replace('_03_', '_02_');
+      if (!ready.has(parent)) continue;
+      const rest = ready.get(parent)!.q.clone().invert().multiply(joint.q);
+      fingers.set(name, new Quaternion(...value).normalize().multiply(rest.invert()));
+    }
+    return { side, wrist, inverse, fingers, ref, support: hold !== grip };
+  });
+  let lastContact = -Infinity;
+  return (src: Pose, pose: Pose, turns: Map<string, Quaternion[]>, time: number, phase?: number) => {
+    if (time === 0) lastContact = -Infinity;
+    const prop = path(src);
+    for (const {side,wrist,inverse,fingers,ref,support} of holds) {
+      let weight = 1;
+      const target = prop.clone().multiply(inverse);
+      const move = new Vector3().setFromMatrixPosition(target).sub(pose.get(wrist)!.p);
+      if (support) {
+        // Wrist roll alone does not release the stock. Keep contact while the
+        // source or fitted hand is within a palm width of its seat, then blend
+        // back to the unmodified reach as the hand leaves the weapon.
+        const current = prop.clone().invert().multiply(transform(src.get(wrist)!));
+        const travel = new Vector3().setFromMatrixPosition(current).distanceTo(new Vector3().setFromMatrixPosition(ref));
+        const palm = Math.max(grip.handMetrics?.palmLengthMm ?? 90, grip.handMetrics?.palmWidthMm ?? 80) / 1000;
+        const radius = (grip.handle?.offHandGrip?.halfWidthM ?? 0.02) * (grip.handLocal.scale ?? 1);
+        const travelPastSeat = Math.min(travel, move.length()) - palm - radius;
+        // A one-frame jump in an imported wrist track must not unseat the hand.
+        if (travelPastSeat <= 0) lastContact = time;
+        const t = Math.max(0, Math.min(1, travelPastSeat / palm, (time - lastContact - 0.05) / 0.09));
+        weight = 1 - t * t * (3 - 2 * t);
+      }
+      pose.get('upperarm_' + side)!.p.addScaledVector(move, weight);
+      // Record local finger rotations before replacing the wrist, preserving the
+      // parent's original frame for each child. These are the final track values.
+      const lower = pose.get('lowerarm_' + side)!;
+      const desired = lower.q.clone().invert().multiply(new Quaternion().setFromRotationMatrix(target));
+      turns.get(wrist)!.at(-1)!.slerp(desired, weight);
+      for (const [name, change] of fingers) {
+        const q = turns.get(name)!.at(-1)!;
+        if (support && grip.support) {
+          q.slerp(new Quaternion(...grip.support.fingerQuaternions[name]).normalize(), weight);
+        } else if (phase !== undefined && grip.squeeze?.[name]) {
+          q.fromArray(grip.fingerQuaternions[name]).normalize()
+            .slerp(new Quaternion(...grip.squeeze[name]).normalize(), phase);
+        } else {
+          q.slerp(q.clone().premultiply(change), weight);
+        }
+      }
+    }
+  };
+}
+
 /** Which keys to keep so that a straight blend between them stays within `within` of every sample. */
 function keep(count: number, off: (from: number, to: number, at: number) => number, within: number): number[] {
   const kept = new Set([0, count - 1]);
@@ -394,12 +482,24 @@ export function retargetFirstPersonArms(
   const mapper = new Mapper(source, target);
   const rest = mapper.targetRest;
   // The source looks down -Z and the target faces +Z: half a turn about Y, eye onto eye.
-  const about = new Quaternion(0, 1, 0, 0);
+  const about = options.sourceForward === '+Z' ? new Quaternion() : new Quaternion(0, 1, 0, 0);
   const sourceEye = new Vector3(...(options.sourceEye ?? [0, 0, 0]));
   const targetEye = new Vector3(...options.targetEye);
   const parents = new Map(target.bones.map((b) => [b.name, b.parent && rest.has(b.parent.name) ? b.parent.name : null]));
 
   const mixer = new AnimationMixer(sourceRoot);
+  let fit: ReturnType<typeof fitWeapon> | undefined;
+  if (options.weapon && clips.length) {
+    const ready = options.weapon.referenceClip ?? clips.find(c => /(?:^|_)idle(?:@|$)/i.test(c.name)) ?? clips[0];
+    const action = mixer.clipAction(ready).play();
+    mixer.update(0);
+    sourceRoot.updateMatrixWorld(true);
+    const posed = currentPose(source);
+    mapper.restore(posed);
+    fit = fitWeapon(options.weapon, mapper.map(posed).pose, posed);
+    action.stop();
+    mixer.uncacheClip(ready);
+  }
   const out: AnimationClip[] = [];
   const reports: FirstPersonClipReport[] = [];
   for (const clip of clips) {
@@ -442,10 +542,15 @@ export function retargetFirstPersonArms(
         const joint = world.get(name)!;
         if (!turns.has(name)) turns.set(name, []);
         turns.get(name)!.push(inverse.clone().multiply(joint.q).normalize());
-        if (/^(upperarm|thigh)_[lr]$/.test(name)) {
-          if (!moves.has(name)) moves.set(name, []);
-          moves.get(name)!.push(joint.p.clone().sub(parent.p).applyQuaternion(inverse));
-        }
+      }
+      fit?.(posed, mapped.pose, turns, time, options.weapon?.triggerPhase?.(clip.name, time));
+      for (const [name, joint] of mapped.pose) {
+        if (!/^(upperarm|thigh)_[lr]$/.test(name)) continue;
+        const parent = world.get(parents.get(name) ?? '');
+        const p = joint.p.clone();
+        if (parent) p.sub(parent.p).applyQuaternion(parent.q.clone().invert());
+        if (!moves.has(name)) moves.set(name, []);
+        moves.get(name)!.push(p);
       }
     }
     action.stop();

@@ -6,6 +6,9 @@ import {
   applyTwistAndHelperSolve,
   createHuman,
   initMpfbPacksFromUrl,
+  initGnmPackFromUrl,
+  hasBodyKernel,
+  preferredBodyBasis,
   isMpfbPackLoaded,
   PRESETS,
   presetParams,
@@ -952,6 +955,7 @@ export function mountMotionEditor(
         }
         await initMpfbPacksFromUrl(parahumanPacksUrl);
       }
+      if (parahumanPacksUrl && !hasBodyKernel('gnm')) await initGnmPackFromUrl(parahumanPacksUrl).catch(() => null);
 
       stopPlayback();
       clothLab.stop();
@@ -963,7 +967,7 @@ export function mountMotionEditor(
       parahumanSurfaceMode = surfaceMode;
 
       const human = createHuman({
-        params: presetParams(presetId),
+        params: { ...presetParams(presetId), 'frame.basis': preferredBodyBasis() },
         surfaceMode,
         quality: 'medium',
         headless: parahumanHeadless,
@@ -1654,6 +1658,7 @@ export function mountMotionEditor(
   });
   authorPanel.setPhaseStepper((dt, spec) => fpsLab.stepPhaseWarpedTime(dt, spec));
   authorPanel.setWeaponIkProvider({
+    withMountedGrip: (spec) => fpsLab.withMountedGrip(spec),
     getOptions: () => fpsLab.getWeaponIkOptions(),
     onPartPhases: (phases) => fpsLab.applyLiveWeaponPartPhases(phases),
     onOffHandStatus: (status) => fpsLab.setLiveOffHandStatus(status),

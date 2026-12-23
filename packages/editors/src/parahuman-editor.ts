@@ -17,6 +17,7 @@ import {
   initMpfbPacksFromUrl,
   isMpfbPackLoaded,
   listBodyKernels,
+  preferredBodyBasis,
   PARAMS,
   PARAM_GROUPS,
   POSE_PRESETS,
@@ -168,7 +169,7 @@ export interface ParahumanClothLabServerRunner {
 
 export interface ParahumanEditorHandle extends ViewportHandle {
   getValue(): ParahumanConfigValue;
-  setValue(next: Partial<ParahumanConfigValue>): void;
+  setValue(next: Partial<ParahumanConfigValue>, newCharacter?: boolean): void;
   setOverlayUrls(overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }): void;
   setWardrobeOverlayUrls(urls: string[]): void;
   setNedoRunner(runner: NedoRunner | null): void;
@@ -213,6 +214,8 @@ export function mountParahumanEditor(
     identities.set(fit.id, fit);
   }
   if (options.value?.gnmFit) rememberFit(options.value.gnmFit);
+  // setValue may deliver a saved recipe while the optional packs are still loading.
+  let freshBody = !options.value?.schema && !options.value?.params && !options.value?.gnmFit && !options.value?.nedoDrape;
   const initialSanitized = sanitizeParamPatch(options.value?.params);
   if (initialSanitized.adjusted.length) {
     console.warn('[parahuman-editor] clamped/ignored initial params:', initialSanitized.adjusted);
@@ -2939,6 +2942,7 @@ export function mountParahumanEditor(
         ]);
       }
       if (disposed) return;
+      if (freshBody) state.params['frame.basis'] = preferredBodyBasis();
       refreshBasisDropdown();
       human = createHuman({
         params: state.params,
@@ -3219,7 +3223,10 @@ export function mountParahumanEditor(
 
   return {
     getValue: snapshotValue,
-    setValue(next) {
+    setValue(next, newCharacter = false) {
+      if (!human && (newCharacter || next.schema || next.params || next.gnmFit || next.nedoDrape)) {
+        freshBody = newCharacter && !next.params?.['frame.basis'];
+      }
       fitRevision++;
       settling = null;
       nedoNotice = '';
@@ -3265,14 +3272,15 @@ export function mountParahumanEditor(
       const basePresetParams = next.preset ? presetParams(next.preset) : {};
       const genderPatch: Partial<HumanParams> =
         next.gender === 'female' ? { 'body.gender': 0 } : next.gender === 'male' ? { 'body.gender': 1 } : {};
-      if (next.preset || next.params || next.gender) {
+      if (newCharacter || next.schema || next.preset || next.params || next.gender) {
         const sanitized = sanitizeParamPatch(next.params);
         if (sanitized.adjusted.length) {
           console.warn('[parahuman-editor] clamped/ignored loaded params:', sanitized.adjusted);
         }
         const merged: Partial<HumanParams> = {
-          ...(next.schema ? { 'frame.basis': 'mpfb' as const } : {}),
           ...basePresetParams,
+          ...(newCharacter ? { 'frame.basis': preferredBodyBasis() } :
+            next.schema || next.preset ? { 'frame.basis': 'mpfb' as const } : {}),
           ...genderPatch,
           ...sanitized.params,
         };

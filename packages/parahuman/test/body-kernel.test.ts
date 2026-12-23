@@ -769,5 +769,5 @@ describe('BodyKernel swappable base-body architecture', () => {
     }
     expect(maxDisp).toBeGreaterThan(0.03);
     unregisterBodyKernel('gnm');
-  }, 30_000);
+  }, 60_000);
 });

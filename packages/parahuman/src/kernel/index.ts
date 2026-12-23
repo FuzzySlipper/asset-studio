@@ -36,6 +36,7 @@ export {
   getBodyKernel,
   getSupportedParamsForBasis,
   hasBodyKernel,
+  preferredBodyBasis,
   listBodyKernels,
   mpfbBodyKernel,
   registerBodyKernel,

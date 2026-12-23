@@ -1,3 +1,4 @@
+import { preferredBodyBasis } from './kernel/body-kernel';
 import defaultBodiesCatalog from './default-bodies.json';
 import type { ArchetypeId, HumanParams, ParamId } from './params';
 import {
@@ -132,10 +133,10 @@ export function inferPresetTags(params: HumanParams): string[] {
  * strips unchanged defaults while keeping core identity fields explicit.
  */
 export function compactPresetParams(params: Partial<HumanParams>): Partial<HumanParams> {
-  const full = clampParams({ ...DEFAULT_PARAMS, ...params, 'frame.basis': 'mpfb' });
+  const full = clampParams({ ...DEFAULT_PARAMS, ...params });
   const diff = diffFromDefaults(full);
   const compact: Partial<HumanParams> = {
-    'frame.basis': 'mpfb',
+    'frame.basis': full['frame.basis'],
     'frame.height': Number(full['frame.height'].toFixed(3)),
     'body.archetype': full['body.archetype'],
     'body.gender': Number(full['body.gender'].toFixed(3)),
@@ -166,10 +167,9 @@ export function validatePresetDraft(draft: unknown): PresetValidationResult {
     issues.push('Preset params must be an object');
   } else {
     const paramRecord = raw.params as Record<string, unknown>;
-    if (paramRecord['frame.basis'] !== undefined && paramRecord['frame.basis'] !== 'mpfb') {
-      issues.push(
-        `Default bodies must use frame.basis="mpfb" (legacy basis "${String(paramRecord['frame.basis'])}" is not allowed)`,
-      );
+    const basis = paramRecord['frame.basis'];
+    if (basis !== undefined && basis !== 'mpfb' && basis !== 'gnm') {
+      issues.push('Shared presets require the MPFB2 or GNM base. Save fitted identities as character recipes.');
     }
     issues.push(...parameterIssues(paramRecord));
   }
@@ -188,7 +188,6 @@ export function validatePresetDraft(draft: unknown): PresetValidationResult {
   const fullParams = clampParams({
     ...DEFAULT_PARAMS,
     ...(raw.params as Partial<HumanParams>),
-    'frame.basis': 'mpfb',
   });
   const compact = compactPresetParams(fullParams);
   const name =
@@ -305,10 +304,10 @@ export function presetParams(
     catalog === PRESETS
       ? (PRESET_BY_ID.get(id) ?? PRESETS[0])
       : (catalog.find((item) => item.id === id) ?? catalog[0] ?? PRESETS[0]);
-  return clampParams({ ...DEFAULT_PARAMS, ...found.params, 'frame.basis': 'mpfb' });
+  return clampParams({ ...DEFAULT_PARAMS, ...found.params });
 }
 
-/* ── Seeded randomized humans (MPFB-only) ─────────────────────────────────── */
+/* ── Seeded randomized humans ─────────────────────────────────── */
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -337,7 +336,7 @@ export interface RandomizedHuman {
 }
 
 /**
- * Build a plausible, reproducible MPFB human from a numeric seed.
+ * Build a plausible, reproducible human from a numeric seed.
  *
  * Correlations matter more than uniform randomness: archetype matches gender,
  * shoulders follow muscle, waists follow fat, and height pulls limb length with it.
@@ -373,7 +372,7 @@ export function randomParams(seed: number, base?: HumanParams): RandomizedHuman 
 
   const params: HumanParams = {
     ...(base ?? createDefaultParams()),
-    'frame.basis': 'mpfb',
+    'frame.basis': base?.['frame.basis'] ?? preferredBodyBasis(),
     'frame.height': height,
     'frame.headSize': range(0.94, 1.06),
     'frame.legLength': range(0.95, 1.06),

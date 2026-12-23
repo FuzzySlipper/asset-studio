@@ -78,7 +78,8 @@ func runMotion(args []string) error {
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
            [--no-replant-feet] [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
-           [--first-person --target-eye x,y,z [--source-eye 0,0,0] [--tolerance 0.05]]
+           [--first-person --target-eye x,y,z [--source-eye 0,0,0] [--source-forward +Z|-Z] [--tolerance 0.05]]
+           [--weapon-glb item.glb --weapon-rig source.json [--out-weapon-rig fitted.json] [--grip-reference clip]]
       Retarget clips from humanoid (UAL, Mixamo, MPFB2) or creature (Mesh2Motion fox/horse/dragon, creature-v1) GLBs onto a clean runtime skeleton pack with synthesized skins[0] and audit the result.
   creature-describe [--backend procedural-animals|declarative-gait] [--family quad-v1|avian-v1|...] [--json]
       List registered Paracritter clip authoring backends, supported creature-v1 families, species presets, and action vocabularies.
@@ -802,6 +803,7 @@ func runMotion(args []string) error {
 		rigGLB := fs.String("rig-glb", "", "Optional exported rigged character .glb (solves directly against its exact hand mesh & skeleton)")
 		inWeaponRig := fs.String("weapon-rig", "", "Optional authored weapon-rig/1 metadata JSON (parts + movingParts ground truth)")
 		handSide := fs.String("hand", "R", "Hand side (R|L)")
+		surfaceFit := fs.Bool("surface-fit", true, "Refine the wrist and fingers against the skinned hand and scaled weapon surface")
 		flip := fs.Bool("flip", false, "Flip weapon 180 degrees around palm normal")
 		flipEdge := fs.Bool("flip-edge", false, "Flip melee cuttingEdge facing 180 degrees around shaft")
 		rollDeg := fs.Float64("roll", 0, "Extra roll around handle axis in degrees")
@@ -829,16 +831,17 @@ func runMotion(args []string) error {
 		_ = fs.Parse(flags)
 
 		params := map[string]any{
-			"hand":     *handSide,
-			"flip":     *flip,
-			"flipEdge": *flipEdge,
-			"rollDeg":  *rollDeg,
-			"pitchDeg": *pitchDeg,
-			"slideM":   *slideM,
-			"depthM":   *depthM,
-			"rig":      *rigProfile,
-			"surface":  *surface,
-			"quality":  *quality,
+			"hand":       *handSide,
+			"surfaceFit": *surfaceFit,
+			"flip":       *flip,
+			"flipEdge":   *flipEdge,
+			"rollDeg":    *rollDeg,
+			"pitchDeg":   *pitchDeg,
+			"slideM":     *slideM,
+			"depthM":     *depthM,
+			"rig":        *rigProfile,
+			"surface":    *surface,
+			"quality":    *quality,
 		}
 		if strings.TrimSpace(*inWeaponRig) != "" {
 			abs, err := filepath.Abs(strings.TrimSpace(*inWeaponRig))
@@ -1214,14 +1217,24 @@ func runMotion(args []string) error {
 			"--plants-feet": true, "-plants-feet": true,
 			"--clip-speed": true, "-clip-speed": true,
 			"--source-eye": true, "-source-eye": true,
+			"--source-forward": true, "-source-forward": true,
 			"--target-eye": true, "-target-eye": true,
+			"--weapon-glb": true, "-weapon-glb": true,
+			"--weapon-rig": true, "-weapon-rig": true,
+			"--out-weapon-rig": true, "-out-weapon-rig": true,
+			"--grip-reference": true, "-grip-reference": true,
 			"--tolerance": true, "-tolerance": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion retarget", flag.ExitOnError)
+		weapon := fs.String("weapon-glb", "", "Fit this weapon to the target arms for the selected first-person clips")
+		sourceRig := fs.String("weapon-rig", "", "Weapon-rig sidecar used on the source arms")
+		fittedRig := fs.String("out-weapon-rig", "", "Target weapon rig (default beside the output GLB with .fitted.weapon-rig.json)")
+		ready := fs.String("grip-reference", "", "Source ready clip for finger deltas and releases (default selected Idle or first selected clip)")
 		firstPerson := fs.Bool("first-person", false, "First-person arms: keep each hand, finger and forearm where the camera sees it, and let the elbow and shoulder move")
-		sourceEye := fs.String("source-eye", "0,0,0", "With --first-person: the camera in the source model, looking down -Z (x,y,z)")
+		sourceForward := fs.String("source-forward", "-Z", "Source camera forward axis (-Z or +Z for Parahuman exports)")
+		sourceEye := fs.String("source-eye", "0,0,0", "With --first-person: the camera in the source model (x,y,z)")
 		targetEye := fs.String("target-eye", "", "With --first-person: the camera in the reference rig's rest pose, which faces +Z (x,y,z)")
 		tolerance := fs.Float64("tolerance", 0.05, "With --first-person: how far dropped keys may stray (degrees, millimetres)")
 		outPath := fs.String("out", "", "Output skeleton-only GLB path (required)")
@@ -1269,8 +1282,25 @@ func runMotion(args []string) error {
 			"keepDigitsNeutral": *keepDigitsNeutral,
 			"fps":               *fps,
 		}
+		if *weapon != "" || *sourceRig != "" || *fittedRig != "" || *ready != "" {
+			// Otherwise we would silently ship an ordinary arms transfer with a stale weapon mount.
+			if !*firstPerson || *weapon == "" || *sourceRig == "" {
+				return fmt.Errorf("motion retarget: fitting needs --first-person, --weapon-glb and --weapon-rig together")
+			}
+			for key, value := range map[string]string{"weaponGlb": *weapon, "weaponRigPath": *sourceRig, "outWeaponRig": *fittedRig} {
+				if value != "" {
+					abs, err := filepath.Abs(value)
+					if err != nil {
+						return err
+					}
+					params[key] = abs
+				}
+			}
+			params["gripReference"] = *ready
+		}
 		if *firstPerson {
 			params["firstPerson"] = true
+			params["sourceForward"] = strings.ToUpper(*sourceForward)
 			params["tolerance"] = *tolerance
 			for name, value := range map[string]string{"sourceEye": *sourceEye, "targetEye": *targetEye} {
 				if strings.TrimSpace(value) == "" {

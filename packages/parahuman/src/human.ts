@@ -32,7 +32,7 @@ import {
   type ExpressionWeights,
   type EyeLookState,
 } from './kernel/expressions';
-import { resolveBasisId, type BodyKernel } from './kernel/body-kernel';
+import { preferredBodyBasis, resolveBasisId, type BodyKernel } from './kernel/body-kernel';
 import type { BodyBasisId, EditLine } from './kernel/types';
 
 export type { HumanQuality, SurfaceMode } from './surfaces';
@@ -154,7 +154,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     receiveShadow: options.receiveShadow ?? true,
   };
   const defaults = createDefaultParams();
-  const requestedBasis = resolveBasisId(options.params?.['frame.basis']);
+  const requestedBasis = options.params ? resolveBasisId(options.params['frame.basis']) : preferredBodyBasis();
   let params = resolveParams(defaults, { ...options.params, 'frame.basis': requestedBasis });
   let quality: HumanQuality = options.quality ?? 'medium';
   let clothQuality: HumanQuality | undefined = options.clothQuality;

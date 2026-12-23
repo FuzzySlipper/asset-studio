@@ -25,7 +25,7 @@ import {
 interface ParahumanEditorElementLike extends HTMLElement {
   editor?: {
     getValue: () => Record<string, unknown>;
-    setValue: (next: Record<string, unknown>) => void;
+    setValue: (next: Record<string, unknown>, newCharacter?: boolean) => void;
     setOverlayUrls?: (overlays: { wardrobeUrls?: string[]; garmentsUrls?: string[]; facesUrls?: string[] }) => void;
     setWardrobeOverlayUrls?: (urls: string[]) => void;
     waitForDrape?: () => Promise<void>;
@@ -298,7 +298,7 @@ export function ParahumanStudioView({
     const ed = hostRef.current?.editor;
     if (!ed) return;
     setSelectedDir('');
-    ed.setValue(roll.recipe as unknown as Record<string, unknown>);
+    ed.setValue(roll.recipe as unknown as Record<string, unknown>, true);
     setActiveSeed(roll.seed);
     setDirty(false);
     setStatusNote(`Archetype ${roll.archetypeId} · seed #${roll.seed}${roll.colorwayLabel ? ` (${roll.colorwayLabel})` : ''}`);

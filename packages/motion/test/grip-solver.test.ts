@@ -60,6 +60,24 @@ describe.skipIf(!hasPacks)('contact-driven weapon auto-seat & hand grip solver',
     rig = createParahumanControlRig(human);
   });
 
+  it('refines a scaled authored grip against the whole hand without mutating the bind pose', () => {
+    const sword = buildFpsWeaponProxy(defaultFpsPropConfig('sword'));
+    const skel = human.skeleton.skeleton;
+    rig.reset();
+    const initial = skel.getBoneByName('middle_02_l')!.quaternion.clone();
+    const solved = solveContactDrivenGrip(human.root, skel, 'L', sword, {
+      recipe: 'sword', applyToSkeleton: false, weaponScale: 1.3, refineSurface: true,
+      weaponParts: { offHand: { point: [0, 0.13, 0], axis: [0,1,0], normal: [0,0,-1] } },
+    });
+    expect(solved.gripJson.fit.surfaceFit).toBe(true);
+    expect(solved.gripJson.fit.maxPenetrationMm).toBeLessThan(4);
+    expect(solved.gripJson.handLocal.scale).toBe(1.3);
+    expect(solved.gripJson.support?.side).toBe('R');
+    expect(solved.gripJson.support?.handLocal.scale).toBe(1.3);
+    expect(Object.keys(solved.handPose.boneQuaternions)).toHaveLength(15);
+    expect(skel.getBoneByName('middle_02_l')!.quaternion.equals(initial)).toBe(true);
+  }, 60000);
+
   it('detects handle from named sub-mesh and from an unlabelled merged weapon mesh via PCA', () => {
     const sword = buildFpsWeaponProxy(defaultFpsPropConfig('sword'));
     const named = detectWeaponHandle(sword, { recipe: 'sword' });

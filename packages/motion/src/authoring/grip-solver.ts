@@ -47,6 +47,9 @@ import {
 import type { FpsPropMountConfig } from './fps.js';
 import {
   buildHandleField,
+  GRIP_OPEN_DISTAL_MM,
+  GRIP_OPEN_MIDDLE_MM,
+  GRIP_MIN_WRAP_DEG,
   handleGap,
   measureGripClosure,
   palmSeatCorrection,
@@ -58,7 +61,8 @@ import {
   type PoseFinger,
 } from './grip-wrap.js';
 import type { ControlValues, Side } from './types.js';
-import type { WeaponPartsMap } from './weapon-rig.js';
+import { refineGripSurface } from './grip-surface.js';
+import { applyWeaponMovingParts, evaluateMovingPartDelta, type WeaponRigMovingPart, type WeaponPartsMap } from './weapon-rig.js';
 
 const DEG = Math.PI / 180;
 const RAD = 180 / Math.PI;
@@ -187,6 +191,10 @@ export interface GripSocketExport {
   };
   /** Solved 15 finger bone local quaternions (`[x, y, z, w]`) for the grip pose. */
   fingerQuaternions: Record<string, [number, number, number, number]>;
+  /** Index joints at full trigger travel, interpolated from the ready pose. */
+  squeeze?: Record<string, [number, number, number, number]>;
+  /** Independent opposite-hand seat on an authored forend. */
+  support?: Pick<GripSocketExport, 'handLocal' | 'fingerQuaternions' | 'side'> & { maxPenetrationMm: number };
   /** Best-fit scalar `motion-spec/1` hand controls. */
   controls: ControlValues;
   fit: {
@@ -196,6 +204,9 @@ export interface GripSocketExport {
     missedFingers: GripFingerName[];
     repairsTried: number;
     palmGapMm?: number | null;
+    /** Distance from working index pad to its trigger target after fitting. */
+    triggerErrorMm?: number;
+    surfaceFit?: boolean;
     /** Signed gap (mm) from each finger's proximal, middle and distal phalanx to the handle. */
     closureMm?: GripClosure['gapsMm'];
     /** How far round the handle each fingertip reaches, in degrees from the palm contact. */
@@ -243,12 +254,17 @@ export interface SolveGripOptions {
   muzzleAxisLocal?: [number, number, number];
   /** Standardized authored weapon landmarks (`parts.primaryGrip`, `parts.cuttingEdge`, `parts.muzzle`, `parts.offHand`, `parts.trigger`). */
   weaponParts?: WeaponPartsMap;
+  triggerPart?: WeaponRigMovingPart;
   /** Pre-detected handle to reuse without re-running PCA. */
   handle?: DetectedWeaponHandle;
   /** Seating adjustments (flip, roll, slide, stopRule). */
   seat?: AutoSeatOptions;
   /** Existing palm-frame mount config when `autoSeat` is false. */
   existingMount?: Pick<FpsPropMountConfig, 'gripOffset' | 'gripRotationDeg' | 'offHandSocket' | 'tipOffset'>;
+  /** Use an authored palm mount as the starting point, then fit to this hand. */
+  seedMount?: GripMount;
+  /** Joint wrist and finger surface fit on skinned hands. */
+  refineSurface?: boolean;
   /** Per-finger fine tweaks (`Sliders only on a miss`). */
   tweaks?: FingerTweakMap;
   /** Target skin-to-prop clearance in metres (default 0.0008 = 0.8 mm). */
@@ -593,7 +609,7 @@ interface ExtractedPropGeometry {
   namedMeshes: Array<{ name: string; vertices: Float32Array }>;
 }
 
-function extractPropGeometry(propObject: Object3D): ExtractedPropGeometry {
+function extractPropGeometry(propObject: Object3D, posed = false): ExtractedPropGeometry {
   propObject.updateWorldMatrix(true, true);
   const invRoot = propObject.matrixWorld.clone().invert();
   const vertChunks: number[] = [];
@@ -611,7 +627,9 @@ function extractPropGeometry(propObject: Object3D): ExtractedPropGeometry {
     m.multiplyMatrices(invRoot, mesh.matrixWorld);
     const localVerts = new Float32Array(pos.count * 3);
     for (let i = 0; i < pos.count; i++) {
-      vA.fromBufferAttribute(pos, i).applyMatrix4(m);
+      if (posed) mesh.getVertexPosition(i, vA);
+      else vA.fromBufferAttribute(pos, i);
+      vA.applyMatrix4(m);
       localVerts[i * 3] = vA.x;
       localVerts[i * 3 + 1] = vA.y;
       localVerts[i * 3 + 2] = vA.z;
@@ -1728,7 +1746,9 @@ interface FingerBoneMeta {
   opposeAxisLocal: Vector3;
 }
 
-interface HandRigData {
+export interface HandRigData {
+  /** Bind vertices with all the skin weights used when rendering, including the palm. */
+  surface: Array<{ bind: Vector3; lead: number; weights: [number, number][] }>;
   side: Side;
   handBoneName: string;
   handBone: Bone;
@@ -1828,7 +1848,7 @@ function resolveHandBoneAndFingers(
   return { handBone, handBoneName, forearmBone, fingerNameFor, hasFingerBones };
 }
 
-function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): HandRigData {
+function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side, collectSurface = false): HandRigData {
   const boneByName = new Map<string, Bone>(skeleton.bones.map((b) => [b.name, b]));
   const { handBone, handBoneName, forearmBone, fingerNameFor, hasFingerBones } =
     resolveHandBoneAndFingers(boneByName, side);
@@ -2023,6 +2043,7 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
   }
 
   // Extract hand & finger skin vertices from all SkinnedMeshes sharing this skeleton
+  const surface: HandRigData['surface'] = [];
   const palmPtsList: number[] = [];
   const fingerVerts: HandRigData['fingerVerts'] = {
     thumb: [[], [], []],
@@ -2048,6 +2069,9 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
     const siAttr = sm.geometry.getAttribute('skinIndex');
     const swAttr = sm.geometry.getAttribute('skinWeight');
     if (!pos || !siAttr || !swAttr) return;
+
+    const indices1 = sm.geometry.getAttribute('JOINTS_1') ?? sm.geometry.getAttribute('joints_1');
+    const weights1 = sm.geometry.getAttribute('WEIGHTS_1') ?? sm.geometry.getAttribute('weights_1');
 
     // Build per-mesh bone index map to our local hand table (0..15)
     const meshBones = sm.skeleton.bones;
@@ -2091,6 +2115,25 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
       if (lead < 0 || handSum < 0.45) continue;
 
       tmpV.fromBufferAttribute(pos, v).applyMatrix4(meshToHandBind);
+      if (collectSurface && hasFingerBones) {
+        // GLTFLoader normalizes the first four by themselves. Restore their share
+        // before combining with the second four on native 8-weight exports.
+        let extra = 0;
+        if (indices1 && weights1) {
+          for (let k = 0; k < 4; k++) {
+            const w = weights1.getComponent(v, k);
+            if (w > 0) pairs.push([meshToLocal[indices1.getComponent(v, k)] ?? -1, w]);
+            extra += w;
+          }
+        }
+        const first = (1 - extra) / (w0 + w1 + w2 + w3 || 1);
+        const weights: [number, number][] = [];
+        for (let k = 0; k < pairs.length; k++) {
+          const [bone, w] = pairs[k];
+          if (w > 0) weights.push([Math.max(0, bone), k < 4 ? w * first : w]);
+        }
+        surface.push({ bind: tmpV.clone(), lead, weights });
+      }
       if (lead === 0) {
         palmPtsList.push(tmpV.x, tmpV.y, tmpV.z);
       } else {
@@ -2217,6 +2260,7 @@ function extractHandRigData(root: Object3D, skeleton: Skeleton, side: Side): Han
   const palmSkinHash = buildPointHash(palmSkinPts, 0.008);
 
   return {
+    surface,
     side,
     handBoneName,
     handBone,
@@ -3412,6 +3456,44 @@ function measureDorsalPalmPenetrationMm(
   return penCount >= 4 ? Math.round(worstPenM * 10000) / 10 : 0;
 }
 
+function fitSupport(
+  hand: HandRigData, geom: ExtractedPropGeometry, handle: DetectedWeaponHandle,
+  part: NonNullable<WeaponPartsMap['offHand']>, scale: number,
+): GripSocketExport['support'] {
+  if (!hand.hasFingerBones || !hand.hasSkinVertices) return;
+  const axis = new Vector3(...(part.axis ?? handle.aimAxis ?? handle.axis)).normalize();
+  const normal = new Vector3(...(part.normal ?? [0,0,-1])).projectOnPlane(axis).normalize();
+  if (!normal.lengthSq()) return;
+  const center = new Vector3(...part.point).multiplyScalar(scale);
+  const radius = scale * ((part.halfWidthM ?? 0.022) + (part.halfHeightM ?? 0.026)) / 2;
+  const x = normal.clone().multiplyScalar(hand.side === 'R' ? -1 : 1);
+  const z = new Vector3().crossVectors(x, axis).normalize();
+  const basis = new Matrix4().makeBasis(x, axis, z);
+  const rotation = new Quaternion().setFromRotationMatrix(basis).multiply(hand.palmLocalQuat.clone().invert());
+  const knuckle = new Vector3().setFromMatrixPosition(hand.byFinger.middle[0].restHandMatrix).applyQuaternion(rotation);
+  const wrist = center.clone().addScaledVector(normal, radius + 0.012).addScaledVector(z, 0.008).sub(knuckle);
+  const mount = new Matrix4().makeRotationFromQuaternion(rotation).setPosition(wrist).invert();
+  const angles = {} as Record<GripFingerName,FingerPoseAngles>;
+  for (const f of GRIP_FINGER_NAMES) {
+    angles[f] = { flex: f === 'thumb' ? [42,28,24] : [42,50,32], spread: 0, oppose: 0 };
+  }
+  const seed = computeHandBoneMatrices(hand, angles, GRIP_RECIPES.sword).localQuats;
+  const fit = refineGripSurface(hand, geom.triangles,
+    { ...handle, axis: axis.toArray(), center: center.toArray(), radiusM: radius }, mount, seed, { support: true });
+  if (!fit) return;
+  const fingerQuaternions: GripSocketExport['fingerQuaternions'] = {};
+  for (const bone of hand.fingerBones) fingerQuaternions[bone.boneName] = fit.q[bone.localIdx].toArray();
+  return {
+    side: hand.side, fingerQuaternions,
+    maxPenetrationMm: Math.round(Math.max(0, -Math.min(...fit.gaps)) * 10) / 10,
+    handLocal: {
+      position: new Vector3().setFromMatrixPosition(fit.socket).toArray(),
+      quaternion: new Quaternion().setFromRotationMatrix(fit.socket).toArray(),
+      ...(scale === 1 ? {} : { scale }),
+    },
+  };
+}
+
 export function solveContactDrivenGrip(
   root: Object3D,
   skeleton: Skeleton,
@@ -3422,13 +3504,13 @@ export function solveContactDrivenGrip(
   const recipeId: GripRecipeId = options.recipe ?? (propObject ? 'sword' : 'fist');
   let recipe = GRIP_RECIPES[recipeId] ?? GRIP_RECIPES.sword;
   const clearanceM = options.clearanceM ?? 0.0012;
-  const hand = extractHandRigData(root, skeleton, side);
+  const hand = extractHandRigData(root, skeleton, side, options.refineSurface);
 
   const weaponScale = options.weaponScale && options.weaponScale > 0 ? options.weaponScale : 1;
   let handle = options.handle;
   let nativeHandle = handle;
   let propGeom: ExtractedPropGeometry | null = null;
-  let mount = options.existingMount;
+  let mount = options.seedMount ?? options.existingMount;
   let closed: ReturnType<typeof solveClosedGrip> | null = null;
 
   if (propObject && recipe.kind === 'weapon') {
@@ -3450,10 +3532,10 @@ export function solveContactDrivenGrip(
       recipe = GRIP_RECIPES.rifle;
     }
     if (recipe.triggerMode === 'wrap' && hand.hasFingerBones && hand.hasSkinVertices) {
-      const fixed = options.autoSeat === false ? mount : undefined;
+      const fixed = options.autoSeat === false || options.seedMount ? mount : undefined;
       closed = solveClosedGrip(hand, recipe, propGeom, handle, options.seat ?? {}, options.tweaks ?? {}, fixed);
       mount = closed.mount;
-    } else if (options.autoSeat !== false || !mount) {
+    } else if ((!options.seedMount && options.autoSeat !== false) || !mount) {
       mount = autoSeatWeaponInPalm(handle, hand, recipe, options.seat);
       mount = snapMountFlushToPalm(propGeom, hand, mount, options.seat?.depthBiasM ?? 0);
     }
@@ -3502,7 +3584,7 @@ export function solveContactDrivenGrip(
   // Automatic micro-repair pass (MeshGrip plan §7): if a weapon is mounted and any wrap finger missed,
   // try up to 3 small depth/slide/spread adjustments and keep the highest-scoring fit.
   if (
-    !closed &&
+    !closed && !options.seedMount && options.autoSeat !== false &&
     hand.hasFingerBones &&
     options.autoRepair !== false &&
     propGeom &&
@@ -3534,8 +3616,52 @@ export function solveContactDrivenGrip(
     }
   }
 
-  // Account for dorsal palm-through-body penetration on articulated hands too
-  if (hand.hasFingerBones && propGeom && bestMount) {
+  let surface: ReturnType<typeof refineGripSurface> = null;
+  if (options.refineSurface && hand.hasFingerBones && hand.hasSkinVertices && propGeom && handle && bestMount) {
+    const trigger = recipe.triggerMode !== 'wrap' && options.weaponParts?.trigger;
+    // Weapon rigs mark the pivot. Aim a finger pad below it and just ahead of the blade.
+    const triggerMm = trigger && handle.aimUp && handle.aimAxis
+      ? new Vector3(...trigger.point).multiplyScalar(1000 * weaponScale)
+          .addScaledVector(new Vector3(...handle.aimAxis), 10)
+          .addScaledVector(new Vector3(...handle.aimUp), -Math.min(26, handle.radiusM * 1000))
+      : undefined;
+    surface = refineGripSurface(hand, propGeom.triangles, handle,
+      mountToHandMatrix(hand, bestMount), bestSolve.localQuats,
+      { triggerMm, lockWrist: options.autoSeat === false });
+    if (surface) {
+      const { socket, q, gaps } = surface;
+      const palm = new Matrix4().makeRotationFromQuaternion(hand.palmLocalQuat).setPosition(hand.palmLocalPos);
+      const relative = palm.invert().multiply(socket);
+      const angles = new Euler().setFromRotationMatrix(relative);
+      bestMount = { ...bestMount, gripOffset: new Vector3().setFromMatrixPosition(relative).toArray(),
+        gripRotationDeg: [angles.x * RAD, angles.y * RAD, angles.z * RAD] };
+      const closure: GripClosure = { gapsMm: {} as GripClosure['gapsMm'], wrapDeg: {}, open: [],
+        penetrationMm: Math.round(Math.max(0, -Math.min(...gaps)) * 10) / 10 };
+      if (recipe.triggerMode === 'wrap') {
+        const posed = [new Matrix4()], skin = [new Matrix4()];
+        for (const b of hand.fingerBones) {
+          const local = new Matrix4().compose(b.restLocalPos, q[b.localIdx], b.restLocalScale);
+          posed.push(posed[b.parentLocalIdx].clone().multiply(local));
+          skin.push(posed[b.localIdx].clone().multiply(b.invRestHandMatrix));
+        }
+        const field = handleFieldAtPalm(hand, transformTriangles(propGeom.triangles, socket),
+          new Vector3(...handle.center).applyMatrix4(socket),
+          new Vector3(...handle.axis).transformDirection(socket), handle.radiusM);
+        closure.wrapDeg = measureGripClosure(hand, field, skin, fingerCapsules(hand, posed)).wrapDeg;
+      }
+      for (const f of GRIP_FINGER_NAMES) {
+        const row = hand.byFinger[f].map(b => Math.round(gaps[b.localIdx] * 10) / 10) as [number,number,number];
+        closure.gapsMm[f] = row;
+        if (f === 'index' && recipe.triggerMode !== 'wrap') continue;
+        if (row[2] > GRIP_OPEN_DISTAL_MM || (f !== 'thumb' && row[1] > GRIP_OPEN_MIDDLE_MM) ||
+            (closure.wrapDeg[f] ?? 180) < GRIP_MIN_WRAP_DEG) closure.open.push(f);
+      }
+      bestSolve = closureToSolve(bestSolve.angles, q, closure);
+    }
+  }
+
+  // The surface fit already measures the entire palm.
+  if (!surface && hand.hasFingerBones && propGeom && bestMount) {
     const dorsalPenMm = measureDorsalPalmPenetrationMm(propGeom, hand, bestMount);
     if (dorsalPenMm > 4) {
       bestSolve = {
@@ -3592,9 +3718,15 @@ export function solveContactDrivenGrip(
     .add(new Vector3(...finalMount.gripOffset).applyQuaternion(hand.palmLocalQuat));
   const handLocalQuat = hand.palmLocalQuat.clone().multiply(qGrip).normalize();
   const r5 = (n: number) => Math.round(n * 1e5) / 1e5;
-  const palmGapMm = measurePalmToPropGapMm(hand, bestPropSoup);
+  const palmGapMm = surface ? Math.round(surface.gaps[0] * 10) / 10 : measurePalmToPropGapMm(hand, bestPropSoup);
   const warnings = nativeHandle ? pistolGripWarnings(recipeId, nativeHandle) : [];
-  if (bestPropSoup && hand.hasFingerBones && recipe.kind === 'weapon') {
+  if (options.refineSurface && propGeom && !surface) {
+    warnings.push('No complete skinned hand or solid grip surface. Using the initial grip.');
+  }
+  if (surface && surface.triggerErrorMm !== undefined && surface.triggerErrorMm > 10) {
+    warnings.push('Working index is more than 10 mm from the trigger target. Check the trigger and grip anchors.');
+  }
+  if (!surface && bestPropSoup && hand.hasFingerBones && recipe.kind === 'weapon') {
     const { handMats } = computeHandBoneMatrices(hand, bestSolve.angles, recipe);
     const thumb = hand.byFinger.thumb.map((m) => new Vector3().setFromMatrixPosition(handMats[m.localIdx]!));
     if (lineCrossesTriangles(thumb, bestPropSoup.tris)) {
@@ -3605,7 +3737,43 @@ export function solveContactDrivenGrip(
     }
   }
 
+  let squeeze: GripSocketExport['squeeze'];
+  const part = options.triggerPart;
+  if (surface?.pad && part && propObject && handle) {
+    // Solve the working index against the actual moving surface, holding the other
+    // joints still. Return the prop in its original pose even for a live preview.
+    const node = propObject.getObjectByName(part.node);
+    if (node) {
+      const before = { p: node.position.clone(), q: node.quaternion.clone(), s: node.scale.clone() };
+      try {
+        applyWeaponMovingParts(propObject, { trigger: { ...part, coupledParts: undefined } }, { trigger: 1 });
+        const shot = scalePropGeometry(extractPropGeometry(propObject, true), weaponScale);
+        const delta = evaluateMovingPartDelta(part, 1);
+        const pivot = delta.pivot.clone().multiplyScalar(1000 * weaponScale);
+        const target = surface.pad.clone().sub(pivot).applyQuaternion(delta.rotation).add(pivot);
+        const fit = refineGripSurface(hand, shot.triangles, handle, surface.socket, surface.q, {
+          triggerMm: target, indexOnly: true,
+        });
+        if (fit) {
+          squeeze = {};
+          for (const b of hand.byFinger.index) squeeze[b.boneName] = fit.q[b.localIdx].toArray();
+        }
+      } finally {
+        node.position.copy(before.p);
+        node.quaternion.copy(before.q);
+        node.scale.copy(before.s);
+        propObject.updateMatrixWorld(true);
+      }
+    }
+  }
+  const off = options.weaponParts?.offHand;
+  const supportSide = side === 'R' ? 'L' : 'R';
+  const support = surface && off && handle && propGeom && skeleton.getBoneByName('hand_' + supportSide.toLowerCase())
+    ? fitSupport(extractHandRigData(root, skeleton, supportSide, true), propGeom, handle, off, weaponScale)
+    : undefined;
   const gripJson: GripSocketExport = {
+    ...(support ? { support } : {}),
+    ...(squeeze ? { squeeze } : {}),
     schema: 'asset-studio.grip/1',
     side,
     handBone: hand.handBoneName,
@@ -3625,6 +3793,7 @@ export function solveContactDrivenGrip(
       missedFingers: bestSolve.missedFingers,
       repairsTried,
       palmGapMm,
+      ...(surface ? { surfaceFit: true, triggerErrorMm: surface.triggerErrorMm } : {}),
       ...(bestSolve.closure
         ? { closureMm: bestSolve.closure.gapsMm, wrapDeg: bestSolve.closure.wrapDeg, openFingers: bestSolve.closure.open }
         : {}),

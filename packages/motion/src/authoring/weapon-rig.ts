@@ -237,6 +237,8 @@ export interface WeaponRigSpec {
   movingParts?: Record<string, WeaponRigMovingPart>;
   /** Optional 15-bone solved finger pose (`[x, y, z, w]` local quaternions). */
   fingerQuaternions?: Record<string, [number, number, number, number]>;
+  support?: GripSocketExport['support'];
+  squeeze?: GripSocketExport['squeeze'];
   /** Optional contact grip fit summary from `studio motion grip`. */
   fit?: GripSocketExport['fit'];
   /** Optional raw detected handle metadata. */
@@ -679,6 +681,8 @@ export function buildWeaponRigFromGrip(
       ? { movingParts: options.movingParts }
       : {}),
     fingerQuaternions: grip.fingerQuaternions,
+    ...(grip.support ? { support: grip.support } : {}),
+    ...(grip.squeeze ? { squeeze: grip.squeeze } : {}),
     fit: grip.fit,
     handle: grip.handle,
   };

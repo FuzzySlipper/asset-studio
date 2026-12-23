@@ -13,6 +13,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { HumanModel } from '@asset-studio/parahuman';
 import {
   aimFrameFromHandle,
+  applyWeaponRigFingerGrip,
+  socketScale,
   applySolvedHandGripPose,
   applyWeaponMovingParts,
   buildFpsWeaponProxy,
@@ -88,7 +90,7 @@ export interface LoadWeaponOptions {
   muzzleAxis?: string | [number, number, number];
   /** Optional grip recipe when auto-seating (default `'rifle'`). */
   recipe?: GripRecipeId;
-  /** Run auto-grip when no explicit socket/weaponRig is supplied (default true). */
+  /** Fit bare weapons and rigs with a primary grip to the active model. Explicit sockets win. */
   autoGrip?: boolean;
 }
 
@@ -155,6 +157,12 @@ export class MotionFpsLab {
   private mountedPropObject: THREE.Object3D | null = null;
   public showWeaponGizmos = false;
   private activeWeaponRig: WeaponRigSpec | WeaponMetadataSpec | null = null;
+  private mountFit: {
+    source: WeaponRigSpec | WeaponMetadataSpec;
+    muzzleOverride?: [number, number, number];
+    root?: THREE.Object3D;
+    side?: Side;
+  } | null = null;
   private movingPartPhases: Record<string, number> = {};
   private weaponGizmo: WeaponRigGizmoHandle | null = null;
   private liveOffHandStatus: { slipMm?: number; clamped?: string[] } | null = null;
@@ -248,6 +256,42 @@ export class MotionFpsLab {
     return foundBone ?? fallbackNode;
   }
 
+  /** Keep automatic fits transient. Explicit spec poses and animated channels take precedence. */
+  public withMountedGrip(spec: MotionSpec): MotionSpec {
+    return applyWeaponRigFingerGrip(spec, this.lastGripResult?.gripJson);
+  }
+
+  private fitMountedWeapon(root: THREE.Object3D, skeleton: THREE.Skeleton, side: Side): void {
+    const request = this.mountFit;
+    if (!request || !this.customPropScene || (request.root === root && request.side === side)) return;
+    request.root = root;
+    request.side = side;
+    const { source, muzzleOverride } = request;
+    this.lastGripResult = null;
+    this.activeWeaponRig = source;
+    this.explicitSocket = source.socket ?? null;
+    try {
+      const solved = solveContactDrivenGrip(root, skeleton, side, this.customPropScene, {
+        recipe: this.gripRecipeId, weaponScale: socketScale(source.socket),
+        seedMount: source.side === side && 'palmFrame' in source ? source.palmFrame : undefined,
+        weaponParts: source.parts, triggerPart: source.movingParts?.trigger, muzzleAxisLocal: muzzleOverride, refineSurface: true,
+      });
+      // Rigid hands can still carry their reviewed game socket.
+      if (source.socket && !solved.gripJson.fit.surfaceFit) return;
+      const built = buildWeaponRigFromGrip(solved.gripJson, {
+        id: source.id, weapon: source.weapon, parts: source.parts,
+        movingParts: source.movingParts, sightLine: source.sightLine, muzzleAxisOverride: muzzleOverride,
+      });
+      this.activeWeaponRig = { ...source, ...built, aim: source.aim ?? built.aim };
+      this.explicitAimFrame = muzzleOverride ? built.aim : (source.aim ?? built.aim);
+      this.lastGripResult = solved;
+      this.explicitSocket = built.socket;
+      this.propConfig = { ...this.propConfig, ...solved.mount };
+    } catch (err) {
+      console.warn('Unable to fit weapon on this armature', err);
+    }
+  }
+
   /** Rebuilds and attaches the weapon/prop mesh onto the active character's `hand_r` / `hand_l` (Parahuman or rigged GLB). */
   public syncMountedProp(): void {
     this.detachProp();
@@ -261,6 +305,8 @@ export class MotionFpsLab {
       ? (human.skeleton.skeleton.bones.find((b) => b.name === (side === 'R' ? 'hand_r' : 'hand_l')) ?? null)
       : this.findTargetHandBone(modelRoot, side);
     if (!handBone) return;
+    const skeleton = human?.skeleton.skeleton ?? this.host.getActiveSkeleton?.();
+    if (skeleton) this.fitMountedWeapon(modelRoot, skeleton, side);
 
     // Direct hand-bone socket path (works identically on Parahuman AND external mixamo-22 / custom GLBs!)
     if (this.explicitSocket && this.customPropScene) {
@@ -486,9 +532,10 @@ export class MotionFpsLab {
         preset: 'rifle',
         hand: parsedSock?.side ?? parsedWr?.side ?? side,
       };
-      if (opts.recipe) {
-        this.gripRecipeId = opts.recipe;
-      }
+      this.gripRecipeId = opts.recipe ?? parsedMeta?.recipe ?? parsedWr?.recipe ?? 'rifle';
+      this.lastGripResult = null;
+      this.activeWeaponRig = null;
+      this.mountFit = null;
 
       let resolvedSocket: SocketLocalTransform | null = parsedSock?.socket ?? parsedWr?.socket ?? null;
       let aimFrame: WeaponAimFrame | null = parsedWr?.aim ?? parsedSock?.aim ?? null;
@@ -522,41 +569,21 @@ export class MotionFpsLab {
                 parts: parsedMeta?.parts,
                 ...(Object.keys(mergedMoving).length > 0 ? { movingParts: mergedMoving } : {}),
               };
-        this.syncMountedProp();
       } else {
         this.explicitSocket = null;
-        // Try contact-driven / rigid-hand auto-grip on whichever skeleton is active!
-        const human = this.host.getHuman();
-        const modelRoot = human ? human.root : (this.host.getActiveModelRoot?.() ?? null);
-        const skeleton = human ? human.skeleton.skeleton : (this.host.getActiveSkeleton?.() ?? null);
-        if (opts.autoGrip !== false && modelRoot && skeleton) {
-          try {
-            const solved = solveContactDrivenGrip(modelRoot, skeleton, this.propConfig.hand, gltf.scene, {
-              recipe: opts.recipe ?? parsedMeta?.recipe ?? 'rifle',
-              muzzleAxisLocal: muzzleOverride,
-              weaponParts: parsedMeta?.parts,
-              applyToSkeleton: Boolean(human),
-            });
-            this.lastGripResult = solved;
-            this.explicitSocket = {
-              position: [...solved.gripJson.handLocal.position],
-              quaternion: [...solved.gripJson.handLocal.quaternion],
-            };
-            const builtRig = buildWeaponRigFromGrip(solved.gripJson, {
-              id: label.replace(/\.[^.]+$/, ''),
-              weapon: label,
-              muzzleAxisOverride: muzzleOverride,
-              parts: parsedMeta?.parts,
-              movingParts: Object.keys(mergedMoving).length > 0 ? mergedMoving : undefined,
-            });
-            this.activeWeaponRig = builtRig;
-            this.explicitAimFrame = { ...builtRig.aim };
-          } catch {
-            // Fall back to default mount if skeleton lacks hand bone
-          }
-        }
-        this.syncMountedProp();
+        this.activeWeaponRig = {
+          schema: WEAPON_RIG_SCHEMA, id: label.replace(/\.[^.]+$/, ''), weapon: label,
+          recipe: this.gripRecipeId, side: this.propConfig.hand, parts: parsedMeta?.parts,
+          movingParts: mergedMoving, sightLine: parsedMeta?.sightLine,
+        };
       }
+      // An explicit game socket remains authoritative. A rig with an authored grip
+      // describes the *weapon* and can be fitted afresh for every body.
+      if (!parsedSock && opts.autoGrip !== false &&
+          (!resolvedSocket || parsedMeta?.parts?.primaryGrip || opts.autoGrip === true)) {
+        this.mountFit = { source: this.activeWeaponRig, muzzleOverride };
+      }
+      this.syncMountedProp();
       this.host.onWeaponChanged?.();
       this.host.onStatus(`Mounted weapon "${label}"`);
       this.host.onRefreshUI();
@@ -575,6 +602,10 @@ export class MotionFpsLab {
       });
       this.customPropScene = gltf.scene;
       this.customPropName = file.name;
+      this.mountFit = null;
+      this.explicitSocket = null;
+      this.activeWeaponRig = null;
+      this.explicitAimFrame = null;
       this.pickPointLocal = null;
       this.seatFlip = false;
       this.seatRollDeg = 0;
@@ -594,6 +625,10 @@ export class MotionFpsLab {
 
   public clearCustomProp(): void {
     this.customPropScene = null;
+    this.mountFit = null;
+    this.activeWeaponRig = null;
+    this.explicitAimFrame = null;
+    this.explicitSocket = null;
     this.customPropName = '';
     this.pickPointLocal = null;
     this.lastGripResult = null;
@@ -657,11 +692,19 @@ export class MotionFpsLab {
       }
     }
 
+    const manual = this.pickPointLocal || this.seatFlip || this.seatPitchDeg || this.seatRollDeg ||
+      this.seatDepthMm || this.seatStopRule !== 'auto' || Object.keys(this.fingerTweaks).length;
+    const source = this.mountFit?.source;
     const res = solveContactDrivenGrip(human.root, human.skeleton.skeleton, side, propObj, {
+      weaponScale: socketScale(this.explicitSocket ?? this.activeWeaponRig?.socket),
+      refineSurface: autoSeat && !manual,
+      seedMount: autoSeat && !manual && source?.side === side && source.recipe === this.gripRecipeId &&
+        'palmFrame' in source ? source.palmFrame : undefined,
       recipe: this.gripRecipeId,
       autoSeat,
       pickPointLocal: this.pickPointLocal ?? undefined,
       weaponParts: this.activeWeaponRig?.parts,
+      triggerPart: this.activeWeaponRig?.movingParts?.trigger,
       seat: {
         flip: this.seatFlip,
         rollDeg: this.seatRollDeg,
@@ -687,6 +730,7 @@ export class MotionFpsLab {
         movingParts: Object.keys(mergedMoving).length > 0 ? mergedMoving : undefined,
       });
       this.activeWeaponRig = builtRig;
+      this.explicitSocket = builtRig.socket;
       this.explicitAimFrame = { ...builtRig.aim };
     }
 
