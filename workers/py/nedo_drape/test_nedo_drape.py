@@ -2,10 +2,25 @@ import unittest
 
 import numpy as np
 
-from nedo_drape import cloth_rest_faces, relax_coat_folds, seat_coat_shoulders
+from nedo_drape import clear_boot_cuffs, cloth_rest_faces, contact_surface, relax_coat_folds, seat_coat_shoulders
 
 
 class RestGeometryTests(unittest.TestCase):
+    def test_tucked_orphan_cannot_mask_a_real_trouser_surface(self):
+        vertices = np.array([[0, 0, 0], [0, 1, 0], [0, 0, 1], [.01, .4, .5]], np.float32)
+        points, normals = contact_surface(vertices, np.array([[0, 1, 2]]))
+        np.testing.assert_array_equal(points, vertices[:3])
+        np.testing.assert_allclose(normals, [[1, 0, 0]] * 3)
+
+    def test_both_boot_rims_clear_the_hem_but_leave_the_front_opening_alone(self):
+        boots = np.array([[x + dx, y, z] for x in [-.2, .2] for dx in [-.04, .04]
+                          for y in [.30, .31, .32] for z in [-.08, .08]], np.float32)
+        panel = np.array([[-.239, .31, 0], [.239, .31, 0], [0, .31, 0], [.22, .36, 0]], np.float32)
+        before = panel.copy()
+        clear_boot_cuffs(panel, boots)
+        np.testing.assert_allclose(panel[:2, 0], [-.246, .246], atol=.001)
+        np.testing.assert_array_equal(panel[2:], before[2:])
+
     def test_long_fold_relaxes_but_preserves_split_uv_copies_and_the_free_hem(self):
         points = np.array([[.1, 1.41, -.08], [.1, 1.4, .09], [.13, 1.39, .08],
                            [.1, 1.4, .09], [.13, 1.34, .09], [.18, .38, .10]], np.float32)

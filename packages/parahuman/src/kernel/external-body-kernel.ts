@@ -20,6 +20,7 @@ import { DEFAULT_PARAMS, type HumanParams, type ParamId } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { BodyKernel, BodyKernelSkinMaps } from './body-kernel';
 import { attachFacialExpressions, EXPRESSION_NAMES, type ExpressionName } from './expressions';
+import { prepareGnmHands } from './gnm-hands';
 import {
   applyFinalStature,
   createExternalDeformContext,
@@ -278,6 +279,9 @@ export function attachExternalKernelLod(
  * MetaHuman / Momentum Human Rig pack or custom studio humanoid mesh).
  */
 export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
+  const gnm = pack.id === 'gnm' || pack.fittedIdentity === true;
+  const hands = gnm && pack.skinVerts === 31750 ? prepareGnmHands(pack) : undefined;
+  if (hands) pack = hands.pack;
   const { skinIdx4, skinW4 } = top4From8(pack.skinIdx8, pack.skinW8, pack.skinVerts);
   const metrics = measureBaseBodyMetrics(
     pack.basePositions,
@@ -288,7 +292,6 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
     pack.id,
   );
 
-  const gnm = pack.id === 'gnm' || pack.fittedIdentity === true;
   const context = (params: HumanParams) => createExternalDeformContext(metrics, params, {
     gnm,
     hasNativeGender: Boolean(pack.macroGrid),
@@ -675,6 +678,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
   }
 
   const reductions = new Map<HumanQuality, ReductionPlan>();
+  const logicalVertices = new WeakMap<BufferGeometry, Uint16Array | Uint32Array>();
   function buildSkinGeometry(
     morph: MorphEvaluation,
     fitted: FittedMpfbSkeleton,
@@ -738,19 +742,23 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       fitted.skinIdx8,
       fitted.skinW8,
     );
-    if (!gnm || quality === 'high') return full;
+    if (!gnm) return full;
+    logicalVertices.set(full, pack.uvMap);
+    if (quality === 'high') return full;
     let plan = reductions.get(quality);
     if (!plan) {
       const rest = evaluateMorph({ ...DEFAULT_PARAMS, 'frame.basis': pack.id });
-      plan = planGnmBody(rest, pack.uvMap, pack.uv, pack.tri, GNM_TRIANGLES[quality]);
+      plan = planGnmBody(rest, pack.uvMap, pack.uv, pack.tri, GNM_TRIANGLES[quality], hands?.nails);
       if (!plan) return full;
       reductions.set(quality, plan);
     }
-    return applyReduction(full, plan);
+    const reduced = applyReduction(full, plan);
+    logicalVertices.set(reduced, Uint32Array.from(plan.source, i => pack.uvMap[i]));
+    return reduced;
   }
 
   function attachExpressions(skinGeom: BufferGeometry, morph: MorphEvaluation): Record<string, number> {
-    const dict = attachFacialExpressions(skinGeom, morph);
+    const dict = attachFacialExpressions(skinGeom, morph, logicalVertices.get(skinGeom));
     if (!pack.expressionTargets) return dict;
     const posAttr = skinGeom.getAttribute('position');
     if (!posAttr || posAttr.count !== pack.renderVerts) return dict;
@@ -793,7 +801,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       rigProfile: pack.rigProfile ?? `parahuman-${pack.id}-v1`,
     },
     isReady: () => true,
-    skinLayout: () => ({ ...topology, base: pack.basePositions, uv: pack.uv, uvMap: pack.uvMap, tri: pack.tri }),
+    skinLayout: () => ({ ...topology, base: pack.basePositions, uv: pack.uv, uvMap: pack.uvMap, tri: pack.tri, nails: hands?.nails }),
     evaluateMorph,
     fitSkeleton,
     buildLiveRig: (fitted, height) => buildLiveMpfbRig(fitted, height, pack.rigRules ?? null),

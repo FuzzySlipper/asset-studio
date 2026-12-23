@@ -47,6 +47,8 @@ export interface BodyKernelSkinMaps {
 
 /** Native paint layout. UV-split render corners reference welded field samples via uvMap. */
 export interface SkinLayout {
+  /** Nail bed coverage per logical vertex, when supplied by the body. */
+  nails?: Float32Array;
   readonly layoutId?: BodyBasisId;
   skinVerts: number;
   base: Float32Array;

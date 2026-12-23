@@ -292,7 +292,13 @@ def pack_gnm_body(
         V_norm[:, 2] *= sc
 
         J_full[:, 1] -= min_y
-        joints = dict(zip(canonical, J_full * sc))
+        # The tip marker contributes to the distal segment's weights but
+        # is not a joint. Its duplicate key used to overwrite the third
+        # knuckle, rotating the end of each finger about its own tip.
+        joints = {
+            name: point for joint, name, point in zip(joint_names, canonical, J_full * sc)
+            if not joint.endswith("_4")
+        }
         joints["Root"] = np.zeros(3, dtype=np.float32)
         joints["spine_04"] = 0.55 * joints["spine_03"] + 0.45 * joints["neck_01"]
 

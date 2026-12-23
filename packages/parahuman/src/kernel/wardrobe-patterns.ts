@@ -3816,6 +3816,12 @@ export function drapeFullWardrobe(
       underLayer: bootUnder,
     });
     garments.push(bootsResult);
+    // The tails of a long coat are cut around the dressed leg. Without
+    // the boot layer the hem can settle inside a flared riding cuff.
+    if (req.cloakStyle === 'coat' && req.bootStyle !== 'sneakers') {
+      field.addLayer(bootsResult.positions, 0.006, 0.018);
+      field.smoothLayers(0.65);
+    }
   }
 
   // Layer 5: Track 2 Rigid Plate Armor (seated via seatSolid over body + cloth + boots)

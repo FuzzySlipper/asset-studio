@@ -2,6 +2,7 @@ import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { BufferAttribute, BufferGeometry, type Mesh, type Object3D } from 'three';
 import type { MorphEvaluation } from './types';
 import { attachFacialExpressions, type FaceAnchors } from './expressions';
+import { gnmRimVertices, isGnmFace } from './gnm-face';
 
 let ready = false;
 export const reductionReady = MeshoptSimplifier.ready?.then(() => { ready = true; });
@@ -94,13 +95,14 @@ export const GNM_TRIANGLES = { low: 3140, medium: 26756, high: 63496 };
 /** Generate once per identity on its default shape. Sliders then sample the same corners. */
 export function planGnmBody(
   body: MorphEvaluation, uvMap: Uint16Array | Uint32Array, uv: Float32Array, triangles: Uint16Array | Uint32Array, budget: number,
+  nails?: Float32Array,
 ): ReductionPlan | undefined {
   if (!ready || triangles.length <= budget * 3) return;
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(body.renderPositions, 3));
   geo.setAttribute('normal', new BufferAttribute(body.renderNormals, 3));
   geo.userData.mpfbRegions = Uint8Array.from(uvMap, i => body.topology.regions[i]);
-  attachFacialExpressions(geo, body);
+  attachFacialExpressions(geo, body, uvMap);
   const morphs = geo.morphAttributes.position ?? [];
   const weights = [0.35, 0.35, 0.07, 0.07, 0.07, ...new Array<number>(morphs.length * 3).fill(2.5)];
   const stride = weights.length;
@@ -113,7 +115,17 @@ export function planGnmBody(
   const p = body.renderPositions;
   const face = geo.userData.faceAnchors as FaceAnchors;
   protectOpenings(p, face, lock);
-  for (const emphasis of [2, 3, 4, 6, 8, 12, 18]) {
+  if (isGnmFace(body)) {
+    for (let i = 0; i < uvMap.length; i++) {
+      if (gnmRimVertices.has(uvMap[i]) || (budget >= GNM_TRIANGLES.medium && nails && nails[uvMap[i]] > .08)) {
+        lock[i] = 1;
+      }
+    }
+  }
+  // Keep enough normal variation for individual finger segments at
+  // gameplay distance. Low still prioritizes the silhouette of the body.
+  const handWeights = budget >= GNM_TRIANGLES.medium ? [7, 9, 12, 18] : [2, 3, 4, 6, 8, 12, 18];
+  for (const emphasis of handWeights) {
     for (let i = 0; i < uvMap.length; i++) {
       const region = body.topology.regions[uvMap[i]];
       const front = region === 1 && frontOfFace(p, i, face);

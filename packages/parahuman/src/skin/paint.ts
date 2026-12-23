@@ -94,7 +94,8 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
   const C_WARP_U = C_SHADE + 5;
   const C_WARP_V = C_SHADE + 6;
   const C_POS = C_SHADE + 7;
-  const C = C_POS + 3;
+  const C_NAIL = C_POS + 3;
+  const C = C_NAIL + (mesh.nails ? 1 : 0);
   const ch = (name: FieldName): number => FIELD_NAMES.indexOf(name);
   const V = new Float32Array(nv * C);
   const shadeV = vertexShade(anatomy, style, muscleScale);
@@ -115,6 +116,7 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
     V[o + C_POS] = x;
     V[o + C_POS + 1] = y;
     V[o + C_POS + 2] = z;
+    if (mesh.nails) V[o + C_NAIL] = mesh.nails[v];
   }
   const I = {
     ao: ch('ao'),
@@ -216,12 +218,14 @@ export function paintSkin(params: HumanParams, options: PaintSkinOptions = {}): 
           ? 0.5 * smoothstep(0.972 - 0.012 * (0.5 + 0.5 * s[C_DENSITY]), 0.985, valueNoise(px, py, pz, 260, seed + 7))
           : 0;
       const grain = 1 + 0.012 * valueNoise(px, py, pz, 900, seed + 3);
+      const nail = mesh.nails ? smoothstep(.26, .68, s[C_NAIL]) : 0;
       const areolaTint = [0.92, 0.72, 0.68];
       for (let cc = 0; cc < 3; cc++) {
         let v = col[cc] * (1 - blush + style.blushRgb[cc] * blush);
         const tintedAreola = v * areolaTint[cc] * 0.72 + areolaRgb[cc] * areolaTint[cc] * 0.28;
         v = v * (1 - areola) + tintedAreola * areola;
         v = v * (1 - mole) + moleRgb[cc] * mole;
+        if (nail) v += ((cc === 0 ? 235 : 188) - v) * nail * .32;
         col[cc] = v * grain;
       }
 

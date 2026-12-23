@@ -228,7 +228,11 @@ class MpfbHandCurlControl {
 
       // Goal 1 (CMC): stay on the radial side (-acrossAxis) while lifting OUT along +palmNormal
       // so thumb_02 clears the radial edge of the curled index finger with zero skin overlap.
-      const g1 = alongHand.clone().multiplyScalar(0.32)
+      // A thumb rooted close to the wrist needs more reach along the palm
+      // to meet the index finger. Measure the metacarpal against the palm.
+      const palmLength = Math.hypot(midCol[12] - handCol[12], midCol[13] - handCol[13], midCol[14] - handCol[14]);
+      const reach = palmLength > 1e-5 ? Math.max(0, Math.min(1, (p1.distanceTo(p2) / palmLength - 0.42) / 0.17)) : 0;
+      const g1 = alongHand.clone().multiplyScalar(0.32 + 0.50 * reach)
         .addScaledVector(this.acrossAxis, -0.40)
         .addScaledVector(this.palmNormal, 0.86)
         .normalize();
@@ -243,7 +247,7 @@ class MpfbHandCurlControl {
       // Goal 2 (MCP): climb out past the front (+palmNormal) along the radial edge of the index finger.
       const d2After1 = d2.clone().applyQuaternion(q1);
       const g2 = alongHand.clone().multiplyScalar(0.52)
-        .addScaledVector(this.acrossAxis, 0.09)
+        .addScaledVector(this.acrossAxis, 0.09 + 0.23 * reach)
         .addScaledVector(this.palmNormal, 0.85)
         .normalize();
       const q2DeltaFull = new Quaternion().setFromUnitVectors(d2After1, g2);

@@ -53,6 +53,12 @@ studio parahuman export-glb --recipe actor/parahuman.json --triangle-budget 8000
 
 For editor fits, keep `gnm-fit-*.aspack` next to `parahuman.json` when moving the character. The slider defaults are offsets from the fitted identity. Use [Ref Fit](proxy-fit.md#gnm-in-the-character-editor) to make a new identity. VDTM uses the active render mesh's head and hand regions at each level.
 
+### GNM dialogue and close hands
+
+GNM v4 follows the welded lip and eyelid loops through UV splitting and reduction. Inspect a partial jaw opening and a rounded vowel as well as full blinks. The mouth uses a dark interior backing. There are no modeled teeth or tongue in this setup.
+
+Use **High** to inspect first-person fingers. The GNM packer keeps the third joint as the last bending pivot and assigns any tip marker influence to that segment. Existing fitted packs with a pivot at the tip recover its position from the transition between the second and third skin weights. Re-export an older GLB from the recipe for the new geometry and pivots. Check hand closure and the actual prop grip separately.
+
 ## Canonical Sub-Parts (Fixed MPFB2 Topology)
 
 `parametric_parts.json` exposes stable sub-part vertex ranges used by both per-part UV baking and 3D landmark extraction (`landmark_anchor.py`):
@@ -82,6 +88,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-23: GNM now follows the two surfaces of each lip and eyelid through native LOD reduction. Verified the exported Drover, Scholar and Innkeeper at matched speech and blink weights. Added local metacarpal and digit shaping plus nail bed coverage in the skin painter. Checked both open and curled hands on the High headless Drover.
 - 2026-12-23: Rebuilt the folded shirt around the pattern rim and separated the two points. On the Drover the old height test found six GNM edges, while the cut identifies all 28. Checked shirt and waistcoat on the Drover and shirt and coat on the Trapper across both bases. A separate audit found all eight facial targets active at every detail level but the Medium GNM mouth_open target pinches the lip centre at 0.35 on the Drover, Innkeeper and Scholar.
 - 2026-12-23: Compared six Wandering pairs using their settled outfits and 125-bone walk. The Scholar's v2 jacket now samples the same sleeve bounds on both bases (maximum U 0.8219 and V 0.968). Belt placement uses the skinned waist and inner garments instead of extra clearance around a garment box. Check rear views for small rigid strap intersections during twists.
 - 2026-12-23: Bound the GNM waist scan using hip and lumbar landmarks when touching thighs merge early. The fitted Innkeeper belt center moved from 81.9 to 103.5 cm above ground, against 102.3 cm for MPFB2. Trimmed compound outerwear ease and kept v2 bib and torso paint clear of atlas padding.

@@ -534,6 +534,45 @@ def compute_welded_normals(pos: np.ndarray, faces: np.ndarray) -> np.ndarray:
     return (n / np.maximum(lens, 1e-8)).astype(np.float32)
 
 
+def contact_surface(points: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Boot tucking removes trouser triangles but keeps their render slots.
+
+    Orphans can mask the closest real point and have no signed normal.
+    Retain the full arrays for export and restrict the contact lookup.
+    """
+    normals = compute_welded_normals(points, faces)
+    active = np.bincount(faces.ravel(), minlength=len(points)) > 0
+    active &= np.linalg.norm(normals, axis=1) > 0.5
+    return points[active], normals[active]
+
+
+def clear_boot_cuffs(panel: np.ndarray, boots: np.ndarray) -> None:
+    """Ease a free hem over each posed boot, including split wardrobe pieces."""
+    angles = np.arange(32) * (2 * np.pi / 32)
+    axes = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    for left in (False, True):
+        boot = boots[(boots[:, 0] > 0) == left]
+        if not len(boot):
+            continue
+        top = boot[:, 1].max()
+        ids = np.flatnonzero((panel[:, 1] < top + .022) & ((panel[:, 0] > 0) == left))
+        if not len(ids):
+            continue
+        # Interpolate the cross-section between height samples. A sloped
+        # shaft should follow the shin rather than expand the whole skirt.
+        ys = np.arange(boot[:, 1].min(), top + .032, .008)
+        projected = boot[:, (0, 2)] @ axes.T
+        hull = np.stack([(projected - ((boot[:, 1:2] - y) ** 2) / .045).max(axis=0) for y in ys])
+        t = np.clip((panel[ids, 1] - ys[0]) / .008, 0, len(ys) - 1.001)
+        lo = t.astype(int)
+        support = hull[lo] + (hull[lo + 1] - hull[lo]) * (t - lo)[:, None]
+        gaps = panel[ids][:, (0, 2)] @ axes.T - support
+        direction = gaps.argmax(axis=1)
+        clearance = gaps[np.arange(len(ids)), direction]
+        lift = np.clip(.006 - clearance, 0, .032) * np.clip((top + .022 - panel[ids, 1]) / .022, 0, 1)
+        panel[np.ix_(ids, [0, 2])] += lift[:, None] * axes[direction]
+
+
 def update_glb_positions_normals_inplace(
     src_glb: Path,
     out_glb: Path,
@@ -872,7 +911,7 @@ def run_drape(
 
     # Optional belt & boots geometry bounds for smart waist/tucked-cuff anchoring
     belt_bounds_y: tuple[float, float] | None = None
-    boot_verts: np.ndarray | None = None
+    boot_parts: list[np.ndarray] = []
     for pr in part_ranges:
         gn = str(pr.get("garmentName", ""))
         vs, vc = int(pr["vertStart"]), int(pr["vertCount"])
@@ -882,7 +921,8 @@ def run_drape(
             ys = pos_all[vs : vs + vc, 1]
             belt_bounds_y = (float(ys.min()), float(ys.max()))
         elif gn == "boots":
-            boot_verts = pos_all[vs : vs + vc]
+            boot_parts.append(pos_all[vs : vs + vc])
+    boot_verts = np.concatenate(boot_parts) if boot_parts else None
 
     # Assemble multi-layer cloth tensors using normal-aware UV-preserving seam welding (`renderToSim`).
     all_sim_pos: list[np.ndarray] = []
@@ -1224,6 +1264,8 @@ def run_drape(
                     rad_dir = np.stack([new_p[:, 0], np.zeros(vc, np.float32), new_p[:, 2]], axis=1)
                     rad_dir /= np.maximum(r_p[:, None], 1e-6)
                     new_p = new_p + rad_dir * lift[:, None]
+        if boot_verts is not None and cm["name"] in ("garment.coat", "garment.skirt", "garment.kilt", "garment.robe"):
+            clear_boot_cuffs(new_p, boot_verts)
         new_pos_all[vs : vs + vc] = new_p
         new_nrm_all[vs : vs + vc] = compute_welded_normals(new_p, local_faces)
         part_disps[cm["name"]] = (old_p, new_p - old_p)
@@ -1240,23 +1282,22 @@ def run_drape(
             inners = [c for c in ordered[:idx_o] if c["layerOrder"] < outer["layerOrder"]]
             if not inners:
                 continue
-            ov_s, ov_c = outer["vertStart"], outer["vertCount"]
-            op = pos_arr[ov_s : ov_s + ov_c]
+            ots, otc = outer["triStart"], outer["triCount"]
+            op = pos_arr[np.unique(faces_all[ots : ots + otc])]
             in_pts_list = []
             in_nrm_list = []
             for c in inners:
                 cs, cc_v = c["vertStart"], c["vertCount"]
                 cts, ctc = c["triStart"], c["triCount"]
                 cp = pos_arr[cs : cs + cc_v]
-                in_pts_list.append(cp)
-                in_nrm_list.append(compute_welded_normals(cp, faces_all[cts : cts + ctc] - cs))
+                pts, normals = contact_surface(cp, faces_all[cts : cts + ctc] - cs)
+                in_pts_list.append(pts)
+                in_nrm_list.append(normals)
             in_pts = np.concatenate(in_pts_list, axis=0)
             in_nrm = np.concatenate(in_nrm_list, axis=0)
             if len(in_pts) == 0:
                 continue
-            d2 = ((op[:, None, :] - in_pts[None, :, :]) ** 2).sum(axis=2)
-            nn = np.argmin(d2, axis=1)
-            dist = np.sqrt(d2[np.arange(ov_c), nn])
+            dist, nn = cKDTree(in_pts).query(op)
             near = dist < 0.028
             if np.any(near):
                 signed_gap = ((op - in_pts[nn]) * in_nrm[nn]).sum(axis=1)
@@ -1303,8 +1344,9 @@ def run_drape(
             cs, cc_v = c["vertStart"], c["vertCount"]
             cts, ctc = c["triStart"], c["triCount"]
             cp = new_pos_all[cs : cs + cc_v]
-            in_pts_list.append(cp)
-            in_nrm_list.append(compute_welded_normals(cp, faces_all[cts : cts + ctc] - cs))
+            pts, normals = contact_surface(cp, faces_all[cts : cts + ctc] - cs)
+            in_pts_list.append(pts)
+            in_nrm_list.append(normals)
         inner_pts = np.concatenate(in_pts_list, axis=0)
         inner_nrm = np.concatenate(in_nrm_list, axis=0)
         if len(inner_pts) == 0:

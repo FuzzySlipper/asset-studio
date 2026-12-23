@@ -14,6 +14,7 @@ import {
   type Group,
 } from 'three';
 import type { MorphEvaluation } from './types';
+import { gnmExpressions, isGnmFace } from './gnm-face';
 
 export const EXPRESSION_NAMES = [
   'blink_L',
@@ -143,7 +144,7 @@ export function measureFaceAnchors(pos: Float32Array, morph: MorphEvaluation): F
   // GNM v4 keeps the same welded lip loops across identities and LODs.
   // The generic crest search can pick the underside of the nose instead.
   // Read the actual neutral lip seam before UV splitting or simplification.
-  if (morph.topology.layoutId === 'gnm' && morph.topology.skinVerts === 31750) {
+  if (isGnmFace(morph)) {
     const p = morph.skinPositions;
     const upper = 24018 * 3, lower = 24005 * 3;
     const slitUpper = 26025 * 3, slitLower = 26027 * 3;
@@ -416,7 +417,9 @@ function buildBrowTarget(base: Float32Array, a: FaceAnchors, mode: 'up' | 'furro
  * Attach all 8 standard glTF 2.0 facial expression blendshapes onto `skinGeom` (`body.skin`).
  * Safe to call at any quality LOD (`low`, `medium`, `high`).
  */
-export function attachFacialExpressions(skinGeom: BufferGeometry, morph: MorphEvaluation): Record<ExpressionName, number> {
+export function attachFacialExpressions(
+  skinGeom: BufferGeometry, morph: MorphEvaluation, logical?: Uint16Array | Uint32Array,
+): Record<ExpressionName, number> {
   const posAttr = skinGeom.getAttribute('position') as BufferAttribute | undefined;
   if (!posAttr) {
     return Object.fromEntries(EXPRESSION_NAMES.map((n, i) => [n, i])) as Record<ExpressionName, number>;
@@ -424,11 +427,14 @@ export function attachFacialExpressions(skinGeom: BufferGeometry, morph: MorphEv
   const base = posAttr.array as Float32Array;
   const anchors = measureFaceAnchors(base, morph);
 
-  const targets: Record<ExpressionName, Float32Array> = {
+  const openings = logical && isGnmFace(morph) ? gnmExpressions(morph, base, logical, anchors) : {
     blink_L: buildBlinkTarget(base, anchors, 'L'),
     blink_R: buildBlinkTarget(base, anchors, 'R'),
     mouth_open: buildMouthOpenTarget(base, anchors, 11.8, false),
     mouth_oh: buildMouthOpenTarget(base, anchors, 8.2, true),
+  };
+  const targets: Record<ExpressionName, Float32Array> = {
+    ...openings,
     mouth_smile: buildSmileOrFrownTarget(base, anchors, true),
     mouth_frown: buildSmileOrFrownTarget(base, anchors, false),
     brow_up: buildBrowTarget(base, anchors, 'up'),
@@ -611,16 +617,17 @@ export function buildMouthInteriorMesh(
   });
   const mesh = new Mesh(geom, mat);
   mesh.name = 'mouth.interior';
-  const rx = anchors.mouthHalfW * 1.12;
-  const ry = anchors.headH * 0.068;
-  const rz = anchors.headH * 0.045;
+  const gnm = isGnmFace(morph);
+  const rx = anchors.mouthHalfW * (gnm ? 0.81 : 1.12);
+  const ry = anchors.headH * (gnm ? 0.059 : 0.068);
+  const rz = anchors.headH * (gnm ? 0.079 : 0.045);
   mesh.scale.set(rx, ry, rz);
 
-  // Place deep at the rear of the MPFB2 throat pocket (~24mm behind lip slit) so it seals the
-  // open throat boundary cleanly without ever protruding into the visible oral cavity while talking.
-  const wx = 0;
-  const wy = anchors.mouthSlitY - 0.005;
-  const wz = anchors.mouthSlitZ - 0.024 - rz;
+  // MPFB2 has a deep open throat pocket. GNM closes just behind the
+  // lips, so put the backing closer and narrow it to clear the corners.
+  const wx = gnm ? morph.skinPositions[26027 * 3] : 0;
+  const wy = anchors.mouthSlitY - (gnm ? 0.007 : 0.005);
+  const wz = anchors.mouthSlitZ - (gnm ? 0.005 : 0.024) - rz;
   const m = headWorldInv.elements;
   mesh.position.set(
     m[0] * wx + m[4] * wy + m[8] * wz + m[12],
