@@ -60,6 +60,7 @@ export { RetargetUtils } from './retarget/RetargetUtils.js';
 export type { BoneRestTransform } from './retarget/interfaces/BoneRestTransform.js';
 export { AnimationRetargetService } from './retarget/AnimationRetargetService.js';
 export * from './retarget/creature-retarget.js';
+export * from './retarget/first-person-arms.js';
 
 // Export cleanup & headless GLB export
 export { ExportBoneNamingService } from './export/ExportBoneNamingService.js';

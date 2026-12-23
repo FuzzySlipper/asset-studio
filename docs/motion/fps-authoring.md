@@ -230,6 +230,21 @@ studio motion bake ./assets/motions/fps/fps_shotgun_fire.motion.json \
   --out ./assets/clips/fps_shotgun_fire.glb
 ```
 
+### Bringing existing first-person clips to a Parahuman (`studio motion retarget --first-person`)
+
+A body retarget copies joint turns from the shoulder down, so a difference in arm length lands on the hand and the weapon drifts. `--first-person` lets the hands lead instead: each middle knuckle stays exactly where the camera saw it, hands, fingers and forearms keep their directions, and the elbow and shoulder take up the difference out of view. Kicks follow the foot the same way.
+
+```bash
+studio motion retarget ./bought-arms.glb --all-clips --first-person \
+  --rig mpfb-57-fps --reference-rig ./arms-skeleton.glb \
+  --source-eye 0,0,0 --target-eye 0,1.684,0.133 --fps 60 --out ./arms-clips.glb --json
+```
+
+- The source camera looks down -Z from `--source-eye`; the target faces +Z from `--target-eye`. Both skeletons need UE-style joint names.
+- The clips move the shoulders, so play them on arms and legs with no torso.
+- The report names, for each clip, joints the source shrinks to a point (`collapsed`; they keep their rest shape) and how far a hand rolls about its forearm. `hands.*.sourceHandInTarget` refits anything seated on the source's hand joint.
+- Arms drawn larger than life can't be solved by a body. Author at life size with the weapon shrunk by the same factor (`socket.scale`): scaled about the eye it is the same picture. rusty-dagger's `authoring/tools/fp-arms/lab.py` does this.
+
 ---
 
 ## 2. Standardized Weapon Metadata (`asset-studio.weapon-rig/1`)

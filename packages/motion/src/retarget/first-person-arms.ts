@@ -1,0 +1,468 @@
+/**
+ * Retargets first-person arm clips so that what the camera sees stays put.
+ *
+ * A body retarget copies joint rotations from the shoulder down, so a difference in arm length or hand size lands
+ * on the hand, and the weapon in it drifts. Here the hands lead:
+ *
+ * - Each hand keeps its knuckle frame (along the fingers, across the knuckles) and its middle knuckle stays exactly
+ *   where the source has it, so a held weapon keeps its place and turn.
+ * - Each finger and thumb bone keeps its direction.
+ * - Each forearm keeps its direction, so the arm keeps its line across the view. The elbow, and then the shoulder
+ *   behind the camera, take up the difference in bone lengths by moving.
+ * - Legs follow the ball of the foot the same way, for kicks.
+ *
+ * Clips therefore move the clavicle-to-upperarm and pelvis-to-thigh offsets as well as turning joints. A mesh that
+ * plays them should be arms and legs only: a torso would stretch between them.
+ *
+ * Both skeletons need UE-style joint names (`upperarm_r`, `index_01_l`, ...), which MPFB2 and the UE mannequin share.
+ */
+import { AnimationClip, Matrix4, Quaternion, QuaternionKeyframeTrack, Vector3, VectorKeyframeTrack } from 'three';
+import type { KeyframeTrack, Object3D, Skeleton } from 'three';
+import { AnimationMixer } from 'three';
+
+export type ArmSide = 'l' | 'r';
+
+export interface FirstPersonRetargetOptions {
+  /** The camera in the source model's space. It looks down -Z with +Y up. Default the origin. */
+  sourceEye?: [number, number, number];
+  /** The camera in the target's rest-pose space. The target faces +Z, as every Parahuman does. */
+  targetEye: [number, number, number];
+  /** Samples a second. Default 60. */
+  fps?: number;
+  /** Keys that a straight blend predicts this closely are dropped (degrees; millimetres for moves). Default 0.05. */
+  tolerance?: number;
+}
+
+/** What moved between the two hands, for refitting whatever a game attaches to them. */
+export interface FirstPersonHandFit {
+  /** From wrist to middle knuckle (metres). A palm offset measured from the wrist changes by their difference. */
+  sourceKnuckleM: number;
+  targetKnuckleM: number;
+  /** The source hand joint's frame in the target's: `target seat = this * source seat`. Quaternion is x, y, z, w. */
+  sourceHandInTarget: { position: [number, number, number]; quaternion: [number, number, number, number] };
+}
+
+export interface FirstPersonClipReport {
+  name: string;
+  durationS: number;
+  /** The most either middle knuckle strays from the source (millimetres). Anything but 0 is a bug. */
+  knuckleErrorMm: number;
+  /** The most a hand rolls about its forearm from rest (degrees). Past about 120 the sleeve will pinch. */
+  forearmRollDeg: number;
+  /** Hand and finger joints the source shrinks to a point. They keep the rest pose's shape here: fix the source, or pose them. */
+  collapsed: string[];
+}
+
+export interface FirstPersonRetargetResult {
+  clips: AnimationClip[];
+  hands: Record<ArmSide, FirstPersonHandFit>;
+  reports: FirstPersonClipReport[];
+}
+
+const FINGERS = ['index', 'middle', 'ring', 'pinky'] as const;
+const DIGITS = [...FINGERS, 'thumb'] as const;
+const SIDES: ArmSide[] = ['l', 'r'];
+/** Each forearm twist joint's share of the hand's roll, where the target has the joint. */
+const FOREARM_TWISTS = [
+  ['lowerarm_twist_01', 0.45],
+  ['lowerarm_twist_02', 0.85],
+] as const;
+
+interface JointPose {
+  p: Vector3;
+  q: Quaternion;
+}
+type Pose = Map<string, JointPose>;
+
+/** A rotation whose first two columns are `along` and `across` squared against it. */
+function frame(along: Vector3, across: Vector3): Quaternion {
+  const x = along.clone().normalize();
+  const y = across.clone().addScaledVector(x, -across.dot(x)).normalize();
+  return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, new Vector3().crossVectors(x, y)));
+}
+
+/** The hand's frame: +Y from the wrist to the middle knuckle, +X toward the little finger on the right hand. */
+export function knuckleFrame(wrist: Vector3, index: Vector3, middle: Vector3, pinky: Vector3, side: ArmSide): Quaternion {
+  const y = middle.clone().sub(wrist).normalize();
+  const x = side === 'l' ? index.clone().sub(pinky) : pinky.clone().sub(index);
+  x.addScaledVector(y, -x.dot(y)).normalize();
+  return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(x, y, new Vector3().crossVectors(x, y)));
+}
+
+function handFrame(pose: Pose, side: ArmSide): Quaternion {
+  const at = (n: string) => pose.get(`${n}_${side}`)!.p;
+  return knuckleFrame(at('hand'), at('index_01'), at('middle_01'), at('pinky_01'), side);
+}
+
+function bindPose(skeleton: Skeleton): Pose {
+  const pose: Pose = new Map();
+  skeleton.bones.forEach((bone, i) => {
+    const p = new Vector3();
+    const q = new Quaternion();
+    skeleton.boneInverses[i]!.clone().invert().decompose(p, q, new Vector3());
+    pose.set(bone.name, { p, q: q.normalize() });
+  });
+  return pose;
+}
+
+function currentPose(skeleton: Skeleton): Pose {
+  const pose: Pose = new Map();
+  for (const bone of skeleton.bones) {
+    const p = new Vector3();
+    const q = new Quaternion();
+    bone.matrixWorld.decompose(p, q, new Vector3());
+    pose.set(bone.name, { p, q: q.normalize() });
+  }
+  return pose;
+}
+
+function required(): string[] {
+  const names: string[] = [];
+  for (const s of SIDES) {
+    names.push(`upperarm_${s}`, `lowerarm_${s}`, `hand_${s}`);
+    for (const d of DIGITS) for (const j of [1, 2, 3]) names.push(`${d}_0${j}_${s}`);
+  }
+  return names;
+}
+
+/** Where a joint's bone points: to `next`, or for a chain's last joint the way the bone before it runs in its own joint. */
+function lastDirection(from: JointPose, to: JointPose): Vector3 {
+  const along = to.p.clone().sub(from.p).normalize().applyQuaternion(from.q.clone().invert());
+  return along.applyQuaternion(to.q);
+}
+
+/** How far a roll may run on past half a turn before it is taken the other way round (radians). */
+const MOST_ROLL = (200 * Math.PI) / 180;
+
+/** A bone this short against its rest is a hand or finger the source has shrunk out of sight, and points nowhere. */
+const COLLAPSED = 0.2;
+
+/** The twist of `turn` about the unit `axis` (radians, -PI to PI). */
+function twistAbout(turn: Quaternion, axis: Vector3): number {
+  const w = turn.w < 0 ? -1 : 1;
+  const angle = 2 * Math.atan2(w * (turn.x * axis.x + turn.y * axis.y + turn.z * axis.z), w * turn.w);
+  return angle > Math.PI ? angle - 2 * Math.PI : angle < -Math.PI ? angle + 2 * Math.PI : angle;
+}
+
+class Mapper {
+  private readonly source: Pose;
+  private readonly target: Pose;
+  private readonly rolls = new Map<string, number>();
+
+  constructor(source: Skeleton, target: Skeleton) {
+    this.source = bindPose(source);
+    this.target = bindPose(target);
+    for (const [label, pose] of [['source', this.source], ['target', this.target]] as const) {
+      const missing = required().filter((n) => !pose.has(n));
+      if (missing.length) throw new Error(`first-person retarget: the ${label} skeleton has no ${missing.join(', ')}`);
+    }
+  }
+
+  get targetRest(): Pose {
+    return this.target;
+  }
+
+  hasLegs(): boolean {
+    const names = SIDES.flatMap((s) => ['thigh', 'calf', 'foot', 'ball'].map((n) => `${n}_${s}`));
+    return names.every((n) => this.source.has(n) && this.target.has(n));
+  }
+
+  /** A target joint's turn that lays its rest direction `rest` along `along`, rolled as the source joint has rolled. */
+  private lay(
+    name: string,
+    posed: JointPose,
+    along: Vector3,
+    rest: Vector3,
+    sourceAcross: Vector3,
+    targetAcross: Vector3,
+  ): Quaternion {
+    const across = sourceAcross.clone().applyQuaternion(this.source.get(name)!.q.clone().invert()).applyQuaternion(posed.q);
+    return frame(along, across).multiply(frame(rest, targetAcross).invert()).multiply(this.target.get(name)!.q).normalize();
+  }
+
+  private restDirection(pose: Pose, from: string, to: string): Vector3 {
+    return pose.get(to)!.p.clone().sub(pose.get(from)!.p).normalize();
+  }
+
+  hand(side: ArmSide): FirstPersonHandFit & { knuckle: number } {
+    const n = (name: string) => `${name}_${side}`;
+    const fit = (pose: Pose) => {
+      const wrist = pose.get(n('hand'))!;
+      const canonical = handFrame(pose, side);
+      const knuckle = pose.get(n('middle_01'))!.p.distanceTo(wrist.p);
+      // The joint's turn in the canonical frame, with the middle knuckle as its origin.
+      return { knuckle, q: canonical.clone().invert().multiply(wrist.q), p: new Vector3(0, -knuckle, 0) };
+    };
+    const s = fit(this.source);
+    const t = fit(this.target);
+    const inv = t.q.clone().invert();
+    const p = s.p.clone().sub(t.p).applyQuaternion(inv);
+    const q = inv.clone().multiply(s.q).normalize();
+    return {
+      knuckle: t.knuckle,
+      sourceKnuckleM: s.knuckle,
+      targetKnuckleM: t.knuckle,
+      sourceHandInTarget: { position: [p.x, p.y, p.z], quaternion: [q.x, q.y, q.z, q.w] },
+    };
+  }
+
+  private arm(posed: Pose, side: ArmSide, out: Pose): number {
+    const n = (name: string) => `${name}_${side}`;
+    const src = (name: string) => posed.get(n(name))!;
+    const restS = (name: string) => this.source.get(n(name))!;
+    const restT = (name: string) => this.target.get(n(name))!;
+    const fit = this.hand(side);
+
+    const canonical = handFrame(posed, side);
+    const wrist = src('middle_01').p.clone().sub(new Vector3(0, fit.knuckle, 0).applyQuaternion(canonical));
+    const canonicalRestT = handFrame(this.target, side);
+    const canonicalRestS = handFrame(this.source, side);
+    const hand = canonical.clone().multiply(canonicalRestT.clone().invert()).multiply(restT('hand').q).normalize();
+    out.set(n('hand'), { p: wrist, q: hand });
+
+    // Digits: each bone along the source's, its curl axis the knuckle line at rest carried by its own joint.
+    const acrossS = new Vector3(1, 0, 0).applyQuaternion(canonicalRestS);
+    const acrossT = new Vector3(1, 0, 0).applyQuaternion(canonicalRestT);
+    for (const digit of DIGITS) {
+      const names = [1, 2, 3].map((j) => n(`${digit}_0${j}`));
+      let parent: JointPose = out.get(n('hand'))!;
+      let parentRest: JointPose = restT('hand');
+      names.forEach((name, i) => {
+        const last = i === 2;
+        const along = last
+          ? lastDirection(posed.get(names[1]!)!, posed.get(name)!)
+          : posed.get(names[i + 1]!)!.p.clone().sub(posed.get(name)!.p);
+        const rest = last
+          ? lastDirection(this.target.get(names[1]!)!, this.target.get(name)!)
+          : this.restDirection(this.target, name, names[i + 1]!);
+        const own = this.target.get(name)!;
+        const p = own.p.clone().sub(parentRest.p).applyQuaternion(parentRest.q.clone().invert()).applyQuaternion(parent.q).add(parent.p);
+        const posedJoint = { p, q: this.lay(name, posed.get(name)!, along, rest, acrossS, acrossT) };
+        out.set(name, posedJoint);
+        parent = posedJoint;
+        parentRest = own;
+      });
+    }
+
+    // The arm, from the wrist back: each bone along the source's, its bend plane carried by its own joint.
+    const planeS = new Vector3().crossVectors(this.restDirection(this.source, n('upperarm'), n('lowerarm')), this.restDirection(this.source, n('lowerarm'), n('hand')));
+    const upperT = this.restDirection(this.target, n('upperarm'), n('lowerarm'));
+    const foreT = this.restDirection(this.target, n('lowerarm'), n('hand'));
+    const planeT = new Vector3().crossVectors(upperT, foreT);
+    const fore = src('hand').p.clone().sub(src('lowerarm').p).normalize();
+    const upper = src('lowerarm').p.clone().sub(src('upperarm').p).normalize();
+    const elbow = wrist.clone().addScaledVector(fore, -restT('hand').p.distanceTo(restT('lowerarm').p));
+    const shoulder = elbow.clone().addScaledVector(upper, -restT('lowerarm').p.distanceTo(restT('upperarm').p));
+    const lower: JointPose = { p: elbow, q: this.lay(n('lowerarm'), src('lowerarm'), fore, foreT, planeS, planeT) };
+    out.set(n('lowerarm'), lower);
+    out.set(n('upperarm'), { p: shoulder, q: this.lay(n('upperarm'), src('upperarm'), upper, upperT, planeS, planeT) });
+
+    // The hand's roll about the forearm, shared down it. It may run on a little past half a turn, so a roll that hovers
+    // there doesn't flicker, but never a full turn: a hand that lets go and grips again would leave the sleeve wrung.
+    const foreTurn = lower.q.clone().multiply(restT('lowerarm').q.clone().invert());
+    const handTurn = hand.clone().multiply(restT('hand').q.clone().invert());
+    let roll = twistAbout(foreTurn.clone().invert().multiply(handTurn), foreT);
+    const before = this.rolls.get(side);
+    if (before !== undefined) {
+      const onward = roll + Math.round((before - roll) / (2 * Math.PI)) * 2 * Math.PI;
+      if (Math.abs(onward) <= MOST_ROLL) roll = onward;
+    }
+    this.rolls.set(side, roll);
+    for (const [joint, share] of FOREARM_TWISTS) {
+      const rest = this.target.get(n(joint));
+      if (!rest) continue;
+      const base = restT('lowerarm');
+      const p = rest.p.clone().sub(base.p).applyQuaternion(base.q.clone().invert()).applyQuaternion(lower.q).add(lower.p);
+      const q = foreTurn.clone().multiply(new Quaternion().setFromAxisAngle(foreT, roll * share)).multiply(rest.q).normalize();
+      out.set(n(joint), { p, q });
+    }
+    return roll;
+  }
+
+  private leg(posed: Pose, side: ArmSide, out: Pose): void {
+    const n = (name: string) => `${name}_${side}`;
+    const chain = ['thigh', 'calf', 'foot', 'ball'].map(n);
+    // Toes and shins roll about the body's left-right line at rest.
+    const lateral = (pose: Pose) => pose.get('thigh_l')!.p.clone().sub(pose.get('thigh_r')!.p).normalize();
+    const acrossS = lateral(this.source);
+    const acrossT = lateral(this.target);
+    let at = posed.get(chain[3]!)!.p.clone();
+    const ball = this.target.get(chain[3]!)!;
+    let footTurn = new Quaternion();
+    for (let i = 2; i >= 0; i--) {
+      const [name, next] = [chain[i]!, chain[i + 1]!];
+      const along = posed.get(next)!.p.clone().sub(posed.get(name)!.p).normalize();
+      const q = this.lay(name, posed.get(name)!, along, this.restDirection(this.target, name, next), acrossS, acrossT);
+      if (i === 2) {
+        footTurn = q.clone().multiply(this.target.get(name)!.q.clone().invert());
+        // The toes keep to the foot: the two rigs' toe joints point different ways at rest.
+        out.set(chain[3]!, { p: at.clone(), q: footTurn.clone().multiply(ball.q) });
+      }
+      at = at.clone().addScaledVector(along, -this.target.get(next)!.p.distanceTo(this.target.get(name)!.p));
+      out.set(name, { p: at.clone(), q });
+    }
+  }
+
+  /** Gives hands and fingers that the source shrinks to a point their rest shape back, in place. Returns their joints. */
+  restore(posed: Pose): string[] {
+    const found: string[] = [];
+    for (const side of SIDES) {
+      for (const digit of DIGITS) {
+        const chain = [`hand_${side}`, ...[1, 2, 3].map((j) => `${digit}_0${j}_${side}`)];
+        const before = chain.map((name) => ({ p: posed.get(name)!.p.clone(), q: posed.get(name)!.q.clone() }));
+        for (let i = 1; i < chain.length; i++) {
+          const [restParent, rest] = [this.source.get(chain[i - 1]!)!, this.source.get(chain[i]!)!];
+          const gone = before[i]!.p.distanceTo(before[i - 1]!.p) < COLLAPSED * rest.p.distanceTo(restParent.p);
+          if (gone) found.push(chain[i]!);
+          // Where the joint sits on its parent: as at rest if it is gone, else as the clip has it.
+          const [from, to] = gone ? [restParent, rest] : [before[i - 1]!, before[i]!];
+          const inverse = from.q.clone().invert();
+          const parent = posed.get(chain[i - 1]!)!;
+          posed.set(chain[i]!, {
+            p: to.p.clone().sub(from.p).applyQuaternion(inverse).applyQuaternion(parent.q).add(parent.p),
+            q: parent.q.clone().multiply(inverse).multiply(to.q).normalize(),
+          });
+        }
+      }
+    }
+    return found;
+  }
+
+  /** Starts a clip: rolls are followed from its own first frame. */
+  begin(): void {
+    this.rolls.clear();
+  }
+
+  map(posed: Pose): { pose: Pose; roll: number } {
+    const out: Pose = new Map();
+    let roll = 0;
+    for (const side of SIDES) roll = Math.max(roll, Math.abs(this.arm(posed, side, out)));
+    if (this.hasLegs()) for (const side of SIDES) this.leg(posed, side, out);
+    return { pose: out, roll };
+  }
+}
+
+/** Which keys to keep so that a straight blend between them stays within `within` of every sample. */
+function keep(count: number, off: (from: number, to: number, at: number) => number, within: number): number[] {
+  const kept = new Set([0, count - 1]);
+  const spans: Array<[number, number]> = [[0, count - 1]];
+  while (spans.length) {
+    const [a, b] = spans.pop()!;
+    let worst = within;
+    let at = -1;
+    for (let i = a + 1; i < b; i++) {
+      const d = off(a, b, i);
+      if (d > worst) [worst, at] = [d, i];
+    }
+    if (at >= 0) {
+      kept.add(at);
+      spans.push([a, at], [at, b]);
+    }
+  }
+  return [...kept].sort((x, y) => x - y);
+}
+
+function quaternionTrack(name: string, times: number[], values: Quaternion[], tolerance: number): KeyframeTrack {
+  for (let i = 1; i < values.length; i++) {
+    if (values[i]!.dot(values[i - 1]!) < 0) values[i]!.set(-values[i]!.x, -values[i]!.y, -values[i]!.z, -values[i]!.w);
+  }
+  const q = new Quaternion();
+  const within = (tolerance * Math.PI) / 180;
+  const at = keep(values.length, (a, b, i) => q.slerpQuaternions(values[a]!, values[b]!, (i - a) / (b - a)).angleTo(values[i]!), within);
+  return new QuaternionKeyframeTrack(`${name}.quaternion`, at.map((i) => times[i]!), at.flatMap((i) => values[i]!.toArray()));
+}
+
+function positionTrack(name: string, times: number[], values: Vector3[], tolerance: number): KeyframeTrack {
+  const v = new Vector3();
+  const at = keep(values.length, (a, b, i) => v.lerpVectors(values[a]!, values[b]!, (i - a) / (b - a)).distanceTo(values[i]!), tolerance / 1000);
+  return new VectorKeyframeTrack(`${name}.position`, at.map((i) => times[i]!), at.flatMap((i) => values[i]!.toArray()));
+}
+
+/**
+ * Converts `clips` from `sourceRoot`'s arms to `target`'s, with the hands leading (see the top of this file). The clips
+ * come back as tracks on the target's joints, over its bind pose.
+ */
+export function retargetFirstPersonArms(
+  sourceRoot: Object3D,
+  source: Skeleton,
+  clips: AnimationClip[],
+  target: Skeleton,
+  options: FirstPersonRetargetOptions,
+): FirstPersonRetargetResult {
+  const fps = options.fps && options.fps > 0 ? options.fps : 60;
+  const tolerance = options.tolerance ?? 0.05;
+  const mapper = new Mapper(source, target);
+  const rest = mapper.targetRest;
+  // The source looks down -Z and the target faces +Z: half a turn about Y, eye onto eye.
+  const about = new Quaternion(0, 1, 0, 0);
+  const sourceEye = new Vector3(...(options.sourceEye ?? [0, 0, 0]));
+  const targetEye = new Vector3(...options.targetEye);
+  const parents = new Map(target.bones.map((b) => [b.name, b.parent && rest.has(b.parent.name) ? b.parent.name : null]));
+
+  const mixer = new AnimationMixer(sourceRoot);
+  const out: AnimationClip[] = [];
+  const reports: FirstPersonClipReport[] = [];
+  for (const clip of clips) {
+    mixer.stopAllAction();
+    const action = mixer.clipAction(clip);
+    action.play();
+    mapper.begin();
+    const count = Math.max(2, Math.round(clip.duration * fps) + 1);
+    const times: number[] = [];
+    const turns = new Map<string, Quaternion[]>();
+    const moves = new Map<string, Vector3[]>();
+    let knuckleErrorMm = 0;
+    let roll = 0;
+    const collapsed = new Set<string>();
+    for (let i = 0; i < count; i++) {
+      const time = (clip.duration * i) / (count - 1);
+      times.push(time);
+      // The last sample is a hair early: a mixer loops at the clip's very end.
+      action.time = Math.min(time, clip.duration - 1e-5);
+      mixer.update(0);
+      sourceRoot.updateMatrixWorld(true);
+      const posed = currentPose(source);
+      for (const joint of posed.values()) {
+        joint.p.sub(sourceEye).applyQuaternion(about).add(targetEye);
+        joint.q.premultiply(about);
+      }
+      for (const name of mapper.restore(posed)) collapsed.add(name);
+      const mapped = mapper.map(posed);
+      roll = Math.max(roll, mapped.roll);
+      const world = new Map(rest);
+      for (const [name, joint] of mapped.pose) world.set(name, joint);
+      for (const side of SIDES) {
+        const name = `middle_01_${side}`;
+        knuckleErrorMm = Math.max(knuckleErrorMm, world.get(name)!.p.distanceTo(posed.get(name)!.p) * 1000);
+      }
+      for (const name of mapped.pose.keys()) {
+        const parentName = parents.get(name) ?? null;
+        const parent = parentName ? world.get(parentName)! : { p: new Vector3(), q: new Quaternion() };
+        const inverse = parent.q.clone().invert();
+        const joint = world.get(name)!;
+        if (!turns.has(name)) turns.set(name, []);
+        turns.get(name)!.push(inverse.clone().multiply(joint.q).normalize());
+        if (/^(upperarm|thigh)_[lr]$/.test(name)) {
+          if (!moves.has(name)) moves.set(name, []);
+          moves.get(name)!.push(joint.p.clone().sub(parent.p).applyQuaternion(inverse));
+        }
+      }
+    }
+    action.stop();
+    mixer.uncacheClip(clip);
+    const tracks: KeyframeTrack[] = [];
+    for (const [name, values] of turns) tracks.push(quaternionTrack(name, times, values, tolerance));
+    for (const [name, values] of moves) tracks.push(positionTrack(name, times, values, tolerance));
+    out.push(new AnimationClip(clip.name, clip.duration, tracks));
+    reports.push({
+      name: clip.name,
+      durationS: Math.round(clip.duration * 1000) / 1000,
+      knuckleErrorMm: Math.round(knuckleErrorMm * 1000) / 1000,
+      forearmRollDeg: Math.round((roll * 180) / Math.PI),
+      collapsed: [...collapsed],
+    });
+  }
+  const { knuckle: _l, ...l } = mapper.hand('l');
+  const { knuckle: _r, ...r } = mapper.hand('r');
+  return { clips: out, hands: { l, r }, reports };
+}

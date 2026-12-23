@@ -808,7 +808,11 @@ export class MotionFpsLab {
       }
     }
     const eyeModel = resolveFpsEyePositionFromBase(eyeRest, this.cameraConfig);
-    const eyeWorld = human ? eyeModel.clone().applyMatrix4(human.root.matrixWorld) : eyeModel.clone();
+    // The editor stands an imported model on its own bounding box, so the game's exact eye point has to move with it.
+    // An eye guessed from the posed head is already in the world.
+    const eyeRoot = human ? human.root : this.cameraConfig.eyeAnchorM ? modelRoot : null;
+    const eyeWorld = eyeModel.clone();
+    if (eyeRoot) eyeWorld.applyMatrix4(eyeRoot.matrixWorld);
     const { forward, up } = fpsCameraBasis(this.cameraConfig);
     const targetWorld = eyeWorld.clone().add(forward);
 

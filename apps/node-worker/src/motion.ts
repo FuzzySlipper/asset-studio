@@ -51,6 +51,7 @@ import {
   postSolveTargetGlbOffHandLock,
   resolveGripRecipeId,
   retargetClipBetweenSkeletons,
+  retargetFirstPersonArms,
   runMotion,
   solveContactDrivenGrip,
   stageMotionSpecForFps,
@@ -1041,6 +1042,43 @@ export async function handleMotion(
     }
 
     const rigProfile: MotionBakeRigProfile = normalizeBakeRigProfile(rawRigParam);
+    if (params.firstPerson === true) {
+      if (!referenceSkeleton) throw new Error('motion.retarget --first-person needs --reference-rig: the arms that will play the clips');
+      const point = (value: unknown, label: string): [number, number, number] | undefined => {
+        if (value === undefined) return undefined;
+        if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          throw new Error(`motion.retarget: ${label} must be x,y,z`);
+        }
+        return value as [number, number, number];
+      };
+      const targetEye = point(params.targetEye, '--target-eye');
+      if (!targetEye) throw new Error("motion.retarget --first-person needs --target-eye: the camera in the arms' rest pose");
+      const arms = retargetFirstPersonArms(loaded.scene, extracted.skeleton, chosen, referenceSkeleton, {
+        targetEye,
+        sourceEye: point(params.sourceEye, '--source-eye'),
+        fps,
+        tolerance: typeof params.tolerance === 'number' ? params.tolerance : undefined,
+      });
+      const armsGlb = await withSilentStdout(() =>
+        exportSkeletonOnlyClipsGlb(referenceSkeleton!, arms.clips.map((clip) => ({ clip })), {
+          rig: rigProfile,
+          fps,
+          assetExtras: { sourceGlb: path.basename(inAbs), firstPersonArms: true },
+        }),
+      );
+      const armsOut = path.resolve(outPath);
+      fs.mkdirSync(path.dirname(armsOut), { recursive: true });
+      fs.writeFileSync(armsOut, Buffer.from(armsGlb));
+      return {
+        ok: arms.reports.every((r) => r.knuckleErrorMm < 0.5),
+        inGlb: inAbs,
+        out: armsOut,
+        rig: rigProfile,
+        bytes: armsGlb.byteLength,
+        clips: arms.reports,
+        hands: arms.hands,
+      };
+    }
     const outGlb = await withSilentStdout(() =>
       exportSkeletonOnlyClipsGlb(
         extracted.skeleton,

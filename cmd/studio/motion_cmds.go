@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,6 +78,7 @@ func runMotion(args []string) error {
            [--rig mixamo-22|mpfb-57-fps|mpfb-123|creature-v1|quad-v1|avian-v1|...] [--target-rig PROFILE]
            [--reference-rig ref.glb] [--source-convention CONV] [--foot-style STYLE]
            [--no-replant-feet] [--plants-feet auto|true|false] [--clip-speed MPS] [--loop] [--fps 30] [--json]
+           [--first-person --target-eye x,y,z [--source-eye 0,0,0] [--tolerance 0.05]]
       Retarget clips from humanoid (UAL, Mixamo, MPFB2) or creature (Mesh2Motion fox/horse/dragon, creature-v1) GLBs onto a clean runtime skeleton pack with synthesized skins[0] and audit the result.
   creature-describe [--backend procedural-animals|declarative-gait] [--family quad-v1|avian-v1|...] [--json]
       List registered Paracritter clip authoring backends, supported creature-v1 families, species presets, and action vocabularies.
@@ -1211,10 +1213,17 @@ func runMotion(args []string) error {
 			"--foot-style": true, "-foot-style": true,
 			"--plants-feet": true, "-plants-feet": true,
 			"--clip-speed": true, "-clip-speed": true,
+			"--source-eye": true, "-source-eye": true,
+			"--target-eye": true, "-target-eye": true,
+			"--tolerance": true, "-tolerance": true,
 			"--fps": true, "-fps": true,
 		}
 		flags, pos := splitFlagsAndPositionals(subArgs, takes)
 		fs := flag.NewFlagSet("motion retarget", flag.ExitOnError)
+		firstPerson := fs.Bool("first-person", false, "First-person arms: keep each hand, finger and forearm where the camera sees it, and let the elbow and shoulder move")
+		sourceEye := fs.String("source-eye", "0,0,0", "With --first-person: the camera in the source model, looking down -Z (x,y,z)")
+		targetEye := fs.String("target-eye", "", "With --first-person: the camera in the reference rig's rest pose, which faces +Z (x,y,z)")
+		tolerance := fs.Float64("tolerance", 0.05, "With --first-person: how far dropped keys may stray (degrees, millimetres)")
 		outPath := fs.String("out", "", "Output skeleton-only GLB path (required)")
 		clipName := fs.String("clip", "", "Single clip name to retarget (default: first clip)")
 		clipsArg := fs.String("clips", "", "Comma-separated clip names to retarget into one pack")
@@ -1259,6 +1268,24 @@ func runMotion(args []string) error {
 			"allClips":          *allClips,
 			"keepDigitsNeutral": *keepDigitsNeutral,
 			"fps":               *fps,
+		}
+		if *firstPerson {
+			params["firstPerson"] = true
+			params["tolerance"] = *tolerance
+			for name, value := range map[string]string{"sourceEye": *sourceEye, "targetEye": *targetEye} {
+				if strings.TrimSpace(value) == "" {
+					continue
+				}
+				point := make([]float64, 0, 3)
+				for _, part := range strings.Split(value, ",") {
+					v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+					if err != nil {
+						return fmt.Errorf("motion retarget: %s %q is not x,y,z", name, value)
+					}
+					point = append(point, v)
+				}
+				params[name] = point
+			}
 		}
 		if *noReplantFeet {
 			params["replantFeet"] = false
