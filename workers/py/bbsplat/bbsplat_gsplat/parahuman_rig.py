@@ -601,7 +601,11 @@ def transfer_parahuman_weights(
         _, lab_w = connected_components(adj, directed=False)
         labels = lab_w[inv]
         lower = v_m[:, 1] < y_cut
-        l_idx = np.where(lower)[0]
+        # Filter to major connected components (>= 80 verts) so tiny floating specks or xatlas
+        # micro-islands near the hand/pelvis can never hijack c_hips, c_lh, or c_rh.
+        comp_sizes = np.bincount(labels[lower], minlength=int(labels.max()) + 1)
+        major_l = lower & (comp_sizes[labels] >= 80)
+        l_idx = np.where(major_l if np.any(major_l) else lower)[0]
         if len(l_idx) == 0:
             continue
         tree_l = cKDTree(v_m[l_idx])
@@ -662,7 +666,21 @@ def transfer_parahuman_weights(
                 & (sgn * (pts_raw[:, 0] - wrist_p[0]) >= -0.022)
                 & (d_fing <= 0.032)
             )
-            is_sleeve_arm = ~is_distal_hand
+            # Rigid held-weapon detector: vertices protruding > 9.5 cm outside the forearm+hand
+            # envelope (e.g. baked warhammer shaft/head, sword blade, staff) must stay 100% rigid
+            # on hand_j instead of bending like rubber under forearm/finger weights!
+            if fore_j is not None:
+                el_p = p_world[fore_j]
+                seg = wrist_p - el_p
+                seg_l2 = max(float(np.dot(seg, seg)), 1e-8)
+                t_fa = np.clip(np.sum((pts_raw - el_p[None, :]) * seg[None, :], axis=1) / seg_l2, 0.0, 1.0)
+                d_fa = np.linalg.norm(pts_raw - (el_p[None, :] + t_fa[:, None] * seg[None, :]), axis=1)
+            else:
+                d_fa = np.linalg.norm(rel, axis=1)
+            d_wr = np.linalg.norm(rel, axis=1)
+            is_held_weapon = (d_fa > 0.095) & (d_fing > 0.055) & ((d_wr > 0.095) | (along >= -0.02))
+            is_distal_hand = is_distal_hand & (~is_held_weapon)
+            is_sleeve_arm = (~is_distal_hand) & (~is_held_weapon)
 
             # Keep sleeve cuffs strictly on forearm/upperarm bones (no finger/thumb bleed!)
             para_sleeve_pool = para_arm_mask & (~is_para_finger) & (dom_j != hand_j)
@@ -704,6 +722,13 @@ def transfer_parahuman_weights(
                     max_influences=4,
                 )
                 joints[arm_idx[is_distal_hand]], weights[arm_idx[is_distal_hand]] = j_h, w_h
+
+            if np.any(is_held_weapon):
+                hw_idx = arm_idx[is_held_weapon]
+                joints[hw_idx] = 0
+                joints[hw_idx, 0] = hand_j
+                weights[hw_idx] = 0.0
+                weights[hw_idx, 0] = 1.0
 
         # 3. Upper band (shoulders, armpits, chest/breasts, neck, head):
         #    Isolate the anterior & medial chest/breast envelope STRICTLY to non-arm torso/breast bones!
@@ -1089,11 +1114,13 @@ def compute_pelvis_core_shift(v_para: np.ndarray, v_m: np.ndarray) -> np.ndarray
     h_m = float(v_m[:, 1].max() - v_m[:, 1].min())
     y0_p = float(v_para[:, 1].min())
     y0_m = float(v_m[:, 1].min())
-    core_p = (v_para[:, 1] > y0_p + 0.38 * h_p) & (v_para[:, 1] < y0_p + 0.62 * h_p) & (np.abs(v_para[:, 0]) < 0.14 * h_p)
-    core_m = (v_m[:, 1] > y0_m + 0.38 * h_m) & (v_m[:, 1] < y0_m + 0.62 * h_m) & (np.abs(v_m[:, 0]) < 0.14 * h_m)
+    # Restrict X to the narrow inner pelvis/torso column (0.08 * h, ~14 cm) so held weapons,
+    # shields, hanging tools, or forearms at hip height NEVER skew pelvis Z alignment!
+    core_p = (v_para[:, 1] > y0_p + 0.38 * h_p) & (v_para[:, 1] < y0_p + 0.62 * h_p) & (np.abs(v_para[:, 0]) < 0.08 * h_p)
+    core_m = (v_m[:, 1] > y0_m + 0.38 * h_m) & (v_m[:, 1] < y0_m + 0.62 * h_m) & (np.abs(v_m[:, 0]) < 0.08 * h_m)
 
     def _mid(arr: np.ndarray) -> float:
-        return 0.5 * (float(np.percentile(arr, 2)) + float(np.percentile(arr, 98)))
+        return 0.5 * (float(np.percentile(arr, 5)) + float(np.percentile(arr, 95)))
 
     z_p = _mid(v_para[core_p, 2]) if np.any(core_p) else _mid(v_para[:, 2])
     z_m = _mid(v_m[core_m, 2]) if np.any(core_m) else _mid(v_m[:, 2])
