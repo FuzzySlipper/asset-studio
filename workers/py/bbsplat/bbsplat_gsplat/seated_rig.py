@@ -30,6 +30,31 @@ from .export_atlas import export_atlas, write_billboard_bin
 from .rig_hybrid import _bake_to_scaffold_metres
 
 
+def _eye_pair_frame(eye_r: np.ndarray, eye_l: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Orthonormal facial frame `(u_eye, u_up, u_fwd)` from right->left eye centers.
+
+    Reduces identically to `(X, Y, Z)` for straight `+Z`-facing heads, and automatically aligns
+    eyelid weights and blink travel for yawed or tilted heads.
+    """
+    u_eye = np.asarray(eye_l, dtype=np.float64) - np.asarray(eye_r, dtype=np.float64)
+    n = float(np.linalg.norm(u_eye))
+    if n < 1e-6:
+        return np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
+    u_eye /= n
+    u_fwd = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float64), u_eye)
+    fn = float(np.linalg.norm(u_fwd))
+    if fn < 1e-6:
+        return np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])
+    u_fwd /= fn
+    if u_fwd[2] < 0.0:
+        u_fwd = -u_fwd
+    u_up = np.cross(u_eye, u_fwd)
+    u_up /= max(float(np.linalg.norm(u_up)), 1e-9)
+    if u_up[1] < 0.0:
+        u_up = -u_up
+    return u_eye, u_up, u_fwd
+
+
 def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     t = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
@@ -292,23 +317,37 @@ def compute_seated_weights(
     head_r = 1.0 - _smoothstep(head_r_in, head_r_out, r_xz)
     w_head = w_upper * head_y * head_r
 
+    # Rigid face/jaw/skull lock: when eye_centers are known, guarantee that the entire face,
+    # cheeks, jaw, beard, and cranium (from ~11 cm below the eyes up to the hat crown) move
+    # 100% rigidly with `Head` so lower-face/beard vertices NEVER drag or jiggle like jelly!
+    eye_centers = layout.get("eye_centers")
+    if eye_centers is not None:
+        eye_mid = 0.5 * (np.asarray(eye_centers[0], dtype=np.float64) + np.asarray(eye_centers[1], dtype=np.float64))
+        # Rigid face/jaw/skull box around eye_mid, smoothly fading into the collar below y_eye - 0.115
+        y_face = _smoothstep(float(eye_mid[1]) - 0.135, float(eye_mid[1]) - 0.085, pts[:, 1].astype(np.float64))
+        d_eye_xz = np.hypot(pts[:, 0].astype(np.float64) - float(eye_mid[0]), pts[:, 2].astype(np.float64) - float(eye_mid[2]))
+        r_face = 1.0 - _smoothstep(0.18, 0.28, d_eye_xz)
+        # Also keep wide hat brims / hair above eyes rigid with Head
+        y_hat = _smoothstep(float(eye_mid[1]) + 0.015, float(eye_mid[1]) + 0.055, pts[:, 1].astype(np.float64))
+        w_head = np.maximum(w_head, np.maximum(y_face * r_face, y_hat))
+        w_upper = np.maximum(w_upper, w_head)
+
     w_torso = np.clip(w_upper - w_head, 0.0, 1.0)
     w_root = np.clip(1.0 - w_torso - w_head, 0.0, 1.0)
 
     j_lid = np.zeros(len(pts), dtype=np.uint16)
     w_lid = np.zeros(len(pts), dtype=np.float64)
 
-    eye_centers = layout.get("eye_centers")
     if apply_eyelids and eye_centers is not None:
         # Scale eyelid envelope gently with character height (1.32m seated -> 1.0x, 1.66m standing -> ~1.25x)
         eye_scale = float(np.clip(h / 1.32, 1.0, 1.35))
-        px = pts[:, 0].astype(np.float64)
-        py = pts[:, 1].astype(np.float64)
-        pz = pts[:, 2].astype(np.float64)
+        u_eye, u_up, u_fwd = _eye_pair_frame(eye_centers[0], eye_centers[1])
+        pts64 = pts.astype(np.float64)
         for j_idx, eye_c in ((3, eye_centers[0]), (4, eye_centers[1])):
-            lx = px - float(eye_c[0])
-            ly = py - float(eye_c[1])
-            lz = pz - float(eye_c[2])
+            rel = pts64 - np.asarray(eye_c, dtype=np.float64)[None, :]
+            lx = rel @ u_eye
+            ly = rel @ u_up
+            lz = rel @ u_fwd
             # Curved upper lash profile matching almond eye aperture
             u_norm = np.clip(lx / (0.0112 * eye_scale), -1.5, 1.5)
             arch = np.maximum(0.0, 1.0 - u_norm ** 2)
@@ -450,14 +489,15 @@ def build_seated_idle_clips(
     if has_eyelids:
         eye_scale = float(np.clip(h / 1.32, 1.0, 1.35))
         blink = generate_blink_curve(times, duration_s, blink_seed=blink_seed)
-        # Sweep upper eyelid smoothly down and slightly forward over cornea
-        dy = (-0.0080 * eye_scale * blink).astype(np.float32)
-        dz = (+0.0026 * eye_scale * blink).astype(np.float32)
+        _, u_up, u_fwd = _eye_pair_frame(layout["eye_centers"][0], layout["eye_centers"][1])
+        # Sweep upper eyelid smoothly down (along -u_up) and slightly forward (along +u_fwd) over cornea
+        delta = (
+            (-0.0080 * eye_scale * blink)[:, None] * u_up[None, :]
+            + (+0.0026 * eye_scale * blink)[:, None] * u_fwd[None, :]
+        ).astype(np.float32)
         for j_idx in (3, 4):
             base_t = (pos[j_idx] - pos[2]).astype(np.float32)
-            lid_t = np.tile(base_t[None, :], (n_frames, 1))
-            lid_t[:, 1] += dy
-            lid_t[:, 2] += dz
+            lid_t = base_t[None, :] + delta
             channels.append({"node": j_idx, "path": "translation", "times": times, "values": lid_t})
 
     clip_name = "Standing-Idle" if stance == "standing" else "Seated-Idle"

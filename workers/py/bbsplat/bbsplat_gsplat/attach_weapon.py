@@ -108,6 +108,147 @@ def _rot_xyz(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
     return Rz @ Ry @ Rx
 
 
+def _rodrigues_batch(pts: np.ndarray, axis: np.ndarray, angles: np.ndarray) -> np.ndarray:
+    """Rotate each point in `pts` (N, 3) around unit `axis` (3,) by `angles` (N,) radians."""
+    k = axis / max(float(np.linalg.norm(axis)), 1e-9)
+    c = np.cos(angles)[:, None]
+    s = np.sin(angles)[:, None]
+    k_dot_p = (pts @ k)[:, None]
+    k_cross_p = np.cross(k[None, :], pts)
+    return pts * c + k_cross_p * s + k[None, :] * k_dot_p * (1.0 - c)
+
+
+def _curl_native_hand_into_fist(
+    j: dict,
+    bb: bytearray,
+    W: list,
+    skin: dict,
+    jnames: list,
+    hand: str,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Smoothly curl a character's OWN 2K-textured Meshy 5-finger hand (prim 0) into a clenched
+    weapon-gripping fist around the knuckle hinge line (MCP + PIP curl + thumb wrap), preserving
+    100% of their painted skin texture, knuckles, nails, and bracer/wrist join!
+
+    Returns `(grip_center_world, shaft_axis_world)` through the clenched fist hollow.
+    """
+    sfx = "_r" if hand.endswith("_r") else "_l"
+    sgn = 1.0 if sfx == "_r" else -1.0
+    hand_ji = jnames.index(hand)
+    fore_ji = jnames.index(f"lowerarm{sfx}")
+    idx_ji = jnames.index(f"index_01{sfx}")
+    mid_ji = jnames.index(f"middle_01{sfx}")
+    pnk_ji = jnames.index(f"pinky_01{sfx}")
+    th1_ji = jnames.index(f"thumb_01{sfx}")
+    th2_ji = jnames.index(f"thumb_02{sfx}")
+
+    hp = W[skin["joints"][hand_ji]][:3, 3]
+    fp = W[skin["joints"][fore_ji]][:3, 3]
+    p_idx = W[skin["joints"][idx_ji]][:3, 3]
+    p_mid = W[skin["joints"][mid_ji]][:3, 3]
+    p_pnk = W[skin["joints"][pnk_ji]][:3, 3]
+    p_th1 = W[skin["joints"][th1_ji]][:3, 3]
+    p_th2 = W[skin["joints"][th2_ji]][:3, 3]
+
+    # Orthonormal hand frame:
+    # u_f = wrist -> middle knuckle (along fingers)
+    # u_k = pinky -> index (shaft axis across palm!)
+    # u_p = palm-inward normal (pointing into palm hollow, toward body center!)
+    u_f = p_mid - hp
+    u_f /= max(float(np.linalg.norm(u_f)), 1e-6)
+    u_k = p_idx - p_pnk
+    u_k = u_k - np.dot(u_k, u_f) * u_f
+    u_k /= max(float(np.linalg.norm(u_k)), 1e-6)
+    u_p = np.cross(u_f, u_k)
+    u_p /= max(float(np.linalg.norm(u_p)), 1e-6)
+    # Ensure u_p points medially (into the palm hollow: +X for hand_r, -X for hand_l)
+    if u_p[0] * sgn < 0:
+        u_p = -u_p
+    # Right-handed curl axis: rotating u_f by +angle around curl_axis swings fingertips toward +u_p!
+    curl_axis = np.cross(u_f, u_p)
+    curl_axis /= max(float(np.linalg.norm(curl_axis)), 1e-6)
+
+    prim0 = j["meshes"][0]["primitives"][0]
+    b_ro = bytes(bb)
+    pos_i = prim0["attributes"]["POSITION"]
+    nrm_i = prim0["attributes"]["NORMAL"]
+    V = _read_acc(j, b_ro, pos_i).astype(np.float64)
+    N = _read_acc(j, b_ro, nrm_i).astype(np.float64)
+    J0 = _read_acc(j, b_ro, prim0["attributes"]["JOINTS_0"])
+
+    rel = V - hp[None, :]
+    along = rel @ u_f
+    perp = np.linalg.norm(rel - along[:, None] * u_f[None, :], axis=1)
+    # Only deform vertices on this hand past the palm base (never touching bracer/wrist!)
+    on_hand = (J0[:, 0] == hand_ji) & (along > 0.020) & (along < 0.21) & (perp < 0.10)
+    idx_h = np.where(on_hand)[0]
+    if len(idx_h) > 0:
+        vh = V[idx_h].copy()
+        nh = N[idx_h].copy()
+        a = (vh - hp[None, :]) @ u_f
+        s_k = (vh - p_mid[None, :]) @ u_k  # + toward index/thumb, - toward pinky
+        a_mcp = float((p_mid - hp) @ u_f) - 0.004
+        a_pip = a_mcp + 0.042
+        a_dip = a_mcp + 0.070
+
+        def sm(lo, hi, x):
+            t = np.clip((x - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+            return t * t * (3.0 - 2.0 * t)
+
+        # Thumb mask: vertices on the thumb side (+u_k beyond index knuckle)
+        thumb_side_cut = float((p_idx - p_mid) @ u_k) + 0.011
+        w_thumb = sm(thumb_side_cut - 0.008, thumb_side_cut + 0.008, s_k) * (1.0 - sm(a_mcp + 0.030, a_mcp + 0.055, a))
+        w_four = 1.0 - w_thumb
+
+        # 1. Four-finger MCP bend around knuckle line passing through p_mid - 0.004*u_f
+        p_mcp = hp + a_mcp * u_f
+        ang1 = np.radians(78.0) * sm(a_mcp - 0.012, a_mcp + 0.014, a) * w_four
+        vh = p_mcp[None, :] + _rodrigues_batch(vh - p_mcp[None, :], curl_axis, ang1)
+        nh = _rodrigues_batch(nh, curl_axis, ang1)
+
+        # 2. Four-finger PIP bend around rotated mid-finger line
+        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(78.0)]))[0]
+        ang2 = np.radians(82.0) * sm(a_pip - 0.010, a_pip + 0.014, a) * w_four
+        vh = p_pip_rot[None, :] + _rodrigues_batch(vh - p_pip_rot[None, :], curl_axis, ang2)
+        nh = _rodrigues_batch(nh, curl_axis, ang2)
+
+        # 3. Four-finger DIP tip tuck so fingertips seat snugly against palm
+        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(160.0)]))[0]
+        ang3 = np.radians(38.0) * sm(a_dip - 0.008, a_dip + 0.014, a) * w_four
+        vh = p_dip_rot[None, :] + _rodrigues_batch(vh - p_dip_rot[None, :], curl_axis, ang3)
+        nh = _rodrigues_batch(nh, curl_axis, ang3)
+
+        # 4. Thumb wrap over the front/top of the curled fingers & shaft!
+        th_pivot = 0.6 * p_th1 + 0.4 * p_th2
+        th_dist = np.linalg.norm(vh - th_pivot[None, :], axis=1)
+        # Rotate thumb around an axis tilted between u_f and -u_k so it swings inward (+u_p) and across (-u_k)
+        th_axis = -0.75 * u_f + 0.55 * u_k - 0.35 * u_p
+        th_axis /= max(float(np.linalg.norm(th_axis)), 1e-6)
+        ang_th = np.radians(52.0) * sm(0.005, 0.032, th_dist) * w_thumb
+        vh = th_pivot[None, :] + _rodrigues_batch(vh - th_pivot[None, :], th_axis, ang_th)
+        nh = _rodrigues_batch(nh, th_axis, ang_th)
+
+        nh /= np.maximum(np.linalg.norm(nh, axis=1, keepdims=True), 1e-9)
+        V[idx_h] = vh
+        N[idx_h] = nh
+
+        # Write updated POSITION & NORMAL back in-place in bb
+        for ai, arr, do_mm in ((pos_i, V.astype(np.float32), True), (nrm_i, N.astype(np.float32), False)):
+            acc = j["accessors"][ai]
+            bv = j["bufferViews"][acc["bufferView"]]
+            off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+            raw = np.ascontiguousarray(arr).tobytes()
+            bb[off : off + len(raw)] = raw
+            if do_mm:
+                acc["min"] = [float(x) for x in arr.min(axis=0)]
+                acc["max"] = [float(x) for x in arr.max(axis=0)]
+        print(f"Curled {len(idx_h)} native painted vertices on {hand} into clenched grip fist")
+
+    # Compute exact hollow center of the clenched fist & forward shaft direction (+u_k)
+    grip_center = hp + (float((p_mid - hp) @ u_f) + 0.015) * u_f + 0.025 * u_p
+    return grip_center, u_k
+
+
 def attach_weapon(
     manifest_path: Path,
     weapon_glb: Path,
@@ -124,6 +265,7 @@ def attach_weapon(
     roll_deg: float = 0.0,
     grip_json: Path | None = None,
     apply_finger_grip: bool = True,
+    curl_fist: bool = False,
     display_name: str = "",
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -192,6 +334,19 @@ def attach_weapon(
 
     wj, wb = _read_glb(weapon_glb)
     bb = bytearray(b)
+
+    if curl_fist:
+        fist_center, fist_shaft = _curl_native_hand_into_fist(j, bb, W, skin, jnames, hand)
+        if grip_doc is None:
+            grip_pos = fist_center
+            # Align weapon (-Z business end) straight along fist_shaft (+u_k, pinky -> index -> forward!)
+            z_w = -fist_shaft / max(float(np.linalg.norm(fist_shaft)), 1e-6)
+            up_ref = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            x_w = np.cross(up_ref, z_w)
+            x_w /= max(float(np.linalg.norm(x_w)), 1e-6)
+            y_w = np.cross(z_w, x_w)
+            R_fist = np.column_stack([x_w, y_w, z_w])
+            R_wpn = _rot_xyz(pitch_deg, yaw_deg, roll_deg) @ R_fist
 
     def pad4():
         while len(bb) % 4:
@@ -345,6 +500,7 @@ def main() -> None:
     ap.add_argument("--roll", type=float, default=0.0)
     ap.add_argument("--grip-json", type=Path, default=None, help="Optional Studio `motion grip --out-grip` JSON (overrides manual offset/angles and curls fingers)")
     ap.add_argument("--no-finger-grip", action="store_true", help="When using --grip-json, do not curl finger bones")
+    ap.add_argument("--curl-fist", action="store_true", help="Smoothly curl the character's own 2K-textured Meshy 5-finger hand into a clenched fist around the weapon shaft")
     ap.add_argument("--name", default="")
     args = ap.parse_args()
     attach_weapon(
@@ -362,6 +518,7 @@ def main() -> None:
         roll_deg=args.roll,
         grip_json=args.grip_json,
         apply_finger_grip=not args.no_finger_grip,
+        curl_fist=args.curl_fist,
         display_name=args.name,
     )
 
