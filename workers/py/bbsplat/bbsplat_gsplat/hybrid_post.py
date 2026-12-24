@@ -1814,11 +1814,14 @@ def check_mesh_hands(
             exposed_open = int(((d_o < 0.22) & (al_o > 0.025) & (al_o < 0.16)).sum())
         ok_wrist = exposed_open <= 2
 
-        # Check weapon handle enclosure + over-curled upward finger-spike check when holding a weapon!
+        # Check weapon handle enclosure + finger-curl alignment + blade direction + over-curl spike!
         enclosure_deg = None
         ok_grip = True
         overcurl_spike = False
         max_hook_up_dot = 0.0
+        max_finger_curl_dist_mm = None
+        min_finger_wrap_span_deg = None
+        blade_forward_z = None
         if wpn_V is not None:
             d_w = np.linalg.norm(wpn_V - wp[None, :], axis=1)
             near_w = wpn_V[d_w < 0.26]
@@ -1832,6 +1835,10 @@ def check_mesh_hands(
                 # broadswords/longswords cannot hijack the local SVD toward the quillon axis!
                 _, _, vt_w = np.linalg.svd(wpn_V - wpn_V.mean(axis=0, keepdims=True), full_matrices=False)
                 g_axis = vt_w[0] / max(float(np.linalg.norm(vt_w[0])), 1e-8)
+                # Orient g_axis from grip toward the furthest blade/head tip
+                proj_w = (wpn_V - g_ctr[None, :]) @ g_axis
+                if abs(float(proj_w.min())) > abs(float(proj_w.max())):
+                    g_axis = -g_axis
                 ref = np.array([1.0, 0.0, 0.0]) if abs(g_axis[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
                 e1 = np.cross(g_axis, ref); e1 /= np.linalg.norm(e1)
                 e2 = np.cross(g_axis, e1)
@@ -1845,6 +1852,49 @@ def check_mesh_hands(
                     bins = np.floor(((ang + math.pi) / (2.0 * math.pi)) * 12).astype(int) % 12
                     enclosure_deg = float(len(set(bins.tolist())) * 30.0)
                     ok_grip = enclosure_deg >= 210.0
+
+                # Verify the handle centerline actually runs INSIDE the curl of all 4 fingers AND
+                # the blade points predominantly forward (+Z) rather than sideways out of the fist
+                # (catches twisted portrait-pose hand_r frames like npc-460 v2-bad where the hilt
+                # sat on top of the thumb while fingers curled shut underneath around empty air!).
+                sfx_g = "_r" if side.endswith("_r") else "_l"
+                nmd_g = {n.get("name", ""): i for i, n in enumerate(gltf.get("nodes", []))}
+                f_names_g = ("index", "middle", "ring", "pinky")
+                if gltf.get("skins") and all(f"{fn}_0{k}{sfx_g}" in nmd_g for fn in f_names_g for k in (1, 2, 3)):
+                    worlds_g, _ = _compute_world_matrices(gltf)
+                    f_ctrs_g = [
+                        0.5 * (worlds_g[nmd_g[f"{fn}_01{sfx_g}"]][:3, 3] + worlds_g[nmd_g[f"{fn}_03{sfx_g}"]][:3, 3])
+                        for fn in f_names_g
+                    ]
+                    palm_curl_c = np.mean(f_ctrs_g, axis=0)
+                    d_pc = np.linalg.norm(wpn_V - palm_curl_c[None, :], axis=1)
+                    w_near_c = wpn_V[d_pc <= float(np.percentile(d_pc, 15))]
+                    hc_ref = np.median(w_near_c, axis=0)
+                    curl_ds, wrap_spans = [], []
+                    for fn in f_names_g:
+                        p1 = worlds_g[nmd_g[f"{fn}_01{sfx_g}"]][:3, 3]
+                        p2 = worlds_g[nmd_g[f"{fn}_02{sfx_g}"]][:3, 3]
+                        p3 = worlds_g[nmd_g[f"{fn}_03{sfx_g}"]][:3, 3]
+                        cc = 0.5 * (p1 + p3)
+                        hc = hc_ref + float(np.dot(cc - hc_ref, g_axis)) * g_axis
+                        curl_ds.append(float(np.linalg.norm((cc - hc) - np.dot(cc - hc, g_axis) * g_axis)) * 1000.0)
+                        u1 = p1 - hc; u1 -= np.dot(u1, g_axis) * g_axis; u1 /= max(float(np.linalg.norm(u1)), 1e-6)
+                        u2 = p2 - hc; u2 -= np.dot(u2, g_axis) * g_axis; u2 /= max(float(np.linalg.norm(u2)), 1e-6)
+                        u3 = p3 - hc; u3 -= np.dot(u3, g_axis) * g_axis; u3 /= max(float(np.linalg.norm(u3)), 1e-6)
+                        wrap_spans.append(max(
+                            float(np.degrees(np.arccos(np.clip(np.dot(a_, b_), -1.0, 1.0))))
+                            for a_, b_ in ((u1, u2), (u2, u3), (u1, u3))
+                        ))
+                    max_finger_curl_dist_mm = round(max(curl_ds), 1)
+                    min_finger_wrap_span_deg = round(min(wrap_spans), 1)
+                    blade_forward_z = round(float(g_axis[2]), 3)
+                    ok_curl_align = (
+                        max_finger_curl_dist_mm <= 40.0
+                        and min_finger_wrap_span_deg >= 60.0
+                        and float(g_axis[2]) >= 0.65
+                        and abs(float(g_axis[0])) <= 0.55
+                    )
+                    ok_grip = ok_grip and ok_curl_align
 
                 # Detect over-curled upward finger spike (a prominent curled finger branch whose
                 # distal tip loops past 180° and points sharply upward + backward toward the wrist!)
@@ -2013,6 +2063,9 @@ def check_mesh_hands(
             "body_connected_frac": round(body_connected_frac, 4),
             "exposed_open_edges": exposed_open,
             "weapon_enclosure_deg": enclosure_deg,
+            "max_finger_curl_dist_mm": max_finger_curl_dist_mm,
+            "min_finger_wrap_span_deg": min_finger_wrap_span_deg,
+            "blade_forward_z": blade_forward_z,
             "overcurl_spike": overcurl_spike,
             "max_hook_up_dot": round(max_hook_up_dot, 3),
             "max_clip_edge_stretch": round(max_clip_stretch, 2),
