@@ -1113,3 +1113,347 @@ def add_eyelid_blinks_to_bundle(
         "max_open_protrusion_mm": round(max(prot_r, prot_l) * 1000.0, 2),
         "clips": clips_summary,
     }
+
+
+# ---------------------------------------------------------------------------
+# 4. World-Space Mixamo -> Parahuman Combat Clip Retargeter (Fighters)
+# ---------------------------------------------------------------------------
+
+_MIXAMO_TO_PARAHUMAN_EXACT: Dict[str, str] = {
+    "Hips": "pelvis",
+    "Spine": "spine_01",
+    "Spine1": "spine_02",
+    "Spine01": "spine_02",
+    "Spine2": "spine_03",
+    "Spine02": "spine_03",
+    "Neck": "neck_01",
+    "neck": "neck_01",
+    "Head": "head",
+    "LeftShoulder": "clavicle_l",
+    "LeftArm": "upperarm_l",
+    "LeftForeArm": "lowerarm_l",
+    "LeftHand": "hand_l",
+    "RightShoulder": "clavicle_r",
+    "RightArm": "upperarm_r",
+    "RightForeArm": "lowerarm_r",
+    "RightHand": "hand_r",
+    "LeftUpLeg": "thigh_l",
+    "LeftLeg": "calf_l",
+    "LeftFoot": "foot_l",
+    "LeftToeBase": "ball_l",
+    "RightUpLeg": "thigh_r",
+    "RightLeg": "calf_r",
+    "RightFoot": "foot_r",
+    "RightToeBase": "ball_r",
+}
+
+# Child bone defining each major limb's anatomical bone direction (for exact T-pose -> A-pose alignment!)
+_BONE_DIRECTION_CHILD: Dict[str, str] = {
+    "upperarm_l": "lowerarm_l",
+    "lowerarm_l": "hand_l",
+    "upperarm_r": "lowerarm_r",
+    "lowerarm_r": "hand_r",
+    "thigh_l": "calf_l",
+    "calf_l": "foot_l",
+    "thigh_r": "calf_r",
+    "calf_r": "foot_r",
+}
+
+
+def _strip_mixamo_prefix(name: str) -> str:
+    if ":" in name:
+        name = name.split(":", 1)[1]
+    if name.startswith("mixamorig"):
+        name = name[len("mixamorig") :].lstrip("_:")
+    return name
+
+
+def _rotation_between_vectors(v_from: np.ndarray, v_to: np.ndarray) -> np.ndarray:
+    """Minimal 3x3 rotation matrix mapping unit vector `v_from` -> `v_to`."""
+    a = v_from / max(float(np.linalg.norm(v_from)), 1e-8)
+    b = v_to / max(float(np.linalg.norm(v_to)), 1e-8)
+    dot = float(np.clip(np.dot(a, b), -1.0, 1.0))
+    if dot > 1.0 - 1e-7:
+        return np.eye(3, dtype=np.float64)
+    if dot < -1.0 + 1e-7:
+        axis = np.array([0.0, 0.0, 1.0]) if abs(a[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        axis = np.cross(a, axis)
+        axis /= max(float(np.linalg.norm(axis)), 1e-8)
+        return Rotation.from_rotvec(math.pi * axis).as_matrix()
+    axis = np.cross(a, b)
+    s = float(np.linalg.norm(axis))
+    axis /= max(s, 1e-8)
+    angle = math.atan2(s, dot)
+    return Rotation.from_rotvec(angle * axis).as_matrix()
+
+
+def _sample_channel_linear(times: np.ndarray, vals: np.ndarray, at: np.ndarray, is_quat: bool) -> np.ndarray:
+    if len(times) <= 1:
+        return np.repeat(vals[:1], len(at), axis=0)
+    idx = np.clip(np.searchsorted(times, at) - 1, 0, len(times) - 2)
+    t0, t1 = times[idx], times[idx + 1]
+    f = np.clip((at - t0) / np.maximum(t1 - t0, 1e-9), 0.0, 1.0)[:, None]
+    a, b = vals[idx].astype(np.float64), vals[idx + 1].astype(np.float64)
+    if is_quat:
+        flip = np.sum(a * b, axis=1) < 0.0
+        b = np.where(flip[:, None], -b, b)
+        q = a * (1.0 - f) + b * f
+        q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-8)
+        return q
+    return a * (1.0 - f) + b * f
+
+
+def retarget_mixamo_clips_to_bundle(
+    manifest_path: Path,
+    clip_specs: Sequence[Tuple[str, Path]],
+    *,
+    fps: float = 30.0,
+    out_dir: Optional[Path] = None,
+) -> dict:
+    """Retarget one or more Mixamo GLB combat clips (e.g. `attack-sword`, `combat-idle`, `hurt`, `death`)
+    onto a finalized Parahuman-125/127 Selective Hybrid bundle using world-space FK retargeting with
+    exact T-pose -> A-pose limb alignment and floor-planted pelvis calibration.
+    """
+    manifest_path = Path(manifest_path)
+    src_dir = manifest_path.parent
+    dst_dir = Path(out_dir) if out_dir is not None else src_dir
+    dst_dir.mkdir(parents=True, exist_ok=True)
+
+    man = json.loads(manifest_path.read_text())
+    core_name = man["core"]
+    bb_name = man["body"]
+    atlas_name = man["atlas"]
+    core_src = src_dir / core_name
+
+    gltf, blob = _read_glb(core_src)
+    buf = bytearray(blob)
+    nodes = gltf["nodes"]
+    dst_worlds, dst_parent = _compute_world_matrices(gltf)
+    dst_name2ni = {n.get("name", ""): i for i, n in enumerate(nodes)}
+    skin_joints = set(gltf["skins"][0]["joints"])
+
+    # Compute rest world rotation & position for every destination node
+    dst_rest_R = [M[:3, :3].copy() for M in dst_worlds]
+    dst_rest_p = [M[:3, 3].copy() for M in dst_worlds]
+    dst_pelvis_ni = dst_name2ni["pelvis"]
+    dst_pelvis_y = float(dst_rest_p[dst_pelvis_ni][1])
+
+    # Determine topological order of destination skeleton nodes
+    depth_cache: Dict[int, int] = {}
+    def get_depth(ni: int) -> int:
+        if ni not in depth_cache:
+            depth_cache[ni] = 0 if ni not in dst_parent else 1 + get_depth(dst_parent[ni])
+        return depth_cache[ni]
+
+    topo_nodes = sorted(range(len(nodes)), key=get_depth)
+
+    # Remove any existing animations with the same target clip names so re-runs are idempotent
+    incoming_names = {cname for cname, _ in clip_specs}
+    gltf["animations"] = [a for a in gltf.get("animations", []) if a.get("name") not in incoming_names]
+
+    results = []
+    for clip_name, clip_path in clip_specs:
+        sj, sb = _read_glb(Path(clip_path))
+        if not sj.get("animations"):
+            raise ValueError(f"{clip_path} has no animations")
+        sanim = sj["animations"][0]
+        snodes = sj["nodes"]
+        src_worlds, src_parent = _compute_world_matrices(sj)
+        src_rest_R = [M[:3, :3].copy() for M in src_worlds]
+        src_rest_p = [M[:3, 3].copy() for M in src_worlds]
+
+        # Map canonical Parahuman joint name -> source node index
+        p_to_src: Dict[str, int] = {}
+        for si, sn in enumerate(snodes):
+            clean = _strip_mixamo_prefix(sn.get("name", ""))
+            pname = _MIXAMO_TO_PARAHUMAN_EXACT.get(clean)
+            if pname and pname in dst_name2ni and pname not in p_to_src:
+                p_to_src[pname] = si
+
+        # Compute exact T-pose -> A-pose alignment matrix R_align for each mapped bone!
+        # R_align maps destination limb vector -> source limb vector in world space.
+        # Note: hands inherit their forearm's T->A alignment cleanly (so weapon grip orientation stays natural!).
+        r_align_by_p: Dict[str, np.ndarray] = {}
+        for pname, si in p_to_src.items():
+            child_p = _BONE_DIRECTION_CHILD.get(pname)
+            if child_p and child_p in p_to_src and child_p in dst_name2ni:
+                v_src = src_rest_p[p_to_src[child_p]] - src_rest_p[si]
+                v_dst = dst_rest_p[dst_name2ni[child_p]] - dst_rest_p[dst_name2ni[pname]]
+                if np.linalg.norm(v_src) > 1e-4 and np.linalg.norm(v_dst) > 1e-4:
+                    r_align_by_p[pname] = _rotation_between_vectors(v_dst, v_src)
+                    continue
+            r_align_by_p[pname] = np.eye(3, dtype=np.float64)
+        # Propagate forearm T->A alignment to hands so wrist/weapon stays aligned with forearm!
+        for hand_p, fore_p in (("hand_l", "lowerarm_l"), ("hand_r", "lowerarm_r")):
+            if fore_p in r_align_by_p:
+                r_align_by_p[hand_p] = r_align_by_p[fore_p]
+
+        # Sample source animation at uniform `fps`
+        dur = max(float(_read_acc(sj, sb, s["input"]).max()) for s in sanim["samplers"])
+        n_f = max(2, int(round(dur * fps)) + 1)
+        at = np.linspace(0.0, dur, n_f, dtype=np.float32)
+
+        src_local_r = {
+            si: np.repeat(np.asarray([sn.get("rotation", [0.0, 0.0, 0.0, 1.0])], dtype=np.float64), n_f, axis=0)
+            for si, sn in enumerate(snodes)
+        }
+        src_local_t = {
+            si: np.repeat(np.asarray([sn.get("translation", [0.0, 0.0, 0.0])], dtype=np.float64), n_f, axis=0)
+            for si, sn in enumerate(snodes)
+        }
+        for ch in sanim["channels"]:
+            si = ch["target"].get("node")
+            path = ch["target"].get("path")
+            if si is None or path not in ("rotation", "translation"):
+                continue
+            samp = sanim["samplers"][ch["sampler"]]
+            ts = _read_acc(sj, sb, samp["input"]).reshape(-1)
+            vs = _read_acc(sj, sb, samp["output"])
+            if path == "rotation":
+                src_local_r[si] = _sample_channel_linear(ts, vs, at, is_quat=True)
+            else:
+                src_local_t[si] = _sample_channel_linear(ts, vs, at, is_quat=False)
+
+        # Solve source world rotation & position at every frame
+        src_w_cache: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        def solve_src(si: int) -> Tuple[np.ndarray, np.ndarray]:
+            if si not in src_w_cache:
+                Rm = Rotation.from_quat(src_local_r[si]).as_matrix()  # [n_f, 3, 3]
+                tm = src_local_t[si]  # [n_f, 3]
+                s_sc = np.asarray(snodes[si].get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
+                if si in src_parent:
+                    pR, pt = solve_src(src_parent[si])
+                    Rm = np.einsum("nij,njk->nik", pR, Rm * s_sc[None, None, :])
+                    tm = pt + np.einsum("nij,nj->ni", pR, tm)
+                else:
+                    Rm = Rm * s_sc[None, None, :]
+                # Orthonormalize rotation part cleanly
+                u_s, _, vt_s = np.linalg.svd(Rm)
+                Rm = np.einsum("nij,njk->nik", u_s, vt_s)
+                src_w_cache[si] = (Rm, tm)
+            return src_w_cache[si]
+
+        src_pelvis_si = p_to_src["pelvis"]
+        _, src_pelvis_w = solve_src(src_pelvis_si)
+        src_pelvis_y = max(float(src_rest_p[src_pelvis_si][1]), 0.3)
+        h_ratio = dst_pelvis_y / src_pelvis_y
+
+        # Compute target world rotation for every destination node at every frame, then recover local rotations!
+        # Start with destination rest local rotations/translations for unmapped nodes (fingers, cloth, eyelids, twists)
+        dst_w_R: Dict[int, np.ndarray] = {}
+        dst_w_p: Dict[int, np.ndarray] = {}
+        dst_loc_q: Dict[int, np.ndarray] = {}
+        dst_loc_t: Dict[int, np.ndarray] = {}
+
+        # Compute pelvis root world delta scaled by h_ratio!
+        # Zero out horizontal X/Z drift for cyclic in-place clips (combat-idle, run-sword); keep natural combat step for strikes/death!
+        src_pelvis_delta = (src_pelvis_w - src_rest_p[src_pelvis_si][None, :]) * h_ratio
+        if clip_name in ("combat-idle", "mage-idle", "run", "run-sword", "walk"):
+            src_pelvis_delta[:, 0] = 0.0
+            src_pelvis_delta[:, 2] = 0.0
+        elif clip_name in ("attack-sword", "attack-sword-2", "attack-melee", "attack-melee-2", "hurt"):
+            # Anchor start frame at (0, *, 0) so combat strike never teleports horizontally on clip entry!
+            src_pelvis_delta[:, 0] -= src_pelvis_delta[0, 0]
+            src_pelvis_delta[:, 2] -= src_pelvis_delta[0, 2]
+
+        for ni in topo_nodes:
+            nm = nodes[ni].get("name", "")
+            loc_t0 = np.asarray(nodes[ni].get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+            loc_q0 = np.asarray(nodes[ni].get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64)
+            loc_R0 = Rotation.from_quat(loc_q0).as_matrix()
+
+            if ni in dst_parent:
+                pR, pp = dst_w_R[dst_parent[ni]], dst_w_p[dst_parent[ni]]
+            else:
+                pR = np.repeat(np.eye(3, dtype=np.float64)[None, :, :], n_f, axis=0)
+                pp = np.zeros((n_f, 3), dtype=np.float64)
+
+            if nm in p_to_src:
+                si = p_to_src[nm]
+                sR, _ = solve_src(si)
+                # R_world_delta(t) = sR(t) @ src_rest_R[si]^T
+                R_delta = np.einsum("nij,jk->nik", sR, src_rest_R[si].T)
+                # Target world rotation = R_delta(t) @ R_align @ dst_rest_R[ni]
+                R_base = r_align_by_p[nm] @ dst_rest_R[ni]
+                wR = np.einsum("nij,jk->nik", R_delta, R_base)
+                # Recover exact parent-relative local rotation: lR = pR^T @ wR
+                lR = np.einsum("nji,njk->nik", pR, wR)
+                q_arr = Rotation.from_matrix(lR).as_quat()
+                for k in range(1, n_f):
+                    if float(np.dot(q_arr[k - 1], q_arr[k])) < 0.0:
+                        q_arr[k] = -q_arr[k]
+                dst_loc_q[ni] = q_arr.astype(np.float32)
+                dst_w_R[ni] = wR
+
+                if ni == dst_pelvis_ni:
+                    wp = dst_rest_p[ni][None, :] + src_pelvis_delta
+                    lt = np.einsum("nji,nj->ni", pR, wp - pp)
+                    dst_loc_t[ni] = lt.astype(np.float32)
+                    dst_w_p[ni] = wp
+                else:
+                    dst_w_p[ni] = pp + np.einsum("nij,j->ni", pR, loc_t0)
+            else:
+                dst_w_R[ni] = np.einsum("nij,jk->nik", pR, loc_R0)
+                dst_w_p[ni] = pp + np.einsum("nij,j->ni", pR, loc_t0)
+
+        # Floor-plant calibration: shift pelvis Y uniformly so lowest planted foot sits cleanly on y = 0!
+        foot_nis = [dst_name2ni[fn] for fn in ("ball_l", "ball_r", "foot_l", "foot_r") if fn in dst_name2ni]
+        if foot_nis:
+            # Measure rest foot Y offset (ankle/ball joint height above sole y=0)
+            rest_foot_min = min(float(dst_rest_p[fni][1]) for fni in foot_nis)
+            if clip_name == "death":
+                # Keep frame 0 planted at rest height so character collapses onto y=0
+                cur_foot_min = min(float(dst_w_p[fni][0, 1]) for fni in foot_nis)
+            else:
+                cur_foot_min = min(float(dst_w_p[fni][:, 1].min()) for fni in foot_nis)
+            dy_floor = rest_foot_min - cur_foot_min
+            if abs(dy_floor) > 1e-4 and abs(dy_floor) < 0.35:
+                # Adjust pelvis local translation along parent's inverse Y axis
+                pR_pel = dst_w_R[dst_parent[dst_pelvis_ni]] if dst_pelvis_ni in dst_parent else np.repeat(np.eye(3)[None, :, :], n_f, axis=0)
+                d_world = np.array([0.0, dy_floor, 0.0], dtype=np.float64)
+                d_loc = np.einsum("nji,j->ni", pR_pel, d_world)
+                dst_loc_t[dst_pelvis_ni] = (dst_loc_t[dst_pelvis_ni].astype(np.float64) + d_loc).astype(np.float32)
+
+        # Build glTF animation entry cleanly
+        t_acc = _append_accessor(gltf, buf, at, 5126, "SCALAR", minmax=True)
+        samplers: List[dict] = []
+        channels: List[dict] = []
+        for ni, q_arr in dst_loc_q.items():
+            q_acc = _append_accessor(gltf, buf, q_arr, 5126, "VEC4")
+            s_idx = len(samplers)
+            samplers.append({"input": t_acc, "output": q_acc, "interpolation": "LINEAR"})
+            channels.append({"sampler": s_idx, "target": {"node": ni, "path": "rotation"}})
+        for ni, t_arr in dst_loc_t.items():
+            tr_acc = _append_accessor(gltf, buf, t_arr, 5126, "VEC3")
+            s_idx = len(samplers)
+            samplers.append({"input": t_acc, "output": tr_acc, "interpolation": "LINEAR"})
+            channels.append({"sampler": s_idx, "target": {"node": ni, "path": "translation"}})
+
+        # Hold Eyelid_R / Eyelid_L open cleanly (if present on this bundle)
+        for ename in ("Eyelid_R", "Eyelid_L"):
+            if ename in dst_name2ni:
+                eni = dst_name2ni[ename]
+                t2 = _append_accessor(gltf, buf, np.array([0.0, dur], dtype=np.float32), 5126, "SCALAR", minmax=True)
+                q0 = np.asarray(nodes[eni].get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float32)
+                q2 = _append_accessor(gltf, buf, np.stack([q0, q0], axis=0), 5126, "VEC4")
+                s_idx = len(samplers)
+                samplers.append({"input": t2, "output": q2, "interpolation": "LINEAR"})
+                channels.append({"sampler": s_idx, "target": {"node": eni, "path": "rotation"}})
+
+        gltf.setdefault("animations", []).append({
+            "name": clip_name,
+            "samplers": samplers,
+            "channels": channels,
+        })
+        results.append({"name": clip_name, "duration_s": round(dur, 3), "frames": n_f, "mapped_bones": len(dst_loc_q)})
+
+    _write_glb(dst_dir / core_name, gltf, bytes(buf))
+    if dst_dir.resolve() != src_dir.resolve():
+        for fname in (bb_name, atlas_name):
+            if (src_dir / fname).exists():
+                (dst_dir / fname).write_bytes((src_dir / fname).read_bytes())
+
+    man["clips"] = [a["name"] for a in gltf.get("animations", [])]
+    (dst_dir / manifest_path.name).write_text(json.dumps(man, indent=2) + "\n")
+    return {"manifest": str(dst_dir / manifest_path.name), "added_clips": results}
+

@@ -14,6 +14,7 @@ from bbsplat_gsplat.export_atlas import BBBIN_DTYPE
 from bbsplat_gsplat.hybrid_post import (
     _compute_world_matrices,
     add_eyelid_blinks_to_bundle,
+    retarget_mixamo_clips_to_bundle,
     scale_hybrid_bundle,
 )
 
@@ -225,3 +226,96 @@ def test_add_eyelid_blinks_adds_joints_primitive_and_tiles_walk(tmp_path: Path) 
     assert walk_info["repeats"] == 4
     assert abs(walk_info["duration_s"] - 4.0) < 1e-3
     assert walk_info["blinks"] == 1
+
+
+def _make_synthetic_mixamo_clip(tmp_path: Path, name: str = "attack-sword") -> Path:
+    """Create a minimal Mixamo-prefixed 3-joint animated GLB (`Hips` -> `Head`, `LeftFoot` -> `LeftToeBase`)."""
+    t = np.linspace(0.0, 0.5, 11, dtype=np.float32)
+    # Hips rises slightly + rotates around Y; foot stays near ground
+    hips_t = np.stack([np.zeros_like(t), 1.0 + 0.05 * np.sin(2.0 * np.pi * t), 0.1 * t], axis=1).astype(np.float32)
+    ang = 0.4 * np.sin(2.0 * np.pi * t)
+    hips_q = np.stack([np.zeros_like(t), np.sin(0.5 * ang), np.zeros_like(t), np.cos(0.5 * ang)], axis=1).astype(np.float32)
+
+    nodes = [
+        {"name": "Armature", "children": [1]},
+        {"name": "mixamorig:Hips", "children": [2, 3], "translation": [0.0, 1.0, 0.0]},
+        {"name": "mixamorig:Head", "translation": [0.0, 0.65, 0.0]},
+        {"name": "mixamorig:LeftFoot", "children": [4], "translation": [0.1, -0.92, 0.0]},
+        {"name": "mixamorig:LeftToeBase", "translation": [0.0, -0.08, 0.12]},
+    ]
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "buffers": [{"byteLength": 0}],
+        "bufferViews": [],
+        "accessors": [],
+        "animations": [],
+    }
+    buf = bytearray()
+
+    def add_acc(arr: np.ndarray, atype: str, minmax: bool = False) -> int:
+        while len(buf) % 4:
+            buf.append(0)
+        off = len(buf)
+        raw = np.ascontiguousarray(arr, dtype=np.float32).tobytes()
+        buf.extend(raw)
+        bvi = len(gltf["bufferViews"])
+        gltf["bufferViews"].append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        acc = {"bufferView": bvi, "componentType": 5126, "count": len(arr), "type": atype}
+        if minmax:
+            acc["min"] = [float(arr.min())]
+            acc["max"] = [float(arr.max())]
+        idx = len(gltf["accessors"])
+        gltf["accessors"].append(acc)
+        return idx
+
+    t_acc = add_acc(t, "SCALAR", minmax=True)
+    ht_acc = add_acc(hips_t, "VEC3")
+    hq_acc = add_acc(hips_q, "VEC4")
+    gltf["animations"].append({
+        "name": name,
+        "samplers": [
+            {"input": t_acc, "output": ht_acc, "interpolation": "LINEAR"},
+            {"input": t_acc, "output": hq_acc, "interpolation": "LINEAR"},
+        ],
+        "channels": [
+            {"sampler": 0, "target": {"node": 1, "path": "translation"}},
+            {"sampler": 1, "target": {"node": 1, "path": "rotation"}},
+        ],
+    })
+    gltf["buffers"][0]["byteLength"] = len(buf)
+    clip_p = tmp_path / f"{name}.glb"
+    _write_glb(clip_p, gltf, bytes(buf))
+    return clip_p
+
+
+def test_retarget_mixamo_clips_to_bundle_idempotent_and_preserves_eyelids(tmp_path: Path) -> None:
+    man_p = _make_synthetic_bundle(tmp_path, height_m=1.80)
+    add_eyelid_blinks_to_bundle(
+        man_p,
+        eye_xy_override=((-0.031, 1.66), (0.031, 1.66)),
+        blink_seed=156,
+    )
+    clip_p = _make_synthetic_mixamo_clip(tmp_path, name="attack-sword")
+
+    res1 = retarget_mixamo_clips_to_bundle(man_p, [("attack-sword", clip_p)])
+    assert [c["name"] for c in res1["added_clips"]] == ["attack-sword"]
+    assert res1["added_clips"][0]["mapped_bones"] >= 2
+
+    # Second run with same clip name must replace cleanly without duplicating
+    res2 = retarget_mixamo_clips_to_bundle(man_p, [("attack-sword", clip_p)])
+    assert len(res2["added_clips"]) == 1
+
+    gltf, _ = _read_glb(tmp_path / "test_core.glb")
+    names = [a["name"] for a in gltf["animations"]]
+    assert names.count("attack-sword") == 1
+    assert "Meshy-Walk" in names
+
+    # Attack clip holds Eyelid_R and Eyelid_L open via rotation channels
+    attack = next(a for a in gltf["animations"] if a["name"] == "attack-sword")
+    targeted_names = {gltf["nodes"][c["target"]["node"]]["name"] for c in attack["channels"]}
+    assert "pelvis" in targeted_names
+    assert "Eyelid_R" in targeted_names
+    assert "Eyelid_L" in targeted_names
