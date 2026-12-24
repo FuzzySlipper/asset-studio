@@ -3047,20 +3047,26 @@ def fit_and_skin_parahuman_fingers(
             four_tips = np.stack([digs[i]["tip_world"] for i in four_idx], axis=0)
             u_hand = four_tips.mean(axis=0) - hp
             u_hand /= max(float(np.linalg.norm(u_hand)), 1e-6)
-            # Order index -> middle -> ring -> pinky along the vector perpendicular to u_hand
-            # pointing toward the thumb tip (immune to palm pronation/supination in A-pose).
-            th_vec = digs[th_i]["tip_world"] - four_tips.mean(axis=0)
-            th_perp = th_vec - float(np.dot(th_vec, u_hand)) * u_hand
-            if float(np.linalg.norm(th_perp)) > 1e-4:
-                u_rad = th_perp / float(np.linalg.norm(th_perp))
-            else:
-                c4 = four_tips - four_tips.mean(axis=0, keepdims=True)
-                c4_perp = c4 - np.outer(c4 @ u_hand, u_hand)
-                _, _, vt = np.linalg.svd(c4_perp, full_matrices=False)
-                u_rad = vt[0]
-                if u_rad[2] < 0.0:
-                    u_rad = -u_rad
-            four_idx.sort(key=lambda i: -float(np.dot(digs[i]["tip_world"], u_rad)))
+            # Compute knuckle-base centroids of all 5 digits and order the 4 fingers along
+            # the 1st SVD axis of the 4 knuckle bases (exact radial-to-ulnar knuckle line,
+            # immune to palm pronation AND thumb abduction out of the knuckle plane), signed
+            # toward the thumb base so index -> middle -> ring -> pinky is strictly monotonic.
+            digit_bases: Dict[int, np.ndarray] = {}
+            for i_d in range(5):
+                sv_d = sub_v_ids[np.asarray(digs[i_d]["sub_verts"], dtype=np.int32)]
+                dg_d = dgeo_sub[np.asarray(digs[i_d]["sub_verts"], dtype=np.int32)]
+                pts_d = Vw[sv_d]
+                bp_d = pts_d[dg_d <= float(dg_d.min()) + 0.016]
+                digit_bases[i_d] = bp_d.mean(axis=0) if len(bp_d) >= 2 else pts_d[np.argmin(dg_d)]
+            four_bases = np.stack([digit_bases[i] for i in four_idx], axis=0)
+            cb = four_bases - four_bases.mean(axis=0, keepdims=True)
+            cb_perp = cb - np.outer(cb @ u_hand, u_hand)
+            _, _, vt = np.linalg.svd(cb_perp, full_matrices=False)
+            u_rad = vt[0]
+            th_base_vec = digit_bases[th_i] - four_bases.mean(axis=0)
+            if float(np.dot(u_rad, th_base_vec)) < 0.0:
+                u_rad = -u_rad
+            four_idx.sort(key=lambda i: -float(np.dot(digit_bases[i], u_rad)))
             labeled = {
                 "thumb": digs[th_i],
                 "index": digs[four_idx[0]],
