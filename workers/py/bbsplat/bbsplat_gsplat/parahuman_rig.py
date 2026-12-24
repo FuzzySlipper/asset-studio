@@ -442,91 +442,111 @@ def _separate_fused_armpits(
     kept_f = faces[~chosen_mask]
     rem_f = faces[chosen_mask]
 
-    # Compute exact connected components of `kept_f` below `y_top` so torso caps ONLY fan
-    # edges belonging to `c_hips` and arm caps ONLY fan edges belonging to `c_lh`/`c_rh`!
-    kept_w = inv[kept_f]
-    lw_k = v_weld[:, 1] < y_top
-    fl_k = kept_w[lw_k[kept_w[:, 0]] & lw_k[kept_w[:, 1]] & lw_k[kept_w[:, 2]]]
-    e0_k = np.concatenate([fl_k[:, 0], fl_k[:, 1], fl_k[:, 2]])
-    e1_k = np.concatenate([fl_k[:, 1], fl_k[:, 2], fl_k[:, 0]])
-    adj_k = csr_matrix(
-        (np.ones(len(e0_k) * 2, dtype=np.int8), (np.concatenate([e0_k, e1_k]), np.concatenate([e1_k, e0_k]))),
+    # Drop any tiny orphaned sliver components (< 40 welded verts) severed loose by the slit so
+    # zero dark floating splinters can hang off the upper arm when raised!
+    kept_w0 = inv[kept_f]
+    e0_full = np.concatenate([kept_w0[:, 0], kept_w0[:, 1], kept_w0[:, 2]])
+    e1_full = np.concatenate([kept_w0[:, 1], kept_w0[:, 2], kept_w0[:, 0]])
+    adj_full = csr_matrix(
+        (np.ones(len(e0_full) * 2, dtype=np.int8), (np.concatenate([e0_full, e1_full]), np.concatenate([e1_full, e0_full]))),
         shape=(len(v_weld), len(v_weld)),
     )
-    _, lab_k = connected_components(adj_k, directed=False)
-    li_k = np.where(lw_k)[0]
-    tk = cKDTree(v_weld[li_k])
-    c_hips_k = int(lab_k[li_k[tk.query(p_world[pelvis_j])[1]]])
-    c_lh_k = int(lab_k[li_k[tk.query(p_world[ha_l])[1]]])
-    c_rh_k = int(lab_k[li_k[tk.query(p_world[ha_r])[1]]])
+    _, lab_full = connected_components(adj_full, directed=False)
+    cc_sizes = np.bincount(lab_full)
+    keep_tri_cc = cc_sizes[lab_full[kept_w0[:, 0]]] >= 40
+    if not np.all(keep_tri_cc):
+        rem_f = np.concatenate([rem_f, kept_f[~keep_tri_cc]], axis=0)
+        kept_f = kept_f[keep_tri_cc]
 
-    # Collect directed edges of kept mesh (in 3D-welded space) so we only cap newly opened rims
+    # Collect EVERY directed half-edge present in `kept_f` (in 3D-welded space)
+    kept_w = inv[kept_f]
     kept_edges = set()
-    for a, b, c in kept_w:
-        kept_edges.add((int(a), int(b)))
-        kept_edges.add((int(b), int(c)))
-        kept_edges.add((int(c), int(a)))
+    for a, b, c in kept_w.tolist():
+        kept_edges.add((a, b))
+        kept_edges.add((b, c))
+        kept_edges.add((c, a))
 
-    # Boundary half-edges from removed bridge faces whose reverse edge exists on the kept mesh.
-    # Each cap triangle gets its own UV-local cap vertex (`0.5 * (uv[u] + uv[w])`) at the rim's
-    # shared 3D centroid `c_pos`, preventing UV-seam streaking across atlas islands!
+    # Collect ALL newly opened boundary half-edges `(u, w)` on `kept_f` whose reverse `(inv[w], inv[u])`
+    # was removed in `rem_f` (NEVER skip edges straddling `y_top` — skipping them leaves an open
+    # see-through hole straight through the armpit/torso whenever the arm lifts!).
+    rem_edges_w = set()
+    for a, b, c in inv[rem_f].tolist():
+        rem_edges_w.add((a, b))
+        rem_edges_w.add((b, c))
+        rem_edges_w.add((c, a))
+
+    # Map welded directed open edge (wu, ww) -> original vertex indices (u, w) on `kept_f`
+    # For a kept face edge (a, b) with no reverse (b, a) in kept_edges, the cap triangle needs (b, a, c)
+    # so the cap's boundary half-edge runs (b -> a), matching the open half-edge (a -> b) watertightly!
+    open_by_w: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    for a, b, c in kept_f.tolist():
+        for u, w in ((a, b), (b, c), (c, a)):
+            wu, ww = int(inv[u]), int(inv[w])
+            if wu == ww:
+                continue
+            if (ww, wu) not in kept_edges and (ww, wu) in rem_edges_w:
+                # Cap edge runs (w -> u) to seal kept edge (u -> w)
+                open_by_w[(ww, wu)] = (w, u)
+
+    # Trace directed cap edges (ww -> wu) into connected boundary loops so EVERY single opened hole
+    # (torso wall AND inner upper-arm wall on both R and L sides, including the top armpit arch!)
+    # gets its own dedicated watertight UV-local fan cap.
+    out_adj: Dict[int, List[int]] = {}
+    for wa, wb in open_by_w:
+        out_adj.setdefault(wa, []).append(wb)
+    used_edges = set()
+    loops: List[List[Tuple[int, int]]] = []
+    for wa, wb in list(open_by_w.keys()):
+        if (wa, wb) in used_edges:
+            continue
+        cur_loop: List[Tuple[int, int]] = [open_by_w[(wa, wb)]]
+        used_edges.add((wa, wb))
+        cur = wb
+        while cur in out_adj:
+            nxt = next((x for x in out_adj[cur] if (cur, x) not in used_edges), None)
+            if nxt is None:
+                break
+            used_edges.add((cur, nxt))
+            cur_loop.append(open_by_w[(cur, nxt)])
+            cur = nxt
+            if cur == wa:
+                break
+        loops.append(cur_loop)
+
     v_list = [v_a]
     n_list = [n_a]
     uv_list = [uv]
     cap_faces: List[Tuple[int, int, int]] = []
     next_v = len(v_a)
 
-    for sgn, c_arm_k in ((1.0, c_lh_k), (-1.0, c_rh_k)):
-        torso_edges: List[Tuple[int, int]] = []
-        arm_edges: List[Tuple[int, int]] = []
-        for f in rem_f:
-            a, b, c = int(f[0]), int(f[1]), int(f[2])
-            for u, w in ((a, b), (b, c), (c, a)):
-                if 0.5 * (v_a[u, 0] + v_a[w, 0]) * sgn <= 0.0:
-                    continue
-                if (int(inv[w]), int(inv[u])) not in kept_edges:
-                    continue
-                if v_a[u, 1] >= y_top or v_a[w, 1] >= y_top:
-                    continue
-                lu, lw_i = int(lab_k[inv[u]]), int(lab_k[inv[w]])
-                if lu == c_hips_k and lw_i == c_hips_k:
-                    torso_edges.append((u, w))
-                elif lu == c_arm_k and lw_i == c_arm_k:
-                    arm_edges.append((u, w))
-
-        for edges, nrm_x, x_nudge, is_arm in (
-            (torso_edges, sgn, -0.004 * sgn, False),
-            (arm_edges, -sgn, +0.006 * sgn, True),
-        ):
-            if not edges:
-                continue
-            bverts = np.unique(np.asarray(edges, dtype=np.int64).reshape(-1))
+    for loop_edges in loops:
+        if len(loop_edges) < 3:
+            continue
+        bverts = np.unique(np.asarray(loop_edges, dtype=np.int64).reshape(-1))
+        pts_l = v_a[bverts]
+        c_pos = pts_l.mean(axis=0).copy()
+        sgn = 1.0 if float(c_pos[0]) >= 0.0 else -1.0
+        is_arm = abs(float(c_pos[0])) > chosen_x
+        x_nudge = (+0.005 * sgn) if is_arm else (-0.004 * sgn)
+        if is_arm:
+            x_med = float(np.median(pts_l[:, 0] * sgn))
+            for bv in bverts:
+                if v_a[bv, 0] * sgn < x_med and v_a[bv, 1] < y_top:
+                    v_a[bv, 0] = sgn * (0.35 * (v_a[bv, 0] * sgn) + 0.65 * (x_med + 0.004))
             c_pos = v_a[bverts].mean(axis=0).copy()
-            c_pos[0] += x_nudge
-            if is_arm:
-                # Gently tuck any medial bridge-nub rim vertex flush with the inner bicep cylinder
-                # (zero extra triangles deleted — eliminates the tiny under-bicep thorn in overhead Wave/Jump!)
-                x_med = float(np.median(v_a[bverts, 0] * sgn))
-                for bv in bverts:
-                    if v_a[bv, 0] * sgn < x_med:
-                        v_a[bv, 0] = sgn * (0.35 * (v_a[bv, 0] * sgn) + 0.65 * (x_med + 0.005))
-                c_pos = v_a[bverts].mean(axis=0).copy()
-                c_pos[0] += x_nudge
-            c_nrm = np.array([nrm_x, -0.25, 0.0], dtype=np.float32)
-            c_nrm /= max(float(np.linalg.norm(c_nrm)), 1e-6)
-            for u, w in edges:
-                # Per-edge local UV stays inside the exact skin island of edge (u, w)!
-                e_uv = (0.5 * (uv[u] + uv[w])).astype(np.float32)
-                v_list.append(c_pos[None, :])
-                n_list.append(c_nrm[None, :])
-                uv_list.append(e_uv[None, :])
-                # Guarantee outward winding aligned with `c_nrm` so cap triangles are never backface-culled!
-                fn = np.cross(v_a[w] - v_a[u], c_pos - v_a[u])
-                if float(np.dot(fn, c_nrm)) >= 0.0:
-                    cap_faces.append((u, w, next_v))
-                else:
-                    cap_faces.append((w, u, next_v))
-                next_v += 1
+        c_pos[0] += x_nudge
+        nrm_x = -sgn if is_arm else sgn
+        c_nrm = np.array([nrm_x, -0.25, 0.0], dtype=np.float32)
+        c_nrm /= max(float(np.linalg.norm(c_nrm)), 1e-6)
+        for u, w in loop_edges:
+            e_uv = (0.5 * (uv[u] + uv[w])).astype(np.float32)
+            v_list.append(c_pos[None, :])
+            n_list.append(c_nrm[None, :])
+            uv_list.append(e_uv[None, :])
+            # Half-edge (u -> w) is already opposite to the kept face edge (w -> u), so (u, w, next_v)
+            # preserves exact manifold winding with zero inverted cap faces!
+            cap_faces.append((u, w, next_v))
+            next_v += 1
 
     v_out = np.concatenate(v_list, axis=0)
     n_out = np.concatenate(n_list, axis=0).astype(np.float32)
@@ -540,8 +560,9 @@ def _separate_fused_armpits(
         "armpit_slit": True,
         "y_top_m": round(y_top, 4),
         "x_cut_m": round(chosen_x, 4),
-        "removed_bridge_tris": int(chosen_mask.sum()),
+        "removed_bridge_tris": int(len(rem_f)),
         "cap_tris": len(cap_faces),
+        "capped_loops": len(loops),
     }
 
 

@@ -16,6 +16,7 @@ from bbsplat_gsplat.hybrid_post import (
     add_eyelid_blinks_to_bundle,
     check_mesh_hands,
     find_topological_digits,
+    fit_and_skin_parahuman_fingers,
     retarget_mixamo_clips_to_bundle,
     scale_hybrid_bundle,
 )
@@ -597,3 +598,112 @@ def test_check_mesh_hands_rejects_overcurled_spike_and_skips_unindexed_prims(tmp
     assert res["hands"]["hand_r"]["max_hook_up_dot"] > 0.72
     assert res["hands"]["hand_r"]["passed"] is False
     assert res["hands"]["hand_l"]["passed"] is True
+
+
+def test_fit_and_skin_parahuman_fingers_populates_all_15_finger_bones(tmp_path: Path) -> None:
+    """Verify `fit_and_skin_parahuman_fingers` places all 15 finger joints onto the 5 painted
+    digits, updates their IBMs, and skins every phalanx (`lead_counts > 0`) with weights summing to 1."""
+    # Build a synthetic right hand with 1 medial thumb + 4 fingers along +Z..-Z
+    vh, fh = _make_synthetic_hand_mesh(5)
+    # _make_synthetic_hand_mesh lays 5 digits along X in [-0.045..+0.045], extending along -Y.
+    # Rotate into Parahuman right-hand A-pose: fingers spread along Z, thumb medial (+X)
+    wrist_r = np.array([-0.45, 1.05, 0.0], dtype=np.float64)
+    v_rot = np.stack([vh[:, 2], vh[:, 1], vh[:, 0]], axis=1)
+    ring_n_f = 6
+    verts_per_f = 5 * ring_n_f + 1
+    # Push digit 4 (+Z) medially (+X by +5.5 cm) and slightly shorter so it is clearly the medial thumb
+    th_slice = slice(4 * verts_per_f, 5 * verts_per_f)
+    v_rot[th_slice, 0] += 0.055
+    v_rot[th_slice, 1] *= 0.85
+    V = (v_rot + wrist_r[None, :]).astype(np.float32)
+    F = fh.astype(np.uint32)
+
+    # Skeleton: root(0) -> lowerarm_r(1) -> hand_r(2) -> 5 fingers x 3 phalanges (3..17)
+    nodes: list[dict] = [
+        {"name": "root", "children": [1]},
+        {"name": "lowerarm_r", "translation": [-0.45, 1.25, 0.0], "children": [2]},
+        {"name": "hand_r", "translation": [0.0, -0.20, 0.0], "children": []},
+    ]
+    finger_names = ("thumb", "index", "middle", "ring", "pinky")
+    for fn in finger_names:
+        p_idx = 2
+        for k in (1, 2, 3):
+            ni = len(nodes)
+            nodes[p_idx].setdefault("children", []).append(ni)
+            nodes.append({"name": f"{fn}_0{k}_r", "translation": [0.0, -0.02, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0]})
+            p_idx = ni
+    mesh_ni = len(nodes)
+    nodes.append({"name": "mesh", "mesh": 0, "skin": 0})
+    n_joints = mesh_ni
+
+    # Initially 100% of vertices are weighted to hand_r (joint 2), matching raw Meshy->Parahuman transfer
+    J = np.zeros((len(V), 4), dtype=np.uint8)
+    J[:, 0] = 2
+    W = np.zeros((len(V), 4), dtype=np.uint8)
+    W[:, 0] = 255
+    ibms = np.tile(np.eye(4, dtype=np.float32)[None, :, :], (n_joints, 1, 1))
+
+    buf = bytearray()
+    bvs, accs = [], []
+
+    def push_acc(arr: np.ndarray, ctype: int, atype: str, minmax: bool = False) -> int:
+        while len(buf) % 4:
+            buf.append(0)
+        off = len(buf)
+        raw = np.ascontiguousarray(arr).tobytes()
+        buf.extend(raw)
+        bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        acc: dict = {"bufferView": len(bvs) - 1, "componentType": ctype, "count": len(arr), "type": atype}
+        if minmax:
+            acc["min"] = [float(x) for x in arr.min(axis=0)]
+            acc["max"] = [float(x) for x in arr.max(axis=0)]
+        accs.append(acc)
+        return len(accs) - 1
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, mesh_ni]}],
+        "nodes": nodes,
+        "skins": [{"joints": list(range(n_joints)), "inverseBindMatrices": push_acc(ibms.reshape(-1, 16), 5126, "MAT4")}],
+        "materials": [{"name": "baked_2k_pbr"}],
+        "meshes": [
+            {
+                "primitives": [
+                    {
+                        "attributes": {
+                            "POSITION": push_acc(V, 5126, "VEC3", minmax=True),
+                            "JOINTS_0": push_acc(J, 5121, "VEC4"),
+                            "WEIGHTS_0": push_acc(W, 5121, "VEC4"),
+                        },
+                        "indices": push_acc(F.reshape(-1), 5125, "SCALAR"),
+                        "material": 0,
+                    }
+                ]
+            }
+        ],
+        "accessors": accs,
+        "bufferViews": bvs,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+    in_glb = tmp_path / "unskinned_fingers.glb"
+    out_glb = tmp_path / "skinned_fingers.glb"
+    _write_glb(in_glb, gltf, bytes(buf))
+
+    res = fit_and_skin_parahuman_fingers(in_glb, out_glb)
+    hr = res["hands"]["hand_r"]
+    assert hr["skinned"] is True
+    assert hr["digits"] == 5
+    # Every single one of the 15 finger phalanges + hand_r must own vertices (required for grip-surface L-BFGS!)
+    for fn in finger_names:
+        for k in (1, 2, 3):
+            assert hr["lead_counts"][f"{fn}_0{k}_r"] > 0, f"missing vertices on {fn}_0{k}_r"
+
+    # Verify written weights sum to 255 and updated IBMs invert rest world matrices
+    g_out, b_out = _read_glb(out_glb)
+    w_out = _read_acc(g_out, b_out, g_out["meshes"][0]["primitives"][0]["attributes"]["WEIGHTS_0"])
+    assert np.all(w_out.sum(axis=1) == 255)
+    worlds, _ = _compute_world_matrices(g_out)
+    ibms_out = _read_acc(g_out, b_out, g_out["skins"][0]["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
+    for ji in range(3, n_joints):
+        assert np.allclose(worlds[ji] @ ibms_out[ji], np.eye(4), atol=1e-4)

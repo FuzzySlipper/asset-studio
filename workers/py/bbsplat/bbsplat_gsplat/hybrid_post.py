@@ -1440,6 +1440,25 @@ def retarget_mixamo_clips_to_bundle(
                 samplers.append({"input": t2, "output": q2, "interpolation": "LINEAR"})
                 channels.append({"sampler": s_idx, "target": {"node": eni, "path": "rotation"}})
 
+        # Preserve any solved Studio grip finger rotations into newly retargeted clips
+        finger_prefixes = ("thumb_", "index_", "middle_", "ring_", "pinky_")
+        posed_fingers = [
+            (fn, dst_name2ni[fn])
+            for fn in dst_name2ni
+            if fn.startswith(finger_prefixes)
+            and fn not in p_to_src
+            and np.linalg.norm(np.asarray(nodes[dst_name2ni[fn]].get("rotation", [0, 0, 0, 1]), dtype=np.float64) - np.array([0.0, 0.0, 0.0, 1.0])) > 1e-4
+        ]
+        if posed_fingers:
+            t2f = _append_accessor(gltf, buf, np.array([0.0, dur], dtype=np.float32), 5126, "SCALAR", minmax=True)
+            for _, fni in posed_fingers:
+                q0 = np.asarray(nodes[fni].get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float32)
+                q0 /= max(float(np.linalg.norm(q0)), 1e-8)
+                q2 = _append_accessor(gltf, buf, np.stack([q0, q0], axis=0), 5126, "VEC4")
+                s_idx = len(samplers)
+                samplers.append({"input": t2f, "output": q2, "interpolation": "LINEAR"})
+                channels.append({"sampler": s_idx, "target": {"node": fni, "path": "rotation"}})
+
         gltf.setdefault("animations", []).append({
             "name": clip_name,
             "samplers": samplers,
@@ -1672,13 +1691,50 @@ def check_mesh_hands(
     v_off = 0
     jnames = [gltf["nodes"][ni].get("name", "") for ni in gltf["skins"][0]["joints"]] if gltf.get("skins") else []
     hand_jis = {jnames.index(hn) for hn in ("hand_r", "hand_l") if hn in jnames}
+    # Precompute LBS skinning matrices for rest pose so weapon-gripping hands whose finger
+    # rotations live on the 15 Parahuman finger bones are evaluated in their ACTUAL curled pose!
+    skin_mats: Optional[np.ndarray] = None
+    if gltf.get("skins") and "inverseBindMatrices" in gltf["skins"][0]:
+        skin0 = gltf["skins"][0]
+        ibms = _read_acc(gltf, blob, skin0["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)
+        worlds_rest, _ = _compute_world_matrices(gltf)
+        sm_list = []
+        any_non_id = False
+        for ji, ni in enumerate(skin0["joints"]):
+            M_j = worlds_rest[ni] @ ibms[ji]
+            if np.max(np.abs(M_j - np.eye(4))) > 1e-4:
+                any_non_id = True
+            sm_list.append(M_j)
+        if any_non_id:
+            skin_mats = np.stack(sm_list, axis=0)
+
+    def _eval_lbs_rest(vp_in: np.ndarray, prim_d: dict) -> np.ndarray:
+        if skin_mats is None or "JOINTS_0" not in prim_d["attributes"] or "WEIGHTS_0" not in prim_d["attributes"]:
+            return vp_in
+        jj = _read_acc(gltf, blob, prim_d["attributes"]["JOINTS_0"]).astype(np.int64)
+        ww = _read_acc(gltf, blob, prim_d["attributes"]["WEIGHTS_0"])
+        if ww.dtype == np.uint8:
+            ww = ww.astype(np.float64) / 255.0
+        else:
+            ww = ww.astype(np.float64)
+        wsum = ww.sum(axis=1, keepdims=True)
+        ww = np.where(wsum > 1e-8, ww / np.maximum(wsum, 1e-8), ww)
+        out_v = np.zeros_like(vp_in, dtype=np.float64)
+        for k in range(4):
+            wk = ww[:, k : k + 1]
+            if not np.any(wk > 1e-6):
+                continue
+            M = skin_mats[jj[:, k]]
+            out_v += wk * (np.einsum("nij,nj->ni", M[:, :3, :3], vp_in) + M[:, :3, 3])
+        return out_v
+
     for pi, prim in enumerate(gltf["meshes"][0]["primitives"]):
         if prim.get("mode", 4) != 4 or "indices" not in prim or "POSITION" not in prim.get("attributes", {}):
             continue
         mat_name = gltf.get("materials", [{}])[prim.get("material", 0)].get("name", "").lower()
         if "eyelid" in mat_name:
             continue
-        vp = _read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
+        vp = _eval_lbs_rest(_read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64), prim)
         fp = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int64)
         jp = _read_acc(gltf, blob, prim["attributes"]["JOINTS_0"])[:, 0] if "JOINTS_0" in prim["attributes"] else np.full(len(vp), -1, dtype=np.int32)
         is_weapon = any(k in mat_name for k in ("weapon", "sword", "dagger", "hammer", "axe", "mace", "staff"))
@@ -1734,8 +1790,14 @@ def check_mesh_hands(
         # Check topological wrist/palm/thumb stitching to the main body mesh (>= 95% of distal hand
         # vertices must belong to the same connected component as the forearm/body!).
         if side in jnames:
-            hi_side = jnames.index(side)
-            hw_ids = np.unique(inv[J_all == hi_side])
+            sfx_s = "_r" if side.endswith("_r") else "_l"
+            side_jis_s = {jnames.index(side)}
+            for fn_s in ("thumb", "index", "middle", "ring", "pinky"):
+                for k_s in (1, 2, 3):
+                    bn_s = f"{fn_s}_0{k_s}{sfx_s}"
+                    if bn_s in jnames:
+                        side_jis_s.add(jnames.index(bn_s))
+            hw_ids = np.unique(inv[np.isin(J_all, list(side_jis_s))])
             dist_hw = hw_ids[((Vw[hw_ids] - wp[None, :]) @ u) > 0.03]
         else:
             rel_all = Vw - wp[None, :]
@@ -1889,6 +1951,531 @@ def check_mesh_hands(
     }
 
 
+def fit_and_skin_parahuman_fingers(
+    glb_path: Path,
+    out_glb_path: Optional[Path] = None,
+) -> dict:
+    """Fit the 15 Parahuman finger bones (`thumb_01..pinky_03` on `_r` and `_l`) onto a
+    rigged character's actual painted 5-finger hand geometry using 0D geodesic digit
+    segmentation, update their `inverseBindMatrices`, and smoothly LBS-skin all hand vertices
+    across `(hand, f_01, f_02, f_03)` with zero cross-finger bleed.
+
+    This enables `studio motion grip --rig-glb` to run its full L-BFGS surface contact solver
+    (`surfaceFit: true`) directly against the character's real painted hand mesh.
+    """
+    from .attach_weapon import _world_mats
+
+    def _sm(lo: float, hi: float, x: float) -> float:
+        t = float(np.clip((x - lo) / max(hi - lo, 1e-6), 0.0, 1.0))
+        return t * t * (3.0 - 2.0 * t)
+
+    glb_path = Path(glb_path)
+    out_path = Path(out_glb_path) if out_glb_path is not None else glb_path
+    j, b = _read_glb(glb_path)
+    bb = bytearray(b)
+    W = _world_mats(j)
+    skin = j["skins"][0]
+    jnames = [j["nodes"][ni].get("name", "") for ni in skin["joints"]]
+    nmd = {n.get("name", ""): i for i, n in enumerate(j["nodes"])}
+
+    prim0 = j["meshes"][0]["primitives"][0]
+    V = _read_acc(j, b, prim0["attributes"]["POSITION"]).astype(np.float64)
+    F = _read_acc(j, b, prim0["indices"]).reshape(-1, 3).astype(np.int64)
+    J0 = _read_acc(j, b, prim0["attributes"]["JOINTS_0"]).copy()
+    W0_raw = _read_acc(j, b, prim0["attributes"]["WEIGHTS_0"]).copy()
+    w_is_u8 = W0_raw.dtype == np.uint8
+    W0 = (W0_raw.astype(np.float64) / 255.0) if w_is_u8 else W0_raw.astype(np.float64)
+
+    Vw, Fw, inv = _weld_mesh_positions(V, F, decimals=4)
+    summary: Dict[str, dict] = {}
+    min_four_len = {"index": 0.074, "middle": 0.080, "ring": 0.074, "pinky": 0.060}
+
+    for side, sfx, sgn in (("hand_r", "_r", 1.0), ("hand_l", "_l", -1.0)):
+        if side not in jnames or f"thumb_01{sfx}" not in jnames:
+            continue
+        hand_ji = jnames.index(side)
+        fore_ji = jnames.index(f"lowerarm{sfx}")
+        hp = W[skin["joints"][hand_ji]][:3, 3]
+        fp = W[skin["joints"][fore_ji]][:3, 3]
+        u_fore = hp - fp
+        u_fore /= max(float(np.linalg.norm(u_fore)), 1e-6)
+
+        side_jis = {hand_ji}
+        for fn in ("thumb", "index", "middle", "ring", "pinky"):
+            for k in (1, 2, 3):
+                bn = f"{fn}_0{k}{sfx}"
+                if bn in jnames:
+                    side_jis.add(jnames.index(bn))
+
+        hand_owned_w = np.zeros(len(Vw), dtype=bool)
+        is_side_v = np.isin(J0[:, 0], list(side_jis))
+        hand_owned_w[inv[is_side_v]] = True
+
+        digs, sub_v_ids, dgeo_sub, _ = find_topological_digits(
+            Vw, Fw, hp, u_fore, hand_radius_m=0.34, min_prominence_m=0.018
+        )
+        if len(digs) < 5:
+            summary[side] = {"skinned": False, "digits": len(digs)}
+            continue
+        digs = digs[:5]
+
+        medial_scores = [sgn * float(d["tip_world"][0]) for d in digs]
+        th_i = max(range(5), key=lambda i: medial_scores[i])
+        four_idx = [i for i in range(5) if i != th_i]
+
+        four_tips = np.stack([digs[i]["tip_world"] for i in four_idx], axis=0)
+        u_hand = four_tips.mean(axis=0) - hp
+        u_hand /= max(float(np.linalg.norm(u_hand)), 1e-6)
+        c4 = four_tips - four_tips.mean(axis=0, keepdims=True)
+        c4_perp = c4 - np.outer(c4 @ u_hand, u_hand)
+        _, _, vt = np.linalg.svd(c4_perp, full_matrices=False)
+        u_rad = vt[0]
+        if u_rad[2] < 0.0:
+            u_rad = -u_rad
+        four_idx.sort(key=lambda i: -float(np.dot(digs[i]["tip_world"], u_rad)))
+        labeled = {
+            "thumb": digs[th_i],
+            "index": digs[four_idx[0]],
+            "middle": digs[four_idx[1]],
+            "ring": digs[four_idx[2]],
+            "pinky": digs[four_idx[3]],
+        }
+
+        hw_pts = Vw[hand_owned_w]
+        joint_world_pos: Dict[str, np.ndarray] = {}
+        digit_meta: Dict[str, dict] = {}
+        for fn, d in labeled.items():
+            sv = sub_v_ids[np.asarray(d["sub_verts"], dtype=np.int32)]
+            dg = dgeo_sub[np.asarray(d["sub_verts"], dtype=np.int32)]
+            pts = Vw[sv]
+            tip_pt = d["tip_world"].copy()
+            dg_min = float(dg.min())
+            base_pts = pts[dg <= dg_min + 0.016]
+            base_c = base_pts.mean(axis=0) if len(base_pts) >= 2 else pts[np.argmin(dg)]
+            dir_f = tip_pt - base_c
+            seg_len = float(np.linalg.norm(dir_f))
+            dir_f = (dir_f / seg_len) if seg_len >= 0.02 else u_hand.copy()
+
+            if fn == "thumb":
+                p01 = base_c - 0.010 * dir_f
+                fracs = (0.40, 0.72)
+            else:
+                dir_f = 0.75 * dir_f + 0.25 * u_hand
+                dir_f /= np.linalg.norm(dir_f)
+                full_len = max(seg_len + 0.014, min_four_len[fn])
+                p01_raw = tip_pt - full_len * dir_f
+                rel_all = hw_pts - p01_raw[None, :]
+                s_all = rel_all @ dir_f
+                lat_all = np.linalg.norm(rel_all - np.outer(s_all, dir_f), axis=1)
+                near_kn = hw_pts[(np.abs(s_all) < 0.014) & (lat_all < 0.020)]
+                if len(near_kn) >= 3:
+                    c_kn = near_kn.mean(axis=0)
+                    p01 = c_kn + float((p01_raw - c_kn) @ dir_f) * dir_f
+                else:
+                    p01 = p01_raw
+                fracs = (0.45, 0.75)
+
+            dir_f = tip_pt - p01
+            full_len = float(np.linalg.norm(dir_f))
+            dir_f /= max(full_len, 1e-6)
+
+            def _sample_center(frac: float) -> np.ndarray:
+                target_s = frac * full_len
+                p_est = p01 + target_s * dir_f
+                src_pts = pts if fn == "thumb" else hw_pts
+                rel_p = src_pts - p_est[None, :]
+                sp = rel_p @ dir_f
+                lp = np.linalg.norm(rel_p - np.outer(sp, dir_f), axis=1)
+                band = src_pts[(np.abs(sp) < 0.012) & (lp < 0.016)]
+                if len(band) >= 3:
+                    c = band.mean(axis=0)
+                    return c + (target_s - float((c - p01) @ dir_f)) * dir_f
+                return p_est
+
+            p02 = _sample_center(fracs[0])
+            p03 = _sample_center(fracs[1])
+            joint_world_pos[f"{fn}_01{sfx}"] = p01
+            joint_world_pos[f"{fn}_02{sfx}"] = p02
+            joint_world_pos[f"{fn}_03{sfx}"] = p03
+            digit_meta[fn] = {
+                "sv": set(sv.tolist()),
+                "p01": p01,
+                "p02": p02,
+                "p03": p03,
+                "tip": tip_pt,
+                "dir": dir_f,
+                "s1": float(np.linalg.norm(p02 - p01)),
+                "s2": float(np.linalg.norm(p02 - p01) + np.linalg.norm(p03 - p02)),
+                "len": full_len,
+            }
+
+        for fn in ("thumb", "index", "middle", "ring", "pinky"):
+            parent_name = side
+            for k in (1, 2, 3):
+                bn = f"{fn}_0{k}{sfx}"
+                ni = nmd[bn]
+                pni = nmd[parent_name]
+                W = _world_mats(j)
+                p_loc = np.linalg.inv(W[pni]) @ np.append(joint_world_pos[bn], 1.0)
+                j["nodes"][ni]["translation"] = [float(x) for x in p_loc[:3]]
+                j["nodes"][ni]["rotation"] = [0.0, 0.0, 0.0, 1.0]
+                j["nodes"][ni].pop("matrix", None)
+                parent_name = bn
+
+        W = _world_mats(j)
+        ibm_acc = j["accessors"][skin["inverseBindMatrices"]]
+        ibm_bv = j["bufferViews"][ibm_acc["bufferView"]]
+        ibm_off = ibm_bv.get("byteOffset", 0) + ibm_acc.get("byteOffset", 0)
+        ibms = _read_acc(j, bytes(bb), skin["inverseBindMatrices"]).astype(np.float32).reshape(-1, 4, 4).copy()
+        for fn in ("thumb", "index", "middle", "ring", "pinky"):
+            for k in (1, 2, 3):
+                bn = f"{fn}_0{k}{sfx}"
+                ji = jnames.index(bn)
+                ni = nmd[bn]
+                ibms[ji] = np.linalg.inv(W[ni]).T.astype(np.float32)
+        raw_ibm = np.ascontiguousarray(ibms.reshape(-1, 16), dtype=np.float32).tobytes()
+        bb[ibm_off : ibm_off + len(raw_ibm)] = raw_ibm
+
+        v_to_digit = {wi: fn for fn, dm in digit_meta.items() for wi in dm["sv"]}
+        four_items = [(k, v) for k, v in digit_meta.items() if k != "thumb"]
+        counts = {f"{fn}_0{k}{sfx}": 0 for fn in ("thumb", "index", "middle", "ring", "pinky") for k in (1, 2, 3)}
+        counts[side] = 0
+
+        w_new_j: Dict[int, List[int]] = {}
+        w_new_w: Dict[int, List[float]] = {}
+        for wi in np.where(hand_owned_w)[0].tolist():
+            pt = Vw[wi]
+            fn = v_to_digit.get(wi)
+            if fn is None:
+                best_fn, best_d = None, 0.022
+                for cand_fn, dm in four_items:
+                    rel = pt - dm["p01"]
+                    s = float(np.dot(rel, dm["dir"]))
+                    if -0.008 <= s <= dm["len"] + 0.010:
+                        lat = float(np.linalg.norm(rel - s * dm["dir"]))
+                        if lat < best_d:
+                            best_d = lat
+                            best_fn = cand_fn
+                fn = best_fn
+
+            if fn is None:
+                w_new_j[wi] = [hand_ji, 0, 0, 0]
+                w_new_w[wi] = [1.0, 0.0, 0.0, 0.0]
+                counts[side] += 1
+                continue
+
+            dm = digit_meta[fn]
+            s = float(np.dot(pt - dm["p01"], dm["dir"]))
+            s1, s2 = dm["s1"], dm["s2"]
+            h = 0.008
+            u1 = _sm(-0.010, 0.010, s)
+            u2 = _sm(s1 - h, s1 + h, s)
+            u3 = _sm(s2 - h, s2 + h, s)
+            wh = 1.0 - u1
+            w1 = u1 * (1.0 - u2)
+            w2 = u1 * u2 * (1.0 - u3)
+            w3 = u1 * u2 * u3
+            j1 = jnames.index(f"{fn}_01{sfx}")
+            j2 = jnames.index(f"{fn}_02{sfx}")
+            j3 = jnames.index(f"{fn}_03{sfx}")
+            pairs = sorted([(hand_ji, wh), (j1, w1), (j2, w2), (j3, w3)], key=lambda kv: -kv[1])
+            tot = sum(w for _, w in pairs) or 1.0
+            w_new_j[wi] = [ji for ji, _ in pairs]
+            w_new_w[wi] = [w / tot for _, w in pairs]
+            counts[jnames[pairs[0][0]]] += 1
+
+        for vi in np.where(is_side_v)[0].tolist():
+            wi = int(inv[vi])
+            if wi in w_new_j:
+                J0[vi] = w_new_j[wi]
+                W0[vi] = w_new_w[wi]
+        summary[side] = {"skinned": True, "digits": 5, "lead_counts": counts}
+
+    j_acc = j["accessors"][prim0["attributes"]["JOINTS_0"]]
+    j_bv = j["bufferViews"][j_acc["bufferView"]]
+    j_off = j_bv.get("byteOffset", 0) + j_acc.get("byteOffset", 0)
+    bb[j_off : j_off + len(J0.tobytes())] = np.ascontiguousarray(J0).tobytes()
+
+    w_acc = j["accessors"][prim0["attributes"]["WEIGHTS_0"]]
+    w_bv = j["bufferViews"][w_acc["bufferView"]]
+    w_off = w_bv.get("byteOffset", 0) + w_acc.get("byteOffset", 0)
+    if w_is_u8:
+        q = np.floor(W0 * 255.0 + 0.5).astype(np.int32)
+        diff = 255 - q.sum(axis=1)
+        q[:, 0] += diff
+        W_out = np.clip(q, 0, 255).astype(np.uint8)
+    else:
+        W_out = W0.astype(np.float32)
+    bb[w_off : w_off + len(W_out.tobytes())] = np.ascontiguousarray(W_out).tobytes()
+
+    _write_glb(out_path, j, bytes(bb))
+    return {"glb": str(out_path), "hands": summary}
+
+
+def check_raised_arms_torso_solid(
+    glb_path: Path,
+    *,
+    max_hole_px: int = 8,
+    max_torso_open_edges: int = 4,
+    out_sheet_path: Optional[Path] = None,
+) -> dict:
+    """Adversarial raised-arm & forward-arm torso solidity gate (`#12345`).
+
+    Poses a rigged Parahuman/Mixamo body GLB with BOTH arms raised overhead (+120 deg) and
+    extended forward (+85 deg), renders torso+armpit silhouettes from right-side, left-side,
+    front, and back, and FAILS if:
+      1. Any enclosed background hole (`>= max_hole_px` pixels) shows straight through the torso
+         in any posed view (catches uncapped armpit slits like `npc-466` v1!), OR
+      2. The armpit/lateral-torso zone (`|x| in [0.08, 0.28]`, `y in [1.05, 1.55]`) has
+         `> max_torso_open_edges` open welded boundary edges.
+    """
+    from collections import deque
+    from scipy.spatial.transform import Rotation
+
+    glb_path = Path(glb_path)
+    gltf, blob = _read_glb(glb_path)
+    prim0 = gltf["meshes"][0]["primitives"][0]
+    V = _read_acc(gltf, blob, prim0["attributes"]["POSITION"]).astype(np.float64)
+    F = _read_acc(gltf, blob, prim0["indices"]).reshape(-1, 3).astype(np.int64)
+
+    # 1. Check open welded boundary edges in lateral torso / armpit band
+    Vw, Fw, _ = _weld_mesh_positions(V, F, decimals=3)
+    ec: Dict[Tuple[int, int], int] = {}
+    for a, bi, c in Fw.tolist():
+        if a == bi or bi == c or c == a:
+            continue
+        for e0, e1 in ((a, bi), (bi, c), (c, a)):
+            ek = (e0, e1) if e0 < e1 else (e1, e0)
+            ec[ek] = ec.get(ek, 0) + 1
+    open_e = [ek for ek, cnt in ec.items() if cnt == 1]
+    armpit_open_edges = 0
+    if open_e:
+        mids = np.array([0.5 * (Vw[a] + Vw[bi]) for a, bi in open_e], dtype=np.float64)
+        h_all = float(V[:, 1].max() - V[:, 1].min())
+        y0 = float(V[:, 1].min())
+        # Relative armpit / lateral-torso band: 56%..81% of body height (below hood/neck collar), lateral |x| >= 0.08m
+        in_armpit = (
+            (np.abs(mids[:, 0]) >= 0.08)
+            & (np.abs(mids[:, 0]) <= 0.30)
+            & (mids[:, 1] >= y0 + 0.56 * h_all)
+            & (mids[:, 1] <= y0 + 0.81 * h_all)
+        )
+        armpit_open_edges = int(in_armpit.sum())
+
+    if not gltf.get("skins") or "JOINTS_0" not in prim0["attributes"]:
+        # Unrigged mesh (e.g. raw Meshy 02-meshy/model.glb): check raw watertightness in torso/armpit band
+        passed_raw = armpit_open_edges <= max_torso_open_edges
+        return {
+            "glb": str(glb_path),
+            "rigged": False,
+            "passed": passed_raw,
+            "armpit_open_edges": armpit_open_edges,
+            "max_enclosed_hole_px": 0,
+            "views": {},
+        }
+
+    skin = gltf["skins"][0]
+    joints = skin["joints"]
+    nodes = gltf["nodes"]
+    n_nodes = len(nodes)
+    jnames = [nodes[ni].get("name", "") for ni in joints]
+    nmd = {nd.get("name", ""): i for i, nd in enumerate(nodes)}
+    parent = [-1] * n_nodes
+    for pi, nd in enumerate(nodes):
+        for ch in nd.get("children", []):
+            parent[ch] = pi
+
+    ibms = _read_acc(gltf, blob, skin["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)
+    JJ = _read_acc(gltf, blob, prim0["attributes"]["JOINTS_0"]).astype(np.int64)
+    WW = _read_acc(gltf, blob, prim0["attributes"]["WEIGHTS_0"])
+    WW = (WW.astype(np.float64) / 255.0) if WW.dtype == np.uint8 else WW.astype(np.float64)
+    ws = WW.sum(axis=1, keepdims=True)
+    WW = np.where(ws > 1e-8, WW / np.maximum(ws, 1e-8), WW)
+
+    worlds_rest, _ = _compute_world_matrices(gltf)
+
+    def _pose_with_world_deltas(world_delta_by_name: Dict[str, np.ndarray]) -> np.ndarray:
+        """Apply world-space delta rotations to named shoulder/upperarm bones and return LBS-skinned V."""
+        W_out: List[Optional[np.ndarray]] = [None] * n_nodes
+
+        def _loc(i: int) -> np.ndarray:
+            nd = nodes[i]
+            if "matrix" in nd:
+                return np.array(nd["matrix"], np.float64).reshape(4, 4).T
+            M = np.eye(4, dtype=np.float64)
+            tr = np.asarray(nd.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+            rq = np.asarray(nd.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64)
+            sc = np.asarray(nd.get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
+            M[:3, :3] = Rotation.from_quat(rq).as_matrix() * sc[None, :]
+            M[:3, 3] = tr
+            return M
+
+        def _gw(i: int) -> np.ndarray:
+            if W_out[i] is not None:
+                return W_out[i]
+            M_l = _loc(i)
+            M_w = (_gw(parent[i]) @ M_l) if parent[i] >= 0 else M_l
+            nm = nodes[i].get("name", "")
+            if nm in world_delta_by_name:
+                # Rotate around joint world pivot by world_delta_by_name[nm]
+                Rd = world_delta_by_name[nm]
+                M_rot = M_w.copy()
+                M_rot[:3, :3] = Rd @ M_w[:3, :3]
+                M_w = M_rot
+            W_out[i] = M_w
+            return M_w
+
+        for i in range(n_nodes):
+            _gw(i)
+        M_skin = np.stack([W_out[ni] @ ibms[ji] for ji, ni in enumerate(joints)], axis=0)
+        V_p = np.zeros_like(V)
+        for k in range(4):
+            wk = WW[:, k : k + 1]
+            if not np.any(wk > 1e-6):
+                continue
+            M = M_skin[JJ[:, k]]
+            V_p += wk * (np.einsum("nij,nj->ni", M[:, :3, :3], V) + M[:, :3, 3])
+        return V_p
+
+    # Support both Parahuman (`upperarm_r/l`) and Mixamo (`RightArm/LeftArm`) bone names
+    ua_r = next((n for n in ("upperarm_r", "RightArm", "mixamorig:RightArm") if n in nmd), None)
+    ua_l = next((n for n in ("upperarm_l", "LeftArm", "mixamorig:LeftArm") if n in nmd), None)
+    poses: Dict[str, Dict[str, np.ndarray]] = {"arms_raised": {}, "arms_forward": {}}
+    if ua_r:
+        # Right arm sits along (-X, -Y): rotating around +Z by -120 deg lifts it overhead;
+        # rotating around +X by -85 deg extends it straight forward (+Z) without crossing the belly!
+        poses["arms_raised"][ua_r] = Rotation.from_euler("z", -120.0, degrees=True).as_matrix()
+        poses["arms_forward"][ua_r] = Rotation.from_euler("x", -85.0, degrees=True).as_matrix()
+    if ua_l:
+        poses["arms_raised"][ua_l] = Rotation.from_euler("z", +120.0, degrees=True).as_matrix()
+        poses["arms_forward"][ua_l] = Rotation.from_euler("x", -85.0, degrees=True).as_matrix()
+
+    # Torso bounding center for orthographic close-up silhouette check
+    y_min_v, y_max_v = float(V[:, 1].min()), float(V[:, 1].max())
+    h_v = max(y_max_v - y_min_v, 0.5)
+    y_ctr = y_min_v + 0.72 * h_v
+    half_m = 0.36 * h_v
+    size = 240
+
+    def _raster_sil_and_holes(V_p: np.ndarray, view: str) -> Tuple[np.ndarray, int, np.ndarray]:
+        rel = V_p - np.array([0.0, y_ctr, 0.0])[None, :]
+        if view == "r_side":
+            px, py, pz = rel[:, 2], rel[:, 1], -rel[:, 0]
+        elif view == "l_side":
+            px, py, pz = -rel[:, 2], rel[:, 1], rel[:, 0]
+        elif view == "front":
+            px, py, pz = rel[:, 0], rel[:, 1], rel[:, 2]
+        else:  # back
+            px, py, pz = -rel[:, 0], rel[:, 1], -rel[:, 2]
+
+        sx = (px / (2.0 * half_m) + 0.5) * (size - 1)
+        sy = (0.5 - py / (2.0 * half_m)) * (size - 1)
+        cov = np.zeros((size, size), dtype=bool)
+        zbuf = np.full((size, size), -1e9, dtype=np.float64)
+        img = np.full((size, size, 3), 34, dtype=np.uint8)
+
+        fx, fy = sx[F], sy[F]
+        vis = (fx.max(axis=1) >= 0) & (fx.min(axis=1) < size) & (fy.max(axis=1) >= 0) & (fy.min(axis=1) < size)
+        for ti in np.where(vis)[0]:
+            i0, i1, i2 = F[ti]
+            x0, y0, z0 = sx[i0], sy[i0], pz[i0]
+            x1, y1, z1 = sx[i1], sy[i1], pz[i1]
+            x2, y2, z2 = sx[i2], sy[i2], pz[i2]
+            mnx, mxx = max(0, int(math.floor(min(x0, x1, x2)))), min(size - 1, int(math.ceil(max(x0, x1, x2))))
+            mny, mxy = max(0, int(math.floor(min(y0, y1, y2)))), min(size - 1, int(math.ceil(max(y0, y1, y2))))
+            if mnx > mxx or mny > mxy:
+                continue
+            den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+            if abs(den) < 1e-8:
+                continue
+            xs = np.arange(mnx, mxx + 1)[None, :]
+            ys = np.arange(mny, mxy + 1)[:, None]
+            w0 = ((y1 - y2) * (xs - x2) + (x2 - x1) * (ys - y2)) / den
+            w1 = ((y2 - y0) * (xs - x2) + (x0 - x2) * (ys - y2)) / den
+            w2 = 1.0 - w0 - w1
+            ins = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+            if not ins.any():
+                continue
+            cov[mny : mxy + 1, mnx : mxx + 1] |= ins
+            zz = w0 * z0 + w1 * z1 + w2 * z2
+            sz = zbuf[mny : mxy + 1, mnx : mxx + 1]
+            hit = ins & (zz > sz)
+            if hit.any():
+                sz[hit] = zz[hit]
+                fn = np.cross(V_p[i1] - V_p[i0], V_p[i2] - V_p[i0])
+                fn /= max(float(np.linalg.norm(fn)), 1e-8)
+                sh = int(np.clip(215.0 * (0.45 + 0.55 * abs(float(np.dot(fn, [0.25, 0.35, 0.90])))), 0, 255))
+                img[mny : mxy + 1, mnx : mxx + 1][hit] = sh
+
+        # 4-connected flood fill from image border on ~cov to find strictly enclosed background holes!
+        ext = np.zeros((size, size), dtype=bool)
+        q = deque()
+        for x in range(size):
+            if not cov[0, x]:
+                ext[0, x] = True; q.append((0, x))
+            if not cov[size - 1, x]:
+                ext[size - 1, x] = True; q.append((size - 1, x))
+        for y in range(size):
+            if not cov[y, 0] and not ext[y, 0]:
+                ext[y, 0] = True; q.append((y, 0))
+            if not cov[y, size - 1] and not ext[y, size - 1]:
+                ext[y, size - 1] = True; q.append((y, size - 1))
+        while q:
+            cy_i, cx_i = q.popleft()
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = cy_i + dy, cx_i + dx
+                if 0 <= ny < size and 0 <= nx < size and not ext[ny, nx] and not cov[ny, nx]:
+                    ext[ny, nx] = True
+                    q.append((ny, nx))
+        holes = (~cov) & (~ext)
+        # Only count holes inside the central torso/armpit vertical band (ignore tiny gaps between raised arms/head)
+        y_lo_px = int((0.5 - (y_min_v + 0.86 * h_v - y_ctr) / (2.0 * half_m)) * (size - 1))
+        y_hi_px = int((0.5 - (y_min_v + 0.54 * h_v - y_ctr) / (2.0 * half_m)) * (size - 1))
+        torso_holes = np.zeros_like(holes)
+        torso_holes[max(0, y_lo_px) : min(size, y_hi_px), :] = holes[max(0, y_lo_px) : min(size, y_hi_px), :]
+        hole_px = int(torso_holes.sum())
+        if hole_px > 0:
+            img[torso_holes] = [255, 40, 220]
+        return img, hole_px, torso_holes
+
+    view_reports: Dict[str, int] = {}
+    max_hole = 0
+    panels = []
+    for pname, deltas in poses.items():
+        V_p = _pose_with_world_deltas(deltas)
+        for vw in ("r_side", "l_side", "front", "back"):
+            im, hpx, _ = _raster_sil_and_holes(V_p, vw)
+            key = f"{pname}:{vw}"
+            view_reports[key] = hpx
+            max_hole = max(max_hole, hpx)
+            panels.append((key, im, hpx))
+
+    passed = (max_hole < max_hole_px) and (armpit_open_edges <= max_torso_open_edges)
+
+    if out_sheet_path is not None:
+        from PIL import Image, ImageDraw
+
+        sheet = Image.new("RGB", (size * 4, (size + 24) * 2), (22, 24, 28))
+        draw = ImageDraw.Draw(sheet)
+        for idx_p, (lbl, im_arr, hpx) in enumerate(panels):
+            col_i, row_i = idx_p % 4, idx_p // 4
+            ox, oy = col_i * size, row_i * (size + 24)
+            sheet.paste(Image.fromarray(im_arr), (ox, oy + 24))
+            c = (120, 240, 140) if hpx < max_hole_px else (255, 90, 90)
+            draw.text((ox + 6, oy + 5), f"{lbl}: hole={hpx}px", fill=c)
+        Path(out_sheet_path).parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(out_sheet_path)
+
+    return {
+        "glb": str(glb_path),
+        "rigged": True,
+        "passed": passed,
+        "armpit_open_edges": armpit_open_edges,
+        "max_enclosed_hole_px": max_hole,
+        "views": view_reports,
+    }
+
+
 if __name__ == "__main__":
     import argparse
     import sys
@@ -1899,9 +2486,22 @@ if __name__ == "__main__":
     p_chk.add_argument("glb", type=Path)
     p_chk.add_argument("--max-digits", type=int, default=5)
     p_chk.add_argument("--out-sheet", type=Path, default=None)
+    p_sf = sub.add_parser("skin-fingers", help="Fit & LBS-skin the 15 Parahuman finger bones onto painted 5-finger hands.")
+    p_sf.add_argument("glb", type=Path)
+    p_sf.add_argument("--out", type=Path, default=None)
+    p_tr = sub.add_parser("check-torso", help="Pose arms raised & forward and fail if background shows through torso/armpits.")
+    p_tr.add_argument("glb", type=Path)
+    p_tr.add_argument("--out-sheet", type=Path, default=None)
     args = ap.parse_args()
     if args.cmd == "check-hands":
         res = check_mesh_hands(args.glb, max_digits=args.max_digits, out_sheet_path=args.out_sheet)
+        print(json.dumps(res, indent=2))
+        sys.exit(0 if res["passed"] else 2)
+    if args.cmd == "skin-fingers":
+        res = fit_and_skin_parahuman_fingers(args.glb, out_glb_path=args.out)
+        print(json.dumps(res, indent=2))
+    if args.cmd == "check-torso":
+        res = check_raised_arms_torso_solid(args.glb, out_sheet_path=args.out_sheet)
         print(json.dumps(res, indent=2))
         sys.exit(0 if res["passed"] else 2)
 
