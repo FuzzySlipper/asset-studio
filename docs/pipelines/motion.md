@@ -28,7 +28,28 @@ For an existing set of first-person clips, [retarget and fit in one pass](../mot
 
 For a [timed support-hand release](../motion/fps-authoring.md#release-and-regrip-the-forend) on a locked clip, pass `--support-release FPS_Rifle_Reload,0.35,1.75` to the fitted retarget. The two times bracket the entire opening and closing motion.
 
+### Adding or shaping clips on 125-bone Parahuman characters (splat fighters & NPCs)
+
+Start from real motion (Mixamo library clips such as `library/cast-spell-forward.glb` or `library/bow-draw-and-release.glb`, or an existing Parahuman-125 clip such as another fighter's `Meshy-Run`) and run it through Asset Studio's range-limited motion tools rather than hand-keying bones in Python:
+
+```bash
+studio motion extract <source.glb> [--clip NAME] --out <draft.motion.json> --name <CLIP> --fps 30
+# Shape arm/torso/pelvis tracks in <draft.motion.json> (motion-spec/1):
+# - Drop R.hand.* tracks so approved weapon-grip fingers stay locked on the character.
+# - Add measured pelvis yaw as `body.turn` when extract omits root yaw (e.g. sideways bow draw).
+# - For empty-hand casting with a held melee weapon, hold R.arm.* in a smooth combat-guard curve.
+studio motion validate <spec.motion.json> --strict --json
+studio motion preview  <spec.motion.json> --times 0,0.25,0.5,0.75,0.95 --views front,right --out preview.png --headless
+studio motion bake     <spec.motion.json> --rig mpfb-123 --skeleton-only --reference-rig <character_core.glb> --keep-digits-neutral --strict --out <baked.glb>
+```
+
+- **Known limitation in `studio motion retarget`:** Do not use raw `studio motion retarget --rig mpfb-123` directly on Mixamo `Armature.001` GLBs (fails joint mapping: `Missing 57/57 required mpfb-123 joints` and Z-up hips height mismatch) or Blender-exported Parahuman-125 GLBs (flags `root-pivot-rotation` `[-90, 0, 0]` on `Armature`). Use `studio motion extract` → `validate --strict` → `bake --rig mpfb-123 --skeleton-only --reference-rig` instead; it adapts directly to the character's 125-bone world rest pose and runs `applyTwistAndHelperSolve`.
+- **Merging & checking:** Merge the baked clip into `*_core.glb` via world-space rest-delta mapping (leaving meshes, skins, textures, lids, rest TRS, existing clips, and the animation-free packed body `.glb` untouched), lock the character's approved right-hand weapon-grip fingers, calibrate sole floor planting to `y = 0`, render front+side 5-frame sheets on the skinned character + weapon, and run an unprimed fresh-reader critique before shipping.
+- **Short loops & blinking:** Never put a blink inside a loop shorter than ~4 s. Tile short standing loops such as `combat-idle` (~1.47 s) 4× (~5.87 s) with identical seamless body motion and 1–2 unevenly spaced blinks at a unique time per character.
+
 ## Dev Log
+
+- 2026-12-24: Documented the 125-bone Parahuman character clip route (`extract` → `motion-spec/1` → `validate --strict` → `bake --reference-rig` → unprimed critique), the raw `studio motion retarget` Mixamo `Armature.001` / Z-up `Armature` limitation, and the `>= 4 s` loop blink-rate rule (applied to fighters 457/459/460/466/469/470).
 
 - 2026-12-23: Added wrap and trigger corrections plus a timed support-hand release. On high-detail Drover arms, GNM Bowie pinky wrap improved from 126 to 132 degrees. Flintlock pad target error fell from 9.0 to 1.8 mm on GNM and from 8.4 to 1.8 mm on MPFB2. The 2.1 s rifle clip uses a 0.35 to 1.75 s release window. Inspect the near thumb and the far fingertips separately.
 - 2026-12-23: Auto-Grip and first-person retarget can jointly fit a scaled weapon and the animated hands. On eight high-detail Drover grips across MPFB2 and GNM, estimated worst ready-pose skin overlap was 0.8 mm on the primary hand and 0.9 mm on the rifle support hand. A separate squeeze pose driven by weapon fire tracks cleared the old hip-fire index curl. Fit one weapon family per retarget batch and mount its matching output rig.
