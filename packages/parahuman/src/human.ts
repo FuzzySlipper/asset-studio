@@ -626,6 +626,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     },
     exportGLB(options?: GLBExportOptions) {
       return exportGLB(root, {
+        solvedSlots: options?.solvedSlots,
         animations: options?.animations ?? [api.getHandCurlClip('L'), api.getHandCurlClip('R')],
         onlyVisible: options?.onlyVisible,
         binary: options?.binary,

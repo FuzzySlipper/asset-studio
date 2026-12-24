@@ -26,26 +26,7 @@ import {
 } from '../src/index.js';
 import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node.js';
 
-// Polyfill minimal FileReader for Three.js GLTFExporter in Node
-if (typeof globalThis.FileReader === 'undefined') {
-  class NodeFileReader {
-    result: ArrayBuffer | string | null = null;
-    onloadend: (() => void) | null = null;
-    onload: (() => void) | null = null;
-    onerror: ((err: unknown) => void) | null = null;
-    readAsArrayBuffer(blob: Blob) {
-      blob
-        .arrayBuffer()
-        .then((buf) => {
-          this.result = buf;
-          this.onload?.();
-          this.onloadend?.();
-        })
-        .catch((err) => this.onerror?.(err));
-    }
-  }
-  (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReader;
-}
+import './node-file-reader';
 
 function colMat(x: number, y: number, z: number): number[] {
   return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];

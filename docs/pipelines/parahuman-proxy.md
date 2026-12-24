@@ -39,6 +39,22 @@ For a portrait fit keep `gnm_head.npz` beside `gnm_body.npz` or pass `--gnm-head
 
 The GNM surface keeps its UVs and 31,750 skin vertices. The arms and palms turn into Parahuman's bind pose. The pack embeds the 125-bone hierarchy, eight skin weights per vertex and the solver rules for 16 twist bones and 51 helpers. The established motion profile id is still `parahuman-mpfb-123-v1`. Use `initExternalBodyPackFromFile`, set `frame.basis` to the returned id and `frame.height` to the JSON's `heightM`. Start from the default slider values to retain the fitted shape. The 14-joint VDTM proxy is a separate export for baking and cloth settlement.
 
+### GNM for rusty-parahuman
+
+Run the packer from the repository root. The stock pass uses the installed GNM v4 basis. For a saved fit, keep its identity pack beside its editable recipe. Give the product a separate output directory for compact recipes.
+
+```bash
+pnpm --filter @asset-studio/parahuman pack-gnm
+pnpm --filter @asset-studio/parahuman pack-gnm --recipe=/absolute/path/to/parahuman.json --recipes=/absolute/path/to/product-recipes
+./bin/studio export-parahuman-data /absolute/path/to/product-bundle
+```
+
+The default pack directory is `packages/parahuman-data/packs/gnm`. To stage only the runtime data in an overlay, pass `--packs=/absolute/path/to/overlay/packs` and export that directory's parent with `studio export-parahuman-data --overlay --source <overlay> <destination>`. For a small stock wardrobe use e.g. `--only=shirt:folded,trousers,skirt:long,cloak:coat`. Each run replaces the selected basis's wardrobe. Omit that filter for the full stock catalog.
+
+A fitted identity stores one dressed cut. Packing replays a matching saved NeDO solve in bind space. A warning about a stale cut means the new pattern was used. Settle and save again in Studio for the authored drape. The low version derives from that same cut. The compact recipe names the basis and lists the eligible solved garments. Keep the original Studio recipe and fit for future editing.
+
+The editor's direct GLB export marks skirts, kilts, robes and eligible outerwear for renderer cloth. Library callers select garment names or slots with `human.exportGLB({ solvedSlots: ['skirt', 'coat'], maxWeights: 4 })`. Leave solvedSlots empty to omit cloth metadata. A settled Studio pose and live renderer simulation are independent. The product still enables cloth in the Engine's video options.
+
 ### Body detail and dressed exports
 
 The toolbar indicates whether the garment is the initial sewing pattern or a [saved NeDO settlement](cloth-drape.md#in-parahuman-studio). Settle the outfit again after changing its cut. Both the editor and the CLI reuse the settlement for GLB export.
@@ -96,6 +112,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-23: Added pack-gnm for shared and fitted Rust bases with Studio expression, skin, LOD and garment tables. On the six Wandering fits, the Rust builder produced the standard and first-person rigs. The Scholar’s settled 5,716-triangle skirt became 1,904 triangles at Low. Both direct and runtime GLBs marked 2,784 loose skirt vertices at Medium. These were skinned pose checks. Live Engine cloth is tracked separately in #12382.
 - 2026-12-23: Curved vest armholes, coat lapel returns on both UV sets, apron ties around the waist arc and overlapping shirt hems. Mounted belts fit five slices of the posed cloth, including the apron. On six standing GNM exports, rays more than 1 mm inside a layer went from 559 of 2304 to zero when including the apron. All six MPFB2 reruns also had zero. The test samples three heights and excludes the front buckle. Inspect slack separately, especially on the Smith and Trapper.
 - 2026-12-23: Fresh characters prefer the installed GNM pack. Legacy recipes without a basis still resolve to MPFB2. Preserve explicit basis selections in new presets, seed generation and saved characters. GNM and MPFB2 still share the same rig.
 - 2026-12-23: Re-export the hand curl clips to pick up the new empty-fist pose. Checked High skin on both hands of the six Wandering pairs plus both stock bodies at five settings from 80 to 100 percent curl. No crossings in the sampled distal finger against palm, thumb against fingers or adjacent finger triangle sets. A small hollow remains visible in profile. The hand mesh, weights, expressions and skeleton are unchanged.

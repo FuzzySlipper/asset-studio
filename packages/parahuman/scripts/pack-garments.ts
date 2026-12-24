@@ -22,7 +22,10 @@ import { zlibSync } from 'fflate';
 import type { BufferAttribute, SkinnedMesh } from 'three';
 import { createHuman, DEFAULT_PARAMS, type HumanParams, type HumanQuality } from '../src/index.js';
 import { evaluateMpfbMorph } from '../src/kernel/morph.js';
-import { loadMpfbMesh } from '../src/kernel/pack-reader.js';
+import { heldWeight } from '../src/kernel/solved-garments.js';
+import { reducePart } from '../src/kernel/reduction.js';
+import { compileGnm } from './pack-gnm.js';
+import { applyNedoDrape } from '../src/nedo.js';
 import { initMpfbPacksFromDir } from '../src/node.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +43,7 @@ function findDataRoot(): string {
   throw new Error('Could not locate packages/parahuman-data');
 }
 const dataRoot = findDataRoot();
-const outPath = path.join(dataRoot, 'packs', 'garments.aspack');
+let outPath = path.join(dataRoot, 'packs', 'garments.aspack');
 
 const SKIN_BIND_K = 4;
 
@@ -654,6 +657,7 @@ function rollupMixamoWeights(
   skinWeightAttr: BufferAttribute,
   mpfbToMixamo: Uint8Array,
   nMixamoJoints: number,
+  second?: [BufferAttribute, BufferAttribute],
 ): { joints: Uint8Array; weights: Float32Array } {
   const nv = skinIndexAttr.count;
   const joints = new Uint8Array(nv * 4);
@@ -662,10 +666,10 @@ function rollupMixamoWeights(
 
   for (let v = 0; v < nv; v++) {
     accum.fill(0);
-    for (let k = 0; k < 4; k++) {
-      const w = skinWeightAttr.getComponent(v, k);
+    for (let k = 0; k < (second ? 8 : 4); k++) {
+      const w = k < 4 ? skinWeightAttr.getComponent(v, k) : second![1].getComponent(v, k - 4);
       if (w <= 1e-6) continue;
-      const src = Math.round(skinIndexAttr.getComponent(v, k));
+      const src = Math.round(k < 4 ? skinIndexAttr.getComponent(v, k) : second![0].getComponent(v, k - 4));
       const dst = src >= 0 && src < mpfbToMixamo.length ? mpfbToMixamo[src] : 0;
       if (dst < nMixamoJoints) accum[dst] += w;
     }
@@ -809,15 +813,6 @@ function bindToSkinCage(
   return { srcV, srcW, offset };
 }
 
-function clamp01(v: number): number {
-  return v <= 0 ? 0 : v >= 1 ? 1 : v;
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp01((x - e0) / (e1 - e0));
-  return t * t * (3 - 2 * t);
-}
-
 function writeAspack(outFile: string, meta: unknown, binaryBuffers: Record<string, Uint8Array>): void {
   const chunks: Record<string, { offset: number; length: number }> = {};
   let totalRaw = 0;
@@ -853,17 +848,36 @@ function writeAspack(outFile: string, meta: unknown, binaryBuffers: Record<strin
 
 async function main() {
   await initMpfbPacksFromDir(path.join(dataRoot, 'packs'));
-  const meshPack = loadMpfbMesh();
+  const option = (key: string) => process.argv.find(x => x.startsWith(key + '='))?.slice(key.length + 1);
+  const recipePath = option('--recipe');
+  const recipe = recipePath ? JSON.parse(fs.readFileSync(recipePath, 'utf8')) : undefined;
+  const id = recipe?.params?.['frame.basis'] ?? 'gnm';
+  // A fitted outfit must never replace the stock procedural wardrobe.
+  if (recipe && !id.startsWith('gnm-fit-')) {
+    console.warn('Expected a fitted GNM identity. Use --gnm without --recipe to pack the shared basis.');
+    process.exitCode = 1;
+    return;
+  }
+  const source = recipePath ? path.join(path.dirname(recipePath), id + '.aspack')
+    : path.join(dataRoot, 'packs/bases/gnm.aspack');
+  const gnm = recipePath || process.argv.includes('--gnm')
+    ? await compileGnm(fs.readFileSync(source), recipe?.params ?? {}) : null;
+  if (gnm) {
+    const dir = path.join(option('--packs') ?? path.join(dataRoot, 'packs'), 'gnm');
+    fs.mkdirSync(dir, { recursive: true });
+    outPath = path.join(dir, id + '.garments.aspack');
+  }
+  const only = gnm ? option('--only')?.split(',') : undefined;
   const boneMap = JSON.parse(fs.readFileSync(path.join(dataRoot, 'bone-map.json'), 'utf8')) as BoneMapFile;
   const nMixamo = boneMap.joints.length;
 
   // Canonical neutral reference figure (matches CharacterRecipe::default())
-  const baseParams: HumanParams = {
+  const baseParams: HumanParams = gnm?.base ?? {
     ...DEFAULT_PARAMS,
     'body.gender': 0,
     'body.archetype': 'neutral',
   };
-  const refMorph = evaluateMpfbMorph(baseParams);
+  const refMorph = gnm?.body ?? evaluateMpfbMorph(baseParams);
   const refSkin = refMorph.skinPositions;
   const waistY = refMorph.landmarks.waist ? refMorph.landmarks.waist[1] : refMorph.heightM * 0.58;
   const shoulderY = refMorph.landmarks.shoulderL
@@ -882,12 +896,30 @@ async function main() {
   const metaGarments: Record<string, unknown> = {};
   const buffers: Record<string, Uint8Array> = {};
 
+  // An authored settlement belongs to the whole outfit. Rebuild its cut
+  // once and bind every layer to the same identity, including the low body.
+  const authored = recipePath ? createHuman({ params: baseParams, quality: recipe.quality,
+    clothQuality: recipe.clothQuality, surfaceMode: 'styled', textures: false }) : undefined;
+  if (authored && recipe.nedoDrape && !applyNedoDrape(authored, recipe.nedoDrape)) {
+    console.warn('Saved NeDO cut differs from the recipe. Packing the new sewing pattern.');
+  }
+  const packed = new Set<string>();
+  const solvedSlots: string[] = [];
   for (const spec of GARMENT_SPECS) {
+    if (only && !only.includes(spec.id)) continue;
+    if (authored) {
+      if (!authored.meshes[spec.meshName] || packed.has(spec.meshName)) continue;
+      const preferred = spec.slot === 'top' ? baseParams['outfit.neckline']
+        : spec.garment === 'skirt' && baseParams['outfit.bottom'] === 'long-skirt' ? 'long' : undefined;
+      if (preferred && spec.variant !== preferred &&
+        GARMENT_SPECS.some(s => s.meshName === spec.meshName && s.variant === preferred)) continue;
+      packed.add(spec.meshName);
+    }
     const lodMeta: Record<string, unknown> = {};
     let specHasUvV1 = false;
     for (const quality of ['medium', 'low'] as HumanQuality[]) {
       const params: HumanParams = { ...baseParams, ...spec.params };
-      const human = createHuman({
+      const human = authored ?? createHuman({
         params,
         quality,
         clothQuality: quality,
@@ -904,6 +936,7 @@ async function main() {
         idxAttr: BufferAttribute;
         skinIdxAttr: BufferAttribute;
         skinWAttr: BufferAttribute;
+        second?: [BufferAttribute, BufferAttribute];
         outerCount: number;
       }> = [];
       let nv = 0;
@@ -912,10 +945,14 @@ async function main() {
       for (const mName of meshNames) {
         const sk = human.meshes[mName] as SkinnedMesh | undefined;
         if (!sk) {
-          human.dispose();
+          if (!authored) human.dispose();
           throw new Error(`Expected mesh "${mName}" for garment "${spec.id}" (${quality})`);
         }
-        const geom = sk.geometry;
+        // Retain complete corners (both UV sets and all influences) when
+        // deriving crowd geometry from the already settled high-detail cut.
+        const geom = authored && quality === 'low' && !spec.solidified && sk.geometry.index
+          ? reducePart(sk.geometry, Math.max(32, Math.round(sk.geometry.index.count / 9)))
+          : sk.geometry;
         const posAttr = geom.getAttribute('position') as BufferAttribute;
         const uvAttr = geom.getAttribute('uv') as BufferAttribute;
         const uvV1Attr = geom.getAttribute('uv_v1') as BufferAttribute | undefined;
@@ -923,12 +960,14 @@ async function main() {
         const skinIdxAttr = geom.getAttribute('skinIndex') as BufferAttribute;
         const skinWAttr = geom.getAttribute('skinWeight') as BufferAttribute;
         if (!posAttr || !uvAttr || !idxAttr || !skinIdxAttr || !skinWAttr) {
-          human.dispose();
+          if (!authored) human.dispose();
           throw new Error(`Missing geometry attributes on "${mName}" (${spec.id}/${quality})`);
         }
         if (!uvV1Attr || uvV1Attr.count !== uvAttr.count) allHaveUvV1 = false;
         const outerCount = spec.solidified ? Math.floor(posAttr.count / 2) : posAttr.count;
-        parts.push({ posAttr, uvAttr, uvV1Attr, idxAttr, skinIdxAttr, skinWAttr, outerCount });
+        parts.push({ posAttr, uvAttr, uvV1Attr, idxAttr, skinIdxAttr, skinWAttr, outerCount,
+          second: geom.hasAttribute('JOINTS_1') && geom.hasAttribute('WEIGHTS_1')
+            ? [geom.attributes.JOINTS_1 as BufferAttribute, geom.attributes.WEIGHTS_1 as BufferAttribute] : undefined });
         nv += posAttr.count;
         nIdx += idxAttr.count;
       }
@@ -954,7 +993,7 @@ async function main() {
       let triCursor = 0;
       for (const p of parts) {
         const pCount = p.posAttr.count;
-        const rolled = rollupMixamoWeights(p.skinIdxAttr, p.skinWAttr, mpfbToMixamo, nMixamo);
+        const rolled = rollupMixamoWeights(p.skinIdxAttr, p.skinWAttr, mpfbToMixamo, nMixamo, p.second);
         const remap = new Uint32Array(pCount);
         for (let i = 0; i < pCount; i++) {
           const dst = i < p.outerCount ? outerCursor++ : innerCursor++;
@@ -987,7 +1026,7 @@ async function main() {
       // have full sleeves and thigh-tracking tails) and sleeveless waistcoats
       // (whose shoulder straps move with clavicles/shoulders over inner shirts)
       // keep their rolled-up MPFB->Mixamo weights, matching `tunic` / `jerkin`.
-      if (spec.slot === 'cloak' && spec.garment !== 'coat' && spec.garment !== 'waistcoat') {
+      if (spec.slot === 'cloak' && spec.garment !== 'coat' && spec.garment !== 'waistcoat' && spec.garment !== 'poncho') {
         const torsoAllowed = new Set<number>([
           mixamoId('mixamorig:Hips'),
           mixamoId('mixamorig:Spine'),
@@ -1018,7 +1057,7 @@ async function main() {
       }
 
       // Smooth skin-cage refit binding against canonical reference skin
-      const { srcV, srcW, offset } = bindToSkinCage(posF32, refSkin, meshPack.regions, spec.allowedRegions);
+      const { srcV, srcW, offset } = bindToSkinCage(posF32, refSkin, refMorph.topology.regions, spec.allowedRegions);
 
       // Per-vertex region flags
       const flags = new Uint8Array(nv);
@@ -1059,6 +1098,13 @@ async function main() {
       let pinWeight: Float32Array | null = null;
       let pinJoint: Uint8Array | null = null;
       if (spec.softCapable && spec.softPinMode) {
+        // Use the actual waistband, which can differ from the landmark by
+        // several centimetres on fitted identities.
+        let anchor = waistY;
+        if (spec.softPinMode === 'skirt') {
+          anchor = -Infinity;
+          for (let i = 1; i < posF32.length; i += 3) anchor = Math.max(anchor, posF32[i]);
+        }
         pinWeight = new Float32Array(nv);
         pinJoint = new Uint8Array(nv);
         for (let v = 0; v < nv; v++) {
@@ -1072,28 +1118,7 @@ async function main() {
               armW += w;
             }
           }
-          switch (spec.softPinMode) {
-            case 'cloak':
-              // Pinned tightly across collar and shoulders; free-flowing cape below
-              pinWeight[v] = smoothstep(shoulderY - 0.14, shoulderY - 0.02, y);
-              break;
-            case 'tabard':
-              // Pinned across shoulders & torso down to waist; lower panel flows freely
-              pinWeight[v] = smoothstep(waistY - 0.10, waistY + 0.01, y);
-              break;
-            case 'skirt':
-              // Pinned around the waistband; lower skirt hangs/swings freely
-              pinWeight[v] = smoothstep(waistY - 0.11, waistY - 0.02, y);
-              break;
-            case 'robe':
-            case 'tunic':
-              // Bodice and sleeves remain pinned; lower skirt below waist is free-flowing cloth
-              pinWeight[v] = Math.max(
-                smoothstep(waistY - 0.10, waistY + 0.01, y),
-                smoothstep(0.10, 0.35, armW),
-              );
-              break;
-          }
+          pinWeight[v] = heldWeight(spec.softPinMode, y, anchor, shoulderY, armW);
         }
       }
 
@@ -1130,9 +1155,12 @@ async function main() {
       console.log(
         `  [garment] ${spec.id.padEnd(20)} ${quality.padEnd(6)} verts=${String(nv).padStart(4)} tris=${String(nIdx / 3).padStart(4)} v2=[${uvVMin.toFixed(3)},${uvVMax.toFixed(3)}]${uvV1F32 ? ` v1=[${uvV1Min.toFixed(3)},${uvV1Max.toFixed(3)}]` : ''} soft=${spec.softCapable}`,
       );
-      human.dispose();
+      if (!authored) human.dispose();
     }
 
+    if (authored && spec.softCapable && (spec.slot !== 'top' || spec.garment === 'robe')) {
+      solvedSlots.push(spec.id);
+    }
     metaGarments[spec.id] = {
       id: spec.id,
       garment: spec.garment,
@@ -1149,6 +1177,8 @@ async function main() {
     };
   }
 
+  authored?.dispose();
+  if (gnm) writeAspack(path.join(path.dirname(outPath), id + '.runtime.aspack'), gnm.meta, gnm.chunks);
   writeAspack(
     outPath,
     {
@@ -1158,6 +1188,15 @@ async function main() {
     },
     buffers,
   );
+  // Settlement and expression data are now in the named packs. Keep the
+  // product recipe small and do not overwrite the editable Studio source.
+  const recipes = option('--recipes');
+  if (recipe && recipes) {
+    const { gnmFit, nedoDrape, ...runtime } = recipe;
+    runtime.solvedSlots ??= solvedSlots;
+    fs.mkdirSync(recipes, { recursive: true });
+    fs.writeFileSync(path.join(recipes, id + '.json'), JSON.stringify(runtime, null, 2) + '\n');
+  }
 }
 
 main().catch((err) => {

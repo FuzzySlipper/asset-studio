@@ -1,3 +1,4 @@
+import { markSolvedGarments } from './kernel/solved-garments';
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { reduceDressedMesh } from './kernel/reduction';
 import { withPaint } from './texels/index';
@@ -13,6 +14,8 @@ import {
 } from 'three';
 
 export interface GLBExportOptions {
+  /** Renderer cloth opt-in by garment name or slot. */
+  solvedSlots?: readonly string[];
   animations?: AnimationClip[];
   /** Approximate total triangle target for a dressed GLB, retaining the live authoring mesh. */
   triangleBudget?: number;
@@ -106,8 +109,9 @@ export function quantizeSkinWeightsMax4(geom: BufferGeometry): BufferGeometry {
 export async function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promise<ArrayBuffer> {
   const replacements = options.colorMaps;
   const budget = options.triangleBudget;
-  if (replacements?.size || budget) root = clone(root);
+  if (replacements?.size || budget || options.solvedSlots?.length) root = clone(root);
   if (budget) await reduceDressedMesh(root, budget);
+  if (options.solvedSlots?.length) markSolvedGarments(root, options.solvedSlots);
   if (replacements?.size) {
     root.traverse((obj) => {
       const mesh = obj as Mesh;

@@ -3082,7 +3082,7 @@ export function mountParahumanEditor(
     if (!human) return;
     resetWardrobeSecondaryMotion(mountedWardrobe);
     const triangleBudget = exportBudget();
-    const buf = await human.exportGLB({ colorMaps, triangleBudget });
+    const buf = await human.exportGLB({ solvedSlots: ['skirt', 'kilt', 'robe', 'cloak'], colorMaps, triangleBudget });
     const blob = new Blob([buf], { type: 'model/gltf-binary' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -3379,7 +3379,7 @@ export function mountParahumanEditor(
       await Promise.all([faceReady, waitForDrape()]);
       if (!human) throw new Error('Parahuman not initialized');
       resetWardrobeSecondaryMotion(mountedWardrobe);
-      return human.exportGLB({ triangleBudget: exportBudget() });
+      return human.exportGLB({ solvedSlots: ['skirt', 'kilt', 'robe', 'cloak'], triangleBudget: exportBudget() });
     },
     async exportVdtm() {
       await waitForDrape();

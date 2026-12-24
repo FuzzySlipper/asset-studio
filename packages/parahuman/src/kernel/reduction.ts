@@ -148,7 +148,7 @@ export function planGnmBody(
   console.warn('[parahuman] Keeping the full body because simplification opened the surface.');
 }
 
-function reducePart(g: BufferGeometry, target: number): BufferGeometry {
+export function reducePart(g: BufferGeometry, target: number): BufferGeometry {
   const p = g.attributes.position;
   const idx = g.index ? Uint32Array.from(g.index.array) : Uint32Array.from({ length: p.count }, (_, i) => i);
   if (idx.length <= target * 3) return g;
