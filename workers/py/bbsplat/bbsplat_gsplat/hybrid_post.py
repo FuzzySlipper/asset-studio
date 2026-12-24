@@ -885,40 +885,93 @@ def _measure_eye_box_from_diff(
     meta: dict,
     eye_pt: np.ndarray,
     ipd: float,
-) -> Tuple[float, float, float, float]:
-    """Measure tight eye-opening bounds `(rx, h_top, h_bot, dx_center)` directly from |closed - open|
-    around `eye_pt`, plus a small ~1.2mm tuck under the surrounding skin."""
+    *,
+    is_left: Optional[bool] = None,
+    eye_mid_x: Optional[float] = None,
+) -> Tuple[float, float, float, float, float]:
+    """Measure tight eye-opening bounds `(rx, h_top, h_bot, dx_center, dy_center)` directly from
+    `|closed - open|` around `eye_pt`.
+
+    If `eye_pt` already sits squarely inside the painted eye edit (`diff_at_old >= 38.0`), keeps
+    `dy_center = 0` and tiny `dx_center` (`+-2mm`) so verified eyes never drift upward onto the brow.
+    If `eye_pt` missed the eye (e.g. a legacy detector caught a helmet brow rim: `diff_at_old < 38.0`),
+    automatically snaps to the dark open-eye pupil/iris inside the strong Qwen edit region!
+    """
     cx, cy, half_m, size = meta["cx"], meta["cy"], meta["half_m"], meta["size"]
     inv_span = (size - 1) / (2.0 * half_m)
     px_c = (eye_pt[0] - (cx - half_m)) * inv_span
     py_c = ((cy + half_m) - eye_pt[1]) * inv_span
 
-    rx_s = int(round(0.022 * inv_span))
-    ry_s = int(round(0.014 * inv_span))
-    x0, x1 = max(0, int(round(px_c)) - rx_s), min(size, int(round(px_c)) + rx_s + 1)
-    y0, y1 = max(0, int(round(py_c)) - ry_s), min(size, int(round(py_c)) + ry_s + 1)
+    diff_full = np.linalg.norm(closed_arr - open_arr, axis=2)
+    ipx, ipy = int(round(px_c)), int(round(py_c))
+    patch_d = diff_full[max(0, ipy - 4) : min(size, ipy + 5), max(0, ipx - 4) : min(size, ipx + 5)]
+    diff_at_old = float(patch_d.mean()) if patch_d.size else 0.0
 
-    diff = np.linalg.norm(closed_arr[y0:y1, x0:x1] - open_arr[y0:y1, x0:x1], axis=2)
-    thresh = max(18.0, float(np.percentile(diff, 99.0)) * 0.34)
-    ys_m, xs_m = np.where(diff >= thresh)
-    if len(xs_m) < 20:
-        return (float(np.clip(0.24 * ipd, 0.0138, 0.0158)), 0.0058, 0.0050, 0.0)
+    if diff_at_old < 38.0:
+        # Snap to the darkest open-eye iris/pupil pixels inside the strong |closed - open| edit!
+        rx_s, ry_s = int(round(0.024 * inv_span)), int(round(0.024 * inv_span))
+        x0, x1 = max(0, ipx - rx_s), min(size, ipx + rx_s + 1)
+        y0, y1 = max(0, ipy - ry_s), min(size, ipy + ry_s + 1)
+        if is_left is not None and eye_mid_x is not None:
+            mid_px = int(round((eye_mid_x - (cx - half_m)) * inv_span))
+            margin = int(round(0.008 * inv_span))
+            if is_left:
+                x0 = max(x0, mid_px + margin)
+            else:
+                x1 = min(x1, mid_px - margin)
+        sub_d = diff_full[y0:y1, x0:x1]
+        luma_op = open_arr[y0:y1, x0:x1] @ np.array([0.299, 0.587, 0.114])
+        th = max(28.0, float(np.percentile(sub_d, 98.5)) * 0.45) if sub_d.size else 28.0
+        m_edit = sub_d >= th
+        if m_edit.sum() >= 15:
+            l_th = float(np.percentile(luma_op[m_edit], 40.0))
+            ys_p, xs_p = np.where(m_edit & (luma_op <= l_th))
+            cx_found_px = x0 + float(np.median(xs_p))
+            # Nudge 2.4mm down from dark upper lash line dead-center onto eyeball; never shift upward onto brow!
+            cy_found_px = y0 + float(np.median(ys_p)) + 0.0024 * inv_span
+            dx_c = float(np.clip((cx_found_px - px_c) / inv_span, -0.015, 0.015))
+            dy_c = float(np.clip((py_c - cy_found_px) / inv_span, -0.018, 0.002))
+            cy_found_px = py_c - dy_c * inv_span
+        else:
+            cx_found_px, cy_found_px, dx_c, dy_c = px_c, py_c, 0.0, 0.0
+    else:
+        cx_found_px, cy_found_px, dx_c, dy_c = px_c, py_c, 0.0, 0.0
 
-    wx0 = (x0 + float(np.percentile(xs_m, 1.5)) - px_c) / inv_span
-    wx1 = (x0 + float(np.percentile(xs_m, 98.5)) - px_c) / inv_span
-    wy_top = (py_c - (y0 + float(np.percentile(ys_m, 2.0)))) / inv_span
-    wy_bot = ((y0 + float(np.percentile(ys_m, 98.0))) - py_c) / inv_span
+    # Measure tight eye opening around (cx_found_px, cy_found_px)
+    rx_t, ry_t = int(round(0.020 * inv_span)), int(round(0.012 * inv_span))
+    tx0, tx1 = max(0, int(round(cx_found_px)) - rx_t), min(size, int(round(cx_found_px)) + rx_t + 1)
+    ty0, ty1 = max(0, int(round(cy_found_px)) - ry_t), min(size, int(round(cy_found_px)) + ry_t + 1)
+    if is_left is not None and eye_mid_x is not None:
+        mid_px = int(round((eye_mid_x - (cx - half_m)) * inv_span))
+        margin = int(round(0.006 * inv_span))
+        if is_left:
+            tx0 = max(tx0, mid_px + margin)
+        else:
+            tx1 = min(tx1, mid_px - margin)
 
-    rx_raw = 0.5 * (wx1 - wx0) + 0.0013
-    dx_c = 0.5 * (wx0 + wx1)
-    h_top = wy_top + 0.0009
-    h_bot = wy_bot + 0.0009
+    sub = diff_full[ty0:ty1, tx0:tx1]
+    if sub.size == 0:
+        return (float(np.clip(0.24 * ipd, 0.0138, 0.0160)), 0.0060, 0.0052, dx_c, dy_c)
+    thresh = max(18.0, float(np.percentile(sub, 99.0)) * 0.34)
+    ys_m, xs_m = np.where(sub >= thresh)
+    if len(xs_m) < 15:
+        return (float(np.clip(0.24 * ipd, 0.0138, 0.0160)), 0.0060, 0.0052, dx_c, dy_c)
 
-    rx = float(np.clip(rx_raw, 0.0135, min(0.0158, 0.255 * ipd)))
-    h_top = float(np.clip(h_top, 0.0050, 0.0064))
-    h_bot = float(np.clip(h_bot, 0.0044, 0.0056))
-    dx_c = float(np.clip(dx_c, -0.0020, 0.0020))
-    return rx, h_top, h_bot, dx_c
+    wx0 = (tx0 + float(np.percentile(xs_m, 1.5)) - cx_found_px) / inv_span
+    wx1 = (tx0 + float(np.percentile(xs_m, 98.5)) - cx_found_px) / inv_span
+    wy_top = (cy_found_px - (ty0 + float(np.percentile(ys_m, 2.0)))) / inv_span
+    wy_bot = ((ty0 + float(np.percentile(ys_m, 98.0))) - cy_found_px) / inv_span
+
+    if diff_at_old >= 38.0:
+        dx_c = float(np.clip(0.5 * (wx0 + wx1), -0.0020, 0.0020))
+    rx_raw = 0.5 * (wx1 - wx0) + 0.0014
+    h_top = wy_top + 0.0012
+    h_bot = wy_bot + 0.0014
+
+    rx = float(np.clip(rx_raw, 0.0135, min(0.0172, 0.270 * ipd)))
+    h_top = float(np.clip(h_top, 0.0054, 0.0076))
+    h_bot = float(np.clip(h_bot, 0.0050, 0.0074))
+    return rx, h_top, h_bot, dx_c, dy_c
 
 
 def _project_qwen_eyelid_texture(
@@ -1065,16 +1118,16 @@ def _build_conforming_eyelid_cap(
     for j, v in enumerate(vs):
         for i, u in enumerate(us):
             edge_u = max(0.0, 1.0 - (u * u) ** 4.0)
-            # Smoothly tuck top 20% behind the upper eyelid crease so descent starts cleanly from
-            # inside the crease (no pale horizontal step above the lid at 50%!)
-            vt = float(np.clip(v / 0.20, 0.0, 1.0))
+            # Smoothly tuck top 14% behind the upper eyelid crease so descent starts cleanly from
+            # inside the crease (no pale horizontal step at 50%) while emerging cleanly at 25%!
+            vt = float(np.clip(v / 0.14, 0.0, 1.0))
             edge_v_top = vt * vt * (3.0 - 2.0 * vt)
-            edge_v_bot = 1.0 - 0.20 * float(np.clip((v - 0.90) / 0.10, 0.0, 1.0))
+            edge_v_bot = 1.0 - 0.18 * float(np.clip((v - 0.90) / 0.10, 0.0, 1.0))
             w_in = edge_u * edge_v_top
-            z_env = min(z_sweep_max[j, i], z_idws[j, i] + 0.0068)
+            z_env = min(z_sweep_max[j, i], z_idws[j, i] + 0.0072)
             z_base = z_idws[j, i] * (1.0 - w_in) + z_env * w_in
-            # Perimeter (v=0 or |u|=1) tucks -0.8mm behind face; interior clears z_sweep_max by +2.6mm
-            dz = -0.0008 + 0.0034 * (edge_u * edge_v_top * edge_v_bot)
+            # Perimeter (v=0 or |u|=1) tucks -0.8mm behind face; interior clears z_sweep_max by +3.0mm
+            dz = -0.0008 + 0.0038 * (edge_u * edge_v_top * edge_v_bot)
             pts_shut[j, i] = eye_c + lxs[j, i] * u_eye + lys[j, i] * u_up + (z_base + dz) * u_fwd
             ns = u_fwd + 0.18 * u * u_eye + 0.15 * (1.0 - 2.0 * v) * u_up
             n_smooth[j, i] = ns / max(1e-8, float(np.linalg.norm(ns)))
@@ -1115,7 +1168,7 @@ def _build_conforming_eyelid_cap(
     comp_lz = rel_comp @ u_fwd
     surf_min_open = np.array([_surf_stats(float(x), float(y), rad=0.0035)[2] for x, y in zip(comp_lx, comp_ly)], dtype=np.float64)
     raw_prot = float(np.max(comp_lz - surf_min_open))
-    eff_retreat = max(float(retreat_open_m), 0.0140, raw_prot + 0.0080)
+    eff_retreat = max(float(retreat_open_m), 0.0200, raw_prot + 0.0100)
     V_open = V_comp - eff_retreat * u_fwd[None, :]
     max_prot = float(np.max((comp_lz - eff_retreat) - surf_min_open))
 
@@ -1188,7 +1241,7 @@ def add_eyelid_blinks_to_bundle(
     h_bot_m: float = 0.0054,
     r_ball_m: float = 0.014,
     theta_open_deg: float = -58.0,
-    retreat_open_m: float = 0.0140,
+    retreat_open_m: float = 0.0200,
     s_min: float = 0.08,
     s_x_min: float = 0.15,
     closed_eye_front_png: Optional[Path] = None,
@@ -1270,12 +1323,33 @@ def add_eyelid_blinks_to_bundle(
         face_pres_check = verify_closed_eye_face_preservation(
             open_arr, closed_arr, meta, eye_r0, eye_l0, max_outside_mad=max_outside_face_mad
         )
-        rx_r, ht_r, hb_r, dx_r = _measure_eye_box_from_diff(open_arr, closed_arr, meta, eye_r0, ipd)
-        rx_l, ht_l, hb_l, dx_l = _measure_eye_box_from_diff(open_arr, closed_arr, meta, eye_l0, ipd)
+        mid_x0 = float(0.5 * (eye_r0[0] + eye_l0[0]))
+        rx_r, ht_r, hb_r, dx_r, dy_r = _measure_eye_box_from_diff(
+            open_arr, closed_arr, meta, eye_r0, ipd, is_left=False, eye_mid_x=mid_x0
+        )
+        rx_l, ht_l, hb_l, dx_l, dy_l = _measure_eye_box_from_diff(
+            open_arr, closed_arr, meta, eye_l0, ipd, is_left=True, eye_mid_x=mid_x0
+        )
+        # Keep both eyes level if either side snapped vertically off a helmet rim
+        if abs(dy_r) > 0.001 or abs(dy_l) > 0.001:
+            if abs(dy_r) > 0.001 and abs(dy_l) > 0.001:
+                dy_lvl = 0.5 * (dy_r + dy_l)
+            else:
+                dy_lvl = dy_r if abs(dy_r) > 0.001 else dy_l
+            dy_r = dy_l = dy_lvl
         if rx_m is not None:
             rx_r = rx_l = float(rx_m)
-        eye_r = eye_r0 + dx_r * u_eye
-        eye_l = eye_l0 + dx_l * u_eye
+        eye_r_xy = (float(eye_r0[0] + dx_r), float(eye_r0[1] + dy_r))
+        eye_l_xy = (float(eye_l0[0] + dx_l), float(eye_l0[1] + dy_l))
+        if abs(dx_r) > 0.0025 or abs(dy_r) > 0.0015 or abs(dx_l) > 0.0025 or abs(dy_l) > 0.0015:
+            ref_info = detect_face_eyes_from_glb(core_src, eye_xy_override=(eye_r_xy, eye_l_xy))
+            eye_r = np.asarray(ref_info["eye_r"], dtype=np.float64)
+            eye_l = np.asarray(ref_info["eye_l"], dtype=np.float64)
+            u_eye, u_up, u_fwd = _eye_pair_frame(eye_r, eye_l)
+            ipd = float(np.linalg.norm(eye_l - eye_r))
+        else:
+            eye_r = eye_r0 + dx_r * u_eye + dy_r * u_up
+            eye_l = eye_l0 + dx_l * u_eye + dy_l * u_up
         rx = 0.5 * (rx_r + rx_l)
         lid_png, skin_r, skin_l = _project_qwen_eyelid_texture(
             open_arr,
