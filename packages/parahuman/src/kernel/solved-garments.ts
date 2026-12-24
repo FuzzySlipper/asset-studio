@@ -21,6 +21,7 @@ const modes: Record<string, PinMode> = {
 };
 interface Surface {
   mesh: Mesh;
+  vertices: Vector3[];
   held?: Float32Array;
   outside: Float32Array;
   boots: boolean;
@@ -32,6 +33,41 @@ interface Face {
   lining: boolean;
 }
 
+/** Match rusty-parahuman hold_skirt_under_coat. Only the dressed pair in
+ * this export shares pins. Exposed fabric keeps its own release line. */
+function holdSkirtUnderCoat(surfaces: Surface[]) {
+  const skirt = surfaces.find(s => s.mesh.name === 'garment.skirt');
+  const coat = surfaces.find(s => s.mesh.name === 'garment.coat');
+  if (!skirt?.held || !coat?.held) return;
+  const reach = .060;
+  const band = (y: number) => Math.floor(y / reach);
+  const rows = new Map<number, number[]>();
+  const inner = skirt.vertices, outer = coat.vertices;
+  // Include the loose hem in the search so a more distant held vertex
+  // cannot override a nearer flexible one.
+  for (const [i, point] of outer.entries()) {
+    const key = band(point.y);
+    const row = rows.get(key);
+    if (row) row.push(i);
+    else rows.set(key, [i]);
+  }
+  for (const [i, point] of inner.entries()) {
+    if (skirt.held[i] >= 1) continue;
+    const y = band(point.y);
+    let nearest = reach * reach, pin = 0;
+    for (let k = y - 1; k <= y + 1; k++) {
+      for (const j of rows.get(k) ?? []) {
+        const d = point.distanceToSquared(outer[j]);
+        if (d < nearest) {
+          nearest = d;
+          pin = coat.held[j];
+        }
+      }
+    }
+    skirt.held[i] = Math.max(skirt.held[i], pin);
+  }
+}
+
 // Match rusty-parahuman outside.rs. Cast from held triangle centres through
 // a 3 cm grid. Hidden skin and the lining of a boot must not snag loose hems.
 function outsideOf(surfaces: Surface[]) {
@@ -41,9 +77,7 @@ function outsideOf(surfaces: Surface[]) {
   const key = (x: number, y: number, z: number) => (x * 4096 + y) * 4096 + z;
   for (const surface of surfaces) {
     const m = surface.mesh, g = m.geometry;
-    const bind = (m as SkinnedMesh).isSkinnedMesh ? (m as SkinnedMesh).bindMatrix : m.matrixWorld;
-    const vertices = Array.from({ length: g.attributes.position.count }, (_, i) =>
-      new Vector3().fromBufferAttribute(g.attributes.position, i).applyMatrix4(bind));
+    const vertices = surface.vertices;
     const count = g.index?.count ?? vertices.length;
     for (let i = 0; i + 2 < count; i += 3) {
       const ids = [i, i + 1, i + 2].map(j => g.index?.getX(j) ?? j);
@@ -103,6 +137,7 @@ export function markSolvedGarments(root: Object3D, slots: readonly string[]) {
   body.geometry.computeBoundingBox();
   const box = body.geometry.boundingBox!;
   const height = box.max.y - box.min.y;
+  if (!meshes.some(m => modes[m.name.split('.')[1]])) return;
   const belt = meshes.find(m => m.name === 'garment.belt');
   belt?.geometry.computeBoundingBox();
   const waist = belt?.geometry.boundingBox?.getCenter(new Vector3()).y ?? box.min.y + height * .59;
@@ -111,7 +146,10 @@ export function markSolvedGarments(root: Object3D, slots: readonly string[]) {
     const geom = mesh.geometry;
     const {position, skinIndex, skinWeight} = geom.attributes;
     const kind = mesh.name.split('.')[1], mode = modes[kind];
-    const surface: Surface = { mesh, outside: new Float32Array(position.count), boots: kind === 'boots' };
+    const bind = (mesh as SkinnedMesh).isSkinnedMesh ? (mesh as SkinnedMesh).bindMatrix : mesh.matrixWorld;
+    const vertices = Array.from({ length: geom.attributes.position.count }, (_, i) =>
+      new Vector3().fromBufferAttribute(geom.attributes.position, i).applyMatrix4(bind));
+    const surface: Surface = { mesh, vertices, outside: new Float32Array(position.count), boots: kind === 'boots' };
     surfaces.push(surface);
     const slot = ['tunic','robe'].includes(kind) ? 'top' : ['skirt','kilt','loincloth'].includes(kind) ? 'bottom' : 'cloak';
     if (!mode || !slots.some(s => s === slot || s === kind || s === slot + ':' + kind)) continue;
@@ -128,6 +166,8 @@ export function markSolvedGarments(root: Object3D, slots: readonly string[]) {
   }
   if (!surfaces.some(s => s.held)) return;
   outsideOf(surfaces);
+  // The coat limits motion, without replacing the exposed contact surface.
+  holdSkirtUnderCoat(surfaces);
   for (const { mesh, held, outside } of surfaces) {
     mesh.geometry = mesh.geometry.clone();
     mesh.geometry.setAttribute('_OUTSIDE', new BufferAttribute(outside,1));

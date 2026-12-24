@@ -47,3 +47,23 @@ it('writes the Engine scalar attributes without changing the live geometry', asy
   expect(body.geometry.hasAttribute('_OUTSIDE')).toBe(false);
   expect(skirt.geometry.hasAttribute('_HELD')).toBe(false);
 });
+
+it('keeps a skirt pinned under a solved coat without changing the exposed hem or other outfits', () => {
+  const build = (slots: string[], offset: number) => {
+    const root = new Group(), skirt = sheet('garment.skirt', 0), coat = sheet('garment.coat', offset);
+    root.add(sheet('body.skin', -.01), skirt, coat);
+    // The top of the skirt is at 78 cm. Its left corner is covered, the
+    // right one lies under the opening and the bottom is fully loose.
+    skirt.geometry.attributes.position.setY(3, .66);
+    skirt.geometry.attributes.position.setY(1, .66);
+    skirt.geometry.attributes.position.setY(2, .78);
+    coat.geometry.attributes.position.setY(3, .68);
+    markSolvedGarments(root, slots);
+    return [...skirt.geometry.attributes._HELD.array];
+  };
+  const alone = build(['skirt'], .02);
+  const both = build(['skirt', 'coat'], .02);
+  expect(both[3]).toBeGreaterThan(alone[3]);
+  expect(both.slice(0, 3)).toEqual(alone.slice(0, 3));
+  expect(build(['skirt', 'coat'], .07)).toEqual(alone);
+});

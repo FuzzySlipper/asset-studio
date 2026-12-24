@@ -53,7 +53,7 @@ The default pack directory is `packages/parahuman-data/packs/gnm`. To stage only
 
 A fitted identity stores one dressed cut. Packing replays a matching saved NeDO solve in bind space. A warning about a stale cut means the new pattern was used. Settle and save again in Studio for the authored drape. The low version derives from that same cut. The compact recipe names the basis and lists the eligible solved garments. Keep the original Studio recipe and fit for future editing.
 
-The editor's direct GLB export marks skirts, kilts, robes and eligible outerwear for renderer cloth. Library callers select garment names or slots with `human.exportGLB({ solvedSlots: ['skirt', 'coat'], maxWeights: 4 })`. Leave solvedSlots empty to omit cloth metadata. A settled Studio pose and live renderer simulation are independent. The product still enables cloth in the Engine's video options.
+The editor's direct GLB export marks skirts, kilts, robes and eligible outerwear for renderer cloth. Library callers select garment names or slots with `human.exportGLB({ solvedSlots: ['skirt', 'coat'], maxWeights: 4 })`. Leave solvedSlots empty to omit cloth metadata. When both the skirt and coat are solved, the skirt takes at least the hold of the nearest coat vertex within 60 mm. The exporter applies this after fitting the outfit so a standalone skirt stays free. A settled Studio pose and live renderer simulation are independent. The product still enables cloth in the Engine's video options.
 
 ### Body detail and dressed exports
 
@@ -112,6 +112,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-23: For a solved skirt under a solved coat, inherit the nearest coat hold within 60 mm in the final export. Keep the original contact surface. The direct GNM Scholar changed 444 skirt hold weights, 417 by more than 0.01. All other binary buffers were unchanged. The reference experiment comes from Engine #12382.
 - 2026-12-23: Added pack-gnm for shared and fitted Rust bases with Studio expression, skin, LOD and garment tables. On the six Wandering fits, the Rust builder produced the standard and first-person rigs. The Scholar’s settled 5,716-triangle skirt became 1,904 triangles at Low. Both direct and runtime GLBs marked 2,784 loose skirt vertices at Medium. These were skinned pose checks. Live Engine cloth is tracked separately in #12382.
 - 2026-12-23: Curved vest armholes, coat lapel returns on both UV sets, apron ties around the waist arc and overlapping shirt hems. Mounted belts fit five slices of the posed cloth, including the apron. On six standing GNM exports, rays more than 1 mm inside a layer went from 559 of 2304 to zero when including the apron. All six MPFB2 reruns also had zero. The test samples three heights and excludes the front buckle. Inspect slack separately, especially on the Smith and Trapper.
 - 2026-12-23: Fresh characters prefer the installed GNM pack. Legacy recipes without a basis still resolve to MPFB2. Preserve explicit basis selections in new presets, seed generation and saved characters. GNM and MPFB2 still share the same rig.
