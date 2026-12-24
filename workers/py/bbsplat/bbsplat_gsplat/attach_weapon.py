@@ -326,19 +326,20 @@ def _curl_native_hand_into_fist(
         w_four = (1.0 - w_thumb) * (1.0 - near_saddle * sm(0.025, 0.055, s_med))
 
         # 1. Four-finger MCP bend (tight anatomical grip around handle, smooth 3.4 cm hinge)
-        ang1 = np.radians(80.0) * sm(a_mcp - 0.017, a_mcp + 0.017, a) * w_four
+        ang1 = np.radians(76.0) * sm(a_mcp - 0.017, a_mcp + 0.017, a) * w_four
         vh = p_mcp[None, :] + _rodrigues_batch(vh - p_mcp[None, :], curl_axis, ang1)
         nh = _rodrigues_batch(nh, curl_axis, ang1)
 
-        # 2. Four-finger PIP bend around rotated mid-finger hinge
-        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(80.0)]))[0]
-        ang2 = np.radians(86.0) * sm(a_pip - 0.015, a_pip + 0.015, a) * w_four
+        # 2. Four-finger PIP bend around rotated mid-finger hinge (calibrated to ~170° total curl
+        #    so slender fingers tuck flat against the palm instead of over-curling upward into a spike!)
+        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(76.0)]))[0]
+        ang2 = np.radians(72.0) * sm(a_pip - 0.015, a_pip + 0.015, a) * w_four
         vh = p_pip_rot[None, :] + _rodrigues_batch(vh - p_pip_rot[None, :], curl_axis, ang2)
         nh = _rodrigues_batch(nh, curl_axis, ang2)
 
-        # 3. Four-finger DIP tip tuck cleanly back toward palm heel
-        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(166.0)]))[0]
-        ang3 = np.radians(46.0) * sm(a_dip - 0.012, a_dip + 0.014, a) * w_four
+        # 3. Four-finger DIP gentle tip tuck against palm/handle underside (never loops past 180°!)
+        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(148.0)]))[0]
+        ang3 = np.radians(22.0) * sm(a_dip - 0.012, a_dip + 0.014, a) * w_four
         vh = p_dip_rot[None, :] + _rodrigues_batch(vh - p_dip_rot[None, :], curl_axis, ang3)
         nh = _rodrigues_batch(nh, curl_axis, ang3)
 

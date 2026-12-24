@@ -375,3 +375,225 @@ def test_find_topological_digits_distinguishes_5_vs_6_fingers() -> None:
     v6, f6 = _make_synthetic_hand_mesh(6)
     d6, _, _, _ = find_topological_digits(v6, f6, np.array([0.0, 0.0, 0.0]), np.array([0.0, -1.0, 0.0]), min_prominence_m=0.022)
     assert len(d6) == 6
+
+
+def _write_hand_gate_test_glb(
+    out_path: Path,
+    *,
+    detach_right_hand: bool = False,
+    add_weapon_and_hook_spike: bool = False,
+    add_unindexed_points_prim: bool = False,
+) -> Path:
+    """Build a minimal rigged GLB with a torso + two 5-finger hands for `check_mesh_hands` tests."""
+    # Closed torso + arms prism (> hand vertex count so it is the dominant body connected component)
+    verts_list: list[np.ndarray] = []
+    faces_list: list[np.ndarray] = []
+    joints_list: list[np.ndarray] = []
+
+    def add_part(v: np.ndarray, f: np.ndarray, j: int) -> int:
+        off = sum(len(x) for x in verts_list)
+        verts_list.append(v.astype(np.float32))
+        faces_list.append((f + off).astype(np.uint32))
+        jj = np.zeros((len(v), 4), dtype=np.uint8)
+        jj[:, 0] = j
+        joints_list.append(jj)
+        return off
+
+    # Build a dense closed torso grid (14x14 tube + caps) centered at (0, 1.15, 0)
+    ring_n, h_n = 16, 14
+    th = np.linspace(0.0, 2.0 * np.pi, ring_n, endpoint=False)
+    ys = np.linspace(0.7, 1.5, h_n)
+    tv = []
+    for y in ys:
+        for a in th:
+            tv.append([0.16 * np.cos(a), y, 0.10 * np.sin(a)])
+    tv.append([0.0, ys[0], 0.0])
+    tv.append([0.0, ys[-1], 0.0])
+    tf = []
+    for ri in range(h_n - 1):
+        for k in range(ring_n):
+            kn = (k + 1) % ring_n
+            a0, b0 = ri * ring_n, (ri + 1) * ring_n
+            tf.append([a0 + k, a0 + kn, b0 + k])
+            tf.append([a0 + kn, b0 + kn, b0 + k])
+    c_bot, c_top = h_n * ring_n, h_n * ring_n + 1
+    for k in range(ring_n):
+        kn = (k + 1) % ring_n
+        tf.append([c_bot, kn, k])
+        top0 = (h_n - 1) * ring_n
+        tf.append([c_top, top0 + k, top0 + kn])
+    torso_off = add_part(np.asarray(tv), np.asarray(tf), 0)
+
+    # Helper to build a closed 5-finger hand (watertight wrist cap so exposed_open_edges == 0)
+    def make_closed_hand(wrist_xyz: np.ndarray, hook_finger: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        vh, fh = _make_synthetic_hand_mesh(5)
+        # Close each finger's wrist ring (ring 0) onto a local wrist hub so the hand is watertight
+        vl = vh.tolist()
+        fl = fh.tolist()
+        hub = len(vl)
+        vl.append([0.0, 0.005, 0.0])
+        ring_n_f = 6
+        verts_per_finger = 5 * ring_n_f + 1
+        for di in range(5):
+            r0 = di * verts_per_finger
+            for k in range(ring_n_f):
+                fl.append([hub, r0 + (k + 1) % ring_n_f, r0 + k])
+        va = np.asarray(vl, dtype=np.float64)
+        if hook_finger:
+            # Bend finger 0's distal half sharply upward (+Y) and backward (-u) while staying
+            # distal to the wrist (al ~ 6..10 cm, matching a real over-curled index fingertip)
+            f0_start = 0
+            ring_targets = [
+                (-0.045, -0.115, 0.022),
+                (-0.035, -0.095, 0.038),
+                (-0.025, -0.072, 0.040),
+            ]
+            for idx_r, (dx, dy, dz) in enumerate(ring_targets, start=2):
+                for k in range(ring_n_f):
+                    vi = f0_start + idx_r * ring_n_f + k
+                    va[vi, 0] += dx
+                    va[vi, 1] = dy
+                    va[vi, 2] += dz
+            tip_i = f0_start + 5 * ring_n_f
+            va[tip_i, 0] += -0.018
+            va[tip_i, 1] = -0.056
+            va[tip_i, 2] = 0.040
+        return va + wrist_xyz[None, :], np.asarray(fl, dtype=np.int64)
+
+    wrist_r = np.array([-0.45, 1.05, 0.0])
+    wrist_l = np.array([0.45, 1.05, 0.0])
+
+    vr, fr = make_closed_hand(wrist_r, hook_finger=add_weapon_and_hook_spike)
+    r_off = add_part(vr, fr, 2)
+    vl, fl = make_closed_hand(wrist_l, hook_finger=False)
+    l_off = add_part(vl, fl, 4)
+
+    # Topologically stitch hands to torso via a closed 2-triangle bridge unless detached
+    if not detach_right_hand:
+        faces_list.append(np.array([[torso_off, torso_off + 1, r_off]], dtype=np.uint32))
+    faces_list.append(np.array([[torso_off + 2, torso_off + 3, l_off]], dtype=np.uint32))
+
+    V = np.vstack(verts_list).astype(np.float32)
+    F = np.vstack(faces_list).astype(np.uint32)
+    J = np.vstack(joints_list).astype(np.uint8)
+    W = np.zeros((len(V), 4), dtype=np.uint8)
+    W[:, 0] = 255
+
+    # Build GLB buffer views & accessors
+    buf = bytearray()
+    bvs = []
+    accs = []
+
+    def push_acc(arr: np.ndarray, comp_type: int, acc_type: str, with_minmax: bool = False) -> int:
+        while len(buf) % 4:
+            buf.append(0)
+        off = len(buf)
+        raw = arr.tobytes()
+        buf.extend(raw)
+        bv_i = len(bvs)
+        bvs.append({"buffer": 0, "byteOffset": off, "byteLength": len(raw)})
+        acc: dict = {"bufferView": bv_i, "componentType": comp_type, "count": len(arr), "type": acc_type}
+        if with_minmax:
+            acc["min"] = [float(x) for x in arr.min(axis=0)]
+            acc["max"] = [float(x) for x in arr.max(axis=0)]
+        accs.append(acc)
+        return len(accs) - 1
+
+    pos_a = push_acc(V, 5126, "VEC3", with_minmax=True)
+    j_a = push_acc(J, 5121, "VEC4")
+    w_a = push_acc(W, 5121, "VEC4")
+    idx_a = push_acc(F.reshape(-1), 5125, "SCALAR")
+
+    prims: list[dict] = [
+        {"attributes": {"POSITION": pos_a, "JOINTS_0": j_a, "WEIGHTS_0": w_a}, "indices": idx_a, "material": 0}
+    ]
+    mats = [{"name": "baked_2k_pbr"}]
+
+    if add_weapon_and_hook_spike:
+        # Add a rigid weapon handle cylinder seated in the right palm
+        w_pts = []
+        w_f = []
+        for zi in np.linspace(-0.08, 0.08, 6):
+            for a in np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False):
+                w_pts.append([wrist_r[0] + 0.012 * np.cos(a), wrist_r[1] - 0.045 + 0.012 * np.sin(a), wrist_r[2] + zi])
+        w_arr = np.asarray(w_pts, dtype=np.float32)
+        for ri in range(5):
+            for k in range(8):
+                kn = (k + 1) % 8
+                w_f.append([ri * 8 + k, ri * 8 + kn, (ri + 1) * 8 + k])
+        wf_arr = np.asarray(w_f, dtype=np.uint32)
+        wj = np.zeros((len(w_arr), 4), dtype=np.uint8)
+        wj[:, 0] = 2
+        ww = np.zeros((len(w_arr), 4), dtype=np.uint8)
+        ww[:, 0] = 255
+        mats.append({"name": "weapon_steel"})
+        prims.append(
+            {
+                "attributes": {
+                    "POSITION": push_acc(w_arr, 5126, "VEC3", with_minmax=True),
+                    "JOINTS_0": push_acc(wj, 5121, "VEC4"),
+                    "WEIGHTS_0": push_acc(ww, 5121, "VEC4"),
+                },
+                "indices": push_acc(wf_arr.reshape(-1), 5125, "SCALAR"),
+                "material": len(mats) - 1,
+            }
+        )
+
+    if add_unindexed_points_prim:
+        # Mimic a packed splat POINTS primitive with no indices
+        p_arr = np.array([[0.0, 1.0, 0.0], [0.01, 1.0, 0.0]], dtype=np.float32)
+        prims.append({"attributes": {"POSITION": push_acc(p_arr, 5126, "VEC3", with_minmax=True)}, "mode": 0, "material": 0})
+
+    # 5-joint skeleton: root (0), lowerarm_r (1), hand_r (2), lowerarm_l (3), hand_l (4)
+    nodes = [
+        {"name": "root", "children": [1, 3]},
+        {"name": "lowerarm_r", "translation": [-0.30, 1.18, 0.0], "children": [2]},
+        {"name": "hand_r", "translation": [-0.15, -0.13, 0.0]},
+        {"name": "lowerarm_l", "translation": [0.30, 1.18, 0.0], "children": [4]},
+        {"name": "hand_l", "translation": [0.15, -0.13, 0.0]},
+        {"name": "mesh", "mesh": 0, "skin": 0},
+    ]
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 5]}],
+        "nodes": nodes,
+        "skins": [{"joints": [0, 1, 2, 3, 4]}],
+        "materials": mats,
+        "meshes": [{"primitives": prims}],
+        "accessors": accs,
+        "bufferViews": bvs,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+    _write_glb(out_path, gltf, bytes(buf))
+    return out_path
+
+
+def test_check_mesh_hands_rejects_detached_hand_component(tmp_path: Path) -> None:
+    good_glb = _write_hand_gate_test_glb(tmp_path / "good.glb", detach_right_hand=False)
+    res_good = check_mesh_hands(good_glb)
+    assert res_good["passed"] is True
+    assert res_good["hands"]["hand_r"]["body_connected_frac"] == 1.0
+    assert res_good["hands"]["hand_l"]["body_connected_frac"] == 1.0
+
+    bad_glb = _write_hand_gate_test_glb(tmp_path / "detached.glb", detach_right_hand=True)
+    res_bad = check_mesh_hands(bad_glb)
+    assert res_bad["passed"] is False
+    assert res_bad["hands"]["hand_r"]["passed"] is False
+    assert res_bad["hands"]["hand_r"]["body_connected_frac"] == 0.0
+    assert res_bad["hands"]["hand_l"]["passed"] is True
+
+
+def test_check_mesh_hands_rejects_overcurled_spike_and_skips_unindexed_prims(tmp_path: Path) -> None:
+    spike_glb = _write_hand_gate_test_glb(
+        tmp_path / "spike.glb",
+        detach_right_hand=False,
+        add_weapon_and_hook_spike=True,
+        add_unindexed_points_prim=True,
+    )
+    res = check_mesh_hands(spike_glb)
+    assert res["passed"] is False
+    assert res["hands"]["hand_r"]["overcurl_spike"] is True
+    assert res["hands"]["hand_r"]["max_hook_up_dot"] > 0.72
+    assert res["hands"]["hand_r"]["passed"] is False
+    assert res["hands"]["hand_l"]["passed"] is True

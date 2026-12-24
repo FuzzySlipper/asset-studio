@@ -1546,6 +1546,8 @@ def find_topological_digits(
         return x
 
     branches: List[dict] = []
+    top_v = int(v_ord[0]) if len(v_ord) > 0 else -1
+    top_sub_verts: Optional[List[int]] = None
     for v in v_ord.tolist():
         active[v] = True
         act_roots = set()
@@ -1561,6 +1563,8 @@ def find_topological_digits(
         for loser in roots_sorted[1:]:
             prom = float(dgeo[peak_v[loser]] - dgeo[v])
             if prom >= min_prominence_m and al_s[peak_v[loser]] > 0.03:
+                if top_sub_verts is None and peak_v[winner] == top_v:
+                    top_sub_verts = list(comp_members[winner])
                 branches.append({
                     "tip_sub": int(peak_v[loser]),
                     "tip_world": Vs[peak_v[loser]].copy(),
@@ -1575,8 +1579,9 @@ def find_topological_digits(
             parent[loser] = winner
 
     if len(v_ord) > 0:
-        top_v = int(v_ord[0])
         if al_s[top_v] > 0.03:
+            if top_sub_verts is None:
+                top_sub_verts = list(comp_members.get(find(top_v), []))
             branches.append({
                 "tip_sub": top_v,
                 "tip_world": Vs[top_v].copy(),
@@ -1584,7 +1589,7 @@ def find_topological_digits(
                 "dgeo_cm": round(float(dgeo[top_v] * 100.0), 1),
                 "saddle_cm": 0.0,
                 "prom_cm": round(float(dgeo[top_v] * 100.0), 1),
-                "sub_verts": [],
+                "sub_verts": top_sub_verts,
             })
 
     branches.sort(key=lambda d: -d["prom_cm"])
@@ -1660,22 +1665,25 @@ def check_mesh_hands(
     """
     glb_path = Path(glb_path)
     gltf, blob = _read_glb(glb_path)
-    v_parts, f_parts = [], []
+    # Track primary joint index per vertex (when rigged) so we can verify topological forearm->hand/thumb
+    # stitching (a pasted/detached hand or thumb not joined to the body/palm fails immediately!).
+    v_parts, f_parts, j_parts = [], [], []
     wpn_v_parts = []
     v_off = 0
-    # Detect weapon primitives reliably (either by material name OR rigid single-hand attachment > 28cm!)
     jnames = [gltf["nodes"][ni].get("name", "") for ni in gltf["skins"][0]["joints"]] if gltf.get("skins") else []
     hand_jis = {jnames.index(hn) for hn in ("hand_r", "hand_l") if hn in jnames}
     for pi, prim in enumerate(gltf["meshes"][0]["primitives"]):
+        if prim.get("mode", 4) != 4 or "indices" not in prim or "POSITION" not in prim.get("attributes", {}):
+            continue
         mat_name = gltf.get("materials", [{}])[prim.get("material", 0)].get("name", "").lower()
         if "eyelid" in mat_name:
             continue
         vp = _read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
         fp = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int64)
+        jp = _read_acc(gltf, blob, prim["attributes"]["JOINTS_0"])[:, 0] if "JOINTS_0" in prim["attributes"] else np.full(len(vp), -1, dtype=np.int32)
         is_weapon = any(k in mat_name for k in ("weapon", "sword", "dagger", "hammer", "axe", "mace", "staff"))
         if not is_weapon and pi > 0 and "painted_hands" not in mat_name and "JOINTS_0" in prim["attributes"]:
-            pj0 = _read_acc(gltf, blob, prim["attributes"]["JOINTS_0"])[:, 0]
-            uniq_j = set(np.unique(pj0).tolist())
+            uniq_j = set(np.unique(jp).tolist())
             if len(uniq_j) == 1 and next(iter(uniq_j)) in hand_jis:
                 is_weapon = True
         if is_weapon:
@@ -1683,11 +1691,23 @@ def check_mesh_hands(
             continue
         v_parts.append(vp)
         f_parts.append(fp + v_off)
+        j_parts.append(jp)
         v_off += len(vp)
     V = np.concatenate(v_parts, axis=0)
     F = np.concatenate(f_parts, axis=0)
-    Vw, Fw, _ = _weld_mesh_positions(V, F, decimals=4)
+    J_all = np.concatenate(j_parts, axis=0)
+    Vw, Fw, inv = _weld_mesh_positions(V, F, decimals=4)
     wrists = _locate_wrists_from_glb(gltf, Vw)
+
+    # Connected components of the welded body+hand mesh: every hand & thumb MUST belong to the
+    # main forearm/body mesh component (catches detached transplanted hands / separated thumbs!).
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    r_cc = np.concatenate([Fw[:, 0], Fw[:, 1], Fw[:, 1], Fw[:, 2], Fw[:, 2], Fw[:, 0]])
+    c_cc = np.concatenate([Fw[:, 1], Fw[:, 0], Fw[:, 2], Fw[:, 1], Fw[:, 0], Fw[:, 2]])
+    _, cc_labels = connected_components(csr_matrix((np.ones(len(r_cc)), (r_cc, c_cc)), shape=(len(Vw), len(Vw))), directed=False)
+    body_cc = int(np.argmax(np.bincount(cc_labels)))
 
     # Compute welded open boundary edges on the hand/body mesh (decimals=3 -> 1mm weld so
     # float32 UV-seam quantization noise never triggers false slits while real open rims fail!)
@@ -1708,35 +1728,46 @@ def check_mesh_hands(
     passed = True
     for side in ("hand_r", "hand_l"):
         wp, u = wrists[side]
-        digs, _, _, _ = find_topological_digits(Vw, Fw, wp, u, min_prominence_m=min_prominence_m)
+        digs, sub_v_ids, dgeo_sub, _ = find_topological_digits(Vw, Fw, wp, u, min_prominence_m=min_prominence_m)
         ok_digits = len(digs) <= max_digits
 
-        # Check for exposed open wrist/hand edges distal to the forearm cuff (al in [2cm, 16cm])
+        # Check topological wrist/palm/thumb stitching to the main body mesh (>= 95% of distal hand
+        # vertices must belong to the same connected component as the forearm/body!).
+        if side in jnames:
+            hi_side = jnames.index(side)
+            hw_ids = np.unique(inv[J_all == hi_side])
+            dist_hw = hw_ids[((Vw[hw_ids] - wp[None, :]) @ u) > 0.03]
+        else:
+            rel_all = Vw - wp[None, :]
+            dist_hw = np.where((np.linalg.norm(rel_all, axis=1) < 0.24) & ((rel_all @ u) > 0.03))[0]
+        body_connected_frac = float((cc_labels[dist_hw] == body_cc).mean()) if len(dist_hw) else 1.0
+        ok_connected = body_connected_frac >= 0.95
+
+        # Check for exposed open wrist/hand edges distal to the forearm cuff (al in [2.5cm, 16cm])
         exposed_open = 0
         if len(open_mids) > 0:
             rel_o = open_mids - wp[None, :]
             al_o = rel_o @ u
             d_o = np.linalg.norm(rel_o, axis=1)
             exposed_open = int(((d_o < 0.22) & (al_o > 0.025) & (al_o < 0.16)).sum())
-        ok_wrist = exposed_open <= 2  # allow at most tiny 1-2 micro-slits; fail jagged open rings!
+        ok_wrist = exposed_open <= 2
 
-        # Check weapon handle enclosure if a weapon sits near this hand
+        # Check weapon handle enclosure + over-curled upward finger-spike check when holding a weapon!
         enclosure_deg = None
         ok_grip = True
+        overcurl_spike = False
+        max_hook_up_dot = 0.0
         if wpn_V is not None:
             d_w = np.linalg.norm(wpn_V - wp[None, :], axis=1)
             near_w = wpn_V[d_w < 0.26]
             if len(near_w) >= 20:
-                # Grip handle center = closest 25% of weapon vertices to the hand centroid!
                 hand_pts = Vw[np.linalg.norm(Vw - wp[None, :], axis=1) < 0.24]
                 h_ctr = hand_pts.mean(axis=0) if len(hand_pts) else wp
                 dw_h = np.linalg.norm(near_w - h_ctr[None, :], axis=1)
                 grip_pts = near_w[dw_h <= float(np.percentile(dw_h, 30))]
                 g_ctr = grip_pts.mean(axis=0)
-                # Principal axis of weapon near grip
                 _, _, vt_w = np.linalg.svd(near_w - near_w.mean(axis=0, keepdims=True), full_matrices=False)
                 g_axis = vt_w[0] / max(float(np.linalg.norm(vt_w[0])), 1e-8)
-                # Orthogonal frame around handle axis
                 ref = np.array([1.0, 0.0, 0.0]) if abs(g_axis[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
                 e1 = np.cross(g_axis, ref); e1 /= np.linalg.norm(e1)
                 e2 = np.cross(g_axis, e1)
@@ -1751,13 +1782,36 @@ def check_mesh_hands(
                     enclosure_deg = float(len(set(bins.tolist())) * 30.0)
                     ok_grip = enclosure_deg >= 210.0
 
-        ok = ok_digits and ok_wrist and ok_grip
+                # Detect over-curled upward finger spike (a prominent curled finger branch whose
+                # distal tip loops past 180° and points sharply upward + backward toward the wrist!)
+                for d in digs:
+                    if d["prom_cm"] < 4.0 or len(d["sub_verts"]) < 6:
+                        continue
+                    pts_b = Vw[sub_v_ids[d["sub_verts"]]]
+                    dg_b = dgeo_sub[d["sub_verts"]]
+                    dg_max = float(dg_b.max())
+                    near_base = pts_b[(dg_b >= dg_max - 0.035) & (dg_b <= dg_max - 0.012)]
+                    if len(near_base) < 2:
+                        continue
+                    u_tip = d["tip_world"] - near_base.mean(axis=0)
+                    u_tip /= max(float(np.linalg.norm(u_tip)), 1e-8)
+                    up_dot = float(u_tip[1])
+                    back_dot = float(np.dot(u_tip, -u))
+                    if back_dot > 0.65:
+                        max_hook_up_dot = max(max_hook_up_dot, up_dot)
+                    if up_dot > 0.72 and back_dot > 0.65:
+                        overcurl_spike = True
+
+        ok = ok_digits and ok_connected and ok_wrist and ok_grip and (not overcurl_spike)
         if not ok:
             passed = False
         report_hands[side] = {
             "digit_count": len(digs),
+            "body_connected_frac": round(body_connected_frac, 4),
             "exposed_open_edges": exposed_open,
             "weapon_enclosure_deg": enclosure_deg,
+            "overcurl_spike": overcurl_spike,
+            "max_hook_up_dot": round(max_hook_up_dot, 3),
             "passed": ok,
             "wrist_m": [round(float(x), 4) for x in wp],
             "digits": [
