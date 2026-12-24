@@ -538,15 +538,21 @@ def _separate_fused_armpits(
         nrm_x = -sgn if is_arm else sgn
         c_nrm = np.array([nrm_x, -0.25, 0.0], dtype=np.float32)
         c_nrm /= max(float(np.linalg.norm(c_nrm)), 1e-6)
+        # Choose ONE clean cloth UV from the boundary loop's medoid vertex (minimizing median UV
+        # distance to other loop vertices) and give every cap triangle 3 dedicated vertices at that
+        # UV so NO closing-cap face can EVER span across unrelated UV islands on the 2K atlas!
+        b_uvs = uv[bverts]
+        dmat = np.linalg.norm(b_uvs[:, None, :] - b_uvs[None, :, :], axis=2)
+        med_idx = int(np.argmin(np.median(dmat, axis=1)))
+        cap_uv = b_uvs[med_idx].astype(np.float32)
         for u, w in loop_edges:
-            e_uv = (0.5 * (uv[u] + uv[w])).astype(np.float32)
-            v_list.append(c_pos[None, :])
-            n_list.append(c_nrm[None, :])
-            uv_list.append(e_uv[None, :])
-            # Half-edge (u -> w) is already opposite to the kept face edge (w -> u), so (u, w, next_v)
-            # preserves exact manifold winding with zero inverted cap faces!
-            cap_faces.append((u, w, next_v))
-            next_v += 1
+            v_list.append(np.stack([v_a[u], v_a[w], c_pos], axis=0))
+            n_list.append(np.stack([c_nrm, c_nrm, c_nrm], axis=0))
+            uv_list.append(np.stack([cap_uv, cap_uv, cap_uv], axis=0))
+            # Half-edge (u -> w) is already opposite to the kept face edge (w -> u), so (u, w, c)
+            # preserves exact manifold winding with zero inverted cap faces and zero UV stretch!
+            cap_faces.append((next_v, next_v + 1, next_v + 2))
+            next_v += 3
 
     v_out = np.concatenate(v_list, axis=0)
     n_out = np.concatenate(n_list, axis=0).astype(np.float32)
@@ -572,6 +578,7 @@ def transfer_parahuman_weights(
     donor: dict,
     k: int = 6,
     rigid_hands: bool = True,
+    allow_held_weapon: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, dict]:
     """Partitioned anatomical 125-bone skin-weight transfer with chest/breast & glute isolation."""
     jnames: List[str] = donor["joint_names"]
@@ -713,7 +720,13 @@ def transfer_parahuman_weights(
             else:
                 d_arm = np.linalg.norm(rel, axis=1)
             d_wr = np.linalg.norm(rel, axis=1)
-            is_held_weapon = (d_arm > 0.095) & (d_fing > 0.075) & ((d_wr > 0.14) | (along >= -0.02)) & (pts_raw[:, 1] < wrist_p[1] + 0.14)
+            if allow_held_weapon:
+                is_held_weapon = (d_arm > 0.095) & (d_fing > 0.075) & ((d_wr > 0.14) | (along >= -0.02)) & (pts_raw[:, 1] < wrist_p[1] + 0.14)
+            else:
+                # Empty-hand green path: NEVER misclassify muscular rolled sleeves, leather bracers,
+                # or chunky elbows as a "held weapon" welded onto hand_r/hand_l (caused 16-23cm
+                # bracer/elbow splinters on npc-466!).
+                is_held_weapon = np.zeros(len(pts_raw), dtype=bool)
             is_distal_hand = is_distal_hand & (~is_held_weapon)
             is_sleeve_arm = (~is_distal_hand) & (~is_held_weapon)
 

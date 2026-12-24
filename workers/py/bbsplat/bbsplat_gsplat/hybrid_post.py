@@ -2708,7 +2708,128 @@ def check_raised_arms_torso_solid(
             max_hole = max(max_hole, hpx)
             panels.append((key, im, hpx))
 
-    passed = (max_hole < max_hole_px) and (armpit_open_edges <= max_torso_open_edges)
+    # 2. Check for atlas-spanning garbage-UV triangles (e.g. closing caps sharing vertices across UV seams!)
+    bad_uv_tris = 0
+    max_uv_edge = 0.0
+    if "TEXCOORD_0" in prim0["attributes"]:
+        UV_p0 = _read_acc(gltf, blob, prim0["attributes"]["TEXCOORD_0"]).astype(np.float64)
+        ue = np.maximum(
+            np.maximum(
+                np.linalg.norm(UV_p0[F[:, 1]] - UV_p0[F[:, 0]], axis=1),
+                np.linalg.norm(UV_p0[F[:, 2]] - UV_p0[F[:, 1]], axis=1),
+            ),
+            np.linalg.norm(UV_p0[F[:, 0]] - UV_p0[F[:, 2]], axis=1),
+        )
+        max_uv_edge = float(ue.max()) if len(ue) else 0.0
+        bad_uv_tris = int((ue > 0.25).sum())
+
+    # 3. Check for arm/sleeve detached splinter vertices across embedded clips (catches vertices left
+    #    behind on torso/upperarm when an arm/bracer moves, e.g. hand_r<->upperarm_twist 16-23cm spikes!)
+    arm_splinter_edges = 0
+    max_arm_splinter_cm = 0.0
+    worst_splinter_clip = ""
+    if gltf.get("animations"):
+        hand_set = {i for i, n in enumerate(jnames) if n in ("hand_r", "hand_l") or any(n.startswith(p) for p in ("thumb_", "index_", "middle_", "ring_", "pinky_"))}
+        upper_arm_set = {i for i, n in enumerate(jnames) if n.startswith("upperarm_")}
+        lower_arm_set = {i for i, n in enumerate(jnames) if n.startswith("lowerarm_")}
+        torso_set = {i for i, n in enumerate(jnames) if n.startswith("spine_") or n in ("pelvis", "clavicle_r", "clavicle_l")}
+        ep_all = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        el_bind = np.linalg.norm(V[ep_all[:, 0]] - V[ep_all[:, 1]], axis=1)
+        j0_a = JJ[ep_all[:, 0], 0]
+        j0_b = JJ[ep_all[:, 1], 0]
+        # Flag edges connecting non-adjacent limb segments (hand<->upperarm, hand<->torso, lowerarm<->torso)
+        non_adj = (
+            (np.isin(j0_a, list(hand_set)) & np.isin(j0_b, list(upper_arm_set | torso_set)))
+            | (np.isin(j0_b, list(hand_set)) & np.isin(j0_a, list(upper_arm_set | torso_set)))
+            | (np.isin(j0_a, list(lower_arm_set)) & np.isin(j0_b, list(torso_set)))
+            | (np.isin(j0_b, list(lower_arm_set)) & np.isin(j0_a, list(torso_set)))
+        ) & (el_bind >= 0.0025)
+        if np.any(non_adj):
+            ep_sp = ep_all[non_adj]
+            el_sp_b = el_bind[non_adj]
+            sp_anims = [
+                a for a in gltf["animations"]
+                if a.get("name") in ("Standing-Idle", "combat-idle", "attack-sword", "attack-melee")
+            ] or gltf["animations"][:3]
+            for anim_s in sp_anims:
+                t_tr_s, r_tr_s = {}, {}
+                tmax_s = 0.0
+                for ch_s in anim_s.get("channels", []):
+                    tgt_s = ch_s.get("target", {})
+                    if "node" not in tgt_s:
+                        continue
+                    ni_s = tgt_s["node"]
+                    smp_s = anim_s["samplers"][ch_s["sampler"]]
+                    ts_s = _read_acc(gltf, blob, smp_s["input"]).astype(np.float64).reshape(-1)
+                    vs_s = _read_acc(gltf, blob, smp_s["output"]).astype(np.float64)
+                    if len(ts_s):
+                        tmax_s = max(tmax_s, float(ts_s[-1]))
+                    if tgt_s.get("path") == "translation":
+                        t_tr_s[ni_s] = (ts_s, vs_s)
+                    elif tgt_s.get("path") == "rotation":
+                        r_tr_s[ni_s] = (ts_s, vs_s)
+                t_ev = 0.35 * tmax_s
+                loc_s = []
+                for ni_s, nd_s in enumerate(nodes):
+                    if "matrix" in nd_s and ni_s not in t_tr_s and ni_s not in r_tr_s:
+                        loc_s.append(np.array(nd_s["matrix"], np.float64).reshape(4, 4).T)
+                        continue
+                    tr_s = np.asarray(nd_s.get("translation", [0.0, 0.0, 0.0]), np.float64)
+                    rq_s = np.asarray(nd_s.get("rotation", [0.0, 0.0, 0.0, 1.0]), np.float64)
+                    sc_s = np.asarray(nd_s.get("scale", [1.0, 1.0, 1.0]), np.float64)
+                    if ni_s in t_tr_s:
+                        ts_s, vs_s = t_tr_s[ni_s]
+                        ii_s = max(0, min(int(np.searchsorted(ts_s, t_ev)) - 1, len(ts_s) - 2)) if len(ts_s) > 1 else 0
+                        aa_s = (t_ev - ts_s[ii_s]) / max(ts_s[ii_s + 1] - ts_s[ii_s], 1e-9) if len(ts_s) > 1 else 0.0
+                        tr_s = (1.0 - aa_s) * vs_s[ii_s] + aa_s * vs_s[min(ii_s + 1, len(ts_s) - 1)]
+                    if ni_s in r_tr_s:
+                        ts_s, vs_s = r_tr_s[ni_s]
+                        ii_s = max(0, min(int(np.searchsorted(ts_s, t_ev)) - 1, len(ts_s) - 2)) if len(ts_s) > 1 else 0
+                        aa_s = (t_ev - ts_s[ii_s]) / max(ts_s[ii_s + 1] - ts_s[ii_s], 1e-9) if len(ts_s) > 1 else 0.0
+                        q0_s, q1_s = vs_s[ii_s], vs_s[min(ii_s + 1, len(ts_s) - 1)]
+                        if np.dot(q0_s, q1_s) < 0:
+                            q1_s = -q1_s
+                        rq_s = (1.0 - aa_s) * q0_s + aa_s * q1_s
+                    rq_s /= max(float(np.linalg.norm(rq_s)), 1e-9)
+                    Ms_l = np.eye(4)
+                    Ms_l[:3, :3] = Rotation.from_quat(rq_s).as_matrix() * sc_s[None, :]
+                    Ms_l[:3, 3] = tr_s
+                    loc_s.append(Ms_l)
+                Ws = [None] * n_nodes
+                def _gws(idx_n: int):
+                    if Ws[idx_n] is None:
+                        Ws[idx_n] = _gws(parent[idx_n]) @ loc_s[idx_n] if parent[idx_n] >= 0 else loc_s[idx_n]
+                    return Ws[idx_n]
+                for idx_n in range(n_nodes):
+                    _gws(idx_n)
+                M_sk = np.stack([Ws[ni_j] @ ibms[ji_j] for ji_j, ni_j in enumerate(joints)], axis=0)
+                u_vs = np.unique(ep_sp.reshape(-1))
+                u_map = np.full(len(V), -1, dtype=np.int64)
+                u_map[u_vs] = np.arange(len(u_vs))
+                vp_u = np.zeros((len(u_vs), 3), dtype=np.float64)
+                vu = V[u_vs]; ju = JJ[u_vs]; wu = WW[u_vs]
+                for kk in range(4):
+                    wkk = wu[:, kk : kk + 1]
+                    if not np.any(wkk > 1e-6):
+                        continue
+                    Mkk = M_sk[ju[:, kk]]
+                    vp_u += wkk * (np.einsum("nij,nj->ni", Mkk[:, :3, :3], vu) + Mkk[:, :3, 3])
+                el_sp_p = np.linalg.norm(vp_u[u_map[ep_sp[:, 0]]] - vp_u[u_map[ep_sp[:, 1]]], axis=1)
+                rat_sp = el_sp_p / el_sp_b
+                bad_sp = (rat_sp > 4.0) & (el_sp_p >= 0.06)
+                cnt_sp = int(bad_sp.sum())
+                if cnt_sp > arm_splinter_edges:
+                    arm_splinter_edges = cnt_sp
+                    worst_splinter_clip = anim_s.get("name", "")
+                if len(el_sp_p):
+                    max_arm_splinter_cm = max(max_arm_splinter_cm, float(el_sp_p.max() * 100.0))
+
+    passed = (
+        (max_hole < max_hole_px)
+        and (armpit_open_edges <= max_torso_open_edges)
+        and (bad_uv_tris == 0)
+        and (arm_splinter_edges == 0)
+    )
 
     if out_sheet_path is not None:
         from PIL import Image, ImageDraw
@@ -2730,6 +2851,11 @@ def check_raised_arms_torso_solid(
         "passed": passed,
         "armpit_open_edges": armpit_open_edges,
         "max_enclosed_hole_px": max_hole,
+        "bad_uv_tris": bad_uv_tris,
+        "max_uv_edge": round(max_uv_edge, 4),
+        "arm_splinter_edges": arm_splinter_edges,
+        "max_arm_splinter_cm": round(max_arm_splinter_cm, 2),
+        "worst_splinter_clip": worst_splinter_clip,
         "views": view_reports,
     }
 
