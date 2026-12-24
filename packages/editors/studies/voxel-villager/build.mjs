@@ -1,3 +1,5 @@
+import { gzipSync } from 'node:zlib';
+import { existsSync } from 'node:fs';
 import { build } from 'esbuild';
 import { writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -32,7 +34,10 @@ async function sample() {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === '/')
         await route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' });
-      else await route.fulfill({ path: path.join(data, pathname) });
+      else if (pathname === '/walking-gentle.glb')
+        await route.fulfill({ path: path.resolve(src, '../../../motion-data/packs/mixamo/walking-gentle.glb') });
+      else if (existsSync(path.join(data, pathname))) await route.fulfill({ path: path.join(data, pathname) });
+      else await route.fulfill({ status: 404 });
     });
     await page.goto('http://study.local/');
     await page.addScriptTag({ content: source });
@@ -45,7 +50,8 @@ const models = await sample();
 const image = backdrop ? 'data:image/png;base64,' + (await readFile(backdrop, 'base64')) : '';
 const html = await readFile(path.join(src, 'viewer.html'), 'utf8');
 const viewer = await bundle('viewer.ts', 'study');
-const script = viewer + '\nstudy.show(' + JSON.stringify(models) + ',' + JSON.stringify(image) + ');';
+const packed = gzipSync(JSON.stringify(models)).toString('base64');
+const script = viewer + '\nstudy.show(' + JSON.stringify(packed) + ',' + JSON.stringify(image) + ');';
 await writeFile(
   destination,
   html.replace('/* viewer */', () => script),

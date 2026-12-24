@@ -1,0 +1,14 @@
+{
+  "frame.basis": "gnm",
+  "body.fat": 0.36,
+  "body.chestShape": 0.34,
+  "body.armGirth": 1.01,
+  "body.shoulderWidth": 1,
+  "body.waistWidth": 1.01,
+  "body.hipWidth": 1.03,
+  "body.proportions": 0.5,
+  "head.chin": 0.94,
+  "head.fullness": 0.45,
+  "outfit.fit": 0.58,
+  "outfit.fullness": 0.5
+}

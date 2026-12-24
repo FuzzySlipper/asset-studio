@@ -1,3 +1,4 @@
+import { binding } from './motion';
 import * as T from 'three';
 import { getSkinnedVertex8 } from '@asset-studio/parahuman';
 
@@ -71,6 +72,7 @@ export interface Cell {
   color: T.Vector3;
   normal: T.Vector3;
   distance: number;
+  weights: number[];
 }
 
 // Author the regions on the coarse lattice so two resolutions meet on a cell boundary.
@@ -89,7 +91,7 @@ function sizeAt(p: T.Vector3) {
   return 4;
 }
 
-export function sampleSurfaces(root: T.Object3D, adaptive: boolean) {
+export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.Skeleton) {
   const cells = new Map<number, Cell>();
   const tri = new T.Triangle(),
     box = new T.Box3();
@@ -103,6 +105,7 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean) {
     const g = posedGeometry(object);
     const { position, normal, uv } = g.attributes;
     const read = sampler(object.material);
+    const bind = binding(object, skeleton);
     const part = partOf(object.name);
     const count = g.index?.count ?? position.count;
     const vertex = (i: number) => (g.index ? g.index.getX(i) : i);
@@ -111,6 +114,7 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean) {
     for (let i = 0; i < count; i += 3) {
       for (let j = 0; j < 3; j++) {
         const index = vertex(i + j);
+
         corners[j].fromBufferAttribute(position, index).multiplyScalar(1 / unit);
         ns[j].fromBufferAttribute(normal, index);
         if (uv) uvs[j].set(uv.getX(index), uv.getY(index));
@@ -127,6 +131,8 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean) {
             for (let z = first(box.min.z); z <= box.max.z + radius; z += size) {
               p.set(x, y, z);
               if (adaptive && sizeAt(p) !== size) continue;
+              // The opaque skirt covers the upper legs throughout this walk.
+              if (part === Part.Skin && y * unit > 0.386 && y * unit < 0.77 && Math.abs(x) * unit < 0.23) continue;
               tri.closestPointToPoint(p, closest);
               const distance = closest.distanceToSquared(p);
               if (distance > radius * radius) continue;
@@ -147,7 +153,15 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean) {
                 .addScaledVector(uvs[0], weights.x)
                 .addScaledVector(uvs[1], weights.y)
                 .addScaledVector(uvs[2], weights.z);
-              cells.set(key, { center: p.clone(), size, part, color: read(texel), normal: n, distance });
+              cells.set(key, {
+                center: p.clone(),
+                size,
+                part,
+                color: read(texel),
+                normal: n,
+                distance,
+                weights: bind(y * unit, i, weights, x * unit, z * unit),
+              });
             }
       }
     }

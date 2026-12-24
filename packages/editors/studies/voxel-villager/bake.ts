@@ -1,13 +1,14 @@
 import { sampleSurfaces } from './voxelize';
 import { finish } from './finish';
-import { initMpfbPacksFromUrl } from '@asset-studio/parahuman';
+import { walkCycle } from './motion';
+import { initExternalBodyPackFromUrl, initMpfbPacksFromUrl } from '@asset-studio/parahuman';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '../../src/parahuman-recipe-loader';
 import recipe from './villager.json';
+import fit from './gnm.json';
 
-export async function bake() {
-  await initMpfbPacksFromUrl('/packs');
+async function character(name: string, patch: Record<string, string | number>) {
   const { human, warnings, appliedWardrobe, appliedTextures } = await buildParahumanFromRecipe(
-    recipe as ParahumanRecipeInput,
+    { ...recipe, params: { ...recipe.params, ...patch } } as ParahumanRecipeInput,
     {
       wardrobeUrl: '/wardrobe',
       garmentsUrl: '/garments',
@@ -34,9 +35,28 @@ export async function bake() {
   human.setExpressions({ mouth_smile: 0.93, brow_up: 0.28 });
   human.setEyeLook(0, 1);
   human.root.updateMatrixWorld(true);
-  return [true, false].map((adaptive) => {
-    const cells = sampleSurfaces(human.root, adaptive);
-    console.log('cells', cells.length);
-    return finish(cells).map((row) => row.map((n) => +n.toFixed(4)));
+  const eyes = [human.getLandmarkWorld('eye.L'), human.getLandmarkWorld('eye.R')];
+  const variants = [true, false].map((adaptive) => {
+    const cells = sampleSurfaces(human.root, adaptive, human.skeleton.skeleton);
+    console.log(name, 'cells', cells.length);
+    return finish(cells, eyes).map((row) => row.map((n) => +n.toFixed(4)));
   });
+  const walk = await walkCycle(human);
+  console.log(name, 'frames', walk.frames.length, walk.duration);
+  human.dispose();
+  return { name, variants, walk };
 }
+
+export async function bake() {
+  await initMpfbPacksFromUrl('/packs');
+  const gnm = await initExternalBodyPackFromUrl('/packs/bases/gnm.aspack');
+  const models = [];
+  if (gnm) {
+    models.push(await character('GNM tuned', fit));
+    models.push(await character('GNM same sliders', { 'frame.basis': 'gnm' }));
+  } else console.warn('GNM Body v4 unavailable. Building only the MPFB2 control.');
+  models.push(await character('MPFB2', {}));
+  return models;
+}
+
+export type StudyModel = Awaited<ReturnType<typeof character>>;

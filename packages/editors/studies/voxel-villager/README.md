@@ -1,26 +1,30 @@
-# Parahuman voxel lighting study
+# Parahuman voxel lighting and motion study
 
-This is a standalone WebGL 2 experiment for a posed MPFB innkeeper. It uses the editor's recipe loader and the shared Parahuman catalogs. The Studio application and exported character formats are unchanged.
+The innkeeper is a standalone WebGL 2 experiment. It uses the editor's recipe loader, shared Parahuman catalogs and Motion retargeter. The Studio application and its character export formats are unchanged.
 
 ## Build and view
 
-From the repository root, use the normal installed workspace dependencies and built Parahuman packages. The bake also needs the local MPFB packs, wardrobe GLBs and Playwright with Chromium. If Playwright lives outside the workspace, set `PLAYWRIGHT_MODULE` to its Node package directory.
+From the repository root, use the installed workspace dependencies and built Parahuman and Motion packages. The bake needs the local MPFB packs, wardrobe GLBs, `packages/motion-data/packs/mixamo/walking-gentle.glb` and Playwright with Chromium. If Playwright lives outside the workspace, set `PLAYWRIGHT_MODULE` to its Node package directory. Place the stock GNM Body v4 pack at `packages/parahuman-data/packs/bases/gnm.aspack` for the three-body comparison. Without it the study offers the MPFB2 control.
 
 ```sh
 pnpm exec tsc -p packages/editors/studies/voxel-villager
 node packages/editors/studies/voxel-villager/build.mjs /tmp/innkeeper.html
 ```
 
-An optional second argument names a local PNG for the Ruins view. The supplied scene in the original study was a fixed 16×9 reference. The viewer draws the animated lighting and floor shadow over the still. Background geometry cannot occlude or illuminate the character.
+An optional second argument names a local 16×9 PNG for the Ruins view. Open the resulting HTML in a WebGL 2 browser with gzip decompression support. All data is embedded. The character and floor shadow move over a fixed still in Ruins. Background geometry cannot occlude or illuminate her.
 
-Open the resulting HTML file in a browser. All of the data is embedded. Drag to orbit, select a column to see it alone, or sweep the light. The three columns share a camera, pose, cell colors, cast shadows and ambient occlusion.
+## Comparisons
 
-- **A** uses each exposed cube face's axis normal.
-- **B** interpolates the posed mesh normals at the sampled surface. A small filter combines nearby, similarly oriented normals within a material. Each cell keeps one normal across all its faces.
-- **C** starts with B and blends back a fraction of the face normal. At the default setting the weights are about 6% for skin and eyes, 37% for cloth, 45% for hair and 58% for leather. It rounds the direct diffuse term toward a stepped ramp, with twice the divisions on skin. The paint, ambient light, reflections and final colors remain continuous. Turn both C controls down to zero to check for a match with B.
+- **Compare bodies** keeps the camera framing, wardrobe, pose controls and mixed lighting consistent. MPFB2 uses `villager.json`. The center switches only the basis to GNM. The rightmost model applies the slider and garment adjustments in `gnm.json` to the same recipe. Each body gets its own fitted garments and walk.
+- **Compare lighting** uses one geometry pass for the three columns. B interpolates the posed mesh normals at the sampled surface, filters them among similarly oriented cells within each material and assigns one normal per cell. Skin and eyes use B throughout.
+- **Mix** blends the cell normal with the deformed face normal. The starting weights are 12% on cloth, 27% on hair and 35% on leather. The direct diffuse ramp has five intervals with softened transitions. Set all four Mix sliders to zero to reproduce B.
+- **C** keeps the earlier crisp treatment on the outfit with about 37% geometric normal influence on cloth, 45% on hair and 58% on leather. It rounds direct diffuse light toward a three-interval ramp. Paint colors, ambient illumination and reflections remain continuous.
+- **Uniform** uses 15 mm cells. **Adaptive** uses 3.75 mm across the face, 7.5 mm around the hair, hands, lacing and belt, and 15 mm on broad surfaces. The painted eye pattern follows each model's eye landmarks. The eye accents and blush only appear on the fine grid.
 
-## What the grid comparison covers
+Drag to orbit, select a heading to isolate a column, or sweep the light. Use **Play walk** to loop a stride in place. Drag the frame slider to pause and inspect a pose. **Stand** returns to the portrait.
 
-The uniform shell uses 15 mm cells. The adaptive bake uses 3.75 mm across the face, 7.5 mm around the hair, hands, lacing and belt, and 15 mm on broad surfaces. The eye pattern and blush are painted specifically for the fine grid. Switching grids compares both the allocation and those accents. The treatment comparison within each grid only changes lighting.
+## Motion and limits
 
-The regional boundaries in `voxelize.ts` and the painted eye positions in `finish.ts` belong to this pose. Changing the recipe or pose may require repainting those regions. This study samples a static surface after skinning. Walking, facial animation and stability across poses remain untested.
+The bake samples once in the portrait pose. It projects skin weights from the dressed surface to the cells and captures bone transforms relative to that pose. Motion Studio retargets Walking Gentle to each body at 30 Hz. The study loops 31 frames starting at frame 37 and subtracts linear forward travel. The shell rotates its normals with the skeleton and shares matching corners within a material. This keeps the same cells and paint through the stride.
+
+The boots blend ankle and shin motion. The skirt mixes hip and thigh motion with separate front and back panels that follow the passing knees. The study omits upper leg cells under the opaque skirt and grounds the lowest point of the moving shell. These are approximations for this outfit. The walk does not simulate cloth, solve terrain contact or animate facial expressions. The paint corrections, grid regions and skirt weights are specific to this villager.

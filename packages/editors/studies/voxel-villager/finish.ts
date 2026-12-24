@@ -1,6 +1,6 @@
 import { Visibility } from './visibility';
 import { Vector3 } from 'three';
-import { Part, type Cell } from './voxelize';
+import { Part, type Cell, unit } from './voxelize';
 
 // A gentle same-material filter keeps the weave of separate voxel sides from
 // reading as cracks. Never average the near and far sides of a thin feature.
@@ -53,10 +53,21 @@ const shades: Record<string, number> = {
 function swatch(rgb: number) {
   return new Vector3(rgb >> 16, (rgb >> 8) & 255, rgb & 255).multiplyScalar(1 / 255);
 }
-export function paint(c: Cell) {
+function paint(c: Cell, eyes: Vector3[]) {
   const { x, y, z } = c.center;
   const [r, g, b] = c.color.toArray();
-  if (c.part === Part.Cloth && r > g * 1.45 && b > g * 0.79 && y > 195) {
+  // The tunic paint wraps cream sleeve pixels onto the side of the fitted bodice.
+  if (
+    c.part === Part.Cloth &&
+    Math.abs(x) > 34 &&
+    Math.abs(x) < 55 &&
+    y > 273 &&
+    y < 315 &&
+    r > g &&
+    g > b * 0.93
+  ) {
+    c.color.set(r * 0.2, r * 0.54, r * 0.61);
+  } else if (c.part === Part.Cloth && r > g * 1.45 && b > g * 0.79 && y > 195) {
     // Change the red wool to petrol blue without flattening the painted folds.
     c.color.set(g * 0.7 + b * 0.23, r * 0.83 + g * 0.23, r * 0.91 + b * 0.25);
   }
@@ -64,22 +75,34 @@ export function paint(c: Cell) {
   if (c.part === Part.Skin && y < 133) c.color = swatch(0x50322d);
   if (c.size !== 1 || (c.part !== Part.Skin && c.part !== Part.Eye)) return;
   const left = x > 0;
-  const dx = x - (left ? 8.5 : -11.5);
-  const dy = y - (left ? 398.5 : 399.5);
-  const dz = z - (left ? 1 : -1.6);
-  if (dz < 1.5) return;
+  const eye = eyes[left ? 0 : 1];
+  const dx = x - eye.x;
+  const dy = y - eye.y;
+  if (z - eye.z < 1.5) return;
   const pixel = iris[2 - dy]?.[dx + 5];
   if (pixel && pixel !== ' ') {
     c.color = swatch(shades[pixel]);
     c.part = Part.Eye;
+  } else if (c.part === Part.Eye) {
+    // At glancing angles the sclera can occupy one extra cell below the painted lid.
+    c.color = swatch(0xb77459);
+    c.part = Part.Skin;
+    c.normal.set(0, 0, 1);
   } else if (c.part === Part.Skin) {
     const blush = Math.exp(-((dx + (left ? -2 : 2)) ** 2 / 29 + (dy + 7) ** 2 / 12));
     c.color.lerp(swatch(0xd6604f), blush * 0.46);
   }
 }
 
-export function finish(cells: Cell[]) {
-  cells.forEach(paint);
+export function finish(cells: Cell[], landmarks: Vector3[]) {
+  const eyes = landmarks.map((p) =>
+    p
+      .clone()
+      .multiplyScalar(1 / unit)
+      .floor()
+      .addScalar(0.5),
+  );
+  cells.forEach((c) => paint(c, eyes));
   const normals = smoothNormals(cells);
   const ao = new Visibility(cells).ambient(normals);
   return cells.map((c, i) => [
@@ -89,5 +112,6 @@ export function finish(cells: Cell[]) {
     ...c.color.toArray(),
     ...normals[i].toArray(),
     ao[i],
+    ...c.weights,
   ]);
 }

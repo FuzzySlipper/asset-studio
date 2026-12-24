@@ -10,6 +10,7 @@ export function ground() {
     heights: { value: depth },
     right: { value: new T.Vector3() },
     up: { value: new T.Vector3() },
+    feet: { value: [new T.Vector3(), new T.Vector3()] },
     direction: { value: new T.Vector3() },
     origin: { value: new T.Vector3() },
   };
@@ -27,6 +28,7 @@ export function ground() {
       varying vec3 p;
       uniform sampler2D heights;
       uniform vec3 right, up, direction, origin;
+      uniform vec3 feet[2];
       void main() {
         vec3 q = p / ${unit} - origin;
         vec2 uv = (vec2(dot(right,q),dot(up,q)) + 256.5) / 512.;
@@ -38,16 +40,19 @@ export function ground() {
             shadow += smoothstep(-1.,3.,d-reference);
           }
         }
-        vec2 footprint = vec2(abs(p.x)-.125,p.z+.053)*vec2(10.,5.);
-        float contact = exp(-dot(footprint,footprint));
+        float contact=0.;
+        for(int i=0;i<2;i++){
+          vec2 f=(p.xz-feet[i].xz)*vec2(10.,6.);
+          contact+=exp(-dot(f,f)-feet[i].y*14.);
+        }
         gl_FragColor = vec4(.036,.046,.065,.49*shadow/9.+.47*contact);
       }`,
   });
   const plane = new T.Mesh(new T.PlaneGeometry(8, 8), material);
   plane.rotation.x = -Math.PI / 2;
   plane.position.y = -0.004;
-  function update(vis: Visibility, sun: T.Vector3) {
-    if (depth.image.data === vis.depth && uniforms.direction.value.equals(sun)) return;
+  function update(vis: Visibility, sun: T.Vector3, feet: T.Vector3[]) {
+    uniforms.feet.value = feet;
     depth.image.data = vis.depth;
     depth.needsUpdate = true;
     uniforms.right.value.copy(vis.u);
