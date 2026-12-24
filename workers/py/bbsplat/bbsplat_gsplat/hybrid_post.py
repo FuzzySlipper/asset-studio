@@ -692,14 +692,14 @@ def _build_conforming_eyelid_cap(
             w_xy = 1.0 / np.maximum(xy_d, 0.0015) ** 2
             z_surf = float(np.sum(w_xy * cz_c) / np.sum(w_xy))
 
-            # Subtle dome protrusion: +0.9mm proud over the cornea center (eliminating any iris/sclera
-            # poke-through) while tucking smoothly to -0.6mm along the top fold, lower lash seam, and
-            # medial/lateral corners so the lid nests seamlessly INSIDE the real eye socket with zero
-            # pasted-oval step!
+            # Subtle dome protrusion: +1.7mm proud over the cornea center (eliminating any curved
+            # eyeball/iris poke-through across all faces) while tucking smoothly to -0.5mm along
+            # the top fold, lower lash seam, and medial/lateral corners so the lid nests seamlessly
+            # INSIDE the real eye socket with zero pasted-oval step!
             edge_u = max(0.0, 1.0 - (u * u) ** 1.5)
-            edge_v = math.sin(math.pi * np.clip(v, 0.0, 1.0)) ** 0.65
+            edge_v = math.sin(math.pi * np.clip(v, 0.0, 1.0)) ** 0.55
             dome = edge_u * edge_v
-            dz = -0.0006 + 0.0016 * dome
+            dz = -0.0005 + 0.0022 * dome
             pts_shut[j, i] = eye_c + lx * u_eye + ly * u_up + (z_surf + dz) * u_fwd
             uvs[j, i] = [uv_x0 + (uv_x1 - uv_x0) * (0.5 * (u + 1.0)), v]
 
