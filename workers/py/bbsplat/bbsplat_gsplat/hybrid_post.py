@@ -1948,11 +1948,15 @@ def check_mesh_hands(
                         overcurl_spike = True
 
         # Check BOTH rest pose AND key frames of embedded clips for stretched/torn skin triangles
-        # on BOTH weapon hands and open off-hands (catches stale MPFB2 finger channels ripping thumbs
-        # or stretching flat skin sheets between fingertips in Standing-Idle / combat clips!).
+        # on BOTH weapon hands and open off-hands, PLUS torn forearm/wrist armour across ALL
+        # combat & locomotion clips (catches bracer cuff cliffs like npc469_torn_bracer_attack_melee!).
         max_clip_stretch = 1.0
         worst_clip_name = ""
-        if gltf.get("skins") and "inverseBindMatrices" in gltf["skins"][0] and gltf.get("animations"):
+        max_forearm_stretch = 1.0
+        max_forearm_edge_cm = 0.0
+        worst_forearm_clip = ""
+        distal_cross_finger_edges = 0
+        if gltf.get("skins") and "inverseBindMatrices" in gltf["skins"][0]:
             prim0_g = gltf["meshes"][0]["primitives"][0]
             if "JOINTS_0" in prim0_g["attributes"] and "WEIGHTS_0" in prim0_g["attributes"]:
                 from scipy.spatial.transform import Rotation as _Rot
@@ -1972,119 +1976,191 @@ def check_mesh_hands(
                         bn_c = f"{fn_c}_0{k_c}{sfx_c}"
                         if bn_c in jnames:
                             side_jis_c.add(jnames.index(bn_c))
-                hand_v_mask = np.isin(j_p0[:, 0], list(side_jis_c)) & (
-                    ((v_bind_p0 - wp[None, :]) @ u) > 0.02
-                )
-                hand_tri_mask = hand_v_mask[f_p0].all(axis=1)
-                if np.any(hand_tri_mask):
-                    hf = f_p0[hand_tri_mask]
-                    h_verts = np.unique(hf.reshape(-1))
-                    h_map = np.full(len(v_bind_p0), -1, dtype=np.int64)
-                    h_map[h_verts] = np.arange(len(h_verts))
-                    hf_loc = h_map[hf]
-                    vb_h = v_bind_p0[h_verts]
-                    jb_h = j_p0[h_verts]
-                    wb_h = w_p0[h_verts]
-                    e_pairs = np.vstack([hf_loc[:, [0, 1]], hf_loc[:, [1, 2]], hf_loc[:, [2, 0]]])
-                    bind_el = np.linalg.norm(vb_h[e_pairs[:, 0]] - vb_h[e_pairs[:, 1]], axis=1)
-                    valid_e = bind_el >= 0.0025
-                    e_pairs = e_pairs[valid_e]
-                    bind_el = bind_el[valid_e]
+                forearm_jis_c = set(side_jis_c)
+                for fn_fa in (f"lowerarm{sfx_c}", f"lowerarm_twist_01{sfx_c}", f"lowerarm_twist_02{sfx_c}"):
+                    if fn_fa in jnames:
+                        forearm_jis_c.add(jnames.index(fn_fa))
 
-                    if len(e_pairs) > 0:
-                        skin_c = gltf["skins"][0]
-                        ibms_c = _read_acc(gltf, blob, skin_c["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)
-                        nodes_c = gltf["nodes"]
-                        par_c = [-1] * len(nodes_c)
-                        for pi_c, nd_c in enumerate(nodes_c):
-                            for ch_c in nd_c.get("children", []):
-                                par_c[ch_c] = pi_c
-                        # Check Standing-Idle, combat-idle, and first strike clip (or first 3 clips)
-                        check_anims = [
-                            a for a in gltf["animations"]
-                            if a.get("name") in ("Standing-Idle", "Walk", "combat-idle", "attack-sword", "attack-melee")
-                        ] or gltf["animations"][:3]
-                        for anim_c in check_anims:
-                            t_tr_c, r_tr_c = {}, {}
-                            tmax_c = 0.0
-                            for ch_c in anim_c.get("channels", []):
-                                tgt_c = ch_c.get("target", {})
-                                if "node" not in tgt_c:
-                                    continue
-                                ni_c = tgt_c["node"]
-                                smp_c = anim_c["samplers"][ch_c["sampler"]]
-                                ts_c = _read_acc(gltf, blob, smp_c["input"]).astype(np.float64).reshape(-1)
-                                vs_c = _read_acc(gltf, blob, smp_c["output"]).astype(np.float64)
-                                if len(ts_c):
-                                    tmax_c = max(tmax_c, float(ts_c[-1]))
-                                if tgt_c.get("path") == "translation":
-                                    t_tr_c[ni_c] = (ts_c, vs_c)
-                                elif tgt_c.get("path") == "rotation":
-                                    r_tr_c[ni_c] = (ts_c, vs_c)
-                            t_eval = 0.35 * tmax_c
-                            loc_m_c = []
-                            for ni_c, nd_c in enumerate(nodes_c):
-                                if "matrix" in nd_c and ni_c not in t_tr_c and ni_c not in r_tr_c:
-                                    loc_m_c.append(np.array(nd_c["matrix"], np.float64).reshape(4, 4).T)
-                                    continue
-                                tr_c = np.asarray(nd_c.get("translation", [0.0, 0.0, 0.0]), np.float64)
-                                rq_c = np.asarray(nd_c.get("rotation", [0.0, 0.0, 0.0, 1.0]), np.float64)
-                                sc_c = np.asarray(nd_c.get("scale", [1.0, 1.0, 1.0]), np.float64)
-                                if ni_c in t_tr_c:
-                                    ts_c, vs_c = t_tr_c[ni_c]
-                                    if len(ts_c) == 1 or t_eval <= ts_c[0]:
-                                        tr_c = vs_c[0]
-                                    elif t_eval >= ts_c[-1]:
-                                        tr_c = vs_c[-1]
-                                    else:
-                                        ii_c = max(0, min(int(np.searchsorted(ts_c, t_eval)) - 1, len(ts_c) - 2))
-                                        aa_c = (t_eval - ts_c[ii_c]) / max(ts_c[ii_c + 1] - ts_c[ii_c], 1e-9)
-                                        tr_c = (1.0 - aa_c) * vs_c[ii_c] + aa_c * vs_c[ii_c + 1]
-                                if ni_c in r_tr_c:
-                                    ts_c, vs_c = r_tr_c[ni_c]
-                                    if len(ts_c) == 1 or t_eval <= ts_c[0]:
-                                        rq_c = vs_c[0]
-                                    elif t_eval >= ts_c[-1]:
-                                        rq_c = vs_c[-1]
-                                    else:
-                                        ii_c = max(0, min(int(np.searchsorted(ts_c, t_eval)) - 1, len(ts_c) - 2))
-                                        aa_c = (t_eval - ts_c[ii_c]) / max(ts_c[ii_c + 1] - ts_c[ii_c], 1e-9)
-                                        q0_c, q1_c = vs_c[ii_c], vs_c[ii_c + 1]
-                                        if np.dot(q0_c, q1_c) < 0:
-                                            q1_c = -q1_c
-                                        rq_c = (1.0 - aa_c) * q0_c + aa_c * q1_c
-                                rq_c /= max(float(np.linalg.norm(rq_c)), 1e-9)
-                                M_c = np.eye(4)
-                                M_c[:3, :3] = _Rot.from_quat(rq_c).as_matrix() * sc_c[None, :]
-                                M_c[:3, 3] = tr_c
-                                loc_m_c.append(M_c)
-                            W_c = [None] * len(nodes_c)
+                # Detect skin sheet joining neighbouring fingertips on a gripped hand:
+                # weld vertices by 3D position and count edges bridging two different fingers
+                # (index/middle/ring/pinky) past the proximal 45% knuckle-web zone.
+                if enclosure_deg is not None:
+                    dom_ji_p0 = j_p0[np.arange(len(j_p0)), np.argmax(w_p0, axis=1)]
+                    four_map: Dict[int, str] = {}
+                    for fn_f in ("index", "middle", "ring", "pinky"):
+                        for k_f in (1, 2, 3):
+                            bn_f = f"{fn_f}_0{k_f}{sfx_c}"
+                            if bn_f in jnames:
+                                four_map[jnames.index(bn_f)] = fn_f
+                    if four_map:
+                        _, inv_f = np.unique(np.round(v_bind_p0 * 1e4).astype(np.int64), axis=0, return_inverse=True)
+                        nw_f = int(inv_f.max()) + 1
+                        fg_w = np.full(nw_f, "", dtype=object)
+                        vw_f = np.zeros((nw_f, 3), dtype=np.float64)
+                        for vi_f in range(len(v_bind_p0)):
+                            wi_f = int(inv_f[vi_f])
+                            vw_f[wi_f] = v_bind_p0[vi_f]
+                            fn_hit = four_map.get(int(dom_ji_p0[vi_f]), "")
+                            if fn_hit:
+                                fg_w[wi_f] = fn_hit
+                        dw_f = np.linalg.norm(vw_f - wp[None, :], axis=1)
+                        frac_w = np.zeros(nw_f, dtype=np.float64)
+                        for fn_f in ("index", "middle", "ring", "pinky"):
+                            mf = fg_w == fn_f
+                            if np.any(mf):
+                                dlo, dhi = float(dw_f[mf].min()), float(dw_f[mf].max())
+                                frac_w[mf] = (dw_f[mf] - dlo) / max(dhi - dlo, 1e-4)
+                        fw_f = inv_f[f_p0]
+                        ew_f = np.vstack([fw_f[:, [0, 1]], fw_f[:, [1, 2]], fw_f[:, [2, 0]]])
+                        ew_f = np.unique(np.sort(ew_f, axis=1), axis=0)
+                        ew_f = ew_f[ew_f[:, 0] != ew_f[:, 1]]
+                        cross_f = (
+                            (fg_w[ew_f[:, 0]] != "")
+                            & (fg_w[ew_f[:, 1]] != "")
+                            & (fg_w[ew_f[:, 0]] != fg_w[ew_f[:, 1]])
+                            & (frac_w[ew_f[:, 0]] > 0.65)
+                            & (frac_w[ew_f[:, 1]] > 0.65)
+                        )
+                        distal_cross_finger_edges = int(np.sum(cross_f))
 
-                            def _gw_c(idx_n: int):
-                                if W_c[idx_n] is None:
-                                    W_c[idx_n] = _gw_c(par_c[idx_n]) @ loc_m_c[idx_n] if par_c[idx_n] >= 0 else loc_m_c[idx_n]
-                                return W_c[idx_n]
+                if gltf.get("animations"):
+                    along_p0 = (v_bind_p0 - wp[None, :]) @ u
+                    rad_p0 = np.linalg.norm((v_bind_p0 - wp[None, :]) - along_p0[:, None] * u[None, :], axis=1)
+                    w_side_p0 = np.where(np.isin(j_p0, list(side_jis_c)), w_p0, 0.0).sum(axis=1)
+                    w_arm_p0 = np.where(np.isin(j_p0, list(forearm_jis_c)), w_p0, 0.0).sum(axis=1)
+                    hand_v_mask = (w_side_p0 > 0.5) & (along_p0 > 0.02)
+                    arm_v_mask = (w_arm_p0 > 0.5) & (along_p0 > -0.18) & (along_p0 < 0.32) & (rad_p0 < 0.14)
+                    arm_tri_mask = arm_v_mask[f_p0].all(axis=1)
+                    if np.any(arm_tri_mask):
+                        af = f_p0[arm_tri_mask]
+                        a_verts = np.unique(af.reshape(-1))
+                        a_map = np.full(len(v_bind_p0), -1, dtype=np.int64)
+                        a_map[a_verts] = np.arange(len(a_verts))
+                        af_loc = a_map[af]
+                        vb_h = v_bind_p0[a_verts]
+                        jb_h = j_p0[a_verts]
+                        wb_h = w_p0[a_verts]
+                        is_hand_loc = hand_v_mask[a_verts]
+                        # Forearm / wrist bracer zone (strictly distal to elbow crease so normal 120-deg elbow bends don't false-trigger!)
+                        is_fa_loc = (along_p0[a_verts] >= -0.16) & (along_p0[a_verts] <= 0.04)
+                        e_pairs = np.vstack([af_loc[:, [0, 1]], af_loc[:, [1, 2]], af_loc[:, [2, 0]]])
+                        bind_el = np.linalg.norm(vb_h[e_pairs[:, 0]] - vb_h[e_pairs[:, 1]], axis=1)
+                        valid_e = bind_el >= 0.0025
+                        e_pairs = e_pairs[valid_e]
+                        bind_el = bind_el[valid_e]
+                        e_is_hand = is_hand_loc[e_pairs[:, 0]] & is_hand_loc[e_pairs[:, 1]]
+                        e_is_fa = is_fa_loc[e_pairs[:, 0]] | is_fa_loc[e_pairs[:, 1]]
 
-                            for idx_n in range(len(nodes_c)):
-                                _gw_c(idx_n)
-                            Ms_c = np.stack([W_c[ni_j] @ ibms_c[ji_j] for ji_j, ni_j in enumerate(skin_c["joints"])], axis=0)
-                            vp_h = np.zeros_like(vb_h)
-                            for kk in range(4):
-                                wkk = wb_h[:, kk : kk + 1]
-                                if not np.any(wkk > 1e-6):
-                                    continue
-                                Mkk = Ms_c[jb_h[:, kk]]
-                                vp_h += wkk * (np.einsum("nij,nj->ni", Mkk[:, :3, :3], vb_h) + Mkk[:, :3, 3])
-                            posed_el = np.linalg.norm(vp_h[e_pairs[:, 0]] - vp_h[e_pairs[:, 1]], axis=1)
-                            ratios_e = posed_el / bind_el
-                            # Ignore tiny normal knuckle-crease arc stretches (< 22mm posed) unless extreme (> 3.5x);
-                            # genuine torn thumbs / stretched fingertip webs have BOTH >2.6x ratio AND >=22mm span!
-                            tear_mask = (posed_el >= 0.022) | (ratios_e > 3.5)
-                            ratio_c = float(ratios_e[tear_mask].max()) if np.any(tear_mask) else 1.0
-                            if ratio_c > max_clip_stretch:
-                                max_clip_stretch = ratio_c
-                                worst_clip_name = anim_c.get("name", "")
+                        if len(e_pairs) > 0:
+                            skin_c = gltf["skins"][0]
+                            ibms_c = _read_acc(gltf, blob, skin_c["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)
+                            nodes_c = gltf["nodes"]
+                            par_c = [-1] * len(nodes_c)
+                            for pi_c, nd_c in enumerate(nodes_c):
+                                for ch_c in nd_c.get("children", []):
+                                    par_c[ch_c] = pi_c
+                            # Check ALL canonical combat & locomotion clips across 3 frames (25%, 50%, 75%)
+                            check_anims = [
+                                a for a in gltf["animations"]
+                                if a.get("name") in (
+                                    "Standing-Idle", "Walk", "combat-idle",
+                                    "attack-sword", "attack-sword-2", "attack-melee",
+                                    "hurt", "death",
+                                )
+                            ] or gltf["animations"][:4]
+                            for anim_c in check_anims:
+                                t_tr_c, r_tr_c = {}, {}
+                                tmax_c = 0.0
+                                for ch_c in anim_c.get("channels", []):
+                                    tgt_c = ch_c.get("target", {})
+                                    if "node" not in tgt_c:
+                                        continue
+                                    ni_c = tgt_c["node"]
+                                    smp_c = anim_c["samplers"][ch_c["sampler"]]
+                                    ts_c = _read_acc(gltf, blob, smp_c["input"]).astype(np.float64).reshape(-1)
+                                    vs_c = _read_acc(gltf, blob, smp_c["output"]).astype(np.float64)
+                                    if len(ts_c):
+                                        tmax_c = max(tmax_c, float(ts_c[-1]))
+                                    if tgt_c.get("path") == "translation":
+                                        t_tr_c[ni_c] = (ts_c, vs_c)
+                                    elif tgt_c.get("path") == "rotation":
+                                        r_tr_c[ni_c] = (ts_c, vs_c)
+                                for frac_c in (0.25, 0.50, 0.75):
+                                    t_eval = frac_c * tmax_c
+                                    loc_m_c = []
+                                    for ni_c, nd_c in enumerate(nodes_c):
+                                        if "matrix" in nd_c and ni_c not in t_tr_c and ni_c not in r_tr_c:
+                                            loc_m_c.append(np.array(nd_c["matrix"], np.float64).reshape(4, 4).T)
+                                            continue
+                                        tr_c = np.asarray(nd_c.get("translation", [0.0, 0.0, 0.0]), np.float64)
+                                        rq_c = np.asarray(nd_c.get("rotation", [0.0, 0.0, 0.0, 1.0]), np.float64)
+                                        sc_c = np.asarray(nd_c.get("scale", [1.0, 1.0, 1.0]), np.float64)
+                                        if ni_c in t_tr_c:
+                                            ts_c, vs_c = t_tr_c[ni_c]
+                                            if len(ts_c) == 1 or t_eval <= ts_c[0]:
+                                                tr_c = vs_c[0]
+                                            elif t_eval >= ts_c[-1]:
+                                                tr_c = vs_c[-1]
+                                            else:
+                                                ii_c = max(0, min(int(np.searchsorted(ts_c, t_eval)) - 1, len(ts_c) - 2))
+                                                aa_c = (t_eval - ts_c[ii_c]) / max(ts_c[ii_c + 1] - ts_c[ii_c], 1e-9)
+                                                tr_c = (1.0 - aa_c) * vs_c[ii_c] + aa_c * vs_c[ii_c + 1]
+                                        if ni_c in r_tr_c:
+                                            ts_c, vs_c = r_tr_c[ni_c]
+                                            if len(ts_c) == 1 or t_eval <= ts_c[0]:
+                                                rq_c = vs_c[0]
+                                            elif t_eval >= ts_c[-1]:
+                                                rq_c = vs_c[-1]
+                                            else:
+                                                ii_c = max(0, min(int(np.searchsorted(ts_c, t_eval)) - 1, len(ts_c) - 2))
+                                                aa_c = (t_eval - ts_c[ii_c]) / max(ts_c[ii_c + 1] - ts_c[ii_c], 1e-9)
+                                                q0_c, q1_c = vs_c[ii_c], vs_c[ii_c + 1]
+                                                if np.dot(q0_c, q1_c) < 0:
+                                                    q1_c = -q1_c
+                                                rq_c = (1.0 - aa_c) * q0_c + aa_c * q1_c
+                                        rq_c /= max(float(np.linalg.norm(rq_c)), 1e-9)
+                                        M_c = np.eye(4)
+                                        M_c[:3, :3] = _Rot.from_quat(rq_c).as_matrix() * sc_c[None, :]
+                                        M_c[:3, 3] = tr_c
+                                        loc_m_c.append(M_c)
+                                    W_c = [None] * len(nodes_c)
+
+                                    def _gw_c(idx_n: int):
+                                        if W_c[idx_n] is None:
+                                            W_c[idx_n] = _gw_c(par_c[idx_n]) @ loc_m_c[idx_n] if par_c[idx_n] >= 0 else loc_m_c[idx_n]
+                                        return W_c[idx_n]
+
+                                    for idx_n in range(len(nodes_c)):
+                                        _gw_c(idx_n)
+                                    Ms_c = np.stack([W_c[ni_j] @ ibms_c[ji_j] for ji_j, ni_j in enumerate(skin_c["joints"])], axis=0)
+                                    vp_h = np.zeros_like(vb_h)
+                                    for kk in range(4):
+                                        wkk = wb_h[:, kk : kk + 1]
+                                        if not np.any(wkk > 1e-6):
+                                            continue
+                                        Mkk = Ms_c[jb_h[:, kk]]
+                                        vp_h += wkk * (np.einsum("nij,nj->ni", Mkk[:, :3, :3], vb_h) + Mkk[:, :3, 3])
+                                    posed_el = np.linalg.norm(vp_h[e_pairs[:, 0]] - vp_h[e_pairs[:, 1]], axis=1)
+                                    ratios_e = posed_el / bind_el
+                                    # 1. Hand / finger tear check
+                                    tear_mask = e_is_hand & ((posed_el >= 0.022) | (ratios_e > 3.5))
+                                    ratio_c = float(ratios_e[tear_mask].max()) if np.any(tear_mask) else 1.0
+                                    if ratio_c > max_clip_stretch:
+                                        max_clip_stretch = ratio_c
+                                        worst_clip_name = anim_c.get("name", "")
+                                    # 2. Forearm / bracer armor tear check across ALL clips
+                                    fa_tear_mask = e_is_fa & (posed_el >= 0.022)
+                                    if np.any(fa_tear_mask):
+                                        idx_fa = int(np.argmax(ratios_e[fa_tear_mask]))
+                                        r_fa = float(ratios_e[fa_tear_mask][idx_fa])
+                                        cm_fa = float(posed_el[fa_tear_mask][idx_fa] * 100.0)
+                                        if r_fa > max_forearm_stretch:
+                                            max_forearm_stretch = r_fa
+                                            max_forearm_edge_cm = cm_fa
+                                            worst_forearm_clip = anim_c.get("name", "")
         ok_stretch = max_clip_stretch <= 2.6
+        forearm_armor_tear = (max_forearm_stretch > 4.0) and (max_forearm_edge_cm >= 3.0)
+        webbed_fingertips = distal_cross_finger_edges > 8
 
         # Detect lateral/outer knuckle-height extra stub (e.g., Meshy dual-thumb artifact when
         # back.png shows splayed palm-backward hands vs palm-inward front.png: a short stub sticks
@@ -2107,6 +2183,8 @@ def check_mesh_hands(
             and (not overcurl_spike)
             and (not outer_knuckle_stub)
             and ok_stretch
+            and (not forearm_armor_tear)
+            and (not webbed_fingertips)
         )
         if not ok:
             passed = False
@@ -2123,6 +2201,12 @@ def check_mesh_hands(
             "max_hook_up_dot": round(max_hook_up_dot, 3),
             "max_clip_edge_stretch": round(max_clip_stretch, 2),
             "worst_clip": worst_clip_name,
+            "forearm_armor_tear": forearm_armor_tear,
+            "max_forearm_clip_stretch": round(max_forearm_stretch, 2),
+            "max_forearm_edge_cm": round(max_forearm_edge_cm, 2),
+            "worst_forearm_clip": worst_forearm_clip,
+            "webbed_fingertips": webbed_fingertips,
+            "distal_cross_finger_edges": distal_cross_finger_edges,
             "passed": ok,
             "wrist_m": [round(float(x), 4) for x in wp],
             "digits": [
@@ -2263,7 +2347,8 @@ def fit_and_skin_parahuman_fingers(
                     side_jis.add(jnames.index(bn))
 
         hand_owned_w = np.zeros(len(Vw), dtype=bool)
-        is_side_v = np.isin(J0[:, 0], list(side_jis))
+        w_side_v = np.where(np.isin(J0, list(side_jis)), W0, 0.0).sum(axis=1)
+        is_side_v = w_side_v > 0.50
         hand_owned_w[inv[is_side_v]] = True
 
         digs, sub_v_ids, dgeo_sub, _ = find_topological_digits(
@@ -2678,8 +2763,29 @@ def fit_and_skin_parahuman_fingers(
         for vi in np.where(is_side_v)[0].tolist():
             wi = int(inv[vi])
             if wi in w_new_j:
-                J0[vi] = w_new_j[wi]
-                W0[vi] = w_new_w[wi]
+                # Preserve any non-hand (forearm / twist) weight fraction verbatim so flared
+                # wrist bracers never develop a hard weight cliff across the wrist crease!
+                acc_v: Dict[int, float] = {}
+                w_keep_hand = 0.0
+                for k_v in range(4):
+                    jk = int(J0[vi, k_v])
+                    wk = float(W0[vi, k_v])
+                    if wk <= 1e-6:
+                        continue
+                    if jk in side_jis:
+                        w_keep_hand += wk
+                    else:
+                        acc_v[jk] = acc_v.get(jk, 0.0) + wk
+                if w_keep_hand > 0.0:
+                    for jk, wk in zip(w_new_j[wi], w_new_w[wi]):
+                        if wk > 1e-6:
+                            acc_v[int(jk)] = acc_v.get(int(jk), 0.0) + w_keep_hand * float(wk)
+                top4_v = sorted(acc_v.items(), key=lambda kv: -kv[1])[:4]
+                while len(top4_v) < 4:
+                    top4_v.append((hand_ji, 0.0))
+                tot_v = sum(w for _, w in top4_v) or 1.0
+                J0[vi] = [ji for ji, _ in top4_v]
+                W0[vi] = [w / tot_v for _, w in top4_v]
         summary[side] = {"skinned": True, "digits": 5, "lead_counts": counts}
 
     j_acc = j["accessors"][prim0["attributes"]["JOINTS_0"]]
