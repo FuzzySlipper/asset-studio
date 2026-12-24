@@ -7,17 +7,27 @@ export async function show(payload: string, background: string) {
   const stream = new Blob([binary]).stream().pipeThrough(new DecompressionStream('gzip'));
   const models: StudyModel[] = await new Response(stream).json();
   const root = el('stage');
-  const { state, draw } = stage(root, models);
+  const { state, draw, groups } = stage(root, models);
   const compare = el('compare'),
     sweep = el('sweep'),
     play = el('play');
   const phase = el('phase') as HTMLInputElement;
   const body = el('model') as HTMLSelectElement;
   const headers = Array.from(el('legend').querySelectorAll('button'));
-  const treatments = headers.map((button) => button.innerHTML);
   models.forEach((model, i) => body.add(new Option(model.name, String(i))));
-  if (models.length === 3) body.add(new Option('Compare bodies', '-1'));
-  const controls = ['light', 'elevation', 'clothEdge', 'hairEdge', 'leatherEdge', 'steps'] as const;
+  if (models.length === 1)
+    el('group')
+      .querySelectorAll('[data-value="outfit"],[data-value="body"]')
+      .forEach((b) => b.remove());
+  const controls = [
+    'paintStrength',
+    'light',
+    'elevation',
+    'clothEdge',
+    'hairEdge',
+    'leatherEdge',
+    'steps',
+  ] as const;
   const walk = models[0].walk;
   const count = walk.frames.length;
   phase.max = String(count - 1);
@@ -35,56 +45,83 @@ export async function show(payload: string, background: string) {
     el('counter').textContent = state.frame < 0 ? 'Standing' : state.frame + 1 + ' / ' + count;
   }
   function update() {
-    const bodies = state.model < 0;
-    const many = bodies || state.mode === -1;
+    const modelsVary = state.group === 'outfit' || state.group === 'body';
+    const many = state.mode === -1;
+    const labels = groups[state.group];
+    body.hidden = modelsVary;
+    for (const button of el('group').querySelectorAll('button'))
+      button.setAttribute('aria-pressed', String(button.dataset.value === state.group));
     root.classList.toggle('ruins', state.view === 3);
     root.classList.toggle('full', state.view === 1);
     root.dataset.many = String(many);
     root.style.setProperty('--copies', many ? '3' : '1');
     body.value = String(state.model);
     headers.forEach((button, i) => {
-      button.innerHTML = bodies ? models[2 - i].name : treatments[i];
-      button.setAttribute('aria-pressed', String(!bodies && i === state.mode));
+      button.textContent = state.group === 'body' && i === 2 ? 'GNM tuned' : labels[i];
+      button.setAttribute('aria-pressed', String(i === state.mode));
     });
     for (const id of ['view', 'detail'] as const) {
       for (const button of el(id).querySelectorAll('button')) {
         button.setAttribute('aria-pressed', String(Number(button.dataset.value) === state[id]));
       }
     }
-    compare.textContent = bodies ? 'Compare lighting' : many ? 'Isolate mix' : 'Compare lighting';
+    const preferred = state.group === 'lighting' ? 1 : 2;
+    compare.textContent = many ? 'Isolate ' + headers[preferred].textContent : 'Compare all';
     for (const id of controls) {
       const input = el(id) as HTMLInputElement;
       const value = state[id];
       input.value = String(value);
-      input.previousElementSibling!.textContent = id.endsWith('Edge')
-        ? Math.round(value * 100) + '%'
-        : id === 'steps'
-          ? String(value || 'Off')
-          : value + '°';
+      input.previousElementSibling!.textContent =
+        id.endsWith('Edge') || id === 'paintStrength'
+          ? Math.round(value * 100) + '%'
+          : id === 'steps'
+            ? String(value || 'Off')
+            : value + '°';
     }
-    el('status').textContent = bodies
-      ? 'Same wardrobe, camera and mixed lighting'
+    el('status').textContent = modelsVary
+      ? state.group === 'outfit'
+        ? 'Same GNM body · mixed lighting'
+        : 'Same wardrobe · mixed lighting'
       : models[state.model].variants[state.detail].length.toLocaleString('en-US') +
         ' cells  ·  ' +
         (state.detail ? '15 mm throughout' : '3.75 mm face  ·  7.5 mm trim  ·  15 mm skirt');
     el('note').textContent =
       state.view === 3
         ? 'Live figure over a fixed reference image'
-        : 'Skin keeps B lighting across all treatments.';
+        : 'Drag to orbit · Select a heading to inspect a single view.';
     updatePhase();
     draw();
   }
   body.onchange = () => {
     state.model = Number(body.value);
-    if (state.model < 0) state.mode = -1;
+    update();
+  };
+  el('group').onclick = (e) => {
+    const button = (e.target as HTMLElement).closest('button');
+    if (!button) return;
+    const next = button.dataset.value as keyof typeof groups;
+    if (state.mode >= 0 && (state.group === 'outfit' || state.group === 'body')) {
+      state.model = models.findIndex((m) => m.name === groups[state.group][state.mode]);
+    }
+    state.group = next;
+    state.mode = -1;
+    if (next === 'outfit') {
+      state.view = 4;
+      state.angle = -90;
+    }
+    if (next === 'body') {
+      state.view = 1;
+      state.angle = -27;
+    }
+    if (next === 'paint' && state.view === 4) {
+      state.view = 0;
+      state.angle = -27;
+    }
     update();
   };
   headers.forEach((button, i) => {
     button.onclick = () => {
-      if (state.model < 0) {
-        state.model = 2 - i;
-        state.mode = 1;
-      } else state.mode = state.mode === i ? -1 : i;
+      state.mode = state.mode === i ? -1 : i;
       update();
     };
   });
@@ -93,18 +130,18 @@ export async function show(payload: string, background: string) {
       const button = (e.target as HTMLElement).closest('button');
       if (!button) return;
       state[id] = Number(button.dataset.value);
-      if (state.model >= 0 && state.view === 3 && state.mode === -1) state.mode = 1;
+      if (id === 'view') {
+        if (state.view === 4) state.angle = -90;
+        else if (state.angle === -90) state.angle = -27;
+        if (state.view === 3 && state.mode < 0) state.mode = state.group === 'lighting' ? 1 : 2;
+      }
       update();
     };
   }
   compare.onclick = () => {
-    if (state.model < 0) {
-      state.model = 0;
-      state.mode = -1;
-    } else state.mode = state.mode === -1 ? 1 : -1;
+    state.mode = state.mode === -1 ? (state.group === 'lighting' ? 1 : 2) : -1;
     update();
   };
-
   let walking = false,
     sweeping = false,
     last = 0,
@@ -169,7 +206,7 @@ export async function show(payload: string, background: string) {
         sweeping = false;
         playback();
       }
-      if ((id.endsWith('Edge') || id === 'steps') && state.mode >= 0) state.mode = 1;
+      if (state.group === 'lighting' && (id.endsWith('Edge') || id === 'steps') && state.mode >= 0) state.mode = 1;
       state[id] = input.valueAsNumber;
       update();
     };

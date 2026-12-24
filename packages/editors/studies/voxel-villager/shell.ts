@@ -1,11 +1,14 @@
 import * as T from 'three';
 import { Part, unit } from './voxelize';
-import type { Walk } from './motion';
+import { paintedColors } from './paint';
+import type { StudyModel } from './bake';
 import { Visibility } from './visibility';
 
 // Vertex IDs 8*i .. 8*i+7 identify cell i in the coverage shader. Around
 // a joint, neighboring cubes share a corner's motion within each material.
-export function shell(rows: number[][], walk: Walk) {
+export function shell(rows: number[][], model: StudyModel) {
+  const paint = paintedColors(rows, model.landmarks, model.name === 'Waist-length');
+  const { walk } = model;
   const count = rows.length;
   const positions = new T.BufferAttribute(new Float32Array(count * 24), 3);
   const geometry = new T.BufferGeometry();
@@ -132,5 +135,5 @@ export function shell(rows: number[][], walk: Walk) {
     visibility.direct(direct);
     exposure.needsUpdate = true;
   }
-  return { geometry, visibility, attributes, exposure, pose, light, feet };
+  return { geometry, visibility, attributes, exposure, paint, pose, light, feet };
 }

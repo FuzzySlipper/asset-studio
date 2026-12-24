@@ -41,7 +41,7 @@ async function sample() {
     });
     await page.goto('http://study.local/');
     await page.addScriptTag({ content: source });
-    return await page.evaluate(() => author.bake());
+    return await page.evaluate(async () => JSON.stringify(await author.bake()));
   } finally {
     await browser.close();
   }
@@ -50,7 +50,7 @@ const models = await sample();
 const image = backdrop ? 'data:image/png;base64,' + (await readFile(backdrop, 'base64')) : '';
 const html = await readFile(path.join(src, 'viewer.html'), 'utf8');
 const viewer = await bundle('viewer.ts', 'study');
-const packed = gzipSync(JSON.stringify(models)).toString('base64');
+const packed = gzipSync(models).toString('base64');
 const script = viewer + '\nstudy.show(' + JSON.stringify(packed) + ',' + JSON.stringify(image) + ');';
 await writeFile(
   destination,

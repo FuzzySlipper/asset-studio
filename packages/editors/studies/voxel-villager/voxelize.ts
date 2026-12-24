@@ -1,3 +1,4 @@
+import { fitWaist, hemHeight } from './tailored';
 import { binding } from './motion';
 import * as T from 'three';
 import { getSkinnedVertex8 } from '@asset-studio/parahuman';
@@ -22,7 +23,7 @@ function partOf(name: string) {
 }
 
 // Apply expressions before the Parahuman rig's two sets of skin weights.
-function posedGeometry(mesh: T.Mesh) {
+function posedGeometry(mesh: T.Mesh, tailored: boolean) {
   const geometry = mesh.geometry.clone();
   const position = geometry.getAttribute('position');
   const p = new T.Vector3();
@@ -39,6 +40,8 @@ function posedGeometry(mesh: T.Mesh) {
     }
   }
   geometry.applyMatrix4(mesh.matrixWorld);
+  if (tailored && (mesh.name === 'garment.tunic' || mesh.name === 'garment.skirt'))
+    fitWaist(position as T.BufferAttribute, mesh.name === 'garment.skirt');
   geometry.computeVertexNormals();
   return geometry;
 }
@@ -73,6 +76,7 @@ export interface Cell {
   normal: T.Vector3;
   distance: number;
   weights: number[];
+  tunic: boolean;
 }
 
 // Author the regions on the coarse lattice so two resolutions meet on a cell boundary.
@@ -91,7 +95,7 @@ function sizeAt(p: T.Vector3) {
   return 4;
 }
 
-export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.Skeleton) {
+export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.Skeleton, tailored = false) {
   const cells = new Map<number, Cell>();
   const tri = new T.Triangle(),
     box = new T.Box3();
@@ -102,7 +106,8 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.
     weights = new T.Vector3();
   root.traverseVisible((object) => {
     if (!(object instanceof T.Mesh)) return;
-    const g = posedGeometry(object);
+    const g = posedGeometry(object, tailored);
+    const tunic = object.name === 'garment.tunic';
     const { position, normal, uv } = g.attributes;
     const read = sampler(object.material);
     const bind = binding(object, skeleton);
@@ -136,13 +141,15 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.
               tri.closestPointToPoint(p, closest);
               const distance = closest.distanceToSquared(p);
               if (distance > radius * radius) continue;
-              // Within this portrait the full height fits between adjacent half-cell keys.
+
+              if (tailored && tunic && y * unit < hemHeight(x * unit, z * unit)) continue;
               const key = (x * 1024 + y) * 1024 + z;
               const prior = cells.get(key);
               // The fitted outfit can share cells with the skin or belt.
               if (prior?.part === Part.Leather && part === Part.Cloth) continue;
               const coverSkin = prior?.part === Part.Skin && part === Part.Cloth;
-              if (prior && !coverSkin && prior.distance < distance) continue;
+              const coverSkirt = tailored && tunic && prior?.part === Part.Cloth && !prior.tunic;
+              if (prior && !coverSkin && !coverSkirt && prior.distance < distance) continue;
               if (!tri.getBarycoord(closest, weights)) continue;
               const n = new T.Vector3()
                 .addScaledVector(ns[0], weights.x)
@@ -157,6 +164,7 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.
                 center: p.clone(),
                 size,
                 part,
+                tunic,
                 color: read(texel),
                 normal: n,
                 distance,

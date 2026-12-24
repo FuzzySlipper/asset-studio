@@ -35,6 +35,8 @@ void main() {
 }`;
 const fragmentShader = `
 varying vec2 sampleUV;
+uniform sampler2D artwork;
+uniform float layer, paintStrength;
 uniform sampler2D coverage, faceNormals, attributes, exposure;
 uniform vec3 sun;
 uniform float mode, clothEdge, hairEdge, leatherEdge, steps;
@@ -44,9 +46,11 @@ vec4 shade(ivec4 label) {
   vec3 F = normalize(vec3(label.w & 255, (label.w>>8) & 255, (label.w>>16) & 255)/127.5-1.);
   ivec2 p = ivec2(label.x,label.y+256*label.z);
   float daylight = texelFetch(exposure,p,0).x;
+  ivec2 paintUV=ivec2(p.x*2+int(layer>1.5),p.y);
   p.x *= 3;
   vec3 pos = texelFetch(attributes,p,0).xyz;
   vec4 pigment = texelFetch(attributes,p+ivec2(1,0),0);
+  if(layer>.5) pigment.rgb=mix(pigment.rgb,texelFetch(artwork,paintUV,0).rgb,paintStrength);
   vec4 field = texelFetch(attributes,p+ivec2(2,0),0);
   vec3 N = field.xyz;
   float occ = field.w;
@@ -123,6 +127,9 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
     faceNormals: { value: coverage.textures[1] },
     attributes: { value: null as T.DataTexture | null },
     exposure: { value: null as T.DataTexture | null },
+    artwork: { value: null as T.DataTexture | null },
+    layer: { value: 0 },
+    paintStrength: { value: 1 },
     mode: { value: 0 },
     clothEdge: { value: 0 },
     hairEdge: { value: 0 },
@@ -147,15 +154,24 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
   scene.add(screen);
   const floor = ground();
   scene.add(floor.plane);
+  const modelIndex = (name: string) => models.findIndex((m) => m.name === name);
+  const groups = {
+    paint: ['Original', 'Shadow lines', 'VGA accents'],
+    outfit: ['Belted', 'No belt', 'Waist-length'],
+    lighting: ['B · Smoothed normals', 'Mix · By material', 'C · Crisp edges'],
+    body: ['MPFB2', 'GNM same sliders', 'Belted'],
+  };
   const state = {
-    model: 0,
+    group: 'paint' as keyof typeof groups,
+    model: Math.max(0, modelIndex('Waist-length')),
+    paintStrength: 1,
     frame: -1,
     angle: -27,
     light: 41,
     elevation: 27,
     mode: -1,
     detail: 0,
-    view: 1,
+    view: 0,
     clothEdge: 0.12,
     hairEdge: 0.27,
     leatherEdge: 0.35,
@@ -164,7 +180,7 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
   function draw() {
     const w = root.clientWidth,
       h = root.clientHeight;
-    const cols = state.mode < 0 || state.model < 0 ? 3 : 1;
+    const cols = state.mode < 0 ? 3 : 1;
     const width = w / cols;
     if (
       canvas.width !== Math.floor(w * gl.getPixelRatio()) ||
@@ -176,15 +192,20 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
 
     gl.clear();
     for (let column = 0; column < cols; column++) {
-      const index = state.model < 0 ? models.length - 1 - column : state.model;
+      const panel = cols === 1 ? state.mode : column;
+      const differentModels = state.group === 'outfit' || state.group === 'body';
+      const index = differentModels ? modelIndex(groups[state.group][panel]) : state.model;
       const model = models[index];
       const id = index + '/' + state.detail;
-      if (!shapes.has(id)) shapes.set(id, shell(model.variants[state.detail], model.walk));
+      if (!shapes.has(id)) shapes.set(id, shell(model.variants[state.detail], model));
       const active = shapes.get(id)!;
       active.pose(state.frame);
       mesh.geometry = active.geometry;
       uniforms.attributes.value = active.attributes;
       uniforms.exposure.value = active.exposure;
+      uniforms.artwork.value = active.paint;
+      uniforms.layer.value = state.group === 'paint' ? panel : 2;
+      uniforms.paintStrength.value = state.paintStrength;
       const angle = T.MathUtils.degToRad(state.angle);
       const sunAngle = T.MathUtils.degToRad(state.light);
       const rise = T.MathUtils.degToRad(state.elevation);
@@ -195,7 +216,7 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
       );
       active.light(uniforms.sun.value);
       floor.plane.visible = state.view === 1 || state.view === 3;
-      if (floor.plane.visible && (!column || state.model < 0))
+      if (floor.plane.visible && (!column || differentModels))
         floor.update(active.visibility, uniforms.sun.value, active.feet);
       uniforms.clothEdge.value = state.clothEdge;
       uniforms.hairEdge.value = state.hairEdge;
@@ -206,6 +227,7 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
         [0.83, 1.86, 1.04],
         [1.235, 0.97, 0.91],
         [1.46, 4.18, 1.06],
+        [0.96, 1.05, 0.66],
       ][state.view];
       const z = model.name === 'MPFB2' ? -0.07 : 0.02;
       const vertical = Math.max(span, (spanX * h) / width);
@@ -226,10 +248,10 @@ export function stage(root: HTMLElement, models: StudyModel[]) {
         gl.render(shapeScene, camera);
         gl.setRenderTarget(null);
       }
-      uniforms.mode.value = state.model < 0 ? 1 : cols === 1 ? state.mode : column;
+      uniforms.mode.value = state.group === 'lighting' ? panel : 1;
       gl.setViewport(width * column, 0, width, h);
       gl.render(scene, camera);
     }
   }
-  return { draw, state };
+  return { draw, state, groups };
 }

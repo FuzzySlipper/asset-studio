@@ -6,9 +6,12 @@ import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '../../src/p
 import recipe from './villager.json';
 import fit from './gnm.json';
 
-async function character(name: string, patch: Record<string, string | number>) {
+async function character(name: string, patch: Record<string, string | number>, unbelted = false) {
+  // Leaving the accessory mounted or the pattern cinched changes the waist.
+  const wardrobe = { ...recipe.wardrobe };
+  if (unbelted) wardrobe.belt = '';
   const { human, warnings, appliedWardrobe, appliedTextures } = await buildParahumanFromRecipe(
-    { ...recipe, params: { ...recipe.params, ...patch } } as ParahumanRecipeInput,
+    { ...recipe, wardrobe, params: { ...recipe.params, ...patch } } as ParahumanRecipeInput,
     {
       wardrobeUrl: '/wardrobe',
       garmentsUrl: '/garments',
@@ -36,15 +39,19 @@ async function character(name: string, patch: Record<string, string | number>) {
   human.setEyeLook(0, 1);
   human.root.updateMatrixWorld(true);
   const eyes = [human.getLandmarkWorld('eye.L'), human.getLandmarkWorld('eye.R')];
-  const variants = [true, false].map((adaptive) => {
-    const cells = sampleSurfaces(human.root, adaptive, human.skeleton.skeleton);
-    console.log(name, 'cells', cells.length);
-    return finish(cells, eyes).map((row) => row.map((n) => +n.toFixed(4)));
-  });
+  const sample = (tailored: boolean) =>
+    [true, false].map((adaptive) => {
+      const cells = sampleSurfaces(human.root, adaptive, human.skeleton.skeleton, tailored);
+      console.log(name, 'cells', cells.length);
+      return finish(cells, eyes).map((row) => row.map((n) => +n.toFixed(4)));
+    });
+  const cuts = [{ name, variants: sample(false) }];
+  if (unbelted) cuts.push({ name: 'Waist-length', variants: sample(true) });
+  const landmarks = eyes.map((eye) => eye.toArray());
   const walk = await walkCycle(human);
   console.log(name, 'frames', walk.frames.length, walk.duration);
   human.dispose();
-  return { name, variants, walk };
+  return cuts.map((cut) => ({ ...cut, walk, landmarks }));
 }
 
 export async function bake() {
@@ -52,11 +59,12 @@ export async function bake() {
   const gnm = await initExternalBodyPackFromUrl('/packs/bases/gnm.aspack');
   const models = [];
   if (gnm) {
-    models.push(await character('GNM tuned', fit));
-    models.push(await character('GNM same sliders', { 'frame.basis': 'gnm' }));
+    models.push(...(await character('No belt', { ...fit, 'outfit.belt': 'none' }, true)));
+    models.push(...(await character('Belted', fit)));
+    models.push(...(await character('GNM same sliders', { 'frame.basis': 'gnm' })));
   } else console.warn('GNM Body v4 unavailable. Building only the MPFB2 control.');
-  models.push(await character('MPFB2', {}));
+  models.push(...(await character('MPFB2', {})));
   return models;
 }
 
-export type StudyModel = Awaited<ReturnType<typeof character>>;
+export type StudyModel = Awaited<ReturnType<typeof character>>[number];

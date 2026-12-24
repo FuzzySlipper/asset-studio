@@ -67,7 +67,7 @@ function paint(c: Cell, eyes: Vector3[]) {
     g > b * 0.93
   ) {
     c.color.set(r * 0.2, r * 0.54, r * 0.61);
-  } else if (c.part === Part.Cloth && r > g * 1.45 && b > g * 0.79 && y > 195) {
+  } else if (c.part === Part.Cloth && r > g * 1.45 && b > g * 0.79 && c.tunic) {
     // Change the red wool to petrol blue without flattening the painted folds.
     c.color.set(g * 0.7 + b * 0.23, r * 0.83 + g * 0.23, r * 0.91 + b * 0.25);
   }
