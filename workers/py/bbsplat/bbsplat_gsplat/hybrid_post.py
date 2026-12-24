@@ -2055,11 +2055,33 @@ def check_mesh_hands(
                                 worst_clip_name = anim_c.get("name", "")
         ok_stretch = max_clip_stretch <= 2.6
 
-        ok = ok_digits and ok_connected and ok_wrist and ok_grip and (not overcurl_spike) and ok_stretch
+        # Detect lateral/outer knuckle-height extra stub (e.g., Meshy dual-thumb artifact when
+        # back.png shows splayed palm-backward hands vs palm-inward front.png: a short stub sticks
+        # horizontally off the outer radial knuckle at dy > -10 cm with outward lat/|down| >= 1.45,
+        # which geodesic persistence can miss when the 4 real fingers sit close together).
+        sgn_side = -1.0 if side == "hand_r" else 1.0
+        outer_knuckle_stub = False
+        for d in digs:
+            dx_c, dy_c, _dz_c = d["tip_rel_cm"]
+            lat_out = sgn_side * float(dx_c)
+            lat_down = lat_out / max(abs(float(dy_c)), 1.0)
+            if float(d["prom_cm"]) >= 3.0 and lat_out >= 9.0 and float(dy_c) > -10.0 and lat_down >= 1.45:
+                outer_knuckle_stub = True
+
+        ok = (
+            ok_digits
+            and ok_connected
+            and ok_wrist
+            and ok_grip
+            and (not overcurl_spike)
+            and (not outer_knuckle_stub)
+            and ok_stretch
+        )
         if not ok:
             passed = False
         report_hands[side] = {
             "digit_count": len(digs),
+            "outer_knuckle_stub": outer_knuckle_stub,
             "body_connected_frac": round(body_connected_frac, 4),
             "exposed_open_edges": exposed_open,
             "weapon_enclosure_deg": enclosure_deg,
@@ -2081,12 +2103,16 @@ def check_mesh_hands(
     if out_sheet_path is not None:
         from PIL import Image, ImageDraw
 
-        def _render_clay(center: np.ndarray, view: str, half_m: float = 0.12, size: int = 280) -> Image.Image:
+        def _render_clay(center: np.ndarray, view: str, half_m: float = 0.16, size: int = 280) -> Image.Image:
             rel = V - center[None, :]
             if view == "front":
                 px, py, pz = rel[:, 0], rel[:, 1], rel[:, 2]
-            else:
+            elif view == "back":
                 px, py, pz = -rel[:, 0], rel[:, 1], -rel[:, 2]
+            elif view == "outer_r":
+                px, py, pz = rel[:, 2], rel[:, 1], -rel[:, 0]
+            else:
+                px, py, pz = -rel[:, 2], rel[:, 1], rel[:, 0]
             in_b = (np.abs(px) < half_m * 1.4) & (np.abs(py) < half_m * 1.4) & (np.abs(pz) < half_m * 2.0)
             F_s = F[in_b[F].any(axis=1)]
             img = np.full((size, size, 3), 38, dtype=np.uint8)
@@ -2124,13 +2150,15 @@ def check_mesh_hands(
                 img[mny : mxy + 1, mnx : mxx + 1][hit] = sh
             return Image.fromarray(img)
 
-        sheet = Image.new("RGB", (280 * 4, 304), (25, 25, 30))
+        sheet = Image.new("RGB", (280 * 6, 304), (25, 25, 30))
         draw = ImageDraw.Draw(sheet)
         panels = [
-            ("hand_r front", wrists["hand_r"][0] + 0.09 * wrists["hand_r"][1], "front", report_hands["hand_r"]),
-            ("hand_r back", wrists["hand_r"][0] + 0.09 * wrists["hand_r"][1], "back", report_hands["hand_r"]),
-            ("hand_l front", wrists["hand_l"][0] + 0.09 * wrists["hand_l"][1], "front", report_hands["hand_l"]),
-            ("hand_l back", wrists["hand_l"][0] + 0.09 * wrists["hand_l"][1], "back", report_hands["hand_l"]),
+            ("hand_r front", wrists["hand_r"][0] + 0.11 * wrists["hand_r"][1], "front", report_hands["hand_r"]),
+            ("hand_r back", wrists["hand_r"][0] + 0.11 * wrists["hand_r"][1], "back", report_hands["hand_r"]),
+            ("hand_r outer", wrists["hand_r"][0] + 0.11 * wrists["hand_r"][1], "outer_r", report_hands["hand_r"]),
+            ("hand_l front", wrists["hand_l"][0] + 0.11 * wrists["hand_l"][1], "front", report_hands["hand_l"]),
+            ("hand_l back", wrists["hand_l"][0] + 0.11 * wrists["hand_l"][1], "back", report_hands["hand_l"]),
+            ("hand_l outer", wrists["hand_l"][0] + 0.11 * wrists["hand_l"][1], "outer_l", report_hands["hand_l"]),
         ]
         for ci, (lbl, ctr, vw, info) in enumerate(panels):
             sheet.paste(_render_clay(ctr, vw), (ci * 280, 24))
