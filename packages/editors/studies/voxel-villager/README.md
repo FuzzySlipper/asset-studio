@@ -30,3 +30,41 @@ Drag to orbit, select a heading to isolate a column, or sweep the light. Select 
 The bake samples once in the portrait pose. It projects skin weights from the dressed surface to the cells and captures bone transforms relative to that pose. Motion Studio retargets Walking Gentle to each body at 30 Hz. The study loops 31 frames starting at frame 37 and subtracts linear forward travel. The shell rotates its normals with the skeleton and shares matching corners within a material. This keeps the same cells and paint through the stride.
 
 The boots blend ankle and shin motion. The skirt mixes hip and thigh motion with separate front and back panels that follow the passing knees. The study omits upper leg cells under the opaque skirt and grounds the lowest point of the moving shell. These are approximations for this outfit. The walk does not simulate cloth, solve terrain contact or animate facial expressions. The paint corrections, grid regions and skirt weights are specific to this villager.
+
+## Surface relief on an ordinary mesh
+
+The second viewer uses the waist-length GNM innkeeper, the same 31 walk frames and 72% VGA paint. Install the GNM pack as above. From the repository root, build the comparison and optionally time the current renderer against that embedded model. Pass a backdrop after the HTML path for the Ruins view.
+
+```sh
+node packages/editors/studies/voxel-villager/build.mjs --relief /tmp/relief.html
+node packages/editors/studies/voxel-villager/relief/measure.mjs /tmp/relief.html --vulkan
+```
+
+**Voxel size** keeps real steps and reprojects the fine paint onto two coarser meshes. **Shaders** compares three ways to put the same paint on an ordinary skinned mesh. **Mesh detail** holds the shader fixed while changing the triangle count. In **Overview**, try rotating past the hair and nose with the light sweeping. Drag **Envelope lift** to zero to compare the two traced paths with identical coverage.
+
+- **Fixed paint** looks up pigment along a dominant surface axis. The view never shifts the sample. This is the cheapest option but can stretch detail across curved features.
+- **Surface trace** follows a short camera ray through the paint, bounded by the original mesh outline. The apparent relief changes as the head turns. The silhouette and depth stay on the mesh.
+- **Outer envelope** uses the same vertices and indices. The vertex shader pushes selected regions outward by up to 0.82 local cells at the default setting. The fragment shader can discard empty space and write the hit depth there. This lets the hair and hem break the outline. The opening of the shirt stays close to the body.
+
+The idea comes from [Daniel Schroeder's voxel displacement work](https://blog.danielschroeder.me/blog/voxel-displacement-modernizing-retro-3d/) and the expanded surface in Rusty Dagger's `exterior-extrude.wgsl`. A single height per texel would be awkward around overlapping hair, clothes and limbs. This study stores pigment, ambient occlusion, material and the original GNM normal per painted cell, indexed by a sparse 3D texture in the portrait pose. The rig carries the sample coordinates through the walk. Rays visit at most 24 fine cells. The three lookup textures total 3,208,928 bytes for this look, excluding geometry, animation and shadow data. The HTML also includes the reference voxel meshes and all detail levels for comparison.
+
+**Original GNM normals** uses the smooth source surface sampled before any voxel neighbor filtering. **Reduced mesh normals** lights from the moving simplified mesh. Skin and eyes use only the chosen form normal. The traced paths retain a small contribution from the hit face for cloth, hair and leather. The real voxel control keeps the earlier filtered normals. All methods share a 512×512 shadow from the medium smooth mesh, so the projected steps cast no individual shadows.
+
+### One-actor measurements, 2026-12-24
+
+Chromium WebGL 2 on Radeon RX 9070 XT, ANGLE Vulkan/RADV, one method at a time at 600×800. Times are medians in milliseconds across 31 changing frames after eight warmups per view. Counts describe the main character pass. Timings include the 12,123-triangle shadow pass each frame and the floor in the full-body view.
+
+| Method | Triangles | Vertex slots | JS draw, body | GPU, body | GPU, portrait |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full voxels | 261,556 | 389,112 | 21.3 | 0.850 | 0.879 |
+| 7.5 mm minimum | 157,744 | 242,256 | 17.1 | 0.846 | 0.816 |
+| 15 mm voxels | 73,984 | 117,120 | 8.7 | 0.504 | 0.523 |
+| Fixed paint | 12,123 | 6,180 | 0.6 | 0.127 | 0.149 |
+| Surface trace | 12,123 | 6,180 | 0.5 | 0.235 | 0.268 |
+| Outer envelope, high | 30,886 | 15,634 | 0.6 | 0.332 | 0.348 |
+| Outer envelope, medium | 12,123 | 6,180 | 0.5 | 0.243 | 0.295 |
+| Outer envelope, low | 4,781 | 2,472 | 0.4 | 0.191 | 0.268 |
+
+Check the reported device and GPU sample count. Omit `--vulkan` for Chromium's default backend. GPU times require `EXT_disjoint_timer_query_webgl2`. JS draw measures elapsed time around draw submission and can overlap GPU work. The real voxel versions pose and upload data on the CPU. The regular meshes use preloaded GPU joint transforms. The JS difference includes that change. Coarse voxels also pay for tracing the fine paint.
+
+This is an orthographic single-actor study. Watch for occasional edge gaps or misplaced colors at grazing angles around fingers and the neckline, especially on the low mesh. The fit, 16-bit cell indices and portrait texture are specific to this look. The test does not cover crowds, animated expressions or independently moving garments.

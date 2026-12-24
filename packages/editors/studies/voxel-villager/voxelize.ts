@@ -13,7 +13,7 @@ export const enum Part {
   Mouth,
 }
 
-function partOf(name: string) {
+export function partOf(name: string) {
   if (name === 'body.skin') return Part.Skin;
   if (name.includes('hair')) return Part.Hair;
   if (name.startsWith('wardrobe.')) return Part.Leather;
@@ -23,7 +23,7 @@ function partOf(name: string) {
 }
 
 // Apply expressions before the Parahuman rig's two sets of skin weights.
-function posedGeometry(mesh: T.Mesh, tailored: boolean) {
+export function posedGeometry(mesh: T.Mesh, tailored: boolean) {
   const geometry = mesh.geometry.clone();
   const position = geometry.getAttribute('position');
   const p = new T.Vector3();
@@ -95,12 +95,18 @@ function sizeAt(p: T.Vector3) {
   return 4;
 }
 
-export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.Skeleton, tailored = false) {
+export function sampleSurfaces(
+  root: T.Object3D,
+  adaptive: boolean,
+  skeleton: T.Skeleton,
+  tailored = false,
+  minCell: 1 | 2 = 1,
+) {
   const cells = new Map<number, Cell>();
   const tri = new T.Triangle(),
     box = new T.Box3();
   const corners = [tri.a, tri.b, tri.c];
-  const sizes = adaptive ? [4, 2, 1] : [4];
+  const sizes = adaptive ? (minCell === 1 ? [4, 2, 1] : [4, 2]) : [4];
   const p = new T.Vector3(),
     closest = new T.Vector3(),
     weights = new T.Vector3();
@@ -135,7 +141,7 @@ export function sampleSurfaces(root: T.Object3D, adaptive: boolean, skeleton: T.
           for (let y = first(box.min.y); y <= box.max.y + radius; y += size)
             for (let z = first(box.min.z); z <= box.max.z + radius; z += size) {
               p.set(x, y, z);
-              if (adaptive && sizeAt(p) !== size) continue;
+              if (adaptive && Math.max(minCell, sizeAt(p)) !== size) continue;
               // The opaque skirt covers the upper legs throughout this walk.
               if (part === Part.Skin && y * unit > 0.386 && y * unit < 0.77 && Math.abs(x) * unit < 0.23) continue;
               tri.closestPointToPoint(p, closest);

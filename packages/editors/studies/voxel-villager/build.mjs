@@ -7,7 +7,9 @@ import { createRequire } from 'node:module';
 
 const src = import.meta.dirname;
 const data = path.resolve(src, '../../../parahuman-data');
-const [destination, backdrop] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const prefix = args.includes('--relief') ? 'relief/' : '';
+const [destination, backdrop] = args.filter((arg) => arg !== '--relief');
 async function bundle(entry, name) {
   const result = await build({
     entryPoints: [path.join(src, entry)],
@@ -23,7 +25,7 @@ async function bundle(entry, name) {
 // Route the editor's normal catalog requests to the checkout without running a server.
 async function sample() {
   const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const source = await bundle('bake.ts', 'author');
+  const source = await bundle(prefix + 'bake.ts', 'author');
   const browser = await chromium.launch({ timeout: 120000 });
   try {
     const page = await browser.newPage();
@@ -48,8 +50,12 @@ async function sample() {
 }
 const models = await sample();
 const image = backdrop ? 'data:image/png;base64,' + (await readFile(backdrop, 'base64')) : '';
-const html = await readFile(path.join(src, 'viewer.html'), 'utf8');
-const viewer = await bundle('viewer.ts', 'study');
+const css = await readFile(path.join(src, 'study.css'), 'utf8');
+const html = (await readFile(path.join(src, prefix + 'viewer.html'), 'utf8')).replace(
+  '/* study styles */',
+  () => css,
+);
+const viewer = await bundle(prefix + 'viewer.ts', 'study');
 const packed = gzipSync(models).toString('base64');
 const script = viewer + '\nstudy.show(' + JSON.stringify(packed) + ',' + JSON.stringify(image) + ');';
 await writeFile(

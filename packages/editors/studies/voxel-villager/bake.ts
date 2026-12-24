@@ -6,7 +6,7 @@ import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '../../src/p
 import recipe from './villager.json';
 import fit from './gnm.json';
 
-async function character(name: string, patch: Record<string, string | number>, unbelted = false) {
+export async function buildSubject(patch: Record<string, string | number>, unbelted = false) {
   // Leaving the accessory mounted or the pattern cinched changes the waist.
   const wardrobe = { ...recipe.wardrobe };
   if (unbelted) wardrobe.belt = '';
@@ -38,6 +38,11 @@ async function character(name: string, patch: Record<string, string | number>, u
   human.setExpressions({ mouth_smile: 0.93, brow_up: 0.28 });
   human.setEyeLook(0, 1);
   human.root.updateMatrixWorld(true);
+  return human;
+}
+
+async function character(name: string, patch: Record<string, string | number>, unbelted = false) {
+  const human = await buildSubject(patch, unbelted);
   const eyes = [human.getLandmarkWorld('eye.L'), human.getLandmarkWorld('eye.R')];
   const sample = (tailored: boolean) =>
     [true, false].map((adaptive) => {

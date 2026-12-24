@@ -2,7 +2,7 @@ import { ground } from './ground';
 import { shell } from './shell';
 import type { StudyModel } from './bake';
 import * as T from 'three';
-import { Part } from './voxelize';
+import { lightGLSL } from './light';
 
 // Resolve the visible cells once per camera angle. Sweeping the sun and
 // comparing three treatments then share the very same coverage samples.
@@ -38,8 +38,7 @@ varying vec2 sampleUV;
 uniform sampler2D artwork;
 uniform float layer, paintStrength;
 uniform sampler2D coverage, faceNormals, attributes, exposure;
-uniform vec3 sun;
-uniform float mode, clothEdge, hairEdge, leatherEdge, steps;
+${lightGLSL}
 
 vec4 shade(ivec4 label) {
   if(label.w==0) return vec4(0.);
@@ -52,44 +51,7 @@ vec4 shade(ivec4 label) {
   vec4 pigment = texelFetch(attributes,p+ivec2(1,0),0);
   if(layer>.5) pigment.rgb=mix(pigment.rgb,texelFetch(artwork,paintUV,0).rgb,paintStrength);
   vec4 field = texelFetch(attributes,p+ivec2(2,0),0);
-  vec3 N = field.xyz;
-  float occ = field.w;
-  float k = pigment.w;
-  bool skin = k == ${Part.Skin}.;
-  bool hair = k == ${Part.Hair}.;
-  bool leather = k == ${Part.Leather}.;
-  bool eye = k == ${Part.Eye}.;
-  vec3 shape = normalize(N);
-  // Every column uses B on skin. For clothing, vary the influence of
-  // the geometric face independently from the diffuse light ramp.
-  bool custom = mode > .5 && mode < 1.5;
-  bool smoothOnly = skin || eye || k == ${Part.Mouth}. || mode < .5;
-  float edge = custom ? (leather ? leatherEdge : hair ? hairEdge : clothEdge)
-                     : .58 * (leather ? 1. : hair ? .78 : .63);
-  vec3 n = smoothOnly ? shape : normalize(mix(shape,F,edge));
-  float lit = max((dot(n, sun)+.10)/1.1, 0.);
-  float bands = custom ? steps : 3.;
-  if(!smoothOnly && bands > 0.) {
-    float x = lit*bands;
-    // Roll into the next value over a small part of the band to reduce
-    // popping when the sleeve or head turns through a threshold.
-    float stepValue = custom ? floor(x)+smoothstep(.28,.72,fract(x)) : floor(x+.5);
-    lit = mix(lit,stepValue/bands,custom ? .78 : .93);
-  }
-  vec3 sky = vec3(.30,.40,.66);
-  vec3 ground = vec3(.31,.162,.156);
-  vec3 fill = mix(ground,sky, .5+.5*n.y);
-  vec3 view = normalize(cameraPosition - pos);
-  float rim = max(0.,dot(n,normalize(vec3(.8,.5,-.52))));
-  float gloss = pow(max(dot(n, normalize(sun+view)),0.), leather ? 28. : 16.);
-  vec3 col = pow(pigment.rgb,vec3(2.2));
-  vec3 direct = vec3(1.34,1.08,.80) * lit * mix(.075,1.,daylight);
-  vec3 light = (fill + direct + vec3(.95,.83,.73)*rim*rim)*occ;
-  col = col * light + (hair ? .069 : leather ? .058 : skin ? .017 : .006)*gloss * lit * occ * daylight;
-  if (eye) col = mix(col, pow(pigment.rgb,vec3(2.2)),pigment.r > .95 ? .9 : .37);
-  col = pow(max(col,vec3(0.)),vec3(1./2.2));
-
-  return vec4(col,1.);
+  return litSurface(pigment,field,daylight,F,pos);
 }
 ivec4 sampleID(ivec2 p) {
   ivec4 id=ivec4(texelFetch(coverage,p,0)*255.+.5);
