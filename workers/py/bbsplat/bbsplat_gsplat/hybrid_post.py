@@ -1828,7 +1828,9 @@ def check_mesh_hands(
                 dw_h = np.linalg.norm(near_w - h_ctr[None, :], axis=1)
                 grip_pts = near_w[dw_h <= float(np.percentile(dw_h, 30))]
                 g_ctr = grip_pts.mean(axis=0)
-                _, _, vt_w = np.linalg.svd(near_w - near_w.mean(axis=0, keepdims=True), full_matrices=False)
+                # Use the full weapon's principal axis (blade-to-pommel) so wide crossguards on
+                # broadswords/longswords cannot hijack the local SVD toward the quillon axis!
+                _, _, vt_w = np.linalg.svd(wpn_V - wpn_V.mean(axis=0, keepdims=True), full_matrices=False)
                 g_axis = vt_w[0] / max(float(np.linalg.norm(vt_w[0])), 1e-8)
                 ref = np.array([1.0, 0.0, 0.0]) if abs(g_axis[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
                 e1 = np.cross(g_axis, ref); e1 /= np.linalg.norm(e1)
