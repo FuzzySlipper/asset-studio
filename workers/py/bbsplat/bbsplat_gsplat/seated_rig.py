@@ -782,6 +782,7 @@ def main() -> None:
     ap.add_argument("--blink-seed", type=int, default=161, help="Deterministic PRNG seed for irregular blink timing")
     ap.add_argument("--stance", choices=("seated", "standing"), default="seated", help="Pivot ratios for seated vs standing idle")
     ap.add_argument("--torso-scale", type=float, default=1.0, help="Scale torso breathing/sway amplitude (e.g. 0.35 for tray-bearing NPCs)")
+    ap.add_argument("--target-height-m", type=float, default=None, help="Optional standing height in metres (defaults to 1.80 m for --stance standing, 0 disables)")
     args = ap.parse_args()
 
     res = export_seated_selective_hybrid(
@@ -797,6 +798,13 @@ def main() -> None:
         stance=args.stance,
         torso_scale=args.torso_scale,
     )
+    th = args.target_height_m
+    if th is None and args.stance == "standing":
+        th = 1.80
+    if th and th > 0.0:
+        from .hybrid_post import scale_hybrid_bundle
+        res["height_scale"] = scale_hybrid_bundle(Path(res["manifest"]), target_height_m=float(th))
+        res["height_m"] = res["height_scale"]["new_height_m"]
     print(json.dumps(res, indent=2))
 
 

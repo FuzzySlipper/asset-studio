@@ -1,0 +1,1115 @@
+#!/usr/bin/env python3
+"""Post-rig utilities for finalized Selective Hybrid (`.bbsplat.json` + `_core.glb` + `.bbbin`) bundles:
+
+1. `scale_hybrid_bundle`: Uniformly rescales mesh, skeleton joints, inverse-bind matrices,
+   animation clip translations, and `.bbbin` accent cards together onto `y = 0` at exact
+   `target_height_m` (default `1.80 m`) with zero skinning or foot-plant distortion (#12171).
+2. `detect_face_eyes_from_glb`: Ortho-rasterizes a character's front face from `_core.glb`
+   and locates exact 3D iris surface centers `(eye_r, eye_l)` + eye widths, with optional
+   debug overlay rendering for human/agent verification.
+3. `add_eyelid_blinks_to_bundle`: Adds conforming curved eyelid shutter shells on dedicated
+   `Eyelid_R` / `Eyelid_L` joints parented to `head` (pure glTF rotation + translation — zero
+   skin stretching, zero gap when shut, 100% tucked behind the brow when open, textured from
+   each character's own upper-eyelid skin + natural lash line), and injects natural seeded
+   blinks into `Standing-Idle`, seamlessly 4x-tiled `Meshy-Walk` / `Walk`, and 6x-tiled
+   `Meshy-Run` (#12170).
+"""
+from __future__ import annotations
+
+import copy
+import io
+import json
+import math
+import struct
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+from .attach_weapon import _read_acc, _read_glb, _write_glb
+from .export_atlas import BBBIN_DTYPE
+from .seated_rig import _eye_pair_frame, generate_blink_curve
+
+
+# ---------------------------------------------------------------------------
+# glTF helpers
+# ---------------------------------------------------------------------------
+
+def _node_local_matrix(node: dict) -> np.ndarray:
+    if "matrix" in node:
+        return np.asarray(node["matrix"], dtype=np.float64).reshape(4, 4).T
+    t = np.asarray(node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+    q = np.asarray(node.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64)
+    s = np.asarray(node.get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
+    R = Rotation.from_quat(q).as_matrix()
+    M = np.eye(4, dtype=np.float64)
+    M[:3, :3] = R * s[None, :]
+    M[:3, 3] = t
+    return M
+
+
+def _compute_world_matrices(gltf: dict) -> Tuple[List[np.ndarray], Dict[int, int]]:
+    nodes = gltf["nodes"]
+    parent: Dict[int, int] = {}
+    for pi, pn in enumerate(nodes):
+        for ci in pn.get("children", []):
+            parent[ci] = pi
+    memo: Dict[int, np.ndarray] = {}
+
+    def world(idx: int) -> np.ndarray:
+        if idx not in memo:
+            M = _node_local_matrix(nodes[idx])
+            if idx in parent:
+                M = world(parent[idx]) @ M
+            memo[idx] = M
+        return memo[idx]
+
+    return [world(i) for i in range(len(nodes))], parent
+
+
+def _write_acc_inplace(gltf: dict, buf: bytearray, acc_idx: int, arr: np.ndarray, *, update_minmax: bool = False) -> None:
+    acc = gltf["accessors"][acc_idx]
+    bv = gltf["bufferViews"][acc["bufferView"]]
+    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    raw = np.ascontiguousarray(arr).tobytes()
+    assert len(raw) <= bv["byteLength"] - acc.get("byteOffset", 0), (
+        f"Accessor {acc_idx} write overflow ({len(raw)} > {bv['byteLength']})"
+    )
+    buf[off : off + len(raw)] = raw
+    if update_minmax:
+        a = np.asarray(arr)
+        if a.ndim == 1:
+            acc["min"] = [float(a.min())]
+            acc["max"] = [float(a.max())]
+        else:
+            acc["min"] = [float(x) for x in a.min(axis=0)]
+            acc["max"] = [float(x) for x in a.max(axis=0)]
+
+
+def _append_buffer_view(gltf: dict, buf: bytearray, data: bytes, target: Optional[int] = None) -> int:
+    while len(buf) % 4:
+        buf.append(0)
+    off = len(buf)
+    buf.extend(data)
+    idx = len(gltf["bufferViews"])
+    bv = {"buffer": 0, "byteOffset": off, "byteLength": len(data)}
+    if target is not None:
+        bv["target"] = target
+    gltf["bufferViews"].append(bv)
+    return idx
+
+
+def _append_accessor(
+    gltf: dict,
+    buf: bytearray,
+    arr: np.ndarray,
+    ctype: int,
+    atype: str,
+    *,
+    target: Optional[int] = None,
+    minmax: bool = False,
+) -> int:
+    a = np.ascontiguousarray(arr)
+    bvi = _append_buffer_view(gltf, buf, a.tobytes(), target=target)
+    acc: dict = {
+        "bufferView": bvi,
+        "componentType": ctype,
+        "count": int(len(a)),
+        "type": atype,
+    }
+    if minmax:
+        if a.ndim == 1:
+            acc["min"] = [float(a.min())]
+            acc["max"] = [float(a.max())]
+        else:
+            acc["min"] = [float(x) for x in a.min(axis=0)]
+            acc["max"] = [float(x) for x in a.max(axis=0)]
+    idx = len(gltf["accessors"])
+    gltf["accessors"].append(acc)
+    return idx
+
+
+def _read_bbbin(path: Path) -> Tuple[Tuple, bytes, np.ndarray]:
+    raw = path.read_bytes()
+    hdr = struct.unpack_from("<4s7I", raw, 0)
+    _magic, _ver, n_bb, _tile_px, _aw, _ah, _flags, jlen = hdr
+    jbytes = raw[32 : 32 + jlen]
+    recs = np.frombuffer(raw, dtype=BBBIN_DTYPE, count=n_bb, offset=32 + jlen).copy()
+    return hdr, jbytes, recs
+
+
+def _write_bbbin(path: Path, hdr: Tuple, jbytes: bytes, recs: np.ndarray) -> None:
+    magic, ver, _n_bb, tile_px, aw, ah, flags, _jlen = hdr
+    out_hdr = struct.pack("<4s7I", magic, ver, len(recs), tile_px, aw, ah, flags, len(jbytes))
+    path.write_bytes(out_hdr + jbytes + recs.tobytes())
+
+
+# ---------------------------------------------------------------------------
+# 1. Uniform Height Scaling (#12171)
+# ---------------------------------------------------------------------------
+
+def scale_hybrid_bundle(
+    manifest_path: Path,
+    target_height_m: float = 1.80,
+    *,
+    out_dir: Optional[Path] = None,
+) -> dict:
+    """Uniformly scale a finalized `.bbsplat.json` + `_core.glb` + `.bbbin` bundle to `target_height_m`.
+
+    Scales mesh primitives, skeleton node translations, inverse bind matrices, animation
+    translation channels, skirt metadata (if any), and `.bbbin` cards together while grounding
+    feet exactly on `y = 0.0`.
+    """
+    manifest_path = Path(manifest_path)
+    src_dir = manifest_path.parent
+    dst_dir = Path(out_dir) if out_dir is not None else src_dir
+    dst_dir.mkdir(parents=True, exist_ok=True)
+
+    man = json.loads(manifest_path.read_text())
+    core_name = man["core"]
+    bb_name = man["body"]
+    atlas_name = man["atlas"]
+
+    core_src = src_dir / core_name
+    bb_src = src_dir / bb_name
+    atlas_src = src_dir / atlas_name
+
+    gltf, blob = _read_glb(core_src)
+    buf = bytearray(blob)
+
+    # Measure current height from primary body primitive (primitive 0)
+    pos0 = _read_acc(gltf, blob, gltf["meshes"][0]["primitives"][0]["attributes"]["POSITION"]).astype(np.float64)
+    y_min = float(pos0[:, 1].min())
+    y_max = float(pos0[:, 1].max())
+    old_h = max(y_max - y_min, 1e-4)
+    scale = float(target_height_m) / old_h
+
+    # 1. Scale ALL mesh primitive positions around y_min -> 0
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            p_acc = prim["attributes"]["POSITION"]
+            p = _read_acc(gltf, blob, p_acc).astype(np.float64)
+            p_new = p.copy()
+            p_new[:, 0] *= scale
+            p_new[:, 1] = (p[:, 1] - y_min) * scale
+            p_new[:, 2] *= scale
+            _write_acc_inplace(gltf, buf, p_acc, p_new.astype(np.float32), update_minmax=True)
+
+    # 2. Scale ALL node translations (adjusting root/unparented nodes by -y_min*scale in Y)
+    _, parent = _compute_world_matrices(gltf)
+    for ni, node in enumerate(gltf.get("nodes", [])):
+        if "matrix" in node:
+            M = np.asarray(node["matrix"], dtype=np.float64).reshape(4, 4).T
+            M[0, 3] *= scale
+            M[1, 3] = (M[1, 3] - (y_min if ni not in parent else 0.0)) * scale
+            M[2, 3] *= scale
+            node["matrix"] = [float(x) for x in M.T.reshape(-1)]
+        elif "translation" in node or (ni not in parent and abs(y_min) > 1e-6):
+            t = list(node.get("translation", [0.0, 0.0, 0.0]))
+            t[0] = float(t[0]) * scale
+            t[1] = (float(t[1]) - (y_min if ni not in parent else 0.0)) * scale
+            t[2] = float(t[2]) * scale
+            node["translation"] = t
+
+    # 3. Recompute exact inverseBindMatrices for every skin from the scaled rest world matrices
+    worlds_new, _ = _compute_world_matrices(gltf)
+    for skin in gltf.get("skins", []):
+        ibm_acc = skin["inverseBindMatrices"]
+        ibms = np.zeros((len(skin["joints"]), 4, 4), dtype=np.float32)
+        for ji, ni in enumerate(skin["joints"]):
+            inv = np.linalg.inv(worlds_new[ni])
+            # glTF stores column-major matrices (row-major transpose)
+            ibms[ji] = inv.T.astype(np.float32)
+        _write_acc_inplace(gltf, buf, ibm_acc, ibms.reshape(-1, 16), update_minmax=False)
+
+    # 4. Scale ALL animation translation channels (careful to scale each shared output accessor once!)
+    scaled_accs: set[int] = set()
+    for anim in gltf.get("animations", []):
+        for ch in anim.get("channels", []):
+            if ch["target"].get("path") != "translation":
+                continue
+            ni = ch["target"]["node"]
+            samp = anim["samplers"][ch["sampler"]]
+            out_acc = samp["output"]
+            if out_acc in scaled_accs:
+                continue
+            scaled_accs.add(out_acc)
+            vals = _read_acc(gltf, blob, out_acc).astype(np.float64)
+            v_new = vals.copy()
+            v_new[:, 0] *= scale
+            v_new[:, 1] = (vals[:, 1] - (y_min if ni not in parent else 0.0)) * scale
+            v_new[:, 2] *= scale
+            _write_acc_inplace(gltf, buf, out_acc, v_new.astype(np.float32), update_minmax=True)
+
+    # 5. Scale any skirt extras if present
+    skirt_meta = gltf.get("asset", {}).get("extras", {}).get("skirt")
+    if isinstance(skirt_meta, dict):
+        for k in ("waistY", "hemY", "length", "radius"):
+            if k in skirt_meta and isinstance(skirt_meta[k], (int, float)):
+                val = float(skirt_meta[k])
+                skirt_meta[k] = round((val - y_min) * scale if k.endswith("Y") else val * scale, 5)
+
+    _write_glb(dst_dir / core_name, gltf, bytes(buf))
+
+    # 6. Scale .bbbin cards (xyz, tu, tv)
+    hdr, jbytes, recs = _read_bbbin(bb_src)
+    recs["xyz"][:, 0] *= scale
+    recs["xyz"][:, 1] = (recs["xyz"][:, 1] - y_min) * scale
+    recs["xyz"][:, 2] *= scale
+    recs["tu"] *= scale
+    recs["tv"] *= scale
+    _write_bbbin(dst_dir / bb_name, hdr, jbytes, recs)
+
+    if dst_dir.resolve() != src_dir.resolve():
+        if atlas_src.exists():
+            (dst_dir / atlas_name).write_bytes(atlas_src.read_bytes())
+        (dst_dir / manifest_path.name).write_text(json.dumps(man, indent=2) + "\n")
+
+    # Verify post-scale bounds
+    j_chk, b_chk = _read_glb(dst_dir / core_name)
+    p_chk = _read_acc(j_chk, b_chk, j_chk["meshes"][0]["primitives"][0]["attributes"]["POSITION"])
+    return {
+        "manifest": str(dst_dir / manifest_path.name),
+        "old_height_m": round(old_h, 4),
+        "new_height_m": round(float(p_chk[:, 1].max() - p_chk[:, 1].min()), 4),
+        "y_min": round(float(p_chk[:, 1].min()), 5),
+        "y_max": round(float(p_chk[:, 1].max()), 5),
+        "scale": round(scale, 6),
+        "cards": int(len(recs)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 2. Front-Face Ortho Renderer & 3D Eye Detector
+# ---------------------------------------------------------------------------
+
+def _extract_primary_albedo(gltf: dict, blob: bytes) -> np.ndarray:
+    prim = gltf["meshes"][0]["primitives"][0]
+    mat = gltf["materials"][prim.get("material", 0)]
+    ti = mat["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+    img_idx = gltf["textures"][ti]["source"]
+    bv = gltf["bufferViews"][gltf["images"][img_idx]["bufferView"]]
+    off = bv.get("byteOffset", 0)
+    return np.array(Image.open(io.BytesIO(blob[off : off + bv["byteLength"]])).convert("RGB"))
+
+
+def _rasterize_front_face_ortho(
+    V: np.ndarray,
+    F: np.ndarray,
+    UV: np.ndarray,
+    tex: np.ndarray,
+    cx: float,
+    cy: float,
+    half: float,
+    size: int = 320,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Orthographic +Z front-face rasterizer returning `(rgb_u8, zbuf_f64)`."""
+    th, tw = tex.shape[:2]
+    v0, v1, v2 = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    in_box = (
+        (np.maximum(np.maximum(v0[:, 0], v1[:, 0]), v2[:, 0]) >= cx - half)
+        & (np.minimum(np.minimum(v0[:, 0], v1[:, 0]), v2[:, 0]) <= cx + half)
+        & (np.maximum(np.maximum(v0[:, 1], v1[:, 1]), v2[:, 1]) >= cy - half)
+        & (np.minimum(np.minimum(v0[:, 1], v1[:, 1]), v2[:, 1]) <= cy + half)
+        & (fn[:, 2] > 0.0)
+    )
+    img = np.full((size, size, 3), 36, dtype=np.uint8)
+    zbuf = np.full((size, size), -1e9, dtype=np.float64)
+    inv_span = (size - 1) / (2.0 * half)
+
+    for fi in np.where(in_box)[0]:
+        i0, i1, i2 = F[fi]
+        p0, p1, p2 = V[i0], V[i1], V[i2]
+        x0, y0 = (p0[0] - (cx - half)) * inv_span, ((cy + half) - p0[1]) * inv_span
+        x1, y1 = (p1[0] - (cx - half)) * inv_span, ((cy + half) - p1[1]) * inv_span
+        x2, y2 = (p2[0] - (cx - half)) * inv_span, ((cy + half) - p2[1]) * inv_span
+        xmin = max(0, int(math.floor(min(x0, x1, x2))))
+        xmax = min(size - 1, int(math.ceil(max(x0, x1, x2))))
+        ymin = max(0, int(math.floor(min(y0, y1, y2))))
+        ymax = min(size - 1, int(math.ceil(max(y0, y1, y2))))
+        if xmin > xmax or ymin > ymax:
+            continue
+        denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+        if abs(denom) < 1e-8:
+            continue
+        xs, ys = np.meshgrid(np.arange(xmin, xmax + 1), np.arange(ymin, ymax + 1))
+        w0 = ((y1 - y2) * (xs - x2) + (x2 - x1) * (ys - y2)) / denom
+        w1 = ((y2 - y0) * (xs - x2) + (x0 - x2) * (ys - y2)) / denom
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not inside.any():
+            continue
+        zz = w0 * p0[2] + w1 * p1[2] + w2 * p2[2]
+        my, mx = np.where(inside)
+        py_i, px_i = ymin + my, xmin + mx
+        zz_i = zz[my, mx]
+        better = zz_i > zbuf[py_i, px_i]
+        if not better.any():
+            continue
+        py_i, px_i, zz_i = py_i[better], px_i[better], zz_i[better]
+        wb0, wb1, wb2 = w0[my, mx][better], w1[my, mx][better], w2[my, mx][better]
+        uv0, uv1, uv2 = UV[i0], UV[i1], UV[i2]
+        uu = wb0 * uv0[0] + wb1 * uv1[0] + wb2 * uv2[0]
+        vv = wb0 * uv0[1] + wb1 * uv1[1] + wb2 * uv2[1]
+        tx = np.clip((uu * (tw - 1)).astype(int), 0, tw - 1)
+        ty = np.clip((vv * (th - 1)).astype(int), 0, th - 1)
+        zbuf[py_i, px_i] = zz_i
+        img[py_i, px_i] = tex[ty, tx]
+
+    return img, zbuf
+
+
+def detect_face_eyes_from_glb(
+    core_glb: Path,
+    *,
+    size: int = 320,
+    half: float = 0.095,
+    eye_xy_override: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
+) -> dict:
+    """Locate 3D iris surface centers `(eye_r, eye_l)` on a Parahuman `_core.glb`.
+
+    Uses bilateral symmetric dark-iris + sclera-ring scoring inside the face ortho projection
+    (with an optional explicit `(eye_r_xy, eye_l_xy)` override in world metres `(x, y)`),
+    lifting the detected pixels straight onto the character's exact 3D mesh surface via `zbuf`.
+    """
+    gltf, blob = _read_glb(core_glb)
+    worlds, _ = _compute_world_matrices(gltf)
+    name2idx = {n.get("name", ""): i for i, n in enumerate(gltf["nodes"])}
+    eye_l_j = worlds[name2idx["eye.L"]][:3, 3] if "eye.L" in name2idx else None
+    eye_r_j = worlds[name2idx["eye.R"]][:3, 3] if "eye.R" in name2idx else None
+    head_j = worlds[name2idx["head"]][:3, 3]
+
+    if eye_l_j is not None and eye_r_j is not None:
+        cx = float(0.5 * (eye_l_j[0] + eye_r_j[0]))
+        cy = float(0.5 * (eye_l_j[1] + eye_r_j[1])) - 0.015
+    else:
+        cx = float(head_j[0])
+        cy = float(head_j[1]) + 0.09
+
+    prim = gltf["meshes"][0]["primitives"][0]
+    V = _read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
+    UV = _read_acc(gltf, blob, prim["attributes"]["TEXCOORD_0"]).astype(np.float64)
+    F = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3)
+    tex = _extract_primary_albedo(gltf, blob)
+
+    rgb, zbuf = _rasterize_front_face_ortho(V, F, UV, tex, cx, cy, half, size=size)
+    inv_span = (size - 1) / (2.0 * half)
+
+    def px_to_xy(px: float, py: float) -> Tuple[float, float]:
+        return (cx - half) + px / inv_span, (cy + half) - py / inv_span
+
+    def xy_to_px(x: float, y: float) -> Tuple[float, float]:
+        return (x - (cx - half)) * inv_span, ((cy + half) - y) * inv_span
+
+    def z_at_xy(x: float, y: float, r_px: int = 2) -> float:
+        px, py = xy_to_px(x, y)
+        ix, iy = int(round(px)), int(round(py))
+        patch = zbuf[max(0, iy - r_px) : min(size, iy + r_px + 1), max(0, ix - r_px) : min(size, ix + r_px + 1)]
+        valid = patch[patch > -1e8]
+        return float(np.median(valid)) if len(valid) else 0.0
+
+    if eye_xy_override is not None:
+        (xr, yr), (xl, yl) = eye_xy_override
+        eye_r = np.array([xr, yr, z_at_xy(xr, yr)], dtype=np.float64)
+        eye_l = np.array([xl, yl, z_at_xy(xl, yl)], dtype=np.float64)
+    else:
+        # Bilateral symmetric iris detector:
+        # An eye has a small dark circular pupil/iris (r ~ 3-5mm) flanked horizontally by
+        # brighter less-saturated sclera/eyelid (at ±7-11mm), sitting inside the recessed orbital
+        # socket (z slightly behind the nose bridge at x=cx, y=eye_y) and below the eyebrow!
+        luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+        sat = rgb.max(axis=2).astype(np.float64) - rgb.min(axis=2).astype(np.float64)
+        px_per_m = inv_span
+        r_iris = max(2, int(round(0.0042 * px_per_m)))
+        d_sclera = max(4, int(round(0.0085 * px_per_m)))
+        d_brow = max(4, int(round(0.011 * px_per_m)))
+        d_cheek = max(5, int(round(0.016 * px_per_m)))
+
+        best_score = -1e9
+        best_pair = None
+        # Search eye_y in [cy - 0.044, cy + 0.026], adult half-IPD in [0.029, 0.038] (58..76mm IPD)
+        for y_off in np.linspace(-0.044, 0.026, 36):
+            ey = cy + y_off
+            _, py_f = xy_to_px(cx, ey)
+            py = int(round(py_f))
+            if py < d_brow + r_iris + 2 or py >= size - d_cheek - 2:
+                continue
+            z_nose = z_at_xy(cx, ey - 0.005, r_px=3)
+            for half_ipd in np.linspace(0.029, 0.037, 17):
+                xr, xl = cx - half_ipd, cx + half_ipd
+                pxr_f, _ = xy_to_px(xr, ey)
+                pxl_f, _ = xy_to_px(xl, ey)
+                pxr, pxl = int(round(pxr_f)), int(round(pxl_f))
+                if pxr < d_sclera + 4 or pxl >= size - d_sclera - 4:
+                    continue
+                zr, zl = zbuf[py, pxr], zbuf[py, pxl]
+                if zr < -1e8 or zl < -1e8:
+                    continue
+                # Eyes sit in recessed orbital sockets (behind nose bridge by 3..28mm)
+                if (z_nose - zr) < 0.003 or (z_nose - zl) < 0.003:
+                    continue
+                s_total = 0.0
+                ok = True
+                for px_c in (pxr, pxl):
+                    iris_l = luma[py - r_iris : py + r_iris + 1, px_c - r_iris : px_c + r_iris + 1].mean()
+                    # Horizontal sclera neighbors (±6..10mm): bright AND lower saturation than skin/brow!
+                    sc_l_l = luma[py - 2 : py + 3, px_c - d_sclera - 2 : px_c - d_sclera + 3].mean()
+                    sc_l_r = luma[py - 2 : py + 3, px_c + d_sclera - 2 : px_c + d_sclera + 3].mean()
+                    sc_sat = 0.5 * (
+                        sat[py - 2 : py + 3, px_c - d_sclera - 2 : px_c - d_sclera + 3].mean()
+                        + sat[py - 2 : py + 3, px_c + d_sclera - 2 : px_c + d_sclera + 3].mean()
+                    )
+                    sc_l = 0.5 * (sc_l_l + sc_l_r)
+                    # Cheek below eye must be warm skin (R > B + 14)
+                    chk_rgb = rgb[py + d_cheek - 2 : py + d_cheek + 3, px_c - 3 : px_c + 4].mean(axis=(0, 1))
+                    if chk_rgb[0] - chk_rgb[2] < 14.0 or chk_rgb[0] < 65.0:
+                        ok = False
+                        break
+                    # Must NOT be a continuous dark eyebrow bar (brow has dark pixels at BOTH ±d_sclera and bright skin right below at +6mm)
+                    below_l = luma[py + r_iris + 2 : py + r_iris + 6, px_c - 3 : px_c + 4].mean()
+                    above_l = luma[py - d_brow - 1 : py - d_brow + 2, px_c - 4 : px_c + 5].mean()
+                    # True iris has bright sclera on at least one flank (sc_l > iris_l + 8) and low sclera saturation
+                    s_eye = (
+                        (sc_l - iris_l) * 2.0
+                        + max(sc_l_l, sc_l_r) * 0.35
+                        - sc_sat * 0.45
+                        + (chk_rgb.mean() - iris_l) * 0.45
+                    )
+                    # Strong penalty if there is a dark eyebrow right below us (meaning we're above the eye!)
+                    if below_l < iris_l - 8.0:
+                        s_eye -= 45.0
+                    # Penalty if both horizontal flanks are as dark as center (solid eyebrow/hood edge!)
+                    if sc_l_l < iris_l + 5.0 and sc_l_r < iris_l + 5.0:
+                        s_eye -= 50.0
+                    # Gentle preference for having a darker brow band ~11mm ABOVE the iris!
+                    if above_l < chk_rgb.mean() - 10.0:
+                        s_eye += 12.0
+                    s_total += s_eye
+                if ok and s_total > best_score:
+                    best_score = s_total
+                    best_pair = ((xr, ey, zr), (xl, ey, zl))
+
+        if best_pair is None:
+            # Fallback to donor eye joints lifted to mesh surface
+            xr = float(eye_r_j[0]) if eye_r_j is not None else cx - 0.031
+            xl = float(eye_l_j[0]) if eye_l_j is not None else cx + 0.031
+            ey = float(eye_r_j[1]) - 0.015 if eye_r_j is not None else cy
+            eye_r = np.array([xr, ey, z_at_xy(xr, ey)], dtype=np.float64)
+            eye_l = np.array([xl, ey, z_at_xy(xl, ey)], dtype=np.float64)
+        else:
+            eye_r = np.array(best_pair[0], dtype=np.float64)
+            eye_l = np.array(best_pair[1], dtype=np.float64)
+
+    return {
+        "eye_r": eye_r,
+        "eye_l": eye_l,
+        "rgb": rgb,
+        "zbuf": zbuf,
+        "cx": cx,
+        "cy": cy,
+        "half": half,
+        "size": size,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3. Conforming Curved Eyelid Shutter Caps & Blink Clips (#12170)
+# ---------------------------------------------------------------------------
+
+def _paint_eyelid_texture_from_face(
+    rgb: np.ndarray,
+    cx: float,
+    cy: float,
+    half: float,
+    eye_r: np.ndarray,
+    eye_l: np.ndarray,
+    rx: float,
+    tile_w: int = 64,
+    tile_h: int = 64,
+) -> Tuple[bytes, List[int], List[int]]:
+    """Paint a painterly 128x64 eyelid texture by sampling each column directly from that character's
+    own painted upper-eyelid skin right above each eye (preserving exact hue, orbital shadow, and
+    left-to-right face lighting!), blended with a soft natural lower lash crease.
+    """
+    size = rgb.shape[0]
+    inv_span = (size - 1) / (2.0 * half)
+    img = np.zeros((tile_h, tile_w * 2, 3), dtype=np.uint8)
+    us = np.linspace(-1.0, 1.0, tile_w, dtype=np.float64)
+    vs = np.linspace(0.0, 1.0, tile_h, dtype=np.float64)[:, None]  # 0=upper lash fold, 1=lower lash seam
+    mean_skins: List[List[int]] = []
+
+    for idx, eye_pt in enumerate((eye_r, eye_l)):
+        px_c = (eye_pt[0] - (cx - half)) * inv_span
+        py_c = ((cy + half) - eye_pt[1]) * inv_span
+
+        # 1. Sample a fallback eye-local warm skin tone & lash tone for this eye
+        r_px = max(4, int(round(rx * 0.85 * inv_span)))
+        y_up0 = max(0, int(round(py_c - 0.0080 * inv_span)))
+        y_up1 = max(y_up0 + 2, int(round(py_c - 0.0040 * inv_span)))
+        y_dn0 = min(size - 2, int(round(py_c + 0.0045 * inv_span)))
+        y_dn1 = min(size, int(round(py_c + 0.0095 * inv_span)))
+        x0 = max(0, int(round(px_c - r_px)))
+        x1 = min(size, int(round(px_c + r_px + 1)))
+
+        up_all = rgb[y_up0:y_up1, x0:x1].reshape(-1, 3).astype(np.float64)
+        dn_all = rgb[y_dn0:y_dn1, x0:x1].reshape(-1, 3).astype(np.float64)
+        # Keep genuine warm eyelid skin (reject bright sclera, grey helmet metal, or pure black brow hairs)
+        def warm_skin(arr: np.ndarray) -> np.ndarray:
+            m = (arr[:, 0] >= arr[:, 2] + 8.0) & (arr[:, 0] > 42.0) & (arr[:, 0] >= arr[:, 1] - 4.0)
+            return arr[m] if m.sum() >= 6 else arr
+
+        up_w = warm_skin(up_all)
+        dn_w = warm_skin(dn_all)
+        # Upper orbital skin is naturally slightly richer/deeper than sunlit cheek — weight 75% upper lid, 25% lower lid!
+        fallback_skin = 0.75 * np.median(up_w, axis=0) + 0.25 * np.median(dn_w, axis=0)
+        mean_skins.append([int(round(c)) for c in fallback_skin])
+
+        # Natural dark eyelash color sampled from the upper lash line of this exact eye
+        lash_band = rgb[
+            max(0, int(round(py_c - 0.0045 * inv_span))) : min(size, int(round(py_c + 0.0015 * inv_span))),
+            x0:x1,
+        ].reshape(-1, 3).astype(np.float64)
+        luma_lb = lash_band @ np.array([0.299, 0.587, 0.114])
+        dark_lb = lash_band[luma_lb <= np.percentile(luma_lb, 15)]
+        lash_rgb = 0.55 * np.median(dark_lb, axis=0) + 0.45 * (fallback_skin * 0.28)
+        lash_rgb = np.clip(lash_rgb, 14.0, 95.0)
+
+        # 2. Sample column-by-column along the upper eyelid fold (comfortably above the dark upper lash
+        #    line so dark eyeliner/mascara never darkens the lid skin!) and along the lower lid rim,
+        #    preserving exact left-to-right orbital lighting & hood shadow!
+        col_top = np.zeros((tile_w, 3), dtype=np.float64)
+        col_bot = np.zeros((tile_w, 3), dtype=np.float64)
+        for ci, u in enumerate(us):
+            sx = int(round(px_c + u * rx * inv_span))
+            sx0, sx1 = max(0, sx - 2), min(size, sx + 3)
+            arch = max(0.0, 1.0 - u * u) ** 0.65
+            # Upper eyelid skin strip ~5.0..7.6 mm above iris center (clean skin above dark eyeliner)
+            yt_c = py_c - (0.0050 + 0.0025 * arch) * inv_span
+            yt0, yt1 = max(0, int(round(yt_c - 2.5))), min(size, int(round(yt_c + 2.5)) + 1)
+            pt = rgb[yt0:yt1, sx0:sx1].reshape(-1, 3).astype(np.float64)
+            pt_w = pt[(pt[:, 0] >= pt[:, 2] + 8.0) & (pt[:, 0] > 48.0)]
+            if len(pt_w) >= 3:
+                lum_pt = pt_w @ np.array([0.299, 0.587, 0.114])
+                bright_pt = pt_w[lum_pt >= np.percentile(lum_pt, 40)]
+                col_top[ci] = np.median(bright_pt if len(bright_pt) >= 2 else pt_w, axis=0)
+            else:
+                col_top[ci] = fallback_skin
+
+            # Lower lid skin strip right below lower lash line
+            yb_c = py_c + (0.0048 + 0.0022 * arch) * inv_span
+            yb0, yb1 = max(0, int(round(yb_c - 2.0))), min(size, int(round(yb_c + 3.0)) + 1)
+            pb = rgb[yb0:yb1, sx0:sx1].reshape(-1, 3).astype(np.float64)
+            pb_w = pb[(pb[:, 0] >= pb[:, 2] + 8.0) & (pb[:, 0] > 48.0)]
+            if len(pb_w) >= 3:
+                lum_pb = pb_w @ np.array([0.299, 0.587, 0.114])
+                bright_pb = pb_w[lum_pb >= np.percentile(lum_pb, 35)]
+                col_bot[ci] = np.median(bright_pb if len(bright_pb) >= 2 else pb_w, axis=0)
+            else:
+                col_bot[ci] = fallback_skin
+
+        # Smooth horizontally (Gaussian-like box passes) so brushwork transitions smoothly without noisy stripes
+        k_sm = np.array([1, 2, 3, 4, 3, 2, 1], dtype=np.float64)
+        k_sm /= k_sm.sum()
+        for ch in range(3):
+            col_top[:, ch] = np.convolve(np.pad(col_top[:, ch], 3, mode="edge"), k_sm, mode="valid")
+            col_bot[:, ch] = np.convolve(np.pad(col_bot[:, ch], 3, mode="edge"), k_sm, mode="valid")
+
+        # Blend col_top (upper orbital lid) gently into col_bot (lower lid rim) down the closed eyelid
+        # with subtle orbital socket shading (~0.92x average so closed lid sits naturally in the socket!)
+        t_v = vs  # [tile_h, 1]
+        base = col_top[None, :, :] * (1.0 - 0.35 * t_v[:, :, None]) + col_bot[None, :, :] * (0.35 * t_v[:, :, None])
+        # Subtle anatomical eyelid shading: soft crease shadow at top (v=0..0.18), gentle warm dome,
+        # and soft dark lash seam right along the closed lower meeting line (v=0.82..1.00)
+        crease = 0.86 + 0.14 * np.clip(vs / 0.22, 0.0, 1.0)
+        dome = crease * (0.97 - 0.06 * np.clip((vs - 0.55) / 0.45, 0.0, 1.0))
+        col = base * dome[:, :, None]
+
+        # Soft natural closed-eyelash crease at the lower meeting line (never a thick cartoonish bar)
+        lash_w = np.clip((vs - 0.82) / 0.15, 0.0, 1.0) ** 1.6
+        lash_w = lash_w * (0.35 + 0.65 * np.maximum(0.0, 1.0 - 0.80 * (us[None, :] ** 2))) * 0.78
+        col = col * (1.0 - lash_w[:, :, None]) + lash_rgb[None, None, :] * lash_w[:, :, None]
+
+        img[:, idx * tile_w : (idx + 1) * tile_w] = np.clip(np.rint(col), 0, 255).astype(np.uint8)
+
+    bio = io.BytesIO()
+    Image.fromarray(img, "RGB").save(bio, format="PNG")
+    return bio.getvalue(), mean_skins[0], mean_skins[1]
+
+
+def _build_conforming_eyelid_cap(
+    eye_c: np.ndarray,
+    u_eye: np.ndarray,
+    u_up: np.ndarray,
+    u_fwd: np.ndarray,
+    head_V: np.ndarray,
+    head_tree: cKDTree,
+    *,
+    rx: float,
+    h_top: float,
+    h_bot: float,
+    r_ball: float,
+    theta_open_rad: float,
+    retreat_open_m: float,
+    uv_x0: float,
+    uv_x1: float,
+    nu: int = 15,
+    nv: int = 9,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """Build one conforming curved eyelid cap in its OPEN bind pose (hidden inside upper socket).
+
+    Returns `(V_open, N_open, UV, F, max_open_protrusion_m)`.
+    """
+    pivot = eye_c - r_ball * u_fwd
+    us = np.linspace(-1.0, 1.0, nu, dtype=np.float64)
+    vs = np.linspace(0.0, 1.0, nv, dtype=np.float64)
+
+    pts_shut = np.zeros((nv, nu, 3), dtype=np.float64)
+    uvs = np.zeros((nv, nu, 2), dtype=np.float64)
+
+    for j, v in enumerate(vs):
+        for i, u in enumerate(us):
+            lx = u * rx
+            arch_top = max(0.0, 1.0 - u * u) ** 0.55
+            arch_bot = max(0.0, 1.0 - u * u) ** 0.72
+            y_top = h_top * arch_top
+            y_bot = -h_bot * arch_bot
+            ly = y_top * (1.0 - v) + y_bot * v
+
+            # Sample exact face surface depth at (lx, ly) by querying nearby front head verts
+            probe = eye_c + lx * u_eye + ly * u_up
+            dists, idxs = head_tree.query(probe, k=min(12, len(head_V)))
+            cand = head_V[idxs]
+            # Project onto local (lx, ly, lz) relative to eye_c; take front-most local surface
+            rel_c = cand - eye_c[None, :]
+            cx_c = rel_c @ u_eye
+            cy_c = rel_c @ u_up
+            cz_c = rel_c @ u_fwd
+            xy_d = np.hypot(cx_c - lx, cy_c - ly)
+            w_xy = 1.0 / np.maximum(xy_d, 0.0015) ** 2
+            z_surf = float(np.sum(w_xy * cz_c) / np.sum(w_xy))
+
+            # Subtle dome protrusion: +0.9mm proud over the cornea center (eliminating any iris/sclera
+            # poke-through) while tucking smoothly to -0.6mm along the top fold, lower lash seam, and
+            # medial/lateral corners so the lid nests seamlessly INSIDE the real eye socket with zero
+            # pasted-oval step!
+            edge_u = max(0.0, 1.0 - (u * u) ** 1.5)
+            edge_v = math.sin(math.pi * np.clip(v, 0.0, 1.0)) ** 0.65
+            dome = edge_u * edge_v
+            dz = -0.0006 + 0.0016 * dome
+            pts_shut[j, i] = eye_c + lx * u_eye + ly * u_up + (z_surf + dz) * u_fwd
+            uvs[j, i] = [uv_x0 + (uv_x1 - uv_x0) * (0.5 * (u + 1.0)), v]
+
+    # Triangulate grid with outward (+u_fwd) winding
+    tris = []
+    for j in range(nv - 1):
+        for i in range(nu - 1):
+            a = j * nu + i
+            b = a + 1
+            c = a + nu
+            d = c + 1
+            tris.append([a, c, b])
+            tris.append([b, c, d])
+    F = np.asarray(tris, dtype=np.uint32)
+
+    # Rotate shut cap UPWARD by theta_open_rad around u_eye at `pivot` and retreat back by retreat_open_m
+    # so in bind pose (OPEN, blink=0) the entire cap is strictly hidden inside the upper brow socket!
+    R_open = Rotation.from_rotvec(theta_open_rad * u_eye).as_matrix()
+    V_shut = pts_shut.reshape(-1, 3)
+    V_rot = (V_shut - pivot[None, :]) @ R_open.T + pivot[None, :]
+    # Auto-guarantee at least 3.5 mm clearance behind the nearest forehead/brow surface at OPEN
+    _, idx_rot = head_tree.query(V_rot, k=1)
+    raw_prot = float(np.max((V_rot - head_V[idx_rot]) @ u_fwd))
+    eff_retreat = max(float(retreat_open_m), raw_prot + 0.0038)
+    V_open = V_rot - eff_retreat * u_fwd[None, :]
+
+    # Compute smooth vertex normals on V_open
+    N_open = np.zeros_like(V_open)
+    for t0, t1, t2 in F:
+        fn = np.cross(V_open[t1] - V_open[t0], V_open[t2] - V_open[t0])
+        N_open[t0] += fn
+        N_open[t1] += fn
+        N_open[t2] += fn
+    n_len = np.linalg.norm(N_open, axis=1, keepdims=True)
+    N_open /= np.maximum(n_len, 1e-8)
+
+    _, idx_open = head_tree.query(V_open, k=1)
+    max_prot = float(np.max((V_open - head_V[idx_open]) @ u_fwd))
+    return V_open.astype(np.float32), N_open.astype(np.float32), uvs.reshape(-1, 2).astype(np.float32), F, max_prot, eff_retreat
+
+
+def _tile_animation_clip(gltf: dict, blob: bytes, buf: bytearray, anim: dict, repeats: int) -> Tuple[float, np.ndarray]:
+    """Seamlessly tile all existing channels of a cyclic animation clip `repeats` times.
+
+    Returns `(new_duration_s, new_blink_times_30fps)`.
+    """
+    if repeats <= 1:
+        dur = max(float(_read_acc(gltf, blob, s["input"]).max()) for s in anim["samplers"])
+        n_f = max(2, int(round(dur * 30.0)) + 1)
+        return dur, np.linspace(0.0, dur, n_f, dtype=np.float32)
+
+    base_dur = max(float(_read_acc(gltf, blob, s["input"]).max()) for s in anim["samplers"])
+    new_samplers = []
+    for samp in anim["samplers"]:
+        t_in = _read_acc(gltf, blob, samp["input"]).astype(np.float32).reshape(-1)
+        v_out = _read_acc(gltf, blob, samp["output"]).astype(np.float32)
+        if len(t_in) <= 1:
+            t_new = np.array([0.0, base_dur * repeats], dtype=np.float32)
+            v_new = np.repeat(v_out[:1], 2, axis=0)
+        else:
+            # Drop the closing duplicate frame of each cycle except the final cycle
+            t_chunks = [t_in[:-1] + k * base_dur for k in range(repeats)]
+            t_chunks.append(np.array([base_dur * repeats], dtype=np.float32))
+            t_new = np.concatenate(t_chunks, axis=0).astype(np.float32)
+
+            v_chunks = [v_out[:-1] for _ in range(repeats)]
+            v_chunks.append(v_out[-1:])
+            v_new = np.concatenate(v_chunks, axis=0).astype(np.float32)
+
+        in_acc = _append_accessor(gltf, buf, t_new, 5126, "SCALAR", minmax=True)
+        atype = gltf["accessors"][samp["output"]]["type"]
+        out_acc = _append_accessor(gltf, buf, v_new, 5126, atype, minmax=False)
+        ns = dict(samp)
+        ns["input"] = in_acc
+        ns["output"] = out_acc
+        new_samplers.append(ns)
+
+    anim["samplers"] = new_samplers
+    new_dur = base_dur * repeats
+    n_f = max(2, int(round(new_dur * 30.0)) + 1)
+    return new_dur, np.linspace(0.0, new_dur, n_f, dtype=np.float32)
+
+
+def add_eyelid_blinks_to_bundle(
+    manifest_path: Path,
+    *,
+    eye_xy_override: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
+    blink_seed: int = 156,
+    rx_m: Optional[float] = None,
+    h_top_m: float = 0.0056,
+    h_bot_m: float = 0.0056,
+    r_ball_m: float = 0.014,
+    theta_open_deg: float = -58.0,
+    retreat_open_m: float = 0.0038,
+    add_blink_test_clip: bool = False,
+    out_dir: Optional[Path] = None,
+) -> dict:
+    """Add conforming `Eyelid_R`/`Eyelid_L` shutter meshes + blink animation channels to a full-skeleton bundle.
+
+    Idempotent: refuses to duplicate if `Eyelid_R` / `Eyelid_L` already exist.
+    Does not touch any vertex of the primary body mesh, cloth bones, weapons, or `.bbbin` cards.
+    """
+    manifest_path = Path(manifest_path)
+    src_dir = manifest_path.parent
+    dst_dir = Path(out_dir) if out_dir is not None else src_dir
+    dst_dir.mkdir(parents=True, exist_ok=True)
+
+    man = json.loads(manifest_path.read_text())
+    core_name = man["core"]
+    bb_name = man["body"]
+    atlas_name = man["atlas"]
+    core_src = src_dir / core_name
+
+    # 1. Detect exact 3D eye surface centers & sample this character's eyelid skin/lash colors
+    eye_info = detect_face_eyes_from_glb(core_src, eye_xy_override=eye_xy_override)
+    eye_r = eye_info["eye_r"]
+    eye_l = eye_info["eye_l"]
+    ipd = float(np.linalg.norm(eye_l - eye_r))
+    rx = float(rx_m) if rx_m is not None else float(np.clip(0.275 * ipd, 0.0145, 0.0195))
+
+    u_eye, u_up, u_fwd = _eye_pair_frame(eye_r, eye_l)
+    lid_png, skin_r, skin_l = _paint_eyelid_texture_from_face(
+        eye_info["rgb"], eye_info["cx"], eye_info["cy"], eye_info["half"], eye_r, eye_l, rx
+    )
+
+    gltf, blob = _read_glb(core_src)
+    buf = bytearray(blob)
+    name2idx = {n.get("name", ""): i for i, n in enumerate(gltf["nodes"])}
+    if "Eyelid_R" in name2idx or "Eyelid_L" in name2idx:
+        raise ValueError(f"{core_src} already has Eyelid_R/Eyelid_L joints")
+    if "head" not in name2idx:
+        raise ValueError(f"{core_src} has no 'head' joint")
+
+    head_ni = name2idx["head"]
+    worlds, _ = _compute_world_matrices(gltf)
+    M_head = worlds[head_ni]
+    R_head = M_head[:3, :3]
+    p_head = M_head[:3, 3]
+
+    # Collect front-facing head vertices for surface conforming
+    prim0 = gltf["meshes"][0]["primitives"][0]
+    V_all = _read_acc(gltf, blob, prim0["attributes"]["POSITION"]).astype(np.float64)
+    eye_mid = 0.5 * (eye_r + eye_l)
+    head_mask = (
+        (np.abs(V_all[:, 0] - eye_mid[0]) < 0.095)
+        & (np.abs(V_all[:, 1] - eye_mid[1]) < 0.085)
+        & ((V_all - eye_mid[None, :]) @ u_fwd > -0.05)
+    )
+    head_V = V_all[head_mask]
+    head_tree = cKDTree(head_V)
+
+    theta_open_rad = math.radians(theta_open_deg)
+
+    # 2. Build both conforming eyelid caps in OPEN bind pose
+    V_r, N_r, UV_r, F_r, prot_r, eff_ret_r = _build_conforming_eyelid_cap(
+        eye_r, u_eye, u_up, u_fwd, head_V, head_tree,
+        rx=rx, h_top=h_top_m, h_bot=h_bot_m, r_ball=r_ball_m,
+        theta_open_rad=theta_open_rad, retreat_open_m=retreat_open_m,
+        uv_x0=0.02, uv_x1=0.48,
+    )
+    V_l, N_l, UV_l, F_l, prot_l, eff_ret_l = _build_conforming_eyelid_cap(
+        eye_l, u_eye, u_up, u_fwd, head_V, head_tree,
+        rx=rx, h_top=h_top_m, h_bot=h_bot_m, r_ball=r_ball_m,
+        theta_open_rad=theta_open_rad, retreat_open_m=retreat_open_m,
+        uv_x0=0.52, uv_x1=0.98,
+    )
+    eff_retreats = [eff_ret_r, eff_ret_l]
+
+    # 3. Add Eyelid_R and Eyelid_L joints under `head`, oriented with world identity rotation
+    #    (so local rotation in `head` frame is R_head^T, making blink axis cleanly `u_eye`!)
+    skin = gltf["skins"][0]
+    j_idx_r = len(skin["joints"])
+    j_idx_l = j_idx_r + 1
+
+    # Pivot positions in world space
+    piv_r = eye_r - r_ball_m * u_fwd
+    piv_l = eye_l - r_ball_m * u_fwd
+    R_head_inv = np.linalg.inv(R_head)
+    q_to_world_id = Rotation.from_matrix(R_head_inv).as_quat()  # xyzw
+
+    new_joint_nodes: List[int] = []
+    new_ibms: List[np.ndarray] = []
+    base_local_ts: Dict[int, np.ndarray] = {}
+    base_local_qs: Dict[int, np.ndarray] = {}
+
+    for jname, piv_w in (("Eyelid_R", piv_r), ("Eyelid_L", piv_l)):
+        t_loc = R_head_inv @ (piv_w - p_head)
+        ni = len(gltf["nodes"])
+        gltf["nodes"].append({
+            "name": jname,
+            "translation": [float(x) for x in t_loc],
+            "rotation": [float(x) for x in q_to_world_id],
+        })
+        gltf["nodes"][head_ni].setdefault("children", []).append(ni)
+        skin["joints"].append(ni)
+        new_joint_nodes.append(ni)
+        base_local_ts[ni] = t_loc.copy()
+        base_local_qs[ni] = q_to_world_id.copy()
+        # World matrix of this new joint is [I, piv_w; 0, 1], so IBM is [I, -piv_w; 0, 1]
+        M_w = np.eye(4, dtype=np.float64)
+        M_w[:3, 3] = piv_w
+        new_ibms.append(np.linalg.inv(M_w).T.astype(np.float32))
+
+    # Append extended IBM accessor (old IBMs + 2 new IBMs)
+    old_ibms = _read_acc(gltf, blob, skin["inverseBindMatrices"]).reshape(-1, 4, 4).astype(np.float32)
+    ext_ibms = np.concatenate([old_ibms, np.stack(new_ibms, axis=0)], axis=0)
+    skin["inverseBindMatrices"] = _append_accessor(gltf, buf, ext_ibms.reshape(-1, 16), 5126, "MAT4")
+
+    # 4. Append skinned eyelid primitive + matte PBR texture to meshes[0]
+    V_lid = np.concatenate([V_r, V_l], axis=0)
+    N_lid = np.concatenate([N_r, N_l], axis=0)
+    UV_lid = np.concatenate([UV_r, UV_l], axis=0)
+    F_lid = np.concatenate([F_r, F_l + len(V_r)], axis=0).astype(np.uint16)
+
+    n_r, n_l = len(V_r), len(V_l)
+    J_lid = np.zeros((n_r + n_l, 4), dtype=np.uint16)
+    J_lid[:n_r, 0] = j_idx_r
+    J_lid[n_r:, 0] = j_idx_l
+    W_lid = np.zeros((n_r + n_l, 4), dtype=np.float32)
+    W_lid[:, 0] = 1.0
+
+    # Match JOINTS_0 / WEIGHTS_0 component types of primitive 0 for Engine compatibility
+    j0_ctype = gltf["accessors"][prim0["attributes"]["JOINTS_0"]]["componentType"]
+    w0_ctype = gltf["accessors"][prim0["attributes"]["WEIGHTS_0"]]["componentType"]
+    if j0_ctype == 5121 and j_idx_l < 256:
+        J_arr = J_lid.astype(np.uint8)
+        j_acc = _append_accessor(gltf, buf, J_arr, 5121, "VEC4", target=34962)
+    else:
+        j_acc = _append_accessor(gltf, buf, J_lid.astype(np.uint16), 5123, "VEC4", target=34962)
+
+    if w0_ctype == 5121:
+        W_arr = np.zeros((n_r + n_l, 4), dtype=np.uint8)
+        W_arr[:, 0] = 255
+        w_acc = _append_accessor(gltf, buf, W_arr, 5121, "VEC4", target=34962)
+        gltf["accessors"][w_acc]["normalized"] = True
+    else:
+        w_acc = _append_accessor(gltf, buf, W_lid, 5126, "VEC4", target=34962)
+
+    p_acc = _append_accessor(gltf, buf, V_lid, 5126, "VEC3", target=34962, minmax=True)
+    n_acc = _append_accessor(gltf, buf, N_lid, 5126, "VEC3", target=34962)
+    uv_acc = _append_accessor(gltf, buf, UV_lid, 5126, "VEC2", target=34962)
+    i_acc = _append_accessor(gltf, buf, F_lid.reshape(-1), 5123, "SCALAR", target=34963)
+
+    img_bvi = _append_buffer_view(gltf, buf, lid_png)
+    img_idx = len(gltf.setdefault("images", []))
+    gltf["images"].append({"bufferView": img_bvi, "mimeType": "image/png", "name": "eyelids_albedo"})
+    tex_idx = len(gltf.setdefault("textures", []))
+    sampler_idx = gltf["textures"][0].get("sampler", 0) if gltf.get("textures") else 0
+    gltf["textures"].append({"sampler": sampler_idx, "source": img_idx})
+    # Match the primary body material's exact PBR roughness/metallic finish so the closed eyelids
+    # catch scene light identically to the surrounding face skin!
+    base_mat = gltf.get("materials", [{}])[prim0.get("material", 0)]
+    base_pbr = base_mat.get("pbrMetallicRoughness", {})
+    mat_idx = len(gltf.setdefault("materials", []))
+    gltf["materials"].append({
+        "name": "eyelids_mat",
+        "doubleSided": True,
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": tex_idx},
+            "metallicFactor": float(base_pbr.get("metallicFactor", 0.0)),
+            "roughnessFactor": float(base_pbr.get("roughnessFactor", 0.85)),
+        },
+    })
+    gltf["meshes"][0]["primitives"].append({
+        "attributes": {
+            "POSITION": p_acc,
+            "NORMAL": n_acc,
+            "TEXCOORD_0": uv_acc,
+            "JOINTS_0": j_acc,
+            "WEIGHTS_0": w_acc,
+        },
+        "indices": i_acc,
+        "material": mat_idx,
+        "mode": 4,
+    })
+
+    # 5. Inject natural eyelid blink channels into clips!
+    #    - Standing-Idle (8s): 2-3 irregular natural blinks
+    #    - Meshy-Walk / Walk (1.07s -> 4x tiled ~4.27s): 1 natural blink per 4-stride loop
+    #    - Meshy-Run (0.67s -> 6x tiled ~4.00s): 1 natural blink per 6-stride loop
+    #    - Wave (3s): 1 natural blink
+    #    - Concept-Pose / Jump / others: held open (identity)
+    R_head_base = Rotation.from_quat(q_to_world_id)
+    # Forward offset in `head` local space corresponding to `u_fwd` in world space
+    u_fwd_head_loc = R_head_inv @ u_fwd
+
+    def build_lid_tracks(times: np.ndarray, blink_curve: np.ndarray, ret_m: float) -> Tuple[np.ndarray, np.ndarray]:
+        """Convert blink curve `b in [0, 1]` into `(qs_xyzw, delta_t_head_loc)` for Eyelid_R/L."""
+        # Note: in bind pose (OPEN), V_open = R_open @ (V_shut - pivot) + pivot - ret_m * u_fwd.
+        # When joint rotates by R_delta = R_open^T around pivot AND translates by +R_delta @ (ret_m * u_fwd):
+        #   R_delta @ (V_open - pivot) + pivot + R_delta @ (ret_m * u_fwd)
+        #   = R_delta @ (R_open @ (V_shut - pivot) - ret_m * u_fwd) + pivot + R_delta @ (ret_m * u_fwd)
+        #   = V_shut  (EXACT mathematical convergence to V_shut at blink=1.0!)
+        b = np.clip(blink_curve.astype(np.float64), 0.0, 1.0)
+        s_adv = np.clip(b / 0.45, 0.0, 1.0)
+        s_adv = s_adv * s_adv * (3.0 - 2.0 * s_adv)
+        angles = (-theta_open_rad) * b
+
+        qs = np.zeros((len(times), 4), dtype=np.float32)
+        dt = np.zeros((len(times), 3), dtype=np.float32)
+        for k, ang in enumerate(angles):
+            R_delta = Rotation.from_rotvec(ang * u_eye)
+            q = (R_head_base * R_delta).as_quat()
+            if k > 0 and float(np.dot(qs[k - 1], q)) < 0.0:
+                q = -q
+            qs[k] = q.astype(np.float32)
+            # Exact rotated retreat cancellation in world space, mapped into `head` local space
+            adv_world = R_delta.apply(ret_m * s_adv[k] * u_fwd)
+            dt[k] = (R_head_inv @ adv_world).astype(np.float32)
+        return qs, dt
+
+    def add_lid_channels(anim: dict, times: np.ndarray, blink_curve: np.ndarray) -> None:
+        t_acc = _append_accessor(gltf, buf, times.astype(np.float32), 5126, "SCALAR", minmax=True)
+        for ni, ret_m in zip(new_joint_nodes, eff_retreats):
+            qs, dt = build_lid_tracks(times, blink_curve, ret_m)
+            q_acc = _append_accessor(gltf, buf, qs, 5126, "VEC4")
+            s_rot = len(anim["samplers"])
+            anim["samplers"].append({"input": t_acc, "output": q_acc, "interpolation": "LINEAR"})
+            anim["channels"].append({"sampler": s_rot, "target": {"node": ni, "path": "rotation"}})
+
+            ts = (base_local_ts[ni][None, :] + dt).astype(np.float32)
+            tr_acc = _append_accessor(gltf, buf, ts, 5126, "VEC3")
+            s_tr = len(anim["samplers"])
+            anim["samplers"].append({"input": t_acc, "output": tr_acc, "interpolation": "LINEAR"})
+            anim["channels"].append({"sampler": s_tr, "target": {"node": ni, "path": "translation"}})
+
+    clips_summary: List[dict] = []
+    for ci, anim in enumerate(gltf.get("animations", [])):
+        aname = anim.get("name", f"clip_{ci}")
+        raw_dur = max(float(_read_acc(gltf, blob, s["input"]).max()) for s in anim["samplers"])
+        repeats = 1
+        if aname in ("Walk", "Meshy-Walk") and raw_dur < 2.2:
+            repeats = 4
+        elif aname in ("Run", "Meshy-Run") and raw_dur < 1.8:
+            repeats = 6
+
+        dur, times = _tile_animation_clip(gltf, blob, buf, anim, repeats)
+
+        if aname in ("Standing-Idle", "Seated-Idle", "Walk", "Meshy-Walk", "Run", "Meshy-Run", "Wave"):
+            seed_clip = int(blink_seed) * 31 + (sum(ord(c) for c in aname) % 97)
+            if dur >= 5.0:
+                curve = generate_blink_curve(times, dur, blink_seed=seed_clip)
+            else:
+                # 1 natural asymmetric blink centered at a character-seeded offset in [0.30*dur, 0.72*dur]
+                rng = np.random.default_rng(seed_clip)
+                t0 = float(rng.uniform(0.30 * dur, 0.72 * dur))
+                curve = np.zeros_like(times, dtype=np.float32)
+                t_close, t_hold, t_open = 0.065, 0.045, 0.115
+                dt_arr = times - t0
+                mc = (dt_arr >= -t_close) & (dt_arr < 0.0)
+                if mc.any():
+                    u = (dt_arr[mc] + t_close) / t_close
+                    curve[mc] = u * u * (3.0 - 2.0 * u)
+                curve[(dt_arr >= 0.0) & (dt_arr <= t_hold)] = 1.0
+                mo = (dt_arr > t_hold) & (dt_arr <= t_hold + t_open)
+                if mo.any():
+                    u = 1.0 - (dt_arr[mo] - t_hold) / t_open
+                    curve[mo] = u * u * (3.0 - 2.0 * u)
+                curve[0] = 0.0
+                curve[-1] = 0.0
+            add_lid_channels(anim, times, curve)
+            n_blinks = int(np.sum((curve[:-1] < 0.9) & (curve[1:] >= 0.9)))
+        else:
+            # Keep eyes cleanly open
+            t_hold = np.array([0.0, max(dur, 0.1)], dtype=np.float32)
+            add_lid_channels(anim, t_hold, np.zeros(2, dtype=np.float32))
+            n_blinks = 0
+
+        clips_summary.append({"name": aname, "duration_s": round(dur, 3), "repeats": repeats, "blinks": n_blinks})
+
+    if add_blink_test_clip:
+        # 2.4s close-up review clip: open (0..0.4s) -> slow close -> hold shut (0.8..1.6s) -> open (2.0..2.4s)
+        t_test = np.linspace(0.0, 2.4, 73, dtype=np.float32)
+        c_test = np.zeros_like(t_test)
+        for k, tk in enumerate(t_test):
+            if 0.4 <= tk < 0.8:
+                u = (tk - 0.4) / 0.4
+                c_test[k] = u * u * (3.0 - 2.0 * u)
+            elif 0.8 <= tk <= 1.6:
+                c_test[k] = 1.0
+            elif 1.6 < tk <= 2.0:
+                u = 1.0 - (tk - 1.6) / 0.4
+                c_test[k] = u * u * (3.0 - 2.0 * u)
+        test_anim = {"name": "Blink-Inspect", "samplers": [], "channels": []}
+        add_lid_channels(test_anim, t_test, c_test)
+        gltf.setdefault("animations", []).append(test_anim)
+        clips_summary.append({"name": "Blink-Inspect", "duration_s": 2.4, "repeats": 1, "blinks": 1})
+
+    _write_glb(dst_dir / core_name, gltf, bytes(buf))
+
+    if dst_dir.resolve() != src_dir.resolve():
+        for fname in (bb_name, atlas_name):
+            if (src_dir / fname).exists():
+                (dst_dir / fname).write_bytes((src_dir / fname).read_bytes())
+
+    # Update manifest metadata cleanly (joint count & clip list)
+    man["joints"] = len(skin["joints"])
+    if "clips" in man:
+        man["clips"] = [a["name"] for a in gltf.get("animations", [])]
+    (dst_dir / manifest_path.name).write_text(json.dumps(man, indent=2) + "\n")
+
+    return {
+        "manifest": str(dst_dir / manifest_path.name),
+        "joints": len(skin["joints"]),
+        "eye_r": [round(float(x), 4) for x in eye_r],
+        "eye_l": [round(float(x), 4) for x in eye_l],
+        "ipd_mm": round(ipd * 1000.0, 1),
+        "rx_mm": round(rx * 1000.0, 1),
+        "skin_r": [int(round(x)) for x in skin_r],
+        "skin_l": [int(round(x)) for x in skin_l],
+        "max_open_protrusion_mm": round(max(prot_r, prot_l) * 1000.0, 2),
+        "clips": clips_summary,
+    }

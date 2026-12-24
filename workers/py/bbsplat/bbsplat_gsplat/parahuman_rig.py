@@ -1622,6 +1622,9 @@ def main() -> None:
     ap.add_argument("--stem", default="character-parahuman-125")
     ap.add_argument("--name", default="Animated Selective Hybrid (Parahuman 125-Bone Rig)")
     ap.add_argument("--articulated-fingers", action="store_true", help="Transfer per-finger donor bone weights instead of rigid hand_l/hand_r wrist-blended hands")
+    ap.add_argument("--target-height-m", type=float, default=1.80, help="Canonical standing height in metres (0 disables scaling; default 1.80 m per #12171)")
+    ap.add_argument("--no-eyelid-blinks", action="store_true", help="Disable automatic conforming Eyelid_R/Eyelid_L shutter meshes + blink clips (#12170)")
+    ap.add_argument("--blink-seed", type=int, default=None, help="Deterministic PRNG seed for irregular blink timing (defaults to digits in --stem)")
     args = ap.parse_args()
 
     meshy_clips: List[Tuple[str, Path]] = []
@@ -1646,6 +1649,17 @@ def main() -> None:
         meshy_clip_glbs=meshy_clips,
         rigid_hands=not args.articulated_fingers,
     )
+    manifest_p = Path(res["manifest"])
+    if args.target_height_m and args.target_height_m > 0.0:
+        from .hybrid_post import scale_hybrid_bundle
+        res["height_scale"] = scale_hybrid_bundle(manifest_p, target_height_m=float(args.target_height_m))
+    if not args.no_eyelid_blinks:
+        import re
+        from .hybrid_post import add_eyelid_blinks_to_bundle
+        m_dig = re.search(r"\d+", args.stem)
+        seed = int(args.blink_seed) if args.blink_seed is not None else (int(m_dig.group(0)) if m_dig else 156)
+        res["eyelid_blinks"] = add_eyelid_blinks_to_bundle(manifest_p, blink_seed=seed)
+        res["joints"] = res["eyelid_blinks"]["joints"]
     print(json.dumps(res, indent=2))
 
 

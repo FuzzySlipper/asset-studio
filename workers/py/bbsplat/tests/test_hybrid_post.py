@@ -1,0 +1,227 @@
+"""Unit tests for bbsplat_gsplat.hybrid_post (height scaling #12171 + full-skeleton eyelid blinking #12170)."""
+from __future__ import annotations
+
+import io
+import json
+import struct
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from bbsplat_gsplat.attach_weapon import _read_acc, _read_glb, _write_glb
+from bbsplat_gsplat.export_atlas import BBBIN_DTYPE
+from bbsplat_gsplat.hybrid_post import (
+    _compute_world_matrices,
+    add_eyelid_blinks_to_bundle,
+    scale_hybrid_bundle,
+)
+
+
+def _make_synthetic_bundle(tmp_path: Path, height_m: float = 1.90) -> Path:
+    """Create a minimal valid Parahuman-like skinned `_core.glb` + `.bbbin` + `_atlas.png` + `.bbsplat.json`."""
+    # Simple face-like grid around head + feet at y=0, crown at y=height_m
+    us = np.linspace(-0.08, 0.08, 17, dtype=np.float32)
+    vs = np.linspace(height_m - 0.24, height_m, 17, dtype=np.float32)
+    gx, gy = np.meshgrid(us, vs)
+    gz = 0.04 * np.cos(gx * 10.0) * np.cos((gy - (height_m - 0.12)) * 8.0)
+    V_head = np.stack([gx.reshape(-1), gy.reshape(-1), gz.reshape(-1)], axis=1).astype(np.float32)
+    # Add 4 foot vertices at y=0.0 so full bounding height == height_m
+    V_feet = np.array([[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [-0.1, 0.0, 0.1], [0.1, 0.0, 0.1]], dtype=np.float32)
+    V = np.vstack([V_head, V_feet])
+    N = np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float32), (len(V), 1))
+    UV = np.zeros((len(V), 2), dtype=np.float32)
+    UV[: len(V_head), 0] = (V_head[:, 0] + 0.08) / 0.16
+    UV[: len(V_head), 1] = 1.0 - (V_head[:, 1] - (height_m - 0.24)) / 0.24
+
+    tris = []
+    for j in range(16):
+        for i in range(16):
+            a = j * 17 + i
+            tris.append([a, a + 1, a + 17])
+            tris.append([a + 1, a + 18, a + 17])
+    n_h = len(V_head)
+    tris.append([n_h, n_h + 1, n_h + 2])
+    F = np.asarray(tris, dtype=np.uint16)
+
+    # 4-bone skeleton: root (0) -> pelvis (1) -> head (2) -> eye.R (3), eye.L (4)
+    J = np.zeros((len(V), 4), dtype=np.uint8)
+    J[:n_h, 0] = 2
+    W = np.zeros((len(V), 4), dtype=np.uint8)
+    W[:, 0] = 255
+
+    # Warm skin 64x64 texture
+    tex_arr = np.full((64, 64, 3), [170, 115, 85], dtype=np.uint8)
+    bio = io.BytesIO()
+    Image.fromarray(tex_arr, "RGB").save(bio, format="PNG")
+    tex_bytes = bio.getvalue()
+
+    # Walk animation (1.0s cyclic pelvis bounce)
+    t_walk = np.linspace(0.0, 1.0, 11, dtype=np.float32)
+    pelvis_y = (0.50 * height_m) + 0.02 * np.sin(2.0 * np.pi * t_walk)
+    pelvis_t = np.stack([np.zeros_like(t_walk), pelvis_y, np.zeros_like(t_walk)], axis=1).astype(np.float32)
+
+    nodes = [
+        {"name": "root", "children": [1], "translation": [0.0, 0.0, 0.0]},
+        {"name": "pelvis", "children": [2], "translation": [0.0, 0.50 * height_m, 0.0]},
+        {"name": "head", "children": [3, 4], "translation": [0.0, 0.36 * height_m, 0.0]},
+        {"name": "eye.R", "translation": [-0.031, 0.05 * height_m, 0.03]},
+        {"name": "eye.L", "translation": [0.031, 0.05 * height_m, 0.03]},
+        {"name": "BodyMesh", "mesh": 0, "skin": 0},
+    ]
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 5]}],
+        "nodes": nodes,
+        "buffers": [{"byteLength": 0}],
+        "bufferViews": [],
+        "accessors": [],
+        "materials": [{
+            "name": "baked_2k_pbr",
+            "doubleSided": True,
+            "pbrMetallicRoughness": {
+                "baseColorTexture": {"index": 0},
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.9,
+            },
+        }],
+        "textures": [{"sampler": 0, "source": 0}],
+        "samplers": [{"magFilter": 9729, "minFilter": 9987}],
+        "images": [],
+        "meshes": [],
+        "skins": [],
+        "animations": [],
+    }
+    buf = bytearray()
+
+    def add_bv(data: bytes, target=None) -> int:
+        while len(buf) % 4:
+            buf.append(0)
+        off = len(buf)
+        buf.extend(data)
+        idx = len(gltf["bufferViews"])
+        bv = {"buffer": 0, "byteOffset": off, "byteLength": len(data)}
+        if target is not None:
+            bv["target"] = target
+        gltf["bufferViews"].append(bv)
+        return idx
+
+    def add_acc(arr: np.ndarray, ctype: int, atype: str, target=None, minmax=False, norm=False) -> int:
+        a = np.ascontiguousarray(arr)
+        bvi = add_bv(a.tobytes(), target=target)
+        acc = {"bufferView": bvi, "componentType": ctype, "count": len(a), "type": atype}
+        if norm:
+            acc["normalized"] = True
+        if minmax:
+            acc["min"] = [float(x) for x in (a.min(axis=0) if a.ndim > 1 else [a.min()])]
+            acc["max"] = [float(x) for x in (a.max(axis=0) if a.ndim > 1 else [a.max()])]
+        idx = len(gltf["accessors"])
+        gltf["accessors"].append(acc)
+        return idx
+
+    p_acc = add_acc(V, 5126, "VEC3", target=34962, minmax=True)
+    n_acc = add_acc(N, 5126, "VEC3", target=34962)
+    uv_acc = add_acc(UV, 5126, "VEC2", target=34962)
+    j_acc = add_acc(J, 5121, "VEC4", target=34962)
+    w_acc = add_acc(W, 5121, "VEC4", target=34962, norm=True)
+    i_acc = add_acc(F.reshape(-1), 5123, "SCALAR", target=34963)
+    img_bv = add_bv(tex_bytes)
+    gltf["images"].append({"bufferView": img_bv, "mimeType": "image/png"})
+    gltf["meshes"].append({
+        "primitives": [{
+            "attributes": {"POSITION": p_acc, "NORMAL": n_acc, "TEXCOORD_0": uv_acc, "JOINTS_0": j_acc, "WEIGHTS_0": w_acc},
+            "indices": i_acc,
+            "material": 0,
+            "mode": 4,
+        }]
+    })
+
+    worlds, _ = _compute_world_matrices(gltf)
+    ibms = np.stack([np.linalg.inv(worlds[ni]).T.astype(np.float32) for ni in range(5)], axis=0)
+    ibm_acc = add_acc(ibms.reshape(-1, 16), 5126, "MAT4")
+    gltf["skins"].append({"joints": [0, 1, 2, 3, 4], "inverseBindMatrices": ibm_acc})
+
+    tw_acc = add_acc(t_walk, 5126, "SCALAR", minmax=True)
+    pt_acc = add_acc(pelvis_t, 5126, "VEC3")
+    gltf["animations"].append({
+        "name": "Meshy-Walk",
+        "samplers": [{"input": tw_acc, "output": pt_acc, "interpolation": "LINEAR"}],
+        "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+    })
+    gltf["buffers"][0]["byteLength"] = len(buf)
+
+    core_p = tmp_path / "test_core.glb"
+    _write_glb(core_p, gltf, bytes(buf))
+
+    # Minimal .bbbin with 4 cards
+    recs = np.zeros(4, dtype=BBBIN_DTYPE)
+    recs["xyz"] = np.array([[0.0, height_m, 0.0], [0.0, 0.5 * height_m, 0.0], [0.0, 0.0, 0.0], [0.05, 1.0, 0.02]], dtype=np.float32)
+    recs["tu"] = np.array([[0.02, 0.0, 0.0]] * 4, dtype=np.float32)
+    recs["tv"] = np.array([[0.0, 0.02, 0.0]] * 4, dtype=np.float32)
+    recs["weights"][:, 0] = 255
+    hdr = struct.pack("<4s7I", b"BBSP", 1, 4, 16, 64, 64, 0, 0)
+    (tmp_path / "test.bbbin").write_bytes(hdr + recs.tobytes())
+    Image.fromarray(np.zeros((64, 64, 4), dtype=np.uint8), "RGBA").save(tmp_path / "test_atlas.png")
+
+    man_p = tmp_path / "test.bbsplat.json"
+    man_p.write_text(json.dumps({
+        "name": "test",
+        "core": "test_core.glb",
+        "body": "test.bbbin",
+        "atlas": "test_atlas.png",
+        "joints": 5,
+        "clips": ["Meshy-Walk"],
+    }))
+    return man_p
+
+
+def test_scale_hybrid_bundle_exact_height_and_ibms(tmp_path: Path) -> None:
+    man_p = _make_synthetic_bundle(tmp_path, height_m=1.90)
+    res = scale_hybrid_bundle(man_p, target_height_m=1.80)
+    assert abs(res["new_height_m"] - 1.80) < 1e-4
+    assert abs(res["y_min"]) < 1e-5
+    assert abs(res["y_max"] - 1.80) < 1e-4
+
+    # Verify M_world @ IBM == I for every joint after scaling
+    gltf, blob = _read_glb(tmp_path / "test_core.glb")
+    worlds, _ = _compute_world_matrices(gltf)
+    ibms = _read_acc(gltf, blob, gltf["skins"][0]["inverseBindMatrices"]).reshape(-1, 4, 4)
+    for ji, ni in enumerate(gltf["skins"][0]["joints"]):
+        prod = worlds[ni] @ ibms[ji].T
+        assert np.allclose(prod, np.eye(4), atol=1e-5)
+
+    # Verify walk clip pelvis translation scaled proportionally
+    anim = gltf["animations"][0]
+    pt = _read_acc(gltf, blob, anim["samplers"][0]["output"])
+    assert abs(float(pt[:, 1].mean()) - 0.90) < 1e-4
+
+
+def test_add_eyelid_blinks_adds_joints_primitive_and_tiles_walk(tmp_path: Path) -> None:
+    man_p = _make_synthetic_bundle(tmp_path, height_m=1.80)
+    res = add_eyelid_blinks_to_bundle(
+        man_p,
+        eye_xy_override=((-0.031, 1.66), (0.031, 1.66)),
+        blink_seed=156,
+        add_blink_test_clip=True,
+    )
+    assert res["joints"] == 7  # 5 + Eyelid_R + Eyelid_L
+
+    gltf, blob = _read_glb(tmp_path / "test_core.glb")
+    jnames = [gltf["nodes"][ni]["name"] for ni in gltf["skins"][0]["joints"]]
+    assert jnames[-2:] == ["Eyelid_R", "Eyelid_L"]
+    assert len(gltf["meshes"][0]["primitives"]) == 2
+
+    # Verify M_world @ IBM == I including the 2 new eyelid joints
+    worlds, _ = _compute_world_matrices(gltf)
+    ibms = _read_acc(gltf, blob, gltf["skins"][0]["inverseBindMatrices"]).reshape(-1, 4, 4)
+    for ji, ni in enumerate(gltf["skins"][0]["joints"]):
+        prod = worlds[ni] @ ibms[ji].T
+        assert np.allclose(prod, np.eye(4), atol=1e-5)
+
+    # Verify Meshy-Walk was seamlessly tiled 4x to 4.0s and got 1 natural blink
+    walk_info = [c for c in res["clips"] if c["name"] == "Meshy-Walk"][0]
+    assert walk_info["repeats"] == 4
+    assert abs(walk_info["duration_s"] - 4.0) < 1e-3
+    assert walk_info["blinks"] == 1
