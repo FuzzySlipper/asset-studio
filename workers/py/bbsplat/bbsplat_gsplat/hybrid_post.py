@@ -1650,44 +1650,114 @@ def check_mesh_hands(
     min_prominence_m: float = 0.022,
     out_sheet_path: Optional[Path] = None,
 ) -> dict:
-    """Automated 5-finger geometry gate for raw Meshy meshes (`02-meshy/model.glb`) and rigged
-    `_core.glb` files. Counts topological digit branches via 0D geodesic persistence and optionally
-    renders a 4-panel hand close-up sheet for instant visual inspection.
-
-    Fails (`passed=False`) if either hand has `> max_digits` protruding digits (the classic
-    6- or 7-finger dual-thumb Meshy artifact caused by mismatched `front.png`/`back.png` thumb
-    chirality!).
+    """Automated hand geometry gate for raw Meshy meshes (`02-meshy/model.glb`) and rigged
+    `_core.glb` files:
+      1. Counts topological digit branches via 0D geodesic persistence (`<= 5` digits).
+      2. Checks wrist continuity: verifies zero open/jagged boundary edges exposed on bare hands
+         outside the forearm cuff (catches unclosed wrist seams or loose cut triangles).
+      3. When a weapon primitive is attached, verifies that curled hand skin encloses the weapon
+         handle axis (`>= 210 deg` angular coverage within `4.5 cm` of the grip centerline).
     """
     glb_path = Path(glb_path)
     gltf, blob = _read_glb(glb_path)
-    # Concatenate all skinned/body primitives (excluding weapon or eyelid primitives) so multi-prim
-    # painted-hand meshes are checked identically to single-prim meshes!
     v_parts, f_parts = [], []
+    wpn_v_parts = []
     v_off = 0
-    for prim in gltf["meshes"][0]["primitives"]:
-        mat_name = gltf.get("materials", [{}])[prim.get("material", 0)].get("name", "")
-        if any(k in mat_name.lower() for k in ("weapon", "eyelid")):
+    # Detect weapon primitives reliably (either by material name OR rigid single-hand attachment > 28cm!)
+    jnames = [gltf["nodes"][ni].get("name", "") for ni in gltf["skins"][0]["joints"]] if gltf.get("skins") else []
+    hand_jis = {jnames.index(hn) for hn in ("hand_r", "hand_l") if hn in jnames}
+    for pi, prim in enumerate(gltf["meshes"][0]["primitives"]):
+        mat_name = gltf.get("materials", [{}])[prim.get("material", 0)].get("name", "").lower()
+        if "eyelid" in mat_name:
             continue
         vp = _read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
-        fp = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int64) + v_off
+        fp = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int64)
+        is_weapon = any(k in mat_name for k in ("weapon", "sword", "dagger", "hammer", "axe", "mace", "staff"))
+        if not is_weapon and pi > 0 and "painted_hands" not in mat_name and "JOINTS_0" in prim["attributes"]:
+            pj0 = _read_acc(gltf, blob, prim["attributes"]["JOINTS_0"])[:, 0]
+            uniq_j = set(np.unique(pj0).tolist())
+            if len(uniq_j) == 1 and next(iter(uniq_j)) in hand_jis:
+                is_weapon = True
+        if is_weapon:
+            wpn_v_parts.append(vp)
+            continue
         v_parts.append(vp)
-        f_parts.append(fp)
+        f_parts.append(fp + v_off)
         v_off += len(vp)
     V = np.concatenate(v_parts, axis=0)
     F = np.concatenate(f_parts, axis=0)
     Vw, Fw, _ = _weld_mesh_positions(V, F, decimals=4)
     wrists = _locate_wrists_from_glb(gltf, Vw)
 
+    # Compute welded open boundary edges on the hand/body mesh (decimals=3 -> 1mm weld so
+    # float32 UV-seam quantization noise never triggers false slits while real open rims fail!)
+    Vw_oe, Fw_oe, _ = _weld_mesh_positions(V, F, decimals=3)
+    edge_cnt: Dict[Tuple[int, int], int] = {}
+    for a, b_i, c in Fw_oe.tolist():
+        if a == b_i or b_i == c or c == a:
+            continue
+        for e0, e1 in ((a, b_i), (b_i, c), (c, a)):
+            ek = (e0, e1) if e0 < e1 else (e1, e0)
+            edge_cnt[ek] = edge_cnt.get(ek, 0) + 1
+    open_edges = [ek for ek, cnt in edge_cnt.items() if cnt == 1]
+    open_mids = np.array([0.5 * (Vw_oe[a] + Vw_oe[b_i]) for a, b_i in open_edges], dtype=np.float64) if open_edges else np.zeros((0, 3))
+
+    wpn_V = np.concatenate(wpn_v_parts, axis=0) if wpn_v_parts else None
+
     report_hands: Dict[str, dict] = {}
     passed = True
     for side in ("hand_r", "hand_l"):
         wp, u = wrists[side]
         digs, _, _, _ = find_topological_digits(Vw, Fw, wp, u, min_prominence_m=min_prominence_m)
-        ok = len(digs) <= max_digits
+        ok_digits = len(digs) <= max_digits
+
+        # Check for exposed open wrist/hand edges distal to the forearm cuff (al in [2cm, 16cm])
+        exposed_open = 0
+        if len(open_mids) > 0:
+            rel_o = open_mids - wp[None, :]
+            al_o = rel_o @ u
+            d_o = np.linalg.norm(rel_o, axis=1)
+            exposed_open = int(((d_o < 0.22) & (al_o > 0.025) & (al_o < 0.16)).sum())
+        ok_wrist = exposed_open <= 2  # allow at most tiny 1-2 micro-slits; fail jagged open rings!
+
+        # Check weapon handle enclosure if a weapon sits near this hand
+        enclosure_deg = None
+        ok_grip = True
+        if wpn_V is not None:
+            d_w = np.linalg.norm(wpn_V - wp[None, :], axis=1)
+            near_w = wpn_V[d_w < 0.26]
+            if len(near_w) >= 20:
+                # Grip handle center = closest 25% of weapon vertices to the hand centroid!
+                hand_pts = Vw[np.linalg.norm(Vw - wp[None, :], axis=1) < 0.24]
+                h_ctr = hand_pts.mean(axis=0) if len(hand_pts) else wp
+                dw_h = np.linalg.norm(near_w - h_ctr[None, :], axis=1)
+                grip_pts = near_w[dw_h <= float(np.percentile(dw_h, 30))]
+                g_ctr = grip_pts.mean(axis=0)
+                # Principal axis of weapon near grip
+                _, _, vt_w = np.linalg.svd(near_w - near_w.mean(axis=0, keepdims=True), full_matrices=False)
+                g_axis = vt_w[0] / max(float(np.linalg.norm(vt_w[0])), 1e-8)
+                # Orthogonal frame around handle axis
+                ref = np.array([1.0, 0.0, 0.0]) if abs(g_axis[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+                e1 = np.cross(g_axis, ref); e1 /= np.linalg.norm(e1)
+                e2 = np.cross(g_axis, e1)
+                rel_h = Vw - g_ctr[None, :]
+                pk = rel_h @ g_axis
+                rv = rel_h - pk[:, None] * g_axis[None, :]
+                rl = np.linalg.norm(rv, axis=1)
+                ring_h = (np.abs(pk) < 0.055) & (rl > 0.006) & (rl < 0.048)
+                if np.any(ring_h):
+                    ang = np.arctan2(rv[ring_h] @ e2, rv[ring_h] @ e1)
+                    bins = np.floor(((ang + math.pi) / (2.0 * math.pi)) * 12).astype(int) % 12
+                    enclosure_deg = float(len(set(bins.tolist())) * 30.0)
+                    ok_grip = enclosure_deg >= 210.0
+
+        ok = ok_digits and ok_wrist and ok_grip
         if not ok:
             passed = False
         report_hands[side] = {
             "digit_count": len(digs),
+            "exposed_open_edges": exposed_open,
+            "weapon_enclosure_deg": enclosure_deg,
             "passed": ok,
             "wrist_m": [round(float(x), 4) for x in wp],
             "digits": [

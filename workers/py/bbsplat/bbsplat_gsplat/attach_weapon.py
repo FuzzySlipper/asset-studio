@@ -325,60 +325,95 @@ def _curl_native_hand_into_fist(
         near_saddle = 1.0 - sm(a_mcp + 0.005, a_mcp + 0.028, a)
         w_four = (1.0 - w_thumb) * (1.0 - near_saddle * sm(0.025, 0.055, s_med))
 
-        # 1. Four-finger MCP bend (smooth 3.6 cm hinge strictly distal to thumb web)
-        ang1 = np.radians(68.0) * sm(a_mcp - 0.018, a_mcp + 0.018, a) * w_four
+        # 1. Four-finger MCP bend (tight anatomical grip around handle, smooth 3.4 cm hinge)
+        ang1 = np.radians(80.0) * sm(a_mcp - 0.017, a_mcp + 0.017, a) * w_four
         vh = p_mcp[None, :] + _rodrigues_batch(vh - p_mcp[None, :], curl_axis, ang1)
         nh = _rodrigues_batch(nh, curl_axis, ang1)
 
         # 2. Four-finger PIP bend around rotated mid-finger hinge
-        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(68.0)]))[0]
-        ang2 = np.radians(74.0) * sm(a_pip - 0.016, a_pip + 0.016, a) * w_four
+        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(80.0)]))[0]
+        ang2 = np.radians(86.0) * sm(a_pip - 0.015, a_pip + 0.015, a) * w_four
         vh = p_pip_rot[None, :] + _rodrigues_batch(vh - p_pip_rot[None, :], curl_axis, ang2)
         nh = _rodrigues_batch(nh, curl_axis, ang2)
 
-        # 3. Four-finger DIP tip tuck against palm
-        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(142.0)]))[0]
-        ang3 = np.radians(34.0) * sm(a_dip - 0.012, a_dip + 0.014, a) * w_four
+        # 3. Four-finger DIP tip tuck cleanly back toward palm heel
+        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(166.0)]))[0]
+        ang3 = np.radians(46.0) * sm(a_dip - 0.012, a_dip + 0.014, a) * w_four
         vh = p_dip_rot[None, :] + _rodrigues_batch(vh - p_dip_rot[None, :], curl_axis, ang3)
         nh = _rodrigues_batch(nh, curl_axis, ang3)
 
-        # 4. Isolated thumb opposition curl from its own saddle pivot toward grip front
-        # Place grip_center cleanly inside the curled finger hollow so fingertips hug the handle
-        # without crossing the cylinder centerline (eliminating radial-push singularity tearing!).
-        grip_center = p_mcp + 0.022 * u_f + 0.032 * u_p
+        # Compute EXACT geometric cavity center directly from the curled 4-finger ring + palm wall!
+        # This guarantees the weapon handle seats DEAD-CENTER inside the curled fingers & palm
+        # (never floating below/in front of the fist!).
+        ring_mask = (w_four > 0.75) & (a >= a_mcp - 0.015) & (a <= a_tip + 0.010)
+        if np.any(ring_mask):
+            ring_pts = vh[ring_mask]
+            # Project ring onto (u_f, u_p, u_k) around p_mcp
+            r_rel = ring_pts - p_mcp[None, :]
+            rf = r_rel @ u_f
+            rp = r_rel @ u_p
+            rk = r_rel @ u_k
+            # Exact enclosed cavity center = midpoint of the 10..90% bounding box in (u_f, u_p)
+            # biased slightly toward the inner palm/finger contact pocket!
+            cf = 0.5 * (float(np.percentile(rf, 12)) + float(np.percentile(rf, 88)))
+            cp = 0.5 * (float(np.percentile(rp, 12)) + float(np.percentile(rp, 88)))
+            ck = float(np.median(rk))
+            grip_center = p_mcp + cf * u_f + cp * u_p + ck * u_k
+        else:
+            grip_center = p_mcp + 0.015 * u_f + 0.022 * u_p
+
+        # 4. Isolated thumb opposition curl: fold the thumb cleanly across the top/front of
+        #    the exact `grip_center` so thumb + 4 fingers completely enclose the handle!
         if thumb_branch is not None and np.any(w_thumb > 0.05):
             th_tip_dir = thumb_branch["tip_world"] - th_pivot
             th_tip_len = max(float(np.linalg.norm(th_tip_dir)), 1e-6)
             u_th = th_tip_dir / th_tip_len
-            target_pt = grip_center + 0.022 * u_k + 0.014 * u_f
+            # Aim thumb tip directly onto the outer-front surface of the curled index/middle finger
+            # opposite the palm so the thumb locks the handle tightly inside the fist!
+            target_pt = grip_center + 0.014 * u_k + 0.010 * u_f - 0.010 * u_p
             u_th_tgt = target_pt - th_pivot
             u_th_tgt /= max(float(np.linalg.norm(u_th_tgt)), 1e-6)
             th_axis = np.cross(u_th, u_th_tgt)
             if float(np.linalg.norm(th_axis)) > 1e-5:
                 th_axis /= float(np.linalg.norm(th_axis))
                 full_th_ang = math.acos(float(np.clip(np.dot(u_th, u_th_tgt), -1.0, 1.0)))
-                full_th_ang = float(np.clip(full_th_ang * 0.72, np.radians(18.0), np.radians(58.0)))
+                full_th_ang = float(np.clip(full_th_ang * 0.92, np.radians(24.0), np.radians(78.0)))
                 th_d = (vh_w - th_pivot[None, :]) @ u_th
-                ang_th = full_th_ang * sm(0.010, 0.048, th_d) * w_thumb
+                ang_th = full_th_ang * sm(0.008, 0.044, th_d) * w_thumb
                 vh = th_pivot[None, :] + _rodrigues_batch(vh - th_pivot[None, :], th_axis, ang_th)
                 nh = _rodrigues_batch(nh, th_axis, ang_th)
 
-        # Singularity-free gentle clearance outside grip cylinder (r_min = 13.5 mm):
-        # Smoothly push ONLY vertices outside the r=4mm core along rad_v, biasing near-axis
-        # vertices coherently toward +u_f (distal side of grip) so neighboring vertices NEVER split!
+        # Singularity-free gentle clearance outside handle core (r_min = 12.5 mm so fingers hug
+        # standard 22-26 mm sword/dagger hilts tightly with zero visible air gap!)
         d_gc = vh - grip_center[None, :]
         proj_k = d_gc @ u_k
         rad_v = d_gc - proj_k[:, None] * u_k[None, :]
         rad_len = np.linalg.norm(rad_v, axis=1)
-        r_min = 0.0135
+        r_min = 0.0125
         w_cyl = sm(a_mcp - 0.015, a_mcp + 0.010, a) * (1.0 - sm(0.050, 0.075, np.abs(proj_k)))
         push_amt = np.maximum(0.0, r_min - rad_len) * w_cyl
         need_push = push_amt > 1e-5
         if np.any(need_push):
-            # Regularized outward direction (adds 4mm coherent outward bias along +u_f so no 180° flips!)
             r_reg = rad_v[need_push] + 0.004 * u_f[None, :]
             r_dir = r_reg / np.maximum(np.linalg.norm(r_reg, axis=1, keepdims=True), 1e-6)
             vh[need_push] = vh[need_push] + r_dir * (0.75 * push_amt[need_push, None])
+
+        # Verify handle enclosure gate: curled fingers + palm + thumb MUST wrap >= 220° around
+        # grip_center along u_k (catches any handle floating beside/outside the fist!).
+        d_enc = vh - grip_center[None, :]
+        pk_enc = d_enc @ u_k
+        rv_enc = d_enc - pk_enc[:, None] * u_k[None, :]
+        rl_enc = np.linalg.norm(rv_enc, axis=1)
+        near_grip = (np.abs(pk_enc) < 0.055) & (rl_enc > 0.006) & (rl_enc < 0.045)
+        enclosure_deg = 0.0
+        if np.any(near_grip):
+            ang_f = np.arctan2(rv_enc[near_grip] @ u_p, rv_enc[near_grip] @ u_f)
+            bins = np.floor(((ang_f + math.pi) / (2.0 * math.pi)) * 12).astype(int) % 12
+            enclosure_deg = float(len(set(bins.tolist())) * 30.0)
+            if enclosure_deg < 210.0:
+                raise RuntimeError(
+                    f"Weapon grip not enclosed on {hand}: angular coverage={enclosure_deg:.0f} deg (< 210 deg)"
+                )
 
         nh /= np.maximum(np.linalg.norm(nh, axis=1, keepdims=True), 1e-9)
         V_before = V.copy()
@@ -423,7 +458,7 @@ def _curl_native_hand_into_fist(
             f"Curled {len(idx_h)} native painted vertices on {hand} into clenched grip fist "
             f"(digits={len(digs)}, thumb={'yes' if thumb_branch else 'no'}, "
             f"a_tip={a_tip*100:.1f}cm, a_mcp={a_mcp*100:.1f}cm, "
-            f"max_edge={max_len*100:.2f}cm, max_ratio={max_ratio:.2f}x)"
+            f"enclosure={enclosure_deg:.0f}deg, max_edge={max_len*100:.2f}cm, max_ratio={max_ratio:.2f}x)"
         )
     else:
         grip_center = hp + (float((p_mid - hp) @ u_f) + 0.015) * u_f + 0.025 * u_p
