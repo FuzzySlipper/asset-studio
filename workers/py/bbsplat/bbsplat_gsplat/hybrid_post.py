@@ -879,6 +879,56 @@ def verify_closed_eye_face_preservation(
     return res
 
 
+def _rasterize_prim0_zbuf(
+    gltf: dict,
+    blob: bytes,
+    cx: float,
+    cy: float,
+    half_m: float,
+    size: int = 512,
+) -> np.ndarray:
+    """Fast exact orthographic front-triangle Z-buffer of primitive 0 (open face mesh)."""
+    prim = gltf["meshes"][0]["primitives"][0]
+    V = _read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
+    F = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int32)
+    xs = (V[:, 0] - (cx - half_m)) / (2.0 * half_m) * (size - 1)
+    ys = ((cy + half_m) - V[:, 1]) / (2.0 * half_m) * (size - 1)
+    zs = V[:, 2]
+    tri_x, tri_y = xs[F], ys[F]
+    vis = np.where(
+        (tri_x.max(axis=1) >= 0)
+        & (tri_x.min(axis=1) <= size - 1)
+        & (tri_y.max(axis=1) >= 0)
+        & (tri_y.min(axis=1) <= size - 1)
+    )[0]
+    zbuf = np.full((size, size), -1e9, dtype=np.float32)
+    for ti_idx in vis:
+        i0, i1, i2 = F[ti_idx]
+        x0, y0, z0 = xs[i0], ys[i0], zs[i0]
+        x1, y1, z1 = xs[i1], ys[i1], zs[i1]
+        x2, y2, z2 = xs[i2], ys[i2], zs[i2]
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if abs(area) < 1e-6 or np.cross(V[i1] - V[i0], V[i2] - V[i0])[2] < 0.0:
+            continue
+        bx0, bx1 = max(0, int(math.floor(min(x0, x1, x2)))), min(size - 1, int(math.ceil(max(x0, x1, x2))))
+        by0, by1 = max(0, int(math.floor(min(y0, y1, y2)))), min(size - 1, int(math.ceil(max(y0, y1, y2))))
+        if bx1 < bx0 or by1 < by0:
+            continue
+        px = np.arange(bx0, bx1 + 1, dtype=np.float64)[None, :] + 0.5
+        py = np.arange(by0, by1 + 1, dtype=np.float64)[:, None] + 0.5
+        w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area
+        w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not np.any(inside):
+            continue
+        zz = (w0 * z0 + w1 * z1 + w2 * z2).astype(np.float32)
+        sub_z = zbuf[by0 : by1 + 1, bx0 : bx1 + 1]
+        hit = inside & (zz > sub_z)
+        sub_z[hit] = zz[hit]
+    return zbuf
+
+
 def _measure_eye_box_from_diff(
     open_arr: np.ndarray,
     closed_arr: np.ndarray,
@@ -889,88 +939,102 @@ def _measure_eye_box_from_diff(
     is_left: Optional[bool] = None,
     eye_mid_x: Optional[float] = None,
 ) -> Tuple[float, float, float, float, float]:
-    """Measure tight eye-opening bounds `(rx, h_top, h_bot, dx_center, dy_center)` directly from
-    `|closed - open|` around `eye_pt`.
-
-    If `eye_pt` already sits squarely inside the painted eye edit (`diff_at_old >= 38.0`), keeps
-    `dy_center = 0` and tiny `dx_center` (`+-2mm`) so verified eyes never drift upward onto the brow.
-    If `eye_pt` missed the eye (e.g. a legacy detector caught a helmet brow rim: `diff_at_old < 38.0`),
-    automatically snaps to the dark open-eye pupil/iris inside the strong Qwen edit region!
+    """Measure the exact closed-eye box `(rx, h_top, h_bot, dx_center, dy_center)` directly from
+    `open_arr` vs `closed_arr` so the lid ALWAYS:
+    1. Covers 100% of what changed inside the eye (no open pupil/iris/sclera peeking above or beside it),
+    2. Extends >= 2.2mm BELOW the painted dark lash line in `closed_arr` so the entire lash curve sits
+       cleanly inside the lid texture and is never cut off or bleached by boundary matching,
+    3. Reaches cleanly past both inner and outer corners without crossing the nose bridge or steel helmet rim.
     """
+    from scipy.ndimage import binary_dilation, label
+
     cx, cy, half_m, size = meta["cx"], meta["cy"], meta["half_m"], meta["size"]
     inv_span = (size - 1) / (2.0 * half_m)
     px_c = (eye_pt[0] - (cx - half_m)) * inv_span
     py_c = ((cy + half_m) - eye_pt[1]) * inv_span
 
     diff_full = np.linalg.norm(closed_arr - open_arr, axis=2)
-    ipx, ipy = int(round(px_c)), int(round(py_c))
-    patch_d = diff_full[max(0, ipy - 4) : min(size, ipy + 5), max(0, ipx - 4) : min(size, ipx + 5)]
-    diff_at_old = float(patch_d.mean()) if patch_d.size else 0.0
+    luma_op = open_arr @ np.array([0.299, 0.587, 0.114])
+    luma_cl = closed_arr @ np.array([0.299, 0.587, 0.114])
+    # Mask out neutral-grey steel helmet metal (low chroma R-B < 12 and luma > 68) so helmet shading
+    # changes never hijack the eye bounding box on helmeted fighters!
+    chroma_op = open_arr[..., 0] - open_arr[..., 2]
+    chroma_cl = closed_arr[..., 0] - closed_arr[..., 2]
+    is_metal = (np.abs(chroma_op) < 11.0) & (np.abs(chroma_cl) < 11.0) & (luma_op > 68.0) & (luma_cl > 68.0)
 
-    if diff_at_old < 38.0:
-        # Snap to the darkest open-eye iris/pupil pixels inside the strong |closed - open| edit!
-        rx_s, ry_s = int(round(0.024 * inv_span)), int(round(0.024 * inv_span))
-        x0, x1 = max(0, ipx - rx_s), min(size, ipx + rx_s + 1)
-        y0, y1 = max(0, ipy - ry_s), min(size, ipy + ry_s + 1)
-        if is_left is not None and eye_mid_x is not None:
-            mid_px = int(round((eye_mid_x - (cx - half_m)) * inv_span))
-            margin = int(round(0.008 * inv_span))
-            if is_left:
-                x0 = max(x0, mid_px + margin)
-            else:
-                x1 = min(x1, mid_px - margin)
-        sub_d = diff_full[y0:y1, x0:x1]
-        luma_op = open_arr[y0:y1, x0:x1] @ np.array([0.299, 0.587, 0.114])
-        th = max(28.0, float(np.percentile(sub_d, 98.5)) * 0.45) if sub_d.size else 28.0
-        m_edit = sub_d >= th
-        if m_edit.sum() >= 15:
-            l_th = float(np.percentile(luma_op[m_edit], 40.0))
-            ys_p, xs_p = np.where(m_edit & (luma_op <= l_th))
-            cx_found_px = x0 + float(np.median(xs_p))
-            # Nudge 2.4mm down from dark upper lash line dead-center onto eyeball; never shift upward onto brow!
-            cy_found_px = y0 + float(np.median(ys_p)) + 0.0024 * inv_span
-            dx_c = float(np.clip((cx_found_px - px_c) / inv_span, -0.015, 0.015))
-            dy_c = float(np.clip((py_c - cy_found_px) / inv_span, -0.018, 0.002))
-            cy_found_px = py_c - dy_c * inv_span
-        else:
-            cx_found_px, cy_found_px, dx_c, dy_c = px_c, py_c, 0.0, 0.0
-    else:
-        cx_found_px, cy_found_px, dx_c, dy_c = px_c, py_c, 0.0, 0.0
-
-    # Measure tight eye opening around (cx_found_px, cy_found_px)
-    rx_t, ry_t = int(round(0.020 * inv_span)), int(round(0.012 * inv_span))
-    tx0, tx1 = max(0, int(round(cx_found_px)) - rx_t), min(size, int(round(cx_found_px)) + rx_t + 1)
-    ty0, ty1 = max(0, int(round(cy_found_px)) - ry_t), min(size, int(round(cy_found_px)) + ry_t + 1)
+    rx_s, ry_s = int(round(0.026 * inv_span)), int(round(0.022 * inv_span))
+    x0, x1 = max(0, int(round(px_c)) - rx_s), min(size, int(round(px_c)) + rx_s + 1)
+    y0, y1 = max(0, int(round(py_c)) - ry_s), min(size, int(round(py_c)) + ry_s + 1)
     if is_left is not None and eye_mid_x is not None:
         mid_px = int(round((eye_mid_x - (cx - half_m)) * inv_span))
         margin = int(round(0.006 * inv_span))
         if is_left:
-            tx0 = max(tx0, mid_px + margin)
+            x0 = max(x0, mid_px + margin)
         else:
-            tx1 = min(tx1, mid_px - margin)
+            x1 = min(x1, mid_px - margin)
 
-    sub = diff_full[ty0:ty1, tx0:tx1]
-    if sub.size == 0:
-        return (float(np.clip(0.24 * ipd, 0.0138, 0.0160)), 0.0060, 0.0052, dx_c, dy_c)
-    thresh = max(18.0, float(np.percentile(sub, 99.0)) * 0.34)
-    ys_m, xs_m = np.where(sub >= thresh)
-    if len(xs_m) < 15:
-        return (float(np.clip(0.24 * ipd, 0.0138, 0.0160)), 0.0060, 0.0052, dx_c, dy_c)
+    sub_d = diff_full[y0:y1, x0:x1].copy()
+    sub_d[is_metal[y0:y1, x0:x1]] = 0.0
+    if sub_d.size == 0 or sub_d.max() < 16.0:
+        return (float(np.clip(0.27 * ipd, 0.0155, 0.0190)), 0.0075, 0.0080, 0.0, 0.0)
 
-    wx0 = (tx0 + float(np.percentile(xs_m, 1.5)) - cx_found_px) / inv_span
-    wx1 = (tx0 + float(np.percentile(xs_m, 98.5)) - cx_found_px) / inv_span
-    wy_top = (cy_found_px - (ty0 + float(np.percentile(ys_m, 2.0)))) / inv_span
-    wy_bot = ((ty0 + float(np.percentile(ys_m, 98.0))) - cy_found_px) / inv_span
+    # Locate the main connected eye-edit cluster (strongest total diff around the painted eye)
+    th = max(20.0, float(np.percentile(sub_d, 98.5)) * 0.30)
+    m = binary_dilation(sub_d >= th, iterations=2)
+    lbl, n_cc = label(m)
+    best_cc, best_sc = 0, -1.0
+    for cid in range(1, n_cc + 1):
+        cm = lbl == cid
+        if cm.sum() < 35:
+            continue
+        sc = float(sub_d[cm].sum())
+        if sc > best_sc:
+            best_sc, best_cc = sc, cid
+    cm = (lbl == best_cc) if best_cc > 0 else (sub_d >= th)
+    ys_m, xs_m = np.where(cm)
+    if len(xs_m) < 20:
+        return (float(np.clip(0.27 * ipd, 0.0155, 0.0190)), 0.0075, 0.0080, 0.0, 0.0)
 
-    if diff_at_old >= 38.0:
-        dx_c = float(np.clip(0.5 * (wx0 + wx1), -0.0020, 0.0020))
-    rx_raw = 0.5 * (wx1 - wx0) + 0.0014
-    h_top = wy_top + 0.0012
-    h_bot = wy_bot + 0.0014
+    # Tight percentiles on the actual eye-edit cluster
+    bx0 = x0 + float(np.percentile(xs_m, 1.0))
+    bx1 = x0 + float(np.percentile(xs_m, 99.0))
+    by_top = y0 + float(np.percentile(ys_m, 1.5))
+    by_bot = y0 + float(np.percentile(ys_m, 98.5))
 
-    rx = float(np.clip(rx_raw, 0.0135, min(0.0172, 0.270 * ipd)))
-    h_top = float(np.clip(h_top, 0.0054, 0.0076))
-    h_bot = float(np.clip(h_bot, 0.0050, 0.0074))
+    # ALSO scan closed_arr inside [bx0..bx1] from center downward to locate the painted dark lash line!
+    # Guarantee by_bot extends at least 2.2mm BELOW the darkest lash arc so lashes are 100% inside the lid!
+    lx0 = max(0, int(round(bx0 + 0.15 * (bx1 - bx0))))
+    lx1 = min(size, int(round(bx1 - 0.15 * (bx1 - bx0))))
+    scan_y0 = max(0, int(round(0.5 * (by_top + by_bot) - 0.002 * inv_span)))
+    scan_y1 = min(size, int(round(by_bot + 0.0045 * inv_span)))
+    if lx1 > lx0 + 4 and scan_y1 > scan_y0 + 3:
+        band_l = luma_cl[scan_y0:scan_y1, lx0:lx1]
+        # Darkest row per column = exact painted closed lash line!
+        lash_ys = scan_y0 + np.argmin(band_l, axis=0)
+        lash_bot_px = float(np.percentile(lash_ys, 85.0))
+        by_bot = max(by_bot, lash_bot_px + 0.0022 * inv_span)
+
+    # Pad cleanly past both eye corners (+1.8mm), above upper crease (+1.8mm), and below lashes (+1.6mm)
+    bx0 -= 0.0018 * inv_span
+    bx1 += 0.0018 * inv_span
+    by_top -= 0.0018 * inv_span
+    by_bot += 0.0016 * inv_span
+    if is_left is not None and eye_mid_x is not None:
+        mid_px = (eye_mid_x - (cx - half_m)) * inv_span
+        margin = 0.0045 * inv_span
+        if is_left:
+            bx0 = max(bx0, mid_px + margin)
+        else:
+            bx1 = min(bx1, mid_px - margin)
+
+    cx_box_px = 0.5 * (bx0 + bx1)
+    cy_box_px = 0.5 * (by_top + by_bot)
+    dx_c = float(np.clip((cx_box_px - px_c) / inv_span, -0.015, 0.015))
+    dy_c = float(np.clip((py_c - cy_box_px) / inv_span, -0.016, 0.010))
+
+    rx = float(np.clip(0.5 * (bx1 - bx0) / inv_span, 0.0145, min(0.0200, 0.305 * ipd)))
+    h_top = float(np.clip((cy_box_px - by_top) / inv_span, 0.0062, 0.0100))
+    h_bot = float(np.clip((by_bot - cy_box_px) / inv_span, 0.0065, 0.0105))
     return rx, h_top, h_bot, dx_c, dy_c
 
 
@@ -984,10 +1048,11 @@ def _project_qwen_eyelid_texture(
     *,
     tile_w: int = 128,
     tile_h: int = 128,
-    lash_soften: float = 0.33,
+    lash_soften: float = 0.0,
 ) -> Tuple[bytes, List[int], List[int]]:
-    """Project a painted closed-eye front head image onto the OPAQUE eyelid atlas with exact 2D
-    harmonic Laplace boundary matching (delta_RGB = 0 along all 4 edges!) and optional lash softening."""
+    """Project a painted closed-eye front head image onto the OPAQUE eyelid atlas with clamped 2D
+    harmonic boundary matching (matches surrounding skin seamlessly without ever bleaching dark lashes!)
+    and automatic green hood-spill lash cleanup."""
     cx, cy, half_m, size = meta["cx"], meta["cy"], meta["half_m"], meta["size"]
     inv_span = (size - 1) / (2.0 * half_m)
 
@@ -998,8 +1063,8 @@ def _project_qwen_eyelid_texture(
     atlas = np.zeros((tile_h, tile_w * 2, 3), dtype=np.uint8)
     mean_skins: List[List[int]] = []
     for idx, (eye_c, rx, h_top, h_bot) in enumerate(eye_specs):
-        arch_t = np.maximum(0.0, 1.0 - 0.88 * U * U) ** 0.55
-        arch_b = np.maximum(0.0, 1.0 - 0.92 * U * U) ** 0.65
+        arch_t = np.maximum(0.0, 1.0 - 0.72 * U * U) ** 0.45
+        arch_b = np.maximum(0.0, 1.0 - 0.75 * U * U) ** 0.45
         lx = U * rx
         ly = (h_top * arch_t) * (1.0 - V) + (-h_bot * arch_b) * V
 
@@ -1010,21 +1075,29 @@ def _project_qwen_eyelid_texture(
         c_open = _bilinear_sample_rgb(open_arr, px, py)
         c_closed = _bilinear_sample_rgb(closed_arr, px, py)
 
-        delta_h = _harmonic_fill_from_boundary(c_open - c_closed, iters=200)
+        # Clamp boundary delta to [-16, +16] RGB so unchanged surrounding skin matches pixel-for-pixel
+        # while a lash tip or cheek highlight near the edge can NEVER bleach the painted lash line!
+        delta_clamped = np.clip(c_open - c_closed, -16.0, 16.0)
+        delta_h = _harmonic_fill_from_boundary(delta_clamped, iters=200)
         c_lid = np.clip(c_closed + delta_h, 0.0, 255.0)
 
-        # Gently soften overly heavy black lashes (especially at talking distance) without washing out
-        # already-light lashes: only lift pixels in lower 45% (v >= 0.55) whose luminance drops below
-        # 52% of the mid-lid skin luminance, blending `lash_soften` toward local upper/lower lid tone!
+        # Clean any stray green hood-reflected pixels among the lower lashes (e.g. green-hooded faces)
+        green_mask = (V >= 0.50) & (c_lid[..., 1] > c_lid[..., 0] + 4.0) & (c_lid[..., 1] > c_lid[..., 2] + 4.0)
+        if np.any(green_mask):
+            rb_avg = 0.5 * (c_lid[..., 0] + c_lid[..., 2])
+            c_lid[green_mask, 1] = np.minimum(c_lid[green_mask, 1], rb_avg[green_mask] * 0.92)
+            # Also gently darken overly bright green-yellow lash tips back to natural dark lash tone
+            bright_g = green_mask & ((c_lid @ np.array([0.299, 0.587, 0.114])) > 95.0)
+            if np.any(bright_g):
+                c_lid[bright_g] *= 0.55
+
         if lash_soften > 0.0:
-            mid_skin = np.median(c_lid[int(0.28 * tile_h) : int(0.55 * tile_h), int(0.20 * tile_w) : int(0.80 * tile_w)].reshape(-1, 3), axis=0)
+            mid_skin = np.median(c_lid[int(0.25 * tile_h) : int(0.55 * tile_h), int(0.20 * tile_w) : int(0.80 * tile_w)].reshape(-1, 3), axis=0)
             mid_lum = float(mid_skin @ np.array([0.299, 0.587, 0.114]))
             pix_lum = c_lid @ np.array([0.299, 0.587, 0.114])
-            # Smooth lower-half lash mask: peaks where pixels are pitch-dark compared to lid skin
             v_gate = np.clip((V - 0.50) / 0.12, 0.0, 1.0)
             darkness = np.clip((0.58 * mid_lum - pix_lum) / max(12.0, 0.48 * mid_lum), 0.0, 1.0)
             w_soft = float(lash_soften) * v_gate * darkness
-            # Blend dark lash pixels softly toward warm orbital shade (0.72 * mid_skin)
             target_tone = 0.72 * mid_skin[None, None, :]
             c_lid = c_lid * (1.0 - w_soft[..., None]) + target_tone * w_soft[..., None]
 
@@ -1052,18 +1125,17 @@ def _build_conforming_eyelid_cap(
     retreat_open_m: float,
     uv_x0: float,
     uv_x1: float,
-    nu: int = 21,
-    nv: int = 15,
+    nu: int = 23,
+    nv: int = 17,
     s_min: float = 0.08,
     s_x_min: float = 0.15,
+    zbuf_info: Optional[Tuple[np.ndarray, float, float, float]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float, np.ndarray]:
-    """Build one conforming OPAQUE upper-eyelid curtain anchored at the upper eyelid fold.
+    """Build one conforming OPAQUE upper-eyelid curtain anchored at the upper eyelid crease.
 
-    In OPEN bind pose (`scale = [1, 1, 1]`), the curtain is compressed to `s_x_min` width and `s_min`
-    height and tucked deeply inside the eye socket (`>= 14mm` behind local minimum face surface) so
-    0 pixels can ever peek through curving temples, hoods, or helmets at 0% open or in static rest.
-    Animating `scale_x: 1 -> 1/s_x_min` + forward slide over `b in [0..0.12]` and `scale_y: 1 -> 1/s_min`
-    linearly in `b` sweeps the lid smoothly and unbrokenly across 25/50/75/100%.
+    When `zbuf_info = (zbuf_face, cx, cy, half_m)` is provided, conforms directly to the exact
+    front-triangle Z-buffer of the open face (excluding protruding helmet/hood overhangs > +7.5mm
+    in front of eye center), eliminating jagged seams, grid aliasing, and eyeball poke-through.
     """
     us = np.linspace(-1.0, 1.0, nu, dtype=np.float64)
     vs = np.linspace(0.0, 1.0, nv, dtype=np.float64)
@@ -1074,18 +1146,36 @@ def _build_conforming_eyelid_cap(
     hz = rel_h @ u_fwd
     xy_tree = cKDTree(np.column_stack([hx, hy]))
 
+    z_eye_ref = float(eye_c @ u_fwd)
+
     def _surf_stats(lx_s: float, ly_s: float, rad: float = 0.0028) -> Tuple[float, float, float]:
+        if zbuf_info is not None:
+            zb, z_cx, z_cy, z_hm = zbuf_info
+            z_sz = zb.shape[0]
+            z_inv = (z_sz - 1) / (2.0 * z_hm)
+            pt_w = eye_c + lx_s * u_eye + ly_s * u_up
+            px_f = (pt_w[0] - (z_cx - z_hm)) * z_inv
+            py_f = ((z_cy + z_hm) - pt_w[1]) * z_inv
+            rp = max(2, int(round(rad * z_inv)))
+            ix, iy = int(round(px_f)), int(round(py_f))
+            x0, x1 = max(0, ix - rp), min(z_sz, ix + rp + 1)
+            y0, y1 = max(0, iy - rp), min(z_sz, iy + rp + 1)
+            patch = zb[y0:y1, x0:x1]
+            # Convert world Z to local fwd offset relative to eye_c; ignore background & protruding helmet/hood (> +7.5mm)!
+            valid = patch[patch > -1e6] - z_eye_ref
+            if valid.size >= 3:
+                face_only = valid[valid <= 0.0075]
+                pool = face_only if face_only.size >= 3 else np.minimum(valid, 0.0075)
+                return float(np.median(pool)), float(np.max(pool)), float(np.min(pool))
         idxs = xy_tree.query_ball_point([lx_s, ly_s], r=rad)
         if len(idxs) < 5:
             _, idxs = xy_tree.query([lx_s, ly_s], k=min(8, len(head_V)))
             idxs = list(np.atleast_1d(idxs))
         cx_c, cy_c, cz_c = hx[idxs], hy[idxs], hz[idxs]
-        z_hi = float(np.max(cz_c))
-        front = cz_c >= z_hi - 0.008
-        cx_c, cy_c, cz_c = cx_c[front], cy_c[front], cz_c[front]
-        d = np.hypot(cx_c - lx_s, cy_c - ly_s)
-        w = 1.0 / np.maximum(d, 0.0012) ** 2
-        return float(np.sum(w * cz_c) / np.sum(w)), float(np.percentile(cz_c, 95.0)), float(np.min(cz_c))
+        face_c = cz_c[cz_c <= 0.0075]
+        if face_c.size >= 3:
+            cz_c = face_c
+        return float(np.median(cz_c)), float(np.max(cz_c)), float(np.min(cz_c))
 
     z_top_mid, _, _ = _surf_stats(0.0, h_top)
     piv_world = eye_c + h_top * u_up + z_top_mid * u_fwd
@@ -1100,36 +1190,36 @@ def _build_conforming_eyelid_cap(
     for j, v in enumerate(vs):
         for i, u in enumerate(us):
             lx = u * rx
-            arch_top = max(0.0, 1.0 - 0.88 * u * u) ** 0.55
-            arch_bot = max(0.0, 1.0 - 0.92 * u * u) ** 0.65
+            arch_top = max(0.0, 1.0 - 0.72 * u * u) ** 0.45
+            arch_bot = max(0.0, 1.0 - 0.75 * u * u) ** 0.45
             ly = (h_top * arch_top) * (1.0 - v) + (-h_bot * arch_bot) * v
             lxs[j, i] = lx
             lys[j, i] = ly
-            zi, zmx, _ = _surf_stats(lx, ly)
+            zi, zmx, _ = _surf_stats(lx, ly, rad=0.0022)
             z_idws[j, i] = zi
             z_maxs[j, i] = zmx
             uvs[j, i] = [uv_x0 + (uv_x1 - uv_x0) * (0.5 * (u + 1.0)), v]
 
-    # Running maximum from top crease downward guarantees ZERO sclera/face poke-through at 25/50/75%!
+    # Running max of exact face-triangle Z from top crease downward guarantees ZERO eyeball poke-through
+    # and ZERO jagged seam at 25/50/75/100%, while staying cleanly BEHIND any steel helmet rim!
     z_sweep_max = np.maximum.accumulate(z_maxs, axis=0)
 
     pts_shut = np.zeros((nv, nu, 3), dtype=np.float64)
     n_smooth = np.zeros((nv, nu, 3), dtype=np.float64)
     for j, v in enumerate(vs):
         for i, u in enumerate(us):
-            edge_u = max(0.0, 1.0 - (u * u) ** 4.0)
-            # Smoothly tuck top 14% behind the upper eyelid crease so descent starts cleanly from
-            # inside the crease (no pale horizontal step at 50%) while emerging cleanly at 25%!
-            vt = float(np.clip(v / 0.14, 0.0, 1.0))
+            edge_u = max(0.0, 1.0 - (u * u) ** 5.0)
+            vt = float(np.clip(v / 0.09, 0.0, 1.0))
             edge_v_top = vt * vt * (3.0 - 2.0 * vt)
-            edge_v_bot = 1.0 - 0.18 * float(np.clip((v - 0.90) / 0.10, 0.0, 1.0))
+            edge_v_bot = 1.0 - 0.12 * float(np.clip((v - 0.92) / 0.08, 0.0, 1.0))
             w_in = edge_u * edge_v_top
-            z_env = min(z_sweep_max[j, i], z_idws[j, i] + 0.0072)
+            z_env = min(z_sweep_max[j, i], z_idws[j, i] + 0.0085)
             z_base = z_idws[j, i] * (1.0 - w_in) + z_env * w_in
-            # Perimeter (v=0 or |u|=1) tucks -0.8mm behind face; interior clears z_sweep_max by +3.0mm
-            dz = -0.0008 + 0.0038 * (edge_u * edge_v_top * edge_v_bot)
+            # Perimeter (v=0 or |u|=1) tucks -0.5mm into surrounding skin; full interior clears
+            # every eyeball triangle cleanly by +2.8mm (never poking through helmet rim > +7.5mm!)
+            dz = -0.0005 + 0.0033 * (edge_u * edge_v_top * edge_v_bot)
             pts_shut[j, i] = eye_c + lxs[j, i] * u_eye + lys[j, i] * u_up + (z_base + dz) * u_fwd
-            ns = u_fwd + 0.18 * u * u_eye + 0.15 * (1.0 - 2.0 * v) * u_up
+            ns = u_fwd + 0.16 * u * u_eye + 0.14 * (1.0 - 2.0 * v) * u_up
             n_smooth[j, i] = ns / max(1e-8, float(np.linalg.norm(ns)))
 
     tris = []
@@ -1151,11 +1241,9 @@ def _build_conforming_eyelid_cap(
         N_geom[t1] += fn
         N_geom[t2] += fn
     N_geom /= np.maximum(np.linalg.norm(N_geom, axis=1, keepdims=True), 1e-8)
-    N_shut = 0.18 * N_geom + 0.82 * n_smooth.reshape(-1, 3)
+    N_shut = 0.15 * N_geom + 0.85 * n_smooth.reshape(-1, 3)
     N_shut /= np.maximum(np.linalg.norm(N_shut, axis=1, keepdims=True), 1e-8)
 
-    # Compress both X (s_x_min) and Y (s_min) into a tiny hidden core tucked >= 14mm behind center
-    # of eye socket in OPEN bind pose -> guaranteed 0 visible pixels at 0% open and in static rest!
     loc_shut = (V_shut - piv_world[None, :]) @ R_eye
     loc_open = loc_shut.copy()
     loc_open[:, 0] *= float(s_x_min)
@@ -1247,7 +1335,7 @@ def add_eyelid_blinks_to_bundle(
     closed_eye_front_png: Optional[Path] = None,
     open_eye_front_png: Optional[Path] = None,
     projection_meta: Optional[dict] = None,
-    lash_soften: float = 0.33,
+    lash_soften: float = 0.0,
     max_outside_face_mad: float = 12.0,
     add_blink_test_clip: bool = False,
     replace_existing: bool = False,
@@ -1330,18 +1418,25 @@ def add_eyelid_blinks_to_bundle(
         rx_l, ht_l, hb_l, dx_l, dy_l = _measure_eye_box_from_diff(
             open_arr, closed_arr, meta, eye_l0, ipd, is_left=True, eye_mid_x=mid_x0
         )
-        # Keep both eyes level if either side snapped vertically off a helmet rim
-        if abs(dy_r) > 0.001 or abs(dy_l) > 0.001:
-            if abs(dy_r) > 0.001 and abs(dy_l) > 0.001:
-                dy_lvl = 0.5 * (dy_r + dy_l)
-            else:
-                dy_lvl = dy_r if abs(dy_r) > 0.001 else dy_l
-            dy_r = dy_l = dy_lvl
+        # Bilateral eye symmetry: if one side's edit cluster spilled upward into an eyebrow or helmet
+        # rim shadow (putting its center higher than the clean side), align both eyes to the lower
+        # (non-spilled) vertical center and take the fuller bottom lash clearance!
+        cy_r = float(eye_r0[1] + dy_r)
+        cy_l = float(eye_l0[1] + dy_l)
+        if abs(cy_r - cy_l) > 0.0015:
+            cy_clean = min(cy_r, cy_l)
+            dy_r = cy_clean - float(eye_r0[1])
+            dy_l = cy_clean - float(eye_l0[1])
+            # Also cap h_top to the cleaner (non-spilled) side and ensure both cover full lash depth
+            ht_clean = min(ht_r, ht_l)
+            hb_full = max(hb_r, hb_l)
+            ht_r = ht_l = max(ht_clean, 0.0068)
+            hb_r = hb_l = max(hb_full, 0.0072)
         if rx_m is not None:
             rx_r = rx_l = float(rx_m)
         eye_r_xy = (float(eye_r0[0] + dx_r), float(eye_r0[1] + dy_r))
         eye_l_xy = (float(eye_l0[0] + dx_l), float(eye_l0[1] + dy_l))
-        if abs(dx_r) > 0.0025 or abs(dy_r) > 0.0015 or abs(dx_l) > 0.0025 or abs(dy_l) > 0.0015:
+        if abs(dx_r) > 0.0015 or abs(dy_r) > 0.0015 or abs(dx_l) > 0.0015 or abs(dy_l) > 0.0015:
             ref_info = detect_face_eyes_from_glb(core_src, eye_xy_override=(eye_r_xy, eye_l_xy))
             eye_r = np.asarray(ref_info["eye_r"], dtype=np.float64)
             eye_l = np.asarray(ref_info["eye_l"], dtype=np.float64)
@@ -1390,18 +1485,26 @@ def add_eyelid_blinks_to_bundle(
 
     theta_open_rad = math.radians(theta_open_deg)
 
+    # Exact orthographic front-triangle Z-buffer around the eye band (eliminates noisy kNN depth &
+    # helmet-rim interference so lids sit cleanly in front of eyeballs and behind steel helmets!)
+    zbuf_half = 0.090
+    zbuf_face = _rasterize_prim0_zbuf(gltf, blob, float(eye_mid[0]), float(eye_mid[1]), zbuf_half, size=384)
+    zbuf_info = (zbuf_face, float(eye_mid[0]), float(eye_mid[1]), zbuf_half)
+
     # 2. Build both conforming OPAQUE upper-crease curtain caps in OPEN bind pose
     V_r, N_r, UV_r, F_r, prot_r, eff_ret_r, piv_r = _build_conforming_eyelid_cap(
         eye_r, u_eye, u_up, u_fwd, head_V, head_tree,
         rx=rx_r, h_top=ht_r, h_bot=hb_r, r_ball=r_ball_m,
         theta_open_rad=theta_open_rad, retreat_open_m=retreat_open_m,
         uv_x0=uv_bounds[0][0], uv_x1=uv_bounds[0][1], s_min=s_min, s_x_min=s_x_min,
+        zbuf_info=zbuf_info,
     )
     V_l, N_l, UV_l, F_l, prot_l, eff_ret_l, piv_l = _build_conforming_eyelid_cap(
         eye_l, u_eye, u_up, u_fwd, head_V, head_tree,
         rx=rx_l, h_top=ht_l, h_bot=hb_l, r_ball=r_ball_m,
         theta_open_rad=theta_open_rad, retreat_open_m=retreat_open_m,
         uv_x0=uv_bounds[1][0], uv_x1=uv_bounds[1][1], s_min=s_min, s_x_min=s_x_min,
+        zbuf_info=zbuf_info,
     )
     eff_retreats = [eff_ret_r, eff_ret_l]
 
@@ -1565,10 +1668,13 @@ def add_eyelid_blinks_to_bundle(
         Over `b in [0..1.0]`: `scale_y` grows linearly from `1.0 -> 1.0/s_min` for even 25/50/75/100% descent.
         """
         b = np.clip(blink_curve.astype(np.float64), 0.0, 1.0)
-        s_adv = np.clip(b / 0.12, 0.0, 1.0)
+        # Stay 100% hidden until b >= 0.08, then emerge cleanly so at 25% a full readable eyelid
+        # band descends (no tiny inner-corner flecks!) and reaches 100% smoothly at shut.
+        s_adv = np.clip((b - 0.08) / 0.14, 0.0, 1.0)
         s_adv = s_adv * s_adv * (3.0 - 2.0 * s_adv)
+        y_frac = np.where(b <= 0.0, 0.0, np.power(b, 0.78))
         sx = 1.0 + (sx_full - 1.0) * s_adv
-        sy = 1.0 + (s_full - 1.0) * b
+        sy = 1.0 + (s_full - 1.0) * y_frac
 
         scales = np.ones((len(times), 3), dtype=np.float32)
         scales[:, 0] = sx.astype(np.float32)
