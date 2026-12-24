@@ -398,6 +398,133 @@ def attach_weapon(
                 si = len(anim["samplers"])
                 anim["samplers"].append({"input": in_acc, "interpolation": "LINEAR", "output": out_acc})
                 anim["channels"].append({"sampler": si, "target": {"node": ni, "path": "rotation"}})
+        # Relax any localized inter-finger webbing / knuckle-crease skin tears (> 2.2x stretch)
+        # under the solved grip pose by blending ONLY the stretched edge endpoints' bone weights
+        # with their welded 1-ring neighbors (zero impact on bone pose, weapon, or healthy fingers).
+        prim0 = j["meshes"][0]["primitives"][0]
+        if "JOINTS_0" in prim0["attributes"] and "WEIGHTS_0" in prim0["attributes"] and j.get("skins"):
+            skin0 = j["skins"][0]
+            jnames0 = [j["nodes"][ni].get("name", "") for ni in skin0["joints"]]
+            sfx0 = "_r" if hand_bone.endswith("_r") else "_l"
+            hand_jis0 = {jnames0.index(hand_bone)} if hand_bone in jnames0 else set()
+            for fn0 in ("thumb", "index", "middle", "ring", "pinky"):
+                for k0 in (1, 2, 3):
+                    bn0 = f"{fn0}_0{k0}{sfx0}"
+                    if bn0 in jnames0:
+                        hand_jis0.add(jnames0.index(bn0))
+            v0 = _read_acc(j, bytes(bb), prim0["attributes"]["POSITION"]).astype(np.float64)
+            f0 = _read_acc(j, bytes(bb), prim0["indices"]).reshape(-1, 3).astype(np.int64)
+            j0 = _read_acc(j, bytes(bb), prim0["attributes"]["JOINTS_0"]).copy()
+            w0_raw = _read_acc(j, bytes(bb), prim0["attributes"]["WEIGHTS_0"]).copy()
+            w0_u8 = w0_raw.dtype == np.uint8
+            w0 = (w0_raw.astype(np.float64) / 255.0) if w0_u8 else w0_raw.astype(np.float64)
+            ibms0 = _read_acc(j, bytes(bb), skin0["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4).transpose(0, 2, 1)
+            W_grip = _world_mats(j)
+            Ms0 = np.stack([W_grip[ni] @ ibms0[ji] for ji, ni in enumerate(skin0["joints"])], axis=0)
+
+            h_mask = np.isin(j0[:, 0], list(hand_jis0))
+            h_tris = f0[h_mask[f0].all(axis=1)]
+            if len(h_tris) > 0:
+                q0 = np.round(v0, 4)
+                _, u0_idx, inv0 = np.unique(q0, axis=0, return_index=True, return_inverse=True)
+                ht_w = inv0[h_tris]
+                h_adj0: dict[int, set[int]] = {}
+                for a0, b0, c0 in ht_w.tolist():
+                    h_adj0.setdefault(a0, set()).update((b0, c0))
+                    h_adj0.setdefault(b0, set()).update((a0, c0))
+                    h_adj0.setdefault(c0, set()).update((a0, b0))
+                w_to_orig: dict[int, list[int]] = {}
+                for oi in np.unique(h_tris.reshape(-1)).tolist():
+                    w_to_orig.setdefault(int(inv0[oi]), []).append(oi)
+                ep0 = np.vstack([h_tris[:, [0, 1]], h_tris[:, [1, 2]], h_tris[:, [2, 0]]])
+                bind_l0 = np.linalg.norm(v0[ep0[:, 0]] - v0[ep0[:, 1]], axis=1)
+                valid0 = bind_l0 >= 0.0025
+                ep0, bind_l0 = ep0[valid0], bind_l0[valid0]
+                relaxed_total = 0
+                for _it in range(48):
+                    vp0 = np.zeros_like(v0)
+                    for kk in range(4):
+                        wkk = w0[:, kk : kk + 1]
+                        if not np.any(wkk > 1e-6):
+                            continue
+                        Mkk = Ms0[j0[:, kk]]
+                        vp0 += wkk * (np.einsum("nij,nj->ni", Mkk[:, :3, :3], v0) + Mkk[:, :3, 3])
+                    posed_l0 = np.linalg.norm(vp0[ep0[:, 0]] - vp0[ep0[:, 1]], axis=1)
+                    rat0 = posed_l0 / bind_l0
+                    bad_e = np.where((rat0 > 2.2) & ((posed_l0 >= 0.018) | (rat0 > 3.1)))[0]
+                    if len(bad_e) == 0:
+                        break
+                    bad_ws = set()
+                    bad_pairs: dict[int, set[int]] = {}
+                    for bi in bad_e.tolist():
+                        wa, wb = int(inv0[ep0[bi, 0]]), int(inv0[ep0[bi, 1]])
+                        bad_ws.add(wa)
+                        bad_ws.add(wb)
+                        bad_pairs.setdefault(wa, set()).add(wb)
+                        bad_pairs.setdefault(wb, set()).add(wa)
+                    # Include immediate 1-ring neighbors on later iterations so localized high-stretch
+                    # bridges between touching fingertips converge smoothly across 2 rings.
+                    if _it >= 8:
+                        for wi_b in list(bad_ws):
+                            bad_ws.update(h_adj0.get(wi_b, ()))
+                    relaxed_total = max(relaxed_total, len(bad_ws))
+                    updates = {}
+                    for wi in bad_ws:
+                        nbs = [nb for nb in h_adj0.get(wi, ()) if nb in w_to_orig]
+                        if not nbs:
+                            continue
+                        acc_w: dict[int, float] = {}
+                        oi_rep = w_to_orig[wi][0]
+                        bp = [nb for nb in bad_pairs.get(wi, ()) if nb in w_to_orig]
+                        if bp:
+                            # Pull directly stretched endpoints strongly toward each other + neighbors
+                            for ji_k, wv_k in zip(j0[oi_rep].tolist(), w0[oi_rep].tolist()):
+                                if wv_k > 0:
+                                    acc_w[ji_k] = acc_w.get(ji_k, 0.0) + 0.35 * wv_k
+                            sh_bp = 0.45 / len(bp)
+                            for nb in bp:
+                                onb = w_to_orig[nb][0]
+                                for ji_k, wv_k in zip(j0[onb].tolist(), w0[onb].tolist()):
+                                    if wv_k > 0:
+                                        acc_w[ji_k] = acc_w.get(ji_k, 0.0) + sh_bp * wv_k
+                            sh = 0.20 / len(nbs)
+                        else:
+                            for ji_k, wv_k in zip(j0[oi_rep].tolist(), w0[oi_rep].tolist()):
+                                if wv_k > 0:
+                                    acc_w[ji_k] = acc_w.get(ji_k, 0.0) + 0.45 * wv_k
+                            sh = 0.55 / len(nbs)
+                        for nb in nbs:
+                            onb = w_to_orig[nb][0]
+                            for ji_k, wv_k in zip(j0[onb].tolist(), w0[onb].tolist()):
+                                if wv_k > 0:
+                                    acc_w[ji_k] = acc_w.get(ji_k, 0.0) + sh * wv_k
+                        top4 = sorted(acc_w.items(), key=lambda kv: -kv[1])[:4]
+                        while len(top4) < 4:
+                            top4.append((0, 0.0))
+                        tot4 = sum(w for _, w in top4) or 1.0
+                        updates[wi] = ([ji for ji, _ in top4], [w / tot4 for _, w in top4])
+                    for wi, (jn_u, wn_u) in updates.items():
+                        for oi in w_to_orig[wi]:
+                            j0[oi] = jn_u
+                            w0[oi] = wn_u
+                if relaxed_total > 0:
+                    j_acc = j["accessors"][prim0["attributes"]["JOINTS_0"]]
+                    j_bv = j["bufferViews"][j_acc["bufferView"]]
+                    j_off = j_bv.get("byteOffset", 0) + j_acc.get("byteOffset", 0)
+                    raw_j0 = np.ascontiguousarray(j0).tobytes()
+                    bb[j_off : j_off + len(raw_j0)] = raw_j0
+                    w_acc = j["accessors"][prim0["attributes"]["WEIGHTS_0"]]
+                    w_bv = j["bufferViews"][w_acc["bufferView"]]
+                    w_off = w_bv.get("byteOffset", 0) + w_acc.get("byteOffset", 0)
+                    if w0_u8:
+                        w_out = np.clip(np.round(w0 * 255.0), 0, 255).astype(np.uint8)
+                        w_out[:, 0] = np.clip(w_out[:, 0].astype(np.int32) + (255 - w_out.sum(axis=1)), 0, 255).astype(np.uint8)
+                    else:
+                        w_out = w0.astype(np.float32)
+                    raw_w0 = np.ascontiguousarray(w_out).tobytes()
+                    bb[w_off : w_off + len(raw_w0)] = raw_w0
+                    print(f"Relaxed {relaxed_total} stretched hand webbing vertices ({hand_bone})")
+
         print(
             f"Applied studio motion grip ({hand_bone}, scale={s_wpn}, score={fit.get('score')}, "
             f"surfaceFit={fit.get('surfaceFit')}) to {applied} finger bones across rest + {len(j.get('animations', []))} clips"

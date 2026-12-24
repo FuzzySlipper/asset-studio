@@ -530,9 +530,15 @@ def _separate_fused_armpits(
         x_nudge = (+0.005 * sgn) if is_arm else (-0.004 * sgn)
         if is_arm:
             x_med = float(np.median(pts_l[:, 0] * sgn))
+            moved_w = set()
             for bv in bverts:
+                wb = int(inv[bv])
+                if wb in moved_w:
+                    continue
                 if v_a[bv, 0] * sgn < x_med and v_a[bv, 1] < y_top:
-                    v_a[bv, 0] = sgn * (0.35 * (v_a[bv, 0] * sgn) + 0.65 * (x_med + 0.004))
+                    new_x = sgn * (0.35 * (v_a[bv, 0] * sgn) + 0.65 * (x_med + 0.004))
+                    v_a[inv == wb, 0] = new_x
+                    moved_w.add(wb)
             c_pos = v_a[bverts].mean(axis=0).copy()
         c_pos[0] += x_nudge
         nrm_x = -sgn if is_arm else sgn

@@ -1743,7 +1743,30 @@ def check_mesh_hands(
             if len(uniq_j) == 1 and next(iter(uniq_j)) in hand_jis:
                 is_weapon = True
         if is_weapon:
+            # Densify long low-poly weapon triangles (e.g. 60-vert octagonal wooden axe hafts
+            # that have vertices only at the butt and socket) so the grip-zone surface inside
+            # the hand is sampled uniformly at <= 1.5 cm spacing!
+            v0, v1, v2 = vp[fp[:, 0]], vp[fp[:, 1]], vp[fp[:, 2]]
+            e_max = np.maximum.reduce([
+                np.linalg.norm(v1 - v0, axis=1),
+                np.linalg.norm(v2 - v1, axis=1),
+                np.linalg.norm(v0 - v2, axis=1),
+            ])
             wpn_v_parts.append(vp)
+            long_idx = np.where(e_max > 0.025)[0]
+            if len(long_idx) > 0:
+                sampled_pts = []
+                for ti in long_idx:
+                    n_sub = int(min(32, max(2, math.ceil(float(e_max[ti]) / 0.015))))
+                    a_, b_, c_ = v0[ti], v1[ti], v2[ti]
+                    for ii in range(n_sub + 1):
+                        for jj in range(n_sub + 1 - ii):
+                            u_ = ii / n_sub
+                            v_ = jj / n_sub
+                            w_ = 1.0 - u_ - v_
+                            sampled_pts.append(w_ * a_ + u_ * b_ + v_ * c_)
+                if sampled_pts:
+                    wpn_v_parts.append(np.asarray(sampled_pts, dtype=np.float64))
             continue
         v_parts.append(vp)
         f_parts.append(fp + v_off)
@@ -1823,20 +1846,28 @@ def check_mesh_hands(
         min_finger_wrap_span_deg = None
         blade_forward_z = None
         if wpn_V is not None:
-            d_w = np.linalg.norm(wpn_V - wp[None, :], axis=1)
-            near_w = wpn_V[d_w < 0.26]
-            if len(near_w) >= 20:
+            # Uniformly voxel-downsample the weapon mesh (1.5 cm grid) before grip/axis SVD so
+            # high-poly axe/warhammer heads (e.g. 5k-vert blade vs 60-vert wooden haft) never
+            # outweigh the haft and tilt the grip centerline off the handle!
+            wpn_vq = np.unique(np.round(wpn_V / 0.015), axis=0) * 0.015
+            if len(wpn_vq) < 12:
+                wpn_vq = wpn_V
+            d_w = np.linalg.norm(wpn_vq - wp[None, :], axis=1)
+            near_w = wpn_vq[d_w < 0.26]
+            if len(near_w) < 8:
+                near_w = wpn_V[np.linalg.norm(wpn_V - wp[None, :], axis=1) < 0.26]
+            if len(near_w) >= 8:
                 hand_pts = Vw[np.linalg.norm(Vw - wp[None, :], axis=1) < 0.24]
                 h_ctr = hand_pts.mean(axis=0) if len(hand_pts) else wp
                 dw_h = np.linalg.norm(near_w - h_ctr[None, :], axis=1)
-                grip_pts = near_w[dw_h <= float(np.percentile(dw_h, 30))]
+                grip_pts = near_w[dw_h <= float(np.percentile(dw_h, 35))]
                 g_ctr = grip_pts.mean(axis=0)
-                # Use the full weapon's principal axis (blade-to-pommel) so wide crossguards on
-                # broadswords/longswords cannot hijack the local SVD toward the quillon axis!
-                _, _, vt_w = np.linalg.svd(wpn_V - wpn_V.mean(axis=0, keepdims=True), full_matrices=False)
+                # Use the spatially-uniform full weapon's principal axis (blade-to-pommel) so
+                # neither wide broadsword crossguards nor high-poly axe heads skew the shaft axis!
+                _, _, vt_w = np.linalg.svd(wpn_vq - wpn_vq.mean(axis=0, keepdims=True), full_matrices=False)
                 g_axis = vt_w[0] / max(float(np.linalg.norm(vt_w[0])), 1e-8)
                 # Orient g_axis from grip toward the furthest blade/head tip
-                proj_w = (wpn_V - g_ctr[None, :]) @ g_axis
+                proj_w = (wpn_vq - g_ctr[None, :]) @ g_axis
                 if abs(float(proj_w.min())) > abs(float(proj_w.max())):
                     g_axis = -g_axis
                 ref = np.array([1.0, 0.0, 0.0]) if abs(g_axis[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
@@ -1867,8 +1898,8 @@ def check_mesh_hands(
                         for fn in f_names_g
                     ]
                     palm_curl_c = np.mean(f_ctrs_g, axis=0)
-                    d_pc = np.linalg.norm(wpn_V - palm_curl_c[None, :], axis=1)
-                    w_near_c = wpn_V[d_pc <= float(np.percentile(d_pc, 15))]
+                    d_pc = np.linalg.norm(wpn_vq - palm_curl_c[None, :], axis=1)
+                    w_near_c = wpn_vq[d_pc <= float(np.percentile(d_pc, 15))]
                     hc_ref = np.median(w_near_c, axis=0)
                     curl_ds, wrap_spans = [], []
                     for fn in f_names_g:
@@ -2236,46 +2267,107 @@ def fit_and_skin_parahuman_fingers(
         hand_owned_w[inv[is_side_v]] = True
 
         digs, sub_v_ids, dgeo_sub, _ = find_topological_digits(
-            Vw, Fw, hp, u_fore, hand_radius_m=0.34, min_prominence_m=0.018
+            Vw, Fw, hp, u_fore, hand_radius_m=0.34, min_prominence_m=0.015
         )
-        if len(digs) < 5:
-            summary[side] = {"skinned": False, "digits": len(digs)}
-            continue
-        digs = digs[:5]
-
-        medial_scores = [sgn * float(d["tip_world"][0]) for d in digs]
-        th_i = max(range(5), key=lambda i: medial_scores[i])
-        four_idx = [i for i in range(5) if i != th_i]
-
-        four_tips = np.stack([digs[i]["tip_world"] for i in four_idx], axis=0)
-        u_hand = four_tips.mean(axis=0) - hp
-        u_hand /= max(float(np.linalg.norm(u_hand)), 1e-6)
-        c4 = four_tips - four_tips.mean(axis=0, keepdims=True)
-        c4_perp = c4 - np.outer(c4 @ u_hand, u_hand)
-        _, _, vt = np.linalg.svd(c4_perp, full_matrices=False)
-        u_rad = vt[0]
-        if u_rad[2] < 0.0:
-            u_rad = -u_rad
-        four_idx.sort(key=lambda i: -float(np.dot(digs[i]["tip_world"], u_rad)))
-        labeled = {
-            "thumb": digs[th_i],
-            "index": digs[four_idx[0]],
-            "middle": digs[four_idx[1]],
-            "ring": digs[four_idx[2]],
-            "pinky": digs[four_idx[3]],
-        }
-
         hw_pts = Vw[hand_owned_w]
         joint_world_pos: Dict[str, np.ndarray] = {}
         digit_meta: Dict[str, dict] = {}
+        if len(digs) < 2:
+            summary[side] = {"skinned": False, "digits": len(digs)}
+            continue
+        if len(digs) >= 5:
+            digs = digs[:5]
+
+            medial_scores = [sgn * float(d["tip_world"][0]) for d in digs]
+            th_i = max(range(5), key=lambda i: medial_scores[i])
+            four_idx = [i for i in range(5) if i != th_i]
+
+            four_tips = np.stack([digs[i]["tip_world"] for i in four_idx], axis=0)
+            u_hand = four_tips.mean(axis=0) - hp
+            u_hand /= max(float(np.linalg.norm(u_hand)), 1e-6)
+            c4 = four_tips - four_tips.mean(axis=0, keepdims=True)
+            c4_perp = c4 - np.outer(c4 @ u_hand, u_hand)
+            _, _, vt = np.linalg.svd(c4_perp, full_matrices=False)
+            u_rad = vt[0]
+            if u_rad[2] < 0.0:
+                u_rad = -u_rad
+            four_idx.sort(key=lambda i: -float(np.dot(digs[i]["tip_world"], u_rad)))
+            labeled = {
+                "thumb": digs[th_i],
+                "index": digs[four_idx[0]],
+                "middle": digs[four_idx[1]],
+                "ring": digs[four_idx[2]],
+                "pinky": digs[four_idx[3]],
+            }
+        else:
+            # Clean 5-finger hand whose gently curled fingers sit close together so 0D
+            # persistence merges 2..4 fingers into 1..3 peaks (e.g. npc-470): keep the real
+            # topological thumb and partition the distal non-thumb finger fan along its
+            # radial spread axis (+Z index -> -Z pinky) into 4 anatomical finger bands!
+            medial_scores = [sgn * float(d["tip_world"][0]) for d in digs]
+            th_i = max(range(len(digs)), key=lambda i: medial_scores[i])
+            th_d = digs[th_i]
+            th_sv = set(sub_v_ids[np.asarray(th_d["sub_verts"], dtype=np.int32)].tolist())
+            hw_ids_all = np.where(hand_owned_w)[0]
+            non_th_mask = np.array([int(wi) not in th_sv for wi in hw_ids_all], dtype=bool)
+            non_th_ids = hw_ids_all[non_th_mask]
+            non_th_pts = Vw[non_th_ids]
+            al_nt = (non_th_pts - hp[None, :]) @ u_fore
+            dist_mask = al_nt > max(0.095, float(np.percentile(al_nt, 55)))
+            f_ids = non_th_ids[dist_mask]
+            f_pts = Vw[f_ids]
+            u_hand = f_pts.mean(axis=0) - hp
+            u_hand /= max(float(np.linalg.norm(u_hand)), 1e-6)
+            cf = f_pts - f_pts.mean(axis=0, keepdims=True)
+            cf_perp = cf - np.outer(cf @ u_hand, u_hand)
+            _, _, vt = np.linalg.svd(cf_perp, full_matrices=False)
+            u_rad = vt[0]
+            if u_rad[2] < 0.0:
+                u_rad = -u_rad
+            rad_vals = f_pts @ u_rad
+            r_lo, r_hi = float(np.percentile(rad_vals, 3)), float(np.percentile(rad_vals, 97))
+            r_span = max(r_hi - r_lo, 0.04)
+            # 4 anatomical radial bands from index (+u_rad) to pinky (-u_rad)
+            band_defs = [
+                ("index", 0.72, 1.05),
+                ("middle", 0.46, 0.72),
+                ("ring", 0.22, 0.46),
+                ("pinky", -0.05, 0.22),
+            ]
+            labeled = {"thumb": th_d}
+            al_f = (f_pts - hp[None, :]) @ u_hand
+            for fn_b, t0, t1 in band_defs:
+                in_b = (rad_vals >= r_lo + t0 * r_span) & (rad_vals <= r_lo + t1 * r_span)
+                b_idx = np.where(in_b)[0]
+                if len(b_idx) < 3:
+                    mid_r = r_lo + 0.5 * (t0 + t1) * r_span
+                    b_idx = np.argsort(np.abs(rad_vals - mid_r))[:12]
+                b_pts = f_pts[b_idx]
+                b_al = al_f[b_idx]
+                top_k = b_pts[np.argsort(-b_al)[: max(3, min(6, len(b_pts)))]]
+                tip_b = top_k.mean(axis=0)
+                labeled[fn_b] = {
+                    "tip_world": tip_b,
+                    "sub_verts": np.array([], dtype=np.int32),
+                    "band_wids": f_ids[b_idx],
+                }
+
         for fn, d in labeled.items():
-            sv = sub_v_ids[np.asarray(d["sub_verts"], dtype=np.int32)]
-            dg = dgeo_sub[np.asarray(d["sub_verts"], dtype=np.int32)]
-            pts = Vw[sv]
-            tip_pt = d["tip_world"].copy()
-            dg_min = float(dg.min())
-            base_pts = pts[dg <= dg_min + 0.016]
-            base_c = base_pts.mean(axis=0) if len(base_pts) >= 2 else pts[np.argmin(dg)]
+            if len(d.get("sub_verts", ())) > 0:
+                sv = sub_v_ids[np.asarray(d["sub_verts"], dtype=np.int32)]
+                dg = dgeo_sub[np.asarray(d["sub_verts"], dtype=np.int32)]
+                pts = Vw[sv]
+                tip_pt = d["tip_world"].copy()
+                dg_min = float(dg.min())
+                base_pts = pts[dg <= dg_min + 0.016]
+                base_c = base_pts.mean(axis=0) if len(base_pts) >= 2 else pts[np.argmin(dg)]
+            else:
+                sv = np.asarray(d.get("band_wids", []), dtype=np.int32)
+                pts = Vw[sv] if len(sv) else hw_pts
+                tip_pt = d["tip_world"].copy()
+                al_p = (pts - hp[None, :]) @ u_hand
+                base_pts = pts[al_p <= float(np.percentile(al_p, 25))]
+                base_c = base_pts.mean(axis=0) if len(base_pts) >= 2 else (tip_pt - min_four_len[fn] * u_hand)
             dir_f = tip_pt - base_c
             seg_len = float(np.linalg.norm(dir_f))
             dir_f = (dir_f / seg_len) if seg_len >= 0.02 else u_hand.copy()
@@ -2322,7 +2414,7 @@ def fit_and_skin_parahuman_fingers(
             joint_world_pos[f"{fn}_02{sfx}"] = p02
             joint_world_pos[f"{fn}_03{sfx}"] = p03
             digit_meta[fn] = {
-                "sv": set(sv.tolist()),
+                "sv": set(sv.tolist()) if len(d.get("sub_verts", ())) > 0 else set(),
                 "p01": p01,
                 "p02": p02,
                 "p03": p03,
@@ -2385,6 +2477,51 @@ def fit_and_skin_parahuman_fingers(
                 continue
             best_dist_d[wi_seed] = 0.0
             heapq.heappush(pq_d, (0.0, wi_seed, fn_seed))
+        # Also seed thumb + all 4 fingers' phalanx cores when strictly nearest to that digit's
+        # fitted bone axis (covers both persistence-detected 5-digit hands and donor-aligned
+        # fallback hands where sv is empty!).
+        hand_w_arr = np.where(hand_owned_w)[0]
+        all_digit_items = list(digit_meta.items())
+        for fn_p, dm_p in all_digit_items:
+            p01_p = dm_p["p01"]
+            dir_p = dm_p["dir"]
+            s1_p, s2_p, ln_p = dm_p["s1"], dm_p["s2"], dm_p["len"]
+            seg_specs = [
+                (-0.002, s1_p + 0.002, 0.5 * (dm_p["p01"] + dm_p["p02"])),
+                (s1_p - 0.002, s2_p + 0.004, 0.5 * (dm_p["p02"] + dm_p["p03"])),
+            ]
+            if not dm_p["sv"]:
+                seg_specs.append((s2_p - 0.002, ln_p + 0.012, 0.5 * (dm_p["p03"] + dm_p["tip"])))
+            for s_lo, s_hi, seg_mid in seg_specs:
+                cands_p = []
+                for wi_c in hand_w_arr.tolist():
+                    rel_c = Vw[wi_c] - p01_p
+                    s_c = float(np.dot(rel_c, dir_p))
+                    if not (s_lo <= s_c <= s_hi):
+                        continue
+                    lat_c = float(np.linalg.norm(rel_c - s_c * dir_p))
+                    if lat_c > (0.022 if fn_p == "thumb" else 0.016):
+                        continue
+                    closer_other = False
+                    for fn_o, dm_o in all_digit_items:
+                        if fn_o == fn_p:
+                            continue
+                        rel_o = Vw[wi_c] - dm_o["p01"]
+                        s_o = float(np.dot(rel_o, dm_o["dir"]))
+                        if -0.010 <= s_o <= dm_o["len"] + 0.012:
+                            lat_o = float(np.linalg.norm(rel_o - s_o * dm_o["dir"]))
+                            if lat_o < lat_c:
+                                closer_other = True
+                                break
+                    if not closer_other:
+                        cands_p.append((float(np.linalg.norm(Vw[wi_c] - seg_mid)), wi_c))
+                cands_p.sort(key=lambda kv: kv[0])
+                for _, wi_s in cands_p[:8]:
+                    best_dist_d[wi_s] = 0.0
+                    prox_digit[wi_s] = fn_p
+                    if fn_p != "thumb" or not dm_p["sv"]:
+                        heapq.heappush(pq_d, (0.0, wi_s, fn_p))
+        max_dijk = 0.14 if not v_to_digit else 0.065
         while pq_d:
             dd, cur_w, cur_fn = heapq.heappop(pq_d)
             if dd > best_dist_d.get(cur_w, 1e9) + 1e-9:
@@ -2394,10 +2531,10 @@ def fit_and_skin_parahuman_fingers(
                 if nb in v_to_digit:
                     continue
                 s_nb = float(np.dot(Vw[nb] - dm_c["p01"], dm_c["dir"]))
-                if s_nb < -0.010:
+                if s_nb < -0.014:
                     continue
                 nd = dd + float(np.linalg.norm(Vw[nb] - Vw[cur_w]))
-                if nd < 0.055 and nd < best_dist_d.get(nb, 1e9):
+                if nd < max_dijk and nd < best_dist_d.get(nb, 1e9):
                     best_dist_d[nb] = nd
                     prox_digit[nb] = cur_fn
                     heapq.heappush(pq_d, (nd, nb, cur_fn))
@@ -2408,15 +2545,16 @@ def fit_and_skin_parahuman_fingers(
             pt = Vw[wi]
             fn = prox_digit.get(wi)
             if fn is None:
-                best_fn, best_d = None, 0.018
-                for cand_fn, dm in four_items:
+                is_distal = float(np.dot(pt - hp, u_fore)) > 0.065
+                best_fn, best_d = None, (0.08 if is_distal else 0.022)
+                for cand_fn, dm in all_digit_items:
                     rel = pt - dm["p01"]
                     s = float(np.dot(rel, dm["dir"]))
-                    if -0.008 <= s <= dm["len"] + 0.008:
-                        lat = float(np.linalg.norm(rel - s * dm["dir"]))
-                        if lat < best_d:
-                            best_d = lat
-                            best_fn = cand_fn
+                    s_clamp = float(np.clip(s, 0.0, dm["len"]))
+                    d_seg = float(np.linalg.norm(rel - s_clamp * dm["dir"]))
+                    if (is_distal or (-0.010 <= s <= dm["len"] + 0.012)) and d_seg < best_d:
+                        best_d = d_seg
+                        best_fn = cand_fn
                 fn = best_fn
 
             if fn is None:
@@ -2428,8 +2566,8 @@ def fit_and_skin_parahuman_fingers(
             dm = digit_meta[fn]
             s = float(np.dot(pt - dm["p01"], dm["dir"]))
             s1, s2 = dm["s1"], dm["s2"]
-            h = 0.008
-            u1 = _sm(-0.010, 0.010, s)
+            h = 0.010
+            u1 = _sm(-0.016, 0.016, s)
             u2 = _sm(s1 - h, s1 + h, s)
             u3 = _sm(s2 - h, s2 + h, s)
             wh = 1.0 - u1
@@ -2445,7 +2583,9 @@ def fit_and_skin_parahuman_fingers(
             w_new_w[wi] = [w / tot for _, w in pairs]
             counts[jnames[pairs[0][0]]] += 1
 
-        # Smooth inter-digit webbing borders (plus 1-ring neighbors) while pinning core phalanx vertices
+        # Smooth inter-digit webbing borders (1-ring) AND any sharp knuckle step (hand_r <-> f_01
+        # where hand weight jumps > 0.30 across a single edge) while keeping bone_core_pins +
+        # distal fingertip cores intact so curl enclosure stays >= 300 deg and edges stay <= 2.5x!
         cross_digit_border = set()
         for wi, nbs in h_adj.items():
             d_wi = prox_digit.get(wi)
@@ -2457,9 +2597,18 @@ def fit_and_skin_parahuman_fingers(
         cross_1ring = set(cross_digit_border)
         for wi in cross_digit_border:
             cross_1ring.update(h_adj.get(wi, ()))
-        # Always pin the 3 interior vertices closest to each phalanx midpoint so NO finger bone
-        # can ever lose all its leading vertices during webbing smoothing (guarantees `surfaceFit=true`),
-        # while NEVER pinning inter-digit webbing border vertices (`cross_1ring`) when interior vertices exist!
+        knuckle_step = set()
+        for wi, nbs in h_adj.items():
+            if wi not in w_new_j:
+                continue
+            wh_wi = sum(wv for ji, wv in zip(w_new_j[wi], w_new_w[wi]) if ji == hand_ji)
+            for nb in nbs:
+                if nb not in w_new_j:
+                    continue
+                wh_nb = sum(wv for ji, wv in zip(w_new_j[nb], w_new_w[nb]) if ji == hand_ji)
+                if abs(wh_wi - wh_nb) > 0.30:
+                    knuckle_step.add(wi)
+                    break
         bone_core_pins = set()
         for fn_c, dm_c in digit_meta.items():
             mids_c = [
@@ -2471,13 +2620,14 @@ def fit_and_skin_parahuman_fingers(
                 ji_c = jnames.index(f"{fn_c}_0{k_c}{sfx}")
                 cands_c = [wi for wi in w_new_j if w_new_j[wi][0] == ji_c]
                 if cands_c:
-                    interior_c = [wi for wi in cands_c if wi not in cross_1ring]
+                    interior_c = [wi for wi in cands_c if wi not in cross_1ring and wi not in knuckle_step]
                     pool_c = interior_c if len(interior_c) >= 3 else cands_c
                     pool_c.sort(key=lambda wi: float(np.linalg.norm(Vw[wi] - mp_c)))
                     bone_core_pins.update(pool_c[:3])
+        smooth_set = cross_1ring | knuckle_step
         pinned_w = bone_core_pins | {
             wi for wi in w_new_j
-            if wi not in cross_1ring and w_new_j[wi][0] != hand_ji and w_new_w[wi][0] >= 0.75
+            if wi not in smooth_set and w_new_j[wi][0] != hand_ji and w_new_w[wi][0] >= 0.75
         }
         for _ in range(5):
             nxt_j, nxt_w = {}, {}
