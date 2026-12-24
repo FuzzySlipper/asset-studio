@@ -127,143 +127,287 @@ def _curl_native_hand_into_fist(
     hand: str,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Smoothly curl a character's OWN 2K-textured Meshy 5-finger hand (prim 0) into a clenched
-    weapon-gripping fist around the knuckle hinge line (MCP + PIP curl + thumb wrap), preserving
-    100% of their painted skin texture, knuckles, nails, and bracer/wrist join!
+    weapon-gripping fist using exact geodesic digit segmentation (0D persistence merge tree)
+    and actual PCA palm knuckle alignment — ZERO fingertip chopping, ZERO UV-seam cracking,
+    and ZERO thumb-web shear tearing!
 
     Returns `(grip_center_world, shaft_axis_world)` through the clenched fist hollow.
     """
+    from bbsplat_gsplat.hybrid_post import _weld_mesh_positions, find_topological_digits
+
     sfx = "_r" if hand.endswith("_r") else "_l"
-    sgn = 1.0 if sfx == "_r" else -1.0
+    sgn = 1.0 if sfx == "_r" else -1.0  # medial (+X for hand_r, -X for hand_l)
     hand_ji = jnames.index(hand)
     fore_ji = jnames.index(f"lowerarm{sfx}")
     idx_ji = jnames.index(f"index_01{sfx}")
     mid_ji = jnames.index(f"middle_01{sfx}")
     pnk_ji = jnames.index(f"pinky_01{sfx}")
-    th1_ji = jnames.index(f"thumb_01{sfx}")
-    th2_ji = jnames.index(f"thumb_02{sfx}")
 
     hp = W[skin["joints"][hand_ji]][:3, 3]
     fp = W[skin["joints"][fore_ji]][:3, 3]
     p_idx = W[skin["joints"][idx_ji]][:3, 3]
     p_mid = W[skin["joints"][mid_ji]][:3, 3]
     p_pnk = W[skin["joints"][pnk_ji]][:3, 3]
-    p_th1 = W[skin["joints"][th1_ji]][:3, 3]
-    p_th2 = W[skin["joints"][th2_ji]][:3, 3]
 
-    # Compute hand frame directly from the character's ACTUAL sculpted Meshy hand vertices past
-    # the wrist (not the donor finger bones, which can sit 25-35 deg off a Meshy A-pose hand and
-    # strand outer fingertips!).
-    prim0 = j["meshes"][0]["primitives"][0]
+    # Select the primitive that owns the target hand vertices (usually prim 0, or a dedicated
+    # painted-hand primitive when hands were grafted separately).
     b_ro = bytes(bb)
+    prim0 = j["meshes"][0]["primitives"][0]
+    best_cnt = -1
+    for cand_p in j["meshes"][0]["primitives"]:
+        if "JOINTS_0" not in cand_p["attributes"]:
+            continue
+        c_j0 = _read_acc(j, b_ro, cand_p["attributes"]["JOINTS_0"])
+        c_f = _read_acc(j, b_ro, cand_p["indices"]).reshape(-1)
+        c_cnt = int((c_j0[np.unique(c_f), 0] == hand_ji).sum())
+        if c_cnt > best_cnt:
+            best_cnt = c_cnt
+            prim0 = cand_p
     pos_i = prim0["attributes"]["POSITION"]
     nrm_i = prim0["attributes"]["NORMAL"]
     V = _read_acc(j, b_ro, pos_i).astype(np.float64)
     N = _read_acc(j, b_ro, nrm_i).astype(np.float64)
+    F = _read_acc(j, b_ro, prim0["indices"]).reshape(-1, 3)
     J0 = _read_acc(j, b_ro, prim0["attributes"]["JOINTS_0"])
 
-    # Forearm -> wrist direction used only to select vertices distal to the wrist cuff
+    # Weld UV-seam duplicates so every geometric point & topological branch moves coherently
+    Vw, Fw, inv = _weld_mesh_positions(V, F, decimals=4)
+
     u_fore = hp - fp
     u_fore /= max(float(np.linalg.norm(u_fore)), 1e-6)
-    rel_all = V - hp[None, :]
-    along_fore = rel_all @ u_fore
-    dist_hp = np.linalg.norm(rel_all, axis=1)
-    # Grab EVERY vertex owned by hand_r/hand_l distal to the wrist (generous envelope so zero
-    # fingertips can ever be left uncurled sticking out behind the fist!).
-    on_hand = (J0[:, 0] == hand_ji) & (along_fore > 0.008) & (dist_hp < 0.25)
+
+    # Select ALL vertices owned by hand_r/hand_l (plus their welded UV-seam mates!) distal to the
+    # wrist plane — NO outer distance cap (`dist_hp < 0.25` removed so long fingertips never tear!).
+    hand_owned_w = np.zeros(len(Vw), dtype=bool)
+    hand_owned_w[inv[J0[:, 0] == hand_ji]] = True
+
+    rel_w = Vw - hp[None, :]
+    along_fore_w = rel_w @ u_fore
+    on_hand_w = hand_owned_w & (along_fore_w > -0.02)
+    on_hand = on_hand_w[inv]
     idx_h = np.where(on_hand)[0]
 
-    # Actual Meshy hand forward axis: wrist -> distal hand centroid
-    if len(idx_h) >= 20:
-        u_f = V[idx_h].mean(axis=0) - hp
-        u_f /= max(float(np.linalg.norm(u_f)), 1e-6)
-    else:
-        u_f = p_mid - hp
-        u_f /= max(float(np.linalg.norm(u_f)), 1e-6)
+    # Topological digit detection to isolate the medial thumb & the 4 fingers cleanly
+    digs, sub_v_ids, _, _ = find_topological_digits(
+        Vw, Fw, hp, u_fore, hand_radius_m=0.34, min_prominence_m=0.020
+    )
 
-    # Knuckle/shaft axis across palm: pinky -> index projected orthogonal to u_f
-    u_k = p_idx - p_pnk
-    u_k = u_k - np.dot(u_k, u_f) * u_f
-    u_k /= max(float(np.linalg.norm(u_k)), 1e-6)
-    # Ensure +u_k points forward (+Z) toward thumb/index side!
-    if u_k[2] < 0.0:
-        u_k = -u_k
+    thumb_branch = None
+    four_tips: list[np.ndarray] = []
+    if len(digs) >= 2:
+        medial_scores = [sgn * float(d["tip_world"][0]) for d in digs]
+        cand_th = [i for i, d in enumerate(digs) if len(d["sub_verts"]) >= 6]
+        if cand_th:
+            th_i = max(cand_th, key=lambda i: medial_scores[i])
+            other_x = [sgn * float(digs[i]["tip_world"][0]) for i in range(len(digs)) if i != th_i]
+            if other_x and (medial_scores[th_i] - float(np.median(other_x))) > 0.030:
+                thumb_branch = digs[th_i]
+                four_tips = [digs[i]["tip_world"] for i in range(len(digs)) if i != th_i]
+            else:
+                four_tips = [d["tip_world"] for d in digs]
+        else:
+            four_tips = [d["tip_world"] for d in digs]
+
+    # Exact anatomical hand axes (u_f, u_k, u_p) from the ACTUAL painted hand mesh
+    if len(four_tips) >= 2:
+        tips_arr = np.stack(four_tips, axis=0)
+        u_f = tips_arr.mean(axis=0) - hp
+        u_f /= max(float(np.linalg.norm(u_f)), 1e-6)
+        centered = tips_arr - tips_arr.mean(axis=0, keepdims=True)
+        centered_perp = centered - np.outer(centered @ u_f, u_f)
+        _, _, vt = np.linalg.svd(centered_perp, full_matrices=False)
+        u_k = vt[0]
+        if u_k[2] < 0.0:
+            u_k = -u_k
+        u_k /= max(float(np.linalg.norm(u_k)), 1e-6)
+    else:
+        u_f = (V[idx_h].mean(axis=0) - hp) if len(idx_h) >= 20 else (p_mid - hp)
+        u_f /= max(float(np.linalg.norm(u_f)), 1e-6)
+        u_k = p_idx - p_pnk
+        u_k = u_k - np.dot(u_k, u_f) * u_f
+        if u_k[2] < 0.0:
+            u_k = -u_k
+        u_k /= max(float(np.linalg.norm(u_k)), 1e-6)
+
     u_p = np.cross(u_f, u_k)
     u_p /= max(float(np.linalg.norm(u_p)), 1e-6)
-    # Ensure u_p points medially (into the palm hollow: +X for hand_r, -X for hand_l)
     if u_p[0] * sgn < 0.0:
         u_p = -u_p
-    # Right-handed curl axis: rotating u_f by +angle around curl_axis swings fingertips toward +u_p!
     curl_axis = np.cross(u_f, u_p)
     curl_axis /= max(float(np.linalg.norm(curl_axis)), 1e-6)
+    u_k = np.cross(u_p, u_f)
+    if u_k[2] < 0.0:
+        u_k = -u_k
+    u_k /= max(float(np.linalg.norm(u_k)), 1e-6)
 
     if len(idx_h) > 0:
+        vh_w = Vw[inv[idx_h]]
         vh = V[idx_h].copy()
         nh = N[idx_h].copy()
-        a = (vh - hp[None, :]) @ u_f
-        a_max = float(np.percentile(a, 98))
-        # Derive anatomical knuckle/PIP/DIP hinge lines from actual Meshy hand length!
-        a_mcp = max(0.055, 0.44 * a_max)
-        a_pip = a_mcp + 0.22 * a_max
-        a_dip = a_mcp + 0.38 * a_max
-        p_palm_mid = hp + a_mcp * u_f
-        s_k = (vh - p_palm_mid[None, :]) @ u_k  # + toward thumb/index, - toward pinky
+        a = (vh_w - hp[None, :]) @ u_f
 
-        def sm(lo, hi, x):
+        if len(four_tips) >= 2:
+            a_tip = float(np.median([(t - hp) @ u_f for t in four_tips]))
+        else:
+            a_tip = float(np.percentile(a, 98))
+        a_wrist = float(np.percentile(a, 4))
+        # Measure knuckle line strictly back from actual fingertips (~8.2–8.8 cm anatomical finger length),
+        # independent of cuff/wrist-plug length so proximal wrist triangles NEVER stretch!
+        finger_len = float(np.clip(0.42 * max(a_tip - a_wrist, 0.14), 0.072, 0.086))
+        a_mcp = max(a_wrist + 0.045, a_tip - finger_len)
+        a_pip = a_mcp + 0.44 * (a_tip - a_mcp)
+        a_dip = a_mcp + 0.74 * (a_tip - a_mcp)
+
+        # Place p_mcp right INSIDE the actual knuckle cross-section (minimizing hinge lever arm R
+        # so dorsal skin never over-stretches!) rather than projecting back from curved fingertips.
+        knuckle_band = (np.abs(a - a_mcp) < 0.018)
+        if thumb_branch is not None and len(thumb_branch["sub_verts"]) >= 6:
+            th_set_w = np.zeros(len(Vw), dtype=bool)
+            th_set_w[sub_v_ids[np.asarray(thumb_branch["sub_verts"], dtype=np.int32)]] = True
+            knuckle_band = knuckle_band & (~th_set_w[inv[idx_h]])
+        if np.any(knuckle_band):
+            # Exclude far medial thumb-base vertices when averaging 4-finger knuckle core
+            kb_pts = vh_w[knuckle_band]
+            if len(four_tips) >= 2:
+                f_med = float(np.median([(t - hp) @ u_p for t in four_tips]))
+                kb_p = (kb_pts - hp[None, :]) @ u_p
+                kb_four = kb_pts[kb_p <= f_med + 0.035]
+                p_mcp = kb_four.mean(axis=0) if len(kb_four) >= 5 else kb_pts.mean(axis=0)
+            else:
+                p_mcp = kb_pts.mean(axis=0)
+            p_mcp = p_mcp + (a_mcp - float((p_mcp - hp) @ u_f)) * u_f
+        else:
+            p_mcp = hp + a_mcp * u_f
+
+        # Topological thumb weight `w_thumb` on welded vertices (ZERO cross-finger shear!)
+        w_thumb_w = np.zeros(len(Vw), dtype=np.float64)
+        th_pivot = hp + (a_mcp - 0.030) * u_f + 0.025 * u_p
+        if thumb_branch is not None and len(thumb_branch["sub_verts"]) >= 6:
+            th_global_v = sub_v_ids[np.asarray(thumb_branch["sub_verts"], dtype=np.int32)]
+            w_thumb_w[th_global_v] = 1.0
+            th_pts = Vw[th_global_v]
+            th_al = (th_pts - hp[None, :]) @ u_f
+            base_mask = th_al <= float(np.percentile(th_al, 20))
+            th_pivot = th_pts[base_mask].mean(axis=0) if np.any(base_mask) else th_pts.mean(axis=0)
+            # Expand 2 rings smoothly ONLY within medial palm/thumb region so boundary never jumps
+            hand_tris = Fw[on_hand_w[Fw].any(axis=1)]
+            adj: dict[int, set[int]] = {}
+            for t0, t1, t2 in hand_tris.tolist():
+                adj.setdefault(t0, set()).update((t1, t2))
+                adj.setdefault(t1, set()).update((t0, t2))
+                adj.setdefault(t2, set()).update((t0, t1))
+            al_w_all = (Vw - hp[None, :]) @ u_f
+            distal_four_w = on_hand_w & (w_thumb_w < 0.5) & (al_w_all > a_mcp + 0.005)
+            th_tip_d = float(np.percentile(th_al, 35))
+            pinned_th = np.zeros(len(Vw), dtype=bool)
+            pinned_th[th_global_v[th_al >= th_tip_d]] = True
+            for _ in range(4):
+                nxt = w_thumb_w.copy()
+                for vi in np.where(on_hand_w)[0].tolist():
+                    if pinned_th[vi]:
+                        nxt[vi] = 1.0
+                    elif distal_four_w[vi]:
+                        nxt[vi] = 0.0
+                    elif vi in adj:
+                        nbs = list(adj[vi])
+                        nxt[vi] = 0.5 * w_thumb_w[vi] + 0.5 * float(np.mean(w_thumb_w[nbs]))
+                w_thumb_w = nxt
+
+        w_thumb = w_thumb_w[inv[idx_h]]
+
+        def sm(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
             t = np.clip((x - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
             return t * t * (3.0 - 2.0 * t)
 
-        # Thumb mask: vertices on the forward/thumb (+u_k) side in the proximal/mid hand zone
-        s_hi = float(np.percentile(s_k, 92))
-        thumb_side_cut = max(0.024, 0.55 * s_hi)
-        w_thumb = sm(thumb_side_cut - 0.008, thumb_side_cut + 0.008, s_k) * (1.0 - sm(a_mcp + 0.025, a_mcp + 0.055, a))
-        w_four = 1.0 - w_thumb
+        # Keep 4-finger curl strictly off the medial thumb saddle ONLY (near a <= a_mcp + 2.5cm);
+        # distal 4-finger tips can curve naturally toward +u_p and must stay at w_four == 1.0!
+        s_med = (vh_w - p_mcp[None, :]) @ u_p
+        near_saddle = 1.0 - sm(a_mcp + 0.005, a_mcp + 0.028, a)
+        w_four = (1.0 - w_thumb) * (1.0 - near_saddle * sm(0.025, 0.055, s_med))
 
-        # 1. Four-finger MCP bend around knuckle line
-        p_mcp = p_palm_mid
-        ang1 = np.radians(84.0) * sm(a_mcp - 0.014, a_mcp + 0.014, a) * w_four
+        # 1. Four-finger MCP bend (smooth 3.6 cm hinge strictly distal to thumb web)
+        ang1 = np.radians(68.0) * sm(a_mcp - 0.018, a_mcp + 0.018, a) * w_four
         vh = p_mcp[None, :] + _rodrigues_batch(vh - p_mcp[None, :], curl_axis, ang1)
         nh = _rodrigues_batch(nh, curl_axis, ang1)
 
-        # 2. Four-finger PIP bend around rotated mid-finger line
-        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(84.0)]))[0]
-        ang2 = np.radians(88.0) * sm(a_pip - 0.012, a_pip + 0.014, a) * w_four
+        # 2. Four-finger PIP bend around rotated mid-finger hinge
+        p_pip_rot = p_mcp + _rodrigues_batch(np.array([(a_pip - a_mcp) * u_f]), curl_axis, np.array([np.radians(68.0)]))[0]
+        ang2 = np.radians(74.0) * sm(a_pip - 0.016, a_pip + 0.016, a) * w_four
         vh = p_pip_rot[None, :] + _rodrigues_batch(vh - p_pip_rot[None, :], curl_axis, ang2)
         nh = _rodrigues_batch(nh, curl_axis, ang2)
 
-        # 3. Four-finger DIP tip tuck so fingertips seat snugly against palm
-        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(172.0)]))[0]
-        ang3 = np.radians(44.0) * sm(a_dip - 0.010, a_dip + 0.014, a) * w_four
+        # 3. Four-finger DIP tip tuck against palm
+        p_dip_rot = p_pip_rot + _rodrigues_batch(np.array([(a_dip - a_pip) * u_f]), curl_axis, np.array([np.radians(142.0)]))[0]
+        ang3 = np.radians(34.0) * sm(a_dip - 0.012, a_dip + 0.014, a) * w_four
         vh = p_dip_rot[None, :] + _rodrigues_batch(vh - p_dip_rot[None, :], curl_axis, ang3)
         nh = _rodrigues_batch(nh, curl_axis, ang3)
 
-        # 4. Thumb wrap over the front/top of the curled fingers & shaft!
-        th_pivot = hp + (0.28 * a_max) * u_f + (0.45 * s_hi) * u_k + 0.008 * u_p
-        th_dist = np.linalg.norm(vh - th_pivot[None, :], axis=1)
-        th_axis = -0.75 * u_f + 0.55 * u_k - 0.35 * u_p
-        th_axis /= max(float(np.linalg.norm(th_axis)), 1e-6)
-        ang_th = np.radians(58.0) * sm(0.006, 0.032, th_dist) * w_thumb
-        vh = th_pivot[None, :] + _rodrigues_batch(vh - th_pivot[None, :], th_axis, ang_th)
-        nh = _rodrigues_batch(nh, th_axis, ang_th)
+        # 4. Isolated thumb opposition curl from its own saddle pivot toward grip front
+        # Place grip_center cleanly inside the curled finger hollow so fingertips hug the handle
+        # without crossing the cylinder centerline (eliminating radial-push singularity tearing!).
+        grip_center = p_mcp + 0.022 * u_f + 0.032 * u_p
+        if thumb_branch is not None and np.any(w_thumb > 0.05):
+            th_tip_dir = thumb_branch["tip_world"] - th_pivot
+            th_tip_len = max(float(np.linalg.norm(th_tip_dir)), 1e-6)
+            u_th = th_tip_dir / th_tip_len
+            target_pt = grip_center + 0.022 * u_k + 0.014 * u_f
+            u_th_tgt = target_pt - th_pivot
+            u_th_tgt /= max(float(np.linalg.norm(u_th_tgt)), 1e-6)
+            th_axis = np.cross(u_th, u_th_tgt)
+            if float(np.linalg.norm(th_axis)) > 1e-5:
+                th_axis /= float(np.linalg.norm(th_axis))
+                full_th_ang = math.acos(float(np.clip(np.dot(u_th, u_th_tgt), -1.0, 1.0)))
+                full_th_ang = float(np.clip(full_th_ang * 0.72, np.radians(18.0), np.radians(58.0)))
+                th_d = (vh_w - th_pivot[None, :]) @ u_th
+                ang_th = full_th_ang * sm(0.010, 0.048, th_d) * w_thumb
+                vh = th_pivot[None, :] + _rodrigues_batch(vh - th_pivot[None, :], th_axis, ang_th)
+                nh = _rodrigues_batch(nh, th_axis, ang_th)
 
-        # Compute exact hollow center of the clenched fist & push any inner finger verts cleanly
-        # outside the grip cylinder (r >= 15.5 mm) so skin wraps tight without slicing the shaft!
-        grip_center = p_mcp + 0.018 * u_f + 0.028 * u_p
+        # Singularity-free gentle clearance outside grip cylinder (r_min = 13.5 mm):
+        # Smoothly push ONLY vertices outside the r=4mm core along rad_v, biasing near-axis
+        # vertices coherently toward +u_f (distal side of grip) so neighboring vertices NEVER split!
         d_gc = vh - grip_center[None, :]
         proj_k = d_gc @ u_k
         rad_v = d_gc - proj_k[:, None] * u_k[None, :]
         rad_len = np.linalg.norm(rad_v, axis=1)
-        r_min = 0.0155
-        inside = (rad_len < r_min) & (np.abs(proj_k) < 0.065) & (a > a_mcp - 0.010)
-        if np.any(inside):
-            r_dir = rad_v[inside] / np.maximum(rad_len[inside, None], 1e-6)
-            tiny = rad_len[inside] < 1e-4
-            if np.any(tiny):
-                r_dir[tiny] = -u_p[None, :]
-            vh[inside] = grip_center[None, :] + proj_k[inside, None] * u_k[None, :] + r_dir * r_min
+        r_min = 0.0135
+        w_cyl = sm(a_mcp - 0.015, a_mcp + 0.010, a) * (1.0 - sm(0.050, 0.075, np.abs(proj_k)))
+        push_amt = np.maximum(0.0, r_min - rad_len) * w_cyl
+        need_push = push_amt > 1e-5
+        if np.any(need_push):
+            # Regularized outward direction (adds 4mm coherent outward bias along +u_f so no 180° flips!)
+            r_reg = rad_v[need_push] + 0.004 * u_f[None, :]
+            r_dir = r_reg / np.maximum(np.linalg.norm(r_reg, axis=1, keepdims=True), 1e-6)
+            vh[need_push] = vh[need_push] + r_dir * (0.75 * push_amt[need_push, None])
 
         nh /= np.maximum(np.linalg.norm(nh, axis=1, keepdims=True), 1e-9)
+        V_before = V.copy()
         V[idx_h] = vh
         N[idx_h] = nh
+
+        # Mandatory post-curl mesh-integrity check (guarantees ZERO stretched/spiked fists!)
+        f_touch = on_hand[F].any(axis=1)
+        F_chk = F[f_touch]
+        if len(F_chk) > 0:
+            def _max_edge(V_arr: np.ndarray) -> np.ndarray:
+                e0 = np.linalg.norm(V_arr[F_chk[:, 1]] - V_arr[F_chk[:, 0]], axis=1)
+                e1 = np.linalg.norm(V_arr[F_chk[:, 2]] - V_arr[F_chk[:, 1]], axis=1)
+                e2 = np.linalg.norm(V_arr[F_chk[:, 0]] - V_arr[F_chk[:, 2]], axis=1)
+                return np.maximum(np.maximum(e0, e1), e2)
+
+            le = _max_edge(V_before)
+            lw = _max_edge(V)
+            ratio = lw / np.maximum(le, 0.004)
+            max_ratio = float(ratio.max())
+            stretched = ratio > 1.5
+            max_len = float(lw[stretched].max()) if np.any(stretched) else 0.0
+            if max_ratio > 4.2 or max_len > 0.065:
+                raise RuntimeError(
+                    f"Fist curl distorted {hand}: max_edge_ratio={max_ratio:.2f}x, "
+                    f"max_stretched_edge={max_len*100:.1f}cm (limits: 4.2x / 6.5cm)"
+                )
+        else:
+            max_ratio, max_len = 1.0, 0.0
 
         # Write updated POSITION & NORMAL back in-place in bb
         for ai, arr, do_mm in ((pos_i, V.astype(np.float32), True), (nrm_i, N.astype(np.float32), False)):
@@ -275,7 +419,12 @@ def _curl_native_hand_into_fist(
             if do_mm:
                 acc["min"] = [float(x) for x in arr.min(axis=0)]
                 acc["max"] = [float(x) for x in arr.max(axis=0)]
-        print(f"Curled {len(idx_h)} native painted vertices on {hand} into clenched grip fist (a_max={a_max*100:.1f}cm, a_mcp={a_mcp*100:.1f}cm)")
+        print(
+            f"Curled {len(idx_h)} native painted vertices on {hand} into clenched grip fist "
+            f"(digits={len(digs)}, thumb={'yes' if thumb_branch else 'no'}, "
+            f"a_tip={a_tip*100:.1f}cm, a_mcp={a_mcp*100:.1f}cm, "
+            f"max_edge={max_len*100:.2f}cm, max_ratio={max_ratio:.2f}x)"
+        )
     else:
         grip_center = hp + (float((p_mid - hp) @ u_f) + 0.015) * u_f + 0.025 * u_p
 

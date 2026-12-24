@@ -1457,3 +1457,327 @@ def retarget_mixamo_clips_to_bundle(
     (dst_dir / manifest_path.name).write_text(json.dumps(man, indent=2) + "\n")
     return {"manifest": str(dst_dir / manifest_path.name), "added_clips": results}
 
+
+# ---------------------------------------------------------------------------
+# 5. Automated 5-Finger Hand Geometry Gate (Pre-Bake Meshy & Post-Rig Check)
+# ---------------------------------------------------------------------------
+
+def _weld_mesh_positions(V: np.ndarray, F: np.ndarray, decimals: int = 4) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Weld UV-seam duplicate vertices by rounded 3D position so topological operations see closed surfaces."""
+    keys = np.round(V.astype(np.float64), decimals)
+    _, inv = np.unique(keys, axis=0, return_inverse=True)
+    n_u = int(inv.max()) + 1
+    Vw = np.zeros((n_u, 3), dtype=np.float64)
+    Vw[inv] = V
+    return Vw, inv[F], inv
+
+
+def find_topological_digits(
+    Vw: np.ndarray,
+    Fw: np.ndarray,
+    wrist_pt: np.ndarray,
+    fore_dir: np.ndarray,
+    *,
+    hand_radius_m: float = 0.30,
+    min_prominence_m: float = 0.022,
+) -> Tuple[List[dict], np.ndarray, np.ndarray, np.ndarray]:
+    """Find genuine protruding digit branches on a hand mesh using exact 0D superlevel-set
+    persistence (Union-Find merge tree) of geodesic distance from the wrist cuff.
+
+    Returns `(digits, sub_v_ids, dgeo_sub, digit_vertex_sets)` where each entry in `digits`
+    records tip position, geodesic length, saddle height, prominence, and the welded vertex
+    indices belonging strictly to that digit branch above its saddle.
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    fore_dir = np.asarray(fore_dir, dtype=np.float64)
+    fore_dir = fore_dir / max(float(np.linalg.norm(fore_dir)), 1e-8)
+    wrist_pt = np.asarray(wrist_pt, dtype=np.float64)
+
+    rel = Vw - wrist_pt[None, :]
+    along = rel @ fore_dir
+    dist = np.linalg.norm(rel, axis=1)
+    keep = (dist < hand_radius_m) & (along > -0.04)
+    v_ids = np.where(keep)[0]
+    if len(v_ids) < 10:
+        return [], v_ids, np.zeros(len(v_ids)), np.full(len(v_ids), -1, dtype=np.int32)
+
+    remap = np.full(len(Vw), -1, dtype=np.int32)
+    remap[v_ids] = np.arange(len(v_ids), dtype=np.int32)
+    F_sub = remap[Fw]
+    F_sub = F_sub[(F_sub >= 0).all(axis=1)]
+    Vs = Vw[v_ids]
+    n = len(Vs)
+    if len(F_sub) == 0:
+        return [], v_ids, np.zeros(n), np.full(n, -1, dtype=np.int32)
+
+    e01 = np.linalg.norm(Vs[F_sub[:, 1]] - Vs[F_sub[:, 0]], axis=1)
+    e12 = np.linalg.norm(Vs[F_sub[:, 2]] - Vs[F_sub[:, 1]], axis=1)
+    e20 = np.linalg.norm(Vs[F_sub[:, 0]] - Vs[F_sub[:, 2]], axis=1)
+    rows = np.concatenate([F_sub[:, 0], F_sub[:, 1], F_sub[:, 1], F_sub[:, 2], F_sub[:, 2], F_sub[:, 0]])
+    cols = np.concatenate([F_sub[:, 1], F_sub[:, 0], F_sub[:, 2], F_sub[:, 1], F_sub[:, 0], F_sub[:, 2]])
+    lens = np.concatenate([e01, e01, e12, e12, e20, e20])
+    G = csr_matrix((lens, (rows, cols)), shape=(n, n))
+
+    nbrs: List[List[int]] = [[] for _ in range(n)]
+    for u, v in zip(rows.tolist(), cols.tolist()):
+        nbrs[u].append(v)
+
+    al_s = (Vs - wrist_pt[None, :]) @ fore_dir
+    d_s = np.linalg.norm(Vs - wrist_pt[None, :], axis=1)
+    seeds = np.where((np.abs(al_s) < 0.025) & (d_s < 0.09))[0]
+    if len(seeds) == 0:
+        seeds = np.array([int(np.argmin(d_s))])
+    dgeo = dijkstra(G, directed=False, indices=seeds, min_only=True)
+
+    valid = np.isfinite(dgeo)
+    v_ord = np.where(valid)[0]
+    v_ord = v_ord[np.argsort(-dgeo[v_ord])]
+    parent = np.arange(n, dtype=np.int32)
+    peak_v = np.arange(n, dtype=np.int32)
+    comp_members: Dict[int, List[int]] = {int(v): [int(v)] for v in v_ord}
+    active = np.zeros(n, dtype=bool)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    branches: List[dict] = []
+    for v in v_ord.tolist():
+        active[v] = True
+        act_roots = set()
+        for nb in nbrs[v]:
+            if active[nb]:
+                act_roots.add(find(nb))
+        if not act_roots:
+            continue
+        roots_sorted = sorted(act_roots, key=lambda r: -dgeo[peak_v[r]])
+        winner = roots_sorted[0]
+        parent[v] = winner
+        comp_members[winner].append(v)
+        for loser in roots_sorted[1:]:
+            prom = float(dgeo[peak_v[loser]] - dgeo[v])
+            if prom >= min_prominence_m and al_s[peak_v[loser]] > 0.03:
+                branches.append({
+                    "tip_sub": int(peak_v[loser]),
+                    "tip_world": Vs[peak_v[loser]].copy(),
+                    "tip_rel_cm": np.round((Vs[peak_v[loser]] - wrist_pt) * 100.0, 1).tolist(),
+                    "dgeo_cm": round(float(dgeo[peak_v[loser]] * 100.0), 1),
+                    "saddle_cm": round(float(dgeo[v] * 100.0), 1),
+                    "prom_cm": round(prom * 100.0, 1),
+                    "sub_verts": list(comp_members[loser]),
+                })
+            comp_members[winner].extend(comp_members[loser])
+            del comp_members[loser]
+            parent[loser] = winner
+
+    if len(v_ord) > 0:
+        top_v = int(v_ord[0])
+        if al_s[top_v] > 0.03:
+            branches.append({
+                "tip_sub": top_v,
+                "tip_world": Vs[top_v].copy(),
+                "tip_rel_cm": np.round((Vs[top_v] - wrist_pt) * 100.0, 1).tolist(),
+                "dgeo_cm": round(float(dgeo[top_v] * 100.0), 1),
+                "saddle_cm": 0.0,
+                "prom_cm": round(float(dgeo[top_v] * 100.0), 1),
+                "sub_verts": [],
+            })
+
+    branches.sort(key=lambda d: -d["prom_cm"])
+    digit_labels = np.full(n, -1, dtype=np.int32)
+    for di, br in enumerate(branches):
+        for sv in br["sub_verts"]:
+            if digit_labels[sv] < 0:
+                digit_labels[sv] = di
+    return branches, v_ids, dgeo, digit_labels
+
+
+def _locate_wrists_from_glb(gltf: dict, V: np.ndarray) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """Return `{'hand_r': (wrist_pt, fore_dir), 'hand_l': (wrist_pt, fore_dir)}` for either a
+    rigged Parahuman/Mixamo GLB or an unrigged raw Meshy A-pose GLB."""
+    if gltf.get("skins"):
+        worlds, _ = _compute_world_matrices(gltf)
+        nmd = {n.get("name", ""): i for i, n in enumerate(gltf["nodes"])}
+        out: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+        for side, h_cands, f_cands in (
+            ("hand_r", ("hand_r", "mixamorig:RightHand", "RightHand"), ("lowerarm_r", "mixamorig:RightForeArm", "RightForeArm")),
+            ("hand_l", ("hand_l", "mixamorig:LeftHand", "LeftHand"), ("lowerarm_l", "mixamorig:LeftForeArm", "LeftForeArm")),
+        ):
+            hi = next((nmd[c] for c in h_cands if c in nmd), None)
+            fi = next((nmd[c] for c in f_cands if c in nmd), None)
+            if hi is not None and fi is not None:
+                hp = worlds[hi][:3, 3]
+                fp = worlds[fi][:3, 3]
+                u = hp - fp
+                u /= max(float(np.linalg.norm(u)), 1e-8)
+                out[side] = (hp, u)
+        if len(out) == 2:
+            return out
+
+    # Unrigged raw A-pose mesh (e.g. 02-meshy/model.glb): locate extreme lateral arm tips!
+    y_min, y_max = float(V[:, 1].min()), float(V[:, 1].max())
+    h = max(y_max - y_min, 0.5)
+    mid_band = (V[:, 1] >= y_min + 0.30 * h) & (V[:, 1] <= y_min + 0.72 * h)
+    Vm = V[mid_band] if np.any(mid_band) else V
+    out = {}
+    for side, sgn in (("hand_r", -1.0), ("hand_l", +1.0)):
+        # Outermost vertices along sgn * X
+        sx = sgn * Vm[:, 0]
+        x_tip = float(np.percentile(sx, 99.8))
+        tip_pts = Vm[sx >= x_tip - 0.06]
+        tip_c = tip_pts.mean(axis=0)
+        # Arm direction: from approximate elbow (~16cm medially & upward toward shoulder) -> tip
+        arm_band = Vm[(sx >= x_tip - 0.28) & (sx <= x_tip - 0.14) & (np.abs(Vm[:, 1] - (tip_c[1] + 0.14)) < 0.18)]
+        if len(arm_band) >= 10:
+            elbow_c = arm_band.mean(axis=0)
+        else:
+            elbow_c = tip_c + np.array([-sgn * 0.18, 0.18, 0.0])
+        u = tip_c - elbow_c
+        u /= max(float(np.linalg.norm(u)), 1e-8)
+        wrist_pt = tip_c - 0.16 * u
+        out[side] = (wrist_pt, u)
+    return out
+
+
+def check_mesh_hands(
+    glb_path: Path,
+    *,
+    max_digits: int = 5,
+    min_prominence_m: float = 0.022,
+    out_sheet_path: Optional[Path] = None,
+) -> dict:
+    """Automated 5-finger geometry gate for raw Meshy meshes (`02-meshy/model.glb`) and rigged
+    `_core.glb` files. Counts topological digit branches via 0D geodesic persistence and optionally
+    renders a 4-panel hand close-up sheet for instant visual inspection.
+
+    Fails (`passed=False`) if either hand has `> max_digits` protruding digits (the classic
+    6- or 7-finger dual-thumb Meshy artifact caused by mismatched `front.png`/`back.png` thumb
+    chirality!).
+    """
+    glb_path = Path(glb_path)
+    gltf, blob = _read_glb(glb_path)
+    # Concatenate all skinned/body primitives (excluding weapon or eyelid primitives) so multi-prim
+    # painted-hand meshes are checked identically to single-prim meshes!
+    v_parts, f_parts = [], []
+    v_off = 0
+    for prim in gltf["meshes"][0]["primitives"]:
+        mat_name = gltf.get("materials", [{}])[prim.get("material", 0)].get("name", "")
+        if any(k in mat_name.lower() for k in ("weapon", "eyelid")):
+            continue
+        vp = _read_acc(gltf, blob, prim["attributes"]["POSITION"]).astype(np.float64)
+        fp = _read_acc(gltf, blob, prim["indices"]).reshape(-1, 3).astype(np.int64) + v_off
+        v_parts.append(vp)
+        f_parts.append(fp)
+        v_off += len(vp)
+    V = np.concatenate(v_parts, axis=0)
+    F = np.concatenate(f_parts, axis=0)
+    Vw, Fw, _ = _weld_mesh_positions(V, F, decimals=4)
+    wrists = _locate_wrists_from_glb(gltf, Vw)
+
+    report_hands: Dict[str, dict] = {}
+    passed = True
+    for side in ("hand_r", "hand_l"):
+        wp, u = wrists[side]
+        digs, _, _, _ = find_topological_digits(Vw, Fw, wp, u, min_prominence_m=min_prominence_m)
+        ok = len(digs) <= max_digits
+        if not ok:
+            passed = False
+        report_hands[side] = {
+            "digit_count": len(digs),
+            "passed": ok,
+            "wrist_m": [round(float(x), 4) for x in wp],
+            "digits": [
+                {"prom_cm": d["prom_cm"], "dgeo_cm": d["dgeo_cm"], "tip_rel_cm": d["tip_rel_cm"]}
+                for d in digs
+            ],
+        }
+
+    if out_sheet_path is not None:
+        from PIL import Image, ImageDraw
+
+        def _render_clay(center: np.ndarray, view: str, half_m: float = 0.12, size: int = 280) -> Image.Image:
+            rel = V - center[None, :]
+            if view == "front":
+                px, py, pz = rel[:, 0], rel[:, 1], rel[:, 2]
+            else:
+                px, py, pz = -rel[:, 0], rel[:, 1], -rel[:, 2]
+            in_b = (np.abs(px) < half_m * 1.4) & (np.abs(py) < half_m * 1.4) & (np.abs(pz) < half_m * 2.0)
+            F_s = F[in_b[F].any(axis=1)]
+            img = np.full((size, size, 3), 38, dtype=np.uint8)
+            zbuf = np.full((size, size), -1e9, dtype=np.float64)
+            sx = (px / (2.0 * half_m) + 0.5) * (size - 1)
+            sy = (0.5 - py / (2.0 * half_m)) * (size - 1)
+            for t in F_s:
+                x0, y0, z0 = sx[t[0]], sy[t[0]], pz[t[0]]
+                x1, y1, z1 = sx[t[1]], sy[t[1]], pz[t[1]]
+                x2, y2, z2 = sx[t[2]], sy[t[2]], pz[t[2]]
+                mnx, mxx = max(0, int(math.floor(min(x0, x1, x2)))), min(size - 1, int(math.ceil(max(x0, x1, x2))))
+                mny, mxy = max(0, int(math.floor(min(y0, y1, y2)))), min(size - 1, int(math.ceil(max(y0, y1, y2))))
+                if mnx > mxx or mny > mxy:
+                    continue
+                den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+                if abs(den) < 1e-8:
+                    continue
+                xs = np.arange(mnx, mxx + 1)[None, :]
+                ys = np.arange(mny, mxy + 1)[:, None]
+                w0 = ((y1 - y2) * (xs - x2) + (x2 - x1) * (ys - y2)) / den
+                w1 = ((y2 - y0) * (xs - x2) + (x0 - x2) * (ys - y2)) / den
+                w2 = 1.0 - w0 - w1
+                ins = (w0 >= 0.0) & (w1 >= 0.0) & (w2 >= 0.0)
+                if not ins.any():
+                    continue
+                zz = w0 * z0 + w1 * z1 + w2 * z2
+                sz = zbuf[mny : mxy + 1, mnx : mxx + 1]
+                hit = ins & (zz > sz)
+                if not hit.any():
+                    continue
+                sz[hit] = zz[hit]
+                fn = np.cross(V[t[1]] - V[t[0]], V[t[2]] - V[t[0]])
+                fn /= max(float(np.linalg.norm(fn)), 1e-8)
+                sh = int(np.clip(220.0 * (0.45 + 0.55 * abs(float(np.dot(fn, [0.2, 0.35, 0.92])))), 0, 255))
+                img[mny : mxy + 1, mnx : mxx + 1][hit] = sh
+            return Image.fromarray(img)
+
+        sheet = Image.new("RGB", (280 * 4, 304), (25, 25, 30))
+        draw = ImageDraw.Draw(sheet)
+        panels = [
+            ("hand_r front", wrists["hand_r"][0] + 0.09 * wrists["hand_r"][1], "front", report_hands["hand_r"]),
+            ("hand_r back", wrists["hand_r"][0] + 0.09 * wrists["hand_r"][1], "back", report_hands["hand_r"]),
+            ("hand_l front", wrists["hand_l"][0] + 0.09 * wrists["hand_l"][1], "front", report_hands["hand_l"]),
+            ("hand_l back", wrists["hand_l"][0] + 0.09 * wrists["hand_l"][1], "back", report_hands["hand_l"]),
+        ]
+        for ci, (lbl, ctr, vw, info) in enumerate(panels):
+            sheet.paste(_render_clay(ctr, vw), (ci * 280, 24))
+            color = (120, 240, 140) if info["passed"] else (255, 100, 100)
+            draw.text((ci * 280 + 6, 5), f"{lbl}: {info['digit_count']} digits ({'OK' if info['passed'] else 'FAIL'})", fill=color)
+        Path(out_sheet_path).parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(out_sheet_path)
+
+    return {
+        "glb": str(glb_path),
+        "passed": passed,
+        "max_digits": max_digits,
+        "hands": report_hands,
+    }
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(description="Hybrid post-processing & quality gates.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_chk = sub.add_parser("check-hands", help="Run automated 5-finger hand gate on a Meshy or rigged GLB.")
+    p_chk.add_argument("glb", type=Path)
+    p_chk.add_argument("--max-digits", type=int, default=5)
+    p_chk.add_argument("--out-sheet", type=Path, default=None)
+    args = ap.parse_args()
+    if args.cmd == "check-hands":
+        res = check_mesh_hands(args.glb, max_digits=args.max_digits, out_sheet_path=args.out_sheet)
+        print(json.dumps(res, indent=2))
+        sys.exit(0 if res["passed"] else 2)
+

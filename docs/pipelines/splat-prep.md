@@ -15,8 +15,10 @@
 
 1. **Approved Concept Fetch** — Always pull the approved front concept from Hub (`GET /api/v1/p/<project>/concepts?subject=<id>` → `/api/v1/p/<project>/concept-images/<file>`). Never guess from stale disk files.
 2. **4-View Orthographic Matte Clay (`front`, `back`, `left`, `right`)** — Generate all 4 neutral light-grey clay views (`2:3`, flat RGB `128,128,128` background) via Nano Banana 3 (`image-generator` / AGY pool or `gemini-api` CLI).
-   - **Gate:** Vertical head-to-foot height spread across all 4 clay views must be `<= 6%` (typically `< 1%`).
+   - **Gate (Height):** Vertical head-to-foot height spread across all 4 clay views must be `<= 6%` (typically `< 1%`).
+   - **MANDATORY GATE (Hand / Thumb Chirality):** In `front.png` and `back.png` (and 4-view clays), **thumb orientation MUST match anatomically across front and back**: palms facing inward toward the thighs, thumbs pointing **inward/forward** (NEVER outward away from the body on `back.png`!). Sending opposite-thumb front & back views to Meshy causes Meshy Multi-Image-to-3D to sculpt **6–7 fused fingers (dual thumbs)** on both hands (`npc-457` v1, `npc-460`).
 3. **Meshy 50K 4-View Reconstruction** — `meshy_multiview.py --pose '' --no-texture` → `03-meshy/model.glb` (`50,000` tris) copied to `02-guide/scaffold/scaffold.glb`.
+   - **MANDATORY GATE (5-Finger Hand Gate — BEFORE Painting or Colab GPU):** Run `PYTHONPATH=workers/py/bbsplat python3 -m bbsplat_gsplat.hybrid_post check-hands CHAR_DIR/02-meshy/model.glb --out-sheet CHAR_DIR/02-meshy/hands_gate.png`. Hard-fails (`exit 2`) if either hand has `> 5` topological digits via 0D geodesic persistence, and renders a 4-panel clay close-up sheet for instant visual verification. Never start 44-view painting or Colab baking on a mesh that fails `check-hands`.
    - Run `painted_views.py frame CHAR_DIR` (normalizes Meshy's `~1.89–1.90 m` mesh into the bake frame `transform.json`).
    - Run `painted_views.py render CHAR_DIR` (renders 44 exact-camera clay tiles + masks across 11 grids: `cardinal`, `diagonal`, `between-a`, `between-b`, `high`, `low`, `upper`, `lower`, `face`, `head`, `check`).
    - **Gate:** `painted_views.py check-scaffold CHAR_DIR` (`min_iou >= 0.88`, `max_aspect_err <= 0.06`).

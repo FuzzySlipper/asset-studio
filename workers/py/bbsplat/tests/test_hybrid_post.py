@@ -14,6 +14,8 @@ from bbsplat_gsplat.export_atlas import BBBIN_DTYPE
 from bbsplat_gsplat.hybrid_post import (
     _compute_world_matrices,
     add_eyelid_blinks_to_bundle,
+    check_mesh_hands,
+    find_topological_digits,
     retarget_mixamo_clips_to_bundle,
     scale_hybrid_bundle,
 )
@@ -319,3 +321,57 @@ def test_retarget_mixamo_clips_to_bundle_idempotent_and_preserves_eyelids(tmp_pa
     assert "pelvis" in targeted_names
     assert "Eyelid_R" in targeted_names
     assert "Eyelid_L" in targeted_names
+
+
+def _make_synthetic_hand_mesh(n_digits: int) -> tuple[np.ndarray, np.ndarray]:
+    """Build a watertight palm box with `n_digits` protruding cylindrical finger tubes along -Y."""
+    # Palm grid at y in [0.0, -0.06], x in [-0.05, 0.05], z in [-0.015, 0.015]
+    # Use simple triangulated finger tubes emerging from a shared palm bar at y = -0.04
+    verts = []
+    faces = []
+    # Shared wrist/palm spine vertices along x for each finger root
+    xs = np.linspace(-0.045, 0.045, n_digits)
+    # Build connected palm + fingers: each finger is a 6-sided tube of 5 rings extending 0.08m along -Y,
+    # connected laterally to adjacent fingers at the wrist/palm rings (ring 0 and ring 1).
+    ring_n = 6
+    thetas = np.linspace(0.0, 2.0 * np.pi, ring_n, endpoint=False)
+    r_f = 0.006
+    ys = [0.0, -0.025, -0.055, -0.085, -0.115]
+    base_rings = []
+    for di, cx in enumerate(xs):
+        v0 = len(verts)
+        base_rings.append(v0)
+        for ry in ys:
+            for th in thetas:
+                verts.append([cx + r_f * np.cos(th), ry, r_f * np.sin(th)])
+        # Tube side quads
+        for ri in range(len(ys) - 1):
+            a0 = v0 + ri * ring_n
+            b0 = v0 + (ri + 1) * ring_n
+            for k in range(ring_n):
+                kn = (k + 1) % ring_n
+                faces.append([a0 + k, b0 + k, a0 + kn])
+                faces.append([a0 + kn, b0 + k, b0 + kn])
+        # Cap tip
+        tip_c = len(verts)
+        verts.append([cx, ys[-1] - 0.004, 0.0])
+        last_r = v0 + (len(ys) - 1) * ring_n
+        for k in range(ring_n):
+            faces.append([last_r + k, tip_c, last_r + (k + 1) % ring_n])
+    # Stitch adjacent fingers together at ring 0 (wrist) & ring 1 (palm) so they share one connected palm
+    for di in range(n_digits - 1):
+        a0 = base_rings[di]
+        b0 = base_rings[di + 1]
+        faces.append([a0 + 0, a0 + ring_n, b0 + 3])
+        faces.append([b0 + 3, a0 + ring_n, b0 + ring_n + 3])
+    return np.asarray(verts, dtype=np.float64), np.asarray(faces, dtype=np.int32)
+
+
+def test_find_topological_digits_distinguishes_5_vs_6_fingers() -> None:
+    v5, f5 = _make_synthetic_hand_mesh(5)
+    d5, _, _, _ = find_topological_digits(v5, f5, np.array([0.0, 0.0, 0.0]), np.array([0.0, -1.0, 0.0]), min_prominence_m=0.022)
+    assert len(d5) == 5
+
+    v6, f6 = _make_synthetic_hand_mesh(6)
+    d6, _, _, _ = find_topological_digits(v6, f6, np.array([0.0, 0.0, 0.0]), np.array([0.0, -1.0, 0.0]), min_prominence_m=0.022)
+    assert len(d6) == 6
