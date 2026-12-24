@@ -3434,10 +3434,11 @@ def fit_and_skin_parahuman_fingers(
         for wi in w_new_j:
             counts[jnames[w_new_j[wi][0]]] += 1
 
-        # Strip stale MPFB2-frame finger rotation channels on refitted finger bones from ALL
-        # embedded clips! Because refitted finger bones now use identity local rest frame aligned
-        # to the painted Meshy mesh, applying old MPFB2 authored finger quaternions twists thumbs
-        # inside-out and stretches sheets across open off-hand fingertips (caught on 457 & 466!).
+        # Strip stale MPFB2-frame finger rotation/translation/scale channels on refitted finger bones
+        # from ALL embedded clips! Because refitted finger bones now use updated rest translations and
+        # identity local rest frame aligned to the painted Meshy mesh, applying old MPFB2 authored
+        # finger quaternions OR stale pre-refit translations (e.g. in Concept-Pose) twists thumbs
+        # inside-out and implodes/folds the palm into inverted triangles.
         refit_nis = {
             nmd[f"{fn}_0{k}{sfx}"]
             for fn in ("thumb", "index", "middle", "ring", "pinky")
@@ -3447,7 +3448,10 @@ def fit_and_skin_parahuman_fingers(
         for anim in j.get("animations", []):
             anim["channels"] = [
                 ch for ch in anim.get("channels", [])
-                if not (ch.get("target", {}).get("path") == "rotation" and ch.get("target", {}).get("node") in refit_nis)
+                if not (
+                    ch.get("target", {}).get("path") in ("rotation", "translation", "scale")
+                    and ch.get("target", {}).get("node") in refit_nis
+                )
             ]
 
         for vi in np.where(is_side_v)[0].tolist():
