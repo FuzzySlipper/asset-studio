@@ -1390,6 +1390,21 @@ def export_parahuman_rigged_selective_hybrid(
 ) -> dict:
     """Export a 125-bone Parahuman-rigged animated Selective Hybrid bundle."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Guard against accidentally passing a `studio parahuman export-glb` default `portrait`-pose
+    # donor as `donor_rest_glb` (missing `--pose a-pose` twists lowerarm_r/hand_r ~35 deg and
+    # breaks canonical hand-socket weapon grips!).
+    _dr_doc, _ = _read_glb(donor_rest_glb)
+    _dr_nmd = {nd.get("name", ""): i for i, nd in enumerate(_dr_doc.get("nodes", []))}
+    if "lowerarm_r" in _dr_nmd and "hand_r" in _dr_nmd:
+        _dr_w = _compute_world_mats(_dr_doc)
+        _la_q = _dr_doc["nodes"][_dr_nmd["lowerarm_r"]].get("rotation", [0.0, 0.0, 0.0, 1.0])
+        _hr_r00 = float(_dr_w[_dr_nmd["hand_r"]][0, 0])
+        if float(_la_q[1]) > 0.05 and _hr_r00 < -0.30:
+            raise ValueError(
+                f"donor_rest_glb ({donor_rest_glb}) appears to be exported in Parahuman's default "
+                f"'portrait' pose (lowerarm_r.q.y={_la_q[1]:.3f}, hand_r.R[0,0]={_hr_r00:.2f}) instead of "
+                f"canonical 'a-pose'. Re-export with `studio parahuman export-glb --pose a-pose`."
+            )
     donor = _read_parahuman_donor(donor_posed_glb)
     jnames: List[str] = donor["joint_names"]
     name_to_j = {n: i for i, n in enumerate(jnames)}
