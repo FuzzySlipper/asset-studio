@@ -383,6 +383,14 @@ export async function loadWardrobePiece(
 
   const gltf = await gltfLoader.loadAsync(`${base}/${fileRel}`);
   gltf.scene.updateMatrixWorld(true);
+  // Some catalog GLBs (including short-curly-black-amiga) supply one
+  // textured material and UVs but omit the material index on every
+  // primitive. GLTFLoader otherwise hands the bake a plain white mesh.
+  const { materials, meshes } = gltf.parser.json;
+  const unbound = materials?.length === 1 && materials[0].pbrMetallicRoughness?.baseColorTexture
+    && meshes?.every((mesh: { primitives: { material?: number }[] }) =>
+      mesh.primitives.every(primitive => primitive.material === undefined));
+  const textureMaterial = unbound ? await gltf.parser.getDependency('material', 0) as THREE.Material : undefined;
   const parts: LoadedWardrobePart[] = [];
   gltf.scene.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -391,7 +399,8 @@ export async function loadWardrobePiece(
     g.applyMatrix4(mesh.matrixWorld);
     g.computeVertexNormals();
     g.computeBoundingBox();
-    const matSrc = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const matSrc = textureMaterial && g.hasAttribute('uv') ? textureMaterial
+      : Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const mat = matSrc ? matSrc.clone() : new THREE.MeshStandardMaterial({ color: 0x8b6b4a, roughness: 0.65 });
     const sm = mesh as THREE.SkinnedMesh;
     const sourceBones = sm.isSkinnedMesh && sm.skeleton?.bones?.length ? sm.skeleton.bones.map((b) => b.clone(false)) : undefined;

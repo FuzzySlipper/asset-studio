@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Portrait studies · Parahuman</title>
+<style>
+/* study styles */
+#legend {grid-template-columns: repeat(var(--cols,3),1fr)}
+#legend button{padding:10px 4px;font-size:16px}
+#legend span{display:block;font-weight:400;letter-spacing:.02em;color:#bdcdcc;font-size:12px;margin-top:3px}
+#legend button[aria-pressed=true] span{color:var(--sun)}
+#study{--cols:3}
+#stage{--copies:var(--cols);height:clamp(310px,min(46vw,100svh - 354px),900px);background:radial-gradient(ellipse at 50% 48%,#576968,#324146 70%,#273338);background-size:calc(100% / var(--cols)) 100%}
+#stage.full{height:clamp(422px,min(65vw,100svh - 354px),1120px)}
+#loading{position:absolute;inset:0;display:grid;place-items:center;color:#efdbb2;font:22px Georgia}
+#poses{flex:1;justify-content:center;gap:3px}
+#poses button{flex:1;white-space:nowrap}
+#poses button[aria-pressed=true]{background:#7bb4ac;color:#0c1f22}
+#play{color:var(--sun);min-width:137px;height:42px}
+#play[aria-pressed=true]{color:#142127}
+.bar{padding:10px 0 4px}
+.time{padding:5px 2px 12px}
+#phase{margin:0}
+#counter{font-size:12px;font-variant-numeric:tabular-nums;color:#cbd8d6;min-width:85px}
+section{gap:16px;padding:13px 0}
+section output{font-variant-numeric:tabular-nums}
+footer{margin-top:12px;align-items:center}
+#face{max-width:200px}
+#mix{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));padding:14px 0}
+[hidden]{display:none!important}
+#more{color:var(--sun);font-size:14px}
+#download{border:0;text-decoration:underline;font-size:13px;padding:5px}
+@media(max-width:880px){
+  #legend button{font-size:13px}
+  #legend span{font-size:10px}
+  #stage[data-many=true]{height:40vw}
+  #stage.full[data-many=true]{height:62vw}
+  #stage[data-many=false]{height:48svh}
+  #mix{grid-template-columns:repeat(2,1fr)}
+  #poses{min-width:100%;order:-1}
+  .bar #play{width:100%}
+  .bar{gap:6px}
+  #face,#style{max-width:46%;flex:1}
+  section label{min-width:105px}
+  section{gap:10px}
+  footer{padding-bottom:8px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div><small>Parahuman &nbsp; / &nbsp; Outer envelope</small><h1>Faces in motion</h1></div>
+ <nav id="mode" aria-label="Comparison"><button>Characters</button><button>Paint transfer</button></nav>
+ <select id="face" aria-label="Character"></select>
+ <select id="style" aria-label="Paint treatment"><option>Innkeeper stamp</option><option>Fitted at rest</option><option selected>Live paint</option></select>
+ <nav id="view" aria-label="Camera"><button>Portrait</button><button>Close</button><button>Waist</button><button>Full body</button></nav>
+</header>
+<div id="study">
+ <div id="legend" aria-label="Columns"></div>
+ <div id="stage" tabindex="0" aria-label="Drag or use the arrow keys to orbit"><span id="loading">Preparing portraits…</span></div>
+</div>
+<div class="bar">
+ <button id="play">Play expressions</button>
+ <nav id="poses" aria-label="Expression"></nav>
+</div>
+<div class="bar time"><input type="range" min="0" step="0.01" id="phase" aria-label="Performance time"><output id="counter"></output></div>
+<section aria-label="Light and paint">
+ <label>Accents<output></output><input id="strength" type="range" min="0" max="1" step=".01"></label>
+ <label>Camera<output></output><input id="angle" type="range" min="-180" max="180" step="1"></label>
+ <label>Sun angle<output></output><input id="light" type="range" min="-180" max="180"></label>
+ <label>Sun height<output></output><input id="elevation" type="range" min="3" max="88"></label>
+ <button id="turn">Turn</button><button id="sweep">Sweep sun</button>
+ <button id="more" aria-controls="mix" aria-expanded="false">Mix expressions</button>
+</section>
+<section id="mix" hidden aria-label="Expression weights"></section>
+<footer>
+ <span id="note"></span><span>Drag to orbit · <button id="download">Save bake</button></span>
+</footer>
+</main>
+<script>/* viewer */</script>
+</body>
+</html>

@@ -8,8 +8,10 @@ import { createRequire } from 'node:module';
 const src = import.meta.dirname;
 const data = path.resolve(src, '../../../parahuman-data');
 const args = process.argv.slice(2);
-const prefix = args.includes('--relief') ? 'relief/' : '';
-const [destination, backdrop] = args.filter((arg) => arg !== '--relief');
+const faces = args.includes('--faces');
+const prefix = faces ? 'expressions/' : args.includes('--relief') ? 'relief/' : '';
+const [destination, ...inputs] = args.filter((arg) => !['--faces', '--relief'].includes(arg));
+const backdrop = faces ? undefined : inputs[0];
 async function bundle(entry, name) {
   const result = await build({
     entryPoints: [path.join(src, entry)],
@@ -28,22 +30,41 @@ async function sample() {
   const source = await bundle(prefix + 'bake.ts', 'author');
   const browser = await chromium.launch({ timeout: 120000 });
   try {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(120000);
-    page.on('console', (m) => console.log(m.text()));
-    page.on('pageerror', console.error);
-    await page.route('http://study.local/**', async (route) => {
-      const pathname = new URL(route.request().url()).pathname;
-      if (pathname === '/')
-        await route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' });
-      else if (pathname === '/walking-gentle.glb')
-        await route.fulfill({ path: path.resolve(src, '../../../motion-data/packs/mixamo/walking-gentle.glb') });
-      else if (existsSync(path.join(data, pathname))) await route.fulfill({ path: path.join(data, pathname) });
-      else await route.fulfill({ status: 404 });
-    });
-    await page.goto('http://study.local/');
-    await page.addScriptTag({ content: source });
-    return await page.evaluate(async () => JSON.stringify(await author.bake()));
+    async function run(recipe) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(120000);
+      page.on('console', (m) => console.log(m.text()));
+      page.on('pageerror', console.error);
+      await page.route('http://study.local/**', async (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        if (pathname === '/')
+          await route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' });
+        else if (pathname === '/walking-gentle.glb')
+          await route.fulfill({
+            path: path.resolve(src, '../../../motion-data/packs/mixamo/walking-gentle.glb'),
+          });
+        else if (existsSync(path.join(data, pathname)))
+          await route.fulfill({ path: path.join(data, pathname) });
+        else await route.fulfill({ status: 404 });
+      });
+      await page.goto('http://study.local/');
+      await page.addScriptTag({ content: source });
+      const result = await page.evaluate(async (recipe) => JSON.stringify(await author.bake(recipe)), recipe);
+      await page.close();
+      return result;
+    }
+    if (!faces) return await run();
+    const paths = inputs.length
+      ? inputs
+      : [null, path.join(src, 'expressions/alchemist.json'), path.join(src, 'expressions/courier.json')];
+    const models = await Promise.all(
+      paths.map(async (filename) => {
+        if (!filename) return run();
+        const recipe = JSON.parse(await readFile(filename, 'utf8'));
+        return run({ ...recipe, name: recipe.name || path.basename(filename, '.json') });
+      }),
+    );
+    return '[' + models.join(',') + ']';
   } finally {
     await browser.close();
   }

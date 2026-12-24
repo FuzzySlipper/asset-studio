@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./relief": {
+      "types": "./dist/relief/index.d.ts",
+      "import": "./dist/relief/index.js"
+    },
     "./orbit": {
       "types": "./dist/orbit/index.d.ts",
       "import": "./dist/orbit/index.js"

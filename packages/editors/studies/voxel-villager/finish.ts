@@ -40,8 +40,8 @@ export function smoothNormals(cells: Cell[]) {
 
 // Pixel accents for this portrait. A sampled iris can be only two cells high
 // and disappears behind the lid, so paint the lid, catchlight and iris together.
-const iris = ['   bbbbb   ', ' bbgdhkdbb ', 'sswgkkkgwss', '  wwggggw  ', '   sssss   '];
-const shades: Record<string, number> = {
+export const iris = ['   bbbbb   ', ' bbgdhkdbb ', 'sswgkkkgwss', '  wwggggw  ', '   sssss   '];
+export const shades: Record<string, number> = {
   b: 0x422126,
   g: 0x347063,
   w: 0xdcc6af,

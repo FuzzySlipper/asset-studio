@@ -1,0 +1,133 @@
+import { beforeAll, expect, it } from 'vitest';
+import { Matrix4, UnsignedIntType } from 'three';
+import { createHuman } from '../src';
+import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
+import {
+  bakeRelief,
+  faceOrigin,
+  faceSize,
+  paintExpression,
+  packRelief,
+  reliefFace,
+  reliefMaps,
+  unit,
+  type ReliefFace,
+} from '../src/relief';
+
+beforeAll(async () => {
+  await initMpfbPacksFromDir();
+});
+
+function countEye(pixels: Uint8Array, left: boolean) {
+  let visible = 0;
+  for (let i = 3; i < pixels.length; i += 4) {
+    if (pixels[i] === 255 && (i >> 2) % faceSize > faceOrigin[0] === left) visible++;
+  }
+  return visible;
+}
+
+function verifyBlink(face: ReliefFace) {
+  const pixels = paintExpression(face);
+  const full = countEye(pixels, true);
+  expect(full).toBeGreaterThan(7);
+  paintExpression(face, { blink_L: 0.5 }, pixels);
+  expect(countEye(pixels, true)).toBeLessThan(full);
+  expect(countEye(pixels, true)).toBeGreaterThan(0);
+  paintExpression(face, { blink_L: 1 }, pixels);
+  expect(countEye(pixels, true)).toBe(0);
+  expect(countEye(pixels, false)).toBeGreaterThan(7);
+  paintExpression(face, { blink_L: 1, blink_R: 1, mouth_smile: 0.8 }, pixels);
+  expect(countEye(pixels, true) + countEye(pixels, false)).toBe(0);
+}
+
+it('anchors ink to both eyes and the actual neutral lip seam across two GNM fits', (ctx) => {
+  if (!initGnmPackFromDir()) return ctx.skip();
+  const seams = [];
+  for (const gender of [0, 1]) {
+    const h = createHuman({
+      quality: 'low',
+      textures: false,
+      params: {
+        'frame.basis': 'gnm',
+        'frame.height': gender ? 1.86 : 1.55,
+        'body.gender': gender,
+        'head.eyeSpacing': gender ? 0.93 : 1.1,
+        'head.height': gender ? 1.07 : 0.97,
+        'head.lipThickness': gender ? 0.78 : 1.25,
+      },
+    });
+    try {
+      h.setBoneRotation('head', [3, -18, 6]);
+      h.root.updateMatrixWorld(true);
+      const face = reliefFace(h);
+      const matrix = new Matrix4().fromArray(face.toFace);
+      const left = h.getLandmarkWorld('eye.L').applyMatrix4(matrix);
+      expect(left.x).toBeCloseTo(face.eyeX, 4);
+      expect(Math.abs(left.y)).toBeLessThan(0.15);
+      const a = h.meshes['body.skin'].geometry.userData.faceAnchors;
+      expect(face.seam * unit).toBeCloseTo(a.eyeY - a.mouthSlitY, 6);
+      seams.push(face.seam);
+      verifyBlink(face);
+      // A parted mouth adds a dark interior at least one pixel below the closed seam.
+      const idx = 4 * ((faceOrigin[1] + Math.round(face.seam) + 1) * faceSize + faceOrigin[0]);
+      const neutral = paintExpression(face);
+      const opened = paintExpression(face, { mouth_open: 0.9 });
+      expect(opened[idx]).toBeLessThan(neutral[idx]);
+      expect(opened[idx + 3]).toBeGreaterThan(neutral[idx + 3]);
+    } finally {
+      h.dispose();
+    }
+  }
+  expect(seams[1] - seams[0]).toBeGreaterThan(3);
+}, 60000);
+
+it('bakes a posed MPFB character at neutral without changing its live expression or dropping its legs', () => {
+  const human = createHuman({
+    quality: 'low',
+    textures: false,
+    params: { 'frame.basis': 'mpfb', 'outfit.top': 'tee', 'outfit.bottom': 'shorts' },
+  });
+  try {
+    human.setPose('portrait');
+    human.setExpressions({ mouth_smile: 0.91, blink_R: 1 });
+    const expression = human.getExpressions();
+    const field = bakeRelief(human);
+    expect(human.getExpressions()).toEqual(expression);
+    verifyBlink(field.face);
+    expect(field.rows.every((row) => row.length === 12 && row.every(Number.isFinite))).toBe(true);
+    expect(field.rows.some(([, y, , , part]) => part === 1 && y * unit > 0.4 && y * unit < 0.5)).toBe(true);
+    const maps = reliefMaps(field);
+    const { width, height, data: pages } = maps.pages.image;
+    const samples = maps.samples.image.data;
+    let failures = 0;
+    for (const [index, [x, y, z, s]] of field.rows.entries()) {
+      const a = x - s / 2,
+        b = y - s / 2,
+        c = z - s / 2;
+      const page =
+        pages[
+          2 *
+            ((a >> 2) +
+              maps.offset.x +
+              width * ((b >> 2) + maps.offset.y + height * ((c >> 2) + maps.offset.z)))
+        ];
+      if (samples[(page - 1) * 64 + (a & 3) + 4 * (b & 3) + 16 * (c & 3)] !== index + 1) failures++;
+    }
+    expect(failures).toBe(0);
+    maps.pages.dispose();
+    maps.samples.dispose();
+    maps.palette.dispose();
+  } finally {
+    human.dispose();
+  }
+}, 60000);
+
+it('preserves sample 65536 instead of treating it as empty', () => {
+  const rows = Array.from({ length: 65536 }, (_, i) => [(i & 255) + 0.5, (i >> 8) + 0.5, 0.5, 1]);
+  const maps = packRelief(rows, new Uint8Array(65536 * 8));
+  expect(maps.samples.type).toBe(UnsignedIntType);
+  expect(maps.samples.image.data).toContain(65536);
+  maps.pages.dispose();
+  maps.samples.dispose();
+  maps.palette.dispose();
+});

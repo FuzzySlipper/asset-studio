@@ -42,7 +42,7 @@ const strokes = [
   [-4, 26, '  ++ +'],
 ] as const;
 
-const swatches: Record<string, [number, number, boolean]> = {
+export const swatches: Record<string, [number, number, boolean]> = {
   // color, paint coverage, accent layer
   '.': [0x783948, 0.19, false],
   ':': [0x73323b, 0.36, false],
@@ -55,7 +55,7 @@ const swatches: Record<string, [number, number, boolean]> = {
   '+': [0xffce93, 0.36, true],
   '*': [0xffe7b3, 0.51, true],
 };
-const pattern = new Map<number, string>();
+export const pattern = new Map<number, string>();
 for (const [x, y, line] of strokes) {
   for (let i = 0; i < line.length; i++) if (line[i] !== ' ') pattern.set(y * 64 + x + i, line[i]);
 }

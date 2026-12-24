@@ -25,7 +25,7 @@ void main() {
   gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
 }`;
 
-const shadowGLSL = `
+export const shadowGLSL = `
 uniform sampler2D shadeDepth;
 uniform mat4 sunProject;
 float visibility(vec3 world,float bias) {

@@ -68,3 +68,50 @@ Chromium WebGL 2 on Radeon RX 9070 XT, ANGLE Vulkan/RADV, one method at a time a
 Check the reported device and GPU sample count. Omit `--vulkan` for Chromium's default backend. GPU times require `EXT_disjoint_timer_query_webgl2`. JS draw measures elapsed time around draw submission and can overlap GPU work. The real voxel versions pose and upload data on the CPU. The regular meshes use preloaded GPU joint transforms. The JS difference includes that change. Coarse voxels also pay for tracing the fine paint.
 
 This is an orthographic single-actor study. Watch for occasional edge gaps or misplaced colors at grazing angles around fingers and the neckline, especially on the low mesh. The fit, 16-bit cell indices and portrait texture are specific to this look. The test does not cover crowds, animated expressions or independently moving garments.
+
+## Portraits and expression paint
+
+Build the Parahuman package first so the browser bundle can import `@asset-studio/parahuman/relief`. The viewer uses the same local catalogs and Playwright setup as the other comparisons. The default cast needs the GNM Body v4 pack.
+
+```sh
+pnpm --filter @asset-studio/parahuman build
+node packages/editors/studies/voxel-villager/build.mjs --faces /tmp/portraits.html
+```
+
+To use your own characters, pass one or more ordinary Parahuman recipe JSON paths after the output. The optional `name` field sets the label. The examples are [alchemist.json](expressions/alchemist.json) and [courier.json](expressions/courier.json).
+
+```sh
+node packages/editors/studies/voxel-villager/build.mjs --faces /tmp/mine.html ./first.json ./second.json
+```
+
+**Characters** synchronizes camera, light, expression and paint across the lineup. Select a character name to isolate it. **Play expressions** runs a 10.4-second loop. The timeline scrubs it. **Mix expressions** exposes independent left and right blinks, opening, rounding, smiling, frowning, raising and knitting the brows.
+
+**Paint transfer** shows three treatments on the same moving face. Try the alchemist's frown, then the courier's wink.
+
+- **Innkeeper stamp** projects the old smile and eye artwork using the spacing of the eyes. On the alchemist, the mouth marks land under his nose.
+- **Fitted at rest** measures the current identity once and carries the neutral marks along with the mesh. This works well for a modest change of expression. A closing eyelid can still carry iris pixels.
+- **Live paint** updates a 64×64 RGBA layer from the same weights as the eight Parahuman morph targets. Each lid clips its own iris and glint. The lip line, dark opening, cheek folds and brow marks change with the performance. The shader applies direct light after reading the pigment.
+
+| GNM recipe | Eye line to lip seam | Surface cells | Preview triangles | Preview vertices |
+| --- | ---: | ---: | ---: | ---: |
+| Innkeeper | 70.6 mm | 41,592 | 12,362 | 6,271 |
+| Alchemist | 93.0 mm | 58,826 | 13,520 | 6,813 |
+| Courier | 63.1 mm | 43,551 | 12,930 | 6,515 |
+
+### Reusing a bake
+
+```ts
+import { bakeRelief, reliefMaps, paintExpression } from '@asset-studio/parahuman/relief';
+
+const field = bakeRelief(human);
+const maps = reliefMaps(field);
+const marks = paintExpression(field.face, human.getExpressions());
+// After changing the expression, reuse the same storage for the 16 KiB layer.
+paintExpression(field.face, human.getExpressions(), marks);
+```
+
+Bake a dressed, visible human in a standing pose with a relaxed jaw. The sampler temporarily zeroes expression weights and restores them. It fits the fine grid to the face, intermediate detail to the head, wrists and waist, and larger cells to broad surfaces. Each occupied cell records its unlit color, source normal, occlusion and material. A 4³ brick lookup selects 16- or 32-bit IDs based on the occupied cell count. Reuse the field for expression changes. Rebuild it when the underlying body, wardrobe or painted textures change.
+
+**Save bake** downloads a gzip-compressed JSON array of `{name, field}` entries for the selected look or the lineup. Each field contains the neutral surface rows and the measurements for regenerating expression marks. The HTML separately embeds the reduced mesh and sparse morph offsets. [The bake adapter](expressions/bake.ts) and [WebGL renderer](expressions/stage.ts) show how to connect them. The original control retains its fitted hem and petrol-blue tunic. Neither new recipe uses those adjustments.
+
+This study keeps the body in the portrait pose and animates the face. The previous walking comparison is separate. The mouth interior, glints and teeth are stylized marks. The fixed gaze and the hand-tuned mouth projection can show small jumps in oblique views. The data download is experimental and excludes the rig, mesh and animation clips. The ordinary GLB export and Rusty Engine are unchanged.
