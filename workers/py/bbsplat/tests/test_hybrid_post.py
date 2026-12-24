@@ -707,3 +707,31 @@ def test_fit_and_skin_parahuman_fingers_populates_all_15_finger_bones(tmp_path: 
     ibms_out = _read_acc(g_out, b_out, g_out["skins"][0]["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
     for ji in range(3, n_joints):
         assert np.allclose(worlds[ji] @ ibms_out[ji], np.eye(4), atol=1e-4)
+
+    # Also verify stale MPFB2 finger rotation channels in embedded clips are stripped,
+    # while non-finger channels (e.g. hand_r) survive intact.
+    t_arr = np.array([0.0, 1.0], dtype=np.float32)
+    q_wild = np.array([[0.7071, 0.0, 0.0, 0.7071], [0.7071, 0.0, 0.0, 0.7071]], dtype=np.float32)
+    t_acc = push_acc(t_arr, 5126, "SCALAR")
+    gltf["accessors"][t_acc]["min"] = [0.0]
+    gltf["accessors"][t_acc]["max"] = [1.0]
+    q_acc = push_acc(q_wild, 5126, "VEC4")
+    gltf["animations"] = [
+        {
+            "name": "Standing-Idle",
+            "samplers": [{"input": t_acc, "output": q_acc, "interpolation": "LINEAR"}],
+            "channels": [
+                {"sampler": 0, "target": {"node": 2, "path": "rotation"}},  # hand_r (must stay)
+                {"sampler": 0, "target": {"node": 3, "path": "rotation"}},  # thumb_01_r (stale, must be stripped!)
+            ],
+        }
+    ]
+    gltf["buffers"][0]["byteLength"] = len(buf)
+    in_stale = tmp_path / "stale_clips.glb"
+    out_clean = tmp_path / "clean_clips.glb"
+    _write_glb(in_stale, gltf, bytes(buf))
+    fit_and_skin_parahuman_fingers(in_stale, out_clean)
+    g_cl, _ = _read_glb(out_clean)
+    ch_nodes = [ch["target"]["node"] for ch in g_cl["animations"][0]["channels"]]
+    assert 2 in ch_nodes
+    assert 3 not in ch_nodes
