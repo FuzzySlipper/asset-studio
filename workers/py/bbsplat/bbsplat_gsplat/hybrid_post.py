@@ -3047,12 +3047,19 @@ def fit_and_skin_parahuman_fingers(
             four_tips = np.stack([digs[i]["tip_world"] for i in four_idx], axis=0)
             u_hand = four_tips.mean(axis=0) - hp
             u_hand /= max(float(np.linalg.norm(u_hand)), 1e-6)
-            c4 = four_tips - four_tips.mean(axis=0, keepdims=True)
-            c4_perp = c4 - np.outer(c4 @ u_hand, u_hand)
-            _, _, vt = np.linalg.svd(c4_perp, full_matrices=False)
-            u_rad = vt[0]
-            if u_rad[2] < 0.0:
-                u_rad = -u_rad
+            # Order index -> middle -> ring -> pinky along the vector perpendicular to u_hand
+            # pointing toward the thumb tip (immune to palm pronation/supination in A-pose).
+            th_vec = digs[th_i]["tip_world"] - four_tips.mean(axis=0)
+            th_perp = th_vec - float(np.dot(th_vec, u_hand)) * u_hand
+            if float(np.linalg.norm(th_perp)) > 1e-4:
+                u_rad = th_perp / float(np.linalg.norm(th_perp))
+            else:
+                c4 = four_tips - four_tips.mean(axis=0, keepdims=True)
+                c4_perp = c4 - np.outer(c4 @ u_hand, u_hand)
+                _, _, vt = np.linalg.svd(c4_perp, full_matrices=False)
+                u_rad = vt[0]
+                if u_rad[2] < 0.0:
+                    u_rad = -u_rad
             four_idx.sort(key=lambda i: -float(np.dot(digs[i]["tip_world"], u_rad)))
             labeled = {
                 "thumb": digs[th_i],
