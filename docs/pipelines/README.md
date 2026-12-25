@@ -30,6 +30,7 @@ studio pipeline note vdtm-texture "Wired --landmark-anchor SAM 3.1 TPS warp (-15
 - [orbit-bank.md](orbit-bank.md) — Stage 2 multi-view orbit turnaround (24-view 6-step H3 vs 4-view QMA), bare base-body generation, and proven Qwen 2.1 i2i ComfyUI wiring.
 - [face-landmarks.md](face-landmarks.md) — Optional SAM 3.1 masks of eyes, brows, nose, mouth and ears per turnaround view (`--crop`, `--threshold`); `vdtm-texture` anchors the face with them automatically.
 - [proxy-fit.md](proxy-fit.md) — Optional fit of parahuman body sliders to the turnaround's silhouettes (`--apply`, `--reg`), what the score does and does not measure, and bare-body measurements.
+- [brushwork.md](brushwork.md) — Not a stage: the Paint tab in the Parahuman editor and the `paint` settings in `parahuman.json`. Brush strokes placed by rule on skin, faces, cloth, leather and metal, on any body.
 - [skin-base.md](skin-base.md) — Optional rule-based skin: anatomy fields, rules, styles and line sets (`--seed`, `--underwear`, `--lines`, `--style`, `--lift-lines`), what is measured and what it does not do yet.
 - [parahuman-proxy.md](parahuman-proxy.md) — Parahuman MPFB2 proxy export, pack-rebuild commands after slider/target changes, canonical sub-parts, and animation retargeting notes.
 - [cloth-drape.md](cloth-drape.md) — Coupled multi-layer GPU cloth simulation (NeDO on RX 9070 / CUDA) and decoupled `clothQuality` body/cloth LODs.

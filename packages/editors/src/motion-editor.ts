@@ -187,6 +187,8 @@ export function mountMotionEditor(
 
   // Direct Parahuman (MPFB2) state
   let activeParahuman: HumanModel | null = null;
+  /** Brushwork on the active Parahuman, when its recipe is painted. */
+  let activePainter: Awaited<ReturnType<typeof buildParahumanFromRecipe>>['painter'];
   let parahumanPresetId: string = PRESETS[0]?.id ?? 'mpfb-wayfarer';
   let parahumanSurfaceMode: SurfaceMode = 'styled';
   let parahumanHeadless = false;
@@ -647,6 +649,8 @@ export function mountMotionEditor(
   function disposeActiveParahuman(): void {
     clothLab.stop();
     fpsLab.detachProp();
+    activePainter?.dispose();
+    activePainter = undefined;
     if (activeParahuman) {
       activeParahuman.root.removeFromParent();
       activeParahuman.dispose();
@@ -1072,6 +1076,7 @@ export function mountMotionEditor(
       const human = built.human;
 
       activeParahuman = human;
+      activePainter = built.painter;
       modelName = title;
       activeArmature = human.root;
       activeSkeleton = human.skeleton.skeleton;

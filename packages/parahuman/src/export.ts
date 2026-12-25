@@ -1,6 +1,7 @@
 import { markSolvedGarments } from './kernel/solved-garments';
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { reduceDressedMesh } from './kernel/reduction';
+import { copyMaterial } from './copy-material';
 import { withPaint } from './texels/index';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import {
@@ -9,6 +10,7 @@ import {
   type BufferGeometry,
   type Object3D,
   type Mesh,
+  type MeshStandardMaterial,
   type Texture,
   type SkinnedMesh,
 } from 'three';
@@ -109,7 +111,21 @@ export function quantizeSkinWeightsMax4(geom: BufferGeometry): BufferGeometry {
 export async function exportGLB(root: Object3D, options: GLBExportOptions = {}): Promise<ArrayBuffer> {
   const replacements = options.colorMaps;
   const budget = options.triangleBudget;
-  if (replacements?.size || budget || options.solvedSlots?.length) root = clone(root);
+  const hasRelief = (obj: Object3D): boolean => Boolean(((obj as Mesh).material as MeshStandardMaterial | undefined)?.bumpMap);
+  let relief = false;
+  root.traverse((obj) => void (relief ||= hasRelief(obj)));
+  if (replacements?.size || budget || options.solvedSlots?.length || relief) root = clone(root);
+  if (relief) {
+    // glTF has no height maps, and engines ignore the extension the exporter would write them to.
+    root.traverse((obj) => {
+      if (!hasRelief(obj)) return;
+      const mesh = obj as Mesh;
+      const flat = copyMaterial(mesh.material as MeshStandardMaterial);
+      flat.bumpMap = null;
+      flat.bumpScale = 1;
+      mesh.material = flat;
+    });
+  }
   if (budget) await reduceDressedMesh(root, budget);
   if (options.solvedSlots?.length) markSolvedGarments(root, options.solvedSlots);
   if (replacements?.size) {

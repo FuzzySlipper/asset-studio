@@ -1,4 +1,6 @@
 import { CrunchPanel } from './parahuman-crunch';
+import { createFigurePainter, layersUnderPaint, PaintPanel } from './parahuman-paint';
+import { readPaintSettings, type PaintSettings } from '@asset-studio/parahuman/paint';
 import type { CrunchSettings } from '@asset-studio/parahuman/relief';
 import * as THREE from 'three';
 import { applyGarmentUvLayout } from './parahuman-garment-uv';
@@ -138,6 +140,8 @@ export interface ParahumanConfigValue {
   garmentTextures?: Partial<Record<GarmentTextureSlot, string>>;
   garmentTints?: Partial<Record<GarmentTextureSlot, string>>;
   faceLayers?: Partial<FaceLayerSelection>;
+  /** Brushwork. Left out when the character is not painted. */
+  paint?: PaintSettings | null;
   texels?: TexelSettings;
   crunch?: CrunchSettings;
   params: Partial<HumanParams>;
@@ -244,6 +248,7 @@ export function mountParahumanEditor(
     garmentTextures: options.value?.garmentTextures ? { ...options.value.garmentTextures } : undefined,
     garmentTints: options.value?.garmentTints ? { ...options.value.garmentTints } : undefined,
     crunch: structuredClone(options.value?.crunch),
+    paint: readPaintSettings(options.value?.paint) ?? undefined,
     texels: options.value?.texels && texelSettings(options.value.texels),
     faceLayers: options.value?.faceLayers ? { ...options.value.faceLayers } : undefined,
     params: {
@@ -734,6 +739,7 @@ export function mountParahumanEditor(
 
   function applyGarmentTextures(): void {
     if (!human || human.surfaceMode !== 'styled') return;
+    painter.lift();
     const slots: Array<{
       slot: GarmentTextureSlot;
       styleKey: 'outfit.top' | 'outfit.bottom' | 'outfit.cloak' | 'outfit.armor';
@@ -821,6 +827,7 @@ export function mountParahumanEditor(
         }
       }
     }
+    painter.refresh();
   }
 
   // Live canonical-UV Face & Skin Layer Compositor state
@@ -833,7 +840,29 @@ export function mountParahumanEditor(
 
   function scheduleFaceLayers(): void {
     if (!human || disposed || human.surfaceMode !== 'styled') return;
-    faceReady = applyFaceLayersLive(human, human.params, { ...faceSelection }, options.facesUrl ?? '', faceState);
+    painter.lift();
+    faceReady = applyFaceLayersLive(human, human.params, layersUnderPaint(faceSelection, painter.value !== null), options.facesUrl ?? '', faceState);
+    painter.refresh();
+  }
+
+  // Brushwork over whatever the figure wears. It repaints itself when the figure changes.
+  const painter = createFigurePainter({
+    figure: () => (disposed ? null : human),
+    face: () => faceSelection,
+    settled: () => faceReady,
+    onWear() {
+      applyMaterialDebugFlags();
+      if (activeGroup === 'texels') renderInspector();
+    },
+    onStatus: (status) => paintPanel.show(status),
+  });
+  const paintPanel = new PaintPanel(painter);
+  function setPaint(next: PaintSettings | null): void {
+    const was = painter.value !== null;
+    state.paint = next ?? undefined;
+    painter.set(next);
+    // The skin under the paint is composited differently.
+    if (was !== (next !== null)) scheduleFaceLayers();
   }
 
   /** Re-bind all live visual overlays (garment textures, face/skin layers, debug material flags, expressions) after any surface rebuild. */
@@ -981,6 +1010,7 @@ export function mountParahumanEditor(
       ...state,
       gnmFit: identities.get(savedParams['frame.basis'] ?? ''),
       crunch: structuredClone(state.crunch),
+      paint: painter.value ? structuredClone(painter.value) : undefined,
       texels: state.texels && texelSettings(state.texels),
       pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
@@ -2301,6 +2331,7 @@ export function mountParahumanEditor(
     crunch.close();
     tabsEl.innerHTML = '';
     const extraTabs = [
+      { id: 'paint', label: 'Paint' },
       { id: 'closet', label: 'Closet' },
       { id: 'reffit', label: 'Ref Fit' },
       { id: 'cloth', label: 'Cloth Lab' },
@@ -2326,9 +2357,17 @@ export function mountParahumanEditor(
     }
 
     controlsEl.innerHTML = '';
+    if (activeGroup === 'paint' && human) {
+      paintPanel.open(controlsEl, human, (settings) => {
+        setPaint(settings);
+        notifyChange();
+      });
+      return;
+    }
     if (activeGroup === 'crunch' && human) {
       crunch.open(controlsEl, human, state.crunch, async () => {
         await Promise.all([faceReady, waitForDrape()]);
+        await painter.ready();
       }, (settings) => {
         state.crunch = settings;
         notifyChange(true);
@@ -3027,6 +3066,7 @@ export function mountParahumanEditor(
       dispatchStudioEvent(container, 'as:error', { message: error.message });
     }
   }
+  painter.set(state.paint ?? null);
   void boot();
 
   basisEl.addEventListener('change', () => {
@@ -3128,6 +3168,7 @@ export function mountParahumanEditor(
   const exportBudget = () => Number(budgetEl.value) || undefined;
   async function downloadGlb(colorMaps?: ReadonlyMap<THREE.Texture, THREE.Texture>) {
     await Promise.all([faceReady, waitForDrape()]);
+    await painter.ready();
     if (!human) return;
     resetWardrobeSecondaryMotion(mountedWardrobe);
     const triangleBudget = exportBudget();
@@ -3340,6 +3381,7 @@ export function mountParahumanEditor(
         human?.update(merged);
         refreshBasisDropdown();
       }
+      if (next.paint !== undefined || next.schema || newCharacter) setPaint(readPaintSettings(next.paint));
       restoreDrape();
       state.garmentTextures = next.garmentTextures ? { ...next.garmentTextures } : undefined;
       state.garmentTints = next.garmentTints ? { ...next.garmentTints } : undefined;
@@ -3428,6 +3470,7 @@ export function mountParahumanEditor(
     getHuman: () => human,
     async exportGlb() {
       await Promise.all([faceReady, waitForDrape()]);
+      await painter.ready();
       if (!human) throw new Error('Parahuman not initialized');
       resetWardrobeSecondaryMotion(mountedWardrobe);
       return human.exportGLB({ solvedSlots: ['skirt', 'kilt', 'robe', 'cloak'], triangleBudget: exportBudget() });
@@ -3466,6 +3509,7 @@ export function mountParahumanEditor(
       ro.disconnect();
       texels.close();
       crunch.close();
+      painter.dispose();
       clothLab.dispose();
       camListeners.clear();
       clearDebugOverlays();

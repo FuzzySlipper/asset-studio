@@ -4,6 +4,8 @@
  * Zero-server: all asset URLs (`wardrobeUrl`, `garmentsUrl`) are passed in by the caller.
  */
 import { registerGnmFit, type GnmFit } from './parahuman-gnm.js';
+import { readPaintSettings, type LivePainter, type LivePaintSizes } from '@asset-studio/parahuman/paint';
+import { createFigurePainter, layersUnderPaint } from './parahuman-paint.js';
 import { applyFaceLayersLive, createFaceCompositorState, DEFAULT_FACE_SELECTION, loadMergedFacesIndex, type FaceLayerSelection } from './parahuman-faces.js';
 import { createShadowPreservingTintedTexture } from './parahuman-tint.js';
 import { garmentTargets, loadGarmentCatalog } from './parahuman-garments.js';
@@ -36,6 +38,8 @@ export interface ParahumanRecipeInput {
   gnmFit?: GnmFit;
   nedoDrape?: NedoDrape | null;
   faceLayers?: Partial<FaceLayerSelection>;
+  /** Brushwork settings (`parahuman-paint/1`). */
+  paint?: unknown;
   preset?: string;
   gender?: string;
   quality?: HumanQuality;
@@ -71,6 +75,8 @@ export interface RecipeBuildOptions {
   /** Optional base URL for garments/ texture catalog (e.g. `/parahuman-data/garments`). */
   garmentsUrl?: string;
   facesUrl?: string;
+  /** Texture sizes for a painted recipe. The full size takes several seconds per figure. */
+  paintSizes?: LivePaintSizes;
 }
 
 export interface BuiltRecipeHuman {
@@ -79,6 +85,8 @@ export interface BuiltRecipeHuman {
   appliedWardrobe: string[];
   appliedTextures: string[];
   warnings: string[];
+  /** Set for a painted recipe. Dispose of it with the figure. */
+  painter?: LivePainter;
 }
 
 const HEAD_WARDROBE_SLOTS = new Set(['hair', 'beard', 'helmet', 'hat', 'horns', 'eyewear']);
@@ -213,6 +221,7 @@ export async function buildParahumanFromRecipe(
               applyGarmentUvLayout(m.geometry, entry, tex);
               mat.map = painted;
               mat.color.set('#ffffff');
+              mat.userData.__asGarmentTex = true;
               mat.needsUpdate = true;
             }
             appliedTextures.push(`${slot}:${texId}`);
@@ -226,10 +235,18 @@ export async function buildParahumanFromRecipe(
     }
   }
 
+  const settings = surfaceMode === 'styled' ? readPaintSettings(recipe.paint) : null;
+  const face = { ...DEFAULT_FACE_SELECTION, ...recipe.faceLayers };
   if (surfaceMode === 'styled' && recipe.faceLayers && typeof document !== 'undefined') {
     const state = createFaceCompositorState();
     state.index = await loadMergedFacesIndex([options.facesUrl ?? '', ...(options.overlays?.facesUrls ?? [])].filter(Boolean));
-    await applyFaceLayersLive(human, human.params, { ...DEFAULT_FACE_SELECTION, ...recipe.faceLayers }, options.facesUrl ?? '', state);
+    await applyFaceLayersLive(human, human.params, layersUnderPaint(face, settings !== null), options.facesUrl ?? '', state);
   }
-  return { human, wardrobeMount, appliedWardrobe, appliedTextures, warnings };
+  let painter: LivePainter | undefined;
+  if (settings) {
+    painter = createFigurePainter({ figure: () => human, face: () => face }, options.paintSizes);
+    painter.set(settings);
+    await painter.ready();
+  }
+  return { human, wardrobeMount, appliedWardrobe, appliedTextures, warnings, painter };
 }

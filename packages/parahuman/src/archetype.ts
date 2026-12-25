@@ -87,6 +87,8 @@ export interface ParahumanRecipeDoc {
   garmentTextures?: Partial<Record<GarmentSlotKey, string>>;
   garmentTints?: Partial<Record<GarmentSlotKey, string>>;
   faceLayers?: Record<string, unknown>;
+  /** Brushwork settings (`parahuman-paint/1`), passed on as they are. */
+  paint?: unknown;
   params?: Partial<HumanParams>;
 }
 
@@ -417,6 +419,7 @@ export function resolveArchetype(archetype: ParahumanArchetype, seed: number | s
   if (Object.keys(garmentTextures).length) recipe.garmentTextures = garmentTextures;
   if (Object.keys(garmentTints).length) recipe.garmentTints = garmentTints;
   if (Object.keys(faceLayers).length) recipe.faceLayers = faceLayers;
+  if (base.paint) recipe.paint = base.paint;
 
   return {
     archetypeId: archetype.id,

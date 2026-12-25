@@ -5,6 +5,8 @@
 - **Outputs:** `orbit/skin/skin_base.png`, `orbit/skin/art_mask.png`, `orbit/skin/skin.json`; with baked art also `orbit/skin/skin_texture.png`
 - **Optional.** Nothing depends on it, and it changes nothing outside `orbit/skin/`. No later stage reads its output yet.
 
+For painted skin, faces and clothes that can be adjusted live on any body, see [brushwork.md](brushwork.md).
+
 ## What it is for
 
 Transferring a turnaround onto the mesh repaints the same ordinary human details (shading, muscle, knees, underwear) for every character, and every character inherits that transfer's smears. This stage paints those details from rules instead, so they come out the same way on every body and follow the body's sliders.

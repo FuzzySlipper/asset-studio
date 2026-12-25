@@ -1,0 +1,75 @@
+# Brushwork: Paint a Parahuman by Rule
+
+- **Code:** `packages/parahuman/src/paint/` (`@asset-studio/parahuman/paint`), editor panel in `packages/editors/src/parahuman-paint.ts`
+- **Where:** the **Paint** tab in the Parahuman editor. Not a pipeline stage: it runs live in the browser, and in Node, with no server.
+- **Saved as:** `paint` in `parahuman.json` (`parahuman-paint/1`: a style, a seed and the dials that were moved). Never pixels.
+
+## What it is for
+
+The painterly splat characters look the way they do because of brushwork: strokes that run down a fold, colour broken into neighbouring hues, dark creases, a face built from planes. This gives a Parahuman that quality without copying any picture onto it. It is a set of rules for where strokes go, so it can be adjusted, repeated and fixed, and it follows the body and the clothes when they change.
+
+It does not depend on a body. The rules read a list of surfaces with texture coordinates and a frame of landmarks (`PaintFrame`). No rule names a vertex, a UV island or a basis, so a new body only has to supply the frame (`figure.ts`).
+
+## How it works
+
+| Step | What happens | Where |
+|---|---|---|
+| **Read the shape** | Each surface is welded, then measured: fine and broad curvature, which way folds run, distance to a free edge, hems, and seams (places where the texture layout is cut but the surface is not). | `relief.ts` |
+| **Read the light** | Depth pictures from 72 directions say how open each point is within 35 mm, within 160 mm, and to the sky. | `relief.ts` |
+| **Read the face** | A depth picture from the front. The lips part at the sharpest notch between nose and chin, and the lids are followed round the eyeball. Landmarks are only the fallback. | `face.ts` |
+| **Place strokes** | Three layers (block-in, forms, accents), then drawn lines: lids, lips, brows, creases, stubble, hems, stitching. A stroke is a place, a direction, a size and a colour in 3D. | `strokes.ts` |
+| **Mix colour** | In OKLab, from the colour or art already on the part. Broken colour shows in the half-tones; full light and deep shadow stay pure. An open area comes out at the colour that was picked. | `color.ts` |
+| **Stamp** | Strokes land on every texel they reach in space, so they cross texture seams. Front to back, skipping what is already covered. | `texels.ts` |
+| **Wear** | Paint goes on as copies of the figure's materials. The figure's own are never changed. | `coat.ts` |
+
+Every triangle rolls its own dice from the seed, so moving a slider moves the strokes with the body instead of shuffling them.
+
+## Using it
+
+Tick **Paint this character**, pick a style, then move dials. A quick coat (1024 px skin, 512 px clothes) goes on first and the full one (2048 and 1024) follows when the dials rest. Only the parts a change touches are repainted. After a body or outfit change the paint it had goes straight back on, and is replaced once the new coat is ready.
+
+| Style | Look |
+|---|---|
+| Oil portrait | Layered strokes along the folds, broken colour in the half-tones. The default. |
+| Bold gouache | Few, wide, flat strokes and clear steps between light and dark |
+| Dry brush | Thin scratchy strokes, worn and earthy |
+| Soft storybook | Gentle blended strokes, clean colour |
+
+- **New strokes** changes the seed: same settings, different strokes.
+- **Painted light** is how much light and shadow is in the paint. Lower it for a scene with strong lighting of its own.
+- Beard shadow, age lines and cropped hair start from the figure until they are set.
+- Garment textures and face layers still work: strokes pick their colours up from them. While paint is on, face layers are composited over flat skin, and brows, lips or beard shadow are not drawn where a layer already has them.
+- Settle cloth first. Loose, settled cloth has real folds, and the folds are what the strokes follow.
+
+In code:
+
+```ts
+import { defaultPaint, figureScene, LivePainter, paintFigure, readFigure } from '@asset-studio/parahuman/paint';
+
+const painter = new LivePainter({ figure: () => human });
+painter.set({ ...defaultPaint('gouache'), dials: { dirt: 1 } });
+await painter.ready();      // the full coat is on; call painter.refresh() after changing the figure
+
+const figure = await readFigure(figureScene(human));   // or just the pixels
+const { surfaces } = await paintFigure(figure!, defaultPaint());
+```
+
+`buildParahumanFromRecipe` paints a recipe that has `paint` and returns the painter, which has to be disposed of with the figure. `paintSizes` makes it smaller and faster.
+
+## Exports
+
+A GLB carries the paint as JPEG colour maps, about 5 to 9 MB for a dressed figure with the full coat. **Paint relief** (how strokes catch the light) is a height map. glTF has none, so it shows in Studio and is left out of the file.
+
+## Gotchas
+
+- `Material.clone` drops the shader hooks that hold the eight-weight skinning, and limbs come apart. Use `copyMaterial`.
+- Do not keep materials in `mesh.userData`. Exports and `SkeletonUtils.clone` turn it into JSON.
+- Code that changes a figure's own materials while it may be painted calls `painter.lift()` first and `painter.refresh()` after.
+- Colour patches on cloth are three times longer than wide. Round ones read as camouflage.
+- Strokes are grouped into 5 cm regions within each layer. Without that, stamping spends its time on cache misses.
+- Modelled hair is not painted. Its strips overlap in the texture, so strokes would land on several at once.
+- `measureFaceAnchors` puts the mouth about 2 cm too high on male MPFB2 faces. The painter finds the lips itself, but the mouth cavity and `mouth_open` still use the landmark.
+
+## Dev Log
+
+- 2026-12-25: First version, wired into the Parahuman editor, recipes and GLB export. Checked on GNM and MPFB2 with pattern and settled loose cloth, over a catalog tunic and face layers, and through a body switch, a settle, a save and reload. A dressed GNM figure takes about 340k strokes on skin and 30k on clothes. On den-agents under heavy load (load average 40) that is 9 s for the full coat, down from about 17 s before strokes were stamped front to back and grouped by region (stamping 9.2 s to 4.0 s); the quick coat is 6 s for everything and under 2 s for clothes alone. Mean painted colour is within 0.09 OKLab lightness of the picked colour on every garment measured. Not done: modelled hair, a brush for painting by hand, relief in exports. Not measured on an idle desktop.

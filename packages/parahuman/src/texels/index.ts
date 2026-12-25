@@ -1,3 +1,4 @@
+import { copyMaterial } from '../copy-material';
 import * as THREE from 'three';
 import { bakePaint, islandMask, paintedTexture, readPaint, type PaintSurface } from './bake';
 import { DEFAULT_TEXEL_TARGET, fitTexels, REFERENCE_HEIGHT, texelGrid, type TexelPixels, type TexelReport } from './fit';
@@ -80,10 +81,7 @@ function artworks(root: THREE.Object3D) {
 export function withPaint(material: PaintMaterial, replacements: ReadonlyMap<THREE.Texture, THREE.Texture>) {
   const map = material.map && replacements.get(material.map);
   if (!map) return material;
-  const copy = material.clone() as PaintMaterial;
-  // Three omits custom shader hooks (including eight-weight skinning) on clone.
-  copy.onBeforeCompile = material.onBeforeCompile;
-  copy.customProgramCacheKey = material.customProgramCacheKey;
+  const copy = copyMaterial(material);
   copy.map = map;
   return copy;
 }
