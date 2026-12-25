@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -99,6 +101,22 @@ func TestVoxelModelCommands(t *testing.T) {
 	}
 	run(true, "validate", at("back.json"))
 	run(false, "import-props", at("boxes.json"), "--surfaces", at("drum.json"), "--out", at("back.json")) // there already
+
+	// Half cubes keep to themselves in a file of their own, whatever is asked for.
+	half := strings.Replace(voxelTestModels, `"cube": 0.0625`, `"cube": 0.03125`, 1)
+	if err := os.WriteFile(at("half.json"), []byte(half), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, args := range [][]string{{}, {"--resolution", "16"}, {"--resolution", "32"}, {"--cell", "3"}} {
+		boxes, back := at(fmt.Sprintf("half%d.boxes.json", i)), at(fmt.Sprintf("half%d.json", i))
+		run(true, append([]string{"export-props", at("half.json"), "--out", boxes}, args...)...)
+		if got := run(true, "import-props", boxes, "--surfaces", at("drum.json"), "--out", back); got["cubes"] != 68.0 {
+			t.Errorf("half cubes with %v: %v", args, got)
+		}
+		if raw, _ := os.ReadFile(back); !strings.Contains(string(raw), `"cube": 0.03125`) {
+			t.Errorf("half cubes with %v are now %s", args, raw)
+		}
+	}
 
 	started := run(true, "new", at("crate.json"), "--surfaces", at("drum.json"), "--size", "8,8,12", "--surface", "steel")
 	if started["id"] != "crate" {

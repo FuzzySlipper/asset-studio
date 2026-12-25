@@ -1,9 +1,9 @@
 /** What stands under the drawing of a model or a prop: the boxes of a prop, how a model moves, and what it is exported as. */
 import { button, check, download, fill, h, options, rebuilt } from './dom.js';
 import { assetEntry, type ModelGlb } from './model-glb.js';
-import { clipSeconds, partNames, pivotOf } from './motions.js';
+import { clipSeconds, fitsBeside, freeMotion, partNames, pivotOf } from './motions.js';
 import { printJson } from './json-text.js';
-import { BODY, MOTIONS, cubesOfBox, type BoxSpec, type ClipSpec, type ModelBody, type MotionName, type MotionSpec, type PlacedShape } from './voxel-model.js';
+import { BODY, MOTIONS, cubesOfBox, propsFile, type BoxSpec, type ClipSpec, type ModelBody, type MotionName, type MotionSpec, type PlacedShape } from './voxel-model.js';
 
 const SIDES = ['East', 'South', 'Up'];
 
@@ -249,16 +249,20 @@ export class MotionPanel {
       'data-key': `${name}/seconds`,
       onchange: () => Number(seconds.value) > 0 && this.onClip(name, { ...clip, seconds: Number(seconds.value) }),
     });
+    const free = freeMotion(clip.motions, parts);
+    const more = button('+ motion', free ? 'Another motion at the same time' : 'Every part moves in every way already', () => free && put([...clip.motions, free]));
+    more.disabled = !free;
     return h(
       'div',
       { class: 'as-vk-clip' },
       h('div', { class: 'as-vk-row' }, h('strong', { class: 'as-vk-field-name' }, name), seconds, h('span', { class: 'as-vk-quiet' }, 's'), button('Play', `Show the GLB and play ${name}`, () => this.onPlay(name)), button('Remove', 'Take the clip away', () => this.onClip(name, undefined))),
       clip.motions.map((motion, at) => {
+        const others = clip.motions.filter((_, index) => index !== at);
         const change = (part: Partial<MotionSpec>) => put(clip.motions.map((one, index) => (index === at ? { ...one, ...part } : one)));
         const kind = h('select', { class: 'as-vk-select', 'aria-label': 'Motion', 'data-key': `${name}/${at}/kind`, onchange: () => change({ motion: kind.value as MotionName }) });
-        options(kind, MOTIONS.map((value) => ({ value, label: MOTION_LABELS[value] })), motion.motion);
+        options(kind, MOTIONS.map((value) => ({ value, label: MOTION_LABELS[value], disabled: value !== motion.motion && !fitsBeside({ ...motion, motion: value }, others) })), motion.motion);
         const part = h('select', { class: 'as-vk-select', 'aria-label': 'Part', 'data-key': `${name}/${at}/part`, onchange: () => change({ part: part.value === BODY ? undefined : part.value }) });
-        options(part, parts.map((value) => ({ value, label: value === BODY ? 'all of it' : value })), motion.part ?? BODY);
+        options(part, parts.map((value) => ({ value, label: value === BODY ? 'all of it' : value, disabled: value !== (motion.part ?? BODY) && !fitsBeside({ ...motion, part: value }, others) })), motion.part ?? BODY);
         part.disabled = motion.motion === 'shatter';
         const amount = h('input', {
           type: 'number',
@@ -272,14 +276,15 @@ export class MotionPanel {
         });
         return h('div', { class: 'as-vk-row' }, kind, part, amount, clip.motions.length > 1 && h('button', { type: 'button', class: 'as-vk-x', title: 'Take this motion away', onclick: () => put(clip.motions.filter((_, index) => index !== at)) }, '×'));
       }),
-      button('+ motion', 'Another motion at the same time', () => put([...clip.motions, { motion: clip.motions.some((one) => one.motion === 'bob') ? 'pulse' : 'bob' }])),
+      more,
     );
   }
 }
 
 export interface ExportEvents {
   glb: (options: { rigged: boolean; texels: number }) => Promise<ModelGlb>;
-  boxes: () => { boxes: BoxSpec[]; notes: string[] };
+  /** The boxes, with the cells they are in and the cubes of those that they need. */
+  boxes: () => { boxes: BoxSpec[]; resolution: number; cellMetres: number; notes: string[] };
   tell: (message: string) => void;
 }
 
@@ -354,9 +359,9 @@ export class ExportPanel {
   }
 
   private saveBoxes(): void {
-    const { boxes, notes } = this.events.boxes();
+    const { boxes, resolution, cellMetres, notes } = this.events.boxes();
     this.told.textContent = [`${boxes.length} boxes.`, ...notes].join(' ');
-    download(`${this.id}.props.json`, `${printJson({ prop_shapes: { [this.id]: boxes } }, '')}\n`, 'application/json');
+    download(`${this.id}.props.json`, `${printJson(propsFile(this.id, boxes, resolution, cellMetres), '')}\n`, 'application/json');
   }
 }
 

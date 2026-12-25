@@ -49,10 +49,10 @@ export function check(label: string, title: string, checked: boolean, onpick: (o
   return h('label', { class: 'as-vk-check', title }, box, label);
 }
 
-export function options(select: HTMLSelectElement, names: readonly (string | { value: string; label: string })[], value: string): void {
+export function options(select: HTMLSelectElement, names: readonly (string | { value: string; label: string; disabled?: boolean })[], value: string): void {
   fill(
     select,
-    names.map((name) => (typeof name === 'string' ? h('option', { value: name }, name) : h('option', { value: name.value }, name.label))),
+    names.map((name) => (typeof name === 'string' ? h('option', { value: name }, name) : h('option', { value: name.value, disabled: name.disabled ?? false }, name.label))),
   );
   select.value = value;
 }

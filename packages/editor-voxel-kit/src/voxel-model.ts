@@ -458,6 +458,17 @@ export function onCubes(boxes: readonly BoxSpec[], resolution: number): boolean 
   return boxes.every((box) => [...box.min, ...box.max, ...(box.repeat?.by ?? [])].every(whole));
 }
 
+/** Cubes to a cell that have every edge of the boxes on one: those wanted if they do, else the model's own, else the fewest. */
+export function resolutionFor(boxes: readonly BoxSpec[], own: number, wanted?: number): number {
+  const tries = [wanted ?? 0, Math.round(own), ...Array.from({ length: 256 }, (_, at) => at + 1)];
+  return tries.find((one) => one >= 1 && onCubes(boxes, one)) ?? Math.max(1, Math.round(own));
+}
+
+/** A prop in a file of its own, which says what an area about it would, so that it is read again as the same cubes. */
+export function propsFile(name: string, boxes: BoxSpec[], resolution: number, cellMetres: number) {
+  return { resolution, cell_size: cellMetres, prop_shapes: { [name]: boxes } };
+}
+
 // ---- symmetry and filling ----
 
 export type ModelSymmetry = 'none' | 'x' | 'z' | 'xz' | 'radial';

@@ -6,10 +6,10 @@ import { freeName, isId } from './edits.js';
 import type { Size3, VoxelGrid } from './grid.js';
 import { printJson } from './json-text.js';
 import type { LabContext, LabTab } from './lab.js';
-import { localId, type KitFile, type Placed, type SurfaceSetSpec } from './model.js';
+import { DEFAULT_RESOLUTION, localId, type KitFile, type Placed, type SurfaceSetSpec } from './model.js';
 import { addModel, addShape, putBoxes, putCubes, putField, putMark, putNamed, relativePath, removeModel, removeShape } from './model-edits.js';
 import { modelGlb, type ModelGlb } from './model-glb.js';
-import { BoxPanel, ExportPanel, MotionPanel, toldOf } from './model-panels.js';
+import { BoxPanel, ExportPanel, MotionPanel, toldOf, type ExportEvents } from './model-panels.js';
 import { GridPainter } from './painter.js';
 import type { Symmetry } from './picture.js';
 import { modelScene } from './scenes.js';
@@ -37,6 +37,7 @@ import {
   readBoxes,
   readModel,
   resizeBody,
+  resolutionFor,
   unpadded,
   writeBoxes,
   type BoxSpec,
@@ -858,6 +859,10 @@ export class ModelTab implements LabTab {
       this.lab.refuse(`${surface || 'Nothing'} is not a surface of the set.`);
       return this.refresh();
     }
+    if (part === 'root' || /[. ]/.test(part)) {
+      this.lab.refuse(`"${part}" is not a name for a part: no dots or spaces, and "root" is what all of them hang on.`);
+      return this.refresh();
+    }
     if (work.model) return this.lab.apply(putMark(this.lab.document, work.model, mark.mark, part === BODY ? { surface } : { surface, part }), work.key);
     this.extra = this.extra.map((one) => (one === mark.surface ? surface : one));
     this.lab.apply(putBoxes(this.lab.document, work.shape, work.shape.boxes.map((box) => (box.surface === mark.surface ? { ...box, surface } : box))), work.key);
@@ -989,12 +994,13 @@ export class ModelTab implements LabTab {
     return modelGlb(work.body, work.set, await picturesOf(work.set, work.body.marks.map(({ surface }) => surface), this.pixels), how);
   }
 
-  private boxesOf(): { boxes: BoxSpec[]; notes: string[] } {
+  private boxesOf(): ReturnType<ExportEvents['boxes']> {
     const { work } = this;
-    if (!work) return { boxes: [], notes: [] };
-    if (work.shape) return { boxes: work.shape.boxes, notes: [] };
+    if (!work) return { boxes: [], resolution: DEFAULT_RESOLUTION, cellMetres: 1, notes: [] };
+    if (work.shape) return { boxes: work.shape.boxes, resolution: work.shape.resolution, cellMetres: work.shape.cellMetres, notes: [] };
     const boxes = writeBoxes(work.body, 1);
-    return { boxes, notes: onCubes(boxes, 16) ? ['In cells of 1 m, for an area of 16 cubes to a cell.'] : [`Its cubes of ${work.body.cube * 100} cm need an area of ${Math.round(1 / work.body.cube)} cubes to a cell of 1 m.`] };
+    const resolution = resolutionFor(boxes, 1 / work.body.cube);
+    return { boxes, resolution, cellMetres: 1, notes: onCubes(boxes, 16) ? ['In cells of 1 m, for an area of 16 cubes to a cell.'] : [`Its cubes of ${work.body.cube * 100} cm need an area of ${resolution} cubes to a cell of 1 m.`] };
   }
 
   private async showGlb(): Promise<void> {

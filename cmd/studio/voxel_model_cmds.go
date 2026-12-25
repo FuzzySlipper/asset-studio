@@ -211,6 +211,8 @@ func runVoxelExportProps(args []string) error {
 		Cubes   int               `json:"cubes"`
 		Boxes   []json.RawMessage `json:"boxes"`
 		Notes   []string          `json:"notes"`
+		// Cubes across a cell that the boxes need, which is what was asked for if they fit it.
+		Resolution int `json:"resolution"`
 	}
 	params := map[string]any{"subject": *model, "cellMetres": *cell, "resolution": *resolution}
 	if *name != "" {
@@ -219,10 +221,13 @@ func runVoxelExportProps(args []string) error {
 	if err := callVoxelWorker("voxel.exportProps", doc, params, &result); err != nil {
 		return err
 	}
-	// A box to a line, under the name an area has them by.
+	if result.Resolution < 1 {
+		return fmt.Errorf("export-props: the Node worker is older than this studio; build it with pnpm --filter @asset-studio/node-worker build")
+	}
+	// A box to a line, under the name an area has them by, with what the area would say of its cubes.
 	var text strings.Builder
 	key, _ := json.Marshal(result.Name)
-	fmt.Fprintf(&text, "{\n  \"prop_shapes\": {\n    %s: [", key)
+	fmt.Fprintf(&text, "{\n  \"resolution\": %d,\n  \"cell_size\": %g,\n  \"prop_shapes\": {\n    %s: [", result.Resolution, *cell, key)
 	for i, box := range result.Boxes {
 		if i > 0 {
 			text.WriteByte(',')
@@ -236,7 +241,7 @@ func runVoxelExportProps(args []string) error {
 	if *asJSON {
 		return writeJSON(map[string]any{
 			"ok": true, "out": outAbs, "subject": result.Subject, "name": result.Name, "cubes": result.Cubes,
-			"boxes": len(result.Boxes), "prop_shapes": map[string]any{result.Name: result.Boxes}, "notes": result.Notes,
+			"boxes": len(result.Boxes), "resolution": result.Resolution, "cell_size": *cell, "prop_shapes": map[string]any{result.Name: result.Boxes}, "notes": result.Notes,
 		})
 	}
 	for _, note := range result.Notes {

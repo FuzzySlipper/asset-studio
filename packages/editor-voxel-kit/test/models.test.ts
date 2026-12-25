@@ -26,6 +26,11 @@ import {
   putCubes,
   putMark,
   addModel,
+  fitsBeside,
+  freeMotion,
+  partNames,
+  propsFile,
+  resolutionFor,
   removeModel,
   readBoxes,
   readModel,
@@ -37,6 +42,7 @@ import {
   type BoxSpec,
   type CubeHit,
   type ModelBody,
+  type MotionSpec,
   type VoxelModelSpec,
 } from '../src/models.js';
 
@@ -189,6 +195,8 @@ describe('models', () => {
   });
 });
 
+const checks = { width: 2, height: 2, data: [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255] };
+
 describe('strokes', () => {
   const block = () => {
     const grid = new VoxelGrid([8, 8, 8]);
@@ -242,7 +250,6 @@ describe('strokes', () => {
 });
 
 describe('GLBs of models', () => {
-  const checks = { width: 2, height: 2, data: [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255] };
 
   it('have every face that shows, turned outward, and no other', async () => {
     const body = readModel(DRUM);
@@ -336,6 +343,66 @@ describe('GLBs of models', () => {
         if (clip.name === 'idle') values.slice(-wide).forEach((part, k) => expect(part).toBeCloseTo(rest[k], 6));
       }
     }
+  });
+});
+
+describe('motions of one clip', () => {
+  it('that are added each move something of their own, until nothing is left', async () => {
+    const parts = partNames(readModel(DRUM));
+    const motions: MotionSpec[] = [{ motion: 'pulse' }];
+    for (let free = freeMotion(motions, parts); free; free = freeMotion(motions, parts)) motions.push(free);
+    expect(motions).toHaveLength(3 * parts.length);
+    const { json } = readGlb((await modelGlb(readModel({ ...DRUM, clips: { idle: { motions } } }), SET, { checks }, { rigged: true })).bytes);
+    const targets = json.animations[0].channels.map(({ target }: { target: { node: number; path: string } }) => `${target.node}/${target.path}`);
+    expect([targets.length, new Set(targets).size]).toEqual([motions.length, motions.length]);
+  });
+
+  it('that move the same are not exported', async () => {
+    const glb = (motions: MotionSpec[], rigged = true) => modelGlb(readModel({ ...DRUM, clips: { idle: { motions } } }), SET, { checks }, { rigged });
+    const pairs: MotionSpec[][] = [
+      [{ motion: 'pulse' }, { motion: 'bob' }, { motion: 'pulse' }],
+      [{ motion: 'pulse', part: 'body' }, { motion: 'burst' }],
+      [{ motion: 'spin', part: 'cap' }, { motion: 'wobble', part: 'cap' }],
+      [{ motion: 'shatter' }, { motion: 'shatter', part: 'cap' }],
+    ];
+    for (const motions of pairs) await expect(glb(motions)).rejects.toThrow(/Two motions of idle/);
+    await expect(glb(pairs[0], false)).resolves.toBeTruthy(); // a static mesh has no clips
+    expect(fitsBeside({ motion: 'burst' }, [{ motion: 'pulse', part: 'cap' }, { motion: 'bob' }])).toBe(true);
+  });
+
+  it('leave a part that is called like a piece alone when the rest breaks up', () => {
+    const body = readModel({ ...DRUM, legend: Object.fromEntries(Object.entries(DRUM.legend).map(([mark, entry]) => [mark, typeof entry === 'object' && entry.part === 'cap' ? { ...entry, part: 'body_piece_1' } : entry])), parts: {}, clips: { death: { motions: [{ motion: 'shatter' }, { motion: 'bob', part: 'body_piece_1' }] } } });
+    const rig = rigOf(body);
+    expect(new Set(rig.joints.map(({ name }) => name)).size).toBe(rig.joints.length);
+    const targets = clipsOf(body, rig)[0].tracks.map(({ joint, path }) => `${joint}/${path}`);
+    expect(new Set(targets).size).toBe(targets.length);
+  });
+});
+
+describe('props in files of their own', () => {
+  const reopened = (body: ModelBody, cell: number, wanted?: number) => {
+    const boxes = writeBoxes(body, cell);
+    const text = JSON.stringify(propsFile('prop', boxes, resolutionFor(boxes, cell / body.cube, wanted), cell));
+    const [shape] = readKitDocument([{ path: 'prop.json', text }]).shapes;
+    return { shape, body: readBoxes(shape.name, shape.boxes, shape.resolution, shape.cellMetres) };
+  };
+
+  it('come back as the same cubes, half cubes and other cells too', () => {
+    for (const [cube, cell] of [[1 / 32, 1], [1 / 16, 1], [1 / 8, 1], [1 / 32, 3], [0.05, 1]]) {
+      const was = trimmed(readModel({ ...DRUM, cube }));
+      const now = trimmed(reopened(was, cell).body);
+      expect(now.cube).toBeCloseTo(cube, 9);
+      expect([now.grid.size, now.corner]).toEqual([was.grid.size, was.corner]);
+      expect(now.grid.cells.map((slot) => slot && 1)).toEqual(was.grid.cells.map((slot) => slot && 1));
+    }
+  });
+
+  it('keep a single half cube, and the cubes that were asked for where it fits them', () => {
+    const one: ModelBody = { ...readModel(DRUM), cube: 1 / 32, corner: [0, 0, 0], grid: new VoxelGrid([1, 1, 1], [1]), clips: {} };
+    const { shape, body } = reopened(one, 1);
+    expect([shape.resolution, boundsOf(body.grid)]).toMatchObject([32, { to: expect.anything() }]);
+    expect(reopened(one, 1, 16).shape.resolution).toBe(32);
+    expect(reopened(one, 1, 64).shape.resolution).toBe(64);
   });
 });
 

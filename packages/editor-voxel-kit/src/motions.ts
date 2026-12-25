@@ -1,6 +1,6 @@
 /** What the clips of a model do: its moving parts as joints, and a few motions made into keys. */
 import type { Size3, VoxelGrid } from './grid.js';
-import { BODY, boundsOf, indexOf, type ClipSpec, type East, type ModelBody, type MotionName } from './voxel-model.js';
+import { BODY, boundsOf, indexOf, type ClipSpec, type East, type ModelBody, type MotionName, type MotionSpec } from './voxel-model.js';
 import { VoxelGrid as Grid } from './grid.js';
 
 export interface Joint {
@@ -8,6 +8,8 @@ export interface Joint {
   parent: number;
   /** Where it rests, in metres of the model: x east, y up, z south. */
   at: Size3;
+  /** One of the pieces a part breaks into. */
+  piece?: boolean;
 }
 
 export interface Rig {
@@ -39,6 +41,27 @@ export const MOVES: Readonly<Record<MotionName, Track['path'][]>> = {
   burst: ['scale'],
   shatter: [],
 };
+
+/** What a motion pulls at: a part and how it moves, or all the pieces. One clip has each once, as glTF asks. */
+export function targetOf({ motion, part }: MotionSpec): string {
+  return motion === 'shatter' ? 'the pieces' : `the ${MOVES[motion][0]} of ${part ?? BODY}`;
+}
+
+/** Whether a motion may stand beside others in a clip. */
+export function fitsBeside(motion: MotionSpec, others: readonly MotionSpec[]): boolean {
+  return others.every((one) => targetOf(one) !== targetOf(motion));
+}
+
+/** A motion that pulls at what no other of a clip does; null where all are taken. */
+export function freeMotion(motions: readonly MotionSpec[], parts: readonly string[]): MotionSpec | null {
+  for (const part of parts) {
+    for (const motion of ['bob', 'pulse', 'wobble'] as const) {
+      const one: MotionSpec = part === BODY ? { motion } : { motion, part };
+      if (fitsBeside(one, motions)) return one;
+    }
+  }
+  return null;
+}
 
 const SECONDS: Readonly<Record<string, number>> = { idle: 2, pain: 0.4, death: 0.8 };
 
@@ -130,7 +153,9 @@ function breakUp(body: ModelBody, part: string, parent: number, joints: Joint[],
     const mine = cubes.filter((_, at) => piece[at] === one);
     if (!mine.length) continue;
     const at = [0, 1, 2].map((axis) => (mine.reduce((sum, cube) => sum + cube[axis] + 0.5, 0) / mine.length + body.corner[axis]) * body.cube) as Size3;
-    const joint = joints.push({ name: `${part}_piece_${one + 1}`, parent, at }) - 1;
+    let name = `${part}_piece_${one + 1}`;
+    while (joints.some((other) => other.name === name)) name += '_'; // a part may be called that
+    const joint = joints.push({ name, parent, at, piece: true }) - 1;
     for (const cube of mine) jointOf[indexOf(body.grid, ...cube)] = joint;
   }
 }
@@ -138,9 +163,11 @@ function breakUp(body: ModelBody, part: string, parent: number, joints: Joint[],
 const keys = (count: number): number[] => Array.from({ length: count + 1 }, (_, at) => at / count);
 const turn = (axis: Size3, angle: number): number[] => [...axis.map((part) => part * Math.sin(angle / 2)), Math.cos(angle / 2)];
 
-/** The clips of a model as keys for the joints of its rig. */
+/** The clips of a model as keys for the joints of its rig. Throws where two motions of a clip pull at the same. */
 export function clipsOf(body: ModelBody, rig: Rig): Clip[] {
   return Object.entries(body.clips).map(([name, clip]) => {
+    const twice = clip.motions.find((one, at) => !fitsBeside(one, clip.motions.slice(0, at)));
+    if (twice) throw new Error(`Two motions of ${name} move ${targetOf(twice)}; change or remove one of them.`);
     const seconds = clipSeconds(name, clip);
     const tracks = clip.motions.flatMap(({ motion, part, amount }) => {
       if (motion === 'shatter') return shatter(body, rig, seconds, amount ?? 1);
@@ -191,7 +218,7 @@ function shatter(body: ModelBody, rig: Rig, seconds: number, amount: number): Tr
   const middle = [0, 1, 2].map((axis) => ((bounds.from[axis] + bounds.to[axis]) / 2 + body.corner[axis]) * body.cube);
   const floor = body.cube * 1.5;
   return rig.joints.flatMap((joint, at) => {
-    if (!/_piece_\d+$/.test(joint.name)) return [];
+    if (!joint.piece) return [];
     const [dx, dz] = [joint.at[0] - middle[0], joint.at[2] - middle[2]];
     const around = Math.hypot(dx, dz) > body.cube ? Math.atan2(dz, dx) : chance(at, 5) * 2 * Math.PI;
     const [out, up] = [(0.8 + 0.7 * chance(at, 7)) * amount, (1.3 + 1.1 * chance(at, 11)) * amount];

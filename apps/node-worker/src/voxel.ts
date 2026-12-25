@@ -10,6 +10,7 @@ import {
   onCubes,
   readBoxes,
   readKitDocument,
+  resolutionFor,
   trimmed,
   writeBoxes,
   type BoxSpec,
@@ -61,7 +62,7 @@ function exportProps(job: Job & { cellMetres?: number; resolution?: number; name
   const notes: string[] = [];
   if (!onCubes(boxes, resolution)) notes.push(`Its cubes of ${body.cube * 100} cm do not fit an area of ${resolution} cubes to a cell, which would move its edges.`);
   if (Object.keys(body.clips).length) notes.push('Props do not move, so its clips are left out.');
-  return { subject: key, ...told(body), name: job.name ?? body.id, boxes, notes };
+  return { subject: key, ...told(body), name: job.name ?? body.id, resolution: resolutionFor(boxes, cell / body.cube, job.resolution), boxes, notes };
 }
 
 function importProps(job: Job & { resolution?: number; id?: string; surfaces: string }) {

@@ -141,6 +141,8 @@ studio voxel render props.json --model acid_drum --out drum-proof.png
   `media: "mesh"`, or `media: "model"` with a `figure`. Set the entry's `file` with `--file`.
 - `export-props` takes a model apart into few boxes. The area's cells are 1 m with 16 cubes across unless `--cell` and
   `--resolution` say otherwise. Boxes that don't fit its cubes are noted.
+  The file also says the `resolution` and `cell_size` its boxes need, so that it opens again as the same cubes; paste only the
+  prop itself into an area.
 - `import-props`, `import-vox` and `new` refuse to write over a file.
 - Give `--surfaces FILE` where the surface set is not found by itself.
 
