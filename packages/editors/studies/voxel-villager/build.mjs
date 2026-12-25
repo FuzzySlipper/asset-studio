@@ -9,9 +9,12 @@ const src = import.meta.dirname;
 const data = path.resolve(src, '../../../parahuman-data');
 const args = process.argv.slice(2);
 const calibrate = args.includes('--calibrate');
-const faces = calibrate || args.includes('--faces');
+const styles = args.includes('--styles');
+const faces = styles || calibrate || args.includes('--faces');
 const prefix = faces ? 'expressions/' : args.includes('--relief') ? 'relief/' : '';
-const [destination, ...inputs] = args.filter((arg) => !['--faces', '--relief', '--calibrate'].includes(arg));
+const [destination, ...inputs] = args.filter(
+  (arg) => !['--faces', '--relief', '--calibrate', '--styles'].includes(arg),
+);
 const backdrop = faces ? undefined : inputs[0];
 async function bundle(entry, name) {
   const result = await build({
@@ -28,7 +31,7 @@ async function bundle(entry, name) {
 // Route the editor's normal catalog requests to the checkout without running a server.
 async function sample() {
   const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const source = await bundle(prefix + 'bake.ts', 'author');
+  const source = await bundle(styles ? 'styles/bake.ts' : prefix + 'bake.ts', 'author');
   const browser = await chromium.launch({ timeout: 120000 });
   try {
     async function run(recipe) {
@@ -53,6 +56,16 @@ async function sample() {
       const result = await page.evaluate(async (recipe) => JSON.stringify(await author.bake(recipe)), recipe);
       await page.close();
       return result;
+    }
+    if (styles) {
+      const models = [];
+      for (const variant of ['rounded', 'angular', 'faceted']) models.push(await run(variant));
+      const plates = [];
+      for (const id of ['oil', 'ink', 'expression', 'wash']) {
+        const bytes = await readFile(path.join(src, 'styles', 'plates', id + '.webp'));
+        plates.push('data:image/webp;base64,' + bytes.toString('base64'));
+      }
+      return JSON.stringify({ models: models.map((m) => JSON.parse(m)), plates });
     }
     if (!faces) return await run();
     const paths = inputs.length

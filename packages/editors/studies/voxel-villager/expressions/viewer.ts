@@ -4,6 +4,8 @@ import { actionAt, forward } from './glance';
 import { duration, poses } from './performance';
 import type { Character } from './bake';
 import { calibration } from './calibration';
+import { exhibit, type Study } from '../styles/exhibit';
+import { loadSurfaces } from '../styles/paint';
 
 const el = (id: string) => document.getElementById(id)!;
 const input = (id: string) => el(id) as HTMLInputElement;
@@ -21,11 +23,15 @@ function buttons(id: string, change: (idx: number) => void) {
 
 export async function show(payload: string, _backdrop = '', calibrating = false) {
   const bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0));
-  const models: Character[] = await new Response(
+  const data: Character[] | Study = await new Response(
     new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
   ).json();
   const root = el('stage');
-  const { state, draw } = stage(root, models);
+  const study = Array.isArray(data) ? undefined : data;
+  const models = Array.isArray(data) ? data : data.models;
+  const engine = stage(root, models, study ? await loadSurfaces(study.models, study.plates) : undefined);
+  const { state, draw } = engine;
+  let art: ReturnType<typeof exhibit> | undefined;
   el('loading').remove();
   const face = el('face') as HTMLSelectElement;
   const style = el('style') as HTMLSelectElement;
@@ -35,7 +41,7 @@ export async function show(payload: string, _backdrop = '', calibrating = false)
   const speed = el('speed') as HTMLSelectElement;
   let active = 0,
     solo = all.length === 1,
-    playing = !calibrating && !matchMedia('(prefers-reduced-motion: reduce)').matches,
+    playing = !study && !calibrating && !matchMedia('(prefers-reduced-motion: reduce)').matches,
     turn = false,
     sweep = false,
     last = 0,
@@ -43,6 +49,16 @@ export async function show(payload: string, _backdrop = '', calibrating = false)
   let focus = -1;
   const lightingIndices = () => (focus < 0 ? [0, 1, 2] : [focus]);
   const lab = calibration(columns, () => {
+    if (art) {
+      const headers = el('legend').querySelectorAll('button');
+      headers.forEach((b) => {
+        const slot = Number(b.dataset.slot);
+        b.firstChild!.textContent = lab.title(slot);
+        b.querySelector('span')!.textContent = lab.subtitle(slot);
+      });
+      draw();
+      return;
+    }
     const headings = el('legend').querySelectorAll('button');
     lightingIndices().forEach((id, i) => lightingHeading(headings[i], id));
     draw();
@@ -142,6 +158,12 @@ export async function show(payload: string, _backdrop = '', calibrating = false)
     }
   }
   function columns() {
+    if (art) {
+      art.columns();
+      controls();
+      draw();
+      return;
+    }
     const { compare, pair } = state;
     const indices = lightingIndices();
     const single = compare || pair || calibrating || solo;
@@ -377,7 +399,7 @@ export async function show(payload: string, _backdrop = '', calibrating = false)
   };
   el('download').onclick = async () => {
     const ids = solo || state.pair || state.compare || calibrating ? [active] : all;
-    const records = ids.map((i) => ({ name: models[i].name, field: models[i].field }));
+    const records = art ? art.records() : ids.map((i) => ({ name: models[i].name, field: models[i].field }));
     const data = new Blob([JSON.stringify(records)]).stream().pipeThrough(new CompressionStream('gzip'));
     const link = document.createElement('a');
     link.href = URL.createObjectURL(await new Response(data).blob());
@@ -385,6 +407,7 @@ export async function show(payload: string, _backdrop = '', calibrating = false)
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
+  if (study) art = exhibit(study, engine, lab, columns);
   new ResizeObserver(draw).observe(root);
   if (calibrating) {
     lab.select(1);
@@ -393,7 +416,7 @@ export async function show(payload: string, _backdrop = '', calibrating = false)
     state.light = 55;
     state.elevation = 29;
   }
-  at(calibrating ? 2.85 : 0);
+  at(study || calibrating ? 2.85 : 0);
   group('poses', -1);
   columns();
   schedule();

@@ -7,7 +7,7 @@ import {
   type ExpressionName,
   type HumanModel,
 } from '@asset-studio/parahuman';
-import { bakeRelief, partOf, unit, Part } from '@asset-studio/parahuman/relief';
+import { bakeRelief, partOf, unit, Part, posedSurface } from '@asset-studio/parahuman/relief';
 import { reducePart, reductionReady } from '../../../../parahuman/src/kernel/reduction';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '../../../src/parahuman-recipe-loader';
 import { fitWaist, hemHeight } from '../tailored';
@@ -73,7 +73,7 @@ function weld(g: BufferGeometry) {
 
 // Recover both the rig and the expression targets from each surviving
 // source vertex, in the same portrait pose as the baked relief.
-function previewMesh(human: HumanModel) {
+function previewMesh(human: HumanModel, full = false) {
   const jawHeight = human.getLandmarkWorld('jaw.L').y - 0.025;
   const skeleton = human.skeleton.skeleton;
   const vertices: number[][] = [],
@@ -82,11 +82,15 @@ function previewMesh(human: HumanModel) {
   function add(mesh: Mesh, g: BufferGeometry) {
     const part = partOf(mesh.name);
     const weights = binding(mesh, skeleton, jawHeight);
-    const welded = weld(g);
+    const welded = full ? g : weld(g);
     const target = [1550, 5600, 2150, 580, 112, 130][part];
-    const simple = reducePart(welded, target);
+    const simple = full ? g : reducePart(welded, target);
     const offset = vertices.length;
-    const { position: p, normal: n, source } = simple.attributes;
+    const origin = (i: number) => {
+      const j = full ? i : simple.attributes.source.getX(i);
+      return g.attributes.sourceVertex?.getX(j) ?? j;
+    };
+    const { position: p, normal: n } = simple.attributes;
     for (let i = 0; i < p.count; i++)
       vertices.push(
         [
@@ -97,7 +101,7 @@ function previewMesh(human: HumanModel) {
           n.getY(i),
           n.getZ(i),
           part,
-          ...weights(p.getY(i), source.getX(i), null, p.getX(i), p.getZ(i)),
+          ...weights(p.getY(i), origin(i), null, p.getX(i), p.getZ(i)),
         ].map((v) => +v.toFixed(6)),
       );
     if (simple.index) for (const i of simple.index.array) indices.push(i + offset);
@@ -125,7 +129,7 @@ function previewMesh(human: HumanModel) {
         testGeometry.setAttribute('position', attr);
         const deltas = (morphs[key] ??= []);
         for (let i = 0; i < p.count; i++) {
-          const j = source.getX(i);
+          const j = origin(i);
           if (posed instanceof SkinnedMesh) getSkinnedVertex8(posed, j, point);
           else point.fromBufferAttribute(attr, j);
           point.applyMatrix4(mesh.matrixWorld).sub(neutral.fromBufferAttribute(p, i));
@@ -135,13 +139,19 @@ function previewMesh(human: HumanModel) {
       testGeometry.dispose();
     }
     if (simple !== welded) simple.dispose();
-    welded.dispose();
+    if (!full) welded.dispose();
   }
   return { add, data: { vertices, indices, morphs } };
 }
 
-export async function bake(input?: NamedRecipe) {
-  const recipe = input ?? innkeeper;
+export interface SurfaceStudy {
+  params: Record<string, number>;
+  prepare?: (mesh: Mesh, g: BufferGeometry) => void;
+  capture: (mesh: Mesh, g: BufferGeometry) => void;
+}
+export async function bake(input?: NamedRecipe, study?: SurfaceStudy) {
+  const recipe =
+    input ?? (study ? { ...innkeeper, params: { ...innkeeper.params, ...study.params } } : innkeeper);
   await initMpfbPacksFromUrl('/packs');
   if (recipe.params?.['frame.basis'] === 'gnm') await initExternalBodyPackFromUrl('/packs/bases/gnm.aspack');
   await reductionReady;
@@ -169,14 +179,32 @@ export async function bake(input?: NamedRecipe) {
       },
     });
     const mesh = previewMesh(human);
+    const raw = study ? previewMesh(human, true) : undefined;
+    function source(object: Mesh, g: BufferGeometry) {
+      study?.capture(object, g);
+      raw?.add(object, g);
+    }
     const field = bakeRelief(human, {
       eyeColor: human.params['style.eyeColor'],
       browColor: recipe.faceLayers?.browColor,
       prepare(object, g) {
         if (!input) tailor(object, g);
+        study?.prepare?.(object, g);
         mesh.add(object, g);
+        if (study) source(object, g);
       },
     });
+    // The relief layer draws animated irises as ink. The ordinary
+    // surface comparison keeps Parahuman's original eye geometry.
+    if (study) {
+      human.root.traverseVisible((o) => {
+        if (o instanceof Mesh && /^(iris|pupil)\./.test(o.name)) {
+          const g = posedSurface(o);
+          source(o, g);
+          g.dispose();
+        }
+      });
+    }
     if (!input) {
       // Match the petrol-blue recoloring in the first comparison.
       for (const row of field.rows) {
@@ -204,7 +232,7 @@ export async function bake(input?: NamedRecipe) {
     const head = joint('head'),
       neck = joint('neck');
     const walk = await walkCycle(human);
-    return { name, basis: human.basis, field, mesh: mesh.data, head, neck, walk };
+    return { name, basis: human.basis, field, mesh: mesh.data, raw: raw?.data, head, neck, walk };
   } finally {
     human.dispose();
   }

@@ -1,6 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
-import { Matrix4, UnsignedIntType } from 'three';
+import { BufferAttribute, Matrix4, PlaneGeometry, UnsignedIntType } from 'three';
 import { createHuman } from '../src';
+import { reducePart, reductionReady } from '../src/kernel/reduction';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 import {
   bakeRelief,
@@ -16,6 +17,31 @@ import {
 
 beforeAll(async () => {
   await initMpfbPacksFromDir();
+});
+
+it('preserves the selected source vertices and their morph offsets through a faceted cut', async () => {
+  await reductionReady;
+  const surface = new PlaneGeometry(1, 1, 24, 24);
+  const count = surface.attributes.position.count;
+  const ids = Uint32Array.from({ length: count }, (_, i) => i);
+  surface.setAttribute('sourceVertex', new BufferAttribute(ids, 1));
+  const blink = surface.attributes.position.clone();
+  const pins = new Uint8Array(count);
+  for (let i = 308; i <= 316; i++) {
+    pins[i] = 1;
+    blink.setZ(i, 0.01);
+  }
+  surface.morphAttributes.position = [blink];
+  const cut = reducePart(surface, 120, pins);
+  expect(cut.index!.count).toBeLessThan(surface.index!.count);
+  const source = Array.from(cut.attributes.sourceVertex.array);
+  for (let i = 308; i <= 316; i++) {
+    const j = source.indexOf(i);
+    expect(j).toBeGreaterThanOrEqual(0);
+    expect(cut.morphAttributes.position![0].getZ(j)).toBeCloseTo(0.01);
+  }
+  cut.dispose();
+  surface.dispose();
 });
 
 function countEye(pixels: Uint8Array, left: boolean) {

@@ -148,7 +148,7 @@ export function planGnmBody(
   console.warn('[parahuman] Keeping the full body because simplification opened the surface.');
 }
 
-export function reducePart(g: BufferGeometry, target: number): BufferGeometry {
+export function reducePart(g: BufferGeometry, target: number, pinned?: Uint8Array): BufferGeometry {
   const p = g.attributes.position;
   const idx = g.index ? Uint32Array.from(g.index.array) : Uint32Array.from({ length: p.count }, (_, i) => i);
   if (idx.length <= target * 3) return g;
@@ -156,7 +156,7 @@ export function reducePart(g: BufferGeometry, target: number): BufferGeometry {
   const attrs = new Float32Array(p.count * 5);
   const positions = Float32Array.from(p.array);
   const face = g.userData.faceAnchors as FaceAnchors | undefined;
-  const lock = face ? new Uint8Array(p.count) : null;
+  const lock = pinned?.slice() ?? (face ? new Uint8Array(p.count) : null);
   if (face && lock) protectOpenings(positions, face, lock);
   for (let i = 0; i < p.count; i++) {
     if (uv) { attrs[i * 5] = uv.getX(i); attrs[i * 5 + 1] = uv.getY(i); }

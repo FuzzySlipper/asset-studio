@@ -11,11 +11,18 @@ import { strideRig } from './stride';
 import { walkway } from './walkway';
 import { originalPaint } from './original';
 import { presets, regions, type Lighting } from './lighting';
+import { bakePigment, cellPoints, paintGLSL, type StyleView, type PaintSet } from '../styles/paint';
 
 const vertexShader = `
 #include <morphtarget_pars_vertex>
 uniform vec3 eyes;
 uniform vec2 soleLift;
+#ifdef FULL
+ attribute vec3 texels;
+ uniform vec2 gaze;
+ uniform float halfEyes;
+ varying vec3 vMap;
+#endif
 #define LIVE_LOOK
 ${skinGLSL}
 varying vec3 vBend,vExpression;
@@ -29,6 +36,17 @@ void main(){
  #include <morphtarget_vertex>
  vec3 objectNormal=normal;
  #include <morphnormal_vertex>
+ #ifdef FULL
+ vMap=texels;
+ if(texels.z==5. || texels.z==7.) {
+   vec3 pivot=eyes+vec3(sign(position.x)*halfEyes*unit,0.,0.);
+   vec3 d=position-pivot;
+   vec2 c=cos(gaze),s=sin(gaze);
+   d.yz=mat2(c.y,-s.y,s.y,c.y)*d.yz;
+   d.xz=mat2(c.x,-s.x,s.x,c.x)*d.xz;
+   transformed=pivot+d;
+ }
+ #endif
  vNormal=normal;
  vBend=objectNormal-normal;
  float head=smoothstep(eyes.y-.21,eyes.y-.14,position.y);
@@ -66,7 +84,35 @@ uniform vec2 lips;
 uniform vec3 faceLight,skinLight,clothLight,hairLight,leatherLight;
 uniform float protection,tint,skinSteps;
 uniform sampler2D rawColor;
+uniform sampler2D styledCells;
+#ifdef PAINT_STUDY
+ ${paintGLSL}
+#endif
 void main(){
+ #ifdef FULL
+ vec3 hit=vWorld;
+ vec3 base=normalize(vNormal);
+ vec3 n=normalize(base+vBend);
+ vec3 wall=n;
+ float part=float(owner),ink=0.;
+ vec3 pigment=surfacePaint(vRest,base,originalColor(vRest),part,0.);
+ if(art>.5){
+   vec2 e=(toFace*vec4(vRest,1.)).xy;
+   e.x=abs(e.x)-halfEyes;
+   float lid=1.72-.10*e.x*e.x;
+   if(part==4.){
+    pigment*=1.-paintMix*.42*smoothstep(-.36,1.4,e.y);
+    if(vMap.z==5.||vMap.z==7.){
+      float d=length(e-vec2(sign(vRest.x)*.62,.64));
+      pigment=mix(pigment,vec3(1.,.98,.91),paintMix*(1.-smoothstep(.21,.45,d)));
+    }
+   }
+   if(part==1. && vRest.z>eyes.z+.004 && abs(e.x)<4.5){
+    pigment=mix(pigment,vec3(.15,.051,.033),paintMix*.80*(1.-smoothstep(.1,.56,abs(e.y-lid)))*(1.-smoothstep(3.,4.5,abs(e.x))));
+   }
+ }
+ vec4 rgb=vec4(pigment,1.);
+ #else
  vec3 source=normalize(vNormal);
  // Return the camera ray to the original lattice. Only the final
  // hit and the lighting normals move into world space.
@@ -91,6 +137,12 @@ void main(){
  vec3 base=normalize(info.xyz*2.-1.);
  float part=floor(info.w*255.+.5);
  vec3 n=normalize(base+.55*vBend);
+ #ifdef PAINT_STUDY
+   ivec2 index=ivec2(id&255,id>>8);
+   vec3 raw=texelFetch(rawColor,index,0).rgb;
+   vec3 pigment=texelFetch(styledCells,index,0).rgb;
+   rgb.rgb=clamp(mix(raw,pigment,paintMix)+(rgb.rgb-raw)*tint,0.,1.);
+ #endif
  if(dot(wall,wall)<.5)wall=n;
 
  // The volume follows the neutral surface. Read the little moving
@@ -128,17 +180,23 @@ void main(){
     }
  }
 
+ #endif
  wall=normalize(vRotation*wall);
  // Ease the jaw into the neck. The iris, eye glint and mouth interior
  // keep their original lighting even when the skin is heavily faceted.
  vec3 response=vec3(0.);
+ float bands=steps;
+ #ifndef FULL
  if(part==1.){
+   bands=skinSteps;
    float faceMix=smoothstep(-lips.x-15.,-lips.x-6.,f.y);
    response=mix(skinLight,faceLight,faceMix);
    response*=1.-protection*ink;
  }else if(part==0.||part==2.||part==3.){
    response=part==0.?clothLight:(part==2.?hairLight:leatherLight);
+   #ifndef PAINT_STUDY
    if(tint<1.)rgb.rgb=mix(texelFetch(rawColor,ivec2(id&255,id>>8),0).rgb,rgb.rgb,tint);
+   #endif
  }
  // Snap the source direction before morphs and skinning. Neighboring
  // cells can share a plane without bands crawling as the head moves.
@@ -146,10 +204,26 @@ void main(){
    vec3 plane=normalize(floor(base*2.+.5));
    n=normalize(n+(plane-base)*response.z);
  }
+ #endif
  n=normalize(vRotation*n);
- gl_FragColor=lightResponse(vec4(rgb.rgb,part),vec4(n,rgb.a),visibility(hit,.0042),wall,hit,response.xy,part==1.?skinSteps:steps,true);
+ #ifdef PAINT_STUDY
+ #ifdef FULL
+ if(art==1.&&part<4.){bands=3.;response.y=.96*paintMix;}
+ #endif
+ #endif
+ gl_FragColor=lightResponse(vec4(rgb.rgb,part),vec4(n,rgb.a),visibility(hit,.0042),wall,hit,response.xy,bands,true);
+ #ifdef PAINT_STUDY
+ if(art>0. && part<4.){
+   float paper=art==3.? .34 : art==5.? .46 : art==4.? .28 : art==2.? .20 : .12;
+   gl_FragColor.rgb=mix(gl_FragColor.rgb,rgb.rgb,paper*paintMix);
+   if(art==1.||art==3.){
+     float edge=1.-smoothstep(.04,.28,abs(dot(n,toEye)));
+     gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(.12,.062,.077),edge*.85*paintMix);
+   }
+ }
+ #endif
  vec4 clip=projectionMatrix*viewMatrix*vec4(margin<=.2?vWorld:hit,1.);
- gl_FragDepth=.5+.5*clip.z/clip.w+.00012*(1.-dot(source,base));
+ gl_FragDepth=.5+.5*clip.z/clip.w+.00012*(1.-dot(normalize(vNormal),base));
 }`;
 
 function geometry(data: Character['mesh']) {
@@ -191,7 +265,7 @@ function geometry(data: Character['mesh']) {
   return g;
 }
 
-function actor(model: Character) {
+function actor(renderer: T.WebGLRenderer, model: Character, paint?: PaintSet) {
   const { face } = model.field;
   const maps = reliefMaps(model.field);
   const g = geometry(model.mesh);
@@ -245,14 +319,88 @@ function actor(model: Character) {
     sunProject: { value: new T.Matrix4() },
     shadeDepth: { value: shadow.depthTexture },
   };
-  const color = new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader, side: T.DoubleSide });
+  const artUniforms =
+    paint && model.raw
+      ? {
+          cellPoints: { value: cellPoints(model.field.rows) },
+          styledCells: { value: rawColor as T.Texture },
+          atlas: { value: paint.atlas },
+          plate: { value: paint.plates[0] },
+          art: { value: 0 },
+          paintMix: { value: 1 },
+          halfEyes: { value: face.eyeX },
+          gaze: { value: new T.Vector2() },
+        }
+      : undefined;
+  const material = new T.ShaderMaterial({
+    uniforms: { ...uniforms, ...artUniforms },
+    defines: paint ? { PAINT_STUDY: 1 } : {},
+    vertexShader,
+    fragmentShader,
+    side: T.DoubleSide,
+  });
+  const ordinary = paint && model.raw ? geometry(model.raw) : undefined;
+  if (ordinary && paint) ordinary.setAttribute('texels', new T.Float32BufferAttribute(paint.coords, 3));
+  const source = ordinary
+    ? new T.ShaderMaterial({
+        uniforms: material.uniforms,
+        defines: { PAINT_STUDY: 1, FULL: 1 },
+        vertexShader,
+        fragmentShader,
+        side: T.DoubleSide,
+      })
+    : undefined;
   const depth = new T.ShaderMaterial({
     uniforms,
     vertexShader,
     fragmentShader: 'void main(){gl_FragColor=vec4(1.);}',
     side: T.DoubleSide,
   });
-  const mesh = new T.Mesh(g, color);
+  const mesh = new T.Mesh(g, material);
+  const stored = new Map<number, T.WebGLRenderTarget>();
+  function pigment(style: number) {
+    if (!paint || !artUniforms || style === 0) return;
+    let baked = stored.get(style);
+    if (!baked) {
+      baked = bakePigment(
+        renderer,
+        {
+          ...material.uniforms,
+          plate: { value: paint.plates[Math.max(0, style - 2)] },
+          art: { value: style },
+          paintMix: { value: 1 },
+        },
+        maps.palette.image.height,
+      );
+      stored.set(style, baked);
+    }
+    return baked;
+  }
+  function bake(style: number, mix: number) {
+    const t = pigment(style);
+    if (!t) return model.field;
+    const rgba = new Uint8Array(t.width * t.height * 4);
+    renderer.readRenderTargetPixels(t, 0, 0, t.width, t.height, rgba);
+    const rows = model.field.rows.map((row, i) => {
+      const copy = row.slice();
+      for (let j = 0; j < 3; j++)
+        copy[5 + j] = Math.round(T.MathUtils.lerp(row[5 + j], rgba[4 * i + j], mix));
+      return copy;
+    });
+    return { face: model.field.face, rows };
+  }
+  function surfaceView(view: StyleView | undefined, look: Look) {
+    if (paint && artUniforms && view) {
+      artUniforms.styledCells.value = view.raw ? rawColor : (pigment(view.style)?.texture ?? rawColor);
+      artUniforms.plate.value = paint.plates[Math.max(0, view.style - 2)];
+      artUniforms.art.value = view.style;
+      artUniforms.paintMix.value = view.mix;
+      artUniforms.gaze.value.set(look.yawDeg, look.pitchDeg).multiplyScalar(Math.PI / 180);
+    }
+    mesh.geometry = view?.raw && ordinary ? ordinary : g;
+    mesh.material = view?.raw && source ? source : material;
+    mesh.material.uniformsNeedUpdate = true;
+  }
   const scene = new T.Scene();
   const floor = walkway(uniforms);
   scene.add(mesh, floor);
@@ -269,7 +417,6 @@ function actor(model: Character) {
     uniforms.steps.value = look.outfitSteps;
     uniforms.protection.value = look.protection / 100;
     uniforms.tint.value = look.tint / 100;
-    color.uniformsNeedUpdate = true;
   }
   let old = '';
   function expression(values: ExpressionWeights, paint: number, look: Look) {
@@ -297,19 +444,21 @@ function actor(model: Character) {
     full,
     height,
     depth,
-    color,
+    surfaceView,
+    bake,
     shadow,
     expression,
   };
 }
-export function stage(root: HTMLElement, models: Character[]) {
+export function stage(root: HTMLElement, models: Character[], paints?: PaintSet[]) {
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.autoClear = false;
   renderer.setClearColor(0, 0);
   root.append(renderer.domElement);
-  const actors = models.map(actor);
+  const actors = models.map((m, i) => actor(renderer, m, paints?.[i]));
   const state = {
     lighting: [presets.Original],
+    views: [] as StyleView[],
     ids: models.map((_, i) => i),
     angle: -12,
     light: 42,
@@ -359,7 +508,9 @@ export function stage(root: HTMLElement, models: Character[]) {
       u.sunProject.value.multiplyMatrices(sunCamera.projectionMatrix, sunCamera.matrixWorldInverse);
       // The paired cameras and paint transfer panels share the pose
       // and shadow for this frame.
-      if (!i || id !== state.ids[i - 1]) {
+      const view = state.views[i];
+      if (!i || id !== state.ids[i - 1] || view?.raw !== state.views[i - 1]?.raw) {
+        a.surfaceView(view, look);
         a.floor.visible = false;
         a.mesh.material = a.depth;
         u.lift.value = 0;
@@ -369,8 +520,8 @@ export function stage(root: HTMLElement, models: Character[]) {
         renderer.setRenderTarget(null);
       }
       a.floor.visible = cameraView === 3;
-      a.mesh.material = a.color;
-      u.lift.value = 0.82;
+      a.surfaceView(view, look);
+      u.lift.value = view?.raw ? 0 : 0.82;
       target.copy(a.eyes);
       target.z -= 0.054;
       // Follow most of the stride in the portrait crops, leaving a
@@ -411,5 +562,8 @@ export function stage(root: HTMLElement, models: Character[]) {
       renderer.render(a.scene, camera);
     });
   }
-  return { state, draw };
+  function bake(id: number, view?: StyleView) {
+    return actors[id].bake(view?.style ?? 0, view?.mix ?? 1);
+  }
+  return { state, draw, bake };
 }

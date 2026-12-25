@@ -151,3 +151,35 @@ The [Balanced preset](expressions/lighting.ts) uses five light steps for both gr
 | Cloth | 10% | 0% | 65% |
 | Hair | 19% | 0% | 65% |
 | Leather | 24% | 0% | 68% |
+
+## Art direction on the innkeeper
+
+Use the same local packs as the walking portrait viewer. From the repository root, build the standalone study with the registered innkeeper artwork.
+
+```sh
+pnpm --filter @asset-studio/parahuman build
+node packages/editors/studies/voxel-villager/build.mjs --styles /tmp/innkeeper.html
+```
+
+This experiment is fitted to the innkeeper. Use `--faces` or `--calibrate` for arbitrary recipes.
+
+- **Pipeline** compares the original textured GNM mesh, the selected material on that mesh, and the reduced mesh with relief, live face paint and the selected lighting. The original already includes a custom waist-length cut, petrol-blue recoloring and pixel-painted wardrobe textures. **Original** shows two panels since the two source views would be identical.
+- **Materials** compares any three finishes. Toggle **Source** and **Crunch** at a fixed time to judge what survives the bake. **Paint mix** blends each finish with the original material. Try 60% on Expressionist.
+- **Geometry** keeps the finish and performance fixed. Rounded uses the existing recipe. Angular changes the brow, cheeks, chin, jaw and nose before draping and rigging. Faceted simplifies the angular mesh and computes triangle normals before sampling the field. It pins the eyelid region to stop the cornea breaking through a large triangle during a blink.
+- **Lighting** uses the existing calibration groups. Select a heading to carry that column into the other views. **Stride + face** shows one instant from two cameras. Models share the same motion timing throughout the style study.
+
+| Geometry | Dressed source triangles | Relief carrier triangles | Paint cells |
+| --- | ---: | ---: | ---: |
+| Rounded | 79,598 | 12,362 | 41,592 |
+| Angular | 79,404 | 12,362 | 42,596 |
+| Faceted | 13,882 | 10,072 | 41,529 |
+
+### Where the color comes from
+
+The [guide](styles/plates/guide.webp) shows the posed source in three orthographic views under even light. The built-in ImageGen tool painted four reference sheets over this render. [The prompt set](styles/plates/prompts.json) pairs the shared instructions with each individual treatment. The cel control uses a flat material palette and stepped shading directly in the viewer.
+
+The [material shader](styles/paint.ts) samples the original UV maps and projects these sheets onto the resting surface. The eye positions and lip seam align the portrait on both head shapes. The dense mesh keeps the real iris and pupil geometry. The relief version samples unlit pigment at each cell center and caches one color table per material and shape. Ink needs wider strokes to survive that sampling. The cheek hatching is reinforced in the cell bake. The face, lighting and silhouette stages run after this step. The original mesh and the relief carrier retain their own expression deltas and joint weights.
+
+**Save color bake** writes the selected unlit color field in the walking viewer's JSON format. With multiple materials or shapes visible it saves one entry for each distinct combination. The file excludes the high-resolution meshes, source artwork, view-dependent outlines, lighting controls and animation.
+
+The sheets supply one profile and one frontal costume. The opposite side and back reuse those colors, so brush direction can stretch under the braid and behind the shoulders. Painted light and shadow accents remain in the surface when the sun turns. This is a way to audition art directions on this character. A production wardrobe would need matching coverage of occluded surfaces and separate fits for different garments.
