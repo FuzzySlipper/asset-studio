@@ -14,27 +14,34 @@
         <span class="mark" aria-hidden="true">◒</span> <b>Asset Studio</b><span class="slash">/</span> Anatomy study
       </div>
       <div class="badge"><span id="basis"></span> &nbsp; × &nbsp; NeDO</div>
+      <button id="open" type="button">Body library</button>
       <button class="save" id="save" disabled>Export skin GLB</button>
     </header>
     <main>
       <article>
         <div class="tools">
-          <nav id="focus" aria-label="Framing"><button>Torso</button><button>Arm</button><button>Belly</button></nav>
+          <nav id="focus" aria-label="Framing">
+            <button>Full</button><button>Torso</button><button>Arm</button><button>Belly</button><button>Legs</button>
+          </nav>
           <nav id="angle" aria-label="View">
             <button>Front</button><button>¾</button><button>Side</button><button>Back</button>
           </nav>
-          <button id="shifts" aria-pressed="false">Show change</button>
+          <div class="buttons">
+            <button id="pin" aria-pressed="false">Pin left</button>
+            <button id="shifts" aria-pressed="false">Show change</button>
+          </div>
         </div>
         <div id="stage">
           <canvas aria-label="Drag to rotate both clay figures. Scroll to zoom."></canvas>
-          <div class="plate left">01 &nbsp; <span id="base-name"></span> base</div>
-          <div class="plate right">02 &nbsp; Edited skin</div>
-          <div id="legend" hidden>Skin shift &nbsp; 0 <i></i> 20+ mm</div>
+          <div class="plate left">01 &nbsp; <span id="base-name"></span></div>
+          <div class="plate right">02 &nbsp; <span id="build-name">Edited skin</span></div>
+          <div id="legend" hidden>From base &nbsp; 0 <i></i> 20+ mm</div>
           <div id="message" role="status">Loading solved shapes…</div>
         </div>
         <div class="tools">
           <nav id="pose" aria-label="Test pose">
-            <button>Rest</button><button>Curl</button><button>Raise</button><button>Twist</button>
+            <button>Rest</button><button>Curl</button><button>Raise</button><button>Twist</button
+            ><button>Step</button>
           </nav>
           <label id="dna-toggle" class="check"
             ><input id="correctives" type="checkbox" checked /> DNA correctives</label
@@ -48,31 +55,45 @@
           <h2>Frame</h2>
           <button id="clear">Clear edits</button>
         </div>
-        <nav id="frame" aria-label="Body frame"></nav>
+        <div id="meta-frame">
+          <nav id="sex" aria-label="Frame sex"></nav>
+          <nav id="size" aria-label="Stature"></nav>
+          <nav id="build" aria-label="Base build"></nav>
+        </div>
+        <nav id="frame" aria-label="GNM frame" hidden></nav>
+        <h2>Physique</h2>
         <div id="examples" class="chips" role="group" aria-label="Examples"></div>
-        <h2>Arm</h2>
-        <div id="arms"></div>
-        <h2>Abdomen</h2>
-        <nav id="pattern" aria-label="Volume distribution">
-          <button value="front">Front</button><button value="lower">Low</button><button value="flanks">Flanks</button
-          ><button value="even">Even</button>
+        <nav id="group" aria-label="Edit region">
+          <button value="trunk">Torso</button><button value="arms">Arms</button><button value="legs">Legs</button
+          ><button value="fat">Fat</button><button value="belly">Belly</button>
         </nav>
-        <div id="abdomen"></div>
-        <label class="check"><input id="gravity" type="checkbox" checked /> Settle under gravity</label>
+        <section class="panel" id="trunk"></section>
+        <section class="panel" id="arms" hidden></section>
+        <section class="panel" id="legs" hidden></section>
+        <section class="panel" id="fat" hidden></section>
+        <section class="panel" id="belly" hidden>
+          <nav id="pattern" aria-label="Volume distribution">
+            <button value="front">Front</button><button value="lower">Low</button
+            ><button value="flanks">Flanks</button><button value="even">Even</button>
+          </nav>
+          <div id="abdomen"></div>
+          <label class="check"><input id="gravity" type="checkbox" checked /> Settle under gravity</label>
+        </section>
         <details>
           <summary>About the solve</summary>
           <p>
-            Each frame has its own bind skeleton. The tissue sliders mix precomputed NeDO responses. Arm values are
-            amounts of an edit, not percent changes in muscle size.
+            Each frame has its own height and bind skeleton. The tissue sliders mix precomputed NeDO responses. Values
+            scale the edit. They do not measure muscle growth.
           </p>
-          <p>Definition enhances local relief from the solved muscle fields. The soft layer smooths that relief.</p>
+          <p>Arm definition enhances the relief of individual muscles. Adding arm fat softens that relief.</p>
           <p>
-            The volume control targets the skin envelope before gravity. Support shifts up to 80% of its radial
+            The belly volume is a target scaled to stature, before gravity. Support shifts up to 80% of its radial
             expansion to a fixed inner wall. This is a simplified authoring model.
           </p>
           <p>
-            Export saves the edited rest skin with UVs and a skeleton. The pose drivers run here in the preview. They
-            are not included in the GLB.
+            Pin left keeps the current edit as a reference while you browse. Show change measures the figure on the
+            right against its own original frame. Export saves that edited rest skin with UVs and a skeleton. The
+            sportswear colors and DNA pose drivers stay in the preview.
           </p>
           <p>
             Muscle fields adapted from
@@ -86,6 +107,18 @@
         </details>
       </aside>
     </main>
+    <dialog id="library" aria-labelledby="lib-title">
+      <div class="gallery-head">
+        <b id="lib-title">Body library</b>
+        <select id="browse" aria-label="Comparison">
+          <option value="frames">Compare frames</option>
+          <option value="builds">Compare physiques</option>
+        </select>
+        <select id="filter" aria-label="Show library entries for"></select>
+        <form method="dialog"><button>Close</button></form>
+      </div>
+      <div id="cards"></div>
+    </dialog>
     <script id="baked" type="application/octet-stream">
       DATA_HERE
     </script>

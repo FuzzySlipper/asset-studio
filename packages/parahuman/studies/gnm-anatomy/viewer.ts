@@ -10,8 +10,9 @@ import {
 } from 'three';
 import { gunzipSync, strFromU8 } from 'fflate';
 import { blank, bytes, channels, decode, evaluate, examples, exportSkin, figure, type Recipe } from './model';
+import { arms, trunk, legs, fat, keys, dimensions, type Channel, bodyKey, describeFrame } from './recipes';
+import { gallery } from './gallery';
 import { joint, vector } from './geometry';
-import type { Packet } from './bake';
 
 const get = (id: string) => document.getElementById(id)!;
 const region = (id: string) => get(id).querySelectorAll('button');
@@ -19,11 +20,36 @@ const canvas = document.querySelector('canvas')!;
 const message = get('message');
 const save = get('save') as HTMLButtonElement;
 
-function start() {
-  const baked = get('baked');
-  const encoded = bytes(baked.textContent!);
-  const packets: Record<string, Packet> = JSON.parse(strFromU8(gunzipSync(encoded)));
-  baked.remove();
+// Local scripts can load sibling data files without a server. Release each
+// compressed packet immediately and retain only the active decoded body.
+declare global {
+  interface Window {
+    anatomyPacket: (id: string, parts: string[]) => void;
+  }
+}
+function load(id: string) {
+  return new Promise<ReturnType<typeof decode>>((resolve, reject) => {
+    const script = document.createElement('script');
+    window.anatomyPacket = (_, parts) => {
+      try {
+        const [packet, extra] = parts.map((s) => JSON.parse(strFromU8(gunzipSync(bytes(s)))));
+        Object.assign(packet.fields, extra);
+        resolve(decode(packet, id));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    script.src = './frames/' + id + '.js';
+    script.onload = () => script.remove();
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('Could not load ' + id + '. Keep the frames folder beside index.html.'));
+    };
+    document.body.append(script);
+  });
+}
+async function start() {
+  const names: string[] = JSON.parse(get('baked').textContent!);
   const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
   renderer.setScissorTest(true);
@@ -38,24 +64,49 @@ function start() {
     rim.name = 'rim';
     scene.add(key, rim);
   }
-  const names = Object.keys(packets);
-  for (const key of names) {
-    const button = document.createElement('button');
-    button.textContent = key;
-    get('frame').append(button);
+  const meta = names[0].startsWith('m_');
+  function choice(group: string, value: string, label: string) {
+    const btn = document.createElement('button');
+    btn.value = value;
+    btn.textContent = label;
+    get(group).append(btn);
   }
+  get('frame').hidden = meta;
+  get('meta-frame').hidden = !meta;
+  if (meta)
+    for (const [id, values] of Object.entries(dimensions)) {
+      for (const [value, label] of Object.entries(values)) choice(id, value, label);
+    }
+  else for (const id of names) choice('frame', id, id);
   let name = names[0],
-    focus = 'Torso',
+    focus = 'Full',
     pose = 'Rest',
     example = 'Power',
     angle = '¾';
   let recipe = { ...examples.Power };
-  let frame = decode(packets[name]);
-  let pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
-  const meta = frame.pack.id === 'metahuman';
+  let frame = await load(name);
+  const pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
+
   const label = meta ? 'MetaHuman' : 'GNM';
   get('basis').textContent = meta ? 'METAHUMAN LOD 0' : 'GNM BODY V4';
-  get('base-name').textContent = label;
+  get('open').textContent = 'Library · ' + names.length * Object.keys(examples).length;
+  let pinned = false;
+  const pin = get('pin') as HTMLButtonElement;
+  get('base-name').textContent = label + ' base';
+  pin.onclick = () => {
+    pinned = !pinned;
+    pin.textContent = pinned ? 'Unpin' : 'Pin left';
+    pin.setAttribute('aria-pressed', String(pinned));
+    get('base-name').textContent = pinned ? describeFrame(name) + ' · ' + (example || 'Custom') : label + ' base';
+    replaceFigure(0, pinned ? evaluate(frame, recipe) : frame.pack.basePositions);
+    setPose();
+  };
+  function replaceFigure(index: number, points: Float32Array) {
+    pair[index].mesh.removeFromParent();
+    pair[index].dispose();
+    pair[index] = figure(frame, points);
+    scenes[index].add(pair[index].mesh);
+  }
   get('source-name').textContent = meta ? 'Epic Games MetaHuman' : 'Google GNM';
   const correctives = get('correctives') as HTMLInputElement;
   get('dna-toggle').hidden = !meta;
@@ -75,29 +126,46 @@ function start() {
     if (!w || !h) return;
     renderer.setSize(w, h, false);
     const aspect = w / (2 * h);
-    const { pack: b } = frame;
-    const hip = joint(b, 'pelvis');
-    const posed = (bone: string) => pair[0].mesh.getObjectByName(bone)!.getWorldPosition(new Vector3());
-    const arm = posed('upperarm_r').lerp(posed('lowerarm_r'), 0.5);
-    const center =
-      focus === 'Arm'
-        ? arm
-        : focus === 'Belly'
-          ? new Vector3(0, hip.y + 0.155, 0.06)
-          : new Vector3(-0.04, hip.y + 0.264, 0.025);
-    const [height, width] = focus === 'Arm' ? [0.46, 0.398] : focus === 'Belly' ? [0.53, 0.47] : [0.685, 0.653];
+    // Keep both panes at the same scale. For detail, center each camera
+    // on its own skeleton so a short arm stays in view beside a tall one.
+    const k = Math.max(pair[0].scale, pair[1].scale);
+    const [height, width] =
+      focus === 'Full'
+        ? [2.05, pose === 'Raise' ? 1.96 : 1.36]
+        : focus === 'Legs'
+          ? [1.18 * k, 0.75 * k]
+          : focus === 'Arm'
+            ? [0.46 * k, 0.398 * k]
+            : focus === 'Belly'
+              ? [0.53 * k, 0.47 * k]
+              : [0.71 * k, 0.67 * k];
     const half = (Math.max(height, width / aspect) * 0.5) / zoom;
     camera.left = -half * aspect;
     camera.right = half * aspect;
     camera.top = half;
     camera.bottom = -half;
-    camera.position
-      .set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch))
-      .multiplyScalar(3)
-      .add(center);
-    camera.lookAt(center);
+    const offset = new Vector3(
+      Math.sin(yaw) * Math.cos(pitch),
+      Math.sin(pitch),
+      Math.cos(yaw) * Math.cos(pitch),
+    ).multiplyScalar(3);
     camera.updateProjectionMatrix();
     scenes.forEach((scene, k) => {
+      const { mesh, scale } = pair[k];
+      const posed = (bone: string) => mesh.getObjectByName(bone)!.getWorldPosition(new Vector3());
+      const hip = posed('pelvis');
+      const center =
+        focus === 'Full'
+          ? new Vector3(0, 0.916, 0.02)
+          : focus === 'Legs'
+            ? new Vector3(0, hip.y * 0.56, 0.03)
+            : focus === 'Arm'
+              ? posed('upperarm_r').lerp(posed('lowerarm_r'), 0.5)
+              : focus === 'Belly'
+                ? new Vector3(0, hip.y + 0.155 * scale, 0.06 * scale)
+                : new Vector3(-0.04 * scale, hip.y + 0.264 * scale, 0.025 * scale);
+      camera.position.copy(offset).add(center);
+      camera.lookAt(center);
       for (const light of scene.children)
         if (light instanceof DirectionalLight) {
           light.position
@@ -146,10 +214,11 @@ function start() {
     row.append(input, out);
     get(group).append(row);
   }
-  const labels = ['Deltoid', 'Biceps', 'Brachialis', 'Triceps', 'Forearm', 'Soft layer'];
-  channels.forEach((key, i) =>
-    control('arms', key, labels[i], key === 'cover' ? -0.2 : -0.35, key === 'cover' ? 1 : 1.35),
-  );
+  for (const [group, list] of Object.entries({ arms, legs, trunk, fat })) {
+    for (const [key, label] of Object.entries(list)) {
+      control(group, key as Channel, label, key === 'cover' ? -0.2 : -0.35, group === 'arms' ? 1.35 : 1.2);
+    }
+  }
   control('abdomen', 'litres', 'Volume', 0, 4);
   control('abdomen', 'support', 'Support', 0, 1);
   control('arms', 'relief', 'Definition', 0, 1);
@@ -174,6 +243,7 @@ function start() {
       material.vertexColors = showChanges;
       material.needsUpdate = true;
     }
+
     if (!showChanges) return;
     const { renderVerts, uvMap, basePositions } = frame.pack;
     const attr = geometry.getAttribute('color') || new BufferAttribute(new Float32Array(renderVerts * 3), 3);
@@ -192,11 +262,14 @@ function start() {
     for (const [key, input] of sliders) {
       const n = Number(recipe[key]);
       input.value = String(n);
-      input.nextElementSibling!.textContent = key === 'litres' ? n.toFixed(1) + ' L' : Math.round(n * 100) + '%';
+      input.nextElementSibling!.textContent =
+        key === 'litres' ? (n * frame.scale ** 3).toFixed(1) + ' L' : Math.round(n * 100) + '%';
     }
     gravity.checked = recipe.gravity;
     sliders.get('support')!.disabled = !recipe.gravity;
-    select('frame', name);
+    if (meta) keys(dimensions).forEach((key, i) => select(key, name.split('_')[i]));
+    else select('frame', name);
+    get('build-name').textContent = example || 'Custom';
     select('examples', example);
     select('pattern', recipe.pattern);
     select('focus', focus);
@@ -206,25 +279,30 @@ function start() {
       b = frame.pack;
     pair[1].update(pos);
     shade(pos);
-    const shoulder = joint(b, 'upperarm_r'),
-      elbow = joint(b, 'lowerarm_r');
-    let skin = 0,
+
+    let leg = 0,
+      skin = 0,
+      torso = 0,
       belly = 0;
-    const waistTop = joint(b, 'pelvis').y + 0.292;
+    const waistTop = joint(b, 'pelvis').y + 0.292 * frame.scale;
     for (let i = 0; i < b.skinVerts; i++) {
       const off = vector(pos, i).sub(vector(b.basePositions, i));
+      if (b.regions[i] === 0 && pos[3 * i + 1] >= waistTop) torso = Math.max(torso, off.length());
+      if (b.regions[i] === 8) leg = Math.max(leg, off.length());
       if (b.regions[i] === 4) skin = Math.max(skin, off.length());
       if (b.regions[i] === 0 && pos[i * 3 + 1] < waistTop) belly = Math.max(belly, off.z);
     }
     get('measure').replaceChildren();
     for (const [label, v] of [
-      ['Upper arm length', shoulder.distanceTo(elbow)],
-      ['Peak arm shift', skin],
+      ['Height', frame.height],
+      ['Arm shift', skin],
+      ['Chest / back', torso],
       ['Belly shift', belly],
+      ['Leg shift', leg],
     ] as const) {
       const span = document.createElement('span'),
         strong = document.createElement('b');
-      strong.textContent = (v * 1000).toFixed(1) + ' mm';
+      strong.textContent = label === 'Height' ? (v * 100).toFixed(1) + ' cm' : (v * 1000).toFixed(1) + ' mm';
       span.append(label, strong);
       get('measure').append(span);
     }
@@ -246,19 +324,68 @@ function start() {
     example = key;
     recipe = { ...examples[key] };
   });
-  choices('frame', (key) => {
-    if (key === name) return;
-    name = key;
-    pair.forEach((f) => {
-      f.mesh.removeFromParent();
-      f.dispose();
-    });
-    frame = decode(packets[key]);
-    pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
-    install();
-  });
+  let loading = false;
+  async function switchFrame(key: string, build?: string) {
+    if (loading) return;
+    loading = true;
+    pin.disabled = true;
+    save.disabled = true;
+    get('open').toggleAttribute('disabled', true);
+    get('meta-frame').inert = true;
+    try {
+      if (key !== name) {
+        message.hidden = false;
+        message.textContent = 'Loading ' + describeFrame(key) + '…';
+        const next = await load(key);
+
+        name = key;
+        frame = next;
+        if (!pinned) replaceFigure(0, frame.pack.basePositions);
+        replaceFigure(1, evaluate(frame, recipe));
+        setPose();
+      }
+      if (build) {
+        example = build;
+        recipe = { ...examples[example] };
+        focus = 'Full';
+        angle = '¾';
+        pose = 'Rest';
+        showChanges = false;
+        resetView();
+        setPose();
+      }
+      update();
+      message.hidden = true;
+    } catch (err) {
+      message.hidden = false;
+      message.textContent = String(err);
+    } finally {
+      loading = false;
+      pin.disabled = false;
+      save.disabled = false;
+      get('open').removeAttribute('disabled');
+      get('meta-frame').inert = false;
+    }
+  }
+  choices('frame', (key) => void switchFrame(key));
+  keys(dimensions).forEach((id, i) =>
+    choices(id, (value) => {
+      const parts = name.split('_');
+      parts[i] = value;
+      void switchFrame(parts.join('_'));
+    }),
+  );
+  const showLibrary = gallery(names, switchFrame);
+  get('open').onclick = () => showLibrary(name, example);
+  function tab(id: string) {
+    select('group', id);
+    document.querySelectorAll<HTMLElement>('.panel').forEach((p) => (p.hidden = p.id !== id));
+  }
+  choices('group', tab);
+  tab('trunk');
   choices('focus', (key) => {
     focus = key;
+    if (key !== 'Full') tab(key === 'Arm' ? 'arms' : key === 'Belly' ? 'belly' : key === 'Legs' ? 'legs' : 'trunk');
     zoom = 1;
     if (key === 'Belly') {
       angle = 'Side';
@@ -282,10 +409,10 @@ function start() {
   });
   choices('pattern', (key) => {
     example = '';
-    recipe.pattern = key;
+    recipe.pattern = key as Recipe['pattern'];
   });
   get('clear').onclick = () => {
-    example = '';
+    example = 'Original';
     recipe = { ...blank };
     update();
   };
@@ -319,7 +446,7 @@ function start() {
     render();
   };
   save.onclick = async () => {
-    const filename = frame.pack.id + '-' + name.toLowerCase() + '-' + (example.toLowerCase() || 'custom') + '.glb';
+    const filename = bodyKey(name, example || 'custom') + '.glb';
     save.disabled = true;
     try {
       const glb = await exportSkin(frame, recipe);
@@ -338,9 +465,9 @@ function start() {
   message.hidden = true;
   new ResizeObserver(render).observe(canvas);
 }
-requestAnimationFrame(() => {
+requestAnimationFrame(async () => {
   try {
-    start();
+    await start();
   } catch (error) {
     message.textContent = String(error);
     console.error(error);

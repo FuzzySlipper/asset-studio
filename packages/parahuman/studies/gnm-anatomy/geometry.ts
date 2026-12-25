@@ -56,3 +56,60 @@ export function smoothDelta(delta: Float32Array, triangles: ArrayLike<number>, p
     }
   }
 }
+
+export function editable(region: number) {
+  return region === 0 || region === 2 || region === 3 || region === 4 || region === 7 || region === 8;
+}
+
+// Several independent edits can squeeze a small triangle inside a crease
+// through its opposite edge. Project only the affected vertices onto a
+// positive signed area constraint along the original triangle normal.
+export function preserveFolds(body: Body, p: Float32Array) {
+  const { skinTri: faces, basePositions: ref, regions } = body;
+  const u = new Vector3(),
+    v = new Vector3(),
+    normal = new Vector3(),
+    origin = new Vector3();
+  const da = new Vector3(),
+    db = new Vector3(),
+    dc = new Vector3();
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    for (let t = 0; t < faces.length; t += 3) {
+      const a = faces[t],
+        b = faces[t + 1],
+        c = faces[t + 2];
+      if (!editable(regions[a]) && !editable(regions[b]) && !editable(regions[c])) continue;
+      origin.fromArray(ref, a * 3);
+      u.fromArray(ref, 3 * b).sub(origin);
+      v.fromArray(ref, 3 * c).sub(origin);
+      normal.crossVectors(u, v);
+      const area = normal.lengthSq();
+      origin.fromArray(p, 3 * a);
+      u.fromArray(p, 3 * b).sub(origin);
+      v.fromArray(p, 3 * c).sub(origin);
+      const projected = normal.dot(da.crossVectors(u, v));
+      if (projected >= 0.16 * area) continue;
+      db.crossVectors(v, normal);
+      dc.crossVectors(normal, u);
+      da.addVectors(db, dc).negate();
+      if (!editable(regions[a])) da.setScalar(0);
+      if (!editable(regions[b])) db.setScalar(0);
+      if (!editable(regions[c])) dc.setScalar(0);
+      const w = da.lengthSq() + db.lengthSq() + dc.lengthSq();
+      if (!w) continue;
+      const correction = (0.2 * area - projected) / w;
+      origin.addScaledVector(da, correction).toArray(p, 3 * a);
+      origin
+        .fromArray(p, b * 3)
+        .addScaledVector(db, correction)
+        .toArray(p, 3 * b);
+      origin
+        .fromArray(p, c * 3)
+        .addScaledVector(dc, correction)
+        .toArray(p, 3 * c);
+      changed = true;
+    }
+    if (!changed) break;
+  }
+}

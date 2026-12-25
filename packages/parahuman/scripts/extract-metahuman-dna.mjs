@@ -472,6 +472,32 @@ const baseDna = parseDnaBinary(fs.readFileSync(dnaPath), { meshIndices: [0, 1, 2
 const medRaw = baseDna.meshes.get(1);
 if (!medRaw) throw new Error(`LOD1 mesh not found in ${dnaPath}`);
 
+// The 5.8.4 medium lean female LOD0 assigns parts of both hands to the
+// pelvis. Those vertices stay behind when the wrist moves. Replace just
+// the affected bindings from the short lean body on the same topology.
+if (path.basename(dnaPath) === 'f_med_unw.dna') {
+  const donorPath = path.join(path.dirname(dnaPath), 'f_srt_unw.dna');
+  const high = baseDna.meshes.get(0);
+  const donor = fs.existsSync(donorPath) && parseDnaBinary(fs.readFileSync(donorPath), { meshIndices: [0] });
+  const weights = donor && donor.meshes.get(0)?.skinWeights;
+  if (high && weights?.length === high.skinWeights.length &&
+      donor.jointNames.every((name, i) => name === baseDna.jointNames[i])) {
+    const pelvis = baseDna.jointNames.indexOf('pelvis');
+    let repaired = 0;
+    high.skinWeights.forEach((sw, i) => {
+      if (!sw.jointIndices.some((j, k) => j === pelvis && sw.weights[k] > 0)) return;
+      const other = weights[i];
+      const main = other.jointIndices[other.weights.indexOf(Math.max(...other.weights))];
+      if (![5, 6].includes(regionForBoneName(baseDna.jointNames[main]))) return;
+      high.skinWeights[i] = other;
+      repaired++;
+    });
+    if (repaired) console.log('[metahuman] repaired hand bindings:', repaired);
+  } else {
+    console.warn('[metahuman] No matching f_srt_unw.dna. Check the hands in a bent pose.');
+  }
+}
+
 // Read optional sibling SKM_Face.dna for exact eye/nose anchor offsets relative to f_med_nrw
 let faceJointPos = new Map();
 if (fs.existsSync(faceDnaPath)) {
@@ -744,6 +770,7 @@ const landmarks = {
 
 const medOut = path.join(outDir, 'metahuman.aspack');
 const medMeta = {
+  sourceHeightM: !hasMacroGrid ? baseSt.height : undefined,
   format: 'parahuman-external-body/1',
   id: 'metahuman',
   label: 'MetaHuman Base (Archetype LOD0–2)',

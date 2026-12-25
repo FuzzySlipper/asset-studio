@@ -3,7 +3,28 @@ import { Vector3 } from 'three';
 import { joint, smooth, vector, type Body } from './geometry';
 
 export const muscles = ['deltoid', 'biceps', 'triceps', 'brachialis', 'forearm'] as const;
-type Muscle = (typeof muscles)[number];
+const bodyGroups = {
+  chest: 'pecs',
+  lats: 'lats',
+  traps: 'traps',
+  upper_back: 'lats',
+  lower_back: 'erectors',
+  neck: 'neck',
+  abs: 'abs',
+  obliques: 'obliques',
+  serratus: 'obliques',
+  glutes: 'glutes',
+  hip_abductors: 'glutes',
+  quads: 'quads',
+  adductors: 'adductors',
+  hamstrings: 'hamstrings',
+  calves: 'calves',
+  shins: 'shins',
+  peroneals: 'shins',
+} as const;
+export type BodyGroup = (typeof bodyGroups)[keyof typeof bodyGroups];
+type ArmGroup = (typeof muscles)[number];
+type Muscle = ArmGroup | BodyGroup;
 type TriangleSink = (a: Vector3, b: Vector3, c: Vector3) => void;
 export type Atlas = ReturnType<typeof readAtlas>;
 
@@ -19,6 +40,7 @@ function muscle(s: Structure): Muscle | undefined {
   if (s.base.startsWith('biceps_brachii_')) return 'biceps';
   if (s.base === 'brachialis') return 'brachialis';
   if (s.group.startsWith('forearm_')) return 'forearm';
+  return bodyGroups[s.group as keyof typeof bodyGroups];
 }
 
 // Read only the uncompressed muscle primitive from the pinned 1.1.1 release.
@@ -57,7 +79,12 @@ export function readAtlas(zip: Uint8Array) {
     new Vector3().fromArray(meta.joints.find((j: { name: string }) => j.name === name).position);
   return {
     points: pos,
-    structures: [...byCell.values()],
+    structures: [...byCell.values()].filter((s) => muscles.includes(s.id as ArmGroup)),
+    trunk: [...byCell.values()].filter((s) => !muscles.includes(s.id as ArmGroup)),
+    head: point('head'),
+    hip: point('thigh_r'),
+    knee: point('shin_r'),
+    ankle: point('foot_r'),
     shoulder: point('upper_arm_r'),
     elbow: point('forearm_r'),
     wrist: point('hand_r'),

@@ -3,7 +3,6 @@ import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { existsSync, renameSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 const here = import.meta.dirname;
@@ -61,9 +60,19 @@ function gnmFrames() {
 }
 
 function metaHumanFrames() {
-  const frames = { Regular: 'm_med_nrw', Lean: 'm_med_unw', Stocky: 'm_med_ovw' };
-  for (const [name, id] of Object.entries(frames)) {
-    const folder = join(inputs, name);
+  const frames = [];
+  for (const sex of ['m', 'f'])
+    for (const height of ['med', 'srt', 'tal'])
+      for (const build of ['nrw', 'unw', 'ovw']) {
+        frames.push([sex, height, build].join('_'));
+      }
+  for (const id of frames) {
+    const folder = join(inputs, id);
+    if (
+      process.argv.includes('--reuse') &&
+      ['metahuman', 'metahuman-high'].every((name) => existsSync(join(folder, name + '.aspack')))
+    )
+      continue;
     execFileSync(
       process.execPath,
       [
@@ -77,16 +86,17 @@ function metaHumanFrames() {
       { stdio: 'inherit' },
     );
   }
-  return Object.keys(frames);
+  return frames;
 }
 
-if (!process.argv.includes('--viewer-only')) {
+const viewerOnly = process.argv.includes('--viewer-only');
+if (!viewerOnly && !process.argv.includes('--library-only')) {
   const frames = gnm ? gnmFrames() : metaHumanFrames();
   const atlas = 'human-muscle-rig-male-1.1.1.zip';
   const source = join(inputs, atlas);
   if (!existsSync(source)) {
     const response = await fetch('https://github.com/robin38n/human-muscle-rig/releases/download/v1.1.1/' + atlas);
-    if (!response.ok) throw Error('Cannot build arm fields without the anatomy atlas (' + response.status + ').');
+    if (!response.ok) throw Error('Cannot build muscle fields without the anatomy atlas (' + response.status + ').');
     writeFileSync(source, new Uint8Array(await response.arrayBuffer()));
   }
   const file = join(inputs, 'solve.mjs');
@@ -113,14 +123,33 @@ if (!process.argv.includes('--viewer-only')) {
   Object.assign(globalThis, globals);
   // Retain the Dawn entry point while the device is alive.
   const gpu = create([]);
-  const result = await bake(gpu, inputs, frames, new Uint8Array(readFileSync(source)), gnm);
-  writeFileSync(join(out, 'study.gz'), gzipSync(JSON.stringify(result)));
+  await bake(gpu, inputs, frames, new Uint8Array(readFileSync(source)), gnm, process.argv.includes('--reuse'));
+  writeFileSync(join(out, 'frames.json'), JSON.stringify(frames));
+}
+const frames = JSON.parse(readFileSync(join(out, 'frames.json'), 'utf8'));
+if (!viewerOnly) {
+  const outfile = join(inputs, 'library.mjs');
+  await build({ entryPoints: [join(here, 'library.ts')], outfile, bundle: true, platform: 'node', format: 'esm' });
+  const { library } = await import(pathToFileURL(outfile));
+  await library(out, frames);
+  // Local script chunks work even on file:// and let us decode one rig at a
+  // time. Unlike a single giant JSON object the rest stays off the JS heap.
+  const chunks = join(out, 'frames');
+  mkdirSync(chunks, { recursive: true });
+  for (const id of frames) {
+    const data = ['primary', 'physique'].map((kind) =>
+      readFileSync(join(inputs, id + '.' + kind + '.gz')).toString('base64'),
+    );
+    writeFileSync(
+      join(chunks, id + '.js'),
+      'window.anatomyPacket(' + JSON.stringify(id) + ',' + JSON.stringify(data) + ');',
+    );
+  }
 }
 const viewer = await build({ entryPoints: [join(here, 'viewer.ts')], write: false, bundle: true, minify: true });
-const data = readFileSync(join(out, 'study.gz')).toString('base64');
 const html = read('viewer.html')
   .replace('/* css */', () => read('style.css'))
   .replace('/* script */', () => viewer.outputFiles[0].text)
-  .replace('DATA_HERE', () => data);
+  .replace('DATA_HERE', () => JSON.stringify(frames));
 writeFileSync(join(out, 'index.html'), html);
 console.log(join(out, 'index.html'));

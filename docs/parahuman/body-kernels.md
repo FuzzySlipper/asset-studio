@@ -120,6 +120,8 @@ The default extraction writes the three gitignored `metahuman*.aspack` files und
 
 For UE 5.8.4 the body has 342 joints. The 84 main joints drive 234 pose helpers plus 24 twist and swing joints. The default combined rig uses its own rotation axes, weights and drivers with six shape samples for the sliders. A single archetype bypasses that interpolation. The high mesh keeps the full twelve-influence source data alongside Studio's normalized eight-weight view. The viewer can run the extracted behavior without Unreal. A rest-pose GLB alone does not evaluate the DNA drivers.
 
+Single-body packs record the pre-normalization height in `sourceHeightM` on the main pack. The [body library study](../../packages/parahuman/studies/gnm-anatomy/README.md) uses it to restore stature after the 1.70 m solve. On the UE 5.8.4 `f_med_unw` LOD0 mesh, some hand vertices follow the pelvis. When the matching `f_srt_unw.dna` sibling is available, the extractor copies just those hand bindings from the sibling while retaining the original positions and skeleton.
+
 ---
 
 ## Runtime Parity (`rusty-parahuman` / Game Engines)

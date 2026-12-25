@@ -1,10 +1,26 @@
-# MetaHuman arm and abdomen study
+# MetaHuman body library and anatomy study
 
-This standalone Parahuman experiment tests how much control an artist can get from anatomy beneath a common skin. MetaHuman LOD0 is the default here. Production characters keep their existing basis choices.
+The study bakes nine physiques on each of 18 MetaHuman LOD0 bodies. Its 162 GLBs are independent rest skins. All simulation runs at authoring time. The study leaves production Parahuman presets and defaults alone.
 
-## Run
+## Explore the bodies
 
-From the repository root, with the workspace dependencies installed, a hardware WebGPU adapter and a local [MetaHuman installation](../../../../docs/parahuman/body-kernels.md#metahuman-base-extraction-local-ue-install) available, run
+Open `index.html` directly in a WebGL2 browser. When moving the offline study, keep the `frames/` and `cards/` folders beside the page. The viewer loads one body at a time and needs no server or Unreal installation.
+
+- Under **Library → Compare frames**, select **Original** to see the nine female and nine male sources at the same scale. Rows group the short, medium and tall frames. Each group contains lean, regular and stocky builds. Select **Power** to compare the same edit across all 18.
+- Under **Compare physiques**, pick a frame. Click any card to open it. **Pin left** keeps the current result as a reference while you change the right side, including across frames. **Unpin** restores comparison with the current unedited skin. **Show change** always measures the right figure against its own original.
+- Compare **Sprinter** and **Climber** in **Legs → Step**, then **Torso → Back**. Compare **Wiry** and **Power** in **Arm → Curl**. Toggle **DNA correctives** to see the contribution of the helper joints. Drag to orbit, scroll to zoom and double-click to reset the view.
+- Pin **Barrel** and select **Heavy** in **Side → Raise**. Both use the same target volume on a given frame. Their distribution, support and other tissue settings differ. To isolate a single effect, keep the same physique and move **Belly → Support** or toggle gravity. **Flanks** adds more volume to the sides. **Hips** concentrates the extra soft layer around the pelvis and thighs.
+- Use **Torso**, **Arms**, **Legs** and **Fat** to edit 18 muscle groups and nine soft-tissue regions. Percentages scale the response. They are neither mass measurements nor body-fat estimates. **Clear edits** returns to the original frame.
+
+## Use a baked skin
+
+`library/index.json` lists a stable key, frame ID, label, build, source stature in metres and relative GLB filename for each entry. For example, `f_tal_nrw-sprinter` selects the tall regular female frame with the Sprinter edit. A consumer can load a single GLB by key. The viewer and the solver data stay outside the library.
+
+**Export skin GLB** saves the right figure in its bind pose, including custom edits, even when viewing a pose or a heat map. Each GLB has one UV-mapped skin, its own 342-joint bind skeleton and four normalized weights per render vertex. The UE 5.8.4 LOD0 mesh has 54,412 welded vertices and 108,820 triangles. Keep these as full-detail masters for later reduction. No morph targets, muscles, training colors, clothes, textures, separate eyes, animations or pose drivers are embedded. Reproducing the preview corrections in playback requires a driver or a baked animation. The face, hands and feet are outside the tissue edits.
+
+## Rebuild
+
+From the repository root, install workspace dependencies and make a hardware WebGPU adapter and a [local MetaHuman installation](../../../../docs/parahuman/body-kernels.md#metahuman-base-extraction-local-ue-install) available. The editor can stay closed.
 
 ```sh
 node packages/parahuman/studies/gnm-anatomy/build.mjs
@@ -12,38 +28,40 @@ node packages/parahuman/studies/gnm-anatomy/check.mjs
 pnpm exec tsc -p packages/parahuman/studies/gnm-anatomy
 ```
 
-Open `workspace/metahuman-anatomy/index.html` directly in a WebGL2 browser. It contains the viewer, frames and response data. It works offline. The check also writes three sample GLBs in that directory.
+Both scripts take an optional output directory as their first argument. The default is `workspace/metahuman-anatomy/`. The first bake fetches the [human-muscle-rig 1.1.1 male atlas](https://github.com/robin38n/human-muscle-rig/releases/tag/v1.1.1). Set `METAHUMAN_FIXED_DIR` to point to a different FixedCompatibility folder. A default build extracts all 18 DNA files and solves them separately using NeDO in Node on WebGPU.
 
-Both commands accept an output directory as their first argument. The build extracts the three installed FixedCompatibility archetypes directly, with no running editor. Set `METAHUMAN_FIXED_DIR` to supply that folder manually. The first bake fetches the male [human-muscle-rig 1.1.1 release](https://github.com/robin38n/human-muscle-rig/releases/tag/v1.1.1). NeDO runs in Node on WebGPU. Use `--viewer-only` to rebuild just the page from an existing `study.gz`.
+| Build option | Use |
+| --- | --- |
+| `--reuse` | Resume missing packs and fields from `inputs/`. Run a fresh build for changed DNA or solver code. |
+| `--library-only` | Re-evaluate recipes and rebuild GLBs, cards, frame packets and the viewer from saved fields and `frames.json`. |
+| `--viewer-only` | Rebundle the page with existing packets and cards after UI changes. |
+| `--gnm` | Build the earlier [GNM Body v4 comparison](../../../../docs/pipelines/parahuman-proxy.md#gnm-body-v4) with three identities in `workspace/gnm-anatomy/`. Pass that path to the check. Set `GNM_PYTHON` to override the packer's Python. |
 
-The study directory retains its original name so previous commands still resolve. For the [GNM comparison](../../../../docs/pipelines/parahuman-proxy.md#gnm-body-v4), pass `--gnm` to the build and `workspace/gnm-anatomy` to the check. Set `GNM_PYTHON` to override the packer's Python executable.
+The source folder retains its original name so earlier commands resolve. For portable copies, zip `index.html`, `frames/` and `cards/` together, and zip `library/` separately. Keep these generated files and local solver caches out of source control.
 
-## Things to compare
+## Construction and limits
 
-- Pick **Arm**, **Side** and **Show change**. Clear edits, then move the biceps, triceps and brachialis individually. The color shows displacement magnitude from the base. Switch frames to see how the same edits respond to different limb proportions.
-- With **Power**, compare the shoulder in Rest, Curl, Raise and Twist. Toggle **DNA correctives** in a pose to isolate joint corrections. Turn Definition down to zero to see the original simulated response. The displayed percentages scale an edit. They do not measure muscle growth.
-- Pick **Belly** to lift the arms clear. Compare **Barrel** with **Heavy** on the same frame. Both use a four-litre target. For a controlled test keep distribution and volume constant and move Support from minimum to maximum. Toggle gravity to isolate the part of the change due to settling.
-- **Export skin GLB** saves the edited shape in its rest pose, even when inspecting a pose or the color overlay. The GLB contains a single UV-mapped skinned mesh and the selected body’s bind skeleton with four normalized weights per render vertex. It carries no simulation mesh, DNA solver, baked expression set, separate eyes, clothing or textures. Playback outside Studio needs a driver or baked animation to reproduce the preview corrections.
+1. The 18 sources use the combinations of `f/m`, `srt/med/tal` and `unw/nrw/ovw`. Each has its own skin, joint frames, weights and body DNA. The preview evaluates up to twelve influences per vertex. The extractor records the source stature before normalizing to 1.70 m. The study restores it to the joints, skin and displacements, giving a 1.521–1.812 m range on this install. On UE 5.8.4 the extractor repairs pelvis-bound hand vertices in `f_med_unw` using the corresponding hand weights in `f_srt_unw`.
+2. `atlas.ts`, `voxel.ts` and `arm.ts` register the atlas by shoulder, elbow and wrist. Five muscle groups label cells inside a common tetrahedral volume on a 10 mm grid. Opposing loads expand each group across the bone axis with attachments at the shafts, joint heads, chest and wrist. A separate load acts near the surface. Both arms sample this solve. Definition enhances local arm relief. The soft layer smooths it.
+3. `physique.ts` integrates right-side muscle volumes around the spine and leg bones. It maps the 13 additional muscle groups onto both sides of each frame from the head, shoulder, hip, knee and ankle landmarks. Eight additional soft-tissue maps distribute pressure around the neck, chest, back, waist, hips, seat, thighs and lower legs. Each load acts on an attached NeDO membrane with pinned boundaries. The force scales with each vertex's share of surface area. This approximates the tissue distribution using one atlas and authored maps. It does not model individual fibres, sliding between muscles or measured fat deposits.
+4. `abdomen.ts` applies one of four regional pressure maps to an elastic patch, adjusting for the volume swept by its surface. This adapts [Computational Bodybuilding, section 3.3](https://web.engr.oregonstate.edu/~mjb/cs550/Projects/Papers/CComputationalBodybuilding.pdf#page=7) to [NeDO](https://github.com/scottstts/NeDO-Web-Sim). The gravity pass fills the space to an assumed inner wall with 20,736 tetrahedra. The two support endpoints shift either 0% or 80% of the radial expansion into that wall. The initial 14 mm offset and material constants are illustrative.
+5. `model.ts` mixes independent responses on the welded skin before splitting UV seams. Volume interpolates between zero, two and four litres at 1.70 m, scaled by the cube of the stature ratio. The viewer shows the scaled target before gravity. Support blends the two settled endpoints. A local area correction protects creases from reversing as edits combine. Simultaneous edits use these precomputed responses without another coupled solve.
 
-## Construction
+## Checks and observations
 
-1. Regular, Lean and Stocky come from `m_med_nrw`, `m_med_unw` and `m_med_ovw`. Each has its own LOD0 skin, joint frames, weights and body DNA behavior. Each preview evaluates up to twelve weights per vertex. The UE 5.8.4 data provides 54,412 welded vertices, 108,820 triangles and 342 joints. The independent `--gnm` path uses [GNM Body v4](https://github.com/google/GNM/blob/main/gnm/shape/README_BODY.md) skeletal scales and body residuals. `build.mjs` uses explicit paired skeletal edits and five body components in the native 352-element identity. The existing packer normalizes stature to 1.70 m and binds the 31,750-vertex outer skin to the shared Studio rig. Each identity has its own bind pose. Further tissue edits leave the joints fixed.
-2. `atlas.ts` transfers the right deltoid, biceps, triceps, brachialis and forearm groups from the atlas using the shoulder, elbow and wrist frames. `arm.ts` voxelizes the GNM body and muscle surfaces on a 10 mm grid. The muscles label cells inside a single tetrahedral volume. Opposing loads across cells expand each group across its bone axis while the central shafts, joint heads, chest boundary and wrist hold position. A separate load acts near the surface. Both arms sample the same solve, mirrored in space. This approximates growth with forces. It does not simulate individual fibres, sliding muscle boundaries or contraction.
-3. `abdomen.ts` applies one of four regional pressure maps to an elastic skin patch with pinned boundaries and restoring springs. The pressure is adjusted against the volume swept by the patch. This adapts [Computational Bodybuilding, section 3.3](https://web.engr.oregonstate.edu/~mjb/cs550/Projects/Papers/CComputationalBodybuilding.pdf#page=7) to [NeDO](https://github.com/scottstts/NeDO-Web-Sim). A second pass fills a layer between an assumed inner wall and the expanded surface with 20,736 tetrahedra. A projecting wall takes 80% of the radial expansion before gravity. The alternative holds the wall in its original position. The 14 mm initial offset and material constants are illustrative. The model has no organs or measured fat distribution.
-4. `model.ts` mixes the independent displacements on the welded mesh before splitting UV seams. Volume interpolates between zero, two and four litres. Support blends the two settled endpoints. Definition enhances the local outward relief from individual muscle responses. The soft layer smooths it. These are fast editing approximations. Simultaneous edits do not rerun a coupled solve. The MetaHuman preview uses the Studio body DNA evaluator for pose, twist and swing. The GNM comparison retains its twist and helper rules.
+The checks cover 1,116 shapes across the 18 bodies. They verify the original surface, protected regions, individual control movement, abdominal volume, rest triangle orientation, distinct presets, card presence and the reloaded GLB vertices, UV count and rig. Five test poses exercise the Power build on each frame. Extreme combinations and arbitrary poses may still cause self-contact.
 
-## Observations on the three frames
+The table shows maximum vertex displacement in millimetres on the medium regular male frame. The belly column measures forward travel only. Heavy and Barrel target 4.3 L each on this frame. The point of maximum forward movement ends 76.2 mm lower on Heavy.
 
-The same four-litre target gave different silhouettes even with identical distribution settings. Values below are from the MetaHuman bake on the RX 9070 XT. Forward shift measures the largest positive change in Z in the abdomen. Drop measures the largest downward travel of a material point during the gravity solve.
-
-| Frame | Shoulder to elbow | Front, supported, forward shift | Low, soft, forward shift | Low, soft, peak drop |
+| Build | Arms | Chest and back | Legs | Belly forward |
 | --- | ---: | ---: | ---: | ---: |
-| Regular | 263.5 mm | 74 mm | 92 mm | 25.7 mm |
-| Lean | 272.5 mm | 81 mm | 108 mm | 28.4 mm |
-| Stocky | 261.2 mm | 48 mm | 64 mm | 15.8 mm |
+| Power | 23.2 | 25.9 | 10.0 | 16.2 |
+| Sprinter | 7.8 | 8.6 | 15.9 | 8.0 |
+| Climber | 14.7 | 31.3 | 3.5 | 7.0 |
+| Barrel | 5.4 | 33.0 | 7.8 | 78.0 |
+| Heavy | 15.1 | 23.2 | 21.2 | 97.2 |
+| Hips | 1.3 | 5.6 | 37.0 | 25.3 |
 
-The waist measurement and arm falloff follow the frame. In early tests a fixed offset from the spine concentrated pressure into a point on Lean, and the arm cover extended onto the flank of Stocky. The current bake uses the rest waist to distribute pressure and confines the cover to the arm. Strong settings can still produce exaggerated silhouettes. The check covers rest triangle orientation, volume, unchanged distant regions, muscle direction, movement of the driven joints, finite posed vertices and the exported skin after reloading. It does not rule out self-contact in arbitrary poses.
-
-For an independent check of the extracted behavior, the local UE 5.8.4 RigLogic library evaluated the combined and three individual DNA files in scalar float mode with quaternion outputs. The comparison used the neutral pose, one target per solver and ten mixed rotations per DNA file. Across 332 inputs the largest differences in joint-local offsets were 0.0692 mm and 0.0315 degrees or less. These numbers compare the driver outputs before skinning.
+An earlier independent check compared the local UE 5.8.4 RigLogic library with the extracted behavior for the combined and three medium male DNA files. Across 332 inputs, the largest differences in joint-local offsets were 0.0692 mm and 0.0315 degrees or less. These numbers compare driver outputs before skinning on those four files.
 
 Muscle fields adapted from human-muscle-rig © 2026 Robin Neubauer, adapted from [BodyParts3D](https://dbarchive.biosciencedbc.jp/en/bodyparts3d/) © The Database Center for Life Science, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
