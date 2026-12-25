@@ -23,6 +23,7 @@ type voxelKitProofJob struct {
 	Textures map[string]string  `json:"textures"`
 	Kit      string             `json:"kit,omitempty"`
 	Set      string             `json:"set,omitempty"`
+	Model    string             `json:"model,omitempty"`
 	Relief   string             `json:"relief,omitempty"`
 	Piece    string             `json:"piece,omitempty"`
 	Style    string             `json:"style,omitempty"`

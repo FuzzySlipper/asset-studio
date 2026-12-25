@@ -1,10 +1,12 @@
 /** One canvas that shows a voxel scene in raking light, at the size on the screen the game would draw it. */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { AnnotationContext, CameraState, ViewportHandle } from '@asset-studio/viewer-core';
 import { surfaceMaterial } from './materials.js';
 import { meshFaces } from './mesher.js';
 import type { SurfaceSetSpec } from './model.js';
+import type { Size3 } from './grid.js';
 import { reliefReach } from './relief.js';
 import { sceneHalves, type VoxelScene } from './scenes.js';
 
@@ -37,6 +39,22 @@ export interface StageOptions {
 
 const MAX_LAMPS = 6;
 
+/** From where a free-standing thing is seen first. */
+export const FREE_VIEW = { azimuthDeg: 32, pitchDeg: 22 };
+
+/** A box drawn as its edges, in metres from the scene's focus. */
+export interface Outline {
+  from: Size3;
+  to: Size3;
+  color: string;
+}
+
+export interface Ray {
+  /** In metres from the scene's focus. */
+  origin: Size3;
+  direction: Size3;
+}
+
 export class VoxelStage implements ViewportHandle {
   readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -51,7 +69,17 @@ export class VoxelStage implements ViewportHandle {
   private readonly textures: TextureSource;
   private readonly pictures = new Map<string, Promise<THREE.Texture | null>>();
   private readonly materials = new Map<string, THREE.MeshStandardMaterial>();
-  private content: { carved: THREE.Mesh; whole: THREE.Mesh } | null = null;
+  /** Each built when it is first drawn. */
+  private content: { carved: THREE.Mesh | null; whole: THREE.Mesh | null; build: (relief: boolean) => THREE.Mesh } | null = null;
+  private readonly ground = new THREE.Group();
+  private readonly outlines = new THREE.Group();
+  private groundOn = true;
+  private groundOf = '';
+  private model: { root: THREE.Object3D; mixer: THREE.AnimationMixer; clips: THREE.AnimationClip[] } | null = null;
+  private modelTurn = 0;
+  private playing: THREE.AnimationAction | null = null;
+  private turning = false;
+  private lastFrame = 0;
   private scene: VoxelScene | null = null;
   private light = DEFAULT_LIGHT;
   private reliefMode: ReliefMode = 'auto';
@@ -81,7 +109,7 @@ export class VoxelStage implements ViewportHandle {
     this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0002;
     this.sun.shadow.normalBias = 0.004;
-    this.three.add(this.sun, this.sun.target, this.sky);
+    this.three.add(this.sun, this.sun.target, this.sky, this.ground, this.outlines);
     if (options.still) {
       this.controls = null;
       this.observer = null;
@@ -112,6 +140,8 @@ export class VoxelStage implements ViewportHandle {
     this.camera.updateProjectionMatrix();
     this.sized = true;
     if (this.fitWhenSized !== null) this.fit(this.fitWhenSized);
+    // A new size empties the canvas, so it is drawn at once rather than a frame later.
+    if (this.controls && this.scene) this.render();
     this.invalidate();
   }
 
@@ -127,7 +157,7 @@ export class VoxelStage implements ViewportHandle {
     const materials = scene.surfaces.map((name) => this.material(name, set, order.indexOf(name), loaded, scene.cubeMetres));
     const origin = scene.focus.map((edge) => edge * 2) as [number, number, number];
     const build = (relief: boolean) => {
-      const faces = meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin);
+      const faces = meshFaces(sceneHalves(scene, set, relief), scene.cubeMetres / 2, 0.5, origin, scene.free);
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(faces.positions, 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(faces.normals, 3));
@@ -141,7 +171,8 @@ export class VoxelStage implements ViewportHandle {
       this.three.add(mesh);
       return mesh;
     };
-    this.content = { carved: build(true), whole: build(false) };
+    this.content = { carved: null, whole: null, build };
+    this.layGround();
     for (const lamp of scene.lamps.slice(0, MAX_LAMPS)) {
       const light = new THREE.PointLight(lamp.color, lamp.intensity * 3, lamp.range, 1.4);
       light.position.set(...(lamp.at.map((edge, axis) => (edge - scene.focus[axis]) * scene.cubeMetres) as [number, number, number]));
@@ -205,6 +236,11 @@ export class VoxelStage implements ViewportHandle {
     return () => this.listeners.delete(listener);
   }
 
+  /** Whether what it shows stands by itself. */
+  get free(): boolean {
+    return this.scene?.free === true;
+  }
+
   /** Straight ahead, as near as the whole scene fits. */
   fit(margin = 1.08): void {
     const scene = this.scene;
@@ -212,6 +248,7 @@ export class VoxelStage implements ViewportHandle {
     // A canvas that is not laid out yet has no shape to fit to.
     this.fitWhenSized = this.sized ? null : margin;
     if (!this.sized) return;
+    if (scene.free) return this.fitFree(scene, margin);
     const [width, height] = scene.grid.size.map((edge) => edge * scene.cubeMetres);
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const centre = scene.grid.size.map((edge, axis) => (edge / 2 - scene.focus[axis]) * scene.cubeMetres);
@@ -221,14 +258,119 @@ export class VoxelStage implements ViewportHandle {
     });
   }
 
+  /** From where the camera is turned to, as near as every corner is in sight. */
+  private fitFree(scene: VoxelScene, margin: number): void {
+    const { azimuthDeg, pitchDeg } = this.getCamera();
+    const [azimuth, pitch] = [azimuthDeg, pitchDeg].map(THREE.MathUtils.degToRad);
+    const out = new THREE.Vector3(Math.sin(azimuth) * Math.cos(pitch), Math.sin(pitch), Math.cos(azimuth) * Math.cos(pitch));
+    const right = new THREE.Vector3(Math.cos(azimuth), 0, -Math.sin(azimuth));
+    const up = new THREE.Vector3().crossVectors(out, right);
+    const size = scene.grid.size.map((edge) => edge * scene.cubeMetres);
+    const centre = scene.grid.size.map((edge, axis) => (edge / 2 - scene.focus[axis]) * scene.cubeMetres) as Size3;
+    const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    let distance = 0;
+    for (let at = 0; at < 8; at += 1) {
+      const corner = new THREE.Vector3(...([1, 2, 4].map((bit, axis) => (at & bit ? 0.5 : -0.5) * size[axis]) as Size3));
+      const away = Math.max(Math.abs(corner.dot(up)) / half, Math.abs(corner.dot(right)) / half / this.camera.aspect);
+      distance = Math.max(distance, away + corner.dot(out));
+    }
+    this.setCamera({ distance: distance * margin * 1.12, target: centre });
+  }
+
+  /** The floor, its metre cells, and a ruler, for what stands free. */
+  setGround(on: boolean): void {
+    this.groundOn = on;
+    this.ground.visible = on;
+    this.invalidate();
+  }
+
+  setTurning(on: boolean): void {
+    this.turning = on;
+    this.invalidate();
+  }
+
+  setOutlines(boxes: readonly Outline[]): void {
+    for (const one of this.outlines.children.splice(0) as THREE.LineSegments[]) {
+      one.geometry.dispose();
+      (one.material as THREE.Material).dispose();
+    }
+    for (const { from, to, color } of boxes) {
+      const size = to.map((edge, axis) => edge - from[axis] + 0.002) as Size3;
+      const box = new THREE.BoxGeometry(...size);
+      const lines = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, toneMapped: false }));
+      box.dispose();
+      lines.position.set(...(from.map((edge, axis) => (edge + to[axis]) / 2) as Size3));
+      lines.renderOrder = 2;
+      this.outlines.add(lines);
+    }
+    this.invalidate();
+  }
+
+  /** The line of sight through a place on the page. */
+  rayAt(clientX: number, clientY: number): Ray {
+    const box = this.canvas.getBoundingClientRect();
+    const caster = new THREE.Raycaster();
+    caster.setFromCamera(new THREE.Vector2(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2), this.camera);
+    return { origin: caster.ray.origin.toArray(), direction: caster.ray.direction.toArray() };
+  }
+
+  /** The right button turns and the middle one moves, so that the left is free to draw with. */
+  setDrawing(on: boolean): void {
+    if (!this.controls) return;
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: on ? THREE.MOUSE.PAN : THREE.MOUSE.DOLLY, RIGHT: on ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN };
+  }
+
+  /** Shows a GLB in the scene's place, read as any program would; null shows the scene again. */
+  async setGlb(bytes: Uint8Array<ArrayBuffer> | null): Promise<string[]> {
+    const turn = (this.modelTurn += 1);
+    const loaded = bytes && (await new GLTFLoader().parseAsync(bytes.slice().buffer, ''));
+    if (this.disposed || turn !== this.modelTurn) {
+      if (loaded) freed(loaded.scene);
+      return [];
+    }
+    this.dropGlb();
+    if (loaded) {
+      loaded.scene.traverse((one) => {
+        one.castShadow = one.receiveShadow = true;
+        one.frustumCulled = false; // its clips throw pieces past the bounds it has at rest
+      });
+      this.model = { root: loaded.scene, mixer: new THREE.AnimationMixer(loaded.scene), clips: loaded.animations };
+      this.three.add(loaded.scene);
+    }
+    this.invalidate();
+    return loaded?.animations.map((clip) => clip.name) ?? [];
+  }
+
+  /** Plays a clip of the GLB from its start, `idle` over and over; null lets it stand. */
+  play(name: string | null): void {
+    this.playing?.stop();
+    this.playing = null;
+    const clip = this.model?.clips.find((one) => one.name === name);
+    if (this.model && clip) {
+      this.playing = this.model.mixer.clipAction(clip).reset();
+      this.playing.setLoop(name === 'idle' ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+      this.playing.clampWhenFinished = true;
+      this.playing.play();
+    }
+    this.invalidate();
+  }
+
+  /** The GLB as it is so far into a clip, from 0 to 1. */
+  pose(name: string, share: number): void {
+    this.play(name);
+    if (this.playing) this.model!.mixer.setTime(this.playing.getClip().duration * Math.min(share, 0.9999));
+  }
+
   render(): void {
     if (this.disposed) return;
     const distance = this.camera.position.distanceTo(this.target);
     const reach = this.scene ? reliefReach(this.scene.cubeMetres, GAME_SCREEN.height, GAME_SCREEN.fovDeg) : 0;
-    const shown = this.reliefMode === 'on' || (this.reliefMode === 'auto' && distance <= reach);
+    const shown = !this.model && (this.reliefMode === 'on' || (this.reliefMode === 'auto' && !this.scene?.uncut && distance <= reach));
     if (this.content) {
-      this.content.carved.visible = shown;
-      this.content.whole.visible = !shown;
+      if (shown) this.content.carved ??= this.content.build(true);
+      else if (!this.model) this.content.whole ??= this.content.build(false);
+      if (this.content.carved) this.content.carved.visible = shown;
+      if (this.content.whole) this.content.whole.visible = !shown && !this.model;
     }
     this.renderer.render(this.three, this.camera);
     this.onReliefShown?.(shown, distance);
@@ -249,6 +391,9 @@ export class VoxelStage implements ViewportHandle {
     this.observer?.disconnect();
     this.controls?.dispose();
     this.clearContent();
+    this.dropGlb();
+    this.setOutlines([]);
+    freed(this.ground);
     for (const material of this.materials.values()) {
       material.map?.dispose();
       material.dispose();
@@ -293,7 +438,8 @@ export class VoxelStage implements ViewportHandle {
   /** The sun looks at the whole scene from its side, and its shadows cover no more than that. */
   private placeSun(): void {
     const size = this.scene?.grid.size.map((edge) => edge * this.scene!.cubeMetres) ?? [2, 3, 1];
-    const radius = Math.hypot(size[0], size[1], size[2]) / 2 + 0.1;
+    // What stands free throws its shadow on the ground beside it.
+    const radius = (Math.hypot(size[0], size[1], size[2]) / 2) * (this.scene?.free ? 1.7 : 1) + 0.1;
     const [azimuth, elevation] = [this.light.azimuthDeg, this.light.elevationDeg].map(THREE.MathUtils.degToRad);
     const centre = this.scene
       ? new THREE.Vector3(...this.scene.grid.size.map((edge, axis) => (edge / 2 - this.scene!.focus[axis]) * this.scene!.cubeMetres))
@@ -313,15 +459,73 @@ export class VoxelStage implements ViewportHandle {
 
   private invalidate(): void {
     if (this.wantsFrame || this.disposed || !this.controls) return;
-    this.wantsFrame = requestAnimationFrame(() => {
+    this.wantsFrame = requestAnimationFrame((now) => {
       this.wantsFrame = 0;
+      const passed = this.lastFrame ? Math.min(0.1, (now - this.lastFrame) / 1000) : 0;
+      if (this.playing) this.model!.mixer.update(passed);
+      if (this.turning) this.setCamera({ azimuthDeg: this.getCamera().azimuthDeg + 30 * passed });
       this.render();
+      const goesOn = this.turning || (this.playing !== null && !this.playing.paused);
+      this.lastFrame = goesOn ? now : 0;
+      if (goesOn) this.invalidate();
     });
+  }
+
+  private dropGlb(): void {
+    if (!this.model) return;
+    this.play(null);
+    this.model.mixer.stopAllAction();
+    this.three.remove(this.model.root);
+    freed(this.model.root);
+    this.model = null;
+  }
+
+  private layGround(): void {
+    const { scene } = this;
+    const reach = scene?.free ? Math.max(1, Math.ceil(Math.max(...scene.grid.size.map((edge, axis) => (axis === 1 ? 0 : edge * scene.cubeMetres))) - 0.001)) : 0;
+    const high = scene?.free ? Math.max(1, Math.ceil((scene.grid.size[1] - scene.focus[1]) * scene.cubeMetres - 0.001)) : 0;
+    const key = `${reach}/${high}`;
+    if (key === this.groundOf) return;
+    this.groundOf = key;
+    freed(this.ground);
+    this.ground.clear();
+    this.ground.visible = this.groundOn;
+    if (!reach) return;
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: '#4a5058', roughness: 1, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    this.ground.add(floor);
+    const lines = (points: number[], color: string, opacity: number) => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+      this.ground.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color, transparent: true, opacity, toneMapped: false })));
+    };
+    // The cell of a metre it stands in, and those about it; cubes of 6.25 cm inside of it.
+    const edge = Math.floor(reach / 2) + 0.5;
+    const [fine, quarter, cells]: number[][] = [[], [], []];
+    const y = 0.0005;
+    for (let at = 0; at <= edge * 2 * 16; at += 1) {
+      const place = at / 16 - edge;
+      const into = at % 16 === 0 ? cells : at % 4 === 0 ? quarter : fine;
+      const long = at % 16 === 0 ? edge + 1 : edge;
+      into.push(place, y, -long, place, y, long, -long, y, place, long, y, place);
+    }
+    lines(fine, '#ffffff', 0.07);
+    lines(quarter, '#ffffff', 0.16);
+    lines(cells, '#e3ad55', 0.7);
+    // A ruler at the back corner of the cell.
+    const ruler = [-edge, 0, -edge, -edge, high, -edge];
+    for (let at = 1; at <= high * 16; at += 1) {
+      const long = at % 16 === 0 ? 0.12 : at % 4 === 0 ? 0.06 : 0.03;
+      ruler.push(-edge, at / 16, -edge, -edge + long, at / 16, -edge);
+    }
+    lines(ruler, '#e3ad55', 0.9);
   }
 
   private clearContent(): void {
     if (this.content) {
       for (const mesh of [this.content.carved, this.content.whole]) {
+        if (!mesh) continue;
         mesh.geometry.dispose();
         this.three.remove(mesh);
       }
@@ -332,6 +536,18 @@ export class VoxelStage implements ViewportHandle {
       lamp.dispose();
     }
   }
+}
+
+/** Gives back what the graphics card holds of an object. */
+function freed(root: THREE.Object3D): void {
+  root.traverse((one) => {
+    const { geometry, material } = one as THREE.Mesh;
+    geometry?.dispose();
+    for (const each of material ? [material].flat() : []) {
+      for (const field of ['map', 'emissiveMap'] as const) (each as THREE.MeshStandardMaterial)[field]?.dispose();
+      each.dispose();
+    }
+  });
 }
 
 /** Loads pictures from URLs that `urlOf` gives for texture ids. */

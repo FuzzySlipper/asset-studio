@@ -151,8 +151,15 @@ export function printJson(value: unknown, indent: string, unit = '  ', newline =
   return JSON.stringify(value);
 }
 
+const isScalar = (value: unknown): boolean => !value || typeof value !== 'object';
+const isPoint = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === 'number');
+
+/** Whether a value reads best on one line: a layer of a legend, a box of a prop with its corners. */
 function isFlat(value: unknown): boolean {
-  return !value || typeof value !== 'object' || Object.values(value).every((item) => !item || typeof item !== 'object');
+  if (isScalar(value)) return true;
+  return Object.values(value as object).every(
+    (item) => isScalar(item) || isPoint(item) || (!Array.isArray(item) && !Array.isArray(value) && Object.values(item as object).every((one) => isScalar(one) || isPoint(one))),
+  );
 }
 
 /** A value on one line, spaced as the kit files are. */
@@ -226,4 +233,37 @@ export function renameJsonKey(text: string, path: JsonPath, name: string): strin
   const entry = parent?.entries?.find((one) => one.key === path[path.length - 1]);
   if (!entry) throw new Error(`nothing at ${path.join('.')}`);
   return text.slice(0, entry.keyStart) + JSON.stringify(name) + text.slice(entry.keyEnd);
+}
+
+/**
+ * The text with a list at `path` made of `items`. What the two lists have in common at their start and their end keeps
+ * its text, so adding or changing one of many touches only that one.
+ */
+export function setJsonList(text: string, path: JsonPath, items: readonly unknown[], options: { flat?: boolean } = {}): string {
+  const there = nodeAt(parseJsonText(text), path);
+  if (!there?.items?.length || !items.length) return setJson(text, path, items);
+  const nodes = there.items;
+  const was = nodes.map((node) => JSON.stringify(JSON.parse(text.slice(node.start, node.end))));
+  const now = items.map((item) => JSON.stringify(item));
+  let head = 0;
+  while (head < Math.min(was.length, now.length) && was[head] === now[head]) head += 1;
+  let tail = 0;
+  while (tail < Math.min(was.length, now.length) - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail += 1;
+  const [oldEnd, newEnd] = [was.length - tail, now.length - tail];
+  if (head === oldEnd && head === newEnd) return text;
+  const newline = newlineOf(text);
+  const ownLine = text.slice(there.start, nodes[0].start).includes('\n');
+  const indent = lineIndent(text, nodes[0].start);
+  const gap = ownLine ? `,${newline}${indent}` : ', ';
+  const middle = items.slice(head, newEnd).map((item) => (options.flat || isFlat(item) ? printFlat(item) : printJson(item, indent, indentUnit(text), newline)));
+  if (head === newEnd) {
+    // Only taken away, with the comma on the side where something stays.
+    return head ? text.slice(0, nodes[head - 1].end) + text.slice(nodes[oldEnd - 1].end) : text.slice(0, nodes[0].start) + text.slice(nodes[oldEnd].start);
+  }
+  if (head === oldEnd) {
+    // Only added.
+    if (!head) return text.slice(0, nodes[0].start) + middle.join(gap) + gap + text.slice(nodes[0].start);
+    return text.slice(0, nodes[head - 1].end) + gap + middle.join(gap) + text.slice(nodes[head - 1].end);
+  }
+  return text.slice(0, nodes[head].start) + middle.join(gap) + text.slice(nodes[oldEnd - 1].end);
 }

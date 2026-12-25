@@ -1,9 +1,12 @@
 /** What a Rusty Tales `voxel_kit` and its `surface_set` say, read from the text of the files that hold them. */
 import type { JsonPath } from './json-text.js';
+import type { BoxSpec, PlacedShape, VoxelModelSpec } from './voxel-model.js';
 
 /** Metres across a cell of an area; a kit's `resolution` is how many cubes that is. */
 export const CELL_METRES = 1;
 export const DEFAULT_RESOLUTION = 16;
+/** Cubes across a cell of an area that does not say. */
+const AREA_RESOLUTION = 8;
 
 export interface ReliefSpec {
   /** Rows of half cubes, the top one first: `.` is cut, anything else stays. */
@@ -110,6 +113,8 @@ export interface KitFile {
   /** How the host names the file; what is saved goes back under it. */
   path: string;
   text: string;
+  /** Here to be read only, such as the surface set of another module. */
+  readonly?: boolean;
 }
 
 /** A definition with where it stands: which file, and the path to it in that. */
@@ -131,6 +136,9 @@ export interface KitDocument {
   files: KitFile[];
   kits: Placed<VoxelKitSpec>[];
   sets: Placed<SurfaceSetSpec>[];
+  models: Placed<VoxelModelSpec>[];
+  /** The `prop_shapes` of areas, wherever in a file they are. */
+  shapes: PlacedShape[];
   textures: Map<string, TextureAsset>;
 }
 
@@ -138,9 +146,56 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Reads the definitions of some files. Each is a list of definitions or a single one. Throws where one is not JSON. */
+/** The `prop_shapes` in a definition, with what the area about them says of its cubes. */
+function shapesIn(value: unknown, owner: string, file: number, path: JsonPath, out: PlacedShape[]): void {
+  if (!value || typeof value !== 'object') return;
+  if (isObject(value) && isObject(value.prop_shapes)) {
+    const [resolution, detail, cell] = [value.resolution ?? (value.walls === undefined ? DEFAULT_RESOLUTION : AREA_RESOLUTION), value.detail ?? 1, value.cell_size ?? CELL_METRES].map(Number);
+    for (const [name, boxes] of Object.entries(value.prop_shapes)) {
+      if (!Array.isArray(boxes) || !boxes.every(isBox)) continue;
+      out.push({
+        key: owner ? `${owner}/${name}` : name,
+        name,
+        boxes,
+        file,
+        path: [...path, 'prop_shapes', name],
+        surfaces: typeof value.surfaces === 'string' ? value.surfaces : null,
+        resolution: resolution * detail > 0 ? resolution * detail : DEFAULT_RESOLUTION,
+        cellMetres: cell > 0 ? cell : CELL_METRES,
+      });
+    }
+  }
+  for (const [key, item] of Object.entries(value)) {
+    if (item && typeof item === 'object') shapesIn(item, owner, file, [...path, Array.isArray(value) ? Number(key) : key], out);
+  }
+}
+
+function isBox(box: unknown): box is BoxSpec {
+  const isCorner = (corner: unknown) => Array.isArray(corner) && corner.length === 3 && corner.every((edge) => typeof edge === 'number');
+  return isObject(box) && isCorner(box.min) && isCorner(box.max) && (box.repeat === undefined || (isObject(box.repeat) && isCorner(box.repeat.by) && typeof box.repeat.times === 'number'));
+}
+
+function isModel(spec: Record<string, unknown>): boolean {
+  const { size, legend, layers } = spec;
+  return (
+    Array.isArray(size) &&
+    size.length === 3 &&
+    size.every((edge) => Number.isInteger(edge) && (edge as number) > 0 && (edge as number) <= MAX_EDGE) &&
+    isObject(legend) &&
+    Array.isArray(layers) &&
+    layers.every((layer) => isObject(layer) && Array.isArray(layer.rows) && layer.rows.every((row) => typeof row === 'string'))
+  );
+}
+
+/** More than the lab makes, less than hangs a browser. */
+const MAX_EDGE = 512;
+
+/**
+ * Reads the definitions of some files, each a list of definitions or a single one. The first is the one to work on; of the
+ * others only surface sets and textures count, as in the CLI. Throws where one is not JSON.
+ */
 export function readKitDocument(files: KitFile[]): KitDocument {
-  const document: KitDocument = { files, kits: [], sets: [], textures: new Map() };
+  const document: KitDocument = { files, kits: [], sets: [], models: [], shapes: [], textures: new Map() };
   files.forEach(({ path: definedIn, text }, file) => {
     let root: unknown;
     try {
@@ -150,12 +205,17 @@ export function readKitDocument(files: KitFile[]): KitDocument {
     }
     const listed = Array.isArray(root);
     (listed ? (root as unknown[]) : [root]).forEach((spec, index) => {
-      if (!isObject(spec) || typeof spec.id !== 'string') return;
+      if (!isObject(spec)) return;
       const path = listed ? [index] : [];
-      if (spec.type === 'voxel_kit' && isObject(spec.pieces) && isObject(spec.styles)) {
+      const main = file === 0;
+      if (main) shapesIn(spec, typeof spec.id === 'string' ? spec.id : '', file, path, document.shapes);
+      if (typeof spec.id !== 'string') return;
+      if (main && spec.type === 'voxel_kit' && isObject(spec.pieces) && isObject(spec.styles)) {
         document.kits.push({ spec: spec as unknown as VoxelKitSpec, file, path });
       } else if (spec.type === 'surface_set' && isObject(spec.surfaces)) {
         document.sets.push({ spec: spec as unknown as SurfaceSetSpec, file, path });
+      } else if (main && spec.type === 'voxel_model' && isModel(spec)) {
+        document.models.push({ spec: spec as unknown as VoxelModelSpec, file, path });
       } else if (spec.type === 'asset' && typeof spec.file === 'string') {
         document.textures.set(spec.id, { id: spec.id, file: spec.file, definedIn, nearest: spec.sampling === 'nearest' });
       }

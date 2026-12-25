@@ -97,3 +97,10 @@ export function coalesced(work: () => Promise<void> | void): { ask: () => void; 
     },
   };
 }
+
+/** Hands a file to whoever is at the page. */
+export function download(name: string, content: BlobPart, type: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  h('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}

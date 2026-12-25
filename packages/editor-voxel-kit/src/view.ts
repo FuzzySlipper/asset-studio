@@ -3,7 +3,7 @@ import { CameraSyncGroup } from '@asset-studio/viewer-core';
 import { button, check, h, segmented } from './dom.js';
 import type { SurfaceSetSpec } from './model.js';
 import type { VoxelScene } from './scenes.js';
-import { DEFAULT_LIGHT, VoxelStage, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
+import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
 
 export interface ViewState {
   light: RakingLight;
@@ -147,6 +147,8 @@ export class StageRow {
   private readonly boxes: Box[];
   private readonly sync = new CameraSyncGroup();
   private view: ViewState;
+  /** Told of every canvas as it is made. */
+  onStage: ((stage: VoxelStage, index: number) => void) | null = null;
 
   constructor(
     captions: readonly { label: string; note?: string; grow?: number }[],
@@ -169,7 +171,7 @@ export class StageRow {
   }
 
   /** Shows a scene on one of the canvases. The first is fitted, and later ones when `fit` says so. */
-  async show(index: number, scene: VoxelScene, set: SurfaceSetSpec, fit = false): Promise<void> {
+  async show(index: number, scene: VoxelScene, set: SurfaceSetSpec | null, fit = false): Promise<void> {
     const box = this.boxes[index];
     if (!box.stage) {
       const stage = new VoxelStage(box.host, { textures: this.textures });
@@ -180,12 +182,17 @@ export class StageRow {
         box.badge.classList.toggle('off', !shown);
       };
       box.stage = stage;
+      this.onStage?.(stage, index);
       this.sync.add(stage);
       this.dress(stage);
     }
     await box.stage.setScene(scene, set);
     if (!box.fitted || fit) this.fit(index);
     box.fitted = true;
+  }
+
+  stage(index: number): VoxelStage | null {
+    return this.boxes[index]?.stage ?? null;
   }
 
   /** Whether the scenes have to be built anew for it. */
@@ -220,7 +227,7 @@ export class StageRow {
     const stage = this.boxes[index]?.stage;
     if (!stage) return;
     // From the front again: what fits from the side does not say how near that is.
-    stage.setCamera({ azimuthDeg: 0, pitchDeg: 0 });
+    stage.setCamera(stage.free ? FREE_VIEW : { azimuthDeg: 0, pitchDeg: 0 });
     stage.fit();
     this.sync.syncFrom(stage);
   }

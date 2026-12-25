@@ -12,17 +12,31 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
 )
 
-const voxelKitUsage = `Usage:
-  studio voxel-kit validate <file.json> [--json]
-      Check voxel_kit and surface_set definitions by the rules of the game that loads them.
-      A surface set the kit names may be in another JSON file of the same folder.
-  studio voxel-kit import-relief <mask.png> --width W --height H [--border B] [--wear W] [--threshold T] [--invert]
-                                 [--name ID] [--json]
+const voxelKitUsage = `Usage: studio voxel <command> (also as studio voxel-kit)
+
+  validate <file.json> [--surfaces FILE] [--json]
+      Check voxel_model, voxel_kit and surface_set definitions, and the prop_shapes of areas.
+      A surface set they name may be in another JSON file of the same folder or module, or in the module beside it that
+      the reference names.
+  render <file.json> --out sheet.png [--model ID | --relief ID | --piece ID | --style ID] [--json]
+         [--surfaces FILE] [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--seed N]
+      Draw a proof sheet in raking light. --model takes a voxel_model or a prop, and shows it from all sides, as it is
+      exported, and in its clips. Without any of the four it shows everything in small.
+
+  new <file.json> --id ID [--size E,S,U] [--cube METRES] [--set ID] [--surfaces FILE]
+      Start a file of voxel models.
+  export-glb <file.json> --out prop.glb [--model ID] [--rigged] [--scale METRES] [--texels N] [--file PATH] [--json]
+      Write a model or a prop as a binary glTF: a static mesh, or with --rigged one with a skin and its clips.
+      --scale is metres across a cube in place of the model's own. Prints the asset entry for a Rusty Tales module.
+  export-props <file.json> --out prop_shapes.json [--model ID] [--name ID] [--cell METRES] [--resolution N] [--json]
+      Take a model apart into few boxes, as the prop_shapes of an area have them.
+  import-props <file.json> --model NAME --out model.json [--id ID] [--resolution N] [--json]
+      Make a voxel_model of a prop.
+  import-vox <file.vox> --surfaces FILE --out model.json [--set ID] [--id ID] [--cube METRES] [--index N] [--json]
+      Make a voxel_model of a MagicaVoxel file, each colour the surface nearest to it.
+  import-relief <mask.png> --width W --height H [--border B] [--wear W] [--threshold T] [--invert]
+                [--name ID] [--json]
       Make a 1-bit relief picture of a PNG: bright stands, dark is cut. Prints the entry for a set's "reliefs".
-  studio voxel-kit render <file.json> [--relief ID | --piece ID | --style ID] --out sheet.png [--json]
-                          [--surface ID] [--kit ID] [--set ID] [--light AZIMUTH,ELEVATION] [--no-worn] [--seed N]
-      Draw a proof sheet in raking light. Without --relief, --piece or --style it shows everything in small.
-      --piece takes --style with it, for the materials of that style.
 
 See docs/voxel-kit.md.`
 
@@ -38,6 +52,16 @@ func runVoxelKit(args []string) error {
 		return runVoxelKitImportRelief(args[1:])
 	case "render":
 		return runVoxelKitRender(args[1:])
+	case "new":
+		return runVoxelNew(args[1:])
+	case "export-glb":
+		return runVoxelExportGlb(args[1:])
+	case "export-props":
+		return runVoxelExportProps(args[1:])
+	case "import-props":
+		return runVoxelImportProps(args[1:])
+	case "import-vox":
+		return runVoxelImportVox(args[1:])
 	case "help", "-h", "--help":
 		fmt.Println(voxelKitUsage)
 		return nil
@@ -47,14 +71,15 @@ func runVoxelKit(args []string) error {
 }
 
 func runVoxelKitValidate(args []string) error {
-	flags, pos := splitFlagsAndPositionals(args, nil)
-	fs := flag.NewFlagSet("voxel-kit validate", flag.ExitOnError)
+	flags, pos := splitFlagsAndPositionals(args, takesValues("surfaces"))
+	fs := flag.NewFlagSet("voxel validate", flag.ExitOnError)
+	surfaces := fs.String("surfaces", "", "File with the surface set, where it is not found by itself")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	_ = fs.Parse(flags)
 	if len(pos) != 1 {
 		return fmt.Errorf("validate: expected one file")
 	}
-	doc, err := voxelkit.Load(pos[0])
+	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
 	if err != nil {
 		if *asJSON {
 			_ = writeJSON(map[string]any{"ok": false, "error": err.Error()})
@@ -90,8 +115,8 @@ func runVoxelKitValidate(args []string) error {
 	}
 	show("problem", report.Problems)
 	show("warning", report.Warnings)
-	fmt.Printf("%d kits (%d pieces, %d styles), %d surface sets (%d surfaces, %d reliefs): %d problems, %d warnings\n",
-		counts.Kits, counts.Pieces, counts.Styles, counts.Sets, counts.Surfaces, counts.Reliefs, len(report.Problems), len(report.Warnings))
+	fmt.Printf("%d models, %d props, %d kits (%d pieces, %d styles), %d surface sets (%d surfaces, %d reliefs): %d problems, %d warnings\n",
+		counts.Models, counts.Shapes, counts.Kits, counts.Pieces, counts.Styles, counts.Sets, counts.Surfaces, counts.Reliefs, len(report.Problems), len(report.Warnings))
 	if len(report.Problems) > 0 {
 		os.Exit(1)
 	}
@@ -99,12 +124,9 @@ func runVoxelKitValidate(args []string) error {
 }
 
 func runVoxelKitImportRelief(args []string) error {
-	takes := map[string]bool{}
-	for _, name := range []string{"width", "height", "border", "wear", "threshold", "name"} {
-		takes["--"+name], takes["-"+name] = true, true
-	}
+	takes := takesValues("width", "height", "border", "wear", "threshold", "name")
 	flags, pos := splitFlagsAndPositionals(args, takes)
-	fs := flag.NewFlagSet("voxel-kit import-relief", flag.ExitOnError)
+	fs := flag.NewFlagSet("voxel import-relief", flag.ExitOnError)
 	width := fs.Int("width", 0, "Width of the picture in half cubes (required)")
 	height := fs.Int("height", 0, "Height of the picture in half cubes (required)")
 	border := fs.Int("border", 0, "Half cubes at each side kept to a patch's edges, 0 to 8")
@@ -152,12 +174,12 @@ func runVoxelKitImportRelief(args []string) error {
 }
 
 func runVoxelKitRender(args []string) error {
-	takes := map[string]bool{}
-	for _, name := range []string{"relief", "piece", "style", "surface", "kit", "set", "light", "seed", "title", "out", "timeout"} {
-		takes["--"+name], takes["-"+name] = true, true
-	}
+	takes := takesValues("model", "shape", "relief", "piece", "style", "surface", "surfaces", "kit", "set", "light", "seed", "title", "out", "timeout")
 	flags, pos := splitFlagsAndPositionals(args, takes)
-	fs := flag.NewFlagSet("voxel-kit render", flag.ExitOnError)
+	fs := flag.NewFlagSet("voxel render", flag.ExitOnError)
+	model := fs.String("model", "", "voxel_model or prop to show from all sides")
+	fs.StringVar(model, "shape", "", "The same as --model")
+	surfaces := fs.String("surfaces", "", "File with the surface set, where it is not found by itself")
 	relief := fs.String("relief", "", "Relief to show on a wide wall, a pillar and a blast hole, with and without it")
 	piece := fs.String("piece", "", "Piece to show from four sides")
 	style := fs.String("style", "", "Style to dress a wall with, or with --piece the one that names its materials")
@@ -181,8 +203,11 @@ func runVoxelKitRender(args []string) error {
 	if *relief != "" && (*piece != "" || *style != "") {
 		return fmt.Errorf("render: --relief stands alone; it takes neither --piece nor --style")
 	}
+	if *model != "" && (*relief != "" || *piece != "" || *style != "") {
+		return fmt.Errorf("render: --model stands alone; it takes neither --relief, --piece nor --style")
+	}
 	job := voxelKitProofJob{
-		Kit: *kit, Set: *set, Relief: *relief, Piece: *piece, Style: *style, Surface: *surface,
+		Kit: *kit, Set: *set, Model: *model, Relief: *relief, Piece: *piece, Style: *style, Surface: *surface,
 		Seed: *seed, Title: *title, Worn: !*noWorn,
 	}
 	if *light != "" {
@@ -198,7 +223,7 @@ func runVoxelKitRender(args []string) error {
 			*into = &degrees
 		}
 	}
-	doc, err := voxelkit.Load(pos[0])
+	doc, err := voxelkit.LoadWith(pos[0], voxelkit.Options{Surfaces: *surfaces})
 	if err != nil {
 		return err
 	}

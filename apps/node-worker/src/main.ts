@@ -65,6 +65,7 @@ import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-st
 import { handleMotion, MOTION_METHODS } from './motion.js';
 import { handleParabot, PARABOT_METHODS } from './parabot.js';
 import { handleParacritter, PARACRITTER_METHODS } from './paracritter.js';
+import { handleVoxel, VOXEL_METHODS } from './voxel.js';
 
 // Minimal FileReader polyfill for Three.js GLTFExporter in Node.js
 if (typeof globalThis.FileReader === 'undefined') {
@@ -289,6 +290,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
   if (MOTION_METHODS.has(method)) return handleMotion(method, params, getOrBuildHuman);
   if (PARABOT_METHODS.has(method)) return handleParabot(method, params);
   if (PARACRITTER_METHODS.has(method)) return handleParacritter(method, params);
+  if (VOXEL_METHODS.has(method)) return handleVoxel(method, params);
   if (CLOTH_METHODS.has(method)) return handleCloth(method, params);
   switch (method) {
     case 'ping':

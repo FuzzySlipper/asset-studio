@@ -1,0 +1,452 @@
+import { inflateSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { VoxelGrid, type Size3 } from '../src/grid.js';
+import { alongSide, cutAway, pick, reached, sculpted, type SculptTool } from '../src/sculpt.js';
+import { parseJsonText, setJsonList } from '../src/json-text.js';
+import { readKitDocument, type SurfaceSetSpec } from '../src/model.js';
+import {
+  assetEntry,
+  bakeModel,
+  boundsOf,
+  boxesForChange,
+  castRay,
+  clipsOf,
+  connected,
+  decompose,
+  findSubject,
+  flatPatch,
+  importVox,
+  mirroredCubes,
+  padded,
+  unpadded,
+  modelGlb,
+  modelOfBody,
+  onCubes,
+  putBoxes,
+  putCubes,
+  putMark,
+  addModel,
+  removeModel,
+  readBoxes,
+  readModel,
+  readVox,
+  relativePath,
+  rigOf,
+  trimmed,
+  writeBoxes,
+  type BoxSpec,
+  type CubeHit,
+  type ModelBody,
+  type VoxelModelSpec,
+} from '../src/models.js';
+
+const SET: SurfaceSetSpec = {
+  type: 'surface_set',
+  id: 'set',
+  surfaces: {
+    steel: { color: '#808080', metalness: 0.8, roughness: 0.4 },
+    paint: { color: '#c03020', texture: 'checks', size: [0.5, 0.5] },
+    lamp: { color: '#202020', glow: '#40ff40', glow_strength: 3 },
+  },
+} as SurfaceSetSpec;
+
+/** A drum of 6 by 6 by 8 with a lamp of its own part on top. */
+const DRUM: VoxelModelSpec = {
+  type: 'voxel_model',
+  id: 'drum',
+  surfaces: 'set',
+  cube: 0.0625,
+  size: [6, 6, 8],
+  legend: { s: 'steel', p: 'paint', l: { surface: 'lamp', part: 'cap' } },
+  layers: [
+    { rows: ['.ssss.', 'ssssss', 'ssssss', 'ssssss', 'ssssss', '.ssss.'] },
+    { times: 5, rows: ['.pppp.', 'pppppp', 'pppppp', 'pppppp', 'pppppp', '.pppp.'] },
+    { rows: ['.ssss.', 'ssssss', 'ssssss', 'ssssss', 'ssssss', '.ssss.'] },
+    { rows: ['......', '......', '..ll..', '..ll..', '......', '......'] },
+  ],
+  clips: {
+    idle: { motions: [{ motion: 'pulse', part: 'cap' }] },
+    pain: { motions: [{ motion: 'wobble' }] },
+    death: { motions: [{ motion: 'shatter' }] },
+  },
+};
+
+function random(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+    return state / 0x7fffffff;
+  };
+}
+
+const surfacesIn = (body: ModelBody): string[] => Array.from(body.grid.cells, (slot) => (slot ? body.marks[slot - 1].surface : ''));
+
+function readGlb(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  expect(view.getUint32(0, true)).toBe(0x46546c67);
+  expect(view.getUint32(8, true)).toBe(bytes.length);
+  const long = view.getUint32(12, true);
+  const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + long)));
+  const start = 20 + long + 8;
+  const numbers = (index: number): number[] => {
+    const accessor = json.accessors[index];
+    const wide = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[accessor.type as 'VEC3']!;
+    const at = start + json.bufferViews[accessor.bufferView].byteOffset;
+    const [size, get] = ({ 5126: [4, 'getFloat32'], 5121: [1, 'getUint8'], 5123: [2, 'getUint16'], 5125: [4, 'getUint32'] } as const)[accessor.componentType as 5126]!;
+    return Array.from({ length: accessor.count * wide }, (_, k) => view[get](at + k * size, true));
+  };
+  const image = json.bufferViews[json.images[0].bufferView];
+  return { json, numbers, png: bytes.slice(start + image.byteOffset, start + image.byteOffset + image.byteLength) };
+}
+
+describe('boxes', () => {
+  it('make the same cubes again after a grid is taken apart', () => {
+    const next = random(7);
+    for (let round = 0; round < 16; round += 1) {
+      const size = [2 + Math.floor(next() * 5), 2 + Math.floor(next() * 5), 2 + Math.floor(next() * 5)] as Size3;
+      const grid = new VoxelGrid(size);
+      for (let at = 0; at < grid.cells.length; at += 1) grid.cells[at] = next() < 0.6 ? 1 + Math.floor(next() * 3) : 0;
+      if (!grid.cells.some(Boolean)) continue;
+      const body: ModelBody = { id: 'a', cube: 0.0625, corner: [-3, 0, 2], grid, marks: ['steel', 'paint', 'lamp'].map((surface, at) => ({ mark: String(at), surface, part: 'body' })), parts: {}, clips: {} };
+      const boxes = writeBoxes(body, 1);
+      expect(onCubes(boxes, 16)).toBe(true);
+      const [back, was] = [readBoxes('a', boxes, 16, 1), trimmed(body)];
+      expect(back.corner).toEqual(was.corner);
+      expect(surfacesIn(back)).toEqual(surfacesIn(was));
+    }
+  });
+
+  it('are few: a frame with panels let in is one box, and what is let in', () => {
+    const boxes: BoxSpec[] = [
+      { min: [-0.5, -0.5, 0], max: [0.5, 0.5, 1], surface: 'steel' },
+      { min: [-0.5, -0.375, 0.125], max: [0.5, 0.375, 0.875], surface: 'paint' },
+      { min: [-0.375, -0.5, 0.125], max: [0.375, 0.5, 0.875], surface: 'paint' },
+    ];
+    expect(writeBoxes(readBoxes('crate', boxes, 16, 1), 1)).toHaveLength(3);
+  });
+
+  it('round to cubes as the game does, lay repeats, and cut where there is no surface', () => {
+    const body = readBoxes('a', [{ min: [0, 0, 0], max: [0.25, 0.25, 0.09], surface: 'steel', repeat: { by: [0.5, 0, 0], times: 2 } }, { min: [0, 0, 0], max: [0.125, 0.25, 1] }], 8, 1);
+    // 0.09 of a cell is 0.72 cubes, whose middle is under the edge.
+    expect(body.grid.size).toEqual([6, 1, 2]);
+    expect(surfacesIn(body).slice(0, 6)).toEqual(['', 'steel', '', '', 'steel', 'steel']);
+  });
+
+  it('that are laid over a prop give what was sculpted', () => {
+    const was = readBoxes('a', [{ min: [-0.25, -0.25, 0], max: [0.25, 0.25, 0.5], surface: 'steel' }], 16, 1, 2);
+    const now = was.grid.clone();
+    const marks = [...was.marks, { mark: 'p', surface: 'paint', part: 'body' }];
+    for (let x = 0; x < 4; x += 1) now.set(x, 0, 0, 2);
+    const inside = [-was.corner[0], 7, -was.corner[2]] as Size3;
+    now.set(...inside, 0);
+    const added = boxesForChange(was.grid, now, marks, was.corner, 16);
+    expect(added).toHaveLength(2);
+    const after = readBoxes('a', [{ min: [-0.25, -0.25, 0], max: [0.25, 0.25, 0.5], surface: 'steel' }, ...added], 16, 1, 2);
+    expect(surfacesIn(trimmed(after))).toEqual(surfacesIn(trimmed({ ...was, grid: now, marks })));
+  });
+
+  it('cover a solid with one', () => {
+    const grid = new VoxelGrid([9, 9, 9]);
+    grid.cells.fill(1);
+    expect(decompose(grid)).toHaveLength(1);
+  });
+});
+
+describe('models', () => {
+  it('are written as they were read, equal layers as one', () => {
+    const body = readModel(DRUM);
+    expect(boundsOf(body.grid)).toEqual({ from: [0, 0, 0], to: [6, 8, 6] });
+    const again = modelOfBody(body, 'set');
+    expect(again.layers).toEqual(DRUM.layers);
+    expect(again.legend).toEqual(DRUM.legend);
+    expect(again.min).toBeUndefined();
+    expect(surfacesIn(readModel(again))).toEqual(surfacesIn(body));
+  });
+
+  it('mirror cubes about the middle, each once', () => {
+    expect(mirroredCubes([0, 2, 1], [6, 4, 6], 'xz')).toEqual([[0, 2, 1], [5, 2, 1], [0, 2, 4], [5, 2, 4]]);
+    const turned = mirroredCubes([0, 2, 1], [6, 4, 6], 'radial').map((cube) => cube.join());
+    expect(new Set(turned)).toEqual(new Set(['0,2,1', '4,2,0', '5,2,4', '1,2,5']));
+    // Four quarter turns come back to the start for any cube.
+    for (const at of [[1, 0, 1], [3, 0, 0], [2, 0, 3]] as Size3[]) expect(mirroredCubes(at, [6, 1, 6], 'radial')).toHaveLength(4);
+  });
+
+  it('find what hangs together, and the flat patch about a side', () => {
+    const { grid } = readModel(DRUM);
+    expect(connected(grid, [0, 3, 2])).toHaveLength(32 * 5);
+    expect(connected(grid, [2, 0, 2])).toHaveLength(32);
+    // The top of the drum about the lamp.
+    expect(flatPatch(grid, [0, 6, 2], 2)).toHaveLength(28);
+  });
+
+  it('are met by a ray on the side it comes from', () => {
+    const { grid } = readModel(DRUM);
+    expect(castRay(grid, [3.5, 20, 3.5], [0, -1, 0])).toEqual({ cube: [3, 7, 3], side: 2 });
+    expect(castRay(grid, [-5, 2.5, 2.5], [1, 0, 0])).toEqual({ cube: [0, 2, 2], side: 1 });
+    expect(castRay(grid, [-5, 7.5, 0.5], [1, 0, 0])).toBeNull();
+    expect(castRay(grid, [-5, 2.5, 2.5], [-1, 0, 0])).toBeNull();
+    expect(castRay(grid, [12, 2.5, 12], [-1, 0, -1])?.side).toBe(0);
+  });
+});
+
+describe('strokes', () => {
+  const block = () => {
+    const grid = new VoxelGrid([8, 8, 8]);
+    grid.fill([2, 0, 2], [6, 4, 6], 1);
+    return grid;
+  };
+  const tool: SculptTool = { action: 'add', reach: 'cube', depth: 1, symmetry: 'none' };
+  const count = (grid: VoxelGrid) => grid.cells.reduce((sum, slot) => sum + (slot ? 1 : 0), 0);
+
+  it('start on what is in sight, or on the floor to add', () => {
+    expect(pick(block(), 0, [4.5, 20, 4.5], [0, -1, 0], true)).toEqual({ cube: [4, 3, 4], side: 2 });
+    expect(pick(block(), 0, [0.5, 20, 0.5], [0, -1, 0], true)).toEqual({ cube: [0, -1, 0], side: 2 });
+    expect(pick(block(), 0, [0.5, 20, 0.5], [0, -1, 0], false)).toBeNull();
+    expect(pick(block(), 0, [40, 20, 0.5], [0, -1, 0], true)).toBeNull();
+  });
+
+  it('push a whole side out, and in, by the depth', () => {
+    const grid = block();
+    const top: CubeHit = { cube: [3, 3, 3], side: 2 };
+    const out = sculpted(grid, reached(grid, { ...tool, reach: 'fill', depth: 2 }, [top]), 'add', 2, 'none');
+    expect(count(out)).toBe(64 + 32);
+    expect(out.get(5, 5, 5)).toBe(2);
+    const into = sculpted(grid, reached(grid, { ...tool, action: 'remove', reach: 'fill' }, [top]), 'remove', 2, 'none');
+    expect(count(into)).toBe(48);
+  });
+
+  it('lay boxes along the side they start on, mirrored, and never over what stands', () => {
+    const grid = block();
+    const from: CubeHit = { cube: [2, 0, 5], side: 4 };
+    const to = alongSide(grid, from, [3.5, 1.5, 20], [0, 0, -1])!;
+    expect(to).toEqual([3, 1, 5]);
+    const cubes = reached(grid, { ...tool, reach: 'box' }, [from, { cube: to, side: 4 }]);
+    const out = sculpted(grid, cubes, 'add', 3, 'z');
+    expect(count(out)).toBe(64 + 8);
+    expect([out.get(2, 0, 6), out.get(2, 0, 1), out.get(2, 0, 5)]).toEqual([3, 3, 1]);
+  });
+
+  it('paint what stands, and all that hangs together when filling', () => {
+    const grid = block();
+    grid.set(0, 0, 0, 1);
+    const side: CubeHit = { cube: [2, 0, 2], side: 1 };
+    expect(count(sculpted(grid, reached(grid, { ...tool, action: 'paint', reach: 'fill' }, [side]), 'paint', 2, 'none'))).toBe(65);
+    const out = sculpted(grid, reached(grid, { ...tool, action: 'paint', reach: 'fill' }, [side]), 'paint', 2, 'none');
+    expect([out.get(5, 3, 5), out.get(0, 0, 0), out.get(1, 0, 1)]).toEqual([2, 1, 0]);
+  });
+
+  it('see into a model that is cut away', () => {
+    expect(count(cutAway(block(), 'up', 1))).toBe(32);
+    expect(count(cutAway(block(), 'east', 2))).toBe(16);
+  });
+});
+
+describe('GLBs of models', () => {
+  const checks = { width: 2, height: 2, data: [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255] };
+
+  it('have every face that shows, turned outward, and no other', async () => {
+    const body = readModel(DRUM);
+    const baked = bakeModel(body, SET, { checks });
+    let area = 0;
+    for (const { indices } of baked.groups) {
+      for (let at = 0; at < indices.length; at += 3) {
+        const [a, b, c] = [0, 1, 2].map((k) => [0, 1, 2].map((axis) => baked.positions[indices[at + k] * 3 + axis]));
+        const [u, v] = [b.map((edge, axis) => edge - a[axis]), c.map((edge, axis) => edge - a[axis])];
+        const cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        const normal = [0, 1, 2].map((axis) => baked.normals[indices[at] * 3 + axis]);
+        const out = cross.reduce((sum, part, axis) => sum + part * normal[axis], 0);
+        expect(out).toBeGreaterThan(0);
+        area += out / 2;
+      }
+    }
+    let faces = 0;
+    body.grid.cells.forEach((slot, at) => {
+      if (!slot) return;
+      const [x, y, z] = [at % 6, Math.floor(at / 6) % 8, Math.floor(at / 48)];
+      for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) if (!body.grid.get(x + dx, y + dy, z + dz)) faces += 1;
+    });
+    // Faces lap over each other by a hair.
+    expect(area / 0.0625 ** 2 / faces).toBeGreaterThan(1);
+    expect(area / 0.0625 ** 2 / faces).toBeLessThan(1.005);
+  });
+
+  it('look the same when the model has more room about it', () => {
+    const body = readModel(DRUM);
+    const [one, other] = [body, padded(body, 5)].map((each) => bakeModel(each, SET, { checks }));
+    expect(other.atlas).toEqual(one.atlas);
+    expect(other.positions).toEqual(one.positions);
+    const back = unpadded(padded(body, 5), 5);
+    expect([back.corner, back.grid]).toEqual([body.corner, body.grid]);
+  });
+
+  it('are static by default: one node, a material for each surface, pixels kept sharp', async () => {
+    const glb = await modelGlb(readModel(DRUM), SET, { checks });
+    const { json, png } = readGlb(glb.bytes);
+    expect(json.nodes).toEqual([{ name: 'drum', mesh: 0 }]);
+    expect(json.skins).toBeUndefined();
+    expect(json.materials.map((one: { name: string }) => one.name)).toEqual(['steel', 'paint', 'lamp']);
+    expect(json.materials[0].pbrMetallicRoughness).toMatchObject({ metallicFactor: 0.8, roughnessFactor: 0.4 });
+    expect(json.materials[2].extensions.KHR_materials_emissive_strength.emissiveStrength).toBe(3);
+    expect(json.samplers).toEqual([{ magFilter: 9728, minFilter: 9728, wrapS: 33071, wrapT: 33071 }]);
+    expect(glb.size.map((edge) => Math.round(edge * 1e4) / 1e4)).toEqual([0.375, 0.375, 0.5]);
+    expect(assetEntry('drum', glb)).toEqual({ type: 'asset', id: 'drum_model', media: 'mesh', file: 'meshes/props/drum.glb' });
+    // The picture is a sound PNG of the size it says.
+    const view = new DataView(png.buffer, png.byteOffset);
+    expect([view.getUint32(16), view.getUint32(20)]).toEqual(glb.atlas);
+    const data = Buffer.from(png);
+    const from = data.indexOf('IDAT');
+    expect(inflateSync(data.subarray(from + 4, from + 4 + data.readUInt32BE(from - 4))).length).toBe(glb.atlas[1] * (glb.atlas[0] * 3 + 1));
+  });
+
+  it('with a skin hang every vertex on one joint and have the clips', async () => {
+    const body = readModel(DRUM);
+    const glb = await modelGlb(body, SET, { checks }, { rigged: true });
+    const { json, numbers } = readGlb(glb.bytes);
+    expect(new Set(glb.joints).size).toBe(glb.joints.length);
+    expect(glb.joints.slice(0, 3)).toEqual(['root', 'body', 'cap']);
+    expect(json.skins[0].joints).toHaveLength(glb.joints.length);
+    expect(json.animations.map((one: { name: string }) => one.name)).toEqual(['idle', 'pain', 'death']);
+    const { JOINTS_0, WEIGHTS_0, POSITION } = json.meshes[0].primitives[0].attributes;
+    const joints = numbers(JOINTS_0);
+    expect(Math.max(...joints)).toBeLessThan(glb.joints.length);
+    expect(numbers(WEIGHTS_0).filter((_, at) => at % 4 === 0).every((weight) => weight === 1)).toBe(true);
+    expect(json.accessors[POSITION].count).toBe(glb.vertices);
+    for (const { samplers, channels } of json.animations) {
+      // glTF lets a joint have one track for each of place, turn and size.
+      const targets = channels.map(({ target }: { target: { node: number; path: string } }) => `${target.node}/${target.path}`);
+      expect(new Set(targets).size).toBe(targets.length);
+      for (const { input, output } of samplers) {
+        expect(json.accessors[input].count).toBe(json.accessors[output].count);
+        expect(json.accessors[input].min[0]).toBe(0);
+        expect(numbers(output).every(Number.isFinite)).toBe(true);
+      }
+    }
+    expect(assetEntry('drum', glb)).toMatchObject({ media: 'model', figure: { kind: 'rigged_glb', height: 0.5, clips: { idle: { clip: 'idle', loop: true }, die: { clip: 'death', loop: false } } } });
+  });
+
+  it('stand still at the start of every clip, and end an idle where it began', () => {
+    const body = readModel(DRUM);
+    const rig = rigOf(body);
+    for (const clip of clipsOf(body, rig)) {
+      for (const { path, values, joint } of clip.tracks) {
+        const wide = path === 'rotation' ? 4 : 3;
+        const { at, parent } = rig.joints[joint];
+        const rest = path === 'rotation' ? [0, 0, 0, 1] : path === 'scale' ? [1, 1, 1] : at.map((edge, axis) => edge - rig.joints[parent].at[axis]);
+        values.slice(0, wide).forEach((part, k) => expect(part).toBeCloseTo(rest[k], 6));
+        if (clip.name === 'idle') values.slice(-wide).forEach((part, k) => expect(part).toBeCloseTo(rest[k], 6));
+      }
+    }
+  });
+});
+
+describe('edits of models and props', () => {
+  const MODELS = `[\n  ${JSON.stringify({ ...DRUM, name: 'Drum' }, null, 2)},\n  { "type": "note", "keep":   "as it is" }\n]\n`;
+  const PROPS = `{
+  "prop_shapes": {
+    "crate": [
+      { "min": [-0.5, -0.5, 0],   "max": [0.5, 0.5, 1], "surface": "steel" },
+      {
+        "min": [-0.25, -0.25, 0.5],
+        "max": [0.25, 0.25, 1]
+      }
+    ]
+  }
+}
+`;
+
+  it('draw a model anew and leave the rest of the file', () => {
+    const document = readKitDocument([{ path: 'models.json', text: MODELS }]);
+    const [model] = document.models;
+    const body = readModel(model.spec);
+    const grid = body.grid.clone();
+    grid.set(0, 7, 0, 2);
+    const [file] = putCubes(document, model, { ...body, grid });
+    expect(file.text).toContain('{ "type": "note", "keep":   "as it is" }');
+    const after = readKitDocument([file]).models[0].spec;
+    expect(after.layers[3].rows[0]).toBe('p.....');
+    expect({ ...after, layers: null }).toEqual({ ...model.spec, layers: null });
+    // The same cubes give the same text.
+    expect(putCubes(document, model, body)[0].text).toBe(MODELS);
+  });
+
+  it('put marks, and models beside others', () => {
+    const document = readKitDocument([{ path: 'models.json', text: MODELS }]);
+    const [model] = document.models;
+    const files = putMark(document, model, 'x', { surface: 'steel', part: 'lid' });
+    expect(readKitDocument(files).models[0].spec.legend.x).toEqual({ surface: 'steel', part: 'lid' });
+    const two = readKitDocument(addModel(document, 0, { ...DRUM, id: 'other' }, model));
+    expect(two.models.map(({ spec }) => spec.id)).toEqual(['drum', 'other']);
+    expect(readKitDocument(removeModel(two, two.models[0])).models.map(({ spec }) => spec.id)).toEqual(['other']);
+    const fresh = readKitDocument(addModel(readKitDocument([{ path: 'new.json', text: '[]\n' }]), 0, DRUM));
+    expect(fresh.models[0].spec).toEqual(DRUM);
+  });
+
+  it('lay a box over a prop and keep the text of the others', () => {
+    const document = readKitDocument([{ path: 'props.json', text: PROPS }]);
+    const [shape] = document.shapes;
+    expect([shape.key, shape.resolution, shape.cellMetres]).toEqual(['crate', 16, 1]);
+    const [file] = putBoxes(document, shape, [...shape.boxes, { min: [0, 0, 0], max: [0.125, 0.125, 0.125], surface: 'paint' }]);
+    expect(file.text).toContain('{ "min": [-0.5, -0.5, 0],   "max": [0.5, 0.5, 1], "surface": "steel" },');
+    expect(file.text).toContain('        "min": [-0.25, -0.25, 0.5],\n');
+    expect(readKitDocument([file]).shapes[0].boxes).toHaveLength(3);
+    expect(putBoxes(document, shape, shape.boxes)[0].text).toBe(PROPS);
+  });
+
+  it('keep the text of what stays when a list is changed in the middle', () => {
+    const text = '{"list": [ 1,\n  2 , 3 ]}';
+    const cut = setJsonList(text, ['list'], [1, 3]);
+    expect(JSON.parse(cut)).toEqual({ list: [1, 3] });
+    expect(JSON.parse(setJsonList(text, ['list'], [1, 9, 2, 3]))).toEqual({ list: [1, 9, 2, 3] });
+    expect(JSON.parse(setJsonList(text, ['list'], []))).toEqual({ list: [] });
+    expect(JSON.parse(setJsonList('{"list": []}', ['list'], [4]))).toEqual({ list: [4] });
+    expect(parseJsonText(cut)).toBeTruthy();
+  });
+
+  it('find an area\'s props with what it says of its cubes, and name them for export', () => {
+    const area = { type: 'generator', id: 'phobos', emit: { area: { voxels: { surfaces: 'art:set', resolution: 8, detail: 2, cell_size: 1, prop_shapes: { crate: [{ min: [0, 0, 0], max: [1, 1, 1], surface: 'steel' }] } } } } };
+    const document = readKitDocument([{ path: 'a.json', text: JSON.stringify([SET, area]) }]);
+    expect(document.shapes[0]).toMatchObject({ key: 'phobos/crate', resolution: 16, cellMetres: 1, surfaces: 'art:set' });
+    for (const key of ['crate', 'phobos/crate', undefined]) expect(findSubject(document, key)).toMatchObject({ key: 'phobos/crate', set: SET });
+    expect(() => findSubject(document, 'barrel')).toThrow('phobos/crate');
+  });
+
+  it('say how one file is reached from another', () => {
+    expect(relativePath('/m/art/source/props/a.json', '/m/art/relief.json')).toBe('../../relief.json');
+    expect(relativePath('/m/art/a.json', '/m/art/relief.json')).toBe('relief.json');
+  });
+});
+
+describe('MagicaVoxel files', () => {
+  const chunk = (name: string, content: Uint8Array): Uint8Array => {
+    const out = new Uint8Array(12 + content.length);
+    out.set(new TextEncoder().encode(name));
+    new DataView(out.buffer).setUint32(4, content.length, true);
+    out.set(content, 12);
+    return out;
+  };
+  const words = (...list: number[]) => new Uint8Array(Uint32Array.from(list).buffer);
+  const palette = new Uint8Array(1024);
+  palette.set([0x80, 0x80, 0x80, 255], 0); // colour 1
+  palette.set([0xc0, 0x30, 0x20, 255], 4); // colour 2
+  const cubes = new Uint8Array([3, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 2, 2]);
+  const body = [chunk('SIZE', words(2, 2, 3)), chunk('XYZI', cubes), chunk('RGBA', palette)];
+  const inner = Uint8Array.from(body.flatMap((part) => [...part]));
+  const main = chunk('MAIN', new Uint8Array(0));
+  new DataView(main.buffer).setUint32(8, inner.length, true);
+  const file = Uint8Array.from([...new TextEncoder().encode('VOX '), ...words(150), ...main, ...inner]);
+
+  it('stand upright, look the same way, and take the nearest surfaces', () => {
+    const { body: model, colors } = importVox(file, 'thing', SET, {}, { cube: 0.0625 });
+    expect(model.grid.size).toEqual([2, 3, 2]);
+    // Its front is our south; its y runs north.
+    expect(model.marks[model.grid.get(0, 0, 1) - 1].surface).toBe('steel');
+    expect(model.marks[model.grid.get(1, 0, 1) - 1].surface).toBe('steel');
+    expect(model.marks[model.grid.get(0, 2, 0) - 1].surface).toBe('paint');
+    expect(colors).toEqual([{ color: '#808080', surface: 'steel', cubes: 2 }, { color: '#c03020', surface: 'paint', cubes: 1 }]);
+  });
+
+  it('that are cut short or are something else are refused', () => {
+    expect(() => readVox(file.slice(0, 60))).toThrow();
+    expect(() => readVox(new TextEncoder().encode('{"type": "surface_set", "id": "x"}'))).toThrow('no MagicaVoxel');
+  });
+});

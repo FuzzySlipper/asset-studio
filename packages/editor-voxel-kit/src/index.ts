@@ -13,3 +13,4 @@ export * from './proof.js';
 export * from './lab.js';
 export * from './element.js';
 export * from './workspace.js';
+export * from './models.js';

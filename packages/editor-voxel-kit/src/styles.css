@@ -1,4 +1,4 @@
-/* Voxel Kit & Relief Lab */
+/* Voxel Lab */
 .as-vk-host {
   display: block;
   width: 100%;
@@ -615,6 +615,116 @@ button.as-vk-chip {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.as-vk-panel {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--vk-line);
+}
+
+.as-vk-panel > summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.as-vk-panel > :not(summary) {
+  margin-top: 8px !important;
+}
+
+.as-vk-swatch {
+  flex: 0 0 14px;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 2px;
+  color: var(--vk-quiet);
+  font-size: 11px;
+}
+
+.as-vk-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 150px;
+  overflow: auto;
+}
+
+.as-vk-boxes {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.as-vk-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.as-vk-box small {
+  margin-left: auto;
+  color: var(--vk-quiet);
+  font-variant-numeric: tabular-nums;
+}
+
+.as-vk-box:hover,
+.as-vk-box[aria-current='true'] {
+  background: var(--vk-raised);
+}
+
+.as-vk-box[aria-current='true'] {
+  border-color: var(--vk-focus);
+}
+
+.as-vk-box-fields,
+.as-vk-clips,
+.as-vk-clip {
+  display: grid;
+  gap: 6px;
+}
+
+.as-vk-clip {
+  justify-items: start;
+  padding-left: 8px;
+  border-left: 2px solid var(--vk-line);
+}
+
+.as-vk-field-name {
+  flex: 0 0 56px;
+  color: var(--vk-quiet);
+}
+
+.as-vk-box-fields .as-vk-number,
+.as-vk-clip .as-vk-number {
+  width: 82px;
+}
+
+.as-vk-part-name {
+  width: 9ch;
+}
+
+.as-vk-level {
+  min-width: 8ch;
+}
+
+.as-vk-levels {
+  width: 96px;
+}
+
+.as-vk-number.as-vk-wide {
+  width: 88px;
 }
 
 /* Too narrow for three columns: the preview goes on top, where drawing changes it in sight. */

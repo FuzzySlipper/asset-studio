@@ -17,7 +17,8 @@ const SYMMETRIES: { id: Symmetry; label: string; title: string }[] = [
   { id: 'both', label: '4-way', title: 'Mirror both ways' },
 ];
 
-export function paintTools(painter: GridPainter): { element: HTMLElement; key: (event: KeyboardEvent) => boolean } {
+/** `mirror` false leaves the symmetry to whoever has the painter. */
+export function paintTools(painter: GridPainter, mirror = true): { element: HTMLElement; key: (event: KeyboardEvent) => boolean } {
   const tools = segmented(
     'Tool',
     TOOLS.map((tool) => ({ ...tool, title: `${tool.label} (${tool.key.toUpperCase()})` })),
@@ -40,7 +41,7 @@ export function paintTools(painter: GridPainter): { element: HTMLElement; key: (
       { class: 'as-vk-row' },
       tools.element,
       h('label', { class: 'as-vk-field' }, 'Size', size),
-      h('span', { class: 'as-vk-field' }, 'Mirror', symmetry.element),
+      mirror && h('span', { class: 'as-vk-field' }, 'Mirror', symmetry.element),
     ),
     key: (event) => {
       if (event.key === 'Escape') return painter.cancel();

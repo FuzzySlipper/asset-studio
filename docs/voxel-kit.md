@@ -1,11 +1,14 @@
-# Voxel Kit & Relief Lab
+# Voxel Lab
 
-An editor for the two kinds of definition that Rusty Tales dresses its voxel walls with:
+An editor for what Rusty Tales builds of voxels: the surfaces and kits it dresses walls with, and free-standing models and props.
 
 - **`surface_set`**: the surfaces cubes are made of. Its `reliefs` are 1-bit pictures of half cubes, 3 cm each, that the
   Engine cuts into a surface near the camera. A picture is laid nine-slice over each flat patch: `border` half cubes
   (0 to 8) keep to the patch's edges and the middle repeats. `wear` (0 to 1) chips the outer edges.
 - **`voxel_kit`**: pieces built of rows and a legend of depth layers, and styles that dress a wall with them.
+- **`voxel_model`**: a model drawn cube by cube, such as a drum or a pickup. This is the lab's own format, not the game's: export
+  it as a GLB or as `prop_shapes`.
+- **`prop_shapes`** of an area: props as boxes laid over each other, edited as they are.
 
 The lab's relief code is a port of the Engine's, held to its results by `packages/editor-voxel-kit/test/fixtures/engine-relief.json`.
 Its lighting is not the game's: it is a raking light chosen to make cuts easy to see.
@@ -17,16 +20,25 @@ Add a plugin with the `voxel-kit` preset to the project's `asset-studio.json`, w
 ```json
 {
   "id": "relief-lab",
-  "label": "Relief Lab",
+  "label": "Voxel Lab",
   "slots": ["tab"],
   "preset": "voxel-kit",
-  "config": { "files": ["modules/art/relief.json"] }
+  "config": {
+    "files": [
+      "modules/art/relief.json",
+      { "id": "props", "label": "Props", "path": "modules/art/source/props/props.json", "surfaces": "modules/art/relief.json" },
+      { "id": "area", "label": "Area props", "path": "modules/campaign/generators.json" }
+    ]
+  }
 }
 ```
 
-A file is a path from the project's root, or `{ "id": "foundry", "label": "Foundry", "path": "modules/art/relief.json" }`.
-If a kit's surface set or its textures are defined in another JSON file of the same folder, that file is opened with it.
-Nothing else can be read or written through the tab.
+A file is a path from the project's root, or an object with its `path` and, if you like, an `id` and a `label`.
+
+If a surface set or its textures are defined in another JSON file of the same folder, that file is opened with it. A set is also
+found at the root of the module the file is in, and in a module beside it that the reference names (`other-module:set`).
+Anywhere else, name the file with the set as `surfaces`. A file with `surfaces` need not exist yet: it opens empty, and the first save makes it.
+Sets from other folders are only read. Nothing else can be read or written through the tab.
 
 Saving (`Ctrl+S`) takes what you are typing with it, and changes only the text of what was edited; everything else in the file
 keeps its bytes. It is refused
@@ -57,9 +69,82 @@ wall dressed in a style. It does not edit styles, and its layout is a preview: t
 
 Problems and warnings are the ones `studio voxel-kit validate` finds.
 
+### Models
+
+The list has the file's `voxel_model`s and the props of its areas. The two are drawn on in the same way:
+
+- **In 3D**, with Add (`A`), Carve (`D`) or Paint (`P`), and Cube (`B`), Box (`O`) or Fill (`F`). A box runs along the side
+  it starts on; Fill pushes a whole flat patch out or in, or paints all that hangs together. Depth is how many cubes deep.
+  Drag with the right button, or beside the model, to turn the view.
+- **In a slice** from above, from the front or from the side, with the same tools as reliefs. `[` and `]` go through the
+  slices, and "Cut away" hides what lies in front of the one you are on.
+- **Mirror** draws east to west, north to south, both, or in four turns about the middle.
+
+The marks above the slices are the surfaces in use; under "Surfaces" are the rest of the set. The ground has 1 m cells,
+and the ruler a tick every 6.25 cm.
+
+"New" starts a model of the size chosen under it. "Import .vox" reads a MagicaVoxel file and gives each colour the surface
+nearest to it. "Halve cubes" turns each cube into eight of half the size, for finer work at 3.125 cm.
+
+**Props** keep the order of their boxes: a later box covers an earlier one, and a box without a surface cuts. Drawing adds
+boxes at the end and leaves the others as they are. Choose a box with Select (`V`) or in the list, then move it by a cube
+with the arrow keys, `Page Up` and `Page Down`, grow it with `Shift` and the same keys, or remove it with `Delete`. "Tidy"
+replaces all of them with few boxes that make the same cubes, which also drops the `repeat`s. "As a model" makes a
+`voxel_model` of a prop.
+
+**Motion** gives a model the clips `idle`, `pain` and `death`, made of ready motions: bob, pulse, spin, wobble, burst and
+break into pieces. A motion moves the whole model or one part of it. To make a part, write its name beside a mark. Clips are
+only in GLBs that are exported with a skin.
+
+**Export** makes a GLB or `prop_shapes` boxes. "As exported" shows the GLB itself in place of the cubes, and plays its clips.
+
+A GLB has the surfaces' textures baked into one small picture that stays crisp up close, and lamps glow. It has neither
+relief nor worn edges, which the game cuts only into its own voxels, so models are shown without them too.
+
+A model is written layer by layer from the floor up, each layer's rows from north to south:
+
+```json
+{
+  "type": "voxel_model",
+  "id": "acid_drum",
+  "surfaces": "foundry_surfaces",
+  "surfaces_file": "../../relief.json",
+  "cube": 0.03125,
+  "size": [16, 16, 25],
+  "legend": { "d": "dark_steel", "a": { "surface": "nukage", "part": "acid" } },
+  "layers": [{ "times": 2, "rows": ["....dddddddd....", "..."] }],
+  "clips": { "idle": { "seconds": 1.6, "motions": [{ "motion": "pulse", "part": "acid", "amount": 1.5 }] } }
+}
+```
+
+`size` is east, south, up. `surfaces_file` is where the set is, from the model's folder, if the lab would not find it by
+itself. The game does not know `voxel_model`, so keep these files where it does not look for definitions, such as in a
+module's `source/` folder.
+
 ## CLI
 
-All three take `--json`.
+`studio voxel` and `studio voxel-kit` are the same command. All of its subcommands take `--json`. The exports and imports of
+models run in Node, so they need `apps/node-worker` built (`pnpm build`).
+
+```bash
+studio voxel validate modules/art/source/props/props.json
+studio voxel new modules/art/source/props/crate.json --surfaces modules/art/relief.json --size 14,14,14
+studio voxel export-glb props.json --model acid_drum --rigged --out meshes/props/drum.glb --file meshes/props/drum.glb
+studio voxel export-props props.json --model supply_crate --out boxes.json
+studio voxel import-props modules/campaign/generators.json --model crate --out crate.json
+studio voxel import-vox can.vox --surfaces modules/art/relief.json --out can.json
+studio voxel render props.json --model acid_drum --out drum-proof.png
+```
+
+- `export-glb` writes a static mesh, or with `--rigged` one with a skin and the model's clips. `--scale` is metres across a
+  cube in place of the model's own, and `--texels` pixels across a cube (4). It prints the asset entry for the module:
+  `media: "mesh"`, or `media: "model"` with a `figure`. Set the entry's `file` with `--file`.
+- `export-props` takes a model apart into few boxes. The area's cells are 1 m with 16 cubes across unless `--cell` and
+  `--resolution` say otherwise. Boxes that don't fit its cubes are noted.
+- `import-props`, `import-vox` and `new` refuse to write over a file.
+- Give `--surfaces FILE` where the surface set is not found by itself.
+
+For kits and reliefs:
 
 ```bash
 studio voxel-kit validate modules/art/relief.json
@@ -69,10 +154,10 @@ studio voxel-kit render modules/art/relief.json --relief plate --out plate-proof
 
 - `validate` exits with 1 if the game would refuse the file, which includes a kit whose surface set is neither in the file nor
   beside it. Warnings are for what loads but draws oddly, such as a surface that wears to one without its relief, and for a set
-  of another module (`other-module:set`), which can't be checked from here.
+  of another module (`other-module:set`) that isn't found beside this one.
 - `import-relief` prints the entry for a set's `reliefs`. With `--json` it is under `reliefs`. It takes `--threshold` (0.5), `--invert` and `--name` (the
   file's name).
-- `render` draws a proof sheet: `--relief` a wall, a pillar and a blast hole with and without the relief, `--piece` a piece
+- `render` draws a proof sheet: `--model` a model or a prop from all sides, as exported and in its clips, `--relief` a wall, a pillar and a blast hole with and without the relief, `--piece` a piece
   from four sides, `--style` a dressed wall, and with none of them everything in small. It needs Chromium
   (`STUDIO_CHROMIUM`, or on the `PATH`) and the bundle that `pnpm --filter @asset-studio/embed build` makes.
 
@@ -89,5 +174,5 @@ studio export-embed ./vendor/asset-studio --only voxel-kit
 ```
 
 `companions` takes the URLs of other files with the surface set or the textures, parted by spaces. The element saves by downloading, and
-sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks need the CLI or Studio.
+sends `as-voxel-kit-change` with `{ files, dirty }` on every change. The checks need the CLI or Studio; models can be drawn and exported without either.
 To save elsewhere, use `mountVoxelKitLab(container, { files, texture, save, validate })` from the same bundle.

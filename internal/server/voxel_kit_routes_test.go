@@ -193,3 +193,80 @@ func TestVoxelKitFilesHaveIDsOfTheirOwn(t *testing.T) {
 		t.Errorf("got %+v", refs)
 	}
 }
+
+func serveVoxelModels(t *testing.T) (string, voxelKitClient) {
+	t.Helper()
+	dir, _ := serveVoxelKit(t, "", "")
+	write := func(name, text string) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("asset-studio.json", `{"schema": "asset-studio/1", "project": "game", "mounts": {"art": {"path": "art"}},
+		"plugins": [{"id": "lab", "label": "Lab", "preset": "voxel-kit", "config": {"files": [
+			{"id": "new", "path": "art/props/new.json", "surfaces": "art/surfaces.json"},
+			{"id": "gone", "path": "art/props/gone.json"},
+			{"id": "away", "path": "art/props/new.json", "surfaces": "../surfaces.json"}
+		]}}]}`)
+	cfg, err := config.LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Projects: []*config.ProjectConfig{cfg}, RepoRoot: dir, HubStoreDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return dir, voxelKitClient{t: t, base: ts.URL + "/api/v1/p/game/voxel-kit/"}
+}
+
+const voxelModelTestFile = `[{"type": "voxel_model", "id": "block", "surfaces": "set", "surfaces_file": "../surfaces.json",
+  "size": [1, 1, 1], "legend": {"#": "stone"}, "layers": [{"rows": ["#"]}]}]
+`
+
+func TestVoxelModelFilesAreMadeByTheirFirstSave(t *testing.T) {
+	dir, client := serveVoxelModels(t)
+	status, opened := client.call("GET", "lab/new", nil)
+	files, _ := opened["files"].([]any)
+	if status != http.StatusOK || opened["writable"] != true || len(files) != 2 {
+		t.Fatalf("open: %d %v", status, opened)
+	}
+	main, set := files[0].(map[string]any), files[1].(map[string]any)
+	if main["text"] != "[]\n" || main["readonly"] != nil || set["path"] != "art/surfaces.json" || set["readonly"] != true {
+		t.Errorf("files: %v", files)
+	}
+
+	set["text"] = "[]"
+	if status, out := client.call("PUT", "lab/new", map[string]any{"files": []any{set}}); status != http.StatusForbidden {
+		t.Errorf("a set in another folder was written: %d %v", status, out)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "art", "surfaces.json")); string(raw) != voxelKitTestSet {
+		t.Errorf("the set is now %s", raw)
+	}
+
+	main["text"] = voxelModelTestFile
+	if status, out := client.call("PUT", "lab/new", map[string]any{"files": []any{main}}); status != http.StatusOK {
+		t.Fatalf("save: %d %v", status, out)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "art", "props", "new.json")); string(raw) != voxelModelTestFile {
+		t.Errorf("saved %s", raw)
+	}
+	if status, out := client.call("PUT", "lab/new", map[string]any{"files": []any{main}}); status != http.StatusConflict {
+		t.Errorf("a save from before the file was there: %d %v", status, out)
+	}
+}
+
+func TestVoxelModelFilesStayInTheProject(t *testing.T) {
+	_, client := serveVoxelModels(t)
+	for _, id := range []string{"gone", "away"} {
+		if status, out := client.call("GET", "lab/"+id, nil); status == http.StatusOK {
+			t.Errorf("%s opened: %v", id, out)
+		}
+	}
+}

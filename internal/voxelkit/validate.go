@@ -30,12 +30,23 @@ type Report struct {
 func (d *Document) Validate() Report {
 	report := Report{Problems: []Problem{}, Warnings: []Problem{}}
 	for _, set := range d.Sets {
+		if d.Files[set.File].Away {
+			continue // it is checked where it is worked on
+		}
 		c := d.checker(set, &report)
 		c.checkSet(d, set.JSON)
 	}
 	for _, kit := range d.Kits {
 		c := d.checker(kit, &report)
 		c.checkKit(d, kit)
+	}
+	for _, model := range d.Models {
+		c := d.checker(model, &report)
+		c.checkModel(d, model)
+	}
+	for _, shapes := range d.Shapes {
+		c := checker{file: d.Files[shapes.File].Path, where: shapes.Where, report: &report}
+		c.checkShapes(d, shapes)
 	}
 	return report
 }
@@ -437,22 +448,31 @@ func (c checker) checkRepeat(repeat map[string]any, side, path string, drawn int
 	return &span
 }
 
-// checkMaterials checks that what the kit's pieces are made of is a surface of its set.
-func (c checker) checkMaterials(d *Document, kit Definition, styles, specs map[string]any) {
-	name, _ := c.text(kit.JSON, "surfaces", "", true)
+// surfacesOf is the surface set a definition names with its surfaces, or nil after telling that it is not there.
+func (c checker) surfacesOf(d *Document, definition Definition) (*Definition, map[string]any) {
+	name, _ := c.text(definition.JSON, "surfaces", "", true)
 	if name == "" {
-		return
+		return nil, nil
 	}
-	set := d.SetOf(kit)
+	set := d.SetOf(definition)
 	if set == nil {
 		if d.isLocal(name) {
 			c.problem(".surfaces", "There is no surface set '%s' in this file or in one beside it.", name)
 		} else {
 			c.warn(".surfaces", "The surface set '%s' is in another module, so materials are not checked.", name)
 		}
-		return
+		return nil, nil
 	}
 	surfaces, _ := set.JSON["surfaces"].(map[string]any)
+	return set, surfaces
+}
+
+// checkMaterials checks that what the kit's pieces are made of is a surface of its set.
+func (c checker) checkMaterials(d *Document, kit Definition, styles, specs map[string]any) {
+	set, surfaces := c.surfacesOf(d, kit)
+	if set == nil {
+		return
+	}
 	roles := map[string]any{"main": true}
 	named := func(from map[string]any, path string) {
 		materials, _ := c.object(from, "materials", path, false)

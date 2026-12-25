@@ -11,6 +11,10 @@ export class VoxelGrid {
     this.cells = cells ?? new Uint16Array(size[0] * size[1] * size[2]);
   }
 
+  clone(): VoxelGrid {
+    return new VoxelGrid(this.size, this.cells.slice());
+  }
+
   contains(x: number, y: number, z: number): boolean {
     return x >= 0 && y >= 0 && z >= 0 && x < this.size[0] && y < this.size[1] && z < this.size[2];
   }

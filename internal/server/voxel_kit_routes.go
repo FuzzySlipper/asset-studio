@@ -15,7 +15,7 @@ import (
 	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
 )
 
-// VoxelKitPreset is the plugin preset whose `config.files` the Voxel Kit & Relief Lab may read and write.
+// VoxelKitPreset is the plugin preset whose `config.files` the Voxel Lab may read and write.
 const VoxelKitPreset = "voxel-kit"
 
 const maxVoxelKitBody = 32 << 20
@@ -27,12 +27,15 @@ type voxelKitFileRef struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Path  string `json:"path"`
+	// Surfaces is a file with the surface set, from the root of the project, where the file's own names do not lead to it.
+	Surfaces string `json:"surfaces,omitempty"`
 }
 
 type voxelKitFileText struct {
-	Path   string `json:"path"` // relative to the project
-	Text   string `json:"text"`
-	SHA256 string `json:"sha256,omitempty"` // of the text on disk; a save names the one it started from
+	Path     string `json:"path"` // relative to the project
+	Text     string `json:"text"`
+	SHA256   string `json:"sha256,omitempty"`   // of the text on disk; a save names the one it started from
+	ReadOnly bool   `json:"readonly,omitempty"` // read for its surfaces, and not written from here
 }
 
 type voxelKitTexture struct {
@@ -40,7 +43,8 @@ type voxelKitTexture struct {
 	Nearest bool   `json:"nearest"`
 }
 
-// voxelKitFiles are the files a plugin declares: `"files": ["a.json", {"id": "b", "label": "B", "path": "b.json"}]`.
+// voxelKitFiles are the files a plugin declares: `"files": ["a.json", {"id": "b", "label": "B", "path": "b.json",
+// "surfaces": "art/set.json"}]`.
 func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 	declared, _ := plugin.Config["files"].([]any)
 	refs := make([]voxelKitFileRef, 0, len(declared))
@@ -54,6 +58,7 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 			ref.ID, _ = file["id"].(string)
 			ref.Label, _ = file["label"].(string)
 			ref.Path, _ = file["path"].(string)
+			ref.Surfaces, _ = file["surfaces"].(string)
 		}
 		if ref.Path = strings.TrimSpace(ref.Path); ref.Path == "" {
 			continue
@@ -125,6 +130,9 @@ func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.R
 // readVoxelKit reads a declared file with what its kits use, with texts of the lab's in place of those on disk.
 func readVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, texts []voxelKitFileText) (*voxelkit.Document, error) {
 	raw, err := rt.PackStore.ReadRaw(ref.Path) // which also keeps the path inside the project
+	if errors.Is(err, fs.ErrNotExist) && ref.Surfaces != "" {
+		raw, err = nil, nil // a file of models that is still to be made; the first save writes it
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +142,9 @@ func readVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, texts []voxelKitFileT
 	}
 	abs := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
 	main := voxelkit.File{Path: abs(ref.Path), Text: raw}
+	if raw == nil {
+		main.Text = []byte("[]\n")
+	}
 	var others []voxelkit.File
 	for _, given := range texts {
 		if given.Path == ref.Path {
@@ -142,7 +153,11 @@ func readVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, texts []voxelKitFileT
 			others = append(others, voxelkit.File{Path: abs(given.Path), Text: []byte(given.Text)})
 		}
 	}
-	return voxelkit.Read(main, others...)
+	options := voxelkit.Options{Others: others, Root: root}
+	if ref.Surfaces != "" {
+		options.Surfaces = abs(ref.Surfaces)
+	}
+	return voxelkit.ReadWith(main, options)
 }
 
 func projectRelative(rt *ProjectRuntime, abs string) (string, bool) {
@@ -200,7 +215,10 @@ func (s *Server) handleGetVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w ht
 	files := make([]voxelKitFileText, 0, len(doc.Files))
 	for _, file := range doc.Files {
 		if rel, ok := projectRelative(rt, file.Path); ok {
-			files = append(files, voxelKitFileText{Path: rel, Text: string(file.Text), SHA256: file.SHA256()})
+			files = append(files, voxelKitFileText{
+				Path: rel, Text: string(file.Text), SHA256: file.SHA256(),
+				ReadOnly: file.Away || rt.PackStore.IsReadOnlyPath(rel),
+			})
 		}
 	}
 	textures := map[string]voxelKitTexture{}
@@ -257,7 +275,7 @@ func (s *Server) handleSaveVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w h
 	voxelKitSaves.Lock()
 	defer voxelKitSaves.Unlock()
 
-	// Only the declared file and the ones beside it that it uses may be written, and only over what the lab started from.
+	// Only the declared file and the ones beside it that it uses may be written, none in other folders, and only over what the lab started from.
 	onDisk, err := readVoxelKit(rt, ref, nil)
 	if err != nil {
 		writeVoxelKitError(w, err)
@@ -269,7 +287,7 @@ func (s *Server) handleSaveVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w h
 	}
 	hashes := map[string]string{}
 	for _, file := range onDisk.Files {
-		if rel, ok := projectRelative(rt, file.Path); ok {
+		if rel, ok := projectRelative(rt, file.Path); ok && !file.Away {
 			hashes[rel] = file.SHA256()
 		}
 	}

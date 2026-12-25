@@ -6,6 +6,7 @@
   "main": "./dist/main.js",
   "dependencies": {
     "@asset-studio/core": "workspace:*",
+    "@asset-studio/editor-voxel-kit": "workspace:*",
     "@asset-studio/motion": "workspace:*",
     "@asset-studio/parabot": "workspace:*",
     "@asset-studio/paracritter": "workspace:*",

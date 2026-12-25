@@ -23,6 +23,7 @@ export default defineConfig({
       '@asset-studio/motion': path.resolve(__dirname, 'packages/motion/src/index.ts'),
       '@asset-studio/editors': path.resolve(__dirname, 'packages/editors/src/index.ts'),
       '@asset-studio/editor-data': path.resolve(__dirname, 'packages/editor-data/src/index.ts'),
+      '@asset-studio/editor-voxel-kit/models': path.resolve(__dirname, 'packages/editor-voxel-kit/src/models.ts'),
       '@asset-studio/editor-voxel-kit': path.resolve(__dirname, 'packages/editor-voxel-kit/src/index.ts'),
       '@asset-studio/plugin-kit': path.resolve(__dirname, 'packages/plugin-kit/src/index.ts'),
       '@asset-studio/viewer-block': path.resolve(__dirname, 'packages/viewer-block/src/index.ts'),

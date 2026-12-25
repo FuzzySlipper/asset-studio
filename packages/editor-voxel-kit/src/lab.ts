@@ -1,7 +1,9 @@
-/** The Voxel Kit & Relief Lab: a kit's reliefs, pieces and styles, drawn in 2D and judged in raking light. */
-import { button, fill, h, options, segmented } from './dom.js';
+/** The Voxel Lab: a kit's reliefs, pieces and styles, and models and props of cubes, judged in raking light. */
+import { button, download, fill, h, options, segmented } from './dom.js';
 import { readKitDocument, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
+import { ModelTab } from './model-tab.js';
 import { PieceTab } from './piece-tab.js';
+import type { JsonPath } from './json-text.js';
 import { ReliefTab } from './relief-tab.js';
 import { texturesFromUrls, type TextureSource } from './stage.js';
 import { StyleTab } from './style-tab.js';
@@ -18,7 +20,7 @@ export interface KitReport {
   warnings: KitProblem[];
 }
 
-export type LabTabId = 'relief' | 'pieces' | 'styles';
+export type LabTabId = 'relief' | 'pieces' | 'styles' | 'models';
 
 export interface VoxelKitLabOptions {
   /** The file to work on first, then any that hold the surface set or textures it uses. */
@@ -30,7 +32,7 @@ export interface VoxelKitLabOptions {
   /** Checks the files as the game would. */
   validate?: (files: KitFile[]) => Promise<KitReport>;
   onChange?: (files: KitFile[], dirty: boolean) => void;
-  /** What to open, such as `relief/plate`, `pieces/tank` or `styles/atrium`. */
+  /** What to open, such as `relief/plate`, `pieces/tank`, `styles/atrium` or `models/drum`; a prop is `models/<definition>/<name>`. */
   route?: string;
   onRoute?: (route: string) => void;
   toast?: (message: string) => void;
@@ -85,14 +87,16 @@ const TABS: { id: LabTabId; label: string }[] = [
   { id: 'relief', label: 'Relief' },
   { id: 'pieces', label: 'Pieces' },
   { id: 'styles', label: 'Styles' },
+  { id: 'models', label: 'Models' },
 ];
 
 export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions): VoxelKitLabHandle {
   let document_ = readKitDocument(lab.files);
-  if (!document_.sets.length) throw new Error('these files have no surface_set');
+  const models = document_.models.length + document_.shapes.length;
+  if (!document_.sets.length && !models) throw new Error('these files have no surface_set and no models');
   let saved = lab.saved ?? lab.files;
   let kit = document_.kits[0]?.spec.id ?? null;
-  let set = document_.sets[0].spec.id;
+  let set = document_.sets[0]?.spec.id ?? '';
   if (kit) set = setOfKit(document_, document_.kits[0].spec)?.spec.id ?? set;
   let view = DEFAULT_VIEW;
   let tab: LabTabId = 'relief';
@@ -121,6 +125,11 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     textures: texturesFromUrls((id) => lab.texture?.(id, document_.textures.get(id) ?? null) ?? null),
     apply: (files, id = shown) => {
       if (files.every((file, at) => file.text === document_.files[at].text)) return show(tab, id);
+      const locked = files.find((file, at) => file.readonly && file.text !== document_.files[at].text);
+      if (locked) {
+        context.refuse(`${locked.path.split('/').pop()} is read only here.`);
+        return show(tab, shown);
+      }
       done.push({ files: document_.files, tab, id: shown });
       if (done.length > 200) done.shift();
       undone.length = 0;
@@ -134,7 +143,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     },
   };
 
-  const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context) };
+  const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context), models: new ModelTab(context) };
 
   const status = h('span', { class: 'as-vk-status', role: 'status' });
   const undoButton = button('Undo', 'Undo (Ctrl+Z)', () => undo(done, undone));
@@ -213,7 +222,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     redoButton.disabled = !undone.length;
     saveButton.disabled = !dirty().length;
     root.classList.toggle('dirty', dirty().length > 0);
-    lab.onRoute?.(shown ? `${to}/${shown}` : to);
+    lab.onRoute?.(shown ? `${to}/${shown.split('/').map(encodeURIComponent).join('/')}` : to);
   }
 
   function chooseKit(id: string): void {
@@ -242,9 +251,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
         toast(`Saved ${changed.map((file) => file.path.split('/').pop()).join(', ')}`);
       } else {
         for (const file of changed) {
-          const url = URL.createObjectURL(new Blob([file.text], { type: 'application/json' }));
-          h('a', { href: url, download: file.path.split('/').pop() || 'kit.json' }).click();
-          setTimeout(() => URL.revokeObjectURL(url), 10_000);
+          download(file.path.split('/').pop() || 'kit.json', file.text, 'application/json');
         }
       }
     } catch (error) {
@@ -285,9 +292,8 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     fill(
       problems,
       all.map((one) => {
-        const where = /\.(reliefs|pieces|styles)\.([^.[]+)/.exec(one.path);
-        const to = where && ({ reliefs: 'relief', pieces: 'pieces', styles: 'styles' } as const)[where[1] as 'reliefs' | 'pieces' | 'styles'];
-        const place = to ? h('button', { type: 'button', class: 'as-vk-link', onclick: () => show(to, where[2]) }, one.path) : h('code', {}, one.path);
+        const to = placeOf(document_, one);
+        const place = to ? h('button', { type: 'button', class: 'as-vk-link', onclick: () => show(...to) }, one.path) : h('code', {}, one.path);
         return h('div', { class: one.bad ? 'bad' : 'warn' }, place, ' ', one.message);
       }),
     );
@@ -323,7 +329,10 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   };
   window.addEventListener('beforeunload', leaving);
 
-  open(lab.route || (Object.keys(context.set?.spec.reliefs ?? {}).length || !kit ? 'relief' : 'pieces'));
+  // A file of models opens on them, also a new one that has none yet.
+  const first = document_.files[0];
+  const kitless = !document_.kits.length && !document_.sets.some((one) => one.file === 0);
+  open(lab.route || (kitless && (models || first.text.trim().length < 5) ? 'models' : Object.keys(context.set?.spec.reliefs ?? {}).length || !kit ? 'relief' : 'pieces'));
   checkSoon(0);
   return {
     files: () => {
@@ -348,4 +357,19 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       root.remove();
     },
   };
+}
+
+/** The tab and the id of what a problem is about. */
+function placeOf(document: KitDocument, { file, path }: KitProblem): [LabTabId, string] | null {
+  const inFile = (at: number) => document.files[at].path === file;
+  const under = (root: JsonPath) => {
+    const start = root.reduce<string>((text, part) => text + (typeof part === 'number' ? `[${part}]` : `.${part}`), '$');
+    return path.startsWith(start) && !/^\w/.test(path.slice(start.length));
+  };
+  const model = document.models.find((one) => inFile(one.file) && under(one.path));
+  if (model) return ['models', model.spec.id];
+  const shape = document.shapes.find((one) => inFile(one.file) && under(one.path));
+  if (shape) return ['models', shape.key];
+  const where = /\.(reliefs|pieces|styles)\.([^.[]+)/.exec(path);
+  return where && [({ reliefs: 'relief', pieces: 'pieces', styles: 'styles' } as const)[where[1] as 'reliefs' | 'pieces' | 'styles'], where[2]];
 }

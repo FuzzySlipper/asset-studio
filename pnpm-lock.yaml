@@ -32,6 +32,9 @@ importers:
       '@asset-studio/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@asset-studio/editor-voxel-kit':
+        specifier: workspace:*
+        version: link:../../packages/editor-voxel-kit
       '@asset-studio/motion':
         specifier: workspace:*
         version: link:../../packages/motion

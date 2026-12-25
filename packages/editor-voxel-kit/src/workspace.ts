@@ -1,6 +1,6 @@
 /**
  * The lab as a tab of Studio, from an entry of `asset-studio.json` alone:
- * `{ "id": "relief", "label": "Relief Lab", "preset": "voxel-kit", "config": { "files": ["modules/art/relief.json"] } }`.
+ * `{ "id": "voxels", "label": "Voxel Lab", "preset": "voxel-kit", "config": { "files": ["modules/art/relief.json"] } }`.
  * Only here does the package speak to a server, and to the host it is given.
  */
 import { button, fill, h, options } from './dom.js';
@@ -98,7 +98,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
       const opened = await call<Opened>(url);
       if (mine !== turn) return;
       const kept = left.get(url);
-      const saved = kept?.saved ?? opened.files.map(({ path, text }) => ({ path, text }));
+      const saved = kept?.saved ?? opened.files.map(({ path, text, readonly }) => ({ path, text, ...(readonly ? { readonly } : {}) }));
       const hashes = kept?.hashes ?? new Map(opened.files.map(({ path, sha256 }) => [path, sha256]));
       if (kept) toast('Changes you had not saved are back.');
       locked.textContent = opened.writable ? '' : 'Read only';
@@ -123,7 +123,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
           try {
             const result = await call<{ files: { path: string; sha256: string }[] }>(url, {
               method: 'PUT',
-              body: JSON.stringify({ files: changed.map((file) => ({ ...file, sha256: hashes.get(file.path) })) }),
+              body: JSON.stringify({ files: changed.map(({ path, text }) => ({ path, text, sha256: hashes.get(path) })) }),
             });
             for (const file of result.files) hashes.set(file.path, file.sha256);
             if (open) open.saved = open.saved.map((file) => changed.find((one) => one.path === file.path) ?? file);

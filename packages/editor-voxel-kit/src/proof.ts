@@ -12,8 +12,12 @@ import {
   type VoxelKitSpec,
 } from './model.js';
 import { effectiveBorder, readPicture, sameRelief } from './picture.js';
-import { RELIEF_WALLS, bayScene, pieceScene, reliefWall, type VoxelScene } from './scenes.js';
-import { DEFAULT_LIGHT, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
+import { picturesOf, pixelReader } from './colors.js';
+import { modelGlb, type ModelGlb } from './model-glb.js';
+import { RELIEF_WALLS, bayScene, modelScene, pieceScene, reliefWall, type VoxelScene } from './scenes.js';
+import { DEFAULT_LIGHT, FREE_VIEW, VoxelStage, texturesFromUrls, type RakingLight, type ReliefMode, type TextureSource } from './stage.js';
+import { findSubject, subjectKeys, type Subject } from './subject.js';
+import { writeBoxes } from './voxel-model.js';
 
 export interface ProofJob {
   files: KitFile[];
@@ -26,6 +30,8 @@ export interface ProofJob {
   relief?: string;
   piece?: string;
   style?: string;
+  /** A voxel_model by its id, or a prop by its name. */
+  model?: string;
   /** What the relief is shown on, or what `main` is made of. */
   surface?: string;
   light?: Partial<RakingLight>;
@@ -36,7 +42,7 @@ export interface ProofJob {
 
 export interface ProofSheet {
   canvas: HTMLCanvasElement;
-  kind: 'relief' | 'piece' | 'style' | 'overview';
+  kind: 'relief' | 'piece' | 'style' | 'model' | 'overview';
   subject: string;
   surface: string;
   notes: string[];
@@ -63,34 +69,56 @@ class Photographer {
   private readonly stage: VoxelStage;
 
   constructor(
-    private readonly set: SurfaceSetSpec,
-    textures: TextureSource,
+    private readonly set: SurfaceSetSpec | null,
+    readonly textures: TextureSource,
     light: Partial<RakingLight>,
   ) {
     this.stage = new VoxelStage(document.createElement('div'), { still: true, textures, background: PANEL });
     this.stage.setLight({ ...DEFAULT_LIGHT, ...light });
   }
 
-  async take(scene: VoxelScene, width: number, height: number, relief: ReliefMode, views: View[], set = this.set): Promise<HTMLCanvasElement[]> {
+  async take(scene: VoxelScene, width: number, height: number, relief: ReliefMode, views: View[], set: SurfaceSetSpec | null = this.set): Promise<HTMLCanvasElement[]> {
     this.stage.resize(width, height);
     this.stage.setRelief(relief);
     await this.stage.setScene(scene, set);
     return views.map((view) => {
+      if (scene.free) this.stage.setCamera({ azimuthDeg: view.azimuthDeg, pitchDeg: view.pitchDeg });
       this.stage.fit();
       const near = this.stage.getCamera();
       this.stage.setCamera({
         azimuthDeg: view.azimuthDeg,
         pitchDeg: view.pitchDeg,
-        distance: view.distance ?? near.distance * (view.azimuthDeg || view.pitchDeg ? 1.12 : 1),
+        distance: view.distance ?? near.distance * (!scene.free && (view.azimuthDeg || view.pitchDeg) ? 1.12 : 1),
         target: view.target ?? near.target,
       });
-      this.stage.render();
-      const copy = document.createElement('canvas');
-      copy.width = width;
-      copy.height = height;
-      copy.getContext('2d')!.drawImage(this.stage.canvas, 0, 0);
-      return copy;
+      return this.shot(width, height);
     });
+  }
+
+  /** A GLB where the scene that was taken last stands, at rest and then so far into its clips. */
+  async takeGlb(glb: ModelGlb, width: number, height: number, poses: { clip: string; share: number }[]): Promise<HTMLCanvasElement[]> {
+    this.stage.resize(width, height);
+    this.stage.setCamera(FREE_VIEW);
+    this.stage.fit(poses.length ? 1.5 : 1.08);
+    await this.stage.setGlb(glb.bytes);
+    try {
+      if (!poses.length) return [this.shot(width, height)];
+      return poses.map(({ clip, share }) => {
+        this.stage.pose(clip, share);
+        return this.shot(width, height);
+      });
+    } finally {
+      await this.stage.setGlb(null);
+    }
+  }
+
+  private shot(width: number, height: number): HTMLCanvasElement {
+    this.stage.render();
+    const copy = document.createElement('canvas');
+    copy.width = width;
+    copy.height = height;
+    copy.getContext('2d')!.drawImage(this.stage.canvas, 0, 0);
+    return copy;
   }
 
   dispose(): void {
@@ -187,22 +215,32 @@ function choose(document: KitDocument, job: ProofJob): { kit: VoxelKitSpec | nul
 
 export async function renderProof(job: ProofJob): Promise<ProofSheet> {
   const document_ = readKitDocument(job.files);
-  const { kit, set } = choose(document_, job);
-  if (job.surface && !set.surfaces[job.surface]) throw known('surface', job.surface, Object.keys(set.surfaces));
   const textures = texturesFromUrls((id) => {
     const url = job.textures[id];
     return url ? { url, nearest: document_.textures.get(id)?.nearest ?? false } : null;
   });
+  const props = document_.models.length + document_.shapes.length;
+  if (job.model !== undefined || (props && !document_.sets.length)) {
+    const subject = findSubject(document_, job.model);
+    const photographer = new Photographer(subject.set, textures, job.light ?? {});
+    try {
+      return await modelSheet(photographer, subject, job);
+    } finally {
+      photographer.dispose();
+    }
+  }
+  const { kit, set } = choose(document_, job);
+  if (job.surface && !set.surfaces[job.surface]) throw known('surface', job.surface, Object.keys(set.surfaces));
   const photographer = new Photographer(set, textures, job.light ?? {});
   try {
     if (job.relief !== undefined) return await reliefSheet(photographer, set, job, job.relief);
     if (!kit) {
       if (job.piece !== undefined || job.style !== undefined) throw new Error('the file has no voxel_kit');
-      return await overviewSheet(photographer, null, set, job);
+      return await overviewSheet(photographer, null, set, job, document_);
     }
     if (job.piece !== undefined) return await pieceSheet(photographer, kit, set, job, job.piece);
     if (job.style !== undefined) return await styleSheet(photographer, kit, set, job, job.style);
-    return await overviewSheet(photographer, kit, set, job);
+    return await overviewSheet(photographer, kit, set, job, document_);
   } finally {
     photographer.dispose();
   }
@@ -315,7 +353,49 @@ async function styleSheet(photographer: Photographer, kit: VoxelKitSpec, set: Su
   return { canvas, kind: 'style', subject: id, surface, notes: [] };
 }
 
-async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | null, set: SurfaceSetSpec, job: ProofJob): Promise<ProofSheet> {
+async function modelSheet(photographer: Photographer, subject: Subject, job: ProofJob): Promise<ProofSheet> {
+  const { body, set, model, key } = subject;
+  const notes: string[] = [];
+  if (!set) notes.push('Its surface set is not found, so its cubes are plain magenta.');
+  const scene = modelScene(body, set, { worn: !model && job.worn !== false, uncut: model !== null });
+  const edge = 380;
+  const round = [0, 90, 180, 270].map((turn) => ({ azimuthDeg: FREE_VIEW.azimuthDeg + turn, pitchDeg: FREE_VIEW.pitchDeg }));
+  const flat = [
+    { azimuthDeg: 0, pitchDeg: 0, caption: 'From the south' },
+    { azimuthDeg: 90, pitchDeg: 0, caption: 'From the east' },
+    { azimuthDeg: 0, pitchDeg: 89, caption: 'From above' },
+  ];
+  const images = await photographer.take(scene, edge, edge, 'auto', [...round, ...flat]);
+  const captions = ['From the south-east', 'From the north-east', 'From the north-west', 'From the south-west', ...flat.map(({ caption }) => caption)];
+  const tiles = images.map((image, at) => ({ image, caption: captions[at] }));
+  const used = [...new Set(body.marks.map(({ surface }) => surface))];
+  const pictures = await picturesOf(set, used, pixelReader(photographer.textures));
+  const clips = Object.keys(body.clips);
+  const glb = await modelGlb(body, set, pictures, { rigged: clips.length > 0 });
+  const [still] = await photographer.takeGlb(glb, edge, edge, []);
+  tiles.push({ image: still, caption: 'The GLB it exports to' });
+  const rows: Tile[][] = [tiles.slice(0, 4), tiles.slice(4)];
+  const small = 188;
+  for (const { name, seconds } of glb.clips) {
+    const shares = [0, 0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1];
+    const frames = await photographer.takeGlb(glb, small, small, shares.map((share) => ({ clip: name, share })));
+    rows.push(frames.map((image, at) => ({ image, caption: `${name} ${(shares[at] * seconds).toFixed(2)} s` })));
+  }
+  const cubes = body.grid.cells.reduce((sum, slot) => sum + (slot ? 1 : 0), 0);
+  const [east, south, up] = glb.size.map((one) => one.toFixed(2));
+  const canvas = layout(
+    job.title ?? (model?.spec.name || key),
+    [
+      `${cubes} cubes of ${body.cube * 100} cm; ${east} × ${south} × ${up} m (east, south, up). The gold lines are cells of 1 m, the fine ones cubes of 6.25 cm. Made of ${used.join(', ')}.`,
+      `GLB: ${glb.triangles} triangles, ${glb.materials.length} materials, ${glb.atlas.join(' × ')} picture, ${(glb.bytes.length / 1000).toFixed(0)} kB. As prop_shapes: ${model ? writeBoxes(body, 1).length : subject.shape!.boxes.length} boxes.`,
+      ...notes,
+    ],
+    rows,
+  );
+  return { canvas, kind: 'model', subject: key, surface: '', notes };
+}
+
+async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | null, set: SurfaceSetSpec, job: ProofJob, document_: KitDocument): Promise<ProofSheet> {
   const surface = job.surface ?? firstSurface(set);
   const tiles: Tile[] = [];
   const edge = 190;
@@ -332,12 +412,18 @@ async function overviewSheet(photographer: Photographer, kit: VoxelKitSpec | nul
     const [image] = await photographer.take(scene, edge, edge, 'on', [{ azimuthDeg: 28, pitchDeg: 14 }]);
     tiles.push({ image, caption: id });
   }
-  if (!tiles.length) throw new Error(`${set.id} has no reliefs, and there is no voxel_kit to show`);
+  const props = subjectKeys(document_);
+  for (const key of props) {
+    const { body, set: own, model } = findSubject(document_, key);
+    const [image] = await photographer.take(modelScene(body, own, { worn: !model && job.worn !== false, uncut: model !== null }), edge, edge, 'auto', [FREE_VIEW], own);
+    tiles.push({ image, caption: body.id });
+  }
+  if (!tiles.length) throw new Error(`${set.id} has no reliefs, and there is no voxel_kit or voxel_model to show`);
   const rows: Tile[][] = [];
   for (let at = 0; at < tiles.length; at += 8) rows.push(tiles.slice(at, at + 8));
   const canvas = layout(
     job.title ?? kit?.name ?? kit?.id ?? set.id,
-    [`${Object.keys(set.reliefs ?? {}).length} reliefs, ${Object.keys(kit?.pieces ?? {}).length} pieces. "main" is ${surface}.`],
+    [`${Object.keys(set.reliefs ?? {}).length} reliefs, ${Object.keys(kit?.pieces ?? {}).length} pieces, ${props.length} models and props.${kit ? ` "main" is ${surface}.` : ''}`],
     rows,
   );
   return { canvas, kind: 'overview', subject: kit?.id ?? set.id, surface, notes: [] };

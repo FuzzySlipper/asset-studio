@@ -13,6 +13,7 @@ import {
 } from './model.js';
 import { VoxelPiece } from './piece.js';
 import { Reliefs, carveRelief, cubeRelief } from './relief.js';
+import { trimmed, type ModelBody } from './voxel-model.js';
 
 export interface SceneLamp {
   /** In cubes from the grid's corner. */
@@ -31,6 +32,20 @@ export interface VoxelScene {
   lamps: SceneLamp[];
   /** What the camera looks at, in cubes from the grid's corner. */
   focus: Size3;
+  /** Stands by itself on the ground, with `focus` the middle of its cell at the floor, and is seen from the side. */
+  free?: boolean;
+  /** The game never cuts relief into it, as in a GLB. */
+  uncut?: boolean;
+}
+
+/** A model or a prop on the ground. Props of an area wear at their edges as its walls do. */
+export function modelScene(body: ModelBody, set: SurfaceSetSpec | null, options: { worn?: boolean; uncut?: boolean } = {}): VoxelScene {
+  const { grid, corner, marks } = trimmed(body);
+  const palette = new Palette();
+  const slots = marks.map(({ surface }) => palette.slot(surface));
+  const shown = new VoxelGrid(grid.size, grid.cells.map((slot) => (slot ? slots[slot - 1] : 0)));
+  if (options.worn && set) wearEdges(shown, palette, set, corner[1] <= 0);
+  return { grid: shown, surfaces: palette.names, cubeMetres: body.cube, lamps: [], focus: corner.map((edge) => -edge) as Size3, free: true, uncut: options.uncut };
 }
 
 export type ReliefWall = 'wide' | 'strip' | 'blast';
@@ -66,7 +81,7 @@ function swell(x: number, y: number, z: number): number {
 }
 
 /** Outer edges take the surface theirs wears to, here and there, where a cube is open on two sides that meet. */
-export function wearEdges(grid: VoxelGrid, palette: Palette, set: SurfaceSetSpec): void {
+export function wearEdges(grid: VoxelGrid, palette: Palette, set: SurfaceSetSpec, onFloor?: boolean): void {
   const worn = palette.names.slice().map((name) => {
     const to = set.surfaces[name]?.worn;
     return to && set.surfaces[to] ? palette.slot(to) : 0;
@@ -74,8 +89,8 @@ export function wearEdges(grid: VoxelGrid, palette: Palette, set: SurfaceSetSpec
   if (!worn.some(Boolean)) return;
   const was = new VoxelGrid(grid.size, grid.cells.slice());
   const [width, height, depth] = grid.size;
-  // The box's own back and foot are where the preview ends, not edges.
-  const open = (x: number, y: number, z: number) => z >= 0 && y >= 0 && was.get(x, y, z) === 0;
+  // The box's own back and foot are where the preview ends, not edges; what stands free has only a floor.
+  const open = (x: number, y: number, z: number) => (onFloor === undefined ? z >= 0 && y >= 0 : y >= 0 || !onFloor) && was.get(x, y, z) === 0;
   for (let z = 0; z < depth; z += 1) {
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {

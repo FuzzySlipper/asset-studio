@@ -1,5 +1,6 @@
 /** About what colour surfaces are, for drawing pieces flat. */
 import type { SurfaceSetSpec } from './model.js';
+import type { PixelPicture } from './bake.js';
 import type { TextureSource } from './stage.js';
 
 type Rgb = readonly [number, number, number];
@@ -52,4 +53,32 @@ export class SurfaceColors {
       .catch(() => undefined);
     return null;
   }
+}
+
+/** The pixels of the pictures that surfaces of a set have, by texture; those that are not found are left out. */
+export async function picturesOf(set: SurfaceSetSpec | null, surfaces: Iterable<string>, pixels: (texture: string) => Promise<PixelPicture | null>): Promise<Record<string, PixelPicture>> {
+  const ids = [...new Set([...surfaces].map((name) => set?.surfaces[name]?.texture).filter((id): id is string => Boolean(id)))];
+  const found = await Promise.all(ids.map(async (id) => [id, await pixels(id)] as const));
+  return Object.fromEntries(found.filter((one): one is [string, PixelPicture] => one[1] !== null));
+}
+
+/** Reads pictures as pixels, each once. */
+export function pixelReader(textures: TextureSource): (texture: string) => Promise<PixelPicture | null> {
+  const kept = new Map<string, Promise<PixelPicture | null>>();
+  const read = async (id: string): Promise<PixelPicture | null> => {
+    const texture = await textures(id).catch(() => null);
+    const image = texture?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+    if (!image) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ink = canvas.getContext('2d', { willReadFrequently: true })!;
+    ink.drawImage(image, 0, 0);
+    texture!.dispose();
+    return ink.getImageData(0, 0, image.width, image.height);
+  };
+  return (id) => {
+    if (!kept.has(id)) kept.set(id, read(id));
+    return kept.get(id)!;
+  };
 }
