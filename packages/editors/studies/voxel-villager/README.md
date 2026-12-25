@@ -205,3 +205,32 @@ The standalone HTML opens on **Revised romantic**. All twenty builds use the Bal
 The shared relief bake compares the two sides of a thin boot wall using exposure to the surrounding scene. When both sides fit one cell and their normals oppose each other, an appreciably more exposed sample supplies the color, occlusion and normal together. Four texture samples inside each source triangle reduce isolated streaks. This keeps the same lattice and triangle count. The source GLBs, UVs and ordinary Parahuman export paths are unchanged.
 
 This is a study. The coat decorations and accessories assume these outfits and can intersect at the cuff, collar or waist in motion. The newspaper bag is rigid. The street is a small instanced 3D set. It receives projected character shadows, with no mutual shadowing between actors. It does not run Rusty Engine, simulate destruction or measure crowd performance. The costume additions and paint live in the viewer study and are separate from normal Parahuman exports.
+
+## Crunch in the editor and Rust
+
+In the Parahuman editor choose **Crunch** → **Bake pose**. The neutral portrait preview uses the current outfit, body and stance. Orbit, compare with **Show source**, or change the material sliders. **Save** retains adjustments in the optional `crunch` recipe property. **Save field** downloads the sampled pose and the settings. Rebuild after editing the underlying look. The normal GLB export stays independent.
+
+The reusable implementation lives in `@asset-studio/parahuman/relief`. The editor and the walking studies use the same GLSL for the envelope, ray walk, material response, face marks and depth. The preview renders one static pose with a fixed key light. The walking studies supply the animated rig, expression deltas, changing marks and shadow map.
+
+```ts
+import { createCrunchPreview, crunchSettings } from '@asset-studio/parahuman/relief';
+
+const preview = createCrunchPreview(human);
+const settings = crunchSettings('Balanced');
+settings.skin.facets = 12;
+preview.apply(settings);
+preview.render(renderer, camera);
+// Release the geometry, shader and textures when the look changes.
+preview.dispose();
+```
+
+To exercise the Rust port, install the rusty-parahuman CLI and run the following from the Asset Studio checkout with the same Playwright setup as the studies. For GNM, compile the runtime basis and its garments as described in the Parahuman proxy playbook before exporting the bundle.
+
+```sh
+parahuman export "$BUNDLE" "$RECIPE" /tmp/actor.glb --crunch
+node packages/editors/studies/voxel-villager/crunch-proof.mjs /tmp/actor.glb /tmp/actor.crunch.json /tmp/actor.png
+```
+
+This static WebGPU check loads the exported GLB and shader tables. It uses a frontal orthographic camera, simple separate eyes and mouth, and the fitted rest pose. It needs a WebGPU adapter. The Rust material covers the base crunch. The Redgate decorations and animated face ink stay in their separate treatments.
+
+`parahuman pack-crunch parahuman-crunch.json /tmp/tables.json` also packs a downloaded Studio field directly. Pair these tables with the same posed surface used to sample them. A retargeted T-pose needs its own bake.

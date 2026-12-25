@@ -1,3 +1,5 @@
+import { CrunchPanel } from './parahuman-crunch';
+import type { CrunchSettings } from '@asset-studio/parahuman/relief';
 import * as THREE from 'three';
 import { applyGarmentUvLayout } from './parahuman-garment-uv';
 import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texels';
@@ -136,6 +138,7 @@ export interface ParahumanConfigValue {
   garmentTints?: Partial<Record<GarmentTextureSlot, string>>;
   faceLayers?: Partial<FaceLayerSelection>;
   texels?: TexelSettings;
+  crunch?: CrunchSettings;
   params: Partial<HumanParams>;
 }
 
@@ -239,6 +242,7 @@ export function mountParahumanEditor(
     wardrobeTints: options.value?.wardrobeTints ? { ...options.value.wardrobeTints } : undefined,
     garmentTextures: options.value?.garmentTextures ? { ...options.value.garmentTextures } : undefined,
     garmentTints: options.value?.garmentTints ? { ...options.value.garmentTints } : undefined,
+    crunch: structuredClone(options.value?.crunch),
     texels: options.value?.texels && texelSettings(options.value.texels),
     faceLayers: options.value?.faceLayers ? { ...options.value.faceLayers } : undefined,
     params: {
@@ -947,6 +951,7 @@ export function mountParahumanEditor(
     return {
       ...state,
       gnmFit: identities.get(savedParams['frame.basis'] ?? ''),
+      crunch: structuredClone(state.crunch),
       texels: state.texels && texelSettings(state.texels),
       pose: validPose(state.pose) ?? 'portrait',
       wardrobe: Object.keys(cleanWardrobe).length ? cleanWardrobe : undefined,
@@ -957,7 +962,9 @@ export function mountParahumanEditor(
     };
   };
 
-  const notifyChange = () => {
+  const crunch = new CrunchPanel();
+  const notifyChange = (keepPreview = false) => {
+    if (!keepPreview) crunch.invalidate();
     showDrape();
     const val = snapshotValue();
     state.params = val.params;
@@ -2256,10 +2263,13 @@ export function mountParahumanEditor(
   }
 
   const texels = new TexelPanel(renderer, camera, downloadGlb);
-  const drawViewport = () => texels.render(() => renderer.render(scene, camera));
+  const drawViewport = () => {
+    if (!crunch.render(renderer, camera, scene.background)) texels.render(() => renderer.render(scene, camera));
+  };
 
   const renderInspector = () => {
     texels.close();
+    crunch.close();
     tabsEl.innerHTML = '';
     const extraTabs = [
       { id: 'closet', label: 'Closet' },
@@ -2267,6 +2277,7 @@ export function mountParahumanEditor(
       { id: 'cloth', label: 'Cloth Lab' },
       { id: 'portrait', label: 'Portrait' },
       { id: 'wardrobe', label: 'Wardrobe' },
+      { id: 'crunch', label: 'Crunch' },
       { id: 'texels', label: 'Texels' },
       { id: 'debug', label: 'Debug' },
     ];
@@ -2286,6 +2297,15 @@ export function mountParahumanEditor(
     }
 
     controlsEl.innerHTML = '';
+    if (activeGroup === 'crunch' && human) {
+      crunch.open(controlsEl, human, state.crunch, async () => {
+        await Promise.all([faceReady, waitForDrape()]);
+      }, (settings) => {
+        state.crunch = settings;
+        notifyChange(true);
+      });
+      return;
+    }
     if (activeGroup === 'texels' && human) {
       texels.open(controlsEl, human, state.texels, (settings) => {
         state.texels = settings;
@@ -3243,6 +3263,7 @@ export function mountParahumanEditor(
         state.preset = next.preset;
         presetEl.value = PRESETS.some((p) => p.id === next.preset) ? next.preset : (PRESETS[0]?.id ?? '');
       }
+      if (next.crunch || next.schema) state.crunch = structuredClone(next.crunch);
       if (next.texels || next.schema) state.texels = next.texels && texelSettings(next.texels);
       const nextSurface = validSurface(next.surfaceMode ?? next.surface);
       if (nextSurface) {
@@ -3414,6 +3435,7 @@ export function mountParahumanEditor(
       cancelAnimationFrame(rafId);
       ro.disconnect();
       texels.close();
+      crunch.close();
       clothLab.dispose();
       camListeners.clear();
       clearDebugOverlays();

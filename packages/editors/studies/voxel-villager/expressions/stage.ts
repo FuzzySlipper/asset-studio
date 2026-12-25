@@ -1,6 +1,16 @@
 import * as T from 'three';
 import { EXPRESSION_NAMES, type ExpressionWeights } from '@asset-studio/parahuman';
-import { unit, faceOrigin, faceSize, paintExpression, reliefMaps } from '@asset-studio/parahuman/relief';
+import {
+  unit,
+  envelopeGLSL,
+  traceSurfaceGLSL,
+  portraitGLSL,
+  crunchNormalGLSL,
+  depthGLSL,
+  faceSize,
+  paintExpression,
+  reliefMaps,
+} from '@asset-studio/parahuman/relief';
 import { lookupGLSL } from '../relief/maps';
 import { shadowGLSL } from '../relief/stage';
 import { lightGLSL } from '../light';
@@ -49,16 +59,7 @@ void main(){
  #endif
  vNormal=normal;
  vBend=objectNormal-normal;
- float head=smoothstep(eyes.y-.21,eyes.y-.14,position.y);
- float hand=smoothstep(.13*eyes.y,.16*eyes.y,abs(position.x))*smoothstep(.4,.5,position.y/eyes.y);
- stepSize=mix(4.,2.,max(head,hand));
- if(part==1.||part>3.)stepSize=mix(stepSize,1.,head);
- float body=1.-smoothstep(.45,.6,position.y/eyes.y);
- float outer=max(max(body,hand),head);
- if(part==2.||part==3.)outer=1.;
- if(part>3.)outer=0.;
- margin=stepSize*lift*outer;
- vRest=position+normal*margin*unit;
+${envelopeGLSL}
  vExpression=transformed-position;
  vWorld=(joint*vec4(vRest+vExpression,1.)).xyz;
  float liftFoot=position.x>0.?soleLift.x:soleLift.y;
@@ -113,100 +114,17 @@ void main(){
  }
  vec4 rgb=vec4(pigment,1.);
  #else
- vec3 source=normalize(vNormal);
- // Return the camera ray to the original lattice. Only the final
- // hit and the lighting normals move into world space.
- vec3 viewRay=isOrthographic?toEye:normalize(cameraPosition-vWorld);
- vec3 ray=normalize(transpose(vRotation)*viewRay);
- float facing=max(.18,dot(ray,source));
- float ahead=max(0.,max(2.*stepSize,3.)-margin)/max(.5,facing);
- float distance;vec3 wall;
- vec3 p=vRest/unit;
- int id=trace(p+ray*ahead,-ray,ahead+(margin+1.8*stepSize)/facing,distance,wall);
- vec3 hit=vWorld,local=vRest;
- if(id<0){
-   if(margin>.2 && dot(ray,source)<.44)discard;
-   id=closestSample(p-margin*source,source);
-   if(id<0)discard;
- }else{
-   local+=ray*(ahead-distance)*unit;
-   hit+=viewRay*(ahead-distance)*unit;
- }
- ivec2 uv=ivec2(2*(id&255),id>>8);
- vec4 rgb=texelFetch(palette,uv,0);
- vec4 info=texelFetch(palette,uv+ivec2(1,0),0);
- vec3 base=normalize(info.xyz*2.-1.);
- float part=floor(info.w*255.+.5);
- vec3 n=normalize(base+.55*vBend);
+${traceSurfaceGLSL}
  #ifdef PAINT_STUDY
    ivec2 index=ivec2(id&255,id>>8);
    vec3 raw=texelFetch(rawColor,index,0).rgb;
    vec3 pigment=texelFetch(styledCells,index,0).rgb;
    rgb.rgb=clamp(mix(raw,pigment,paintMix)+(rgb.rgb-raw)*tint,0.,1.);
  #endif
- if(dot(wall,wall)<.5)wall=n;
-
- // The volume follows the neutral surface. Read the little moving
- // features in the expressed head frame, before turning to the camera.
- vec3 f=(toFace*vec4(follow?local+vExpression:local,1.)).xyz;
- float ink=0.;
- if((part==1.||part==4.||part==5.) && f.z>-.8 && abs(f.x)<22.){
-    if(part==4.){
-      part=1.;
-      rgb.rgb=skin*vec3(.91,.83,.82);
-      n=normalize(mix(n,vec3(0.,0.,1.),.68));
-      rgb.a=max(rgb.a,.83);
-    }
-    // A ray can reach the dark mouth backing several cells behind
-    // the lip. Project the inner paint back to the curved lip plane.
-    float dy=abs(f.y+lips.x-1.);
-    if(follow && dy<8. && abs(f.x)<12.){
-      vec3 view=normalize(mat3(toFace)*ray);
-      float depth=lips.y-.5-.034*f.x*f.x;
-      float advance=clamp(depth-f.z,0.,5.)/max(view.z,.4);
-      f.xy+=view.xy*advance*smoothstep(.24,.7,view.z)*(1.-smoothstep(5.,8.,dy));
-    }
-    ivec2 texel=ivec2(floor(vec2(f.x,-f.y)+.5))+ivec2(${faceOrigin.join(',')});
-    if(all(greaterThanEqual(texel,ivec2(0)))&&all(lessThan(texel,ivec2(${faceSize})))){
-      vec4 mark=texelFetch(marks,texel,0);
-      ink=mark.a*smoothstep(0.,.3,strength);
-      if(mark.a==1.){
-        part=4.;
-        rgb.rgb=mark.rgb;
-        rgb.a=max(rgb.a,.86);
-        n=normalize(mix(n,vec3(0.,0.,1.),.78));
-      }else{
-        rgb.rgb=mix(rgb.rgb,mark.rgb,mark.a*strength);
-      }
-    }
- }
+${portraitGLSL}
 
  #endif
- wall=normalize(vRotation*wall);
- // Ease the jaw into the neck. The iris, eye glint and mouth interior
- // keep their original lighting even when the skin is heavily faceted.
- vec3 response=vec3(0.);
- float bands=steps;
- #ifndef FULL
- if(part==1.){
-   bands=skinSteps;
-   float faceMix=smoothstep(-lips.x-15.,-lips.x-6.,f.y);
-   response=mix(skinLight,faceLight,faceMix);
-   response*=1.-protection*ink;
- }else if(part==0.||part==2.||part==3.){
-   response=part==0.?clothLight:(part==2.?hairLight:leatherLight);
-   #ifndef PAINT_STUDY
-   if(tint<1.)rgb.rgb=mix(texelFetch(rawColor,ivec2(id&255,id>>8),0).rgb,rgb.rgb,tint);
-   #endif
- }
- // Snap the source direction before morphs and skinning. Neighboring
- // cells can share a plane without bands crawling as the head moves.
- if(response.z>0.){
-   vec3 plane=normalize(floor(base*2.+.5));
-   n=normalize(n+(plane-base)*response.z);
- }
- #endif
- n=normalize(vRotation*n);
+${crunchNormalGLSL}
  #ifdef PAINT_STUDY
  #ifdef FULL
  if(art==1.&&part<4.){bands=3.;response.y=.96*paintMix;}
@@ -230,8 +148,7 @@ void main(){
    }
  }
  #endif
- vec4 clip=projectionMatrix*viewMatrix*vec4(margin<=.2?vWorld:hit,1.);
- gl_FragDepth=.5+.5*clip.z/clip.w+.00012*(1.-dot(normalize(vNormal),base));
+${depthGLSL}
 }`;
 
 function geometry(data: Character['mesh']) {

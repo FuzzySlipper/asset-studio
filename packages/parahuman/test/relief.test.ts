@@ -6,6 +6,8 @@ import { reducePart, reductionReady } from '../src/kernel/reduction';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 import {
   bakeRelief,
+  crunchSettings,
+  envelopeNormals,
   faceOrigin,
   faceSize,
   paintExpression,
@@ -20,6 +22,33 @@ import {
 
 beforeAll(async () => {
   await initMpfbPacksFromDir();
+});
+
+it('keeps the Balanced response per material independent of editor adjustments', () => {
+  const adjusted = crunchSettings();
+  adjusted.face.planes = 0;
+  expect(crunchSettings()).toMatchObject({
+    lift: 0.82,
+    skinSteps: 5,
+    outfitSteps: 5,
+    protection: 75,
+    tint: 78,
+    face: { facets: 7, planes: 48, banding: 48 },
+    skin: { facets: 14, planes: 58, banding: 60 },
+    leather: { facets: 24, planes: 0, banding: 68 },
+  });
+});
+
+it('expands coincident UV seam vertices together without changing the form normals', () => {
+  const g = new PlaneGeometry().toNonIndexed();
+  const p = g.attributes.position;
+  const duplicate = [3, 4, 5].find((i) => p.getX(i) === p.getX(1) && p.getY(i) === p.getY(1))!;
+  g.attributes.normal.setXYZ(duplicate, 0, 1, 0);
+  const normals = envelopeNormals(g);
+  expect(normals[1]).toEqual(normals[duplicate]);
+  expect(normals[1].z).toBeCloseTo(Math.SQRT1_2);
+  expect(g.attributes.normal.getZ(duplicate)).toBe(0);
+  g.dispose();
 });
 
 it('preserves the selected source vertices and their morph offsets through a faceted cut', async () => {
