@@ -123,3 +123,31 @@ Bake a dressed, visible human in a standing pose with a relaxed jaw. The sampler
 **Save bake** downloads a gzip-compressed JSON array of `{name, field}` entries for the selected look or the lineup. Each field contains the neutral surface rows and the measurements for regenerating expression marks. The HTML separately embeds the reduced mesh and sparse morph offsets. [The bake adapter](expressions/bake.ts) and [WebGL renderer](expressions/stage.ts) show how to connect them. The original control retains its fitted hem and petrol-blue tunic. Neither new recipe uses those adjustments.
 
 The walk runs in place over a moving test floor. The foot correction assumes this clip's heel-strike timing. Skirts use the earlier two-panel approximation and hair follows the head without collision simulation. Small paint changes at the lips and eyes can step visibly in close or oblique views. The mouth interior, glints and teeth are stylized marks. The data download excludes the rig, mesh and animation clips. The ordinary GLB export and Rusty Engine are unchanged.
+
+## Lighting calibration
+
+Use the same dependencies, recipes and walk as the portrait viewer. From the repository root, build a viewer that opens paused on the lighting comparison.
+
+```sh
+node packages/editors/studies/voxel-villager/build.mjs --calibrate /tmp/lighting.html
+```
+
+This accepts the same optional recipe paths as `--faces`. Both builds include the **Lighting** tab. The regular walking viewer still opens on the original lighting. The calibration build opens on the innkeeper at 2.85 seconds, with lighting from the side.
+
+1. Choose **Three approaches** and **Waist** to compare softening the outfit, adjusting both sides, and increasing skin contrast. Use **Increase skin** or **Soften outfit** to keep one side fixed.
+2. Switch to **Portrait** and **Isolate effects** to see each lighting control by itself. **Voxel faces only** shows how high facet weights can create thin stripes on a cheek. **Face only** holds the body, hair and outfit settings fixed.
+3. Select **Face**, **Body skin**, **Cloth**, **Hair** or **Leather**. Each column has its own preset, editable sliders and reset button. An asterisk indicates an edit. **Extras** changes the number of skin and outfit steps, protection of painted facial marks and the strength of the extra clothing, hair and leather tint.
+4. Play the loop or sweep the sun. Each column uses the same camera, pose, shadow, live paint and time. Click a heading to isolate it and click again to return. Use **Lineup** to try one column on every actor, or **Stride + face** to compare at two distances.
+5. **Save settings** exports all three columns in the active comparison as JSON. **Load settings** restores them into a separate group. Switching groups keeps edits for the current session. **Save bake** still exports the underlying character data separately.
+
+The controls are independent percentages. **Facets** blends the sampled form normal toward the side of the voxel hit by the ray. **Planes** rounds the original normal components to the nearest half unit, normalizes that direction and blends the change into the surface before the rig rotates it. Neighboring cells can then read as a single patch of light as the character turns. **Bands** mixes in a stepped diffuse ramp with soft transitions. Fewer steps give wider bands. The shader blends the face and body settings across the jaw. The iris, catchlight and mouth interior keep their original response.
+
+The [Balanced preset](expressions/lighting.ts) uses five light steps for both groups, 75% protection on the facial marks and 78% outfit tint. It keeps the adaptive cell sizes, pigment detail and silhouettes from the original bake.
+
+| Region | Facets | Planes | Bands |
+| --- | ---: | ---: | ---: |
+| Face | 7% | 48% | 48% |
+| Body skin | 14% | 58% | 60% |
+| Cloth | 10% | 0% | 65% |
+| Hair | 19% | 0% | 65% |
+| Leather | 24% | 0% | 68% |

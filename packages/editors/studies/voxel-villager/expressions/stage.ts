@@ -10,6 +10,7 @@ import { actionAt, forward, type Look } from './glance';
 import { strideRig } from './stride';
 import { walkway } from './walkway';
 import { originalPaint } from './original';
+import { presets, regions, type Lighting } from './lighting';
 
 const vertexShader = `
 #include <morphtarget_pars_vertex>
@@ -62,6 +63,9 @@ uniform vec3 toEye,skin;
 uniform float strength;
 uniform bool follow;
 uniform vec2 lips;
+uniform vec3 faceLight,skinLight,clothLight,hairLight,leatherLight;
+uniform float protection,tint,skinSteps;
+uniform sampler2D rawColor;
 void main(){
  vec3 source=normalize(vNormal);
  // Return the camera ray to the original lattice. Only the final
@@ -92,6 +96,7 @@ void main(){
  // The volume follows the neutral surface. Read the little moving
  // features in the expressed head frame, before turning to the camera.
  vec3 f=(toFace*vec4(follow?local+vExpression:local,1.)).xyz;
+ float ink=0.;
  if((part==1.||part==4.||part==5.) && f.z>-.8 && abs(f.x)<22.){
     if(part==4.){
       part=1.;
@@ -111,6 +116,7 @@ void main(){
     ivec2 texel=ivec2(floor(vec2(f.x,-f.y)+.5))+ivec2(${faceOrigin.join(',')});
     if(all(greaterThanEqual(texel,ivec2(0)))&&all(lessThan(texel,ivec2(${faceSize})))){
       vec4 mark=texelFetch(marks,texel,0);
+      ink=mark.a*smoothstep(0.,.3,strength);
       if(mark.a==1.){
         part=4.;
         rgb.rgb=mark.rgb;
@@ -121,9 +127,27 @@ void main(){
       }
     }
  }
- n=normalize(vRotation*n);
+
  wall=normalize(vRotation*wall);
- gl_FragColor=litSurface(vec4(rgb.rgb,part),vec4(n,rgb.a),visibility(hit,.0042),wall,hit);
+ // Ease the jaw into the neck. The iris, eye glint and mouth interior
+ // keep their original lighting even when the skin is heavily faceted.
+ vec3 response=vec3(0.);
+ if(part==1.){
+   float faceMix=smoothstep(-lips.x-15.,-lips.x-6.,f.y);
+   response=mix(skinLight,faceLight,faceMix);
+   response*=1.-protection*ink;
+ }else if(part==0.||part==2.||part==3.){
+   response=part==0.?clothLight:(part==2.?hairLight:leatherLight);
+   if(tint<1.)rgb.rgb=mix(texelFetch(rawColor,ivec2(id&255,id>>8),0).rgb,rgb.rgb,tint);
+ }
+ // Snap the source direction before morphs and skinning. Neighboring
+ // cells can share a plane without bands crawling as the head moves.
+ if(response.z>0.){
+   vec3 plane=normalize(floor(base*2.+.5));
+   n=normalize(n+(plane-base)*response.z);
+ }
+ n=normalize(vRotation*n);
+ gl_FragColor=lightResponse(vec4(rgb.rgb,part),vec4(n,rgb.a),visibility(hit,.0042),wall,hit,response.xy,part==1.?skinSteps:steps,true);
  vec4 clip=projectionMatrix*viewMatrix*vec4(margin<=.2?vWorld:hit,1.);
  gl_FragDepth=.5+.5*clip.z/clip.w+.00012*(1.-dot(source,base));
 }`;
@@ -171,6 +195,12 @@ function actor(model: Character) {
   const { face } = model.field;
   const maps = reliefMaps(model.field);
   const g = geometry(model.mesh);
+  // Keep the unaccented pigment for a continuous comparison with the
+  // highlights and shadows in the baked palette.
+  const raw = new Uint8ClampedArray(maps.palette.image.height * 256 * 4);
+  model.field.rows.forEach((row, i) => raw.set(row.slice(5, 8), i * 4));
+  const rawColor = new T.DataTexture(new Uint8Array(raw.buffer), 256, maps.palette.image.height);
+  rawColor.needsUpdate = true;
   const marks = new T.DataTexture(paintExpression(face), faceSize, faceSize);
   marks.needsUpdate = true;
   const shadow = new T.WebGLRenderTarget(512, 512, { depthTexture: new T.DepthTexture(512, 512) });
@@ -200,10 +230,15 @@ function actor(model: Character) {
     follow: { value: true },
     strength: { value: 0.8 },
     lift: { value: 0.82 },
-    mode: { value: 1 },
-    clothEdge: { value: 0.12 },
-    hairEdge: { value: 0.27 },
-    leatherEdge: { value: 0.35 },
+    rawColor: { value: rawColor },
+    faceLight: { value: new T.Vector3() },
+    skinLight: { value: new T.Vector3() },
+    clothLight: { value: new T.Vector3() },
+    hairLight: { value: new T.Vector3() },
+    leatherLight: { value: new T.Vector3() },
+    skinSteps: { value: 5 },
+    protection: { value: 0 },
+    tint: { value: 1 },
     steps: { value: 5 },
     sun: { value: new T.Vector3() },
     toEye: { value: new T.Vector3() },
@@ -225,6 +260,17 @@ function actor(model: Character) {
   const full = box.getCenter(new T.Vector3());
   full.x = 0;
   const height = box.max.y - box.min.y;
+  function lighting(look: Lighting) {
+    for (const region of regions) {
+      const { facets, banding, planes } = look[region];
+      uniforms[`${region}Light`].value.set(facets / 100, banding / 100, planes / 100);
+    }
+    uniforms.skinSteps.value = look.skinSteps;
+    uniforms.steps.value = look.outfitSteps;
+    uniforms.protection.value = look.protection / 100;
+    uniforms.tint.value = look.tint / 100;
+    color.uniformsNeedUpdate = true;
+  }
   let old = '';
   function expression(values: ExpressionWeights, paint: number, look: Look) {
     const weights = EXPRESSION_NAMES.map((k) => values[k] ?? 0);
@@ -240,6 +286,7 @@ function actor(model: Character) {
     }
   }
   return {
+    lighting,
     sample,
     floor,
     model,
@@ -262,6 +309,7 @@ export function stage(root: HTMLElement, models: Character[]) {
   root.append(renderer.domElement);
   const actors = models.map(actor);
   const state = {
+    lighting: [presets.Original],
     ids: models.map((_, i) => i),
     angle: -12,
     light: 42,
@@ -294,6 +342,7 @@ export function stage(root: HTMLElement, models: Character[]) {
     renderer.clear();
     state.ids.forEach((id, i) => {
       const a = actors[id];
+      a.lighting(state.lighting[i] ?? state.lighting[0]);
       const u = a.uniforms;
       const cameraView = state.pair ? (i === 0 ? 3 : 0) : state.frame;
       const action = actionAt(state.time, state.unison ? 0 : id);

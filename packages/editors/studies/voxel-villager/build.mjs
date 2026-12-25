@@ -8,9 +8,10 @@ import { createRequire } from 'node:module';
 const src = import.meta.dirname;
 const data = path.resolve(src, '../../../parahuman-data');
 const args = process.argv.slice(2);
-const faces = args.includes('--faces');
+const calibrate = args.includes('--calibrate');
+const faces = calibrate || args.includes('--faces');
 const prefix = faces ? 'expressions/' : args.includes('--relief') ? 'relief/' : '';
-const [destination, ...inputs] = args.filter((arg) => !['--faces', '--relief'].includes(arg));
+const [destination, ...inputs] = args.filter((arg) => !['--faces', '--relief', '--calibrate'].includes(arg));
 const backdrop = faces ? undefined : inputs[0];
 async function bundle(entry, name) {
   const result = await build({
@@ -78,7 +79,8 @@ const html = (await readFile(path.join(src, prefix + 'viewer.html'), 'utf8')).re
 );
 const viewer = await bundle(prefix + 'viewer.ts', 'study');
 const packed = gzipSync(models).toString('base64');
-const script = viewer + '\nstudy.show(' + JSON.stringify(packed) + ',' + JSON.stringify(image) + ');';
+const script =
+  viewer + '\nstudy.show(' + JSON.stringify(packed) + ',' + JSON.stringify(image) + ',' + calibrate + ');';
 await writeFile(
   destination,
   html.replace('/* viewer */', () => script),

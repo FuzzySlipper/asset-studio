@@ -41,6 +41,26 @@ footer{margin-top:12px;align-items:center}
 [hidden]{display:none!important}
 #more{color:var(--sun);font-size:14px}
 #download{border:0;text-decoration:underline;font-size:13px;padding:5px}
+#light-tools,#light-tools>div,#light-tools label{display:flex;align-items:center;gap:8px}
+#light-tools{justify-content:space-between;flex-wrap:wrap;margin:0 0 10px}
+#light-tools label{color:var(--muted);flex:none}
+#light-tools>div button,#light-tools select{font-size:13px;padding:7px 10px}
+#region button[aria-pressed=true]{background:#7bb4ac;color:#122523}
+#panels{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));background:#172125;border-top:1px solid var(--edge)}
+#panels .controls{padding:10px clamp(12px,1.5vw,28px);min-width:0}
+.controls+.controls{border-left:1px solid var(--edge)}
+.controls>div,.controls label{display:flex;align-items:center;gap:10px}
+.controls select{flex:1;min-width:0;padding:5px 8px}
+.controls button{padding:5px 10px;font-size:13px}
+.controls button:disabled{color:#97a7aa;opacity:.65;cursor:default}
+.controls label{font-size:13px;color:#d4dfe0;margin-top:6px;min-height:20px;display:grid;grid-template-columns:95px auto 44px}
+.controls input{width:100%;margin:0;min-width:0}
+.controls output{font-variant-numeric:tabular-nums;text-align:right}
+#light-tip{margin:8px 0 1px;font-size:13px;color:#b3c4c5}
+#apply-look{max-width:180px}
+#study.calibrating #stage{height:clamp(320px,min(44vw,100svh - 475px),900px)}
+#study.calibrating #stage.full{height:clamp(390px,min(55vw,100svh - 460px),1050px)}
+@media(max-width:1150px){#light-tools #region{order:3;flex:1 0 100%}#region button{flex:1}}
 @media(max-width:880px){
   #legend button{font-size:13px}
   #legend span{font-size:10px}
@@ -54,6 +74,26 @@ footer{margin-top:12px;align-items:center}
   #phase{min-width:60px}
   #stage.pair{height:60vw}
   #adjust{width:100%}#adjust button{flex:1}
+  #study.calibrating #stage[data-many=true]{height:39vw}
+  #study.calibrating #stage.full[data-many=true]{height:62vw}
+  #study.calibrating #stage[data-many=false]{height:43svh}
+  #panels .controls{padding:7px}
+  .controls label,.controls>div{gap:2px;min-width:0;font-size:11px}
+  .controls label{grid-template-columns:1fr auto}
+  .controls input{grid-area:2/1/3/-1;height:18px}
+  .controls>div{flex-wrap:wrap}
+  .controls select{font-size:12px;padding:4px;max-width:100%;flex-basis:100%}
+  .controls button{flex:1;border:none;padding:3px 0;font-size:11px}
+  #light-tools label,#light-tools>div{flex:1 1 auto;justify-content:center}
+  #light-tools label{min-width:max-content}
+  #light-tools>div{flex-wrap:wrap}
+  #load-status:empty{display:none}
+  #light-tools #region{display:grid;grid-template-columns:repeat(3,1fr)}
+  #apply-look{flex-grow:1}
+  #light-tools label select{flex:none}
+  #light-tools>div button{flex:1;white-space:nowrap}
+  #study.calibrating #legend button{font-size:12px;padding:7px 3px}
+  #study.calibrating #legend span{display:none}
   #poses{min-width:100%;order:-1;display:grid;grid-template-columns:repeat(4,1fr)}
   #poses button{font-size:11px;padding:2px}
   .bar{gap:6px}
@@ -68,15 +108,23 @@ footer{margin-top:12px;align-items:center}
 <main>
 <header>
  <div><small>Parahuman &nbsp; / &nbsp; Live paint</small><h1>Walking portraits</h1></div>
- <nav id="mode" aria-label="Comparison"><button>Lineup</button><button>Stride + face</button><button>Paint transfer</button></nav>
+ <nav id="mode" aria-label="Comparison"><button>Lineup</button><button>Stride + face</button><button>Paint transfer</button><button>Lighting</button></nav>
  <select id="face" aria-label="Character"></select>
  <select id="style" aria-label="Paint treatment"><option>Innkeeper stamp</option><option>Fitted at rest</option><option selected>Live paint</option></select>
+ <select id="apply-look" aria-label="Use lighting" hidden><option value="-1">Original lighting</option><option value="0">A</option><option value="1">B</option><option value="2">C</option></select>
  <nav id="view" aria-label="Camera"><button>Portrait</button><button>Close</button><button>Waist</button><button>Full body</button></nav>
 </header>
+<div id="light-tools" hidden>
+ <label>Compare <select id="comparison"></select></label>
+ <nav id="region" aria-label="Surface"></nav>
+ <div><button id="save-settings">Save settings</button><button id="load-settings">Load settings</button><input type="file" accept=".json" id="settings-file" hidden><span id="load-status" role="status"></span></div>
+</div>
 <div id="study">
  <div id="legend" aria-label="Columns"></div>
  <div id="stage" tabindex="0" aria-label="Drag or use the arrow keys to orbit"><span id="loading">Preparing portraits…</span></div>
+ <div id="panels" hidden></div>
 </div>
+<p id="light-tip" hidden></p>
 <div class="bar time">
  <button id="play">Play</button>
  <input type="range" min="0" step="0.001" id="phase" aria-label="Performance time">
@@ -89,11 +137,11 @@ footer{margin-top:12px;align-items:center}
 </div>
 <div class="bar poses">
  <nav id="poses" aria-label="Hold expression"></nav>
- <div id="adjust"><button id="reset">Reset</button><button id="more" aria-controls="mix" aria-expanded="false">Pose controls</button></div>
+ <div id="adjust"><button id="reset">Reset motion</button><button id="more" aria-controls="mix" aria-expanded="false">Pose controls</button></div>
 </div>
 <section id="mix" hidden aria-label="Pose controls"></section>
 <section aria-label="Light and paint">
- <label>Accents<output></output><input id="strength" type="range" min="0" max="1" step=".01"></label>
+ <label>Face paint<output></output><input id="strength" type="range" min="0" max="1" step=".01"></label>
  <label>Camera<output></output><input id="angle" type="range" min="-180" max="180" step="1"></label>
  <label>Sun angle<output></output><input id="light" type="range" min="-180" max="180"></label>
  <label>Sun height<output></output><input id="elevation" type="range" min="3" max="88"></label>

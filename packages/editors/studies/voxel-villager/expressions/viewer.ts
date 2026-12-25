@@ -3,6 +3,7 @@ import { stage } from './stage';
 import { actionAt, forward } from './glance';
 import { duration, poses } from './performance';
 import type { Character } from './bake';
+import { calibration } from './calibration';
 
 const el = (id: string) => document.getElementById(id)!;
 const input = (id: string) => el(id) as HTMLInputElement;
@@ -18,7 +19,7 @@ function buttons(id: string, change: (idx: number) => void) {
     .forEach((b, i) => (b.onclick = () => change(i)));
 }
 
-export async function show(payload: string) {
+export async function show(payload: string, _backdrop = '', calibrating = false) {
   const bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0));
   const models: Character[] = await new Response(
     new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
@@ -34,11 +35,29 @@ export async function show(payload: string) {
   const speed = el('speed') as HTMLSelectElement;
   let active = 0,
     solo = all.length === 1,
-    playing = !matchMedia('(prefers-reduced-motion: reduce)').matches,
+    playing = !calibrating && !matchMedia('(prefers-reduced-motion: reduce)').matches,
     turn = false,
     sweep = false,
     last = 0,
     request = 0;
+  let focus = -1;
+  const lightingIndices = () => (focus < 0 ? [0, 1, 2] : [focus]);
+  const lab = calibration(columns, () => {
+    const headings = el('legend').querySelectorAll('button');
+    lightingIndices().forEach((id, i) => lightingHeading(headings[i], id));
+    draw();
+  });
+  function lightingHeading(b: HTMLButtonElement, id: number) {
+    const sub = document.createElement('span');
+    sub.textContent = lab.subtitle(id);
+    b.replaceChildren(lab.title(id), sub);
+    b.title = focus < 0 ? 'Isolate this lighting' : 'Compare all three';
+    b.onclick = () => {
+      focus = focus < 0 ? id : -1;
+      lab.select(id);
+      columns();
+    };
+  }
   const phase = input('phase');
   phase.max = String(duration);
   const names = Object.keys(poses);
@@ -124,18 +143,26 @@ export async function show(payload: string) {
   }
   function columns() {
     const { compare, pair } = state;
-    const ids = (state.ids = compare
-      ? [active, active, active]
-      : pair
-        ? [active, active]
-        : solo
-          ? [active]
-          : all);
-    face.options[0].hidden = compare || pair;
-    face.value = String(compare || pair || solo ? active : -1);
-    style.hidden = compare;
-    group('mode', compare ? 2 : pair ? 1 : 0);
+    const indices = lightingIndices();
+    const single = compare || pair || calibrating || solo;
+    const ids = calibrating
+      ? indices.map(() => active)
+      : compare
+        ? [active, active, active]
+        : pair
+          ? [active, active]
+          : solo
+            ? [active]
+            : all;
+    state.ids = ids;
+    state.lighting = lab.layout(calibrating, indices);
+    state.paint = calibrating ? 2 : style.selectedIndex;
+    face.options[0].hidden = compare || pair || calibrating;
+    face.value = String(single ? active : -1);
+    style.hidden = compare || calibrating;
+    group('mode', calibrating ? 3 : compare ? 2 : pair ? 1 : 0);
     el('view').hidden = pair;
+    el('study').classList.toggle('calibrating', calibrating);
     root.classList.toggle('pair', pair);
     group('view', state.frame);
     root.classList.toggle('full', !pair && state.frame === 3);
@@ -147,6 +174,11 @@ export async function show(payload: string) {
       const m = models[id],
         b = document.createElement('button'),
         sub = document.createElement('span');
+      header.append(b);
+      if (calibrating) {
+        lightingHeading(b, indices[i]);
+        return;
+      }
       b.textContent = compare
         ? style.options[i].text
         : pair
@@ -156,7 +188,6 @@ export async function show(payload: string) {
         ? ['Scaled from the eyes', 'Neutral marks on moving skin', 'Updated with each expression'][i]
         : m.basis.toUpperCase() + ' · ' + (m.mesh.indices.length / 3).toLocaleString('en-US') + ' triangles';
       b.append(sub);
-      header.append(b);
       b.title = pair
         ? 'Isolate this camera'
         : compare
@@ -180,13 +211,14 @@ export async function show(payload: string) {
         columns();
       };
     });
-    el('download').textContent =
-      solo || pair || compare ? 'Save ' + models[active].name + ' bake' : 'Save all bakes';
-    el('note').textContent = compare
-      ? 'Same expression and light in each column. Select a heading to isolate its paint.'
-      : pair
-        ? 'Both cameras show the same moment. Select a heading to isolate that view.'
-        : 'Select a name to isolate a character. Choose an expression to hold it through the walk.';
+    el('download').textContent = single ? 'Save ' + models[active].name + ' bake' : 'Save all bakes';
+    el('note').textContent = calibrating
+      ? 'Select a heading to isolate its lighting. Switch to Lineup to try it on everyone.'
+      : compare
+        ? 'Same expression and light in each column. Select a heading to isolate its paint.'
+        : pair
+          ? 'Both cameras show the same moment. Select a heading to isolate that view.'
+          : 'Select a name to isolate a character. Choose an expression to hold it through the walk.';
     controls();
     draw();
   }
@@ -230,6 +262,9 @@ export async function show(payload: string) {
   }
   buttons('poses', (i) => manual(poses[names[i]], names[i]));
   buttons('mode', (i) => {
+    if (i === 3 && !calibrating && (el('apply-look') as HTMLSelectElement).value === '-1')
+      lab.select(focus < 0 ? 1 : focus);
+    calibrating = i === 3;
     state.compare = i === 2;
     state.pair = i === 1;
     columns();
@@ -341,7 +376,7 @@ export async function show(payload: string) {
     }
   };
   el('download').onclick = async () => {
-    const ids = solo || state.pair || state.compare ? [active] : all;
+    const ids = solo || state.pair || state.compare || calibrating ? [active] : all;
     const records = ids.map((i) => ({ name: models[i].name, field: models[i].field }));
     const data = new Blob([JSON.stringify(records)]).stream().pipeThrough(new CompressionStream('gzip'));
     const link = document.createElement('a');
@@ -351,7 +386,14 @@ export async function show(payload: string) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   new ResizeObserver(draw).observe(root);
-  at(0);
+  if (calibrating) {
+    lab.select(1);
+    state.frame = 0;
+    state.angle = -23;
+    state.light = 55;
+    state.elevation = 29;
+  }
+  at(calibrating ? 2.85 : 0);
   group('poses', -1);
   columns();
   schedule();
