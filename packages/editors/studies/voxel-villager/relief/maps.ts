@@ -35,6 +35,21 @@ uniform vec3 gridOffset;
 uniform highp usampler2D samples;
 uniform highp sampler2D palette;
 
+// At a seam in the standing pose a ray can hit a different piece
+// first. Keep searching when the two parts can move independently.
+#ifdef SEPARATE_SURFACES
+flat varying int owner;
+int matchOwner(int id){
+  if(id<0)return -1;
+  int part=int(texelFetch(palette,ivec2(2*(id&255)+1,id>>8),0).a*255.+.5);
+  // Hair moves with the head. Keep skin and fabric together to cover
+  // the shared edge of a sleeve or collar and the gaps around cuffs.
+  return (part==2)==(owner==2)?id:-1;
+}
+#else
+int matchOwner(int id){return id;}
+#endif
+
 uvec2 pageAt(ivec3 c) {
   ivec3 p=(c>>2)+ivec3(gridOffset);
   if(any(lessThan(p,ivec3(0)))||any(greaterThanEqual(p,textureSize(pages,0))))return uvec2(0u);
@@ -44,7 +59,7 @@ int sampleAt(ivec3 c) {
   int page=int(pageAt(c).r)-1;
   if(page<0) return -1;
   int address=page*64 + (c.x&3)+4*(c.y&3)+16*(c.z&3);
-  return int(texelFetch(samples,ivec2(address&1023,address>>10),0).r)-1;
+  return matchOwner(int(texelFetch(samples,ivec2(address&1023,address>>10),0).r)-1);
 }
 int closestSample(vec3 p,vec3 n){
   int id=sampleAt(ivec3(floor(p)));
@@ -56,7 +71,7 @@ int closestSample(vec3 p,vec3 n){
     id=sampleAt(ivec3(floor(p+n*d)));
     if(id>=0) return id;
   }
-  return int(pageAt(ivec3(floor(p))).g)-1;
+  return matchOwner(int(pageAt(ivec3(floor(p))).g)-1);
 }
 
 // Walk the grid in the portrait pose, where every painted mark is fixed.

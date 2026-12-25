@@ -1,6 +1,7 @@
 import { EXPRESSION_NAMES, type ExpressionWeights } from '@asset-studio/parahuman';
 import { stage } from './stage';
-import { duration, performanceAt, poses } from './performance';
+import { actionAt, forward } from './glance';
+import { duration, poses } from './performance';
 import type { Character } from './bake';
 
 const el = (id: string) => document.getElementById(id)!;
@@ -30,12 +31,12 @@ export async function show(payload: string) {
   const all = models.map((_, i) => i);
   face.add(new Option('All characters', '-1'));
   models.forEach((m, i) => face.add(new Option(m.name, String(i))));
+  const speed = el('speed') as HTMLSelectElement;
   let active = 0,
     solo = all.length === 1,
-    playing = false,
+    playing = !matchMedia('(prefers-reduced-motion: reduce)').matches,
     turn = false,
     sweep = false,
-    now = 0,
     last = 0,
     request = 0;
   const phase = input('phase');
@@ -45,6 +46,32 @@ export async function show(payload: string) {
     const b = document.createElement('button');
     b.textContent = name;
     el('poses').append(b);
+  }
+  const aim = [
+    ['yaw', 'Head turn', 48],
+    ['pitch', 'Nod', 17],
+    ['yawDeg', 'Eye direction', 26],
+    ['pitchDeg', 'Eye height', 16],
+  ] as const;
+  const current = () => actionAt(state.time, state.unison ? 0 : state.ids[0]);
+  for (const [key, title, limit] of aim) {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.id = key;
+    slider.min = String(-limit);
+    slider.max = String(limit);
+    slider.step = '1';
+    slider.oninput = () => {
+      if (state.glancing) state.look = { ...current().look };
+      state.look[key] = slider.valueAsNumber;
+      state.glancing = false;
+      controls();
+      draw();
+    };
+    label.append(document.createElement('output'), slider);
+    el('mix').append(label);
   }
   const labels = [
     'Left blink',
@@ -65,33 +92,53 @@ export async function show(payload: string) {
     slider.max = '1';
     slider.step = '.01';
     slider.id = key;
-    slider.oninput = () => manual({ ...state.weights, [key]: slider.valueAsNumber });
+    slider.oninput = () =>
+      manual({ ...(state.acting ? current().expression : state.weights), [key]: slider.valueAsNumber });
     label.append(document.createElement('output'), slider);
     el('mix').append(label);
   });
   const sliders = ['angle', 'light', 'elevation', 'strength'] as const;
+  const layers = ['walking', 'glancing', 'acting', 'unison'] as const;
   function controls() {
+    for (const key of layers) el(key).setAttribute('aria-pressed', String(state[key]));
     for (const key of sliders) {
       const s = input(key);
       s.value = String(state[key]);
       s.previousElementSibling!.textContent =
         key === 'strength' ? percent(state[key]) : Math.round(state[key]) + '°';
     }
+    if (el('mix').hidden) return;
+    const action = current();
+    const look = state.glancing ? action.look : state.look;
+    const weights = state.acting ? action.expression : state.weights;
+    for (const [key] of aim) {
+      const s = input(key);
+      s.value = String(look[key]);
+      s.previousElementSibling!.textContent = Math.round(look[key]) + '°';
+    }
     for (const k of EXPRESSION_NAMES) {
       const s = input(k);
-      s.value = String(state.weights[k] ?? 0);
-      s.previousElementSibling!.textContent = percent(state.weights[k] ?? 0);
+      s.value = String(weights[k] ?? 0);
+      s.previousElementSibling!.textContent = percent(weights[k] ?? 0);
     }
   }
   function columns() {
-    const compare = state.compare;
-    const ids = (state.ids = compare ? [active, active, active] : solo ? [active] : all);
-    face.options[0].hidden = compare;
-    face.value = String(compare || solo ? active : -1);
+    const { compare, pair } = state;
+    const ids = (state.ids = compare
+      ? [active, active, active]
+      : pair
+        ? [active, active]
+        : solo
+          ? [active]
+          : all);
+    face.options[0].hidden = compare || pair;
+    face.value = String(compare || pair || solo ? active : -1);
     style.hidden = compare;
-    group('mode', +compare);
+    group('mode', compare ? 2 : pair ? 1 : 0);
+    el('view').hidden = pair;
+    root.classList.toggle('pair', pair);
     group('view', state.frame);
-    root.classList.toggle('full', state.frame === 3);
+    root.classList.toggle('full', !pair && state.frame === 3);
     root.dataset.many = String(ids.length === 3);
     el('study').style.setProperty('--cols', String(ids.length));
     const header = el('legend');
@@ -100,15 +147,29 @@ export async function show(payload: string) {
       const m = models[id],
         b = document.createElement('button'),
         sub = document.createElement('span');
-      b.textContent = compare ? style.options[i].text : m.name;
+      b.textContent = compare
+        ? style.options[i].text
+        : pair
+          ? m.name + (i ? ' · Face' : ' · Stride')
+          : m.name;
       sub.textContent = compare
         ? ['Scaled from the eyes', 'Neutral marks on moving skin', 'Updated with each expression'][i]
         : m.basis.toUpperCase() + ' · ' + (m.mesh.indices.length / 3).toLocaleString('en-US') + ' triangles';
       b.append(sub);
       header.append(b);
-      b.title = compare ? 'Isolate this treatment' : solo ? 'Show all characters' : 'Isolate ' + m.name;
+      b.title = pair
+        ? 'Isolate this camera'
+        : compare
+          ? 'Isolate this treatment'
+          : solo
+            ? 'Show all characters'
+            : 'Isolate ' + m.name;
       b.onclick = () => {
-        if (compare) {
+        if (pair) {
+          state.frame = i ? 0 : 3;
+          state.pair = false;
+          solo = true;
+        } else if (compare) {
           state.paint = style.selectedIndex = i;
           state.compare = false;
           solo = true;
@@ -119,15 +180,18 @@ export async function show(payload: string) {
         columns();
       };
     });
-    el('download').textContent = solo || compare ? 'Save ' + models[active].name + ' bake' : 'Save all bakes';
+    el('download').textContent =
+      solo || pair || compare ? 'Save ' + models[active].name + ' bake' : 'Save all bakes';
     el('note').textContent = compare
       ? 'Same expression and light in each column. Select a heading to isolate its paint.'
-      : 'Select a name to isolate a character. The iris and eyelid controls are independent of accent strength.';
+      : pair
+        ? 'Both cameras show the same moment. Select a heading to isolate that view.'
+        : 'Select a name to isolate a character. Choose an expression to hold it through the walk.';
     controls();
     draw();
   }
   function schedule() {
-    el('play').textContent = playing ? 'Pause' : 'Play expressions';
+    el('play').textContent = playing ? 'Pause' : 'Play';
     for (const [id, on] of [
       ['play', playing],
       ['turn', turn],
@@ -139,29 +203,25 @@ export async function show(payload: string) {
     } else last = 0;
   }
   function manual(weights: ExpressionWeights, name = 'Custom') {
-    playing = false;
+    state.acting = false;
     state.weights = weights;
     group('poses', names.indexOf(name));
-    now = 0;
-    phase.value = '0';
-    el('counter').textContent = name;
+
     schedule();
     controls();
     draw();
   }
   function at(t: number) {
-    now = t;
-    phase.value = String(now);
-    state.weights = performanceAt(t);
+    state.time = t;
+    phase.value = String(t);
     el('counter').textContent = t.toFixed(2) + ' / ' + duration + ' s';
-    group('poses', -1);
   }
   const wrap = (x: number) => (((x % 360) + 540) % 360) - 180;
   function tick(ms: number) {
     request = 0;
     const dt = last ? (ms - last) / 1000 : 0;
     last = ms;
-    if (playing) at((now + dt) % duration);
+    if (playing) at((state.time + dt * Number(speed.value)) % duration);
     if (turn) state.angle = wrap(state.angle + dt * 24);
     if (sweep) state.light = wrap(state.light + dt * 32);
     controls();
@@ -170,7 +230,8 @@ export async function show(payload: string) {
   }
   buttons('poses', (i) => manual(poses[names[i]], names[i]));
   buttons('mode', (i) => {
-    state.compare = !!i;
+    state.compare = i === 2;
+    state.pair = i === 1;
     columns();
   });
   buttons('view', (i) => {
@@ -190,7 +251,42 @@ export async function show(payload: string) {
     const m = el('mix');
     m.hidden = !m.hidden;
     el('more').setAttribute('aria-expanded', String(!m.hidden));
-    el('more').textContent = m.hidden ? 'Mix expressions' : 'Hide mixer';
+    el('more').textContent = m.hidden ? 'Pose controls' : 'Hide controls';
+    controls();
+  };
+  for (const key of layers) {
+    el(key).onclick = () => {
+      state[key] = !state[key];
+      if (key === 'glancing') state.look = { ...forward };
+      if (key === 'acting') {
+        state.weights = {};
+        group('poses', state.acting ? -1 : 0);
+      }
+      controls();
+      draw();
+    };
+  }
+  el('reset').onclick = () => {
+    turn = sweep = false;
+    Object.assign(state, {
+      walking: true,
+      glancing: true,
+      acting: true,
+      unison: false,
+      angle: -12,
+      light: 42,
+      elevation: 27,
+      strength: 0.84,
+      paint: 2,
+      weights: {},
+      look: { ...forward },
+    });
+    speed.value = '1';
+    style.selectedIndex = 2;
+    at(0);
+    group('poses', -1);
+    columns();
+    schedule();
   };
   el('play').onclick = () => {
     playing = !playing;
@@ -245,7 +341,7 @@ export async function show(payload: string) {
     }
   };
   el('download').onclick = async () => {
-    const ids = solo || state.compare ? [active] : all;
+    const ids = solo || state.pair || state.compare ? [active] : all;
     const records = ids.map((i) => ({ name: models[i].name, field: models[i].field }));
     const data = new Blob([JSON.stringify(records)]).stream().pipeThrough(new CompressionStream('gzip'));
     const link = document.createElement('a');
@@ -255,6 +351,8 @@ export async function show(payload: string) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   new ResizeObserver(draw).observe(root);
+  at(0);
+  group('poses', -1);
   columns();
-  manual(poses.Smile, 'Smile');
+  schedule();
 }

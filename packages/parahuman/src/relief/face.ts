@@ -1,4 +1,4 @@
-import type { ExpressionWeights } from '../kernel/expressions';
+import type { ExpressionWeights, EyeLookState } from '../kernel/expressions';
 import type { ReliefFace } from './bake';
 
 export const faceSize = 64;
@@ -18,6 +18,7 @@ export function paintExpression(
   face: ReliefFace,
   weights: ExpressionWeights = {},
   out = new Uint8Array(faceSize * faceSize * 4),
+  gaze?: EyeLookState,
 ) {
   out.fill(0);
   const {
@@ -50,6 +51,12 @@ export function paintExpression(
     out[i + 3] = eye ? 255 : Math.min(254, Math.round(255 * t));
   }
   const { age, eyeX, eyeRadius } = face;
+  // Same eye-local angles and limits as Parahuman's setEyeLook. Quantize
+  // once per pair so the pupils always advance by the same number of cells.
+  const offset = (a: number, limit: number) =>
+    Math.round(eyeRadius * Math.sin((Math.max(-limit, Math.min(limit, a)) * Math.PI) / 180));
+  const gazeX = offset(gaze?.yawDeg ?? 0, 26);
+  const gazeY = -offset(gaze?.pitchDeg ?? 0, 16);
   for (const s of [-1, 1]) {
     const blink = s > 0 ? blink_L : blink_R;
     const eye = Math.round(eyeX);
@@ -95,7 +102,7 @@ export function paintExpression(
       const x = s * (eye + i),
         t = i / w;
       const arch = Math.sqrt(Math.max(0, 1 - t * t));
-      const seam = 0.55 + 0.25 * t * t - 0.38 * smile - i * face.tilt;
+      const seam = 0.55 + 0.25 * t * t - 0.38 * smile - i * face.tilt + gazeY * 0.35 * (1 - blink);
       const top = Math.round(
         seam - (1 - blink) * (0.82 + arch * ((1.72 * eyeRadius) / 4 + 0.51 * up - 0.36 * knit - 0.1 * age)),
       );
@@ -103,13 +110,13 @@ export function paintExpression(
       if (arch > 0.5) dot(x, top - 1, line, 0.24);
       dot(x, top, mix(brow, dark, 0.55), Math.abs(i) === w ? 0.62 : 0.96);
       for (let y = top + 1; y <= bottom; y++) {
-        const dx = i * s;
+        const dx = i * s - gazeX;
         let c: RGB = y === top + 1 ? [169, 144, 132] : [217, 204, 188];
-        if (Math.abs(i) <= 2) {
-          c = Math.abs(i) === 2 || y === top + 1 ? irisEdge : y === bottom ? irisLight : iris;
-          if (Math.abs(i) <= 1 && y <= 0) c = [17, 21, 27];
-          else if (y === bottom && Math.abs(i) === 2) c = iris;
-          if (dx === 1 && y === Math.max(-1, top + 1) && blink < 0.5) c = [255, 248, 226];
+        if (Math.abs(dx) <= 2) {
+          c = Math.abs(dx) === 2 || y === top + 1 ? irisEdge : y === bottom ? irisLight : iris;
+          if (Math.abs(dx) <= 1 && y <= gazeY && y >= gazeY - 2) c = [17, 21, 27];
+          else if (y === bottom && Math.abs(dx) === 2) c = iris;
+          if (dx === 1 && y === Math.max(gazeY - 1, top + 1) && blink < 0.5) c = [255, 248, 226];
         }
         dot(x, y, c, 1, true);
       }

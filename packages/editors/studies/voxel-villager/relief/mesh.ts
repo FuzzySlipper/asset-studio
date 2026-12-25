@@ -4,7 +4,7 @@ import { unit } from '../voxelize';
 
 // Four columns per bone. The first texture row is the static portrait.
 // Subsequent rows are poses of the same walk on all levels of detail.
-export function jointTable(model: Subject) {
+export function jointTable(model: Pick<Subject, 'walk'>) {
   const { frames } = model.walk;
   const count = frames[0].length / 12;
   const data = new Float32Array(count * 16 * (1 + frames.length));
@@ -48,9 +48,15 @@ export function surface(mesh: MeshData) {
   return geometry;
 }
 
-export const rigGLSL = `
+export const skinGLSL = `
 uniform highp sampler2D poses;
+#ifdef LIVE_LOOK
+uniform vec3 stride;
+uniform vec2 pivotIds;
+uniform mat4 neckPose, headPose;
+#else
 uniform int frame;
+#endif
 uniform float lift;
 uniform float groundY;
 attribute vec4 weights;
@@ -63,18 +69,35 @@ varying mat3 vRotation;
 varying float stepSize, margin;
 const float unit=${unit};
 
-mat4 bone(float index){
-  ivec2 p=ivec2(int(index)*4,frame);
+mat4 readPose(float index, int row){
+  ivec2 p=ivec2(int(index)*4,row);
   return mat4(texelFetch(poses,p,0),texelFetch(poses,p+ivec2(1,0),0),
     texelFetch(poses,p+ivec2(2,0),0),texelFetch(poses,p+ivec2(3,0),0));
 }
-void main(){
+mat4 bone(float index){
+ #ifdef LIVE_LOOK
+  if(index==pivotIds.x)return neckPose;
+  if(index==pivotIds.y)return headPose;
+  mat4 a=readPose(index,int(stride.x));
+  mat4 b=readPose(index,int(stride.y));
+  return a+(b-a)*stride.z;
+ #else
+  return readPose(index,frame);
+ #endif
+}
+mat4 skinPose(){
   mat4 joint=bone(joints.x)*weights.x;
   if(weights.y>0.)joint+=bone(joints.y)*weights.y;
   if(weights.z>0.)joint+=bone(joints.z)*weights.z;
   if(weights.w>0.)joint+=bone(joints.w)*weights.w;
   if(extra.z>0.)joint+=bone(extra.y)*extra.z;
-  joint/=joint[3][3];
+  return joint/joint[3][3];
+}`;
+
+export const rigGLSL = `
+${skinGLSL}
+void main(){
+  mat4 joint=skinPose();
   vRotation=mat3(joint);
   vNormal=normal;
   float head=smoothstep(1.32,1.38,position.y);

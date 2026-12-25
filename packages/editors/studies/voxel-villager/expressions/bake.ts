@@ -5,11 +5,13 @@ import {
   initExternalBodyPackFromUrl,
   initMpfbPacksFromUrl,
   type ExpressionName,
+  type HumanModel,
 } from '@asset-studio/parahuman';
 import { bakeRelief, partOf, unit, Part } from '@asset-studio/parahuman/relief';
 import { reducePart, reductionReady } from '../../../../parahuman/src/kernel/reduction';
 import { buildParahumanFromRecipe, type ParahumanRecipeInput } from '../../../src/parahuman-recipe-loader';
 import { fitWaist, hemHeight } from '../tailored';
+import { binding, walkCycle } from '../motion';
 import original from '../villager.json';
 import fit from '../gnm.json';
 
@@ -69,14 +71,17 @@ function weld(g: BufferGeometry) {
   return geo;
 }
 
-// This preview keeps the standing pose. Carry the actual Parahuman facial
-// targets through reduction, indexed by the surviving original vertices.
-function previewMesh() {
+// Recover both the rig and the expression targets from each surviving
+// source vertex, in the same portrait pose as the baked relief.
+function previewMesh(human: HumanModel) {
+  const jawHeight = human.getLandmarkWorld('jaw.L').y - 0.025;
+  const skeleton = human.skeleton.skeleton;
   const vertices: number[][] = [],
     indices: number[] = [];
   const morphs: Partial<Record<ExpressionName, number[]>> = {};
   function add(mesh: Mesh, g: BufferGeometry) {
     const part = partOf(mesh.name);
+    const weights = binding(mesh, skeleton, jawHeight);
     const welded = weld(g);
     const target = [1550, 5600, 2150, 580, 112, 130][part];
     const simple = reducePart(welded, target);
@@ -84,7 +89,16 @@ function previewMesh() {
     const { position: p, normal: n, source } = simple.attributes;
     for (let i = 0; i < p.count; i++)
       vertices.push(
-        [p.getX(i), p.getY(i), p.getZ(i), n.getX(i), n.getY(i), n.getZ(i), part].map((v) => +v.toFixed(6)),
+        [
+          p.getX(i),
+          p.getY(i),
+          p.getZ(i),
+          n.getX(i),
+          n.getY(i),
+          n.getZ(i),
+          part,
+          ...weights(p.getY(i), source.getX(i), null, p.getX(i), p.getZ(i)),
+        ].map((v) => +v.toFixed(6)),
       );
     if (simple.index) for (const i of simple.index.array) indices.push(i + offset);
     else for (let i = 0; i < p.count; i++) indices.push(i + offset);
@@ -154,7 +168,7 @@ export async function bake(input?: NamedRecipe) {
         toeOut: 9,
       },
     });
-    const mesh = previewMesh();
+    const mesh = previewMesh(human);
     const field = bakeRelief(human, {
       eyeColor: human.params['style.eyeColor'],
       browColor: recipe.faceLayers?.browColor,
@@ -182,7 +196,15 @@ export async function bake(input?: NamedRecipe) {
       'triangles',
       JSON.stringify(field.face),
     );
-    return { name, basis: human.basis, field, mesh: mesh.data };
+    const bones = human.skeleton.skeleton.bones;
+    const joint = (key: 'head' | 'neck') => {
+      const bone = human.skeleton.bones.get(key)!;
+      return { id: bones.indexOf(bone), pivot: bone.getWorldPosition(new Vector3()).toArray() };
+    };
+    const head = joint('head'),
+      neck = joint('neck');
+    const walk = await walkCycle(human);
+    return { name, basis: human.basis, field, mesh: mesh.data, head, neck, walk };
   } finally {
     human.dispose();
   }

@@ -5,17 +5,25 @@ import { lookupGLSL } from '../relief/maps';
 import { shadowGLSL } from '../relief/stage';
 import { lightGLSL } from '../light';
 import type { Character } from './bake';
+import { jointTable, skinGLSL, surface } from '../relief/mesh';
+import { actionAt, forward, type Look } from './glance';
+import { strideRig } from './stride';
+import { walkway } from './walkway';
 import { originalPaint } from './original';
 
 const vertexShader = `
 #include <morphtarget_pars_vertex>
 uniform vec3 eyes;
-uniform float lift;
-attribute float part;
-varying vec3 vRest,vWorld,vNormal,vBend;
-varying float stepSize,margin;
-const float unit=${unit};
+uniform vec2 soleLift;
+#define LIVE_LOOK
+${skinGLSL}
+varying vec3 vBend,vExpression;
+flat varying int owner;
 void main(){
+ mat4 joint=skinPose();
+ vRotation=mat3(joint);
+ float part=extra.x;
+ owner=int(part);
  vec3 transformed=position;
  #include <morphtarget_vertex>
  vec3 objectNormal=normal;
@@ -32,16 +40,21 @@ void main(){
  if(part>3.)outer=0.;
  margin=stepSize*lift*outer;
  vRest=position+normal*margin*unit;
- vWorld=transformed+normal*margin*unit;
+ vExpression=transformed-position;
+ vWorld=(joint*vec4(vRest+vExpression,1.)).xyz;
+ float liftFoot=position.x>0.?soleLift.x:soleLift.y;
+ vWorld.y+=liftFoot*(1.-smoothstep(.14,.44,position.y))-groundY;
  gl_Position=projectionMatrix*viewMatrix*vec4(vWorld,1.);
 }`;
 
 const fragmentShader = `
+#define SEPARATE_SURFACES
 ${lookupGLSL}
 ${lightGLSL}
 ${shadowGLSL}
 const float unit=${unit};
-varying vec3 vRest,vWorld,vNormal,vBend;
+varying vec3 vRest,vWorld,vNormal,vBend,vExpression;
+varying mat3 vRotation;
 varying float stepSize,margin;
 uniform sampler2D marks;
 uniform mat4 toFace,projectionMatrix;
@@ -51,17 +64,21 @@ uniform bool follow;
 uniform vec2 lips;
 void main(){
  vec3 source=normalize(vNormal);
- float facing=max(.18,dot(toEye,source));
+ // Return the camera ray to the original lattice. Only the final
+ // hit and the lighting normals move into world space.
+ vec3 ray=normalize(transpose(vRotation)*toEye);
+ float facing=max(.18,dot(ray,source));
  float ahead=max(0.,max(2.*stepSize,3.)-margin)/max(.5,facing);
  float distance;vec3 wall;
  vec3 p=vRest/unit;
- int id=trace(p+toEye*ahead,-toEye,ahead+(margin+1.8*stepSize)/facing,distance,wall);
- vec3 hit=vWorld;
+ int id=trace(p+ray*ahead,-ray,ahead+(margin+1.8*stepSize)/facing,distance,wall);
+ vec3 hit=vWorld,local=vRest;
  if(id<0){
-   if(margin>.2 && dot(toEye,source)<.44)discard;
+   if(margin>.2 && dot(ray,source)<.44)discard;
    id=closestSample(p-margin*source,source);
    if(id<0)discard;
  }else{
+   local+=ray*(ahead-distance)*unit;
    hit+=toEye*(ahead-distance)*unit;
  }
  ivec2 uv=ivec2(2*(id&255),id>>8);
@@ -74,7 +91,7 @@ void main(){
 
  // The volume follows the neutral surface. Read the little moving
  // features in the expressed head frame, before turning to the camera.
- vec3 f=(toFace*vec4(follow?hit:hit-(vWorld-vRest),1.)).xyz;
+ vec3 f=(toFace*vec4(follow?local+vExpression:local,1.)).xyz;
  if((part==1.||part==4.||part==5.) && f.z>-.8 && abs(f.x)<22.){
     if(part==4.){
       part=1.;
@@ -86,7 +103,7 @@ void main(){
     // the lip. Project the inner paint back to the curved lip plane.
     float dy=abs(f.y+lips.x-1.);
     if(follow && dy<8. && abs(f.x)<12.){
-      vec3 view=normalize(mat3(toFace)*toEye);
+      vec3 view=normalize(mat3(toFace)*ray);
       float depth=lips.y-.5-.034*f.x*f.x;
       float advance=clamp(depth-f.z,0.,5.)/max(view.z,.4);
       f.xy+=view.xy*advance*smoothstep(.24,.7,view.z)*(1.-smoothstep(5.,8.,dy));
@@ -104,22 +121,16 @@ void main(){
       }
     }
  }
+ n=normalize(vRotation*n);
+ wall=normalize(vRotation*wall);
  gl_FragColor=litSurface(vec4(rgb.rgb,part),vec4(n,rgb.a),visibility(hit,.0042),wall,hit);
  vec4 clip=projectionMatrix*viewMatrix*vec4(margin<=.2?vWorld:hit,1.);
  gl_FragDepth=.5+.5*clip.z/clip.w+.00012*(1.-dot(source,base));
 }`;
 
-function geometry({ vertices, indices, morphs }: Character['mesh']) {
-  const g = new T.BufferGeometry();
-  const attr = (index: number, n: number) =>
-    new T.Float32BufferAttribute(
-      vertices.flatMap((v) => v.slice(index, index + n)),
-      n,
-    );
-  g.setAttribute('position', attr(0, 3));
-  g.setAttribute('normal', attr(3, 3));
-  g.setAttribute('part', attr(6, 1));
-  g.setIndex(indices);
+function geometry(data: Character['mesh']) {
+  const { vertices, morphs } = data;
+  const g = surface(data);
   // Interpolate the change in the reduced mesh's normals over the
   // original high detail surface normals. Preserve zero delta at rest.
   g.morphTargetsRelative = true;
@@ -164,7 +175,19 @@ function actor(model: Character) {
   marks.needsUpdate = true;
   const shadow = new T.WebGLRenderTarget(512, 512, { depthTexture: new T.DepthTexture(512, 512) });
   const eyes = new T.Vector3().fromArray(face.eyes);
+  const sample = strideRig(model);
+  const rest = sample(null, forward);
   const uniforms = {
+    poses: { value: jointTable(model) },
+    stride: { value: rest.frames },
+    pivotIds: { value: new T.Vector2(model.neck.id, model.head.id) },
+    headPose: { value: rest.head },
+    neckPose: { value: rest.neck },
+    soleLift: { value: rest.lift },
+    groundY: { value: 0 },
+    feet: { value: rest.feet },
+    road: { value: 0 },
+    tile: { value: rest.travel / 3 },
     eyes: { value: eyes },
     skin: { value: new T.Color(face.skin).convertLinearToSRGB() },
     toFace: { value: new T.Matrix4().fromArray(face.toFace) },
@@ -196,26 +219,41 @@ function actor(model: Character) {
   });
   const mesh = new T.Mesh(g, color);
   const scene = new T.Scene();
-  scene.add(mesh);
+  const floor = walkway(uniforms);
+  scene.add(mesh, floor);
   const box = g.boundingBox!;
   const full = box.getCenter(new T.Vector3());
   full.x = 0;
   const height = box.max.y - box.min.y;
   let old = '';
-  function expression(values: ExpressionWeights, paint: number) {
+  function expression(values: ExpressionWeights, paint: number, look: Look) {
     const weights = EXPRESSION_NAMES.map((k) => values[k] ?? 0);
     mesh.morphTargetInfluences!.splice(0, weights.length, ...weights);
     uniforms.follow.value = paint === 2;
-    const current = paint === 2 ? weights.join(',') : String(paint);
+    const current = paint === 2 ? [...weights, look.yawDeg, look.pitchDeg].join(',') : String(paint);
     if (old !== current) {
       const dst = marks.image.data as Uint8Array<ArrayBuffer>;
       if (paint === 0) originalPaint(face, dst);
-      else paintExpression(face, paint === 1 ? {} : values, dst);
+      else paintExpression(face, paint === 1 ? {} : values, dst, paint === 2 ? look : undefined);
       marks.needsUpdate = true;
       old = current;
     }
   }
-  return { model, scene, mesh, uniforms, eyes, full, height, depth, color, shadow, expression };
+  return {
+    sample,
+    floor,
+    model,
+    scene,
+    mesh,
+    uniforms,
+    eyes,
+    full,
+    height,
+    depth,
+    color,
+    shadow,
+    expression,
+  };
 }
 export function stage(root: HTMLElement, models: Character[]) {
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -225,14 +263,21 @@ export function stage(root: HTMLElement, models: Character[]) {
   const actors = models.map(actor);
   const state = {
     ids: models.map((_, i) => i),
-    angle: -18,
+    angle: -12,
     light: 42,
     elevation: 27,
-    frame: 0,
+    frame: 3,
+    pair: false,
     strength: 0.84,
     weights: {} as ExpressionWeights,
     paint: 2,
     compare: false,
+    time: 0,
+    walking: true,
+    glancing: true,
+    acting: true,
+    unison: false,
+    look: { ...forward },
   };
   const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.02, 10),
     sunCamera = new T.OrthographicCamera(-1.08, 1.08, 1.08, -1.08, 0.1, 5);
@@ -250,44 +295,66 @@ export function stage(root: HTMLElement, models: Character[]) {
     state.ids.forEach((id, i) => {
       const a = actors[id];
       const u = a.uniforms;
-      a.expression(state.weights, state.compare ? i : state.paint);
+      const cameraView = state.pair ? (i === 0 ? 3 : 0) : state.frame;
+      const action = actionAt(state.time, state.unison ? 0 : id);
+      const look = state.glancing ? action.look : state.look;
+      const pose = a.sample(state.walking ? action.stride : null, look);
+      a.expression(state.acting ? action.expression : state.weights, state.compare ? i : state.paint, look);
+      u.groundY.value = pose.floor;
+      u.road.value = state.walking ? pose.travel * action.stride : 0;
       u.strength.value = state.strength;
       u.sun.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
       sunCamera.position.copy(a.full).addScaledVector(u.sun.value, 2.5);
       sunCamera.lookAt(a.full);
       sunCamera.updateMatrixWorld();
       u.sunProject.value.multiplyMatrices(sunCamera.projectionMatrix, sunCamera.matrixWorldInverse);
-      a.mesh.material = a.depth;
-      u.lift.value = 0;
-      renderer.setRenderTarget(a.shadow);
-      renderer.clear();
-      renderer.render(a.scene, sunCamera);
-      renderer.setRenderTarget(null);
+      // The paired cameras and paint transfer panels share the pose
+      // and shadow for this frame.
+      if (!i || id !== state.ids[i - 1]) {
+        a.floor.visible = false;
+        a.mesh.material = a.depth;
+        u.lift.value = 0;
+        renderer.setRenderTarget(a.shadow);
+        renderer.clear();
+        renderer.render(a.scene, sunCamera);
+        renderer.setRenderTarget(null);
+      }
+      a.floor.visible = cameraView === 3;
       a.mesh.material = a.color;
       u.lift.value = 0.82;
       target.copy(a.eyes);
       target.z -= 0.054;
+      // Follow most of the stride in the portrait crops, leaving a
+      // little of the vertical rhythm and lateral weight transfer.
+      if (cameraView !== 3) {
+        const tracked = target.clone().applyMatrix4(pose.head);
+        tracked.y -= pose.floor;
+        target.lerp(tracked, cameraView === 2 ? 0.32 : cameraView === 1 ? 0.94 : 0.78);
+      }
       let span = 0.398,
         spanX = 0.328;
-      if (state.frame === 1) {
+      if (cameraView === 1) {
         span = 0.297;
         spanX = 0.242;
         target.y -= 0.021;
-      } else if (state.frame === 2) {
-        span = 0.91;
+      } else if (cameraView === 2) {
+        span = 1.02;
         spanX = 0.82;
-        target.y -= 0.24;
-      } else if (state.frame === 3) {
-        span = a.height * 1.09;
+        target.y -= 0.29;
+      } else if (cameraView === 3) {
+        span = a.height * 1.16;
         spanX = 0.92;
         target.copy(a.full);
+        target.y -= 0.04;
       } else target.y -= 0.03;
       const vertical = Math.max(span, (spanX * h) / width);
       camera.top = vertical / 2;
       camera.bottom = -camera.top;
       camera.right = (vertical * width) / (2 * h);
       camera.left = -camera.right;
-      camera.position.set(4 * Math.sin(angle), 0.22, 4 * Math.cos(angle)).add(target);
+      camera.position
+        .set(4 * Math.sin(angle), cameraView === 3 ? 0.68 : 0.22, 4 * Math.cos(angle))
+        .add(target);
       camera.lookAt(target);
       camera.updateProjectionMatrix();
       camera.getWorldDirection(u.toEye.value).negate();

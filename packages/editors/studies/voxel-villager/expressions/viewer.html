@@ -3,25 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Portrait studies · Parahuman</title>
+<title>Walking portraits · Parahuman</title>
 <style>
 /* study styles */
 #legend {grid-template-columns: repeat(var(--cols,3),1fr)}
-#legend button{padding:10px 4px;font-size:16px}
+#legend button{padding:10px 4px;font-size:16px;font-weight:500}
 #legend span{display:block;font-weight:400;letter-spacing:.02em;color:#bdcdcc;font-size:12px;margin-top:3px}
 #legend button[aria-pressed=true] span{color:var(--sun)}
 #study{--cols:3}
-#stage{--copies:var(--cols);height:clamp(310px,min(46vw,100svh - 354px),900px);background:radial-gradient(ellipse at 50% 48%,#576968,#324146 70%,#273338);background-size:calc(100% / var(--cols)) 100%}
-#stage.full{height:clamp(422px,min(65vw,100svh - 354px),1120px)}
+#stage{--copies:var(--cols);height:clamp(310px,min(46vw,100svh - 372px),900px);background:radial-gradient(ellipse at 50% 48%,#576968,#324146 70%,#273338);background-size:calc(100% / var(--cols)) 100%}
+#stage.full{height:clamp(422px,min(65vw,100svh - 372px),1120px)}
 #loading{position:absolute;inset:0;display:grid;place-items:center;color:#efdbb2;font:22px Georgia}
-#poses{flex:1;justify-content:center;gap:3px}
-#poses button{flex:1;white-space:nowrap}
+#poses{justify-content:flex-start;flex:0 1 auto;border:0;padding:0;gap:3px}
+#poses button{flex:1;white-space:nowrap;font-size:13px;color:#d6dfdf;padding:6px 9px}
 #poses button[aria-pressed=true]{background:#7bb4ac;color:#0c1f22}
-#play{color:var(--sun);min-width:137px;height:42px}
+#play{color:var(--sun);width:90px;height:36px}
+#track{display:flex;gap:5px}
+#track button[aria-pressed=true]{background:#31504d;color:#b8f2da;border-color:#54897b}
+#track button{padding:5px 11px}
+.bar.poses{justify-content:space-between;padding:4px 0 10px}
+.bar.time{border-bottom:1px solid #354347;padding:10px 2px;margin-bottom:6px}
+#adjust{display:flex;gap:6px}
+#speed{height:34px;padding:5px 12px}
+#phase{min-width:100px;margin:0}
+#stage.pair::after{position:absolute;inset:0 50% 0 auto;border-right:1px solid #1b2b32;content:""}
+#stage.pair{height:clamp(388px,min(52vw,100svh - 370px),970px)}
+@media(max-width:1100px){#track{flex:1;justify-content:center;min-width:100%}#track button{flex:1}#adjust{margin:auto}}
+
 #play[aria-pressed=true]{color:#142127}
 .bar{padding:10px 0 4px}
-.time{padding:5px 2px 12px}
-#phase{margin:0}
 #counter{font-size:12px;font-variant-numeric:tabular-nums;color:#cbd8d6;min-width:85px}
 section{gap:16px;padding:13px 0}
 section output{font-variant-numeric:tabular-nums}
@@ -38,8 +48,14 @@ footer{margin-top:12px;align-items:center}
   #stage.full[data-many=true]{height:62vw}
   #stage[data-many=false]{height:48svh}
   #mix{grid-template-columns:repeat(2,1fr)}
-  #poses{min-width:100%;order:-1}
-  .bar #play{width:100%}
+  #track{display:grid;grid-template-columns:repeat(2,1fr)}
+  #play{width:62px}.bar #speed{padding:4px}
+  #counter{min-width:0}
+  #phase{min-width:60px}
+  #stage.pair{height:60vw}
+  #adjust{width:100%}#adjust button{flex:1}
+  #poses{min-width:100%;order:-1;display:grid;grid-template-columns:repeat(4,1fr)}
+  #poses button{font-size:11px;padding:2px}
   .bar{gap:6px}
   #face,#style{max-width:46%;flex:1}
   section label{min-width:105px}
@@ -51,8 +67,8 @@ footer{margin-top:12px;align-items:center}
 <body>
 <main>
 <header>
- <div><small>Parahuman &nbsp; / &nbsp; Outer envelope</small><h1>Faces in motion</h1></div>
- <nav id="mode" aria-label="Comparison"><button>Characters</button><button>Paint transfer</button></nav>
+ <div><small>Parahuman &nbsp; / &nbsp; Live paint</small><h1>Walking portraits</h1></div>
+ <nav id="mode" aria-label="Comparison"><button>Lineup</button><button>Stride + face</button><button>Paint transfer</button></nav>
  <select id="face" aria-label="Character"></select>
  <select id="style" aria-label="Paint treatment"><option>Innkeeper stamp</option><option>Fitted at rest</option><option selected>Live paint</option></select>
  <nav id="view" aria-label="Camera"><button>Portrait</button><button>Close</button><button>Waist</button><button>Full body</button></nav>
@@ -61,20 +77,28 @@ footer{margin-top:12px;align-items:center}
  <div id="legend" aria-label="Columns"></div>
  <div id="stage" tabindex="0" aria-label="Drag or use the arrow keys to orbit"><span id="loading">Preparing portraits…</span></div>
 </div>
-<div class="bar">
- <button id="play">Play expressions</button>
- <nav id="poses" aria-label="Expression"></nav>
+<div class="bar time">
+ <button id="play">Play</button>
+ <input type="range" min="0" step="0.001" id="phase" aria-label="Performance time">
+ <output id="counter"></output>
+ <select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option></select>
+ <div id="track" role="group" aria-label="Motion layers">
+  <button id="walking">Walk</button><button id="glancing">Look around</button>
+  <button id="acting">Expressions</button><button id="unison">In sync</button>
+ </div>
 </div>
-<div class="bar time"><input type="range" min="0" step="0.01" id="phase" aria-label="Performance time"><output id="counter"></output></div>
+<div class="bar poses">
+ <nav id="poses" aria-label="Hold expression"></nav>
+ <div id="adjust"><button id="reset">Reset</button><button id="more" aria-controls="mix" aria-expanded="false">Pose controls</button></div>
+</div>
+<section id="mix" hidden aria-label="Pose controls"></section>
 <section aria-label="Light and paint">
  <label>Accents<output></output><input id="strength" type="range" min="0" max="1" step=".01"></label>
  <label>Camera<output></output><input id="angle" type="range" min="-180" max="180" step="1"></label>
  <label>Sun angle<output></output><input id="light" type="range" min="-180" max="180"></label>
  <label>Sun height<output></output><input id="elevation" type="range" min="3" max="88"></label>
- <button id="turn">Turn</button><button id="sweep">Sweep sun</button>
- <button id="more" aria-controls="mix" aria-expanded="false">Mix expressions</button>
+ <button id="turn">Orbit</button><button id="sweep">Sweep sun</button>
 </section>
-<section id="mix" hidden aria-label="Expression weights"></section>
 <footer>
  <span id="note"></span><span>Drag to orbit · <button id="download">Save bake</button></span>
 </footer>

@@ -69,7 +69,7 @@ Check the reported device and GPU sample count. Omit `--vulkan` for Chromium's d
 
 This is an orthographic single-actor study. Watch for occasional edge gaps or misplaced colors at grazing angles around fingers and the neckline, especially on the low mesh. The fit, 16-bit cell indices and portrait texture are specific to this look. The test does not cover crowds, animated expressions or independently moving garments.
 
-## Portraits and expression paint
+## Walking portraits and expression paint
 
 Build the Parahuman package first so the browser bundle can import `@asset-studio/parahuman/relief`. The viewer uses the same local catalogs and Playwright setup as the other comparisons. The default cast needs the GNM Body v4 pack.
 
@@ -84,7 +84,15 @@ To use your own characters, pass one or more ordinary Parahuman recipe JSON path
 node packages/editors/studies/voxel-villager/build.mjs --faces /tmp/mine.html ./first.json ./second.json
 ```
 
-**Characters** synchronizes camera, light, expression and paint across the lineup. Select a character name to isolate it. **Play expressions** runs a 10.4-second loop. The timeline scrubs it. **Mix expressions** exposes independent left and right blinks, opening, rounding, smiling, frowning, raising and knitting the brows.
+**Lineup** shows the walkers on a common timeline with different stride phases, expressions and glances. Select a name to isolate one walker. **Stride + face** pairs the full body with a tracking portrait of the same instant. The camera follows most of the head translation but leaves the rotation visible.
+
+- The 10.4-second loop plays automatically unless the browser requests reduced motion. Drag the timeline to pause and inspect a pose, or play at 0.25× for a slow look at the eyes.
+- Switch **Walk**, **Look around** and **Expressions** independently. **In sync** puts everyone on the innkeeper's timing and gaze track. Turn off **Walk** and **Look around** for the standing comparison.
+- Choosing an expression holds it through the stride. **Pose controls** offers eight facial weights, head turn, nod and horizontal and vertical gaze. Moving a slider takes over that group of controls. Re-enable its motion button to resume the performance.
+
+Each mesh uses its own retargeted Walking Gentle clip. The GPU interpolates between 31 sampled poses for each stride. Facial morphs move the surface before skinning. The relief ray returns to the neutral lattice while the pigment follows the expressed head. Hair and the rest of the outfit use separate ray hits, so a curl turning away from the shoulder leaves the shirt paint behind.
+
+The [gaze tracks](expressions/glance.ts) start the eyes 85 ms before a head turn. The eyes counter-rotate as the neck and head take up the angle. The iris and catchlight move together in whole cells and the lid masks both. The [stride sampler](expressions/stride.ts) rotates the neck and head about their animated joints. It also samples the bottom corners of the shoe cells, estimates ground speed during foot contact, and applies a small swing clearance for the captured stride.
 
 **Paint transfer** shows three treatments on the same moving face. Try the alchemist's frown, then the courier's wink.
 
@@ -106,12 +114,12 @@ import { bakeRelief, reliefMaps, paintExpression } from '@asset-studio/parahuman
 const field = bakeRelief(human);
 const maps = reliefMaps(field);
 const marks = paintExpression(field.face, human.getExpressions());
-// After changing the expression, reuse the same storage for the 16 KiB layer.
-paintExpression(field.face, human.getExpressions(), marks);
+// Reuse the same 16 KiB layer after changing the expression or gaze.
+paintExpression(field.face, human.getExpressions(), marks, human.getEyeLook());
 ```
 
 Bake a dressed, visible human in a standing pose with a relaxed jaw. The sampler temporarily zeroes expression weights and restores them. It fits the fine grid to the face, intermediate detail to the head, wrists and waist, and larger cells to broad surfaces. Each occupied cell records its unlit color, source normal, occlusion and material. A 4³ brick lookup selects 16- or 32-bit IDs based on the occupied cell count. Reuse the field for expression changes. Rebuild it when the underlying body, wardrobe or painted textures change.
 
 **Save bake** downloads a gzip-compressed JSON array of `{name, field}` entries for the selected look or the lineup. Each field contains the neutral surface rows and the measurements for regenerating expression marks. The HTML separately embeds the reduced mesh and sparse morph offsets. [The bake adapter](expressions/bake.ts) and [WebGL renderer](expressions/stage.ts) show how to connect them. The original control retains its fitted hem and petrol-blue tunic. Neither new recipe uses those adjustments.
 
-This study keeps the body in the portrait pose and animates the face. The previous walking comparison is separate. The mouth interior, glints and teeth are stylized marks. The fixed gaze and the hand-tuned mouth projection can show small jumps in oblique views. The data download is experimental and excludes the rig, mesh and animation clips. The ordinary GLB export and Rusty Engine are unchanged.
+The walk runs in place over a moving test floor. The foot correction assumes this clip's heel-strike timing. Skirts use the earlier two-panel approximation and hair follows the head without collision simulation. Small paint changes at the lips and eyes can step visibly in close or oblique views. The mouth interior, glints and teeth are stylized marks. The data download excludes the rig, mesh and animation clips. The ordinary GLB export and Rusty Engine are unchanged.

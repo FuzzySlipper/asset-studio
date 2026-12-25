@@ -38,6 +38,32 @@ function verifyBlink(face: ReliefFace) {
   expect(countEye(pixels, false)).toBeGreaterThan(7);
   paintExpression(face, { blink_L: 1, blink_R: 1, mouth_smile: 0.8 }, pixels);
   expect(countEye(pixels, true) + countEye(pixels, false)).toBe(0);
+
+  // A glance moves the two catchlights together. Lids mask the whole
+  // moving pattern, including its brightest point at full deflection.
+  const centers = (yawDeg: number, pitchDeg = 0) => {
+    paintExpression(face, {}, pixels, { yawDeg, pitchDeg });
+    const positions: number[][] = [[], []];
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] !== 255 || pixels[i] < 245 || pixels[i + 1] < 240) continue;
+      const x = (i / 4) % faceSize;
+      positions[Number(x > faceOrigin[0])].push(x);
+    }
+    return positions.map((p) => p.reduce((a, b) => a + b, 0) / p.length);
+  };
+  const right = centers(-26),
+    straight = centers(0),
+    left = centers(26);
+  for (let side = 0; side < 2; side++) {
+    expect(right[side]).toBeLessThan(straight[side]);
+    expect(left[side]).toBeGreaterThan(straight[side]);
+  }
+  expect(centers(80)).toEqual(left);
+  for (const yawDeg of [-26, 26])
+    for (const pitchDeg of [-16, 16]) {
+      paintExpression(face, { blink_L: 1, blink_R: 1 }, pixels, { yawDeg, pitchDeg });
+      expect(countEye(pixels, true) + countEye(pixels, false)).toBe(0);
+    }
 }
 
 it('anchors ink to both eyes and the actual neutral lip seam across two GNM fits', (ctx) => {

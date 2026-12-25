@@ -1,4 +1,4 @@
-import { AnimationMixer, MathUtils, Matrix4, type Vector3, type Mesh, type Skeleton } from 'three';
+import { AnimationMixer, MathUtils, Matrix4, type Vector3, type Bone, type Mesh, type Skeleton } from 'three';
 import { loadClipForParahuman } from '@asset-studio/motion/parahuman';
 import { applyTwistAndHelperSolve, type HumanModel } from '@asset-studio/parahuman';
 
@@ -51,9 +51,10 @@ export type Walk = Awaited<ReturnType<typeof walkCycle>>;
 
 // Project the triangle's skin weights to the closest point on the surface.
 // Keep the strongest four influences. Stiff attachments need only one or two.
-export function binding(mesh: Mesh, skeleton: Skeleton) {
+export function binding(mesh: Mesh, skeleton: Skeleton, jawHeight = 1.378) {
   const joint = (name: string) => skeleton.bones.findIndex((b) => b.name === name);
-  const head = joint('head');
+  const head = joint('head'),
+    neck = joint('neck_01');
   const hip = joint('pelvis'),
     left = joint('thigh_l'),
     right = joint('thigh_r');
@@ -72,7 +73,15 @@ export function binding(mesh: Mesh, skeleton: Skeleton) {
     const spine = joint('spine_01');
     return () => [spine, 1];
   }
-  if (!mesh.geometry.attributes.skinIndex) return () => [head, 1];
+  // Follow the actual attachment bone on rigid pieces such as cuffs.
+  // A secondary rig's indices are local to that rig, not the body.
+  if (!mesh.geometry.attributes.skinIndex || ('skeleton' in mesh && mesh.skeleton !== skeleton)) {
+    for (let parent = mesh.parent; parent; parent = parent.parent) {
+      const bone = skeleton.bones.indexOf(parent as Bone);
+      if (bone >= 0) return () => [bone, 1];
+    }
+    return () => [head, 1];
+  }
   const sections = [
     ['skinIndex', 'skinWeight'],
     ['JOINTS_1', 'WEIGHTS_1'],
@@ -80,7 +89,7 @@ export function binding(mesh: Mesh, skeleton: Skeleton) {
     .map(([j, w]) => [mesh.geometry.attributes[j], mesh.geometry.attributes[w]])
     .filter(([j]) => j);
   const totals = new Map<number, number>();
-  return (height: number, first: number, bary: Vector3, x: number, z: number) => {
+  return (height: number, first: number, bary: Vector3 | null, x: number, z: number) => {
     if (mesh.name === 'garment.skirt' || (mesh.name === 'garment.tunic' && height < 0.94)) {
       // The hem spans both thighs. Let the leading leg push the entire
       // front panel forward, with a smaller contribution from each side.
@@ -100,13 +109,24 @@ export function binding(mesh: Mesh, skeleton: Skeleton) {
         0.2 * hem * (1 - side),
       ];
     }
-    if (mesh.name === 'body.skin' && height > 1.378) return [head, 1];
+    if (mesh.name === 'body.skin') {
+      if (!bary && height > jawHeight - 0.035 && Math.abs(x) < 0.082) {
+        // The chin turns rigidly. Spread the twist down the throat
+        // and nape, without rotating the top of either shoulder.
+        const underJaw = MathUtils.smoothstep(z, 0.05, 0.115);
+        const amount = MathUtils.smoothstep(height, jawHeight - 0.035, jawHeight + 0.061 - 0.05 * underJaw);
+        return [neck, 1 - amount, head, amount];
+      }
+      if (height > jawHeight) return [head, 1];
+    }
     totals.clear();
-    for (let i = 0; i < 3; i++) {
-      const v = mesh.geometry.index?.getX(first + i) ?? first + i;
+    // A surviving mesh vertex has its exact source ID. Voxel samples
+    // use a triangle offset and barycentric coordinates instead.
+    for (let i = 0; i < (bary ? 3 : 1); i++) {
+      const v = bary ? (mesh.geometry.index?.getX(first + i) ?? first + i) : first;
       for (const [indices, weights] of sections)
         for (let k = 0; k < 4; k++) {
-          const value = bary.getComponent(i) * weights.getComponent(v, k);
+          const value = (bary?.getComponent(i) ?? 1) * weights.getComponent(v, k);
           if (value < 0.0001) continue;
           const bone = indices.getComponent(v, k);
           totals.set(bone, (totals.get(bone) ?? 0) + value);
@@ -114,6 +134,7 @@ export function binding(mesh: Mesh, skeleton: Skeleton) {
     }
     const ranked = [...totals].sort((a, b) => b[1] - a[1]).slice(0, 4);
     const sum = ranked.reduce((s, [, w]) => s + w, 0);
+    if (!sum) return [hip, 1];
     return ranked.flatMap(([id, w]) => [id, w / sum]);
   };
 }
