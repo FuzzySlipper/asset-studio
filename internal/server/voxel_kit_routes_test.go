@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -176,5 +177,19 @@ func TestVoxelKitSavesKeepToReadOnlyMountsAndMainCheckouts(t *testing.T) {
 	}
 	if status, out := save(client, "X-Studio-Allow-Main-Edit", "true"); status != http.StatusOK {
 		t.Errorf("unlocked main checkout: %d %v", status, out)
+	}
+}
+
+func TestVoxelKitFilesHaveIDsOfTheirOwn(t *testing.T) {
+	refs := voxelKitFiles(config.PluginConfig{Config: map[string]any{"files": []any{
+		"a/relief.json", "b/relief.json", map[string]any{"id": "wall/kit", "label": "Walls", "path": "./c/kit.json"}, " ", 7.0,
+	}}})
+	want := []voxelKitFileRef{
+		{ID: "relief", Label: "relief", Path: "a/relief.json"},
+		{ID: "relief-2", Label: "relief-2", Path: "b/relief.json"},
+		{ID: "wall-kit", Label: "Walls", Path: "c/kit.json"},
+	}
+	if !reflect.DeepEqual(refs, want) {
+		t.Errorf("got %+v", refs)
 	}
 }

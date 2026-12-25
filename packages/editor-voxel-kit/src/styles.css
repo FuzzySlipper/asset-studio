@@ -577,7 +577,7 @@ button.as-vk-chip {
 
 .as-vk-stage {
   flex: 1 1 0;
-  min-width: 0;
+  min-width: 136px; /* a caption on one line, so that the canvases side by side are equally high */
   display: flex;
   flex-direction: column;
   background: #101318;

@@ -15,6 +15,7 @@ Built to integrate directly with **[Rusty Tales](https://github.com/FuzzySlipper
   - `viewer-mesh` — Three.js GLB viewer with persistent renderer, `AnimationMixer` clips, custom mesh loader hook, and 3D Socket Nudge Gizmo.
   - `viewer-splat` — PlayCanvas + `@viggle/splat-engine` + `spz-js` splat character viewer with bones overlay, cloth layers, matte core, finish shader, and callback-driven defect annotator.
   - `viewer-media` — 2D image compare/swipe, sprite player, 3×3 tileset & 2×2 wall-set seam testers, Web Audio sound-bank auditioner, video player, and spatial `<as-review-annotator>`.
+  - `editor-voxel-kit` — Voxel Kit & Relief Lab: 1-bit surface relief painter, PNG importer, and raking-light 3D previews of `voxel_kit` pieces and styles ([docs/voxel-kit.md](docs/voxel-kit.md)).
   - `embed` — Dual-target esbuild pipeline emitting gitignored zero-importmap Web Component bundles (`dist/embed/*.bundle.mjs` + `*.css`).
 - `cmd/studio` & `internal/` — Single static Go CLI & server (`studio`).
 - `docs/` — Architecture notes and design records.

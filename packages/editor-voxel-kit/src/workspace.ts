@@ -62,6 +62,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
   const holder = h('div', { class: 'as-vk-container' });
   container.append(holder);
   let route = '';
+  const urlOf = (ref: FileRef): string => `${base}/${encodeURIComponent(ref.id)}`;
 
   async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -74,7 +75,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
 
   function leave(): void {
     if (!open) return;
-    const key = `${base}/${open.ref.id}`;
+    const key = urlOf(open.ref);
     if (open.lab.dirty()) left.set(key, { files: open.lab.files(), saved: open.saved, hashes: open.hashes });
     else left.delete(key);
     open.lab.dispose();
@@ -92,7 +93,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
     const ref = refs.find((one) => one.id === id) ?? refs[0];
     const mine = (turn += 1);
     leave();
-    const url = `${base}/${encodeURIComponent(ref.id)}`;
+    const url = urlOf(ref);
     try {
       const opened = await call<Opened>(url);
       if (mine !== turn) return;
@@ -134,7 +135,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
         route: to,
         onRoute: (now) => {
           route = now;
-          host.navigate?.(`/${ref.id}/${now}`, { replace: true });
+          host.navigate?.(`/${encodeURIComponent(ref.id)}/${now}`, { replace: true });
         },
       });
       open = { ref, lab, saved, hashes };
@@ -169,7 +170,7 @@ export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWor
 
   function part(given: string): [string, string] {
     const [id, ...rest] = given.replace(/^\/+/, '').split('/');
-    return [id, rest.join('/')];
+    return [decodeURIComponent(id), rest.join('/')];
   }
 
   async function start(): Promise<void> {

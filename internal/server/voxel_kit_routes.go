@@ -44,6 +44,7 @@ type voxelKitTexture struct {
 func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 	declared, _ := plugin.Config["files"].([]any)
 	refs := make([]voxelKitFileRef, 0, len(declared))
+	taken := map[string]bool{}
 	for _, item := range declared {
 		var ref voxelKitFileRef
 		switch file := item.(type) {
@@ -61,6 +62,12 @@ func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
 		if ref.ID == "" {
 			ref.ID = strings.TrimSuffix(filepath.Base(ref.Path), filepath.Ext(ref.Path))
 		}
+		// An id is one part of a URL, and two files may well have the same name.
+		ref.ID = strings.ReplaceAll(ref.ID, "/", "-")
+		for base, n := ref.ID, 2; taken[ref.ID]; n++ {
+			ref.ID = fmt.Sprintf("%s-%d", base, n)
+		}
+		taken[ref.ID] = true
 		if ref.Label == "" {
 			ref.Label = ref.ID
 		}
