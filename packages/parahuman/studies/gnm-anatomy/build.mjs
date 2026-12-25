@@ -1,0 +1,99 @@
+// Run from any directory. Keep generated identities and the offline study outside source control.
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { existsSync, renameSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { pathToFileURL } from 'node:url';
+
+const here = import.meta.dirname;
+const root = resolve(here, '../../../..');
+const out = resolve(
+  process.argv.slice(2).find((arg) => !arg.startsWith('--')) || join(root, 'workspace/gnm-anatomy'),
+);
+const inputs = join(out, 'inputs');
+mkdirSync(inputs, { recursive: true });
+
+const read = (file) => readFileSync(join(here, file), 'utf8');
+if (!process.argv.includes('--viewer-only')) {
+  // GNM Body v4.0 identity order. Paired parent-to-child scale deltas are independent
+  // of body_000.., the fixed-skeleton residuals. All three go through the stock binder.
+  const frames = {
+    Lean: { spine: 0, shoulder: 0, arm: 0, elbow: 0, hand: 0, body: [-0.9, -1.85, 0, 0, -0.2] },
+    Broad: {
+      spine: -0.035,
+      shoulder: 0.055,
+      arm: 0.13,
+      elbow: -0.035,
+      hand: -0.03,
+      body: [0.5, -2.1, 0.3, 0.4, -0.25],
+    },
+    Long: {
+      spine: 0.035,
+      shoulder: -0.025,
+      arm: -0.045,
+      elbow: 0.12,
+      hand: 0.07,
+      body: [-0.45, -1.45, 0.5, -0.6, 0.4],
+    },
+  };
+  for (const [name, f] of Object.entries(frames)) {
+    const gnmIdentity = Array(352).fill(0);
+    gnmIdentity.fill(f.spine, 0, 3);
+    for (const side of [5, 29]) gnmIdentity.splice(side, 4, f.shoulder, f.arm, f.elbow, f.hand);
+    gnmIdentity.splice(61, f.body.length, ...f.body);
+    const file = join(inputs, name + '.json'),
+      pack = join(inputs, name + '.aspack');
+    const spec = JSON.stringify({ gnmIdentity });
+    if (existsSync(pack) && existsSync(file) && readFileSync(file, 'utf8') === spec) continue;
+    const pending = join(inputs, name + '.next.json');
+    writeFileSync(pending, spec);
+    execFileSync(
+      process.env.GNM_PYTHON || join(root, 'workers/py/gnm_fit/.venv/bin/python'),
+      [resolve(here, '../../scripts/pack-gnm-body.py'), '--identity-json', pending, '--out', pack],
+      { stdio: 'inherit', env: { ...process.env, OPENBLAS_NUM_THREADS: '1' } },
+    );
+    renameSync(pending, file);
+  }
+  const atlas = 'human-muscle-rig-male-1.1.1.zip';
+  const source = join(inputs, atlas);
+  if (!existsSync(source)) {
+    const response = await fetch('https://github.com/robin38n/human-muscle-rig/releases/download/v1.1.1/' + atlas);
+    if (!response.ok) throw Error('Cannot build arm fields without the anatomy atlas (' + response.status + ').');
+    writeFileSync(source, new Uint8Array(await response.arrayBuffer()));
+  }
+  const file = join(inputs, 'solve.mjs');
+  await build({
+    entryPoints: [join(here, 'bake.ts')],
+    outfile: file,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    plugins: [
+      {
+        name: 'native-weights',
+        setup(ctx) {
+          ctx.onResolve({ filter: /^nedo-web-sim$/ }, () => ({
+            path: import.meta.resolve('nedo-web-sim'),
+            external: true,
+          }));
+        },
+      },
+    ],
+  });
+  const { bake } = await import(pathToFileURL(file));
+  const { create, globals } = await import('webgpu');
+  Object.assign(globalThis, globals);
+  // Retain the Dawn entry point while the device is alive.
+  const gpu = create([]);
+  const result = await bake(gpu, inputs, Object.keys(frames), new Uint8Array(readFileSync(source)));
+  writeFileSync(join(out, 'study.gz'), gzipSync(JSON.stringify(result)));
+}
+const viewer = await build({ entryPoints: [join(here, 'viewer.ts')], write: false, bundle: true, minify: true });
+const data = readFileSync(join(out, 'study.gz')).toString('base64');
+const html = read('viewer.html')
+  .replace('/* css */', () => read('style.css'))
+  .replace('/* script */', () => viewer.outputFiles[0].text)
+  .replace('DATA_HERE', () => data);
+writeFileSync(join(out, 'index.html'), html);
+console.log(join(out, 'index.html'));
