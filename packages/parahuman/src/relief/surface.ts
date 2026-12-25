@@ -84,7 +84,7 @@ export interface Sampling<C extends SurfaceCell> {
   fineFrom: number;
   sizeAt: (position: T.Vector3) => number;
   accept: (previous: C | undefined, position: T.Vector3, distance: number) => boolean;
-  emit: (cell: SurfaceCell, triangle: number, weights: T.Vector3) => C;
+  emit: (cell: SurfaceCell, triangle: number, weights: T.Vector3, previous: C | undefined) => C;
 }
 
 // Sample triangle coverage at cell centers. Sizes must agree throughout
@@ -111,6 +111,7 @@ export function sampleMesh<C extends SurfaceCell>(
   const vertex = (i: number) => (g.index ? g.index.getX(i) : i);
   const ns = [new T.Vector3(), new T.Vector3(), new T.Vector3()];
   const uvs = [new T.Vector2(), new T.Vector2(), new T.Vector2()];
+  const footwear = mesh.name.startsWith('wardrobe.boots.') && !!uv;
   for (let i = 0; i < count; i += 3) {
     for (let j = 0; j < 3; j++) {
       const index = vertex(i + j);
@@ -135,7 +136,8 @@ export function sampleMesh<C extends SurfaceCell>(
             const distance = closest.distanceToSquared(p);
             if (distance > radius * radius) continue;
             const key = (x * 1024 + y) * 1024 + z;
-            if (!accept(cells.get(key), p, distance)) continue;
+            const previous = cells.get(key);
+            if (!accept(previous, p, distance)) continue;
             if (!tri.getBarycoord(closest, weights)) continue;
             const n = new T.Vector3()
               .addScaledVector(ns[0], weights.x)
@@ -146,9 +148,20 @@ export function sampleMesh<C extends SurfaceCell>(
               .addScaledVector(uvs[0], weights.x)
               .addScaledVector(uvs[1], weights.y)
               .addScaledVector(uvs[2], weights.z);
+            // A large boot cell can cover dozens of texels on one UV island.
+            // Sample inside this triangle so a seam never pulls in the
+            // padding or a neighbouring island from the texture atlas.
+            const color = read(footwear ? texel.clone() : texel);
+            if (footwear) {
+              for (let j = 0; j < 3; j++) {
+                const t = Math.min(0.45, (0.48 * size) / Math.max(0.001, closest.distanceTo(corners[j])));
+                color.add(read(texel.clone().lerp(uvs[j], t)));
+              }
+              color.multiplyScalar(0.25);
+            }
             cells.set(
               key,
-              emit({ center: p.clone(), size, part, color: read(texel), normal: n, distance }, i, weights),
+              emit({ center: p.clone(), size, part, color, normal: n, distance }, i, weights, previous),
             );
           }
     }

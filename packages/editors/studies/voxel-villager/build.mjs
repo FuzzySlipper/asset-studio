@@ -61,8 +61,9 @@ async function sample() {
     if (chaos) {
       // Load only the actors in view. Bake in pairs to bound browser memory.
       const cast = [];
-      for (let i = 0; i < 15; i += 2) {
-        const pair = await Promise.all([i, i + 1].filter((n) => n < 15).map(run));
+      const count = 4 * 5;
+      for (let i = 0; i < count; i += 2) {
+        const pair = await Promise.all([i, i + 1].filter((n) => n < count).map(run));
         for (const model of pair) cast.push(gzipSync(model).toString('base64'));
       }
       return cast;

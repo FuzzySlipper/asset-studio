@@ -6,7 +6,7 @@ import { reliefFace, unit } from '@asset-studio/parahuman/relief';
 // same bones as the stock wardrobe before the field or carrier is sampled.
 export function uniform(human: HumanModel, role: number, direction: number) {
   const f = reliefFace(human);
-  const scale = [1, 1.12, 1.04][direction];
+  const scale = [1, 1.12, 1.04, 1.016][direction];
   const head = human.skeleton.bones.get('head')!;
   const chest = human.skeleton.bones.get('chest')!;
   const eyes = new T.Vector3().fromArray(f.eyes);

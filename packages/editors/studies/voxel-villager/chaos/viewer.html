@@ -18,8 +18,7 @@ header>p{color:var(--muted);margin:0;font:italic 16px Georgia,serif}
 #legend button{font:17px Georgia,serif;padding:8px 3px}
 #legend span{display:block;color:var(--muted);font:12px/1.45 system-ui,sans-serif}
 #legend button:hover{background:#304347}
-#legend{background:#1d3034;grid-template-columns:repeat(5,1fr)}
-#stage[data-compare=true]+#legend{grid-template-columns:repeat(3,1fr)}
+#legend{background:#1d3034}
 #stage{height:clamp(265px,min(30vw,100svh - 325px),690px);background:radial-gradient(ellipse at 60% 48%,#686f66,#3d5151 65%,#243537);background-size:calc(100% / var(--copies)) 100%}
 #stage[data-compare=true]{height:clamp(305px,min(48vw,100svh - 325px),875px)}
 #stage[data-frame=Waist]{height:clamp(280px,min(31vw,100svh - 325px),835px)}
@@ -38,7 +37,7 @@ header>p{color:var(--muted);margin:0;font:italic 16px Georgia,serif}
 footer{justify-content:space-between;margin:8px 0}
 footer button{padding:6px 12px;font-size:13px}
 [hidden]{display:none!important}
-@media(max-width:925px){
+@media(max-width:1100px){
   #panel nav{width:100%}#panel{gap:4px}#legend button{font-size:14px}
   header>p{display:none}#panel nav button{white-space:normal;flex:1}
   .bar{gap:5px}#legend span{font-size:10px}

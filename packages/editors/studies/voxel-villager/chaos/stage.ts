@@ -6,12 +6,12 @@ import { presets } from '../expressions/lighting';
 import { actionAt, forward } from '../expressions/glance';
 import { poses } from '../expressions/performance';
 import type { Character } from '../expressions/bake';
-import { indexOf, roles, directions } from './cast';
+import { indexOf, roles, directions, revised } from './cast';
 import { street } from './street';
 
 type Actor = ReturnType<typeof actor>;
 export const state = {
-  direction: 1,
+  direction: revised,
   role: 2,
   frame: 'Faces',
   compare: false,
@@ -106,7 +106,7 @@ export function theatre(root: HTMLElement, packed: string[]) {
   const local = camera.clone();
   const target = new T.Vector3();
   let set: T.Scene | undefined;
-  function pose(a: Actor, role: number, yaw: number) {
+  function pose(a: Actor, role: number, yaw: number, finish: number) {
     const { uniforms: u } = a;
     const action = actionAt(state.time, role);
     const live = state.motion !== 'Still';
@@ -121,7 +121,7 @@ export function theatre(root: HTMLElement, packed: string[]) {
     const stride = live && state.motion === 'Walk' && !isStreet() ? action.stride : null;
     const pose = a.sample(stride, look);
     const face = state.expression === 'Auto' ? (live ? action.expression : {}) : poses[state.expression];
-    a.expression(face, 2, look);
+    a.expression(face, 2, look, finish === revised ? 'contour' : 'blush');
     u.groundY.value = pose.floor;
     u.strength.value = 0.84;
     u.sun.value.copy(sun).applyAxisAngle(up, -yaw);
@@ -174,11 +174,12 @@ export function theatre(root: HTMLElement, packed: string[]) {
     if (isStreet()) frameStreet(w, h);
     ids.forEach((id, i) => {
       const a = people.get(id)!;
-      a.paint(state.compare && state.vary !== 1 ? i : state.direction);
+      const finish = state.compare && state.vary !== 1 ? i : state.direction;
+      a.paint(finish);
       const role = id % roles.length;
       const [x, z, heading] = positions[role];
       const yaw = isStreet() ? heading * T.MathUtils.DEG2RAD : 0;
-      const result = pose(a, role, yaw);
+      const result = pose(a, role, yaw, finish);
       if (isStreet()) {
         local.copy(camera);
         local.position.sub(new T.Vector3(x, 0, z)).applyAxisAngle(up, -yaw);
@@ -189,25 +190,29 @@ export function theatre(root: HTMLElement, packed: string[]) {
       } else {
         const left = Math.round((i * w) / ids.length),
           width = Math.round(((i + 1) * w) / ids.length) - left;
-        const body = state.frame === 'Figures',
+        const shoes = state.frame === 'Footwear',
+          body = state.frame === 'Figures',
           bust = state.frame === 'Waist';
         const angle = state.angle * T.MathUtils.DEG2RAD;
-        if (body) target.set(0, 1.066, 0);
+        if (shoes) target.set(0, 0.18, 0.047);
+        else if (body) target.set(0, 1.066, 0);
         else {
           target.copy(a.eyes);
           target.z -= 0.055;
           target.applyMatrix4(result.head);
           target.y -= result.floor + (bust ? 0.251 : 0.036);
         }
-        const span = Math.max(
-          body ? 2.28 : bust ? 1.19 : 0.531,
-          ((body ? 0.99 : bust ? 0.815 : 0.351) * h) / width,
-        );
+        const walkingFeet = shoes && state.motion === 'Walk';
+        const shoeWidth = walkingFeet ? 1.11 : 0.61;
+        const spanX = body ? 0.99 : bust ? 0.815 : shoes ? shoeWidth : 0.351;
+        const span = Math.max(body ? 2.28 : bust ? 1.19 : walkingFeet ? 0.88 : 0.531, spanX * h / width);
         studio.top = span / 2;
         studio.bottom = -studio.top;
         studio.right = (span * width) / (2 * h);
         studio.left = -studio.right;
-        studio.position.set(4 * Math.sin(angle), body ? 0.27 : 0.08, 4 * Math.cos(angle)).add(target);
+        studio.position
+          .set(4 * Math.sin(angle), shoes ? 1.58 : body ? 0.27 : 0.08, 4 * Math.cos(angle))
+          .add(target);
         studio.lookAt(target);
         studio.updateProjectionMatrix();
         studio.getWorldDirection(a.uniforms.toEye.value).negate();

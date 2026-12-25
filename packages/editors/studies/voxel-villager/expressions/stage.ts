@@ -427,15 +427,20 @@ export function actor(renderer: T.WebGLRenderer, model: Character, paint?: Paint
     uniforms.tint.value = look.tint / 100;
   }
   let old = '';
-  function expression(values: ExpressionWeights, paint: number, look: Look) {
+  function expression(
+    values: ExpressionWeights,
+    paint: number,
+    look: Look,
+    cheeks: 'blush' | 'contour' = 'blush',
+  ) {
     const weights = EXPRESSION_NAMES.map((k) => values[k] ?? 0);
     mesh.morphTargetInfluences!.splice(0, weights.length, ...weights);
     uniforms.follow.value = paint === 2;
-    const current = paint === 2 ? [...weights, look.yawDeg, look.pitchDeg].join(',') : String(paint);
+    const current = paint === 2 ? [...weights, look.yawDeg, look.pitchDeg, cheeks].join(',') : String(paint);
     if (old !== current) {
       const dst = marks.image.data as Uint8Array<ArrayBuffer>;
       if (paint === 0) originalPaint(face, dst);
-      else paintExpression(face, paint === 1 ? {} : values, dst, paint === 2 ? look : undefined);
+      else paintExpression(face, paint === 1 ? {} : values, dst, paint === 2 ? look : undefined, cheeks);
       marks.needsUpdate = true;
       old = current;
     }

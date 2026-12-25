@@ -1,5 +1,6 @@
 import { Part, unit, type ReliefBake } from '@asset-studio/parahuman/relief';
 import { MathUtils } from 'three';
+import { revised } from './cast';
 
 type Color = [number, number, number];
 function rgb(n: number): Color {
@@ -171,7 +172,27 @@ export function illustrate({ rows, face }: ReliefBake, role: number, direction: 
         const plane = side + 0.08 * grain;
         c = mix(c, rgb(0xffb96c), smooth(plane, 0.17, 0.62) * 0.32);
         c = mix(c, rgb(0x624167), (1 - smooth(plane, -0.4, 0.049)) * 0.28);
-        c = mix(c, rgb(0xdd5534), 0.26 * (cheek + nose));
+        if (direction === revised) {
+          // A diagonal change of plane follows the zygomatic arch. Keep
+          // the open mid-cheek quiet between it and the mouth crease.
+          const lateral = a - face.eyeX;
+          const depth = v - (7.9 - 0.54 * lateral);
+          const arch = clamp(1 - ((lateral - 2) / 7) ** 2);
+          const hollow = arch * smooth(depth, 0, 3) * (1 - smooth(depth, 4, 10));
+          const ridge = arch * clamp(1 - Math.abs(depth + 1 + 0.4 * stroke) / 2.4);
+          const cool = mix(mul(skin, 0.63), rgb(0x493451), 0.32);
+          c = mix(c, cool, hollow * (0.31 + 0.19 * face.age));
+          c = mix(c, light, 0.14 * ridge + 0.19 * area(1, face.nose - 1, 1.6, 6));
+          c = mix(c, rgb(0xae543b), 0.11 * nose);
+          // Separate the temple, under-eye and jaw in local skin tones.
+          c = mix(c, cool, 0.25 * area(face.eyeX + 7, -1, 4, 8));
+          c = mix(c, cool, (0.15 + 0.15 * face.age) * area(face.eyeX - 1, 3, 4, 1.6));
+          const fold = Math.abs(a - 5.5 - 0.55 * (v - face.nose - 3));
+          if (v > face.nose + 3 && v < face.seam && fold < 1.05)
+            c = mix(c, ink, (1 - fold / 1.05) * (0.12 + 0.23 * face.age));
+          if (role === 0 || role === 4) c = mix(c, rgb(0x52505a), jaw * (role === 0 ? 0.34 : 0.21));
+          if (role === 4 && v > 4 && v < 11 && a < 15 && stroke > 0.62) c = mix(c, rgb(0x70332a), 0.29);
+        } else c = mix(c, rgb(0xdd5534), 0.26 * (cheek + nose));
         c = mix(c, light, 0.18 * middle + 0.17 * rim + 0.12 * brow);
       }
     }

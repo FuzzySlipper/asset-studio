@@ -1,6 +1,7 @@
 import { beforeAll, expect, it } from 'vitest';
-import { BufferAttribute, Matrix4, PlaneGeometry, UnsignedIntType } from 'three';
+import { BufferAttribute, Matrix4, PlaneGeometry, UnsignedIntType, Vector3 } from 'three';
 import { createHuman } from '../src';
+import { exposedSurface, shellSample, type ShellCell } from '../src/relief/shell';
 import { reducePart, reductionReady } from '../src/kernel/reduction';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 import {
@@ -9,6 +10,7 @@ import {
   faceSize,
   paintExpression,
   packRelief,
+  Part,
   reliefFace,
   reliefMaps,
   reliefPalette,
@@ -124,6 +126,15 @@ it('anchors ink to both eyes and the actual neutral lip seam across two GNM fits
       // A parted mouth adds a dark interior at least one pixel below the closed seam.
       const idx = 4 * ((faceOrigin[1] + Math.round(face.seam) + 1) * faceSize + faceOrigin[0]);
       const neutral = paintExpression(face);
+      const contour = paintExpression(face, {}, undefined, undefined, 'contour');
+      const smiling = paintExpression(face, { mouth_smile: 1 }, undefined, undefined, 'contour');
+      // The new cheek treatment follows an expression without repainting
+      // the eyes or the mouth on a resting face.
+      const band = (y: number) => (faceOrigin[1] + y) * faceSize * 4;
+      expect(contour.slice(0, band(3))).toEqual(neutral.slice(0, band(3)));
+      expect(contour.slice(band(13))).toEqual(neutral.slice(band(13)));
+      expect(contour.slice(band(5), band(10))).not.toEqual(neutral.slice(band(5), band(10)));
+      expect(contour.slice(band(5), band(10))).not.toEqual(smiling.slice(band(5), band(10)));
       const opened = paintExpression(face, { mouth_open: 0.9 });
       expect(opened[idx]).toBeLessThan(neutral[idx]);
       expect(opened[idx + 3]).toBeGreaterThan(neutral[idx + 3]);
@@ -133,6 +144,30 @@ it('anchors ink to both eyes and the actual neutral lip seam across two GNM fits
   }
   expect(seams[1] - seams[0]).toBeGreaterThan(3);
 }, 60000);
+
+it.each([false, true])('keeps a boot shaft exterior over a closer lining, outer first %s', (outerFirst) => {
+  function leather(x: number, y: number, z: number, outward: boolean): ShellCell {
+    return {
+      center: new Vector3(x, y, z),
+      size: 4,
+      part: Part.Leather,
+      color: new Vector3(outward ? 0.7 : 0.1, 0.2, 0.1),
+      normal: new Vector3(0, 0, outward ? 1 : -1),
+      distance: outward ? 1.1 : 0.4,
+    };
+  }
+  const outside = leather(0, 0, 0, true),
+    lining = leather(0, 0, 0, false);
+  const cells = [outerFirst ? shellSample(lining, outside) : shellSample(outside, lining)];
+  // The opposite wall occludes the lining. The outside sees open sky.
+  for (let x = -24; x <= 24; x += 4) for (let y = -24; y <= 24; y += 4) cells.push(leather(x, y, -12, false));
+  const count = cells.length;
+  const ao = exposedSurface(cells);
+  expect(ao).toHaveLength(count);
+  expect(ao[0]).toBeGreaterThan(0.9);
+  expect(cells[0].normal.z).toBe(1);
+  expect(cells[0].color.x).toBe(0.7);
+});
 
 it('bakes a posed MPFB character at neutral without changing its live expression or dropping its legs', () => {
   const human = createHuman({

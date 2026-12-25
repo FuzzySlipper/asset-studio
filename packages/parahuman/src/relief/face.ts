@@ -19,6 +19,7 @@ export function paintExpression(
   weights: ExpressionWeights = {},
   out = new Uint8Array(faceSize * faceSize * 4),
   gaze?: EyeLookState,
+  cheeks: 'blush' | 'contour' = 'blush',
 ) {
   out.fill(0);
   const {
@@ -62,13 +63,24 @@ export function paintExpression(
     const eye = Math.round(eyeX);
     const w = Math.round(eyeRadius * 1.08);
     const browY = -face.browHeight - 1.75 * up;
-    // Accents follow the cheek lift. Leave the middle of each plane open
-    // for lighting instead of shading a whole cheek in pigment.
-    for (let j = -4; j <= 4; j++)
-      for (let i = -5; i <= 5; i++) {
-        const strength = 0.47 * Math.exp((-i * i) / 21 - (j * j) / 9);
-        dot(s * (eye + 2 + i), 7 + j - smile * 0.88, blush, strength);
+    if (cheeks === 'contour') {
+      // A broken ridge running out toward the ear. The smile compresses
+      // the plane upward, meeting the lower lid during a squint.
+      const lift = smile * 1.45 + blink * 0.48;
+      for (let i = -2; i <= 6; i++) {
+        const x = s * (eye + i);
+        const ridge = 7.4 - i * 0.48 - lift + 0.07 * s;
+        if (i !== 2 && i < 5) dot(x, ridge, glow, 0.23 - 0.012 * Math.abs(i));
+        if (i > 0 && i !== 4) dot(x, ridge + 2, line, 0.1 + 0.11 * age + 0.07 * smile);
+        if (i < 3) dot(x, ridge + 1, blush, 0.065 + 0.065 * smile);
       }
+    } else {
+      for (let j = -4; j <= 4; j++)
+        for (let i = -5; i <= 5; i++) {
+          const strength = 0.47 * Math.exp((-i * i) / 21 - (j * j) / 9);
+          dot(s * (eye + 2 + i), 7 + j - smile * 0.88, blush, strength);
+        }
+    }
     for (let i = -w - 1; i <= w + 1; i++) {
       const t = i / (w + 1),
         x = s * (eye + i);

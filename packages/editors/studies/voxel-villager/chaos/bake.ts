@@ -1,11 +1,11 @@
 import { bake as portrait } from '../expressions/bake';
-import { names, roles } from './cast';
+import { names, roles, revised } from './cast';
 import { uniform } from './uniform';
 
-// The middle value is deliberately the most exaggerated. Keep the identity,
+// The social pass is deliberately the most exaggerated. Keep the identity,
 // grooming and tailoring choices fixed across the three casts.
 function recipe(role: number, direction: number) {
-  const s = [0, 1, 0.39][direction];
+  const s = [0, 1, 0.39, 0.16][direction];
   const [gender, hair, boots, top, bottom, face, skinTone, hairColor, eyeColor] = [
     [
       'male',
@@ -193,6 +193,16 @@ function recipe(role: number, direction: number) {
       'outfit.neckline': 'crew',
     },
   ][role];
+  // Reduce the soft tissue separately from the width of the cranium or
+  // jaw. Preserve Osric's fuller face and Marta's more prominent bones.
+  const planes =
+    direction === revised
+      ? {
+          'head.fullness': [0.27, 0.5, 0.19, 0.31, 0.29][role],
+          'head.cheekbones': [0.48, 0.37, 0.62, 0.57, 0.46][role],
+          'head.maturity': [0.86, 0.74, 0.93, 0.52, 0.59][role],
+        }
+      : {};
   const layer = 'amiga-' + face;
   return {
     name: names[role],
@@ -234,6 +244,7 @@ function recipe(role: number, direction: number) {
       'outfit.fit': 0.54,
       'outfit.sleeveLength': 1,
       ...identity,
+      ...planes,
     },
   } as const;
 }

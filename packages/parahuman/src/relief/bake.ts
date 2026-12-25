@@ -1,8 +1,8 @@
-import { Box3, Matrix4, Vector3, Mesh, type BufferGeometry } from 'three';
+import { Matrix4, Vector3, Mesh, type BufferGeometry } from 'three';
 import type { HumanModel } from '../human';
 import { EXPRESSION_NAMES, type FaceAnchors } from '../kernel/expressions';
-import { Part, partOf, unit, sampleMesh, posedSurface, type SurfaceCell } from './surface';
-import { Visibility } from './visibility';
+import { Part, partOf, unit, sampleMesh, posedSurface } from './surface';
+import { exposedSurface, shellSample, type ShellCell } from './shell';
 import { packRelief } from './atlas';
 
 export interface ReliefOptions {
@@ -110,7 +110,7 @@ export function reliefRegions(human: HumanModel, face: ReliefFace) {
  * reused across expressions. The model's expression controls are restored. */
 export function bakeRelief(human: HumanModel, options: ReliefOptions = {}): ReliefBake {
   const previous = human.getExpressions();
-  const cells = new Map<number, SurfaceCell>();
+  const cells = new Map<number, ShellCell>();
   human.root.updateMatrixWorld(true);
   const face = reliefFace(human, options);
   const regions = reliefRegions(human, face);
@@ -122,6 +122,7 @@ export function bakeRelief(human: HumanModel, options: ReliefOptions = {}): Reli
       if (/^(iris|pupil)\./.test(mesh.name)) return;
       const g = posedSurface(mesh);
       const part = partOf(mesh.name);
+      const boot = mesh.name.startsWith('wardrobe.boots.');
       try {
         options.prepare?.(mesh, g);
         sampleMesh(cells, mesh, g, {
@@ -129,11 +130,12 @@ export function bakeRelief(human: HumanModel, options: ReliefOptions = {}): Reli
           sizes: [4, 2, 1],
           accept(prior, p, distance) {
             if (!prior) return true;
+            if (boot && prior.part === part) return true;
             if (prior.part === Part.Leather && part === Part.Cloth) return false;
             if (prior.part === Part.Skin && part === Part.Cloth) return true;
             return prior.distance >= distance;
           },
-          emit: (c) => c,
+          emit: (c, _triangle, _weights, prior) => (boot && prior?.part === part ? shellSample(c, prior) : c),
         });
       } finally {
         g.dispose();
@@ -143,12 +145,7 @@ export function bakeRelief(human: HumanModel, options: ReliefOptions = {}): Reli
     human.setExpressions(previous);
   }
   const samples = [...cells.values()];
-  const bounds = new Box3();
-  for (const c of samples) bounds.expandByPoint(c.center);
-  const width = 2 * Math.ceil(bounds.getSize(new Vector3()).length() / 2 + 4);
-  const ao = new Visibility(samples, width, bounds.getCenter(new Vector3())).ambient(
-    samples.map((c) => c.normal),
-  );
+  const ao = exposedSurface(samples);
   const byte = (n: number) => Math.min(255, Math.max(0, Math.round(n * 255)));
   const rows = samples.map(({ center, size, part, color, normal }, i) => {
     const { x, y, z } = normal;

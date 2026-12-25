@@ -5,7 +5,7 @@ import { duration, poses } from '../expressions/performance';
 const el = (id: string) => document.getElementById(id)!;
 const select = (id: string) => el(id) as HTMLSelectElement;
 const input = (id: string) => el(id) as HTMLInputElement;
-const views = ['Faces', 'Waist', 'Figures', 'Street'];
+const views = ['Faces', 'Waist', 'Figures', 'Street', 'Footwear'];
 const initial = { ...state };
 const pressed = (node: Element, flag: boolean) => node.setAttribute('aria-pressed', String(flag));
 function options(id: string, labels: string[]) {
@@ -42,7 +42,9 @@ export function show(data: string[]) {
     const street = isStreet();
     canvas.dataset.frame = state.frame;
     canvas.dataset.compare = String(state.compare);
-    canvas.style.setProperty('--copies', state.compare ? '3' : '5');
+    const columns = state.compare ? directions.length : roles.length;
+    canvas.style.setProperty('--copies', String(columns));
+    el('legend').style.gridTemplateColumns = 'repeat(' + columns + ',1fr)';
     for (const [i, b] of Array.from(el('art').children).entries())
       pressed(b, !state.compare && state.direction === i);
     for (const b of el('frame').children) pressed(b, b.textContent === state.frame);
@@ -78,10 +80,10 @@ export function show(data: string[]) {
       : state.compare
         ? [
             'Same pose and light. Choose a heading to see the whole cast. Drag to turn.',
-            directions[state.direction] + ' paint on all three builds. Drag to turn.',
-            directions[state.direction] + ' build with all three finishes. Drag to turn.',
+            directions[state.direction] + ' paint on all four builds. Drag to turn.',
+            directions[state.direction] + ' build with all four finishes. Drag to turn.',
           ][state.vary]
-        : 'Choose a name to compare all three directions. Drag to turn. Figures share one scale.';
+        : 'Choose a name to compare all four directions. Drag to turn. Figures share one scale.';
   }
   async function refresh() {
     const request = ++version;
