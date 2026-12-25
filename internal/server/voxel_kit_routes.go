@@ -1,0 +1,301 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/FuzzySlipper/asset-studio/internal/config"
+	"github.com/FuzzySlipper/asset-studio/internal/packstore"
+	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
+)
+
+// VoxelKitPreset is the plugin preset whose `config.files` the Voxel Kit & Relief Lab may read and write.
+const VoxelKitPreset = "voxel-kit"
+
+const maxVoxelKitBody = 32 << 20
+
+// voxelKitSaves is held from checking that nobody changed a file until it is written.
+var voxelKitSaves sync.Mutex
+
+type voxelKitFileRef struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Path  string `json:"path"`
+}
+
+type voxelKitFileText struct {
+	Path   string `json:"path"` // relative to the project
+	Text   string `json:"text"`
+	SHA256 string `json:"sha256,omitempty"` // of the text on disk; a save names the one it started from
+}
+
+type voxelKitTexture struct {
+	Path    string `json:"path"` // relative to the project
+	Nearest bool   `json:"nearest"`
+}
+
+// voxelKitFiles are the files a plugin declares: `"files": ["a.json", {"id": "b", "label": "B", "path": "b.json"}]`.
+func voxelKitFiles(plugin config.PluginConfig) []voxelKitFileRef {
+	declared, _ := plugin.Config["files"].([]any)
+	refs := make([]voxelKitFileRef, 0, len(declared))
+	for _, item := range declared {
+		var ref voxelKitFileRef
+		switch file := item.(type) {
+		case string:
+			ref.Path = file
+		case map[string]any:
+			ref.ID, _ = file["id"].(string)
+			ref.Label, _ = file["label"].(string)
+			ref.Path, _ = file["path"].(string)
+		}
+		if ref.Path = strings.TrimSpace(ref.Path); ref.Path == "" {
+			continue
+		}
+		ref.Path = filepath.ToSlash(filepath.Clean(ref.Path))
+		if ref.ID == "" {
+			ref.ID = strings.TrimSuffix(filepath.Base(ref.Path), filepath.Ext(ref.Path))
+		}
+		if ref.Label == "" {
+			ref.Label = ref.ID
+		}
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+// dispatchVoxelKitRoutes serves `voxel-kit/<plugin>` (its files), and under `voxel-kit/<plugin>/<file>` GET, PUT and
+// POST `validate`.
+func (s *Server) dispatchVoxelKitRoutes(rt *ProjectRuntime, sub string, w http.ResponseWriter, r *http.Request) bool {
+	rest, ours := strings.CutPrefix(sub, "voxel-kit/")
+	if !ours {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	plugin, ok := rt.Plugins.PluginByID(parts[0])
+	if !ok || !strings.EqualFold(strings.TrimSpace(plugin.Preset), VoxelKitPreset) {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("no plugin %q with the preset %q", parts[0], VoxelKitPreset))
+		return true
+	}
+	files := voxelKitFiles(plugin)
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"files": files})
+		return true
+	}
+	if len(parts) < 2 {
+		writeError(w, http.StatusMethodNotAllowed, "GET only")
+		return true
+	}
+	var ref *voxelKitFileRef
+	for i := range files {
+		if files[i].ID == parts[1] {
+			ref = &files[i]
+			break
+		}
+	}
+	if ref == nil {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("plugin %q declares no file %q", plugin.ID, parts[1]))
+		return true
+	}
+	switch {
+	case len(parts) == 2 && r.Method == http.MethodGet:
+		s.handleGetVoxelKit(rt, *ref, w, r)
+	case len(parts) == 2 && r.Method == http.MethodPut:
+		s.handleSaveVoxelKit(rt, *ref, w, r)
+	case len(parts) == 3 && parts[2] == "validate" && r.Method == http.MethodPost:
+		s.handleValidateVoxelKit(rt, *ref, w, r)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "GET or PUT a file, or POST to its validate")
+	}
+	return true
+}
+
+// readVoxelKit reads a declared file with what its kits use, with texts of the lab's in place of those on disk.
+func readVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, texts []voxelKitFileText) (*voxelkit.Document, error) {
+	raw, err := rt.PackStore.ReadRaw(ref.Path) // which also keeps the path inside the project
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		return nil, err
+	}
+	abs := func(rel string) string { return filepath.Join(root, filepath.FromSlash(rel)) }
+	main := voxelkit.File{Path: abs(ref.Path), Text: raw}
+	var others []voxelkit.File
+	for _, given := range texts {
+		if given.Path == ref.Path {
+			main.Text = []byte(given.Text)
+		} else {
+			others = append(others, voxelkit.File{Path: abs(given.Path), Text: []byte(given.Text)})
+		}
+	}
+	return voxelkit.Read(main, others...)
+}
+
+func projectRelative(rt *ProjectRuntime, abs string) (string, bool) {
+	root, err := filepath.Abs(rt.Config.RootDir)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+func voxelKitReport(rt *ProjectRuntime, doc *voxelkit.Document) voxelkit.Report {
+	report := doc.Validate()
+	for _, found := range [][]voxelkit.Problem{report.Problems, report.Warnings} {
+		for i := range found {
+			if rel, ok := projectRelative(rt, found[i].File); ok {
+				found[i].File = rel
+			}
+		}
+	}
+	return report
+}
+
+func voxelKitWriteStatus(rt *ProjectRuntime, doc *voxelkit.Document, allowMainEdit bool) (writable bool, reason string, mainGuard bool) {
+	mainGuard = rt.Config.Worktrees != nil && rt.Config.Worktrees.Enabled && !rt.IsWorktree
+	if mainGuard && !allowMainEdit {
+		return false, "Shared main checkout is read-only by default; switch to a worktree (&wt=) to edit or unlock main editing", mainGuard
+	}
+	if rel, ok := projectRelative(rt, doc.Files[0].Path); !ok || rt.PackStore.IsReadOnlyPath(rel) {
+		return false, "This file is in a read-only mount", mainGuard
+	}
+	return true, "", mainGuard
+}
+
+func writeVoxelKitError(w http.ResponseWriter, err error) {
+	status := http.StatusUnprocessableEntity
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		status = http.StatusNotFound
+	case errors.Is(err, packstore.ErrReadOnly):
+		status = http.StatusForbidden
+	}
+	writeError(w, status, err.Error())
+}
+
+func (s *Server) handleGetVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w http.ResponseWriter, r *http.Request) {
+	doc, err := readVoxelKit(rt, ref, nil)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	files := make([]voxelKitFileText, 0, len(doc.Files))
+	for _, file := range doc.Files {
+		if rel, ok := projectRelative(rt, file.Path); ok {
+			files = append(files, voxelKitFileText{Path: rel, Text: string(file.Text), SHA256: file.SHA256()})
+		}
+	}
+	textures := map[string]voxelKitTexture{}
+	for id, texture := range doc.Textures {
+		if rel, ok := projectRelative(rt, texture.Path); ok {
+			textures[id] = voxelKitTexture{Path: rel, Nearest: texture.Nearest}
+		}
+	}
+	writable, reason, mainGuard := voxelKitWriteStatus(rt, doc, allowMainEditFromRequest(r))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"file":              ref,
+		"files":             files,
+		"textures":          textures,
+		"report":            voxelKitReport(rt, doc),
+		"writable":          writable,
+		"writeReason":       reason,
+		"mainCheckoutGuard": mainGuard,
+	})
+}
+
+func decodeVoxelKitTexts(w http.ResponseWriter, r *http.Request) ([]voxelKitFileText, bool) {
+	var body struct {
+		Files []voxelKitFileText `json:"files"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxVoxelKitBody)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return nil, false
+	}
+	return body.Files, true
+}
+
+func (s *Server) handleValidateVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w http.ResponseWriter, r *http.Request) {
+	texts, ok := decodeVoxelKitTexts(w, r)
+	if !ok {
+		return
+	}
+	doc, err := readVoxelKit(rt, ref, texts)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, voxelKitReport(rt, doc))
+}
+
+func (s *Server) handleSaveVoxelKit(rt *ProjectRuntime, ref voxelKitFileRef, w http.ResponseWriter, r *http.Request) {
+	texts, ok := decodeVoxelKitTexts(w, r)
+	if !ok {
+		return
+	}
+	if len(texts) == 0 {
+		writeError(w, http.StatusBadRequest, "no files to save")
+		return
+	}
+	voxelKitSaves.Lock()
+	defer voxelKitSaves.Unlock()
+
+	// Only the declared file and the ones beside it that it uses may be written, and only over what the lab started from.
+	onDisk, err := readVoxelKit(rt, ref, nil)
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	if writable, reason, _ := voxelKitWriteStatus(rt, onDisk, allowMainEditFromRequest(r)); !writable {
+		writeError(w, http.StatusForbidden, reason)
+		return
+	}
+	hashes := map[string]string{}
+	for _, file := range onDisk.Files {
+		if rel, ok := projectRelative(rt, file.Path); ok {
+			hashes[rel] = file.SHA256()
+		}
+	}
+	for _, given := range texts {
+		hash, known := hashes[given.Path]
+		if !known {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("%q is not %s or a file it uses", given.Path, ref.Path))
+			return
+		}
+		if hash != given.SHA256 {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    fmt.Sprintf("%s changed on disk since it was opened", given.Path),
+				"conflict": given.Path,
+			})
+			return
+		}
+		if rt.PackStore.IsReadOnlyPath(given.Path) {
+			writeError(w, http.StatusForbidden, given.Path+" is in a read-only mount")
+			return
+		}
+	}
+	doc, err := readVoxelKit(rt, ref, texts) // refuses what is not JSON or has no kit left
+	if err != nil {
+		writeVoxelKitError(w, err)
+		return
+	}
+	saved := make([]voxelKitFileText, 0, len(texts))
+	for _, given := range texts {
+		if err := rt.PackStore.WriteRaw(given.Path, []byte(given.Text), false); err != nil {
+			writeVoxelKitError(w, err)
+			return
+		}
+		saved = append(saved, voxelKitFileText{Path: given.Path, SHA256: voxelkit.File{Text: []byte(given.Text)}.SHA256()})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "files": saved, "report": voxelKitReport(rt, doc)})
+}

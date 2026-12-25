@@ -1,0 +1,180 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/FuzzySlipper/asset-studio/internal/config"
+)
+
+const voxelKitTestKit = `[{"type": "voxel_kit", "id": "kit", "surfaces": "set",
+  "pieces": {"kerb": {"rows": ["#"], "legend": {"#": [{"from": 0, "to": 1, "surface": "stone"}]}}}, "styles": {}}]
+`
+
+const voxelKitTestSet = `[
+  {"type": "asset", "id": "wall", "file": "textures/wall.png", "sampling": "nearest"},
+  {"type": "surface_set", "id": "set", "surfaces": {"stone": {"texture": "wall"}}}
+]
+`
+
+type voxelKitClient struct {
+	t    *testing.T
+	base string
+}
+
+func (c voxelKitClient) call(method, path string, body any, header ...string) (int, map[string]any) {
+	c.t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, c.base+path, bytes.NewReader(raw))
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	var out map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		c.t.Fatal(err)
+	}
+	return res.StatusCode, out
+}
+
+func serveVoxelKit(t *testing.T, mount, extra string) (string, voxelKitClient) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"asset-studio.json": `{"schema": "asset-studio/1", "project": "game", "mounts": {"art": {"path": "art"` + mount + `}}` + extra + `,
+			"plugins": [
+				{"id": "lab", "label": "Lab", "preset": "voxel-kit", "config": {"files": ["art/kit.json", {"id": "out", "path": "../secret.json"}]}},
+				{"id": "other", "label": "Other", "uiModule": "x.mjs", "config": {"files": ["art/kit.json"]}}
+			]}`,
+		"art/kit.json":      voxelKitTestKit,
+		"art/surfaces.json": voxelKitTestSet,
+		"art/secret.json":   `[{"type": "asset", "id": "x", "file": "../../outside.png"}]`,
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Options{Projects: []*config.ProjectConfig{cfg}, RepoRoot: dir, HubStoreDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return dir, voxelKitClient{t: t, base: ts.URL + "/api/v1/p/game/voxel-kit/"}
+}
+
+func TestVoxelKitFilesAreReadCheckedAndSaved(t *testing.T) {
+	dir, client := serveVoxelKit(t, "", "")
+
+	status, opened := client.call("GET", "lab/kit", nil)
+	if status != http.StatusOK || opened["writable"] != true {
+		t.Fatalf("%d %v", status, opened)
+	}
+	files := opened["files"].([]any)
+	if len(files) != 2 {
+		t.Fatalf("the set beside the kit is not there: %v", files)
+	}
+	set := files[1].(map[string]any)
+	if set["path"] != "art/surfaces.json" || set["text"] != voxelKitTestSet {
+		t.Errorf("set: %v", set)
+	}
+	textures := opened["textures"].(map[string]any)
+	if len(textures) != 1 || textures["wall"].(map[string]any)["path"] != "art/textures/wall.png" {
+		t.Errorf("textures, of which none may be outside the project: %v", textures)
+	}
+
+	changed := strings.Replace(voxelKitTestSet, `"stone": {`, `"stone": {"relief": "gone", `, 1)
+	texts := func(text, hash string) map[string]any {
+		return map[string]any{"files": []map[string]any{{"path": "art/surfaces.json", "text": text, "sha256": hash}}}
+	}
+	status, report := client.call("POST", "lab/kit/validate", texts(changed, ""))
+	problems, _ := report["problems"].([]any)
+	if status != http.StatusOK || len(problems) != 1 || problems[0].(map[string]any)["file"] != "art/surfaces.json" {
+		t.Errorf("%d %v", status, report)
+	}
+
+	hash := set["sha256"].(string)
+	if status, out := client.call("PUT", "lab/kit", texts("[", hash)); status != http.StatusUnprocessableEntity {
+		t.Errorf("text that is not JSON: %d %v", status, out)
+	}
+	status, saved := client.call("PUT", "lab/kit", texts(changed, hash))
+	if status != http.StatusOK {
+		t.Fatalf("%d %v", status, saved)
+	}
+	onDisk := func() string {
+		raw, err := os.ReadFile(filepath.Join(dir, "art", "surfaces.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if onDisk() != changed {
+		t.Errorf("on disk: %s", onDisk())
+	}
+	if status, out := client.call("PUT", "lab/kit", texts(voxelKitTestSet, hash)); status != http.StatusConflict || onDisk() != changed {
+		t.Errorf("a save over somebody else's: %d %v", status, out)
+	}
+	next := saved["files"].([]any)[0].(map[string]any)["sha256"].(string)
+	if status, out := client.call("PUT", "lab/kit", texts(voxelKitTestSet, next)); status != http.StatusOK || onDisk() != voxelKitTestSet {
+		t.Errorf("a second save: %d %v", status, out)
+	}
+}
+
+func TestVoxelKitRoutesReachOnlyWhatThePluginDeclares(t *testing.T) {
+	_, client := serveVoxelKit(t, "", "")
+	stray := map[string]any{"files": []map[string]any{{"path": "asset-studio.json", "text": "{}", "sha256": ""}}}
+	for _, c := range []struct {
+		method, path string
+		body         any
+		status       int
+	}{
+		{"GET", "lab", nil, http.StatusOK},
+		{"GET", "other", nil, http.StatusNotFound},
+		{"GET", "lab/secret", nil, http.StatusNotFound},
+		{"GET", "lab/out", nil, http.StatusUnprocessableEntity},
+		{"DELETE", "lab/kit", nil, http.StatusMethodNotAllowed},
+		{"PUT", "lab/kit", map[string]any{}, http.StatusBadRequest},
+		{"PUT", "lab/kit", stray, http.StatusForbidden},
+	} {
+		if status, out := client.call(c.method, c.path, c.body); status != c.status {
+			t.Errorf("%s %s: %d, want %d: %v", c.method, c.path, status, c.status, out)
+		}
+	}
+}
+
+func TestVoxelKitSavesKeepToReadOnlyMountsAndMainCheckouts(t *testing.T) {
+	save := func(client voxelKitClient, header ...string) (int, map[string]any) {
+		_, opened := client.call("GET", "lab/kit", nil)
+		return client.call("PUT", "lab/kit", map[string]any{"files": opened["files"]}, header...)
+	}
+	_, client := serveVoxelKit(t, `, "readonly": true`, "")
+	if status, out := save(client, "X-Studio-Allow-Main-Edit", "true"); status != http.StatusForbidden {
+		t.Errorf("read-only mount: %d %v", status, out)
+	}
+	_, client = serveVoxelKit(t, "", `, "worktrees": {"enabled": true}`)
+	if status, out := save(client); status != http.StatusForbidden {
+		t.Errorf("main checkout: %d %v", status, out)
+	}
+	if status, out := save(client, "X-Studio-Allow-Main-Edit", "true"); status != http.StatusOK {
+		t.Errorf("unlocked main checkout: %d %v", status, out)
+	}
+}

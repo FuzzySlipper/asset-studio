@@ -1,0 +1,149 @@
+[
+ {
+  "name": "one pixel to a half cube",
+  "pixels": [
+   "ffffffffffffffffffffffffffffffff",
+   "ffffffff000000ff000000ffffffffff",
+   "ffffffff000000ff000000ffffffffff",
+   "ffffffffffffffffffffffffffffffff"
+  ],
+  "width": 4,
+  "height": 4,
+  "threshold": 0.5,
+  "invert": false,
+  "picture": [
+   "####",
+   "#..#",
+   "#..#",
+   "####"
+  ]
+ },
+ {
+  "name": "inverted",
+  "pixels": [
+   "ffffffffffffffffffffffffffffffff",
+   "ffffffff000000ff000000ffffffffff",
+   "ffffffff000000ff000000ffffffffff",
+   "ffffffffffffffffffffffffffffffff"
+  ],
+  "width": 4,
+  "height": 4,
+  "threshold": 0.5,
+  "invert": true,
+  "picture": [
+   "....",
+   ".##.",
+   ".##.",
+   "...."
+  ]
+ },
+ {
+  "name": "shrunk by a fraction",
+  "pixels": [
+   "20776dff250245ffc6162aff4900c7ff3240afff52c3c9ff3bb0e8ff33c879ff7be993ffcdd754ffc5a65fff9d762dff40d8beff",
+   "8d14e2ff8308eeff8f1f2effd88a57ff2438b2ffdd3e7efff711b7ff617208ffc3430aff888d3fff60aef0ff84a31bff239426ff",
+   "3a19efffae9bafff6ccf0fffc462d6ff587fe8ff98b5a3ff990958ffec9408ff9851e7ffc21f61ffdd61e9ff0c7bc0ff856674ff",
+   "6e92e0ffcdc0ceff3d8e92ff90904affd36c91fff3c0acffba911bff2d3dd5ffac99ddff836f85ff82d465ff97ec07fffc18c6ff",
+   "9fd721ff9b5676fff92e16ff77b3f6ffc7aba4ff8d7031ff9c295fff8eb2afffedd3a0ff3ef2ebff0a97eeff3ab077fffc2698ff",
+   "65c14cff402cc7ff63ebe0ffa8f563ffc3cd96ff1cf35fffee7be6ff0a8867ff2b4a36ff60a6d7ffb50fd6ff282d7dff6e57f9ff",
+   "03099cffaacd7cffd3ca65ffc7e015ffed7daeff578342ff6e5fe4ff5b8207ffe9fa04ff03a6deff72c031ff01ce23ff38235bff",
+   "2b2cb0fff4e208ff8921aafff00e41ffa67ef8ff71717bff468d3bffcce20dffba73f5ff5c001affa3174eff2d0899ff125adfff",
+   "efa09aff2672d1ff98149fffec379fff26dea1ffbe8a40ff239d8fffd23b9cff90d1fcff9053c3ffaefd03ffc380f1ff792331ff"
+  ],
+  "width": 5,
+  "height": 4,
+  "threshold": 0.5,
+  "invert": false,
+  "picture": [
+   "...##",
+   "##.##",
+   "####.",
+   "..##."
+  ]
+ },
+ {
+  "name": "clear pixels are dark",
+  "pixels": [
+   "e6b1167939cff123858421e1d002402bb5dab96a85a8e669f92f42fde075d0d80133f25bac0c94b6c3c22b9071c303ad28f4ea293908881c1c522f40c8910ab6",
+   "4df5e474855a22a4f106c90c9eba96943910e38555f2e6df69eb7cac5034cdd6e1a54f7ece9e1e9d5dad3e240c47a3da0ae159c95f56a0a7f13bc1d33359968d",
+   "eda3263c7819137c841fb8fd9384338904c346380a3b048c3b533b4a484d7166270a1c846678ea115ae13d1e1eea287296f1490749d6bc49f16952defaf790c2",
+   "a1374dee1e4702f895c0ef4b52b5c87e8832ac96e33ec8583bf059fa6284655b5c1b8b87c247d7f87616cb1176c00f141bf23b5bab921f609ff64c45bd8bebd7",
+   "3a61ff5c4ee0338a1826c35412dde96717018f0b850c30283077ee02cdde50db79a6707425ba682ac2594b45b3b577f771f23927537e04bfac5f8b0340e7ad71",
+   "08a0e91fde4bd27dc3bcbd6647d1c94738c6a0c111d6d36b8a9cff5b4ccce1b41e150f27262adb86325af3309d5637f8b6a4df7149a77e915d4c4ec8b88606b0",
+   "9171d0b36348cc752950fa83a22e627f5bafa16c6f72f8caac2e66bb17a4dc67cd7be79d186b21ab68db91cfec14d636907cdfa4459b29e63f13b8d531766bb3",
+   "e85796158c4e8704e61dda67f1438acd301493ec208c60eaeb8c727cd883302ad0aeecb6ea4746250cdb22f16242c612abcdf0a0a780da173622ad5916b61747",
+   "03c7cadbed945337004511a012587c3497b2b7064d537b73f6530a08ff15dc14934a348f2aecb9db02fcd0f5c1d5c9712dccf679d09cd18f6699d448766bc35b",
+   "020dc5dcf90c2b3384728623070cdb0b5650cd66ac285e910ee11bf9f97d13dfd8e643381f710bd0976b260b9d464d393f00fc65bad9354a7a1d448f2843620f",
+   "20ea615d78ad3e468fc02bae2413be9c26b3ec66e54bbb3dd66c0456659f68d5260e8b54a0cd3f4c840bdd274ff62b7c3d3367b4019f82d3828da7b2a25f9b5c",
+   "1b2ca2fc3876fd3d4a4094a04cd6af9547e23d4ae57162c09c220252951434badf0b65d72b6f1ed1c2c0a71d9689ff9b08c6605b3a14ea94c015983f971f132e",
+   "4fac550cc062deb1fe40ddb83056760fba600627a9980419b04b952e27173ac9e66e6a7555f810fed901db4741507b32e6513451bdcd0a82b47b359924364cc5",
+   "d5235b3f953daa25e4b2916db7bb7b201dc18f13f72b96e50d7119cd517ba95e1fee47e49d7944506edade96a6d1387c453e13cf2d5905cad93ccf3f3377a2c5",
+   "ba256c31f42a861472da7b09b725a824d5642d4067011e93e550f97ca11e35df29c1d087c96625373e1ab39ff0a4973033904eee9db0a3b7ef1a0bbc02c476ec",
+   "46fbb370720f7e48728de430752be1f448d8aef152c30f28ffe8216fa1985bea3ebf7c50d5006e6d5ffc934f431bdc92e20b242dd079cc71e9d6796da9f32760"
+  ],
+  "width": 8,
+  "height": 8,
+  "threshold": 0.25,
+  "invert": false,
+  "picture": [
+   "#.##.#.#",
+   ".#.#...#",
+   "...#.##.",
+   "..#.###.",
+   "...###..",
+   ".#......",
+   "....#...",
+   "...#..##"
+  ]
+ },
+ {
+  "name": "grown",
+  "pixels": [
+   "ffffffff000000ff",
+   "000000ffffffffff"
+  ],
+  "width": 5,
+  "height": 3,
+  "threshold": 0.5,
+  "invert": false,
+  "picture": [
+   "###..",
+   "#####",
+   "..###"
+  ]
+ },
+ {
+  "name": "colours by how bright they look",
+  "pixels": [
+   "00ff00ffff0000ff0000ffffbcbcbcff"
+  ],
+  "width": 4,
+  "height": 1,
+  "threshold": 0.5,
+  "invert": false,
+  "picture": [
+   "#..#"
+  ]
+ },
+ {
+  "name": "a flat image right at the threshold",
+  "pixels": [
+   "ffffff33ffffff33ffffff33ffffff33ffffff33ffffff33",
+   "ffffff33ffffff33ffffff33ffffff33ffffff33ffffff33",
+   "ffffff33ffffff33ffffff33ffffff33ffffff33ffffff33",
+   "ffffff33ffffff33ffffff33ffffff33ffffff33ffffff33",
+   "ffffff33ffffff33ffffff33ffffff33ffffff33ffffff33",
+   "ffffff33ffffff33ffffff33ffffff33ffffff33ffffff33"
+  ],
+  "width": 4,
+  "height": 4,
+  "threshold": 0.2,
+  "invert": false,
+  "picture": [
+   "####",
+   "####",
+   "####",
+   "####"
+  ]
+ }
+]

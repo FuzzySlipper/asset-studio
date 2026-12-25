@@ -1,0 +1,309 @@
+/** What the lab and the proofs show: walls of one surface for a relief, one piece on its wall, and a dressed bay. */
+import { dressTiles, dressWall, type Laid, type Way } from './dressing.js';
+import { Palette, VoxelGrid, type Size3 } from './grid.js';
+import {
+  CELL_METRES,
+  DEFAULT_RESOLUTION,
+  firstSurface,
+  reliefOf,
+  surfaceOfRole,
+  type StyleSpec,
+  type SurfaceSetSpec,
+  type VoxelKitSpec,
+} from './model.js';
+import { VoxelPiece } from './piece.js';
+import { Reliefs, carveRelief, cubeRelief } from './relief.js';
+
+export interface SceneLamp {
+  /** In cubes from the grid's corner. */
+  at: Size3;
+  color: string;
+  intensity: number;
+  /** In metres. */
+  range: number;
+}
+
+export interface VoxelScene {
+  grid: VoxelGrid;
+  /** The surface of each slot, from 1. */
+  surfaces: string[];
+  cubeMetres: number;
+  lamps: SceneLamp[];
+  /** What the camera looks at, in cubes from the grid's corner. */
+  focus: Size3;
+}
+
+export type ReliefWall = 'wide' | 'strip' | 'blast';
+
+export const RELIEF_WALLS: { id: ReliefWall; label: string; note: string }[] = [
+  { id: 'wide', label: 'Wide wall', note: '2 × 3 m: how the middle repeats' },
+  { id: 'strip', label: 'Pillar', note: '0.5 × 3 m: whether both borders fit' },
+  { id: 'blast', label: 'Blast hole', note: 'shot open: how the border frames a ragged edge' },
+];
+
+/** The share of the voxels on outer edges that wear, and how they gather: as `VoxelRelief.Wear` and `VoxelPatches`. */
+const WORN_SHARE = 0.23;
+const WORN_RIM = 0.273 - 0.133 * Math.log(WORN_SHARE / (1 - WORN_SHARE));
+
+function placeChance(x: number, y: number, z: number): number {
+  let h = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca77) ^ Math.imul(z, 0xc2b2ae3d);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+  return ((h ^ (h >>> 15)) >>> 8) / 16777216;
+}
+
+function swell(x: number, y: number, z: number): number {
+  const low = [x, y, z].map(Math.floor);
+  const [u, v, w] = [x, y, z].map((at, axis) => {
+    const t = at - low[axis];
+    return t * t * (3 - 2 * t);
+  });
+  const corner = (dx: number, dy: number, dz: number) => placeChance(low[0] + dx, low[1] + dy, low[2] + dz);
+  const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+  const layer = (dz: number) =>
+    mix(mix(corner(0, 0, dz), corner(1, 0, dz), u), mix(corner(0, 1, dz), corner(1, 1, dz), u), v);
+  return mix(layer(0), layer(1), w);
+}
+
+/** Outer edges take the surface theirs wears to, here and there, where a cube is open on two sides that meet. */
+export function wearEdges(grid: VoxelGrid, palette: Palette, set: SurfaceSetSpec): void {
+  const worn = palette.names.slice().map((name) => {
+    const to = set.surfaces[name]?.worn;
+    return to && set.surfaces[to] ? palette.slot(to) : 0;
+  });
+  if (!worn.some(Boolean)) return;
+  const was = new VoxelGrid(grid.size, grid.cells.slice());
+  const [width, height, depth] = grid.size;
+  // The box's own back and foot are where the preview ends, not edges.
+  const open = (x: number, y: number, z: number) => z >= 0 && y >= 0 && was.get(x, y, z) === 0;
+  for (let z = 0; z < depth; z += 1) {
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const to = worn[was.get(x, y, z) - 1];
+        if (!to) continue;
+        const ways =
+          Number(open(x - 1, y, z) || open(x + 1, y, z)) +
+          Number(open(x, y - 1, z) || open(x, y + 1, z)) +
+          Number(open(x, y, z - 1) || open(x, y, z + 1));
+        if (ways >= 2 && placeChance(x, y, z) < (swell(x * 0.13, y * 0.13, z * 0.13) - WORN_RIM) * 2.2) grid.set(x, y, z, to);
+      }
+    }
+  }
+}
+
+/** The scene's grid in half cubes, its materials' relief cut, or only halved when `relief` is off. */
+export function sceneHalves(scene: VoxelScene, set: SurfaceSetSpec | null, relief: boolean): VoxelGrid {
+  const reliefs = new Reliefs();
+  if (relief && set) {
+    scene.surfaces.forEach((name, index) => {
+      const spec = reliefOf(set, set.surfaces[name]);
+      const cut = spec && cubeRelief(spec);
+      if (cut) reliefs.add(index + 1, cut);
+    });
+  }
+  return carveRelief(scene.grid, reliefs);
+}
+
+/** Whether a cube of the blast wall is shot out: a ragged crater, deepest in its middle and through there. */
+function shotOut(x: number, y: number, inward: number, scale: number): boolean {
+  const [dx, dy] = [(x + 0.5) / scale - 0.98, (y + 0.5) / scale - 1.62];
+  const around = Math.atan2(dy, dx);
+  const ragged = 0.09 * Math.sin(3 * around + 0.7) + 0.06 * Math.sin(7 * around + 2.1) + 0.05 * (placeChance(x >> 1, y >> 1, 5) - 0.5);
+  return Math.hypot(dx, dy * 0.92) < 0.62 + ragged - 0.055 * inward;
+}
+
+/** A free-standing wall of one surface to judge its relief on. */
+export function reliefWall(
+  set: SurfaceSetSpec,
+  surface: string,
+  wall: ReliefWall,
+  options: { resolution?: number; worn?: boolean } = {},
+): VoxelScene {
+  const scale = (options.resolution ?? DEFAULT_RESOLUTION) / CELL_METRES;
+  const palette = new Palette();
+  const slot = palette.slot(surface);
+  const wide = Math.max(3, Math.round((wall === 'strip' ? 0.5 : 2) * scale));
+  const deep = wall === 'strip' ? wide : Math.max(4, Math.round(0.375 * scale));
+  const size: Size3 = [wide, Math.round(3 * scale), deep];
+  const grid = new VoxelGrid(size);
+  for (let z = 0; z < size[2]; z += 1) {
+    for (let y = 0; y < size[1]; y += 1) {
+      for (let x = 0; x < size[0]; x += 1) {
+        if (wall !== 'blast' || !shotOut(x, y, ((size[2] - 1 - z) * 16) / scale, scale)) grid.set(x, y, z, slot);
+      }
+    }
+  }
+  if (options.worn ?? true) wearEdges(grid, palette, set);
+  return {
+    grid,
+    surfaces: palette.names,
+    cubeMetres: CELL_METRES / (options.resolution ?? DEFAULT_RESOLUTION),
+    lamps: [],
+    focus: [size[0] / 2, size[1] / 2, size[2]],
+  };
+}
+
+interface LayOn {
+  grid: VoxelGrid;
+  palette: Palette;
+  surfaceOf: (role: string) => string;
+  /** From the piece's right, up and out to the grid's cubes; `out` 0 is the first cube in the open. */
+  place: (right: number, up: number, out: number) => Size3;
+}
+
+function layPiece(laid: Laid, on: LayOn, ways: Way[] = []): void {
+  const { piece } = laid;
+  for (let column = 0; column < laid.width; column += 1) {
+    const way = laid.stopsAtWays ? ways.find((one) => laid.left + column >= one.from && laid.left + column < one.to) : undefined;
+    for (let row = 0; row < laid.height; row += 1) {
+      if (way && laid.low + row < way.head) continue;
+      const across = laid.mirrored ? laid.width - 1 - column : column;
+      for (const layer of piece.at(across, row, laid.width, laid.height)) {
+        const slot = layer.surface === undefined ? 0 : on.palette.slot(on.surfaceOf(layer.surface));
+        for (let out = layer.from; out < layer.to; out += 1) {
+          const [x, y, z] = on.place(laid.left + column, laid.low + row, out);
+          on.grid.set(x, y, z, slot);
+        }
+      }
+    }
+  }
+}
+
+function lampsOf(laid: Laid, place: LayOn['place']): SceneLamp[] {
+  const at = laid.piece.lightAt(laid.width, laid.height);
+  const light = laid.piece.light;
+  if (!at || !light) return [];
+  const right = laid.mirrored ? laid.width - at[0] : at[0];
+  const cube = place(Math.floor(laid.left + right), Math.floor(laid.low + at[1]), Math.floor(at[2]));
+  return [
+    {
+      at: cube.map((edge) => edge + 0.5) as Size3,
+      color: light.color ?? '#ffbb77',
+      intensity: light.intensity ?? 1.5,
+      range: (light.range ?? 3.5) * CELL_METRES,
+    },
+  ];
+}
+
+export interface PieceOptions {
+  style?: StyleSpec | null;
+  /** What `main` is made of. */
+  main?: string;
+  /** How wide and high a piece that repeats is laid; as large as is good to look at otherwise. */
+  width?: number;
+  height?: number;
+  worn?: boolean;
+}
+
+/** One piece laid on a plain wall a little larger than it. */
+export function pieceScene(kit: VoxelKitSpec, set: SurfaceSetSpec, id: string, options: PieceOptions = {}): VoxelScene | null {
+  const spec = kit.pieces[id];
+  if (!spec?.rows.length || !spec.rows[0].length) return null;
+  const piece = new VoxelPiece(id, spec);
+  const resolution = kit.resolution ?? DEFAULT_RESOLUTION;
+  const styles = Object.values(kit.styles);
+  // A band's piece runs along the wall and a rib or a post from floor to ceiling, which says more than the one drawn.
+  const runs = styles.some((style) => style.bands?.some((band) => band.piece === id));
+  const stands = styles.some((style) => [style.rib, style.post, style.edge].includes(id));
+  const [wide, high] = [piece.size?.[0] ?? resolution, piece.size?.[1] ?? resolution * (stands ? 2 : 1)];
+  const width = Math.max(1, options.width ?? (piece.columns.count ? Math.max(wide, piece.width) : runs ? Math.max(piece.width, 2 * resolution) : piece.width));
+  const height = Math.max(1, options.height ?? (piece.rows.count ? Math.max(high, piece.height) : piece.height));
+  const [margin, back] = [3, Math.max(piece.deep, 1) + 2];
+  const main = options.main ?? firstSurface(set);
+  const palette = new Palette();
+  const grid = new VoxelGrid([width + 2 * margin, height + 2 * margin, back + piece.proud + 1]);
+  grid.fill([0, 0, 0], [grid.size[0], grid.size[1], back], palette.slot(main));
+  const place: LayOn['place'] = (right, up, out) => [margin + right, margin + up, back + out];
+  const laid: Laid = { piece, left: 0, low: 0, width, height };
+  layPiece(laid, { grid, palette, surfaceOf: (role) => surfaceOfRole(kit, options.style ?? null, role, main), place });
+  if (options.worn ?? true) wearEdges(grid, palette, set);
+  const cubeMetres = CELL_METRES / resolution;
+  return {
+    grid,
+    surfaces: palette.names,
+    cubeMetres,
+    lamps: lampsOf(laid, place),
+    focus: [grid.size[0] / 2, grid.size[1] / 2, back + piece.proud / 2],
+  };
+}
+
+export interface BayOptions {
+  /** In cells. */
+  length?: number;
+  height?: number;
+  depth?: number;
+  doorway?: boolean;
+  ceiling?: boolean;
+  wall?: string;
+  floor?: string;
+  seed?: number;
+  worn?: boolean;
+}
+
+/** A wall dressed by a style, with the floor and the ceiling before it. */
+export function bayScene(kit: VoxelKitSpec, set: SurfaceSetSpec, styleId: string, options: BayOptions = {}): VoxelScene | null {
+  const style = kit.styles[styleId];
+  if (!style) return null;
+  const r = kit.resolution ?? DEFAULT_RESOLUTION;
+  const [cells, tall, away] = [options.length ?? 6, options.height ?? 3, options.depth ?? 2];
+  const wallSurface = options.wall ?? firstSurface(set);
+  const floorSurface = options.floor ?? wallSurface;
+  const [length, height] = [cells * r, Math.round(tall * r)];
+  // Room behind the face and under the floor for whatever the kit cuts into them.
+  const deepest = Math.max(1, ...Object.entries(kit.pieces).map(([id, spec]) => (spec.rows.length ? new VoxelPiece(id, spec).deep : 0)));
+  const back = deepest + 2;
+  const palette = new Palette();
+  const grid = new VoxelGrid([length, back + height + (options.ceiling ? back : 0), back + away * r]);
+  const [wallSlot, floorSlot] = [palette.slot(wallSurface), palette.slot(floorSurface)];
+  grid.fill([0, 0, 0], [length, back, grid.size[2]], floorSlot);
+  grid.fill([0, back, 0], [length, back + height, back], wallSlot);
+  if (options.ceiling) grid.fill([0, back + height, 0], [length, grid.size[1], grid.size[2]], wallSlot);
+
+  const ways: Way[] = [];
+  if (options.doorway ?? Boolean(style.doorway)) {
+    const wide = Math.round(0.875 * r);
+    const from = Math.round(length * 0.68 - wide / 2);
+    const head = Math.min(height - 2, Math.round(2.125 * r));
+    ways.push({ from, to: from + wide, head });
+    // The leaf stands a little inside, so the way reads as one that is shut.
+    grid.fill([from, back, 2], [from + wide, back + head, back], 0);
+  }
+  const lamps: SceneLamp[] = [];
+  const surfaceOf = (main: string) => (role: string) => surfaceOfRole(kit, style, role, main);
+  const cubeMetres = CELL_METRES / r;
+
+  const tileUnder = (tiles: StyleSpec['floor'], main: string, place: (x: number, y: number) => LayOn['place']) => {
+    dressTiles(kit, tiles, cells, away, options.seed ?? 0).forEach((row, y) =>
+      row.forEach((piece, x) => {
+        if (!piece) return;
+        const laid: Laid = { piece, left: 0, low: 0, width: r, height: r };
+        layPiece(laid, { grid, palette, surfaceOf: surfaceOf(main), place: place(x, y) });
+        lamps.push(...lampsOf(laid, place(x, y)));
+      }),
+    );
+  };
+  // The top row of a tile lies to the north, which is toward the wall.
+  tileUnder(style.floor, floorSurface, (x, y) => (right, up, out) => [x * r + right, back + out, back + (y + 1) * r - 1 - up]);
+  if (options.ceiling) {
+    tileUnder(style.ceiling, wallSurface, (x, y) => (right, up, out) => [x * r + right, back + height - 1 - out, back + (y + 1) * r - 1 - up]);
+  }
+
+  const place: LayOn['place'] = (right, up, out) => [right, back + up, back + out];
+  for (const laid of dressWall(kit, style, { length, height, ways, seed: options.seed })) {
+    layPiece(laid, { grid, palette, surfaceOf: surfaceOf(wallSurface), place }, ways);
+    lamps.push(...lampsOf(laid, place));
+  }
+  const leafId = style.doorway?.leaf;
+  const leaf = leafId && kit.pieces[leafId]?.rows.length ? new VoxelPiece(leafId, kit.pieces[leafId]) : null;
+  for (const way of ways) {
+    const shut = Math.max(2, back - 6);
+    grid.fill([way.from, back, shut - 2], [way.to, back + way.head, shut], wallSlot);
+    if (leaf?.fits(way.to - way.from, way.head)) {
+      const onLeaf: LayOn['place'] = (right, up, out) => [right, back + up, shut + out];
+      const laid: Laid = { piece: leaf, left: way.from, low: 0, width: way.to - way.from, height: way.head };
+      layPiece(laid, { grid, palette, surfaceOf: surfaceOf(wallSurface), place: onLeaf });
+    }
+  }
+  if (options.worn ?? true) wearEdges(grid, palette, set);
+  return { grid, surfaces: palette.names, cubeMetres, lamps, focus: [length / 2, back + height / 2, back] };
+}

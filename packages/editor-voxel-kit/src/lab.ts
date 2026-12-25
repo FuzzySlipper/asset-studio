@@ -1,0 +1,321 @@
+/** The Voxel Kit & Relief Lab: a kit's reliefs, pieces and styles, drawn in 2D and judged in raking light. */
+import { button, fill, h, options, segmented } from './dom.js';
+import { readKitDocument, setOfKit, type KitDocument, type KitFile, type Placed, type SurfaceSetSpec, type TextureAsset, type VoxelKitSpec } from './model.js';
+import { PieceTab } from './piece-tab.js';
+import { ReliefTab } from './relief-tab.js';
+import { texturesFromUrls, type TextureSource } from './stage.js';
+import { StyleTab } from './style-tab.js';
+import { DEFAULT_VIEW, viewBar, type ViewState } from './view.js';
+
+export interface KitProblem {
+  file: string;
+  path: string;
+  message: string;
+}
+
+export interface KitReport {
+  problems: KitProblem[];
+  warnings: KitProblem[];
+}
+
+export type LabTabId = 'relief' | 'pieces' | 'styles';
+
+export interface VoxelKitLabOptions {
+  /** The file to work on first, then any that hold the surface set or textures it uses. */
+  files: KitFile[];
+  /** Where the picture of a texture asset is. `asset` is its definition, where the files have it. */
+  texture?: (id: string, asset: TextureAsset | null) => { url: string; nearest: boolean } | null;
+  /** Keeps the files that changed. Without it the lab offers them for download. */
+  save?: (changed: KitFile[]) => Promise<void>;
+  /** Checks the files as the game would. */
+  validate?: (files: KitFile[]) => Promise<KitReport>;
+  onChange?: (files: KitFile[], dirty: boolean) => void;
+  /** What to open, such as `relief/plate`, `pieces/tank` or `styles/atrium`. */
+  route?: string;
+  onRoute?: (route: string) => void;
+  toast?: (message: string) => void;
+  /** Something of the host's own at the start of the header, such as a choice of files. */
+  header?: HTMLElement;
+  /** Texts as they are kept, where `files` already differ from them. */
+  saved?: KitFile[];
+}
+
+export interface VoxelKitLabHandle {
+  files: () => KitFile[];
+  dirty: () => boolean;
+  open: (route: string) => void;
+  save: () => Promise<void>;
+  dispose: () => void;
+}
+
+/** What the tabs know of the lab. */
+export interface LabContext {
+  readonly document: KitDocument;
+  readonly kit: Placed<VoxelKitSpec> | null;
+  readonly set: Placed<SurfaceSetSpec> | null;
+  readonly view: ViewState;
+  readonly textures: TextureSource;
+  /** Takes the files an edit gives as one step to undo, and shows `id` after it. */
+  apply: (files: KitFile[], id?: string | null) => void;
+  open: (tab: LabTabId, id: string) => void;
+  toast: (message: string) => void;
+}
+
+export interface LabTab {
+  readonly list: HTMLElement;
+  readonly editor: HTMLElement;
+  readonly stages: HTMLElement;
+  /** Shows what has the id, or the first there is; gives the id it shows. */
+  show: (id: string | null) => string | null;
+  setView: (view: ViewState) => void;
+  setDistance: (distance: number | 'fit') => void;
+  /** Whether it took the key. */
+  key: (event: KeyboardEvent) => boolean;
+  dispose: () => void;
+}
+
+interface Step {
+  files: KitFile[];
+  tab: LabTabId;
+  id: string | null;
+}
+
+const TABS: { id: LabTabId; label: string }[] = [
+  { id: 'relief', label: 'Relief' },
+  { id: 'pieces', label: 'Pieces' },
+  { id: 'styles', label: 'Styles' },
+];
+
+export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions): VoxelKitLabHandle {
+  let document_ = readKitDocument(lab.files);
+  if (!document_.sets.length) throw new Error('these files have no surface_set');
+  let saved = lab.saved ?? lab.files;
+  let kit = document_.kits[0]?.spec.id ?? null;
+  let set = document_.sets[0].spec.id;
+  if (kit) set = setOfKit(document_, document_.kits[0].spec)?.spec.id ?? set;
+  let view = DEFAULT_VIEW;
+  let tab: LabTabId = 'relief';
+  let shown: string | null = null;
+  let disposed = false;
+  const [undone, done]: [Step[], Step[]] = [[], []];
+
+  const toast = lab.toast ?? ((message: string) => {
+    status.textContent = message;
+  });
+  const context: LabContext = {
+    get document() {
+      return document_;
+    },
+    get kit() {
+      return document_.kits.find((one) => one.spec.id === kit) ?? null;
+    },
+    get set() {
+      return document_.sets.find((one) => one.spec.id === set) ?? null;
+    },
+    get view() {
+      return view;
+    },
+    textures: texturesFromUrls((id) => lab.texture?.(id, document_.textures.get(id) ?? null) ?? null),
+    apply: (files, id = shown) => {
+      if (files.every((file, at) => file.text === document_.files[at].text)) return show(tab, id);
+      done.push({ files: document_.files, tab, id: shown });
+      if (done.length > 200) done.shift();
+      undone.length = 0;
+      take(files);
+      show(tab, id);
+    },
+    open: (to, id) => show(to, id),
+    toast,
+  };
+
+  const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context) };
+
+  const status = h('span', { class: 'as-vk-status', role: 'status' });
+  const undoButton = button('Undo', 'Undo (Ctrl+Z)', () => undo(done, undone));
+  const redoButton = button('Redo', 'Redo (Ctrl+Shift+Z)', () => undo(undone, done));
+  const saveButton = button(lab.save ? 'Save' : 'Download', lab.save ? 'Save (Ctrl+S)' : 'Download the files that changed', () => void save(), 'primary');
+  const report = h('button', { type: 'button', class: 'as-vk-btn as-vk-report', hidden: !lab.validate, onclick: () => (problems.hidden = !problems.hidden) });
+  const problems = h('div', { class: 'as-vk-problems', hidden: true });
+  const kits = h('select', { class: 'as-vk-select', title: 'Voxel kit', onchange: () => chooseKit(kits.value) });
+  const sets = h('select', { class: 'as-vk-select', title: 'Surface set', onchange: () => ((set = sets.value), show(tab, null)) });
+  const tabBar = segmented('What to work on', TABS, (id) => show(id, null));
+  const panes = { list: h('div', { class: 'as-vk-list' }), editor: h('div', { class: 'as-vk-editor' }), stages: h('div', { class: 'as-vk-stage-area' }) };
+  const root = h(
+    'div',
+    { class: 'as-vk-lab', tabIndex: -1, onkeydown: (event: KeyboardEvent) => key(event) },
+    h('div', { class: 'as-vk-header' }, lab.header, kits, sets, tabBar.element, h('span', { class: 'as-vk-spacer' }), status, report, undoButton, redoButton, saveButton),
+    problems,
+    h(
+      'div',
+      { class: 'as-vk-body' },
+      panes.list,
+      panes.editor,
+      h(
+        'div',
+        { class: 'as-vk-preview' },
+        viewBar(view, {
+          onView: (now) => {
+            view = now;
+            for (const one of Object.values(tabs)) one.setView(now);
+          },
+          onDistance: (distance) => tabs[tab].setDistance(distance),
+        }),
+        panes.stages,
+      ),
+    ),
+  );
+  for (const { id } of TABS) {
+    panes.list.append(tabs[id].list);
+    panes.editor.append(tabs[id].editor);
+    panes.stages.append(tabs[id].stages);
+  }
+  container.append(root);
+
+  function dirty(): KitFile[] {
+    return document_.files.filter((file) => saved.find((one) => one.path === file.path)?.text !== file.text);
+  }
+
+  function take(files: KitFile[]): void {
+    document_ = readKitDocument(files);
+    lab.onChange?.(files, dirty().length > 0);
+    checkSoon();
+  }
+
+  function undo(from: Step[], to: Step[]): void {
+    const step = from.pop();
+    if (!step) return;
+    to.push({ files: document_.files, tab, id: shown });
+    take(step.files);
+    show(step.tab, step.id);
+  }
+
+  function show(to: LabTabId, id: string | null): void {
+    const changed = to !== tab;
+    tab = to;
+    for (const one of TABS) {
+      const here = tabs[one.id];
+      here.list.hidden = here.editor.hidden = here.stages.hidden = one.id !== to;
+    }
+    tabBar.set(to);
+    shown = tabs[to].show(id ?? (changed ? null : shown));
+    root.dataset.tab = to;
+    options(kits, document_.kits.map((one) => ({ value: one.spec.id, label: one.spec.name ?? one.spec.id })), kit ?? '');
+    options(sets, document_.sets.map((one) => one.spec.id), set);
+    kits.hidden = document_.kits.length < 2;
+    sets.hidden = document_.sets.length < 2;
+    undoButton.disabled = !done.length;
+    redoButton.disabled = !undone.length;
+    saveButton.disabled = !dirty().length;
+    root.classList.toggle('dirty', dirty().length > 0);
+    lab.onRoute?.(shown ? `${to}/${shown}` : to);
+  }
+
+  function chooseKit(id: string): void {
+    kit = id;
+    const linked = context.kit && setOfKit(document_, context.kit.spec);
+    if (linked) set = linked.spec.id;
+    show(tab, null);
+  }
+
+  function open(route: string): void {
+    const [to, ...id] = route.replace(/^\/+/, '').split('/');
+    const found = TABS.find((one) => one.id === to);
+    show(found?.id ?? tab, found && id.length ? decodeURIComponent(id.join('/')) : null);
+  }
+
+  async function save(): Promise<void> {
+    const changed = dirty();
+    if (!changed.length) return;
+    const files = document_.files;
+    saveButton.disabled = true;
+    try {
+      if (lab.save) {
+        await lab.save(changed);
+        saved = files;
+        toast(`Saved ${changed.map((file) => file.path.split('/').pop()).join(', ')}`);
+      } else {
+        for (const file of changed) {
+          const url = URL.createObjectURL(new Blob([file.text], { type: 'application/json' }));
+          h('a', { href: url, download: file.path.split('/').pop() || 'kit.json' }).click();
+          setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        }
+      }
+    } catch (error) {
+      toast(`Not saved: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (disposed) return;
+    saveButton.disabled = !dirty().length;
+    root.classList.toggle('dirty', dirty().length > 0);
+    lab.onChange?.(document_.files, dirty().length > 0);
+  }
+
+  let checking: ReturnType<typeof setTimeout> | undefined;
+  function checkSoon(delay = 400): void {
+    if (!lab.validate) return;
+    clearTimeout(checking);
+    checking = setTimeout(async () => {
+      const files = document_.files;
+      try {
+        const found = await lab.validate!(files);
+        if (!disposed && files === document_.files) tell(found);
+      } catch (error) {
+        report.textContent = 'Not checked';
+        report.title = error instanceof Error ? error.message : String(error);
+      }
+    }, delay);
+  }
+
+  function tell(found: KitReport): void {
+    const count = (many: number, what: string) => `${many} ${what}${many === 1 ? '' : 's'}`;
+    const all = [...found.problems.map((one) => ({ ...one, bad: true })), ...found.warnings.map((one) => ({ ...one, bad: false }))];
+    report.classList.toggle('bad', found.problems.length > 0);
+    report.classList.toggle('warn', !found.problems.length && found.warnings.length > 0);
+    report.textContent = all.length
+      ? [found.problems.length && count(found.problems.length, 'problem'), found.warnings.length && count(found.warnings.length, 'warning')].filter(Boolean).join(', ')
+      : 'No problems';
+    report.disabled = !all.length;
+    if (!all.length) problems.hidden = true;
+    fill(
+      problems,
+      all.map((one) => {
+        const where = /\.(reliefs|pieces|styles)\.([^.[]+)/.exec(one.path);
+        const to = where && ({ reliefs: 'relief', pieces: 'pieces', styles: 'styles' } as const)[where[1] as 'reliefs' | 'pieces' | 'styles'];
+        const place = to ? h('button', { type: 'button', class: 'as-vk-link', onclick: () => show(to, where[2]) }, one.path) : h('code', {}, one.path);
+        return h('div', { class: one.bad ? 'bad' : 'warn' }, place, ' ', one.message);
+      }),
+    );
+  }
+
+  function key(event: KeyboardEvent): void {
+    const typing = event.target instanceof HTMLElement && event.target.matches('input:not([type=range], [type=checkbox]), textarea, select');
+    const command = event.ctrlKey || event.metaKey;
+    const letter = event.key.toLowerCase();
+    if (command && letter === 's') void save();
+    else if (typing) return;
+    else if (command && letter === 'z') undo(...(event.shiftKey ? ([undone, done] as const) : ([done, undone] as const)));
+    else if (command && letter === 'y') undo(undone, done);
+    else if (command || event.altKey || !tabs[tab].key(event)) return;
+    event.preventDefault();
+  }
+
+  const leaving = (event: BeforeUnloadEvent) => {
+    if (dirty().length) event.preventDefault();
+  };
+  window.addEventListener('beforeunload', leaving);
+
+  open(lab.route || (Object.keys(context.set?.spec.reliefs ?? {}).length || !kit ? 'relief' : 'pieces'));
+  checkSoon(0);
+  return {
+    files: () => document_.files,
+    dirty: () => dirty().length > 0,
+    open,
+    save,
+    dispose: () => {
+      disposed = true;
+      clearTimeout(checking);
+      window.removeEventListener('beforeunload', leaving);
+      for (const one of Object.values(tabs)) one.dispose();
+      root.remove();
+    },
+  };
+}

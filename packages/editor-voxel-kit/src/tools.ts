@@ -1,0 +1,55 @@
+/** The drawing tools above a painter, the same for reliefs and pieces. */
+import { h, options, segmented } from './dom.js';
+import type { GridPainter, PaintTool } from './painter.js';
+import type { Symmetry } from './picture.js';
+
+const TOOLS: { id: PaintTool; label: string; key: string }[] = [
+  { id: 'brush', label: 'Brush', key: 'b' },
+  { id: 'line', label: 'Line', key: 'l' },
+  { id: 'box', label: 'Box', key: 'o' },
+  { id: 'filled', label: 'Filled box', key: 'f' },
+];
+
+const SYMMETRIES: { id: Symmetry; label: string; title: string }[] = [
+  { id: 'none', label: 'Off', title: 'Draw only where the pointer is' },
+  { id: 'horizontal', label: '↔', title: 'Mirror from left to right' },
+  { id: 'vertical', label: '↕', title: 'Mirror from top to bottom' },
+  { id: 'both', label: '4-way', title: 'Mirror both ways' },
+];
+
+export function paintTools(painter: GridPainter): { element: HTMLElement; key: (event: KeyboardEvent) => boolean } {
+  const tools = segmented(
+    'Tool',
+    TOOLS.map((tool) => ({ ...tool, title: `${tool.label} (${tool.key.toUpperCase()})` })),
+    (id) => {
+      painter.tool = id;
+      painter.draw();
+    },
+  );
+  tools.set(painter.tool);
+  const symmetry = segmented('Symmetry', SYMMETRIES, (id) => {
+    painter.symmetry = id;
+    painter.draw();
+  });
+  symmetry.set(painter.symmetry);
+  const size = h('select', { class: 'as-vk-select', title: 'Brush size', onchange: () => (painter.size = Number(size.value)) });
+  options(size, ['1', '2', '3', '4', '6'], '1');
+  return {
+    element: h(
+      'div',
+      { class: 'as-vk-row' },
+      tools.element,
+      h('label', { class: 'as-vk-field' }, 'Size', size),
+      h('span', { class: 'as-vk-field' }, 'Mirror', symmetry.element),
+    ),
+    key: (event) => {
+      if (event.key === 'Escape') return painter.cancel();
+      const tool = TOOLS.find((one) => one.key === event.key.toLowerCase());
+      if (!tool) return false;
+      painter.tool = tool.id;
+      tools.set(tool.id);
+      painter.draw();
+      return true;
+    },
+  };
+}

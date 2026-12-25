@@ -134,6 +134,13 @@ const BUNDLES = [
     cssSources: [],
   },
   {
+    id: 'voxel-kit',
+    entry: path.join(pkgRoot, 'src', 'voxel-kit-lab.ts'),
+    outJs: 'voxel-kit-lab.bundle.mjs',
+    outCss: 'voxel-kit-lab.css',
+    cssSources: [path.join(repoRoot, 'packages/editor-voxel-kit/src/styles.css')],
+  },
+  {
     id: 'all',
     entry: path.join(pkgRoot, 'src', 'all-viewers.ts'),
     outJs: 'all-viewers.bundle.mjs',

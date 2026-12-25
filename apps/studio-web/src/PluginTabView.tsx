@@ -7,6 +7,7 @@ import {
   type PropertyDrawer,
 } from '@asset-studio/editor-data';
 import { mountMotionWorkspace, type MotionWorkspaceConfig } from '@asset-studio/editors';
+import { mountVoxelKitWorkspace } from '@asset-studio/editor-voxel-kit';
 import { apiBase, apiJson, type PluginSummary } from './api.js';
 
 export interface StudioPluginAssetInfo {
@@ -50,6 +51,8 @@ export interface StudioPluginContext {
   config?: Record<string, unknown>;
   /** Mount the built-in preconfigured Motion / FPS Studio workspace (character/weapon/animation jam bar + `<as-motion-editor>`). */
   mountMotionWorkspace: (container: HTMLElement, config?: MotionWorkspaceConfig) => () => void;
+  /** Mount the built-in Voxel Kit & Relief Lab on the `config.files` of this plugin (needs `preset: "voxel-kit"`). */
+  mountVoxelKitWorkspace: (container: HTMLElement) => () => void;
   toast: (msg: string) => void;
 }
 
@@ -334,7 +337,9 @@ export function PluginTabView({
     const presetKind = (plugin.preset ?? '').trim().toLowerCase();
     const isMotionPreset = presetKind === 'motion-fps' || presetKind === 'motion-workspace';
 
-    if (!moduleUrl && !isMotionPreset) {
+    const isPreset = isMotionPreset || presetKind === 'voxel-kit';
+
+    if (!moduleUrl && !isPreset) {
       if (plugin.apiProxy) {
         // Server-rendered sidecar UI (e.g. novelist serve) — rendered via same-origin iframe below.
         setStatus('ready');
@@ -395,13 +400,16 @@ export function PluginTabView({
             ...(wsConfig ?? {}),
           },
         ),
+      mountVoxelKitWorkspace: (target: HTMLElement) => mountVoxelKitWorkspace(target, ctx),
       toast: (msg: string) => toastRef.current(msg),
     };
 
-    // Built-in declarative preset (`preset: "motion-fps" | "motion-workspace"`) with zero custom JS
-    if (!moduleUrl && isMotionPreset) {
+    // Built-in declarative preset (`preset: "motion-fps" | "motion-workspace" | "voxel-kit"`) with zero custom JS
+    if (!moduleUrl && isPreset) {
       try {
-        cleanup = ctx.mountMotionWorkspace(el, (plugin.config as MotionWorkspaceConfig | undefined) ?? {});
+        cleanup = isMotionPreset
+          ? ctx.mountMotionWorkspace(el, (plugin.config as MotionWorkspaceConfig | undefined) ?? {})
+          : ctx.mountVoxelKitWorkspace(el);
         setStatus('ready');
         void refreshSidecarStatus();
       } catch (err) {
@@ -689,6 +697,7 @@ export function PluginInspectorSlot({
           { projectId, pluginId: plugin.id, apiBase: apiBase(projectId), toast: onToast },
           { ...((plugin.config as MotionWorkspaceConfig | undefined) ?? {}), ...(wsConfig ?? {}) },
         ),
+      mountVoxelKitWorkspace: (target: HTMLElement) => mountVoxelKitWorkspace(target, ctx),
       toast: onToast,
       asset,
     };

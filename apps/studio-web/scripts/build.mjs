@@ -85,6 +85,7 @@ const cssSources = [
   path.join(repoRoot, 'packages/viewer-splat/src/styles.css'),
   path.join(repoRoot, 'packages/viewer-media/src/styles.css'),
   path.join(repoRoot, 'packages/editors/src/styles.css'),
+  path.join(repoRoot, 'packages/editor-voxel-kit/src/styles.css'),
   path.join(appRoot, 'src/styles.css'),
 ];
 

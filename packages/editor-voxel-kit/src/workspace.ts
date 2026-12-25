@@ -1,0 +1,201 @@
+/**
+ * The lab as a tab of Studio, from an entry of `asset-studio.json` alone:
+ * `{ "id": "relief", "label": "Relief Lab", "preset": "voxel-kit", "config": { "files": ["modules/art/relief.json"] } }`.
+ * Only here does the package speak to a server, and to the host it is given.
+ */
+import { button, fill, h, options } from './dom.js';
+import { mountVoxelKitLab, type KitReport, type VoxelKitLabHandle } from './lab.js';
+import type { KitFile } from './model.js';
+
+export interface VoxelKitWorkspaceHost {
+  pluginId: string;
+  /** Of the project, such as `/api/v1/p/game`. */
+  apiBase: string;
+  /** What to open: a file's id, then the lab's own route, such as `foundry/relief/plate`. */
+  route?: string;
+  navigate?: (route: string, options?: { replace?: boolean }) => void;
+  onRouteChange?: (listener: (route: string) => void) => () => void;
+  toast?: (message: string) => void;
+}
+
+interface FileRef {
+  id: string;
+  label: string;
+  path: string;
+}
+
+interface Opened {
+  files: (KitFile & { sha256: string })[];
+  textures: Record<string, { path: string; nearest: boolean }>;
+  writable: boolean;
+  writeReason: string;
+  mainCheckoutGuard: boolean;
+}
+
+/** What was not saved when a lab was left, by project, plugin and file, so that changing tabs loses nothing. */
+const left = new Map<string, { files: KitFile[]; saved: KitFile[]; hashes: Map<string, string> }>();
+
+class Refused extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export function mountVoxelKitWorkspace(container: HTMLElement, host: VoxelKitWorkspaceHost): () => void {
+  const base = `${host.apiBase}/voxel-kit/${encodeURIComponent(host.pluginId)}`;
+  const toast = host.toast ?? (() => undefined);
+  let refs: FileRef[] = [];
+  let open: { ref: FileRef; lab: VoxelKitLabHandle; saved: KitFile[]; hashes: Map<string, string> } | null = null;
+  let unlocked = false;
+  let turn = 0;
+
+  const files = h('select', { class: 'as-vk-select', title: 'File', onchange: () => void load(files.value, '') });
+  const unlock = button('Unlock main', 'Allow saving to the shared main checkout', () => {
+    unlocked = true;
+    if (open) void load(open.ref.id, route);
+  });
+  const locked = h('span', { class: 'as-vk-status' });
+  const header = h('div', { class: 'as-vk-row' }, files, locked, unlock);
+  const holder = h('div', { class: 'as-vk-container' });
+  container.append(holder);
+  let route = '';
+
+  async function call<T>(url: string, init: RequestInit = {}): Promise<T> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (unlocked) headers['X-Studio-Allow-Main-Edit'] = 'true';
+    const response = await fetch(url, { ...init, headers });
+    const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+    if (!response.ok) throw new Refused(data.error ?? `HTTP ${response.status}`, response.status);
+    return data;
+  }
+
+  function leave(): void {
+    if (!open) return;
+    const key = `${base}/${open.ref.id}`;
+    if (open.lab.dirty()) left.set(key, { files: open.lab.files(), saved: open.saved, hashes: open.hashes });
+    else left.delete(key);
+    open.lab.dispose();
+    open = null;
+  }
+
+  function fail(error: unknown, again: () => void): void {
+    fill(
+      holder,
+      h('div', { class: 'as-vk-lab' }, h('div', { class: 'as-vk-header' }, header, h('span', { role: 'alert' }, error instanceof Error ? error.message : String(error)), button('Try again', 'Load it again', again))),
+    );
+  }
+
+  async function load(id: string, to: string): Promise<void> {
+    const ref = refs.find((one) => one.id === id) ?? refs[0];
+    const mine = (turn += 1);
+    leave();
+    const url = `${base}/${encodeURIComponent(ref.id)}`;
+    try {
+      const opened = await call<Opened>(url);
+      if (mine !== turn) return;
+      const kept = left.get(url);
+      const saved = kept?.saved ?? opened.files.map(({ path, text }) => ({ path, text }));
+      const hashes = kept?.hashes ?? new Map(opened.files.map(({ path, sha256 }) => [path, sha256]));
+      if (kept) toast('Changes you had not saved are back.');
+      locked.textContent = opened.writable ? '' : 'Read only';
+      locked.title = opened.writeReason;
+      unlock.hidden = opened.writable || !opened.mainCheckoutGuard;
+      options(files, refs.map((one) => ({ value: one.id, label: one.label })), ref.id);
+      files.hidden = refs.length < 2;
+      holder.replaceChildren();
+      const lab = mountVoxelKitLab(holder, {
+        files: kept?.files ?? saved,
+        saved,
+        header,
+        toast: host.toast,
+        texture: (texture) => {
+          const found = opened.textures[texture];
+          return found
+            ? { url: `${host.apiBase}/plugin-assets/${encodeURIComponent(host.pluginId)}/${found.path.split('/').map(encodeURIComponent).join('/')}`, nearest: found.nearest }
+            : null;
+        },
+        validate: (now) => call<KitReport>(`${url}/validate`, { method: 'POST', body: JSON.stringify({ files: now }) }),
+        save: async (changed) => {
+          try {
+            const result = await call<{ files: { path: string; sha256: string }[] }>(url, {
+              method: 'PUT',
+              body: JSON.stringify({ files: changed.map((file) => ({ ...file, sha256: hashes.get(file.path) })) }),
+            });
+            for (const file of result.files) hashes.set(file.path, file.sha256);
+            if (open) open.saved = open.saved.map((file) => changed.find((one) => one.path === file.path) ?? file);
+          } catch (error) {
+            if (error instanceof Refused && error.status === 409) await conflict(error.message, url, hashes);
+            else throw error;
+          }
+        },
+        route: to,
+        onRoute: (now) => {
+          route = now;
+          host.navigate?.(`/${ref.id}/${now}`, { replace: true });
+        },
+      });
+      open = { ref, lab, saved, hashes };
+    } catch (error) {
+      if (mine === turn) fail(error, () => void load(ref.id, to));
+    }
+  }
+
+  /** Somebody else wrote the file. Theirs is never overwritten without a word. */
+  async function conflict(message: string, url: string, hashes: Map<string, string>): Promise<never> {
+    const theirs = await call<Opened>(url);
+    const mine = open;
+    if (mine) {
+      const overwrite = button('Overwrite it with mine', 'Save over what is on disk now', () => {
+        for (const file of theirs.files) hashes.set(file.path, file.sha256);
+        notice.remove();
+        void mine.lab.save();
+      });
+      const reload = button('Drop mine and open it', 'Load the file as it is now; what you changed here is lost', () => {
+        mine.lab.dispose();
+        left.delete(url);
+        open = null;
+        void load(mine.ref.id, route);
+      });
+      const notice = h('div', { class: 'as-vk-problems', role: 'alert' }, h('div', { class: 'as-vk-row' }, `${message}.`, overwrite, reload));
+      holder.querySelector('.as-vk-conflict')?.remove();
+      notice.classList.add('as-vk-conflict');
+      holder.querySelector('.as-vk-header')?.after(notice);
+    }
+    throw new Error(message);
+  }
+
+  function part(given: string): [string, string] {
+    const [id, ...rest] = given.replace(/^\/+/, '').split('/');
+    return [id, rest.join('/')];
+  }
+
+  async function start(): Promise<void> {
+    const mine = turn;
+    try {
+      const listed = await call<{ files: FileRef[] }>(base);
+      if (mine !== turn) return;
+      refs = listed.files;
+      if (!refs.length) throw new Error('This plugin names no files. Give it "config": { "files": ["path/to/kit.json"] } in asset-studio.json.');
+      await load(...part(host.route ?? ''));
+    } catch (error) {
+      if (mine === turn) fail(error, () => void start());
+    }
+  }
+
+  const stopListening = host.onRouteChange?.((given) => {
+    const [id, to] = part(given);
+    if (open && (id === open.ref.id || !id)) {
+      if (to && to !== route) open.lab.open(to);
+    } else if (refs.some((one) => one.id === id)) void load(id, to);
+  });
+  void start();
+  return () => {
+    turn += 1;
+    stopListening?.();
+    leave();
+    holder.remove();
+  };
+}

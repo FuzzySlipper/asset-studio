@@ -68,6 +68,8 @@ func main() {
 		err = runParacritter(args)
 	case "motion":
 		err = runMotion(args)
+	case "voxel-kit":
+		err = runVoxelKit(args)
 	case "pipeline":
 		err = runPipeline(args)
 	case "texture":
@@ -138,6 +140,7 @@ Commands:
   parabot        List/compile sand3d parts, assemble, export GLB+clips, and validate modular bots/bugs (--json)
   paracritter    Adopt, audit, and convert foreign-rigged creatures onto creature-v1 (--json)
   motion         Author range-limited motions on a Parahuman: describe, validate, bake, preview (--json)
+  voxel-kit      Check voxel_kit & surface_set files, import relief PNGs, and render proof sheets (--json)
   pipeline       Inspect, discover, and adopt universal pipeline.json DAGs (--json)
   texture        View-space texture editing & non-destructive replayable edit stack (--json)
   splat          Run & inspect the canonical Selective Hybrid splat pipeline, status, checks, and repair tools (--json)

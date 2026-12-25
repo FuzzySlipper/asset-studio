@@ -16,6 +16,7 @@
     "@asset-studio/motion": "workspace:*",
     "@asset-studio/editors": "workspace:*",
     "@asset-studio/editor-data": "workspace:*",
+    "@asset-studio/editor-voxel-kit": "workspace:*",
     "@asset-studio/plugin-kit": "workspace:*",
     "@asset-studio/viewer-block": "workspace:*",
     "@asset-studio/viewer-atlas": "workspace:*",

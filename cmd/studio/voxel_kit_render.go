@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/FuzzySlipper/asset-studio/internal/voxelkit"
+)
+
+// voxelKitProofJob is what `renderProof` of @asset-studio/editor-voxel-kit is asked for.
+type voxelKitProofJob struct {
+	Files    []voxelKitJobFile  `json:"files"`
+	Textures map[string]string  `json:"textures"`
+	Kit      string             `json:"kit,omitempty"`
+	Set      string             `json:"set,omitempty"`
+	Relief   string             `json:"relief,omitempty"`
+	Piece    string             `json:"piece,omitempty"`
+	Style    string             `json:"style,omitempty"`
+	Surface  string             `json:"surface,omitempty"`
+	Seed     int                `json:"seed"`
+	Title    string             `json:"title,omitempty"`
+	Worn     bool               `json:"worn"`
+	Light    map[string]float64 `json:"light,omitempty"`
+
+	azimuth, elevation *float64
+}
+
+type voxelKitJobFile struct {
+	Path string `json:"path"`
+	Text string `json:"text"`
+}
+
+type voxelKitProofResult struct {
+	OK      bool     `json:"ok"`
+	Error   string   `json:"error"`
+	PNG     []byte   `json:"pngBase64"`
+	Width   int      `json:"width"`
+	Height  int      `json:"height"`
+	Kind    string   `json:"kind"`
+	Subject string   `json:"subject"`
+	Surface string   `json:"surface"`
+	Notes   []string `json:"notes"`
+}
+
+const voxelKitProofPage = `<!doctype html>
+<meta charset="utf-8"><title>Voxel kit proof</title>
+<script type="module">
+let result;
+try {
+  const { runProof } = await import('/embed/voxel-kit-lab.bundle.mjs');
+  result = await runProof('/job.json');
+} catch (error) {
+  result = { ok: false, error: String(error?.stack ?? error) };
+}
+await fetch('/result', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(result) });
+</script>
+`
+
+// renderVoxelKitProof draws a proof sheet in a headless browser that is served nothing but the job.
+func renderVoxelKitProof(doc *voxelkit.Document, job voxelKitProofJob, timeout time.Duration) (*voxelKitProofResult, error) {
+	embedDir := filepath.Join(findRepoRoot(), "dist", "embed")
+	if _, err := os.Stat(filepath.Join(embedDir, "voxel-kit-lab.bundle.mjs")); err != nil {
+		return nil, fmt.Errorf("the lab's bundle is not in %s (run `pnpm --filter @asset-studio/embed build`)", embedDir)
+	}
+	chromium, err := findChromium()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, file := range doc.Files {
+		job.Files = append(job.Files, voxelKitJobFile{Path: filepath.Base(file.Path), Text: string(file.Text)})
+	}
+	job.Textures = map[string]string{}
+	for id, texture := range doc.Textures {
+		if _, err := os.Stat(texture.Path); err == nil {
+			job.Textures[id] = "/textures?id=" + url.QueryEscape(id)
+		}
+	}
+	if job.azimuth != nil && job.elevation != nil {
+		job.Light = map[string]float64{"azimuthDeg": *job.azimuth, "elevationDeg": *job.elevation}
+	}
+	jobJSON, err := json.Marshal(job)
+	if err != nil {
+		return nil, err
+	}
+
+	results := make(chan voxelKitProofResult, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(voxelKitProofPage))
+	})
+	mux.HandleFunc("GET /embed/voxel-kit-lab.bundle.mjs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		http.ServeFile(w, r, filepath.Join(embedDir, "voxel-kit-lab.bundle.mjs"))
+	})
+	mux.HandleFunc("GET /job.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jobJSON)
+	})
+	mux.HandleFunc("GET /textures", func(w http.ResponseWriter, r *http.Request) {
+		texture, ok := doc.Textures[r.URL.Query().Get("id")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, texture.Path)
+	})
+	mux.HandleFunc("POST /result", func(w http.ResponseWriter, r *http.Request) {
+		var result voxelKitProofResult
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&result); err != nil {
+			result = voxelKitProofResult{Error: "the page sent no readable result: " + err.Error()}
+		}
+		w.WriteHeader(http.StatusNoContent)
+		select {
+		case results <- result:
+		default:
+		}
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	defer func() { _ = server.Close() }()
+
+	profile, err := os.MkdirTemp("", "studio-voxel-kit-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(profile) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	browser := exec.CommandContext(ctx, chromium,
+		"--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu-sandbox",
+		"--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
+		"--disable-background-networking", "--no-first-run", "--window-size=1024,768",
+		"--user-data-dir="+profile, "http://"+listener.Addr().String()+"/",
+	)
+	var stderr bytes.Buffer
+	browser.Stderr = &stderr
+	browser.WaitDelay = 5 * time.Second
+	if err := browser.Start(); err != nil {
+		return nil, fmt.Errorf("start %s: %w", chromium, err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- browser.Wait() }()
+
+	var result voxelKitProofResult
+	select {
+	case result = <-results:
+		cancel()
+		<-exited
+	case err := <-exited:
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("the browser took longer than %s\n%s", timeout, strings.TrimSpace(stderr.String()))
+		}
+		return nil, fmt.Errorf("the browser ended before it sent a sheet (%v)\n%s", err, strings.TrimSpace(stderr.String()))
+	}
+	if !result.OK {
+		return nil, fmt.Errorf("%s", result.Error)
+	}
+	return &result, nil
+}
