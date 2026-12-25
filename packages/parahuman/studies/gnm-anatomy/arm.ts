@@ -115,19 +115,23 @@ function lattice(body: Body, atlas: Atlas) {
       ? (isFore ? 0.6 : 1) *
         smooth(0.02, 0.27, t) *
         smooth(0.97, 0.72, t) *
-        smooth(upper.start.x + 0.045, upper.start.x, p.x)
+        smooth(upper.start.x, upper.start.x - 0.055, p.x)
       : 0;
     cells.push({ ids, group, axis: frame.axis, strength, cover });
   }
   // Average the surrounding lattice displacements. Mirror the field in space,
-  // sampling each side at its own GNM skin positions.
+  // sampling each side at its own skin positions.
   const samples: { i: number; side: number; weights: [number, number][] }[] = [];
   body.regions.forEach((region, i) => {
     if (region !== 3 && region !== 4 && region !== 0) return;
     const p = vector(basePositions, i);
     const side = p.x < 0 ? 1 : -1;
     p.x *= side;
-    const amount = smooth(upper.start.x + 0.08, upper.start.x + 0.015, p.x);
+    // A broad ribcage can enter the arm's bounding cylinder. Let the
+    // deltoid reach the clavicle, but taper off at the flank below the armpit.
+    const shoulder = smooth(upper.start.y - 0.16, upper.start.y - 0.06, p.y);
+    const arm = smooth(upper.start.x, upper.start.x - 0.055, p.x);
+    const amount = smooth(upper.start.x + 0.08, upper.start.x + 0.015, p.x) * Math.max(shoulder, arm);
     if (amount <= 0) return;
     const q = p.sub(origin).divideScalar(pitch);
     const weights: [number, number][] = [];
@@ -135,6 +139,7 @@ function lattice(body: Body, atlas: Atlas) {
     for (let a = Math.floor(q.x) - 1; a <= q.x + 2; a++)
       for (let b = Math.floor(q.y) - 1; b <= q.y + 2; b++)
         for (let c = Math.floor(q.z) - 1; c <= q.z + 2; c++) {
+          if (a < 0 || b < 0 || c < 0 || a > 127 || b > 127 || c > 127) continue;
           const j = nodes.get(cellIndex(a, b, c));
           if (j === undefined) continue;
           const w = Math.exp(-0.72 * ((q.x - a) ** 2 + (q.y - b) ** 2 + (q.z - c) ** 2));

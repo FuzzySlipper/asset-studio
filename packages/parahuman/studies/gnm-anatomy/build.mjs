@@ -8,14 +8,16 @@ import { pathToFileURL } from 'node:url';
 
 const here = import.meta.dirname;
 const root = resolve(here, '../../../..');
+const gnm = process.argv.includes('--gnm');
 const out = resolve(
-  process.argv.slice(2).find((arg) => !arg.startsWith('--')) || join(root, 'workspace/gnm-anatomy'),
+  process.argv.slice(2).find((arg) => !arg.startsWith('--')) ||
+    join(root, gnm ? 'workspace/gnm-anatomy' : 'workspace/metahuman-anatomy'),
 );
 const inputs = join(out, 'inputs');
 mkdirSync(inputs, { recursive: true });
 
 const read = (file) => readFileSync(join(here, file), 'utf8');
-if (!process.argv.includes('--viewer-only')) {
+function gnmFrames() {
   // GNM Body v4.0 identity order. Paired parent-to-child scale deltas are independent
   // of body_000.., the fixed-skeleton residuals. All three go through the stock binder.
   const frames = {
@@ -55,6 +57,31 @@ if (!process.argv.includes('--viewer-only')) {
     );
     renameSync(pending, file);
   }
+  return Object.keys(frames);
+}
+
+function metaHumanFrames() {
+  const frames = { Regular: 'm_med_nrw', Lean: 'm_med_unw', Stocky: 'm_med_ovw' };
+  for (const [name, id] of Object.entries(frames)) {
+    const folder = join(inputs, name);
+    execFileSync(
+      process.execPath,
+      [
+        resolve(here, '../../scripts/extract-metahuman-dna.mjs'),
+        '--archetype',
+        id,
+        '--out-dir',
+        folder,
+        ...(process.env.METAHUMAN_FIXED_DIR ? ['--fixed-dir', process.env.METAHUMAN_FIXED_DIR] : []),
+      ],
+      { stdio: 'inherit' },
+    );
+  }
+  return Object.keys(frames);
+}
+
+if (!process.argv.includes('--viewer-only')) {
+  const frames = gnm ? gnmFrames() : metaHumanFrames();
   const atlas = 'human-muscle-rig-male-1.1.1.zip';
   const source = join(inputs, atlas);
   if (!existsSync(source)) {
@@ -86,7 +113,7 @@ if (!process.argv.includes('--viewer-only')) {
   Object.assign(globalThis, globals);
   // Retain the Dawn entry point while the device is alive.
   const gpu = create([]);
-  const result = await bake(gpu, inputs, Object.keys(frames), new Uint8Array(readFileSync(source)));
+  const result = await bake(gpu, inputs, frames, new Uint8Array(readFileSync(source)), gnm);
   writeFileSync(join(out, 'study.gz'), gzipSync(JSON.stringify(result)));
 }
 const viewer = await build({ entryPoints: [join(here, 'viewer.ts')], write: false, bundle: true, minify: true });

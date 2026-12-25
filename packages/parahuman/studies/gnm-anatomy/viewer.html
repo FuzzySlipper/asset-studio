@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>GNM · Anatomy study</title>
+    <title>Parahuman · Anatomy study</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <style>
       /* css */
@@ -13,7 +13,7 @@
       <div>
         <span class="mark" aria-hidden="true">◒</span> <b>Asset Studio</b><span class="slash">/</span> Anatomy study
       </div>
-      <div class="badge">GNM BODY V4 &nbsp; × &nbsp; NeDO</div>
+      <div class="badge"><span id="basis"></span> &nbsp; × &nbsp; NeDO</div>
       <button class="save" id="save" disabled>Export skin GLB</button>
     </header>
     <main>
@@ -27,7 +27,7 @@
         </div>
         <div id="stage">
           <canvas aria-label="Drag to rotate both clay figures. Scroll to zoom."></canvas>
-          <div class="plate left">01 &nbsp; GNM base</div>
+          <div class="plate left">01 &nbsp; <span id="base-name"></span> base</div>
           <div class="plate right">02 &nbsp; Edited skin</div>
           <div id="legend" hidden>Skin shift &nbsp; 0 <i></i> 20+ mm</div>
           <div id="message" role="status">Loading solved shapes…</div>
@@ -36,7 +36,10 @@
           <nav id="pose" aria-label="Test pose">
             <button>Rest</button><button>Curl</button><button>Raise</button><button>Twist</button>
           </nav>
-          <small>Drag to orbit &nbsp;·&nbsp; Scroll to zoom &nbsp;·&nbsp; Double-click to fit</small>
+          <label id="dna-toggle" class="check"
+            ><input id="correctives" type="checkbox" checked /> DNA correctives</label
+          >
+          <small>Drag to orbit · Scroll to zoom</small>
         </div>
         <div id="measure"></div>
       </article>
@@ -45,7 +48,7 @@
           <h2>Frame</h2>
           <button id="clear">Clear edits</button>
         </div>
-        <nav id="frame" aria-label="GNM frame"><button>Lean</button><button>Broad</button><button>Long</button></nav>
+        <nav id="frame" aria-label="Body frame"></nav>
         <div id="examples" class="chips" role="group" aria-label="Examples"></div>
         <h2>Arm</h2>
         <div id="arms"></div>
@@ -59,8 +62,8 @@
         <details>
           <summary>About the solve</summary>
           <p>
-            Each frame uses independent GNM bone and body coefficients. The tissue sliders mix precomputed NeDO
-            responses. Arm values are amounts of an edit, not percent changes in muscle size.
+            Each frame has its own bind skeleton. The tissue sliders mix precomputed NeDO responses. Arm values are
+            amounts of an edit, not percent changes in muscle size.
           </p>
           <p>Definition enhances local relief from the solved muscle fields. The soft layer smooths that relief.</p>
           <p>
@@ -68,7 +71,8 @@
             expansion to a fixed inner wall. This is a simplified authoring model.
           </p>
           <p>
-            Export saves the edited rest skin with UVs and a skeleton. Poses here are checks using the Studio rig.
+            Export saves the edited rest skin with UVs and a skeleton. The pose drivers run here in the preview. They
+            are not included in the GLB.
           </p>
           <p>
             Muscle fields adapted from
@@ -76,7 +80,7 @@
             Robin Neubauer, adapted from
             <a href="https://dbarchive.biosciencedbc.jp/en/bodyparts3d/">BodyParts3D</a> © The Database Center for
             Life Science, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-            <a href="https://github.com/google/GNM">Google GNM</a> ·
+            <span id="source-name"></span> ·
             <a href="https://github.com/scottstts/NeDO-Web-Sim">NeDO-Web-Sim</a>
           </p>
         </details>

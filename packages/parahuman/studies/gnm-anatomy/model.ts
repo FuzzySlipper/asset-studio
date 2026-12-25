@@ -1,6 +1,6 @@
 import { BufferAttribute, BufferGeometry, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { unpackExternalBodyPack } from '../../src/kernel/metahuman-kernel';
+import { unpackExternalBodyPack, unpackExternalBodyLod } from '../../src/kernel/metahuman-kernel';
 import {
   buildLiveMpfbRig,
   applyTwistAndHelperSolve,
@@ -68,6 +68,7 @@ export function bytes(encoded: string) {
 }
 export function decode(data: Packet) {
   const pack = unpackExternalBodyPack(bytes(data.pack));
+  if (data.high) Object.assign(pack, unpackExternalBodyLod(bytes(data.high)).mesh);
   const fields: Record<string, Float32Array> = {};
   for (const [name, s] of Object.entries(data.fields)) {
     fields[name] = Float32Array.from(new Int16Array(bytes(s).buffer), (v) => v * 0.00001);
@@ -128,7 +129,45 @@ export function evaluate({ pack, fields }: Frame, r: Recipe) {
   });
 }
 
-export function figure(frame: Frame, points: Float32Array) {
+// LOD0 DNA can use twelve influences. The study preview evaluates all three
+// sets, while the portable rest GLB uses its own normalized four-weight mesh.
+function previewWeights(geometry: BufferGeometry, material: MeshStandardMaterial, frame: Frame) {
+  const { skinIdx12, skinW12, uvMap } = frame.pack;
+  if (!skinIdx12 || !skinW12) return;
+  const declarations: string[] = [],
+    terms: string[] = [];
+  for (let set = 0; set < 3; set++) {
+    const ids = new Uint16Array(uvMap.length * 4),
+      weights = new Float32Array(ids.length);
+    for (let i = 0; i < ids.length; i++) {
+      const index = 12 * uvMap[i >> 2] + 4 * set + (i % 4);
+      ids[i] = skinIdx12[index];
+      weights[i] = skinW12[index];
+    }
+    const idx = set ? 'dnaIndex' + set : 'skinIndex',
+      w = 'dnaWeight' + set;
+    if (set) {
+      geometry.setAttribute(idx, new BufferAttribute(ids, 4));
+      declarations.push('attribute vec4 ' + idx + ';');
+    }
+    geometry.setAttribute(w, new BufferAttribute(weights, 4));
+    declarations.push('attribute vec4 ' + w + ';');
+    for (const c of 'xyzw') terms.push(w + '.' + c + ' * getBoneMatrix(' + idx + '.' + c + ')');
+  }
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      declarations.join('\n') +
+      '\n' +
+      shader.vertexShader
+        .replace(
+          '#include <skinbase_vertex>',
+          'mat4 dnaSkin = bindMatrixInverse * (' + terms.join(' + ') + ') * bindMatrix;',
+        )
+        .replace('#include <skinnormal_vertex>', 'objectNormal = mat3(dnaSkin) * objectNormal;')
+        .replace('#include <skinning_vertex>', 'transformed = (dnaSkin * vec4(transformed,1.0)).xyz;');
+  };
+}
+export function figure(frame: Frame, points: Float32Array, preview = true) {
   const { pack: b } = frame;
   const len = b.skinVerts;
   const idx = new Uint16Array(len * 4),
@@ -144,6 +183,7 @@ export function figure(frame: Frame, points: Float32Array) {
   }
   const rig = buildLiveMpfbRig(
     {
+      dnaBehavior: b.dnaBehavior,
       bones: b.bones.map((x) => ({ ...x, kind: x.kind ?? 'main' })),
       skinIdx8: b.skinIdx8,
       skinW8: b.skinW8,
@@ -191,12 +231,13 @@ export function figure(frame: Frame, points: Float32Array) {
   }
   update(points);
   const material = new MeshStandardMaterial({ color: 0xd9bb9e, roughness: 0.63 });
+  if (preview) previewWeights(geo, material, frame);
   const mesh = new SkinnedMesh(geo, material);
-  mesh.name = 'GNM skin';
+  mesh.name = b.id === 'metahuman' ? 'MetaHuman skin' : 'GNM skin';
   mesh.add(rig.rootBone);
   mesh.bind(rig.skeleton);
   mesh.frustumCulled = false;
-  function pose(name: string) {
+  function pose(name: string, corrections = true) {
     resetLiveMpfbRig(rig);
     if (name === 'Rest') return;
     for (const s of ['r', 'l']) {
@@ -225,7 +266,7 @@ export function figure(frame: Frame, points: Float32Array) {
         setMpfbBoneModelRotation(rig, lower, new Quaternion().setFromAxisAngle(fore, sign * 0.79));
       }
     }
-    applyTwistAndHelperSolve(rig);
+    if (corrections) applyTwistAndHelperSolve(rig);
     mesh.updateMatrixWorld(true);
   }
   function dispose() {
@@ -238,10 +279,11 @@ export function figure(frame: Frame, points: Float32Array) {
 
 // Make a fresh rest-pose copy so orbiting and pose checks never change the export.
 export async function exportSkin(frame: Frame, r: Recipe) {
-  const fig = figure(frame, evaluate(frame, r));
+  const fig = figure(frame, evaluate(frame, r), false);
   try {
     fig.mesh.userData.attribution =
-      'Google GNM Body v4.0. Arm fields adapted from human-muscle-rig © 2026 Robin Neubauer, adapted from BodyParts3D © The Database Center for Life Science, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . https://github.com/robin38n/human-muscle-rig';
+      (frame.pack.id === 'metahuman' ? 'MetaHuman. ' : 'Google GNM Body v4.0. ') +
+      'Arm fields adapted from human-muscle-rig © 2026 Robin Neubauer, adapted from BodyParts3D © The Database Center for Life Science, CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ . https://github.com/robin38n/human-muscle-rig';
     const exporter = new GLTFExporter();
     const glb = await exporter.parseAsync(fig.mesh, { binary: true });
     return glb as ArrayBuffer;

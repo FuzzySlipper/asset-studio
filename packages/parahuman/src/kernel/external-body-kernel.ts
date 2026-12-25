@@ -20,6 +20,7 @@ import { DEFAULT_PARAMS, type HumanParams, type ParamId } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { BodyKernel, BodyKernelSkinMaps } from './body-kernel';
 import { attachFacialExpressions, EXPRESSION_NAMES, type ExpressionName } from './expressions';
+import type { BodyDNA } from './metahuman-pose';
 import { prepareGnmHands } from './gnm-hands';
 import {
   applyFinalStature,
@@ -97,10 +98,13 @@ export interface ExternalBodyLodMesh {
   regions: Uint8Array;
   skinIdx8: Uint16Array;
   skinW8: Float32Array;
+  /** Original DNA weights for high-resolution authoring. */
+  skinIdx12?: Uint16Array;
+  skinW12?: Float32Array;
   macroGrid?: ExternalMacroGrid;
 }
 
-export interface ExternalBodyPack {
+export interface ExternalBodyPack extends Pick<ExternalBodyLodMesh, 'skinIdx12' | 'skinW12'> {
   id: BodyBasisId;
   label: string;
   description?: string;
@@ -129,6 +133,7 @@ export interface ExternalBodyPack {
   /** A fitted identity is the zero point for subsequent slider edits. */
   fittedIdentity?: boolean;
   rigRules?: SkeletonRulesSpec;
+  dnaBehavior?: BodyDNA;
   /** Rest transforms in world space. Parent indices can point forward. */
   bones: readonly ExternalBoneSpec[];
   /** Per-skin-vertex 8-bone skinning indices & weights (4-weight rigs pad slots 4..7 with 0). */
@@ -629,6 +634,7 @@ export function createExternalBodyKernel(pack: ExternalBodyPack): BodyKernel {
       skinW8: pack.skinW8,
       skinIdx4,
       skinW4,
+      dnaBehavior: pack.dnaBehavior,
       scale: ctx.finalScale,
       knucklesMoved: [],
       breastInfluence: 0,

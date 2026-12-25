@@ -7,6 +7,7 @@ import { Bone, Matrix4, Quaternion, Skeleton, Vector3 } from 'three';
 import type { BoneId } from '../rig/bones';
 import { loadMpfbMesh, loadMpfbSkeleton, type RawBoneSpec, type SkeletonRulesSpec } from './pack-reader';
 import { compileRulesForRest, solveTwistAndHelpers, type CompiledRules } from './rules-solver';
+import { compileBodyDNA, type BodyDNA } from './metahuman-pose';
 import { MPFB_SKIN_VERTS } from './types';
 
 export interface FittedBone {
@@ -18,6 +19,7 @@ export interface FittedBone {
 }
 
 export interface FittedMpfbSkeleton {
+  dnaBehavior?: BodyDNA;
   bones: FittedBone[];
   /** Skin vertex bone indices (length = MPFB_SKIN_VERTS * 8). */
   skinIdx8: Uint16Array;
@@ -624,6 +626,7 @@ export interface LiveMpfbRig {
   /** World rest matrix per bone (column-major). */
   restWorldCol: ReadonlyMap<string, number[]>;
   compiledRules: CompiledRules | null;
+  solveDNA?: (live: LiveMpfbRig) => void;
   bodyHeightM: number;
   fitted: FittedMpfbSkeleton;
 }
@@ -696,6 +699,7 @@ export function buildLiveMpfbRig(
     restWorldQuat,
     restWorldCol,
     compiledRules,
+    solveDNA: fitted.dnaBehavior && compileBodyDNA(fitted.dnaBehavior),
     bodyHeightM,
     fitted,
   };
@@ -756,6 +760,9 @@ export function refitLiveMpfbRig(
     live.skeleton.boneInverses[i].copy(worldInvs[i]);
   }
 
+  if (live.fitted.dnaBehavior !== fitted.dnaBehavior) {
+    live.solveDNA = fitted.dnaBehavior && compileBodyDNA(fitted.dnaBehavior);
+  }
   live.fitted = fitted;
   live.bodyHeightM = bodyHeightM;
   live.compiledRules = rules ? compileRulesForRest(rules, restWorldCol) : null;
@@ -791,6 +798,7 @@ export function getMpfbBoneModelRotation(live: LiveMpfbRig, mpfbBoneName: string
 export function resetLiveMpfbRig(live: LiveMpfbRig): void {
   for (const [name, bone] of live.bonesByName) {
     bone.position.copy(live.restLocalPos.get(name)!);
+    if (live.solveDNA) bone.scale.setScalar(1);
     bone.quaternion.copy(live.restLocalQuat.get(name)!);
   }
   live.rootBone.updateMatrixWorld(true);
@@ -802,6 +810,7 @@ export function resetLiveMpfbRig(live: LiveMpfbRig): void {
  */
 export function applyTwistAndHelperSolve(live: LiveMpfbRig): void {
   live.rootBone.updateMatrixWorld(true);
+  if (live.solveDNA) return live.solveDNA(live);
   if (!live.compiledRules) return;
   // Work in character-local space (factor out any parent/scene transform above rootBone)
   const rootParentInv = live.rootBone.parent

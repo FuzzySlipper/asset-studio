@@ -7,8 +7,18 @@ type Pattern = (typeof patterns)[number];
 
 function patch(body: Body) {
   const hip = joint(body, 'pelvis').y;
-  const centerZ = joint(body, 'spine_02').z + 0.022;
   const { skinTri: faces, basePositions: x, regions } = body;
+  // Spine placement differs across rigs. Estimate the elliptical waist from
+  // the rest skin so the same angular band covers both narrow and broad bodies.
+  let left = Infinity, right = -Infinity, frontZ = -Infinity, backZ = Infinity;
+  regions.forEach((region, i) => {
+    if (region || Math.abs(x[3 * i + 1] - hip - 0.14) > 0.04) return;
+    left = Math.min(left, x[3 * i]);
+    right = Math.max(right, x[3 * i]);
+    frontZ = Math.max(frontZ, x[3 * i + 2]);
+    backZ = Math.min(backZ, x[3 * i + 2]);
+  });
+  const centerZ = (frontZ + backZ) / 2;
   const hull = new Map<number, number>(),
     edges = new Set<number>();
   const indices: number[] = [];
@@ -45,16 +55,16 @@ function patch(body: Body) {
     const result = new Float32Array(positions.length);
     ids.forEach((_, i) => {
       const [x, y, z] = vector(positions, i).toArray();
-      const angle = Math.atan2(x / 0.14, (z - centerZ) / 0.1);
+      const angle = Math.atan2(x / (right - left), (z - centerZ) / (frontZ - backZ));
       const front = Math.max(0, Math.cos(angle));
       const lower = pattern === 'lower';
-      const band = Math.exp(-0.5 * ((y - hip - (lower ? 0.088 : 0.153)) / (lower ? 0.057 : 0.078)) ** 2);
+      const band = Math.exp(-0.5 * ((y - hip - (lower ? 0.107 : 0.165)) / (lower ? 0.069 : 0.085)) ** 2);
       const weight =
         pattern === 'even'
           ? 1
           : pattern === 'flanks'
             ? 0.1 + 0.9 * Math.sin(angle) ** 4
-            : 0.065 + 0.935 * front ** 1.7;
+            : 0.10 + 0.90 * front ** 1.25;
       normals[i]
         .clone()
         .multiplyScalar(weight * band)

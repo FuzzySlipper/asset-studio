@@ -106,15 +106,19 @@ The upper-left toolbar of the Parahuman Editor displays a **Body Kernel** dropdo
 
 ## MetaHuman Base Extraction (Local UE Install)
 
-If Unreal Engine 5.6+ is installed locally (with the `MetaHumanCoreTechLib` plugin), extract its unified archetype DNA (`body_head_combined.dna`, LOD1 = 13,575 verts / 84 anatomical bones) into a local gitignored `.aspack` with pure Node:
+The extractor reads the installed MetaHumanCoreTechLib DNA files directly. Unreal Editor can stay closed. Run from the repository root.
 
 ```bash
 pnpm --filter @asset-studio/parahuman extract-metahuman
-# or pass an explicit DNA path:
-pnpm --filter @asset-studio/parahuman extract-metahuman -- --dna /path/to/body_head_combined.dna --lod 1
+# Alternate combined DNA and shape library
+node packages/parahuman/scripts/extract-metahuman-dna.mjs --dna /path/to/body_head_combined.dna --fixed-dir /path/to/FixedCompatibility
+# A single character with its own bind transforms, weights and corrective poses
+node packages/parahuman/scripts/extract-metahuman-dna.mjs --archetype m_med_nrw --out-dir workspace/regular
 ```
 
-This writes `packages/parahuman-data/packs/bases/metahuman.aspack` (gitignored under `packages/parahuman-data/packs/`). Load it in Node with `initMetaHumanPackFromDir()` from `@asset-studio/parahuman/node` or over HTTP with `initMetaHumanPackFromUrl('/parahuman-data/packs')`.
+The default extraction writes the three gitignored `metahuman*.aspack` files under `packages/parahuman-data/packs/bases/`. Load them with `initMetaHumanPackFromDir()` in Node or `initMetaHumanPackFromUrl('/parahuman-data/packs')` in a browser. Existing 84-joint packs still load. Regenerate all three together to use the new joint numbering and pose drivers.
+
+For UE 5.8.4 the body has 342 joints. The 84 main joints drive 234 pose helpers plus 24 twist and swing joints. The default combined rig uses its own rotation axes, weights and drivers with six shape samples for the sliders. A single archetype bypasses that interpolation. The high mesh keeps the full twelve-influence source data alongside Studio's normalized eight-weight view. The viewer can run the extracted behavior without Unreal. A rest-pose GLB alone does not evaluate the DNA drivers.
 
 ---
 

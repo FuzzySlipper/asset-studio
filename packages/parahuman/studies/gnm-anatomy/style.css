@@ -362,3 +362,10 @@ a {
     padding: 4px 5px;
   }
 }
+
+#dna-toggle {
+  margin-top: 0;
+}
+#dna-toggle[hidden] {
+  display: none;
+}

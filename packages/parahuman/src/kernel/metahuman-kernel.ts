@@ -59,6 +59,7 @@ interface ExternalBodyPackMeta {
   browVerts?: { left: number[]; right: number[] };
   bones: ExternalBoneSpec[];
   rigRules?: ExternalBodyPack['rigRules'];
+  dnaBehavior?: ExternalBodyPack['dnaBehavior'];
   sliderBindings?: ExternalSliderBinding[];
   targets?: Array<{ name: string; offset: number; count: number }>;
   macroGrid?: ExternalMacroGridMeta;
@@ -123,6 +124,8 @@ function readGeometryChunks(
     regions,
     skinIdx8,
     skinW8,
+    skinIdx12: chunks.skinIdx12 && readTypedChunk(raw, chunks, 'skinIdx12', Uint16Array, 2),
+    skinW12: chunks.skinW12 && readTypedChunk(raw, chunks, 'skinW12', Float32Array, 4),
   };
 }
 
@@ -175,6 +178,7 @@ export function unpackExternalBodyPack(bytes: Uint8Array): ExternalBodyPack {
     browVerts: meta.browVerts,
     bones: meta.bones,
     rigRules: meta.rigRules,
+    dnaBehavior: meta.dnaBehavior,
     macroGrid,
     targets,
     sliderBindings: meta.sliderBindings,

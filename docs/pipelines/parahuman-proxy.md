@@ -10,6 +10,8 @@ New Parahuman and Motion editor figures, fresh crowd rolls, and standalone `para
 
 Saved recipes retain `params["frame.basis"]`. Older files that omit the field resolve to MPFB2. To convert one, select GNM in the editor and settle its clothes again before saving a copy. Keep the fitted identity pack with a `gnm-fit-*` recipe.
 
+For the [arm and abdomen study](../../packages/parahuman/studies/gnm-anatomy/README.md), the default is MetaHuman LOD0. Run `pnpm --filter @asset-studio/parahuman extract-metahuman` to refresh the Studio body packs from the local install. See [MetaHuman extraction](../parahuman/body-kernels.md#metahuman-base-extraction-local-ue-install) for the single-archetype and source directory flags.
+
 ## Rebuilding Parahuman Packs After MPFB2 Target/Slider Changes
 
 Whenever MakeHuman/MPFB2 targets or sliders are added or modified in `packages/parahuman`, rebuild the binary `.aspack` files and re-embed them into `bin/studio`:
@@ -112,6 +114,7 @@ Open **Texels** on a dressed character. Set the standing height in a 720p frame 
 
 ## Dev Log
 
+- 2026-12-25: MetaHuman extraction keeps all 342 UE 5.8.4 body joints, including 258 formerly folded helpers. Studio now evaluates 72 pose solvers and eight twist plus eight swing chains. A local check against native RigLogic across four DNA files and 332 inputs found maximum local offset differences under 0.07 mm and 0.032 degrees. The independent anatomy study defaults to three freshly extracted LOD0 bodies. No change to the default for new production figures.
 - 2026-12-25: Standalone GNM anatomy study in packages/parahuman/studies/gnm-anatomy (build.mjs, check.mjs). Three native skeletal and surface identities with separate NeDO arm and abdomen solves retain their bind joints and 63,496 skin triangles through GLB export. On the lean frame, four litres of added envelope volume moved the skin forward up to 79 mm with front loading and high support or 98 mm with lower loading and a fixed wall. Arm edits remain soft at the shoulder. The production proxy is unchanged.
 - 2026-12-25: Added Crunch → Bake pose to the Parahuman editor. The optional crunch recipe settings and Save field snapshot use @asset-studio/parahuman/relief. Rust's parahuman export --crunch produces a matching fitted GLB and WGSL sidecar. On the 38,804-cell GNM courier snapshot, pack-crunch matched Studio's page and cell indices and palette bytes. See packages/editors/studies/voxel-villager/README.md for the static GPU check.
 - 2026-12-25: Parahuman relief study (build.mjs --chaos) — GNM footwear cells shared by outer leather and lining now use the more exposed side for pigment, normal and occlusion, with four texture taps within the source triangle. Across the 15 original Redgate builds, 452 of 6,817 frontmost footwear samples were dark and facing inward before, 18 after (occlusion byte <108, normal Z byte <102, leather under 41 cm, highest Z per XY). Carrier meshes and cell counts were unchanged. Normal wardrobe GLBs and proxy UVs are unchanged. Revised romantic uses the optional contour cheek treatment for live marks.

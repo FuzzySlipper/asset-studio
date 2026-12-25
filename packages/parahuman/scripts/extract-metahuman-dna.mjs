@@ -8,12 +8,15 @@
  *
  * When UE's `FixedCompatibility/{f,m}_med_{unw,nrw,ovw}.dna` archetypes are present,
  * extracts the exact 2x3 scanned MetaHuman macro grid (`gender` x `fat/slim`) for all
- * 3 LODs, all 84 bones, all landmarks, and eye centers so male/female/slim/heavy bodies
+ * 3 LODs, all body joints, all landmarks, and eye centers so male/female/slim/heavy bodies
  * deform via real Epic-scanned anatomy rather than analytic approximations.
  *
+ * --archetype m_med_nrw selects one FixedCompatibility DNA with its own native weights,
+ * bind axes and pose corrections. The regular pack uses body_head_combined.dna for behavior.
  * Pure Node/ESM — requires no running Unreal Editor or Python. Never commit generated
  * `.aspack` files to a public repository; `packages/parahuman-data/packs/` is gitignored.
  */
+import { readBodyBehavior } from './read-metahuman-behavior.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -28,10 +31,11 @@ const NORM_HEIGHT_M = 1.70; // Common base stature before frame.height scaling
 
 // ── CLI arg parsing ──────────────────────────────────────────────────────────
 function parseArgs(argv) {
-  const args = { dna: '', faceDna: '', fixedDir: '', outDir: '' };
+  const args = { archetype: '', dna: '', faceDna: '', fixedDir: '', outDir: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--dna' && argv[i + 1]) args.dna = argv[++i];
+    if (a === '--archetype' && argv[i + 1]) args.archetype = argv[++i];
+    else if (a === '--dna' && argv[i + 1]) args.dna = argv[++i];
     else if (a === '--face-dna' && argv[i + 1]) args.faceDna = argv[++i];
     else if (a === '--fixed-dir' && argv[i + 1]) args.fixedDir = argv[++i];
     else if (a === '--out-dir' && argv[i + 1]) args.outDir = argv[++i];
@@ -134,7 +138,8 @@ function parseDnaBinary(buf, { meshIndices = [], positionsOnly = false } = {}) {
   off = defnSec.offset;
   const lodMap = () => ({ lods: vec(u16), indices: vec(() => vec(u16)) });
   lodMap(); lodMap(); lodMap(); lodMap();
-  vec(str); vec(str);
+  vec(str);
+  const raw = vec(str);
   const jointNames = vec(str);
   vec(str); vec(str);
   const meshNames = vec(str);
@@ -212,14 +217,17 @@ function parseDnaBinary(buf, { meshIndices = [], positionsOnly = false } = {}) {
     }
   }
 
-  return { gen, ver, unitScale, jointNames, jointHierarchy, worldMats, meshNames, meshes };
+  const section = (name) => {
+    const entry = entries.find(e => e.id === name);
+    if (entry) off = entry.offset;
+    return Boolean(entry);
+  };
+  const behavior = !positionsOnly && wantSet.size
+    ? readBodyBehavior({ section, raw, joints: jointNames, lodMap, f32, u16, u32, str, vec, u16vec, fvec, rotScale })
+    : undefined;
+  return { gen, ver, unitScale, jointNames, jointHierarchy, worldMats, meshNames, meshes, behavior };
 }
 
-// ── Skeleton pruning & corrective-bone weight folding ────────────────────────
-const CORRECTIVE_RE =
-  /(corrective|bulge|half|side_|palmMid|palm_|_in_|_out_|_fwd_|_bck_|_med_|_lat_|_top_|_bot_|_mcp_|_pip_|_dip_|_knee|_ankle|_twist|pec_|latissimus|gluteus|thigh_out|thigh_in|calf_knee|upperarm_tricep|upperarm_bicep|clavicle_out|clavicle_pec|clavicle_scap|spine_0[1-5]_|_slide_|wrist_inner|wrist_outer)/i;
-
-const keepBoneName = (name) => !CORRECTIVE_RE.test(name);
 const canonicalBoneName = (name) => (name === 'root' ? 'Root' : name);
 
 function regionForBoneName(name) {
@@ -316,22 +324,35 @@ function avgArrays(a, b) {
   return out;
 }
 
-function buildTopologyAndSkin(m, foldOldToNew, bones) {
+function buildTopologyAndSkin(m, bones) {
   const skinVerts = m.px.length;
   const skinIdx8 = new Uint16Array(skinVerts * 8);
   const skinW8 = new Float32Array(skinVerts * 8);
   const regions = new Uint8Array(skinVerts);
+  const primary = bones.map((_, i) => {
+    while (bones[i].kind !== 'main' && bones[i].parent >= 0) i = bones[i].parent;
+    return i;
+  });
+  // Keep the complete LOD0 weights as well as the normalized Studio top eight.
+  const extra = m.maxInf > 8 ? {
+    skinIdx12: new Uint16Array(skinVerts * 12),
+    skinW12: new Float32Array(skinVerts * 12),
+  } : null;
 
   for (let v = 0; v < skinVerts; v++) {
     const sw = m.skinWeights[v];
-    const acc = new Map();
-    for (let k = 0; k < sw.jointIndices.length; k++) {
-      const w = sw.weights[k];
-      if (w <= 1e-6) continue;
-      const nb = foldOldToNew[sw.jointIndices[k]];
-      acc.set(nb, (acc.get(nb) || 0) + w);
+    const order = Array.from(sw.weights.keys()).sort((a, b) => sw.weights[b] - sw.weights[a]);
+    const regionVotes = new Map();
+    for (const [slot, k] of order.entries()) {
+      const idx = sw.jointIndices[k];
+      if (extra) {
+        extra.skinIdx12[v * 12 + slot] = idx;
+        extra.skinW12[v * 12 + slot] = sw.weights[k];
+      }
+      const owner = primary[idx];
+      regionVotes.set(owner, (regionVotes.get(owner) ?? 0) + sw.weights[k]);
     }
-    const sorted = [...acc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const sorted = order.slice(0, 8).map(k => [sw.jointIndices[k], sw.weights[k]]);
     let sum = 0;
     for (const [, w] of sorted) sum += w;
     if (sum <= 1e-6) {
@@ -343,7 +364,8 @@ function buildTopologyAndSkin(m, foldOldToNew, bones) {
         skinIdx8[v * 8 + k] = sorted[k][0];
         skinW8[v * 8 + k] = sorted[k][1] / sum;
       }
-      regions[v] = regionForBoneName(bones[sorted[0][0]].name);
+      const owner = [...regionVotes].sort((a, b) => b[1] - a[1])[0][0];
+      regions[v] = regionForBoneName(bones[owner].name);
     }
   }
 
@@ -395,6 +417,7 @@ function buildTopologyAndSkin(m, foldOldToNew, bones) {
     regions,
     skinIdx8,
     skinW8,
+    ...extra,
   };
 }
 
@@ -423,26 +446,26 @@ function computeCentroid(positions, indices) {
 // ── Main ─────────────────────────────────────────────────────────────────────
 const args = parseArgs(process.argv.slice(2));
 const ueRoot = discoverUeRoot();
+const fixedDir =
+  args.fixedDir ||
+  (ueRoot
+    ? path.join(ueRoot, 'Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Body/FixedCompatibility')
+    : '');
+
 const dnaPath =
+  (args.archetype && path.join(fixedDir, args.archetype + '.dna')) ||
   args.dna ||
   process.env.METAHUMAN_DNA_PATH ||
   (ueRoot
     ? path.join(ueRoot, 'Engine/Plugins/MetaHuman/MetaHumanCoreTechLib/Content/ArchetypeDNA/body_head_combined.dna')
     : '');
 if (!dnaPath || !fs.existsSync(dnaPath)) {
-  console.error(
-    'MetaHuman DNA file not found. Pass --dna /path/to/body_head_combined.dna or set METAHUMAN_DNA_PATH.',
-  );
+  console.error(dnaPath ? 'MetaHuman DNA file not found at ' + dnaPath : 'Pass --dna /path/to/body_head_combined.dna or set METAHUMAN_DNA_PATH.');
   process.exit(1);
 }
 
 const outDir = args.outDir || path.join(REPO_ROOT, 'packages', 'parahuman-data', 'packs', 'bases');
 const faceDnaPath = args.faceDna || path.join(path.dirname(dnaPath), 'SKM_Face.dna');
-const fixedDir =
-  args.fixedDir ||
-  (ueRoot
-    ? path.join(ueRoot, 'Engine/Plugins/MetaHuman/MetaHumanCharacter/Content/Optional/Body/FixedCompatibility')
-    : '');
 
 console.log(`[metahuman] reading topology from ${dnaPath} (LOD0=high, LOD1=medium, LOD2=low)...`);
 const baseDna = parseDnaBinary(fs.readFileSync(dnaPath), { meshIndices: [0, 1, 2] });
@@ -459,22 +482,14 @@ if (fs.existsSync(faceDnaPath)) {
   }
 }
 
-// Prune corrective/helper bones and fold weights to nearest kept ancestor
-const keptOldIndices = [];
-const oldToNewBone = new Int32Array(baseDna.jointNames.length).fill(-1);
-for (let i = 0; i < baseDna.jointNames.length; i++) {
-  if (i === 0 || keepBoneName(baseDna.jointNames[i])) {
-    oldToNewBone[i] = keptOldIndices.length;
-    keptOldIndices.push(i);
-  }
-}
-const foldOldToNew = new Int32Array(baseDna.jointNames.length);
-for (let i = 0; i < baseDna.jointNames.length; i++) {
-  let cur = i;
-  while (oldToNewBone[cur] < 0 && cur > 0 && baseDna.jointHierarchy[cur] !== cur) {
-    cur = baseDna.jointHierarchy[cur];
-  }
-  foldOldToNew[i] = Math.max(0, oldToNewBone[cur]);
+// Preserve the original joint indices in every LOD. Helpers can carry
+// most of a vertex's weight, even when its anatomical region is a main bone.
+const kinds = new Map();
+const behavior = baseDna.behavior;
+if (behavior) {
+  for (const rule of [...behavior.rbf, ...behavior.swings]) for (const joint of rule.outputs) kinds.set(joint, 'helper');
+  for (const rule of behavior.twists) for (const joint of rule.outputs) kinds.set(joint, 'twist');
+  console.log('[metahuman]', behavior.rbf.length, 'pose solvers,', behavior.twists.length, 'twist and', behavior.swings.length, 'swing chains');
 }
 
 // Check if all 6 official MetaHuman FixedCompatibility archetypes are available
@@ -487,7 +502,7 @@ const MACRO_ARCHETYPE_FILES = {
   m_ovw: 'm_med_ovw.dna',
 };
 const hasMacroGrid =
-  Boolean(fixedDir) &&
+  !args.archetype && Boolean(fixedDir) &&
   Object.values(MACRO_ARCHETYPE_FILES).every((f) => fs.existsSync(path.join(fixedDir, f)));
 
 // Load all 6 archetypes normalized to NORM_HEIGHT_M (1.70m) so gender & fat vary cleanly at constant stature
@@ -501,9 +516,9 @@ if (hasMacroGrid) {
     });
     const st = measureMinMaxY(d.meshes.get(1), d.unitScale);
     const scale = NORM_HEIGHT_M / st.height;
-    const bonePosFlat = new Float32Array(keptOldIndices.length * 3);
-    for (let bi = 0; bi < keptOldIndices.length; bi++) {
-      const mat = d.worldMats[keptOldIndices[bi]].elements;
+    const bonePosFlat = new Float32Array(baseDna.jointNames.length * 3);
+    for (let bi = 0; bi < baseDna.jointNames.length; bi++) {
+      const mat = d.worldMats[bi].elements;
       bonePosFlat[bi * 3] = mat[12] * scale;
       bonePosFlat[bi * 3 + 1] = (mat[13] - st.minY) * scale;
       bonePosFlat[bi * 3 + 2] = mat[14] * scale;
@@ -526,23 +541,22 @@ const baseSt = measureMinMaxY(medRaw, baseDna.unitScale);
 const baseScale = NORM_HEIGHT_M / baseSt.height;
 
 // Build skeleton rest matrices (using neutral midpoint of f_nrw & m_nrw when macro grid is present)
-const bones = keptOldIndices.map((oldIdx, newIdx) => {
-  const pOld = baseDna.jointHierarchy[oldIdx];
-  const parentNew = newIdx > 0 && pOld !== oldIdx ? foldOldToNew[pOld] : -1;
-  const world = Array.from(baseDna.worldMats[oldIdx].elements);
+const bones = baseDna.jointNames.map((jointName, i) => {
+  const parent = baseDna.jointHierarchy[i];
+  const world = Array.from(baseDna.worldMats[i].elements);
   if (hasMacroGrid) {
-    world[12] = (archetypes.f_nrw.bonePosFlat[newIdx * 3] + archetypes.m_nrw.bonePosFlat[newIdx * 3]) * 0.5;
-    world[13] = (archetypes.f_nrw.bonePosFlat[newIdx * 3 + 1] + archetypes.m_nrw.bonePosFlat[newIdx * 3 + 1]) * 0.5;
-    world[14] = (archetypes.f_nrw.bonePosFlat[newIdx * 3 + 2] + archetypes.m_nrw.bonePosFlat[newIdx * 3 + 2]) * 0.5;
+    world[12] = (archetypes.f_nrw.bonePosFlat[i * 3] + archetypes.m_nrw.bonePosFlat[i * 3]) * 0.5;
+    world[13] = (archetypes.f_nrw.bonePosFlat[i * 3 + 1] + archetypes.m_nrw.bonePosFlat[i * 3 + 1]) * 0.5;
+    world[14] = (archetypes.f_nrw.bonePosFlat[i * 3 + 2] + archetypes.m_nrw.bonePosFlat[i * 3 + 2]) * 0.5;
   } else {
     world[12] *= baseScale;
     world[13] = (world[13] - baseSt.minY) * baseScale;
     world[14] *= baseScale;
   }
   return {
-    name: canonicalBoneName(baseDna.jointNames[oldIdx]),
-    parent: parentNew,
-    kind: 'main',
+    name: canonicalBoneName(jointName),
+    parent: i > 0 && parent !== i ? parent : -1,
+    kind: kinds.get(jointName) ?? 'main',
     world,
   };
 });
@@ -586,7 +600,7 @@ if (hasMacroGrid) {
 }
 
 // Build primary Medium (LOD1) geometry & landmarks
-const medTopo = buildTopologyAndSkin(medRaw, foldOldToNew, bones);
+const medTopo = buildTopologyAndSkin(medRaw, bones);
 const medData = buildLodPositionsAndMacro(1);
 
 // Measure exact eye centers across all 6 archetypes via eye-socket vertex ring tracking!
@@ -744,6 +758,7 @@ const medMeta = {
   eyeR: { center: eyeRCenter, radius: 0.0124 },
   landmarks,
   bones,
+  dnaBehavior: behavior && { ...behavior, translationScale: baseDna.unitScale * baseScale },
   macroGrid: hasMacroGrid
     ? {
         names: ['gender', 'fat_f', 'fat_m', 'slim_f', 'slim_m'],
@@ -775,7 +790,7 @@ for (const { meshIdx, quality, file } of [
 ]) {
   const raw = baseDna.meshes.get(meshIdx);
   if (!raw) continue;
-  const topo = buildTopologyAndSkin(raw, foldOldToNew, bones);
+  const topo = buildTopologyAndSkin(raw, bones);
   const data = buildLodPositionsAndMacro(meshIdx);
   const lodOut = path.join(outDir, file);
   const lodMeta = {
@@ -803,6 +818,8 @@ for (const { meshIdx, quality, file } of [
     regions: topo.regions,
     skinIdx8: topo.skinIdx8,
     skinW8: topo.skinW8,
+    skinIdx12: topo.skinIdx12,
+    skinW12: topo.skinW12,
     macroDeltasQ: data.macroDeltasQ,
   });
   console.log(

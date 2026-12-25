@@ -83,7 +83,7 @@ for (const [name, data] of Object.entries(all)) {
   }
 
   // A direction swap can leave volumes looking plausible while inflating
-  // the wrong side of the arm. Check on the actual registered GNM fields.
+  // the wrong side of the arm. Check the actual registered muscle fields.
   function travel(key: string) {
     const z = frame.fields[key].filter((_, i) => i % 3 === 2 && b.regions[Math.floor(i / 3)] === 4);
     return { front: Math.max(...z), back: -Math.min(...z) };
@@ -91,7 +91,7 @@ for (const [name, data] of Object.entries(all)) {
   const bi = travel('biceps'),
     tri = travel('triceps');
   assert.ok(bi.front > bi.back && tri.back > tri.front, name + ' muscle registration');
-  const sample = examples[name === 'Broad' ? 'Heavy' : 'Power'];
+  const sample = examples[name === 'Broad' || name === 'Stocky' ? 'Heavy' : 'Power'];
   const glb = await exportSkin(frame, sample);
   const file = join(out, name + '.glb');
   writeFileSync(file, new Uint8Array(glb));
@@ -112,6 +112,15 @@ for (const [name, data] of Object.entries(all)) {
     assert.ok(skin.getVertexPosition(i, new Vector3()).distanceTo(vector(target, b.uvMap[i])) < 1e-5);
   const fig = figure(frame, target);
   for (const pose of ['Rest', 'Curl', 'Raise', 'Twist']) {
+    if (b.dnaBehavior && pose !== 'Rest') {
+      fig.pose(pose, false);
+      const baseline = fig.mesh.skeleton.bones.map((bone) => bone.quaternion.clone());
+      fig.pose(pose);
+      const moved = fig.mesh.skeleton.bones.some(
+        (bone, i) => b.bones[i].kind !== 'main' && baseline[i].angleTo(bone.quaternion) > 0.01,
+      );
+      assert.ok(moved, name + ' ' + pose + ' did not drive any corrective joints');
+    }
     fig.pose(pose);
     const xyz = (n: string) => fig.mesh.getObjectByName(n)!.getWorldPosition(new Vector3());
     assert.ok(Math.abs(xyz('upperarm_r').distanceTo(xyz('lowerarm_r')) - length) < 1e-6);

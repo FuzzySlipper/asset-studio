@@ -38,7 +38,13 @@ function start() {
     rim.name = 'rim';
     scene.add(key, rim);
   }
-  let name = 'Lean',
+  const names = Object.keys(packets);
+  for (const key of names) {
+    const button = document.createElement('button');
+    button.textContent = key;
+    get('frame').append(button);
+  }
+  let name = names[0],
     focus = 'Torso',
     pose = 'Rest',
     example = 'Power',
@@ -46,6 +52,14 @@ function start() {
   let recipe = { ...examples.Power };
   let frame = decode(packets[name]);
   let pair = [figure(frame, frame.pack.basePositions), figure(frame, evaluate(frame, recipe))];
+  const meta = frame.pack.id === 'metahuman';
+  const label = meta ? 'MetaHuman' : 'GNM';
+  get('basis').textContent = meta ? 'METAHUMAN LOD 0' : 'GNM BODY V4';
+  get('base-name').textContent = label;
+  get('source-name').textContent = meta ? 'Epic Games MetaHuman' : 'Google GNM';
+  const correctives = get('correctives') as HTMLInputElement;
+  get('dna-toggle').hidden = !meta;
+  correctives.onchange = setPose;
   const azimuth: Record<string, number> = { Front: 0, '¾': -0.72, Side: -Math.PI / 2, Back: Math.PI };
   let yaw = azimuth[angle],
     pitch = 0.07,
@@ -100,7 +114,8 @@ function start() {
     setPose();
   }
   function setPose() {
-    for (const f of pair) f.pose(pose);
+    correctives.disabled = pose === 'Rest';
+    for (const f of pair) f.pose(pose, correctives.checked);
     render();
   }
   const sliders = new Map<keyof Recipe, HTMLInputElement>();
@@ -304,7 +319,7 @@ function start() {
     render();
   };
   save.onclick = async () => {
-    const filename = 'gnm-' + name.toLowerCase() + '-' + (example.toLowerCase() || 'custom') + '.glb';
+    const filename = frame.pack.id + '-' + name.toLowerCase() + '-' + (example.toLowerCase() || 'custom') + '.glb';
     save.disabled = true;
     try {
       const glb = await exportSkin(frame, recipe);
