@@ -372,74 +372,9 @@ func (r *Runner) SubmitStage(req RunStageRequest) (jobs.JobRecord, error) {
 		})
 
 	case "cloth-drape":
-		cfg := clothdrape.Config{
-			RepoRoot: r.RepoRoot,
-			AssetDir: absAsset,
-			Fabric:   "linen",
-			Steps:    120,
-			Iters:    12,
-			Damping:  2.0,
-		}
-		for i := 0; i < len(req.ExtraArgs); i++ {
-			arg := req.ExtraArgs[i]
-			switch arg {
-			case "--no-collider":
-				cfg.NoCollider = true
-				continue
-			case "--no-proof":
-				cfg.NoProof = true
-				continue
-			}
-			if i+1 >= len(req.ExtraArgs) {
-				return jobs.JobRecord{}, fmt.Errorf("cloth-drape: %s needs a value (expected --fabric tailored|linen|cotton|wool|leather|silk, --steps N, --iters N, --damping F, --strain-damping F, --bodice-spring F, --bodice-feather F, --no-collider, --no-proof)", arg)
-			}
-			val := req.ExtraArgs[i+1]
-			i++
-			switch arg {
-			case "--fabric":
-				if !clothdrape.ValidFabric(val) {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: unknown fabric %q (expected tailored, linen, cotton, wool, leather or silk)", val)
-				}
-				cfg.Fabric = val
-			case "--steps":
-				n, err := strconv.Atoi(val)
-				if err != nil || n <= 0 {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --steps needs a positive integer, got %q", val)
-				}
-				cfg.Steps = n
-			case "--iters":
-				n, err := strconv.Atoi(val)
-				if err != nil || n <= 0 {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --iters needs a positive integer, got %q", val)
-				}
-				cfg.Iters = n
-			case "--damping":
-				f, err := strconv.ParseFloat(val, 64)
-				if err != nil || f < 0 {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --damping needs a non-negative number, got %q", val)
-				}
-				cfg.Damping = f
-			case "--strain-damping":
-				f, err := strconv.ParseFloat(val, 64)
-				if err != nil || f < 0 {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --strain-damping needs a non-negative number, got %q", val)
-				}
-				cfg.StrainDamping = &f
-			case "--bodice-spring":
-				f, err := strconv.ParseFloat(val, 64)
-				if err != nil || f < 0 {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --bodice-spring needs a non-negative number, got %q", val)
-				}
-				cfg.BodiceSpring = &f
-			case "--bodice-feather":
-				f, err := strconv.ParseFloat(val, 64)
-				if err != nil || f <= 0 || f > 1 {
-					return jobs.JobRecord{}, fmt.Errorf("cloth-drape: --bodice-feather needs a number in (0, 1], got %q", val)
-				}
-				cfg.BodiceFeather = f
-			default:
-				return jobs.JobRecord{}, fmt.Errorf("cloth-drape: unknown argument %q (expected --fabric, --steps, --iters, --damping, --strain-damping, --bodice-spring, --bodice-feather, --no-collider, --no-proof)", arg)
-			}
+		cfg := clothdrape.Config{RepoRoot: r.RepoRoot, AssetDir: absAsset}
+		if err := clothdrape.ParseArgs(&cfg, req.ExtraArgs); err != nil {
+			return jobs.JobRecord{}, err
 		}
 		return r.Scheduler.SubmitFunc(jobs.FuncSpec{
 			Project: req.Project,

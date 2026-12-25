@@ -14,6 +14,9 @@ importers:
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0
+      '@webgpu/types':
+        specifier: 0.1.74
+        version: 0.1.74
       esbuild:
         specifier: ^0.25.2
         version: 0.25.12
@@ -44,9 +47,15 @@ importers:
       '@asset-studio/proc-mesh':
         specifier: workspace:*
         version: link:../../packages/proc-mesh
+      nedo-web-sim:
+        specifier: 0.7.0
+        version: 0.7.0(three@0.187.0)
       three:
         specifier: 0.187.0
         version: 0.187.0
+      webgpu:
+        specifier: 0.6.2
+        version: 0.6.2
 
   apps/studio-web:
     dependencies:
@@ -115,8 +124,8 @@ importers:
         specifier: workspace:*
         version: link:../viewer-mesh
       nedo-web-sim:
-        specifier: ^0.6.0
-        version: 0.6.0(three@0.187.0)
+        specifier: 0.7.0
+        version: 0.7.0(three@0.187.0)
       three:
         specifier: 0.187.0
         version: 0.187.0
@@ -234,9 +243,16 @@ importers:
       meshoptimizer:
         specifier: 1.1.1
         version: 1.1.1
+      nedo-web-sim:
+        specifier: 0.7.0
+        version: 0.7.0(three@0.187.0)
       three:
         specifier: 0.187.0
         version: 0.187.0
+    devDependencies:
+      webgpu:
+        specifier: 0.6.2
+        version: 0.6.2
 
   packages/plugin-kit: {}
 
@@ -949,8 +965,8 @@ packages:
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
     hasBin: true
 
-  nedo-web-sim@0.6.0:
-    resolution: {integrity: sha512-53N8/ZkjHmdSK/5UqlubBH2sckFpFWbneUq3j5Hl9wEpvTHPy9M8GqYfbMgzlw/9FeHqEOtH5Nwj5XOZh5Joug==}
+  nedo-web-sim@0.7.0:
+    resolution: {integrity: sha512-cF8/3xsA9LRJ6L30PhnrmsCLfcxBbYOMxqvKDpMrteYgDwGfzpEPEurBJUf3U+VdW/+xYvqnQQ+LWRLgmC9LrQ==}
     peerDependencies:
       three: '>=0.180.0'
     peerDependenciesMeta:
@@ -1115,6 +1131,9 @@ packages:
         optional: true
       jsdom:
         optional: true
+
+  webgpu@0.6.2:
+    resolution: {integrity: sha512-3L4GfmqJLvYUIEWJngEQY+2HQiUlAFkg8+P8NDDj3Xx5hHHIFO/r8JW+ynfqBj7kHN4mbnwO74uB+lrRtLhp4Q==}
 
   why-is-node-running@2.3.0:
     resolution: {integrity: sha512-hUrmaWBdVDcxvYqnyh09zunKzROWjbZTiNy8dBEjkS7ehEDQibXJ7XvlmtbwuTclUiIyN+CyXQD4Vmko8fNm8w==}
@@ -1564,7 +1583,7 @@ snapshots:
 
   nanoid@3.3.20: {}
 
-  nedo-web-sim@0.6.0(three@0.187.0):
+  nedo-web-sim@0.7.0(three@0.187.0):
     optionalDependencies:
       three: 0.187.0
 
@@ -1733,6 +1752,13 @@ snapshots:
       - terser
       - tsx
       - yaml
+
+  webgpu@0.6.2:
+    dependencies:
+      '@webgpu/types': 0.1.74
+      debug: 4.4.3
+    transitivePeerDependencies:
+      - supports-color
 
   why-is-node-running@2.3.0:
     dependencies:

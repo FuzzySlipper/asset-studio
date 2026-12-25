@@ -2075,7 +2075,7 @@ export async function exportVdtmProfile(
   packPartRangesAtlasUvs(allPos, allUv, allIdx, partRanges);
 
   // Pass 5c: attach structural cloth constraints (layerOrder, UV seam pairs, fold/pleat hinges, tacks)
-  // onto every soft cloth part for GPU `nedo_drape` & Cloth Lab fidelity.
+  // onto every soft cloth part for the cloth settle and Cloth Lab.
   const SOFT_CLOTH_PARTS = new Set<VdtmGarmentName>([
     'bottom',
     'top',

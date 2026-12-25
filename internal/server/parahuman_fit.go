@@ -110,7 +110,10 @@ func (s *Server) runGnmWorker(ctx context.Context, script string, args ...string
 	if err != nil {
 		return err
 	}
-	python := filepath.Join(root, "workers/py/nedo_drape/.venv/bin/python")
+	python := filepath.Join(root, "workers/py/gnm_fit/.venv/bin/python")
+	if _, err := os.Stat(python); err != nil {
+		return fmt.Errorf("the GNM fit has no Python environment here. Run workers/py/gnm_fit/setup.sh once")
+	}
 	cmd := exec.CommandContext(ctx, python, append([]string{script}, args...)...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=2", "MKL_NUM_THREADS=2")

@@ -11,7 +11,9 @@
     "@asset-studio/paracritter": "workspace:*",
     "@asset-studio/parahuman": "workspace:*",
     "@asset-studio/proc-mesh": "workspace:*",
-    "three": "0.187.0"
+    "nedo-web-sim": "0.7.0",
+    "three": "0.187.0",
+    "webgpu": "0.6.2"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

@@ -35,8 +35,8 @@ export interface ClothLabFabricPreset {
 }
 
 /**
- * Physical fabric presets in SI units matching `workers/py/nedo_drape/nedo_drape.py`
- * plus rotation-invariant Rayleigh `strainDamping` from `nedo-web-sim`.
+ * Physical fabric presets in SI units for moving cloth. The posed settle has its own set,
+ * `CLOTH_FABRICS` in `@asset-studio/parahuman/cloth`.
  */
 export const CLOTH_LAB_PRESETS: Record<ClothLabFabricId, ClothLabFabricPreset> = {
   tailored: {
@@ -234,6 +234,7 @@ export function buildNedoDrapeCliCommand(config: ClothLabConfig, assetDir = '<as
     './bin/studio pipeline run',
     assetDir,
     'cloth-drape',
+    '--fit fitted',
     `--fabric ${config.fabric}`,
     `--damping ${config.dampingRate.toFixed(2)}`,
     `--strain-damping ${config.strainDamping.toFixed(4)}`,
@@ -488,9 +489,9 @@ export class MotionClothLab {
       typeof window.isSecureContext === 'boolean' &&
       !window.isSecureContext;
     if (isInsecureHttp) {
-      return `WebGPU is disabled by Chrome on insecure HTTP (${window.location.origin}). Open via http://localhost:7860, add this origin to chrome://flags/#unsafely-treat-insecure-origin-as-secure, or use Step 1x (CPU) / Server RX 9070 Drape.`;
+      return `WebGPU is disabled by Chrome on insecure HTTP (${window.location.origin}). Open via http://localhost:7860, add this origin to chrome://flags/#unsafely-treat-insecure-origin-as-secure, or use Step 1x (CPU) / the drape on the Studio host.`;
     }
-    return 'No WebGPU adapter detected in this browser. Auto-loop is paused to avoid freezing the tab — use Step 1x (CPU) or Server RX 9070 Drape.';
+    return 'No WebGPU adapter detected in this browser. Auto-loop is paused to avoid freezing the tab — use Step 1x (CPU) or the drape on the Studio host.';
   }
 
   getSummary(): ClothLabSummary {
@@ -1290,7 +1291,7 @@ export interface ClothLabPanelOptions {
   /** Optional gentle sway animation toggle (Parahuman Studio). */
   swayEnabled?: boolean;
   onToggleSway?: (enabled: boolean) => void;
-  /** Optional server-side RX 9070 GPU NeDO drape runner (Parahuman Studio when editing a saved character). */
+  /** Optional runner for the host's cloth-drape stage (Parahuman Studio when editing a saved character). */
   serverDrapeLabel?: string;
   serverDrapeBusy?: boolean;
   onRunServerDrape?: (cfg: ClothLabConfig) => void;
@@ -1349,12 +1350,12 @@ export function renderClothLabPanel(
   const serverDrapeHtml = opts.onRunServerDrape
     ? `
       <div class="as-motion-section" style="margin-top:8px">
-        <h4>Server GPU Drape (RX 9070)</h4>
+        <h4>Drape on the Studio host</h4>
         <div class="as-ed-meta" style="font-size:11px">
-          Runs upgraded <code>nedo_drape.py</code> on the server RX 9070 GPU with the exact fabric, strain damping, and bodice spring settings below.
+          Runs the <code>cloth-drape</code> stage as fitted cloth with the fabric, strain damping, and bodice spring settings below.
         </div>
         <button type="button" class="as-ed-btn active" data-act="cloth-server-drape" ${opts.serverDrapeBusy ? 'disabled' : ''} style="margin-top:4px;width:100%">
-          ${opts.serverDrapeBusy ? 'Running RX 9070 NeDO Drape…' : escapeHtmlAttr(opts.serverDrapeLabel || '▶ Run Server GPU NeDO Drape')}
+          ${opts.serverDrapeBusy ? 'Settling cloth on the host…' : escapeHtmlAttr(opts.serverDrapeLabel || '▶ Run cloth-drape on the host')}
         </button>
       </div>`
     : '';
@@ -1520,7 +1521,7 @@ export function renderClothLabPanel(
     ${diagHtml}
 
     <div class="as-motion-section">
-      <h4>Transfer to Offline <code>nedo_drape</code></h4>
+      <h4>Use these settings in <code>cloth-drape</code></h4>
       <code style="display:block;font-size:10.5px;padding:6px;background:#0b101a;border-radius:4px;word-break:break-all;color:#cbd5e1">${escapeHtmlAttr(cliCmd)}</code>
       <button type="button" class="as-ed-btn" data-act="cloth-copy-cli" style="margin-top:4px">Copy CLI Flags</button>
     </div>
@@ -1609,7 +1610,7 @@ export function renderClothLabPanel(
   containerEl.querySelector('[data-act="cloth-copy-cli"]')?.addEventListener('click', () => {
     const cmd = buildNedoDrapeCliCommand(clothLab.getConfig());
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(cmd).then(() => opts.onStatus('Copied nedo_drape CLI command to clipboard'));
+      void navigator.clipboard.writeText(cmd).then(() => opts.onStatus('Copied the cloth-drape command to the clipboard'));
     } else {
       opts.onStatus(cmd);
     }

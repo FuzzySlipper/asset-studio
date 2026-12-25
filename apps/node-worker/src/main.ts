@@ -60,6 +60,7 @@ import {
   type SkinStyle,
   type Underwear,
 } from '@asset-studio/parahuman/skin';
+import { CLOTH_METHODS, handleCloth } from './cloth';
 import { buildProcMesh, exportProcMeshGLB, type ProcMeshRecipe } from '@asset-studio/proc-mesh';
 import { handleMotion, MOTION_METHODS } from './motion.js';
 import { handleParabot, PARABOT_METHODS } from './parabot.js';
@@ -288,6 +289,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
   if (MOTION_METHODS.has(method)) return handleMotion(method, params, getOrBuildHuman);
   if (PARABOT_METHODS.has(method)) return handleParabot(method, params);
   if (PARACRITTER_METHODS.has(method)) return handleParacritter(method, params);
+  if (CLOTH_METHODS.has(method)) return handleCloth(method, params);
   switch (method) {
     case 'ping':
       return { worker: 'asset-studio-node-worker', version: '0.1.0', packsLoaded: Boolean(packsDir) };

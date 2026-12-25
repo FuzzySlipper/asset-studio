@@ -51,6 +51,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+workers/py/gnm_fit/.venv/
 workers/py/nedo_drape/.venv/
 workers/py/nedo_drape/vendor/
 

@@ -513,7 +513,7 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     }
   }, 20_000);
 
-  it('MotionClothLab classifies Parahuman garment roles and formats nedo_drape CLI flags', () => {
+  it('MotionClothLab classifies Parahuman garment roles and formats cloth-drape CLI flags', () => {
     expect(classifyMeshRole('body.skin')).toBe('body');
     expect(classifyMeshRole('garment.tunic')).toBe('top');
     expect(classifyMeshRole('garment.coat')).toBe('top');
@@ -533,6 +533,7 @@ describe('Motion Studio + Parahuman MPFB2 retargeting', () => {
     expect(CLOTH_LAB_PRESETS[cfg.fabric].material.strainDamping).toBeGreaterThan(0);
     const cli = buildNedoDrapeCliCommand(cfg, 'characters/hero_01');
     expect(cli).toContain('cloth-drape');
+    expect(cli).toContain('--fit fitted');
     expect(cli).toContain('--fabric tailored');
     expect(cli).toContain('--strain-damping 0.0028');
     expect(cli).toContain('--bodice-spring 120');

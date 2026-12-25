@@ -6,6 +6,7 @@ import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texel
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   applyNedoDrape,
+  runNedo,
   resetNedoDrape,
   settleNedoDrape,
   type NedoDrape,
@@ -118,7 +119,7 @@ export interface ParahumanDebugOptions {
 import { garmentTargets, loadGarmentCatalog, type GarmentTextureSlot, type GarmentTexturesIndex } from './parahuman-garments';
 export type { GarmentTextureSlot, GarmentTextureEntry, GarmentTexturesIndex } from './parahuman-garments';
 
-export type { NedoRunner } from '@asset-studio/parahuman';
+export { hostNedoRunner, type NedoRunner } from '@asset-studio/parahuman';
 
 export interface ParahumanConfigValue {
   nedoDrape?: NedoDrape | null;
@@ -338,7 +339,11 @@ export function mountParahumanEditor(
           <option value="medium">Cloth: Med</option>
           <option value="high">Cloth: High</option>
         </select>
-        <button type="button" class="as-ed-btn" data-act="settle-nedo" hidden>Settle with NeDO</button>
+        <select class="as-ed-select" data-role="cloth-fit" aria-label="Cloth fit" title="Loose cloth is cut larger so it gathers and folds. Fitted keeps the pattern's own shape." hidden>
+          <option value="loose">Fit: Loose</option>
+          <option value="fitted">Fit: Fitted</option>
+        </select>
+        <button type="button" class="as-ed-btn" data-act="settle-nedo" hidden>Settle cloth</button>
         <button type="button" class="as-ed-btn" data-act="reset-nedo" hidden>Reset drape</button>
         <select class="as-ed-select" data-role="pose" aria-label="Pose"></select>
         <button type="button" class="as-ed-btn" data-frame="full">Full</button>
@@ -460,24 +465,31 @@ export function mountParahumanEditor(
   let gnmRunner: GnmFitRunner | undefined;
   const settleBtn = container.querySelector<HTMLButtonElement>('[data-act="settle-nedo"]')!;
   const resetBtn = container.querySelector<HTMLButtonElement>('[data-act="reset-nedo"]')!;
+  const fitSelect = container.querySelector<HTMLSelectElement>('[data-role="cloth-fit"]')!;
+  fitSelect.value = options.value?.nedoDrape?.report.fit ?? (options.value?.nedoDrape ? 'fitted' : 'loose');
+  // The host is only needed where the browser has no WebGPU, such as a plain http LAN address.
   let nedoRunner: NedoRunner | null = null;
+  const canSettle = () => Boolean(nedoRunner || (typeof navigator !== 'undefined' && 'gpu' in navigator));
   let settling: Promise<void> | null = null;
   let nedoNotice = '';
 
   function showDrape() {
     const report = state.nedoDrape?.report;
-    settleBtn.hidden = !nedoRunner && !report && !nedoNotice;
-    settleBtn.disabled = Boolean(settling || !nedoRunner || clothesHidden);
-    settleBtn.textContent = settling ? 'Settling with NeDO…'
-      : nedoNotice || (report ? `NeDO · ${report.steps} steps` : 'Pattern · Settle with NeDO');
-    settleBtn.title = report ? `${report.device} · ${report.fabric} · ${report.iterations} iterations per step`
+    fitSelect.hidden = !canSettle();
+    fitSelect.disabled = Boolean(settling || clothesHidden);
+    settleBtn.hidden = !canSettle() && !report && !nedoNotice;
+    settleBtn.disabled = Boolean(settling || !canSettle() || clothesHidden);
+    const settled = report && (report.fit === 'loose' ? 'Loose cloth' : 'Fitted cloth');
+    settleBtn.textContent = settling ? 'Settling cloth…'
+      : nedoNotice || (settled ? `${settled} · Settle again` : 'Pattern · Settle cloth');
+    settleBtn.title = report ? `${report.device} · ${report.fabric} · ${report.steps} steps of ${report.iterations} iterations`
       : 'Settle the current outfit and save the result with the recipe';
     resetBtn.hidden = (!report && !nedoNotice) || !!settling;
     resetBtn.textContent = report ? 'Reset drape' : 'Use pattern';
     for (const action of ['export-glb', 'save']) {
       const button = container.querySelector<HTMLButtonElement>(`[data-act="${action}"]`)!;
       button.disabled = Boolean(settling || nedoNotice);
-      button.title = settling ? 'Waiting for NeDO' : nedoNotice ? 'Settle again or choose the pattern explicitly' : '';
+      button.title = settling ? 'Waiting for the cloth to settle' : nedoNotice ? 'Settle again or choose the pattern explicitly' : '';
     }
   }
 
@@ -496,14 +508,26 @@ export function mountParahumanEditor(
     showDrape();
   }
 
+  /** Swapping a garment's mesh must start from its own UVs, not ones moved to fit a painted texture. */
+  function swapDrape(target: HumanModel, swap: () => boolean): boolean {
+    for (const [name, mesh] of Object.entries(target.meshes)) if (name.startsWith('garment.')) applyGarmentUvLayout(mesh.geometry);
+    const done = swap();
+    applyGarmentTextures();
+    return done;
+  }
+
   function settleOutfit() {
-    if (!human || !nedoRunner || settling || clothesHidden) return;
+    if (!human || !canSettle() || settling || clothesHidden) return;
     stopClothLab();
     const target = human, revision = fitRevision;
     const current = () => !disposed && human === target && fitRevision === revision;
-    settling = settleNedoDrape(target, nedoRunner).then(result => {
+    const fit = fitSelect.value === 'fitted' ? 'fitted' : 'loose';
+    statusEl.style.display = 'none';
+    settling = settleNedoDrape(target, (scene, opts, progress) => runNedo(scene, opts, nedoRunner, progress), { fit }, done => {
+      if (current()) settleBtn.textContent = `Settling cloth… ${Math.round(done * 100)}%`;
+    }).then(result => {
       if (!current()) return;
-      if (!applyNedoDrape(target, result)) {
+      if (!swapDrape(target, () => applyNedoDrape(target, result))) {
         nedoNotice = 'Cut changed · Settle again';
         return;
       }
@@ -515,8 +539,10 @@ export function mountParahumanEditor(
       notifyChange();
     }).catch(err => {
       if (!current()) return;
-      nedoNotice = 'NeDO failed · Retry';
-      console.warn('[parahuman] NeDO failed. Previous drape retained.', err);
+      nedoNotice = 'Settle failed · Retry';
+      console.warn('[parahuman] The cloth settle failed. The previous drape was kept.', err);
+      statusEl.textContent = err instanceof Error ? err.message : String(err);
+      statusEl.style.display = '';
     }).finally(() => {
       if (revision !== fitRevision || disposed) return;
       settling = null;
@@ -526,7 +552,10 @@ export function mountParahumanEditor(
   }
   settleBtn.onclick = settleOutfit;
   resetBtn.onclick = () => {
-    if (human) resetNedoDrape(human);
+    if (human) {
+      const target = human;
+      swapDrape(target, () => (resetNedoDrape(target), true));
+    }
     if (activePieces.belt) remountWardrobe();
     state.nedoDrape = null;
     nedoNotice = '';
@@ -3253,6 +3282,7 @@ export function mountParahumanEditor(
       nedoNotice = '';
       if (human && state.nedoDrape) resetNedoDrape(human);
       if (next.schema || next.nedoDrape !== undefined) state.nedoDrape = next.nedoDrape ?? null;
+      if (next.nedoDrape) fitSelect.value = next.nedoDrape.report.fit ?? 'fitted';
       refFitState = createRefFitPanelState();
       if (next.gnmFit) rememberFit(next.gnmFit);
       stopClothLab();

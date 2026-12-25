@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
+  hostNedoRunner,
   resolveArchetype,
   SAMPLE_ARCHETYPES,
   type ClothLabConfig,
@@ -197,17 +198,18 @@ export function ParahumanStudioView({
     const editor = hostRef.current?.editor;
     if (!editorReady || !editor?.setGnmFitRunner) return;
     const controller = new AbortController();
-    editor.setNedoRunner?.(async data => {
+    editor.setNedoRunner?.(hostNedoRunner(async body => {
       const res = await fetch(`${apiBase(projectId)}/parahuman-nedo`, {
-        method: 'POST', body: data, signal: controller.signal,
+        method: 'POST', body, headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
       });
-      const result = await res.json();
+      const result = await res.json() as { error?: string };
       if (!res.ok) {
-        onToast(result.error || `NeDO failed (HTTP ${res.status})`);
-        throw new Error(result.error || 'NeDO settle failed');
+        const reason = result.error || `The cloth settle failed on the host (HTTP ${res.status})`;
+        onToast(reason);
+        throw new Error(reason);
       }
       return result;
-    });
+    }));
     editor.setGnmFitRunner(async request => {
       const res = await fetch(`${apiBase(projectId)}/parahuman-gnm-fit`, {
         method: 'POST', body: request, signal: controller.signal,
@@ -223,7 +225,7 @@ export function ParahumanStudioView({
     };
   }, [editorReady, projectId, selectedDir]);
 
-  // Wire server-side RX 9070 GPU NeDO cloth-drape runner into Parahuman Editor's Cloth Lab tab
+  // Wire the host's cloth-drape stage into Parahuman Editor's Cloth Lab tab
   useEffect(() => {
     if (!editorReady) return;
     const ed = hostRef.current?.editor;
@@ -234,7 +236,7 @@ export function ParahumanStudioView({
     }
 
     const waitJob = async (jobId: string): Promise<JobRecord> => {
-      for (let i = 0; i < 180; i++) {
+      for (let i = 0; i < 600; i++) {
         await new Promise((r) => setTimeout(r, 500));
         const res = await apiJson<{ job: JobRecord }>(`${apiBase(projectId)}/jobs/${encodeURIComponent(jobId)}`);
         if (res.job.status !== 'queued' && res.job.status !== 'running') {
@@ -245,10 +247,10 @@ export function ParahumanStudioView({
     };
 
     ed.setClothLabServerRunner({
-      label: `▶ Run Server GPU NeDO Drape (${activeChar?.name ?? selectedDir})`,
+      label: `▶ Run cloth-drape on the host (${activeChar?.name ?? selectedDir})`,
       run: async (cfg: ClothLabConfig) => {
         try {
-          setStatusNote(`Saving ${selectedDir}/parahuman.json before GPU cloth drape…`);
+          setStatusNote(`Saving ${selectedDir}/parahuman.json before the cloth drape…`);
           await ed.waitForDrape?.();
           await saveParahumanConfig(projectId, selectedDir, ed.getValue());
           setDirty(false);
@@ -263,8 +265,9 @@ export function ParahumanStudioView({
             throw new Error(proxyDone.error || 'parahuman-proxy failed');
           }
 
-          setStatusNote(`Running RX 9070 NeDO cloth-drape (${cfg.fabric})…`);
+          setStatusNote(`Settling the cloth on the host (${cfg.fabric})…`);
           const extraArgs = [
+            '--fit', 'fitted',
             '--fabric', cfg.fabric,
             '--damping', cfg.dampingRate.toFixed(2),
             '--strain-damping', cfg.strainDamping.toFixed(5),
@@ -280,12 +283,12 @@ export function ParahumanStudioView({
           if (drapeDone.status !== 'done') {
             throw new Error(drapeDone.error || 'cloth-drape failed');
           }
-          setStatusNote(`GPU NeDO drape complete (${cfg.fabric}) -> ${selectedDir}/orbit/vdtm/cloth_drape_proof.png`);
-          onToast(`Server RX 9070 NeDO cloth drape finished for ${activeChar?.name ?? selectedDir}`);
+          setStatusNote(`Cloth drape complete (${cfg.fabric}) -> ${selectedDir}/orbit/vdtm/cloth_drape_proof.png`);
+          onToast(`Host cloth drape finished for ${activeChar?.name ?? selectedDir}`);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          setStatusNote(`GPU cloth drape failed: ${msg}`);
-          onToast(`Server cloth drape failed: ${msg}`);
+          setStatusNote(`Cloth drape failed: ${msg}`);
+          onToast(`Host cloth drape failed: ${msg}`);
         }
       },
     });

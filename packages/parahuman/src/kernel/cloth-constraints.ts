@@ -1,7 +1,7 @@
 /**
  * UV-preserving seam welding, explicit fold/pleat dihedral constraints, point-to-point tack
  * constraints, and multi-layer cloth-on-cloth ordering & residual diagnostics for Parahuman
- * pattern garments, browser Cloth Lab (`nedo-web-sim`), and GPU `nedo_drape`.
+ * pattern garments, browser Cloth Lab (`nedo-web-sim`), and the posed cloth settle.
  */
 
 export type ClothConstraintKind = 'pleat' | 'collar' | 'lapel';

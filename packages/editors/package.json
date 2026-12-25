@@ -20,7 +20,7 @@
     "@asset-studio/parahuman": "workspace:*",
     "@asset-studio/viewer-core": "workspace:*",
     "@asset-studio/viewer-mesh": "workspace:*",
-    "nedo-web-sim": "^0.6.0",
+    "nedo-web-sim": "0.7.0",
     "three": "0.187.0"
   },
   "scripts": {

@@ -77,10 +77,10 @@ The new identity starts at neutral shape offsets and keeps dress and color selec
 
 ## Standalone GNM Body v4 concept fit
 
-For a standing character in clothes, the separate PyTorch worker can estimate a GNM identity from a full-length front concept on a plain or transparent background. It writes A-pose and posed GLBs, a silhouette diagnostic and a fit JSON. It leaves the slider recipe and the editor's stock GNM pack alone.
+For a standing character in clothes, the separate PyTorch worker can estimate a GNM identity from a full-length front concept on a plain or transparent background. It writes A-pose and posed GLBs, a silhouette diagnostic and a fit JSON. It leaves the slider recipe and the editor's stock GNM pack alone. Run `workers/py/gnm_fit/setup.sh` once first.
 
 ```bash
-workers/py/nedo_drape/.venv/bin/python workers/py/gnm_fit/fit_gnm_body.py \
+workers/py/gnm_fit/.venv/bin/python workers/py/gnm_fit/fit_gnm_body.py \
   --image front.png --name example --out-dir fit --target-height 1.70 \
   --garment-slack tunic --gender neutral
 ```

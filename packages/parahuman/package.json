@@ -10,6 +10,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./cloth": {
+      "types": "./dist/cloth/index.d.ts",
+      "import": "./dist/cloth/index.js"
+    },
     "./relief": {
       "types": "./dist/relief/index.d.ts",
       "import": "./dist/relief/index.js"
@@ -30,6 +34,7 @@
   "dependencies": {
     "fflate": "^0.8.3",
     "meshoptimizer": "1.1.1",
+    "nedo-web-sim": "0.7.0",
     "three": "0.187.0"
   },
   "scripts": {
@@ -41,5 +46,8 @@
     "extract-metahuman": "node scripts/extract-metahuman-dna.mjs",
     "pack-gnm": "esbuild scripts/pack-garments.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/.pack-gnm.mjs && node dist/.pack-gnm.mjs --gnm",
     "pack-garments": "esbuild scripts/pack-garments.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/.pack-garments.mjs && node dist/.pack-garments.mjs && rm -f dist/.pack-garments.mjs"
+  },
+  "devDependencies": {
+    "webgpu": "0.6.2"
   }
 }

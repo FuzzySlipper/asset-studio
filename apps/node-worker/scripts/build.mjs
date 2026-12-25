@@ -13,5 +13,7 @@ await build({
   format: 'esm',
   target: ['node22'],
   sourcemap: true,
+  // Both load files from their own package folder: the graphics driver binding and the solver weights.
+  external: ['webgpu', 'nedo-web-sim'],
   logLevel: 'info',
 });

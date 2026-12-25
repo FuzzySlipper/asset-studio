@@ -1,66 +1,71 @@
-# Stage `cloth-drape` — Coupled Multi-Layer GPU Cloth Simulation (NeDO)
+# Stage `cloth-drape` — Settled Cloth (NeDO)
 
-- **Kernel:** `workers/py/nedo_drape/nedo_drape.py` (Python + Apache-2.0 [zhojyu/nedo](https://github.com/zhojyu/nedo) + AMD ROCm Warp `1.15.0+rocm10.2.0` or CUDA Warp); `internal/pipelines/clothdrape/` (Go) is the stage wrapper.
-- **Inputs:** `orbit/vdtm/proxy.glb`, `orbit/vdtm/parametric_parts.json`, and `parahuman.json` (used to export an un-culled posed `orbit/vdtm/cloth_collider.glb`).
-- **Outputs:** Updates `orbit/vdtm/proxy.glb` in-place (saving an idempotent `orbit/vdtm/proxy_pre_nedo.glb` backup on first run), plus `orbit/vdtm/cloth_drape.json` and `orbit/vdtm/cloth_drape_proof.png`.
+- **Kernel:** `packages/parahuman/src/cloth/` (TypeScript + Apache-2.0 [nedo-web-sim](https://github.com/scottstts/NeDO-Web-Sim), the NeDO learned optimizer on WebGPU). The same code runs in the browser and in the Node worker (`parahuman.settle_cloth`, `parahuman.settle_proxy`). `internal/pipelines/clothdrape/` (Go) is the stage wrapper.
+- **Inputs:** `orbit/vdtm/proxy.glb`, `orbit/vdtm/parametric_parts.json`, and `parahuman.json` (used to export the bare body in the same pose, `orbit/vdtm/cloth_collider.glb`).
+- **Outputs:** Updates `orbit/vdtm/proxy.glb` in place, plus `orbit/vdtm/cloth_drape.json` and `orbit/vdtm/cloth_drape_proof.png` (before above, after below). `orbit/vdtm/proxy_pre_nedo.glb` keeps the pattern as exported, so a second run starts from it. A new `parahuman-proxy` export replaces it.
+
+There is nothing to install. The host needs a graphics card with a Vulkan, Metal or D3D12 driver.
+
+## Two fits
+
+- **Loose** (default) cuts the cloth larger than the pattern along and around each limb, then lets it out over the first 90 steps. It gathers over a belt, bunches at elbows and knees and hangs in folds.
+- **Fitted** keeps the pattern's own size and shape. It is the older look: smooth, tailored, with only small wrinkles.
+
 ## In Parahuman Studio
 
-The browser drafts and places the sewing panels with the TypeScript pattern solver. **Pattern · Settle with NeDO** sends the current pose and its full body collider to the Studio host, including panels in the unsaved sandbox. A new GNM concept fit in the Hub starts this automatically when there is a soft garment. The request uses temporary files and does not save the asset.
+The browser drafts and places the sewing panels with the TypeScript pattern solver. Choose **Fit: Loose** or **Fit: Fitted**, then **Pattern · Settle cloth**. It settles the current pose, including panels in the unsaved sandbox. A new GNM concept fit in the Hub starts this automatically when there is a soft garment.
 
-**NeDO · 120 steps** indicates a finished settlement. The tooltip identifies the worker device, fabric and iterations. Save the character to keep the settled vertices in `nedoDrape` alongside the recipe parameters. The editor, Motion Studio, GLB and proxy exports can then reapply the bind-space positions with the original UVs, skeleton and weights. **Reset drape** restores the initial pattern. Changing the body or cut can invalidate a settlement. Settle again or select **Use pattern** to explicitly discard an incompatible result. A failed settle is reported separately.
+The solve runs in the browser when it has WebGPU. Browsers turn WebGPU off for plain `http://` pages on another machine, and there the Studio host settles the cloth instead. Neither saves the asset.
 
-The tailored preset brings coat and waistcoat shoulders closer to the settled shirt before the final layer clearance and seam weld. Check both the shoulder seam and the shirt under the armhole in the saved pose. The seam gap measures welded edges. The layer penetration count separately estimates possible intersections between garments.
+**Loose cloth · Settle again** (or **Fitted cloth**) indicates a finished settle. The tooltip names the graphics card, fabric and steps. Save the character to keep the settled vertices in `nedoDrape` alongside the recipe parameters. The editor, Motion Studio, GLB and proxy exports then reapply them in bind space with the original UVs, skeleton and weights. A loose garment is stored with its triangles split (`nedoDrape.subdivisions`), because folds need edges of about 1 cm. **Reset drape** restores the pattern. Changing the body or cut can invalidate a settle. Settle again or select **Use pattern** to discard an incompatible result.
 
-This is a single posed solve. For continuously animated cloth use the WebGPU Cloth Lab. The pipeline command below writes the VDTM proxy directly and remains a separate optional step.
-
-## Setup (one-time on `den-agents` RX 9070)
-
-```bash
-workers/py/nedo_drape/setup_rocm.sh
-```
-
-Creates a gitignored venv at `workers/py/nedo_drape/.venv` sharing the host ROCm PyTorch (`2.13.0+rocm7.1`) and Triton (`3.7.1`) runtime, installs AMD's prebuilt `warp_lang-1.15.0+rocm10.2.0` wheel, clones `zhojyu/nedo` + its pretrained checkpoint (`checkpoints/2026-12-05.pt`), and applies the 3 ROCm 7.1 compatibility shims (`tile.h`, `tile_matmul_mma.h`, `fused.py` `libdevice`).
+This is a single posed solve. For continuously animated cloth use the WebGPU Cloth Lab. The command below writes the VDTM proxy directly and is a separate optional step. It refuses a character whose cloth was already settled in Studio, because its proxy was exported with that cloth.
 
 ## Usage
 
 ```bash
-# Refine all soft cloth layers in orbit/vdtm/proxy.glb (default tailored, 120 steps)
+# Settle every soft garment in orbit/vdtm/proxy.glb as loose linen
 ./bin/studio pipeline run <asset-dir> cloth-drape
 
-# Heavier medieval wool drape (great for cloaks & winter tunics)
-./bin/studio pipeline run <asset-dir> cloth-drape --fabric wool --steps 150
+# Heavier wool with less spare cloth
+./bin/studio pipeline run <asset-dir> cloth-drape --fabric wool --looseness 0.6
 
-# Stiffer leather jerkin & trousers
-./bin/studio pipeline run <asset-dir> cloth-drape --fabric leather
+# Smooth tailored cloth
+./bin/studio pipeline run <asset-dir> cloth-drape --fit fitted
 ```
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--fabric` | `tailored` | Material preset: `tailored`, `linen`, `cotton`, `wool`, `leather`, or `silk` (controls density, membrane stiffness `tri_ke`/`tri_ka`, bending `edge_ke`, and friction). |
-| `--steps N` | `120` | Physics steps at 150 Hz (`120` = `0.80 s` settle). |
-| `--iters N` | `12` | NeDO learned-optimizer iterations per step. |
-| `--damping F` | `2.0` | Velocity damping rate for clean quasi-static settle without oscillation. |
-| `--strain-damping F` | per-fabric (`0.0015–0.0032 s`) | Rotation-invariant Rayleigh edge strain-rate damping (calms high-frequency flutter without air drag; `0` disables). |
-| `--bodice-spring F` | per-fabric (`120 N/m` tailored, `0` loose) | Graded cubic-feathered AnimDrive bodice spring stiffness (Huber-capped at `4 N`) feathering smoothly to `0 N/m` into loose hems/skirts (`0` disables). |
-| `--bodice-feather F` | `0.42` | Fraction of garment height from top anchor over which bodice springs cubic-feather to `0`. |
-| `--no-collider` | `false` | Skip exporting un-culled `cloth_collider.glb` and collide against `body.skin` inside `proxy.glb`. |
-| `--no-proof` | `false` | Skip rendering the before/after 3D proof PNG (`orbit/vdtm/cloth_drape_proof.png`). |
+| `--fit` | `loose` | `loose` or `fitted`, see above. |
+| `--looseness F` | `1` | How much spare cloth a loose fit gets, from `0` (none) to `2`. |
+| `--fabric` | `linen` loose, `tailored` fitted | `tailored`, `linen`, `cotton`, `wool`, `leather` or `silk`: weight, stretch, bending and friction. |
+| `--steps N` | `220` loose, `380` loose with a coat or cloak, `120` fitted | Physics steps at 150 Hz. Long outerwear is still swinging at 220. |
+| `--iters N` | `12` | NeDO iterations per step. |
+| `--damping F` | `2.0` (`3.2` fitted tailored) | Velocity damping. |
+| `--strain-damping F` | `0` loose, per fabric fitted | Edge strain-rate damping, which calms flutter without air drag. |
+| `--bodice-spring F` | `0` loose, per fabric fitted | Springs that hold a bodice to its pattern and fade out into the skirts, in N/m. |
+| `--bodice-feather F` | `0.42` | Fraction of the garment's height over which bodice springs fade out. |
+| `--layer-clearance-mm F` | `7` | Gap kept between garments after the solve, at least 3. |
+| `--fold-stiffness F`, `--tack-stiffness F` | `1` | Scale sewn folds and tacks. |
+| `--no-preserve-folds` | off | Ignore sewn folds. |
+| `--no-collider` | off | Collide with the skin inside `proxy.glb`, which is cut away under clothes. |
+| `--no-proof` | off | Skip the before/after picture. |
 
 ## How It Works
 
-1. **Un-culled posed body collider:** Clothed `proxy.glb` culls hidden skin under tops/bottoms. The Go wrapper calls `parahuman.export_vdtm` with all outfit/hair params set to `none` in the exact same pose (`~0.55 s`) to produce a posed collider using the active body kernel (`cloth_collider.glb`).
-2. **Welded simulation topology.** The worker uses sewn 3D rest geometry. It welds coincident UV splits and uses `renderToSim` to restore the render vertices. The editor sends a combined mesh with the complete, unmasked skin in the same coordinate system as the garments. Its report identifies this collider as `proxy.glb:body.skin`. The editor keeps the eight-weight pose transforms to take each solved point back to bind space.
-3. **Garment-aware anchors, graded bodice springs & Rayleigh strain damping:** Waistbands (`bottom`), belt bands (`top`/`tabard`/`apron`), tucked boot cuffs (`bottom` inside `boots`), and neck clasps (`cloak`) are structurally pinned. Fitted garments (`tailored`, `wool`, `leather`) add graded cubic-feathered AnimDrive bodice springs (`--bodice-spring`, Huber-capped at `4 N`) and rotation-invariant Rayleigh edge strain damping (`--strain-damping`), matching Motion Studio's live `nedo-web-sim` Cloth Lab presets.
-4. **In-place GLB update:** Only `POSITION` and recomputed welded `NORMAL` are rewritten in `proxy.glb` (zero bloat; UVs, 123-bone `JOINTS_0`/`WEIGHTS_0`, skeleton, and non-cloth parts stay intact). Matching `garment.*.cap` thickness rim rings follow their nearest cloth boundary displacements so hems and cuffs remain sealed.
+1. **Bare body.** Clothed proxies have the skin under tops and bottoms cut away. The stage exports the same body in the same pose with nothing on. The editor sends its complete skin directly.
+2. **Tailoring** (`tailoring.ts`). Coat and waistcoat shoulders are seated on the shirt, long hems are moved outside the boots and each layer is cleared off the one beneath. Contact keeps cloth on the side it starts on, so this happens before the solve.
+3. **Spare cloth** (`loose.ts`). A field between the neckline or waistband and the hems and cuffs gives each triangle an "along" and "around" direction. Its rest shape is enlarged in both. nedo-web-sim has no public call for this, so `solver.ts` writes the library's rest buffers. It checks that they exist and fails with a clear message if an upgrade moves them. Keep the version pinned.
+4. **Solve** (`solver.ts`). All layers settle together over the body. A belt and nearby boots join as cloth that never moves. Outerwear and tabards meet the outer faces of a cuirass or pauldrons the way they meet the body, except beside inner cloth that is free to move. Cloth beneath a plate is held still. Bracers and greaves are not collided with.
+5. **Finish** (`settle.ts`). Layers are cleared again, seams closed and hem linings turned with the cloth they are sewn to.
 
-## Measured Benchmarks (RX 9070 `gfx1201`, 2026-12-08)
+The report counts what is left: `bodyMaxDepthMm` before the finishing passes, `layerPenetrationsAfter` and `layerMaxPenMmAfter` between garments, and `droppedContacts` when a contact buffer overflowed (should be 0).
 
-- 3-layer high-quality outfit (`trousers + belted tunic + short cloak`, `8,373 verts / 15,736 tris`, `319` stitches, `120` steps @ `12` iters):
-  - **Current TS XPBD (CPU):** `9.08 s`, `edge_p99 = 1.308`, `57` self-crossings on tunic.
-  - **NeDO (`RX 9070` GPU, `cuda_graph=False`):** `5.38 s` (`44.8 ms/step`), `edge_p99 = 1.208`, crisp cascading cloak folds & waist pleats.
+The batch stage keeps `proxy.glb`'s vertex count and order for the texture and rig stages, and takes its normals from the finer cloth. The Studio mesh shows folds more sharply.
 
 ## Dev Log
 
+- 2026-12-25: Replaced the Python NeDO kernel with nedo-web-sim 0.7.0 in packages/parahuman/src/cloth, run by the browser and by the Node worker (webgpu 0.6.2, Dawn). Loose cloth is the new default; --fit fitted keeps the earlier tailored look. Measured on the den-agents RX 9070 XT at a load average of 50-100: ranger tunic and trousers (17,882 verts, 220 steps) 27.5 s in Chromium, 42 s through the Studio host, 48 s as a batch stage. Belted tunic 53 s, coat 76 s and cloak 81 s (380 steps) in the worker. All 11 loose outfits ended with 0 layer overlaps, no dropped contacts and at most 0.28 mm in the body. Fitted coat and tunic took 15-17 s with 2 and 0 overlaps (1.4 mm at most). Known faults: a coat over pauldrons shows a small plate patch at the back of the shoulder and bracers through the sleeves, and a long cloak can settle swept to one side. Two runs differ slightly because the GPU sums contacts in no fixed order. The GNM fit has its own environment now (workers/py/gnm_fit/setup.sh).
 - 2026-12-25: Study only, nothing landed. nedo-web-sim 0.7.0 (we already ship 0.6.0 in Cloth Lab, same 2026-12-05 checkpoint) can replace the Python kernel. The loose-cloth problems from the study above were run unchanged on the den-agents RX 9070 XT with no Python: hooded figure (37,457 verts, 220 steps, 12 iterations, f16) 14 s in headless Chromium 156 and 26 s in Node with the webgpu package, tunic (29,022 verts) 56 s in Node, all with other jobs on the machine. Both settle with 0 mm in the body, mean 6-10 mm from the Python result, and 35-38 cloth edges crossing cloth against 22-26. Set vtPairCapacity/eePairCapacity up front, since default buffers dropped pairs while growing. Per-triangle spare cloth has no public option and was written into private rest buffers. Not ported: bodice springs, shoulder seating, boot and belt clearance, layer order, cap rings. Browsers disable WebGPU on plain-HTTP LAN addresses, so the Studio host needs the Node path too. Scripts: gpu-lab nedo-drape-study/web-solver.
 - 2026-12-25: Study only, nothing landed. NeDO output stays smooth because its rest shape is the pattern solver's finished drape, so there is no spare cloth to fold (GNM tunic, tailored: edge p99 1.000 to 1.016). Cutting the rest triangles 16-22% larger, ramped in over 90 steps, with one subdivision to 10 mm edges, linen bending x10-25, no bodice springs or Taubin pass, and the belt added as pinned cloth gave belt blousing, gathers and knee folds. It took 5-10 s on the 5090 for 57-76k triangles. Body depth was 0 mm on the tunic figure and up to 6 mm on a robed one (not traced). The fine tunic sits 0.97 mm mean, 3.6 mm p95 and 10.4 mm max from today's High mesh, so that mesh could carry the shape with a baked normal map. Motion and baking are untested. The prototype, with a hood, a mantle and rule-placed brushwork, is on gpu-lab in /srv/gpu-lab/workspace/nedo-drape-study (see its README). Separately, the NeDO venv on den-agents no longer imports numpy or torch: host_rocm_torch.pth points at the deleted /home/agent/comfyui-den-agents install.
 - 2026-12-23: Tailored waistcoats and coats take up excess shoulder ease against the settled shirt, using averaged normals before final contact clearance. In the six-character Wandering portrait comparison, median distances from upper panel vertices to the closest shirt vertex fell from 24.5 to 14.0 mm for GNM Drover and 30.0 to 18.3 mm for GNM Trapper. These are fit proxies. Small layer contact flags remain after the 120-step NeDO solve.

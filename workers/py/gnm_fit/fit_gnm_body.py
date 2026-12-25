@@ -9,7 +9,7 @@ sleeve width and upper-body coverage inform soft priors for the parts hidden by 
 Depth is inferred unless a profile is supplied.
 
 Usage:
-  workers/py/nedo_drape/.venv/bin/python workers/py/gnm_fit/fit_gnm_body.py \
+  workers/py/gnm_fit/.venv/bin/python workers/py/gnm_fit/fit_gnm_body.py \
       --image /path/to/source.png \
       --out-dir /path/to/out \
       --garment-slack tight|tunic|skirt|cloak \

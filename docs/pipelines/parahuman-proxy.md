@@ -27,11 +27,11 @@ sudo systemctl restart asset-studio-hub.service
 
 ## GNM Body v4
 
-Use the PyTorch worker environment for NumPy and SciPy. The packer reads the existing Parahuman `skeleton.aspack` (override with `--skeleton`) and the GNM body basis. The first command rebuilds the editor's shared GNM base. The second makes an independent pack from a [concept fit](proxy-fit.md#standalone-gnm-body-v4-concept-fit).
+`workers/py/gnm_fit/setup.sh` creates the Python environment once. The packer reads the existing Parahuman `skeleton.aspack` (override with `--skeleton`) and the GNM body basis. The first command rebuilds the editor's shared GNM base. The second makes an independent pack from a [concept fit](proxy-fit.md#standalone-gnm-body-v4-concept-fit).
 
 ```bash
-workers/py/nedo_drape/.venv/bin/python packages/parahuman/scripts/pack-gnm-body.py
-workers/py/nedo_drape/.venv/bin/python packages/parahuman/scripts/pack-gnm-body.py \
+workers/py/gnm_fit/.venv/bin/python packages/parahuman/scripts/pack-gnm-body.py
+workers/py/gnm_fit/.venv/bin/python packages/parahuman/scripts/pack-gnm-body.py \
   --identity-json fit/example_fit.json --id example --label Example --out fit/example.aspack
 ```
 

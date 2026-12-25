@@ -1,47 +1,35 @@
-import { BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, MeshBasicMaterial, Vector3, type SkinnedMesh } from 'three';
-import { exportGLB } from './export';
+import { BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3, type SkinnedMesh } from 'three';
+import { subdivide, subdividePoints } from './cloth/geometry';
+import type { ClothPart, ClothScene, ClothSettleOptions, ClothSettleReport, ClothSettleResult } from './cloth/types';
 import type { HumanModel } from './human';
-import { extractClothConstraints, type ClothConstraintsSpec } from './kernel/cloth-constraints';
+import { extractClothConstraints } from './kernel/cloth-constraints';
 import { classifyMeshGarment } from './vdtm-export';
 
-export interface NedoReport {
-  device: string;
-  fabric: string;
-  steps: number;
-  iterations: number;
-  clothVerts: number;
-  parts: { name: string }[];
-}
+/** Drapes saved before the browser solver carry only the first group of fields. */
+export type NedoReport = Pick<ClothSettleReport, 'device' | 'fabric' | 'steps' | 'iterations' | 'clothVerts'>
+  & Partial<Omit<ClothSettleReport, 'parts'>> & { parts: { name: string }[] };
 
 /** A settled cut in bind space. Save it with the recipe so playback needs no server. */
 export interface NedoDrape {
   source: string;
   report: NedoReport;
   positions: Record<string, string>;
+  /** How many times each garment's triangles were split in four. Missing means none. */
+  subdivisions?: Record<string, number>;
 }
 
-export type NedoRunner = (data: FormData) => Promise<{ positions: string; report: NedoReport }>;
-
-interface Part {
-  name: string;
-  garmentName: string;
-  vertStart: number;
-  vertCount: number;
-  triStart: number;
-  triCount: number;
-  clothConstraints?: ClothConstraintsSpec;
-}
+export type NedoRunner = (scene: ClothScene, options: ClothSettleOptions, onProgress?: (fraction: number) => void) => Promise<ClothSettleResult>;
 
 const soft = new Set(['top', 'bottom', 'coat', 'waistcoat', 'cloak', 'tabard', 'poncho', 'apron']);
 
-function encode(data: Float32Array): string {
+export function encodeWords(data: Float32Array | Uint32Array): string {
   const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   let s = '';
   for (let i = 0; i < bytes.length; i += 16384) s += String.fromCharCode(...bytes.subarray(i, i + 16384));
   return btoa(s);
 }
 
-function decode(data: string): Float32Array {
+export function decodePoints(data: string): Float32Array {
   const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
   return new Float32Array(bytes.buffer);
 }
@@ -51,98 +39,164 @@ export function nedoSource(human: HumanModel): string {
   return JSON.stringify([human.quality, human.clothQuality, shape.sort(([a], [b]) => a.localeCompare(b))]);
 }
 
-const original = new WeakMap<BufferGeometry, Float32Array>();
+/** The geometry each settled mesh was cut with. */
+const pattern = new WeakMap<Mesh, BufferGeometry>();
 
-function updateSurface(geo: BufferGeometry, points: Float32Array): void {
-  const p = geo.attributes.position;
-  p.array.set(points);
-  p.needsUpdate = true;
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
-  geo.computeBoundingBox();
+const SKIN = [['skinIndex', 'skinWeight'], ['JOINTS_1', 'WEIGHTS_1']];
+
+/** Split every triangle in four, carrying UVs, colours and skin weights to the new vertices.
+ * Original vertices keep their indices, in the order the cloth settle returns them. */
+export function refineGarment(source: BufferGeometry, times: number): BufferGeometry {
+  let geo = source.clone();
+  for (let pass = 0; pass < times; pass++) {
+    const count = geo.attributes.position.count;
+    const { tris, parents } = subdivide(count, Uint32Array.from(geo.index!.array));
+    const next = new BufferGeometry();
+    for (const g of geo.groups) next.addGroup(g.start * 4, g.count * 4, g.materialIndex);
+    for (const [name, attr] of Object.entries(geo.attributes)) {
+      const mixed = subdividePoints(attr.array, parents, attr.itemSize);
+      const array = new (attr.array.constructor as Float32ArrayConstructor)(mixed.length);
+      array.set(mixed);
+      next.setAttribute(name, new BufferAttribute(array, attr.itemSize, attr.normalized));
+    }
+    // Bone numbers cannot be averaged. Add up both ends and keep the strongest bones.
+    const sets = SKIN.filter(([ids]) => geo.attributes[ids]);
+    for (let m = 0; sets.length && m < parents.length; m += 2) {
+      const sum = new Map<number, number>();
+      for (const v of [parents[m], parents[m + 1]]) for (const [ids, weights] of sets) for (let j = 0; j < 4; j++) {
+        const w = geo.attributes[weights].getComponent(v, j), bone = geo.attributes[ids].getComponent(v, j);
+        if (w) sum.set(bone, (sum.get(bone) ?? 0) + w);
+      }
+      const top = [...sum].sort((x, y) => y[1] - x[1]).slice(0, sets.length * 4);
+      const total = top.reduce((s, [, w]) => s + w, 0) || 1;
+      for (let k = 0; k < sets.length * 4; k++) {
+        const [bone, w] = top[k] ?? [0, 0];
+        next.attributes[sets[k >> 2][0]].setComponent(count + m / 2, k & 3, bone);
+        next.attributes[sets[k >> 2][1]].setComponent(count + m / 2, k & 3, w / total);
+      }
+    }
+    next.setIndex(new BufferAttribute(tris, 1));
+    geo = next;
+  }
+  geo.userData = { ...source.userData };
+  return geo;
 }
 
 /** Apply all layers together. A stale shirt on a different cut could explode even
  * when the two garments happen to have the same number of vertices. */
 export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
   if (drape.source !== nedoSource(human)) return false;
-  const parts = Object.entries(drape.positions).map(([key, data]) =>
-    ({ geo: human.meshes[key]?.geometry, points: decode(data) }));
+  const parts = Object.entries(drape.positions).map(([key, data]) => {
+    const mesh = human.meshes[key] as Mesh | undefined;
+    const base = mesh && (pattern.get(mesh) ?? mesh.geometry);
+    return { mesh, base, points: decodePoints(data), geo: base && refineGarment(base, drape.subdivisions?.[key] ?? 0) };
+  });
   if (!parts.length || parts.some(({ geo, points }) => !geo || points.length !== geo.attributes.position.count * 3)) return false;
-  for (const { geo, points } of parts) {
-    if (!original.has(geo)) original.set(geo, Float32Array.from(geo.attributes.position.array));
-    updateSurface(geo, points);
+  for (const { mesh, base, points, geo } of parts) {
+    geo!.attributes.position.array.set(points);
+    geo!.computeVertexNormals();
+    geo!.computeBoundingSphere();
+    geo!.computeBoundingBox();
+    pattern.set(mesh!, base!);
+    mesh!.geometry.dispose();
+    mesh!.geometry = geo!;
   }
   return true;
 }
 
 export function resetNedoDrape(human: HumanModel): void {
   for (const mesh of Object.values(human.meshes)) {
-    const before = original.get(mesh.geometry);
-    if (before) {
-      updateSurface(mesh.geometry, before);
-      original.delete(mesh.geometry);
-    }
+    const base = pattern.get(mesh);
+    if (!base) continue;
+    mesh.geometry.dispose();
+    mesh.geometry = base;
+    pattern.delete(mesh);
   }
 }
 
-/** Capture the current pose, not a separately regenerated preset. Keep the exact
- * eight-weight transforms used to bring the solution back to rest space. */
-export async function settleNedoDrape(human: HumanModel, run: NedoRunner, fabric = 'tailored'): Promise<NedoDrape> {
+/** Settle in this browser when it has a usable graphics card, or on the given host when it does not.
+ * Browsers turn WebGPU off for plain http pages on another machine. */
+export async function runNedo(scene: ClothScene, options: ClothSettleOptions, host?: NedoRunner | null, onProgress?: (fraction: number) => void): Promise<ClothSettleResult> {
+  const { openClothDevice, settleCloth } = await import('./cloth/index');
+  const local = await openClothDevice();
+  if (local) {
+    try {
+      return await settleCloth(scene, options, { device: local.device, deviceName: local.name, onProgress });
+    } finally {
+      local.device.destroy();
+    }
+  }
+  if (!host) throw new Error('This browser has no WebGPU. Open the page over https or on localhost, or connect a Studio host.');
+  return host(scene, options, onProgress);
+}
+
+/** A runner that settles on a Studio host. `post` sends the JSON body and returns the JSON reply of
+ * the Node worker's `parahuman.settle_cloth`. */
+export function hostNedoRunner(post: (body: string) => Promise<unknown>): NedoRunner {
+  return async ({ positions, indices, parts }, options) => {
+    const reply = await post(JSON.stringify({ positions: encodeWords(positions), indices: encodeWords(indices), parts, options })) as {
+      garments: Record<string, { positions: string; subdivisions: number }>; report: ClothSettleReport;
+    };
+    const garments = Object.entries(reply.garments).map(([name, g]) => [name, { ...g, positions: decodePoints(g.positions) }]);
+    return { garments: Object.fromEntries(garments), report: reply.report };
+  };
+}
+
+/** Freeze the pose of one mesh. The result gives the model-space transform of each vertex of any
+ * geometry on it. Keep the exact blend, because its inverse brings the solution back to rest space. */
+function freezePose(mesh: Mesh, local: Matrix4): (geo: BufferGeometry) => Matrix4[] {
+  const toModel = local.clone().multiply(mesh.matrixWorld);
+  const sk = mesh as SkinnedMesh;
+  if (!sk.isSkinnedMesh) return (geo) => Array.from({ length: geo.attributes.position.count }, () => toModel.clone());
+  sk.skeleton.update();
+  const mats = Float32Array.from(sk.skeleton.boneMatrices!);
+  const before = toModel.multiply(sk.bindMatrixInverse), after = sk.bindMatrix.clone(), blend = new Matrix4();
+  return ({ attributes: a }) => Array.from({ length: a.position.count }, (_, i) => {
+    blend.elements.fill(0);
+    for (const [ids, weights] of SKIN) {
+      if (!a[ids] || !a[weights]) continue;
+      for (let j = 0; j < 4; j++) {
+        const w = a[weights].getComponent(i, j);
+        if (!w) continue;
+        const offset = 16 * a[ids].getComponent(i, j);
+        for (let k = 0; k < 16; k++) blend.elements[k] += w * mats[offset + k];
+      }
+    }
+    return before.clone().multiply(blend).multiply(after);
+  });
+}
+
+/** Capture the current pose, not a separately regenerated preset. */
+export async function settleNedoDrape(human: HumanModel, run: NedoRunner, options: ClothSettleOptions = {}, onProgress?: (fraction: number) => void): Promise<NedoDrape> {
   const source = nedoSource(human);
-  const parts: Part[] = [];
-  const inverses = new Map<string, Matrix4[]>();
+  const parts: ClothPart[] = [];
+  const cloth = new Map<string, { base: BufferGeometry; pose: ReturnType<typeof freezePose> }>();
   const xyz: number[] = [], indices: number[] = [];
   const point = new Vector3();
   human.root.updateMatrixWorld(true);
   const local = human.root.matrixWorld.clone().invert();
-  // The worker measures radial hardware clearance from the pelvis axis.
+  // Hardware clearance is measured from the pelvis axis.
   const pelvis = human.skeleton.skeleton.getBoneByName('pelvis');
   if (pelvis) {
     const center = pelvis.getWorldPosition(new Vector3()).applyMatrix4(local);
     local.premultiply(new Matrix4().makeTranslation(-center.x, 0, -center.z));
   }
 
-  function append(mesh: Mesh, garmentName: string, geo = mesh.geometry) {
-    const a = geo.attributes;
+  function append(mesh: Mesh, garmentName: string, geo = pattern.get(mesh) ?? mesh.geometry) {
     if (!geo.index) return;
     const tri = geo.index.array as Uint16Array | Uint32Array;
-    const part: Part = {
-      name: mesh.name, garmentName, vertStart: xyz.length / 3, vertCount: a.position.count,
+    const part: ClothPart = {
+      name: mesh.name, garmentName, vertStart: xyz.length / 3, vertCount: geo.attributes.position.count,
       triStart: indices.length / 3, triCount: tri.length / 3,
     };
-    const toModel = local.clone().multiply(mesh.matrixWorld);
-    const sk = mesh as SkinnedMesh;
-    const inverse: Matrix4[] = [];
-    const posed = new Matrix4(), blend = new Matrix4();
-    const rest = original.get(geo);
-    const sets = [[a.skinIndex, a.skinWeight], [a.JOINTS_1, a.WEIGHTS_1]];
-    if (sk.isSkinnedMesh) sk.skeleton.update();
-    for (let i = 0; i < part.vertCount; i++) {
-      posed.copy(toModel);
-      if (sk.isSkinnedMesh) {
-        const mats = sk.skeleton.boneMatrices!;
-        blend.elements.fill(0);
-        for (const [ids, weights] of sets) {
-          if (!ids || !weights) continue;
-          for (let j = 0; j < 4; j++) {
-            const w = weights.getComponent(i, j);
-            if (!w) continue;
-            const offset = 16 * ids.getComponent(i, j);
-            for (let k = 0; k < 16; k++) blend.elements[k] += w * mats[offset + k];
-          }
-        }
-        posed.multiply(sk.bindMatrixInverse).multiply(blend).multiply(sk.bindMatrix);
-      }
-      if (rest) point.fromArray(rest, 3 * i);
-      else point.fromBufferAttribute(a.position, i);
-      point.applyMatrix4(posed);
+    const pose = freezePose(mesh, local);
+    pose(geo).forEach((posed, i) => {
+      point.fromBufferAttribute(geo.attributes.position, i).applyMatrix4(posed);
       xyz.push(point.x, point.y, point.z);
-      if (soft.has(garmentName)) inverse.push(posed.clone().invert());
-    }
+    });
     for (const i of tri) indices.push(part.vertStart + i);
-    if (inverse.length) {
-      inverses.set(mesh.name, inverse);
+    if (soft.has(garmentName)) {
+      cloth.set(mesh.name, { base: geo, pose });
       part.clothConstraints = extractClothConstraints(Float32Array.from(xyz.slice(part.vertStart * 3)), tri, mesh.name);
     }
     parts.push(part);
@@ -160,36 +214,20 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, fabric
     if (soft.has(type) || type === 'belt' || type === 'boots' || type === 'armor') append(obj as Mesh, type);
   });
   // No simulated part means a plain pattern export would be mislabeled as settled.
-  if (!inverses.size) throw new Error('NeDO needs at least one visible soft garment.');
-  const geom = new BufferGeometry();
-  geom.setAttribute('position', new Float32BufferAttribute(xyz, 3));
-  geom.setAttribute('uv', new Float32BufferAttribute(new Float32Array(xyz.length / 3 * 2), 2));
-  geom.setIndex(indices);
-  geom.computeVertexNormals();
-  const mesh = new Mesh(geom, new MeshBasicMaterial());
-  const data = new FormData();
-  try {
-    data.set('mesh', new Blob([await exportGLB(mesh)]), 'proxy.glb');
-  } finally {
-    mesh.material.dispose();
-    geom.dispose();
+  if (!cloth.size) throw new Error('NeDO needs at least one visible soft garment.');
+  const { garments, report } = await run({ positions: Float32Array.from(xyz), indices: Uint32Array.from(indices), parts }, options, onProgress);
+  const positions: Record<string, string> = {}, subdivisions: Record<string, number> = {};
+  for (const [name, { base, pose }] of cloth) {
+    const settled = garments[name];
+    const geo = settled && refineGarment(base, settled.subdivisions);
+    // Reject incomplete solves instead of mixing raw and simulated layers.
+    if (!geo || !report.steps || settled.positions.length !== 3 * geo.attributes.position.count || !settled.positions.every(Number.isFinite)) {
+      throw new Error('Incomplete NeDO result. The previous garment shapes were kept.');
+    }
+    const bind = new Float32Array(settled.positions.length);
+    pose(geo).forEach((posed, i) => point.fromArray(settled.positions, 3 * i).applyMatrix4(posed.invert()).toArray(bind, 3 * i));
+    positions[name] = encodeWords(bind);
+    if (settled.subdivisions) subdivisions[name] = settled.subdivisions;
   }
-  data.set('parts', new Blob([JSON.stringify({part_ranges: parts})]), 'parametric_parts.json');
-  data.set('fabric', fabric);
-  const reply = await run(data);
-  const result = decode(reply.positions);
-  // Reject incomplete solves instead of mixing raw and simulated layers.
-  if (result.length !== xyz.length || !result.every(Number.isFinite) || !reply.report.steps ||
-      [...inverses.keys()].some(name => !reply.report.parts.some(part => part.name === name))) {
-    throw new Error('Incomplete NeDO result. The previous garment shapes were kept.');
-  }
-  const positions: Record<string, string> = {};
-  for (const part of parts) {
-    const inverse = inverses.get(part.name);
-    if (!inverse) continue;
-    const bind = new Float32Array(3 * part.vertCount);
-    inverse.forEach((mat, i) => point.fromArray(result, 3 * (i + part.vertStart)).applyMatrix4(mat).toArray(bind, 3 * i));
-    positions[part.name] = encode(bind);
-  }
-  return { source, report: reply.report, positions };
+  return { source, report, positions, subdivisions };
 }

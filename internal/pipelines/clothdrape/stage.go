@@ -1,40 +1,37 @@
-// Package clothdrape runs NeDO (Neural Deformable Optimizer) multi-layer GPU cloth simulation
-// over Parahuman's 2D sewing-panel garments in orbit/vdtm/proxy.glb, replacing coarse XPBD
-// drape with coupled StVK + bending + BVH/DAT contact while preserving UVs and 123-bone skinning.
+// Package clothdrape settles the soft garments in orbit/vdtm/proxy.glb with NeDO (Neural Deformable
+// Optimizer). The solver is nedo-web-sim, run by the Node worker on headless WebGPU: the same code
+// Parahuman Studio runs in the browser. UVs, skinning and vertex order stay as exported.
 package clothdrape
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/FuzzySlipper/asset-studio/internal/formats/glb"
 	"github.com/FuzzySlipper/asset-studio/internal/workers/nodeworker"
 )
 
-// Config configures one NeDO cloth-drape run.
+// Config configures one cloth settle. Options holds only what was asked for: the solver owns the
+// defaults, which differ between a loose and a fitted cut.
 type Config struct {
-	RepoRoot      string
-	AssetDir      string
-	Fabric        string   // tailored (default), linen, cotton, wool, leather, silk
-	Steps         int      // simulation steps (default 120)
-	Iters         int      // NeDO optimizer iterations per step (default 12)
-	Damping       float64  // velocity damping rate (default 2.0)
-	StrainDamping *float64 // optional rotation-invariant Rayleigh strain damping (s); nil = fabric preset
-	BodiceSpring  *float64 // optional graded cubic-feathered AnimDrive bodice spring stiffness (N/m); nil = fabric preset
-	BodiceFeather float64  // fraction of garment height from top over which bodice spring feathers to 0 (default 0.42)
-	NoCollider    bool     // skip exporting un-culled bare body collider (fallback to proxy body.skin)
-	NoProof       bool     // skip rendering before/after proof PNG
+	RepoRoot   string
+	AssetDir   string
+	Options    map[string]any
+	NoCollider bool // collide with proxy.glb's own skin instead of a complete bare body
+	NoProof    bool // skip the before/after picture
 }
 
 const (
 	RecipeFile        = "parahuman.json"
 	ProxyFile         = "orbit/vdtm/proxy.glb"
+	PatternFile       = "orbit/vdtm/proxy_pre_nedo.glb"
 	PartsFile         = "orbit/vdtm/parametric_parts.json"
 	ColliderGLBFile   = "orbit/vdtm/cloth_collider.glb"
 	ColliderPartsFile = "orbit/vdtm/cloth_collider.parts.json"
@@ -42,85 +39,147 @@ const (
 	ProofFile         = "orbit/vdtm/cloth_drape_proof.png"
 )
 
-// ValidFabric reports whether s names a supported fabric material preset.
-func ValidFabric(s string) bool {
-	switch s {
-	case "tailored", "linen", "cotton", "wool", "leather", "silk":
-		return true
-	default:
-		return false
-	}
+// Flags lists the stage's command-line flags.
+var Flags = []string{
+	"--fit", "--looseness", "--fabric", "--steps", "--iters", "--damping", "--strain-damping", "--bodice-spring",
+	"--bodice-feather", "--layer-clearance-mm", "--fold-stiffness", "--tack-stiffness", "--no-preserve-folds",
+	"--no-collider", "--no-proof",
 }
 
-func resolvePython(repoRoot string) (string, error) {
-	venvPy := filepath.Join(repoRoot, "workers", "py", "nedo_drape", ".venv", "bin", "python")
-	if st, err := os.Stat(venvPy); err == nil && !st.IsDir() {
-		return venvPy, nil
-	}
-	return "", fmt.Errorf("NeDO runtime not installed at %s; run workers/py/nedo_drape/setup_rocm.sh first", venvPy)
+var choices = map[string]struct {
+	option string
+	values []string
+}{
+	"--fit":    {"fit", []string{"loose", "fitted"}},
+	"--fabric": {"fabric", []string{"tailored", "linen", "cotton", "wool", "leather", "silk"}},
 }
 
-func buildKernelArgs(cfg Config, colliderPath string) ([]string, error) {
-	fabric := cfg.Fabric
-	if fabric == "" {
-		fabric = "tailored"
+var numbers = map[string]struct {
+	option   string
+	min, max float64
+	whole    bool
+}{
+	"--looseness":          {"looseness", 0, 2, false},
+	"--steps":              {"steps", 1, 2000, true},
+	"--iters":              {"iterations", 1, 100, true},
+	"--damping":            {"damping", 0, 100, false},
+	"--strain-damping":     {"strainDamping", 0, 1, false},
+	"--bodice-spring":      {"bodiceSpring", 0, 1e5, false},
+	"--bodice-feather":     {"bodiceFeather", 0.05, 0.85, false},
+	"--layer-clearance-mm": {"layerClearanceMm", 3, 30, false},
+	"--fold-stiffness":     {"foldStiffness", 0, 100, false},
+	"--tack-stiffness":     {"tackStiffness", 0, 100, false},
+}
+
+// ParseArgs reads the stage's flags into cfg.
+func ParseArgs(cfg *Config, args []string) error {
+	cfg.Options = map[string]any{}
+	for i := 0; i < len(args); i++ {
+		flag := args[i]
+		switch flag {
+		case "--no-collider":
+			cfg.NoCollider = true
+			continue
+		case "--no-proof":
+			cfg.NoProof = true
+			continue
+		case "--no-preserve-folds":
+			cfg.Options["preserveFolds"] = false
+			continue
+		}
+		choice, isChoice := choices[flag]
+		number, isNumber := numbers[flag]
+		if !isChoice && !isNumber {
+			return fmt.Errorf("cloth-drape: unknown argument %q (expected %s)", flag, strings.Join(Flags, ", "))
+		}
+		i++
+		if i >= len(args) {
+			return fmt.Errorf("cloth-drape: %s needs a value", flag)
+		}
+		if isChoice {
+			if err := oneOf(flag, args[i], choice.values); err != nil {
+				return err
+			}
+			cfg.Options[choice.option] = args[i]
+			continue
+		}
+		v, err := strconv.ParseFloat(args[i], 64)
+		if err != nil || !(v >= number.min && v <= number.max) || (number.whole && v != float64(int(v))) {
+			return fmt.Errorf("cloth-drape: %s needs a number from %g to %g, got %q", flag, number.min, number.max, args[i])
+		}
+		cfg.Options[number.option] = v
 	}
-	if !ValidFabric(fabric) {
-		return nil, fmt.Errorf("cloth-drape: unknown fabric %q (expected tailored, linen, cotton, wool, leather or silk)", fabric)
-	}
-	steps := cfg.Steps
-	if steps <= 0 {
-		steps = 120
-	}
-	iters := cfg.Iters
-	if iters <= 0 {
-		iters = 12
-	}
-	damping := cfg.Damping
-	if damping <= 0 {
-		if fabric == "tailored" {
-			damping = 3.2
-		} else {
-			damping = 2.0
+	return nil
+}
+
+func oneOf(flag, value string, allowed []string) error {
+	for _, v := range allowed {
+		if v == value {
+			return nil
 		}
 	}
-	script := filepath.Join(cfg.RepoRoot, "workers", "py", "nedo_drape", "nedo_drape.py")
-	args := []string{
-		script,
-		"--asset-dir", cfg.AssetDir,
-		"--fabric", fabric,
-		"--steps", strconv.Itoa(steps),
-		"--iters", strconv.Itoa(iters),
-		"--damping", strconv.FormatFloat(damping, 'f', 2, 64),
-	}
-	if cfg.StrainDamping != nil {
-		args = append(args, "--strain-damping", strconv.FormatFloat(*cfg.StrainDamping, 'f', 5, 64))
-	}
-	if cfg.BodiceSpring != nil {
-		args = append(args, "--bodice-spring", strconv.FormatFloat(*cfg.BodiceSpring, 'f', 2, 64))
-	}
-	if cfg.BodiceFeather > 0 {
-		args = append(args, "--bodice-feather", strconv.FormatFloat(cfg.BodiceFeather, 'f', 3, 64))
-	}
-	if colliderPath != "" {
-		args = append(args, "--collider", colliderPath)
-	}
-	if !cfg.NoProof {
-		args = append(args, "--proof-out", filepath.Join(cfg.AssetDir, ProofFile))
-	}
-	return args, nil
+	return fmt.Errorf("cloth-drape: %s must be one of %s, got %q", flag, strings.Join(allowed, ", "), value)
 }
 
-func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
-	recipePath := filepath.Join(cfg.AssetDir, RecipeFile)
-	raw, err := os.ReadFile(recipePath)
+// patternProxy returns the proxy as first exported, so a second run does not settle settled cloth.
+// The saved copy is replaced whenever parahuman-proxy has exported since.
+func patternProxy(assetDir string) (string, error) {
+	proxy, saved := filepath.Join(assetDir, ProxyFile), filepath.Join(assetDir, PatternFile)
+	if before, err := os.Stat(saved); err == nil {
+		parts, err := os.Stat(filepath.Join(assetDir, PartsFile))
+		if err != nil {
+			return "", err
+		}
+		if !parts.ModTime().After(before.ModTime()) {
+			a, errA := glb.ReadMeshFile(saved)
+			b, errB := glb.ReadMeshFile(proxy)
+			if errA == nil && errB == nil && len(a.Positions) == len(b.Positions) {
+				return saved, nil
+			}
+		}
+	}
+	return saved, copyFile(proxy, saved)
+}
+
+func copyFile(from, to string) error {
+	in, err := os.Open(from)
 	if err != nil {
-		return "", nil // no parahuman.json; caller falls back to proxy.glb body.skin
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(to + ".tmp")
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(to+".tmp", to)
+}
+
+func readRecipe(assetDir string) (map[string]any, error) {
+	path := filepath.Join(assetDir, RecipeFile)
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	var rec map[string]any
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return "", fmt.Errorf("parse %s: %w", recipePath, err)
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	return rec, nil
+}
+
+// exportCollider writes the same body in the same pose with nothing on. proxy.glb has the skin under
+// its clothes cut away.
+func exportCollider(ctx context.Context, w *nodeworker.Client, cfg Config, rec map[string]any) error {
 	preset, _ := rec["preset"].(string)
 	if preset == "" {
 		preset = "mpfb-wayfarer"
@@ -139,7 +198,6 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 	}
 	mittenHands, _ := rec["mittenHands"].(bool)
 
-	// Clone params and strip all outfit/hair parts so body.skin is 100% un-culled in the exact same pose
 	params := map[string]any{}
 	if orig, ok := rec["params"].(map[string]any); ok {
 		for k, v := range orig {
@@ -154,11 +212,6 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 	params["outfit.shoes"] = "barefoot"
 	params["style.hairStyle"] = "bald"
 
-	colGLB := filepath.Join(cfg.AssetDir, ColliderGLBFile)
-	colParts := filepath.Join(cfg.AssetDir, ColliderPartsFile)
-	w := nodeworker.New(cfg.RepoRoot)
-	defer func() { _ = w.Close() }()
-	var res map[string]any
 	colReq := map[string]any{
 		"assetDir":    cfg.AssetDir,
 		"preset":      preset,
@@ -167,8 +220,8 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 		"pose":        pose,
 		"mittenHands": mittenHands,
 		"params":      params,
-		"out":         colGLB,
-		"partsOut":    colParts,
+		"out":         filepath.Join(cfg.AssetDir, ColliderGLBFile),
+		"partsOut":    filepath.Join(cfg.AssetDir, ColliderPartsFile),
 	}
 	if g, ok := rec["gender"].(string); ok && g != "" {
 		colReq["gender"] = g
@@ -176,66 +229,58 @@ func exportUnculledCollider(ctx context.Context, cfg Config) (string, error) {
 	if ag, ok := rec["allowGenderGradient"].(bool); ok && ag {
 		colReq["allowGenderGradient"] = true
 	}
-	err = w.Call(ctx, "parahuman.export_vdtm", colReq, &res)
-	if err != nil {
-		return "", fmt.Errorf("export un-culled cloth collider: %w", err)
+	if err := w.Call(ctx, "parahuman.export_vdtm", colReq, nil); err != nil {
+		return fmt.Errorf("export the bare body: %w", err)
 	}
-	return colGLB, nil
+	return nil
 }
 
-// Run refines all soft-cloth layers in orbit/vdtm/proxy.glb via NeDO and writes orbit/vdtm/cloth_drape.json.
+// Run settles every soft garment in orbit/vdtm/proxy.glb and writes orbit/vdtm/cloth_drape.json.
 func Run(ctx context.Context, cfg Config, emit func(frac float64, msg string)) (map[string]any, error) {
 	t0 := time.Now()
-	if _, err := os.Stat(filepath.Join(cfg.AssetDir, ProxyFile)); err != nil {
-		return nil, fmt.Errorf("cloth-drape needs %s (run parahuman-proxy first): %w", ProxyFile, err)
+	for _, f := range []string{ProxyFile, PartsFile} {
+		if _, err := os.Stat(filepath.Join(cfg.AssetDir, f)); err != nil {
+			return nil, fmt.Errorf("cloth-drape needs %s (run parahuman-proxy first): %w", f, err)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(cfg.AssetDir, PartsFile)); err != nil {
-		return nil, fmt.Errorf("cloth-drape needs %s (run parahuman-proxy first): %w", PartsFile, err)
-	}
-	pyBin, err := resolvePython(cfg.RepoRoot)
+	rec, err := readRecipe(cfg.AssetDir)
 	if err != nil {
 		return nil, err
 	}
-
-	var colliderPath string
-	if !cfg.NoCollider {
-		emit(0.15, "exporting un-culled posed body collider")
-		colliderPath, err = exportUnculledCollider(ctx, cfg)
-		if err != nil {
+	if rec["nedoDrape"] != nil {
+		return nil, fmt.Errorf("this character's cloth was already settled in Studio, and proxy.glb was exported with it. To settle it here instead, use Reset drape in Studio, save, and run parahuman-proxy again")
+	}
+	source, err := patternProxy(cfg.AssetDir)
+	if err != nil {
+		return nil, err
+	}
+	w := nodeworker.New(cfg.RepoRoot)
+	defer func() { _ = w.Close() }()
+	at := func(f string) string { return filepath.Join(cfg.AssetDir, f) }
+	req := map[string]any{"source": source, "parts": at(PartsFile), "out": at(ProxyFile), "options": cfg.Options}
+	if !cfg.NoCollider && rec != nil {
+		emit(0.15, "exporting the bare body in the same pose")
+		if err := exportCollider(ctx, w, cfg, rec); err != nil {
 			return nil, err
 		}
+		req["collider"], req["colliderParts"] = at(ColliderGLBFile), at(ColliderPartsFile)
 	}
-
-	args, err := buildKernelArgs(cfg, colliderPath)
+	if !cfg.NoProof {
+		req["proof"] = at(ProofFile)
+	}
+	emit(0.35, "settling the cloth")
+	var doc map[string]any
+	if err := w.Call(ctx, "parahuman.settle_proxy", req, &doc); err != nil {
+		return nil, err
+	}
+	doc["stageSeconds"] = time.Since(t0).Seconds()
+	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	emit(0.35, fmt.Sprintf("running NeDO GPU cloth drape (%s, %d steps)", cfg.Fabric, cfg.Steps))
-	cmd := exec.CommandContext(ctx, pyBin, args...)
-	cmd.Dir = cfg.RepoRoot
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("nedo_drape failed: %w\n%s", err, strings.TrimSpace(string(out)))
+	if err := os.WriteFile(at(ReportFile), append(b, '\n'), 0o644); err != nil {
+		return nil, err
 	}
-
-	// Parse the final JSON line printed by nedo_drape.py (Warp/ROCm prints init lines earlier on stdout/stderr)
-	var doc map[string]any
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &doc) == nil {
-			break
-		}
-	}
-	if doc == nil {
-		return nil, fmt.Errorf("nedo_drape produced no JSON summary:\n%s", strings.TrimSpace(string(out)))
-	}
-	doc["stageSeconds"] = time.Since(t0).Seconds()
-
-	reportPath := filepath.Join(cfg.AssetDir, ReportFile)
-	if b, mErr := json.MarshalIndent(doc, "", "  "); mErr == nil {
-		_ = os.WriteFile(reportPath, append(b, '\n'), 0o644)
-	}
-	emit(1.0, "NeDO cloth drape complete")
+	emit(1.0, "cloth settled")
 	return doc, nil
 }

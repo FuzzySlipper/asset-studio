@@ -1,6 +1,9 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   applyNedoDrape,
+  decodePoints,
+  encodeWords,
+  hostNedoRunner,
   settleNedoDrape,
   resetNedoDrape,
   createDefaultParams,
@@ -20,10 +23,12 @@ import {
   resolveBasisId,
   sanitizeParamPatch,
   unregisterBodyKernel,
+  type ClothSettleReport,
   type ExternalBodyPack,
   type ExternalBoneSpec,
   type ExternalSparseTarget,
 } from '../src/index.js';
+import { subdivide, subdividePoints } from '../src/cloth/index.js';
 import { initGnmPackFromDir, initMetaHumanPackFromDir, initMpfbPacksFromDir } from '../src/node.js';
 
 import './node-file-reader';
@@ -621,7 +626,7 @@ describe('BodyKernel swappable base-body architecture', () => {
     expect(measureBustProj(0.90, 0.90)).toBeGreaterThan(0.060);
   }, 45_000);
 
-  it('round-trips all eight posed weights through the NeDO transport and rejects an incomplete settle', async () => {
+  it('round-trips all eight posed weights through a cloth settle on the host and rejects an incomplete one', async () => {
     const k = initGnmPackFromDir();
     if (!k) return;
     const h = createHuman({
@@ -631,29 +636,42 @@ describe('BodyKernel swappable base-body architecture', () => {
     });
     h.setPose('wave');
     h.root.rotation.y = 0.74;
-    const shirt = h.meshes['garment.shirt'].geometry;
-    const before = Float32Array.from(shirt.attributes.position.array);
-    const report = { device: 'test', steps: 120, iterations: 12, clothVerts: before.length / 3, fabric: 'tailored',
-      parts: [{ name: 'garment.shirt' }] };
-    // Echo the input pose to isolate the skinning round trip from the physical motion.
-    const drape = await settleNedoDrape(h, async data => {
-      const buf = Buffer.from(await (data.get('mesh') as Blob).arrayBuffer());
-      const end = 20 + buf.readUInt32LE(12);
-      const doc = JSON.parse(buf.toString('utf8', 20, end));
-      const acc = doc.accessors[doc.meshes[0].primitives[0].attributes.POSITION];
-      const view = doc.bufferViews[acc.bufferView];
-      const start = end + 8 + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
-      const parts = JSON.parse(await (data.get('parts') as Blob).text()).part_ranges;
+    const shirt = h.meshes['garment.shirt'];
+    const pattern = shirt.geometry;
+    const before = Float32Array.from(pattern.attributes.position.array);
+    // Echo the input pose, refined once, to isolate the skinning round trip from the physical motion.
+    const host = hostNedoRunner(async body => {
+      const { positions, indices, parts, options } = JSON.parse(body);
+      expect(options).toEqual({ fit: 'fitted' });
       expect(parts[0].name).toBe('body.skin');
       expect(parts[0].triCount).toBeCloseTo(3140, -1);
-      return { report, positions: buf.subarray(start, start + acc.count * 12).toString('base64') };
+      const part = parts.find((p: { name: string }) => p.name === 'garment.shirt');
+      const tris = new Uint32Array(decodePoints(indices).buffer).slice(part.triStart * 3, (part.triStart + part.triCount) * 3);
+      const { parents } = subdivide(part.vertCount, tris.map(v => v - part.vertStart));
+      const own = decodePoints(positions).slice(part.vertStart * 3, (part.vertStart + part.vertCount) * 3);
+      return {
+        garments: { 'garment.shirt': { positions: encodeWords(subdividePoints(own, parents)), subdivisions: 1 } },
+        report: { device: 'test', steps: 120, iterations: 12, clothVerts: part.vertCount, fabric: 'tailored', parts: [{ name: 'garment.shirt' }] },
+      };
     });
+    const drape = await settleNedoDrape(h, host, { fit: 'fitted' });
     expect(applyNedoDrape(h, JSON.parse(JSON.stringify(drape)))).toBe(true);
-    expect(Math.max(...before.map((v, i) => Math.abs(v - shirt.attributes.position.array[i])))).toBeLessThan(1e-5);
+    const settled = shirt.geometry.attributes.position;
+    expect(settled.count).toBeGreaterThan(before.length / 3);
+    expect(shirt.geometry.attributes.uv.count).toBe(settled.count);
+    expect(Math.max(...before.map((v, i) => Math.abs(v - settled.array[i])))).toBeLessThan(1e-5);
+    // Settling again must start from the pattern, not from the settled cloth.
+    expect((await settleNedoDrape(h, host, { fit: 'fitted' })).positions).toEqual(drape.positions);
     resetNedoDrape(h);
-    expect(shirt.attributes.position.array).toEqual(before);
+    expect(shirt.geometry).toBe(pattern);
+    expect(pattern.attributes.position.array).toEqual(before);
+
+    // Drapes saved before the browser solver keep the pattern's own mesh.
+    const old = { source: drape.source, report: drape.report, positions: { 'garment.shirt': encodeWords(before) } };
+    expect(applyNedoDrape(h, old)).toBe(true);
+    expect(shirt.geometry.attributes.position.array).toEqual(before);
     expect(applyNedoDrape(h, { ...drape, source: 'different build' })).toBe(false);
-    await expect(settleNedoDrape(h, async () => ({ positions: '', report }))).rejects.toThrow('Incomplete NeDO');
+    await expect(settleNedoDrape(h, async () => ({ garments: {}, report: drape.report as ClothSettleReport }))).rejects.toThrow('Incomplete NeDO');
     h.dispose();
     unregisterBodyKernel(k.id);
   }, 60000);

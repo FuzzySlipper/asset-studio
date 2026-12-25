@@ -86,7 +86,7 @@ def sync_one_final(folder: Path, dry_run: bool = False) -> dict:
         env = dict(os.environ, PYTHONPATH="/home/agent/dev/asset-studio/workers/py/bbsplat")
         subprocess.run(
             [
-                "/home/agent/dev/asset-studio/workers/py/nedo_drape/.venv/bin/python",
+                "/home/agent/dev/asset-studio/workers/py/gnm_fit/.venv/bin/python",
                 "-m",
                 "bbsplat_gsplat.pack_engine_glb",
                 str(manifests[0]),

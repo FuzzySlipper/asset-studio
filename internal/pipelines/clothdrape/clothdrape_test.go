@@ -1,61 +1,77 @@
 package clothdrape
 
 import (
+	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
-func TestValidFabric(t *testing.T) {
-	for _, f := range []string{"linen", "cotton", "wool", "leather", "silk"} {
-		if !ValidFabric(f) {
-			t.Fatalf("expected %q to be valid", f)
-		}
+func TestParseArgs(t *testing.T) {
+	var cfg Config
+	// The last three flags are the ones Cloth Lab copies to the clipboard.
+	err := ParseArgs(&cfg, strings.Fields("--fit fitted --fabric wool --steps 90 --iters 10 --strain-damping 0.0028 --no-collider --layer-clearance-mm 7.5 --no-preserve-folds --tack-stiffness 0"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if ValidFabric("chainmail") {
-		t.Fatal("expected chainmail to be invalid")
+	want := map[string]any{
+		"fit": "fitted", "fabric": "wool", "steps": 90.0, "iterations": 10.0, "strainDamping": 0.0028,
+		"layerClearanceMm": 7.5, "preserveFolds": false, "tackStiffness": 0.0,
+	}
+	if !reflect.DeepEqual(cfg.Options, want) || !cfg.NoCollider || cfg.NoProof {
+		t.Fatalf("got %+v", cfg)
+	}
+	if err := ParseArgs(&cfg, nil); err != nil || len(cfg.Options) != 0 {
+		t.Fatalf("the solver should pick its own defaults, got %v %v", cfg.Options, err)
+	}
+	for _, bad := range []string{"--fabric chainmail", "--fit tight", "--steps 0", "--steps 1.5", "--damping NaN", "--steps", "--nope 1"} {
+		if err := ParseArgs(&Config{}, strings.Fields(bad)); err == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
 	}
 }
 
-func TestBuildKernelArgs(t *testing.T) {
-	sd := 0.0028
-	bs := 120.0
-	cfg := Config{
-		RepoRoot:      "/repo",
-		AssetDir:      "/asset",
-		Fabric:        "tailored",
-		Steps:         90,
-		Iters:         10,
-		Damping:       1.5,
-		StrainDamping: &sd,
-		BodiceSpring:  &bs,
-		BodiceFeather: 0.45,
+func TestRunRefusesToSettleSettledCloth(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ProxyFile, "glb")
+	write(t, dir, PartsFile, "{}")
+	write(t, dir, RecipeFile, `{"nedoDrape":{"source":"x"}}`)
+	_, err := Run(t.Context(), Config{AssetDir: dir}, func(float64, string) {})
+	if err == nil || !strings.Contains(err.Error(), "already settled") {
+		t.Fatalf("got %v", err)
 	}
-	args, err := buildKernelArgs(cfg, "/asset/orbit/vdtm/cloth_collider.glb")
-	if err != nil {
-		t.Fatalf("buildKernelArgs: %v", err)
-	}
-	wantScript := filepath.Join("/repo", "workers", "py", "nedo_drape", "nedo_drape.py")
-	if args[0] != wantScript {
-		t.Fatalf("script = %q, want %q", args[0], wantScript)
-	}
-	for _, want := range []string{
-		"--fabric", "tailored",
-		"--steps", "90",
-		"--iters", "10",
-		"--strain-damping", "0.00280",
-		"--bodice-spring", "120.00",
-		"--bodice-feather", "0.450",
-		"--collider", "/asset/orbit/vdtm/cloth_collider.glb",
-		"--proof-out",
-	} {
-		if !slices.Contains(args, want) {
-			t.Fatalf("missing %q in args %v", want, args)
-		}
-	}
+}
 
-	cfg.Fabric = "bogus"
-	if _, err := buildKernelArgs(cfg, ""); err == nil {
-		t.Fatal("expected error for invalid fabric")
+func TestPatternProxyFollowsANewExport(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, PartsFile, "{}")
+	write(t, dir, ProxyFile, "first export")
+	saved, err := patternProxy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, ProxyFile, "second export")
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(dir, PartsFile), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := patternProxy(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(saved); string(b) != "second export" {
+		t.Fatalf("kept a stale pattern: %q", b)
+	}
+}
+
+func write(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
