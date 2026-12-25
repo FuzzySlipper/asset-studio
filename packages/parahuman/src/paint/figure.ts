@@ -1,5 +1,5 @@
 /** Reads a live Parahuman into the painter's terms: named surfaces and a frame of landmarks. */
-import type { Mesh, MeshStandardMaterial } from 'three';
+import type { BufferGeometry, Mesh, MeshStandardMaterial } from 'three';
 import type { HumanModel } from '../human';
 import { measureFaceAnchors } from '../kernel/expressions';
 import { hexToSrgb } from './color';
@@ -62,6 +62,13 @@ export function paintedGarments(human: HumanModel): { slot: string; label: strin
   return [...out.values()];
 }
 
+/** Where a closed front really meets. Below the last button it parts. */
+function buttoned(g: BufferGeometry): Float32Array {
+  const p = g.attributes.position.array;
+  return Float32Array.from((g.userData.closure as [number, number][]).filter(([a, b]) => Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]) < 0.01)
+    .flatMap(([a]) => [p[a * 3], p[a * 3 + 1], p[a * 3 + 2]]));
+}
+
 export function paintFrame(human: HumanModel): PaintFrame {
   const m = human.kernel.evaluateMorph(human.params);
   const face = measureFaceAnchors(m.renderPositions, m);
@@ -110,6 +117,7 @@ export function figureScene(human: HumanModel, options: FigureOptions = {}): Pai
       id: mesh.name,
       kind,
       ...(kind === 'skin' ? {} : { slot: classifyMeshGarment(mesh.name) }),
+      ...(g.userData.closure ? { shut: buttoned(g) } : {}),
       ...(g.userData.rim ? { rim: g.userData.rim as Uint8Array, faced: mesh.name.endsWith('.facing') } : {}),
       positions: Float32Array.from(g.getAttribute('position').array),
       uv: Float32Array.from(g.getAttribute('uv').array),

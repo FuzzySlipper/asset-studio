@@ -36,6 +36,8 @@ export interface Palette {
   accent: Color;
   velvet: Color;
   button: Color;
+  waistcoat: Color;
+  waistcoatButton: Color;
   white: Color;
 }
 
@@ -45,6 +47,8 @@ const BLACK = new Color('#0a0a0a');
 function mix(a: Color, b: Color, t: number): Color {
   return a.clone().lerp(b, t);
 }
+
+const buttonColor = (style: string | undefined, cloth: string): Color => new Color({ none: '#2f2118', horn: '#2f2118', brass: '#b48a3c', covered: cloth }[style ?? 'none']);
 
 export function makePalette(params: HumanParams): Palette {
   const skin = new Color(params['style.skinTone']);
@@ -77,7 +81,9 @@ export function makePalette(params: HumanParams): Palette {
     shoe: new Color(params['outfit.shoeColor']),
     accent: new Color(params['outfit.accentColor']),
     velvet: mix(new Color(params['outfit.cloakColor']), BLACK, 0.62),
-    button: new Color({ none: '#2f2118', horn: '#2f2118', brass: '#b48a3c', covered: params['outfit.cloakColor'] }[params['outfit.buttons'] ?? 'none']),
+    button: buttonColor(params['outfit.buttons'], params['outfit.cloakColor']),
+    waistcoat: new Color(params['outfit.waistcoatColor']),
+    waistcoatButton: buttonColor(params['outfit.waistcoatButtons'], params['outfit.waistcoatColor']),
     white: WHITE.clone(),
   };
 }
@@ -180,6 +186,8 @@ export interface HumanMaterials {
   accent: MeshStandardMaterial;
   velvet: MeshStandardMaterial;
   button: MeshStandardMaterial;
+  waistcoat: MeshStandardMaterial;
+  waistcoatButton: MeshStandardMaterial;
   facialHair: MeshStandardMaterial;
   dispose: () => void;
 }
@@ -258,12 +266,16 @@ export function makeMaterials(
   const velvet = standard(palette.velvet, 0.98);
   velvet.side = DoubleSide;
   const button = standard(palette.button, 0.42);
+  const waistcoat = standard(palette.waistcoat, 0.88);
+  if (textures) waistcoat.map = textures.cloth;
+  waistcoat.side = DoubleSide;
+  const waistcoatButton = standard(palette.waistcoatButton, 0.42);
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, facialHair];
+  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair];
   return {
-    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, facialHair,
+    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, waistcoat, waistcoatButton, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

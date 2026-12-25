@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3, type SkinnedMe
 import { subdivide, subdividePoints } from './cloth/geometry';
 import type { ClothPart, ClothScene, ClothSettleOptions, ClothSettleReport, ClothSettleResult } from './cloth/types';
 import type { HumanModel } from './human';
-import type { HumanParams, ParamId } from './params';
+import { wearsWaistcoat, type HumanParams, type ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
 import { isTailoredPiece } from './cloth/pieces';
 import { holdsNeck, mixSkin, recutPieces } from './cloth/tailor';
@@ -37,13 +37,13 @@ export function decodePoints(data: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
-const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets']);
+const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets', 'outfit.waistcoatLapels', 'outfit.waistcoatButtons']);
 
 export function nedoSource(human: HumanModel): string {
   const shape = Object.entries(human.params).filter(([id, value]) => !id.startsWith('style.') && !id.endsWith('Color')
     // Pieces are cut after the settle. Only a coat cut for a separate collar hangs differently.
-    && !PIECES.has(id) && !(id === 'outfit.lapels' && value === 'soft'))
-    .map(([id, value]) => (id === 'outfit.lapels' ? [id, 'cut'] : [id, value]) as [string, HumanParams[ParamId]]);
+    && !PIECES.has(id) && !(id === 'outfit.lapels' && value === 'soft') && !(id === 'outfit.waistcoat' && !wearsWaistcoat(human.params)))
+    .map(([id, value]) => (id === 'outfit.lapels' || id === 'outfit.waistcoat' ? [id, 'cut'] : [id, value]) as [string, HumanParams[ParamId]]);
   return JSON.stringify([human.quality, human.clothQuality, shape.sort(([a], [b]) => a.localeCompare(b))]);
 }
 
@@ -196,7 +196,7 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
     for (const i of tri) indices.push(part.vertStart + i);
     if (soft.has(garmentName)) {
       cloth.set(mesh.name, { base: geo, pose });
-      part.clothConstraints = extractClothConstraints(Float32Array.from(xyz.slice(part.vertStart * 3)), tri, mesh.name);
+      part.clothConstraints = extractClothConstraints(Float32Array.from(xyz.slice(part.vertStart * 3)), tri, mesh.name, { closure: geo.userData.closure });
       part.clothConstraints.holdNeck = holdsNeck(garmentName, human.params);
     }
     parts.push(part);

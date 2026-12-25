@@ -33,7 +33,7 @@ export interface ClothTackConstraint {
 
 /** Structural cloth simulation metadata attached to a garment mesh & serialized into `parametric_parts.json`. */
 export interface ClothConstraintsSpec {
-  /** Layer order for multi-layer cloth-on-cloth contact (0=bottom, 1=top, 2=waistcoat/tabard/apron, 3=coat/cloak). */
+  /** Layer order for multi-layer cloth-on-cloth contact (0=bottom, 1=top, 1.5=waistcoat under outerwear, 2=waistcoat/tabard/apron, 3=coat/cloak). */
   layerOrder: number;
   /** Explicit UV-split seam vertex pairs `[vA, vB]` (in local render-vertex indices). */
   seamPairs: Array<[number, number]>;
@@ -420,10 +420,13 @@ export function extractClothConstraints(
     pleatAngleDeg?: number;
     /** Fasten waistcoat / coat front closure with point-to-point tacks (default `true` for waistcoats). */
     fastenFront?: boolean;
+    /** Points of two edges that are buttoned to each other. They settle as a seam, and lie
+     * beneath any tabard or apron. */
+    closure?: ReadonlyArray<[number, number]>;
   } = {},
 ): ClothConstraintsSpec {
   const gLower = garmentName.toLowerCase();
-  const layerOrder = garmentLayerOrder(gLower);
+  const layerOrder = opts.closure ? 1.5 : garmentLayerOrder(gLower);
   const welded = weldPatternMesh(positions, triangles, { toleranceM: 0.0006, normalMinDot: 0.25 });
 
   // 1. Collect explicit UV-split seam pairs from welded groups
@@ -437,7 +440,7 @@ export function extractClothConstraints(
     }
     g.push(ri);
   }
-  const seamPairs: Array<[number, number]> = [];
+  const seamPairs: Array<[number, number]> = (opts.closure ?? []).map(([a, b]) => [a, b]);
   for (const g of groups.values()) {
     if (g.length < 2) continue;
     const anchor = g[0]!;
@@ -549,7 +552,7 @@ export function extractClothConstraints(
   // 2. Point-to-point tack constraints (fastened waistcoat front closures or open-front coat waist button)
   const tacks: ClothTackConstraint[] = [];
   const wantFasten =
-    opts.fastenFront ?? (gLower.includes('waistcoat') || gLower.includes('apron'));
+    !opts.closure && (opts.fastenFront ?? (gLower.includes('waistcoat') || gLower.includes('apron')));
   if (wantFasten) {
     // Find open front boundary vertices near x≈0, z>0 on left (+x) and right (-x) sides
     const edgeCount = new Map<string, number>();

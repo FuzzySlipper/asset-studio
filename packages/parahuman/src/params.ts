@@ -64,6 +64,8 @@ export type CuffStyle = 'plain' | 'turned';
 export type PocketStyle = 'none' | 'flaps';
 export type ButtonStyle = 'none' | 'horn' | 'brass' | 'covered';
 export type BreastStyle = 'single' | 'double';
+/** A waistcoat worn under the outerwear, by how it buttons. */
+export type WaistcoatStyle = 'none' | BreastStyle;
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
 export type BottomStyle =
@@ -258,6 +260,10 @@ export interface HumanParams {
   'outfit.pockets': PocketStyle;
   'outfit.buttons': ButtonStyle;
   'outfit.breast': BreastStyle;
+  'outfit.waistcoat': WaistcoatStyle;
+  'outfit.waistcoatColor': string;
+  'outfit.waistcoatLapels': Exclude<LapelStyle, 'soft'>;
+  'outfit.waistcoatButtons': ButtonStyle;
   'outfit.armor': ArmorStyle;
   'outfit.armorColor': string;
   'outfit.bottom': BottomStyle;
@@ -1054,6 +1060,48 @@ export const PARAMS: readonly ParamDef[] = [
     ],
   },
   {
+    kind: 'enum', id: 'outfit.waistcoat', label: 'Waistcoat', group: 'outfit', section: 'Waistcoat',
+    default: 'none',
+    description: 'A buttoned waistcoat worn over the shirt and under a coat, cloak or apron, or by itself. It has no effect when the outerwear is already the open waistcoat.',
+    affects: 'Waistcoat layer between the top and the outerwear.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'single', label: 'Single breasted' },
+      { value: 'double', label: 'Double breasted' },
+    ],
+  },
+  {
+    kind: 'color', id: 'outfit.waistcoatColor', label: 'Waistcoat color', group: 'outfit', section: 'Waistcoat',
+    default: '#8a7448',
+    description: 'Cloth color of the waistcoat worn under the outerwear.',
+    affects: 'Waistcoat cloth, lapels and covered buttons.',
+    swatches: ['#8a7448', '#c9bfa4', '#6e2f35', '#33473f', '#3a4560', '#59504a', '#26262a'],
+  },
+  {
+    kind: 'enum', id: 'outfit.waistcoatLapels', label: 'Waistcoat lapels', group: 'outfit', section: 'Waistcoat',
+    default: 'none',
+    description: 'Collar and lapels of the waistcoat, cut as separate pieces like those of the coat.',
+    affects: 'Collar and lapels of the waistcoat.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'notched', label: 'Notched' },
+      { value: 'peak', label: 'Peaked' },
+      { value: 'shawl', label: 'Shawl' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.waistcoatButtons', label: 'Waistcoat buttons', group: 'outfit', section: 'Waistcoat',
+    default: 'horn',
+    description: 'Buttons down the front of the waistcoat.',
+    affects: 'Button pieces on the waistcoat.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'horn', label: 'Horn' },
+      { value: 'brass', label: 'Brass' },
+      { value: 'covered', label: 'Cloth covered' },
+    ],
+  },
+  {
     kind: 'enum', id: 'outfit.armor', label: 'Plate armor', group: 'outfit', section: 'Outerwear',
     default: 'none',
     description: 'Track 2 rigid plate armor seated via seatSolid over cloth layers and bound rigidly to the 123-bone rig.',
@@ -1242,6 +1290,9 @@ export function clampParams(params: HumanParams): HumanParams {
   return next;
 }
 
+/** Whether a waistcoat is worn as a layer of its own. A figure whose outerwear is the open waistcoat has one already. */
+export const wearsWaistcoat = (params: HumanParams): boolean => (params['outfit.waistcoat'] ?? 'none') !== 'none' && params['outfit.cloak'] !== 'waistcoat';
+
 /** These colours are entirely material-driven. Skin and hair colours can also
  * drive baked vertex tints, so those edits go through surface construction. */
 export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
@@ -1250,6 +1301,7 @@ export const MATERIAL_ONLY_PARAMS: ReadonlySet<ParamId> = new Set<ParamId>([
   'style.eyeEmissive',
   'outfit.topColor',
   'outfit.cloakColor',
+  'outfit.waistcoatColor',
   'outfit.armorColor',
   'outfit.bottomColor',
   'outfit.shoeColor',

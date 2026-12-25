@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  coverBody,
   openClothDevice,
   settleCloth,
   splitTriangles,
+  SurfaceGrid,
   weldedNormals,
+  weldSurface,
   type ClothPart,
   type ClothScene,
   type ClothSettleOptions,
@@ -92,10 +95,16 @@ async function settleProxy(params: Record<string, unknown>, options: ClothSettle
 
   const trisOf = (p: ClothPart) => source.indices.slice(p.triStart * 3, (p.triStart + p.triCount) * 3).map((v) => v - p.vertStart);
   const positions = Float32Array.from(source.positions);
+  const own = parts.find((p) => p.name === 'body.skin');
+  const skin = body ?? (own && { positions: source.positions, indices: source.indices.slice(own.triStart * 3, (own.triStart + own.triCount) * 3) });
+  const surface = skin && weldSurface(skin.positions, skin.indices), grid = surface && new SurfaceGrid(surface.points, surface.tris);
   for (const part of parts) {
     // The garment's own vertices come before those the solver added.
     const settled = garments[part.name]?.positions.subarray(0, part.vertCount * 3);
-    if (settled) positions.set(settled, part.vertStart * 3);
+    if (!settled) continue;
+    const points = settled.slice();
+    if (grid && garments[part.name].subdivisions) coverBody(points, trisOf(part), grid);
+    positions.set(points, part.vertStart * 3);
   }
   const normals = weldedNormals(positions, source.indices);
   for (const part of parts) {

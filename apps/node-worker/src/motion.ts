@@ -654,6 +654,7 @@ export async function handleMotion(
           extractedParams['outfit.top'] = 'none';
           extractedParams['outfit.bottom'] = 'none';
           extractedParams['outfit.cloak'] = 'none';
+          extractedParams['outfit.waistcoat'] = 'none';
           extractedParams['outfit.armor'] = 'none';
           extractedParams['outfit.shoes'] = 'none';
           extractedParams['outfit.belt'] = 'none';

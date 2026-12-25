@@ -32,6 +32,8 @@ export type PatternBeltStyle = 'none' | 'cinched' | 'sash';
 export type PatternBootStyle = 'none' | 'riding-boots' | 'boots' | 'sneakers';
 
 export interface TunicPatternOptions {
+  /** End a shirt above the hem of the waistcoat worn over it, as one that is tucked in. */
+  underWaistcoat?: boolean;
   style: PatternTunicStyle;
   /** 0 = loose flowing drape, 1 = close tailored fit. */
   fit?: number;
@@ -131,6 +133,8 @@ export interface DrapedGarmentResult {
   panelSide: Int8Array;
   /** Flat-pattern scale (UV units per metre) for consistent virtual-texture density. */
   uvScale: number;
+  /** Points of two front edges that are buttoned to each other. */
+  closure?: [number, number][];
   /** Belt Y band [y0, y1] in metres if belted. */
   beltBandY: [number, number] | null;
   /** Optional per-vertex leg side (+1 left leg, -1 right leg, 0 center/pelvis) for isolated leg skinning. */
@@ -735,6 +739,8 @@ export function buildTunicMesh(o: PatternOutline, h: number, backOutline?: Patte
 export function buildOpenFrontOutlines(
   m: TunicSpec,
   frontGapAt: (y: number) => number,
+  /** Least distance of a front edge from the middle. */
+  least = 0.012,
 ): { frontR: PatternOutline; frontL: PatternOutline; back: PatternOutline } {
   const W = (y: number): number => {
     const s = m.sides;
@@ -778,7 +784,7 @@ export function buildOpenFrontOutlines(
   for (let k = 0; k <= nLapel; k++) {
     const t = k / nLapel;
     const y = neckInner[1] + (lapelBreakY - neckInner[1]) * t;
-    const gx = Math.max(0.012, Math.min(W(y) * 0.45, neckInner[0] * (1 - t) + frontGapAt(y) * t));
+    const gx = Math.max(least, Math.min(W(y) * 0.45, neckInner[0] * (1 - t) + frontGapAt(y) * t));
     frontEdgePtsR.push([gx, y]);
   }
   // Vertical open front edge from lapel break down to hem
@@ -786,7 +792,7 @@ export function buildOpenFrontOutlines(
   for (let k = 1; k <= nVert; k++) {
     const t = k / nVert;
     const y = lapelBreakY + (m.hemY - lapelBreakY) * t;
-    const gx = Math.max(0.012, Math.min(W(y) * 0.48, frontGapAt(y)));
+    const gx = Math.max(least, Math.min(W(y) * 0.48, frontGapAt(y)));
     frontEdgePtsR.push([gx, y]);
   }
 
@@ -2726,9 +2732,12 @@ export function drapePatternTunic(
       : isJerkin
         ? (opts.overSkirt ? beltCenterY - 0.045 * H : crotchY - 0.072 * H)
         : Math.max(lm.kneeL[1] + 0.055 * H, crotchY - 0.10 * H);
-  const hemY = hemLength === 0
-    ? baseHemY
-    : Math.max(L.ly + 0.06 * H, Math.min(waistY - 0.04 * H, baseHemY - hemLength));
+  const hemY = opts.underWaistcoat && !isRobe && opts.style !== 'tunic'
+    // Tucked in, so it ends a little above the hem of the waistcoat.
+    ? Math.min(waistY - 0.05 * H, Math.max(crotchY + 0.005 * H, waistY - 0.1 * H))
+    : hemLength === 0
+      ? baseHemY
+      : Math.max(L.ly + 0.06 * H, Math.min(waistY - 0.04 * H, baseHemY - hemLength));
 
   const baseNeckOpenX = Math.max(0.058 * H, L.neckHalf + (isTank ? 0.034 : isJerkin ? 0.030 : 0.025) * H);
   const styleWidthOffset =

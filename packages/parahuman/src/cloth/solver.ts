@@ -55,6 +55,8 @@ export interface ClothProblem {
   steps: number;
   /** Steps over which the spare cloth is let out. */
   ramp: number;
+  /** Steps per simulated second. */
+  rate: number;
   iterations: number;
   damping: number;
   strainDamping: number;
@@ -146,7 +148,7 @@ export async function solveCloth(problem: ClothProblem, { device, onProgress }: 
   const verts = problem.rest.length / 3;
   const world = await createWorld({
     ...(device ? { device, precision: device.features.has('shader-f16') ? 'f16' : 'fp32' } : { backend: 'cpu-ref' }),
-    fixedDt: 1 / 150,
+    fixedDt: 1 / problem.rate,
     solverIterations: problem.iterations,
     contact: {
       refreshMode: 'dat-exact',

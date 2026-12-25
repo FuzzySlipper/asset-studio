@@ -7,6 +7,7 @@ import {
   DEFAULT_PARAMS,
   parameterIssues,
   PARAMS,
+  wearsWaistcoat,
 } from './params';
 
 export type PresetCategory = 'bare' | 'clothed' | 'armored';
@@ -63,7 +64,7 @@ export function inferPresetCategory(params: HumanParams): PresetCategory {
   if (params['outfit.armor'] !== 'none') return 'armored';
   const hasTop = params['outfit.top'] !== 'none';
   const hasBottom = params['outfit.bottom'] !== 'none';
-  const hasCloak = params['outfit.cloak'] !== 'none';
+  const hasCloak = params['outfit.cloak'] !== 'none' || wearsWaistcoat(params);
   const hasShoes = params['outfit.shoes'] !== 'barefoot';
   if (!hasTop && !hasBottom && !hasCloak && !hasShoes) return 'bare';
   return 'clothed';
@@ -83,6 +84,7 @@ export function summarizePresetNotes(params: HumanParams): string {
   if (params['outfit.armor'] !== 'none') pieces.push(`${params['outfit.armor']} armor`);
   if (params['outfit.top'] !== 'none') pieces.push(params['outfit.top']);
   if (params['outfit.bottom'] !== 'none') pieces.push(params['outfit.bottom']);
+  if (wearsWaistcoat(params)) pieces.push('waistcoat');
   if (params['outfit.cloak'] !== 'none') {
     const c = params['outfit.cloak'];
     pieces.push(
@@ -120,6 +122,7 @@ export function inferPresetTags(params: HumanParams): string[] {
   if (params['outfit.armor'] !== 'none') tags.add(params['outfit.armor']);
   if (params['outfit.top'] !== 'none') tags.add(params['outfit.top']);
   if (params['outfit.bottom'] !== 'none') tags.add(params['outfit.bottom']);
+  if (wearsWaistcoat(params)) tags.add('waistcoat');
   if (params['outfit.cloak'] !== 'none') {
     const c = params['outfit.cloak'];
     tags.add(c === 'short' ? 'cape' : c === 'long' ? 'cloak' : c);

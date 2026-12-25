@@ -1,6 +1,7 @@
 /** Settles every soft garment on a posed character with NeDO, in a browser or in Node. */
 import { garmentLayerOrder, weldPatternMesh } from '../kernel/cloth-constraints';
 import {
+  PointGrid,
   SurfaceGrid,
   boundaryVertices,
   compact,
@@ -56,7 +57,8 @@ export const CLOTH_FABRICS: Record<ClothFabric, Fabric> = {
 
 export const CLOTH_GARMENTS: ReadonlySet<string> = new Set(['top', 'bottom', 'coat', 'waistcoat', 'cloak', 'tabard', 'poncho', 'apron']);
 
-/** A loose garment is split until its edges are about this long, short enough to hold a fold. */
+/** A loose garment is split until its edges are as near this long as halving gets them: short enough to
+ * hold a fold, and no shorter, because fine cloth takes more iterations to firm up and stretches meanwhile. */
 const LOOSE_EDGE_M = 0.013;
 
 const SKIRT = /skirt|kilt|loincloth/;
@@ -170,7 +172,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     }
     // Split the render mesh and the welded mesh together, so both keep matching vertices.
     let subdivisions = 0;
-    while (loose && subdivisions < 2 && meanEdge(points, faces.map((v) => toSim[v])) > LOOSE_EDGE_M) {
+    while (loose && subdivisions < 2 && meanEdge(points, faces.map((v) => toSim[v])) > LOOSE_EDGE_M * Math.SQRT2) {
       const simFaces = faces.map((v) => toSim[v]);
       const render = subdivide(before.length / 3, faces), sim = subdivide(points.length / 3, simFaces);
       const mids = new Map<number, number>();
@@ -333,7 +335,11 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   const spare = loose ? joinSpare(cuts, tris.length / 3, problem.rest, problem.tris) : null;
   // Long outerwear is still swinging when a tunic has settled.
   const long = garments.some((g) => g.part.garmentName === 'coat' || g.part.garmentName === 'cloak');
-  const steps = options.steps ?? (loose ? (long ? 380 : 220) : 120), iterations = options.iterations ?? 12;
+  // NeDO predicts each iteration with a network, whose errors add up to a steady push along world x that is no
+  // force at all. At 12 iterations it swung a free skirt 9 cm aside, and a mirrored figure's skirt the same way.
+  // Shorter steps need fewer iterations for the same firmness, and leave a quarter of that push.
+  const rate = loose ? 300 : 150;
+  const steps = options.steps ?? (loose ? (long ? 760 : 440) : 120), iterations = options.iterations ?? (loose ? 5 : 12);
   const contactRadius = loose ? Math.min(0.0045, 0.38 * edge) : 0.0045;
   const solved = await solveCloth({
     ...problem,
@@ -342,7 +348,8 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     flat: loose,
     material: { ...preset, bend: loose ? preset.looseBend : preset.bend },
     steps,
-    ramp: Math.min(90, steps * 0.5),
+    ramp: Math.min(0.6 * rate, steps * 0.5),
+    rate,
     iterations,
     damping: options.damping ?? (fabric === 'tailored' && !loose ? 3.2 : 2),
     strainDamping: options.strainDamping ?? (loose ? 0 : preset.strainDamping),
@@ -403,6 +410,21 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
       }
     }
   }
+  const ride = (piece: ClothPart, g: Garment): Points => {
+    const points = slice(scene.positions, piece.vertStart, piece.vertCount);
+    followCap(points, g.tris, g.before, settled.get(g)!, 4);
+    return points;
+  };
+  const piecesOf = (g: Garment) => scene.parts.filter((p) => p.vertCount && isTailoredPiece(p.name) && p.name.startsWith(`${g.part.name}.`));
+  // The collar and flaps of a waistcoat lie under the coat too. Only their outsides count.
+  const laidOn = (g: Garment): ContactSurface[] => (g.part.garmentName === 'waistcoat' ? piecesOf(g) : []).filter((p) => !p.name.endsWith('.buttons')).map((p) => {
+    const top = contactSurface(ride(p, g), partMesh(scene, p).tris), cloth = surfaceOf(g), grid = new PointGrid(cloth.points), keep: number[] = [];
+    for (let i = 0; i < top.points.length; i += 3) {
+      const [hit] = grid.closest(top.points[i], top.points[i + 1], top.points[i + 2], 0.05);
+      if (hit && [0, 1, 2].reduce((d, c) => d + top.normals[i + c] * cloth.normals[hit.id * 3 + c], 0) > 0.5) keep.push(i, i + 1, i + 2);
+    }
+    return { points: Float32Array.from(keep, (i) => top.points[i]), normals: Float32Array.from(keep, (i) => top.normals[i]) };
+  });
   for (const g of ordered) {
     const inner = under(g);
     if (!inner.length) continue;
@@ -413,7 +435,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
         if (i.part.garmentName === 'top') easeShoulderGap(points, surfaces[k].points, surfaces[k].normals, height, clearance, name === 'waistcoat');
       });
     }
-    clearInnerLayers(points, g.tris, mergeSurfaces(surfaces), clearance, name === 'coat' || loose, 4 ** g.subdivisions);
+    clearInnerLayers(points, g.tris, mergeSurfaces([...surfaces, ...inner.flatMap(laidOn)]), clearance, name === 'coat' || loose, 4 ** g.subdivisions);
   }
   for (const g of garments) closeSeams(settled.get(g)!, g.toSim);
   const [contactsAfter, worstAfter] = contacts();
@@ -429,13 +451,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     result[cap.name] = { positions: points, subdivisions: 0 };
     caps++;
   }
-  for (const piece of scene.parts) {
-    const g = isTailoredPiece(piece.name) && garments.find((x) => piece.name.startsWith(`${x.part.name}.`));
-    if (!g || !piece.vertCount) continue;
-    const points = slice(scene.positions, piece.vertStart, piece.vertCount);
-    followCap(points, g.tris, g.before, settled.get(g)!, 4);
-    result[piece.name] = { positions: points, subdivisions: 0 };
-  }
+  for (const g of garments) for (const piece of piecesOf(g)) result[piece.name] = { positions: ride(piece, g), subdivisions: 0 };
 
   const sum = (k: 'weldedSeams' | 'blockedFoldWelds') => garments.reduce((n, g) => n + g.report[k], 0);
   const mm = (v: number) => Number((v * 1000).toFixed(2));

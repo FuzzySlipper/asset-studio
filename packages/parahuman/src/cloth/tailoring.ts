@@ -1,7 +1,7 @@
 /** Garment fitting rules around the solve: seat layers in order before pinning, then
  * keep them clear of hardware, boots and each other afterwards. Every function edits
  * `points` in place. */
-import { PointGrid, coincident, relaxCreases, spreadLift, vertexNormals, weldedNormals, type Points, type Triangles } from './geometry';
+import { PointGrid, type SurfaceGrid, coincident, relaxCreases, spreadLift, vertexNormals, weldedNormals, type Points, type Triangles } from './geometry';
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 
@@ -338,6 +338,31 @@ export function clearInnerLayers(outer: Points, tris: Triangles, inner: ContactS
       const gap = gapTo(inner, outer, i, hit.id);
       if (gap < clearance * trigger) push(i, hit.id, pass ? clamp(clearance * goal - gap, 0, 0.006) : clearance * goal - gap);
     }
+  }
+}
+
+/** Settled cloth put back on its original, coarser triangles cuts corners that the fine cloth went round,
+ * such as an elbow. Lift those triangles until the body is behind them again. */
+export function coverBody(points: Points, tris: Triangles, body: SurfaceGrid, gap = 0.001): void {
+  const n = points.length / 3, corners = coincident(points, 2e4);
+  for (let pass = 0; pass < 4; pass++) {
+    const by = new Float32Array(n), way = new Float32Array(n * 3);
+    for (let t = 0; t < tris.length; t += 3) {
+      for (const w of [[0.5, 0.5, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [1 / 3, 1 / 3, 1 / 3]]) {
+        const at = [0, 1, 2].map((c) => w[0] * points[tris[t] * 3 + c] + w[1] * points[tris[t + 1] * 3 + c] + w[2] * points[tris[t + 2] * 3 + c]);
+        const hit = body.query(at[0], at[1], at[2]), need = hit ? gap - hit.distance : 0;
+        if (need <= 0) continue;
+        for (let k = 0; k < 3; k++) if (w[k]) {
+          const v = corners[tris[t + k]];
+          if (need > by[v]) {
+            by[v] = need;
+            way.set(hit!.normal, v * 3);
+          }
+        }
+      }
+    }
+    if (!by.some((b) => b > 0)) return;
+    for (let v = 0; v < n; v++) for (let c = 0; c < 3; c++) points[v * 3 + c] += by[corners[v]] * way[corners[v] * 3 + c];
   }
 }
 

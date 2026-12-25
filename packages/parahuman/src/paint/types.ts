@@ -19,8 +19,11 @@ export interface PaintSurface {
   kind: PaintKind;
   /** What the garment is worn as (`top`, `coat`, `bottom`), for settings that belong to one piece of clothing. */
   slot?: string;
-  /** For a piece laid on a garment, such as a lapel: 1 for vertices on its outer edge. */
+  /** For a piece laid on a garment, such as a lapel: 1 for vertices on its outer edge, or 2 where that edge is the
+   * front of the garment. */
   rim?: Uint8Array;
+  /** Points where two edges are buttoned to each other, out of sight. */
+  shut?: Float32Array;
   /** Cloth of its own that does not take the garment's print, such as a velvet collar. */
   faced?: boolean;
   /** Rest-pose positions in metres, Y up, facing +Z. */

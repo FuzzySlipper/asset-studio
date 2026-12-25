@@ -1875,7 +1875,7 @@ export async function exportVdtmProfile(
     idx: Uint32Array,
     color: [number, number, number],
     mpfbRegion?: Int8Array,
-  ): { vertStart: number; vertCount: number; triStart: number; triCount: number } => {
+  ): { vertStart: number; vertCount: number; triStart: number; triCount: number; local: (vertex: number) => number } => {
     const nV = pos.length / 3;
     const remap = new Int32Array(nV).fill(-1);
     const vertStart = allPos.length / 3;
@@ -1939,12 +1939,13 @@ export async function exportVdtmProfile(
       triStart,
       triCount,
     });
-    return { vertStart, vertCount: localCount, triStart, triCount };
+    return { vertStart, vertCount: localCount, triStart, triCount, local: (v) => remap[v] - vertStart };
   };
 
+  const closures = new Map<string, [number, number][]>();
   for (const m of extracted) {
     if (m.indices.length === 0) continue;
-    appendChunk(
+    const { local } = appendChunk(
       m.name,
       m.garmentName,
       m.garmentId,
@@ -1957,6 +1958,8 @@ export async function exportVdtmProfile(
       m.color,
       m.mpfbRegion,
     );
+    const closure = m.mesh.geometry.userData.closure as [number, number][] | undefined;
+    if (closure) closures.set(m.name, closure.map(([a, b]) => [local(a), local(b)]));
   }
   for (const { side, chunk, color } of mittenAdditions) {
     const gName: VdtmGarmentName = side === 'L' ? 'skin_hand_l' : 'skin_hand_r';
@@ -2107,7 +2110,7 @@ export async function exportVdtmProfile(
         human.params['outfit.bottom'] === 'loincloth')
         ? `${range.name}:skirt`
         : range.name || range.garmentName;
-    range.clothConstraints = extractClothConstraints(pPos, pTri, label);
+    range.clothConstraints = extractClothConstraints(pPos, pTri, label, { closure: closures.get(range.name) });
     if (holdsNeck(range.garmentName, human.params)) range.clothConstraints.holdNeck = true;
   }
 

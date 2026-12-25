@@ -3,6 +3,7 @@
  * a cuff or a hem, and how far along the run each piece lies. Told apart by landmarks and
  * direction only, so any cut on any body works.
  */
+import { PointGrid } from '../cloth/geometry';
 import type { Relief } from './relief';
 import type { PaintFrame, PaintSurface, Vec3 } from './types';
 
@@ -49,6 +50,13 @@ export function traceEdges(s: PaintSurface, r: Relief, frame: PaintFrame): EdgeR
   const used = new Uint8Array(count);
   // A piece laid on a garment has a hidden edge inside its fold as well. Leave that out.
   if (s.rim) for (let e = 0; e < count; e++) if (!s.rim[hemCorners[e * 3]] || !s.rim[hemCorners[e * 3 + 1]]) used[e] = 1;
+  // Fronts buttoned to each other lie under the lap, whose own edge is the one to see.
+  if (s.shut) {
+    const near = new PointGrid(s.shut, 0.03);
+    for (let e = 0; e < count; e++) {
+      if ([hems[e * 3], hems[e * 3 + 1]].every((v) => near.closest(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2], 0.02).length)) used[e] = 1;
+    }
+  }
   const spine = frame.limbs.find((l) => l.id === 'spine')?.joints;
   const arms = frame.limbs.filter((l) => l.id === 'arm');
   const neck = spine?.[0], pelvis = spine?.[1];
@@ -105,6 +113,7 @@ export function traceEdges(s: PaintSurface, r: Relief, frame: PaintFrame): EdgeR
     });
     const kinds: EdgeKind[] = mids.map((m, i) => {
       if (sleeve) return 'cuff';
+      if (s.rim?.[hemCorners[edges[i] * 3]] === 2) return 'front';
       if (s.rim) return pelvis && middle[1] < pelvis[1] + 0.12 ? 'pocket' : 'lapel';
       if (neck && m[1] > neck[1] - 0.16 && Math.hypot(m[0] - neck[0], m[2] - neck[2]) < 0.19 && (closed || lean[i] < 0.75 || m[2] < neck[2])) {
         // An open coat runs from the front edge into the collar. Below the collarbone it is front.

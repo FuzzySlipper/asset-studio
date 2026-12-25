@@ -1,21 +1,31 @@
 import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Mesh } from 'three';
 import type { HumanMaterials } from '../palette';
-import type { HumanParams } from '../params';
+import { wearsWaistcoat, type HumanParams } from '../params';
 import { cutCollar, cutPieces, isTailoredPiece, type PieceMesh, type PieceStyle } from './pieces';
 import { contactSurface, mergeSurfaces } from './tailoring';
 
 type Meshes = Record<string, Mesh>;
 
 const TOP = /^garment\.(tunic|robe|shirt|longsleeve|tee|tank|jerkin)$/;
-const OPEN = /^garment\.(coat|waistcoat)$/;
 
 export const isCutCollar = (neckline: string | undefined): neckline is 'standing' | 'turndown' => neckline === 'standing' || neckline === 'turndown';
 
 /** Whether a garment wears a cut collar, which holds its neck edge while the rest of the cloth settles. */
 export const holdsNeck = (garment: string, params: HumanParams): boolean =>
-  garment === 'top' ? isCutCollar(params['outfit.neckline']) : (garment === 'coat' || garment === 'waistcoat') && (params['outfit.lapels'] ?? 'soft') !== 'soft';
+  garment === 'top' ? isCutCollar(params['outfit.neckline'])
+    : (garment === 'waistcoat' && wearsWaistcoat(params)) || ((garment === 'coat' || garment === 'waistcoat') && (params['outfit.lapels'] ?? 'soft') !== 'soft');
 
-export function pieceStyle(params: HumanParams): PieceStyle {
+/** What the pieces of a garment look like. A waistcoat worn under the outerwear has a style of its own. */
+export function pieceStyle(params: HumanParams, garment = 'coat'): PieceStyle {
+  if (garment === 'waistcoat' && wearsWaistcoat(params)) return {
+    lapels: params['outfit.waistcoatLapels'] ?? 'none',
+    facing: 'self',
+    cuffs: 'plain',
+    pockets: params['outfit.pockets'] ?? 'none',
+    buttons: params['outfit.waistcoatButtons'] ?? 'horn',
+    breast: params['outfit.waistcoat'] === 'double' ? 'double' : 'single',
+    closed: true,
+  };
   return {
     lapels: params['outfit.lapels'] ?? 'soft',
     facing: params['outfit.facing'] ?? 'self',
@@ -26,7 +36,7 @@ export function pieceStyle(params: HumanParams): PieceStyle {
   };
 }
 
-const wanted = (s: PieceStyle): boolean => ['notched', 'peak', 'shawl'].includes(s.lapels) || s.cuffs === 'turned' || s.pockets === 'flaps' || s.buttons !== 'none';
+const wanted = (s: PieceStyle): boolean => ['notched', 'peak', 'shawl'].includes(s.lapels) || s.cuffs === 'turned' || s.pockets === 'flaps' || s.buttons !== 'none' || Boolean(s.closed);
 
 const SKIN = [['skinIndex', 'skinWeight'], ['JOINTS_1', 'WEIGHTS_1']];
 
@@ -73,11 +83,11 @@ function pieceGeometry(piece: PieceMesh, garment: BufferGeometry): BufferGeometr
 }
 
 /** Garments that carry pieces, innermost first, so that a coat collar finds the shirt collar in place. */
-const carriers = (meshes: Readonly<Meshes>): string[] => [...Object.keys(meshes).filter((id) => TOP.test(id)), ...Object.keys(meshes).filter((id) => OPEN.test(id))];
+const carriers = (meshes: Readonly<Meshes>): string[] => [TOP, /^garment\.waistcoat$/, /^garment\.coat$/].flatMap((worn) => Object.keys(meshes).filter((id) => worn.test(id)));
 
 /** Cut the pieces for a garment as it hangs now. The garment is pressed under its collar on the way. */
 function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape: (mesh: Mesh) => BufferGeometry): Map<string, BufferGeometry> {
-  const out = new Map<string, BufferGeometry>(), style = pieceStyle(params), garment = meshes[name], geo = garment.geometry;
+  const out = new Map<string, BufferGeometry>(), style = pieceStyle(params, name.split('.')[1]), garment = meshes[name], geo = garment.geometry;
   const bones = (garment as SkinnedMesh).skeleton, top = TOP.test(name), neckline = params['outfit.neckline'];
   if (!(top ? isCutCollar(neckline) : wanted(style)) || !bones || !geo.index || !geo.attributes.uv) return out;
   const rest = (bone: string): Vector3 | null => {
@@ -86,13 +96,14 @@ function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape:
   };
   const neck = rest('neck_01'), pelvis = rest('pelvis');
   if (!neck || !pelvis) return out;
-  const heightM = params['frame.height'], inner: number[] = [], over: ReturnType<typeof contactSurface>[] = [];
+  const heightM = params['frame.height'], inner: number[] = [], over: ReturnType<typeof contactSurface>[] = [], laid: typeof over = [];
   for (const [id, mesh] of Object.entries(meshes)) {
-    const worn = !top && TOP.test(id.replace(/\.pieces$/, ''));
+    const under = id.replace(/\.pieces$/, ''), worn = !top && under !== name && (TOP.test(under) || under === 'garment.waistcoat');
     if (id !== 'body.skin' && !worn) continue;
     const g = shape(mesh), p = g.attributes.position.array as Float32Array, t = g.index?.array;
     if (!t) continue;
-    if (worn && TOP.test(id)) over.push(contactSurface(p, Uint32Array.from(t)));
+    if (worn && under === id) over.push(contactSurface(p, Uint32Array.from(t)));
+    if (name === 'garment.coat' && id === 'garment.waistcoat.pieces') laid.push(contactSurface(p, Uint32Array.from(t)));
     for (let f = 0; f < t.length; f += 3) {
       const y = [0, 1, 2].map((k) => p[t[f + k] * 3 + 1]);
       // The chin juts out over a collar and is no reason to widen it.
@@ -103,7 +114,7 @@ function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape:
   const flat = { positions: geo.attributes.position.array, uv: geo.attributes.uv.array, index: geo.index.array };
   const body = {
     heightM, inner, neck: [0, neck.y, neck.z] as [number, number, number], waistY: pelvis.y + 0.1 * heightM, hipY: pelvis.y - 0.02 * heightM,
-    buttonSide: params['body.gender'] > 0.5 ? -1 as const : 1 as const, ...(over.length ? { over: mergeSurfaces(over) } : {}),
+    buttonSide: params['body.gender'] > 0.5 ? -1 as const : 1 as const, ...(over.length ? { over: mergeSurfaces(over) } : {}), ...(laid.length ? { laid: laid[0] } : {}),
   };
   const { pieces, cloth } = top && isCutCollar(neckline) ? cutCollar(flat, neckline, style.buttons !== 'none', body) : cutPieces(flat, style, body, name === 'garment.coat');
   if (!pieces.length) return out;
@@ -116,12 +127,12 @@ function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape:
 
 /** Hang collars, lapels, cuffs, flaps and buttons on freshly built garments. */
 export function addTailoredPieces(meshes: Meshes, params: HumanParams, materials: HumanMaterials): void {
-  const facing = params['outfit.facing'] === 'accent' ? materials.accent : materials.velvet;
   for (const name of carriers(meshes)) {
-    const garment = meshes[name] as SkinnedMesh;
+    const garment = meshes[name] as SkinnedMesh, own = name === 'garment.waistcoat' && wearsWaistcoat(params);
+    const facing = params['outfit.facing'] === 'accent' ? materials.accent : materials.velvet, button = own ? materials.waistcoatButton : materials.button;
     for (const [id, geo] of cut(name, meshes, params, (m) => m.geometry)) {
       const part = id.split('.')[2];
-      const mesh = new SkinnedMesh(geo, part === 'buttons' ? materials.button : part === 'facing' ? facing : garment.material);
+      const mesh = new SkinnedMesh(geo, part === 'buttons' ? button : part === 'facing' ? facing : garment.material);
       mesh.name = id;
       mesh.userData.part = garment.userData.part;
       mesh.bind(garment.skeleton, garment.bindMatrix);

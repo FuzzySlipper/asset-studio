@@ -1,8 +1,11 @@
 import './node-file-reader';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { Vector3, type Mesh } from 'three';
+import { Vector3, type Mesh, type MeshStandardMaterial } from 'three';
 import { applyNedoDrape, createHuman, exportVdtmProfile, nedoSource, resetNedoDrape, type HumanModel, type HumanParams } from '../src/index';
 import { encodeWords } from '../src/nedo';
+import { traceEdges } from '../src/paint/edges';
+import { figureScene } from '../src/paint/figure';
+import { readRelief } from '../src/paint/relief';
 import { initGnmPackFromDir, initMpfbPacksFromDir } from '../src/node';
 
 const coat: Partial<HumanParams> = {
@@ -159,6 +162,79 @@ describe('tailored pieces', () => {
     expect((own.material as unknown as { color: { getHexString(): string } }).color.getHexString()).toBe('aa2222');
     const velvet = (facing.material as unknown as { color: { r: number; g: number } }).color;
     expect(velvet.r).toBeGreaterThan(velvet.g * 1.5);
+    h.dispose();
+  }, 60_000);
+
+  const three: Partial<HumanParams> = { ...tailored, 'outfit.waistcoat': 'single', 'outfit.waistcoatColor': '#c9bfa4', 'outfit.waistcoatLapels': 'notched' };
+  const points = (m: Mesh): ArrayLike<number> => m.geometry.attributes.position.array;
+
+  it.each(['mpfb', 'gnm'] as const)('dress a waistcoat under a coat, each in its own style, on %s', (basis) => {
+    if (basis === 'gnm' && gnm !== 'gnm') return;
+    const h = createHuman({ params: { ...three, 'frame.basis': basis }, quality: 'low', textures: false });
+    expect(pieces(h)).toEqual([...PARTS, 'garment.waistcoat.buttons', 'garment.waistcoat.pieces'].sort());
+    const color = (id: string): string => (h.meshes[id].material as MeshStandardMaterial).color.getHexString();
+    expect(color('garment.waistcoat')).toBe('c9bfa4');
+    expect(color('garment.waistcoat.pieces')).toBe('c9bfa4');
+    expect(color('garment.coat')).not.toBe('c9bfa4');
+
+    // Buttoned: below the point of the V, every pair of points across the front is close together.
+    const vest = h.meshes['garment.waistcoat'], p = points(vest), closure = vest.geometry.userData.closure as [number, number][];
+    expect(closure.length).toBeGreaterThan(6);
+    for (const [a, b] of closure.slice(1)) expect(Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2])).toBeLessThan(0.02);
+
+    // The front edge to trim is the lap you see, not the two edges under it.
+    const scene = figureScene(h), front = (id: string): number[] => {
+      const s = scene.surfaces.find((x) => x.id === id)!;
+      return traceEdges(s, readRelief(s), scene.frame).filter((r) => r.kind === 'front').flatMap((r) => r.a.map((v) => s.positions[v * 3 + 1]));
+    };
+    const middle = closure.reduce((y, [a]) => y + p[a * 3 + 1], 0) / closure.length;
+    expect(front('garment.waistcoat.pieces').some((y) => Math.abs(y - middle) < 0.03)).toBe(true);
+    expect(front('garment.waistcoat').some((y) => Math.abs(y - middle) < 0.03)).toBe(false);
+
+    // The coat hangs outside it: measured from the middle of the chest, hardly any of the waistcoat is farther out.
+    const q = points(h.meshes['garment.coat']), far = new Map<string, number>();
+    const at = (x: number, y: number, z: number): string => `${Math.round((Math.atan2(x, z) / Math.PI) * 18)}:${Math.round(y / 0.04)}`;
+    for (let i = 0; i < q.length; i += 3) if (Math.abs(q[i]) < 0.25) far.set(at(q[i], q[i + 1], q[i + 2]), Math.max(far.get(at(q[i], q[i + 1], q[i + 2])) ?? 0, Math.hypot(q[i], q[i + 2])));
+    let outside = 0, seen = 0;
+    for (let i = 0; i < p.length; i += 3) {
+      const coatAt = far.get(at(p[i], p[i + 1], p[i + 2]));
+      if (coatAt === undefined) continue;
+      seen++;
+      if (Math.hypot(p[i], p[i + 2]) > coatAt + 0.002) outside++;
+    }
+    expect(seen).toBeGreaterThan(100);
+    expect(outside / seen).toBeLessThan(0.05);
+    h.dispose();
+  }, 120_000);
+
+  it('keep the old open waistcoat as it was', () => {
+    const open = { ...coat, 'frame.basis': 'mpfb', 'outfit.cloak': 'waistcoat' } as Partial<HumanParams>;
+    const a = createHuman({ params: open, quality: 'low', textures: false }), b = createHuman({ params: { ...open, 'outfit.waistcoat': 'double' }, quality: 'low', textures: false });
+    expect(pieces(b)).toEqual([]);
+    expect(nedoSource(b)).toBe(nedoSource(a));
+    expect(points(b.meshes['garment.waistcoat'])).toEqual(points(a.meshes['garment.waistcoat']));
+    a.dispose();
+    b.dispose();
+  }, 60_000);
+
+  it('tell the cloth stage which points of the waistcoat are buttoned', async () => {
+    const h = createHuman({ params: { ...three, 'frame.basis': 'mpfb' }, quality: 'low', textures: false });
+    const plain = nedoSource(h), closure = h.meshes['garment.waistcoat'].geometry.userData.closure as [number, number][];
+    const { metadata } = await exportVdtmProfile(h), part = metadata.part_ranges.find((r) => r.name === 'garment.waistcoat')!;
+    expect(part.garmentName).toBe('waistcoat');
+    expect(part.clothConstraints!.layerOrder).toBe(1.5);
+    expect(part.clothConstraints!.holdNeck).toBe(true);
+    // It settles as a seam, not with tacks.
+    const { seamPairs, tacks } = part.clothConstraints!;
+    expect(tacks).toEqual([]);
+    for (const [a, b] of seamPairs.slice(0, closure.length)) expect(Math.max(a, b)).toBeLessThan(part.vertCount);
+    expect(seamPairs.length).toBeGreaterThan(closure.length);
+    // Its buttons and lapels are pieces, but wearing it or not changes the cloth.
+    h.update({ 'outfit.waistcoatButtons': 'brass', 'outfit.waistcoatLapels': 'shawl', 'outfit.waistcoat': 'double' });
+    expect(nedoSource(h)).toBe(plain);
+    h.update({ 'outfit.waistcoat': 'none' });
+    expect(nedoSource(h)).not.toBe(plain);
+    expect(nedoSource(h)).not.toMatch(/waistcoat/i);
     h.dispose();
   }, 60_000);
 });

@@ -11,6 +11,7 @@
  *  - `drapeFullWardrobe`:    LRU-cached multi-layer orchestrator sharing one BodyField
  */
 
+import { clearInnerLayers, contactSurface, mergeSurfaces } from '../cloth/tailoring';
 import { BodyField, Cloth } from './drape';
 import { inspectGarmentCoverage, type GarmentCoverageReport } from './cover';
 import { DEFAULT_PARAMS, type HumanParams } from '../params';
@@ -2111,8 +2112,12 @@ export interface OpenCoatPatternOptions {
   underLayer?: { positions: Float32Array; thickness?: number };
   /** Shirt already stacked into the shared field by drapeFullWardrobe. */
   shirt?: Float32Array;
+  /** Garments beneath that the finished drape has to clear point by point. */
+  under?: readonly Pick<DrapedGarmentResult, 'positions' | 'indices'>[];
   /** Leave out the soft collar and lapels, for a coat that gets them cut as separate pieces. */
   bare?: boolean;
+  /** Draft the fronts to meet edge to edge, for a waistcoat that is worn buttoned. */
+  closed?: boolean;
   runCoverage?: boolean;
 }
 
@@ -2185,9 +2190,11 @@ export function drapePatternOpenCoat(
   // oversized panel that the contact solver could only fold, never remove.
   const fitted = morph.topology.layoutId === 'gnm';
   const easeBonus = fitted ? 0.94 : isCoat ? 1.11 : 1.07;
-  const chestHalf = Math.max(((chestG * (1.26 - 0.06 * fit)) / 4) * easeBonus, L.trunkHalfArmpit * (fitted ? 1.05 : 1.22));
-  const waistHalf = Math.max(((waistG * (1.24 - 0.08 * fit)) / 4) * easeBonus, chestHalf * (fitted ? 0.82 : 0.90));
-  const hipHalf = Math.max(((hipG * (1.28 - 0.06 * fit)) / 4) * easeBonus, waistHalf * 1.04) * Math.max(0.85, 1 + 0.35 * hemFlare);
+  // Fronts that meet must reach all the way round, at the distance the cloth keeps from what is beneath.
+  const reach = opts.closed ? 0.028 : 0;
+  const chestHalf = Math.max(((chestG * (1.26 - 0.06 * fit)) / 4) * easeBonus + reach, L.trunkHalfArmpit * (fitted ? 1.05 : 1.22));
+  const waistHalf = Math.max(((waistG * (1.24 - 0.08 * fit)) / 4) * easeBonus + reach, chestHalf * (fitted ? 0.82 : 0.90));
+  const hipHalf = Math.max(((hipG * (1.28 - 0.06 * fit)) / 4) * easeBonus + 0.5 * reach, waistHalf * 1.04) * Math.max(0.85, 1 + 0.35 * hemFlare);
   const hemHalf = Math.max(hipHalf * (isCoat ? 1.12 : 1.02), chestHalf * 1.02) * Math.max(0.78, 1 + hemFlare);
 
   // A cut collar stands against the neck, so its coat is cut closer there than one with a soft flap.
@@ -2287,7 +2294,7 @@ export function drapePatternOpenCoat(
   ].filter((row, idx, arr) => idx === 0 || row[0] < arr[idx - 1][0] - 0.025) as [number, number][];
   if (sides[sides.length - 1][0] > hemY + 0.02) sides.push([hemY, hemHalf]);
 
-  const lapelDepth = Math.max(0.075 * H, Math.min((shoulderInnerY - waistY) * 0.82, (isCoat ? 0.165 : 0.145) * H + neckDepthDelta));
+  const lapelDepth = Math.max(0.075 * H, Math.min((shoulderInnerY - waistY) * 0.82, (isCoat ? 0.165 : opts.closed ? 0.125 : 0.145) * H + neckDepthDelta));
   const spec: TunicSpec = {
     top: topPts,
     sides,
@@ -2305,10 +2312,12 @@ export function drapePatternOpenCoat(
     if (isCoat) {
       return (0.014 + 0.032 * tDown) * H;
     }
+    // The last button is left undone, so the points of the hem part.
+    if (opts.closed) return (0.0015 + 0.02 * Math.max(0, (tDown - 0.78) / 0.22) ** 1.5) * H;
     return (0.008 + 0.016 * tDown) * H;
   };
 
-  const { frontR, frontL, back } = buildOpenFrontOutlines(spec, frontGapAt);
+  const { frontR, frontL, back } = buildOpenFrontOutlines(spec, frontGapAt, opts.closed ? 0.002 : undefined);
   const mesh = buildOpenFrontMesh(frontR, frontL, back, h);
   const yRef = Math.min(armholeY, armpitY - 0.04 * H);
   const tab = buildSectionTable(field, hemY - 0.04, yRef + 0.02, 0.011, back.W, 0.028, crotchY);
@@ -2333,12 +2342,22 @@ export function drapePatternOpenCoat(
     sleeve: sleeveInfo,
   });
 
+  // The front edges to button up, each with the point across from it. They stay apart by a hair, or the two would weld.
+  const pairs: [number, number][] = [];
+  if (opts.closed) {
+    const edge = (side: number) => Array.from({ length: mesh.n }, (_, i) => i).filter((i) => {
+      const y = mesh.uv[i * 2 + 1];
+      return mesh.kind[i] === 'front-open' && Math.sign(mesh.uv[i * 2]) === side && y <= lapelBreakY + 1e-4 && y > lapelBreakY + 0.8 * (hemY - lapelBreakY);
+    });
+    const others = edge(-1);
+    for (const a of edge(1)) pairs.push([a, others.reduce((b, c) => (Math.abs(mesh.uv[c * 2 + 1] - mesh.uv[a * 2 + 1]) < Math.abs(mesh.uv[b * 2 + 1] - mesh.uv[a * 2 + 1]) ? c : b))]);
+  }
   const cloth = new Cloth(
-    { P: P0, tris: mesh.T },
+    { P: P0, tris: mesh.T, ...(pairs.length ? { ties: Uint32Array.from(pairs.flat()) } : {}) },
     {
       bend: 0.65,
       gap: 0.009,
-      friction: 0.62,
+      friction: opts.closed ? 0.3 : 0.62,
       damping: 0.20,
       iters: 4,
       selfRing: 1,
@@ -2362,6 +2381,16 @@ export function drapePatternOpenCoat(
     s0[e] = Math.max(0.85, Math.min(1.45, placedL / (cloth.L[e] || 1e-6)));
   }
 
+  const buttonUp = (x: Float32Array, much: number): void => {
+    for (const [a, b] of pairs) {
+      const to = [0.0025, 0.5 * (x[a * 3 + 1] + x[b * 3 + 1]), 0.5 * (x[a * 3 + 2] + x[b * 3 + 2])];
+      for (let d = 0; d < 3; d++) {
+        x[a * 3 + d] += (to[d] - x[a * 3 + d]) * much;
+        x[b * 3 + d] += ((d ? to[d] : -to[d]) - x[b * 3 + d]) * much;
+      }
+    }
+  };
+
   const legs = buildLegColumn(field, hemY - 0.08, yRef - 0.1, 0.012, crotchY);
   const settleSecs = opts.settleSecs ?? (isCoat ? 1.10 : 0.95);
   const frames = Math.round(settleSecs * 60);
@@ -2380,6 +2409,7 @@ export function drapePatternOpenCoat(
         selfHit: t > 0.25 && s === substeps - 1,
       });
       keepOffLegs(cloth, legs, 0.014);
+      buttonUp(cloth.x, 1);
     }
     if (f < 6) {
       for (let i = 0; i < cloth.v.length; i++) cloth.v[i] *= 0.25;
@@ -2400,6 +2430,7 @@ export function drapePatternOpenCoat(
   if (opts.bare) {
     matchHalves(cloth.x, mesh);
     field.pushOut(cloth.x, finalClear);
+    buttonUp(cloth.x, 1);
   }
 
   // The body-distance field can put the two shoulder seams on opposite
@@ -2431,6 +2462,8 @@ export function drapePatternOpenCoat(
     }
     for (let i = 0; i < cloth.n; i++) cloth.x[3 * i + 1] += lifts[i];
   }
+  // The field rounds off what is beneath, so a waistcoat at the shoulder blades could still come through.
+  if (opts.under) clearInnerLayers(cloth.x, mesh.T, mergeSurfaces(opts.under.map((g) => contactSurface(g.positions, g.indices))), 0.005, true);
 
   let packed = packTwoPanelsV2(cloth.x, mesh.T, mesh.uv, mesh.side, {
     sleeveStart: isCoat ? sleeveStart : 0,
@@ -2472,6 +2505,7 @@ export function drapePatternOpenCoat(
     indices: packed.T,
     panelSide: packed.panelSide,
     uvScale: packed.scale,
+    ...(pairs.length ? { closure: pairs } : {}),
     beltBandY: null,
     stats: {
       verts: packed.P.length / 3,
@@ -3375,6 +3409,8 @@ export interface FullWardrobeRequest {
   bottomStyle: PatternBottomStyle | 'none';
   topStyle: PatternTunicStyle | 'none';
   cloakStyle: PatternCloakStyle | 'none';
+  /** Wear a buttoned waistcoat between the top and the outerwear. */
+  waistcoat?: boolean;
   armorStyle?: ArmorKitStyle;
   beltStyle: PatternBeltStyle;
   bootStyle: PatternBootStyle;
@@ -3631,6 +3667,7 @@ export function drapeFullWardrobe(
     req.bottomStyle === 'none' &&
     req.topStyle === 'none' &&
     req.cloakStyle === 'none' &&
+    !req.waistcoat &&
     armorStyle === 'none' &&
     req.bootStyle === 'none'
   ) {
@@ -3670,6 +3707,7 @@ export function drapeFullWardrobe(
     req.bootFlare.toFixed(2),
     req.runCoverage === false ? '0' : '1',
     req.bareCoat ? 'bare' : '',
+    req.waistcoat ? 'waistcoat' : '',
   ].join('|');
 
   const cached = wardrobeCache.get(key);
@@ -3686,6 +3724,7 @@ export function drapeFullWardrobe(
 
   let bottomResult: DrapedGarmentResult | null = null;
   let topResult: DrapedGarmentResult | null = null;
+  let waistcoatResult: DrapedGarmentResult | null = null;
   let outerResult: DrapedGarmentResult | null = null;
 
   // Layer 1: Bottom (trousers / breeches / jeans / shorts / skirt)
@@ -3746,6 +3785,7 @@ export function drapeFullWardrobe(
       req.topStyle === 'shirt' ||
       req.topStyle === 'longsleeve';
     const underLongOuter =
+      req.waistcoat ||
       req.cloakStyle === 'waistcoat' ||
       req.cloakStyle === 'coat' ||
       req.cloakStyle === 'tabard' ||
@@ -3781,6 +3821,7 @@ export function drapeFullWardrobe(
       edgeLength: clothEdge,
       belted,
       overSkirt,
+      underWaistcoat: req.waistcoat,
       field,
       runCoverage: req.runCoverage,
     });
@@ -3806,10 +3847,27 @@ export function drapeFullWardrobe(
       req.cloakStyle === 'apron';
     // Retain the same shoulder and sleeve clearance as drapePatternOpenCoat
     // uses for a supplied shirt, even when the shirt is part of this outfit.
-    const coat = req.cloakStyle === 'coat';
-    const vest = req.cloakStyle === 'waistcoat';
+    const vest = req.waistcoat || req.cloakStyle === 'waistcoat';
+    const coat = req.cloakStyle === 'coat' && !vest;
     field.addLayer(topResult.positions, coat ? 0.013 : vest ? 0.010 : hasLayeredOuter ? 0.008 : 0.006,
       coat ? 0.024 : vest ? 0.020 : 0.018);
+    field.smoothLayers(0.65);
+  }
+
+  // Layer 2b: Waistcoat worn under the outerwear. The shared length, flare and neck sliders shape the coat.
+  if (req.waistcoat) {
+    waistcoatResult = drapePatternOpenCoat(morph, bodyTris, {
+      style: 'waistcoat',
+      bare: true,
+      closed: true,
+      shirt: topResult?.positions,
+      fit: req.fit,
+      edgeLength: clothEdge,
+      field,
+      runCoverage: req.runCoverage,
+    });
+    garments.push(waistcoatResult);
+    field.addLayer(waistcoatResult.positions, req.cloakStyle === 'coat' ? 0.013 : 0.008, req.cloakStyle === 'coat' ? 0.024 : 0.018);
     field.smoothLayers(0.65);
   }
 
@@ -3957,7 +4015,8 @@ export function drapeFullWardrobe(
     outerResult = drapePatternOpenCoat(morph, bodyTris, {
       style: 'coat',
       bare: req.bareCoat,
-      shirt: topResult?.positions,
+      shirt: (waistcoatResult ?? topResult)?.positions,
+      under: waistcoatResult ? [topResult, waistcoatResult].filter((g) => g !== null) : undefined,
       fit: req.fit,
       fullness,
       hemLength,

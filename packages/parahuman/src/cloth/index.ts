@@ -11,4 +11,5 @@ export type {
   ClothSettleResult,
   SettledGarment,
 } from './types';
-export { splitTriangles, subdivide, subdividePoints, vertexNormals, weldedNormals } from './geometry';
+export { coverBody } from './tailoring';
+export { SurfaceGrid, weldSurface, splitTriangles, subdivide, subdividePoints, vertexNormals, weldedNormals } from './geometry';

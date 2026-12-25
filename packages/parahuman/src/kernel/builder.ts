@@ -18,7 +18,7 @@ import {
 } from 'three';
 import type { Anatomy, LandmarkAnchor } from '../anatomy';
 import { makeMaterials, makePalette, type HumanMaterials } from '../palette';
-import type { HumanParams, LandmarkId } from '../params';
+import { wearsWaistcoat, type HumanParams, type LandmarkId } from '../params';
 import { FINGERS, FINGER_SEGMENTS, SIDES, fingerBone, type BoneId, type FingerId, type Side } from '../rig/bones';
 import { IDENTITY_BIND_MATRIX, type BuiltSkeleton } from '../rig/skeleton';
 import type { HandCurlControl } from '../rig/hand-curl';
@@ -1344,6 +1344,7 @@ function buildDrapedGarmentMesh(
 
   const sk = new SkinnedMesh(geom, material);
   sk.name = garment.name;
+  if (garment.closure) sk.geometry.userData.closure = garment.closure;
   sk.userData.part = garment.kind;
   sk.userData.garmentStats = garment.stats;
   if (displaced) sk.userData.capturedResidual = true;
@@ -1441,10 +1442,10 @@ export function buildMpfbSurfaces(
       materials.skin.needsUpdate = true;
     }
   }
-  for (const m of [materials.skin, materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent]) {
+  for (const m of [materials.skin, materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent]) {
     m.vertexColors = false;
   }
-  for (const m of [materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent, materials.hair, materials.brow, materials.facialHair]) {
+  for (const m of [materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent, materials.hair, materials.brow, materials.facialHair]) {
     m.side = DoubleSide;
   }
   if (blockout) {
@@ -1453,6 +1454,7 @@ export function buildMpfbSurfaces(
     materials.iris.color.set('#6a645d');
     materials.pupil.color.set('#3f3c38');
     materials.top.color.set('#8c96a2');
+    materials.waistcoat.color.set('#8b8171');
     materials.cloak.color.set('#7a5b58');
     materials.armor.color.set('#969ea8');
     materials.armor.metalness = 0.25;
@@ -1461,7 +1463,7 @@ export function buildMpfbSurfaces(
     materials.accent.color.set('#967c56');
     for (const m of [
       materials.skin, materials.sclera, materials.iris, materials.pupil,
-      materials.top, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent,
+      materials.top, materials.waistcoat, materials.cloak, materials.armor, materials.bottom, materials.shoe, materials.accent,
     ]) {
       m.roughness = 0.86;
     }
@@ -1493,9 +1495,12 @@ export function buildMpfbSurfaces(
   enable8WeightSkinning(materials.shoe);
   enable8WeightSkinning(materials.accent);
   enable8WeightSkinning(materials.velvet);
-  enable8WeightSkinning(materials.button);
-  if (params['outfit.buttons'] === 'brass') Object.assign(materials.button, { metalness: 0.85, roughness: 0.34 });
-  if (params['outfit.buttons'] === 'covered') materials.button.roughness = 0.9;
+  enable8WeightSkinning(materials.waistcoat);
+  for (const [button, style] of [[materials.button, params['outfit.buttons']], [materials.waistcoatButton, params['outfit.waistcoatButtons']]] as const) {
+    enable8WeightSkinning(button);
+    if (style === 'brass') Object.assign(button, { metalness: 0.85, roughness: 0.34 });
+    if (style === 'covered') button.roughness = 0.9;
+  }
 
   const body = new Group();
   body.name = 'body';
@@ -1534,6 +1539,7 @@ export function buildMpfbSurfaces(
 
   const materialFor = (kind: DrapedGarmentResult['kind']): MeshStandardMaterial => {
     if (kind === 'armor') return materials.armor;
+    if (kind === 'waistcoat' && wearsWaistcoat(params)) return materials.waistcoat;
     if (kind === 'cloak' || kind === 'tabard' || kind === 'poncho' || kind === 'coat' || kind === 'waistcoat' || kind === 'apron') return materials.cloak;
     if (
       kind === 'trousers' ||
@@ -1709,7 +1715,9 @@ function resolveDrapedGarments(
   const bootStyle: PatternBootStyle =
     shoes === 'riding-boots' || shoes === 'boots' || shoes === 'sneakers' ? shoes : 'none';
 
-  if (topStyle === 'none' && bottomStyle === 'none' && cloakStyle === 'none' && armorStyle === 'none' && bootStyle === 'none') {
+  const waistcoat = wearsWaistcoat(params);
+
+  if (topStyle === 'none' && bottomStyle === 'none' && cloakStyle === 'none' && !waistcoat && armorStyle === 'none' && bootStyle === 'none') {
     return { garments: [] };
   }
   const mesh = morph.topology;
@@ -1717,6 +1725,7 @@ function resolveDrapedGarments(
     bottomStyle,
     topStyle,
     cloakStyle,
+    waistcoat,
     armorStyle,
     beltStyle,
     bootStyle,

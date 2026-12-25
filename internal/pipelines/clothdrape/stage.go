@@ -207,6 +207,7 @@ func exportCollider(ctx context.Context, w *nodeworker.Client, cfg Config, rec m
 	params["outfit.top"] = "none"
 	params["outfit.bottom"] = "none"
 	params["outfit.cloak"] = "none"
+	params["outfit.waistcoat"] = "none"
 	params["outfit.belt"] = "none"
 	params["outfit.armor"] = "none"
 	params["outfit.shoes"] = "barefoot"

@@ -29,6 +29,8 @@ export interface PieceStyle {
   pockets: 'none' | 'flaps';
   buttons: 'none' | 'horn' | 'brass' | 'covered';
   breast: 'single' | 'double';
+  /** The fronts are buttoned up, with one lapped over the other. */
+  closed?: boolean;
 }
 
 export interface PieceBody {
@@ -37,6 +39,8 @@ export interface PieceBody {
   inner?: ArrayLike<number>;
   /** The surface a front edge must stay in front of, as points with normals. */
   over?: ContactSurface;
+  /** Pieces already cut for the garment beneath, for this one to pass over. */
+  laid?: ContactSurface;
   /** Base of the neck, and heights of the waist and hips, in the pose the garment was cut for. */
   neck: [number, number, number];
   waistY: number;
@@ -107,19 +111,14 @@ class FlatCloth {
 
   private readonly c: PieceCloth & { positions: Float32Array };
 
-  constructor(source: PieceCloth) {
+  /** `shut`: the two fronts meet, and stay two edges even where they touch. */
+  constructor(source: PieceCloth, shut = false) {
     const c = this.c = { ...source, positions: Float32Array.from(source.positions) };
     const { positions: p, uv, index: t } = c;
     const n = p.length / 3, nt = t.length / 3;
     // Panels are sewn along their free edges only. Settling can squeeze other points together, which joins nothing.
     this.weld = Uint32Array.from({ length: n }, (_, i) => i);
     const free = boundaryVertices(n, Uint32Array.from(t));
-    const seen = new Map<string, number>();
-    for (let i = 0; i < n; i++) {
-      if (!free[i]) continue;
-      const key = `${Math.round(p[i * 3] * 2e4)},${Math.round(p[i * 3 + 1] * 2e4)},${Math.round(p[i * 3 + 2] * 2e4)}`;
-      this.weld[i] = seen.get(key) ?? seen.set(key, i).get(key)!;
-    }
     const parent = Int32Array.from({ length: n }, (_, i) => i);
     const root = (x: number): number => {
       while (parent[x] !== x) x = parent[x] = parent[parent[x]];
@@ -134,6 +133,16 @@ class FlatCloth {
       const x = [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]];
       real += Math.hypot(...x);
       flat += Math.abs((uv[j * 2] - uv[i * 2]) * (uv[k * 2 + 1] - uv[i * 2 + 1]) - (uv[j * 2 + 1] - uv[i * 2 + 1]) * (uv[k * 2] - uv[i * 2]));
+    }
+    // Front panels fill the left half of the layout.
+    const seen = new Map<string, number[]>(), front = (v: number): boolean => uv[v * 2] < 0.5;
+    for (let i = 0; i < n; i++) {
+      if (!free[i]) continue;
+      const key = `${Math.round(p[i * 3] * 2e4)},${Math.round(p[i * 3 + 1] * 2e4)},${Math.round(p[i * 3 + 2] * 2e4)}`;
+      const here = seen.get(key) ?? seen.set(key, []).get(key)!;
+      const to = here.find((v) => !shut || !front(v) || !front(i) || root(v) === root(i));
+      if (to === undefined) here.push(i);
+      else this.weld[i] = to;
     }
     this.metres = Math.sqrt(real / (flat || 1));
     this.nrm = new Float32Array(n * 3);
@@ -287,6 +296,8 @@ class Slab {
   readonly spots: Spot[] = [];
   readonly tri: number[] = [];
   readonly rim = new Set<number>();
+  /** The lap of a buttoned front, whose rim is the garment's front edge. */
+  front = false;
 
   add(p: V3, flat: V2, spot: Spot): number {
     this.p.push(p);
@@ -567,6 +578,28 @@ function clear(cloth: FlatCloth, edge: EdgePoint[], over: ContactSurface, grid: 
   }
 }
 
+/** Let the cloth out over pieces already lying on what is worn beneath, which it never met while it settled. */
+function passOver(cloth: FlatCloth, laid: ContactSurface, clearance: number): void {
+  const { positions: p } = cloth, grid = new PointGrid(laid.points), n = cloth.panel.length, REACH = 0.03;
+  for (let pass = 0; pass < 3; pass++) {
+    const moved = new Float32Array(n);
+    for (let v = 0; v < n; v++) {
+      const hit = grid.closest(p[v * 3], p[v * 3 + 1], p[v * 3 + 2], REACH, 6).find(({ id }) => {
+        let facing = 0;
+        for (let d = 0; d < 3; d++) facing += laid.normals[id * 3 + d] * cloth.nrm[v * 3 + d];
+        return facing > 0.3;
+      });
+      if (!hit) continue;
+      let gap = 0;
+      for (let d = 0; d < 3; d++) gap += (p[v * 3 + d] - laid.points[hit.id * 3 + d]) * laid.normals[hit.id * 3 + d];
+      const by = Math.max(0, clearance - gap) * (1 - ease(0.6 * REACH, REACH, hit.distance));
+      for (let d = 0; d < 3; d++) p[v * 3 + d] += laid.normals[hit.id * 3 + d] * by;
+      if (by > 0) moved[v] = 0.5;
+    }
+    cloth.soften(moved, pass < 2 ? 2 : 0);
+  }
+}
+
 /** Read where an edge now runs, after the cloth has moved. */
 function reseat(cloth: FlatCloth, edge: EdgePoint[]): void {
   for (const e of edge) e.p = cloth.spot(e.panel, e.at).p;
@@ -579,6 +612,9 @@ function even(line: V3[], rounds: number): V3[] {
 }
 
 const SKIRT = 0.0004;
+/** How high the lap of a buttoned front lies, and how far it reaches over. */
+const LAP = 0.0034;
+const lap = (style: PieceStyle): number => (style.breast === 'double' ? 0.058 : 0.017);
 
 /**
  * A strip of cloth laid from an edge onto the panel: `rows` run along the edge, and each row is a
@@ -700,7 +736,8 @@ function roll(cloth: FlatCloth, e: EdgePoint, inward: V2, size: number): { p: V3
  * none. `cloth` is the garment itself, pressed flat where the collar covers it.
  */
 export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody, coat: boolean): { pieces: PieceMesh[]; cloth: Float32Array } {
-  const cloth = new FlatCloth(input);
+  const cloth = new FlatCloth(input, style.closed);
+  if (body.laid) passOver(cloth, body.laid, 0.004);
   const fronts = readFronts(cloth, body);
   if (!fronts) return { pieces: [], cloth: cloth.positions };
   const k = body.heightM / 1.75;
@@ -728,11 +765,30 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
     return { f, top, turn, up, w, G, K, X, C, gorge, long, go };
   });
 
+  // Which side of the body a front is on, told from the other front: settled cloth can swing past the middle.
+  const middle = plan.map(({ f }) => f.run.reduce((sum, e) => sum + e.p[0], 0) / f.run.length);
+  const sideOf = (f: FrontSide): 1 | -1 => (middle[plan.findIndex((p) => p.f === f)] * 2 > middle[0] + middle[1] ? 1 : -1);
+
+  // Buttoned fronts run as far as the last button. Below that they part.
+  const shut = style.closed ? plan.map(({ f }) => f.turn + 0.8 * (f.end - f.turn)) : [];
+  const meet = (): void => {
+    // Stations closer than the softening below reaches, so that it leaves the edge itself alone.
+    const steps = 300, runs = plan.map(({ f }, i) => resample(f.run, f.turn - 0.05, shut[i] + 0.03, steps));
+    const lines = runs.map((run, i) => run.map((e, j) => {
+      const s = (e.s - plan[i].f.turn) / (shut[i] - plan[i].f.turn), over = 0.03 / (shut[i] - plan[i].f.turn);
+      const much = ease(-1.6 * over, -0.6 * over, s) * (1 - ease(1, 1 + over, s)), other = runs[1 - i][j].p;
+      const apart = [0, 1, 2].map((d) => e.p[d] - other[d]) as V3, l = Math.hypot(...apart) || 1;
+      return [0, 1, 2].map((d) => mix(e.p[d], (e.p[d] + other[d]) / 2 + (apart[d] / l) * 0.0012, much)) as V3;
+    }));
+    runs.forEach((run, i) => settleUnder(cloth, run, even(lines[i], 4), 0.05 * k, null));
+    for (const { f } of plan) reseat(cloth, f.run);
+  };
+
   if (cut) {
     // Lapels are stiffened too, so the coat rolls open along a clean line.
     const grid = body.over && new PointGrid(body.over.points);
     for (const { f, gorge } of plan) {
-      const from = f.seam + gorge * 0.4, to = f.end, run = resample(f.run, from, to, Math.round((to - from) / 0.009));
+      const from = f.seam + gorge * 0.4, to = style.closed ? f.turn : f.end, run = resample(f.run, from, to, Math.round((to - from) / 0.009));
       settleUnder(cloth, run, even(run.map((e) => e.p), 60), 0.035 * k, null);
       if (grid) clear(cloth, run, body.over!, grid, 0.05 * k);
       reseat(cloth, f.run);
@@ -754,6 +810,8 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
       seat = neckLine(seat.map((p, i) => beneath.out(p, beneath.short(p, 0.005) * (1 - ease(0.7, 1, Math.abs(way[i]))))), way, 0);
     }
     const tuck = settleUnder(cloth, stations.map(({ e }) => e), seat, fallWidth * 1.6, beneath);
+    // A shawl follows the whole front, and a line that smooth would cut across the chest.
+    if (grid && shawl) plan.forEach(({ f, gorge }, i) => clear(cloth, resample(f.run, f.seam + gorge * 0.4, last[i], Math.round((last[i] - f.seam) / 0.009)), body.over!, grid, fallWidth * 1.8));
     for (const run of [stations.map(({ e }) => e), ...plan.map(({ f }) => f.run)]) reseat(cloth, run);
     if (!shawl) for (const { f, up, w, turn, G, K, X, gorge } of plan) {
       const steps = 44, edge = resample(f.run, f.turn, f.seam + gorge, steps);
@@ -818,6 +876,28 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
     rows[0].lead.forEach((_, j) => even(rows.map((r) => r.lead[j].p), 8).forEach((p, i) => (rows[i].lead[j].p = p)));
     collarTo.push(layStrip(cloth, rows, null, { rounds: 24, capStart: !shawl, capEnd: !shawl }));
     tuck(0.005 * k, fallWidth);
+    if (body.laid) passOver(cloth, body.laid, 0.001);
+  }
+
+  if (style.closed) {
+    meet();
+    // One front laps over the other: the strip starts on its own front and lies on the one with the buttons.
+    const below = plan.find(({ f }) => sideOf(f) === body.buttonSide) ?? plan[0], above = below === plan[0] ? plan[1] : plan[0];
+    const start = 0.016, [length, wide] = [shut[plan.indexOf(below)] - below.f.turn + start, lap(style) * k], steps = Math.round(length / 0.009);
+    const own2 = resample(above.f.run, above.f.turn - start, above.f.turn - start + length, steps);
+    const rows = resample(below.f.run, below.f.turn - start, below.f.turn - start + length, steps).map((e, i): Row => {
+      const s = (i / steps) * length, from = own2[i], inner = cloth.spot(from.panel, [from.at[0] + above.f.into * 0.006, from.at[1]]);
+      // Its edge carries on down along the V, and rounds off at the last button.
+      const slope = Math.min(0.035, wide * 2) * (1 - ease(0, 0.09, s)), width = wide * Math.sqrt(Math.max(0.02, 1 - Math.max(0, 1 - (length - s) / (0.8 * wide)) ** 2));
+      const downs = across(6, width);
+      return {
+        panel: e.panel, s, at: downs.map((d): V2 => [e.at[0] + below.f.into * width * d, e.at[1] - slope * d]),
+        lead: [{ p: lifted(inner, 0.0004), flat: 0 }, { p: lifted(cloth.spot(from.panel, from.at), 0.0016), flat: 0 }], height: downs.map(() => LAP * k),
+      };
+    });
+    const strip = layStrip(cloth, rows, null, { rounds: 6, capStart: true, capEnd: true });
+    strip.front = true;
+    own.push(strip);
   }
 
   // Turned cuffs: a band folded back over each sleeve end.
@@ -890,17 +970,17 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
       buttons.push(button(cloth.spot(panel, at), rise, size, style.buttons === 'covered'));
     };
     for (const { f, turn } of plan) {
-      const straight = resample(f.run, f.turn, f.end, 60);
-      const side = Math.sign(f.run[f.run.length >> 1].p[0]) || 1;
-      const lowest = coat ? body.hipY - 0.02 * k : -Infinity, gap = (coat ? 0.088 : 0.055) * k;
-      const many = coat ? 4 : 5;
+      const last = style.closed ? shut[plan.findIndex((p) => p.f === f)] : f.end - 0.02, straight = resample(f.run, f.turn, f.end, 60);
+      const side = sideOf(f), lapped = Boolean(style.closed) && side === body.buttonSide;
+      const lowest = coat ? body.hipY - 0.02 * k : -Infinity, many = coat ? 4 : style.closed ? 6 : 5;
+      const first = (style.closed ? 0.03 : 0.012) * k, gap = style.closed ? (last - f.turn - first - 0.012 * k) / (many - 1) : (coat ? 0.088 : 0.055) * k;
       if (style.breast === 'single' && side !== body.buttonSide) continue;
-      const inset = (style.breast === 'double' ? (coat ? 0.085 : 0.05) : coat ? 0.022 : 0.014) * k;
+      const inset = (style.breast === 'double' ? (coat ? 0.085 : style.closed ? 0.046 : 0.05) : coat ? 0.022 : style.closed ? 0.007 : 0.014) * k;
       for (let i = 0; i < many; i++) {
-        const down = i * gap + 0.012 * k;
+        const down = i * gap + first;
         const e = straight.reduce((a, b) => (Math.abs(b.s - f.turn - down) < Math.abs(a.s - f.turn - down) ? b : a));
-        if (e.p[1] < lowest || down > f.end - f.turn - 0.02) break;
-        sew(f.front, [e.at[0] + f.into * inset, turn[1] - down], 0.0006);
+        if (e.p[1] < lowest || down > last - f.turn + 1e-6) break;
+        sew(f.front, [e.at[0] + f.into * inset, turn[1] - down], lapped ? LAP * k + 0.0008 : 0.0006);
       }
     }
     if (coat) {
@@ -1065,7 +1145,7 @@ function pack(part: PieceMesh['part'], slabs: Slab[]): PieceMesh {
       out.uv.set([(s.flat[j][0] - lo[0] + at[i][0]) / size, (s.flat[j][1] - lo[1] + at[i][1]) / size], (v + j) * 2);
       out.under.set(s.spots[j].under, (v + j) * 3);
       out.shares.set(s.spots[j].shares, (v + j) * 3);
-      if (s.rim.has(j)) out.rim[v + j] = 1;
+      if (s.rim.has(j)) out.rim[v + j] = s.front ? 2 : 1;
     });
     v += s.p.length;
   });

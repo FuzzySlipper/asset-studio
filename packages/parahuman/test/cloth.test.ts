@@ -1,10 +1,11 @@
 import { BoxGeometry, BufferAttribute, PlaneGeometry } from 'three';
 import { describe, expect, it } from 'vitest';
-import { compact, pieces, restTriangles, splitTriangles, subdivide, subdividePoints } from '../src/cloth/geometry';
+import { compact, pieces, restTriangles, SurfaceGrid, splitTriangles, subdivide, subdividePoints } from '../src/cloth/geometry';
 import { solveCloth, type ClothProblem } from '../src/cloth/solver';
 import {
   clearBootCuffs,
   contactSurface,
+  coverBody,
   coveredBy,
   easeShoulderGap,
   followCap,
@@ -158,6 +159,24 @@ describe('cloth meshes', () => {
   });
 });
 
+describe('coarse copies', () => {
+  it('lift a triangle that cuts through a limb until the limb is behind it', () => {
+    // A round bar along z, and one big triangle whose corners clear it while its middle does not.
+    const ring = 48, bar: number[] = [], tris: number[] = [];
+    for (let z = 0; z <= 20; z++) for (let i = 0; i < ring; i++) bar.push(0.04 * Math.cos((i / ring) * 2 * Math.PI), 0.04 * Math.sin((i / ring) * 2 * Math.PI), z * 0.01 - 0.1);
+    for (let z = 0; z < 20; z++) for (let i = 0; i < ring; i++) {
+      const a = z * ring + i, b = z * ring + ((i + 1) % ring);
+      tris.push(a, b, b + ring, a, b + ring, a + ring);
+    }
+    const body = new SurfaceGrid(Float32Array.from(bar), Uint32Array.from(tris)), cloth = Float32Array.from([-0.028, 0.032, -0.02, 0.028, 0.032, -0.02, 0, 0.042, 0.03]);
+    const middle = () => body.query((cloth[0] + cloth[3]) / 2, (cloth[1] + cloth[4]) / 2, (cloth[2] + cloth[5]) / 2)!.distance;
+    expect(middle()).toBeLessThan(-0.004);
+    coverBody(cloth, Uint32Array.from([0, 1, 2]), body);
+    expect(middle()).toBeGreaterThan(0);
+    expect(Math.max(cloth[1], cloth[4])).toBeLessThan(0.055);
+  });
+});
+
 describe('solver', () => {
   /** A strip of cloth hanging from its top edge. */
   function strip(spareAlong: number): ClothProblem {
@@ -177,7 +196,7 @@ describe('solver', () => {
       spare: spareAlong ? { edges, along: new Float32Array(faces).fill(1 + spareAlong), around: new Float32Array(faces).fill(1) } : null,
       flat: true, body: { points: new Float32Array(), tris: new Uint32Array() }, plates: null,
       material: { density: 0.2, stretch: 26, area: 52, bend: 1.6e-4, bodyFriction: 0.5, clothFriction: 0.5 },
-      steps: 40, ramp: 20, iterations: 4, damping: 6, strainDamping: 0, contactRadius: 0.003, queryRadius: 0.006, filterRings: 1,
+      steps: 40, ramp: 20, rate: 150, iterations: 4, damping: 6, strainDamping: 0, contactRadius: 0.003, queryRadius: 0.006, filterRings: 1,
     };
   }
   const lowest = (points: Float32Array) => points.reduce((m, v, i) => (i % 3 === 1 ? Math.min(m, v) : m), Infinity);
