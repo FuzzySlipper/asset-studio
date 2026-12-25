@@ -344,26 +344,33 @@ export function clearInnerLayers(outer: Points, tris: Triangles, inner: ContactS
 /** Move the lining inside a hem or cuff with its garment.
  *
  * Each point keeps its place relative to the cloth beside it, turned with that cloth, so the
- * lining stays behind a fold. Points far from any cloth close the opening and move with the rim. */
-export function followCap(cap: Points, tris: Triangles, before: Points, after: Points): void {
+ * lining stays behind a fold. Points far from any cloth close the opening and move with the rim.
+ * `blend` is how many cloth points each one follows: more is smoother, for a piece that lies on top. */
+export function followCap(cap: Points, tris: Triangles, before: Points, after: Points, blend = 1): void {
   const grid = new PointGrid(before, 0.03);
   const from = vertexNormals(before, tris), to = vertexNormals(after, tris);
   for (let i = 0; i < cap.length; i += 3) {
-    const [hit] = grid.closest(cap[i], cap[i + 1], cap[i + 2], 0.3);
+    const hits = grid.closest(cap[i], cap[i + 1], cap[i + 2], 0.3, blend), [hit] = hits;
     if (!hit) continue;
-    const v = hit.id * 3;
     if (hit.distance > 0.03) {
       const near = grid.closest(cap[i], cap[i + 1], cap[i + 2], hit.distance * 1.4, 64);
       for (let c = 0; c < 3; c++) cap[i + c] += near.reduce((s, { id }) => s + after[id * 3 + c] - before[id * 3 + c], 0) / near.length;
       continue;
     }
-    const d = [0, 1, 2].map((c) => cap[i + c] - before[v + c]);
-    const p = [from[v], from[v + 1], from[v + 2]], q = [to[v], to[v + 1], to[v + 2]];
-    // Shortest turn that takes one normal to the other, applied to the offset.
-    const cos = p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-    const axis = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
-    const along = (axis[0] * d[0] + axis[1] * d[1] + axis[2] * d[2]) / Math.max(0.05, 1 + cos);
-    const turn = [axis[1] * d[2] - axis[2] * d[1], axis[2] * d[0] - axis[0] * d[2], axis[0] * d[1] - axis[1] * d[0]];
-    for (let c = 0; c < 3; c++) cap[i + c] = after[v + c] + d[c] * cos + turn[c] + axis[c] * along;
+    const sum = [0, 0, 0];
+    let all = 0;
+    for (const { id, distance } of hits) {
+      const v = id * 3, w = 1 / (distance + 0.002);
+      const d = [0, 1, 2].map((c) => cap[i + c] - before[v + c]);
+      const p = [from[v], from[v + 1], from[v + 2]], q = [to[v], to[v + 1], to[v + 2]];
+      // Shortest turn that takes one normal to the other, applied to the offset.
+      const cos = p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+      const axis = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+      const along = (axis[0] * d[0] + axis[1] * d[1] + axis[2] * d[2]) / Math.max(0.05, 1 + cos);
+      const turn = [axis[1] * d[2] - axis[2] * d[1], axis[2] * d[0] - axis[0] * d[2], axis[0] * d[1] - axis[1] * d[0]];
+      for (let c = 0; c < 3; c++) sum[c] += w * (after[v + c] + d[c] * cos + turn[c] + axis[c] * along);
+      all += w;
+    }
+    for (let c = 0; c < 3; c++) cap[i + c] = sum[c] / all;
   }
 }

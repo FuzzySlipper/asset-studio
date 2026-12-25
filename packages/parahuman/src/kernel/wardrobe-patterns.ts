@@ -2057,6 +2057,45 @@ export function drapePatternPoncho(
 
 // ── Track 1 Garment: Open-Front Coat / Frock Coat / Waistcoat ────────────────
 
+/**
+ * Average the two halves of an open front garment. The body is the same on both sides, so what
+ * differs is chance crumpling. A soft collar hides that at the neck, a cut one follows it.
+ */
+function matchHalves(x: Float32Array, mesh: { n: number; T: ArrayLike<number>; uv: ArrayLike<number>; side: ArrayLike<number> }): void {
+  const { T, uv, side } = mesh, cell = 0.03;
+  const grid = new Map<string, number[]>();
+  for (let f = 0; f < T.length; f += 3) {
+    const v = [T[f], T[f + 1], T[f + 2]], s = v.map((i) => side[i]).find((q) => q) ?? 1;
+    const u = v.map((i) => uv[i * 2]), w = v.map((i) => uv[i * 2 + 1]);
+    for (let gy = Math.floor(Math.min(...w) / cell); gy <= Math.floor(Math.max(...w) / cell); gy++) {
+      for (let gx = Math.floor(Math.min(...u) / cell); gx <= Math.floor(Math.max(...u) / cell); gx++) {
+        const key = `${s}:${gx}:${gy}`;
+        (grid.get(key) ?? grid.set(key, []).get(key)!).push(f);
+      }
+    }
+  }
+  const from = x.slice();
+  for (let i = 0; i < mesh.n; i++) {
+    const u = -uv[i * 2], w = uv[i * 2 + 1];
+    let near = Infinity, at: [number, number, number] | null = null;
+    for (const f of grid.get(`${side[i] || 1}:${Math.floor(u / cell)}:${Math.floor(w / cell)}`) ?? []) {
+      const [a, b, c] = [T[f], T[f + 1], T[f + 2]];
+      const x1 = uv[b * 2] - uv[a * 2], y1 = uv[b * 2 + 1] - uv[a * 2 + 1], x2 = uv[c * 2] - uv[a * 2], y2 = uv[c * 2 + 1] - uv[a * 2 + 1];
+      const det = x1 * y2 - y1 * x2;
+      if (Math.abs(det) < 1e-12) continue;
+      const dx = u - uv[a * 2], dy = w - uv[a * 2 + 1];
+      const p = (dx * y2 - dy * x2) / det, q = (x1 * dy - y1 * dx) / det, out = Math.max(0, -Math.min(p, q, 1 - p - q));
+      if (out >= near) continue;
+      near = out;
+      at = [0, 1, 2].map((d) => (1 - p - q) * from[a * 3 + d] + p * from[b * 3 + d] + q * from[c * 3 + d]) as [number, number, number];
+    }
+    if (!at || near > 0.6) continue;
+    x[i * 3] = 0.5 * (from[i * 3] - at[0]);
+    x[i * 3 + 1] = 0.5 * (from[i * 3 + 1] + at[1]);
+    x[i * 3 + 2] = 0.5 * (from[i * 3 + 2] + at[2]);
+  }
+}
+
 export interface OpenCoatPatternOptions {
   /** 'coat' = sleeved frock coat / duster / open jacket with folded collar & lapels; 'waistcoat' = sleeveless open vest. */
   style: 'coat' | 'waistcoat';
@@ -2072,6 +2111,8 @@ export interface OpenCoatPatternOptions {
   underLayer?: { positions: Float32Array; thickness?: number };
   /** Shirt already stacked into the shared field by drapeFullWardrobe. */
   shirt?: Float32Array;
+  /** Leave out the soft collar and lapels, for a coat that gets them cut as separate pieces. */
+  bare?: boolean;
   runCoverage?: boolean;
 }
 
@@ -2149,7 +2190,8 @@ export function drapePatternOpenCoat(
   const hipHalf = Math.max(((hipG * (1.28 - 0.06 * fit)) / 4) * easeBonus, waistHalf * 1.04) * Math.max(0.85, 1 + 0.35 * hemFlare);
   const hemHalf = Math.max(hipHalf * (isCoat ? 1.12 : 1.02), chestHalf * 1.02) * Math.max(0.78, 1 + hemFlare);
 
-  const neckOpenX = Math.max(0.058 * H, L.neckHalf + 0.028 * H);
+  // A cut collar stands against the neck, so its coat is cut closer there than one with a soft flap.
+  const neckOpenX = opts.bare && isCoat ? Math.max(0.05 * H, L.neckHalf + 0.017 * H) : Math.max(0.058 * H, L.neckHalf + 0.028 * H);
   const shHalfX = Math.max(Math.abs(lm.shoulderL[0]), Math.abs(lm.shoulderR[0]), L.trunkHalfArmpit * 1.06);
   const sleeveStart = isCoat
     ? Math.max(shHalfX * 1.02, chestHalf * 1.02)
@@ -2355,6 +2397,10 @@ export function drapePatternOpenCoat(
   const crossings = smoothCrumples(field, cloth.x, mesh.T, finalClear);
   fairClothSurface(field, cloth.x, mesh.T, cloth.pin, 2, 0.30, finalClear - 0.001);
   field.pushOut(cloth.x, finalClear);
+  if (opts.bare) {
+    matchHalves(cloth.x, mesh);
+    field.pushOut(cloth.x, finalClear);
+  }
 
   // The body-distance field can put the two shoulder seams on opposite
   // sides of its crest. Measure the actual shirt, keeping the collar and
@@ -2391,7 +2437,7 @@ export function drapePatternOpenCoat(
     sleeveMinY: armholeY - 0.015,
     sleeveSide: sleeveInfo?.side,
   });
-  if (isCoat) {
+  if (isCoat && !opts.bare) {
     packed = appendFoldedCollarAndLapels(packed, field, [0, neckBaseY, L.trunkMidChest[1]], H, {
       neckMinY: shoulderInnerY - 0.045 * H,
       neckMaxY: neckBaseY + 0.045 * H,
@@ -3345,6 +3391,8 @@ export interface FullWardrobeRequest {
   bootFlare: number;
   quality?: HumanQuality;
   runCoverage?: boolean;
+  /** Cut the coat without its soft collar and lapels. */
+  bareCoat?: boolean;
 }
 
 export interface FullWardrobeBundle {
@@ -3621,6 +3669,7 @@ export function drapeFullWardrobe(
     req.bootCuffHeight.toFixed(2),
     req.bootFlare.toFixed(2),
     req.runCoverage === false ? '0' : '1',
+    req.bareCoat ? 'bare' : '',
   ].join('|');
 
   const cached = wardrobeCache.get(key);
@@ -3782,6 +3831,7 @@ export function drapeFullWardrobe(
   } else if (req.cloakStyle === 'waistcoat') {
     outerResult = drapePatternOpenCoat(morph, bodyTris, {
       style: 'waistcoat',
+      bare: req.bareCoat,
       shirt: topResult?.positions,
       fit: req.fit,
       fullness,
@@ -3906,6 +3956,7 @@ export function drapeFullWardrobe(
   } else if (req.cloakStyle === 'coat') {
     outerResult = drapePatternOpenCoat(morph, bodyTris, {
       style: 'coat',
+      bare: req.bareCoat,
       shirt: topResult?.positions,
       fit: req.fit,
       fullness,

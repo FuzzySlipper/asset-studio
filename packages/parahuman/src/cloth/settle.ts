@@ -15,6 +15,7 @@ import {
   type Points,
   type Triangles,
 } from './geometry';
+import { isTailoredPiece } from './pieces';
 import { cutSpare, findOpenings, nudge, sleeveWeights, type Spare } from './loose';
 import { SOLVER, solveCloth, type ClothFold, type ClothMaterialSpec, type ClothSpring, type ClothTack, type SolveContext } from './solver';
 import {
@@ -109,7 +110,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   if (!preset) throw new Error(`Unknown fabric "${fabric}". Use ${Object.keys(CLOTH_FABRICS).join(', ')}.`);
   const looseness = loose ? clamp(options.looseness ?? 1, 0, 2) : 0;
   const layerOf = (p: ClothPart) => p.clothConstraints?.layerOrder ?? garmentLayerOrder(p.garmentName);
-  const worn = scene.parts.filter((p) => CLOTH_GARMENTS.has(p.garmentName) && p.triCount > 0).sort((a, b) => layerOf(a) - layerOf(b));
+  const worn = scene.parts.filter((p) => CLOTH_GARMENTS.has(p.garmentName) && !isTailoredPiece(p.name) && p.triCount > 0).sort((a, b) => layerOf(a) - layerOf(b));
   if (!worn.length) throw new Error('There is no soft garment to settle.');
 
   const skin = scene.parts.find((p) => p.name === 'body.skin');
@@ -221,6 +222,10 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
       if (boots && !SKIRT.test(part.name)) hold((h) => h <= yRange(boots)[1] - 0.015);
     } else if (garment === 'top' || garment === 'coat' || garment === 'waistcoat') {
       hold((h) => h >= yMax - (loose && garment === 'top' ? 0.012 : 0.02));
+      if (spec?.holdNeck) {
+        const edge = boundaryVertices(count, solid);
+        hold((h, v) => Boolean(edge[v]) && h >= yMax - 0.055 * height && Math.abs(points[v * 3]) < 0.078 * height);
+      }
       const inset = loose ? 0.006 : -0.004;
       if (belt && garment === 'top') hold((h, v) => h >= belt[0] + inset && h <= belt[1] - inset && sleeves[v] < 0.5);
     } else if (garment === 'poncho' || (loose && garment === 'tabard')) {
@@ -423,6 +428,13 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
     followCap(points, g.tris, g.before, settled.get(g)!);
     result[cap.name] = { positions: points, subdivisions: 0 };
     caps++;
+  }
+  for (const piece of scene.parts) {
+    const g = isTailoredPiece(piece.name) && garments.find((x) => piece.name.startsWith(`${x.part.name}.`));
+    if (!g || !piece.vertCount) continue;
+    const points = slice(scene.positions, piece.vertStart, piece.vertCount);
+    followCap(points, g.tris, g.before, settled.get(g)!, 4);
+    result[piece.name] = { positions: points, subdivisions: 0 };
   }
 
   const sum = (k: 'weldedSeams' | 'blockedFoldWelds') => garments.reduce((n, g) => n + g.report[k], 0);

@@ -4,6 +4,7 @@ import {
   type LivePaintSizes, type LivePaintStatus, type PaintImage, type PaintSettings,
 } from '@asset-studio/parahuman/paint';
 import type { Mesh, Texture } from 'three';
+import { patternSection } from './parahuman-paint-patterns.js';
 import { hasActiveFaceLayers, type FaceLayerSelection } from './parahuman-faces.js';
 
 export interface FigurePaintHost {
@@ -68,6 +69,7 @@ export class PaintPanel {
   private note: HTMLElement | null = null;
   private status: LivePaintStatus | null = null;
   private readonly folded = new Set<string>(['Skin', 'Face', 'Cloth']);
+  private readonly unfolded = new Set<string>(['patterns']);
 
   constructor(private readonly painter: LivePainter) {}
 
@@ -142,7 +144,7 @@ export class PaintPanel {
     action('New strokes', 'Same style and settings, different strokes', () => set({ ...this.painter.value!, seed: this.painter.value!.seed + 1 }, false));
     const reset = action('Reset dials', 'Every dial back to its usual value', () => set({ ...this.painter.value!, dials: {} }));
     reset.disabled = !Object.keys(settings.dials).length;
-    host.append(styles, hint, actions);
+    host.append(styles, hint, actions, patternSection(human, () => this.painter.value!, this.unfolded, set));
 
     // Beard shadow, age and cropped hair start from the figure until they are set.
     const values = resolveDials(settings, {

@@ -34,6 +34,8 @@ export interface Palette {
   bottom: Color;
   shoe: Color;
   accent: Color;
+  velvet: Color;
+  button: Color;
   white: Color;
 }
 
@@ -74,6 +76,8 @@ export function makePalette(params: HumanParams): Palette {
     bottom: new Color(params['outfit.bottomColor']),
     shoe: new Color(params['outfit.shoeColor']),
     accent: new Color(params['outfit.accentColor']),
+    velvet: mix(new Color(params['outfit.cloakColor']), BLACK, 0.62),
+    button: new Color({ none: '#2f2118', horn: '#2f2118', brass: '#b48a3c', covered: params['outfit.cloakColor'] }[params['outfit.buttons'] ?? 'none']),
     white: WHITE.clone(),
   };
 }
@@ -174,6 +178,8 @@ export interface HumanMaterials {
   shoe: MeshStandardMaterial;
   sole: MeshStandardMaterial;
   accent: MeshStandardMaterial;
+  velvet: MeshStandardMaterial;
+  button: MeshStandardMaterial;
   facialHair: MeshStandardMaterial;
   dispose: () => void;
 }
@@ -249,12 +255,15 @@ export function makeMaterials(
   if (textures) shoe.map = textures.shoe;
   const sole = standard(palette.accent, 0.86);
   const accent = standard(palette.accent, 0.82);
+  const velvet = standard(palette.velvet, 0.98);
+  velvet.side = DoubleSide;
+  const button = standard(palette.button, 0.42);
   const facialHair = standard(palette.brows, 0.62);
   if (textures) facialHair.map = textures.hair;
 
-  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair];
+  const all = [skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, facialHair];
   return {
-    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, facialHair,
+    skin, hair, lips, lipsDark, skinShadow, nails, sclera, iris, pupil, ivory, brow, top, cloak, armor, bottom, shoe, sole, accent, velvet, button, facialHair,
     dispose: () => {
       all.forEach((material) => material.dispose());
       textures?.skin.dispose();

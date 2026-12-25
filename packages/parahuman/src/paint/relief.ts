@@ -27,6 +27,12 @@ export interface Relief {
   /** Free edges and sewn panel joins as pairs of welded vertices, each with the third corner of its triangle. */
   hems: Uint32Array;
   seams: Uint32Array;
+  /** The surface vertices behind the three corners in `hems` and `seams`, for their texture coordinates. */
+  hemCorners: Uint32Array;
+  seamCorners: Uint32Array;
+  /** The triangle each of those edges belongs to. */
+  hemFaces: Uint32Array;
+  seamFaces: Uint32Array;
   meanEdge: number;
 }
 
@@ -84,7 +90,7 @@ export function readRelief(s: PaintSurface): Relief {
   const tri = s.index;
   const nrm = new Float32Array(count * 3);
   // One entry per welded edge: how many triangles use it, and whether they disagree on its UVs.
-  const edges = new Map<number, { a: number; b: number; third: number; uses: number; ua: number; ub: number; split: boolean }>();
+  const edges = new Map<number, { a: number; b: number; third: number; uses: number; ua: number; ub: number; uc: number; face: number; split: boolean }>();
   for (let t = 0; t < tri.length; t += 3) {
     const v = [weld[tri[t]], weld[tri[t + 1]], weld[tri[t + 2]]];
     if (v[0] === v[1] || v[1] === v[2] || v[0] === v[2]) continue;
@@ -103,7 +109,7 @@ export function readRelief(s: PaintSurface): Relief {
       const key = Math.min(i, j) * count + Math.max(i, j);
       const ua = tri[t + lo], ub = tri[t + hi];
       const seen = edges.get(key);
-      if (!seen) edges.set(key, { a: v[lo], b: v[hi], third: v[(e + 2) % 3], uses: 1, ua, ub, split: false });
+      if (!seen) edges.set(key, { a: v[lo], b: v[hi], third: v[(e + 2) % 3], uses: 1, ua, ub, uc: tri[t + ((e + 2) % 3)], face: t / 3, split: false });
       else {
         seen.uses++;
         const far = (p: number, q: number): boolean =>
@@ -130,12 +136,19 @@ export function readRelief(s: PaintSurface): Relief {
   for (let i = 0; i < count; i++) start[i + 1] += start[i];
   const next = new Int32Array(start[count]);
   const fill = start.slice();
-  const hems: number[] = [], seams: number[] = [];
+  const hems: number[] = [], seams: number[] = [], hemCorners: number[] = [], seamCorners: number[] = [], hemFaces: number[] = [], seamFaces: number[] = [];
   for (const e of edges.values()) {
     next[fill[e.a]++] = e.b;
     next[fill[e.b]++] = e.a;
-    if (e.uses === 1) hems.push(e.a, e.b, e.third);
-    else if (e.split) seams.push(e.a, e.b, e.third);
+    if (e.uses === 1) {
+      hems.push(e.a, e.b, e.third);
+      hemCorners.push(e.ua, e.ub, e.uc);
+      hemFaces.push(e.face);
+    } else if (e.split) {
+      seams.push(e.a, e.b, e.third);
+      seamCorners.push(e.ua, e.ub, e.uc);
+      seamFaces.push(e.face);
+    }
   }
 
   // Curvature tensor: how the surface falls away along each edge, summed as t*t^T.
@@ -230,6 +243,10 @@ export function readRelief(s: PaintSurface): Relief {
     sky: new Float32Array(count).fill(1),
     hems: Uint32Array.from(hems),
     seams: Uint32Array.from(seams),
+    hemCorners: Uint32Array.from(hemCorners),
+    seamCorners: Uint32Array.from(seamCorners),
+    hemFaces: Uint32Array.from(hemFaces),
+    seamFaces: Uint32Array.from(seamFaces),
   };
 }
 

@@ -3,6 +3,7 @@ import type { Mesh, MeshStandardMaterial } from 'three';
 import type { HumanModel } from '../human';
 import { measureFaceAnchors } from '../kernel/expressions';
 import { hexToSrgb } from './color';
+import { classifyMeshGarment } from '../vdtm-export';
 import type { PaintFrame, PaintImage, PaintKind, PaintScene, PaintSurface, Vec3 } from './types';
 
 export interface FigureOptions {
@@ -35,7 +36,7 @@ export function hashOf(data: ArrayBufferView, seed = 0): number {
 function kindOf(name: string, material: MeshStandardMaterial): PaintKind | null {
   if (name === 'body.skin') return 'skin';
   if (name.startsWith('armor.')) return material.metalness > 0.3 ? 'metal' : 'leather';
-  if (!name.startsWith('garment.')) return null;
+  if (!name.startsWith('garment.') || name.endsWith('.buttons')) return null;
   return /boot|shoe|belt|sandal|strap/.test(name) ? 'leather' : 'cloth';
 }
 
@@ -48,6 +49,17 @@ export function paintableMeshes(human: HumanModel): { mesh: Mesh; kind: PaintKin
     if (kind && mesh.visible && g.getAttribute('uv') && g.getIndex()) out.push({ mesh, kind });
   }
   return out;
+}
+
+/** What the figure wears that can take a print or a trim, with the colour of its cloth. */
+export function paintedGarments(human: HumanModel): { slot: string; label: string; color: string }[] {
+  const out = new Map<string, { slot: string; label: string; color: string }>();
+  for (const { mesh, kind } of paintableMeshes(human)) {
+    const slot = classifyMeshGarment(mesh.name), name = mesh.name.split('.')[1];
+    if (kind !== 'cloth' || out.has(slot) || mesh.geometry.userData.rim) continue;
+    out.set(slot, { slot, label: name[0].toUpperCase() + name.slice(1), color: `#${ownMaterial(mesh).color.getHexString()}` });
+  }
+  return [...out.values()];
 }
 
 export function paintFrame(human: HumanModel): PaintFrame {
@@ -97,6 +109,8 @@ export function figureScene(human: HumanModel, options: FigureOptions = {}): Pai
     return {
       id: mesh.name,
       kind,
+      ...(kind === 'skin' ? {} : { slot: classifyMeshGarment(mesh.name) }),
+      ...(g.userData.rim ? { rim: g.userData.rim as Uint8Array, faced: mesh.name.endsWith('.facing') } : {}),
       positions: Float32Array.from(g.getAttribute('position').array),
       uv: Float32Array.from(g.getAttribute('uv').array),
       index: Uint32Array.from(g.getIndex()!.array),

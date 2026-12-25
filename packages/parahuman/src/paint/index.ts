@@ -5,6 +5,7 @@
  * It needs only surfaces with texture coordinates and a few landmarks, so it works on any body.
  */
 import { readLight, readRelief, type Relief } from './relief';
+import type { Sheet } from './stencil';
 import { SurfaceRules, type Painter } from './strokes';
 import { paintStyle, resolveDials, type PaintSettings } from './style';
 import { fillGround, finishTexture, mapTexels, openCanvas, stampStrokes, type TexelMap } from './texels';
@@ -15,7 +16,9 @@ export {
   defaultPaint, PAINT_DIALS, PAINT_STYLES, paintStyle, readPaintSettings, resolveDials,
   type PaintDial, type PaintDialId, type PaintSettings, type PaintStyle,
 } from './style';
-export { figureScene, ownMaterial, paintableMeshes, type FigureOptions } from './figure';
+export { PRINTS, TRIMS, type PrintDef, type TrimDef } from './motifs';
+export { usualInks, type GarmentPaint, type Print, type Trim, type TrimEdge } from './stencil';
+export { figureScene, ownMaterial, paintableMeshes, paintedGarments, type FigureOptions } from './figure';
 export { PaintCoat } from './coat';
 export { LivePainter, type LivePaintHost, type LivePaintSizes, type LivePaintStatus } from './live';
 export { readPaint } from '../texels/bake';
@@ -28,6 +31,8 @@ export interface FigureRelief {
   ms: number;
   /** Texture layouts already worked out, by surface. Large ones are dropped after use to save memory. */
   maps: Map<string, TexelMap>;
+  /** Garments laid out flat, by surface. */
+  sheets: Map<string, Sheet>;
 }
 
 /** The biggest texture whose layout is kept between paintings. */
@@ -46,6 +51,21 @@ export interface PaintOptions extends PaintPace {
   wearSize?: number;
   /** Paint only some surfaces, for example when a dial touches nothing else. */
   only?: (s: PaintSurface) => boolean;
+}
+
+/** A patterned garment gets a texture twice as large when its texels would be coarser than this, in metres. */
+const FINE = 0.0013;
+
+/** Metres of cloth per unit of texture. */
+function spread({ positions: p, uv, index: t }: PaintSurface): number {
+  let real = 0, flat = 0;
+  for (let i = 0; i < t.length; i += 3) {
+    const [a, b, c] = [t[i], t[i + 1], t[i + 2]];
+    const e = [0, 1, 2].map((d) => p[b * 3 + d] - p[a * 3 + d]), f = [0, 1, 2].map((d) => p[c * 3 + d] - p[a * 3 + d]);
+    real += Math.hypot(e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]);
+    flat += Math.abs((uv[b * 2] - uv[a * 2]) * (uv[c * 2 + 1] - uv[a * 2 + 1]) - (uv[b * 2 + 1] - uv[a * 2 + 1]) * (uv[c * 2] - uv[a * 2]));
+  }
+  return Math.sqrt(real / (flat || 1));
 }
 
 const SIZE: Record<PaintKind, number> = { skin: 1, cloth: 1, leather: 0.5, metal: 0.5 };
@@ -82,7 +102,7 @@ export async function readFigure(scene: PaintScene, pace: PaintPace = {}): Promi
   for (const _ of readLight(scene.surfaces, reliefs, 0.6)) {
     if (!(await rest(0.02 + 0.001 * n++, 'Reading the light'))) return null;
   }
-  return { scene, reliefs, ms: Math.round(performance.now() - start), maps: new Map() };
+  return { scene, reliefs, ms: Math.round(performance.now() - start), maps: new Map(), sheets: new Map() };
 }
 
 export async function paintFigure(figure: FigureRelief, settings: PaintSettings, options: PaintOptions = {}): Promise<PaintedFigure | null> {
@@ -98,7 +118,10 @@ export async function paintFigure(figure: FigureRelief, settings: PaintSettings,
   let strokes = 0, texels = 0, before = 0;
   for (const [i, { s, r }] of jobs.entries()) {
     const base = s.kind === 'skin' ? options.skinSize ?? 2048 : options.wearSize ?? 1024;
-    const size = Math.max(64, Math.round(base * SIZE[s.kind]));
+    const saved = s.slot ? settings.garments?.[s.slot] : undefined;
+    const worn = saved && s.faced ? { trims: saved.trims } : saved;
+    let size = Math.max(64, Math.round(base * SIZE[s.kind]));
+    if (worn && spread(s) / size > FINE) size *= 2;
     const at = (f: number): number => 0.1 + (0.9 * (before + weights[i] * f)) / whole;
     let map = figure.maps.get(s.id);
     if (map?.size !== size) {
@@ -106,17 +129,20 @@ export async function paintFigure(figure: FigureRelief, settings: PaintSettings,
       if (size <= KEEP_MAP) figure.maps.set(s.id, map);
     }
     if (!(await rest(at(0.03), 'Stretching the canvas'))) return null;
-    const rules = new SurfaceRules(s, r, map, painter);
+    const rules = new SurfaceRules(s, r, map, painter, worn, figure.sheets);
     for (const layer of [0, 1, 2] as const) {
       for (const _ of rules.layer(layer)) if (!(await rest(at(0.05 + 0.12 * layer), 'Placing strokes'))) return null;
     }
+    for (const _ of rules.inlay()) if (!(await rest(at(0.39), 'Placing strokes'))) return null;
     rules.lines();
+    const mask = rules.mask();
     const order = rules.strokes.order();
     const canvas = openCanvas(map);
     for (let to = order.length; to > 0; to -= 400) {
-      stampStrokes(map, canvas, rules.strokes, order, Math.max(0, to - 400), to, style.dry);
+      stampStrokes(map, canvas, rules.strokes, order, Math.max(0, to - 400), to, style.dry, mask);
       if (!(await rest(at(0.4 + 0.6 * (1 - to / order.length)), 'Painting'))) return null;
     }
+    rules.finish(canvas);
     fillGround(map, canvas, s.index, rules.ground());
     strokes += order.length;
     texels += map.count;

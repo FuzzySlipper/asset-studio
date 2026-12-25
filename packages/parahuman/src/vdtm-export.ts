@@ -14,6 +14,8 @@ import {
   Vector3,
 } from 'three';
 import { exportGLB } from './export';
+import { isTailoredPiece } from './cloth/pieces';
+import { holdsNeck } from './cloth/tailor';
 import { getSkinnedVertex8 } from './kernel/builder';
 import {
   extractClothConstraints,
@@ -408,15 +410,16 @@ export function classifyMeshGarment(name: string): VdtmGarmentName {
   if (name === 'body.hand.R') return 'skin_hand_r';
   if (/^eye|^face\.eye|^iris|^sclera|^pupil|^mouth\.interior/i.test(name)) return 'eyes';
   if (name === 'wig' || /^(hair|brow|facial|bang|ponytail)/i.test(name)) return 'hair';
-  if (/^garment\.(tunic|robe|shirt|longsleeve|tee|tank|jerkin|captured)$/.test(name) || /^outfit\.(top|sleeve)/.test(name)) return 'top';
+  if (/^garment\.(tunic|robe|shirt|longsleeve|tee|tank|jerkin|captured)(\.(pieces|buttons))?$/.test(name) || /^outfit\.(top|sleeve)/.test(name)) return 'top';
   if (/^garment\.(trousers|breeches|jeans|shorts|skirt|kilt|loincloth)$/.test(name) || /^outfit\.(pant|pelvis)/.test(name)) return 'bottom';
   if (name === 'garment.belt' || name === 'outfit.belt') return 'belt';
   if (name === 'garment.boots' || name === 'garment.sneakers' || /^outfit\.(shoe|sole|laces)/.test(name)) return 'boots';
   if (name === 'garment.cloak') return 'cloak';
   if (name === 'garment.tabard') return 'tabard';
   if (name === 'garment.poncho') return 'poncho';
-  if (name === 'garment.coat') return 'coat';
-  if (name === 'garment.waistcoat') return 'waistcoat';
+  // Lapels, cuffs and buttons belong to the coat they hang on.
+  if (/^garment\.coat(\.|$)/.test(name)) return 'coat';
+  if (/^garment\.waistcoat(\.|$)/.test(name)) return 'waistcoat';
   if (name === 'garment.apron') return 'apron';
   if (/^armor\./.test(name)) return 'armor';
   return 'skin_body';
@@ -1766,10 +1769,10 @@ export async function exportVdtmProfile(
   let garmentCapTris = 0;
   if (doCloseOpenings) {
     for (const m of extracted) {
+      // A collar is open all round by design.
       if (
-        m.garmentName === 'top' ||
-        m.garmentName === 'bottom' ||
-        m.garmentName === 'boots'
+        !isTailoredPiece(m.name) &&
+        (m.garmentName === 'top' || m.garmentName === 'bottom' || m.garmentName === 'boots')
       ) {
         const cap = buildOpeningCaps(m);
         if (cap.indices.length > 0) {
@@ -2087,7 +2090,7 @@ export async function exportVdtmProfile(
     'apron',
   ]);
   for (const range of partRanges) {
-    if (!SOFT_CLOTH_PARTS.has(range.garmentName) || range.vertCount <= 0 || range.triCount <= 0) continue;
+    if (!SOFT_CLOTH_PARTS.has(range.garmentName) || isTailoredPiece(range.name) || range.vertCount <= 0 || range.triCount <= 0) continue;
     const vs = range.vertStart;
     const vc = range.vertCount;
     const ts = range.triStart * 3;
@@ -2105,6 +2108,7 @@ export async function exportVdtmProfile(
         ? `${range.name}:skirt`
         : range.name || range.garmentName;
     range.clothConstraints = extractClothConstraints(pPos, pTri, label);
+    if (holdsNeck(range.garmentName, human.params)) range.clothConstraints.holdNeck = true;
   }
 
   // Pass 6: assemble single-sided Three.js SkinnedMesh on the 14-bone VDTM runtime skeleton and export GLB

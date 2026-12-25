@@ -2,7 +2,10 @@ import { BufferAttribute, BufferGeometry, Matrix4, Mesh, Vector3, type SkinnedMe
 import { subdivide, subdividePoints } from './cloth/geometry';
 import type { ClothPart, ClothScene, ClothSettleOptions, ClothSettleReport, ClothSettleResult } from './cloth/types';
 import type { HumanModel } from './human';
+import type { HumanParams, ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
+import { isTailoredPiece } from './cloth/pieces';
+import { holdsNeck, mixSkin, recutPieces } from './cloth/tailor';
 import { classifyMeshGarment } from './vdtm-export';
 
 /** Drapes saved before the browser solver carry only the first group of fields. */
@@ -34,8 +37,13 @@ export function decodePoints(data: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
+const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets']);
+
 export function nedoSource(human: HumanModel): string {
-  const shape = Object.entries(human.params).filter(([id]) => !id.startsWith('style.') && !id.endsWith('Color'));
+  const shape = Object.entries(human.params).filter(([id, value]) => !id.startsWith('style.') && !id.endsWith('Color')
+    // Pieces are cut after the settle. Only a coat cut for a separate collar hangs differently.
+    && !PIECES.has(id) && !(id === 'outfit.lapels' && value === 'soft'))
+    .map(([id, value]) => (id === 'outfit.lapels' ? [id, 'cut'] : [id, value]) as [string, HumanParams[ParamId]]);
   return JSON.stringify([human.quality, human.clothQuality, shape.sort(([a], [b]) => a.localeCompare(b))]);
 }
 
@@ -59,22 +67,7 @@ export function refineGarment(source: BufferGeometry, times: number): BufferGeom
       array.set(mixed);
       next.setAttribute(name, new BufferAttribute(array, attr.itemSize, attr.normalized));
     }
-    // Bone numbers cannot be averaged. Add up both ends and keep the strongest bones.
-    const sets = SKIN.filter(([ids]) => geo.attributes[ids]);
-    for (let m = 0; sets.length && m < parents.length; m += 2) {
-      const sum = new Map<number, number>();
-      for (const v of [parents[m], parents[m + 1]]) for (const [ids, weights] of sets) for (let j = 0; j < 4; j++) {
-        const w = geo.attributes[weights].getComponent(v, j), bone = geo.attributes[ids].getComponent(v, j);
-        if (w) sum.set(bone, (sum.get(bone) ?? 0) + w);
-      }
-      const top = [...sum].sort((x, y) => y[1] - x[1]).slice(0, sets.length * 4);
-      const total = top.reduce((s, [, w]) => s + w, 0) || 1;
-      for (let k = 0; k < sets.length * 4; k++) {
-        const [bone, w] = top[k] ?? [0, 0];
-        next.attributes[sets[k >> 2][0]].setComponent(count + m / 2, k & 3, bone);
-        next.attributes[sets[k >> 2][1]].setComponent(count + m / 2, k & 3, w / total);
-      }
-    }
+    mixSkin(geo, parents, null, 2, next, count);
     next.setIndex(new BufferAttribute(tris, 1));
     geo = next;
   }
@@ -100,6 +93,12 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
     pattern.set(mesh!, base!);
     mesh!.geometry.dispose();
     mesh!.geometry = geo!;
+  }
+  // Lapels, cuffs and buttons lie on the cloth, so they are cut again for its new shape.
+  for (const [mesh, geo] of recutPieces(human.meshes, human.params)) {
+    if (pattern.has(mesh)) mesh.geometry.dispose();
+    else pattern.set(mesh, mesh.geometry);
+    mesh.geometry = geo;
   }
   return true;
 }
@@ -198,6 +197,7 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
     if (soft.has(garmentName)) {
       cloth.set(mesh.name, { base: geo, pose });
       part.clothConstraints = extractClothConstraints(Float32Array.from(xyz.slice(part.vertStart * 3)), tri, mesh.name);
+      part.clothConstraints.holdNeck = holdsNeck(garmentName, human.params);
     }
     parts.push(part);
   }
@@ -208,7 +208,7 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
   append(human.meshes['body.skin'], 'skin_body', full);
   full.dispose();
   human.root.traverseVisible(obj => {
-    if (!(obj as Mesh).isMesh) return;
+    if (!(obj as Mesh).isMesh || isTailoredPiece(obj.name)) return;
     const type = obj.name.startsWith('wardrobe.belt.') ? 'belt'
       : obj.name.startsWith('wardrobe.boots.') ? 'boots' : classifyMeshGarment(obj.name);
     if (soft.has(type) || type === 'belt' || type === 'boots' || type === 'armor') append(obj as Mesh, type);

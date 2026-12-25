@@ -1,3 +1,4 @@
+import { addTailoredPieces, isCutCollar } from '../cloth/tailor';
 import {
   AnimationClip,
   BufferAttribute,
@@ -1491,6 +1492,10 @@ export function buildMpfbSurfaces(
   enable8WeightSkinning(materials.bottom);
   enable8WeightSkinning(materials.shoe);
   enable8WeightSkinning(materials.accent);
+  enable8WeightSkinning(materials.velvet);
+  enable8WeightSkinning(materials.button);
+  if (params['outfit.buttons'] === 'brass') Object.assign(materials.button, { metalness: 0.85, roughness: 0.34 });
+  if (params['outfit.buttons'] === 'covered') materials.button.roughness = 0.9;
 
   const body = new Group();
   body.name = 'body';
@@ -1558,6 +1563,7 @@ export function buildMpfbSurfaces(
     body.add(gMesh);
     meshes[g.name] = gMesh;
   }
+  addTailoredPieces(meshes, params, materials);
 
   if (outfit?.garmentResiduals) {
     const builtNames = new Set(drapedGarments.map((g) => g.name));
@@ -1718,8 +1724,9 @@ function resolveDrapedGarments(
     fullness: params['outfit.fullness'],
     hemLength: params['outfit.hemLength'],
     sleeveLength: params['outfit.sleeveLength'],
-    neckline: params['outfit.neckline'],
-    neckDepth: params['outfit.neckDepth'],
+    // A cut collar is sewn to a plain high neck.
+    neckline: isCutCollar(params['outfit.neckline']) ? 'mandarin' : params['outfit.neckline'],
+    neckDepth: params['outfit.neckDepth'] - (isCutCollar(params['outfit.neckline']) ? 0.018 : 0),
     neckWidth: params['outfit.neckWidth'],
     hemFlare: params['outfit.hemFlare'],
     bootHeight: params['outfit.bootHeight'],
@@ -1727,6 +1734,7 @@ function resolveDrapedGarments(
     bootFlare: params['outfit.bootFlare'],
     quality,
     runCoverage: quality !== 'low',
+    bareCoat: (params['outfit.lapels'] ?? 'soft') !== 'soft',
   };
 
   let garments: DrapedGarmentResult[];

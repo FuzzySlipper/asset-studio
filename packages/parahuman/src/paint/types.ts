@@ -17,6 +17,12 @@ export interface PaintImage {
 export interface PaintSurface {
   id: string;
   kind: PaintKind;
+  /** What the garment is worn as (`top`, `coat`, `bottom`), for settings that belong to one piece of clothing. */
+  slot?: string;
+  /** For a piece laid on a garment, such as a lapel: 1 for vertices on its outer edge. */
+  rim?: Uint8Array;
+  /** Cloth of its own that does not take the garment's print, such as a velvet collar. */
+  faced?: boolean;
   /** Rest-pose positions in metres, Y up, facing +Z. */
   positions: Float32Array;
   uv: Float32Array;

@@ -22,6 +22,8 @@ export interface TexelMap {
   dims: [number, number, number];
   /** Texels each triangle owns. Zero where another layer of the shell shares its texture space. */
   owned: Uint32Array;
+  /** Triangles of small pieces that borrow the texture space of the cloth they lie on. */
+  flaps: Uint8Array;
   /** Triangle each texel belongs to, and the weights of that triangle's first two corners. */
   tri: Uint32Array;
   wa: Float32Array;
@@ -40,12 +42,45 @@ export interface Canvas {
   open: Uint32Array;
 }
 
-const COVERED = 0.012;
+export const COVERED = 0.012;
+
+/** Keeps strokes inside their own shape: an ink number per texel, or the colours of the art underneath. */
+export interface Mask {
+  region?: Uint8Array | null;
+  /** Lab of the art at each texel. A stroke fades out where it differs from the art it was loaded from. */
+  tone?: Float32Array | null;
+  /** Colour difference where a stroke starts to fade, and where it is gone. */
+  fade?: readonly [number, number];
+}
+
+/** A stroke that no shape holds back. */
+export const ANY = 255;
+
+/** Which texel, if any, each pixel of the texture belongs to. */
+export function texelIndex(map: TexelMap): Int32Array {
+  const out = new Int32Array(map.size * map.size).fill(-1);
+  for (let i = 0; i < map.count; i++) out[map.at[i]] = i;
+  return out;
+}
 
 export function openCanvas(map: TexelMap): Canvas {
   const open = new Uint32Array(map.cells.length - 1);
   for (let i = 0; i < open.length; i++) open[i] = map.cells[i + 1] - map.cells[i];
   return { rgb: new Float32Array(map.count * 3), height: new Float32Array(map.count), left: new Float32Array(map.count).fill(1), open };
+}
+
+/** Cloth counts as covered where it gets less than this share of the light the flap over it gets. */
+const COVERS = 0.35;
+
+/** Which panel each triangle belongs to: triangles that share surface vertices share a panel. */
+export function panelsOf(tri: ArrayLike<number>, vertices: number): Int32Array {
+  const parent = Int32Array.from({ length: vertices }, (_, i) => i);
+  const root = (x: number): number => {
+    while (parent[x] !== x) x = parent[x] = parent[parent[x]];
+    return x;
+  };
+  for (let t = 0; t < tri.length; t += 3) for (let k = 1; k < 3; k++) parent[root(tri[t])] = root(tri[t + k]);
+  return Int32Array.from({ length: tri.length / 3 }, (_, t) => root(tri[t * 3]));
 }
 
 export function mapTexels(s: PaintSurface, r: Relief, size: number): TexelMap {
@@ -57,6 +92,10 @@ export function mapTexels(s: PaintSurface, r: Relief, size: number): TexelMap {
   const nt = tri.length / 3;
   const inside = new Uint8Array(full);
   // Both sides of a thick shell may share texture space. The side that sees daylight wins.
+  // A collar may borrow the space of the cloth it lies on. It gets the part it covers, the cloth keeps the rest.
+  const piece = panelsOf(tri, uv.length / 2), sizes = new Uint32Array(uv.length / 2);
+  for (let t = 0; t < nt; t++) sizes[piece[t]]++;
+  const flaps = new Uint8Array(uv.length / 2);
   const light = new Float32Array(nt);
   for (let t = 0; t < nt; t++) light[t] = r.sky[r.weld[tri[t * 3]]] + r.sky[r.weld[tri[t * 3 + 1]]] + r.sky[r.weld[tri[t * 3 + 2]]];
   for (let t = 0; t < nt; t++) {
@@ -79,7 +118,12 @@ export function mapTexels(s: PaintSurface, r: Relief, size: number): TexelMap {
         const at = y * size + x;
         const strict = w0 >= -1e-5 && w1 >= -1e-5 && w2 >= -1e-5;
         if (strict) {
-          if (inside[at] && light[t] <= light[face[at]] + 1e-6) continue;
+          if (inside[at]) {
+            const f = face[at], mine = sizes[piece[t]], other = sizes[piece[f]];
+            const even = piece[t] === piece[f] || Math.max(mine, other) < 3 * Math.min(mine, other);
+            if (!even) flaps[mine < other ? piece[t] : piece[f]] = 1;
+            if (even ? light[t] <= light[f] + 1e-6 : mine > other ? light[t] < COVERS * light[f] : light[f] >= COVERS * light[t]) continue;
+          }
           inside[at] = 1;
         } else if (face[at] !== -1 || Math.min(w0, w1, w2) < -Math.min(0.6, pad)) continue;
         face[at] = t;
@@ -125,6 +169,12 @@ export function mapTexels(s: PaintSurface, r: Relief, size: number): TexelMap {
     cells[id + 1]++;
     k++;
   }
+  // A triangle that lost most of its texels to another piece must not paint on that piece.
+  for (let t = 0; t < nt; t++) {
+    const a = tri[t * 3] * 2, b = tri[t * 3 + 1] * 2, c = tri[t * 3 + 2] * 2;
+    const texels = 0.5 * full * Math.abs((uv[b] - uv[a]) * (uv[c + 1] - uv[a + 1]) - (uv[b + 1] - uv[a + 1]) * (uv[c] - uv[a]));
+    if (texels > 3 && owned[t] < 0.4 * texels) owned[t] = 0;
+  }
   for (let i = 1; i < cells.length; i++) cells[i] += cells[i - 1];
   const slot = cells.slice();
   const at = new Uint32Array(count), pos = new Float32Array(count * 3), nrm = new Float32Array(count * 3);
@@ -140,16 +190,16 @@ export function mapTexels(s: PaintSurface, r: Relief, size: number): TexelMap {
       nrm[q * 3 + d] = n0[k * 3 + d];
     }
   }
-  return { size, cell, count, at, pos, nrm, cells, origin, dims, owned, tri: own, wa: ua, wb: ub };
+  return { size, cell, count, at, pos, nrm, cells, origin, dims, owned, flaps: Uint8Array.from(piece, (p) => flaps[p]), tri: own, wa: ua, wb: ub };
 }
 
 /** Edge in metres of the regions strokes are grouped by. */
 const REGION = 0.05;
 
 /** Numbers per stroke in `StrokeList.data`. */
-export const STROKE = 19;
+export const STROKE = 23;
 
-/** Strokes as flat numbers: position, normal, direction, half length, half width, opacity, seed, RGB, thickness, bend, order. */
+/** Strokes as flat numbers: position, normal, direction, half length, half width, opacity, seed, RGB, thickness, bend, order, ink, and the Lab of the art it was loaded from. */
 export class StrokeList {
   data = new Float32Array(STROKE * 4096);
   count = 0;
@@ -157,6 +207,7 @@ export class StrokeList {
     p: ArrayLike<number>, n: ArrayLike<number>, t: ArrayLike<number>,
     halfLength: number, halfWidth: number, alpha: number, seed: number,
     rgb: ArrayLike<number>, thick: number, bend: number, order: number,
+    ink = ANY, tone?: ArrayLike<number> | null,
   ): void {
     if ((this.count + 1) * STROKE > this.data.length) {
       const grown = new Float32Array(this.data.length * 2);
@@ -169,7 +220,8 @@ export class StrokeList {
     d[o + 6] = t[0]; d[o + 7] = t[1]; d[o + 8] = t[2];
     d[o + 9] = halfLength; d[o + 10] = halfWidth; d[o + 11] = alpha; d[o + 12] = seed;
     d[o + 13] = rgb[0]; d[o + 14] = rgb[1]; d[o + 15] = rgb[2];
-    d[o + 16] = thick; d[o + 17] = bend; d[o + 18] = order;
+    d[o + 16] = thick; d[o + 17] = bend; d[o + 18] = order; d[o + 19] = ink;
+    d[o + 20] = tone ? tone[0] : -1; d[o + 21] = tone ? tone[1] : 0; d[o + 22] = tone ? tone[2] : 0;
   }
   /**
    * Stroke indices in painting order: layer by layer, and region by region within a layer. Only
@@ -201,7 +253,8 @@ const bristle = new Float32Array(BRISTLES + 2);
  * Lay the strokes `order[from..to]` on the canvas, the last one on top. Call it with the end of
  * the order first. `dry` is how much the bristles part.
  */
-export function stampStrokes(map: TexelMap, canvas: Canvas, strokes: StrokeList, order: Uint32Array, from: number, to: number, dry: number): void {
+export function stampStrokes(map: TexelMap, canvas: Canvas, strokes: StrokeList, order: Uint32Array, from: number, to: number, dry: number, mask: Mask = {}): void {
+  const region = mask.region ?? null, tone = mask.tone ?? null, [fade0, fade1] = mask.fade ?? [1, 2];
   const { pos, nrm, cells, origin, dims, cell } = map;
   const { rgb, height, left, open } = canvas;
   const s = strokes.data;
@@ -213,7 +266,7 @@ export function stampStrokes(map: TexelMap, canvas: Canvas, strokes: StrokeList,
     const tx = s[o + 6], ty = s[o + 7], tz = s[o + 8];
     const hl = s[o + 9], hw = s[o + 10], alpha = s[o + 11];
     const cr = s[o + 13], cg = s[o + 14], cb = s[o + 15];
-    const thick = s[o + 16], bend = s[o + 17];
+    const thick = s[o + 16], bend = s[o + 17], ink = s[o + 19], toned = tone !== null && s[o + 20] >= 0;
     const bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx;
     const lift = 0.0025 + 0.32 * hw;
     const wide = hw * (1 + Math.abs(bend) * 0.75);
@@ -243,7 +296,7 @@ export function stampStrokes(map: TexelMap, canvas: Canvas, strokes: StrokeList,
           if (Math.abs(qx * tx + qy * ty + qz * tz) > hl * 1.1 + slack) continue;
           for (let i = first; i < last; i++) {
             const under = left[i];
-            if (under < COVERED) continue;
+            if (under < COVERED || (region !== null && ink !== ANY && region[i] !== ink)) continue;
             const j = i * 3;
             const dx = pos[j] - px, dy = pos[j + 1] - py, dz = pos[j + 2] - pz;
             const u = (dx * tx + dy * ty + dz * tz) * invL;
@@ -264,6 +317,11 @@ export function stampStrokes(map: TexelMap, canvas: Canvas, strokes: StrokeList,
             if (a <= 0.004) continue;
             a *= 1 - dry * ease(-0.1, 0.95, u) * ease(0.45, 0.9, b);
             a *= alpha * (facing > 0.75 ? 1 : ease(0.35, 0.75, facing));
+            if (toned) {
+              const apart = Math.sqrt((tone[j] - s[o + 20]) ** 2 + (tone[j + 1] - s[o + 21]) ** 2 + (tone[j + 2] - s[o + 22]) ** 2);
+              if (apart >= fade1) continue;
+              a *= 1 - ease(fade0, fade1, apart);
+            }
             const streak = 1 + 0.13 * (b - 0.5);
             const shown = under * a;
             rgb[j] += cr * streak * shown;

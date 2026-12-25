@@ -18,15 +18,16 @@ it('settles a skirt outside the body and returns every garment vertex first', as
   const found = await openDevice();
   if (!found) return skip('no WebGPU adapter');
   const { device } = found;
-  const body = new BoxGeometry(0.2, 0.6, 0.2), skirt = new PlaneGeometry(0.16, 0.2, 4, 5).translate(0, 0.1, 0.112);
-  const positions = Float32Array.from([...body.attributes.position.array, ...skirt.attributes.position.array]);
-  const from = body.attributes.position.count;
-  const indices = Uint32Array.from([...body.index!.array, ...Array.from(skirt.index!.array, (v) => v + from)]);
+  const body = new BoxGeometry(0.2, 0.6, 0.2), skirt = new PlaneGeometry(0.16, 0.2, 4, 5).translate(0, 0.1, 0.112), flap = new PlaneGeometry(0.05, 0.03, 4, 2).translate(0, 0.06, 0.114);
+  const positions = Float32Array.from([...body.attributes.position.array, ...skirt.attributes.position.array, ...flap.attributes.position.array]);
+  const from = body.attributes.position.count, over = from + skirt.attributes.position.count;
+  const indices = Uint32Array.from([...body.index!.array, ...Array.from(skirt.index!.array, (v) => v + from), ...Array.from(flap.index!.array, (v) => v + over)]);
   const part = (name: string, garmentName: string, vertStart: number, geo: BoxGeometry | PlaneGeometry, triStart: number): ClothPart =>
     ({ name, garmentName, vertStart, vertCount: geo.attributes.position.count, triStart, triCount: geo.index!.count / 3 });
   const scene: ClothScene = {
     positions, indices,
-    parts: [part('body.skin', 'skin_body', 0, body, 0), part('garment.skirt', 'bottom', from, skirt, body.index!.count / 3)],
+    parts: [part('body.skin', 'skin_body', 0, body, 0), part('garment.skirt', 'bottom', from, skirt, body.index!.count / 3),
+      part('garment.skirt.pieces', 'bottom', over, flap, (body.index!.count + skirt.index!.count) / 3)],
   };
   const { garments, report } = await settleCloth(scene, { steps: 60 }, { device, deviceName: 'test' });
   const got = garments['garment.skirt'];
@@ -35,6 +36,18 @@ it('settles a skirt outside the body and returns every garment vertex first', as
   expect(got.positions.length / 3).toBe(refineGarment(skirt, got.subdivisions).attributes.position.count);
   expect(got.positions.every(Number.isFinite)).toBe(true);
   for (let v = 0; v < got.positions.length; v += 3) expect(got.positions[v + 2]).toBeGreaterThan(0.099);
+  // A pocket flap is no cloth of its own: it rides on the skirt and keeps its shape.
+  const laid = garments['garment.skirt.pieces'], point = (i: number) => [0, 1, 2].map((c) => laid.positions[i * 3 + c]);
+  expect(report.parts.map((p) => p.name)).toEqual(['garment.skirt']);
+  expect(laid.positions.length / 3).toBe(flap.attributes.position.count);
+  const width = Math.hypot(...point(0).map((x, c) => x - point(4)[c]));
+  expect(width).toBeGreaterThan(0.04);
+  expect(width).toBeLessThan(0.06);
+  for (let i = 0; i < flap.attributes.position.count; i++) {
+    let near = Infinity;
+    for (let v = 0; v < got.positions.length; v += 3) near = Math.min(near, Math.hypot(...point(i).map((x, c) => x - got.positions[v + c])));
+    expect(near).toBeLessThan(0.03);
+  }
   await expect(settleCloth({ ...scene, parts: scene.parts.slice(0, 1) }, {}, { device })).rejects.toThrow('no soft garment');
   device.destroy();
 }, 60_000);

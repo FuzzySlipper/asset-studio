@@ -3,6 +3,7 @@
  * Settings are the dials a person turns on one character. Settings scale a style, so a style can
  * be swapped without losing the character.
  */
+import { readGarmentPaint, type GarmentPaint } from './stencil';
 import type { PaintKind } from './types';
 
 /** Brush length and width in millimetres for the block-in, the forms and the accents. */
@@ -163,6 +164,7 @@ export const PAINT_DIALS = [
   dial('folds', 'Cloth', 'Fold accents', 1, 'Light on the ridges and dark in the valleys'),
   dial('seams', 'Cloth', 'Seams', 1, 'Stitch lines where panels join'),
   dial('hems', 'Cloth', 'Hem line', 1, 'A drawn border along every free edge'),
+  dial('edges', 'Cloth', 'Picture edges', 1, 'How firmly strokes stop where the garment texture changes colour. Zero lets them smear across'),
   dial('wear', 'Cloth', 'Wear', 0.6, 'Faded elbows, knees, shoulders and edges'),
   dial('dirt', 'Cloth', 'Dirt', 0.3, 'Mud and dust climbing from the ground'),
 ] as const satisfies readonly PaintDial[];
@@ -175,6 +177,8 @@ export interface PaintSettings {
   style: string;
   seed: number;
   dials: Partial<Record<PaintDialId, number>>;
+  /** Patterns and trims by what a garment is worn as: `top`, `bottom`, `coat`, `waistcoat` and so on. */
+  garments?: Record<string, GarmentPaint>;
 }
 
 export function defaultPaint(style = 'oil'): PaintSettings {
@@ -191,11 +195,19 @@ export function readPaintSettings(value: unknown): PaintSettings | null {
     const n = v.dials?.[d.id];
     if (typeof n === 'number' && Number.isFinite(n)) dials[d.id] = Math.min(d.max, Math.max(d.min, n));
   }
+  const garments: NonNullable<PaintSettings['garments']> = {};
+  if (v.garments && typeof v.garments === 'object') {
+    for (const [slot, saved] of Object.entries(v.garments)) {
+      const g = /^[a-z_]{1,24}$/.test(slot) && readGarmentPaint(saved);
+      if (g) garments[slot] = g;
+    }
+  }
   return {
     schema: 'parahuman-paint/1',
     style: paintStyle(v.style).id,
     seed: typeof v.seed === 'number' && Number.isFinite(v.seed) ? Math.trunc(v.seed) : 1,
     dials,
+    ...(Object.keys(garments).length ? { garments } : {}),
   };
 }
 

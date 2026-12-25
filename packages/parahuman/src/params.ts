@@ -55,8 +55,15 @@ export type HairPart = 'center' | 'left' | 'right' | 'swept';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
 
 export type TopStyle = 'tee' | 'longsleeve' | 'tank' | 'tunic' | 'robe' | 'shirt' | 'jerkin' | 'none';
-export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded';
+export type NecklineStyle = 'crew' | 'v-neck' | 'slit' | 'scoop' | 'square' | 'mandarin' | 'folded' | 'standing' | 'turndown';
 export type CloakStyle = 'none' | 'short' | 'long' | 'tabard' | 'poncho' | 'coat' | 'waistcoat' | 'apron';
+/** `soft` is the collar flap draped with the coat. The others are cut as pieces of their own. */
+export type LapelStyle = 'soft' | 'none' | 'notched' | 'peak' | 'shawl';
+export type FacingStyle = 'self' | 'velvet' | 'accent';
+export type CuffStyle = 'plain' | 'turned';
+export type PocketStyle = 'none' | 'flaps';
+export type ButtonStyle = 'none' | 'horn' | 'brass' | 'covered';
+export type BreastStyle = 'single' | 'double';
 export type ArmorStyle = 'none' | 'scout' | 'plate';
 export type BeltStyle = 'none' | 'cinched' | 'sash';
 export type BottomStyle =
@@ -245,6 +252,12 @@ export interface HumanParams {
   'outfit.belt': BeltStyle;
   'outfit.cloak': CloakStyle;
   'outfit.cloakColor': string;
+  'outfit.lapels': LapelStyle;
+  'outfit.facing': FacingStyle;
+  'outfit.cuffs': CuffStyle;
+  'outfit.pockets': PocketStyle;
+  'outfit.buttons': ButtonStyle;
+  'outfit.breast': BreastStyle;
   'outfit.armor': ArmorStyle;
   'outfit.armorColor': string;
   'outfit.bottom': BottomStyle;
@@ -975,6 +988,72 @@ export const PARAMS: readonly ParamDef[] = [
     swatches: ['#632929', '#2b3d34', '#2e384d', '#4b3b57', '#5a4534', '#26262a', '#c8beae'],
   },
   {
+    kind: 'enum', id: 'outfit.lapels', label: 'Lapels', group: 'outfit', section: 'Tailoring',
+    default: 'soft',
+    description: 'Collar and lapels of a coat or waistcoat. All but the soft flap are cut as separate pieces and laid on the finished coat.',
+    affects: 'Collar, lapels and front edge of the coat or waistcoat.',
+    options: [
+      { value: 'soft', label: 'Soft flap' },
+      { value: 'none', label: 'None' },
+      { value: 'notched', label: 'Notched' },
+      { value: 'peak', label: 'Peaked' },
+      { value: 'shawl', label: 'Shawl' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.facing', label: 'Facing cloth', group: 'outfit', section: 'Tailoring',
+    default: 'self',
+    description: 'What the collar, lapels and cuffs are faced with: the coat cloth, a dark velvet collar, or the accent color.',
+    affects: 'Collar, lapels and turned cuffs.',
+    options: [
+      { value: 'self', label: 'Coat cloth' },
+      { value: 'velvet', label: 'Velvet collar' },
+      { value: 'accent', label: 'Accent color' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.breast', label: 'Breast', group: 'outfit', section: 'Tailoring',
+    default: 'single',
+    description: 'One or two columns of buttons. A double breast also widens the lapels.',
+    affects: 'Buttons and lapel width.',
+    options: [
+      { value: 'single', label: 'Single' },
+      { value: 'double', label: 'Double' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.buttons', label: 'Buttons', group: 'outfit', section: 'Tailoring',
+    default: 'none',
+    description: 'Buttons down the front, at the back waist and on the cuffs of a coat or waistcoat.',
+    affects: 'Button pieces on the coat or waistcoat.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'horn', label: 'Horn' },
+      { value: 'brass', label: 'Brass' },
+      { value: 'covered', label: 'Cloth covered' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.cuffs', label: 'Cuffs', group: 'outfit', section: 'Tailoring',
+    default: 'plain',
+    description: 'Turned back coat cuffs, cut as separate pieces.',
+    affects: 'Coat sleeve ends.',
+    options: [
+      { value: 'plain', label: 'Plain' },
+      { value: 'turned', label: 'Turned back' },
+    ],
+  },
+  {
+    kind: 'enum', id: 'outfit.pockets', label: 'Pockets', group: 'outfit', section: 'Tailoring',
+    default: 'none',
+    description: 'Pocket flaps on the front of a coat or waistcoat.',
+    affects: 'Hip pocket flaps.',
+    options: [
+      { value: 'none', label: 'None' },
+      { value: 'flaps', label: 'Flaps' },
+    ],
+  },
+  {
     kind: 'enum', id: 'outfit.armor', label: 'Plate armor', group: 'outfit', section: 'Outerwear',
     default: 'none',
     description: 'Track 2 rigid plate armor seated via seatSolid over cloth layers and bound rigidly to the 123-bone rig.',
@@ -1089,6 +1168,8 @@ export const PARAMS: readonly ParamDef[] = [
       { value: 'square', label: 'Square' },
       { value: 'mandarin', label: 'Mandarin collar' },
       { value: 'folded', label: 'Folded collar' },
+      { value: 'standing', label: 'Standing collar (cut)' },
+      { value: 'turndown', label: 'Turned-down collar (cut)' },
     ],
   },
   n('outfit.neckDepth', 'Neckline depth', 'outfit', 'Top', 0, -0.035, 0.14, 0.005,

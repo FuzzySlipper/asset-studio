@@ -41,6 +41,8 @@ export interface ClothConstraintsSpec {
   folds: ClothFoldHinge[];
   /** Explicit point-to-point tack constraints (in local render-vertex indices). */
   tacks: ClothTackConstraint[];
+  /** Keep the neck edge where it is, as the band of a stiff collar would. */
+  holdNeck?: boolean;
 }
 
 export interface WeldedPatternResult {
