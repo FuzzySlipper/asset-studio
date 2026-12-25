@@ -149,7 +149,11 @@ export interface SurfaceStudy {
   prepare?: (mesh: Mesh, g: BufferGeometry) => void;
   capture: (mesh: Mesh, g: BufferGeometry) => void;
 }
-export async function bake(input?: NamedRecipe, study?: SurfaceStudy) {
+export async function bake(
+  input?: NamedRecipe,
+  study?: SurfaceStudy,
+  dress?: (human: HumanModel) => SurfaceStudy['prepare'],
+) {
   const recipe =
     input ?? (study ? { ...innkeeper, params: { ...innkeeper.params, ...study.params } } : innkeeper);
   await initMpfbPacksFromUrl('/packs');
@@ -178,6 +182,8 @@ export async function bake(input?: NamedRecipe, study?: SurfaceStudy) {
         toeOut: 9,
       },
     });
+    human.root.updateMatrixWorld(true);
+    const fitCostume = dress?.(human);
     const mesh = previewMesh(human);
     const raw = study ? previewMesh(human, true) : undefined;
     function source(object: Mesh, g: BufferGeometry) {
@@ -189,6 +195,7 @@ export async function bake(input?: NamedRecipe, study?: SurfaceStudy) {
       browColor: recipe.faceLayers?.browColor,
       prepare(object, g) {
         if (!input) tailor(object, g);
+        fitCostume?.(object, g);
         study?.prepare?.(object, g);
         mesh.add(object, g);
         if (study) source(object, g);

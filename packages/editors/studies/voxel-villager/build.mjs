@@ -11,9 +11,10 @@ const args = process.argv.slice(2);
 const calibrate = args.includes('--calibrate');
 const styles = args.includes('--styles');
 const faces = styles || calibrate || args.includes('--faces');
-const prefix = faces ? 'expressions/' : args.includes('--relief') ? 'relief/' : '';
+const chaos = args.includes('--chaos');
+const prefix = chaos ? 'chaos/' : faces ? 'expressions/' : args.includes('--relief') ? 'relief/' : '';
 const [destination, ...inputs] = args.filter(
-  (arg) => !['--faces', '--relief', '--calibrate', '--styles'].includes(arg),
+  (arg) => !['--faces', '--relief', '--calibrate', '--styles', '--chaos'].includes(arg),
 );
 const backdrop = faces ? undefined : inputs[0];
 async function bundle(entry, name) {
@@ -57,6 +58,15 @@ async function sample() {
       await page.close();
       return result;
     }
+    if (chaos) {
+      // Load only the actors in view. Bake in pairs to bound browser memory.
+      const cast = [];
+      for (let i = 0; i < 15; i += 2) {
+        const pair = await Promise.all([i, i + 1].filter((n) => n < 15).map(run));
+        for (const model of pair) cast.push(gzipSync(model).toString('base64'));
+      }
+      return cast;
+    }
     if (styles) {
       const models = [];
       for (const variant of ['rounded', 'angular', 'faceted']) models.push(await run(variant));
@@ -91,7 +101,7 @@ const html = (await readFile(path.join(src, prefix + 'viewer.html'), 'utf8')).re
   () => css,
 );
 const viewer = await bundle(prefix + 'viewer.ts', 'study');
-const packed = gzipSync(models).toString('base64');
+const packed = chaos ? models : gzipSync(models).toString('base64');
 const script =
   viewer + '\nstudy.show(' + JSON.stringify(packed) + ',' + JSON.stringify(image) + ',' + calibrate + ');';
 await writeFile(

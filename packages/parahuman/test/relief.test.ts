@@ -11,6 +11,7 @@ import {
   packRelief,
   reliefFace,
   reliefMaps,
+  reliefPalette,
   unit,
   type ReliefFace,
 } from '../src/relief';
@@ -149,6 +150,13 @@ it('bakes a posed MPFB character at neutral without changing its live expression
     expect(field.rows.every((row) => row.length === 12 && row.every(Number.isFinite))).toBe(true);
     expect(field.rows.some(([, y, , , part]) => part === 1 && y * unit > 0.4 && y * unit < 0.5)).toBe(true);
     const maps = reliefMaps(field);
+    const row = [...field.rows[0]];
+    row.splice(5, 3, 171, 74, 89);
+    const repainted = { ...field, rows: [row, ...field.rows.slice(1)] };
+    const palette = reliefPalette(repainted);
+    const prior = maps.palette.image.data;
+    expect(palette.slice(0, 3)).not.toEqual(prior.slice(0, 3));
+    expect(palette.subarray(3).every((v, i) => v === prior[i + 3])).toBe(true);
     const { width, height, data: pages } = maps.pages.image;
     const samples = maps.samples.image.data;
     let failures = 0;

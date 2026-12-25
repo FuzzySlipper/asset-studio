@@ -183,3 +183,23 @@ The [material shader](styles/paint.ts) samples the original UV maps and projects
 **Save color bake** writes the selected unlit color field in the walking viewer's JSON format. With multiple materials or shapes visible it saves one entry for each distinct combination. The file excludes the high-resolution meshes, source artwork, view-dependent outlines, lighting controls and animation.
 
 The sheets supply one profile and one frontal costume. The opposite side and back reuse those colors, so brush direction can stretch under the braid and behind the shoulders. Painted light and shadow accents remain in the surface when the sun turns. This is a way to audition art directions on this character. A production wardrobe would need matching coverage of occluded surfaces and separate fits for different garments.
+
+## People of Redgate
+
+Build the five-person Chaos and Opportunity study with the same GNM pack, wardrobe, walk and Playwright setup as the walking portraits.
+
+```sh
+pnpm --filter @asset-studio/parahuman build
+pnpm exec tsc -p packages/editors/studies/voxel-villager
+node packages/editors/studies/voxel-villager/build.mjs --chaos /tmp/redgate.html
+```
+
+The standalone HTML opens on **Painted social caricature**. All fifteen builds use the Balanced preset, the adaptive envelope and live facial marks. Each build has its own body, fitted clothes, expression offsets and retargeted walk. The viewer unpacks a build the first time it appears.
+
+- **Faces** aligns the eyes and crops tall hats. **Waist** includes the uniform details. **Figures** uses a common scale and floor height. Drag horizontally to check a profile. Choose **Glance** or **Walk** and scrub through the same performance in all three columns. **Auto** plays the expression track during motion. Choosing a particular expression holds it.
+- Click a name for three interpretations of one person. **Build only** uses the previously selected direction's paint for all three bodies. **Paint only** uses its body with three finishes. Each finish changes the pigment tables, keeping the occupancy map, carrier and rig. The continental treatment also draws a dark contour on grazing surfaces. Choose a heading to return to the full cast in that direction.
+- **Street** uses a fixed 52° vertical field of view at 1.59 m eye height. Choose a name to approach, then drag or use the distance buttons. The range measures camera setback from the selected character at close range and the middle of the group from 7 m out. The five positions are staggered by up to 29 cm. Near the viewer the selected person looks up or down to make eye contact in **Still**. Street allows glances and expressions while the feet stay planted.
+
+[Recipes](chaos/bake.ts) change GNM sliders before wardrobe fitting. [Accessories](chaos/uniform.ts) fit hats, whiskers, stocks and a satchel to landmarks in the portrait pose. [Illustration](chaos/pigment.ts) uses the existing garment textures, face measurements, normals and rest-space coordinates. The romantic treatment uses broad warm and cool washes. Caricature pushes the silhouette and sets opaque planes of color against each other on the face. The continental version simplifies the washes and adds ink. None of the innkeeper reference sheets are used here.
+
+This is a study. The coat decorations and accessories assume these outfits and can intersect at the cuff, collar or waist in motion. The newspaper bag is rigid. The street is a small instanced 3D set. It receives projected character shadows, with no mutual shadowing between actors. It does not run Rusty Engine, simulate destruction or measure crowd performance. The costume additions and paint live in the viewer study and are separate from normal Parahuman exports.

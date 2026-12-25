@@ -116,7 +116,8 @@ void main(){
  vec3 source=normalize(vNormal);
  // Return the camera ray to the original lattice. Only the final
  // hit and the lighting normals move into world space.
- vec3 ray=normalize(transpose(vRotation)*toEye);
+ vec3 viewRay=isOrthographic?toEye:normalize(cameraPosition-vWorld);
+ vec3 ray=normalize(transpose(vRotation)*viewRay);
  float facing=max(.18,dot(ray,source));
  float ahead=max(0.,max(2.*stepSize,3.)-margin)/max(.5,facing);
  float distance;vec3 wall;
@@ -129,7 +130,7 @@ void main(){
    if(id<0)discard;
  }else{
    local+=ray*(ahead-distance)*unit;
-   hit+=toEye*(ahead-distance)*unit;
+   hit+=viewRay*(ahead-distance)*unit;
  }
  ivec2 uv=ivec2(2*(id&255),id>>8);
  vec4 rgb=texelFetch(palette,uv,0);
@@ -212,6 +213,13 @@ void main(){
  #endif
  #endif
  gl_FragColor=lightResponse(vec4(rgb.rgb,part),vec4(n,rgb.a),visibility(hit,.0042),wall,hit,response.xy,bands,true);
+ #ifdef COLORED_INK
+ if(part<4.) {
+   float contour=1.-smoothstep(.055,.29,abs(dot(n,viewRay)));
+   gl_FragColor.rgb=mix(gl_FragColor.rgb,rgb.rgb,.27);
+   gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(.136,.072,.12),.91*contour);
+ }
+ #endif
  #ifdef PAINT_STUDY
  if(art>0. && part<4.){
    float paper=art==3.? .34 : art==5.? .46 : art==4.? .28 : art==2.? .20 : .12;
@@ -265,7 +273,7 @@ function geometry(data: Character['mesh']) {
   return g;
 }
 
-function actor(renderer: T.WebGLRenderer, model: Character, paint?: PaintSet) {
+export function actor(renderer: T.WebGLRenderer, model: Character, paint?: PaintSet) {
   const { face } = model.field;
   const maps = reliefMaps(model.field);
   const g = geometry(model.mesh);

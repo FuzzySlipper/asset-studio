@@ -166,9 +166,9 @@ export function bakeRelief(human: HumanModel, options: ReliefOptions = {}): Reli
   return { face, rows };
 }
 
-/** Allocate once per look. Color accents stay relative to the garment's
- * own pigment, so highlights on silver hair don't turn copper. */
-export function reliefMaps({ rows }: ReliefBake) {
+/** Repaint without rebuilding the lattice. Color accents stay relative to
+ * the garment's own pigment, so highlights on silver hair don't turn copper. */
+export function reliefPalette({ rows }: ReliefBake) {
   const colors = new Uint8ClampedArray(2048 * Math.ceil(rows.length / 256));
   rows.forEach((row, i) => {
     const [, , , , part, r, g, b, ao, nx, ny, nz] = row;
@@ -178,5 +178,9 @@ export function reliefMaps({ rows }: ReliefBake) {
     const warmth = gain > 1 ? 4 : 0;
     colors.set([r * gain + warmth, g * gain, b * gain + (gain < 1 ? 6 : 0), ao, nx, ny, nz, part], i * 8);
   });
-  return packRelief(rows, new Uint8Array(colors.buffer));
+  return new Uint8Array(colors.buffer);
+}
+
+export function reliefMaps(field: ReliefBake) {
+  return packRelief(field.rows, reliefPalette(field));
 }

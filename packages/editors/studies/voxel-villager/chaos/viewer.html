@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People of Redgate · Chaos and Opportunity</title>
+<style>
+/* study styles */
+:root{--sun:#f1bd77;--muted:#bbc2bb;--edge:#425254}
+body{background:#101c20}
+main{max-width:1950px;padding:0 clamp(10px,2.5vw,52px) 18px}
+header{border-bottom:1px solid var(--edge);padding:14px 0 10px}
+header h1{margin:4px 0 0;letter-spacing:-.02em}
+header>p{color:var(--muted);margin:0;font:italic 16px Georgia,serif}
+#panel{padding:10px 0;border:0}
+#panel nav+nav{margin-left:auto}
+#panel nav button{white-space:nowrap}
+#legend button{font:17px Georgia,serif;padding:8px 3px}
+#legend span{display:block;color:var(--muted);font:12px/1.45 system-ui,sans-serif}
+#legend button:hover{background:#304347}
+#legend{background:#1d3034;grid-template-columns:repeat(5,1fr)}
+#stage[data-compare=true]+#legend{grid-template-columns:repeat(3,1fr)}
+#stage{height:clamp(265px,min(30vw,100svh - 325px),690px);background:radial-gradient(ellipse at 60% 48%,#686f66,#3d5151 65%,#243537);background-size:calc(100% / var(--copies)) 100%}
+#stage[data-compare=true]{height:clamp(305px,min(48vw,100svh - 325px),875px)}
+#stage[data-frame=Waist]{height:clamp(280px,min(31vw,100svh - 325px),835px)}
+#stage[data-frame=Street],#stage[data-frame=Figures]{height:clamp(360px,min(49vw,100svh - 325px),965px)}
+#stage[data-frame=Street]{cursor:ew-resize}
+#stage.busy::before{content:'Loading cast…';padding:8px 14px;background:#152426;position:absolute;top:8px;z-index:2;left:8px}
+#status{margin:5px 0}
+.bar{gap:10px;justify-content:flex-start}
+#phase{max-width:190px;flex:1 1 130px;min-width:90px}
+#track{min-width:120px;max-width:385px;flex:1 1 135px}
+#range{text-align:right;font:15px ui-monospace,monospace;min-width:4em}
+#controls{padding:7px 0;gap:10px;border-bottom:1px solid var(--edge)}
+#controls label{flex:0 1 auto;min-width:auto;color:var(--muted)}
+.bar select{font-size:13px;padding:6px}
+#play{width:auto}
+footer{justify-content:space-between;margin:8px 0}
+footer button{padding:6px 12px;font-size:13px}
+[hidden]{display:none!important}
+@media(max-width:925px){
+  #panel nav{width:100%}#panel{gap:4px}#legend button{font-size:14px}
+  header>p{display:none}#panel nav button{white-space:normal;flex:1}
+  .bar{gap:5px}#legend span{font-size:10px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><div><small>Chaos and Opportunity &nbsp; / &nbsp; Character study</small><h1>People of Redgate</h1></div><p>GNM Body v4 &nbsp; · &nbsp; Live face paint &nbsp; · &nbsp; Balanced crunch</p></header>
+<section id="panel">
+<nav id="art" aria-label="Art direction"></nav>
+<nav id="frame" aria-label="Camera"></nav>
+</section>
+<div id="study">
+<div id="stage" class="busy" aria-label="Cast viewer"></div>
+<div id="legend"></div>
+</div>
+<div class="bar" id="controls">
+<select id="person" aria-label="Subject"></select>
+<button id="compare">Compare directions</button>
+<select id="vary" aria-label="Vary between columns" hidden><option>Build + paint</option><option>Build only</option><option>Paint only</option></select>
+<div id="distance"><button>1 m</button> <button>3 m</button> <button>8 m</button> <button>14 m</button></div>
+<label id="move" for="track">Turn</label><input type="range" id="track"><output id="range"></output>
+<select id="expression" aria-label="Expression"></select>
+<select id="motion" aria-label="Motion"><option>Still</option><option>Glance</option><option>Walk</option></select>
+<button id="play">Play</button><input type="range" id="phase" aria-label="Time" min="0" step=".01" value="0" max="10.4">
+<button id="reset">Reset</button>
+</div>
+<footer><span id="status"></span><small>Redgate &nbsp; / &nbsp; I — V</small></footer>
+</main>
+<script>/* viewer */</script>
+</body>
+</html>

@@ -32,9 +32,13 @@ export function walkway(uniforms: Record<string, T.IUniform>) {
      contact+=exp(-dot(d,d)-max(0.,feet[i].y)*20.);
     }
     float light=visibility(point,.0013);
+    #ifdef STREET
+    gl_FragColor=vec4(.12,.075,.14,max(.42*(1.-light),.65*min(contact,1.)));
+    #else
     slate*=.54+.46*light;
     slate*=1.-.66*contact;
     gl_FragColor=vec4(slate,1.-smoothstep(.84,2.9,length(point.xz)));
+    #endif
    }`,
     }),
   );
