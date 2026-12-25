@@ -43,6 +43,7 @@ type Document struct {
 	Kits     []Definition
 	Sets     []Definition
 	Textures map[string]Texture
+	Module   string // the id in the module.json beside the file, if there is one
 }
 
 // Definition is one definition of a file.
@@ -106,6 +107,10 @@ func Read(main File, others ...File) (*Document, error) {
 				return nil, parseErr
 			}
 			continue // not ours to complain about
+		}
+		if filepath.Base(path) == "module.json" && len(definitions) == 1 {
+			doc.Module = text(definitions[0]["id"])
+			continue
 		}
 		if doc.lacksSetIn(definitions) {
 			doc.add(file, definitions)
@@ -203,6 +208,13 @@ func (d *Document) SetOf(kit Definition) *Definition {
 		}
 	}
 	return nil
+}
+
+// isLocal is whether a reference is to a definition of the document's own module, which is then in reach. One that names
+// a module is to another, unless the module.json beside the files says that it is this one.
+func (d *Document) isLocal(reference string) bool {
+	at := strings.LastIndexAny(reference, ":/")
+	return at < 0 || (d.Module != "" && reference[:at] == d.Module)
 }
 
 // localID is an id without the module it may be written with.

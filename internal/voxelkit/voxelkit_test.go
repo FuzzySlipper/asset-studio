@@ -198,6 +198,43 @@ func TestTheSetOfAKitMayBeInAFileBesideIt(t *testing.T) {
 	}
 }
 
+func TestASetThatIsNotThere(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kit.json")
+	validate := func(reference string) Report {
+		t.Helper()
+		text := "[" + strings.Replace(soundKit, `"art:set"`, `"`+reference+`"`, 1) + "," + soundSet + "]"
+		doc, err := Read(File{Path: path, Text: []byte(text)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc.Validate()
+	}
+	check := func(when, reference string, problems, warnings int) {
+		t.Helper()
+		report := validate(reference)
+		if len(report.Problems) != problems || len(report.Warnings) != warnings {
+			t.Errorf("%s, %s: %+v", when, reference, report)
+			return
+		}
+		for _, found := range append(report.Problems, report.Warnings...) {
+			if found.Path != "$[0].surfaces" || !strings.Contains(found.Message, "'"+reference+"'") {
+				t.Errorf("%s, %s: %+v", when, reference, found)
+			}
+		}
+	}
+	check("no module", "set", 0, 0)
+	check("no module", "sett", 1, 0)     // the game would refuse it
+	check("no module", "art:sett", 0, 1) // it may well be there, out of sight
+
+	if err := os.WriteFile(filepath.Join(dir, "module.json"), []byte(`{"format": 1, "id": "art"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("module art", "art:set", 0, 0)
+	check("module art", "art:sett", 1, 0)
+	check("module art", "stone-art:sett", 0, 1)
+}
+
 func TestFilesThatAreNoKit(t *testing.T) {
 	for text, says := range map[string]string{`{`: "EOF", `[] []`: "after the end", `[{"type": "asset"}]`: "no voxel_kit"} {
 		if _, err := Read(File{Path: filepath.Join(t.TempDir(), "x.json"), Text: []byte(text)}); err == nil || !strings.Contains(err.Error(), says) {

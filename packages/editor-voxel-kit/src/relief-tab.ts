@@ -1,5 +1,5 @@
 /** Reliefs: a 1-bit picture to draw or import, and three walls that show what the Engine makes of it. */
-import { button, check, coalesced, fill, h, options, segmented } from './dom.js';
+import { button, check, coalesced, fill, h, keepText, options, segmented } from './dom.js';
 import { assignRelief, freeName, isId, putRelief, removeRelief, renameRelief } from './edits.js';
 import type { LabContext, LabTab } from './lab.js';
 import { firstSurface, type ReliefSpec } from './model.js';
@@ -55,8 +55,8 @@ export class ReliefTab implements LabTab {
   private readonly width = this.sizeInput('Width in half cubes');
   private readonly height = this.sizeInput('Height in half cubes');
   private readonly sizes = h('select', { class: 'as-vk-select', title: 'Usual sizes', onchange: () => this.resizeTo(this.sizes.value) });
-  private readonly border = h('input', { type: 'range', min: '0', max: String(MAX_BORDER), step: '1', oninput: () => this.slide(), onchange: () => this.keepDraft() });
-  private readonly wear = h('input', { type: 'range', min: '0', max: '1', step: '0.05', oninput: () => this.slide(), onchange: () => this.keepDraft() });
+  private readonly border = h('input', { type: 'range', min: '0', max: String(MAX_BORDER), step: '1', oninput: () => this.slide('border'), onchange: () => this.keepDraft() });
+  private readonly wear = h('input', { type: 'range', min: '0', max: '1', step: '0.05', oninput: () => this.slide('wear'), onchange: () => this.keepDraft() });
   private readonly borderSays = h('output', { class: 'as-vk-quiet' });
   private readonly wearSays = h('output', { class: 'as-vk-quiet' });
   private readonly surfaces = h('div', { class: 'as-vk-chips' });
@@ -220,7 +220,7 @@ export class ReliefTab implements LabTab {
       this.border.value = String(relief.border ?? 0);
       this.wear.value = String(relief.wear ?? 0);
       this.painter.setRows(rowsOf(picture));
-      this.text.value = relief.picture.join('\n');
+      keepText(this.text, relief.picture.join('\n'));
       this.say();
       fill(
         this.surfaces,
@@ -298,10 +298,11 @@ export class ReliefTab implements LabTab {
     this.preview.ask();
   }
 
-  private slide(): void {
+  /** Takes only the slider that moved: the other one shows a value from the file rounded to its steps. */
+  private slide(field: 'border' | 'wear'): void {
     const relief = this.relief;
     if (!relief) return;
-    this.draft = { ...relief, border: Number(this.border.value), wear: Number(this.wear.value) };
+    this.draft = { ...relief, [field]: Number(this[field].value) };
     this.say();
     this.painter.draw();
     this.preview.ask();
@@ -337,7 +338,7 @@ export class ReliefTab implements LabTab {
   private takeText(): void {
     const picture = readPicture(this.text.value.split('\n'));
     if (!picture || !this.relief) {
-      this.lab.toast('A picture needs at least one row that is not blank.');
+      this.lab.refuse('A picture needs at least one row that is not blank.');
       return this.refresh();
     }
     this.draft = { ...this.relief, picture: writePicture(picture, this.text.value.split('\n')) };
@@ -370,7 +371,7 @@ export class ReliefTab implements LabTab {
     if (!this.id || !set || name === this.id) return;
     const refused = !isId(name) ? 'A name has small letters, digits and underscores, a letter first.' : set.spec.reliefs?.[name] ? `There is a relief "${name}" already.` : null;
     if (refused) {
-      this.lab.toast(refused);
+      this.lab.refuse(refused);
       this.name.value = this.id;
       return;
     }
@@ -407,7 +408,7 @@ export class ReliefTab implements LabTab {
       this.showImport();
       this.refresh();
     } catch (error) {
-      this.lab.toast(`Not an image the browser reads: ${error instanceof Error ? error.message : String(error)}`);
+      this.lab.refuse(`Not an image the browser reads: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

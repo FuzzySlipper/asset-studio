@@ -445,7 +445,11 @@ func (c checker) checkMaterials(d *Document, kit Definition, styles, specs map[s
 	}
 	set := d.SetOf(kit)
 	if set == nil {
-		c.warn(".surfaces", "The surface set '%s' is neither in this file nor in one beside it, so materials are not checked.", name)
+		if d.isLocal(name) {
+			c.problem(".surfaces", "There is no surface set '%s' in this file or in one beside it.", name)
+		} else {
+			c.warn(".surfaces", "The surface set '%s' is in another module, so materials are not checked.", name)
+		}
 		return
 	}
 	surfaces, _ := set.JSON["surfaces"].(map[string]any)

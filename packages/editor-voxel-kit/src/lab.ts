@@ -58,7 +58,8 @@ export interface LabContext {
   /** Takes the files an edit gives as one step to undo, and shows `id` after it. */
   apply: (files: KitFile[], id?: string | null) => void;
   open: (tab: LabTabId, id: string) => void;
-  toast: (message: string) => void;
+  /** Tells why an edit was not taken. */
+  refuse: (message: string) => void;
 }
 
 export interface LabTab {
@@ -102,6 +103,8 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   const toast = lab.toast ?? ((message: string) => {
     status.textContent = message;
   });
+  let typed: EventTarget | null = null;
+  let refusals = 0;
   const context: LabContext = {
     get document() {
       return document_;
@@ -125,7 +128,10 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
       show(tab, id);
     },
     open: (to, id) => show(to, id),
-    toast,
+    refuse: (message) => {
+      refusals += 1;
+      toast(message);
+    },
   };
 
   const tabs: Record<LabTabId, LabTab> = { relief: new ReliefTab(context), pieces: new PieceTab(context), styles: new StyleTab(context) };
@@ -224,6 +230,7 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
   }
 
   async function save(): Promise<void> {
+    if (!settle()) return;
     const changed = dirty();
     if (!changed.length) return;
     const files = document_.files;
@@ -298,20 +305,43 @@ export function mountVoxelKitLab(container: HTMLElement, lab: VoxelKitLabOptions
     event.preventDefault();
   }
 
+  // A field tells of an edit only when it is left, so one that is still being typed in is kept here until then.
+  root.addEventListener('input', (event) => (typed = event.target), true);
+  root.addEventListener('change', () => (typed = null), true);
+
+  /** Takes the edit of a field that was not left yet. False if it was refused. */
+  function settle(): boolean {
+    const field = typed;
+    const before = refusals;
+    typed = null;
+    field?.dispatchEvent(new Event('change', { bubbles: true }));
+    return refusals === before;
+  }
+
   const leaving = (event: BeforeUnloadEvent) => {
-    if (dirty().length) event.preventDefault();
+    if (!settle() || dirty().length) event.preventDefault();
   };
   window.addEventListener('beforeunload', leaving);
 
   open(lab.route || (Object.keys(context.set?.spec.reliefs ?? {}).length || !kit ? 'relief' : 'pieces'));
   checkSoon(0);
   return {
-    files: () => document_.files,
-    dirty: () => dirty().length > 0,
-    open,
+    files: () => {
+      settle();
+      return document_.files;
+    },
+    dirty: () => {
+      settle();
+      return dirty().length > 0;
+    },
+    open: (route) => {
+      settle();
+      open(route);
+    },
     save,
     dispose: () => {
       disposed = true;
+      typed = null;
       clearTimeout(checking);
       window.removeEventListener('beforeunload', leaving);
       for (const one of Object.values(tabs)) one.dispose();

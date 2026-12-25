@@ -1,6 +1,6 @@
 /** Pieces: rows of marks to draw, the legend that gives each mark its depth, and the piece on a wall. */
 import { SurfaceColors } from './colors.js';
-import { button, coalesced, fill, h, options, rebuilt } from './dom.js';
+import { button, coalesced, fill, h, keepText, options, rebuilt } from './dom.js';
 import { putLegend, putPieceRows, removeLegend } from './edits.js';
 import type { LabContext, LabTab } from './lab.js';
 import { firstSurface, stylesOf, surfaceOfRole, type LayerSpec, type PieceSpec, type StyleSpec } from './model.js';
@@ -138,7 +138,7 @@ export class PieceTab implements LabTab {
     const marks = Object.keys(piece.legend);
     if (this.painter.ink !== ' ' && !marks.includes(this.painter.ink)) this.painter.ink = marks[0] ?? ' ';
     this.painter.setRows(piece.rows);
-    this.text.value = piece.rows.join('\n');
+    keepText(this.text, piece.rows.join('\n'));
     const roles = ['main', ...Object.keys({ ...kit.spec.materials, ...Object.assign({}, ...Object.values(kit.spec.styles).map((style) => style.materials ?? {})) })];
     fill(this.surfaceNames, [...new Set([...roles, ...Object.keys(set.spec.surfaces)])].map((name) => h('option', { value: name })));
     rebuilt(this.legend, () => this.buildLegend(piece));
@@ -221,7 +221,7 @@ export class PieceTab implements LabTab {
     const rows = this.text.value.replace(/\n+$/, '').split('\n');
     const width = Math.max(...rows.map((row) => row.length));
     if (width) return this.putRows(rows.map((row) => row.padEnd(width, ' ')));
-    this.lab.toast('A piece needs at least one row.');
+    this.lab.refuse('A piece needs at least one row.');
     this.refresh();
   }
 
@@ -229,7 +229,7 @@ export class PieceTab implements LabTab {
     const { kit } = this.lab;
     if (!kit || !this.id) return;
     if (layers.some((layer) => !(Number.isInteger(layer.from) && Number.isInteger(layer.to) && layer.from < layer.to))) {
-      this.lab.toast('A layer runs from a cube up to one farther out.');
+      this.lab.refuse('A layer runs from a cube up to one farther out.');
       return this.refresh();
     }
     this.lab.apply(putLegend(this.lab.document, kit, this.id, mark, layers), this.id);
@@ -245,7 +245,7 @@ export class PieceTab implements LabTab {
       oninput: () => {
         const mark = add.value.trim();
         if (!mark) return;
-        if (piece.legend[mark]) this.lab.toast(`'${mark}' is there already.`);
+        if (piece.legend[mark]) this.lab.refuse(`'${mark}' is there already.`);
         else {
           this.painter.ink = mark;
           this.putMark(mark, [{ from: 0, to: 1, surface: 'main' }]);

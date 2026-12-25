@@ -28,7 +28,8 @@ A file is a path from the project's root, or `{ "id": "foundry", "label": "Found
 If a kit's surface set or its textures are defined in another JSON file of the same folder, that file is opened with it.
 Nothing else can be read or written through the tab.
 
-Saving changes only the text of what was edited; everything else in the file keeps its bytes. It is refused
+Saving (`Ctrl+S`) takes what you are typing with it, and changes only the text of what was edited; everything else in the file
+keeps its bytes. It is refused
 
 - if the file changed on disk since it was opened (the tab offers to overwrite it or to open it again),
 - on a mount with `"readonly": true`, and
@@ -66,8 +67,9 @@ studio voxel-kit import-relief plate.png --width 32 --height 32 --border 4 --wea
 studio voxel-kit render modules/art/relief.json --relief plate --out plate-proof.png
 ```
 
-- `validate` exits with 1 if the game would refuse the file. Warnings are for what loads but draws oddly, such as a surface
-  that wears to one without its relief.
+- `validate` exits with 1 if the game would refuse the file, which includes a kit whose surface set is neither in the file nor
+  beside it. Warnings are for what loads but draws oddly, such as a surface that wears to one without its relief, and for a set
+  of another module (`other-module:set`), which can't be checked from here.
 - `import-relief` prints the entry for a set's `reliefs`. With `--json` it is under `reliefs`. It takes `--threshold` (0.5), `--invert` and `--name` (the
   file's name).
 - `render` draws a proof sheet: `--relief` a wall, a pillar and a blast hole with and without the relief, `--piece` a piece

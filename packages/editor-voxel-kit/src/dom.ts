@@ -57,6 +57,11 @@ export function options(select: HTMLSelectElement, names: readonly (string | { v
   select.value = value;
 }
 
+/** Sets a field's text, unless it is that already: setting it would move the caret to its end. */
+export function keepText(field: HTMLTextAreaElement, text: string): void {
+  if (field.value !== text) field.value = text;
+}
+
 /** Builds part of the page anew, with the focus back on the element of the same `data-key` as had it. */
 export function rebuilt(root: HTMLElement, build: () => void): void {
   const active = root.ownerDocument.activeElement as HTMLElement | null;
