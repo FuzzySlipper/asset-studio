@@ -806,7 +806,7 @@ describe('@asset-studio/parahuman (MPFB2-only + lazy .aspack)', () => {
     const def = PARAM_BY_ID.get('style.hairStyle');
     expect(def?.kind).toBe('enum');
     if (def?.kind === 'enum') {
-      expect(def.options.map((o) => o.value)).toEqual(['short', 'side-parted', 'low-bun', 'bald', 'buzz', 'crop']);
+      expect(def.options.map((o) => o.value)).toEqual(['short', 'side-parted', 'low-bun', 'loose', 'one-braid', 'two-braids', 'bald', 'buzz', 'crop']);
     }
 
     for (const legacy of ['bob', 'long', 'ponytail', 'braid', 'twin-braids', 'half-up', 'bun', 'topknot', 'curly', 'mohawk']) {

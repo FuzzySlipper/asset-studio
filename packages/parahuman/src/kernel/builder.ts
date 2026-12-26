@@ -1,3 +1,4 @@
+import { addPreviewWear } from '../preview-wear';
 import { addTailoredPieces, isCutCollar, shoes, sleeves } from '../cloth/tailor';
 import {
   AnimationClip,
@@ -27,7 +28,7 @@ import { buildWig, type WigSurface } from '../mesh/wig';
 import type { CapturedOutfit, CapturedPart } from '../capture';
 import { buildMannequinSurfaces } from '../mesh/mannequin';
 import { getBodyKernel, type BodyKernel } from './body-kernel';
-import { buildMpfbHair, buildSkullSampler, type HairMeshData, type SkullSampler } from './hair';
+import { buildMpfbHair, buildSkullSampler, type HairMeshData, type MpfbHairBundle, type SkullSampler } from './hair';
 import { buildMouthInteriorMesh } from './expressions';
 import { BodyField } from './drape';
 import { isLasted } from './lasted-shoes';
@@ -1372,12 +1373,18 @@ function buildDrapedGarmentMesh(
   return sk;
 }
 
-function buildHairSkinnedMesh(
-  part: HairMeshData,
-  liveRig: LiveMpfbRig,
-  material: MeshStandardMaterial,
-  settings: { castShadow: boolean; receiveShadow: boolean },
-): SkinnedMesh {
+/** What hair can come to lie on. */
+const underHair = (meshes: Readonly<Record<string, Mesh>>): BufferGeometry[] =>
+  Object.entries(meshes).filter(([name]) => name === 'body.skin' || /^(garment|armor)\.(?!hat|boots|sneakers)/.test(name)).map(([, m]) => m.geometry);
+
+/** Lays long hair again over clothes that took a new shape. */
+const layAgain = new WeakMap<Mesh, (meshes: Readonly<Record<string, Mesh>>) => Map<string, BufferGeometry>>();
+export function relayHair(meshes: Readonly<Record<string, Mesh>>): Map<Mesh, BufferGeometry> {
+  const laid = meshes['hair.main'] && layAgain.get(meshes['hair.main'])?.(meshes);
+  return new Map([...(laid ?? [])].filter(([name]) => meshes[name]).map(([name, geo]) => [meshes[name], geo]));
+}
+
+function hairGeometry(part: HairMeshData, liveRig: LiveMpfbRig): BufferGeometry {
   const nv = part.positions.length / 3;
   const headIdx = liveRig.indexByName.get('head') ?? 0;
   const neckIdx = liveRig.indexByName.get('neck_01') ?? headIdx;
@@ -1390,7 +1397,13 @@ function buildHairSkinnedMesh(
 
   for (let v = 0; v < nv; v++) {
     const tb = part.torsoBlend[v];
-    if (tb <= 1e-4) {
+    if (part.bones) {
+      const { ids, shares } = part.bones;
+      idx0.set(ids.subarray(v * 8, v * 8 + 4), v * 4);
+      w0.set(shares.subarray(v * 8, v * 8 + 4), v * 4);
+      idx1.set(ids.subarray(v * 8 + 4, v * 8 + 8), v * 4);
+      w1.set(shares.subarray(v * 8 + 4, v * 8 + 8), v * 4);
+    } else if (tb <= 1e-4) {
       idx0[v * 4] = headIdx;
       w0[v * 4] = 1;
     } else {
@@ -1419,8 +1432,16 @@ function buildHairSkinnedMesh(
   geom.setAttribute('WEIGHTS_1', new BufferAttribute(w1, 4));
   geom.computeBoundingSphere();
   geom.computeBoundingBox();
+  return geom;
+}
 
-  const sk = new SkinnedMesh(geom, material);
+function buildHairSkinnedMesh(
+  part: HairMeshData,
+  liveRig: LiveMpfbRig,
+  material: MeshStandardMaterial,
+  settings: { castShadow: boolean; receiveShadow: boolean },
+): SkinnedMesh {
+  const sk = new SkinnedMesh(hairGeometry(part, liveRig), material);
   sk.name = part.name;
   sk.userData.part = 'hair';
   sk.bind(liveRig.skeleton, IDENTITY_BIND_MATRIX);
@@ -1535,6 +1556,7 @@ export function buildMpfbSurfaces(
   const exprDict = activeKernel.attachExpressions(skinGeom, morph);
   const skinMesh = new SkinnedMesh(skinGeom, materials.skin);
   skinMesh.name = 'body.skin';
+  addPreviewWear(skinMesh, materials.skin, morph.landmarks);
   skinMesh.userData.part = 'skin';
   skinMesh.userData.kernel = morph.editLine.kernel;
   skinMesh.userData.basis = activeKernel.id;
@@ -1657,12 +1679,17 @@ export function buildMpfbSurfaces(
         meshes[part.name] = sk;
       }
     } else {
-      const hairBundle = buildMpfbHair(morph, params, quality, drapedField);
+      const headBone = liveRig.indexByName.get('head') ?? 0;
+      const grow = (over: Readonly<Record<string, Mesh>>): MpfbHairBundle => buildMpfbHair(morph, params, quality, drapedField, { meshes: underHair(over), headBone });
+      const hairBundle = grow(meshes);
       for (const part of hairBundle.parts) {
         const sk = buildHairSkinnedMesh(part, liveRig, materials[part.materialKind], settings);
         body.add(sk);
         meshes[part.name] = sk;
-        if (part.name === 'hair.main') meshes.hair = sk;
+        if (part.name === 'hair.main') {
+          meshes.hair = sk;
+          if (part.bones) layAgain.set(sk, (over) => new Map(grow(over).parts.filter((p) => p.bones).map((p) => [p.name, hairGeometry(p, liveRig)])));
+        }
       }
     }
   }

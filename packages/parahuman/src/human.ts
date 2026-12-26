@@ -1,3 +1,4 @@
+import { showPreviewWear } from './preview-wear';
 import { AnimationClip, BufferAttribute, Color, Group, Matrix4, Mesh, Object3D, Quaternion, Vector3 } from 'three';
 import type { Anatomy } from './anatomy';
 import type { BodySeam, FaceBuild, HumanQuality, SurfaceMode, Surfaces } from './surfaces';
@@ -53,6 +54,8 @@ export interface HumanOptions {
   editLineStep?: number;
   /** Hide head/neck skin regions (1 & 2) and head attachments (eyes, mouth, hair) for first-person rigs. */
   headless?: boolean;
+  /** Show a plain top and shorts wherever the figure wears none. For previews: they are never exported. */
+  previewWear?: boolean;
 }
 
 export interface LandmarkInfo {
@@ -109,6 +112,8 @@ export interface HumanModel {
   readonly editLineStep: number | null;
   readonly headless: boolean;
   setHeadless(enabled: boolean): void;
+  readonly previewWear: boolean;
+  setPreviewWear(enabled: boolean): void;
   /** Rest-space eye midpoint relative to root (camera tether offset for FPS headless rigs). */
   getEyeAnchorRest(target?: Vector3): Vector3;
   /** Canonical rest-space FPS anchors (eye, shoulders, and palm/weapon grip frames). */
@@ -162,7 +167,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
   let wig = options.wig && readWigSurface(options.wig);
   let outfit = options.outfit && readCapturedOutfit(options.outfit);
   let editLineStep: number | null = options.editLineStep ?? null;
-  let headless = Boolean(options.headless);
+  let headless = Boolean(options.headless), previewWear = Boolean(options.previewWear);
 
   const built = buildMpfbHuman(params, mode, settings, {
     maxStep: editLineStep ?? undefined,
@@ -342,6 +347,7 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
     skeleton.bones.get('head')?.add(surfaces.headDetails);
     syncExpressionsToMeshes();
     syncHeadlessState();
+    showPreviewWear(surfaces.meshes, previewWear);
     root.updateMatrixWorld(true);
   }
   attach();
@@ -441,6 +447,11 @@ export function createHuman(options: HumanOptions = {}): HumanModel {
       if (next === headless) return;
       headless = next;
       syncHeadlessState();
+    },
+    get previewWear() { return previewWear; },
+    setPreviewWear(enabled) {
+      previewWear = enabled;
+      showPreviewWear(surfaces.meshes, previewWear);
     },
     getEyeAnchorRest(target = new Vector3()) {
       return target.set(

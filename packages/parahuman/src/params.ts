@@ -38,7 +38,10 @@ export type HairStyle =
   | 'crop'
   | 'short'
   | 'side-parted'
-  | 'low-bun';
+  | 'low-bun'
+  | 'loose'
+  | 'one-braid'
+  | 'two-braids';
 
 /** Legacy floating/hanging procedural hair styles removed in favor of sculpted wardrobe wigs. */
 const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
@@ -56,6 +59,7 @@ const REMOVED_FLOATING_HAIR_STYLES: ReadonlySet<string> = new Set([
 
 export type HatStyle = 'none' | 'top-hat' | 'wide-brim';
 export type HairPart = 'style' | 'center' | 'left' | 'right' | 'swept';
+export type HairFall = 'style' | 'behind' | 'front';
 export type HairBangs = 'none' | 'wispy' | 'curtain' | 'full';
 
 export type TopStyle = 'tee' | 'longsleeve' | 'tank' | 'tunic' | 'robe' | 'shirt' | 'jerkin' | 'none';
@@ -253,6 +257,7 @@ export interface HumanParams {
   'style.eyeEmissive': number;
   'style.hairStyle': HairStyle;
   'style.hairPart': HairPart;
+  'style.hairFall': HairFall;
   'style.hairBangs': HairBangs;
   'style.hairLength': number;
   'style.hairVolume': number;
@@ -927,12 +932,15 @@ export const PARAMS: readonly ParamDef[] = [
   {
     kind: 'enum', id: 'style.hairStyle', label: 'Hair style', group: 'style', section: 'Hair',
     default: 'crop',
-    description: 'The first three grow from the scalp of the figure lock by lock and fit any head and any hat made here. For long loose hair, attach a sculpted wig in Wardrobe -> Hair instead.',
+    description: 'Grown from the scalp of the figure lock by lock, except the simple styles, to fit any head and any hat made here. Loose hair and braids lie on the shoulders and on the clothes worn there.',
     affects: 'All hair on the head.',
     options: [
       { value: 'short', label: 'Short' },
       { value: 'side-parted', label: 'Side parting' },
       { value: 'low-bun', label: 'Centre parting and low bun' },
+      { value: 'loose', label: 'Long and loose' },
+      { value: 'one-braid', label: 'One braid' },
+      { value: 'two-braids', label: 'Two braids' },
       { value: 'bald', label: 'Bald' },
       { value: 'buzz', label: 'Buzz (simple)' },
       { value: 'crop', label: 'Crop (simple)' },
@@ -952,6 +960,17 @@ export const PARAMS: readonly ParamDef[] = [
     ],
   },
   {
+    kind: 'enum', id: 'style.hairFall', label: 'Falls', group: 'style', section: 'Hair',
+    default: 'style',
+    description: 'Which side of the shoulders long hair falls on. Shorter styles ignore it.',
+    affects: 'Loose hair and braids.',
+    options: [
+      { value: 'style', label: 'As the style' },
+      { value: 'behind', label: 'Behind the shoulders' },
+      { value: 'front', label: 'Over the shoulders' },
+    ],
+  },
+  {
     kind: 'enum', id: 'style.hairBangs', label: 'Bangs / fringe', group: 'style', section: 'Hair',
     default: 'none',
     description: 'Adds skull-hugging forehead bangs over the simple styles. Hair grown from the scalp ignores it.',
@@ -964,7 +983,7 @@ export const PARAMS: readonly ParamDef[] = [
     ],
   },
   n('style.hairLength', 'Hair length', 'style', 'Hair', 1.0, 0.55, 1.40, 0.02,
-    'Length of the hair, as a share of what the style usually has. It sets the size of a bun. The simple styles ignore it.',
+    'Length of the hair, as a share of what the style usually has. It sets the size of a bun and how far down long hair reaches. The simple styles ignore it.',
     'Locks grown from the scalp.',
     { display: 'percent' }),
   n('style.hairVolume', 'Hair volume', 'style', 'Hair', 0.5, 0, 1, 0.01,

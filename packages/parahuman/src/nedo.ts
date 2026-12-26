@@ -7,6 +7,7 @@ import { wearsWaistcoat, type HumanParams, type ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
 import { isGuard } from './cloth/guards';
 import { isTailoredPiece } from './cloth/pieces';
+import { relayHair } from './kernel/builder';
 import { bindToSkin, holdsNeck, looseSheet, mixSkin, recutPieces, sleeves } from './cloth/tailor';
 import { classifyMeshGarment } from './vdtm-export';
 
@@ -130,11 +131,16 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
     mesh.geometry = geo;
   }
   // Lapels, cuffs and buttons lie on the cloth, so they are cut again for its new shape.
-  for (const [mesh, geo] of recutPieces(human.meshes, human.params)) {
-    if (pattern.has(mesh)) mesh.geometry.dispose();
-    else pattern.set(mesh, mesh.geometry);
-    mesh.geometry = geo;
-  }
+  const change = (fresh: Map<Mesh, BufferGeometry>): void => {
+    for (const [mesh, geo] of fresh) {
+      if (pattern.has(mesh)) mesh.geometry.dispose();
+      else pattern.set(mesh, mesh.geometry);
+      mesh.geometry = geo;
+    }
+  };
+  change(recutPieces(human.meshes, human.params));
+  // Long hair lies on all of that.
+  change(relayHair(human.meshes));
   return true;
 }
 

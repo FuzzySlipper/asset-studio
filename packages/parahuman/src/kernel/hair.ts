@@ -3,16 +3,18 @@
  * eyebrows and facial hair made here, hair grown from the scalp (`scalp-hair.ts`) and hats (`hatter.ts`).
  *
  * The older floating styles (`bob`, `long`, `ponytail`, `braid`, `twin-braids`, `half-up`, `bun`, `topknot`,
- * `curly`, `mohawk`) were removed. Long loose hair is still a sculpted wig (`Wardrobe -> Hair`).
+ * `curly`, `mohawk`) were removed. Long loose hair and braids are laid over the clothes by `scalp-hair.ts` too.
  */
 
+import type { BufferGeometry } from 'three';
 import type { BodyField } from './drape';
 import { measureFaceAnchors } from './expressions';
 import type { HumanParams } from '../params';
 import type { HumanQuality } from '../surfaces';
 import type { MorphEvaluation } from './types';
 import { buildHat, hatRoom, isHat } from './hatter';
-import { buildScalpHair, isScalpHair } from './scalp-hair';
+import { buildScalpHair, hairEnd, isLongHair, isScalpHair } from './scalp-hair';
+import { readShoulders } from './shoulders';
 import { pressUnder, readSkull } from './skull';
 
 export interface HairMeshData {
@@ -30,6 +32,8 @@ export interface HairMeshData {
    *  - >0 = progressive blend into `neck_01` / `spine_03` for lower draped locks
    */
   torsoBlend: Float32Array;
+  /** Eight bones and their shares for every vertex, where `torsoBlend` is not enough. */
+  bones?: { ids: Uint16Array; shares: Float32Array };
 }
 
 export interface MpfbHairBundle {
@@ -1000,6 +1004,8 @@ export function buildMpfbHair(
   params: HumanParams,
   quality: HumanQuality,
   _field?: BodyField,
+  /** The finished body and clothes, for hair that hangs down on them, and the bone of the head. */
+  worn?: { meshes: Iterable<BufferGeometry>; headBone: number },
 ): MpfbHairBundle {
   const t0 = performance.now();
   const style = params['style.hairStyle'];
@@ -1034,7 +1040,9 @@ export function buildMpfbHair(
   if (head && hat) parts.push(...buildHat(head, hat));
 
   if (head && isScalpHair(style)) {
+    const ground = isLongHair(style) && worn ? readShoulders(head, worn.meshes, hairEnd(head, style, params['style.hairLength'])) : null;
     parts.push(...buildScalpHair(head, {
+      ground, headBone: worn?.headBone, fall: params['style.hairFall'],
       style, part: partMode, length: params['style.hairLength'], volume, wave: params['style.hairWave'], recede: params['style.hairRecede'], quality, hat: hat && hatRoom(head, hat),
     }));
   } else if (style === 'buzz') {

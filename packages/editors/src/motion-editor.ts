@@ -975,6 +975,7 @@ export function mountMotionEditor(
         surfaceMode,
         quality: 'medium',
         headless: parahumanHeadless,
+        previewWear: true,
       });
       human.root.updateMatrixWorld(true);
 
@@ -1074,6 +1075,7 @@ export function mountMotionEditor(
         facesUrl: parahumanDataUrl ? `${parahumanDataUrl}/faces` : undefined,
       });
       const human = built.human;
+      human.setPreviewWear(true);
 
       activeParahuman = human;
       activePainter = built.painter;

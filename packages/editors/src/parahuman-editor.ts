@@ -359,6 +359,7 @@ export function mountParahumanEditor(
         <button type="button" class="as-ed-btn" data-frame="fps" title="First-person eye-anchor camera preview (enables Headless)">FPS Cam</button>
         <button type="button" class="as-ed-btn" data-act="toggle-headless" title="Hide head & neck skin regions and head accessories for FPS preview">Headless</button>
         <button type="button" class="as-ed-btn" data-act="toggle-clothes" title="Hide clothes for fast body editing; click again to re-drape all clothes">Hide Clothes</button>
+        <button type="button" class="as-ed-btn active" data-act="toggle-preview-wear" aria-pressed="true" title="Cover bare skin with a plain top and shorts. Preview only: never saved or exported.">Cover</button>
         <button type="button" class="as-ed-btn" data-act="quick-attach" title="Toggle attachpoints & sockets overlay">Attachpoints</button>
         <span class="as-ed-spacer"></span>
         <select class="as-ed-select" data-role="glb-budget" aria-label="Dressed GLB triangle budget" title="Approximate triangle budget for the entire dressed export">
@@ -395,6 +396,7 @@ export function mountParahumanEditor(
   const clothQualityEl = container.querySelector<HTMLSelectElement>('[data-role="cloth-quality"]')!;
   const poseEl = container.querySelector<HTMLSelectElement>('[data-role="pose"]')!;
   const toggleClothesBtn = container.querySelector<HTMLButtonElement>('[data-act="toggle-clothes"]')!;
+  const previewWearBtn = container.querySelector<HTMLButtonElement>('[data-act="toggle-preview-wear"]')!;
   const toggleHeadlessBtn = container.querySelector<HTMLButtonElement>('[data-act="toggle-headless"]')!;
   const fpsCamBtn = container.querySelector<HTMLButtonElement>('button[data-frame="fps"]')!;
   const quickAttachBtn = container.querySelector<HTMLButtonElement>('[data-act="quick-attach"]')!;
@@ -949,6 +951,7 @@ export function mountParahumanEditor(
   });
 
   let headlessMode = false;
+  let previewWear = true;
   let fpsCamActive = false;
   let restoreHeadAfterInspection = false;
 
@@ -1340,6 +1343,7 @@ export function mountParahumanEditor(
       textures: true,
       seed: 1,
       headless: headlessMode,
+      previewWear,
     });
     human.setPose(prevPose);
     scene.add(human.root);
@@ -3083,6 +3087,7 @@ export function mountParahumanEditor(
         surfaceMode: state.surfaceMode,
         textures: true,
         seed: 1,
+        previewWear,
       });
       refreshBasisDropdown();
       human.setPose(state.pose);
@@ -3176,6 +3181,12 @@ export function mountParahumanEditor(
   toggleClothesBtn.addEventListener('click', () => {
     stopClothLab();
     setClothesHidden(!clothesHidden);
+  });
+  previewWearBtn.addEventListener('click', () => {
+    previewWear = !previewWear;
+    previewWearBtn.classList.toggle('active', previewWear);
+    previewWearBtn.setAttribute('aria-pressed', String(previewWear));
+    human?.setPreviewWear(previewWear);
   });
   toggleHeadlessBtn.addEventListener('click', () => {
     restoreHeadAfterInspection = false;

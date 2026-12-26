@@ -1774,7 +1774,7 @@ export function mountWardrobeOnHuman(
   };
 
   const hideHair = () => {
-    for (const name of ['hair', 'hair.main', 'hair.scalp', 'hair.bangs', 'wig']) hideProc(name);
+    for (const name of ['hair', 'hair.main', 'hair.scalp', 'hair.tie', 'hair.bangs', 'wig']) hideProc(name);
   };
 
   // A hat made on the head gives way to one from the wardrobe. Hair goes flat under whichever is worn.
