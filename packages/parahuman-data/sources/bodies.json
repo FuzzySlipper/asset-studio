@@ -55,11 +55,14 @@
     "shoulderSpan": [0, 1],
     "upperMass": [0, 1],
     "hipSpan": [0, 1],
-    "bust": [0, 1],
+    "bust": [0, 2],
+    "bustProjection": [0, 1],
+    "bustDrape": [0, 1],
     "bustSupport": [0, 1],
     "bustLift": [0, 1],
     "waistCinch": [0, 1]
   },
+  "tissueDefaults": { "bustProjection": 0.35, "bustDrape": 0.75 },
   "templates": {
     "Titan": {
       "shoulderSpan": 0.85,
@@ -88,9 +91,11 @@
     },
     "Hourglass": {
       "hipSpan": 0.9,
-      "bust": 0.9,
-      "bustLift": 0.15,
-      "bustSupport": 0.2,
+      "bust": 1.25,
+      "bustProjection": 0.25,
+      "bustDrape": 0.85,
+      "bustLift": 0.05,
+      "bustSupport": 0.1,
       "waistCinch": 0.35,
       "glutes": 0.6,
       "quads": 0.3,
@@ -100,7 +105,9 @@
     "Corset": {
       "waistCinch": 0.95,
       "hipSpan": 0.6,
-      "bust": 0.7,
+      "bust": 1.05,
+      "bustProjection": 0.3,
+      "bustDrape": 0.65,
       "bustPattern": "close",
       "bustLift": 0.85,
       "bustSupport": 1

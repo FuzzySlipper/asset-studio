@@ -95,13 +95,18 @@ async function start() {
     get('open').textContent = 'Library · ' + names.length * Object.keys(examples).length;
   }
   let pinned = false;
+  let reference: { frame: string; recipe: Recipe; label: string } | undefined;
   const pin = get('pin') as HTMLButtonElement;
   get('base-name').textContent = label + ' base';
   pin.onclick = () => {
     pinned = !pinned;
     pin.textContent = pinned ? 'Unpin' : 'Pin left';
     pin.setAttribute('aria-pressed', String(pinned));
-    get('base-name').textContent = pinned ? describeFrame(name) + ' · ' + (example || 'Custom') : label + ' base';
+    reference = pinned
+      ? { frame: name, recipe: { ...recipe }, label: describeFrame(name) + ' · ' + (example || 'Custom') }
+      : undefined;
+    get('base-name').textContent = reference?.label ?? label + ' base';
+    get('build-name').textContent = example || 'Custom';
     replaceFigure(0, pinned ? evaluate(frame, recipe) : original(frame));
     setPose();
   };
@@ -280,11 +285,26 @@ async function start() {
     sliders.get('support')!.disabled = !recipe.gravity;
     bustGravity.checked = recipe.bustGravity;
     sliders.get('bustSupport')!.disabled = !recipe.bustGravity;
+    sliders.get('bustDrape')!.disabled = !recipe.bustGravity;
     select('bust-pattern', recipe.bustPattern);
     if (meta) keys(dimensions).forEach((key, i) => select(key, name.split('_')[i]));
     else select('frame', name);
     const approved = project?.status(name, recipe);
     get('build-name').textContent = approved?.name || example || 'Custom';
+    if (reference) {
+      get('base-name').textContent = reference.label;
+      const left = reference.recipe;
+      const changed = keys(recipe).filter((key) => recipe[key] !== left[key]);
+      if (reference.frame === name && !get('bust').hidden && changed.length === 1 && changed[0] in bustControls) {
+        const key = changed[0] as keyof typeof bustControls;
+        const setting = (r: Recipe) =>
+          bustControls[key] +
+          ' ' +
+          (key === 'bust' ? (2 * r.bust * frame.scale ** 3).toFixed(2) + ' L' : Math.round(100 * r[key]) + '%');
+        get('base-name').textContent = setting(left);
+        get('build-name').textContent = setting(recipe);
+      }
+    }
     select('examples', approved?.custom ? '' : example);
     select('shape-examples', approved?.custom ? '' : example);
     select('pattern', recipe.pattern);
@@ -299,7 +319,13 @@ async function start() {
 
     const shapeView = !get('shape').hidden || !get('bust').hidden;
     const measures: [string, number][] = [['Height', frame.height]];
-    if (shapeView) {
+    if (!get('bust').hidden) {
+      measures.push(
+        ['Chest depth', dimensionsOf(frame.anchors, pos).chest],
+        ['Added reach', surface.forward],
+        ['Drop', surface.drop],
+      );
+    } else if (shapeView) {
       const d = dimensionsOf(frame.anchors, pos);
       measures.push(
         ['Shoulder width', d.shoulders],
@@ -360,7 +386,7 @@ async function start() {
     update();
   };
   get('clear-bust').onclick = () => {
-    for (const key of keys(bustControls)) recipe[key] = 0;
+    for (const key of keys(bustControls)) recipe[key] = blank[key];
     recipe.bustGravity = true;
     recipe.bustPattern = 'natural';
     example = '';

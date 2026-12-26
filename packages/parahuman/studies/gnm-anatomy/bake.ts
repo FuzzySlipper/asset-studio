@@ -43,7 +43,7 @@ export async function bake(
       const previous: Record<string, string> | undefined = solveBody
         ? undefined
         : JSON.parse(gunzipSync(readFileSync(extra)).toString());
-      const solveBust = !previous?.bustBaseLift;
+      const solveBust = !previous?.bustBaseLiftFirm;
       if (!solvePrimary && !solveBody && !solveBust) continue;
       const bytes = readFileSync(gnm ? join(inputs, id + '.aspack') : join(inputs, id, 'metahuman.aspack'));
       const high = gnm ? undefined : readFileSync(join(inputs, id, 'metahuman-high.aspack'));
@@ -65,6 +65,7 @@ export async function bake(
       }
       if (solveBody || solveBust) {
         const fields = previous ?? encode(await physiqueFields(device, body, atlas, maps));
+        for (const key of Object.keys(fields)) if (key.startsWith('bust')) delete fields[key];
         Object.assign(fields, encode(await bustFields(device, body)));
         writeFileSync(extra, gzipSync(JSON.stringify(fields), { level: 2 }));
         console.log(id, 'new body fields', Object.keys(fields).length);

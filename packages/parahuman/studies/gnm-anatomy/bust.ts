@@ -1,15 +1,11 @@
 import { createWorld } from 'nedo-web-sim';
 import { Vector3 } from 'three';
-import { addCell, joint, smooth, smoothDelta, vector, volume, type Body } from './geometry';
+import { addCell, smooth, vector, volume, type Body } from './geometry';
+import { attachment, columns, rows, layers, count, grid, height, theta } from './bust-grid';
 
 // One curved pad per side. Parameterize the front surface around the rib
 // cage, with the sternum at column zero and the axilla at the far edge.
 // Both halves sample the same material solve at their own skin positions.
-const columns = 23,
-  rows = 25,
-  layers = 4,
-  count = columns * rows;
-const angle = 1.52;
 const patterns = {
   // Center angle, height on the torso, outer extent, lateral pressure.
   natural: [0.52, 0.761, 0.85, 0.45],
@@ -18,11 +14,6 @@ const patterns = {
   close: [0.4, 0.78, 0.84, 0.12],
 };
 type Distribution = keyof typeof patterns;
-const grid = (i: number, j: number) => i * columns + j;
-const blend = (a: number, b: number, t: number) => a + t * (b - a);
-const height = (i: number) => 0.535 + (0.51 * i) / (rows - 1);
-const theta = (j: number) => (angle * j) / (columns - 1);
-
 function topology() {
   const pins: number[] = [],
     tet: number[] = [],
@@ -44,39 +35,8 @@ function topology() {
 const mesh = topology();
 
 function fit(body: Body) {
-  const x = body.basePositions,
-    hip = joint(body, 'thigh_r').y,
-    rise = joint(body, 'upperarm_r').y - hip;
-  let width = 0,
-    depth = 0;
-  body.regions.forEach((r, i) => {
-    if (r !== 0 || Math.abs((x[3 * i + 1] - hip) / rise - 0.77) > 0.08) return;
-    width = Math.max(width, Math.abs(x[3 * i]));
-    depth = Math.max(depth, x[3 * i + 2]);
-  });
-  const ids: { vertex: number; start: number; s: number; t: number; sign: number }[] = [];
-  const mass = new Float64Array(count),
-    reach = new Float64Array(count);
-  body.regions.forEach((region, id) => {
-    if (region !== 0 || x[3 * id + 2] <= 0) return;
-    const p = vector(x, id);
-    const a = Math.atan2(Math.abs(p.x) / width, p.z / depth);
-    const u = (a / angle) * (columns - 1),
-      v = ((p.y - hip) / rise - height(0)) / (height(1) - height(0));
-    if (u >= columns - 1 || v < 0 || v >= rows - 1) return;
-    const j = Math.floor(u),
-      i = Math.floor(v),
-      s = u - j,
-      t = v - i;
-    ids.push({ vertex: id, start: grid(i, j), s, t, sign: Math.sign(p.x) });
-    const radius = Math.hypot(p.x / width, p.z / depth);
-    for (let m = Math.max(0, i - 2); m <= Math.min(rows - 1, i + 3); m++)
-      for (let n = Math.max(0, j - 2); n <= Math.min(columns - 1, j + 3); n++) {
-        const w = Math.exp(-0.55 * ((v - m) ** 2 + (u - n) ** 2));
-        mass[grid(m, n)] += w;
-        reach[grid(m, n)] += w * radius;
-      }
-  });
+  const x = body.basePositions;
+  const { width, depth, hip, rise, mass, reach, transfer } = attachment(body, 1, true);
   // Missing samples occur at the armhole. Continue the closest rib
   // section there before smoothing out the sampling grid.
   const radii = reach.map((r, i) => (mass[i] ? r / mass[i] : 1));
@@ -111,26 +71,12 @@ function fit(body: Body) {
     area[b] += share;
     area[c] += share;
   }
-  function transfer(motion: Float32Array) {
-    const d = new Float32Array(x.length);
-    for (const { vertex, start, s, t, sign } of ids)
-      for (let k = 0; k < 3; k++) {
-        const a = start * 3 + k,
-          b = a + columns * 3;
-        const offset = blend(blend(motion[a], motion[a + 3], s), blend(motion[b], motion[b + 3], s), t);
-        // Ease lateral travel at the medial attachments. A lifted, close
-        // distribution must not pull the two sides through one another.
-        d[3 * vertex + k] = k === 0 ? offset * sign * smooth(0, 0.037, Math.abs(x[3 * vertex])) : offset;
-      }
-    smoothDelta(d, body.skinTri, 3);
-    return d;
-  }
   // Integrate the swept volume on the actual welded skin. Only triangles
   // in or near this patch can contribute to the difference.
   const faces: number[] = [];
   for (let t = 0; t < body.skinTri.length; t += 3) {
     const i = body.skinTri[t];
-    if (Math.abs(x[3 * i + 1] - hip - rise * 0.78) < 0.22 && x[3 * i + 2] > -0.08)
+    if (Math.abs(x[3 * i + 1] - hip - rise * 0.76) < 0.24 && x[3 * i + 2] > -0.08)
       faces.push(i, body.skinTri[t + 1], body.skinTri[t + 2]);
   }
   const base = volume(x, faces);
@@ -145,18 +91,18 @@ function fit(body: Body) {
 }
 type Patch = ReturnType<typeof fit>;
 
-function loadAt(id: number, pattern: Distribution) {
+function loadAt(id: number, pattern: Distribution, projected = false, litres = 0) {
   const [center, level, extent] = patterns[pattern];
   const a = theta(id % columns),
     y = height(Math.floor(id / columns));
-  const u = (a - center) / (a < center ? center : extent);
-  const v = (y - level) / (y < level ? 0.155 : 0.255);
-  const weight = Math.max(0, 1 - u * u - v * v) ** 1.3;
-  return { a, u, v, weight };
+  // At the same volume, spend more of a broad load on the lower and
+  // lateral surface. Keep the sternum and the upper attachment pinned.
+  const breadth = (projected ? 0.96 : 1.14) * (1 + 0.038 * litres);
+  const u = (a - center) / (a < center ? center : extent * breadth);
+  const v = (y - level) / (y < level ? 0.161 * breadth : 0.243 * breadth);
+  return { a, u, v, weight: Math.max(0, 1 - u * u - v * v) ** (projected ? 1.42 : 1.08) };
 }
 
-// Grow a paired, volume-controlled elastic skin. Leave the midline and
-// perimeter attached instead of expanding the entire pectoral surface.
 async function grow(device: GPUDevice, patch: Patch) {
   const { rest, area, transfer, measure } = patch;
   const world = await createWorld({
@@ -181,51 +127,63 @@ async function grow(device: GPUDevice, patch: Patch) {
     area.forEach((a, i) =>
       world.addSpring({ body: skin, vertexIndex: i, target: vector(rest, i).toArray(), stiffness: 5400 * a }),
     );
-    for (const pattern of Object.keys(patterns) as Distribution[]) {
-      const load = new Float32Array(rest.length);
-      area.forEach((a, i) => {
-        const { u, v, weight } = loadAt(i, pattern);
-        const dir = new Vector3(patterns[pattern][3] + 0.65 * u, 0.42 * v, 1).normalize();
-        dir.multiplyScalar(weight * a).toArray(load, i * 3);
-      });
-      skin.reset();
-      let pressure = 370;
-      for (const litres of [1, 2]) {
-        skin.setExternalForces(load.map((v) => v * pressure * litres));
-        for (let i = 0; i < 7; i++) {
-          world.step(12);
-          await device.queue.onSubmittedWorkDone();
+    for (const pattern of Object.keys(patterns) as Distribution[])
+      for (const projected of [false, true]) {
+        skin.reset();
+        let pressure = projected ? 430 : 300;
+        for (const litres of [1, 2, 4]) {
+          const load = new Float32Array(rest.length);
+          area.forEach((a, i) => {
+            const { u, v, weight } = loadAt(i, pattern, projected, litres);
+            const lateral = patterns[pattern][3] * (projected ? 0.86 : 1.12);
+            const dir = new Vector3(
+              lateral + (projected ? 0.59 : 0.94) * u,
+              (projected ? 0.45 : 0.8) * v,
+              1,
+            ).normalize();
+            dir.multiplyScalar(weight * a * Math.min(700, pressure * litres)).toArray(load, i * 3);
+          });
+          skin.setExternalForces(load);
+          for (let i = 0; i < 7; i++) {
+            world.step(12);
+            await device.queue.onSubmittedWorkDone();
+          }
+          const motion = (await skin.readPositions()).map((v, i) => v - rest[i]);
+          const delta = transfer(motion);
+          let actual = measure(delta);
+          pressure = Math.min(700, pressure * litres) / actual;
+          // Calibrate both profiles against swept skin volume, not depth.
+          for (let j = 0; j < 8 && Math.abs(actual - litres) > 0.002; j++) {
+            const ratio = (litres / actual) ** 0.8;
+            for (let i = 0; i < motion.length; i++) motion[i] *= ratio;
+            for (let i = 0; i < delta.length; i++) delta[i] *= ratio;
+            actual = measure(delta);
+          }
+          shapes.set(pattern + litres + (projected ? 'Forward' : 'Broad'), motion);
         }
-        const motion = (await skin.readPositions()).map((v, i) => v - rest[i]);
-        let actual = measure(transfer(motion));
-        pressure *= litres / actual;
-        // Correct the small difference between pressure on the pad and
-        // displacement on the two non-identical skin patches.
-        for (let j = 0; j < 6 && Math.abs(actual - litres) > 0.002; j++) {
-          const ratio = (litres / actual) ** 0.82;
-          for (let i = 0; i < motion.length; i++) motion[i] *= ratio;
-          actual = measure(transfer(motion));
-        }
-        shapes.set(pattern + litres, motion);
       }
-    }
   } finally {
     world.dispose();
   }
   return shapes;
 }
 
-// Grow the volume outward from the rib wall. Gravity acts on the actual
-// tetrahedral mass. A supporting garment catches the lower pole and can
-// move that cradle upward and inward without changing the added volume.
-async function settle(device: GPUDevice, patch: Patch, growth: Float32Array) {
+// Six layers, from rib attachment through mobile tissue to the outer
+// skin. The two material stacks occupy the same volume. One has a much
+// smaller stiff core, freeing the middle layers to shear under gravity.
+const stiffness = {
+  Firm: [2.6, 2.1, 1.8, 1.5, 1.24, 1.65],
+  Soft: [1.6, 0.72, 0.47, 0.42, 0.48, 1.1],
+};
+type Material = keyof typeof stiffness;
+function cage(rest: Float32Array, growth: Float32Array, material: Material) {
   const positions = new Float32Array(3 * count * (layers + 1));
   const anchors: { id: number; point: Vector3; weight: number }[] = [];
   for (let i = 0; i < count; i++) {
     const { a, v, weight } = loadAt(i, 'natural');
-    const rest = vector(patch.rest, i);
-    const wall = rest.clone().addScaledVector(new Vector3(Math.sin(a), 0, Math.cos(a)), -0.012 - 0.026 * weight);
-    const outside = rest.add(vector(growth, i));
+    const surface = vector(rest, i);
+    const wall = surface.clone().addScaledVector(new Vector3(Math.sin(a), 0, Math.cos(a)), -0.012 - 0.027 * weight);
+    const outside = surface.add(vector(growth, i));
     for (let k = 0; k <= layers; k++)
       wall
         .clone()
@@ -234,6 +192,22 @@ async function settle(device: GPUDevice, patch: Patch, growth: Float32Array) {
     const hold = weight * smooth(0.85, -0.45, v);
     if (hold > 0) anchors.push({ id: layers * count + i, point: outside, weight: hold });
   }
+  const scale = new Float32Array(mesh.tetrahedra.length / 4);
+  const reach = growth.reduce((max, v, i) => (i % 3 === 2 ? Math.max(max, v) : max), 0);
+  const tension = 1 + 1.05 * smooth(0.065, 0.131, reach);
+  const cells = (columns - 1) * (rows - 1);
+  for (let i = 0; i < scale.length; i++) {
+    const cell = Math.floor(i / 6);
+    const layer = Math.floor(cell / cells);
+    const y = height(Math.floor((cell % cells) / (columns - 1)) + 0.5);
+    // Gradually reinforce the tissue near the collar. The lower pole
+    // remains mobile even though the deep surface is fixed to the ribs.
+    scale[i] = tension * stiffness[material][layer] * (1 + 0.65 * smooth(0.78, 0.99, y));
+  }
+  return { positions, anchors, scale };
+}
+
+async function settle(device: GPUDevice, patch: Patch, shapes: Map<string, Float32Array>) {
   const world = await createWorld({
     device,
     fixedDt: 1 / 250,
@@ -242,41 +216,53 @@ async function settle(device: GPUDevice, patch: Patch, growth: Float32Array) {
     preloadPipelines: ['tet'],
   });
   try {
-    const solid = world.addSoftBody({
-      positions,
-      tetrahedra: mesh.tetrahedra,
-      pinnedVertices: mesh.pins,
-      renderExport: false,
-      fixInvertedRestTets: true,
-      selfContact: false,
-      material: { density: 930, youngModulus: 3200, poissonRatio: 0.44, dampingRate: 17, strainDamping: 0.003 },
-    });
-    const springs = anchors.map(({ id, point }) =>
-      world.addSpring({ body: solid, vertexIndex: id, target: point.toArray(), stiffness: 0 }),
-    );
-    const results: Float32Array[] = [];
-    for (const state of ['free', 'supported', 'lifted']) {
-      if (state !== 'free')
-        springs.forEach((spring, i) => {
-          const { point, weight } = anchors[i];
-          spring.setStiffness(13 * weight);
-          if (state === 'lifted')
-            spring.setTarget(
-              point
-                .clone()
-                .add(new Vector3(-0.016, 0.038, 0.003))
-                .toArray(),
-            );
+    const pads = [];
+    for (const [key, growth] of shapes)
+      for (const material of ['Firm', 'Soft'] as const) {
+        const { positions, anchors, scale } = cage(patch.rest, growth, material);
+        const solid = world.addSoftBody({
+          positions,
+          tetrahedra: mesh.tetrahedra,
+          pinnedVertices: mesh.pins,
+          tetStiffnessScale: scale,
+          renderExport: false,
+          fixInvertedRestTets: true,
+          selfContact: false,
+          collisionMask: 0,
+          material: { density: 930, youngModulus: 3200, poissonRatio: 0.44, dampingRate: 17, strainDamping: 0.003 },
         });
-      solid.reset();
-      for (let k = 0; k < 11; k++) {
+        const springs = anchors.map(({ id, point }) =>
+          world.addSpring({ body: solid, vertexIndex: id, target: point.toArray(), stiffness: 0 }),
+        );
+        pads.push({ key: key + material, solid, springs, anchors, positions });
+      }
+    const results = new Map<string, Float32Array>();
+    for (const state of ['Free', 'Held', 'Lift']) {
+      for (const { solid, springs, anchors } of pads) {
+        if (state !== 'Free')
+          springs.forEach((spring, i) => {
+            const { point, weight } = anchors[i];
+            spring.setStiffness(12 * weight);
+            if (state === 'Lift')
+              spring.setTarget(
+                point
+                  .clone()
+                  .add(new Vector3(-0.016, 0.038, 0.003))
+                  .toArray(),
+              );
+          });
+        solid.reset();
+      }
+      for (let k = 0; k < 12; k++) {
         world.step(12);
         await device.queue.onSubmittedWorkDone();
       }
-      const d = (await solid.readPositions())
-        .slice(3 * layers * count)
-        .map((v, i) => v - positions[3 * layers * count + i]);
-      results.push(d);
+      for (const { key, solid, positions } of pads) {
+        const d = (await solid.readPositions())
+          .slice(3 * layers * count)
+          .map((v, i) => v - positions[3 * layers * count + i]);
+        results.set(key + state, d);
+      }
     }
     return results;
   } finally {
@@ -288,29 +274,26 @@ export async function bustFields(device: GPUDevice, body: Body) {
   const patch = fit(body);
   const fields: Record<string, Float32Array> = {};
   const shapes = await grow(device, patch);
-  const [native, held, lifted] = await settle(device, patch, new Float32Array(patch.rest.length));
-  fields.bustBaseLift = patch.transfer(lifted.map((v, i) => v - held[i]));
-  for (const [key, growth] of shapes) {
-    const [free, supported, raised] = await settle(device, patch, growth);
-    const relaxed = patch.transfer(growth);
-    const sag = patch.transfer(free.map((v, i) => v - native[i]));
-    const cradle = patch.transfer(supported.map((v, i) => v - held[i]));
-    const lift = patch.transfer(raised.map((v, i) => v - supported[i]));
-    const prefix = 'bust_' + key;
-    fields[prefix] = relaxed;
-    fields[prefix + 'Free'] = sag;
-    fields[prefix + 'Held'] = cradle;
-    fields[prefix + 'Lift'] = lift;
-    const drop = (d: Float32Array) => Math.round(-1000 * Math.min(...d.filter((_, i) => i % 3 === 1)));
-    console.log(
-      key,
-      patch.measure(relaxed).toFixed(3),
-      'L, free/held drop mm',
-      drop(sag),
-      drop(cradle),
-      'lift mm',
-      drop(lift.map((v) => -v)),
-    );
+  const native = await settle(device, patch, new Map([['', new Float32Array(patch.rest.length)]]));
+  const diff = (a: Float32Array, b: Float32Array) => a.map((v, i) => v - b[i]);
+  for (const m of ['Firm', 'Soft'])
+    fields['bustBaseLift' + m] = diff(native.get(m + 'Lift')!, native.get(m + 'Held')!);
+  for (const pattern of Object.keys(patterns)) {
+    const group = new Map([...shapes].filter(([key]) => key.startsWith(pattern)));
+    const settled = await settle(device, patch, group);
+    for (const [key, growth] of group) {
+      const prefix = 'bust_' + key;
+      fields[prefix] = growth;
+      const drops = [];
+      for (const m of ['Firm', 'Soft']) {
+        const free = diff(settled.get(key + m + 'Free')!, native.get(m + 'Free')!);
+        fields[prefix + m + 'Free'] = free;
+        fields[prefix + m + 'Held'] = diff(settled.get(key + m + 'Held')!, native.get(m + 'Held')!);
+        fields[prefix + m + 'Lift'] = diff(settled.get(key + m + 'Lift')!, settled.get(key + m + 'Held')!);
+        drops.push(Math.round(-1000 * Math.min(...free.filter((_, i) => i % 3 === 1))));
+      }
+      console.log(key, patch.measure(patch.transfer(growth)).toFixed(3), 'L, firm/soft drop mm', drops.join('/'));
+    }
   }
   return fields;
 }

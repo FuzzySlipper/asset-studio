@@ -1,3 +1,4 @@
+import { attachment } from './bust-grid';
 import { BufferAttribute, BufferGeometry, MeshStandardMaterial, Quaternion, SkinnedMesh, Vector3 } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import type { ExternalBodyPack } from '../../src/kernel/external-body-kernel';
@@ -13,7 +14,7 @@ import { vertexNormals } from '../../src/cloth/geometry';
 import { editable, joint, smooth, smoothDelta, preserveFolds } from './geometry';
 import { bindBones, landmarks, sculpt } from './proportions';
 
-import { arms, channels, keys, shaping, type Recipe } from './recipes';
+import { arms, blank, channels, keys, shaping, type Recipe } from './recipes';
 export { blank, channels, examples, type Recipe } from './recipes';
 
 export interface FrameSource {
@@ -97,13 +98,21 @@ export function decode(data: FrameSource, id: string) {
     const top = Math.min(y - hip - 0.49 * (shoulderY - hip), hip + 0.945 * (shoulderY - hip) - y);
     return id.startsWith('f_') ? Math.max(short, top) : short;
   });
-  return { pack, fields, height, scale, kit, anchors: landmarks(pack, scale, normal) };
+  return {
+    pack,
+    fields,
+    height,
+    scale,
+    kit,
+    chest: attachment(pack, scale).shape,
+    anchors: landmarks(pack, scale, normal),
+  };
 }
 export type Frame = ReturnType<typeof decode>;
 
 // Precomputed displacements on the same welded skin. Do the interpolation
 // before UV splitting, and never use the expanded surface to infer joint centres.
-export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
+export function evaluate({ pack, fields, scale, chest, anchors }: Frame, r: Recipe) {
   const delta = new Float32Array(pack.basePositions.length);
   const add = (key: string, amount: number) => {
     if (!amount) return;
@@ -132,22 +141,18 @@ export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
       add(key + 'Wall', w * r.support);
     } else add(key, w);
   }
+  let forward = 0,
+    drop = 0;
   if (r.bust || r.bustLift) {
     // A legacy pack cannot reproduce this recipe. Skipping the missing
     // fields would export a different body under the same approved key.
-    if (!fields.bustBaseLift)
+    if (!fields.bustBaseLiftFirm)
       throw Error('Missing bust responses. Run studio parahuman bodies prepare on the Studio host to rebuild them.');
-    const target = r.bust * 2;
-    add('bustBaseLift', r.bustLift * Math.max(0, 1 - target));
-    for (const litres of [1, 2]) {
-      const w = Math.max(0, 1 - Math.abs(litres - target));
-      const prefix = 'bust_' + r.bustPattern + litres;
-      add(prefix, w);
-      if (r.bustGravity) {
-        add(prefix + 'Free', w * (1 - r.bustSupport));
-        add(prefix + 'Held', w * r.bustSupport);
-      }
-      add(prefix + 'Lift', w * r.bustLift);
+    const motion = chest(fields, r);
+    for (let i = 0; i < delta.length; i += 3) {
+      forward = Math.max(forward, motion[i + 2] * scale);
+      drop = Math.max(drop, -motion[i + 1] * scale);
+      for (let k = 0; k < 3; k++) delta[i + k] += motion[i + k];
     }
   }
   const result = pack.basePositions.map((v, i) => {
@@ -157,8 +162,11 @@ export function evaluate({ pack, fields, scale, anchors }: Frame, r: Recipe) {
   sculpt(pack, anchors, result, r);
   // Deeper changes around the neck and chest can squeeze several adjacent
   // creases. Stop as soon as their projected areas are positive again.
-  preserveFolds(pack, result, keys(shaping).some((key) => r[key]) ? 18 : 6);
-  return { points: result, bones: bindBones(pack, anchors, r) };
+  // The longest crease under a heavy, narrowly projected layer needs
+  // more iterations to distribute the correction over neighboring faces.
+  const passes = r.bust > 1 ? 32 : keys(shaping).some((key) => r[key] !== blank[key]) ? 18 : 6;
+  preserveFolds(pack, result, passes);
+  return { forward, drop, points: result, bones: bindBones(pack, anchors, r) };
 }
 export type Surface = { points: Float32Array; bones: ExternalBodyPack['bones'] };
 export const original = ({ pack }: Frame): Surface => ({ points: pack.basePositions, bones: pack.bones });

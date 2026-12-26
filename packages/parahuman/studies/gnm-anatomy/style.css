@@ -417,7 +417,7 @@ a {
   margin: 10px 0;
 }
 #bust .control {
-  grid-template-columns: 67px minmax(0, 1fr) 56px;
+  grid-template-columns: 80px minmax(0, 1fr) 56px;
 }
 #bust output {
   white-space: nowrap;

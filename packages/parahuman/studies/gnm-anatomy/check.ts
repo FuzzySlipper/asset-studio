@@ -104,7 +104,8 @@ for (const name of ids) {
     Fat: { ...blank, deltoid: 1.35, biceps: 1.35, triceps: 1.35, brachialis: 1.35, forearm: 1.35, cover: 1 },
   };
   for (const c of channels) checks[c] = { ...blank, [c]: 1 };
-  for (const c of keys(shaping)) if (c !== 'bustSupport') checks[c] = { ...blank, [c]: 1 };
+  for (const c of keys(shaping))
+    if (!['bustSupport', 'bustProjection', 'bustDrape'].includes(c)) checks[c] = { ...blank, [c]: 1 };
   for (const bustPattern of ['natural', 'lower', 'wide', 'close'] as const) {
     const full = { ...blank, bust: 1, bustPattern };
     checks[bustPattern + '-1L'] = { ...full, bust: 0.5, bustGravity: false };
@@ -112,8 +113,16 @@ for (const name of ids) {
     checks[bustPattern + '-free'] = full;
     checks[bustPattern + '-held'] = { ...full, bustSupport: 1 };
     checks[bustPattern + '-lift'] = { ...full, bustSupport: 1, bustLift: 1 };
+    const max = { ...full, bust: 2 };
+    checks[bustPattern + '-3L'] = { ...full, bust: 1.5, bustDrape: 0.7, bustProjection: 0.6, bustSupport: 0.15 };
+    checks[bustPattern + '-firm'] = { ...max, bustDrape: 0 };
+    checks[bustPattern + '-soft'] = { ...max, bustDrape: 1 };
+    checks[bustPattern + '-broad'] = { ...max, bustProjection: 0, bustDrape: 1 };
+    checks[bustPattern + '-forward'] = { ...max, bustProjection: 1, bustDrape: 1 };
+    checks[bustPattern + '-supported'] = { ...max, bustProjection: 1, bustSupport: 1, bustLift: 1 };
+    checks[bustPattern + '-highRest'] = { ...max, bustGravity: false };
   }
-  const chest = new Map<string, { drop: number; side: number; up: number }>();
+  const chest = new Map<string, { drop: number; side: number; up: number; reach: number }>();
   const reference = dimensionsOf(frame.anchors, x);
   for (const pattern of ['front', 'lower', 'flanks', 'even'] as const) {
     for (const litres of [2, 4]) {
@@ -136,7 +145,12 @@ for (const name of ids) {
         // of the affected material points and also check the total depth.
         let advance = 0;
         for (let i = 2; i < p.length; i += 3) advance = Math.max(advance, p[i] - x[i]);
-        assert.ok(advance > 0.03 && dimensions.chest > reference.chest, name + ' bust projection ' + advance);
+        // Linear travel scales with stature, just as the target litres
+        // scale with its cube. Check the 3 cm response at reference scale.
+        assert.ok(
+          advance > 0.03 * frame.scale && dimensions.chest > reference.chest,
+          name + ' bust projection ' + advance,
+        );
         assert.equal(dimensions.hips, reference.hips);
       } else {
         assert.ok(dimensions.hips > reference.hips + 0.06);
@@ -145,10 +159,8 @@ for (const name of ids) {
     }
     if (label === 'waistCinch') assert.ok(dimensions.waist < reference.waist * 0.79);
     if (label.startsWith(r.bustPattern + '-')) {
-      if (!r.bustGravity) {
-        const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;
-        assert.ok(Math.abs(litres - 2 * r.bust) < 0.025, name + ' ' + label + ' added ' + litres + ' L');
-      }
+      const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;
+      assert.ok(Math.abs(litres - 2 * r.bust) < 0.025, name + ' ' + label + ' added ' + litres + ' L');
       let drop = 0,
         up = 0,
         side = 0;
@@ -157,7 +169,7 @@ for (const name of ids) {
         up = Math.max(up, p[i + 1] - x[i + 1]);
         side = Math.max(side, Math.abs(p[i]) - Math.abs(x[i]));
       }
-      chest.set(label, { drop, side, up });
+      chest.set(label, { drop, side, up, reach: surface.forward });
     }
     if (label === 'Titan') {
       // Compare matched material points in two upper-arm sections. Even
@@ -214,7 +226,7 @@ for (const name of ids) {
       if (face(p, i, normal).dot(original.fromArray(rest, i)) <= 0)
         assert.fail(name + ' ' + label + ' reversed skin triangle ' + i / 3);
     }
-    if (![...channels, ...keys(shaping)].some((c) => r[c] !== 0)) {
+    if (![...channels, ...keys(shaping)].some((c) => r[c] !== blank[c])) {
       const litres = (1000 * (volume(p, f) - base)) / frame.scale ** 3;
       assert.ok(Math.abs(litres - r.litres) < 0.06, name + ' ' + label + ' volume drift: ' + litres);
     }
@@ -281,6 +293,13 @@ for (const name of ids) {
     verified++;
   }
   for (const pattern of ['natural', 'lower', 'wide', 'close']) {
+    const firm = chest.get(pattern + '-firm')!,
+      soft = chest.get(pattern + '-soft')!;
+    assert.ok(soft.drop > firm.drop + 0.008 * frame.scale, name + ' ' + pattern + ' drape should increase drop');
+    assert.ok(
+      chest.get(pattern + '-forward')!.reach > chest.get(pattern + '-broad')!.reach + 0.006 * frame.scale,
+      name + ' ' + pattern + ' projection should increase reach',
+    );
     const free = chest.get(pattern + '-free')!,
       held = chest.get(pattern + '-held')!;
     assert.ok(free.drop > held.drop + 0.003 * frame.scale, name + ' ' + pattern + ' support failed to reduce drop');

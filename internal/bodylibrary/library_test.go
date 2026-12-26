@@ -179,6 +179,8 @@ func TestEarlierBodyRecipesKeepTheirShapeAndApproval(t *testing.T) {
 	}
 	delete(b.Recipe, "bustGravity")
 	delete(b.Recipe, "bustPattern")
+	delete(b.Recipe, "bustProjection")
+	delete(b.Recipe, "bustDrape")
 	doc := project{Schema: schema, Approved: []string{b.Key}, Custom: []Body{b}}
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -202,13 +204,16 @@ func TestEarlierBodyRecipesKeepTheirShapeAndApproval(t *testing.T) {
 	if bodies[0].Recipe["bustGravity"] != true || bodies[0].Recipe["bustPattern"] != "natural" {
 		t.Fatal("missing defaults for a legacy recipe")
 	}
+	if bodies[0].Recipe["bustProjection"] != .35 || bodies[0].Recipe["bustDrape"] != .75 {
+		t.Fatal("legacy bodies should inherit the same tissue settings as the editor")
+	}
 }
 
 func TestBustAndAbdomenSettingsRoundTripIndependently(t *testing.T) {
 	dir := t.TempDir()
 	l := openGame(t, dir)
 	edits := Recipe{
-		"bust": .8, "bustPattern": "wide", "bustSupport": .35, "bustLift": .45, "bustGravity": false,
+		"bust": 2.0, "bustProjection": .2, "bustDrape": .95, "bustPattern": "wide", "bustSupport": .35, "bustLift": .45, "bustGravity": false,
 		"litres": 1.4, "pattern": "flanks", "support": .65, "gravity": true,
 	}
 	_, err := l.Save(SaveRequest{Key: "fitted", Frame: "f_med_unw", Template: "Corset", Recipe: edits})
@@ -224,7 +229,7 @@ func TestBustAndAbdomenSettingsRoundTripIndependently(t *testing.T) {
 			t.Fatalf("%s changed from %v to %v", key, value, saved.Recipe[key])
 		}
 	}
-	for field, value := range (Recipe{"bustPattern": "flanks", "bustSupport": 1.1, "bustGravity": "off"}) {
+	for field, value := range (Recipe{"bust": 2.1, "bustProjection": 1.1, "bustDrape": -.1, "bustPattern": "flanks", "bustSupport": 1.1, "bustGravity": "off"}) {
 		if _, err := l.Save(SaveRequest{Key: "fitted", Replace: true, Recipe: Recipe{field: value}}); err == nil {
 			t.Fatalf("accepted %s=%v, which the viewer cannot display", field, value)
 		}

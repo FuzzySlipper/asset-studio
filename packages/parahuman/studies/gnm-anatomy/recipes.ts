@@ -44,7 +44,13 @@ export const proportions = {
   hipSpan: 'Hip span',
   waistCinch: 'Waist cinch',
 };
-export const bustControls = { bust: 'Volume', bustSupport: 'Support', bustLift: 'Lift' };
+export const bustControls = {
+  bust: 'Volume',
+  bustProjection: 'Projection',
+  bustDrape: 'Drape',
+  bustSupport: 'Support',
+  bustLift: 'Lift',
+};
 export const shaping = { ...proportions, ...bustControls };
 export type Proportion = keyof typeof shaping;
 export type Channel = keyof typeof labels;
@@ -68,6 +74,7 @@ export const blank: Recipe = {
   gravity: true,
   bustGravity: true,
   bustPattern: 'natural',
+  ...catalog.tissueDefaults,
 };
 export const limits = { ...catalog.limits, ...catalog.proportions };
 // Authoring shortcuts stay out of the project's approved defaults.

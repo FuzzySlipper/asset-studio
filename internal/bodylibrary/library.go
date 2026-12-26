@@ -61,11 +61,12 @@ func Open(root, projectDir string) (*Library, error) {
 		return nil, err
 	}
 	var catalog struct {
-		Frames      []string
-		Limits      map[string][2]float64
-		Proportions map[string][2]float64
-		Templates   map[string]Recipe
-		Physiques   map[string]Recipe
+		Frames         []string
+		Limits         map[string][2]float64
+		Proportions    map[string][2]float64
+		TissueDefaults Recipe
+		Templates      map[string]Recipe
+		Physiques      map[string]Recipe
 	}
 	if err := json.Unmarshal(raw, &catalog); err != nil {
 		return nil, err
@@ -80,6 +81,7 @@ func Open(root, projectDir string) (*Library, error) {
 			for k := range l.Limits {
 				recipe[k] = float64(0)
 			}
+			maps.Copy(recipe, catalog.TissueDefaults)
 			maps.Copy(recipe, catalog.Physiques[name])
 			b := Body{Key: key, Name: name, Frame: frame, Recipe: recipe}
 			if err := l.validate(b); err != nil {
@@ -108,8 +110,13 @@ func Open(root, projectDir string) (*Library, error) {
 		if _, found := l.all[b.Key]; found {
 			return nil, fmt.Errorf("duplicate body %q in %s", b.Key, l.File)
 		}
-		// Earlier saved bodies predate the optional proportion controls.
-		// Their existing shape is the zero setting for each new channel.
+		// Fill only missing controls. Projection and drape describe how
+		// existing volume is carried, and have nonzero editor defaults.
+		for k, v := range catalog.TissueDefaults {
+			if _, present := b.Recipe[k]; !present && b.Recipe != nil {
+				b.Recipe[k] = v
+			}
+		}
 		for k := range catalog.Proportions {
 			if _, present := b.Recipe[k]; !present && b.Recipe != nil {
 				b.Recipe[k] = float64(0)

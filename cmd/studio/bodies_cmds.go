@@ -22,7 +22,8 @@ const bodyUsage = `usage: studio parahuman bodies COMMAND [--project DIR] [--jso
                            for an original frame or to change the source frame.
   save KEY --frame FRAME [--template Titan|Hourglass|Corset] [--set field=value]...
                            Shape controls (0 to 1): shoulderSpan, upperMass,
-                           hipSpan, waistCinch, bust, bustSupport and bustLift.
+                           hipSpan, waistCinch, bustProjection, bustDrape,
+                           bustSupport and bustLift. Volume uses bust=0..2.
                            bustPattern=natural|lower|wide|close and bustGravity=true|false.
   select KEY...            Replace the approved set. --file PATH reads one key
                            per line. Use --none for a deliberately empty set.
