@@ -403,7 +403,9 @@ function collapseVertexWeights(
 
 // ── 2. Garment & 4-part semantic classification ──────────────────────────────
 
-export function classifyMeshGarment(name: string): VdtmGarmentName {
+export function classifyMeshGarment(part: string): VdtmGarmentName {
+  // The inside of thick cloth belongs to its garment.
+  const name = part.replace(/^(garment\.[a-z]+)\.lining$/, '$1');
   if (name === 'body.skin') return 'skin_body';
   if (name === 'body.head' || name === 'body.neck') return 'skin_head';
   if (name === 'body.hand.L') return 'skin_hand_l';
@@ -1772,6 +1774,8 @@ export async function exportVdtmProfile(
       // A collar is open all round by design.
       if (
         !isTailoredPiece(m.name) &&
+        // Thick cloth has closed edges of its own.
+        !extracted.some((o) => o.name === `${m.name}.lining`) &&
         (m.garmentName === 'top' || m.garmentName === 'bottom' || m.garmentName === 'boots')
       ) {
         const cap = buildOpeningCaps(m);

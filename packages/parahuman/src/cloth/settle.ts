@@ -428,7 +428,7 @@ export async function settleCloth(scene: ClothScene, options: ClothSettleOptions
   };
   const piecesOf = (g: Garment) => scene.parts.filter((p) => p.vertCount && isTailoredPiece(p.name) && p.name.startsWith(`${g.part.name}.`));
   // The collar and flaps of a waistcoat lie under the coat too. Only their outsides count.
-  const laidOn = (g: Garment): ContactSurface[] => (g.part.garmentName === 'waistcoat' ? piecesOf(g) : []).filter((p) => !p.name.endsWith('.buttons')).map((p) => {
+  const laidOn = (g: Garment): ContactSurface[] => (g.part.garmentName === 'waistcoat' ? piecesOf(g) : []).filter((p) => !/\.(buttons|lining)$/.test(p.name)).map((p) => {
     const top = contactSurface(ride(p, g), partMesh(scene, p).tris), cloth = surfaceOf(g), grid = new PointGrid(cloth.points), keep: number[] = [];
     for (let i = 0; i < top.points.length; i += 3) {
       const [hit] = grid.closest(top.points[i], top.points[i + 1], top.points[i + 2], 0.05);

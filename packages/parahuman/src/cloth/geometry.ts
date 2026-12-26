@@ -396,8 +396,8 @@ export class SurfaceGrid {
     }
   }
 
-  /** Distance and outward direction from the closest surface point within one cell. */
-  query(x: number, y: number, z: number): { distance: number; normal: [number, number, number] } | null {
+  /** Distance and outward direction from the closest surface point within one cell. `height` is the part of the distance along that direction. */
+  query(x: number, y: number, z: number): { distance: number; height: number; normal: [number, number, number] } | null {
     const { points: p, tris, normals: n, cell } = this;
     const cx = Math.floor(x / cell) + 2048, cy = Math.floor(y / cell) + 2048, cz = Math.floor(z / cell) + 2048;
     let best = cell * cell, hit = -1, bu = 0, bv = 0;
@@ -425,7 +425,7 @@ export class SurfaceGrid {
     const nx = w * n[a] + bu * n[b] + bv * n[c], ny = w * n[a + 1] + bu * n[b + 1] + bv * n[c + 1], nz = w * n[a + 2] + bu * n[b + 2] + bv * n[c + 2];
     const l = Math.hypot(nx, ny, nz) || 1;
     const side = (x - (w * p[a] + bu * p[b] + bv * p[c])) * nx + (y - (w * p[a + 1] + bu * p[b + 1] + bv * p[c + 1])) * ny + (z - (w * p[a + 2] + bu * p[b + 2] + bv * p[c + 2])) * nz;
-    return { distance: Math.sign(side) * Math.sqrt(best), normal: [nx / l, ny / l, nz / l] };
+    return { distance: Math.sign(side) * Math.sqrt(best), height: side / l, normal: [nx / l, ny / l, nz / l] };
   }
 }
 

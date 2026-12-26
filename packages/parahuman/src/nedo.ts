@@ -5,7 +5,7 @@ import type { HumanModel } from './human';
 import { wearsWaistcoat, type HumanParams, type ParamId } from './params';
 import { extractClothConstraints } from './kernel/cloth-constraints';
 import { isTailoredPiece } from './cloth/pieces';
-import { holdsNeck, mixSkin, recutPieces } from './cloth/tailor';
+import { holdsNeck, mixSkin, recutPieces, thinSheet } from './cloth/tailor';
 import { classifyMeshGarment } from './vdtm-export';
 
 /** Drapes saved before the browser solver carry only the first group of fields. */
@@ -37,7 +37,7 @@ export function decodePoints(data: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
-const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets', 'outfit.waistcoatLapels', 'outfit.waistcoatButtons']);
+const PIECES = new Set(['outfit.facing', 'outfit.breast', 'outfit.buttons', 'outfit.cuffs', 'outfit.pockets', 'outfit.waistcoatLapels', 'outfit.waistcoatButtons', 'outfit.outerThickness', 'outfit.clothThickness']);
 
 export function nedoSource(human: HumanModel): string {
   const shape = Object.entries(human.params).filter(([id, value]) => !id.startsWith('style.') && !id.endsWith('Color')
@@ -93,6 +93,13 @@ export function applyNedoDrape(human: HumanModel, drape: NedoDrape): boolean {
     pattern.set(mesh!, base!);
     mesh!.geometry.dispose();
     mesh!.geometry = geo!;
+  }
+  // Cutting presses the garment itself. One that did not settle keeps its pattern for a reset.
+  for (const [name, mesh] of Object.entries(human.meshes)) if (/^garment\.[a-z]+$/.test(name) && !pattern.has(mesh)) {
+    const geo = mesh.geometry.clone(), thin = thinSheet(mesh.geometry);
+    if (thin) geo.attributes.position.array.set(thin);
+    pattern.set(mesh, mesh.geometry);
+    mesh.geometry = geo;
   }
   // Lapels, cuffs and buttons lie on the cloth, so they are cut again for its new shape.
   for (const [mesh, geo] of recutPieces(human.meshes, human.params)) {
@@ -189,8 +196,10 @@ export async function settleNedoDrape(human: HumanModel, run: NedoRunner, option
       triStart: indices.length / 3, triCount: tri.length / 3,
     };
     const pose = freezePose(mesh, local);
+    // Thickness is put on after the settle, so it does not change how the cloth falls.
+    const sheet = thinSheet(geo);
     pose(geo).forEach((posed, i) => {
-      point.fromBufferAttribute(geo.attributes.position, i).applyMatrix4(posed);
+      (sheet ? point.fromArray(sheet, i * 3) : point.fromBufferAttribute(geo.attributes.position, i)).applyMatrix4(posed);
       xyz.push(point.x, point.y, point.z);
     });
     for (const i of tri) indices.push(part.vertStart + i);

@@ -130,7 +130,7 @@ export interface Raster { mask: Uint8Array; depth: Float32Array; shade: Uint8Arr
 /** Semantic part ID used by region scoring, garment-boundary reports, and fitting.
  * Preserves legacy IDs 1..5 (hands, shoes, hair) and adds 6..10 for garments and armor. */
 export function featureId(mesh: Mesh): PartId {
-  const n = mesh.name;
+  const n = mesh.name.replace(/^(garment\.[a-z]+)\.lining$/, '$1');
   if (n === 'body.hand.L') return PART_ID.handL;
   if (n === 'body.hand.R') return PART_ID.handR;
   if (/^outfit\.(shoe|sole)\.L$/.test(n)) return PART_ID.shoeL;

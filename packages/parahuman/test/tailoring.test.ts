@@ -2,6 +2,7 @@ import './node-file-reader';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { Vector3, type Mesh, type MeshStandardMaterial } from 'three';
 import { applyNedoDrape, createHuman, exportVdtmProfile, nedoSource, resetNedoDrape, type HumanModel, type HumanParams } from '../src/index';
+import { SurfaceGrid, weldSurface } from '../src/cloth/geometry';
 import { encodeWords } from '../src/nedo';
 import { traceEdges } from '../src/paint/edges';
 import { figureScene } from '../src/paint/figure';
@@ -260,3 +261,108 @@ describe('a top over a skirt', () => {
     h.dispose();
   }, 60000);
 });
+
+describe('thick cloth', () => {
+  const thick: Partial<HumanParams> = { ...tailored, 'outfit.outerThickness': 9, 'outfit.clothThickness': 2 };
+  const LININGS = ['garment.coat.lining', 'garment.shirt.lining', 'garment.trousers.lining'];
+  const make = (params: Partial<HumanParams>): HumanModel => createHuman({ params, quality: 'low', textures: false });
+
+  /** A garment and its lining as one mesh with its seams sewn. */
+  function solid(h: HumanModel, id: string): { points: Float32Array; tris: Uint32Array } {
+    const [a, b] = [h.meshes[id], h.meshes[`${id}.lining`]].map((m) => m.geometry), n = a.attributes.position.count;
+    return weldSurface(Float32Array.from([...a.attributes.position.array, ...b.attributes.position.array]), Uint32Array.from([...a.index!.array, ...Array.from(b.index!.array, (v) => v + n)]));
+  }
+  function edges(tris: ArrayLike<number>): Map<string, number> {
+    const seen = new Map<string, number>();
+    for (let t = 0; t < tris.length; t += 3) for (let k = 0; k < 3; k++) {
+      const [a, b] = [tris[t + k], tris[t + (k + 1) % 3]].sort((x, y) => x - y);
+      seen.set(`${a}:${b}`, (seen.get(`${a}:${b}`) ?? 0) + 1);
+    }
+    return seen;
+  }
+  /** Middle gap between the hem of a garment and what is under it (m). */
+  function edgeGap(h: HumanModel, id: string, under: string[]): number {
+    const g = h.meshes[id].geometry, { points: p, tris } = weldSurface(Float32Array.from(g.attributes.position.array), Uint32Array.from(g.index!.array));
+    const grids = under.map((u) => new SurfaceGrid(Float32Array.from(h.meshes[u].geometry.attributes.position.array), Uint32Array.from(h.meshes[u].geometry.index!.array)));
+    const rim = new Set([...edges(tris)].filter(([, n]) => n === 1).flatMap(([e]) => e.split(':').map(Number)));
+    // The hem only: a collar holds the neck, and at this quality sleeves are crumpled before they settle.
+    const gaps = [...rim].filter((v) => p[v * 3 + 1] < 1.2 && Math.abs(p[v * 3]) < 0.3).map((v) => Math.min(...grids.map((s) => s.query(p[v * 3], p[v * 3 + 1], p[v * 3 + 2])?.distance ?? Infinity))).filter((d) => d < 0.03).sort((a, b) => a - b);
+    expect(gaps.length).toBeGreaterThan(8);
+    return gaps[gaps.length >> 1];
+  }
+
+  it.each(['mpfb', 'gnm'] as const)('is a closed mesh that lies on what is beneath it, on %s', (basis) => {
+    if (basis === 'gnm' && gnm !== 'gnm') return;
+    const h = make({ ...thick, 'frame.basis': basis }), thin = make({ ...tailored, 'frame.basis': basis });
+    expect(pieces(h)).toEqual([...PARTS, ...LININGS].sort());
+    for (const lining of LININGS) {
+      const id = lining.replace('.lining', ''), g = h.meshes[lining].geometry.attributes, { tris } = solid(h, id);
+      expect({ id, open: [...edges(tris).values()].filter((n) => n === 1).length }).toEqual({ id, open: 0 });
+      expect(g.position.array.every(Number.isFinite)).toBe(true);
+      expect(h.meshes[lining].material).toBe(h.meshes[id].material);
+      for (let v = 0; v < g.skinWeight.count; v += 7) expect(g.skinWeight.getX(v) + g.skinWeight.getY(v) + g.skinWeight.getZ(v) + g.skinWeight.getW(v)).toBeGreaterThan(0.5);
+    }
+    // The hem of the shirt comes down to about one thickness above the clothes and skin under it.
+    const under = ['body.skin', 'garment.trousers'], gap = edgeGap(h, 'garment.shirt', under);
+    expect(gap).toBeLessThan(edgeGap(thin, 'garment.shirt', under) * 0.6);
+    expect(gap).toBeGreaterThan(0.0015);
+    h.dispose();
+    thin.dispose();
+  }, 120_000);
+
+  it('is off unless asked for, and does not make a saved drape stale', () => {
+    const a = make({ ...tailored, 'frame.basis': 'mpfb' }), b = make({ ...tailored, 'frame.basis': 'mpfb', 'outfit.outerThickness': 0, 'outfit.clothThickness': 0 });
+    expect(pieces(a)).toEqual(PARTS.slice().sort());
+    for (const id of ['garment.coat', 'garment.shirt', 'garment.coat.pieces']) expect(b.meshes[id].geometry.attributes.position.array).toEqual(a.meshes[id].geometry.attributes.position.array);
+    const source = nedoSource(a);
+    b.update({ 'outfit.outerThickness': 9, 'outfit.clothThickness': 2 });
+    expect(nedoSource(b)).toBe(source);
+    expect(source).not.toMatch(/outfit\.\w+Thickness/);
+    expect(pieces(b)).toContain('garment.coat.lining');
+    a.dispose();
+    b.dispose();
+  }, 60_000);
+
+  it('follows a settled drape, and a reset puts everything back', () => {
+    const h = make({ ...thick, 'frame.basis': 'mpfb' }), ids = Object.keys(h.meshes).filter((id) => id.startsWith('garment.'));
+    const geometry = ids.map((id) => h.meshes[id].geometry), was = geometry.map((g) => Float32Array.from(g.attributes.position.array));
+    const moved = Float32Array.from(was[ids.indexOf('garment.coat')], (x, i) => (i % 3 === 2 ? x + 0.05 : x));
+    expect(applyNedoDrape(h, { source: nedoSource(h), report: {} as never, positions: { 'garment.coat': encodeWords(moved) } })).toBe(true);
+    const z = (p: ArrayLike<number>): number => Array.from(p).reduce((sum, x, i) => (i % 3 === 2 ? sum + x : sum), 0) / (p.length / 3);
+    expect(z(h.meshes['garment.coat.lining'].geometry.attributes.position.array) - z(was[ids.indexOf('garment.coat.lining')])).toBeGreaterThan(0.03);
+    resetNedoDrape(h);
+    ids.forEach((id, i) => {
+      expect(h.meshes[id].geometry).toBe(geometry[i]);
+      expect({ id, same: was[i].every((x, k) => x === geometry[i].attributes.position.array[k]) }).toEqual({ id, same: true });
+    });
+    h.dispose();
+  }, 60_000);
+
+  it('is painted with its garment and exported without a second lining', async () => {
+    const h = make({ ...thick, 'frame.basis': 'mpfb' });
+    expect(figureScene(h).surfaces.some((s) => s.id.endsWith('.lining'))).toBe(false);
+    const parts = (await exportVdtmProfile(h)).metadata.part_ranges;
+    for (const [id, garment] of [['garment.coat.lining', 'coat'], ['garment.shirt.lining', 'top'], ['garment.trousers.lining', 'bottom']]) expect(parts.find((p) => p.name === id)!.garmentName).toBe(garment);
+    expect(parts.some((p) => p.name === 'garment.shirt.cap' || p.name === 'garment.trousers.cap')).toBe(false);
+    h.dispose();
+  }, 60_000);
+
+  it.each(['cloak', 'poncho', 'tabard', 'apron'] as const)('works for a %s', (worn) => {
+    const cut = worn === 'cloak' ? 'long' : worn;
+    const h = make({ ...coat, 'frame.basis': 'mpfb', 'outfit.cloak': cut, 'outfit.outerThickness': 9 }), id = `garment.${worn}`;
+    expect(pieces(h)).toEqual([`${id}.lining`]);
+    expect([...edges(solid(h, id).tris).values()].filter((n) => n === 1).length).toBe(0);
+    h.dispose();
+  }, 60_000);
+});
+
+it.each(['mpfb', 'gnm'] as const)('a sleeveless top on %s goes over the shoulder, not through it', (basis) => {
+  if (basis === 'gnm' && gnm !== 'gnm') return;
+  for (const top of ['jerkin', 'tank'] as const) {
+    const h = createHuman({ params: { ...coat, 'frame.basis': basis, 'outfit.cloak': 'none', 'outfit.top': top }, quality: 'medium', textures: false });
+    const skin = h.meshes['body.skin'].geometry, body = new SurfaceGrid(Float32Array.from(skin.attributes.position.array), Uint32Array.from(skin.index!.array));
+    const inside = triangles(h.meshes[`garment.${top}`]).filter(([a, b, c]) => (body.query((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3)?.distance ?? 0) < -0.001).length;
+    expect({ top, inside: inside < 3 }).toEqual({ top, inside: true });
+    h.dispose();
+  }
+}, 120_000);

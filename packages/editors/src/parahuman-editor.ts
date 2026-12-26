@@ -3,7 +3,7 @@ import { createFigurePainter, layersUnderPaint, PaintPanel } from './parahuman-p
 import { readPaintSettings, type PaintSettings } from '@asset-studio/parahuman/paint';
 import type { CrunchSettings } from '@asset-studio/parahuman/relief';
 import * as THREE from 'three';
-import { applyGarmentUvLayout } from './parahuman-garment-uv';
+import { layOutGarment } from './parahuman-garment-uv';
 import { TexelPanel, texelSettings, type TexelSettings } from './parahuman-texels';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
@@ -515,7 +515,7 @@ export function mountParahumanEditor(
 
   /** Swapping a garment's mesh must start from its own UVs, not ones moved to fit a painted texture. */
   function swapDrape(target: HumanModel, swap: () => boolean): boolean {
-    for (const [name, mesh] of Object.entries(target.meshes)) if (name.startsWith('garment.')) applyGarmentUvLayout(mesh.geometry);
+    for (const [name, mesh] of Object.entries(target.meshes)) if (name.startsWith('garment.') && !name.endsWith('.lining')) layOutGarment(target.meshes, mesh);
     const done = swap();
     applyGarmentTextures();
     return done;
@@ -757,6 +757,7 @@ export function mountParahumanEditor(
       const gStyle = String(human.params[styleKey] ?? 'none');
       if (gStyle === 'none') continue;
       const meshes = garmentTargets(human, slot);
+      const all = human.meshes;
       if (meshes.length === 0) continue;
       const texId = state.garmentTextures?.[slot] ?? '';
       const entry = texId ? garmentsIndex?.textures.find((t) => t.id === texId) : undefined;
@@ -765,7 +766,7 @@ export function mountParahumanEditor(
         if (!mat) continue;
         const resolvedBase = (entry?.sourceUrl ?? options.garmentsUrl ?? '').replace(/\/+$/, '');
         if (!entry || !resolvedBase) {
-          applyGarmentUvLayout(mesh.geometry);
+          layOutGarment(all, mesh);
           if (mat.userData.__asGarmentTex) {
             mat.map = mat.userData.__asOrigMap ?? null;
             mat.color.set(String(human.params[colorKey] ?? '#666666'));
@@ -809,7 +810,7 @@ export function mountParahumanEditor(
             }
             if (tinted) activeMap = tinted;
           }
-          applyGarmentUvLayout(mesh.geometry, entry, tex);
+          layOutGarment(all, mesh, entry, tex);
           mat.map = activeMap;
           mat.color.set(0xffffff);
           mat.userData.__asGarmentTex = true;

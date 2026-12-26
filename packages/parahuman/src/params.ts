@@ -260,6 +260,10 @@ export interface HumanParams {
   'outfit.pockets': PocketStyle;
   'outfit.buttons': ButtonStyle;
   'outfit.breast': BreastStyle;
+  /** Millimetres. */
+  'outfit.outerThickness': number;
+  /** Millimetres. */
+  'outfit.clothThickness': number;
   'outfit.waistcoat': WaistcoatStyle;
   'outfit.waistcoatColor': string;
   'outfit.waistcoatLapels': Exclude<LapelStyle, 'soft'>;
@@ -1059,6 +1063,12 @@ export const PARAMS: readonly ParamDef[] = [
       { value: 'flaps', label: 'Flaps' },
     ],
   },
+  n('outfit.outerThickness', 'Outerwear thickness (mm)', 'outfit', 'Tailoring', 0, 0, 14, 0.5,
+    'Makes a coat, cloak, poncho, tabard or apron of solid cloth this thick. Its edges are closed and lie down on the clothes beneath. Zero leaves it a thin sheet.',
+    'Hems, cuffs, lapels, neck and front edges of the outerwear.'),
+  n('outfit.clothThickness', 'Clothes thickness (mm)', 'outfit', 'Tailoring', 0, 0, 6, 0.5,
+    'The same for the top, the waistcoat and the skirt or trousers.',
+    'Hems, cuffs, necklines and armholes under the outerwear.'),
   {
     kind: 'enum', id: 'outfit.waistcoat', label: 'Waistcoat', group: 'outfit', section: 'Waistcoat',
     default: 'none',

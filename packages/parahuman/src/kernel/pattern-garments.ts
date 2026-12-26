@@ -2948,12 +2948,22 @@ export function drapePatternTunic(
     ? Math.min(shoulderInnerY - 0.012 * H, rawOuterY)
     : Math.min(shoulderInnerY, rawOuterY);
 
+  // On some bodies the shoulder stands higher than the neck landmark suggests. A sleeve hangs from the arm
+  // and copes, but a sleeveless top cut below the shoulder is torn open over it, so lift the line clear.
+  const clearOfShoulder = (x: number, y: number): number => {
+    let top = -Infinity;
+    for (let v = 0; v < bodyP.length; v += 3) {
+      if (Math.abs(Math.abs(bodyP[v]) - x) < 0.012 && bodyP[v + 1] < torsoMaxY + 0.02 * H) top = Math.max(top, bodyP[v + 1]);
+    }
+    return top > y ? top + 0.01 * H : y;
+  };
+
   const topPts: Pt2[] = isSleeveless
-    ? [
+    ? ([
         [neckOpenX, shoulderInnerY],
         [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * 0.55 + shoulderOuterY * 0.45],
         [sleeveStart, shoulderOuterY],
-      ]
+      ] as Pt2[]).map(([x, y]): Pt2 => [x, clearOfShoulder(x, y)])
     : [
         [neckOpenX, shoulderInnerY],
         [neckOpenX + (sleeveStart - neckOpenX) * 0.5, shoulderInnerY * (isRobe ? 0.48 : 0.55) + shoulderOuterY * (isRobe ? 0.52 : 0.45)],

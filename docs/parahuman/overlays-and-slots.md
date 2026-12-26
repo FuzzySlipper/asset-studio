@@ -87,4 +87,5 @@ Any lowercase slug (`^[a-z0-9][a-z0-9_-]{0,47}$`) is a valid wardrobe slot. Spec
 In `@asset-studio/parahuman` and `packs/garments.aspack`:
 - `outfit.cloak`: adds **`coat`** (open-front sleeved frock coat / duster / jacket with 3D folded collar & turned-back lapels), **`waistcoat`** (sleeveless open-front vest), and **`apron`** (front chest bib + work skirt + neck halter loop & back waist tie band), all stacked over inner `shirt`/`tunic`/`trousers` via `BodyField.addLayer`.
 - `outfit.waistcoat`: a buttoned waistcoat (`single` or `double`) worn over the shirt and under any of the above, with its own colour, lapels and buttons.
+- `outfit.outerThickness` and `outfit.clothThickness`: thickness in millimetres of the outerwear and of the clothes under it. Edges are closed and lie on the layer below. 0 (the default) keeps thin sheets.
 - `outfit.neckline`: adds **`folded`** (3D stand-up + turned-down folded collar on shirts and tunics).

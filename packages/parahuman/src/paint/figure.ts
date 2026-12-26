@@ -36,7 +36,7 @@ export function hashOf(data: ArrayBufferView, seed = 0): number {
 function kindOf(name: string, material: MeshStandardMaterial): PaintKind | null {
   if (name === 'body.skin') return 'skin';
   if (name.startsWith('armor.')) return material.metalness > 0.3 ? 'metal' : 'leather';
-  if (!name.startsWith('garment.') || name.endsWith('.buttons')) return null;
+  if (!name.startsWith('garment.') || /\.(buttons|lining)$/.test(name)) return null;
   return /boot|shoe|belt|sandal|strap/.test(name) ? 'leather' : 'cloth';
 }
 

@@ -10,7 +10,7 @@
 import { boundaryVertices, PointGrid } from './geometry';
 import type { ContactSurface } from './tailoring';
 
-const PIECE = /^garment\.[a-z]+\.(pieces|facing|buttons)$/;
+const PIECE = /^garment\.[a-z]+\.(pieces|facing|buttons|lining)$/;
 
 /** Collars, lapels, cuffs, flaps and buttons: laid on a garment, never cloth that hangs by itself. */
 export const isTailoredPiece = (name: string): boolean => PIECE.test(name);
@@ -31,6 +31,8 @@ export interface PieceStyle {
   breast: 'single' | 'double';
   /** The fronts are buttoned up, with one lapped over the other. */
   closed?: boolean;
+  /** Thickness of the cloth (m). */
+  thickness?: number;
 }
 
 export interface PieceBody {
@@ -748,6 +750,8 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
   const fallWidth = (coat ? 0.056 : 0.034) * k, stand = (coat ? 0.026 : 0.012) * k;
   const cut = style.lapels === 'notched' || style.lapels === 'peak' || style.lapels === 'shawl';
   const shawl = style.lapels === 'shawl';
+  // Collars, lapels, cuffs and flaps of thick cloth are thicker too.
+  const bulk = 1 + 80 * (style.thickness ?? 0);
 
   const plan = fronts.map((f) => {
     const run = f.run, line = resample(run, f.seam + 1e-6, f.turn, 1);
@@ -825,7 +829,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
           const q = mix2(e.at, outer, d), a = polyline([G, K, X], d), b = mix2(G, X, d), pull = ease(0.72, 1, t);
           return [q[0] + (a[0] - b[0]) * pull, q[1] + (a[1] - b[1]) * pull] as V2;
         });
-        const size = 0.0042 * k * clamp(here / 0.02, 0.15, 1);
+        const size = 0.0042 * k * bulk * clamp(here / 0.02, 0.15, 1);
         rows.push({ panel: e.panel, at, s: e.s, lead: roll(cloth, e, w, size), height: across(12, here).map((d) => size * (1.25 * Math.exp(-(d * here) / 0.012) + 0.62)) });
         out.push(at);
       });
@@ -860,7 +864,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
         const a = polyline([G, K, C], d), b: V2 = [G[0] + w[0] * width * d, G[1] + w[1] * width * d], pull = ease(1 - (0.045 * k) / gorge, 1, t);
         return [q[0] + (a[0] - b[0]) * pull, q[1] + (a[1] - b[1]) * pull];
       });
-      const size = 0.0042 * k * (shawl ? clamp(width / 0.02, 0.15, 1) : 1);
+      const size = 0.0042 * k * bulk * (shawl ? clamp(width / 0.02, 0.15, 1) : 1);
       const fold = roll(cloth, e, dir, size), away = leaving[i];
       if (lift > 0.002) {
         // The stand rises from the neck seam, leaning in towards the neck.
@@ -892,7 +896,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
       const downs = across(6, width);
       return {
         panel: e.panel, s, at: downs.map((d): V2 => [e.at[0] + below.f.into * width * d, e.at[1] - slope * d]),
-        lead: [{ p: lifted(inner, 0.0004), flat: 0 }, { p: lifted(cloth.spot(from.panel, from.at), 0.0016), flat: 0 }], height: downs.map(() => LAP * k),
+        lead: [{ p: lifted(inner, 0.0004), flat: 0 }, { p: lifted(cloth.spot(from.panel, from.at), 0.0016), flat: 0 }], height: downs.map(() => LAP * k * bulk),
       };
     });
     const strip = layStrip(cloth, rows, null, { rounds: 6, capStart: true, capEnd: true });
@@ -936,7 +940,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
     const around = Math.max(24, Math.round(s / 0.009));
     const stations = resample(run, 0, s, around);
     const rows = stations.map((e): Row => {
-      const dir = ways.get(e.panel)!, size = 0.0045 * k;
+      const dir = ways.get(e.panel)!, size = 0.0045 * k * bulk;
       const steps = across(9, cuffWidth);
       return { panel: e.panel, at: steps.map((d): V2 => [e.at[0] + dir[0] * cuffWidth * d, e.at[1]]), s: e.s, lead: roll(cloth, e, dir, size), height: steps.map((d) => size * (0.9 + 0.7 * d)) };
     });
@@ -958,7 +962,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
       const side = Math.min(c, 1 - c) * w;
       const cutoff = side < round ? round - Math.sqrt(Math.max(0, round ** 2 - (round - side) ** 2)) : 0;
       const at = downs.map((d): V2 => [e.at[0] + f.into * (x0 + c * w), e.at[1] - (h - cutoff) * d - 0.06 * c * w]);
-      return { panel: f.front, at, s: c * w, lead: [], height: downs.map((d) => 0.0026 + 0.0022 * d + (d < 0.1 ? 0.0012 : 0)) };
+      return { panel: f.front, at, s: c * w, lead: [], height: downs.map((d) => bulk * (0.0026 + 0.0022 * d + (d < 0.1 ? 0.0012 : 0))) };
     });
     const flap = layStrip(cloth, rows, rows.map((r) => r.at), { rounds: 6, capStart: true, capEnd: true });
     own.push(flap);
@@ -980,7 +984,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
         const down = i * gap + first;
         const e = straight.reduce((a, b) => (Math.abs(b.s - f.turn - down) < Math.abs(a.s - f.turn - down) ? b : a));
         if (e.p[1] < lowest || down > last - f.turn + 1e-6) break;
-        sew(f.front, [e.at[0] + f.into * inset, turn[1] - down], lapped ? LAP * k + 0.0008 : 0.0006);
+        sew(f.front, [e.at[0] + f.into * inset, turn[1] - down], lapped ? LAP * k * bulk + 0.0008 : 0.0006);
       }
     }
     if (coat) {
@@ -995,7 +999,7 @@ export function cutPieces(input: PieceCloth, style: PieceStyle, body: PieceBody,
         }
       }
       for (const x of [-1, 1]) sew(f.back, [middle[0] + x * 0.043 * k, level], 0.0006);
-      for (const { e, dir } of cuffSeams) for (const d of [0.022, 0.05]) sew(e.panel, [e.at[0] + dir[0] * d * k, e.at[1]], style.cuffs === 'turned' ? 0.0066 * k : 0.0006, r * 0.72);
+      for (const { e, dir } of cuffSeams) for (const d of [0.022, 0.05]) sew(e.panel, [e.at[0] + dir[0] * d * k, e.at[1]], style.cuffs === 'turned' ? 0.0066 * k * bulk : 0.0006, r * 0.72);
     }
   }
 

@@ -9,7 +9,7 @@ import { createFigurePainter, layersUnderPaint } from './parahuman-paint.js';
 import { applyFaceLayersLive, createFaceCompositorState, DEFAULT_FACE_SELECTION, loadMergedFacesIndex, type FaceLayerSelection } from './parahuman-faces.js';
 import { createShadowPreservingTintedTexture } from './parahuman-tint.js';
 import { garmentTargets, loadGarmentCatalog } from './parahuman-garments.js';
-import { applyGarmentUvLayout } from './parahuman-garment-uv.js';
+import { layOutGarment } from './parahuman-garment-uv.js';
 import * as THREE from 'three';
 import {
   applyNedoDrape,
@@ -218,7 +218,7 @@ export async function buildParahumanFromRecipe(
             for (const m of targets) {
               const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial | undefined;
               if (!mat) continue;
-              applyGarmentUvLayout(m.geometry, entry, tex);
+              layOutGarment(human.meshes, m, entry, tex);
               mat.map = painted;
               mat.color.set('#ffffff');
               mat.userData.__asGarmentTex = true;

@@ -55,7 +55,8 @@ export class PaintCoat {
     for (const { mesh, kind } of paintableMeshes(human)) {
       const layer = this.layers.get(mesh.name);
       if (!layer || layer.uv !== hashOf(mesh.geometry.getAttribute('uv').array as Float32Array)) continue;
-      this.dress(mesh, layer.map, (m) => {
+      // The inside of thick cloth is laid out like its outside and wears the same paint.
+      for (const part of [mesh, human.meshes[`${mesh.name}.lining`]]) if (part) this.dress(part, layer.map, (m) => {
         m.bumpMap = dials.ridge > 0 ? layer.bump : null;
         m.bumpScale = (kind === 'skin' ? 0.55 : 1.4) * dials.ridge;
         m.normalMap = null;

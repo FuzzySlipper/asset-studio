@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BufferGeometry, Float32BufferAttribute, Mesh } from 'three';
 import { createDefaultParams } from '@asset-studio/parahuman';
 import { garmentTargets } from '../src/parahuman-garments';
-import { applyGarmentUvLayout, cuffSpan, panelInset } from '../src/parahuman-garment-uv';
+import { applyGarmentUvLayout, cuffSpan, layOutGarment, panelInset } from '../src/parahuman-garment-uv';
 
 const parka = { uvLayout: 'v1' as const, uvBounds: { vMin: 0.015, vMax: 0.3825 } };
 
@@ -45,6 +45,20 @@ describe('legacy garment paint alignment', () => {
     expect(geometry.getAttribute('uv').array).toEqual(first);
     applyGarmentUvLayout(geometry);
     expect(geometry.getAttribute('uv')).toBe(primary);
+  });
+
+  it('moves the lining of thick cloth with its garment, and back', () => {
+    const { geometry } = tunic(), inside = new BufferGeometry(), own = new Float32BufferAttribute([0.8, 0.91, 0.1, 0.01], 2);
+    inside.setAttribute('uv', own);
+    inside.userData.under = Uint32Array.of(2, 0);
+    const garment = new Mesh(geometry), lining = new Mesh(inside);
+    garment.name = 'garment.tunic';
+    const meshes = { 'garment.tunic': garment, 'garment.tunic.lining': lining };
+    layOutGarment(meshes, garment, parka);
+    const uv = geometry.getAttribute('uv'), moved = inside.getAttribute('uv');
+    expect([moved.getX(0), moved.getY(0), moved.getX(1), moved.getY(1)]).toEqual([uv.getX(2), uv.getY(2), uv.getX(0), uv.getY(0)]);
+    layOutGarment(meshes, garment);
+    expect(inside.getAttribute('uv')).toBe(own);
   });
 
   it('uses the original single atlas for legacy-only garments, including after morph rebuilds', () => {

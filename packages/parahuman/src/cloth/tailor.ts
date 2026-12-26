@@ -1,8 +1,10 @@
 import { BufferAttribute, BufferGeometry, Matrix4, SkinnedMesh, Vector3, type Mesh } from 'three';
 import type { HumanMaterials } from '../palette';
 import { wearsWaistcoat, type HumanParams } from '../params';
+import { PointGrid } from './geometry';
 import { cutCollar, cutPieces, isTailoredPiece, type PieceMesh, type PieceStyle } from './pieces';
 import { contactSurface, mergeSurfaces } from './tailoring';
+import { clearCloth, LayersBeneath, lineCloth, seatThick, type Lining } from './thickness';
 
 type Meshes = Record<string, Mesh>;
 
@@ -82,12 +84,86 @@ function pieceGeometry(piece: PieceMesh, garment: BufferGeometry): BufferGeometr
   return geo;
 }
 
-/** Garments that carry pieces, innermost first, so that a coat collar finds the shirt collar in place. */
-const carriers = (meshes: Readonly<Meshes>): string[] => [TOP, /^garment\.waistcoat$/, /^garment\.coat$/].flatMap((worn) => Object.keys(meshes).filter((id) => worn.test(id)));
+const BOTTOM = /^garment\.(trousers|breeches|jeans|shorts|skirt|kilt|loincloth)$/, OUTER = /^garment\.(cloak|poncho|tabard|apron)$/;
+/** Garments that carry pieces or have thickness, innermost first, so that a coat collar finds the shirt collar in place. */
+const LAYERS = [BOTTOM, TOP, /^garment\.waistcoat$/, /^garment\.coat$/, OUTER];
+const carriers = (meshes: Readonly<Meshes>): string[] => LAYERS.flatMap((worn) => Object.keys(meshes).filter((id) => worn.test(id)));
+
+/** How thick the cloth of a garment is, in metres. Zero leaves it a sheet. */
+export function clothThickness(garment: string, params: HumanParams): number {
+  const outer = /^garment\.coat$/.test(garment) || OUTER.test(garment) || (garment === 'garment.waistcoat' && !wearsWaistcoat(params));
+  return ((outer ? params['outfit.outerThickness'] : params['outfit.clothThickness']) ?? 0) / 1000;
+}
+
+/** Everything a garment is worn over, where it is near. */
+function beneath(name: string, meshes: Readonly<Meshes>, shape: (mesh: Mesh) => BufferGeometry): LayersBeneath {
+  const layer = LAYERS.findIndex((worn) => worn.test(name)), layers: { points: Float32Array; tris: Uint32Array }[] = [];
+  const reach = shape(meshes[name]).boundingBox ?? shape(meshes[name]).computeBoundingBox() ?? shape(meshes[name]).boundingBox!;
+  for (const [id, mesh] of Object.entries(meshes)) {
+    const worn = id.split('.').slice(0, 2).join('.'), at = LAYERS.findIndex((l) => l.test(worn));
+    // The inside of a garment is no surface to lie on, and buttons are too small to matter.
+    if (!(id === 'body.skin' || (at >= 0 && at < layer)) || /\.(lining|buttons)$/.test(id)) continue;
+    const g = shape(mesh), p = g.attributes.position.array, t = g.index?.array, tris: number[] = [];
+    if (!t) continue;
+    for (let f = 0; f < t.length; f += 3) {
+      const near = [0, 1, 2].every((c) => {
+        const v = [0, 1, 2].map((k) => p[t[f + k] * 3 + c]), lo = reach.min.getComponent(c), hi = reach.max.getComponent(c);
+        return Math.max(...v) > lo - 0.03 && Math.min(...v) < hi + 0.03;
+      });
+      if (near) tris.push(t[f], t[f + 1], t[f + 2]);
+    }
+    if (tris.length) layers.push({ points: Float32Array.from(p), tris: Uint32Array.from(tris) });
+  }
+  return new LayersBeneath(layers);
+}
+
+function liningGeometry(lining: Lining, garment: BufferGeometry): BufferGeometry {
+  const n = lining.under.length, shares = new Float32Array(n * 3), under = new Uint32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    under.fill(lining.under[i], i * 3, i * 3 + 3);
+    shares[i * 3] = 1;
+  }
+  const geo = pieceGeometry({ part: 'pieces', positions: lining.positions, uv: lining.uv, index: lining.index, under, shares, rim: new Uint8Array(n) }, garment);
+  // Which garment vertex each point belongs to, for artwork that moves the texture coordinates.
+  // Not listed, so that exporters leave it out.
+  geo.userData = Object.defineProperty({}, 'under', { value: lining.under });
+  return geo;
+}
+
+/** The thin sheet a thick garment was made from. */
+const sheets = new WeakMap<BufferGeometry, Float32Array>();
+export const thinSheet = (geo: BufferGeometry): Float32Array | undefined => sheets.get(geo);
+
+/** Give a garment its thickness, cut its pieces, then close and line its edges. */
+function finish(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape: (mesh: Mesh) => BufferGeometry): Map<string, BufferGeometry> {
+  const thick = clothThickness(name, params), geo = meshes[name].geometry;
+  if (!(thick > 0) || !geo.index || !geo.attributes.uv) return cut(name, meshes, params, shape);
+  const grid = beneath(name, meshes, shape), closure = geo.userData.closure as [number, number][] | undefined;
+  const sheet = { positions: geo.attributes.position.array as Float32Array, uv: geo.attributes.uv.array as Float32Array, index: Uint32Array.from(geo.index.array) };
+  const laidOn = (pieces: Map<string, BufferGeometry>): PointGrid | undefined => {
+    const points = [...pieces].filter(([id]) => !id.endsWith('.buttons')).flatMap(([, g]) => Array.from(g.attributes.position.array));
+    return points.length ? new PointGrid(Float32Array.from(points)) : undefined;
+  };
+  // Cut once to see which edges the lapels and collar fold over. Those stay where they are.
+  const settled = sheet.positions.slice();
+  sheets.set(geo, settled);
+  const folds = laidOn(cut(name, meshes, params, shape));
+  sheet.positions.set(settled);
+  seatThick(sheet, thick, grid, closure, folds);
+  const out = cut(name, meshes, params, shape), laid = laidOn(out);
+  if (laid) clearCloth(sheet, grid, closure, laid);
+  const lining = lineCloth(sheet, thick, grid, closure, laid);
+  geo.attributes.position.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  if (lining) out.set(`${name}.lining`, liningGeometry(lining, geo));
+  return out;
+}
 
 /** Cut the pieces for a garment as it hangs now. The garment is pressed under its collar on the way. */
 function cut(name: string, meshes: Readonly<Meshes>, params: HumanParams, shape: (mesh: Mesh) => BufferGeometry): Map<string, BufferGeometry> {
-  const out = new Map<string, BufferGeometry>(), style = pieceStyle(params, name.split('.')[1]), garment = meshes[name], geo = garment.geometry;
+  const out = new Map<string, BufferGeometry>(), style = { ...pieceStyle(params, name.split('.')[1]), thickness: clothThickness(name, params) }, garment = meshes[name], geo = garment.geometry;
   const bones = (garment as SkinnedMesh).skeleton, top = TOP.test(name), neckline = params['outfit.neckline'];
   if (!(top ? isCutCollar(neckline) : wanted(style)) || !bones || !geo.index || !geo.attributes.uv) return out;
   const rest = (bone: string): Vector3 | null => {
@@ -130,7 +206,7 @@ export function addTailoredPieces(meshes: Meshes, params: HumanParams, materials
   for (const name of carriers(meshes)) {
     const garment = meshes[name] as SkinnedMesh, own = name === 'garment.waistcoat' && wearsWaistcoat(params);
     const facing = params['outfit.facing'] === 'accent' ? materials.accent : materials.velvet, button = own ? materials.waistcoatButton : materials.button;
-    for (const [id, geo] of cut(name, meshes, params, (m) => m.geometry)) {
+    for (const [id, geo] of finish(name, meshes, params, (m) => m.geometry)) {
       const part = id.split('.')[2];
       const mesh = new SkinnedMesh(geo, part === 'buttons' ? button : part === 'facing' ? facing : garment.material);
       mesh.name = id;
@@ -148,7 +224,7 @@ export function recutPieces(meshes: Readonly<Meshes>, params: HumanParams): Map<
   const out = new Map<Mesh, BufferGeometry>();
   for (const name of carriers(meshes)) {
     if (!Object.keys(meshes).some((id) => isTailoredPiece(id) && id.startsWith(`${name}.`))) continue;
-    for (const [id, geo] of cut(name, meshes, params, (m) => out.get(m) ?? m.geometry)) if (meshes[id]) out.set(meshes[id], geo);
+    for (const [id, geo] of finish(name, meshes, params, (m) => out.get(m) ?? m.geometry)) if (meshes[id]) out.set(meshes[id], geo);
   }
   return out;
 }

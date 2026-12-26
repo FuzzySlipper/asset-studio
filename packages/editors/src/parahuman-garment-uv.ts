@@ -1,4 +1,4 @@
-import { BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Texture } from 'three';
+import { BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Mesh, type Texture } from 'three';
 import type { GarmentTextureEntry } from './parahuman-garments';
 
 type Uv = BufferAttribute | InterleavedBufferAttribute;
@@ -129,6 +129,24 @@ function alignPanels(uv: Uv, hem: number, top: number, inset: number, cuff = 0, 
     } else mapped.setXY(i, center + (u - center) * scale, top - (top - v) * (top - hem) / (top - lo));
   }
   return mapped;
+}
+
+const linings = new WeakMap<BufferGeometry, Uv>();
+
+/** Lay out a garment for its artwork, and the lining of thick cloth with it. */
+export function layOutGarment(meshes: Readonly<Record<string, Mesh>>, mesh: Mesh, paint?: Paint, texture?: Texture): void {
+  applyGarmentUvLayout(mesh.geometry, paint, texture);
+  const lining = meshes[`${mesh.name}.lining`]?.geometry, under = lining?.userData.under as Uint32Array | undefined;
+  if (!lining || !under) return;
+  const own = linings.get(lining) ?? lining.getAttribute('uv'), uv = mesh.geometry.getAttribute('uv');
+  linings.set(lining, own);
+  if (!uv || uv === layouts.get(mesh.geometry)?.primary) {
+    lining.setAttribute('uv', own);
+    return;
+  }
+  const moved = new BufferAttribute(new Float32Array(under.length * 2), 2);
+  under.forEach((v, i) => moved.setXY(i, uv.getX(v), uv.getY(v)));
+  lining.setAttribute('uv', moved);
 }
 
 /** Align the original cut to the artwork, including independently packed coat sleeves. */
